@@ -125,6 +125,16 @@ export class BrowserSitePolicy {
 		return hits[0]?.level ?? this.fallback
 	}
 
+	/** Whether a rule other than `*` names `origin`. */
+	listed(origin: string): boolean {
+		try {
+			const url = new URL(origin)
+			return this.rules.some((rule) => matches(rule, url))
+		} catch {
+			return false
+		}
+	}
+
 	/**
 	 * Record that the caller asked to open `origin`. A call that reached the
 	 * host passed the gate, so the page it names may stay loaded even when

@@ -249,6 +249,14 @@
 	flex: none;
 	white-space: pre;
 }
+/* A running command's time keeps its place; the words before it are the ones cut. */
+.tool-label-split > .tool-running-time {
+	flex: none;
+	margin-left: 0.5em;
+	white-space: pre;
+	color: var(--muted-foreground);
+	font-variant-numeric: tabular-nums;
+}
 
 /* A command beside a plain verb gives way first; the verb stays whole. */
 .tool-label-meta > .tool-main {

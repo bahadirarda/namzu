@@ -198,17 +198,7 @@ export class WindowsA11yHost implements AccessibilityBackend {
 			DEFAULT_REQUEST_MS,
 			signal,
 		)
-		return records(reply.windows).map((w) => ({
-			windowId: windowIdOf(num(w.hwnd)),
-			processId: num(w.pid),
-			processName: str(w.process),
-			...(typeof w.bundle === 'string' && w.bundle ? { bundleName: w.bundle } : {}),
-			title: str(w.title),
-			bounds: { x: num(w.x), y: num(w.y), width: num(w.width), height: num(w.height) },
-			minimized: w.minimized === true,
-			focused: w.focused === true,
-			z: num(w.z),
-		}))
+		return windowsOf(reply.windows)
 	}
 
 	async listDisplays(signal?: AbortSignal): Promise<readonly A11yDisplay[]> {
@@ -285,8 +275,14 @@ export class WindowsA11yHost implements AccessibilityBackend {
 				newWindows: (Array.isArray(reply.newWindows) ? reply.newWindows : [])
 					.filter((h): h is number => typeof h === 'number')
 					.map(windowIdOf),
+				...(reply.busy === true ? { busy: true as const } : {}),
 			}
-		return { changed: false, timedOut: true, settledMs: num(reply.settledMs) }
+		return {
+			changed: false,
+			timedOut: true,
+			settledMs: num(reply.settledMs),
+			...(reply.busy === true ? { busy: true as const } : {}),
+		}
 	}
 
 	async identity(request: A11yIdentityRequest, signal?: AbortSignal): Promise<A11yFingerprint> {
@@ -501,6 +497,22 @@ export class WindowsA11yHost implements AccessibilityBackend {
 		})
 		return this.starting
 	}
+}
+
+/** The windows of a helper's reply. */
+export function windowsOf(listed: unknown): A11yWindow[] {
+	return records(listed).map((w) => ({
+		windowId: windowIdOf(num(w.hwnd)),
+		processId: num(w.pid),
+		processName: str(w.process),
+		...(typeof w.bundle === 'string' && w.bundle ? { bundleName: w.bundle } : {}),
+		title: str(w.title),
+		bounds: { x: num(w.x), y: num(w.y), width: num(w.width), height: num(w.height) },
+		minimized: w.minimized === true,
+		...(w.otherDesktop === true ? { otherDesktop: true } : {}),
+		focused: w.focused === true,
+		z: num(w.z),
+	}))
 }
 
 /** The displays as a helper lists them. */

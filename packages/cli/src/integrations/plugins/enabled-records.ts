@@ -21,6 +21,7 @@
 import { join, resolve } from 'node:path'
 
 import { LOCAL_SETTINGS_FILE, PROJECT_SETTINGS_FILE } from '../../config/project-files.js'
+import { personalFolderOf, projectFolderOf } from '../worktrees/copy-registry.js'
 import { isRecord, readJsonObject, updateJsonObject } from './json-state.js'
 import {
 	type InstallRecord,
@@ -40,10 +41,9 @@ export const RECORD_LAYERS_BY_PRECEDENCE: readonly RecordLayer[] = ['local', 'pr
 
 export function recordLayerPath(layer: RecordLayer, where: { home: string; cwd: string }): string {
 	if (layer === 'user') return join(where.home, 'settings.json')
-	return resolve(
-		where.cwd,
-		...(layer === 'project' ? PROJECT_SETTINGS_FILE : LOCAL_SETTINGS_FILE).split('/'),
-	)
+	return layer === 'project'
+		? resolve(where.cwd, ...PROJECT_SETTINGS_FILE.split('/'))
+		: resolve(personalFolderOf(where.cwd, LOCAL_SETTINGS_FILE), ...LOCAL_SETTINGS_FILE.split('/'))
 }
 
 export interface MarketplaceDeclaration {
@@ -184,10 +184,12 @@ export interface EnabledAnswer {
 
 /** Whether this computer has the plugin installed for the folder, or for the user. */
 export function installedHere(records: readonly InstallRecord[], cwd: string): boolean {
+	// An install is recorded for the project folder, which a conversation copy stands for.
+	const project = projectFolderOf(cwd)
 	return records.some(
 		(record) =>
 			record.scope === 'user' ||
-			(record.projectPath !== undefined && samePath(record.projectPath, cwd)),
+			(record.projectPath !== undefined && samePath(record.projectPath, project)),
 	)
 }
 

@@ -210,11 +210,14 @@ describe('engine settings in the page', () => {
 	})
 
 	it('words the confirmation from the engine sentence', () => {
-		expect(confirmationCopy('Mouse changes.')).toEqual({
+		expect(
+			confirmationCopy({ path: 'computer.mouse', value: true, message: 'Mouse changes.' }),
+		).toEqual({
 			title: 'Change this setting?',
 			description: 'Mouse changes.',
 			confirm: 'Change it',
 			cancel: 'Cancel',
+			tone: 'default',
 		})
 	})
 

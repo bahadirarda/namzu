@@ -20,6 +20,7 @@ import {
 	FilePen,
 	File as FileStock,
 	FolderClosed,
+	FolderGit2,
 	FolderInput,
 	FolderOpen,
 	Folders,
@@ -352,6 +353,8 @@ export const PinOffIcon = createOutlineIcon(PinOff)
 export const CopyIcon = createOutlineIcon(Copy)
 export const ArchiveIcon = createOutlineIcon(Archive)
 export const GitForkIcon = createOutlineIcon(GitFork)
+/** A conversation that works in a Git worktree of its own. */
+export const WorktreeIcon = createOutlineIcon(FolderGit2)
 export const RewindIcon = createOutlineIcon(RotateCcw)
 export const UndoIcon = createOutlineIcon(Undo2)
 export const EditIcon = createOutlineIcon(Pencil)

@@ -375,7 +375,7 @@ export class WorkspaceWindows {
 				break
 			}
 			case 'open':
-				this.open(windowId, action.tabId, action.groupId)
+				this.open(windowId, action.tabId, action.groupId, { keepFront: action.keepFront === true })
 				break
 			case 'focus': {
 				const window = this.layout.windows.find((item) => item.id === windowId)
@@ -640,6 +640,36 @@ export class WorkspaceWindows {
 			if (closingRequest) this.closing.set(windowId, closingRequest)
 			throw error
 		}
+	}
+	/** Puts a conversation no window holds into a new window's layout; answers that window's id. */
+	openWindowFor(windowId: string, tabId: string, bounds?: WorkspaceWindowBounds): string {
+		this.assertWindowWritable(windowId)
+		this.assertNotClosing(windowId)
+		this.assertUnreserved(tabId)
+		const destination = this.id()
+		const added = addWorkspaceWindow(this.layout, { id: destination, bounds })
+		this.commit(
+			added &&
+				openWorkspaceTab(added, {
+					windowId: destination,
+					tabId,
+					newGroupId: `home-${destination}`,
+				}),
+		)
+		return destination
+	}
+	/** Takes back a window made by `openWindowFor` that could not be shown. */
+	discardWindow(windowId: string): void {
+		const window = this.layout.windows.find((item) => item.id === windowId)
+		if (!window) return
+		let next = this.layout
+		for (const group of workspaceGroups(window.root))
+			for (const tabId of group.tabs) {
+				const placed = locateWorkspaceTab(next, tabId)
+				if (placed)
+					next = closeWorkspaceTab(next, { windowId, groupId: placed.groupId, tabId }) ?? next
+			}
+		this.commit(removeWorkspaceWindow(next, windowId))
 	}
 	setBounds(windowId: string, bounds: WorkspaceWindowBounds): void {
 		const window = this.layout.windows.find((item) => item.id === windowId)

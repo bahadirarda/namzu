@@ -139,6 +139,11 @@ export interface BrowserPaneState {
 	 * pane's state afterwards: a conversation opened later does not have the pane open by itself.
 	 */
 	show?: string
+	/**
+	 * A picture of the page the person asked to have in their message. Sent once, with the event that
+	 * carries it, like `show`.
+	 */
+	image?: { name: string; bytes: Uint8Array }
 	/** Plain words when the last address was refused; cleared by the next one that works. */
 	notice?: string
 	/** The files saved, or being saved, from the person's tabs here, oldest first. */
@@ -181,6 +186,8 @@ export type BrowserPaneRequest =
 	/** Put a tab at another place in the strip. */
 	| { kind: 'move'; tabId: string; to: number }
 	| { kind: 'close-others'; tabId: string }
+	/** Open the tab's address again in a tab of the person's beside it. */
+	| { kind: 'duplicate'; tabId: string }
 	| { kind: 'mute'; tabId: string; muted: boolean }
 	/** Open a tab's web page in the computer's own browser. */
 	| { kind: 'open-outside'; tabId: string }
@@ -249,6 +256,7 @@ export function readBrowserRequest(value: unknown): BrowserPaneRequest {
 		case 'handback':
 		case 'close':
 		case 'close-others':
+		case 'duplicate':
 		case 'open-outside':
 			return { kind: request.kind, tabId: text(request.tabId, 100) }
 		case 'reload':

@@ -753,15 +753,11 @@
 }
 
 .model-picker-row-actions,
-.model-picker-managed-row,
-.model-default-controls {
+.model-picker-managed-row {
 	display: flex;
 	align-items: center;
 	gap: 4px;
 	min-width: 0;
-}
-.model-default-controls {
-	flex-wrap: wrap;
 }
 .model-picker-row-actions > .model-picker-row {
 	flex: 1;

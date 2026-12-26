@@ -63,12 +63,30 @@ export type TurnNotice =
 	/** A turn is being asked again. */
 	| { sessionId: string; kind: 'attempt'; turnId?: string }
 	| { sessionId: string; kind: 'saving'; saving: SavingState }
+	/** Instructions or memory the model was given only part of, one line for each. */
+	| { sessionId: string; kind: 'context-cut'; lines: string[] }
+
+/** How many lines a notice keeps, and how long one may be. */
+const CUT_LINES = 20
+const CUT_LINE_LENGTH = 1_000
 
 export function readEngineTurnNotice(value: unknown): TurnNotice | undefined {
 	if (!value || typeof value !== 'object') return undefined
 	const source = value as Record<string, unknown>
 	const sessionId = name(source.sessionId)
 	if (!sessionId) return undefined
+	if (source.kind === 'context-cut') {
+		const lines = (Array.isArray(source.lines) ? source.lines : [])
+			.filter(
+				(line): line is string =>
+					typeof line === 'string' &&
+					line.length > 0 &&
+					line.length <= CUT_LINE_LENGTH &&
+					!/\p{Cc}/u.test(line),
+			)
+			.slice(0, CUT_LINES)
+		return lines.length > 0 ? { sessionId, kind: 'context-cut', lines } : undefined
+	}
 	if (source.kind === 'attempt') {
 		const turnId = name(source.turnId)
 		return { sessionId, kind: 'attempt', ...(turnId ? { turnId } : {}) }

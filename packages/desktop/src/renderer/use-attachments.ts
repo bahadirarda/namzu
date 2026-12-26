@@ -227,7 +227,17 @@ export function useAttachments(
 		busy: snapshot.scope === scope && (snapshot.busy[owner] ?? false),
 		isBusy: (target: string) => scope.pending.has(target),
 		get: (target: string) => scope.values[target] ?? [],
+		/** Resolves once the changes now running on these drafts have ended, however they end. */
+		settled: (...targets: string[]) =>
+			Promise.allSettled(targets.map((target) => scope.tails.get(target))),
 		reload,
+		/** The app's main process changed this draft's files itself, and these are what it holds. */
+		given: (target: string, files: AttachmentView[]) => {
+			if (activeOwner.current?.scope !== scope) return
+			scope.revisions[target] = (scope.revisions[target] ?? 0) + 1
+			put(target, files)
+			for (const tell of changed) tell(target, scope)
+		},
 		pick: async (): Promise<FoundFiles> => {
 			const found: FoundFiles = { live: [], outsideFolders: [] }
 			await change(owner, async () => {
@@ -271,10 +281,23 @@ export function useAttachments(
 				await api.removeAttachment(owner, id)
 				return api.attachments(owner)
 			}),
-		promote: async (from: string, to: string) => {
+		/** A marked copy takes a draft picture's place; on a refusal the picture stays as it was. */
+		replace: async (id: string, file: File, notes: string) => {
+			const write = api.replaceAttachment
+			if (!write) throw new Error('This picture can’t be marked here.')
+			const target = owner
+			await change(target, async () => {
+				const prepared = await prepareAttachments([file])
+				const upload = prepared.uploads[0]
+				if (!upload) throw new Error(prepared.notes.join(' ') || NOT_CHANGED)
+				return write(target, id, upload, notes)
+			})
+		},
+		/** The files of one box go to another; given `words`, its text goes with them or nothing does. */
+		promote: async (from: string, to: string, ...words: [string?]) => {
 			scope.revisions[from] = (scope.revisions[from] ?? 0) + 1
 			scope.revisions[to] = (scope.revisions[to] ?? 0) + 1
-			const files = await api.moveAttachments(from, to)
+			const files = await api.moveAttachments(from, to, ...words)
 			scope.revisions[from] = (scope.revisions[from] ?? 0) + 1
 			scope.revisions[to] = (scope.revisions[to] ?? 0) + 1
 			put(from, [])

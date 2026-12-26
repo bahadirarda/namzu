@@ -27,6 +27,8 @@ export interface ShellCellData {
 	timeLimitMs?: number
 	/** Output that is not text, in a sentence. */
 	notice?: string
+	/** The command was read back from saved history, which keeps no output. */
+	unsaved?: true
 	/** The command is PowerShell, so it is drawn with PowerShell's prompt and colours. */
 	shell?: 'powershell'
 }
@@ -117,8 +119,22 @@ export function shellCellRows(
 			...(cell.timeLimitMs ? { extraNote: movedByLimitText(cell.timeLimitMs) } : {}),
 		}
 	}
-	if (cell.status) return { lines, hidden, note: cell.status, noteTone: 'err' }
-	if (lines.length === 0) return { lines, hidden, note: '(No output)', noteTone: 'dim' }
+	const unsaved = 'Its output was not saved.'
+	if (cell.status)
+		return {
+			lines,
+			hidden,
+			note: cell.status,
+			noteTone: 'err',
+			...(cell.unsaved ? { extraNote: unsaved } : {}),
+		}
+	if (lines.length === 0)
+		return {
+			lines,
+			hidden,
+			note: cell.unsaved ? unsaved : '(No output)',
+			noteTone: 'dim',
+		}
 	return { lines, hidden }
 }
 

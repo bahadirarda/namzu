@@ -41,6 +41,8 @@ export interface RouteInput {
 	readonly config: RoutingConfig
 	/** An explicit user model choice. Wins over everything, with no model call. */
 	readonly pin?: RoutingTarget
+	/** The conversation's own model: where a picture goes first when the default cannot read it. */
+	readonly sessionModel?: RoutingTarget
 	/** Aborts the decision; the result is then the default. */
 	readonly signal?: AbortSignal
 }
@@ -51,9 +53,9 @@ export interface RouteDeps {
 	/** Whether this machine can run a tier's provider. Absent means every tier can. */
 	readonly isAvailable?: (target: RoutingTarget) => boolean
 	/**
-	 * Whether a tier's model reads images; `undefined` means not known, which
-	 * counts as yes. Asked only for a task whose message carries the person's
-	 * picture, since the kernel refuses that picture on a text-only model.
+	 * Whether a model reads images; `undefined` means not known, which counts as
+	 * yes. Asked only for a task whose message carries the person's picture,
+	 * since a text-only model never receives that picture.
 	 */
 	readonly readsImages?: (target: RoutingTarget) => boolean | undefined
 	readonly now?: () => number
@@ -210,22 +212,32 @@ export async function routeModel(input: RouteInput, deps: RouteDeps = {}): Promi
 		}
 		return routed
 	}
-	const fallback = (reason: string, error?: unknown): RouteResult =>
-		result('default', config.default, 0, reason, error)
+	const features = input.features
+	const blind = (target: RoutingTarget): boolean =>
+		features?.hasImage === true && deps.readsImages?.(target) === false
+	// A turn that carries the person's own picture only picks among tiers
+	// whose model reads it.
+	const usable = (target: RoutingTarget | undefined): RoutingTarget | undefined =>
+		target && (deps.isAvailable?.(target) ?? true) && !blind(target) ? target : undefined
+	// Where a turn goes when nothing picked a tier: the default, unless it cannot
+	// read the picture and another model at hand can. Nothing is refused: when
+	// none reads it, the default runs as before.
+	const byDefault = (confidence: number, reason: string, error?: unknown): RouteResult => {
+		if (blind(config.default)) {
+			const session = usable(input.sessionModel)
+			if (session) return result('default', session, confidence, reason, error)
+			const big = usable(config.tiers?.big)
+			if (big) return result('big', big, confidence, reason, error)
+			const fast = usable(config.tiers?.fast)
+			if (fast) return result('fast', fast, confidence, reason, error)
+		}
+		return result('default', config.default, confidence, reason, error)
+	}
+	const fallback = (reason: string, error?: unknown): RouteResult => byDefault(0, reason, error)
 
 	try {
 		if (input.pin) return result('default', input.pin, 1, 'pinned')
 
-		const features = input.features
-		// A turn that carries the person's own picture only picks among tiers
-		// whose model reads it; when none does, the default runs and the kernel
-		// refuses naming that model.
-		const usable = (target: RoutingTarget | undefined): RoutingTarget | undefined =>
-			target &&
-			(deps.isAvailable?.(target) ?? true) &&
-			!(features?.hasImage === true && deps.readsImages?.(target) === false)
-				? target
-				: undefined
 		const failedOn = features?.previousTurnFailedOnTier
 		const big = usable(config.tiers?.big)
 		// The small tier is scoped to short chat and one-step tasks: small
@@ -242,7 +254,7 @@ export async function routeModel(input: RouteInput, deps: RouteDeps = {}): Promi
 		const fast = fastBarred ? undefined : usable(config.tiers?.fast)
 
 		// A failure escalates exactly one tier and needs no model call.
-		if (failedOn === 'fast') return result('default', config.default, 1, 'escalated-after-failure')
+		if (failedOn === 'fast') return byDefault(1, 'escalated-after-failure')
 		if (failedOn === 'default') {
 			return big
 				? result('big', big, 1, 'escalated-after-failure')
@@ -335,7 +347,7 @@ export async function routeModel(input: RouteInput, deps: RouteDeps = {}): Promi
 		if (wantsFast && fast) return result('fast', fast, pFast ?? 0, 'simple-task')
 		if (wantsBig && big) return result('big', big, pBig ?? 0, 'demanding-task')
 		const leaning = Math.max(pFast ?? 0, pBig ?? 0)
-		return result('default', config.default, Math.max(0, 1 - leaning), 'ordinary-task')
+		return byDefault(Math.max(0, 1 - leaning), 'ordinary-task')
 	} catch (err) {
 		if (err instanceof RouteInterrupted) return fallback(err.reason)
 		if (err instanceof RangeError) return fallback('malformed-decision', err)

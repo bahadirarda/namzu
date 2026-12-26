@@ -1,6 +1,6 @@
 import { type PressedKey, commandAccelerator } from './shortcuts.js'
 
-type Scope = 'Window' | 'Browser' | 'Composer' | 'Composer menu' | 'Terminal'
+type Scope = 'Window' | 'Browser' | 'Composer' | 'Composer menu' | 'Terminal' | 'File'
 interface Command {
 	label: string
 	scope: Scope
@@ -82,11 +82,20 @@ export const COMMANDS = {
 	'pin-conversation': command('Pin or unpin conversation', 'Window', ['Primary+Alt+P']),
 	'archive-conversation': command('Archive conversation', 'Window', ['Primary+Shift+A']),
 	'side-chat': command('New side conversation', 'Window', ['Primary+Alt+S', 'Primary+;']),
+	// Control+O on a Mac. Elsewhere that chord adds a project folder, so no key is set there.
+	'cycle-transcript-view': {
+		...command('Transcript view', 'Window', ['Ctrl+O']),
+		otherDefaults: [],
+	},
 	'toggle-terminal': command('Toggle Terminal pane', 'Window', ["Primary+'"], true),
 	'toggle-browser': command('Toggle Browser pane', 'Window', ['Primary+Shift+B'], true),
 	'toggle-files': command('Toggle Files pane', 'Window', ['Primary+Shift+F'], true),
+	// No key of its own until the person gives it one.
+	'toggle-git-blame': command('Toggle Git blame', 'Window', []),
 	'reopen-closed-tab': command('Reopen closed tab', 'Window', ['Primary+Shift+T'], true),
 	'close-tab': command('Close tab', 'Window', ['Primary+W', 'Ctrl+F4'], true),
+	'new-window': command('New window', 'Window', ['Primary+Alt+N'], true),
+	'close-window': command('Close window', 'Window', ['Primary+Shift+W'], true),
 	'next-tab': command('Next tab', 'Window', ['Ctrl+Tab', 'Ctrl+PageDown'], true),
 	'previous-tab': command('Previous tab', 'Window', ['Ctrl+Shift+Tab', 'Ctrl+PageUp'], true),
 	'move-tab-left': command('Move tab left', 'Window', ['Ctrl+Shift+PageUp'], true),
@@ -143,6 +152,9 @@ export const COMMANDS = {
 		...command('Find previous', 'Window', ['Primary+Shift+G']),
 		logicalDefault: true,
 	},
+	// Its own scope: with the keyboard in a file it comes before the window's Find next, which
+	// uses the same keys outside macOS.
+	'go-to-line': command('Go to line', 'File', ['Ctrl+G']),
 	'find-in-terminal': {
 		...command('Find in terminal', 'Terminal', ['Primary+F']),
 		logicalDefault: true,
@@ -251,9 +263,21 @@ export function shortcutConflict(
 		const pane =
 			(source.scope === 'Browser' && target.scope === 'Window') ||
 			(target.scope === 'Browser' && source.scope === 'Window')
+		// So do a file's. As they come, Go to line and Find next share their keys on purpose.
+		const pair = [id, other]
+		const intended =
+			pair.includes('go-to-line') &&
+			pair.includes('find-next') &&
+			overrides[id] === undefined &&
+			overrides[other] === undefined
+		const file =
+			!intended &&
+			((source.scope === 'File' && target.scope === 'Window') ||
+				(target.scope === 'File' && source.scope === 'Window'))
 		const overlaps =
 			source.scope === target.scope ||
 			pane ||
+			file ||
 			(source.terminal && target.scope === 'Terminal') ||
 			(target.terminal && source.scope === 'Terminal')
 		return (
@@ -292,7 +316,12 @@ export function commandHint(
 	overrides?: CommandShortcuts,
 ): string | undefined {
 	const binding = commandBindings(id, mac, overrides)[0]
-	if (!binding || !mac) return binding
+	return binding ? bindingHint(binding, mac) : binding
+}
+
+/** One binding as a hint names it: a Mac says Cmd. */
+export function bindingHint(binding: string, mac: boolean): string {
+	if (!mac) return binding
 	const parts = binding.split('+')
 	return parts.includes('Super')
 		? ['Cmd', ...parts.filter((part) => part !== 'Super')].join('+')

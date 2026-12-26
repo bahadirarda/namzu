@@ -2,6 +2,7 @@ import type { CostInfo, TokenUsage } from '../common/index.js'
 import type { CheckpointId, PlanId, SessionId, TurnId } from '../ids/index.js'
 import type { Message } from '../message/index.js'
 import type { ActorRef } from '../session/actor.js'
+import type { AutoReviewStatus } from '../session/events.js'
 import type { ShellDialect } from '../tool/index.js'
 
 export type { CheckpointId }
@@ -213,6 +214,18 @@ export interface ResumeContext {
 	readonly transcript: () => readonly Message[]
 	/** The turn's cancellation signal, when it has one. */
 	readonly signal?: AbortSignal
+	/** The folder the shell is in now; undefined when that cannot be told. */
+	readonly shellDirectory?: (language?: 'powershell') => string | undefined
+	/**
+	 * Told when auto mode's check begins and finishes judging one call; the turn
+	 * emits it as `tool_auto_review`.
+	 */
+	readonly onAutoReview?: (review: {
+		readonly toolUseId: string
+		readonly toolName: string
+		readonly subject?: string
+		readonly status: AutoReviewStatus
+	}) => void
 	/**
 	 * Resolves when the person wrote a message to this turn, and for no other
 	 * reason; the supplied signal ends the wait and releases its listener. Present
@@ -261,6 +274,8 @@ export interface LaunchedScript {
 	readonly content?: string
 	/** Characters of the file left out of `content`. */
 	readonly cut?: number
+	/** Names the whole file as it was read, for a host that compares one review with another. */
+	readonly fingerprint?: string
 }
 
 /**

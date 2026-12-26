@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { addFolderFromSearch, createWorld, dispose, expect, launch, openProject, picture, pictureDir, relaunch, repoRoot, send } from "./harness.mjs";
+import { addFolderFromSearch, createWorld, dispose, expect, launch, openProject, picture, pictureDir, relaunch, repoRoot, send, showInSidebar } from "./harness.mjs";
 
 const T = 60000;
 const SHOTS = pictureDir(process.env.NAMZU_E2E_SHOTS, join(repoRoot, "e2e-pictures/sidebar-unread-20261107"));
@@ -186,23 +186,26 @@ test("Recents groups by day with pinned conversations apart, and shows no mark o
 		const inRecents = (title) => recents.locator("li[data-thread-item]", { hasText: title });
 		await expect(recents.getByRole("heading", { name: "Today" })).toBeVisible({ timeout: T });
 		await expect(recents.locator("li[data-thread-item]")).toHaveCount(2);
-		await expect(recents.getByRole("heading", { name: "Pinned" })).toHaveCount(0);
+		const pinned = page.locator(".sidebar-pinned");
+		await expect(pinned).toHaveCount(0);
 
-		// Pinning moves a conversation under its own heading above the days.
+		// Pinning moves a conversation into its own group above the Projects and the days.
 		await inRecents("alpha chat").click({ button: "right" });
 		await page.getByRole("menuitem", { name: "Pin", exact: true }).click();
-		await expect(recents.getByRole("heading", { name: "Pinned" })).toBeVisible({ timeout: T });
+		await expect(pinned.getByRole("heading", { name: "Pinned" })).toBeVisible({ timeout: T });
+		await expect(pinned.locator("li[data-thread-item]", { hasText: "alpha chat" })).toHaveCount(1);
+		await expect(inRecents("alpha chat")).toHaveCount(0);
 		await expect(recents.getByRole("heading", { name: "Today" })).toHaveCount(1);
-		const order = await recents
-			.locator("h3, li[data-thread-item]")
+		const order = await page
+			.locator(".sidebar-pinned h2, .sidebar-pinned li[data-thread-item], .sidebar-recents h3, .sidebar-recents li[data-thread-item]")
 			.evaluateAll((nodes) =>
 				nodes
 					.filter((node) => node.closest('[aria-hidden="true"]') === null)
-					.map((node) => (node.tagName === "H3" ? `#${node.textContent}` : node.getAttribute("data-session-id"))),
+					.map((node) => (node.tagName === "LI" ? node.getAttribute("data-session-id") : `#${node.textContent}`)),
 			);
 		assert.equal(order.length, 4, "two headings and two rows");
 		assert.deepEqual([order[0], order[2]], ["#Pinned", "#Today"]);
-		await expect(inRecents("alpha chat")).not.toHaveAttribute("data-status", /.+/);
+		await expect(pinned.locator("li[data-thread-item]", { hasText: "alpha chat" })).not.toHaveAttribute("data-status", /.+/);
 		await expect(inRecents("charlie chat")).not.toHaveAttribute("data-status", /.+/);
 
 		// Widths: the headings, the marks and the rows hold their shape. Under 768 px the
@@ -341,12 +344,24 @@ test("Recents filters three projects and a guarded archive batch uses one Undo",
 		});
 
 		const recents = () => page.locator(".sidebar-recents");
-		const filter = (name) => recents().getByRole("button", { name: `Recents filter: ${name}` });
+		const groupSort = () => recents().getByRole("button", { name: "Group and sort" });
+		const menu = () => page.getByRole("menu", { name: "Group and sort" });
+		const choice = (name) => menu().getByRole("menuitemradio", { name, exact: true });
+		const closeMenu = async () => {
+			await page.keyboard.press("Escape");
+			await expect(menu()).toHaveCount(0);
+		};
+		/** What the list is showing, read where it is chosen. */
+		const showing = async (name) => {
+			await groupSort().click();
+			await expect(choice(name)).toHaveAttribute("aria-checked", "true", { timeout: T });
+			await closeMenu();
+		};
 		const list = () => recents().locator("[data-thread-item]");
 		const projects = page.locator('[data-sidebar-section="Projects"]');
 		await projects.getByRole("button", { name: /^Projects/ }).click();
 		await projects.getByRole("button", { name: "Show conversations that need you" }).click();
-		await expect(filter("Needs you")).toBeVisible({ timeout: T });
+		await showing("Needs you");
 		await expect(list().first().locator(".sidebar-conversation-button")).toHaveAttribute("aria-label", approval, { timeout: T });
 		await expect(list()).toHaveCount(3, { timeout: T });
 		assert.deepEqual(await list().evaluateAll((rows) => rows.map((item) => item.dataset.status)), ["permission", "running", "unread"]);
@@ -354,12 +369,12 @@ test("Recents filters three projects and a guarded archive batch uses one Undo",
 		await recents().getByRole("button", { name: approval, exact: true }).click();
 		await expect(page.getByRole("button", { name: "Allow once", exact: true }).first()).toBeVisible({ timeout: T });
 
-		await filter("Needs you").click();
+		await showInSidebar(w, "Running");
 		await expect(list()).toHaveCount(1, { timeout: T });
 		await expect(list().first()).toHaveAttribute("data-status", "running");
 		await recents().getByRole("button", { name: running, exact: true }).click();
 		await expect(page.getByRole("button", { name: "Stop" }).first()).toBeVisible({ timeout: T });
-		await filter("Running").click();
+		await showInSidebar(w, "All");
 		// All again: the ten most recent, plus the older conversation still waiting on its approval.
 		await expect(list()).toHaveCount(11, { timeout: T });
 
@@ -380,7 +395,7 @@ test("Recents filters three projects and a guarded archive batch uses one Undo",
 				const box = await footer().boundingBox();
 				return box ? [Math.round(box.x) >= 0, Math.round(box.x + box.width) <= width] : [false, false];
 			}, { timeout: T, message: `selection footer fits at ${width}px` }).toEqual([true, true]);
-			await expect(filter("All")).toBeVisible();
+			await expect(groupSort()).toBeVisible();
 		}
 		await runningRow.focus();
 		await page.keyboard.press("Escape");
@@ -406,17 +421,22 @@ test("Recents filters three projects and a guarded archive batch uses one Undo",
 		await page.getByRole("button", { name: "Undo", exact: true }).click();
 		await expect.poll(archivedCount, { timeout: T }).toBe(0);
 
-		await filter("All").click();
-		await expect(filter("Needs you")).toBeVisible();
+		await showInSidebar(w, "Needs you");
+		await showing("Needs you");
 		w.model.release("sidebar-batch");
 		await turnOver(page);
 		await relaunch(w);
 		page = w.page;
-		await expect(filter("Needs you")).toBeVisible({ timeout: T });
-		await filter("Needs you").press("Enter");
-		await expect(filter("Running")).toBeFocused();
-		await filter("Running").press("Enter");
-		await expect(filter("All")).toBeVisible();
+		await expect(groupSort()).toBeVisible({ timeout: T });
+		await showing("Needs you");
+		// The keyboard alone reaches the other choices, and closing the menu gives its button the focus back.
+		for (const name of ["Running", "All"]) {
+			await groupSort().press("Enter");
+			await choice(name).press("Enter");
+			await closeMenu();
+			await expect(groupSort()).toBeFocused();
+			await showing(name);
+		}
 		assert.deepEqual(w.faults, []);
 		failed = false;
 	} finally {

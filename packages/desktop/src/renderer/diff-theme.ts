@@ -126,6 +126,15 @@ export const DIFF_VIEW_UNSAFE_CSS = `${DIFF_SURFACE_THEME_UNSAFE_CSS}
   background-image: none !important;
 }
 
+/* The matches of a pane's Find: the viewer's lines are out of reach of the page's own rules. */
+::highlight(namzu-find) {
+  background-color: color-mix(in srgb, var(--warning) 30%, transparent);
+}
+::highlight(namzu-find-current) {
+  background-color: var(--warning);
+  color: #1a1a1a;
+}
+
 [data-file-info] {
   background-color: var(--code-background) !important;
   border-block-color: transparent !important;

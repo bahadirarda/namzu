@@ -432,11 +432,14 @@ flow(
 		await only(async () => {
 			const status = w.page.locator(".normal-transcript");
 			await expect(status.getByText("Waiting for you").first()).toBeVisible({ timeout: T });
-			// The total sits in the work header when there is one, else beside the status line.
+			// The total sits in the work header when there is one (a single call's row stands as that header), else
+			// beside the status line.
 			const readTotal = async () =>
 				(
 					await w.page
-						.locator(".activity-trigger[data-live] .turn-activity-elapsed, .working-elapsed")
+						.locator(
+							".activity-trigger[data-live] .turn-activity-elapsed, .turn-activity-lone[data-live] .turn-activity-elapsed, .working-elapsed",
+						)
 						.first()
 						.textContent({ timeout: 5000 })
 						.catch(() => "")
@@ -450,7 +453,7 @@ flow(
 		});
 		await acceptUntil(w, /The held file is written\./);
 
-		// 2. A running step is named beside the turn total; the run of steps is one closed line that opens to its rows.
+		// 2. A running step is named beside the turn total; the run of steps is one line that opens to its rows.
 		await w.page.getByRole("button", { name: "New conversation" }).first().click();
 		await ask(w, "do the five steps now");
 		await card(w).waitFor({ timeout: T });
@@ -461,13 +464,18 @@ flow(
 			const header = await w.page.locator(".activity-trigger[data-live]").first().innerText();
 			assert.match(header, /Running/, "the step is named in words");
 			assert.equal(await w.page.locator("[data-live-step-clock]").count(), 0, "no clock of its own");
-			// Nothing is listed under the line: it stays closed until the person opens it.
+			// No second list is drawn under the line. The command asked for permission, which opened the line so the
+			// waiting call was in view, and what opened for it stays open after the answer.
 			await expect(w.page.locator(".live-steps")).toHaveCount(0);
 			const line = w.page.locator(".activity-trigger[data-live]").first();
-			await expect(line).toHaveAttribute("aria-expanded", "false");
+			await expect(line).toHaveAttribute("aria-expanded", "true");
 			const block = w.page.locator(".turn-activity").filter({ has: w.page.locator(".activity-trigger[data-live]") });
-			await expect(block.locator(".tool").first()).toBeHidden();
+			await expect(block.locator(".tool").first()).toBeVisible();
 			await shot(w, "live-steps");
+			// Shut by the person, it stays shut while the step runs, and opens again when asked.
+			await line.click();
+			await expect(line).toHaveAttribute("aria-expanded", "false");
+			await expect(block.locator(".tool").first()).toBeHidden();
 			await line.click();
 			await expect(line).toHaveAttribute("aria-expanded", "true");
 			await expect(block.locator(".tool").first()).toBeVisible();

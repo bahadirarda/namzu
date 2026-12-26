@@ -27,6 +27,7 @@
 	   window's own buttons, or both are drawn over its words and its Dismiss. */
 	margin-block: 8px;
 	margin-inline: var(--frame-header-start, 16px) calc(16px + var(--frame-controls-inset, 0px));
+	transition: margin-inline-start var(--dur-base) var(--ease-out);
 	padding: 10px 14px;
 	border: 1px solid var(--border);
 	border-radius: var(--radius-control);

@@ -1,0 +1,33 @@
+.pane-find-anchor {
+	position: sticky;
+	top: 0;
+	z-index: 20;
+	height: 0;
+}
+/* A pane is narrower than the conversation: the bar keeps to its width and wraps its count. */
+.pane-find-anchor .conversation-find.pane-find {
+	flex-direction: column;
+	align-items: stretch;
+	top: 0.25rem;
+	right: 0.5rem;
+	max-width: calc(100% - 1rem);
+	width: 24rem;
+}
+.pane-find-row {
+	display: flex;
+	align-items: center;
+	gap: 0.25rem;
+	min-width: 0;
+}
+.pane-find-row input {
+	flex: 1 1 6rem;
+}
+.pane-find-row .conversation-find-count {
+	flex: 0 1 auto;
+	min-width: 3.5rem;
+	overflow: hidden;
+	white-space: normal;
+}
+.pane-find-row input[aria-invalid="true"] {
+	border-color: var(--error-foreground);
+}

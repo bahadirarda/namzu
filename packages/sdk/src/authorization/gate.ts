@@ -305,6 +305,7 @@ export class AuthorizationGate {
 									// What `evaluateRule` told `decide`.
 									commandDialect: ctx.commandDialect ?? 'sh',
 									...(ctx.sessionId !== undefined ? { sessionId: ctx.sessionId } : {}),
+									...(ctx.toolSource !== undefined ? { toolSource: ctx.toolSource } : {}),
 								})
 							: describeRule(rule),
 				}

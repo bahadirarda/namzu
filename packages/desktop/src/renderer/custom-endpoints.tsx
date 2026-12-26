@@ -8,6 +8,7 @@ import type {
 import { customEndpointOutcome } from './provider-connections-model.js'
 import { DialogField, SettingsDialog } from './settings-dialog.js'
 import { Button } from './ui/button.js'
+import { FieldSelect } from './ui/field-select.js'
 
 export interface CustomEndpointsControls {
 	view: CustomEndpointsView
@@ -286,10 +287,10 @@ function EndpointDialog({
 					/>
 				</DialogField>
 				<DialogField label="Wire format">
-					<select name="wireKind" defaultValue={current?.wireKind}>
+					<FieldSelect label="Wire format" name="wireKind" defaultValue={current?.wireKind}>
 						<option value="chat-completions">Chat Completions</option>
 						<option value="messages">Messages</option>
-					</select>
+					</FieldSelect>
 				</DialogField>
 				<DialogField label="Model IDs, one per line">
 					<textarea name="models" required rows={3} defaultValue={current?.models.join('\n')} />

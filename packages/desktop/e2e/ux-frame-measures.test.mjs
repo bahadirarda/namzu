@@ -1,19 +1,25 @@
 // The frame obeys one rhythm, measured in the real app at 1280 by 820: both header bands are 36 high and
-// end on one y (with the strip of tabs and with the conversation bar, in Settings and on the collapsed
-// rail), a tab is 28 high and 4 from the top, every sidebar row is 32 high with 2 between rows (a
+// end on one y (with the strip of tabs and with the conversation bar, and after Settings), a tab is 28 high and 4 from the top, every sidebar row is 32 high with 2 between rows (a
 // conversation row in the lists is 28 high with 2 between rows) and its box from x 8 to x 277, every label starts at x 44 (navigation, project, conversation and Settings
 // section rows), an idle conversation row keeps no place for a state mark, a section title's text starts at x 18 in a
 // 28 band with 22 above and 4 below, the end controls of a row are 24 by 24 and 4 from its end, the foot
 // is 45 high with 28 buttons (the Computer Use button 32), and the selected row is 16 percent of the text colour in both themes. The
-// main header draws its line on every screen but the home screen, Settings included.
+// main header draws its line on every screen but the home screen, Settings included. The header's buttons
+// start the title bar at the window's left; the word Namzu follows them in the sidebar's band. A closed
+// sidebar takes no room, and over the page it keeps the same numbers.
 // Scripted model, no paid call, no owner data.
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test --test-concurrency=1 e2e/ux-frame-measures.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createWorld, dispose, expect, launch, openProjectHome, send } from "./harness.mjs";
+import { createWorld, dispose, expect, launch, openProjectHome, peekSidebar, send } from "./harness.mjs";
 
 const T = 60000;
 const RULES = [{ match: /hello/, steps: [{ text: "Hello there." }] }];
+// The header's buttons: 28 wide and 4 apart, 12 in from the window's left edge, with 12 after them. A Mac has
+// three, after its traffic lights' 80; elsewhere the application menu's button is a fourth.
+const MAC = process.platform === "darwin";
+const BUTTONS = MAC ? 3 : 4;
+const CLUSTER_END = (MAC ? 80 : 12) + BUTTONS * 28 + (BUTTONS - 1) * 4 + 12;
 
 async function size(w, width, height) {
 	await w.app.evaluate(
@@ -69,7 +75,7 @@ const MEASURE = () => {
 			weight: getComputedStyle(text).fontWeight,
 			above: previous ? b.top - previous.getBoundingClientRect().bottom : null,
 			below: next ? next.getBoundingClientRect().top - b.bottom : null,
-			action: rect(band.querySelector(".sidebar-add-project, .sidebar-archive-toggle")),
+			action: rect(band.querySelector(".sidebar-add-project")),
 		};
 	};
 	const projects = q('[data-sidebar-section="Projects"] .sidebar-section-head');
@@ -163,20 +169,17 @@ for (const tabs of ["shown", "hidden"]) {
 				assert.equal(control.h, 28, `${tag}: a control in the band is 28 high`);
 				assert.equal(control.y - m.topbar.y, 4, `${tag}: and 4 from the top of the band`);
 			}
-			// The word Namzu is in the 36 band uncut, the pill, dither band and menu are gone. It starts on the rows'
-			// icon slot's left edge; on a Mac the window's buttons take the band's left 80, and it starts 12 after them.
+			// The word Namzu is in the 36 band uncut, the pill, dither band and menu are gone. It follows the header's
+			// buttons, 12 after them.
 			assert.ok(m.brand.y >= m.chrome.y && m.brand.bottom <= m.chrome.bottom, `${tag}: the word Namzu is inside the header band`);
-			assert.equal(m.brandInk, process.platform === "darwin" ? 80 + 12 : 18, `${tag}: where the word starts`);
+			assert.equal(m.brandInk, CLUSTER_END, `${tag}: where the word starts`);
 			assert.equal(m.search.x, m.newConversation.x, `${tag}: Search lines up with New conversation`);
 			assert.equal(m.search.y, m.newConversation.y + m.newConversation.h + 2, `${tag}: Search is one row space under New conversation`);
 			assert.equal(m.gone, 0, `${tag}: no Beta pill, dither band, workspace menu or pixel wordmark in the sidebar`);
-			// C. The title (the bar's own; the strip has its tabs) starts after the left cluster: 12 in, its
-			// 28 controls 4 apart, 12 after. A Mac has three controls: the application menu, the fourth one
-			// elsewhere, is in the Mac's own menu bar.
-			const controls = process.platform === "darwin" ? 3 : 4;
-			const afterCluster = 12 + controls * 28 + (controls - 1) * 4 + 12;
-			if (tabs === "hidden") assert.equal(m.titleX - m.workspace.x, afterCluster, `${tag}: the title starts 12 after the left cluster`);
-			else assert.equal(m.tab.x - m.workspace.x, afterCluster, `${tag}: the first tab starts 12 after the left cluster`);
+			// C. The header's buttons lie over the open sidebar's band, so the title (the bar's own; the strip has
+			// its tabs) starts 12 after the sidebar's edge.
+			if (tabs === "hidden") assert.equal(m.titleX - m.workspace.x, 12, `${tag}: the title starts 12 after the sidebar`);
+			else assert.equal(m.tab.x - m.workspace.x, 12, `${tag}: the first tab starts 12 after the sidebar`);
 
 			// D. Rows: 32 high (a conversation row 28), 2 apart (conversations 2), the box from x 8 to x 277, every label at x 44, the slot at x 18.
 			const rowRight = m.sidebar.right - 1 - 10;
@@ -287,7 +290,7 @@ test("the selected row is 16 percent of the text colour in the light theme too",
 	}
 });
 
-test("the collapsed rail is 48 wide with the two bands and the same foot line", { timeout: 280000 }, async () => {
+test("a closed sidebar takes no room, and over the page it keeps the header band and the same foot line", { timeout: 280000 }, async () => {
 	const w = await createWorld({ tabs: "hidden", rules: RULES });
 	let failed = true;
 	try {
@@ -301,33 +304,22 @@ test("the collapsed rail is 48 wide with the two bands and the same foot line", 
 		await w.page.getByRole("button", { name: "Toggle sidebar" }).click();
 		await expect(w.page.locator(".app")).toHaveAttribute("data-sidebar-collapsed", "true", { timeout: T });
 		await settled(w);
-		const rail = await w.page.evaluate(() => {
-			const r = (el) => { const b = el.getBoundingClientRect(); return { x: b.left, y: b.top, w: b.width, h: b.height, right: b.right, bottom: b.bottom }; };
-			const top = document.querySelector(".topbar").getBoundingClientRect();
-			return {
-				rail: r(document.querySelector(".navigation-rail")),
-				band: r(document.querySelector(".rail-band")),
-				foot: r(document.querySelector(".rail-foot")),
-				bandButtons: [...document.querySelectorAll(".rail-band button")].map(r),
-				footButtons: [...document.querySelectorAll(".rail-foot button")].map(r),
-				topbarBottom: top.bottom,
-				footLine: getComputedStyle(document.querySelector(".rail-foot")).borderTopWidth,
-			};
-		});
-		assert.equal(Math.round(rail.rail.w), 48, "the rail is 48 wide");
-		assert.equal(rail.band.h, 36, "its header band is 36 high");
-		assert.equal(rail.band.bottom, rail.topbarBottom, "and ends where the main header does");
-		assert.equal(rail.foot.h, 45, "its foot is 45 high");
-		assert.equal(rail.foot.y, open.foot.y, "and its line is at the sidebar foot's y, so the lines meet across the window");
-		assert.equal(rail.foot.bottom, open.windowHeight, "it ends the window");
-		assert.equal(rail.footLine, "1px", "with a 1px line");
-		assert.ok(rail.bandButtons.length >= 1 && rail.footButtons.length >= 1, "a button sits in each band");
-		for (const b of [...rail.bandButtons, ...rail.footButtons]) assert.deepEqual([b.w, b.h], [28, 28], "a button in a band is 28");
-		// On a Mac the window's own buttons are drawn over the band, so the button takes the first row under it.
-		if (process.platform === "darwin")
-			assert.equal(rail.bandButtons[0].y, rail.band.bottom, "the New conversation button starts where the band ends");
-		else assert.equal(rail.bandButtons[0].y - rail.band.y, 4, "the New conversation button is 4 from the top of its band");
-		assert.equal(rail.footButtons[0].y - rail.foot.y, 9, "the Settings button is 8 under the foot's line");
+		await expect(w.page.locator(".navigation-rail, .rail-band, .rail-foot")).toHaveCount(0);
+		const closed = await w.page.evaluate(MEASURE);
+		assert.equal(closed.workspace.x, 0, "the closed sidebar takes no room");
+		assert.equal(closed.topbar.h, 36, "the main header is 36 high");
+		assert.equal(closed.titleX, CLUSTER_END, "the title starts 12 after the header's buttons");
+
+		// Over the page it starts under the header, so nothing in it is drawn under the window's own buttons.
+		await peekSidebar(w);
+		await settled(w);
+		const over = await w.page.evaluate(MEASURE);
+		assert.equal(over.workspace.x, 0, "over the page, the sidebar moves nothing");
+		assert.equal(over.sidebar.x, 0);
+		assert.equal(over.sidebar.y, over.topbar.bottom, "it starts where the main header ends");
+		assert.equal(over.newConversation.y - over.chrome.bottom, 8, "the first row starts 8 under its own band");
+		assert.equal(over.foot.y, open.foot.y, "and its foot line is where the docked sidebar's is");
+		checkSidebar(over, "closed, over the page");
 		failed = false;
 	} finally {
 		await dispose(w, { failed });

@@ -5,7 +5,7 @@ import { type TokenUsage, mergeTokenUsage } from '../types/common/index.js'
 import { ProviderError, classifyProviderError, neverSent } from '../types/provider/errors.js'
 import type { LLMProvider, StreamChunk } from '../types/provider/index.js'
 import { cancelCauseOf } from '../types/session/cancel-cause.js'
-import { isProviderRequestError } from './errors.js'
+import { isProviderRequestError, isUnusableBilledReply } from './errors.js'
 import { isStepStopped } from './step-stopped.js'
 
 export class TokenBudgetAdmissionError extends ProviderError {
@@ -142,7 +142,13 @@ export function withTokenBudget(provider: LLMProvider, budget: SessionTokenBudge
 		} catch (error) {
 			// A typed rejection before any generation differs from a lost reply.
 			// In particular a context-overflow retry must not reset or poison spend.
-			if (
+			//
+			// A reply the provider finished and then declared unusable reported all
+			// it spent: that request is closed on it, not left as unknown spend.
+			if (usage !== undefined && isUnusableBilledReply(error)) {
+				await budget.finishRequest(requestId, usage)
+				completed = true
+			} else if (
 				!contacted ||
 				(!abandoned &&
 					!outputObserved &&

@@ -306,7 +306,8 @@ export interface BackgroundJobRegistryRef {
 	 * Take over a process the caller already started and is waiting on, so a
 	 * foreground command that outran its timeout can keep running as a job
 	 * instead of being killed. Optional: a host without it (or a sandboxed
-	 * turn) keeps the kill. Throws when the owner is at its job cap.
+	 * turn) keeps the kill. A throw keeps the kill too; this host's registry
+	 * does not throw for its job cap here, since the command already runs.
 	 */
 	adopt?(params: {
 		command: string
@@ -333,6 +334,33 @@ export interface BackgroundJobRegistryRef {
 	 * without waiting.
 	 */
 	awaitStarted?(id: string): Promise<{ readonly error?: string }>
+	/**
+	 * Start a line in a pseudo-terminal, so input can be written into it while it
+	 * runs. Optional: only a host that can open terminals offers it, and a
+	 * sandboxed turn does not. Rejects when no terminal can be opened or the
+	 * owner is at its job cap. Nothing is started then.
+	 */
+	openTerminal?(params: {
+		command: string
+		workingDirectory: string
+		/** A stop that lands while the terminal is being made ready starts nothing. */
+		signal?: AbortSignal
+	}): Promise<import('../job/index.js').TerminalCommand>
+	/**
+	 * Write into a running job's terminal, exactly the bytes given. Rejects when
+	 * the job has ended, when it has no terminal (Ctrl-C still interrupts it),
+	 * and when the terminal is hiding what is typed, as at a password prompt.
+	 */
+	writeInput?(id: string, data: string, signal?: AbortSignal): Promise<void>
+	/** Output the model has not been given yet, from this or an earlier call. */
+	readUnread?(id: string): {
+		chunk: string
+		droppedBytes: number
+		status: string
+		exitCode?: number
+		signal?: string
+		error?: string
+	}
 	read(
 		id: string,
 		opts?: { fromOffset?: number },
@@ -680,6 +708,14 @@ export interface ToolDispatchOptions {
 		readonly input: unknown
 		readonly toolUseId: string
 	}) => Promise<string | undefined>
+	/**
+	 * Check and review this call as a call the model made is checked and reviewed:
+	 * the same preparation, rules, hooks, permission mode and question to the
+	 * person, instead of refusing whatever no rule allows. The other options
+	 * above are not read for such a call. Where the turn has no review to offer,
+	 * the call is decided as without this.
+	 */
+	readonly review?: boolean
 }
 
 export interface ToolContext {

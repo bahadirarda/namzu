@@ -258,7 +258,7 @@ test("Customize actions: upload, create, copy, edit and remove a skill and add a
 		await confirm.getByRole("button", { name: "Remove", exact: true }).click();
 		// The notice comes once the engine says it is removed; while the dialog is up the page behind it is
 		// hidden from roles, so a missing row alone says nothing yet.
-		await expect(w.page.getByText("Removed trip-helper. A copy is kept in Namzu's backups.", { exact: true })).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Removed trip-helper.", { exact: true })).toBeVisible({ timeout: T });
 		await expect(confirm).toHaveCount(0);
 		await expect(page(w).getByRole("button", { name: "Open trip-helper" })).toHaveCount(0, { timeout: T });
 		assert.ok(!existsSync(join(w.home, "skills", "trip-helper")), "the skill folder is gone");

@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { findDangerousPowerShell } from '../../authorization/powershell-dangerous.js'
 import { type PowerShellEdition, lexPowerShellLine } from '../../authorization/powershell-lexer.js'
 import { isReadOnlyPowerShellLine } from '../../authorization/powershell-readonly.js'
+import { STOPPED_CALL_ADVICE } from '../../compaction/dangling.js'
 import { appendDirsToPath } from '../../plugin/bin-path.js'
 import { genericLabel } from '../../registry/tool/presentation.js'
 import type { ToolDefinition } from '../../types/tool/index.js'
@@ -32,6 +33,7 @@ import {
 	FOREGROUND_HANDOFF_AFTER_MS,
 	LEFT_RUNNING_NOTICE,
 	MAX_BASH_TIMEOUT_MS,
+	NOTHING_PRINTED_YET,
 	backgroundStartedMessage,
 	backgroundTasksDisabled,
 	commandFacts,
@@ -117,7 +119,7 @@ export function powershellToolDescription(
 		powershellEditionBlock(edition),
 		COMMON_RULES,
 		tools,
-		`Fill in \`description\` on every call of this tool only. run_in_background keeps the command running across turns and wakes you when it exits; do not poll its output file. A foreground wait of ${LONG_SLEEP_SECONDS} seconds or more is blocked. ${COMMAND_HAS_NO_INPUT}`,
+		`Fill in \`description\` on every call of this tool only. run_in_background keeps the command running across turns and wakes you when it exits; do not poll its output file. Do not wait with a long foreground Start-Sleep; to wait for a condition, run a loop that checks it with run_in_background. ${COMMAND_HAS_NO_INPUT}`,
 	].join(' ')
 }
 
@@ -230,10 +232,7 @@ const PowerShellToolBase = defineTool({
 		})
 		const floor = dangerReason(input.command, base)
 		if (floor !== undefined) return { error: powershellDangerousRefusal(input.command, floor) }
-		if (!context.backgroundJobs || backgroundTasksDisabled() || input.run_in_background)
-			return undefined
-		const longSleep = powershellLongSleep(input.command)
-		return longSleep === null ? undefined : { error: powershellSleepRefusal(longSleep) }
+		return undefined
 	},
 	permissions: ['shell_execute'],
 	readOnly: (input: PowerShellInput) => inputIsReadOnly(input),
@@ -291,12 +290,6 @@ const PowerShellToolBase = defineTool({
 					subject: POWERSHELL_TOOL_NAME,
 					note: `This command ${refused.replace(/^it /, '')}.`,
 				},
-			}
-		}
-		if (!input.run_in_background && context.backgroundJobs && !backgroundTasksDisabled()) {
-			const longSleep = powershellLongSleep(input.command)
-			if (longSleep !== null) {
-				return { success: false, output: '', error: powershellSleepRefusal(longSleep) }
 			}
 		}
 		if (input.run_in_background && backgroundTasksDisabled()) {
@@ -371,7 +364,7 @@ const PowerShellToolBase = defineTool({
 			}
 		}
 
-		const onOutput = shellProgress(context.report)
+		const onOutput = shellProgress(context.report, context.abortSignal)
 		const inherited = scrubInheritedEnv()
 		const adopt = context.backgroundJobs?.adopt?.bind(context.backgroundJobs)
 		const adoptLabel = input.description?.replace(/\s+/gu, ' ').trim() || undefined
@@ -425,11 +418,9 @@ const PowerShellToolBase = defineTool({
 				maxBuffer: DEFAULT_BASH_MAX_BUFFER_BYTES,
 				signal: context.abortSignal,
 				onOutput,
-				...(canHandOff && !startsWithPowerShellSleep(input.command)
-					? { onTimeout: adoptRunning }
-					: {}),
 				...(canHandOff
 					? {
+							onTimeout: adoptRunning,
 							adopt: adoptRunning,
 							...(offer
 								? {
@@ -454,7 +445,7 @@ const PowerShellToolBase = defineTool({
 				return {
 					success: true,
 					output: [
-						formatShellOutput(stdout, stderr),
+						formatShellOutput(stdout, stderr) || NOTHING_PRINTED_YET,
 						timedOut || backgroundedBy === undefined
 							? movedToBackgroundMessage(backgroundedJobId, input.timeout)
 							: handedOffMessage(backgroundedJobId, backgroundedBy),
@@ -541,7 +532,7 @@ const PowerShellToolBase = defineTool({
 					...(failure.signal ? { signal: failure.signal } : {}),
 				},
 				error: timedOut
-					? `Command timed out after ${input.timeout}ms. Any output it produced before the deadline is above.`
+					? `Command timed out after ${input.timeout}ms. Any output it produced before the deadline is above.${timeLimitNote(input)}`
 					: exitCode !== undefined
 						? `Command exited with code ${exitCode}`
 						: failure.message.startsWith('Command failed')
@@ -569,19 +560,17 @@ const PowerShellToolBase = defineTool({
 	},
 })
 
-/** A command that is only waiting has nothing to keep running when its time is up. */
-function startsWithPowerShellSleep(command: string): boolean {
-	const lexed = lexPowerShellLine(command, { edition: '7' })
-	const first = lexed.commands[0]?.words[0]?.value.toLowerCase()
-	return first === 'start-sleep' || first === 'sleep'
-}
-
 /** What the model is told when a long wait is refused. */
 export function powershellSleepRefusal(what: string): string {
 	return `${longSleepRefusal(what).replace(
 		'run a background until-loop (`until <check>; do sleep 2; done`)',
 		'run a background loop (`while (-not (Test-Path x)) { Start-Sleep 2 }`)',
 	)}`
+}
+
+/** What a command the time limit killed adds: what it had done stands, unless it only reads. */
+function timeLimitNote(input: PowerShellInput): string {
+	return inputIsReadOnly(input) ? '' : ` ${STOPPED_CALL_ADVICE}`
 }
 
 /**

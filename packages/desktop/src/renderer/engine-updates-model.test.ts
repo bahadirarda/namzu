@@ -15,7 +15,7 @@ import {
 } from './engine-updates-model.js'
 import { EngineUpdateRows } from './engine-updates-section.js'
 import { EngineChip, EnginePanel } from './harness-picker.js'
-import { NavigationRail } from './navigation-rail.js'
+import { SidebarFoot } from './navigation-rail.js'
 import { EngineUpdatesContext, type EngineUpdatesControls } from './use-engine-updates.js'
 
 const codex: EngineUpdateItem = {
@@ -424,7 +424,7 @@ describe('the rows in Settings', () => {
 })
 
 // .changeset/desktop-programs-are-not-updates.md: a newer version of a program is not announced.
-describe('the rail and a program that is behind', () => {
+describe('the sidebar foot and a program that is behind', () => {
 	const rail = (
 		engines: EngineUpdatesControls | undefined,
 		update?: UpdateState,
@@ -433,9 +433,8 @@ describe('the rail and a program that is behind', () => {
 		renderToStaticMarkup(
 			provided(
 				engines,
-				createElement(NavigationRail, {
+				createElement(SidebarFoot, {
 					section: 'home',
-					onHome: () => {},
 					onSettings: () => {},
 					...(onOpenUpdates ? { onOpenUpdates } : {}),
 					update: update ? { state: update, onOpen: () => {}, onCheck: () => {} } : undefined,
@@ -457,7 +456,7 @@ describe('the rail and a program that is behind', () => {
 	it('leaves the app’s own restart as the one mark', () => {
 		const markup = rail(controls(state(codex)), { status: 'ready', version: '0.2.0' })
 		expect(markup).toContain('aria-label="Restart to update. Namzu 0.2.0 is ready"')
-		expect(markup.match(/data-update="true"/g)).toHaveLength(1)
+		expect(markup.match(/data-update-notice=/g)).toHaveLength(1)
 		expect(markup).not.toContain('Codex CLI')
 	})
 })

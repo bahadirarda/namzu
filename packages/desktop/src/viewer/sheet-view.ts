@@ -1,5 +1,7 @@
+import { findInText } from '../renderer/conversation-find-text.js'
 import { chartRect } from './chart-layout.js'
 import { DARK, LIGHT, renderChartSvg } from './chart-svg.js'
+import { type Finder, attachFind } from './find.js'
 import { type Book, COLUMN_HEADER_HEIGHT, ROW_HEADER_WIDTH, cutNote } from './sheet-data.js'
 
 /** Sum of the sizes of the first `count` lines, honouring per-line overrides. */
@@ -109,6 +111,39 @@ function overlayCharts(
 	return place
 }
 
+/** One cell that holds the words, by sheet and place. */
+type CellMatch = { sheetId: string; row: number; column: number }
+
+/**
+ * The cells that hold `query`, sheet by sheet and row by row, read as the grid shows them; `shown`
+ * gives the grid's own text of a cell whose stored value is not what is on screen.
+ */
+function cellsHolding(
+	book: Book,
+	query: string,
+	shown: (cell: CellMatch) => string | undefined,
+): CellMatch[] {
+	const found: CellMatch[] = []
+	for (const sheetId of book.workbook.sheetOrder) {
+		const sheet = book.workbook.sheets[sheetId]
+		if (!sheet) continue
+		for (const [rowKey, line] of Object.entries(sheet.cellData)) {
+			const row = Number(rowKey)
+			if (sheet.rowData[row]?.hd) continue
+			for (const [columnKey, cell] of Object.entries(line)) {
+				const column = Number(columnKey)
+				if (sheet.columnData[column]?.hd) continue
+				if (cell.v === undefined && !cell.f) continue
+				const place = { sheetId, row, column }
+				const formatted = cell.f || (cell.t === 2 && cell.s && book.workbook.styles[cell.s]?.n)
+				const text = (formatted ? shown(place) : undefined) ?? String(cell.v ?? '')
+				if (findInText(text, query).length > 0) found.push(place)
+			}
+		}
+	}
+	return found
+}
+
 /**
  * Draws a workbook with a read-only grid: sheet tabs along the bottom, a name box and a formula
  * bar for the selected cell, column letters and row numbers. The grid only draws the cells in view,
@@ -158,6 +193,55 @@ export async function showGrid(host: HTMLElement, book: Book, dark: boolean): Pr
 		book.workbook as unknown as Parameters<typeof univerAPI.createWorkbook>[0],
 	)
 	univerAPI.getActiveWorkbook()?.setEditable(false)
+	const rangeAt = ({ sheetId, row, column }: CellMatch) => {
+		const sheet = univerAPI.getActiveWorkbook()?.getSheetBySheetId(sheetId)
+		return sheet ? { sheet, range: sheet.getRange(row, column) } : undefined
+	}
+	let matches: CellMatch[] = []
+	const finder: Finder = {
+		find(query) {
+			matches = cellsHolding(book, query, (cell) => {
+				try {
+					return rangeAt(cell)?.range.getDisplayValue()
+				} catch {
+					return undefined
+				}
+			})
+			return matches.length
+		},
+		// The grid is a canvas: the cell found is the one selected.
+		show(index) {
+			const match = matches[index]
+			const at = match && rangeAt(match)
+			if (!match || !at) return
+			const workbook = univerAPI.getActiveWorkbook()
+			if (workbook?.getActiveSheet().getSheetId() !== match.sheetId)
+				workbook?.setActiveSheet(at.sheet)
+			at.range.activate()
+			// Whole inside what shows; the last row and column of it may be cut.
+			const inView = () => {
+				const seen = at.sheet.getVisibleRange()
+				return Boolean(
+					seen &&
+						match.row >= seen.startRow &&
+						match.row < seen.endRow &&
+						match.column >= seen.startColumn &&
+						match.column < seen.endColumn,
+				)
+			}
+			if (inView()) return
+			// A little of what comes before stays in view; near the start the sheet stays at it.
+			at.sheet.scrollToCell(
+				match.row < 10 ? 0 : match.row - 3,
+				match.column < 4 ? 0 : match.column - 1,
+			)
+			if (!inView()) at.sheet.scrollToCell(match.row, match.column)
+		},
+		clear() {
+			matches = []
+		},
+	}
+	attachFind(finder, 'Find in sheet')
 	if (book.charts && Object.keys(book.charts).length > 0) {
 		let zoom = 1
 		const read = () => {

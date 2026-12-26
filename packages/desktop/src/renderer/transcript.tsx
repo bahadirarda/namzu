@@ -17,6 +17,7 @@ import { type ThreadState, type TimelineEntry, threadPhase } from '../shared/pro
 import type { ChatMessage } from '../shared/protocol.js'
 import { replyTextOf } from '../shared/reply.js'
 import type { ScheduleResultAnswer } from '../shared/schedule-protocol.js'
+import type { TranscriptDetail } from '../shared/settings-protocol.js'
 import { THREAD_NEWS_HINT, type ThreadNews, threadNewsLine } from '../shared/thread-news.js'
 import {
 	type ActivityActions,
@@ -38,18 +39,17 @@ import { FinishedWorkRow } from './finished-work-row.js'
 import { FoldChevron } from './fold-chevron.js'
 import { describeFailure, withoutSavedClaim } from './friendly-errors.js'
 import { ChevronRightIcon } from './icons.js'
-import { watchCutLabel } from './label-cut.js'
 import { useMessageRows } from './message-rows.js'
 import { Message, MessageContent, MessageFooter, timeDescription, timeRoleOf } from './message.js'
 import { TurnOutputs, useTurnOutputCards } from './output-card.js'
 import { PalMessageReceipts, palMessageSends } from './pal-message-receipts.js'
-import type { PendingMessages } from './pending-messages.js'
-import { type PendingActions, PendingTail } from './pending-tail.js'
 import { PersonText } from './person-text.js'
 import { PlanBox, PlanRow, PlanTouched } from './plan-row-view.js'
 import { isTaskEntry, isToolLoadEntry, latestPlanTurn } from './plan-row.js'
 import { ProviderNameContext } from './provider-name-context.js'
+import { RenderBoundary } from './render-boundary.js'
 import { renderedEqual } from './rendered-equal.js'
+import { RepeatRow, repeatGroups } from './repeat-run.js'
 import { ReplyAnnouncement } from './reply-announcement.js'
 import { useSavedToolOutput } from './saved-tool-output.js'
 import { scheduleCreatedOfTool } from './schedule-review-card-model.js'
@@ -60,6 +60,7 @@ import { ThreadSuggestions, suggestionState, suggestionsIn } from './thread-sugg
 import { ReplyArrivalContext } from './throttled-text.js'
 import { toolTranscriptPresentation } from './tool-transcript-presentation.js'
 import { ToolTranscriptRow, actionIcon, countedLines } from './tool-transcript-row.js'
+import { RowChoicesContext, useTranscriptDetail } from './transcript-detail.js'
 import {
 	actionRunKind,
 	actionRunLabel,
@@ -89,23 +90,28 @@ import {
 	narrationBeingWritten,
 	runParts,
 	sendingSince,
+	subagentAtWork,
 	transcriptEntryKey,
 	turnActiveMs,
+	turnActivityLabel,
 	turnCompleted,
+	useLineWords,
 	useSlowReply,
-	useStepDwell,
 	useTranscriptEntryMotion,
 	useTranscriptPhaseMotion,
 	writingMessage,
+	writtenLabel,
 } from './transcript-motion.js'
 import { attentionFlags, turnAttention } from './turn-attention.js'
 import { turnChanges } from './turn-changes.js'
+import { type ModelFacts, turnChoiceLines } from './turn-choice-lines.js'
 import { SentHeadingContext, TurnHeading, TurnHeadingContext, sentWho } from './turn-heading.js'
 import { refusalNote, savingNote } from './turn-note-text.js'
 import { AttentionFlags, TurnOutcomeLine, visibleOutcome } from './turn-outcome-line.js'
 import { TurnRecovery } from './turn-recovery.js'
 import { Button } from './ui/button.js'
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from './ui/collapsible.js'
+import { withWaitingCalls } from './waiting-calls.js'
 import { WorkMark } from './work-mark.js'
 import { WorkflowEndLine } from './workflow-run-card.js'
 import { type WorkDisclosureChoices, workDisclosureKey } from './workspace-presentation.js'
@@ -120,13 +126,19 @@ function replySettled(
 ): boolean {
 	return (
 		message?.status !== 'pending' &&
-		(!thread.running ||
-			entry.turn !== thread.turn ||
-			!!thread.turns[entry.turn]?.stopReason ||
+		(turnOver(thread, entry) ||
 			// A correction delivered since has parted it from what is still being written, so its
 			// action row is there before the turn ends and nothing above the correction grows then.
 			correctedAfter(thread, entry))
 	)
+}
+
+/** Whether the turn of this message can no longer add to it, whether or not it was finished. */
+function turnOver(
+	thread: ThreadState,
+	entry: Extract<TimelineEntry, { kind: 'message' }>,
+): boolean {
+	return !thread.running || entry.turn !== thread.turn || !!thread.turns[entry.turn]?.stopReason
 }
 
 function Entry({
@@ -143,7 +155,7 @@ function Entry({
 	disclosure,
 }: {
 	/** Set when the open state of an action's row is kept outside it. */
-	disclosure?: { open: boolean; onOpenChange: (open: boolean) => void }
+	disclosure?: { open?: boolean; onOpenChange: (open: boolean) => void }
 	/** The reply is being written in this entry; `done` once the model has finished the message. */
 	writing?: { done: boolean }
 	/** A thought alone in its fold: the fold's line stands for its head. */
@@ -186,6 +198,20 @@ function Entry({
 	}
 	if (entry.kind === 'reasoning') {
 		const thought = thread.reasoning[entry.id]
+		// A thought read back after a restart kept no text, and says so.
+		if (thought?.kept && !thought.text.trim())
+			return (
+				<section
+					className="reasoning"
+					aria-label="Thinking"
+					data-timeline-turn={entry.turn}
+					data-reasoning-id={entry.id}
+					data-transcript-entry-key={transcriptEntryKey(entry)}
+				>
+					{!headless && <p className="reasoning-head">{thoughtLabel(thought) ?? 'Thought'}</p>}
+					<p>Its text was not saved.</p>
+				</section>
+			)
 		// A redacted block can drive Thinking, but cannot invent a public body.
 		return thought?.text.trim() ? (
 			<section
@@ -199,7 +225,7 @@ function Entry({
 				{!headless && thoughtLabel(thought) && (
 					<p className="reasoning-head">{thoughtLabel(thought)}</p>
 				)}
-				<MessageContent text={thought.text} markdown />
+				<MessageContent text={thought.text} markdown done={thought.endedTime !== undefined} />
 			</section>
 		) : null
 	}
@@ -228,6 +254,9 @@ function Entry({
 					settled={settled}
 					writing={writing !== undefined}
 					done={writing?.done}
+					finished={message.status === 'completed' || turnOver(thread, entry)}
+					diagrams
+					commands
 				/>
 				{message.attachments && (
 					<div className="mt-2">
@@ -270,7 +299,15 @@ function Entry({
 					</MessageContent>
 				)
 			) : (
-				<MessageContent className="message-body" text={message.text} markdown settled={settled} />
+				<MessageContent
+					className="message-body"
+					text={message.text}
+					markdown
+					settled={settled}
+					finished={message.status === 'completed' || turnOver(thread, entry)}
+					diagrams
+					commands
+				/>
 			)}
 			{message.role !== 'user' && message.attachments && (
 				<div className="mt-2">
@@ -337,7 +374,6 @@ export { WorkMark }
 function PhaseLabel({ label, animate, live }: { label: string; animate: boolean; live: boolean }) {
 	const ref = useRef<HTMLSpanElement>(null)
 	useTranscriptPhaseMotion(ref, label, animate, false, live)
-	useEffect(() => (ref.current ? watchCutLabel(ref.current) : undefined), [])
 	return (
 		<span className="transcript-phase-label" ref={ref} aria-hidden="true">
 			<span className="transcript-phase-text">{label}</span>
@@ -371,6 +407,7 @@ function ToolRun({
 	onWorkDisclosureChange?: (key: string, open: boolean) => void
 }) {
 	const [chosenOpen, setChosenOpen] = useState<boolean>()
+	const detail = useTranscriptDetail()
 	const presentations = entries.flatMap((entry) => {
 		const presentation =
 			entry.kind === 'tool' ? toolTranscriptPresentation(thread, entry.id) : undefined
@@ -378,6 +415,15 @@ function ToolRun({
 	})
 	const active = presentations.some((item) => item.state === 'running' || item.state === 'waiting')
 	const live = active || (turnLive && last)
+	// The header speaks of running only while something under it still does, however long the run
+	// stays open to more.
+	const delegation = useContext(ActivityActionsContext)?.delegation
+	const going =
+		active ||
+		(live &&
+			entries.some(
+				(entry) => entry.kind === 'tool' && subagentAtWork(thread, entry.id, delegation?.live),
+			))
 	const states = presentations.map((item) => item.state)
 	const actions = presentations.map(runActionOf)
 	const attention = turnAttention(thread, entries)
@@ -391,16 +437,18 @@ function ToolRun({
 				active,
 				states,
 			)
-		: actionRunLabel(actions, live, false, failures)
+		: actionRunLabel(actions, going, false, failures)
 	// The short line hides some kinds; the tooltip lists them all.
-	const fullLabel = lookups ? label : actionRunLabel(actions, live, true, failures)
+	const fullLabel = lookups ? label : actionRunLabel(actions, going, true, failures)
 	const Icon = actionIcon(actionRunKind(actions))
 	// A run the person watched work stays open when it ends, however long it grew.
 	const watched = useRef(false)
 	if (live) watched.current = true
 	// A failure stays closed: the group's own line and the row say it. A refusal opens to its reason.
 	const defaultOpen =
-		watched.current || runDefaultOpen(live, entries.length, attention.notAllowed > 0)
+		detail === 'everything' ||
+		watched.current ||
+		runDefaultOpen(live, presentations.length, attention.notAllowed > 0)
 	const controlled = !!disclosureKey && !!onWorkDisclosureChange
 	const saved = disclosureKey ? workDisclosures?.[disclosureKey] : undefined
 	// Subagents and background commands are rows of the group they sit in: one more summary row
@@ -410,7 +458,7 @@ function ToolRun({
 		presentations.every((item) => item.kind === 'delegate' || item.shell?.background === true)
 	// Without a header of its own the run is only its rows. The same elements stand either way, so
 	// a row the person opened stays open, with its focus, when the header goes as the reply ends.
-	const bare = groupRows || (sole && !live)
+	const bare = groupRows || (sole && !live && (controlled ? saved : chosenOpen) === undefined)
 	return (
 		<Collapsible
 			className={
@@ -430,6 +478,7 @@ function ToolRun({
 					<span className="tool-label" title={fullLabel}>
 						{label}
 					</span>
+					{states.includes('waiting') && <span className="tool-status">Waiting</span>}
 					<ChevronRightIcon className="disclosure-chevron" aria-hidden="true" />
 				</CollapsibleTrigger>
 			)}
@@ -440,9 +489,19 @@ function ToolRun({
 					// Steps of one kind of work are one card; a list of subagents or background commands is not.
 					data-card={(!groupRows && entries.length > 1) || undefined}
 				>
-					{entries.map((entry) => (
-						<Entry key={entryKey(entry)} entry={entry} thread={thread} quiet />
-					))}
+					{repeatGroups(thread, entries).map((group) => {
+						const rows = group.map((entry) => (
+							<Entry key={entryKey(entry)} entry={entry} thread={thread} quiet />
+						))
+						const first = group[0]
+						return group.length > 1 && first ? (
+							<RepeatRow key={`repeat:${entryKey(first)}`} thread={thread} entries={group}>
+								{rows}
+							</RepeatRow>
+						) : (
+							rows
+						)
+					})}
 				</div>
 			</CollapsiblePanel>
 		</Collapsible>
@@ -481,7 +540,7 @@ function ActivityEntries({
 	turn: number
 	turnLive: boolean
 	/** The one action the fold holds, and whether the person opened its row. */
-	lone?: { id: string; open: boolean; onOpenChange: (open: boolean) => void }
+	lone?: { id: string; open?: boolean; onOpenChange: (open: boolean) => void }
 	/** The fold holds one thought and nothing else. */
 	headless?: boolean
 	/** The fold holds one group of actions (`hasOneGroup`). */
@@ -490,6 +549,17 @@ function ActivityEntries({
 	onWorkDisclosureChange?: (key: string, open: boolean) => void
 }) {
 	const parts = splitActivity(rowEntries(thread, entries))
+	const repeatOf = (group: TimelineEntry[]) => {
+		const first = group[0]
+		const key = first && workDisclosureKey(turn, `repeat:${entryKey(first)}`)
+		return {
+			open: key ? workDisclosures?.[key] : undefined,
+			onOpenChange:
+				key && onWorkDisclosureChange
+					? (open: boolean) => onWorkDisclosureChange(key, open)
+					: undefined,
+		}
+	}
 	const disclosureOf = (entry: TimelineEntry) =>
 		lone && entry.kind === 'tool' && entry.id === lone.id
 			? { open: lone.open, onOpenChange: lone.onOpenChange }
@@ -506,18 +576,42 @@ function ActivityEntries({
 					quiet
 				/>
 			)
-		const first = part.run[0]
+		const actions = part.run.filter((entry) => entry.kind === 'tool')
+		const first = actions[0]
 		if (!first) return null
 		// One action is just its row; the summary starts at two.
-		if (part.run.length === 1)
-			return (
+		if (actions.length === 1)
+			return part.run.map((entry) => (
 				<Entry
-					key={entryKey(first)}
-					entry={first}
+					key={entryKey(entry)}
+					entry={entry}
 					thread={thread}
-					disclosure={disclosureOf(first)}
+					disclosure={disclosureOf(entry)}
 					quiet
 				/>
+			))
+		// Nothing but the same call again and again is one row, not a group of rows. A thought before
+		// them stays its own row.
+		const groups = repeatGroups(thread, part.run)
+		const ran = workDisclosureKey(turn, `run:${entryKey(first)}`)
+		const [calls, ...others] = groups.filter((group) => group[0]?.kind === 'tool')
+		if (calls && !others.length && calls.length === actions.length)
+			return groups.map((group) =>
+				group === calls ? (
+					<RepeatRow
+						key={entryKey(first)}
+						thread={thread}
+						entries={group}
+						{...repeatOf(group)}
+						open={repeatOf(group).open ?? (ran ? workDisclosures?.[ran] : undefined)}
+					>
+						{group.map((entry) => (
+							<Entry key={entryKey(entry)} entry={entry} thread={thread} quiet />
+						))}
+					</RepeatRow>
+				) : (
+					group.map((entry) => <Entry key={entryKey(entry)} entry={entry} thread={thread} quiet />)
+				),
 			)
 		return (
 			<ToolRun
@@ -577,14 +671,19 @@ function hasRunRows(entries: TimelineEntry[], thread: ThreadState): boolean {
 				!isToolLoadEntry(thread, entry) &&
 				!isTaskEntry(thread, entry)
 			)
-		return entry.kind === 'reasoning' && Boolean(thread.reasoning[entry.id]?.text.trim())
+		// Thoughts are only here where they are shown, and notes only where they are folded.
+		if (entry.kind === 'reasoning') return hasThoughtRow(thread, entry.id)
+		return entry.kind === 'message'
 	})
 }
+
+const hasThoughtRow = (thread: ThreadState, id: string): boolean =>
+	Boolean(thread.reasoning[id]?.text.trim() || thread.reasoning[id]?.kept)
 
 /** The rows a fold shows: a thought that kept no words shows none. */
 function drawnEntries(thread: ThreadState, entries: TimelineEntry[]): TimelineEntry[] {
 	return rowEntries(thread, entries).filter(
-		(entry) => entry.kind !== 'reasoning' || Boolean(thread.reasoning[entry.id]?.text.trim()),
+		(entry) => entry.kind !== 'reasoning' || hasThoughtRow(thread, entry.id),
 	)
 }
 
@@ -657,18 +756,22 @@ function TurnActivity({
 	const planOutside = planAt >= 0 && planTurn === turn && thread.tasks.length > 0
 	const slow = useContext(SlowReplyContext)
 	const stopping = useContext(StoppingContext)
-	// Closed unless delegated work keeps it open; a choice the person made always wins.
+	const detail = useTranscriptDetail()
+	const terse = detail === 'answers'
+	// Closed until the person opens it; a choice they made always wins.
 	const [chosenOpen, setChosenOpen] = useState<boolean>()
 	const controlled = !!disclosureKey && !!onWorkDisclosureChange
 	const savedOpen = disclosureKey ? workDisclosures?.[disclosureKey] : undefined
 	// While the turn is live the header is its one line: the step it is on in the kernel's words,
 	// else a named cause, else its name; an open thought is said after the time.
-	const step = liveLine ? liveStep(thread, entries) : undefined
+	// With the work folded away the line says that it goes on, not which step it is at.
+	const step = liveLine && !terse ? liveStep(thread, entries) : undefined
 	// A finished turn with one run says what the whole turn was, then the time apart from it. A run
 	// among several says what that run did, and the last one what the turn came to.
-	const fold = ownsTurnSummary && sole && !live ? foldParts(thread, turn, entries) : undefined
+	const fold =
+		ownsTurnSummary && sole && !live ? foldParts(thread, turn, entries, terse) : undefined
 	const run =
-		liveLine || fold ? undefined : runParts(thread, turn, entries, ownsTurnSummary && !live)
+		liveLine || fold ? undefined : runParts(thread, turn, entries, ownsTurnSummary && !live, terse)
 	const took = fold?.took ?? run?.took
 	const added = fold?.added ?? run?.added
 	const removed = fold?.removed ?? run?.removed
@@ -681,7 +784,7 @@ function TurnActivity({
 	// mark and the clock; this line keeps only what the work was.
 	const retrying = liveLine && thread.providerWait !== undefined
 	const indicator =
-		liveLine && !retrying ? liveIndicator(thread, { step, slow, stopping }) : undefined
+		liveLine && !retrying ? liveIndicator(thread, { step, slow, stopping, terse }) : undefined
 	// Whether this line has shown the mark, until the room it held has closed.
 	const marked = useRef(false)
 	if (indicator) marked.current = true
@@ -690,11 +793,7 @@ function TurnActivity({
 		marked.current = false
 		redraw()
 	}
-	const heldWords = useStepDwell(
-		indicator ? indicator.words : retrying ? step?.label : undefined,
-		indicator?.step === true,
-		`${turn}`,
-	)
+	const heldWords = useLineWords(indicator, `${turn}:${terse}`, retrying)
 	const label = liveLine ? (heldWords ?? 'Working') : ((fold ?? run)?.text ?? '')
 	// The turn's clock leaves out the time it spent waiting for the person.
 	const activeMs = indicator?.clock ? turnActiveMs(thread, turn, now) : undefined
@@ -712,12 +811,24 @@ function TurnActivity({
 		!live &&
 		thread.turns[turn]?.recordedDurationMs !== undefined &&
 		thread.turns[turn]?.startedAt === undefined
-	const delegatedWork =
-		live &&
+	// A call that waits for permission is in view while it does, unless the person shut the line or it
+	// holds too much to show unasked. What opened for it stays open.
+	const openedToAsk = useRef(false)
+	if (
+		liveLine &&
+		!terse &&
+		threadPhase(thread) === 'waiting' &&
+		entries.filter((entry) => entry.kind === 'tool').length <= 8 &&
 		entries.some(
-			(entry) => entry.kind === 'tool' && thread.tools[entry.id]?.childStatus === 'running',
+			(entry) =>
+				entry.kind === 'tool' && toolTranscriptPresentation(thread, entry.id)?.state === 'waiting',
 		)
-	const blockOpen = workBlockOpen(controlled ? savedOpen : chosenOpen, liveLine && delegatedWork)
+	)
+		openedToAsk.current = true
+	const blockOpen = workBlockOpen(
+		controlled ? savedOpen : chosenOpen,
+		detail === 'everything' || (!terse && openedToAsk.current),
+	)
 	const setBlockOpen = (open: boolean) => {
 		if (disclosureKey && onWorkDisclosureChange) onWorkDisclosureChange(disclosureKey, open)
 		else setChosenOpen(open)
@@ -735,35 +846,70 @@ function TurnActivity({
 		only?.kind === 'tool'
 			? {
 					id: only.id,
-					open: (controlled && stepKey ? workDisclosures?.[stepKey] : stepChosen) ?? false,
+					open: controlled && stepKey ? workDisclosures?.[stepKey] : stepChosen,
 					onOpenChange: (open: boolean) => {
 						if (stepKey && onWorkDisclosureChange) onWorkDisclosureChange(stepKey, open)
 						else setStepChosen(open)
 					},
 				}
 			: undefined
-	// One action and nothing else, in a reply that ended well: its row says what the line would say
-	// and opens at once, so no line is drawn over it. A line that shows the time stays.
+	// One action and nothing else: its row says what the line would say and opens at once, so no line
+	// is drawn over it. A reply that ended well only, and there a line that shows the time stays.
+	const single =
+		!terse && only?.kind === 'tool' && isOrdinaryAction(thread, only.id) ? only : undefined
+	// A work line the person shut stays that shut line: no row is drawn in its place.
+	const shut = (controlled ? savedOpen : chosenOpen) === false
 	const loneAction =
-		only?.kind === 'tool' &&
+		single && !shut && (live ? !liveLine : !fold?.duration && turnCompleted(thread, turn))
+			? single
+			: undefined
+	// The same while it is the running work, as long as the line's words would be the action's own:
+	// the row is the line then, with the mark and the turn's time.
+	// Thoughts shown beside it stay their own rows.
+	const beside = shown.filter((entry) => entry.kind !== 'reasoning')
+	const acting = beside.length === 1 && (planAt < 0 || planOutside) ? beside[0] : undefined
+	const liveAction =
+		!terse &&
+		!shut &&
+		liveLine &&
+		acting?.kind === 'tool' &&
+		isOrdinaryAction(thread, acting.id) &&
+		(retrying ||
+			indicator?.step ||
+			indicator?.gap ||
+			(indicator?.mark === 'waiting' &&
+				toolTranscriptPresentation(thread, acting.id)?.state === 'waiting'))
+			? acting
+			: undefined
+	const rowAlone = loneAction ?? liveAction
+	const [repeated, ...more] = only ? [] : repeatGroups(thread, shown)
+	const loneRepeat =
+		!terse &&
+		!shut &&
+		(planAt < 0 || planOutside) &&
+		repeated &&
+		!more.length &&
+		repeated.length > 1 &&
+		repeated.length === shown.length &&
 		!live &&
 		!fold?.duration &&
-		turnCompleted(thread, turn) &&
-		isOrdinaryAction(thread, only.id)
-			? only
+		turnCompleted(thread, turn)
+			? repeated
 			: undefined
 	// The line and the row that replaces it are different elements, so focus inside is carried over.
 	// It is read while the old one is still on screen.
 	const box = useRef<HTMLDivElement>(null)
-	const wasLone = useRef(Boolean(loneAction))
+	const wasLone = useRef(Boolean(rowAlone ?? loneRepeat))
 	const carryFocus = useRef(false)
-	if (loneAction && !wasLone.current)
+	if (Boolean(rowAlone ?? loneRepeat) !== wasLone.current)
 		carryFocus.current = Boolean(box.current?.contains(document.activeElement))
-	wasLone.current = Boolean(loneAction)
+	wasLone.current = Boolean(rowAlone ?? loneRepeat)
 	useLayoutEffect(() => {
 		if (!carryFocus.current) return
 		carryFocus.current = false
-		box.current?.querySelector<HTMLElement>('.tool-trigger')?.focus({ preventScroll: true })
+		box.current
+			?.querySelector<HTMLElement>(wasLone.current ? '.tool-trigger' : '.activity-trigger')
+			?.focus({ preventScroll: true })
 	})
 	const lineTime = savedDuration
 		? 'How long this work took'
@@ -809,7 +955,37 @@ function TurnActivity({
 				<RedirectNotes thread={thread} entries={entries} />
 			</>
 		)
-	if (loneAction)
+	if (loneRepeat) {
+		const key = workDisclosureKey(turn, `repeat:${entryKey(loneRepeat[0] as TimelineEntry)}`)
+		return (
+			<>
+				{planBox}
+				<div ref={box} className="turn-activity turn-activity-lone" data-activity-turn={turn}>
+					<div className="activity-block">
+						<div className="tool-list" data-timeline-turn={turn}>
+							<RepeatRow
+								thread={thread}
+								entries={loneRepeat}
+								title={lineTime}
+								open={key ? workDisclosures?.[key] : undefined}
+								onOpenChange={
+									key && onWorkDisclosureChange
+										? (open) => onWorkDisclosureChange(key, open)
+										: undefined
+								}
+							>
+								{loneRepeat.map((entry) => (
+									<Entry key={entryKey(entry)} entry={entry} thread={thread} quiet />
+								))}
+							</RepeatRow>
+						</div>
+					</div>
+				</div>
+				<RedirectNotes thread={thread} entries={entries} />
+			</>
+		)
+	}
+	if (rowAlone)
 		return (
 			<>
 				{planBox}
@@ -817,23 +993,44 @@ function TurnActivity({
 					ref={box}
 					className="turn-activity turn-activity-lone"
 					data-activity-turn={turn}
+					data-live={liveAction ? '' : undefined}
 					title={lineTime}
 				>
 					<div className="activity-block">
-						<div
-							className="tool-list"
-							data-timeline-turn={loneAction.turn}
-							data-transcript-entry-key={transcriptEntryKey(loneAction)}
-						>
-							<ToolTranscriptRow
-								thread={thread}
-								id={loneAction.id}
-								lineTitle={lineTime}
-								open={loneStep?.open}
-								onOpenChange={loneStep?.onOpenChange}
-								quiet
-							/>
-						</div>
+						{(liveAction ? shown : [rowAlone]).map((entry) =>
+							// Thoughts keep their place before or after the call.
+							entry !== rowAlone ? (
+								<Entry key={entryKey(entry)} entry={entry} thread={thread} quiet />
+							) : (
+								<div
+									key={entryKey(rowAlone)}
+									className="tool-list"
+									data-timeline-turn={rowAlone.turn}
+									data-transcript-entry-key={transcriptEntryKey(rowAlone)}
+								>
+									<ToolTranscriptRow
+										thread={thread}
+										id={rowAlone.id}
+										lineTitle={lineTime}
+										open={loneStep?.open}
+										onOpenChange={loneStep?.onOpenChange}
+										quiet
+										live={
+											liveAction
+												? {
+														mark: indicator && (
+															<WorkMark className="live-mark" state={indicator.mark} />
+														),
+														clock: elapsed && (
+															<span className="turn-activity-elapsed">· {elapsed}</span>
+														),
+													}
+												: undefined
+										}
+									/>
+								</div>
+							),
+						)}
 					</div>
 				</div>
 				<RedirectNotes thread={thread} entries={entries} />
@@ -863,6 +1060,7 @@ function TurnActivity({
 					title={lineTime}
 					data-duration-source={savedDuration ? 'recorded-runtime' : undefined}
 					data-live={liveLine ? '' : undefined}
+					data-shimmer={indicator?.mark === 'running' ? '' : undefined}
 					data-sentence={sentence ? '' : undefined}
 				>
 					<span className="activity-text">
@@ -874,34 +1072,38 @@ function TurnActivity({
 								<WorkMark className="live-mark live-mark-closing" onClosed={unmark} />
 							)
 						)}
-						<PhaseLabel label={label} animate={animate} live={liveLine} />
-						{/* Owner decision (2026-12-06): one time on the line, the turn's total; a running
-						    step has no clock of its own. */}
-						{elapsed && <span className="turn-activity-elapsed">· {elapsed}</span>}
-						{fold?.duration && (
-							<span className="turn-activity-elapsed" aria-hidden="true">
-								· {fold.duration}
-							</span>
-						)}
-						{added || removed ? (
-							<span className="turn-activity-counts">
-								{added ? (
-									<span className="turn-activity-added" data-tone="added">
-										+{added}
-									</span>
-								) : null}
-								{removed ? (
-									<span className="turn-activity-removed" data-tone="removed">
-										−{removed}
-									</span>
-								) : null}
-							</span>
-						) : null}
-						{run?.outcome && (
-							<span className="turn-activity-elapsed" aria-hidden="true">
-								· {run.outcome}
-							</span>
-						)}
+						{/* The words and what goes with them are one piece; the flags wrap under it as a whole
+						    where the two do not fit beside each other. */}
+						<span className="activity-words">
+							<PhaseLabel label={label} animate={animate} live={liveLine} />
+							{/* Owner decision (2026-12-06): one time on the line, the turn's total; a running
+							    step has no clock of its own. */}
+							{elapsed && <span className="turn-activity-elapsed">· {elapsed}</span>}
+							{fold?.duration && (
+								<span className="turn-activity-elapsed" aria-hidden="true">
+									· {fold.duration}
+								</span>
+							)}
+							{added || removed ? (
+								<span className="turn-activity-counts">
+									{added ? (
+										<span className="turn-activity-added" data-tone="added">
+											+{added}
+										</span>
+									) : null}
+									{removed ? (
+										<span className="turn-activity-removed" data-tone="removed">
+											−{removed}
+										</span>
+									) : null}
+								</span>
+							) : null}
+							{run?.outcome && (
+								<span className="turn-activity-elapsed" aria-hidden="true">
+									· {run.outcome}
+								</span>
+							)}
+						</span>
 						<AttentionFlags flags={flags} />
 					</span>
 					<FoldChevron />
@@ -992,32 +1194,39 @@ function LiveStatus({
 	const sentAt = sendingSince(thread)
 	const waiting = phase !== 'idle' && thread.providerWait !== undefined
 	// A wait for the provider is never hidden behind a step's name.
-	const hidden = headerEntries !== undefined && !waiting
+	// A question or a plan that waits has a row that says so: the wait is not said twice.
+	const asked =
+		phase === 'waiting' &&
+		thread.activeToolIds.some((id) => {
+			const tool = thread.tools[id]
+			return tool?.status === 'pending' && isDecisionTool(tool)
+		})
+	const hidden = asked || (headerEntries !== undefined && !waiting)
 	// The running action is named here even under a work header: the header is silent to a screen
 	// reader, so this row says its words, out of sight. Under one it looks where the header looks.
+	const terse = useTranscriptDetail() === 'answers'
 	const step =
-		headerEntries || phase === 'tools'
+		!terse && (headerEntries || phase === 'tools')
 			? liveStep(
 					thread,
 					headerEntries ?? thread.timeline.filter((entry) => entry.turn === thread.turn),
 				)
 			: undefined
-	const indicator = liveIndicator(thread, { step, slow, now, provider, stopping })
+	const indicator = liveIndicator(thread, { step, slow, now, provider, stopping, terse })
 	// A new work header starts with its own step, so this row does not hold the one before.
 	const first = headerEntries?.[0]
-	const words = useStepDwell(
-		indicator.words,
-		indicator.step === true,
-		`${thread.turn}:${first ? entryKey(first) : ''}`,
-	)
+	const words = useLineWords(indicator, `${thread.turn}:${first ? entryKey(first) : ''}:${terse}`)
 	const total =
 		sentAt !== undefined ? Math.max(0, now - sentAt) : turnActiveMs(thread, thread.turn, now)
 	const elapsed =
 		indicator.clock && total !== undefined && total >= SHOWN_ELAPSED_MS
 			? elapsedLabel(total)
 			: undefined
+	// About how much the model has written in this turn, once the clock is up; not while it waits.
+	const written =
+		elapsed && sentAt === undefined && !hidden && !waiting ? writtenLabel(thread) : undefined
 	// The row keeps its last look while its room closes.
-	const look = { words, elapsed, mark: indicator.mark }
+	const look = { words, elapsed, written, mark: indicator.mark, subject: indicator.subject }
 	const last = useRef(look)
 	if (indicator.present) last.current = look
 	const shown = last.current
@@ -1038,6 +1247,7 @@ function LiveStatus({
 			aria-hidden={!indicator.present}
 			inert={!indicator.present}
 			data-words={shown.words ? '' : undefined}
+			data-subject={shown.subject ? '' : undefined}
 			data-transcript-phase={
 				indicator.present ? (sentAt !== undefined ? 'working' : phase) : undefined
 			}
@@ -1045,11 +1255,20 @@ function LiveStatus({
 			{!hidden && <WorkMark state={shown.mark} />}
 			<span className="transcript-visually-hidden">{indicator.present ? spoken : ''}</span>
 			<span className="working-label transcript-phase-label" aria-hidden="true">
-				<span className="transcript-phase-text">{shown.words}</span>
+				<span className="transcript-phase-text">
+					{shown.words}
+					{/* A wait's line wraps as one run of text, so the time stays with the words. */}
+					{waiting && shown.elapsed && !hidden && `\u00a0·\u00a0${shown.elapsed}`}
+				</span>
 			</span>
-			{shown.elapsed && !hidden && (
+			{shown.elapsed && !hidden && !waiting && (
 				<span className="working-elapsed" aria-hidden="true">
 					{shown.elapsed}
+				</span>
+			)}
+			{shown.written && !hidden && (
+				<span className="working-elapsed working-written" aria-hidden="true">
+					· {shown.written}
 				</span>
 			)}
 		</output>
@@ -1175,6 +1394,8 @@ const TurnGroupView = memo(function TurnGroupView({
 	const jobs = useContext(BackgroundJobsContext)
 	// In a project chat each thread a request started is a card under it, not a row in the work.
 	const threadCards = useContext(ThreadCardsContext) !== null
+	const level = useTranscriptDetail()
+	const thoughts = level === 'everything'
 	// A turn whose message the engine never received has no saved reply to try again.
 	const unsentTurn = group.segments.some((segment) =>
 		segment.user.some((entry) => entry.kind === 'message' && thread.messages[entry.index]?.unsent),
@@ -1225,6 +1446,8 @@ const TurnGroupView = memo(function TurnGroupView({
 		jobs?.known ? jobs.jobs : undefined,
 	)
 	const columns = replyColumns({
+		thoughts,
+		terse: level === 'answers',
 		group,
 		thread,
 		separators,
@@ -1310,6 +1533,7 @@ const TurnGroupView = memo(function TurnGroupView({
 						{!live && <TurnOutcomeLine outcome={visibleOutcome(thread, group.lastTurn)} />}
 						{failure && (
 							<TurnRecovery
+								past
 								failures={[{ ...failure, actions: retry ? ['try-again'] : [] }]}
 								time={clock?.at === 'turn' ? clock.time : undefined}
 								retrySavedMessage={retry}
@@ -1350,14 +1574,18 @@ function turnRuns(
 	thread: ThreadState,
 	/** Threads a request started are cards of their own, taken out of the work. */
 	threadCards: boolean,
+	/** Only the most detailed level draws the model's thoughts. */
+	thoughts: boolean,
 ) {
 	const works = group.segments.map((segment) => {
 		const started = threadCards ? startedThreads(segment.activity, thread) : []
 		const suggested = threadCards ? suggestionsIn(segment.activity, thread) : []
-		if (started.length === 0 && suggested.length === 0)
-			return { started, suggested, entries: segment.activity }
+		const work = thoughts
+			? segment.activity
+			: segment.activity.filter((entry) => entry.kind !== 'reasoning')
+		if (started.length === 0 && suggested.length === 0) return { started, suggested, entries: work }
 		const carded = new Set([...started, ...suggested].map((item) => item.entry))
-		return { started, suggested, entries: segment.activity.filter((entry) => !carded.has(entry)) }
+		return { started, suggested, entries: work.filter((entry) => !carded.has(entry)) }
 	})
 	const turnOf = (segment: (typeof group.segments)[number]) => segment.turn ?? group.turn
 	const folded = works.map((work) => hasRunRows(work.entries, thread))
@@ -1389,6 +1617,30 @@ function turnRuns(
 	return { works, folded, turnOf, summarises, answeredAfter }
 }
 
+/** Whether the latest turn's work line, or a question or plan row of it, says it was stopped. */
+function saysStopped(
+	thread: ThreadState,
+	groups: readonly TurnGroupProps['group'][],
+	threadCards: boolean,
+	detail: TranscriptDetail,
+): boolean {
+	const line = turnActivityLabel(thread, thread.turn).startsWith('Stopped')
+	return groups.some((group) => {
+		if (group.lastTurn < thread.turn) return false
+		const runs = turnRuns(group, thread, threadCards, detail === 'everything')
+		return group.segments.some(
+			(segment, index) =>
+				runs.turnOf(segment) === thread.turn &&
+				((line && runs.folded[index]) ||
+					segment.answer.some(
+						(entry) =>
+							entry.kind === 'tool' &&
+							toolTranscriptPresentation(thread, entry.id)?.label.startsWith('Stopped'),
+					)),
+		)
+	})
+}
+
 /**
  * A turn as the person reads it: their messages, and between them one column of everything the
  * assistant did and said. Work folds, cards and every piece of reply text sit in that one column,
@@ -1412,8 +1664,12 @@ function replyColumns({
 	onWorkDisclosureChange,
 	onOpenPalInbox,
 	threadCards,
+	thoughts,
+	terse,
 	within,
 }: {
+	/** Only the answers are shown: progress notes are folded into the work. */
+	terse: boolean
 	within?: TurnGroupProps['within']
 	group: TurnGroupProps['group']
 	thread: ThreadState
@@ -1432,6 +1688,8 @@ function replyColumns({
 	onOpenPalInbox?: (palName: string) => void
 	/** Draw the threads a request started as cards under it, outside the folded work. */
 	threadCards: boolean
+	/** Draw the model's thoughts among the steps. */
+	thoughts: boolean
 }): TranscriptColumn[] {
 	const clockEntry = clock?.at === 'answer' ? clock.entry : undefined
 	const streamingMessage = narrationBeingWritten(thread)
@@ -1450,7 +1708,12 @@ function replyColumns({
 		if (side === 'assistant' && last?.side === side) last.pieces.push(piece)
 		else columns.push({ side, key: piece.key, pieces: [piece] })
 	}
-	const { works, folded, turnOf, summarises, answeredAfter } = turnRuns(group, thread, threadCards)
+	const { works, folded, turnOf, summarises, answeredAfter } = turnRuns(
+		group,
+		thread,
+		threadCards,
+		thoughts,
+	)
 	group.segments.forEach((segment, index) => {
 		const segmentTurn = turnOf(segment)
 		const segmentKey = segment.user[0]
@@ -1482,6 +1745,9 @@ function replyColumns({
 		const work = works[index] as (typeof works)[number]
 		const drawsPlan = segment.activity.some((entry) => entry === planEntries.get(segmentTurn))
 		const redirected = redirectNotes(thread, work.entries).length > 0
+		const anchor =
+			(terse ? segment.activity.find((entry) => entry.kind !== 'message') : undefined) ??
+			segment.activity[0]
 		if (folded[index] || drawsPlan || redirected)
 			push('assistant', {
 				key: `${segmentKey}:activity`,
@@ -1491,11 +1757,7 @@ function replyColumns({
 						thread={thread}
 						turn={segmentTurn}
 						entries={work.entries}
-						disclosureKey={
-							segment.activity[0]
-								? workDisclosureKey(segmentTurn, entryKey(segment.activity[0]))
-								: undefined
-						}
+						disclosureKey={anchor ? workDisclosureKey(segmentTurn, entryKey(anchor)) : undefined}
 						workDisclosures={workDisclosures}
 						onWorkDisclosureChange={onWorkDisclosureChange}
 						ownsTurnSummary={summarises(index)}
@@ -1703,7 +1965,7 @@ function turnGroupPropsEqual(previous: TurnGroupProps, next: TurnGroupProps): bo
 }
 
 export function Transcript({
-	thread,
+	thread: given,
 	delegation,
 	sessionId,
 	animate = false,
@@ -1727,10 +1989,6 @@ export function Transcript({
 	onContinueStopped,
 	stopShownBelow = false,
 	dateSeparators = true,
-	pending,
-	pendingActions,
-	pendingEditing = null,
-	onPendingEditingChange,
 	scheduledResults,
 	scheduledResultsProblem,
 	onOpenScheduledRun,
@@ -1738,8 +1996,11 @@ export function Transcript({
 	requestObserved = true,
 	stopping = false,
 	messageNavigation = true,
+	modelFacts,
 }: {
 	thread: ThreadState
+	/** The names behind model ids, for the line where the model or effort changed. */
+	modelFacts?: ModelFacts
 	/**
 	 * Whether Up and Down move between this transcript's messages. A transcript that is one page of
 	 * a longer one leaves them alone: the pages share a scroller and each would number all of them.
@@ -1795,15 +2056,6 @@ export function Transcript({
 	stopShownBelow?: boolean
 	dateSeparators?: boolean
 	/**
-	 * Messages typed while a reply runs and not read yet, drawn after the last message and above the
-	 * working row. They are not part of the conversation's history until the model receives them.
-	 */
-	pending?: PendingMessages
-	pendingActions?: PendingActions
-	/** The waiting message being edited in place, if any. */
-	pendingEditing?: string | null
-	onPendingEditingChange?: (id: string | null) => void
-	/**
 	 * Results scheduled tasks posted here, oldest first. Each is drawn before the first turn that
 	 * began after it; none is a message of the conversation.
 	 */
@@ -1814,6 +2066,8 @@ export function Transcript({
 }) {
 	const readSavedOutput = useSavedToolOutput(sessionId)
 	const ref = useRef<HTMLDivElement>(null)
+	// A call that waits for permission has a row before the engine draws one.
+	const thread = useMemo(() => (past ? given : withWaitingCalls(given)), [given, past])
 	useTranscriptEntryMotion(ref, thread, animate)
 	useMessageRows(ref, !past && messageNavigation)
 	// Set after a drawing of the conversation as it stands, so only what arrives after it is paced
@@ -1865,7 +2119,9 @@ export function Transcript({
 		!past && !thread.running && !sending && thread.stopReason !== 'abandoned'
 			? turnNotice(thread, closedWhileRunning)
 			: undefined
-	const groups = transcriptTurns(thread)
+	const detail = useTranscriptDetail()
+	const rowChoices = useRef(new Map<string, boolean>())
+	const groups = transcriptTurns(thread, { foldNotes: detail === 'answers' })
 	const { timeline, tools } = thread
 	const planTurn = useMemo(() => latestPlanTurn({ timeline, tools }), [timeline, tools])
 	const suggestions = useMemo(
@@ -1880,6 +2136,7 @@ export function Transcript({
 		[timeline, tools, showsChanges],
 	)
 	const separators = dateSeparators ? separatorTimes(groups, thread) : new Map<string, number>()
+	const choiceLines = turnChoiceLines(thread, modelFacts)
 	// The status line below is the one place the live step is said, unless a work line already says it.
 	const threadCards = useContext(ThreadCardsContext) !== null
 	const working = thread.running && thread.stopReason === undefined
@@ -1888,7 +2145,7 @@ export function Transcript({
 	for (const group of working ? groups : []) {
 		// Only the group that holds the running turn is looked at: the others are many and done.
 		if (group.lastTurn < thread.turn) continue
-		const runs = turnRuns(group, thread, threadCards)
+		const runs = turnRuns(group, thread, threadCards, detail === 'everything')
 		headerEntries ??=
 			runs.works[
 				group.segments.findIndex(
@@ -1900,6 +2157,12 @@ export function Transcript({
 				)
 			]?.entries
 	}
+	// "Stopped" is said once: where the reply's work line, or a row of it, already says so, the line
+	// under the reply does not say it again. What else that line says stays.
+	const under =
+		notice?.startsWith('Stopped.') && saysStopped(thread, groups, threadCards, detail)
+			? notice.slice('Stopped.'.length).trim() || undefined
+			: notice
 	const slow = useSlowReply(thread, !past && requestObserved)
 	const [now, setNow] = useState(Date.now)
 	const start = thread.turns[thread.turn]?.startedAt
@@ -1960,170 +2223,191 @@ export function Transcript({
 	})
 	return (
 		<ThreadSuggestionsContext.Provider value={suggestions}>
-			<ReplyArrivalContext.Provider value={arrived}>
-				<SlowReplyContext.Provider value={slow}>
-					<StoppingContext.Provider value={stopping}>
-						<div className="normal-transcript" ref={ref}>
-							{!past && thread.historyWorkPartial && (
-								<p className="notice">Some saved work details are unavailable.</p>
-							)}
-							{groups.map((group, position) => {
-								const live =
-									thread.running &&
-									thread.stopReason === undefined &&
-									// A wake-up's turn is joined to the reply before it, which is then the live one.
-									thread.turn === group.lastTurn
-								const groupSeparators: Record<string, number> = {}
-								const actions: Record<string, ReactNode> = {}
-								for (const entry of group.segments.flatMap((segment) => [
-									...segment.user,
-									...segment.answer,
-								])) {
-									const at = separators.get(entryKey(entry))
-									if (at !== undefined) groupSeparators[entryKey(entry)] = at
-									if (renderUnsentAction && entry.kind === 'message') {
-										const unsent = thread.messages[entry.index]
-										if (unsent?.unsent) actions[entryKey(entry)] = renderUnsentAction(unsent)
+			<RowChoicesContext.Provider value={rowChoices.current}>
+				<ReplyArrivalContext.Provider value={arrived}>
+					<SlowReplyContext.Provider value={slow}>
+						<StoppingContext.Provider value={stopping}>
+							<div
+								className="normal-transcript"
+								ref={ref}
+								// Nothing shimmers while the person is awaited.
+								data-waiting={threadPhase(thread) === 'waiting' ? '' : undefined}
+							>
+								{!past && thread.historyWorkPartial && (
+									<p className="notice">Some saved work details are unavailable.</p>
+								)}
+								{groups.map((group, position) => {
+									const live =
+										thread.running &&
+										thread.stopReason === undefined &&
+										// A wake-up's turn is joined to the reply before it, which is then the live one.
+										thread.turn === group.lastTurn
+									const groupSeparators: Record<string, number> = {}
+									const actions: Record<string, ReactNode> = {}
+									for (const entry of group.segments.flatMap((segment) => [
+										...segment.user,
+										...segment.answer,
+									])) {
+										const at = separators.get(entryKey(entry))
+										if (at !== undefined) groupSeparators[entryKey(entry)] = at
+										if (renderUnsentAction && entry.kind === 'message') {
+											const unsent = thread.messages[entry.index]
+											if (unsent?.unsent) actions[entryKey(entry)] = renderUnsentAction(unsent)
+										}
+										if (renderPromptAction && entry.kind === 'message') {
+											const message = thread.messages[entry.index]
+											const ordinal = message && promptOrdinals.get(message)
+											if (ordinal !== undefined)
+												actions[entryKey(entry)] = renderPromptAction(message, ordinal)
+										}
 									}
-									if (renderPromptAction && entry.kind === 'message') {
-										const message = thread.messages[entry.index]
-										const ordinal = message && promptOrdinals.get(message)
-										if (ordinal !== undefined)
-											actions[entryKey(entry)] = renderPromptAction(message, ordinal)
-									}
-								}
-								if (renderMessageAction)
-									for (const entry of group.answer) {
-										const message =
-											entry.kind === 'message' ? thread.messages[entry.index] : undefined
-										if (
-											entry.kind === 'message' &&
-											message?.role === 'assistant' &&
-											message.text.trim() &&
-											replySettled(thread, entry, message)
-										)
-											actions[entryKey(entry)] = renderMessageAction(
-												message,
-												entryKey(entry),
-												replyTextOf(thread.messages, message),
+									if (renderMessageAction)
+										for (const entry of group.answer) {
+											const message =
+												entry.kind === 'message' ? thread.messages[entry.index] : undefined
+											if (
+												entry.kind === 'message' &&
+												message?.role === 'assistant' &&
+												message.text.trim() &&
+												replySettled(thread, entry, message)
 											)
-									}
-								return (
-									<Fragment key={group.turn}>
-										{placed[position]?.before.map(resultRow)}
-										<TurnGroupView
-											within={placed[position]?.within}
-											readSavedOutput={readSavedOutput}
-											sessionId={sessionId}
+												actions[entryKey(entry)] = renderMessageAction(
+													message,
+													entryKey(entry),
+													replyTextOf(thread.messages, message),
+												)
+										}
+									return (
+										<Fragment key={group.turn}>
+											{placed[position]?.before.map(resultRow)}
+											{choiceLines.get(group.turn)?.map((line) => (
+												<p key={line} className="transcript-shortened" data-turn-choice>
+													{line}
+												</p>
+											))}
+											<RenderBoundary title="This turn couldn’t be shown." resetKey={sessionId}>
+												<TurnGroupView
+													within={placed[position]?.within}
+													readSavedOutput={readSavedOutput}
+													sessionId={sessionId}
+													thread={thread}
+													delegation={delegation}
+													group={group}
+													separators={groupSeparators}
+													actions={actions}
+													changes={changes.get(group.turn)}
+													live={live}
+													left={leftNote(thread, group.turn)}
+													refusal={refusalNote(
+														thread.turns[group.lastTurn]?.refusal
+															? (thread.turns[group.lastTurn] ?? {})
+															: (thread.turns[group.turn] ?? {}),
+														thread.running && group.lastTurn === thread.turn,
+													)}
+													deferred={position < groups.length - 2}
+													animate={animate}
+													// Only the turn being written shows an elapsed clock; a turn started for background
+													// work is drawn in the group of the reply it follows.
+													now={live || (working && group.lastTurn === thread.turn) ? now : 0}
+													workDisclosures={workDisclosures}
+													undoKept={undoKept}
+													projectRoot={projectRoot}
+													onWorkDisclosureChange={
+														onWorkDisclosureChange ? stable.onWorkDisclosureChange : undefined
+													}
+													onOpenTurnChanges={
+														onOpenTurnChanges ? stable.onOpenTurnChanges : undefined
+													}
+													onOpenChangedFile={
+														onOpenChangedFile ? stable.onOpenChangedFile : undefined
+													}
+													onOpenPalInbox={onOpenPalInbox ? stable.onOpenPalInbox : undefined}
+													onUndoTurn={onUndoTurn ? stable.onUndoTurn : undefined}
+													onRedoTurn={onRedoTurn ? stable.onRedoTurn : undefined}
+													onCopySummary={onCopySummary ? stable.onCopySummary : undefined}
+													planTurn={planTurn}
+													onOpenTasks={onOpenTasks ? stable.onOpenTasks : undefined}
+													clockShownBelow={
+														stopShownBelow && !live && group.lastTurn === thread.turn
+													}
+												/>
+											</RenderBoundary>
+										</Fragment>
+									)
+								})}
+								{posted.slice(taken).map(resultRow)}
+								{scheduledResultsProblem && <p className="notice">{scheduledResultsProblem}</p>}
+								{!past && (
+									<>
+										<LiveStatus
 											thread={thread}
-											delegation={delegation}
-											group={group}
-											separators={groupSeparators}
-											actions={actions}
-											changes={changes.get(group.turn)}
-											live={live}
-											left={leftNote(thread, group.turn)}
-											refusal={refusalNote(
-												thread.turns[group.lastTurn]?.refusal
-													? (thread.turns[group.lastTurn] ?? {})
-													: (thread.turns[group.turn] ?? {}),
-												thread.running && group.lastTurn === thread.turn,
-											)}
-											deferred={position < groups.length - 2}
 											animate={animate}
-											// Only the turn being written shows an elapsed clock; a turn started for background
-											// work is drawn in the group of the reply it follows.
-											now={live || (working && group.lastTurn === thread.turn) ? now : 0}
-											workDisclosures={workDisclosures}
-											undoKept={undoKept}
-											projectRoot={projectRoot}
-											onWorkDisclosureChange={
-												onWorkDisclosureChange ? stable.onWorkDisclosureChange : undefined
-											}
-											onOpenTurnChanges={onOpenTurnChanges ? stable.onOpenTurnChanges : undefined}
-											onOpenChangedFile={onOpenChangedFile ? stable.onOpenChangedFile : undefined}
-											onOpenPalInbox={onOpenPalInbox ? stable.onOpenPalInbox : undefined}
-											onUndoTurn={onUndoTurn ? stable.onUndoTurn : undefined}
-											onRedoTurn={onRedoTurn ? stable.onRedoTurn : undefined}
-											onCopySummary={onCopySummary ? stable.onCopySummary : undefined}
-											planTurn={planTurn}
-											onOpenTasks={onOpenTasks ? stable.onOpenTasks : undefined}
-											clockShownBelow={stopShownBelow && !live && group.lastTurn === thread.turn}
+											now={now}
+											headerEntries={headerEntries}
 										/>
-									</Fragment>
-								)
-							})}
-							{posted.slice(taken).map(resultRow)}
-							{scheduledResultsProblem && <p className="notice">{scheduledResultsProblem}</p>}
-							{pending && pendingActions && (
-								<PendingTail
-									pending={pending}
-									actions={pendingActions}
-									editing={pendingEditing}
-									onEditingChange={onPendingEditingChange ?? (() => {})}
-								/>
-							)}
-							{!past && (
-								<>
-									<LiveStatus
-										thread={thread}
-										animate={animate}
-										now={now}
-										headerEntries={headerEntries}
-									/>
-									<FailureAnnouncement thread={thread} />
-									{requestObserved && <ReplyAnnouncement thread={thread} />}
-								</>
-							)}
-							{thread.saving && (
-								<output className="notice" data-saving-notice>
-									{savingNote(thread.saving)}
-								</output>
-							)}
-							{thread.mediaNotice && (
-								<output className="notice" data-media-notice>
-									{thread.mediaNotice}
-								</output>
-							)}
-							{thread.settingsWaiting && (
-								<output className="notice">
-									Your changed settings apply once the background work here ends. To use them with
-									your next message, stop it in Background tasks.
-								</output>
-							)}
-							{notice && <p className="notice">{notice}</p>}
-							{!thread.running && !sending && threadNews && threadNews.length > 0 && (
-								<output className="thread-news" data-thread-news>
-									{threadNews.map((news, index) => (
-										// biome-ignore lint/suspicious/noArrayIndexKey: two threads may share a title; the list only grows.
-										<span key={`${index}:${news.title}`} className="notice">
-											{threadNewsLine(news, threadNewsNoun)}
-										</span>
-									))}
-									<span className="notice">{THREAD_NEWS_HINT}</span>
-								</output>
-							)}
-							{notice && closedWhileRunning && (
-								<div className="stopped-continue">
-									{stoppedWorkSummary(thread) && (
-										<p className="notice">{stoppedWorkSummary(thread)}</p>
-									)}
-									{onContinueStopped && (
-										<>
-											<Button variant="outline" size="sm" onClick={onContinueStopped}>
-												Ask Namzu to continue
-											</Button>
-											<p className="notice">
-												This sends a new message. The stopped reply cannot be resumed.
-											</p>
-										</>
-									)}
-								</div>
-							)}
-						</div>
-					</StoppingContext.Provider>
-				</SlowReplyContext.Provider>
-			</ReplyArrivalContext.Provider>
+										<FailureAnnouncement thread={thread} />
+										{requestObserved && <ReplyAnnouncement thread={thread} />}
+									</>
+								)}
+								{thread.saving && (
+									<output className="notice" data-saving-notice>
+										{savingNote(thread.saving)}
+									</output>
+								)}
+								{thread.contextCuts && (
+									<output className="notice" data-context-cut-notice>
+										{thread.contextCuts.map((line) => (
+											<span className="block" key={line}>
+												{line}
+											</span>
+										))}
+									</output>
+								)}
+								{thread.mediaNotice && (
+									<output className="notice" data-media-notice>
+										{thread.mediaNotice}
+									</output>
+								)}
+								{thread.settingsWaiting && (
+									<output className="notice">
+										Your changed settings apply once the background work here ends. To use them with
+										your next message, stop it in Background tasks.
+									</output>
+								)}
+								{under && <p className="notice">{under}</p>}
+								{!thread.running && !sending && threadNews && threadNews.length > 0 && (
+									<output className="thread-news" data-thread-news>
+										{threadNews.map((news, index) => (
+											// biome-ignore lint/suspicious/noArrayIndexKey: two threads may share a title; the list only grows.
+											<span key={`${index}:${news.title}`} className="notice">
+												{threadNewsLine(news, threadNewsNoun)}
+											</span>
+										))}
+										<span className="notice">{THREAD_NEWS_HINT}</span>
+									</output>
+								)}
+								{notice && closedWhileRunning && (
+									<div className="stopped-continue">
+										{stoppedWorkSummary(thread) && (
+											<p className="notice">{stoppedWorkSummary(thread)}</p>
+										)}
+										{onContinueStopped && (
+											<>
+												<Button variant="outline" size="sm" onClick={onContinueStopped}>
+													Ask Namzu to continue
+												</Button>
+												<p className="notice">
+													This sends a new message. The stopped reply cannot be resumed.
+												</p>
+											</>
+										)}
+									</div>
+								)}
+							</div>
+						</StoppingContext.Provider>
+					</SlowReplyContext.Provider>
+				</ReplyArrivalContext.Provider>
+			</RowChoicesContext.Provider>
 		</ThreadSuggestionsContext.Provider>
 	)
 }

@@ -52,6 +52,7 @@ try {
 		html.setAttribute('data-transcript-width', prefs.transcriptWidth)
 	if (prefs.motion === 'reduce' || prefs.motion === 'full')
 		html.setAttribute('data-motion', prefs.motion)
+	if (prefs.contrast === 'more') html.setAttribute('data-contrast', 'more')
 	if (['snow', 'moon', 'sprout', 'frost', 'exposure', 'off'].indexOf(prefs.homeScene) !== -1)
 		html.setAttribute('data-home-scene', prefs.homeScene)
 	if (prefs.virtualizeConversations === false) html.setAttribute('data-virtualize', 'off')

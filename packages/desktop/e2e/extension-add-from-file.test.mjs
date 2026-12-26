@@ -96,17 +96,25 @@ const pick = (w, name) => w.app.evaluate((_, path) => { globalThis.__e2eDialog.o
 const dialog = (w) => w.page.locator("[data-extension-dialog='install']");
 const settings = (w) => w.page.getByRole("dialog", { name: "Settings" });
 
-async function openSettingsPlugins(w) {
-	const sections = w.page.getByRole("navigation", { name: "Settings sections" });
-	await expect(async () => {
-		if ((await sections.count()) === 0) await w.page.getByRole("button", { name: "Settings", exact: true }).click();
-		await expect(sections).toBeVisible({ timeout: 5000 });
-	}).toPass({ timeout: T });
-	await sections.getByRole("button", { name: "Plugins", exact: true }).click();
-	await expect(w.page.getByRole("heading", { level: 1, name: "Plugins", exact: true })).toBeVisible({ timeout: T });
+const pluginsPage = (w) => w.page.locator(".customize-page");
+
+/** The sidebar's Plugins row. The page has a chip of the same name, so the row is found by what it is. */
+async function openPluginsPage(w) {
+	await w.page.locator('[data-control="customize"]').click();
+	await expect(pluginsPage(w).getByRole("heading", { level: 1, name: "Plugins" })).toBeVisible({ timeout: T });
 }
 
-const addFromSettings = (w) => w.page.getByRole("button", { name: "Add a program from a file" }).click();
+/** The Plugins page's Add menu: Settings opens with what the chosen file turned out to be over it. */
+async function addFromFile(w) {
+	await pluginsPage(w).getByRole("button", { name: "Add", exact: true }).click();
+	await w.page.getByRole("menuitem", { name: "Add extension from file…" }).click();
+}
+
+/** Leaves the Settings that adding opened; the Plugins page is under it. */
+async function closeSettings(w) {
+	await settings(w).getByRole("button", { name: "Close settings" }).click();
+	await expect(settings(w)).toHaveCount(0);
+}
 
 test("an extension and a brand pack are added from a file, a file that cannot be added says why, and a .nzx opened with Namzu shows the same dialog", { timeout: 900000 }, async () => {
 	const world = await createWorld({ rules: [], env: ENV });
@@ -115,11 +123,11 @@ test("an extension and a brand pack are added from a file, a file that cannot be
 		await launch(world);
 		const w = world;
 		await openProject(w);
-		await openSettingsPlugins(w);
+		await openPluginsPage(w);
 
 		// 1. A signed extension from the file picker: what it is, who signed it, what it asks for and its licence.
 		await pick(w, "added-recorder.nzx");
-		await addFromSettings(w);
+		await addFromFile(w);
 		await expect(dialog(w)).toBeVisible({ timeout: T });
 		await expect(dialog(w).getByRole("heading", { name: "Added Recorder" })).toBeVisible();
 		await expect(dialog(w).locator(".extension-kind-tag")).toHaveText("Extension");
@@ -133,6 +141,7 @@ test("an extension and a brand pack are added from a file, a file that cannot be
 		await dialog(w).getByRole("button", { name: "Continue" }).click();
 		await expect(dialog(w)).toHaveCount(0);
 		assert.match(cli(w, ["extension", "list"]), /com\.example\.added-recorder\s+Added Recorder\s+1\.0\.0/);
+		await closeSettings(w);
 
 		// 2. Files that cannot be added say so in plain words and leave nothing behind.
 		const refusals = [
@@ -142,7 +151,7 @@ test("an extension and a brand pack are added from a file, a file that cannot be
 		];
 		for (const [name, words] of refusals) {
 			await pick(w, name);
-			await addFromSettings(w);
+			await addFromFile(w);
 			const refusal = w.page.getByRole("alertdialog", { name: "This file was not added" });
 			await expect(refusal).toBeVisible({ timeout: T });
 			await expect(refusal).toContainText(words);
@@ -153,16 +162,13 @@ test("an extension and a brand pack are added from a file, a file that cannot be
 			}
 			await refusal.getByRole("button", { name: "OK" }).click();
 			await expect(refusal).toHaveCount(0);
+			await closeSettings(w);
 		}
 		assert.match(cli(w, ["extension", "list"]), /1\.0\.0/, "the version that was added is untouched");
 
-		// 3. A brand pack from the Plugins page's Add menu: Settings opens with the dialog; it says it takes effect at the next start.
-		await w.page.keyboard.press("Escape");
-		await w.page.getByRole("button", { name: "Plugins", exact: true }).click();
-		await expect(w.page.locator(".customize-page").getByRole("heading", { level: 1, name: "Plugins" })).toBeVisible({ timeout: T });
+		// 3. A brand pack from the same menu: the dialog says it takes effect at the next start.
 		await pick(w, "file-co.nzx");
-		await w.page.locator(".customize-page").getByRole("button", { name: "Add", exact: true }).click();
-		await w.page.getByRole("menuitem", { name: "Add extension from file…" }).click();
+		await addFromFile(w);
 		await expect(dialog(w)).toBeVisible({ timeout: T });
 		await expect(dialog(w).getByRole("heading", { name: "File Co Assistant" })).toBeVisible();
 		await expect(dialog(w).locator(".extension-kind-tag")).toHaveText("Brand pack");
@@ -187,9 +193,9 @@ test("an extension and a brand pack are added from a file, a file that cannot be
 		}).toPass({ timeout: T });
 		await sections.getByRole("button", { name: "About", exact: true }).click();
 		await expect(w.page.locator("#setting-about").getByTestId("brand-about")).toContainText("Branded by File Co · verified by Namzu", { timeout: T });
-		await w.page.keyboard.press("Escape");
-		await w.page.getByRole("button", { name: "Plugins", exact: true }).click();
-		const page = w.page.locator(".customize-page");
+		await closeSettings(w);
+		await openPluginsPage(w);
+		const page = pluginsPage(w);
 		await page.getByRole("group", { name: "Show" }).getByRole("button", { name: "Extensions" }).click();
 		await expect(page.getByRole("button", { name: "Open Added Recorder", exact: true })).toBeVisible({ timeout: T });
 		await expect(page.getByRole("button", { name: "Open File Co Assistant", exact: true })).toBeVisible();

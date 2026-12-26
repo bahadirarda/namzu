@@ -1,62 +1,13 @@
-.dialog-popup.project-settings {
-	display: grid;
-	grid-template-columns: 11rem minmax(0, 1fr);
-	width: min(52rem, 100%);
-	height: min(40rem, calc(100vh - 2 * var(--dialog-padding)));
-	padding: 0;
-	overflow: hidden;
-}
-.project-settings-nav {
-	display: flex;
-	flex-direction: column;
-	gap: 2px;
-	padding: var(--dialog-padding);
-	border-right: 1px solid var(--border);
-	overflow-y: auto;
-}
-.project-settings-title {
-	margin: 0 0 var(--dialog-gap);
-	font-size: var(--text-reading);
-	font-weight: var(--weight-strong);
-}
-.project-settings-nav-item {
-	padding: 6px 10px;
-	border: 0;
-	border-radius: var(--dialog-button-radius);
-	background: none;
-	color: var(--muted-foreground);
-	font: inherit;
-	text-align: left;
-}
-.project-settings-nav-item:hover {
-	background: var(--accent);
-}
-.project-settings-nav-item[data-active] {
-	background: var(--accent);
-	color: var(--foreground);
-	font-weight: var(--weight-strong);
-}
-.project-settings-body {
-	display: flex;
-	flex-direction: column;
-	min-width: 0;
-	padding: var(--dialog-padding);
-	overflow-y: auto;
-}
-.project-settings-heading {
-	margin: 0 0 4px;
-	font-size: var(--text-reading);
-	font-weight: var(--weight-strong);
+/* The frame is the app's Settings dialog; these are the sections of one project, which have no icons,
+   so their names stay when the column narrows. */
+.project-settings-group + .project-settings-group {
+	margin-top: var(--settings-group-before);
 }
 .project-settings-group {
 	display: flex;
 	flex-direction: column;
-	gap: 8px;
+	gap: var(--settings-group-after);
 	padding: 0;
-	margin-top: var(--settings-group-before);
-}
-.project-settings-group:first-of-type {
-	margin-top: 0;
 }
 /* The controls of a group sit in the same card as the main Settings. A group's own pieces (a field, a
    list, a button) are stacked inside it with the card's inner space. */
@@ -65,12 +16,35 @@
 	flex-direction: column;
 	gap: 12px;
 }
-.project-settings-group h3 {
+/* The pieces of a group line up with its heading, as the rows do. */
+.settings-dialog.project-settings .settings-card > .project-settings-card-body {
+	padding-inline: 0;
+}
+/* A button too long to stand beside its words goes under them instead of over them. */
+@container settings-dialog (max-width: 640px) {
+	.settings-dialog.project-settings .settings-row:not([data-stacked]) {
+		flex-direction: row;
+		flex-wrap: wrap;
+		align-items: center;
+	}
+	.settings-dialog.project-settings .settings-row:not([data-stacked]) > .settings-row-copy {
+		flex: 1 1 200px;
+	}
+	.settings-dialog.project-settings .settings-row:not([data-stacked]) > .settings-row-control {
+		max-width: 100%;
+		margin-left: auto;
+	}
+}
+.project-settings-copy .settings-section-title,
+.project-settings-copy .settings-help {
+	margin: 0;
+}
+.project-settings-card-body h3 {
 	margin: 0;
 	font-size: var(--text-interface);
 	font-weight: var(--weight-strong);
 }
-.project-settings-group p {
+.project-settings-card-body p {
 	margin: 0;
 	color: var(--muted-foreground);
 	font-size: var(--text-interface);
@@ -82,7 +56,7 @@
 	min-width: 0;
 }
 /* A heading that follows content in the same group (Memory files): the same gap as between groups. */
-.project-settings-group h3.project-settings-subheading {
+.project-settings-card-body h3.project-settings-subheading {
 	margin-top: 10px;
 }
 .project-settings-select {
@@ -229,19 +203,19 @@
 	flex: 1;
 	min-width: 0;
 }
-@media (max-width: 640px) {
-	.dialog-popup.project-settings {
-		grid-template-columns: 1fr;
-		grid-template-rows: auto minmax(0, 1fr);
+@container settings-dialog (max-width: 520px) {
+	.project-settings .settings-dialog-nav {
+		width: 8.5rem;
 	}
-	.project-settings-nav {
-		flex-direction: row;
-		flex-wrap: wrap;
-		border-right: 0;
-		border-bottom: 1px solid var(--border);
+	.project-settings .settings-sidebar-navigation button {
+		justify-content: flex-start;
+		padding: 0 var(--frame-row-padding);
 	}
-	.project-settings-title {
-		flex-basis: 100%;
+	.project-settings .settings-sidebar-navigation button > span {
+		position: static;
+		width: auto;
+		height: auto;
+		clip-path: none;
 	}
 }
 
@@ -308,4 +282,13 @@
 }
 .project-schedules-foot {
 	margin: 8px 0 0;
+}
+
+/* The page's name, drawn as the app's Settings draws its own. */
+.project-settings-body .settings-page-header h2 {
+	margin: 0;
+	font-size: var(--text-title);
+	font-weight: var(--weight-strong);
+	line-height: var(--leading-title);
+	letter-spacing: -0.02em;
 }

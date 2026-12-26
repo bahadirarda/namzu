@@ -70,7 +70,7 @@ flow(
 		// It says what it does: the mode that edits without asking, and how to switch back.
 		const said = await standing(w).getAttribute("title");
 		assert.match(said, /^Switches this conversation to Edit automatically: Namzu edits files and runs commands/);
-		assert.match(said, /\(mkdir, touch, cp, mv, rm, rmdir, sed\) without asking/);
+		assert.match(said, /\(mkdir, touch, cp, rm, rmdir, sed\) without asking/);
 		assert.match(said, /The mode by the message box switches it back\.$/);
 		await shot(w, "allow-all-file-edits");
 		assert.equal(existsSync(join(w.project, "a.txt")), false, "nothing is written before the answer");

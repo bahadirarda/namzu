@@ -291,6 +291,15 @@ export function toAcpSessionUpdate(
 			}
 		}
 
+		case 'tool_auto_review':
+			return {
+				kind: 'auto_review',
+				toolCallId: event.toolUseId,
+				...(event.subject === undefined ? {} : { subject: event.subject }),
+				status: event.status === 'started' ? 'started' : 'finished',
+				...(event.turnId === undefined ? {} : { turnId: event.turnId }),
+			}
+
 		case 'provider_retry':
 			return {
 				kind: 'provider_retry',

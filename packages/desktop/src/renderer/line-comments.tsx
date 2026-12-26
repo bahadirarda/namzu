@@ -47,7 +47,11 @@ export function useLineComments({
 	refuse: (reason: string) => void
 }): LineComments {
 	const list = useMemo(
-		() => readReferenceDraft(draft).references.filter((reference) => reference.note !== undefined),
+		() =>
+			readReferenceDraft(draft).references.filter(
+				// A comment on a passage of a reply is drawn on the reply, not on any lines.
+				(reference) => reference.note !== undefined && !reference.quote,
+			),
 		[draft],
 	)
 	// One field per draft: a comment half written in one conversation waits there for the person.

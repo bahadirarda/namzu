@@ -137,6 +137,12 @@ export class TurnLedger {
 	/** Set while "Send now" stops a reply: the message it starts next. That stop parks nothing. */
 	private release?: { id?: string }
 	private haltCount = 0
+	/** The waiting message a window has open in an editor, and that window. */
+	private edited?: { id: string; owner: string }
+	/** Rows whose edit was dropped: only a press made after that may send them. */
+	private readonly dropped = new Set<string>()
+	/** The row "Send now" named while it was open in an editor: it goes first once that lets go. */
+	private wanted?: string
 	private steerAttempt?: SteerAttempt & { id: string }
 	private readonly handingOff = new Set<string>()
 	private readonly waiting: QueueRow[] = []
@@ -157,8 +163,11 @@ export class TurnLedger {
 		return this.lifecycle === 'running' || this.lifecycle === 'stopping'
 	}
 
+	/** A message being taken back keeps the next one out after its own reply has settled. */
+	private withdrawal?: symbol
+
 	get admitting(): symbol | undefined {
-		return this.admission
+		return this.admission ?? this.withdrawal
 	}
 
 	get sendNowRelease(): boolean {
@@ -192,6 +201,16 @@ export class TurnLedger {
 
 	holdAdmission(owner: symbol): void {
 		this.admission = owner
+	}
+
+	holdWithdrawal(owner: symbol): void {
+		this.withdrawal = owner
+	}
+
+	releaseWithdrawal(owner: symbol): void {
+		if (this.withdrawal !== owner) return
+		this.withdrawal = undefined
+		this.changed()
 	}
 
 	releaseAdmission(owner: symbol): boolean {
@@ -277,6 +296,7 @@ export class TurnLedger {
 	}
 
 	private markRows(state: 'parked' | 'unverified'): boolean {
+		this.wanted = undefined
 		let changed = false
 		for (const row of this.waiting) {
 			if (row.state === 'unverified' || row.state === state) continue
@@ -363,6 +383,23 @@ export class TurnLedger {
 		return true
 	}
 
+	/** New words and pasted ranges for the waiting messages `rewrite` answers for. */
+	rewriteQueued(
+		rewrite: (
+			row: Readonly<QueueRow>,
+		) => { prompt: string; pasted?: { start: number; end: number }[] } | undefined,
+	): void {
+		let changed = false
+		for (const row of this.waiting) {
+			const next = rewrite(row)
+			if (!next) continue
+			row.prompt = next.prompt
+			if (next.pasted) row.pasted = next.pasted
+			changed = true
+		}
+		if (changed) this.changed()
+	}
+
 	/** What waits to replace `messageId` waits as a message of its own instead. */
 	dropReplacement(messageId: string): void {
 		let changed = false
@@ -382,11 +419,78 @@ export class TurnLedger {
 	}
 
 	/**
+	 * While a waiting message is being edited, nothing that waits starts by itself. True when another
+	 * window still had an editor open, on words this one never saw: those wait for a new press.
+	 */
+	holdEdit(id: string, owner: string): boolean {
+		const other = this.edited?.owner === owner ? undefined : this.edited?.id
+		const dropped = other !== undefined && this.dropEdit(other)
+		this.edited = { id, owner }
+		return dropped
+	}
+
+	sendWhenReleased(id: string): void {
+		this.wanted = id
+	}
+
+	takeWanted(): string | undefined {
+		const id = this.wanted
+		this.wanted = undefined
+		return id
+	}
+
+	/** Ends the hold on `id`, or whatever `owner`'s window held; returns which message it was. */
+	releaseEdit(owner: string, id?: string): string | undefined {
+		if (this.edited?.owner !== owner || (id !== undefined && this.edited.id !== id))
+			return undefined
+		const held = this.edited.id
+		this.edited = undefined
+		return held
+	}
+
+	editing(id: string): boolean {
+		return this.edited?.id === id
+	}
+
+	/** What was asked for earlier may not send this row: it is open in an editor, or that was dropped. */
+	held(id: string): boolean {
+		return this.edited?.id === id || this.dropped.has(id)
+	}
+
+	/** New words that were never saved: the message and what is behind it wait for a new press. */
+	dropEdit(id: string): boolean {
+		if (!this.waiting.some((row) => row.id === id)) return false
+		this.dropped.add(id)
+		this.wanted = undefined
+		this.parkDropped()
+		return true
+	}
+
+	/** Parks from the first dropped edit on; what is ahead of it goes on. */
+	parkDropped(): void {
+		const from = this.waiting.findIndex((row) => this.dropped.has(row.id))
+		if (from < 0) return
+		for (const row of this.waiting.slice(from)) if (row.state !== 'unverified') row.state = 'parked'
+		this.changed()
+	}
+
+	/** A press on Send now or Resume: it may send what was held back before it was made. */
+	pressed(id?: string): void {
+		if (id === undefined) this.dropped.clear()
+		else this.dropped.delete(id)
+	}
+
+	/**
 	 * The message that starts next: the one named, or else the oldest that is not parked. One that
 	 * cannot be sent as it is never starts. `departing` hears of it while it is still in the queue.
 	 */
 	takeNextQueued(id?: string, departing?: (row: QueueRow) => void): QueueRow | undefined {
 		if (this.running || this.admission) return undefined
+		// Its old words must not go while the person is rewriting them, also when it is named, nor
+		// anything behind it first.
+		const held = this.waiting.find((row) => row.id === this.edited?.id)
+		if (held && (id === undefined || id === held.id)) return undefined
+		if (id !== undefined && this.dropped.has(id)) return undefined
 		const index = this.waiting.findIndex((row) =>
 			id === undefined ? row.state === 'waiting' && !blocked(row) : row.id === id,
 		)

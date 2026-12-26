@@ -21,7 +21,7 @@ import type {
 	ResumeContext,
 	ResumeHandler,
 } from '../../../../types/hitl/index.js'
-import type { CheckpointId } from '../../../../types/ids/index.js'
+import type { CheckpointId, ToolUseId } from '../../../../types/ids/index.js'
 import type { DurableInboundSource } from '../../../../types/message/inbound-delivery.js'
 import type { LLMProvider } from '../../../../types/provider/index.js'
 import type { TaskRouterConfig } from '../../../../types/router/index.js'
@@ -77,6 +77,21 @@ export interface IterationContext {
 	 * covered end-to-end rather than by a unit test on this accessor.
 	 */
 	readonly servingMember?: () => ServingMember
+	/**
+	 * What the serving fallback member's driver states about the model it serves: the head's
+	 * figures are not its. `resolve` asks, once for each member and model, and `read` is what it
+	 * said.
+	 */
+	readonly servingLimits?: {
+		resolve(model: string): Promise<void>
+		read(model: string):
+			| {
+					readonly contextWindow?: number
+					readonly autoCompactLimit?: number
+					readonly maxOutputTokens?: number
+			  }
+			| undefined
+	}
 	/**
 	 * The turn's `invoke_agent` span, so each iteration can parent itself to
 	 * it. Explicit rather than ambient because this loop is an async
@@ -283,6 +298,8 @@ export interface IterationContext {
 	readonly waitForInbound?: (signal: AbortSignal) => Promise<void>
 	/** Resolves when the person wrote to this turn; handed to resume handlers, see `ResumeContext`. */
 	readonly waitForOperator?: (signal: AbortSignal) => Promise<void>
+	/** `false`: a reply is not ended for the person's message; see `QueryParams`. */
+	readonly interruptReplyForOperator?: boolean
 	readonly durableInbound?: DurableInboundSource
 
 	/** Live project policy; separate from human inbound continuation. */
@@ -334,6 +351,12 @@ export interface IterationContext {
 	readonly prepareStep?: PrepareStepChain
 	readonly captureSessionEvidence?: PrepareStepContext['captureSessionEvidence']
 	readonly beforeStep?: BeforeStep
+
+	/**
+	 * Set only on the copy of this context that reviews a call a tool made: the
+	 * call is not in the reply, so its result stays out of the conversation.
+	 */
+	readonly nested?: import('../../executor.js').NestedCallOrigin
 }
 
 export type PhaseSignal = 'continue' | 'stop'
@@ -351,6 +374,57 @@ export type PhaseSignal = 'continue' | 'stop'
  */
 export const PARK_RECORD_DELAY_MS = 250
 
+/** The consumer stopped reading while something was still running for the turn. */
+export function abandonTurn(ctx: IterationContext): void {
+	ctx.abortController.abort(
+		new DOMException('The query consumer stopped reading during the turn.', 'AbortError'),
+	)
+}
+
+/**
+ * `work`, yielding meanwhile what the calls already running have to say. A
+ * review is answered by a person or a model and a look at the workspace takes
+ * its time; a call that ends meanwhile is shown as ended then, not after it.
+ */
+export async function* yieldingPendingWhile<T>(
+	ctx: IterationContext,
+	work: Promise<T>,
+	/**
+	 * For a wait with something to keep: asks it to write that down and finish,
+	 * when the consumer stops reading, before the turn is aborted.
+	 */
+	leave?: () => void,
+): AsyncGenerator<SessionEvent, T, unknown> {
+	if (!ctx.onPendingEvents) return await work
+	let done = false
+	let wake: (() => void) | undefined
+	const mark = () => {
+		done = true
+		wake?.()
+	}
+	work.then(mark, mark)
+	const unsubscribe = ctx.onPendingEvents(() => wake?.())
+	try {
+		while (!done) {
+			const woken = new Promise<void>((resolve) => {
+				wake = resolve
+			})
+			yield* ctx.drainPending()
+			if (!done) await woken
+		}
+	} finally {
+		unsubscribe()
+		if (!done) {
+			leave?.()
+			if (!leave) abandonTurn(ctx)
+			// What this ends settles before the turn's resources are released.
+			await work.catch(() => {})
+			abandonTurn(ctx)
+		}
+	}
+	return await work
+}
+
 /**
  * Await a HITL decision, recording the park durably if it turns out to be
  * a real one.
@@ -365,6 +439,11 @@ export async function awaitDecisionDurably(
 	checkpoint: { readonly id: CheckpointId },
 	request: Parameters<ResumeHandler>[0],
 	scope?: AskScope,
+	/**
+	 * The consumer stopped reading while the question is open. The park is then
+	 * written down and left open, so the turn stops paused and not cancelled.
+	 */
+	leave?: AbortSignal,
 ): Promise<HITLResumeDecision> {
 	const delay = ctx.parkRecordDelayMs ?? PARK_RECORD_DELAY_MS
 	const decisionPromise = awaitDecisionOrAbort(ctx, request, scope)
@@ -424,8 +503,14 @@ export async function awaitDecisionDurably(
 		}, delay)
 	})
 
+	const left =
+		leave &&
+		new Promise<'left'>((resolve) => {
+			leave.addEventListener('abort', () => resolve('left'), { once: true })
+		})
+
 	try {
-		const decision = await decisionPromise
+		const decision = await (left ? Promise.race([decisionPromise, left]) : decisionPromise)
 		settled = true
 		// Cancel the wait rather than sitting through it. If the timer already
 		// fired, `recordIfSlow` is the park write and is worth awaiting so the
@@ -433,6 +518,14 @@ export async function awaitDecisionDurably(
 		// for and clearing it is what lets the turn continue immediately.
 		if (parkTimer !== undefined) clearTimeout(parkTimer)
 		if (recording) await recordIfSlow
+
+		if (decision === 'left') {
+			if (!recorded) await record()
+			return {
+				action: 'pause',
+				reason: 'The consumer stopped reading while the turn was awaiting a decision.',
+			}
+		}
 
 		// `pause` is not an answer — it is "I am not answering now, hold
 		// this". It therefore ALWAYS gets recorded, even when it arrived too
@@ -495,7 +588,21 @@ function resumeContextOf(ctx: IterationContext, scope?: AskScope): ResumeContext
 	return {
 		transcript: () => ctx.recorder.messages,
 		...(signal ? { signal } : {}),
+		onAutoReview: (review) => {
+			// Live news only; it is never written to the log, so nothing to wait for.
+			void ctx.emitEvent({
+				type: 'tool_auto_review',
+				turnId: ctx.recorder.turnId,
+				...review,
+				toolUseId: review.toolUseId as ToolUseId,
+			})
+		},
 		...(ctx.waitForOperator ? { waitForOperator: ctx.waitForOperator } : {}),
+		...(typeof ctx.toolExecutor?.reviewedDirectory === 'function'
+			? {
+					shellDirectory: (language?: 'powershell') => ctx.toolExecutor.reviewedDirectory(language),
+				}
+			: {}),
 		...(typeof ctx.toolExecutor?.launchedScripts === 'function'
 			? {
 					launchedScripts: (callId, line, dialect, language) =>

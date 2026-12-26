@@ -163,14 +163,7 @@ function endedBeforeAgents(end: WorkflowRunEnd, noArgs: boolean) {
 		view.status === 'failed' && noArgs && /\bargs\b/.test(reason)
 			? '\nThis call passed no "args", so `args` was undefined in the script.'
 			: ''
-	return {
-		success: false,
-		output: '',
-		error:
-			view.status === 'stopped'
-				? `Workflow "${view.name}" was stopped before it started any agent${view.error ? `: ${reason}` : '.'}`
-				: `${reason}${hint}`,
-	}
+	return { success: false, output: '', error: `${reason}${hint}` }
 }
 
 function toolName(label: string | undefined): {
@@ -475,6 +468,7 @@ export function createWorkflowHost(options: WorkflowHostOptions): WorkflowHost {
 			// clock. Until then the run's end is the tool's to report, not a
 			// background notice.
 			let launching = true
+			let stoppedBeforeAgents = false
 			let settleLaunch: (outcome: LaunchOutcome) => void = () => {}
 			const launch = new Promise<LaunchOutcome>((resolve) => {
 				settleLaunch = resolve
@@ -551,11 +545,18 @@ export function createWorkflowHost(options: WorkflowHostOptions): WorkflowHost {
 						// the end finds the delegation path free.
 						await turn.release().catch(() => undefined)
 						if (launching) {
-							// It ended before any agent was asked for: the tool call reports
-							// it, so there is no background notice to follow.
 							launching = false
-							settleLaunch({ kind: 'ended', end })
-							return
+							// It ended before any agent was asked for. A script that finished
+							// or failed there is reported by the tool call, with no background
+							// notice to follow. A run somebody stopped there is a stopped run
+							// like any other, not a call that failed: it keeps its receipt and
+							// its end is heard.
+							if (end.view.status !== 'stopped') {
+								settleLaunch({ kind: 'ended', end })
+								return
+							}
+							stoppedBeforeAgents = true
+							settleLaunch({ kind: 'background' })
 						}
 						options.onEnd?.(end)
 					},
@@ -569,7 +570,7 @@ export function createWorkflowHost(options: WorkflowHostOptions): WorkflowHost {
 				}
 				return {
 					success: true,
-					output: launchedText(view),
+					output: launchedText(view, { stoppedBeforeAgents }),
 					data: {
 						run_id: runId,
 						name: meta.name,

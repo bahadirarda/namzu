@@ -63,7 +63,6 @@
 .customize-detail-tab:focus-visible,
 .customize-row-main:focus-visible,
 .customize-back:focus-visible,
-.customize-add:focus-visible,
 .customize-try:focus-visible,
 .customize-tree-item:focus-visible {
 	background-color: var(--focus-tint);
@@ -136,8 +135,8 @@
 	padding: 0 10px 0 8px;
 	border: 0;
 	border-radius: var(--radius-control);
-	background: var(--foreground);
-	color: var(--background);
+	background: var(--primary);
+	color: var(--primary-foreground);
 	font: inherit;
 	font-size: var(--text-small);
 	font-weight: var(--weight-control);
@@ -146,10 +145,14 @@
 	width: 14px;
 	height: 14px;
 }
+/* A filled button keeps a fill under its light words: the focus tint alone would leave them unreadable. */
+.customize-add:focus-visible {
+	background: color-mix(in srgb, var(--primary) 80%, var(--background));
+}
 .customize-add:hover,
 .customize-add.customize-add[data-popup-open] {
-	background: color-mix(in srgb, var(--foreground) 88%, var(--background));
-	color: var(--background);
+	background: color-mix(in srgb, var(--primary) 90%, var(--background));
+	color: var(--primary-foreground);
 	opacity: 1;
 }
 .customize-panel {
@@ -506,19 +509,21 @@
 	gap: 6px;
 	height: 28px;
 	padding: 0 12px;
-	border: 1px solid var(--border);
+	border: 0;
 	border-radius: var(--radius-pill);
-	background: var(--background);
-	color: var(--foreground);
+	background: var(--primary);
+	color: var(--primary-foreground);
 	font: inherit;
 	font-size: var(--text-small);
 	font-weight: var(--weight-control);
 	white-space: nowrap;
 }
-.dark .customize-try {
-	background: var(--foreground);
-	color: var(--background);
-	border-color: transparent;
+.customize-try:hover {
+	background: color-mix(in srgb, var(--primary) 90%, var(--background));
+}
+/* The focus tint the text tabs take would leave its light words unreadable. */
+.customize-try.customize-try:focus-visible {
+	background: color-mix(in srgb, var(--primary) 80%, var(--background));
 }
 .customize-try svg {
 	width: 14px;
@@ -1026,7 +1031,7 @@
 	position: sticky;
 	bottom: 0;
 	padding: 8px 0;
-	background: var(--background);
+	background: var(--popover);
 }
 .dialog-popup.customize-dialog[data-size="wide"] {
 	width: min(760px, 100%);
@@ -1086,6 +1091,11 @@
 	font-size: var(--text-interface);
 	line-height: 20px;
 	resize: vertical;
+}
+/* A one-line field is as high as every other; a text area keeps its rows. */
+input.customize-input {
+	height: var(--settings-control-height);
+	padding-block: 0;
 }
 .customize-input::placeholder {
 	color: var(--muted-foreground);

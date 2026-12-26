@@ -80,10 +80,12 @@ test("the model picker remembers picks and keeps a fixed model for new conversat
 		await page.keyboard.press("Escape");
 		await page.getByRole("button", { name: "Settings", exact: true }).click();
 		await page.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Models", exact: true }).click();
-		const setting = page.getByRole("region", { name: "Model for new conversations" });
-		await setting.getByRole("button", { name: "Choose a fixed model" }).click();
+		// One control: it opens the model list, and its own name is the model kept for new conversations.
+		const fixed = page.locator("#setting-new-conversation-model").getByRole("button");
+		await expect(fixed).toHaveAccessibleName("Last picked");
+		await fixed.click();
 		await row(first).click();
-		await expect(setting.getByText(/Current preference:/)).toContainText(first);
+		await expect(fixed).toHaveAccessibleName(new RegExp(first));
 		await page.getByRole("button", { name: "Close settings" }).click();
 
 		await choose(third);

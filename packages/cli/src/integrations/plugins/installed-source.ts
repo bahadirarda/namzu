@@ -20,6 +20,7 @@ import {
 } from '@namzu/sdk'
 
 import type { PluginScope } from '../../config/schema.js'
+import { projectFolderOf } from '../worktrees/copy-registry.js'
 import {
 	type EnabledAnswer,
 	type LayerReads,
@@ -193,7 +194,7 @@ export function applicableRecord(
 			return (
 				options.projectTrusted &&
 				record.projectPath !== undefined &&
-				samePath(record.projectPath, options.cwd)
+				samePath(record.projectPath, projectFolderOf(options.cwd))
 			)
 		})
 		.sort((a, b) => SPECIFICITY[b.scope] - SPECIFICITY[a.scope])[0]

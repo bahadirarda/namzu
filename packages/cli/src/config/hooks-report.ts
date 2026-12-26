@@ -20,6 +20,7 @@
  */
 
 import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 import {
@@ -38,6 +39,7 @@ import { discoverAgentDefinitions } from '../integrations/subagents/definitions.
 import {
 	type JudgedProjectEntry,
 	type ProjectEntryUnit,
+	WORKTREE_SETUP_EVENT,
 	projectHookEntry,
 } from '../integrations/trust/project-entries.js'
 import { isTrusted } from '../integrations/trust/store.js'
@@ -398,6 +400,18 @@ function readingNotes(event: string, entry: HookEntry): string[] {
 	return notes
 }
 
+/** The `worktrees.setupCommand` a folder's file declares, read as text only. */
+function setupCommandIn(path: string): string | undefined {
+	try {
+		const command = (
+			JSON.parse(readFileSync(path, 'utf8')) as { worktrees?: { setupCommand?: unknown } }
+		).worktrees?.setupCommand
+		return typeof command === 'string' && command.trim() ? command : undefined
+	} catch {
+		return undefined
+	}
+}
+
 function makeRow(
 	origin: HookOrigin,
 	event: string,
@@ -492,12 +506,8 @@ export async function describeFolderHooks(
 	// By what is declared and what it says: two files can declare a server of the same name.
 	const declaration = (entry: { readonly key: string; readonly fingerprint: string }) =>
 		`${entry.key}\0${entry.fingerprint}`
-	const judged = new Map(
-		(trusted ? readFolderEntries(loadOptions) : []).map((entry) => [
-			declaration(entry),
-			entry.state,
-		]),
-	)
+	const folderEntries = trusted ? readFolderEntries(loadOptions) : []
+	const judged = new Map(folderEntries.map((entry) => [declaration(entry), entry.state]))
 	const approvalOf = (entry: {
 		readonly key: string
 		readonly fingerprint: string
@@ -577,6 +587,44 @@ export async function describeFolderHooks(
 			if (source !== undefined && isFolderLayer(source)) pushAnswered(row, 'settings', entry)
 			else hooks.push(row)
 		}
+	}
+	// The folder's setup command for new worktrees is approved the way its hooks are.
+	// One in a folder nobody has trusted yet would ask once it is.
+	if (!trusted)
+		for (const file of allFolderConfigFiles(cwd)) {
+			const command = setupCommandIn(file.path)
+			const label = shortHomePath(file.path)
+			if (command)
+				hooks.push(
+					makeRow(
+						{ kind: 'config', label, path: label },
+						WORKTREE_SETUP_EVENT,
+						{ type: 'command', command },
+						'not-loaded',
+						UNTRUSTED,
+					),
+				)
+		}
+	for (const entry of folderEntries) {
+		if (entry.event !== WORKTREE_SETUP_EVENT) continue
+		const label = shortHomePath(entry.file)
+		const scope = entry.file.endsWith('.local.json') ? 'local' : 'project'
+		const origin: HookOrigin = { kind: 'config', label, path: label, scope }
+		const row: HookRow = {
+			id: entry.fingerprint.slice(0, 16),
+			event: entry.event,
+			type: 'command',
+			runs: entry.runs,
+			origin,
+			state: 'runs',
+		}
+		hooks.push(
+			answered(
+				row,
+				{ key: entry.key, fingerprint: entry.fingerprint, state: entry.state },
+				trusted,
+			),
+		)
 	}
 	const folderLabels = new Set(folderLayers.map((layer) => layer.label))
 	const folderFiles = allFolderConfigFiles(cwd).map((file) => shortHomePath(file.path))

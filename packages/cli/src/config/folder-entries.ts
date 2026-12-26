@@ -19,6 +19,7 @@ import {
 } from '../integrations/trust/project-carriers.js'
 import {
 	type JudgedProjectEntry,
+	WORKTREE_SETUP_EVENT,
 	judgeProjectEntries,
 } from '../integrations/trust/project-entries.js'
 import {
@@ -40,9 +41,13 @@ function namzuHomeOf(options: FolderEntriesOptions): string {
 
 /**
  * The entries of `options.cwd`. A hook that a switch already turns off is left out: there is
- * nothing to ask about. Empty when the configuration does not load, which the session says.
+ * nothing to ask about. Empty when the configuration does not load, which the session says;
+ * `strict` throws that instead, for a caller that must not take it as nothing declared.
  */
-export function readFolderEntries(options: FolderEntriesOptions): readonly JudgedProjectEntry[] {
+export function readFolderEntries(
+	options: FolderEntriesOptions,
+	strict = false,
+): readonly JudgedProjectEntry[] {
 	let declared: DeclaredHooks | undefined
 	let config: ReturnType<typeof loadConfigWithProvenance>['config']
 	try {
@@ -56,7 +61,8 @@ export function readFolderEntries(options: FolderEntriesOptions): readonly Judge
 					() => loadConfigWithProvenance(options),
 				),
 		).config
-	} catch {
+	} catch (error) {
+		if (strict) throw error
 		return []
 	}
 	const settings = declared?.projectEntries ?? []
@@ -125,6 +131,7 @@ export function waitingEntriesMessage(entries: readonly JudgedProjectEntry[]): s
 /** What kind of thing an entry is, as a person reads it: `Hook pre_tool_use`, `Tool server docs`. */
 export function folderEntryTitle(entry: JudgedProjectEntry): string {
 	if (entry.kind === 'server') return `Tool server ${entry.name ?? ''}`.trim()
+	if (entry.event === WORKTREE_SETUP_EVENT) return 'Worktree setup command'
 	const carried = entry.unit === 'settings' ? '' : ` (${entry.unit})`
 	return `Hook ${entry.event ?? ''}${carried}`
 }

@@ -1,5 +1,6 @@
-import { type BackgroundJob, describeMonitorEnd } from '@namzu/sdk'
+import { type BackgroundJob, type Message, describeMonitorEnd } from '@namzu/sdk'
 import { tokenColor } from './theme.js'
+import type { TranscriptMessage } from './types.js'
 
 /**
  * The transcript row for a background command that ended, in the plain words
@@ -74,6 +75,92 @@ export function jobExitRow(job: {
 		text: `${label} failed with ${how}`,
 		color: tokenColor('status.error'),
 		...meta,
+	}
+}
+
+/** How one background job ended: what its launch row needs to say so. */
+export type EndedJob = Pick<BackgroundJob, 'id' | 'status' | 'exitCode' | 'signal' | 'error'> & {
+	/** How many events a monitor delivered, where that was kept. */
+	readonly events?: number
+}
+
+/** A job's end in the host's own notice, as the model was told it. */
+const JOB_END =
+	/<system-event-([0-9a-f]+) kind="job" id="(b[0-9a-z]{8})" status="(completed|failed|cancelled)"[^>]*>\n([\s\S]*?)\n<\/system-event-\1>/g
+
+const EXIT = /exited with code (\d+|unknown)(?: \((SIG[A-Z0-9]+)\))?/g
+
+/**
+ * The jobs the saved messages say have ended. A job that ends between turns
+ * leaves no journal record; the notice that reached the model is what is left.
+ * Only messages the host wrote as job news are read.
+ */
+export function endedJobsInMessages(messages: readonly Message[]): Map<string, EndedJob> {
+	const ended = new Map<string, EndedJob>()
+	for (const message of messages) {
+		if (message.role !== 'user' || message.source?.type !== 'runtime-context') continue
+		const named = new Set(
+			message.source.origins?.flatMap((o) => (o.kind === 'job-exit' ? o.jobIds : [])),
+		)
+		if (named.size === 0 || typeof message.content !== 'string') continue
+		for (const [, , id = '', status, body = ''] of message.content.matchAll(JOB_END)) {
+			if (!named.has(id)) continue
+			// The last one, in the whole of a summary that may run over several lines: a
+			// command or its description may hold the same words.
+			const exit = [...(/^summary: ([\s\S]*)\nsource: /m.exec(body)?.[1] ?? '').matchAll(EXIT)].at(
+				-1,
+			)
+			ended.set(id, {
+				id,
+				status: status === 'cancelled' ? 'killed' : 'exited',
+				...(status === 'completed'
+					? { exitCode: 0 }
+					: // A failed job never reads a zero out of its command's own words.
+						exit?.[1] !== undefined && exit[1] !== 'unknown' && exit[1] !== '0'
+						? { exitCode: Number(exit[1]) }
+						: {}),
+				...(exit?.[2] ? { signal: exit[2] as NodeJS.Signals } : {}),
+			})
+		}
+	}
+	return ended
+}
+
+/**
+ * The row of the call that put a job in the background, once that job has ended:
+ * its note says how it ended instead of that it is running. Any other row, and
+ * any row while the job runs, comes back as it is.
+ *
+ * A row already printed into the terminal's scrollback cannot be redrawn and
+ * stays as it was; the fullscreen and detailed views show this.
+ */
+export function endedBackgroundRow(
+	message: TranscriptMessage,
+	job: EndedJob,
+	/** How many events a monitor delivered; its row counts them. */
+	events = job.events ?? 0,
+): TranscriptMessage {
+	if (job.status === 'running' || message.shell?.jobId !== job.id) return message
+	const { background, ...shell } = message.shell
+	if (!background) return message
+	const stopped = job.status === 'killed'
+	const failed = !stopped && (job.exitCode !== 0 || job.error !== undefined)
+	const how =
+		job.exitCode !== undefined && job.exitCode !== 0
+			? ` (exit code ${job.exitCode})`
+			: job.signal
+				? ` (signal ${job.signal})`
+				: ''
+	const said = stopped
+		? 'Stopped in the background'
+		: failed
+			? `Failed in the background${how}`
+			: 'Finished in the background'
+	const counted = events > 0 ? ` · ${events} ${events === 1 ? 'event' : 'events'}` : ''
+	return {
+		...message,
+		...(failed ? { glyphColor: tokenColor('status.error') } : {}),
+		shell: { ...shell, note: `${said}${counted}`, ...(failed ? { failed: true } : {}) },
 	}
 }
 

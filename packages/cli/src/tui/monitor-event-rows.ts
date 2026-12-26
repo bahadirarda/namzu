@@ -1,4 +1,5 @@
 import type { MonitorEvent } from '@namzu/sdk'
+import type { ShellOutput } from './shell-cell.js'
 import { BACKGROUND_NOTE } from './tidy-tool-output.js'
 
 /**
@@ -27,6 +28,20 @@ export function monitorRunningNote(delivered: number): string {
 	if (delivered <= 0) return BACKGROUND_NOTE
 	const events = `${delivered} ${delivered === 1 ? 'event' : 'events'}`
 	return `Running in the background · ${events} (↓ to manage)`
+}
+
+/**
+ * A monitor's call row as it is written: one written after the first events, or
+ * drawn again from a saved conversation while the watch runs, counts them already.
+ */
+export function countedMonitorRow<R extends { readonly shell?: ShellOutput }>(
+	row: R,
+	delivered: ((jobId: string) => number) | undefined,
+): R {
+	const shell = row.shell
+	if (!shell?.background || shell.jobId === undefined) return row
+	const count = delivered?.(shell.jobId) ?? 0
+	return count > 0 ? { ...row, shell: { ...shell, note: monitorRunningNote(count) } } : row
 }
 
 /** The row for a monitor that has more to say than the transcript draws one by one. */
@@ -73,11 +88,14 @@ export interface MonitorEventTracker {
 		readonly rows: readonly MonitorEventRow[]
 		readonly delivered: number
 	}
+	/** How many output events a monitor has delivered so far. */
+	delivered(jobId: string): number
 }
 
 export function createMonitorEventTracker(): MonitorEventTracker {
 	const counts = new Map<string, number>()
 	return {
+		delivered: (jobId) => counts.get(jobId) ?? 0,
 		next(event) {
 			const before = counts.get(event.jobId) ?? 0
 			const delivered = event.kind === 'output' ? before + 1 : before

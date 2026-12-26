@@ -50,6 +50,7 @@ import {
 	peersCommand,
 	pluginCommand,
 	providersCommand,
+	reviewCommand,
 	runtimeCommand,
 	scheduleCommand,
 	sendCommand,
@@ -82,6 +83,7 @@ import { expectFirstFrame, firstFrameDrawn } from './first-frame.js'
 import type { PullRequestFilter } from './integrations/github/pull-request.js'
 import type { ZenCatalogueRefresh } from './integrations/providers/zen-catalogue.js'
 import { coordinatorOn } from './integrations/threads/overview.js'
+import { copyGitDirectoryOf } from './integrations/worktrees/copy-registry.js'
 import type { ResolvedLogging } from './logging.js'
 import { type FormatName, createFormatter, isFormatName } from './output/index.js'
 import { PERMISSION_MODE_WORDS } from './permissions/mode-names.js'
@@ -278,7 +280,10 @@ const REMOVED_COMMANDS: Readonly<Record<string, string>> = {
  * the model such a turn was on may be one only the live or last-good catalogue
  * carries: continued on the bundled snapshot alone, it would have no wire.
  */
-const CATALOGUE_REFRESH_COMMANDS: ReadonlySet<string> = new Set(['exec', 'acp', 'drain'])
+const CATALOGUE_REFRESH_COMMANDS: ReadonlySet<string> = new Set(['exec', 'review', 'acp', 'drain'])
+
+/** The commands that run one headless turn and read exec's options. */
+const HEADLESS_TURN_COMMANDS: ReadonlySet<string> = new Set(['exec', 'review'])
 
 /** Whether the command commander is about to run opens agent sessions. */
 export function opensSessions(name: string): boolean {
@@ -451,6 +456,9 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 					)
 				}
 			}
+			// The certificate authorities this computer trusts, for every request
+			// this process makes.
+			;(await import('./network/system-certificates.js')).trustSystemCertificates()
 			// The proxy and client certificate the environment names, for every
 			// request this process makes. Only a machine that sets one pays for
 			// loading the HTTP client library.
@@ -466,7 +474,7 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 				settings?: string[]
 				debugFile?: string
 			}>()
-			if (action.name() === 'exec' && !asksForHelp(helpArgv)) {
+			if (HEADLESS_TURN_COMMANDS.has(action.name()) && !asksForHelp(helpArgv)) {
 				try {
 					const { strictConfig, ignoreUserConfig } = runtime().parseExecFlags(action.args)
 					execConfig.strictConfig = strictConfig
@@ -560,10 +568,12 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 					} else if (flags.length === 1 && flags[0] === '--worktree') {
 						message =
 							'The --worktree flag works with the interactive session, -p and exec, not this command.'
-					} else if (name === 'exec' && unsupported.length > 0) {
-						message = `${lead}. exec does not take ${unsupported.map((option) => option.long).join(', ')}.`
+					} else if (HEADLESS_TURN_COMMANDS.has(name) && unsupported.length > 0) {
+						message = `${lead}. ${name} does not take ${unsupported.map((option) => option.long).join(', ')}.`
 					} else if (name === 'exec') {
 						message = `${lead}. Pass ${flags.length === 1 ? 'it' : 'them'} after exec: namzu exec ${example} "<prompt>".`
+					} else if (name === 'review') {
+						message = `${lead}. Pass ${flags.length === 1 ? 'it' : 'them'} after review: namzu review ${example} --uncommitted.`
 					} else if (
 						name === 'drain' &&
 						launchOnly.every((key) => key === 'provider' || key === 'model')
@@ -686,6 +696,8 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 	let execJsonRun = false
 	const buildContext = (
 		load: () => ReturnType<typeof loadConfigWithProvenance>,
+		/** The folder, when the context is one conversation's copy of the project. */
+		copy?: string,
 	): ResolvedCommandContext => {
 		const globalOpts = program.opts<{
 			format?: string
@@ -698,7 +710,10 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 		}>()
 		const { config: loadedConfig, provenance } = load()
 		// The settings `env` block reaches every command, hook and tool server the session starts.
-		applySettingsEnv(loadedConfig.env)
+		// Not from a conversation's copy: the environment is the whole process's, so the
+		// project folder's block stands for every conversation.
+		if (copy === undefined || copyGitDirectoryOf(copy) === undefined)
+			applySettingsEnv(loadedConfig.env)
 		// `--plugin-dir` is a launch decision, so it joins the plugin settings here
 		// and never reaches a file. Folders are taken relative to where Namzu was
 		// started.
@@ -796,7 +811,7 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 		const cached = trustedContexts.get(target)
 		if (cached) return cached
 		const loaded = runtime().loadConfigWithProvenance(selectedConfigOpts(target))
-		const trusted = buildContext(() => loaded)
+		const trusted = buildContext(() => loaded, target)
 		runtime().emitBootNarrative(loaded.provenance, loaded.config)
 		beginOtlpExport(loaded.config)
 		trustedContexts.set(target, trusted)
@@ -813,7 +828,8 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 			trustedContexts,
 			target,
 			() => getTrustedContext(cwd),
-			() => buildContext(() => runtime().loadConfigWithProvenance(selectedConfigOpts(target))),
+			() =>
+				buildContext(() => runtime().loadConfigWithProvenance(selectedConfigOpts(target)), target),
 			(error) =>
 				runtime()
 					.cliLogger()
@@ -920,6 +936,7 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 		debugCommand,
 		doctorCommand,
 		execCommand,
+		reviewCommand,
 		learnCommand,
 		learningCommand,
 		authCommand,
@@ -965,6 +982,7 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 								def === computerCommand ||
 								def === acpCommand ||
 								def === execCommand ||
+								def === reviewCommand ||
 								def === drainCommand ||
 								def === skillsCommand ||
 								def === hooksCommand ||
@@ -1286,6 +1304,7 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 				...(pipedLate ? { pipedLate: true } : {}),
 				...(launchOpts.name?.trim() ? { name: launchOpts.name.trim() } : {}),
 				...(launchOpts.fallbackModel?.length ? { fallbackModels: launchOpts.fallbackModel } : {}),
+				...(launchOpts.addDir?.length ? { addsDirectories: true } : {}),
 			}
 			// The same three lines `exec` uses. The TUI compiled
 			// nothing at all, so a `permissions` table in a config file did nothing
@@ -1843,7 +1862,11 @@ export function hoistExecLaunchFlags(
 	let at = -1
 	for (let i = 0; i < args.length; i++) {
 		if (args[i] === '--') return undefined
-		if (args[i] === 'exec' && firstRootOperand(program, args.slice(0, i + 1)) === 'exec') {
+		const word = args[i] as string
+		if (
+			HEADLESS_TURN_COMMANDS.has(word) &&
+			firstRootOperand(program, args.slice(0, i + 1)) === word
+		) {
 			at = i
 			break
 		}
@@ -1870,7 +1893,12 @@ export function hoistExecLaunchFlags(
 		} else if (arg.startsWith('--settings=') || arg.startsWith('--debug-file=')) moved.push(arg)
 		else {
 			kept.push(arg)
-			if (EXEC_VALUE_OPTIONS.has(arg) && i + 1 < args.length) kept.push(args[++i] as string)
+			// `--base` and `--commit` are review's own and take a value too.
+			if (
+				(EXEC_VALUE_OPTIONS.has(arg) || arg === '--base' || arg === '--commit') &&
+				i + 1 < args.length
+			)
+				kept.push(args[++i] as string)
 		}
 	}
 	// `namzu --add-dir <p> exec …`: the root flag names a folder for the run the
@@ -1887,7 +1915,7 @@ export function hoistExecLaunchFlags(
 		else before.push(arg)
 	}
 	if (moved.length === 0 && carried.length === 0) return undefined
-	return [...before, ...moved, 'exec', ...carried, ...kept]
+	return [...before, ...moved, args[at] as string, ...carried, ...kept]
 }
 
 /**
@@ -1898,7 +1926,7 @@ function runsExecJson(program: Command, args: readonly string[]): boolean {
 	const end = args.indexOf('--')
 	const head = end === -1 ? args : args.slice(0, end)
 	const at = firstRootOperandIndex(program, head)
-	if (at === undefined || head[at] !== 'exec') return false
+	if (at === undefined || !HEADLESS_TURN_COMMANDS.has(head[at] as string)) return false
 	const rest = head.slice(at + 1)
 	return rest.some(
 		(arg, i) =>
@@ -2038,6 +2066,7 @@ async function profileWorkingDirectory(action: Command): Promise<string | undefi
 				break
 			}
 			case 'exec':
+			case 'review':
 				cwd = parseExecFlags(action.args).cwd
 				break
 			case 'drain':

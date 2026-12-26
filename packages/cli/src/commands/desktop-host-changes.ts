@@ -8,6 +8,13 @@
 import { lstat, open, realpath, stat } from 'node:fs/promises'
 import { join, relative as relativePath, sep } from 'node:path'
 import { type GitRunBytes, runGitBytes } from './desktop-host-header.js'
+import {
+	PICTURE_MAX_BYTES,
+	type PictureRead,
+	type PictureSide,
+	isPicturePath,
+	pictureDiff,
+} from './desktop-host-picture.js'
 
 export type ProjectChangeStatus =
 	| 'modified'
@@ -37,6 +44,8 @@ export interface ProjectDiff {
 	after: string | null
 	binary: boolean
 	truncated: boolean
+	/** A changed picture's sides; `binary` stays true, so an app that draws none says so. */
+	picture?: { before: PictureSide; after: PictureSide }
 }
 
 export const CHANGES_MAX_FILES = 2_000
@@ -201,19 +210,49 @@ async function readCapped(
 ): Promise<{ bytes: Buffer; tooLarge: boolean }> {
 	const handle = await open(absolute, 'r')
 	try {
-		// Size the buffer to the file, so counting many small untracked files does not allocate the cap each time.
-		const { size } = await handle.stat()
-		const buffer = Buffer.alloc(Math.min(size, max) + 1)
-		let filled = 0
-		while (filled < buffer.length) {
-			const { bytesRead } = await handle.read(buffer, filled, buffer.length - filled, filled)
-			if (bytesRead === 0) break
-			filled += bytesRead
-		}
-		return {
-			bytes: buffer.subarray(0, Math.min(filled, max)),
-			tooLarge: filled > max,
-		}
+		return await readHandle(handle, max)
+	} finally {
+		await handle.close()
+	}
+}
+
+async function readHandle(
+	handle: Awaited<ReturnType<typeof open>>,
+	max: number,
+): Promise<{ bytes: Buffer; tooLarge: boolean }> {
+	// Size the buffer to the file, so counting many small untracked files does not allocate the cap each time.
+	const { size } = await handle.stat()
+	const buffer = Buffer.alloc(Math.min(size, max) + 1)
+	let filled = 0
+	while (filled < buffer.length) {
+		const { bytesRead } = await handle.read(buffer, filled, buffer.length - filled, filled)
+		if (bytesRead === 0) break
+		filled += bytesRead
+	}
+	return {
+		bytes: buffer.subarray(0, Math.min(filled, max)),
+		tooLarge: filled > max,
+	}
+}
+
+/**
+ * A working file read for its picture: the file that was opened must still be the one the path
+ * resolves to inside the folder, so a folder swapped for a link in between sends nothing from
+ * outside it.
+ */
+export async function readWorkingPicture(
+	root: string,
+	path: string,
+	absolute: string,
+): Promise<{ bytes: Buffer; tooLarge: boolean }> {
+	const handle = await open(absolute, 'r')
+	try {
+		const opened = await handle.stat()
+		const again = await confineChangePath(root, path)
+		const now = again.absolute ? await stat(again.absolute) : undefined
+		if (!opened.isFile() || !now || now.ino !== opened.ino || now.dev !== opened.dev)
+			throw outside()
+		return await readHandle(handle, PICTURE_MAX_BYTES)
 	} finally {
 		await handle.close()
 	}
@@ -310,9 +349,10 @@ export function createProjectChanges(options: { run?: GitRunBytes } = {}) {
 			const known = letters.get(row.path)
 			const renamed = known?.letter === 'R' || row.oldPath !== undefined
 			const oldPath = row.oldPath ?? known?.oldPath
+			// A picture can be shown, so its row keeps saying what happened to it.
 			const status: ProjectChangeStatus = renamed
 				? 'renamed'
-				: row.binary
+				: row.binary && !isPicturePath(row.path)
 					? 'binary'
 					: known?.letter === 'A'
 						? 'added'
@@ -357,16 +397,11 @@ export function createProjectChanges(options: { run?: GitRunBytes } = {}) {
 		}
 	}
 
-	async function headText(
-		cwd: string,
-		path: string,
-	): Promise<{ bytes: Buffer | null; tooLarge: boolean }> {
+	async function headText(cwd: string, path: string, max: number): Promise<PictureRead> {
 		try {
-			const shown = await git(['cat-file', 'blob', `HEAD:./${path}`], cwd, DIFF_TEXT_MAX_BYTES)
-			// cat-file blob, not show: show prints a tree listing for a directory. An oversized blob is cut at the cap, which is never a faithful "before".
-			return shown.truncated
-				? { bytes: null, tooLarge: true }
-				: { bytes: shown.data, tooLarge: false }
+			const shown = await git(['cat-file', 'blob', `HEAD:./${path}`], cwd, max)
+			// cat-file blob, not show: show prints a tree listing for a directory. An oversized blob is cut at the cap, which is never a faithful "before"; its first bytes still say what it is.
+			return { bytes: shown.data, tooLarge: shown.truncated }
 		} catch (error) {
 			if (error instanceof Error && error.message === tooSlow().message) throw error
 			// Not in HEAD (new file) or no commit yet.
@@ -377,21 +412,35 @@ export function createProjectChanges(options: { run?: GitRunBytes } = {}) {
 	async function diff(cwd: string, path: unknown): Promise<ProjectDiff> {
 		const confined = await confineChangePath(cwd, path)
 		const relative = confined.segments.join('/')
-		let after: Buffer | null = null
+		const picture = isPicturePath(relative)
+		const max = picture ? PICTURE_MAX_BYTES : DIFF_TEXT_MAX_BYTES
+		const cut: ProjectDiff = { before: null, after: null, binary: false, truncated: true }
+		let after: PictureRead = { bytes: null, tooLarge: false }
 		if (confined.absolute) {
 			if (!(await stat(confined.absolute)).isFile()) throw new Error('That path is not a file.')
-			const read = await readCapped(confined.absolute, DIFF_TEXT_MAX_BYTES)
-			if (read.tooLarge) return { before: null, after: null, binary: false, truncated: true }
-			after = read.bytes
+			after = picture
+				? await readWorkingPicture(cwd, relative, confined.absolute)
+				: await readCapped(confined.absolute, max)
+			if (after.tooLarge && !picture) return cut
 		}
-		let head = await headText(cwd, relative)
-		if (head.bytes === null && !head.tooLarge && after !== null) {
+		let head = await headText(cwd, relative, max)
+		if (head.bytes === null && after.bytes !== null) {
 			const old = await renamedFrom(cwd, relative)
-			if (old) head = await headText(cwd, old)
+			if (old) head = await headText(cwd, old, max)
 		}
-		if (head.tooLarge) return { before: null, after: null, binary: false, truncated: true }
-		if (head.bytes === null && after === null) throw new Error('That file was not found.')
-		const sides = [head.bytes, after].map((bytes) => (bytes === null ? null : decodeText(bytes)))
+		if (picture) {
+			const shown = pictureDiff(head, after)
+			if (shown) return shown
+			// Not a picture after all: compared as text, under text's own bound.
+			const over = (read: PictureRead) =>
+				read.tooLarge || (read.bytes?.length ?? 0) > DIFF_TEXT_MAX_BYTES
+			if (over(head) || over(after)) return cut
+		}
+		if (head.tooLarge) return cut
+		if (head.bytes === null && after.bytes === null) throw new Error('That file was not found.')
+		const sides = [head.bytes, after.bytes].map((bytes) =>
+			bytes === null ? null : decodeText(bytes),
+		)
 		if (sides.some((side) => side !== null && 'binary' in side))
 			return { before: null, after: null, binary: true, truncated: false }
 		const text = (side: Decoded | null) => (side && 'text' in side ? side.text : null)

@@ -87,20 +87,31 @@ async function validate(
 	}
 }
 
+async function versionsIn(folder: string): Promise<{ name: string; root: string }[]> {
+	try {
+		return (await readdir(folder))
+			.filter(isVersionFolder)
+			.map((name) => ({ name, root: resolve(folder, name) }))
+	} catch {
+		return []
+	}
+}
+
+/**
+ * The newest valid version under `folder` or under its `<platform>-<arch>` folder, where a runtime
+ * goes when one of another platform already has the version's own folder.
+ */
 async function newestUnder(
 	folder: string,
 	platformKey: string,
 	platform: NodeJS.Platform,
 ): Promise<PythonRuntime | undefined> {
-	let names: string[]
-	try {
-		names = await readdir(folder)
-	} catch {
-		return undefined
-	}
-	const ordered = names.filter(isVersionFolder).sort((a, b) => compareRuntimeVersions(b, a))
-	for (const name of ordered) {
-		const found = await validate(resolve(folder, name), 'home', platformKey, platform)
+	const ordered = [
+		...(await versionsIn(folder)),
+		...(await versionsIn(resolve(folder, platformKey))),
+	].sort((a, b) => compareRuntimeVersions(b.name, a.name))
+	for (const { root } of ordered) {
+		const found = await validate(root, 'home', platformKey, platform)
 		if (found) return found
 	}
 	return undefined
@@ -150,8 +161,8 @@ async function find(options: FindPythonRuntimeOptions): Promise<PythonRuntime | 
 
 /**
  * The document runtime on this machine, or undefined. Checks, in order:
- * `NAMZU_PYTHON_RUNTIME`, the newest valid `~/.namzu/runtimes/python/<version>`,
- * then a Desktop install. A folder counts only with a readable `runtime.json`
+ * `NAMZU_PYTHON_RUNTIME`, the newest valid `~/.namzu/runtimes/python/<version>`
+ * or `.../python/<platform>-<arch>/<version>`, then a Desktop install. A folder counts only with a readable `runtime.json`
  * (schema 1), the host's platform and an interpreter file inside the folder.
  * The answer is cached for 60 s per process.
  */

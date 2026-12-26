@@ -39,15 +39,24 @@ export function isBackgroundLaunch(output: string): boolean {
 	return /^Workflow ".*" started in the background as w[0-9a-z]{8}\./.test(output)
 }
 
+/** The launch receipt's line for a run that was stopped before it asked for an agent. */
+export const STOPPED_BEFORE_AGENTS =
+	'It was stopped before it started any agent, so none is running. Do not start it again unless the person asks.'
+
 /** What the model reads right after it started a run. Never shown to the person. */
 export function launchedText(
 	view: Pick<WorkflowRunView, 'runId' | 'name'> &
 		Partial<Pick<WorkflowRunView, 'scriptPath' | 'journalPath' | 'pass'>>,
+	options: { readonly stoppedBeforeAgents?: boolean } = {},
 ): string {
 	const lines = [
 		`Workflow "${view.name}" started in the background as ${view.runId}.`,
-		'Its agents are running now; waiting here does nothing, because its result arrives as a new turn when it ends (with what the script returned, any failures and the usage): end your turn or work on something else. The person can watch it with /workflows or the rail under the message box.',
-		'Do not start the same work again, and do not poll in a loop: one status read with agent_task_list (run_id set to the id above) is fine when the person asks how it is going. Tell the person in one short sentence that it is running, then carry on with work that does not repeat what the run is doing, or end your turn. If the run stops serving the task (the person changed course, or what it would return no longer matters), end it with stop_task and this run id; what its agents already finished is kept for a later resume.',
+		...(options.stoppedBeforeAgents
+			? [STOPPED_BEFORE_AGENTS]
+			: [
+					'Its agents are running now; waiting here does nothing, because its result arrives as a new turn when it ends (with what the script returned, any failures and the usage): end your turn or work on something else. The person can watch it with /workflows or the rail under the message box.',
+					'Do not start the same work again, and do not poll in a loop: one status read with agent_task_list (run_id set to the id above) is fine when the person asks how it is going. Tell the person in one short sentence that it is running, then carry on with work that does not repeat what the run is doing, or end your turn. If the run stops serving the task (the person changed course, or what it would return no longer matters), end it with stop_task and this run id; what its agents already finished is kept for a later resume.',
+				]),
 	]
 	if (view.pass !== undefined && view.pass > 1) {
 		lines.push(

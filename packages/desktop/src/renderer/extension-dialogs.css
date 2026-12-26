@@ -143,6 +143,10 @@
 	color: var(--foreground);
 	font: inherit;
 }
+input.extension-input {
+	height: var(--settings-control-height);
+	padding-block: 0;
+}
 .extension-label {
 	display: grid;
 	gap: 4px;

@@ -6,7 +6,7 @@ import {
 import { conversationThreadGlyph } from '../shared/conversation-status.js'
 import type { ThreadState } from '../shared/projection.js'
 import type { ConversationView, ProjectGitView, ProjectView } from '../shared/protocol.js'
-import { ConversationContextMenu } from './conversation-actions-menu.js'
+import { ConversationActionsMenu, ConversationContextMenu } from './conversation-actions-menu.js'
 import {
 	type ConversationActionId,
 	type ConversationActionInput,
@@ -16,11 +16,12 @@ import {
 	ArchiveIcon,
 	ClockIcon,
 	LoaderCircleIcon,
+	MoreHorizontalIcon,
 	PinIcon,
-	PinOffIcon,
 	QuestionCircleIcon,
 	ShieldQuestionIcon,
 	TerminalIcon,
+	WorktreeIcon,
 } from './icons.js'
 import { cn } from './lib/utils.js'
 import { ROW_TITLE_CHARS, shortenTitle } from './short-title.js'
@@ -32,14 +33,14 @@ import { PreviewCard, PreviewCardPopup, PreviewCardTrigger } from './ui/preview-
 import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
 import './thread-card.css'
 
-/** What a sidebar row can do besides open: the hover buttons and the right-click menu. */
+/** What a sidebar row can do besides open: the hover buttons and the menu, also on right-click. */
 export interface ThreadRowActions {
 	mac: boolean
 	input: (view: ConversationView) => ConversationActionInput
 	run: (id: ConversationActionId, view: ConversationView, trigger: HTMLElement | null) => void
 	/** Absent when the host cannot archive; the hover button is then not offered. */
 	archive?: (view: ConversationView, trigger: HTMLElement | null) => void
-	/** Absent when the host cannot pin. */
+	/** Absent when the host cannot pin. Used by the selection bar; a row pins from its menu. */
 	pin?: (view: ConversationView) => void
 	loadGit?: (projectId: string) => Promise<ProjectGitView | null>
 }
@@ -93,6 +94,15 @@ export function ThreadCard({
 		[],
 	)
 	useEffect(() => () => intent.cancel(), [intent])
+	// A row can leave its list with a menu open (a filter drops it); that menu no longer counts.
+	const holdsMenu = useRef(false)
+	useEffect(
+		() => () => {
+			if (holdsMenu.current) menusOpen = Math.max(0, menusOpen - 1)
+			holdsMenu.current = false
+		},
+		[],
+	)
 	useEffect(() => {
 		if (!cardOpen) return
 		const close = () => intent.cancel()
@@ -127,14 +137,21 @@ export function ThreadCard({
 		[
 			conversation.pinned ? 'Pinned' : undefined,
 			conversation.scheduled ? 'Scheduled run' : undefined,
+			conversation.worktree ? 'Worktree' : undefined,
 			threadStatus,
 			workText,
 		]
 			.filter(Boolean)
 			.join('; ') || undefined
-	const archiveButton = checkbox ? undefined : rowActions?.archive
-	const pinButton = checkbox ? undefined : rowActions?.pin
-	const actions = archiveButton || pinButton
+	// While selecting, the row holds its checkbox and no buttons.
+	const actions = checkbox ? undefined : rowActions
+	const archiveButton = actions?.archive
+	const onMenuOpenChange = (open: boolean) => {
+		if (open !== holdsMenu.current) menusOpen = Math.max(0, menusOpen + (open ? 1 : -1))
+		holdsMenu.current = open
+		setMenuOpen(open)
+		if (open) intent.cancel()
+	}
 	const rowProps = {
 		'data-thread-item': true,
 		'data-session-id': conversation.id,
@@ -142,7 +159,7 @@ export function ThreadCard({
 		className:
 			'sidebar-thread-item relative list-none [content-visibility:auto] [contain-intrinsic-size:auto_var(--frame-thread-height)]',
 		'data-removable': actions ? true : undefined,
-		'data-action-count': actions ? (archiveButton && pinButton ? 2 : 1) : undefined,
+		'data-action-count': actions ? (archiveButton ? 2 : 1) : undefined,
 		'data-menu-open': menuOpen || undefined,
 		'data-status': glyph.kind === 'idle' ? undefined : glyph.kind,
 		onPointerEnter: (event: React.PointerEvent) => {
@@ -223,6 +240,11 @@ export function ThreadCard({
 						{conversation.scheduled && (
 							<ClockIcon className="conversation-row-scheduled" aria-hidden="true" />
 						)}
+						{conversation.worktree && (
+							<span className="conversation-row-worktree" title="Works in its own Git worktree.">
+								<WorktreeIcon aria-hidden="true" />
+							</span>
+						)}
 						{conversation.pinned && <PinIcon className="conversation-row-pin" aria-hidden="true" />}
 						<span className="conversation-row-state">
 							{workText && work.state === 'known' && (
@@ -261,29 +283,31 @@ export function ThreadCard({
 					ref={setActionsEl}
 					className="sidebar-thread-actions"
 					onPointerEnter={() => intent.cancel()}
+					// A right-click inside the open menu is not one on the row.
+					onContextMenu={(event) => {
+						if (event.currentTarget.contains(event.target as Node)) return
+						event.preventDefault()
+						event.stopPropagation()
+					}}
 				>
-					{pinButton && (
-						<Tooltip>
-							<TooltipTrigger
-								render={
-									<Button
-										variant="ghost-muted"
-										size="icon-xs"
-										className="sidebar-thread-action"
-										aria-label={conversation.pinned ? 'Unpin' : 'Pin'}
-										onClick={() => pinButton(conversation)}
-									/>
-								}
+					<ConversationActionsMenu
+						input={() => actions.input(conversation)}
+						mac={actions.mac}
+						label={`${conversation.title} actions`}
+						restoreFocus={() => rowButton.current}
+						onOpenChange={onMenuOpenChange}
+						onAction={(id) => actions.run(id, conversation, rowButton.current)}
+						trigger={
+							<Button
+								variant="ghost-muted"
+								size="icon-xs"
+								className="sidebar-thread-action"
+								aria-label="More options"
 							>
-								{conversation.pinned ? (
-									<PinOffIcon aria-hidden="true" />
-								) : (
-									<PinIcon aria-hidden="true" />
-								)}
-							</TooltipTrigger>
-							<TooltipPopup {...actionTip}>{conversation.pinned ? 'Unpin' : 'Pin'}</TooltipPopup>
-						</Tooltip>
-					)}
+								<MoreHorizontalIcon aria-hidden="true" />
+							</Button>
+						}
+					/>
 					{archiveButton && (
 						<Tooltip>
 							<TooltipTrigger
@@ -318,11 +342,7 @@ export function ThreadCard({
 			label={`${conversation.title} actions`}
 			render={<li {...rowProps} />}
 			restoreFocus={() => rowButton.current}
-			onOpenChange={(open) => {
-				menusOpen = Math.max(0, menusOpen + (open ? 1 : -1))
-				setMenuOpen(open)
-				if (open) intent.cancel()
-			}}
+			onOpenChange={onMenuOpenChange}
 			onAction={(id) => rowActions.run(id, conversation, rowButton.current)}
 		>
 			{rowChildren}

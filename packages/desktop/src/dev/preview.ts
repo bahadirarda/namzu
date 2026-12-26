@@ -925,7 +925,14 @@ let previewAllowedApps = [
 	{ name: 'Notes', look: true as const },
 ]
 
+let previewAllowedSites = ['https://example.com']
+
 const api: DesktopApi = {
+	browserAllowedSites: async () => previewAllowedSites,
+	removeBrowserAllowedSite: async (origin) => {
+		previewAllowedSites = previewAllowedSites.filter((site) => site !== origin)
+		return previewAllowedSites
+	},
 	computerAllowedApps: async () => previewAllowedApps,
 	removeComputerAllowedApp: async (name) => {
 		previewAllowedApps = previewAllowedApps.filter((app) => app.name !== name)

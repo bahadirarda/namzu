@@ -1,7 +1,8 @@
-import type { BrowserContext } from 'playwright-core'
+import type { BrowserContext, Page } from 'playwright-core'
 import type { ChromiumInstaller } from './chromium-install.js'
 import type { LocalBrowserPlan, WindowsCdpBrowserPlan } from './detect.js'
 import { BrowserUnavailableError, ProfileBusyError } from './errors.js'
+import type { PaneListing } from './pane-channel.js'
 import {
 	type BrowserLease,
 	BrowserLeaseStore,
@@ -20,6 +21,8 @@ import { type WindowsBrowserConnection, connectWindowsBrowser } from './windows-
 export interface BrowserContextProvider {
 	/** Short name, used in the host id: `local`, `windows-cdp`, `pane`. */
 	readonly id: string
+	/** Whether the context it opens can read the tabs the person opened. */
+	readonly personTabs?: boolean
 	/** Open or attach, returning the single default context. */
 	open(services?: ProviderServices): Promise<OpenedBrowserContext>
 }
@@ -45,6 +48,18 @@ export interface OpenedBrowserContext {
 	readonly lease?: BrowserLease
 	/** The connection to a browser that outlives the context (Windows, pane). */
 	readonly connection?: ExternalConnection
+	/** The pane's own list of tabs, where it lets the person's be read. */
+	readonly pane?: PaneAccess
+}
+
+/** The tabs of the app's pane, seen from the context that drives them. */
+export interface PaneAccess {
+	/** Every tab of the conversation's pane. Asking attaches and opens nothing. */
+	list(): Promise<PaneListing>
+	/** The page of a listed tab of the person's, attaching it for reading if it is not yet. */
+	open(tabId: string): Promise<Page>
+	/** The pane's id of the tab a page is, or undefined. */
+	tabIdOf(page: Page): Promise<string | undefined>
 }
 
 /** What the host offers a provider that is built without it (a pane, made by the app). */

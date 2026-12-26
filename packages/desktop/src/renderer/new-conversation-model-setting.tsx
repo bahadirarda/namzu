@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import type { ProviderView } from '../shared/protocol.js'
 import { ModelPicker } from './model-picker.js'
-import { Button } from './ui/button.js'
+import { Row } from './settings-row.js'
+import { FieldSelect } from './ui/field-select.js'
 import type { DesktopSettingsControls } from './use-desktop-settings.js'
 
 export interface ModelSettingsTarget {
@@ -9,6 +10,9 @@ export interface ModelSettingsTarget {
 	sessionId?: string
 	engine: string
 }
+
+/** The first choice of the control: a new conversation takes the model picked last. */
+const LAST_PICKED = 'Last picked'
 
 export function NewConversationModelSetting({
 	settings,
@@ -23,8 +27,10 @@ export function NewConversationModelSetting({
 	const sessionId = target?.sessionId
 	const engine = target?.engine ?? 'namzu'
 	const [catalogue, setCatalogue] = useState<ProviderView>()
-	const [loading, setLoading] = useState(false)
 	const [error, setError] = useState(false)
+	// Without an open project the list is read when it is asked for, and then opens by itself.
+	const [asked, setAsked] = useState(false)
+	const [openRequest, setOpenRequest] = useState(0)
 	useEffect(() => {
 		setCatalogue(undefined)
 		setError(false)
@@ -54,82 +60,86 @@ export function NewConversationModelSetting({
 			unsubscribe()
 		}
 	}, [api, projectId, sessionId])
+	useEffect(() => {
+		if (!asked || !catalogue) return
+		setAsked(false)
+		setOpenRequest((current) => current + 1)
+	}, [asked, catalogue])
 
 	const saved = settings.settings?.newConversationModel
+	// A model kept for another engine does nothing here: this one takes the model picked last.
+	const mine = saved && (!target || saved.engine === engine) ? saved : undefined
+	const savedName = mine ? (mine.label ?? mine.model) : ''
+	// Choosing what already happens here leaves the other engine's model alone.
+	const last = () => {
+		if (mine) void settings.change({ newConversationModel: null })
+	}
+	const browse = async () => {
+		setAsked(true)
+		setError(false)
+		try {
+			const project = await api?.openChat?.()
+			if (project) setChatProject(project.id)
+		} catch {
+			setAsked(false)
+			setError(true)
+		}
+	}
+	const note = error
+		? 'Couldn’t load models for this engine.'
+		: catalogue?.available.length === 0
+			? 'Connect a provider to choose a model.'
+			: projectId && !catalogue
+				? 'Loading models…'
+				: undefined
 	return (
-		<section id="setting-new-conversation-model" aria-labelledby="new-conversation-model-heading">
-			<h3 className="settings-subtitle" id="new-conversation-model-heading">
-				Model for new conversations
-			</h3>
-			<p className="settings-help">
-				Applies to new conversations on the chosen engine. If the model is unavailable, Namzu uses
-				the last picked model.
-			</p>
-			<p className="settings-help">
-				Current preference:{' '}
-				{saved ? `${saved.label ?? saved.model} · ${saved.provider}` : 'Use last picked'}
-			</p>
-			<div className="model-default-controls">
-				<Button
-					size="sm"
-					variant="outline"
-					disabled={!settings.settings || !saved}
-					onClick={() => void settings.change({ newConversationModel: null })}
+		<Row
+			id="new-conversation-model"
+			label="Model for new conversations"
+			description="New conversations start with this model, or the last picked one when it is unavailable."
+			meta={note}
+		>
+			{projectId && catalogue?.available.length ? (
+				<ModelPicker
+					projectId={projectId}
+					sessionId={sessionId}
+					catalogueHarnessScope={engine}
+					triggerText={savedName || LAST_PICKED}
+					openRequest={openRequest}
+					providers={catalogue}
+					choice={
+						saved?.engine === engine
+							? saved
+							: { provider: catalogue.selected?.id ?? catalogue.available[0].id, model: '' }
+					}
+					auto={{
+						active: !mine,
+						onSelect: last,
+						label: LAST_PICKED,
+						note: 'The model you chose last',
+					}}
+					disabled={!settings.settings}
+					onChange={(choice, source) => {
+						if (source !== 'person') return
+						const { provider, model, label } = choice
+						void settings.change({ newConversationModel: { engine, provider, model, label } })
+					}}
+				/>
+			) : (
+				<FieldSelect
+					label="Model for new conversations"
+					value={mine ? 'saved' : ''}
+					disabled={!settings.settings}
+					onChange={(next) => {
+						if (next === '') last()
+						else if (next === 'browse') void browse()
+					}}
 				>
-					Use last picked
-				</Button>
-				{projectId && catalogue?.available.length ? (
-					<ModelPicker
-						projectId={projectId}
-						sessionId={sessionId}
-						catalogueHarnessScope={engine}
-						triggerText="Choose a fixed model"
-						providers={catalogue}
-						choice={
-							saved?.engine === engine
-								? saved
-								: { provider: catalogue.selected?.id ?? catalogue.available[0].id, model: '' }
-						}
-						disabled={!settings.settings}
-						onChange={(choice, source) => {
-							if (source !== 'person') return
-							const { provider, model, label } = choice
-							void settings.change({ newConversationModel: { engine, provider, model, label } })
-						}}
-					/>
-				) : !projectId && api?.openChat ? (
-					<Button
-						size="sm"
-						variant="outline"
-						disabled={loading}
-						onClick={async () => {
-							setLoading(true)
-							setError(false)
-							try {
-								const project = await api.openChat?.()
-								if (project) setChatProject(project.id)
-							} catch {
-								setError(true)
-							} finally {
-								setLoading(false)
-							}
-						}}
-					>
-						Browse models
-					</Button>
-				) : null}
-			</div>
-			{projectId && !catalogue && !error && (
-				<output className="settings-help">Loading models…</output>
+					<option value="">{LAST_PICKED}</option>
+					{mine && <option value="saved">{savedName}</option>}
+					{!projectId && api?.openChat && <option value="browse">Choose a model…</option>}
+				</FieldSelect>
 			)}
-			{catalogue?.available.length === 0 && (
-				<p className="settings-help">Connect a provider to choose a model.</p>
-			)}
-			{error && (
-				<p className="settings-error" role="alert">
-					Couldn’t load models for this engine.
-				</p>
-			)}
-		</section>
+		</Row>
 	)
 }

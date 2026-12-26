@@ -437,8 +437,8 @@ export type AcpSessionUpdate =
 			 */
 			readonly input?: Readonly<Record<string, unknown>>
 			/**
-			 * The call did not run: a pre-tool hook skipped it. `status` is still `completed`, and
-			 * nothing the call would have done happened.
+			 * The call did not run: a pre-tool hook skipped it, or it came after a question in the
+			 * same reply. `status` is still `completed`, and nothing the call would have done happened.
 			 */
 			readonly skipped?: true
 			readonly view: ToolCallView
@@ -474,6 +474,18 @@ export type AcpSessionUpdate =
 			readonly serverDirected: boolean
 			/** The turn had paused and the host is resuming it, so a reply it had begun was cut. */
 			readonly resumed?: true
+			readonly turnId?: string
+	  }
+	/**
+	 * Auto mode's check began or finished judging the call `toolCallId`, so a client can say what
+	 * the turn is waiting on. The call's own update says what was decided.
+	 */
+	| {
+			readonly kind: 'auto_review'
+			readonly toolCallId: string
+			/** The command or path being judged; absent when the call has neither. */
+			readonly subject?: string
+			readonly status: 'started' | 'finished'
 			readonly turnId?: string
 	  }
 	/**

@@ -85,7 +85,7 @@ export function scopeLabel(scope: ProjectScope, projects: readonly ScheduleProje
 
 /** What to tell the person when a run's conversation did not open; `undefined` when it did. */
 /** Said when opening a run had to bring its conversation back out of the archive. */
-export const RUN_RESTORED = 'It had been put in the archive, so it is back in your list.'
+export const RUN_RESTORED = 'Restored from the archive.'
 
 export function runOpeningNotice(opening: ScheduledRunOpening | undefined): string | undefined {
 	if (opening?.kind === 'opened') return undefined

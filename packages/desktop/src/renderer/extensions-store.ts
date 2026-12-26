@@ -66,8 +66,6 @@ const subscribe = (l: () => void) => {
 
 /** Opens Settings, Plugins, where the added programs are listed (no rail button calls it now; a link may). */
 export const openExtensionsPage = (): void => set({ settingsRequest: snapshot.settingsRequest + 1 })
-/** Asked of the window by the Plugins list's Add menu: the extension screen picks a file. */
-export const ADD_EXTENSION_EVENT = 'namzu:add-extension'
 /** An add dialog was asked for from outside the Plugins page: by the system opening a `.nzx`, or by a menu. */
 export const ADD_REQUEST_EVENT = 'namzu:add-extension-request'
 export type AddRequest = 'pick' | 'opened'

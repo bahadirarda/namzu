@@ -144,7 +144,7 @@ function run(
 }
 
 const PDF_TOOLS_MISSING =
-	'Page pictures need pdftoppm (poppler) or the Python that comes with the Namzu desktop app, and neither is available here. Install poppler (macOS: `brew install poppler`; Debian and Ubuntu: `apt-get install poppler-utils`; Windows: `scoop install poppler` or `winget install oschwartz10612.Poppler`), or use the Namzu desktop app, whose bundled Python renders the page pictures, or extract the text with another tool.'
+	"Page pictures need pdftoppm (poppler) or Namzu's own Python, and neither is ready here. Install poppler (macOS: `brew install poppler`; Debian and Ubuntu: `apt-get install poppler-utils`; Windows: `scoop install poppler` or `winget install oschwartz10612.Poppler`), or extract the text with another tool."
 
 /** Characters of PDF text one read returns, about 25,000 tokens. */
 const PDF_TEXT_MAX_CHARS = 100_000

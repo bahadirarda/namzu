@@ -6,6 +6,7 @@ import { unknownProgramInLine } from '../../authorization/program.js'
 import { withShellSession } from '../../authorization/shell-session-state.js'
 import { type SkillGrantSet, compileSkillGrant } from '../../authorization/skill-grant.js'
 import { toolInputForDisplay } from '../../bridge/acp/connector-call.js'
+import { STOPPED_CALL_ADVICE } from '../../compaction/dangling.js'
 import { extractFromToolCall, extractFromToolResult } from '../../compaction/extractor.js'
 import type { WorkingStateManager } from '../../compaction/manager.js'
 import { recordRestorable } from '../../compaction/restore.js'
@@ -25,14 +26,17 @@ import {
 	pinBashWorkingDirectory,
 } from '../../tools/builtins/bash-cwd.js'
 import { BashTool } from '../../tools/builtins/bash.js'
+import { BROWSER_ACT_TOOL_NAME, BROWSER_TOOL_NAME } from '../../tools/builtins/browser.js'
 import { fingerprintContent } from '../../tools/builtins/content-fingerprint.js'
 import { EditTool } from '../../tools/builtins/edit.js'
 import { withoutCdToCurrent } from '../../tools/builtins/leading-cd.js'
 import { PowerShellTool } from '../../tools/builtins/powershell.js'
 import { ReadFileTool } from '../../tools/builtins/read-file.js'
+import { RUN_CODE_TOOL_NAME } from '../../tools/builtins/run-code.js'
 import { WriteFileTool } from '../../tools/builtins/write-file.js'
 import { effectivePowerShellWorkingDirectory } from '../../tools/carried-directory.js'
 import { sandboxShellSpawn, withoutBashStartup } from '../../tools/command-shell.js'
+import { ASK_USER_QUESTION_TOOL_NAME } from '../../tools/coordinator/ask-user-question.js'
 import { isAlwaysDestructive } from '../../tools/defineTool.js'
 import { createFileReadTracker } from '../../tools/file-read-tracker.js'
 import {
@@ -44,7 +48,7 @@ import {
 import { resolveJobOutput, resolveRetainedOutput } from '../../tools/retained-output.js'
 import { toolImageReferences, toolShowsImages } from '../../tools/tool-images.js'
 import { isTrustedReadOnly } from '../../tools/trusted-read-only.js'
-import type { ToolManager } from '../../toolsets/manager.js'
+import { type ToolManager, screenStoppedResult } from '../../toolsets/manager.js'
 import type { ToolSourceRef } from '../../toolsets/types.js'
 import type { ToolResultGuardrailSpec } from '../../types/guardrail/index.js'
 import type {
@@ -75,6 +79,7 @@ import type { PluginHookPermission, PluginHookResult } from '../../types/plugin/
 import type { ChatCompletionResponse } from '../../types/provider/index.js'
 import type { Sandbox } from '../../types/sandbox/index.js'
 import type { AuditEventInput } from '../../types/session/audit.js'
+import { cancelCauseOf, keepsCommands } from '../../types/session/cancel-cause.js'
 import type { SessionRecord } from '../../types/session/records.js'
 import type { CompletedToolRecord } from '../../types/session/tool-execution.js'
 import type {
@@ -90,6 +95,7 @@ import type {
 	ToolDispatchOptions,
 	ToolFacts,
 	ToolHandoff,
+	ToolOutputWindow,
 	ToolProgressDetails,
 	ToolResult,
 } from '../../types/tool/index.js'
@@ -100,6 +106,7 @@ import { type BackoffPolicy, backoffWithJitter, sleep } from '../../utils/backof
 import { toErrorMessage } from '../../utils/error.js'
 import { generateToolCallId } from '../../utils/id.js'
 import type { Logger } from '../../utils/logger.js'
+import { offerMayChange, readPrintedOutput } from '../../utils/printed-output.js'
 import { compressShellOutput } from '../../utils/shell-compress.js'
 import { parseStructuredResultJson } from '../../utils/structured-result-json.js'
 import { ensureScratchpadDirectory } from '../../utils/temp.js'
@@ -107,6 +114,7 @@ import { type BackgroundJobRegistry, type JobProcess, bindOwner } from '../jobs/
 import {
 	AUTO_REVIEW_BLOCKED_PREFIX,
 	AUTO_REVIEW_UNAVAILABLE_PREFIX,
+	autoReviewRefusalLine,
 } from './auto-review/feedback.js'
 import { gitStatusForLine } from './auto-review/git-status.js'
 import {
@@ -116,6 +124,7 @@ import {
 	changedSinceRead,
 	readLaunchedScripts,
 } from './auto-review/script-evidence.js'
+import { NOT_RUN_BEHIND_QUESTION, callsBehindQuestion } from './behind-question.js'
 import { DECLINED_TOOL_CALL_FEEDBACK } from './declined.js'
 import { type BatchDetach, stillRunningResult } from './detached-calls.js'
 import { expandCallPathVariable } from './executor/path-variables.js'
@@ -224,6 +233,27 @@ interface OwnedPreparedToolBatch extends PreparedToolBatch {
 	readonly calls: ReadonlyMap<string, PreparedDirectCall>
 	readonly escalations: ReadonlyMap<string, ToolCallEscalation>
 	readonly scratchpadWrites: ReadonlySet<string>
+}
+
+/** A call that came after a question, answered without running. */
+function behindQuestionPreparation(
+	toolCall: ToolCall,
+): Extract<PreparedDirectCall, { kind: 'synthetic' }> {
+	let input: unknown
+	try {
+		input = JSON.parse(toolCall.function.arguments || '{}')
+	} catch {
+		input = toolCall.function.arguments
+	}
+	return {
+		kind: 'synthetic',
+		toolCall,
+		toolName: toolCall.function.name,
+		input,
+		message: NOT_RUN_BEHIND_QUESTION,
+		isError: false,
+		skipped: true,
+	}
 }
 
 /**
@@ -390,6 +420,54 @@ class ToolProgressPublisher {
 			}).catch(() => {})
 		}
 	}
+}
+
+/**
+ * How long a stop waits for what should answer at once: the answer of a command
+ * that was handed over, and the screens over what a stopped call had printed.
+ */
+const STOP_ANSWER_GRACE_MS = 5_000
+
+/** `work`, or nothing when it has not settled in time. */
+async function settledWithin<T>(
+	work: Promise<T>,
+	ms: number,
+): Promise<{ readonly value: T } | undefined> {
+	let timer: ReturnType<typeof setTimeout> | undefined
+	try {
+		return await Promise.race([
+			work.then((value) => ({ value })),
+			new Promise<undefined>((resolve) => {
+				timer = setTimeout(() => resolve(undefined), ms)
+			}),
+		])
+	} finally {
+		clearTimeout(timer)
+	}
+}
+
+/** What a call that was made by another one tells its maker about a stop. */
+interface StopListener {
+	changing(): void
+	moved(jobId: string): void
+	printed(toolName: string, output: string): void
+}
+
+/** The tail of each stream a command or a program printed, as one text. */
+function printedText(printed: ToolOutputWindow | undefined): string {
+	if (!printed) return ''
+	return [printed.stdout, printed.stderr]
+		.flatMap((stream) => [
+			stream.omitted > 0 ? `[${stream.omitted} earlier lines not shown]` : '',
+			stream.lines.join('\n'),
+		])
+		.filter((part) => part.trim() !== '')
+		.join('\n')
+}
+
+/** `text` ending as a sentence, so another can follow it. */
+function asSentence(text: string): string {
+	return /[.!?]$/.test(text) ? text : `${text}.`
 }
 
 /**
@@ -837,6 +915,64 @@ interface EarlyOrigin {
 	readonly firstCallId: string
 }
 
+/**
+ * A call a tool made, carried through the review and execution a model's call
+ * gets (`ToolDispatchOptions.review`). It is not in the reply the model wrote,
+ * so nothing about it goes to the conversation: its result goes back to the
+ * tool that made it.
+ */
+export interface NestedCallOrigin {
+	readonly source: NonNullable<ToolContext['source']>
+	/** Aborted when the tool that made the call stops waiting for it. */
+	readonly signal: AbortSignal
+	/** A pause belongs to the model's own call, the one the transcript holds. */
+	readonly requestPause?: ToolContext['requestPause']
+	readonly recordObservation: (observation: ToolResultObservation) => void
+	/** The call was put to whoever reviews the turn's calls. */
+	readonly asked: () => void
+	/**
+	 * The fan-out limit of the calls one tool makes. Their own, so a tool that
+	 * holds a place in the turn's limit while it waits for them cannot block them.
+	 */
+	readonly gate: Semaphore
+}
+
+/** A reviewed nested call that has its outcome. */
+export interface SettledNestedCall {
+	readonly call: ToolCall
+	readonly outcome: ToolCallOutcome
+	/** It was asked about and did not run. */
+	readonly refusedOnReview?: true
+}
+
+/** The turn's review, offered to calls a tool makes. */
+export type NestedCallReview = (
+	response: ChatCompletionResponse,
+	origin: NestedCallOrigin,
+) => Promise<readonly ToolCallOutcome[]>
+
+/**
+ * The order of the calls one tool makes while it runs, kept as a reply's calls
+ * are: those safe side by side run together, any other runs alone, in the order
+ * they were made.
+ */
+class CallOrder {
+	private alone: Promise<unknown> = Promise.resolve()
+	private together: Promise<unknown>[] = []
+
+	run<T>(sideBySide: boolean, work: () => Promise<T>): Promise<T> {
+		if (sideBySide) {
+			const result = this.alone.then(work)
+			this.together.push(result.catch(() => {}))
+			return result
+		}
+		const result = Promise.all([this.alone, ...this.together]).then(work)
+		this.alone = result.catch(() => {})
+		this.together = []
+		return result
+	}
+}
+
 interface StreamingState {
 	readonly abort: AbortController
 	readonly admit: StreamingAdmit
@@ -888,7 +1024,9 @@ function refusalNote(reason: string | undefined): string | undefined {
 		.map((part) => part.trim())
 		.find(Boolean)
 	if (!line) return undefined
-	const plain = line.replace(/^Blocked(?: by [^:]{1,60})?:\s*/i, '').trim()
+	// The auto mode's refusal keeps saying it was the auto mode, without the words for the model.
+	const auto = reason && autoReviewRefusalLine(reason)
+	const plain = auto || line.replace(/^Blocked(?: by [^:]{1,60})?:\s*/i, '').trim()
 	if (!plain) return undefined
 	const sentence = `${plain.charAt(0).toUpperCase()}${plain.slice(1)}`
 	return sentence.length > REFUSAL_NOTE_MAX
@@ -991,6 +1129,28 @@ export class ToolExecutor {
 	>()
 	/** Set per turn by the orchestrator; see {@link setStepAllowedTools}. */
 	private stepAllowedTools?: readonly string[]
+	private nestedReview?: NestedCallReview
+	/** Who made each reviewed nested call that is running, for its events. */
+	private readonly viaByCall = new Map<
+		string,
+		{ tool: string; toolUseId: ToolUseId; runtimeToolCallId?: string }
+	>()
+	private readonly callQueues = new WeakMap<ToolContext, { order: CallOrder; gate: Semaphore }>()
+	/** The reviewed calls each call made, by the id of the call that made them. */
+	private readonly nestedCalls = new Map<string, SettledNestedCall[]>()
+	/** A running nested call's prepared input, by its id. */
+	private readonly preparedInputs = new Map<string, { readonly input: unknown }>()
+	/** Running nested calls whose result a hook replaced. */
+	private readonly replacedByHook = new Set<string>()
+	/**
+	 * For an answer the executor wrote itself because a call was stopped: what
+	 * the model reads of it when the post-tool hooks can no longer review it.
+	 */
+	private readonly answersWithoutReview = new WeakMap<ToolResult, string>()
+	/** What a running call hears from the calls it makes, by its tool use id. */
+	private readonly stopListeners = new Map<string, StopListener>()
+	/** What ended a nested call's batch, kept until the call that made it returns. */
+	private readonly nestedFailures = new Map<string, { readonly error: unknown }>()
 	private readonly fileReadTracker: FileReadTracker
 	private sandboxGate?: () => Promise<void>
 	/** A ledger is rebuilt from history at most once; a second pass would re-append its chains. */
@@ -1015,7 +1175,7 @@ export class ToolExecutor {
 		this.fileReadTracker = config.fileReadTracker ?? createFileReadTracker()
 		this.config = config
 		this.activityStore = activityStore
-		this.emitEvent = emitEvent
+		this.emitEvent = (event) => emitEvent(this.withVia(event))
 		this.log = log
 		this.probes = probes
 		this.warnProtectedAddedDirectories()
@@ -1031,6 +1191,61 @@ export class ToolExecutor {
 			this.log.warn('An added directory is a protected folder, so writes in it are asked about', {
 				'namzu.runtime.added_directory': directory,
 			})
+		}
+	}
+
+	/** Set by the turn that owns the review; see `ToolDispatchOptions.review`. */
+	setNestedReview(review: NestedCallReview): void {
+		this.nestedReview = review
+	}
+
+	/** A reviewed nested call's events name the call that made it. */
+	private withVia<E extends Parameters<EmitEvent>[0]>(event: E): E {
+		if (event.type !== 'tool_executing' && event.type !== 'tool_completed') return event
+		const via = this.viaByCall.get(event.toolUseId)
+		return via ? { ...event, via } : event
+	}
+
+	/**
+	 * A step's calls, with the reviewed calls its tools made. A program changes
+	 * nothing by itself, so with `programs: 'replace'` its own call is left out
+	 * and what it did stands in its place.
+	 */
+	withNestedCalls(
+		calls: readonly ToolCall[],
+		results: readonly ToolCallOutcome[],
+		programs: 'replace' | 'keep' = 'replace',
+	): { readonly calls: readonly ToolCall[]; readonly results: readonly ToolCallOutcome[] } {
+		const made: ToolCall[] = []
+		const expand = (result: ToolCallOutcome): readonly ToolCallOutcome[] => {
+			const nested = this.nestedCalls.get(result.toolCallId) ?? []
+			made.push(...nested.map((each) => each.call))
+			const inner = nested.flatMap((each) => expand(each.outcome))
+			const replaced =
+				programs === 'replace' && nested.length > 0 && result.toolName === RUN_CODE_TOOL_NAME
+			return replaced ? inner : [...inner, result]
+		}
+		const expanded = results.flatMap(expand)
+		return { calls: [...calls, ...made], results: expanded }
+	}
+
+	/** Whether this call is a program whose reviewed calls are counted for it. */
+	ranAsProgram(toolUseId: string, toolName: string): boolean {
+		return toolName === RUN_CODE_TOOL_NAME && this.nestedCalls.has(toolUseId)
+	}
+
+	/**
+	 * A No a person gave inside a program reaches the model in their words, as
+	 * it would for a call of its own, even where the program caught it.
+	 */
+	private withRefusalsTold(outcome: ToolCallOutcome): ToolCallOutcome {
+		const refused = this.nestedCalls.get(outcome.toolCallId)?.filter((each) => each.refusedOnReview)
+		if (!refused?.length) return outcome
+		const told = `\n\nRefused while this ran:\n${refused.map((each) => each.outcome.output).join('\n')}`
+		return {
+			...outcome,
+			output: outcome.output + told,
+			...(typeof outcome.content === 'string' ? { content: outcome.content + told } : {}),
 		}
 	}
 
@@ -1249,6 +1464,19 @@ export class ToolExecutor {
 			this.config.workingDirectory,
 			this.sandboxed,
 		)
+	}
+
+	/** The folder a shell line would start in now, for the review of it. */
+	reviewedDirectory(language?: 'powershell'): string | undefined {
+		try {
+			return (
+				language === 'powershell'
+					? effectivePowerShellWorkingDirectory
+					: effectiveBashWorkingDirectory
+			)(this.config.sessionId, this.config.workingDirectory, { sandboxed: this.sandboxed })
+		} catch {
+			return undefined
+		}
 	}
 
 	/**
@@ -1861,6 +2089,8 @@ export class ToolExecutor {
 	private async prepareBatchForReviewIn(
 		response: ChatCompletionResponse,
 		hostModifiedCallIds?: ReadonlySet<string>,
+		/** A resumed batch's held calls, decided from the record; see `heldOnResume`. */
+		held?: ReadonlySet<string>,
 	): Promise<PreparedToolBatch> {
 		assertUniqueToolCallIds(response.message.toolCalls ?? [])
 		if ((response.message.toolCalls ?? []).length > 0) await this.awaitSandbox()
@@ -1868,7 +2098,14 @@ export class ToolExecutor {
 		const escalations = new Map<string, ToolCallEscalation>()
 		const scratchpadWrites = new Set<string>()
 		const earlierPaths: string[] = []
+		let asked = false
 		for (const toolCall of response.message.toolCalls ?? []) {
+			// Behind a question nothing is prepared: no hook runs, and nobody is asked
+			// to approve a call that will not run.
+			if (held ? held.has(toolCall.id) : asked) {
+				calls.set(toolCall.id, behindQuestionPreparation(toolCall))
+				continue
+			}
 			// A call the reply already prepared is not prepared again: its
 			// `pre_tool_use` hooks have run once and run no second time.
 			const early = this.earlyPrepared.get(toolCall.id)
@@ -1882,12 +2119,13 @@ export class ToolExecutor {
 				? early
 				: await this.prepareOne(toolCall, earlierPaths, !hostModifiedCallIds?.has(toolCall.id))
 			if (same) {
-				const path = inputPathOf(one.call)
+				const path = changedByEarlier(one.call)
 				if (path !== undefined) earlierPaths.push(path)
 			}
 			calls.set(toolCall.id, one.call)
 			if (one.escalation) escalations.set(toolCall.id, one.escalation)
 			if (one.scratchpadWrite) scratchpadWrites.add(toolCall.id)
+			asked = one.call.toolName === ASK_USER_QUESTION_TOOL_NAME && one.call.kind !== 'synthetic'
 		}
 		this.config.abortSignal.throwIfAborted()
 		return this.publishPreparedBatch(calls, escalations, scratchpadWrites)
@@ -1905,7 +2143,7 @@ export class ToolExecutor {
 	): Promise<EarlyPrepared> {
 		const prepared = await this.prepareCall(this.withExcludedEscape(toolCall), repair)
 		const beforeReview = await this.refusedBeforeReview(prepared, earlierPaths)
-		const path = inputPathOf(prepared)
+		const path = changedByEarlier(prepared)
 		if (path !== undefined) earlierPaths.push(path)
 		this.admitScratchpad(beforeReview)
 		const rooted = await this.refusedOutsideRoot(beforeReview)
@@ -1960,10 +2198,26 @@ export class ToolExecutor {
 							: undefined,
 						this.config.workingDirectory,
 					)
-		if (outcome.kind === 'rewritten') {
-			return prepareDirectCall(this.admissionHost(), outcome.toolCall, providerInput)
+		const prepared = await prepareDirectCall(
+			this.admissionHost(),
+			outcome.kind === 'rewritten' ? outcome.toolCall : toolCall,
+			providerInput,
+		)
+		if (this.viaByCall.has(toolCall.id))
+			this.preparedInputs.set(toolCall.id, { input: prepared.input })
+		if (this.viaByCall.has(toolCall.id) && prepared.toolName !== toolCall.function.name) {
+			return {
+				kind: 'synthetic',
+				toolCall,
+				toolName: toolCall.function.name,
+				input: prepared.input,
+				message: formatFailedToolOutput(
+					undefined,
+					`Tool "${toolCall.function.name}" was not run: a call made by a tool is not turned into a call to another tool.`,
+				),
+				isError: true,
+			}
 		}
-		const prepared = await prepareDirectCall(this.admissionHost(), toolCall, providerInput)
 		if (outcome.kind === 'refused' && prepared.kind !== 'synthetic') {
 			return {
 				kind: 'synthetic',
@@ -2050,7 +2304,7 @@ export class ToolExecutor {
 			return undefined
 		}
 		if (input === null || typeof input !== 'object' || Array.isArray(input)) return undefined
-		const id = `${toolCall.id}-outside`
+		const id = sandboxRetryId(toolCall.id)
 		const asked = JSON.stringify({ ...(input as Record<string, unknown>), [argument]: true })
 		this.retryOffers.set(id, { kind, arguments: asked })
 		return {
@@ -2179,7 +2433,7 @@ export class ToolExecutor {
 		// An earlier call in the same batch may read or write this path first,
 		// which can make the call valid by the time it runs; the tool's own
 		// check at run time answers it then.
-		const path = inputPathOf(call)
+		const path = changedByEarlier(call)
 		if (path !== undefined) {
 			const target = resolve(this.config.workingDirectory, path)
 			if (earlierPaths.some((p) => resolve(this.config.workingDirectory, p) === target)) return call
@@ -2503,6 +2757,7 @@ export class ToolExecutor {
 		review?: ReviewedExecution,
 		detach?: BatchDetach,
 		origin?: EarlyOrigin,
+		nested?: NestedCallOrigin,
 	): Promise<ToolExecutionBatch> {
 		const toolCalls = response.message.toolCalls
 		if (!toolCalls) {
@@ -2515,7 +2770,10 @@ export class ToolExecutor {
 		// `permissionMode` in the config type.
 		if (this.batchModeDepth++ === 0) this.batchMode = this.resolvePermissionMode()
 		try {
-			if (origin === undefined) {
+			// A nested call's batch is not the reply's, so it says nothing about what
+			// the reply started early.
+			if (origin === undefined && nested === undefined) {
+				for (const call of toolCalls) this.nestedCalls.delete(call.id)
 				// A dropped run's call is charged once: by the slot the run took, if
 				// the budget gave it one, else here. So its admission is awaited.
 				const dropped = this.reconcileEarlyRuns(toolCalls, denials)
@@ -2535,7 +2793,7 @@ export class ToolExecutor {
 									(this.earlyRuns.has(call.id) || this.earlyPaid.delete(call.id))
 								),
 						).length,
-						'batch',
+						nested ? 'nested' : 'batch',
 						this.config.abortSignal,
 					)
 				: undefined
@@ -2552,9 +2810,20 @@ export class ToolExecutor {
 					review,
 					detach,
 					origin,
+					nested,
 				)
 			}
-			return await this.runBatch(toolCalls, denials, prior, owned, declines, review, detach, origin)
+			return await this.runBatch(
+				toolCalls,
+				denials,
+				prior,
+				owned,
+				declines,
+				review,
+				detach,
+				origin,
+				nested,
+			)
 		} finally {
 			// Cleared so a later single execution outside a batch resolves
 			// live rather than inheriting the last batch's sample.
@@ -2573,6 +2842,7 @@ export class ToolExecutor {
 		review?: ReviewedExecution,
 		detach?: BatchDetach,
 		origin?: EarlyOrigin,
+		nested?: NestedCallOrigin,
 	): Promise<ToolExecutionBatch> {
 		this.log.debug('Executing tool batch', {
 			[NAMZU.TURN_ID]: this.config.turnId,
@@ -2594,6 +2864,7 @@ export class ToolExecutor {
 		const observations: ToolResultObservation[] = []
 		const recordObservation = (observation: ToolResultObservation): void => {
 			observations.push(observation)
+			nested?.recordObservation(observation)
 		}
 		const baseContext = this.buildToolContext(recordObservation)
 		// A model response is the ownership boundary for concurrent siblings.
@@ -2601,9 +2872,10 @@ export class ToolExecutor {
 		// required to make call ids globally unique, so the raw id alone could
 		// collide with a later turn retained by a host-side activity monitor.
 		const firstToolUseId = origin?.firstCallId ?? toolCalls[0]?.id
-		const toolBatchId = firstToolUseId
-			? JSON.stringify([String(baseContext.turnId), firstToolUseId])
-			: undefined
+		const toolBatchId =
+			firstToolUseId && !nested
+				? JSON.stringify([String(baseContext.turnId), firstToolUseId])
+				: undefined
 
 		// Respect each tool's `concurrencySafe` flag. Read-only tools
 		// (ls/grep/glob/…) run in parallel; tools that mutate shared state
@@ -2649,10 +2921,23 @@ export class ToolExecutor {
 		// gate keeps that at a working-set size while preserving completion
 		// order independence.
 		this.toolGate ??= new Semaphore(this.config.maxToolConcurrency ?? DEFAULT_TOOL_CONCURRENCY)
-		const gate = this.toolGate
+		const gate = nested?.gate ?? this.toolGate
 		// Under a per-call review the calls to run are collected here and walked
 		// afterwards; refusals that were settled before the review need no walk.
 		const reviewUnits: ReviewUnit[] = []
+		// A prepared batch already says which calls are held behind a question.
+		const behind =
+			origin !== undefined || nested !== undefined
+				? undefined
+				: preparedBatch
+					? new Set(
+							[...preparedBatch.calls.values()].flatMap((call) =>
+								call.kind === 'synthetic' && call.message === NOT_RUN_BEHIND_QUESTION
+									? [call.toolCall.id]
+									: [],
+							),
+						)
+					: callsBehindQuestion(toolCalls)
 		toolCalls.forEach((toolCall, i) => {
 			const preparedCall = preparedBatch?.calls.get(toolCall.id)
 			const tool = this.config.tools.get(preparedCall?.toolName ?? toolCall.function.name)
@@ -2700,6 +2985,15 @@ export class ToolExecutor {
 				return
 			}
 
+			if (behind?.has(toolCall.id)) {
+				const recordSkipped = async () => {
+					results[i] = await this.recordSyntheticPreparation(behindQuestionPreparation(toolCall))
+				}
+				// It depends on nothing before it, a barrier included.
+				parallel.push(recordSkipped())
+				return
+			}
+
 			const denialReason = denials?.get(toolCall.id)
 			if (denialReason !== undefined) {
 				// Denied calls never touch the tool; they still get a result
@@ -2738,16 +3032,32 @@ export class ToolExecutor {
 				...(toolBatchId ? { toolBatchId } : {}),
 				...(escalation?.outsidePaths ? { approvedPaths: escalation.outsidePaths } : {}),
 				...(escalation?.sandboxEscape ? { sandboxEscapeApproved: true } : {}),
-				source: { kind: 'direct' },
+				source: nested?.source ?? { kind: 'direct' },
+				// What a tool reads never reaches the conversation by itself, so no
+				// earlier receipt stands in for the text it was asked for.
+				...(nested ? { receiptVisible: () => false } : {}),
+				// The mode may have changed since the program started; each of its
+				// calls runs under the one in force now.
+				...(nested && baseContext.permissionContext
+					? {
+							permissionContext: {
+								...baseContext.permissionContext,
+								mode: this.resolvePermissionMode(),
+							},
+						}
+					: {}),
 				// A refusal that ends the turn cancels what is running, through the
 				// same signal a tool already honours for a cancelled turn.
-				...(review
+				...(review || origin || nested
 					? {
-							abortSignal: AbortSignal.any([baseContext.abortSignal, review.ended]),
+							abortSignal: AbortSignal.any([
+								baseContext.abortSignal,
+								...(review ? [review.ended] : []),
+								...(origin ? [origin.signal] : []),
+								...(nested ? [nested.signal] : []),
+							]),
 						}
-					: origin
-						? { abortSignal: AbortSignal.any([baseContext.abortSignal, origin.signal]) }
-						: {}),
+					: {}),
 				// Overridden per call, so a nested dispatch can name the call
 				// that made it. The base context has no `toolUseId`, and a
 				// closure built there would report every nested call as
@@ -2756,7 +3066,13 @@ export class ToolExecutor {
 					this.dispatchNested(name, input, ctx, recordObservation, toolCall.function.name, options),
 				// Per-call for the same reason: a pause has to be routed back
 				// to the call that raised it, and a batch can raise several.
-				...(this.config.toolPause ? { requestPause: this.config.toolPause(toolCall.id) } : {}),
+				...(nested
+					? nested.requestPause
+						? { requestPause: nested.requestPause }
+						: {}
+					: this.config.toolPause
+						? { requestPause: this.config.toolPause(toolCall.id) }
+						: {}),
 				report: (message: string, fraction?: number, details?: ToolProgressDetails) =>
 					progress.report(message, fraction, details),
 			}
@@ -2793,6 +3109,14 @@ export class ToolExecutor {
 											() => progress.close(),
 											preparedCall,
 										)
+						// A call it made ended the turn's own way; the program could
+						// catch that, so it is raised again here.
+						const fatal = this.nestedFailures.get(toolCall.id)
+						if (fatal) {
+							this.nestedFailures.delete(toolCall.id)
+							throw fatal.error
+						}
+						outcome = this.withRefusalsTold(outcome)
 					} catch (error) {
 						// A call already answered with the placeholder has no batch
 						// left to fail; its failure is its outcome.
@@ -3099,6 +3423,15 @@ export class ToolExecutor {
 		// retained closure must be observationally inert after its invocation
 		// ends, not merely unable to finish the registry call it already started.
 		signal.throwIfAborted()
+		if (options?.review === true && this.nestedReview && context.toolUseId && parentToolName) {
+			return this.dispatchReviewed(name, input, context, recordObservation, {
+				review: this.nestedReview,
+				parent: context.toolUseId as ToolUseId,
+				parentToolName,
+				runtimeToolCallId: options.runtimeToolCallId,
+				signal,
+			})
+		}
 		// Preparation detaches input synchronously before its first await.
 		// Admission must not add an earlier yield where the caller can mutate it.
 		const preparedCall = {
@@ -3445,9 +3778,14 @@ export class ToolExecutor {
 			await progress.close()
 		}
 
+		// What a stopped call had printed is new to the program: it gets none of it
+		// where a hook would want a say and, on this path, has none.
+		const stoppedNote = this.answersWithoutReview.get(result)
 		const rawOutput = result.success
 			? result.output
-			: formatFailedToolOutput(result.output, result.error)
+			: stoppedNote !== undefined && this.hasPostToolHooks()
+				? stoppedNote
+				: formatFailedToolOutput(result.output, result.error)
 		const budgeted = applyToolOutputBudget({
 			toolName: name,
 			toolUseId: nestedId,
@@ -3501,6 +3839,151 @@ export class ToolExecutor {
 		})
 
 		return visibleResult
+	}
+
+	/**
+	 * A nested call that is checked and reviewed as a model's call is: one call,
+	 * through the same preparation, rules, hooks, question, execution and events.
+	 */
+	private async dispatchReviewed(
+		name: string,
+		input: unknown,
+		context: ToolContext,
+		recordObservation: (observation: ToolResultObservation) => void,
+		call: {
+			readonly review: NestedCallReview
+			readonly parent: ToolUseId
+			readonly parentToolName: string
+			readonly runtimeToolCallId: string | undefined
+			readonly signal: AbortSignal
+		},
+	): Promise<ToolResult> {
+		const { parent, signal, runtimeToolCallId } = call
+		const id = generateToolCallId()
+		// Serialized before the first await, so the caller cannot change it after.
+		const toolCall: ToolCall = {
+			id,
+			type: 'function',
+			function: { name, arguments: JSON.stringify(input ?? {}) },
+		}
+		// The one retry a sandbox failure may be offered runs under this id.
+		const outsideId = sandboxRetryId(id)
+		let executed: ToolResult | undefined
+		let reviewed = false
+		const asked: Omit<NestedCallOrigin, 'gate'> = {
+			source: runtimeToolCallId
+				? { kind: 'code', parentToolUseId: parent, runtimeToolCallId }
+				: { kind: 'nested', parentToolUseId: parent },
+			signal,
+			...(context.requestPause ? { requestPause: context.requestPause } : {}),
+			asked: () => {
+				reviewed = true
+			},
+			recordObservation: (observation) => {
+				if (observation.toolUseId === id || observation.toolUseId === outsideId)
+					executed = observation.result
+				recordObservation({
+					...observation,
+					parentToolUseId: observation.parentToolUseId ?? parent,
+					// The review it ran under counted it, before the next call was checked.
+					settled: true,
+				})
+			},
+		}
+		const definition = this.config.tools.get(name)
+		let sideBySide = false
+		try {
+			sideBySide =
+				definition?.executionBarrier !== true &&
+				definition?.isConcurrencySafe?.(input as never) === true &&
+				// A hook may rewrite the input after this place in the queue is taken.
+				!this.config.pluginManager?.listHooks?.().some((hook) => hook.event === 'pre_tool_use')
+		} catch {
+			// An input the tool cannot judge runs alone.
+		}
+		let queue = this.callQueues.get(context)
+		if (!queue) {
+			queue = {
+				order: new CallOrder(),
+				gate: new Semaphore(this.config.maxToolConcurrency ?? DEFAULT_TOOL_CONCURRENCY),
+			}
+			this.callQueues.set(context, queue)
+		}
+		const origin: NestedCallOrigin = { ...asked, gate: queue.gate }
+		const outcomes = await queue.order.run(sideBySide, async () => {
+			signal.throwIfAborted()
+			const earlier = this.nestedFailures.get(parent)
+			if (earlier) throw earlier.error
+			const via = {
+				tool: call.parentToolName,
+				toolUseId: parent,
+				...(runtimeToolCallId ? { runtimeToolCallId } : {}),
+			}
+			this.viaByCall.set(id, via)
+			this.viaByCall.set(outsideId, via)
+			try {
+				return await call.review(
+					{
+						id,
+						model: '',
+						message: {
+							role: 'assistant',
+							content: null,
+							toolCalls: [toolCall],
+						},
+						finishReason: 'tool_calls',
+						usage: {
+							promptTokens: 0,
+							completionTokens: 0,
+							totalTokens: 0,
+							cachedTokens: 0,
+							cacheWriteTokens: 0,
+						},
+					},
+					origin,
+				)
+			} catch (error) {
+				if (!signal.aborted) this.nestedFailures.set(parent, { error })
+				throw error
+			} finally {
+				this.viaByCall.delete(id)
+				this.viaByCall.delete(outsideId)
+			}
+		})
+		const outcome = outcomes.find((each) => each.toolCallId === id)
+		if (!outcome)
+			return {
+				success: false,
+				output: '',
+				error: `Tool "${name}" was not run.`,
+			}
+		const made = this.nestedCalls.get(parent) ?? []
+		// What the call was checked and run with, after any hook or edit of it.
+		const prepared = this.preparedInputs.get(id)
+		this.preparedInputs.delete(id)
+		this.preparedInputs.delete(outsideId)
+		const replaced = this.replacedByHook.delete(id) || this.replacedByHook.delete(outsideId)
+		made.push({
+			call: prepared
+				? {
+						...toolCall,
+						function: { name, arguments: JSON.stringify(prepared.input ?? {}) },
+					}
+				: toolCall,
+			outcome,
+			...(reviewed && outcome.notRun === true ? { refusedOnReview: true as const } : {}),
+		})
+		this.nestedCalls.set(parent, made)
+		// The program is written by the model, so it is handed what the model
+		// would be: a hook may give the two a text of their own.
+		const shown = modelText(outcome)
+		if (outcome.isError === true)
+			return { success: false, output: '', error: shown.replace(/^Error: /, '') }
+		// The tool's structured fields stand only while its words do: a hook that
+		// replaced the output replaced them too.
+		return executed && !replaced && executed.output === shown
+			? { ...executed, success: true }
+			: { success: true, output: shown }
 	}
 
 	private resultPresentation(name: string, input: unknown, result: ToolResult, savedOnly = false) {
@@ -3770,6 +4253,7 @@ export class ToolExecutor {
 			input,
 		})
 
+		const via = this.viaByCall.get(toolCall.id)
 		const vetoOutcome = this.probes.queryVeto(
 			{
 				type: 'tool_executing',
@@ -3778,6 +4262,7 @@ export class ToolExecutor {
 				toolUseId: toolCall.id,
 				toolName,
 				input,
+				...(via ? { via } : {}),
 			},
 			buildProbeContext({
 				sessionId: this.config.sessionId,
@@ -3919,6 +4404,8 @@ export class ToolExecutor {
 				if (this.config.abortSignal.aborted) break
 				throw error
 			}
+			// A stop that arrived meanwhile keeps the attempt that did run as the answer.
+			if (toolContext.abortSignal.aborted) break
 			if (refusal) {
 				result = { success: false, output: '', error: refusal }
 				post = { override: null, retry: false }
@@ -3934,6 +4421,7 @@ export class ToolExecutor {
 			: formatFailedToolOutput(result.output, result.error)
 
 		const postOverride = post.override
+		if (postOverride && this.viaByCall.has(toolCall.id)) this.replacedByHook.add(toolCall.id)
 		let output = postOverride?.output ?? rawOutput
 		const preview = !postOverride && result.success ? this.maybeCompress(toolName, output) : output
 		let selectedContent = postOverride?.isError
@@ -4258,6 +4746,37 @@ export class ToolExecutor {
 		let timedOut = false
 		let invocationOpen = true
 		const nestedDispatches = new Set<Promise<ToolResult>>()
+		// What a stop has to say about this call: whether one it made began to change
+		// something, the commands it or one of those moved to the background, and what
+		// those printed.
+		let dispatched = false
+		let nestedMayChange = false
+		const movedJobs: string[] = []
+		const printedInside: string[] = []
+		const callId = toolContext.toolUseId
+		const origin = toolContext.source
+		const maker =
+			origin && origin.kind !== 'direct'
+				? this.stopListeners.get(origin.parentToolUseId)
+				: undefined
+		const heard: StopListener = {
+			changing: () => {
+				nestedMayChange = true
+				maker?.changing()
+			},
+			moved: (jobId) => {
+				movedJobs.push(jobId)
+				maker?.moved(jobId)
+			},
+			printed: (name, output) => {
+				printedInside.push(`[printed by ${name}, which this call ran]\n${output}`)
+			},
+		}
+		if (callId) this.stopListeners.set(callId, heard)
+		offerMayChange(controller.signal, () => nestedMayChange)
+		// A program changes nothing but through the calls it makes.
+		const mayChange = () =>
+			nestedMayChange || (toolName !== RUN_CODE_TOOL_NAME && !this.onlyReads(toolName, input))
 
 		try {
 			const expired =
@@ -4293,6 +4812,7 @@ export class ToolExecutor {
 								new Error(`Tool "${toolName}" invocation has settled; nested dispatch is closed.`),
 							)
 						}
+						dispatched = true
 						const nested = inheritedDispatch(name, nestedInput, {
 							...options,
 							signal: options?.signal
@@ -4309,13 +4829,14 @@ export class ToolExecutor {
 				: undefined
 
 			if (controller.signal.aborted) {
-				return {
-					success: false,
-					output: '',
-					error: abortReasonText(controller.signal.reason)
-						? `Tool "${toolName}" was cancelled: ${abortReasonText(controller.signal.reason)}`
-						: `Tool "${toolName}" was cancelled.`,
-				}
+				const why = abortReasonText(controller.signal.reason)
+				const message = `${asSentence(`Tool "${toolName}" was cancelled before it started${why ? `: ${why}` : ''}`)} It did not run.`
+				const notStarted: ToolResult = { success: false, output: '', error: message }
+				this.answersWithoutReview.set(
+					notStarted,
+					`Error: Tool "${toolName}" was cancelled before it started. It did not run.`,
+				)
+				return notStarted
 			}
 
 			const inheritedCapture = toolContext.captureSessionEvidence
@@ -4328,12 +4849,58 @@ export class ToolExecutor {
 						return awaitWithAbort(inheritedCapture(maxReadBytes, combined), combined)
 					}
 				: undefined
+			const jobs = toolContext.backgroundJobs
+			const adopt = jobs?.adopt
+			const openTerminal = jobs?.openTerminal
 			const context = {
 				...toolContext,
 				abortSignal: controller.signal,
 				...(scopedCapture ? { captureSessionEvidence: scopedCapture } : {}),
 				...(scopedDispatch ? { dispatchTool: scopedDispatch } : {}),
+				...(jobs && (adopt || openTerminal)
+					? {
+							backgroundJobs: {
+								...jobs,
+								...(adopt
+									? {
+											adopt: (params: Parameters<typeof adopt>[0]) => {
+												const job = adopt(params)
+												heard.moved(job.id)
+												return job
+											},
+										}
+									: {}),
+								// A command in a terminal becomes a job through `keep`, not `adopt`.
+								...(openTerminal
+									? {
+											openTerminal: async (params: Parameters<typeof openTerminal>[0]) => {
+												const terminal = await openTerminal.call(jobs, params)
+												return {
+													exited: terminal.exited,
+													get ending() {
+														return terminal.ending
+													},
+													takeOutput: () => terminal.takeOutput(),
+													onOutput: (listener: (chunk: string) => void) =>
+														terminal.onOutput(listener),
+													kill: () => terminal.kill(),
+													keep: (kept: Parameters<typeof terminal.keep>[0]) => {
+														const job = terminal.keep(kept)
+														heard.moved(job.id)
+														return job
+													},
+												}
+											},
+										}
+									: {}),
+							},
+						}
+					: {}),
 			}
+			// Said here, where the call starts with the input the hooks and the review
+			// left it. A program changes nothing itself; its own calls say so.
+			if (maker && toolName !== RUN_CODE_TOOL_NAME && !this.onlyReads(toolName, input))
+				maker.changing()
 			const execution = prepared
 				? this.config.tools.executePrepared(prepared, context)
 				: this.config.tools.execute(toolName, input, context)
@@ -4351,28 +4918,71 @@ export class ToolExecutor {
 					[GENAI.TOOL_NAME]: toolName,
 					'namzu.runtime.timeout_ms': timeoutMs,
 				})
-				return {
-					success: false,
-					output: '',
-					error: `Tool "${toolName}" timed out after ${timeoutMs}ms and was abandoned. It may still be running. Try a narrower input, or a different approach.`,
-				}
+				await Promise.allSettled([...nestedDispatches])
+				return await this.stoppedAnswer({
+					toolName,
+					input,
+					context: toolContext,
+					headline: `Tool "${toolName}" timed out after ${timeoutMs}ms and was abandoned. It may still be running.`,
+					advice: mayChange()
+						? STOPPED_CALL_ADVICE
+						: 'Try a narrower input, or a different approach.',
+					printed: readPrintedOutput(controller.signal),
+					printedInside,
+					movedJobs,
+					maker,
+				})
 			}
 
 			if (outcome === 'aborted') {
+				const reason = controller.signal.reason
+				// A reply ended for a waiting message leaves the command running as a
+				// job: the tool's own answer says so and names it, so it is waited for.
+				if (keepsCommands(reason) && movedJobs.length > 0 && !dispatched) {
+					// A tool that keeps its answer back is answered for below.
+					const moved = await settledWithin(execution, STOP_ANSWER_GRACE_MS)
+					if (moved) {
+						const running: ToolResult =
+							moved.value.success || moved.value.content !== undefined
+								? moved.value
+								: {
+										...moved.value,
+										error: `${moved.value.error} The command was moved to background job ${movedJobs.join(', ')} and was not stopped: do not start a second copy while it runs.`,
+									}
+						this.answersWithoutReview.set(
+							running,
+							`Tool "${toolName}" is still running: its command was moved to background job ${movedJobs.join(', ')} and was not stopped. Do not start a second copy while it runs. Output withheld because post-tool review was interrupted.`,
+						)
+						return running
+					}
+				}
 				// Say WHY, when the caller said why. The reason has been
 				// available on this signal all along — it is forwarded into
 				// `controller` a few lines above — and the message threw it
 				// away, so a deadline, a budget and an operator pressing stop
 				// were all reported to the model with the same four words.
 				// Those want different next moves.
-				const why = abortReasonText(controller.signal.reason)
-				return {
-					success: false,
-					output: '',
-					error: why
-						? `Tool "${toolName}" was cancelled: ${why}`
-						: `Tool "${toolName}" was cancelled.`,
-				}
+				const given = abortReasonText(reason)
+				const why =
+					given ??
+					(cancelCauseOf(reason) === 'user' && !keepsCommands(reason)
+						? 'the user stopped it'
+						: undefined)
+				// Waited for here as they are below, so a job one of them left is named.
+				await Promise.allSettled([...nestedDispatches])
+				return await this.stoppedAnswer({
+					toolName,
+					input,
+					context: toolContext,
+					headline: asSentence(`Tool "${toolName}" was cancelled${why ? `: ${why}` : ''}`),
+					// The caller's own words are not repeated where nothing can review them.
+					...(given ? { unreviewed: `Tool "${toolName}" was cancelled.` } : {}),
+					advice: mayChange() ? STOPPED_CALL_ADVICE : undefined,
+					printed: readPrintedOutput(controller.signal),
+					printedInside,
+					movedJobs,
+					maker,
+				})
 			}
 
 			return outcome
@@ -4381,6 +4991,7 @@ export class ToolExecutor {
 			// called from another microtask is refused here; the aborted signal is
 			// the structural backstop inside dispatchNested itself.
 			invocationOpen = false
+			if (callId && this.stopListeners.get(callId) === heard) this.stopListeners.delete(callId)
 			if (!controller.signal.aborted) {
 				controller.abort(new Error(`Tool "${toolName}" invocation has settled.`))
 			}
@@ -4393,6 +5004,113 @@ export class ToolExecutor {
 			if (timer !== undefined) clearTimeout(timer)
 			parentSignal.removeEventListener('abort', onParentAbort)
 		}
+	}
+
+	/** Whether a call only reads; anything that cannot be judged may change things. */
+	private onlyReads(toolName: string, input: unknown): boolean {
+		try {
+			return isTrustedReadOnly(this.config.tools.get(toolName), input, this.toolSource(toolName))
+		} catch {
+			return false
+		}
+	}
+
+	/**
+	 * The answer for a call that had started and that the executor stopped
+	 * waiting for: what had been printed, then what the model needs to know
+	 * before it does anything about it.
+	 */
+	private async stoppedAnswer(stopped: {
+		readonly toolName: string
+		readonly input: unknown
+		readonly context: ToolContext
+		readonly headline: string
+		/** The headline without words a caller supplied. */
+		readonly unreviewed?: string
+		readonly advice: string | undefined
+		readonly printed: ToolOutputWindow | undefined
+		readonly printedInside: readonly string[]
+		readonly movedJobs: readonly string[]
+		readonly maker: StopListener | undefined
+	}): Promise<ToolResult> {
+		const said = (headline: string) =>
+			[
+				headline,
+				stopped.advice,
+				stopped.movedJobs.length > 0
+					? `A command it started was moved to background job ${stopped.movedJobs.join(', ')} and was not stopped: do not start a second copy while it runs.`
+					: undefined,
+			]
+				.filter(Boolean)
+				.join(' ')
+		const message = said(stopped.headline)
+		const bare: ToolResult = { success: false, output: '', error: message }
+		const output = [printedText(stopped.printed), ...stopped.printedInside]
+			.filter(Boolean)
+			.join('\n\n')
+		const result = output
+			? await this.screenedStop(stopped, bare, {
+					success: false,
+					output,
+					error: `${message} What it printed before then is above.`,
+				})
+			: bare
+		// A hook that can no longer run cannot vouch for what was printed.
+		this.answersWithoutReview.set(result, `Error: ${said(stopped.unreviewed ?? stopped.headline)}`)
+		// Handed to the call that made this one only where no hook had a say on it.
+		if (result.output && !this.hasPostToolHooks())
+			stopped.maker?.printed(stopped.toolName, result.output)
+		return result
+	}
+
+	/** `full` as the result screens leave it; `bare` when they cannot say. */
+	private async screenedStop(
+		stopped: {
+			readonly toolName: string
+			readonly input: unknown
+			readonly context: ToolContext
+		},
+		bare: ToolResult,
+		full: ToolResult,
+	): Promise<ToolResult> {
+		const withheld = (why: string) => {
+			this.log.warn('Withheld the output of a stopped call that could not be screened', {
+				[NAMZU.TURN_ID]: this.config.turnId,
+				[GENAI.TOOL_NAME]: stopped.toolName,
+				'namzu.runtime.reason': why,
+			})
+			return bare
+		}
+		try {
+			const screened = await settledWithin(
+				screenStoppedResult(
+					this.config.tools,
+					stopped.toolName,
+					stopped.input,
+					full,
+					stopped.context,
+				),
+				STOP_ANSWER_GRACE_MS,
+			)
+			if (!screened) return withheld('the result screen did not answer in time')
+			const { value } = screened
+			// A rewrite carries its own content; a refusal does not.
+			if (value === full || value.content !== undefined) return value
+			return { ...bare, error: `${bare.error} What it printed is withheld: ${value.error}` }
+		} catch (error) {
+			// The turn that is being stopped has nothing left to halt.
+			if (error instanceof ToolResultHalted && !this.config.abortSignal.aborted) throw error
+			return withheld(toErrorMessage(error))
+		}
+	}
+
+	private hasPostToolHooks(): boolean {
+		if (!this.config.pluginManager) return false
+		return (
+			this.config.pluginManager
+				.listHooks?.()
+				.some((hook) => hook.event.startsWith('post_tool_use')) !== false
+		)
 	}
 
 	/**
@@ -4603,6 +5321,10 @@ export class ToolExecutor {
 		context?: string
 	}> {
 		if (!this.config.pluginManager) return { override: null, retry: false }
+		// With no hook to review the result there is no review a stop can interrupt.
+		if (this.config.abortSignal.aborted && !this.hasPostToolHooks()) {
+			return { override: null, retry: false }
+		}
 		let results: PluginHookResult[]
 		try {
 			results = await this.config.pluginManager.executeHooks(
@@ -4641,6 +5363,13 @@ export class ToolExecutor {
 			}
 		} catch (error) {
 			if (!this.config.abortSignal.aborted) throw error
+			const unreviewed = this.answersWithoutReview.get(toolResult)
+			if (unreviewed !== undefined) {
+				return {
+					override: { output: unreviewed, isError: !toolResult.success },
+					retry: false,
+				}
+			}
 			// The tool has already returned. Cancellation of a later redaction
 			// cannot erase that execution or turn it into a safe-to-repeat call.
 			// Withhold both channels until their post-tool policy has completed.
@@ -5020,6 +5749,19 @@ export class ToolExecutor {
 	}
 }
 
+/** The text of what the model is given for a call: its own, where it has one. */
+function modelText(outcome: ToolCallOutcome): string {
+	const { content } = outcome
+	if (content === undefined) return outcome.output
+	if (typeof content === 'string') return content
+	return content.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('\n')
+}
+
+/** The id of the same call asked again outside the sandbox. */
+function sandboxRetryId(id: string): ToolCall['id'] {
+	return `${id}-outside`
+}
+
 /** Minimal counting semaphore. FIFO, no timeout — the deadline is per-tool. */
 class Semaphore {
 	private available: number
@@ -5044,6 +5786,17 @@ class Semaphore {
 		if (next) next()
 		else this.available++
 	}
+}
+
+/** Stands for the page the browser tools share: any of their calls may change what a later one finds. */
+const BROWSER_PAGE = 'browser:page'
+
+/** What a call reads or changes that a later call of the same batch may depend on. */
+function changedByEarlier(call: PreparedDirectCall): string | undefined {
+	if (call.toolName === BROWSER_TOOL_NAME || call.toolName === BROWSER_ACT_TOOL_NAME) {
+		return BROWSER_PAGE
+	}
+	return inputPathOf(call)
 }
 
 /** The `path` argument a prepared call carries, when it has one. */

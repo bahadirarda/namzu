@@ -18,7 +18,7 @@ import {
 } from './memory-view-model.js'
 import { plainErrorText } from './plain-error.js'
 import { SettingsConfirmDialog } from './settings-confirm-dialog.js'
-import { TextSummary } from './settings-dialog.js'
+import { TextSummary, useDiscardGuard } from './settings-dialog.js'
 import { Row } from './settings-row.js'
 import { Button } from './ui/button.js'
 import type { InstructionsControls, SavedMemoryControls } from './use-memory-controls.js'
@@ -61,20 +61,27 @@ function InstructionsRow({ instructions }: { instructions: InstructionsControls 
 	const locked = instructions.view?.locked === true
 	const [failure, setFailure] = useState<string>()
 	const [status, setStatus] = useState<string>()
+	const [kept, setKept] = useState(false)
+	// The version the editor was opened on. A save names it each time, so pressing Save again after a
+	// refusal never writes over a newer file that was not looked at.
+	const openedOn = useRef<string | undefined>(undefined)
 	const save = async (draft: string): Promise<boolean> => {
 		const next = instructionsToSave(draft, saved)
 		if (next === undefined) return true
 		setFailure(undefined)
 		setStatus(undefined)
+		setKept(false)
 		try {
-			const result = await instructions.save(next)
+			const result = await instructions.save(next, openedOn.current)
 			if (result === 'saved') {
 				setStatus('Saved')
 				return true
 			}
 			if (result === 'changed') {
+				// Nothing was written: the editor stays, so what was typed is not lost.
 				setFailure(INSTRUCTIONS_CHANGED)
-				return true
+				setKept(true)
+				return false
 			}
 			return false
 		} catch (error) {
@@ -88,17 +95,25 @@ function InstructionsRow({ instructions }: { instructions: InstructionsControls 
 				<TextSummary
 					label={entry.label}
 					text={saved}
-					description="These instructions are read at the start of every conversation. Keep them short and plain."
+					description="Read at the start of every conversation, so keep them short and plain."
 					placeholder="For example: keep explanations brief and to the point"
 					maxLength={limit}
-					disabled={locked || instructions.loading}
-					error={failure ?? instructions.error}
+					disabled={locked || instructions.loading || !instructions.view}
+					error={
+						kept
+							? 'The instructions file changed while you were writing. Your text is still here.'
+							: (failure ?? instructions.error)
+					}
 					note={
 						locked
 							? 'Your instructions file is a link or a folder, so it can only be changed by hand.'
 							: instructionsNote(saved.length, limit)
 					}
 					saveText={save}
+					onEdit={() => {
+						openedOn.current = instructions.view?.revision
+						setKept(false)
+					}}
 				/>
 				<output aria-live="polite" className="settings-note">
 					{status}
@@ -175,12 +190,13 @@ export function MemoryDialog({
 		const target = (id ? items.current.get(id) : undefined) ?? search.current
 		target?.focus()
 	}, [current])
+	const { popup, guard, question } = useDiscardGuard()
 	return (
-		<Dialog.Root open onOpenChange={(open) => !open && memory.setOpen(false)}>
+		<Dialog.Root open onOpenChange={(open) => !open && guard(() => memory.setOpen(false))}>
 			<Dialog.Portal>
 				<Dialog.Backdrop className="dialog-scrim" />
 				<Dialog.Viewport className="dialog-viewport">
-					<Dialog.Popup className="dialog-popup memory-dialog" data-memory-dialog>
+					<Dialog.Popup ref={popup} className="dialog-popup memory-dialog" data-memory-dialog>
 						<Dialog.Title className="dialog-title">
 							{catalogueEntry('savedMemory').label}
 						</Dialog.Title>
@@ -262,6 +278,7 @@ export function MemoryDialog({
 								</Button>
 							</div>
 						)}
+						{question}
 					</Dialog.Popup>
 				</Dialog.Viewport>
 			</Dialog.Portal>
@@ -380,6 +397,7 @@ function MemoryEditor({
 				aria-label="Memory"
 				rows={8}
 				value={text ?? ''}
+				data-unsaved={changed || undefined}
 				maxLength={8000}
 				disabled={text === undefined}
 				onChange={(event) => setText(event.target.value)}

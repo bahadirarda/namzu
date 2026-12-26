@@ -1,4 +1,4 @@
-import type { CommitPreviewView } from '../shared/commit-protocol.js'
+import type { CommitPreviewView, CommitPushView, PrPreviewView } from '../shared/commit-protocol.js'
 
 export interface CommitButtonInput {
 	/** False when it is known that nothing changed; left out when only Git can tell. */
@@ -36,6 +36,24 @@ export interface CommitDialogModel {
 	lines: string[]
 }
 
+/** Which remote and branch a push goes to and what is not there yet, or why nothing can be pushed. */
+export function pushLine(push: CommitPushView): string {
+	if ('blocker' in push) return push.blocker
+	const where = `Push goes to ${push.remote}/${push.branch}.`
+	if (push.ahead === 0) return where
+	return `${where} ${push.ahead === 1 ? '1 commit is' : `${push.ahead} commits are`} not there yet.`
+}
+
+/** Why Push is off, or undefined when there is something it can send. */
+export function pushReason(push: CommitPushView): string | undefined {
+	if ('blocker' in push) return push.blocker
+	return push.ahead === 0 ? 'No new commits to push.' : undefined
+}
+
+/** What the dialog says of pushing: an engine that cannot push from here keeps the old sentence. */
+const pushSentence = (preview: CommitPreviewView): string =>
+	preview.push ? pushLine(preview.push) : 'Namzu will not push.'
+
 /** The most files the engine takes in one commit. */
 const MAX_COMMIT_FILES = 200
 
@@ -59,7 +77,7 @@ export function commitDialogModel(
 					: `The list is not complete: ${unshown} more staged files are not shown and will be committed too.`,
 			)
 		if (preview.detached) lines.push('You are not on a branch.')
-		lines.push('Namzu will not push.')
+		lines.push(pushSentence(preview))
 		const reason = blocker ?? written
 		return {
 			paths: [],
@@ -107,7 +125,7 @@ export function commitDialogModel(
 			`${kept} ${kept === 1 ? 'file is' : 'files are'} staged for removal but still in the folder. Commit that in a terminal.`,
 		)
 	if (preview.detached) lines.push('You are not on a branch.')
-	lines.push('Namzu will not push.')
+	lines.push(pushSentence(preview))
 	const reason = preview.blocker
 		? preview.blocker
 		: paths.length === 0
@@ -129,4 +147,55 @@ export function changedPaths(receipts: readonly { path?: string | undefined }[])
 	const seen = new Set<string>()
 	for (const receipt of receipts) if (receipt.path) seen.add(receipt.path)
 	return [...seen]
+}
+
+export interface PrDialogModel {
+	/** The files "Commit and push local changes" would take; empty when there is nothing to take. */
+	paths: string[]
+	/** Why the local changes cannot be included. */
+	includeBlocker?: string
+	/** Why no pull request can be created as things stand. */
+	reason?: string
+	/** What the press does before it creates: nothing, a push, or a commit and a push. */
+	does: 'create' | 'push' | 'commit-and-push'
+	lines: string[]
+}
+
+/** What the pull request dialog says and allows. */
+export function prDialogModel(
+	preview: Extract<PrPreviewView, { ok: true }>,
+	local: CommitPreviewView | null | undefined,
+	include: boolean,
+): PrDialogModel {
+	const files = local ? [...local.files, ...(local.others ?? [])] : []
+	const paths = files.map((file) => file.path)
+	const includeBlocker =
+		local?.blocker ??
+		(paths.length > MAX_COMMIT_FILES
+			? `There are more than ${MAX_COMMIT_FILES} changed files. Commit them in a terminal.`
+			: undefined)
+	const included = include && paths.length > 0 && !includeBlocker
+	const does = included
+		? 'commit-and-push'
+		: !preview.published || preview.ahead > 0
+			? 'push'
+			: 'create'
+	const lines: string[] = []
+	// What a whole-file commit leaves out or takes along is said as the commit dialog says it.
+	if (included && local)
+		lines.push(
+			...commitDialogModel(local, new Set(paths), 'x').lines.filter(
+				(line) => line !== pushSentence(local),
+			),
+		)
+	if (does !== 'create') lines.push(`Push goes to ${preview.remote}/${preview.branch}.`)
+	const reason =
+		!included && preview.commits === 0 ? 'No new commits to put in a pull request.' : undefined
+	return {
+		paths: included ? paths : [],
+		...(includeBlocker && paths.length > 0 ? { includeBlocker } : {}),
+		...(reason ? { reason } : {}),
+		does,
+		lines,
+	}
 }

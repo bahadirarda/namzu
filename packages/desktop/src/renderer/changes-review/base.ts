@@ -2,6 +2,7 @@ import type { ProjectCompareBase } from '../../shared/protocol.js'
 
 /** What the Changes pane compares against. Each conversation keeps its own. */
 export type ChangesBase =
+	| { kind: 'last-reply' }
 	| { kind: 'conversation' }
 	| { kind: 'all' }
 	| { kind: 'uncommitted' }
@@ -21,7 +22,8 @@ export interface BaseContext {
 
 /** Where a base's files come from. */
 export type BaseSource =
-	| { via: 'receipts' }
+	/** The conversation's own edits: all of them, or only the most recent reply's. */
+	| { via: 'receipts'; reply?: 'last' }
 	| { via: 'host' }
 	/** One half of the working tree: what is staged, or what is not. */
 	| { via: 'index'; scope: 'staged' | 'unstaged' }
@@ -31,7 +33,7 @@ export const DEFAULT_BASE: ChangesBase = { kind: 'all' }
 
 /** The base in effect: a base that needs a repository falls back to the conversation's own edits. */
 export function effectiveBase(base: ChangesBase, context: BaseContext): ChangesBase {
-	if (!context.repository) return { kind: 'conversation' }
+	if (!context.repository) return base.kind === 'last-reply' ? base : { kind: 'conversation' }
 	if (base.kind === 'all' && !context.defaultBranch) return { kind: 'uncommitted' }
 	if ((base.kind === 'staged' || base.kind === 'unstaged') && !context.index)
 		return { kind: 'uncommitted' }
@@ -56,6 +58,8 @@ export function describeCompare(
 	parent?: string | null,
 ): { source: BaseSource; label: ChipLabel } {
 	const used = effectiveBase(base, context)
+	if (used.kind === 'last-reply')
+		return { source: { via: 'receipts', reply: 'last' }, label: { text: 'Last reply' } }
 	if (used.kind === 'conversation')
 		return { source: { via: 'receipts' }, label: { text: 'Conversation edits' } }
 	if (used.kind === 'unstaged' || used.kind === 'staged')
@@ -92,7 +96,7 @@ export function chipLabel(
 }
 
 export interface BaseRow {
-	id: 'all' | 'uncommitted' | 'unstaged' | 'staged' | 'conversation'
+	id: 'last-reply' | 'all' | 'uncommitted' | 'unstaged' | 'staged' | 'conversation'
 	label: string
 	hint?: string
 	checked: boolean
@@ -106,14 +110,22 @@ export function baseRows(
 	rows: BaseRow[]
 	compare: boolean
 } {
-	if (!context.repository)
-		return {
-			rows: [{ id: 'conversation', label: 'Conversation edits', checked: true }],
-			compare: false,
-		}
 	const used = effectiveBase(base, context)
 	const kind = used.kind
-	const rows: BaseRow[] = []
+	const lastReply: BaseRow = {
+		id: 'last-reply',
+		label: 'Last reply',
+		checked: kind === 'last-reply',
+	}
+	if (!context.repository)
+		return {
+			rows: [
+				lastReply,
+				{ id: 'conversation', label: 'Conversation edits', checked: kind === 'conversation' },
+			],
+			compare: false,
+		}
+	const rows: BaseRow[] = [lastReply]
 	if (context.defaultBranch)
 		rows.push({
 			id: 'all',

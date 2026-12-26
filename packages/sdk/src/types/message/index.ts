@@ -316,11 +316,30 @@ export interface BaseMessage {
 	readonly contentShed?: true
 }
 
+/**
+ * What a model service kept of a history it compacted itself. The driver that
+ * asked for it sends `state` back in place of the message's text; any other
+ * driver sends the text.
+ */
+export interface ServerCompaction {
+	/**
+	 * Lossless-JSON state of the driver that wrote it. Opaque to the SDK: a driver
+	 * checks its kind and route before sending it, and otherwise sends the text.
+	 */
+	readonly state: unknown
+	/** The part of the text the state does not stand for; sent after it. */
+	readonly after?: string
+}
+
 export interface SystemMessage extends BaseMessage {
 	role: 'system'
 	content: string
 	/** Host provenance for a derived summary, independent of its textual heading. */
-	source?: { readonly type: 'compaction-summary' }
+	source?: {
+		readonly type: 'compaction-summary'
+		/** Set when the model service compacted the history itself. */
+		readonly compaction?: ServerCompaction
+	}
 	/**
 	 * On a compaction summary: the deferred tools the conversation had loaded
 	 * before the pass cut the messages that loaded them. `ToolManager.availability`
@@ -377,6 +396,12 @@ export interface UserMessage extends BaseMessage {
 	commandText?: string
 	/** Optional image or document attachments. */
 	attachments?: readonly MessageAttachment[]
+	/**
+	 * Read while the reply to an earlier message was still being written, so it
+	 * adds to that message and did not replace it: nothing marks the earlier one
+	 * as interrupted. Written once, with the message.
+	 */
+	duringReply?: true
 	/** Host provenance for user-role input that was not authored by the operator. */
 	source?: UserMessageSource
 }

@@ -706,7 +706,36 @@
 	padding: 0.5rem;
 }
 
+.file-editor-box {
+	position: relative;
+	display: flex;
+	flex: 1;
+	min-height: 8rem;
+}
+/* The text again, under the box, shaped as the box is, where Find can mark its matches. */
+.file-editor-marks {
+	position: absolute;
+	top: 0;
+	left: 0;
+	box-sizing: border-box;
+	margin: 0;
+	overflow: hidden;
+	border-style: solid;
+	border-color: transparent;
+	color: transparent;
+	pointer-events: none;
+}
+.file-editor-marks::highlight(namzu-find) {
+	background-color: color-mix(in srgb, var(--warning) 30%, transparent);
+	color: transparent;
+}
+.file-editor-marks::highlight(namzu-find-current) {
+	background-color: color-mix(in srgb, var(--warning) 60%, transparent);
+	color: transparent;
+}
 .file-editor textarea {
+	position: relative;
+	z-index: 1;
 	flex: 1;
 	min-width: 0;
 	min-height: 8rem;

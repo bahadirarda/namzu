@@ -71,6 +71,8 @@ export function showSlides(host: HTMLElement, deck: Presentation): string {
 		for (const item of slide.items) stage.append(itemElement(item, deck))
 		const caption = document.createElement('figcaption')
 		caption.textContent = `Slide ${index + 1}`
+		// The viewer's own words, not the file's.
+		caption.dataset.findSkip = ''
 		figure.append(stage, caption)
 		list.append(figure)
 	}

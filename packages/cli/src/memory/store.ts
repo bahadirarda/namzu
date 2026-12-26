@@ -27,6 +27,7 @@ import { join, resolve } from 'node:path'
 
 import { namzuHomePath } from '../integrations/state/home.js'
 import { cliProjectRoot } from '../integrations/state/project.js'
+import { COPY_MEMORY_FILE, personalFolderOf } from '../integrations/worktrees/copy-registry.js'
 
 import { type MemoryLocation, appendMemoryFile, readMemoryFile, resolveMemoryPath } from './io.js'
 
@@ -57,6 +58,8 @@ export function projectMemoryFilePath(cwd: string): string {
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
 	}
+	// A conversation copy has no memory of its own unless its branch tracks one.
+	directory = personalFolderOf(directory, COPY_MEMORY_FILE)
 	const root = cliProjectRoot(directory)
 	const local = join(directory, '.namzu', 'MEMORY.md')
 	// An empty file or an in-scope symlink remains an intentional local file.
@@ -83,7 +86,7 @@ export function projectMemoryLocation(cwd: string): MemoryLocation {
 }
 
 function projectLocation(cwd: string): MemoryLocation {
-	const directory = realpathSync(resolve(cwd))
+	const directory = personalFolderOf(realpathSync(resolve(cwd)), COPY_MEMORY_FILE)
 	return { path: projectMemoryFilePath(directory), root: cliProjectRoot(directory) }
 }
 
@@ -136,15 +139,32 @@ function isUserMemoryFile(projectPath: string, userRoot: string): boolean {
 	return canonical(projectPath) === canonical(join(userRoot, 'MEMORY.md'))
 }
 
-function capped(text: string, file: string): string {
+/** What of a section goes into the prompt: all of it, or a head cut at a line where one is near. */
+function sectionKept(text: string): string {
 	if (text.length <= MEMORY_SECTION_MAX_CHARS) return text
 	let end = MEMORY_SECTION_MAX_CHARS
 	const last = text.charCodeAt(end - 1)
 	if (last >= 0xd800 && last <= 0xdbff) end -= 1
 	const head = text.slice(0, end)
 	const cut = head.lastIndexOf('\n')
-	const kept = cut > MEMORY_SECTION_MAX_CHARS / 2 ? head.slice(0, cut) : head
+	return cut > MEMORY_SECTION_MAX_CHARS / 2 ? head.slice(0, cut) : head
+}
+
+function capped(text: string, file: string): string {
+	const kept = sectionKept(text)
+	if (kept === text) return text
 	return `${kept}\n\n(… ${text.length - kept.length} more characters in ${file} were not included; the file wants curating.)`
+}
+
+/** The curated files that do not go into the prompt whole, and how much of each is left out. */
+export function curatedMemoryCuts(
+	content: MemoryContent,
+): readonly { readonly section: 'user' | 'memory' | 'project'; readonly omittedChars: number }[] {
+	return (['user', 'memory', 'project'] as const).flatMap((section) => {
+		const text = content[section]
+		const omittedChars = text ? text.length - sectionKept(text).length : 0
+		return omittedChars > 0 ? [{ section, omittedChars }] : []
+	})
 }
 
 export function composeMemoryPrompt(content: MemoryContent): string | null {

@@ -23,6 +23,7 @@ import {
 	reachedEnd,
 } from './extensions-model.js'
 import { ask, refreshExtensions, useAudit } from './extensions-store.js'
+import { useDiscardGuard } from './settings-dialog.js'
 import { Button } from './ui/button.js'
 import './extension-dialogs.css'
 
@@ -68,6 +69,7 @@ export function AdminField({
 				className="extension-input"
 				type="password"
 				value={value}
+				data-unsaved={value !== '' || undefined}
 				onChange={(e) => onChange(e.target.value)}
 				autoComplete="off"
 				spellCheck={false}
@@ -594,19 +596,25 @@ export function Shell({
 	children,
 	wide,
 }: { title: string; onClose: () => void; children: React.ReactNode; wide?: boolean }) {
+	const { popup, guard, question } = useDiscardGuard()
 	return (
-		<Dialog.Root open onOpenChange={(open) => !open && onClose()}>
+		<Dialog.Root open onOpenChange={(open) => !open && guard(onClose)}>
 			<Dialog.Portal>
 				<Dialog.Backdrop className="dialog-scrim" />
 				<Dialog.Viewport className="dialog-viewport">
-					<Dialog.Popup className="dialog-popup extension-dialog" data-wide={wide || undefined}>
+					<Dialog.Popup
+						ref={popup}
+						className="dialog-popup extension-dialog"
+						data-wide={wide || undefined}
+					>
 						<Dialog.Title className="dialog-title">{title}</Dialog.Title>
 						<div className="extension-dialog-scroll">{children}</div>
 						<div className="dialog-actions">
-							<Button variant="outline" onClick={onClose}>
+							<Button variant="outline" onClick={() => guard(onClose)}>
 								Close
 							</Button>
 						</div>
+						{question}
 					</Dialog.Popup>
 				</Dialog.Viewport>
 			</Dialog.Portal>
@@ -732,6 +740,7 @@ export function LicenceDialog({
 					<textarea
 						className="extension-textarea"
 						value={token}
+						data-unsaved={token.trim() !== '' || undefined}
 						onChange={(e) => setToken(e.target.value)}
 						rows={5}
 						spellCheck={false}
@@ -829,6 +838,7 @@ export function KeyDialog({
 					className="extension-input"
 					type="password"
 					value={value}
+					data-unsaved={value !== '' || undefined}
 					onChange={(e) => setValue(e.target.value)}
 					autoComplete="off"
 				/>

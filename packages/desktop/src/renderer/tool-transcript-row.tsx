@@ -43,9 +43,11 @@ import {
 	workflowOfTool,
 } from './tool-transcript-presentation.js'
 import { ToolView } from './tool-view.js'
+import { RowChoicesContext, useTranscriptDetail } from './transcript-detail.js'
 import { elapsedLabel } from './transcript-layout.js'
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from './ui/collapsible.js'
 import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
+import { useClock } from './use-clock.js'
 import { WorkflowRunCard } from './workflow-run-card.js'
 
 export function actionIcon(kind: ActionKind) {
@@ -97,13 +99,27 @@ function focusVisible(target: HTMLElement): boolean {
 	}
 }
 
+/** A running command's row shows its time from here on. */
+export const COMMAND_TIME_FROM_MS = 10_000
+
+function RunningTime({ since }: { since: number }) {
+	const elapsed = useClock(true) - since
+	return elapsed < COMMAND_TIME_FROM_MS ? null : (
+		<span className="tool-running-time" aria-hidden="true">
+			· {elapsedLabel(elapsed)}
+		</span>
+	)
+}
+
 /** The verb of a row's words stands apart so the open block can mute it: "Read" in "Read notes.txt". */
 /**
  * How the headlines the app writes open when they already say how a row ended: "Couldn’t edit x",
  * "Cancelled read of x", "Command interrupted". The status word beside one would say it twice, so it
- * stays for screen readers only. "Waiting" keeps its word: it also says what the row waits for.
+ * stays for screen readers only. A headline that opens with "Waiting" carries the warning colour on
+ * that word instead.
  */
 const OUTCOME_SAID: Partial<Record<string, RegExp>> = {
+	waiting: /^Waiting /,
 	failed: /^(?:Couldn’t |Failed to |Command failed)/,
 	cancelled: /^(?:Cancelled |Command cancelled)/,
 	interrupted: /^(?:Interrupted |Command interrupted)/,
@@ -176,6 +192,7 @@ export function ToolTranscriptRow({
 	quiet = false,
 	open,
 	lineTitle,
+	live,
 }: {
 	thread: ThreadState
 	id: string
@@ -184,6 +201,8 @@ export function ToolTranscriptRow({
 	open?: boolean
 	/** The row stands as the line of its work: the tooltip that line would have had. */
 	lineTitle?: string
+	/** The row is the running work's line: the line's mark and time stand in for its own. */
+	live?: { mark?: ReactNode; clock?: ReactNode }
 	/** Inside a Worked block: no visible clock; the time stays in the row's tooltip. */
 	quiet?: boolean
 }) {
@@ -193,8 +212,13 @@ export function ToolTranscriptRow({
 	const delegation = actions?.delegation
 	const [stopping, setStopping] = useState(false)
 	const [focused, setFocused] = useState(false)
-	const [shellOpen, setShellOpen] = useState(false)
 	const tool = thread.tools[id]
+	// Open as the person left it; untouched, open only at the most detailed view level.
+	const everything = useTranscriptDetail() === 'everything'
+	const choices = useContext(RowChoicesContext)
+	const [chosenRow, setChosenRow] = useState(() => tool && choices?.get(id))
+	// The latest choice in this window wins over one kept from before, wherever the row is drawn.
+	const rowOpen = choices?.get(id) ?? open ?? chosenRow ?? everything
 	const presentation = toolTranscriptPresentation(thread, id)
 	if (!tool || !presentation) return null
 	// A skill that was saved reads as a card, not as one more action line.
@@ -251,6 +275,11 @@ export function ToolTranscriptRow({
 		connector,
 	} = presentation
 	const Icon = actionIcon(kind)
+	const setRowOpen = (next: boolean) => {
+		setChosenRow(next)
+		choices?.set(id, next)
+		onOpenChange?.(next)
+	}
 	const openMemory = useContext(OpenMemoryContext) ?? undefined
 	const active = state === 'running' || state === 'waiting'
 	const liveOutput = active && kind === 'command' ? tool.progress?.output : undefined
@@ -284,8 +313,13 @@ export function ToolTranscriptRow({
 				: Boolean(actions?.onOpenChangedFile)
 			: false
 	// A clock beside every row is noise; a call that took a second or more says so on hover and to screen readers.
+	// A command that went to the background ran on after its call returned: the call's time is not
+	// the command's, so none is said.
 	const took =
-		tool.durationMs !== undefined && Number.isFinite(tool.durationMs) && tool.durationMs >= 1000
+		!presentation.shell?.background &&
+		tool.durationMs !== undefined &&
+		Number.isFinite(tool.durationMs) &&
+		tool.durationMs >= 1000
 			? `Took ${elapsedLabel(tool.durationMs)}`
 			: undefined
 	// Screen readers get the command or the full path the sighted reader sees in the tooltip.
@@ -316,9 +350,18 @@ export function ToolTranscriptRow({
 				{stats.removed > 0 && <span className="tool-stats-removed">−{stats.removed}</span>}
 			</span>
 		) : null
+	// A command's time runs from the moment it started executing, so a question another call asks
+	// does not restart it. A command that itself waits for an answer is not in the running state.
+	const runningTime = live ? (
+		live.clock
+	) : kind === 'command' && state === 'running' && tool.startedTime ? (
+		<RunningTime since={tool.startedTime.at} />
+	) : null
+	// The line's mark takes the icon's place while this row is the running work.
+	const rowIcon = live?.mark || <Icon className="tool-icon" aria-hidden="true" />
 	// What follows the headline (how it ended, how much changed) never shrinks: only the words
 	// before it are cut with an ellipsis when the row is narrow.
-	const split = `${tailText || changed || meta ? ' tool-label-split' : ''}${meta ? ' tool-label-meta' : ''}`
+	const split = `${tailText || changed || meta || runningTime ? ' tool-label-split' : ''}${meta ? ' tool-label-meta' : ''}`
 	const text =
 		lead && file ? (
 			<span className={`tool-label${split}`}>
@@ -327,6 +370,7 @@ export function ToolTranscriptRow({
 				</span>
 				{tailText}
 				{changed}
+				{live?.clock}
 			</span>
 		) : presentation.tooltip ? (
 			<span className={`tool-label${split}`}>
@@ -341,6 +385,7 @@ export function ToolTranscriptRow({
 				</span>
 				{metaText}
 				{tailText}
+				{runningTime}
 			</span>
 		) : (
 			<span className={`tool-label${split}`}>
@@ -349,6 +394,7 @@ export function ToolTranscriptRow({
 				</span>
 				{metaText}
 				{tailText}
+				{runningTime}
 			</span>
 		)
 	// A failed command already says how it ended after its headline ("· failed (exit 3)"): the
@@ -358,6 +404,7 @@ export function ToolTranscriptRow({
 	// The same goes for a headline the app wrote that opens with how the row ended. A step named in the
 	// model's own words (`verb` is set for those) says what it was for, not how it went.
 	const outcomeSaid = verb === undefined && Boolean(OUTCOME_SAID[state]?.test(lead ?? label))
+	const waitingSaid = state === 'waiting' && outcomeSaid
 	const quietStatus =
 		quietCompleted ||
 		outcomeSaid ||
@@ -392,6 +439,7 @@ export function ToolTranscriptRow({
 		className: `tool ${state}${active ? ' active' : ''} tool-kind-${kind}`,
 		'data-tool-call-id': tool.toolCallId,
 		'data-tool-state': state,
+		'data-waiting-said': waitingSaid ? '' : undefined,
 		// A row with its own hover tooltip carries the time for screen readers only.
 		title:
 			!file && !presentation.tooltip
@@ -502,7 +550,7 @@ export function ToolTranscriptRow({
 					onClick={() => openAction(actions, file.path)}
 					{...focusProps}
 				>
-					<Icon className="tool-icon" aria-hidden="true" />
+					{rowIcon}
 					{text}
 					{trailing}
 				</button>
@@ -511,9 +559,9 @@ export function ToolTranscriptRow({
 		)
 	if (step && shell)
 		return (
-			<Collapsible {...props} open={open} onOpenChange={onOpenChange}>
+			<Collapsible {...props} open={rowOpen} onOpenChange={setRowOpen}>
 				<CollapsibleTrigger className="tool-trigger" {...focusProps}>
-					<Icon className="tool-icon" aria-hidden="true" />
+					{rowIcon}
 					{text}
 					{status}
 					<ChevronRightIcon className="disclosure-chevron" aria-hidden="true" />
@@ -572,7 +620,7 @@ export function ToolTranscriptRow({
 			<div {...props}>
 				{/* biome-ignore lint/a11y/noNoninteractiveTabindex: the row's tooltip and description appear on keyboard focus, so a summary with no control of its own must be reachable */}
 				<div className="tool-trigger tool-summary" tabIndex={0} {...focusProps}>
-					<Icon className="tool-icon" aria-hidden="true" />
+					{rowIcon}
 					{text}
 					{trailing}
 					{openMemory && state === 'completed' && tool.title !== 'delete_memory' && (
@@ -584,10 +632,10 @@ export function ToolTranscriptRow({
 	// A refused command: its whole text sits in a block the row opens, and its copy button is in the row.
 	if (blockedCommand)
 		return (
-			<Collapsible {...props} open={open} onOpenChange={onOpenChange}>
+			<Collapsible {...props} open={rowOpen} onOpenChange={setRowOpen}>
 				<div className="tool-blocked-line">
 					<CollapsibleTrigger className="tool-trigger" {...focusProps}>
-						<Icon className="tool-icon" aria-hidden="true" />
+						{rowIcon}
 						{text}
 						{status}
 						<ChevronRightIcon className="disclosure-chevron" aria-hidden="true" />
@@ -625,14 +673,11 @@ export function ToolTranscriptRow({
 					<button
 						type="button"
 						className="tool-trigger"
-						aria-expanded={shellOpen}
+						aria-expanded={rowOpen}
 						{...focusProps}
-						onClick={() => {
-							setShellOpen(!shellOpen)
-							onOpenChange?.(!shellOpen)
-						}}
+						onClick={() => setRowOpen(!rowOpen)}
 					>
-						<Icon className="tool-icon" aria-hidden="true" />
+						{rowIcon}
 						{text}
 						{status}
 						<ChevronRightIcon className="disclosure-chevron" aria-hidden="true" />
@@ -644,13 +689,13 @@ export function ToolTranscriptRow({
 						tabIndex={file || presentation.tooltip ? 0 : undefined}
 						{...focusProps}
 					>
-						<Icon className="tool-icon" aria-hidden="true" />
+						{rowIcon}
 						{text}
 						{trailing}
 					</div>
 				)}
 				{thumb}
-				{(shell || (liveOutput && shellOpen)) && (
+				{(shell || (liveOutput && rowOpen)) && (
 					<ShellCell
 						cell={
 							shell
@@ -661,7 +706,7 @@ export function ToolTranscriptRow({
 									}
 						}
 						output={liveOutput}
-						initiallyExpanded={shellOpen}
+						initiallyExpanded={liveOutput ? rowOpen : undefined}
 						turnId={turnId}
 						callId={tool.toolCallId}
 					/>
@@ -681,9 +726,9 @@ export function ToolTranscriptRow({
 			</div>
 		)
 	return (
-		<Collapsible {...props} open={open} onOpenChange={onOpenChange}>
+		<Collapsible {...props} open={rowOpen} onOpenChange={setRowOpen}>
 			<CollapsibleTrigger className="tool-trigger" {...focusProps}>
-				<Icon className="tool-icon" aria-hidden="true" />
+				{rowIcon}
 				{text}
 				{status}
 				<ChevronRightIcon className="disclosure-chevron" aria-hidden="true" />

@@ -18,7 +18,9 @@
  * A command is remembered as its first two
  * words and a star (`git commit *`) when the second word is a plain
  * subcommand and the first is not a shell or a wrapper; the exact command
- * otherwise. A compound line gets one rule per command in it.
+ * otherwise. A compound line gets one rule per command in it. Where an answer
+ * holds one command rule, the person may rewrite it before accepting, and what
+ * they wrote is the rule.
  */
 
 import {
@@ -386,18 +388,64 @@ function shorten(text: string): string {
 	return text.length > MAX_LABEL_COMMAND ? `${text.slice(0, MAX_LABEL_COMMAND - 1)}…` : text
 }
 
-/** The phrase after "don't ask again for", short enough for one line. */
-export function describeAllows(allows: readonly SessionAllow[], cwd?: string): string {
-	// The `cd <the working folder>` a line starts with is remembered too, since the rules cover a
-	// line only together, but it is not what the person is saying yes to: it is left out of the
-	// words while anything else remains.
+/**
+ * The allows an answer names to the person. The `cd <the working folder>` a line starts with is
+ * remembered too, since the rules cover a line only together, but it is not what the person is
+ * saying yes to: it is left out while anything else remains.
+ */
+function namedAllows(
+	allows: readonly SessionAllow[],
+	cwd: string | undefined,
+): readonly SessionAllow[] {
 	const goesNowhere = (allow: SessionAllow): boolean =>
 		cwd !== undefined &&
 		allow.kind === 'command' &&
 		withoutCdToCwd(`${allow.command} && :`, cwd) !== `${allow.command} && :`
-	const shown = allows.some((allow) => !goesNowhere(allow))
+	return allows.some((allow) => !goesNowhere(allow))
 		? allows.filter((allow) => !goesNowhere(allow))
 		: allows
+}
+
+/**
+ * The one command rule of an answer that a person may rewrite, as the rule reads, or none: an
+ * answer that names several commands, a host or a tool is taken as it is.
+ */
+export function editableAllow(
+	allows: readonly SessionAllow[],
+	cwd?: string,
+): { readonly allow: SessionAllow; readonly text: string } | undefined {
+	const named = namedAllows(allows, cwd)
+	const [only] = named
+	if (named.length !== 1 || (only?.kind !== 'command' && only?.kind !== 'prefix')) return undefined
+	return { allow: only, text: only.kind === 'prefix' ? `${only.prefix} *` : only.command }
+}
+
+/**
+ * The allows of an answer with its one command rule as the person wrote it. A rule left empty
+ * remembers nothing: the answer then approves once. The words are the rule, so a `*` in them
+ * matches as it does in a settings file.
+ */
+export function withEditedAllow(
+	allows: readonly SessionAllow[],
+	written: string,
+	cwd?: string,
+): readonly SessionAllow[] {
+	const editable = editableAllow(allows, cwd)
+	if (!editable) return allows
+	const text = written.trim()
+	if (text === '') return []
+	const { tool } = editable.allow
+	const prefix = text.endsWith(' *') ? text.slice(0, -2) : ''
+	const edited: SessionAllow =
+		prefix !== '' && !/[*?]/.test(prefix)
+			? { kind: 'prefix', tool, prefix }
+			: { kind: 'command', tool, command: text }
+	return allows.map((allow) => (allow === editable.allow ? edited : allow))
+}
+
+/** The phrase after "don't ask again for", short enough for one line. */
+export function describeAllows(allows: readonly SessionAllow[], cwd?: string): string {
+	const shown = namedAllows(allows, cwd)
 	const parts = shown.map((allow) => {
 		switch (allow.kind) {
 			case 'command':
@@ -516,6 +564,33 @@ const UNTRUSTED_FOLDER =
 const SECRET_RULE =
 	'That rule looks like it holds a password or a token, so it was not saved to a file; it holds for this conversation only.'
 
+/** Said when an answer's rule is longer than the permission gate takes. */
+const TOO_LONG_RULE =
+	'That command rule is too long to remember. The command was approved this once.'
+
+/**
+ * Whether the permission gate takes the rule this allow writes. It refuses a very long one by
+ * throwing, which would leave the question unanswered and, once saved, stop the next start.
+ */
+export function gateTakes(allow: SessionAllow): boolean {
+	const { rules } = compilePermissions(permissionsForAllows([allow]))
+	try {
+		new AuthorizationGate(
+			{
+				enabled: true,
+				rules: [...rules],
+				allowReadOnlyTools: false,
+				denyDangerousPatterns: false,
+				logDecisions: false,
+			},
+			NOOP_LOGGER,
+		)
+		return true
+	} catch {
+		return false
+	}
+}
+
 export function createSessionAllows(
 	_commands: CommandArguments,
 	options: SessionAllowsOptions = {},
@@ -550,7 +625,9 @@ export function createSessionAllows(
 		return result !== undefined && result.matchedRule !== null && result.decision === 'allow'
 	}
 	return {
-		add(allows) {
+		add(asked) {
+			const allows = asked.filter(gateTakes)
+			const tooLong = allows.length < asked.length ? TOO_LONG_RULE : undefined
 			const fresh = allows.filter(
 				(allow) => !entries.some((existing) => sameAllow(existing, allow)),
 			)
@@ -559,10 +636,12 @@ export function createSessionAllows(
 			entries.push(...fresh)
 			if (fresh.length > 0) rebuild()
 			const cwd = typeof options.cwd === 'function' ? options.cwd() : options.cwd
-			if (cwd === undefined) return undefined
-			if (options.trusted !== undefined && !options.trusted()) return UNTRUSTED_FOLDER
+			if (cwd === undefined || allows.length === 0) return tooLong
+			if (options.trusted !== undefined && !options.trusted())
+				return tooLong ? `${tooLong} ${UNTRUSTED_FOLDER}` : UNTRUSTED_FOLDER
 			const written = allows.filter((allow) => !allowHoldsSecret(allow))
 			const notes: string[] = written.length < allows.length ? [SECRET_RULE] : []
+			if (tooLong) notes.unshift(tooLong)
 			if (written.length === 0) return notes.join(' ')
 			const write = (options.persist ?? writeLocalAllows)(cwd, permissionsForAllows(written))
 			if (write.sentence !== undefined) notes.push(write.sentence)

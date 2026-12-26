@@ -1,6 +1,7 @@
 /**
- * A leading `sleep` of this many seconds or more is refused where a better
- * way to wait exists (a background job to wait on, or a monitor).
+ * A `sleep` of this many seconds or more is a long one. The shell tools do not
+ * refuse such a command: it moves to the background at its time limit like any
+ * other.
  */
 export const LONG_SLEEP_SECONDS = 25
 

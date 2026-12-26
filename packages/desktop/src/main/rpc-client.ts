@@ -139,6 +139,7 @@ export class RuntimeClient extends EventEmitter {
 	private turnUndo = false
 	turnRedo = false
 	turnRewind = false
+	turnTakeBack = false
 	private agents = false
 	/** The engine takes a message the person writes to one of its agents. */
 	agentMessage = false
@@ -234,6 +235,10 @@ export class RuntimeClient extends EventEmitter {
 		return this.projectPr
 	}
 	private projectCommit = false
+	private projectPush = false
+	supportsProjectPush(): boolean {
+		return this.projectPush
+	}
 	/** A host that predates commit from the desktop does not list its two methods. */
 	supportsProjectCommit(): boolean {
 		return this.projectCommit
@@ -446,6 +451,11 @@ export class RuntimeClient extends EventEmitter {
 		return this.conversationSearch
 	}
 	private projectChanges = false
+	private projectBlame = false
+	/** A host that predates line history names no commit for any line. */
+	supportsProjectBlame(): boolean {
+		return this.projectBlame
+	}
 	private projectStage = false
 	/** A host that predates staging from Changes lists neither half apart and writes nothing. */
 	supportsProjectStage(): boolean {
@@ -791,6 +801,7 @@ export class RuntimeClient extends EventEmitter {
 		this.limits = offers('limits')
 		this.usageReport = offers('usageReport')
 		this.projectCommit = offers('projectCommit')
+		this.projectPush = offers('projectPush')
 		this.projectPr = offers('projectPr')
 		this.mcpActions = offers('mcpActions')
 		this.mcpServers = offers('mcpServers')
@@ -829,6 +840,7 @@ export class RuntimeClient extends EventEmitter {
 		this.folderDates = offers('folderDates')
 		this.projectUntrust = offers('projectUntrust')
 		this.projectChanges = offers('projectChanges')
+		this.projectBlame = offers('projectBlame')
 		this.projectStage = offers('projectStage')
 		this.projectBranches = offers('projectBranches')
 		this.projectReview = offers('projectReview')
@@ -839,6 +851,7 @@ export class RuntimeClient extends EventEmitter {
 		this.turnUndo = offers('turnUndo')
 		this.turnRedo = offers('turnRedo')
 		this.turnRewind = offers('turnRewind')
+		this.turnTakeBack = offers('turnTakeBack')
 		this.commandList = offers('commandList')
 		this.conversationCompaction = offers('conversationCompaction')
 		this.agents = offers('agents')
@@ -1088,6 +1101,8 @@ export class RuntimeClient extends EventEmitter {
 								const error = new Error(
 									String((frame.error as { message?: unknown }).message ?? 'Namzu request failed.'),
 								)
+								// The engine answered: it did not do this. A lost connection says nothing of that.
+								Object.assign(error, { answered: true })
 								// A stable code the engine attached; Desktop words the failure by it.
 								const engineCode = (frame.error as { data?: { code?: unknown } }).data?.code
 								if (typeof engineCode === 'string') Object.assign(error, { engineCode })

@@ -116,6 +116,13 @@ export function ControlTaskQueue({
 		if (editing !== undefined || !tasks.length) editor.current?.focus()
 	}, [editing, tasks.length])
 	const canRun = ready && !sending && !draft && editing === undefined
+	/** What holds the other tasks back, said by the buttons it disables. */
+	const held =
+		editing !== undefined
+			? 'Save or cancel the edit first'
+			: draft
+				? 'Add or clear the next task first'
+				: undefined
 	const run = async (task: Task) => {
 		if (canRun && (await start(task.text))) dispatch({ type: 'sent', task })
 	}
@@ -130,7 +137,7 @@ export function ControlTaskQueue({
 							className="control-queue-title"
 							type="button"
 							dir="auto"
-							title={task.text}
+							title={held ? `${held}\n${task.text}` : task.text}
 							aria-label={`Edit task ${index + 1}`}
 							disabled={sending || !!draft || editing !== undefined}
 							onClick={() => dispatch({ type: 'edit', id: task.id })}
@@ -151,7 +158,7 @@ export function ControlTaskQueue({
 						{ready && (
 							<button
 								type="button"
-								title="Start task"
+								title={held ?? 'Start task'}
 								aria-label={`Start task ${index + 1}`}
 								disabled={!canRun}
 								onClick={() => void run(task)}

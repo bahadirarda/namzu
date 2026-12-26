@@ -13,6 +13,7 @@ import { LEGACY_SECTION_REDIRECTS } from '../shared/settings-sections.js'
 import { threadsStillWorking } from '../shared/thread-work.js'
 import type { UpdateState } from '../shared/update-protocol.js'
 import { engineDetailsLines } from './engine-delivery-model.js'
+import type { AddedItem } from './plugins-view-model.js'
 import { foldSearchText } from './text-fold.js'
 import { waitingBody } from './update-model.js'
 
@@ -124,6 +125,26 @@ export interface SettingsEntry {
 	label: string
 	description: string
 	keywords?: readonly string[]
+	/** A connector, plugin or skill: the result opens it on the Plugins page, not a row. */
+	item?: AddedItem
+}
+
+const ITEM_HEADINGS: Readonly<Record<AddedItem['kind'], string>> = {
+	connector: 'Connectors',
+	plugin: 'Plugins',
+	skill: 'Skills',
+}
+
+/** What a person added, as search entries under Plugins. */
+export function installedEntries(items: readonly AddedItem[]): SettingsEntry[] {
+	return items.map((item) => ({
+		id: `item-${item.kind}-${item.key}`,
+		section: 'plugins',
+		heading: ITEM_HEADINGS[item.kind],
+		label: item.name,
+		description: '',
+		item,
+	}))
 }
 
 /**
@@ -138,8 +159,12 @@ export const SETTINGS_ENTRIES: readonly SettingsEntry[] = SETTINGS_CATALOGUE.fil
 	heading: placementOfId(entry.id)?.heading ?? '',
 	label: entry.label,
 	description: entry.description,
-	// What the page was called before the rows moved still finds them.
-	keywords: [...(entry.keywords ?? []), ...(LEGACY_ID_WORDS[entry.id] ?? [])],
+	// What the page was called before the rows moved still finds them, and so do the row's choices.
+	keywords: [
+		...(entry.keywords ?? []),
+		...(LEGACY_ID_WORDS[entry.id] ?? []),
+		...(entry.control.kind === 'select' ? entry.control.options.map((option) => option.label) : []),
+	],
 }))
 
 /** What decides whether a row is drawn on this machine: facts only the running app knows. */
@@ -154,6 +179,12 @@ export interface DrawnFacts {
 	hasAppUpdater: boolean
 	/** This build can fetch engines. */
 	canFetchEngines: boolean
+	/** How many editors were found on this computer. */
+	editors?: number
+	/** How many speakers the system names. */
+	speakers?: number
+	/** One was chosen, so the row stays to put it back. */
+	speakerChosen?: boolean
 	/** What the system says about the rows it applies; `null` with no host to ask, `undefined` until it answers. */
 	os?: OsState | null | undefined
 }
@@ -184,7 +215,13 @@ export function entryIsDrawn(id: string, facts: DrawnFacts): boolean {
 			return (facts.shells?.length ?? 0) > 1
 		case 'terminal-restore':
 			return facts.shells !== null
+		// A choice between editors means something only when there are two.
+		case 'speaker':
+			return (facts.speakers ?? 0) > 1 || facts.speakerChosen === true
+		case 'open-files-in':
+			return (facts.editors ?? 0) > 1
 		case 'auto-download':
+		case 'install-when-idle':
 			return facts.hasAppUpdater
 		// The rows the system applies are drawn only where it can: the answer says which.
 		case 'run-on-startup':
@@ -223,12 +260,15 @@ export function searchSettings(
 	const scored: { entry: SettingsEntry; score: number; index: number }[] = []
 	entries.forEach((entry, index) => {
 		const label = words(entry.label)
-		const rest = [
-			...words(entry.description),
-			...(entry.keywords ?? []).flatMap(words),
-			...words(SETTINGS_SECTION_TITLES[entry.section]),
-			...words(entry.heading ?? ''),
-		]
+		// Something a person added is found by its name alone: its page's words would list them all.
+		const rest = entry.item
+			? []
+			: [
+					...words(entry.description),
+					...(entry.keywords ?? []).flatMap(words),
+					...words(SETTINGS_SECTION_TITLES[entry.section]),
+					...words(entry.heading ?? ''),
+				]
 		let score = 0
 		for (const word of wanted) {
 			if (label.some((item) => item.startsWith(word))) score += 2
@@ -238,6 +278,32 @@ export function searchSettings(
 		scored.push({ entry, score, index })
 	})
 	return scored.sort((a, b) => b.score - a.score || a.index - b.index).map((item) => item.entry)
+}
+
+/**
+ * A result's name in pieces, with the start of each word the query matched marked, so a person sees
+ * which letters matched.
+ */
+export function matchedParts(label: string, query: string): { text: string; match: boolean }[] {
+	const wanted = words(query)
+	const parts: { text: string; match: boolean }[] = []
+	let done = 0
+	for (const found of label.matchAll(/[\p{L}\p{N}\p{M}]+/gu)) {
+		const folded = foldSearchText(found[0])
+		const length = Math.max(0, ...wanted.filter((w) => folded.startsWith(w)).map((w) => w.length))
+		if (length === 0) continue
+		// The typed letters are folded ones: count the name's own letters until they are covered.
+		let end = 0
+		for (const letter of found[0]) {
+			if (foldSearchText(found[0].slice(0, end)).length >= length) break
+			end += letter.length
+		}
+		if (found.index > done) parts.push({ text: label.slice(done, found.index), match: false })
+		parts.push({ text: found[0].slice(0, end), match: true })
+		done = found.index + end
+	}
+	if (done < label.length) parts.push({ text: label.slice(done), match: false })
+	return parts
 }
 
 /** A person-readable time since `at`, from an injected clock. */
@@ -426,7 +492,7 @@ export function removalNotice(
 		return `Removed \u201c${name}\u201d. It wasn’t connected, so its trust entry was left as it was.`
 	if (trust.state === 'unsupported')
 		return `Removed \u201c${name}\u201d. This version of Namzu can’t update its trust list, so the folder stays trusted.`
-	return `Removed \u201c${name}\u201d. Namzu no longer trusts the folder.`
+	return `Removed \u201c${name}\u201d.`
 }
 
 /** What deleting each data folder does, so a person knows which are safe to clear. */

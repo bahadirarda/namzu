@@ -64,6 +64,18 @@ export function wrapProviderWithProbes(
 						provider.resolveAutoCompactLimit?.(model, signal) ?? Promise.resolve(undefined),
 				}
 			: {}),
+		...(provider.compactsHistoryFor
+			? {
+					compactsHistoryFor: (params: ChatCompletionParams) =>
+						provider.compactsHistoryFor?.(params) ?? false,
+				}
+			: {}),
+		...(provider.resolveToolMode
+			? {
+					resolveToolMode: (model: string, signal?: AbortSignal) =>
+						provider.resolveToolMode?.(model, signal) ?? Promise.resolve(undefined),
+				}
+			: {}),
 
 		async *chatStream(params: ChatCompletionParams): AsyncIterable<StreamChunk> {
 			const callId = nextCallId()

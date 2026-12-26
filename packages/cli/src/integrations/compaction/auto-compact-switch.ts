@@ -40,6 +40,8 @@ export interface AutoCompactState {
 	readonly autoCompact: boolean
 	readonly windowTokens?: number
 	readonly percent?: number
+	/** Nothing has said the model's window yet, so where summarising starts cannot be named. */
+	readonly windowUnknown?: boolean
 }
 
 function describe(state: AutoCompactState): string {
@@ -50,7 +52,8 @@ function describe(state: AutoCompactState): string {
 	if (state.windowTokens !== undefined)
 		parts.push(`at ${state.windowTokens.toLocaleString('en-US')} tokens`)
 	if (state.percent !== undefined) parts.push(`at ${state.percent}% of the window`)
-	return `Automatic compaction is on, ${parts.length > 0 ? parts.join(', ') : "at the model's own limit"}.`
+	if (parts.length === 0 && !state.windowUnknown) parts.push("at the model's own limit")
+	return `Automatic compaction is on${parts.map((part) => `, ${part}`).join('')}.`
 }
 
 /**
@@ -59,12 +62,13 @@ function describe(state: AutoCompactState): string {
  * saved settings say, so `auto` and the report can name it. `sizeInForce`
  * answers the size the running conversation summarises at, the override above
  * included, where the caller knows more than the settings: a size picked for
- * the model, or one the environment fixes.
+ * the model, one the environment fixes, or the default for the model's window.
+ * `'unknown'` says the window is not known, so no size can be named.
  */
 export function runAutoCompactCommand(
 	args: readonly string[],
 	saved: AutoCompactState,
-	sizeInForce?: () => number | undefined,
+	sizeInForce?: () => number | 'unknown' | undefined,
 ): string {
 	const effective = (): AutoCompactState => {
 		const now = autoCompactOverride()
@@ -75,7 +79,11 @@ export function runAutoCompactCommand(
 				: (now.autoCompactWindowTokens ?? saved.windowTokens)
 		return {
 			autoCompact: now.autoCompact ?? saved.autoCompact,
-			...(window !== undefined ? { windowTokens: window } : {}),
+			...(window === 'unknown'
+				? { windowUnknown: true }
+				: window !== undefined
+					? { windowTokens: window }
+					: {}),
 			...(saved.percent !== undefined ? { percent: saved.percent } : {}),
 		}
 	}

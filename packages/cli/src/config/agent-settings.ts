@@ -44,6 +44,8 @@ interface DesktopRow {
 	readonly shape: 'switch' | 'choice'
 	readonly choices?: readonly { readonly value: string; readonly label: string }[]
 	readonly default: boolean | string
+	/** What to say of a saved value that is not among the choices; `undefined` for any other. */
+	readonly unlisted?: (saved: string) => { value: string; text: string } | undefined
 }
 
 export type AgentSettingRow = EngineRow | DesktopRow
@@ -126,12 +128,17 @@ export const AGENT_SETTINGS: readonly AgentSettingRow[] = [
 			{ value: 'none', label: 'None' },
 		],
 		default: 'system',
+		unlisted: (saved) => {
+			if (/^(Basso|Glass|Ping|Pop|Purr|Tink)$/.test(saved)) return { value: saved, text: saved }
+			// The file's name is the person's own and is not needed to say this.
+			return saved.startsWith('custom:') ? { value: 'custom', text: 'Custom sound' } : undefined
+		},
 	},
 	{
 		owner: 'desktop',
 		id: 'keep_awake_while_working',
 		key: 'keepAwakeWhileWorking',
-		label: 'Keep computer awake while Namzu works',
+		label: 'Keep awake while Namzu works',
 		shape: 'switch',
 		default: true,
 	},
@@ -139,7 +146,7 @@ export const AGENT_SETTINGS: readonly AgentSettingRow[] = [
 		owner: 'desktop',
 		id: 'keep_awake_on_battery',
 		key: 'keepAwakeOnBattery',
-		label: 'Keep awake on battery power',
+		label: 'Keep awake on battery',
 		shape: 'switch',
 		default: true,
 	},
@@ -283,7 +290,9 @@ function desktopHeld(resolved: ResolvedRow, ctx: AgentSettingsContext): Held | u
 			: typeof raw === 'string' && row.choices?.some((choice) => choice.value === raw)
 				? raw
 				: row.default
-	return { value, text: wordsOf(resolved, value) }
+	// A value only Settings offers is said for what it is, never as the default it is not.
+	const own = typeof raw === 'string' ? row.unlisted?.(raw) : undefined
+	return own ?? { value, text: wordsOf(resolved, value) }
 }
 
 function wordsOf(resolved: ResolvedRow, value: unknown): string {

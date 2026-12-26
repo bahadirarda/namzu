@@ -68,6 +68,11 @@ export class ComputerContinuation {
 		this.pending = { ...p, tail: { ...p.tail, frame } }
 	}
 
+	/** Whether the next step of `input` by `model` reads on in the held reply. */
+	holds(input: unknown, model: string): boolean {
+		return this.ready && this.owner === input && this.pending?.model === model
+	}
+
 	forInput(input: unknown, tool?: unknown) {
 		const profile = (tool as Partial<ComputerUseTool> | undefined)?.commandProfile
 		this.commandOptions = profile ? { ...profile, now: () => performance.now() } : undefined

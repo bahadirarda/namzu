@@ -1,10 +1,15 @@
 import { Menu } from '@base-ui/react/menu'
+import { useRef } from 'react'
+import { commandHint } from '../../shared/commands.js'
+import { useCommandShortcuts } from '../command-shortcuts-context.js'
 import { CheckIcon, ChevronRightIcon, MoreHorizontalIcon } from '../icons.js'
 import { usePaneMenuItems } from '../pane-menu-context.js'
 import { FLOATING_PADDING, floatingPadding } from '../ui/floating.js'
 import { Tooltip, TooltipPopup, TooltipTrigger } from '../ui/tooltip.js'
 import { MenuLabel } from './menu-parts.js'
 import { type ChangesDisplay, LIST_FIT_WIDTH, type ListPosition } from './settings.js'
+
+const MAC = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform)
 
 const POSITIONS: { id: ListPosition; label: string }[] = [
 	{ id: 'auto', label: 'Automatic' },
@@ -24,6 +29,7 @@ export function ViewMenu({
 	onCollapseAll,
 	onExpandAll,
 	onRefresh,
+	onFind,
 }: {
 	display: ChangesDisplay
 	onDisplay: (patch: Partial<ChangesDisplay>) => void
@@ -38,8 +44,12 @@ export function ViewMenu({
 	onCollapseAll: () => void
 	onExpandAll: () => void
 	onRefresh: () => void
+	onFind: () => void
 }) {
+	const findKeys = commandHint('find-in-conversation', MAC, useCommandShortcuts())
 	const paneItems = usePaneMenuItems()
+	/** Find takes the keyboard itself: closing the menu must not take it back. */
+	const finding = useRef(false)
 	const checkbox = (
 		label: string,
 		key: keyof ChangesDisplay,
@@ -79,9 +89,23 @@ export function ViewMenu({
 					<Menu.Popup
 						className="conversation-actions-popup changes-more-popup"
 						aria-label="Changes options"
+						finalFocus={() => {
+							const taken = finding.current
+							finding.current = false
+							return !taken
+						}}
 					>
 						{hasFiles && (
 							<>
+								<Menu.Item
+									className="conversation-actions-item"
+									onClick={() => {
+										finding.current = true
+										onFind()
+									}}
+								>
+									<MenuLabel hint={findKeys}>Find in changes</MenuLabel>
+								</Menu.Item>
 								{!listFits && (
 									<p className="changes-menu-note">
 										The file list needs a pane at least {LIST_FIT_WIDTH} px wide.

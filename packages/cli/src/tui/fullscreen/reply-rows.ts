@@ -26,7 +26,13 @@
 import { MAX_BLOCK_CHARS, colourLines, grammarState } from '../code-highlight.js'
 import { type FenceOpener, closesFence, openingFence, stripFenceIndent } from '../markdown-fence.js'
 import { blockGap, codeChars, codeIndent } from '../markdown-structure.js'
-import { type MdBlock, parseMarkdown, scanBlockRanges } from '../markdownParser.js'
+import {
+	type MdBlock,
+	isMarkdownLang,
+	parseMarkdown,
+	scanBlockRanges,
+	unwrapMarkdownFences,
+} from '../markdownParser.js'
 import { tailView } from '../stream-flow.js'
 import { terminalDisplayText } from '../terminal-display.js'
 import {
@@ -59,6 +65,8 @@ interface OpenCode {
 	readonly stripped: number
 	/** Columns the block is drawn at. */
 	readonly indent: number
+	/** Where the line of the fence starts. */
+	readonly start: number
 	/** Characters of fenced code in the reply before the block. */
 	readonly spentBefore: number
 	/** Where the next unread line starts. */
@@ -198,6 +206,7 @@ export class ReplyRows {
 	private openCode(opener: FenceOpener, at: number): void {
 		grammarState(opener.lang)
 		this.code = {
+			start: this.pos,
 			opener,
 			lang: opener.lang,
 			stripped: opener.indent,
@@ -252,6 +261,17 @@ export class ReplyRows {
 			next = nl + 1
 		}
 		code.at = next
+		// A markdown fence that has closed round a table is laid out as what it
+		// holds, as the whole text lays it out.
+		if (closed && isMarkdownLang(code.lang)) {
+			const block = content.slice(code.start, next)
+			if (unwrapMarkdownFences(block) !== block) {
+				this.settle(detach(block))
+				this.pos = next
+				this.code = null
+				return true
+			}
+		}
 		this.colour(code, added)
 		if (code.lines === 0 && !closed) return false
 		const rows: FsRow[] = []

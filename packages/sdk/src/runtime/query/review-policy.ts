@@ -39,6 +39,7 @@ import { withShellSession } from '../../authorization/shell-session-state.js'
 import { isToolingTriggerFile } from '../../authorization/tooling-trigger-files.js'
 import { effectiveBashWorkingDirectory } from '../../tools/builtins/bash-cwd.js'
 import { BashTool } from '../../tools/builtins/bash.js'
+import { WriteStdinTool } from '../../tools/builtins/job.js'
 import { isTrustedReadOnly } from '../../tools/trusted-read-only.js'
 import type { ToolManager } from '../../toolsets/manager.js'
 import type { AuthorizationRule } from '../../types/authorization/index.js'
@@ -61,6 +62,7 @@ import {
 	nestedCallModeRefusal,
 } from '../../types/permission/index.js'
 import type { ActorRef } from '../../types/session/actor.js'
+import type { AutoReviewStatus } from '../../types/session/events.js'
 import type { ToolDefinition } from '../../types/tool/index.js'
 import type { AutoReviewClassifier, AutoReviewDecision } from './auto-review/classifier.js'
 import {
@@ -330,6 +332,13 @@ export const UNKNOWN_PROGRAM_UNATTENDED_REFUSAL =
 	'Refused: this call runs a command whose own program name is decided at runtime (a substitution or a variable stands for it), which needs a person to approve it each time, and nobody can be asked in this session. This call did not run; the other calls in the batch are not affected. Write the program name literally; compute what needs computing in the arguments instead.'
 
 /**
+ * What the model is told when `accept-edits` has nobody to ask about a shell
+ * command that moves or renames with `mv`, and no rule allowed it.
+ */
+const MOVE_UNATTENDED_REFUSAL =
+	'Refused: this call moves or renames files with mv, which needs a person to approve it in this mode, and nobody can be asked in this session. This call did not run; the other calls in the batch are not affected. An allow rule such as Bash(mv *) lets a line of moves run unattended: run other work as its own call, or tell the user that the move needs the rule.'
+
+/**
  * What the model is told when a batch writes a protected path (a git hook, a
  * shell rc file, editor or tool configuration, the project's `.namzu`
  * directory) and nobody can be asked.
@@ -578,13 +587,16 @@ export function allowedCallTooWide(call: {
 	return !reading.complete || reading.invocations.some(launchesCode)
 }
 
-/** The shell commands `accept-edits` also approves, when every path they name is inside the roots. */
+/**
+ * The shell commands `accept-edits` also approves, when every path they name is inside the roots.
+ * `mv` is not one: a move or rename takes a file from where it was and can
+ * replace another one without a word.
+ */
 export const ACCEPT_EDITS_SHELL_COMMANDS: ReadonlySet<string> = new Set([
 	'mkdir',
 	'touch',
 	'rm',
 	'rmdir',
-	'mv',
 	'cp',
 	'sed',
 ])
@@ -1093,7 +1105,7 @@ export interface ReviewPolicyOptions {
 	/**
 	 * The roots the turn works in, the working directory first and then the
 	 * added directories (or a function that reads them now). `accept-edits`,
-	 * and `classify` through it, approve `mkdir`, `touch`, `rm`, `rmdir`, `mv`,
+	 * and `classify` through it, approve `mkdir`, `touch`, `rm`, `rmdir`,
 	 * `cp` and `sed` only when every path the shell line names is inside them,
 	 * and only when the host says what they are: without this those commands
 	 * are asked about as before.
@@ -1144,6 +1156,26 @@ export interface ReviewPolicyOptions {
 		readonly reason: string
 		readonly asking: boolean
 	}) => void
+}
+
+/** How much of a command a status line is handed. */
+const REVIEW_SUBJECT_MAX = 400
+
+/** The command or the path a call is about, to say what is being checked, else its tool. */
+function reviewSubject(
+	call: ToolCallSummary,
+	registry: Pick<ToolManager, 'get'> | undefined,
+): string {
+	const input = call.input
+	// With no command or path to show, the tool is what is being looked at.
+	const named = call.name.replace(/^mcp__(.+?)__/, '$1: ')
+	if (!input || typeof input !== 'object') return named
+	const fields = input as Record<string, unknown>
+	const tool = registry?.get(call.name)
+	const found = [tool?.commandArgument, tool?.pathArgument, 'path', 'file_path', 'url']
+		.map((name) => (name === undefined ? undefined : fields[name]))
+		.find((value): value is string => typeof value === 'string' && value.trim() !== '')
+	return (found?.trim() ?? named).slice(0, REVIEW_SUBJECT_MAX)
 }
 
 /**
@@ -1341,7 +1373,7 @@ export function createReviewHandler(options: ReviewPolicyOptions = {}): ResumeHa
 				}
 			: () => false)
 	/**
-	 * Whether a shell call only makes, touches, removes, moves, copies or edits
+	 * Whether a shell call only makes, touches, removes, copies or edits
 	 * files, and every path it names is inside the roots: what `accept-edits`
 	 * approves beyond `edit` and `write`. A catastrophic removal, a protected
 	 * path, a path in a variable, a program nobody can name or a `sed` script
@@ -1367,6 +1399,9 @@ export function createReviewHandler(options: ReviewPolicyOptions = {}): ResumeHa
 		const tool = toolOf(tc.name)
 		const argument = tool?.commandArgument
 		if (tool === undefined || argument === undefined) return false
+		// What is typed into a running program is read by that program, whatever it is: a line
+		// that reads as a file command here need not be one there.
+		if (tool.name === WriteStdinTool.name) return false
 		const line = (tc.input as Record<string, unknown> | null)?.[argument]
 		if (typeof line !== 'string') return false
 		const dialect = tool.commandDialect?.({ sandboxed: false }) ?? 'sh'
@@ -1494,6 +1529,33 @@ export function createReviewHandler(options: ReviewPolicyOptions = {}): ResumeHa
 		return decision
 	}
 
+	/** A move a rule allowed by name, with nothing else to ask about on the call. */
+	const allowedMove = (tc: ToolCallSummary): boolean =>
+		tc.authorization?.decision === 'allow' &&
+		!tc.authorization.explicitReview &&
+		tc.escalation === undefined &&
+		tc.requiresApproval !== true &&
+		runsMove(tc)
+
+	/** A shell call that runs `mv` and that no rule, skill or hook allowed. */
+	const movesWithoutLeave = (tc: ToolCallSummary): boolean => {
+		const decided = tc.authorization?.decision
+		if (decided === 'allow' || decided === 'deny') return false
+		if (isHookGranted(tc) || (options.skillGrants !== 'ignore' && isSkillGranted(tc))) return false
+		return runsMove(tc)
+	}
+
+	/** Whether a shell call runs `mv`. The built-in shell is known without a registry. */
+	const runsMove = (tc: ToolCallSummary): boolean => {
+		const tool = toolOf(tc.name) ?? (tc.name === BashTool.name ? BashTool : undefined)
+		const argument = tool?.commandArgument
+		if (tool === undefined || argument === undefined) return false
+		const line = (tc.input as Record<string, unknown> | null)?.[argument]
+		if (typeof line !== 'string') return false
+		const reading = readShellLine(line, tool.commandDialect?.({ sandboxed: false }) ?? 'sh')
+		return reading.invocations.some((invocation) => invocation.program === 'mv')
+	}
+
 	const decide = async (
 		request: Parameters<ResumeHandler>[0],
 		context?: ResumeContext,
@@ -1594,13 +1656,17 @@ export function createReviewHandler(options: ReviewPolicyOptions = {}): ResumeHa
 			mode === 'accept-edits' &&
 			(
 				await Promise.all(
-					request.toolCalls.map((tc) =>
-						// The mode covers a write although the flag is set; the classifier
-						// still judges one, so only this branch lifts the flag.
-						acceptEditsAllows(
-							isFileWrite(tc.name) ? { ...tc, isDestructive: false } : tc,
-							request.sessionId,
-						),
+					request.toolCalls.map(
+						async (tc) =>
+							// A move a rule already allows does not put the edits beside it
+							// back to the person.
+							allowedMove(tc) ||
+							// The mode covers a write although the flag is set; the classifier
+							// still judges one, so only this branch lifts the flag.
+							(await acceptEditsAllows(
+								isFileWrite(tc.name) ? { ...tc, isDestructive: false } : tc,
+								request.sessionId,
+							)),
 					),
 				)
 			).every(Boolean)
@@ -1678,19 +1744,39 @@ export function createReviewHandler(options: ReviewPolicyOptions = {}): ResumeHa
 					// The questions a person must answer are asked of a person, never of a model.
 					if (isBypassImmune(tc, mode, rootsNow()) || (await neverSent(tc, request.sessionId)))
 						continue
-					const scripts = await launchedScriptsOf(tc, context)
-					const gitStatus = await gitStatusOf(tc, context)
-					const decision = await classifier.review({
-						call: tc,
-						transcript,
-						...(scripts.length > 0 ? { scripts } : {}),
-						...(gitStatus !== undefined ? { gitStatus } : {}),
-						...(tc.authorization?.askReason !== undefined
-							? { askReason: tc.authorization.askReason }
-							: {}),
-						...(registry ? { tools: registry } : {}),
-						...(context?.signal ? { signal: context.signal } : {}),
-					})
+					const subject = reviewSubject(tc, registry)
+					const tell = (status: AutoReviewStatus): void =>
+						context?.onAutoReview?.({
+							toolUseId: tc.id,
+							toolName: tc.name,
+							...(subject !== undefined ? { subject } : {}),
+							status,
+						})
+					tell('started')
+					let outcome: AutoReviewStatus = 'unavailable'
+					let decision: AutoReviewDecision
+					try {
+						const scripts = await launchedScriptsOf(tc, context)
+						const gitStatus = await gitStatusOf(tc, context)
+						// Also a file tool's: it resolves a relative path against the shell's folder.
+						const workingDirectory = context?.shellDirectory?.(toolOf(tc.name)?.commandLanguage)
+						decision = await classifier.review({
+							call: tc,
+							...(workingDirectory !== undefined ? { workingDirectory } : {}),
+							transcript,
+							...(scripts.length > 0 ? { scripts } : {}),
+							...(gitStatus !== undefined ? { gitStatus } : {}),
+							...(tc.authorization?.askReason !== undefined
+								? { askReason: tc.authorization.askReason }
+								: {}),
+							...(registry ? { tools: registry } : {}),
+							...(context?.signal ? { signal: context.signal } : {}),
+						})
+						if (decision.verdict === 'allow') outcome = 'allowed'
+						else if (decision.verdict === 'block' && decision.cause === 'rule') outcome = 'blocked'
+					} finally {
+						tell(outcome)
+					}
 					if (decision.verdict === 'allow') {
 						transcriptTooLong = false
 						judged = true
@@ -1824,6 +1910,9 @@ export function createReviewHandler(options: ReviewPolicyOptions = {}): ResumeHa
 				if (request.toolCalls.some((tc) => tc.escalation?.unknownProgram !== undefined)) {
 					return callRefusal(UNKNOWN_PROGRAM_UNATTENDED_REFUSAL)
 				}
+				if (mode === 'accept-edits' && request.toolCalls.some(movesWithoutLeave)) {
+					return callRefusal(MOVE_UNATTENDED_REFUSAL)
+				}
 				return { action: 'approve_tools', confirmedEscalations: escapes }
 			}
 			const answer = await ask()
@@ -1918,6 +2007,11 @@ export function createReviewHandler(options: ReviewPolicyOptions = {}): ResumeHa
 			}
 			if (answer.kind === 'approve-all') remembered.all = true
 			return { action: 'approve_tools' }
+		}
+		// `accept-edits` asks before a move, so with nobody to ask, a move that
+		// nothing allowed is refused rather than run.
+		if (!prompt && mode === 'accept-edits' && request.toolCalls.some(movesWithoutLeave)) {
+			return callRefusal(MOVE_UNATTENDED_REFUSAL)
 		}
 		// A remembered "approve all" answers ordinary calls. A call a rule or a
 		// hook asked a person about exists to put its own question, which the

@@ -2,6 +2,8 @@ interface RuntimeNodeOptions {
 	platform: NodeJS.Platform
 	allowedNodeEnvironmentFlags: Pick<ReadonlySet<string>, 'has'>
 	nodeOptions?: string
+	/** `NODE_USE_SYSTEM_CA`; `0` leaves the system store out. */
+	useSystemCaVariable?: string
 }
 
 const caOptions = new Set([
@@ -32,6 +34,7 @@ const processRuntime = (): RuntimeNodeOptions => ({
 	platform: process.platform,
 	allowedNodeEnvironmentFlags: process.allowedNodeEnvironmentFlags,
 	nodeOptions: process.env.NODE_OPTIONS,
+	useSystemCaVariable: process.env.NODE_USE_SYSTEM_CA,
 })
 
 /** The Node flags the runtime needs ahead of the CLI entry; inherited trust options stay authoritative. */
@@ -39,6 +42,8 @@ export function desktopRuntimeNodeFlags(runtime: RuntimeNodeOptions = processRun
 	const useSystemCa =
 		runtime.platform === 'win32' &&
 		runtime.allowedNodeEnvironmentFlags.has('--use-system-ca') &&
+		// The flag would win over the variable, which is how a person opts out.
+		runtime.useSystemCaVariable !== '0' &&
 		!hasExplicitCaOption(runtime.nodeOptions ?? '')
 	return useSystemCa ? ['--use-system-ca'] : []
 }

@@ -209,7 +209,7 @@ export const DEFAULT_ERROR_RULES: readonly ErrorCatalogRule[] = [
 		id: 'provider.untrusted_certificate',
 		when: (facts) => facts.transport === 'untrusted_certificate',
 		message: 'The connection was refused because its certificate is not trusted.',
-		hint: 'If a proxy or firewall inspects encrypted traffic, set NODE_EXTRA_CA_CERTS to the file holding its certificate authority and start again.',
+		hint: "If a proxy or firewall inspects encrypted traffic, its certificate authority has to be trusted: add it to this computer's certificate store where your Node reads that store, or set NODE_EXTRA_CA_CERTS to the file holding it, and start again.",
 	},
 	{
 		id: 'provider.network',

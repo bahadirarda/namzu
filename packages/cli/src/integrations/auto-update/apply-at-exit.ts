@@ -9,6 +9,7 @@
  * module and loaded before the first file changes.
  */
 
+import { trustSystemCertificates } from '../../network/system-certificates.js'
 import { CLI_VERSION } from '../../version.js'
 import { removeOwnPowerShellShim, runNpmUpdate } from '../npm-global.js'
 import { fetchNamzuRelease } from '../updates.js'
@@ -88,6 +89,8 @@ export async function runApplyAtExit(
 	}
 	const policy = resolveUpdatePolicy({ config: undefined, env, interactive: true })
 	if (!policy.check || !policy.install) return 'not-applicable'
+	// The download is a request like any other this process makes.
+	trustSystemCertificates()
 	const cycle = async (): Promise<readonly UpdaterEvent[]> => {
 		const events: UpdaterEvent[] = []
 		const updater = createUpdater({

@@ -31,10 +31,12 @@ import type {
 	Tool,
 } from 'openai/resources/responses/responses'
 
+import { createHash } from 'node:crypto'
 import { openAIEventStream, providerStreamError } from './event-stream.js'
 import { type FastTier, assertFastModeAccepted, servedSpeed } from './fast-mode.js'
 import { CODEX_DEFAULT_BASE_URL, codexRequestHeaders } from './images.js'
 import { subscriptionLimits } from './model-limits.js'
+import { markAnswered, mayConnect, responseOutput, responsesStream } from './responses-socket.js'
 import { joinText } from './text-seam.js'
 import type { CodexConfig } from './types.js'
 
@@ -62,6 +64,8 @@ function subscriptionAllowsSummary(item: Record<string, unknown>): boolean {
 interface SubscriptionReasoningProfile {
 	readonly default?: ReasoningEffort
 	readonly levels: readonly ReasoningEffort[]
+	/** The level the listing says `ultra` is sent as; see {@link wireEffort}. */
+	readonly ultraAs?: ReasoningEffort
 }
 
 const KNOWN_EFFORT_LEVELS: readonly ReasoningEffort[] = [
@@ -75,7 +79,11 @@ const KNOWN_EFFORT_LEVELS: readonly ReasoningEffort[] = [
 	'ultra',
 ]
 
-/** Unknown levels invalidate an exact menu; filtering them would invent one. */
+/**
+ * The effort menu a listing entry states. A level this driver does not know is left out and the
+ * others are still offered; an entry that is not a level at all, or one listed twice, and a list
+ * with no known level in it, say nothing.
+ */
 function subscriptionReasoningProfile(
 	item: Record<string, unknown>,
 ): SubscriptionReasoningProfile | undefined {
@@ -83,18 +91,64 @@ function subscriptionReasoningProfile(
 	const levels: ReasoningEffort[] = []
 	for (const entry of item.supported_reasoning_levels) {
 		const effort = record(entry)?.effort
-		if (typeof effort !== 'string' || !KNOWN_EFFORT_LEVELS.includes(effort as ReasoningEffort))
-			return undefined
+		if (typeof effort !== 'string') return undefined
+		if (!KNOWN_EFFORT_LEVELS.includes(effort as ReasoningEffort)) continue
 		if (levels.includes(effort as ReasoningEffort)) return undefined
 		levels.push(effort as ReasoningEffort)
 	}
+	if (levels.length === 0 && item.supported_reasoning_levels.length > 0) return undefined
 	const defaultLevel = item.default_reasoning_level
+	const ultraAs = item.multi_agent_reasoning_effort
 	return {
 		levels: Object.freeze(levels),
 		...(typeof defaultLevel === 'string' && levels.includes(defaultLevel as ReasoningEffort)
 			? { default: defaultLevel as ReasoningEffort }
 			: {}),
+		...(typeof ultraAs === 'string' &&
+		ultraAs !== 'ultra' &&
+		levels.includes(ultraAs as ReasoningEffort)
+			? { ultraAs: ultraAs as ReasoningEffort }
+			: {}),
 	}
+}
+
+/**
+ * The effort the subscription backend is sent for the level a person picked. `ultra` is a level
+ * the client offers and not one the backend takes: it goes out as the level the listing names for
+ * it, else as the highest other level the model lists (`max` where it has it), and as `max` where
+ * no listing has answered.
+ */
+function wireEffort(
+	effort: ReasoningEffort,
+	profile: SubscriptionReasoningProfile | undefined,
+): ReasoningEffort {
+	if (effort !== 'ultra') return effort
+	return (
+		profile?.ultraAs ??
+		[...KNOWN_EFFORT_LEVELS]
+			.reverse()
+			.find((level) => level !== 'ultra' && profile?.levels.includes(level)) ??
+		'max'
+	)
+}
+
+/** How long an answer the model is asked for, in the subscription backend's words. */
+type Verbosity = 'low' | 'medium' | 'high'
+
+/** The listing's words for how a model is meant to use tools (the SDK's `ModelToolMode`). */
+type ToolMode = 'direct' | 'code_mode' | 'code_mode_only'
+
+/** The listing entry's tool mode; a value it has not named before is ignored. */
+function subscriptionToolMode(item: Record<string, unknown>): ToolMode | undefined {
+	const mode = item.tool_mode
+	return mode === 'direct' || mode === 'code_mode' || mode === 'code_mode_only' ? mode : undefined
+}
+
+/** The answer length a listing entry says its model is tuned for, where it declares both. */
+function subscriptionVerbosity(item: Record<string, unknown>): Verbosity | undefined {
+	if (item.support_verbosity !== true) return undefined
+	const level = item.default_verbosity
+	return level === 'low' || level === 'medium' || level === 'high' ? level : undefined
 }
 
 interface CodexReplayState {
@@ -109,6 +163,11 @@ interface CodexReplayState {
 		readonly arguments: string
 	}[]
 	readonly items: readonly ResponseOutputItem[]
+	/**
+	 * Taken as a tool call closed, before the response was over: the reply may hold messages
+	 * written after that call, see {@link itemsBeforeAndAfter}.
+	 */
+	readonly partial?: true
 }
 
 function sameRoute(left: ProviderRoute, right: ProviderRoute): boolean {
@@ -167,22 +226,165 @@ function isCodexReplayState(value: unknown): value is CodexReplayState {
 	})
 }
 
+/** A call's arguments without the spacing the model wrote them with: the history keeps none. */
+function sameCalls(
+	left: CodexReplayState['toolCalls'],
+	right: CodexReplayState['toolCalls'],
+): boolean {
+	const read = (calls: CodexReplayState['toolCalls']) =>
+		JSON.stringify(
+			calls.map(({ id, name, arguments: text }) => {
+				try {
+					return [id, name, JSON.stringify(JSON.parse(text || '{}'))]
+				} catch {
+					return [id, name, text]
+				}
+			}),
+		)
+	return read(left) === read(right)
+}
+
+function messageText(item: Extract<ResponseOutputItem, { type: 'message' }>): string {
+	return item.content
+		.filter((part) => part.type === 'output_text')
+		.map((part) => part.text)
+		.join('')
+}
+
+/** What the items of a response add up to: the reply's calls and its text. */
+function replyOf(output: readonly ResponseOutputItem[]) {
+	const calls = output
+		.filter((item) => item.type === 'function_call')
+		.map((item) => ({ id: item.call_id, name: item.name, arguments: item.arguments }))
+	const textParts: AssistantTextPart[] = output
+		.filter((item) => item.type === 'message')
+		.map((item) => ({
+			id: item.id,
+			...(item.phase === 'commentary' || item.phase === 'final_answer'
+				? { phase: item.phase }
+				: {}),
+			text: messageText(item),
+		}))
+	const phased = textParts.some((part) => part.phase !== undefined)
+	const content = phased
+		? selectAssistantText(textParts)
+		: textParts.reduce((all, part) => joinText(all, part.text), '')
+	return { calls, textParts, phased, content }
+}
+
+/**
+ * The items of a state taken as a call closed, followed by any message of the reply that was
+ * finished after that call, which goes back as plain text. Null where `message` is not that reply.
+ */
+function itemsBeforeAndAfter(
+	items: readonly ResponseOutputItem[],
+	message: Extract<ChatCompletionParams['messages'][number], { role: 'assistant' }>,
+): readonly unknown[] | null {
+	const said = items
+		.flatMap((item) => (item.type === 'message' ? [messageText(item)] : []))
+		.filter(Boolean)
+	const parts = message.textParts
+	if (parts) {
+		if (!said.every((text, at) => parts[at]?.text === text)) return null
+		return [
+			...items,
+			...parts.slice(said.length).map((part) => ({
+				type: 'message',
+				role: 'assistant',
+				content: part.text,
+				...(part.phase ? { phase: part.phase } : {}),
+			})),
+		]
+	}
+	const before = said.reduce((all, text) => joinText(all, text), '')
+	const content = message.content ?? ''
+	if (!content.startsWith(before)) return null
+	const after = content.slice(before.length).trimStart()
+	return after ? [...items, { type: 'message', role: 'assistant', content: after }] : items
+}
+
 function replayItems(
 	message: Extract<ChatCompletionParams['messages'][number], { role: 'assistant' }>,
 	targetRoute: ProviderRoute,
-): readonly ResponseOutputItem[] | null {
+): readonly unknown[] | null {
 	const source = message.source
 	if (!source || source.type !== 'model' || !sameRoute(source, targetRoute)) return null
 	const state = source.replayState
 	if (!isCodexReplayState(state) || !sameRoute(state.route, source)) return null
+	const calls = durableToolCalls(message)
+	// State taken as a call closed covers the calls up to it. One the reply began
+	// after that, and did not hand over, follows as the message records it.
+	const covered = state.partial ? calls.slice(0, state.toolCalls.length) : calls
+	if (!sameCalls(state.toolCalls, covered)) return null
+	if (state.partial) {
+		const items = itemsBeforeAndAfter(state.items, message)
+		return items
+			? [
+					...items,
+					...calls.slice(covered.length).map((call) => ({
+						type: 'function_call',
+						call_id: call.id,
+						name: call.name,
+						arguments: call.arguments,
+					})),
+				]
+			: null
+	}
 	if (state.content !== message.content) return null
 	if (
 		state.textParts !== undefined &&
 		JSON.stringify(state.textParts) !== JSON.stringify(message.textParts)
 	)
 		return null
-	if (JSON.stringify(state.toolCalls) !== JSON.stringify(durableToolCalls(message))) return null
 	return state.items
+}
+
+/** What the service returned for a history it compacted: its own item, sent back as it came. */
+interface CodexCompactionState {
+	readonly kind: 'namzu.codex.compaction'
+	readonly version: 1
+	readonly route: ProviderRoute
+	readonly item: Record<string, unknown>
+}
+
+/** The protocol's compaction item, under either of its names. */
+function isCompactionType(value: unknown): boolean {
+	const type = record(value)?.type
+	return type === 'compaction' || type === 'compaction_summary'
+}
+
+function isCompactionItem(value: unknown): value is Record<string, unknown> {
+	const content = record(value)?.encrypted_content
+	return isCompactionType(value) && typeof content === 'string' && content !== ''
+}
+
+/**
+ * The items that stand for a summary message of a history this service
+ * compacted, or null where its text is to be sent. The content is encrypted for
+ * the endpoint and account that wrote it, so it goes back over that route only;
+ * another model on it reads it too.
+ */
+function compactionItems(
+	message: ChatCompletionParams['messages'][number],
+	targetRoute: ProviderRoute,
+	role: 'developer' | 'user' = 'developer',
+): ResponseInputItem[] | null {
+	if (message.role !== 'system') return null
+	const compaction = message.source?.compaction
+	const state = record(compaction?.state)
+	if (
+		state?.kind !== 'namzu.codex.compaction' ||
+		state.version !== 1 ||
+		!isRoute(state.route) ||
+		state.route.providerId !== targetRoute.providerId ||
+		state.route.chainIndex !== targetRoute.chainIndex ||
+		!isCompactionItem(state.item)
+	) {
+		return null
+	}
+	const items = [state.item as unknown as ResponseInputItem]
+	if (compaction?.after) items.push({ type: 'message', role, content: compaction.after })
+	return items
 }
 
 const IMAGE_MEDIA_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
@@ -280,6 +482,11 @@ export function toCodexInput(
 	const opening = openingSystemRun < 0 ? messages.length : openingSystemRun
 	for (const [at, message] of messages.entries()) {
 		if (message.role === 'system') {
+			const compacted = compactionItems(message, targetRoute, laterSystemRole)
+			if (compacted) {
+				input.push(...compacted)
+				continue
+			}
 			// The opening run is `instructions`; a later one keeps its place.
 			if (at >= opening && message.content) {
 				input.push({ type: 'message', role: laterSystemRole, content: message.content })
@@ -411,10 +618,11 @@ function buildRequest(
 	params: ChatCompletionParams,
 	model: string,
 	targetRoute: ProviderRoute,
-	supportedEffort: readonly ReasoningEffort[] | undefined,
+	profile: SubscriptionReasoningProfile | undefined,
 	downgrade: SubscriptionDowngrade = NO_DOWNGRADE,
 	apiKey = false,
 	askSummary = false,
+	verbosity?: Verbosity,
 ): ResponseCreateParamsStreaming {
 	if (apiKey && params.stop?.length) {
 		throw new ProviderRequestError({
@@ -424,6 +632,7 @@ function buildRequest(
 			detail: 'The Responses API does not support stop sequences. Omit `stop`.',
 		})
 	}
+	const supportedEffort = profile?.levels
 	if (
 		params.effort !== undefined &&
 		supportedEffort !== undefined &&
@@ -458,22 +667,33 @@ function buildRequest(
 	// `developer` item is sent as a `user` item in the same place instead.
 	const instructions = params.messages
 		.slice(0, openingRun)
+		.filter((message) => !compactionItems(message, targetRoute))
 		.map((message) => message.content)
 		.join('\n\n')
 	const choice = params.toolChoice ?? 'auto'
 	const toolChoice: ResponseCreateParamsStreaming['tool_choice'] =
 		typeof choice === 'string' ? choice : { type: 'function', name: choice.function.name }
+	const format = params.responseFormat
+		? params.responseFormat.type === 'json_schema'
+			? { type: 'json_schema', ...params.responseFormat.json_schema }
+			: { type: 'json_object' }
+		: undefined
+	const effort =
+		params.effort === undefined || apiKey ? params.effort : wireEffort(params.effort, profile)
+	const input: unknown[] = toCodexInput(
+		params.messages,
+		targetRoute,
+		openingRun,
+		downgrade.noDeveloper ? 'user' : 'developer',
+	)
+	// The service's own request to compact what stands before it.
+	if (params.compactHistory) input.push({ type: 'compaction_trigger' })
 	const request = {
 		model,
 		stream: true,
 		store: false,
 		instructions: instructions || undefined,
-		input: toCodexInput(
-			params.messages,
-			targetRoute,
-			openingRun,
-			downgrade.noDeveloper ? 'user' : 'developer',
-		),
+		input,
 		// One key for the whole conversation routes every request to the same
 		// cache; without it the backend keys on the request alone.
 		...(params.cacheKey && !downgrade.noCacheKey ? { prompt_cache_key: params.cacheKey } : {}),
@@ -492,18 +712,12 @@ function buildRequest(
 		tool_choice: toolChoice,
 		parallel_tool_calls: params.parallelToolCalls ?? true,
 		include: ['reasoning.encrypted_content'],
-		...(params.responseFormat
-			? {
-					text: {
-						format:
-							params.responseFormat.type === 'json_schema'
-								? { type: 'json_schema', ...params.responseFormat.json_schema }
-								: { type: 'json_object' },
-					},
-				}
+		// One `text` member carries both the answer length and the answer's format.
+		...(verbosity || format
+			? { text: { ...(verbosity ? { verbosity } : {}), ...(format ? { format } : {}) } }
 			: {}),
-		...(params.effort !== undefined
-			? { reasoning: { effort: params.effort, summary: 'auto' } }
+		...(effort !== undefined
+			? { reasoning: { effort, summary: 'auto' } }
 			: params.thinking?.type === 'adaptive' || (askSummary && params.thinking === undefined)
 				? { reasoning: { summary: 'auto' } }
 				: {}),
@@ -511,7 +725,7 @@ function buildRequest(
 	// The installed client declaration predates the current advanced effort
 	// vocabulary. The model-specific admission check above is the runtime
 	// boundary; this cast only bridges that declaration lag.
-	return request as ResponseCreateParamsStreaming
+	return request as unknown as ResponseCreateParamsStreaming
 }
 
 /**
@@ -537,9 +751,65 @@ const NO_DOWNGRADE: SubscriptionDowngrade = {
 }
 const subscriptionDowngrade: SubscriptionDowngrade = { ...NO_DOWNGRADE }
 
+/**
+ * The account, endpoint and model whose `text.verbosity` the backend refused, for the life of the
+ * process. Kept apart from the downgrade above: one model refusing it says nothing about another.
+ */
+const verbosityRefused = new Set<string>()
+
 /** Test seam: forget a downgrade recorded earlier in this process. */
 export function resetSubscriptionDowngrade(): void {
 	Object.assign(subscriptionDowngrade, NO_DOWNGRADE)
+	verbosityRefused.clear()
+}
+
+function isBadRequest(error: unknown): error is object {
+	if (typeof error !== 'object' || error === null) return false
+	return error instanceof OpenAI.BadRequestError || (error as { status?: unknown }).status === 400
+}
+
+/**
+ * The vendor client reads a refusal only from an `error` member. The subscription backend also
+ * answers `{"detail": …}`, which would leave a bare "400 status code (no body)": the words are
+ * kept on the error, so that a refused field can be read from them.
+ */
+class SubscriptionClient extends OpenAI {
+	protected override makeStatusError(
+		status: number,
+		error: object,
+		message: string | undefined,
+		headers: Headers,
+	) {
+		const failure = super.makeStatusError(status, error, message, headers)
+		const detail = record(error)?.detail
+		if (detail === undefined) return failure
+		return Object.assign(failure, {
+			backendDetail: typeof detail === 'string' ? detail : JSON.stringify(detail),
+		})
+	}
+}
+
+/**
+ * A bad-request answer that refuses the request's `text.verbosity`. A response schema with a
+ * property of that name is not one.
+ */
+function refusedVerbosity(error: unknown): boolean {
+	if (!isBadRequest(error)) return false
+	const { message, param, backendDetail } = error as {
+		message?: unknown
+		param?: unknown
+		backendDetail?: unknown
+	}
+	// Where the answer says which parameter it is about, that decides.
+	if (typeof param === 'string' && param !== 'text') {
+		return param === 'text.verbosity' || param === 'verbosity'
+	}
+	return [message, backendDetail].some(
+		(words) =>
+			typeof words === 'string' &&
+			(words.includes('text.verbosity') ||
+				(/\bverbosity\b/i.test(words) && !/\bschema\b/i.test(words))),
+	)
 }
 
 /**
@@ -550,9 +820,7 @@ export function resetSubscriptionDowngrade(): void {
  * later request of the process, and the cache is lost with it.
  */
 function refusedNewShape(error: unknown): Partial<SubscriptionDowngrade> | undefined {
-	if (typeof error !== 'object' || error === null) return undefined
-	const status = (error as { status?: unknown }).status
-	if (!(error instanceof OpenAI.BadRequestError) && status !== 400) return undefined
+	if (!isBadRequest(error)) return undefined
 	const message = (error as { message?: unknown }).message
 	if (typeof message !== 'string') return undefined
 	const refused: Partial<SubscriptionDowngrade> = {}
@@ -575,6 +843,8 @@ const listingByAccount = new Map<
 		windows: Map<string, number>
 		compactLimits: Map<string, number>
 		summaryModels: Set<string>
+		verbosities: Map<string, Verbosity>
+		toolModes: Map<string, ToolMode>
 	}
 >()
 
@@ -620,6 +890,9 @@ export class CodexProvider implements LLMProvider {
 	private reasoningProfiles = new Map<string, SubscriptionReasoningProfile>()
 	/** The models whose listing entry allows asking for a summary. Empty until a listing has answered. */
 	private summaryModels = new Set<string>()
+	/** Per model, the answer length the listing says it is tuned for. */
+	private verbosities = new Map<string, Verbosity>()
+	private toolModes = new Map<string, ToolMode>()
 	/** Ask for a summary where the call names no effort; see `CodexConfig.reasoningSummary`. */
 	private readonly summaryByDefault: boolean
 	/** Per model, the speed tiers the account's listing offers. Absent until a listing has answered. */
@@ -632,6 +905,13 @@ export class CodexProvider implements LLMProvider {
 	/** The listing in flight, shared by callers that arrive while it runs. */
 	private windowListing?: Promise<boolean>
 	private readonly listingKey: string
+	/**
+	 * Where a lasting connection may go and for whom. Set for OpenAI's own two addresses only;
+	 * any other keeps to HTTPS.
+	 */
+	private socket?: SocketScope
+	/** The `fetch` the client takes when it is built, which its requests go through. */
+	private readonly fetcher = globalThis.fetch
 
 	constructor(config: CodexConfig | ({ responsesApi: true } & ResponsesApiConfig)) {
 		if ('responsesApi' in config) {
@@ -651,6 +931,11 @@ export class CodexProvider implements LLMProvider {
 			this.defaultModel = config.model
 			this.listingKey = ''
 			this.summaryByDefault = false
+			this.socket = socketScope(this.client.baseURL, 'https://api.openai.com/v1', [
+				config.apiKey,
+				config.organization,
+				config.project,
+			])
 			return
 		}
 		this.id = 'codex'
@@ -658,7 +943,7 @@ export class CodexProvider implements LLMProvider {
 		this.apiKeyRoute = false
 		if (!config.accessToken) throw new Error('Codex access token is required.')
 		if (!config.accountId) throw new Error('Codex ChatGPT account id is required.')
-		this.client = new OpenAI({
+		this.client = new SubscriptionClient({
 			apiKey: config.accessToken,
 			baseURL: config.baseURL ?? DEFAULT_CODEX_BASE_URL,
 			timeout: config.timeout,
@@ -669,6 +954,7 @@ export class CodexProvider implements LLMProvider {
 			},
 		})
 		this.defaultModel = config.model
+		this.socket = socketScope(this.client.baseURL, CODEX_DEFAULT_BASE_URL, [config.accountId])
 		this.summaryByDefault = config.reasoningSummary === 'auto'
 		this.listingKey = `${config.accountId}\u0000${config.baseURL ?? DEFAULT_CODEX_BASE_URL}`
 		const known = listingByAccount.get(this.listingKey)
@@ -678,6 +964,8 @@ export class CodexProvider implements LLMProvider {
 			this.windows = known.windows
 			this.compactLimits = known.compactLimits
 			this.summaryModels = known.summaryModels
+			this.verbosities = known.verbosities
+			this.toolModes = known.toolModes
 		}
 	}
 
@@ -741,6 +1029,16 @@ export class CodexProvider implements LLMProvider {
 		return this.compactLimits?.get(model.toLowerCase())
 	}
 
+	/**
+	 * How the account's listing says `model` is meant to use tools, or `undefined`
+	 * when it states nothing. Shares the one listing `resolveContextWindow` asks
+	 * for, with the same bounds.
+	 */
+	async resolveToolMode(model: string, signal?: AbortSignal): Promise<ToolMode | undefined> {
+		await this.resolveContextWindow(model, signal)
+		return this.toolModes.get(model.toLowerCase())
+	}
+
 	/** One bounded listing for every caller waiting on it; a failure is remembered, never thrown. */
 	private async listForWindow(): Promise<boolean> {
 		const controller = new AbortController()
@@ -764,21 +1062,27 @@ export class CodexProvider implements LLMProvider {
 			model,
 			chainIndex: 0,
 		}
-		const effortLevels = this.reasoningEffortLevelsFor(model)
+		const profile = this.reasoningProfiles.get(model.toLowerCase())
 		const apiKey = this.apiKeyRoute
 		// An API key has no older shape to fall back to; the shared downgrade
 		// record belongs to the subscription backend.
 		const downgradeState = apiKey ? NO_DOWNGRADE : subscriptionDowngrade
 		const askSummary = this.summaryByDefault && this.summaryModels.has(model.toLowerCase())
-		const built = buildRequest(
-			params,
-			model,
-			targetRoute,
-			effortLevels,
-			downgradeState,
-			apiKey,
-			askSummary,
-		)
+		const refusalKey = `${this.listingKey}\u0000${model.toLowerCase()}`
+		const build = () =>
+			buildRequest(
+				params,
+				model,
+				targetRoute,
+				profile,
+				downgradeState,
+				apiKey,
+				askSummary,
+				apiKey || verbosityRefused.has(refusalKey)
+					? undefined
+					: this.verbosities.get(model.toLowerCase()),
+			)
+		let built = build()
 		// A tier the account's listing does not offer is refused here, before
 		// transport: the backend would drop it and serve standard speed while
 		// the caller believes the request was honoured.
@@ -807,64 +1111,109 @@ export class CodexProvider implements LLMProvider {
 				// with no guidance to send is not a refusal.
 				...(downgradeState.noDeveloper ? { developerRefused: true } : {}),
 			}
-			const pending = this.client.responses.create(withTier(body), {
-				signal: params.signal,
-				...(fast?.header || (sessionHeader && params.cacheKey)
-					? {
-							headers: {
-								...(fast?.header ?? {}),
-								...(sessionHeader && params.cacheKey ? { session_id: params.cacheKey } : {}),
-							},
+			const headers = {
+				...(fast?.header ?? {}),
+				...(sessionHeader && params.cacheKey ? { session_id: params.cacheKey } : {}),
+			}
+			const sent = withTier(body)
+			const socket = this.socket
+			const https = () =>
+				openAIEventStream(
+					this.client.responses.create(sent, {
+						signal: params.signal,
+						...(Object.keys(headers).length ? { headers } : {}),
+					}),
+					this.id,
+					this.client.timeout,
+					params.onStreamActivity,
+					(response) => {
+						if (socket && response.url.startsWith(`${socket.address}/`)) {
+							markAnswered(this.fetcher, socket.key)
 						}
-					: {}),
+					},
+				)
+			// A connection is kept for a named conversation, and only while requests go through the
+			// client's own resource: one put in its place is the caller's transport.
+			if (
+				!params.cacheKey ||
+				!socket ||
+				!mayConnect(this.fetcher, socket.key) ||
+				!(this.client.responses instanceof OpenAI.Responses)
+			)
+				return https()
+			return responsesStream({
+				endpoint: socket.key,
+				conversation: params.cacheKey,
+				handshake: async () => {
+					const { req, url } = await this.client.buildRequest({
+						method: 'post',
+						path: '/responses',
+						headers,
+					})
+					return { url, headers: new Headers(req.headers) }
+				},
+				body: sent,
+				https,
+				providerId: this.id,
+				idleMs: this.client.timeout,
+				signal: params.signal,
+				onData: params.onStreamActivity,
 			})
-			return openAIEventStream(pending, this.id, this.client.timeout, params.onStreamActivity)
+		}
+		/**
+		 * Records what a refusal of the request just sent names, and only that. False where it
+		 * names nothing that was sent and is still being sent.
+		 */
+		const dropRefused = (error: unknown): boolean => {
+			let dropped = false
+			if (built.text?.verbosity && refusedVerbosity(error)) {
+				verbosityRefused.add(refusalKey)
+				dropped = true
+			}
+			const refused = refusedNewShape(error)
+			const newShapeSent =
+				built.input !== undefined &&
+				(Boolean(params.cacheKey) ||
+					(Array.isArray(built.input) &&
+						built.input.some((item) => 'role' in item && item.role === 'developer')))
+			if (!refused || !newShapeSent) return dropped
+			// Only what is still being sent can be what was refused.
+			for (const key of [
+				'noDeveloper',
+				'noSessionHeader',
+				'noCacheKey',
+			] as const satisfies readonly (keyof SubscriptionDowngrade)[]) {
+				if (!refused[key] || subscriptionDowngrade[key]) continue
+				subscriptionDowngrade[key] = true
+				dropped = true
+			}
+			return dropped
 		}
 		let stream: AsyncIterable<ResponseStreamEvent>
 		try {
-			try {
-				stream = await send(built, !apiKey && !subscriptionDowngrade.noSessionHeader)
-			} catch (error) {
-				// The backend refusing the newer shape is answered before any
-				// output exists, so one resend in the older shape is safe. It is
-				// remembered, so no later request sends the newer shape and nothing
-				// is resent twice.
-				const refused = refusedNewShape(error)
-				const newShapeSent =
-					built.input !== undefined &&
-					(Boolean(params.cacheKey) ||
-						(Array.isArray(built.input) &&
-							built.input.some((item) => 'role' in item && item.role === 'developer')))
-				// Only what is still being sent can be what was refused.
-				const fresh =
-					refused &&
-					(
-						[
-							'noDeveloper',
-							'noSessionHeader',
-							'noCacheKey',
-						] as const satisfies readonly (keyof SubscriptionDowngrade)[]
-					).filter((key) => refused[key] && !subscriptionDowngrade[key])
-				if (apiKey || !fresh || fresh.length === 0 || !newShapeSent || params.signal?.aborted)
-					throw error
-				for (const key of fresh) subscriptionDowngrade[key] = true
-				stream = await send(
-					buildRequest(
-						params,
-						model,
-						targetRoute,
-						effortLevels,
-						subscriptionDowngrade,
-						apiKey,
-						askSummary,
-					),
-					!subscriptionDowngrade.noSessionHeader,
-				)
+			// A refusal is answered before any output exists, so a resend without what it
+			// named is safe. It is remembered, so no later request sends that again; each
+			// resend leaves out something more, so this ends.
+			for (;;) {
+				try {
+					stream = await send(built, !apiKey && !subscriptionDowngrade.noSessionHeader)
+					break
+				} catch (error) {
+					if (apiKey || params.signal?.aborted || !dropRefused(error)) throw error
+					built = build()
+				}
 			}
 		} catch (error) {
 			params.signal?.throwIfAborted()
 			if (isProviderRequestError(error)) throw error
 			throw providerVendorError({ providerId: this.id, error })
+		}
+
+		if (params.compactHistory) {
+			yield* this.compacted(stream, params, targetRoute, (usage, tier) =>
+				responseUsage(usage, tier, requestedSpeed, wire, Boolean(apiKey)),
+			)
+			return
 		}
 
 		const callIndex = new Map<string, number>()
@@ -884,6 +1233,36 @@ export class CodexProvider implements LLMProvider {
 		const summaryPart = new Map<number, number>()
 		// Reasoning items the service announced as they began, by output index.
 		const announcedThoughts = new Set<number>()
+		/**
+		 * What goes back with the reply should it be ended now that a call has closed: the
+		 * finished items up to the last closed call. Nothing while one of them is missing or
+		 * unfinished.
+		 */
+		const stateThroughClosedCalls = (): CodexReplayState | undefined => {
+			const through = Math.max(
+				...[...completedItems]
+					.filter(([, item]) => item.type === 'function_call')
+					.map(([index]) => index),
+			)
+			const items: ResponseOutputItem[] = []
+			for (let index = 0; index <= through; index++) {
+				const item = completedItems.get(index)
+				const status = (item as { status?: unknown } | undefined)?.status
+				if (!item || status === 'incomplete' || status === 'in_progress') return undefined
+				items.push(item)
+			}
+			const reply = replyOf(items)
+			return {
+				kind: 'namzu.codex.responses',
+				version: 1,
+				route: targetRoute,
+				content: reply.content || null,
+				...(reply.phased ? { textParts: reply.textParts } : {}),
+				toolCalls: reply.calls,
+				items,
+				partial: true,
+			}
+		}
 		const summaryChunk = (item: number, part: number, text: string): StreamChunk => {
 			const key = `${item}:${part}`
 			summarySent.set(key, (summarySent.get(key) ?? '') + text)
@@ -1042,6 +1421,7 @@ export class CodexProvider implements LLMProvider {
 							}
 						}
 						if (event.item.type === 'function_call') {
+							const replayState = stateThroughClosedCalls()
 							yield {
 								id: responseId,
 								delta: {
@@ -1050,38 +1430,17 @@ export class CodexProvider implements LLMProvider {
 										id: event.item.call_id,
 									},
 								},
+								...(replayState ? { replayState } : {}),
 							}
 						}
 						break
 					case 'response.completed': {
 						// A populated final snapshot remains authoritative. Never concatenate
 						// it with streamed items: that would replay the same tool call twice.
-						const output = event.response.output?.length
-							? event.response.output
-							: [...completedItems].sort(([left], [right]) => left - right).map(([, item]) => item)
-						const calls = output
-							.filter((item) => item.type === 'function_call')
-							.map((item) => ({
-								id: item.call_id,
-								name: item.name,
-								arguments: item.arguments,
-							}))
-						const textParts: AssistantTextPart[] = output
-							.filter((item) => item.type === 'message')
-							.map((item) => ({
-								id: item.id,
-								...(item.phase === 'commentary' || item.phase === 'final_answer'
-									? { phase: item.phase }
-									: {}),
-								text: item.content
-									.filter((part) => part.type === 'output_text')
-									.map((part) => part.text)
-									.join(''),
-							}))
-						const phased = textParts.some((part) => part.phase !== undefined)
-						let content = phased
-							? selectAssistantText(textParts)
-							: textParts.reduce((all, part) => joinText(all, part.text), '')
+						const output = responseOutput(event.response.output, completedItems)
+						const reply = replyOf(output)
+						const { calls, textParts, phased } = reply
+						let { content } = reply
 						const sources = new Map<string, string>()
 						for (const item of output) {
 							if (item.type !== 'message') continue
@@ -1201,6 +1560,75 @@ export class CodexProvider implements LLMProvider {
 		}
 	}
 
+	/** Both sign-ins reach a Responses endpoint, which compacts a history on request. */
+	compactsHistoryFor(): boolean {
+		return true
+	}
+
+	/**
+	 * The answer to a compaction request: one compaction item in a completed
+	 * response. Anything else it wrote on the way is not part of the history. A
+	 * response without that item carries no state, only what it cost, so the
+	 * request is not repeated and the cost is counted.
+	 */
+	private async *compacted(
+		stream: AsyncIterable<ResponseStreamEvent>,
+		params: ChatCompletionParams,
+		route: ProviderRoute,
+		usageOf: (usage: Parameters<typeof responseUsage>[0], tier: unknown) => TokenUsage,
+	): AsyncIterable<StreamChunk> {
+		const completedItems = new Map<number, ResponseOutputItem>()
+		try {
+			for await (const event of stream) {
+				params.signal?.throwIfAborted()
+				if (event.type === 'response.output_item.done') {
+					completedItems.set(event.output_index, event.item)
+				} else if (event.type === 'error' || event.type === 'response.failed') {
+					throw providerStreamError(
+						this.id,
+						event.type === 'error' ? event : event.response.error,
+						'the compaction request failed',
+					)
+				} else if (event.type === 'response.completed' || event.type === 'response.incomplete') {
+					const items = responseOutput(event.response.output, completedItems).filter(
+						isCompactionType,
+					)
+					const [item] = items
+					const state: CodexCompactionState | undefined =
+						event.type === 'response.completed' && items.length === 1 && isCompactionItem(item)
+							? {
+									kind: 'namzu.codex.compaction',
+									version: 1,
+									route,
+									item: item as unknown as Record<string, unknown>,
+								}
+							: undefined
+					yield {
+						id: event.response.id,
+						delta: {},
+						...(state ? { compaction: { state } } : {}),
+						finishReason: event.type === 'response.completed' ? 'stop' : 'length',
+						usage: usageOf(
+							event.response.usage ?? {},
+							(event.response as { service_tier?: unknown }).service_tier,
+						),
+					}
+					return
+				}
+			}
+			params.signal?.throwIfAborted()
+			throw new ProviderRequestError({
+				kind: 'network',
+				providerId: this.id,
+				detail: 'the connection closed before the response finished',
+			})
+		} catch (error) {
+			params.signal?.throwIfAborted()
+			if (isProviderRequestError(error)) throw error
+			throw providerVendorError({ providerId: this.id, error })
+		}
+	}
+
 	async listModels(signal?: AbortSignal): Promise<ModelInfo[]> {
 		signal?.throwIfAborted()
 		const response = (await this.client.get(`/models?client_version=${MODELS_CLIENT_VERSION}`, {
@@ -1212,14 +1640,21 @@ export class CodexProvider implements LLMProvider {
 		const windows = new Map<string, number>()
 		const compactLimits = new Map<string, number>()
 		const summaryModels = new Set<string>()
+		const verbosities = new Map<string, Verbosity>()
+		const toolModes = new Map<string, ToolMode>()
 		const models = (Array.isArray(response.models) ? response.models : []).flatMap(
 			(value): ModelInfo[] => {
 				const item = record(value)
 				if (typeof item?.slug !== 'string' || item.slug.length === 0) return []
-				if (item.visibility === 'hide' || item.visibility === 'hidden') return []
+				// A model left off the menu can still be the one in use: its levels are kept.
 				const profile = subscriptionReasoningProfile(item)
 				if (profile) profiles.set(item.slug.toLowerCase(), profile)
+				if (item.visibility === 'hide' || item.visibility === 'hidden') return []
 				if (subscriptionAllowsSummary(item)) summaryModels.add(item.slug.toLowerCase())
+				const verbosity = subscriptionVerbosity(item)
+				if (verbosity) verbosities.set(item.slug.toLowerCase(), verbosity)
+				const toolMode = subscriptionToolMode(item)
+				if (toolMode) toolModes.set(item.slug.toLowerCase(), toolMode)
 				const speedTiers = subscriptionSpeedTiers(item)
 				tiersBySlug.set(item.slug.toLowerCase(), speedTiers)
 				const { contextWindow, autoCompactTokenLimit } = subscriptionLimits(item)
@@ -1246,12 +1681,16 @@ export class CodexProvider implements LLMProvider {
 		this.windows = windows
 		this.compactLimits = compactLimits
 		this.summaryModels = summaryModels
+		this.verbosities = verbosities
+		this.toolModes = toolModes
 		listingByAccount.set(this.listingKey, {
 			speedTiers: tiersBySlug,
 			reasoningProfiles: profiles,
 			windows,
 			compactLimits,
 			summaryModels,
+			verbosities,
+			toolModes,
 		})
 		return models
 	}
@@ -1268,6 +1707,29 @@ export class CodexProvider implements LLMProvider {
 			return false
 		}
 	}
+}
+
+interface SocketScope {
+	readonly address: string
+	/** One for each address and account. */
+	readonly key: string
+}
+
+/** The scope of a lasting connection, or undefined where requests do not go to `address`. */
+function socketScope(
+	baseURL: string,
+	address: string,
+	account: readonly (string | undefined)[],
+): SocketScope | undefined {
+	try {
+		if (new URL(baseURL).href.replace(/\/+$/, '') !== address) return undefined
+	} catch {
+		return undefined
+	}
+	const key = createHash('sha256')
+		.update(JSON.stringify([address, account]))
+		.digest('base64')
+	return { address, key }
 }
 
 /**

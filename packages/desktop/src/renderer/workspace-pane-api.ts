@@ -1,4 +1,9 @@
-import type { DesktopApi, DesktopSendOptions } from '../shared/protocol.js'
+import type {
+	AttachmentInput,
+	DesktopApi,
+	DesktopSendOptions,
+	WorktreeRequest,
+} from '../shared/protocol.js'
 import type { QuestionResponse } from '../shared/question-protocol.js'
 
 export interface WorkspacePaneApiOptions {
@@ -85,6 +90,7 @@ export function createWorkspacePaneApi(
 		projectChanges,
 		projectDiff,
 		projectCompare,
+		projectInitRepository,
 		listProjectDirectory,
 		projectFileIndex,
 		readProjectFile,
@@ -104,6 +110,9 @@ export function createWorkspacePaneApi(
 		openArchivedConversation,
 		deleteConversation,
 		restoreConversation,
+		restoreWorktree,
+		continueInWorktree,
+		spokenWorktree,
 		sendCurrent,
 		localSpeechConfigure,
 		localSpeechInstall,
@@ -362,12 +371,14 @@ export function createWorkspacePaneApi(
 					},
 				}
 			: {}),
-		newConversation: (projectId) =>
+		newConversation: (projectId, request) =>
 			invoke(
 				async (assertCurrent) => {
 					await options.beforeNewConversation?.()
 					assertCurrent()
-					const conversation = await base.newConversation(projectId)
+					const conversation = await (request
+						? base.newConversation(projectId, request)
+						: base.newConversation(projectId))
 					assertCurrent()
 					options.created?.(conversation.id)
 					return conversation
@@ -375,6 +386,17 @@ export function createWorkspacePaneApi(
 				[],
 				{ global: true },
 			),
+		...(restoreWorktree
+			? {
+					restoreWorktree: (owner: string) => invoke(() => restoreWorktree(owner), [owner]),
+				}
+			: {}),
+		...(spokenWorktree
+			? {
+					spokenWorktree: (owner: string, request: WorktreeRequest | null) =>
+						invoke(() => spokenWorktree(owner, request), [owner]),
+				}
+			: {}),
 		saveDraft: (owner, value) =>
 			invoke(
 				() =>
@@ -410,7 +432,20 @@ export function createWorkspacePaneApi(
 		pickAttachments: (owner) => invoke(() => base.pickAttachments(owner), [owner]),
 		addAttachments: (owner, files) => invoke(() => base.addAttachments(owner, files), [owner]),
 		removeAttachment: (owner, id) => invoke(() => base.removeAttachment(owner, id), [owner]),
-		moveAttachments: (from, to) => invoke(() => base.moveAttachments(from, to), [from, to]),
+		...(base.replaceAttachment
+			? {
+					replaceAttachment: (
+						owner: string,
+						id: string,
+						...rest: [file: AttachmentInput, notes?: string]
+					) => {
+						const replace = base.replaceAttachment as NonNullable<DesktopApi['replaceAttachment']>
+						return invoke(() => replace(owner, id, ...rest), [owner])
+					},
+				}
+			: {}),
+		moveAttachments: (from, to, ...words) =>
+			invoke(() => base.moveAttachments(from, to, ...words), [from, to]),
 		send: (owner, prompt, settings) => invoke(() => base.send(owner, prompt, settings), [owner]),
 		...(sendCurrent
 			? {
@@ -637,6 +672,15 @@ export function createWorkspacePaneApi(
 		...(projectDiff ? { projectDiff: (id, path) => invoke(() => projectDiff(id, path), []) } : {}),
 		...(projectCompare
 			? { projectCompare: (id, request) => invoke(() => projectCompare(id, request), []) }
+			: {}),
+		...(projectInitRepository
+			? {
+					projectInitRepository: (id) =>
+						invoke(() => projectInitRepository(id), [`project:${id}`], {
+							global: true,
+							serializeOwner: `branch:${id}`,
+						}),
+				}
 			: {}),
 		...(listProjectDirectory
 			? {

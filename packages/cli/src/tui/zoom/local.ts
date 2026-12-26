@@ -51,6 +51,12 @@ export class LocalSession implements LocalPaneSession {
 		this.cols = size.cols
 		this.rows = size.rows
 		this.mirror = new HeadlessScreen(size.cols, size.rows, SCROLLBACK)
+		// From here the host names the tab, so it hears of every title of this conversation's.
+		deps.proxy.onTitle(() => this.notify())
+	}
+
+	get title(): string {
+		return this.deps.proxy.title
 	}
 
 	get screen(): HeadlessScreen {
@@ -134,6 +140,7 @@ export class LocalSession implements LocalPaneSession {
 		if (this.status === 'exited') return
 		this.status = 'exited'
 		this.ending = 'finished'
+		this.deps.proxy.onTitle(null)
 		if (this.attached) {
 			this.attached = false
 			this.deps.proxy.leaveZoomed()

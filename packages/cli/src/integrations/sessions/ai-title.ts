@@ -108,6 +108,8 @@ export interface TitleAttempts {
 	settle(sessionId: string): void
 	/** The request gave nothing: the next message asks again. */
 	fail(sessionId: string): void
+	/** The message a name was asked for was taken back: a later one asks again. */
+	forget(sessionId: string): void
 	/** Whether the conversation needs no further asking. */
 	isSettled(sessionId: string): boolean
 }
@@ -127,6 +129,10 @@ export function createTitleAttempts(): TitleAttempts {
 		},
 		fail(sessionId) {
 			running.delete(sessionId)
+		},
+		forget(sessionId) {
+			running.delete(sessionId)
+			done.delete(sessionId)
 		},
 		isSettled: (sessionId) => done.has(sessionId),
 	}

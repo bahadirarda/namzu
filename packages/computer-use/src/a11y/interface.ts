@@ -31,6 +31,8 @@ export interface A11yWindow {
 	readonly title: string
 	readonly bounds: A11yRect
 	readonly minimized: boolean
+	/** macOS, in a list of windows that are not on screen: it is on another desktop. */
+	readonly otherDesktop?: boolean
 	/** The window the user is typing into. */
 	readonly focused: boolean
 	/** Position front to back among the listed windows; 0 is in front. */
@@ -81,6 +83,8 @@ export type A11yAction =
 	| 'expandCollapse'
 	| 'selectionItem'
 	| 'scroll'
+	/** Out of sight in what scrolls, and can be brought into view. Told apart on macOS only. */
+	| 'scrollIntoView'
 
 export interface A11yNode {
 	/** Position in {@link A11ySnapshot.nodes}; the handle `identity` takes. */
@@ -165,8 +169,16 @@ export type A11yWaitResult =
 			readonly events: number
 			/** Windows of the same program that appeared. */
 			readonly newWindows: readonly string[]
+			/** Since the marker was taken the app stopped answering, or its page started loading. */
+			readonly busy?: true
 	  }
-	| { readonly changed: false; readonly timedOut: true; readonly settledMs: number }
+	| {
+			readonly changed: false
+			readonly timedOut: true
+			readonly settledMs: number
+			/** As above. A host that cannot tell leaves it out. */
+			readonly busy?: true
+	  }
 
 /**
  * Names a control well enough to find it again after the window changed:

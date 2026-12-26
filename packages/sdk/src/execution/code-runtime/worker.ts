@@ -82,6 +82,15 @@ function decodeValue(json: unknown, maxBytes: number): unknown {
 }
 
 /**
+ * A host call's error as the program reads it: at most 4096 characters, from
+ * both ends, since what a command printed comes first and what happened to it
+ * comes last.
+ */
+function boundedError(text: string): string {
+	return text.length <= 4096 ? text : `${text.slice(0, 2000)}\n[...]\n${text.slice(-2000)}`
+}
+
+/**
  * Runs untrusted JavaScript in a QuickJS interpreter inside a worker thread.
  * QuickJS owns the guest globals, functions, and promises. Node capabilities
  * never enter that realm; constructors and dynamic imports cannot recover them.
@@ -165,8 +174,14 @@ export class WorkerCodeRuntime implements CodeRuntime {
 				variantPath: requireFromSdk.resolve('@jitl/quickjs-wasmfile-release-sync'),
 				limits: this.limits,
 				maxOutputBytes: options.maxOutputBytes,
-				cpu: options.cpuLimits,
-				deadline: Date.now() + options.timeoutMs,
+				cpu:
+					options.cpuLimits ??
+					(options.excludeHostCallTime
+						? { sliceMs: options.timeoutMs, totalMs: options.timeoutMs }
+						: undefined),
+				deadline: options.excludeHostCallTime
+					? Number.MAX_SAFE_INTEGER
+					: Date.now() + options.timeoutMs,
 			},
 			// Trusted bootstrap requires Node; guest code runs only inside QuickJS.
 			// Avoid inheriting --input-type or test loaders into the CJS bootstrap.
@@ -199,6 +214,7 @@ export class WorkerCodeRuntime implements CodeRuntime {
 					operation.abort(new Error(`Code runtime settled with status ${result.outcome.status}`))
 				}
 				clearTimeout(deadline)
+				deadline = undefined
 				options.signal?.removeEventListener('abort', onAbort)
 				void worker.terminate()
 				// A late, non-cooperative host call must not mutate a result the
@@ -210,7 +226,7 @@ export class WorkerCodeRuntime implements CodeRuntime {
 				if (terminal && inFlight.size === 0) finish(terminal)
 			}
 
-			const deadline = setTimeout(() => {
+			const expire = (): void => {
 				operation.abort(new Error(`Code runtime exceeded ${options.timeoutMs}ms`))
 				finish({
 					outcome: { status: 'timed-out' },
@@ -218,7 +234,22 @@ export class WorkerCodeRuntime implements CodeRuntime {
 					outputTruncated: truncated,
 					calls,
 				})
-			}, options.timeoutMs)
+			}
+			let remainingMs = options.timeoutMs
+			let armedAt = Date.now()
+			let deadline: ReturnType<typeof setTimeout> | undefined = setTimeout(expire, remainingMs)
+			/** With `excludeHostCallTime`, the clock runs only while no host call is in flight. */
+			const holdClock = (): void => {
+				if (!options.excludeHostCallTime || deadline === undefined) return
+				clearTimeout(deadline)
+				deadline = undefined
+				remainingMs = Math.max(1, remainingMs - (Date.now() - armedAt))
+			}
+			const runClock = (): void => {
+				if (!options.excludeHostCallTime || settled || deadline !== undefined) return
+				armedAt = Date.now()
+				deadline = setTimeout(expire, remainingMs)
+			}
 
 			const onAbort = (): void => {
 				operation.abort(options.signal?.reason)
@@ -324,7 +355,7 @@ export class WorkerCodeRuntime implements CodeRuntime {
 								id,
 								ok: result.ok,
 								json,
-								error: result.error?.slice(0, 4096),
+								error: result.error === undefined ? undefined : boundedError(result.error),
 							})
 						})
 						.catch((err: unknown) => {
@@ -334,14 +365,16 @@ export class WorkerCodeRuntime implements CodeRuntime {
 								kind: 'call-result',
 								id,
 								ok: false,
-								error: (err instanceof Error ? err.message : String(err)).slice(0, 4096),
+								error: boundedError(err instanceof Error ? err.message : String(err)),
 							})
 						})
 						.finally(() => {
 							inFlight.delete(hostCall)
+							if (inFlight.size === 0) runClock()
 							finishTerminalWhenHostCallsSettle()
 						})
 					inFlight.add(hostCall)
+					holdClock()
 					return
 				}
 

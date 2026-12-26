@@ -26,7 +26,11 @@ import {
 	settingsAnswers,
 	settingsBaseline,
 } from '../mcp/project-approval.js'
+import { projectFolderOf } from '../worktrees/copy-registry.js'
 import { readTrustedDirsAtStateRoot, trustedByDirectories } from './store.js'
+
+/** The event name a folder's `worktrees.setupCommand` is approved under. */
+export const WORKTREE_SETUP_EVENT = 'worktree_setup'
 
 /** `settings` for the folder's config files; a skill or an agent file is a unit of its own. */
 export type ProjectEntryUnit = 'settings' | `skill ${string}` | `agent ${string}`
@@ -112,7 +116,11 @@ export function projectHookEntry(
 		unit,
 		kind: 'hook',
 		event,
-		runs: describeHook(entry),
+		// A setup command is shell lines: each break is marked, so two never read as one.
+		runs:
+			event === WORKTREE_SETUP_EVENT && entry.type === 'command'
+				? entry.command.trim().replace(/\r?\n/g, ' ⏎ ')
+				: describeHook(entry),
 		file,
 	}
 }
@@ -238,7 +246,11 @@ export function judgeProjectEntries(
 		// What is in use comes last: one answer is kept per key, and it is for what runs now.
 		const already = [...unused, ...entries].filter(
 			(entry) =>
-				!off[entry.key] && !answeredAs(off, entry) && unchangedSince(entry.file, baseline.since),
+				// A setup command is new: nobody could have seen one before this check.
+				entry.event !== WORKTREE_SETUP_EVENT &&
+				!off[entry.key] &&
+				!answeredAs(off, entry) &&
+				unchangedSince(entry.file, baseline.since),
 		)
 		try {
 			answerSettingsEntries(namzuHome, cwd, 'run', [...already, { key: seen, fingerprint: 'seen' }])
@@ -251,16 +263,22 @@ export function judgeProjectEntries(
 			}
 		}
 	}
-	const main = mainCheckoutOf(cwd)
-	const there = main === undefined ? undefined : settingsAnswers(namzuHome, main)
+	// A worktree asks nothing its main checkout answered; a conversation copy also
+	// nothing its project folder did. An entry that reads differently there asks.
+	const project = projectFolderOf(cwd)
+	const elsewhere = [mainCheckoutOf(cwd), project === cwd ? undefined : project]
+		.filter((folder): folder is string => folder !== undefined)
+		.map((folder) => settingsAnswers(namzuHome, folder))
 	return entries.map((entry) => {
 		const state: ProjectEntryState = answeredAs(off, entry)
 			? 'off'
-			: answeredAs(approved, entry) || (there && answeredAs(there.approved, entry))
+			: answeredAs(approved, entry)
 				? 'approved'
-				: there && answeredAs(there.off, entry)
+				: elsewhere.some((there) => answeredAs(there.off, entry))
 					? 'off'
-					: 'waiting'
+					: elsewhere.some((there) => answeredAs(there.approved, entry))
+						? 'approved'
+						: 'waiting'
 		return { ...entry, state }
 	})
 }

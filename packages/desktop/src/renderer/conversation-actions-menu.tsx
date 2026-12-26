@@ -41,6 +41,7 @@ import {
 	SplitRightIcon,
 	TerminalIcon,
 	TrashIcon,
+	WorktreeIcon,
 } from './icons.js'
 import './conversation-actions-menu.css'
 import { MENU_OFFSET } from './menu-metrics.js'
@@ -55,6 +56,7 @@ const ICONS: Record<ConversationIconId, IconComponent> = {
 	'side-chat': SideChatIcon,
 	fork: GitForkIcon,
 	'move-project': FolderInputIcon,
+	'move-worktree': WorktreeIcon,
 	copy: CopyIcon,
 	reply: ConversationIcon,
 	markdown: FileTextIcon,
@@ -78,13 +80,14 @@ const TAKES_FOCUS = new Set<ConversationActionId>([
 	'side-chat',
 	'fork',
 	'move-project',
+	'move-worktree',
 	'move-right',
 	'move-window',
 ])
 
 // A dialog that dims the window opens once the menu has finished closing, so no half-faded menu
 // shows under the scrim.
-const OPENS_AFTER_CLOSE = new Set<ConversationActionId>(['delete'])
+const OPENS_AFTER_CLOSE = new Set<ConversationActionId>(['delete', 'move-worktree'])
 
 function runAfterClose(open: boolean, later: MutableRefObject<(() => void) | null>) {
 	if (open) return
@@ -267,9 +270,12 @@ export function ConversationActionsMenu({
 	afterMove,
 	trailing,
 	acceptedRef,
+	restoreFocus,
+	onOpenChange,
 	onAction,
 }: {
-	input: ConversationActionInput
+	/** A function is read when the menu opens, so a closed menu computes nothing. */
+	input: ConversationActionInput | (() => ConversationActionInput)
 	mac: boolean
 	busy?: boolean
 	/** The button the menu opens from; its accessible name is the caller's. */
@@ -285,17 +291,24 @@ export function ConversationActionsMenu({
 	trailing?: ReactNode
 	/** Set by the caller's own items so focus is not pulled back to the trigger after them. */
 	acceptedRef?: MutableRefObject<boolean>
+	/** Where focus returns instead of the trigger, for a trigger that is hidden again by then. */
+	restoreFocus?: () => HTMLElement | null
+	onOpenChange?: (open: boolean) => void
 	onAction: (id: ConversationActionId, trigger: HTMLElement | null) => void
 }) {
 	const ownAccepted = useRef(false)
 	const accepted = acceptedRef ?? ownAccepted
 	const opener = useRef<HTMLElement | null>(null)
 	const later = useRef<(() => void) | null>(null)
-	const groups = conversationActionGroups(input)
+	const groups =
+		typeof input === 'function'
+			? () => conversationActionGroups(input())
+			: conversationActionGroups(input)
 	return (
 		<Menu.Root
 			onOpenChange={(open) => {
 				if (open) accepted.current = false
+				onOpenChange?.(open)
 			}}
 			onOpenChangeComplete={(open) => runAfterClose(open, later)}
 		>
@@ -317,7 +330,9 @@ export function ConversationActionsMenu({
 					<Menu.Popup
 						className="conversation-actions-popup"
 						aria-label={label}
-						finalFocus={() => (accepted.current ? false : (opener.current ?? true))}
+						finalFocus={() =>
+							accepted.current ? false : (restoreFocus?.() ?? opener.current ?? true)
+						}
 					>
 						{leading && (
 							<>

@@ -17,6 +17,8 @@ export type ProjectSettingsSectionId =
 export interface ProjectSectionProps {
 	projectId: string
 	close(): void
+	/** Told of each save a field starts, so closing waits for it; false keeps the dialog up. */
+	track?(save: Promise<boolean>): void
 	/** Opens a conversation the section started (the memory assist turn). */
 	openConversation?(sessionId: string): void
 }

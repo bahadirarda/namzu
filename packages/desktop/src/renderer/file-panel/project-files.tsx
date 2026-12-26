@@ -5,10 +5,20 @@ import {
 	ExternalLink,
 	FolderOpen,
 	Globe,
+	MessageSquarePlus,
 	SquareCode,
 	SquareTerminal,
 } from 'lucide-react'
-import { type ReactNode, createContext, useContext, useEffect, useMemo, useState } from 'react'
+import {
+	type ReactElement,
+	type ReactNode,
+	createContext,
+	useContext,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+} from 'react'
 import { isHtmlPage } from '../outputs-model.js'
 import '../conversation-actions-menu.css'
 import { FLOATING_PADDING } from '../ui/floating.js'
@@ -119,26 +129,84 @@ export function ProjectFileLink({
 	)
 	const openInBrowser = files?.openInBrowser
 	const inBrowser = openInBrowser && isHtmlPage(hit.path) ? openInBrowser : undefined
-	if (!inBrowser && !files?.actions) return link
+	const actions = files?.actions
+	if (!inBrowser && !actions) return link
 	return (
-		<ContextMenu.Root>
-			<ContextMenu.Trigger render={link} />
+		<FileContextMenu
+			render={link}
+			actions={actions ? () => actions(hit.path, hit.line, hit.root) : undefined}
+			inBrowser={inBrowser ? () => inBrowser(hit.path) : undefined}
+		/>
+	)
+}
+
+/** The key that opens a row's menu from the keyboard; a Mac has no key of its own for it. */
+const opensFileMenu = (event: { key: string; shiftKey: boolean }) =>
+	event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')
+
+/**
+ * The right-click menu of a file, on a link in a reply and on a row of the Files tree; Shift+F10
+ * and the context-menu key open it too. `render` is the element it belongs to.
+ */
+export function FileContextMenu({
+	render,
+	actions,
+	inBrowser,
+}: {
+	render: ReactElement
+	/** Asked only when the menu is open. */
+	actions?: (() => FileLinkAction[]) | undefined
+	inBrowser?: (() => void) | undefined
+}) {
+	// "Add to message" moves focus to the message box, so it runs once the menu has let go of it.
+	const later = useRef<(() => void) | undefined>(undefined)
+	const added = useRef(false)
+	return (
+		<ContextMenu.Root
+			onOpenChange={(open) => {
+				if (open) added.current = false
+			}}
+			onOpenChangeComplete={(open) => {
+				if (open) return
+				const run = later.current
+				later.current = undefined
+				run?.()
+			}}
+		>
+			<ContextMenu.Trigger
+				render={render}
+				onKeyDown={(event) => {
+					if (!opensFileMenu(event)) return
+					event.preventDefault()
+					const box = event.currentTarget.getBoundingClientRect()
+					event.currentTarget.dispatchEvent(
+						new MouseEvent('contextmenu', {
+							bubbles: true,
+							cancelable: true,
+							clientX: box.left + 8,
+							clientY: box.bottom,
+						}),
+					)
+				}}
+			/>
 			<ContextMenu.Portal>
 				<ContextMenu.Positioner
 					collisionPadding={FLOATING_PADDING}
 					className="conversation-actions-positioner"
 				>
-					<ContextMenu.Popup className="conversation-actions-popup" aria-label="File actions">
-						{inBrowser && (
-							<ContextMenu.Item
-								className="conversation-actions-item"
-								onClick={() => inBrowser(hit.path)}
-							>
-								<Globe className="size-4" aria-hidden="true" />
-								<span className="conversation-actions-label">Open in Browser</span>
-							</ContextMenu.Item>
-						)}
-						<FileActionItems hit={hit} />
+					<ContextMenu.Popup
+						className="conversation-actions-popup"
+						aria-label="File actions"
+						finalFocus={() => !added.current}
+					>
+						<FileMenuItems
+							actions={actions}
+							inBrowser={inBrowser}
+							onAdd={(run) => {
+								added.current = true
+								later.current = run
+							}}
+						/>
 					</ContextMenu.Popup>
 				</ContextMenu.Positioner>
 			</ContextMenu.Portal>
@@ -147,6 +215,7 @@ export function ProjectFileLink({
 }
 
 const ACTION_ICON = {
+	'add-to-message': MessageSquarePlus,
 	editor: SquareCode,
 	'file-manager': FolderOpen,
 	terminal: SquareTerminal,
@@ -158,15 +227,40 @@ const ACTION_ICON = {
 } as const
 
 /** Rendered inside the open menu only, so a reply's links cost nothing until one is asked. */
-function FileActionItems({ hit }: { hit: { path: string; line?: number; root?: string } }) {
-	const files = useContext(ProjectFilesContext)
-	return files?.actions?.(hit.path, hit.line, hit.root).map((action) => {
+function FileMenuItems({
+	actions,
+	inBrowser,
+	onAdd,
+}: {
+	actions: (() => FileLinkAction[]) | undefined
+	inBrowser: (() => void) | undefined
+	onAdd: (run: () => void) => void
+}) {
+	const items = actions?.() ?? []
+	const add = items.find((action) => action.id === 'add-to-message')
+	const item = (action: FileLinkAction) => {
 		const Icon = ACTION_ICON[action.id]
 		return (
-			<ContextMenu.Item key={action.id} className="conversation-actions-item" onClick={action.run}>
+			<ContextMenu.Item
+				key={action.id}
+				className="conversation-actions-item"
+				onClick={action.id === 'add-to-message' ? () => onAdd(action.run) : action.run}
+			>
 				<Icon className="size-4" aria-hidden="true" />
 				<span className="conversation-actions-label">{action.label}</span>
 			</ContextMenu.Item>
 		)
-	})
+	}
+	return (
+		<>
+			{add && item(add)}
+			{inBrowser && (
+				<ContextMenu.Item className="conversation-actions-item" onClick={inBrowser}>
+					<Globe className="size-4" aria-hidden="true" />
+					<span className="conversation-actions-label">Open in Browser</span>
+				</ContextMenu.Item>
+			)}
+			{items.filter((action) => action !== add).map(item)}
+		</>
+	)
 }

@@ -107,7 +107,11 @@ test("pane and conversation shortcuts update their dispatch, hints and saved set
 		await expect(saved.getByRole("button", { name: "Toggle Files pane: Ctrl+F9. Press to change." })).toBeVisible();
 		await saved.getByRole("button", { name: "Reset Toggle Files pane" }).click();
 		await expect(saved.getByRole("button", { name: /^Toggle Files pane: (Ctrl|Cmd)\+Shift\+F/ })).toBeEnabled();
+		// Resetting all of them asks first; the button is grey once nothing is left to reset.
 		await world.page.getByRole("button", { name: "Reset all shortcuts" }).click();
+		const asked = world.page.getByRole("dialog", { name: "Reset all shortcuts?" });
+		await asked.getByRole("button", { name: "Reset all", exact: true }).click();
+		await expect(asked).toHaveCount(0);
 		await expect(world.page.getByRole("button", { name: "Reset all shortcuts" })).toBeDisabled();
 		await closeSettings(world.page);
 		const restoredFiles = world.page.locator('.pane-tile[data-pane="files"]');

@@ -10,10 +10,16 @@ import { type AgentPaneRelay, RelayError, type RelayEvent } from './agent-pane-r
  * Requests the engine sends, all `{ sessionId, ... }` where `sessionId` is the engine's own name for
  * a conversation (never a tab or a window; the app maps it to the conversation that owns it):
  *
- * - `namzu/browser/pane/open` `{ rules? }` answers `{ tabId, targetInfo }`.
- * - `namzu/browser/pane/new-tab` `{ tabId?, url? }` answers `{ tabId, targetInfo }` for a new tab.
+ * - `namzu/browser/pane/open` `{ rules?, shared? }` answers `{ tabId, targetInfo }`. A `shared` tab
+ *   keeps the person's sign-ins, as their own tabs do.
+ * - `namzu/browser/pane/new-tab` `{ tabId?, url?, shared? }` answers `{ tabId, targetInfo }` for a new
+ *   tab.
  * - `namzu/browser/pane/cdp` `{ tabId, method, params?, cdpSessionId? }` answers `{ result }`.
  * - `namzu/browser/pane/close` `{ tabId?, release? }` answers `{}`; `release` detaches and keeps the tabs.
+ * - `namzu/browser/pane/tabs` answers `{ showing, tabs }`: every tab of the pane, opening nothing.
+ * - `namzu/browser/pane/use-tab` `{ tabId }` answers `{ tabId, targetInfo }` for a tab the person
+ *   opened. It is read; input, navigation and closing pass only between `Namzu.act` and
+ *   `Namzu.actEnd`, which go through `cdp` and reach no page.
  *
  * Notifications the app sends: `namzu/browser/pane/event` (`kind` is `cdp`, `tab-added`,
  * `tab-closed`, `download-refused` or `detached`) and `namzu/browser/pane/state` (`agent` or `person` holds the tab).
@@ -28,6 +34,8 @@ export const AGENT_PANE_REQUESTS = {
 	newTab: 'namzu/browser/pane/new-tab',
 	cdp: 'namzu/browser/pane/cdp',
 	close: 'namzu/browser/pane/close',
+	tabs: 'namzu/browser/pane/tabs',
+	useTab: 'namzu/browser/pane/use-tab',
 } as const
 
 export const AGENT_PANE_NOTIFICATIONS = {
@@ -44,7 +52,15 @@ export function isAgentPaneRequest(method: unknown): boolean {
 /** What the relay offers the engine's connection; `AgentPaneRelay` is this. */
 export type AgentPaneRelayLike = Pick<
 	AgentPaneRelay,
-	'open' | 'newTab' | 'cdp' | 'close' | 'onEvent' | 'releaseConversation' | 'conversationEnded'
+	| 'open'
+	| 'newTab'
+	| 'cdp'
+	| 'close'
+	| 'tabs'
+	| 'useTab'
+	| 'onEvent'
+	| 'releaseConversation'
+	| 'conversationEnded'
 >
 
 /**
@@ -100,7 +116,10 @@ const failure = (code: number, message: string, reason: string): PaneFailure => 
  * different one. `allowed` is read at every request, so turning the setting off stops the next one.
  */
 export async function serveAgentPane(
-	relay: Pick<AgentPaneRelay, 'open' | 'newTab' | 'cdp' | 'close' | 'releaseConversation'>,
+	relay: Pick<
+		AgentPaneRelay,
+		'open' | 'newTab' | 'cdp' | 'close' | 'tabs' | 'useTab' | 'releaseConversation'
+	>,
 	conversationId: string,
 	method: string,
 	rawParams: unknown,
@@ -116,6 +135,7 @@ export async function serveAgentPane(
 				const opened = await relay.open({
 					conversationId,
 					rules: params.rules,
+					...(params.shared === true ? { shared: true } : {}),
 				})
 				return { ok: true, result: opened }
 			}
@@ -130,6 +150,7 @@ export async function serveAgentPane(
 					conversationId,
 					...(tabId !== undefined ? { tabId } : {}),
 					...(url !== undefined ? { url } : {}),
+					...(params.shared === true ? { shared: true } : {}),
 				})
 				return { ok: true, result: opened }
 			}
@@ -158,6 +179,17 @@ export async function serveAgentPane(
 					...(typeof params.tabId === 'string' ? { tabId: params.tabId } : {}),
 				})
 				return { ok: true, result: {} }
+			}
+			case AGENT_PANE_REQUESTS.tabs:
+				return { ok: true, result: relay.tabs({ conversationId }) }
+			case AGENT_PANE_REQUESTS.useTab: {
+				if (typeof params.tabId !== 'string')
+					return failure(INVALID_PARAMS, 'The call names no tab.', 'method-refused')
+				const used = await relay.useTab({
+					conversationId,
+					tabId: params.tabId,
+				})
+				return { ok: true, result: used }
 			}
 			default:
 				return failure(REFUSED, 'That request is not one the app answers.', 'method-refused')

@@ -1,5 +1,6 @@
 import { homedir } from 'node:os'
-import { isBackgroundLaunch } from '../integrations/workflows/notice.js'
+import { autoReviewRefusalLine } from '@namzu/sdk'
+import { STOPPED_BEFORE_AGENTS, isBackgroundLaunch } from '../integrations/workflows/notice.js'
 import { WORKFLOW_TOOL_NAME, workflowLaunchNote } from '../integrations/workflows/offering.js'
 import type { AgentEvent } from './agent.js'
 import { type AskedQuestion, questionOutcome } from './answered-questions.js'
@@ -13,6 +14,7 @@ import { modelCatalogueView } from './model-catalogue-view.js'
 import { EMPTY_GROUP, type FoldOp, foldOp, groupText } from './read-search-group.js'
 import { type ShellOutput, shellCommandFull, shellCommandHeader } from './shell-cell.js'
 import { leadingMove, withFolderBeside } from './shell-display.js'
+import { isCallNotRun } from './stopped-turn-line.js'
 import { isTaskTool } from './task-activity.js'
 import { tokenColor } from './theme.js'
 import { TURN_STOPPED_LINE, declinedLine } from './tidy-tool-output.js'
@@ -210,6 +212,16 @@ export function interruptedCallHeads(
 /** The receipts `send_message` gives for a message to a teammate and for a request to stop one. */
 const TEAM_SEND_RECEIPT = /^(?:Message sent to teammate|Shutdown requested of teammate) /u
 
+/** Why auto mode kept the call from running, or undefined when it did not. */
+export function autoRefusalOf(event: {
+	readonly isError?: boolean
+	readonly output?: string
+}): string | undefined {
+	return event.isError && event.output !== undefined && isCallNotRun(event.output)
+		? autoReviewRefusalLine(event.output)
+		: undefined
+}
+
 export function toolEndRows(
 	event: ToolEndEvent,
 	start: ToolEndStart | undefined,
@@ -253,8 +265,42 @@ export function toolEndRows(
 			])
 		}
 	}
-	// A call to a tool that does not exist did no work: it is not counted with the looks.
-	const fold = event.unknownTool ? undefined : foldOf(start)
+	// A call auto mode kept from running: which kind of refusal and why, without the directions
+	// written for the model.
+	const refusal = autoRefusalOf(event)
+	if (refusal !== undefined) {
+		return rows([
+			{
+				role: 'tool',
+				content: headOf(event, start),
+				glyph: '●',
+				glyphColor: tokenColor('status.error'),
+			},
+			{ role: 'tool', content: refusal, glyph: '⎿' },
+		])
+	}
+	// A skipped call did nothing: it is no look, command, search or edit that happened.
+	if (event.skipped) {
+		return rows([
+			{
+				role: 'tool',
+				content: headOf(event, start),
+				glyph: '●',
+				glyphColor: tokenColor('text.muted'),
+			},
+			// The receipt is written for the model; it is one expand away.
+			{
+				role: 'tool',
+				content: 'Skipped',
+				detail: (event.output ?? event.summary).split('\n'),
+				glyph: '⎿',
+				meta: EXPAND_HINT,
+			},
+		])
+	}
+	// A call to a tool that does not exist did no work: it is not counted with the looks. Nor is a
+	// command that went to the background: it has not finished, so it keeps a row that says so.
+	const fold = event.unknownTool || event.shell?.background === true ? undefined : foldOf(start)
 	if (!event.isError && !event.declined && fold) {
 		// Preserve the result, including the summary removed from detail by the adapter.
 		const raw =
@@ -419,7 +465,13 @@ export function toolEndRows(
 				glyph: '●',
 				glyphColor: tokenColor('accent.assistant'),
 			},
-			{ role: 'tool', content: workflowLaunchNote(ctx.workflowSizeGuideline), glyph: '⎿' },
+			{
+				role: 'tool',
+				content: (event.output ?? '').includes(STOPPED_BEFORE_AGENTS)
+					? 'Stopped'
+					: workflowLaunchNote(ctx.workflowSizeGuideline),
+				glyph: '⎿',
+			},
 		])
 	}
 	if (event.isError && event.toolName === WORKFLOW_TOOL_NAME && event.output !== undefined) {

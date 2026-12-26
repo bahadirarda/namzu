@@ -19,6 +19,11 @@ interface OpenGroup {
 	ops: { readonly key: string; readonly op: FoldOp }[]
 	/** The calls that joined it: their ends fold in here while it is open. */
 	readonly members: Set<string>
+	/**
+	 * The members that have not ended. A look joins as it starts; a command joins
+	 * only once it is done, so it is never among these.
+	 */
+	readonly running: Set<string>
 	detail: readonly string[]
 }
 
@@ -58,28 +63,34 @@ function numberOf(prev: readonly TranscriptMessage[], id: string): number {
 	return prev.filter((row) => row.id !== id && row.detailRef !== undefined).length + 1
 }
 
-/** The row for a group's state, with the fields that follow from it. */
+/**
+ * The row for a group's state, with the fields that follow from it. `live` is
+ * whether a call of it is running now: the line is in the present tense only
+ * then, whether or not more calls may still join it.
+ */
 function shaped(
 	m: TranscriptMessage,
 	state: GroupState,
 	live: boolean,
 	prev: readonly TranscriptMessage[],
 ): TranscriptMessage {
-	const { detailRef: _ref, meta: _meta, ...rest } = m
+	const { detailRef: _ref, meta: _meta, resting: _resting, ...rest } = m
 	const alone = isOneCommand(state) && shellCollapses(state.cell.shell)
 	return {
 		...rest,
 		...groupFields(state, live),
+		...(live ? {} : { resting: true as const }),
 		...(alone ? { detailRef: numberOf(prev, m.id) } : {}),
 	}
 }
 
 /**
  * The one group of consecutive reads, searches, listings and finished shell
- * commands a live run keeps open. The row is pending while it is open (present
- * tense, counting up) and is settled by the first thing that is not one of
- * those: the model's text, another kind of call, a command that failed, a
- * notice, the person's message or the end of the turn.
+ * commands a live run keeps open. The row is pending while it is open (counting
+ * up), in the present tense only while one of its calls is running, and is
+ * settled by the first thing that is not one of those: the model's text, another
+ * kind of call, a command that failed, a notice, the person's message or the
+ * end of the turn.
  */
 export function useReadSearchGroup(
 	setMessages: Dispatch<SetStateAction<readonly TranscriptMessage[]>>,
@@ -96,14 +107,16 @@ export function useReadSearchGroup(
 				open.state = foldOp(open.state, op)
 				open.ops.push({ key: memberKey, op })
 				open.members.add(memberKey)
+				if (op.kind !== 'run') open.running.add(memberKey)
 				if (section) open.detail = joinSections(open.detail, section)
 				const { id, state, detail } = open
+				const live = open.running.size > 0
 				const more = takeThinking?.()
 				setMessages((prev) =>
 					prev.map((m) =>
 						m.id === id
 							? {
-									...shaped(m, state, true, prev),
+									...shaped(m, state, live, prev),
 									...(section ? { detail } : {}),
 									...(more ? { thinking: `${m.thinking ?? ''}${more}` } : {}),
 								}
@@ -115,11 +128,13 @@ export function useReadSearchGroup(
 			const id = nextId()
 			const state = foldOp(EMPTY_GROUP, op)
 			const detail = section ? joinSections([], section) : []
+			const live = op.kind !== 'run'
 			openRef.current = {
 				id,
 				state,
 				ops: [{ key: memberKey, op }],
 				members: new Set([memberKey]),
+				running: new Set(live ? [memberKey] : []),
 				detail,
 			}
 			const thinking = takeThinking?.()
@@ -135,7 +150,7 @@ export function useReadSearchGroup(
 						...(thinking ? { thinking } : {}),
 					},
 					state,
-					true,
+					live,
 					prev,
 				),
 			])
@@ -148,10 +163,14 @@ export function useReadSearchGroup(
 			const open = openRef.current
 			if (!open?.members.has(memberKey)) return false
 			open.detail = joinSections(open.detail, section)
+			open.running.delete(memberKey)
 			// The detailed transcript shows an open group whole, so what each call
 			// has returned so far is kept on the row, not only once it settles.
-			const { id, detail } = open
-			setMessages((prev) => prev.map((m) => (m.id === id ? { ...m, detail } : m)))
+			const { id, detail, state } = open
+			const live = open.running.size > 0
+			setMessages((prev) =>
+				prev.map((m) => (m.id === id ? { ...shaped(m, state, live, prev), detail } : m)),
+			)
 			return true
 		},
 		[setMessages],
@@ -162,6 +181,7 @@ export function useReadSearchGroup(
 			const open = openRef.current
 			if (!open?.members.has(memberKey)) return
 			open.members.delete(memberKey)
+			open.running.delete(memberKey)
 			open.ops = open.ops.filter((entry) => entry.key !== memberKey)
 			const { id } = open
 			if (open.ops.length === 0) {
@@ -172,7 +192,8 @@ export function useReadSearchGroup(
 			}
 			open.state = rebuilt(open.ops, open.state)
 			const { state } = open
-			setMessages((prev) => prev.map((m) => (m.id === id ? shaped(m, state, true, prev) : m)))
+			const live = open.running.size > 0
+			setMessages((prev) => prev.map((m) => (m.id === id ? shaped(m, state, live, prev) : m)))
 		},
 		[setMessages],
 	)
@@ -186,7 +207,8 @@ export function useReadSearchGroup(
 		setMessages((prev) =>
 			prev.map((m) => {
 				if (m.id !== id) return m
-				const row = { ...shaped(m, state, false, prev), pending: false }
+				const { resting: _resting, ...line } = shaped(m, state, false, prev)
+				const row = { ...line, pending: false }
 				// One command is its own row, with no hint of the line's.
 				if (isOneCommand(state)) return row
 				return {

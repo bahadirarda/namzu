@@ -13,6 +13,7 @@ import type { SessionCheckpointStore } from '../../store/checkpoint/index.js'
 import { EDIT_COMPACTION_STRATEGY } from '../../store/session-log/edit.js'
 import { foldSessionLog } from '../../store/session-log/incremental.js'
 import {
+	type FoldedMessage,
 	type SessionLease,
 	type SessionLog,
 	type SessionLogEntry,
@@ -307,10 +308,10 @@ export class TurnRecorder {
 	 */
 	#foldIdsAtResume: readonly MessageId[] | undefined
 	/** The same fold's messages, for what a restored context left off its end. */
-	#foldAtResume: readonly {
-		readonly message: Message
-		readonly messageId?: MessageId
-	}[] = []
+	#foldAtResume: readonly FoldedMessage[] = []
+	/** The turn's latest saved step as of the resume, and the last record it covers. */
+	#saidAtResume: readonly FoldedMessage[] = []
+	#latestStepAtResume: { readonly checkpointId: string; readonly throughSeq: number } | undefined
 	/** What the log folds to for a message a replacement or an edit changed, as of the resume. */
 	#foldEditedAtResume = new Map<MessageId, Message>()
 	/** When a resumed turn began: its `turn_started` record, not this process's start. */
@@ -589,12 +590,26 @@ export class TurnRecorder {
 		return this.#turn.metadata.servingProvider ?? this.#turn.metadata.provider
 	}
 
+	/** Whether a request to this member can be priced before the provider reports on it. */
+	canPrice(servedBy: PricingSubject): boolean {
+		return this.#resolvePricing(servedBy) !== undefined
+	}
+
 	#resolvePricing(servedBy: PricingSubject): ModelPricing | undefined {
 		if (this.#config.pricing) return this.#config.pricing
 		return resolveModelPricing(servedBy.providerId, servedBy.model)
 	}
 
-	accumulateUsage(usage: TokenUsage, servedBy: PricingSubject): void {
+	/**
+	 * `estimated` marks a figure made up for a request that was ended before the provider said
+	 * what it used. With no rate for it, its cost is left out instead of counted as unknown: it
+	 * says nothing about how the request was billed, and the next reported one does.
+	 */
+	accumulateUsage(
+		usage: TokenUsage,
+		servedBy: PricingSubject,
+		options?: { readonly estimated?: boolean },
+	): void {
 		// The reported charge is money, and it is recorded in `costInfo` below; the
 		// usage totals that reach the session log stay token counts.
 		const { reportedCostUsd: _charged, ...counted } = usage
@@ -612,10 +627,10 @@ export class TurnRecorder {
 			const pricing = this.#resolvePricing(servedBy)
 			const pricedUsage =
 				servedBy.providerId === 'anthropic' ? usage : { ...usage, inferenceGeo: undefined }
-			this.#turn.costInfo =
-				pricing === undefined
-					? accumulateUnpricedCost(this.#turn.costInfo, usage)
-					: accumulateCost(this.#turn.costInfo, pricedUsage, pricing)
+			if (pricing !== undefined)
+				this.#turn.costInfo = accumulateCost(this.#turn.costInfo, pricedUsage, pricing)
+			else if (!options?.estimated)
+				this.#turn.costInfo = accumulateUnpricedCost(this.#turn.costInfo, usage)
 		}
 		this.budget?.recordCost(this.#turn.costInfo, this.#turn.tokenUsage.totalTokens)
 	}
@@ -1094,6 +1109,9 @@ export class TurnRecorder {
 	async #readResumedLog(): Promise<readonly MessageId[] | undefined> {
 		await this.flush()
 		const fold = new SessionMessageFold()
+		// What was said in this turn, from its records: a re-base by an earlier
+		// resume that was itself cut off may have left it out of the fold.
+		const said = new Map<MessageId, FoldedMessage>()
 		// Whether the latest change to a message was a compaction edit: only
 		// that one is the recorder's to put back (a guardrail's replacement is
 		// the settled answer and the restored context is not allowed to undo it).
@@ -1104,9 +1122,38 @@ export class TurnRecorder {
 				const at = Date.parse(record.ts)
 				if (Number.isFinite(at)) this.#resumedTurnStartedAt = at
 			}
+			if (record.type === 'checkpoint_written' && record.turnId === this.turnId)
+				this.#latestStepAtResume = {
+					checkpointId: record.checkpointId,
+					throughSeq: record.throughSeq,
+				}
 			if (record.type === 'message_edited') latestChange.set(record.targetMessageId, 'edited')
 			else if (record.type === 'message_replaced')
 				latestChange.set(record.targetMessageId, 'replaced')
+			if (
+				record.type === 'message' &&
+				record.turnId === this.turnId &&
+				record.role === 'user' &&
+				!said.has(record.messageId)
+			)
+				said.set(record.messageId, {
+					messageId: record.messageId,
+					message: record.content as Message,
+					seq: record.seq,
+					...(record.spill ? { spill: record.spill } : {}),
+				} as FoldedMessage)
+			else if (record.type === 'message_replaced' || record.type === 'message_edited') {
+				const earlier = said.get(record.targetMessageId)
+				if (earlier) {
+					const { spill: _dropped, ...rest } = earlier
+					const { spill } = record as { spill?: FoldedMessage['spill'] }
+					said.set(record.targetMessageId, {
+						...rest,
+						message: record.content as Message,
+						...(spill ? { spill } : {}),
+					})
+				}
+			}
 			fold.apply(record)
 		}
 		const ids: MessageId[] = []
@@ -1126,7 +1173,58 @@ export class TurnRecorder {
 				this.#foldEditedAtResume.set(entry.messageId, entry.message)
 		}
 		this.#foldAtResume = [...fold.entries()]
+		this.#saidAtResume = [...said.values()]
 		return allRecorded ? ids : undefined
+	}
+
+	/**
+	 * The messages the log holds past the saved step a resume goes on from, oldest
+	 * first. Empty unless that step is the turn's latest: going back to an earlier
+	 * one leaves what came after it behind on purpose.
+	 *
+	 * `restored` is what the step brings back: a message it already holds, recorded
+	 * again under a new id by an earlier resume, is not listed a second time.
+	 */
+	async recordedSince(
+		checkpointId: string,
+		restored: ReadonlyMap<Message, MessageId>,
+	): Promise<readonly { readonly message: Message; readonly messageId: MessageId }[]> {
+		const step = this.#latestStepAtResume
+		if (step?.checkpointId !== checkpointId) return []
+		const held = new Set(restored.values())
+		const inFold = new Set(this.#foldAtResume.map((entry) => entry.messageId))
+		const replaced = [...restored].flatMap(([message, id]) => (inFold.has(id) ? [] : [message]))
+		const out: { message: Message; messageId: MessageId }[] = []
+		for (const entry of this.#saidAtResume) {
+			const { messageId } = entry
+			if (!messageId || entry.seq <= step.throughSeq || held.has(messageId)) continue
+			const message = entry.spill
+				? (JSON.parse(await this.log.readSpill(entry.spill)) as Message)
+				: structuredClone(entry.message)
+			const copy = replaced.some(
+				(earlier) =>
+					earlier.role === message.role &&
+					earlier.timestamp === message.timestamp &&
+					isDeepStrictEqual(earlier.content, message.content),
+			)
+			if (!copy) out.push({ message, messageId })
+		}
+		return out
+	}
+
+	/**
+	 * Put back a message the log holds that a resumed context was rebuilt without,
+	 * under its own id: held as restored while the resume's re-base is pending,
+	 * recorded again once the log has been re-based without it.
+	 */
+	restoreRecorded(message: Message, messageId: MessageId): void {
+		if (this.#rebasePending && this.#foldAtResume.some((entry) => entry.messageId === messageId)) {
+			this.pushMessage(message, { messageId, restored: true })
+			return
+		}
+		this.#ids.set(message, messageId)
+		stampMessageId(message, messageId)
+		this.pushMessage(message)
 	}
 
 	/**
@@ -1143,7 +1241,7 @@ export class TurnRecorder {
 			return []
 		const tail = this.#foldAtResume.slice(restored.length)
 		return tail.every(
-			(entry): entry is { message: Message; messageId: MessageId } =>
+			(entry): entry is FoldedMessage & { messageId: MessageId } =>
 				entry.messageId !== undefined && isTurnContextEntry(entry.message),
 		)
 			? tail

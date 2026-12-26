@@ -1,6 +1,6 @@
-// Settings restyle against the real Electron app: a group's rows in one card, the segmented toggle by
-// keyboard and by pointer with no coloured border on focus, the reset icon only off the default (and
-// putting the value back), and the search jump pulsing its row.
+// Settings restyle against the real Electron app: a group's rows in one card with each row's sentence in
+// view, the segmented toggle by keyboard and by pointer with no coloured border on focus, the reset
+// icon only off the default (and putting the value back), and the search jump pulsing its row.
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test e2e/settings-restyle.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -46,11 +46,9 @@ test("Settings: cards, the segmented toggle, the reset icon and the search pulse
 		assert.equal(card.titleOutside, true);
 		assert.equal(card.padding, "0px");
 		assert.ok(card.align <= 1, "setting labels align with the page title");
-		const info = page.getByRole("button", { name: "About When Namzu starts" });
-		await expect(info).toHaveAttribute("aria-expanded", "false");
-		await info.click();
-		await expect(info).toHaveAttribute("aria-expanded", "true");
-		await info.click();
+		// A row says what it does outright; there is no button to ask for it.
+		await expect(page.locator("#setting-startup").getByText("Continue where you left off, or start on the home screen.", { exact: true })).toBeVisible();
+		await expect(page.getByRole("button", { name: "About When Namzu starts" })).toHaveCount(0);
 		// A card does not clip: a popover, a menu or the focus tint may reach past its edge.
 		for (const section of ["General", "Desktop app", "Appearance"]) {
 			await openSection(w, section);

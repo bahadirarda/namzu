@@ -1,5 +1,5 @@
-// Send now on a waiting message hands that message, and no other, to the running reply at its next step; it
-// does not stop the reply. Split out of
+// Send now on a waiting message hands that message, and no other, to the running reply at once; it does not
+// stop the reply. Split out of
 // ux-pending-messages.test.mjs.
 // Run: pnpm --filter @namzu/desktop build && cd packages/desktop && xvfb-run -a node --test e2e/ux-send-now.test.mjs
 // Pictures go to $NAMZU_E2E_SHOTS when set.
@@ -37,7 +37,7 @@ function flow(name, body, extra = {}) {
 				{ match: /ilk-mesaj/, steps: [{ tool: "bash", args: { command: "echo birinci" }, hold: "h" }, { text: "Ilk cevap." }] },
 				{ match: /^ikinci/, steps: [{ text: "Ikinci cevap." }] },
 				{ match: /^ucuncu/, steps: [{ text: "Ucuncu cevap." }] },
-				{ match: /^dorduncu/, steps: [{ text: "Dorduncu cevap." }] },
+				{ match: /^dorduncu/, steps: [{ text: "Dorduncu cevap.", hold: "d" }] },
 				{ match: /^besinci/, steps: [{ text: "Besinci cevap." }] },
 				{ match: /^altinci/, steps: [{ text: "Altinci cevap." }] },
 			],
@@ -79,20 +79,14 @@ async function hold(w, text) {
 	await expect(box(w)).toHaveValue("", { timeout: T });
 }
 
-flow("send now hands the message to the running reply at its next step", async (w) => {
+flow("send now hands the message to the running reply without stopping it", async (w) => {
 	await hold(w, "ucuncu-mesaj");
 	await hold(w, "dorduncu-mesaj");
 	await expect(rows(w)).toHaveCount(2);
 	await rows(w).nth(1).getByRole("button", { name: /^Send now/ }).click();
-	// The click returns before the hand-over is done. The pressed message says the reply has it once the
-	// engine has accepted it; only then is the held step let go, so the reply cannot end before it. The one
-	// held ahead of it was not pressed and still waits for the end of the reply.
-	await expect(rows(w).filter({ hasText: "dorduncu-mesaj" })).toContainText("Sending to this reply", { timeout: T });
-	await expect(rows(w).filter({ hasText: "ucuncu-mesaj" })).toContainText("After this reply", { timeout: T });
-	// The model is still answering with its first step, so the reply is not stopped and no second request
-	// exists until the held step is let go.
-	assert.equal(w.model.requests.length, 1);
-	w.model.release("h");
+	// The model is still writing its first step, so the message ends that request at once and the model is
+	// asked again with it: nothing is released here. The one held ahead of it was not pressed and still waits
+	// for the end of the reply.
 	try {
 		await expect
 			.poll(() => w.model.requests.some((r) => typed(r).at(-1) === "dorduncu-mesaj"), { timeout: T })
@@ -100,13 +94,17 @@ flow("send now hands the message to the running reply at its next step", async (
 	} catch (error) {
 		throw new Error(`${error.message}\nno request ended on the sent message; the typed messages of each request were ${JSON.stringify(w.model.requests.map((r) => typed(r)))}`);
 	}
+	await expect(rows(w).filter({ hasText: "ucuncu-mesaj" })).toContainText("After this reply", { timeout: T });
+	await expect(w.page.locator("[data-message-role=user]", { hasText: "dorduncu-mesaj" })).toHaveCount(1);
 	// It went alone: the one held ahead of it is not in the request that took it.
 	const carried = typed(w.model.requests.find((r) => typed(r).at(-1) === "dorduncu-mesaj"));
 	assert.equal(carried.filter((text) => text.includes("ucuncu-mesaj")).length, 0);
-	// The same reply carried on: the request that holds the messages also holds the tool's result, and the
-	// first reply finished instead of being stopped.
+	// The same reply carried on: the request that holds the message follows the first one, and the reply was
+	// not stopped.
 	const request = w.model.requests.find((r) => typed(r).at(-1) === "dorduncu-mesaj");
-	assert.ok(JSON.stringify(request.messages).includes("birinci"), "the request that took the messages continues the first reply");
+	assert.ok(typed(request).some((text) => text.includes("ilk-mesaj")), "the request that took the message continues the first reply");
+	await expect(w.page.getByText(/^Stopped/)).toHaveCount(0);
+	w.model.release("d");
 	await expect(w.page.getByText("Dorduncu cevap.", { exact: true })).toBeVisible({ timeout: T });
 	// The one that waited runs by itself once that reply has ended well.
 	await expect(w.page.getByText("Ucuncu cevap.", { exact: true })).toBeVisible({ timeout: T });

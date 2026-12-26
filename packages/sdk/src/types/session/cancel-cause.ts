@@ -61,6 +61,19 @@ export function keepsCommands(reason: unknown): boolean {
 }
 
 /**
+ * Whether the person stopped the turn. A reason with the cause `user` says so,
+ * and so does one marked `byPerson`: a client's stop over a protocol, which
+ * names no cause because the cause also changes what becomes of a running
+ * command.
+ */
+export function stoppedByPerson(reason: unknown): boolean {
+	return (
+		cancelCauseOf(reason) === 'user' ||
+		(reason instanceof Error && (reason as { byPerson?: unknown }).byPerson === true)
+	)
+}
+
+/**
  * The cause an abort reason carries, or `undefined` for one that carries
  * none.
  *

@@ -12,6 +12,7 @@ import { isTrustedReadOnly } from '../../../../tools/trusted-read-only.js'
 import type { ToolSourceRef } from '../../../../toolsets/types.js'
 import type {
 	HITLResumeDecision,
+	ResumeHandler,
 	ToolCallDeclined,
 	ToolCallSummary,
 } from '../../../../types/hitl/index.js'
@@ -20,15 +21,18 @@ import type { ToolCall } from '../../../../types/message/index.js'
 import type { ChatCompletionResponse } from '../../../../types/provider/index.js'
 import type { SessionEvent } from '../../../../types/session/index.js'
 import type { ShellDialect } from '../../../../types/tool/index.js'
+import { generateCheckpointId } from '../../../../utils/id.js'
 import { DECLINED_TOOL_CALL_FEEDBACK } from '../../declined.js'
 import { type BatchDetach, DETACH_AFTER_MS, formatLateResults } from '../../detached-calls.js'
 import type {
+	NestedCallReview,
 	PreparedToolBatch,
 	ReviewedExecution,
 	ToolCallDeclines,
 	ToolCallDenials,
 	ToolCallOutcome,
 } from '../../executor.js'
+import { noRequestLeft } from '../../guard.js'
 import { applyLifecycleHookResults } from '../../plugin-hooks.js'
 import {
 	awaitProjectInstructionCallback,
@@ -36,6 +40,7 @@ import {
 } from '../../project-instructions.js'
 import { attachRepeatNotice } from '../../repeat-call.js'
 import { isReviewExempt } from '../../review-policy.js'
+import { screenLookOf } from '../../screen-circles.js'
 import {
 	formatJobNote,
 	formatMonitorNote,
@@ -43,7 +48,7 @@ import {
 	takeSteeringMessage,
 	takeWithheldEnvNotice,
 } from '../../steering.js'
-import { type IterationContext, awaitDecisionDurably } from './context.js'
+import { type IterationContext, awaitDecisionDurably, yieldingPendingWhile } from './context.js'
 import { PerCallReview } from './per-call-review.js'
 
 /** Added to a refusal a `permission_denied` hook said may be tried again. */
@@ -146,6 +151,8 @@ export interface ToolReviewOutcome {
 	results: readonly import('../../executor.js').ToolCallOutcome[]
 	/** Wall-clock spent executing tools in this review. */
 	durationMs: number
+	/** The answer to an offer to run outside the sandbox asked for the turn to stop. */
+	retryStopped?: true
 }
 
 /**
@@ -224,7 +231,7 @@ async function* reviewToolBatch(
 			? prepare.call(ctx.toolExecutor, response, hostModifiedCallIds)
 			: undefined
 	}
-	let preparedBatch = await prepareForReview()
+	let preparedBatch = yield* yieldingPendingWhile(ctx, prepareForReview())
 	const summariesFor = (prepared: PreparedToolBatch | undefined): ToolCallSummary[] => {
 		const calls =
 			prepared?.reviewCalls ??
@@ -373,7 +380,22 @@ async function* reviewToolBatch(
 	const announceBatch = async (outcomes: readonly ToolCallOutcome[]): Promise<void> => {
 		if (!ctx.pluginManager || ctx.abortController.signal.aborted) return
 		const inputs = new Map(toolCallSummaries.map((summary) => [summary.id, summary.input]))
-		const toolCalls = outcomes.map((outcome) => ({
+		const step = ctx.toolExecutor.withNestedCalls?.(
+			response.message.toolCalls ?? [],
+			outcomes,
+			'keep',
+		)
+		const own = new Set((response.message.toolCalls ?? []).map((call) => call.id))
+		for (const call of step?.calls ?? []) {
+			// The model's own calls are reported as before, a skipped one without its input.
+			if (own.has(call.id)) continue
+			try {
+				inputs.set(call.id, JSON.parse(call.function.arguments || '{}'))
+			} catch {
+				inputs.set(call.id, undefined)
+			}
+		}
+		const toolCalls = (step?.results ?? outcomes).map((outcome) => ({
 			toolCallId: outcome.toolCallId,
 			toolName: outcome.toolName,
 			toolInput: inputs.get(outcome.toolCallId),
@@ -399,6 +421,36 @@ async function* reviewToolBatch(
 		}
 	}
 
+	/** Tells the repeated-call guard what each call that ran came to. */
+	const noteOutcomes = (
+		observations: Awaited<ReturnType<typeof ctx.toolExecutor.executeBatch>>['observations'],
+	): void => {
+		const tracker = ctx.repeatCalls
+		if (!tracker) return
+		for (const observation of observations) {
+			if (observation.settled) continue
+			if (
+				observation.result.success &&
+				// A program changed only what its calls did, and each was counted.
+				!ctx.toolExecutor.ranAsProgram?.(observation.toolUseId, observation.toolName) &&
+				!isTrustedReadOnly(
+					ctx.tools.get(observation.toolName),
+					observation.input,
+					ctx.toolExecutor.toolSource(observation.toolName),
+				)
+			)
+				tracker.stateMayHaveChanged()
+			tracker.recordOutcome(observation.toolName, observation.input, {
+				failed: !observation.result.success,
+				result: {
+					output: observation.result.output,
+					error: observation.result.error,
+					content: observation.result.content,
+				},
+			})
+		}
+	}
+
 	/** Executes the batch, answering every call, and appends the results. */
 	const settleBatch = async (
 		denials?: ToolCallDenials,
@@ -417,37 +469,26 @@ async function* reviewToolBatch(
 				declines,
 				review,
 				watch?.detach,
+				undefined,
+				ctx.nested,
 			)
 		} finally {
 			watch?.stop()
 		}
 		toolMs += Date.now() - startedAt
 		executed = batch.results
+		// A nested call's result goes to the tool that made it, and the batch that
+		// tool runs in settles the rest once. The repeated-call guard cannot wait
+		// for that: the program's next call is checked against this one.
+		if (ctx.nested) {
+			noteOutcomes(batch.observations)
+			return
+		}
 		await announceBatch(batch.results)
 		// Registry receipts are ordered by actual completion, include nested
 		// dispatches, and exclude denials/recovered results. A successful possible
 		// mutation permits another experiment; unrelated reads cannot do so.
-		for (const observation of batch.observations) {
-			const tracker = ctx.repeatCalls
-			if (!tracker) break
-			if (
-				observation.result.success &&
-				!isTrustedReadOnly(
-					ctx.tools.get(observation.toolName),
-					observation.input,
-					ctx.toolExecutor.toolSource(observation.toolName),
-				)
-			)
-				tracker.stateMayHaveChanged()
-			tracker.recordOutcome(observation.toolName, observation.input, {
-				failed: !observation.result.success,
-				result: {
-					output: observation.result.output,
-					error: observation.result.error,
-					content: observation.result.content,
-				},
-			})
-		}
+		noteOutcomes(batch.observations)
 		// Recorded AFTER execution, with the real result: the notice advises
 		// on the call that already ran, and the failure count is what the
 		// refusal above reads on the NEXT identical call.
@@ -477,7 +518,16 @@ async function* reviewToolBatch(
 				ctx.recorder.pushMessage(msg)
 			}
 		}
-		const steering = takeSteeringMessage(batch.messages, ctx.steering, ctx.onSteeringDelivered)
+		// Only the model is told: the person sees no new message or question.
+		for (const observation of batch.observations) {
+			const look = observation.settled ? undefined : screenLookOf(observation.result.data)
+			const circle = look && ctx.repeatCalls?.screens.note(look)
+			if (circle) ctx.recorder.pushMessage(createRuntimeContextMessage(circle, 'reminder'))
+		}
+		const steering =
+			ctx.steering?.pending && noRequestLeft(ctx.guard, ctx.recorder, ctx.abortController.signal)
+				? undefined
+				: takeSteeringMessage(batch.messages, ctx.steering, ctx.onSteeringDelivered)
 		if (steering) ctx.recorder.pushMessage(steering)
 		const jobNotice = takeNoticeMessage(
 			batch.messages,
@@ -954,17 +1004,20 @@ async function* reviewToolBatch(
 					!isReviewExempt(ctx.tools, tc.name, tc.input)),
 		)
 		for (const tc of questions) {
-			const answers = await ctx.pluginManager.executeHooks(
-				'permission_request',
-				{
-					sessionId: ctx.recorder.sessionId,
-					turnId: ctx.recorder.turnId,
-					toolName: tc.name,
-					toolCallId: tc.id,
-					toolInput: tc.input,
-					signal: ctx.abortController.signal,
-				},
-				ctx.emitEvent,
+			const answers = yield* yieldingPendingWhile(
+				ctx,
+				ctx.pluginManager.executeHooks(
+					'permission_request',
+					{
+						sessionId: ctx.recorder.sessionId,
+						turnId: ctx.recorder.turnId,
+						toolName: tc.name,
+						toolCallId: tc.id,
+						toolInput: tc.input,
+						signal: ctx.abortController.signal,
+					},
+					ctx.emitEvent,
+				),
 			)
 			// The hooks answered side by side: a refusal from any of them stands,
 			// whatever the others allowed.
@@ -1169,7 +1222,7 @@ async function* reviewToolBatch(
 				}).decision,
 		})
 		try {
-			await walk.askTogetherFirst()
+			yield* yieldingPendingWhile(ctx, walk.askTogetherFirst())
 			const denials = new Map([...gateDenied, ...walk.denials])
 			if (walk.declines.size > 0) declines = walk.declines
 			yield* settle(denials, walk)
@@ -1188,7 +1241,10 @@ async function* reviewToolBatch(
 		}
 	}
 
-	const reviewCheckpoint = await ctx.checkpointMgr.create(ctx.recorder, iterationNum)
+	const reviewCheckpoint = yield* yieldingPendingWhile(
+		ctx,
+		ctx.checkpointMgr.create(ctx.recorder, iterationNum),
+	)
 
 	await ctx.emitEvent({
 		type: 'tool_review_requested',
@@ -1198,13 +1254,24 @@ async function* reviewToolBatch(
 	})
 	yield* ctx.drainPending()
 
-	const reviewDecision = await awaitDecisionDurably(ctx, reviewCheckpoint, {
-		type: 'tool_review',
-		sessionId: ctx.recorder.sessionId,
-		turnId: ctx.recorder.turnId,
-		checkpointId: reviewCheckpoint.id,
-		toolCalls: toolCallSummaries,
-	})
+	const leave = new AbortController()
+	const reviewDecision = yield* yieldingPendingWhile(
+		ctx,
+		awaitDecisionDurably(
+			ctx,
+			reviewCheckpoint,
+			{
+				type: 'tool_review',
+				sessionId: ctx.recorder.sessionId,
+				turnId: ctx.recorder.turnId,
+				checkpointId: reviewCheckpoint.id,
+				toolCalls: toolCallSummaries,
+			},
+			undefined,
+			leave.signal,
+		),
+		() => leave.abort(),
+	)
 
 	switch (reviewDecision.action) {
 		case 'reject_tools': {
@@ -1273,10 +1340,12 @@ async function* reviewToolBatch(
 			// edited raw JSON, not an unseen schema transform of it.
 			if (modifiedCallIds.size > 0) {
 				const reprepare = ctx.toolExecutor.reprepareBatchForReview
-				preparedBatch =
+				preparedBatch = yield* yieldingPendingWhile(
+					ctx,
 					preparedBatch && typeof reprepare === 'function'
-						? await reprepare.call(ctx.toolExecutor, response, preparedBatch, modifiedCallIds)
-						: await prepareForReview(modifiedCallIds)
+						? reprepare.call(ctx.toolExecutor, response, preparedBatch, modifiedCallIds)
+						: prepareForReview(modifiedCallIds),
+				)
 				toolCallSummaries = summariesFor(preparedBatch)
 			}
 			if (ctx.verificationGate && modifiedCallIds.size > 0) {
@@ -1427,6 +1496,7 @@ export async function* runToolReview(
 	if (outcome.decision !== 'executed') return outcome
 	let results = outcome.results
 	let durationMs = outcome.durationMs
+	let retryStopped = false
 	for (const toolCall of response.message.toolCalls ?? []) {
 		const offer = executor.takeSandboxRetry(toolCall)
 		if (offer === undefined) continue
@@ -1439,11 +1509,100 @@ export async function* runToolReview(
 			toolCall.id,
 		)
 		durationMs += retry.durationMs
+		if (retry.decision === 'stop') retryStopped = true
 		const ran = retry.results.find((each) => each.toolCallId === offer.toolCall.id)
 		if (ran === undefined || ran.notRun === true || retry.decision !== 'executed') continue
 		results = results.map((each) =>
 			each.toolCallId === toolCall.id ? { ...ran, toolCallId: toolCall.id } : each,
 		)
 	}
-	return { decision: outcome.decision, results, durationMs }
+	return {
+		decision: outcome.decision,
+		results,
+		durationMs,
+		...(retryStopped ? { retryStopped: true as const } : {}),
+	}
+}
+
+/** What a call made inside a running tool is told when nobody can hold its question. */
+const NESTED_CALL_CANNOT_WAIT =
+	'A call made from inside another tool cannot wait for an answer, so it was not run. Make the call directly, where it can be asked about.'
+
+const NESTED_CALL_CALLER_STOPPED =
+	'The tool that made this call stopped before it was answered, so it was not run.'
+
+/**
+ * The turn's review, for a call a tool makes (`ToolDispatchOptions.review`):
+ * the same rules, mode, hooks, grants and question as a call the model made.
+ *
+ * Two things differ, because the call lives only as long as the tool that made
+ * it. No question is recorded to be answered later: the program could not be
+ * continued, so an answer of "wait" refuses the call. And a question closes
+ * when that tool stops waiting.
+ */
+export function nestedCallReview(current: () => IterationContext): NestedCallReview {
+	// A host that is asked about one batch at a time is asked one at a time here too.
+	let asking: Promise<unknown> = Promise.resolve()
+	return async (response, origin) => {
+		const turn = current()
+		const stopped: HITLResumeDecision = {
+			action: 'reject_tools',
+			feedback: NESTED_CALL_CALLER_STOPPED,
+		}
+		const ask: ResumeHandler = async (request, context) => {
+			if (origin.signal.aborted) return stopped
+			if (request.type === 'tool_review') origin.asked()
+			let close!: () => void
+			const closed = new Promise<HITLResumeDecision>((resolve) => {
+				close = () => resolve(stopped)
+			})
+			origin.signal.addEventListener('abort', close, { once: true })
+			try {
+				const signal = context?.signal
+					? AbortSignal.any([context.signal, origin.signal])
+					: origin.signal
+				const decision = await Promise.race([
+					turn.resumeHandler(request, context ? { ...context, signal } : context),
+					closed,
+				])
+				return decision.action === 'pause'
+					? { action: 'reject_tools', feedback: NESTED_CALL_CANNOT_WAIT }
+					: decision
+			} finally {
+				origin.signal.removeEventListener('abort', close)
+			}
+		}
+		const ctx: IterationContext = {
+			...turn,
+			nested: origin,
+			resumeHandler: (request, context) => {
+				if (request.type !== 'tool_review' || request.perCall === true) {
+					return ask(request, context)
+				}
+				const answer = asking.then(() => ask(request, context))
+				asking = answer.catch(() => {})
+				return answer
+			},
+			// Events are streamed by the batch this call is made in.
+			drainPending: function* () {},
+			onPendingEvents: undefined,
+			detachedCalls: undefined,
+			checkpointMgr: {
+				create: async () => ({ id: generateCheckpointId() }),
+				park: async () => {},
+				unpark: async () => null,
+			} as unknown as IterationContext['checkpointMgr'],
+		}
+		// With the offer to run outside the sandbox, as after a model's own call.
+		const review = runToolReview(ctx, response, turn.recorder.currentIteration)
+		let step = await review.next()
+		while (!step.done) step = await review.next()
+		// A No that stops the turn stops it from here too: the tool that made
+		// the call, and what the reply still has to run.
+		const stops = step.value.decision === 'stop' || step.value.retryStopped === true
+		if (stops && !turn.abortController.signal.aborted) {
+			turn.abortController.abort(new DOMException('The turn was stopped.', 'AbortError'))
+		}
+		return step.value.results
+	}
 }

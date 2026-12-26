@@ -1,18 +1,19 @@
 import { asyncDataLoaderFeature, hotkeysCoreFeature } from '@headless-tree/core'
 import { useTree } from '@headless-tree/react'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { DesktopApi, ProjectFileEntry } from '../../shared/protocol.js'
 import { heldListing, readListing } from '../file-listing.js'
 import { ChevronRightIcon, SearchIcon } from '../icons.js'
 import { plainErrorText } from '../plain-error.js'
 import { FileTypeIcon } from './file-icons.js'
+import type { FileLinkAction } from './file-link-actions.js'
 import { type FileHit, directoryOf, prepareIndex, searchFiles } from './file-search.js'
+import { FileContextMenu } from './project-files.js'
 import { baseNameOf, isMarkdownPath, parentOf } from './project-refs.js'
 
 const ROW_HEIGHT = 28
 const INDENT = 14
-const RESULTS_ID = 'file-filter-results'
 
 /** Folders to open, outermost first, so a file deep in the project shows in the tree. */
 export function ancestorsOf(path: string): string[] {
@@ -48,27 +49,35 @@ function Highlighted({ hit }: { hit: FileHit }) {
 	)
 }
 
+/** What a right-click on a row offers, asked when its menu opens. */
+export type TreeActions = (path: string, folder: boolean) => FileLinkAction[]
+
 /** Results of the filter: best match first, the folder dimmed beside the name. */
 function FilterResults({
+	id: listId,
 	hits,
 	active,
 	onOpen,
 	selected,
+	actions,
 }: {
+	/** Two trees can be on screen at once, such as the project's and a ZIP's. */
+	id: string
 	hits: FileHit[]
 	active?: string
 	selected: number
 	onOpen: (path: string) => void
+	actions?: TreeActions
 }) {
 	if (hits.length === 0) return <p className="file-tree-empty">No files match.</p>
 	return (
 		// biome-ignore lint/a11y/useSemanticElements lint/a11y/useFocusableInteractive lint/a11y/noNoninteractiveElementToInteractiveRole: the combobox keeps focus in the filter and points at options with aria-activedescendant.
-		<ul id={RESULTS_ID} className="file-tree-results" role="listbox" aria-label="Matching files">
-			{hits.map((hit, index) => (
-				<li key={hit.path} role="presentation">
+		<ul id={listId} className="file-tree-results" role="listbox" aria-label="Matching files">
+			{hits.map((hit, index) => {
+				const row = (
 					<button
 						type="button"
-						id={`${RESULTS_ID}-${index}`}
+						id={`${listId}-${index}`}
 						// biome-ignore lint/a11y/useSemanticElements: a button row cannot be a native option.
 						role="option"
 						aria-selected={index === selected}
@@ -86,8 +95,17 @@ function FilterResults({
 						</span>
 						<span className="file-tree-dir">{directoryOf(hit.path)}</span>
 					</button>
-				</li>
-			))}
+				)
+				return (
+					<li key={hit.path} role="presentation">
+						{actions ? (
+							<FileContextMenu render={row} actions={() => actions(hit.path, false)} />
+						) : (
+							row
+						)}
+					</li>
+				)
+			})}
 		</ul>
 	)
 }
@@ -121,7 +139,10 @@ function Tree({
 	refreshToken,
 	onExpandedFolders,
 	marks,
+	actions,
+	label,
 }: {
+	label: string
 	api: DesktopApi
 	projectId: string
 	activePath?: string
@@ -130,6 +151,7 @@ function Tree({
 	refreshToken?: number
 	onExpandedFolders?: (folders: readonly string[]) => void
 	marks?: ReadonlyMap<string, FileMark>
+	actions?: TreeActions
 }) {
 	const folders = useMemo(() => (marks ? markedFolders(marks) : undefined), [marks])
 	const entries = useRef(new Map<string, ProjectFileEntry>())
@@ -230,7 +252,7 @@ function Tree({
 				</p>
 			)}
 			<div
-				{...tree.getContainerProps('Project files')}
+				{...tree.getContainerProps(label)}
 				className="file-tree"
 				style={{ height: rows.getTotalSize() }}
 			>
@@ -239,7 +261,7 @@ function Tree({
 					if (!item) return null
 					const data = item.getItemData()
 					const folder = item.isFolder()
-					return (
+					const button = (
 						<button
 							{...item.getProps()}
 							key={item.getId()}
@@ -292,6 +314,14 @@ function Tree({
 							)}
 						</button>
 					)
+					if (!actions) return button
+					return (
+						<FileContextMenu
+							key={item.getId()}
+							render={button}
+							actions={() => actions(data.path, folder)}
+						/>
+					)
 				})}
 			</div>
 		</div>
@@ -310,7 +340,12 @@ export function FileTree({
 	onExpandedFolders,
 	marks,
 	home,
+	actions,
+	label = 'Project files',
 }: {
+	/** What the tree is a tree of. */
+	label?: string
+	actions?: TreeActions
 	refreshToken?: number
 	onExpandedFolders?: (folders: readonly string[]) => void
 	/** Working-tree changes by project path. */
@@ -325,6 +360,7 @@ export function FileTree({
 	focusFilter?: number
 	onOpen: (path: string) => void
 }) {
+	const resultsId = useId()
 	const [query, setQuery] = useState('')
 	const [index, setIndex] = useState<{ paths: string[]; truncated: boolean } | 'failed'>()
 	const [selected, setSelected] = useState(0)
@@ -386,10 +422,10 @@ export function FileTree({
 					aria-label="Filter files"
 					role="combobox"
 					aria-expanded={filtering && hits.length > 0}
-					aria-controls={RESULTS_ID}
+					aria-controls={resultsId}
 					aria-autocomplete="list"
 					aria-activedescendant={
-						filtering && hits[selected] ? `${RESULTS_ID}-${selected}` : undefined
+						filtering && hits[selected] ? `${resultsId}-${selected}` : undefined
 					}
 					spellCheck={false}
 					autoComplete="off"
@@ -418,7 +454,14 @@ export function FileTree({
 					</p>
 				) : (
 					<>
-						<FilterResults hits={hits} active={activePath} selected={selected} onOpen={openHit} />
+						<FilterResults
+							id={resultsId}
+							hits={hits}
+							active={activePath}
+							selected={selected}
+							onOpen={openHit}
+							actions={actions}
+						/>
 						{index.truncated && (
 							<p className="file-tree-note">Very large project: only part of it is searched.</p>
 						)}
@@ -435,6 +478,8 @@ export function FileTree({
 					refreshToken={refreshToken}
 					onExpandedFolders={onExpandedFolders}
 					marks={marks}
+					actions={actions}
+					label={label}
 				/>
 			</div>
 		</div>

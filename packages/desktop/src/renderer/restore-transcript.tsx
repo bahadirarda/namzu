@@ -59,6 +59,7 @@ export function RestoreTranscript({ snapshot }: { snapshot: TranscriptSnapshot }
 												text={message.text}
 												markdown
 												settled
+												diagrams
 											/>
 										)}
 										{message.role === 'assistant' && <div className="message-footer" aria-hidden />}

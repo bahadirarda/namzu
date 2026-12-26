@@ -6,17 +6,19 @@ invocation: both
 
 # Working with PDF files
 
-One PDF task per request, done with `python` in the `bash` tool. It is Python
-3.12 with pypdf, pdfplumber, pypdfium2, reportlab, Pillow and pandas already
-installed; use these first. If another library is needed, `pip install` it: it
-goes into Namzu's own Python environment, not the system. Do not look for other
-tools. A
-file is only said to exist, or to be right, after you have read it back.
+One PDF task per request, done with `python` in the `bash` tool. When Namzu's
+Python is ready on this computer, that is it: Python 3.12 with pypdf,
+pdfplumber, pypdfium2, reportlab, Pillow and pandas already installed; use these
+first. If another library is needed while Namzu's Python is ready,
+`pip install` it: it goes into Namzu's own Python environment, not the system.
+Do not look for other tools. A file is only said to exist, or to be right, after
+you have read it back.
 
-If `import pypdf` fails, the document runtime is missing: say so in one plain
-sentence (Desktop: it comes with the app, so reinstalling Namzu restores it;
-terminal: `namzu runtime setup`) and offer Markdown instead. Do not hunt for
-other tools.
+If `python` is not found, `import pypdf` fails or the session's notes say
+Namzu's Python is not ready, it is not ready here: say so in one plain sentence,
+with the reason the notes give if they give one, and offer a Markdown or CSV
+file instead. Do not hunt for other tools, and do not `pip install` into another
+Python.
 
 Write a script in the session's scratch folder (`echo "$NAMZU_SCRATCH"` prints
 its path once) and run it with `python /scratch/job.py`. Do not `cd` into
@@ -66,8 +68,9 @@ scratch, so paths in the person's folder stay as given.
   Canada (`reportlab.lib.pagesizes.A4`), Letter inside, 2 cm margins, one font
   family, a heading style per level, page numbers in the footer through
   `onFirstPage` and `onLaterPages`, a shaded header row with `repeatRows=1`,
-  numbers right aligned. A chart is a `matplotlib` picture at 200 dpi in that
-  same font family, placed under its heading.
+  numbers right aligned. A chart is a `reportlab.graphics.charts` drawing
+  (`matplotlib` is not one of the libraries) with its labels in that same font
+  family, placed under its heading.
 - **A scan with no text layer.** `extract_text()` returns nothing: look at the
   pages as pictures with `read` and transcribe them, and say it is your
   reading, not a text layer.

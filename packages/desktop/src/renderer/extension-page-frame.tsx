@@ -4,6 +4,7 @@ import type { DesktopApi } from '../shared/protocol.js'
 import { type Rect, boundsOf, sameBounds, themeTokens } from './extension-page-frame-model.js'
 import { PAGE_STOPPED_WORDS, stripWords } from './extensions-model.js'
 import { ArrowLeftIcon, InfoIcon } from './icons.js'
+import { EDGE_KEEP_PX } from './sidebar-peek.js'
 import './extension-page-pane.css'
 
 type Api = Pick<
@@ -16,7 +17,7 @@ type Api = Pick<
 >
 
 const OVERLAYS =
-	'[role="dialog"], [role="alertdialog"], [role="menu"], [role="alert"], [data-slot="popover-popup"], .toast-viewport'
+	'[role="dialog"], [role="alertdialog"], [role="menu"], [role="alert"], [data-slot="popover-popup"], [data-slot="tooltip-popup"], .toast-viewport, [data-sidebar-over]'
 
 const rectOf = (e: Element): Rect => {
 	const r = e.getBoundingClientRect()
@@ -25,7 +26,14 @@ const rectOf = (e: Element): Rect => {
 
 /** What is really visible of the slot, and which of Namzu's own overlays lie over it. */
 function measure(el: HTMLElement) {
-	const clips: Rect[] = [{ left: 0, top: 0, width: window.innerWidth, height: window.innerHeight }]
+	const clips: Rect[] = [
+		{
+			left: EDGE_KEEP_PX,
+			top: 0,
+			width: window.innerWidth - EDGE_KEEP_PX,
+			height: window.innerHeight,
+		},
+	]
 	for (let p = el.parentElement; p; p = p.parentElement) {
 		const cs = getComputedStyle(p)
 		if (cs.overflowX !== 'visible' || cs.overflowY !== 'visible') {
@@ -107,7 +115,11 @@ export function ExtensionPageFrame({
 		window.addEventListener('scroll', schedule, true)
 		// An overlay of Namzu's own opening or closing above the slot changes what may be shown.
 		const overlays = new MutationObserver(schedule)
-		overlays.observe(document.body, { childList: true, subtree: true })
+		overlays.observe(document.body, {
+			childList: true,
+			subtree: true,
+			attributeFilter: ['data-sidebar-over'],
+		})
 		const off = api.onEvent?.((event) => {
 			if (
 				event.kind === 'extension-page' &&

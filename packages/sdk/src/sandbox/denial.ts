@@ -1,4 +1,5 @@
 import type { SandboxEnvironment, SandboxExecAttribution } from '../types/sandbox/index.js'
+import { SANDBOX_READ_ONLY_FOLDER_NAMES } from './read-only-folders.js'
 
 /**
  * Reading a sandboxed command's failure: did the command fail, did the
@@ -12,6 +13,9 @@ import type { SandboxEnvironment, SandboxExecAttribution } from '../types/sandbo
  *
  * This is inference from stderr text, not a verdict from the kernel, and
  * the wording says so. It only ever adds a note; the result is unchanged.
+ * One refusal is also looked for in stdout: a write to a folder the sandbox
+ * keeps read-only. A shell command's two streams are usually merged there,
+ * and the line has to name that folder, which other output rarely does.
  */
 
 /** Launcher setup failures print this prefix before any user command runs. */
@@ -57,17 +61,47 @@ function pathsIn(line: string): string[] {
 
 export interface AttributionInput {
 	readonly environment: SandboxEnvironment
+	/** Read only for a write refused under `readOnlyPaths`. */
+	readonly stdout?: string
 	readonly exitCode: number
 	readonly stderr: string
 	readonly timedOut: boolean
 	/** Paths the sandbox lets the command write: root, added directories, scratch. */
 	readonly allowedRoots: readonly string[]
+	/** Paths inside them that the sandbox keeps read-only; see `sandboxReadOnlyPaths`. */
+	readonly readOnlyPaths?: readonly string[]
+}
+
+/**
+ * Whether a refusal line names one of the read-only paths: by its full path, or
+ * by its folder name at the start of a relative one (`.git/...`, `../.git`).
+ * A nested folder of that name (`vendor/x/.git`) is not read-only and does not
+ * match.
+ */
+function namesReadOnly(line: string, readOnlyPaths: readonly string[]): boolean {
+	if (pathsIn(line).some((path) => readOnlyPaths.some((kept) => within(path, kept)))) return true
+	// A path with a space in it is cut short above, so the kept paths are looked for as written.
+	if (
+		readOnlyPaths.some((kept) => {
+			const at = line.indexOf(kept)
+			return at !== -1 && /^(?:$|[/'"`:\s)])/.test(line.slice(at + kept.length))
+		})
+	)
+		return true
+	return SANDBOX_READ_ONLY_FOLDER_NAMES.some(
+		(name) =>
+			readOnlyPaths.some((path) => path.endsWith(`/${name}`)) &&
+			new RegExp(
+				`(?:^|[\\s'"\`(=])(?:\\.{1,2}/)*${name.replace('.', '\\.')}(?=$|[/'"\`:\\s)])`,
+				'i',
+			).test(line),
+	)
 }
 
 export function attributeSandboxFailure(
 	input: AttributionInput,
 ): SandboxExecAttribution | undefined {
-	if (input.exitCode === 0 || input.timedOut || input.stderr === '') return undefined
+	if (input.exitCode === 0 || input.timedOut) return undefined
 
 	const runner = RUNNER_PREFIX[input.environment]
 	if (runner?.test(input.stderr)) {
@@ -81,6 +115,16 @@ export function attributeSandboxFailure(
 	if (!CONFINES_FILES.has(input.environment)) return undefined
 
 	const lines = input.stderr.split('\n')
+	const readOnlyPaths = input.readOnlyPaths ?? []
+	if (
+		readOnlyPaths.length > 0 &&
+		[...lines, ...(input.stdout?.split('\n') ?? [])].some(
+			(line) => (EROFS.test(line) || PERMISSION.test(line)) && namesReadOnly(line, readOnlyPaths),
+		)
+	) {
+		return readOnlyDenial()
+	}
+	if (input.stderr === '') return undefined
 	for (const line of lines) {
 		if (EROFS.test(line)) return denial()
 		if (!PERMISSION.test(line)) continue
@@ -96,6 +140,14 @@ function networkCut(): SandboxExecAttribution {
 		kind: 'network-cut',
 		message:
 			'This looks like the sandbox having no network: the command could not reach a host. This is inferred from the error text, not proven. Retrying the same command will fail the same way, and the code is not at fault; if the command needs the network, set dangerously_disable_sandbox: true on that one call (the user approves it each time), or tell the user it needs the network.',
+	}
+}
+
+function readOnlyDenial(): SandboxExecAttribution {
+	return {
+		kind: 'denial',
+		message:
+			'This looks like the sandbox keeping a folder read-only: a program inside it can read but not write .git, .agents, .namzu or .aws at the top of the working folder or of an added folder, nor the git folder, hooks or configuration behind them. A git command that changes the repository usually needs one of these. This is inferred from the error text, not proven. Retrying the same command will fail the same way; if the write is needed, run that one command with dangerously_disable_sandbox: true (the user approves it each time), or tell the user what to run.',
 	}
 }
 

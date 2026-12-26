@@ -5,6 +5,14 @@ import {
 	commandKeyAllowed,
 	commandPressed,
 } from '../shared/commands.js'
+import {
+	type ComposerEnterBehavior,
+	type FollowUpBehavior,
+	composerBindings,
+	enterBehaviorInUse,
+	followUpChords,
+} from '../shared/composer-sending.js'
+import { commandAccelerator } from '../shared/shortcuts.js'
 import { caretAtEdge } from './composer-history.js'
 import { menuKeyStep } from './composer-menu-model.js'
 
@@ -15,6 +23,8 @@ export type ComposerKey =
 	| { action: 'recall'; direction: 'older' | 'newer' }
 	| { action: 'queue' }
 	| { action: 'send' }
+	/** Into the running reply, when sending itself would queue. */
+	| { action: 'steer' }
 	/** A list above the box ("/" or "@") is open and owns this key. */
 	| { action: 'menu'; step: 'up' | 'down' | 'page-up' | 'page-down' | 'pick' | 'close' }
 	/** The add-files chord. */
@@ -44,6 +54,10 @@ export interface ComposerKeyInput extends CommandKey {
 	walking: boolean
 	/** A reply is running and the engine takes a new message into it, so a message can be held. */
 	canHold: boolean
+	/** When Enter sends. */
+	enterBehavior?: ComposerEnterBehavior
+	/** What sending does during a reply. */
+	followUp?: FollowUpBehavior
 	/** Which list is open above the box, if any. It takes its keys before anything else. */
 	menu?: 'slash' | 'mention' | null
 	/** Files can be added from here, so Ctrl+U (Cmd+U on a Mac) opens the picker. */
@@ -75,8 +89,8 @@ export function isComposing(event: {
 }
 
 /**
- * Decides one key press in the message box. The hold chord (Ctrl or Cmd with Enter) lives here,
- * on the box, and nowhere wider: the approval card has its own Ctrl+Enter, which answers it, and
+ * Decides one key press in the message box. The hold chord (Ctrl or Cmd with Enter, which the
+ * settings can give another job) lives here, on the box, and nowhere wider: the approval card has its own Ctrl+Enter, which answers it, and
  * a key pressed in the box must never reach it.
  */
 export function decideComposerKey(input: ComposerKeyInput): ComposerKey {
@@ -115,14 +129,35 @@ export function decideComposerKey(input: ComposerKeyInput): ComposerKey {
 		caretAtEdge(input.value, input.selectionStart, input.selectionEnd, 'newer')
 	)
 		return { action: 'recall', direction: 'newer' }
-	if (input.canHold && pressed('queue-message')) return { action: 'queue' }
-	if (pressed('send-message')) return { action: 'send' }
+	const mac = Boolean(input.mac)
+	const behavior = enterBehaviorInUse(input.overrides, input.enterBehavior)
+	const accelerator = commandAccelerator(input) ?? ''
+	const bound = (id: 'send-message' | 'queue-message') =>
+		composerBindings(id, mac, input.overrides, input.enterBehavior, input.followUp).includes(
+			accelerator,
+		)
+	const sends = bound('send-message')
+	if (input.canHold) {
+		if (
+			input.followUp === 'queue' &&
+			!sends &&
+			followUpChords(mac, input.overrides, input.enterBehavior).includes(accelerator)
+		)
+			return { action: 'steer' }
+		if (bound('queue-message')) return { action: 'queue' }
+	}
+	// Enter on a message of several lines adds one more; the chord sends it.
+	if (sends)
+		return behavior === 'multiline' && accelerator === 'Enter' && input.value.includes('\n')
+			? { action: 'none' }
+			: { action: 'send' }
 	// Modified Enter historically falls back to Send when it cannot queue.
 	if (
 		input.overrides?.['send-message'] === undefined &&
 		input.overrides?.['queue-message'] === undefined &&
 		input.key === 'Enter' &&
-		!input.shiftKey
+		!input.shiftKey &&
+		(behavior === 'enter' || input.ctrlKey || input.metaKey)
 	)
 		return { action: 'send' }
 	return { action: 'none' }

@@ -6,15 +6,17 @@
  * them together. A single choice moves on to the next question as soon as it
  * is chosen; a multiple choice is toggled and moved on from by its last row.
  * "Other" is typed in place, wrapped at the card's width with a cursor that
- * moves, so a long answer is readable whole before it is sent. A single
- * choice also offers "Chat about this", which hands the question back to the
- * model to talk over without answering it. Esc skips the whole call (nothing
- * is answered, nothing is assumed), Ctrl+C stops the turn.
+ * moves, so a long answer is readable whole before it is sent; typing on any
+ * option opens it with what was typed. A single choice also offers "Chat about
+ * this", which hands the question back to the model to talk over without
+ * answering it. Esc skips the whole call (nothing is answered, nothing is
+ * assumed) and hands the words typed on the card to the message box, Ctrl+C
+ * stops the turn.
  *
  * It owns its keys while it is up, as the other overlays do.
  */
 
-import { Box, Text, useInput, useWindowSize } from 'ink'
+import { Box, type Key, Text, useInput, useWindowSize } from 'ink'
 import { useRef, useState } from 'react'
 
 import {
@@ -68,9 +70,15 @@ import {
 
 export interface QuestionDialogProps {
 	readonly question: UserQuestion
+	/** Drawn after waiting for the message box: a choice waits out the settle window. */
+	readonly released?: boolean
+	/** Another card is in front: nothing is drawn or read, and what was answered so far is kept. */
+	readonly hidden?: boolean
 	readonly columns?: number
 	/** Called once. The transcript row for an answer is the tool's own result, not this card's. */
 	readonly onAnswer: (answer: QuestionAnswer) => void
+	/** Words typed on a card that Esc closed, before its answer: they belong in the message box. */
+	readonly onKeepWords?: (words: string) => void
 }
 
 type Row =
@@ -126,7 +134,14 @@ function safeOptionOf(questionId: string): string | undefined {
 	return undefined
 }
 
-export function QuestionDialog({ question, columns, onAnswer }: QuestionDialogProps) {
+export function QuestionDialog({
+	question,
+	released = false,
+	hidden = false,
+	columns,
+	onAnswer,
+	onKeepWords,
+}: QuestionDialogProps) {
 	const terminal = useWindowSize()
 	const items = dialogQuestions(question)
 	const count = items.length
@@ -153,11 +168,22 @@ export function QuestionDialog({ question, columns, onAnswer }: QuestionDialogPr
 	})
 	const [, redraw] = useState(0)
 	const done = useRef(false)
+	/** It was behind another card: it comes back under the key that answered that one. */
+	const returned = useRef(false)
 	/**
 	 * On such a card an answer that is saved waits out the settle window every consent screen waits
 	 * out. Leaving does not.
 	 */
-	const shownAt = useRef<number | null>(consent ? Date.now() : null)
+	const guarded = consent || released || returned.current
+	const shownAt = useRef<number | null>(guarded ? Date.now() : null)
+	const wasHidden = useRef(hidden)
+	if (wasHidden.current !== hidden) {
+		wasHidden.current = hidden
+		if (!hidden) {
+			returned.current = true
+			shownAt.current = Date.now()
+		}
+	}
 	const s = state.current
 
 	const picks = (): QuestionPicks => ({ picked: s.picked, text: s.text })
@@ -169,6 +195,22 @@ export function QuestionDialog({ question, columns, onAnswer }: QuestionDialogPr
 	}
 	const submit = () => {
 		finish(buildAnswer(question, picks()))
+	}
+	// Nothing is answered, nothing is assumed: the review tab's Cancel ends here.
+	const skip = () => finish({ kind: 'skip' })
+	// Esc does the same, and what the person typed is not thrown away.
+	const leave = () => {
+		if (done.current) return
+		const words = items
+			.map((item, index) => {
+				const typed = (s.text[index] ?? '').trim()
+				// A number the card filled in by itself was not typed.
+				return item.kind === 'number' && typed === String(item.defaultValue) ? '' : typed
+			})
+			.filter((typed) => typed !== '')
+			.join('\n')
+		if (words !== '') onKeepWords?.(words)
+		skip()
 	}
 	const advance = () => {
 		if (lone) submit()
@@ -222,7 +264,7 @@ export function QuestionDialog({ question, columns, onAnswer }: QuestionDialogPr
 		advance()
 	}
 
-	useInput((input, key) => {
+	const handleKey = (input: string, key: Key): void => {
 		if (done.current) return
 		if (key.ctrl && input === 'c') {
 			finish({ kind: 'abort' })
@@ -232,8 +274,11 @@ export function QuestionDialog({ question, columns, onAnswer }: QuestionDialogPr
 			const at = s.tab
 			const here = items[at]
 			const typedHere = here !== undefined && isTypedQuestion(here)
+			// Enter saves an answer, so it waits the window too; typing that goes on restarts it.
+			const early = guarded && !key.escape && !consentPress(shownAt, Date.now())
+			if (early && key.return) return
 			if (typedHere && key.escape) {
-				finish({ kind: 'skip' })
+				leave()
 				return
 			}
 			if (typedHere && !lone && (key.tab || (key.shift && key.tab))) {
@@ -262,6 +307,12 @@ export function QuestionDialog({ question, columns, onAnswer }: QuestionDialogPr
 				return
 			}
 			if (key.escape) {
+				const now = s.text[at] ?? ''
+				// Words written on this line leave with the card; an untouched line only closes.
+				if (now.trim() !== '' && now !== s.typing.from) {
+					leave()
+					return
+				}
 				s.text[at] = s.typing.from
 				s.typing = null
 			} else if (key.return) {
@@ -296,14 +347,14 @@ export function QuestionDialog({ question, columns, onAnswer }: QuestionDialogPr
 			return
 		}
 		if (key.escape) {
-			finish({ kind: 'skip' })
+			leave()
 			return
 		}
-		const deliberate = !consent || consentPress(shownAt, Date.now())
+		const deliberate = !guarded || consentPress(shownAt, Date.now())
 		if (s.tab === count) {
 			const choose = (index: number) => {
-				if (index === 0) submit()
-				else finish({ kind: 'skip' })
+				if (index !== 0) skip()
+				else if (deliberate) submit()
 			}
 			if (key.upArrow) s.reviewCursor = 0
 			else if (key.downArrow) s.reviewCursor = 1
@@ -339,12 +390,34 @@ export function QuestionDialog({ question, columns, onAnswer }: QuestionDialogPr
 				// would do is shown and Enter confirms it, so no remembered number answers it.
 				if (!consent) activate(item, row)
 			}
+		} else if (deliberate && !key.ctrl && !key.meta) {
+			// Any other printed key, on any row, starts the person's own answer. A digit picks a
+			// row, and Space toggles where several may be chosen.
+			const typed = input.replace(/[\r\n\t]+/g, ' ')
+			const other = rows.findIndex((row) => row.kind === 'other')
+			const printed = typed !== '' && !/\p{Cc}/u.test(typed)
+			if (
+				other >= 0 &&
+				printed &&
+				!/^[0-9]+$/.test(typed) &&
+				!(typed === ' ' && item.multiSelect)
+			) {
+				const from = s.text[at] ?? ''
+				const next = insertAt(from, graphemesOf(from).length, typed)
+				s.cursors[at] = other
+				s.text[at] = next.text
+				s.typing = { from, cursor: next.offset }
+			}
 		}
 		settle()
 		redraw((n) => n + 1)
-	})
+	}
+	useInput(handleKey, { isActive: !hidden })
+	if (hidden) return null
 
 	const typedNow = items[s.tab] !== undefined && isTypedQuestion(items[s.tab] as DialogQuestion)
+	const line = s.text[s.tab] ?? ''
+	const newWords = s.typing !== null && line.trim() !== '' && line !== s.typing.from
 	const hints = fitHints(
 		s.typing && typedNow
 			? [
@@ -356,7 +429,8 @@ export function QuestionDialog({ question, columns, onAnswer }: QuestionDialogPr
 				? [
 						{ text: 'enter confirm', rank: 5 },
 						{ text: '←→ move', rank: 3 },
-						{ text: 'esc back', rank: 4 },
+						// With words written, Esc leaves the card and takes them to the message box.
+						{ text: newWords ? 'esc cancel' : 'esc back', rank: 4 },
 					]
 				: [
 						{ text: '↑↓ select', rank: 5 },

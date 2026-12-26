@@ -92,7 +92,7 @@
 	font-size: var(--text-caption);
 	line-height: var(--leading-caption);
 }
-/* What the highlighted command does: black, white words, level with its row. */
+/* What the highlighted command does: the tooltip's bubble, level with its row. */
 .composer-list-tip {
 	position: absolute;
 	left: calc(100% + 2px);
@@ -101,10 +101,11 @@
 	max-width: 13rem;
 	padding: 6px 8px;
 	border-radius: var(--radius-chip);
-	background: #000;
-	color: #fff;
-	font-size: var(--text-caption);
-	line-height: var(--leading-caption);
+	background: var(--tooltip-background);
+	color: var(--tooltip-foreground);
+	box-shadow: var(--shadow-popover);
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
 	text-wrap: balance;
 	pointer-events: none;
 }
@@ -170,39 +171,6 @@
 	color: var(--muted-foreground);
 	font-size: var(--text-caption);
 	line-height: var(--leading-caption);
-}
-.composer-switch {
-	position: relative;
-	flex: none;
-	margin-inline-start: auto;
-	width: 30px;
-	height: 16px;
-	border-radius: var(--radius-pill);
-	background: color-mix(in srgb, var(--foreground) 22%, transparent);
-	transition: background-color 150ms var(--motion-ease);
-}
-.composer-switch::after {
-	content: "";
-	position: absolute;
-	top: 2px;
-	left: 2px;
-	width: 12px;
-	height: 12px;
-	border-radius: 50%;
-	background: #fff;
-	transition: transform 150ms var(--motion-ease);
-}
-.composer-switch[data-on] {
-	background: var(--primary);
-}
-.composer-switch[data-on]::after {
-	transform: translateX(14px);
-}
-@media (prefers-reduced-motion: reduce) {
-	:root:not([data-motion="full"]) .composer-switch,
-	:root:not([data-motion="full"]) .composer-switch::after {
-		transition: none;
-	}
 }
 
 /* A suggestion alone is one line that ends in an ellipsis, inside the box. */

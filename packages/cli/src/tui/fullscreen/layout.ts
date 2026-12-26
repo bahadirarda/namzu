@@ -64,7 +64,7 @@ export interface FullscreenLayout {
 }
 
 /** A reply whose text is Markdown, drawn rendered, as the normal transcript draws it. */
-function rendersMarkdown(message: TranscriptMessage): boolean {
+export function rendersMarkdown(message: TranscriptMessage): boolean {
 	return (
 		message.role === 'assistant' &&
 		message.content.length > 0 &&

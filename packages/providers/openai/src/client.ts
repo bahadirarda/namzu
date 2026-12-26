@@ -7,6 +7,7 @@ import type {
 	ProviderCapabilities,
 	ReasoningEffort,
 	StreamChunk,
+	ThinkingConfig,
 	TokenUsage,
 	ToolChoice,
 } from '@namzu/sdk'
@@ -107,6 +108,28 @@ export function openAIReasoningEffortLevels(model: string): readonly ReasoningEf
 		return GPT_5_EFFORT
 	}
 	return undefined
+}
+
+/**
+ * The levels offered for a model of OpenAI's newest generations that the table above does not
+ * name yet. The endpoint's listing states none, so a model newer than this release would
+ * otherwise have no menu at all. Only the plain `gpt-<version>[-<name>]` shape qualifies; a
+ * variant that is not a general reasoning model stays unknown. Offered for a person to choose
+ * from and never used to pick a level on their behalf.
+ */
+function newerModelEffortLevels(model: string): readonly ReasoningEffort[] | undefined {
+	const match = /^gpt-(\d+)(?:\.(\d+))?(?:-([a-z]+))?(?:-\d{4}-\d{2}-\d{2})?$/.exec(
+		model.toLowerCase(),
+	)
+	if (!match) return undefined
+	const [, major, minor, variant] = match
+	if (Number(major) < 5 || (Number(major) === 5 && Number(minor ?? 0) < 6)) return undefined
+	if (
+		variant &&
+		/^(?:audio|chat|image|instant|live|pro|realtime|search|transcribe|tts)$/.test(variant)
+	)
+		return undefined
+	return GPT_6_ASTRA_EFFORT
 }
 
 /**
@@ -679,8 +702,27 @@ export class OpenAIProvider implements LLMProvider {
 		return model
 	}
 
-	reasoningEffortLevelsFor(model: string): readonly ReasoningEffort[] | undefined {
-		return openAIReasoningEffortLevels(model)
+	reasoningEffortLevelsFor(
+		model: string,
+		thinking?: ThinkingConfig,
+	): readonly ReasoningEffort[] | undefined {
+		// A compatible endpoint publishes its own names, and a request made with thinking
+		// off picks a level by itself: neither is answered with a level that is assumed.
+		return (
+			openAIReasoningEffortLevels(model) ??
+			(this.compatibleHost || thinking?.type === 'disabled'
+				? undefined
+				: newerModelEffortLevels(model))
+		)
+	}
+
+	/**
+	 * A history is compacted where this driver sends the conversation on the
+	 * Responses API: only there can a later request carry what comes back.
+	 */
+	compactsHistoryFor(params: ChatCompletionParams): boolean {
+		const model = this.resolveModel(params)
+		return !this.compatibleHost && openAIModelNeedsResponses(model, params)
 	}
 
 	async *chatStream(params: ChatCompletionParams): AsyncIterable<StreamChunk> {
@@ -694,6 +736,14 @@ export class OpenAIProvider implements LLMProvider {
 		if (firstParty && openAIModelNeedsResponses(model, params)) {
 			yield* this.responsesRoute().chatStream({ ...params, model })
 			return
+		}
+		// Chat Completions has no such request: it would answer the history.
+		if (params.compactHistory) {
+			throw new ProviderRequestError({
+				kind: 'bad_request',
+				providerId: this.id,
+				detail: 'this model is not served on the Responses API, so it cannot compact a history',
+			})
 		}
 		// First-party Chat Completions always takes `max_completion_tokens`; the
 		// sampling fields go only where the model accepts them, and only when the
@@ -874,9 +924,10 @@ export class OpenAIProvider implements LLMProvider {
 						usage,
 					}
 					// A call is complete once the next one has begun: close it now, so
-					// the consumer can act on it while the reply goes on.
+					// the consumer can act on it while the reply goes on. This wire sends
+					// nothing back beside a call, so it stands alone.
 					for (const end of toolEnds.after(toolCalls, finishReason)) {
-						yield { id: chunk.id, delta: { toolCallEnd: end } }
+						yield { id: chunk.id, delta: { toolCallEnd: { ...end, standsAlone: true } } }
 					}
 				} catch (parseErr) {
 					if (isProviderRequestError(parseErr)) throw parseErr

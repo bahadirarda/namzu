@@ -1,9 +1,10 @@
 // The window is two flat regions, the list of conversations and the conversation, divided by one line.
-// The rail is the collapsed sidebar: open, its controls are the foot of the sidebar; collapsed, the rail is drawn.
+// A closed sidebar takes no room and leaves no strip of icons: its controls are the foot of the sidebar, which
+// comes over the page from its button, and in a narrow window opens as a drawer.
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test e2e/ux-flat-frame.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createWorld, dispose, expect, launch, openProject } from "./harness.mjs";
+import { createWorld, dispose, expect, launch, openProject, peekSidebar } from "./harness.mjs";
 
 const T = 60000;
 
@@ -29,9 +30,6 @@ const settled = (w) =>
 		Promise.all(document.getAnimations().filter((a) => a.effect?.getComputedTiming().iterations !== Infinity).map((a) => a.finished.catch(() => {}))),
 	);
 const left = (w, selector) => w.page.evaluate((s) => document.querySelector(s)?.getBoundingClientRect().left, selector);
-const focusedControl = (w) => w.page.evaluate(() => document.activeElement?.closest("[data-frame-control]")?.getAttribute("data-frame-control") ?? null);
-const inRail = (w) => w.page.evaluate(() => !!document.activeElement?.closest(".navigation-rail"));
-const inFoot = (w) => w.page.evaluate(() => !!document.activeElement?.closest(".sidebar-foot"));
 
 test("open: two flat regions, one hairline, no rail, a foot, and the header ends where the top bar does", { timeout: 280000 }, async () => {
 	const w = await createWorld({ tabs: "hidden" });
@@ -111,7 +109,7 @@ test("open: two flat regions, one hairline, no rail, a foot, and the header ends
 	}
 });
 
-test("collapsed: the rail is drawn, and the conversation moves by exactly the width that changes", { timeout: 280000 }, async () => {
+test("closed: no rail is drawn, and the conversation moves by exactly the sidebar's width", { timeout: 280000 }, async () => {
 	const w = await createWorld({ tabs: "hidden" });
 	let failed = true;
 	try {
@@ -124,26 +122,27 @@ test("collapsed: the rail is drawn, and the conversation moves by exactly the wi
 		await toggle(w).click();
 		await collapsed(w);
 		await settled(w);
-		const rail = w.page.getByRole("navigation", { name: "Main navigation" });
-		await expect(rail.getByRole("button", { name: "New conversation", exact: true })).toBeVisible({ timeout: T });
-		await expect(rail.getByRole("button", { name: "Settings", exact: true })).toBeVisible();
-		await expect(w.page.locator(".sidebar-foot")).toHaveCount(1);
-		await expect(w.page.locator(".sidebar-foot").getByRole("button", { name: "Settings" })).toHaveCount(0);
-		// Only the gear sits at the bottom: Plugins is in the top stack, under Search, as in the open sidebar.
-		const ys = await rail.getByRole("button").evaluateAll((els) => els.map((e) => [e.getAttribute("aria-label"), Math.round(e.getBoundingClientRect().top)]));
-		const y = (n) => ys.find(([l]) => l === n)?.[1];
-		if (y("Plugins") !== undefined) {
-			assert.ok(y("Search") < y("Plugins"), `Plugins under Search: ${JSON.stringify(ys)}`);
-			assert.ok(y("Plugins") < y("Settings") - 200, `Plugins is not at the bottom: ${JSON.stringify(ys)}`);
-		}
-		if (process.env.RAIL_SHOT) await w.page.screenshot({ path: process.env.RAIL_SHOT });
+		await expect(w.page.locator(".navigation-rail")).toHaveCount(0);
+		await expect(w.page.getByRole("navigation", { name: "Main navigation" })).toHaveCount(0);
 		const narrow = await left(w, "main.workspace");
-		assert.equal(Math.round(wide - narrow), 288 - 48, `the conversation moves ${wide - narrow}, the sidebar is 288 and the rail 48`);
-		const railLine = await w.page.evaluate(() => {
-			const s = getComputedStyle(document.querySelector(".navigation-rail"));
-			return { right: `${s.borderRightWidth} ${s.borderRightStyle}`, shadow: s.boxShadow, radius: s.borderRadius };
+		assert.equal(Math.round(narrow), 0, "the closed sidebar takes no room");
+		assert.equal(Math.round(wide - narrow), 288, `the conversation moves ${wide - narrow}, the sidebar is 288`);
+		// What the strip held is in the sidebar, which comes over the page without moving the conversation.
+		const sidebar = await peekSidebar(w);
+		assert.equal(Math.round(await left(w, "main.workspace")), 0, "over the page, the sidebar moves nothing");
+		await expect(sidebar.getByRole("button", { name: "New conversation", exact: true })).toBeVisible({ timeout: T });
+		await expect(sidebar.locator(".sidebar-foot").getByRole("button", { name: "Settings", exact: true })).toBeVisible();
+		// Only the gear sits at the bottom: Plugins is in the top stack, under Search.
+		const top = async (name) => (await sidebar.getByRole("button", { name, exact: true }).boundingBox()).y;
+		const ys = { Search: await top("Search"), Plugins: await top("Plugins"), Settings: await top("Settings") };
+		assert.ok(ys.Search < ys.Plugins, `Plugins under Search: ${JSON.stringify(ys)}`);
+		assert.ok(ys.Plugins < ys.Settings - 200, `Plugins is not at the bottom: ${JSON.stringify(ys)}`);
+		if (process.env.RAIL_SHOT) await w.page.screenshot({ path: process.env.RAIL_SHOT });
+		const line = await sidebar.evaluate((el) => {
+			const s = getComputedStyle(el);
+			return { right: `${s.borderRightWidth} ${s.borderRightStyle}`, radius: s.borderRadius };
 		});
-		assert.deepEqual(railLine, { right: "1px solid", shadow: "none", radius: "0px" }, "the rail is divided from the conversation by the same line");
+		assert.deepEqual(line, { right: "1px solid", radius: "0px" }, "over the page the sidebar ends in the same line");
 		await toggle(w).click();
 		await open(w);
 		await settled(w);
@@ -154,7 +153,7 @@ test("collapsed: the rail is drawn, and the conversation moves by exactly the wi
 	}
 });
 
-test("the focus follows a control when the rail and the foot swap places", { timeout: 280000 }, async () => {
+test("the keyboard is not lost when a narrow window puts the sidebar away", { timeout: 280000 }, async () => {
 	const w = await createWorld({ tabs: "hidden" });
 	let failed = true;
 	try {
@@ -163,22 +162,30 @@ test("the focus follows a control when the rail and the foot swap places", { tim
 		await size(w, 1280, 820);
 		await open(w);
 		await settled(w);
-		await w.page.locator(".sidebar-foot").getByRole("button", { name: "Settings", exact: true }).focus();
-		assert.equal(await inFoot(w), true);
-		// A narrow window keeps the rail beside an overlay sidebar: the foot gives way to it.
+		const settings = w.page.locator(".sidebar-foot").getByRole("button", { name: "Settings", exact: true });
+		await settings.focus();
+		await expect(settings).toBeFocused();
+		// A narrow window draws no strip: the sidebar goes away whole, and its button takes the keyboard.
 		await size(w, 700, 700);
-		await expect.poll(() => inRail(w), { timeout: T }).toBe(true);
-		assert.equal(await focusedControl(w), "settings");
+		await expect(toggle(w)).toBeFocused({ timeout: T });
+		await expect(w.page.locator(".navigation-rail")).toHaveCount(0);
+		await expect(settings).toHaveCount(0);
+		// The same button opens it as a drawer, with the same foot, and closing it gives the keyboard back.
+		await w.page.keyboard.press("Enter");
+		await expect(settings).toBeVisible({ timeout: T });
+		await w.page.locator(".sidebar-close").click();
+		await expect(settings).toHaveCount(0, { timeout: T });
+		await expect(toggle(w)).toBeFocused({ timeout: T });
 		await size(w, 1280, 820);
-		await expect.poll(() => inFoot(w), { timeout: T }).toBe(true);
-		assert.equal(await focusedControl(w), "settings");
+		await expect(settings).toBeVisible({ timeout: T });
+		await expect(toggle(w)).toBeFocused();
 		failed = false;
 	} finally {
 		await dispose(w, { failed });
 	}
 });
 
-test("an update is a row above the foot and, collapsed, one button on the rail, announced once", { timeout: 280000 }, async () => {
+test("an update is a row above the foot and, closed, a mark on the sidebar button, announced once", { timeout: 280000 }, async () => {
 	const w = await createWorld({ tabs: "hidden" });
 	let failed = true;
 	try {
@@ -206,14 +213,23 @@ test("an update is a row above the foot and, collapsed, one button on the rail, 
 		await expect(foot.getByRole("button", { name: /update/i })).toHaveCount(0);
 		await toggle(w).click();
 		await collapsed(w);
-		const rail = w.page.getByRole("navigation", { name: "Main navigation" });
-		await expect(rail.getByRole("button", { name: label, exact: true })).toBeVisible({ timeout: T });
+		await settled(w);
+		// Closed, the button that brings the sidebar back says there is an update, and no second update button is drawn.
+		await expect(w.page.getByRole("button", { name: label, exact: true })).toHaveCount(0);
+		await expect(w.page.getByRole("button", { name: "Toggle sidebar, Restart to update", exact: true })).toBeVisible({ timeout: T });
+		await expect(toggle(w).locator(".window-titlebar-waiting")).toHaveCount(1);
+		const sidebar = await peekSidebar(w);
+		await expect(sidebar.getByRole("button", { name: label, exact: true })).toBeVisible({ timeout: T });
 		assert.equal(await w.page.getByRole("button", { name: label, exact: true }).count(), 1, "one update button in the tree, never two");
-		await expect(rail.getByRole("button", { name: "Settings", exact: true })).toBeVisible();
+		await expect(spoken).toHaveCount(1);
+		const gear = sidebar.getByRole("button", { name: "Settings", exact: true });
+		await expect(gear).toBeVisible();
 		await sendUpdate(w, { status: "idle" });
-		await expect(rail.getByRole("button", { name: label, exact: true })).toHaveCount(0, { timeout: T });
+		await expect(w.page.getByRole("button", { name: label, exact: true })).toHaveCount(0, { timeout: T });
 		await expect(spoken).toHaveCount(0);
-		await expect(rail.getByRole("button", { name: "Settings", exact: true })).toBeVisible({ timeout: T });
+		await expect(gear).toBeVisible({ timeout: T });
+		await expect(w.page.getByRole("button", { name: "Toggle sidebar", exact: true })).toBeVisible();
+		await expect(toggle(w).locator(".window-titlebar-waiting")).toHaveCount(0);
 		failed = false;
 	} finally {
 		await dispose(w, { failed });

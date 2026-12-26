@@ -1,0 +1,289 @@
+name: App flows
+
+# Temporary, on its own branch: the desktop flows side by side. Deleted with the branch.
+on:
+  push:
+    branches: [ci/app-flows-2]
+
+concurrency:
+  group: app-flows-2
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  flows:
+    name: Flows (${{ matrix.shard }}/15)
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Build the packages
+        run: pnpm -r build
+
+      - name: Install the virtual display and the libraries Electron loads
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xauth libgtk-3-0t64 libnss3 libasound2t64 libgbm1 libxss1 libatk-bridge2.0-0t64 libcups2t64
+
+      - name: Fetch the Electron runtime
+        working-directory: packages/desktop
+        run: |
+          if [ -f node_modules/electron/install.js ]; then node node_modules/electron/install.js; fi
+          node -e "require('fs').accessSync(require('electron'))"
+
+      - name: Fetch the browser the agent-pane fallback opens
+        working-directory: packages/desktop
+        run: npx playwright install --with-deps chromium
+
+      - name: Git identity for the folders the flows seed, and the result reporter
+        run: |
+          git config --global user.name flows
+          git config --global user.email flows@example.invalid
+          git config --global init.defaultBranch main
+          mkdir -p "$RUNNER_TEMP/results" "$RUNNER_TEMP/pictures"
+          cat > "$RUNNER_TEMP/events.mjs" <<'EOF'
+          // One line for each finished test: its file, its outcome and, when red, the error.
+          export default async function* events(source) {
+            for await (const event of source) {
+              if (event.type !== 'test:pass' && event.type !== 'test:fail') continue;
+              const data = event.data;
+              const error = data.details?.error;
+              const cause = error?.cause;
+              yield JSON.stringify({
+                ok: event.type === 'test:pass',
+                file: data.file,
+                name: data.name,
+                line: data.line,
+                suite: data.details?.type === 'suite',
+                skip: data.skip !== undefined && data.skip !== false,
+                todo: data.todo !== undefined && data.todo !== false,
+                kind: error?.failureType,
+                message: error ? String(cause?.message ?? cause ?? error.message).slice(0, 2500) : undefined,
+                stack: error ? String(cause?.stack ?? '').split('\n').filter((l) => l.includes('/e2e/')).slice(0, 6).join('\n') : undefined,
+              }) + '\n';
+            }
+          }
+          EOF
+
+      - name: Desktop end-to-end flows
+        timeout-minutes: 150
+        run: >-
+          pnpm --filter @namzu/desktop test:e2e --test-shard=${{ matrix.shard }}/15
+          --test-reporter=tap --test-reporter-destination="$RUNNER_TEMP/results/shard-${{ matrix.shard }}.tap"
+          --test-reporter="$RUNNER_TEMP/events.mjs" --test-reporter-destination="$RUNNER_TEMP/results/shard-${{ matrix.shard }}.events.txt"
+          --test-reporter=spec --test-reporter-destination=stdout
+
+      - name: Collect the pictures the flows wrote
+        if: always()
+        run: |
+          for d in e2e-pictures packages/desktop/e2e-pictures /tmp/namzu-e2e-*/shots /tmp/namzu-dead-ends; do
+            [ -d "$d" ] || continue
+            find "$d" -type f \( -name '*.png' -o -name '*.jpg' \) -exec cp --parents -t "$RUNNER_TEMP/pictures" {} +
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: results-${{ matrix.shard }}
+          path: ${{ runner.temp }}/results
+          if-no-files-found: ignore
+          retention-days: 3
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: pictures-${{ matrix.shard }}
+          path: ${{ runner.temp }}/pictures
+          if-no-files-found: ignore
+          retention-days: 3
+
+  collect:
+    name: Collect
+    needs: flows
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    outputs:
+      again: ${{ steps.sort.outputs.again }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: results-*
+          path: ${{ runner.temp }}/all
+
+      - name: Sort the files
+        id: sort
+        run: |
+          cat > "$RUNNER_TEMP/sort.cjs" <<'EOF'
+          // Reads every shard's lines and sorts the files into green, red and skipped.
+          const fs = require('fs');
+          const path = require('path');
+          const all = fs.readdirSync('packages/desktop/e2e').filter((n) => n.endsWith('.test.mjs')).sort();
+          const seen = new Map();
+          const dir = process.argv[2];
+          for (const f of fs.existsSync(dir) ? fs.readdirSync(dir, { recursive: true }) : []) {
+            if (!f.endsWith('events.txt')) continue;
+            for (const line of fs.readFileSync(path.join(dir, f), 'utf8').split('\n')) {
+              if (!line) continue;
+              const e = JSON.parse(line);
+              const name = path.basename(e.file ?? e.name);
+              const file = all.includes(name) ? name : path.basename(e.name);
+              if (!seen.has(file)) seen.set(file, []);
+              seen.get(file).push(e);
+            }
+          }
+          const out = { files: all.length, green: [], red: [], skipped: [], noResult: [], partlySkipped: {} };
+          for (const file of all) {
+            const events = seen.get(file) ?? [];
+            const failed = events.filter((e) => !e.ok && !e.todo);
+            const passed = events.filter((e) => e.ok && !e.skip && !e.suite);
+            const skipped = events.filter((e) => e.skip);
+            if (events.length === 0) out.noResult.push(file);
+            if (events.length === 0 || failed.length > 0) out.red.push(file);
+            else if (passed.length === 0 && skipped.length > 0) out.skipped.push(file);
+            else out.green.push(file);
+            if (skipped.length > 0) out.partlySkipped[file] = skipped.length;
+          }
+          fs.writeFileSync(process.argv[3], JSON.stringify(out, null, 1));
+          console.log(`files ${out.files}, green ${out.green.length}, red ${out.red.length}, skipped ${out.skipped.length}, without a result ${out.noResult.length}`);
+          for (const f of out.red) console.log(`red ${f}`);
+          // Past this many it is the set-up that is broken, not the flows.
+          const again = out.red.length <= 120 ? out.red : [];
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `again=${JSON.stringify(again)}\n`);
+          EOF
+          node "$RUNNER_TEMP/sort.cjs" "$RUNNER_TEMP/all" "$RUNNER_TEMP/summary.json"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: summary
+          path: ${{ runner.temp }}/summary.json
+          retention-days: 3
+
+  again:
+    name: Again (${{ matrix.file }})
+    needs: collect
+    if: ${{ !cancelled() && needs.collect.outputs.again != '[]' && needs.collect.outputs.again != '' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        file: ${{ fromJSON(needs.collect.outputs.again) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Build the packages
+        run: pnpm -r build
+
+      - name: Install the virtual display and the libraries Electron loads
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xauth libgtk-3-0t64 libnss3 libasound2t64 libgbm1 libxss1 libatk-bridge2.0-0t64 libcups2t64
+
+      - name: Fetch the Electron runtime
+        working-directory: packages/desktop
+        run: |
+          if [ -f node_modules/electron/install.js ]; then node node_modules/electron/install.js; fi
+          node -e "require('fs').accessSync(require('electron'))"
+
+      - name: Fetch the browser the agent-pane fallback opens
+        working-directory: packages/desktop
+        run: npx playwright install --with-deps chromium
+
+      - name: Git identity for the folders the flows seed, and the result reporter
+        run: |
+          git config --global user.name flows
+          git config --global user.email flows@example.invalid
+          git config --global init.defaultBranch main
+          mkdir -p "$RUNNER_TEMP/results" "$RUNNER_TEMP/pictures"
+          cat > "$RUNNER_TEMP/events.mjs" <<'EOF'
+          // One line for each finished test: its file, its outcome and, when red, the error.
+          export default async function* events(source) {
+            for await (const event of source) {
+              if (event.type !== 'test:pass' && event.type !== 'test:fail') continue;
+              const data = event.data;
+              const error = data.details?.error;
+              const cause = error?.cause;
+              yield JSON.stringify({
+                ok: event.type === 'test:pass',
+                file: data.file,
+                name: data.name,
+                line: data.line,
+                suite: data.details?.type === 'suite',
+                skip: data.skip !== undefined && data.skip !== false,
+                todo: data.todo !== undefined && data.todo !== false,
+                kind: error?.failureType,
+                message: error ? String(cause?.message ?? cause ?? error.message).slice(0, 2500) : undefined,
+                stack: error ? String(cause?.stack ?? '').split('\n').filter((l) => l.includes('/e2e/')).slice(0, 6).join('\n') : undefined,
+              }) + '\n';
+            }
+          }
+          EOF
+
+      - name: The file alone
+        timeout-minutes: 70
+        working-directory: packages/desktop
+        env:
+          FLOW: ${{ matrix.file }}
+        run: >-
+          xvfb-run -a node --test --test-concurrency=1 --test-timeout=600000 --test-force-exit
+          --test-reporter=tap --test-reporter-destination="$RUNNER_TEMP/results/$FLOW.tap"
+          --test-reporter="$RUNNER_TEMP/events.mjs" --test-reporter-destination="$RUNNER_TEMP/results/$FLOW.events.txt"
+          --test-reporter=spec --test-reporter-destination=stdout
+          "e2e/$FLOW"
+
+      - name: Collect the pictures the flows wrote
+        if: always()
+        run: |
+          for d in e2e-pictures packages/desktop/e2e-pictures /tmp/namzu-e2e-*/shots /tmp/namzu-dead-ends; do
+            [ -d "$d" ] || continue
+            find "$d" -type f \( -name '*.png' -o -name '*.jpg' \) -exec cp --parents -t "$RUNNER_TEMP/pictures" {} +
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: results-again-${{ matrix.file }}
+          path: ${{ runner.temp }}/results
+          if-no-files-found: ignore
+          retention-days: 3
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: pictures-again-${{ matrix.file }}
+          path: ${{ runner.temp }}/pictures
+          if-no-files-found: ignore
+          retention-days: 3

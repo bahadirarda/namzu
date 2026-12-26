@@ -76,7 +76,7 @@ const waitingFor: Record<UpdateBlocker, string> = {
 	'background-work': 'Restarts when background work finishes',
 	'thread-working': 'Restarts when the threads finish',
 	'scheduled-run-working': 'Restarts when the scheduled task finishes',
-	'commit-running': 'Restarts when the commit finishes',
+	'commit-running': 'Restarts when the commit or push finishes',
 	'sign-in-waiting': 'Restarts when you finish or cancel the sign-in',
 	'dialog-open': 'Restarts when you close the open dialog',
 	'typing-unsaved': 'Restarts when you stop typing',

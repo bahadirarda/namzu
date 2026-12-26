@@ -9,6 +9,7 @@
 import { Box, Static, Text, useWindowSize } from 'ink'
 import type { ReactNode } from 'react'
 import { memo, useRef, useSyncExternalStore } from 'react'
+import { diffLanguage } from './diff-syntax.js'
 import { type DiffInfo, type DiffViewRow, diffViewBody, viewRowText } from './diff-view.js'
 import { fitHintPlain, hintSuffix } from './hint-fit.js'
 import { EXPAND_HINT, clipText, hiddenLinesHint } from './truncation.js'
@@ -173,14 +174,26 @@ function printedRows(
 	}))
 }
 
+/** Whether a change's syntax colours are still being read; asking starts the read. */
+function diffWaitsForGrammar(diff: DiffInfo): boolean {
+	// A refused change takes no syntax colour.
+	if (diff.dim) return false
+	let waits = false
+	for (const { path } of diff.files ?? [diff]) {
+		if (grammarState(diffLanguage(path)) === 'loading') waits = true
+	}
+	return waits
+}
+
 /**
- * Whether a reply holds a code block whose grammar is still being read. A row that is
+ * Whether a reply holds a code block, or a row a change, whose grammar is still being read. A row that is
  * printed cannot be drawn again, so such a message is not printed yet: it is drawn in the
  * live window, where it takes its colours when they arrive, and printed after. The wait is
  * bounded (`GRAMMAR_WAIT_MS`); a grammar that fails is plain and releases the message.
  * Asking starts the read of every grammar the message names.
  */
 export function waitsForGrammar(message: TranscriptMessage): boolean {
+	if (message.diff) return diffWaitsForGrammar(message.diff)
 	if (message.role !== 'assistant' || message.content === '') return false
 	let waits = false
 	for (const word of languagesIn(message.content)) {
@@ -929,6 +942,8 @@ function DiffBlock({
 	readonly expanded: boolean
 	readonly canExpand: boolean
 }) {
+	// A grammar read after the row was first drawn colours it: rows are memoised.
+	useSyncExternalStore(subscribeGrammars, grammarVersion)
 	const width = diffWidthFor(useContentWidth())
 	const rows = diffViewBody(info, { width, expanded, canExpand })
 	return (

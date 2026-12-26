@@ -472,6 +472,7 @@ export function createTurnReporter(parentLogger?: Logger): TurnReporter {
 			case 'compaction_started':
 			case 'session_log_degraded':
 			case 'session_log_recovered':
+			case 'tool_auto_review':
 				// Deliberately silent. The report is what a human reads about a
 				// run; replaying every shed message into it would bury the
 				// summary line that says the pass happened, in exactly the

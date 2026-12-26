@@ -15,6 +15,8 @@ const relay = () => ({
 	newTab: vi.fn(async () => ({ tabId: 't2', targetInfo: {} })),
 	cdp: vi.fn(async () => undefined),
 	close: vi.fn(),
+	tabs: vi.fn(() => ({ showing: true, tabs: [] })),
+	useTab: vi.fn(async () => ({ tabId: 't3', targetInfo: {} })),
 	releaseConversation: vi.fn(),
 })
 

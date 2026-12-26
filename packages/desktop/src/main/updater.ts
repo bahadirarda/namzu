@@ -394,7 +394,12 @@ export class UpdateController {
 	private asked = false
 	private idleTimer?: ReturnType<typeof setTimeout>
 	/** The restart the person asked for, kept until it happens or they take it back. */
-	private request?: { closeCopies: boolean; covered?: Holder[] }
+	private request?: {
+		closeCopies: boolean
+		covered?: Holder[]
+		/** For a restart nobody asked for by hand: looked at last, just before the app stops. */
+		onlyIf?: () => Promise<boolean>
+	}
 	/** The other copies the last refused switch named: what "Close the other copy" is about. */
 	private copies: Holder[] = []
 	/** Why the ready update did not finish: a restart asked for and taken back returns to it. */
@@ -454,6 +459,11 @@ export class UpdateController {
 
 	get state(): UpdateState {
 		return this.current
+	}
+
+	/** The version offered as ready has to be downloaded again before it can be installed. */
+	get needsDownload(): boolean {
+		return this.needsFetch
 	}
 
 	/**
@@ -738,7 +748,10 @@ export class UpdateController {
 	 * at every idle moment, until it happens or `cancel` takes it back. Nothing installs unless
 	 * this was called.
 	 */
-	async install(options: UpdateInstallOptions = {}): Promise<UpdateInstallResult> {
+	async install(
+		options: UpdateInstallOptions = {},
+		onlyIf?: () => Promise<boolean>,
+	): Promise<UpdateInstallResult> {
 		if (this.proceeding || this.installing) return { ok: true }
 		if (this.current.status !== 'ready')
 			return { ok: false, error: 'No update is ready to install.' }
@@ -746,6 +759,7 @@ export class UpdateController {
 			options.closeCopies === true
 				? { closeCopies: true, covered: [...this.copies] }
 				: { closeCopies: false }
+		if (onlyIf) this.request.onlyIf = onlyIf
 		return this.proceed()
 	}
 
@@ -787,6 +801,13 @@ export class UpdateController {
 			if (began) return began
 			const request = this.request
 			if (!request || this.readyVersion() !== version) return this.takenBack()
+			if (request.onlyIf) {
+				if (!(await request.onlyIf())) {
+					this.cancel()
+					return this.takenBack()
+				}
+				if (this.request !== request) return this.takenBack()
+			}
 			return await this.perform(version, request)
 		} finally {
 			this.proceeding = false

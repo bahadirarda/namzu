@@ -110,6 +110,11 @@ export class GuardCoordinator {
 		return Math.max(0, this.limitConfig.timeoutMs - (Date.now() - this.startTime))
 	}
 
+	/** Whether this turn stops at a spend, which needs every request's cost to be known. */
+	limitsSpend(): boolean {
+		return (this.limitConfig.costLimitUsd ?? 0) > 0
+	}
+
 	/**
 	 * What is left of each limit this turn has, for the request note that
 	 * asks the model to leave its work tidy. `completedIterations` is the
@@ -186,4 +191,18 @@ export class GuardCoordinator {
 			isCancelled: false,
 		}
 	}
+}
+
+/**
+ * Whether a limit ends the turn before another request. A message delivered
+ * then would get no reply, so it stays with whoever sent it. A Stop is not a
+ * limit: what waits is delivered as before.
+ */
+export function noRequestLeft(
+	guard: Pick<GuardCoordinator, 'beforeIteration'>,
+	recorder: TurnRecorder,
+	abortSignal: AbortSignal,
+): boolean {
+	const next = guard.beforeIteration(recorder, abortSignal)
+	return next.shouldStop && !next.isCancelled
 }

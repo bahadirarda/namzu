@@ -26,6 +26,8 @@ export interface OsState {
 		controlStop?: ShortcutState
 		controlVoice?: ShortcutState
 	}
+	/** Present only where the system says it shows none of Namzu's notifications (Windows). */
+	notificationsBlocked?: true
 	/** Absent where Namzu cannot read the connection's cost. */
 	metered?: { state: MeteredState }
 }

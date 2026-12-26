@@ -72,8 +72,15 @@
 	padding: 0;
 	list-style: none;
 }
-.project-threads-foot {
+.project-threads-footing {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
 	margin: 14px 4px 0;
+}
+.project-threads-foot {
+	margin: 0;
 	color: var(--muted-foreground);
 	font-size: var(--text-caption);
 }

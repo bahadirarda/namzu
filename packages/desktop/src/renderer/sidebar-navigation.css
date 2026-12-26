@@ -49,14 +49,6 @@
 .sidebar-search-row:focus-visible {
 	background-color: var(--focus-tint);
 }
-.rail-tooltip-lines {
-	display: flex;
-	flex-direction: column;
-	gap: 2px;
-}
-.rail-tooltip-keys {
-	color: var(--muted-foreground);
-}
 
 .sidebar-project-navigation {
 	display: flex;
@@ -68,7 +60,27 @@
 .sidebar-project-group {
 	min-width: 0;
 }
-/* The three sections of the scrolling list share the rows' inset on the left and the row end's on the
+/*
+ * The page rows lead the list and scroll away with it. The scroller's lane for its bar is already
+ * taken from the end, so their end inset gives it back like the sections' does.
+ */
+.sidebar-scroll .sidebar-destinations > .sidebar-scheduled-row {
+	width: calc(100% - var(--frame-row-inset) - var(--sidebar-scroll-end));
+	margin-inline-end: var(--sidebar-scroll-end);
+}
+/* Once scrolled, the top edge fades instead of cutting a row, and a focused row is brought below it. */
+.sidebar-scroll {
+	scroll-padding-top: var(--sidebar-fade);
+	--sidebar-fade: 16px;
+}
+.sidebar-scroll[data-scrolled] {
+	mask-image: linear-gradient(to bottom, transparent, #000 var(--sidebar-fade));
+}
+/* The one way out of an empty filtered list, under its sentence. */
+.sidebar-show-all {
+	padding: 0 var(--frame-row-padding) 8px;
+}
+/* The sections of the scrolling list share the rows' inset on the left and the row end's on the
    right, so a heading and the rows under it start and end on the same lines. */
 .sidebar-scroll > section {
 	padding-inline: var(--sidebar-content-inset) var(--sidebar-scroll-end);
@@ -136,7 +148,7 @@
 .sidebar-project-heading .sidebar-project-more,
 .sidebar-thread-item .sidebar-thread-action,
 .sidebar-section-head .sidebar-add-project,
-.sidebar-recents-head .sidebar-archive-toggle {
+.sidebar-recents-head .sidebar-group-sort-trigger {
 	width: var(--frame-row-action);
 	height: var(--frame-row-action);
 	min-width: var(--frame-row-action);
@@ -344,7 +356,7 @@
 .sidebar-recents {
 	padding-bottom: 16px;
 }
-/* The archive button closes the Recents heading on the right, in the Projects "+" button's place. */
+/* The list menu's button closes the Recents heading on the right, in the Projects "+" button's place. */
 .sidebar-recents-head {
 	justify-content: space-between;
 }
@@ -352,14 +364,6 @@
 	flex: 1;
 	min-width: 0;
 	overflow: hidden;
-}
-.sidebar-recents-head .sidebar-archive-toggle {
-	flex: none;
-	color: var(--sidebar-muted-foreground);
-}
-.sidebar-recents-head .sidebar-archive-toggle[aria-pressed="true"] {
-	background: var(--sidebar-row-active);
-	color: var(--sidebar-foreground);
 }
 /* The heading and the list arrive from the side the person is moving to; the first paint is still. */
 .sidebar-recents-label {
@@ -647,7 +651,8 @@
  * The buttons on the Projects and Recents headings show when the heading is reached: under the
  * pointer, on keyboard focus and while a menu of theirs is open. They keep their room, so nothing
  * moves, and stay in the Tab order. One that stands for something switched on (a filter, a changed
- * order, the archive) stays, and where there is no pointer to hover with they are all there.
+ * grouping or order, the archive) stays, and where there is no pointer to hover with they are all
+ * there.
  */
 @media (hover: hover) {
 	.sidebar-section-heading:not(:hover, :has(:focus-visible)) .sidebar-add-project:not([data-keep]),

@@ -418,6 +418,10 @@ export interface PlainInterruptionOptions {
 	 * run), which points to `/resume`.
 	 */
 	readonly answer?: 'keys' | 'command'
+	/** A paused reply goes on by itself at this time, as the screen writes it. */
+	readonly continuesAt?: string
+	/** A usage limit came back again and again, so the reply no longer goes on by itself. */
+	readonly stoppedContinuing?: boolean
 }
 
 /**
@@ -489,14 +493,20 @@ export function describePlainInterruption(
 		const what = kind === 'unknown' && vendor ? `${capitalise(stem(vendor))}.` : copy.what
 		const wait = kind === 'rate_limit' ? retryAfterMs(event) : undefined
 		rows.push(
-			isSelfMending(event)
-				? selfMendingPause(what)
-				: pauseSentence(
-						[
-							wait === undefined ? stem(what) : `${stem(what)}. Wait about ${formatSpan(wait)}`,
-							...(event.providerError?.replayRisk === 'hosted_tool' ? [NOT_ASKED_AGAIN] : []),
-						].join('. '),
-					),
+			options.continuesAt !== undefined
+				? `Paused. ${stem(what)}. Namzu continues at ${options.continuesAt}. ${AUTO_PAUSE_ACTIONS}`
+				: options.stoppedContinuing
+					? pauseSentence(
+							`${stem(what)}. The limit came back again and again, so Namzu no longer continues on its own`,
+						)
+					: isSelfMending(event)
+						? selfMendingPause(what)
+						: pauseSentence(
+								[
+									wait === undefined ? stem(what) : `${stem(what)}. Wait about ${formatSpan(wait)}`,
+									...(event.providerError?.replayRisk === 'hosted_tool' ? [NOT_ASKED_AGAIN] : []),
+								].join('. '),
+							),
 		)
 	} else if (kind === 'unknown' && vendor) {
 		// The failure's own sentence. It already says what to do when it names an

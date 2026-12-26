@@ -29,6 +29,7 @@ import {
 	unreadableStateFile,
 	withStateFileLock,
 } from '../state/state-file.js'
+import { projectFolderOf } from '../worktrees/copy-registry.js'
 
 const TRUST_FILE_VERSION = 1
 
@@ -147,11 +148,14 @@ export function readTrustedDirsAtStateRoot(stateRoot: string): string[] {
 	return readTrustedFile(join(resolve(stateRoot), 'trust.json'))
 }
 
-/** Whether `dir` is one of `directories` or inside one. */
+/**
+ * Whether `dir` is one of `directories` or inside one. A verified conversation
+ * copy has the trust of the project folder it was made from.
+ */
 export function trustedByDirectories(dir: string, directories: readonly string[]): boolean {
 	let target: string
 	try {
-		target = canonicalProjectPath(dir)
+		target = canonicalProjectPath(projectFolderOf(dir))
 	} catch {
 		return false
 	}

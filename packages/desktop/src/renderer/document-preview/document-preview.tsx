@@ -1,12 +1,16 @@
 import { useEffect, useRef, useState } from 'react'
 import {
 	type DocumentFormat,
+	type ProjectDocument,
 	type ToViewer,
 	VIEWER_FRAME_SANDBOX,
 	VIEWER_URL,
+	type ViewerFindCommand,
 	readFromViewer,
 } from '../../shared/document-preview-protocol.js'
 import type { DesktopApi } from '../../shared/protocol.js'
+import { useCommandShortcuts } from '../command-shortcuts-context.js'
+import { useFindSurface } from '../pane-find.js'
 import { plainErrorText } from '../plain-error.js'
 import { Button } from '../ui/button.js'
 import './document-preview.css'
@@ -20,6 +24,9 @@ type Shown =
 	| { state: 'waiting' }
 	| { state: 'shown'; summary?: string }
 	| { state: 'failed'; reason: string }
+
+/** Sent to a shown document's frame when the window's Find is asked for while it has the keys. */
+export const DOCUMENT_FIND_EVENT = 'namzu-document-find'
 
 /** Whether `source` is the frame this pane embedded; any other sender is ignored. */
 export function isFromFrame(source: unknown, frame: { contentWindow: unknown } | null): boolean {
@@ -38,6 +45,7 @@ export function DocumentPreview({
 	dark,
 	format,
 	onFolder,
+	source,
 }: {
 	api: DesktopApi
 	projectId: string
@@ -46,16 +54,33 @@ export function DocumentPreview({
 	/** Only for a text table: the format to ask for instead of the one the name gives. */
 	format?: DocumentFormat
 	onFolder?: () => void
+	/** Where the bytes come from when they are not a project file's, such as an entry of a ZIP. */
+	source?: () => Promise<ProjectDocument>
 }) {
 	const [state, setState] = useState<State>({ status: 'loading' })
 	const [shown, setShown] = useState<Shown>({ state: 'waiting' })
 	const frame = useRef<HTMLIFrameElement>(null)
+	const root = useRef<HTMLDivElement>(null)
+	// With the keyboard anywhere in the pane, Find is the shown document's, as in every other file view.
+	useFindSurface({
+		root: () => root.current,
+		find: (command) => {
+			const node = frame.current
+			if (!node || shown.state !== 'shown') return false
+			node.focus()
+			node.dispatchEvent(new CustomEvent(DOCUMENT_FIND_EVENT, { detail: command }))
+			return true
+		},
+	})
+	// Read when the file is handed over; a key changed later does not hand it over again.
+	const shortcuts = useRef(useCommandShortcuts())
 
 	useEffect(() => {
 		let current = true
 		setState({ status: 'loading' })
 		setShown({ state: 'waiting' })
-		const read = api.readProjectDocument
+		const host = api.readProjectDocument
+		const read = source ?? (host ? () => host(projectId, path) : undefined)
 		if (!read) {
 			setState({
 				status: 'refused',
@@ -63,7 +88,7 @@ export function DocumentPreview({
 			})
 			return
 		}
-		read(projectId, path).then(
+		read().then(
 			(document) => {
 				if (!current) return
 				if (document.kind === 'refused') setState({ status: 'refused', reason: document.reason })
@@ -82,7 +107,7 @@ export function DocumentPreview({
 		return () => {
 			current = false
 		}
-	}, [api, projectId, path, format])
+	}, [api, projectId, path, format, source])
 
 	useEffect(() => {
 		if (state.status !== 'frame') return
@@ -103,6 +128,10 @@ export function DocumentPreview({
 					name: state.name,
 					bytes: copy,
 					dark,
+					find: {
+						mac: /Mac/.test(navigator.platform),
+						...(shortcuts.current ? { overrides: shortcuts.current } : {}),
+					},
 				}
 				// The frame has no origin of its own, so the only target it can be named by is '*'.
 				frame.current?.contentWindow?.postMessage(open, '*', [copy])
@@ -118,13 +147,25 @@ export function DocumentPreview({
 				})
 		}
 		window.addEventListener('message', listener)
-		return () => window.removeEventListener('message', listener)
+		const node = frame.current
+		const find = (event: Event) => {
+			const message: ToViewer = {
+				type: 'find',
+				command: (event as CustomEvent<ViewerFindCommand>).detail,
+			}
+			node?.contentWindow?.postMessage(message, '*')
+		}
+		node?.addEventListener(DOCUMENT_FIND_EVENT, find)
+		return () => {
+			window.removeEventListener('message', listener)
+			node?.removeEventListener(DOCUMENT_FIND_EVENT, find)
+		}
 	}, [state, dark, api])
 
 	if (state.status === 'loading') return <p className="file-view-note">Opening {nameOf(path)}…</p>
 	if (state.status === 'refused') return <Fallback reason={state.reason} onFolder={onFolder} />
 	return (
-		<div className="document-preview" data-state={shown.state}>
+		<div ref={root} className="document-preview" data-state={shown.state}>
 			{shown.state === 'failed' && <Fallback reason={shown.reason} onFolder={onFolder} />}
 			<iframe
 				ref={frame}

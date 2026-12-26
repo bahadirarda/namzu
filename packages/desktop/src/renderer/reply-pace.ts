@@ -6,6 +6,7 @@
  *
  * Nothing here touches the DOM or a timer: `throttled-text.ts` owns those and asks what to do.
  */
+import { bracketSpan, dollarSpan } from './markdown-math-rules.js'
 
 /** Characters revealed by one step of the slowest pace. */
 export const paceRun = 22
@@ -55,13 +56,20 @@ function fencesOf(text: string): Fence[] {
 	const fences: Fence[] = []
 	if (!text.includes('```') && !text.includes('~~~')) return fences
 	let open: { mark: string; from: number } | undefined
-	for (const match of text.matchAll(/^[ \t>]*(`{3,}|~{3,})([^\n]*)(\n?)/gm)) {
-		const mark = match[1] ?? ''
-		const rest = match[2] ?? ''
+	// A block may open on the line of a list's marker; no closing line has one.
+	const lines = /^[ \t>]*((?:[-*+]|\d{1,9}[.)])[ \t]+)?(`{3,}|~{3,})([^\n]*)(\n?)/gm
+	for (const match of text.matchAll(lines)) {
+		const mark = match[2] ?? ''
+		const rest = match[3] ?? ''
 		if (!open) {
-			if (match[3] && !(mark[0] === '`' && rest.includes('`')))
+			if (match[4] && !(mark[0] === '`' && rest.includes('`')))
 				open = { mark, from: match.index + match[0].length }
-		} else if (mark[0] === open.mark[0] && mark.length >= open.mark.length && !rest.trim()) {
+		} else if (
+			!match[1] &&
+			mark[0] === open.mark[0] &&
+			mark.length >= open.mark.length &&
+			!rest.trim()
+		) {
 			fences.push({ from: open.from, to: match.index })
 			open = undefined
 		}
@@ -104,6 +112,15 @@ function constructs(line: string): { spans: [number, number][]; open: number } {
 	let index = 0
 	while (index < line.length) {
 		const char = line.charAt(index)
+		// The marks inside a formula are not emphasis waiting for its other half.
+		if (char === '$' || (char === '\\' && line.charAt(index + 1) === '(')) {
+			const formula = char === '$' ? dollarSpan(line, index) : bracketSpan(line, index, false)
+			if (formula) {
+				spans.push([index, formula.end])
+				index = formula.end
+				continue
+			}
+		}
 		if (char === '\\') {
 			if (index + 1 >= line.length) unfinished(index)
 			index += 2
@@ -160,7 +177,8 @@ function constructs(line: string): { spans: [number, number][]; open: number } {
 			// Marks at the very end of what arrived may be half of a pair still to come.
 			if (end === line.length && !closes) unfinished(index)
 			// An underscore inside a word is a letter of it.
-			const inWord = char === '_' && /\w/.test(before) && /\w/.test(after)
+			// One before a brace is a subscript of a formula still arriving.
+			const inWord = char === '_' && (after === '{' || (/\w/.test(before) && /\w/.test(after)))
 			const from = waiting.get(marks)
 			if (!inWord && closes && from !== undefined) {
 				spans.push([from, end])
@@ -187,11 +205,9 @@ function boundary(text: string, at: number, fences: readonly Fence[]): number {
 	/** More of this line may still arrive. */
 	const growing = newline === -1
 	const line = text.slice(lineStart, growing ? text.length : newline)
-	if (fences.some((fence) => lineStart >= fence.from && lineStart < fence.to)) {
-		// Its closing fence, half written, would be drawn as a line of the code.
-		if (/^[ \t>]*(?:`+|~+)[ \t]*$/.test(text.slice(lineStart, at))) return lineStart
-		return wholeCharacter(text, wordStart(text, at))
-	}
+	// Code comes a whole line at a time: the block grows by lines, and a closing fence half written is
+	// never drawn as one of them.
+	if (fences.some((fence) => lineStart >= fence.from && lineStart < fence.to)) return lineStart
 	// A fence is one thing with its line: nothing of it shows before the line has ended.
 	if (/^[ \t>]*(?:`{3}|~{3})/.test(line) || (growing && /^[ \t>]*(?:`{1,2}|~{1,2})$/.test(line)))
 		return !growing && at >= newline ? at : lineStart

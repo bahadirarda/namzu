@@ -1,4 +1,5 @@
 import { conversationThreadGlyph } from '../shared/conversation-status.js'
+import { PROJECT_PAUSED_ERROR } from '../shared/project-settings-protocol.js'
 import type { ThreadState } from '../shared/projection.js'
 import type { ConversationView, ProjectView } from '../shared/protocol.js'
 
@@ -197,7 +198,6 @@ export interface ProjectMenuEntry {
 	id:
 		| 'pin'
 		| 'edit'
-		| 'settings'
 		| 'editor'
 		| 'open'
 		| 'terminal'
@@ -214,12 +214,23 @@ export interface ProjectMenuEntry {
 	separated?: boolean
 }
 
+/**
+ * Whether the project's engine failed to start or was lost, which is when restarting it helps. A
+ * paused project was stopped on purpose, and a folder that is gone has to be located first.
+ */
+export function failedToStart(
+	project: Pick<ProjectView, 'status' | 'error' | 'missing' | 'reconnecting'>,
+): boolean {
+	// One being renamed or reconnected by itself is on its way back already.
+	if (project.reconnecting) return false
+	return project.status === 'error' && !project.missing && project.error !== PROJECT_PAUSED_ERROR
+}
+
 /** The menu's items in the order they are shown, from what the row can do. */
 export function projectMenuEntries(can: {
 	onPin?: unknown
 	pinned?: boolean
 	onEdit?: unknown
-	onSettings?: unknown
 	onOpenEditor?: unknown
 	editorLabel?: string
 	onOpenTerminal?: unknown
@@ -234,7 +245,6 @@ export function projectMenuEntries(can: {
 	if (can.onPin)
 		entries.push({ id: 'pin', label: can.pinned ? 'Unpin' : 'Pin', key: PROJECT_MENU_KEYS.pin })
 	if (can.onEdit) entries.push({ id: 'edit', label: 'Edit', key: PROJECT_MENU_KEYS.edit })
-	if (can.onSettings) entries.push({ id: 'settings', label: 'Project settings' })
 	if (can.onOpenEditor)
 		entries.push({ id: 'editor', label: `Open in ${can.editorLabel ?? 'editor'}` })
 	if (can.onOpenFolder)

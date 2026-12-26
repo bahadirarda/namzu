@@ -6,6 +6,7 @@ import { ReturnArrowIcon, XIcon } from './icons.js'
 import { MessageActions } from './message-actions.js'
 import { Message, MessageContent, MessageFooter } from './message.js'
 import { PersonText } from './person-text.js'
+import { RenderBoundary } from './render-boundary.js'
 import { finishedSentence } from './reply-announcement.js'
 import { elapsedLabel } from './transcript-layout.js'
 import { SHOWN_ELAPSED_MS, SLOW_REPLY, useStillSame } from './transcript-motion.js'
@@ -167,7 +168,9 @@ export function SideChatPanel({
 									<PersonText text={text} />
 								</MessageContent>
 							) : (
-								<MessageContent className="message-body" text={text} markdown settled />
+								<RenderBoundary title="This turn couldn’t be shown." resetKey={sessionId}>
+									<MessageContent className="message-body" text={text} markdown settled diagrams />
+								</RenderBoundary>
 							)}
 							{role === 'assistant' && (
 								<TurnHeadingContext.Provider value={`${headings}${index}`}>

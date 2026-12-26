@@ -768,7 +768,8 @@ export async function readLaunchedScripts(
 					}
 				: capScript(text)
 		const fingerprint = read.whole !== undefined ? fingerprintContent(read.whole) : undefined
-		watch.push({ path: asTyped, real, fingerprint: fingerprint ?? statFingerprint(read) })
+		const watched = fingerprint ?? statFingerprint(read)
+		watch.push({ path: asTyped, real, fingerprint: watched })
 		const changed = wrote !== undefined && fingerprint !== undefined && fingerprint !== wrote
 		const unverifiable = wrote !== undefined && fingerprint === undefined
 		const nested = read.whole === undefined ? [] : nestedLaunches(read.whole, dialect, language)
@@ -796,6 +797,7 @@ export async function readLaunchedScripts(
 			state: changed || unverifiable ? 'changed' : 'ok',
 			note,
 			content: cap.content,
+			fingerprint: watched,
 			...(cap.cut > 0 ? { cut: cap.cut } : {}),
 		})
 	}

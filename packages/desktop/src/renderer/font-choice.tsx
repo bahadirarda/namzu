@@ -18,7 +18,7 @@ export function FontChoice({
 	label: string
 	value: string
 	/** The choices that are not an installed font, in the order shown. */
-	named: readonly CatalogueOption[]
+	named: readonly (CatalogueOption & { isDefault?: boolean })[]
 	/** The stored value for an installed font's name. */
 	familyValue: (family: string) => string
 	/** The font name inside a stored value, if it holds one. */
@@ -33,7 +33,7 @@ export function FontChoice({
 		<div className="settings-font-choice">
 			<SelectControl label={label} value={value} onChange={onChange}>
 				{named.map((option) => (
-					<option key={option.value} value={option.value}>
+					<option key={option.value} value={option.value} data-default={option.isDefault}>
 						{option.label}
 					</option>
 				))}

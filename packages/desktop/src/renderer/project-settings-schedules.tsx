@@ -69,7 +69,7 @@ export function ProjectSettingsSchedules({ projectId, close }: ProjectSectionPro
 					? `${job.name} paused.`
 					: action === 'resume'
 						? `${job.name} resumed.`
-						: `${job.name} is queued and starts shortly.`
+						: `${job.name} starts shortly.`
 				: result.message,
 			{ tone: result.ok ? 'success' : 'warning' },
 		)

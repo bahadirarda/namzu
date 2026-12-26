@@ -3,6 +3,7 @@ import {
 	TERMINAL_LIMITS,
 	TERMINAL_METHODS,
 	TERMINAL_NOTIFICATIONS,
+	TERMINAL_SCREEN_METHOD,
 	type TerminalAttachResult,
 	type TerminalCreateSpec,
 	type TerminalDataNotification,
@@ -130,6 +131,15 @@ export class TerminalHostClient extends EventEmitter {
 		const notes = this.held.get(id) ?? []
 		this.held.delete(id)
 		for (const note of notes) this.onData(note)
+	}
+
+	/** The screen of a terminal and what follows it, without becoming a view or moving the stream. */
+	async screen(terminalId: string): Promise<TerminalAttachResult> {
+		return readTerminalAttach(
+			await this.transport.request(TERMINAL_SCREEN_METHOD, {
+				terminalId: readTerminalId(terminalId),
+			}),
+		)
 	}
 
 	async detach(terminalId: string, viewerId: string): Promise<void> {

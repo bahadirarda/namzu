@@ -38,6 +38,7 @@ import { readClipboardText } from '../integrations/clipboard/text-read.js'
 import { currentPathEnvironment } from '../integrations/clipboard/wsl.js'
 import type { UserCommand } from '../user-commands/store.js'
 import { ArmedWord } from './ArmedWord.js'
+import { ShortcutPanel } from './ShortcutPanel.js'
 import {
 	QUEUED_HINT,
 	type QueuedHintCount,
@@ -212,6 +213,8 @@ export interface ComposerProps {
 	readonly userCommands?: readonly UserCommand[]
 	/** The command vocabulary actually available in this session. */
 	readonly builtins?: readonly SlashCommand[]
+	/** How often each command or skill was used lately: the dropdown lists the used ones first. */
+	readonly commandUses?: ReadonlyMap<string, number>
 	readonly slashServers?: readonly string[]
 	/** Every tool server's name, read when `/mcp reconnect|enable|…` arguments are completed. */
 	readonly toolServerNames?: () => readonly string[]
@@ -250,6 +253,10 @@ export interface ComposerProps {
 	readonly commandRunning?: boolean
 	/** Set to whether the box has a use for Esc of its own, so the host leaves that press to it. */
 	readonly takesEscapeRef?: { current: boolean }
+	/** Set to whether the keys `?` shows are on screen: the next Esc only closes them. */
+	readonly shortcutsOpenRef?: { current: boolean }
+	/** Set to a read of whether `?` is the keys' own just now, so nothing else takes it as typing. */
+	readonly questionMarkRef?: { current: () => boolean }
 	/**
 	 * Say something to the operator that is not a message to the agent.
 	 *
@@ -276,6 +283,13 @@ export interface ComposerProps {
 	 * there is nothing in the box, or the box is not on screen.
 	 */
 	readonly clearDraftRef?: { current: (() => boolean) | null }
+	/**
+	 * Filled with whether the box holds something not sent yet: text, an attachment, a `!` line or
+	 * an open history search. A card that arrives meanwhile waits for the box (`card-gate.ts`).
+	 */
+	readonly inputHeldRef?: { current: (() => boolean) | null }
+	/** Told when that changes. */
+	readonly onInputHeldChange?: (held: boolean) => void
 	/** Step through the active model's published reasoning menu. */
 	readonly onStepReasoningEffort?: (direction: 'lower' | 'raise') => void
 	/** Open the complete text draft in an operator-owned external editor. */
@@ -471,6 +485,8 @@ export type SubmitMeta =
 			readonly literal?: true
 			/** The message is the launch's own, sent from the box: `!` and `/` are words in it. */
 			readonly words?: true
+			/** Sent by send-now: the reply is stopped as soon as it is handed over. */
+			readonly sendNow?: true
 	  }
 	| {
 			readonly source: 'keybinding'
@@ -841,6 +857,7 @@ export function Composer({
 	history,
 	userCommands = [],
 	builtins = CLI_LOCAL_COMMANDS,
+	commandUses,
 	slashServers,
 	toolServerNames,
 	scheduleJobNames,
@@ -853,11 +870,15 @@ export function Composer({
 	escapeInterrupts = false,
 	commandRunning = false,
 	takesEscapeRef,
+	shortcutsOpenRef,
+	questionMarkRef,
 	onNotice,
 	onFooterNotice,
 	onFooterNoticeRemove,
 	onClearedDraft,
 	clearDraftRef,
+	inputHeldRef,
+	onInputHeldChange,
 	onStepReasoningEffort,
 	onExternalEdit,
 	onToggleThinking,
@@ -938,8 +959,10 @@ export function Composer({
 	useEffect(
 		() => () => {
 			if (takesEscapeRef) takesEscapeRef.current = false
+			if (shortcutsOpenRef) shortcutsOpenRef.current = false
+			if (questionMarkRef) questionMarkRef.current = () => false
 		},
-		[takesEscapeRef],
+		[takesEscapeRef, shortcutsOpenRef, questionMarkRef],
 	)
 	// Vim keys (`tui.editorMode`). The machine's state is a ref the key handler reads and writes;
 	// `vimTick` redraws the box when it moves, and the host hears of the mode through
@@ -996,6 +1019,13 @@ export function Composer({
 	const verticalColumnRef = useRef<number | null>(null)
 	const killBufferRef = useRef('')
 	const [selected, setSelected] = useState<number>(0)
+	// Whether the keys `?` shows are open; the ref is what a key that follows at once reads.
+	const [shortcuts, setShortcutsState] = useState(false)
+	const shortcutsRef = useRef(false)
+	const setShortcuts = useCallback((open: boolean) => {
+		shortcutsRef.current = open
+		setShortcutsState(open)
+	}, [])
 	// Where the path starts whose completions Tab opened; no menu otherwise.
 	const [pathMenuAt, setPathMenuAtState] = useState<number | null>(null)
 	const pathMenuAtRef = useRef<number | null>(null)
@@ -1178,6 +1208,49 @@ export function Composer({
 			setMenuClosedFor(null)
 	}, [setMenuClosedFor, value])
 
+	// One clipboard read at a time. A second press while one is running is
+	// ignored, and Enter pressed meanwhile waits so the chip it would leave
+	// behind as text is not sent before the image exists. Several dropped files
+	// can load at once, so the reads are counted: the box waits for the last one.
+	const imageReadRef = useRef(false)
+	const imageReadsRef = useRef(0)
+	/** Moves when the box is cleared while files load: what they return then is dropped. */
+	const imageReadGenerationRef = useRef(0)
+	const [imageReading, setImageReading] = useState(false)
+	const setImageReads = (running: number): void => {
+		imageReadsRef.current = running
+		imageReadRef.current = running > 0
+		setImageReading(running > 0)
+	}
+	const markImageRead = (running: boolean): void => {
+		setImageReads(Math.max(0, imageReadsRef.current + (running ? 1 : -1)))
+	}
+	// Read from the refs the key handler writes, so a card arriving between a key and the next
+	// render still sees it.
+	const holdsInput = (): boolean =>
+		valueRef.current.length > 0 ||
+		attachmentsRef.current.length > 0 ||
+		shellRef.current ||
+		historySearchRef.current !== null ||
+		imageReadRef.current
+	if (inputHeldRef) inputHeldRef.current = holdsInput
+	const inputHeld =
+		value.length > 0 ||
+		attachments.length > 0 ||
+		shellMode ||
+		historySearch !== null ||
+		imageReading
+	useEffect(() => {
+		onInputHeldChange?.(inputHeld)
+	}, [inputHeld, onInputHeldChange])
+	useEffect(
+		() => () => {
+			if (inputHeldRef) inputHeldRef.current = null
+			onInputHeldChange?.(false)
+		},
+		[inputHeldRef, onInputHeldChange],
+	)
+
 	const searching = historySearch !== null && !escapeInterrupts
 	useEffect(() => {
 		onHistorySearchChange?.(searching)
@@ -1201,10 +1274,21 @@ export function Composer({
 	// window, not to navigation: slicing here made every later command
 	// unreachable no matter how many times the operator pressed Down.
 	const menuClosed = menuClosedFor === value
+	// The order stands while a command is being typed: a row must not move under the selection
+	// because a waiting command ran meanwhile, or a used skill arrived with its server.
+	const menuUsesRef = useRef(commandUses)
+	if (!value.startsWith('/'))
+		menuUsesRef.current =
+			commandUses &&
+			new Map(
+				[...commandUses].filter(([name]) =>
+					[...builtins, ...userCommands].some((command) => command.name === name),
+				),
+			)
 	const commandSuggestions =
 		plainText || shellMode || menuClosed || holdsWords()
 			? []
-			: matchSlashCommands(value, userCommands, builtins)
+			: matchSlashCommands(value, userCommands, builtins, undefined, menuUsesRef.current)
 	const argumentHint = plainText || shellMode ? undefined : argumentHintFor(value, userCommands)
 	const activeMention = activeFileMention(value, cursor)
 	const mentionSuggestions =
@@ -1505,10 +1589,14 @@ export function Composer({
 	if (clearDraftRef) {
 		clearDraftRef.current = () => {
 			if (hidden) return false
-			if (valueRef.current.length === 0 && attachmentsRef.current.length === 0 && !shellRef.current)
-				return false
+			const reading = imageReadRef.current
+			const held =
+				valueRef.current.length > 0 || attachmentsRef.current.length > 0 || shellRef.current
+			if (!held && !reading) return false
 			disarmClear()
-			clearToHistory()
+			// A file still loading is part of what is cleared, and so is an Enter waiting for it.
+			if (reading) cancelImageReads()
+			if (held) clearToHistory()
 			return true
 		}
 	}
@@ -1658,18 +1746,21 @@ export function Composer({
 		editBuffer(value, position, 'pasted')
 	}
 
-	// One clipboard read at a time. A second press while one is running is
-	// ignored, and Enter pressed meanwhile waits so the chip it would leave
-	// behind as text is not sent before the image exists.
-	const imageReadRef = useRef(false)
 	const deferredEnterRef = useRef<{ input: string; key: Key } | null>(null)
 	const keyHandlerRef = useRef<((input: string, key: Key, vimBypass?: boolean) => void) | null>(
 		null,
 	)
 	const lastEmptyPasteRef = useRef(0)
 
+	const cancelImageReads = (): void => {
+		imageReadGenerationRef.current += 1
+		deferredEnterRef.current = null
+		setImageReads(0)
+	}
+
 	const finishImageRead = (): void => {
-		imageReadRef.current = false
+		markImageRead(false)
+		if (imageReadRef.current) return
 		const deferred = deferredEnterRef.current
 		deferredEnterRef.current = null
 		if (deferred) keyHandlerRef.current?.(deferred.input, deferred.key)
@@ -1692,14 +1783,22 @@ export function Composer({
 	 * false for an empty bracketed paste: only the key falls back to the
 	 * clipboard's text, because only there did the terminal swallow a text paste.
 	 */
-	const pasteImageFromClipboard = (fromKey: boolean): void => {
-		if (imageReadRef.current) return
-		imageReadRef.current = true
+	const pasteImageFromClipboard = (fromKey: boolean, counted = false): void => {
+		// `counted`: a dropped file's read hands its own place over to the clipboard.
+		if (!counted) {
+			if (imageReadRef.current) return
+			markImageRead(true)
+		}
+		const generation = imageReadGenerationRef.current
+		const cleared = (): boolean => generation !== imageReadGenerationRef.current
 		const environment = currentPathEnvironment()
-		const slow = setTimeout(() => onNotice?.('Reading the clipboard...'), 300)
+		const slow = setTimeout(() => {
+			if (!cleared()) onNotice?.('Reading the clipboard...')
+		}, 300)
 		void (async () => {
 			try {
 				const read = await readClipboardImage()
+				if (cleared()) return
 				if (read.kind === 'image') {
 					attachImages([read.image])
 					return
@@ -1709,6 +1808,7 @@ export function Composer({
 					const loaded = paths
 						? await loadImageFiles(paths, imageFileDeps)
 						: ({ kind: 'text' } as const)
+					if (cleared()) return
 					if (!attachLoaded(loaded) && loaded.kind === 'text') {
 						onNotice?.("Could not read the copied image files. Paste the file's path instead.")
 					}
@@ -1720,6 +1820,7 @@ export function Composer({
 				}
 				if (fromKey) {
 					const text = await readClipboardText()
+					if (cleared()) return
 					if (text !== null) {
 						insertPastedText(text.replace(/\r\n?/g, '\n'))
 						return
@@ -1746,7 +1847,7 @@ export function Composer({
 				}
 			} finally {
 				clearTimeout(slow)
-				finishImageRead()
+				if (!cleared()) finishImageRead()
 			}
 		})()
 	}
@@ -1756,6 +1857,7 @@ export function Composer({
 	usePaste(
 		(text) => {
 			if (disabled || hidden) return
+			setShortcuts(false)
 			const normalized = text.replace(/\r\n?/g, '\n')
 			// A paste is input like any other key: it ends both Esc windows.
 			if (editPreviousTimerRef.current) setEditPreviousArmed(false)
@@ -1773,12 +1875,14 @@ export function Composer({
 			const paths = plainText ? null : parsePastedImagePaths(normalized, currentPathEnvironment())
 			if (paths) {
 				// Enter pressed while the files load waits, like a clipboard read.
-				imageReadRef.current = true
+				markImageRead(true)
 				// A macOS screenshot preview's file is gone once the preview closes. The path then
 				// names nothing, but the picture is still on the clipboard, so that is read instead.
 				let readClipboard = false
+				const generation = imageReadGenerationRef.current
 				void loadImageFiles(paths, imageFileDeps)
 					.then((loaded) => {
+						if (generation !== imageReadGenerationRef.current) return
 						if (attachLoaded(loaded)) return
 						if (
 							loaded.kind === 'text' &&
@@ -1791,13 +1895,10 @@ export function Composer({
 						insertPastedText(normalized)
 					})
 					.finally(() => {
-						if (readClipboard) {
-							// Keep a waiting Enter: the clipboard read's own finally releases it.
-							imageReadRef.current = false
-							pasteImageFromClipboard(false)
-						} else {
-							finishImageRead()
-						}
+						if (generation !== imageReadGenerationRef.current) return
+						// Keep a waiting Enter: the clipboard read's own finally releases it.
+						if (readClipboard) pasteImageFromClipboard(false, true)
+						else finishImageRead()
 					})
 				return
 			}
@@ -1999,6 +2100,19 @@ export function Composer({
 		return true
 	}
 
+	/** Whether `?` now would show or close the keys, rather than be written or end a command. */
+	const takesQuestionMark = (): boolean =>
+		!disabled &&
+		!hidden &&
+		!plainText &&
+		!shellRef.current &&
+		historySearchRef.current === null &&
+		valueRef.current.length === 0 &&
+		attachmentsRef.current.length === 0 &&
+		// A vim command half typed (`d`, `f`) has the next key.
+		!(vimOnRef.current && vimRef.current.pending.length > 0)
+	if (questionMarkRef) questionMarkRef.current = takesQuestionMark
+
 	const withKeyHandler = (handler: (input: string, key: Key, vimBypass?: boolean) => void) => {
 		const wrapped = (input: string, key: Key, vimBypass = false): void => {
 			handler(input, key, vimBypass)
@@ -2024,6 +2138,19 @@ export function Composer({
 			const argumentTab = key.tab && !key.ctrl && !key.meta
 			if (!argumentTab) clearArgumentCycle()
 			if (argumentMenuOpen && isAction('chat:cancel', input, key) && !escapeInterrupts) return
+			// `?` on an empty box shows the keys; `?` or Esc closes them, and any other key closes
+			// them and does what it always does. With text in the box it is just a character.
+			const toggles = input === '?' && !key.ctrl && !key.meta && takesQuestionMark()
+			const shortcutsWereOpen = shortcutsRef.current
+			if (shortcutsWereOpen) setShortcuts(false)
+			if (toggles || (shortcutsWereOpen && key.escape)) {
+				if (!shortcutsWereOpen) setShortcuts(true)
+				// A key used up here ends a chord and both Esc windows, as any other key does.
+				sendNowChordRef.current = false
+				if (editPreviousTimerRef.current) setEditPreviousArmed(false)
+				disarmClear()
+				return
+			}
 			if (key.return && imageReadRef.current) {
 				deferredEnterRef.current = { input, key }
 				return
@@ -2095,7 +2222,13 @@ export function Composer({
 			const liveCommandSuggestions =
 				plainText || shellRef.current || liveMenuClosed || holdsWords()
 					? []
-					: matchSlashCommands(valueRef.current, userCommands, builtins)
+					: matchSlashCommands(
+							valueRef.current,
+							userCommands,
+							builtins,
+							undefined,
+							menuUsesRef.current,
+						)
 			const liveMention = liveMenuClosed
 				? null
 				: activeFileMention(valueRef.current, cursorRef.current)
@@ -2256,7 +2389,7 @@ export function Composer({
 				vimStep(input, key, hasLiveSuggestions)
 			)
 				return
-			const submit = (mode: ComposerSubmitMode): boolean => {
+			const submit = (mode: ComposerSubmitMode, sendNow = false): boolean => {
 				const pastes = pasteStoreRef.current
 				// A held paste becomes its text; an image's marker stays where it was put.
 				const toMessage = (draft: string) => expandChips(draft, pastes)
@@ -2315,6 +2448,7 @@ export function Composer({
 					...(notTyped.length > 0 ? { notTyped } : {}),
 					...(literal ? { literal: true } : {}),
 					...(words ? { words: true } : {}),
+					...(sendNow ? { sendNow: true } : {}),
 				})
 				reset()
 				// The box is empty because of Enter: a `←` typed ahead of the reply must not leave it.
@@ -2340,7 +2474,7 @@ export function Composer({
 				// and leaves the reply alone.
 				const typed = valueRef.current.trim()
 				const isCommand = shellRef.current || (!holdsWords() && parseSlash(typed) !== null)
-				if (turnActive) submit('submit')
+				if (turnActive) submit('submit', true)
 				if (!(turnActive && isCommand)) onSendNow()
 				return
 			}
@@ -2956,6 +3090,15 @@ export function Composer({
 			queuedHintCount?.write(queuedHintEpisode.count)
 	}, [queuedHintEpisode, queuedHintCount])
 
+	// The keys are the empty box's: they go when it fills or another screen takes its place.
+	const shortcutsShown =
+		shortcuts && !disabled && !hidden && !shellMode && value.length === 0 && historySearch === null
+	if (shortcutsOpenRef) shortcutsOpenRef.current = shortcutsShown
+	const shortcutsStale = shortcuts && !shortcutsShown
+	useEffect(() => {
+		if (shortcutsStale) setShortcuts(false)
+	}, [shortcutsStale, setShortcuts])
+
 	if (takesEscapeRef) {
 		takesEscapeRef.current =
 			!disabled &&
@@ -2963,6 +3106,7 @@ export function Composer({
 			(historySearch !== null ||
 				suggestionKind !== null ||
 				argumentCycleRef.current !== null ||
+				shortcutsShown ||
 				shellMode)
 	}
 
@@ -3108,6 +3252,9 @@ export function Composer({
 					)}
 				</Box>
 			</Box>
+			{shortcutsShown ? (
+				<ShortcutPanel columns={terminal.columns ?? 80} rows={terminal.rows ?? 24} />
+			) : null}
 			{historySearch && historySearchQuery ? (
 				<Box paddingTop={1}>
 					<Text color={theme.text.muted}>

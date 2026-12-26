@@ -1,14 +1,18 @@
 import { useState } from 'react'
 import type { LiveAgentActivity } from '../shared/protocol.js'
+import { StopAllButton } from './stop-all-button.js'
 import { chipText } from './subagent-pane-model.js'
 
 /** "2 subagents working", above the composer: one opens its panel, several open a small list. */
 export function SubagentChip({
 	agents,
 	open,
+	stopAll,
 }: {
 	agents: readonly LiveAgentActivity[]
 	open: (child: string, title: string) => void
+	/** Stops every one of them; absent where agents cannot be stopped. */
+	stopAll?: () => Promise<unknown>
 }) {
 	const [list, setList] = useState(false)
 	if (agents.length === 0) return null
@@ -32,6 +36,9 @@ export function SubagentChip({
 				<span className="subagent-chip-dot" aria-hidden="true" />
 				{chipText(agents.length)}
 			</button>
+			{stopAll && (
+				<StopAllButton label="Stop all subagents in this conversation" onStopAll={stopAll} />
+			)}
 			{list && agents.length > 1 && (
 				<ul className="subagent-chip-list">
 					{agents.map((agent) => (

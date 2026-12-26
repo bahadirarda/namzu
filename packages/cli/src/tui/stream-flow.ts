@@ -23,7 +23,13 @@ import type { CodeFlow } from './code-highlight.js'
 import { openerLine } from './markdown-fence.js'
 import { codeChars } from './markdown-structure.js'
 import { inlineDisplaySpans, wrapSpans } from './markdown-wrap.js'
-import { LINE_SHAPES, openMarkersIn, parseMarkdown, scanBlockRanges } from './markdownParser.js'
+import {
+	LINE_SHAPES,
+	isMarkdownLang,
+	openMarkersIn,
+	parseMarkdown,
+	scanBlockRanges,
+} from './markdownParser.js'
 import type { BlockRange } from './markdownParser.js'
 import { terminalDisplayText } from './terminal-display.js'
 import type { MdBlockType, PrintedChunk, TranscriptMessage } from './types.js'
@@ -126,7 +132,7 @@ function withFlow(
 	let flow: CodeFlow = state.flow ?? { above: '', spent: 0, block: 0 }
 	const opener = chunk.join === 'code' ? `${chunk.fence ?? `\`\`\`${chunk.lang ?? ''}`}\n` : ''
 	const source = chunk.last === 'code' ? chunk.text.replace(/\n$/u, '') : chunk.text
-	const blocks = parseMarkdown(opener + source)
+	const blocks = parseMarkdown(opener + source, chunk.join === 'code' ? 'code' : undefined)
 	blocks.forEach((block, i) => {
 		if (block.type !== 'code') {
 			flow = { above: '', spent: flow.spent + codeChars(block), block: 0 }
@@ -159,6 +165,10 @@ function codeReady(
 		const lang = i === 0 && state.join === 'code' ? state.lang : fenceOf(tail, r).lang
 		// Every language is asked, so that every grammar starts to load.
 		if (!code.ready(lang)) ready = false
+		// A markdown fence may be drawn as what it holds, code blocks of its own included.
+		if (!isMarkdownLang(lang)) continue
+		for (const block of parseMarkdown(tail.slice(r.start, r.end)))
+			if (block.type === 'code' && !code.ready(block.lang)) ready = false
 	}
 	return ready
 }
@@ -326,6 +336,13 @@ export function freezeMore(
 			const open = 'none' as const
 			const lang = state.join === 'code' ? state.lang : undefined
 			const fence = state.join === 'code' ? state.fence : undefined
+			// A markdown fence that holds a table is drawn as what it holds, so the
+			// block before the next part is the last of those.
+			const continued = final === 0 && state.join === 'code'
+			const drawnLast =
+				r.kind === 'code' && !continued
+					? parseMarkdown(tail.slice(r.start, r.end)).at(-1)?.type
+					: undefined
 			chunks = [
 				...chunks,
 				withFlow(
@@ -334,7 +351,7 @@ export function freezeMore(
 						join: state.join,
 						...(lang !== undefined ? { lang } : {}),
 						...(fence !== undefined ? { fence } : {}),
-						last: TYPE_OF[r.kind],
+						last: drawnLast ?? TYPE_OF[r.kind],
 						open,
 					},
 					state,
@@ -356,6 +373,10 @@ export function freezeMore(
 			for (let n = 0; n < freezeLines; n++) cut += (lines[n] ?? '').length + 1
 			const { lang, fence } =
 				state.join === 'code' ? { lang: state.lang, fence: state.fence } : fenceOf(tail, last)
+			// A markdown fence becomes what it holds once it closes with a table in it,
+			// and the table may be the last thing to arrive: nothing of such a fence is
+			// printed as code before then.
+			if (state.join !== 'code' && isMarkdownLang(lang)) break
 			if (ctx.code && !ctx.code.ready(lang)) break
 			chunks = [
 				...chunks,

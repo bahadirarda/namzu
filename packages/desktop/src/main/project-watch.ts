@@ -1,6 +1,7 @@
 import { watch } from 'node:fs'
-import { lstat } from 'node:fs/promises'
-import { join, relative, sep } from 'node:path'
+import { lstat, readFile } from 'node:fs/promises'
+import { join, relative, resolve, sep } from 'node:path'
+import { conversationOfFilesId } from '../shared/conversation-files.js'
 import type { ProjectFilesChanged } from '../shared/protocol.js'
 import { confineProjectPath, isHiddenName } from './project-files.js'
 
@@ -16,6 +17,17 @@ function watchPath(path: string): boolean {
 			(segments.length === 2 && (gitEntry === 'head' || gitEntry === 'index'))
 		)
 	return !segments.some(isHiddenName)
+}
+
+/** Where a linked worktree keeps its HEAD and index: there `.git` is a file that names the place. */
+async function linkedGitDirectory(root: string): Promise<string | undefined> {
+	const link = join(root, '.git')
+	const info = await lstat(link).catch(() => undefined)
+	if (!info?.isFile() || info.size > 4096) return
+	const named = /^gitdir: (.+?)\r?\n?$/.exec(await readFile(link, 'utf8').catch(() => ''))?.[1]
+	if (!named) return
+	const directory = resolve(root, named)
+	return (await lstat(directory).catch(() => undefined))?.isDirectory() ? directory : undefined
 }
 
 type WatchDirectory = (
@@ -77,6 +89,10 @@ export class ProjectWatch {
 			const git = join(root, '.git')
 			if ((await lstat(git).catch(() => undefined))?.isDirectory()) directories.set('.git', git)
 		}
+		// Only a conversation's worktree: a project folder is watched as it always was.
+		const linked =
+			conversationOfFilesId(projectId) === undefined ? undefined : await linkedGitDirectory(root)
+		if (linked) directories.set('.git', linked)
 		if (generation !== this.generation) return
 		this.available = complete
 		for (const [folder, watcher] of this.watchers) {
@@ -89,7 +105,8 @@ export class ProjectWatch {
 			try {
 				const watcher = this.watchDirectory(
 					absolute,
-					{ recursive, persistent: false },
+					// Only HEAD and the index are read from a Git folder, so it is never walked.
+					{ recursive: recursive && folder !== '.git', persistent: false },
 					(event, name) => {
 						if (this.watchers.get(folder) !== watcher) return
 						const relative = this.platform === 'win32' ? name?.replaceAll('\\', '/') : name

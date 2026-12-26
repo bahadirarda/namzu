@@ -25,6 +25,7 @@ import {
 	Notification,
 	Tray,
 	WebContentsView,
+	webContents as allWebContents,
 	app,
 	clipboard,
 	crashReporter,
@@ -40,12 +41,16 @@ import {
 	session,
 	shell,
 	systemPreferences,
+	webFrameMain,
 } from 'electron'
 import type { MenuItemConstructorOptions } from 'electron'
+import { inWindowPoints, zoomedByKey } from '../shared/app-zoom.js'
 import { ATTACHMENT_PICKER_FILTERS, ATTACHMENT_PICKER_HINT } from '../shared/attachment-limits.js'
+import { readBrowserDataKinds } from '../shared/browser-data.js'
 import { type BrowserPaneRequest, readBrowserRequest } from '../shared/browser-pane.js'
 import type { ChangeScope } from '../shared/change-protocol.js'
-import type { CommitRequestView } from '../shared/commit-protocol.js'
+import type { CommandId } from '../shared/commands.js'
+import type { CommitRequestView, PrRequestView, PushTargetView } from '../shared/commit-protocol.js'
 import { COMPUTER_ICON_PREVIEW } from '../shared/computer-protocol.js'
 import { VIEWER_SCHEME } from '../shared/document-preview-protocol.js'
 import type { DocumentRuntimeRequest } from '../shared/document-runtime-protocol.js'
@@ -91,7 +96,9 @@ import type {
 	PalComputerInput,
 	PalCreateInput,
 	PermissionResponse,
+	PermissionView,
 	ProjectView,
+	TabMenuState,
 	WindowAppearance,
 	WindowAppearanceSetting,
 	WorkspaceAction,
@@ -135,9 +142,12 @@ import {
 	ownAppNamesWith,
 } from './brand.js'
 import { BringBack } from './bring-back.js'
+import { BrowserAllowedSites } from './browser-allowed-sites.js'
+import { browserDataSummary, clearBrowserData } from './browser-data.js'
 import {
 	AGENT_PERSISTENT_PARTITION,
 	BrowserPaneHost,
+	browserPartitions,
 	pageUserAgent,
 	pageViewPreferences,
 	partitionOf,
@@ -206,6 +216,7 @@ import { FolderAccess } from './folder-access.js'
 import { createFolderHooksReader, inspectFolderWithHooks } from './folder-hooks.js'
 import { type FolderPickerKind, createFolderPicker } from './folder-picker.js'
 import { humanComputer } from './host-computer.js'
+import { IDLE_UPDATE_SECONDS, IdleUpdate } from './idle-update.js'
 import { ConversationsInView } from './in-view.js'
 import {
 	installerRolledBack,
@@ -236,6 +247,8 @@ import {
 	furtherProjectFolders,
 	readNewProjectInput,
 } from './new-project-folders.js'
+import { windowsNotificationsBlocked } from './notification-permission.js'
+import { NotificationSounds } from './notification-sound.js'
 import { OpenIn, systemOpenInHost } from './open-in.js'
 import { Operator } from './operator.js'
 import {
@@ -307,12 +320,14 @@ import { selectRendererPage } from './renderer-page.js'
 import {
 	DESKTOP_BROWSER_PANE_CAPABILITY,
 	DESKTOP_BROWSER_PANE_NEW_TAB_CAPABILITY,
+	DESKTOP_BROWSER_PANE_PERSON_TABS_CAPABILITY,
 	DESKTOP_BROWSER_SIGN_IN_CAPABILITY,
 	DESKTOP_COMPUTER_FRAME_JPEG_CAPABILITY,
 	DESKTOP_MICROSOFT_SIGN_IN_CAPABILITY,
 	DESKTOP_PROJECT_THREADS_CAPABILITY,
 	DESKTOP_RETRY_LIVE_INPUT_CAPABILITY,
 	DESKTOP_SCHEDULE_CARD_CAPABILITY,
+	DESKTOP_SHELL_TAB_CAPABILITY,
 	DESKTOP_TOOL_SERVERS_CAPABILITY,
 	DESKTOP_WORKFLOWS_CAPABILITY,
 } from './required-extensions.js'
@@ -354,6 +369,7 @@ import { createSkillPathRegistry } from './skill-paths.js'
 import { SleepGuard } from './sleep-guard.js'
 import { createSmokeUpdateRequest } from './smoke-update-request.js'
 import { SnapshotFileStore } from './snapshot-file-store.js'
+import { SpellChecking } from './spell-check.js'
 import { splitRoom } from './split-room.js'
 import { nodeStateFs } from './state-store/node-fs.js'
 import { StateStore } from './state-store/store.js'
@@ -372,13 +388,15 @@ import {
 	HISTORY_BACK_MENU_ID,
 	HISTORY_FORWARD_MENU_ID,
 	SHOW_TABS_MENU_ID,
+	closeWindowMenuItem,
 	commandMenuKeys,
 	showTabsMenuItem,
 	tabMenuItems,
+	unlessPageKey,
 } from './tab-menu.js'
 import { TerminalHostClient } from './terminal-client.js'
 import { engineHost, findProgram, shellEnvironment } from './terminal-env.js'
-import { TerminalHub } from './terminal-hub.js'
+import { type ShellTabReading, TerminalHub } from './terminal-hub.js'
 import { TerminalTabStore } from './terminal-tab-store.js'
 import { productTitle, testProfileName } from './test-profile.js'
 import { ThreadMarkStore } from './thread-marks.js'
@@ -551,7 +569,8 @@ if (!app.requestSingleInstanceLock()) {
 }
 // Windows shows a notification only under the identity the installer registered for the app; without
 // this, a toast is dropped or credited to the runtime instead of Namzu.
-if (process.platform === 'win32') app.setAppUserModelId('ai.namzu.desktop')
+const APP_USER_MODEL_ID = 'ai.namzu.desktop'
+if (process.platform === 'win32') app.setAppUserModelId(APP_USER_MODEL_ID)
 // Set before the first session, so every page, frame and worker reads the same identity.
 app.userAgentFallback = pageUserAgent(app.userAgentFallback)
 
@@ -1110,7 +1129,11 @@ const command: RuntimeCommand = {
 			windows: browserPanes.size,
 			display: hasDisplay(process.platform, process.env),
 		})
-			? [DESKTOP_BROWSER_PANE_CAPABILITY, DESKTOP_BROWSER_PANE_NEW_TAB_CAPABILITY]
+			? [
+					DESKTOP_BROWSER_PANE_CAPABILITY,
+					DESKTOP_BROWSER_PANE_NEW_TAB_CAPABILITY,
+					DESKTOP_BROWSER_PANE_PERSON_TABS_CAPABILITY,
+				]
 			: []),
 		// This app draws the card for a job the model proposes.
 		DESKTOP_SCHEDULE_CARD_CAPABILITY,
@@ -1128,6 +1151,8 @@ const command: RuntimeCommand = {
 		DESKTOP_COMPUTER_FRAME_JPEG_CAPABILITY,
 		// This app names the tool servers a conversation is working without.
 		DESKTOP_TOOL_SERVERS_CAPABILITY,
+		// This app can show the screen of a shell tab the person has open.
+		DESKTOP_SHELL_TAB_CAPABILITY,
 		...(process.platform === 'darwin' ? [COMPUTER_ICON_PREVIEW] : []),
 		PLAN_APPROVAL_CAPABILITY,
 	],
@@ -1306,12 +1331,37 @@ function showConversationFromNotice(sessionId: string, task?: string): void {
 // An end-to-end run (never a packaged app) records each notification instead of showing it, so a
 // test can read what would have been shown and click it without a notification service.
 const noticeHook = !app.isPackaged && process.env.NAMZU_E2E_NOTICES === '1'
-const noticeLog: { title: string; body: string; silent: boolean }[] = []
+const noticeLog: {
+	title: string
+	body: string
+	silent: boolean
+	actions?: string[]
+	sound?: string
+}[] = []
+/** The sound files an end-to-end run would have played. */
+const soundLog: string[] = []
+const notificationSounds = new NotificationSounds({
+	platform: process.platform,
+	folder: join(app.getPath('userData'), 'notification-sounds'),
+	blocked: async () =>
+		process.platform === 'win32' && (await windowsNotificationsBlocked(APP_USER_MODEL_ID)),
+	// A test run records what it would play, and writes nothing into the person's Sounds.
+	...(noticeHook
+		? { launch: (_file: string, args: string[]) => void soundLog.push(args.at(-1) ?? '') }
+		: { librarySounds: join(app.getPath('home'), 'Library', 'Sounds') }),
+})
 const noticeClicks: (() => void)[] = []
+const noticeActions: (((index: number, left: boolean) => void) | undefined)[] = []
+/** The recorded notifications that were taken back, by their place in the log. */
+const noticeClosed: number[] = []
 if (noticeHook) {
 	const hooks = globalThis as unknown as Record<string, unknown>
 	hooks.__namzuNotices = noticeLog
 	hooks.__namzuNoticeClick = (index: number) => noticeClicks[index]?.()
+	hooks.__namzuNoticeAction = (index: number, action: number, left = false) =>
+		noticeActions[index]?.(action, left)
+	hooks.__namzuNoticesClosed = noticeClosed
+	hooks.__namzuSounds = soundLog
 }
 // Built before the operator that reports to it; every callback reads its state only when called.
 const notices = new SystemNotices({
@@ -1321,21 +1371,61 @@ const notices = new SystemNotices({
 	inView: conversationInView,
 	// A computer that cannot say counts as locked: the reply's words stay off the screen.
 	locked: () => !['active', 'idle'].includes(powerMonitor.getSystemIdleState(1)),
-	show: (payload, onClick) => {
+	show: (payload, onClick, onAction) => {
+		const chosen = settingsStore.get().notificationSound
+		const heard = payload.silent ? undefined : notificationSounds.forNotice(chosen)
 		if (noticeHook) {
-			noticeLog.push({ ...payload })
+			const index =
+				noticeLog.push({
+					...payload,
+					...(heard?.options.sound ? { sound: heard.options.sound } : {}),
+				}) - 1
+			heard?.after()
 			noticeClicks.push(onClick)
-			return undefined
+			noticeActions.push(onAction)
+			return { close: () => void noticeClosed.push(index) }
 		}
+		const { actions, ...shown } = payload
 		const notice = new Notification({
-			...payload,
+			...shown,
+			...heard?.options,
 			// Only the fixed fallback is the product's name; a project's name and a reply's preview are the person's words.
 			title: payload.title === 'Namzu' ? brandName() : payload.title,
+			// Where the system draws no buttons, a click still opens the conversation.
+			...(actions ? { actions: actions.map((text) => ({ type: 'button' as const, text })) } : {}),
 		})
 		notice.on('click', onClick)
+		// Timed out or put away: a yes pressed later, from the notification list, opens the card.
+		let left = false
+		let dismissed = false
+		if (onAction) {
+			notice.on('action', (event) => onAction(event.actionIndex, left || dismissed))
+		}
+		notice.on('close', (event) => {
+			if (event.reason === 'timedOut') left = true
+			// macOS gives no reason: there a close the app did not ask for is the person's.
+			if (event.reason === 'userCanceled' || (!event.reason && process.platform === 'darwin'))
+				dismissed = true
+		})
 		notice.show()
-		return { close: () => notice.close() }
+		heard?.after()
+		return { close: () => notice.close(), dismissed: () => dismissed }
 	},
+	requests: (id): PermissionView[] => operator.noticeRequests(id),
+	answer: (id, requestId, outcome): void => {
+		try {
+			operator.respondPermission(id, requestId, { outcome })
+		} catch (error) {
+			// Already answered or taken back: nothing to do. Anything else is shown on the card.
+			if (error instanceof ExpectedHostAnswer) return
+			diagnostics.record('ipc_failed', { operation: 'notice.answer', error })
+			showConversationFromNotice(id)
+		}
+	},
+	// A run of the agent's, or a Computer Use bar session that may click for the person.
+	computerInUse: () => computerRuns.length > 0 || working.bar?.holdsScreen() === true,
+	folder: (id): string | undefined => operator.folderOf(id),
+	appName: () => brandName(),
 	now: () => Date.now(),
 	// A run that records instead of showing cannot wait half a minute for a turn to count as long,
 	// nor three seconds for events to fold.
@@ -1355,7 +1445,7 @@ const notices = new SystemNotices({
 			question: settings.notifyQuestion,
 			failed: settings.notifyError,
 			finished: settings.notifyTaskComplete,
-			sound: settings.notificationSound === 'system',
+			sound: settings.notificationSound !== 'none',
 		}
 	},
 	projectName: (id): string | undefined => operator.projectNameOf(id),
@@ -1592,7 +1682,7 @@ const sleepLookEveryMs = Math.max(
 /** Whether a project has a terminal tab; set once the terminals exist, which need the operator first. */
 let terminalTabsOpen: (projectId: string) => boolean = () => false
 let terminalTabsInUse: (projectId?: string) => boolean = () => false
-let terminalProjectsWorking: () => string[] = () => []
+let terminalProjectsWorking: () => { projectId: string; folder?: string }[] = () => []
 
 /** Counts the writes of `projects.json`, so one made off the thread never replaces a later one. */
 let projectListWrites = 0
@@ -1722,11 +1812,13 @@ const operator = new Operator(
 			showItemInFolder: (path) => shell.showItemInFolder(path),
 			openPath: (path) => shell.openPath(path),
 		}),
+		() => settingsStore.get().openFilesIn,
 	),
 	folderTrustGuard,
 	// A host that drops under an open conversation is reopened once, without a click.
 	{
 		screenTaskFullAccess: () => settingsStore.get().screenTaskFullAccess,
+		commitInstructions: () => settingsStore.get().commitInstructions,
 		previewApplicationIcon: async (id, point) =>
 			(await working.bar?.previewApplicationIcon(id, point)) === true,
 		environment: {
@@ -1741,7 +1833,15 @@ const operator = new Operator(
 		autoReconnect: true,
 		terminalsOpen: (projectId: string): boolean => terminalTabsOpen(projectId),
 		terminalsInUse: (projectId?: string): boolean => terminalTabsInUse(projectId),
-		terminalsWorking: (): string[] => terminalProjectsWorking(),
+		terminalsWorking: () => terminalProjectsWorking(),
+		closeTerminalsIn: async (folder: string, conversationId: string) => {
+			const tabs = await terminals.closeIn(folder, conversationId)
+			if (tabs.length > 0) workspace.retireTabs(tabs)
+		},
+		terminalOpenIn: (folder: string): boolean => terminals.openIn(folder),
+		handTerminals: (from: string, to: string) => terminals.hand(from, to),
+		readShellTab: (input): Promise<ShellTabReading> => terminals.readShell(input),
+		checkTerminalFolders: () => terminals.checkFolders(),
 		threadWorkChanged: () => sleepGuard.update(),
 		scheduledRunsWorking: () => scheduledRunsWorking,
 		threadNews: new ThreadNewsStore(join(app.getPath('userData'), 'thread-news.json'), (error) =>
@@ -1855,6 +1955,17 @@ const operator = new Operator(
 				diagnostics.record('ipc_failed', { operation: `allowedApps.${operation}`, error }),
 		}),
 		ownAppNames,
+		forgetReadPages: (origin) => {
+			for (const pane of browserPanes.values()) pane.releaseReadTabs(origin)
+		},
+		allowedSites: new BrowserAllowedSites({
+			file: join(app.getPath('userData'), 'browser-allowed-sites.json'),
+			onError: (error, operation) =>
+				diagnostics.record('ipc_failed', {
+					operation: `allowedSites.${operation}`,
+					error,
+				}),
+		}),
 		applyPreferences: (patch) => {
 			settingsStore.set(patch)
 		},
@@ -2208,6 +2319,12 @@ const settingsStore = new DesktopSettingsStore({
 						diagnostics.record('ipc_failed', { operation: 'clearBrowserSignIns', error }),
 					)
 		if (settings.commandShortcuts !== previous.commandShortcuts) refreshCommandMenu?.()
+		if (settings.spellCheck !== previous.spellCheck) spellChecking.apply()
+		// A sound is heard as it is chosen.
+		if (settings.notificationSound !== previous.notificationSound)
+			notificationSounds.play(settings.notificationSound)
+		if (settings.appZoom !== previous.appZoom)
+			for (const [, window] of windows.entries()) applyAppZoom(window)
 		osRowsChanged(settings, previous)
 		if (settings.retrustOnConfigChange && !previous.retrustOnConfigChange)
 			void operator
@@ -2221,6 +2338,9 @@ const settingsStore = new DesktopSettingsStore({
 		}),
 	onDamaged: (movedAside) => noteDamagedFile('settings', movedAside),
 })
+const spellChecking = new SpellChecking(() => settingsStore.get().spellCheck)
+// Registered before the app is ready, so no window's session is missed.
+app.on('session-created', (made) => spellChecking.add(made))
 const projectSettingsStore = new ProjectSettingsStore({
 	file: join(app.getPath('userData'), 'project-settings.json'),
 	onChange: (projectId, settings) => {
@@ -2467,6 +2587,34 @@ async function shareKeepAwake(values: Record<string, boolean>, onlyUnsaved = fal
 		diagnostics.record('ipc_failed', { operation: 'keepAwake', error })
 	}
 }
+function applyAppZoom(window: BrowserWindow): void {
+	if (window.isDestroyed()) return
+	window.webContents.setZoomFactor(settingsStore.get().appZoom / 100)
+}
+/**
+ * A zoom key. In one of Namzu's windows it moves the saved zoom; in another page that has the
+ * keys, such as a site in the Browser pane, it zooms that page as it always did.
+ */
+function zoomKey(step: 'in' | 'out' | 'reset'): void {
+	const focused = allWebContents.getFocusedWebContents()
+	if (!focused) return
+	const own = windows
+		.entries()
+		.some(([, window]) => !window.isDestroyed() && window.webContents === focused)
+	if (!own) {
+		focused.setZoomLevel(
+			step === 'reset' ? 0 : focused.getZoomLevel() + (step === 'in' ? 0.5 : -0.5),
+		)
+		return
+	}
+	try {
+		settingsStore.set({
+			appZoom: step === 'reset' ? 100 : zoomedByKey(settingsStore.get().appZoom, step),
+		})
+	} catch (error) {
+		diagnostics.record('ipc_failed', { operation: 'setSettings', error })
+	}
+}
 let revertingLoginItem = false
 function osRowsChanged(settings: DesktopSettings, previous: DesktopSettings): void {
 	// The put-back after a refusal is not a new request: it must not wipe the refusal line.
@@ -2646,8 +2794,21 @@ function runMenuCommand(command: MenuCommand): void {
 }
 /** Whether each window can go back or forward, as it last said. */
 const historyStates = new Map<string, { back: boolean; forward: boolean }>()
+/** What each window last said its File menu can close and step through. */
+const tabMenuStates = new Map<string, TabMenuState>()
+/** The File menu as it was last built, so it is built again only when that answer changes. */
+let tabMenuBuilt = ''
+function tabMenuState(): TabMenuState {
+	const open = windows.entries()
+	const target = pickWindowTarget(open, windowFocusOrder, workspace.pendingNativeWindows())
+	const id = open.find(([, window]) => window === target)?.[0] ?? ''
+	return tabMenuStates.get(id) ?? { several: false }
+}
 /** The Back and Forward rows answer for the window a command would go to. */
 function applyHistoryMenu(): void {
+	// Only a Mac shows the native File menu; its rows come and go with the tabs of that window.
+	if (process.platform === 'darwin' && JSON.stringify(tabMenuState()) !== tabMenuBuilt)
+		refreshCommandMenu?.()
 	const menu = Menu.getApplicationMenu()
 	const back = menu?.getMenuItemById(HISTORY_BACK_MENU_ID)
 	const forward = menu?.getMenuItemById(HISTORY_FORWARD_MENU_ID)
@@ -2845,6 +3006,9 @@ async function osState(): Promise<OsState> {
 				: {}),
 		},
 		...(meteredWatch.available() ? { metered: { state: meteredWatch.state() } } : {}),
+		...(process.platform === 'win32' && (await windowsNotificationsBlocked(APP_USER_MODEL_ID))
+			? { notificationsBlocked: true as const }
+			: {}),
 	}
 }
 const voiceInput = new VoiceInputManager({
@@ -2955,6 +3119,8 @@ const sendTerminalEvent = (windowId: string, event: TerminalEvent): void => {
 }
 const terminals = new TerminalHub({
 	projectHost: (projectId) => operator.terminalHost(projectId),
+	folderPresent: (folder) => existsSync(folder),
+	folderGone: (conversationId): void => operator.noteWorktreeGone(conversationId),
 	createClient: (connection) => new TerminalHostClient(connection),
 	settings: () => settingsStore.get(),
 	shellEnvironment: () => shellEnvironment(),
@@ -3100,14 +3266,19 @@ function register(): void {
 		['pickAttachments', 0],
 		['addAttachments', 0],
 		['removeAttachment', 0],
+		['replaceAttachment', 0],
 		['moveAttachments', 0],
 		['send', 0],
 		['sendCurrent', 0],
+		['restoreWorktree', 0],
+		['continueInWorktree', 0],
+		['spokenWorktree', 0],
 		['retryTurn', 0],
 		['retryLastTurn', 0],
 		['stopHandoff', 0],
 		['continueWithoutReply', 0],
 		['reopenLastMessage', 0],
+		['takeBackMessage', 0],
 		['undoTurn', 0],
 		['rewindCode', 0],
 		['compactConversation', 0],
@@ -3143,12 +3314,14 @@ function register(): void {
 		'renameConversation',
 		'setConversationPinned',
 		'forkConversation',
+		'continueInWorktree',
 		'conversationMarkdown',
 		// An archived conversation is read with no tab anywhere.
 		'earlierHistory',
 		'wholeMessage',
 	])
 	const globalWrites = new Set([
+		'deleteWorktree',
 		'openControlBar',
 		'voiceModelAction',
 		'macHelperPermissions',
@@ -3319,29 +3492,50 @@ function register(): void {
 		closeTimers.delete(id)
 		finishWindowClose(id, window)
 	})
+	const bringForward = (windowId: string | undefined) => {
+		const target = windows.entries().find(([id]) => id === windowId)?.[1]
+		if (!target || target.isDestroyed()) return
+		if (target.isMinimized()) target.restore()
+		if (!target.isVisible()) target.show()
+		target.focus()
+	}
 	handleWindow('workspaceAction', async ({ id, window }, action: WorkspaceAction) => {
 		if (!action || typeof action !== 'object') throw new Error('Invalid workspace action.')
 		if (action.kind === 'reopen') {
 			const owner = await workspace.reopen(id, (tabId, alreadyOpen) =>
 				operator.admitClosedConversation(tabId, alreadyOpen),
 			)
-			const target = windows.entries().find(([windowId]) => windowId === owner)?.[1]
-			if (target && !target.isDestroyed()) {
-				if (target.isMinimized()) target.restore()
-				if (!target.isVisible()) target.show()
-				target.focus()
-			}
+			bringForward(owner)
 			return workspace.view(id)
 		}
-		if (action.kind === 'detach') {
-			const bounds = clampWorkspaceBounds(
-				action.bounds ?? {
+		/** Where a window made from this one goes: a step down and to the right of it. */
+		const beside = (asked?: WorkspaceWindowBounds) =>
+			clampWorkspaceBounds(
+				asked ?? {
 					...window.getBounds(),
 					x: window.getBounds().x + 40,
 					y: window.getBounds().y + 40,
 				},
 				screen.getAllDisplays().map((display) => display.workArea),
 			)
+		if (action.kind === 'open-window') {
+			// Held elsewhere: that window comes forward and shows it, as for a clicked notification.
+			if (locateWorkspaceTab(workspace.snapshot(), action.tabId)) {
+				showConversationFromNotice(action.tabId)
+				return workspace.view(id)
+			}
+			const bounds = beside()
+			const destination = workspace.openWindowFor(id, action.tabId, bounds)
+			try {
+				await createWindow(destination, bounds)
+			} catch (error) {
+				workspace.discardWindow(destination)
+				throw error
+			}
+			return workspace.view(id)
+		}
+		if (action.kind === 'detach') {
+			const bounds = beside(action.bounds)
 			const transfer = workspace.beginDetach(id, action.tabId, action.sourceGroupId, bounds)
 			watchTransfer(transfer.id)
 			try {
@@ -3590,6 +3784,40 @@ function register(): void {
 	})
 	handle('startNewTrustedFolders', () => engineTrustList.startNewList())
 	handle('openMicrophoneSettings', openMicrophoneSettings)
+	handle('saveNotificationSound', (bytes: unknown) =>
+		notificationSounds.save(bytes, settingsStore.get().notificationSound),
+	)
+	const browsedNow = () => {
+		const used = new Set<Electron.Session>()
+		for (const host of browserPanes.values())
+			for (const owned of host.sessionsInUse((sessionId) => operator.isWorking(sessionId)))
+				used.add(owned)
+		return used
+	}
+	const browserData = () => {
+		const used = browsedNow()
+		const all = browserPartitions().map((partition) => session.fromPartition(partition))
+		return {
+			free: all.filter((owned) => !used.has(owned)),
+			held: all.filter((owned) => used.has(owned)).length,
+		}
+	}
+	// What the dialog said would stay, stays, also where the work ended before the press.
+	const heldAtAsking = new Map<string, Set<Electron.Session>>()
+	handleWindow('browserData', ({ id }) => {
+		heldAtAsking.set(id, browsedNow())
+		return browserDataSummary(browserData())
+	})
+	handleWindow('clearBrowserData', ({ id }, kinds: unknown) =>
+		clearBrowserData(
+			browserData(),
+			readBrowserDataKinds(kinds),
+			(owned) => !heldAtAsking.get(id)?.has(owned) && !browsedNow().has(owned),
+		),
+	)
+	handle('openNotificationSettings', async () => {
+		if (process.platform === 'win32') await shell.openExternal('ms-settings:notifications')
+	})
 	handleWindow('takePendingEntries', ({ id }, only: unknown) =>
 		pendingEntries.take(Date.now(), id, only === 'computerUse'),
 	)
@@ -3603,6 +3831,12 @@ function register(): void {
 	})
 	handleWindow('setHistoryState', ({ id }, back: unknown, forward: unknown) => {
 		historyStates.set(id, { back: back === true, forward: forward === true })
+		applyHistoryMenu()
+	})
+	handleWindow('setTabMenuState', ({ id }, state: unknown) => {
+		const said = (state ?? {}) as Partial<TabMenuState>
+		const close = (['tab', 'conversation', 'terminal'] as const).find((kind) => kind === said.close)
+		tabMenuStates.set(id, { ...(close ? { close } : {}), several: said.several === true })
 		applyHistoryMenu()
 	})
 	handle('takeScheduledRunNotices', (handled: unknown) => {
@@ -3673,6 +3907,7 @@ function register(): void {
 	handleWindow('detachTerminal', ({ id: windowId }, tabId: string, viewerId: string) =>
 		terminals.detach(tabId, viewerId, windowId),
 	)
+	handleWindow('showTerminal', (_context, tabId: string) => terminals.shown(tabId))
 	handleWindow('writeTerminal', ({ id: windowId }, tabId: string, viewerId: string, data: string) =>
 		terminals.write(tabId, viewerId, windowId, data),
 	)
@@ -4681,6 +4916,11 @@ function register(): void {
 		operator.usageReport(id, days, groupBy),
 	)
 	handle('commitPreview', (id: string, paths: string[]) => operator.commitPreview(id, paths))
+	handle('pushBranch', (id: string, target: PushTargetView) => operator.pushBranch(id, target))
+	handle('pullRequestPreview', (id: string) => operator.pullRequestPreview(id))
+	handle('createPullRequest', (id: string, request: PrRequestView) =>
+		operator.createPullRequest(id, request),
+	)
 	handle('commit', (id: string, request: CommitRequestView) => operator.commit(id, request))
 	handle('startMcpSignIn', (projectId: string, name: unknown) =>
 		operator.startMcpSignIn(projectId, name, openExternal),
@@ -4766,15 +5006,24 @@ function register(): void {
 			const page = readPageId(pageId)
 			const b = readBounds(bounds)
 			if (!window || !id || !page || !b || !extensionUi) return { ok: false, reason: 'refused' }
-			return extensionUi.show(window, id, page, b)
+			return extensionUi.show(
+				window,
+				id,
+				page,
+				inWindowPoints(b, window.webContents.getZoomFactor()),
+			)
 		},
 	)
-	handle('extensionPageBounds', (extensionId: unknown, pageId: unknown, bounds: unknown) => {
-		const id = readExtensionId(extensionId)
-		const page = readPageId(pageId)
-		const b = readBounds(bounds)
-		if (id && page && b) extensionUi?.setBounds(id, page, b)
-	})
+	handleWindow(
+		'extensionPageBounds',
+		({ window }, extensionId: unknown, pageId: unknown, bounds: unknown) => {
+			const id = readExtensionId(extensionId)
+			const page = readPageId(pageId)
+			const b = readBounds(bounds)
+			if (window && id && page && b)
+				extensionUi?.setBounds(id, page, inWindowPoints(b, window.webContents.getZoomFactor()))
+		},
+	)
 	handle('extensionPageClose', (extensionId: unknown, pageId: unknown) => {
 		const id = readExtensionId(extensionId)
 		const page = readPageId(pageId)
@@ -4827,6 +5076,7 @@ function register(): void {
 	)
 	handle('projectReview', (id: string, target: unknown) => operator.projectReview(id, target))
 	handle('projectChanges', (id: string) => operator.projectChanges(id))
+	handle('projectBlame', (id: string, path: string) => operator.projectBlame(id, path))
 	handle('projectDiff', (id: string, path: string) => operator.projectDiff(id, path))
 	handle('projectCompare', (id: string, request: unknown) => operator.projectCompare(id, request))
 	handle('projectIndexChanges', (id: string, scope: ChangeScope) =>
@@ -4838,6 +5088,7 @@ function register(): void {
 	handle('projectChange', (id: string, request: unknown) =>
 		operator.projectChange(id, request, (file) => shell.trashItem(file)),
 	)
+	handle('projectInitRepository', (id: string) => operator.projectInitRepository(id))
 	handleWindow('watchProjectFiles', ({ id, window }, projectId?: unknown, folders?: unknown) => {
 		if (projectId !== undefined && (typeof projectId !== 'string' || !Array.isArray(folders)))
 			return
@@ -4862,6 +5113,16 @@ function register(): void {
 		operator.listProjectDirectory(id, dir),
 	)
 	handle('projectFileIndex', (id: string) => operator.projectFileIndex(id))
+	// One search of file text per window: a newer one, or an empty one, ends the one before it.
+	const textSearches = new Map<string, AbortController>()
+	handleWindow('searchProjectText', ({ id }, projectId: string, query: string) => {
+		textSearches.get(id)?.abort()
+		const search = new AbortController()
+		textSearches.set(id, search)
+		return operator.searchProjectText(projectId, query, search.signal).finally(() => {
+			if (textSearches.get(id) === search) textSearches.delete(id)
+		})
+	})
 	handle('readProjectFile', (id: string, path: string) => operator.readProjectFile(id, path))
 	handle('writeProjectFile', (id: string, path: string, contents: string, revision: string) =>
 		operator.writeProjectFile(id, path, contents, revision),
@@ -4869,12 +5130,15 @@ function register(): void {
 	handle('readProjectDocument', (id: string, path: string) =>
 		operator.readProjectDocument(id, path),
 	)
+	handle('readProjectArchive', (id: string, path: string) => operator.readProjectArchive(id, path))
 	handle('printDocumentPages', (name: unknown, pages: unknown) => printDocumentPages(name, pages))
 	handle('readSessionOutput', (id: string, path: string) => operator.readSessionOutput(id, path))
-	handleWindow('browserPane', ({ id }, sessionId: string, request: BrowserPaneRequest) => {
+	handleWindow('browserPane', ({ id, window }, sessionId: string, request: BrowserPaneRequest) => {
 		const host = browserPanes.get(id)
 		if (!host) throw new ExpectedHostAnswer('The browser is not available here.')
-		const read = readBrowserRequest(request)
+		let read = readBrowserRequest(request)
+		if (read.kind === 'place' && read.bounds && window)
+			read = { ...read, bounds: inWindowPoints(read.bounds, window.webContents.getZoomFactor()) }
 		// The person's take-over and hand-back go through the relay, which tells the engine.
 		if (read.kind === 'takeover') agentPaneRelay.takeOver(sessionId, read.tabId)
 		else if (read.kind === 'handback') agentPaneRelay.handBack(sessionId, read.tabId)
@@ -4953,7 +5217,7 @@ function register(): void {
 	)
 	handle('openArchivedConversation', (id: string) => operator.openArchivedConversation(id))
 	handle('deleteConversation', (id: string, options?: unknown) =>
-		operator.deleteConversation(id, stopFirst(options)),
+		operator.deleteConversation(id, deleteOptions(options)),
 	)
 	handle('restoreConversation', (sessionId: string) => operator.restoreConversation(sessionId))
 	handle('openPal', (id: string) => operator.openPal(id))
@@ -5313,12 +5577,24 @@ function register(): void {
 	handle('olderConversations', (id: string, load?: boolean) =>
 		operator.olderConversations(id, load === true),
 	)
-	handleWindow('newConversation', async ({ id: windowId }, id: string) => {
+	handle('restoreWorktree', (sessionId: string) => operator.restoreWorktree(sessionId))
+	handle('continueInWorktree', (sessionId: string) => operator.continueInWorktree(sessionId))
+	handle('worktreeInventory', () => operator.worktreeInventory())
+	handle('deleteWorktree', (id: unknown, path: unknown, token: unknown) =>
+		operator.deleteWorktree(id, path, token),
+	)
+	handle('worktreeSetup', (id: unknown, command?: unknown) => operator.worktreeSetup(id, command))
+	handle('spokenWorktree', (sessionId: string, request: unknown) =>
+		operator.spokenWorktree(sessionId, request),
+	)
+	handleWindow('newConversation', async ({ id: windowId }, id: string, options?: unknown) => {
 		const before = workspace.view(windowId)
 		const groupId =
 			before.layout.windows.find((item) => item.id === windowId)?.focusedGroupId ??
 			before.homeGroupId
-		const conversation = await operator.newConversation(id)
+		const conversation = await operator.newConversation(id, {
+			worktree: (options as { worktree?: unknown } | undefined)?.worktree,
+		})
 		workspace.open(windowId, conversation.id, groupId)
 		return conversation
 	})
@@ -5450,8 +5726,11 @@ function register(): void {
 	handle('locateFiles', (owner: string, paths: string[]) => operator.locateFiles(owner, paths))
 	handle('attachFileCopy', (owner: string, path: string) => operator.attachFileCopy(owner, path))
 	handle('removeAttachment', (owner: string, id: string) => operator.removeAttachment(owner, id))
-	handle('moveAttachments', (owner: string, target: string) =>
-		operator.moveAttachments(owner, target),
+	handle('replaceAttachment', (owner: string, id: string, file: AttachmentInput, notes?: string) =>
+		operator.replaceAttachment(owner, id, file, notes),
+	)
+	handle('moveAttachments', (owner: string, target: string, words?: string) =>
+		operator.moveAttachments(owner, target, words),
 	)
 	handle('send', (id: string, prompt: string, options?: DesktopSendOptions) =>
 		operator.send(id, prompt, options),
@@ -5471,6 +5750,7 @@ function register(): void {
 	handle('retryLastTurn', (id: string) => operator.retryLastTurn(id))
 	handle('stopHandoff', (id: string) => operator.stopHandoff(id))
 	handle('continueWithoutReply', (id: string) => operator.continueWithoutReply(id))
+	handle('takeBackMessage', (id: string) => operator.takeBack(id))
 	handle('reopenLastMessage', (id: string, messageId: string) =>
 		operator.reopenLastMessage(id, messageId),
 	)
@@ -5535,6 +5815,15 @@ function register(): void {
 	handle('updateQueued', (id: string, itemId: string, prompt: string, command?: boolean) =>
 		operator.updateQueued(id, itemId, prompt, command),
 	)
+	handleWindow(
+		'holdQueued',
+		({ id }, sessionId: string, itemId: string, held: boolean, unsaved?: boolean) => {
+			// Only taking a hold asks for the conversation: its tab may have moved by the time the
+			// editor lets go, and the ledger releases only what this window holds.
+			if (held === true) workspace.assertOwner(id, sessionId)
+			operator.holdQueued(id, sessionId, itemId, held === true, unsaved === true)
+		},
+	)
 	handle('sendNow', (id: string, itemId?: string) => operator.sendNow(id, itemId))
 	handle('resumeQueued', (id: string) => operator.resumeQueued(id))
 	handle('runInBackground', (id: string, itemId?: string) => operator.runInBackground(id, itemId))
@@ -5551,6 +5840,8 @@ function register(): void {
 	handle('revokeComputerApp', (id: string, app: string) => operator.revokeComputerApp(id, app))
 	handle('computerAllowedApps', () => operator.alwaysAllowedApps())
 	handle('removeComputerAllowedApp', (app: unknown) => operator.removeAlwaysAllowedApp(app))
+	handle('browserAllowedSites', () => operator.alwaysAllowedSites())
+	handle('removeBrowserAllowedSite', (origin: unknown) => operator.removeAlwaysAllowedSite(origin))
 	handle('removeConversationAllow', (id: string, key: string) =>
 		operator.removeConversationAllow(id, key),
 	)
@@ -5672,6 +5963,8 @@ async function createWindow(
 			window.setTitle(appTitle)
 		})
 	applyWindowMode(window, readWindowMode(viewState, windowId))
+	// A load brings its own zoom with it; the saved one is put on the page each time.
+	window.webContents.on('did-finish-load', () => applyAppZoom(window))
 	const paneHost = new BrowserPaneHost({
 		window,
 		createView: (partition, popup) =>
@@ -5721,6 +6014,7 @@ async function createWindow(
 			},
 		},
 		sessionOf: (partition) => session.fromPartition(partition),
+		frameOf: (processId, routingId) => webFrameMain.fromId(processId, routingId),
 		workFolder: (sessionId) => operator.browserWorkFolder(sessionId),
 		caseless: process.platform === 'win32',
 		cookieScope: () => settingsStore.get().browserCookies,
@@ -5850,8 +6144,11 @@ async function createWindow(
 		bringBack.focused()
 		applyHistoryMenu()
 	})
-	// A page loaded anew says again what it shows; one that is gone shows nothing.
-	const showsNothing = () => conversationsShown.forget(windowId)
+	// A page loaded anew says again what it shows; one that is gone shows nothing and edits nothing.
+	const showsNothing = () => {
+		conversationsShown.forget(windowId)
+		operator.releaseQueueHolds(windowId)
+	}
 	window.webContents.on('did-navigate', showsNothing)
 	window.webContents.on('render-process-gone', showsNothing)
 	// Moving between two windows blurs one before the other focuses: look again once it has settled.
@@ -5864,6 +6161,14 @@ async function createWindow(
 	window.on('focus', tellActive)
 	window.on('blur', tellActive)
 	window.webContents.on('did-finish-load', tellActive)
+	// In full screen a Mac draws no traffic lights, so the header's buttons take their place.
+	const tellFullScreen = () => {
+		if (!window.isDestroyed())
+			window.webContents.send('namzu:window-full-screen', window.isFullScreen())
+	}
+	window.on('enter-full-screen', tellFullScreen)
+	window.on('leave-full-screen', tellFullScreen)
+	window.webContents.on('did-finish-load', tellFullScreen)
 	window.on('show', () => attention.refresh())
 	window.on('restore', () => attention.refresh())
 	const saveBounds = () => {
@@ -5946,9 +6251,10 @@ async function createWindow(
 		browserPanes.delete(windowId)
 		paneWindows.delete(windowId)
 		releaseAwake((_sessionId, hold) => hold.windowId === windowId)
-		conversationsShown.forget(windowId)
+		showsNothing()
 		windows.remove(windowId)
 		historyStates.delete(windowId)
+		tabMenuStates.delete(windowId)
 		quickDestinations.delete(windowId)
 		// What this window still had of Quick Entry shows in the one in front, or in the next opened.
 		if (pendingEntries.release(windowId)) {
@@ -6222,6 +6528,17 @@ async function answerAboutUpdates(): Promise<void> {
 	else if (choice === 'keep-running' && updates.state.status === 'ready') updates.cancel()
 	else if (choice === 'programs') openUpdateSettings()
 }
+/** Whether any window's message box holds words or files; a window that does not answer is taken to. */
+async function unsentOnScreen(): Promise<boolean> {
+	const expression = `[...document.querySelectorAll('.composer-input')].some((box) => box.value?.trim()) || document.querySelector('.composer-wrap .attachment-list li') !== null`
+	const answers = await Promise.all(
+		windows
+			.entries()
+			.filter(([, window]) => !window.isDestroyed())
+			.map(([, window]) => askPage(window, expression, true)),
+	)
+	return answers.some((answer) => answer !== false)
+}
 /** Settings on the update page, in the window in front; one opened for it goes there too. */
 function openUpdateSettings(): void {
 	runMenuCommand('open-updates')
@@ -6472,6 +6789,51 @@ const updates: UpdateController = new UpdateController({
 					)[updateFailureClass(details?.error).kind],
 					detail: updateFailureDetail(details?.stage, details?.error),
 				}),
+})
+/** What keeps a restart nobody asked for away, beside what every restart waits for. */
+async function heldForIdle(): Promise<boolean> {
+	// The windows are asked first: what follows is read at the moment of the answer.
+	return (
+		(await unsentOnScreen()) ||
+		operator.holdsIdleRestart ||
+		localSpeech.downloadingModel ||
+		localListening.downloadingModel ||
+		[...browserPanes.values()].some((host) => host.downloading())
+	)
+}
+const idleUpdate = new IdleUpdate({
+	enabled: () => settingsStore.get().installUpdatesWhenIdle,
+	state: () => {
+		const state = updates.state
+		return {
+			// Only a copy that is here: fetching is left to the download choices.
+			ready: state.status === 'ready' && !updates.needsDownload,
+			failed: state.status === 'ready' && state.error !== undefined,
+		}
+	},
+	idleSeconds: () => powerMonitor.getSystemIdleTime(),
+	// Looked at before anything is asked for, so nothing is left waiting on the screen.
+	blocked: async () => {
+		await lookBeforeRestart()
+		return updates.blockers().length > 0 || (await heldForIdle())
+	},
+	install: async () => {
+		const state = updates.state
+		const asked = state.status === 'ready' && state.waiting !== undefined
+		const result = await updates.install(
+			{},
+			async () =>
+				!(await heldForIdle()) &&
+				updates.blockers().length === 0 &&
+				settingsStore.get().installUpdatesWhenIdle &&
+				powerMonitor.getSystemIdleTime() >= IDLE_UPDATE_SECONDS,
+		)
+		// Something began in between: the restart this asked for is dropped, not left pending.
+		if (!result.ok && 'blockers' in result && !asked) updates.cancel()
+		const after = updates.state
+		return result.ok || !(after.status === 'ready' && after.error !== undefined)
+	},
+	now: () => Date.now(),
 })
 /**
  * After a restart that followed a hand-over: a version that reached the target ends the record, and
@@ -6747,7 +7109,7 @@ async function whatQuittingLoses(): Promise<ShutdownWork> {
 	const scheduled = process.platform === 'win32' && scheduledRunsOwn ? scheduledRunsWorking : 0
 	return {
 		underWay: [
-			...(operator.commitUnderWay ? ['A commit is still being made.'] : []),
+			...(operator.commitUnderWay ? ['A commit or push is still under way.'] : []),
 			...(engineUpdates.busy ? ['An engine program is still updating.'] : []),
 			...(operator.signInWaiting ? ['A sign-in is still waiting.'] : []),
 			...(controlBarRunning ? ['The Computer Use bar is still listening or working.'] : []),
@@ -6805,6 +7167,11 @@ function stopFirst(options: unknown): { stop: true } | undefined {
 	return (options as { stop?: unknown } | null | undefined)?.stop === true
 		? { stop: true }
 		: undefined
+}
+function deleteOptions(options: unknown): { stop?: true; archivedOnly?: true } | undefined {
+	return (options as { archivedOnly?: unknown } | null | undefined)?.archivedOnly === true
+		? { archivedOnly: true }
+		: stopFirst(options)
 }
 const flushForSessionEnd = createSessionEndFlush({
 	// Windows is ending the session: no installer may start while it shuts down.
@@ -7014,6 +7381,7 @@ void app
 		const streamPort = await streamProxy.start()
 		page = withStreamRendererPort(page, streamPort)
 		streamProxy.allowRenderer(page)
+		spellChecking.add(session.defaultSession)
 		// Changes the answer for the microphone only; every other permission stays granted as before.
 		installMediaPermissions(session.defaultSession, {
 			isOwnWindow: (webContents) =>
@@ -7076,33 +7444,53 @@ void app
 		const openSettingsFromMenu = () => runMenuCommand('open-settings')
 		refreshCommandMenu = () => {
 			const shortcuts = settingsStore.get().commandShortcuts
+			const state = tabMenuState()
+			tabMenuBuilt = JSON.stringify(state)
+			// A row's key is the page's while a window is open; with none, the menu takes it.
+			const row = (id: CommandId, label: string, run: () => void) => ({
+				...commandMenuKeys(process.platform, id, label, shortcuts),
+				click: unlessPageKey(run, () => windows.entries().length > 0),
+			})
 			const tabItems = tabMenuItems(
 				process.platform,
 				(command) => sendToFocusedWindow({ kind: 'tab-command', command }),
 				shortcuts,
+				state,
+			).map((item) => ({
+				...item,
+				click: unlessPageKey(
+					() => item.click(),
+					() => windows.entries().length > 0,
+				),
+			}))
+			// Never held back: a key the page leaves to the menu is one it wants the window closed by.
+			const closeWindow = closeWindowMenuItem(
+				process.platform,
+				shortcuts,
+				Boolean(state.close),
+				() => {
+					const front = BrowserWindow.getFocusedWindow()
+					// Quick Entry keeps its words while it is out of sight, as Escape and leaving it do.
+					if (front && front === quickEntryWindow) front.hide()
+					else front?.close()
+				},
 			)
-			// On a Mac with no window open no page hears the keys, so the menu itself takes them.
-			const windowless = windows.entries().length === 0
-			const settingsItem = {
-				...commandMenuKeys(process.platform, 'open-settings', 'Settings…', shortcuts, windowless),
-				click: openSettingsFromMenu,
-			}
+			const steps = tabItems.slice(state.close ? 1 : 0)
+			const closeItems = [
+				...tabItems.slice(0, state.close ? 1 : 0),
+				closeWindow,
+				...(steps.length > 0 ? [{ type: 'separator' as const }, ...steps] : []),
+			]
+			const settingsItem = row('open-settings', 'Settings…', openSettingsFromMenu)
 			const createItems = [
-				{
-					...commandMenuKeys(
-						process.platform,
-						'new-conversation',
-						'New conversation',
-						shortcuts,
-						windowless,
-					),
-					click: () => runMenuCommand('new-conversation'),
-				},
+				row('new-conversation', 'New conversation', () => runMenuCommand('new-conversation')),
+				row('new-window', 'New window', () => {
+					// With no window open, the one that opens is the new one.
+					if (windows.entries().length === 0) showMainWindow()
+					else runMenuCommand('new-window')
+				}),
 				{ label: 'New project', click: () => runMenuCommand('new-project') },
-				{
-					...commandMenuKeys(process.platform, 'open-project', 'Add folder', shortcuts, windowless),
-					click: () => runMenuCommand('add-folder'),
-				},
+				row('open-project', 'Add folder', () => runMenuCommand('add-folder')),
 				{ type: 'separator' as const },
 			]
 			const update = updateMenuEntry(updates.state)
@@ -7145,8 +7533,8 @@ void app
 					label: 'File',
 					submenu:
 						process.platform === 'darwin'
-							? [...createItems, ...tabItems]
-							: [...createItems, ...tabItems, { type: 'separator' as const }, settingsItem],
+							? [...createItems, ...closeItems]
+							: [...createItems, ...closeItems, { type: 'separator' as const }, settingsItem],
 				},
 				{ id: 'edit', role: 'editMenu' },
 				{
@@ -7160,47 +7548,29 @@ void app
 							? [
 									{
 										id: HISTORY_BACK_MENU_ID,
-										label: 'Back',
-										click: () => runMenuCommand('back'),
+										...row('history-back', 'Back', () => runMenuCommand('back')),
 									},
 									{
 										id: HISTORY_FORWARD_MENU_ID,
-										label: 'Forward',
-										click: () => runMenuCommand('forward'),
+										...row('history-forward', 'Forward', () => runMenuCommand('forward')),
 									},
-									{
-										...commandMenuKeys(
-											process.platform,
-											'previous-conversation',
-											'Previous conversation',
-											shortcuts,
-										),
-										click: () => runMenuCommand('previous-conversation'),
-									},
-									{
-										...commandMenuKeys(
-											process.platform,
-											'next-conversation',
-											'Next conversation',
-											shortcuts,
-										),
-										click: () => runMenuCommand('next-conversation'),
-									},
-									{
-										...commandMenuKeys(
-											process.platform,
-											'toggle-sidebar',
-											'Toggle sidebar',
-											shortcuts,
-										),
-										click: () => runMenuCommand('toggle-sidebar'),
-									},
+									row('previous-conversation', 'Previous conversation', () =>
+										runMenuCommand('previous-conversation'),
+									),
+									row('next-conversation', 'Next conversation', () =>
+										runMenuCommand('next-conversation'),
+									),
+									row('toggle-sidebar', 'Toggle sidebar', () => runMenuCommand('toggle-sidebar')),
 									{ type: 'separator' as const },
 								]
 							: []),
-						{ role: 'resetZoom' as const },
-						{ role: 'zoomIn' as const },
-						{ role: 'zoomOut' as const },
+						{
+							label: 'Actual Size',
+							accelerator: 'CommandOrControl+0',
+							click: () => zoomKey('reset'),
+						},
+						{ label: 'Zoom In', accelerator: 'CommandOrControl+Plus', click: () => zoomKey('in') },
+						{ label: 'Zoom Out', accelerator: 'CommandOrControl+-', click: () => zoomKey('out') },
 						{ type: 'separator' as const },
 						showTabsMenuItem(settingsStore.get().showConversationTabs, (show) => {
 							try {
@@ -7231,39 +7601,23 @@ void app
 				{
 					label: 'Help',
 					submenu: [
-						{
-							...commandMenuKeys(
-								process.platform,
-								'shortcuts-sheet',
-								'Keyboard shortcuts',
-								shortcuts,
-							),
-							click: () => runMenuCommand('open-shortcuts'),
-						},
-						{
-							...commandMenuKeys(
-								process.platform,
-								'open-support-logs',
-								'Open support logs',
-								shortcuts,
-							),
-							click: () => {
-								void observeDesktopIpc(
-									diagnostics,
-									'openLogs',
-									async () => {
-										const error = await shell.openPath(diagnostics.directory)
-										if (error) throw new Error('Diagnostic storage is unavailable.')
-									},
-									0,
-								).catch(() =>
-									dialog.showErrorBox(
-										'Couldn’t open the support folder',
-										brandWords('Try again. If it keeps failing, restart Namzu.'),
-									),
-								)
-							},
-						},
+						row('shortcuts-sheet', 'Keyboard shortcuts', () => runMenuCommand('open-shortcuts')),
+						row('open-support-logs', 'Open support logs', () => {
+							void observeDesktopIpc(
+								diagnostics,
+								'openLogs',
+								async () => {
+									const error = await shell.openPath(diagnostics.directory)
+									if (error) throw new Error('Diagnostic storage is unavailable.')
+								},
+								0,
+							).catch(() =>
+								dialog.showErrorBox(
+									'Couldn’t open the support folder',
+									brandWords('Try again. If it keeps failing, restart Namzu.'),
+								),
+							)
+						}),
 					],
 				},
 			])
@@ -7276,10 +7630,7 @@ void app
 				['find-previous', 'previous', 'Find Previous'],
 			] as const)
 				edit?.append(
-					new MenuItem({
-						...commandMenuKeys(process.platform, id, label, shortcuts),
-						click: () => sendToFocusedWindow({ kind: 'find', command }),
-					}),
+					new MenuItem(row(id, label, () => sendToFocusedWindow({ kind: 'find', command }))),
 				)
 			Menu.setApplicationMenu(menu)
 			// A new menu starts with every row enabled.
@@ -7288,6 +7639,9 @@ void app
 		refreshCommandMenu()
 		register()
 		updates.start()
+		if (appCanUpdate) idleUpdate.start()
+		powerMonitor.on('suspend', () => idleUpdate.suspend())
+		powerMonitor.on('resume', () => idleUpdate.resume())
 		settleUpdateAttempt()
 		// Install smoke only: a file at this path asks for "Restart to update" the way the button does,
 		// so the check runs the app's own hand-over and not a script's imitation of it.

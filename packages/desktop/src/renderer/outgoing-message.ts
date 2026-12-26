@@ -44,6 +44,8 @@ export interface OutgoingMessage {
 	 * `box` when the message box held its words.
 	 */
 	again?: { box: boolean }
+	/** It asked for a worktree, so only a send that asks again may carry it. */
+	worktree?: true
 }
 
 /**
@@ -277,8 +279,8 @@ export function filesInBox<T extends { id: string }>(
 }
 
 /**
- * The rows of a conversation's end with the messages after them that are not in the transcript: one
- * that was not sent, and one still on its way while another reply already runs.
+ * The waiting rows with the messages after them that are not in the transcript: one that was not
+ * sent, and one still on its way while another reply already runs.
  */
 export function withOutgoing(
 	pending: PendingMessages,

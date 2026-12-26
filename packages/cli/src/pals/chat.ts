@@ -1,7 +1,11 @@
 /** Launch the existing terminal application with a durable Pal-owned conversation. */
 import type { CommandContext } from '../commands/types.js'
 import { EXIT_OK, EXIT_UNAVAILABLE, EXIT_USAGE } from '../exit-codes.js'
-import { compilePermissions } from '../permissions/rules.js'
+import {
+	compilePermissionLayers,
+	permissionLayersOf,
+	unrootedLayers,
+} from '../permissions/rules.js'
 import type { TuiContext } from '../tui/types.js'
 import { CLI_VERSION } from '../version.js'
 import { claimPalConversation, newPalSessionId, palConversationBinding } from './conversations.js'
@@ -40,7 +44,10 @@ export async function runPalChat(
 		if (!args[1]) {
 			await claimPalConversation(pal.workspace, palId, conversationId)
 		}
-		const permissions = compilePermissions(ctx.config.permissions, ctx.config.permissionChecks)
+		const permissions = compilePermissionLayers(
+			unrootedLayers(permissionLayersOf(ctx.config)),
+			ctx.config.permissionChecks,
+		)
 		for (const diagnostic of permissions.diagnostics)
 			ctx.formatter.error({ message: diagnostic.message })
 		const tui: TuiContext = {

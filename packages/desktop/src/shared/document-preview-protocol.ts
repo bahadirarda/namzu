@@ -1,3 +1,5 @@
+import type { CommandShortcuts } from './commands.js'
+
 /**
  * Documents the file pane can draw: which files, how big, how a file proves it is the kind its name
  * says, and the messages between the pane and the page that draws it. The page runs in a frame with
@@ -80,14 +82,23 @@ export const VIEWER_FRAME_SANDBOX = 'allow-scripts'
 export const VIEWER_SCHEME = 'namzu-viewer'
 export const VIEWER_URL = `${VIEWER_SCHEME}://app/viewer.html`
 
+/** The keys that find in a file, as the app has them set; the page reads its own keys. */
+export type ViewerFindKeys = { mac: boolean; overrides?: CommandShortcuts }
+
+/** What the window's Find entries ask for. */
+export type ViewerFindCommand = 'open' | 'next' | 'previous'
+
 /** Messages from the pane to the page. */
-export type ToViewer = {
-	type: 'open'
-	format: DocumentFormat
-	name: string
-	bytes: ArrayBuffer
-	dark: boolean
-}
+export type ToViewer =
+	| {
+			type: 'open'
+			format: DocumentFormat
+			name: string
+			bytes: ArrayBuffer
+			dark: boolean
+			find?: ViewerFindKeys
+	  }
+	| { type: 'find'; command: ViewerFindCommand }
 
 /** Messages from the page to the pane. */
 export type FromViewer =

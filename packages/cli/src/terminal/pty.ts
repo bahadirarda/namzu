@@ -4,7 +4,7 @@ import childProcess from 'node:child_process'
 import { chmod, readFile, readdir, stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { basename, dirname, join } from 'node:path'
-import { type PtyModule, loadPty } from '@namzu/sdk'
+import { type PtyLoader, type PtyModule, loadPty } from '@namzu/sdk'
 
 /** What the host uses of a spawned pseudo-terminal. A superset of the kernel's slice. */
 export interface HostPty {
@@ -62,24 +62,30 @@ export async function makePtyHelpersExecutable(packageRoot: string): Promise<voi
 	}
 }
 
+const importHostPty: HostPtyLoader = async () => {
+	let loaded: { default?: HostPtyModule } & HostPtyModule
+	try {
+		loaded = (await import('@lydell/node-pty')) as unknown as typeof loaded
+	} catch {
+		if (process.platform === 'darwin') {
+			await makePtyHelpersExecutable(dirname(requireFromCli.resolve('node-pty/package.json')))
+		}
+		loaded = (await import('node-pty')) as unknown as typeof loaded
+	}
+	return typeof loaded.spawn === 'function' ? loaded : (loaded.default as HostPtyModule)
+}
+
 /** Load from the CLI's dependencies so strict package layouts can find the optional binding. */
 export async function loadHostPty(loader?: HostPtyLoader): Promise<HostPtyModule> {
-	const load: HostPtyLoader =
-		loader ??
-		(async () => {
-			let loaded: { default?: HostPtyModule } & HostPtyModule
-			try {
-				loaded = (await import('@lydell/node-pty')) as unknown as typeof loaded
-			} catch {
-				if (process.platform === 'darwin') {
-					await makePtyHelpersExecutable(dirname(requireFromCli.resolve('node-pty/package.json')))
-				}
-				loaded = (await import('node-pty')) as unknown as typeof loaded
-			}
-			return typeof loaded.spawn === 'function' ? loaded : (loaded.default as HostPtyModule)
-		})
+	const load = loader ?? importHostPty
 	return (await loadPty(load as unknown as () => Promise<PtyModule>)) as unknown as HostPtyModule
 }
+
+/**
+ * The binding for the job registry, which opens a command's terminal with it
+ * and says itself why it could not.
+ */
+export const jobPtyLoader = importHostPty as unknown as PtyLoader
 
 /**
  * Stop the binding's Windows kill path from printing to this process's stderr.

@@ -30,6 +30,7 @@ export const DESKTOP_CLIENT_CAPABILITIES = ['permission', 'namzu/tasks'] as cons
  */
 export const DESKTOP_BROWSER_PANE_CAPABILITY = 'namzu/browser-pane'
 export const DESKTOP_BROWSER_PANE_NEW_TAB_CAPABILITY = 'namzu/browser-pane/new-tab'
+export const DESKTOP_BROWSER_PANE_PERSON_TABS_CAPABILITY = 'namzu/browser-pane/person-tabs'
 
 /**
  * Named at `initialize` by every app that can draw the schedule confirmation card (a job the model
@@ -85,6 +86,15 @@ export const DESKTOP_TOOL_SERVERS_CAPABILITY = 'namzu/tool-servers'
  * retry, so an older app queues it instead of losing it.
  */
 export const DESKTOP_RETRY_LIVE_INPUT_CAPABILITY = 'namzu/retry-live-input'
+
+/**
+ * Named at `initialize` by every app that can show the screen of a shell tab the person has open.
+ * An engine that does not know it never asks, and one that does offers no way to read a terminal to
+ * an app that did not name it.
+ */
+export const DESKTOP_SHELL_TAB_CAPABILITY = 'namzu/shell-tab'
+/** The engine's request for that screen, with `sessionId` and at most a `tabId`. */
+export const DESKTOP_SHELL_TAB_READ_METHOD = 'namzu/shell-tab/read'
 
 export function desktopInitializeParams(clientVersion?: string, added: readonly string[] = []) {
 	return {

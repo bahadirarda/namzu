@@ -1,5 +1,10 @@
 import type { WebContents } from 'electron'
-import type { BrowserTabControl } from '../shared/browser-pane.js'
+import {
+	BROWSER_DEVICE_MAX,
+	BROWSER_DEVICE_MIN,
+	type BrowserDevice,
+	type BrowserTabControl,
+} from '../shared/browser-pane.js'
 import {
 	type AddressRules,
 	type SiteRules,
@@ -9,7 +14,7 @@ import {
 	resolveAddress,
 	siteAllowed,
 } from './browser-address.js'
-import type { AgentTabEvent, AgentTabHandle, BrowserPaneHost } from './browser-pane.js'
+import type { AgentTabEvent, AgentTabHandle, BrowserPaneHost, PaneListing } from './browser-pane.js'
 
 /**
  * The only door between an agent and the pages of the Browser pane.
@@ -58,6 +63,8 @@ export type RelayErrorCode =
 	| 'busy'
 	| 'timeout'
 	| 'cdp-error'
+	| 'person-used-tab'
+	| 'stopped'
 
 /** What a refused or failed call says. `code` is for the engine; `message` is plain words. */
 export class RelayError extends Error {
@@ -98,9 +105,19 @@ export type RelayEvent =
 			targetInfo: unknown
 	  }
 	| { kind: 'tab-closed'; conversationId: string; tabId: string }
-	| { kind: 'download-refused'; conversationId: string; tabId: string; name: string }
+	| {
+			kind: 'download-refused'
+			conversationId: string
+			tabId: string
+			name: string
+	  }
 	| { kind: 'detached'; conversationId: string; tabId: string; reason: string }
-	| { kind: 'state'; conversationId: string; tabId: string; state: BrowserTabControl }
+	| {
+			kind: 'state'
+			conversationId: string
+			tabId: string
+			state: BrowserTabControl
+	  }
 
 export interface AgentPaneRelayDeps {
 	/** The window that should hold a conversation's first agent tab (the focused one). */
@@ -119,6 +136,20 @@ export interface AgentPaneRelayDeps {
 }
 
 interface Driven {
+	/**
+	 * A tab the person opened: read; pressed, typed into or opened elsewhere only while an act of
+	 * Namzu's is on it, and closed only when such an act says so.
+	 */
+	person?: boolean
+	/** An act on this tab, with how often the person had pressed or typed when it began. */
+	acting?: {
+		used: number
+		stopped?: boolean
+		sites?: SiteRules
+		chooser?: boolean
+	}
+	/** A dialog an act of Namzu's opened is up: its events are the driver's to hear. */
+	ownDialog?: boolean
 	conversationId: string
 	host: BrowserPaneHost
 	tab: AgentTabHandle
@@ -131,6 +162,8 @@ interface Driven {
 	fetch: Map<string | undefined, object>
 	/** Sessions in which the driver disabled native page input. */
 	ignoredInput: Set<string | undefined>
+	/** The sessions whose drags the driver holds, to be let go of where it does not. */
+	heldDrags: Set<string | undefined>
 	attached: boolean
 	inFlight: number
 	/** Rejects each call now waiting on the page, so a take-over can end them. */
@@ -186,6 +219,40 @@ async function frameDrawn(contents: WebContents): Promise<void> {
 	}
 }
 
+/**
+ * A view that is not on screen keeps drawing at its old size, so a picture of it would have that
+ * size. It is put where it draws for a frame, which gives it the new one.
+ */
+async function redraw(tab: AgentTabHandle): Promise<Record<string, never>> {
+	const restore = tab.revealInCorner?.()
+	try {
+		await frameDrawn(tab.contents)
+	} finally {
+		restore?.()
+	}
+	return {}
+}
+
+/** The places of an input event, on a page drawn at `scale`. */
+function drawnInput(
+	params: Record<string, unknown> | undefined,
+	scale: number,
+): Record<string, unknown> | undefined {
+	if (!params || scale === 1) return params
+	const place = (point: Record<string, unknown>): Record<string, unknown> => ({
+		...point,
+		...(typeof point.x === 'number' ? { x: point.x * scale } : {}),
+		...(typeof point.y === 'number' ? { y: point.y * scale } : {}),
+	})
+	const points = params.touchPoints
+	return Array.isArray(points)
+		? {
+				...params,
+				touchPoints: points.map((point) => place(asObject(point) ?? {})),
+			}
+		: place(params)
+}
+
 interface PictureRequest {
 	format: 'png' | 'jpeg'
 	quality: number
@@ -224,6 +291,33 @@ function pictureRequest(
 			width: Math.max(1, Math.round(width as number)),
 			height: Math.max(1, Math.round(height as number)),
 		},
+	}
+}
+
+/** A rectangle of the document as the view shows it, given how far the page is scrolled. */
+function atScale(
+	rect: NonNullable<PictureRequest['rect']>,
+	scale: number,
+): NonNullable<PictureRequest['rect']> {
+	if (scale === 1) return rect
+	const by = (value: number): number => Math.round(value * scale)
+	return {
+		x: by(rect.x),
+		y: by(rect.y),
+		width: Math.max(1, by(rect.width)),
+		height: Math.max(1, by(rect.height)),
+	}
+}
+
+function inView(
+	rect: NonNullable<PictureRequest['rect']>,
+	viewport: Record<string, unknown> | undefined,
+): NonNullable<PictureRequest['rect']> {
+	const by = (value: unknown): number => (typeof value === 'number' ? Math.round(value) : 0)
+	return {
+		...rect,
+		x: Math.max(0, rect.x - by(viewport?.pageX)),
+		y: Math.max(0, rect.y - by(viewport?.pageY)),
 	}
 }
 
@@ -334,6 +428,7 @@ export type Screened =
 	| { ok: false; code: 'method-refused' | 'address-refused'; message: string }
 
 const WORDS_METHOD = 'Namzu does not let a browser tab be used that way.'
+const WORDS_PERSON = 'A tab you opened can be read by Namzu, not changed.'
 const WORDS_ADDRESS = 'That address is not open to Namzu here.'
 
 /**
@@ -438,6 +533,149 @@ export function screenMethod(
 	}
 }
 
+// ---- What may be called on a tab the person opened ----------------------------------------------
+
+/** Domains whose methods only read, bar the exceptions named. */
+const PERSON_DOMAINS = new Set(['Accessibility', 'Log', 'Runtime'])
+
+/** Everything else that only reads, method by method. */
+const PERSON_METHODS = new Set([
+	'Browser.getVersion',
+	'Target.getTargetInfo',
+	'DOM.enable',
+	'DOM.disable',
+	'DOM.describeNode',
+	'DOM.getAttributes',
+	'DOM.getBoxModel',
+	'DOM.getContentQuads',
+	'DOM.getDocument',
+	'DOM.getFrameOwner',
+	'DOM.getNodeForLocation',
+	'DOM.requestNode',
+	'DOM.resolveNode',
+	'Page.enable',
+	'Page.disable',
+	'Page.addScriptToEvaluateOnNewDocument',
+	'Page.removeScriptToEvaluateOnNewDocument',
+	'Page.captureScreenshot',
+	'Page.createIsolatedWorld',
+	'Page.getFrameTree',
+	'Page.getLayoutMetrics',
+	'Page.getNavigationHistory',
+	'Page.setLifecycleEventsEnabled',
+	'Network.enable',
+	'Network.disable',
+])
+
+/**
+ * What the driver sends to every tab of its one context to set up interception and emulation. On a
+ * tab the person opened each is answered as done and not passed on: their page's network, cache,
+ * input and appearance stay as they are.
+ */
+const PERSON_IGNORED = new Set([
+	'Network.setBypassServiceWorker',
+	'Network.setCacheDisabled',
+	'Network.setExtraHTTPHeaders',
+	'Network.emulateNetworkConditions',
+	'Page.bringToFront',
+	'Page.setBypassCSP',
+	'Page.setInterceptFileChooserDialog',
+])
+
+/** Events of a person's tab that the driver would answer or act on: theirs alone. */
+const PERSON_WITHHELD_EVENTS = new Set([
+	'Page.javascriptDialogOpening',
+	'Page.javascriptDialogClosed',
+	'Page.fileChooserOpened',
+	'Page.downloadWillBegin',
+	'Page.downloadProgress',
+])
+
+/** What an act adds on a person's tab, while it is on it, to what reading passes. */
+const PERSON_ACT_METHODS = new Set([
+	'Input.dispatchKeyEvent',
+	'Input.dispatchMouseEvent',
+	'Input.dispatchTouchEvent',
+	'Input.insertText',
+	// A drag made with the pointer: the driver holds the page's drag while it moves it. A file it
+	// would carry is screened as on the agent's own tab.
+	'Input.setInterceptDrags',
+	'Input.dispatchDragEvent',
+	'Input.cancelDragging',
+	'DOM.focus',
+	'DOM.scrollIntoViewIfNeeded',
+	'DOM.setFileInputFiles',
+	'Page.navigate',
+	'Page.reload',
+	'Page.navigateToHistoryEntry',
+	'Page.handleJavaScriptDialog',
+	'Page.setInterceptFileChooserDialog',
+])
+
+/**
+ * A drag the driver holds being called off: nothing is dropped. Refused, the driver would go on
+ * holding it, and its next release would drop it.
+ */
+function cancelsDrag(method: unknown, params: Record<string, unknown> | undefined): boolean {
+	return method === 'Input.dispatchDragEvent' && params?.type === 'dragCancel'
+}
+
+/**
+ * Calls of the engine's own that no page hears: what the person did on a tab, and the start, end
+ * and stop of an act on it.
+ */
+const OWN_CALLS = 'Namzu.'
+
+/** How a driver writes to a page without input: in a script, or as a field's files. */
+const STOPPED_METHODS: ReadonlySet<string> = new Set([
+	'Runtime.callFunctionOn',
+	'DOM.setFileInputFiles',
+])
+
+/** The kind of input event a protocol call makes, as Electron names it. */
+function inputType(
+	method: string,
+	params: Record<string, unknown> | undefined,
+): string | undefined {
+	const type = params?.type
+	if (typeof type !== 'string') return undefined
+	if (method === 'Input.dispatchMouseEvent')
+		return (
+			{
+				mousePressed: 'mouseDown',
+				mouseReleased: 'mouseUp',
+				mouseMoved: 'mouseMove',
+			}[type] ?? type
+		)
+	return method === 'Input.dispatchKeyEvent' || method === 'Input.dispatchTouchEvent'
+		? type
+		: undefined
+}
+
+/** The same judgement for a person's tab: reading passes, setup is ignored, the rest is refused. */
+export function screenPersonMethod(
+	method: string,
+	params: Record<string, unknown> | undefined,
+	context: Pick<MethodContext, 'children'>,
+): Screened | { ok: true; ignored: true } {
+	const domain = method.slice(0, method.indexOf('.'))
+	if (domain === 'Fetch' || domain === 'Emulation' || PERSON_IGNORED.has(method))
+		return { ok: true, ignored: true }
+	// A frame or worker that appears must not wait for Namzu before it runs.
+	if (method === 'Target.setAutoAttach')
+		return { ok: true, params: { ...params, waitForDebuggerOnStart: false } }
+	const child = params?.sessionId
+	if (method === 'Target.detachFromTarget' && typeof child === 'string') {
+		if (context.children.has(child)) return { ok: true, params }
+	}
+	if (
+		method !== 'Runtime.terminateExecution' &&
+		(PERSON_DOMAINS.has(domain) || PERSON_METHODS.has(method))
+	)
+		return { ok: true, params }
+	return { ok: false, code: 'method-refused', message: WORDS_PERSON }
+}
+
 const COOKIE_NAME = /^(set-)?cookie2?$/i
 
 /** A header map ({name: value}) or a header list ([{name, value}]) without the cookie headers. */
@@ -521,6 +759,27 @@ const idText = (value: unknown, label: string): string => {
 	return value
 }
 
+/** The size `Namzu.viewport` names: nothing for the pane's own. */
+function readSize(value: unknown): BrowserDevice | undefined {
+	if (value === null) return undefined
+	const object = asObject(value)
+	const side = (entry: unknown): number => {
+		if (
+			typeof entry !== 'number' ||
+			!Number.isInteger(entry) ||
+			entry < BROWSER_DEVICE_MIN ||
+			entry > BROWSER_DEVICE_MAX
+		)
+			throw new RelayError('method-refused', WORDS_METHOD)
+		return entry
+	}
+	return {
+		width: side(object?.width),
+		height: side(object?.height),
+		mobile: object?.mobile === true,
+	}
+}
+
 /**
  * Reads the site rules the engine passed. Not given (undefined or null) is `undefined`: the rules a
  * conversation already has stay. A rule that is malformed, too long or past the cap fails the open
@@ -600,6 +859,53 @@ export class AgentPaneRelay {
 		return known[0] ?? this.hosts.keys().next().value
 	}
 
+	/** The window that shows the conversation, the preferred one first. */
+	private listingHost(conversationId: string): BrowserPaneHost | undefined {
+		const showing = [...this.hosts.keys()].filter(
+			(host) => host.knows(conversationId) && host.paneListing(conversationId).showing,
+		)
+		const preferred = this.deps.preferredHost?.()
+		return (
+			(preferred && showing.includes(preferred) ? preferred : showing[0]) ??
+			this.hostFor(conversationId)
+		)
+	}
+
+	/** Every tab of the conversation's pane. Nothing is opened or attached. */
+	tabs(input: { conversationId: string }): PaneListing {
+		const conversationId = idText(input.conversationId, 'conversation')
+		const host = this.listingHost(conversationId)
+		if (!host) throw new RelayError('no-window', 'There is no Browser pane to list.')
+		return host.paneListing(conversationId)
+	}
+
+	/** Attaches to a tab the person opened. */
+	async useTab(input: {
+		conversationId: string
+		tabId: string
+	}): Promise<{ tabId: string; targetInfo: unknown }> {
+		const conversationId = idText(input.conversationId, 'conversation')
+		const tabId = idText(input.tabId, 'tab')
+		const listing = this.listingHost(conversationId)
+		const host = [...(listing ? [listing] : []), ...this.hosts.keys()].find((candidate) =>
+			candidate.hasPersonTab(conversationId, tabId),
+		)
+		if (host?.onShutFile(conversationId, tabId))
+			throw new RelayError('address-refused', WORDS_ADDRESS)
+		const tab = host?.readablePersonTab(conversationId, tabId)
+		if (!host || !tab)
+			throw new RelayError('not-found', 'That tab is not one of this conversation’s.')
+		const record = this.drive(conversationId, host, tab, true)
+		try {
+			return { tabId: tab.id, targetInfo: await this.targetInfo(record) }
+		} catch (error) {
+			this.drop(record, 'open-failed', false, conversationId)
+			throw error instanceof RelayError
+				? error
+				: new RelayError('cdp-error', 'The tab did not answer.')
+		}
+	}
+
 	private find(conversationId: string, tabId: string): Driven | undefined {
 		return this.driven.get(conversationId)?.get(tabId)
 	}
@@ -614,11 +920,13 @@ export class AgentPaneRelay {
 	async open(input: {
 		conversationId: string
 		rules?: unknown
+		/** The new tab keeps the person's sign-ins: the engine reads and uses their tabs too. */
+		shared?: boolean
 	}): Promise<{ tabId: string; targetInfo: unknown }> {
 		const conversationId = idText(input.conversationId, 'conversation')
 		const host = this.hostFor(conversationId)
 		if (!host) throw new RelayError('no-window', 'There is no Browser pane to open a tab in.')
-		const opened = host.openAgentTab(conversationId, readSites(input.rules))
+		const opened = host.openAgentTab(conversationId, readSites(input.rules), input.shared === true)
 		if (!opened.ok)
 			throw new RelayError('tab-cap', 'Close one of the tabs Namzu opened before it opens another.')
 		return this.openedTarget(conversationId, host, opened.tab)
@@ -628,6 +936,7 @@ export class AgentPaneRelay {
 		conversationId: string
 		tabId?: string
 		url?: string
+		shared?: boolean
 	}): Promise<{ tabId: string; targetInfo: unknown }> {
 		const conversationId = idText(input.conversationId, 'conversation')
 		const host = this.hostFor(conversationId)
@@ -651,7 +960,11 @@ export class AgentPaneRelay {
 					)
 		if (input.url !== undefined && address === undefined)
 			throw new RelayError('address-refused', WORDS_ADDRESS)
-		const tab = host.newAgentTab(conversationId, address === 'about:blank' ? undefined : address)
+		const tab = host.newAgentTab(
+			conversationId,
+			address === 'about:blank' ? undefined : address,
+			input.shared === true,
+		)
 		if (!tab)
 			throw new RelayError('tab-cap', 'Close one of the tabs Namzu opened before it opens another.')
 		return this.openedTarget(conversationId, host, tab)
@@ -671,7 +984,12 @@ export class AgentPaneRelay {
 	}
 
 	/** Attaches to the tab, or finds it already attached. Fails closed if another client holds it. */
-	private drive(conversationId: string, host: BrowserPaneHost, tab: AgentTabHandle): Driven {
+	private drive(
+		conversationId: string,
+		host: BrowserPaneHost,
+		tab: AgentTabHandle,
+		person = false,
+	): Driven {
 		const existing = this.find(conversationId, tab.id)
 		if (existing?.attached && existing.dbg.isAttached()) return existing
 		if (existing) this.drop(existing, 'reattach', false, conversationId, false)
@@ -681,13 +999,14 @@ export class AgentPaneRelay {
 			dbg.attach('1.3')
 		} catch {
 			this.deps.note?.('debugger-busy', { code: 'debugger-busy' })
-			if (!existing) host.closeAgentTab(conversationId, tab.id)
+			if (!existing && !person) host.closeAgentTab(conversationId, tab.id)
 			throw new RelayError(
 				'debugger-busy',
 				'Another tool is attached to this page, so Namzu cannot use it.',
 			)
 		}
 		const record: Driven = {
+			...(person ? { person } : {}),
 			conversationId,
 			host,
 			tab,
@@ -696,6 +1015,7 @@ export class AgentPaneRelay {
 			deferredChildren: new Map(),
 			fetch: new Map(),
 			ignoredInput: new Set(),
+			heldDrags: new Set(),
 			attached: true,
 			inFlight: 0,
 			pending: new Set(),
@@ -742,11 +1062,18 @@ export class AgentPaneRelay {
 			}
 		}
 		record.children.clear()
+		if (record.acting) this.endAct(record)
 		const tabs = this.driven.get(conversationId)
 		if (tabs?.get(record.tab.id) === record) tabs.delete(record.tab.id)
 		if (tabs && tabs.size === 0) this.driven.delete(conversationId)
-		if (closeTab) record.host.closeAgentTab(conversationId, record.tab.id)
-		if (emit) this.emit({ kind: 'detached', conversationId, tabId: record.tab.id, reason })
+		if (closeTab && !record.person) record.host.closeAgentTab(conversationId, record.tab.id)
+		if (emit)
+			this.emit({
+				kind: 'detached',
+				conversationId,
+				tabId: record.tab.id,
+				reason,
+			})
 	}
 
 	// ---- Calls -----------------------------------------------------------------------------------
@@ -762,10 +1089,16 @@ export class AgentPaneRelay {
 		const conversationId = idText(input.conversationId, 'conversation')
 		const tabId = idText(input.tabId, 'tab')
 		const record = this.find(conversationId, tabId)
-		// A tab of another conversation, of the person's, or unknown looks the same: not found.
-		if (!record || !record.host.agentTab(conversationId, tabId))
+		// A tab of another conversation, one never taken up, or unknown looks the same: not found.
+		const held = record?.person
+			? record.host.hasPersonTab(conversationId, tabId)
+			: record && record.host.agentTab(conversationId, tabId) !== undefined
+		if (!record || !held)
 			throw new RelayError('not-found', 'That tab is not one of this conversation’s.')
-		if (record.host.control(conversationId, tabId) === 'person')
+		if (
+			record.host.control(conversationId, tabId) === 'person' &&
+			!cancelsDrag(input.method, asObject(input.params))
+		)
 			throw new RelayError(
 				'human-in-control',
 				'The person has taken over this tab. Wait for them to hand it back.',
@@ -782,16 +1115,26 @@ export class AgentPaneRelay {
 		}
 		if (input.params !== undefined && !asObject(input.params))
 			throw new RelayError('method-refused', 'The call’s parameters are not an object.')
-		const screened = screenMethod(method, asObject(input.params), {
-			rules: record.host.addressRules(conversationId),
-			sites: record.host.agentSites(conversationId),
-			children: record.children,
-			sessionId,
-		})
+		if (method.startsWith(OWN_CALLS)) return this.ownCall(record, method, asObject(input.params))
+		const acts = !record.person || (record.acting !== undefined && PERSON_ACT_METHODS.has(method))
+		// Showing the person their own tab changes nothing on it.
+		const shows = method === 'Page.bringToFront' && asObject(input.params)?.show === true
+		const screened =
+			acts || shows
+				? screenMethod(method, asObject(input.params), {
+						rules: record.host.addressRules(conversationId),
+						sites: record.person ? record.acting?.sites : record.host.agentSites(conversationId),
+						children: record.children,
+						sessionId,
+					})
+				: screenPersonMethod(method, asObject(input.params), {
+						children: record.children,
+					})
 		if (!screened.ok) {
 			this.deps.note?.('refused', { method, code: screened.code })
 			throw new RelayError(screened.code, screened.message)
 		}
+		if ('ignored' in screened) return {}
 		const requestBytes = sizeOf(screened.params)
 		if (requestBytes > MAX_REQUEST_BYTES) {
 			this.deps.note?.('too-large', { method, bytes: requestBytes })
@@ -804,15 +1147,30 @@ export class AgentPaneRelay {
 		if (method === 'Page.bringToFront' && screened.params?.show === true && !sessionId) {
 			record.inFlight++
 			try {
-				return { inFront: await record.host.presentAgentTab(conversationId, tabId) }
+				return {
+					inFront: await record.host.presentAgentTab(conversationId, tabId),
+				}
 			} finally {
 				if (--record.inFlight === 0) record.host.setWorking(conversationId, tabId, false)
 			}
 		}
+		// A stopped act writes nothing more: neither input nor what a script writes while it waits.
+		if (record.acting?.stopped && STOPPED_METHODS.has(method))
+			throw new RelayError('stopped', 'This was stopped, so nothing more is sent.')
+		// A file put into a field is held to the act as a key press is.
+		const sent =
+			method.startsWith('Input.') || method === 'DOM.setFileInputFiles'
+				? this.inputSent(record, method, screened.params)
+				: undefined
 		const timeout =
 			method === 'Page.captureScreenshot'
 				? (this.deps.screenshotMs ?? SCREENSHOT_MS)
 				: (this.deps.callMs ?? CALL_MS)
+		// The engine takes input where the page is drawn, and the driver names the page's own pixels.
+		const drawn =
+			method.startsWith('Input.dispatch') && record.tab.drawnScale
+				? drawnInput(screened.params, record.tab.drawnScale())
+				: screened.params
 		const picture =
 			method === 'Page.captureScreenshot' && !sessionId
 				? pictureRequest(screened.params, record.tab.contents)
@@ -824,9 +1182,32 @@ export class AgentPaneRelay {
 			if (screened.params?.ignore === true) record.ignoredInput.add(sessionId)
 			if (screened.params?.ignore === false) record.ignoredInput.delete(sessionId)
 		}
-		const result = picture
-			? await this.capture(record, picture, timeout)
-			: await this.send(record, method, screened.params, sessionId, timeout)
+		if (method === 'Input.setInterceptDrags') {
+			if (screened.params?.enabled === true) record.heldDrags.add(sessionId)
+			if (screened.params?.enabled === false) record.heldDrags.delete(sessionId)
+		}
+		// The driver gives a part of the page by its place in the document, and Electron's capture
+		// takes it by its place in the view.
+		if (picture?.rect) {
+			const metrics = await this.send(record, 'Page.getLayoutMetrics', {}, undefined, timeout)
+			picture.rect = inView(picture.rect, asObject(asObject(metrics)?.visualViewport))
+			// A page drawn smaller than it is laid out is cut where it is drawn.
+			picture.rect = atScale(picture.rect, record.tab.drawnScale?.() ?? 1)
+		}
+		// Told before the answer goes: the page runs on from it at once.
+		if (method === 'Page.handleJavaScriptDialog' && record.person && record.ownDialog)
+			record.host.answeringDialog(record.conversationId, record.tab.id)
+		let result: unknown
+		try {
+			result = picture
+				? await this.capture(record, picture, timeout)
+				: await this.send(record, method, drawn, sessionId, timeout)
+		} finally {
+			sent?.()
+		}
+		if (method === 'Page.setInterceptFileChooserDialog' && record.acting)
+			record.acting.chooser = screened.params?.enabled === true
+		if (method === 'Page.handleJavaScriptDialog') this.closeShownDialog(record)
 		// An empty source creates the driver's isolated world on each new document without
 		// running agent code. Keep it installed so the driver can read after hand-back.
 		if (method === 'Page.addScriptToEvaluateOnNewDocument' && screened.params?.source !== '') {
@@ -838,6 +1219,120 @@ export class AgentPaneRelay {
 			}
 		}
 		return this.fit(method, screened.params, result)
+	}
+
+	/**
+	 * Holds input to the act it belongs to: nothing more is sent once the person pressed or typed on
+	 * the page, or the act was stopped. What is sent is told to the pane, which counts the rest.
+	 */
+	private inputSent(
+		record: Driven,
+		method: string,
+		params: Record<string, unknown> | undefined,
+	): (() => void) | undefined {
+		const acting = record.acting
+		if (!acting) return undefined
+		// Letting go of a drag is never refused, whatever stopped the act.
+		if (
+			method === 'Input.cancelDragging' ||
+			cancelsDrag(method, params) ||
+			(method === 'Input.setInterceptDrags' && params?.enabled === false)
+		)
+			return undefined
+		const { conversationId, host, tab } = record
+		if (acting.stopped)
+			throw new RelayError('stopped', 'This was stopped, so nothing more is sent.')
+		if ((host.inputState(conversationId, tab.id)?.used ?? acting.used) !== acting.used)
+			throw new RelayError(
+				'person-used-tab',
+				'The person pressed or typed on this tab, so nothing more is sent.',
+			)
+		const type = inputType(method, params)
+		if (!type) return undefined
+		return host.expectInput(conversationId, tab.id, type, params?.button === 'right')
+	}
+
+	/**
+	 * The protocol answers a dialog in the page, but Electron leaves its own box on the person's
+	 * screen; telling the page's view its dialogs are cancelled takes that box down.
+	 */
+	private closeShownDialog(record: Driven): void {
+		record.ownDialog = false
+		;(record.tab.contents as unknown as { emit?: (event: string) => void }).emit?.(
+			'-cancel-dialogs',
+		)
+	}
+
+	private ownCall(
+		record: Driven,
+		method: string,
+		params: Record<string, unknown> | undefined,
+	): unknown {
+		const { conversationId, host, tab } = record
+		const state = host.inputState(conversationId, tab.id)
+		if (!state) throw new RelayError('not-found', 'That tab is not one of this conversation’s.')
+		switch (method) {
+			case 'Namzu.state':
+				return { ...state, dialog: record.ownDialog === true }
+			case 'Namzu.act': {
+				// The person used the page after it was last read: the act is not started.
+				if (typeof params?.used === 'number' && params.used !== state.used)
+					return { stale: true, used: state.used }
+				const sites = readSites(params?.sites)
+				record.acting = { used: state.used, ...(sites ? { sites } : {}) }
+				host.beginAct(conversationId, tab.id, sites)
+				host.setWorking(conversationId, tab.id, true)
+				return { used: state.used }
+			}
+			case 'Namzu.stop':
+				if (record.acting) record.acting.stopped = true
+				return {}
+			case 'Namzu.viewport': {
+				// Only a page of Namzu's own is laid out at another size.
+				if (record.person) throw new RelayError('method-refused', WORDS_PERSON)
+				if (!host.setAgentSize(conversationId, tab.id, readSize(params?.size)))
+					throw new RelayError('not-found', 'That tab is not one of this conversation’s.')
+				return redraw(record.tab)
+			}
+			case 'Namzu.actEnd':
+				return this.endAct(record)
+			case 'Namzu.close':
+				if (!record.person || !record.acting) throw new RelayError('method-refused', WORDS_PERSON)
+				if (record.acting.stopped)
+					throw new RelayError('stopped', 'This was stopped, so nothing more is sent.')
+				if (state.used !== record.acting.used)
+					throw new RelayError(
+						'person-used-tab',
+						'The person pressed or typed on this tab, so nothing more is sent.',
+					)
+				this.drop(record, 'closed-by-engine', false, conversationId, false)
+				host.closePersonTab(conversationId, tab.id)
+				return {}
+			default:
+				throw new RelayError('method-refused', WORDS_METHOD)
+		}
+	}
+
+	private endAct(record: Driven): unknown {
+		const { conversationId, host, tab } = record
+		const chooser = record.acting?.chooser
+		record.acting = undefined
+		this.letGoOfDrags(record)
+		// The driver lets go of the file chooser after the act; on the person's tab that is here.
+		if (chooser && record.person && record.attached)
+			this.quietly(record, 'Page.setInterceptFileChooserDialog', {
+				enabled: false,
+			})
+		host.setWorking(conversationId, tab.id, false)
+		return host.endAct(conversationId, tab.id)
+	}
+
+	/** A page left holding its drags would keep the person's own from working. */
+	private letGoOfDrags(record: Driven): void {
+		if (!record.attached) return
+		for (const sessionId of record.heldDrags)
+			this.quietly(record, 'Input.setInterceptDrags', { enabled: false }, sessionId)
+		record.heldDrags.clear()
 	}
 
 	private inFlight(conversationId: string): number {
@@ -887,7 +1382,8 @@ export class AgentPaneRelay {
 			if (timer) clearTimeout(timer)
 			if (cancel) record.pending.delete(cancel)
 			record.inFlight--
-			if (record.inFlight === 0) record.host.setWorking(record.conversationId, record.tab.id, false)
+			if (record.inFlight === 0 && !record.acting)
+				record.host.setWorking(record.conversationId, record.tab.id, false)
 		}
 	}
 
@@ -981,7 +1477,8 @@ export class AgentPaneRelay {
 			if (timer) clearTimeout(timer)
 			if (cancel) record.pending.delete(cancel)
 			record.inFlight--
-			if (record.inFlight === 0) record.host.setWorking(record.conversationId, record.tab.id, false)
+			if (record.inFlight === 0 && !record.acting)
+				record.host.setWorking(record.conversationId, record.tab.id, false)
 		}
 	}
 
@@ -1039,11 +1536,21 @@ export class AgentPaneRelay {
 				record.children.delete(id)
 				record.fetch.delete(id)
 				record.ignoredInput.delete(id)
+				record.heldDrags.delete(id)
 				record.scripts.delete(id)
 				if (record.deferredChildren.delete(id)) return
 			}
 		}
+		// A dialog on the agent's own tab is its to answer, unless the person gets there first.
+		if (!record.person && method === 'Page.javascriptDialogOpening') record.ownDialog = true
+		if (!record.person && method === 'Page.javascriptDialogClosed') record.ownDialog = false
 		if (!eventAllowed(method)) return
+		if (
+			record.person &&
+			PERSON_WITHHELD_EVENTS.has(method) &&
+			!this.actHears(record, method, params)
+		)
+			return
 		// Keep document state flowing while withholding console, traffic, input and screen events.
 		if (person && !method.startsWith('Target.') && !PERSON_EVENTS.has(method)) return
 		if (sessionId && record.deferredChildren.has(sessionId)) return
@@ -1062,6 +1569,24 @@ export class AgentPaneRelay {
 					: params,
 			...(sessionId ? { sessionId } : {}),
 		})
+	}
+
+	/**
+	 * The withheld events of a person's tab the driver does hear: a dialog an act opened, and the
+	 * file chooser an upload asked for. A leave prompt stays the person's.
+	 */
+	private actHears(record: Driven, method: string, params: unknown): boolean {
+		if (method === 'Page.javascriptDialogOpening') {
+			if (!record.acting || asObject(params)?.type === 'beforeunload') return false
+			record.ownDialog = true
+			return true
+		}
+		if (method === 'Page.javascriptDialogClosed') {
+			const own = record.ownDialog === true
+			record.ownDialog = false
+			return own
+		}
+		return method === 'Page.fileChooserOpened' && record.acting?.chooser === true
 	}
 
 	/** What a pane host says about an agent's tab. */
@@ -1088,7 +1613,11 @@ export class AgentPaneRelay {
 			case 'closed': {
 				const record = this.find(event.sessionId, event.tabId)
 				if (record) this.drop(record, 'closed', false, event.sessionId, false)
-				this.emit({ kind: 'tab-closed', conversationId: event.sessionId, tabId: event.tabId })
+				this.emit({
+					kind: 'tab-closed',
+					conversationId: event.sessionId,
+					tabId: event.tabId,
+				})
 				return
 			}
 			case 'control': {
@@ -1146,6 +1675,7 @@ export class AgentPaneRelay {
 			for (const sessionId of record.ignoredInput)
 				this.quietly(record, 'Input.setIgnoreInputEvents', { ignore: false }, sessionId)
 			record.ignoredInput.clear()
+			this.letGoOfDrags(record)
 		}
 	}
 

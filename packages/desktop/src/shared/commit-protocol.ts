@@ -1,11 +1,69 @@
 /**
- * What the Namzu host says about committing one conversation's changes, read before anything trusts
- * it. The desktop half of `packages/cli/src/commands/desktop-commit.ts`: `namzu/project/commit-preview`
- * says what could be committed, `namzu/project/commit` commits the files the person confirmed,
- * writing a blank message first. Desktop never pushes, amends or skips a hook; that is the host's rule.
+ * What the Namzu host says about committing one conversation's changes, pushing them and opening a
+ * pull request, read before anything trusts it. The desktop half of
+ * `packages/cli/src/commands/desktop-commit.ts` and `desktop-push.ts`: `namzu/project/commit-preview`
+ * says what could be committed and where a push would go, `namzu/project/commit` commits the files the
+ * person confirmed, writing a blank message first, and never pushes. Pushing and opening a pull request
+ * are requests of their own, sent only when the person presses a button that says so. Desktop never
+ * forces a push, amends or skips a hook; that is the host's rule.
  */
 export const COMMIT_PREVIEW_METHOD = 'namzu/project/commit-preview'
 export const COMMIT_METHOD = 'namzu/project/commit'
+export const PUSH_METHOD = 'namzu/project/push'
+export const PR_PREVIEW_METHOD = 'namzu/project/pr-preview'
+export const PR_CREATE_METHOD = 'namzu/project/pr-create'
+
+/** The branch and where it is pushed, as the window showed it. */
+export interface PushTargetView {
+	from: string
+	remote: string
+	/** The branch's name on the remote. */
+	branch: string
+}
+
+/** Where a push would go and what is not there yet, or why nothing can be pushed. */
+export type CommitPushView =
+	| (PushTargetView & { ahead: number; published: boolean })
+	| { blocker: string }
+
+export type PushOutcomeView =
+	| { ok: true; remote: string; branch: string }
+	| { ok: false; reason: string }
+
+export type PrPreviewView =
+	| (PushTargetView & {
+			ok: true
+			repository: string
+			base: string
+			ahead: number
+			published: boolean
+			/** What the pull request comes from: the branch, with its owner when that is another one. */
+			head: string
+			/** Commits the pull request would hold, when the base branch is known. */
+			commits?: number
+			existing?: { number: number; url: string }
+	  })
+	| { ok: false; reason: string }
+
+export interface PrRequestView extends PushTargetView {
+	base: string
+	repository: string
+	/** Left empty, it is written from the branch's changes. */
+	title: string
+	body: string
+	draft: boolean
+	/** Open GitHub's form in the browser instead of creating it from here. */
+	web: boolean
+	/** The button said it pushes. Without it nothing is pushed. */
+	push: boolean
+}
+
+export type PrOutcomeView =
+	| { ok: true; url?: string; number?: number; web?: true; pushed?: true }
+	| { ok: false; reason: string; pushed?: true; url?: string; number?: number }
+
+export const PR_TITLE_MAX = 256
+export const PR_BODY_MAX = 20_000
 
 export type CommitFileState = 'modified' | 'added' | 'deleted' | 'renamed'
 
@@ -54,6 +112,8 @@ export interface CommitPreviewView {
 	messageSource: 'model' | 'plain'
 	/** Why nothing can be committed, when so. */
 	blocker?: string
+	/** Absent from a host that cannot push from here. */
+	push?: CommitPushView
 }
 
 export interface CommitRequestView {
@@ -133,6 +193,88 @@ function stagedPreview(value: unknown): CommitPreviewView['staged'] {
 	}
 }
 
+const webAddress = (value: unknown): string | undefined => {
+	const url = line(value, 2048)
+	return url && /^https:\/\/[^\s]+$/u.test(url) ? url : undefined
+}
+
+function pushTarget(value: Record<string, unknown>): PushTargetView | undefined {
+	const from = line(value.from, 255)
+	const remote = line(value.remote, 255)
+	const branch = line(value.branch, 255)
+	return from && remote && branch ? { from, remote, branch } : undefined
+}
+
+export function readPushStatus(value: unknown): CommitPushView | undefined {
+	if (!isRecord(value)) return undefined
+	const blocker = line(value.blocker, 300)
+	if (blocker) return { blocker }
+	const target = pushTarget(value)
+	return target
+		? { ...target, ahead: count(value.ahead), published: value.published === true }
+		: undefined
+}
+
+export function readPushOutcome(value: unknown): PushOutcomeView | undefined {
+	if (!isRecord(value)) return undefined
+	if (value.ok === false) {
+		const reason = line(value.reason, 2000)?.trim()
+		return reason ? { ok: false, reason } : undefined
+	}
+	const remote = line(value.remote, 255)
+	const branch = line(value.branch, 255)
+	return value.ok === true && remote && branch ? { ok: true, remote, branch } : undefined
+}
+
+/** The number and address of a pull request, when both can be read. */
+function pullRequest(
+	number: unknown,
+	address: unknown,
+): { number: number; url: string } | undefined {
+	const url = webAddress(address)
+	return url && count(number) > 0 ? { number: count(number), url } : undefined
+}
+
+export function readPrPreview(value: unknown): PrPreviewView | undefined {
+	if (!isRecord(value)) return undefined
+	if (value.ok === false) {
+		const reason = line(value.reason, 1000)?.trim()
+		return reason ? { ok: false, reason } : undefined
+	}
+	const target = pushTarget(value)
+	const repository = line(value.repository, 255)
+	const base = line(value.base, 255)
+	if (value.ok !== true || !target || !repository || !base) return undefined
+	const existing = isRecord(value.existing)
+		? pullRequest(value.existing.number, value.existing.url)
+		: undefined
+	return {
+		ok: true,
+		...target,
+		repository,
+		base,
+		head: line(value.head, 512) ?? target.branch,
+		ahead: count(value.ahead),
+		published: value.published === true,
+		...(typeof value.commits === 'number' ? { commits: count(value.commits) } : {}),
+		...(existing ? { existing } : {}),
+	}
+}
+
+export function readPrOutcome(value: unknown): PrOutcomeView | undefined {
+	if (!isRecord(value)) return undefined
+	const url = webAddress(value.url)
+	const number = count(value.number)
+	const named = { ...(url ? { url } : {}), ...(number > 0 ? { number } : {}) }
+	const pushed = value.pushed === true ? { pushed: true as const } : {}
+	if (value.ok === false) {
+		const reason = line(value.reason, 2000)?.trim()
+		return reason ? { ok: false, reason, ...pushed, ...named } : undefined
+	}
+	if (value.ok !== true) return undefined
+	return { ok: true, ...pushed, ...named, ...(value.web === true ? { web: true as const } : {}) }
+}
+
 export function readCommitPreview(value: unknown): CommitPreviewView | undefined {
 	if (!isRecord(value) || !Array.isArray(value.files)) return undefined
 	const suggestedMessage = line(value.suggestedMessage, MAX_TEXT)
@@ -141,6 +283,7 @@ export function readCommitPreview(value: unknown): CommitPreviewView | undefined
 	const blocker = line(value.blocker, 300)
 	const head = line(value.head, 128)
 	const staged = stagedPreview(value.staged)
+	const push = readPushStatus(value.push)
 	const partly = Array.isArray(value.partly)
 		? value.partly.slice(0, 400).flatMap((item) => line(item, 1024) || [])
 		: []
@@ -163,6 +306,7 @@ export function readCommitPreview(value: unknown): CommitPreviewView | undefined
 		suggestedMessage,
 		messageSource: value.messageSource === 'model' ? 'model' : 'plain',
 		...(blocker ? { blocker } : {}),
+		...(push ? { push } : {}),
 	}
 }
 

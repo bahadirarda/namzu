@@ -179,6 +179,21 @@
 		display: none;
 	}
 }
+/* The tab strip's header folds them too, at the widths paneFoldBesideTabs gives. */
+.workspace:not([data-conversation-bar]) > .workspace-conversation-header {
+	container: conversation-strip / inline-size;
+}
+@container conversation-strip (max-width: 357.98px) {
+	.pane-buttons[data-started] .pane-button-foldable {
+		display: none;
+	}
+}
+/* Background tasks is one button more. */
+@container conversation-strip (max-width: 387.98px) {
+	.pane-buttons[data-started]:has([data-pane-button="tasks"]) .pane-button-foldable {
+		display: none;
+	}
+}
 /* Keep room for the pane buttons and kept drafts before the panes move into View options. */
 @container conversation-bar (max-width: 380px) {
 	.conversation-bar-title {

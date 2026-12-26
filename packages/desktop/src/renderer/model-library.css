@@ -74,16 +74,14 @@
 .library-search {
 	color: var(--muted-foreground);
 }
-.library-search,
-.model-library select {
+.library-search {
 	padding: 5px 8px;
 	border-radius: var(--radius-control);
 	border: 1px solid var(--border);
 	min-width: 0;
 	max-width: 100%;
 }
-.model-library select {
-	background: var(--background);
+.model-library .field-select {
 	max-width: min(100%, 224px);
 }
 .library-search {

@@ -1,5 +1,5 @@
 // Leftovers of the interface review, in real Electron with the scripted model: a missing project in the
-// composer's chooser, why Queue is off (the Stop tooltip), the File menu's tab entries, and the wording
+// composer's chooser, Stop and Send's one place, the File menu's tab entries, and the wording
 // of message times. Pictures go to e2e-pictures/ux-20261009/leftovers/.
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test --test-concurrency=1 e2e/ux-leftovers.test.mjs
 import assert from "node:assert/strict";
@@ -94,25 +94,28 @@ flow("a project whose folder is gone is listed in the chooser, marked and not se
 	await expect(list).toBeVisible();
 });
 
-flow("the Stop tooltip says why Queue is off, and Stop gives its place to Send once words are typed", { rules: CHATS }, async (w) => {
+flow("the Stop tooltip says Stop, and Stop gives its place to Send once words are typed", { rules: CHATS }, async (w) => {
 	await openProject(w);
 	await send(w, "slow please");
 	await expect(w.page.locator(".working .transcript-phase-text")).toHaveText("Working", { timeout: T });
 	const stop = w.page.getByRole("button", { name: "Stop reply" });
 	await stop.hover();
-	await expect(w.page.getByText("Stop · Esc. Queue is off until you type a message.")).toBeVisible({
-		timeout: T,
-	});
-	await shot(w, "stop-tooltip-queue-off");
+	await expect(w.page.getByText("Stop · Esc", { exact: true })).toBeVisible({ timeout: T });
+	await shot(w, "stop-tooltip");
+	// There is no Queue button: the message is held by a key, which Send's own tooltip names.
+	await expect(w.page.getByRole("button", { name: /^Queue message/ })).toHaveCount(0);
 	await w.page.getByRole("textbox", { name: "Message Namzu" }).fill("and then this");
-	await expect(w.page.getByRole("button", { name: "Queue message for the next reply" })).toBeEnabled();
+	const sendNow = w.page.getByRole("button", { name: "Send to current reply" });
+	await expect(sendNow).toBeEnabled();
 	// Send and Stop have one place at the end of the box: with words that can be sent it is Send's.
 	await expect(stop).toHaveCount(0);
+	await sendNow.hover();
+	await expect(w.page.locator(".composer-send-also")).toHaveText(/^Send after this reply · \S+/, { timeout: T });
 	await w.page.getByRole("textbox", { name: "Message Namzu" }).fill("");
 	await expect(stop).toBeVisible();
-	await expect(w.page.getByRole("button", { name: "Queue message for the next reply" })).toBeDisabled();
+	await expect(sendNow).toHaveCount(0);
 	await stop.hover();
-	await expect(w.page.getByText("Stop · Esc. Queue is off until you type a message.")).toBeVisible({ timeout: T });
+	await expect(w.page.getByText("Stop · Esc", { exact: true })).toBeVisible({ timeout: T });
 	w.model.release("slow");
 	await expect(w.page.getByText("Slow reply done.", { exact: true })).toBeVisible({ timeout: T });
 });
@@ -130,26 +133,25 @@ flow("the File menu lists the tab entries and runs the same actions as the keys"
 			.filter((item) => item.type !== "separator")
 			.map((item) => [item.label, String(item.accelerator)]);
 	});
-	// File starts with what can be made or added, then the tab entries. On a Mac the native menu cannot show a
-	// key without taking it from the page, so the key is written in the entry's name and no accelerator is set.
-	const mac = process.platform === "darwin";
-	const named = (label, key) => (mac ? `${label} (${key})` : label);
+	// File starts with what can be made or added, then what closes and the tab steps. Every platform names an
+	// entry without its key and sets the key on the item: each of these has a modifier a Mac menu can show.
 	assert.deepEqual(
-		entries.slice(0, 3).map(([label]) => label),
-		[named("New conversation", "Cmd+N"), "New project", named("Add folder", "Cmd+O")],
+		entries.slice(0, 4).map(([label]) => label),
+		["New conversation", "New window", "New project", "Add folder"],
 	);
-	assert.deepEqual(entries.slice(3, 6), [
-		[named("Close tab", "Cmd+W"), mac ? "null" : "CmdOrCtrl+W"],
-		[named("Next tab", "Ctrl+Tab"), mac ? "null" : "Ctrl+Tab"],
-		[named("Previous tab", "Ctrl+Shift+Tab"), mac ? "null" : "Ctrl+Shift+Tab"],
+	assert.deepEqual(entries.slice(4, 8), [
+		["Close tab", "CmdOrCtrl+W"],
+		["Close window", "CmdOrCtrl+Shift+W"],
+		["Next tab", "Ctrl+Tab"],
+		["Previous tab", "Ctrl+Shift+Tab"],
 	]);
 	await expect(activeTab(w)).toContainText("beta chat");
-	await fileMenu(w, named("Previous tab", "Ctrl+Shift+Tab"));
+	await fileMenu(w, "Previous tab");
 	await expect(activeTab(w)).toContainText("project");
-	await fileMenu(w, named("Next tab", "Ctrl+Tab"));
+	await fileMenu(w, "Next tab");
 	await expect(activeTab(w)).toContainText("beta chat");
 	await shot(w, "file-menu-tabs");
-	await fileMenu(w, named("Close tab", "Cmd+W"));
+	await fileMenu(w, "Close tab");
 	await expect(tabs(w)).toHaveCount(1);
 	await expect(activeTab(w)).toContainText("project");
 	// Ctrl+W with a terminal holding the keyboard closes the terminal, not a word of the shell's line.

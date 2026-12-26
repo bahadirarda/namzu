@@ -1,5 +1,5 @@
 import { Tooltip as TooltipPrimitive } from '@base-ui/react/tooltip'
-import { createContext, useCallback, useContext, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent } from 'react'
 
 import { cn } from '../lib/utils.js'
@@ -14,7 +14,14 @@ interface PointerState {
 	/** A hover open was held back because the pointer had not moved; the first real move opens it. */
 	pending: (() => void) | null
 }
-const PointerMovedContext = createContext<{ current: PointerState } | null>(null)
+const PointerMovedContext = createContext<{
+	state: { current: PointerState }
+	/** For a disabled trigger: React drops its mouse events, so hover opens and closes it from here. */
+	disabledHover: { open: () => void; close: () => void }
+} | null>(null)
+
+/** The provider's delay (index.tsx), for the triggers it cannot time itself. */
+const DISABLED_DELAY_MS = 250
 
 /**
  * A tooltip opens when the person points at it (the pointer moved over the trigger) or when the
@@ -29,6 +36,23 @@ function Tooltip(props: TooltipPrimitive.Root.Props) {
 	const { onOpenChange, open: controlled, defaultOpen } = props
 	const [inner, setInner] = useState(defaultOpen ?? false)
 	const open = controlled ?? inner
+	const waiting = useRef<{ timer: number } | null>(null)
+	const disabledHover = useMemo(
+		() => ({
+			open: () => {
+				waiting.current ??= { timer: window.setTimeout(() => setInner(true), DISABLED_DELAY_MS) }
+			},
+			close: () => {
+				if (!waiting.current) return
+				window.clearTimeout(waiting.current.timer)
+				waiting.current = null
+				setInner(false)
+			},
+		}),
+		[],
+	)
+	useEffect(() => () => window.clearTimeout(waiting.current?.timer), [])
+	const shared = useMemo(() => ({ state, disabledHover }), [disabledHover])
 	const guarded = useCallback(
 		(next: boolean, details: TooltipPrimitive.Root.ChangeEventDetails) => {
 			if (next && details.reason === 'trigger-hover' && !state.current.moved) {
@@ -50,7 +74,7 @@ function Tooltip(props: TooltipPrimitive.Root.Props) {
 		[onOpenChange],
 	)
 	return (
-		<PointerMovedContext.Provider value={state}>
+		<PointerMovedContext.Provider value={shared}>
 			<TooltipPrimitive.Root {...props} open={open} onOpenChange={guarded} />
 		</PointerMovedContext.Provider>
 	)
@@ -70,23 +94,27 @@ function TooltipTrigger({
 	onPointerLeave,
 	...props
 }: TooltipPrimitive.Trigger.Props) {
-	const moved = useContext(PointerMovedContext)
+	const shared = useContext(PointerMovedContext)
 	return (
 		<TooltipPrimitive.Trigger
 			data-slot="tooltip-trigger"
 			{...props}
 			onPointerMove={(event: ReactPointerEvent<HTMLElement>) => {
 				// A pointer nobody moved reports no movement, which is what a layout shifting under it looks like.
-				if (moved && (event.movementX !== 0 || event.movementY !== 0)) {
-					moved.current.moved = true
-					const release = moved.current.pending
-					moved.current.pending = null
+				if (shared && (event.movementX !== 0 || event.movementY !== 0)) {
+					shared.state.current.moved = true
+					const release = shared.state.current.pending
+					shared.state.current.pending = null
 					release?.()
+					if (event.currentTarget.matches(':disabled')) shared.disabledHover.open()
 				}
 				;(onPointerMove as ((e: ReactPointerEvent<HTMLElement>) => void) | undefined)?.(event)
 			}}
 			onPointerLeave={(event: ReactPointerEvent<HTMLElement>) => {
-				if (moved) moved.current = { moved: false, pending: null }
+				if (shared) {
+					shared.state.current = { moved: false, pending: null }
+					shared.disabledHover.close()
+				}
 				;(onPointerLeave as ((e: ReactPointerEvent<HTMLElement>) => void) | undefined)?.(event)
 			}}
 		/>
@@ -106,7 +134,7 @@ function TooltipPopup({
 	align?: TooltipPrimitive.Positioner.Props['align']
 	side?: TooltipPrimitive.Positioner.Props['side']
 	sideOffset?: TooltipPrimitive.Positioner.Props['sideOffset']
-	/** `code` renders monospace content that breaks anywhere, for paths and commands. */
+	/** `code` renders monospace content that breaks anywhere, for paths and commands. `glass` looks as `default` does. */
 	variant?: 'default' | 'glass' | 'code'
 	anchor?: TooltipPrimitive.Positioner.Props['anchor']
 }) {
@@ -123,13 +151,12 @@ function TooltipPopup({
 			>
 				<TooltipPrimitive.Popup
 					className={cn(
-						'relative flex h-(--popup-height,auto) w-(--popup-width,auto) origin-(--transform-origin) text-balance rounded-md text-popover-foreground text-xs transition-[width,height,scale,opacity] before:pointer-events-none before:absolute before:inset-0 before:rounded-[calc(var(--radius-md)-1px)] before:shadow-[0_1px_--theme(--color-black/4%)] data-ending-style:scale-98 data-starting-style:scale-98 data-ending-style:opacity-0 data-starting-style:opacity-0 data-instant:duration-0 dark:before:shadow-[0_-1px_--theme(--color-white/6%)]',
-						variant === 'glass'
-							? 'dropdown-glass shadow-[var(--shadow-popover)] before:hidden'
-							: 'border bg-popover not-dark:bg-clip-padding shadow-md/5',
+						// One near-black bubble for every tooltip. Text that asks for the foreground or the muted
+						// colour inside it gets the bubble's own, so it reads in both themes.
+						'relative flex h-(--popup-height,auto) w-(--popup-width,auto) origin-(--transform-origin) text-balance rounded-(--radius-chip) bg-(--tooltip-background) text-(--tooltip-foreground) text-sm shadow-[var(--shadow-popover)] transition-[width,height,scale,opacity] [--foreground:var(--tooltip-foreground)] [--muted-foreground:var(--tooltip-muted-foreground)] data-ending-style:scale-98 data-starting-style:scale-98 data-ending-style:opacity-0 data-starting-style:opacity-0 data-instant:duration-0',
 						// One wrap width for prose; code dumps get more room and break anywhere.
 						variant === 'code'
-							? 'max-w-120 wrap-anywhere text-left font-mono text-xs'
+							? 'max-w-120 wrap-anywhere text-left font-mono'
 							: 'max-w-80 wrap-anywhere whitespace-normal',
 						className,
 					)}

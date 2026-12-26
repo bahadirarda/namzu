@@ -68,6 +68,8 @@ export interface PaneTransport extends ConnectOverCDPTransport {
 	targets(): readonly { tabId: string; targetId: string }[]
 	/** The original channel refusal, before it was converted to a protocol error. */
 	openError(): unknown
+	/** Make a tab of the channel a target, as if the channel had offered it, and name it. */
+	take?(tabId: string): Promise<string>
 }
 
 /**
@@ -121,6 +123,10 @@ export function createPaneTransport(
 	/** Why a tab could not be taken up, by tab id, so the agent is told the real reason. */
 	const failures = new Map<string, string>()
 	const aliases = new Set<string>()
+	/** Tabs taken up to be read only, by tab id; and those of them the driver asked to intercept. */
+	const passive = new Set<string>()
+	const intercepting = new Set<string>()
+	let heldRequests = 0
 	let autoAttach = false
 	let counter = 0
 	let closed = false
@@ -132,6 +138,14 @@ export function createPaneTransport(
 		close: () => shutdown(),
 		openError: () => openError,
 		targets: () => [...targets.values()].map((t) => ({ tabId: t.tabId, targetId: t.targetId })),
+		take: async (tabId) => {
+			passive.add(tabId)
+			const t = await register(tabId)
+			if (!t)
+				throw new Error(failures.get(tabId) ?? 'The browser pane tab cannot be used right now.')
+			if (autoAttach && !t.announced) announce(t)
+			return t.targetId
+		},
 	}
 
 	const emit = (message: Message): void => {
@@ -206,6 +220,7 @@ export function createPaneTransport(
 
 	const forget = (tabId: string): void => {
 		failures.delete(tabId)
+		intercepting.delete(tabId)
 		const t = targets.get(tabId)
 		if (!t) return
 		targets.delete(tabId)
@@ -242,6 +257,34 @@ export function createPaneTransport(
 			method: event.method,
 			params: event.params as Record<string, unknown>,
 			sessionId: event.sessionId ?? t.sid,
+		})
+		if (event.method === 'Network.requestWillBeSent' && intercepting.has(event.tabId)) {
+			releaseHeld(event.params, event.sessionId ?? t.sid)
+		}
+	}
+
+	/**
+	 * A tab that is only read is never intercepted, but the driver holds what such a tab asks for
+	 * until the request is reported paused. It is reported so, and the go-ahead it answers with is
+	 * dropped by the application like every other interception call for the tab.
+	 */
+	const releaseHeld = (params: unknown, sessionId: string): void => {
+		const sent = params as
+			| { requestId?: unknown; request?: { url?: unknown }; frameId?: unknown; type?: unknown }
+			| undefined
+		const url = sent?.request?.url
+		if (typeof url !== 'string' || url.startsWith('data:')) return
+		heldRequests += 1
+		emit({
+			method: 'Fetch.requestPaused',
+			params: {
+				requestId: `read-only-${heldRequests}`,
+				networkId: sent?.requestId,
+				request: sent?.request,
+				frameId: sent?.frameId,
+				resourceType: sent?.type,
+			},
+			sessionId,
 		})
 	}
 
@@ -402,6 +445,10 @@ export function createPaneTransport(
 			if (!t) return fail(m, 'unknown session')
 			if (m.method === 'Target.detachFromTarget') return answer(m, {})
 			if (m.method === 'Runtime.runIfWaitingForDebugger') t.paused = false
+			if (passive.has(t.tabId)) {
+				if (m.method === 'Fetch.enable') intercepting.add(t.tabId)
+				if (m.method === 'Fetch.disable') intercepting.delete(t.tabId)
+			}
 			const why = refuse(m.method, m.params)
 			if (why !== undefined) return fail(m, why)
 			// The tab's own session, and an alias of it, map to none; a child session is named.

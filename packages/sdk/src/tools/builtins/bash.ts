@@ -7,7 +7,15 @@ import { z } from 'zod'
 import { findDangerousCommand } from '../../authorization/dangerous-commands.js'
 import { isReadOnlyCommandLine } from '../../authorization/readonly-commands.js'
 import { recordShellCommand } from '../../authorization/shell-session.js'
+import { STOPPED_CALL_ADVICE } from '../../compaction/dangling.js'
 import { SANDBOX_KILL_GRACE_MS } from '../../constants/sandbox/index.js'
+import {
+	EXIT_OUTPUT_DRAIN_MS,
+	afterExitDrain,
+	holdsOutput,
+	ignoreError,
+	keepDraining,
+} from '../../process/exit-drain.js'
 import { killTree } from '../../process/kill-tree.js'
 import { genericLabel } from '../../registry/tool/presentation.js'
 import { JOB_OUTPUT_FILE_MAX_BYTES } from '../../runtime/jobs/registry.js'
@@ -19,16 +27,27 @@ import {
 	settledPythonLayer,
 	startPythonRuntimeCheck,
 } from '../../runtime/python-state.js'
+import { TerminalUnavailableError } from '../../sandbox/terminal.js'
+import type { TerminalCommand } from '../../types/job/index.js'
 import { cancelCauseOf, keepsCommands } from '../../types/session/cancel-cause.js'
-import type { ToolProgressDetails } from '../../types/tool/index.js'
+import type {
+	ToolContext,
+	ToolDefinition,
+	ToolOutputWindow,
+	ToolProgressDetails,
+	ToolResult,
+} from '../../types/tool/index.js'
 import type { ToolFacts } from '../../types/tool/presentation.js'
 import { subscribeToAbort } from '../../utils/abort.js'
 import { readPositiveIntEnv } from '../../utils/env.js'
 import { startLoginPathRead } from '../../utils/login-path.js'
+import { offerPrintedOutput } from '../../utils/printed-output.js'
 import {
 	type CommandShell,
+	type HeldHostOutput,
 	bashToolDialect,
 	describeSpawnFailure,
+	holdHostOutput,
 	hostCommandShell,
 	isWindowsBash,
 	isWindowsPosixShell,
@@ -41,7 +60,7 @@ import {
 } from '../command-shell.js'
 import { defineTool } from '../defineTool.js'
 import { scrubInheritedEnv, withheldEnvNoticeText } from '../env-scrub.js'
-import { createHostOutputDecoder } from '../host-output.js'
+import { createHostOutputDecoder, incompleteUtf8Tail } from '../host-output.js'
 import { shellEnvironment } from '../shell-env.js'
 import { ShellOutputWindow } from '../shell-output-window.js'
 import { looksBinary, windowText } from '../text-window.js'
@@ -65,13 +84,8 @@ import { bundledToolDirectories } from './ripgrep.js'
 import { broadSearchNote } from './search-root-note.js'
 import { modelShellText } from './shell-model-text.js'
 import { creditShellReads } from './shell-read-credit.js'
-import {
-	cappedSignIn,
-	cappedSignInRefusal,
-	chainedSleeps,
-	leadingLongSleep,
-	longSleepRefusal,
-} from './sleep-guard.js'
+import { cappedSignIn, cappedSignInRefusal } from './sleep-guard.js'
+import { DEFAULT_TERMINAL_OUTPUT_TOKENS, terminalModelText } from './terminal-output.js'
 
 // Namzu owns its own bash timeout knob — `NAMZU_BASH_TIMEOUT_MS` — and
 // reads no consumer's env name. A consumer that wants one knob aliases
@@ -169,18 +183,6 @@ export function backgroundTasksDisabled(): boolean {
 }
 
 /**
- * A command that is only waiting (`sleep 30`, also as the head of a chain)
- * has nothing to keep running when its time is up, so it is still stopped.
- */
-export function startsWithSleep(command: string): boolean {
-	const head = command
-		.split(/&&|\|\||;|\||\n/)[0]
-		?.trim()
-		.split(/\s+/)[0]
-	return head === 'sleep'
-}
-
-/**
  * What the model is told when a foreground command outran its timeout and was
  * moved to the background instead of being stopped. Exported so the test
  * states the same words.
@@ -213,6 +215,13 @@ export function exitCodeLine(exitCode: number, note: string | undefined): string
 export function killedBySignalMessage(signal: string): string {
 	return `Command was killed by ${signal}${signal === 'SIGKILL' ? ' (possibly out of memory)' : ''}`
 }
+
+/**
+ * Stands where the output of a command moved to the background would, when it
+ * has printed nothing: silence is not a sign of where the command stands.
+ */
+export const NOTHING_PRINTED_YET =
+	'(no output yet) A program that buffers its output, or a pipe into one such as tail, can print nothing until the command finishes.'
 
 export function movedToBackgroundMessage(jobId: string, timeoutMs: number): string {
 	const seconds = Math.max(1, Math.round(timeoutMs / 1000))
@@ -390,6 +399,8 @@ function progressLine(value: string): string {
  */
 export function shellProgress(
 	report?: (message: string, fraction?: number, details?: ToolProgressDetails) => void,
+	/** The call's abort signal: what is printed can then be told to the model if it is stopped. */
+	signal?: AbortSignal,
 ) {
 	if (!report) return undefined
 	const partial = { stdout: '', stderr: '' }
@@ -399,6 +410,9 @@ export function shellProgress(
 	// every chunk, because the reports below are coalesced and a viewer counting
 	// the messages it received would undercount a fast command.
 	let outputLines = 0
+
+	let printed: ToolOutputWindow | undefined
+	if (signal) offerPrintedOutput(signal, () => printed)
 
 	return ({ stream, data }: { stream: 'stdout' | 'stderr'; data: string }): void => {
 		let line = partial[stream]
@@ -417,6 +431,7 @@ export function shellProgress(
 		const message = progressLine(line) || latest
 		if (message) lastMessage = message
 		const output = window.append(stream, data)
+		printed = output
 		if (!lastMessage) return
 		try {
 			report(lastMessage, undefined, { outputLines, output })
@@ -532,7 +547,8 @@ export function execHostShell(
 	/**
 	 * The shell exited but a program it started still holds its output pipes
 	 * (a window opened with `start`, a server forked with `&`). The call
-	 * settled at the exit; that program was not stopped.
+	 * settled at the exit; that program was not stopped, and what it prints
+	 * from then on is read and dropped.
 	 */
 	leftRunning?: boolean
 }> {
@@ -591,7 +607,7 @@ export function execHostShell(
 		let escalation: ReturnType<typeof setTimeout> | undefined
 		let disposeAbort: (() => void) | undefined
 		let closed = false
-		let drainTimer: ReturnType<typeof setTimeout> | undefined
+		let cancelDrain: (() => void) | undefined
 		let exited = false
 		let leftRunning = false
 		const cancel = (origin: NonNullable<typeof cause>) => {
@@ -610,17 +626,29 @@ export function execHostShell(
 			escalation.unref?.()
 			killTree(child, 'SIGTERM')
 		}
+		// What each pipe last read of a character it has not finished.
+		const unfinished: HeldHostOutput = {}
 		// `source` is the pipe the bytes came from: with `mergeStderr` they are kept in the stdout
 		// capture (one ordered stream) but still decoded and reported per pipe, so a character or a
 		// line half written on one pipe is not joined to the other pipe's text.
+		// Past a limit the command is stopped. One that has already exited is not:
+		// there is nothing of it left to stop, and what it left running is not
+		// killed for what arrived while its output was taken in.
+		const stopForOutput = () => {
+			if (!exited) cancel('maxBuffer')
+		}
 		const capture = (
 			stream: 'stdout' | 'stderr',
 			chunk: Buffer,
 			source: 'stdout' | 'stderr' = stream,
 		) => {
 			const state = captures[stream]
-			// Output still arriving after the exit is the shell's own: keep waiting for it.
-			if (drainTimer !== undefined) armDrain()
+			const before = unfinished[source]
+			unfinished[source] = Buffer.from(
+				incompleteUtf8Tail(
+					chunk.length >= 3 || before === undefined ? chunk : Buffer.concat([before, chunk]),
+				),
+			)
 			const kept = Math.min(chunk.length, options.maxBuffer - state.bytes)
 			if (kept > 0) {
 				state.chunks.push(Buffer.from(chunk.subarray(0, kept)))
@@ -637,14 +665,14 @@ export function execHostShell(
 						failure = Object.assign(new RangeError(`${stream} maxBuffer length exceeded`), {
 							code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER',
 						})
-						cancel('maxBuffer')
+						stopForOutput()
 					} else {
 						const rest = chunk.subarray(kept)
 						const room = Math.max(0, fileCap - spill.written)
 						try {
 							if (room > 0) writeSync(spill.fd, rest.subarray(0, room))
 							spill.written += Math.min(room, rest.length)
-							if (rest.length > room) {
+							if (rest.length > room && !spill.stopped) {
 								// The far-off stop: a runaway cannot fill the disk.
 								const because = `it printed more than ${describeStreamBytes(fileCap)}`
 								writeSync(spill.fd, `\n[stopped: ${because}]\n`)
@@ -652,14 +680,14 @@ export function execHostShell(
 								failure = Object.assign(new RangeError(`${stream} output file limit exceeded`), {
 									code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER',
 								})
-								cancel('maxBuffer')
+								stopForOutput()
 							}
 						} catch {
 							// A full disk or a vanished folder: the same stop as no file at all.
 							failure = Object.assign(new RangeError(`${stream} maxBuffer length exceeded`), {
 								code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER',
 							})
-							cancel('maxBuffer')
+							stopForOutput()
 						}
 						// Only what the file holds: the tail shown is the end of the file.
 						const stored = Buffer.from(rest.subarray(0, Math.min(room, rest.length)))
@@ -701,7 +729,13 @@ export function execHostShell(
 					)
 		}
 		child.once('error', onError)
-		const decodeCapture = (stream: 'stdout' | 'stderr') => {
+		// `moving`: the process is being handed over, so a character half read is
+		// not over yet. It is left out here and reported in `cut`.
+		const decodeCapture = (
+			stream: 'stdout' | 'stderr',
+			moving = false,
+			cut?: Set<'stdout' | 'stderr'>,
+		) => {
 			const state = captures[stream]
 			if (state.spill !== undefined) {
 				// The start and the end of what it printed; the whole stream is in the file.
@@ -719,13 +753,22 @@ export function execHostShell(
 				while (skip < tail.length && skip < 4 && ((tail[skip] ?? 0) & 0xc0) === 0x80) skip++
 				tail = tail.subarray(skip)
 				const contiguous = state.spill.written <= head.length + tail.length
-				return `${createHostOutputDecoder().write(head)}${contiguous ? '' : '\n[... omitted ...]\n'}${createHostOutputDecoder().write(tail)}`
+				const rest = createHostOutputDecoder()
+				const end = rest.write(tail)
+				// A character begun before the tail leaves the decoder nothing to hold; the pipe knows.
+				const begunBefore = skip > 0 && tail.length === 0 && (unfinished[stream]?.length ?? 0) > 0
+				if (moving && (rest.end() !== '' || begunBefore)) cut?.add(stream)
+				return `${createHostOutputDecoder().write(head)}${contiguous ? '' : '\n[... omitted ...]\n'}${end}`
 			}
 			const bytes = Buffer.concat(state.chunks, state.bytes)
 			// Do not flush an incomplete character cut by our byte cap.
 			const decoder = createHostOutputDecoder()
 			const text = decoder.write(bytes)
-			return state.truncated ? text : text + decoder.end()
+			if (state.truncated) return text
+			const rest = decoder.end()
+			if (!moving || rest === '') return text + rest
+			cut?.add(stream)
+			return text
 		}
 		const spilledStreams = (): SpilledStream[] =>
 			(['stdout', 'stderr'] as const).flatMap((stream) => {
@@ -749,7 +792,7 @@ export function execHostShell(
 			if (closed) return
 			closed = true
 			closeSpills()
-			if (drainTimer !== undefined) clearTimeout(drainTimer)
+			cancelDrain?.()
 			disposeAbort?.()
 			clearTimeout(deadline)
 			if (escalation !== undefined) {
@@ -810,33 +853,33 @@ export function execHostShell(
 		child.once('close', onClose)
 		// `close` waits for every holder of the output pipes, so a program the
 		// command launched and left open (`start notepad`, `code .`, `cmd &`)
-		// would hold the call until it closed. The call is the shell's: once it
-		// has exited and stopped writing, settle with what it printed and let the
-		// program run on. Our ends keep draining so the program is never blocked.
-		const armDrain = () => {
-			if (drainTimer !== undefined) clearTimeout(drainTimer)
-			drainTimer = setTimeout(() => {
-				drainTimer = undefined
-				if (closed) return
-				leftRunning = true
-				const code = child.exitCode
-				const signal = child.signalCode
+		// would hold the call until it closed. The call is the command's own
+		// process: once that has exited, take in what is already in the pipes and
+		// settle, whether or not something else still writes to them.
+		const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+			exited = true
+			// A cancelled call has its own escalation; only a normal end drains here.
+			if (closed || cause !== undefined) return
+			// The command ran to its end: its deadline has nothing left to stop,
+			// and what it left running must not be killed for it.
+			clearTimeout(deadline)
+			cancelDrain = afterExitDrain(() => {
+				// A stop that arrived meanwhile settles on `close`, as a stop does.
+				if (closed || cause !== undefined) return
+				leftRunning = holdsOutput(child.stdout, child.stderr)
 				for (const pipe of [child.stdout, child.stderr]) {
 					pipe?.off('data', onStdout)
 					pipe?.off('data', onStderr)
-					pipe?.resume()
-					;(pipe as { unref?: () => void } | null | undefined)?.unref?.()
+					keepDraining(pipe)
 				}
-				child.unref()
+				child.unref?.()
 				child.off('close', onClose)
+				child.off('error', onError)
+				child.on('error', ignoreError)
 				onClose(code, signal)
-			}, HELD_OUTPUT_GRACE_MS)
-			drainTimer.unref?.()
-		}
-		const onExit = () => {
-			exited = true
-			// A cancelled call has its own escalation; only a normal end drains here.
-			if (!closed && cause === undefined) armDrain()
+				captures.stdout.chunks = []
+				captures.stderr.chunks = []
+			})
 		}
 		child.once('exit', onExit)
 		// Hands the live process to the host's job registry, once. `onTimeout`
@@ -847,12 +890,17 @@ export function execHostShell(
 			if (!adopter || closed || exited || cause !== undefined) return false
 			let jobId: string | undefined
 			try {
-				jobId = adopter({
-					child,
-					initialOutput: (['stdout', 'stderr'] as const)
-						.map((stream) => ({ stream, text: decodeCapture(stream) }))
-						.filter((part) => part.text !== ''),
+				const cut = new Set<'stdout' | 'stderr'>()
+				const initialOutput = (['stdout', 'stderr'] as const)
+					.map((stream) => ({ stream, text: decodeCapture(stream, true, cut) }))
+					.filter((part) => part.text !== '')
+				// With stderr merged, both pipes' text is in the stdout capture.
+				const merged = options.mergeStderr === true && cut.has('stdout')
+				holdHostOutput(child, {
+					...(cut.has('stdout') ? { stdout: unfinished.stdout } : {}),
+					...(cut.has('stderr') || merged ? { stderr: unfinished.stderr } : {}),
 				})
+				jobId = adopter({ child, initialOutput })
 			} catch {
 				// A host that cannot take the process over leaves the process where it is.
 			}
@@ -872,8 +920,8 @@ export function execHostShell(
 			resolve({
 				backgroundedJobId: jobId,
 				backgroundedBy: reason,
-				stdout: decodeCapture('stdout'),
-				stderr: decodeCapture('stderr'),
+				stdout: decodeCapture('stdout', true),
+				stderr: decodeCapture('stderr', true),
 				...(spilledStreams().length > 0
 					? { spilled: spilledStreams().map((one) => ({ ...one, stillRunning: true })) }
 					: {}),
@@ -895,7 +943,8 @@ export function execHostShell(
 				// caller asked to keep one its person interrupted; every other
 				// stop ends the process tree.
 				if (keepsCommands(signal.reason)) {
-					if (takeOver('message')) return
+					// One that has already exited has nothing to hand over or to stop.
+					if (takeOver('message') || exited) return
 				} else if (
 					options.adoptOnInterrupt === true &&
 					cancelCauseOf(signal.reason) === 'user' &&
@@ -939,10 +988,11 @@ export const SANDBOX_ESCAPE_NOT_APPROVED =
 	'dangerously_disable_sandbox was not approved for this call, so the command did not run. Leaving the sandbox needs the user to confirm it each time, and this turn either cannot ask or does not allow it. Run the command inside the sandbox, or tell the user what it needs and let them run it.'
 
 /**
- * How long the output may stay quiet after the shell has exited before a
- * program that still holds the pipes stops holding the call.
+ * How long after the shell has exited the call still takes in what is already in
+ * the output, when a program that holds the pipes keeps them open. New output
+ * does not start the wait again.
  */
-export const HELD_OUTPUT_GRACE_MS = 1500
+export const HELD_OUTPUT_GRACE_MS = EXIT_OUTPUT_DRAIN_MS
 
 // A Windows host does not carry the folder from one call to the next (the shell reports a
 // path in its own spelling, and turning that back into a Windows one is not done), so the
@@ -958,9 +1008,234 @@ const WAIT_CMD =
 	'use monitor with a command that checks it and exits when it holds (cmd has no `until` or `sleep`)'
 
 const bashDescription = (cwd: string, wait: string = WAIT_POSIX): string =>
-	`Runs a command line in the execution shell named in the system context and returns its output, stderr merged in order. ${cwd} read over cat/head/tail/sed -n, edit over sed -i/awk, write over echo >/heredocs, grep/glob over grep/rg/find: reviewable. Shell: programs, builds, tests, git. In \`find -regex\`, put the longest alternative first (\`tsx|ts\`). Run a check on its own, not piped: its output is already trimmed, and a pipe hides the exit status. Output too long for the result and the output of a background job are saved to a file whose path you are given: do not redirect output into files of your own. run_in_background keeps the command running across turns and wakes you when it exits; do not poll its output file. Fill in \`description\` on every call of this tool only. A foreground sleep of 25 seconds or more is blocked; to wait for a condition, ${wait}. To run a script, write it with the \`write\` tool and then run it as its own command: a line that writes a script and runs it is one Namzu cannot read, so it needs a person's yes. ${COMMAND_HAS_NO_INPUT}`
+	`Runs a command line in the execution shell named in the system context and returns its output, stderr merged in order. ${cwd} read over cat/head/tail/sed -n, edit over sed -i/awk, write over echo >/heredocs, grep/glob over grep/rg/find: reviewable. Shell: programs, builds, tests, git. In \`find -regex\`, put the longest alternative first (\`tsx|ts\`). Run a check on its own, not piped: its output is already trimmed, and a pipe hides the exit status. Output too long for the result and the output of a background job are saved to a file whose path you are given: do not redirect output into files of your own. run_in_background keeps the command running across turns and wakes you when it exits; do not poll its output file. Fill in \`description\` on every call of this tool only. Do not wait with a long foreground sleep; to wait for a condition, ${wait}. To run a script, write it with the \`write\` tool and then run it as its own command: a line that writes a script and runs it is one Namzu cannot read, so it needs a person's yes. ${COMMAND_HAS_NO_INPUT}`
 
 const BASH_DESCRIPTION = bashDescription(CWD_CARRIED)
+
+/** How long a call waits on a command in a terminal before it keeps it as a job. */
+const TERMINAL_YIELD_MS = { min: 250, default: 10_000, max: 30_000 } as const
+
+const optionalNumber = z.preprocess(
+	(value) => (typeof value === 'string' ? Number(value) : value),
+	z.number().positive().optional(),
+)
+
+const terminalInputSchema = inputSchema.extend({
+	tty: z
+		.boolean()
+		.optional()
+		.describe(
+			'Run the command in a terminal, so it can ask questions and you can answer them with write_stdin: a project generator, a REPL, a dev server you will stop with Ctrl-C. False or omitted: stdin is closed. `timeout` does not apply to it: it runs until it ends or is stopped.',
+		),
+	yield_time_ms: optionalNumber.describe(
+		`With tty: how long to wait for the command before this call returns, in milliseconds (${TERMINAL_YIELD_MS.min}-${TERMINAL_YIELD_MS.max}, default ${TERMINAL_YIELD_MS.default}). A command still running then is kept as a background job.`,
+	),
+	max_output_tokens: optionalNumber.describe(
+		`With tty: the most output to return, in tokens (default ${DEFAULT_TERMINAL_OUTPUT_TOKENS}); past it the middle is cut.`,
+	),
+})
+
+export type TerminalBashInput = z.infer<typeof terminalInputSchema>
+
+/** Said in `TerminalBashTool`'s description where the plain one says stdin is always closed. */
+const COMMAND_INPUT_WITH_TERMINAL =
+	'Stdin is closed unless `tty` is true: set it for a command that asks questions or that you will type into, then use write_stdin; a `cd` inside a tty command does not carry to later calls. Never type a password or another secret: ask the person to run that step themselves.'
+
+/** The refusal where no terminal can be offered; exported so the test states the same words. */
+export const TERMINAL_UNAVAILABLE_HERE =
+	'tty is not available here: this host cannot open a terminal for a command, so stdin stays closed. Nothing ran. Run it without tty, with a non-interactive flag or the answers in the command, or ask the person.'
+
+/** The refusal in a sandboxed turn; exported so the test states the same words. */
+export const TERMINAL_UNAVAILABLE_SANDBOXED =
+	'tty is not available in a sandboxed run: the terminal would be opened outside the sandbox. Nothing ran. Run the command without tty.'
+
+/** Why this call cannot have a terminal, or `undefined`. */
+function terminalRefusal(context: ToolContext): string | undefined {
+	if (context.sandbox !== undefined) return TERMINAL_UNAVAILABLE_SANDBOXED
+	if (backgroundTasksDisabled()) {
+		return `tty keeps a running command as a background job, and background jobs are switched off here (${DISABLE_BACKGROUND_TASKS_ENV}). Nothing ran.`
+	}
+	return context.backgroundJobs?.openTerminal ? undefined : TERMINAL_UNAVAILABLE_HERE
+}
+
+/**
+ * What the model reads under the output of a command still running in a
+ * terminal. Exported so the test states the same words.
+ */
+export function terminalRunningMessage(
+	jobId: string,
+	outputFile: string | undefined,
+	movedBy?: 'user' | 'message',
+): string {
+	const why =
+		movedBy === 'user'
+			? ' The person asked for it to go on in the background.'
+			: movedBy === 'message'
+				? ' A message from the person is waiting for you.'
+				: ''
+	const file = outputFile === undefined ? '' : ` Its output is also written to: ${outputFile}.`
+	return `Command is still running in a terminal as job ${jobId}; it was not stopped. It is running now: do not start a second copy while it runs.${why} Type into it with write_stdin, or pass empty chars there to read what it prints next; \\u0003 interrupts it. You are told when it exits.${file} If it asks for a password, do not answer: interrupt it and ask the person. ${FOR_YOU_ALONE}`
+}
+
+type TerminalWait = 'exited' | 'yield' | 'user' | 'message' | 'stopped'
+
+/** Wait for the command to end, the wait to run out, a hand-over or a stop. */
+function waitForTerminal(
+	terminal: TerminalCommand,
+	command: string,
+	waitMs: number,
+	context: ToolContext,
+): Promise<TerminalWait> {
+	return new Promise((resolve) => {
+		let done = false
+		let offerTimer: ReturnType<typeof setTimeout> | undefined
+		let withdraw: (() => void) | undefined
+		let dispose: (() => void) | undefined
+		const finish = (how: TerminalWait): boolean => {
+			if (done) return false
+			done = true
+			clearTimeout(timer)
+			clearTimeout(offerTimer)
+			withdraw?.()
+			dispose?.()
+			resolve(how)
+			return true
+		}
+		const timer = setTimeout(() => finish('yield'), waitMs)
+		void terminal.exited.then(() => finish('exited'))
+		const offer = context.backgroundJobs?.registerForeground?.bind(context.backgroundJobs)
+		if (offer && waitMs > FOREGROUND_HANDOFF_AFTER_MS) {
+			offerTimer = setTimeout(() => {
+				withdraw = offer({ command, background: (reason) => finish(reason) })
+			}, FOREGROUND_HANDOFF_AFTER_MS)
+		}
+		const signal = context.abortSignal
+		if (signal) {
+			const stop = (): void => {
+				finish(keepsCommands(signal.reason) ? 'message' : 'stopped')
+			}
+			dispose = subscribeToAbort(signal, stop)
+			if (signal.aborted) stop()
+		}
+	})
+}
+
+async function runTerminalCommand(
+	input: TerminalBashInput,
+	context: ToolContext,
+	directory: string,
+): Promise<ToolResult> {
+	const refusal = terminalRefusal(context)
+	const open = context.backgroundJobs?.openTerminal
+	if (refusal !== undefined || open === undefined) {
+		return { success: false, output: '', error: refusal ?? TERMINAL_UNAVAILABLE_HERE }
+	}
+	let terminal: TerminalCommand
+	try {
+		terminal = await open.call(context.backgroundJobs, {
+			command: input.command,
+			workingDirectory: directory,
+			...(context.abortSignal ? { signal: context.abortSignal } : {}),
+		})
+	} catch (err) {
+		if (context.abortSignal?.aborted) throw context.abortSignal.reason
+		if (err instanceof TerminalUnavailableError) {
+			const why =
+				err.details.reason === 'absent'
+					? 'node-pty is not installed'
+					: `node-pty could not be loaded: ${err.details.cause ?? 'no detail'}`
+			return {
+				success: false,
+				output: '',
+				error: `No terminal could be opened (${why}). Nothing ran. Commands still run without tty, with stdin closed.`,
+			}
+		}
+		return { success: false, output: '', error: err instanceof Error ? err.message : String(err) }
+	}
+
+	const waitMs = input.run_in_background
+		? 0
+		: Math.min(
+				TERMINAL_YIELD_MS.max,
+				Math.max(TERMINAL_YIELD_MS.min, input.yield_time_ms ?? TERMINAL_YIELD_MS.default),
+			)
+	const progress = shellProgress(context.report, context.abortSignal)
+	const unhear = progress
+		? terminal.onOutput((data) => progress({ stream: 'stdout', data }))
+		: undefined
+	const waited = await waitForTerminal(terminal, input.command, waitMs, context)
+	unhear?.()
+
+	if (waited === 'stopped') {
+		await terminal.kill()
+		// A stop is the caller's, not a command failure.
+		throw context.abortSignal?.reason ?? new Error('The command was stopped.')
+	}
+
+	const printed = terminal.takeOutput()
+	const text = terminalModelText(printed, input.max_output_tokens)
+	const ending = terminal.ending
+	if (ending !== undefined) {
+		const { exitCode, signal } = ending
+		const judged = exitCode === undefined ? undefined : judgeExit(input.command, exitCode)
+		const answered = judged !== undefined && !judged.isError
+		return {
+			success: answered,
+			output: [
+				text || '(no output)',
+				answered && exitCode !== 0 ? exitCodeLine(exitCode as number, judged?.note) : '',
+			]
+				.filter(Boolean)
+				.join('\n'),
+			data: {
+				...(exitCode !== undefined ? { exitCode } : {}),
+				...(judged?.note ? { exitNote: judged.note } : {}),
+			},
+			...(answered
+				? {}
+				: {
+						error:
+							signal !== undefined
+								? killedBySignalMessage(signal)
+								: `Command exited with code ${exitCode}`,
+					}),
+			facts: commandFacts({
+				command: input.command,
+				...(exitCode !== undefined ? { exitCode } : {}),
+				...(judged?.note ? { exitNote: judged.note } : {}),
+				...(signal !== undefined ? { signal } : {}),
+				stdout: printed,
+				stderr: '',
+			}),
+		}
+	}
+
+	// Kept in the same tick as the check above, so no output and no exit falls between.
+	const label = input.description?.replace(/\s+/gu, ' ').trim() || undefined
+	const job = terminal.keep({
+		...(label !== undefined ? { description: label } : {}),
+		shown: printed,
+	})
+	const movedBy = waited === 'user' || waited === 'message' ? waited : undefined
+	return {
+		success: true,
+		output: [text || NOTHING_PRINTED_YET, terminalRunningMessage(job.id, job.outputFile, movedBy)]
+			.filter(Boolean)
+			.join('\n\n'),
+		data: {
+			jobId: job.id,
+			background: true,
+			...(job.outputFile === undefined ? {} : { outputFile: job.outputFile }),
+		},
+		facts: {
+			kind: 'command',
+			command: input.command,
+			background: true,
+			continued: true,
+			jobId: job.id,
+		},
+	}
+}
 
 const BashToolBase = defineTool({
 	name: 'bash',
@@ -987,9 +1262,9 @@ const BashToolBase = defineTool({
 	// The kernel reviews a call that sets it under a sandbox every time and
 	// confirms it only by id; see `ToolDefinition.sandboxEscapeArgument`.
 	sandboxEscapeArgument: 'dangerously_disable_sandbox',
-	// A long leading sleep is refused when the command runs, with the better
-	// ways to wait. The same answer is given here, before a person is asked to
-	// approve a command that would be blocked the moment they said yes.
+	// A call the tool is going to refuse when it runs is refused here, before a
+	// person is asked to approve a command that would be blocked the moment they
+	// said yes.
 	refuseBeforeReview: async (input: BashInput, context) => {
 		if (input.command.includes('\0')) return { error: NUL_BYTE_REFUSAL }
 		if (input.workdir !== undefined) {
@@ -1000,13 +1275,19 @@ const BashToolBase = defineTool({
 			)
 			if ('error' in found) return { error: found.error }
 		}
+		if ((input as TerminalBashInput).tty === true) {
+			// A command in a terminal is not held under this call's time cap; a `timeout`
+			// written around a sign-in still ends it.
+			const why = terminalRefusal(context)
+			if (why !== undefined) return { error: why }
+			const cappedTty = cappedSignIn(input.command)
+			return cappedTty === null ? undefined : { error: cappedSignInRefusal(cappedTty) }
+		}
 		if (!context.backgroundJobs || backgroundTasksDisabled()) return undefined
 		if (input.run_in_background) {
 			const cappedBg = cappedSignIn(input.command)
 			return cappedBg === null ? undefined : { error: cappedSignInRefusal(cappedBg, true) }
 		}
-		const longSleep = leadingLongSleep(input.command) ?? chainedSleeps(input.command)
-		if (longSleep !== null) return { error: longSleepRefusal(longSleep) }
 		const capped = cappedSignIn(input.command)
 		return capped === null ? undefined : { error: cappedSignInRefusal(capped) }
 	},
@@ -1094,6 +1375,15 @@ const BashToolBase = defineTool({
 			}
 		}
 
+		// Only `TerminalBashTool`'s input has the field; the plain schema drops it.
+		if ((input as TerminalBashInput).tty === true) {
+			const cappedTty = cappedSignIn(input.command)
+			if (cappedTty !== null) {
+				return { success: false, output: '', error: cappedSignInRefusal(cappedTty) }
+			}
+			return await runTerminalCommand(input as TerminalBashInput, context, startDirectory)
+		}
+
 		if (input.run_in_background && context.backgroundJobs && !backgroundTasksDisabled()) {
 			const cappedBg = cappedSignIn(input.command)
 			if (cappedBg !== null) {
@@ -1105,17 +1395,9 @@ const BashToolBase = defineTool({
 			}
 		}
 
-		// Where a job registry exists to wait on, a long leading sleep only
-		// holds the turn; it is refused with the better ways to wait.
+		// Where a job can be waited on, a sign-in held under a short cap is
+		// refused: it would end before the person finished.
 		if (!input.run_in_background && context.backgroundJobs && !backgroundTasksDisabled()) {
-			const longSleep = leadingLongSleep(input.command) ?? chainedSleeps(input.command)
-			if (longSleep !== null) {
-				return {
-					success: false,
-					output: '',
-					error: longSleepRefusal(longSleep),
-				}
-			}
 			const capped = cappedSignIn(input.command)
 			if (capped !== null) {
 				return {
@@ -1248,7 +1530,7 @@ const BashToolBase = defineTool({
 		// sandbox can be added later as an explicit
 		// `SandboxExecOptions.workspaceRelativeCwd` field; the bash
 		// builtin doesn't have that requirement today.
-		const onOutput = shellProgress(context.report)
+		const onOutput = shellProgress(context.report, context.abortSignal)
 		if (context.sandbox && !leaveSandbox) {
 			// bash if the guest has it, `/bin/sh` if not; read in the `sh`
 			// dialect, which holds for both.
@@ -1331,7 +1613,7 @@ const BashToolBase = defineTool({
 					...(result.attribution ? { sandboxAttribution: result.attribution.kind } : {}),
 				},
 				error: result.timedOut
-					? `Command timed out after ${input.timeout}ms. Any captured output before the deadline is above.`
+					? `Command timed out after ${input.timeout}ms. Any captured output before the deadline is above.${timeLimitNote(input)}`
 					: result.attribution?.kind === 'runner-failure'
 						? 'The sandbox launcher failed before the command ran (runner failure, not a command failure).'
 						: !answered
@@ -1363,14 +1645,13 @@ const BashToolBase = defineTool({
 
 		// Where a job registry can take the process over, running out of time
 		// moves the command to the background instead of killing it: a build
-		// stopped at two minutes loses everything it did. Nowhere else (no
-		// registry, a sandboxed turn, a one-off sandbox escape, a plain wait)
-		// is there anything to hand the process to, so those keep the kill.
+		// stopped at two minutes loses everything it did, and a wait loses its
+		// wait. Nowhere else (no registry, a sandboxed turn, a one-off sandbox
+		// escape) is there anything to hand the process to, so those keep the kill.
 		const adopt = context.backgroundJobs?.adopt?.bind(context.backgroundJobs)
 		const adoptLabel = input.description?.replace(/\s+/gu, ' ').trim() || undefined
 		const canHandOff =
 			adopt !== undefined && context.sandbox === undefined && !backgroundTasksDisabled()
-		const canMoveOnTimeout = canHandOff && !startsWithSleep(input.command)
 		const adoptRunning = (running: {
 			child: Parameters<NonNullable<typeof adopt>>[0]['child']
 			initialOutput: Parameters<NonNullable<typeof adopt>>[0]['initialOutput']
@@ -1476,9 +1757,9 @@ const BashToolBase = defineTool({
 						: {}),
 					signal: context.abortSignal,
 					onOutput,
-					...(canMoveOnTimeout ? { onTimeout: adoptRunning } : {}),
 					...(canHandOff
 						? {
+								onTimeout: adoptRunning,
 								// For the person's own "move this to the background", and for a
 								// turn ended so their message can go first. A stop is neither:
 								// it kills the command and what it started.
@@ -1507,7 +1788,7 @@ const BashToolBase = defineTool({
 				return {
 					success: true,
 					output: [
-						formatShellOutput(stdout, stderr),
+						formatShellOutput(stdout, stderr) || NOTHING_PRINTED_YET,
 						...(spilled ?? []).map(spillNotice),
 						timedOut || backgroundedBy === undefined
 							? movedToBackgroundMessage(backgroundedJobId, input.timeout)
@@ -1679,7 +1960,7 @@ const BashToolBase = defineTool({
 				error: answered
 					? undefined
 					: timedOut
-						? `Command timed out after ${input.timeout}ms. Any output it produced before the deadline is above.`
+						? `Command timed out after ${input.timeout}ms. Any output it produced before the deadline is above.${timeLimitNote(input)}`
 						: exitCode !== undefined
 							? `Command exited with code ${exitCode}`
 							: failure.message.startsWith('Command failed')
@@ -1804,6 +2085,11 @@ export function describeWithheldEnv(dropped: readonly string[]): string {
 	return withheldEnvNoticeText(dropped.length)
 }
 
+/** What a command the time limit killed adds: what it had done stands, unless it only reads. */
+function timeLimitNote(input: BashInput): string {
+	return bashInputIsReadOnly(input) ? '' : ` ${STOPPED_CALL_ADVICE}`
+}
+
 /**
  * The same tool, whose description gains the Windows guidance when the host
  * shell is Git Bash. Resolved on first read, not at import: finding Git Bash
@@ -1821,5 +2107,26 @@ export const BashTool: typeof BashToolBase = Object.defineProperty(
 				? `${bashDescription(CWD_NOT_CARRIED, shell.dialect === 'cmd' ? WAIT_CMD : WAIT_POSIX)} ${windowsShellGuidance(shell)}`
 				: BASH_DESCRIPTION
 		},
+	},
+)
+
+/**
+ * {@link BashTool} with a terminal mode: `tty: true` runs the command in a
+ * pseudo-terminal that `write_stdin` types into. Offered by a host whose job
+ * registry can open terminals (`BackgroundJobRegistry`'s `ptyLoader`); it
+ * replaces `BashTool` under the same name. The same call without `tty` is
+ * `BashTool`'s own.
+ */
+export const TerminalBashTool: ToolDefinition<TerminalBashInput> = Object.defineProperty(
+	// Everything `bash` does with a call it does with this input's extra fields beside it.
+	{
+		...(BashToolBase as unknown as ToolDefinition<TerminalBashInput>),
+		inputSchema: terminalInputSchema,
+	},
+	'description',
+	{
+		enumerable: true,
+		configurable: true,
+		get: () => BashTool.description.replace(COMMAND_HAS_NO_INPUT, COMMAND_INPUT_WITH_TERMINAL),
 	},
 )

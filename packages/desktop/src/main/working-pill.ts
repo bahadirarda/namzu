@@ -178,7 +178,8 @@ function actionWords(call: PermissionView['calls'][number]): string {
 	if (type === 'mouse_move') return 'Move the pointer'
 	if (type === 'mouse_drag') return 'Drag'
 	if (type === 'scroll') return 'Scroll'
-	if (type === 'ui_act' || type === 'ui_do') return 'Use a control'
+	if (type === 'ui_act' || type === 'ui_named' || type === 'ui_do') return 'Use a control'
+	if (type === 'pick_file') return 'Choose a file'
 	if (type === 'focus_window_by_title') {
 		const app = call.computer?.app
 		if (

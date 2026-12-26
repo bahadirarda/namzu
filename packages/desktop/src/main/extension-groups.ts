@@ -65,6 +65,7 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 	limits: ['namzu/limits/refresh'],
 	usageReport: ['namzu/usage/report'],
 	projectCommit: ['namzu/project/commit-preview', 'namzu/project/commit'],
+	projectPush: ['namzu/project/push', 'namzu/project/pr-preview', 'namzu/project/pr-create'],
 	projectPr: ['namzu/project/pr'],
 	mcpActions: [
 		'namzu/mcp/login',
@@ -163,6 +164,7 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 	folderDates: ['namzu/folders/dates'],
 	projectUntrust: ['namzu/project/untrust'],
 	projectChanges: ['namzu/project/changes', 'namzu/project/diff'],
+	projectBlame: ['namzu/project/blame'],
 	projectStage: ['namzu/project/index-changes', 'namzu/project/index-diff', 'namzu/project/change'],
 	projectPrReview: ['namzu/project/pr-review'],
 	projectBranches: ['namzu/project/branches', 'namzu/project/switch-branch'],
@@ -175,6 +177,7 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 	attachmentImage: ['namzu/conversations/attachment'],
 	turnRedo: ['namzu/turns/redo-preview', 'namzu/turns/redo'],
 	turnRewind: ['namzu/turns/rewind'],
+	turnTakeBack: ['namzu/conversations/take-back'],
 	turnUndo: ['namzu/turns/undo-status', 'namzu/turns/undo-preview', 'namzu/turns/undo'],
 	liveInput: ['namzu/conversations/input/status', 'namzu/conversations/input'],
 	livePermissionMode: ['namzu/session/set-permission-mode'],

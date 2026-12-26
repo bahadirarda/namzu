@@ -61,21 +61,30 @@ const needsSignIn = (reason: string): boolean =>
 export function createDesktopMcpActions(
 	cwd: string,
 	isPal: () => boolean,
-	retryPlugin: (name: string) => void,
-	retryServer: (name: string, spec: McpServerSpec) => void = () => {},
+	/** `folder` is named where the check ran in a worktree: only conversations there take it up. */
+	retryPlugin: (name: string, folder?: string) => void,
+	retryServer: (name: string, spec: McpServerSpec, folder?: string) => void = () => {},
+	/** The folder a named conversation works in: its worktree when it has one. */
+	folderOf: (sessionId: unknown) => Promise<string> = async () => cwd,
 ) {
 	const attempts = new Map<string, Attempt>()
+	// What the last test or sign-in found, by the folder it ran in: a project and its worktrees
+	// start the same connector apart, and one can fail where another works.
 	const checks = new Map<
 		string,
 		{ config: string; reason?: string; signedOut?: boolean; authorized?: boolean }
 	>()
+	const checkKey = (folder: string, name: string) => `${folder}\0${name}`
 	const checkTrust = () => {
 		if (isPal() || !isTrusted(cwd)) throw new Error('This project is not trusted.')
 	}
 	const select = async (params: Record<string, unknown>) => {
-		const name = readField(params, 'name')
+		const { sessionId, ...named } = params
+		const name = readField(named, 'name')
 		checkTrust()
-		const { spec, fromPlugin, off } = await resolveMcpActionServer(name, cwd).catch(() => {
+		// A conversation in a worktree starts the servers its own copy declares.
+		const folder = await folderOf(sessionId)
+		const { spec, fromPlugin, off } = await resolveMcpActionServer(name, folder).catch(() => {
 			throw new Error('The connector’s settings could not be read.')
 		})
 		checkTrust()
@@ -83,13 +92,13 @@ export function createDesktopMcpActions(
 		if (
 			!spec &&
 			!customisationLocked('servers') &&
-			pendingProjectMcpServers({ cwd }).pending.includes(name)
+			pendingProjectMcpServers({ cwd: folder }).pending.includes(name)
 		)
 			throw new Error(mcpApprovalReason('this project’s .mcp.json', name))
 		if (fromPlugin && !pluginServerApproved(resolveNamzuHome(), fromPlugin))
 			throw new Error(mcpApprovalReason('an installed plugin', name))
 		if (!spec) throw new Error('No server with this name in effective MCP configuration.')
-		return { name, spec, fromPlugin, off }
+		return { name, spec, fromPlugin, off, folder }
 	}
 	/** An open conversation takes a server up again, unless the person has it switched off. */
 	const retry = (
@@ -97,10 +106,12 @@ export function createDesktopMcpActions(
 		spec: McpServerSpec,
 		fromPlugin: unknown,
 		off: boolean | undefined,
+		folder: string,
 	) => {
 		if (off) return
-		if (fromPlugin) retryPlugin(name)
-		else retryServer(name, spec)
+		const only = folder === cwd ? undefined : folder
+		if (fromPlugin) retryPlugin(name, only)
+		else retryServer(name, spec, only)
 	}
 	const owned = (params: Record<string, unknown>) => {
 		const id = readField(params, 'attemptId')
@@ -114,10 +125,10 @@ export function createDesktopMcpActions(
 		attempt.owner.abort()
 	}
 	const signIn = async (params: Record<string, unknown>) => {
-		const { name, spec, fromPlugin, off } = await select(params)
+		const { name, spec, fromPlugin, off, folder } = await select(params)
 		if (!spec.url || spec.command || !isSecureMcpOAuthUrl(new URL(spec.url)))
 			throw new Error('Choose a connector with a web address that supports secure sign-in.')
-		const transport = mcpLoginTransport(name, spec, cwd)
+		const transport = mcpLoginTransport(name, spec, folder)
 		if (typeof transport === 'string')
 			throw new Error(
 				'Check the server configuration and remove any configured Authorization header before sign-in.',
@@ -171,8 +182,8 @@ export function createDesktopMcpActions(
 			},
 			onConnected: () => {
 				if (attempt.status.state !== 'pending') return
-				checks.set(name, { config, authorized: true })
-				retry(name, spec, fromPlugin, off)
+				checks.set(checkKey(folder, name), { config, authorized: true })
+				retry(name, spec, fromPlugin, off, folder)
 				attempt.status = { state: 'connected' }
 			},
 			print: () => {},
@@ -209,7 +220,7 @@ export function createDesktopMcpActions(
 				return attempt.status
 			},
 			'namzu/mcp/logout': async (params: Record<string, unknown>) => {
-				const { name, spec } = await select(params)
+				const { name, spec, folder } = await select(params)
 				if (!spec.url || spec.command) throw new Error('Choose a connector with a web address.')
 				const attempt = attempts.get(spec.url)
 				if (attempt) {
@@ -217,14 +228,20 @@ export function createDesktopMcpActions(
 					await attempt.done
 				}
 				const removed = clearMcpOAuthCredentials(spec.url)
-				checks.set(name, { config: JSON.stringify(spec), signedOut: true })
+				checks.set(checkKey(folder, name), {
+					config: JSON.stringify(spec),
+					signedOut: true,
+				})
 				return { removed }
 			},
 			'namzu/mcp/test': async (params: Record<string, unknown>) => {
-				const { name, spec, fromPlugin, off } = await select(params)
-				const { reason } = await probeMcpServer(name, spec, cwd)
-				checks.set(name, { config: JSON.stringify(spec), ...(reason ? { reason } : {}) })
-				if (!reason) retry(name, spec, fromPlugin, off)
+				const { name, spec, fromPlugin, off, folder } = await select(params)
+				const { reason } = await probeMcpServer(name, spec, folder)
+				checks.set(checkKey(folder, name), {
+					config: JSON.stringify(spec),
+					...(reason ? { reason } : {}),
+				})
+				if (!reason) retry(name, spec, fromPlugin, off, folder)
 				// What this test found, whatever an open conversation still holds under the name.
 				return reason
 					? {
@@ -234,12 +251,13 @@ export function createDesktopMcpActions(
 					: { state: 'connected' }
 			},
 		},
-		row(row: McpServerRow, spec: McpServerSpec): McpServerRow {
+		row(row: McpServerRow, spec: McpServerSpec, folder: string = cwd): McpServerRow {
 			if (row.state === 'waiting' || row.state === 'needs-setup') return row
 			if (!spec || typeof spec !== 'object')
 				return row.state === 'failed' ? { ...row, reason: 'Invalid connector settings.' } : row
-			const checked = checks.get(row.name)
-			if (row.state === 'connected' && checked && !checked.signedOut) checks.delete(row.name)
+			const key = checkKey(folder, row.name)
+			const checked = checks.get(key)
+			if (row.state === 'connected' && checked && !checked.signedOut) checks.delete(key)
 			const hasSignIn = hasCredentials(spec.url)
 			const result =
 				checked?.config === JSON.stringify(spec) &&

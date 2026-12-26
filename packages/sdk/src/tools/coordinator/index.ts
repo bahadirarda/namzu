@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import type { PlanManager } from '../../manager/plan/lifecycle.js'
 import type { PendingAnswers, QuestionParkRecorder } from '../../runtime/query/question-park.js'
-import type { CompletionInbox } from '../../scheduler/completion-inbox.js'
+import { type CompletionInbox, stoppedChildNote } from '../../scheduler/completion-inbox.js'
 import type { AgentRuntimeContext } from '../../types/agent/base.js'
 import type { TaskHandle, TaskScheduler } from '../../types/agent/scheduler.js'
 import { isTerminalAgentTaskState } from '../../types/agent/task.js'
@@ -21,6 +21,12 @@ import { delegationFacts, delegationProgress } from './progress.js'
 export { ASK_USER_QUESTION_TOOL_NAME } from './ask-user-question.js'
 import { resolvePlanDependencies } from './plan-dependencies.js'
 import { describeWaitTimeout, waitForTaskWithBounds } from './wait-with-idle-bound.js'
+
+/** What follows a delegated answer when the child was cut short, outside its own words. */
+function stoppedChildLine(handle: TaskHandle): string {
+	const note = stoppedChildNote(handle)
+	return note ? `\n\nThe agent was ${note}` : ''
+}
 
 export type TaskLaunchedCallback = (
 	agentTaskId: TaskId,
@@ -878,7 +884,7 @@ export function buildCoordinatorTools(opts: CoordinatorToolsOptions): ToolDefini
 						provenance: `This is the output of the delegated agent "${agent_id}", not this agent's own work.`,
 					},
 					outputText,
-				),
+				).concat(stoppedChildLine(completed)),
 				data: {
 					task_id: handle.taskId,
 					agent_id,
@@ -983,7 +989,7 @@ export function buildCoordinatorTools(opts: CoordinatorToolsOptions): ToolDefini
 						provenance: `This is the output of the delegated agent "${completed.agentId}", not this agent's own work.`,
 					},
 					outputText,
-				),
+				).concat(stoppedChildLine(completed)),
 				data: {
 					task_id,
 					agent_id: completed.agentId,

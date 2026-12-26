@@ -1,6 +1,7 @@
 // Settings ▸ Desktop app shows a "Python" row: Installed with the version and library count, read
 // from the files without running Python; "Check" runs a real check and says the plain result. A stand-in runtime folder (a script
-// that answers `ok`, or fails like a missing library) is named by NAMZU_PYTHON_RUNTIME.
+// that answers `ok`, or fails like a missing library) is named by NAMZU_PYTHON_RUNTIME. That Python did not come with
+// the app, so the row does not say it did, and a failure does not advise reinstalling Namzu.
 // Pictures go to $NAMZU_PICTURES_DIR (default e2e-pictures/document-runtime/).
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test e2e/document-runtime.test.mjs
 import { test } from "node:test";
@@ -55,14 +56,16 @@ test("the row says Installed at once, and Check reports a failure and then a pas
 		await openProject(w);
 		await openDesktopApp(w);
 		const row = w.page.locator("#setting-document-runtime");
-		await expect(row).toContainText("Comes with Namzu", { timeout: T });
 		await expect(row).toContainText("Installed · 3.12.14 · 22 libraries", { timeout: T });
+		await expect(row).toContainText("Used for documents, data work and scripts;", { timeout: T });
+		await expect(row).not.toContainText("Comes with Namzu");
 		await row.evaluate((el) => el.scrollIntoView({ block: "end" }));
 		mkdirSync(SHOTS, { recursive: true });
 		await picture(w.page, { path: join(SHOTS, "installed.png") });
 		writeFileSync(mode, "broken");
 		await row.getByRole("button", { name: "Check Python" }).click();
-		await expect(row).toContainText("One of the libraries that come with Python does not load.", { timeout: T });
+		await expect(row).toContainText("One of the Python libraries does not load.", { timeout: T });
+		await expect(row).not.toContainText("Reinstall Namzu");
 		await expect(row).not.toContainText("Not working");
 		await row.evaluate((el) => el.scrollIntoView({ block: "end" }));
 		await picture(w.page, { path: join(SHOTS, "check-failed.png") });

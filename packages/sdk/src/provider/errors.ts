@@ -248,6 +248,15 @@ export function isProviderRequestError(err: unknown): err is ProviderRequestErro
 }
 
 /**
+ * A reply the provider finished and billed, and said must not be used: it could
+ * not be made to match the requested schema. Its text and tool calls are void,
+ * and the usage it reported is what the request spent.
+ */
+export function isUnusableBilledReply(err: unknown): boolean {
+	return isProviderRequestError(err) && err.providerCode === 'schema_enforcement_failed'
+}
+
+/**
  * Did the caller's own AbortSignal terminate this request?
  *
  * Provider SDKs do not agree on the object they reject with: some preserve
@@ -623,6 +632,11 @@ export function providerVendorError(input: {
 		// genuinely did not get an answer.
 		kind = vendorTypeKind(message) ?? 'network'
 	}
+	// A failure inside a stream has no status, and names an overload only by type.
+	const overloadedType =
+		kind === 'server' && status === undefined && /\boverloaded_error\b/.test(message)
+			? 'overloaded_error'
+			: undefined
 
 	const retryAfterMs = parseRetryAfterMs(
 		input.retryAfter ?? vendorRetryAfter(error),
@@ -651,8 +665,8 @@ export function providerVendorError(input: {
 		providerId: input.providerId,
 		...(certificate !== undefined
 			? { providerCode: certificate }
-			: exactProviderCode !== undefined
-				? { providerCode: exactProviderCode }
+			: (exactProviderCode ?? overloadedType) !== undefined
+				? { providerCode: exactProviderCode ?? overloadedType }
 				: {}),
 		...(status !== undefined ? { status } : {}),
 		...(retryAfterMs !== undefined ? { retryAfterMs } : {}),

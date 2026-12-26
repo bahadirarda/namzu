@@ -15,6 +15,7 @@ export type ConversationActionId =
 	| 'side-chat'
 	| 'fork'
 	| 'move-project'
+	| 'move-worktree'
 	| 'copy'
 	| 'copy-reply'
 	| 'copy-markdown'
@@ -38,6 +39,7 @@ export type ConversationIconId =
 	| 'side-chat'
 	| 'fork'
 	| 'move-project'
+	| 'move-worktree'
 	| 'copy'
 	| 'reply'
 	| 'markdown'
@@ -70,6 +72,8 @@ export interface ConversationActionCapabilities {
 	fork: boolean
 	/** The host can move a conversation to another project. */
 	moveProject?: boolean
+	/** The project's engine can move this conversation into a worktree of its own. */
+	moveWorktree?: boolean
 	sideChat?: boolean
 	markdown: boolean
 	copy: boolean
@@ -152,17 +156,28 @@ export function moveBlockedReason(input: ConversationActionInput): string | unde
 	return undefined
 }
 
+/** Why a conversation cannot be moved into a worktree right now, in words. */
+export function worktreeBlockedReason(input: ConversationActionInput): string | undefined {
+	return (
+		moveBlockedReason(input) ??
+		(input.backgroundRunning > 0 ? 'Stop the background work first.' : undefined)
+	)
+}
+
 const OPEN_FIRST = 'Open the conversation first.'
 
-/** The menu as groups; a separator sits between groups. Empty groups are dropped. */
+/**
+ * The menu as groups; a separator sits between groups. Empty groups are dropped. There are three:
+ * what names or marks the conversation, what works with it, and what takes it out of the list.
+ */
 export function conversationActionGroups(
 	input: ConversationActionInput,
 ): ConversationActionEntry[][] {
 	const engine = input.view.harness ?? 'namzu'
 	const namzu = engine === 'namzu' && !input.isPal
-	const groups: ConversationActionEntry[][] = []
+	const first: ConversationActionEntry[] = []
+	const work: ConversationActionEntry[] = []
 	if (!input.isPal) {
-		const first: ConversationActionEntry[] = []
 		if (input.can.rename) first.push({ id: 'rename', label: 'Rename…', icon: 'rename' })
 		if (input.can.pin)
 			first.push({
@@ -177,10 +192,8 @@ export function conversationActionGroups(
 				label: input.unread ? 'Mark as read' : 'Mark as unread',
 				icon: input.unread ? 'mark-read' : 'mark-unread',
 			})
-		groups.push(first)
-		const sideActions: ConversationActionEntry[] = []
 		if (namzu && input.can.sideChat)
-			sideActions.push({
+			work.push({
 				id: 'side-chat',
 				label: 'New side conversation',
 				icon: 'side-chat',
@@ -188,7 +201,7 @@ export function conversationActionGroups(
 			})
 		if (namzu && input.can.fork) {
 			const reason = forkBlockedReason(input)
-			sideActions.push({
+			work.push({
 				id: 'fork',
 				label: 'Fork',
 				icon: 'fork',
@@ -204,13 +217,26 @@ export function conversationActionGroups(
 			})
 		}
 		if (namzu && input.can.moveProject)
-			sideActions.push({
+			work.push({
 				id: 'move-project',
 				label: 'Move to project…',
 				icon: 'move-project',
 				reason: moveBlockedReason(input),
 			})
-		groups.push(sideActions)
+		// A new one has the switch in its message box; one that has a worktree stays in it.
+		if (
+			namzu &&
+			input.can.moveWorktree &&
+			!input.view.worktree &&
+			!input.view.overview &&
+			(input.hasMessages || input.loaded === false)
+		)
+			work.push({
+				id: 'move-worktree',
+				label: 'Move to a worktree…',
+				icon: 'move-worktree',
+				reason: worktreeBlockedReason(input),
+			})
 		if (input.can.copy) {
 			const children: ConversationActionEntry[] = [
 				{
@@ -239,7 +265,7 @@ export function conversationActionGroups(
 			children.push({ id: 'copy-id', label: 'Conversation ID', icon: 'id' })
 			if (input.hasProjectPath)
 				children.push({ id: 'copy-path', label: 'Project path', icon: 'path' })
-			groups.push([{ id: 'copy', label: 'Copy', icon: 'copy', children }])
+			work.push({ id: 'copy', label: 'Copy', icon: 'copy', children })
 		}
 	}
 	if (!input.isPal && input.hasProjectPath && input.can.openIn) {
@@ -249,41 +275,36 @@ export function conversationActionGroups(
 		children.push({ id: 'open-file-manager', label: 'Show in folder', icon: 'folder-open' })
 		if (input.can.openTerminal)
 			children.push({ id: 'open-terminal', label: 'Open terminal here', icon: 'terminal' })
-		groups.push([{ id: 'open-in', label: 'Open in', icon: 'open-in', children }])
+		work.push({ id: 'open-in', label: 'Open in', icon: 'open-in', children })
 	}
-	const move: ConversationActionEntry[] = []
 	if (input.can.moveRight)
-		move.push({
+		work.push({
 			id: 'move-right',
 			label: 'Move to right pane',
 			icon: 'move-right',
 			reason: input.canMoveRight ? undefined : 'Open another conversation in this pane first.',
 		})
 	if (input.can.moveWindow)
-		move.push({ id: 'move-window', label: 'Move to new window', icon: 'move-window' })
-	groups.push(move)
-	// Archive and Delete are separate groups, so Delete stands alone at the bottom behind a rule.
-	const archiving: ConversationActionEntry[] = []
-	const removal: ConversationActionEntry[] = []
+		work.push({ id: 'move-window', label: 'Move to new window', icon: 'move-window' })
+	// Archive can be undone, so only Delete is red.
+	const leaving: ConversationActionEntry[] = []
 	if (!input.isPal && input.can.archive)
-		archiving.push({
+		leaving.push({
 			id: 'archive',
 			label: 'Archive',
 			icon: 'archive',
 			reason: archiveBlockedReason(input),
-			destructive: true,
 		})
 	// A project's Overview is the project's own conversation; it goes with the project.
 	if (!input.isPal && input.can.delete && !input.view.overview)
-		removal.push({
+		leaving.push({
 			id: 'delete',
 			label: 'Delete',
 			icon: 'delete',
 			reason: deleteBlockedReason(input),
 			destructive: true,
 		})
-	groups.push(archiving, removal)
-	return groups.filter((group) => group.length > 0)
+	return [first, work, leaving].filter((group) => group.length > 0)
 }
 
 const SHORTCUTS: Readonly<Partial<Record<ConversationActionId, CommandId>>> = {

@@ -1,132 +1,25 @@
-import { CircleArrowUp, Clock, LoaderCircle, TriangleAlert } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { type CommandShortcuts, commandHint } from '../shared/commands.js'
-import type { UpdateInstallResult } from '../shared/update-protocol.js'
 import { useCommandShortcuts } from './command-shortcuts-context.js'
 import { pageEntries } from './extensions-model.js'
 import { openExtensionPage, useExtensionsSnapshot } from './extensions-store.js'
-import {
-	ClockIcon,
-	CustomizeIcon,
-	HomeIcon,
-	ProjectsIcon,
-	SearchIcon,
-	SettingsIcon,
-	SquarePenIcon,
-} from './icons.js'
+import { ClockIcon, CustomizeIcon, HomeIcon, ProjectsIcon, SettingsIcon } from './icons.js'
 import { scheduleMark, useSchedule } from './schedule-store.js'
-import { searchShortcutLabel } from './search-shortcut.js'
 import { Button } from './ui/button.js'
 import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
-import { type UpdateControls, updateBadge, updateBannerModel } from './update-model.js'
-import { UpdateNotice, preparingRestart, usePressedRestart } from './update-notice.js'
+import type { UpdateControls } from './update-model.js'
+import { UpdateNotice } from './update-notice.js'
 import { acceleratorLabel } from './window-menu-labels.js'
 import './extension-page-pane.css'
 import './navigation-rail.css'
 import './schedule-mark.css'
-
-export function NavigationRail({
-	section,
-	onHome,
-	onSearch,
-	onCustomize,
-	onScheduled,
-	onProjects,
-	onSettings,
-	update,
-	onShowUpdate,
-	computerUse,
-}: {
-	section: 'home' | 'spaces' | 'customize' | 'scheduled' | 'projects' | 'settings'
-	onHome: () => void
-	/** Opens the search the sidebar's magnifier opens; the collapsed rail keeps it one click away. */
-	onSearch?: () => void
-	/** Opens the Plugins page: plugins, skills and connectors. */
-	onCustomize?: () => void
-	/** Opens the Scheduled page; drawn only where the engine answers the schedule reads. */
-	onScheduled?: () => void
-	/** Opens the Projects page. */
-	onProjects?: () => void
-	onSettings: () => void
-	/**
-	 * The app's update, while the open sidebar that would carry its notice is away: the rail then
-	 * holds one button for it. Absent otherwise, so the two are never drawn together.
-	 */
-	update?: UpdateControls
-	/** Opens the sidebar on the notice, for what takes more than one press. */
-	onShowUpdate?: () => void
-	/** @deprecated The gear carries no update of its own any more and nothing calls this. */
-	onOpenUpdates?: () => void
-	computerUse?: ReactNode
-}) {
-	const shortcuts = useCommandShortcuts()
-	return (
-		<nav className="navigation-rail" aria-label="Main navigation">
-			<div className="rail-band">
-				<RailButton control="home" label="New conversation" onClick={onHome}>
-					<SquarePenIcon />
-				</RailButton>
-			</div>
-			{/* The same order as the open sidebar: New conversation, Search, Projects, Scheduled, Plugins. */}
-			<div className="rail-stack rail-stack-top">
-				{onSearch && (
-					<RailButton
-						control="search"
-						label="Search"
-						tooltip={<SearchTooltip shortcuts={shortcuts} />}
-						onClick={onSearch}
-					>
-						<SearchIcon />
-					</RailButton>
-				)}
-				{onProjects && (
-					<RailButton
-						control="projects"
-						label="Projects"
-						active={section === 'projects'}
-						onClick={onProjects}
-					>
-						<ProjectsIcon />
-					</RailButton>
-				)}
-				{onScheduled && (
-					<ScheduledRailButton active={section === 'scheduled'} onClick={onScheduled} />
-				)}
-				{onCustomize && (
-					<RailButton
-						control="customize"
-						label="Plugins"
-						active={section === 'customize'}
-						onClick={onCustomize}
-					>
-						<CustomizeIcon />
-					</RailButton>
-				)}
-			</div>
-			<div className="rail-spacer" />
-			{/* The narrow rail stacks the actions that sit beside Settings in the sidebar. */}
-			<div className="rail-stack">
-				<ExtensionsRailButton />
-				{computerUse}
-				{update && <UpdateRailButton update={update} onShow={onShowUpdate} />}
-			</div>
-			<div className="rail-foot">
-				<SettingsRailButton
-					active={section === 'settings'}
-					shortcuts={shortcuts}
-					onSettings={onSettings}
-				/>
-			</div>
-		</nav>
-	)
-}
 
 /**
  * The sidebar entries an added program draws for its own pages (a letter and an accent dot). There is no
  * "Extensions" button: the programs are listed in Plugins, beside plugins, skills and connectors; this
  * only hosts the panes they ask for, so nothing is drawn until one does.
  */
-function ExtensionsRailButton({ side }: { side?: 'right' | 'top' }) {
+function ExtensionsRailButton() {
 	const { rows } = useExtensionsSnapshot()
 	return (
 		<>
@@ -136,7 +29,6 @@ function ExtensionsRailButton({ side }: { side?: 'right' | 'top' }) {
 					control="extension-page"
 					label={p.title}
 					tooltip={`${p.title} (${p.name})`}
-					{...(side ? { side } : {})}
 					onClick={() => openExtensionPage(p.extensionId, p.pageId)}
 				>
 					<span className="rail-extension-badge" aria-hidden="true">
@@ -146,36 +38,6 @@ function ExtensionsRailButton({ side }: { side?: 'right' | 'top' }) {
 				</RailButton>
 			))}
 		</>
-	)
-}
-
-/**
- * Opens the Scheduled page. It is drawn only once the engine has answered the schedule reads (an older
- * engine or a Pal host never shows it), and a dot says a run waits for the person or a task failed.
- */
-function ScheduledRailButton({
-	side,
-	active,
-	onClick,
-}: { side?: 'right' | 'top'; active: boolean; onClick: () => void }) {
-	const schedule = useSchedule(typeof window === 'undefined' ? undefined : window.namzu)
-	if (schedule.supported !== true) return null
-	const mark = scheduleMark(schedule)
-	return (
-		<RailButton
-			control="scheduled"
-			label="Scheduled"
-			tooltip={mark ? 'Scheduled (needs you)' : 'Scheduled'}
-			{...(side ? { side } : {})}
-			active={active}
-			showLabel={side === 'top'}
-			onClick={onClick}
-		>
-			<span className="scheduled-glyph">
-				<ClockIcon />
-				{mark && <span className="scheduled-attention" data-schedule-mark aria-hidden="true" />}
-			</span>
-		</RailButton>
 	)
 }
 
@@ -203,17 +65,6 @@ export function ScheduledSidebarRow({ active, onClick }: { active: boolean; onCl
 	)
 }
 
-/** Two lines: the name, then the keys that open it. */
-function SearchTooltip({ shortcuts }: { shortcuts?: CommandShortcuts }) {
-	const keys = searchShortcutLabel(shortcuts)
-	return (
-		<span className="rail-tooltip-lines">
-			<span>Search</span>
-			{keys && <span className="rail-tooltip-keys">{keys}</span>}
-		</span>
-	)
-}
-
 /** The Plugins entry of the open sidebar, a full-width row under Scheduled in the same look. */
 export function PluginsSidebarRow({ active, onClick }: { active: boolean; onClick: () => void }) {
 	return (
@@ -238,11 +89,9 @@ function settingsTooltip(shortcuts?: CommandShortcuts): string {
 }
 
 /**
- * The same controls at the bottom of an open sidebar. The rail is the collapsed sidebar: while the
- * sidebar is open the rail is not drawn and its controls live here, with the same names and
- * tooltips. Home is only here where the sidebar has no "New conversation" row of its own to lead to
- * the same place (the Settings and Plugins sidebars). The app's update is a row above the foot, not
- * a button in it: the narrow layout hides the foot and keeps the row.
+ * The controls at the bottom of the sidebar, wherever it is drawn: docked, over the page, or as a
+ * narrow window's drawer. Home is only here where the sidebar has no "New conversation" row of its
+ * own to lead to the same place. The app's update is a row above the foot, not a button in it.
  */
 export function SidebarFoot({
 	section,
@@ -257,10 +106,10 @@ export function SidebarFoot({
 	onHome?: () => void
 	onCustomize?: () => void
 	onSettings: () => void
-	/** The app's update, while this sidebar is on screen to show it. */
+	/** The app's update, when this app has one. */
 	update?: UpdateControls
 	onUpdateFocusLost?: () => void
-	/** @deprecated See `NavigationRail`. */
+	/** @deprecated The gear carries no update of its own any more and nothing calls this. */
 	onOpenUpdates?: () => void
 	computerUse?: ReactNode
 }) {
@@ -270,7 +119,7 @@ export function SidebarFoot({
 			{update && <UpdateNotice controls={update} onFocusLost={onUpdateFocusLost} />}
 			<nav className="sidebar-foot" aria-label="Main navigation">
 				{onHome && (
-					<RailButton control="home" label="Home" side="top" onClick={onHome}>
+					<RailButton control="home" label="Home" onClick={onHome}>
 						<HomeIcon />
 					</RailButton>
 				)}
@@ -278,7 +127,6 @@ export function SidebarFoot({
 					<RailButton
 						control="customize"
 						label="Plugins"
-						side="top"
 						active={section === 'customize'}
 						onClick={onCustomize}
 					>
@@ -286,65 +134,14 @@ export function SidebarFoot({
 					</RailButton>
 				)}
 				<SettingsRailButton
-					side="top"
 					active={section === 'settings'}
 					shortcuts={shortcuts}
 					onSettings={onSettings}
 				/>
-				<ExtensionsRailButton side="top" />
+				<ExtensionsRailButton />
 				{computerUse}
 			</nav>
 		</>
-	)
-}
-
-/**
- * The notice as one button, for the rail. What takes one press happens here; the rest opens the
- * sidebar on the notice.
- */
-function UpdateRailButton({ update, onShow }: { update: UpdateControls; onShow?: () => void }) {
-	const model = updateBannerModel(update.state)
-	const badge = updateBadge(update.state)
-	const [pressed, press] = usePressedRestart()
-	if (!model || !badge.visible) return null
-	return (
-		<RailButton
-			control="update"
-			label={pressed ? preparingRestart : badge.label}
-			tooltip={pressed ? preparingRestart : badge.tooltip}
-			onClick={() => {
-				if (pressed) return
-				if (model.kind === 'ready')
-					press(() => {
-						const from = document.activeElement
-						const answer = (update.onRestart ?? update.onOpen)()
-						// Something is in the way: the sidebar opens on what, and on Don't restart. Not
-						// when the person has gone on to something else meanwhile; the rail still says so.
-						void Promise.resolve(answer).then((result) => {
-							if (
-								(result as UpdateInstallResult | undefined)?.ok === false &&
-								document.activeElement === from
-							)
-								onShow?.()
-						})
-						return answer
-					})
-				else if (model.kind === 'available') update.onDownload?.()
-				else onShow?.()
-			}}
-		>
-			<span className="rail-update-badge" data-update="true" aria-hidden="true">
-				{model.kind === 'downloading' || pressed ? (
-					<LoaderCircle className="animate-spin motion-reduce:animate-none" />
-				) : model.kind === 'waiting' ? (
-					<Clock />
-				) : model.kind === 'available' || model.kind === 'ready' ? (
-					<CircleArrowUp />
-				) : (
-					<TriangleAlert />
-				)}
-			</span>
-		</RailButton>
 	)
 }
 
@@ -353,12 +150,10 @@ function UpdateRailButton({ update, onShow }: { update: UpdateControls; onShow?:
  * newer version is read on its row in Settings.
  */
 function SettingsRailButton({
-	side = 'right',
 	active,
 	shortcuts,
 	onSettings,
 }: {
-	side?: 'right' | 'top'
 	active: boolean
 	shortcuts?: CommandShortcuts
 	onSettings: () => void
@@ -368,7 +163,6 @@ function SettingsRailButton({
 			control="settings"
 			label="Settings"
 			tooltip={settingsTooltip(shortcuts)}
-			side={side}
 			active={active}
 			onClick={onSettings}
 		>
@@ -381,28 +175,15 @@ function RailButton({
 	control,
 	label,
 	tooltip = label,
-	side = 'right',
 	active,
-	showLabel,
 	onClick,
 	children,
 }: {
-	/** Names the control for the hand-over of focus when the rail and the foot swap places. */
-	control:
-		| 'home'
-		| 'search'
-		| 'settings'
-		| 'extension-page'
-		| 'customize'
-		| 'scheduled'
-		| 'projects'
-		| 'update'
+	/** Names the control in the page. */
+	control: 'home' | 'settings' | 'extension-page' | 'customize'
 	label: string
 	tooltip?: ReactNode
-	side?: 'right' | 'top'
 	active?: boolean
-	/** Draws the label beside the icon (the open sidebar's Scheduled row), not only as the name. */
-	showLabel?: boolean
 	onClick?: () => void
 	children: ReactNode
 }) {
@@ -418,15 +199,13 @@ function RailButton({
 						aria-label={label}
 						aria-current={active ? 'page' : undefined}
 						data-active={active || undefined}
-						data-labelled={showLabel || undefined}
 						onClick={onClick}
 					/>
 				}
 			>
 				{children}
-				{showLabel && <span className="rail-button-label">{label}</span>}
 			</TooltipTrigger>
-			<TooltipPopup side={side}>{tooltip}</TooltipPopup>
+			<TooltipPopup side="top">{tooltip}</TooltipPopup>
 		</Tooltip>
 	)
 }

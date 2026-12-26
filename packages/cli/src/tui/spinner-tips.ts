@@ -50,7 +50,7 @@ const NEVER = (command: string, from: number) => (ctx: TipContext) =>
 export const SPINNER_TIPS: readonly Tip[] = [
 	{
 		id: 'queue-while-working',
-		text: 'Type while Namzu works; your message waits and is sent when the reply ends.',
+		text: 'Press Enter while Namzu works to steer the reply; Tab keeps the message for after it.',
 		cooldownLaunches: 10,
 		relevant: () => true,
 	},

@@ -3,7 +3,7 @@ import type { DoctorCheckResult } from '../doctor/index.js'
 import type { ChatCompletionParams } from './chat.js'
 import type { ProviderCapabilities } from './config.js'
 import type { ProviderLimits } from './limits.js'
-import type { ModelInfo } from './model.js'
+import type { ModelInfo, ModelToolMode } from './model.js'
 import type { StreamChunk } from './stream.js'
 
 export interface LLMProvider {
@@ -35,6 +35,14 @@ export interface LLMProvider {
 	 * driver with no catalogue loses nothing by omitting this.
 	 */
 	supportsImageInputFor?(model: string): boolean
+
+	/**
+	 * Whether the service behind this request can compact its history itself. A
+	 * request with `compactHistory` is sent only where this says yes; absent, a
+	 * compaction writes its own summary. A wrapper over a provider must forward
+	 * it to the member that will serve the request.
+	 */
+	compactsHistoryFor?(params: ChatCompletionParams): boolean
 
 	/**
 	 * A model of this driver that reads images, offered to a person whose own
@@ -297,6 +305,15 @@ export interface LLMProvider {
 	 * means "no answer", never a failed turn.
 	 */
 	resolveAutoCompactLimit?(model: string, signal?: AbortSignal): Promise<number | undefined>
+
+	/**
+	 * How the provider's own model listing says `model` is meant to use tools.
+	 * `undefined` when the listing states nothing. A host offers a model that
+	 * says `code_mode` or `code_mode_only` a tool that runs programs; the
+	 * provider changes nothing about its requests for it. Same contract as
+	 * `resolveContextWindow`: bounded, and no answer never fails a turn.
+	 */
+	resolveToolMode?(model: string, signal?: AbortSignal): Promise<ModelToolMode | undefined>
 
 	/**
 	 * The model to re-run a refused request on, when this provider has one.

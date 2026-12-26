@@ -12,6 +12,37 @@
 	line-height: var(--leading-small);
 	overflow-wrap: anywhere;
 }
+/* A failed reply is set apart by one quiet mark in a column of its own, level with its first line. */
+.turn-recovery[data-failed] {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr);
+	column-gap: 8px;
+	justify-items: start;
+}
+.turn-recovery[data-failed] > * {
+	grid-column: 2;
+}
+.turn-recovery[data-failed] > .turn-recovery-mark {
+	grid-column: 1;
+	grid-row: 1;
+	width: 16px;
+	height: 16px;
+	margin-block-start: calc((var(--leading-small) - 16px) / 2);
+	color: var(--muted-foreground);
+}
+.turn-recovery[data-failed][data-card] > .turn-recovery-mark {
+	margin-block-start: calc((var(--leading-interface) - 16px) / 2);
+}
+/* A long model name in the worded action gives way before the row overflows. */
+.turn-recovery-main {
+	max-width: 100%;
+	min-width: 0;
+}
+.turn-recovery-main-words {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
 /* A failure the person can try again: one card with what happened, what trying again will do, and the
    actions. */
 .turn-recovery[data-card] {
@@ -36,6 +67,7 @@
 }
 .turn-recovery-details-text {
 	align-self: stretch;
+	justify-self: stretch;
 	color: var(--muted-foreground);
 	font-size: var(--text-caption);
 	line-height: var(--leading-caption);

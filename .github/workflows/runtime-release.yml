@@ -1,0 +1,172 @@
+# Publishes the Python that the engine downloads when a computer has none: one `.tar.gz` per pinned
+# platform and the manifest that names each one with its size and SHA-256, on the GitHub release
+# `runtime-v<runtimeVersion>` (scripts/runtime/pins.json). The engine downloads nothing until those
+# figures are written into packages/cli/src/runtime/python-assets.ts, taken from the manifest of the
+# run that published: `runtime.json` carries its build time, so a rebuild gives different hashes.
+#
+# By hand only (workflow_dispatch), from main.
+#
+# Jobs:
+#   build    (read-only token)  builds and packs every platform on Linux, which cross-builds them all
+#   check    (read-only token)  unpacks the macOS archive on a macOS runner and runs the import check
+#   publish  (the only job that writes releases)  installs nothing, checks the archives against the
+#            manifest, fills a DRAFT release and only then publishes it
+#
+# A published file name is never replaced: a release that is already published ends the run. A draft
+# left by an interrupted run was never downloadable, so its files are uploaded again.
+# This workflow is not part of ci.yml or release.yml.
+# Actions are pinned to full commit SHAs (the same ones desktop-release.yml uses).
+name: Runtime release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: runtime-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build the archives
+    # A hand start must be on main, or it would publish another branch's build.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      # Node only. The builder uses nothing but node's own modules and the pinned downloads.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - name: The runtime version
+        id: version
+        run: |
+          version="$(node -p "require('./scripts/runtime/pins.json').runtimeVersion")"
+          case "$version" in *[!0-9.]* | '') echo "unexpected version" >&2; exit 1 ;; esac
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Build and pack every platform
+        run: |
+          for platform in win32-x64 win32-arm64 darwin-arm64 darwin-x64 linux-x64; do
+            node scripts/runtime/build-python-runtime.mjs --platform "$platform" \
+              --out "$RUNNER_TEMP/runtime/$platform" --archive "$RUNNER_TEMP/out" --cache "$RUNNER_TEMP/cache"
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: runtime-archives
+          path: |
+            ${{ runner.temp }}/out/namzu-python-*.tar.gz
+            ${{ runner.temp }}/out/namzu-python-*-manifest.json
+          retention-days: 1
+          if-no-files-found: error
+          # The archives are already gzip-compressed.
+          compression-level: 0
+
+  check:
+    name: Import check (macOS arm64)
+    needs: build
+    runs-on: macos-latest
+    timeout-minutes: 20
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          architecture: arm64
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: runtime-archives
+          path: incoming
+
+      # Unpacked in a folder it was not built in, as on a person's computer.
+      - name: The unpacked archive loads every library
+        run: |
+          mkdir -p "$RUNNER_TEMP/unpacked"
+          tar -xzf "incoming/namzu-python-$VERSION-darwin-arm64.tar.gz" -C "$RUNNER_TEMP/unpacked"
+          check="$(node --input-type=module -e "import { IMPORT_CHECK } from './scripts/runtime/build-python-runtime.mjs'; process.stdout.write(IMPORT_CHECK)")"
+          cd "$RUNNER_TEMP"
+          said="$(env -i PATH=/usr/bin:/bin "$RUNNER_TEMP/unpacked/python/bin/python3" -I -B -c "$check")"
+          test "$said" = ok
+
+  publish:
+    name: Publish the release
+    needs: [build, check]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.build.outputs.version }}
+      COMMIT: ${{ github.sha }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: runtime-archives
+          path: incoming
+
+      - name: The archives are the ones the manifest names
+        working-directory: incoming
+        run: |
+          manifest="namzu-python-$VERSION-manifest.json"
+          jq -r '.entries[] | "\(.sha256)  \(.file)"' "$manifest" | sha256sum --check --strict
+          jq -r '.entries[] | "\(.bytes) \(.file)"' "$manifest" | while read -r bytes file; do
+            test "$(stat -c %s "$file")" = "$bytes"
+          done
+
+      - name: Fill a draft release, then publish it
+        working-directory: incoming
+        run: |
+          tag="runtime-v$VERSION"
+          # Publishing keeps a tag that is already there, so one on another commit would name the wrong build.
+          # This lists no tag with success, so a lookup that fails stops the run.
+          found="$(gh api "repos/$GH_REPO/git/matching-refs/tags/$tag" --jq ".[] | select(.ref == \"refs/tags/$tag\") | .ref")"
+          if [ -n "$found" ]; then
+            # An annotated tag is an object of its own; this answers with the commit under it.
+            tagged="$(gh api "repos/$GH_REPO/commits/tags/$tag" --jq .sha)"
+            if [ "$tagged" != "$COMMIT" ]; then
+              echo "$tag already points at another commit; raise runtimeVersion or remove the tag." >&2
+              exit 1
+            fi
+          fi
+          state="$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null || true)"
+          case "$state" in
+            false) echo "$tag is already published. A published file is never replaced; raise runtimeVersion." >&2; exit 1 ;;
+            # A draft left by an earlier run may name that run's commit.
+            true) gh release edit "$tag" --target "$COMMIT" ;;
+            *) gh release create "$tag" --draft --prerelease --latest=false --target "$COMMIT" \
+                 --title "Python runtime $VERSION" \
+                 --notes "The Python that Namzu downloads when a computer has none. Do not edit or delete this release by hand." ;;
+          esac
+          gh release upload "$tag" --clobber namzu-python-*.tar.gz "namzu-python-$VERSION-manifest.json"
+          gh release edit "$tag" --draft=false --prerelease --latest=false
+
+      # What python-assets.ts is filled in from.
+      - name: Show the manifest
+        working-directory: incoming
+        run: |
+          {
+            echo "base: https://github.com/$GH_REPO/releases/download/runtime-v$VERSION"
+            echo '```json'
+            cat "namzu-python-$VERSION-manifest.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -118,6 +118,20 @@ export interface LiveActivityProps {
 	readonly runningCount?: number
 	/** What the person is being asked, when the line is the waiting one. */
 	readonly waitingFor?: 'approval'
+	/** The question waits behind the message box; the host says so in its own line. */
+	readonly questionHeld?: boolean
+}
+
+/** Said while a card waits for the message box to be sent or cleared (`card-gate.ts`). */
+export function HeldCardLine() {
+	return (
+		<Box marginTop={1}>
+			<Text color={theme.text.secondary} wrap="truncate">
+				{workingMark(0, false)} Waiting for you
+				<Text color={theme.text.muted}> · send or clear your message to answer</Text>
+			</Text>
+		</Box>
+	)
 }
 
 /** Redraws once a second while a retry is being waited out, so its countdown moves. */
@@ -151,6 +165,7 @@ export function LiveActivity({
 	planOpen = false,
 	runningCount,
 	waitingFor,
+	questionHeld = false,
 }: LiveActivityProps) {
 	const { stdout } = useStdout()
 	const screenReader = useIsScreenReaderEnabled()
@@ -192,12 +207,14 @@ export function LiveActivity({
 		// person sees what each answer is for.
 		const queued = activeTools.filter((tool) => tool.queued === true)
 		const shownQueued = queued.slice(0, MAX_VISIBLE_TOOLS)
+		const showPlan = plan !== undefined && plan.length > 0 && !compact
+		if (questionHeld && shownQueued.length === 0 && !showPlan) return null
 		return (
 			<Box flexDirection="column" marginTop={1}>
 				{/* One waiting row for one fact: when the calls waiting for a yes have their rows, those are
 				    the waiting, and the question is the box under them. Only with none to show does a line of
 				    its own say that the turn is waiting. */}
-				{shownQueued.length === 0 ? (
+				{shownQueued.length === 0 && !questionHeld ? (
 					<Box>
 						<Text color={theme.text.secondary}>{workingMark(0, false)} </Text>
 						<Text color={theme.text.secondary}>
@@ -214,7 +231,7 @@ export function LiveActivity({
 						<Text color={theme.text.muted}>+{queued.length - shownQueued.length} more waiting</Text>
 					</Box>
 				) : null}
-				{plan && plan.length > 0 && !compact ? <TaskList tasks={plan} expanded={planOpen} /> : null}
+				{showPlan ? <TaskList tasks={plan} expanded={planOpen} /> : null}
 			</Box>
 		)
 	}

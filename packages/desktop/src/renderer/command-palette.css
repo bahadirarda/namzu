@@ -32,7 +32,7 @@
 	overflow: hidden;
 	border: 1px solid var(--border);
 	border-radius: var(--palette-radius);
-	background: var(--surface-raised);
+	background: var(--popover);
 	color: var(--foreground);
 	box-shadow: var(--shadow-dialog);
 	font-family: var(--font-sans);
@@ -315,4 +315,43 @@
 		animation: none;
 		transition: none;
 	}
+}
+/* What is searched: everything, the file names, or the lines inside the files. */
+.command-palette-scopes {
+	display: flex;
+	flex: none;
+	gap: 4px;
+	padding: 6px var(--palette-side) 0;
+}
+.command-palette-scopes button {
+	padding: 2px 8px;
+	border: 0;
+	border-radius: var(--radius-chip);
+	background: transparent;
+	color: var(--muted-foreground);
+	font: inherit;
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+	cursor: pointer;
+}
+.command-palette-scopes button:hover {
+	color: var(--foreground);
+}
+.command-palette-scopes button[aria-selected="true"] {
+	background: var(--sidebar-row-active);
+	color: var(--foreground);
+}
+.command-palette-line {
+	font-family: var(--font-mono);
+	font-size: var(--text-small);
+	white-space: pre;
+}
+.command-palette-line mark {
+	border-radius: 2px;
+	background: var(--focus-tint);
+	color: inherit;
+	font-weight: var(--weight-strong);
+}
+.command-palette-item[data-command-id^="text:"] .command-palette-meta {
+	max-width: 40%;
 }

@@ -13,6 +13,7 @@
  */
 
 import { EventEmitter } from 'node:events'
+import { setTerminalTitleSequence } from '../terminal-title.js'
 
 export interface ZoomedOutput {
 	/** Receives what Ink writes while zoomed. */
@@ -33,6 +34,15 @@ export interface TerminalProxy {
 	readonly keyboardFlags: string | null
 	/** Switch output to `output`; Ink is told the new size with a `resize`. */
 	enterZoomed(output: ZoomedOutput, onKey: (chunk: string) => string | null): void
+	/** The conversation's tab title, as it last gave it. */
+	readonly title: string
+	/**
+	 * Writes the conversation's tab title to the real terminal, or leaves the writing to whoever
+	 * `onTitle` named. A title given up (empty) is always written.
+	 */
+	setTitle(title: string): void
+	/** The workspaces host names the tab while it is up; `null` hands the naming back. */
+	onTitle(owner: (() => void) | null): void
 	/** Switch back to the real terminal; Ink is told the real size with a `resize`. */
 	leaveZoomed(): void
 	/** A new size for the zoomed output (Ink re-lays out). */
@@ -89,6 +99,9 @@ export function createTerminalProxy(
 			else resizes.emit(RESIZE)
 		})
 	}
+
+	let title = ''
+	let titleOwner: (() => void) | null = null
 
 	const out = new Proxy(realOut, {
 		get(target, prop) {
@@ -160,6 +173,17 @@ export function createTerminalProxy(
 		stdin: inn as NodeJS.ReadStream,
 		get mode() {
 			return zoomed ? 'zoomed' : 'direct'
+		},
+		get title() {
+			return title
+		},
+		setTitle(next) {
+			title = next
+			if (titleOwner !== null && next !== '') titleOwner()
+			else realOut.write(setTerminalTitleSequence(next))
+		},
+		onTitle(owner) {
+			titleOwner = owner
 		},
 		get cursorHidden() {
 			return cursorHidden

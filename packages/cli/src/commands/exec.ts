@@ -125,6 +125,7 @@ import { browserSessionOptions, headlessBrowser } from './exec-browser.js'
 import {
 	ExecFlagUsageError,
 	type ExecFlags,
+	type ExecTaskOptions,
 	applyLaunchFlags,
 	buildGate,
 	launchMcpServers,
@@ -237,6 +238,7 @@ async function execPrint(
 	flags: ExecFlags,
 	structuredOutput: StructuredOutputConfig | { readonly error: string } | undefined,
 	onTurnStart: () => void,
+	task: ExecTaskOptions,
 ): Promise<number> {
 	let ctx = bootstrapCtx
 	// The turn's leash: the config file's limits, with a flag overriding each.
@@ -291,7 +293,9 @@ async function execPrint(
 	// both wait. Otherwise nothing between here and the send looks at it, and
 	// the quarter second runs alongside the rest of the startup instead of
 	// being added to it.
-	const pipedRead = readStdin({ deadline: Boolean(fromArgs) })
+	const pipedRead = task.promptIsComplete
+		? Promise.resolve('')
+		: readStdin({ deadline: Boolean(fromArgs) })
 	// A read that fails while nothing is waiting on it is reported when it is.
 	pipedRead.catch(() => {})
 	const pipedAfterStartup = fromArgs !== '' && !fromArgs.startsWith('/')
@@ -354,11 +358,13 @@ async function execPrint(
 	// Project commands are code-like launch authority: discover and expand
 	// them only after the target folder has crossed the same trust boundary
 	// as its config and instructions.
-	const expansion = expandHeadlessCommand(prompt, {
-		cwd,
-		builtins: hostCommandNames(),
-		...(ctx.config.skills ? { skills: ctx.config.skills } : {}),
-	})
+	const expansion = task.promptIsComplete
+		? ({ kind: 'unchanged', prompt } as const)
+		: expandHeadlessCommand(prompt, {
+				cwd,
+				builtins: hostCommandNames(),
+				...(ctx.config.skills ? { skills: ctx.config.skills } : {}),
+			})
 	if (expansion.kind === 'refused') {
 		ctx.formatter.error({ message: expansion.reason })
 		return EXIT_USAGE
@@ -629,6 +635,8 @@ async function execPrint(
 		// Run from the user's own terminal, so a page can be opened on their
 		// desktop. Never `exec --json`, `drain` or a scheduled run.
 		openUrl: true,
+		// A headless run is a real session: Python is fetched when there is none.
+		fetchPython: true,
 		// Every key the configuration sets for a session, through the one function
 		// the ACP host reads them with. The folder gate above is past, so the
 		// folder is trusted, by the store or by `--trust`.
@@ -1549,14 +1557,9 @@ function renderExecHelp(): string {
 	].join('\n')
 }
 
-export const execCommand: CommandDef = {
-	name: 'exec',
-	description: 'Run a single prompt headlessly: print the reply, or stream events with --json',
-	passThrough: true,
-	get help() {
-		return renderExecHelp()
-	},
-	handler: withExecStdout(async (args, termination, turnAbort) => {
+/** The handler of `exec`, and of a command that runs its turn on a prompt it composed. */
+export function execHandler(task: ExecTaskOptions = {}): CommandDef['handler'] {
+	return withExecStdout(async (args, termination, turnAbort) => {
 		let flags: ExecFlags
 		try {
 			flags = withModelLaunchEnvironment(parseExecFlags(args.rawArgs))
@@ -1629,10 +1632,28 @@ export const execCommand: CommandDef = {
 		try {
 			const onTurnStart = () => markExecTurnStarted(args.ctx)
 			return flags.json
-				? await execJson(formatted, termination, flags, structuredOutput, turnAbort, onTurnStart)
-				: await execPrint(formatted, termination, flags, structuredOutput, onTurnStart)
+				? await execJson(
+						formatted,
+						termination,
+						flags,
+						structuredOutput,
+						turnAbort,
+						onTurnStart,
+						task,
+					)
+				: await execPrint(formatted, termination, flags, structuredOutput, onTurnStart, task)
 		} finally {
 			if (heldCheckout) await heldCheckout().catch(() => undefined)
 		}
-	}),
+	})
+}
+
+export const execCommand: CommandDef = {
+	name: 'exec',
+	description: 'Run a single prompt headlessly: print the reply, or stream events with --json',
+	passThrough: true,
+	get help() {
+		return renderExecHelp()
+	},
+	handler: execHandler(),
 }

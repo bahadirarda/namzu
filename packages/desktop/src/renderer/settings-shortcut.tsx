@@ -1,15 +1,18 @@
-import { useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
 import {
 	COMMANDS,
 	COMMAND_IDS,
 	type CommandId,
 	type CommandShortcuts,
+	bindingHint,
 	commandBindings,
-	commandHint,
 	commandKeyAllowed,
 	shortcutConflict,
 } from '../shared/commands.js'
+import { composerBindings } from '../shared/composer-sending.js'
 import { acceleratorFromPress, commandAccelerator, shortcutLabel } from '../shared/shortcuts.js'
+import { SettingsConfirmDialog } from './settings-confirm-dialog.js'
+import { RowFailure, RowFailures } from './settings-row.js'
 import { foldSearchText } from './text-fold.js'
 import { Button } from './ui/button.js'
 import type { DesktopSettingsControls } from './use-desktop-settings.js'
@@ -96,10 +99,25 @@ export function ShortcutBox({
 	)
 }
 
+export const RESET_ALL_SHORTCUTS_COPY = {
+	title: 'Reset all shortcuts?',
+	description:
+		'Every command shortcut you changed goes back to its default. This cannot be undone.',
+	confirm: 'Reset all',
+	cancel: 'Cancel',
+}
+
 export function CommandShortcutsSection({ settings }: { settings: DesktopSettingsControls }) {
 	const [query, setQuery] = useState('')
 	const [problem, setProblem] = useState<{ id: CommandId; message: string }>()
+	/** The command changed last, so a save that fails is said under it. */
+	const [changed, setChanged] = useState<CommandId>()
+	const failure = useContext(RowFailures).get('command-shortcuts')
+	// A write that carried another preference too is not this command's alone.
+	const refused = settings.failed?.length === 1 ? failure : undefined
 	const [saving, setSaving] = useState(false)
+	const [resettingAll, setResettingAll] = useState(false)
+	const searchBox = useRef<HTMLInputElement>(null)
 	const saved = settings.settings?.commandShortcuts ?? {}
 	const mac = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform)
 	const disabled = !settings.settings || saving
@@ -121,18 +139,31 @@ export function CommandShortcutsSection({ settings }: { settings: DesktopSetting
 			setProblem({ id, message: `This shortcut is already used by ${COMMANDS[other].label}.` })
 			return
 		}
+		setChanged(id)
 		void save(next)
 	}
+	// The two keys of the message box follow the choices made about sending.
+	const bindingsOf = (id: CommandId) =>
+		id === 'send-message' || id === 'queue-message'
+			? composerBindings(
+					id,
+					mac,
+					saved,
+					settings.settings?.composerEnter,
+					settings.settings?.followUpBehavior,
+				)
+			: commandBindings(id, mac, saved, true)
 	const words = foldSearchText(query.trim()).split(/\s+/u)
 	const matches = COMMAND_IDS.filter((id) => {
 		const { label, scope } = COMMANDS[id]
-		const text = foldSearchText(`${label} ${scope} ${commandBindings(id, mac, saved).join(' ')}`)
+		const text = foldSearchText(`${label} ${scope} ${bindingsOf(id).join(' ')}`)
 		return words.every((word) => text.includes(word))
 	})
 	return (
 		<section id="setting-command-shortcuts" aria-label="Command shortcuts">
 			<div className="command-shortcuts-controls">
 				<input
+					ref={searchBox}
 					type="search"
 					className="settings-config-input"
 					aria-label="Search command shortcuts"
@@ -145,16 +176,29 @@ export function CommandShortcutsSection({ settings }: { settings: DesktopSetting
 					size="sm"
 					variant="ghost"
 					disabled={disabled || !Object.keys(saved).length}
-					onClick={() => void save({})}
+					onClick={() => setResettingAll(true)}
 				>
 					Reset all shortcuts
 				</Button>
 			</div>
+			{(!changed || !matches.includes(changed)) && <RowFailure id="command-shortcuts" />}
+			{resettingAll && (
+				<SettingsConfirmDialog
+					copy={RESET_ALL_SHORTCUTS_COPY}
+					onConfirm={async () => {
+						setChanged(undefined)
+						await save({})
+						setResettingAll(false)
+					}}
+					onCancel={() => setResettingAll(false)}
+					returnFocus={() => searchBox.current}
+				/>
+			)}
 			<p className="settings-help">Changes apply at once. Press Escape to cancel recording.</p>
 			{matches.length === 0 && <p className="settings-help">No matching commands.</p>}
 			{matches.map((id) => {
 				const { label, scope } = COMMANDS[id]
-				const bindings = commandBindings(id, mac, saved, true)
+				const bindings = bindingsOf(id)
 				const value = bindings[0] ?? ''
 				return (
 					<div className="command-shortcut-row" key={id} data-command={id}>
@@ -175,7 +219,7 @@ export function CommandShortcutsSection({ settings }: { settings: DesktopSetting
 							<ShortcutBox
 								label={label}
 								value={value}
-								hint={commandHint(id, mac, saved)}
+								hint={value ? bindingHint(value, mac) : undefined}
 								emptyText="Unbound"
 								disabled={disabled}
 								commandId={id}
@@ -193,6 +237,11 @@ export function CommandShortcutsSection({ settings }: { settings: DesktopSetting
 							</Button>
 						</div>
 						{problem?.id === id && <p role="alert">{problem.message}</p>}
+						{refused && changed === id && (
+							<p role="alert" className="settings-error">
+								{refused}
+							</p>
+						)}
 					</div>
 				)
 			})}

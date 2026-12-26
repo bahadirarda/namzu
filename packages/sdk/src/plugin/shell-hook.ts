@@ -93,6 +93,22 @@
  *
  * ## Bounds
  *
+ * ## Model requests and interruptions
+ *
+ * `pre_llm_call` and `post_llm_call` run around each request the turn's loop
+ * sends to the model, and `turn_interrupt` when the person stops a turn. They
+ * report and decide nothing: whatever their hook answers, the request is sent
+ * and the turn stops. A `turn_interrupt` hook has one second, or `timeoutMs`
+ * up to three: a stop is not held back for longer.
+ *
+ * ## Background hooks
+ *
+ * A command hook with `async: true` is started and not waited for, so it
+ * decides nothing. What it gives the model (`additionalContext`, or plain
+ * stdout on the events where that is context) goes with the session's next
+ * model request: in the same turn if it is still running, else with the next
+ * message.
+ *
  * ## Renamed events
  *
  * `run_start`, `run_end` and `run_interrupt` became `turn_start`, `turn_end`
@@ -165,8 +181,9 @@ import { worktreeHookVerdict } from './worktree-hook-answer.js'
 
 /**
  * The events a shell hook may attach to: the ones an operator can act on
- * from a script. The model-call and iteration events stay in-process —
- * they carry the messages, and a shell is not where those go.
+ * from a script. The iteration events stay in-process, and a model-call hook
+ * here is told that a request is made and how it ended, not its messages:
+ * a shell is not where those go.
  */
 export type ShellHookEvent = Extract<
 	PluginHookEvent,
@@ -187,6 +204,9 @@ export type ShellHookEvent = Extract<
 	| 'turn_failure'
 	| 'turn_start'
 	| 'turn_end'
+	| 'turn_interrupt'
+	| 'pre_llm_call'
+	| 'post_llm_call'
 	| 'file_changed'
 	| 'cwd_changed'
 	| 'worktree_create'
@@ -224,6 +244,9 @@ export const SHELL_HOOK_EVENTS: readonly ShellHookEvent[] = [
 	'turn_failure',
 	'turn_start',
 	'turn_end',
+	'turn_interrupt',
+	'pre_llm_call',
+	'post_llm_call',
 	'file_changed',
 	'cwd_changed',
 	'worktree_create',
@@ -815,8 +838,22 @@ export interface ShellHookInput {
 	readonly toolCalls?: readonly PluginToolBatchCall[]
 	/** On `permission_denied`: why the call was refused. */
 	readonly reason?: string
-	/** On `turn_failure`: the failure's message. */
+	/** On `turn_failure`, and on a failed `post_llm_call`: the failure's message. */
 	readonly error?: string
+	/** On `pre_llm_call`, `post_llm_call` and `turn_interrupt`. Sent as `model`. */
+	readonly model?: string
+	/** On `pre_llm_call` and `post_llm_call`: which request of the turn. Sent as `iteration`. */
+	readonly iteration?: number
+	/** On `post_llm_call`: how the request ended. Sent as `status`. */
+	readonly requestStatus?: 'completed' | 'failed' | 'cancelled'
+	/** On a completed `post_llm_call`: what the request used. Sent as `token_usage`. */
+	readonly tokenUsage?: {
+		readonly inputTokens: number
+		readonly outputTokens: number
+		readonly totalTokens: number
+		readonly cachedInputTokens: number
+		readonly cacheWriteInputTokens: number
+	}
 	/** On `notification`: what the host is telling the operator. */
 	readonly notification?: PluginNotificationInfo
 	/** On `turn_end` and `subagent_stop`: an earlier answer already kept this turn going. */
@@ -963,7 +1000,24 @@ export function shellHookPayload(input: ShellHookInput): string {
 			: input.endReason !== undefined
 				? { reason: input.endReason }
 				: {}),
-		...(input.event === 'turn_failure' && input.error !== undefined ? { error: input.error } : {}),
+		...((input.event === 'turn_failure' || input.event === 'post_llm_call') &&
+		input.error !== undefined
+			? { error: input.error }
+			: {}),
+		...(input.model !== undefined ? { model: input.model } : {}),
+		...(input.iteration !== undefined ? { iteration: input.iteration } : {}),
+		...(input.requestStatus !== undefined ? { status: input.requestStatus } : {}),
+		...(input.tokenUsage !== undefined
+			? {
+					token_usage: {
+						input_tokens: input.tokenUsage.inputTokens,
+						output_tokens: input.tokenUsage.outputTokens,
+						total_tokens: input.tokenUsage.totalTokens,
+						cached_input_tokens: input.tokenUsage.cachedInputTokens,
+						cache_write_input_tokens: input.tokenUsage.cacheWriteInputTokens,
+					},
+				}
+			: {}),
 		...(input.notification !== undefined
 			? {
 					notification_type: input.notification.type,
@@ -1334,6 +1388,9 @@ export const SHELL_HOOK_PASCAL_EVENT_NAMES: Readonly<Partial<Record<ShellHookEve
 	permission_denied: 'PermissionDenied',
 	turn_failure: 'StopFailure',
 	turn_end: 'Stop',
+	turn_interrupt: 'Interrupt',
+	pre_llm_call: 'PreModelRequest',
+	post_llm_call: 'PostModelRequest',
 	file_changed: 'FileChanged',
 	cwd_changed: 'CwdChanged',
 	worktree_create: 'WorktreeCreate',
@@ -2551,6 +2608,7 @@ export function shellHookInputFor(
 		...(context.toolCalls !== undefined ? { toolCalls: context.toolCalls } : {}),
 		...(context.reason !== undefined ? { reason: context.reason } : {}),
 		...(context.error !== undefined ? { error: context.error } : {}),
+		...(isObserverEvent(event) ? modelFields(event, context) : {}),
 		...(context.notification !== undefined ? { notification: context.notification } : {}),
 		...(context.stopHookActive === true ? { stopHookActive: true } : {}),
 		...(context.lastAssistantMessage !== undefined
@@ -2563,6 +2621,38 @@ export function shellHookInputFor(
 	}
 }
 
+/** The events that only report: no answer of their hooks changes anything. */
+function isObserverEvent(event: ShellHookEvent): boolean {
+	return event === 'turn_interrupt' || event === 'pre_llm_call' || event === 'post_llm_call'
+}
+
+/** What the model-request and interrupt events carry of the request. */
+function modelFields(event: ShellHookEvent, context: PluginHookContext): Partial<ShellHookInput> {
+	const model = context.model ?? context.request?.model
+	const usage = context.response?.usage
+	return {
+		...(model !== undefined ? { model } : {}),
+		...(context.iteration !== undefined ? { iteration: context.iteration } : {}),
+		...(event === 'post_llm_call' ? { requestStatus: context.requestStatus ?? 'completed' } : {}),
+		// A reply cut off has only an estimate of what it used.
+		...(usage !== undefined && (context.requestStatus ?? 'completed') === 'completed'
+			? {
+					tokenUsage: {
+						inputTokens: usage.promptTokens,
+						outputTokens: usage.completionTokens,
+						totalTokens: usage.totalTokens,
+						cachedInputTokens: usage.cachedTokens ?? 0,
+						cacheWriteInputTokens: usage.cacheWriteTokens ?? 0,
+					},
+				}
+			: {}),
+	}
+}
+
+/** How long a `turn_interrupt` hook may hold up a stop: by default, and at most. */
+const INTERRUPT_HOOK_TIMEOUT_MS = 1_000
+const MAX_INTERRUPT_HOOK_TIMEOUT_MS = 3_000
+
 /** One entry as a hook definition the lifecycle manager accepts. */
 export function createShellHook(
 	event: ShellHookEvent,
@@ -2574,10 +2664,20 @@ export function createShellHook(
 	const log = options.log ?? NOOP_LOGGER
 	const envSlot = nextHookEnvSlot++
 	const eventDefault = options.defaultTimeoutMs?.[event]
-	const entry: ShellHookHandler =
+	const timed: ShellHookHandler =
 		configured.timeoutMs === undefined && eventDefault !== undefined
 			? { ...configured, timeoutMs: eventDefault }
 			: configured
+	const entry: ShellHookHandler =
+		event === 'turn_interrupt'
+			? {
+					...timed,
+					timeoutMs: Math.min(
+						timed.timeoutMs ?? INTERRUPT_HOOK_TIMEOUT_MS,
+						MAX_INTERRUPT_HOOK_TIMEOUT_MS,
+					),
+				}
+			: timed
 	const reportTimeout = (timedOut: boolean): void => {
 		if (!timedOut) return
 		options.onTimeout?.({ event, hook: describeShellHook(entry), timeoutMs: hookTimeout(entry) })
@@ -2743,7 +2843,13 @@ export function createShellHook(
 					.then((outcome) => {
 						if (envEvent !== undefined && options.execute === undefined)
 							options.hookEnv?.absorb(envEvent, envSlot)
+						// Read first either way: a warning for the person is logged there.
 						const verdict = shellHookVerdict(event, entry, outcome, log, verdictCall)
+						const late = backgroundHookContext(event, outcome)
+						if (late !== undefined) {
+							context.addContextLater?.(late)
+							return
+						}
 						if (verdict.action !== 'continue') {
 							log.warn('an async hook answered, and its answer is not applied', {
 								'namzu.hook.event': event,
@@ -2764,14 +2870,75 @@ export function createShellHook(
 			return shellHookVerdict(event, entry, outcome, log, verdictCall)
 		},
 	} as PluginHookDefinition
-	if (options.restrictVerdicts !== true) return definition
+	const answering = isObserverEvent(event) ? observing(definition) : definition
+	if (options.restrictVerdicts !== true) return answering
 	const where = { event, command: describeShellHook(entry) }
 	return {
-		...definition,
+		...answering,
 		handler: async (context: PluginHookContext) =>
-			restrictHookVerdict(await definition.handler(context as never), log, where),
+			restrictHookVerdict(await answering.handler(context as never), log, where),
 	} as PluginHookDefinition
 }
+
+/**
+ * A model-request or interrupt hook runs like any other and its answer changes
+ * nothing: a refusal, a stop request or a failure marked to block would
+ * otherwise end the turn these events only report on. A warning for the
+ * person still reaches them.
+ */
+function observing(definition: PluginHookDefinition): PluginHookDefinition {
+	return {
+		...definition,
+		reportsOnly: true,
+		...(definition.event === 'post_llm_call' ? { failedRequests: true } : {}),
+		handler: async (context: PluginHookContext) => {
+			const result = await definition.handler(context as never)
+			const notice = 'notice' in result ? result.notice : undefined
+			return { action: 'continue', ...(notice !== undefined ? { notice } : {}) }
+		},
+	} as PluginHookDefinition
+}
+
+/**
+ * What a background hook that finished has for the model: the
+ * `additionalContext` of its JSON answer, or its plain stdout on the events
+ * where that is context. Nothing else it says is applied, and a hook that
+ * failed, was stopped or exited `2` gives nothing: by then there is nothing
+ * to block.
+ */
+function backgroundHookContext(
+	event: ShellHookEvent,
+	outcome: ShellHookOutcome,
+): string | undefined {
+	if (outcome.spawnError !== undefined || outcome.timedOut || outcome.exitCode !== 0)
+		return undefined
+	if (!LATE_CONTEXT_EVENTS.has(event)) return undefined
+	const text = outcome.stdout.trim()
+	// A cut JSON answer is not read as words for the model.
+	if (outcome.stdoutTruncated === true && text.startsWith('{')) return undefined
+	const reading = readShellHookJson(event, outcome.stdout)
+	if (reading !== undefined) return reading.invalid === undefined ? reading.context : undefined
+	return STDOUT_CONTEXT_EVENTS.has(event) && text.length > 0 ? text : undefined
+}
+
+/** The events whose hooks' plain stdout is context for the model. */
+const STDOUT_CONTEXT_EVENTS: ReadonlySet<ShellHookEvent> = new Set([
+	'user_prompt_submit',
+	'subagent_start',
+	'session_start',
+	'user_prompt_expansion',
+	'post_model_switch',
+])
+
+/** The events whose hooks can give the model context at all. */
+const LATE_CONTEXT_EVENTS: ReadonlySet<ShellHookEvent> = new Set([
+	...STDOUT_CONTEXT_EVENTS,
+	'pre_tool_use',
+	'post_tool_use',
+	'post_tool_use_failure',
+	'turn_end',
+	'subagent_stop',
+])
 
 /**
  * Register every entry on the manager, in file order within an event. The

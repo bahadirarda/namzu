@@ -1,10 +1,12 @@
 import { BlockList, isIP } from 'node:net'
+import { sniffImage } from '../shared/image-sniff.js'
 import {
 	LINK_PREVIEW_IMAGE_MAX_BYTES,
 	LINK_PREVIEW_PAGE_MAX_BYTES,
-	type LinkPreviewImageKind,
 	type LinkPreviewPage,
 } from '../shared/link-preview-protocol.js'
+
+export { sniffImage }
 
 /**
  * Link previews fetch a page a model wrote about, so the address is
@@ -275,25 +277,6 @@ async function readPage(
 		}
 	}
 	return buffer.slice(0, length)
-}
-
-function startsWith(bytes: Uint8Array, offset: number, text: number[]): boolean {
-	return text.every((value, index) => bytes[offset + index] === value)
-}
-
-const ascii = (text: string): number[] => [...text].map((char) => char.charCodeAt(0))
-
-export function sniffImage(bytes: Uint8Array, kind: LinkPreviewImageKind): string | undefined {
-	if (startsWith(bytes, 0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return 'image/png'
-	if (startsWith(bytes, 0, [0xff, 0xd8, 0xff])) return 'image/jpeg'
-	if (startsWith(bytes, 0, ascii('GIF87a')) || startsWith(bytes, 0, ascii('GIF89a')))
-		return 'image/gif'
-	if (startsWith(bytes, 0, ascii('RIFF')) && startsWith(bytes, 8, ascii('WEBP')))
-		return 'image/webp'
-	if (startsWith(bytes, 4, ascii('ftypavif')) || startsWith(bytes, 4, ascii('ftypavis')))
-		return 'image/avif'
-	if (kind === 'icon' && startsWith(bytes, 0, [0, 0, 1, 0])) return 'image/x-icon'
-	return undefined
 }
 
 async function readImage(

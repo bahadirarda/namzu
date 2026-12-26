@@ -2,6 +2,7 @@ import { Menu } from '@base-ui/react/menu'
 import { useEffect, useState } from 'react'
 import type { DesktopApi } from '../shared/protocol.js'
 import './keep-awake.css'
+import { SwitchMark } from './ui/switch.js'
 
 /**
  * "Keep computer awake" in the conversation's menu: a switch that holds the computer awake while
@@ -44,7 +45,7 @@ export function KeepAwakeItem({
 				<span className="conversation-actions-label">Keep computer awake</span>
 				<small>Only for this conversation</small>
 			</span>
-			<i className="keep-awake-switch" data-on={on || undefined} />
+			<SwitchMark on={on} />
 		</Menu.CheckboxItem>
 	)
 }

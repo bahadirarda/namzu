@@ -47,6 +47,8 @@ export interface PlanApprovalOverlayProps {
 	readonly onEdit?: (pressed: string) => void
 	/** The editor has the terminal, so no key is the box's. */
 	readonly editing?: boolean
+	/** Another card is in front: nothing is drawn or read, and what was typed is kept. */
+	readonly hidden?: boolean
 	/** One line about the text on screen: it was edited, or it changed. */
 	readonly notice?: string
 	/** Counts up each time the text is shown again, and approving waits anew. */
@@ -81,6 +83,7 @@ export function PlanApprovalOverlay({
 	onInterrupt,
 	onEdit,
 	editing = false,
+	hidden = false,
 	notice,
 	revision = 0,
 	now = Date.now,
@@ -105,6 +108,12 @@ export function PlanApprovalOverlay({
 	if (shownRevision.current !== revision) {
 		shownRevision.current = revision
 		shownAt.current = now()
+	}
+	// Back from behind another card, under the key that answered it: approving waits anew.
+	const wasHidden = useRef(hidden)
+	if (wasHidden.current !== hidden) {
+		wasHidden.current = hidden
+		if (!hidden) shownAt.current = now()
 	}
 
 	const showsPath = !isSessionPlanPath(request.planPath)
@@ -253,8 +262,9 @@ export function PlanApprovalOverlay({
 			setCursor(textRow)
 			setText((value) => value + input.replace(/[\r\n]+/g, ' '))
 		},
-		{ isActive: !editing },
+		{ isActive: !editing && !hidden },
 	)
+	if (hidden) return null
 
 	const hintWidth = boxedHintWidth(columns)
 	return (

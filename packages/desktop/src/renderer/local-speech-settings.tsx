@@ -16,6 +16,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger } from './ui/select.js'
 import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
 import type { LocalSpeechControls } from './use-local-speech.js'
 import './local-speech-settings.css'
+import { Switch } from './ui/switch.js'
 
 /** Sizes read as "1.2 MB" everywhere; an unmeasured figure says so instead of showing zero. */
 export function formatSpeechBytes(value: number | null | undefined): string {
@@ -90,16 +91,13 @@ export function LocalSpeechSettingsContent({
 			) : null}
 			{installed && (
 				<>
+					{/* biome-ignore lint/a11y/noLabelWithoutControl: the Switch is its control */}
 					<label className="local-speech-toggle">
 						<span>Enable voice</span>
-						<input
-							type="checkbox"
-							role="switch"
-							className="settings-switch"
-							aria-checked={state?.settings.enabled ?? false}
+						<Switch
 							checked={state?.settings.enabled ?? false}
 							disabled={disabled}
-							onChange={(event) => void speech.configure({ enabled: event.target.checked })}
+							onChange={(enabled) => void speech.configure({ enabled })}
 						/>
 					</label>
 					<div className="local-speech-field">
@@ -307,6 +305,8 @@ export function LocalSpeechResourceCard({
 	)
 }
 
+const TOO_LONG = 'Read aloud supports replies up to 8,000 characters.'
+
 export function LocalSpeechReadAloud({
 	speech,
 	messageId,
@@ -331,7 +331,7 @@ export function LocalSpeechReadAloud({
 						className="local-speech-read-aloud"
 						aria-label={playing ? 'Stop reading aloud' : 'Read aloud'}
 						aria-pressed={playing}
-						title={tooLong ? 'Read aloud supports replies up to 8,000 characters.' : undefined}
+						aria-description={tooLong ? TOO_LONG : undefined}
 						disabled={disabled}
 						onClick={() => {
 							if (playing) speech.stop()
@@ -348,7 +348,9 @@ export function LocalSpeechReadAloud({
 					description={
 						playing
 							? 'Stops the voice reading this reply.'
-							: 'Plays this reply out loud with the voice on this computer.'
+							: tooLong
+								? TOO_LONG
+								: 'Plays this reply out loud with the voice on this computer.'
 					}
 				/>
 			</TooltipPopup>

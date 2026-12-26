@@ -51,6 +51,8 @@ export interface ConfigListTools {
 }
 
 export interface ConfigSettingsControls {
+	/** The open project's name, so a row its file decides can say which project that is. */
+	projectName?: string
 	/** What list rows may ask the app for. */
 	tools?: ConfigListTools
 	/** Undefined until the engine answers, or when this window has no engine. */
@@ -77,6 +79,11 @@ export interface ConfigSettingsControls {
 	errors: Record<string, string>
 	/** Saves. Resolves true when the engine took it; false when it refused or a confirmation is open. */
 	change: (path: string, value?: unknown) => Promise<boolean>
+	/**
+	 * The writes not answered yet: undefined when there are none, else whether every one was taken.
+	 * False means one was refused or asks first, so what was typed must stay where it can be seen.
+	 */
+	pendingSave?: () => Promise<boolean> | undefined
 	confirmation: ConfigSettingConfirmation | undefined
 	confirm: () => Promise<void>
 	dismiss: () => void
@@ -166,6 +173,7 @@ export function useConfigSettings(
 	const [pending, setPending] = useState<Record<string, { value: unknown }>>({})
 	const intents = useRef(new Map<string, number>())
 	const chains = useRef(new Map<string, Promise<boolean>>())
+	const inFlight = useRef(new Set<Promise<boolean>>())
 	const live = useRef(true)
 	useEffect(() => {
 		live.current = true
@@ -277,6 +285,8 @@ export function useConfigSettings(
 				intents.current.get(path) === mine ? write(path, value, mine) : true,
 			)
 			chains.current.set(path, run)
+			inFlight.current.add(run)
+			void run.finally(() => inFlight.current.delete(run))
 			return run
 		},
 		[api, write],
@@ -343,8 +353,16 @@ export function useConfigSettings(
 		[readChoices, pick, exist, skills, projectId],
 	)
 	const shown = useMemo(() => withPendingValues(view, pending), [view, pending])
+	const pendingSave = useCallback(
+		() =>
+			inFlight.current.size === 0
+				? undefined
+				: Promise.all(inFlight.current).then((taken) => taken.every(Boolean)),
+		[],
+	)
 	return {
 		tools,
+		pendingSave,
 		view: shown,
 		saved: view,
 		loadError,

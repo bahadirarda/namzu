@@ -18,7 +18,7 @@ import { FLOATING_PADDING } from '../ui/floating.js'
 import { Tooltip, TooltipPopup, TooltipTrigger } from '../ui/tooltip.js'
 import { type BlockActions, type DiffBody, FileBody, patchOf } from './diff-pane.js'
 import { filePathParts } from './file-path-parts.js'
-import type { ReviewFile } from './model.js'
+import { type ReviewFile, saysBinary } from './model.js'
 import { ToolButton } from './tool-button.js'
 import type { ViewedState } from './viewed.js'
 
@@ -41,7 +41,7 @@ export function fileNote(
 	if (file.status === 'added' || file.status === 'untracked')
 		return { text: 'New file', tone: 'added' }
 	if (file.status === 'deleted') return { text: 'Deleted file', tone: 'removed' }
-	if (file.status === 'binary' || file.binary) return { text: 'Binary file' }
+	if (saysBinary(file)) return { text: 'Binary file' }
 	if (file.status === 'renamed' && file.oldPath) return { text: `Renamed from ${file.oldPath}` }
 	return undefined
 }
@@ -173,6 +173,7 @@ export function FileSection({
 	display,
 	dark,
 	fullContext,
+	unfolded = false,
 	comparison,
 	actions,
 	onToggle,
@@ -195,6 +196,8 @@ export function FileSection({
 	display: { split: boolean; wrap: boolean; highlight: boolean }
 	dark: boolean
 	fullContext: boolean
+	/** A match of Find stands among the folded lines: all of them are shown. */
+	unfolded?: boolean
 	comparison: string
 	actions: FileActions
 	onToggle: () => void
@@ -366,7 +369,7 @@ export function FileSection({
 							wrap={display.wrap}
 							highlight={display.highlight}
 							dark={dark}
-							fullContext={fullContext}
+							fullContext={fullContext || unfolded}
 							comparison={comparison}
 							blocks={writes}
 						/>

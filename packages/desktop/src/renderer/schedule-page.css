@@ -123,7 +123,6 @@
 .schedule-icon-button:focus-visible,
 .schedule-card-main:focus-visible,
 .schedule-template:focus-visible,
-.schedule-switch:focus-visible,
 .schedule-run:focus-visible,
 .schedule-secondary:focus-visible,
 .schedule-back:focus-visible,
@@ -345,39 +344,6 @@
 }
 .schedule-run:disabled {
 	opacity: 0.5;
-	cursor: default;
-}
-.schedule-switch {
-	position: relative;
-	flex: none;
-	width: 32px;
-	height: 18px;
-	padding: 0;
-	border: 0;
-	border-radius: var(--radius-pill);
-	background: var(--sidebar-row-active);
-	transition: background-color 150ms var(--motion-ease);
-}
-.schedule-switch::after {
-	content: "";
-	position: absolute;
-	top: 2px;
-	left: 2px;
-	width: 14px;
-	height: 14px;
-	border-radius: 50%;
-	background: var(--foreground);
-	transition: transform 150ms var(--motion-ease);
-}
-.schedule-switch[data-on] {
-	background: var(--primary);
-}
-.schedule-switch[data-on]::after {
-	background: var(--primary-foreground);
-	transform: translateX(14px);
-}
-.schedule-switch:disabled {
-	opacity: 0.45;
 	cursor: default;
 }
 .schedule-foot-note {
@@ -807,8 +773,7 @@
 	font-size: var(--text-caption);
 }
 .schedule-field input,
-.schedule-field textarea,
-.schedule-field select {
+.schedule-field textarea {
 	width: 100%;
 	box-sizing: border-box;
 	padding: 6px 10px;
@@ -817,11 +782,19 @@
 	background: var(--background);
 	color: var(--foreground);
 	font: inherit;
-	font-size: var(--text-interface);
+	font-size: var(--text-small);
+}
+.schedule-field input:not([type="hidden"]) {
+	height: var(--settings-control-height);
+	padding-block: 0;
 }
 .schedule-field textarea {
 	resize: vertical;
 	line-height: 20px;
+	font-size: var(--text-interface);
+}
+.schedule-field .field-select {
+	width: 100%;
 }
 
 /* The project choice beside search: the name of the project whose tasks the list shows. */

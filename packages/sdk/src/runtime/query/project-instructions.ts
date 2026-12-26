@@ -19,6 +19,8 @@ export interface ToolResultObservation {
 	readonly result: ToolResult
 	/** Present when another tool dispatched this call. */
 	readonly parentToolUseId?: string
+	/** The repeated-call guard counted it already, where it ran. */
+	readonly settled?: boolean
 }
 
 /** Authority and durable conversation visible to one host policy callback. */

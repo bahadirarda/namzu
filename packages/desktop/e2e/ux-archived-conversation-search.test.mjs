@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { createWorld, dispose, expect, launch, openProject, relaunch } from "./harness.mjs";
+import { createWorld, openArchived, dispose, expect, launch, openProject, relaunch } from "./harness.mjs";
 
 const runFile = promisify(execFile);
 
@@ -93,7 +93,7 @@ test("finds an old reply and restores, cancels, and deletes an archived search h
 		await expect(restored.first()).toBeVisible();
 		await restored.first().hover();
 		await restored.first().getByRole("button", { name: "Archive", exact: true }).click();
-		await page.getByRole("button", { name: "Show archived conversations" }).click();
+		await openArchived(world);
 		const row = page.locator(`[data-archived-row="${archived}"]`);
 		const askToDelete = async () => {
 			await row.hover();

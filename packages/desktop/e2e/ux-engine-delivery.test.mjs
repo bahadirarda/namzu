@@ -25,6 +25,7 @@ import {
 	signPair,
 } from "../dist/main/kernel/kernel-test-support.js";
 import { createWorld, dispose, expect, launch } from "./harness.mjs";
+import { ALLOWED } from "./log-allowlist.mjs";
 
 const T = 60000;
 const SHOTS = process.env.ENGINE_SHOTS;
@@ -279,7 +280,13 @@ test("an app that is not packaged and was given no feed address never starts the
 		failed = false;
 	} finally {
 		await feed.close();
-		await dispose(world, { failed });
+		// The home screen's read of the providers finds no program to start either, as the page's other reads in
+		// the allow-list do where no engine is on the path.
+		const noEngine = {
+			source: "main",
+			pattern: /Error occurred in handler for 'namzu:homeProviders': Error: spawn namzu ENOENT/,
+		};
+		await dispose(world, { failed, allow: [...ALLOWED, noEngine] });
 	}
 });
 

@@ -283,8 +283,10 @@ export function ConnectorStep({
 	const answer =
 		output !== undefined ? (
 			<Answer text={output} failed={failed} />
-		) : detail.unsaved ? null : (
-			<p className="tool-card-note">{emptyOutput(state)}</p>
+		) : (
+			<p className="tool-card-note">
+				{detail.unsaved ? 'Its output was not saved.' : emptyOutput(state)}
+			</p>
 		)
 	return (
 		<div className="tool-card" data-failed={failed || undefined}>

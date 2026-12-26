@@ -59,6 +59,7 @@ import {
 	readCodexCredentialFile,
 } from '../integrations/providers/index.js'
 import { keepSignInCurrent } from '../integrations/providers/renewing-provider.js'
+import { openSessionEffort } from '../integrations/providers/session-effort.js'
 import { createTaskContextStep } from '../integrations/sessions/task-context.js'
 import { createLiveModeControl } from '../permissions/live-mode.js'
 import { PLAN_MODE_REFUSAL, type PermissionMode } from '../permissions/mode.js'
@@ -70,6 +71,7 @@ import {
 	type ResumePausedParams,
 	type SendOptions,
 	constructProvider,
+	effortListings,
 	makeHoldingResumeHandler,
 	makeResumeHandler,
 	resolveToolLoading,
@@ -708,7 +710,17 @@ export async function createPalAgentSession(
 				const exempt = reviewExemptionFor(mode, manager, () => false)
 				return opts?.reviewHold
 					? makeHoldingResumeHandler(mode, exempt, {}, opts.reviewHold.reason)
-					: makeResumeHandler(approval, opts?.onPermission, mode, exempt)
+					: makeResumeHandler(
+							approval,
+							opts?.onPermission,
+							mode,
+							exempt,
+							{},
+							undefined,
+							undefined,
+							// Read for a shell call's own words: what `accept-edits` refuses unasked.
+							{ registry: manager },
+						)
 			},
 		})
 		return {
@@ -756,7 +768,12 @@ export async function createPalAgentSession(
 				return undefined
 			},
 			authorizationGate: cliGate(opts?.rules ?? options.rules),
-			resumeHandler: modeControl.handler,
+			// An open approval waits for its own answer here, as it did.
+			resumeHandler: ((request, context) =>
+				modeControl.handler(
+					request,
+					context && { ...context, waitForOperator: undefined },
+				)) satisfies typeof modeControl.handler,
 			approvalPolicyName: modeControl.initialName,
 			onApprovalPolicy: (box) => modeControl.attach(box),
 			reviewAllowedCalls: modeControl.reviewAllowedCalls,
@@ -766,11 +783,18 @@ export async function createPalAgentSession(
 	}
 	/** Where what arrives while a reply runs is read from, for a new reply and a continued one. */
 	const liveInput = (
-		opts?: Pick<SendOptions, 'durableInbound' | 'inboundMessages' | 'waitForInbound'>,
+		opts?: Pick<
+			SendOptions,
+			'durableInbound' | 'inboundMessages' | 'waitForInbound' | 'waitForOperator'
+		>,
 	) => ({
 		durableInbound: opts?.durableInbound ?? messaging.durableInbound,
 		...(opts?.inboundMessages ? { inboundMessages: opts.inboundMessages } : {}),
 		...(opts?.waitForInbound ? { waitForInbound: opts.waitForInbound } : {}),
+		// A message ends the reply being written; a running call is left to run.
+		...(opts?.waitForOperator
+			? { waitForOperator: opts.waitForOperator, answerWhileCallsRun: false }
+			: {}),
 	})
 	const kernelResume = async (
 		input: ResumeDurableParams &
@@ -973,6 +997,33 @@ export async function createPalAgentSession(
 		}
 	}
 
+	// The same lookup as any other conversation: a provider that cannot name the model's
+	// levels is asked for its listing, and the kept list stands in while it cannot answer.
+	const effortLifetime = new AbortController()
+	let listingProvider = provider
+	const sessionEffort = await openSessionEffort(
+		[
+			{
+				get provider() {
+					return listingProvider
+				},
+				model,
+			},
+		],
+		{
+			...(options.deferEffortCatalogue ? { deferred: true } : {}),
+			signal: effortLifetime.signal,
+			listings: effortListings(
+				() => ({ id: primary.id, det: current }),
+				async (_index, signal) => {
+					listingProvider = constructProvider(primary.id, await refreshCurrent(signal), model, {
+						sessionId: scope.sessionId,
+					})
+				},
+			),
+		},
+	)
+
 	return {
 		hasProvider: true,
 		errorHint: null,
@@ -983,8 +1034,17 @@ export async function createPalAgentSession(
 			? provider.capabilities?.supportsVision
 			: false,
 		documentAttachmentsSupported: provider.capabilities?.supportsDocuments,
-		reasoningEffortLevels: provider.reasoningEffortLevelsFor?.(model),
-		reasoningEffortDefault: provider.reasoningEffortDefaultFor?.(model),
+		get reasoningEffortLevels() {
+			return sessionEffort.levels
+		},
+		get reasoningEffortUnknown() {
+			return sessionEffort.unknown
+		},
+		rereadReasoningEffort: () => sessionEffort.reread(),
+		get reasoningEffortDefault() {
+			return sessionEffort.defaultLevel
+		},
+		...(sessionEffort.settled ? { reasoningSettled: sessionEffort.settled } : {}),
 		get sandbox() {
 			return sandboxProvider
 				? {
@@ -1109,6 +1169,7 @@ export async function createPalAgentSession(
 			if (cleaned) return
 			if (closing) return closing
 			closed = true
+			effortLifetime.abort()
 			activeAbort?.abort(new Error('Pal conversation closed.'))
 			const cleanup = (async () => {
 				await sendSettled

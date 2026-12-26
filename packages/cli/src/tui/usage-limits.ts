@@ -1,18 +1,20 @@
 /**
  * How much of a subscription's allowance is used, as the terminal says it: `/usage`, the rows of
- * `/status` and the `rate_limits` a status line command reads.
+ * `/status`, the `rate_limits` a status line command reads, and the line that says by itself that a
+ * window is close to its limit.
  *
  * The readings come from the same feed the app's Usage page uses, so both say one thing. They are
  * held in memory only, for the account the conversation is bound to. Asking a vendor happens when the person asks (`/usage`, `/status`), and for a
  * status line command whose provider reports nothing with its replies, rarely.
  */
 
-import { CredentialWithdrawnError } from '@namzu/sdk'
+import { CredentialWithdrawnError, type ProviderLimits } from '@namzu/sdk'
 import {
 	type LimitsFeed,
 	type LimitsNotification,
 	type LimitsProviderNotice,
 	type LimitsWindowNotice,
+	PASSIVE_PROVIDERS,
 	createLimitsFeed,
 } from '../commands/desktop-limits-feed.js'
 import { configuredTimeZone, promptSettings } from '../context/prompt-settings.js'
@@ -49,6 +51,11 @@ export interface TerminalLimits {
 	signedIn(providerId: string | undefined): boolean
 	/** The one provider's reading for a status line; may start a rare question in the background. */
 	forStatusLine(providerId: string, replied: boolean): Promise<LimitsProviderNotice | undefined>
+	/**
+	 * The lines to say after a reply, for the windows its vendor warns about: each once per window
+	 * and threshold, and again once the window has reset. Asks nobody.
+	 */
+	warnings(): Promise<readonly string[]>
 }
 
 /** The account a conversation runs on, when it is not the usual sign-in. */
@@ -134,6 +141,8 @@ export function createTerminalLimits(
 		/** A question a status line started has been answered. */
 		readonly onRead?: () => void
 		readonly feed?: (account: LimitsAccount | undefined) => Pick<LimitsFeed, 'refresh' | 'peek'>
+		/** The providers built in this process, asked what their last replies carried. */
+		readonly sources?: typeof limitsSources
 	} = {},
 ): TerminalLimits {
 	const makeFeed =
@@ -184,7 +193,51 @@ export function createTerminalLimits(
 	}
 	const signedIn = (providerId: string | undefined): boolean =>
 		limitsSources().some((source) => source.id === providerId && source.kind === 'sign-in')
+	/** The highest threshold last said for each window of each account, until that window resets. */
+	const said = new Map<string, { readonly resetsAt?: number; readonly threshold: number }>()
+	const warnings = async (): Promise<readonly string[]> => {
+		const lines: string[] = []
+		for (const source of (options.sources ?? limitsSources)()) {
+			// Only readings that ride on the replies themselves: nothing is asked for this.
+			if (!PASSIVE_PROVIDERS.has(source.id)) continue
+			let newest: ProviderLimits | undefined
+			for (const provider of source.providers) {
+				const seen = await provider.readLimits?.().catch(() => undefined)
+				if (seen && (!newest || seen.asOf > newest.asOf)) newest = seen
+			}
+			const now = Date.now()
+			for (const window of newest?.windows ?? []) {
+				const { label, resetsAt } = window
+				const id = `${source.id} ${source.account ?? ''} ${label}`
+				const before = said.get(id)
+				if (!window.warning) {
+					// With no reset moment to go by, a reading without the warning is the new window.
+					if (before && before.resetsAt === undefined) said.delete(id)
+					continue
+				}
+				if (resetsAt !== undefined && resetsAt <= now) continue
+				const sameWindow =
+					before !== undefined &&
+					(before.resetsAt === undefined ||
+						(before.resetsAt > now && (resetsAt === undefined || resetsAt === before.resetsAt)))
+				const threshold = window.surpassedThreshold ?? 0
+				const until = resetsAt ?? (sameWindow ? before.resetsAt : undefined)
+				const known = until === undefined ? {} : { resetsAt: until }
+				if (sameWindow && threshold <= before.threshold) {
+					// A reset moment learned late is kept: it is what ends this window.
+					said.set(id, { ...known, threshold: before.threshold })
+					continue
+				}
+				said.set(id, { ...known, threshold })
+				lines.push(
+					`Close to a usage limit: ${label}, ${windowWords(window, now)}. /usage shows every limit.`,
+				)
+			}
+		}
+		return lines
+	}
 	return {
+		warnings,
 		owner: () => current().key,
 		refresh: (providerId) => refresh(current(), providerId),
 		peek: () => current().feed.peek(),
@@ -236,7 +289,7 @@ const NO_LIMITS =
 	'No subscription sign-in here reports usage limits. /login adds a Claude or ChatGPT one; /cost shows tokens and spend.'
 
 /** `3:45 PM` today, `Mon, Dec 28, 9:00 AM` on another day, in the person's clock and zone. */
-function moment(at: number, now: number): string {
+export function moment(at: number, now: number): string {
 	const timeZone = configuredTimeZone(promptSettings())
 	const day = (value: number) =>
 		new Date(value).toLocaleDateString('en-US', {
@@ -247,6 +300,27 @@ function moment(at: number, now: number): string {
 		})
 	const clock = doneClock(new Date(at))
 	return day(at) === day(now) ? clock : `${day(at)}, ${clock}`
+}
+
+/** A weekly window that counts one model only, as the usage reading labels it. */
+const ONE_MODEL_WINDOW = /^Current week \((?!all models\))/
+
+/**
+ * When every window that is full has reset; `undefined` when the reading does not say. A window
+ * for one model, which may not be this reply's, counts only when no shared one is full.
+ */
+export function spentResetAt(
+	entry: LimitsProviderNotice | undefined,
+	now: number,
+): number | undefined {
+	const full = (entry?.windows ?? []).filter(
+		(window) => window.rejected || window.usedFraction >= 1,
+	)
+	const shared = full.filter((window) => !ONE_MODEL_WINDOW.test(window.label))
+	const times = (shared.length > 0 ? shared : full)
+		.map((window) => window.resetsAt)
+		.filter((at): at is number => at !== undefined && at > now)
+	return times.length > 0 ? Math.max(...times) : undefined
 }
 
 /** `35% used · resets 5:00 PM (in 2h 10m)`. A window that has reset since it was read says so. */

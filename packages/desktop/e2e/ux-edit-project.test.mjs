@@ -1,6 +1,6 @@
-// Edit project changes the name; the folders a project may use are given in Project settings,
-// Environment, which the dialog links to. A given folder reaches the engine: a conversation started
-// afterwards reads a file that lives only there, and the list survives a restart.
+// Editing a project opens Project settings, which holds the name; the folders a project may use are given on
+// its Environment page. A given folder reaches the engine: a conversation started afterwards reads a file that
+// lives only there, and the list survives a restart.
 // Pictures (opt in): EDIT_PROJECT_SHOTS=<folder>.
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test e2e/ux-edit-project.test.mjs
 import { test } from "node:test";
@@ -39,27 +39,31 @@ const shot = async (w, name) => {
 	await picture(w.page, { path: join(SHOTS, `${name}.png`) });
 };
 
-async function openEdit(w) {
+async function openProjectMenu(w) {
 	const group = w.page.locator("[data-project-group]").first();
 	// The actions button shows while the pointer is on the heading row; the group also holds the Overview and conversation rows below it.
 	await group.locator(".sidebar-project-heading").hover();
 	await group.getByRole("button", { name: /^Actions for / }).click();
-	await w.page.getByRole("menuitem", { name: "Edit", exact: true }).click();
-	const dialog = w.page.getByRole("dialog", { name: "Edit project" });
-	await expect(dialog).toBeVisible({ timeout: T });
-	// The dialog changes the name. Folders are listed in one place, Project settings, Environment.
-	await expect(dialog.getByRole("textbox", { name: "Project name" })).toBeVisible();
-	await expect(dialog).toContainText("The folders this project can use are in Project settings, Environment.");
-	await expect(dialog.getByRole("list", { name: "Source folders" })).toHaveCount(0);
-	await expect(dialog.getByRole("button", { name: "Add folder" })).toHaveCount(0);
-	return dialog;
 }
-/** From Edit project to the Environment page it links to, with its list of folders. */
-async function openFolders(w) {
-	const edit = await openEdit(w);
-	await edit.getByRole("button", { name: "Open Environment" }).click();
-	await expect(edit).toHaveCount(0, { timeout: T });
+/** The menu's Edit opens Project settings, on the page that holds the name. */
+async function openEdit(w) {
+	await openProjectMenu(w);
+	await w.page.getByRole("menuitem", { name: "Edit", exact: true }).click();
 	const settings = w.page.locator("[data-project-settings]");
+	await expect(settings).toBeVisible({ timeout: T });
+	await expect(settings.getByRole("textbox", { name: "Project name", exact: true })).toBeVisible({ timeout: T });
+	// Folders are listed in one place, Project settings, Environment.
+	await expect(settings.getByRole("list", { name: "Folders Namzu can use without asking" })).toHaveCount(0);
+	await expect(settings.getByRole("button", { name: "Give access to a folder" })).toHaveCount(0);
+	return settings;
+}
+/** Project settings turned to the Environment page, with its list of folders. */
+async function openFolders(w) {
+	const settings = await openEdit(w);
+	await settings
+		.getByRole("navigation", { name: "Project settings sections" })
+		.getByRole("button", { name: "Environment", exact: true })
+		.click();
 	await expect(settings.locator("[data-project-environment]")).toBeVisible({ timeout: T });
 	const rows = settings.getByRole("list", { name: "Folders Namzu can use without asking" }).locator("li");
 	await expect(rows).not.toHaveCount(0, { timeout: T });
@@ -142,7 +146,7 @@ test("a folder given to the project in Environment and made the default is reach
 	}
 });
 
-test("the project folder cannot be removed from the list, and Remove local project asks first", { timeout: 240000 }, async () => {
+test("the project folder cannot be removed from the list, and Remove project asks first", { timeout: 240000 }, async () => {
 	const world = await createWorld({ rules: [] });
 	let failed = true;
 	try {
@@ -152,8 +156,8 @@ test("the project folder cannot be removed from the list, and Remove local proje
 		await expect(rows).toHaveCount(1);
 		await expect(rows.nth(0).getByRole("button", { name: /^Remove / })).toHaveCount(0);
 		await closeSettings(world, settings);
-		const dialog = await openEdit(world);
-		await dialog.getByRole("button", { name: "Remove local project" }).click();
+		await openProjectMenu(world);
+		await world.page.getByRole("menuitem", { name: /^Remove project/ }).click();
 		await expect(world.page.getByRole("alertdialog")).toContainText("Files on your computer", {
 			timeout: T,
 		});

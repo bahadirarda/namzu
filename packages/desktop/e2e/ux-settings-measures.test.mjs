@@ -1,27 +1,27 @@
 // The Settings dialog and the search overlay obey one set of numbers, measured in the real app.
-//   The dialog (1280 by 820): min(1024, window - 256) wide and min(761, window - 72) high, centred, radius 12 with a
+//   The dialog (1280 by 820): min(1024, window - 256) wide and min(761, window - 72) high, centred, radius 16 with a
 //   1px edge, over a scrim of 52 percent black; its title band is 44 high with a hairline under it, the title 16
 //   from the left, a 28 square close button 8 from the top and right edges. The section list on the left is 211
-//   wide (never under 168, 56 once the dialog is under 520 wide and the names are left to the screen reader),
-//   with a 28 high search box centred in the title band (radius 8), rows 32 high 2 apart in groups 24 apart, the
-//   open one marked and filled. The section on the right starts at the list's edge; its column is 768 wide (less
+//   wide (never under 184, 56 once the dialog is under 520 wide and the names are left to the screen reader),
+//   with a 28 high search box at its top, 16 in (radius 8; an icon at 56 wide), rows 32 high 2 apart in groups 24
+//   apart, the open one marked and filled. The section on the right starts at the list's edge; its column is 768 wide (less
 //   in a narrow dialog), centred horizontally and 16 under the title band, with the section title block first.
-//   In the column: a group heading is 15/22 at weight 600 with 22 above and 6 under. A row is padded 9 above and
-//   below its taller side, so a row with only a label and a control is 46 high and one with a single line of
-//   description 62. every control ends on the column's right edge and is centred on its row; buttons and
+//   In the column: a group heading is 15/22 at weight 600 with 22 above and 6 under. A row is padded 12 above and
+//   below its taller side, so a row with only a label and a control is 52 high and one with a single line of
+//   description 68. every control ends on the column's right edge and is centred on its row; buttons and
 //   selects are 28 high with radius 8; the switch is 36 by 20 with a 16 px knob 2 from its edge.
 //   Selection controls are not lime: a switch that is on, a chosen radio and a checked box use the text
 //   colour, the control stands at least 3 to 1 against its ground in both themes, and on and off differ by the
 //   knob's side, not only by colour.
-//   In a narrower dialog (900, 700 and 600 wide windows) the list narrows to 168 and then to icons, a lone switch
+//   In a narrower dialog (900, 700 and 600 wide windows) the list narrows to 184 and then to icons, a lone switch
 //   stays beside its label and nothing runs past the dialog's edge.
 //   The search overlay: min(672px, 100vw - 32px) wide, min(584px, 70dvh) high, its centre 18 below the window's
 //   centre, radius 16; the input row 33 high, 18 under the top edge and 24 from each side, with a bare close
 //   glyph at the right; rows 36 high with radius 8, a 16 px icon 12 in and the title 40 in; only the
 //   highlighted row shows its right-hand hints; a group's caption 12/16 with 8 above the first row; a footer
 //   42 high under a full-width hairline with key boxes 18 high; the same 50 percent scrim as a dialog.
-//   Models, Speech and Updates follow the same group and row rules: their rows are padded 9, a download row is
-//   62 high, buttons are 28 and centred on their row, and no row button is lime.
+//   Models, Speech and Updates follow the same group and row rules: their rows are padded 12, a download row is
+//   68 high, buttons are 28 and centred on their row, and no row button is lime.
 // Every vertical position is measured against the element it sits next to or the window's centre, never as an
 // absolute window y. Scripted model, no paid call, no owner data.
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test --test-concurrency=1 e2e/ux-settings-measures.test.mjs
@@ -61,7 +61,11 @@ const settled = (w) =>
 /** Settings is a dialog: it opens from the sidebar's button and stays over the app until it is closed. */
 async function openSettings(w) {
 	const nav = w.page.getByRole("navigation", { name: "Settings sections" });
-	if ((await nav.count()) === 0) await w.page.getByRole("button", { name: "Settings", exact: true }).click();
+	if ((await nav.count()) === 0) {
+		// A narrow window keeps the sidebar closed: its toggle opens it over the page.
+		if (await w.page.evaluate(() => window.innerWidth < 768)) await w.page.getByRole("button", { name: /^Toggle sidebar/ }).click();
+		await w.page.getByRole("button", { name: "Settings", exact: true }).click();
+	}
 	await expect(nav).toBeVisible({ timeout: T });
 	await settled(w);
 	return nav;
@@ -70,7 +74,12 @@ async function openSettings(w) {
 async function openSection(w, name) {
 	const nav = await openSettings(w);
 	await nav.getByRole("button", { name, exact: true }).click();
-	await expect(w.page.getByRole("heading", { level: 1, name, exact: true })).toBeVisible({ timeout: T });
+	// The Plugins entry is the Plugins page itself; its settings are reached from that page's More menu.
+	if (name === "Plugins") {
+		await w.page.locator(".plugins-page-more").click();
+		await w.page.getByRole("menuitem", { name: "Plugin settings", exact: true }).click();
+	}
+	await expect(w.page.getByRole("dialog", { name: "Settings" }).getByRole("heading", { level: 1, name, exact: true })).toBeVisible({ timeout: T });
 	await expect(nav.getByRole("button", { name, exact: true })).toHaveAttribute("aria-current", "page", { timeout: T });
 	await settled(w);
 }
@@ -106,7 +115,8 @@ const FRAME = () => {
 	const title = q(".settings-dialog-title");
 	const heading = title.querySelector("h2");
 	const nav = q(".settings-dialog-nav");
-	const search = q(".settings-title-search-field");
+	// The field, or, where the list is icons only, the button that opens it.
+	const search = [q(".settings-nav-search-field"), q(".settings-nav-search-toggle")].find((el) => el.getClientRects().length > 0);
 	const buttons = [...document.querySelectorAll(".settings-sidebar-navigation button")];
 	const current = buttons.filter((b) => b.getAttribute("aria-current") === "page");
 	return {
@@ -147,7 +157,7 @@ test("Settings dialog at 1280 by 820: size and centre, title band, close button,
 			near(m.dialog.h, Math.min(761, m.win.h - 72), label("the dialog height"));
 			near(m.dialog.x + m.dialog.w / 2, m.win.w / 2, label("the dialog is centred across the window"), 1);
 			near(m.dialog.y + m.dialog.h / 2, m.win.h / 2, label("the dialog is centred down the window"), 1);
-			assert.equal(m.radius, "12px", label("the dialog radius"));
+			assert.equal(m.radius, "16px", label("the dialog radius"));
 			assert.equal(m.edge, "1px", label("the dialog's edge"));
 			// The scrim is the overlay's: black at 52 percent.
 			assert.ok(m.scrim.includes("0.52"), label(`the scrim is 52 percent black (${m.scrim})`));
@@ -171,10 +181,11 @@ test("Settings dialog at 1280 by 820: size and centre, title band, close button,
 			near(m.nav.bottom, m.dialog.bottom - 1, label("the list runs to the dialog's bottom"));
 			near(m.search.h, 28, label("the search field height"));
 			assert.equal(m.search.radius, "8px", label("the search field radius"));
-			// The field is in the title band, centred on the dialog, 360 to 400 wide at this size.
-			near((m.search.x + m.search.right) / 2, (m.dialog.x + m.dialog.right) / 2, label("the search field is centred on the dialog"));
-			assert.ok(m.search.w >= 360 && m.search.w <= 400, label(`the search field is ${m.search.w} wide`));
-			assert.ok(m.search.y >= m.title.y && m.search.bottom <= m.title.bottom, label("the search field is inside the title band"));
+			// The field is at the top of the list, 16 in and as wide as the rows, with the sections under it.
+			near(m.search.x - m.nav.x, 16, label("the search field is 16 from the list's left"));
+			near(m.search.w, m.nav.w - 32, label("the search field is as wide as the list less its padding"));
+			near(m.search.y - m.nav.y, 16, label("the search field is 16 under the title band"));
+			assert.ok(m.buttons[0].y >= m.search.bottom, label("the sections start under the search field"));
 			const names = m.buttons.map((b) => b.name);
 			for (const name of ["Models", "General", "Appearance", "Notifications", "Desktop app", "About"]) assert.ok(names.includes(name), label(`${name} is a section`));
 			assert.ok(names.indexOf("Models") < names.indexOf("General") && names.indexOf("General") < names.indexOf("Desktop app") && names.indexOf("Desktop app") < names.indexOf("About"), label(`the sections keep their order (${names.join(", ")})`));
@@ -215,8 +226,8 @@ test("Settings dialog at 1280 by 820: size and centre, title band, close button,
 
 for (const [width, height, nav, rule] of [
 	[1280, 820, 211, "the full list, switches beside their labels"],
-	[900, 820, 168, "the list at its narrowest, names drawn, switches beside their labels"],
-	[700, 1000, 168, "a lone switch stays beside its label"],
+	[900, 820, 184, "the list at its narrowest, names drawn, switches beside their labels"],
+	[700, 1000, 184, "a lone switch stays beside its label"],
 	[600, 700, 56, "the list as icons only, switches beside their labels"],
 ]) {
 	test(`Settings dialog at ${width} by ${height}: ${rule}, never past the window's edge`, { timeout: 280000 }, async () => {
@@ -261,9 +272,9 @@ for (const [width, height, nav, rule] of [
 			if (nav === 56) {
 				// Icons only: the names are for the screen reader, and the search field is a button-sized box.
 				for (const b of m.buttons) assert.ok(b.label.w <= 1.5 && b.label.h <= 1.5, label(`${b.name}: the name is not drawn (${b.label.w} by ${b.label.h})`));
-				// The search field sits in the title band (centred on the dialog), not in the list: it must stay inside the dialog.
-				assert.ok(m.search.x >= m.dialog.x - 0.5 && m.search.right <= m.dialog.right + 0.5, label("the search field stays inside the dialog"));
-				assert.ok(m.search.w >= 28, label(`the search field keeps a box of its own (${m.search.w})`));
+				// The search is an icon button in the list's column, inside it.
+				assert.ok(m.search.x >= m.nav.x - 0.5 && m.search.right <= m.nav.right + 0.5, label("the search button stays inside the list"));
+				assert.ok(m.search.w >= 28, label(`the search button keeps a box of its own (${m.search.w})`));
 			} else {
 				for (const b of m.buttons) assert.ok(b.label.w > 8, label(`${b.name}: the name is drawn`));
 			}
@@ -274,7 +285,7 @@ for (const [width, height, nav, rule] of [
 	});
 }
 
-test("Settings dialog: rows 46 and 62, compact headings, switch 36 by 20, controls on one right edge, in every section", { timeout: 280000 }, async () => {
+test("Settings dialog: rows 52 and 68, compact headings, switch 36 by 20, controls on one right edge, in every section", { timeout: 280000 }, async () => {
 	const w = await world();
 	let failed = true;
 	try {
@@ -366,8 +377,8 @@ test("Settings dialog: rows 46 and 62, compact headings, switch 36 by 20, contro
 				else if (heading.next !== null && !heading.actionsBeside) near(heading.next - heading.bottom, heading.gap12 ? 12 : 6, label(`heading "${heading.text}" is ${heading.gap12 ? 12 : 6} above what follows`));
 			}
 			for (const row of m.rows) {
-				assert.equal(row.pad.paddingTop, "9px", label(`${row.id} padding above`));
-				assert.equal(row.pad.paddingBottom, "9px", label(`${row.id} padding below`));
+				assert.equal(row.pad.paddingTop, "12px", label(`${row.id} padding above`));
+				assert.equal(row.pad.paddingBottom, "12px", label(`${row.id} padding below`));
 				if (row.stacked || !row.control) continue;
 				// The control ends on the column's right edge and is centred on the row.
 				nearCard(row.control.right, m.content.right, label(`${row.id}: the control ends on the column's right edge`));
@@ -378,14 +389,14 @@ test("Settings dialog: rows 46 and 62, compact headings, switch 36 by 20, contro
 					continue;
 				}
 				near(row.control.y + row.control.h / 2, row.y + row.h / 2, label(`${row.id}: the control is centred on its row`), 1.5);
-				// A row is its taller side with 9 above and below.
-				near(row.h, 18 + Math.max(row.control.h, row.copy.h), label(`${row.id}: the row is padded 9 around its taller side`), 1.5);
+				// A row is its taller side with 12 above and below.
+				near(row.h, 24 + Math.max(row.control.h, row.copy.h), label(`${row.id}: the row is padded 12 around its taller side`), 1.5);
 				if (row.plainCopy && row.descLines === 0 && row.control.h <= 28.5) {
-					near(row.h, 46.5, label(`${row.id}: a row with only a label and a control`), 0.6);
+					near(row.h, 52.5, label(`${row.id}: a row with only a label and a control`), 0.6);
 					plain += 1;
 				}
 				if (row.plainCopy && row.descLines === 1 && row.control.h <= 28.5) {
-					near(row.h, 62.5, label(`${row.id}: a row with one line of description`), 1.6);
+					near(row.h, 68.5, label(`${row.id}: a row with one line of description`), 1.6);
 					described += 1;
 				}
 			}
@@ -413,7 +424,7 @@ test("Settings dialog: rows 46 and 62, compact headings, switch 36 by 20, contro
 	}
 });
 
-test("Models, Speech and Updates keep the page's group and row rules: headings 15/22 and 22 apart, rows 62, controls 28 and centred, no column of lime", { timeout: 280000 }, async () => {
+test("Models, Speech and Updates keep the page's group and row rules: headings 15/22 and 22 apart, rows 68, controls 28 and centred, no column of lime", { timeout: 280000 }, async () => {
 	// The update check needs an uninstalled CLI even on a developer Mac with every CLI on PATH.
 	const w = await world({ mainPreload: HIDE_INSTALLED, ...(process.platform === "darwin" ? { env: { PATH: `${dirname(process.execPath)}:/usr/bin:/bin:/usr/sbin:/sbin` } } : {}) });
 	let failed = true;
@@ -459,7 +470,7 @@ test("Models, Speech and Updates keep the page's group and row rules: headings 1
 		for (const card of speech.cards) {
 			assert.deepEqual([card.title.size, card.title.line, card.title.weight], ["15px", "22px", "600"], "Speech: the group heading is 15/22 at 600");
 			assert.ok(card.engine && card.button, "Speech: a download row with its button");
-			near(card.engine.h, 62, "Speech: a download row with one line of description");
+			near(card.engine.h, 68, "Speech: a download row with one line of description");
 			near(card.button.h, 28, "Speech: the download button height");
 			assert.equal(card.button.radius, "8px");
 			near(card.button.right, speech.content.right, "Speech: the button ends on the column's right edge", 1);
@@ -489,7 +500,7 @@ test("Models, Speech and Updates keep the page's group and row rules: headings 1
 		assert.ok(models.rows.length >= 3, "Models lists its providers");
 		const backgrounds = new Set();
 		for (const row of models.rows) {
-			assert.deepEqual(row.pad, ["9px", "9px"], "Models: a row is padded 9 above and below");
+			assert.deepEqual(row.pad, ["12px", "12px"], "Models: a row is padded 12 above and below");
 			assert.equal(row.border, "0px", "Models: the hairline is drawn inside the row, not as a border");
 			near(row.status.y - row.name.bottom, 4, "Models: 4 between the name and its status");
 			for (const b of row.buttons) {

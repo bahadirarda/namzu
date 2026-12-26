@@ -24,6 +24,7 @@ import type {
 } from '@namzu/browser'
 import type {
 	BrowserActAction,
+	BrowserActSubject,
 	BrowserCallOptions,
 	BrowserCapabilities,
 	BrowserHost,
@@ -47,6 +48,14 @@ export function isBrowserProfileName(name: string): boolean {
 }
 
 /** What the TUI asks the session for. */
+/** Whether a page may be read, or pressed, without a question; absent until the browser exists. */
+export interface PageReads {
+	mayRead?: (tab: string | undefined, origin: string) => boolean
+	mayAct?: (tab: string | undefined, origin: string) => boolean
+	/** Ends what every page was allowed since it loaded. */
+	forget?: () => void
+}
+
 export interface BrowserSessionOptions {
 	/** Default `default`. */
 	readonly profile?: string
@@ -71,6 +80,11 @@ export interface BrowserSessionOptions {
 	 * host falls back with a one-line note.
 	 */
 	readonly pane?: () => PaneChannel | undefined
+	/**
+	 * Filled in with the host's answer once the browser exists, for the permission rules built
+	 * before it: whether a page may be read without a question of its own.
+	 */
+	readonly pageReads?: PageReads
 	/** A host-provided check that the browser tools can address a specific external window. */
 	readonly browserAttachedToWindow?: ComputerUseToolOptions['browserAttachedToWindow']
 }
@@ -168,6 +182,11 @@ export function createBrowserControl(
 		})
 	}
 	let current = build(options.profile ?? 'default')
+	if (options.pageReads) {
+		options.pageReads.mayRead = (tab, origin) => current.mayReadPage(tab, origin)
+		options.pageReads.mayAct = (tab, origin) => current.mayActPage(tab, origin)
+		options.pageReads.forget = () => current.forgetPageGrants()
+	}
 	let disposed = false
 
 	const host: BrowserHost = {
@@ -184,8 +203,16 @@ export function createBrowserControl(
 		act(action: BrowserActAction, callOptions?: BrowserCallOptions): Promise<BrowserResult> {
 			return current.act(action, callOptions)
 		},
-		describeRef(ref: string): BrowserRefDescription | undefined {
-			return current.describeRef(ref)
+		describeRef(ref: string, tab?: string): BrowserRefDescription | undefined {
+			return current.describeRef(ref, tab)
+		},
+		describeAct(
+			action: BrowserObserveAction | BrowserActAction,
+		): Promise<BrowserActSubject | undefined> {
+			return current.describeAct(action)
+		},
+		checkBeforeReview(action: BrowserObserveAction | BrowserActAction): Promise<void> {
+			return current.checkBeforeReview(action)
 		},
 		session(): BrowserSessionInfo {
 			return current.session()

@@ -37,6 +37,7 @@ import {
 	assertHostedWebSearchSupported,
 	assertNativeStructuredOutputSupported,
 } from './capabilities.js'
+import { isUnusableBilledReply } from './errors.js'
 import { wasGivenUpOnEarly } from './retry.js'
 
 /**
@@ -192,6 +193,9 @@ const REQUEST_FAULT_CODES: ReadonlySet<string> = new Set([
  * not, so the status is what this reads.
  */
 function shouldFallOver(err: unknown, providerId: string): boolean {
+	// A reply that was billed and is not to be used ends the turn here: asking the
+	// next member would answer in its place and leave its cost uncounted.
+	if (isUnusableBilledReply(err)) return false
 	const classified = classifyProviderError(err, providerId)
 	if (classified.status === 404) return true
 	return !REQUEST_FAULT_CODES.has(classified.code)
@@ -455,6 +459,8 @@ export function withProviderFallback(
 				// guards the same way and for the same reason.
 				if (isAbortError(err) || params.signal?.aborted) throw err
 				if (options.canFallback?.() === false) throw err
+				// Another member would answer a compaction request as an ordinary one.
+				if (params.compactHistory) throw err
 
 				const next = cursor + 1
 				const to = members[next]
@@ -560,6 +566,16 @@ export function withProviderFallback(
 		// would strip images from a vision member serving behind a text-only head.
 		// A request that falls over mid-call to a member that cannot read images is
 		// refused there, and the runtime sends it again without them.
+		// Asked of the member that will serve the request, as images are.
+		compactsHistoryFor: (params: ChatCompletionParams) => {
+			const serving = members[cursor] ?? first
+			return (
+				serving.provider.compactsHistoryFor?.({
+					...params,
+					model: serving.model ?? params.model,
+				}) ?? false
+			)
+		},
 		supportsImageInputFor: (model: string) => {
 			const serving = members[cursor] ?? first
 			return serving.provider.supportsImageInputFor?.(serving.model ?? model) ?? true
@@ -637,6 +653,12 @@ export function withProviderFallback(
 			? {
 					resolveAutoCompactLimit: (model: string, signal?: AbortSignal) =>
 						first.provider.resolveAutoCompactLimit?.(model, signal) ?? Promise.resolve(undefined),
+				}
+			: {}),
+		...(first.provider.resolveToolMode
+			? {
+					resolveToolMode: (model: string, signal?: AbortSignal) =>
+						first.provider.resolveToolMode?.(model, signal) ?? Promise.resolve(undefined),
 				}
 			: {}),
 	} as LLMProvider

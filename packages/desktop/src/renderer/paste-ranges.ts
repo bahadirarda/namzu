@@ -81,6 +81,35 @@ export function addPaste(
 	)
 }
 
+/**
+ * `ranges` of a draft that begins with `words` and goes on with blocks shown as chips: those among
+ * the words, and those in the blocks. A paste that reaches across both is one of each.
+ */
+export function splitAtBlocks(
+	ranges: readonly PasteRange[],
+	draft: string,
+	words: string,
+): { inWords: PasteRange[]; behind: PasteRange[] } {
+	const inWords: PasteRange[] = []
+	const behind: PasteRange[] = []
+	const cut = (start: number, end: number): PasteRange => ({
+		start,
+		end,
+		text: draft.slice(start, end),
+	})
+	for (const range of ranges) {
+		if (words === draft || range.end <= words.length) inWords.push(range)
+		else if (range.start >= words.length) behind.push(range)
+		else {
+			inWords.push(cut(range.start, words.length))
+			let from = words.length
+			while (draft[from] === '\n') from += 1
+			if (from < range.end) behind.push(cut(from, range.end))
+		}
+	}
+	return { inWords, behind }
+}
+
 /** The ranges that still hold exactly what was pasted, as the engine takes them. */
 export function confirmedRanges(
 	ranges: readonly PasteRange[] | undefined,

@@ -21,7 +21,7 @@ import { resolveWithinReal } from '../tools/paths.js'
 import { wrapUntrusted } from '../tools/untrusted-envelope.js'
 import type { Toolset } from '../toolsets/types.js'
 import { deferred, prefixed } from '../toolsets/wrappers.js'
-import type { PluginId } from '../types/ids/index.js'
+import type { PluginId, SessionId } from '../types/ids/index.js'
 import type {
 	PluginDefinition,
 	PluginEventListener,
@@ -48,6 +48,7 @@ import type { Logger } from '../utils/logger.js'
 import { registerPluginBinSource, resolvePluginBinDirectory } from './bin-path.js'
 import type { LayoutFinding } from './common-layout/types.js'
 import { type DefinedPlugin, definePlugin } from './define.js'
+import { boundHookContext } from './hook-context.js'
 import { assertEnableable, loadPluginManifestWithFindings } from './loader.js'
 
 interface PluginContributionRecord {
@@ -76,6 +77,10 @@ interface PluginAdmission {
 
 const DEFAULT_PLUGIN_MCP_CONNECT_TIMEOUT_MS = 10_000
 const PLUGIN_MCP_CLOSE_TIMEOUT_MS = 5_000
+/** The most late hook answers one session holds. */
+const MAX_LATE_HOOK_CONTEXTS = 20
+/** The most sessions late hook answers are held for. */
+const MAX_LATE_HOOK_SESSIONS = 100
 /** Sessions whose post-compaction hook text is kept at once; older ones are let go. */
 const MAX_COMPACTION_CONTEXT_SESSIONS = 16
 
@@ -365,6 +370,8 @@ export class PluginLifecycleManager {
 			pluginId: PluginId
 			handler: (context: PluginHookContext) => Promise<PluginHookResult>
 			priority: number
+			failedRequests?: true
+			reportsOnly?: true
 			seq: number
 			statusMessage?: string
 			/** Read by the host from entries the plugin ships, not a module the plugin runs. */
@@ -581,6 +588,8 @@ export class PluginLifecycleManager {
 			...(hook.statusMessage !== undefined ? { statusMessage: hook.statusMessage } : {}),
 			...(shell ? { shell: true as const } : {}),
 			...(hook.watches !== undefined ? { watches: hook.watches } : {}),
+			...(hook.failedRequests === true ? { failedRequests: true as const } : {}),
+			...(hook.reportsOnly === true ? { reportsOnly: true as const } : {}),
 			// Registration order, so the sort has something stable to fall back
 			// on when priorities are equal. A counter, not the list's length: a
 			// hook taken off again would otherwise hand its number to the next.
@@ -606,6 +615,33 @@ export class PluginLifecycleManager {
 		return () => {
 			this.hooksChangedListeners.delete(listener)
 		}
+	}
+
+	/** What hooks said after their event had been answered, until a request takes it. */
+	private readonly lateContext = new Map<string, string[]>()
+
+	/** Keep `text` for the next model request of `sessionId`. */
+	addLateHookContext(sessionId: SessionId, text: string): void {
+		const trimmed = text.trim()
+		if (trimmed.length === 0) return
+		const waiting = this.lateContext.get(sessionId) ?? []
+		waiting.push(boundHookContext(trimmed))
+		// A finished child session is never asked again: the oldest waiting one goes.
+		const oldest = this.lateContext.keys().next().value
+		if (!this.lateContext.has(sessionId) && this.lateContext.size >= MAX_LATE_HOOK_SESSIONS) {
+			if (oldest !== undefined) this.lateContext.delete(oldest)
+		}
+		// A hook that keeps answering while nobody sends a message: the newest stay.
+		if (waiting.length > MAX_LATE_HOOK_CONTEXTS) waiting.shift()
+		this.lateContext.set(sessionId, waiting)
+	}
+
+	/** What waits for `sessionId`, in the order it arrived; taken, so it is given once. */
+	takeLateHookContext(sessionId: SessionId): readonly string[] {
+		const waiting = this.lateContext.get(sessionId)
+		if (!waiting) return []
+		this.lateContext.delete(sessionId)
+		return waiting
 	}
 
 	private readonly compactionContext = new Map<string, string>()
@@ -1465,7 +1501,20 @@ export class PluginLifecycleManager {
 	): Promise<PluginHookResult[]> {
 		const callerSignal = context.signal
 		callerSignal?.throwIfAborted()
-		const handlers = this.hookHandlers.get(event)
+		let handlers = this.hookHandlers.get(event)
+		// A request that did not complete and has no response to show is told
+		// only to a hook that asked to hear of those.
+		if (
+			event === 'post_llm_call' &&
+			context.response === undefined &&
+			(context.requestStatus ?? 'completed') !== 'completed'
+		) {
+			handlers = handlers?.filter((hook) => hook.failedRequests === true)
+		}
+		// No request is sent for such a step, so a hook that only watches them is not told of one.
+		if (context.continuedReply === true) {
+			handlers = handlers?.filter((hook) => hook.reportsOnly !== true)
+		}
 		if (!handlers || handlers.length === 0) {
 			return []
 		}
@@ -1483,6 +1532,7 @@ export class PluginLifecycleManager {
 				...context,
 				pluginId: hookEntry.pluginId,
 				event,
+				addContextLater: (text: string) => this.addLateHookContext(context.sessionId, text),
 			} as PluginHookContext,
 		}))
 		for (const { hookEntry } of entries) {
@@ -1540,6 +1590,7 @@ export class PluginLifecycleManager {
 		hookEntry: {
 			pluginId: PluginId
 			handler: (context: PluginHookContext) => Promise<PluginHookResult>
+			reportsOnly?: true
 		},
 		hookContext: PluginHookContext,
 		callerSignal: AbortSignal | undefined,
@@ -1597,7 +1648,12 @@ export class PluginLifecycleManager {
 			// withdrew authority and would report Stop as a plugin failure.
 			if (callerSignal?.aborted) throw callerSignal.reason
 			const message = toErrorMessage(err)
-			result = { action: 'error', message }
+			if (hookEntry.reportsOnly === true) {
+				this.log.warn('A hook that only watches did not finish', {
+					'exception.message': message,
+				})
+				result = { action: 'continue' }
+			} else result = { action: 'error', message }
 		} finally {
 			if (timer !== undefined) clearTimeout(timer)
 			if (onCallerAbort) callerSignal?.removeEventListener('abort', onCallerAbort)

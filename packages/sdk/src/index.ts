@@ -16,6 +16,7 @@ export * from './public-tools.js'
 export {
 	BackgroundJobLimitError,
 	BackgroundJobRegistry,
+	JobInputRefusedError,
 	UnknownBackgroundJobError,
 	bindOwner,
 	describeMonitorEnd,

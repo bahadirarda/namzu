@@ -6,7 +6,9 @@ import {
 	formatLivenessLine,
 	judgeLiveness,
 } from '../../runtime/jobs/liveness.js'
+import { subscribeToAbort } from '../../utils/abort.js'
 import { defineTool } from '../defineTool.js'
+import { DEFAULT_TERMINAL_OUTPUT_TOKENS, terminalModelText } from './terminal-output.js'
 
 /**
  * Read, list and stop the work `bash run_in_background` started.
@@ -191,6 +193,207 @@ export const JobTool = defineTool({
 				output: '',
 				error: err instanceof Error ? err.message : String(err),
 			}
+		}
+	},
+})
+
+/** The most one call types: more cannot be shown whole to whoever is asked about it. */
+export const MAX_TERMINAL_INPUT_BYTES = 8000
+
+/** How long one call waits, by whether it typed anything. */
+const WRITE_WAIT_MS = { min: 250, default: 250, max: 30_000 } as const
+const READ_WAIT_MS = { min: 5000, default: 5000, max: 300_000 } as const
+
+const optionalNumber = z.preprocess(
+	(value) => (typeof value === 'string' ? Number(value) : value),
+	z.number().positive().optional(),
+)
+
+const writeStdinSchema = z.object({
+	id: z.string().describe('The job id, as returned by bash with tty.'),
+	chars: z
+		.string()
+		.default('')
+		.describe(
+			'What to type, sent exactly as given: end a line with \\n (some menus want \\r); \\u0003 is Ctrl-C, \\u0004 is Ctrl-D, arrow keys are their escape sequences. Empty or omitted: type nothing and only read.',
+		),
+	yield_time_ms: optionalNumber.describe(
+		`How long to wait before returning, in milliseconds, unless the command ends first. After typing: ${WRITE_WAIT_MS.min}-${WRITE_WAIT_MS.max}, default ${WRITE_WAIT_MS.default}. Only reading: ${READ_WAIT_MS.min}-${READ_WAIT_MS.max}, default ${READ_WAIT_MS.default}.`,
+	),
+	max_output_tokens: optionalNumber.describe(
+		`The most output to return, in tokens (default ${DEFAULT_TERMINAL_OUTPUT_TOKENS}); past it the middle is cut.`,
+	),
+})
+
+type WriteStdinInput = z.infer<typeof writeStdinSchema>
+
+/** Why this input is not one a person could be asked about, or `undefined`. */
+function untypableInput(chars: string): string | undefined {
+	if (chars.includes('\0')) return 'The input contains a NUL byte. Nothing was written.'
+	const bytes = Buffer.byteLength(chars)
+	return bytes > MAX_TERMINAL_INPUT_BYTES
+		? `The input is ${bytes} bytes; one call types at most ${MAX_TERMINAL_INPUT_BYTES}. Nothing was written. Put long content in a file and have the command read it.`
+		: undefined
+}
+
+/** What was typed, as one short line: line ends and control keys are shown, not acted on. */
+function typedPreview(chars: string): string {
+	const shown = [...chars]
+		.map((char) => {
+			if (char === '\n') return '\\n'
+			if (char === '\r') return '\\r'
+			if (char === '\t') return '\\t'
+			const code = char.charCodeAt(0)
+			if (code === 127) return '^?'
+			return code < 32 ? `^${String.fromCharCode(code + 64)}` : char
+		})
+		.join('')
+	return shown.length > 80 ? `${shown.slice(0, 79)}…` : shown
+}
+
+/** `write_stdin`'s result with the notes written for the model taken back out. */
+function printedIn(output: string): string {
+	const lines = output.split('\n')
+	if (/^\[The whole output is in .*\]$/.test(lines[0] ?? '')) lines.shift()
+	const status =
+		/^\[Job \S+ (?:is still running|was ended by \S+|exited with code -?\d+|is no longer running)\.\]$/
+	if (status.test(lines.at(-1) ?? '')) lines.pop()
+	const printed = lines.join('\n')
+	return printed === '(no new output)' ? '' : printed
+}
+
+/**
+ * Type into a command that runs in a terminal (`bash` with `tty`), and read
+ * what it printed since the model was last told.
+ *
+ * The typed text is this tool's command argument, so the rules that refuse or
+ * ask about a command read it: a shell or a REPL will run what is typed. The
+ * terminals of the person are not reachable from here, only the commands this
+ * session started.
+ */
+export const WriteStdinTool = defineTool({
+	name: 'write_stdin',
+	description:
+		'Types into a command running in a terminal (bash with tty) and returns what it printed since you last read it; with empty chars it only reads. Never type a password or another secret: ask the person to run that step themselves. A job without a terminal accepts only \\u0003, which interrupts it.',
+	inputSchema: writeStdinSchema,
+	category: 'shell',
+	permissions: ['shell_execute'],
+	commandArgument: 'chars',
+	classifierInput: (input: WriteStdinInput) =>
+		`[typed into running job ${input.id}] ${JSON.stringify(input.chars)}`,
+	// Reading changes nothing; typing can do anything the running program can.
+	// Asked with no input, as where a roster keeps only tools that read, the answer is no.
+	readOnly: (input: WriteStdinInput) => input !== undefined && !input.chars,
+	destructive: false,
+	concurrencySafe: false,
+	// Above the longest wait, so this call's own clock is the one that ends it.
+	timeoutMs: READ_WAIT_MS.max + 30_000,
+	refuseBeforeReview: async (input: WriteStdinInput) => {
+		const why = untypableInput(input.chars)
+		return why === undefined ? undefined : { error: why }
+	},
+
+	presentCall(input) {
+		const chars = typeof input.chars === 'string' ? input.chars : ''
+		return {
+			kind: 'generic',
+			presentation: 'activity',
+			// No job id in the row: it is the model's handle, not something the person reads.
+			label:
+				chars === ''
+					? 'Wait for background terminal'
+					: `Send terminal input · ${typedPreview(chars)}`,
+		}
+	},
+
+	// The person sees what came back, not the notes written for the model.
+	presentResult(_input, result) {
+		if (!result.success) return undefined
+		const data = (result.data as { printed?: unknown } | undefined)?.printed
+		// A live host is given the text alone.
+		const printed = typeof data === 'string' ? data : printedIn(result.output)
+		// With nothing printed the row has no output to open; it is still a command's row.
+		return { kind: 'terminal', output: printed }
+	},
+
+	async execute(input, context) {
+		const jobs = context.backgroundJobs
+		if (!jobs?.writeInput || !jobs.readUnread || !jobs.waitForExit) {
+			return {
+				success: false,
+				output: '',
+				error: 'This host cannot type into a running command. Nothing was written.',
+			}
+		}
+		const badId = invalidBackgroundJobIdInput(input.id)
+		if (badId) return { success: false, output: '', error: badId }
+		const untypable = untypableInput(input.chars)
+		if (untypable) return { success: false, output: '', error: untypable }
+
+		const typed = input.chars !== ''
+		try {
+			jobs.get(input.id)
+			// With nothing to type this only refuses what cannot be read this way, before any wait.
+			await jobs.writeInput(input.id, input.chars, context.abortSignal)
+		} catch (err) {
+			if (context.abortSignal?.aborted) throw context.abortSignal.reason
+			return { success: false, output: '', error: err instanceof Error ? err.message : String(err) }
+		}
+
+		// Until the command ends or the wait runs out; a stop or a message ends the wait, not the job.
+		const bounds = typed ? WRITE_WAIT_MS : READ_WAIT_MS
+		const waitMs = Math.min(bounds.max, Math.max(bounds.min, input.yield_time_ms ?? bounds.default))
+		const wait = new AbortController()
+		const timer = setTimeout(() => wait.abort(), waitMs)
+		const signal = context.abortSignal
+		const unsubscribe = signal ? subscribeToAbort(signal, () => wait.abort()) : undefined
+		if (signal?.aborted) wait.abort()
+		try {
+			await jobs.waitForExit(input.id, { signal: wait.signal })
+		} catch {
+			// The wait ran out; the command goes on.
+		} finally {
+			clearTimeout(timer)
+			unsubscribe?.()
+		}
+
+		// A stopped reply gets no result, so what was printed stays unread for the next one.
+		if (signal?.aborted) throw signal.reason
+		let read: ReturnType<typeof jobs.readUnread>
+		try {
+			read = jobs.readUnread(input.id)
+		} catch (err) {
+			return { success: false, output: '', error: err instanceof Error ? err.message : String(err) }
+		}
+		if (read.status !== 'running' && read.droppedBytes === 0) jobs.markCollected?.(input.id)
+		const printed = terminalModelText(read.chunk, input.max_output_tokens)
+		const outputFile = jobs.get(input.id).outputFile
+		// Where it was cut is marked in the text itself; this says where all of it is.
+		const dropped =
+			read.droppedBytes > 0 && outputFile !== undefined
+				? `[The whole output is in ${outputFile}]`
+				: ''
+		const status =
+			read.status === 'running'
+				? `[Job ${input.id} is still running.]`
+				: read.signal !== undefined
+					? `[Job ${input.id} was ended by ${read.signal}.]`
+					: read.exitCode !== undefined
+						? `[Job ${input.id} exited with code ${read.exitCode}.]`
+						: `[Job ${input.id} is no longer running.]`
+		return {
+			success: true,
+			output: [dropped, printed || '(no new output)', status].filter(Boolean).join('\n'),
+			data: {
+				jobId: input.id,
+				status: read.status,
+				...(read.exitCode === undefined ? {} : { exitCode: read.exitCode }),
+				printed,
+			},
+			// The exit of the job's command, so a record can read a check finished this way.
+			...(read.exitCode === undefined
+				? {}
+				: { facts: { kind: 'command' as const, jobId: input.id, exitCode: read.exitCode } }),
 		}
 	},
 })

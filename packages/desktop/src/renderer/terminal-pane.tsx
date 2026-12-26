@@ -8,6 +8,7 @@ import { plainErrorText } from './plain-error.js'
 import { isTerminalAppChord } from './terminal-keys.js'
 import { pressReturnsKeyboard } from './terminal-pane-focus.js'
 import { onTerminalFind } from './terminal-registry.js'
+import { TerminalSelectionOffer } from './terminal-selection-offer.js'
 import type { TerminalSession } from './terminal-session.js'
 import { Button } from './ui/button.js'
 import { WordmarkInitial } from './wordmark.js'
@@ -91,6 +92,23 @@ const SEARCH_OPTIONS = {
 	},
 }
 
+/** The terminals this window is showing, with when each was last the one in front. */
+const onScreen = new Map<TerminalSession, number>()
+let fronted = 0
+
+const bringForward = (session: TerminalSession) => {
+	onScreen.set(session, ++fronted)
+	session.shown()
+}
+
+/**
+ * The person is back at this window: its terminals are the ones in front again, in the order they
+ * were, and a folder removed while they were away is noticed.
+ */
+const windowFocused = () => {
+	for (const [session] of [...onScreen].sort((a, b) => a[1] - b[1])) bringForward(session)
+}
+
 /** A terminal tab's body: the emulator, a slim bar, and a line for whatever the person should know. */
 export function TerminalPane({
 	tab,
@@ -98,6 +116,8 @@ export function TerminalPane({
 	focused,
 	onClose,
 	onRestart,
+	onAddSelection,
+	onOpenTerminal,
 }: {
 	tab: TerminalTabView
 	session: TerminalSession
@@ -105,6 +125,10 @@ export function TerminalPane({
 	onClose: () => void
 	/** Starts the same program again; absent where the tab cannot be restarted. */
 	onRestart?: () => void
+	/** Adds selected text to the message; absent where there is no message box to take it. */
+	onAddSelection?: (text: string) => boolean
+	/** Opens a shell where the conversation works now; absent where none can open. */
+	onOpenTerminal?: () => void
 }) {
 	const shortcuts = useCommandShortcuts()
 	const mac = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform)
@@ -123,6 +147,8 @@ export function TerminalPane({
 		const element = host.current
 		if (!element) return
 		session.mount(element)
+		if (onScreen.size === 0) window.addEventListener('focus', windowFocused)
+		bringForward(session)
 		let frame = 0
 		const observer = new ResizeObserver(() => {
 			cancelAnimationFrame(frame)
@@ -132,6 +158,8 @@ export function TerminalPane({
 		return () => {
 			cancelAnimationFrame(frame)
 			observer.disconnect()
+			onScreen.delete(session)
+			if (onScreen.size === 0) window.removeEventListener('focus', windowFocused)
 		}
 	}, [session])
 
@@ -177,6 +205,10 @@ export function TerminalPane({
 			data-terminal-tab={tab.id}
 			data-terminal-phase={state.phase}
 			data-terminal-status={tab.status}
+			onFocus={(event) => {
+				// The keyboard arriving, not moving about inside the pane.
+				if (!event.currentTarget.contains(event.relatedTarget)) bringForward(session)
+			}}
 			// Almost every key belongs to the program in here; only the app's own chord leaves. The
 			// emulator has had the key by the time it bubbles here.
 			// A click on the pane's own surface (a note, the padding) must not take the keyboard away
@@ -212,6 +244,7 @@ export function TerminalPane({
 			}}
 		>
 			<div className="terminal-pane-screen" ref={host} data-terminal-host />
+			{onAddSelection && <TerminalSelectionOffer session={session} onAdd={onAddSelection} />}
 			{finding && (
 				<form
 					className="terminal-find"
@@ -294,6 +327,24 @@ export function TerminalPane({
 					{onRestart && (
 						<Button type="button" variant="ghost" size="xs" onClick={onRestart}>
 							Restart
+						</Button>
+					)}
+				</output>
+			)}
+			{tab.folderGone && !ended && !state.folderNoteDismissed && (
+				<output className="terminal-pane-note" data-tone="warning" data-terminal-folder-note>
+					<span>The folder this terminal was opened in no longer exists.</span>
+					<Button
+						type="button"
+						variant="ghost"
+						size="xs"
+						onClick={() => session.dismissFolderNote()}
+					>
+						Dismiss
+					</Button>
+					{onOpenTerminal && (
+						<Button type="button" variant="ghost" size="xs" onClick={onOpenTerminal}>
+							Open new terminal
 						</Button>
 					)}
 				</output>

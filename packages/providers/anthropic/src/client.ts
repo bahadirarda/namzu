@@ -1438,7 +1438,7 @@ export class AnthropicProvider implements LLMProvider {
 	supportsHostedWebSearchFor(model: string, mode: 'live' | 'cached'): boolean {
 		return (
 			mode === 'live' &&
-			/^claude-(?:(?:opus|sonnet|haiku|fable)-[45](?:-|$)|3-5-(?:sonnet|haiku)(?:-|$)|3-7-sonnet(?:-|$)|mythos-)/.test(
+			/^claude-(?:(?:opus|sonnet|haiku|fable)-(?:[4-9]|[1-9]\d)(?:-|$)|3-5-(?:sonnet|haiku)(?:-|$)|3-7-sonnet(?:-|$)|mythos-)/.test(
 				model,
 			) &&
 			(!this.config.baseURL ||
@@ -1816,10 +1816,9 @@ export class AnthropicProvider implements LLMProvider {
 		const activeReasoning = new Set<number>()
 		const nativeReasoning = new Map<number, AnthropicReplayBlock>()
 		let replayStateEmitted = false
-		const completedReplayState = (): AnthropicReplayState | undefined => {
-			if (replayStateEmitted || activeReasoning.size > 0 || nativeReasoning.size === 0) {
-				return undefined
-			}
+		/** The closed thinking blocks as they go back to the model, or nothing while one is open. */
+		const closedReplayState = (): AnthropicReplayState | undefined => {
+			if (activeReasoning.size > 0 || nativeReasoning.size === 0) return undefined
 			const blocks = [...nativeReasoning.entries()]
 				.sort(([left], [right]) => left - right)
 				.map(([, block]) => ({ ...block }))
@@ -1830,13 +1829,18 @@ export class AnthropicProvider implements LLMProvider {
 			) {
 				return undefined
 			}
-			replayStateEmitted = true
 			return {
 				kind: 'namzu-anthropic-reasoning',
 				version: 1,
 				route: providerRoute,
 				blocks,
 			}
+		}
+		const completedReplayState = (): AnthropicReplayState | undefined => {
+			if (replayStateEmitted) return undefined
+			const state = closedReplayState()
+			if (state) replayStateEmitted = true
+			return state
 		}
 
 		// Anthropic Messages API streams over SSE. Do not impose a
@@ -2082,11 +2086,24 @@ export class AnthropicProvider implements LLMProvider {
 							}
 							const active = activeTools.get(idx)
 							if (active) {
+								// What this call goes back with, should the reply be ended
+								// before its own end says so.
+								const replayState = closedReplayState()
+								// No thinking and no search: nothing goes back beside this call.
+								const standsAlone =
+									activeReasoning.size === 0 &&
+									nativeReasoning.size === 0 &&
+									!searchBlocks.hasSearch
 								yield {
 									id: messageId,
 									delta: {
-										toolCallEnd: { index: idx, id: active.id },
+										toolCallEnd: {
+											index: idx,
+											id: active.id,
+											...(standsAlone ? { standsAlone: true as const } : {}),
+										},
 									},
+									...(replayState ? { replayState } : {}),
 								}
 								activeTools.delete(idx)
 							}
@@ -2106,6 +2123,22 @@ export class AnthropicProvider implements LLMProvider {
 										yield { id: messageId, delta: {}, usage: usageOf(event.usage) }
 									}
 									break
+								}
+								// The vendor could not make the reply match the requested
+								// schema, and what arrived may be cut short or absent. It is
+								// billed, so the usage goes out first and then the reply fails.
+								// Not sent again by itself: each try is billed.
+								if (event.delta.stop_reason === 'schema_enforcement_failed') {
+									if (event.usage) {
+										yield { id: messageId, delta: {}, usage: usageOf(event.usage) }
+									}
+									throw new ProviderRequestError({
+										kind: 'server',
+										providerId: 'anthropic',
+										providerCode: 'schema_enforcement_failed',
+										shouldRetry: false,
+										detail: 'the reply could not be made to match the requested schema',
+									})
 								}
 								const search = searchBlocks.complete(providerRoute)
 								// The sources list is the driver's text, not the model's: it
@@ -2426,6 +2459,26 @@ export class AnthropicProvider implements LLMProvider {
  */
 export const OFFLINE_MODEL_CATALOGUE: readonly ModelInfo[] = [
 	{
+		id: 'claude-opus-5-6',
+		name: 'Claude Opus 5.6',
+		contextWindow: 1_000_000,
+		maxOutputTokens: 128_000,
+		inputPrice: 4.0,
+		outputPrice: 20.0,
+		supportsToolUse: true,
+		supportsStreaming: true,
+	},
+	{
+		id: 'claude-sonnet-5-6',
+		name: 'Claude Sonnet 5.6',
+		contextWindow: 1_000_000,
+		maxOutputTokens: 128_000,
+		inputPrice: 2.0,
+		outputPrice: 10.0,
+		supportsToolUse: true,
+		supportsStreaming: true,
+	},
+	{
 		id: 'claude-sonnet-5-5',
 		name: 'Claude Sonnet 5.5',
 		contextWindow: 1_000_000,
@@ -2488,5 +2541,12 @@ function providerStreamError(providerId: string, payload: unknown): ProviderRequ
 			value === 'rate_limit_error' ||
 			value === 'rate_limit_exceeded',
 	)
-	return new ProviderRequestError({ kind: throttled ? 'throttle' : 'server', providerId })
+	return new ProviderRequestError({
+		kind: throttled ? 'throttle' : 'server',
+		providerId,
+		// The one type kept: it is what tells an overload from any other failure.
+		...(!throttled && fields?.type === 'overloaded_error'
+			? { providerCode: 'overloaded_error' }
+			: {}),
+	})
 }

@@ -4,6 +4,7 @@ import {
 	TERMINAL_LIMITS,
 	TERMINAL_METHODS,
 	TERMINAL_NOTIFICATIONS,
+	TERMINAL_SCREEN_METHOD,
 	type TerminalStatus,
 	readAck,
 	readAttach,
@@ -25,6 +26,8 @@ export interface TerminalHost {
 
 export interface TerminalHostOptions {
 	readonly cwd: string
+	/** See `TerminalManagerOptions.copyPlaceOf`. */
+	readonly copyPlaceOf?: (folder: string) => string | undefined
 	/** Sends one notification to the connected client. */
 	readonly notify: (method: string, params: Record<string, unknown>) => void
 	readonly loadPty?: HostPtyLoader
@@ -55,6 +58,7 @@ export function createTerminalHost(options: TerminalHostOptions): TerminalHost {
 		loadPty: () => loadHostPty(loader),
 		emit,
 		cwd: options.cwd,
+		...(options.copyPlaceOf ? { copyPlaceOf: options.copyPlaceOf } : {}),
 		platform,
 		...(options.env ? { env: options.env } : {}),
 		...(options.defer ? { defer: options.defer } : {}),
@@ -85,6 +89,8 @@ export function createTerminalHost(options: TerminalHostOptions): TerminalHost {
 		},
 		[TERMINAL_METHODS.attach]: (params: Record<string, unknown>) =>
 			manager.attach(readAttach(params)),
+		[TERMINAL_SCREEN_METHOD]: (params: Record<string, unknown>) =>
+			manager.read(readTerminalOnly(params, 'terminal screen')),
 		[TERMINAL_METHODS.detach]: (params: Record<string, unknown>) => {
 			manager.detach(readDetach(params))
 			return {}

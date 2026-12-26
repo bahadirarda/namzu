@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import type { ImageAttachment } from '@namzu/sdk'
 import { MAX_ATTACHMENT_BYTES } from '../shared/attachment-limits.js'
 import { NO_PROJECT_DRAFT } from '../shared/no-project.js'
+import { arePictureNotes } from '../shared/picture-notes.js'
 import type { AttachmentView, ConversationView, DraftSettings } from '../shared/protocol.js'
 import { isReviewModeId } from '../shared/review-modes.js'
 import {
@@ -442,7 +443,7 @@ export function parseSavedAttachment(input: unknown): SavedDesktopAttachment {
 }
 function attachment(input: unknown): SavedDesktopAttachment {
 	const value = record(input, ATTACHMENT_KEYS)
-	const view = record(value.view, ['id', 'name', 'kind', 'size', 'mediaType', 'preview'])
+	const view = record(value.view, ['id', 'name', 'kind', 'size', 'mediaType', 'preview', 'notes'])
 	if (value.draft !== true || (view.kind !== 'image' && view.kind !== 'text'))
 		throw new Error('Invalid saved draft attachment.')
 	if (
@@ -478,11 +479,20 @@ function attachment(input: unknown): SavedDesktopAttachment {
 		(view.kind === 'text' && admitted.text !== value.text)
 	)
 		throw new Error('Saved attachment does not match its content.')
+	if (
+		view.notes !== undefined &&
+		(view.kind !== 'image' || typeof view.notes !== 'string' || !arePictureNotes(view.notes))
+	)
+		throw new Error('Invalid saved picture notes.')
 	return {
 		...admitted,
 		ownerId: id(value.ownerId),
 		draft: true,
-		view: { ...admitted.view, id: id(view.id) },
+		view: {
+			...admitted.view,
+			id: id(view.id),
+			...(typeof view.notes === 'string' && { notes: view.notes }),
+		},
 	}
 }
 function validateOwners(snapshot: DesktopConversationSnapshot): void {
@@ -894,13 +904,21 @@ function sameAttachments(input: unknown[], previous: SavedDesktopAttachment[]): 
 	return input.every((input, at) => {
 		try {
 			const value = record(input, ['ownerId', 'view', 'draft', 'image', 'text'])
-			const view = record(value.view, ['id', 'name', 'kind', 'size', 'mediaType', 'preview'])
+			const view = record(value.view, [
+				'id',
+				'name',
+				'kind',
+				'size',
+				'mediaType',
+				'preview',
+				'notes',
+			])
 			const before = previous[at] as SavedDesktopAttachment
 			if (
 				value.ownerId !== before.ownerId ||
 				value.draft !== true ||
 				value.text !== before.text ||
-				['id', 'name', 'kind', 'size', 'mediaType', 'preview'].some(
+				['id', 'name', 'kind', 'size', 'mediaType', 'preview', 'notes'].some(
 					(key) => view[key] !== before.view[key as keyof AttachmentView],
 				)
 			)

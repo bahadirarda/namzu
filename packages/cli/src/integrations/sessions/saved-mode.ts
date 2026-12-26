@@ -2,8 +2,7 @@ import type { SessionRecord } from '@namzu/sdk'
 
 /**
  * The permission mode a conversation last saved: the newest `session_updated`
- * that names one. Only plan mode is ever saved (and cleared again when plan
- * mode is left), see `recordPermissionMode` in `store.ts`.
+ * that names one, see `recordPermissionMode` in `store.ts`.
  */
 export function savedPermissionMode(
 	records: readonly SessionRecord[] | undefined,

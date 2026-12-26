@@ -204,10 +204,8 @@ export function ServerDialog({
 	const [pending, setPending] = useState('')
 	// A form that was written in lives only here: a restart for an update waits for it.
 	const [opened] = useState(() => JSON.stringify(draft))
-	useUnsavedWork(
-		pending.trim() !== '' || JSON.stringify(draft) !== opened,
-		'An unsaved server form',
-	)
+	const written = pending.trim() !== '' || JSON.stringify(draft) !== opened
+	useUnsavedWork(written, 'An unsaved server form')
 	const missing =
 		draftMissing(draft) ??
 		(draft.kind === 'command' && pending.trim() !== ''
@@ -225,6 +223,7 @@ export function ServerDialog({
 			error={error}
 			onSubmit={onSave}
 			onCancel={onCancel}
+			dirty={written}
 			{...(returnFocus ? { returnFocus } : {})}
 		>
 			<ServerFields
