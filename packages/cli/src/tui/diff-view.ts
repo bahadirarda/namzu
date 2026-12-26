@@ -7,7 +7,9 @@
  * in its code. A removed row followed by an added row is compared word by word,
  * and when little of the pair differs the differing words get a stronger
  * background. Hunks are joined by a dim `...`. Long lines wrap inside the width
- * and the rows they continue on keep a blank gutter.
+ * and the rows they continue on keep a blank gutter. When the file's name is
+ * given, the code takes the syntax colours of its type (`diff-syntax.ts`); the
+ * words and where they wrap are the same with them or without.
  *
  * Everything here is pure: rows in, rows out. `Transcript.tsx` paints them.
  */
@@ -16,6 +18,16 @@ import type { ToolDiffHunk } from '@namzu/sdk'
 import { diffWords } from 'diff'
 import stringWidth from 'string-width'
 
+import type { CodeLine } from './code-highlight.js'
+import {
+	type LineColours,
+	MAX_CHANGE_CHARS,
+	type SyntaxPiece,
+	hunkChars,
+	hunkColours,
+	syntaxColor,
+	syntaxCutter,
+} from './diff-syntax.js'
 import type { DisplaySpan } from './markdown-wrap.js'
 import { type DiffColors, diffColors, theme } from './theme.js'
 import { hiddenLinesHint } from './truncation.js'
@@ -53,6 +65,8 @@ export interface DiffInfo {
 	/** `hunks`: line-numbered rows with markers. `file`: the lines of a created file, as they are. */
 	readonly mode: 'hunks' | 'file'
 	readonly hunks: readonly ToolDiffHunk[]
+	/** The file the hunks are of: its extension picks the syntax colours. */
+	readonly path?: string
 	/** Rows shown before the fold; absent when the whole change shows. */
 	readonly preview?: number
 	/** The change was refused: drawn with the dimmed colours. */
@@ -65,7 +79,11 @@ export interface DiffInfo {
 	/** The result row, with its numbers marked bold. */
 	readonly summary?: readonly DisplaySpan[]
 	/** A working tree: one heading and its hunks per file, in place of `hunks`. */
-	readonly files?: readonly { readonly heading: string; readonly hunks: readonly ToolDiffHunk[] }[]
+	readonly files?: readonly {
+		readonly heading: string
+		readonly path?: string
+		readonly hunks: readonly ToolDiffHunk[]
+	}[]
 	/** Plain lines after the last file (a note that the patch was cut short). */
 	readonly footer?: readonly string[]
 }
@@ -149,11 +167,13 @@ interface Entry {
 	readonly cut: number
 	number: number
 	pair?: Entry
+	/** Its place in the hunk's `lines`. */
+	readonly at: number
 }
 
 function entriesOf(hunk: ToolDiffHunk, removedBefore = 0, whole = false): Entry[] {
 	const entries: Entry[] = []
-	for (const row of hunk.lines) {
+	for (const [at, row] of hunk.lines.entries()) {
 		if (row.startsWith('\\')) {
 			// Said on the line it is about, or two versions differing only here read the same.
 			const last = entries.at(-1)
@@ -163,7 +183,7 @@ function entriesOf(hunk: ToolDiffHunk, removedBefore = 0, whole = false): Entry[
 		const kind: Kind = row.startsWith('+') ? 'add' : row.startsWith('-') ? 'remove' : 'same'
 		const expanded = expandTabs(row.slice(1))
 		const { code, cut } = whole ? { code: expanded, cut: 0 } : cutLine(expanded)
-		entries.push({ kind, code, cut, number: 0 })
+		entries.push({ kind, code, cut, number: 0, at })
 	}
 	// A run of removed rows followed by a run of added rows is compared pairwise.
 	for (let i = 0; i < entries.length; ) {
@@ -233,7 +253,14 @@ export interface DiffViewOptions {
 	readonly whole?: boolean
 	/** The first line carries on one drawn just before, so it has no number of its own. */
 	readonly continued?: boolean
+	/** The file the hunks are of: its extension picks the syntax colours. */
+	readonly path?: string
+	/** Syntax runs already read, one set per hunk, for a view that draws a hunk in pieces. */
+	readonly colours?: readonly (LineColours | undefined)[]
 }
+
+/** A line of a hunk as it is drawn here, for reading its syntax. */
+const shownCode = (code: string): string => expandTabs(code)
 
 /**
  * Hunks as terminal rows, each exactly `width` cells where it has a
@@ -249,15 +276,25 @@ export function diffViewRows(
 	const width = Math.max(1, Math.floor(options.width))
 	const rows: DiffViewRow[] = []
 	let first = true
-	for (const hunk of hunks) {
+	// The code above the hunk in hand, which the limit on colouring counts.
+	let above = 0
+	for (const [index, hunk] of hunks.entries()) {
 		const entries = entriesOf(hunk, first ? options.removedBefore : 0, options.whole)
 		if (entries.length === 0) continue
 		if (!first) rows.push([{ text: HUNK_GAP, dim: true }])
 		const carried = first && options.continued === true
 		first = false
 		const m = Math.max(gutterWidth(entries), options.gutter ?? 0)
-		for (const [at, entry] of entries.entries())
-			rows.push(...entryRows(entry, m, width, dim, colors, text, carried && at === 0))
+		// A change that was refused stays quiet: no syntax colour on it.
+		const syntax =
+			dim || above >= MAX_CHANGE_CHARS
+				? undefined
+				: (options.colours?.[index] ?? hunkColours(hunk, options.path, shownCode, 'shown'))
+		above += hunkChars(hunk)
+		for (const [at, entry] of entries.entries()) {
+			const line = syntax?.[entry.at]
+			rows.push(...entryRows(entry, m, width, dim, colors, text, carried && at === 0, line))
+		}
 	}
 	return rows
 }
@@ -276,6 +313,7 @@ function entryRows(
 	colors: DiffColors,
 	text: string,
 	carried: boolean,
+	syntax: CodeLine | undefined,
 ): DiffViewRow[] {
 	const bg = backgroundOf(entry.kind, dim, colors)
 	const fg = bg === undefined ? undefined : text
@@ -294,6 +332,7 @@ function entryRows(
 		noteRow = pieces.length - 1
 	}
 	const wordBg = entry.kind === 'add' ? colors.addedWord : colors.removedWord
+	const cut = syntax ? syntaxCutter(syntax) : undefined
 	return pieces.map((runs, index) => {
 		const number = index === 0 && !carried ? String(entry.number).padStart(m) : ' '.repeat(m)
 		const gutter = `${number} `
@@ -309,12 +348,17 @@ function entryRows(
 			},
 		]
 		for (const run of runs) {
-			row.push({
-				text: run.text,
-				...(run.mark ? { bg: wordBg } : bg ? { bg } : {}),
-				...(fg ? { fg } : {}),
-				...(dim ? { dim: true } : {}),
-			})
+			const under = run.mark ? wordBg : bg
+			for (const piece of cut ? cut(run.text) : [run]) {
+				const kind = 'kind' in piece ? piece.kind : undefined
+				const colour = (kind ? syntaxColor(kind, under, text) : undefined) ?? fg
+				row.push({
+					text: piece.text,
+					...(under ? { bg: under } : {}),
+					...(colour ? { fg: colour } : {}),
+					...(dim ? { dim: true } : {}),
+				})
+			}
 		}
 		if (tail) row.push({ text: tail, dim: true })
 		if (bg && pad > 0) {
@@ -363,12 +407,18 @@ export function viewRowText(row: DiffViewRow): string {
  */
 export function fileViewRows(
 	hunks: readonly ToolDiffHunk[],
-	options: Pick<DiffViewOptions, 'width' | 'dim'>,
+	options: Pick<DiffViewOptions, 'width' | 'dim' | 'path'>,
 ): DiffViewRow[] {
 	const width = Math.max(1, Math.floor(options.width))
 	const rows: DiffViewRow[] = []
+	let above = 0
 	for (const hunk of hunks) {
-		for (const line of hunk.lines) {
+		const syntax =
+			options.dim || above >= MAX_CHANGE_CHARS
+				? undefined
+				: hunkColours(hunk, options.path, shownCode, 'shown')
+		above += hunkChars(hunk)
+		for (const [at, line] of hunk.lines.entries()) {
 			if (line.startsWith('\\')) continue
 			const { code, cut } = cutLine(expandTabs(line.slice(1)))
 			const note = cut > 0 ? truncationNote(cut) : ''
@@ -376,17 +426,30 @@ export function fileViewRows(
 			const last = pieces.at(-1) ?? []
 			const used = last.reduce((sum, run) => sum + stringWidth(run.text), 0)
 			if (note && used + stringWidth(note) > width) pieces.push([])
+			const colours = syntax?.[at]
+			const cutter = colours ? syntaxCutter(colours) : undefined
 			pieces.forEach((runs, index) => {
-				const segments: DiffSegment[] = runs.map((run) => ({
-					text: run.text,
-					...(options.dim ? { dim: true } : {}),
-				}))
+				const segments: DiffSegment[] = runs
+					.flatMap((run): readonly SyntaxPiece[] => (cutter ? cutter(run.text) : [run]))
+					.map((piece) => {
+						const kind = 'kind' in piece ? piece.kind : undefined
+						const fg = kind ? syntaxColor(kind, undefined, theme.text.primary) : undefined
+						return {
+							text: piece.text,
+							...(fg ? { fg } : {}),
+							...(options.dim ? { dim: true } : {}),
+						}
+					})
 				if (note && index === pieces.length - 1) segments.push({ text: note, dim: true })
 				rows.push(segments)
 			})
 		}
 	}
 	return rows
+}
+
+function pathOf(path: string | undefined): { readonly path?: string } {
+	return path === undefined ? {} : { path }
 }
 
 function allRows(info: DiffInfo, width: number): DiffViewRow[] {
@@ -396,14 +459,14 @@ function allRows(info: DiffInfo, width: number): DiffViewRow[] {
 		for (const file of info.files) {
 			if (rows.length > 0) rows.push([{ text: '' }])
 			rows.push([{ text: file.heading }])
-			rows.push(...diffViewRows(file.hunks, { width, ...dim }))
+			rows.push(...diffViewRows(file.hunks, { width, ...dim, ...pathOf(file.path) }))
 		}
 		for (const line of info.footer ?? []) rows.push([{ text: line, dim: true }])
 		return rows
 	}
 	return info.mode === 'file'
-		? fileViewRows(info.hunks, { width, ...dim })
-		: diffViewRows(info.hunks, { width, ...dim })
+		? fileViewRows(info.hunks, { width, ...dim, ...pathOf(info.path) })
+		: diffViewRows(info.hunks, { width, ...dim, ...pathOf(info.path) })
 }
 
 /** What the transcript paints for a change: its rows, then the fold notice if any rows are left out. */

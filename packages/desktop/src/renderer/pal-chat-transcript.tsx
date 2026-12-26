@@ -7,9 +7,8 @@ import { providerWaitText } from './friendly-errors.js'
 import { Message, MessageContent, MessageFooter, MessageTime, timeRoleOf } from './message.js'
 import { messageStatus } from './pal-communication-dialog.js'
 import { type PalOperatorMessage, interleavePalChat } from './pal-operator-messages.js'
-import type { PendingMessages } from './pending-messages.js'
-import { type PendingActions, PendingTail } from './pending-tail.js'
 import { PersonText } from './person-text.js'
+import { RenderBoundary } from './render-boundary.js'
 import { ReplyAnnouncement } from './reply-announcement.js'
 import { cutOffNote, elapsedLabel, transcriptTurns, turnNotice } from './transcript-layout.js'
 import {
@@ -98,10 +97,6 @@ export function PalChatTranscript({
 	renderMessageAction,
 	received = [],
 	providerName = 'the provider',
-	pending,
-	pendingActions,
-	pendingEditing = null,
-	onPendingEditingChange,
 	past = false,
 	stopping = false,
 }: {
@@ -117,11 +112,6 @@ export function PalChatTranscript({
 	/** What the person sent this Pal from their own conversations, with where each one stands. */
 	received?: readonly PalOperatorMessage[]
 	renderMessageAction?: (message: ChatMessage, key: string) => ReactNode
-	/** Messages sent while a reply runs, drawn after the last message like in any conversation. */
-	pending?: PendingMessages
-	pendingActions?: PendingActions
-	pendingEditing?: string | null
-	onPendingEditingChange?: (id: string | null) => void
 }) {
 	const sentAt = past ? undefined : sendingSince(thread)
 	const sending = sentAt !== undefined
@@ -232,7 +222,16 @@ export function PalChatTranscript({
 								<PersonText text={message.text} />
 							</MessageContent>
 						) : (
-							<MessageContent className="pal-chat-bubble" text={message.text} markdown />
+							<RenderBoundary title="This turn couldn’t be shown." resetKey={message.messageId}>
+								<MessageContent
+									className="pal-chat-bubble"
+									text={message.text}
+									markdown
+									// Only finished messages are listed here.
+									done
+									diagrams
+								/>
+							</RenderBoundary>
 						)}
 						{message.clipped && message.messageId && <WholeMessage messageId={message.messageId} />}
 						{message.cutOff && (
@@ -265,14 +264,6 @@ export function PalChatTranscript({
 					</Message>
 				)
 			})}
-			{pending && pendingActions && (
-				<PendingTail
-					pending={pending}
-					actions={pendingActions}
-					editing={pendingEditing}
-					onEditingChange={onPendingEditingChange ?? (() => {})}
-				/>
-			)}
 			{(status || sending) && (
 				<output
 					className="pal-chat-status"

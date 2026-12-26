@@ -58,6 +58,15 @@ function dollars(value: string, flag: string): number {
 	return n
 }
 
+/** What a command that runs `exec`'s turn on a prompt of its own changes about it. */
+export interface ExecTaskOptions {
+	/**
+	 * The words are the whole prompt: nothing is read from stdin, and a leading
+	 * `/` does not name a command.
+	 */
+	readonly promptIsComplete?: boolean
+}
+
 /** The level a `--effort` value names, or an error that lists the levels. */
 export function parseReasoningEffort(value: string, flag: string): ReasoningEffort {
 	const level = REASONING_EFFORT_LEVELS.find((entry) => entry === value)

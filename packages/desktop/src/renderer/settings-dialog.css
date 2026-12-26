@@ -50,7 +50,12 @@
 	font-size: var(--text-small);
 	line-height: var(--leading-small);
 }
-.settings-edit-body :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea) {
+.settings-edit-body
+	:is(
+		input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]),
+		.field-select,
+		textarea
+	) {
 	box-sizing: border-box;
 	width: 100%;
 }

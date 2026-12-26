@@ -183,7 +183,6 @@
 		var(--frame-foot-button) /
 		2
 	);
-	--frame-rail-width: 48px;
 	--frame-rail-button: 32px;
 	--frame-bar-gap: 4px;
 	--frame-bar-inset: 8px;
@@ -209,12 +208,15 @@
 	--frame-column-width: 768px;
 	--frame-column-side: 32px;
 	--frame-column-side-narrow: 16px;
-	/* The turn: what the transcript is drawn on. Its text sits in a column narrower than the input box,
-	   in from the pane's edges (--turn-gutter-narrow up to a 600px pane, growing to --turn-gutter at 640px) and
-	   never wider than --turn-column-width. Every rule that places or sizes a part of a turn reads one of these. */
+	/* The turn: what the transcript is drawn on. Its column is never wider than --turn-column-width and stands
+	   28 in from the pane's edges. With something else beside the conversation (style.css) it stands further
+	   in: --turn-gutter-beside-narrow up to a 560px pane, growing to --turn-gutter-beside at 600px. Every rule
+	   that places or sizes a part of a turn reads one of these. */
 	--turn-column-width: 736px;
-	--turn-gutter: 58px;
-	--turn-gutter-narrow: 42px;
+	--turn-gutter: 28px;
+	--turn-gutter-narrow: 28px;
+	--turn-gutter-beside: 54px;
+	--turn-gutter-beside-narrow: 38px;
 	--turn-top: 32px;
 	--turn-message-radius: 12px;
 	--turn-message-pad-y: 12px;
@@ -225,6 +227,9 @@
 	/* From the last thing of a turn that ended without words to the next message. */
 	--turn-end-gap: 40px;
 	--turn-paragraph-gap: 12px;
+	/* After a list or a table, and on both sides of a rule: a new part starts, so more than between two
+	   paragraphs. It is a share of the reading size, so a larger size keeps the proportion. */
+	--turn-break-gap: 1.5em;
 	/* A reply's prose (paragraphs, headings, lists) starts this far in and stops before the column's end: nothing
 	   up to a 384px column, then a share of what is over it, 56px at most (676px of prose in a 736px column).
 	   The percentage is of the box the prose is in. */
@@ -346,9 +351,11 @@
 	--menu-min-width: 128px;
 	--menu-max-width: 320px;
 	--menu-highlight: color-mix(in srgb, var(--foreground) 8%, transparent);
+	/* A menu or a popup list that scrolls fades over this much of the side that has more. */
+	--menu-fade-size: 8px;
 	/* A dialog: one padding, one corner, one confirm width and one button height. */
 	--dialog-padding: 16px;
-	--dialog-radius: 12px;
+	--dialog-radius: 16px;
 	--dialog-confirm-width: 400px;
 	--dialog-gap: 8px;
 	--dialog-actions-gap: 16px;
@@ -366,12 +373,12 @@
 	--settings-dialog-height: 761px;
 	--settings-dialog-margin-x: 128px;
 	--settings-dialog-margin-y: 36px;
-	--settings-dialog-radius: 12px;
 	--settings-dialog-title-height: 44px;
 	--settings-dialog-close-size: 28px;
 	--settings-dialog-close-inset: 8px;
 	--settings-nav-width: 211px;
-	--settings-nav-min-width: 168px;
+	/* Room for the longest section name on one line. */
+	--settings-nav-min-width: 184px;
 	--settings-nav-icon-width: 56px;
 	--settings-nav-pad: 16px;
 	--settings-nav-row-radius: 8px;
@@ -573,6 +580,21 @@
 	--terminal-selection: #d0d6dd;
 	--card: var(--surface-raised);
 	--popover-foreground: var(--foreground);
+	/* One near-black bubble for every tooltip, in both themes. */
+	--tooltip-background: #18181b;
+	--tooltip-foreground: #fafafa;
+	--tooltip-muted-foreground: #a1a1aa;
+	/* The lines of a reply: a rule, a quote's bar and a table's rows. A share of the text colour, so they are
+	   seen on the dark page too, where the frame border is fainter. */
+	--reply-line: color-mix(in srgb, var(--foreground) 10%, transparent);
+	/* The ground of words written as code. */
+	--reply-code-fill: color-mix(in srgb, var(--foreground) 5%, transparent);
+	/* A plain button is a soft fill, a destructive one a soft red fill with red words. */
+	--button-soft: color-mix(in srgb, var(--foreground) 6%, transparent);
+	--button-soft-hover: color-mix(in srgb, var(--foreground) 10%, transparent);
+	--button-danger: color-mix(in srgb, var(--error) 12%, transparent);
+	--button-danger-hover: color-mix(in srgb, var(--error) 18%, transparent);
+	--button-danger-foreground: var(--error-foreground);
 }
 .dark {
 	color-scheme: dark;
@@ -640,6 +662,15 @@
 	--terminal-selection: #343a47;
 	--card: var(--surface-raised);
 	--popover-foreground: var(--foreground);
+	--tooltip-background: #202020;
+	--tooltip-foreground: #f5f5f5;
+	--tooltip-muted-foreground: #a3a3a3;
+	--reply-code-fill: color-mix(in srgb, var(--foreground) 7.5%, transparent);
+	--button-soft: color-mix(in srgb, var(--foreground) 10%, transparent);
+	--button-soft-hover: color-mix(in srgb, var(--foreground) 15%, transparent);
+	--button-danger: color-mix(in srgb, var(--error) 20%, transparent);
+	--button-danger-hover: color-mix(in srgb, var(--error) 26%, transparent);
+	--button-danger-foreground: #ff8a8a;
 }
 
 /* Colour-derived tokens resolve against the theme of the element they apply on. */

@@ -145,6 +145,7 @@ import {
 } from '../integrations/compaction/idle-compaction.js'
 import { chatConversationScope, isDesktopChatFolder } from './desktop-chat-workspace.js'
 
+import type { PageReads } from '../browser/control.js'
 import { FileCheckpointStore, type TurnUndoStatus, type UndoPreview } from '../checkpoints/store.js'
 import { flushCompileCacheWhenIdle } from '../compile-cache.js'
 import { SET_SETTING_TOOL } from '../config/agent-settings-tools.js'
@@ -205,6 +206,7 @@ import {
 	recordGeneratedTitle,
 	requireWritableConversation,
 	setTitle,
+	takeBackLastMessage,
 	titlesOf,
 } from '../integrations/sessions/store.js'
 import { storedContext } from '../integrations/sessions/stored-context.js'
@@ -222,6 +224,12 @@ import {
 } from '../integrations/workflows/desktop.js'
 import { completionNotice } from '../integrations/workflows/notice.js'
 import type { OrphanNotice } from '../integrations/workflows/orphans.js'
+import {
+	ConversationCheckoutError,
+	conversationCopy,
+	holdConversationCheckout,
+} from '../integrations/worktrees/conversation-checkout.js'
+import { projectFolderOf } from '../integrations/worktrees/copy-registry.js'
 import { cliLogger } from '../logging.js'
 import { palSessionEnvironment } from '../pals/agent-session.js'
 import { palConversationBinding } from '../pals/conversations.js'
@@ -229,7 +237,13 @@ import { closeCliPalRuntime, getCliPalRuntime } from '../pals/environment.js'
 import { type CliPalInboxStarter, createPalInboxStarter } from '../pals/inbox-start.js'
 import { palAtWorkspace } from '../pals/store.js'
 import { warnBroadAllowRules } from '../permissions/broad-allow.js'
-import { compileBrowserSites, withBrowserSiteRules } from '../permissions/browser-sites.js'
+import {
+	type BrowserSitesConfig,
+	browserActRules,
+	browserReadRules,
+	compileBrowserSites,
+	withBrowserSiteRules,
+} from '../permissions/browser-sites.js'
 import { canonicalProjectPath } from '../permissions/canonical-project.js'
 import { unaskedUnderFullAccess } from '../permissions/full-access.js'
 import { decideHeadlessTrust } from '../permissions/headless-trust.js'
@@ -282,6 +296,7 @@ import {
 	routeQuestions,
 } from './acp-desktop-question.js'
 import { withCliHarnesses } from './acp-harness.js'
+import { oneMessagePerTurn } from './acp-input.js'
 import {
 	type ProviderRetryStatus,
 	SCHEDULED_RUN_WAITS,
@@ -297,9 +312,9 @@ import {
 	runTypedCommand,
 } from './desktop-commands.js'
 import {
-	COMMIT_MESSAGE_INSTRUCTION,
 	type CommitMessageRequest,
 	commitMessageBody,
+	commitMessageInstruction,
 } from './desktop-commit.js'
 import {
 	ACTIVITY_NOTIFICATION,
@@ -327,6 +342,7 @@ import {
 } from './desktop-extensions.js'
 import { createDesktopHostExtensions } from './desktop-host.js'
 import { desktopModelCatalogue } from './desktop-model-catalogue.js'
+import { isOlderDesktop } from './desktop-older-app.js'
 import { announceOutcome } from './desktop-outcome-feed.js'
 import { desktopPreferencesBridge } from './desktop-preferences.js'
 import {
@@ -339,6 +355,14 @@ import {
 	projectFoldersFor,
 	sentProjectFolders,
 } from './desktop-project-folders.js'
+import { PR_MESSAGE_INSTRUCTION, type PrMessageRequest, prMessageBody } from './desktop-push.js'
+import {
+	type AskShellTab,
+	READ_TERMINAL_TOOL,
+	SHELL_TAB_CAPABILITY,
+	SHELL_TAB_READ_METHOD,
+	buildReadTerminalTool,
+} from './desktop-terminal-read.js'
 import { createTitleFeed } from './desktop-title-feed.js'
 import {
 	TOOL_SERVERS_CAPABILITY,
@@ -346,6 +370,7 @@ import {
 	missingToolServers,
 	missingToolServersNote,
 } from './desktop-tool-servers.js'
+import { announceTurnChoice } from './desktop-turn-choice.js'
 import { TURN_NOTICE_NOTIFICATION, turnNoticeOf } from './desktop-turn-notices.js'
 import {
 	USAGE_NOTIFICATION,
@@ -623,6 +648,9 @@ type AcpLiveSession = Pick<
 	Partial<Pick<AgentSession, 'compact'>> & {
 		readonly speedTiersFor?: AgentSession['speedTiersFor']
 		readonly reasoningSettled?: AgentSession['reasoningSettled']
+		readonly reasoningEffortUnknown?: AgentSession['reasoningEffortUnknown']
+		readonly reasoningEffortInferred?: AgentSession['reasoningEffortInferred']
+		readonly rereadReasoningEffort?: AgentSession['rereadReasoningEffort']
 		/** Records a mode change on the turn running now (the log and the model's one-time notice). */
 		readonly setPermissionMode?: AgentSession['setPermissionMode']
 		readonly resumePaused?: AgentSession['resumePaused']
@@ -635,12 +663,14 @@ type AcpLiveSession = Pick<
 		readonly noteComputerAnswer?: AgentSession['noteComputerAnswer']
 		readonly liveEscapes?: AgentSession['liveEscapes']
 		readonly describeComputerUseCall?: AgentSession['describeComputerUseCall']
+		readonly describeBrowserCall?: AgentSession['describeBrowserCall']
 		readonly revokeComputerBrowser?: AgentSession['revokeComputerBrowser']
 		readonly holdAllows?: AgentSession['holdAllows']
 		readonly teammateAsking?: AgentSession['teammateAsking']
 		/** What the context panel sizes; a fake session may leave them out. */
 		readonly contextInventory?: AgentSession['contextInventory']
 		readonly instructionFiles?: AgentSession['instructionFiles']
+		readonly contextCutNotices?: AgentSession['contextCutNotices']
 	}
 
 export interface AcpRuntimeDependencies {
@@ -732,11 +762,17 @@ function askerRootsOf(
 }
 
 interface AcpRuntimeRecord {
+	/** Where the project's own files are read: the conversation's worktree when it has one, else `cwd`. */
+	readonly folder: string
+	/** Takes back this process's hold on that worktree. */
+	readonly releaseCopy?: () => Promise<void>
 	/** The command and skill folders read again after the person turned a plugin on. */
 	pluginFolders?: Pick<AgentSession, 'pluginCommandDirs' | 'pluginSkillDirs'>
 	pluginMcpRetries?: Set<string>
 	mcpRetries?: Map<string, McpServerSpec>
 	stopProjectMcpReview?: () => void
+	/** The app has been told what of the instructions and memory was left out. */
+	contextCutsTold?: true
 	readonly conversations?: Awaited<ReturnType<typeof openSessions>>
 	readonly cwd: string
 	readonly workspace: string
@@ -803,6 +839,8 @@ interface AcpRuntimeRecord {
 	workflowRecovery?: Promise<void>
 	/** Stops the listener that tells the app about background commands that ended. */
 	stopJobNews?: () => void
+	/** A command ended while a turn was running: said at that turn's end, if the turn did not carry it. */
+	jobNewsHeld?: boolean
 	/** What threads and teammates said to this conversation, kept until a turn has had it. */
 	leadNews?: Array<{ readonly id: number; readonly text: string }>
 	/** Writes `leadNews` beside the conversation, so closing the engine loses none of it. */
@@ -872,6 +910,25 @@ function wakeRunOf(prompt: string): string | undefined {
 	if (!prompt.startsWith(WORKFLOW_WAKE_PREFIX)) return undefined
 	const id = prompt.slice(WORKFLOW_WAKE_PREFIX.length)
 	return /^w[0-9a-z]{8}$/.test(id) ? id : undefined
+}
+
+const EFFORT_UNREAD_NOTICE =
+	'The reasoning levels for this model could not be read. Open this menu again to retry; if it keeps failing, check the connection and sign-in.'
+
+/** A menu that is not known says so, so the app neither drops a saved level nor reads it as none. */
+function unknownEffortAnswer(levels: readonly unknown[] | undefined, unread: boolean) {
+	if (levels !== undefined) return {}
+	return {
+		effortUnknown: true as const,
+		...(unread ? { notice: EFFORT_UNREAD_NOTICE } : {}),
+	}
+}
+
+/** A message that names a level waits for one more read of a menu that is not known. */
+async function readUnknownEffort(session: AcpLiveSession, settings: unknown): Promise<void> {
+	if (session.reasoningEffortLevels !== undefined) return
+	if ((settings as { readonly effort?: unknown } | undefined)?.effort === undefined) return
+	await session.rereadReasoningEffort?.()
 }
 
 function assertModeAllowed(record: AcpRuntimeRecord, mode: PermissionMode): void {
@@ -976,6 +1033,13 @@ export interface CliTurnUndo {
 		kept: number
 		uncovered: boolean
 	}>
+	/** Takes a message the reply had not begun to answer out of the conversation. */
+	takeBack?(
+		sessionId: string,
+		cwd: string,
+		scope: CliSessionScope,
+		message: ReplacedUserMessage,
+	): Promise<void>
 	undo(
 		sessionId: string,
 		cwd: string,
@@ -1047,6 +1111,12 @@ export interface CliAcpRuntime {
 		request: CommitMessageRequest,
 		signal: AbortSignal,
 	): Promise<string | undefined>
+	/** The same for a pull request's title and description; never asked without a person's click. */
+	suggestPullRequest?(
+		sessionId: string,
+		request: PrMessageRequest,
+		signal: AbortSignal,
+	): Promise<string | undefined>
 	/**
 	 * The small model's guess at the next message after a reply, from the last exchange only, or
 	 * undefined when there is no small model, the request fails or nothing follows naturally.
@@ -1070,6 +1140,13 @@ export interface CliAcpRuntime {
 	 * false means the caller writes the name itself.
 	 */
 	holdName?(sessionId: string, title: string, unwrittenIn?: string): boolean
+	/**
+	 * Runs `run` with the conversation closed and kept closed, for making or removing its
+	 * worktree. Refused while it has a reply or work going.
+	 */
+	withConversationClosed?<T>(sessionId: string, run: () => Promise<T>): Promise<T>
+	/** Told to the model once, with the conversation's next message. */
+	noteOnNextTurn?(sessionId: string, note: string): void
 	/** A dedicated Desktop computer session lives only on this connection. */
 	computerSession?(
 		sessionId: string,
@@ -1166,7 +1243,11 @@ export interface CliAcpRuntime {
 	 * Which tool servers the conversations open in this project have connected, and which one
 	 * failed the last time one started. Empty when nothing has started yet.
 	 */
-	mcpStatus?(cwd: string): {
+	mcpStatus?(
+		cwd: string,
+		/** Only the conversations that read their settings from this folder. */
+		folder?: string,
+	): {
 		readonly connected: readonly string[]
 		/** The definition each connected server was started from, one entry per open conversation. */
 		readonly connectedAs?: readonly { readonly name: string; readonly spec: McpServerSpec }[]
@@ -1179,9 +1260,9 @@ export interface CliAcpRuntime {
 	}
 	/** Start the plugin remote servers the person just approved, in this project's open conversations. */
 	syncPluginServers?(cwd: string): void
-	retryPluginMcpServer?(cwd: string, name: string): void
+	retryPluginMcpServer?(cwd: string, name: string, folder?: string): void
 	/** A tool server of the person's own configuration that failed at start: connect it again before the next turn. */
-	retryMcpServer?(cwd: string, name: string, spec: McpServerSpec): void
+	retryMcpServer?(cwd: string, name: string, spec: McpServerSpec, folder?: string): void
 	/**
 	 * Turns a loaded plugin on or off in this conversation. `save` keeps the choice for later
 	 * conversations too; without it, as every app before this one asks, nothing is saved.
@@ -1575,6 +1656,8 @@ export interface CliAcpRuntimeOptions {
 	) => Promise<boolean>
 	/** How the desktop app's own preferences are reached; absent when the app did not say. */
 	readonly desktopPreferences?: DesktopPreferences
+	/** Asks the desktop app for the screen of a shell tab the person has open. */
+	readonly readShellTab?: AskShellTab
 	/**
 	 * The desktop application's Browser pane, for the agent's browser. A conversation whose browser
 	 * is on and not set to run without a window drives a tab of the pane when the app offered it at
@@ -1808,6 +1891,8 @@ export function createCliAcpRuntime(
 	})
 	const liveInputs = new Map<string, LivePromptInbox>()
 	const constructing = new Map<string, string>()
+	/** Conversations whose worktree is being made or removed; see `withConversationClosed`. */
+	const rebinding = new Set<string>()
 	/** A conversation a live screen session began to open before any command needed it. */
 	const prepared = new Map<string, Promise<AcpRuntimeRecord>>()
 	const selections = new Map<string, Preferences>()
@@ -1841,6 +1926,8 @@ export function createCliAcpRuntime(
 	const jobNotesCarry = new Map<string, string>()
 	// Conversations an undo is writing into right now: no prompt may start under it.
 	const undoing = new Set<string>()
+	// Conversations a message was taken out of: the next turn reads them again, not a cached copy.
+	const takenFrom = new Set<string>()
 	// What an undo changed, for the model's next turn in that conversation. Keyed
 	// by session, not record: a conversation undone cold has no record yet.
 	const undoNotes = new Map<string, string[]>()
@@ -1865,6 +1952,8 @@ export function createCliAcpRuntime(
 				...(line ? { line } : {}),
 			})
 	}
+	/** The conversations whose browser is the app's pane, so their site questions are marked. */
+	const paneSessions = new Set<string>()
 	const observeActivity = (sessionId: string, event: SessionEvent) => {
 		// Only the conversation's own steps: a delegated agent's say nothing of what this reply does.
 		if (event.lineage) return
@@ -1932,13 +2021,16 @@ export function createCliAcpRuntime(
 			if (unasked) return unasked
 			const toolCalls = await withPreviews(request.toolCalls, askerRootsOf(record, teammate), {
 				askEveryCall: request.screenConsent === true,
+				siteQuestions: paneSessions.has(sessionId) && nextActsInPane(record.session.browser),
 				...(request.reason ? { reason: request.reason } : {}),
+				browser: (call) =>
+					record.session.describeBrowserCall?.(call.name, call.input) ?? Promise.resolve(undefined),
 				computer: (call) =>
 					record.session.describeComputerUseCall?.(call.name, call.input, request.signal) ??
 					Promise.resolve(undefined),
 				settingChange: (call) =>
 					call.name === SET_SETTING_TOOL
-						? describeAgentChange(settingsContext(record.cwd), call.input)
+						? describeAgentChange(settingsContext(record.folder), call.input)
 						: undefined,
 			})
 			// The same calls the chat's own standing yes leaves to the person are left to them here.
@@ -2269,6 +2361,25 @@ export function createCliAcpRuntime(
 			)
 		return new Error('This provider is not configured. Set it up in Namzu first.')
 	}
+	/** The worktree of a conversation that has one, checked: see `conversationCopy`. */
+	const copyOf = async (cwd: string, sessionId: string) => {
+		// A host with no conversation storage has no recorded worktree.
+		if (!deps.openSessionScope && !deps.openSessions) return undefined
+		const reading = await openReadScope(cwd, resolveNamzuHome())
+		try {
+			const target = await deps.resolveSession(sessionId)
+			return await conversationCopy(
+				cwd,
+				reading.state.paths.sessionDir({ sessionId: target.sessionId }),
+			)
+		} catch (error) {
+			if (error instanceof ConversationCheckoutError && error.missing)
+				throw engineFailure('worktree-missing', error.message)
+			throw error
+		} finally {
+			reading.close()
+		}
+	}
 	const openReadScope = async (cwd: string, root: string) => {
 		if (deps.openSessionScope)
 			return { state: await deps.openSessionScope(cwd, { stateRoot: root }), close: () => {} }
@@ -2369,6 +2480,12 @@ export function createCliAcpRuntime(
 		if (undoing.has(sessionId)) throw new Error('Wait for the undo to finish.')
 		const computer = computerSessions.get(sessionId)
 		if (computer === 'closed') throw new Error('This computer session has ended.')
+		// Its worktree is being made or removed: not to be opened in the meantime.
+		if (rebinding.has(sessionId))
+			throw engineFailure(
+				'conversation-opening',
+				'This conversation is still opening. Wait a moment, then try again.',
+			)
 		const existing = records.get(sessionId)
 		if (existing) {
 			if (existing.cwd !== cwd) {
@@ -2377,6 +2494,8 @@ export function createCliAcpRuntime(
 					'This conversation is already open in another folder. Open it again from the sidebar.',
 				)
 			}
+			// Its worktree is looked at again before anything new starts in it.
+			if (!existing.route && existing.folder !== existing.cwd) await copyOf(cwd, sessionId)
 			// A reply that is running keeps what it began with.
 			if (existing.route || !(await signInBehind(existing))) return existing
 			// Nothing new goes out on the old sign-in: built again, or refused while work runs.
@@ -2412,12 +2531,15 @@ export function createCliAcpRuntime(
 		const construction = (async (): Promise<AcpRuntimeRecord> => {
 			let candidate: AcpLiveSession | undefined
 			let conversationState: Awaited<ReturnType<typeof openSessions>> | undefined
+			let releaseCopy: (() => Promise<void>) | undefined
 			const closeCandidate = async () => {
 				const owned = candidate
 				candidate = undefined
 				try {
 					if (owned) await owned.close()
 				} finally {
+					await releaseCopy?.()
+					releaseCopy = undefined
 					if (conversationState) closeSessions(conversationState)
 					conversationState = undefined
 				}
@@ -2425,12 +2547,25 @@ export function createCliAcpRuntime(
 			try {
 				// Read before the provider is made: a key replaced meanwhile still rebuilds.
 				const keysStamp = savedKeysStamp()
+				// A conversation with a worktree of its own works there and reads what is committed
+				// from it. `cwd` stays the project: its history, its place and the person's answers.
+				const copy = computer || palBinding ? undefined : await copyOf(cwd, sessionId)
+				const folder = copy?.folder ?? cwd
+				if (copy) {
+					// What the project folder already ran is noted before the copy is judged.
+					try {
+						;(deps.refreshProjectContext ?? deps.resolveProjectContext)(bootstrapCtx, cwd)
+					} catch {
+						// Settings there that cannot be read do not keep the copy from opening.
+					}
+					releaseCopy = await holdConversationCheckout(cwd, copy.checkout, sessionId, folder)
+				}
 				const projectCtx = (deps.refreshProjectContext ?? deps.resolveProjectContext)(
 					bootstrapCtx,
-					cwd,
+					folder,
 				)
 				warnLegacyMcpPermissionNames(projectCtx.config.permissions)
-				warnBroadAllowRules(cwd, cliLogger())
+				warnBroadAllowRules(folder, cliLogger())
 				const permissions = compilePermissionLayers(
 					permissionLayersOf(projectCtx.config),
 					projectCtx.config.permissionChecks,
@@ -2516,6 +2651,12 @@ export function createCliAcpRuntime(
 					palBinding && palRuntime
 						? palSessionEnvironment(palRuntime, palBinding.definition, sessionId)
 						: undefined
+				// A shell tab of the person's is theirs on this machine: not for a Pal, nor for a
+				// conversation that works a computer.
+				const readShellTab =
+					!palEnvironment && !computer && runtimeOptions.clientOffers?.(SHELL_TAB_CAPABILITY)
+						? runtimeOptions.readShellTab
+						: undefined
 				// The browser tools, for the desktop only and never beside a Pal's own
 				// computer: the same host, profile and site rules the terminal uses,
 				// started on the first browser call and closed with the session.
@@ -2524,6 +2665,29 @@ export function createCliAcpRuntime(
 					runtimeOptions.computerUse === true && !palEnvironment && browserConfig?.enabled !== false
 						? compileBrowserSites(browserConfig?.sites)
 						: undefined
+				// Reading a page by its origin, asked for only of an app that lets the tabs the person
+				// opened be read. The answer about a page is the browser's, once there is one.
+				const pageReads: PageReads = {}
+				// A browser set to never show a window is its own, not the pane.
+				const personPages =
+					runtimeOptions.browserPane?.personTabs() === true && browserConfig?.headless !== 'always'
+				if (personPages) paneSessions.add(sessionId)
+				else paneSessions.delete(sessionId)
+				const siteRules = (sites: BrowserSitesConfig | undefined) => [
+					...(personPages
+						? [
+								...browserReadRules(
+									sites,
+									(tab, origin) => pageReads.mayRead?.(tab, origin) === true,
+								),
+								...browserActRules(
+									sites,
+									(tab, origin) => pageReads.mayAct?.(tab, origin) === true,
+								),
+							]
+						: []),
+					...compileBrowserSites(sites).rules,
+				]
 				// What the person's settings turn on, from one function for every host: the desktop app
 				// answers questions and shows the screen; any other client has no card to ask on, so
 				// anything that needs a person is refused there. A Pal has its own computer. Re-read at
@@ -2534,7 +2698,7 @@ export function createCliAcpRuntime(
 						? HOSTS.acpDesktop
 						: HOSTS.acpBare
 				const liveConfig = () =>
-					(deps.refreshProjectContext ?? deps.resolveProjectContext)(bootstrapCtx, cwd).config
+					(deps.refreshProjectContext ?? deps.resolveProjectContext)(bootstrapCtx, folder).config
 				const capabilityOptions = capabilityOptionsFromConfig(projectCtx.config, host, liveConfig)
 				const heldForeground =
 					capabilityOptions.readForegroundPolicy &&
@@ -2589,7 +2753,7 @@ export function createCliAcpRuntime(
 								),
 							})
 						: undefined
-				const workspace = chatScope?.workspace ?? cwd
+				const workspace = chatScope?.workspace ?? folder
 				// The app launches the host with the project's folders and sends the list again
 				// whenever it changes. Once sent, that list is the whole of it, so a folder taken
 				// away does not come back from the launch arguments.
@@ -2620,7 +2784,9 @@ export function createCliAcpRuntime(
 						? {
 								projectBrief: () => runtimeOptions.projectContext?.().brief,
 								helperModel: () => runtimeOptions.projectContext?.().helper,
-								projectFolder: () => runtimeOptions.sessionFolder?.(target.sessionId),
+								// A conversation in a worktree works there, not in the project's default folder.
+								projectFolder: () =>
+									copy ? undefined : runtimeOptions.sessionFolder?.(target.sessionId),
 								projectFolders: () => sentProjectFolders(cwd),
 								appFolders: launchFolders,
 								onProjectFoldersSent: (listener) => onProjectFoldersSent(cwd, listener),
@@ -2655,6 +2821,8 @@ export function createCliAcpRuntime(
 					...(runtimeOptions.announce ? { hostName: `${activeProductName()} Desktop` } : {}),
 					// The desktop shows what a turn writes in its Browser and Files panes; the model is told so.
 					...(runtimeOptions.announce && !palEnvironment ? { desktop: true } : {}),
+					// A conversation the person opened in the app: Python is fetched when there is none.
+					...(runtimeOptions.announce && !palEnvironment && !computer ? { fetchPython: true } : {}),
 					// The agent may ask the person a question, and the app draws it as a card. Only the
 					// question tool, its guidance and a tool server's request for input: none of what the
 					// terminal's "somebody is typing" brings with it.
@@ -2665,22 +2833,29 @@ export function createCliAcpRuntime(
 					// model may also propose a job that runs later; the app draws the whole job on a card
 					// and only the person's Confirm saves it. A host that cannot ask, or an app that cannot
 					// draw the card, never has it. Each tool has its own guard, so each is tested alone.
-					...(questionRelay &&
-					(!palEnvironment ||
-						(host.mountsScheduleTool && runtimeOptions.clientOffers?.(SCHEDULE_CARD_CAPABILITY)))
+					...((questionRelay &&
+						(!palEnvironment ||
+							(host.mountsScheduleTool &&
+								runtimeOptions.clientOffers?.(SCHEDULE_CARD_CAPABILITY)))) ||
+					readShellTab
 						? {
 								extraTools: [
-									...(!palEnvironment
+									// The end of the person's own shell tab, read only, where the app can show it.
+									...(readShellTab
+										? [buildReadTerminalTool({ sessionId, ask: readShellTab })]
+										: []),
+									...(questionRelay && !palEnvironment
 										? [
 												buildSaveSkillTool({
-													cwd: () => cwd,
+													cwd: () => folder,
 													config: () => projectCtx.config.skills,
 													sessionId: () => target.sessionId,
-													confirm: questionRelay.skillSaveConfirm(sessionId, () => cwd),
+													confirm: questionRelay.skillSaveConfirm(sessionId, () => folder),
 												}),
 											]
 										: []),
-									...(host.mountsScheduleTool &&
+									...(questionRelay &&
+									host.mountsScheduleTool &&
 									runtimeOptions.clientOffers?.(SCHEDULE_CARD_CAPABILITY)
 										? await mountScheduleTool({
 												relay: questionRelay,
@@ -2702,12 +2877,14 @@ export function createCliAcpRuntime(
 								],
 							}
 						: {}),
+					// Loaded from the start: "fix that error" has to reach it without a search first.
+					...(readShellTab ? { eagerTools: [READ_TERMINAL_TOOL] } : {}),
 					// The model may read the safe settings and change one when the person says yes on
 					// the card; the desktop's own preferences join when the app said where they are.
 					...(runtimeOptions.announce &&
 					!palEnvironment &&
 					projectCtx.config.agentSettings !== false
-						? { settingsTools: settingsContext(cwd) }
+						? { settingsTools: settingsContext(folder) }
 						: {}),
 					cwd: workspace,
 					sessionId: target.sessionId,
@@ -2724,7 +2901,7 @@ export function createCliAcpRuntime(
 						: {}),
 					...(target.origin ? { origin: target.origin } : {}),
 					rules: browserSites
-						? withBrowserSiteRules(permissions.rules, browserSites.rules)
+						? withBrowserSiteRules(permissions.rules, siteRules(browserConfig?.sites))
 						: permissions.rules,
 					readOutsideRootRefused: () => heldOutsideRoot.read() === 'refuse',
 					readCurrentRules: () => {
@@ -2735,7 +2912,7 @@ export function createCliAcpRuntime(
 								config.permissionChecks,
 							).rules
 							return browserSites
-								? withBrowserSiteRules(fresh, compileBrowserSites(config.browser?.sites).rules)
+								? withBrowserSiteRules(fresh, siteRules(config.browser?.sites))
 								: fresh
 						} catch {
 							return undefined
@@ -2752,6 +2929,7 @@ export function createCliAcpRuntime(
 									...(browserConfig?.engine ? { engine: browserConfig.engine } : {}),
 									...(browserConfig?.headless ? { headless: browserConfig.headless } : {}),
 									sites: browserSites.sites,
+									...(personPages ? { pageReads } : {}),
 									...(browserConfig?.keepOpen ? { keepOpen: true } : {}),
 									...(browserConfig?.signInDetection
 										? { signInDetection: browserConfig.signInDetection }
@@ -2779,7 +2957,7 @@ export function createCliAcpRuntime(
 					// Every key the configuration sets for a session, through the one function
 					// `exec` reads them with: this host cannot miss one the terminal honours.
 					...sessionOptionsFromConfig(projectCtx.config, {
-						cwd,
+						cwd: folder,
 						additionalDirectories: [...launchFolders],
 					}),
 					// A size is picked while the conversation is open; the next reply follows it.
@@ -2945,6 +3123,8 @@ export function createCliAcpRuntime(
 				const record: AcpRuntimeRecord = {
 					cwd,
 					workspace,
+					folder,
+					...(releaseCopy ? { releaseCopy } : {}),
 					session: candidate,
 					ownedPal: !!palBinding,
 					...(computer && process.platform === 'darwin' && runtimeOptions.computerUse
@@ -3035,13 +3215,15 @@ export function createCliAcpRuntime(
 					})
 				}
 				// Background commands that end while nobody is reading: told to the app at once so it can
-				// start the turn that says which finished. A turn that is running delivers them itself, and
-				// the end of that turn says it again for any it did not carry.
+				// start the turn that says which finished. A turn that is running delivers them itself, so
+				// nothing is said then: the end of that turn says it for any it did not carry. Saying it at
+				// once would start a turn after it that finds nothing to report and fails.
 				const jobNews = record.session.monitors
 				if (jobNews && runtimeOptions.clientOffers?.(WORKFLOW_CAPABILITY))
 					record.stopJobNews = jobNews.onChange(() => {
-						if (jobNews.wakes() && !closed && records.get(sessionId) === record)
-							runtimeOptions.announce?.(WORK_ENDED_NOTIFICATION, { sessionId })
+						if (!jobNews.wakes() || closed || records.get(sessionId) !== record) return
+						if (record.route) record.jobNewsHeld = true
+						else runtimeOptions.announce?.(WORK_ENDED_NOTIFICATION, { sessionId })
 					})
 				// A thread's or teammate's message to the lead belongs to this conversation, whatever the
 				// window shows: kept for the next turn, and an idle conversation is told to start one.
@@ -3117,7 +3299,7 @@ export function createCliAcpRuntime(
 				const start = record.session.startApprovedProjectServer
 				if (questionRelay && !palEnvironment && start) {
 					record.stopProjectMcpReview = watchProjectMcpApprovals({
-						cwd,
+						cwd: folder,
 						profile: projectCtx.selectedProfile,
 						ask: questionRelay.hostQuestion(sessionId),
 						canAsk: () =>
@@ -3128,6 +3310,7 @@ export function createCliAcpRuntime(
 				}
 				candidate = undefined
 				conversationState = undefined
+				releaseCopy = undefined
 				return record
 			} finally {
 				constructing.delete(sessionId)
@@ -3174,7 +3357,10 @@ export function createCliAcpRuntime(
 		if (record.ownedPal) return
 		try {
 			const refresh = deps.refreshProjectContext ?? deps.resolveProjectContext
-			closeToolServersTurnedOff(record.session, refresh(bootstrapCtx, record.cwd).config.mcpServers)
+			closeToolServersTurnedOff(
+				record.session,
+				refresh(bootstrapCtx, record.folder).config.mcpServers,
+			)
 		} catch {
 			// A config file that cannot be read just now leaves the conversation as it is.
 		}
@@ -3217,6 +3403,7 @@ export function createCliAcpRuntime(
 			record.stopLeadNews?.()
 			await record.session.close()
 		} finally {
+			await record.releaseCopy?.()
 			if (record.conversations) closeSessions(record.conversations)
 		}
 	}
@@ -3265,7 +3452,7 @@ export function createCliAcpRuntime(
 			try {
 				const config = (deps.refreshProjectContext ?? deps.resolveProjectContext)(
 					bootstrapCtx,
-					record.cwd,
+					record.folder,
 				).config
 				if (builtFrom(config) === record.settingsStamp && !holdsRemovedServer(record, config)) {
 					// A plugin's server can be left closed with everything saved as it was: its switch and
@@ -3357,6 +3544,24 @@ export function createCliAcpRuntime(
 		)
 	}
 
+	/** Tells the app, once for a conversation, which instructions or memory were only partly read. */
+	function reportContextCuts(sessionId: string, record: AcpRuntimeRecord): void {
+		if (record.ownedPal || record.contextCutsTold || !runtimeOptions.announce) return
+		record.contextCutsTold = true
+		void record.session
+			.contextCutNotices?.()
+			.then((lines) => {
+				if (lines.length > 0)
+					runtimeOptions.announce?.(TURN_NOTICE_NOTIFICATION, {
+						sessionId,
+						kind: 'context-cut',
+						lines,
+					})
+			})
+			// Nothing to say is better than a reply that fails over a notice.
+			.catch(() => undefined)
+	}
+
 	/** Tells the app what this reply runs without and returns the words the model gets about it. */
 	function reportMissingToolServers(
 		sessionId: string,
@@ -3378,8 +3583,10 @@ export function createCliAcpRuntime(
 		let now: CommandContext['config']['mcpServers']
 		if (own) {
 			try {
-				now = (deps.refreshProjectContext ?? deps.resolveProjectContext)(bootstrapCtx, record.cwd)
-					.config.mcpServers
+				now = (deps.refreshProjectContext ?? deps.resolveProjectContext)(
+					bootstrapCtx,
+					record.folder,
+				).config.mcpServers
 			} catch {
 				// Settings that cannot be read start nothing.
 			}
@@ -3400,6 +3607,8 @@ export function createCliAcpRuntime(
 		sessionId: string,
 		record: AcpRuntimeRecord,
 		carried?: readonly { readonly id: number }[],
+		// The commands a report turn's message was made from: only these are told by it.
+		carriedMonitors?: { readonly ids: readonly string[] },
 	) => {
 		// ACP starts no turn of its own, so what a monitor said while nobody was prompting waits
 		// here; what the kernel delivered during an earlier turn was acknowledged and is not here.
@@ -3419,7 +3628,8 @@ export function createCliAcpRuntime(
 		const runs = [...(record.workflowNews?.keys() ?? [])]
 		const mail = new Set((carried ?? record.leadNews ?? []).map((entry) => entry.id))
 		const told = (): void => {
-			if (monitors.ids.length > 0) record.session.monitors?.acknowledge(monitors.ids)
+			const ids = [...(carriedMonitors?.ids ?? monitors.ids)]
+			if (ids.length > 0) record.session.monitors?.acknowledge(ids)
 			for (const run of runs) record.workflowNews?.delete(run)
 			jobNotesCarry.delete(sessionId)
 			if (record.leadNews && mail.size > 0) {
@@ -3447,11 +3657,13 @@ export function createCliAcpRuntime(
 		// start the turn that reports it.
 		for (const runId of record.workflowNews?.keys() ?? [])
 			runtimeOptions.announce?.(WORKFLOW_ENDED_NOTIFICATION, { sessionId, runId })
-		// Background commands that ended in the tail of this turn.
+		// Background commands that ended during this turn and were not carried by it, however it ended,
+		// or in the tail of a turn that finished.
+		const held = record.jobNewsHeld === true
+		record.jobNewsHeld = false
 		if (
 			record.stopJobNews &&
-			turn.settled &&
-			!turn.signal.aborted &&
+			(held || (turn.settled && !turn.signal.aborted)) &&
 			record.session.monitors?.wakes()
 		)
 			runtimeOptions.announce?.(WORK_ENDED_NOTIFICATION, { sessionId })
@@ -3525,13 +3737,17 @@ export function createCliAcpRuntime(
 						: {}),
 				toolCalls: await withPreviews(request.toolCalls, askerRootsOf(record, teammate), {
 					askEveryCall: request.screenConsent === true,
+					siteQuestions: paneSessions.has(sessionId) && nextActsInPane(record.session.browser),
 					...(request.reason ? { reason: request.reason } : {}),
+					browser: (call) =>
+						record.session.describeBrowserCall?.(call.name, call.input) ??
+						Promise.resolve(undefined),
 					computer: (call) =>
 						record.session.describeComputerUseCall?.(call.name, call.input, request.signal) ??
 						Promise.resolve(undefined),
 					settingChange: (call) =>
 						call.name === SET_SETTING_TOOL
-							? describeAgentChange(settingsContext(record.cwd), call.input)
+							? describeAgentChange(settingsContext(record.folder), call.input)
 							: undefined,
 					workflow: (call) => {
 						const workflows = record.session.workflows
@@ -3656,6 +3872,7 @@ export function createCliAcpRuntime(
 			enabled: reading.enabled,
 			...(reading.percent !== undefined ? { percent: reading.percent } : {}),
 			...(reading.sizeTokens !== undefined ? { sizeTokens: reading.sizeTokens } : {}),
+			...(reading.byDefault ? { byDefault: true } : {}),
 			...(reading.maxOutputTokens !== undefined
 				? { maxOutputTokens: reading.maxOutputTokens }
 				: {}),
@@ -3671,7 +3888,7 @@ export function createCliAcpRuntime(
 				? {
 						setting: {
 							choice: reading.choice,
-							autoTokens: modelWindow,
+							autoTokens: reading.autoTokens ?? modelWindow,
 							sizes: reading.sizes,
 							provider: record.provider,
 							model: record.model,
@@ -3685,7 +3902,12 @@ export function createCliAcpRuntime(
 		if (event.type !== 'token_usage_updated' && event.type !== 'compaction_started') return event
 		const window = event.contextWindowTokens
 		if (!window) return event
-		const size = record.session.autoCompactReading?.().sizeTokens
+		// A fallback that served the reply names its own model, whose picked size is the one in force.
+		const served = 'settingsKey' in event ? event.settingsKey : undefined
+		const size = record.session.autoCompactReading?.({
+			modelWindow: window,
+			...(served ? { modelKey: served } : {}),
+		}).sizeTokens
 		return size !== undefined && size < window ? { ...event, contextWindowTokens: size } : event
 	}
 	/** The last figures of an open conversation; before its first reply, those its log holds. */
@@ -3712,7 +3934,10 @@ export function createCliAcpRuntime(
 		try {
 			const figures = await figuresOf(sessionId, record)
 			if (!figures?.windowTokens) return
-			const size = record.session.autoCompactReading?.(modelKey ? { modelKey } : {}).sizeTokens
+			const size = record.session.autoCompactReading?.({
+				modelWindow: figures.windowTokens,
+				...(modelKey ? { modelKey } : {}),
+			}).sizeTokens
 			const window = limitedWindow(figures.windowTokens, size)
 			runtimeOptions.observeWindow?.(sessionId, window)
 			const log = record.conversations?.paths.sessionLog({ sessionId: asSessionId(sessionId) })
@@ -4000,6 +4225,7 @@ export function createCliAcpRuntime(
 				if (!record.ownedPal && showsMissingToolServers())
 					await waitForOperation(record.session.pluginsSettled?.() ?? Promise.resolve(), signal)
 				const toolServerNote = reportMissingToolServers(sessionId, record)
+				reportContextCuts(sessionId, record)
 				let stopReason: string | undefined
 				let pausedReply = false
 				let failureMessage: string | undefined
@@ -4051,6 +4277,11 @@ export function createCliAcpRuntime(
 					: typed
 				// A message that replaces the last one starts from the conversation before it.
 				let history = cached as Message[]
+				if (takenFrom.has(sessionId) && record.conversations) {
+					history = (await loadConversationSnapshot(record.conversations, asSessionId(sessionId)))
+						.messages
+					takenFrom.delete(sessionId)
+				}
 				const replaced = replaces as ReplacedUserMessage | undefined
 				let replaceFrom: ReplacedUserMessage | undefined
 				if (replaced) {
@@ -4069,10 +4300,12 @@ export function createCliAcpRuntime(
 				const userMessage: Message = timeNote ? { ...pastedMessage, timeNote } : pastedMessage
 				// The kernel already reads the durable conversation for a fresh turn.
 				const messages = repeatFailed ? [] : [...history, userMessage]
+				if (!overviewFirst && !standalone) await readUnknownEffort(record.session, options)
 				const settings = validateComposerSendSettings(
 					// A short turn: a low effort when the model has that level, and nothing else of the composer's.
 					overviewFirst
-						? record.session.reasoningEffortLevels?.includes(OVERVIEW_FIRST_TURN_EFFORT)
+						? !record.session.reasoningEffortInferred &&
+							record.session.reasoningEffortLevels?.includes(OVERVIEW_FIRST_TURN_EFFORT)
 							? { effort: OVERVIEW_FIRST_TURN_EFFORT }
 							: undefined
 						: standalone
@@ -4106,7 +4339,7 @@ export function createCliAcpRuntime(
 					const run = await runTypedCommand({
 						line: command,
 						commands: await conversationCommands({
-							cwd: record.cwd,
+							cwd: record.folder,
 							skills: record.skillsConfig,
 							...pluginSourcesOn(record.session, record.pluginFolders),
 						}),
@@ -4128,7 +4361,12 @@ export function createCliAcpRuntime(
 					...(computer ? { computer } : {}),
 				}
 				const inputInbox = liveInbox
-				const news = await heldNewsOf(sessionId, record, jobWake ? wakeMailEntries : undefined)
+				const news = await heldNewsOf(
+					sessionId,
+					record,
+					jobWake ? wakeMailEntries : undefined,
+					wakeMonitors,
+				)
 				const hostNotes = [...(toolServerNote ? [toolServerNote] : []), ...news.notes]
 				// A turn the host before this one left with nobody running it is closed, not waited for;
 				// the same rule the status applies, so a message and the status never disagree.
@@ -4317,6 +4555,7 @@ export function createCliAcpRuntime(
 			const status = await (deps.readRetryStatus ?? readProviderRetryStatus)(
 				record.conversations,
 				target.sessionId,
+				isOlderDesktop((capability) => runtimeOptions.clientOffers?.(capability) === true),
 			)
 			// A turn a tool paused for a person continues the same way, from its checkpoint. Both kinds
 			// run on the model selected now: the record keeps the model's name but not its service,
@@ -4338,6 +4577,7 @@ export function createCliAcpRuntime(
 				)
 			// A computer conversation asks, whatever the composer says.
 			const access = computerSessions.get(sessionId)
+			await readUnknownEffort(record.session, { ...previous, ...options })
 			const settings = validateComposerSendSettings(
 				{
 					...previous,
@@ -4634,7 +4874,20 @@ export function createCliAcpRuntime(
 			)
 		const target = await deps.resolveSession(sessionId)
 		const binding = await deps.palBinding?.(trust.cwd, target.sessionId, authenticated)
-		return { record, cwd: trust.cwd, sessionId: target.sessionId, binding }
+		// Where the files that were changed are: the conversation's worktree when it has one.
+		const copy = binding
+			? undefined
+			: await conversationCopy(
+					trust.cwd,
+					authenticated.paths.sessionDir({ sessionId: target.sessionId }),
+				)
+		return {
+			record,
+			cwd: trust.cwd,
+			folder: copy?.folder ?? trust.cwd,
+			sessionId: target.sessionId,
+			binding,
+		}
 	}
 	/**
 	 * A live conversation's own store when it has one (two stores over one
@@ -4659,7 +4912,7 @@ export function createCliAcpRuntime(
 				throw new Error('Wait for the conversation to finish opening, then try again.')
 			const cold = new FileCheckpointStore(
 				scope.paths.fileHistory({ sessionId: asSessionId(id) }),
-				admitted.cwd,
+				admitted.folder,
 			)
 			try {
 				await cold.open()
@@ -4711,7 +4964,7 @@ export function createCliAcpRuntime(
 	) => {
 		if (changed.length === 0) return
 		await current.record?.session.markFilesChanged?.(changed)
-		const shown = changed.slice(0, 20).map((path) => relative(current.cwd, path) || path)
+		const shown = changed.slice(0, 20).map((path) => relative(current.folder, path) || path)
 		const more = changed.length - shown.length
 		undoNotes.set(current.sessionId, [
 			...(undoNotes.get(current.sessionId) ?? []),
@@ -4723,6 +4976,30 @@ export function createCliAcpRuntime(
 		])
 	}
 	const turnUndo: CliTurnUndo = {
+		takeBack: async (sessionId, requestedCwd, scope, message) => {
+			const admitted = await admitUndo(sessionId, requestedCwd, scope)
+			if (admitted.binding) throw new Error('A Pal conversation cannot be changed here.')
+			if (
+				undoing.has(sessionId) ||
+				records.get(sessionId)?.route ||
+				selecting.has(sessionId) ||
+				constructing.has(sessionId)
+			)
+				throw new Error('Wait for the current reply to finish.')
+			undoing.add(sessionId)
+			try {
+				const conversations = admitted.record?.conversations
+				if (!conversations) throw new Error('Open the conversation again.')
+				// A name being saved gets the log first, so that it cannot land after this.
+				await titleFeed?.saved(sessionId)
+				await takeBackLastMessage(conversations, asSessionId(sessionId), message, () =>
+					titleFeed?.withdraw(sessionId),
+				)
+				takenFrom.add(sessionId)
+			} finally {
+				undoing.delete(sessionId)
+			}
+		},
 		status: async (sessionId, requestedCwd, scope, turnIds) => {
 			const admitted = await admitUndo(sessionId, requestedCwd, scope)
 			return withUndoStore(admitted, scope, async (store) => ({
@@ -5306,6 +5583,30 @@ export function createCliAcpRuntime(
 			await record?.session.close()
 			return undefined
 		},
+		withConversationClosed: async (sessionId, run) => {
+			if (
+				closed ||
+				rebinding.has(sessionId) ||
+				constructing.has(sessionId) ||
+				selecting.has(sessionId) ||
+				undoing.has(sessionId) ||
+				computerSessions.has(sessionId)
+			)
+				throw new Error('This conversation is still opening. Wait a moment, then try again.')
+			const record = records.get(sessionId)
+			if (record && (record.route || hasRunningWork(record)))
+				throw new Error('Stop this conversation’s active work first.')
+			rebinding.add(sessionId)
+			try {
+				if (record) await retireRecord(sessionId, record)
+				return await run()
+			} finally {
+				rebinding.delete(sessionId)
+			}
+		},
+		noteOnNextTurn: (sessionId, note) => {
+			undoNotes.set(sessionId, [...(undoNotes.get(sessionId) ?? []), note])
+		},
 		holdName: (sessionId, title, unwrittenIn) => {
 			const record = records.get(sessionId)
 			const running = record?.conversations !== undefined && record.route !== undefined
@@ -5321,9 +5622,24 @@ export function createCliAcpRuntime(
 			return side.ask({
 				sessionId: sessionId as SessionId,
 				turnId: generateTurnId(),
-				instruction: COMMIT_MESSAGE_INSTRUCTION,
+				instruction: commitMessageInstruction(request.instructions),
 				body: commitMessageBody(request),
-				maxTokens: 300,
+				// Their instructions may ask for a longer body than the default does.
+				maxTokens: request.instructions ? 600 : 300,
+				signal,
+				timing: 'beside-turn',
+			})
+		},
+		suggestPullRequest: async (sessionId, request, signal) => {
+			const record = records.get(sessionId)
+			const side = record?.session.sideModel
+			if (!record || !side || (await signInBehind(record))) return undefined
+			return side.ask({
+				sessionId: sessionId as SessionId,
+				turnId: generateTurnId(),
+				instruction: PR_MESSAGE_INSTRUCTION,
+				body: prMessageBody(request),
+				maxTokens: 800,
 				signal,
 				timing: 'beside-turn',
 			})
@@ -5475,6 +5791,7 @@ export function createCliAcpRuntime(
 				const status = await (deps.readRetryStatus ?? readProviderRetryStatus)(
 					state,
 					target.sessionId,
+					isOlderDesktop((capability) => runtimeOptions.clientOffers?.(capability) === true),
 				)
 				if (!status.retry) {
 					if (!status.handoff) return status
@@ -5627,11 +5944,20 @@ export function createCliAcpRuntime(
 			if (closed) throw new Error('The connection is closed.')
 			// The running session answers only for the model it runs on, which can lag its Pal's.
 			if (live) {
+				// Levels that are not known are asked for again each time the menu is.
+				if (live.session.reasoningEffortLevels === undefined) {
+					await live.session.rereadReasoningEffort?.()
+					if (closed) throw new Error('The connection is closed.')
+				}
 				return {
 					effortLevels: live.session.reasoningEffortLevels,
 					effortDefault: live.session.reasoningEffortDefault,
 					speedTiers,
 					...workflowsOff,
+					...unknownEffortAnswer(
+						live.session.reasoningEffortLevels,
+						live.session.reasoningEffortUnknown === 'unread',
+					),
 				}
 			}
 			const result = await (deps.describeReasoning ?? describeProviderReasoning)(
@@ -5660,6 +5986,7 @@ export function createCliAcpRuntime(
 							notice: 'Reasoning choices could not be fully established for this model.',
 						}
 					: {}),
+				...unknownEffortAnswer(result.effortLevels, result.effortUnread === true),
 			}
 		},
 		listCommands: async (requestedCwd, sessionId) => {
@@ -5670,13 +5997,17 @@ export function createCliAcpRuntime(
 			const record = sessionId ? records.get(sessionId) : undefined
 			if (record && record.cwd !== trust.cwd)
 				throw new Error('This conversation belongs to another project.')
-			const { config } = deps.resolveProjectContext(bootstrapCtx, trust.cwd)
+			const folder =
+				record?.folder ??
+				(sessionId ? (await copyOf(trust.cwd, sessionId))?.folder : undefined) ??
+				trust.cwd
+			const { config } = deps.resolveProjectContext(bootstrapCtx, folder)
 			const files = record
 				? undefined
-				: await readPluginFileSources({ config: config.plugins, cwd: trust.cwd })
+				: await readPluginFileSources({ config: config.plugins, cwd: folder })
 			return commandRows(
 				await conversationCommands({
-					cwd: trust.cwd,
+					cwd: folder,
 					skills: record?.skillsConfig ?? config.skills,
 					...pluginSourcesOn(
 						record?.session ?? {
@@ -5733,9 +6064,13 @@ export function createCliAcpRuntime(
 			const record = sessionId ? records.get(sessionId) : undefined
 			if (record && record.cwd !== trust.cwd)
 				throw new Error('This conversation belongs to another project.')
-			const projectCtx = deps.resolveProjectContext(bootstrapCtx, trust.cwd)
+			const folder =
+				record?.folder ??
+				(sessionId ? (await copyOf(trust.cwd, sessionId))?.folder : undefined) ??
+				trust.cwd
+			const projectCtx = deps.resolveProjectContext(bootstrapCtx, folder)
 			return (deps.readPlugins ?? readPluginInventory)({
-				cwd: trust.cwd,
+				cwd: folder,
 				config: projectCtx.config.plugins,
 				runtime: record?.session.plugins,
 				canChange: Boolean(
@@ -5746,7 +6081,7 @@ export function createCliAcpRuntime(
 				),
 			})
 		},
-		mcpStatus: (requestedCwd) => {
+		mcpStatus: (requestedCwd, folder) => {
 			const connected = new Set<string>()
 			const key = mcpKey(requestedCwd)
 			const pluginFailed = new Map<string, string>()
@@ -5754,6 +6089,8 @@ export function createCliAcpRuntime(
 			const connectedAs: { name: string; spec: McpServerSpec }[] = []
 			for (const record of records.values()) {
 				if (mcpKey(record.cwd) !== key) continue
+				// Another worktree's server of the same name is not this one.
+				if (folder !== undefined && mcpKey(record.folder) !== mcpKey(folder)) continue
 				for (const item of record.session.mcpFailed) ownFailed.set(item.name, item.reason)
 				const definitions = record.session.toolServerDefinitions?.()
 				for (const server of record.session.mcpStatus?.().connected ?? []) {
@@ -5779,18 +6116,20 @@ export function createCliAcpRuntime(
 				],
 			}
 		},
-		retryPluginMcpServer: (requestedCwd, name) => {
+		retryPluginMcpServer: (requestedCwd, name, folder) => {
 			const key = mcpKey(requestedCwd)
 			for (const record of records.values()) {
 				if (record.ownedPal || mcpKey(record.cwd) !== key) continue
+				if (folder !== undefined && mcpKey(record.folder) !== mcpKey(folder)) continue
 				record.pluginMcpRetries ??= new Set()
 				record.pluginMcpRetries.add(name)
 			}
 		},
-		retryMcpServer: (requestedCwd, name, spec) => {
+		retryMcpServer: (requestedCwd, name, spec, folder) => {
 			const key = mcpKey(requestedCwd)
 			for (const record of records.values()) {
 				if (record.ownedPal || mcpKey(record.cwd) !== key) continue
+				if (folder !== undefined && mcpKey(record.folder) !== mcpKey(folder)) continue
 				record.mcpRetries ??= new Map()
 				record.mcpRetries.set(name, spec)
 			}
@@ -5858,10 +6197,10 @@ export function createCliAcpRuntime(
 				// Saved: the saved value decides from here on.
 				if (save) overrides.delete(pluginIdentity(before))
 				if (enabled) {
-					const { config } = deps.resolveProjectContext(bootstrapCtx, record.cwd)
+					const { config } = deps.resolveProjectContext(bootstrapCtx, record.folder)
 					const files = await readPluginFileSources({
 						config: config.plugins,
-						cwd: record.cwd,
+						cwd: record.folder,
 						choices: overrides,
 					}).catch(() => undefined)
 					if (files)
@@ -6102,7 +6441,7 @@ export function createCliAcpRuntime(
 				reads = {
 					version: figures.version,
 					lists: await discoverContextLists({
-						cwd: record.cwd,
+						cwd: record.folder,
 						skillsConfig: record.skillsConfig,
 					}),
 					files: new Map(),
@@ -6132,7 +6471,7 @@ export function createCliAcpRuntime(
 				),
 				skills: reads.lists.skills,
 				agents: reads.lists.agents,
-				displayPath: (path) => displayPath(path, record.cwd),
+				displayPath: (path) => displayPath(path, record.folder),
 				readText: async (path) => {
 					const known = files.get(path)
 					if (known !== undefined) return known
@@ -6380,6 +6719,7 @@ export function createCliAcpRuntime(
 						record.stopLeadNews?.()
 						await record.session.close()
 					} finally {
+						await record.releaseCopy?.()
 						if (record.conversations) closeSessions(record.conversations)
 					}
 				}),
@@ -6422,6 +6762,15 @@ export function acpKernelFacts(desktop: boolean): AcpHostKernelFacts {
 const NO_BROWSER_PANE_EXTENSIONS: Readonly<Record<string, () => null>> = Object.fromEntries(
 	BROWSER_PANE_SERVED_METHODS.map((name) => [name, () => null]),
 )
+
+/**
+ * Whether the browser the next call acts in is the app's Browser pane. It is not once the pane could
+ * not be used and Namzu opened its own browser, nor where the pane is not tried at all.
+ */
+function nextActsInPane(browser: AgentSession['browser']): boolean {
+	const status = browser?.status()
+	return status?.where !== 'own' && !(status?.where === 'unknown' && status.prefersPane === false)
+}
 
 /**
  * Where the browser a paused turn waits on runs, for the app's card: a tab of its Browser pane,
@@ -6565,7 +6914,8 @@ export async function runAcpCommand(
 		return 1
 	}
 	const startExtensions = desktop && env.NAMZU_DESKTOP_SAFE_START !== '1'
-	const transport = new ServerStdioTransport()
+	const input = desktop ? oneMessagePerTurn(process.stdin) : process.stdin
+	const transport = new ServerStdioTransport(desktop ? { input } : undefined)
 	// Desktop only: how full each conversation is, and when it is being compacted.
 	// The shared bridge carries neither, so the host announces them itself.
 	let announcingUsage = true
@@ -6634,6 +6984,16 @@ export async function runAcpCommand(
 			...(paneLink ? { browserPane: paneLink } : {}),
 			...(desktop
 				? {
+						readShellTab: (sessionId, tabId, signal) =>
+							server.askClient(
+								SHELL_TAB_READ_METHOD,
+								{ sessionId, ...(tabId === undefined ? {} : { tabId }) },
+								signal,
+							),
+					}
+				: {}),
+			...(desktop
+				? {
 						observeComputer: (id: string, seen: ComputerUseObservation) =>
 							announce(COMPUTER_FRAME_NOTIFICATION, { sessionId: id, ...seen }),
 					}
@@ -6652,6 +7012,7 @@ export async function runAcpCommand(
 							if (event.type === 'turn_completed' || event.type === 'turn_failed')
 								void limitsFeed?.noteTurnEnd()
 							announceOutcome(id, event, announce)
+							announceTurnChoice(id, event, announce)
 						},
 						observeWindow: (id, tokens) => usageFeed.window(id, tokens),
 					}
@@ -6666,6 +7027,10 @@ export async function runAcpCommand(
 	const terminals: TerminalHost | undefined = desktop
 		? createTerminalHost({
 				cwd: process.cwd(),
+				copyPlaceOf: (folder) => {
+					const place = projectFolderOf(folder)
+					return place === folder ? undefined : place
+				},
 				notify: (method, params) => {
 					if (announcing) void transport.send({ jsonrpc: '2.0', method, params })
 				},
@@ -6758,13 +7123,14 @@ export async function runAcpCommand(
 		// Held open until stdin ends. The client owns the lifetime — it spawned
 		// this process — so there is no idle timeout to get wrong.
 		await new Promise<void>((resolve) => {
+			// The input the transport reads: it has ended only once every message was handed on.
 			const finish = () => {
-				process.stdin.off('end', finish)
-				process.stdin.off('close', finish)
+				input.off('end', finish)
+				input.off('close', finish)
 				resolve()
 			}
-			process.stdin.once('end', finish)
-			process.stdin.once('close', finish)
+			input.once('end', finish)
+			input.once('close', finish)
 		})
 	} finally {
 		announcing = false

@@ -12,6 +12,7 @@ import { notify } from './notify.js'
 import { plainErrorText } from './plain-error.js'
 import { FREQUENCIES, type Frequency, WEEKDAYS, cronFor, formOfWhen } from './schedule-model.js'
 import { type EditReview, reviewScheduleEdit, saveScheduleEdit } from './schedule-store.js'
+import { FieldSelect } from './ui/field-select.js'
 
 type Bridge = Partial<
 	Pick<
@@ -363,13 +364,12 @@ export function EditDialog({
 										</label>
 									))}
 								<div className="schedule-field-row">
-									<label className="schedule-field">
+									<div className="schedule-field">
 										<span>Frequency</span>
-										<select
+										<FieldSelect
+											label="Frequency"
 											value={fields.frequency}
-											onChange={(event) =>
-												set({ frequency: event.target.value as Fields['frequency'] })
-											}
+											onChange={(next) => set({ frequency: next as Fields['frequency'] })}
 										>
 											{start.frequency === WATCHING && (
 												<option value={WATCHING}>When what it watches changes</option>
@@ -379,8 +379,8 @@ export function EditDialog({
 													{item.label}
 												</option>
 											))}
-										</select>
-									</label>
+										</FieldSelect>
+									</div>
 									{fields.frequency === 'once' && (
 										<label className="schedule-field">
 											<span>Date</span>
@@ -392,19 +392,20 @@ export function EditDialog({
 										</label>
 									)}
 									{fields.frequency === 'weekly' && (
-										<label className="schedule-field">
+										<div className="schedule-field">
 											<span>Day</span>
-											<select
+											<FieldSelect
+												label="Day"
 												value={fields.weekday}
-												onChange={(event) => set({ weekday: Number(event.target.value) })}
+												onChange={(next) => set({ weekday: Number(next) })}
 											>
 												{WEEKDAYS.map((day, index) => (
 													<option key={day} value={index}>
 														{day}
 													</option>
 												))}
-											</select>
-										</label>
+											</FieldSelect>
+										</div>
 									)}
 									{!['hourly', 'custom', 'manual', WATCHING].includes(fields.frequency) && (
 										<label className="schedule-field">
@@ -432,11 +433,12 @@ export function EditDialog({
 									</label>
 								)}
 								{job.workspace !== 'none' && (
-									<label className="schedule-field">
+									<div className="schedule-field">
 										<span>Folder</span>
-										<select
+										<FieldSelect
+											label="Folder"
 											value={fields.folder}
-											onChange={(event) => void chooseFolder(event.target.value)}
+											onChange={(next) => void chooseFolder(next)}
 										>
 											{options.map((item) => (
 												<option key={item.path} value={item.path}>
@@ -446,15 +448,16 @@ export function EditDialog({
 											{api.pickFolder && (
 												<option value={FOLDER_OTHER}>Choose another folder…</option>
 											)}
-										</select>
-									</label>
+										</FieldSelect>
+									</div>
 								)}
 								{asksModel && models.length > 0 && (
-									<label className="schedule-field">
+									<div className="schedule-field">
 										<span>Model</span>
-										<select
+										<FieldSelect
+											label="Model"
 											value={fields.model}
-											onChange={(event) => set({ model: event.target.value })}
+											onChange={(next) => set({ model: next })}
 										>
 											{!start.model && <option value="">As it is</option>}
 											{models.map((item) => (
@@ -462,24 +465,25 @@ export function EditDialog({
 													{item.label}
 												</option>
 											))}
-										</select>
-									</label>
+										</FieldSelect>
+									</div>
 								)}
 								{asksModel && (
-									<label className="schedule-field">
+									<div className="schedule-field">
 										<span>Files</span>
-										<select
+										<FieldSelect
+											label="Files"
 											value={fields.access}
-											onChange={(event) => set({ access: event.target.value as Fields['access'] })}
+											onChange={(next) => set({ access: next as Fields['access'] })}
 										>
 											{!start.access && <option value="">Its own rules (unchanged)</option>}
 											<option value="read-only">Read only</option>
 											<option value="edit-in-folder">Can change files in the folder</option>
-										</select>
+										</FieldSelect>
 										{!start.access && fields.access && (
 											<small>This replaces the task’s own rules.</small>
 										)}
-									</label>
+									</div>
 								)}
 								<label className="schedule-check">
 									<input

@@ -26,6 +26,8 @@ import { readFileSync, statSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 
+import { personalFolderOf } from '../integrations/worktrees/copy-registry.js'
+
 /** The project's shared file at the top of the folder. */
 export const PROJECT_CONFIG_FILE = 'namzu.config.json'
 /** The project's shared file inside the folder's `.namzu` directory, over `namzu.config.json`. */
@@ -57,9 +59,11 @@ export function projectConfigFiles(cwd: string): readonly FolderConfigFile[] {
 
 /** Both local files, lowest first, whatever they hold. */
 export function allLocalConfigFiles(cwd: string): readonly FolderConfigFile[] {
+	// A conversation copy has none of its own unless the repository tracks them.
+	const of = (name: string) => personalFolderOf(cwd, name)
 	return [
-		file(cwd, LEGACY_LOCAL_CONFIG_FILE, 'local', true),
-		file(cwd, LOCAL_SETTINGS_FILE, 'local'),
+		file(of(LEGACY_LOCAL_CONFIG_FILE), LEGACY_LOCAL_CONFIG_FILE, 'local', true),
+		file(of(LOCAL_SETTINGS_FILE), LOCAL_SETTINGS_FILE, 'local'),
 	]
 }
 

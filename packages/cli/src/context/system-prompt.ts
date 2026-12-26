@@ -127,6 +127,17 @@ export const BROWSER_WEB_TASK_GUIDANCE = [
 export const BROWSER_PANE_WEB_TASK_GUIDANCE = `${BROWSER_WEB_TASK_GUIDANCE}\n- A page the person wants opened or shown goes to the browser tool, unless they ask for their own browser; look at what loaded, then put that tab in front of them (tabs select with show) before reporting it.`
 
 /**
+ * Added to the pane's guidance where the browser can read the tabs the person opened there, so
+ * "this page" is looked at rather than asked about.
+ */
+export const BROWSER_PERSON_TABS_GUIDANCE = [
+	'- "This page" and "here" mean the tab in front in the Browser pane: look (tabs list, then snapshot) before asking for an address.',
+	'- The person sees the same pane and may be signed in there. Their sign-ins are theirs: do not sign them out or change their credentials, and they sign in themselves.',
+	'- Never close a tab the person opened unless they ask; close your own when you no longer need them.',
+	'- Give a step that sends, deletes or pays its effect so they are asked, even when they asked for that step and the browser cannot tell from the press; that card is the confirmation, so do not also ask in chat.',
+].join('\n')
+
+/**
  * How to work the two browser tools, added to their descriptions
  * (`createBrowserTools`), so it is read when they are: sent from the start,
  * loaded by a search, or still there in a resumed conversation.

@@ -4,13 +4,13 @@ import {
 	commandHint,
 	menuAccelerator,
 } from '../shared/commands.js'
-import type { TabCommand } from '../shared/protocol.js'
+import type { TabCommand, TabMenuState } from '../shared/protocol.js'
 
 export interface TabMenuItem {
 	label: string
 	accelerator?: string
 	registerAccelerator: false
-	click: () => void
+	click: (item?: unknown, window?: unknown, event?: { triggeredByAccelerator?: boolean }) => void
 }
 
 /** The renderer owns key dispatch, including when a settings control records a chord. */
@@ -19,18 +19,35 @@ export function commandMenuKeys(
 	id: CommandId,
 	label: string,
 	overrides?: CommandShortcuts,
-	/** No window is open, so nothing else would hear the keys. */
-	windowless = false,
 ): Pick<TabMenuItem, 'label' | 'accelerator' | 'registerAccelerator'> {
 	const accelerator = menuAccelerator(id, overrides)
-	// A key that types (none of these held) stays the page's: Quick Entry may be open with no window.
-	const native = windowless && /(?:CmdOrCtrl|Ctrl|Super)\+/.test(accelerator ?? '')
-	if (platform === 'darwin' && !native) {
-		// The native menu cannot show an accelerator without registering it on this platform.
+	// A Mac cannot show a key without taking it, and one with none of these held would be taken from
+	// typing (Quick Entry may be open with no window): such a key is named beside the label.
+	if (
+		platform === 'darwin' &&
+		!/(?:CmdOrCtrl|Ctrl|Super)\+|(?:^|\+)F\d{1,2}$/.test(accelerator ?? '')
+	) {
 		const hint = commandHint(id, true, overrides)
 		return { label: hint ? `${label} (${hint})` : label, registerAccelerator: false }
 	}
 	return { label, accelerator, registerAccelerator: false }
+}
+
+/**
+ * On a Mac an item's key is a real one: the page hears it first, and what it leaves reaches the
+ * menu. While a window is open the page answers for its keys, so the menu runs only a click.
+ */
+export function unlessPageKey(run: () => void, hasWindow: () => boolean): TabMenuItem['click'] {
+	return (_item, _window, event) => {
+		if (event?.triggeredByAccelerator && hasWindow()) return
+		run()
+	}
+}
+
+const CLOSE_LABEL: Record<NonNullable<TabMenuState['close']>, string> = {
+	tab: 'Close tab',
+	conversation: 'Close conversation',
+	terminal: 'Close terminal',
 }
 
 /** The File menu's tab entries. Each one asks the focused window to run its own tab action. */
@@ -38,15 +55,29 @@ export function tabMenuItems(
 	platform: NodeJS.Platform,
 	send: (command: TabCommand) => void,
 	overrides?: CommandShortcuts,
+	state: TabMenuState = { close: 'tab', several: true },
 ): TabMenuItem[] {
-	return [
-		{ label: 'Close tab', id: 'close-tab' as const, command: 'close' as const },
-		{ label: 'Next tab', id: 'next-tab' as const, command: 'next' as const },
-		{ label: 'Previous tab', id: 'previous-tab' as const, command: 'previous' as const },
-	].map(({ label, id, command }) => ({
+	const item = (label: string, id: CommandId, command: TabCommand): TabMenuItem => ({
 		...commandMenuKeys(platform, id, label, overrides),
 		click: () => send(command),
-	}))
+	})
+	return [
+		...(state.close ? [item(CLOSE_LABEL[state.close], 'close-tab', 'close')] : []),
+		...(state.several
+			? [item('Next tab', 'next-tab', 'next'), item('Previous tab', 'previous-tab', 'previous')]
+			: []),
+	]
+}
+
+/** With nothing else to close, the window takes the key that closes a tab. */
+export function closeWindowMenuItem(
+	platform: NodeJS.Platform,
+	overrides: CommandShortcuts | undefined,
+	closesTab: boolean,
+	close: () => void,
+): TabMenuItem {
+	const id = closesTab ? 'close-window' : 'close-tab'
+	return { ...commandMenuKeys(platform, id, 'Close window', overrides), click: () => close() }
 }
 
 /** The View menu's history rows, greyed out while there is nowhere to go. */

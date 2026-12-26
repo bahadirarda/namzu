@@ -113,7 +113,7 @@ function legacyDecoder(codePage: number | undefined): HostOutputDecoder | undefi
 }
 
 /** The trailing bytes of `bytes` that start a UTF-8 character it does not finish. */
-function incompleteUtf8Tail(bytes: Buffer): Buffer {
+export function incompleteUtf8Tail(bytes: Buffer): Buffer {
 	for (let back = 1; back <= Math.min(3, bytes.length); back++) {
 		const byte = bytes[bytes.length - back] as number
 		if ((byte & 0xc0) === 0x80) continue

@@ -27,6 +27,12 @@ export const TERMINAL_METHODS = {
 	close: 'namzu/terminal/close',
 } as const
 
+/**
+ * Reads a terminal's screen without becoming one of its views. Not one of `TERMINAL_METHODS`: the
+ * application turns terminals on only when every one of those is listed.
+ */
+export const TERMINAL_SCREEN_METHOD = 'namzu/terminal/screen'
+
 export const TERMINAL_NOTIFICATIONS = {
 	data: 'namzu/terminal/data',
 	exit: 'namzu/terminal/exit',

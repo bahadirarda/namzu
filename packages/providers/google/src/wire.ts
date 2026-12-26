@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import type { ChatCompletionParams, ReasoningEffort } from '@namzu/sdk'
+import type { ChatCompletionParams, ReasoningEffort, ThinkingConfig } from '@namzu/sdk'
 import { toToolResultBlocks } from '@namzu/sdk'
 export interface Part {
 	text?: string
@@ -33,9 +33,25 @@ const THINKING_LEVELS: ReadonlyMap<string, readonly ReasoningEffort[]> = new Map
 	['gemini-3.8-flash', ['low', 'medium', 'high']],
 ])
 
-export function effortLevels(model: string): readonly ReasoningEffort[] | undefined {
+export function effortLevels(
+	model: string,
+	thinking?: ThinkingConfig,
+): readonly ReasoningEffort[] | undefined {
 	if (/^gemini-2\.5-/.test(model)) return []
-	return THINKING_LEVELS.get(model)
+	// A request made with thinking off picks a level by itself: not from a list that is assumed.
+	return (
+		THINKING_LEVELS.get(model) ??
+		(thinking?.type === 'disabled' ? undefined : newerModelLevels(model))
+	)
+}
+
+/**
+ * A general Gemini model of generation 3 or later that the table above does not name yet: the
+ * two levels every model in it takes, so that a newer one is not left without a menu.
+ */
+function newerModelLevels(model: string): readonly ReasoningEffort[] | undefined {
+	const match = /^gemini-(\d+)(?:\.\d+)?-(?:pro|flash|flash-lite)(?:-preview)?$/.exec(model)
+	return match && Number(match[1]) >= 3 ? ['low', 'high'] : undefined
 }
 export function routeFor(p: ChatCompletionParams) {
 	return p.providerRoute ?? { providerId: 'google', model: p.model, chainIndex: 0 }

@@ -113,6 +113,8 @@ export interface ScheduleIntegration {
 	prepareResume(
 		operatorMode: PermissionMode,
 		environment: ResumeEnvironment,
+		/** The resume's own: a question of it still unanswered is closed when it is stopped. */
+		signal?: AbortSignal,
 	): Promise<ScheduledResume | undefined>
 	dispose(): void
 }
@@ -285,7 +287,7 @@ export function createScheduleIntegration(deps: ScheduleIntegrationDeps): Schedu
 				return false
 			}
 		},
-		async prepareResume(operatorMode, environment) {
+		async prepareResume(operatorMode, environment, signal) {
 			const value = deps.home()
 			const sessionId = deps.sessionId()
 			if (!value || !sessionId) return undefined
@@ -295,7 +297,7 @@ export function createScheduleIntegration(deps: ScheduleIntegrationDeps): Schedu
 				operatorMode,
 				environment,
 				ask: deps.askPermission,
-				choose: deps.ask,
+				choose: (question) => deps.ask(question, signal),
 				say: deps.say,
 				config: deps.config(),
 			})

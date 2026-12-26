@@ -63,7 +63,10 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 	],
 	general: [
 		{ heading: 'When Namzu starts', ids: GENERAL_WHEN },
-		{ heading: 'Conversations', ids: ['confirm-move-conversation'] },
+		{
+			heading: 'Conversations',
+			ids: ['follow-up-behavior', 'confirm-move-conversation', 'open-files-in'],
+		},
 		{ heading: 'Region', paths: ['language', 'timeZone', 'timeFormat'] },
 	],
 	appearance: [
@@ -73,14 +76,20 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 		},
 		{
 			heading: 'Conversation',
-			ids: ['transcript-text-size', 'transcript-width', 'conversation-tabs'],
+			ids: [
+				'transcript-detail',
+				'transcript-text-size',
+				'transcript-width',
+				'conversation-tabs',
+				'spell-check',
+			],
 			paths: ['statusMarks'],
 		},
 		{
 			heading: 'Code',
 			ids: ['code-theme-light', 'code-theme-dark', 'code-font', 'code-font-size'],
 		},
-		{ heading: 'Accessibility', ids: ['motion'] },
+		{ heading: 'Accessibility', ids: ['app-zoom', 'motion', 'contrast'] },
 		{ heading: 'Popups', ids: ['auto-dismiss-popups'] },
 	],
 	'your-namzu': [
@@ -112,6 +121,8 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 				'browser-cookies',
 				'agent-browser',
 				'open-links-in-browser',
+				'browser-data',
+				'browser-allowed-sites',
 				'connected-browsers',
 			],
 			paths: [
@@ -336,8 +347,10 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 				'includeGitInstructions',
 			],
 		},
+		{ heading: 'Git', ids: ['commit-instructions', 'draft-pull-requests'] },
 		{
 			heading: 'Worktrees',
+			ids: ['worktrees-manage'],
 			paths: [
 				'attribution',
 				'worktrees.branchPrefix',
@@ -351,6 +364,7 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 	// This app's own terminal tabs. The terminal app's rows are not drawn here (see below).
 	terminal: [{ heading: 'Terminal tab', ids: ['terminal-shell', 'terminal-restore'] }],
 	keyboard: [
+		{ heading: 'Message box', ids: ['composer-enter', 'type-to-write'] },
 		{ heading: 'Command shortcuts', ids: ['command-shortcuts'] },
 		{
 			heading: 'Global shortcuts',
@@ -365,10 +379,13 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 		},
 	],
 	desktop: [
-		{ heading: 'Updates', ids: ['version', 'auto-download', 'pause-on-metered'] },
+		{
+			heading: 'Updates',
+			ids: ['version', 'auto-download', 'pause-on-metered', 'install-when-idle'],
+		},
 		{ heading: 'Startup', ids: ['run-on-startup'] },
 		{ heading: 'Keep awake', ids: ['keep-awake', 'keep-awake-working', 'keep-awake-battery'] },
-		{ heading: 'Voice', ids: ['microphone', 'voice', 'voice-input'] },
+		{ heading: 'Voice', ids: ['microphone', 'speaker', 'voice', 'voice-input'] },
 		{
 			heading: 'System',
 			ids: [
@@ -410,6 +427,14 @@ const TERMINAL_ONLY_PATHS: readonly string[] = [
 	// Goal rounds and learning by itself run only where the terminal app drives the conversation.
 	'goal.',
 	'learningGenerator.',
+	// Only the terminal app offers to keep a finished task as a skill, keeps a history of what was
+	// typed, and removes old conversations when it starts.
+	'skills.suggest',
+	'skills.suggestMinToolCalls',
+	'promptHistory',
+	'cleanupPeriodDays',
+	// The terminal app is what runs the Namzu network: this app's conversations are not on it.
+	'network.',
 ]
 
 export function actsOnlyInTerminal(path: string): boolean {
@@ -508,10 +533,12 @@ export const LEGACY_ID_WORDS: Readonly<Record<string, readonly string[]>> = {
 	'browser-cookies': ['Tools'],
 	'agent-browser': ['Tools'],
 	'open-links-in-browser': ['Tools'],
+	'browser-data': ['Tools'],
 	'always-use-bundled-node': ['Tools'],
 	'connected-browsers': ['Tools'],
 	version: ['Updates'],
 	'auto-download': ['Updates'],
+	'install-when-idle': ['Updates'],
 	'engine-delivery': ['Updates'],
 	'keep-engine': ['Updates'],
 	'plugins-manage': ['Extensions', 'Tools', 'Desktop app'],

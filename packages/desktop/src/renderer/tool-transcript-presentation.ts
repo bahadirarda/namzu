@@ -2,11 +2,11 @@ import type { ToolCallView, ToolFacts, ToolFailureReason } from '@namzu/sdk'
 import { connectorCall, connectorInput } from '../shared/connector-call.js'
 import { withScratchLabel } from '../shared/conversation-files.js'
 import { QUESTION_TOOL } from '../shared/conversation-status.js'
-import type { ProjectedToolCall, ThreadState } from '../shared/projection.js'
+import { type ProjectedToolCall, type ThreadState, threadPhase } from '../shared/projection.js'
 import { leadingMove, withFolderBeside } from '../shared/shell-folder-label.js'
 import { receiptCounts, receiptOf } from './changes-totals.js'
 import { commandTitle } from './command-title.js'
-import { type Decision, decisionReading } from './decision-model.js'
+import { type Decision, decisionReading, isDecisionTool } from './decision-model.js'
 import type { ShellCellData } from './shell-cell.js'
 import { type ThreadStep, threadRowLabel, threadStepOf } from './thread-tool-words.js'
 import { humanBytes } from './tool-output.js'
@@ -159,19 +159,21 @@ function connectorDetail(
 ): ConnectorDetail | undefined {
 	const input = connectorInput(tool.title, tool.input)
 	const output = connectorAnswer(tool, state)
-	if (!input && output === undefined) return undefined
+	// A call read back has no record of how it was called, and often none of its answer. One that
+	// never ran has no answer to lose.
+	const unsaved =
+		output === undefined && !tool.callView && (state === 'completed' || state === 'failed')
+	if (!input && output === undefined && !unsaved) return undefined
 	return {
 		...(input ? { input } : {}),
 		...(output === undefined ? {} : { output }),
-		// A call read back has no record of how it was called, and often none of its answer.
-		...(output === undefined && !tool.callView && state !== 'running' && state !== 'waiting'
-			? { unsaved: true as const }
-			: {}),
+		...(unsaved ? { unsaved: true as const } : {}),
 	}
 }
 
 const statusLabels: Record<ToolTranscriptState, string> = {
-	waiting: 'Waiting for approval',
+	// One word: what it waits for is on the card.
+	waiting: 'Waiting',
 	running: 'Running',
 	completed: 'Completed',
 	failed: 'Failed',
@@ -224,9 +226,11 @@ function toolState(thread: ThreadState, id: string, tool: ProjectedToolCall): To
 			(entry) => entry.kind === 'tool' && entry.id === id && entry.turn === thread.turn,
 		)
 	if (!active) return 'interrupted'
+	// A question or a plan put to the person has no approval of its own: the open request is it.
 	return thread.permissions.some((permission) =>
 		permission.calls.some((call) => call.id === tool.toolCallId),
-	)
+	) ||
+		(isDecisionTool(tool) && threadPhase(thread) === 'waiting')
 		? 'waiting'
 		: 'running'
 }
@@ -737,6 +741,24 @@ function searchRow(
 	}
 }
 
+/** How the engine begins the line a person reads for a call auto mode kept from running. */
+const AUTO_BLOCKED = 'Blocked by auto mode: '
+const AUTO_UNCHECKED = 'Auto mode could not check this action: '
+
+function autoModeRefusal(
+	note: string | undefined,
+	what: string,
+): { main: string; reason: string } | undefined {
+	for (const [start, lead] of [
+		[AUTO_BLOCKED, 'Auto mode blocked'],
+		[AUTO_UNCHECKED, 'Auto mode couldn’t check'],
+	] as const) {
+		if (!note?.startsWith(start)) continue
+		const why = note.slice(start.length)
+		return { main: `${lead} ${what}`, reason: `${why.charAt(0).toUpperCase()}${why.slice(1)}` }
+	}
+}
+
 function failureRow(
 	tool: ProjectedToolCall,
 	facts: Extract<ToolFacts, { kind: 'failure' }>,
@@ -755,15 +777,18 @@ function failureRow(
 				? `Blocked: ${what} needs administrator rights`
 				: `Blocked: ${what} isn’t allowed`
 		const typed = call?.kind === 'command' ? nonBlank(call.command) : undefined
-		// A fixed plain sentence per kind of refusal; the rule's own wording stays as detail.
-		const reason =
-			facts.reason === 'needs_administrator'
-				? 'It needs administrator rights, so it was stopped before it ran.'
-				: 'It was stopped before it ran, so nothing changed.'
 		const detail = nonBlank(facts.note)?.trim()
+		// Auto mode's refusal is named as its own, with why on the row. The rest get a fixed plain
+		// sentence per kind of refusal; the rule's own wording stays as detail.
+		const auto = autoModeRefusal(detail, what)
+		const reason =
+			auto?.reason ??
+			(facts.reason === 'needs_administrator'
+				? 'It needs administrator rights, so it was stopped before it ran.'
+				: 'It was stopped before it ran, so nothing changed.')
 		return {
-			label: main,
-			main,
+			label: auto?.main ?? main,
+			main: auto?.main ?? main,
 			kind: command ? 'command' : 'other',
 			refused: true,
 			...(typed ? { blockedCommand: typed.trim() } : {}),
@@ -1006,7 +1031,8 @@ function palMessageLabel(name: string, state: ToolTranscriptState): string {
 /** What the row of a question the agent put to the person says, in plain words. */
 function questionRowLabel(state: ToolTranscriptState): string {
 	const labels: Record<ToolTranscriptState, string> = {
-		waiting: 'Waiting to ask you a question',
+		// The same words as while it is asked; the status beside them says it waits.
+		waiting: 'Asking you a question',
 		running: 'Asking you a question',
 		completed: 'Asked you a question',
 		failed: 'Couldn’t ask you a question',
@@ -1028,6 +1054,8 @@ const PLAIN_TOOLS: Readonly<Record<string, PlainTool>> = {
 	shell: ['a command', 'Running a command', 'Ran a command'],
 	run_command: ['a command', 'Running a command', 'Ran a command'],
 	exec: ['a command', 'Running a command', 'Ran a command'],
+	write_stdin: ['sending terminal input', 'Sending terminal input', 'Sent terminal input'],
+	run_code: ['running code', 'Running code', 'Ran code'],
 	read: ['reading a file', 'Reading a file', 'Read a file'],
 	glob: ['listing files', 'Listing files', 'Listed files'],
 	grep: ['a search', 'Searching files', 'Searched files'],
@@ -1084,7 +1112,7 @@ function plainToolLabel(title: string | undefined, state: ToolTranscriptState): 
 	return live ? 'Using a tool' : 'Used a tool'
 }
 
-const COMMAND_TOOLS = new Set(['bash', 'powershell', 'shell', 'run_command', 'exec'])
+export const COMMAND_TOOLS = new Set(['bash', 'powershell', 'shell', 'run_command', 'exec'])
 
 /**
  * The tools that work with web pages, by what each does. Their results are plain text, which must not
@@ -1096,6 +1124,23 @@ const WEB_TOOLS: ReadonlyMap<string, 'browser' | 'page' | 'fetch'> = new Map([
 	['open_url', 'page'],
 	['web_fetch', 'fetch'],
 ])
+
+/** Reads the screen of the person's shell. Its result is that text, and it is no command. */
+const TERMINAL_READ_TOOL = 'read_terminal'
+
+function terminalReadLabel(state: ToolTranscriptState): string {
+	const labels: Record<ToolTranscriptState, string> = {
+		waiting: 'Reading terminal',
+		running: 'Reading terminal',
+		completed: 'Read terminal',
+		failed: 'Couldn’t read terminal',
+		cancelled: 'Stopped reading terminal',
+		interrupted: 'Stopped reading terminal',
+		skipped: 'Skipped reading terminal',
+		declined: 'Declined reading terminal',
+	}
+	return labels[state]
+}
 
 /** The site of a web address as a person names it; nothing for anything else. */
 function siteOf(address: string | undefined): string | undefined {
@@ -1296,18 +1341,41 @@ export function toolTranscriptPresentation(
 	const refusal =
 		facts?.kind === 'failure' &&
 		(facts.reason === 'blocked' || facts.reason === 'needs_administrator')
+	// A call auto mode kept from running says so whatever kind of step it was to be.
+	const autoStopped = facts?.kind === 'failure' && autoModeRefusal(facts.note, '') !== undefined
 	const typed =
-		!palName &&
-		!skill &&
-		!asked &&
-		!observed &&
-		view.kind !== 'diff' &&
+		(autoStopped || (!palName && !skill && !asked && !observed && view.kind !== 'diff')) &&
 		facts &&
 		!(server && facts.kind === 'failure' && !refusal)
 			? factsRow(tool, state, facts, call)
 			: undefined
+	const takeTyped = (row: NonNullable<typeof typed>): void => {
+		// The words come from typed fields; the model's receipt is not drawn.
+		label = row.label
+		kind = row.kind
+		lead = row.lead
+		file = row.file
+		main = row.main
+		tail = row.tail
+		meta = row.meta
+		verb = row.verb
+		tooltip = row.tooltip
+		body = row.body
+		shell = row.shell
+		stats = row.stats
+		operation = row.operation
+		reason = row.reason
+		reasonDetail = row.reasonDetail
+		blockedCommand = row.blockedCommand
+		refused = row.refused === true
+		detailView = undefined
+		// What it was asked stays readable under a refusal.
+		if (server && refused) connector = connectorDetail(tool, 'declined')
+	}
 	const threadStep = threadStepOf(tool.title)
-	if (threadStep) {
+	if (autoStopped && typed) {
+		takeTyped(typed)
+	} else if (threadStep) {
 		// A project chat's thread tools are never "Ran a command": each says what it did to a thread.
 		kind = 'thread'
 		label = threadRowLabel(threadStep, state)
@@ -1393,27 +1461,7 @@ export function toolTranscriptPresentation(
 			stats = receipt ? receiptCounts(receipt) : undefined
 		}
 	} else if (typed) {
-		// The words come from typed fields; the model's receipt is not drawn.
-		label = typed.label
-		kind = typed.kind
-		lead = typed.lead
-		file = typed.file
-		main = typed.main
-		tail = typed.tail
-		meta = typed.meta
-		verb = typed.verb
-		tooltip = typed.tooltip
-		body = typed.body
-		shell = typed.shell
-		stats = typed.stats
-		operation = typed.operation
-		reason = typed.reason
-		reasonDetail = typed.reasonDetail
-		blockedCommand = typed.blockedCommand
-		refused = typed.refused === true
-		detailView = undefined
-		// What it was asked stays readable under a refusal.
-		if (server && refused) connector = connectorDetail(tool, 'declined')
+		takeTyped(typed)
 	} else if (server) {
 		// A connected server's step is named for the server and the tool, not for its first argument.
 		const verbWord = state === 'running' || state === 'waiting' ? 'Using' : 'Used'
@@ -1460,6 +1508,9 @@ export function toolTranscriptPresentation(
 		tooltip = clip(firstLine(callCaption ?? caption(view) ?? ''), 200)
 		if (view.kind === 'generic' && view.label.trim() === (callCaption ?? caption(view)))
 			detailView = undefined
+	} else if (tool.title === TERMINAL_READ_TOOL) {
+		// Kept openable to what was read, and counted with the other tools, not the commands.
+		label = terminalReadLabel(state)
 	} else if (view.kind === 'terminal') {
 		kind = 'command'
 		const command =
@@ -1520,7 +1571,15 @@ export function toolTranscriptPresentation(
 		...(tail ? { tail } : {}),
 		...(stats ? { stats } : {}),
 		...(body ? { body } : {}),
-		...(shell ? { shell } : {}),
+		// A command read back from saved history kept no output: its cell says so, not "(No output)".
+		...(shell
+			? {
+					shell:
+						!tool.callView && !shell.stdout && !shell.stderr && !shell.background && !shell.notice
+							? { ...shell, unsaved: true as const }
+							: shell,
+				}
+			: {}),
 		...(reason ? { reason } : {}),
 		...(reasonDetail ? { reasonDetail } : {}),
 		...(blockedCommand ? { blockedCommand } : {}),
@@ -1529,10 +1588,10 @@ export function toolTranscriptPresentation(
 		...(subagent ? { subagent } : {}),
 		// A refusal is not a failure: the rules stopped it before it ran, so the row reads as declined.
 		state: refused && state === 'failed' ? 'declined' : state,
-		// A question waits for an answer, not for an approval: the row says so itself, with no status.
+		// A question waits for an answer, not for an approval.
 		statusLabel:
 			asked && state === 'waiting'
-				? ''
+				? 'Waiting'
 				: statusLabels[refused && state === 'failed' ? 'declined' : state],
 		...(observed && state === 'completed' ? { quietCompleted: true as const } : {}),
 		...(observed && tool.callView?.kind === 'generic' && tool.callView.label.trim()

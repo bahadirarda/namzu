@@ -10,12 +10,14 @@ import {
 	messageDigest,
 	precomputeStoreFor,
 } from '../../../../compaction/precompute.js'
+import { compactsOnServer } from '../../../../compaction/server.js'
 import { estimateMessagesTokens } from '../../../../compaction/token-estimate.js'
 import type { CompactionConfig } from '../../../../config/runtime.js'
 import { CHARS_PER_TOKEN } from '../../../../constants/limits.js'
 import { NAMZU } from '../../../../constants/telemetry/index.js'
 import type { Message } from '../../../../types/message/index.js'
 import type { IterationContext } from './context.js'
+import { serverCompactionParams } from './server-request.js'
 
 /** The message the conversation is on: the last one the person's side wrote. */
 function currentPrompt(messages: readonly Message[]): Message | undefined {
@@ -52,6 +54,8 @@ export function armPrecompute(ctx: IterationContext, input: ArmInput): boolean {
 	// A reducer owns reduction, and without a model route the extracted state
 	// is free to build at the trigger: there is nothing to prepare.
 	if (ctx.contextReducer || config.strategy === 'sliding-window') return false
+	// The service compacts at the trigger; a summary written ahead is not used.
+	if (compactsOnServer(ctx.provider, serverCompactionParams(ctx, []), config)) return false
 	const route = ctx.compactionSummaryRoute
 	const manager = ctx.workingStateManager
 	if (!route || !manager) return false

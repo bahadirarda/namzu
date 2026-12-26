@@ -61,9 +61,9 @@ export interface RecentSection {
 }
 
 /**
- * The Recents list as headed groups for the chosen view. Pinned conversations lead in their own
- * group under "date" and "folder"; "none" is one flat list with no headings (the caller leaves the
- * heading rows out when `label` is empty). `rows` arrive already in the chosen order.
+ * A list of conversations as headed groups for the chosen view; "none" is one flat list with no
+ * headings (the caller leaves the heading rows out when `label` is empty). `rows` arrive already in
+ * the chosen order. The pinned ones are a group of the sidebar's own and are not among them.
  */
 export function recentSections(
 	rows: readonly ConversationView[],
@@ -72,18 +72,15 @@ export function recentSections(
 	projects: ReadonlyMap<string, { name: string; isChat?: boolean }> = new Map(),
 ): RecentSection[] {
 	if (view.groupBy === 'none') return [{ key: 'all', label: '', rows: [...rows] }]
-	const pinned = rows.filter((item) => item.pinned)
-	const rest = rows.filter((item) => !item.pinned)
-	const lead = pinned.length > 0 ? [{ key: 'pinned', label: 'Pinned', rows: pinned }] : []
-	if (view.groupBy === 'folder') return [...lead, ...folderGroups(rest, view, projects)]
+	if (view.groupBy === 'folder') return folderGroups(rows, view, projects)
 	const days = groupByDay(
-		rest,
+		rows,
 		(item) =>
 			view.sortBy === 'created' ? conversationCreatedTime(item) : Date.parse(item.updatedAt),
 		now,
 	)
 	// Oldest first reads from the earliest day down; a name sort keeps the days as they fall.
-	return [...lead, ...(view.ascending && view.sortBy !== 'name' ? days.reverse() : days)]
+	return view.ascending && view.sortBy !== 'name' ? days.reverse() : days
 }
 
 /** One group per project folder, titled with its name; the groups follow the name direction. */

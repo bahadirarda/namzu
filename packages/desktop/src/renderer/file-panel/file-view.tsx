@@ -5,8 +5,18 @@ import {
 	getSharedHighlighter,
 } from '@pierre/diffs'
 import { CodeView, type CodeViewHandle, File } from '@pierre/diffs/react'
-import { type ReactNode, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import {
+	type ReactNode,
+	useCallback,
+	useContext,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+} from 'react'
+import { isArchivePath } from '../../shared/archive-protocol.js'
 import type { DesktopApi, ProjectFileContent } from '../../shared/protocol.js'
+import { drawnLines } from '../code-find.js'
 import { type CodePrefs, useCodePrefs } from '../code-prefs.js'
 import { CopyButton } from '../copy-button.js'
 import { DIFF_VIEW_UNSAFE_CSS } from '../diff-theme.js'
@@ -20,8 +30,20 @@ import { lineReference, referenceKey, referenceRange } from '../line-reference.j
 import type { DocumentOptions } from '../message.js'
 import { plainErrorText } from '../plain-error.js'
 import { Button } from '../ui/button.js'
+import { ArchiveView } from './archive-view.js'
+import {
+	BLAME_GUTTER_CSS,
+	BlameBar,
+	type BlameLoad,
+	markBlame,
+	useGitBlame,
+	useProjectBlame,
+} from './blame.js'
 import { FileEditor, type FileEdits } from './file-editor.js'
+import { FoundPage, useDocumentFind, useSourceFind } from './file-find.js'
 import { fileDraftKey } from './file-tabs.js'
+import { NotebookView } from './notebook-view.js'
+import { isNotebookPath, parseNotebook } from './notebook.js'
 import { baseNameOf, isMarkdownPath, relativeProjectPath } from './project-refs.js'
 
 /** Past this many lines the source is virtualised. */
@@ -105,20 +127,14 @@ function ProjectImage({
 	)
 }
 
-function DocumentView({
-	api,
-	projectId,
-	path,
-	content,
-	onOpenPath,
-}: {
-	api: DesktopApi
-	projectId: string
-	path: string
-	content: ProjectFileContent
-	onOpenPath: (path: string) => void
-}) {
-	const options = useMemo<DocumentOptions>(
+/** Links and pictures written in a file: project files open, project pictures draw, nothing else. */
+function useDocumentOptions(
+	api: DesktopApi,
+	projectId: string,
+	path: string,
+	onOpenPath: (path: string) => void,
+) {
+	return useMemo<DocumentOptions>(
 		() => ({
 			link: (href, children): ReactNode => {
 				// Web links keep the message behaviour: system browser behind a link card.
@@ -147,20 +163,91 @@ function DocumentView({
 		}),
 		[api, projectId, path, onOpenPath],
 	)
+}
+
+function DocumentView({
+	api,
+	projectId,
+	path,
+	content,
+	onOpenPath,
+}: {
+	api: DesktopApi
+	projectId: string
+	path: string
+	content: ProjectFileContent
+	onOpenPath: (path: string) => void
+}) {
+	const options = useDocumentOptions(api, projectId, path, onOpenPath)
 	const copyText = content.text ?? content.markdown ?? ''
+	const root = useRef<HTMLDivElement>(null)
+	const find = useDocumentFind(root, content.markdown ?? content.text ?? '')
 	return (
-		<DocumentPage
-			text={content.markdown ?? content.text ?? ''}
-			options={options}
-			lead={
-				<>
-					<CopyButton text={copyText} label="Copy file contents" className="file-document-copy" />
-					{content.frontmatter && content.frontmatter.length > 0 && (
-						<Metadata rows={content.frontmatter} />
-					)}
-				</>
-			}
-		/>
+		<div ref={root}>
+			{find}
+			<DocumentPage
+				text={content.markdown ?? content.text ?? ''}
+				options={options}
+				lead={
+					<>
+						<CopyButton text={copyText} label="Copy file contents" className="file-document-copy" />
+						{content.frontmatter && content.frontmatter.length > 0 && (
+							<Metadata rows={content.frontmatter} />
+						)}
+					</>
+				}
+			/>
+		</div>
+	)
+}
+
+/** A notebook read into its cells; a file that is not one stays text. */
+function NotebookFile({
+	api,
+	projectId,
+	path,
+	text,
+	dark,
+	onOpenPath,
+}: {
+	api: DesktopApi
+	projectId: string
+	path: string
+	text: string
+	dark: boolean
+	onOpenPath: (path: string) => void
+}) {
+	const documentOptions = useDocumentOptions(api, projectId, path, onOpenPath)
+	// The message link card asks for the page as soon as the pointer is over a link; an address in a
+	// notebook is only opened, and only by a click.
+	const options = useMemo<DocumentOptions>(
+		() => ({
+			...documentOptions,
+			link: (href, children) =>
+				href && /^https?:/i.test(href) ? (
+					<button
+						type="button"
+						className="document-file-link"
+						title={href}
+						onClick={() => {
+							void window.namzu?.openExternal?.(href).catch(() => {})
+						}}
+					>
+						{children}
+					</button>
+				) : (
+					documentOptions.link?.(href, children)
+				),
+		}),
+		[documentOptions],
+	)
+	const notebook = useMemo(() => parseNotebook(text), [text])
+	return notebook ? (
+		<FoundPage text={text}>
+			<NotebookView notebook={notebook} name={baseNameOf(path)} dark={dark} options={options} />
+		</FoundPage>
+	) : (
+		<SourceView path={path} text={text} dark={dark} />
 	)
 }
 
@@ -194,7 +281,15 @@ export function SourceView({
 	text,
 	dark,
 	line,
-}: { path: string; text: string; dark: boolean; line?: number }) {
+	history,
+}: {
+	path: string
+	text: string
+	dark: boolean
+	line?: number
+	/** Where each line's last change can be asked for; only a project file's lines have one. */
+	history?: { api: DesktopApi; projectId: string; revision?: string; again?: number }
+}) {
 	const themes = useCodePrefs()
 	const ready = useHighlighterReady(path, themes)
 	const lineFeedback = useContext(LineFeedback)
@@ -203,11 +298,58 @@ export function SourceView({
 	const feedback = useLineFeedback(text, target)
 	const view = useRef<CodeViewHandle<unknown, undefined>>(null)
 	const revealed = useRef<SelectedLineRange | null>(null)
-	const requested = useMemo(
-		() => (target ? referenceRange(target.reference) : line ? { start: line, end: line } : null),
-		[target, line],
+	const blameOn = useGitBlame() && Boolean(history?.api.projectBlame)
+	const blame = useProjectBlame(
+		history?.api,
+		history?.projectId ?? '',
+		path,
+		blameOn,
+		history?.revision ?? String(text.length),
+		history?.again,
 	)
+	// The line whose commit is spelled out: the last one pressed, else the one asked for.
+	const [caret, setCaret] = useState<number>()
+	// What is drawn gets its authors once they arrive, and again whenever it is redrawn.
+	const drawn = useRef(new Set<HTMLElement>())
+	const marks = useRef<BlameLoad | undefined>(undefined)
+	marks.current = blame?.load
+	const mark = useCallback((node: HTMLElement) => {
+		drawn.current.add(node)
+		markBlame(node, marks.current)
+	}, [])
+	useEffect(() => {
+		for (const node of drawn.current)
+			if (node.isConnected) markBlame(node, blame?.load)
+			else drawn.current.delete(node)
+	}, [blame?.load])
+	const press = useCallback((pressed: { lineNumber: number }) => setCaret(pressed.lineNumber), [])
 	const lines = useMemo(() => text.split('\n').length, [text])
+	const root = useRef<HTMLDivElement>(null)
+	const find = useSourceFind({
+		root,
+		text,
+		reveal: (at) => {
+			if (lines > CODE_VIEW_LINES)
+				view.current?.scrollTo({ type: 'line', id: path, lineNumber: at, align: 'center' })
+			else if (root.current) drawnLines(root.current)(at)?.scrollIntoView({ block: 'center' })
+		},
+	})
+	// Going to a line moves the caret there, so the blame bar spells out that line's commit.
+	useEffect(() => {
+		if (find.gone) setCaret(find.gone.line)
+	}, [find.gone])
+	const requested = useMemo(
+		() =>
+			// The line gone to stands marked until another place is asked for.
+			find.gone
+				? { start: find.gone.line, end: find.gone.line }
+				: target
+					? referenceRange(target.reference)
+					: line
+						? { start: line, end: line }
+						: null,
+		[target, line, find.gone],
+	)
 	const file = useMemo(() => ({ name: path, contents: text }), [path, text])
 	// Stable objects: the highlighter restarts its work when its options change identity.
 	const options = useMemo(
@@ -218,12 +360,15 @@ export function SourceView({
 			// Long lines wrap in a narrow pane, their line numbers kept beside the first row of each. A file
 			// long enough to be drawn in a virtual list keeps its lines on one row each, as it measures them so.
 			overflow: lines > CODE_VIEW_LINES ? ('scroll' as const) : ('wrap' as const),
-			unsafeCSS: DIFF_VIEW_UNSAFE_CSS,
+			unsafeCSS: blameOn ? `${DIFF_VIEW_UNSAFE_CSS}${BLAME_GUTTER_CSS}` : DIFF_VIEW_UNSAFE_CSS,
+			...(blameOn ? { onLineClick: press, onLineNumberClick: press } : {}),
 		}),
-		[dark, lines, themes],
+		[dark, lines, themes, blameOn, press],
 	)
-	const select = (range: SelectedLineRange | null) =>
+	const select = (range: SelectedLineRange | null) => {
+		if (range) setCaret(range.end)
 		feedback.onSelect(range, range ? lineReference(path, text, range) : undefined)
+	}
 	const comments = shownComments(
 		lineFeedback?.comments,
 		(item) => item.side === undefined && item.path === path,
@@ -253,13 +398,19 @@ export function SourceView({
 		enableLineSelection: feedback.enabled,
 		onLineSelected: select,
 		onPostRender: (node: HTMLElement) => {
+			mark(node)
 			if (requested && revealed.current !== requested && revealLine(node, requested))
 				revealed.current = requested
 		},
 	}
 	const viewOptions = useMemo(
-		() => ({ ...options, stickyHeaders: false, enableLineSelection: feedback.enabled }),
-		[options, feedback.enabled],
+		() => ({
+			...options,
+			stickyHeaders: false,
+			enableLineSelection: feedback.enabled,
+			onPostRender: mark,
+		}),
+		[options, feedback.enabled, mark],
 	)
 	// A virtualised item is redrawn only under a new version.
 	const version = useRef(0)
@@ -274,15 +425,26 @@ export function SourceView({
 			view.current?.scrollTo({ type: 'range', id: path, range: requested, align: 'center' })
 	}, [ready, requested, lines, path])
 	return (
-		<div className="file-source" data-virtual={lines > CODE_VIEW_LINES || undefined}>
-			<div className="file-document-copy-row sticky top-0 z-10 gap-1">
-				{waiting > 0 && (
-					<span className="line-comment-count">
-						{waiting === 1 ? '1 comment' : `${waiting} comments`} on this file, not sent yet
-					</span>
+		<div
+			ref={root}
+			className="file-source"
+			data-virtual={lines > CODE_VIEW_LINES || undefined}
+			data-blame={blameOn || undefined}
+		>
+			{find.bar}
+			<div className="file-source-head sticky top-0 z-10" data-blame={blameOn || undefined}>
+				{blame && (
+					<BlameBar load={blame.load} line={caret ?? requested?.start ?? 1} onRetry={blame.retry} />
 				)}
-				<CopyButton text={text} label="Copy file contents" />
-				{feedback.action}
+				<div className="file-document-copy-row gap-1">
+					{waiting > 0 && (
+						<span className="line-comment-count">
+							{waiting === 1 ? '1 comment' : `${waiting} comments`} on this file, not sent yet
+						</span>
+					)}
+					<CopyButton text={text} label="Copy file contents" />
+					{feedback.action}
+				</div>
 			</div>
 			{!ready ? null : lines > CODE_VIEW_LINES ? (
 				<CodeView
@@ -322,11 +484,14 @@ export function FileView({
 	onOpenInDefaultApp,
 	onShowInFolder,
 	refreshToken,
+	historyToken,
 	edits,
 }: {
 	edits: FileEdits
 	/** Changes when this preview should read the file again. */
 	refreshToken?: number
+	/** Moves when anything of the project does, a commit made in a terminal among it. */
+	historyToken?: number
 	api: DesktopApi
 	projectId: string
 	path: string
@@ -343,8 +508,9 @@ export function FileView({
 	const load = useProjectFile(api, projectId, path, (refreshToken ?? 0) + edits.refresh)
 	const draft = edits.drafts.get(fileDraftKey(projectId, path))
 	const [editing, setEditing] = useState(Boolean(draft))
+	const blameOn = useGitBlame()
 	if (draft || (editing && load.status === 'ready' && load.content.revision)) {
-		return (
+		const editor = (
 			<FileEditor
 				edits={edits}
 				projectId={projectId}
@@ -353,6 +519,13 @@ export function FileView({
 				loading={load.status === 'loading'}
 				onExit={() => setEditing(false)}
 			/>
+		)
+		// Always the same two places, so the editor is not built again when the notice comes or goes.
+		return (
+			<>
+				{blameOn && draft && api.projectBlame && <BlameBar line={1} dirty />}
+				{editor}
+			</>
 		)
 	}
 	if (load.status === 'loading')
@@ -364,6 +537,18 @@ export function FileView({
 			</p>
 		)
 	const { content } = load
+	if (isArchivePath(path) && api.readProjectArchive)
+		return (
+			<ArchiveView
+				key={path}
+				api={api}
+				projectId={projectId}
+				path={path}
+				dark={dark}
+				refreshToken={(refreshToken ?? 0) + edits.refresh}
+				onFolder={onShowInFolder}
+			/>
+		)
 	if (content.kind === 'image' && content.image)
 		return (
 			<div className="file-image">
@@ -396,7 +581,16 @@ export function FileView({
 						</Button>
 					</div>
 				)}
-				{isMarkdownPath(path) && !showSource ? (
+				{isNotebookPath(path) && !showSource ? (
+					<NotebookFile
+						api={api}
+						projectId={projectId}
+						path={path}
+						text={content.text}
+						dark={dark}
+						onOpenPath={onOpenPath}
+					/>
+				) : isMarkdownPath(path) && !showSource ? (
 					<DocumentView
 						api={api}
 						projectId={projectId}
@@ -405,7 +599,18 @@ export function FileView({
 						onOpenPath={onOpenPath}
 					/>
 				) : (
-					<SourceView path={path} text={content.text} dark={dark} line={line} />
+					<SourceView
+						path={path}
+						text={content.text}
+						dark={dark}
+						line={line}
+						history={{
+							api,
+							projectId,
+							revision: content.revision,
+							again: (historyToken ?? 0) + (refreshToken ?? 0) + edits.refresh,
+						}}
+					/>
 				)}
 			</div>
 		)

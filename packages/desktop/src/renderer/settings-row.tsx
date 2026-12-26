@@ -1,5 +1,7 @@
-import { type ReactNode, useId, useState } from 'react'
-import { type IconComponent, InfoIcon } from './icons.js'
+import { type ReactNode, createContext, useContext, useId } from 'react'
+import type { IconComponent } from './icons.js'
+import { FieldSelect } from './ui/field-select.js'
+import { Switch } from './ui/switch.js'
 
 /**
  * The rows of one group, inside one card: a rounded box with a hairline border, a faint fill and a
@@ -43,12 +45,24 @@ export function pulseRow(
 	}
 }
 
+/** Why the last change was refused, by the id of the row it was made in. */
+export const RowFailures = createContext<ReadonlyMap<string, string>>(new Map())
+
+/** The line a row says, under itself, when what was chosen in it could not be saved. */
+export function RowFailure({ id }: { id: string }) {
+	const text = useContext(RowFailures).get(id)
+	return text ? (
+		<p role="alert" className="settings-error settings-config-error">
+			{text}
+		</p>
+	) : null
+}
+
 /** One setting: its name and a line of help on the left, its control on the right. */
 export function Row({
 	id,
 	label,
 	description,
-	helpOnDemand,
 	meta,
 	children,
 	stacked,
@@ -61,8 +75,6 @@ export function Row({
 	id: string
 	label: string
 	description?: string
-	/** Only for optional explanations. Warnings, status and current values stay in view. */
-	helpOnDemand?: boolean
 	/** A second line under the description: the default, and when a change applies. */
 	meta?: string
 	children?: ReactNode
@@ -86,37 +98,13 @@ export function Row({
 }) {
 	const labelId = `setting-${id}-label`
 	const managedId = `setting-${id}-managed`
-	const helpId = useId()
-	const [expanded, setExpanded] = useState(false)
+	const refused = useContext(RowFailures).has(id)
+	const under = below || refused
 	const heading = <h3 id={labelId}>{label}</h3>
 	const copy = (
 		<div className="settings-row-copy">
-			{description && helpOnDemand ? (
-				<>
-					<div className="settings-row-title">
-						{heading}
-						<button
-							type="button"
-							className="settings-row-help"
-							aria-label={`About ${label}`}
-							title={expanded ? 'Hide details' : 'Show details'}
-							aria-controls={helpId}
-							aria-expanded={expanded}
-							onClick={() => setExpanded((open) => !open)}
-						>
-							<InfoIcon aria-hidden="true" />
-						</button>
-					</div>
-					<p id={helpId} hidden={!expanded}>
-						{description}
-					</p>
-				</>
-			) : (
-				<>
-					{heading}
-					{description && <p>{description}</p>}
-				</>
-			)}
+			{heading}
+			{description && <p>{description}</p>}
 			{meta && <p data-settings-meta>{meta}</p>}
 			{managed && (
 				<p id={managedId} data-settings-meta data-settings-managed>
@@ -135,7 +123,7 @@ export function Row({
 			id={`setting-${id}`}
 			className="settings-row"
 			data-stacked={stacked || undefined}
-			data-below={below ? '' : undefined}
+			data-below={under ? '' : undefined}
 			data-child={child || undefined}
 			data-managed={managed ? '' : undefined}
 			role={managed ? 'group' : undefined}
@@ -152,39 +140,17 @@ export function Row({
 				copy
 			)}
 			{children && <div className="settings-row-control">{children}</div>}
-			{below && <div className="settings-row-below">{below}</div>}
+			{under && (
+				<div className="settings-row-below">
+					{below}
+					<RowFailure id={id} />
+				</div>
+			)}
 		</div>
 	)
 }
 
-export function Switch({
-	label,
-	checked,
-	disabled,
-	describedBy,
-	onChange,
-}: {
-	label: string
-	checked: boolean
-	disabled?: boolean
-	/** The id of the element that explains the switch (read after its name by a screen reader). */
-	describedBy?: string
-	onChange: (value: boolean) => void
-}) {
-	return (
-		<input
-			type="checkbox"
-			role="switch"
-			className="settings-switch"
-			aria-label={label}
-			aria-checked={checked}
-			aria-describedby={describedBy}
-			checked={checked}
-			disabled={disabled}
-			onChange={(event) => onChange(event.target.checked)}
-		/>
-	)
-}
+export { Switch }
 
 /**
  * Two to four choices side by side, one of them chosen: a radio group drawn as one connected
@@ -247,14 +213,14 @@ export function SelectControl({
 	children: ReactNode
 }) {
 	return (
-		<select
-			className="settings-config-input settings-select"
-			aria-label={label}
+		<FieldSelect
+			label={label}
 			value={value}
 			disabled={disabled}
-			onChange={(event) => onChange(event.target.value)}
+			onChange={onChange}
+			className="settings-select"
 		>
 			{children}
-		</select>
+		</FieldSelect>
 	)
 }

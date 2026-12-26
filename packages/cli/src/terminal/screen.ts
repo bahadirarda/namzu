@@ -31,12 +31,18 @@ export class HeadlessScreen {
 	private parsed = 0
 	private fed = 0
 	private clipboardListener: ((data: string) => void) | undefined
+	private titleListener: (() => void) | undefined
+	private programTitle = ''
 
 	constructor(cols: number, rows: number, scrollback: number) {
 		this.serializer = new SerializeAddon()
 		this.term = new Terminal({ cols, rows, scrollback, allowProposedApi: true })
 		this.term.loadAddon(this.serializer)
 		this.cursorVisible = trackCursorVisibility(this.term)
+		this.term.onTitleChange((title) => {
+			this.programTitle = title
+			this.titleListener?.()
+		})
 		// OSC 52: the program asks for its text to reach the user's clipboard. The emulator keeps no
 		// clipboard of its own, so the request is handed to whoever listens, and consumed either way.
 		this.term.parser.registerOscHandler(52, (data) => {
@@ -52,6 +58,16 @@ export class HeadlessScreen {
 	/** Calls `listener` with the payload (`selection;base64`) of each clipboard request the program prints. */
 	onClipboard(listener: (data: string) => void): void {
 		this.clipboardListener = listener
+	}
+
+	/** The tab title the program asked for; empty until it asks, or once it gives it up. */
+	get title(): string {
+		return this.programTitle
+	}
+
+	/** Calls `listener` when the program changes its tab title. */
+	onTitle(listener: () => void): void {
+		this.titleListener = listener
 	}
 
 	get cols(): number {

@@ -1,16 +1,21 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { selectedText } from './selection-source.js'
 import { Button } from './ui/button.js'
 import './quote-selection.css'
 
 interface Offer {
 	text: string
+	/** The selection as it stood when the button was drawn. */
+	range: Range
+	/** The words are ones a comment can be kept on. */
+	commentable: boolean
 	top: number
 	left: number
 }
 
 /** What the button offers for the selection as it stands: words selected inside one `within`. */
-function offerFor(within: string, scope: Element | null): Offer | null {
+function offerFor(within: string, scope: Element | null, commentOn?: string): Offer | null {
 	const selection = window.getSelection()
 	if (!selection || selection.isCollapsed || !selection.rangeCount) return null
 	const range = selection.getRangeAt(0)
@@ -23,42 +28,54 @@ function offerFor(within: string, scope: Element | null): Offer | null {
 	if (!box || !scope?.contains(box)) return null
 	// A third click selects to the start of what follows: that end holds no words of it.
 	if (!(box.contains(range.endContainer) || range.endOffset === 0)) return null
-	const text = selection.toString().trim()
+	const text = selectedText(selection).trim()
 	const rect = range.getBoundingClientRect()
 	if (!text || rect.bottom < 0 || rect.top > window.innerHeight) return null
+	const commentable = commentOn !== undefined && box.matches(commentOn)
+	// Half the width of what is drawn, so it stays inside the window.
+	const half = commentable ? 84 : 48
 	return {
 		text,
-		left: Math.min(window.innerWidth - 48, Math.max(48, rect.left + rect.width / 2)),
+		range: range.cloneRange(),
+		commentable,
+		left: Math.min(window.innerWidth - half, Math.max(half, rect.left + rect.width / 2)),
 		top: rect.top > 48 ? rect.top - 36 : rect.bottom + 6,
 	}
 }
 
 /**
  * A "Quote" button beside a passage the person selected. Pressing it hands the words on to be
- * added to what they are writing; it never sends. Tab reaches it from a selection made with keys.
+ * added to what they are writing; it never sends. Where `onComment` is given, "Comment" stands
+ * beside it for the passages named by `commentOn`. Tab reaches them from a selection made with keys.
  */
 export function QuoteSelection({
 	scope,
 	within,
 	onQuote,
+	commentOn,
+	onComment,
 }: {
 	/** The selector of this button's own surface, around where it is drawn. */
 	scope: string
 	/** The selector of the places whose words can be quoted. */
 	within: string
 	onQuote: (text: string) => void
+	/** Among those places, the selector of the ones a comment can be kept on. */
+	commentOn?: string
+	onComment?: (text: string, range: Range) => void
 }) {
 	const [offer, setOffer] = useState<Offer | null>(null)
 	const button = useRef<HTMLButtonElement>(null)
 	const anchor = useRef<HTMLSpanElement>(null)
+	const bar = useRef<HTMLDivElement>(null)
 	useEffect(() => {
 		// While the pointer is down the selection is still being made.
 		let pressed = false
 		const read = () => {
-			if (!pressed) setOffer(offerFor(within, anchor.current?.closest(scope) ?? null))
+			if (!pressed) setOffer(offerFor(within, anchor.current?.closest(scope) ?? null, commentOn))
 		}
 		const down = (event: PointerEvent) => {
-			if (event.target === button.current) return
+			if (event.target instanceof Node && bar.current?.contains(event.target)) return
 			pressed = true
 			setOffer(null)
 		}
@@ -92,11 +109,11 @@ export function QuoteSelection({
 			window.removeEventListener('scroll', read, true)
 			window.removeEventListener('resize', read)
 		}
-	}, [within, scope])
+	}, [within, scope, commentOn])
 	const mark = <span ref={anchor} hidden />
 	if (!offer) return mark
 	const floating = createPortal(
-		<div className="quote-selection" style={{ top: offer.top, left: offer.left }}>
+		<div ref={bar} className="quote-selection" style={{ top: offer.top, left: offer.left }}>
 			<Button
 				ref={button}
 				variant="outline"
@@ -112,6 +129,21 @@ export function QuoteSelection({
 			>
 				Quote
 			</Button>
+			{onComment && offer.commentable && (
+				<Button
+					variant="outline"
+					size="sm"
+					aria-label="Comment on the selected text"
+					onMouseDown={(event) => event.preventDefault()}
+					onClick={() => {
+						onComment(offer.text, offer.range)
+						window.getSelection()?.removeAllRanges()
+						setOffer(null)
+					}}
+				>
+					Comment
+				</Button>
+			)}
 		</div>,
 		document.body,
 	)

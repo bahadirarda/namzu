@@ -277,22 +277,20 @@ describe('a search landing', () => {
 	})
 })
 
-describe('optional row help', () => {
-	it('connects the button to the hidden explanation and leaves status and managed reasons visible', () => {
+describe('row help', () => {
+	it('shows the explanation in view, with no button, beside the status and managed reasons', () => {
 		const out = html(
 			createElement(Row, {
 				id: 'colour',
 				label: 'Colour',
-				helpOnDemand: true,
 				description: 'About this colour.',
 				managed: 'Set by your administrator.',
 				badge: { text: 'After restart', sentence: 'Applies after restart.' },
 			}),
 		)
-		const helpId = out.match(/aria-controls="([^"]+)"/)?.[1]
-		expect(out).toContain('aria-label="About Colour"')
-		expect(out).toContain('aria-expanded="false"')
-		expect(out).toContain(`<p id="${helpId}" hidden="">About this colour.</p>`)
+		expect(out).not.toContain('<button')
+		expect(out).not.toContain('aria-expanded')
+		expect(out).toContain('<p>About this colour.</p>')
 		expect(out).toContain('data-settings-managed="true">Set by your administrator.</p>')
 		expect(out).toContain('data-settings-status="true">Applies after restart.</p>')
 	})

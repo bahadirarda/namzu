@@ -153,3 +153,6 @@ function firstLine(cause: unknown): string {
 	const line = text.split('\n')[0] ?? ''
 	return line.length > 200 ? `${line.slice(0, 199)}…` : line
 }
+
+/** A step the host refuses on what the page is, before anything is done. Told in its own words. */
+export class BrowserRefusedStepError extends Error {}

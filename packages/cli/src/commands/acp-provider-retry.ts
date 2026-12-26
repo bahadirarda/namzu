@@ -62,6 +62,12 @@ export function handoffFacts(handoff: {
 /** What the conversation of a waiting scheduled run says instead of offering to go on itself. */
 export const SCHEDULED_RUN_WAITS =
 	'This scheduled run is waiting for you. Answer it on its card here or on the Scheduled page.'
+/**
+ * The same wait for an older Desktop (`isOlderDesktop`), which has no card to answer it on. It reads
+ * the words "recorded decision" as a reply waiting for a decision and offers nothing to press.
+ */
+export const SCHEDULED_RUN_WAITS_OLDER_APP =
+	'This scheduled run is waiting for a recorded decision.'
 /** What it says while the scheduler's own process works on the run: the app reads it again after. */
 export const SCHEDULED_RUN_WORKS = 'This scheduled run is still working. Wait for it to finish.'
 
@@ -231,6 +237,7 @@ async function freeLeaseOfGoneHost(
 export async function readProviderRetryStatus(
 	state: CliSessionScope,
 	sessionId: string,
+	olderApp = false,
 ): Promise<ProviderRetryStatus> {
 	const id = asSessionId(sessionId)
 	const facts = await readConversationFacts(state, id)
@@ -253,7 +260,8 @@ export async function readProviderRetryStatus(
 	const pause = facts.latestPause(active.turnId)
 	if (!pause) throw new Error('This paused turn has no durable pause record.')
 	// A scheduled run goes on under its task's rules and model, never this conversation's.
-	if (waitingRunOf(state.paths.home, id)) return { notice: SCHEDULED_RUN_WAITS }
+	if (waitingRunOf(state.paths.home, id))
+		return { notice: olderApp ? SCHEDULED_RUN_WAITS_OLDER_APP : SCHEDULED_RUN_WAITS }
 	// Human decisions are not provider retries, even if another failure was recorded later.
 	const pending = facts.pendingDecisions(active.turnId)
 	const closable: Pick<ProviderRetryStatus, 'closable'> =

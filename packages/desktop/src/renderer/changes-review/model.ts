@@ -1,5 +1,6 @@
 import type { AcpSessionUpdate } from '@namzu/sdk'
 import { parseDiffFromFile } from '@pierre/diffs'
+import { isPicturePath } from '../../shared/picture.js'
 import type { ThreadState } from '../../shared/projection.js'
 import type { ProjectChangeFile } from '../../shared/protocol.js'
 import {
@@ -63,6 +64,11 @@ export interface Receipt {
 	added?: number
 	removed?: number
 	cut?: boolean
+}
+
+/** A row that is marked as not text: a changed picture is shown, so it is not one. */
+export function saysBinary(file: Pick<ReviewFile, 'path' | 'status' | 'binary'>): boolean {
+	return file.status === 'binary' || (file.binary === true && !isPicturePath(file.path))
 }
 
 /** Completed diff receipts in the order the work happened, optionally only some of them. */
@@ -150,23 +156,54 @@ export function mergeReceipts(receipts: readonly Receipt[]): ReviewFile[] {
 	return files
 }
 
+/**
+ * The first turn of the most recent reply, grouped as the conversation shows it: a turn the app
+ * started because background work ended belongs to the reply before it, unless it reports a
+ * workflow run or a message of the person's reached it. A message that never reached the engine
+ * started no reply.
+ */
+export function lastReplyStart(work: {
+	timeline?: ThreadState['timeline']
+	turns?: ThreadState['turns']
+	messages?: ThreadState['messages']
+}): number | undefined {
+	const timeline = work.timeline ?? []
+	let oldest: number | undefined
+	for (let at = timeline.length - 1; at >= 0; at--) {
+		const entry = timeline[at]
+		if (!entry) continue
+		oldest = entry.turn
+		const message = entry.kind === 'message' ? work.messages?.[entry.index] : undefined
+		if (message?.unsent) continue
+		const state = work.turns?.[entry.turn]
+		// Read backwards, so a message of the person's in such a turn is met before the turn is left.
+		if (state?.wake && !state.wakeRunId && message?.role !== 'user') continue
+		return entry.turn
+	}
+	return oldest
+}
+
 /** The files the conversation's own edits changed, one entry per path. */
 export function conversationFiles(input: {
 	tools: Record<string, Tool>
 	timeline?: ThreadState['timeline']
 	turn?: number
+	/** Only the edits of this turn and the ones after it. */
+	since?: number
 	/** Edits Undo took back; see `undoneEdits`. */
 	undone?: ReadonlySet<string>
 }): ReviewFile[] {
 	const receipts = receiptsOf(input.tools, input.timeline).filter(
 		(receipt) => !input.undone?.has(receipt.id),
 	)
+	const inScope = (turn: number) =>
+		input.turn !== undefined ? turn === input.turn : turn >= (input.since as number)
 	const turnIds =
-		input.turn === undefined
+		input.turn === undefined && input.since === undefined
 			? undefined
 			: new Set(
 					input.timeline?.flatMap((entry) =>
-						entry.kind === 'tool' && entry.turn === input.turn ? [entry.id] : [],
+						entry.kind === 'tool' && inScope(entry.turn) ? [entry.id] : [],
 					),
 				)
 	const canonical = canonicalPaths(receipts.map((receipt) => receipt.path))

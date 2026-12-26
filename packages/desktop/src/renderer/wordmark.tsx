@@ -15,12 +15,17 @@ export function WordmarkInitial() {
 		return <img className="brand-mark-image" src={brand.logo.dataUrl} alt={brand.productName} />
 	if (brand)
 		return (
-			<pre className="namzu-wordmark initial" role="img" aria-label={brand.productName}>
+			<pre
+				className="namzu-wordmark initial"
+				role="img"
+				aria-label={brand.productName}
+				tabIndex={-1}
+			>
 				{(Array.from(brand.productName)[0] ?? '').toUpperCase()}
 			</pre>
 		)
 	return (
-		<pre className="namzu-wordmark initial" role="img" aria-label="Namzu">
+		<pre className="namzu-wordmark initial" role="img" aria-label="Namzu" tabIndex={-1}>
 			{initial}
 		</pre>
 	)
@@ -49,12 +54,18 @@ export function Wordmark({ hero = false }: { hero?: boolean }) {
 				role="img"
 				aria-label={brand.productName}
 				title={brand.productName}
+				tabIndex={-1}
 			>
 				{truncateBrandName(brand.productName, hero ? 24 : 16)}
 			</pre>
 		)
 	return (
-		<pre className={`namzu-wordmark${hero ? ' hero' : ''}`} role="img" aria-label="Namzu">
+		<pre
+			className={`namzu-wordmark${hero ? ' hero' : ''}`}
+			role="img"
+			aria-label="Namzu"
+			tabIndex={-1}
+		>
 			{lettering}
 		</pre>
 	)

@@ -39,7 +39,9 @@ export function isTerminalAppChord(
 			paneFocusChord(event, mac) ||
 			commandPressed('new-terminal', event, mac, overrides, true) ||
 			commandPressed('open-settings', event, mac, overrides, true) ||
-			commandPressed('open-support-logs', event, mac, overrides, true),
+			commandPressed('open-support-logs', event, mac, overrides, true) ||
+			commandPressed('new-window', event, mac, overrides, true) ||
+			commandPressed('close-window', event, mac, overrides, true),
 	)
 }
 

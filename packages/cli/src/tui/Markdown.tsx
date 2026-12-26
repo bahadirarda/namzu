@@ -125,7 +125,7 @@ export function Markdown({
 	const shown = terminalDisplayText(text)
 	// The rest of an open code fence is read with the opener it lost.
 	const source = join === 'code' ? `${fence ?? `\`\`\`${lang ?? ''}`}\n${shown}` : shown
-	const blocks = cache.current.parse(source, join === 'text' ? 'text' : undefined)
+	const blocks = cache.current.parse(source, join === 'block' ? undefined : join)
 	const width = useContentWidth()
 	return (
 		<BlockList

@@ -1030,9 +1030,19 @@ export class DeepSeekProvider implements LLMProvider {
 						usage,
 					}
 					// A call is complete once the next one has begun: close it now, so
-					// the consumer can act on it while the reply goes on.
+					// the consumer can act on it while the reply goes on. A call the
+					// model reasoned before has that reasoning to be sent with it, which
+					// only the finished reply hands over; one it did not stands alone.
 					for (const end of toolEnds.after(toolCalls, finishReason)) {
-						yield { id: chunk.id, delta: { toolCallEnd: end } }
+						yield {
+							id: chunk.id,
+							delta: {
+								toolCallEnd: {
+									...end,
+									...(reasoningContent ? {} : { standsAlone: true as const }),
+								},
+							},
+						}
 					}
 				} catch (parseErr) {
 					if (isProviderRequestError(parseErr)) throw parseErr
@@ -1182,7 +1192,16 @@ function providerStreamError(providerId: string, payload: unknown): ProviderRequ
 			value === 'rate_limit_error' ||
 			value === 'rate_limit_exceeded',
 	)
-	return new ProviderRequestError({ kind: throttled ? 'throttle' : 'server', providerId })
+	const overloaded =
+		!throttled &&
+		[fields?.code, fields?.status, fields?.type].some(
+			(value) => value === 'overloaded_error' || value === 503 || value === 529,
+		)
+	return new ProviderRequestError({
+		kind: throttled ? 'throttle' : 'server',
+		providerId,
+		...(overloaded ? { providerCode: 'overloaded_error' } : {}),
+	})
 }
 
 /** Decode JSON SSE frames without logging parser errors or keeping the raw payload. */

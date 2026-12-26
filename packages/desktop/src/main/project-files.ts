@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, open, readFile, readdir, realpath, rename, stat, unlink } from 'node:fs/promises'
-import { basename, dirname, join, relative as relativePath, sep } from 'node:path'
+import { basename, dirname, join, relative as relativePath, resolve, sep } from 'node:path'
 import ignore from 'ignore'
 import { parseDocument } from 'yaml'
 import type {
@@ -24,6 +24,8 @@ export const INDEX_MAX_PATHS = 50_000
 export const INDEX_MAX_DEPTH = 24
 export const INDEX_BUDGET_MS = 3_000
 export const TEXT_MAX_BYTES = 2 * 1024 * 1024
+/** A notebook keeps its plots inside it, so it is read further than other text. It is not edited there. */
+export const NOTEBOOK_MAX_BYTES = 10 * 1024 * 1024
 export const IMAGE_MAX_BYTES = 4 * 1024 * 1024
 export const LINK_MAX_REFS = 200
 const PATH_MAX_LENGTH = 1_024
@@ -117,11 +119,24 @@ async function ignoreRule(
 	return text === undefined ? undefined : { base, ig: ignore().add(text) }
 }
 
+/**
+ * Where the folder's repository keeps what it shares between its work trees. In a linked worktree
+ * `.git` is a file that names the worktree's own record, and that record names the shared folder.
+ */
+async function gitCommonDir(root: string): Promise<string> {
+	const dot = join(root, '.git')
+	const named = /^gitdir:\s*(.+)$/m.exec((await readIgnoreFile(dot)) ?? '')?.[1]?.trim()
+	if (!named) return dot
+	const own = resolve(root, named)
+	const common = (await readIgnoreFile(join(own, 'commondir')))?.trim()
+	return common ? resolve(own, common) : own
+}
+
 async function rootRules(root: string, respect = true): Promise<IgnoreRule[]> {
 	const rules: IgnoreRule[] = []
 	if (!respect) return rules
 	// Lowest precedence first: a later rule overrides an earlier one, as in git.
-	const exclude = await readIgnoreFile(join(root, '.git', 'info', 'exclude'))
+	const exclude = await readIgnoreFile(join(await gitCommonDir(root), 'info', 'exclude'))
 	if (exclude !== undefined) rules.push({ base: '', ig: ignore().add(exclude) })
 	const top = await ignoreRule(root, '')
 	if (top) rules.push(top)
@@ -528,7 +543,8 @@ export class ProjectFiles {
 					image: `data:${mime};base64,${bytes.toString('base64')}`,
 				}
 			}
-			if (size > TEXT_MAX_BYTES) return { path: relative, size, kind: 'too-large' }
+			const limit = /\.ipynb$/i.test(relative) ? NOTEBOOK_MAX_BYTES : TEXT_MAX_BYTES
+			if (size > limit) return { path: relative, size, kind: 'too-large' }
 			const bytes = await readAll(handle, size)
 			let text: string
 			try {
@@ -538,7 +554,14 @@ export class ProjectFiles {
 				return { path: relative, size, kind: 'binary' }
 			}
 			const revision = `${info.mtimeMs}:${size}:${createHash('sha256').update(bytes).digest('hex')}`
-			const result: ProjectFileContent = { path: relative, size, kind: 'text', text, revision }
+			// Without a revision the file is shown and not offered for editing.
+			const result: ProjectFileContent = {
+				path: relative,
+				size,
+				kind: 'text',
+				text,
+				...(size > TEXT_MAX_BYTES ? {} : { revision }),
+			}
 			if (/\.(md|markdown)$/i.test(relative)) {
 				const split = parseFrontmatter(text)
 				if (split?.frontmatter) result.frontmatter = split.frontmatter

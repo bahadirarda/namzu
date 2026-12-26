@@ -80,6 +80,34 @@ export const STATE_KEYS: readonly StateKeyDef[] = [
 		restore: 'always',
 	},
 	{
+		// Whether files are shown with who changed each line.
+		id: 'ui.git.blame',
+		apart: true,
+		scope: 'app',
+		match: { exact: 'namzu.git-blame' },
+		maxBytes: 8,
+		restore: 'always',
+	},
+	{
+		// Whether a new conversation in this project is given a Git worktree of its own.
+		id: 'ui.worktree',
+		apart: true,
+		scope: 'project',
+		match: { prefix: 'namzu.worktree.' },
+		maxBytes: 8,
+		maxEntries: 200,
+		restore: 'always',
+	},
+	{
+		// Whether what is typed in the file panel saves itself; kept only when turned off.
+		id: 'ui.files.autoSave',
+		apart: true,
+		scope: 'app',
+		match: { exact: 'namzu.files.auto-save' },
+		maxBytes: 8,
+		restore: 'always',
+	},
+	{
 		id: 'ui.schedule.supported',
 		scope: 'app',
 		match: { exact: 'namzu.schedule-supported' },

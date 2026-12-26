@@ -48,7 +48,11 @@ export function launchApplyAtExit(
 	entry: string = fileURLToPath(new URL('../../bin.js', import.meta.url)),
 ): boolean {
 	try {
-		const child = spawnProcess(process.execPath, [entry, APPLY_AT_EXIT_FLAG], {
+		// Which certificates to trust may have been chosen on this process's command line.
+		const trust = process.execArgv.filter((flag) =>
+			/^--(no[-_])?use[-_](system|bundled|openssl)[-_]ca$/.test(flag),
+		)
+		const child = spawnProcess(process.execPath, [...trust, entry, APPLY_AT_EXIT_FLAG], {
 			detached: true,
 			stdio: 'ignore',
 			windowsHide: true,

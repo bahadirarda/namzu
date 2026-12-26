@@ -4,6 +4,7 @@
 @import "./window-inactive.css";
 @import "./menu.css";
 @import "./dialog.css";
+@import "./keyboard-focus.css";
 
 /* No coloured line for focus or selection anywhere: keyboard focus is a soft background (--focus-tint)
    set per control, and a mouse click shows nothing. */
@@ -155,6 +156,8 @@ pre {
 	--frame-cluster-count: 3;
 }
 .app {
+	/* The menu, sidebar, back and forward buttons start the title bar at the window's left edge (after the
+	   traffic lights on a Mac) and stay there whether the sidebar is open or hidden. */
 	--frame-cluster-start: var(--frame-cluster-inset);
 	--frame-cluster-width: calc(
 		var(--frame-cluster-count) *
@@ -162,22 +165,37 @@ pre {
 		(var(--frame-cluster-count) - 1) *
 		var(--frame-cluster-gap)
 	);
-	/* Where the title, or the strip of tabs, begins in the main header. */
-	--frame-header-start: calc(
+	/* The first place after those buttons, from the window's left edge: the sidebar's word starts here. */
+	--frame-cluster-end: calc(
 		var(--frame-cluster-start) +
 		var(--frame-cluster-width) +
 		var(--frame-cluster-after)
 	);
+	/* Where the main region begins: after the open sidebar, or at the window's edge. */
+	--frame-main-start: 288px;
+	/* Where the title, or the strip of tabs, begins in the main header: after the buttons or after the
+	   sidebar, whichever is further right. */
+	--frame-header-start: max(
+		var(--frame-cluster-after),
+		calc(var(--frame-cluster-end) - var(--frame-main-start))
+	);
 	position: relative;
 	display: grid;
-	/* Open, the sidebar is the left region and the rail is not drawn; collapsed, the rail is. */
+	/* Open, the sidebar is the left region; closed, it takes no room. */
 	grid-template-columns: 0 288px minmax(0, 1fr);
 	grid-template-rows: minmax(0, 1fr);
 	height: 100%;
 	transition: grid-template-columns var(--dur-base) var(--ease-out);
 }
 .app[data-sidebar-collapsed="true"] {
-	grid-template-columns: var(--frame-rail-width) 0 minmax(0, 1fr);
+	--frame-main-start: 0px;
+	grid-template-columns: 0 0 minmax(0, 1fr);
+}
+/* In full screen a Mac draws no traffic lights, so the buttons start at the window's edge as elsewhere.
+   The lights keep their size when the page is zoomed out: the system then reports their room as more of
+   the page's pixels, 4 of them past the inset at normal size. */
+:root[data-chrome-platform="darwin"]:not([data-window-full-screen]) .app {
+	--frame-cluster-start: max(var(--frame-lights-inset), env(titlebar-area-x, 0px) - 4px);
 }
 .sidebar {
 	grid-column: 2;
@@ -196,6 +214,55 @@ pre {
 	opacity: 0;
 	visibility: hidden;
 }
+/* Closed, it is out of the grid and under the title bar, ready to come over the page. */
+@media not all and (max-width: 767px) {
+	.app[data-sidebar-collapsed="true"] .sidebar:not(.open) {
+		grid-column: 1 / -1;
+		position: absolute;
+		inset: var(--frame-header-height) auto 0 0;
+		z-index: var(--z-nav);
+		transform: translateX(-4px);
+		transition: none;
+	}
+	/* Its band starts at the window's edge there, not after the title bar's buttons. */
+	.app[data-sidebar-collapsed="true"] .sidebar:not(.open) .sidebar-chrome {
+		padding-inline-start: 0;
+		transition: none;
+	}
+	.app[data-sidebar-collapsed="true"] .sidebar:not(.open) .sidebar-wordmark {
+		padding-inline-start: calc(var(--frame-row-inset) + var(--frame-row-padding));
+	}
+}
+.app .sidebar[data-floated]:not(.open) {
+	transition: opacity var(--dur-base) var(--ease-out), transform var(--dur-base) var(--ease-out),
+		visibility 0s linear var(--dur-base);
+}
+.app .sidebar.peek:not(.open) {
+	opacity: 1;
+	visibility: visible;
+	transform: none;
+	box-shadow: var(--shadow-popover);
+	transition: opacity var(--dur-base) var(--ease-out), transform var(--dur-base) var(--ease-out);
+}
+/* The pointer is near the edge: a sliver of the sidebar says what is there. */
+.sidebar-edge-hint {
+	grid-column: 1 / -1;
+	grid-row: 1;
+	position: absolute;
+	inset: var(--frame-header-height) auto 0 0;
+	width: 8px;
+	z-index: var(--z-nav);
+	background: var(--popover);
+	box-shadow: var(--shadow-popover);
+	pointer-events: none;
+	opacity: 0;
+	transform: translateX(-100%);
+	transition: opacity var(--dur-base) var(--ease-out), transform var(--dur-base) var(--ease-out);
+}
+.sidebar-edge-hint[data-shown] {
+	opacity: 1;
+	transform: none;
+}
 /* The toast viewport is a child of the pane too, and a notice from this page has to show. */
 .workspace[data-page="customize"] > :not(.customize-page, .toast-viewport) {
 	display: none;
@@ -206,10 +273,10 @@ pre {
 .workspace[data-page="projects"] > :not(.projects-page, .toast-viewport) {
 	display: none;
 }
-/* The header's left cluster sits over the main header's left end, one cluster inset from the sidebar's
-   edge (or the rail's), and is only as wide as its controls: the rest of the band is the header's own. */
+/* The header's left cluster sits at the left end of the band, over the sidebar, or over the rail and the
+   main header's start, and is only as wide as its controls: the rest of the band is the header's own. */
 .window-titlebar {
-	grid-column: 3;
+	grid-column: 1 / -1;
 	grid-row: 1;
 	align-self: start;
 	justify-self: start;
@@ -217,16 +284,10 @@ pre {
 	z-index: var(--z-titlebar);
 	height: var(--frame-header-height);
 	padding-inline-start: var(--frame-cluster-start);
+	/* Full screen moves the buttons and the title together. */
+	transition: padding-inline-start var(--dur-base) var(--ease-out);
 	color: var(--muted-foreground);
 	user-select: none;
-}
-/* The traffic lights cover the rail's width and more: with the sidebar collapsed the cluster starts
-   after them. */
-:root[data-chrome-platform="darwin"] .app[data-sidebar-collapsed="true"] {
-	--frame-cluster-start: max(
-		var(--frame-cluster-inset),
-		calc(var(--frame-lights-inset) - var(--frame-rail-width))
-	);
 }
 .window-titlebar-cluster {
 	display: flex;
@@ -257,9 +318,6 @@ pre {
 	height: 7px;
 	border-radius: 50%;
 	background: var(--warning-foreground, currentColor);
-}
-:root[data-chrome-platform="darwin"] .sidebar-chrome {
-	padding-inline-start: var(--frame-lights-inset);
 }
 .window-titlebar-item {
 	display: flex;
@@ -295,49 +353,6 @@ pre {
 	line-height: var(--leading-caption);
 	color: var(--muted-foreground);
 }
-.navigation-rail {
-	grid-column: 1;
-	grid-row: 1;
-	display: flex;
-	flex-direction: column;
-	align-items: center;
-	gap: 0;
-	padding: 0;
-	background: var(--sidebar);
-	/* The collapsed sidebar: the same one line divides it from the conversation. */
-	border-right: 1px solid var(--sidebar-border);
-	min-width: 0;
-	overflow: hidden;
-	z-index: var(--z-rail);
-}
-/* The rail has the sidebar's two bands: the header band above and the foot under a line. A button
-   that sits in a band is the frame's 28px control; the update button between them keeps the rail's own 32px. */
-.rail-band,
-.rail-foot {
-	display: flex;
-	flex: none;
-	align-items: center;
-	justify-content: center;
-	box-sizing: border-box;
-	width: 100%;
-	/* The rail's own line takes 1px of its width: the buttons are centred on the rest. */
-	padding-inline-start: 1px;
-}
-.rail-band {
-	height: var(--frame-header-height);
-}
-:root[data-chrome-platform="darwin"] .rail-band {
-	/* Reserve Home's row below the traffic lights before laying out the rest of the stack. */
-	margin-block-end: var(--frame-foot-button);
-}
-:root[data-chrome-platform="darwin"] .rail-band > .rail-button {
-	/* The traffic lights are drawn over the band: the button moves to the first row under it. */
-	top: calc(var(--frame-header-height) - var(--frame-row-first) / 2);
-}
-.rail-foot {
-	height: var(--frame-foot-height);
-	border-top: 1px solid var(--sidebar-border);
-}
 .rail-button {
 	position: relative;
 	width: var(--frame-rail-button);
@@ -347,7 +362,7 @@ pre {
 	transition: background-color var(--dur-quick) var(--ease-out), color var(--dur-quick)
 		var(--ease-out), transform var(--dur-quick) var(--ease-out);
 }
-:is(.rail-band, .rail-foot, .sidebar-foot) > .rail-button {
+.sidebar-foot > .rail-button {
 	width: var(--frame-foot-button);
 	height: var(--frame-foot-button);
 }
@@ -362,39 +377,19 @@ pre {
 	background: var(--sidebar-row-active);
 	color: var(--foreground);
 }
-.rail-spacer {
-	flex: 1;
-}
-/* Above the foot's line in the collapsed rail: the update and extension buttons, one per row, centred
-   like the foot's button and spaced like the sidebar's rows. */
-.rail-stack {
-	display: flex;
-	flex: none;
-	flex-direction: column;
-	align-items: center;
-	gap: 4px;
-	box-sizing: border-box;
-	width: 100%;
-	padding-block: 4px;
-	padding-inline-start: 1px;
-}
-.rail-stack:empty {
-	display: none;
-}
-.rail-stack > .rail-button {
-	width: var(--frame-foot-button);
-	height: var(--frame-foot-button);
-}
-/* The rail's controls while the sidebar is open: Settings, and the update button when there is one. */
+/* The controls under the list: Settings and what else belongs there. */
 .sidebar-foot {
 	display: flex;
 	flex: none;
 	align-items: center;
 	gap: 4px;
 	box-sizing: border-box;
-	height: var(--frame-foot-height);
+	/* More buttons than one line holds, as extensions can bring, go to a second. */
+	flex-wrap: wrap;
+	align-content: center;
+	min-height: var(--frame-foot-height);
 	/* The line, 8, the button, 8: the first button's icon is centred on the column the rows' icons are on. */
-	padding: 0 var(--frame-row-inset) 0 var(--frame-foot-start);
+	padding: 4px var(--frame-row-inset) 4px var(--frame-foot-start);
 	/* A hairline above the foot; border-box keeps it inside the foot's height. */
 	border-top: 1px solid var(--sidebar-border);
 }
@@ -436,10 +431,20 @@ pre {
 		margin-inline-start: -12px;
 	}
 }
-:root[data-chrome-platform="darwin"] .sidebar-wordmark {
-	/* The traffic lights' inset is the band's padding; the word starts one gap after it. */
-	padding-inline-start: 12px;
-	margin-inline-start: 0;
+@media not all and (max-width: 767px) {
+	/* The docked sidebar's band begins with the header's buttons: the word, or a pack's picture, follows them. */
+	.app .sidebar-chrome {
+		padding-inline-start: var(--frame-cluster-end);
+		/* With the buttons, when full screen moves them. */
+		transition: padding-inline-start var(--dur-base) var(--ease-out);
+	}
+	.app .sidebar-wordmark {
+		padding-inline-start: 0;
+	}
+	.app .sidebar-wordmark-image {
+		max-width: min(160px, 100%);
+		margin-inline-start: 0;
+	}
 }
 .sidebar-section-title {
 	/* The band, its room above and below and the text's start are the frame's: the text starts on the
@@ -702,6 +707,8 @@ pre {
 	   and from the window's own buttons where those are drawn over the band. */
 	padding-left: var(--frame-header-start);
 	padding-right: calc(var(--frame-bar-inset) + var(--frame-controls-inset));
+	/* In step with the column, so the title never passes under the buttons while the sidebar moves. */
+	transition: padding-left var(--dur-base) var(--ease-out);
 	/* The hairline is drawn inside the header's height, so it never changes it. */
 	box-shadow: inset 0 -1px 0 var(--border);
 }
@@ -763,16 +770,23 @@ pre {
 	min-width: 0;
 	min-height: 0;
 }
-/* The transcript's text column keeps 42px on each side of a pane up to 600px, and the gutter grows from there to
-   58px at 640px, so a wider pane never gives a narrower column. */
+/* The text column keeps --turn-gutter-narrow on each side of a pane up to 560px, and the gutter grows from
+   there to --turn-gutter at 600px, so a wider pane never gives a narrower column. */
 .transcript {
 	--turn-side: clamp(
 		var(--turn-gutter-narrow),
 		var(--turn-gutter-narrow) +
-		(100cqw - 600px) *
+		(100cqw - 560px) *
 		0.4,
 		var(--turn-gutter)
 	);
+}
+/* A pane, a side chat, the computer's screen or a Pal's profile beside the conversation: the column stands
+   further in from the edges it now shares. */
+.workspace:is([data-panes-drawn], [data-side-chat], [data-computer-chat]),
+.chat-stage[data-pal-context="true"]:not(:has(> .pal-context-card[data-compact="true"])) {
+	--turn-gutter: var(--turn-gutter-beside);
+	--turn-gutter-narrow: var(--turn-gutter-beside-narrow);
 }
 .chat-stage[data-pal-context="true"] {
 	/* Keep the profile beside the conversation, including narrower desktop panes.
@@ -796,6 +810,8 @@ pre {
 	/* The scrollbar's lane is on both edges, so the column below is centred on the pane's axis, which is the
 	   input box's. */
 	padding: var(--turn-top) 0 calc(var(--composer-height, 200px) + 16px);
+	/* A message brought into view stops above the box, not under it. */
+	scroll-padding-bottom: calc(var(--composer-height, 200px) + 16px);
 	transition: padding-right var(--dur-base) var(--ease-out);
 }
 .composer-wrap > div {
@@ -900,9 +916,9 @@ pre {
 .composer-input {
 	display: block;
 }
-/* While a card is above the box the draft stops much sooner, so the card stays in the window. */
+/* While a card is above the box the draft stops much sooner, so the card stays in its pane. */
 [data-box-holds] {
-	--box-text-cap: calc(25vh - 4rem);
+	--box-text-cap: calc(var(--pane-height, 100vh) * 0.25 - 4rem);
 }
 .composer-input textarea {
 	display: block;
@@ -963,6 +979,22 @@ pre {
 }
 .notice {
 	margin: 12px 0;
+}
+.render-failed {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 8px;
+	margin: 12px 0;
+	padding: 12px 16px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-card);
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	line-height: var(--leading-caption);
+}
+.render-failed p {
+	margin: 0;
 }
 .stopped-continue {
 	display: flex;
@@ -1025,7 +1057,8 @@ pre {
 	line-height: var(--leading-reading);
 }
 .working-label,
-.tool.active > .tool-trigger .tool-label {
+.tool.active > .tool-trigger .tool-label,
+.activity-trigger[data-shimmer] .transcript-phase-text {
 	background-image: linear-gradient(
 		105deg,
 		var(--muted-foreground) 35%,
@@ -1036,6 +1069,19 @@ pre {
 	background-clip: text;
 	color: transparent;
 	animation: working-shine 2.2s linear infinite;
+}
+/* A command or path being checked stays on the row's one line, cut at its end; the time stays whole. */
+.working[data-subject] .working-label {
+	grid-template-columns: minmax(0, 1fr);
+	min-width: 0;
+}
+.working[data-subject] .transcript-phase-text {
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+.working[data-subject] .working-elapsed {
+	flex: none;
 }
 .working.waiting .working-label {
 	background: none;
@@ -1436,17 +1482,17 @@ pre {
 @media (max-width: 767px) {
 	.app,
 	.app[data-sidebar-collapsed="true"] {
-		grid-template-columns: var(--frame-rail-width) 0 minmax(0, 1fr);
+		--frame-main-start: 0px;
+		grid-template-columns: 0 0 minmax(0, 1fr);
 	}
 	.sidebar {
 		/* Placed over the whole grid, not in the wide layout's second column: an absolute box takes its
-		   grid area as its containing block, and that column starts one rail's width in, which pushed
-		   the overlay a rail's width too far from the window's edge. */
+		   grid area as its containing block. */
 		grid-column: 1 / -1;
 		position: absolute;
 		/* The overlay starts under the header band, so the band's menu, toggle, back, forward and title
 		   stay in sight and in reach while it is open. */
-		inset: var(--frame-header-height) auto 0 var(--frame-rail-width);
+		inset: var(--frame-header-height) auto 0 0;
 		width: min(288px, calc(100vw - 64px));
 		z-index: var(--z-nav);
 		visibility: hidden;
@@ -1458,10 +1504,6 @@ pre {
 		transform: none;
 		opacity: 1;
 	}
-	/* The overlay opens beside the rail, which stays drawn here, so the foot would repeat it. */
-	.sidebar-foot {
-		display: none;
-	}
 	.sidebar-close,
 	.sidebar-open-control {
 		display: inline-flex;
@@ -1472,7 +1514,7 @@ pre {
 	.scrim {
 		display: block;
 		position: fixed;
-		inset: var(--frame-header-height) 0 0 var(--frame-rail-width);
+		inset: var(--frame-header-height) 0 0 0;
 		z-index: var(--z-scrim-nav);
 		background: rgb(0 0 0 / 45%);
 	}
@@ -1497,6 +1539,7 @@ pre {
 		scroll-behavior: auto !important;
 	}
 	:root:not([data-motion="full"]) .tool.active > .tool-trigger .tool-label,
+	:root:not([data-motion="full"]) .activity-trigger[data-shimmer] .transcript-phase-text,
 	:root:not([data-motion="full"]) .working-label {
 		background: none;
 		color: var(--foreground);
@@ -1510,9 +1553,10 @@ pre {
 	margin-bottom: 0;
 }
 
-/* A rule between parts is a divider like any other, not a line in the text's own colour. */
+/* A rule between parts is a divider, not a line in the text's own colour, and stops short of both ends. */
 .chat-markdown hr {
-	border-top-color: var(--border);
+	border-top-color: var(--reply-line);
+	margin-inline: 0.375em;
 }
 
 .chat-markdown p,
@@ -1619,6 +1663,55 @@ pre {
 	vertical-align: middle;
 }
 
+/* A task that is done, and words struck through, step back. */
+.chat-markdown del,
+.chat-markdown li.task-list-item:has(> input[type="checkbox"]:checked),
+.chat-markdown li.task-list-item:has(> p:first-child > input[type="checkbox"]:checked) {
+	color: var(--contrast-muted-foreground);
+	text-decoration-line: line-through;
+	text-decoration-color: color-mix(in srgb, currentColor 60%, transparent);
+}
+/* Links and words written as code step back with the rest. */
+.chat-markdown del a:not(.chat-markdown-file-link),
+.chat-markdown
+	li.task-list-item:has(> input[type="checkbox"]:checked)
+	> a:not(.chat-markdown-file-link),
+.chat-markdown
+	li.task-list-item:has(> input[type="checkbox"]:checked)
+	> :not(ul, ol)
+	a:not(.chat-markdown-file-link),
+.chat-markdown
+	li.task-list-item:has(> p:first-child > input[type="checkbox"]:checked)
+	> :not(ul, ol)
+	a:not(.chat-markdown-file-link),
+.chat-markdown del .message-file-link,
+.chat-markdown li.task-list-item:has(> input[type="checkbox"]:checked) > .message-file-link,
+.chat-markdown
+	li.task-list-item:has(> input[type="checkbox"]:checked)
+	> :not(ul, ol)
+	.message-file-link,
+.chat-markdown
+	li.task-list-item:has(> p:first-child > input[type="checkbox"]:checked)
+	> :not(ul, ol)
+	.message-file-link,
+.chat-markdown del code:not(pre code),
+.chat-markdown li.task-list-item:has(> input[type="checkbox"]:checked) code:not(pre code),
+.chat-markdown
+	li.task-list-item:has(> p:first-child > input[type="checkbox"]:checked)
+	code:not(pre code) {
+	color: inherit;
+}
+/* A list under a done task has its own state: a box of its own stops the line from running on into it. */
+.chat-markdown li.task-list-item:has(> input[type="checkbox"]:checked) > :is(ul, ol),
+.chat-markdown
+	li.task-list-item:has(> p:first-child > input[type="checkbox"]:checked)
+	> :is(ul, ol) {
+	display: inline-block;
+	width: 100%;
+	vertical-align: top;
+	color: var(--foreground);
+}
+
 /* Markdown assumes inline images — GitHub comments lay button images out in a row — and the
    Tailwind preflight's block-level img would stack them one per line. */
 .chat-markdown img {
@@ -1629,28 +1722,31 @@ pre {
 	text-decoration: none;
 }
 
-/* File links are Chips and own their color and focus ring. */
+/* File links are Chips and own their color and focus ring. A link's line is faint at rest and whole
+   under the pointer or the keyboard. */
 .chat-markdown a:not(.chat-markdown-file-link) {
 	color: var(--primary);
+	text-decoration-line: underline;
+	text-decoration-thickness: 1px;
+	text-underline-offset: 3px;
+	text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
+	transition: text-decoration-color 60ms;
 }
 
-.chat-markdown a:not(.chat-markdown-file-link):hover,
-.chat-markdown a:not(.chat-markdown-file-link):focus-visible {
-	background-image: radial-gradient(circle, currentcolor 0.75px, transparent 1px);
-	background-position: left bottom;
-	background-repeat: repeat-x;
-	background-size: 4px 2px;
+.chat-markdown a:not(.chat-markdown-file-link):is(:hover, :focus-visible) {
+	text-decoration-color: currentColor;
 }
 
 .chat-markdown blockquote {
-	border-inline-start: 2px solid var(--border);
-	padding-inline-start: 0.8rem;
+	border-inline-start: 4px solid var(--reply-line);
+	margin-inline-start: 7.5px;
+	padding-inline-start: 15px;
 	color: var(--contrast-muted-foreground);
 }
 
 .chat-markdown section[data-footnotes] {
 	margin-top: 1.25rem;
-	border-top: 1px solid var(--border);
+	border-top: 1px solid var(--reply-line);
 	padding-top: 0.75rem;
 	color: var(--contrast-muted-foreground);
 	font-size: var(--text-caption);
@@ -1663,6 +1759,11 @@ pre {
 
 .chat-markdown section[data-footnotes] li + li {
 	margin-top: 0.35rem;
+}
+
+/* A note's own paragraph adds no air: the space under the rule is the section's. */
+.chat-markdown section[data-footnotes] li > p {
+	margin-block: 0;
 }
 
 .chat-markdown a[data-footnote-ref],
@@ -1678,9 +1779,14 @@ pre {
 	font-weight: var(--weight-strong);
 }
 
+.chat-markdown a[data-footnote-ref]:focus-visible,
+.chat-markdown a[data-footnote-backref]:focus-visible {
+	background-color: var(--focus-tint);
+}
+
 .chat-markdown :not(pre) > code {
 	border-radius: var(--radius-code);
-	background: var(--muted);
+	background: var(--reply-code-fill);
 	padding: 1px 4px;
 	color: var(--contrast-foreground);
 	font-size: 0.9em;
@@ -1693,7 +1799,7 @@ pre {
 /* A chip that opens a file has no border to say so: it keeps its underline on hover and takes a deeper fill. */
 .chat-markdown :not(pre) > code:has(.message-file-link:hover),
 .chat-markdown :not(pre) > code:has(.message-file-link:focus-visible) {
-	background: color-mix(in srgb, var(--foreground) 10%, var(--muted));
+	background: color-mix(in srgb, var(--foreground) 12%, transparent);
 }
 
 .chat-markdown pre {
@@ -1713,73 +1819,91 @@ pre {
 	padding: 0;
 }
 
-/* The row that names a block's language: quiet, with no rule under it. */
-.chat-markdown .chat-markdown-codeblock-header {
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	gap: 8px;
-	min-height: 33px;
-	padding: 5px 8px 0 14px;
-	color: var(--muted-foreground);
-}
+/* A block of code is a compact box on a light ground: as wide as its code, at least 318 or the whole
+   row, and never wider than the row. It has no row of its own for the language or the buttons. */
 .chat-markdown .chat-markdown-codeblock {
+	--code-actions-room: 57px;
 	position: relative;
-	min-width: 0;
+	width: fit-content;
+	min-width: min(100%, 318px);
 	max-width: 100%;
 	margin: 0.65rem 0;
-	overflow: hidden;
+	/* Clipped, not hidden: a hidden overflow would make the box a scroller and the buttons could not
+	   stay in view. */
+	overflow: clip;
 	border: 1px solid var(--border);
-	border-radius: var(--radius-card);
-	background: var(--code-background);
+	border-radius: var(--radius-control);
+	background: color-mix(in srgb, var(--foreground) 5%, transparent);
 }
-/* Every block sits on the surface of diffs and file views, whose colours are chosen for it in either
-   window mode. A block still plain (the open end of a streaming reply, an unknown language) uses the
-   same surface, so nothing jumps when its colours arrive. */
-/* One line box for the block and the code in it, whatever size the text around them reads at. */
-.chat-markdown .chat-markdown-codeblock pre {
-	padding: 12px 14px;
-	color: var(--code-foreground);
-	font-size: var(--font-size-code);
-	line-height: var(--leading-code);
+/* A third button, to run the line, takes its own room. */
+.chat-markdown .chat-markdown-codeblock[data-run] {
+	--code-actions-room: 83px;
 }
-
-.chat-markdown .chat-markdown-codeblock-language {
-	min-width: 0;
-	overflow: hidden;
-	font-family: var(--font-sans);
-	font-size: var(--text-caption);
-	line-height: var(--leading-caption);
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-
+/* A block still plain (the open end of a streaming reply, an unknown language) uses the same ground, so
+   nothing jumps when its colours arrive. One line box for the block and the code in it, whatever size
+   the text around them reads at. */
 .chat-markdown .chat-markdown-codeblock pre {
 	margin: 0;
 	border: none;
 	border-radius: 0;
 	background: transparent;
+	padding: 12px 0 12px calc(10px + 1ch);
+	color: var(--code-foreground);
+	font-size: var(--font-size-code);
+	line-height: var(--leading-code);
 }
-
+/* Wrapped code stops short of the buttons on every line and of the name on the first. */
 .chat-markdown .chat-markdown-codeblock[data-wrap="true"] pre {
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
+	padding-inline-end: calc(var(--code-actions-room) + 1ch);
+}
+.chat-markdown .chat-markdown-codeblock[data-wrap="true"] pre::before {
+	content: "";
+	float: right;
+	width: var(--code-label-room, 0px);
+	height: 1lh;
+}
+/* Unwrapped code scrolls inside a box that ends before them, so they never lie on a letter. */
+.chat-markdown .chat-markdown-codeblock:not([data-wrap]) pre {
+	margin-inline-end: calc(var(--code-actions-room) + var(--code-label-room, 0px));
+}
+.chat-markdown-codeblock-corner {
+	position: absolute;
+	inset-block: 0;
+	inset-inline-end: 7px;
+	display: flex;
+	align-items: flex-start;
+	padding-block: 5px 2px;
+	pointer-events: none;
+}
+/* A one-line block has them centred on its line. */
+.chat-markdown-codeblock[data-lines="1"] > .chat-markdown-codeblock-corner {
+	padding-block-start: calc(var(--leading-code) / 2);
+}
+.chat-markdown .chat-markdown-codeblock-language {
+	max-width: 20ch;
+	overflow: hidden;
+	padding-inline-end: 3px;
+	color: var(--muted-foreground);
+	font-family: var(--font-sans);
+	font-size: var(--text-caption);
+	line-height: 24px;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	user-select: none;
 }
 .chat-markdown-codeblock-actions {
+	position: sticky;
+	top: 5px;
 	display: flex;
 	align-items: center;
 	gap: 2px;
+	pointer-events: auto;
 }
-/* With no name row the buttons stand over the top end of the code, and the code stops before them: the
-   block scrolls or wraps short of them, so they never lie on a letter. */
-.chat-markdown-codeblock > .chat-markdown-codeblock-actions {
-	position: absolute;
-	top: 7px;
-	inset-inline-end: 7px;
-}
-.chat-markdown .chat-markdown-codeblock:has(> .chat-markdown-codeblock-actions) pre {
-	margin-inline-end: 60px;
-	padding-inline-end: 0;
+/* The conversation's own space over its first line does not count: they stay at its very top. */
+.transcript .chat-markdown-codeblock-actions {
+	top: calc(5px - var(--turn-top));
 }
 /* Wrapping is on unless turned off, so at rest the toggle is as quiet as Copy beside it; what it is
    set to is filled in under the pointer or the keyboard. */
@@ -1826,7 +1950,7 @@ pre {
 }
 
 .chat-markdown thead th {
-	border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+	border-bottom: 1px solid var(--reply-line);
 	padding-block: 0.55rem;
 	font-weight: var(--weight-control);
 	white-space: nowrap;
@@ -1838,7 +1962,7 @@ pre {
 }
 
 .chat-markdown tbody td {
-	border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+	border-bottom: 1px solid var(--reply-line);
 }
 .chat-markdown tbody tr:last-child td {
 	border-bottom: 0;

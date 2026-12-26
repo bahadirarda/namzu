@@ -1,11 +1,8 @@
 /* The Group and sort button on the Recents heading and its popover. The rows are the shared menu
-   rows (menu.css); only the popup's width and the notes are set here. */
+   rows (menu.css); only the popup's width and the note are set here. Its size is the row controls'
+   (sidebar-navigation.css). */
 .sidebar-recents-head .sidebar-group-sort-trigger {
 	flex: none;
-	width: var(--frame-row-action);
-	height: var(--frame-row-action);
-	min-width: var(--frame-row-action);
-	min-height: var(--frame-row-action);
 	color: var(--sidebar-muted-foreground);
 }
 .sidebar-recents-head .sidebar-group-sort-trigger[data-changed],
@@ -37,9 +34,6 @@
 .sidebar-group-sort-row:hover:not(:disabled),
 .sidebar-group-sort-row:focus-visible {
 	background: var(--menu-highlight);
-}
-.sidebar-group-sort-row:disabled {
-	opacity: 0.45;
 }
 .sidebar-group-sort-note {
 	margin: 0;

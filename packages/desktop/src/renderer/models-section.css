@@ -162,11 +162,20 @@
 	display: block;
 }
 
-.custom-endpoint-fields :is(input:not([type="checkbox"]), select, textarea) {
+.custom-endpoint-fields :is(input:not([type="checkbox"]), textarea) {
 	display: block;
 	width: 100%;
 	background: var(--background);
 	border: 1px solid var(--border);
 	border-radius: var(--radius-control);
 	padding: 4px 8px;
+}
+.custom-endpoint-fields input:not([type="checkbox"]) {
+	box-sizing: border-box;
+	height: var(--settings-control-height);
+	padding-block: 0;
+}
+.custom-endpoint-fields .field-select {
+	display: flex;
+	width: 100%;
 }

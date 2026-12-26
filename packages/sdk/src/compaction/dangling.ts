@@ -286,6 +286,13 @@ export interface ToolHistoryRepairOptions {
 	readonly neverRan?: ReadonlySet<string>
 }
 
+/** What is said of a call that started and left no result to trust. */
+export const UNKNOWN_OUTCOME_ADVICE =
+	'Its outcome is unknown. Retry only if the tool is read-only or idempotent; otherwise verify external state or ask the user before retrying.'
+
+/** The same, for a call that was stopped while it could already have been changing things. */
+export const STOPPED_CALL_ADVICE = `It may have taken effect in part or in full. ${UNKNOWN_OUTCOME_ADVICE}`
+
 function unknownOutcomeResult(
 	call: ToolCall,
 	assistant: AssistantMessage,
@@ -306,7 +313,7 @@ function unknownOutcomeResult(
 		toolCallId: call.id,
 		isError: true,
 		outcome: 'interrupted',
-		content: `Tool execution was interrupted and no durable result is available for \`${call.function.name}\`. Its outcome is unknown. Retry only if the tool is read-only or idempotent; otherwise verify external state or ask the user before retrying.`,
+		content: `Tool execution was interrupted and no durable result is available for \`${call.function.name}\`. ${UNKNOWN_OUTCOME_ADVICE}`,
 		...(assistant.timestamp !== undefined ? { timestamp: assistant.timestamp } : {}),
 	}
 }

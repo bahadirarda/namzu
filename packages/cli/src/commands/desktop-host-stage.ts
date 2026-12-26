@@ -38,7 +38,9 @@ import {
 	decodeText,
 	parseNumstat,
 	projectPathSegments,
+	readWorkingPicture,
 } from './desktop-host-changes.js'
+import { PICTURE_MAX_BYTES, isPicturePath, pictureDiff } from './desktop-host-picture.js'
 
 export const INDEX_CHANGES_METHOD = 'namzu/project/index-changes'
 export const INDEX_DIFF_METHOD = 'namzu/project/index-diff'
@@ -332,7 +334,7 @@ export async function indexChanges(cwd: string, scope: ChangeScope): Promise<Ind
 		const status: ProjectChangeStatus =
 			entry.letter === 'R'
 				? 'renamed'
-				: row?.binary
+				: row?.binary && !isPicturePath(path)
 					? 'binary'
 					: entry.letter === 'A'
 						? 'added'
@@ -384,7 +386,10 @@ export async function indexChanges(cwd: string, scope: ChangeScope): Promise<Ind
 }
 
 /** The bytes of a working file (a link's are its target), or nothing where there is no file. */
-async function readWorking(absolute: string): Promise<{ bytes: Buffer | null; tooLarge: boolean }> {
+async function readWorking(
+	absolute: string,
+	max = DIFF_TEXT_MAX_BYTES,
+): Promise<{ bytes: Buffer | null; tooLarge: boolean }> {
 	let stats: Awaited<ReturnType<typeof lstat>>
 	try {
 		stats = await lstat(absolute)
@@ -394,7 +399,7 @@ async function readWorking(absolute: string): Promise<{ bytes: Buffer | null; to
 	if (stats.isSymbolicLink())
 		return { bytes: Buffer.from(await readlink(absolute)), tooLarge: false }
 	if (!stats.isFile()) return { bytes: null, tooLarge: false }
-	if (stats.size > DIFF_TEXT_MAX_BYTES) return { bytes: null, tooLarge: true }
+	if (stats.size > max) return { bytes: null, tooLarge: true }
 	const handle = await open(absolute, 'r')
 	try {
 		return { bytes: await handle.readFile(), tooLarge: false }
@@ -409,18 +414,31 @@ async function readStored(
 	path: string,
 	mode: string,
 	sha: string,
+	max = DIFF_TEXT_MAX_BYTES,
+	/** As Git holds it: no filter runs, so nothing is fetched from where a filter keeps files. */
+	raw = false,
 ): Promise<{ bytes: Buffer | null; tooLarge: boolean }> {
 	if (mode === '000000') return { bytes: null, tooLarge: false }
 	if (mode === '160000')
 		return { bytes: Buffer.from(`Subproject commit ${sha}\n`), tooLarge: false }
 	const read = await git(
-		mode === '120000'
+		raw || mode === '120000'
 			? ['cat-file', 'blob', sha]
 			: ['cat-file', '--filters', `--path=${path}`, sha],
 		state.top,
-		{ maxBytes: DIFF_TEXT_MAX_BYTES },
+		{ maxBytes: max },
 	)
-	return read.truncated ? { bytes: null, tooLarge: true } : { bytes: read.data, tooLarge: false }
+	// A cut version is never compared; its first bytes still say what it is.
+	return { bytes: read.data, tooLarge: read.truncated }
+}
+
+async function hasFilter(top: string, paths: readonly string[]): Promise<boolean> {
+	const { data } = await git(['check-attr', '-z', 'filter', '--', ...paths], top, {
+		maxBytes: 65_536,
+	})
+	// One path, attribute and value for each name asked about.
+	const fields = data.toString('utf8').split('\0')
+	return paths.some((_, index) => !['unspecified', 'unset'].includes(fields[index * 3 + 2] ?? ''))
 }
 
 interface Patch {
@@ -536,12 +554,14 @@ export async function indexDiff(
 	const untracked = scope === 'unstaged' && state.untracked.has(target)
 	if (!entry && !untracked) throw new Error('That file no longer has this change.')
 	const none = { fingerprint, hunks: [] }
-	const before = !entry
+	const picture = !isSubmodule(entry) && isPicturePath(target)
+	const max = picture ? PICTURE_MAX_BYTES : DIFF_TEXT_MAX_BYTES
+	let before = !entry
 		? { bytes: null, tooLarge: false }
-		: await readStored(state, entry.oldPath ?? target, entry.oldMode, entry.oldSha)
-	const after =
+		: await readStored(state, entry.oldPath ?? target, entry.oldMode, entry.oldSha, max, picture)
+	let after =
 		scope === 'staged' && entry
-			? await readStored(state, target, entry.newMode, entry.newSha)
+			? await readStored(state, target, entry.newMode, entry.newSha, max, picture)
 			: isSubmodule(entry)
 				? {
 						bytes: Buffer.from(
@@ -549,8 +569,23 @@ export async function indexDiff(
 						),
 						tooLarge: false,
 					}
-				: await readWorking(join(state.top, target))
-	if (before.tooLarge || after.tooLarge)
+				: picture
+					? await readPicture(cwd, state, target)
+					: await readWorking(join(state.top, target))
+	if (picture) {
+		const shown = pictureDiff(before, after)
+		if (shown) return { ...shown, ...none }
+		// Not a picture after all: compared as text, as the stored versions would stand in the folder.
+		// Not where a filter is set for either name: running it could fetch the content from elsewhere.
+		if (entry && !(await hasFilter(state.top, [entry.oldPath ?? target, target]))) {
+			before = await readStored(state, entry.oldPath ?? target, entry.oldMode, entry.oldSha, max)
+			if (scope === 'staged')
+				after = await readStored(state, target, entry.newMode, entry.newSha, max)
+		}
+	}
+	const over = (read: typeof before) =>
+		read.tooLarge || (read.bytes?.length ?? 0) > DIFF_TEXT_MAX_BYTES
+	if (over(before) || over(after))
 		return { before: null, after: null, binary: false, truncated: true, ...none }
 	const sides = [before.bytes, after.bytes].map((bytes) =>
 		bytes === null ? null : decodeText(bytes),
@@ -570,6 +605,21 @@ export async function indexDiff(
 		fingerprint,
 		hunks: patch?.hunks.map((hunk) => hunk.anchor) ?? [],
 	}
+}
+
+/**
+ * A working picture's bytes: a link's are its target text, as for any file, and a regular file is
+ * read only while it is still the one inside the project folder.
+ */
+async function readPicture(
+	cwd: string,
+	state: Snapshot,
+	target: string,
+): Promise<{ bytes: Buffer | null; tooLarge: boolean }> {
+	const absolute = join(state.top, target)
+	const stats = await lstat(absolute).catch(() => undefined)
+	if (!stats?.isFile()) return readWorking(absolute, PICTURE_MAX_BYTES)
+	return readWorkingPicture(cwd, target.slice(state.prefix.length), absolute)
 }
 
 async function applyBlock(

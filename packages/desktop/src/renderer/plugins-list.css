@@ -180,12 +180,6 @@
 .plugins-inactive-heading {
 	margin-top: 24px;
 }
-.plugins-settings-actions {
-	display: flex;
-	flex-wrap: wrap;
-	gap: 8px;
-	margin-top: 8px;
-}
 
 /*
  * The Plugins page, laid out as one rhythm: a title line with its ⋯ at the far end; one toolbar row

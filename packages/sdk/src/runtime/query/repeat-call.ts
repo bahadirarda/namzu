@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { createRuntimeContextMessage } from '../../types/message/index.js'
 import type { Message } from '../../types/message/index.js'
+import { ScreenCircleTracker } from './screen-circles.js'
 import { stableStringify } from './tool-grants.js'
 
 /**
@@ -69,6 +70,8 @@ export class RepeatCallTracker {
 	private readonly announced = new Map<string, 'notice' | 'escalated'>()
 	/** Identical actual results since the last successful possible mutation. */
 	private readonly failures = new Map<string, { fingerprint: string; count: number }>()
+	/** A screen task going in circles, which identical arguments do not show. */
+	readonly screens = new ScreenCircleTracker()
 
 	constructor(private readonly thresholds: RepeatCallThresholds = DEFAULT_REPEAT_THRESHOLDS) {}
 

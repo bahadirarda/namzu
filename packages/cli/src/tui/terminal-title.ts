@@ -4,8 +4,9 @@
  * Written as OSC 0, which sets both the window title and the icon name. The
  * text is the conversation's name when a person gave it one, else the title
  * the small model wrote, else the product name; a glyph before it shows
- * whether a turn is running. The title is reset when the interface closes, so
- * the shell's own title comes back.
+ * whether a turn is running. While a question waits for the person the title
+ * says so instead, before the name, with a mark that blinks. The title is
+ * reset when the interface closes, so the shell's own title comes back.
  *
  * `NAMZU_DISABLE_TERMINAL_TITLE` turns every write off. Nothing is written to
  * a stream that is not a terminal.
@@ -21,6 +22,12 @@ export const BUSY_TITLE_GLYPH = '◐'
 export const BUSY_TITLE_FRAMES: readonly string[] = [BUSY_TITLE_GLYPH, '◑']
 /** How long each frame shows while the terminal has focus. */
 export const TITLE_ANIMATION_MS = 960
+/** Before the title while a question waits for the person. */
+export const WAITING_TITLE_MARK = '●'
+/** The mark's other blink phase. */
+export const WAITING_TITLE_MARK_OFF = '○'
+/** What the title says while a question waits, between the mark and the name. */
+export const WAITING_TITLE_WORDS = 'Waiting for you'
 /** Longest name put in a title. */
 const TITLE_NAME_MAX = 100
 
@@ -49,6 +56,10 @@ export interface TerminalTitleInput {
 	readonly computer?: boolean | undefined
 	/** Which busy frame to show; counted up by the animation, any whole number. */
 	readonly frame?: number | undefined
+	/** A question waits for the person: said before the name, whatever the turn is doing. */
+	readonly waiting?: boolean | undefined
+	/** The waiting mark is in its other blink phase. */
+	readonly blinkOff?: boolean | undefined
 }
 
 /**
@@ -80,7 +91,17 @@ export function terminalTitleText(input: TerminalTitleInput): string {
 	const glyph = input.busy
 		? (BUSY_TITLE_FRAMES[(((input.frame ?? 0) % frames) + frames) % frames] ?? BUSY_TITLE_GLYPH)
 		: IDLE_TITLE_GLYPH
-	return input.computer ? `${glyph} ${shown} · using your computer` : `${glyph} ${shown}`
+	const lead = input.waiting
+		? `${input.blinkOff ? WAITING_TITLE_MARK_OFF : WAITING_TITLE_MARK} ${WAITING_TITLE_WORDS} ·`
+		: glyph
+	return input.computer ? `${lead} ${shown} · using your computer` : `${lead} ${shown}`
+}
+
+/** Whether a title one of our sessions wrote says it waits for the person. */
+export function isWaitingTitle(title: string | undefined): boolean {
+	return [WAITING_TITLE_MARK, WAITING_TITLE_MARK_OFF].some((mark) =>
+		title?.startsWith(`${mark} ${WAITING_TITLE_WORDS} `),
+	)
 }
 
 export function setTerminalTitleSequence(text: string): string {

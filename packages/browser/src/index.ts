@@ -5,12 +5,19 @@ export type {
 	ExternalConnection,
 	OpenedBrowserContext,
 	ProviderServices,
+	PaneAccess,
 } from './context-providers.js'
 export { PaneProvider, createPaneProvider } from './pane-provider.js'
 export type { PaneProviderOptions } from './pane-provider.js'
 export { createPaneTransport, refuseOutsideThePane } from './pane-transport.js'
 export type { PaneTransport, PaneTransportOptions } from './pane-transport.js'
-export type { PaneChannel, PaneEvent, PaneTabRef } from './pane-channel.js'
+export type {
+	PaneChannel,
+	PaneEvent,
+	PaneListedTab,
+	PaneListing,
+	PaneTabRef,
+} from './pane-channel.js'
 export {
 	detectBrowserEnvironment,
 	isWsl,

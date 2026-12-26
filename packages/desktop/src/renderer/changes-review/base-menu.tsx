@@ -1,5 +1,5 @@
 import { Menu } from '@base-ui/react/menu'
-import { useState } from 'react'
+import { Fragment, useState } from 'react'
 import type { ProjectCompareReply } from '../../shared/protocol.js'
 import { ArrowRightIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon } from '../icons.js'
 import { FLOATING_PADDING } from '../ui/floating.js'
@@ -91,7 +91,8 @@ export function BaseMenu({
 						<Menu.RadioGroup
 							value={checked}
 							onValueChange={(value) => {
-								if (value === 'all') onChoose({ kind: 'all' })
+								if (value === 'last-reply') onChoose({ kind: 'last-reply' })
+								else if (value === 'all') onChoose({ kind: 'all' })
 								else if (value === 'uncommitted') onChoose({ kind: 'uncommitted' })
 								else if (value === 'unstaged') onChoose({ kind: 'unstaged' })
 								else if (value === 'staged') onChoose({ kind: 'staged' })
@@ -99,17 +100,18 @@ export function BaseMenu({
 							}}
 						>
 							{rows.map((row) => (
-								<Menu.RadioItem
-									key={row.id}
-									value={row.id}
-									className="conversation-actions-item"
-									closeOnClick
-								>
-									<MenuLabel hint={row.hint}>{row.label}</MenuLabel>
-									<Menu.RadioItemIndicator>
-										<CheckIcon aria-hidden="true" />
-									</Menu.RadioItemIndicator>
-								</Menu.RadioItem>
+								<Fragment key={row.id}>
+									<Menu.RadioItem value={row.id} className="conversation-actions-item" closeOnClick>
+										<MenuLabel hint={row.hint}>{row.label}</MenuLabel>
+										<Menu.RadioItemIndicator>
+											<CheckIcon aria-hidden="true" />
+										</Menu.RadioItemIndicator>
+									</Menu.RadioItem>
+									{/* The one reply stands apart from what spans more than it. */}
+									{row.id === 'last-reply' && (
+										<Menu.Separator className="conversation-actions-separator" />
+									)}
+								</Fragment>
 							))}
 						</Menu.RadioGroup>
 						{compare && (

@@ -5,7 +5,8 @@ import {
 	stripModelWindowSuffix,
 } from '@namzu/sdk'
 
-const levels = new Set<ReasoningEffort>([
+/** Every effort level this app can name. */
+export const REASONING_LEVELS: ReadonlySet<ReasoningEffort> = new Set<ReasoningEffort>([
 	'none',
 	'minimal',
 	'low',
@@ -28,7 +29,7 @@ export function modelReasoningView(
 	const published = entry?.reasoningEffortLevels
 	const valid =
 		Array.isArray(published) &&
-		published.every((level) => levels.has(level)) &&
+		published.every((level) => REASONING_LEVELS.has(level)) &&
 		new Set(published).size === published.length
 	const menu = valid
 		? Object.freeze([...published])
@@ -47,7 +48,9 @@ export function modelReasoningView(
 	}
 	// Preserve the declaration so the host can diagnose a default outside its menu.
 	const defaultEffort =
-		candidateDefault !== undefined && levels.has(candidateDefault) ? candidateDefault : undefined
+		candidateDefault !== undefined && REASONING_LEVELS.has(candidateDefault)
+			? candidateDefault
+			: undefined
 	return {
 		id: provider.id,
 		name: provider.name,

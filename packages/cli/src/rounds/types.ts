@@ -37,6 +37,8 @@ export type QueuedPrompt<Trigger extends string = string> =
 			readonly words?: true
 			/** A loop or a timer wrote it: it does not take what waits for the person's next message. */
 			readonly automatic?: true
+			/** The conversation already holds it: send the history again without adding it twice. */
+			readonly repeat?: true
 			/** The typed command when a slash action expanded it into `text` for the model. */
 			readonly recallText?: string
 			/**
@@ -58,6 +60,8 @@ export type QueuedPrompt<Trigger extends string = string> =
 			 * command of its own, not as a message to the model.
 			 */
 			readonly command?: true
+			/** That command was the model's: it is not one of the person's uses. */
+			readonly byModel?: true
 			/**
 			 * The record of a `!` command that just ended (`shellEscapeRecord`). The
 			 * transcript already shows the command and its output in the operator's
@@ -184,8 +188,23 @@ export interface HandoffPark<Trigger extends string = string> {
 	readonly spentAllowance?: {
 		readonly resubmit: QueuedPrompt<Trigger> | null
 		readonly label: string
+		/** The account that hit the limit; a switch away from it ends the wait. */
+		readonly accountId?: string
+		/** `false` when there is no other account to offer: Enter tries this one again. */
+		readonly others?: boolean
+		/** The person's message to send again when the limit opens; absent when none is waiting. */
+		readonly waiting?: QueuedPrompt<Trigger>
+		/** The conversation it waits in, by the screen's count of conversations. */
+		readonly generation?: number
 	}
-	readonly autoResume?: { readonly attempt: number; readonly at: number }
+	readonly autoResume?: {
+		readonly attempt: number
+		readonly at: number
+		/** The time is the one the service gave, and the screen says it as a time of day. */
+		readonly named?: true
+		/** A usage limit's wait: a switch away from this account ends it. */
+		readonly account?: string
+	}
 	/** Part of the cut reply is on screen: continuing writes it again, and says so first. */
 	readonly cutReply?: true
 	/**

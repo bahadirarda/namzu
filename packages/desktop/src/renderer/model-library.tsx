@@ -9,6 +9,7 @@ import { stateFor } from './config-settings-model.js'
 import { languageLabel, matchesModel } from './model-language.js'
 import { plainErrorText } from './plain-error.js'
 import { Button } from './ui/button.js'
+import { FieldSelect } from './ui/field-select.js'
 import type { ConfigSettingsControls } from './use-config-settings.js'
 import type { DecisionModelControls } from './use-decision-model.js'
 import './model-library.css'
@@ -188,10 +189,10 @@ function SpeechModels({
 	return (
 		<>
 			<div className="library-tools">
-				<select
-					aria-label="Filter by language"
+				<FieldSelect
+					label="Filter by language"
 					value={language}
-					onChange={(e) => setLanguage(e.target.value)}
+					onChange={(next) => setLanguage(next)}
 				>
 					<option value="">All languages</option>
 					{languages.map((l) => (
@@ -199,7 +200,7 @@ function SpeechModels({
 							{languageLabel(l)}
 						</option>
 					))}
-				</select>
+				</FieldSelect>
 				<span className="library-note">
 					{current
 						? `${current.name} · ${languageLabel(current.language)}${current.installation === 'ready' ? '' : ' · Not installed'}`
@@ -339,23 +340,24 @@ function VoiceRow({
 				) : ready ? (
 					<>
 						{m.languages.length > 1 && (
-							<select
-								aria-label={`Recognition language for ${m.name}`}
+							<FieldSelect
+								label={`Recognition language for ${m.name}`}
 								disabled={disabled}
 								value={target}
-								onChange={(e) => choose(e.target.value)}
+								onChange={(next) => choose(next)}
 							>
 								{m.languages.map((l) => (
 									<option key={l} value={l}>
 										{languageLabel(l)}
 									</option>
 								))}
-							</select>
+							</FieldSelect>
 						)}
 						{!active && (
 							<Button
 								type="button"
 								size="sm"
+								variant="outline"
 								disabled={disabled}
 								onClick={() => void run({ kind: 'select', id: m.id, language: target })}
 							>
@@ -426,14 +428,14 @@ function ScreenModels({
 	return (
 		<>
 			<div className="library-tools">
-				<select
-					aria-label="Use the screen model for"
+				<FieldSelect
+					label="Use the screen model for"
 					value={slot}
-					onChange={(e) => setSlot(e.target.value)}
+					onChange={(next) => setSlot(next)}
 				>
 					<option value={allSteps}>All screen steps</option>
 					<option value={routine}>Routine tasks in Decision</option>
-				</select>
+				</FieldSelect>
 				<span className="library-note">
 					{typeof current === 'string' ? current : 'Default routing'}
 				</span>
@@ -531,6 +533,7 @@ function ScreenModels({
 										<Button
 											size="sm"
 											type="button"
+											variant="outline"
 											disabled={!allowed || saving}
 											onClick={() => void save(slot, choice)}
 										>

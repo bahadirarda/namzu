@@ -5,8 +5,8 @@
 .schedule-review-byline {
 	margin: 0;
 	color: var(--muted-foreground);
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 }
 .approval-card > .schedule-review-body {
 	display: flex;
@@ -28,8 +28,8 @@
 	grid-template-columns: minmax(72px, 112px) minmax(0, 1fr);
 	gap: 4px 12px;
 	min-width: 0;
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 }
 .schedule-review-row dt {
 	color: var(--muted-foreground);
@@ -87,12 +87,12 @@
 	flex-direction: column;
 	gap: 4px;
 	color: var(--warning-foreground);
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 }
 .schedule-review-all {
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 	color: var(--muted-foreground);
 }
 .schedule-review-all summary {

@@ -1,5 +1,5 @@
 import type { AcpSessionUpdate, AcpTask, ToolCallView } from '@namzu/sdk'
-import { splitAttachmentWrapper } from './attachment-wrapper.js'
+import { splitAttachmentWrapper, withPictureNotes } from './attachment-wrapper.js'
 import {
 	type ComputerAppsView,
 	type ComputerBackendView,
@@ -24,6 +24,7 @@ import type {
 	TurnLedgerView,
 } from './protocol.js'
 import type { AskedQuestion } from './tool-facts.js'
+import type { TurnChoice } from './turn-choice-protocol.js'
 import { type TurnFailure, readTurnFailure } from './turn-failure.js'
 import { type SavingState, type TurnRefusal, foldRefusal } from './turn-notices.js'
 
@@ -88,6 +89,8 @@ export interface TurnState {
 	retried?: true
 	/** A model declined in this turn, and what was done about it. */
 	refusal?: TurnRefusal
+	/** The model and effort this turn was asked with, when the engine said. */
+	choice?: TurnChoice
 }
 /**
  * A finished edit reports a sentence for the model; the change itself is what the call carried.
@@ -181,10 +184,20 @@ export interface ThreadState {
 	 */
 	providerWait?: ProviderWait
 	/**
+	 * The calls auto mode's check is judging now, by call id, with the command or path each is
+	 * about ('' with neither).
+	 */
+	reviewing?: Readonly<Record<string, string>>
+	/**
 	 * Pictures of the person's own that one request left out only to fit its size, in plain words.
 	 * Stays until the next message is sent.
 	 */
 	mediaNotice?: string
+	/**
+	 * Instructions or memory that were only partly read, one line for each, said once when the
+	 * conversation starts. Stays until the next message is sent.
+	 */
+	contextCuts?: string[]
 	/** Set while the conversation is not reaching the disk, and after, until the next message. */
 	saving?: SavingState
 	/**
@@ -213,6 +226,10 @@ export interface ThreadState {
 	settledPermissions?: string[]
 	/** A turn's outcome notice that came before the turn was known; placed when the turn shows up. */
 	unplacedOutcomes?: Record<string, TurnOutcomeSummary>
+	/** A turn's model and effort told before the turn was known; placed with the outcomes. */
+	unplacedChoices?: Record<string, TurnChoice>
+	/** What the person's last message before the loaded history was asked with. */
+	choiceBefore?: TurnChoice
 	/**
 	 * Versioned events that arrived ahead of one this thread has not seen yet. They wait here, in
 	 * order, until the missing one comes or a snapshot read passes it; see `applyOrdered`.
@@ -378,7 +395,13 @@ export function withWholeText(
 	return {
 		...held,
 		text: whole.text,
-		...(whole.attachments && !held.attachments?.length ? { attachments: whole.attachments } : {}),
+		...(whole.attachments
+			? {
+					attachments: held.attachments?.length
+						? withPictureNotes(held.attachments, whole.attachments)
+						: whole.attachments,
+				}
+			: {}),
 	}
 }
 /** Durable text history provides no reasoning, tool receipts or host duration. */
@@ -558,6 +581,24 @@ function removeTurns(thread: ThreadState, from: number, to: number): ThreadState
  * A turn whose message went back to the message box is no longer a sent message: nothing of it
  * stays, as in the history a reload reads, where the runtime leaves a withdrawn turn out.
  */
+/**
+ * Whether the reply to the person's one message has shown nothing yet: no words and no action, with
+ * nothing added to it or waiting behind it. Thinking counts as nothing.
+ */
+export function replyUnbegun(thread: ThreadState): boolean {
+	if (thread.permissions.length || thread.liveInputs.length || thread.queuedItems.length)
+		return false
+	let asked = 0
+	for (const entry of thread.timeline) {
+		if (entry.turn !== thread.turn || entry.kind === 'reasoning') continue
+		if (entry.kind !== 'message') return false
+		const message = thread.messages[entry.index]
+		if (message?.role === 'user') asked += 1
+		else if (message?.text.trim()) return false
+	}
+	return asked === 1
+}
+
 function withdrawTurn(thread: ThreadState, turn: number): ThreadState {
 	return {
 		...removeTurns(thread, turn, turn + 1),
@@ -931,19 +972,38 @@ export function isHostCard(request: {
 }
 
 export function applyEvent(previous: ThreadState, event: DesktopEvent): ThreadState {
-	if (event.kind === 'usage' || event.kind === 'outcome') {
+	if (event.kind === 'usage' || event.kind === 'outcome' || event.kind === 'turn-choice') {
 		// These notices are stamped like every other event: one seen twice (a buffered copy replayed
 		// over a snapshot that already holds it) is dropped, and one that is new advances the count.
 		if (event.revision !== undefined && event.revision <= previous.revision) return previous
 		const next =
-			event.kind === 'usage' ? applyUsage(previous, event) : applyOutcome(previous, event)
+			event.kind === 'usage'
+				? applyUsage(previous, event)
+				: event.kind === 'outcome'
+					? applyOutcome(previous, event)
+					: applyTurnChoice(previous, event)
 		return event.revision === undefined ? next : { ...next, revision: event.revision }
 	}
 	const core = applyEventCore(previous, event)
-	const next =
-		event.kind === 'prompt' && (core.mediaNotice || core.settingsWaiting || core.saving)
-			? { ...core, mediaNotice: undefined, settingsWaiting: undefined, saving: undefined }
+	const settled =
+		event.kind === 'prompt' &&
+		(core.mediaNotice || core.settingsWaiting || core.saving || core.contextCuts)
+			? {
+					...core,
+					mediaNotice: undefined,
+					settingsWaiting: undefined,
+					saving: undefined,
+					contextCuts: undefined,
+				}
 			: core
+	// A check still open when its turn is over will not be heard of again.
+	const next =
+		settled.reviewing &&
+		(event.kind === 'prompt' ||
+			(event.kind === 'state' && !event.running) ||
+			(event.kind === 'update' && event.update.kind === 'turn_ended'))
+			? { ...settled, reviewing: undefined }
+			: settled
 	if (!next.compaction) return next
 	// Compaction runs inside a turn: it ends with the turn, and a finished note lasts until the turn goes on.
 	if (event.kind === 'state' && !event.running) return { ...next, compaction: undefined }
@@ -981,6 +1041,26 @@ function applyOutcome(
 			...thread.turns,
 			[turn]: { ...thread.turns[turn], turnId: event.turnId, outcome },
 		},
+	}
+}
+/** Puts a turn's model and effort on the turn it names, as `applyOutcome` does with an outcome. */
+function applyTurnChoice(
+	thread: ThreadState,
+	event: Extract<DesktopEvent, { kind: 'turn-choice' }>,
+): ThreadState {
+	const named = Object.entries(thread.turns).find(([, state]) => state.turnId === event.turnId)
+	const choice: TurnChoice = {
+		model: event.model,
+		...(event.effort ? { effort: event.effort } : {}),
+	}
+	if (!named) {
+		const kept = Object.entries({ ...thread.unplacedChoices, [event.turnId]: choice })
+		return { ...thread, unplacedChoices: Object.fromEntries(kept.slice(-MAX_UNPLACED_OUTCOMES)) }
+	}
+	const turn = Number(named[0])
+	return {
+		...thread,
+		turns: { ...thread.turns, [turn]: { ...thread.turns[turn], turnId: event.turnId, choice } },
 	}
 }
 function applyUsage(
@@ -1174,6 +1254,7 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 		}
 		return { ...thread, undo }
 	}
+	if (event.kind === 'context-cut') return { ...thread, contextCuts: event.lines }
 	if (event.kind === 'saving') {
 		const restored = event.saving.state === 'restored'
 		// What was dropped once stays lost, however often saving works again afterwards.
@@ -1445,6 +1526,14 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 	}
 	// Anything else happening in the turn means the wait is over.
 	if (thread.providerWait) thread = { ...thread, providerWait: undefined }
+	if (update.kind === 'auto_review') {
+		const { [update.toolCallId]: _before, ...others } = thread.reviewing ?? {}
+		const reviewing =
+			update.status === 'started'
+				? { ...others, [update.toolCallId]: update.subject ?? '' }
+				: others
+		return { ...thread, reviewing: Object.keys(reviewing).length > 0 ? reviewing : undefined }
+	}
 	const turn = updateTurn(thread, update)
 	const current = turn === thread.turn
 	// The settled answer remains authoritative even if a delayed stream tail
@@ -1465,6 +1554,8 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 	if ('turnId' in update && update.turnId && !thread.turns[turn]?.turnId) {
 		const early = thread.unplacedOutcomes?.[update.turnId]
 		const { [update.turnId]: _placed, ...rest } = thread.unplacedOutcomes ?? {}
+		const choice = thread.unplacedChoices?.[update.turnId]
+		const { [update.turnId]: _chosen, ...others } = thread.unplacedChoices ?? {}
 		thread = {
 			...thread,
 			turns: {
@@ -1473,9 +1564,11 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 					...thread.turns[turn],
 					turnId: update.turnId,
 					...(early ? { outcome: early } : {}),
+					...(choice ? { choice } : {}),
 				},
 			},
 			...(early ? { unplacedOutcomes: rest } : {}),
+			...(choice ? { unplacedChoices: others } : {}),
 		}
 	}
 	if (update.kind === 'agent_message_chunk') {

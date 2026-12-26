@@ -1,0 +1,7 @@
+---
+'@namzu/sdk': minor
+---
+
+The `browser` and `browser_act` tools can name a tab. A host that offers the person's own tabs (`capabilities.personTabs`) lists them beside its own; the read actions take `tab` and `origin`, so the tab in front can be read without giving an address, and `navigate` takes `tab`. For such a host, `browser_act` takes an optional `effect` of `send`, `delete` or `pay`, and a call with an effect, like an upload, always needs approval. New optional fields: `tab` on the browser observe and act actions, `origin` on the read ones, `effect` on the act ones, `owner`, `front` and `loaded` on `BrowserTabInfo`, `paneShowing` on `BrowserResult`, `personTabs` on `BrowserCapabilities` and `turnId` on `BrowserCallOptions`. New type `BrowserActEffect`. `BrowserHost.describeRef` is passed the tab as a second argument. `BrowserHost` implementations need no change.
+
+A `BrowserHost` may also implement the new optional `describeAct(action)`, which says in the page's words what a `browser_act` call is on, and `checkBeforeReview(action)`, which throws a refusal the host can already tell so that nobody is asked about a call that would not run. `browser` and `browser_act` use the second to refuse before review. New types `BrowserActSubject` and `BrowserActField`. A `BrowserActSubject` may name a `destination`, the other origin a press sends to. `describeAct` is also asked about `browser` calls. The pre-review check is skipped for a browser call that follows another one in the same batch.

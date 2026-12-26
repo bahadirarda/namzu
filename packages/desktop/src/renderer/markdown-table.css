@@ -1,13 +1,28 @@
-/* The wrapper takes the table's place in the reply: the scrolling box, then one row for its
-   buttons, which is held so nothing moves when they appear. */
+/* The wrapper takes the table's place in the reply: the scrolling box, with its buttons over the top
+   end of it, in no row of their own. */
 .chat-markdown .chat-markdown-table {
+	position: relative;
 	margin: 0.75em 0 0;
 }
 .normal-transcript .chat-markdown .chat-markdown-table {
-	margin-block: var(--turn-paragraph-gap) 0;
+	margin-block: var(--turn-paragraph-gap) var(--turn-break-gap);
+}
+.normal-transcript .chat-markdown .chat-markdown-table:last-child {
+	margin-bottom: 0;
 }
 .chat-markdown .chat-markdown-table .table-scroll {
 	margin: 0;
+}
+/* Cells wrap at their words; a table is wider than its place only when its words cannot be. */
+.chat-markdown .chat-markdown-table table {
+	min-width: 0;
+}
+.chat-markdown .chat-markdown-table :is(th, td) {
+	vertical-align: top;
+}
+.chat-markdown .chat-markdown-table thead th {
+	white-space: normal;
+	font-weight: var(--weight-strong);
 }
 /* A table in a reply is flat: no frame, only a line under each row, its outer cells flush with its edges and its
    words at the reply's size. It starts where the prose does and keeps the column's end. The full table's own
@@ -36,22 +51,41 @@
 	padding-inline-end: 0;
 }
 .normal-transcript .message.assistant .chat-markdown thead th {
-	border-bottom-color: var(--border);
+	border-bottom-color: var(--reply-line);
 }
 .chat-markdown-table-actions {
+	position: absolute;
+	top: 3px;
+	inset-inline-end: 3px;
 	display: flex;
-	justify-content: flex-end;
 	gap: 2px;
-	padding-top: 2px;
-	opacity: 0;
+	border-radius: var(--radius-control);
 }
-.chat-markdown-table:hover > .chat-markdown-table-actions,
-.chat-markdown-table:focus-within > .chat-markdown-table-actions {
-	opacity: 1;
+/* A table that fits is read to its last word: its button stands over the top edge, not over the heading. */
+.chat-markdown-table:not([data-overflowing]) > .chat-markdown-table-actions {
+	top: -16px;
+}
+.chat-markdown-table:is(:hover, :focus-within, [data-overflowing]) > .chat-markdown-table-actions {
+	background: var(--popover);
+	box-shadow: var(--shadow-lift);
+}
+/* Copy shows with the pointer or the keyboard on the table; opening a table that does not fit is
+   offered without either. */
+.chat-markdown-table-actions > .message-copy-action {
+	display: none;
+}
+.chat-markdown-table:is(:hover, :focus-within)
+	> .chat-markdown-table-actions
+	> .message-copy-action {
+	display: inline-flex;
 }
 @media (hover: none) {
-	.chat-markdown-table-actions {
-		opacity: 1;
+	.chat-markdown-table-actions > .message-copy-action {
+		display: inline-flex;
+	}
+	.chat-markdown-table > .chat-markdown-table-actions {
+		background: var(--popover);
+		box-shadow: var(--shadow-lift);
 	}
 }
 

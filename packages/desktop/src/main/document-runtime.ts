@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
-import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
+import { homedir, uptime } from 'node:os'
+import { isAbsolute, join, posix, relative, resolve, win32 } from 'node:path'
 import {
 	IMPORT_TIMEOUT_MS,
 	PYTHON_ENV_DIR_VARIABLE,
@@ -12,7 +12,9 @@ import type {
 	DocumentRuntimeCheck,
 	DocumentRuntimeFailure,
 	DocumentRuntimeStatus,
+	PythonInstallFailure,
 } from '../shared/document-runtime-protocol.js'
+import { processIsDead } from './engine-state-file.js'
 
 /**
  * The Python the app carries (documents, data work and scripts). It sits under
@@ -44,8 +46,11 @@ export interface DocumentRuntime {
 	runtimeVersion: string
 	pythonVersion: string
 	packageCount: number
-	source: 'bundled' | 'home'
+	source: RuntimeSource
 }
+
+/** The app's own folder, the home folder or a named one, or another installed copy of the app. */
+type RuntimeSource = 'bundled' | 'home' | 'desktop'
 
 /** `<resources>/runtime/python`. */
 export function bundledRuntimeRoot(resourcesPath: string): string {
@@ -56,9 +61,18 @@ export function platformArch(platform: NodeJS.Platform, arch: string): string {
 	return `${platform}-${arch}`
 }
 
-const isRegularFile = (path: string): boolean => {
+/**
+ * A regular file, or a link that ends at one inside the runtime folder: a POSIX interpreter is often
+ * a link to the versioned program. The same rule as the engine's.
+ */
+const isInterpreter = (root: string, path: string): boolean => {
 	try {
-		return lstatSync(path).isFile()
+		const entry = lstatSync(path)
+		if (!entry.isSymbolicLink()) return entry.isFile()
+		const end = realpathSync(path)
+		const inside = relative(realpathSync(root), end)
+		if (inside === '' || inside.startsWith('..') || isAbsolute(inside)) return false
+		return lstatSync(end).isFile()
 	} catch {
 		return false
 	}
@@ -66,11 +80,11 @@ const isRegularFile = (path: string): boolean => {
 
 /**
  * A runtime folder, read from its `runtime.json`. Valid only when the file parses, names this
- * machine's platform, and its interpreter is a regular file inside the folder.
+ * machine's platform, and its interpreter is a regular file inside the folder, or a link to one.
  */
 export function readRuntime(
 	root: string,
-	source: 'bundled' | 'home',
+	source: RuntimeSource,
 	platform: NodeJS.Platform = process.platform,
 	arch: string = process.arch,
 ): DocumentRuntime | { failure: DocumentRuntimeFailure; detail: string } {
@@ -101,7 +115,7 @@ export function readRuntime(
 	if (parts.some((part) => part === '' || part === '..' || part === '.'))
 		return { failure: 'missing', detail: 'the interpreter path is not inside the runtime' }
 	const interpreter = join(root, ...parts)
-	if (!isRegularFile(interpreter))
+	if (!isInterpreter(root, interpreter))
 		return { failure: 'missing', detail: 'the Python program is not there' }
 	return {
 		root,
@@ -134,16 +148,43 @@ export interface FindOptions {
 	envDir?: string
 }
 
-/** The app's own runtime first, then the newest one `namzu runtime setup` put in the home folder. */
+/** Where an installed copy of the app keeps its runtime, as the engine looks for one. */
+function installedAppRoots(
+	platform: NodeJS.Platform,
+	home: string,
+	env: NodeJS.ProcessEnv,
+): string[] {
+	if (platform === 'win32') {
+		const local = env.LOCALAPPDATA ?? win32.join(home, 'AppData', 'Local')
+		return ['Namzu', 'namzu'].map((folder) =>
+			win32.join(local, 'Programs', folder, 'resources', 'runtime', 'python'),
+		)
+	}
+	if (platform === 'darwin') return ['/Applications/Namzu.app/Contents/Resources/runtime/python']
+	return [
+		'/opt/Namzu/resources/runtime/python',
+		posix.join(home, '.local', 'share', 'namzu-desktop', 'resources', 'runtime', 'python'),
+	]
+}
+
+/**
+ * The app's own runtime first, then every other place the engine looks: the newest one in the home
+ * folder, then an installed copy of the app.
+ */
 export function findDocumentRuntime(
 	options: FindOptions,
 ): DocumentRuntime | { failure: DocumentRuntimeFailure; detail: string } {
 	const platform = options.platform ?? process.platform
 	const arch = options.arch ?? process.arch
+	const home = options.home ?? homedir()
 	let first: { failure: DocumentRuntimeFailure; detail: string } | undefined
 	const named = options.env?.NAMZU_PYTHON_RUNTIME?.trim()
 	if (named) {
-		const found = readRuntime(named, 'home', platform, arch)
+		// The app's own folder stays the app's own when the environment happens to name it.
+		const own =
+			options.resourcesPath !== undefined &&
+			resolve(named) === resolve(bundledRuntimeRoot(options.resourcesPath))
+		const found = readRuntime(named, own ? 'bundled' : 'home', platform, arch)
 		if (!('failure' in found)) return found
 		first = found
 	}
@@ -157,20 +198,88 @@ export function findDocumentRuntime(
 		if (!('failure' in bundled)) return bundled
 		first = bundled
 	}
-	const base = join(options.home ?? homedir(), '.namzu', 'runtimes', 'python')
-	let names: string[] = []
-	try {
-		names = readdirSync(base)
-	} catch {
-		/* Nothing downloaded. */
+	const base = join(home, '.namzu', 'runtimes', 'python')
+	// The version folders, and those of this platform when another platform's runtime is beside them.
+	const versions = [base, join(base, platformArch(platform, arch))].flatMap((folder) => {
+		try {
+			return readdirSync(folder)
+				.filter((name) => /^\d+(\.\d+)*$/.test(name))
+				.map((name) => ({ name, root: join(folder, name) }))
+		} catch {
+			return [] /* Nothing downloaded. */
+		}
+	})
+	for (const { root } of versions.sort((a, b) => compareVersions(b.name, a.name))) {
+		const found = readRuntime(root, 'home', platform, arch)
+		if (!('failure' in found)) return found
 	}
-	for (const name of names
-		.filter((entry) => /^\d+(\.\d+)*$/.test(entry))
-		.sort((a, b) => compareVersions(b, a))) {
-		const found = readRuntime(join(base, name), 'home', platform, arch)
+	for (const root of installedAppRoots(platform, home, options.env ?? {})) {
+		const found = readRuntime(root, 'desktop', platform, arch)
 		if (!('failure' in found)) return found
 	}
 	return first ?? { failure: 'missing', detail: 'Python is not installed' }
+}
+
+const INSTALL_FAILURES: readonly PythonInstallFailure[] = [
+	'network',
+	'checksum',
+	'disk',
+	'unpack',
+	'unsupported',
+]
+
+/** When this computer last started (ms); 0 where the system refuses the question. */
+function startedAt(): number {
+	try {
+		return Date.now() - uptime() * 1000
+	} catch {
+		return 0
+	}
+}
+
+/**
+ * The note the engine keeps at `~/.namzu/runtimes/python-install.json` while it fetches a runtime.
+ * No file, or a damaged one, means no fetch is under way, and so does one that was left by a process
+ * that is gone, or written before this computer last started. A failure stays until the next try.
+ */
+export function readPythonInstall(
+	home: string,
+	isDead: (pid: number) => boolean = processIsDead,
+): Extract<DocumentRuntimeStatus, { state: 'installing' | 'failed' }> | undefined {
+	let note: {
+		schema?: unknown
+		runtimeVersion?: unknown
+		phase?: unknown
+		percent?: unknown
+		reason?: unknown
+		pid?: unknown
+		updatedAt?: unknown
+	}
+	try {
+		note = JSON.parse(readFileSync(join(home, '.namzu', 'runtimes', 'python-install.json'), 'utf8'))
+	} catch {
+		return undefined
+	}
+	const { phase, percent, pid } = note ?? {}
+	if (
+		note?.schema !== 1 ||
+		typeof note.runtimeVersion !== 'string' ||
+		typeof note.updatedAt !== 'string' ||
+		typeof pid !== 'number' ||
+		!Number.isInteger(pid) ||
+		pid <= 0
+	)
+		return undefined
+	if (phase === 'failed') {
+		const reason = INSTALL_FAILURES.find((known) => known === note.reason)
+		return { state: 'failed', ...(reason ? { reason } : {}) }
+	}
+	if ((phase !== 'downloading' && phase !== 'unpacking') || isDead(pid)) return undefined
+	// The pid may be another process's by now; the clock may be set a little while the computer runs.
+	if (Date.parse(note.updatedAt) < startedAt() - 60_000) return undefined
+	const whole =
+		typeof percent === 'number' && Number.isInteger(percent) && percent >= 0 && percent <= 100
+	return { state: 'installing', phase, ...(whole ? { percent } : {}) }
 }
 
 export interface RunResult {
@@ -245,6 +354,18 @@ export async function checkDocumentRuntime(
 	return { ok: false, reason: 'import', detail: lastLine(result.stderr) || `exit ${result.code}` }
 }
 
+/** Tells one set of runtime files from another of the same version, or at the same place. */
+function installationOf(runtime: DocumentRuntime): string {
+	let file = ''
+	try {
+		const { ino, mtimeMs, size } = statSync(runtime.interpreter)
+		file = `${ino}:${mtimeMs}:${size}`
+	} catch {
+		// Gone: unlike any installation that is there.
+	}
+	return [runtime.root, runtime.interpreter, runtime.runtimeVersion, file].join('\0')
+}
+
 export interface KeeperOptions extends FindOptions {
 	run?: RunPython
 	now?: () => Date
@@ -257,7 +378,8 @@ export interface KeeperOptions extends FindOptions {
  */
 export class DocumentRuntimeKeeper {
 	private checking: Promise<DocumentRuntimeStatus> | undefined
-	private lastCheck: { runtimeVersion: string; result: DocumentRuntimeCheck } | undefined
+	/** `installation` is what was checked: a result is shown only for the same files. */
+	private lastCheck: { installation: string; result: DocumentRuntimeCheck } | undefined
 
 	constructor(private readonly options: KeeperOptions) {}
 
@@ -265,8 +387,28 @@ export class DocumentRuntimeKeeper {
 	start(): void {}
 
 	async status(): Promise<DocumentRuntimeStatus> {
-		if (this.checking) return { state: 'checking' }
+		if (this.checking)
+			return { state: 'checking', ...(this.external() ? { external: true as const } : {}) }
 		return this.read()
+	}
+
+	/**
+	 * Whether this copy of the app ships a runtime of its own, working or not. The packed engine's
+	 * facts file says so when the runtime folder itself has been deleted; the engine reads the same.
+	 */
+	private carries(): boolean {
+		const { resourcesPath } = this.options
+		return (
+			resourcesPath !== undefined &&
+			(existsSync(bundledRuntimeRoot(resourcesPath)) ||
+				existsSync(join(resourcesPath, 'cli', 'kernel.json')))
+		)
+	}
+
+	/** Whether the runtime shown is, or would be, one that did not come with this copy. */
+	private external(): boolean {
+		const found = findDocumentRuntime(this.options)
+		return 'failure' in found ? !this.carries() : found.source !== 'bundled'
 	}
 
 	/** Runs a real check now and answers with the installed facts plus the check's plain result. */
@@ -280,13 +422,15 @@ export class DocumentRuntimeKeeper {
 	private async runCheck(): Promise<DocumentRuntimeStatus> {
 		const found = findDocumentRuntime(this.options)
 		if ('failure' in found) return this.read()
+		// Taken before the run: files replaced meanwhile are not the ones it checked.
+		const installation = installationOf(found)
 		const result = await checkDocumentRuntime(
 			found,
 			this.options.run,
 			this.options.platform ?? process.platform,
 		)
 		this.lastCheck = {
-			runtimeVersion: found.runtimeVersion,
+			installation,
 			result: {
 				...(result.ok
 					? { ok: true as const }
@@ -299,13 +443,29 @@ export class DocumentRuntimeKeeper {
 
 	private async read(): Promise<DocumentRuntimeStatus> {
 		const found = findDocumentRuntime(this.options)
-		if ('failure' in found) return { state: 'missing', detail: found.detail }
+		if ('failure' in found) {
+			this.lastCheck = undefined
+			if (this.carries()) return { state: 'missing', detail: found.detail }
+			return (
+				readPythonInstall(this.options.home ?? homedir()) ?? {
+					state: 'missing',
+					detail: found.detail,
+					external: true,
+				}
+			)
+		}
+		const platform = this.options.platform ?? process.platform
 		const added = await readAddedPackages({
-			env: this.options.envDir
-				? { [PYTHON_ENV_DIR_VARIABLE]: this.options.envDir }
-				: (this.options.env ?? {}),
+			// The folder the engine installs into: the one it is handed when it starts.
+			env: withDocumentRuntime(
+				this.options.env ?? {},
+				this.options.resourcesPath,
+				platform,
+				this.options.arch ?? process.arch,
+				this.options.envDir,
+			),
 			...(this.options.home ? { home: this.options.home } : {}),
-			platform: this.options.platform ?? process.platform,
+			platform,
 		})
 		return {
 			state: 'installed',
@@ -315,7 +475,7 @@ export class DocumentRuntimeKeeper {
 			addedCount: added.length,
 			root: found.root,
 			source: found.source,
-			...(this.lastCheck?.runtimeVersion === found.runtimeVersion
+			...(this.lastCheck?.installation === installationOf(found)
 				? { check: this.lastCheck.result }
 				: {}),
 		}

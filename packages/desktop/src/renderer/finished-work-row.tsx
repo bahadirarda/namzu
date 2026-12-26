@@ -40,8 +40,10 @@ export function FinishedWorkRow({
 		<Collapsible className="turn-activity finished-work" data-finished-work="">
 			<CollapsibleTrigger className="activity-trigger" data-sentence="">
 				<span className="activity-text">
-					<span className="transcript-phase-label">
-						<span className="transcript-phase-text">{label}</span>
+					<span className="activity-words">
+						<span className="transcript-phase-label">
+							<span className="transcript-phase-text">{label}</span>
+						</span>
 					</span>
 				</span>
 				<FoldChevron />

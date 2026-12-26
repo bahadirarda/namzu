@@ -213,3 +213,14 @@
 		animation: none;
 	}
 }
+
+/* The words of a sent picture's pins. */
+.attachment-notes {
+	max-width: min(100%, 420px);
+	margin: 0;
+	color: var(--muted-foreground);
+	font-size: 12px;
+	line-height: 1.45;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}

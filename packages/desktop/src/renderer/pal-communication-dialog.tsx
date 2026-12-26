@@ -15,6 +15,7 @@ import {
 import { Button } from './ui/button.js'
 import { Select, SelectItem, SelectPopup, SelectTrigger } from './ui/select.js'
 import './pal-communication-dialog.css'
+import { Switch } from './ui/switch.js'
 
 export type PalSettingsTab = 'general' | 'inbox' | 'peers' | 'subscriptions'
 
@@ -83,16 +84,9 @@ function SwitchRow({
 	children: ReactNode
 }) {
 	return (
+		// biome-ignore lint/a11y/noLabelWithoutControl: the Switch is its control
 		<label className="pal-communication-check">
-			<input
-				type="checkbox"
-				role="switch"
-				aria-checked={checked}
-				className="settings-switch"
-				checked={checked}
-				disabled={disabled}
-				onChange={(event) => onChange(event.target.checked)}
-			/>
+			<Switch checked={checked} disabled={disabled} onChange={onChange} />
 			<span>{children}</span>
 		</label>
 	)
@@ -485,12 +479,7 @@ function SubscriptionForm({
 				<SwitchRow checked={wake} disabled={disabled} onChange={setWake}>
 					Let this activity start the other Pal
 				</SwitchRow>
-				<Button
-					type="submit"
-					size="sm"
-					variant="outline"
-					disabled={disabled || !conversation || !recipient}
-				>
+				<Button type="submit" size="sm" disabled={disabled || !conversation || !recipient}>
 					Start sharing
 				</Button>
 			</footer>

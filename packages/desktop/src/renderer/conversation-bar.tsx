@@ -31,6 +31,7 @@ import { acceleratorLabel } from './window-menu-labels.js'
 import './conversation-bar.css'
 import { MENU_OFFSET } from './menu-metrics.js'
 import { FLOATING_PADDING } from './ui/floating.js'
+import { WorktreeName } from './worktree.js'
 
 /** The name of the changes button: it says the count, so a number is never the only signal. */
 export function changesButtonLabel(count: number, added = 0, removed = 0, partial = false): string {
@@ -58,6 +59,8 @@ export interface ConversationBarProps {
 	/** Drawn before the title, such as a Pal's face. */
 	leading?: ReactNode
 	project?: string
+	/** Named beside the project where the conversation works in a worktree of its own. */
+	worktree?: { name: string; branch: string }
 	disabled?: boolean
 	/** Saves a new name; an empty one asks for the automatic title. Absent: the title is not editable. */
 	onRename?: (title: string) => Promise<void> | void
@@ -210,6 +213,7 @@ export function ConversationBar({
 	title,
 	leading,
 	project,
+	worktree,
 	drafts,
 	onSelectDraft,
 	disabled,
@@ -227,6 +231,7 @@ export function ConversationBar({
 					{project}
 				</span>
 			)}
+			{worktree && <WorktreeName worktree={worktree} />}
 			<div className="conversation-bar-spacer" aria-hidden="true" />
 			<div className="conversation-bar-buttons">
 				{drafts && drafts.length > 0 && onSelectDraft && (
@@ -365,8 +370,17 @@ export function paneAvailableBeforeStart(kind: PaneKind): boolean {
  */
 export const PANE_FOLD_WIDTH = 328
 
-export function panesFolded(barWidth: number): boolean {
-	return barWidth < PANE_FOLD_WIDTH
+export function panesFolded(barWidth: number, foldAt = PANE_FOLD_WIDTH): boolean {
+	return barWidth < foldAt
+}
+
+/**
+ * The same number for the header that holds the tab strip instead of the bar, where the buttons
+ * share the row with the strip's narrowest tab and its controls. Read from the header without its
+ * padding.
+ */
+export function paneFoldBesideTabs(tasks: boolean): number {
+	return tasks ? 388 : 358
 }
 
 /** Session, Terminal, Changes, Browser, Files, Background tasks and View options. */
@@ -383,13 +397,23 @@ export function PaneButtons({
 }: PaneButtonsProps) {
 	const shortcuts = useCommandShortcuts()
 	const toolbar = useRef<HTMLDivElement>(null)
-	const [compact, setCompact] = useState(false)
+	const [room, setRoom] = useState<{ width: number; besideTabs: boolean }>()
 	useLayoutEffect(() => {
-		const bar = toolbar.current?.closest('.conversation-bar')
+		const own = toolbar.current?.closest<HTMLElement>('.conversation-bar')
+		const bar =
+			own ??
+			toolbar.current?.closest<HTMLElement>(
+				'.workspace:not([data-conversation-bar]) > .workspace-conversation-header',
+			)
 		if (!bar) return
-		// Leave room for the title, its menu and kept drafts as well as the pane buttons.
-		const update = (width: number) => setCompact(panesFolded(width))
-		update(bar.getBoundingClientRect().width)
+		// Leave room for the title, its menu and kept drafts, or the tab strip, as well as the buttons.
+		const update = (width: number) => setRoom({ width, besideTabs: !own })
+		const style = getComputedStyle(bar)
+		update(
+			bar.clientWidth -
+				(Number.parseFloat(style.paddingLeft) || 0) -
+				(Number.parseFloat(style.paddingRight) || 0),
+		)
 		const observer = new ResizeObserver(([entry]) => update(entry.contentRect.width))
 		observer.observe(bar)
 		return () => observer.disconnect()
@@ -414,6 +438,14 @@ export function PaneButtons({
 			Icon: ICONS[kind],
 		}
 	})
+	const compact =
+		room !== undefined &&
+		panesFolded(
+			room.width,
+			room.besideTabs
+				? paneFoldBesideTabs(controls.some(({ kind }) => kind === 'tasks'))
+				: PANE_FOLD_WIDTH,
+		)
 	return (
 		<div
 			ref={toolbar}

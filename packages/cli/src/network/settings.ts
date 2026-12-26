@@ -19,7 +19,8 @@
  *                               the certificate file holds the key too)
  *   NAMZU_CLIENT_KEY_PASSPHRASE the key's passphrase, if it has one
  * Extra certificate authorities are Node's own `NODE_EXTRA_CA_CERTS`, which
- * Node reads when the process starts; nothing here re-implements it.
+ * Node reads when the process starts; nothing here re-implements it. The
+ * operating system's store is added by `./system-certificates.js`.
  */
 
 export interface NetworkProblem {

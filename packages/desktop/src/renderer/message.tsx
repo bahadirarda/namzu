@@ -1,9 +1,11 @@
-import { WrapText } from 'lucide-react'
+import { Play, WrapText } from 'lucide-react'
 import {
+	type CSSProperties,
 	type ComponentProps,
 	type ComponentPropsWithoutRef,
 	Fragment,
 	type HTMLAttributes,
+	type MouseEvent,
 	type ReactNode,
 	type Ref,
 	createContext,
@@ -23,22 +25,35 @@ import type { LinkClick } from './browser-link-routing.js'
 import { useHighlightedCode } from './chat-code.js'
 import { blockIsSettled, hasFence } from './code-highlight.js'
 import { CopyButton } from './copy-button.js'
+import type { MarkupElement } from './copy-rich.js'
+import { Diagram } from './diagram.js'
 import {
 	ProjectFileLink,
 	ResolvedRefsContext,
 	useResolvedRefs,
 } from './file-panel/project-files.js'
 import { codeRef, keepsLocalLinkTarget, linkRef } from './file-panel/project-refs.js'
+import { Formula } from './formula.js'
 import { cn } from './lib/utils.js'
 import { LinkPreviewCard } from './link-preview-card.js'
 import { LinkRouteContext } from './link-route.js'
 import { markdownBlocks } from './markdown-blocks.js'
-import { COPY_CODE_PROPERTY, markdownCodeCopy, remarkCodeCopy } from './markdown-code-copy.js'
+import {
+	COPY_CODE_PROPERTY,
+	OPEN_FENCE_PROPERTY,
+	codeFenceOpen,
+	markdownCodeCopy,
+	remarkCodeCopy,
+} from './markdown-code-copy.js'
+import { guardTablePipes } from './markdown-math-rules.js'
+import { mayHoldMath, remarkMathSpans } from './markdown-math.js'
 import { MarkdownTable } from './markdown-table.js'
 import { blockFade, rehypeRunFade } from './reply-fade.js'
 import { isDataImage } from './reply-image.js'
 import type { Run } from './reply-pace.js'
 import { ReplyImage } from './reply-picture.js'
+import { runnableCommand } from './run-command.js'
+import { readingEvent } from './scroll-follow.js'
 import { useReplyText } from './throttled-text.js'
 import { clockLabel, fullTimeLabel, messageDateLabel, relativeTimeLabel } from './time-format.js'
 import { Button } from './ui/button.js'
@@ -145,9 +160,62 @@ export function MessageLink({ children, href }: { children?: ReactNode; href?: s
 	)
 }
 
+/**
+ * A footnote's number, and the arrow that leads back from its note. Both stay within their own reply:
+ * another reply on screen numbers its notes the same way.
+ */
+function FootnoteLink({
+	node: _node,
+	href = '',
+	children,
+	...props
+}: ComponentPropsWithoutRef<'a'> & { node?: unknown }) {
+	const go = (event: MouseEvent<HTMLAnchorElement>) => {
+		// The window has no page to move to; only this reply is scrolled.
+		event.preventDefault()
+		const link = event.currentTarget
+		const reply = link.closest('.chat-markdown')
+		const target = reply?.querySelector<HTMLElement>(`[id="${CSS.escape(href.slice(1))}"]`)
+		if (!target) return
+		// Said first, so following the end of the reply does not take the view back.
+		link.dispatchEvent(new CustomEvent(readingEvent, { bubbles: true }))
+		target.scrollIntoView({ block: 'nearest' })
+		// The keyboard follows: on the number itself, or on the note's way back to the number pressed.
+		const next = target.matches('a')
+			? target
+			: (target.querySelector<HTMLElement>(
+					`a[data-footnote-backref][href="${CSS.escape(`#${link.id}`)}"]`,
+				) ?? target.querySelector<HTMLElement>('a[data-footnote-backref]'))
+		next?.focus({ preventScroll: true })
+	}
+	return (
+		<a {...props} href={href} onClick={go} onAuxClick={(event) => event.preventDefault()}>
+			{children}
+		</a>
+	)
+}
+
+/**
+ * Runs one line of shell in a terminal of the app. Given only where the conversation can open one.
+ */
+export const RunCommandContext = createContext<((command: string) => void) | null>(null)
+/** Whether the whole reply is written. */
+const ReplySettledContext = createContext(false)
+/** Whether this text is what the model said, not a plan, a tool's words or a document. */
+const ModelReplyContext = createContext(false)
+
 const CodeBlockContext = createContext(false)
 /** Whether the code blocks of this part of a reply are settled, so they may be coloured. */
 const SettledBlockContext = createContext(false)
+/** Whether more of this part of a reply is still to come. */
+const LiveBlockContext = createContext(false)
+/** Where the text of this part of a reply ends. */
+const BlockEndContext = createContext(0)
+/** Whether this part of a reply reads formulas; not where markup is shown as written. */
+const MathBlockContext = createContext(true)
+/** Whether `mermaid` blocks are drawn here, which the surface asks for, and with what. */
+type DiagramsShown = boolean | 'with-source'
+const DiagramsContext = createContext<DiagramsShown>(false)
 
 /** One choice for every code block, kept across restarts: long lines wrap unless the person turned that
     off, and then they scroll sideways. */
@@ -160,12 +228,48 @@ function MarkdownPre({
 }: ComponentPropsWithoutRef<'pre'> & { node?: unknown }) {
 	const code = markdownCodeCopy(node)
 	const settled = useContext(SettledBlockContext)
+	const live = useContext(LiveBlockContext)
+	const math = useContext(MathBlockContext)
+	const diagrams = useContext(DiagramsContext)
 	// Coloured spans spell the same text as the plain code, so copying and selecting are unchanged.
 	const coloured = useHighlightedCode(code?.text, code?.language ?? '', settled && !!code)
 	const [saved, setSaved] = useStateKey(CODE_WRAP_KEY)
 	const wrap = saved !== 'false'
-	const actions = code && (
+	// A block still being written is not yet something to copy.
+	const writingBlock = live && codeFenceOpen(node)
+	const runner = useContext(RunCommandContext)
+	const run = useContext(ModelReplyContext) ? runner : null
+	const written = useContext(ReplySettledContext)
+	// A reply stopped inside a block holds only part of its line.
+	const command =
+		run && written && code && !codeFenceOpen(node)
+			? runnableCommand(code.language, code.text)
+			: undefined
+	const actions = code && !writingBlock && (
 		<span className="chat-markdown-codeblock-actions">
+			{run && command !== undefined && (
+				<Tooltip>
+					<TooltipTrigger
+						render={
+							<Button
+								size="icon-xs"
+								variant="ghost-muted"
+								className="size-6"
+								aria-label="Run in a new terminal"
+								onClick={() => run(command)}
+								// A held key presses once: each repeat would open another shell.
+								onKeyDown={(event) => {
+									if (event.repeat && (event.key === 'Enter' || event.key === ' '))
+										event.preventDefault()
+								}}
+							/>
+						}
+					>
+						<Play aria-hidden="true" />
+					</TooltipTrigger>
+					<TooltipPopup>Run in a new terminal</TooltipPopup>
+				</Tooltip>
+			)}
 			<Tooltip>
 				<TooltipTrigger
 					render={
@@ -183,24 +287,48 @@ function MarkdownPre({
 				</TooltipTrigger>
 				<TooltipPopup>{wrap ? 'Stop wrapping lines' : 'Wrap long lines'}</TooltipPopup>
 			</Tooltip>
-			<CopyButton text={code.text} label="Copy code" />
+			<CopyButton text={code.text} label="Copy code" feedbackMs={1200} />
 		</span>
 	)
-	return (
+	// A ```math block is a formula; while it is still being written it shows what it holds so far,
+	// as an unclosed `$$` does.
+	if (math && code?.language === 'math') {
+		const open = !!code.open && live
+		return (
+			<Formula
+				tex={code.text}
+				source={open ? code.text : `$$\n${code.text}\n$$`}
+				shown={open ? undefined : code.text}
+				display
+				open={open}
+			/>
+		)
+	}
+	const block = (
 		<div
 			className="chat-markdown-codeblock"
 			data-highlighted={coloured ? 'true' : undefined}
 			data-wrap={wrap || undefined}
+			data-lines={code && !code.text.includes('\n') ? '1' : undefined}
+			data-run={command !== undefined || undefined}
+			style={
+				code?.language
+					? // The room the name takes on the first line, in the code's own character widths.
+						({
+							'--code-label-room': `${Math.min(code.language.length, 20) * 0.8 + 1.5}ch`,
+						} as CSSProperties)
+					: undefined
+			}
 		>
-			{/* A block that names its language has a row for the name; one that does not has its buttons over
-			    the top end of the code. */}
-			{code?.language ? (
-				<div className="chat-markdown-codeblock-header">
-					<span className="chat-markdown-codeblock-language">{code.language}</span>
+			{/* The name and the buttons stand over the top end of the code, in no row of their own. The name
+			    scrolls away with the first line; the buttons stay in view while a tall block scrolls. */}
+			{(actions || code?.language) && (
+				<div className="chat-markdown-codeblock-corner">
+					{code?.language && (
+						<span className="chat-markdown-codeblock-language">{code.language}</span>
+					)}
 					{actions}
 				</div>
-			) : (
-				actions
 			)}
 			<CodeBlockContext.Provider value={true}>
 				<pre {...props}>
@@ -209,20 +337,47 @@ function MarkdownPre({
 			</CodeBlockContext.Provider>
 		</div>
 	)
+	if (diagrams && code?.language === 'mermaid')
+		return (
+			<Diagram
+				code={code.text}
+				complete={!code.open || !live}
+				block={block}
+				sourceBelow={diagrams === 'with-source'}
+			/>
+		)
+	return block
 }
 
 function MarkdownCode({
 	node: _node,
 	children,
 	[COPY_CODE_PROPERTY]: _copyText,
+	[OPEN_FENCE_PROPERTY]: _open,
+	'data-math': math,
+	'data-math-source': mathSource,
+	'data-math-open': mathOpen,
 	...props
 }: ComponentPropsWithoutRef<'code'> & {
 	node?: unknown
 	[COPY_CODE_PROPERTY]?: string
+	[OPEN_FENCE_PROPERTY]?: string
+	'data-math'?: 'display' | 'inline'
+	'data-math-source'?: string
+	'data-math-open'?: string
 }) {
 	const block = useContext(CodeBlockContext)
 	const refs = useContext(ResolvedRefsContext)
 	const text = typeof children === 'string' ? children : undefined
+	if (math)
+		return (
+			<Formula
+				tex={text ?? ''}
+				source={mathSource ?? ''}
+				display={math === 'display'}
+				open={mathOpen !== undefined}
+			/>
+		)
 	const local = !block && text ? refs.get(codeRef(text) ?? '') : undefined
 	if (local)
 		return (
@@ -242,6 +397,46 @@ function FadingRun({ at, children }: { at: number; children?: ReactNode }) {
 		<span className="reply-run" data-run-at={at} style={{ animationDelay: `${delay}ms` }}>
 			{children}
 		</span>
+	)
+}
+
+/**
+ * A numbered list. One whose numbers reach three digits says how many, so the sheet insets it far enough
+ * for the largest and no number lies over the words.
+ */
+function MarkdownOrderedList({
+	node,
+	children,
+	style,
+	...props
+}: ComponentPropsWithoutRef<'ol'> & {
+	node?: { children?: { type: string; tagName?: string }[] }
+}) {
+	const items = node?.children?.filter((child) => child.tagName === 'li').length ?? 0
+	const digits = String((props.start ?? 1) + Math.max(0, items - 1)).length
+	return (
+		<ol
+			{...props}
+			data-digits={digits > 2 ? digits : undefined}
+			style={digits > 2 ? ({ ...style, '--list-digits': digits } as CSSProperties) : style}
+		>
+			{children}
+		</ol>
+	)
+}
+
+function ReplyTable({ node, children }: { node?: MarkupElement; children?: ReactNode }) {
+	const live = useContext(LiveBlockContext)
+	const reply = useContext(ModelReplyContext)
+	const blockEnd = useContext(BlockEndContext)
+	const end = (node as { position?: { end?: { offset?: number } } } | undefined)?.position?.end
+		?.offset
+	// A table with text after it grows no more, even while the reply is still being written.
+	const writing = live && (end === undefined || end >= blockEnd)
+	return (
+		<MarkdownTable node={node} writing={writing} onlyWhenClipped={reply}>
+			{children}
+		</MarkdownTable>
 	)
 }
 
@@ -431,8 +626,10 @@ export const MarkdownContent = memo(function MarkdownContent({
 	settled = false,
 	writing = false,
 	done = false,
+	finished = false,
 	document,
 	literalHtml,
+	diagrams = false,
 }: {
 	text: string
 	settled?: boolean
@@ -440,6 +637,10 @@ export const MarkdownContent = memo(function MarkdownContent({
 	writing?: boolean
 	/** The model has finished the message being written. */
 	done?: boolean
+	/** Nothing more of this text is coming, so nothing in it is waited for. */
+	finished?: boolean
+	/** Draw the `mermaid` blocks of this text; `with-source` keeps each block under its drawing. */
+	diagrams?: DiagramsShown
 	document?: DocumentOptions
 	/** Show markup written in the text instead of leaving it out. */
 	literalHtml?: boolean
@@ -456,14 +657,18 @@ export const MarkdownContent = memo(function MarkdownContent({
 	return (
 		<LinkPreviewContext.Provider value={handle}>
 			<ResolvedRefsContext.Provider value={refs}>
-				<MarkdownBody
-					ref={body}
-					runs={runs}
-					text={shown}
-					document={document}
-					settled={settled}
-					literalHtml={literalHtml}
-				/>
+				<DiagramsContext.Provider value={diagrams}>
+					<MarkdownBody
+						ref={body}
+						runs={runs}
+						text={shown}
+						document={document}
+						settled={settled}
+						// Paced words are still arriving even after the model has finished.
+						live={!settled && !document && !(finished && shown === text) && (writing || !done)}
+						literalHtml={literalHtml}
+					/>
+				</DiagramsContext.Provider>
 			</ResolvedRefsContext.Provider>
 			<LinkPreviews handle={handle} />
 		</LinkPreviewContext.Provider>
@@ -498,12 +703,24 @@ function LinkPreviews({ handle }: { handle: LinkPreviewHandle }) {
 // same way), so a settled block's memo is never broken by a fresh object.
 const markdownComponents: Components = {
 	// Remote media stays inert; web links require the owned main bridge.
-	a: ({ node: _node, href, children }) => <MessageLink href={href}>{children}</MessageLink>,
+	a: ({ node, href, children, ...props }) => {
+		const footnote =
+			node?.properties.dataFootnoteRef !== undefined ||
+			node?.properties.dataFootnoteBackref !== undefined
+		return footnote && href?.startsWith('#') ? (
+			<FootnoteLink {...props} href={href}>
+				{children}
+			</FootnoteLink>
+		) : (
+			<MessageLink href={href}>{children}</MessageLink>
+		)
+	},
 	span: MarkdownSpan,
+	ol: MarkdownOrderedList,
 	pre: MarkdownPre,
 	code: MarkdownCode,
 	img: ({ alt, src }) => <ReplyImage src={typeof src === 'string' ? src : undefined} alt={alt} />,
-	table: ({ node, children }) => <MarkdownTable node={node}>{children}</MarkdownTable>,
+	table: ReplyTable,
 }
 
 function documentComponents(document: DocumentOptions): Components {
@@ -608,22 +825,33 @@ const MarkdownBlock = memo(function MarkdownBlock({
 	settled,
 	literalHtml,
 	fade,
+	live,
 }: {
 	text: string
 	document?: DocumentOptions
 	settled: boolean
+	/** More of this block is still to come. */
+	live: boolean
 	literalHtml?: boolean
 	/** The runs of this block still fading (`blockFade`). */
 	fade?: string
 }) {
+	// Markup shown as written is what a tool was given, so its dollar signs are only dollar signs.
+	const math = !literalHtml && mayHoldMath(text)
+	// The pipes of a table's formulas stand in for one character each, so every offset still holds.
+	const source = useMemo(() => (math ? guardTablePipes(text) : text), [math, text])
+	const guarded = source !== text
 	const plugins = useMemo(
 		(): RemarkPlugins => [
 			remarkGfm,
 			...(document ? [remarkFrontmatter] : []),
+			...(math
+				? [[remarkMathSpans, { source, guarded, streaming: live }] as RemarkPlugins[number]]
+				: []),
 			...(literalHtml ? [remarkLiteralHtml] : []),
-			[remarkCodeCopy, { source: text }],
+			[remarkCodeCopy, { source }],
 		],
-		[text, document, literalHtml],
+		[source, math, live, document, literalHtml, guarded],
 	)
 	const components = useMemo(
 		() => (document ? documentComponents(document) : markdownComponents),
@@ -636,15 +864,21 @@ const MarkdownBlock = memo(function MarkdownBlock({
 	)
 	return (
 		<SettledBlockContext.Provider value={settled}>
-			<Markdown
-				remarkPlugins={plugins}
-				rehypePlugins={rehype}
-				skipHtml
-				components={components}
-				urlTransform={localLinkTransform}
-			>
-				{text}
-			</Markdown>
+			<LiveBlockContext.Provider value={live}>
+				<BlockEndContext.Provider value={source.trimEnd().length}>
+					<MathBlockContext.Provider value={!literalHtml}>
+						<Markdown
+							remarkPlugins={plugins}
+							rehypePlugins={rehype}
+							skipHtml
+							components={components}
+							urlTransform={localLinkTransform}
+						>
+							{source}
+						</Markdown>
+					</MathBlockContext.Provider>
+				</BlockEndContext.Provider>
+			</LiveBlockContext.Provider>
 		</SettledBlockContext.Provider>
 	)
 })
@@ -661,9 +895,12 @@ export const MarkdownBody = memo(function MarkdownBody({
 	document,
 	split = true,
 	settled = false,
+	live = false,
 	literalHtml,
 }: {
 	ref?: Ref<HTMLDivElement>
+	/** More of the text is still to come. */
+	live?: boolean
 	/** The runs of `text` still fading in. */
 	runs?: readonly Run[]
 	text: string
@@ -684,24 +921,35 @@ export const MarkdownBody = memo(function MarkdownBody({
 				document && 'document-markdown',
 			)}
 		>
-			{blocks.map(({ source: block, start }, index) => (
-				<Fragment
-					// biome-ignore lint/suspicious/noArrayIndexKey: A block's identity is its position; only the tail grows.
-					key={index}
-				>
-					<MarkdownBlock
-						text={block}
-						fade={runs && blockFade(runs, start, block.length)}
-						document={document}
-						literalHtml={literalHtml}
-						// Only the tail of a streaming reply can still change; a finished reply, a document and every
-						// block before the tail are settled, so their code is coloured once.
-						// A block without a fence has nothing to colour, so its prop never changes and its parsed
-						// tree is kept when it stops being the tail.
-						settled={hasFence(block) && blockIsSettled(index, blocks.length, settled, !!document)}
-					/>
-				</Fragment>
-			))}
+			<ReplySettledContext.Provider value={settled && !live}>
+				{blocks.map(({ source: block, start }, index) => (
+					<Fragment
+						// biome-ignore lint/suspicious/noArrayIndexKey: A block's identity is its position; only the tail grows.
+						key={index}
+					>
+						<MarkdownBlock
+							text={block}
+							fade={runs && blockFade(runs, start, block.length)}
+							document={document}
+							literalHtml={literalHtml}
+							// Only the tail of a streaming reply can still change; a finished reply, a document and every
+							// block before the tail are settled, so their code is coloured once.
+							// A block without a fence has nothing to colour, so its prop never changes and its parsed
+							// tree is kept when it stops being the tail.
+							settled={hasFence(block) && blockIsSettled(index, blocks.length, settled, !!document)}
+							// Only the last block can still grow, and only what a block draws depends on it.
+							live={
+								live &&
+								index === blocks.length - 1 &&
+								(mayHoldMath(block) ||
+									hasFence(block) ||
+									block.includes('|') ||
+									/^(?: {4}|\t)/m.test(block))
+							}
+						/>
+					</Fragment>
+				))}
+			</ReplySettledContext.Provider>
 		</div>
 	)
 })
@@ -714,9 +962,18 @@ export function MessageContent({
 	settled,
 	writing,
 	done,
+	finished,
 	literalHtml,
+	diagrams,
+	commands = false,
 	...props
 }: HTMLAttributes<HTMLDivElement> & {
+	/** These are the model's own words, so a command among them may be run from its box. */
+	commands?: boolean
+	/** Nothing more of this text is coming. */
+	finished?: boolean
+	/** Draw the `mermaid` blocks of markdown text. */
+	diagrams?: DiagramsShown
 	/** The reply is being written here. */
 	writing?: boolean
 	/** The model has finished the message being written. */
@@ -738,13 +995,17 @@ export function MessageContent({
 			{...props}
 		>
 			{markdown && text !== undefined ? (
-				<MarkdownContent
-					text={text}
-					settled={settled}
-					writing={writing}
-					done={done}
-					literalHtml={literalHtml}
-				/>
+				<ModelReplyContext.Provider value={commands}>
+					<MarkdownContent
+						text={text}
+						settled={settled}
+						writing={writing}
+						done={done}
+						finished={finished}
+						literalHtml={literalHtml}
+						diagrams={diagrams}
+					/>
+				</ModelReplyContext.Provider>
 			) : text !== undefined ? (
 				<div className="message-text whitespace-pre-wrap type-reading [overflow-wrap:anywhere]">
 					{text}

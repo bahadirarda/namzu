@@ -18,6 +18,7 @@ export type AppearancePrefs = Pick<
 	| 'transcriptTextSize'
 	| 'transcriptWidth'
 	| 'motion'
+	| 'contrast'
 	| 'homeScene'
 	| 'virtualizeConversations'
 	| 'autoDismissPopups'
@@ -32,6 +33,7 @@ export const PREF_ATTRIBUTES = {
 	textSize: 'data-transcript-size',
 	width: 'data-transcript-width',
 	motion: 'data-motion',
+	contrast: 'data-contrast',
 	homeScene: 'data-home-scene',
 	virtualize: 'data-virtualize',
 	responseFont: 'data-response-font',
@@ -89,6 +91,7 @@ export function applyAppearancePrefs(root: PrefsRoot, prefs: AppearancePrefs): v
 		PREF_ATTRIBUTES.motion,
 		prefs.motion === 'system' ? undefined : prefs.motion,
 	)
+	toggleAttribute(root, PREF_ATTRIBUTES.contrast, prefs.contrast === 'more' ? 'more' : undefined)
 	toggleAttribute(
 		root,
 		PREF_ATTRIBUTES.homeScene,
@@ -129,6 +132,7 @@ export function mirrorOf(prefs: AppearancePrefs): Omit<AppearancePrefs, 'autoDis
 		transcriptTextSize: prefs.transcriptTextSize,
 		transcriptWidth: prefs.transcriptWidth,
 		motion: prefs.motion,
+		contrast: prefs.contrast,
 		homeScene: prefs.homeScene,
 		virtualizeConversations: prefs.virtualizeConversations,
 	}

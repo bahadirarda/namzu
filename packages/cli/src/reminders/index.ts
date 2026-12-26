@@ -4,6 +4,7 @@ import type { ReminderSource, Task } from '@namzu/sdk'
 
 import type { EnvironmentReminderFacts } from '../context/environment.js'
 import type { PermissionMode } from '../permissions/mode.js'
+import type { PythonNote } from '../runtime/python-download.js'
 import { type ChangedFilesInput, changedFileReminders } from './changed-files.js'
 import { environmentReminders } from './environment.js'
 import { historyRulesReminders } from './history.js'
@@ -14,6 +15,7 @@ import { memoryNudge } from './memory-nudge.js'
 import { modeReminders } from './mode.js'
 import { type ModelReminderFacts, modelReminders } from './model.js'
 import { planModeReminders } from './plan-mode.js'
+import { pythonRuntimeReminders } from './python.js'
 import type { QuietStretch } from './quiet-stretch.js'
 import { type SessionSettingsFacts, sessionSettingsReminders } from './settings.js'
 import { type SkillListingInput, skillListingReminders } from './skills.js'
@@ -29,6 +31,7 @@ export {
 	hypermodeReminders,
 } from './hypermode.js'
 export { planModeReminders } from './plan-mode.js'
+export { pythonRuntimeReminders } from './python.js'
 export { skillListingReminders } from './skills.js'
 export { memoryIndexReminders } from './memory-index.js'
 export { mcpInstructionsReminders } from './mcp-instructions.js'
@@ -61,6 +64,11 @@ export interface CliReminderOptions {
 	 * system prompt carries them and no environment reminder is sent.
 	 */
 	readonly environment?: () => EnvironmentReminderFacts
+	/**
+	 * Whether Namzu's Python can be used, for a session whose shell tool runs on this machine;
+	 * absent says nothing about it.
+	 */
+	readonly python?: () => Promise<PythonNote>
 	/**
 	 * The added folders, reply language and style and the computer's start failure
 	 * as of this request; absent means the system prompt carries them, or that
@@ -121,6 +129,9 @@ export function createCliReminderSource(options: CliReminderOptions): ReminderSo
 		if (options.model) out.push(...modelReminders(messages, options.model()))
 		if (options.environment) {
 			out.push(...environmentReminders({ messages, facts: options.environment() }))
+		}
+		if (options.python) {
+			out.push(...pythonRuntimeReminders({ messages, note: await options.python() }))
 		}
 		if (options.settings) {
 			out.push(...sessionSettingsReminders({ messages, facts: options.settings() }))

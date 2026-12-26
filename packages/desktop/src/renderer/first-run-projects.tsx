@@ -223,7 +223,7 @@ export function ProjectsBand({
 				{open.length > 0 && (
 					<div className="first-run-consent">
 						<p className="first-run-note">{consentLine(productName)}</p>
-						<Button size="sm" disabled={trusting} onClick={() => void trust()}>
+						<Button size="sm" variant="outline" disabled={trusting} onClick={() => void trust()}>
 							{trustButtonLabel(open.length)}
 						</Button>
 					</div>

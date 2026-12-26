@@ -13,6 +13,7 @@ import type { AssistantMessage, Message, ToolCall } from '../../types/message/in
 import type { ChatCompletionResponse } from '../../types/provider/index.js'
 import type { ToolExecutionSnapshot } from '../../types/session/tool-execution.js'
 import type { Logger } from '../../utils/logger.js'
+import { heldOnResume } from './behind-question.js'
 import type { RestoredCheckpoint } from './checkpoint.js'
 import { DECLINED_TOOL_CALL_FEEDBACK } from './declined.js'
 import type {
@@ -86,6 +87,8 @@ export interface PendingResumePlan {
 	 * asking call's id. Present only on a question resume.
 	 */
 	readonly answers?: PendingAnswers
+	/** The question a `user_question` park is waiting on. */
+	readonly parkedQuestionId?: string
 }
 
 /**
@@ -141,7 +144,11 @@ export function planPendingResume(
 	// calls no longer match the recorded request, the decision does not
 	// describe this state and applying it would be consent-by-coincidence.
 	const recordedIds = new Set(pending.request.toolCalls.map((tc) => tc.id))
-	const actualIds = assistant.toolCalls.map((tc) => tc.id)
+	// A call behind a question is never shown: it does not run whatever is decided.
+	const behind = heldOnResume(assistant.toolCalls, {
+		reviewed: new Map(pending.request.toolCalls.map((tc) => [tc.id, tc.name])),
+	})
+	const actualIds = assistant.toolCalls.map((tc) => tc.id).filter((id) => !behind.has(id))
 	if (pending.request.perCall === true) {
 		return planPartialResume(checkpoint, pending.request.toolCalls, assistant, decision, log)
 	}
@@ -486,6 +493,7 @@ function planQuestionResume(
 		// answer steers the tool, it does not license it.
 		denials: new Map(),
 		answers: PendingAnswers.from(decision),
+		parkedQuestionId: questionId,
 	}
 }
 
@@ -554,6 +562,13 @@ export async function applyPendingResume(
 	const denials = new Map(plan.denials)
 	const reviewedById = new Map(plan.reviewedCalls?.map((call) => [call.id, call]))
 
+	// What the reply called after a question is skipped, whatever was decided.
+	const held = heldOnResume(plan.response.message.toolCalls ?? [], {
+		...(prior ? { prior } : {}),
+		reviewed: new Map([...reviewedById].map(([id, call]) => [id, call.name])),
+		...(plan.parkedQuestionId ? { parkedQuestionId: plan.parkedQuestionId } : {}),
+	})
+
 	// A decision about some calls is not a decision about the rest. A call that
 	// already ran is answered from the record (`prior`); one that had not run and
 	// was not asked about is not run, and the model is told so.
@@ -576,7 +591,7 @@ export async function applyPendingResume(
 	}
 
 	const callsToPrepare = (plan.response.message.toolCalls ?? []).filter(
-		(call) => !prior?.has(call.id) && !denials.has(call.id),
+		(call) => !prior?.has(call.id) && (held.has(call.id) || !denials.has(call.id)),
 	)
 	const responseToPrepare: ChatCompletionResponse = {
 		...plan.response,
@@ -585,6 +600,7 @@ export async function applyPendingResume(
 	const preparedBatch = await executor.prepareBatchForReview(
 		responseToPrepare,
 		plan.modifiedCallIds,
+		held,
 	)
 
 	for (const call of preparedBatch.reviewCalls) {

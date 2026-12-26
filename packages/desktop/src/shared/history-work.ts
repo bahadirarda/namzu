@@ -13,6 +13,7 @@ import {
 } from './projection.js'
 import type { ChatMessage } from './protocol.js'
 import { type AskedQuestion, publicAsked, publicFacts } from './tool-facts.js'
+import { type TurnChoice, readTurnChoice } from './turn-choice-protocol.js'
 import { type TurnFailure, readTurnFailure } from './turn-failure.js'
 import { type RefusalStep, type TurnRefusal, foldRefusal, readRefusalStep } from './turn-notices.js'
 
@@ -46,6 +47,9 @@ export interface HistoryTurn {
 	outcome?: TurnOutcomeSummary
 	/** Each time a model declined in this turn and what was done then, in order. */
 	refusals?: RefusalStep[]
+	/** What the turn was asked with; an older engine sends neither. */
+	model?: string
+	effort?: string
 }
 export interface HistoryTool {
 	outputClipped?: true
@@ -87,6 +91,8 @@ export interface HistoryWorkSnapshot {
 	/** Question and plan calls older than the ones in `tools`; an older engine sends none. */
 	decisions?: HistoryTool[]
 	shortenings?: HistoryShortening[]
+	/** What the person's last message before these rows was asked with. */
+	choiceBefore?: TurnChoice
 }
 
 const reasons = new Set([
@@ -180,6 +186,11 @@ export function knownActionLabel(name: string): string | undefined {
 			.pop() ?? name
 	const key = last.toLowerCase()
 	return knownActionLabels.find(([names]) => names.has(key))?.[1]
+}
+
+/** A saved row's words: the program tool is Namzu's own, so no engine's name map holds it. */
+function savedActionLabel(name: string): string | undefined {
+	return name === 'run_code' ? 'Ran code' : knownActionLabel(name)
 }
 
 /** `engine:Name`, `server.tool` and camelCase all read as plain words in a row. */
@@ -450,7 +461,7 @@ export function restoreHistoryWork(
 				label:
 					tool.hosted && (tool.name === 'Web search' || tool.name === 'Web fetch')
 						? tool.name
-						: ((tool.status === 'skipped' ? undefined : knownActionLabel(tool.name)) ??
+						: ((tool.status === 'skipped' ? undefined : savedActionLabel(tool.name)) ??
 							`${tool.status === 'skipped' ? 'Skipped' : 'Used'} ${humanToolName(tool.name)}`),
 				presentation: 'activity',
 				...(tool.status === 'cancelled' ? { outcome: 'cancelled' } : {}),
@@ -592,6 +603,7 @@ export function restoreHistoryWork(
 			if (step) refusal = foldRefusal(refusal, step)
 		}
 		const outcome = readOutcomeSummary(saved.outcome)
+		const choice = readTurnChoice(saved)
 		const error =
 			(saved.status === 'failed' || saved.status === 'paused') && typeof saved.error === 'string'
 				? saved.error.slice(0, 4000).trim()
@@ -607,6 +619,7 @@ export function restoreHistoryWork(
 			...(failure ? { failure } : {}),
 			...(outcome ? { outcome } : {}),
 			...(refusal ? { refusal } : {}),
+			...(choice ? { choice } : {}),
 			...(wakeTurns.has(turnId) ? { wake: true as const } : {}),
 			...(count(saved.durationMs) ? { recordedDurationMs: saved.durationMs } : {}),
 			...(journalTime(saved.startedAt) ? { startedTime: journalTime(saved.startedAt) } : {}),
@@ -628,6 +641,7 @@ export function restoreHistoryWork(
 		error: last?.reason === 'abandoned' ? undefined : last?.error,
 		partial: restored.partial,
 		historyWorkPartial: work.partial,
+		choiceBefore: readTurnChoice(work.choiceBefore),
 	})
 }
 

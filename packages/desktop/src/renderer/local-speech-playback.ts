@@ -1,3 +1,5 @@
+import { speakerIdNamed } from './speakers.js'
+
 /** Mono PCM is scheduled as it arrives; cancellation stops both queued and playing frames. */
 export interface SpeechAudioBuffer {
 	copyToChannel(samples: Float32Array, channel: number): void
@@ -18,11 +20,18 @@ export interface SpeechAudioContext {
 	state: string
 	createBuffer(channels: number, frames: number, sampleRate: number): SpeechAudioBuffer
 	createBufferSource(): SpeechAudioSource
+	setSinkId?(deviceId: string): Promise<void>
 	resume(): Promise<void>
 	close(): Promise<void>
 }
 
 const MAX_BUFFERED_SECONDS = 30
+
+/** Sends a context to the speaker of this name; the system's own is kept when that cannot be done. */
+async function playThrough(context: SpeechAudioContext, name: string): Promise<void> {
+	const id = await speakerIdNamed(name)
+	if (id) await context.setSinkId?.(id).catch(() => undefined)
+}
 
 export class LocalSpeechPlayback {
 	private context: SpeechAudioContext | undefined
@@ -35,6 +44,8 @@ export class LocalSpeechPlayback {
 	constructor(
 		private createContext: () => SpeechAudioContext = () => new AudioContext(),
 		private onDrained: () => void = () => {},
+		/** The speaker chosen in Settings, by name; empty is the system's own. */
+		private speaker: () => string = () => '',
 	) {}
 
 	/** Must be called from the user's click so Web Audio can obtain playback permission. */
@@ -44,7 +55,11 @@ export class LocalSpeechPlayback {
 		const context = this.createContext()
 		this.context = context
 		this.ended = false
-		this.opening = context.resume().then(() => {
+		const chosen = this.speaker()
+		const ready = chosen
+			? Promise.all([context.resume(), playThrough(context, chosen)])
+			: context.resume()
+		this.opening = ready.then(() => {
 			if (this.generation !== generation || this.context !== context)
 				throw new Error('Speech playback was stopped.')
 		})

@@ -63,7 +63,8 @@ function DecisionModelRows({
 	// enough, the person has not said Off) and while its job is on screen.
 	const setupShown = setup.state.kind !== 'idle' || (view.setupRecipe && place !== 'api')
 	return (
-		<div className="decision-section" data-place={place}>
+		// The editor stands where the file-only row did, so a search for that row still lands.
+		<div className="decision-section" data-place={place} id="setting-cfg-decision">
 			<Row
 				id="decision-place"
 				label="Where the decision model runs"
@@ -261,7 +262,10 @@ export function ApiRows({
 }) {
 	const [draft, setDraft] = useState<ApiDraft>({ ...EMPTY_API_DRAFT, ...initialDraft })
 	const [shown, setShown] = useState(false)
+	// Typed here and not yet connected: only the button saves this form.
+	const [typed, setTyped] = useState(false)
 	const set = (patch: Partial<ApiDraft>) => {
+		if (!('kind' in patch)) setTyped(true)
 		setDraft((current) => ({ ...current, ...patch }))
 		setShown(false)
 	}
@@ -276,6 +280,7 @@ export function ApiRows({
 			below={
 				<form
 					className="decision-form"
+					data-unsaved={typed || undefined}
 					onSubmit={(event) => {
 						event.preventDefault()
 						if (problem) {
@@ -283,7 +288,9 @@ export function ApiRows({
 							return
 						}
 						void control.change(apiDraftChange(draft)).then((done) => {
-							if (done) setDraft((current) => ({ ...current, key: '' }))
+							if (!done) return
+							setTyped(false)
+							setDraft((current) => ({ ...current, key: '' }))
 						})
 					}}
 				>
@@ -356,7 +363,7 @@ export function ApiRows({
 						</p>
 					)}
 					<div className="decision-actions">
-						<Button type="submit" variant="outline" size="sm" disabled={control.busy}>
+						<Button type="submit" size="sm" disabled={control.busy}>
 							{connected ? 'Save changes' : 'Connect'}
 						</Button>
 					</div>

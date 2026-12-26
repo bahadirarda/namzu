@@ -36,7 +36,7 @@ export interface ToastSink {
 	close(id?: string): void
 }
 
-const TIMEOUT_MS = { plain: 4000, action: 8000, warning: 6000, error: 8000 }
+const TIMEOUT_MS = { plain: 6000, action: 8000, warning: 6000, error: 8000 }
 // A notice sent before any pane has mounted waits here, newest last; a flood is capped.
 const PENDING_LIMIT = 5
 

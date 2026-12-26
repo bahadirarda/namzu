@@ -14,6 +14,7 @@ import type {
 	ScreenshotResult,
 	UiActResult,
 	UiElementAction,
+	UiPickFileResult,
 	UiSnapshot,
 	UiSnapshotOptions,
 	WindowBinding,
@@ -768,6 +769,20 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 			return timeStage('list_windows', () =>
 				(adapter.listWindows as NonNullable<Adapter['listWindows']>)(),
 			)
+		})
+	}
+
+	/**
+	 * Windows that are not on screen: minimised, or on another desktop. Where the system does not
+	 * tell them apart from the rest of its list, {@link listWindows} has them already.
+	 */
+	async listAwayWindows(signal?: AbortSignal): Promise<readonly WindowInfo[]> {
+		const adapter = this.requireAdapter()
+		const list = adapter.listAwayWindows?.bind(adapter)
+		if (!list) return []
+		return this.scoped(signal, async () => {
+			await this.refuseWhenLocked()
+			return timeStage('list_windows', () => list())
 		})
 	}
 
@@ -1945,6 +1960,56 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 			(result, failed) =>
 				this.trailRecorder?.control(ref, 'invoke', undefined, failed ? undefined : result),
 			() => this.uiActUntrailed(adapter, ref, 'invoke', undefined, signal, true),
+		)
+	}
+
+	/**
+	 * Choose a file by its path in the open or save panel of a window, under the same stop, lock and
+	 * intervention checks as a control action.
+	 *
+	 * @experimental Follows the SDK's UI-tree surface.
+	 */
+	async uiPickFile(
+		path: string,
+		options?: { readonly windowId?: string },
+		signal?: AbortSignal,
+	): Promise<UiPickFileResult> {
+		const adapter = this.requireAdapter()
+		if (!adapter.uiPickFile) throw unsupported('uiPickFile', this._capabilities.displayServer)
+		return this.scoped(
+			signal,
+			async () => {
+				if (await this.locked())
+					return {
+						ok: false,
+						delivery: 'not_delivered',
+						retrySafety: 'safe',
+						detail: LOCKED_TEXT,
+					}
+				if (this.interventionAbort) await this.checkDispatch()
+				if (this.waitsForPerson() && (await this.heldForPerson()))
+					return {
+						ok: false,
+						delivery: 'not_delivered',
+						retrySafety: 'safe',
+						detail: PERSON_USED_TEXT,
+					}
+				this.refuseWhenOff()
+				// A panel takes several things one after another: the person, Escape and a cancelled
+				// call are looked for before each.
+				const held = async (): Promise<string | undefined> => {
+					await this.checkDispatch()
+					if (this.waitsForPerson() && (await this.heldForPerson())) return PERSON_USED_TEXT
+					this.refuseWhenOff()
+					return undefined
+				}
+				return await timeStage('input_delivery', () =>
+					stoppable(adapter, 'ui_pick_file', true, () =>
+						(adapter.uiPickFile as NonNullable<Adapter['uiPickFile']>)(path, { ...options, held }),
+					),
+				)
+			},
+			(sent): UiPickFileResult => ({ ok: false, ...abortedDelivery(sent) }),
 		)
 	}
 

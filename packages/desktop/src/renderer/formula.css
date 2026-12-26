@@ -1,0 +1,55 @@
+.math-display {
+	display: block;
+	box-sizing: border-box;
+	max-width: 100%;
+	margin: 0.75em 0;
+	padding: 2px 0;
+	overflow: auto hidden;
+	text-align: center;
+}
+/* A formula off screen is neither styled nor laid out: a reply of many formulas would otherwise
+   slow every step of its own writing. The height it had stays for it. */
+.math-display {
+	content-visibility: auto;
+}
+/* A long formula inside a line scrolls where it stands rather than widening the reply. The space
+   at its end holds the hair a subscript reaches past its own box, which would otherwise put a
+   scrollbar under a short formula. */
+.math-inline {
+	display: inline-block;
+	max-width: 100%;
+	padding-inline-end: 2px;
+	overflow: auto hidden;
+	vertical-align: bottom;
+}
+.math-display > .katex-display {
+	margin: 0;
+}
+.math-display:focus-visible {
+	background-color: var(--focus-tint);
+	border-radius: var(--radius-chip);
+}
+.math-source {
+	font-family: var(--font-mono);
+	font-size: var(--font-size-code);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.math-source[data-display] {
+	display: block;
+	margin: 0.75em 0;
+}
+.math-pending {
+	display: inline-block;
+	max-width: 100%;
+	overflow: hidden;
+	white-space: nowrap;
+	vertical-align: bottom;
+}
+.math-pending > * {
+	visibility: hidden;
+}
+.math-pending[data-display] {
+	display: block;
+	margin: 0.75em 0;
+}

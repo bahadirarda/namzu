@@ -1965,6 +1965,7 @@ export {
 // otherwise be asked. See `runtime/query/auto-review/`.
 export {
 	AUTO_REVIEW_BLOCKED_PREFIX,
+	autoReviewRefusalLine,
 	AUTO_REVIEW_DEFAULTS_MARKER,
 	AUTO_REVIEW_UNAVAILABLE_PREFIX,
 	DEFAULT_ALLOW as DEFAULT_AUTO_REVIEW_ALLOW,
@@ -2090,6 +2091,7 @@ export {
 	AUTO_COMPACT_WINDOW_MAX_TOKENS,
 	AUTO_COMPACT_WINDOW_MIN_TOKENS,
 	ONE_MILLION_WINDOW_TOKENS,
+	defaultSummaryWindowTokens,
 	oneMillionWindowDisabled,
 	parseAutoCompactWindow,
 	resolveAutoCompactWindowSetting,

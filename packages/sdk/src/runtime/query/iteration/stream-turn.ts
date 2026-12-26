@@ -4,7 +4,11 @@ import {
 	assertHostedWebSearchSupported,
 	assertNativeStructuredOutputSupported,
 } from '../../../provider/capabilities.js'
-import { ProviderRequestError, isProviderRequestError } from '../../../provider/errors.js'
+import {
+	ProviderRequestError,
+	isProviderRequestError,
+	isUnusableBilledReply,
+} from '../../../provider/errors.js'
 import { showingWait } from '../../../provider/retry.js'
 import { StepStopped } from '../../../provider/step-stopped.js'
 import { StreamTextAccumulator } from '../../../provider/stream-text.js'
@@ -71,6 +75,13 @@ import {
  * Kept apart from the errors, which come in more than one class.
  */
 export const failuresAfterHostedTool = new WeakSet<object>()
+
+/**
+ * What a failed request spent, where the provider reported it in full before the
+ * failure ({@link isUnusableBilledReply}): the turn counts it, since no response
+ * comes back to count it from.
+ */
+export const usageOfUnusableReplies = new WeakMap<object, ChatCompletionResponse['usage']>()
 
 /** One streamed tool call, gathered by its `index`. */
 interface ToolCallBucket {
@@ -140,6 +151,12 @@ export interface StreamingTurnResult {
 	requestMessages?: readonly Message[]
 	/** The step was cut short because its reasoning reached the cap before it acted. */
 	reasoningCapped?: boolean
+	/**
+	 * The request was ended because the person wrote while the reply streamed. The response holds
+	 * only what of the reply was whole. `usageEstimated` says the provider had not yet reported
+	 * what the prompt cost, so the usage is an estimate.
+	 */
+	interrupted?: { readonly usageEstimated: boolean }
 }
 
 /**
@@ -237,6 +254,9 @@ async function settleCancelledTurn(args: {
 	}
 }
 
+/** What the wait for the next piece of a reply resolves with when the person wrote first. */
+const WRITTEN = Symbol('person wrote')
+
 export async function* streamProviderTurn(
 	provider: LLMProvider,
 	params: import('../../../types/provider/index.js').ChatCompletionParams,
@@ -280,6 +300,22 @@ export async function* streamProviderTurn(
 	starts?: StreamingStarts,
 	computerCommandPrefix?: string,
 	sequence?: ComputerContinuation,
+	/**
+	 * Wakes while the provider is quiet. Without it what a call running beside
+	 * the reply has to say, its end among it, waits for the next piece of it.
+	 * `abandoned` is told when the consumer stops reading in such a wait, with
+	 * the request still open.
+	 */
+	whileQuiet?: {
+		onPendingEvents(listener: () => void): () => void
+		abandoned(): void
+	},
+	/**
+	 * Aborted when the person writes. The request is then ended, unless the reply is already
+	 * ending: what is whole stays (text the model moved on from, closed tool calls) and the rest
+	 * is dropped. It never cancels the turn.
+	 */
+	personWrote?: AbortSignal,
 ): AsyncGenerator<SessionEvent, StreamingTurnResult> {
 	assertNativeStructuredOutputSupported(provider, params)
 	assertHostedWebSearchSupported(provider, params)
@@ -375,6 +411,8 @@ export async function* streamProviderTurn(
 			encrypted?: string
 			/** Opened by a sign that the model thinks; kept only if something follows. */
 			transient?: true
+			/** The provider closed the block, or the step did. */
+			done?: true
 		}
 	>()
 
@@ -411,7 +449,7 @@ export async function* streamProviderTurn(
 	const streamParams = showingWait({
 		...params,
 		...(commandLine ? { parallelToolCalls: false } : {}),
-		...(reasoningCapChars !== undefined || commandLine
+		...(reasoningCapChars !== undefined || commandLine || personWrote
 			? {
 					signal: params.signal
 						? AbortSignal.any([params.signal, stepStop.signal])
@@ -432,6 +470,84 @@ export async function* streamProviderTurn(
 		commandLine ? computerCommandPrefix : undefined,
 	)
 	if (!imageRecovery && !resumed) observeRequest?.(streamParams.messages)
+	// Not the rest of a reply already held: it ends itself. A command read line by line ends the
+	// loop the moment it is committed, so until then there is nothing done to lose.
+	const cut = resumed ? undefined : personWrote
+	const written = cut
+		? new Promise<typeof WRITTEN>((resolve) => {
+				if (cut.aborted) resolve(WRITTEN)
+				else cut.addEventListener('abort', () => resolve(WRITTEN), { once: true })
+			})
+		: undefined
+	// What of the reply is whole so far, and so stays if the request is ended: the text up to
+	// where the model last moved on, and the calls it closed with what goes back beside them.
+	let wholeText: { text: string; textParts?: readonly AssistantTextPart[] } = {
+		text: '',
+	}
+	const keptCalls = new Set<ToolCallBucket>()
+	let atLastCall:
+		| { reasoning: ReasoningBlock[]; replayState: unknown; standsAlone?: true }
+		| undefined
+	/**
+	 * Calls closed with no argument bytes. One the model then wrote past took no arguments; one it
+	 * was still on may have been cut before its first.
+	 */
+	const bareCalls = new Set<ToolCallBucket>()
+	/** When a retry's wait ends: until then no request is out, and the one before made no reply. */
+	let waitingUntil = 0
+	/** Written by the model and held back by the command reader, so not yet counted. */
+	let heldLength = 0
+	let interrupted: StreamingTurnResult['interrupted']
+	const markTextWhole = () => {
+		wholeText = { text: text.text, textParts: text.textParts }
+	}
+	/** Blocks that closed with the proof a provider asks for when they are sent back. */
+	const closedReasoning = (): ReasoningBlock[] =>
+		[...reasoningBuckets.entries()]
+			.sort(([a], [b]) => a - b)
+			.filter(([, b]) => b.done && (b.signature || b.encrypted))
+			.map(([, bucket]) => ({
+				type: bucket.type,
+				...(bucket.text ? { text: bucket.text } : {}),
+				...(bucket.signature ? { signature: bucket.signature } : {}),
+				...(bucket.encrypted ? { encrypted: bucket.encrypted } : {}),
+			}))
+	const mayCut = () => {
+		for (const bucket of bareCalls) {
+			// Still the last thing written: whether it is whole is not known yet.
+			if (bucket === lastOutputCall) return false
+			keptCalls.add(bucket)
+		}
+		return (
+			// A reply that is ending is let end, and what the service's own tool found cannot be
+			// kept without the rest of the reply.
+			reportedFinishReason === undefined &&
+			!hostedToolRan &&
+			// A closed call goes back to the model only with what the provider says goes beside
+			// it, or says it needs nothing; until then the reply is let finish.
+			(keptCalls.size === 0 ||
+				atLastCall?.replayState !== undefined ||
+				atLastCall?.standsAlone === true)
+		)
+	}
+	const endForPerson = () => {
+		const reported = promptSizeOf(usage) > 0
+		if (Date.now() >= waitingUntil) {
+			const promptTokens = reported ? usage.promptTokens : estimateMessagesTokens(params.messages)
+			const completionTokens = Math.max(
+				usage.completionTokens,
+				Math.ceil((streamedLength + heldLength) / 4),
+			)
+			usage = {
+				...usage,
+				promptTokens,
+				completionTokens,
+				totalTokens: Math.max(usage.totalTokens, promptTokens + completionTokens),
+			}
+		}
+		interrupted = { usageEstimated: !reported }
+		stepStop.abort(new StepStopped(usage))
+	}
 	const stream =
 		resumed ??
 		((imageRecovery
@@ -488,8 +604,13 @@ export async function* streamProviderTurn(
 		finishDetail = undefined
 		refusal = undefined
 		streamedLength = 0
+		heldLength = 0
 		reasoningStreamed = 0
 		lastOutputCall = undefined
+		wholeText = { text: '' }
+		keptCalls.clear()
+		bareCalls.clear()
+		atLastCall = undefined
 		usage = {
 			promptTokens: 0,
 			completionTokens: 0,
@@ -499,13 +620,54 @@ export async function* streamProviderTurn(
 		}
 	}
 
+	// A call started during the reply, or one still running from an earlier step,
+	// ends on its own time, between the reply's pieces. One listener for the
+	// whole stream, aimed at the wait in progress.
+	let wake: (() => void) | undefined
+	let waiting = false
+	const stopListening = whileQuiet?.onPendingEvents(() => wake?.())
+
 	try {
-		for (;;) {
+		for (let first = true; ; first = false) {
+			// Not before the first pull: a request that was never made costs nothing to end.
+			if (!first && cut?.aborted && mayCut()) {
+				signal?.throwIfAborted()
+				endForPerson()
+				break
+			}
 			const next = it.next()
 			// Neutralize the dangling loser so an eventual rejection of the
 			// un-awaited `next` is never an unhandled rejection.
-			if (aborted) next.catch(() => {})
-			const res = await (aborted ? Promise.race([next, aborted]) : next)
+			if (aborted || written) next.catch(() => {})
+			const piece = aborted ? Promise.race([next, aborted]) : next
+			const pending = written && mayCut() ? Promise.race([piece, written]) : piece
+			if (stopListening) {
+				let arrived = false
+				const mark = () => {
+					arrived = true
+					wake?.()
+				}
+				pending.then(mark, mark)
+				waiting = true
+				while (!arrived) {
+					// Armed before the drain: an event landing while the consumer
+					// holds what was yielded still ends the wait below.
+					const woken = new Promise<void>((resolve) => {
+						wake = resolve
+					})
+					yield* drainPending()
+					if (!arrived) await woken
+				}
+				waiting = false
+				wake = undefined
+			}
+			const res = await pending
+			if (res === WRITTEN) {
+				// A Stop that arrived with the message wins.
+				signal?.throwIfAborted()
+				endForPerson()
+				break
+			}
 			if (res.done) break
 			let chunk = res.value
 
@@ -531,8 +693,10 @@ export async function* streamProviderTurn(
 				})
 				yield* drainPending()
 				if (chunk.retry.restart) discardAttempt()
+				waitingUntil = Date.now() + chunk.retry.delayMs
 				continue
 			}
+			waitingUntil = 0
 
 			// A chain swap, not output, and handled beside the retry notice
 			// because it is the same kind of thing: a fact about HOW the answer
@@ -569,6 +733,7 @@ export async function* streamProviderTurn(
 			if (commandLine) {
 				const decoded = commandLine(chunk)
 				if (decoded === 'wait') {
+					heldLength += chunk.delta.content?.length ?? 0
 					if (chunk.usage) usage = mergeTokenUsage(usage, chunk.usage)
 					continue
 				}
@@ -584,10 +749,16 @@ export async function* streamProviderTurn(
 					if (chunk.usage) usage = mergeTokenUsage(usage, chunk.usage)
 				}
 				chunk = decoded.chunk
+				heldLength = 0
 			}
 			if (!id && chunk.id) id = chunk.id
 			if (chunk.replayState !== undefined) replayState = chunk.replayState
+			// A new text item means the one before it is whole.
+			const opening = chunk.delta.textPart
+			const previous = opening && text.textParts?.at(-1)
+			if (previous && previous.id !== opening?.id) markTextWhole()
 			text.push(chunk)
+			if (chunk.textParts !== undefined) markTextWhole()
 
 			// The first delta of the turn, of ANY kind — text, reasoning or a
 			// tool call. namzu streams, so perceived latency is dominated by
@@ -612,7 +783,10 @@ export async function* streamProviderTurn(
 				// A hosted tool starting is the model moving on. Its later status
 				// changes are not new output: a driver may report the completion
 				// only once the response is over.
-				if (chunk.delta.hostedTool.status === 'running') lastOutputCall = undefined
+				if (chunk.delta.hostedTool.status === 'running') {
+					lastOutputCall = undefined
+					markTextWhole()
+				}
 				await emitEvent({
 					type: 'hosted_tool',
 					turnId,
@@ -630,6 +804,7 @@ export async function* streamProviderTurn(
 				// on. A signature or a close is not: it ends a block already begun.
 				if (!bucket || reasoning.text) lastOutputCall = undefined
 				if (!bucket) {
+					markTextWhole()
 					bucket = {
 						type: reasoning.type ?? 'thinking',
 						text: '',
@@ -664,6 +839,7 @@ export async function* streamProviderTurn(
 					yield* drainPending()
 				}
 				if (reasoning.done) {
+					bucket.done = true
 					await emitEvent({
 						type: 'reasoning_completed',
 						turnId,
@@ -683,6 +859,7 @@ export async function* streamProviderTurn(
 				) {
 					reasoningCapped = true
 					if (!reasoning.done) {
+						bucket.done = true
 						await emitEvent({
 							type: 'reasoning_completed',
 							turnId,
@@ -744,6 +921,7 @@ export async function* streamProviderTurn(
 							}
 							toolBuckets.set(placement, bucket)
 							lastOutputCall = bucket
+							markTextWhole()
 						}
 						if (tc.function?.name && !bucket.name) bucket.name = tc.function.name
 						const fragment = tc.function?.arguments
@@ -812,6 +990,7 @@ export async function* streamProviderTurn(
 					}
 					toolBuckets.set(index, bucket)
 					lastOutputCall = bucket
+					markTextWhole()
 				}
 				if (tc.id && !bucket.id) bucket.id = tc.id
 				if (tc.function?.name && !bucket.name) bucket.name = tc.function.name
@@ -841,7 +1020,7 @@ export async function* streamProviderTurn(
 			}
 
 			if (chunk.delta.toolCallEnd) {
-				const { id: endId } = chunk.delta.toolCallEnd
+				const { id: endId, standsAlone } = chunk.delta.toolCallEnd
 				const index = toolIndexer.closedIndex(chunk.delta.toolCallEnd)
 				const bucket = index === undefined ? undefined : toolBuckets.get(index)
 				if (bucket && !bucket.completed) {
@@ -860,6 +1039,15 @@ export async function* streamProviderTurn(
 				// A close with no argument bytes does not say the call takes none: an
 				// output limit closes the block it cut before its first byte too. What it
 				// was is settled below, once it is known how the response ended.
+				const asClosed = () => ({
+					reasoning: closedReasoning(),
+					replayState,
+					...(standsAlone ? { standsAlone } : {}),
+				})
+				if (bucket?.started && !bucket.completed && !bucket.argsBuf) {
+					bareCalls.add(bucket)
+					atLastCall = asClosed()
+				}
 				if (bucket?.started && !bucket.completed && bucket.argsBuf) {
 					bucket.completed = true
 					// An interleaved call is never taken at its buffer's word: it
@@ -870,6 +1058,9 @@ export async function* streamProviderTurn(
 						: parseToolArguments(bucket.argsBuf)
 					if (parsed.ok) {
 						bucket.parsed = parsed.value
+						keptCalls.add(bucket)
+						atLastCall = asClosed()
+						markTextWhole()
 						// Some models prefer a native function call even with the line
 						// protocol. Only the driver's explicit, matching block close can
 						// commit it. Parseable JSON by itself is not a boundary.
@@ -886,7 +1077,8 @@ export async function* streamProviderTurn(
 							!refusal &&
 							!text.text &&
 							!chunk.delta.contentOrigin &&
-							replayState === undefined
+							// Unless the state came with this very close: it covers the call.
+							(replayState === undefined || chunk.replayState !== undefined)
 						) {
 							committedChars = streamedLength
 							finishReason = reportedFinishReason = 'tool_calls'
@@ -995,6 +1187,8 @@ export async function* streamProviderTurn(
 		streamCause = err
 	} finally {
 		if (onAbort) signal?.removeEventListener('abort', onAbort)
+		stopListening?.()
+		if (waiting) whileQuiet?.abandoned()
 		// Request cleanup on every exit, but never wait for a blocked provider's
 		// pending next(). An async generator queues return() behind that pull;
 		// awaiting it would undo the cancellation race above. Provider metering
@@ -1004,6 +1198,28 @@ export async function* streamProviderTurn(
 		} catch {
 			// Cleanup cannot replace the original stream outcome.
 		}
+	}
+
+	if (interrupted) {
+		// A thought still open is closed for the reader; the model is not sent it again.
+		for (const [index, bucket] of reasoningBuckets) {
+			if (bucket.done) continue
+			await emitEvent({
+				type: 'reasoning_completed',
+				turnId,
+				iteration,
+				messageId,
+				blockIndex: index,
+				...(bucket.text ? { text: bucket.text } : {}),
+				signed: bucket.signature !== undefined,
+			})
+			yield* drainPending()
+		}
+		// Half a call is never kept, nor read as one the model wrote badly.
+		for (const [index, bucket] of toolBuckets) {
+			if (!keptCalls.has(bucket)) toolBuckets.delete(index)
+		}
+		finishReason = toolBuckets.size > 0 ? 'tool_calls' : 'stop'
 	}
 
 	// A call whose id never arrived is still one call: its index grouped its
@@ -1167,9 +1383,11 @@ export async function* streamProviderTurn(
 		streamError !== undefined &&
 		streamCause !== undefined &&
 		classifyProviderError(streamCause).retryable
+	// Nor where the provider said not to use the reply: none of its calls runs.
 	const recoveredToolInputFromStreamError =
 		streamError !== undefined &&
 		!framingViolated &&
+		!isUnusableBilledReply(streamCause) &&
 		toolCalls.some(
 			(tc) => tc.id && tc.function.name && (!cutByConnection || !tc.metadata?.inputError),
 		)
@@ -1189,7 +1407,9 @@ export async function* streamProviderTurn(
 		? recoveredToolInputFromStreamError
 			? 'tool_use'
 			: 'refusal'
-		: synthesizeMessageStopReason(effectiveFinishReason, forceFinalize)
+		: interrupted && toolCalls.length === 0
+			? 'cancelled'
+			: synthesizeMessageStopReason(effectiveFinishReason, forceFinalize)
 
 	await emitEvent({
 		type: 'message_completed',
@@ -1208,6 +1428,18 @@ export async function* streamProviderTurn(
 		starts?.discard('stream_error')
 		chatSpan.setAttributes(errorTypeAttributes(genAiErrorType(streamCause)))
 		chatSpan.setStatus({ code: SpanStatusCode.ERROR, message: streamError })
+		// A billed reply that is not to be used was still paid for.
+		if (isUnusableBilledReply(streamCause)) {
+			recordTokenUsage(params.model, usage)
+			recordModelDuration(params.model, Date.now() - callStartedAt)
+			chatSpan.setAttributes({
+				[GENAI.USAGE_INPUT_TOKENS]: promptSizeOf(usage),
+				[GENAI.USAGE_OUTPUT_TOKENS]: usage.completionTokens,
+				[NAMZU.CACHE_READ_TOKENS]: usage.cachedTokens ?? 0,
+				[NAMZU.CACHE_WRITE_TOKENS]: usage.cacheWriteTokens ?? 0,
+				...chatUsageAttributes(usage),
+			})
+		}
 		chatSpan.end()
 
 		// A classified provider failure is rethrown AS ITSELF. Wrapping it in
@@ -1226,6 +1458,7 @@ export async function* streamProviderTurn(
 		// sent again by anything that catches it.
 		if (hostedToolRan && typeof streamCause === 'object' && streamCause !== null)
 			failuresAfterHostedTool.add(streamCause)
+		if (isUnusableBilledReply(streamCause)) usageOfUnusableReplies.set(streamCause as object, usage)
 		if (streamCause instanceof ProviderError) throw streamCause
 		// The newer classified shape carries the same guarantee, and the turn
 		// boundary reads it to decide between a pause and a failure.
@@ -1250,6 +1483,23 @@ export async function* streamProviderTurn(
 	// Drained in stream-index order: the replay contract is about the
 	// original block order, and a Map preserves insertion order, not index
 	// order, when a provider interleaves blocks.
+	// The event above carries what was said, which stays on screen; the response carries what of
+	// it is whole, which the history keeps.
+	const kept = interrupted
+		? {
+				text: wholeText.text,
+				textParts: wholeText.textParts,
+				replayState: toolCalls.length > 0 ? atLastCall?.replayState : undefined,
+				reasoning:
+					toolCalls.length > 0
+						? (atLastCall?.reasoning ?? [])
+						: wholeText.text
+							? closedReasoning()
+							: [],
+				citations: wholeText.text === text.text ? citations : [],
+			}
+		: undefined
+
 	const reasoningBlocks: ReasoningBlock[] = [...reasoningBuckets.entries()]
 		.sort(([a], [b]) => a - b)
 		// A sign that nothing followed is no block of the reply.
@@ -1266,12 +1516,20 @@ export async function* streamProviderTurn(
 		model: model || params.model,
 		message: {
 			role: 'assistant',
-			content: text.text || null,
-			...(text.textParts ? { textParts: text.textParts } : {}),
+			content: (kept ? kept.text : text.text) || null,
+			...((kept ? kept.textParts : text.textParts)
+				? { textParts: kept ? kept.textParts : text.textParts }
+				: {}),
 			toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
-			...(reasoningBlocks.length > 0 ? { reasoning: reasoningBlocks } : {}),
-			...(replayState !== undefined ? { replayState } : {}),
-			...(citations.length > 0 ? { citations } : {}),
+			...((kept?.reasoning ?? reasoningBlocks).length > 0
+				? { reasoning: kept?.reasoning ?? reasoningBlocks }
+				: {}),
+			...((kept ? kept.replayState : replayState) !== undefined
+				? { replayState: kept ? kept.replayState : replayState }
+				: {}),
+			...((kept?.citations ?? citations).length > 0
+				? { citations: kept?.citations ?? citations }
+				: {}),
 		},
 		finishReason: effectiveFinishReason,
 		...(effectiveFinishReason === 'length' && finishDetail ? { finishDetail } : {}),
@@ -1307,5 +1565,6 @@ export async function* streamProviderTurn(
 		messageId,
 		...(requestMessages ? { requestMessages } : {}),
 		...(reasoningCapped ? { reasoningCapped } : {}),
+		...(interrupted ? { interrupted } : {}),
 	}
 }

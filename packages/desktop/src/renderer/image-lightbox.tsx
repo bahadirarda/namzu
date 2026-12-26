@@ -1,5 +1,14 @@
 import { Dialog } from '@base-ui/react/dialog'
-import { Copy, Download, RotateCcw, RotateCw, ScanLine, ZoomIn, ZoomOut } from 'lucide-react'
+import {
+	Copy,
+	Download,
+	Pencil,
+	RotateCcw,
+	RotateCw,
+	ScanLine,
+	ZoomIn,
+	ZoomOut,
+} from 'lucide-react'
 import {
 	type KeyboardEvent,
 	type ReactNode,
@@ -8,6 +17,7 @@ import {
 	useContext,
 	useEffect,
 	useLayoutEffect,
+	useMemo,
 	useRef,
 	useState,
 } from 'react'
@@ -27,6 +37,7 @@ import {
 	turnQuarter,
 	wheelZoom,
 } from './reply-image.js'
+import { isAnimatedPicture } from './shrink-image.js'
 import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
 import './image-lightbox.css'
 
@@ -40,6 +51,23 @@ type View = { zoom: 'fit' | number; rotation: number }
 const FIT: View = { zoom: 'fit', rotation: 0 }
 
 const isDataUrl = (url: string | undefined): url is string => !!url && /^data:/i.test(url)
+
+/** A GIF, or a PNG or WebP that moves, would be saved as one still frame. */
+function canDrawOn(url: string): boolean {
+	const mediaType = dataUrlMediaType(url)
+	if (!mediaType || mediaType === 'image/gif') return false
+	// Only these can move, and an address written as text has no bytes to read.
+	if (mediaType !== 'image/png' && mediaType !== 'image/webp') return true
+	try {
+		const data = atob(url.slice(url.indexOf(',') + 1))
+		return !isAnimatedPicture(
+			Uint8Array.from(data, (char) => char.charCodeAt(0)),
+			mediaType,
+		)
+	} catch {
+		return true
+	}
+}
 
 /** Keys the viewer answers while it is open; undefined when the key is not one of them. */
 export function viewerKeyAction(
@@ -245,12 +273,15 @@ export function ImageLightbox({
 	startId,
 	opener,
 	onClose,
+	onAnnotate,
 }: {
 	pictures: readonly AttachmentView[]
 	startId: string
 	/** The tile that was pressed; focus returns to it. */
 	opener: HTMLElement | null
 	onClose: () => void
+	/** Draws on the picture shown; absent where a picture can't be changed, such as a sent one. */
+	onAnnotate?: (picture: AttachmentView, url: string) => void
 }) {
 	const [id, setId] = useState(startId)
 	const [view, setView] = useState<View>(FIT)
@@ -322,6 +353,11 @@ export function ImageLightbox({
 	}
 	const onUrl = useCallback((next: string | undefined) => setUrl(next), [])
 	const onScale = useCallback((next: number) => setScale(next), [])
+	const annotating = Boolean(onAnnotate)
+	const drawable = useMemo(
+		() => (annotating && isDataUrl(url) && canDrawOn(url) ? url : undefined),
+		[annotating, url],
+	)
 	if (!current) return null
 	return (
 		<Dialog.Root open onOpenChange={(open) => !open && onClose()}>
@@ -345,6 +381,15 @@ export function ImageLightbox({
 						aria-label="Picture tools"
 						aria-orientation="horizontal"
 					>
+						{/* An animation would be saved as one still frame, so it is not drawn on. */}
+						{onAnnotate && drawable && (
+							<>
+								<ToolButton label="Annotate image" onClick={() => onAnnotate(current, drawable)}>
+									<Pencil aria-hidden />
+								</ToolButton>
+								<span className="image-lightbox-rule" aria-hidden />
+							</>
+						)}
 						<ToolButton label="Zoom out" onClick={() => act('out')} disabled={scale <= ZOOM_MIN}>
 							<ZoomOut aria-hidden />
 						</ToolButton>

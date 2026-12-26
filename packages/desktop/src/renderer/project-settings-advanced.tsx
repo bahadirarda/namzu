@@ -78,8 +78,8 @@ export function ProjectSettingsAdvanced({ projectId }: { projectId: string }) {
 				title={paused ? 'Resume project' : 'Pause project'}
 				description={
 					paused
-						? 'This project is paused. Namzu is not working here until you resume.'
-						: 'Take a break or save usage. Namzu stops working here until you resume.'
+						? 'Namzu is not working in this project until you resume it.'
+						: 'Stop Namzu working here until you resume, to take a break or save usage.'
 				}
 				action={
 					paused ? (

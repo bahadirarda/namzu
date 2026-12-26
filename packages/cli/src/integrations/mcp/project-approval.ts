@@ -38,6 +38,7 @@ import {
 	unreadableStateFile,
 	withStateFileLock,
 } from '../state/state-file.js'
+import { projectFolderOf } from '../worktrees/copy-registry.js'
 import type { McpServersConfig } from './servers.js'
 
 const FILE_VERSION = 1
@@ -82,6 +83,14 @@ export function approvalFolderKey(cwd: string): string {
 	} catch {
 		return resolve(cwd)
 	}
+}
+
+/** The folders whose recorded answers count in `cwd`: its own, and its project's for a copy. */
+function foldersAnswering(cwd: string): readonly string[] {
+	const project = projectFolderOf(cwd)
+	return project === cwd
+		? [approvalFolderKey(cwd)]
+		: [approvalFolderKey(cwd), approvalFolderKey(project)]
 }
 
 /** Keys sorted at every depth, so the same entry always hashes the same. */
@@ -196,11 +205,15 @@ export function splitProjectMcpServers(
 ): ProjectServerSplit {
 	// An unreadable file approves nothing: every server waits, none starts unasked.
 	const read = readApprovals(namzuHome)
-	const known = (read.state === 'ok' ? read.folders[approvalFolderKey(cwd)] : undefined) ?? {}
+	// A conversation copy also takes what was approved for its project folder.
+	const known = foldersAnswering(cwd).map(
+		(folder) => (read.state === 'ok' ? read.folders[folder] : undefined) ?? {},
+	)
 	const approved: Record<string, unknown> = Object.create(null)
 	const pending: string[] = []
 	for (const [name, entry] of Object.entries(servers ?? {})) {
-		if (known[name] === fingerprintMcpServer(entry)) approved[name] = entry
+		const print = fingerprintMcpServer(entry)
+		if (known.some((answers) => answers[name] === print)) approved[name] = entry
 		else pending.push(name)
 	}
 	return { approved: approved as McpServersConfig, pending }
@@ -262,7 +275,10 @@ export function isProjectMcpServerDeclined(
 	fingerprint: string,
 ): boolean {
 	const read = readApprovals(home)
-	return read.state === 'ok' && read.declined[approvalFolderKey(cwd)]?.[name] === fingerprint
+	return (
+		read.state === 'ok' &&
+		foldersAnswering(cwd).some((folder) => read.declined[folder]?.[name] === fingerprint)
+	)
 }
 
 function recordApprovals(

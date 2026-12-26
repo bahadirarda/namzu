@@ -39,7 +39,11 @@ const EDITORS: { id: EditorId; label: string; windows: string[]; unix: string }[
 export const MAX_EDITOR_LINE = 10_000_000
 
 export class OpenIn {
-	constructor(private readonly host: OpenInHost) {}
+	constructor(
+		private readonly host: OpenInHost,
+		/** The editor the person chose in Settings; empty is the first one found. */
+		private readonly preferred: () => string = () => '',
+	) {}
 
 	private get windows(): boolean {
 		return this.host.platform === 'win32'
@@ -55,6 +59,7 @@ export class OpenIn {
 		return undefined
 	}
 
+	/** The editors on this computer, the chosen one first: it is the one that opens. */
 	async editors(): Promise<Editor[]> {
 		const found: Editor[] = []
 		const path = this.windows ? win32 : posix
@@ -77,7 +82,9 @@ export class OpenIn {
 			const executable = await this.firstFile(candidates)
 			if (executable) found.push({ id: editor.id, label: editor.label, executable })
 		}
-		return found
+		const chosen = this.preferred()
+		// A chosen editor that is no longer there leaves the first one found in its place.
+		return found.sort((a, b) => Number(b.id === chosen) - Number(a.id === chosen))
 	}
 
 	async open(

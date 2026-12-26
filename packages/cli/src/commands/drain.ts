@@ -59,6 +59,7 @@ import { EXIT_FAIL, EXIT_UNTRUSTED, EXIT_USAGE } from '../exit-codes.js'
 import type { DetectedProvider, Preferences } from '../integrations/providers/index.js'
 import { readSessionStart } from '../integrations/sessions/session-start.js'
 import { readTurnTools } from '../integrations/sessions/turn-tools.js'
+import { refuseConversationWithCheckout } from '../integrations/worktrees/conversation-checkout.js'
 import { cliLogger, contextLogging, createStderrSink, installCliLogging } from '../logging.js'
 import { warnBroadAllowRules } from '../permissions/broad-allow.js'
 import { decideHeadlessTrust } from '../permissions/headless-trust.js'
@@ -615,6 +616,8 @@ export const drainCommand: CommandDef = {
 					throw new DrainScopeError(`Session ${scope.sessionId} records no topic to continue under`)
 				}
 				topicId = opened.topicId
+				// Closing a turn continues nothing, so a conversation in a worktree may be abandoned.
+				if (!flags.abandon) refuseConversationWithCheckout({ paths }, scope.sessionId)
 				log = DiskSessionLog.at(paths, { sessionId: scope.sessionId })
 				sessionPaths = paths
 				pendingDecisionTurns = new Set(

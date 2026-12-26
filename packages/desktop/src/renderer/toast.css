@@ -1,13 +1,13 @@
 /* Stacking follows Base UI's documented Toast recipe (MIT): the newest toast sits in front, older ones peek out behind it, and hover or focus fans them open. */
 .toast-viewport {
 	position: absolute;
+	/* In a lane the 64px over the box is the jump-to-latest button's room (--turn-latest-gap and -size). */
+	right: 16px;
 	bottom: calc(var(--composer-height, 200px) + 64px);
-	left: 50%;
 	z-index: var(--z-toast);
-	width: min(440px, calc(100% - 32px));
-	translate: -50% 0;
+	width: min(360px, calc(100% - 32px));
 	outline: none;
-	/* A narrow window hides the conversation (visibility) while a pane covers it; the notice still shows, centred over the area. */
+	/* A narrow window hides the conversation (visibility) while a pane covers it; the notice still shows, at the area's side. */
 	visibility: visible;
 }
 .toast-root {
@@ -38,8 +38,8 @@
 	border-radius: var(--radius-card);
 	background: var(--popover);
 	color: var(--popover-foreground);
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 	box-shadow: var(--shadow-popover);
 	transform: translateY(var(--stacked-y)) scale(var(--scale));
 	transform-origin: bottom center;
@@ -111,8 +111,8 @@
 	flex: 1;
 	min-width: 0;
 	margin: 0;
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 	font-weight: var(--weight-control);
 	overflow-wrap: anywhere;
 }
@@ -125,23 +125,23 @@
 	height: 6px;
 	margin-right: 8px;
 	/* Centred on the first line, so a wrapped line starts at the same x as the first one's text. */
-	margin-top: calc((var(--leading-small) - 6px) / 2);
+	margin-top: calc((var(--leading-interface) - 6px) / 2);
 	border-radius: 50%;
 }
 .toast-action {
 	flex: none;
 	height: 26px;
 	padding: 0 10px;
-	border: 1px solid var(--border);
+	border: 0;
 	border-radius: var(--radius-control);
-	background: transparent;
+	background: var(--button-soft);
 	color: inherit;
 	font: inherit;
-	font-size: var(--text-caption);
+	font-size: var(--text-small);
 	font-weight: var(--weight-strong);
 }
 .toast-action:hover {
-	background: var(--accent);
+	background: var(--button-soft-hover);
 }
 .toast-close {
 	display: grid;
@@ -173,7 +173,7 @@
 		transition: none;
 	}
 }
-/* A page with no composer has no lane to ride above: its toast is centred in the page's own area, near the bottom. */
+/* A page with no composer has no lane to ride above: its toast sits in the page's own bottom corner. */
 .toast-viewport[data-placement="pane"] {
-	bottom: 32px;
+	bottom: 16px;
 }

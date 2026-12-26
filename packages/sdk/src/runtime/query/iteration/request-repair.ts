@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 
 import { repairToolMessageHistory, toolHistoryRepairChanged } from '../../../compaction/dangling.js'
+import { isServerCompactionSummary } from '../../../compaction/server.js'
 import { isProviderRequestError } from '../../../provider/errors.js'
 import { isImageInputRefusal } from '../../../provider/image-input-refusal.js'
 import type {
@@ -343,6 +344,12 @@ function removeMedia(
 function stripReasoning(messages: readonly Message[]): Message[] {
 	let changed = false
 	const out = messages.map((message) => {
+		// A service's compacted state is encrypted reasoning too; without it the
+		// summary message's text is sent.
+		if (isServerCompactionSummary(message)) {
+			changed = true
+			return { ...message, source: { type: 'compaction-summary' as const } }
+		}
 		if (message.role !== 'assistant') return message
 		const assistant = message as AssistantMessage
 		const hasState =

@@ -539,21 +539,32 @@ const GROUP_ORDER: readonly KeyGroup[] = [
 	'Agents and jobs',
 ]
 
+/** One group of the shortcut list: each action's keys as they are bound now, and what it does. */
+export interface KeyHelpGroup {
+	readonly title: KeyGroup
+	readonly rows: readonly { readonly keys: string; readonly help: string }[]
+}
+
+export function keysHelpGroups(): readonly KeyHelpGroup[] {
+	return GROUP_ORDER.map((group) => ({
+		title: group,
+		rows: ACTIONS.filter((spec) => spec.group === group && spec.help !== '').map((spec) => {
+			const keys = keysOf(spec.id)
+			return {
+				keys: keys.length === 0 ? 'unbound' : keys.map(keyLabel).join(' or '),
+				help: spec.help,
+			}
+		}),
+	})).filter((group) => group.rows.length > 0)
+}
+
 /** The shortcut list `/help keys` prints, grouped, one key and its meaning per row. */
 export function keysHelpText(): string {
 	const lines: string[] = ['Keyboard shortcuts']
-	for (const group of GROUP_ORDER) {
-		const rows = ACTIONS.filter((spec) => spec.group === group && spec.help !== '')
-		if (rows.length === 0) continue
-		const labels = rows.map((spec) => {
-			const keys = keysOf(spec.id)
-			return keys.length === 0 ? 'unbound' : keys.map(keyLabel).join(' or ')
-		})
-		const width = Math.max(...labels.map((label) => label.length))
-		lines.push('', group)
-		rows.forEach((spec, index) => {
-			lines.push(`  ${(labels[index] ?? '').padEnd(width)}  ${spec.help}`)
-		})
+	for (const group of keysHelpGroups()) {
+		const width = Math.max(...group.rows.map((row) => row.keys.length))
+		lines.push('', group.title)
+		for (const row of group.rows) lines.push(`  ${row.keys.padEnd(width)}  ${row.help}`)
 	}
 	lines.push('', 'Change these with /keybindings.')
 	return lines.join('\n')

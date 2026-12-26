@@ -426,7 +426,12 @@ export function compilePermissions(
 	// Asked once. The map is derived from the builtin tools rather than listed
 	// here, so a tool that starts or stops taking a command line changes this
 	// compiler by changing itself.
-	const commandArguments = builtinCommandArguments()
+	const commandArguments = new Map([
+		...builtinCommandArguments(),
+		// What is typed into a running program is judged as the line it may become: a
+		// pattern for it matches that text, never the serialised input around it.
+		['write_stdin', 'chars'],
+	])
 	const ruleRoot = permissionRuleRoots.get(config)
 	const pathContext = ruleRoot === undefined ? context : { ...context, ruleRoot }
 
@@ -487,7 +492,17 @@ export function compilePermissions(
 			})
 			continue
 		}
-		for (const pattern of Object.keys(permission).sort(bySpecificity)) {
+		const patterns = Object.keys(permission).sort(bySpecificity)
+		// The local settings file holds saved "don't ask again" answers beside the rules written
+		// there: for a tool an answer writes patterns for, its denials and questions are tried
+		// before its allows, so no answer outranks one.
+		if (
+			permissionRuleSources.has(config) &&
+			(tool === 'web_fetch' || (tool !== 'powershell' && commandArguments.has(tool)))
+		) {
+			patterns.sort((a, b) => Number(permission[a] === 'allow') - Number(permission[b] === 'allow'))
+		}
+		for (const pattern of patterns) {
 			const effect = permission[pattern]
 			if (!isPermissionEffect(effect)) {
 				diagnostics.push({
@@ -724,6 +739,19 @@ export function mergePermissionTables(
 		}
 	}
 	return out
+}
+
+/**
+ * The layers with their path patterns read as a merged table's are, not from each file's own
+ * folder. Which table is the local file is kept.
+ */
+export function unrootedLayers(layers: readonly PermissionsConfig[]): PermissionsConfig[] {
+	return layers.map((layer) => {
+		const copy = { ...layer }
+		const source = permissionRuleSources.get(layer)
+		if (source !== undefined) permissionRuleSources.set(copy, source)
+		return copy
+	})
 }
 
 /** The tables a loaded config carries, lowest precedence first. */

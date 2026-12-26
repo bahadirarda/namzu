@@ -106,6 +106,15 @@
 	color: var(--muted-foreground);
 	font-size: var(--text-small);
 }
+/* Messages on their way to the agent wait on its box as they do on the main one. */
+.subagent-pane .pending-tail {
+	margin: 0 0.75rem 0.375rem;
+	border-bottom: 1px solid var(--border);
+	border-radius: var(--radius-card);
+	/* In a short panel the rows give way, not the box. */
+	min-height: 0;
+	overflow: hidden;
+}
 .compact-composer {
 	display: flex;
 	flex-direction: column;
@@ -136,6 +145,8 @@
 	position: relative;
 	display: flex;
 	justify-content: center;
+	align-items: center;
+	gap: 0.25rem;
 	padding-block-end: 0.375rem;
 }
 .subagent-chip {

@@ -1,12 +1,25 @@
 import { List } from 'lucide-react'
 import { type ReactNode, useMemo, useRef, useState } from 'react'
-import { documentOutline, drawnHeadingIndex, outlineDepths } from './document-outline.js'
+import {
+	documentOutline,
+	drawnHeadingIndex,
+	outlineDepths,
+	plainHeading,
+} from './document-outline.js'
 import { type DocumentOptions, MarkdownContent } from './message.js'
 import { Button } from './ui/button.js'
 import { Popover, PopoverPopup, PopoverTrigger } from './ui/popover.js'
 import './document-page.css'
 
 const HEADINGS = 'h1, h2, h3, h4'
+
+/** A drawn heading's words as its source has them: a formula as written, not as typeset. */
+function headingText(heading: HTMLElement): string {
+	const copy = heading.cloneNode(true) as HTMLElement
+	for (const drawn of copy.querySelectorAll('[data-math-source]'))
+		drawn.replaceWith(plainHeading(drawn.getAttribute('data-math-source') ?? ''))
+	return copy.textContent ?? ''
+}
 
 function Outline({ text, page }: { text: string; page: React.RefObject<HTMLElement | null> }) {
 	const entries = useMemo(() => documentOutline(text), [text])
@@ -15,11 +28,7 @@ function Outline({ text, page }: { text: string; page: React.RefObject<HTMLEleme
 	const depths = outlineDepths(entries)
 	const jump = (index: number) => {
 		const drawn = [...(page.current?.querySelectorAll<HTMLElement>(HEADINGS) ?? [])]
-		const at = drawnHeadingIndex(
-			entries,
-			index,
-			drawn.map((element) => element.textContent ?? ''),
-		)
+		const at = drawnHeadingIndex(entries, index, drawn.map(headingText))
 		const target = at === undefined ? undefined : drawn[at]
 		setOpen(false)
 		if (!target) return

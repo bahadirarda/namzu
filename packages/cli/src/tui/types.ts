@@ -116,6 +116,8 @@ export interface TranscriptMessage {
 	 * more calls may still join it.
 	 */
 	readonly group?: GroupState
+	/** An open group with no call running: it reads as done, though more may still join it. */
+	readonly resting?: true
 	/** Overrides the role's default gutter glyph (e.g. a per-tool icon). */
 	readonly glyph?: string
 	/** Overrides the glyph color (e.g. red for a failed tool). */

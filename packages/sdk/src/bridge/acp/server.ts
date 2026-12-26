@@ -975,11 +975,15 @@ export class ACPServer {
 		session.controller.abort(
 			// The reason an abort carries by default, marked: everything that reads
 			// it sees the same cancellation, and only a running command differs.
-			params.keepCommands === true
-				? Object.assign(new DOMException('The reply was stopped.', 'AbortError'), {
-						keepCommands: true,
-					})
-				: undefined,
+			// The client stopped the reply for its person, so interrupt hooks run.
+			Object.assign(
+				new DOMException(
+					params.keepCommands === true ? 'The reply was stopped.' : 'This operation was aborted',
+					'AbortError',
+				),
+				{ byPerson: true },
+				params.keepCommands === true ? { keepCommands: true } : {},
+			),
 		)
 		// `null` rather than `{}`: a JSON-RPC result has to be present, and an
 		// empty object invites a client to look for a field.

@@ -50,12 +50,14 @@ export class LocalSpeechController {
 	private active: ActiveSpeech | undefined
 	private refreshPromise: Promise<void> | undefined
 	private stateRevision = 0
+	/** Where the next reply is played; empty is the system's own speaker. */
+	speaker = ''
 
 	constructor(
 		private api: LocalSpeechRendererApi,
 		private ownerId: string | undefined,
 		private playbackFactory: (onDrained: () => void) => LocalSpeechPlayback = (onDrained) =>
-			new LocalSpeechPlayback(undefined, onDrained),
+			new LocalSpeechPlayback(undefined, onDrained, () => this.speaker),
 		private requestId: () => string = () => crypto.randomUUID(),
 	) {
 		this.snapshot = {
@@ -333,8 +335,10 @@ export interface LocalSpeechControls extends LocalSpeechSnapshot {
 export function useLocalSpeech(
 	api: LocalSpeechRendererApi,
 	ownerId: string | undefined,
+	speaker = '',
 ): LocalSpeechControls {
 	const controller = useMemo(() => new LocalSpeechController(api, undefined), [api])
+	controller.speaker = speaker
 	const snapshot = useSyncExternalStore(
 		controller.subscribe,
 		controller.getSnapshot,

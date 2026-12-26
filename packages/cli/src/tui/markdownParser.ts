@@ -274,6 +274,61 @@ export function scanBlockRanges(src: string, startsAs?: 'text'): BlockRange[] {
 	return ranges
 }
 
+/** The info-string words that say a fence holds markdown, not code. */
+const MARKDOWN_LANG = /^(?:md|markdown)$/iu
+
+/**
+ * A closed fence marked `md` or `markdown` that holds a table is markdown a
+ * reply wrapped, not code: its two fence lines are blanked, so what it holds is
+ * read as what it is. Without a table it stays the code block it was written
+ * as, and so does one still open while the reply arrives.
+ *
+ * `first` says what the first line already is: `'text'` is prose whatever it
+ * looks like, and `'code'` is the opener of a block continued from a part that
+ * was drawn as code, which stays code.
+ */
+export function unwrapMarkdownFences(src: string, first?: 'text' | 'code'): string {
+	if (!src.includes('```') && !src.includes('~~~')) return src
+	const lines = src.split('\n')
+	let changed = false
+	for (let i = first === 'text' ? 1 : 0; i < lines.length; i++) {
+		const opener = openingFence(lines[i] ?? '')
+		if (!opener) continue
+		let end = i + 1
+		while (end < lines.length && !closesFence(lines[end] ?? '', opener)) end++
+		const kept = first === 'code' && i === 0
+		if (end < lines.length && !kept && opener.lang && MARKDOWN_LANG.test(opener.lang)) {
+			const body = lines.slice(i + 1, end).map((line) => stripFenceIndent(line, opener.indent))
+			if (isWrappedMarkdown(body.join('\n'))) {
+				// As many lines as before, so nothing that counts them moves.
+				lines.splice(i, end - i + 1, '', ...body, '')
+				changed = true
+			}
+		}
+		i = end
+	}
+	return changed ? lines.join('\n') : src
+}
+
+/**
+ * Whether a fence's body reads as markdown with a table in it: a header and
+ * delimiter row this parser reads as one, and no fence of its own left open,
+ * which would run on past the wrapper once its closing line is gone.
+ */
+function isWrappedMarkdown(body: string): boolean {
+	if (!body.includes('|')) return false
+	const ranges = scanBlockRanges(body)
+	return (
+		ranges.some((range) => range.kind === 'table') &&
+		ranges.every((range) => range.closed !== false)
+	)
+}
+
+/** Whether a fence's language says its body is markdown. */
+export function isMarkdownLang(lang: string | undefined): boolean {
+	return lang !== undefined && MARKDOWN_LANG.test(lang)
+}
+
 /**
  * Split markdown source into the raw text of each top-level block, in order.
  *
@@ -282,12 +337,13 @@ export function scanBlockRanges(src: string, startsAs?: 'text'): BlockRange[] {
  * as a cache key: two turns that produce the same segment produce the same
  * block, because {@link parseBlock} reads nothing else.
  */
-export function scanBlocks(src: string, startsAs?: 'text'): string[] {
+export function scanBlocks(src: string, startsAs?: 'text' | 'code'): string[] {
+	const source = unwrapMarkdownFences(src, startsAs)
 	// The trailing newline in a rule's segment is what tells parseBlock the
 	// line was ended, so a rule and the same characters still arriving are
 	// different segments.
-	return scanBlockRanges(src, startsAs).map((r) =>
-		r.kind === 'rule' ? `${src.slice(r.start, r.end)}\n` : src.slice(r.start, r.end),
+	return scanBlockRanges(source, startsAs === 'text' ? 'text' : undefined).map((r) =>
+		r.kind === 'rule' ? `${source.slice(r.start, r.end)}\n` : source.slice(r.start, r.end),
 	)
 }
 
@@ -354,14 +410,15 @@ export function parseBlock(raw: string, as?: 'text'): MdBlock {
 }
 
 /** Parse markdown source into a flat list of block elements. */
-export function parseMarkdown(src: string): MdBlock[] {
-	return scanBlocks(src).map((segment) => parseBlock(segment))
+export function parseMarkdown(src: string, startsAs?: 'code'): MdBlock[] {
+	return scanBlocks(src, startsAs).map((segment) => parseBlock(segment))
 }
 
 // Underscores inside identifiers are literal, including non-ASCII names.
 const INLINE =
-	/(`[^`]+`)|(\[[^\]]+\]\([^)]+\))|(\*\*[^*]+\*\*)|((?<![\p{L}\p{N}\p{M}_])__[^_]+__(?![\p{L}\p{N}\p{M}_]))|(\*[^*]+\*)|((?<![\p{L}\p{N}\p{M}_])_[^_]+_(?![\p{L}\p{N}\p{M}_]))/u
-const LINK = /^\[([^\]]+)\]\(([^)]+)\)$/
+	/(`[^`]+`)|(\[[^\]]+\]\((?:[^()]|\([^()]*\))+\))|(\*\*[^*]+\*\*)|((?<![\p{L}\p{N}\p{M}_])__[^_]+__(?![\p{L}\p{N}\p{M}_]))|(\*[^*]+\*)|((?<![\p{L}\p{N}\p{M}_])_[^_]+_(?![\p{L}\p{N}\p{M}_]))/u
+// A destination may hold one pair of parentheses, as many web addresses do.
+const LINK = /^\[([^\]]+)\]\(((?:[^()]|\([^()]*\))+)\)$/
 
 /**
  * Where each inline marker that has not closed begins.

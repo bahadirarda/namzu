@@ -5,6 +5,8 @@
  * would not hold. That is rarely the end of the trouble: a network comes back,
  * a provider recovers. The pause therefore keeps trying on a schedule, and the
  * person can press Enter to try at once or Esc to stop at any time.
+ *
+ * A usage limit whose end the service named is waited out the same way.
  */
 
 /** Waits between tries, in order; the last one repeats until the person stops it. */
@@ -16,6 +18,15 @@ export function autoResumeDelayMs(attempt: number): number {
 	const index = Math.min(Math.max(Math.trunc(attempt), 1) - 1, last)
 	return AUTO_RESUME_DELAYS_MS[index] ?? 300_000
 }
+
+/** How often a long wait looks at the clock: a sleeping computer stops the timer, not the clock. */
+const CLOCK_CHECK_MS = 30_000
+
+/** How many times in a row a usage limit is waited out before the person is asked. */
+export const LIMIT_CONTINUE_CAP = 3
+
+/** The shortest wait for a limit, so one that names "now" is not asked again at once. */
+export const LIMIT_FLOOR_MS = 5_000
 
 export interface AutoResumeTimers {
 	readonly setTimer: (run: () => void, ms: number) => unknown
@@ -48,15 +59,21 @@ export function startAutoResume(options: AutoResumeOptions): () => void {
 	const recheckMs = options.recheckMs ?? 1_000
 	let cancelled = false
 	let handle: unknown
+	const due = Date.now() + Math.max(0, options.delayMs)
+	const nextCheck = () => Math.min(Math.max(0, due - Date.now()), CLOCK_CHECK_MS)
 	const attempt = () => {
 		if (cancelled) return
+		if (Date.now() < due) {
+			handle = timers.setTimer(attempt, nextCheck())
+			return
+		}
 		if (!options.ready()) {
 			handle = timers.setTimer(attempt, recheckMs)
 			return
 		}
 		options.resume()
 	}
-	handle = timers.setTimer(attempt, Math.max(0, options.delayMs))
+	handle = timers.setTimer(attempt, nextCheck())
 	return () => {
 		cancelled = true
 		timers.clearTimer(handle)

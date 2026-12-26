@@ -461,7 +461,8 @@ export class OllamaProvider implements LLMProvider {
 								toolCalls: [{ index, id: callId, type: 'function', function: fn }],
 							},
 						}
-						yield { id, delta: { toolCallEnd: { index, id: callId } } }
+						// Its thinking is not sent back, so the call stands alone.
+						yield { id, delta: { toolCallEnd: { index, id: callId, standsAlone: true } } }
 					}
 				}
 				if (chunk.done === true) {

@@ -1,3 +1,5 @@
+import { mayBeDisplay, readDisplay } from './markdown-math-rules.js'
+
 // Block boundaries for streamed Markdown, so a settled block keeps its parsed tree while only the
 // tail is parsed again. The pattern (split at blank lines outside a fence, keep the tail live) is
 // the one in T3 Code's ChatMarkdown and OpenCode's markdown-stream (both MIT); this is a fresh
@@ -13,6 +15,23 @@ const WHOLE_TEXT_ONLY = [
 	/^[ \t>]*(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)?\[[^\]\n]+\]:/m,
 	/^[ \t>]*(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)?<(?:[A-Za-z][A-Za-z0-9-]*(?=[\s/>]|$)|\/[A-Za-z]|!|\?)/m,
 ]
+
+/** `$$` or `\[` at the start of a line, with no closing one after it on that line. */
+const DISPLAY_OPEN = /^ {0,3}(\$\$|\\\[)/
+
+/**
+ * Where the display formula that opens at `from` ends: the offset after its closing line, the end of
+ * the text when it may still close, or `from` when these lines are no formula after all.
+ */
+function displayEnd(text: string, from: number, dollars: boolean): number {
+	const at = text.indexOf(dollars ? '$$' : '\\[', from)
+	const lineEnd = text.indexOf('\n', from)
+	const read = readDisplay(text, at, dollars)
+	// One that closes on its own line needs no keeping together.
+	if (!read || ('end' in read && (lineEnd < 0 || read.end <= lineEnd))) return from
+	if ('end' in read) return Math.min(text.length, read.end + 1)
+	return mayBeDisplay(read.open) ? text.length : from
+}
 
 function lineEnds(text: string): number[] {
 	const ends: number[] = []
@@ -71,12 +90,15 @@ function scan(text: string): { pieces: string[]; keepEnd: boolean } {
 	let fence: { marker: string; length: number; indent: number } | undefined
 	let previousBlank = false
 	let lineStart = 0
+	/** Up to here the lines belong to a display formula, empty ones too. */
+	let displayUntil = 0
 	for (const end of lineEnds(text)) {
 		const line = text.slice(lineStart, end)
 		const blank = BLANK.test(line)
 		const insideFence = fence !== undefined
 		const opening = insideFence ? undefined : FENCE.exec(line)
-		if (!blank && previousBlank && !fence && blockHasContent) {
+		const insideDisplay = lineStart < displayUntil
+		if (!insideDisplay && !blank && previousBlank && !fence && blockHasContent) {
 			const first = line.charAt(0)
 			const indented = first === ' ' || first === '\t'
 			const nextIsListItem = LIST_MARKER.test(line)
@@ -94,7 +116,8 @@ function scan(text: string): { pieces: string[]; keepEnd: boolean } {
 		if (!blank) {
 			blockHasContent = true
 			// What a fence holds is code: it says nothing about lists or indented code around it.
-			if (!insideFence && !blockHasList && /^(?: {4}|\t)/.test(line)) blockHasIndentedCode = true
+			if (!insideFence && !insideDisplay && !blockHasList && /^(?: {4}|\t)/.test(line))
+				blockHasIndentedCode = true
 			// Four spaces make a line code, not a fence, unless a list item supplies the indent.
 			const deep = !blockHasList && /^(?: {4}|\t)/.test(line)
 			const indent = line.length - line.trimStart().length
@@ -113,7 +136,9 @@ function scan(text: string): { pieces: string[]; keepEnd: boolean } {
 				if (marker[0] !== '`' || !(opening[2] ?? '').includes('`'))
 					fence = { marker: marker[0] ?? '`', length: marker.length, indent }
 			}
-			if (!insideFence && LIST_MARKER.test(line.trimStart())) blockHasList = true
+			if (!insideFence && !insideDisplay && LIST_MARKER.test(line.trimStart())) blockHasList = true
+			const display = insideFence || insideDisplay ? null : DISPLAY_OPEN.exec(line)
+			if (display) displayUntil = displayEnd(text, lineStart, display[1] === '$$')
 		}
 		previousBlank = blank
 		lineStart = end

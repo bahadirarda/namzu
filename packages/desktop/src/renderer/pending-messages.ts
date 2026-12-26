@@ -5,7 +5,7 @@ import { waitingCommand } from '../shared/waiting-command.js'
 import { shortCommand } from './tool-transcript-presentation.js'
 
 /**
- * Messages typed while a reply runs, as the rows drawn at the end of the conversation. The ones sent
+ * Messages typed while a reply runs, as the rows drawn on the message box. The ones sent
  * into the running reply come first, then the ones that wait for it to finish, in the order they will
  * be used, as the terminal draws them.
  */
@@ -15,7 +15,7 @@ export interface PendingRow {
 	kind: 'steer' | 'queued' | 'sending' | 'not-sent'
 	text: string
 	attachments?: AttachmentView[]
-	/** What the row says about itself in plain words, under the message. */
+	/** What the row says about itself in plain words, beside the message. */
 	note: string
 	/** A message already handed to the reply cannot be taken back or changed. */
 	editable: boolean

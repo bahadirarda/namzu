@@ -29,7 +29,12 @@ import {
 	projectAgentHookCarriers,
 	projectSkillHookCarriers,
 } from './project-carriers.js'
-import { type ProjectEntry, projectHookEntry, projectServerEntry } from './project-entries.js'
+import {
+	type ProjectEntry,
+	WORKTREE_SETUP_EVENT,
+	projectHookEntry,
+	projectServerEntry,
+} from './project-entries.js'
 
 /** Rules shown before the rest are counted. */
 export const MAX_SHOWN_GRANT_RULES = 8
@@ -194,6 +199,24 @@ function describeHooks(
 		}
 	}
 	return out
+}
+
+/** The command a config object runs in each new worktree, which needs a yes like a hook. */
+function describeSetupCommand(
+	config: Record<string, unknown>,
+	file: string,
+): HookGrant | undefined {
+	const command = (config.worktrees as { setupCommand?: unknown } | undefined)?.setupCommand
+	if (typeof command !== 'string' || !command.trim()) return undefined
+	return {
+		event: WORKTREE_SETUP_EVENT,
+		// All of it, each line break marked: a yes to the folder approves exactly what is read here.
+		runs: command.trim().replace(/\r?\n/g, ' ⏎ '),
+		approve: projectHookEntry('settings', file, WORKTREE_SETUP_EVENT, {
+			type: 'command',
+			command,
+		}),
+	}
 }
 
 function readObject(path: string): Record<string, unknown> | undefined {
@@ -415,6 +438,8 @@ export function readFolderGrants(cwd: string, home: string = resolveNamzuHome())
 		const config = readObject(file.path)
 		if (!config) continue
 		hooks.push(...describeHooks(config, file.path))
+		const setup = describeSetupCommand(config, file.path)
+		if (setup) hooks.push(setup)
 		const servers = config.mcpServers
 		if (servers !== null && typeof servers === 'object' && !Array.isArray(servers)) {
 			for (const [name, spec] of Object.entries(servers)) {

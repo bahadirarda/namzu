@@ -55,7 +55,7 @@ const inputSchema = z
 			.enum(['stdout', 'stderr', 'either'])
 			.optional()
 			.describe(
-				'Pipe to inspect with output_contains. Default either; stdout and stderr are never joined for a match.',
+				'Pipe to inspect with output_contains. Default either; separate pipes are never joined for a match. A command moved to the background while a call waited on it may have one pipe for both, and either name then searches all of it.',
 			),
 		from_offset: z
 			.number()
@@ -209,7 +209,7 @@ export const WaitForJobTool = defineTool({
 							: `${outcome.status} with code ${outcome.exitCode}`
 				const reason =
 					outcome.kind === 'matched'
-						? `Output marker observed on ${outcome.matchedStream}. This is output evidence, not a health check or completion claim.`
+						? `Output marker observed ${outcome.mergedStreams ? "in this job's output, where stdout and stderr are one stream" : `on ${outcome.matchedStream}`}. This is output evidence, not a health check or completion claim.`
 						: outcome.kind === 'exited'
 							? 'Job exited before the marker was observed.'
 							: outcome.kind === 'stopped'
@@ -228,7 +228,10 @@ export const WaitForJobTool = defineTool({
 						droppedBytes: outcome.droppedBytes,
 						unsearchedBytes: outcome.unsearchedBytes,
 						omittedOutputBytes: outcome.omittedOutputBytes,
-						...(outcome.kind === 'matched' ? { matchedStream: outcome.matchedStream } : {}),
+						...(outcome.kind === 'matched' && !outcome.mergedStreams
+							? { matchedStream: outcome.matchedStream }
+							: {}),
+						...(outcome.mergedStreams ? { mergedStreams: true } : {}),
 						...(outcome.kind === 'timeout' ? { timedOut: outcome.cause } : {}),
 						...(outcome.kind === 'aborted' ? { abandoned: true } : {}),
 						...(outcome.exitCode === undefined ? {} : { exitCode: outcome.exitCode }),

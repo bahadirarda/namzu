@@ -169,7 +169,7 @@ export class AtspiSurface {
 			...(options.role ? { role: options.role } : {}),
 		})
 		// Refs of this window are replaced by the ones this reading names; the other windows keep theirs.
-		if (root === undefined)
+		if (root === undefined && !options.query && !options.role)
 			for (const [ref, entry] of this.refs) if (entry.windowId === target.id) this.refs.delete(ref)
 		for (const [ref, entry] of built.refs)
 			this.refs.set(ref, { ...entry, windowTitle: target.title })

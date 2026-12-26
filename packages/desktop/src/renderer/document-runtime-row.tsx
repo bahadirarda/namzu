@@ -2,10 +2,14 @@ import { LoaderCircle } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import type { DocumentRuntimeStatus } from '../shared/document-runtime-protocol.js'
 import type { DesktopApi } from '../shared/protocol.js'
-import { documentRuntimeRowView } from './document-runtime-model.js'
+import {
+	checkingStatus,
+	documentRuntimeRowView,
+	statusMayChange,
+} from './document-runtime-model.js'
 import { Button } from './ui/button.js'
 
-/** While a check runs, ask again this often. */
+/** While the status can still change (a check, or a download), ask again this often. */
 const ASK_AGAIN_MS = 1500
 
 export function useDocumentRuntime(api: DesktopApi | undefined):
@@ -26,7 +30,7 @@ export function useDocumentRuntime(api: DesktopApi | undefined):
 				.then((next) => {
 					if (!live) return
 					setStatus(next)
-					if (next.state === 'checking') timer = setTimeout(ask, ASK_AGAIN_MS)
+					if (statusMayChange(next)) timer = setTimeout(ask, ASK_AGAIN_MS)
 				})
 				.catch(() => undefined)
 		}
@@ -37,7 +41,7 @@ export function useDocumentRuntime(api: DesktopApi | undefined):
 		}
 	}, [api])
 	const recheck = useCallback(() => {
-		setStatus({ state: 'checking' })
+		setStatus(checkingStatus)
 		void api
 			?.documentRuntimeStatus?.({ recheck: true })
 			.then(setStatus)
@@ -46,7 +50,7 @@ export function useDocumentRuntime(api: DesktopApi | undefined):
 	return supported ? { status, recheck } : undefined
 }
 
-/** One row of "Programs Namzu works with": the Python the app carries. */
+/** One row of "Programs Namzu works with": Namzu's Python. */
 export function DocumentRuntimeRow({
 	status,
 	recheck,

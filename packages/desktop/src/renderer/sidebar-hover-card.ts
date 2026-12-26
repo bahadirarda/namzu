@@ -67,8 +67,14 @@ export function hoverCardModel(input: {
 	const { conversation, project, git, now } = input
 	const preview = lastMessagePreview(input.messages)
 	const pal = Boolean(conversation.palId || project.palId)
-	const folder = project.isChat || pal ? undefined : project.name
-	const branch = projectHasRepository(project) && git?.branch ? git.branch : undefined
+	const folder = project.isChat || pal ? undefined : (conversation.worktree?.name ?? project.name)
+	// A worktree that cannot be read just now still has the branch it was made on; one that was read
+	// and is on none shows none.
+	const branch = projectHasRepository(project)
+		? git
+			? (git.branch ?? undefined)
+			: conversation.worktree?.branch
+		: undefined
 	return {
 		title: conversation.title,
 		engine: ENGINE_NAMES[conversation.harness ?? 'namzu'],

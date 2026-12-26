@@ -1,0 +1,93 @@
+/*
+ * Where the keyboard is, on every switch, field, drop-down and checkbox: a stronger tint of the control
+ * or of the line that holds it, never a line around it. A click shows nothing.
+ */
+
+/* A switch is filled over its track, so it reads the same whatever colour the track is on or off. */
+[role="switch"]:focus-visible {
+	box-shadow: inset 0 0 0 999px var(--ink-3) !important;
+}
+[role="switch"]:is(:checked, [aria-checked="true"]):focus-visible {
+	box-shadow: inset 0 0 0 999px color-mix(in srgb, var(--background) 40%, transparent) !important;
+}
+/* The system draws a checkbox and a radio button and takes no fill, so what holds it is tinted: a
+   checkbox's label or line, a radio button's label. The segmented choices draw their own state. */
+:has(> input[type="checkbox"]:not([role="switch"]):focus-visible),
+label:not(
+		.settings-segment,
+		.customize-segment,
+		.pal-color-choice,
+		.pal-character-choice-option
+	):has(> input[type="radio"]:focus-visible) {
+	background-color: var(--ink-3) !important;
+	border-radius: var(--radius-chip);
+}
+/* A label that hugs its words gets a little room, drawn outside it so nothing moves. A box with its own
+   padding has the room already, and more around it would read as a line. */
+label:not(
+		.settings-choice,
+		.extension-signin-switch,
+		.commit-staged-row,
+		.settings-segment,
+		.customize-segment,
+		.pal-color-choice,
+		.pal-character-choice-option,
+		.commit-files label
+	):has(> input:is([type="checkbox"], [type="radio"]):not([role="switch"]):focus-visible) {
+	box-shadow: 0 0 0 4px var(--ink-3);
+}
+/* A settings row is wide: it takes the tint a search result takes, so the switch is found along it. */
+.settings-row:has([role="switch"]:focus-visible) {
+	background-color: var(--focus-tint);
+}
+
+/* The app's own drop-down. Buttons that open a menu keep the focus state they already draw. */
+[role="combobox"]:not(input, select, textarea):focus-visible {
+	background-color: var(--ink-3) !important;
+}
+/* A question's answers (a chosen one has a fill of its own), a shortcut's box, and the drop-down buttons
+   that draw no focus of their own: the tint is laid over whatever fill is there. */
+button.question-row:focus-visible,
+button.settings-shortcut-box:focus-visible,
+button.approval-split-more:focus-visible,
+button.subagent-chip:focus-visible,
+button.project-icon-button:focus-visible {
+	background-image: linear-gradient(var(--ink-3), var(--ink-3));
+}
+
+/* A disclosure's heading line and a setting's text button take the tint of a row. */
+summary:focus-visible,
+button.settings-font-find:focus-visible {
+	background-color: var(--focus-tint);
+	border-radius: var(--radius-chip);
+}
+
+/* Fields and system drop-downs the keyboard moved to (field-focus.ts). A field drawn by the app's own box
+   tints the box. */
+select[data-keyboard-focus],
+:is(input, textarea)[data-keyboard-focus]:not([data-slot="input"], [data-slot="textarea"]),
+:is([data-slot="input-control"], [data-slot="textarea-control"]):not(.composer-input):has(
+		[data-keyboard-focus]
+	) {
+	background-color: var(--ink-3) !important;
+}
+[data-slot="composer-host"]:has(.composer-input textarea[data-keyboard-focus]) {
+	background-image: linear-gradient(var(--focus-tint), var(--focus-tint));
+}
+
+/* With forced colours a tint is not painted: the system's own focus colour is what is left. */
+@media (forced-colors: active) {
+	[role="switch"]:focus-visible,
+	input:is([type="checkbox"], [type="radio"]):focus-visible,
+	[role="combobox"]:not(input):focus-visible,
+	button.question-row:focus-visible,
+	button.settings-shortcut-box:focus-visible,
+	button.approval-split-more:focus-visible,
+	button.subagent-chip:focus-visible,
+	button.project-icon-button:focus-visible,
+	summary:focus-visible,
+	button.settings-font-find:focus-visible,
+	:is(input, textarea, select)[data-keyboard-focus] {
+		outline: 2px solid Highlight;
+	}
+}

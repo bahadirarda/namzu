@@ -128,6 +128,7 @@ export function EngineUpdateRows({ target }: { target?: EngineUpdateTarget }) {
 								{view.action === 'install' && (
 									<Button
 										size="sm"
+										variant="outline"
 										aria-label={`Install ${item.name}`}
 										onClick={() => void runInstall(item.id)}
 									>
@@ -169,6 +170,7 @@ export function EngineUpdateRows({ target }: { target?: EngineUpdateTarget }) {
 								{(view.action === 'update' || view.action === 'retry') && (
 									<Button
 										size="sm"
+										variant="outline"
 										disabled={!target}
 										aria-label={`${view.action === 'retry' ? 'Try again' : 'Update'} ${item.name}`}
 										onClick={() => void run(item.id)}

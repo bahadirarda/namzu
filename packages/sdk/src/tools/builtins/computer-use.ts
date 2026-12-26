@@ -22,6 +22,7 @@ import type {
 	UiActResult,
 	UiElement,
 	UiElementAction,
+	UiPickFileResult,
 	UiSnapshot,
 	UiSnapshotOptions,
 	WindowInfo,
@@ -62,6 +63,20 @@ import {
 	regionsChanged,
 	thumbnailOf,
 } from './computer-use-image.js'
+import {
+	CHOOSER_READ_ROLES,
+	type NamedMatch,
+	buttonsIn,
+	dialogsIn,
+	elementOf,
+	entryRefs,
+	findNamed,
+	isChooser,
+	isQuestionOnly,
+	openedEntries,
+	roleKey,
+	wordsIn,
+} from './computer-use-named.js'
 import { coerceWindowId, windowKey } from './computer-use-window-id.js'
 
 export {
@@ -71,7 +86,7 @@ export {
 } from './computer-use-image.js'
 export type { ImageSize, ScreenshotFormat, ScreenshotLimits } from './computer-use-image.js'
 
-export { screenshotLimitsForModel } from './computer-use-image.js'
+export { fitScreenshot, screenshotLimitsForModel } from './computer-use-image.js'
 
 export const COMPUTER_USE_TOOL_NAME = 'computer_use' as const
 
@@ -84,6 +99,11 @@ export const COMPUTER_USE_TOOL_NAME = 'computer_use' as const
 export const COMPUTER_TASK_TOOL_NAME = 'computer_task' as const
 
 const DEFAULT_SETTLE_MS = 500
+/**
+ * How many times `settleMs` a host may take while it sees the window still changing or loading. A
+ * picture taken too early costs another round trip to the model, which is longer than this.
+ */
+const SETTLE_CEILING = 4
 const MAX_RECENT_WINDOW_SAMPLE_MS = 1_000
 /** What the model's pictures are encoded as unless the host says `png`. */
 export const DEFAULT_SCREENSHOT_FORMAT: ScreenshotFormat = 'png'
@@ -91,13 +111,31 @@ const DEFAULT_LOCAL_CHECK_RECENT_MS = 5_000
 const DEFAULT_MAX_BATCH_ACTIONS = 20
 const DEFAULT_MAX_WAIT_MS = 10_000
 const DEFAULT_WAIT_FOR_MS = 10_000
+/**
+ * How long a step that names its control waits for it to appear, and how often it looks again. A
+ * control already there costs one read; a batch's waits of this kind share `maxWaitMs`.
+ */
+const NAMED_WAIT_MS = 3_000
+const NAMED_POLL_MS = 200
+/** How long an opened drop-down list is given to show its entries, and the choice to show itself. */
+const CHOOSE_WAIT_MS = 1_000
+const CHOOSE_POLL_MS = 100
+/** The entries of a list, or the controls that fit a name, told back to the model at most. */
+const MAX_NAMED_CANDIDATES = 20
+const MAX_HELD_QUESTIONS = 200
+/** How much of a dialog's words a refusal carries; past it, the model is to read the dialog. */
+const MAX_TOLD_WORDS = 40
+const MAX_TOLD_LENGTH = 600
+const MENU_OPENER_ROLES: ReadonlySet<string> = new Set(['menubaritem', 'menuitem', 'menubutton'])
 
 /**
  * The wait between the last action and the screenshot that follows it. A host
  * that can tell when the window stopped changing (see
- * {@link ComputerUseHost.settle}) is asked first and ends the wait early; a
- * host without it, one that cannot say, or one that fails keeps the fixed
- * `settleMs` it always had. Cancellation is never swallowed.
+ * {@link ComputerUseHost.settle}) is asked first: it ends the wait early, or
+ * goes on for a while when the window is still changing or loading. A host
+ * without it, one that cannot say, or one that fails keeps the fixed
+ * `settleMs` it always had. Says whether the window had still not come to rest,
+ * and whether the wait ran past `settleMs`. Cancellation is never swallowed.
  */
 async function settleAfterActions(
 	host: ComputerUseHost,
@@ -105,19 +143,25 @@ async function settleAfterActions(
 	settleMs: number,
 	signal: AbortSignal | undefined,
 	wait: (run: () => Promise<void>) => Promise<void>,
-): Promise<void> {
+): Promise<{ readonly unfinished: boolean; readonly ranLong: boolean }> {
 	if (settleMs > 0 && typeof host.settle === 'function') {
 		try {
 			const settled = await host.settle(
-				{ budgetMs: settleMs, ...(windowId !== undefined ? { windowId } : {}) },
+				{
+					budgetMs: settleMs,
+					maxMs: settleMs * SETTLE_CEILING,
+					...(windowId !== undefined ? { windowId } : {}),
+				},
 				signal,
 			)
-			if (settled !== undefined) return
+			if (settled !== undefined)
+				return { unfinished: settled.unfinished === true, ranLong: settled.waitedMs > settleMs }
 		} catch {
 			// Fall through to the fixed wait; a cancelled signal makes it reject at once.
 		}
 	}
 	await wait(() => sleep(settleMs, signal))
+	return { unfinished: false, ranLong: false }
 }
 const MAX_LISTED_WINDOWS = 50
 /** Actions whose points are read on one display of the desktop. */
@@ -149,7 +193,14 @@ export interface ComputerUseUsage {
 }
 
 /** Steps after which a batch may end with the window's controls instead of a picture. */
-const TREE_ENDING_STEPS: ReadonlySet<string> = new Set(['ui_act', 'ui_do', 'type_text', 'key'])
+const TREE_ENDING_STEPS: ReadonlySet<string> = new Set([
+	'ui_act',
+	'ui_named',
+	'ui_do',
+	'pick_file',
+	'type_text',
+	'key',
+])
 /**
  * Whether the screen is compared with how it looked before (see `localCheck`) after this step,
  * and anything is said about it. Key presses are never checked: where they land depends on focus
@@ -729,6 +780,29 @@ const uiDoSchema = z.object({
 	window_id: windowIdSchema.optional(),
 })
 
+/** A control named by what it is, looked up when the step runs; see `computer-use-named.ts`. */
+const uiNamedSchema = z.object({
+	type: z.literal('ui_named'),
+	/** The control's role, as a snapshot shows it: Button, MenuItem, TextField. */
+	role: z.string().trim().min(1).max(60),
+	/** Its whole name, as the application shows it. */
+	name: z.string().trim().min(1).max(200),
+	action: z.enum(UI_ACTIONS),
+	value: z.string().optional(),
+	window_id: windowIdSchema.optional(),
+	/** Whether this step sends, deletes or pays; required for invoke, toggle and select. */
+	commits: z.boolean().optional(),
+})
+/** A file chosen by its path in an Open or Save window. */
+const pickFileSchema = z.object({
+	type: z.literal('pick_file'),
+	path: z.string().trim().min(1).max(4_096),
+	window_id: windowIdSchema.optional(),
+	/** false enters the path and leaves the window open. */
+})
+/** The control actions that press something, which can send, delete or pay. */
+const PRESS_ACTIONS: ReadonlySet<string> = new Set(['invoke', 'toggle', 'select'])
+
 /** What a batch may carry: everything but the image-returning actions and another batch. */
 const batchItemSchema = z.discriminatedUnion('type', [
 	cursorPositionSchema,
@@ -742,7 +816,9 @@ const batchItemSchema = z.discriminatedUnion('type', [
 	listWindowsSchema,
 	focusWindowSchema,
 	uiActSchema,
+	uiNamedSchema,
 	uiDoSchema,
+	pickFileSchema,
 ])
 
 /** The actions that read a place or a window off the latest screenshot. */
@@ -791,7 +867,9 @@ const actionSchema = z.discriminatedUnion('type', [
 	uiSnapshotSchema,
 	waitForSchema,
 	uiActSchema.extend(withFrame),
+	uiNamedSchema.extend(withFrame),
 	uiDoSchema.extend(withFrame),
+	pickFileSchema.extend(withFrame),
 	z.object({
 		type: z.literal('batch'),
 		actions: z.array(batchItemSchema).min(1),
@@ -803,9 +881,9 @@ const actionSchema = z.discriminatedUnion('type', [
  * Models trained on other computer-use tools name the operation `action`, not `type`.
  * Read it as `type` before validation; the schema the model is shown is unchanged. Both
  * fields naming different operations is refused rather than guessed at, except where
- * `action` is a field of its own (`ui_act` and `ui_do` take one).
+ * `action` is a field of its own (`ui_act`, `ui_named` and `ui_do` take one).
  */
-const ACTION_FIELD_OWNERS = new Set(['ui_act', 'ui_do'])
+const ACTION_FIELD_OWNERS = new Set(['ui_act', 'ui_named', 'ui_do'])
 
 function aliasConflict(value: unknown): string | undefined {
 	if (!isRecord(value)) return undefined
@@ -884,7 +962,9 @@ const ALL_ACTIONS: readonly ToolActionType[] = [
 	'ui_snapshot',
 	'wait_for',
 	'ui_act',
+	'ui_named',
 	'ui_do',
+	'pick_file',
 	'batch',
 ]
 
@@ -906,7 +986,9 @@ const DESTRUCTIVE_ACTIONS = new Set<string>([
 	'key',
 	'scroll',
 	'ui_act',
+	'ui_named',
 	'ui_do',
+	'pick_file',
 ])
 
 /** Observations that show the model what is on the screen, on their own. */
@@ -916,6 +998,8 @@ const SCREEN_OBSERVATIONS = new Set<string>([
 	'list_windows',
 	'ui_snapshot',
 	'wait_for',
+	// What it found, or what a dialog asks, is screen text.
+	'ui_named',
 ])
 
 /**
@@ -1092,7 +1176,14 @@ export function liveWheelAllowed(app: string, deniedApps: readonly string[] = []
 /** Actions that type: refused in a click-only application. */
 const TYPING_ACTIONS = new Set<string>(['type_text', 'key'])
 /** Actions that press or drive a control: refused in a view-only application too. */
-const POINTING_ACTIONS = new Set<string>(['mouse_click', 'mouse_drag', 'ui_act', 'ui_do'])
+const POINTING_ACTIONS = new Set<string>([
+	'mouse_click',
+	'mouse_drag',
+	'ui_act',
+	'ui_named',
+	'ui_do',
+	'pick_file',
+])
 
 /** Actions a batch cannot carry: the ones that return an image or a tree, and batch itself. */
 const OUTSIDE_BATCH = new Set<string>([
@@ -1162,8 +1253,11 @@ function requiredCapability(type: string): keyof ComputerUseCapabilities | null 
 		case 'ui_snapshot':
 		case 'wait_for':
 		case 'ui_act':
+		case 'ui_named':
 		case 'ui_do':
 			return 'uiTree'
+		case 'pick_file':
+			return 'filePanel'
 		default:
 			return null
 	}
@@ -1231,9 +1325,12 @@ function availableActions(
 			case 'ui_snapshot':
 			case 'wait_for':
 			case 'ui_act':
+			case 'ui_named':
 				return uiTree
 			case 'ui_do':
 				return uiTree && advisor?.acts === true
+			case 'pick_file':
+				return uiTree && caps.filePanel === true && typeof host.uiPickFile === 'function'
 			case 'batch':
 				return false
 			default:
@@ -1303,7 +1400,15 @@ function buildDescription(
 	}
 	if (available.includes('ui_act'))
 		lines.push(
-			`ui_act {ref, action, value} acts on one control: ${UI_ACTIONS.join(', ')}. Use invoke to press a button or open a menu item (on a control that only toggles, selects or expands, invoke runs that action), and set_value to replace a field's text with value. For a message box, an editor or any rich or web text field, still use set_value: when the control ignores it, the text is typed into the box for you (the result says which path worked), line breaks as Shift+Enter, never sending; send with a separate key Enter or the Send button. A box marked (empty) shows only a hint.`,
+			`ui_act {ref, action, value} acts on one control: ${UI_ACTIONS.join(', ')}. Use invoke to press a button or open a menu item (on a control that only toggles, selects or expands, invoke runs that action), and set_value to replace a field's text with value. set_value on a drop-down list (a pop-up button or a combo box that takes no text) chooses its entry named value in one step: it opens the list, presses that entry and reads the choice back. For a message box, an editor or any rich or web text field, still use set_value: when the control ignores it, the text is typed into the box for you (the result says which path worked), line breaks as Shift+Enter, never sending; send with a separate key Enter or the Send button. A box marked (empty) shows only a hint.`,
+		)
+	if (available.includes('ui_named'))
+		lines.push(
+			'ui_named {role, name, action, value, commits} acts on a control you name without a ref: its role as a snapshot shows it (Button, MenuItem, TextField) and its whole name. It is looked up on the screen as it is when the step runs, waiting a little for it to appear, in the window you are working in and in a dialog that opened since the batch began. So one batch can go on into what its own steps bring up: open a menu, choose, fill, press. It stops the batch when no control or more than one fits. commits is required for invoke, toggle and select: true when the step sends, deletes or pays. Such a step, and a press that answers a dialog holding only words and buttons, is not run on a control no ui_snapshot has shown you: you are told what is there and decide.',
+		)
+	if (available.includes('pick_file'))
+		lines.push(
+			'pick_file {path, window_id} chooses a file in an Open or Save window by its full path, in one step: do not browse folders or click through the list. The window must already be open, or be opened by a step before it in the same batch. It presses Open or Save.',
 		)
 	if (available.includes('ui_do'))
 		lines.push(
@@ -1331,7 +1436,7 @@ function buildDescription(
 	)
 	if (settings.screenshotAfterActions)
 		lines.push(
-			`After any action that changes something, the tool itself waits for the window to stop changing (at most ${settings.settleMs} ms) and then returns the result — do not add a wait or call screenshot after acting.`,
+			`After any action that changes something, the tool itself waits for the window to stop changing (at most ${settings.settleMs} ms), longer only while it can see the window still changing or loading, and then returns the result — do not add a wait or call screenshot after acting.`,
 		)
 	lines.push(
 		`zoom returns a closer, sharper view of region {x, y, width, height} of the screenshot; your coordinates still refer to the screenshot, not to the zoomed image. It is for reading small text that ${available.includes('ui_snapshot') ? "the window's controls do not name" : 'the screenshot shows too small'}, not a step to take before acting: act on what you can already see.`,
@@ -1341,7 +1446,7 @@ function buildDescription(
 		lines.push(
 			requireFocusedWindow
 				? `batch: {"type":"batch","actions":[...]} runs up to ${settings.maxBatchActions} actions in order and stops at the first failure. Batch predictable controls or keys in a verified window. End the batch after mouse_click to check focus before typing. After type_text or set_value, verify the draft before a click, invoke or Enter/Return chord in a separate call. A batch cannot contain screenshot${available.includes('ui_snapshot') ? ', zoom or ui_snapshot' : ' or zoom'}.`
-				: `batch: {"type":"batch","actions":[...]} runs up to ${settings.maxBatchActions} actions in order, stops at the first one that fails (a ref that cannot be found or is ambiguous included, so nothing after it runs), and ends with what changed in the window's controls when you have read that window, or else one screenshot. The tool settles after each action, so a batch needs no wait between steps. Every call costs a model round trip of several seconds, so put the steps you can already predict into one batch (click a field, type, press ENTER) rather than one call each — but end the batch at any step that should bring up a new window, and look before typing into it. A batch cannot contain screenshot${available.includes('ui_snapshot') ? ', zoom or ui_snapshot' : ' or zoom'}.`,
+				: `batch: {"type":"batch","actions":[...]} runs up to ${settings.maxBatchActions} actions in order, stops at the first one that fails (a ref that cannot be found or is ambiguous included, so nothing after it runs), and ends with what changed in the window's controls when you have read that window, or else one screenshot. The tool settles after each action, so a batch needs no wait between steps. Every call costs a model round trip of several seconds, so put the steps you can already predict into one batch (click a field, type, press ENTER) rather than one call each — ${available.includes('ui_named') ? 'a step that brings up a menu, a dialog or a new window can be followed by ui_named steps, which find their control when they run; do not click or type into it by place before you have looked.' : 'but end the batch at any step that should bring up a new window, and look before typing into it.'} A batch cannot contain screenshot${available.includes('ui_snapshot') ? ', zoom or ui_snapshot' : ' or zoom'}.`,
 		)
 	if (
 		!requireFocusedWindow &&
@@ -1351,6 +1456,10 @@ function buildDescription(
 	)
 		lines.push(
 			'To start a Windows program, a shell command (Start-Process <program>, or cmd.exe /c start <program>) is surest when you have a shell tool. The Start menu searches by display names in the system language, and ENTER on a name it does not find opens a web search in the browser.',
+		)
+	if (available.includes('list_windows') && caps.awayWindows === true)
+		lines.push(
+			'list_windows also lists windows marked minimized or on another desktop. focus_window with such an id brings that window back; do it only when the task needs that window.',
 		)
 	if (available.includes('list_windows'))
 		lines.push(
@@ -1367,7 +1476,7 @@ function buildDescription(
 	if (available.includes('ui_snapshot'))
 		lines.push(
 			`ui_snapshot {window_id} reads a window's controls (its accessibility tree) as text, each control you can act on with a ref such as e12; without window_id it reads the window in front. A large window comes back as an outline: a region ends with "(+N more inside)" and has a ref; ui_snapshot {root: <that ref>} reads that region alone (a long one in pages: offset) and keeps every other ref usable, and ui_snapshot {query: <text>} lists only the controls whose text matches, and ui_snapshot {role: "Button"} only those of that type (both keep the elements above them). A window you have read before comes back as what changed since (+ added, ~ changed, - gone, or "no change"), with every earlier ref still usable; ui_snapshot {full: true} lists the whole tree. The result ends with the focused control and any selected text. ${requireFocusedWindow ? 'Use ui_snapshot when you need control refs, not as a prerequisite for a visual click.' : 'A window screenshot of a window not yet read comes with its controls.'} A batch of ui_act steps (for example pressing several buttons) runs in one call. A ref names its control and stays usable after later snapshots and after you act: the control is found again by its id, its place and its name before anything is sent. If it cannot be found the step fails with STALE_REF, and if several controls fit it fails with AMBIGUOUS_TARGET; in both nothing was sent, so take a ui_snapshot and choose again.`,
-			'Each ui_act says what is known. "done, verified" means the control was read back and matches. "sent, not confirmed" means the input went out and nothing could check it: look (ui_snapshot, or a window screenshot) before repeating it, because repeating can act twice. A failure that says "not delivered" means nothing reached the control, so trying again, or another way, is safe. set_value on a drop-down, a toggle or another control that does not take the value fails with that reason; select on a list row selects it without opening it (invoke opens it).',
+			'Each ui_act says what is known. "done, verified" means the control was read back and matches. "sent, not confirmed" means the input went out and nothing could check it: look (ui_snapshot, or a window screenshot) before repeating it, because repeating can act twice. A failure that says "not delivered" means nothing reached the control, so trying again, or another way, is safe. set_value on a toggle or another control that does not take the value fails with that reason (on a drop-down list it chooses the entry of that name); select on a list row selects it without opening it (invoke opens it).',
 			...(available.includes('wait_for')
 				? [
 						`wait_for {until, match, window_id, timeout_ms} looks for an element (element_appears, element_gone; role narrows it), a text (text_appears, text_gone) or a window (window_appears, window_closed) and returns the window's controls as soon as it holds (at most ${settings.maxWaitMs} ms). Use it after an action that opens a dialog or loads a page, instead of a fixed wait. It is its own call, not part of a batch.`,
@@ -1465,7 +1574,10 @@ const ACTION_REQUIREMENTS: Readonly<Record<ToolActionType, string>> = {
 		'ui_snapshot takes an optional window_id, root (a ref to open), query (text to find), role (a control type to list) and full (the whole tree instead of what changed)',
 	wait_for: 'wait_for needs until and match; role, window_id and timeout_ms are optional',
 	ui_act: 'ui_act needs ref and action, and value for set_value',
+	ui_named:
+		'ui_named needs role, name and action, value for set_value, and commits (true or false) for invoke, toggle and select',
 	ui_do: 'ui_do needs target (the control, in words) and action, and value for set_value',
+	pick_file: 'pick_file needs path; window_id is optional',
 	batch: 'batch needs actions',
 }
 
@@ -1628,8 +1740,7 @@ function hostModelSchema(
 			}
 			fields.role = {
 				type: 'string',
-				description:
-					'For ui_snapshot: list only controls of this role, such as Button or Edit (comma-separated for several), with the elements above them. Combines with query.',
+				description: `For ui_snapshot: list only controls of this role, such as Button or Edit (comma-separated for several), with the elements above them. Combines with query.${present.includes('ui_named') ? " For ui_named: the control's role." : ''}`,
 			}
 			fields.full = {
 				type: 'boolean',
@@ -1651,7 +1762,7 @@ function hostModelSchema(
 			}
 			fields.role = {
 				type: 'string',
-				description: 'For wait_for element_*: only controls of this role, such as Button or Edit.',
+				description: `For wait_for element_*: only controls of this role, such as Button or Edit.${present.includes('ui_named') ? " For ui_named: the control's role. For ui_snapshot: list only controls of these roles." : ''}`,
 			}
 			fields.timeout_ms = {
 				type: 'integer',
@@ -1678,6 +1789,35 @@ function hostModelSchema(
 					description:
 						'For ui_act: what this is for, in a few words ("save the file"). Optional; it only helps check the choice.',
 				}
+		}
+		if (present.includes('ui_named')) {
+			fields.role ??= {
+				type: 'string',
+				description: "For ui_named: the control's role, such as Button, MenuItem or TextField.",
+			}
+			fields.name = {
+				type: 'string',
+				description: "For ui_named: the control's whole name, as the application shows it.",
+			}
+			fields.commits = {
+				type: 'boolean',
+				description:
+					'For ui_named invoke, toggle or select: true when the step sends, deletes or pays.',
+			}
+			fields.window_id ??= {
+				type: 'string',
+				description: 'A window id from list_windows or supplied by the host.',
+			}
+		}
+		if (present.includes('pick_file')) {
+			fields.path = {
+				type: 'string',
+				description: 'For pick_file: the full path of the file, or of the folder to save into.',
+			}
+			fields.window_id ??= {
+				type: 'string',
+				description: 'A window id from list_windows or supplied by the host.',
+			}
 		}
 		if (present.includes('ui_do')) {
 			fields.target = {
@@ -1875,6 +2015,32 @@ function uiDoLabel(input: {
 	}
 }
 
+/** What kind of act a step is, without its ref, point or text; undefined for one that changes nothing. */
+function actKind(item: BatchItem): string | undefined {
+	switch (item.type) {
+		case 'mouse_click':
+			return 'click'
+		case 'mouse_drag':
+			return 'drag'
+		case 'scroll':
+			return `scroll ${item.direction}`
+		case 'key':
+			return `key ${item.keys.toLowerCase()}`
+		case 'type_text':
+			return 'type'
+		case 'focus_window':
+			return 'focus'
+		case 'ui_act':
+		case 'ui_do':
+		case 'ui_named':
+			return PRESS_ACTIONS.has(item.action) ? 'press' : item.action
+		case 'pick_file':
+			return 'pick file'
+		default:
+			return undefined
+	}
+}
+
 /**
  * Human activity text for one action; the raw input remains the model-facing
  * record. `describe` names a ui_act ref's control when the tool knows it.
@@ -1923,8 +2089,15 @@ function itemLabel(
 			return `Wait until ${input.until.replace('_', ' ')} ${quotedText(input.match)}`
 		case 'ui_act':
 			return uiActLabel(input, describe)
+		case 'ui_named':
+			return uiActLabel(
+				{ ref: '', action: input.action, value: input.value },
+				() => `${safeRole(input.role)} ${quotedText(input.name)}`,
+			)
 		case 'ui_do':
 			return uiDoLabel(input)
+		case 'pick_file':
+			return `Choose ${quotedText(input.path)} in the file window`
 		case 'batch':
 			return batchLabel(input.actions, describe)
 	}
@@ -2387,7 +2560,8 @@ function isSecretElement(element: UiElement): boolean {
 	const field =
 		element.actions?.includes('set_value') === true || /edit|textbox/i.test(element.role)
 	const id = field ? (element.automationId ?? '') : ''
-	return SECRET_WORDS.test(comparableText(`${element.role} ${element.name} ${id}`))
+	const name = element.nameInferred ? '' : element.name
+	return SECRET_WORDS.test(comparableText(`${element.role} ${name} ${id}`))
 }
 
 /** Whether being secret holds for what is inside a control too: by its mark or role, not a title. */
@@ -2548,6 +2722,7 @@ export function createComputerUseTool(
 				windows: false,
 				regionCapture: false,
 				uiTree: false,
+				filePanel: false,
 				windowCapture: false,
 				displays: false,
 				unavailableReason: options.unavailableReason,
@@ -2617,6 +2792,32 @@ export function createComputerUseTool(
 	// control. Whether the control is still there is the host's answer.
 	const uiRefs = new Map<string, UiRef>()
 	const uiRefByHost = new Map<string, string>()
+	/** Host refs of the controls the model has been told of. */
+	const shownHostRefs = new Set<string>()
+	/** The words of each question (a dialog of buttons and text) the model has been shown. */
+	const shownQuestions = new Set<string>()
+	// All of it: an amount or a name far down a long message makes it another question.
+	const questionKey = (part: UiElement): string =>
+		wordsIn(part, Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY).join('\n')
+	const noteQuestion = (part: UiElement): void => {
+		shownQuestions.add(questionKey(part))
+		if (shownQuestions.size > MAX_HELD_QUESTIONS)
+			shownQuestions.delete(shownQuestions.values().next().value as string)
+	}
+	/** The words of a question for the model, noted as shown only where none of it was cut. */
+	const tellQuestion = (part: UiElement): string => {
+		const told = wordsIn(part, MAX_TOLD_WORDS, MAX_TOLD_LENGTH)
+		const whole = told.join('\n') === questionKey(part)
+		if (whole) noteQuestion(part)
+		const words = neutralizeEnvelopeDelimiter(told.map(quotedText).join(' · '))
+		return whole ? words : `${words} (cut short: read it with ui_snapshot)`
+	}
+	const noteShown = (hostRef: string): void => {
+		shownHostRefs.delete(hostRef)
+		shownHostRefs.add(hostRef)
+		if (shownHostRefs.size > MAX_HELD_UI_REFS)
+			shownHostRefs.delete(shownHostRefs.values().next().value as string)
+	}
 	// The refs the latest reading of each window showed, so an advisor is asked about what is there now.
 	const shownRefs = new Map<string, Set<string>>()
 	/** The application each window's latest snapshot named. */
@@ -2637,6 +2838,8 @@ export function createComputerUseTool(
 		}
 	>()
 	let uiSnapshots = 0
+	/** What the latest listed tree read as, without its refs: the same for a screen that is the same. */
+	let treeState: string | undefined
 	let uiRefCount = 0
 	let uiSnapshotWindowId: string | undefined
 	/** What this tool has cost the person's screen so far; see {@link ComputerUseTool.usage}. */
@@ -3431,6 +3634,564 @@ export function createComputerUseTool(
 		}
 	}
 
+	/** What the steps of the call now running have done, for one that finds its control as it runs. */
+	let batchRun: {
+		/** The windows open before the call's steps, when a step of it names its control. */
+		windows?: ReadonlySet<string>
+		/** The window the steps work in. */
+		window?: string
+		/** The window the latest named step found its control in: a dialog, where one opened. */
+		target?: string
+		/** Menu items opened so far, whose entries a host lists only when asked to open them. */
+		menus: string[]
+		/** A step since the last wait may have brought up a menu, a dialog or a window. */
+		stirred: boolean
+		waited: number
+		pressedByName: boolean
+		/** A wait for the screen ran past `settleMs` and nothing was sent since. */
+		rest?: { readonly unfinished: boolean }
+	} = { menus: [], stirred: false, waited: 0, pressedByName: false }
+
+	const nameKey = (text: string): string => normalizeControlName(text).replace(/\.\.\./g, '…')
+
+	/** A read of controls made to find one, which is no look of the model's at the screen. */
+	const readControls = async (
+		windowId: string | undefined,
+		readOptions: UiSnapshotOptions | undefined,
+		signal: AbortSignal | undefined,
+	): Promise<UiSnapshot> => {
+		const snapshot = await readForCheck(
+			async () =>
+				await (host.uiSnapshot as NonNullable<ComputerUseHost['uiSnapshot']>)(
+					windowId,
+					readOptions,
+					signal,
+				),
+		)
+		noteSecrets(snapshot.root, false)
+		const id = snapshot.windowId ?? windowId
+		if (id !== undefined && snapshot.app !== undefined)
+			snapshotApps.set(windowKey(id), {
+				app: snapshot.app,
+				...(snapshot.bundleName ? { bundleName: snapshot.bundleName } : {}),
+			})
+		return snapshot
+	}
+
+	/** Give a control read here the ref a listing of it would have, and count it as told. */
+	const tellRef = (element: UiElement, windowId: string | undefined, told = true): string => {
+		const known = uiRefByHost.get(element.ref)
+		const ref = known ?? `e${++uiRefCount}`
+		if (known === undefined) uiRefByHost.set(element.ref, ref)
+		const held = uiRefs.get(ref)
+		const listed = listedWindow(windowId)
+		uiRefs.set(
+			ref,
+			held && held.windowId === windowId
+				? { ...held, element }
+				: {
+						hostRef: element.ref,
+						element,
+						windowId,
+						...(listed ? { observedWindow: { ...listed, bounds: { ...listed.bounds } } } : {}),
+					},
+		)
+		if (told) noteShown(element.ref)
+		return ref
+	}
+	const tellControls = (elements: readonly UiElement[], windowId: string | undefined): string =>
+		elements
+			.slice(0, MAX_NAMED_CANDIDATES)
+			.map((element) => {
+				const ref = tellRef(element, windowId)
+				return neutralizeEnvelopeDelimiter(`[${ref}] ${uiElementText(element)}`)
+			})
+			.join('; ')
+
+	const notDone = (detail: string): StepFailure =>
+		deliveryFailure({ delivery: 'not_delivered', retrySafety: 'safe', detail })
+
+	/** The window last pictured or read: a step that names none works in it. */
+	const observedTarget = (): string | undefined => {
+		const latest = frames.latest()
+		return latest?.window && latest !== uiSnapshotFrame
+			? latest.window.window.id
+			: uiSnapshotWindowId
+	}
+
+	/**
+	 * Where a step that names its control looks: the window it names, or else the one being worked
+	 * in, after any window of the same application that opened since the call began.
+	 */
+	const windowsToSearch = async (
+		named: string | undefined,
+		signal: AbortSignal | undefined,
+		/** Also the window of the same application that has the keys, as a modal panel does. */
+		focused = false,
+	): Promise<{ base: string | undefined; windows: { id?: string; fresh: boolean }[] }> => {
+		let listed: readonly WindowInfo[] | undefined
+		if (typeof host.listWindows === 'function') {
+			try {
+				listed = rememberWindows(await host.listWindows(signal))
+			} catch {
+				if (signal?.aborted) throw new StepFailure('cancelled')
+			}
+		}
+		const base =
+			named ??
+			batchRun.window ??
+			observedTarget() ??
+			listed?.find((window) => window.focused && !window.minimized)?.id ??
+			listed?.find((window) => !window.minimized)?.id
+		const info = listed?.find((window) => windowKey(window.id) === windowKey(base))
+		const before = batchRun.windows
+		const fresh =
+			named !== undefined || before === undefined || info === undefined
+				? []
+				: (listed ?? []).filter(
+						(window) =>
+							!before.has(windowKey(window.id)) &&
+							!window.minimized &&
+							deniedAppKey(window.app) === deniedAppKey(info.app),
+					)
+		const denied = deniedKeys()
+		if (denied.size > 0 && (info === undefined || isDenied(info, denied)))
+			throw new StepFailure(
+				'computer_use does not read or act in that window: it cannot be shown to belong to an application that is allowed. This action was not sent.',
+			)
+		const front =
+			focused && named === undefined && info !== undefined
+				? listed?.find(
+						(window) =>
+							window.focused &&
+							!window.minimized &&
+							windowKey(window.id) !== windowKey(info.id) &&
+							!fresh.includes(window) &&
+							deniedAppKey(window.app) === deniedAppKey(info.app),
+					)
+				: undefined
+		return {
+			base,
+			windows: [
+				...fresh.map((window) => ({ id: window.id, fresh: true })),
+				...(front ? [{ id: front.id, fresh: false }] : []),
+				{ ...(base !== undefined ? { id: base } : {}), fresh: false },
+			],
+		}
+	}
+
+	interface FoundControl extends NamedMatch {
+		readonly windowId: string | undefined
+		/** The window opened since the call began. */
+		readonly fresh: boolean
+		/** The window as read whole, or as outlined where it is long. */
+		readonly window: UiElement
+	}
+	interface NamedSearch {
+		readonly matches: readonly FoundControl[]
+		readonly usable: readonly FoundControl[]
+		readonly base: string | undefined
+		/** Why the last window could not be read. */
+		readonly unread?: string
+	}
+
+	const searchNamed = async (
+		item: Extract<BatchItem, { type: 'ui_named' }>,
+		signal: AbortSignal | undefined,
+	): Promise<NamedSearch> => {
+		const wanted = nameKey(item.name)
+		const isName = (element: UiElement): boolean => nameKey(element.name) === wanted
+		const offers = (element: UiElement): boolean =>
+			(item.action === 'set_value' && isChooser(element)) ||
+			resolveOffered(item.action, element.actions) !== undefined
+		let { base, windows } = await windowsToSearch(item.window_id, signal)
+		let unread: string | undefined
+		const matches: FoundControl[] = []
+		for (const window of windows) {
+			// Every window opened since the call began is looked in before one of them is taken.
+			if (!window.fresh && matches.length > 0) break
+			const reads: (UiSnapshotOptions | undefined)[] = []
+			// An item of a menu a step before opened is listed under the control that opened it.
+			if (!window.fresh && roleKey(item.role) === 'menuitem')
+				for (const menu of [...batchRun.menus].reverse()) reads.push({ root: menu })
+			reads.push(undefined)
+			for (const readOptions of reads) {
+				let snapshot: UiSnapshot
+				let found: NamedMatch[]
+				try {
+					snapshot = await readControls(window.id, readOptions, signal)
+					unread = undefined
+					found = findNamed(snapshot.root, item.role, isName)
+					// A long window is listed in part, and a second control of the name can be in the
+					// rest: ask for the role, which lists it whole.
+					if (snapshot.outline || snapshot.truncated) {
+						const whole = await readControls(
+							window.id,
+							{ ...readOptions, role: `${item.role},${roleKey(item.role)}` },
+							signal,
+						)
+						// What a dialog asks is judged on the window as read, not on the one filtered.
+						const dialogs = dialogsIn(snapshot.root)
+						found = findNamed(whole.root, item.role, isName).map((match) => {
+							const dialog =
+								dialogs.find((part) => elementOf(part, match.element.ref)) ??
+								(match.dialog &&
+									(dialogs.find((part) => part.ref === match.dialog?.ref) ?? match.dialog))
+							return { element: match.element, ...(dialog ? { dialog } : {}) }
+						})
+					}
+				} catch (error) {
+					if (signal?.aborted) throw new StepFailure('cancelled')
+					unread = errorText(error)
+					continue
+				}
+				if (found.length === 0) continue
+				base ??= snapshot.windowId
+				for (const match of found)
+					matches.push({
+						...match,
+						windowId: snapshot.windowId ?? window.id,
+						fresh: window.fresh,
+						window: snapshot.root,
+					})
+				break
+			}
+		}
+		const above = matches.filter((match) => match.dialog !== undefined)
+		const fitting = above.length > 0 ? above : matches
+		return {
+			matches: fitting,
+			usable: fitting.filter(
+				({ element }) => !element.states?.includes('disabled') && offers(element),
+			),
+			base,
+			...(unread ? { unread } : {}),
+		}
+	}
+
+	/**
+	 * Before a step that finds its own control: give what an earlier step may have brought up the
+	 * usual wait to come to rest. Returns how long it ran past `settleMs`, which the step's own wait
+	 * for its control gives back, so that a slow screen is not waited for twice.
+	 */
+	const restBeforeFinding = async (signal: AbortSignal | undefined): Promise<number> => {
+		if (!batchRun.stirred) return 0
+		batchRun.stirred = false
+		const since = performance.now()
+		const settled = await settle(batchRun.window ?? uiSnapshotWindowId, signal)
+		if (!settled.ranLong && !settled.unfinished) return 0
+		batchRun.rest = settled
+		const over = Math.max(0, performance.now() - since - settings.settleMs)
+		batchRun.waited += over
+		return over
+	}
+	/** How long a step still waits for its control, within what the batch has left. */
+	const findingBudget = (over: number): number =>
+		Math.max(0, Math.min(NAMED_WAIT_MS - over, settings.maxWaitMs - batchRun.waited))
+
+	/** Find a named control, waiting a little for it to appear, and act on it as ui_act would. */
+	const runNamed = async (
+		item: Extract<BatchItem, { type: 'ui_named' }>,
+		signal: AbortSignal | undefined,
+	): Promise<StepOutcome> => {
+		const context = callContext
+		const what = `${safeRole(item.role)} ${quotedText(item.name)}`
+		// What a step before may have brought up is given the usual wait to stand still; filling and
+		// choosing bring nothing up, so they are followed at once.
+		const budget = findingBudget(await restBeforeFinding(signal))
+		const started = performance.now()
+		let found = await searchNamed(item, signal)
+		let looked = false
+		while (found.usable.length === 0 && performance.now() - started < budget) {
+			looked = true
+			await sleep(NAMED_POLL_MS, signal)
+			found = await searchNamed(item, signal)
+		}
+		const waited = performance.now() - started
+		if (looked) batchRun.waited += waited
+		const [match, second] = found.usable
+		const told = (controls: readonly FoundControl[]): string =>
+			controls
+				.slice(0, MAX_NAMED_CANDIDATES)
+				.map((one) => tellControls([one.element], one.windowId))
+				.join('; ')
+		if (second !== undefined)
+			throw notDone(
+				`${found.usable.length} controls fit ${what}, so nothing was pressed: ${told(found.usable)}. Use ui_act on one of these refs.`,
+			)
+		if (match === undefined) {
+			const [other] = found.matches
+			if (other !== undefined) {
+				const offered = other.element.actions?.join(', ')
+				throw notDone(
+					other.element.states?.includes('disabled')
+						? `${what} is disabled: ${told([other])}.`
+						: `${what} offers ${offered}, not ${item.action}: ${told([other])}.`,
+				)
+			}
+			const searched = found.base
+			throw notDone(
+				found.unread !== undefined
+					? `the controls could not be read to find ${what}: ${found.unread}`
+					: `there is no ${what}${searched ? ` in window ${visibleWindowId(searched)}` : ''} (looked for ${Number((waited / 1000).toFixed(1))} s).`,
+			)
+		}
+		const { element, dialog, windowId } = match
+		if (isSecretElement(element))
+			throw notDone(`${what} is a password field: nothing is typed or pressed there.`)
+		// A step that sends, deletes or pays is not run on a screen the model was never shown: by
+		// what it declared, or because the control answers a dialog that only asks.
+		const question =
+			dialog !== undefined && isQuestionOnly(dialog)
+				? dialog
+				: match.fresh && isQuestionOnly(match.window)
+					? match.window
+					: undefined
+		if (
+			question !== undefined &&
+			PRESS_ACTIONS.has(item.action) &&
+			!shownQuestions.has(questionKey(question))
+		) {
+			const ref = tellRef(element, windowId)
+			throw notDone(
+				`${what} was not pressed: it answers a dialog you have not seen, which reads ${tellQuestion(question)}. It is ${ref}; if that is the answer you mean, use ui_act on it.`,
+			)
+		}
+		if (item.commits === true && !shownHostRefs.has(element.ref)) {
+			const ref = tellRef(element, windowId, false)
+			throw notDone(
+				`${what} was not pressed: you said this step sends, deletes or pays, and no ui_snapshot has shown you this control. It is ${ref}; read the screen, and if it is what you mean, use ui_act on it.`,
+			)
+		}
+		const ref = tellRef(element, windowId, false)
+		const act = {
+			type: 'ui_act' as const,
+			ref,
+			action: item.action,
+			...(item.value !== undefined ? { value: item.value } : {}),
+		}
+		// The control was found here, so it is judged here, before anything is sent. The list of
+		// applications off limits is read again after a question was answered.
+		if (context) {
+			const notSent = 'This action was not sent.'
+			const refused =
+				(await deniedAppRefusal(act, context, notSent)) ??
+				(await appTierRefusal(act, context, notSent)) ??
+				(await deniedAppRefusal(act, context, notSent))
+			if (refused) throw new StepFailure(refused)
+		}
+		signal?.throwIfAborted()
+		batchRun.window = found.base
+		batchRun.target = windowId
+		batchRun.rest = undefined
+		const ran = await plan(act, undefined).run(signal)
+		if (item.action === 'set_value' && isChooser(element)) batchRun.pressedByName = true
+		if (MENU_OPENER_ROLES.has(roleKey(element.role))) batchRun.menus.push(element.ref)
+		if (PRESS_ACTIONS.has(item.action)) batchRun.pressedByName = true
+		const prefix = `found ${neutralizeEnvelopeDelimiter(uiElementText(element))} (${ref})`
+		return typeof ran === 'string'
+			? { note: `${prefix}: ${ran}` }
+			: { ...ran, note: `${prefix}: ${ran.note}` }
+	}
+
+	/** Choose a file by its path in the panel of the window worked in, waiting for one to appear. */
+	const runPickFile = async (
+		item: Extract<BatchItem, { type: 'pick_file' }>,
+		signal: AbortSignal | undefined,
+	): Promise<StepOutcome> => {
+		const context = callContext
+		const uiPickFile = host.uiPickFile?.bind(host) as NonNullable<ComputerUseHost['uiPickFile']>
+		const budget = findingBudget(await restBeforeFinding(signal))
+		const started = performance.now()
+		for (;;) {
+			const { base, windows } = await windowsToSearch(item.window_id, signal, true)
+			for (const { id } of windows) {
+				// The window is chosen here, so it is judged here, before anything is sent.
+				if (context) {
+					const judged = { ...item, ...(id !== undefined ? { window_id: id } : {}) }
+					const notSent = 'This action was not sent.'
+					const refused =
+						(await deniedAppRefusal(judged, context, notSent)) ??
+						(await appTierRefusal(judged, context, notSent)) ??
+						(await deniedAppRefusal(judged, context, notSent))
+					if (refused) throw new StepFailure(refused)
+				}
+				await requireFocusedWindow(id)
+				signal?.throwIfAborted()
+				const rest = batchRun.rest
+				batchRun.rest = undefined
+				let outcome: UiPickFileResult
+				try {
+					outcome = await uiPickFile(item.path, id !== undefined ? { windowId: id } : {}, signal)
+				} catch (error) {
+					if (signal?.aborted) throw new StepFailure('cancelled')
+					// How far it got is not known, so it is not tried again here.
+					batchRun.target = id
+					throw deliveryFailure({
+						delivery: 'delivered_unverified',
+						retrySafety: 'unsafe',
+						detail: errorText(error),
+					})
+				}
+				if (outcome.noPanel) {
+					batchRun.rest = rest
+					continue
+				}
+				batchRun.window = base ?? id
+				batchRun.target = id
+				batchRun.pressedByName = true
+				if (!outcome.ok)
+					throw deliveryFailure({
+						...outcome,
+						detail: outcome.detail ?? 'the file could not be chosen',
+					})
+				return deliveryOutcome(outcome)
+			}
+			if (performance.now() - started >= budget) {
+				batchRun.waited += performance.now() - started
+				throw notDone('there is no open or save window there to choose a file in; open it first')
+			}
+			await sleep(NAMED_POLL_MS, signal)
+		}
+	}
+
+	/**
+	 * After a named press, a key that answers a dialog would answer one the model has not seen. This
+	 * reads the windows again and stops such a key; the dialog's buttons are told to the model.
+	 */
+	const refuseAnswerToUnseen = async (signal: AbortSignal | undefined): Promise<void> => {
+		await settle(batchRun.window, signal)
+		const { windows } = await windowsToSearch(undefined, signal)
+		let unread: string | undefined
+		for (const window of windows) {
+			let snapshot: UiSnapshot
+			try {
+				snapshot = await readControls(window.id, undefined, signal)
+			} catch (error) {
+				if (signal?.aborted) throw new StepFailure('cancelled')
+				// A window that is still there and cannot be read may hold the question.
+				if (window.fresh || listedWindow(window.id)) unread = errorText(error)
+				continue
+			}
+			const dialogs = dialogsIn(snapshot.root)
+			for (const dialog of dialogs.length === 0 && window.fresh ? [snapshot.root] : dialogs) {
+				if (!isQuestionOnly(dialog) || shownQuestions.has(questionKey(dialog))) continue
+				throw notDone(
+					`a dialog you have not seen is in front, which reads ${tellQuestion(dialog)}, so this key was not sent: it would answer it. Its buttons: ${tellControls(
+						buttonsIn(dialog).filter((button) => button.ref),
+						snapshot.windowId ?? window.id,
+					)}.`,
+				)
+			}
+		}
+		if (unread !== undefined)
+			throw notDone(
+				`this key was not sent: it may answer a dialog, and the window could not be read (${unread}).`,
+			)
+	}
+
+	/**
+	 * set_value on a drop-down list: open it, press the entry whose name is the value, and read the
+	 * choice back. No entry, or two, leaves the list open with its entries told.
+	 */
+	const chooseEntry = async (
+		entry: UiRef,
+		wanted: string,
+		signal: AbortSignal | undefined,
+	): Promise<StepOutcome> => {
+		const want = nameKey(wanted)
+		const what = neutralizeEnvelopeDelimiter(uiElementText(entry.element))
+		const uiAct = host.uiAct?.bind(host) as NonNullable<ComputerUseHost['uiAct']>
+		const read = () => readControls(entry.windowId, { role: CHOOSER_READ_ROLES }, signal)
+		const shows = (root: UiElement): boolean =>
+			nameKey(elementOf(root, entry.hostRef)?.value ?? '') === want
+		let opened = false
+		const unsure = (detail: string): StepFailure =>
+			deliveryFailure({ delivery: 'delivered_unverified', retrySafety: 'unsafe', detail })
+		const send = async (ref: string, action: UiElementAction): Promise<void> => {
+			signal?.throwIfAborted()
+			let outcome: UiActResult
+			try {
+				outcome = await uiAct(ref, action, undefined, signal)
+			} catch (error) {
+				throw unsure(errorText(error))
+			}
+			if (outcome.ok) return
+			const detail = outcome.detail ?? `${action} did not take effect on ${what}`
+			throw opened
+				? unsure(`the list of ${what} is open, and ${detail}`)
+				: deliveryFailure({ ...outcome, detail })
+		}
+		const look = async (): Promise<UiSnapshot> => {
+			try {
+				return await read()
+			} catch (error) {
+				throw opened ? unsure(errorText(error)) : new StepFailure(errorText(error))
+			}
+		}
+		const pause = () =>
+			sleep(CHOOSE_POLL_MS, signal).catch(() => {
+				throw unsure(`cancelled while choosing in ${what}`)
+			})
+		const before = await look()
+		if (shows(before.root))
+			return { note: `it already shows ${quotedText(wanted)}; nothing was sent` }
+		const offered = entry.element.actions ?? []
+		await send(
+			entry.hostRef,
+			!offered.includes('invoke') && offered.includes('expand') ? 'expand' : 'invoke',
+		)
+		opened = true
+		const old = entryRefs(before.root)
+		const until = performance.now() + CHOOSE_WAIT_MS
+		let entries: UiElement[] = []
+		for (;;) {
+			entries = openedEntries((await look()).root, entry.hostRef, old)
+			// The list fills as it is read: the wait is for the entry, not for any entry.
+			if (entries.some((found) => nameKey(found.name) === want) || performance.now() >= until) break
+			await pause()
+		}
+		const matches = entries.filter(
+			(found) => nameKey(found.name) === want && !found.states?.includes('disabled'),
+		)
+		const [match, second] = matches
+		if (match === undefined || second !== undefined) {
+			const listed = tellControls(second !== undefined ? matches : entries, entry.windowId)
+			throw deliveryFailure({
+				delivery: 'delivered_unverified',
+				retrySafety: 'unsafe',
+				detail: `the list of ${what} was opened and nothing was chosen: ${
+					entries.length === 0
+						? 'it shows no entries that can be read'
+						: second !== undefined
+							? `${matches.length} entries are named ${quotedText(wanted)}: ${listed}`
+							: `it has no entry named ${quotedText(wanted)}. Its entries: ${listed}`
+				}. Press one with ui_act, or close the list with ESC`,
+			})
+		}
+		await send(match.ref, resolveOffered('invoke', match.actions) ?? 'invoke')
+		const limit = performance.now() + CHOOSE_WAIT_MS
+		for (;;) {
+			const tree = await look()
+			if (shows(tree.root))
+				return deliveryOutcome({
+					delivery: 'delivered_verified',
+					retrySafety: 'unsafe',
+					readBack: {
+						expected: wanted,
+						observed: elementOf(tree.root, entry.hostRef)?.value ?? wanted,
+					},
+				})
+			if (performance.now() >= limit) break
+			await pause()
+		}
+		return deliveryOutcome({
+			delivery: 'delivered_unverified',
+			retrySafety: 'unsafe',
+			detail: `The entry was pressed; ${what} has not been read back showing it.`,
+		})
+	}
+
 	const plan = (item: BatchItem, frameId: string | undefined, single = false): PlannedStep => {
 		const denied = refusal(item.type)
 		if (denied) throw new StepFailure(denied)
@@ -3692,7 +4453,9 @@ export function createComputerUseTool(
 					)
 				const offered = entry.element.actions
 				const action = resolveOffered(item.action, offered)
-				if (offered && offered.length > 0 && action === undefined)
+				// A drop-down takes no value: set_value there chooses the entry of that name.
+				const choose = item.action === 'set_value' && isChooser(entry.element)
+				if (!choose && offered && offered.length > 0 && action === undefined)
 					throw new StepFailure(
 						`${describeUiRef(item.ref)} offers ${offered.join(', ')}, not ${item.action}; use ${offered[0]}, or click at its centre from a window screenshot`,
 					)
@@ -3723,7 +4486,8 @@ export function createComputerUseTool(
 						'A single named, visibility-checked press is required. Nothing was sent.',
 					)
 				const reviewedWindow = visibleInvoke ? listedWindow(entry.windowId) : undefined
-				return step(async () => {
+				return step(async (signal) => {
+					const live = signal ?? callSignal
 					const window = await requireFocusedWindow(
 						entry.windowId,
 						visibleInvoke ? entry.observedWindow : undefined,
@@ -3755,16 +4519,19 @@ export function createComputerUseTool(
 					// downgrade its press to ordinary uiAct or reuse a replaced ref.
 					if (guarded !== requiresVisible() || (guarded && uiRefs.get(item.ref) !== entry))
 						throw new StepFailure('The reviewed press changed. Nothing was sent.')
+					live?.throwIfAborted()
+					if (choose && item.value !== undefined && !guarded)
+						return await chooseEntry(entry, item.value, live)
 					let outcome: UiActResult
 					try {
 						outcome =
 							visibleInvoke && (guarded || window?.focused === false)
-								? await visibleInvoke(entry.hostRef, callSignal)
+								? await visibleInvoke(entry.hostRef, live)
 								: await (host.uiAct as NonNullable<ComputerUseHost['uiAct']>)(
 										entry.hostRef,
 										action ?? item.action,
 										item.value,
-										callSignal,
+										live,
 									)
 					} catch (error) {
 						throw new StepFailure(errorText(error))
@@ -3784,6 +4551,17 @@ export function createComputerUseTool(
 						: done
 				})
 			}
+			case 'ui_named': {
+				if (item.action === 'set_value' && item.value === undefined)
+					throw new StepFailure('set_value needs value, the text to put in the control')
+				if (PRESS_ACTIONS.has(item.action) && item.commits === undefined)
+					throw new StepFailure(
+						`ui_named ${item.action} needs commits: true when this step sends, deletes or pays, false when it does not`,
+					)
+				return step((signal) => runNamed(item, signal))
+			}
+			case 'pick_file':
+				return step((signal) => runPickFile(item, signal))
 			case 'ui_do': {
 				if (!advisor?.acts)
 					throw new StepFailure('ui_do is not available here; use ui_act with a ref')
@@ -3961,7 +4739,12 @@ export function createComputerUseTool(
 		let focusedLine: string | undefined
 		const rows: ControlRow[] | undefined = mode.callId && options.onControlTree ? [] : undefined
 		let incomplete = false
+		// What the window holds, whole and without places, to tell one state from another.
+		const held = createHash('sha1')
 		const visit = (element: UiElement, depth: number, secretParent = false): void => {
+			held.update(
+				`${depth}|${element.role}|${element.name}|${element.value ?? ''}|${element.states?.join() ?? ''}\n`,
+			)
 			const secret = secretParent || (!!rows && isSecretElement(element))
 			total += 1
 			const actionable = element.ref.length > 0
@@ -4048,9 +4831,18 @@ export function createComputerUseTool(
 			for (const child of children) visit(child, silent ? depth : depth + 1, secret)
 		}
 		visit(snapshot.root, 0)
+		// A dialog can change what it asks and keep its buttons, so what was read is remembered by it.
+		if (!cut)
+			for (const part of [...dialogsIn(snapshot.root), snapshot.root])
+				if (isQuestionOnly(part)) noteQuestion(part)
+		// Without the window's id: a window opened again in the same state is the same state.
+		treeState = held.update(snapshot.app ?? '').digest('base64url')
 		// Refs shown now replace what they name; the rest stay as they were, so a
 		// region opened by itself leaves the refs outside it usable.
-		for (const [ref, entry] of refs) uiRefs.set(ref, entry)
+		for (const [ref, entry] of refs) {
+			uiRefs.set(ref, entry)
+			noteShown(entry.hostRef)
+		}
 		if (uiRefs.size > MAX_HELD_UI_REFS) {
 			for (const ref of [...uiRefs.keys()].slice(0, uiRefs.size - MAX_HELD_UI_REFS)) {
 				const gone = uiRefs.get(ref)
@@ -4445,22 +5237,28 @@ export function createComputerUseTool(
 		} catch (error) {
 			throw new StepFailure(errorText(error))
 		}
+		const away = (await readAway(callSignal)).filter(
+			(one) => !windows.some((window) => window.id === one.id),
+		)
+		windows = [...windows, ...away]
 		if (windows.length === 0) return 'no windows are open'
 		const latest = frames.latest()
 		const frame = latest?.window ? undefined : latest
 		const lines = windows.slice(0, MAX_LISTED_WINDOWS).map((window) => {
-			const where = frame
-				? (() => {
-						const rect = window.minimized ? null : desktopRectOnImage(frame, window.bounds)
-						return rect
-							? `at ${pointLabel(rect)} ${rect.width}x${rect.height} in ${frame.id}`
-							: window.minimized
-								? 'minimized'
-								: `not on the display of ${frame.id}`
-					})()
-				: window.minimized
-					? 'minimized'
-					: ''
+			const where = window.otherDesktop
+				? 'on another desktop'
+				: frame
+					? (() => {
+							const rect = window.minimized ? null : desktopRectOnImage(frame, window.bounds)
+							return rect
+								? `at ${pointLabel(rect)} ${rect.width}x${rect.height} in ${frame.id}`
+								: window.minimized
+									? 'minimized'
+									: `not on the display of ${frame.id}`
+						})()
+					: window.minimized
+						? 'minimized'
+						: ''
 			return [
 				`- ${window.id}`,
 				JSON.stringify(window.title),
@@ -4812,17 +5610,28 @@ export function createComputerUseTool(
 		if (!options.requireFocusedWindow) return -1
 		let typed = false
 		for (const [index, item] of items.entries()) {
+			const chosen = item.type === 'ui_act' ? uiRefs.get(item.ref)?.element : undefined
 			if (
 				item.type === 'type_text' ||
-				((item.type === 'ui_act' || item.type === 'ui_do') && item.action === 'set_value')
+				((item.type === 'ui_act' || item.type === 'ui_do') &&
+					item.action === 'set_value' &&
+					!(chosen && isChooser(chosen))) ||
+				(item.type === 'ui_named' &&
+					item.action === 'set_value' &&
+					roleKey(item.role) !== 'popupbutton')
 			)
 				typed = true
 			if (!typed) continue
 			if (item.type === 'mouse_click') return index
 			if (item.type === 'key' && keyParts(item.keys).some((key) => /^(?:enter|return)$/i.test(key)))
 				return index
-			if ((item.type === 'ui_act' || item.type === 'ui_do') && item.action === 'invoke')
+			if (
+				(item.type === 'ui_act' || item.type === 'ui_do' || item.type === 'ui_named') &&
+				item.action === 'invoke'
+			)
 				return index
+			if (item.type === 'ui_named' && item.action === 'toggle') return index
+			if (item.type === 'pick_file') return index
 			// A toggle on a control that only offers invoke is delivered as a press.
 			if (
 				item.type === 'ui_act' &&
@@ -4831,6 +5640,32 @@ export function createComputerUseTool(
 				return index
 		}
 		return -1
+	}
+
+	/** Recent closing pictures, so a screen that looks as one before is named as that one. */
+	let pictured: { key: string; window: string; thumbnail: GrayThumbnail }[] = []
+	let pictureStates = 0
+	const pictureState = async (
+		shot: Capture,
+		decoded: GrayThumbnail | undefined,
+	): Promise<string | undefined> => {
+		try {
+			const thumbnail =
+				decoded ??
+				shot.image.thumbnail ??
+				(await thumbnailOf(shot.image.original ?? shot.image.data))
+			const window = shot.frame.window?.window.app ?? ''
+			const seen = pictured.find(
+				(earlier) =>
+					earlier.window === window && compareThumbnails(earlier.thumbnail, thumbnail).same,
+			)
+			if (seen) return seen.key
+			const key = `picture ${++pictureStates}`
+			pictured = [...pictured, { key, window, thumbnail }].slice(-8)
+			return key
+		} catch {
+			return undefined
+		}
 	}
 
 	/** Run actions in order, stop at the first failure, then show the screen once. */
@@ -4897,6 +5732,23 @@ export function createComputerUseTool(
 			try {
 				windowsBefore = rememberWindows(await host.listWindows(callSignal))
 			} catch {
+				if (callSignal?.aborted) throw new Error('cancelled')
+			}
+		}
+		batchRun = { menus: [], stirred: false, waited, pressedByName: false }
+		let closingThumbnail: GrayThumbnail | undefined
+		if (
+			toPlan.some((item) => item.type === 'ui_named' || item.type === 'pick_file') &&
+			typeof host.listWindows === 'function'
+		) {
+			try {
+				const open =
+					windowsBefore.length > 0
+						? windowsBefore
+						: rememberWindows(await host.listWindows(callSignal))
+				batchRun.windows = new Set(open.map((window) => windowKey(window.id)))
+			} catch {
+				// Without the list, a named step looks in the window being worked in only.
 				if (callSignal?.aborted) throw new Error('cancelled')
 			}
 		}
@@ -4996,7 +5848,19 @@ export function createComputerUseTool(
 					...(retrySafety ? { retrySafety } : {}),
 				})
 				if (step.mutating) lastInputAt = Date.now()
-				if (delivery === 'delivered_unverified' || unknown) changed = true
+				if (delivery === 'delivered_unverified' || unknown) {
+					changed = true
+					// A control that may have been pressed is looked at in its own window, not on the
+					// whole display.
+					const worked =
+						step.item.type === 'ui_named' || step.item.type === 'pick_file'
+							? batchRun.target
+							: step.item.type === 'ui_act' || step.item.type === 'ui_do'
+								? boundWindowId(step.item as Record<string, unknown>)
+								: actionFrame?.window?.window.id
+					if (worked && !explicitDisplayFrame && windowCaptureAvailable(host, caps))
+						postWindowId = worked
+				}
 				break
 			}
 
@@ -5006,6 +5870,17 @@ export function createComputerUseTool(
 						'Text input was already sent. Do not type it again. This action was not sent. Verify the draft and target before continuing.',
 					)
 				const keyboard = step.item.type === 'type_text' || step.item.type === 'key'
+				// After a named press, a key can answer a dialog that press brought up. Looked for first,
+				// as it waits: every check of where the keys go is made after it.
+				if (
+					batchRun.pressedByName &&
+					((step.item.type === 'key' &&
+						keyParts(step.item.keys).some((key) => /^(?:enter|return|space)$/i.test(key))) ||
+						(step.item.type === 'type_text' && step.item.text.includes('\n')))
+				) {
+					await refuseAnswerToUnseen(signal)
+					frontChecked = false
+				}
 				// Even if the same window stays in front, the click may have focused another
 				// field. Stop before keyboard input so the caller can inspect the click result.
 				if (options.requireFocusedWindow && clicked && keyboard) {
@@ -5105,12 +5980,42 @@ export function createComputerUseTool(
 					if (tiered) throw new StepFailure(tiered)
 				}
 				// Anything sent may move the focus, text too: a field can pass it on when it is filled.
+				if (
+					(step.item.type === 'ui_named' || step.item.type === 'pick_file') &&
+					!explicitDisplayFrame &&
+					windowCaptureAvailable(host, caps)
+				)
+					postWindowId = step.item.window_id ?? postWindowId ?? observedTarget()
 				if (step.mutating) focusSince = 'moved'
 				else lookedAgain()
 				const started = performance.now()
 				const ran = await step.run(signal, beforeLook?.rechecked)
 				if (step.mutating) lastInputAt = Date.now()
 				const outcome: StepOutcome = typeof ran === 'string' ? { note: ran } : ran
+				if (
+					step.mutating &&
+					step.item.type !== 'type_text' &&
+					!(
+						'action' in step.item &&
+						!PRESS_ACTIONS.has(step.item.action) &&
+						step.item.action !== 'expand'
+					)
+				)
+					batchRun.stirred = true
+				if (step.item.type === 'focus_window') batchRun.window = step.item.window_id
+				else if (step.item.type === 'ui_act') {
+					const acted = uiRefs.get(step.item.ref)
+					batchRun.window = acted?.windowId ?? batchRun.window
+					// Beside a named step, a press by ref can bring up what a later key would answer.
+					if (
+						acted &&
+						batchRun.windows !== undefined &&
+						(PRESS_ACTIONS.has(step.item.action) || isChooser(acted.element))
+					)
+						batchRun.pressedByName = true
+					if (acted && MENU_OPENER_ROLES.has(roleKey(acted.element.role)))
+						batchRun.menus.push(acted.hostRef)
+				}
 				if (visualWindow && step.mutating)
 					starts.push(
 						`${step.item.type}@${Math.round(started)} (${outcome.delivery ?? 'returned'})`,
@@ -5119,6 +6024,13 @@ export function createComputerUseTool(
 					sampledWindowId = undefined
 					postWindowId = step.item.window_id
 				} else if (
+					(step.item.type === 'ui_named' || step.item.type === 'pick_file') &&
+					batchRun.target &&
+					!explicitDisplayFrame &&
+					windowCaptureAvailable(host, caps)
+				)
+					postWindowId = batchRun.target
+				else if (
 					(step.item.type === 'ui_act' || step.item.type === 'ui_do') &&
 					uiSnapshotWindowId &&
 					!explicitDisplayFrame &&
@@ -5179,6 +6091,18 @@ export function createComputerUseTool(
 			}
 		}
 
+		// A named step that answered a dialog of its own window closed it: show what it was over.
+		const { target: found, window: over } = batchRun
+		if (found !== undefined && found === postWindowId && over !== undefined && over !== found) {
+			try {
+				const listed = rememberWindows(
+					await (host.listWindows as NonNullable<ComputerUseHost['listWindows']>)(callSignal),
+				)
+				if (!listed.some((window) => window.id === found)) postWindowId = over
+			} catch {
+				// The closing look says what it can of the window as it is.
+			}
+		}
 		// The screen after the batch: after anything that may have changed it,
 		// and after a wait, whose whole point is to look again.
 		// A window whose application was put off limits meanwhile is not pictured or read either.
@@ -5203,11 +6127,16 @@ export function createComputerUseTool(
 			!signal?.aborted
 		let shot: Capture | undefined = frameShot
 		let shotError: string | undefined
+		// The window had not come to rest when the look that is returned was taken.
+		let unfinished = looks && batchRun.rest?.unfinished === true
+		// The wait already ran long, or in vain: a second look does not start it over.
+		let waitSpent = batchRun.rest !== undefined
 		// A batch of element and keyboard steps on a window whose controls were read ends with what
 		// changed there, not a picture: the model acts on the next refs, and the text is far cheaper.
 		const executed = planned.filter((_, index) => records[index]?.status === 'done')
 		let treeText: string | undefined
 		let treeData: unknown
+		let closingState: string | undefined
 		let windowClosed: string | undefined
 		let newWindows: readonly WindowInfo[] = []
 		// Windows of other applications: the person allowed work here, not a look at what else is open.
@@ -5248,7 +6177,9 @@ export function createComputerUseTool(
 					}
 				}
 				if (!read) {
-					await settle(postWindowId, signal)
+					const settled = await settle(postWindowId, signal)
+					unfinished = settled.unfinished
+					waitSpent = settled.unfinished || settled.ranLong
 					read = await uiSnapshot(input)
 				}
 				const block = Array.isArray(read.content)
@@ -5256,6 +6187,7 @@ export function createComputerUseTool(
 					: undefined
 				treeText = block?.type === 'text' ? block.text : read.output
 				treeData = read.data
+				closingState = treeState
 				if (windowsBefore.length > 0 && typeof host.listWindows === 'function') {
 					try {
 						const listed = rememberWindows(await host.listWindows(callSignal))
@@ -5296,10 +6228,14 @@ export function createComputerUseTool(
 				onlyStep?.item.type === 'focus_window'
 			try {
 				const waitedForFrame = visualWindow && executed.at(-1)?.item.type === 'wait'
-				const after = waitedForFrame ? Date.now() : (lastInputAt ?? Date.now())
+				let after = waitedForFrame || waitSpent ? Date.now() : (lastInputAt ?? Date.now())
 				// An explicit visual wait already consumed its requested interval.
-				if (!confirmedFocus && !(waitedForFrame && single && !changed))
-					await settle(postWindowId, signal)
+				if (!waitSpent && !confirmedFocus && !(waitedForFrame && single && !changed)) {
+					const settled = await settle(postWindowId, signal)
+					unfinished = settled.unfinished
+					// A picture kept from earlier in a long wait may show what the window has since left.
+					if (settled.ranLong || settled.unfinished) after = Date.now()
+				}
 				shot = await capture(postWindowId, undefined, after, false, confirmedFocus)
 			} catch (error) {
 				shotError = signal?.aborted ? 'cancelled' : errorText(error)
@@ -5386,6 +6322,7 @@ export function createComputerUseTool(
 					// Both pictures are read from the captures themselves, not one from a resized copy.
 					const afterThumbnail =
 						shot.image.thumbnail ?? (await thumbnailOf(shot.image.original ?? shot.image.data))
+					closingThumbnail = afterThumbnail
 					const difference = compareThumbnails(beforeLook.thumbnail, afterThumbnail)
 					let same = difference.same && !moved
 					// The thumbnail cannot see one typed glyph on a large display: look at the area
@@ -5436,9 +6373,15 @@ export function createComputerUseTool(
 				: lastAimed?.type === 'scroll'
 					? 'scroll'
 					: 'drag'
+		// Nothing changed yet is not nothing will change: where the application was still busy, the
+		// screen as it stands says neither.
 		const noChangeLine = noVisibleChange
-			? `The screen did not change after this ${noun}.`
-			: undefined
+			? unfinished
+				? `The screen had not changed yet after this ${noun}: the application was still busy, loading or changing. Look again before repeating it.`
+				: `The screen did not change after this ${noun}.`
+			: unfinished
+				? 'The window was still changing or loading, or its application was not answering, when this was looked at. Look again before repeating anything.'
+				: undefined
 
 		const summary = (record: StepRecord, index: number): string => {
 			const n = single ? '' : `${index + 1}. `
@@ -5520,7 +6463,24 @@ export function createComputerUseTool(
 				? [`Screenshot ${shot.frame.id} (${shot.frame.imageWidth}x${shot.frame.imageHeight}).`]
 				: []),
 		].join('\n')
+		// For the guard against going in circles: the screen this call ended on, and what led there.
+		const acts = planned
+			.filter((_, index) => {
+				const ran = records[index]
+				return (
+					ran?.status === 'done' ||
+					(ran?.status === 'failed' && ran.delivery === 'delivered_unverified')
+				)
+			})
+			.map((step) => actKind(step.item))
+			.filter((kind): kind is string => kind !== undefined)
+			.filter((kind, index, all) => kind !== all[index - 1])
+		const state =
+			acts.length === 0
+				? undefined
+				: (closingState ?? (shot && (await pictureState(shot, closingThumbnail))))
 		const data = {
+			...(state ? { screenLook: { state, act: acts.join(', ') } } : {}),
 			steps: records.map((record) =>
 				record.status === 'failed'
 					? {
@@ -5594,6 +6554,33 @@ export function createComputerUseTool(
 	/** The newest window list this tool read, so naming an application costs the host no call of its own. */
 	let knownWindows: readonly WindowInfo[] = []
 	let listedAfterFrame: string | undefined
+	/** Windows not on screen (minimised, or on another desktop), as last listed. */
+	let awayWindows: readonly WindowInfo[] = []
+	const readAway = async (signal: AbortSignal | undefined): Promise<readonly WindowInfo[]> => {
+		if (typeof host.listAwayWindows !== 'function') return []
+		try {
+			awayWindows = await host.listAwayWindows(signal)
+		} catch {
+			// The windows on screen are listed all the same.
+			awayWindows = []
+		}
+		return awayWindows
+	}
+	/** A window on screen, or else one that is not, by its id. */
+	const knownWindow = (id: string): WindowInfo | undefined =>
+		knownWindows.find((window) => windowKey(window.id) === windowKey(id)) ??
+		awayWindows.find((window) => windowKey(window.id) === windowKey(id))
+	/** Reads the windows that are away when a call names one that is not on screen. */
+	const placeAway = async (input: unknown, signal: AbortSignal | undefined): Promise<void> => {
+		const named = (batchActions(input) ?? [input]).some(
+			(item) =>
+				isRecord(item) &&
+				(item.type === 'focus_window_by_title' ||
+					(typeof item.window_id === 'string' &&
+						!knownWindows.some((window) => window.id === item.window_id))),
+		)
+		if (named) await readAway(signal)
+	}
 	function listedWindow(id: string | undefined) {
 		const matches = knownWindows.filter((window) => window.id === id)
 		return matches.length === 1 ? matches[0] : undefined
@@ -5611,7 +6598,8 @@ export function createComputerUseTool(
 		const app = item.app.trim().normalize('NFC').toLowerCase()
 		const title = item.title.trim().normalize('NFC')
 		if (!app || !title) return undefined
-		const matches = knownWindows.filter((window) => {
+		const away = awayWindows.filter((one) => !knownWindows.some((window) => window.id === one.id))
+		const matches = [...knownWindows, ...away].filter((window) => {
 			if (window.app.normalize('NFC').toLowerCase() !== app) return false
 			const label = window.title.normalize('NFC')
 			return (
@@ -5619,7 +6607,10 @@ export function createComputerUseTool(
 				(!title.includes('.') && label.replace(/\.(?:txt|md|rtf)$/i, '') === title)
 			)
 		})
-		return matches.length === 1 && !matches[0]?.minimized ? matches[0] : undefined
+		const [only, second] = matches
+		if (only === undefined || second !== undefined) return undefined
+		// Naming a window that is away asks for it back; a minimised one that is listed stays put.
+		return only.minimized && !away.includes(only) ? undefined : only
 	}
 
 	/**
@@ -5685,9 +6676,10 @@ export function createComputerUseTool(
 		unplacedBrowsers.add(window)
 		return window
 	}
-	/** A `ui_do` with no window to choose in: what it works on is known once it has chosen a control. */
+	/** A step with no window to find its control in: what it works on is known once it has one. */
 	const choosesLater = (item: Record<string, unknown>): boolean =>
-		item.type === 'ui_do' && uiSnapshots > 0 && boundWindowId(item) === undefined
+		(item.type === 'ui_do' && uiSnapshots > 0 && boundWindowId(item) === undefined) ||
+		((item.type === 'ui_named' || item.type === 'pick_file') && typeof item.window_id !== 'string')
 	const windowsKnown = (input: unknown, namedOnly = false, judging = false): WindowInfo[] => {
 		const found: WindowInfo[] = []
 		const add = (window: WindowInfo | undefined): void => {
@@ -5705,15 +6697,21 @@ export function createComputerUseTool(
 			}
 			const bound = boundWindowId(item)
 			if (bound !== undefined) {
-				add(
-					knownWindows.find((window) => windowKey(window.id) === windowKey(bound)) ??
-						unlistedWindow(bound),
-				)
+				add(knownWindow(bound) ?? unlistedWindow(bound))
 				continue
 			}
 			const control = controlWithoutWindow(item)
 			if (control) {
 				add(control)
+				continue
+			}
+			if (item.type === 'ui_named' || item.type === 'pick_file') {
+				const target = observedTarget()
+				add(
+					target === undefined
+						? knownWindows.find((window) => window.focused && !window.minimized)
+						: (knownWindow(target) ?? unlistedWindow(target)),
+				)
 				continue
 			}
 			if (readsFrontWindow(item)) {
@@ -5774,7 +6772,11 @@ export function createComputerUseTool(
 			steps.some((item) => {
 				if (!isRecord(item)) return false
 				if (item.type === 'focus_window' || item.type === 'focus_window_by_title') return true
+				const late = item.type === 'ui_named' || item.type === 'pick_file'
+				if (late && outer !== undefined && !frameOf(outer)?.window) return false
+				if (late && typeof item.window_id === 'string') return true
 				if (uiSnapshotWindowId === undefined) return false
+				if (late) return true
 				if (item.type === 'ui_act' || item.type === 'ui_do') return true
 				return !visualWindow && item.type === 'wait' && uiSnapshotFrame === frames.latest()
 			})
@@ -5814,6 +6816,7 @@ export function createComputerUseTool(
 		if (typeof host.listWindows === 'function') {
 			try {
 				rememberWindows(await host.listWindows(callSignal))
+				await placeAway(input, callSignal)
 			} catch {
 				if (named) return []
 				/* The application is a nicety; a host that cannot list windows says nothing. */
@@ -5834,13 +6837,17 @@ export function createComputerUseTool(
 				CONSEQUENTIAL_KEYS.test(item.keys.trim())
 			)
 				return `presses ${item.keys}`
-			if (item.type === 'ui_act' || item.type === 'ui_do') {
+			if (item.type === 'ui_act' || item.type === 'ui_named' || item.type === 'ui_do') {
 				const named =
 					typeof item.ref === 'string'
-						? describeUiRef(item.ref)
+						? uiRefs.get(item.ref)?.element.nameInferred
+							? undefined
+							: describeUiRef(item.ref)
 						: typeof item.target === 'string'
 							? item.target
-							: undefined
+							: typeof item.name === 'string'
+								? `${safeRole(String(item.role))} ${quotedText(item.name)}`
+								: undefined
 				const intent = typeof item.intent === 'string' ? item.intent : undefined
 				if (consequentialWords(named) || consequentialWords(intent))
 					return `acts on ${named ?? intent}`
@@ -5935,12 +6942,13 @@ export function createComputerUseTool(
 		} else if (!readOnly) {
 			return `computer_use cannot tell which application this would act in on this computer, and some applications are off limits. ${nothing}`
 		}
+		await placeAway(input, context.abortSignal)
 		// A window the list cannot place may belong to a listed application: refuse it.
 		const stale = refreshFailed
 		for (const item of batchActions(input) ?? [input]) {
 			if (!isRecord(item)) continue
 			const id = boundWindowId(item)
-			const placeable = id === undefined || knownWindows.some((window) => window.id === id)
+			const placeable = id === undefined || knownWindow(id) !== undefined
 			if (!placeable || (stale && (id !== undefined || readsFrontWindow(item))))
 				return `computer_use cannot tell which application that window belongs to, and some applications are off limits. ${nothing}`
 		}
@@ -6062,8 +7070,9 @@ export function createComputerUseTool(
 			const afterInput = sends
 			sends ||= !READ_ONLY_ACTIONS.has(type)
 			const setsValue =
-				(type === 'ui_act' || type === 'ui_do') &&
-				(item.action === 'set_value' || typeof item.value === 'string')
+				type === 'pick_file' ||
+				((type === 'ui_act' || type === 'ui_named' || type === 'ui_do') &&
+					(item.action === 'set_value' || typeof item.value === 'string'))
 			if (!TYPING_ACTIONS.has(type) && !POINTING_ACTIONS.has(type)) continue
 			if (choosesLater(item)) continue
 			const placed = windowsKnown(withShot(item))
@@ -6404,6 +7413,7 @@ export function createComputerUseTool(
 					try {
 						context.abortSignal.throwIfAborted()
 						rememberWindows(await host.listWindows(context.abortSignal))
+						await readAway(context.abortSignal)
 					} catch {
 						context.abortSignal.throwIfAborted()
 						return {

@@ -14,7 +14,7 @@ import type {
 } from '../live-input.js'
 import { currentCallSignal, markSent } from '../util/call-scope.js'
 import { runCommand } from '../util/spawn.js'
-import { WindowsA11yHost, displaysOf, toNode } from './a11y.js'
+import { WindowsA11yHost, displaysOf, toNode, windowsOf } from './a11y.js'
 import type { A11yProcess, WindowsA11yOptions } from './a11y.js'
 import {
 	type A11yDisplay,
@@ -168,7 +168,7 @@ export const DRAFT_CHECKS: readonly string[] = [
 ]
 
 /** Codes that say an answer was lost, came late or failed, not what the helper decided. */
-const LOST_ANSWERS: ReadonlySet<string> = new Set([
+export const LOST_ANSWERS: ReadonlySet<string> = new Set([
 	'aborted',
 	'timeout',
 	'helper_exited',
@@ -292,6 +292,8 @@ export interface MacPermissions {
 export interface MacNode extends A11yNode {
 	/** Names the control well enough to find it again after the window changed. */
 	readonly fingerprint: A11yFingerprint
+	/** The text an app says titles an unnamed field. Not part of the fingerprint. */
+	readonly label?: string
 }
 
 export interface MacTree {
@@ -333,6 +335,8 @@ export type MacControlAction =
 export interface MacActResult {
 	/** False when the control refused or the call could not be made. */
 	readonly done: boolean
+	/** With `done: false`: the app answered late or unclearly, so the action may have taken effect. */
+	readonly unknown?: true
 	readonly detail?: string
 	readonly via?: string
 	readonly before?: string
@@ -343,6 +347,9 @@ export interface MacActResult {
 	/** The live foreground control's center, in global macOS points at dispatch. */
 	readonly controlPoint?: { readonly x: number; readonly y: number }
 }
+
+/** Whether typed words stand in the field they went to, as the helper read it afterwards. */
+export type MacTypedState = 'there' | 'missing' | 'unknown'
 
 /** What a live key or shortcut did beyond going out. */
 export interface MacLiveKeyEffect {
@@ -683,6 +690,7 @@ export class MacA11yHost extends WindowsA11yHost {
 			nodes: raw.map((n) => ({
 				...toNode(n),
 				fingerprint: fingerprintOf(n.fp),
+				...(typeof n.label === 'string' && n.label ? { label: n.label } : {}),
 			})),
 			total: num(reply.total),
 			truncated: reply.truncated === true,
@@ -738,6 +746,10 @@ export class MacA11yHost extends WindowsA11yHost {
 				: undefined
 		return {
 			done: reply.done === true,
+			// An older helper says it was not delivered and names the system's error for a late answer.
+			...(reply.done !== true && (reply.delivery === 'unknown' || reply.axError === -25204)
+				? { unknown: true as const }
+				: {}),
 			...(controlPoint ? { controlPoint } : {}),
 			...(typeof reply.detail === 'string' ? { detail: reply.detail } : {}),
 			...(typeof reply.via === 'string' ? { via: reply.via } : {}),
@@ -904,17 +916,30 @@ export class MacA11yHost extends WindowsA11yHost {
 		}
 	}
 
-	/** Bring a window forward, or only check the existing keyboard target. */
+	/**
+	 * The windows that are not on screen: in the Dock, or on another desktop. A helper that does not
+	 * list them answers with none.
+	 */
+	async listAwayWindows(signal?: AbortSignal): Promise<readonly A11yWindow[]> {
+		const reply = await this.request('windows', { away: true }, 8_000, signal)
+		return windowsOf(reply.away)
+	}
+
+	/**
+	 * Bring a window forward, or only check the existing keyboard target. With `restore`, a window in
+	 * the Dock is taken out and one on another desktop is gone to; without it neither happens.
+	 */
 	async focus(
 		windowId: string | number,
 		signal?: AbortSignal,
 		verifyOnly = false,
 		beforeSend?: () => boolean,
+		restore = false,
 	): Promise<{ ok: boolean; focusedId: string | null; took?: MacFrontTaken }> {
 		const hwnd = cgWindowId(windowId)
 		const reply = await this.request(
 			'focus',
-			{ hwnd, ...(verifyOnly ? { verifyOnly } : {}) },
+			{ hwnd, ...(verifyOnly ? { verifyOnly } : {}), ...(restore ? { restore } : {}) },
 			8_000,
 			signal,
 			beforeSend,
@@ -1106,8 +1131,8 @@ export class MacA11yHost extends WindowsA11yHost {
 			undefined,
 			() => {
 				if (beforeSend && !beforeSend()) return false
-				// Bringing a window forward delivers no input.
-				if (cmd !== 'focus') markSent()
+				// Bringing a window forward delivers no input; taking one out of the Dock changes something.
+				if (cmd !== 'focus' || payload.restore === true) markSent()
 				return true
 			},
 			stop,
@@ -2140,13 +2165,15 @@ export class MacA11yHost extends WindowsA11yHost {
 	/**
 	 * Types `text` into the window, or without one into whatever has the keyboard. With `actionRevision`, the
 	 * person's actions as of the look it was planned on, it stops once they act again. Undefined once all of
-	 * it was posted.
+	 * it was posted. With `onReadBack` the field with the keyboard is read afterwards and the answer is
+	 * handed to it; a helper that cannot read back calls it not at all.
 	 */
 	async typeText(
 		request: {
 			readonly windowId?: string | number
 			readonly text: string
 			readonly actionRevision?: number
+			readonly onReadBack?: (state: MacTypedState) => void
 		},
 		signal?: AbortSignal,
 		beforeSend?: () => boolean,
@@ -2157,6 +2184,7 @@ export class MacA11yHost extends WindowsA11yHost {
 				...(request.windowId ? { hwnd: cgWindowId(request.windowId) } : {}),
 				text: request.text,
 				...(request.actionRevision !== undefined ? { actionRevision: request.actionRevision } : {}),
+				...(request.onReadBack ? { readBack: true } : {}),
 			},
 			// The helper waits a moment after each tab or return before it goes on.
 			10_000 +
@@ -2167,6 +2195,8 @@ export class MacA11yHost extends WindowsA11yHost {
 		)
 		if (beforeSend && result.done !== true)
 			throw new A11yError('bad_reply', 'The helper could not confirm text delivery.')
+		const state = result.readBack
+		if (state === 'there' || state === 'missing' || state === 'unknown') request.onReadBack?.(state)
 		return typingStop(result)
 	}
 

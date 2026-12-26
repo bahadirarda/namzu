@@ -1,4 +1,4 @@
-import { Box, type DOMElement, Text, measureElement, useInput } from 'ink'
+import { Box, type DOMElement, Text, measureElement, useBoxMetrics, useInput } from 'ink'
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { ClickCounter } from '../../workspaces/selection.js'
@@ -31,9 +31,11 @@ import {
 import { type UnseenMark, createLayoutCache, layoutTranscript, warmTranscript } from './layout.js'
 import type { PointerReport, WheelDirection } from './mouse-wheel.js'
 import { type Mark, paintRow } from './paint.js'
+import { pinnedPrompt, pinnedPromptRow } from './pinned-prompt.js'
 import { type FindLinks, type RowLink, linkAt, linksOnLine } from './row-links.js'
 import type { FsRow, StyledSpan } from './rows.js'
 import { type Match, editSearch, findMatches, searchLine, startMatch, stepMatch } from './search.js'
+import { selectionMarkdown } from './selection-markdown.js'
 import {
 	type Geometry,
 	type Selection,
@@ -53,7 +55,10 @@ import {
 	holdRow,
 	jumpHint,
 	moveView,
+	pageRows,
 	revealRow,
+	rowIn,
+	stateAt,
 	syncView,
 	visibleRange,
 } from './viewport.js'
@@ -98,11 +103,16 @@ export interface FullscreenTranscriptProps {
 	readonly keysActive: boolean
 	/** Home and End move the composer's cursor while it has text. */
 	readonly homeEndActive: boolean
+	/** A key something else uses up without writing it: no reason to leave this place. */
+	readonly keyTaken?: (input: string) => boolean
 	readonly subscribeWheel: (listener: (direction: WheelDirection) => void) => () => void
 	/** Left-button reports; absent where the terminal was asked for the wheel only. */
 	readonly subscribePointer?: (listener: (report: PointerReport) => void) => () => void
-	/** Puts text on the clipboard. Resolves null when the copy was dropped. */
-	readonly copy?: (text: string) => Promise<CopyReport | null>
+	/**
+	 * Puts text on the clipboard. Resolves null when the copy was dropped. `markdown` is the
+	 * source of what was selected, where the selection is whole blocks of a reply.
+	 */
+	readonly copy?: (text: string, markdown?: string) => Promise<CopyReport | null>
 	/** Whether a selection is copied the moment the button is released. */
 	readonly copyOnSelect?: boolean
 	/**
@@ -247,6 +257,7 @@ export function FullscreenTranscript({
 	hidden = false,
 	keysActive,
 	homeEndActive,
+	keyTaken,
 	subscribeWheel,
 	subscribePointer,
 	copy,
@@ -335,6 +346,9 @@ export function FullscreenTranscript({
 	const boxHeight = useRef(maxRows)
 	const headerHeight = useRef(0)
 	const [, measured] = useState(0)
+	// The message box and the panels under it change this box's height while nothing here
+	// renders: a layout of its own wakes it, so the measure below is read again.
+	useBoxMetrics(boxRef)
 	useEffect(() => {
 		const height = boxRef.current ? measureElement(boxRef.current).height : 0
 		const header = headerBox.current ? measureElement(headerBox.current).height : 0
@@ -344,6 +358,8 @@ export function FullscreenTranscript({
 			measured((n) => n + 1)
 		}
 	})
+	// The message whose prompt the top line holds, set while rendering.
+	const pinnedRef = useRef<string | null>(null)
 	// Pages and the top clamp want the room actually on screen. It is only read
 	// when the reader acts, so it needs no state of its own.
 	const roomRef = useRef(maxRows)
@@ -362,8 +378,26 @@ export function FullscreenTranscript({
 		if (synced !== view) setView(synced)
 	}, [synced, view])
 
-	const latest = useRef({ synced, index, rows, messages, pending, pendingAt, columns, whole })
-	latest.current = { synced, index, rows, messages, pending, pendingAt, columns, whole }
+	const latest = useRef({
+		synced,
+		index,
+		rows,
+		messages,
+		pending,
+		pendingAt,
+		columns,
+		whole,
+	})
+	latest.current = {
+		synced,
+		index,
+		rows,
+		messages,
+		pending,
+		pendingAt,
+		columns,
+		whole,
+	}
 	// Where the view is right now. A render sets it; a move sets it at once, so
 	// two notches that arrive before the next render both count.
 	const viewNow = useRef<ViewState>(synced)
@@ -414,7 +448,18 @@ export function FullscreenTranscript({
 		(move: ViewMove) => {
 			stopGlide()
 			if (move !== 'bottom') needWhole()
-			const next = moveView(viewNow.current, move, latest.current.index, room())
+			const height = room()
+			// Under a pinned prompt the window holds a row less, and so does a page of it.
+			const paged = pinnedRef.current !== null && (move === 'page-up' || move === 'page-down')
+			const next = paged
+				? moveView(
+						viewNow.current,
+						move === 'page-up' ? 'line-up' : 'line-down',
+						latest.current.index,
+						height,
+						pageRows(height - 1),
+					)
+				: moveView(viewNow.current, move, latest.current.index, height)
 			viewNow.current = next
 			setView(next)
 		},
@@ -450,6 +495,7 @@ export function FullscreenTranscript({
 			glideTimer.current = clock.after(() => runFrame.current(), WHEEL_FEEL.frameMs)
 	}
 	const hoverClear = useRef<() => void>(() => undefined)
+	const dropSearch = useRef<() => void>(() => undefined)
 	const onWheel = useCallback(
 		(direction: WheelDirection) => {
 			if (inert) return
@@ -519,11 +565,19 @@ export function FullscreenTranscript({
 
 	const copySelection = useCallback(
 		(dragging: Dragging) => {
-			const { rows: now } = latest.current
+			const { rows: now, index, messages, pending, columns } = latest.current
 			const text = selectedText(now, textWidth, dragging.selection)
 			if (text.trim() === '' || !copy) return false
 			updateSelection({ ...dragging, copied: true })
-			void copy(text).then((report) => {
+			const markdown = selectionMarkdown(
+				now,
+				index,
+				columns,
+				textWidth,
+				dragging.selection,
+				pending ? [...messages, pending] : messages,
+			)
+			void copy(text, markdown).then((report) => {
 				if (report) showNote(report)
 			})
 			return true
@@ -601,10 +655,22 @@ export function FullscreenTranscript({
 			// A press starts a selection, a click or a drag: all of them name rows by number.
 			if (report.kind === 'press') needWhole()
 			const node = boxRef.current
-			const geometry = {
-				...geometryRef.current,
-				height: node ? measureElement(node).height || geometryRef.current.height : 0,
-			}
+			const height = node ? measureElement(node).height || geometryRef.current.height : 0
+			// The pinned prompt stands over the window: the rows start a line lower, and the
+			// first of them is the first one under it, not the first one drawn.
+			const pinned = pinnedRef.current
+			const geometry =
+				pinned === null
+					? { ...geometryRef.current, height }
+					: {
+							...geometryRef.current,
+							top: geometryRef.current.top + 1,
+							height: height - 1,
+							from: Math.max(
+								geometryRef.current.from,
+								geometryRef.current.to - (height - 1 - geometryRef.current.footer),
+							),
+						}
 			const landing = landOn(geometry, report.x, report.y)
 			if (report.kind === 'move') {
 				let next: Hover | null = null
@@ -632,6 +698,18 @@ export function FullscreenTranscript({
 					return
 				}
 				hintPress.current = false
+				// A press on the pinned prompt goes to where the prompt stands.
+				if (pinned !== null && report.y === geometry.top - 1) {
+					if (report.ctrl === true || report.alt === true) return
+					if (current) updateSelection(null)
+					linkPress.current = null
+					const at = rowIn(latest.current.index, pinned, 0)
+					if (at === null) return
+					if (searchRef.current) dropSearch.current()
+					const rows = room()
+					place(stateAt(latest.current.index, at + rows - 1, rows))
+					return
+				}
 				if (landing.kind !== 'on') {
 					if (current) updateSelection(null)
 					return
@@ -729,7 +807,11 @@ export function FullscreenTranscript({
 			}
 			updateSelection(finished)
 			if (copyOnSelect) copySelection(finished)
-			else showNote({ text: 'Selected. Press ctrl+c to copy it, or esc to let go.', ok: true })
+			else
+				showNote({
+					text: 'Selected. Press ctrl+c to copy it, or esc to let go.',
+					ok: true,
+				})
 		},
 		[
 			clicks,
@@ -746,6 +828,7 @@ export function FullscreenTranscript({
 			links,
 			inert,
 			needWhole,
+			room,
 		],
 	)
 	useEffect(
@@ -778,10 +861,13 @@ export function FullscreenTranscript({
 		},
 		[onSearchChange],
 	)
+	// Closes the search where it stands, without going back to where it was opened.
+	dropSearch.current = () => updateSearch(null)
 	const goTo = useCallback(
 		(match: Match | undefined) => {
 			if (!match) return
-			place(revealRow(viewNow.current, latest.current.index, match.row, room()))
+			const height = room() - (pinnedRef.current === null ? 0 : 1)
+			place(revealRow(viewNow.current, latest.current.index, match.row, height))
 		},
 		[room, place],
 	)
@@ -919,7 +1005,7 @@ export function FullscreenTranscript({
 			else if (
 				!detailed &&
 				!key.pageUp &&
-				(key.return || (input.length > 0 && !key.ctrl && !key.meta))
+				(key.return || (input.length > 0 && !key.ctrl && !key.meta && !keyTaken?.(input)))
 			) {
 				// Typing is a reason to look at the end again, and to let go of a selection.
 				if (selectionRef.current) updateSelection(null)
@@ -979,7 +1065,10 @@ export function FullscreenTranscript({
 	// not push the rows up under the reader's pointer: it is drawn over the last
 	// row for the moment it stays.
 	const noteLine = note
-		? { text: note.text, color: note.ok ? theme.text.secondary : theme.status.error }
+		? {
+				text: note.text,
+				color: note.ok ? theme.text.secondary : theme.status.error,
+			}
 		: null
 	const footer: { text: string; color: string } | null = search
 		? {
@@ -994,9 +1083,31 @@ export function FullscreenTranscript({
 			}
 		: ((noteLine && hint ? noteLine : null) ??
 			(hint
-				? { text: hint, color: news && hasNews(news) ? theme.text.secondary : theme.text.muted }
+				? {
+						text: hint,
+						color: news && hasNews(news) ? theme.text.secondary : theme.text.muted,
+					}
 				: null))
 	const overlay = !search && !hint ? noteLine : null
+	// The prompt the first row on screen answers, once it has scrolled above the window.
+	const prompt =
+		hidden || yielded
+			? null
+			: pinnedPrompt(
+					pending
+						? [
+								...messages.slice(0, pendingAt ?? messages.length),
+								pending,
+								...messages.slice(pendingAt ?? messages.length),
+							]
+						: messages,
+					index,
+					to,
+					Math.min(boxHeight.current, maxRows) - (footer ? 1 : 0),
+					columns,
+				)
+	pinnedRef.current = prompt?.id ?? null
+	const pinned = prompt ? pinnedPromptRow(prompt, textWidth) : null
 	hintRef.current = hint !== null && !search && !noteLine
 	geometryRef.current = {
 		top,
@@ -1065,75 +1176,109 @@ export function FullscreenTranscript({
 			overflowY="hidden"
 			justifyContent={topAligned ? 'flex-start' : 'flex-end'}
 		>
+			{pinned ? (
+				<Box flexDirection="row" flexShrink={0}>
+					<Box
+						width={2}
+						flexShrink={0}
+						{...(pinned.tint !== undefined ? { backgroundColor: pinned.tint } : {})}
+					>
+						<Text color={pinned.glyphColor} dimColor={pinned.tint !== undefined}>
+							{pinned.glyph}
+						</Text>
+					</Box>
+					<Text
+						color={pinned.color}
+						wrap="truncate-end"
+						{...(pinned.tint !== undefined ? { backgroundColor: pinned.tint } : {})}
+					>
+						{pinned.text}
+					</Text>
+				</Box>
+			) : null}
 			{hidden || yielded ? null : (
-				<Box flexDirection="column" flexShrink={0}>
-					{from === 0 && header ? <Box ref={headerBox}>{header}</Box> : null}
-					{rows.slice(from, to).map((row, i) => {
-						if (overlay && from + i === to - 1) {
+				// Under a pinned prompt the rows are clipped from the top within what it leaves.
+				<Box
+					flexDirection="column"
+					flexShrink={pinned ? 1 : 0}
+					{...(pinned
+						? {
+								flexGrow: 1,
+								flexBasis: 0,
+								overflowY: 'hidden' as const,
+								justifyContent: 'flex-end' as const,
+							}
+						: {})}
+				>
+					<Box flexDirection="column" flexShrink={0}>
+						{from === 0 && header ? <Box ref={headerBox}>{header}</Box> : null}
+						{rows.slice(from, to).map((row, i) => {
+							if (overlay && from + i === to - 1) {
+								return (
+									// biome-ignore lint/suspicious/noArrayIndexKey: a window of rows has no identity beyond its position.
+									<Box key={from + i} flexDirection="row">
+										<Box width={2} flexShrink={0} />
+										<Text color={overlay.color} wrap="truncate-end">
+											{overlay.text}
+										</Text>
+									</Box>
+								)
+							}
+							if (row.mark !== undefined) {
+								return (
+									// biome-ignore lint/suspicious/noArrayIndexKey: a window of rows has no identity beyond its position.
+									<Box key={from + i} flexDirection="row">
+										<Box width={2} flexShrink={0} />
+										<Text color={theme.text.muted} dimColor wrap="truncate-end">
+											{row.mark}
+										</Text>
+									</Box>
+								)
+							}
+							const marks = marksFor(row, from + i)
 							return (
 								// biome-ignore lint/suspicious/noArrayIndexKey: a window of rows has no identity beyond its position.
 								<Box key={from + i} flexDirection="row">
-									<Box width={2} flexShrink={0} />
-									<Text color={overlay.color} wrap="truncate-end">
-										{overlay.text}
-									</Text>
-								</Box>
-							)
-						}
-						if (row.mark !== undefined) {
-							return (
-								// biome-ignore lint/suspicious/noArrayIndexKey: a window of rows has no identity beyond its position.
-								<Box key={from + i} flexDirection="row">
-									<Box width={2} flexShrink={0} />
-									<Text color={theme.text.muted} dimColor wrap="truncate-end">
-										{row.mark}
-									</Text>
-								</Box>
-							)
-						}
-						const marks = marksFor(row, from + i)
-						return (
-							// biome-ignore lint/suspicious/noArrayIndexKey: a window of rows has no identity beyond its position.
-							<Box key={from + i} flexDirection="row">
-								<Box
-									width={2}
-									flexShrink={0}
-									{...(row.tint !== undefined ? { backgroundColor: row.tint } : {})}
-								>
-									{row.tint !== undefined ? (
-										<Text color={row.glyphColor} dimColor>
-											{row.glyph}
+									<Box
+										width={2}
+										flexShrink={0}
+										{...(row.tint !== undefined ? { backgroundColor: row.tint } : {})}
+									>
+										{row.tint !== undefined ? (
+											<Text color={row.glyphColor} dimColor>
+												{row.glyph}
+											</Text>
+										) : (
+											<Text color={row.glyphColor} bold={row.plainMark !== true}>
+												{row.glyph}
+											</Text>
+										)}
+									</Box>
+									{row.spans === undefined && marks.length === 0 ? (
+										<Text
+											color={row.color}
+											wrap="truncate-end"
+											{...(row.tint !== undefined ? { backgroundColor: row.tint } : {})}
+										>
+											{row.text.length > 0 ? row.text : ' '}
 										</Text>
 									) : (
-										<Text color={row.glyphColor} bold={row.plainMark !== true}>
-											{row.glyph}
+										// The spans carry their own colours; one on the row would tint the blanks between them.
+										<Text wrap="truncate-end">
+											{row.text.length > 0 ? paintRow(row, marks).map(spanElement) : ' '}
 										</Text>
 									)}
 								</Box>
-								{row.spans === undefined && marks.length === 0 ? (
-									<Text
-										color={row.color}
-										wrap="truncate-end"
-										{...(row.tint !== undefined ? { backgroundColor: row.tint } : {})}
-									>
-										{row.text.length > 0 ? row.text : ' '}
-									</Text>
-								) : (
-									// The spans carry their own colours; one on the row would tint the blanks between them.
-									<Text wrap="truncate-end">
-										{row.text.length > 0 ? paintRow(row, marks).map(spanElement) : ' '}
-									</Text>
-								)}
+							)
+						})}
+						{footer ? (
+							<Box justifyContent={search ? 'flex-start' : 'center'}>
+								<Text color={footer.color} wrap="truncate-end">
+									{footer.text}
+								</Text>
 							</Box>
-						)
-					})}
-					{footer ? (
-						<Box justifyContent={search ? 'flex-start' : 'center'}>
-							<Text color={footer.color} wrap="truncate-end">
-								{footer.text}
-							</Text>
-						</Box>
-					) : null}
+						) : null}
+					</Box>
 				</Box>
 			)}
 		</Box>

@@ -172,9 +172,11 @@ export function describeCandidate(el: Element): BrowserTargetCandidate {
 	}
 	const raw =
 		el.getAttribute('aria-label') ||
+		input.labels?.[0]?.innerText ||
 		(el as HTMLElement).innerText ||
 		el.textContent ||
-		input.value ||
+		// Only a button's value is its label. A field's is what was typed into it.
+		(role === 'button' ? input.value : '') ||
 		el.getAttribute('title') ||
 		el.getAttribute('placeholder') ||
 		''
@@ -205,7 +207,7 @@ export function failedBeforeActing(error: unknown): boolean {
 	if (!(error instanceof Error)) return false
 	const text = error.message
 	if (error.name !== 'TimeoutError' && !/Timeout \d+ms exceeded/.test(text)) return false
-	return !/performing \w+ action|action done|scheduled navigations|\.(?:type|pressSequentially|fill)\(/i.test(
+	return !/performing \w+ action|action done|scheduled navigations|elementHandle\.press\(|\.(?:type|pressSequentially|fill)\(/i.test(
 		text,
 	)
 }

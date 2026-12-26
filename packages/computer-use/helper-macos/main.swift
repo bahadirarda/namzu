@@ -354,7 +354,92 @@ func focusedWindowId(pid: pid_t, timeout: Float? = nil) -> Int? {
     return nil
 }
 
-func windowsReply(surfaces: Bool = false) throws -> Json {
+// MARK: - Windows that are not on screen
+
+/// Whether a window has been placed on a desktop at all. A window a program keeps without showing
+/// it is on none; one on another desktop is on that one. The window server answers through a call
+/// that is not public, so it is looked up and, where it is missing, nothing is taken to be elsewhere.
+private func isOnADesktop(_ id: Int) -> Bool {
+    typealias Connection = @convention(c) () -> Int32
+    typealias SpacesOf = @convention(c) (Int32, Int32, CFArray) -> Unmanaged<CFArray>?
+    let here = UnsafeMutableRawPointer(bitPattern: -2)
+    guard let main = dlsym(here, "CGSMainConnectionID"), let spaces = dlsym(here, "CGSCopySpacesForWindows") else {
+        return false
+    }
+    let everySpace: Int32 = 7
+    let found = unsafeBitCast(spaces, to: SpacesOf.self)(
+        unsafeBitCast(main, to: Connection.self)(), everySpace, [NSNumber(value: id)] as CFArray)
+    guard let found else { return false }
+    return CFArrayGetCount(found.takeRetainedValue()) > 0
+}
+
+/// The AX windows of an application that sit in the Dock, by their window ids.
+private func windowsInDock(_ pid: pid_t) -> [Int: AXUIElement] {
+    let app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, 0.1)
+    var out: [Int: AXUIElement] = [:]
+    for window in (attr(app, kAXWindowsAttribute as String) as? [AXUIElement]) ?? [] {
+        guard cfBool(attr(window, kAXMinimizedAttribute as String)) == true else { continue }
+        var id: CGWindowID = 0
+        if _AXUIElementGetWindow(window, &id) == .success, id != 0 { out[Int(id)] = window }
+    }
+    return out
+}
+
+/// The windows the person has that are not on screen: in the Dock, or on another desktop. Only those
+/// of applications that have a Dock icon and are not hidden. Reading them brings nothing forward.
+/// With `only`, the one window asked about: no other application is read for it.
+private func awayWindowEntries(shown: Set<Int>, only: Int? = nil) -> [(entry: WindowEntry, minimized: Bool)] {
+    guard let raw = CGWindowListCopyWindowInfo(
+        [.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return [] }
+    let me = ProcessInfo.processInfo.processIdentifier
+    var ordinary: [pid_t: Bool] = [:]
+    var candidates: [WindowEntry] = []
+    for w in raw {
+        guard (w[kCGWindowLayer as String] as? Int) == 0,
+              (w[kCGWindowAlpha as String] as? Double ?? 1) > 0.01,
+              let id = w[kCGWindowNumber as String] as? Int, !shown.contains(id), only == nil || id == only,
+              let pid = (w[kCGWindowOwnerPID as String] as? Int).map({ pid_t($0) }), pid != me,
+              let bd = w[kCGWindowBounds as String] as? [String: Any] else { continue }
+        let rect = CGRect(
+            x: num(bd["X"]), y: num(bd["Y"]), width: num(bd["Width"]), height: num(bd["Height"]))
+        // Smaller than any window a person works in: parts an application keeps out of sight.
+        guard rect.width >= 100, rect.height >= 60 else { continue }
+        let regular = ordinary[pid] ?? NSRunningApplication(processIdentifier: pid).map {
+            $0.activationPolicy == .regular && !$0.isHidden
+        } ?? false
+        ordinary[pid] = regular
+        guard regular else { continue }
+        candidates.append(WindowEntry(
+            id: id, pid: pid, owner: (w[kCGWindowOwnerName as String] as? String) ?? "",
+            title: (w[kCGWindowName as String] as? String) ?? "", bounds: rect, layer: 0, z: 0))
+    }
+    var docked: Set<Int> = []
+    if AXIsProcessTrusted() {
+        // One application that does not answer must not hold the list back for the others.
+        let deadline = Date().addingTimeInterval(0.25)
+        for pid in Set(candidates.map(\.pid)) where Date() < deadline {
+            docked.formUnion(windowsInDock(pid).keys)
+        }
+    }
+    return candidates.compactMap { entry in
+        if docked.contains(entry.id) { return (entry, true) }
+        // Elsewhere is a desktop's window with a name; a nameless one is an application's own.
+        return !entry.title.isEmpty && isOnADesktop(entry.id) ? (entry, false) : nil
+    }
+}
+
+private func windowJson(_ e: WindowEntry, scale: CGFloat) -> Json {
+    var window: Json = [
+        "hwnd": e.id, "pid": Int(e.pid), "process": e.owner, "title": e.title,
+        "x": Int((e.bounds.origin.x * scale).rounded()), "y": Int((e.bounds.origin.y * scale).rounded()),
+        "width": Int((e.bounds.width * scale).rounded()), "height": Int((e.bounds.height * scale).rounded()),
+    ]
+    if let bundle = fileName(of: e.pid, besides: e.owner) { window["bundle"] = bundle }
+    return window
+}
+
+func windowsReply(surfaces: Bool = false, away: Bool = false) throws -> Json {
     let scale = mainScale()
     let front = frontmostPid()
     var frontId: Int?
@@ -369,16 +454,25 @@ func windowsReply(surfaces: Bool = false) throws -> Json {
     for e in entries where e.pid == front && firstOfFront == nil { firstOfFront = e.id }
     let focusedId = frontId ?? firstOfFront
     for e in entries {
-        var window: Json = [
-            "hwnd": e.id, "pid": Int(e.pid), "process": e.owner, "title": e.title,
-            "x": Int((e.bounds.origin.x * scale).rounded()), "y": Int((e.bounds.origin.y * scale).rounded()),
-            "width": Int((e.bounds.width * scale).rounded()), "height": Int((e.bounds.height * scale).rounded()),
-            "minimized": false, "focused": e.id == focusedId, "z": e.z,
-        ]
-        if let bundle = fileName(of: e.pid, besides: e.owner) { window["bundle"] = bundle }
+        var window = windowJson(e, scale: scale)
+        window["minimized"] = false
+        window["focused"] = e.id == focusedId
+        window["z"] = e.z
         list.append(window)
     }
-    return ["windows": list]
+    var reply: Json = ["windows": list]
+    // Kept apart from `windows`, which every check of what is on screen reads.
+    if away {
+        reply["away"] = awayWindowEntries(shown: Set(entries.map(\.id))).enumerated().map { z, found -> Json in
+            var window = windowJson(found.entry, scale: scale)
+            window["minimized"] = found.minimized
+            window["otherDesktop"] = !found.minimized
+            window["focused"] = false
+            window["z"] = entries.count + z
+            return window
+        }
+    }
+    return reply
 }
 
 // MARK: - The person's own use (idle time, Escape, the window in front)
@@ -1120,6 +1214,8 @@ final class ReadNode {
     var toggle: String?
     var expand: String?
     var actions: [String] = []
+    var canReveal = false  // offers AXScrollToVisible
+    var label: String?  // the text the app says titles an unnamed field
     var childCount: Int?
     var children: [Int] = []
     var fingerprint: Fingerprint?
@@ -1268,6 +1364,14 @@ func readNode(_ node: ReadNode, expandChildren: Bool, ax: inout AXRead) -> [AXUI
     let valueText = nodeValue(values[4])
     node.name = nodeName(role: node.role, title: title, desc: desc, placeholder: placeholder, value: valueText)
     if let p = axPoint(values[6]), let s = axSize(values[7]) { node.rect = CGRect(origin: p, size: s) }
+    // An unnamed field can still say which text titles it.
+    if node.name.isEmpty, ["AXTextField", "AXTextArea", "AXComboBox"].contains(node.role),
+       let titled = ax.attribute(el, "AXTitleUIElement"), CFGetTypeID(titled) == AXUIElementGetTypeID() {
+        let text = titled as! AXUIElement
+        let said = cfString(ax.attribute(text, kAXValueAttribute as String))
+            ?? cfString(ax.attribute(text, kAXTitleAttribute as String))
+        if let said = said?.trimmingCharacters(in: .whitespacesAndNewlines), !said.isEmpty { node.label = said }
+    }
     node.enabled = cfBool(values[8]) ?? true
     node.focused = cfBool(values[9]) ?? false
     node.selected = cfBool(values[10])
@@ -1301,6 +1405,7 @@ func readNode(_ node: ReadNode, expandChildren: Bool, ax: inout AXRead) -> [AXUI
             node.actions.append("selectionItem")
         }
         if node.role == "AXScrollArea" || node.role == "AXScrollBar" { node.actions.append("scroll") }
+        node.canReveal = list.contains("AXScrollToVisible")
     }
 
     var kids: [AXUIElement] = []
@@ -1441,7 +1546,7 @@ func axWindowElement(_ entry: WindowEntry) -> AXUIElement? {
 
 func entryFor(windowId: Int) throws -> WindowEntry {
     if let e = listWindowEntries().first(where: { $0.id == windowId }) { return e }
-    throw HelperError(code: "window_gone", message: "that window is not on screen any more; list the windows again")
+    throw HelperError(code: "window_gone", message: "that window is not on screen any more; list the windows again (a minimized window, or one on another desktop, is brought back with focus_window)")
 }
 
 /// Accessibility is needed for any other app's windows; reading this helper's own windows needs none,
@@ -1454,6 +1559,104 @@ func requireAccessibility(pid: pid_t? = nil) throws {
             code: "accessibility_denied",
             message: "Accessibility is off for \(name). Open System Settings > Privacy & Security > \(accessibilityPaneName()) and turn on \"\(name)\", then try again.")
     }
+}
+
+// MARK: - Controls scrolled out of sight
+
+/// Whether a control at `rect` shows nowhere and there is a way to bring it: it misses the window or a scrolling area
+/// it lies in (`views`), and it lies in one or offers to be scrolled to (`offers`). One with no size is out of sight
+/// only where both hold, as web pages give what they have scrolled past.
+func scrolledAway(_ rect: CGRect, window: CGRect, views: [CGRect], offers: Bool) -> Bool {
+    if rect.width <= 0 || rect.height <= 0 { return offers && !views.isEmpty }
+    return (offers || !views.isEmpty) && (!rect.intersects(window) || views.contains { !rect.intersects($0) })
+}
+
+/// Where a scroll bar stands, from 0 to 1, to put `target` in the middle of `view`, whose whole content is `content`.
+/// Nil along an axis where the target shows in full or nothing can scroll.
+func scrollValues(target: CGRect, view: CGRect, content: CGRect) -> (x: Double?, y: Double?) {
+    func value(_ low: CGFloat, _ high: CGFloat, _ from: CGFloat, _ to: CGFloat, _ start: CGFloat, _ length: CGFloat)
+        -> Double? {
+        let room = length - (to - from)
+        if low >= from && high <= to { return nil }
+        guard room >= 1 else { return nil }
+        return Double(min(1, max(0, (from - start + (low + high) / 2 - (from + to) / 2) / room)))
+    }
+    return (value(target.minX, target.maxX, view.minX, view.maxX, content.minX, content.width),
+            value(target.minY, target.maxY, view.minY, view.maxY, content.minY, content.height))
+}
+
+/// `above`: the scrolling areas around the first node, where the read starts below the window.
+private func markScrolledAway(_ nodes: [ReadNode], window: CGRect, above: [CGRect]) {
+    // Depth-first order: a parent's areas are known before its children ask.
+    var views = [[CGRect]](repeating: above, count: nodes.count)
+    for (i, node) in nodes.enumerated() {
+        if node.parent >= 0, node.parent < i {
+            let parent = nodes[node.parent]
+            views[i] = views[node.parent]
+            if parent.role == "AXScrollArea", parent.rect.width > 0, parent.rect.height > 0 { views[i].append(parent.rect) }
+        }
+        // A text field can be focused even where it offers no action of its own.
+        guard node.actions.contains(where: { $0 != "scroll" }) ||
+                  ["AXTextField", "AXTextArea", "AXComboBox"].contains(node.role),
+              scrolledAway(node.rect, window: window, views: views[i], offers: node.canReveal) else { continue }
+        node.actions.append("scrollIntoView")
+    }
+}
+
+private func axFrame(_ el: AXUIElement) -> CGRect? {
+    guard let point = axPoint(attr(el, kAXPositionAttribute as String)),
+          let size = axSize(attr(el, kAXSizeAttribute as String)) else { return nil }
+    return CGRect(origin: point, size: size)
+}
+
+/// The scrolling areas a control lies in, the nearest first.
+private func scrollAreas(of el: AXUIElement) -> [AXUIElement] {
+    var node = el, areas: [AXUIElement] = []
+    for _ in 0..<40 {
+        guard let parent = attr(node, kAXParentAttribute as String), CFGetTypeID(parent) == AXUIElementGetTypeID()
+        else { break }
+        node = parent as! AXUIElement
+        let role = cfString(attr(node, kAXRoleAttribute as String))
+        if role == "AXScrollArea" { areas.append(node) }
+        if role == "AXWindow" || role == "AXApplication" { break }
+    }
+    return areas
+}
+
+/// Whether the control shows in the window and in every scrolling area it lies in; nil where it says no place.
+private func inSight(_ el: AXUIElement, window: CGRect) -> Bool? {
+    guard let rect = axFrame(el) else { return nil }
+    guard rect.width > 0, rect.height > 0 else { return false }
+    if !rect.intersects(window) { return false }
+    for area in scrollAreas(of: el) {
+        guard let view = axFrame(area) else { return nil }
+        if !rect.intersects(view) { return false }
+    }
+    return true
+}
+
+/// Brings a control that is scrolled out of sight into view: by the app's own action where it offers one, else by
+/// setting the bars of the areas it lies in. Nothing moves the pointer.
+private func reveal(_ el: AXUIElement, window: CGRect) throws -> AXError {
+    let asked = try perform(el, "AXScrollToVisible")
+    if outcomeUnknown(asked) || (asked == .success && inSight(el, window: window) != false) { return asked }
+    var moved = false
+    for area in scrollAreas(of: el) {
+        guard let target = axFrame(el), let view = axFrame(area), let held = attr(area, "AXContents") as? [AnyObject]
+        else { continue }
+        // Usually one document; an area that lists its rows themselves is as large as they and the target reach.
+        let content = (held.prefix(32) + held.suffix(1))
+            .compactMap { CFGetTypeID($0) == AXUIElementGetTypeID() ? axFrame($0 as! AXUIElement) : nil }
+            .reduce(target.union(view)) { $0.union($1) }
+        let values = scrollValues(target: target, view: view, content: content)
+        for (name, value) in [(kAXHorizontalScrollBarAttribute, values.x), (kAXVerticalScrollBarAttribute, values.y)] {
+            guard let value, let bar = attr(area, name as String), CFGetTypeID(bar) == AXUIElementGetTypeID()
+            else { continue }
+            let set = try change(bar as! AXUIElement, kAXValueAttribute, NSNumber(value: value))
+            if set == .success { moved = true } else if outcomeUnknown(set) { return set }
+        }
+    }
+    return moved ? .success : asked
 }
 
 func readTree(
@@ -1524,6 +1727,8 @@ func readTree(
         n.children = n.children.compactMap { remap[$0] }
         sorted.append(n)
     }
+    markScrolledAway(sorted, window: entry.bounds,
+                     above: CFEqual(rootElement, windowRoot) ? [] : scrollAreas(of: rootElement).compactMap(axFrame))
     for (i, fp) in fingerprintsFor(sorted, pid: entry.pid, processStart: processStart).enumerated() {
         sorted[i].fingerprint = fp
         registry.put(fp.runtimeId, sorted[i].element, window: entry)
@@ -1560,6 +1765,7 @@ func nodeJson(_ n: ReadNode, index: Int, scale: Double, window: CGRect) -> Json 
         "focused": n.focused, "actions": n.actions,
     ]
     if !n.name.isEmpty { j["name"] = String(n.name.prefix(400)) }
+    if let l = n.label { j["label"] = String(l.prefix(400)) }
     if !n.identifier.isEmpty { j["automationId"] = n.identifier }
     if !n.subrole.isEmpty { j["className"] = n.subrole }
     if let v = n.value { j["value"] = v }
@@ -1812,16 +2018,30 @@ func axErrorText(_ e: AXError) -> String {
     }
 }
 
+/// Whether an action or a change the app answered with `error` may still have taken effect. Only an answer that says
+/// the app did not do it is proof: a late one (it can be busy with the dialog the press opened) or an unclear one is not.
+func outcomeUnknown(_ error: AXError) -> Bool {
+    switch error {
+    case .success, .actionUnsupported, .attributeUnsupported, .invalidUIElement, .notImplemented, .illegalArgument,
+         .apiDisabled, .noValue: return false
+    default: return true
+    }
+}
+
 /// "Press" a control that is not a button: AXPress, else the action it offers instead (AXOpen, AXConfirm, AXPick),
-/// else select it (the items of a file panel's columns take only that).
+/// else select it (the items of a file panel's columns take only that). A press the app may have taken is followed by
+/// none of these.
 func pressLike(_ el: AXUIElement) throws -> AXError {
-    var err = try perform(el, "AXPress")
-    if err == .success { return err }
+    // Asked before the press, which can change what the control offers.
     var names: CFArray?
-    let offered = (AXUIElementCopyActionNames(el, &names) == .success ? (names as? [String]) : nil) ?? []
-    for alt in ["AXOpen", "AXConfirm", "AXPick"] where offered.contains(alt) {
+    let offered = AXUIElementCopyActionNames(el, &names) == .success ? (names as? [String]) : nil
+    var err = try perform(el, "AXPress")
+    if err == .success || err == .cannotComplete { return err }
+    // An unclear answer of a control that offers no press at all is no press.
+    if outcomeUnknown(err), offered?.contains("AXPress") != false { return err }
+    for alt in ["AXOpen", "AXConfirm", "AXPick"] where offered?.contains(alt) == true {
         err = try perform(el, alt)
-        if err == .success { return err }
+        if err == .success || outcomeUnknown(err) { return err }
     }
     if isSettable(el, kAXSelectedAttribute as String) {
         return try change(el, kAXSelectedAttribute, kCFBooleanTrue)
@@ -3955,14 +4175,21 @@ private func liveTextReply(_ req: Json) throws -> Json {
     /// The person first, then the target, and then what can have changed while the app answered for it.
     var held: TypingTarget?
     var replaces = false
+    // Before the first character, whether any of them is a space; then whether the next one is.
+    var space = text.contains(" ")
     func check() throws -> KeyTarget {
         try inputs()
         // Never into a password field, whichever control has the keyboard by now.
-        if held?.secureNow == true { throw visualFailure("visual_secure") }
+        let control = held?.now
+        if control?.secure == true { throw visualFailure("visual_secure") }
         // Text that takes the place of a selection starts only in the control it was made in. Otherwise it follows
         // the active field of the same window.
         if let held, !(replaces && sent == 0 ? held.stands() : held.follows()) { throw visualFailure("visual_owner") }
         let target = try keyTarget(id, pid, passing: exclude, editor: editor, legacy: legacy)
+        // Nor a space onto a button, which it would press. A sheet that another process runs has its own control.
+        if space, (target.owner == pid ? control : TypingTarget(target.owner).now)?.pressable == true {
+            throw visualFailure("visual_surface")
+        }
         try still(false)
         try target.require()
         return target
@@ -3995,6 +4222,7 @@ private func liveTextReply(_ req: Json) throws -> Json {
     }
     var stopped: String?
     for character in text {
+        space = character == " "
         let units = Array(String(character).utf16)
         let key = keyFor(String(character))
         let code = key?.code ?? 0
@@ -4849,7 +5077,7 @@ func actReply(_ req: Json, visibleOnly: Bool = false) throws -> Json {
     case "raise": err = try perform(el, "AXRaise")
     case "increment": err = try perform(el, "AXIncrement")
     case "decrement": err = try perform(el, "AXDecrement")
-    case "scroll_into_view": err = try perform(el, "AXScrollToVisible")
+    case "scroll_into_view": err = try reveal(el, window: current.bounds)
     case "focus":
         err = try change(el, kAXFocusedAttribute, kCFBooleanTrue)
     case "set_value":
@@ -4886,7 +5114,8 @@ func actReply(_ req: Json, visibleOnly: Bool = false) throws -> Json {
     }
     if err != .success {
         return [
-            "done": false, "delivery": "not_delivered", "detail": axErrorText(err), "axError": Int(err.rawValue),
+            "done": false, "delivery": outcomeUnknown(err) ? "unknown" : "not_delivered", "detail": axErrorText(err),
+            "axError": Int(err.rawValue),
         ]
     }
     waitBeforeActionRead(action, visibleOnly: visibleOnly)
@@ -4904,6 +5133,8 @@ func actReply(_ req: Json, visibleOnly: Bool = false) throws -> Json {
     } else if action == "toggle" {
         reply["verified"] = (after != before)
         reply["expected"] = "not \(before)"
+    } else if action == "scroll_into_view", let shows = inSight(el, window: current.bounds) {
+        reply["verified"] = shows
     }
     if let point = controlPoint, current.bounds == entry.bounds, reply["verified"] as? Bool != false {
         reply["controlPoint"] = ["hwnd": current.id, "x": point.x, "y": point.y] as Json
@@ -4915,10 +5146,20 @@ func actReply(_ req: Json, visibleOnly: Bool = false) throws -> Json {
 
 func focusReply(_ req: Json) throws -> Json {
     guard let windowId = intOf(req["hwnd"]) else { throw HelperError(code: "bad_request", message: "hwnd is required") }
-    let entry = try entryFor(windowId: windowId)
+    // Only a request to focus this window takes one out of the Dock or goes to its desktop; bringing
+    // a window forward for an input never does.
+    let restore = req["restore"] as? Bool == true && req["verifyOnly"] as? Bool != true
+    // Read before the search for the window: what the person does from here on stops the rest.
+    let actionsAtStart = personActionRevision()
+    let onScreen = listWindowEntries()
+    let shown = onScreen.first { $0.id == windowId }
+    let away = !restore || shown != nil
+        ? nil : awayWindowEntries(shown: Set(onScreen.map(\.id)), only: windowId).first
+    let entry = try shown ?? away?.entry ?? entryFor(windowId: windowId)
     // Foreground typing checks this on every key. Skip activation and its
     // settling delay only when AX confirms this exact window in the front app.
-    if frontmostPid() == entry.pid, AXIsProcessTrusted(),
+    // A window in the Dock can still be its application's focused one, so it is not skipped.
+    if away == nil, frontmostPid() == entry.pid, AXIsProcessTrusted(),
        focusedWindowId(pid: entry.pid) == windowId, frontmostPid() == entry.pid {
         return ["focusedId": windowId]
     }
@@ -4927,8 +5168,30 @@ func focusReply(_ req: Json) throws -> Json {
     if req["verifyOnly"] as? Bool == true { return ["focusedId": NSNull()] }
     // Who had the front, so that it can be given back once the input that needed it is out.
     let was = frontmostPid(), actions = personActionRevision()
-    try bringForward(entry.pid, [.activateAllWindows])
-    if AXIsProcessTrusted(), let win = axWindowElement(entry) {
+    if let away {
+        // The person acted while the window was looked for. And a window on another desktop is reached
+        // only by activating its application, which would bring a window of it that is here instead.
+        if actions != actionsAtStart || (!away.minimized && onScreen.contains { $0.pid == entry.pid }) {
+            return ["focusedId": NSNull()]
+        }
+    }
+    if away?.minimized == true {
+        try requireAccessibility(pid: entry.pid)
+        guard let docked = windowsInDock(entry.pid)[windowId] else {
+            throw HelperError(code: "window_gone", message: "that window is not in the Dock any more; list the windows again")
+        }
+        guard try change(docked, kAXMinimizedAttribute as String, kCFBooleanFalse) == .success else {
+            return ["focusedId": NSNull()]
+        }
+    }
+    if away != nil, personActionRevision() != actions { return ["focusedId": NSNull()] }
+    // A window brought back comes alone: the application's other windows stay where they are.
+    try bringForward(entry.pid, away == nil ? [.activateAllWindows] : [])
+    // A window that was away is listed by its application only once it is back.
+    if away != nil { Thread.sleep(forTimeInterval: 0.6) }
+    // Where the person has acted meanwhile, nothing more is raised.
+    if away == nil || personActionRevision() == actions,
+       AXIsProcessTrusted(), let win = axWindowElement(entry) {
         _ = try perform(win, "AXRaise")
         _ = try change(win, kAXMainAttribute, kCFBooleanTrue)
     }
@@ -5152,6 +5415,13 @@ func typingPieces(_ text: String) -> [(units: [UniChar], characters: Int, moves:
     return pieces
 }
 
+/// Whether a space pressed on a control of this kind presses it, ticks it or opens it. Only what is certainly no
+/// place for text: a control whose app names it otherwise is typed into as told.
+func pressedBySpace(role: String?) -> Bool {
+    ["AXButton", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXMenuButton", "AXMenuItem", "AXDisclosureTriangle",
+     "AXColorWell", "AXSwitch", "AXToggle"].contains(role ?? "")
+}
+
 /// What text is held to: the app it goes to, with its window and, where it reports one, the control that had its
 /// keyboard when this was made.
 struct TypingTarget {
@@ -5170,7 +5440,7 @@ struct TypingTarget {
         field = TypingTarget.focused(pid)
     }
 
-    private static func focused(_ pid: pid_t) -> AXUIElement? {
+    fileprivate static func focused(_ pid: pid_t) -> AXUIElement? {
         guard let value = attr(appElement(pid), kAXFocusedUIElementAttribute as String),
               CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
         return (value as! AXUIElement)
@@ -5189,13 +5459,15 @@ struct TypingTarget {
         return true
     }
 
-    /// Whether the control that has the keyboard now is a password field: by its role, its kind or what it says of
-    /// its contents. It is asked as it is now, since a control can become one where it stands.
-    var secureNow: Bool {
-        guard let now = TypingTarget.focused(pid) else { return false }
+    /// The control that has the keyboard now, in one look: whether it is a password field (by its role, its kind or
+    /// what it says of its contents), and whether a space would press it. It is asked as it is now, since a control
+    /// can become either where it stands.
+    var now: (secure: Bool, pressable: Bool) {
+        guard let now = TypingTarget.focused(pid) else { return (false, false) }
         var ax = AXRead()
         let v = ax.attributes(now, ["AXRole", "AXSubrole", "AXProtectedContent"], fallback: true)
-        return [cfString(v[0]), cfString(v[1])].contains("AXSecureTextField") || cfBool(v[2]) == true
+        return ([cfString(v[0]), cfString(v[1])].contains("AXSecureTextField") || cfBool(v[2]) == true,
+                pressedBySpace(role: cfString(v[0])))
     }
 
     /// Whether text that is going out can go on: the app's keyboard is in the same window. A page or a form moves it
@@ -5203,6 +5475,82 @@ struct TypingTarget {
     func follows() -> Bool {
         guard let window else { return true }
         return focusedWindowId(pid: pid) == window
+    }
+}
+
+/// What can be said, from the field they went to, of typed words.
+enum TypedState: String { case there, missing, unknown }
+
+/// Whether `text` stands in a field that read `before` it was typed and reads `after`. It stands there when the field
+/// holds one more of it than before, capitals and width apart, which apps give words as they are typed. A field that
+/// holds only its letters and digits, as one that formats a number or turns quotes and hyphens into other signs, says
+/// nothing, as does one that held the words already and holds no more of them. One that holds neither lacks them.
+func typedState(before: String, after: String, text: String) -> TypedState {
+    func same(_ s: String) -> String {
+        s.folding(options: [.caseInsensitive, .widthInsensitive], locale: nil)
+            .replacingOccurrences(of: "\u{a0}", with: " ").replacingOccurrences(of: "\r\n", with: "\n")
+    }
+    func signless(_ s: String) -> String { String(same(s).filter { $0.isLetter || $0.isNumber }) }
+    func count(_ part: String, _ whole: String) -> Int { whole.components(separatedBy: part).count - 1 }
+    let want = same(text)
+    guard !want.isEmpty else { return .unknown }
+    let held = count(want, same(before)), holds = count(want, same(after))
+    if holds > held { return .there }
+    if before == after { return held > 0 ? .unknown : .missing }
+    let letters = signless(text)
+    // Signs alone that came out as other signs cannot be told from others.
+    if holds > 0 || letters.isEmpty { return .unknown }
+    return count(letters, signless(after)) > 0 ? .unknown : .missing
+}
+
+/// The longest field, in UTF-16 units, whose contents are read back.
+private let readBackLimit = 100_000
+
+/// The text field that has an app's keyboard, as it read before text went to it. Password fields are never read.
+struct TypedRead {
+    private let pid: pid_t
+    private let element: AXUIElement
+    private let before: String
+
+    init?(_ pid: pid_t) {
+        guard let element = TypingTarget.focused(pid), let read = TypedRead.read(element), read.shows else { return nil }
+        self.pid = pid
+        self.element = element
+        before = read.value
+    }
+
+    /// `shows`: the field is large enough to show a line of text. Some editors give their keyboard to a field of a
+    /// point or two that they empty as they take from it, and what it holds says nothing: it is not asked twice.
+    private static func read(_ element: AXUIElement) -> (value: String, shows: Bool)? {
+        AXUIElementSetMessagingTimeout(element, 0.5)
+        var ax = AXRead()
+        let v = ax.attributes(element, [
+            kAXRoleAttribute, kAXSubroleAttribute, "AXProtectedContent", "AXNumberOfCharacters", kAXSizeAttribute,
+        ], fallback: true)
+        guard ["AXTextField", "AXTextArea", "AXComboBox"].contains(cfString(v[0]) ?? ""),
+              cfString(v[1]) != "AXSecureTextField", cfBool(v[2]) != true,
+              (v[3] as? NSNumber)?.intValue ?? 0 <= readBackLimit,
+              let value = cfString(attr(element, kAXValueAttribute as String)), value.utf16.count <= readBackLimit
+        else { return nil }
+        let size = axSize(v[4]) ?? .zero
+        return (value, size.width >= 8 && size.height >= 8)
+    }
+
+    /// Read once the text is out. A field that does not show the words yet is given 0.4 s to, unless they hold a tab,
+    /// which moves on, or a return, which can send them away: then only their being there is said.
+    func state(of text: String) -> TypedState {
+        let moves = text.contains { $0 == "\t" || $0.isNewline }
+        let until = ProcessInfo.processInfo.systemUptime + (moves ? 0 : 0.4)
+        while true {
+            guard let now = TypingTarget.focused(pid), CFEqual(now, element), let after = TypedRead.read(element)
+            else { return .unknown }
+            let state = typedState(before: before, after: after.value, text: text)
+            if state == .missing, !inputOwner.over, ProcessInfo.processInfo.systemUptime < until {
+                Thread.sleep(forTimeInterval: 0.04)
+                continue
+            }
+            return state == .missing && (moves || !after.shows) ? .unknown : state
+        }
     }
 }
 
@@ -5297,6 +5645,13 @@ private func personUses(_ pid: pid_t, keys: Bool) -> () -> Bool {
 /// and on the person's own use of that app. A tab or a return may move the keyboard to another field, which is read
 /// again after one: the app and the window stay those it started in, and nothing goes on into a password field. The
 /// reply then says why and how many characters went out.
+/// Keys and text never answer a question macOS asks of the person itself.
+private func refuseSystemQuestion(_ pid: pid_t?, _ nothing: String) throws {
+    guard let pid, protectedPointOwners.contains(bundleOf(pid) ?? "") else { return }
+    throw HelperError(code: "input_not_sent", message:
+        "\(nothing): macOS is asking a question of its own, which only the person can answer.")
+}
+
 func typeReply(_ req: Json) throws -> Json {
     try requireAccessibility()
     guard let text = req["text"] as? String else { throw HelperError(code: "bad_request", message: "text is required") }
@@ -5316,10 +5671,18 @@ func typeReply(_ req: Json) throws -> Json {
     }
     let front: [pid_t?] = pid == nil ? keyboard() : []
     let owner = pid ?? (front.last ?? nil)
+    try refuseSystemQuestion(owner, "Nothing was typed")
     escapeWatcher.start()
     let escapes = escapeWatcher.keyboardCount
     var target = owner.map { TypingTarget($0) }
+    // The words would go nowhere there, and each space would act. What follows a tab or a return is asked about then.
+    if text.prefix(while: { $0 != "\t" && !$0.isNewline }).contains(" "), target?.now.pressable == true {
+        throw HelperError(code: "input_not_sent", message:
+            "Nothing was typed: a button or box has the keyboard, not a text field, and a space would press it. Click in the field you mean first.")
+    }
     let person = owner.map { personUses($0, keys: pid != nil) }
+    let wantsRead = (req["readBack"] as? Bool) == true
+    let read = wantsRead ? owner.flatMap { TypedRead($0) } : nil
     var sent = 0, out = false, moved = false
     func stopped(_ cause: String) -> Json {
         ["done": true, "stopped": out ? "partway" : "before", "cause": cause, "typed": sent, "total": text.count]
@@ -5335,6 +5698,11 @@ func typeReply(_ req: Json) throws -> Json {
     }
     for piece in typingPieces(text) {
         if let why = cause() { return stopped(why) }
+        // A tab or a return can have moved the keyboard onto a button.
+        if moved, piece.units.contains(32), target?.now.pressable == true {
+            throw HelperError(code: "input_partial", message:
+                "Only part of the text went out: the keyboard moved to a button or box, where a space would press it. Look before the next step.")
+        }
         // For no window a tab or a return goes out as a keyboard sends it.
         let named: CGKeyCode? = pid == nil && piece.moves ? (piece.units == [9] ? 48 : 36) : nil
         let events = [true, false].compactMap { down -> CGEvent? in
@@ -5363,7 +5731,9 @@ func typeReply(_ req: Json) throws -> Json {
             moved = true
         }
     }
-    return ["done": true]
+    var reply: Json = ["done": true]
+    if wantsRead { reply["readBack"] = (read?.state(of: text) ?? .unknown).rawValue }
+    return reply
 }
 
 /// Whether an input planned as of `actionRevision`, the person's actions at the look it was planned on, is now
@@ -5411,6 +5781,7 @@ func keyReply(_ req: Json) throws -> Json {
     guard let chord = modifierKeys(pid == nil ? flags.subtracting(own) : [], held: []) else { throw unsent }
     for event in events { event.flags = pid == nil ? chord.held.union(own) : flags }
     if personTookOver(req) { return ["done": true, "stopped": "before"] }
+    try refuseSystemQuestion(pid ?? keyboardPid() ?? frontmostPid(), "The key was not sent")
     var pressed: [CGEvent] = []
     // Never leave a key down, whatever refused the next one.
     defer { for release in pressed.reversed() { inputOwner.up(release) } }
@@ -6802,6 +7173,7 @@ final class EventLog {
     private var events: [ChangeEvent] = []
     var observers: [pid_t: AXObserver] = [:]
     var known: [Int: Set<Int>] = [:]  // window id -> window ids of the app when armed
+    var activity: [Int: AppActivity] = [:]  // window id -> what its app said of itself when the marker was taken
 
     func record(kind: String, pid: pid_t) {
         cond.lock()
@@ -6867,13 +7239,55 @@ func windowIdsOf(pid: pid_t) -> Set<Int> {
     Set(listWindowEntries().filter { $0.pid == pid }.map { $0.id })
 }
 
+/// What an app says of itself beyond its changes: whether it answers at all, and whether the page that has its
+/// keyboard is loading.
+struct AppActivity {
+    var answers = true
+    var loading = false
+
+    /// Whether something started since `before`: a page that never stops loading, or an app that did not answer
+    /// before the input either, holds nobody up.
+    func busy(since before: AppActivity) -> Bool { (!answers && before.answers) || (loading && !before.loading) }
+}
+
+/// A web page that says nothing of its loading counts as loaded. A few reads, each given 0.1 s.
+func appActivity(_ pid: pid_t, window: Int) -> AppActivity {
+    var now = AppActivity()
+    let app = appElement(pid)
+    AXUIElementSetMessagingTimeout(app, 0.1)
+    var focused: CFTypeRef?
+    let status = AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &focused)
+    if status == .cannotComplete { now.answers = false }
+    // Another window's page says nothing of this one.
+    guard status == .success, let focused, CFGetTypeID(focused) == AXUIElementGetTypeID(),
+          focusedWindowId(pid: pid) == window else { return now }
+    var node = focused as! AXUIElement
+    let until = ProcessInfo.processInfo.systemUptime + 0.15
+    var ax = AXRead()
+    // The page that holds the keyboard, however deep in it the focused control is.
+    for _ in 0..<40 where ProcessInfo.processInfo.systemUptime < until {
+        AXUIElementSetMessagingTimeout(node, 0.1)
+        let v = ax.attributes(node, [kAXRoleAttribute, "AXElementBusy", "AXLoaded", kAXParentAttribute])
+        if cfString(v[0]) == "AXWebArea" {
+            now.loading = cfBool(v[1]) == true || cfBool(v[2]) == false
+            break
+        }
+        guard cfString(v[0]) != "AXWindow", let parent = v[3], CFGetTypeID(parent) == AXUIElementGetTypeID(),
+              !CFEqual(node, parent) else { break }
+        node = parent as! AXUIElement
+    }
+    return now
+}
+
 func seqReply(_ req: Json) throws -> Json {
     if let windowId = intOf(req["hwnd"]) {
         let entry = try entryFor(windowId: windowId)
         try requireAccessibility(pid: entry.pid)
         armObserver(pid: entry.pid, windowElement: axWindowElement(entry))
+        let activity = appActivity(entry.pid, window: windowId)
         eventLog.cond.lock()
         eventLog.known[windowId] = windowIdsOf(pid: entry.pid)
+        eventLog.activity[windowId] = activity
         eventLog.cond.unlock()
     }
     return ["seq": eventLog.current()]
@@ -6894,6 +7308,7 @@ func waitReply(_ req: Json) throws -> Json {
     let since = intOf(req["since"]) ?? eventLog.counter
     if eventLog.known[windowId] == nil { eventLog.known[windowId] = windowIdsOf(pid: pid) }
     let knownBefore = eventLog.known[windowId] ?? []
+    let activityBefore = eventLog.activity[windowId] ?? AppActivity()
     var first: ChangeEvent?
     var last: ChangeEvent?
     var count = 0
@@ -6921,15 +7336,19 @@ func waitReply(_ req: Json) throws -> Json {
     }
     eventLog.cond.unlock()
     let elapsed = nowMs() - started
+    // Asked without the log's lock, which the observer needs to record what the app does meanwhile.
+    let busy = appActivity(pid, window: windowId).busy(since: activityBefore)
+    var reply: Json = ["changed": false, "timedOut": true, "settledMs": Int(elapsed)]
     if let f = first, let l = last {
         let now = windowIdsOf(pid: pid)
         let fresh = now.subtracting(knownBefore).sorted()
-        return [
+        reply = [
             "changed": true, "settled": settled, "firstEventMs": Int(f.at - started), "settledMs": Int(max(0, l.at - started)),
             "events": count, "newWindows": fresh,
         ]
     }
-    return ["changed": false, "timedOut": true, "settledMs": Int(elapsed)]
+    if busy { reply["busy"] = true }
+    return reply
 }
 
 // MARK: - Self check
@@ -8633,7 +9052,8 @@ func dispatchNow(_ cmd: String, _ req: Json) throws -> Json {
     case "locate_app_icon": return try locateAppIconReply(req)
     case "press_app_icon": return try pressAppIconReply(req)
     case "permissions": return permissionsReply(prompt: (req["prompt"] as? Bool) == true)
-    case "windows": return try windowsReply(surfaces: (req["surfaces"] as? Bool) == true)
+    case "windows":
+        return try windowsReply(surfaces: (req["surfaces"] as? Bool) == true, away: (req["away"] as? Bool) == true)
     case "displays": return displaysReply()
     case "presence": return presenceReply()
     case "answer_card": return answerCardReply(req)

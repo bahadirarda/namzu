@@ -48,6 +48,8 @@ export function SideChatPanel({
 	active,
 	onSend,
 	onClose,
+	inputHeldRef,
+	onInputHeldChange,
 }: {
 	state: SideChatState
 	columns: number
@@ -55,6 +57,9 @@ export function SideChatPanel({
 	active: boolean
 	onSend: (text: string) => void
 	onClose: () => void
+	/** As the message box's: a card waits while this box holds something unsent. */
+	inputHeldRef?: { current: (() => boolean) | null }
+	onInputHeldChange?: (held: boolean) => void
 }) {
 	const lines = sideChatLines(state.messages, columns)
 	const [offset, setOffset] = useState(0)
@@ -87,6 +92,8 @@ export function SideChatPanel({
 			)}
 			<Composer
 				plainText
+				{...(inputHeldRef ? { inputHeldRef } : {})}
+				{...(onInputHeldChange ? { onInputHeldChange } : {})}
 				hidden={!active}
 				disabled={state.pending}
 				history={state.messages.filter(({ role }) => role === 'user').map(({ text }) => text)}

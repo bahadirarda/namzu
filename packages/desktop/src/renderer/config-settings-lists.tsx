@@ -46,10 +46,12 @@ import {
 } from '../shared/config-settings-values.js'
 import type { DesktopApi } from '../shared/protocol.js'
 import type { ApprovalRuleDraft } from './approval-card-model.js'
+import { ROUTING_STRATEGIES, defaultChoices } from './config-settings-model.js'
 import { DialogField, SettingsDialog } from './settings-dialog.js'
 import { Switch } from './settings-row.js'
 import { NEW_SKILL_EVENT, SKILLS_CHANGED_EVENT } from './skill-create.js'
 import { Button } from './ui/button.js'
+import { FieldSelect } from './ui/field-select.js'
 import { useUnsavedWork } from './unsaved-work.js'
 import { saveRefusalText } from './use-config-settings.js'
 import type { ConfigSettingsControls, ModelChoiceGroup } from './use-config-settings.js'
@@ -174,30 +176,24 @@ export function KeyPicker({
 	// A saved `Ctrl+B` or `ctrl + b` is the same key as `ctrl+b`.
 	const saved = typeof value === 'string' ? value.trim().toLowerCase().replaceAll(' ', '') : ''
 	const known = control.options.some((option) => option.value === saved)
+	const shown = set && known ? saved : set && saved !== '' ? OFFERED_NOT : ''
 	return (
-		<select
-			className="settings-config-input"
-			aria-label={descriptor.label}
-			value={set && known ? saved : set && saved !== '' ? OFFERED_NOT : ''}
-			onChange={(event) =>
-				void config.change(
-					descriptor.path,
-					event.target.value === '' ? undefined : event.target.value,
-				)
-			}
+		<FieldSelect
+			label={descriptor.label}
+			value={shown}
+			onChange={(next) => void config.change(descriptor.path, next === '' ? undefined : next)}
 		>
-			<option value="">{defaultText ? `Default · ${defaultText}` : 'Default'}</option>
 			{set && !known && saved !== '' && (
 				<option value={OFFERED_NOT} disabled>
 					{`${saved} (saved, not offered here)`}
 				</option>
 			)}
-			{control.options.map((option) => (
-				<option key={option.value} value={option.value}>
+			{defaultChoices(control.options, defaultText, shown).map((option) => (
+				<option key={option.value} value={option.value} data-default={option.isDefault}>
 					{option.label}
 				</option>
 			))}
-		</select>
+		</FieldSelect>
 	)
 }
 
@@ -227,27 +223,26 @@ export function LevelsEditor({
 						{entry.label}
 						{entry.help && <span className="settings-config-help">{entry.help}</span>}
 					</span>
-					<select
-						className="settings-config-input"
-						aria-label={entry.label}
+					<FieldSelect
+						label={entry.label}
 						value={held[entry.value] ?? ''}
-						onChange={(event) => {
-							const next = levelsValue(
-								{ ...held, [entry.value]: event.target.value },
-								descriptor.default,
-							)
+						onChange={(picked) => {
+							const next = levelsValue({ ...held, [entry.value]: picked }, descriptor.default)
 							void (next === undefined
 								? config.change(descriptor.path)
 								: config.change(descriptor.path, next))
 						}}
 					>
 						{control.levels.map((level) => (
-							<option key={level.value} value={level.value}>
+							<option
+								key={level.value}
+								value={level.value}
+								data-default={defaults[entry.value] === level.value}
+							>
 								{level.label}
-								{defaults[entry.value] === level.value ? ' (default)' : ''}
 							</option>
 						))}
-					</select>
+					</FieldSelect>
 				</li>
 			))}
 		</ul>
@@ -851,7 +846,10 @@ export function ModelInput({
 	config,
 	onChange,
 	onCommit,
+	unsaved,
 }: {
+	/** What is typed was refused and is still here: closing asks before it is dropped. */
+	unsaved?: boolean
 	label: string
 	value: string
 	placeholder?: string
@@ -872,6 +870,7 @@ export function ModelInput({
 				className={className ?? 'settings-config-input settings-config-wide'}
 				aria-label={label}
 				value={value}
+				data-unsaved={unsaved || undefined}
 				placeholder={placeholder ?? ''}
 				spellCheck={false}
 				autoComplete="off"
@@ -918,8 +917,9 @@ export function ModelSetting({
 	useUnsavedWork(draft !== undefined && draft.trim() !== saved, 'An unsaved setting')
 	const commit = async () => {
 		if (draft === undefined || draft.trim() === saved) return setDraft(undefined)
+		const submitted = draft
 		const ok = await config.change(descriptor.path, draft.trim() === '' ? undefined : draft.trim())
-		if (ok) setDraft(undefined)
+		if (ok) setDraft((now) => (now === submitted ? undefined : now))
 	}
 	return (
 		<ModelInput
@@ -928,6 +928,9 @@ export function ModelSetting({
 			placeholder={control.placeholder}
 			extra={control.presets}
 			config={config}
+			unsaved={
+				draft !== undefined && draft.trim() !== saved && Boolean(config.errors[descriptor.path])
+			}
 			onChange={setDraft}
 			onCommit={() => void commit()}
 		/>
@@ -954,12 +957,6 @@ function FormLine({
 		</li>
 	)
 }
-
-const STRATEGIES: readonly ConfigSettingOption[] = [
-	{ value: '', label: 'Default · two yes or no questions' },
-	{ value: 'yesno', label: 'Two yes or no questions' },
-	{ value: 'score', label: 'One rating' },
-]
 
 /**
  * The routing table as a form. Nothing is saved until Save, so a half-filled form never reaches
@@ -1010,7 +1007,7 @@ export function RoutingEditor({
 		</FormLine>
 	)
 	return (
-		<div className="settings-config-list">
+		<div className="settings-config-list" data-unsaved={dirty || undefined}>
 			<ul className="settings-config-levels">
 				{field(
 					'Default model',
@@ -1021,18 +1018,18 @@ export function RoutingEditor({
 				{field('Fast model', 'For short questions and one-step tasks.', 'fast', 'Not used')}
 				{field('Large model', 'For long, many-step work.', 'big', 'Not used')}
 				<FormLine name="How a task is sized">
-					<select
-						className="settings-config-input settings-config-model"
-						aria-label="How a task is sized"
+					<FieldSelect
+						className="settings-config-model"
+						label="How a task is sized"
 						value={form.strategy}
-						onChange={(event) => edit({ strategy: event.target.value })}
+						onChange={(next) => edit({ strategy: next })}
 					>
-						{STRATEGIES.map((option) => (
-							<option key={option.value} value={option.value}>
+						{defaultChoices(ROUTING_STRATEGIES, 'yesno', form.strategy).map((option) => (
+							<option key={option.value} value={option.value} data-default={option.isDefault}>
 								{option.label}
 							</option>
 						))}
-					</select>
+					</FieldSelect>
 				</FormLine>
 				<FormLine name="Time to decide" help="Longest wait before the default model is used.">
 					<span className="settings-config-field">
@@ -1095,8 +1092,11 @@ export function AutoModeEditor({
 		next === undefined ? config.change(descriptor.path) : config.change(descriptor.path, next)
 	const commitModel = async () => {
 		if (model === undefined || model.trim() === savedModel) return setModel(undefined)
-		const next = autoModeSet(value, { model: model.trim() === '' ? undefined : model.trim() })
-		if (await save(next)) setModel(undefined)
+		const next = autoModeSet(value, {
+			model: model.trim() === '' ? undefined : model.trim(),
+		})
+		const submitted = model
+		if (await save(next)) setModel((now) => (now === submitted ? undefined : now))
 	}
 	return (
 		<div className="settings-config-list">
@@ -1106,9 +1106,19 @@ export function AutoModeEditor({
 						label="Reviewer model"
 						value={model ?? savedModel}
 						placeholder="provider/model"
-						extra={[{ value: SMALL_MODEL_WORD, label: 'The small model (cheaper, for side jobs)' }]}
+						extra={[
+							{
+								value: SMALL_MODEL_WORD,
+								label: 'The small model (cheaper, for side jobs)',
+							},
+						]}
 						className="settings-config-input settings-config-model"
 						config={config}
+						unsaved={
+							model !== undefined &&
+							model.trim() !== savedModel &&
+							Boolean(config.errors[descriptor.path])
+						}
 						onChange={setModel}
 						onCommit={() => void commitModel()}
 					/>
@@ -1170,18 +1180,18 @@ function RuleLine({
 		<li>
 			<span className="settings-config-item">{name}</span>
 			<span className="settings-config-field">
-				<select
-					className="settings-config-input settings-config-answer"
-					aria-label={`Answer for ${label}`}
+				<FieldSelect
+					className="settings-config-answer"
+					label={`Answer for ${label}`}
 					value={answer}
-					onChange={(event) => onAnswer(event.target.value)}
+					onChange={(next) => onAnswer(next)}
 				>
 					{options.map((option) => (
 						<option key={option.value} value={option.value}>
 							{option.label}
 						</option>
 					))}
-				</select>
+				</FieldSelect>
 				<Button variant="ghost-muted" size="xs" aria-label={`Remove ${label}`} onClick={onRemove}>
 					Remove
 				</Button>
@@ -1290,6 +1300,9 @@ export function PermissionRulesEditor({
 					onSubmit={() => void add()}
 					onCancel={() => {
 						setLocal('')
+						setTool('')
+						setPattern('')
+						setEffect('ask')
 						setAdding(false)
 					}}
 					returnFocus={() => opener.current}
@@ -1317,18 +1330,18 @@ export function PermissionRulesEditor({
 						/>
 					</DialogField>
 					<DialogField label="Answer">
-						<select
-							className="settings-config-input settings-config-answer"
-							aria-label="Add a rule: answer"
+						<FieldSelect
+							className="settings-config-answer"
+							label="Add a rule: answer"
 							value={effect}
-							onChange={(event) => setEffect(event.target.value)}
+							onChange={(next) => setEffect(next)}
 						>
 							{control.effects.map((option) => (
 								<option key={option.value} value={option.value}>
 									{option.label}
 								</option>
 							))}
-						</select>
+						</FieldSelect>
 					</DialogField>
 				</SettingsDialog>
 			)}
@@ -1372,7 +1385,10 @@ export function ApprovalPermissionRuleEditor({
 	const change = useCallback(
 		(token?: string) =>
 			save(
-				{ path: 'permissions', addPermissionRule: { tool: draft.tool, pattern: draft.pattern } },
+				{
+					path: 'permissions',
+					addPermissionRule: { tool: draft.tool, pattern: draft.pattern },
+				},
 				token,
 			),
 		[save, draft.tool, draft.pattern],
@@ -1554,6 +1570,9 @@ export function PermissionChecksEditor({
 					onSubmit={() => void add()}
 					onCancel={() => {
 						setLocal('')
+						setTool('')
+						setInput('')
+						setExpect('deny')
 						setAdding(false)
 					}}
 					returnFocus={() => opener.current}
@@ -1585,18 +1604,18 @@ export function PermissionChecksEditor({
 						/>
 					</DialogField>
 					<DialogField label="Expected answer">
-						<select
-							className="settings-config-input settings-config-answer"
-							aria-label="Add a check: expected answer"
+						<FieldSelect
+							className="settings-config-answer"
+							label="Add a check: expected answer"
 							value={expect}
-							onChange={(event) => setExpect(event.target.value)}
+							onChange={(next) => setExpect(next)}
 						>
 							{control.effects.map((option) => (
 								<option key={option.value} value={option.value}>
 									{option.label}
 								</option>
 							))}
-						</select>
+						</FieldSelect>
 					</DialogField>
 				</SettingsDialog>
 			)}
@@ -1627,7 +1646,6 @@ export function SitesEditor({
 	const [adding, setAdding] = useState(false)
 	const [busy, setBusy] = useState(false)
 	const opener = useRef<HTMLButtonElement>(null)
-	const labelOf = (id: string) => control.levels.find((l) => l.value === id)?.label ?? id
 	const save = async (next: typeof sites, nextOther: string): Promise<boolean> => {
 		const built = sitesValue(next, nextOther)
 		if ('error' in built) {
@@ -1679,19 +1697,22 @@ export function SitesEditor({
 					<span className="settings-config-item settings-config-name">Every other site</span>
 					{/* No Remove on this line: its answer still sits in the answer column above. */}
 					<span className="settings-config-field settings-config-field-fixed">
-						<select
-							className="settings-config-input settings-config-answer"
-							aria-label="Level for every other site"
+						<FieldSelect
+							className="settings-config-answer"
+							label="Level for every other site"
 							value={other}
-							onChange={(event) => void save(sites, event.target.value)}
+							onChange={(next) => void save(sites, next)}
 						>
-							<option value="">{`Default · ${labelOf(control.defaultLevel)}`}</option>
+							{/* Chosen "ask" is kept in every mode; with nothing chosen, bypass answers it. */}
+							<option value="" data-default>
+								{`${control.levels.find((level) => level.value === control.defaultLevel)?.label ?? 'Ask'}, except in bypass mode`}
+							</option>
 							{control.levels.map((option) => (
 								<option key={option.value} value={option.value}>
 									{option.label}
 								</option>
 							))}
-						</select>
+						</FieldSelect>
 					</span>
 				</li>
 			</ul>
@@ -1721,6 +1742,7 @@ export function SitesEditor({
 					onSubmit={() => void add()}
 					onCancel={() => {
 						setLocal('')
+						setSite('')
 						setAdding(false)
 					}}
 					returnFocus={() => opener.current}
@@ -1737,18 +1759,18 @@ export function SitesEditor({
 						/>
 					</DialogField>
 					<DialogField label="Level">
-						<select
-							className="settings-config-input settings-config-answer"
-							aria-label="Add a site: level"
+						<FieldSelect
+							className="settings-config-answer"
+							label="Add a site: level"
 							value={level}
-							onChange={(event) => setLevel(event.target.value)}
+							onChange={(next) => setLevel(next)}
 						>
 							{control.levels.map((option) => (
 								<option key={option.value} value={option.value}>
 									{option.label}
 								</option>
 							))}
-						</select>
+						</FieldSelect>
 					</DialogField>
 				</SettingsDialog>
 			)}

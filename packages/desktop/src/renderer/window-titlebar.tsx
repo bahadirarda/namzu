@@ -51,9 +51,11 @@ export function WindowTitlebar({
 	onToggleSidebar,
 	sidebarExpanded,
 	waitingUnseen = false,
+	sidebarNotice,
 	onOpenProject,
 	onCreateProject,
 	onNewConversation,
+	onNewWindow,
 	newConversationDisabled = false,
 	update,
 	onError,
@@ -67,9 +69,12 @@ export function WindowTitlebar({
 	sidebarExpanded: boolean
 	/** A conversation in the hidden sidebar is waiting for the person. */
 	waitingUnseen?: boolean
+	/** What else in the hidden sidebar wants the person: its update, or a scheduled task. */
+	sidebarNotice?: string
 	onOpenProject: () => void
 	onCreateProject?: () => void
 	onNewConversation: () => void
+	onNewWindow: () => void
 	newConversationDisabled?: boolean
 	/** The app's update, for the menu's one row about it. */
 	update?: MenuUpdate
@@ -80,9 +85,9 @@ export function WindowTitlebar({
 	const sidebarKeys = commandHint('toggle-sidebar', mac, shortcuts)
 	const backKeys = commandHint('history-back', mac, shortcuts)
 	const forwardKeys = commandHint('history-forward', mac, shortcuts)
-	const sidebarLabel = waitingUnseen
-		? 'Toggle sidebar, a conversation is waiting for you'
-		: 'Toggle sidebar'
+	const sidebarMark =
+		sidebarNotice ?? (waitingUnseen ? 'a conversation is waiting for you' : undefined)
+	const sidebarLabel = sidebarMark ? `Toggle sidebar, ${sidebarMark}` : 'Toggle sidebar'
 	const [chrome, setChrome] = useState<WindowChrome>(() => ({
 		platform: guessChromePlatform(typeof navigator === 'undefined' ? '' : navigator.platform),
 		height: 36,
@@ -135,6 +140,7 @@ export function WindowTitlebar({
 						onOpenProject={onOpenProject}
 						onCreateProject={onCreateProject}
 						onNewConversation={onNewConversation}
+						onNewWindow={onNewWindow}
 						newConversationDisabled={newConversationDisabled}
 						update={update}
 						onError={onError}
@@ -147,11 +153,12 @@ export function WindowTitlebar({
 					aria-label={sidebarLabel}
 					title={sidebarKeys ? `${sidebarLabel} · ${sidebarKeys}` : sidebarLabel}
 					aria-controls="namzu-sidebar"
+					data-sidebar-toggle
 					aria-expanded={sidebarExpanded}
 					onClick={onToggleSidebar}
 				>
 					<PanelLeftIcon aria-hidden="true" />
-					{waitingUnseen && <span className="window-titlebar-waiting" aria-hidden="true" />}
+					{sidebarMark && <span className="window-titlebar-waiting" aria-hidden="true" />}
 				</Button>
 				<Button
 					variant="ghost-muted"
@@ -240,6 +247,7 @@ function ApplicationMenu({
 	onOpenProject,
 	onCreateProject,
 	onNewConversation,
+	onNewWindow,
 	newConversationDisabled,
 	update,
 	onError,
@@ -248,6 +256,7 @@ function ApplicationMenu({
 	onOpenProject: () => void
 	onCreateProject?: () => void
 	onNewConversation: () => void
+	onNewWindow: () => void
 	newConversationDisabled: boolean
 	update?: MenuUpdate
 	onError: (message: string) => void
@@ -328,6 +337,8 @@ function ApplicationMenu({
 	const shortcuts = useCommandShortcuts()
 	const newKeys = commandHint('new-conversation', mac, shortcuts)
 	const openKeys = commandHint('open-project', mac, shortcuts)
+	const windowKeys = commandHint('new-window', mac, shortcuts)
+	const closeWindowKeys = commandHint('close-window', mac, shortcuts)
 	const file: ReactNode = (
 		<>
 			<Menu.Item
@@ -338,6 +349,14 @@ function ApplicationMenu({
 				<span>New conversation</span>
 				{newKeys && <kbd>{acceleratorLabel(newKeys, mac)}</kbd>}
 			</Menu.Item>
+			<Menu.Item
+				className="window-titlebar-item"
+				onClick={() => run(onNewWindow)}
+				disabled={newConversationDisabled}
+			>
+				<span>New window</span>
+				{windowKeys && <kbd>{acceleratorLabel(windowKeys, mac)}</kbd>}
+			</Menu.Item>
 			{onCreateProject && (
 				<Menu.Item className="window-titlebar-item" onClick={() => run(onCreateProject)}>
 					<span>{NEW_PROJECT_LABEL}</span>
@@ -346,6 +365,11 @@ function ApplicationMenu({
 			<Menu.Item className="window-titlebar-item" onClick={() => run(onOpenProject)}>
 				<span>{USE_EXISTING_FOLDER_LABEL}</span>
 				{openKeys && <kbd>{acceleratorLabel(openKeys, mac)}</kbd>}
+			</Menu.Item>
+			<Menu.Separator className="window-titlebar-separator" />
+			<Menu.Item className="window-titlebar-item" onClick={() => window.close()}>
+				<span>Close window</span>
+				{closeWindowKeys && <kbd>{acceleratorLabel(closeWindowKeys, mac)}</kbd>}
 			</Menu.Item>
 		</>
 	)

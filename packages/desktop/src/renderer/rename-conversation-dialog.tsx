@@ -81,7 +81,7 @@ export function RenameConversationDialog({
 								ref={field}
 								type="text"
 								aria-label={fieldLabel}
-								className="mt-4 h-9 w-full rounded-lg border border-input bg-background px-3 text-sm outline-hidden"
+								className="mt-4 h-7 w-full rounded-lg border border-input bg-background px-3 text-sm outline-hidden"
 								value={value}
 								maxLength={maxLength}
 								disabled={pending}

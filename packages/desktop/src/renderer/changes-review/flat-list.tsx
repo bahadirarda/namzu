@@ -1,5 +1,5 @@
 import { formatLineCount } from '../changes-totals.js'
-import type { ReviewFile } from './model.js'
+import { type ReviewFile, saysBinary } from './model.js'
 
 const baseName = (path: string) => path.split('/').pop() || path
 const dirName = (path: string) => path.split('/').slice(0, -1).join('/')
@@ -52,7 +52,7 @@ export function FlatFileList({
 							{names.get(file.path) !== baseName(file.path) && (
 								<span className="changes-flat-folder">{dirName(file.path)}</span>
 							)}
-							{file.status === 'binary' || file.binary ? (
+							{saysBinary(file) ? (
 								<span className="changes-tree-note">binary</span>
 							) : (
 								<span className="changes-tree-counts">

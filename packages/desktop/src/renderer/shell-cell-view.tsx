@@ -18,6 +18,7 @@ import {
 import { useOutputFollow } from './task-output.js'
 import { OutputText } from './tool-output-view.js'
 import { plainTerminalText } from './tool-output.js'
+import { useTranscriptDetail } from './transcript-detail.js'
 import { Button } from './ui/button.js'
 import './shell-cell.css'
 
@@ -73,7 +74,10 @@ export function ShellCell({
 	/** A step opened as input and output: the command box, the exit code line, then everything it printed. */
 	structured?: boolean
 }) {
-	const [expanded, setExpanded] = useState(initiallyExpanded)
+	// The person's own Show more or Show less; untouched, the most detailed view level shows it all.
+	const [chosen, setExpanded] = useState<boolean>()
+	const everything = useTranscriptDetail() === 'everything'
+	const expanded = chosen ?? (initiallyExpanded || everything)
 	const [saved, setSaved] = useState(false)
 	const read = useContext(ActivityActionsContext)?.readSavedOutput
 	const scroll = useOutputFollow(output?.sequence, output !== undefined)
@@ -83,16 +87,25 @@ export function ShellCell({
 	const jobs = useContext(BackgroundJobsContext)
 	const job = cell.jobId && jobs?.known ? jobs.jobs.find((row) => row.id === cell.jobId) : undefined
 	const shown = structured || expanded
-	const shownRows = output ? liveShellRows(output) : shellCellRows(cell, shown, job)
+	// What history did not keep in the row may still be read from the saved output.
+	const readable = !output && (shellOutputClipped(cell) || cell.unsaved) && read && turnId && callId
+	const elsewhere = Boolean(cell.unsaved && readable)
+	const shownRows = output
+		? liveShellRows(output)
+		: shellCellRows(elsewhere ? { ...cell, unsaved: undefined } : cell, shown, job)
 	// A stream ends with a newline; its empty last line is not a line of output.
 	const trimmed = [...shownRows.lines]
 	while (structured && trimmed.length > 0 && trimmed[trimmed.length - 1]?.text.trim() === '')
 		trimmed.pop()
 	const rows = { ...shownRows, lines: trimmed }
-	const canFold = !output && !structured && (rows.hidden > 0 || expanded)
+	// Only a preview that leaves lines out has something to open and close.
+	const canFold = !output && !structured && shellCellRows(cell, false, job).hidden > 0
 	// With a code of its own the output stays one colour: the code says it failed, a traceback is just text.
 	const exitLine = structured && cell.exitCode !== undefined
-	const note = exitLine && rows.note === cell.status ? undefined : rows.note
+	const note =
+		(exitLine && rows.note === cell.status) || (elsewhere && rows.note === '(No output)')
+			? undefined
+			: rows.note
 	const clipped = shellOutputClipped(cell)
 	const visible = rows.lines
 		.filter((line) => line.tone !== 'gap')
@@ -118,7 +131,7 @@ export function ShellCell({
 			)}
 		</>
 	)
-	const canRead = !output && clipped && read && turnId && callId
+	const canRead = readable
 	return (
 		<div
 			className="shell-cell"

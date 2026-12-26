@@ -222,31 +222,36 @@
 }
 .normal-transcript .activity-text {
 	display: inline-flex;
+	flex-wrap: wrap;
+	align-items: center;
+	column-gap: 0.3em;
+	min-width: 0;
+}
+.normal-transcript .activity-words {
+	display: inline-flex;
 	align-items: center;
 	gap: 0.3em;
 	min-width: 0;
+	max-width: 100%;
 }
-/* The words stay on one line and give way first; the time, the counts, the flags and the chevron
-   stay whole. Words that do not fit fade at their end (the full words are in the line's name). */
-.normal-transcript .activity-text > :not(.transcript-phase-label, .activity-flags),
+/* The words stay on one line and are the only thing that gives way, with an ellipsis (the full words
+   are in the line's name); the time, the counts, the flags and the chevron stay whole. Flags that do
+   not fit beside the words go under them. */
+.normal-transcript .activity-words > :not(.transcript-phase-label),
 .normal-transcript .activity-trigger > .fold-chevron {
 	flex: none;
 	white-space: nowrap;
 }
-.normal-transcript .activity-text > .transcript-phase-label {
-	/* So much more than the flags that they keep one line until the words are all but gone. */
-	flex: 0 1000 auto;
+.normal-transcript .activity-words > .transcript-phase-label {
+	flex: 0 1 auto;
+	grid-template-columns: minmax(0, 1fr);
 	min-width: 48px;
-	overflow: hidden;
 }
 .normal-transcript .activity-text .transcript-phase-text {
+	min-width: 0;
+	overflow: hidden;
 	white-space: nowrap;
-}
-.normal-transcript .activity-text > .transcript-phase-label[data-cut] {
-	mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
-}
-.normal-transcript .activity-text > .transcript-phase-label[data-cut]:dir(rtl) {
-	mask-image: linear-gradient(to left, #000 calc(100% - 24px), transparent);
+	text-overflow: ellipsis;
 }
 .normal-transcript .activity-entries {
 	margin-left: 0;
@@ -319,6 +324,45 @@
 	min-height: var(--turn-block-row);
 	padding: 8px 12px;
 }
+/* A thought among the steps of a card is a cell of it, and the calls of one repeated row are listed in
+   the card that holds it, not in a card of their own. */
+.normal-transcript .tool-group-entries[data-card] > .reasoning {
+	padding: 8px 12px;
+}
+.normal-transcript .tool-group-entries[data-card] .tool-repeat .tool-group-entries[data-card] {
+	margin: 0;
+	padding-inline-start: 12px;
+	border-radius: 0;
+	box-shadow: none;
+}
+/* A running row's words carry the shimmer of its label, so they keep no colour of their own. */
+@media (prefers-reduced-motion: no-preference) {
+	:root:not([data-motion="reduce"])
+		.normal-transcript:not([data-waiting])
+		.activity-block
+		.tool.active:not(.waiting)
+		> .tool-trigger
+		.tool-label
+		:is(.tool-main, .tool-verb) {
+		color: inherit;
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	:root[data-motion="full"]
+		.normal-transcript:not([data-waiting])
+		.activity-block
+		.tool.active:not(.waiting)
+		> .tool-trigger
+		.tool-label
+		:is(.tool-main, .tool-verb) {
+		color: inherit;
+	}
+}
+/* The count and a line's time stand a space after the words they follow. */
+.normal-transcript .tool-repeat .tool-tail,
+.normal-transcript .tool-label .turn-activity-elapsed {
+	margin-inline-start: 0.35em;
+}
 @media (forced-colors: active) {
 	.normal-transcript .tool-group-entries[data-card] {
 		border: 1px solid CanvasText;
@@ -346,8 +390,14 @@
 	border: 0;
 }
 .normal-transcript a.message-link {
-	text-decoration: underline;
-	text-underline-offset: 2px;
+	text-decoration-line: underline;
+	text-decoration-thickness: 1px;
+	text-underline-offset: 3px;
+	text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
+	transition: text-decoration-color 60ms;
+}
+.normal-transcript a.message-link:is(:hover, :focus-visible) {
+	text-decoration-color: currentColor;
 }
 .normal-transcript a.message-link:focus-visible {
 	background-color: var(--focus-tint);
@@ -359,16 +409,19 @@
 .normal-transcript .transcript-phase-text {
 	grid-area: 1 / 1;
 }
-.normal-transcript .working-label {
+/* The words of the running work shimmer; nothing does while the person is awaited. */
+.normal-transcript .tool.waiting > .tool-trigger .tool-label,
+.normal-transcript[data-waiting] .working-label,
+.normal-transcript[data-waiting] .tool.active > .tool-trigger .tool-label,
+.normal-transcript[data-waiting] .activity-trigger[data-shimmer] .transcript-phase-text {
 	background: none;
 	color: var(--muted-foreground);
 	animation: none;
 }
-/* The current action shimmers; one waiting for a decision holds still. */
-.normal-transcript .tool.waiting > .tool-trigger .tool-label {
-	background: none;
-	color: var(--muted-foreground);
-	animation: none;
+.normal-transcript .tool.waiting > .tool-trigger > .tool-status,
+.normal-transcript .tool.waiting .tool-waiting-word,
+.normal-transcript .tool.waiting[data-waiting-said] .tool-verb {
+	color: var(--warning-foreground);
 }
 .normal-transcript [data-slot="collapsible-panel"] {
 	transition-duration: var(--transcript-fold-duration);
@@ -460,8 +513,19 @@
 .normal-transcript .working[data-words] .working-elapsed {
 	margin-inline-start: calc(0.3em - var(--turn-mark-gap));
 }
-.normal-transcript .working[data-words] .working-elapsed::before {
+.normal-transcript .working[data-words] .working-elapsed:not(.working-written)::before {
 	content: "· ";
+}
+/* A wait for the provider says why, which try and when: it wraps rather than being cut. */
+.normal-transcript .working.working-wait {
+	height: auto;
+	min-height: var(--turn-row-height);
+}
+.normal-transcript .working.working-wait .working-label {
+	min-width: 0;
+}
+.normal-transcript .working .working-written {
+	font-variant-numeric: tabular-nums;
 }
 .normal-transcript .working:not([data-words]) .working-label {
 	display: none;

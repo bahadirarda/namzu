@@ -18,6 +18,7 @@ export type BrowserObserveActionName =
 	| 'value'
 	| 'read_console'
 	| 'read_network'
+	| 'resize'
 
 /** Every action the `browser_act` tool (change the page) can ask for. */
 export type BrowserActActionName =
@@ -29,6 +30,7 @@ export type BrowserActActionName =
 	| 'hover'
 	| 'upload'
 	| 'dialog'
+	| 'drag'
 
 export type BrowserActionName = BrowserObserveActionName | BrowserActActionName
 
@@ -59,6 +61,18 @@ export interface BrowserCapabilities {
 	 */
 	readonly pageLog?: boolean
 	/**
+	 * The host takes `click` with `coordinate` or `button`, and `drag`. A coordinate is a pixel of
+	 * the latest screenshot it returned of the visible part of the tab, and the host refuses it once
+	 * the page has loaded, moved or scrolled since. Absent: none of the three is offered.
+	 */
+	readonly pointer?: boolean
+	/**
+	 * The host drives an app's pane and can read and use the tabs the person opened there. The
+	 * reading calls then take `tab` and `origin`, and an act that sends, deletes or pays says so in
+	 * `effect`, which the person is asked about.
+	 */
+	readonly personTabs?: boolean
+	/**
 	 * Exact action subset when known. Absent: every action whose broad flag
 	 * above allows it. Actions outside the subset are removed from the model
 	 * schema and refused before the host is called.
@@ -69,6 +83,8 @@ export interface BrowserCapabilities {
 	 * Absent: {@link BROWSER_SNAPSHOT_MAX_CHARS}.
 	 */
 	readonly snapshotMaxChars?: number
+	/** The host takes `resize`: the size a page of the agent's is laid out at, and light or dark. */
+	readonly viewport?: boolean
 	/**
 	 * Why the browser cannot be used at all — the engine is not installed,
 	 * the profile is missing. Present, both tools stay mounted, say this in
@@ -99,12 +115,28 @@ export const BROWSER_FILL_FORM_MAX_FIELDS = 20
  * canonicalised by the tool (see `canonicalizeBrowserUrl`): only http, https
  * or `about:blank`, no credentials, never a cloud metadata address.
  */
+/**
+ * The tab a call is on. Absent means the tab the host takes the call to mean: its active one, or,
+ * over a pane whose person's tabs it can read, the tab in front there.
+ */
+export interface BrowserTabTarget {
+	readonly tab?: string
+}
+
+/**
+ * The tab a reading call is on, and the origin it expects there. A tab the person opened is read
+ * only with its origin named, which is what permission for the read is given for.
+ */
+export interface BrowserReadTarget extends BrowserTabTarget {
+	readonly origin?: string
+}
+
 export type BrowserObserveAction =
-	| { readonly action: 'navigate'; readonly url: string }
-	| { readonly action: 'back' }
-	| { readonly action: 'forward' }
-	| { readonly action: 'reload' }
-	| {
+	| ({ readonly action: 'navigate'; readonly url: string } & BrowserTabTarget)
+	| ({ readonly action: 'back' } & BrowserTabTarget)
+	| ({ readonly action: 'forward' } & BrowserTabTarget)
+	| ({ readonly action: 'reload' } & BrowserTabTarget)
+	| ({
 			readonly action: 'snapshot'
 			readonly ref?: string
 			readonly cursor?: string
@@ -119,24 +151,39 @@ export type BrowserObserveAction =
 			readonly query?: string
 			/** Find: only elements of this ARIA role; with `query`, the role and the name both must match. */
 			readonly role?: string
-	  }
-	| { readonly action: 'screenshot'; readonly ref?: string; readonly fullPage?: boolean }
-	| {
+	  } & BrowserReadTarget)
+	| ({
+			readonly action: 'screenshot'
+			readonly ref?: string
+			readonly fullPage?: boolean
+	  } & BrowserReadTarget)
+	| ({
 			readonly action: 'scroll'
 			readonly direction: BrowserScrollDirection
 			readonly ref?: string
 			/** Screens to scroll; the host's default when absent. */
 			readonly amount?: number
-	  }
-	| {
+	  } & BrowserTabTarget)
+	| ({
 			readonly action: 'wait_for'
 			readonly text?: string
 			readonly textGone?: string
 			readonly timeMs?: number
 			/** Wait until the page is quiet: no DOM change and no request in flight for a short window. */
 			readonly stable?: boolean
-	  }
-	| {
+	  } & BrowserReadTarget)
+	| ({
+			/**
+			 * Lay the page out at a size of its own, and as light or dark. It holds for the tab across
+			 * reloads until changed. A host refuses it on a tab a person opened.
+			 */
+			readonly action: 'resize'
+			/** The size in CSS pixels, or `own` for the browser's own. Absent: as it is. */
+			readonly size?: { readonly width: number; readonly height: number } | 'own'
+			/** What `prefers-color-scheme` answers. Absent: as it is. */
+			readonly colorScheme?: 'light' | 'dark'
+	  } & BrowserTabTarget)
+	| ({
 			/**
 			 * What the active tab's page logged (`read_console`), or the requests
 			 * it made (`read_network`), since it loaded.
@@ -144,12 +191,12 @@ export type BrowserObserveAction =
 			readonly action: 'read_console' | 'read_network'
 			/** Only entries containing this (case-insensitive). */
 			readonly query?: string
-	  }
-	| {
+	  } & BrowserReadTarget)
+	| ({
 			/** Read one element's current value and state, without a snapshot. */
 			readonly action: 'value'
 			readonly ref: string
-	  }
+	  } & BrowserReadTarget)
 	| {
 			readonly action: 'tabs'
 			readonly op: BrowserTabsOp
@@ -187,9 +234,29 @@ export interface BrowserTarget {
 	readonly text?: string
 }
 
+/** A point of a screenshot, `[x, y]` in its pixels from the top left. */
+export type BrowserPoint = readonly [x: number, y: number]
+
 /** The change a `browser_act` call makes. */
 export type BrowserActOperation =
-	| ({ readonly action: 'click'; readonly doubleClick?: boolean } & BrowserTarget)
+	| ({
+			readonly action: 'click'
+			readonly doubleClick?: boolean
+			/** `right` opens what the page shows on a right click. Absent: the left button. */
+			readonly button?: 'left' | 'right'
+			/** In place of the other target forms: the point clicked. */
+			readonly coordinate?: BrowserPoint
+	  } & BrowserTarget)
+	| {
+			/** Press at the start, move, release at the end. */
+			readonly action: 'drag'
+			/** The start: a ref, or `coordinate`. Exactly one. */
+			readonly ref?: string
+			readonly coordinate?: BrowserPoint
+			/** The end: `toRef`, or `toCoordinate`. Exactly one. */
+			readonly toRef?: string
+			readonly toCoordinate?: BrowserPoint
+	  }
 	| {
 			readonly action: 'type'
 			readonly ref: string
@@ -227,10 +294,21 @@ export type BrowserActOperation =
  * Where the rules would differ it MUST refuse.
  */
 export type BrowserActAction = BrowserActOperation & {
+	/** The tab to act on. */
+	readonly tab?: string
+	/**
+	 * What the step does where it cannot be taken back: it sends or publishes, deletes, or pays. A
+	 * host over an app's pane asks the person first, and refuses a press it can tell sends a form
+	 * without it.
+	 */
+	readonly effect?: BrowserActEffect
 	readonly origin: string
 	/** Return a snapshot of the page after the action. */
 	readonly snapshot?: boolean
 }
+
+/** What an act does where it cannot be taken back. */
+export type BrowserActEffect = 'send' | 'delete' | 'pay'
 
 // ---------------------------------------------------------------------------
 // Results
@@ -249,6 +327,15 @@ export interface BrowserPageInfo {
 
 export interface BrowserTabInfo extends BrowserPageInfo {
 	readonly active: boolean
+	/**
+	 * Whose tab it is, over a pane that lists the person's too. A person's tab is listed by its
+	 * origin only: `url` and `title` are empty.
+	 */
+	readonly owner?: 'person' | 'agent'
+	/** The tab in front in the pane. */
+	readonly front?: boolean
+	/** False for a tab that has not loaded its page since the app started. */
+	readonly loaded?: boolean
 }
 
 export interface BrowserSnapshot {
@@ -342,6 +429,8 @@ export interface BrowserResult {
 	readonly snapshot?: BrowserSnapshot
 	readonly screenshot?: BrowserScreenshot
 	readonly tabs?: readonly BrowserTabInfo[]
+	/** With a tab list from a pane: whether the person can see that pane now. */
+	readonly paneShowing?: boolean
 	/** A held page dialog. Its message is page-controlled. */
 	readonly dialog?: { readonly type: 'alert' | 'confirm' | 'prompt'; readonly message: string }
 	/** `browser_act`: what the action did to the page. */
@@ -507,6 +596,40 @@ export type BrowserHostError =
 export interface BrowserCallOptions {
 	/** Fires when the call is cancelled or times out. */
 	readonly signal?: AbortSignal
+	/** The turn the call belongs to; calls of one reply share it. */
+	readonly turnId?: string
+}
+
+/** One field of what an act writes, or of the form a press sends: the page's name for it. */
+export interface BrowserActField {
+	readonly name?: string
+	readonly value?: string
+	/** A password, a card detail or another hidden field: no value is given. */
+	readonly hidden?: true
+}
+
+/**
+ * What a person is shown of one act before answering it, in the page's own words. Read from the
+ * page, so it can lie; a host shows it as the page's, never as its own.
+ */
+export interface BrowserActSubject {
+	/** The origin of the page the act is on. */
+	readonly site: string
+	/** The page's address, its query values blanked. */
+	readonly address?: string
+	/** The control the act is on: its kind and the name the page shows for it. */
+	readonly element?: {
+		readonly kind: 'button' | 'link' | 'field' | 'checkbox' | 'radio' | 'list' | 'item'
+		readonly name?: string
+	}
+	/** What the act writes or chooses. */
+	readonly fields?: readonly BrowserActField[]
+	/** What the form holds that this press sends, where that can be told. */
+	readonly sends?: readonly BrowserActField[]
+	/** The origin the press sends to or opens, where it is another than `site`. */
+	readonly destination?: string
+	/** The words of the page dialog the act answers. */
+	readonly message?: string
 }
 
 /**
@@ -532,9 +655,23 @@ export interface BrowserHost {
 	/**
 	 * What the most recent snapshot said about `ref`, synchronously and
 	 * without touching the page, for the label a person approves. Undefined
-	 * when the ref is unknown.
+	 * when the ref is unknown. `tab` is the one the call names, when it does.
 	 */
-	describeRef?(ref: string): BrowserRefDescription | undefined
+	describeRef?(ref: string, tab?: string): BrowserRefDescription | undefined
+	/**
+	 * What a call is about, read from the page for the person who is asked about it: the site, and
+	 * for an act what it is done to. Changes nothing; undefined when it cannot be told.
+	 */
+	describeAct?(
+		action: BrowserObserveAction | BrowserActAction,
+	): Promise<BrowserActSubject | undefined>
+	/**
+	 * Throws what the call would be refused with if it ran now, so nobody is asked about a call
+	 * that cannot run. Reads only; {@link observe} and {@link act} check again when they run.
+	 * Whatever it throws is told to the model as the refusal, so it throws for nothing else. It is
+	 * not asked about a call that follows another browser call in the same batch.
+	 */
+	checkBeforeReview?(action: BrowserObserveAction | BrowserActAction): Promise<void>
 	/** The current profile and page, synchronously, for labels. */
 	session?(): BrowserSessionInfo
 

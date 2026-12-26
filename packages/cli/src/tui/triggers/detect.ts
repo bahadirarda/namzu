@@ -74,6 +74,8 @@ export interface TriggerContext {
 	readonly sessionHypermode: boolean
 	/** The model publishes an exact effort menu. */
 	readonly effortMenu: boolean
+	/** Its levels are not known, which is not the same as it having none. */
+	readonly effortUnknown?: boolean
 	/** The session can delegate (`Agent` is not withheld). */
 	readonly agentTool: boolean
 	/** The `skill-creator` skill is usable by the model. */
@@ -414,7 +416,10 @@ export function unavailable(id: TriggerId, context: TriggerContext): string | un
 			if (!context.scheduleTool) return 'unavailable in this conversation'
 			return undefined
 		case 'max-effort':
-			if (!context.effortMenu) return 'unavailable: this model publishes no effort levels'
+			if (!context.effortMenu)
+				return context.effortUnknown
+					? "unavailable: this model's effort levels are not known"
+					: 'unavailable: this model publishes no effort levels'
 			return undefined
 	}
 }

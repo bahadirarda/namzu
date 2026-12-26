@@ -10,7 +10,7 @@ import { displayPath } from './display-path.js'
 import { formatSpan } from './person-terms.js'
 import { sedReviewLines } from './sed-review.js'
 import { withoutCdToCwd } from './shell-display.js'
-import { terminalDisplayText } from './terminal-display.js'
+import { expandTabs, terminalDisplayText } from './terminal-display.js'
 
 /**
  * The most characters (UTF-16 units) of one string the review shows. A string
@@ -158,6 +158,19 @@ export interface PermissionReviewSummary {
 	readonly shortText?: string
 	/** True only when the formatter knows every executable input field. */
 	readonly complete: boolean
+	/** The lines of `text` that are a file's code, for the card's syntax colours. */
+	readonly code?: readonly ReviewCodeLine[]
+}
+
+/** A line of a review that is code of a file. */
+export interface ReviewCodeLine {
+	/** Which line of the text it is, from 0. */
+	readonly line: number
+	/** Characters before the code on it: the indent, then the sign and its blank. */
+	readonly column: number
+	/** Lines of one block are read as one: one side of one replacement, or a new file. */
+	readonly block: number
+	readonly path: string
 }
 
 interface ReadableCallSummary {
@@ -171,6 +184,8 @@ interface ReadableCallSummary {
 	readonly complete: boolean
 	/** Short batch-row label; the full value remains in `lines`. */
 	readonly label?: string
+	/** The lines of `lines` that are a file's code. */
+	readonly code?: readonly ReviewCodeLine[]
 }
 
 /** Actionable fail-closed feedback for a TUI review that cannot be exact. */
@@ -693,6 +708,7 @@ export function buildPermissionSummary(
 		}
 	}
 
+	const code = codeOfCalls(calls.map((call) => call.readable))
 	const expanded = calls.some((call) => call.readable.expandedLines !== undefined)
 	const only = calls.length === 1 ? calls[0] : undefined
 	const asBatch = (call: NonNullable<typeof only>, lines: readonly string[]): string =>
@@ -708,6 +724,7 @@ export function buildPermissionSummary(
 				}
 			: {}),
 		...(compactText !== undefined ? { compactText } : {}),
+		...(code.length > 0 ? { code } : {}),
 		text: calls
 			.map((call, index) =>
 				[
@@ -729,6 +746,64 @@ export function buildPermissionSummary(
 				}
 			: {}),
 		complete,
+	}
+}
+
+/**
+ * Where each call's code lines land in the joined text: under its `N. name` row, three blanks
+ * in, and one empty row between two calls.
+ */
+function codeOfCalls(calls: readonly ReadableCallSummary[]): ReviewCodeLine[] {
+	const code: ReviewCodeLine[] = []
+	let line = 0
+	let blocks = 0
+	for (const call of calls) {
+		// Where each of the call's rows starts; a row with a line break in it takes more than one.
+		const starts: number[] = []
+		let next = line + 1
+		for (const row of call.lines) {
+			starts.push(next)
+			next += row.split('\n').length
+		}
+		let last = -1
+		for (const mark of call.code ?? []) {
+			const at = starts[mark.line]
+			if (at === undefined) continue
+			code.push({ ...mark, line: at, column: mark.column + 3, block: blocks + mark.block })
+			last = Math.max(last, mark.block)
+		}
+		blocks += last + 1
+		line = next + 1
+	}
+	return code
+}
+
+/** Marks `count` rows from `first` as one block of `path`'s code, `column` characters in. */
+function markCode(
+	code: ReviewCodeLine[],
+	path: string,
+	first: number,
+	count: number,
+	column: number,
+): void {
+	const block = (code.at(-1)?.block ?? -1) + 1
+	for (let n = 0; n < count; n++) code.push({ line: first + n, column, block, path })
+}
+
+/** The two sides of a change as review rows after `lines`, their code marked. */
+function pushSides(
+	lines: string[],
+	code: ReviewCodeLine[],
+	path: string,
+	before: readonly string[],
+	after: readonly string[],
+): void {
+	for (const [sign, side] of [
+		['-', before],
+		['+', after],
+	] as const) {
+		markCode(code, path, lines.length, Math.min(side.length, DIFF_PREVIEW_LINES), 2)
+		lines.push(...diffLines(sign, side))
 	}
 }
 
@@ -813,6 +888,32 @@ function summarizeKnownCall(
 		}
 	}
 
+	// Typing into a command that runs in a terminal: which one, and exactly what, with line ends
+	// and control keys written out so none of them is hidden.
+	if (
+		name === 'write_stdin' &&
+		isRecord(input) &&
+		typeof input.id === 'string' &&
+		typeof input.chars === 'string' &&
+		Object.keys(input).every((key) =>
+			['id', 'chars', 'yield_time_ms', 'max_output_tokens'].includes(key),
+		)
+	) {
+		return {
+			lines: [
+				`terminal: ${input.id.replace(/\s+/g, ' ')}`,
+				`input: ${JSON.stringify(input.chars)}`,
+				...(input.yield_time_ms !== undefined
+					? [`wait: ${String(input.yield_time_ms).replace(/\s+/g, ' ')} ms`]
+					: []),
+				...(input.max_output_tokens !== undefined
+					? [`output limit: ${String(input.max_output_tokens).replace(/\s+/g, ' ')} tokens`]
+					: []),
+			],
+			complete: true,
+		}
+	}
+
 	// A teammate's plan, as the plan itself and nothing else: one row per line of what it wrote.
 	if (name === 'exit_plan_mode' && isRecord(input)) {
 		const keys = Object.keys(input)
@@ -842,7 +943,10 @@ function summarizeKnownCall(
 		if (shapeIsKnown) {
 			const lines = (body as string) === '' ? [] : (body as string).split('\n')
 			if (lines.at(-1) === '') lines.pop()
+			const code: ReviewCodeLine[] = []
+			markCode(code, input.path as string, 1, lines.length, 2)
 			return {
+				code,
 				// The box title already names the file; the first row says what the
 				// write does to it.
 				lines: [
@@ -1352,6 +1456,34 @@ function computerUseAction(
 			const verb = UI_ACT_VERBS[item.action]
 			return verb ? { line: `${verb} the control for ${named}`, coordinates: false } : null
 		}
+		case 'ui_named': {
+			// The control is found as the step runs, by what the model called it: the review says so.
+			if (
+				!fields('role', 'name', 'action', 'value', 'window_id', 'commits') ||
+				!text(item.role) ||
+				!text(item.name) ||
+				!text(item.action)
+			)
+				return null
+			if (item.value !== undefined && !text(item.value)) return null
+			if (item.window_id !== undefined && !text(item.window_id)) return null
+			if (item.commits !== undefined && typeof item.commits !== 'boolean') return null
+			const target = `the ${JSON.stringify(item.role)} named ${JSON.stringify(item.name)}`
+			const commits = item.commits === true ? ' (sends, deletes or pays)' : ''
+			if (item.action === 'set_value')
+				return {
+					line: `Set ${target} to ${JSON.stringify(item.value ?? '')}${commits}`,
+					coordinates: false,
+				}
+			const verb = UI_ACT_VERBS[item.action]
+			return verb ? { line: `${verb} ${target}${commits}`, coordinates: false } : null
+		}
+		case 'pick_file':
+			return fields('path', 'window_id') &&
+				text(item.path) &&
+				(item.window_id === undefined || text(item.window_id))
+				? { line: `Choose ${JSON.stringify(item.path)} in the file window`, coordinates: false }
+				: null
 		case 'ui_act': {
 			if (!fields('ref', 'action', 'value', 'intent') || !text(item.ref) || !text(item.action))
 				return null
@@ -1391,6 +1523,7 @@ const PLAIN_TOOL_NAME = /^[\w.:-]+$/u
 const FORMATTED_TOOLS: ReadonlySet<string> = new Set([
 	'bash',
 	'powershell',
+	'write_stdin',
 	'edit',
 	'write',
 	'Agent',
@@ -1503,6 +1636,7 @@ function summarizeEdit(
 		const lines: string[] = [
 			`${shownPath(context, path)} · ${input.edits.length} replacement${input.edits.length === 1 ? '' : 's'}`,
 		]
+		const code: ReviewCodeLine[] = []
 		let disk = diskTextOf(context, path)
 		for (const [index, edit] of input.edits.entries()) {
 			if (
@@ -1522,10 +1656,11 @@ function summarizeEdit(
 			}
 			lines.push(`@ ${index + 1}${edit.replace_all ? ' · every occurrence' : ''}`)
 			const shown = showOnDisk(disk, edit.old_string, edit.new_string, edit.replace_all === true)
-			lines.push(...shown.notes, ...diffLines('-', shown.before), ...diffLines('+', shown.after))
+			lines.push(...shown.notes)
+			pushSides(lines, code, path, shown.before, shown.after)
 			disk = shown.next
 		}
-		return { lines, complete: true }
+		return { lines, code, complete: true }
 	}
 
 	// An insertion: new text at a line, nothing removed.
@@ -1533,13 +1668,14 @@ function summarizeEdit(
 		const at = input.insertLine
 		if (at !== 'end' && !(typeof at === 'number' && Number.isSafeInteger(at))) return null
 		if (oldText.value !== null || newText.value === null) return null
-		return {
-			lines: [
-				`${shownPath(context, path)} · insert at ${at === 'end' ? 'end' : `line ${String(at)}`}`,
-				...diffLines('+', newText.value.split('\n')),
-			],
-			complete: true,
-		}
+		const lines = [
+			`${shownPath(context, path)} · insert at ${at === 'end' ? 'end' : `line ${String(at)}`}`,
+		]
+		const added = newText.value.split('\n')
+		const code: ReviewCodeLine[] = []
+		markCode(code, path, lines.length, Math.min(added.length, DIFF_PREVIEW_LINES), 2)
+		lines.push(...diffLines('+', added))
+		return { lines, code, complete: true }
 	}
 
 	// One replacement.
@@ -1550,15 +1686,13 @@ function summarizeEdit(
 		newText.value,
 		replaceAll === true,
 	)
-	return {
-		lines: [
-			`${shownPath(context, path)}${replaceAll ? ' · every occurrence' : ''}`,
-			...shown.notes,
-			...diffLines('-', shown.before),
-			...diffLines('+', shown.after),
-		],
-		complete: true,
-	}
+	const lines = [
+		`${shownPath(context, path)}${replaceAll ? ' · every occurrence' : ''}`,
+		...shown.notes,
+	]
+	const code: ReviewCodeLine[] = []
+	pushSides(lines, code, path, shown.before, shown.after)
+	return { lines, code, complete: true }
 }
 
 /** The most of a file the review reads to show an edit against it. */
@@ -1682,7 +1816,11 @@ export function permissionReviewRows(
 	// one cell even in an unusually narrow terminal; truncating would make the
 	// exact approval envelope incomplete precisely where it matters most.
 	const width = Math.max(1, (terminalColumns ?? 80) - 10)
-	const visible = terminalDisplayText(review)
+	// A tab is as many cells as it takes to reach the next stop, not one: the
+	// rows are wrapped, and drawn, with those cells.
+	const written = terminalDisplayText(review)
+	const tabbed = written.split('\n').map((line) => line.includes('\t'))
+	const visible = expandTabs(written)
 	const rows: PermissionReviewRow[] = []
 
 	const cellsOf = (point: string): number => {
@@ -1690,7 +1828,7 @@ export function permissionReviewRows(
 		return codePoint !== undefined && codePoint <= 0x7e ? 1 : 2
 	}
 
-	for (const logical of visible.split('\n')) {
+	for (const [line, logical] of visible.split('\n').entries()) {
 		// A row breaks after the last space that fits, so a word is never cut in
 		// the middle; the space stays at the end of the row above, which keeps
 		// the rows a lossless projection of the source. A word wider than a whole
@@ -1709,7 +1847,13 @@ export function permissionReviewRows(
 					text = []
 					cells = 0
 					continuation = true
-				} else if (space >= 0 && space < text.length - 1) {
+				} else if (
+					space >= 0 &&
+					space < text.length - 1 &&
+					// The spaces of a tab are no place to break where that would leave only
+					// indentation, or a diff's mark, on the row: the line is cut at the width.
+					!(tabbed[line] && /^\s*([+-]\s*)?$/.test(text.slice(0, space + 1).join('')))
+				) {
 					const rest = text.slice(space + 1)
 					rows.push({
 						index: rows.length,

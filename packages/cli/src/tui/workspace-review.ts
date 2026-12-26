@@ -74,6 +74,13 @@ export async function listReviewCommits(cwd: string): Promise<readonly ReviewCom
 	return commits
 }
 
+/** The full id of the commit a ref or short id names, or null when it names none. */
+export async function reviewCommitSha(cwd: string, ref: string): Promise<string | null> {
+	const sha =
+		(await git(cwd, ['rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`]))?.trim() ?? ''
+	return isCommitSha(sha) ? sha : null
+}
+
 /** Resolve the selected ref before composing a model prompt; never make the model interpolate it. */
 export async function reviewMergeBase(cwd: string, branch: string): Promise<string | null> {
 	const sha = (await git(cwd, ['merge-base', 'HEAD', branch]))?.trim() ?? ''

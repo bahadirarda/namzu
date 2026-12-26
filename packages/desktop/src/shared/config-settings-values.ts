@@ -468,12 +468,14 @@ export function environmentNote(env: { variable: string; value: string }): strin
 
 /**
  * What a row says when a layer other than the user's own file decides its value, in plain words.
- * `saved` is whether the user file also holds a value, which then does not apply.
+ * `saved` is whether the user file also holds a value, which then does not apply. `project` is the
+ * open project's name, said where its file decides.
  */
 export function layerNote(
 	layer: 'user' | 'project' | 'local' | 'profile' | 'managed' | 'env',
 	env: { variable: string } | undefined,
 	saved: boolean,
+	project?: string,
 ): string {
 	const who =
 		layer === 'env'
@@ -481,7 +483,7 @@ export function layerNote(
 			: layer === 'managed'
 				? 'Set by your administrator'
 				: layer === 'project' || layer === 'local'
-					? 'Set by this project'
+					? `Set by ${theProject(project)}`
 					: layer === 'profile'
 						? 'Set by the profile in use'
 						: ''
@@ -491,14 +493,19 @@ export function layerNote(
 		: `${who}, so it cannot be changed here.`
 }
 
+const theProject = (name?: string) => (name ? `the project ${name}` : 'this project')
+
 /** The one plain line a turned-off row says, naming who turned it off. */
-export function turnedOffNote(by: 'user' | 'project' | 'local' | 'managed'): string {
+export function turnedOffNote(
+	by: 'user' | 'project' | 'local' | 'managed',
+	project?: string,
+): string {
 	switch (by) {
 		case 'managed':
 			return 'Turned off by your administrator.'
 		case 'project':
 		case 'local':
-			return 'Turned off by this project.'
+			return `Turned off by ${theProject(project)}.`
 		default:
 			return 'Turned off in your config file.'
 	}

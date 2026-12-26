@@ -28,6 +28,8 @@ export interface TuiLaunchSettings {
 	readonly permissionMode?: PermissionMode
 	/** `--fallback-model`: models to fall over to, in order, for this launch. */
 	readonly fallbackModels?: readonly string[]
+	/** `--add-dir` named folders: a resumed conversation's own saved ones are not added again. */
+	readonly addsDirectories?: boolean
 	/**
 	 * `--message`: the first message of this launch, sent once when the composer is
 	 * ready. A plain prompt, not a slash command, and never sent again on a resume

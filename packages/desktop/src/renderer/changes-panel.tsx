@@ -13,6 +13,8 @@ type Tool = Extract<AcpSessionUpdate, { kind: 'tool_call' }>
 export function ChangesPanel({
 	tools,
 	timeline,
+	turns,
+	messages,
 	dark,
 	focus,
 	onFocusHandled,
@@ -33,6 +35,8 @@ export function ChangesPanel({
 }: {
 	tools: Record<string, Tool>
 	timeline?: ThreadState['timeline']
+	turns?: ThreadState['turns']
+	messages?: ThreadState['messages']
 	dark: boolean
 	/** The file to scroll to, when the person came from one file of a reply. */
 	focus?: { path?: string; turn?: number }
@@ -58,6 +62,8 @@ export function ChangesPanel({
 		<ChangesReview
 			tools={tools}
 			timeline={timeline}
+			turns={turns}
+			messages={messages}
 			undone={undone}
 			dark={dark}
 			focus={focus}

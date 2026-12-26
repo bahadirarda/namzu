@@ -17,7 +17,6 @@
 .settings-section {
 	--settings-group-before: 22px;
 	--settings-group-after: 6px;
-	--settings-row-padding: 9px;
 }
 .settings-page-header {
 	min-height: 58px;
@@ -160,38 +159,6 @@
 .settings-row-copy:has(> p:not([hidden])) {
 	padding-block: var(--settings-row-copy-pad);
 }
-.settings-row-title {
-	display: flex;
-	align-items: center;
-	gap: 4px;
-	min-width: 0;
-}
-.settings-row-help {
-	display: inline-flex;
-	align-items: center;
-	justify-content: center;
-	flex: none;
-	width: 24px;
-	height: 24px;
-	padding: 0;
-	border: 0;
-	border-radius: var(--radius-control);
-	background: transparent;
-	color: var(--muted-foreground);
-}
-.settings-row-help svg {
-	width: 14px;
-	height: 14px;
-}
-.settings-row-help:hover,
-.settings-row-help[aria-expanded="true"] {
-	background: var(--sidebar-row-hover);
-	color: var(--foreground);
-}
-.settings-row-help:focus-visible {
-	background-color: var(--focus-tint);
-	color: var(--foreground);
-}
 .settings-row-copy h3 {
 	margin: 0;
 	font-size: var(--text-interface);
@@ -279,10 +246,12 @@
 	font-variant-numeric: tabular-nums;
 	color: var(--foreground);
 }
-/* On is the text colour (a light track and a dark knob in the dark theme, the reverse in the light
-   one); off is an outline with a muted knob on the left. The knob's side tells them apart without colour. */
+/* The app's one switch (ui/switch.tsx). On is the text colour (a light track and a dark knob in the
+   dark theme, the reverse in the light one); off is an outline with a muted knob on the left. The knob's
+   side tells them apart without colour. */
 .settings-switch {
 	appearance: none;
+	display: inline-block;
 	position: relative;
 	box-sizing: border-box;
 	/* Never narrower than its track: squeezed in a tight row the knob would ride past the end. */
@@ -307,13 +276,23 @@
 	box-shadow: var(--shadow-knob);
 	transition: transform 150ms var(--motion-ease), background-color 150ms var(--motion-ease);
 }
+.settings-switch[data-on],
 .settings-switch:checked {
 	background: var(--foreground);
 	box-shadow: none;
 }
+.settings-switch[data-on]::after,
 .settings-switch:checked::after {
 	background: var(--background);
 	transform: translateX(var(--settings-switch-travel));
+}
+/* Inside a menu row: the same switch, small, at the row's end. */
+.settings-switch[data-size="small"] {
+	--settings-switch-width: 30px;
+	--settings-switch-height: 16px;
+	--settings-switch-knob: 12px;
+	--settings-switch-travel: 14px;
+	margin-inline-start: auto;
 }
 .settings-switch:disabled {
 	opacity: 0.5;
@@ -424,7 +403,7 @@
 	align-items: center;
 	gap: 12px;
 	min-height: 52px;
-	padding: 8px 0;
+	padding: var(--settings-row-padding) 0;
 	border-top: 1px solid var(--border);
 }
 .settings-project-copy {
@@ -650,6 +629,7 @@
 .settings-results li button:hover {
 	background: var(--sidebar-row-hover);
 }
+.settings-results li button[data-active],
 .settings-results li button:focus-visible {
 	background-color: var(--focus-tint);
 }
@@ -657,6 +637,11 @@
 	font-size: var(--text-small);
 	line-height: var(--leading-small);
 	font-weight: var(--weight-control);
+}
+/* The letters that matched what was typed. */
+.settings-result-label mark {
+	background: none;
+	color: var(--primary);
 }
 .settings-result-section {
 	color: color-mix(in srgb, var(--muted-foreground) 75%, transparent);
@@ -699,11 +684,12 @@
 	overflow: clip;
 	container-type: inline-size;
 	container-name: settings-dialog;
+	/* The surface and corners every dialog has (dialog.css). */
 	border: 1px solid var(--border);
-	border-radius: var(--settings-dialog-radius);
-	background: var(--background);
-	color: var(--foreground);
-	box-shadow: none;
+	border-radius: var(--dialog-radius);
+	background: var(--popover);
+	color: var(--popover-foreground);
+	box-shadow: var(--shadow-dialog);
 	outline: none;
 	pointer-events: auto;
 	animation: settings-dialog-fade var(--dur-quick) var(--motion-ease) both;
@@ -785,22 +771,20 @@
 	overflow-x: hidden;
 	overflow-y: auto;
 }
-/* The search sits in the middle of the title bar, centred on the dialog (not between the title and the
-   X): up to 400 px, shrinking to 180 px as the dialog narrows, always clear of the title and the X. */
-.settings-title-search {
-	--settings-title-search-reserve: 130px;
-	position: absolute;
-	inset-block: 0;
-	left: 50%;
-	transform: translateX(-50%);
-	width: clamp(180px, 100cqw - 2 * var(--settings-title-search-reserve), 400px);
+/* The search sits at the top of the left column, above the sections. */
+.settings-nav-search {
+	position: relative;
+	flex: none;
 	height: var(--settings-search-height);
-	margin-block: auto;
+	margin: var(--settings-nav-pad) var(--settings-nav-pad) 0;
 }
-.settings-title-search-toggle {
+.settings-nav-search + .settings-sidebar-content {
+	padding-top: 0;
+}
+.settings-nav-search-toggle {
 	display: none;
 }
-.settings-title-search-field {
+.settings-nav-search-field {
 	display: flex;
 	align-items: center;
 	height: 100%;
@@ -817,12 +801,12 @@
 .settings-folders button:focus-visible {
 	background-color: var(--focus-tint);
 }
-.settings-title-search-field > svg {
+.settings-nav-search-field > svg {
 	width: 16px;
 	height: 16px;
 	flex: none;
 }
-.settings-title-search-field input {
+.settings-nav-search-field input {
 	flex: 1;
 	width: 100%;
 	min-width: 0;
@@ -835,10 +819,10 @@
 	outline: none;
 	box-shadow: none;
 }
-.settings-title-search-field input::placeholder {
+.settings-nav-search-field input::placeholder {
 	color: var(--muted-foreground);
 }
-.settings-title-search-field input::-webkit-search-cancel-button {
+.settings-nav-search-field input::-webkit-search-cancel-button {
 	appearance: none;
 }
 .settings-sidebar-navigation {
@@ -887,6 +871,13 @@
 }
 .settings-sidebar-navigation button:focus-visible {
 	background-color: var(--focus-tint);
+}
+/* A section's name stays on its row: with larger text it is cut short rather than wrapped. */
+.settings-sidebar-navigation button > span {
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
 }
 .settings-sidebar-navigation svg {
 	width: var(--frame-icon-slot);
@@ -980,36 +971,43 @@
 	}
 }
 /* A narrow dialog keeps the column but drops the labels, so the nav never overlaps the content. */
-/* Too narrow for the field beside the title: an icon in the bar that opens the field across it. */
-@container settings-dialog (max-width: 380px) {
-	.settings-title-search {
-		left: auto;
-		right: var(--settings-dialog-title-height);
-		transform: none;
-		width: auto;
-	}
-	.settings-title-search-toggle {
-		display: inline-flex;
-	}
-	.settings-title-search-field {
-		display: none;
-	}
-	.settings-title-search[data-open="true"] {
-		left: var(--settings-nav-pad);
-		right: var(--settings-dialog-title-height);
-		z-index: 1;
-	}
-	.settings-title-search[data-open="true"] .settings-title-search-toggle {
-		display: none;
-	}
-	.settings-title-search[data-open="true"] .settings-title-search-field {
-		display: flex;
-		background: var(--background);
-	}
-}
 @container settings-dialog (max-width: 520px) {
 	.settings-dialog-nav {
 		width: var(--settings-nav-icon-width);
+		/* The opened search field reaches over the page. */
+		overflow: visible;
+	}
+	/* Too narrow for the field: an icon that opens the field over the page. */
+	.settings-nav-search {
+		display: flex;
+		justify-content: center;
+		align-items: center;
+		margin-inline: 6px;
+	}
+	.settings-nav-search-toggle {
+		display: inline-flex;
+	}
+	.settings-nav-search-field {
+		display: none;
+	}
+	.settings-nav-search[data-open="true"] .settings-nav-search-toggle {
+		display: none;
+	}
+	.settings-nav-search[data-open="true"] .settings-nav-search-field {
+		/* Across the title band, so no page is hidden behind it. */
+		position: absolute;
+		top: calc(
+			-1 *
+			var(--settings-nav-pad) -
+			(var(--settings-dialog-title-height) + var(--settings-search-height)) /
+			2
+		);
+		left: 0;
+		z-index: 2;
+		display: flex;
+		width: 240px;
+		background: var(--background);
+		border-color: var(--border);
 	}
 	.settings-update-foot {
 		display: flex;
@@ -1060,7 +1058,7 @@
 	:root:not([data-motion="full"]) .settings-switch,
 	:root:not([data-motion="full"]) .settings-switch::after,
 	:root:not([data-motion="full"]) .settings-sidebar-navigation button,
-	:root:not([data-motion="full"]) .settings-title-search-field {
+	:root:not([data-motion="full"]) .settings-nav-search-field {
 		transition: none;
 	}
 	:root:not([data-motion="full"]) .settings-row[data-pulse] {
@@ -1219,7 +1217,7 @@ input.settings-config-number {
 	font-size: var(--text-small);
 	line-height: var(--leading-small);
 }
-.settings-config-levels select {
+.settings-config-levels .field-select {
 	flex: none;
 	width: 168px;
 }
@@ -1298,6 +1296,13 @@ input.settings-config-number {
 }
 .settings-config-error {
 	margin: 0;
+}
+/* The page's one way into the file its file-only rows are set in. */
+.settings-config-file {
+	margin-top: 16px;
+}
+.settings-config-file .settings-error {
+	margin: 8px 0 0;
 }
 
 .settings-note {
@@ -1614,16 +1619,30 @@ input.settings-config-number {
 .settings-select {
 	max-width: 260px;
 }
-/* A drop-down: 28 high, a 14px chevron at 70% drawn by the app, never narrower than 144. */
-select.settings-config-input {
-	appearance: none;
+/* A drop-down (ui/field-select.tsx): a field that opens the app's own list, never narrower than 144. */
+:where(.field-select) {
+	width: auto;
+	max-width: 100%;
+}
+.field-select-choice {
+	display: grid;
+	gap: 2px;
+}
+.field-select-default {
+	margin-inline-start: 8px;
+	color: var(--muted-foreground);
+	font-size: var(--text-small);
+}
+/* What a choice means wraps under its name instead of widening the list across the window. */
+.field-select-note {
+	max-width: 320px;
+	color: var(--muted-foreground);
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+	white-space: normal;
+}
+.settings-config-input.field-select {
 	min-width: 144px;
-	padding-inline: 8px 28px;
-	background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%238a8a8a' stroke-opacity='0.7' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-	background-repeat: no-repeat;
-	background-position: right 8px center;
-	background-size: 14px 14px;
-	text-overflow: ellipsis;
 }
 .settings-font-choice {
 	display: flex;
@@ -1904,7 +1923,7 @@ select.settings-config-input {
 	align-items: center;
 	justify-content: space-between;
 	gap: 8px 16px;
-	padding: 9px 0;
+	padding: var(--settings-row-padding) 0;
 	border-bottom: 1px solid var(--border);
 	overflow-wrap: anywhere;
 }

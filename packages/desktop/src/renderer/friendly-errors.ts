@@ -798,8 +798,8 @@ function retryCount(wait: { attempt?: number; maxRetries?: number }): string | u
 
 /**
  * The line shown while the provider makes Namzu wait, so a long pause never reads as a hang. It
- * names the provider, the time left and which retry is next; the count changes every second, so it
- * is drawn but not announced each time (see `providerWaitAnnouncement`).
+ * names the provider and why, then which retry is next and when; the time changes every second, so
+ * it is drawn but not announced each time (see `providerWaitAnnouncement`).
  */
 export function providerWaitText(
 	wait: { at: number; delayMs: number; throttled: boolean; attempt?: number; maxRetries?: number },
@@ -807,12 +807,10 @@ export function providerWaitText(
 	name: string,
 ): string {
 	const seconds = waitSeconds(wait, now)
-	const tail = seconds > 0 ? `retrying in ${seconds}s` : 'retrying now'
-	const count = retryCount(wait)
-	const line = wait.throttled
-		? `Waiting for ${name} to accept more requests… ${tail}`
-		: `Couldn’t get an answer from ${name}… ${tail}`
-	return count ? `${line} · ${count}` : line
+	const when = seconds > 0 ? `in ${seconds}s` : 'now'
+	// One piece that wraps whole: the time never stands apart from the try it belongs to.
+	const next = `${retryCount(wait) ?? 'retrying'} ${when}`.replaceAll(' ', '\u00a0')
+	return `${wait.throttled ? `${name} is busy` : `No answer from ${name}`} · ${next}`
 }
 
 /** What a screen reader hears about the wait: it never changes with the countdown, so it is said once. */

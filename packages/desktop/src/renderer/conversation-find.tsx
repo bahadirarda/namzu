@@ -1,11 +1,8 @@
 import { ChevronDownIcon, ChevronUpIcon, XIcon } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { findRanges, paintMatches, revealRange } from './conversation-find-text.js'
+import { UNFOLD_MS, findRanges, paintMatches, revealRange } from './conversation-find-text.js'
 import { Button } from './ui/button.js'
 import './conversation-find.css'
-
-/** How long an opening fold takes before the match inside it can be scrolled to. */
-const UNFOLD_MS = 260
 
 export interface FindRequest {
 	/** Words to start with, as when a search result opens at its match. */

@@ -32,6 +32,7 @@ import {
 	VolumeXIcon,
 	XIcon,
 } from './icons.js'
+import { EDGE_KEEP_PX } from './sidebar-peek.js'
 import { Button } from './ui/button.js'
 import { FLOATING_PADDING } from './ui/floating.js'
 import './file-panel/file-panel.css'
@@ -238,10 +239,14 @@ export function useBrowserPane(
 	sessionId: string,
 	/** The agent asks for one of its tabs to be seen. */
 	onShow?: (tabId: string) => void,
+	/** The person asks for a picture of a page to be in a conversation's message. */
+	onImage?: (sessionId: string, image: NonNullable<BrowserPaneState['image']>) => void,
 ): BrowserPane | undefined {
 	const [state, setState] = useState<BrowserPaneState>()
 	const show = useRef(onShow)
 	show.current = onShow
+	const picture = useRef(onImage)
+	picture.current = onImage
 	const ask = api.browserPane
 	const listen = api.onBrowserEvent
 	useEffect(() => {
@@ -249,8 +254,13 @@ export function useBrowserPane(
 		if (!ask || !sessionId) return
 		let current = true
 		const stop = listen?.((next) => {
-			if (!current || next.sessionId !== sessionId) return
-			setState(next)
+			if (!current) return
+			// The picture goes to the message of the conversation it was taken from, which may no longer
+			// be the one shown, and is not part of what the pane holds.
+			const { image, ...rest } = next
+			if (image) picture.current?.(next.sessionId, image)
+			if (next.sessionId !== sessionId) return
+			setState(rest)
 			if (next.show) show.current?.(next.show)
 		})
 		void ask(sessionId, { kind: 'state' })
@@ -364,6 +374,7 @@ function tabMenu(tabs: readonly BrowserTabView[], id: string, act: BrowserPane['
 	)
 	return (
 		<>
+			{item('Duplicate tab', () => act({ kind: 'duplicate', tabId: id }))}
 			{item(
 				'Open in default browser',
 				() => act({ kind: 'open-outside', tabId: id }),
@@ -393,11 +404,11 @@ export function BrowserTabs({ browser }: { browser: BrowserPane | undefined }) {
 							id: tab.id,
 							label: tab.title,
 							title:
-								tab.owner === 'agent'
+								tab.owner === 'agent' || tab.working
 									? `Namzu is using this tab · ${tab.address || tab.title}`
 									: tab.address || tab.title,
 							icon:
-								tab.owner === 'agent' ? (
+								tab.owner === 'agent' || tab.working ? (
 									<AgentMark working={tab.working} />
 								) : (
 									<SiteIcon favicon={tab.favicon} />
@@ -492,7 +503,7 @@ function Downloads({
  * steps aside while one does, and while a divider is being dragged.
  */
 const OVERLAYS =
-	'[role="menu"],[role="dialog"],[role="alertdialog"],[role="listbox"],[role="tooltip"],[role="alert"]'
+	'[role="menu"],[role="dialog"],[role="alertdialog"],[role="listbox"],[role="tooltip"],[role="alert"],[data-slot="tooltip-popup"],[data-sidebar-over]'
 function covered(page: DOMRect): boolean {
 	if (document.documentElement.dataset.paneDragging) return true
 	for (const node of document.querySelectorAll(OVERLAYS)) {
@@ -537,10 +548,11 @@ export function BrowserBody({ browser }: { browser: BrowserPane | undefined }) {
 		let sent = ''
 		const tick = () => {
 			const box = node.getBoundingClientRect()
+			const left = Math.max(box.left, EDGE_KEEP_PX)
 			// Under a menu or dialog the page cannot stay above it: a picture of it stands in until it closes.
 			const next = covered(box)
 				? null
-				: { x: box.left, y: box.top, width: box.width, height: box.height }
+				: { x: left, y: box.top, width: box.right - left, height: box.height }
 			const key = next ? `${next.x},${next.y},${next.width},${next.height}` : 'covered'
 			if (key !== sent) {
 				sent = key

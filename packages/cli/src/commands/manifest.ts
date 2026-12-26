@@ -117,6 +117,15 @@ export const execCommand = lazyCommand(
 	async () => (await import('./exec.js')).execCommand,
 )
 
+export const reviewCommand = lazyCommand(
+	{
+		name: 'review',
+		description: 'Review changes headlessly: uncommitted work, a branch or a commit',
+		passThrough: true,
+	},
+	async () => (await import('./review.js')).reviewCommand,
+)
+
 export const learnCommand = lazyCommand(
 	{
 		name: 'learn',
@@ -283,7 +292,7 @@ export const browserCommand = lazyCommand(
 export const runtimeCommand = lazyCommand(
 	{
 		name: 'runtime',
-		description: 'The Python that comes with Namzu: status, setup',
+		description: "Namzu's Python: status, setup",
 		passThrough: true,
 	},
 	async () => (await import('./runtime.js')).runtimeCommand,

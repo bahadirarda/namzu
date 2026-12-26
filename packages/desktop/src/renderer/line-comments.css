@@ -61,6 +61,15 @@
 	top: 0;
 	z-index: 10;
 }
+/* The soft fill is see-through; over scrolling code these two need ground of their own. */
+.line-selection-actions[data-sticky] > button,
+.file-document-copy-row .line-selection-actions > button {
+	background: linear-gradient(var(--button-soft), var(--button-soft)), var(--popover);
+}
+.line-selection-actions[data-sticky] > button:hover,
+.file-document-copy-row .line-selection-actions > button:hover {
+	background: linear-gradient(var(--button-soft-hover), var(--button-soft-hover)), var(--popover);
+}
 
 .line-comment-count {
 	margin-inline-end: auto;

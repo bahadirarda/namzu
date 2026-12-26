@@ -1,5 +1,5 @@
 import { Dialog } from '@base-ui/react/dialog'
-import { useEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { plainErrorText } from './plain-error.js'
 import { Button } from './ui/button.js'
 
@@ -21,12 +21,27 @@ export function SettingsConfirmDialog({
 	onCancel,
 	returnFocus,
 	copy = RETRUST_OFF_COPY,
+	failed = 'save the setting',
+	children,
 }: {
+	/** What the description needs beside it, such as a list of what would be lost. */
+	children?: ReactNode
 	onConfirm: () => Promise<void>
 	onCancel: () => void
 	returnFocus?: () => HTMLElement | null
-	/** The words of the dialog; the default is the one for turning off project re-trust. */
-	copy?: { title: string; description: string; confirm: string; cancel: string }
+	/**
+	 * The words of the dialog; the default is the one for turning off project re-trust. The button
+	 * is drawn as a destructive one unless the copy says the change takes nothing away.
+	 */
+	copy?: {
+		title: string
+		description: string
+		confirm: string
+		cancel: string
+		tone?: 'danger' | 'default'
+	}
+	/** Completes "Couldn’t …" for a refusal without a sentence of its own. */
+	failed?: string
 }) {
 	const [pending, setPending] = useState(false)
 	const [error, setError] = useState('')
@@ -47,7 +62,7 @@ export function SettingsConfirmDialog({
 		try {
 			await onConfirm()
 		} catch (failure) {
-			if (mounted.current) setError(plainErrorText(failure, 'save the setting'))
+			if (mounted.current) setError(plainErrorText(failure, failed))
 		} finally {
 			inFlight.current = false
 			if (mounted.current) setPending(false)
@@ -72,6 +87,7 @@ export function SettingsConfirmDialog({
 					>
 						<Dialog.Title className="dialog-title">{copy.title}</Dialog.Title>
 						<Dialog.Description className="dialog-body">{copy.description}</Dialog.Description>
+						{children}
 						{error && (
 							<p role="alert" className="mt-3 text-sm text-destructive-foreground">
 								{error}
@@ -88,7 +104,7 @@ export function SettingsConfirmDialog({
 								{copy.cancel}
 							</Button>
 							<Button
-								variant="destructive"
+								variant={copy.tone === 'default' ? 'default' : 'destructive'}
 								className="focus-visible:bg-(--focus-tint)!"
 								disabled={pending}
 								onClick={() => void confirm()}

@@ -23,6 +23,15 @@
 .terminal-pane-screen .xterm-viewport {
 	background-color: transparent !important;
 }
+/* Beside the words selected in the terminal. */
+.terminal-selection-offer {
+	position: absolute;
+	z-index: 3;
+	transform: translateX(-50%);
+	border-radius: var(--radius-card);
+	background: var(--popover);
+	box-shadow: var(--shadow-popover);
+}
 .terminal-pane-note {
 	display: flex;
 	align-items: center;
@@ -37,11 +46,13 @@
 	line-height: var(--leading-caption);
 }
 /* In a narrow pane the words wrap above the buttons instead of running under them. */
-.terminal-pane-note[data-terminal-ended-note] {
+.terminal-pane-note[data-terminal-ended-note],
+.terminal-pane-note[data-terminal-folder-note] {
 	flex-wrap: wrap;
 	row-gap: 0.25rem;
 }
-.terminal-pane-note[data-terminal-ended-note] > span {
+.terminal-pane-note[data-terminal-ended-note] > span,
+.terminal-pane-note[data-terminal-folder-note] > span {
 	flex: 1 1 100%;
 	min-width: 0;
 	overflow-wrap: anywhere;

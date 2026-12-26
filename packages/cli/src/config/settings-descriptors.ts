@@ -627,7 +627,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'providers.m365copilot.baseUrl',
 		'models',
 		'Microsoft 365 Copilot proxy address',
-		'Where the proxy you run yourself listens, on this computer only. Leave empty and Namzu looks for it on the usual ports.',
+		'Where your own proxy listens on this computer; empty looks on the usual ports.',
 		{ kind: 'text', placeholder: 'http://127.0.0.1:4141' },
 		{ group: 'choosing-models', keywords: ['microsoft', 'm365', 'copilot', 'proxy'] },
 	),
@@ -635,7 +635,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'providers.m365copilot.leanTools',
 		'models',
 		'Short toolset for Microsoft 365 Copilot',
-		'Offer a short toolset to Microsoft 365 Copilot. Longer toolsets often make it end a reply with nothing. Turn off only if you accept that.',
+		'Offer Microsoft 365 Copilot fewer tools, because longer lists often leave its replies empty.',
 		on,
 		{
 			default: true,
@@ -647,7 +647,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'providers.m365copilot.nudge',
 		'models',
 		'Ask Microsoft 365 Copilot to try again with its tools',
-		'When a Microsoft 365 Copilot reply says it cannot use the tools, send one gentle follow-up in the same conversation. It counts as one message against your Microsoft allowance. Applies when you sign in to Microsoft inside Namzu.',
+		'When Microsoft 365 Copilot says it cannot use the tools, ask once more, which counts against your allowance.',
 		on,
 		{
 			default: true,
@@ -659,7 +659,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'customEndpoints',
 		'models',
 		'Custom model endpoints',
-		'Name a model server and its models. In Desktop, use Add endpoint to manage connections.',
+		'Model servers you name and their models, which Add endpoint manages in Desktop.',
 		fileOnly,
 		{ group: 'choosing-models' },
 	),
@@ -667,7 +667,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'model',
 		'models',
 		'Choose model automatically',
-		"Let Namzu pick a model for each task. Needs a default model under 'Models for automatic choice'. The start of each task is sent to the model that chooses.",
+		'Let Namzu pick a model for each task by sending the start of the task to the model that chooses.',
 		pick([
 			'auto',
 			'Automatic',
@@ -684,7 +684,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'routing',
 		'models',
 		'Models for automatic choice',
-		'Set the default model, which models are fast and which are large, and how Namzu chooses between them. Task text is sent to the model that chooses.',
+		'The default, fast and large models and how Namzu chooses, which sends task text to the choosing model.',
 		{
 			kind: 'routing',
 			example:
@@ -702,7 +702,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'smallModel',
 		'models',
 		'Model for quick tasks',
-		'The model for quick side jobs such as naming conversations. Use provider/model, or just the model. Text from your conversations is sent to it.',
+		'The model for side jobs such as naming conversations, which is sent text from your conversations.',
 		{ kind: 'model', placeholder: 'provider/model' },
 		{
 			group: 'choosing-models',
@@ -732,7 +732,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'effort',
 		'models',
 		'Default reasoning effort',
-		'How much a model thinks before it answers in new conversations. A level the model does not offer is ignored. Higher levels use more of your limit.',
+		'How much a model thinks before answering in new conversations; higher levels use more of your limit.',
 		pick(
 			['none', 'None', 'No extra thinking.'],
 			['minimal', 'Minimal', 'The least thinking a model offers.'],
@@ -780,7 +780,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'shareDesktopSignIn',
 		'models',
 		'Use the Desktop sign-in',
-		'In WSL, use a Claude or Codex sign-in made in Namzu Desktop on Windows when this terminal has none of its own. Turn it off to keep the terminal to its own sign-ins.',
+		'In WSL, let the terminal use a sign-in made in Namzu Desktop on Windows when it has none of its own.',
 		on,
 		{
 			group: 'choosing-models',
@@ -792,7 +792,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'credentialStore',
 		'models',
 		'Where sign-ins are kept',
-		'Automatic keeps the sign-ins and API keys Namzu stores in a plain file only your account can open. Choose "Operating system store" to protect them with the system (Windows data protection through the helper Namzu Desktop installs, the macOS Keychain or the Linux Secret Service); with no such store Namzu says so and stores nothing. Choose "Do not store" to keep nothing on disk: Namzu then finds credentials only in environment variables, and a sign-in says it was not stored. The NAMZU_CREDENTIAL_STORE variable overrides this.',
+		"Where Namzu keeps sign-ins and API keys: a file only you can open, the system's secure store, or nowhere.",
 		pick(
 			['auto', 'Automatic', 'A plain file only your account can open.'],
 			['file', 'Plain file', 'The same file, chosen on purpose.'],
@@ -817,7 +817,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'decision',
 		'models',
 		'Set up a decision model',
-		"Off until you connect a second model that makes small decisions (notifications, skills, picks) more accurate. Add a decision section to your config file (see the decision points page in the docs); the file names the variable that holds the key, never the key. /model also offers to set it up unless you chose Don't ask again. Text from your conversations is sent to it, so nothing is sent until you connect one.",
+		'A second model for small decisions, off until you add it to your config file because it is sent conversation text.',
 		fileOnly,
 		{
 			group: 'choosing-models',
@@ -829,7 +829,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'permissions.autoMode',
 		'models',
 		'Auto mode model and rules',
-		'Which model approves actions in auto mode, and the rules it follows. A list you leave alone keeps the built-in rules.',
+		'The model that approves actions in auto mode and the rules it follows.',
 		{
 			kind: 'auto-mode',
 			lists: [
@@ -924,7 +924,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'permissions.allowBypassMode',
 		'projects',
 		'Allow bypass permissions mode',
-		'Lets you choose the mode that skips every question. Administrators can turn it off for everyone.',
+		'Offer the mode that skips every question, unless an administrator forbids it.',
 		on,
 		{
 			group: 'permissions',
@@ -1021,7 +1021,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'additionalDirectories',
 		'projects',
 		'Extra folders',
-		'Folders besides the project that Namzu may read and change. Desktop marks a folder that does not exist.',
+		'Folders besides the project that Namzu may read and change.',
 		{ kind: 'list', itemLabel: 'folder', placeholder: '/path/to/folder', picker: 'folder' },
 		{
 			group: 'folders',
@@ -1049,7 +1049,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'network.enabled',
 		'terminal',
 		'Your Namzu network',
-		'Find your other machines on the same network and message their sessions. Auto turns it on in the terminal on a private network and leaves it off elsewhere and for every unattended run.',
+		'Find your other machines on the same network and message their sessions.',
 		pick(
 			[
 				'auto',
@@ -1100,7 +1100,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'network.autoAdmit',
 		'terminal',
 		'New machines on your network',
-		'Whether a new machine of yours joins your Namzu network without asking you first. By default it does so on a network you marked as trusted; anywhere else you are asked once.',
+		'Whether a new machine of yours joins your Namzu network without asking you first.',
 		pick(
 			[
 				'trusted-networks',
@@ -1131,7 +1131,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'network.sameComputer',
 		'terminal',
 		'Other Namzu on this computer',
-		'Whether another Namzu of yours on this same computer (Desktop, the terminal, WSL, a scheduled service) joins your Namzu network without asking you. Turn it off to be asked for each one.',
+		'Let other Namzus on this computer join your Namzu network without asking.',
 		on,
 		{
 			group: 'terminal-network',
@@ -1152,7 +1152,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'network.machineName',
 		'terminal',
 		'This machine’s name',
-		'What your other machines call this one in the session list. Leave it empty to go back to the name Namzu made up for it.',
+		'What your other machines call this one, or empty for the name Namzu made up.',
 		{ kind: 'text', placeholder: 'Made-up name', generate: 'machine-name' },
 		{
 			group: 'terminal-network',
@@ -1164,7 +1164,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'attribution',
 		'projects',
 		'Commit and pull request text',
-		'Text Namzu ends the commit messages and pull request descriptions it writes with. Leave it empty to add nothing.',
+		'Text added to the commit messages and pull request descriptions Namzu writes, or empty for none.',
 		{ kind: 'text', placeholder: 'Nothing added', multiline: true },
 		{
 			group: 'worktrees',
@@ -1324,7 +1324,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'sandbox.enabled',
 		'projects',
 		'Run in a sandbox',
-		'Keep what Namzu runs inside an isolated space. Namzu turns it on by itself when isolation is required or the workspace is a throwaway copy.',
+		'Keep what Namzu runs inside an isolated space, which it also does by itself when required.',
 		on,
 		{
 			group: 'sandbox',
@@ -1357,7 +1357,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'sandbox.allowUnattendedEscape',
 		'projects',
 		'Leave the sandbox without asking when unattended',
-		'Let work nobody is watching, such as a scheduled or headless run, leave the sandbox without a prompt. Work you are watching is not affected.',
+		'Let work nobody is watching, such as a scheduled run, leave the sandbox without asking.',
 		on,
 		{
 			group: 'sandbox',
@@ -1398,7 +1398,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'sandbox.excludedCommands',
 		'projects',
 		'Commands that always run outside the sandbox',
-		'Command starts such as git fetch or npm install that run on this computer, where the network works, instead of in the sandbox. Each one is still asked about like any other command, and it only applies when every command in the line starts with one of these.',
+		'Command starts, such as git fetch, that run outside the sandbox and are still asked about.',
 		{ kind: 'list', itemLabel: 'command start', placeholder: 'git fetch' },
 		{
 			group: 'sandbox',
@@ -1410,7 +1410,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'sandbox.teardownTimeoutMs',
 		'projects',
 		'Sandbox cleanup time limit',
-		'How long to wait for a sandbox to be cleaned up after a reply. When time runs out, cleanup is told to stop and the reply ends without waiting. 0 waits as long as it takes.',
+		'How long to wait for a sandbox to be cleaned up after a reply, with 0 waiting as long as it takes.',
 		num(0, undefined, 'ms'),
 		{ group: 'sandbox', keywords: ['teardown timeout'], default: 30000 },
 	),
@@ -1489,7 +1489,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'outputStyle',
 		'agent',
 		'Output style',
-		'Say how replies should read, in your own words. Namzu follows it in new conversations, and it never overrides its working rules.',
+		"How replies should read, in your own words, followed in new conversations within Namzu's working rules.",
 		{
 			kind: 'text',
 			placeholder: 'For example: short, plain sentences with no lists',
@@ -1504,7 +1504,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'language',
 		'agent',
 		'Language',
-		'The language Namzu answers you in, for example Turkish. Leave it empty to follow the language you write in.',
+		'The language Namzu answers in, or empty to follow the language you write in.',
 		{ kind: 'text', placeholder: 'For example: Turkish' },
 		{
 			group: 'while-working',
@@ -1515,7 +1515,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'includeGitInstructions',
 		'agent',
 		'Git status in context',
-		'Tell Namzu which branch you are on and what changed in the repository. Turn it off and it looks when it needs to.',
+		'Tell Namzu your branch and what changed in the repository, or let it look when it needs to.',
 		on,
 		{
 			group: 'while-working',
@@ -1527,7 +1527,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'instructionExcludes',
 		'projects',
 		'Skip instruction files',
-		'Instruction files Namzu leaves out, as full paths or patterns such as **/team/AGENTS.md. Your own file in the Namzu home is never skipped.',
+		'Instruction files Namzu leaves out, as paths or patterns, never including your own in the Namzu home.',
 		{ kind: 'list', itemLabel: 'path or pattern', placeholder: '**/legacy/AGENTS.md' },
 		{
 			group: 'folders',
@@ -1539,7 +1539,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'timeZone',
 		'agent',
 		'Time zone',
-		'The time zone for times Namzu shows and tells the model, for example Europe/Istanbul. Leave it empty to use this computer.',
+		"The time zone for times Namzu shows and tells the model, or empty for this computer's.",
 		{ kind: 'text', placeholder: 'Europe/Istanbul' },
 		{ group: 'while-working', keywords: ['timezone', 'iana', 'utc'] },
 	),
@@ -1563,7 +1563,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'promptSuggestions',
 		'agent',
 		'Prompt suggestions',
-		'Suggest a next prompt after Namzu replies. Adds a little to your usage.',
+		'Suggest your next prompt after a reply, which adds a little to your usage.',
 		on,
 		{
 			group: 'while-working',
@@ -1583,7 +1583,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'limits.maxReasoningTokens',
 		'agent',
 		'Thinking budget',
-		'The most a model may think before answering, in tokens. 0 removes the cap.',
+		'The most a model may think before answering, in tokens, with 0 removing the cap.',
 		num(0, undefined, 'tokens'),
 		{
 			group: 'limits',
@@ -1595,7 +1595,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'limits.doneGate',
 		'agent',
 		'Check before finishing',
-		'When a turn changed files, Namzu is asked once to check its work before it ends. Terminal app only.',
+		'When a turn changed files, Namzu is asked once to check its work before it ends.',
 		on,
 		{
 			group: 'while-working',
@@ -1607,7 +1607,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'limits.maxHookRefusals',
 		'agent',
 		'Most hook refusals in a row',
-		'How many times in a row a hook may refuse to let a reply end before Namzu ends it anyway. 0 means no limit.',
+		'How many times in a row a hook may refuse to let a reply end, with 0 meaning no limit.',
 		num(0),
 		{ group: 'limits', keywords: ['Hook refusals before a turn ends', 'stop hook'], default: 8 },
 	),
@@ -1615,7 +1615,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'limits.maxIterations',
 		'agent',
 		'Most steps per reply',
-		'The most steps one reply may take before it stops. A step is one round of the model answering or running tools. 0 means no limit.',
+		'The most rounds of answering or running tools in one reply, with 0 meaning no limit.',
 		num(0),
 		{
 			group: 'limits',
@@ -1629,7 +1629,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'limits.tokenBudget',
 		'agent',
 		'Most tokens per task',
-		'The most tokens one task may use. 0 means no limit.',
+		'The most tokens one task may use, with 0 meaning no limit.',
 		num(0, undefined, 'tokens'),
 		{
 			group: 'limits',
@@ -1643,7 +1643,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'limits.timeoutMs',
 		'agent',
 		'Longest reply time',
-		'How long one reply may run before it is stopped. Type minutes and seconds, for example 5m or 90s. 0 means no limit.',
+		'How long one reply may run before it is stopped, such as 5m or 90s, with 0 meaning no limit.',
 		num(0, 2147483647, 'ms'),
 		{ group: 'limits', keywords: ['Longest turn time', 'timeout'], defaultText: 'no limit' },
 	),
@@ -1651,7 +1651,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'limits.costLimitUsd',
 		'agent',
 		'Spending limit per task',
-		'The most one task may spend, in US dollars. 0 means no limit.',
+		'The most one task may spend, in US dollars, with 0 meaning no limit.',
 		num(0, undefined, 'USD'),
 		{
 			group: 'limits',
@@ -1665,7 +1665,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'limits.waitForProviderMs',
 		'agent',
 		'Wait for a busy provider',
-		'How long a one-shot command-line run or a scheduled run keeps waiting while a provider is busy or limiting requests, before it stops. Type minutes and seconds, for example 10m.',
+		'How long a command-line or scheduled run waits for a busy provider before it stops, such as 10m.',
 		num(1, undefined, 'ms'),
 		{
 			group: 'limits',
@@ -1677,7 +1677,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'workflow.enabled',
 		'agent',
 		'Dynamic workflows',
-		'In the terminal app and one-shot runs, let Namzu run several helper agents at once on complex tasks. Uses your limit faster.',
+		'Let Namzu run several helper agents at once on complex tasks, which uses your limit faster.',
 		on,
 		{
 			group: 'helpers-workflows',
@@ -1758,7 +1758,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'hypermode',
 		'agent',
 		'Start in hypermode',
-		'Start every new conversation in hypermode: Namzu plans around workflows and runs helper agents in parallel. It is off until you turn it on and uses your limit faster. Typing the word hypermode still turns it on for one message, and /hypermode off ends it for one conversation.',
+		'Start new conversations in hypermode, which runs helper agents in parallel and uses your limit faster.',
 		on,
 		{
 			group: 'helpers-workflows',
@@ -1777,7 +1777,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'teams.enabled',
 		'agent',
 		'Teammates',
-		'Let Namzu start named helpers that keep their own conversation, message each other and share a task list while you talk to the main one. Each one uses your limit. Off by default; the --teams flag or NAMZU_TEAMS=1 turns it on for one run. Not used in one-shot runs.',
+		'Let Namzu start named helpers that message each other and share a task list, each using your limit.',
 		on,
 		{
 			group: 'helpers-workflows',
@@ -1791,7 +1791,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'coordinator.enabled',
 		'agent',
 		'Project overview and threads',
-		'Give each project an Overview conversation that coordinates it: you hand it one thing or a list, and it starts a thread for each piece of work, runs them side by side and tells you as each one finishes or needs you. Every thread uses your limit, so several at once spend it faster. Turn this off to keep projects to ordinary conversations; threads that are running stop.',
+		'Give each project an Overview that starts a thread per piece of work on your limit; off stops them.',
 		on,
 		{
 			group: 'helpers-workflows',
@@ -1805,7 +1805,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'coordinator.firstTurn',
 		'agent',
 		'Overview greets you first',
-		'When a project’s Overview is made, it looks at the folder and writes a short first message before you type: what it found, what it can do for you and where to start. It starts no thread and changes nothing in that message. It uses your small model when you set one.',
+		'Let a new Overview look at the folder and write a short first message without starting any thread.',
 		on,
 		{
 			group: 'helpers-workflows',
@@ -1831,7 +1831,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'teams.idleExitMinutes',
 		'agent',
 		'Teammate idle time',
-		'How long a teammate with nothing to do waits before it ends. A message to it later brings it back with its conversation.',
+		'How long an idle teammate waits before it ends, until a message brings it back.',
 		num(1, 1440, 'min'),
 		{
 			group: 'helpers-workflows',
@@ -1962,7 +1962,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'handBack.enabled',
 		'agent',
 		'Let Namzu hand a task back',
-		'Namzu may stop and hand the task back to you when it cannot be done as specified, instead of forcing a result. On by default; switch it off to keep the prompt and tool list shorter. Adds one tool and a short paragraph to the prompt.',
+		'Let Namzu hand a task back when it cannot be done as asked instead of forcing a result.',
 		on,
 		{
 			group: 'helpers-workflows',
@@ -1974,7 +1974,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'toolResultScreens',
 		'agent',
 		'Screen tool results',
-		'Check what a tool returns for repeated requests and for hidden instructions before the model reads it, and refuse a result that fails. Only a result framed as untrusted is checked for repeating the request. Clearing every box turns screening off.',
+		'Refuse a tool result that carries hidden instructions or repeats a request before the model reads it.',
 		{
 			kind: 'screens',
 			options: TOOL_RESULT_SCREEN_NAMES.map((value) => ({ value, ...SCREEN_WORDS[value] })),
@@ -2021,7 +2021,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'compaction.softTargetHeadroom',
 		'agent',
 		'Room left after shortening',
-		'How much further below half the window one round of shortening goes, as a fraction of the window. A larger value shortens less often; 0 shortens only to half the window.',
+		'How far below half the window one shortening goes, as a fraction of the window.',
 		num(0, 1, 'of the window'),
 		{ group: 'long-conversations', keywords: ['soft target headroom', 'advanced'], default: 0.05 },
 	),
@@ -2029,7 +2029,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'compaction.autoCompact',
 		'agent',
 		'Shorten automatically',
-		'Shorten the conversation when the context fills. Off, only /compact shortens it, and a prompt the provider refuses as too large is shortened once and retried.',
+		'Shorten as the context fills; off, only /compact or a prompt refused as too large does.',
 		on,
 		{
 			group: 'long-conversations',
@@ -2041,7 +2041,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'compaction.autoCompactPercent',
 		'agent',
 		'Shorten at this share of the window',
-		'Shorten the conversation when it reaches this percent of the model window. Absent, Namzu leaves room for the reply.',
+		'Shorten at this percent of the model window, or leave empty to keep room for the reply.',
 		num(1, 100, '%'),
 		{
 			group: 'long-conversations',
@@ -2053,12 +2053,12 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'compaction.autoCompactWindowTokens',
 		'agent',
 		'Shorten at this size',
-		'Shorten the conversation when it reaches this many tokens. Type a number or a short form such as 200k or 1m. Sizes under 100k or over 1m are treated as those limits. A size picked for a model in a conversation wins for that model.',
+		'Shorten at this many tokens, such as 200k, unless you picked a size for the model in a conversation.',
 		num(100000, 1000000, 'tokens'),
 		{
 			group: 'long-conversations',
 			keywords: ['auto compact', 'NAMZU_AUTO_COMPACT_WINDOW'],
-			defaultText: "the model's own window",
+			defaultText: "400k on a window over 432k, else the model's own window",
 		},
 	),
 	d(
@@ -2077,7 +2077,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'compaction.modelSummary',
 		'agent',
 		'Summarize with a model',
-		'Use the quick-tasks model to write the summary when shortening. With no model set for quick tasks, or with this off, the summary is built from the conversation without a model.',
+		'Let the model for quick tasks, or the provider itself, write the summary when shortening.',
 		on,
 		{
 			group: 'long-conversations',
@@ -2089,7 +2089,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'compaction.precompute',
 		'agent',
 		'Write the summary ahead of time',
-		'When a conversation nears the point where it is shortened, start the summary in the background so shortening is instant. Uses the quick-tasks model and does nothing without one, or when automatic shortening is off.',
+		'Prepare the summary in the background with the model for quick tasks, so shortening is instant.',
 		on,
 		{
 			group: 'long-conversations',
@@ -2121,7 +2121,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'compaction.retainedToolPreviewChars',
 		'agent',
 		'Kept tool output length',
-		'How much of a tool result that was too large is kept in the conversation, in characters. It applies to new results only. 0 keeps up to 40000.',
+		'Characters kept of a new tool result that was too large, with 0 keeping up to 40000.',
 		num(0, undefined, 'characters'),
 		{
 			group: 'long-conversations',
@@ -2145,7 +2145,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'compaction.consolidate',
 		'agent',
 		'Merge notes when shortening',
-		"Merge related notes into one when shortening. Turning it on turns off 'Tidy memory with a model'.",
+		"Merge related notes when shortening, which turns off 'Tidy memory with a model'.",
 		on,
 		{ group: 'long-conversations', keywords: ['consolidate', 'merge notes'], default: false },
 	),
@@ -2153,7 +2153,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'compaction.idleCompaction',
 		'agent',
 		'Shorten while you are away',
-		'Shorten a large conversation while you are away. On by default, and it does nothing while the cache lifetime below is 5 minutes. Switch it off to never shorten on your behalf.',
+		'Shorten a large conversation while you are away, unless the cache lifetime below is 5 minutes.',
 		on,
 		{
 			group: 'long-conversations',
@@ -2182,7 +2182,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'compaction.idleCompactionMinTokens',
 		'agent',
 		'Smallest conversation to shorten while away',
-		'The smallest conversation worth shortening while you are away. Anything under 100000 is raised to 100000.',
+		'The smallest conversation worth shortening while you are away, never under 100000.',
 		num(1, undefined, 'tokens'),
 		{
 			group: 'long-conversations',
@@ -2194,7 +2194,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'compaction.promptCacheTtl',
 		'agent',
 		'Cache lifetime',
-		"How long the provider keeps a conversation's start ready. 1 hour keeps a conversation cheap to resume but costs more to write.",
+		"How long the provider keeps a conversation's start ready, where 1 hour resumes cheaply but costs more to write.",
 		pick(
 			['5m', '5 minutes', 'The provider keeps a conversation warm for 5 minutes. No extra cost.'],
 			[
@@ -2209,7 +2209,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'memory.fromConversations',
 		'agent',
 		'Generate memory from conversations',
-		'Let Namzu save what it learns in your conversations as memory. Off, nothing is saved from them; memory you save yourself still works.',
+		'Let Namzu save what it learns in your conversations as memory.',
 		on,
 		{
 			group: 'memory',
@@ -2221,7 +2221,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'memory.searchPastConversations',
 		'agent',
 		'Search and reference conversations',
-		"Let the model search this project's earlier conversations for relevant details. Excerpts from past conversations are sent to the model.",
+		"Let the model search this project's past conversations, which sends excerpts to the model.",
 		on,
 		{
 			group: 'memory',
@@ -2233,7 +2233,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'agentSettings',
 		'agent',
 		'Let Namzu change settings',
-		'Let Namzu read your settings and, when you say yes on a card, change a few harmless ones, such as notifications. It never changes permissions, the sandbox, the browser, sites, tool servers, models or keys.',
+		'Let Namzu change a few harmless settings when you say yes, never permissions, sandbox, sites, models or keys.',
 		on,
 		{
 			group: 'memory',
@@ -2255,7 +2255,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'memory.identifierGrounding',
 		'agent',
 		'Check numbers against memory',
-		'When memory is recalled, match identifiers that contain digits, such as ticket or commit numbers, against what was recorded. File and function names are not checked against your files. On by default; switch it off to skip the check and use fewer tokens.',
+		'Match numbered names in recalled memory, such as ticket or commit numbers, against what was recorded.',
 		on,
 		{
 			group: 'memory',
@@ -2267,7 +2267,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'memory.select',
 		'agent',
 		'Let a model choose memories',
-		'A model picks which memories to bring in. It uses the model for quick tasks and sees your message and memory titles; with none set, Namzu matches words instead.',
+		'Let the model for quick tasks choose memories, seeing your message and memory titles.',
 		pick(
 			['on', 'On', 'A model picks which memories to bring in.'],
 			['off', 'Off', 'Memories are chosen without a model.'],
@@ -2284,7 +2284,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'memory.curation',
 		'agent',
 		'Tidy memory with a model',
-		'A model merges and retires memories. It uses the model for quick tasks and sees the new claims and the titles of related memories; with none set, memories are saved as they are.',
+		'Let the model for quick tasks merge and retire memories, seeing new claims and related titles.',
 		pick(
 			['on', 'On', 'A model merges and retires memories.'],
 			['off', 'Off', 'Memories are left as they are.'],
@@ -2301,7 +2301,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'memory.retireAfterDays',
 		'agent',
 		'Retire unused memory after',
-		'Days before a memory recorded during a reply retires if it goes unused. Other memories stay. 0 keeps them forever.',
+		'Days before an unused memory recorded during a reply retires, with 0 keeping it forever.',
 		num(0, undefined, 'days'),
 		{ group: 'memory', keywords: ['retire after days', 'expire memory'], default: 21 },
 	),
@@ -2362,7 +2362,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'skills.disabled',
 		'agent',
 		'Skills',
-		'Your installed skills. Turn one off and Namzu will not use it. A turned-off name that is no longer installed stays listed, with Remove.',
+		'Your installed skills, each with a switch that stops Namzu using it.',
 		{ kind: 'list', itemLabel: 'skill name', placeholder: 'skill-name', source: 'skills' },
 		{
 			group: 'learning-skills',
@@ -2396,7 +2396,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'keepAwake.scheduledRuns',
 		'agent',
 		'Keep computer awake during scheduled tasks',
-		'Stop the computer from going to sleep on its own while a scheduled task is working. A sleeping computer runs nothing.',
+		'Keep the computer from sleeping on its own while a scheduled task works.',
 		on,
 		{
 			group: 'scheduled-tasks',
@@ -2409,7 +2409,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'keepAwake.onBattery',
 		'agent',
 		'Keep awake on battery during scheduled tasks',
-		'Hold off sleep on battery power too. Needs keeping awake during scheduled tasks.',
+		'Also stay awake on battery power during scheduled tasks.',
 		on,
 		{
 			group: 'scheduled-tasks',
@@ -2448,7 +2448,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'tools.powershell',
 		'tools',
 		'PowerShell',
-		'Let Namzu run PowerShell commands, next to the shell it already uses. On by default on Windows, and off elsewhere, where the shell is already there.',
+		'Let Namzu run PowerShell commands next to the shell it already uses.',
 		pick(
 			['auto', 'Automatic', 'On for Windows when PowerShell is found, off elsewhere.'],
 			['on', 'On', 'Offered wherever a PowerShell is found.'],
@@ -2465,7 +2465,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'web.search',
 		'tools',
 		'Web search',
-		'Let Namzu search the web: off, saved results only, or live results. Live results send what Namzu searches for out to the web.',
+		'Let Namzu search the web, where live results send your searches out.',
 		pick(
 			['off', 'Off', 'Namzu cannot search the web.'],
 			[
@@ -2516,7 +2516,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'browser.enabled',
 		'tools',
 		'Browser tools',
-		'Let Namzu use a browser for web tasks, in the terminal app and in Desktop conversations that use this computer. Off removes the browser tools.',
+		'Let Namzu use a browser for web tasks, in the terminal app and in Desktop conversations.',
 		on,
 		{ group: 'browser', keywords: ['Browser', 'enabled'], default: true },
 	),
@@ -2524,7 +2524,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'computerUse.enabled',
 		'tools',
 		'Enable computer use',
-		'Lets Namzu see your screen and use the mouse and keyboard in apps on this computer. Off until you turn it on here, or say yes when Namzu asks you.',
+		'Let Namzu see your screen and use the mouse and keyboard in apps on this computer.',
 		on,
 		{
 			group: 'computer-use',
@@ -2546,7 +2546,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'computerUse.smallScreenshots',
 		'tools',
 		'Smaller screenshots',
-		'Send the model compressed screenshots when that makes them smaller, so each step uploads less and text stays readable. Turn it off to always send full-quality pictures.',
+		'Compress screenshots when that makes them smaller while text stays readable.',
 		on,
 		{
 			group: 'computer-use',
@@ -2558,7 +2558,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'computerUse.model',
 		'tools',
 		'Model for computer use',
-		"Decision uses a brief task description to choose a fast or reasoning model. Auto uses the provider's fast model. Same keeps the conversation model. You can also enter a model ID or provider/model. The selected model sees screenshots.",
+		'The model for computer use, which sees your screenshots.',
 		{
 			kind: 'model',
 			placeholder: 'decision',
@@ -2579,7 +2579,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'computerUse.fastModel',
 		'tools',
 		'Fast model for computer use',
-		'In decision mode, this model handles routine tasks. Enter a model ID or provider/model.',
+		'In decision mode, the model that handles routine tasks.',
 		{ kind: 'model', placeholder: 'provider/model' },
 		{
 			...COMPUTER_MODEL_SETTINGS,
@@ -2591,7 +2591,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'computerUse.reasoningModel',
 		'tools',
 		'Reasoning model for computer use',
-		'In decision mode, this model handles complex tasks and any task the decision model is unsure about. Enter a model ID or provider/model.',
+		'In decision mode, the model for complex tasks and ones the decision model is unsure about.',
 		{ kind: 'model', placeholder: 'provider/model' },
 		{
 			...COMPUTER_MODEL_SETTINGS,
@@ -2620,7 +2620,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'computerUse.offerLocalDecision',
 		'tools',
 		'Offer a faster helper model',
-		'The first time computer use runs, offer to check this computer and set up a small helper model on it that chooses where to click without a trip to the internet. It asks once, and again after a day if you answer Not now.',
+		'Offer a small helper model here to choose where to click, again a day after Not now.',
 		on,
 		{
 			group: 'computer-use',
@@ -2632,7 +2632,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'computerUse.screenSignal',
 		'tools',
 		'Glow while Namzu uses your computer',
-		'Draw a soft glow along the edge of every screen while Namzu works on your computer, so you can tell it is running. It is kept out of screenshots. Turn it off if a screen recorder cannot leave it out.',
+		'Glow along the screen edges while Namzu works, kept out of screenshots.',
 		on,
 		{ group: 'computer-use', default: true },
 	),
@@ -2739,7 +2739,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'computerUse.deniedApps',
 		'tools',
 		'Denied apps',
-		'Apps Namzu will never use. Their windows are blacked out of its screenshots, and a shared screen is not sent while one is showing. A screen recording you make yourself still shows them.',
+		'Apps Namzu never uses, blacked out in its screenshots but not in your own recordings.',
 		{ kind: 'list', itemLabel: 'app', placeholder: 'App name' },
 		{
 			group: 'computer-use',
@@ -2756,7 +2756,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'browser.defaultProfile',
 		'tools',
 		'Browser profile',
-		'The browser profile Namzu uses. Sign-ins live in it. Use lowercase letters and digits with single dashes between them, up to 64 characters.',
+		"The profile holding Namzu's sign-ins, up to 64 lowercase letters and digits with single dashes.",
 		{ kind: 'text', placeholder: 'default' },
 		{
 			group: 'browser',
@@ -2801,7 +2801,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'browser.sites',
 		'tools',
 		'Site permissions',
-		'Choose for each site whether Namzu blocks it, only reads it, asks first, or may act on it. * is every other site.',
+		'For each site, and * for every other, whether Namzu blocks it, only reads it, asks first or may act on it.',
 		{
 			kind: 'sites',
 			levels: [
@@ -2833,7 +2833,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'browser.signInWatch',
 		'tools',
 		'Continue after sign-in',
-		'While a reply waits for you to sign in, look at the open browser window every few seconds and continue by yourself once the page no longer asks. It only looks: no clicks, no typing, no cookies. Not available without a window.',
+		'Watch the browser window while you sign in and continue by yourself, without clicking or typing.',
 		on,
 		{
 			group: 'browser',
@@ -2845,7 +2845,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'browser.signInDetection',
 		'tools',
 		'Detect sign-in pages',
-		'How Namzu notices a sign-in page. By page stops only for known sign-in sites, CAPTCHAs, bot blocks and HTTP sign-in prompts and lets other pages load, telling Namzu it cannot type a password; By web address stops on any login-style address.',
+		'Whether Namzu stops for a sign-in by what the page shows or by its web address.',
 		pick(
 			[
 				'page',
@@ -2868,7 +2868,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'progressNudge.mode',
 		'agent',
 		'Quiet-stretch nudge',
-		'After a long stretch of work with nothing said, ask the model for one sentence on what it is doing. Auto: on the terminal and in Desktop only; On: also `namzu exec`; Off: never.',
+		'Ask the model to say what it is doing after a long silent stretch of work.',
 		pick(
 			['auto', 'Auto', 'On in the terminal app and in Desktop, off in `namzu exec`.'],
 			['on', 'On', 'Also in `namzu exec`.'],
@@ -2880,7 +2880,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'progressNudge.afterSeconds',
 		'agent',
 		'Quiet-stretch seconds',
-		'Seconds of work since the person last saw text before the nudge. Time spent waiting on the person does not count.',
+		'Seconds of work without text before that question, not counting time waiting for you.',
 		num(1, undefined, 'seconds'),
 		{ group: 'while-working', keywords: ['progress nudge'], default: 90 },
 	),
@@ -2896,7 +2896,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'codeAnalysis.enabled',
 		'tools',
 		'Code analysis',
-		'Let Namzu read the structure of your code (definitions and references), in the terminal app and in Desktop conversations. Off removes the code analysis tool.',
+		'Let Namzu read definitions and references in your code.',
 		on,
 		{ group: 'code-plugins', keywords: ['lsp', 'definitions', 'references'], default: true },
 	),
@@ -2904,7 +2904,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'semanticSearch.mode',
 		'tools',
 		'Semantic code search',
-		'Build an index for searching project code by meaning. Indexing sends code to the embedding provider configured in your user settings.',
+		'Index project code to search it by meaning, which sends code to your embedding provider.',
 		pick(
 			['auto', 'Local only', 'Index when the configured provider runs on this computer.'],
 			['on', 'On', 'Index with the configured embedding provider, including a remote one.'],
@@ -2923,7 +2923,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'imageGeneration.enabled',
 		'tools',
 		'Image generation',
-		'Create and edit images with your OpenAI plan. Works with any model while you are signed in with your OpenAI subscription on a paid plan; off removes the image tool.',
+		'Create and edit images with your paid OpenAI plan, with any model.',
 		on,
 		{
 			group: 'code-plugins',
@@ -2935,7 +2935,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'mcpServers',
 		'tools',
 		'Tool servers',
-		'Tool servers Namzu starts or reaches. Desktop adds, edits and removes the ones in your config file; variables and headers hold secrets, so edit them in the file. In the terminal use namzu mcp.',
+		'Tool servers Namzu starts or reaches, whose secret variables and headers are edited in the config file.',
 		fileOnly,
 		{ group: 'servers-hooks', keywords: ['Connected servers', 'mcp'] },
 	),
@@ -2943,7 +2943,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'env',
 		'tools',
 		'Environment variables',
-		'Variables set for every command, hook and tool server a conversation starts, as name: value pairs. Edit them in the config file. A project file may not set names that change what runs or where credentials go (PATH, LD_*, GIT_*, NODE_OPTIONS, proxies, keys, NAMZU_*); only your own file can.',
+		'Variables set in the config file for every command, hook and tool server, where projects cannot set risky names.',
 		fileOnly,
 		{ group: 'servers-hooks', keywords: ['env', 'environment', 'variables', 'export'] },
 	),
@@ -2951,7 +2951,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'hooks',
 		'tools',
 		'Hooks',
-		'Commands that run on events such as before a tool runs. Edit them in the config file.',
+		'Commands that run on events such as before a tool runs, edited in the config file.',
 		fileOnly,
 		{ group: 'servers-hooks', keywords: [] },
 	),
@@ -2959,7 +2959,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'disableMcpSkills',
 		'tools',
 		'Turn off tool server skills',
-		'Never use the skills a tool server offers, even for a server that is set to offer them. Each server is off until you set skills to true on it in your config file. Only your own file or an administrator can set this.',
+		'Never use the skills a tool server offers, even one set to offer them.',
 		on,
 		{
 			group: 'servers-hooks',
@@ -2971,7 +2971,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'disableHooks',
 		'tools',
 		'Turn off hooks',
-		"Do not run hooks from your config, project and local files. Hooks from an administrator's file and plugins' JavaScript hooks still run.",
+		"Do not run hooks from your own and project files; an administrator's and plugins' JavaScript hooks still run.",
 		on,
 		{ group: 'servers-hooks', default: false, keywords: ['disable hooks', 'run hooks', 'hooks'] },
 	),
@@ -2979,7 +2979,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'disableSkillShellExecution',
 		'tools',
 		'Turn off commands inside skills',
-		'Do not run the shell commands a skill or a custom command holds while it loads: each is replaced by a line saying shell commands are off. Once it is on in your file, a project file or your administrator’s file, no other file turns it back off.',
+		'Do not run the shell commands a skill or custom command holds while it loads.',
 		on,
 		{
 			group: 'servers-hooks',
@@ -2987,20 +2987,13 @@ const DECLARED: readonly SettingDescriptor[] = [
 			keywords: ['skills', 'shell', 'commands', 'bang', 'inline', 'disable', 'custom commands'],
 		},
 	),
-	d(
-		'plugins.enabled',
-		'tools',
-		'Plugins',
-		'Allow plugins to run code. A folder of plugins can also be loaded for one run with --plugin-dir on the command line; that is not saved here.',
-		on,
-		{
-			group: 'code-plugins',
-			keywords: [],
-			default: true,
-			confirm: 'Plugins run code on this computer.',
-			confirmWhen: 'on',
-		},
-	),
+	d('plugins.enabled', 'tools', 'Plugins', 'Allow plugins to run code.', on, {
+		group: 'code-plugins',
+		keywords: [],
+		default: true,
+		confirm: 'Plugins run code on this computer.',
+		confirmWhen: 'on',
+	}),
 	d(
 		'plugins.autoDiscovery',
 		'tools',
@@ -3013,7 +3006,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'plugins.hookTimeoutMs',
 		'tools',
 		'Plugin hook time limit',
-		'How long a plugin hook may run before it is cut off. Type minutes and seconds, for example 10m.',
+		'How long a plugin hook may run before it is cut off, such as 10m.',
 		num(1, 2147483647, 'ms'),
 		{ group: 'code-plugins', keywords: ['hook timeout'], default: 600000 },
 	),
@@ -3036,7 +3029,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'telemetry.sessionExport.destination',
 		'telemetry',
 		'Save conversations to a file',
-		'Write each conversation to this file. Clearing it stops the saving and also forgets the two choices below.',
+		'Write each conversation to this file; clearing it stops and forgets the two choices below.',
 		{ kind: 'text', placeholder: '/path/to/file' },
 		{
 			group: 'saved-conversations',
@@ -3048,7 +3041,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'telemetry.sessionExport.eventTypes',
 		'telemetry',
 		'What to save',
-		'Only these kinds of events are written to the file. Without this setting every kind is written; an empty choice writes none.',
+		'Which kinds of events are written to the file, all of them unless you choose.',
 		{
 			kind: 'checks',
 			options: SESSION_EXPORT_EVENT_TYPES.map((value) => ({
@@ -3068,7 +3061,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'telemetry.sessionExport.redactors',
 		'telemetry',
 		'Hide secrets when saving',
-		'Removes keys and tokens from the saved conversations. Off saves everything as it is.',
+		'Remove keys and tokens from saved conversations.',
 		{ kind: 'toggle-list', on: ['secrets'], off: [] },
 		{
 			group: 'saved-conversations',
@@ -3082,7 +3075,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'telemetry.otlp.endpoint',
 		'telemetry',
 		'Send traces to',
-		'The address of a trace collector, such as https://collector.example.com:4318. Setting it turns trace export on; clearing it turns it off. Do not put a password in it; the address is shown here as written.',
+		"A trace collector's address, shown as written, so put no password in it.",
 		{ kind: 'text', placeholder: 'https://' },
 		{
 			group: 'traces',
@@ -3094,7 +3087,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'telemetry.otlp.headers',
 		'telemetry',
 		'Trace request headers',
-		'Headers sent with traces. They hold a token, so add them under telemetry in the config file shown here; this window does not show or change them.',
+		'Headers sent with traces, which hold a token and are set only in the config file.',
 		fileOnly,
 		{ group: 'traces', keywords: ['Trace sign-in headers', 'otlp headers', 'token'] },
 	),
@@ -3521,6 +3514,10 @@ export const SETTING_SUBKEY_EXCLUSIONS: readonly SettingExclusion[] = [
 		key: `semanticSearch.${key}`,
 		reason: 'The embedding connection is specified in the user or managed config file.',
 	})),
+	{
+		key: 'worktrees.setupCommand',
+		reason: 'Set for one project, in that project’s settings.',
+	},
 	{
 		key: 'goal.gatesFrom',
 		reason:

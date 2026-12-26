@@ -98,7 +98,13 @@ async function executeFileTool(
 }
 
 /** Tools that may change more than one path on the host. */
-export const SHELL_TOOLS: readonly string[] = ['bash', 'powershell', 'job', 'run_code']
+export const SHELL_TOOLS: readonly string[] = [
+	'bash',
+	'powershell',
+	'job',
+	'run_code',
+	'write_stdin',
+]
 
 interface Writer {
 	overlapped: boolean
@@ -131,8 +137,10 @@ export function withWorkspaceCheckpoints(
 	return {
 		...tool,
 		execute: async (input: unknown, context: ToolContext): Promise<ToolResult> => {
-			const fields = input as { action?: string; workspace?: string } | undefined
+			const fields = input as { action?: string; workspace?: string; chars?: string } | undefined
 			if (tool.name === 'job' && fields?.action !== 'kill') return tool.execute(input, context)
+			// Only reading what a terminal printed changes nothing.
+			if (tool.name === 'write_stdin' && !fields?.chars) return tool.execute(input, context)
 			const turnId = context.turnId as string | undefined
 			const writer = await workspaceWriter(store)
 			const note = () => store.noteShell(turnId).catch(() => undefined)

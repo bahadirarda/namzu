@@ -6,6 +6,7 @@
 import { existsSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import { type GitRunBytes, runGitBytes } from '../../commands/desktop-host-header.js'
+import { unchangedLocalFiles } from '../worktrees/copied-files.js'
 
 /** One copy a thread was given, as its record keeps it. */
 export interface ThreadCopy {
@@ -123,9 +124,12 @@ export async function describeThreadCopy(
 			'-z',
 		])
 		if (status === undefined) unread = true
+		// A local file the copy was only given is not something the thread did.
+		const given = await unchangedLocalFiles(copy.path).catch(() => new Set<string>())
 		for (const entry of (status ?? '').split('\0')) {
 			const path = entry.slice(3)
-			if (path) files.set(path, { path, change: changeOf(entry.slice(0, 2)), uncommitted: true })
+			if (path && !(entry.startsWith('??') && given.has(path)))
+				files.set(path, { path, change: changeOf(entry.slice(0, 2)), uncommitted: true })
 		}
 	}
 	const merged =

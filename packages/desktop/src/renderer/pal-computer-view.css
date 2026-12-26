@@ -200,14 +200,14 @@
 	padding: 0 12px;
 	border-color: transparent;
 	border-radius: var(--radius-panel);
-	background: var(--foreground);
-	color: var(--background);
+	background: var(--primary);
+	color: var(--primary-foreground);
 	font-size: var(--text-caption);
 	line-height: var(--leading-caption);
 	transition: background-color 150ms var(--motion-ease);
 }
 .pal-computer-control-bar .pal-computer-control-button:not(:disabled):hover {
-	background: color-mix(in srgb, var(--foreground) 90%, var(--background));
+	background: color-mix(in srgb, var(--primary) 90%, var(--background));
 }
 .pal-computer-view-notice {
 	margin: 10px 0 0;

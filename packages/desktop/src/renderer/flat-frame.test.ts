@@ -3,7 +3,8 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { ComputerUseLauncher } from './computer-use-launcher.js'
-import { NavigationRail, SidebarFoot } from './navigation-rail.js'
+import { SidebarFoot } from './navigation-rail.js'
+import { Sidebar } from './sidebar.js'
 
 const read = (name: string) => readFileSync(new URL(name, import.meta.url), 'utf8')
 const theme = read('./theme.css')
@@ -39,28 +40,25 @@ function ratio(a: string, b: string): number {
 }
 
 describe('the frame is two flat regions', () => {
-	it('has no rounded corner and no shadow on the sidebar, the rail or the conversation', () => {
+	it('has no rounded corner and no shadow on the sidebar or the conversation', () => {
 		expect(style).not.toContain('--content-corner-radius')
 		expect(host).not.toContain('--content-corner-radius')
-		for (const selector of ['.sidebar', '.navigation-rail', '.workspace', '.sidebar-foot']) {
+		for (const selector of ['.sidebar', '.workspace', '.sidebar-foot']) {
 			const declarations = rule(style, selector)
 			expect(declarations, selector).not.toMatch(/border-radius|box-shadow/)
 		}
 		expect(rule(host, '.workspace-stage')).not.toMatch(/border-radius|box-shadow/)
 	})
 
-	it('divides the regions by one hairline, on the sidebar and on the rail that stands for it', () => {
+	it('divides the regions by one hairline, on the sidebar, with nothing standing for it', () => {
 		expect(rule(style, '.sidebar')).toContain('border-right: 1px solid var(--sidebar-border)')
-		expect(rule(style, '.navigation-rail')).toContain(
-			'border-right: 1px solid var(--sidebar-border)',
-		)
+		expect(style).not.toContain('.navigation-rail')
 	})
 
 	it('fills the frame with at most two steps: the sidebar side and the conversation', () => {
 		for (const name of ['light', 'dark'] as const) {
 			expect(block(name), name).toContain('--chrome: var(--sidebar);')
 		}
-		expect(rule(style, '.navigation-rail')).toContain('background: var(--sidebar)')
 		expect(rule(style, '.workspace')).toContain('background: var(--background)')
 		expect(rule(style, '.sidebar-chrome')).toContain('background: var(--sidebar)')
 		// The left cluster is drawn over the conversation's header and fills nothing of its own.
@@ -79,28 +77,45 @@ describe('the frame is two flat regions', () => {
 		}
 	})
 
-	it('draws the rail only where the sidebar is collapsed: no column for it while it is open', () => {
+	it('gives a closed sidebar no column at all', () => {
 		expect(rule(style, '.app')).toContain('grid-template-columns: 0 288px minmax(0, 1fr)')
 		expect(rule(style, '.app[data-sidebar-collapsed="true"]')).toContain(
-			'grid-template-columns: var(--frame-rail-width) 0 minmax(0, 1fr)',
+			'grid-template-columns: 0 0 minmax(0, 1fr)',
 		)
 	})
 
 	it('ends the sidebar header and the top bar on one line', () => {
 		// One height, with or without the strip of tabs: the token is defined once (theme.css).
 		expect(theme).toContain('--frame-header-height: 36px')
-		expect(theme).toContain('--frame-rail-width: 48px')
+		expect(theme).not.toContain('--frame-rail-width')
 		expect(theme).toContain('--workspace-topbar-height: var(--frame-header-height)')
 		expect(style).not.toContain('--frame-header-height: ')
 		expect(host).not.toContain('--workspace-topbar-height: ')
 	})
 })
 
-it('offers New conversation as an icon button in the collapsed rail', () => {
+it('offers New conversation as a button of the closed sidebar', () => {
 	const markup = renderToStaticMarkup(
-		createElement(NavigationRail, { section: 'home', onHome: () => {}, onSettings: () => {} }),
+		createElement(Sidebar, {
+			projects: [],
+			conversations: [],
+			projectId: '',
+			sessionId: '',
+			conversationCollection: 'projects',
+			threads: {},
+			open: false,
+			opening: false,
+			onClose: () => {},
+			onSearch: () => {},
+			collapsed: true,
+			onNewConversation: () => {},
+			onProject: () => {},
+			onConversation: () => {},
+		}),
 	)
-	expect(markup).toMatch(/<button[^>]*aria-label="New conversation"[^>]*>/)
+	expect(markup).toMatch(
+		/<button[^>]*class="sidebar-new-conversation"[^>]*>.*?New conversation<\/button>/s,
+	)
 })
 
 describe('the foot of the sidebar', () => {
@@ -152,29 +167,24 @@ describe('the foot of the sidebar', () => {
 		)
 	})
 
-	it('keeps a focusable launcher position in the collapsed rail and honors disabled state', () => {
-		const markup = renderToStaticMarkup(
-			createElement(NavigationRail, {
-				section: 'home',
-				onHome() {},
-				onSettings() {},
-				computerUse: createElement(ComputerUseLauncher, {
-					projectId: 'p',
-					side: 'right',
-					disabled: true,
-					control: {
-						read: async () => ({ file: '', descriptors: [], settings: [] }),
-						openSettings() {},
-						open() {},
-					},
-				}),
+	it('keeps a focusable launcher position in the foot and honors disabled state', () => {
+		const markup = foot({
+			computerUse: createElement(ComputerUseLauncher, {
+				projectId: 'p',
+				side: 'top',
+				disabled: true,
+				control: {
+					read: async () => ({ file: '', descriptors: [], settings: [] }),
+					openSettings() {},
+					open() {},
+				},
 			}),
-		)
+		})
 		const launcher = markup.match(/<button[^>]*data-frame-control="computer-use"[^>]*>/)?.[0]
 		expect(launcher).toContain('aria-label="Computer Use"')
 		expect(launcher).toContain('aria-haspopup="dialog"')
 		expect(launcher).toContain('disabled=""')
-		expect(markup.indexOf('aria-label="Computer Use"')).toBeLessThan(
+		expect(markup.indexOf('aria-label="Computer Use"')).toBeGreaterThan(
 			markup.indexOf('aria-label="Settings"'),
 		)
 	})

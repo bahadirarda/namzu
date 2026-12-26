@@ -540,6 +540,12 @@ export function withProviderRetry(
 						provider.supportsHostedWebSearchFor?.(model, mode) ?? false,
 				}
 			: {}),
+		...(provider.compactsHistoryFor
+			? {
+					compactsHistoryFor: (params: ChatCompletionParams) =>
+						provider.compactsHistoryFor?.(params) ?? false,
+				}
+			: {}),
 		...(provider.supportsImageInputFor
 			? {
 					supportsImageInputFor: (model: string) => provider.supportsImageInputFor?.(model) ?? true,
@@ -614,6 +620,12 @@ export function withProviderRetry(
 			? {
 					resolveAutoCompactLimit: (model: string, signal?: AbortSignal) =>
 						provider.resolveAutoCompactLimit?.(model, signal) ?? Promise.resolve(undefined),
+				}
+			: {}),
+		...(provider.resolveToolMode
+			? {
+					resolveToolMode: (model: string, signal?: AbortSignal) =>
+						provider.resolveToolMode?.(model, signal) ?? Promise.resolve(undefined),
 				}
 			: {}),
 	} as LLMProvider

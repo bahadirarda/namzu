@@ -74,6 +74,11 @@ export interface SessionClassifierDeps {
 	/** The side model's route, when it is wanted. Absent: `smallModel` cannot be honoured. */
 	readonly smallRoute?: (sessionId: SessionId, signal: AbortSignal) => Promise<ClassifierTarget>
 	readonly log?: Logger | undefined
+	/**
+	 * The conversation the session is on now. A blocked call, and the approval of its retry, belong
+	 * to the one they happened in.
+	 */
+	readonly conversation?: () => string
 	/** Counts what a pass cost against the turn it belongs to. */
 	readonly charge?: (input: {
 		readonly sessionId: SessionId
@@ -90,6 +95,8 @@ export interface RecentBlock {
 	readonly tool: string
 	/** What the call was about, short: the command, the path or the address. */
 	readonly summary: string
+	/** All of it, to tell two calls with the same summary apart before approving one. */
+	readonly detail: string
 	readonly reason: string
 }
 
@@ -106,6 +113,81 @@ export function autoTallyLine(tally: AutoTally): string | undefined {
 	const checked = `Auto mode checked ${allowed + stopped} ${allowed + stopped === 1 ? 'action' : 'actions'}`
 	if (stopped === 0) return `${checked} and allowed ${allowed === 1 ? 'it' : 'all of them'}.`
 	return `${checked}: allowed ${allowed}, stopped ${stopped}. /permissions lists what was stopped.`
+}
+
+/** What identifies a call: one a person approved and one asked for again are compared by it. */
+interface CallIdentity {
+	readonly conversation: string | undefined
+	readonly tool: string
+	readonly input: string
+	/** The folder a command runs in, and the scripts it launches, as read for the check. */
+	readonly target: string
+}
+
+/** JSON with the keys of every object in one order, so equal inputs read the same. */
+function stable(value: unknown): string {
+	return (
+		JSON.stringify(value, (_key, item) =>
+			item && typeof item === 'object' && !Array.isArray(item)
+				? Object.fromEntries(Object.entries(item).sort(([a], [b]) => (a < b ? -1 : 1)))
+				: item,
+		) ?? ''
+	)
+}
+
+/**
+ * The call as an approval covers it. For a command, how the step is titled is not part of what
+ * runs; everything else in the input is.
+ */
+function identityOf(request: AutoReviewRequest, conversation: string | undefined): CallIdentity {
+	const { name, input } = request.call
+	let acts = input
+	if (
+		request.tools?.get(name)?.commandArgument !== undefined &&
+		input &&
+		typeof input === 'object'
+	) {
+		const { description: _title, ...rest } = input as Record<string, unknown>
+		acts = rest
+	}
+	return {
+		conversation,
+		tool: name,
+		input: stable(acts),
+		target: stable([request.workingDirectory ?? null, request.scripts ?? []]),
+	}
+}
+
+function sameCall(a: CallIdentity, b: CallIdentity): boolean {
+	return (
+		a.conversation === b.conversation &&
+		a.tool === b.tool &&
+		a.input === b.input &&
+		a.target === b.target
+	)
+}
+
+/**
+ * The call as the list of refusals shows it: the command with what else was asked for it, or
+ * everything the tool was given. A line break is shown as written (`\n`), so two commands never
+ * read the same.
+ */
+function detailOf(request: AutoReviewRequest): string {
+	const { name, input } = request.call
+	const argument = request.tools?.get(name)?.commandArgument
+	if (argument === undefined || !input || typeof input !== 'object') return stable(input)
+	const {
+		[argument]: command,
+		description: _title,
+		timeout: _limit,
+		...rest
+	} = input as Record<string, unknown>
+	if (typeof command !== 'string') return stable(input)
+	const line = JSON.stringify(command)
+		.slice(1, -1)
+		.replace(/\\(["\\])/g, '$1')
+	const beside = Object.keys(rest).length > 0 ? ` ${stable(rest)}` : ''
+	return `${line}${beside}`
 }
 
 /** How many blocked calls are kept; the oldest drop first. */
@@ -198,11 +280,30 @@ function whyUnreachable(error: unknown, model?: string): string {
  * model in use, and start again when it changes.
  */
 export function createSessionClassifier(deps: SessionClassifierDeps): AutoReviewClassifier & {
+	/**
+	 * The same check for the turns of one conversation: what it refuses, and the approvals it may
+	 * use, are that conversation's, also when the screen has moved to another.
+	 */
+	boundTo(conversation: string): AutoReviewClassifier
+	/** Forget the approvals of the conversation on screen that no retry has used. */
+	dropApprovals(): void
+	/** The calls refused in the conversation on screen, newest first. */
 	recentBlocks(): readonly RecentBlock[]
+	/**
+	 * The person approves one retry of a call from {@link recentBlocks}, which leaves the list.
+	 * The check is told at that retry. Answers false when the call is no longer listed.
+	 */
+	approveRetry(block: RecentBlock): boolean
+	/** The approved retries not yet used, in words for the model that may make them. */
+	approvalNotes(): readonly string[]
 	/** What the judge allowed and stopped since the last call; reading it starts the count again. */
 	takeTally(): AutoTally
 } {
 	const blocks: RecentBlock[] = []
+	const identities = new WeakMap<RecentBlock, CallIdentity>()
+	let approvals: (CallIdentity & { readonly detail: string })[] = []
+	const here = (): RecentBlock[] =>
+		blocks.filter((block) => identities.get(block)?.conversation === deps.conversation?.())
 	let tally: AutoTally = { allowed: 0, stopped: 0 }
 	/** Answers in a row that were no verdict; any real verdict ends the run. */
 	let noVerdict = 0
@@ -289,41 +390,89 @@ export function createSessionClassifier(deps: SessionClassifierDeps): AutoReview
 		return classifier
 	}
 
+	const review = async (
+		request: AutoReviewRequest,
+		conversation: string | undefined,
+	): Promise<AutoReviewDecision> => {
+		const turn = scope.getStore()
+		const identity = identityOf(request, conversation)
+		// One retry: used by the call that matches it, whatever the check then makes of it. A check
+		// that judged nothing can end in the permission card, and a no there must stay a no.
+		const approval = approvals.find((held) => sameCall(held, identity))
+		if (approval) approvals = approvals.filter((held) => held !== approval)
+		let decision: AutoReviewDecision
+		try {
+			const classifier = turn ? await classifierFor(turn.sessionId, request.signal) : undefined
+			if (!classifier) {
+				deps.log?.warn('auto review has no model to ask', {
+					'namzu.auto_review.failure': 'no check model',
+				})
+				return counted(unavailable('no check model is available'))
+			}
+			decision = await classifier.review(approval ? { ...request, personApproved: true } : request)
+		} catch (error) {
+			const model = judgeNamed(deps.settings) ?? deps.active().model
+			const why = whyUnreachable(error, model)
+			deps.log?.warn('auto review could not reach the check model', {
+				'namzu.auto_review.failure': why,
+				'namzu.auto_review.model': model,
+				'namzu.auto_review.error': error instanceof Error ? error.message : String(error),
+			})
+			return counted(unavailable(why))
+		}
+		// A block that reaches the limit goes to the person, so it is not one auto mode refused.
+		if (
+			decision.verdict === 'block' &&
+			decision.cause === 'rule' &&
+			decision.limitReached === undefined
+		) {
+			const block: RecentBlock = {
+				tool: request.call.name,
+				summary: summaryOf(request.call.input),
+				detail: detailOf(request),
+				reason: decision.reason,
+			}
+			identities.set(block, identity)
+			blocks.unshift(block)
+			blocks.length = Math.min(blocks.length, RECENT_BLOCKS_KEPT)
+		}
+		return counted(decision)
+	}
+
 	return {
-		async review(request: AutoReviewRequest): Promise<AutoReviewDecision> {
-			const turn = scope.getStore()
-			let decision: AutoReviewDecision
-			try {
-				const classifier = turn ? await classifierFor(turn.sessionId, request.signal) : undefined
-				if (!classifier) {
-					deps.log?.warn('auto review has no model to ask', {
-						'namzu.auto_review.failure': 'no check model',
-					})
-					return counted(unavailable('no check model is available'))
-				}
-				decision = await classifier.review(request)
-			} catch (error) {
-				const model = judgeNamed(deps.settings) ?? deps.active().model
-				const why = whyUnreachable(error, model)
-				deps.log?.warn('auto review could not reach the check model', {
-					'namzu.auto_review.failure': why,
-					'namzu.auto_review.model': model,
-					'namzu.auto_review.error': error instanceof Error ? error.message : String(error),
-				})
-				return counted(unavailable(why))
+		review: (request: AutoReviewRequest) => review(request, deps.conversation?.()),
+		boundTo(conversation) {
+			const self = this
+			return {
+				review: (request) => review(request, conversation),
+				get denials() {
+					return self.denials
+				},
+				reset: () => self.reset(),
 			}
-			if (decision.verdict === 'block' && decision.cause === 'rule') {
-				blocks.unshift({
-					tool: request.call.name,
-					summary: summaryOf(request.call.input),
-					reason: decision.reason,
-				})
-				blocks.length = Math.min(blocks.length, RECENT_BLOCKS_KEPT)
-			}
-			return counted(decision)
 		},
 		recentBlocks() {
-			return [...blocks]
+			return here()
+		},
+		approveRetry(block) {
+			const identity = identities.get(block)
+			const at = blocks.indexOf(block)
+			if (!identity || at < 0 || identity.conversation !== deps.conversation?.()) return false
+			blocks.splice(at, 1)
+			if (!approvals.some((held) => sameCall(held, identity)))
+				approvals.push({ ...identity, detail: block.detail })
+			return true
+		},
+		dropApprovals() {
+			approvals = approvals.filter((held) => held.conversation !== deps.conversation?.())
+		},
+		approvalNotes() {
+			return approvals
+				.filter((held) => held.conversation === deps.conversation?.())
+				.map(
+					(held) =>
+						`The person approved one retry of a call auto mode refused. You may make exactly that call again. This does not cover a changed or similar call, and auto mode still checks it.\nApproved call: ${held.tool}: ${held.detail}`,
+				)
 		},
 		takeTally() {
 			const taken = tally

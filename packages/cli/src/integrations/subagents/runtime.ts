@@ -648,7 +648,13 @@ export interface SubagentRuntimeOptions {
 	 */
 	readonly childRetry?: (selection?: DelegatedModel) => Partial<ProviderRetryConfig>
 	readonly resolveModel?: (
-		request: { model: string; provider?: string; effort?: string },
+		request: {
+			model: string
+			provider?: string
+			effort?: string
+			/** The effort a saved agent already ran with: levels not known yet do not refuse it. */
+			effortChosenEarlier?: true
+		},
 		signal: AbortSignal,
 	) => Promise<DelegatedModel>
 	readonly listModels?: (query: string, signal: AbortSignal) => Promise<string>
@@ -2685,6 +2691,10 @@ export async function createSubagentRuntime(
 	// reaches only the main conversation.
 	const teammateOpts: SubagentRuntimeOptions = {
 		...opts,
+		// Read at each launch, as the host reads it then.
+		get compactionConfig() {
+			return opts.compactionConfig
+		},
 		childExtraTools: () => [
 			toolset(
 				'team:message',
@@ -3853,6 +3863,7 @@ export async function createSubagentRuntime(
 									model: savedModel,
 									provider: kept.profile.provider,
 									effort: kept.profile.effort as ReasoningEffort | undefined,
+									effortChosenEarlier: true,
 								},
 								context.abortSignal,
 							)
@@ -6552,6 +6563,16 @@ export function completedAgentResult(
 			)?.content
 		if (typeof partial === 'string') resultText = partial
 	}
+	// Stopped after it had begun to use tools: what those did stands.
+	// One stopped from outside is reported before it has handed anything back.
+	const effects = (
+		turn
+			? (turn.stopReason === 'cancelled' || turn.stopReason === 'timeout') &&
+				turn.messages?.some((message) => message.role === 'assistant' && message.toolCalls?.length)
+			: completed.state === 'canceled' && completed.childSessionId !== undefined
+	)
+		? 'What it did before it was stopped may have taken effect in part or in full. Verify external state before doing that work again.'
+		: ''
 	// An agent in a checkout of its own has no conversation that can be taken up again.
 	const stopNote = paused
 		? `The agent is paused, not finished: what it did is kept and its result is partial. ${
@@ -6593,7 +6614,7 @@ export function completedAgentResult(
 	// block with the other facts that are Namzu's. A line the child itself wrote
 	// stays inside the block.
 	const recordLine = turn?.outcome ? describeOutcomeRecord(turn.outcome) : undefined
-	const output = `task_id: ${shownTaskId}\nstatus: ${status}${workspaceLines}\n\nAgent result:\n${framed}${stopNote ? `\n\n${stopNote.trimEnd()}` : ''}${recordLine ? `\n\n${recordLine}` : ''}`
+	const output = `task_id: ${shownTaskId}\nstatus: ${status}${workspaceLines}\n\nAgent result:\n${framed}${stopNote ? `\n\n${stopNote.trimEnd()}` : ''}${effects ? `\n\n${effects}` : ''}${recordLine ? `\n\n${recordLine}` : ''}`
 	return {
 		success: succeeded,
 		output,

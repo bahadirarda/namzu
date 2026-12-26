@@ -160,7 +160,12 @@ export function useSidebarSections(
 		rememberSidebar({ sidebarFilter: next })
 		void api.setSidebarFilter?.(next).catch(() => {})
 	}
-	const [view, setView] = useState(() => sidebarViewFrom(sidebarSeed()?.sidebarView))
+	// The menu has no direction to choose, so one saved by an earlier version is not kept: dates read
+	// newest first and names A to Z.
+	const [view, setView] = useState(() => {
+		const saved = sidebarViewFrom(sidebarSeed()?.sidebarView)
+		return { ...saved, ascending: saved.sortBy === 'name' }
+	})
 	const setRecentsView = (next: SidebarView) => {
 		setView(next)
 		rememberSidebar({ sidebarView: next })

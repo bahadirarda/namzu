@@ -5,6 +5,7 @@ import { temporaryNameFor } from '../../temp-name.js'
 import type { ListedModel } from '../../tui/agent.js'
 import { resolveNamzuHome } from '../state/home.js'
 import type { DetectedProvider } from './discover.js'
+import { REASONING_LEVELS } from './model-reasoning.js'
 
 const VERSION = 1
 const MAX_BYTES = 1024 * 1024
@@ -24,7 +25,7 @@ export interface ModelListingCache {
 }
 
 /**
- * What a list is filed under: the provider and the account it was asked as. The account is a short
+ * What a list is filed under: the provider, endpoint and account it was asked as. The account is a short
  * digest of what identifies it (the subscription account id, else the key, else the server
  * address), so two accounts never see each other's list and no credential is written to disk.
  */
@@ -34,10 +35,15 @@ export function modelListingCacheKey(
 ): string {
 	const identity = det.codex?.accountId ?? det.apiKey ?? ''
 	const digest = createHash('sha256')
-		.update(`${identity}\n${det.baseUrl ?? ''}`)
+		.update(`${identity}\n${endpointOf(providerId, det.baseUrl)}`)
 		.digest('hex')
 		.slice(0, 16)
 	return `${providerId}:${digest}`
+}
+
+/** Where the list is asked: the OpenAI driver takes its server from the environment when unset. */
+function endpointOf(providerId: string, baseUrl: string | undefined): string {
+	return baseUrl ?? (providerId === 'openai' ? process.env.OPENAI_BASE_URL : undefined) ?? ''
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -58,6 +64,15 @@ function model(value: unknown): ListedModel | undefined {
 	const modalities = Array.isArray(value.inputModalities)
 		? value.inputModalities.filter((item): item is string => typeof item === 'string')
 		: undefined
+	// A level this version cannot name voids the menu rather than shortening it unsaid.
+	const effortLevels =
+		Array.isArray(value.reasoningEffortLevels) &&
+		value.reasoningEffortLevels.every((level) => REASONING_LEVELS.has(level as never))
+			? value.reasoningEffortLevels
+			: undefined
+	const effortDefault = effortLevels?.includes(value.reasoningEffortDefault)
+		? value.reasoningEffortDefault
+		: undefined
 	// Only the fields a listed model has; a foreign extra key never rides along.
 	return {
 		id,
@@ -67,6 +82,9 @@ function model(value: unknown): ListedModel | undefined {
 		...(outputPrice !== undefined ? { outputPrice } : {}),
 		...(contextWindow !== undefined && contextWindow > 0 ? { contextWindow } : {}),
 		...(value.limitsVerified === false ? { limitsVerified: false as const } : {}),
+		...(effortLevels ? { reasoningEffortLevels: effortLevels } : {}),
+		...(effortDefault !== undefined ? { reasoningEffortDefault: effortDefault } : {}),
+		...(value.unlisted === true ? { unlisted: true as const } : {}),
 	} as ListedModel
 }
 
@@ -98,8 +116,12 @@ const pendingWrites = new Map<string, Promise<void>>()
 
 async function save(file: string, key: string, models: readonly ListedModel[], at: number) {
 	const entries = await load(file)
+	// A model off the menu was kept by whoever used it; a later list without it does not drop it.
+	const unlisted = (entries[key]?.models ?? []).filter(
+		(old) => old.unlisted && !models.some((item) => item.id === old.id),
+	)
 	delete entries[key]
-	entries[key] = { models: [...models], at }
+	entries[key] = { models: [...models, ...unlisted].slice(0, MAX_MODELS), at }
 	const kept = Object.entries(entries)
 		.sort((a, b) => a[1].at - b[1].at)
 		.slice(-MAX_ENTRIES)
@@ -118,9 +140,13 @@ async function save(file: string, key: string, models: readonly ListedModel[], a
 }
 
 /**
- * A small file in the application home, `model-listings.json`. It holds ids, names, prices and
- * windows a provider itself published, never a path, a credential or an account name. A listing
- * that cannot be read or written costs only the cache.
+ * A small file in the application home, `model-listings.json`. It holds ids, names, prices,
+ * windows and reasoning levels a provider itself published, never a path, a credential or an
+ * account name. A listing that cannot be read or written costs only the cache.
+ *
+ * A list has no age limit: it stands in until the provider answers again, under the account and
+ * endpoint it was asked as, and every good answer replaces it (a model in use that the provider
+ * leaves off its menu stays beside it, marked `unlisted`).
  */
 export function createModelListingCache(path: string): ModelListingCache {
 	const file = resolve(path)

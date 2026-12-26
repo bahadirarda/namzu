@@ -596,3 +596,14 @@ export async function blackOutPng(
 	}
 	return encodePng({ width, height, data: pixels })
 }
+
+/**
+ * A PNG no larger than a model reads whole (see {@link screenshotTargetSize}), so that a point the
+ * model names on it is a point of this picture. One that already fits is returned as it is.
+ */
+export async function fitScreenshot(
+	data: Uint8Array,
+): Promise<{ readonly data: Uint8Array; readonly width: number; readonly height: number }> {
+	const fitted = await fitPng(Buffer.from(data), STANDARD_SCREENSHOT_LIMITS)
+	return { data: fitted.data, width: fitted.width, height: fitted.height }
+}

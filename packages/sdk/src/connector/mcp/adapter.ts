@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { STOPPED_CALL_ADVICE } from '../../compaction/dangling.js'
 import type { WorkingStatePin } from '../../compaction/types.js'
 import { MCP_TOOL_DEADLINE_SLACK_MS } from '../../constants/mcp/index.js'
 import { zodToJsonSchema } from '../../registry/tool/json-schema.js'
@@ -59,6 +60,24 @@ import { inlineSchemaRefs } from './schema-refs.js'
  */
 // biome-ignore lint/suspicious/noExplicitAny: the shape of a server's input is only known at run time, and callers read its fields as they did when `z.ZodType` inferred `any`; `unknown` would make every `input.url` an error in a host that has already checked the schema it passed.
 export function mcpJsonSchemaToZod(schema: MCPJsonSchema): z.ZodType<Record<string, any>> {
+	return convertSchema(schema, 'fill')
+}
+
+/**
+ * What a declared `default` does to the value a schema parses.
+ *
+ * `fill` puts it where nothing was sent. `advertise` only shows it: a server's
+ * default is the server's to apply, and a bridged call carries what the model
+ * sent and nothing else, or an argument left out on purpose would arrive as an
+ * instruction to clear or archive something.
+ */
+type Defaults = 'fill' | 'advertise'
+
+function convertSchema(
+	schema: MCPJsonSchema,
+	defaults: Defaults,
+	// biome-ignore lint/suspicious/noExplicitAny: see `mcpJsonSchemaToZod`.
+): z.ZodType<Record<string, any>> {
 	// Pointers first: a `$ref` is invisible to every branch below, and a
 	// schema whose main argument is a `$ref` was rendered to the model as
 	// "anything" — and, because the result is inherently optional in Zod,
@@ -66,7 +85,7 @@ export function mcpJsonSchemaToZod(schema: MCPJsonSchema): z.ZodType<Record<stri
 	// A server may omit `inputSchema`; read that as a tool taking no declared arguments.
 	const inlined = inlineSchemaRefs((schema ?? {}) as unknown as Record<string, unknown>)
 	// biome-ignore lint/suspicious/noExplicitAny: see the signature.
-	return objectToZod(inlined, 0) as z.ZodType<Record<string, any>>
+	return objectToZod(inlined, 0, defaults) as z.ZodType<Record<string, any>>
 }
 
 /**
@@ -79,7 +98,11 @@ export function mcpJsonSchemaToZod(schema: MCPJsonSchema): z.ZodType<Record<stri
  */
 const MAX_CONVERSION_DEPTH = 32
 
-function objectToZod(rawSchema: Record<string, unknown>, depth: number): z.ZodType {
+function objectToZod(
+	rawSchema: Record<string, unknown>,
+	depth: number,
+	defaults: Defaults,
+): z.ZodType {
 	// Flatten `allOf` here rather than only in the type switch: a root
 	// schema is converted through this function directly, so a tool whose
 	// whole input is `allOf: [...]` never reached the switch at all and was
@@ -102,11 +125,11 @@ function objectToZod(rawSchema: Record<string, unknown>, depth: number): z.ZodTy
 	// already covers.
 	const composite = (schema.anyOf ?? schema.oneOf) as unknown[] | undefined
 	if (!hasProperties && Array.isArray(composite) && composite.length > 0) {
-		return rootUnionToZod(composite, depth)
+		return rootUnionToZod(composite, depth, defaults)
 	}
 
 	if (!hasProperties) {
-		return closeOrOpen(z.object({}), schema, depth)
+		return closeOrOpen(z.object({}), schema, depth, defaults)
 	}
 	if (depth >= MAX_CONVERSION_DEPTH) return z.record(z.string(), z.unknown())
 
@@ -114,11 +137,11 @@ function objectToZod(rawSchema: Record<string, unknown>, depth: number): z.ZodTy
 	const required = new Set((schema.required as string[] | undefined) ?? [])
 
 	for (const [key, propSchema] of Object.entries(properties)) {
-		const field = jsonSchemaPropertyToZod(propSchema, depth + 1)
+		const field = jsonSchemaPropertyToZod(propSchema, depth + 1, defaults)
 		shape[key] = required.has(key) ? field : field.optional()
 	}
 
-	return closeOrOpen(z.object(shape), schema, depth)
+	return closeOrOpen(z.object(shape), schema, depth, defaults)
 }
 
 /**
@@ -135,9 +158,9 @@ function objectToZod(rawSchema: Record<string, unknown>, depth: number): z.ZodTy
  * conversion in `baseTypeToZod`: an `anyOf` of one would only cost prompt
  * bytes.
  */
-function rootUnionToZod(members: readonly unknown[], depth: number): z.ZodType {
+function rootUnionToZod(members: readonly unknown[], depth: number, defaults: Defaults): z.ZodType {
 	if (depth >= MAX_CONVERSION_DEPTH) return z.record(z.string(), z.unknown())
-	const converted = members.map((member) => unionMemberToZod(member, depth + 1))
+	const converted = members.map((member) => unionMemberToZod(member, depth + 1, defaults))
 	return converted.length === 1
 		? (converted[0] as z.ZodType)
 		: z.union(converted as [z.ZodType, z.ZodType, ...z.ZodType[]])
@@ -154,12 +177,14 @@ function rootUnionToZod(members: readonly unknown[], depth: number): z.ZodType {
  * other member (a bare `{ type: 'string' }`, say) takes the ordinary
  * property path.
  */
-function unionMemberToZod(member: unknown, depth: number): z.ZodType {
+function unionMemberToZod(member: unknown, depth: number, defaults: Defaults): z.ZodType {
 	if (typeof member !== 'object' || member === null) return z.unknown()
 	const schema = member as Record<string, unknown>
 	const objectShaped =
 		schema.type === 'object' || schema.properties !== undefined || Array.isArray(schema.allOf)
-	return objectShaped ? objectToZod(schema, depth) : jsonSchemaPropertyToZod(schema, depth)
+	return objectShaped
+		? objectToZod(schema, depth, defaults)
+		: jsonSchemaPropertyToZod(schema, depth, defaults)
 }
 
 /**
@@ -178,21 +203,24 @@ function closeOrOpen(
 	obj: z.ZodObject<z.ZodRawShape>,
 	schema: Record<string, unknown>,
 	depth: number,
+	defaults: Defaults,
 ): z.ZodType {
 	const additional = schema.additionalProperties
 	if (additional === true) return obj.passthrough()
 	if (additional !== null && typeof additional === 'object' && !Array.isArray(additional))
 		return obj.catchall(
-			depth >= MAX_CONVERSION_DEPTH ? z.unknown() : jsonSchemaPropertyToZod(additional, depth + 1),
+			depth >= MAX_CONVERSION_DEPTH
+				? z.unknown()
+				: jsonSchemaPropertyToZod(additional, depth + 1, defaults),
 		)
 	return obj
 }
 
-function jsonSchemaPropertyToZod(prop: unknown, depth = 0): z.ZodType {
+function jsonSchemaPropertyToZod(prop: unknown, depth: number, defaults: Defaults): z.ZodType {
 	if (typeof prop !== 'object' || prop === null) return z.unknown()
 	const schema = prop as Record<string, unknown>
 
-	let base = applyConstraints(baseTypeToZod(schema, depth), schema)
+	let base = applyConstraints(baseTypeToZod(schema, depth, defaults), schema)
 
 	// `type: ['string', 'null']` is how a JSON Schema says nullable.
 	if (Array.isArray(schema.type) && schema.type.includes('null')) {
@@ -216,7 +244,11 @@ function jsonSchemaPropertyToZod(prop: unknown, depth = 0): z.ZodType {
 	}
 
 	if (schema.default !== undefined) {
-		base = base.default(schema.default)
+		base =
+			defaults === 'fill'
+				? base.default(schema.default)
+				: // A copy: the rendering is frozen, and the server's schema is not ours to freeze.
+					base.meta({ default: structuredClone(schema.default) })
 	}
 
 	return base
@@ -300,7 +332,11 @@ function applyStringFormat(base: z.ZodString, format: unknown): z.ZodString {
 	}
 }
 
-function baseTypeToZod(schema: Record<string, unknown>, depth = 0): z.ZodType {
+function baseTypeToZod(
+	schema: Record<string, unknown>,
+	depth: number,
+	defaults: Defaults,
+): z.ZodType {
 	// An `enum` pins the value more tightly than `type` does, so it wins.
 	const enumValues = schema.enum
 	if (Array.isArray(enumValues) && enumValues.length > 0) {
@@ -318,7 +354,7 @@ function baseTypeToZod(schema: Record<string, unknown>, depth = 0): z.ZodType {
 		// comparison against `MAX_CONVERSION_DEPTH` lived in `objectToZod`,
 		// which a pure union never reaches.
 		if (depth >= MAX_CONVERSION_DEPTH) return z.unknown()
-		const members = composite.map((member) => jsonSchemaPropertyToZod(member, depth + 1))
+		const members = composite.map((member) => jsonSchemaPropertyToZod(member, depth + 1, defaults))
 		return members.length === 1
 			? (members[0] as z.ZodType)
 			: z.union(members as [z.ZodType, z.ZodType, ...z.ZodType[]])
@@ -331,7 +367,7 @@ function baseTypeToZod(schema: Record<string, unknown>, depth = 0): z.ZodType {
 	// object is what a model can actually read.
 	const allOf = schema.allOf as unknown[] | undefined
 	if (Array.isArray(allOf) && allOf.length > 0) {
-		return objectToZod(mergeAllOf(allOf, schema), depth)
+		return objectToZod(mergeAllOf(allOf, schema), depth, defaults)
 	}
 
 	// A union type (`['string','null']`) resolves through its non-null half;
@@ -370,7 +406,7 @@ function baseTypeToZod(schema: Record<string, unknown>, depth = 0): z.ZodType {
 				: Array.isArray(schema.items)
 					? (schema.items as unknown[])
 					: undefined
-			if (positional) return positionalToZod(positional, schema, depth)
+			if (positional) return positionalToZod(positional, schema, depth, defaults)
 
 			const items = schema.items
 			return z.array(
@@ -381,11 +417,11 @@ function baseTypeToZod(schema: Record<string, unknown>, depth = 0): z.ZodType {
 				// the permissive reading of that.
 				items === undefined || typeof items === 'boolean'
 					? z.unknown()
-					: jsonSchemaPropertyToZod(items, depth + 1),
+					: jsonSchemaPropertyToZod(items, depth + 1, defaults),
 			)
 		}
 		case 'object':
-			return objectToZod(schema, depth)
+			return objectToZod(schema, depth, defaults)
 		default:
 			return z.unknown()
 	}
@@ -442,6 +478,7 @@ function positionalToZod(
 	positional: readonly unknown[],
 	schema: Record<string, unknown>,
 	depth: number,
+	defaults: Defaults,
 ): z.ZodType {
 	// draft-07 spells the tail rule `additionalItems`; 2020-12 spells it
 	// `items`, which is only a tail rule when `prefixItems` holds the members.
@@ -458,7 +495,7 @@ function positionalToZod(
 		return z.array(z.unknown()).describe(describePositional(positional))
 	}
 
-	const members = positional.map((member) => jsonSchemaPropertyToZod(member, depth + 1))
+	const members = positional.map((member) => jsonSchemaPropertyToZod(member, depth + 1, defaults))
 	// Never `.rest()`. It renders a tail schema this wire has not been measured
 	// against, and the gate above has already established there is no tail.
 	//
@@ -835,7 +872,7 @@ export function mcpToolToToolDefinition(
 	 */
 	maxRetries?: number,
 ): ToolDefinition {
-	const inputSchema = mcpJsonSchemaToZod(tool.inputSchema)
+	const inputSchema = convertSchema(tool.inputSchema, 'advertise')
 	const flatModelSchema = flattenRootUnion(tool.inputSchema)
 	// A call the client keeps alive on progress must not be cut by the
 	// executor's own per-tool deadline (120 s unless the host says otherwise)
@@ -1017,6 +1054,17 @@ export function mcpToolToToolDefinition(
 						serverName,
 						tool.name,
 					)
+				}
+				// The request outlived its deadline: the server may have done the
+				// work all the same, unless the tool is trusted to only read.
+				if (
+					error instanceof Error &&
+					error.name === 'TimeoutError' &&
+					!(readOnlyHintTrusted && tool.annotations?.readOnlyHint === true)
+				) {
+					const warned = new Error(`${error.message}. ${STOPPED_CALL_ADVICE}`, { cause: error })
+					warned.name = error.name
+					throw warned
 				}
 				throw error
 			}

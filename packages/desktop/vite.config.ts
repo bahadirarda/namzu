@@ -1,3 +1,5 @@
+import { readdirSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import tailwindcss from '@tailwindcss/vite'
 import { type Plugin, defineConfig } from 'vite'
 import { readStreamRendererPort } from './src/main/stream-renderer-policy.js'
@@ -42,12 +44,50 @@ function localDevelopment(): Plugin {
 	}
 }
 
+/**
+ * The formula typefaces in the one format the app's Chromium reads. The older formats the style sheet
+ * lists beside it are never fetched and would only make the installer larger.
+ */
+function formulaTypefaces(): Plugin {
+	return {
+		name: 'namzu-formula-typefaces',
+		enforce: 'pre',
+		transform(code, id) {
+			if (!id.includes('katex') || !id.endsWith('.css')) return undefined
+			return code.replace(/,url\([^)]*\.(?:woff|ttf)\)\s*format\("(?:woff|truetype)"\)/g, '')
+		},
+	}
+}
+
+/**
+ * The diagram library's second layout engine is left out of the build. Diagrams are laid out by its
+ * first, which also stands in where a diagram asks for the other by name.
+ */
+function diagramLayout(): Plugin {
+	return {
+		name: 'namzu-diagram-layout',
+		apply: 'build',
+		enforce: 'pre',
+		resolveId(source, importer) {
+			if (!importer?.includes('mermaid') || !/^\.\/elk-[A-Z0-9]+\.mjs$/.test(source)) return null
+			const folder = dirname(importer)
+			const first = readdirSync(folder).find((name) => /^dagre-[A-Z0-9]+\.mjs$/.test(name))
+			// The licence notices say what the build holds, so a renamed module stops it.
+			if (!first) this.error('The diagram library no longer has its first layout where it was.')
+			return join(folder, first)
+		},
+	}
+}
+
 export default defineConfig({
-	plugins: [tailwindcss(), localDevelopment()],
+	plugins: [formulaTypefaces(), diagramLayout(), tailwindcss(), localDevelopment()],
 	base: './',
 	build: {
 		outDir: 'dist/renderer',
 		emptyOutDir: true,
+		// A formula typeface small enough to be written into the style sheet as data would be refused by
+		// the page's content policy, which loads fonts from the app's own files only.
+		assetsInlineLimit: (file) => (file.includes('KaTeX_') ? false : undefined),
 		rolldownOptions: { input: ['index.html', 'control-bar.html', 'voice-history.html'] },
 	},
 	server: { host: '127.0.0.1', port: 5173, strictPort: true },

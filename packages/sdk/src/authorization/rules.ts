@@ -263,6 +263,20 @@ export function evaluateRule(
 			if (toolDef?.commandArgument !== rule.argument) {
 				return segments.every((segment) => compiledPattern.test(segment)) ? 'allow' : null
 			}
+			// What is typed into a running program need not be read by a shell, which
+			// would give `#` and `;` a meaning: the rule must cover all of it.
+			if (toolName === 'write_stdin') {
+				const typed = subject.replace(/\r?\n$/, '')
+				const match = compiledPattern.exec(typed)
+				if (match === null || match.index !== 0 || match[0].length !== typed.length) return null
+				const read = decomposeCommandLine(typed, dialect)
+				return !read.opaque &&
+					coversCommandLine(read.segments, typed, dialect, (segment) =>
+						compiledPattern.test(segment),
+					)
+					? 'allow'
+					: null
+			}
 			// A `cd` to another folder followed by something that is not a read: a
 			// rule for one command in the line does not say where it ran, so only
 			// a pattern that matches the whole line allows it.
@@ -298,6 +312,7 @@ export function evaluateRule(
 					commandDialect: dialect,
 					...(options.reviewMode !== undefined ? { reviewMode: options.reviewMode } : {}),
 					...(options.sessionId !== undefined ? { sessionId: options.sessionId } : {}),
+					...(options.toolSource !== undefined ? { toolSource: options.toolSource } : {}),
 				})
 			} catch {
 				return 'deny'

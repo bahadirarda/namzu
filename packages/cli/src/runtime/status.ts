@@ -8,6 +8,14 @@ import {
 	readAddedPackages,
 } from '@namzu/sdk'
 
+import { BUNDLED_PYTHON_BROKEN, PYTHON_ASSETS } from './python-assets.js'
+import {
+	PYTHON_FAILURE_WORDS,
+	type PythonInstallState,
+	readPythonInstallState,
+} from './python-install-state.js'
+import { appCarriesPythonRuntime } from './python-install.js'
+
 export interface RuntimeStatus {
 	found: boolean
 	root?: string
@@ -19,6 +27,12 @@ export interface RuntimeStatus {
 	problem?: string
 	layer?: { path: string; created: boolean; restored: boolean }
 	added: string[]
+	/** When none was found: a download that is running, or the one that failed last. */
+	install?: Pick<PythonInstallState, 'phase' | 'percent' | 'reason'>
+	/** When none was found: whether there is a download for this computer. */
+	downloadable?: boolean
+	/** When none was found: this runs under an app whose own runtime is missing or damaged. */
+	bundled?: boolean
 }
 
 const SOURCE_WORDS: Record<PythonRuntime['source'], string> = {
@@ -34,7 +48,30 @@ export async function readRuntimeStatus(
 	const home = options.home ?? homedir()
 	const runtime = await findPythonRuntime({ env, home, fresh: true })
 	const added = await readAddedPackages({ env, home })
-	if (!runtime) return { found: false, added }
+	if (!runtime) {
+		const bundled = appCarriesPythonRuntime()
+		// An app with its own runtime fetches none, so another copy's download is not its news.
+		const install = bundled ? undefined : readPythonInstallState(home)
+		const downloadable =
+			!bundled &&
+			PYTHON_ASSETS.base !== undefined &&
+			PYTHON_ASSETS.platforms[`${process.platform}-${process.arch}`] !== undefined
+		return {
+			found: false,
+			added,
+			downloadable,
+			...(bundled ? { bundled } : {}),
+			...(install
+				? {
+						install: {
+							phase: install.phase,
+							...(install.percent === undefined ? {} : { percent: install.percent }),
+							...(install.reason === undefined ? {} : { reason: install.reason }),
+						},
+					}
+				: {}),
+		}
+	}
 	const health: PythonHealth = await checkPythonRuntime(runtime, { env, home })
 	const layer = await inspectPythonLayer(runtime, { env, home })
 	return {
@@ -50,14 +87,26 @@ export async function readRuntimeStatus(
 	}
 }
 
+function missingLine(status: RuntimeStatus): string {
+	if (status.bundled) return BUNDLED_PYTHON_BROKEN
+	const install = status.install
+	if (install?.phase === 'failed' && install.reason && install.reason !== 'unsupported') {
+		const again = status.downloadable ? ' `namzu runtime setup` tries again.' : ''
+		return `The last download failed: ${PYTHON_FAILURE_WORDS[install.reason]}.${again}`
+	}
+	if (install?.phase === 'downloading') {
+		const percent = install.percent === undefined ? '' : ` (${install.percent}%)`
+		return `It is being downloaded${percent}.`
+	}
+	if (install?.phase === 'unpacking') return 'It is being unpacked.'
+	return status.downloadable
+		? '`namzu runtime setup` downloads it.'
+		: 'There is no download for this computer yet.'
+}
+
 /** The status as a person reads it. */
 export function renderRuntimeStatus(status: RuntimeStatus): string {
-	if (!status.found) {
-		return [
-			'Python: not installed',
-			'Desktop installs include it. In the terminal, `namzu runtime setup` explains how to get it.',
-		].join('\n')
-	}
+	if (!status.found) return ['Python: not installed', missingLine(status)].join('\n')
 	const lines = [
 		`Python: ${status.healthy ? 'ready' : 'not working'}`,
 		`  Found: ${status.root} (${SOURCE_WORDS[status.source ?? 'home']})`,

@@ -560,9 +560,20 @@ export function resolveEffort(
 	return { levels, explicit: false }
 }
 
-/** A read that failed says nothing about the model's levels: only a notice came back. */
+/**
+ * A read that failed says nothing about the model's levels: only a notice came back. So does a
+ * host that answered and says it does not know them.
+ */
 function settingsUnknown(settings: ComposerModelSettings): boolean {
-	return settings.effortLevels === undefined && settings.notice !== undefined
+	return (
+		settings.effortLevels === undefined &&
+		(settings.notice !== undefined || settings.effortUnknown === true)
+	)
+}
+
+/** The levels could not be read, so the answer is not one to hold on to. */
+export function effortUnread(settings: ComposerModelSettings | null | undefined): boolean {
+	return settings?.effortUnknown === true && settings.notice !== undefined
 }
 
 /**

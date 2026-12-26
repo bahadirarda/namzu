@@ -346,6 +346,10 @@ const CANCEL_CONFIRM_TIMEOUT_MS = Number(
 	process.env.NAMZU_SANDBOX_CANCEL_CONFIRM_TIMEOUT_MS || 5_000,
 )
 const POISON_EXIT_DELAY_MS = 50
+/** How long after a command's exit what is already in its output is still taken in. */
+const EXIT_OUTPUT_DRAIN_MS = 100
+/** Stands on a settled child, which a program it left keeps alive: it holds nothing of the request. */
+function ignoreError() {}
 const EXECUTION_ID_PATTERN = /^exec_[0-9a-f-]{36}$/
 // Idle timeout: if the worker sees no `/execute`, `/read-file`, or
 // `/write-file` request for this many ms, it `process.exit(0)`s. The
@@ -1149,14 +1153,65 @@ async function handleExecute(req, res) {
 		settle(error)
 	})
 
+	// `close` waits for every holder of the output pipes, and the command may
+	// have left a program that holds them. Where that program is allowed to live
+	// on (outside the command's group, or handed to the computer), the command's
+	// own exit ends the call: what is already in the pipes is taken in during one
+	// short wait that new output does not restart, and the rest is read and
+	// dropped. A member of the group under the strict policy is not allowed to
+	// live, so that execution still waits for `close`.
+	let concluding = false
+	let exitDrain
+	let exitDrainTurn
+	function mayOutliveCommand() {
+		return (
+			(execution.normalExitPolicy === 'computer-lifetime' &&
+				execution.terminationCause === undefined &&
+				execution.exitCode === 0 &&
+				!execution.exitSignal) ||
+			!processGroupAlive(execution.processGroupId)
+		)
+	}
+	function concludeWithOutputHeld() {
+		if (concluding || settled || !mayOutliveCommand()) return
+		for (const stream of [child.stdout, child.stderr]) {
+			stream.removeAllListeners('data')
+			stream.on('error', ignoreError)
+			stream.resume()
+		}
+		for (const event of ['exit', 'close', 'error']) child.removeAllListeners(event)
+		child.on('error', ignoreError)
+		stdout.chunks.length = 0
+		stderr.chunks.length = 0
+		conclude(execution.exitCode, execution.exitSignal)
+	}
+
 	child.on('exit', (exitCode, signal) => {
 		if (execution.state !== 'running') return
 		execution.state = 'exited'
 		execution.exitCode = exitCode
 		execution.exitSignal = signal
+		// A signalled execution is confirmed by its termination; a stdio session
+		// ends with its streams.
+		if (body.stdio || execution.terminationCause !== undefined) return
+		// It ran to its end: where what it left may live on, the deadline has
+		// nothing left to stop. A group member can still leave the group during
+		// the wait, so the question is asked again after it.
+		if (mayOutliveCommand()) clearTimeout(timeout)
+		exitDrain = setTimeout(() => {
+			// One more pass of the loop: a busy one runs the timer before it has
+			// read what was already waiting in a pipe.
+			exitDrainTurn = setImmediate(concludeWithOutputHeld)
+		}, EXIT_OUTPUT_DRAIN_MS)
 	})
 
-	child.on('close', (exitCode, signal) => {
+	child.on('close', (exitCode, signal) => conclude(exitCode, signal))
+
+	function conclude(exitCode, signal) {
+		if (concluding) return
+		concluding = true
+		clearTimeout(exitDrain)
+		clearImmediate(exitDrainTurn)
 		void confirmExitedProcessGroup(execution)
 			.then(() => {
 				settle(undefined, {
@@ -1169,7 +1224,7 @@ async function handleExecute(req, res) {
 				})
 			})
 			.catch((error) => poisonWorker(error))
-	})
+	}
 }
 
 async function handleStdioWrite(req, res) {

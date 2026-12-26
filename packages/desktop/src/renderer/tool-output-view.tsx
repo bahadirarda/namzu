@@ -9,6 +9,7 @@ import {
 	plainTerminalText,
 } from './tool-output.js'
 import type { StreamText, ToolBody } from './tool-transcript-presentation.js'
+import { useTranscriptDetail } from './transcript-detail.js'
 
 /** Colour and weight as the stylesheet names them; a colour the program chose exactly rides inline. */
 function spanClass(span: OutputSpan): string | undefined {
@@ -114,7 +115,9 @@ function Parts({ parts }: { parts: Part[] }) {
 
 /** One block of output, folded to its first and last lines until the person asks for the rest. */
 export function OutputBlock({ stream, label }: { stream: StreamText; label?: string }) {
-	const [open, setOpen] = useState(false)
+	const [chosen, setOpen] = useState<boolean>()
+	const everything = useTranscriptDetail() === 'everything'
+	const open = chosen ?? everything
 	const id = useId()
 	const parts = streamParts(stream)
 	const shown = open ? parts.expanded : parts.collapsed
@@ -148,11 +151,12 @@ export function OutputBlock({ stream, label }: { stream: StreamText; label?: str
 	)
 }
 
-/** Plain output text, folded the same way. */
+/** Plain output text, folded the same way. At the most detailed view level nothing is left out. */
 export function TextBlock({ text }: { text: string }) {
+	const everything = useTranscriptDetail() === 'everything'
 	const all = lines(text.endsWith('\n') ? text.slice(0, -1) : text)
 	const stream: StreamText =
-		all.length <= 300
+		everything || all.length <= 300
 			? { head: all.join('\n'), omitted: 0, total: all.length }
 			: {
 					head: all.slice(0, 200).join('\n'),

@@ -10,6 +10,8 @@ export interface DesktopSettingsControls {
 	/** Undefined until main answers; the page shows a quiet placeholder meanwhile. */
 	settings: DesktopSettings | undefined
 	error: string
+	/** The preferences the refused change named, so their rows can say why. Empty for a failed read. */
+	failed?: readonly (keyof DesktopSettings)[]
 	change: (patch: Partial<DesktopSettings>) => Promise<void>
 	/** Set while main wants the person to confirm a change that lowers a safeguard. */
 	confirmation: SettingsConfirmationRequest | undefined
@@ -34,6 +36,7 @@ export function useDesktopSettings(
 ): DesktopSettingsControls {
 	const [settings, setSettings] = useState<DesktopSettings>()
 	const [error, setError] = useState('')
+	const [failed, setFailed] = useState<readonly (keyof DesktopSettings)[]>([])
 	const writes = useRef(0)
 	const [confirmation, setConfirmation] = useState<SettingsConfirmationRequest>()
 	useEffect(() => {
@@ -57,6 +60,7 @@ export function useDesktopSettings(
 		async (patch: Partial<DesktopSettings>) => {
 			if (!api.setSettings) return
 			setError('')
+			setFailed([])
 			const write = ++writes.current
 			setSettings((current) => (current ? { ...current, ...patch } : current))
 			try {
@@ -65,6 +69,7 @@ export function useDesktopSettings(
 				if (result.status === 'confirm') setConfirmation({ patch, token: result.token })
 			} catch (failure) {
 				setError(message(failure))
+				setFailed(Object.keys(patch) as (keyof DesktopSettings)[])
 				try {
 					const actual = await api.settings?.()
 					if (actual && write === writes.current) setSettings(actual)
@@ -86,6 +91,7 @@ export function useDesktopSettings(
 	return {
 		settings,
 		error,
+		failed,
 		change,
 		confirmation,
 		confirm,

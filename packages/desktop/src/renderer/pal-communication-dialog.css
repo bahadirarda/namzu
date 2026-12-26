@@ -21,7 +21,7 @@
 	flex-direction: column;
 	border: 1px solid var(--border);
 	border-radius: var(--dialog-radius);
-	background: var(--surface-raised);
+	background: var(--popover);
 	color: var(--foreground);
 	box-shadow: var(--shadow-dialog);
 	transition: opacity 180ms var(--motion-ease), transform 180ms var(--motion-ease);

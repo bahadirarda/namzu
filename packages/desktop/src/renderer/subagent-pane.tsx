@@ -20,7 +20,7 @@ import {
 } from './icons.js'
 import { Message, MessageContent } from './message.js'
 import type { PendingMessages } from './pending-messages.js'
-import type { PendingActions } from './pending-tail.js'
+import { type PendingActions, PendingTail } from './pending-tail.js'
 import {
 	type PaneSend,
 	asWorking,
@@ -67,6 +67,7 @@ export function SubagentPane({
 	activeChild,
 	onChoose,
 	thread,
+	draftKey,
 	ofThread,
 }: {
 	title: string
@@ -83,6 +84,8 @@ export function SubagentPane({
 	activeChild?: string
 	onChoose?: (child: string) => void
 	thread?: ThreadPaneParts
+	/** Names the thread shown, for what is unsent in its box. */
+	draftKey?: string
 	/** The panel shows a thread of a project, whether or not it can be written to. */
 	ofThread?: boolean
 }) {
@@ -168,6 +171,7 @@ export function SubagentPane({
 			activeChild={activeChild}
 			onChoose={onChoose}
 			thread={thread}
+			draftKey={draftKey}
 			ofThread={ofThread}
 		/>
 	)
@@ -178,14 +182,10 @@ interface PageReading {
 	page: AgentTranscriptPage
 	offset: number
 	working: boolean
-	/** The person's messages this page has no row for yet; the last page draws them. */
-	pending?: PendingMessages | undefined
 }
 
-/** The page's reading: two pages with the same held messages and work are drawn once. */
+/** The page's reading: two pages with the same messages and work are drawn once. */
 function samePageReading(a: PageReading, b: PageReading) {
-	const rows = a.pending?.rows ?? []
-	const others = b.pending?.rows ?? []
 	return (
 		a.offset === b.offset &&
 		a.working === b.working &&
@@ -193,9 +193,7 @@ function samePageReading(a: PageReading, b: PageReading) {
 		a.page.work === b.page.work &&
 		a.page.task === b.page.task &&
 		a.page.threadTask === b.page.threadTask &&
-		workingSince(a.page) === workingSince(b.page) &&
-		rows.length === others.length &&
-		rows.every((row, at) => row.id === others[at]?.id && row.kind === others[at]?.kind)
+		workingSince(a.page) === workingSince(b.page)
 	)
 }
 
@@ -207,7 +205,7 @@ const NOTHING_TO_PRESS: PendingActions = {
 	canSendNow: false,
 }
 
-/** The messages without a row, as the rows the transcript draws at its end. */
+/** The messages without a row, as the waiting rows drawn on the panel's message box. */
 function pendingRows(
 	queued: readonly string[],
 	sends: readonly PaneSend[],
@@ -229,12 +227,7 @@ function pendingRows(
 	}
 }
 
-const PageTranscript = memo(function PageTranscript({
-	page,
-	offset,
-	working,
-	pending,
-}: PageReading) {
+const PageTranscript = memo(function PageTranscript({ page, offset, working }: PageReading) {
 	const saved = restoreHistoryWork(emptyThread(), withoutTaskText(page, offset), page.work)
 	return (
 		<Transcript
@@ -244,7 +237,6 @@ const PageTranscript = memo(function PageTranscript({
 			requestObserved={false}
 			// The keyboard's way between messages is the conversation's own, not a side panel's.
 			messageNavigation={false}
-			{...(pending ? { pending, pendingActions: NOTHING_TO_PRESS } : {})}
 		/>
 	)
 }, samePageReading)
@@ -300,9 +292,6 @@ function TaskBubble({
 	)
 }
 
-/** A thread not read yet, so that a message written meanwhile has a transcript to stand in. */
-const UNREAD_PAGE: AgentTranscriptPage = { messages: [], running: false }
-
 /** What the panel draws from what was read; no reading and no timers, so it can be drawn on its own. */
 export function SubagentPaneView({
 	title,
@@ -323,6 +312,7 @@ export function SubagentPaneView({
 	activeChild,
 	onChoose,
 	thread,
+	draftKey,
 	ofThread = false,
 }: {
 	title: string
@@ -345,6 +335,8 @@ export function SubagentPaneView({
 	activeChild?: string
 	onChoose?: (child: string) => void
 	thread?: ThreadPaneParts
+	/** Names the thread shown, for what is unsent in its box. */
+	draftKey?: string
 	ofThread?: boolean
 }) {
 	const [menu, setMenu] = useState(false)
@@ -365,8 +357,7 @@ export function SubagentPaneView({
 		first,
 	)
 	const pending = pendingRows(queued, unresolved)
-	const drawn = held.length === 0 && pending ? [[0, UNREAD_PAGE] as const] : held
-	const lastOffset = drawn.at(-1)?.[0]
+	const lastOffset = held.at(-1)?.[0]
 	// Enter brings the end into view, where the message stands.
 	const body = useRef<HTMLDivElement>(null)
 	const written = sends.at(-1)?.id ?? 0
@@ -522,13 +513,12 @@ export function SubagentPaneView({
 					<SentHeadingContext.Provider
 						value={thread ? 'Message to the thread' : 'Message to the agent'}
 					>
-						{drawn.map(([offset, page]) => (
+						{held.map(([offset, page]) => (
 							<PageTranscript
 								key={offset}
 								page={page}
 								offset={offset}
 								working={running && offset === lastOffset}
-								pending={offset === lastOffset ? pending : undefined}
 							/>
 						))}
 					</SentHeadingContext.Provider>
@@ -545,9 +535,18 @@ export function SubagentPaneView({
 					)}
 				</div>
 			</div>
+			{pending && (
+				<PendingTail
+					pending={pending}
+					actions={NOTHING_TO_PRESS}
+					editing={null}
+					onEditingChange={() => {}}
+				/>
+			)}
 			{thread ? (
 				thread.open && canSend ? (
 					<CompactComposer
+						keep={draftKey}
 						label="Message this thread"
 						placeholder="Message this thread"
 						notice={thread.note}
@@ -559,6 +558,7 @@ export function SubagentPaneView({
 			) : (
 				state !== 'hidden' && (
 					<CompactComposer
+						keep={draftKey}
 						label="Message this agent"
 						placeholder="Message this agent"
 						disabled={state === 'busy'}

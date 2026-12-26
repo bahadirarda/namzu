@@ -114,12 +114,14 @@ export async function conversationMarkdown(
 			case 'compaction':
 				flush()
 				if (record.strategy === EDIT_COMPACTION_STRATEGY) {
-					lines.push(
-						'## Activity',
-						'',
-						'The message after this was edited: the version it replaced, and its reply, are left out here and stay in the conversation log.',
-						'',
-					)
+					// Written outside a turn when a message was only taken back: no message follows it.
+					if (record.turnId !== undefined)
+						lines.push(
+							'## Activity',
+							'',
+							'The message after this was edited: the version it replaced, and its reply, are left out here and stay in the conversation log.',
+							'',
+						)
 				} else if (record.strategy === 'fork' && Array.isArray(record.summary)) {
 					// The prompts a fork copied are turns of this conversation too.
 					turns += record.summary.filter(

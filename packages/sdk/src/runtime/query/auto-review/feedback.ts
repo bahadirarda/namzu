@@ -48,3 +48,29 @@ export function autoReviewStoppedFeedback(reason: string): string {
 export function autoReviewUnavailableFeedback(reason: string): string {
 	return `${AUTO_REVIEW_UNAVAILABLE_PREFIX}${reason}. Nothing was run. This is not a judgement on the action: if it is still needed, it may be tried again, and if the check keeps failing, tell the user.`
 }
+
+/** Where the words for the model begin, after the reason a person can use. */
+const MODEL_DIRECTIONS = [
+	'. Do not try to work around this;',
+	'. Nothing was run.',
+	'. Wait for the user before trying again.',
+]
+
+/**
+ * The auto mode's refusal of a call, cut to what a person reads at it: which of the two kinds it
+ * is and why, without the directions meant for the model. `text` is the refusal itself or the
+ * failed call's result that carries it; undefined for anything else.
+ */
+export function autoReviewRefusalLine(text: string): string | undefined {
+	const refusal = text.replace(/^Error: Tool "[^"]*" was not executed\. /, '')
+	if (
+		!refusal.startsWith(AUTO_REVIEW_BLOCKED_PREFIX) &&
+		!refusal.startsWith(AUTO_REVIEW_UNAVAILABLE_PREFIX)
+	)
+		return undefined
+	const ends = MODEL_DIRECTIONS.map((words) => refusal.indexOf(words)).filter((at) => at >= 0)
+	const said = (ends.length > 0 ? refusal.slice(0, Math.min(...ends)) : refusal)
+		.replace(/\s+/g, ' ')
+		.trim()
+	return /[.!?]$/.test(said) ? said : `${said}.`
+}

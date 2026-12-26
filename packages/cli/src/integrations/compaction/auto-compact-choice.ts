@@ -11,12 +11,22 @@
  * 2. what `/autocompact` set for this terminal conversation;
  * 3. the pick for the model, a size or `auto`;
  * 4. `compaction.autoCompactWindowTokens`;
- * 5. the model's own window.
+ * 5. else `auto`.
  *
- * A size never raises the window: the smaller of the two is what counts.
+ * `auto`, picked or for want of a pick, is the engine's default size for a
+ * window over 432,000 tokens (400,000, unless `compaction.autoCompactPercent`
+ * says where to summarise), else the model's own window.
+ *
+ * A size never raises the window: the smaller of the two is what counts, and it
+ * is what the meters show as the window, the default size like any other. A
+ * provider's own compaction limit is a ceiling beside any size, this one too.
  */
 
-import { resolveTriggerThreshold, stripModelWindowSuffix } from '@namzu/sdk'
+import {
+	defaultSummaryWindowTokens,
+	resolveTriggerThreshold,
+	stripModelWindowSuffix,
+} from '@namzu/sdk'
 
 import type { CompactionCliConfig } from '../../config/schema.js'
 import type { AutoCompactOverride } from './auto-compact-switch.js'
@@ -67,15 +77,23 @@ export interface AutoCompactReading {
 	readonly enabled: boolean
 	/** Whether a person may pick a size for this model. */
 	readonly offered: boolean
-	/** The size in force, or `auto`, also where the size in force is above the model's window. */
+	/**
+	 * The size a person named, or `auto`. A size above the window reads as `auto`, or as the window
+	 * where `auto` is less than it.
+	 */
 	readonly choice: AutoCompactChoice
-	/** The size in force; absent for `auto`. */
+	/**
+	 * The size in force: the one named, or under `auto` the default size where the model's window is
+	 * given and has one. Absent for the model's own window.
+	 */
 	readonly sizeTokens?: number
+	/** No size is named, so the default size applies where the window has one. */
+	readonly byDefault: boolean
 	/** The size in force was picked for this model. */
 	readonly picked: boolean
 	/** The sizes to offer beside `auto`, largest first; empty when nothing is offered. */
 	readonly sizes: readonly number[]
-	/** What `auto` summarises against: the model's window. */
+	/** What `auto` summarises against: the default size, else the model's window. */
 	readonly autoTokens?: number
 	/** The window a conversation is measured against: the smaller of the two. */
 	readonly windowTokens?: number
@@ -107,22 +125,34 @@ export function autoCompactChoice(input: AutoCompactInput): AutoCompactReading {
 	// A size above the window changes nothing here, so what is in force is the model's own window.
 	// It stays kept for the model: the same name can have a wider window elsewhere.
 	const beyond = sizeTokens !== undefined && modelWindow !== undefined && sizeTokens > modelWindow
+	// Where a percent says at what point to summarise, `auto` is that percent of the model's window.
+	const windowDefault =
+		modelWindow !== undefined && saved?.autoCompactPercent === undefined
+			? defaultSummaryWindowTokens(modelWindow)
+			: undefined
+	const byDefault = sizeTokens === undefined && saved?.autoCompactPercent === undefined
+	// With compaction off nothing is summarised at the default size, so the window stays whole.
+	const inForce = sizeTokens ?? (byDefault && enabled ? windowDefault : undefined)
+	// A size above the window leaves the whole window in force, which `auto` may not be.
+	const wholeWindow = beyond && windowDefault !== undefined ? modelWindow : undefined
 	// A size written by hand is listed too, so what is in force can be seen and kept.
-	if (offered && sizeTokens !== undefined && !beyond && !sizes.includes(sizeTokens)) {
-		sizes.push(sizeTokens)
+	const listed = beyond ? wholeWindow : sizeTokens
+	if (offered && listed !== undefined && !sizes.includes(listed)) {
+		sizes.push(listed)
 		sizes.sort((a, b) => b - a)
 	}
 	return {
 		enabled,
 		offered,
-		choice: beyond ? 'auto' : (sizeTokens ?? 'auto'),
-		...(sizeTokens !== undefined ? { sizeTokens } : {}),
+		choice: beyond ? (wholeWindow ?? 'auto') : (sizeTokens ?? 'auto'),
+		...(inForce !== undefined ? { sizeTokens: inForce } : {}),
+		byDefault,
 		picked,
 		sizes,
 		...(modelWindow !== undefined
 			? {
-					autoTokens: modelWindow,
-					windowTokens: Math.min(modelWindow, sizeTokens ?? modelWindow),
+					autoTokens: windowDefault ?? modelWindow,
+					windowTokens: Math.min(modelWindow, inForce ?? modelWindow),
 				}
 			: {}),
 	}
@@ -132,8 +162,10 @@ export function autoCompactChoice(input: AutoCompactInput): AutoCompactReading {
 export interface SummaryLimits {
 	/** `compaction.autoCompactPercent`. */
 	readonly percent?: number
-	/** The size in force; absent for the model's own window. */
+	/** The size in force, as {@link AutoCompactReading.sizeTokens}. */
 	readonly sizeTokens?: number
+	/** No size is named; see {@link AutoCompactReading.byDefault}. */
+	readonly byDefault?: boolean
 	/** What the model may write in one reply, where its driver says. */
 	readonly maxOutputTokens?: number
 }
@@ -145,18 +177,23 @@ export function summaryThreshold(
 	providerCompactTokens: number | undefined,
 	fixedTokens?: number,
 ): number {
+	const size =
+		limits.sizeTokens ??
+		(limits.byDefault && limits.percent === undefined
+			? defaultSummaryWindowTokens(modelWindow)
+			: undefined)
 	const rule = Math.round(
 		resolveTriggerThreshold(
 			limits.percent === undefined ? undefined : limits.percent / 100,
 			modelWindow,
 			limits.maxOutputTokens,
-			limits.sizeTokens,
+			size,
 			fixedTokens,
 		) * modelWindow,
 	)
 	if (providerCompactTokens === undefined) return rule
 	// Beside a size the provider's limit is a ceiling; with neither a size nor a percent it is
 	// the trigger itself.
-	if (limits.sizeTokens !== undefined) return Math.min(rule, providerCompactTokens)
+	if (size !== undefined) return Math.min(rule, providerCompactTokens)
 	return limits.percent === undefined ? providerCompactTokens : rule
 }

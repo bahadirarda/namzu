@@ -6,14 +6,13 @@ import { formatLineCount } from '../changes-totals.js'
 import { FileTypeIcon } from '../file-panel/file-icons.js'
 import { isMarkdownPath } from '../file-panel/project-refs.js'
 import { ChevronRightIcon } from '../icons.js'
-import { type ReviewTree, TREE_ROOT, type TreeNode } from './model.js'
+import { type ReviewTree, TREE_ROOT, type TreeNode, saysBinary } from './model.js'
 
 const ROW_HEIGHT = 28
 const INDENT = 14
 
 function Counts({ file }: { file: NonNullable<TreeNode['file']> }) {
-	if (file.status === 'binary' || file.binary)
-		return <span className="changes-tree-note">binary</span>
+	if (saysBinary(file)) return <span className="changes-tree-note">binary</span>
 	return (
 		<span className="changes-tree-counts">
 			{file.status === 'untracked' && <span className="changes-tree-note">new</span>}

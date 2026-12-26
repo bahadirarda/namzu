@@ -1,10 +1,11 @@
+import { MAX_PICTURE_NOTES, isPictureNote } from './picture-notes.js'
 import type { AttachmentView } from './protocol.js'
 
 /**
  * The model-facing prompt the host sends is the person's text followed by one
  * block per attachment: `Attached text file: "name"` then the file's text, or
- * `Attached image: "name"`. A reloaded conversation only has that text, so the
- * blocks are read back into chips and the person's own words.
+ * `Attached image: "name"` and the notes pinned on it. A reloaded conversation
+ * only has that text, so the blocks are read back into chips and the person's own words.
  */
 const MARKER = /(?:^|\n\n)Attached (text file|image): ("(?:[^"\\]|\\.)*")(?=\n|$)/g
 
@@ -36,7 +37,9 @@ export function splitAttachmentWrapper(prompt: string, idPrefix: string): SplitP
 		const end = found[index + 1]?.start ?? prompt.length
 		// A text file's body follows the marker line after one newline.
 		const body = block.kind === 'text' ? prompt.slice(block.bodyStart + 1, end) : ''
+		const notes = block.kind === 'image' ? notesAt(prompt.slice(block.bodyStart + 1, end)) : ''
 		return {
+			...(notes && { notes }),
 			id: `${idPrefix}-${index}`,
 			name: block.name,
 			kind: block.kind,
@@ -45,6 +48,27 @@ export function splitAttachmentWrapper(prompt: string, idPrefix: string): SplitP
 		}
 	})
 	return { text: prompt.slice(0, found[0]?.start ?? 0), attachments }
+}
+
+/** `views` with the notes their pictures have in `whole`, matched by the pictures' order. */
+export function withPictureNotes(
+	views: readonly AttachmentView[],
+	whole: readonly AttachmentView[],
+): AttachmentView[] {
+	const pictures = whole.filter((view) => view.kind === 'image')
+	let next = 0
+	return views.map((view) => {
+		if (view.kind !== 'image') return view
+		const notes = pictures[next++]?.notes
+		return notes ? { ...view, notes } : view
+	})
+}
+
+/** The note lines a picture's name is followed by. */
+function notesAt(after: string): string {
+	const lines = after.split('\n')
+	const end = lines.findIndex((line) => !isPictureNote(line))
+	return lines.slice(0, Math.min(end < 0 ? lines.length : end, MAX_PICTURE_NOTES)).join('\n')
 }
 
 /** The text files a sent prompt carries, in order, each with its whole body. */

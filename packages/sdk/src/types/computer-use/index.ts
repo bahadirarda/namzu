@@ -99,6 +99,16 @@ export interface ComputerUseCapabilities {
 	 */
 	readonly uiTree?: boolean
 	/**
+	 * The host can choose a file by its path in an open or save panel
+	 * ({@link ComputerUseHost.uiPickFile}).
+	 */
+	readonly filePanel?: boolean
+	/**
+	 * The host can list windows that are not on screen and bring one back
+	 * ({@link ComputerUseHost.listAwayWindows}).
+	 */
+	readonly awayWindows?: boolean
+	/**
 	 * The host can read the text in a window picture with an engine on this
 	 * machine and number it ({@link WindowScreenshotResult.marks}), for windows
 	 * that have no accessibility tree. Absent or false, the tool does not offer
@@ -204,6 +214,8 @@ export interface WindowInfo {
 	readonly bounds: Rect
 	readonly focused: boolean
 	readonly minimized: boolean
+	/** The window is on another desktop; see {@link ComputerUseHost.listAwayWindows}. */
+	readonly otherDesktop?: boolean
 	/**
 	 * Whether the window has controls to act on by ref: `usable`, `few` (a handful, such as a canvas
 	 * with a toolbar) or `none` (pixels only). Left out when the host has not read the window.
@@ -362,6 +374,11 @@ export interface UiElement {
 	/** Platform role, e.g. `Button`, `Edit`, `ListItem` (UIA ControlType) or `AXButton`. */
 	readonly role: string
 	readonly name: string
+	/**
+	 * The application gave this control no name: {@link name} is the text that stands beside it. It
+	 * says which control is meant, and nothing is allowed, asked or refused on its words.
+	 */
+	readonly nameInferred?: true
 	readonly value?: string
 	/** A platform automation id, when the element has one. */
 	readonly automationId?: string
@@ -466,6 +483,16 @@ export interface UiActResult {
 }
 
 /**
+ * What {@link ComputerUseHost.uiPickFile} did.
+ *
+ * @experimental See {@link ComputerUseCapabilities.filePanel}.
+ */
+export interface UiPickFileResult extends UiActResult {
+	/** Set when the window shows no open or save panel; nothing was sent. */
+	readonly noPanel?: boolean
+}
+
+/**
  * How far an action is known to have taken effect.
  *
  * - `delivered_verified`: the host read the state back and it matches.
@@ -498,8 +525,9 @@ export interface WindowInputResult {
 	readonly retrySafety: ActionRetrySafety
 	readonly detail?: string
 	/**
-	 * Only part of the input went out, as typing that was stopped partway. The rest of the batch does
-	 * not run: it was planned on the whole of it having gone out.
+	 * Only part of the input went out, as typing that was stopped partway, or a press went out that
+	 * may or may not have been taken. The rest of the batch does not run: it was planned on the whole
+	 * of it having gone out.
 	 */
 	readonly interrupted?: true
 	/** What the window read afterwards, when the host verified the input by reading it. */
@@ -693,6 +721,14 @@ export interface ComputerUseHost {
 	 */
 	readForCheck?<T>(read: () => Promise<T>): Promise<T>
 	/**
+	 * Windows the person has that are not on screen: minimised, or on another desktop. Listed only
+	 * where {@link listWindows} leaves them out. {@link focusWindow} brings one back.
+	 *
+	 * @experimental
+	 */
+	listAwayWindows?(signal?: AbortSignal): Promise<readonly WindowInfo[]>
+
+	/**
 	 * Bring a window to the front, restoring it when minimized. Offered only
 	 * with {@link ComputerUseCapabilities.windows}.
 	 */
@@ -789,6 +825,19 @@ export interface ComputerUseHost {
 	invokeVisible?(ref: string, signal?: AbortSignal): Promise<UiActResult>
 
 	/**
+	 * Choose the file at `path` in the open or save panel of a window, without coordinates or a key
+	 * shortcut. Offered only with
+	 * {@link ComputerUseCapabilities.filePanel}.
+	 *
+	 * @experimental
+	 */
+	uiPickFile?(
+		path: string,
+		options?: { readonly windowId?: string },
+		signal?: AbortSignal,
+	): Promise<UiPickFileResult>
+
+	/**
 	 * Name one window for a single click without capturing it. `captureId` follows the same rules as
 	 * the one of a window capture. The host must refuse any other input that names it, and must check
 	 * the window and the point itself right before it sends the click.
@@ -803,8 +852,10 @@ export interface ComputerUseHost {
 	 * before it takes the screenshot it returns. A host that is told by the
 	 * window itself (events, not polling) answers as soon as a change was
 	 * seen and the window has been quiet for a moment, and after the whole
-	 * budget when nothing changed at all, so it is never slower than the fixed
-	 * wait.
+	 * budget when nothing changed at all. It takes longer than the budget, up
+	 * to {@link ComputerUseSettleRequest.maxMs}, only while it can see that the
+	 * window is still changing or loading, or that its application does not
+	 * answer.
 	 *
 	 * Resolve `undefined` (or reject) when the host cannot say; the tool then
 	 * sleeps the fixed time as it always did. A host that omits this method
@@ -825,6 +876,11 @@ export interface ComputerUseSettleRequest {
 	readonly windowId?: string
 	/** The most the tool is willing to wait, in milliseconds (its `settleMs`). */
 	readonly budgetMs: number
+	/**
+	 * The most it may take in all where the window is still changing or loading, or its application
+	 * does not answer, at the end of `budgetMs`. Absent, `budgetMs` is the limit.
+	 */
+	readonly maxMs?: number
 }
 
 /** What {@link ComputerUseHost.settle} reports. */
@@ -833,4 +889,9 @@ export interface ComputerUseSettleResult {
 	readonly waitedMs: number
 	/** Whether the window changed at all while it waited. */
 	readonly changed: boolean
+	/**
+	 * The window was still changing or loading, or its application still did not answer, when the
+	 * wait ended: what is looked at next may not be what the input leads to.
+	 */
+	readonly unfinished?: true
 }

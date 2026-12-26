@@ -1,6 +1,7 @@
 /**
  * What happened to a reply that no session update says: the model declined and what was done about
- * it, that the turn is being asked again, and whether the conversation is being saved. Sent beside the updates, because an app that
+ * it, that the turn is being asked again, and whether the conversation is being saved (and, from
+ * `acp.ts`, which instructions or memory were only partly read). Sent beside the updates, because an app that
  * does not know a notification ignores it, while an update of a kind it does not know would not be.
  * The desktop half is `packages/desktop/src/shared/turn-notices.ts`.
  */

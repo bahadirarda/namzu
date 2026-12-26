@@ -10,9 +10,10 @@
 // sha256. Wheels are installed for the target by the build host's own interpreter (pip --platform), so
 // any platform builds on a Linux host and no wheel is ever built from source.
 //
-// With --archive <dir> the folder is also packed as namzu-python-<version>-<platform>.tar.zst and its
+// With --archive <dir> the folder is also packed as namzu-python-<version>-<platform>.tar.gz and its
 // entry is merged into <dir>/namzu-python-<version>-manifest.json (file, bytes, sha256, rawBytes).
-// Nothing is published here.
+// Gzip, so that every target unpacks it with what it already has. The links inside the folder stay
+// links. Packing needs GNU tar (--sort). Nothing is published here.
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
@@ -477,9 +478,9 @@ export async function buildRuntime(options) {
 	// 9. The archive and its manifest entry.
 	if (options.archive) {
 		mkdirSync(options.archive, { recursive: true })
-		const file = `namzu-python-${PINS.runtimeVersion}-${platform}.tar.zst`
+		const file = `namzu-python-${PINS.runtimeVersion}-${platform}.tar.gz`
 		const target = join(options.archive, file)
-		run('tar', ['--sort=name', '--owner=0', '--group=0', '--numeric-owner', '-I', 'zstd -19 -T0', '-cf', target, '-C', out, '.'])
+		run('tar', ['--sort=name', '--owner=0', '--group=0', '--numeric-owner', '-I', 'gzip -9 -n', '-cf', target, '-C', out, '.'])
 		const entry = { platform, file, bytes: statSync(target).size, sha256: sha256File(target), rawBytes: afterStrip }
 		const manifestFile = join(options.archive, `namzu-python-${PINS.runtimeVersion}-manifest.json`)
 		const manifest = existsSync(manifestFile)

@@ -1,6 +1,7 @@
 import { Box, Text, useInput } from 'ink'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 
+import { grammarVersion, subscribeGrammars } from './code-highlight.js'
 import { PAGER_TOP, type PagerPosition, createPager, pagerBlocks } from './diff-pager.js'
 import { theme } from './theme.js'
 import type { ChangeSet } from './workspace-diff.js'
@@ -54,7 +55,10 @@ export function DiffScreen({
 	const width = Math.max(10, columns - 2)
 	const height = Math.max(3, rows - CHROME_ROWS - SCREEN_SLACK)
 	const blocks = useMemo(() => (set ? pagerBlocks(set) : []), [set])
-	const pager = useMemo(() => createPager(blocks, width), [blocks, width])
+	// The pager keeps the rows it drew: it is made anew when a grammar arrives.
+	const grammar = useSyncExternalStore(subscribeGrammars, grammarVersion)
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a grammar that arrived is the trigger.
+	const pager = useMemo(() => createPager(blocks, width), [blocks, width, grammar])
 	const stored = places[source] ?? PAGER_TOP
 	// A resize rewraps: the block stays, the row inside it is kept while it exists.
 	const at = stored.block < blocks.length ? stored : PAGER_TOP

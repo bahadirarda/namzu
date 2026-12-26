@@ -394,7 +394,7 @@ export function ComposerApproval({
 	const allowScope =
 		offer?.kind === 'held'
 			? `Namzu stops asking about ${offer.allows.map(allowWords).join(', ')} in ${where}, until you close Namzu. You can take it back in the conversation details.`
-			: `Switches this conversation to Edit automatically: Namzu edits files and runs commands that create, copy, move or delete files in the project (mkdir, touch, cp, mv, rm, rmdir, sed) without asking${threadsToo ? ', in its threads too' : ''}. The mode by the message box switches it back.`
+			: `Switches this conversation to Edit automatically: Namzu edits files and runs commands that create, copy or delete files in the project (mkdir, touch, cp, rm, rmdir, sed) without asking${threadsToo ? ', in its threads too' : ''}. The mode by the message box switches it back.`
 	// One thing is named by the button itself; several are listed above it.
 	const listed = offer?.kind === 'held' && offer.allows.length > 1 ? offer.allows : undefined
 	const saveRule = typeof window === 'undefined' ? undefined : window.namzu?.setConfigSetting
@@ -718,7 +718,11 @@ export function ComposerApproval({
 			<div className="approval-card" data-kind={model.kind}>
 				<header className="approval-head">
 					<ShieldAlertIcon aria-hidden="true" className="approval-head-icon" />
-					<h3 className="approval-title" title={model.path}>
+					<h3
+						className="approval-title"
+						data-site={model.site || model.page ? '' : undefined}
+						title={model.path}
+					>
 						{model.title}
 					</h3>
 					<span className="approval-spacer" />
@@ -919,7 +923,7 @@ export function ComposerApproval({
 				)}
 				{model.workflow && <WorkflowReviewBody review={model.workflow} />}
 				{model.kind === 'other' && model.entries.length > 0 && (
-					<dl className="approval-entries">
+					<dl className="approval-entries" data-page={model.page ? '' : undefined}>
 						{model.entries.map((entry) => (
 							<div key={entry.label} className="approval-entry">
 								<dt>{entry.label}</dt>
@@ -945,6 +949,12 @@ export function ComposerApproval({
 				{permission.alwaysAllow && (
 					<p className="approval-note">
 						{alwaysAllowNote(permission.alwaysAllow.apps, permission.alwaysAllow.browser)}
+					</p>
+				)}
+				{model.site && (
+					<p className="approval-note">
+						Allow once covers this page until it changes.
+						{permission.alwaysSites ? ' Always allow can be taken back in Settings.' : ''}
 					</p>
 				)}
 				{permission.sharesScreen && (
@@ -1027,6 +1037,7 @@ export function ComposerApproval({
 							<button
 								type="button"
 								className="approval-button"
+								data-tone="accept"
 								onClick={send}
 								disabled={!note.trim()}
 							>
@@ -1150,6 +1161,19 @@ export function ComposerApproval({
 										onClick={() =>
 											allow({ outcome: appAccess ? 'approve_all' : 'approve', always: true })
 										}
+									>
+										Always allow
+									</button>
+								)}
+								{permission.alwaysSites && (
+									<button
+										type="button"
+										className="approval-button"
+										data-tone="lasting"
+										data-held={guarding || undefined}
+										aria-disabled={guarding || undefined}
+										title="Use this site from now on, until you remove it in Settings"
+										onClick={() => allow({ outcome: 'approve', always: true })}
 									>
 										Always allow
 									</button>

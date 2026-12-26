@@ -6,6 +6,8 @@
 	--shade: #f3f4f6;
 	--line: #d9dce1;
 	--accent: #2f6fed;
+	--primary: #176b29;
+	--primary-ink: #ffffff;
 }
 :root[data-theme="dark"] {
 	color-scheme: dark;
@@ -15,6 +17,8 @@
 	--shade: #25282d;
 	--line: #3a3e45;
 	--accent: #7aa7ff;
+	--primary: #5fff5f;
+	--primary-ink: #071207;
 }
 * {
 	box-sizing: border-box;
@@ -267,4 +271,192 @@ body {
 .stage .item.table td {
 	border: 1px solid #bbb;
 	padding: 0.3cqw 0.6cqw;
+}
+
+/* The words of a PDF page, laid over its picture: not seen, but selected, copied and marked. */
+.page {
+	position: relative;
+	--scale-round-x: 1px;
+	--scale-round-y: 1px;
+}
+.textLayer {
+	position: absolute;
+	inset: 0;
+	overflow: clip;
+	line-height: 1;
+	text-align: initial;
+	transform-origin: 0 0;
+	forced-color-adjust: none;
+	--min-font-size: 1;
+	--text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size));
+	--min-font-size-inv: calc(1 / var(--min-font-size));
+}
+.textLayer[data-main-rotation="90"] {
+	transform: rotate(90deg) translateY(-100%);
+}
+.textLayer[data-main-rotation="180"] {
+	transform: rotate(180deg) translate(-100%, -100%);
+}
+.textLayer[data-main-rotation="270"] {
+	transform: rotate(270deg) translateX(-100%);
+}
+.textLayer :is(span, br) {
+	position: absolute;
+	color: transparent;
+	white-space: pre;
+	cursor: text;
+	transform-origin: 0% 0%;
+}
+.textLayer > :not(.markedContent),
+.textLayer .markedContent span:not(.markedContent) {
+	z-index: 1;
+	font-size: calc(var(--text-scale-factor) * var(--font-height, 0px));
+	transform: rotate(var(--rotate, 0deg)) scaleX(var(--scale-x, 1)) scale(var(--min-font-size-inv));
+}
+.textLayer ::selection {
+	background: color-mix(in srgb, Highlight 35%, transparent);
+	color: transparent;
+}
+.textLayer br::selection {
+	background: transparent;
+}
+.textLayer .endOfContent {
+	display: block;
+	position: absolute;
+	inset: 100% 0 0;
+	z-index: 0;
+	cursor: default;
+	user-select: none;
+}
+.textLayer.selecting .endOfContent {
+	top: 0;
+}
+
+::highlight(viewer-find) {
+	background: rgb(255 208 0 / 0.4);
+}
+::highlight(viewer-find-current) {
+	background: rgb(255 128 0 / 0.55);
+}
+.find {
+	position: fixed;
+	top: 12px;
+	right: 16px;
+	z-index: 100;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	max-width: calc(100% - 32px);
+	padding: 5px 6px 5px 8px;
+	background: var(--paper);
+	border: 1px solid var(--line);
+	border-radius: 10px;
+	box-shadow: 0 4px 16px rgb(0 0 0 / 0.18);
+	white-space: nowrap;
+}
+body:has(#host > .bar ~ .pages) .find {
+	top: 48px;
+}
+.find[hidden],
+.find [hidden] {
+	display: none;
+}
+.find input {
+	flex: 1;
+	min-width: 0;
+	width: 180px;
+	font: inherit;
+	color: inherit;
+	background: transparent;
+	border: 0;
+	outline: none;
+}
+.find input::-webkit-search-cancel-button {
+	display: none;
+}
+.find output {
+	color: var(--muted);
+	font-variant-numeric: tabular-nums;
+	font-size: 12px;
+}
+.find button {
+	font: inherit;
+	color: inherit;
+	background: transparent;
+	border: 0;
+	border-radius: 6px;
+	min-width: 24px;
+	padding: 2px 4px;
+	cursor: pointer;
+}
+.find button:hover:not(:disabled) {
+	background: var(--shade);
+}
+.find button:disabled {
+	opacity: 0.4;
+	cursor: default;
+}
+.find button:focus-visible {
+	outline: 2px solid var(--accent);
+}
+
+.locked {
+	height: 100%;
+	overflow: auto;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: safe center;
+	gap: 12px;
+	padding: 24px;
+	text-align: center;
+}
+.locked > * {
+	flex: none;
+	margin: 0;
+}
+.locked svg {
+	width: 40px;
+	height: 40px;
+	fill: none;
+	stroke: var(--muted);
+	stroke-width: 1.5;
+	stroke-linecap: round;
+	stroke-linejoin: round;
+}
+.locked h2 {
+	font-size: 17px;
+}
+.locked label {
+	color: var(--muted);
+}
+.locked input {
+	width: 240px;
+	max-width: 100%;
+	font: inherit;
+	color: inherit;
+	background: transparent;
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	padding: 7px 10px;
+}
+.locked input:focus-visible {
+	outline: 2px solid var(--primary);
+	outline-offset: 1px;
+}
+.locked input[aria-invalid="true"] {
+	border-color: #d64545;
+}
+.locked p[role="alert"] {
+	color: #d64545;
+}
+.locked button {
+	font: inherit;
+	font-weight: 600;
+	color: var(--primary-ink);
+	background: var(--primary);
+	border: 0;
+	border-radius: 8px;
+	padding: 7px 18px;
+	cursor: pointer;
 }

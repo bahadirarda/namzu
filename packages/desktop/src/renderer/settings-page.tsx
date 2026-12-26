@@ -13,13 +13,32 @@ import {
 } from 'lucide-react'
 import { TimerOff } from 'lucide-react'
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from 'react'
+import { appZoomChoices } from '../shared/app-zoom.js'
 import { CODE_FONT_SIZE_DEFAULT, type CodeThemeKey } from '../shared/code-themes.js'
+import { bindingHint } from '../shared/commands.js'
+import {
+	type ComposerEnterBehavior,
+	type FollowUpBehavior,
+	followUpChords,
+	ownQueueKey,
+} from '../shared/composer-sending.js'
 import type { ComputerAllowedApp } from '../shared/computer-protocol.js'
+import {
+	NOTICE_SOUND_FILES,
+	NOTICE_SOUND_MAX_BYTES,
+	NOTICE_SOUND_MAX_SECONDS,
+	NOTICE_SOUND_REFUSED,
+	type NoticeSound,
+	customNoticeSound,
+	isMacNoticeSound,
+	wavOf,
+} from '../shared/notification-sound.js'
 import { type OsState, meteredLine, trayName } from '../shared/os-state.js'
 import type { DesktopApi, ProjectView } from '../shared/protocol.js'
 import {
 	type CatalogueEntry,
 	type CatalogueOption,
+	DESKTOP_KEYED_ENTRIES,
 	FINISHED_NOTICE_AFTER_SECONDS,
 	FONT_FAMILY_PREFIX,
 	RESPONSE_FONT_MATCH,
@@ -28,27 +47,31 @@ import {
 	isSafeFontName,
 	storedFamily,
 } from '../shared/settings-catalogue.js'
+import { placementOfId } from '../shared/settings-placement.js'
 import type {
 	AgentBrowserPlace,
 	BannerLevel,
 	BrowserCookieScope,
+	ContrastChoice,
 	DataFolderKind,
 	DesktopInfo,
 	DesktopSettings,
 	HomeScene,
 	MotionChoice,
 	NoticeLevel,
-	NoticeSound,
 	SettingsSection,
 	StartupBehavior,
+	TranscriptDetail,
 	TranscriptTextSize,
 	TranscriptWidth,
 } from '../shared/settings-protocol.js'
 import { DICTATION_CHOICES, primaryShortcutModifier } from '../shared/shortcuts.js'
 import type { UpdateInfo } from '../shared/update-protocol.js'
 import { AppSwitch } from './app-switch.js'
+import { AppearanceReset } from './appearance-reset.js'
 import { BrandAbout } from './brand-about.js'
 import { readBrand } from './brand.js'
+import { BrowserDataDialog } from './browser-data-dialog.js'
 import { CodePreview } from './code-preview.js'
 import {
 	CONFIG_GROUP_SECTIONS,
@@ -72,7 +95,8 @@ import { EngineUpdateRows, type EngineUpdateTarget } from './engine-updates-sect
 import { ExportDialog } from './export-dialog.js'
 import { EXPORT_COPY } from './export-model.js'
 import { ExtensionsSection } from './extensions-section.js'
-import { ADD_EXTENSION_EVENT, useExtensionsSnapshot } from './extensions-store.js'
+import { selectExtension, useExtensionsSnapshot } from './extensions-store.js'
+import { useEditors } from './file-panel/open-in.js'
 import { ComputerUseFirstTry, attentionCopy } from './first-run-extras.js'
 import { FontChoice } from './font-choice.js'
 import { HooksRows } from './hooks-section.js'
@@ -107,11 +131,11 @@ import {
 	NewConversationModelSetting,
 } from './new-conversation-model-setting.js'
 import { middleEllipsis, tildePath } from './path-display.js'
-import type { PluginFilter } from './plugins-view-model.js'
+import type { AddedItem, PluginFilter } from './plugins-view-model.js'
 import { backgroundSwitch } from './schedule-model.js'
 import { setScheduleService, useSchedule } from './schedule-store.js'
 import { SettingsConfirmDialog } from './settings-confirm-dialog.js'
-import { SettingsSectionHeader } from './settings-dialog.js'
+import { SettingsSectionHeader, TextSummary, useDiscardGuard } from './settings-dialog.js'
 import { domLanding, landOnSetting } from './settings-landing.js'
 import {
 	DATA_FOLDER_NOTES,
@@ -125,7 +149,9 @@ import {
 	type UpdateStatusView,
 	aboutDetailsText,
 	entryIsDrawn,
+	installedEntries,
 	lastCheckedText,
+	matchedParts,
 	platformText,
 	projectTrustText,
 	searchSettings,
@@ -133,11 +159,19 @@ import {
 	updateStatusView,
 	visibleNavGroups,
 } from './settings-model.js'
-import { Row, SegmentedControl, SelectControl, SettingsCard, Switch } from './settings-row.js'
+import {
+	Row,
+	RowFailures,
+	SegmentedControl,
+	SelectControl,
+	SettingsCard,
+	Switch,
+} from './settings-row.js'
 import { CommandShortcutsSection } from './settings-shortcut.js'
 import { ShortcutBox } from './settings-shortcut.js'
 import { StoragePanel, TrustedFoldersPanel } from './settings-storage.js'
 import type { Appearance } from './sidebar.js'
+import { useSpeakerNames } from './speakers.js'
 import { Button } from './ui/button.js'
 import { useUnsavedWork } from './unsaved-work.js'
 import type { UpdateControls } from './update-model.js'
@@ -152,6 +186,7 @@ import type { DesktopSettingsControls } from './use-desktop-settings.js'
 import { type EngineDeliveryControls, useEngineDelivery } from './use-engine-delivery.js'
 import { useEngineUpdates } from './use-engine-updates.js'
 import { useHooksView } from './use-hooks-view.js'
+import { type InstalledAt, useInstalledNames } from './use-installed-names.js'
 import type { LocalListeningControls } from './use-local-listening.js'
 import type { LocalSpeechControls } from './use-local-speech.js'
 import { useSavedMemories, useStandingInstructions } from './use-memory-controls.js'
@@ -159,6 +194,7 @@ import { useOsState } from './use-os-state.js'
 import { useProviderConnections } from './use-provider-connections.js'
 import { useStorageUsage, useTrustedFolders } from './use-storage-views.js'
 import { failureKind, listMicrophoneNames } from './voice-capture.js'
+import { WorktreesPanel } from './worktrees-panel.js'
 import './settings-page.css'
 
 const SECTION_ICONS: Record<SettingsSection, IconComponent> = {
@@ -180,8 +216,8 @@ const SECTION_ICONS: Record<SettingsSection, IconComponent> = {
 }
 
 /**
- * The settings search, in the middle of the dialog's title bar. A narrow dialog collapses it to an
- * icon button that opens the field across the bar; Escape (or leaving it empty) closes it again.
+ * The settings search, above the sections. Arrows move through what it found and Enter opens it. A
+ * narrow dialog collapses it to an icon button that opens the field over the page.
  */
 function SettingsSearchField({
 	query,
@@ -189,19 +225,29 @@ function SettingsSearchField({
 	open,
 	onOpen,
 	inputRef,
+	toggleRef,
+	active,
+	onMove,
+	onEnter,
 }: {
 	query: string
 	onQuery: (query: string) => void
 	open: boolean
 	onOpen: (open: boolean) => void
 	inputRef: React.RefObject<HTMLInputElement | null>
+	toggleRef: React.RefObject<HTMLButtonElement | null>
+	/** The id of the highlighted result, while there is one. */
+	active?: string
+	onMove: (by: 1 | -1) => void
+	onEnter: () => void
 }) {
 	return (
-		<div className="settings-title-search" data-open={open ? 'true' : undefined}>
+		<div className="settings-nav-search" data-open={open ? 'true' : undefined}>
 			<Button
+				ref={toggleRef}
 				variant="ghost-muted"
 				size="icon-xs"
-				className="settings-title-search-toggle"
+				className="settings-nav-search-toggle"
 				aria-label="Open settings search"
 				onClick={() => {
 					onOpen(true)
@@ -210,17 +256,28 @@ function SettingsSearchField({
 			>
 				<SearchIcon aria-hidden="true" />
 			</Button>
-			<div className="settings-title-search-field">
+			<div className="settings-nav-search-field">
 				<SearchIcon aria-hidden="true" />
 				<input
 					ref={inputRef}
 					type="search"
 					aria-label="Search settings"
+					aria-activedescendant={active}
 					placeholder="Search"
 					value={query}
 					autoComplete="off"
 					spellCheck={false}
 					onChange={(event) => onQuery(event.target.value)}
+					onKeyDown={(event) => {
+						if (event.nativeEvent.isComposing || !query.trim()) return
+						if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+							event.preventDefault()
+							onMove(event.key === 'ArrowDown' ? 1 : -1)
+						} else if (event.key === 'Enter') {
+							event.preventDefault()
+							onEnter()
+						}
+					}}
 					onBlur={() => {
 						if (!query) onOpen(false)
 					}}
@@ -243,9 +300,23 @@ function SettingsSearchField({
 	)
 }
 
+/** A narrow window shows the icons alone: the button under the pointer then says its page's name. */
+export function nameIfHidden(button: {
+	title: string
+	querySelector(selector: string): {
+		clientWidth: number
+		scrollWidth: number
+		textContent: string | null
+	} | null
+}) {
+	const name = button.querySelector('span')
+	// Hidden or cut short, the name takes more room than it is drawn in.
+	button.title = name && name.scrollWidth > name.clientWidth ? (name.textContent ?? '') : ''
+}
+
 /**
- * The left column: the sections in groups with a hairline between them (the search sits in the
- * dialog's title bar). While a search is typed only the sections with a match are listed. It never scrolls.
+ * The left column under the search: the sections in groups with a hairline between them. While a
+ * search is typed only the sections with a match are listed. It never scrolls.
  */
 export function SettingsSidebar({
 	section,
@@ -258,9 +329,23 @@ export function SettingsSidebar({
 	matches?: readonly SettingsEntry[]
 }) {
 	const groups = visibleNavGroups(matches)
+	const nav = useRef<HTMLElement>(null)
+	// A title has to be there before focus arrives, so it follows the column's width.
+	useEffect(() => {
+		const column = nav.current
+		if (!column) return
+		const name = () => {
+			for (const button of column.querySelectorAll('button')) nameIfHidden(button)
+		}
+		name()
+		if (typeof ResizeObserver === 'undefined') return
+		const observer = new ResizeObserver(name)
+		observer.observe(column)
+		return () => observer.disconnect()
+	})
 	return (
 		<div className="settings-sidebar-content">
-			<nav className="settings-sidebar-navigation" aria-label="Settings sections">
+			<nav ref={nav} className="settings-sidebar-navigation" aria-label="Settings sections">
 				{groups.map((group, index) => (
 					// biome-ignore lint/suspicious/noArrayIndexKey: the groups are a fixed list
 					<div key={index} className="settings-nav-group">
@@ -305,6 +390,13 @@ export interface SettingsPageProps {
 	update?: UpdateControls & { info?: UpdateInfo }
 	/** Where an engine update's terminal tab opens: this pane and the project in front. */
 	engineTarget?: EngineUpdateTarget
+	/**
+	 * Where the conversation in front reads its plugins and connectors, when that is not the project
+	 * alone: its session, and the folder of its own copy of the project.
+	 */
+	installedAt?: InstalledAt
+	/** Where the page puts its way of asking whether a save is still on its way, for the dialog. */
+	pendingSave?: { current: ConfigSettingsControls['pendingSave'] }
 	modelSettingsTarget?: ModelSettingsTarget
 	/** The conversation in front, so a paused subscription is shown for it. */
 	activeSessionId?: string
@@ -315,7 +407,7 @@ export interface SettingsPageProps {
 	infoError?: string
 	onOpenFolder?: (kind: DataFolderKind) => void
 	/** Closes Settings and shows the Plugins page, on a chip when one is named; absent where there is no such page. */
-	onOpenPlugins?: (chip?: PluginFilter) => void
+	onOpenPlugins?: (chip?: PluginFilter, item?: AddedItem) => void
 	/** The usage limits the Usage section lists; absent where the window has none to show. */
 	usage?: UsageLimitsControl
 	/** The clock is passed in so relative times are deterministic in tests. */
@@ -351,44 +443,96 @@ interface SettingsSearch {
 	os: OsState | null | undefined
 }
 
-function useSettingsSearch(
-	query: string,
-	update: SettingsPageProps['update'],
-	projectId?: string,
-): SettingsSearch {
+function useSettingsSearch(query: string, props: SettingsPageProps): SettingsSearch {
+	const { update } = props
+	const projectId = props.engineTarget?.projectId
+	const projectName = openProjectName(props)
 	const shells = useTerminalShells()
 	const os = useOsState(typeof window === 'undefined' ? undefined : window.namzu)
-	const config = useConfigSettings(
+	const read = useConfigSettings(
 		typeof window === 'undefined' ? undefined : window.namzu,
 		true,
 		projectId,
 	)
+	if (props.pendingSave) props.pendingSave.current = read.pendingSave
+	const config = projectName ? { ...read, projectName } : read
 	const delivery = useEngineDelivery()
+	const editors = useEditors(typeof window === 'undefined' ? undefined : window.namzu)
+	const speakers = useSpeakerNames()
 	// A row that does nothing here is neither shown nor found by search.
 	const hasAppUpdater = update !== undefined && update.state.status !== 'disabled'
 	const facts = {
 		shells,
 		hasAppUpdater,
 		canFetchEngines: delivery !== undefined,
+		editors: editors.length,
+		speakers: speakers.length,
+		speakerChosen: Boolean(props.settings.settings?.speaker),
 		os,
 	}
-	const results = searchSettings(
-		query,
-		[...SETTINGS_ENTRIES, ...configSearchEntries(config.view)].filter((entry) =>
+	// What a person added is found too, where the Plugins page can be opened at it.
+	const added = useInstalledNames(
+		typeof window === 'undefined' ? undefined : window.namzu,
+		projectId,
+		Boolean(props.onOpenPlugins) && query.trim().length > 0,
+		props.installedAt,
+	)
+	const results = searchSettings(query, [
+		...[...SETTINGS_ENTRIES, ...configSearchEntries(config.view)].filter((entry) =>
 			entryIsDrawn(entry.id, facts),
 		),
-	)
+		...(props.onOpenPlugins ? installedEntries(added) : []),
+	])
 	return { query, results, shells, config, hasAppUpdater, os }
 }
 
+/** The Plugins page's chip for each kind of thing a person added. */
+const ITEM_CHIPS: Readonly<Record<AddedItem['kind'], PluginFilter>> = {
+	connector: 'connectors',
+	plugin: 'plugins',
+	skill: 'skills',
+}
+
+/** The rows of this page that hold one of the preferences a refused change named. */
+export function failedRows(
+	failed: readonly (keyof DesktopSettings)[],
+	section: SettingsSection,
+): string[] {
+	return DESKTOP_KEYED_ENTRIES.filter(
+		(entry) => failed.includes(entry.key) && placementOfId(entry.id)?.section === section,
+	).map((entry) => entry.id)
+}
+
+/** The open project's name: the one whose config file the engine settings are read with. */
+const openProjectName = (props: SettingsPageProps) =>
+	props.projects.find((project) => project.id === props.engineTarget?.projectId)?.name
+
 /** The page's content on its own: the search is typed elsewhere and passed in as `query`. */
 export function SettingsPage(props: SettingsPageProps & { query?: string }) {
-	const search = useSettingsSearch(props.query ?? '', props.update, props.engineTarget?.projectId)
+	const search = useSettingsSearch(props.query ?? '', props)
 	return <SettingsContent {...props} search={search} />
 }
 
+/** Where a search result leads: its row in Settings, or the thing added on the Plugins page. */
+function openResult(
+	entry: SettingsEntry,
+	props: Pick<SettingsPageProps, 'onSection' | 'onOpenPlugins'>,
+) {
+	if (entry.item) return props.onOpenPlugins?.(ITEM_CHIPS[entry.item.kind], entry.item)
+	// An extension's screen left open would stand where this row is drawn.
+	if (entry.section === 'plugins') selectExtension(undefined)
+	props.onSection(entry.section, entry.id)
+}
+
+const resultId = (entry: SettingsEntry) => `settings-result-${entry.id.replace(/\s+/g, '-')}`
+
 function SettingsContent(
-	props: SettingsPageProps & { search: SettingsSearch; onQuery?: (query: string) => void },
+	props: SettingsPageProps & {
+		search: SettingsSearch
+		onQuery?: (query: string) => void
+		/** The result the arrows are on. */
+		highlighted?: SettingsEntry
+	},
 ) {
 	const { section, focusId, search } = props
 	const { query, results, shells, config, hasAppUpdater, os } = search
@@ -401,6 +545,13 @@ function SettingsContent(
 		if (!focusId || searching) return
 		return landOnSetting(focusId, page.current, domLanding())
 	}, [focusId, section, searching, props.request, config.view !== undefined])
+	// A refused change is said under the row it was made in; the top of the page keeps what has no row
+	// here (a failed read, or a change made on another page).
+	const rowFailures = new Map(
+		searching
+			? []
+			: failedRows(props.settings.failed ?? [], section).map((id) => [id, props.settings.error]),
+	)
 	return (
 		<section
 			key={section}
@@ -411,73 +562,91 @@ function SettingsContent(
 			tabIndex={-1}
 		>
 			<div className="settings-page-content">
-				{/* An open extension's screen draws its own header: it names the extension. The list under
+				<RowFailures.Provider value={rowFailures}>
+					{/* An open extension's screen draws its own header: it names the extension. The list under
 				    Extensions has this one. */}
-				{(searching || !openExtension) && (
-					<header className="settings-page-header">
-						<div>
-							<h1>{searching ? 'Search results' : SETTINGS_SECTION_TITLES[section]}</h1>
-							<p>{searching ? SETTINGS_SEARCH_SUBTITLE : SETTINGS_SECTION_SUBTITLES[section]}</p>
-						</div>
-					</header>
-				)}
-				{/* Only an engine that leaves open conversations as they are says its rows wait for a new one. */}
-				{!searching &&
-					SETTINGS_SECTION_APPLY_NOTE[section] &&
-					configSettingsFor(config.view, section).some(
-						(row) => row.appliesWhen === 'next-conversation',
-					) && (
-						<p className="settings-note settings-section-note">
-							{SETTINGS_SECTION_APPLY_NOTE[section]}
-						</p>
+					{(searching || !openExtension) && (
+						<header className="settings-page-header">
+							<div>
+								<h1>{searching ? 'Search results' : SETTINGS_SECTION_TITLES[section]}</h1>
+								<p>{searching ? SETTINGS_SEARCH_SUBTITLE : SETTINGS_SECTION_SUBTITLES[section]}</p>
+							</div>
+							{!searching && section === 'appearance' && (
+								<AppearanceReset settings={props.settings} config={config} />
+							)}
+						</header>
 					)}
-				{props.settings.error && (
-					<p role="alert" className="settings-error">
-						{props.settings.error}
-					</p>
-				)}
-				{searching ? (
-					<section aria-label="Search results" className="settings-results">
-						<h2 className="settings-section-title">
-							{results.length
-								? `${results.length} ${results.length === 1 ? 'result' : 'results'}`
-								: 'No results'}
-						</h2>
-						{results.length === 0 && (
-							<p className="settings-help">
-								No setting matches “{query.trim()}”. Try a shorter word, like “update” or “theme”.
+					{/* Only an engine that leaves open conversations as they are says its rows wait for a new one. */}
+					{!searching &&
+						SETTINGS_SECTION_APPLY_NOTE[section] &&
+						configSettingsFor(config.view, section).some(
+							(row) => row.appliesWhen === 'next-conversation',
+						) && (
+							<p className="settings-note settings-section-note">
+								{SETTINGS_SECTION_APPLY_NOTE[section]}
 							</p>
 						)}
-						<ul>
-							{results.map((entry) => (
-								<li key={entry.id}>
-									<button
-										type="button"
-										onClick={() => {
-											props.onQuery?.('')
-											props.onSection(entry.section, entry.id)
-										}}
-									>
-										<span className="settings-result-label">{entry.label}</span>
-										<span className="settings-result-section">
-											{SETTINGS_SECTION_TITLES[entry.section]}
-											{entry.heading ? ` › ${entry.heading}` : ''}
-										</span>
-										<span className="settings-result-description">{entry.description}</span>
-									</button>
-								</li>
-							))}
-						</ul>
-					</section>
-				) : (
-					<SectionBody
-						{...props}
-						shells={shells}
-						hasAppUpdater={hasAppUpdater}
-						config={config}
-						os={os}
-					/>
-				)}
+					{props.settings.error && rowFailures.size === 0 && (
+						<p role="alert" className="settings-error">
+							{props.settings.error}
+						</p>
+					)}
+					{searching ? (
+						<section aria-label="Search results" className="settings-results">
+							<h2 className="settings-section-title">
+								{results.length
+									? `${results.length} ${results.length === 1 ? 'result' : 'results'}`
+									: 'No results'}
+							</h2>
+							{results.length === 0 && (
+								<p className="settings-help">
+									No setting matches “{query.trim()}”. Try a shorter word, like “update” or “theme”.
+								</p>
+							)}
+							<ul>
+								{results.map((entry) => (
+									<li key={entry.id}>
+										<button
+											type="button"
+											id={resultId(entry)}
+											data-active={entry.id === props.highlighted?.id || undefined}
+											onClick={() => {
+												props.onQuery?.('')
+												openResult(entry, props)
+											}}
+										>
+											<span className="settings-result-label">
+												{matchedParts(entry.label, query).map((part, index) =>
+													part.match ? (
+														// biome-ignore lint/suspicious/noArrayIndexKey: the pieces of one name, in order
+														<mark key={index}>{part.text}</mark>
+													) : (
+														part.text
+													),
+												)}
+											</span>
+											<span className="settings-result-section">
+												{SETTINGS_SECTION_TITLES[entry.section]}
+												{entry.heading ? ` › ${entry.heading}` : ''}
+											</span>
+											{entry.description && (
+												<span className="settings-result-description">{entry.description}</span>
+											)}
+										</button>
+									</li>
+								))}
+							</ul>
+						</section>
+					) : (
+						<SectionBody
+							{...props}
+							shells={shells}
+							hasAppUpdater={hasAppUpdater}
+							config={config}
+							os={os}
+						/>
+					)}
+				</RowFailures.Provider>
 			</div>
 		</section>
 	)
@@ -492,12 +661,16 @@ export interface SettingsDialogProps extends SettingsPageProps {
 }
 
 /**
- * Settings as a dialog over the app: a title band with the search in its middle, the sections on the left, the
+ * Settings as a dialog over the app: a title band, the search and the sections on the left, the
  * chosen section on the right. The app behind is inert and dimmed. Esc clears a typed search first
  * and then closes; so do the X button and a click on the dimmed area.
  */
 export function SettingsDialog({ onClose, returnFocus, stacked, ...props }: SettingsDialogProps) {
 	const search = useRef<HTMLInputElement>(null)
+	const searchToggle = useRef<HTMLButtonElement>(null)
+	const pendingSave = useRef<ConfigSettingsControls['pendingSave']>(undefined)
+	const { popup, guard, question } = useDiscardGuard(() => pendingSave.current?.())
+	const openPlugins = props.onOpenPlugins
 	const [query, setQuery] = useState('')
 	// Only a narrow dialog shows the field behind an icon; this is whether that icon was pressed.
 	const [searchOpen, setSearchOpen] = useState(false)
@@ -522,23 +695,32 @@ export function SettingsDialog({ onClose, returnFocus, stacked, ...props }: Sett
 			open
 			onOpenChange={(open, details) => {
 				if (open) return
-				if (details.reason === 'escape-key' && searchOpen) {
-					setSearchOpen(false)
-					details.cancel()
-					return
-				}
 				if (details.reason === 'escape-key' && query) {
 					setQuery('')
 					details.cancel()
 					return
 				}
-				onClose()
+				// Only a field opened over the page from its icon is something to close before the dialog.
+				const field = search.current?.parentElement
+				if (
+					details.reason === 'escape-key' &&
+					searchOpen &&
+					field &&
+					getComputedStyle(field).position === 'absolute'
+				) {
+					setSearchOpen(false)
+					requestAnimationFrame(() => searchToggle.current?.focus())
+					details.cancel()
+					return
+				}
+				if (!guard(onClose)) details.cancel()
 			}}
 		>
 			<Dialog.Portal>
 				<Dialog.Backdrop className="settings-dialog-scrim" />
 				<Dialog.Viewport className="settings-dialog-viewport">
 					<Dialog.Popup
+						ref={popup}
 						className="settings-dialog"
 						aria-modal="true"
 						// The update page is where a restart is pressed: it must not hold that restart itself.
@@ -546,18 +728,14 @@ export function SettingsDialog({ onClose, returnFocus, stacked, ...props }: Sett
 						data-update-passable={
 							props.section === 'desktop' && query.trim() === '' ? '' : undefined
 						}
-						initialFocus={() => (props.focusId ? false : search.current)}
+						// A narrow dialog keeps the field behind its icon, and a hidden field takes no focus.
+						initialFocus={() =>
+							props.focusId ? false : search.current?.offsetParent ? search.current : true
+						}
 						finalFocus={returnFocus}
 					>
 						<header className="settings-dialog-title">
 							<Dialog.Title>Settings</Dialog.Title>
-							<SettingsSearchField
-								query={query}
-								onQuery={setQuery}
-								open={searchOpen}
-								onOpen={setSearchOpen}
-								inputRef={search}
-							/>
 							<Dialog.Close
 								className="settings-dialog-close"
 								aria-label="Close settings"
@@ -566,8 +744,22 @@ export function SettingsDialog({ onClose, returnFocus, stacked, ...props }: Sett
 								<XIcon aria-hidden="true" />
 							</Dialog.Close>
 						</header>
-						<SettingsDialogLayout {...props} query={query} onQuery={setQuery} />
+						<SettingsDialogLayout
+							{...props}
+							// The Plugins page takes this one's place, so it is a way of closing too.
+							{...(openPlugins
+								? { onOpenPlugins: (chip, item) => void guard(() => openPlugins(chip, item)) }
+								: {})}
+							query={query}
+							onQuery={setQuery}
+							searchOpen={searchOpen}
+							onSearchOpen={setSearchOpen}
+							searchRef={search}
+							searchToggleRef={searchToggle}
+							pendingSave={pendingSave}
+						/>
 						{stacked}
+						{question}
 					</Dialog.Popup>
 				</Dialog.Viewport>
 			</Dialog.Portal>
@@ -578,10 +770,37 @@ export function SettingsDialog({ onClose, returnFocus, stacked, ...props }: Sett
 function SettingsDialogLayout({
 	query,
 	onQuery: setQuery,
+	searchOpen,
+	onSearchOpen,
+	searchRef,
+	searchToggleRef,
 	...props
-}: SettingsPageProps & { query: string; onQuery: (query: string) => void }) {
-	const search = useSettingsSearch(query, props.update, props.engineTarget?.projectId)
+}: SettingsPageProps & {
+	query: string
+	onQuery: (query: string) => void
+	searchOpen: boolean
+	onSearchOpen: (open: boolean) => void
+	searchRef: React.RefObject<HTMLInputElement | null>
+	searchToggleRef: React.RefObject<HTMLButtonElement | null>
+}) {
+	const search = useSettingsSearch(query, props)
 	const searching = query.trim().length > 0
+	// The result the arrows are on, for the search as typed now: typing starts again at the first.
+	// Kept by name, not place: results still loading may arrive above it.
+	const [moved, setMoved] = useState({ query: '', id: '' })
+	const count = searching ? search.results.length : 0
+	const at =
+		moved.query === query
+			? Math.max(
+					search.results.findIndex((entry) => entry.id === moved.id),
+					0,
+				)
+			: 0
+	const highlighted = count > 0 ? search.results[at] : undefined
+	const highlightedId = highlighted ? resultId(highlighted) : undefined
+	useEffect(() => {
+		if (highlightedId) document.getElementById(highlightedId)?.scrollIntoView({ block: 'nearest' })
+	}, [highlightedId])
 	// A restart that waits can be taken back from here while the update page's own block is away.
 	const update = props.update
 	const waitingElsewhere =
@@ -596,11 +815,32 @@ function SettingsDialogLayout({
 	return (
 		<div className="settings-dialog-body">
 			<aside className="settings-dialog-nav" aria-label="Settings navigation">
+				<SettingsSearchField
+					query={query}
+					onQuery={setQuery}
+					open={searchOpen}
+					onOpen={onSearchOpen}
+					inputRef={searchRef}
+					toggleRef={searchToggleRef}
+					active={highlightedId}
+					onMove={(by) => {
+						const next = search.results[(at + by + count) % count]
+						if (next) setMoved({ query, id: next.id })
+					}}
+					onEnter={() => {
+						if (!highlighted) return
+						setMoved({ query: '', id: '' })
+						setQuery('')
+						openResult(highlighted, props)
+					}}
+				/>
 				<SettingsSidebar
 					section={props.section}
 					onSection={(section) => {
 						setQuery('')
-						props.onSection(section)
+						// The Plugins entry is the Plugins page itself; the section here is reached from it.
+						if (section === 'plugins' && props.onOpenPlugins) props.onOpenPlugins()
+						else props.onSection(section)
 					}}
 					matches={searching ? search.results : undefined}
 				/>
@@ -626,7 +866,7 @@ function SettingsDialogLayout({
 					</div>
 				)}
 			</aside>
-			<SettingsContent {...props} search={search} onQuery={setQuery} />
+			<SettingsContent {...props} search={search} onQuery={setQuery} highlighted={highlighted} />
 		</div>
 	)
 }
@@ -748,7 +988,11 @@ function SectionRows(props: SectionProps) {
 			return <PluginsPage {...props} />
 		case 'projects':
 			return rows(
-				[{ heading: 'Your projects', before: <ProjectsSection {...props} /> }],
+				[
+					{ heading: 'Your projects', before: <ProjectsSection {...props} /> },
+					{ heading: 'Git', before: <GitRows {...props} /> },
+					{ heading: 'Worktrees', before: <WorktreesRow /> },
+				],
 				OWN_ROW_CONFIG_PATHS,
 			)
 		case 'terminal':
@@ -760,6 +1004,7 @@ function SectionRows(props: SectionProps) {
 			])
 		case 'keyboard':
 			return rows([
+				{ heading: 'Message box', before: <MessageBoxRows {...props} /> },
 				{
 					heading: 'Command shortcuts',
 					hideHeading: true,
@@ -897,31 +1142,17 @@ function PluginsPage(props: SectionProps) {
 	// biome-ignore lint/correctness/useExhaustiveDependencies: a new ask to open Settings is the trigger.
 	useEffect(() => {
 		// A link or a search result for connectors or extensions is that chip of the Plugins page.
+		if (props.focusId === 'plugins-manage') onOpen?.('all')
 		if (props.focusId === 'mcpServers') onOpen?.('connectors')
 		if (props.focusId === 'plugins-extensions') onOpen?.('extensions')
 	}, [props.focusId, props.request])
 	const hooks: PageRows[] = [{ heading: 'Hooks', before: <HooksContainer {...props} /> }]
 	const bridge = typeof window === 'undefined' ? undefined : window.namzu
+	// Nothing is drawn here: a search result for these lands on the page's own anchors.
 	const top = (
-		<div id="setting-plugins-manage" className="plugins-settings-intro">
+		<div id="setting-plugins-manage">
 			<div id="setting-plugins-extensions" />
 			<div id="setting-mcpServers" />
-			<div className="plugins-settings-actions">
-				{onOpen && (
-					<Button variant="outline" size="sm" onClick={() => onOpen()}>
-						Manage plugins
-					</Button>
-				)}
-				{bridge?.extensionsAddFromFile && (
-					<Button
-						variant="outline"
-						size="sm"
-						onClick={() => window.dispatchEvent(new Event(ADD_EXTENSION_EVENT))}
-					>
-						Add a program from a file
-					</Button>
-				)}
-			</div>
 		</div>
 	)
 	return (
@@ -977,8 +1208,12 @@ function BuiltInBrowserRows({ settings }: SectionProps) {
 					}
 				>
 					{cookies.options.map((option) => (
-						<option key={option.value} value={option.value}>
-							{defaultMarked('browser-cookies', option.value, option.label)}
+						<option
+							key={option.value}
+							value={option.value}
+							data-default={defaultMarked('browser-cookies', option.value, option.label)}
+						>
+							{option.label}
 						</option>
 					))}
 				</SelectControl>
@@ -991,8 +1226,12 @@ function BuiltInBrowserRows({ settings }: SectionProps) {
 					onChange={(value) => void settings.change({ agentBrowser: value as AgentBrowserPlace })}
 				>
 					{agentBrowser.options.map((option) => (
-						<option key={option.value} value={option.value}>
-							{defaultMarked('agent-browser', option.value, option.label)}
+						<option
+							key={option.value}
+							value={option.value}
+							data-default={defaultMarked('agent-browser', option.value, option.label)}
+						>
+							{option.label}
 						</option>
 					))}
 				</SelectControl>
@@ -1007,6 +1246,8 @@ function BuiltInBrowserRows({ settings }: SectionProps) {
 					onChange={(value) => void settings.change({ openLinksInBrowser: value })}
 				/>
 			</CatalogueRow>
+			<BrowsingDataRow />
+			<AllowedSitesRow />
 			<ConnectedBrowsersRow bridge={bridge} />
 		</>
 	)
@@ -1036,7 +1277,6 @@ const STARTUP_CHOICES = (
 	value: option.value as StartupBehavior,
 	label: option.label,
 	shortLabel: option.value === 'continue' ? 'Resume' : 'Home screen',
-	hint: option.help ?? '',
 }))
 
 /** Whether a change to this row waits for a restart, which the row's badge says. */
@@ -1052,30 +1292,6 @@ function waitsForRestart(entry: CatalogueEntry): boolean {
 function catalogueMeta(entry: CatalogueEntry): string {
 	// The engine switch already explains when the newer version starts.
 	return waitsForRestart(entry) || entry.id === 'keep-engine' ? '' : (entry.appliesNote ?? '')
-}
-
-/** Leave privacy notes, side effects and prerequisites in view. New rows default to visible help. */
-function optionalCatalogueHelp(entry: CatalogueEntry): boolean {
-	return (
-		entry.section === 'appearance' ||
-		[
-			'startup',
-			'confirm-move-conversation',
-			'attention-signals',
-			'notify-permission',
-			'notify-question',
-			'notify-error',
-			'notify-sound',
-			'run-on-startup',
-			'hardware-acceleration',
-			'virtualize-conversations',
-			'screen-task-notch',
-			'browser-auto-open',
-			'agent-browser',
-			'open-links-in-browser',
-			'auto-download',
-		].includes(entry.id)
-	)
 }
 
 export function ScreenTaskRows({
@@ -1128,11 +1344,10 @@ function labelOf(id: string): string {
 	return catalogueEntry(id).label
 }
 
-/** A drop-down choice's text with its default mark: the default reads "Default · X". */
-export function defaultMarked(id: string, value: string, text: string): string {
-	if (String(catalogueEntry(id).default) !== value) return text
-	// A choice already called Default (the code colours) is not marked twice: "Default · Default".
-	return /^default$/i.test(text.trim()) ? text : `Default · ${text}`
+/** Whether a drop-down marks this choice as the default one in its list. */
+export function defaultMarked(id: string, value: string, text: string): boolean {
+	// A choice already called Default (the code colours) is not marked twice.
+	return String(catalogueEntry(id).default) === value && !/^default$/i.test(text.trim())
 }
 
 /** A row whose label, help, default and apply time all come from the settings catalogue. */
@@ -1165,7 +1380,6 @@ function CatalogueRow({
 			label={label ?? entry.label}
 			child={child}
 			description={description ?? entry.description}
-			helpOnDemand={optionalCatalogueHelp(entry)}
 			meta={[catalogueMeta(entry), note].filter(Boolean).join(' ')}
 			badge={
 				// The startup label and the restore-tabs description already give the timing.
@@ -1184,10 +1398,7 @@ function CatalogueRow({
 export function GeneralSection({ settings }: SectionProps) {
 	const value = settings.settings?.startup
 	return (
-		<CatalogueRow
-			id="startup"
-			note={STARTUP_CHOICES.find((choice) => choice.value === value)?.hint}
-		>
+		<CatalogueRow id="startup">
 			<SegmentedControl<StartupBehavior>
 				label={labelOf('startup')}
 				value={value}
@@ -1203,10 +1414,112 @@ export function GeneralSection({ settings }: SectionProps) {
 const choicesOf = (id: string) =>
 	(catalogueEntry(id).control as { options: readonly CatalogueOption[] }).options
 
+/** Decodes a chosen file and hands it to the app as a WAV; refuses what is too large or too long. */
+async function importNoticeSound(file: File): Promise<string> {
+	const save = window.namzu?.saveNotificationSound
+	if (!save || file.size > NOTICE_SOUND_MAX_BYTES) throw new Error(NOTICE_SOUND_REFUSED)
+	const decoded = await new OfflineAudioContext(1, 1, 48_000).decodeAudioData(
+		await file.arrayBuffer(),
+	)
+	if (decoded.duration >= NOTICE_SOUND_MAX_SECONDS) throw new Error(NOTICE_SOUND_REFUSED)
+	const channels = Array.from({ length: decoded.numberOfChannels }, (_, index) =>
+		decoded.getChannelData(index),
+	)
+	const id = await save(wavOf(channels, decoded.sampleRate))
+	const name = file.name.replace(/\p{Cc}/gu, '').slice(0, 200) || 'Custom'
+	return `custom:${id}:${name}`
+}
+
+function NotificationSoundRow({
+	settings,
+	blocked,
+}: {
+	settings: DesktopSettingsControls
+	blocked: boolean
+}) {
+	const saved = settings.settings
+	const sound = saved?.notificationSound ?? 'system'
+	const custom = customNoticeSound(sound)
+	const picker = useRef<HTMLInputElement>(null)
+	const [refused, setRefused] = useState(false)
+	// A later choice wins over a file that is still being read.
+	const latest = useRef(0)
+	const mac = isMacKeyboard()
+	// A file is kept and played on macOS and Windows.
+	const takesFiles = mac || (typeof navigator !== 'undefined' && /Win/.test(navigator.platform))
+	return (
+		<CatalogueRow
+			id="notify-sound"
+			below={
+				refused ? (
+					<p role="alert" className="settings-error">
+						{NOTICE_SOUND_REFUSED}
+					</p>
+				) : undefined
+			}
+		>
+			<SelectControl
+				label={labelOf('notify-sound')}
+				value={sound}
+				disabled={!saved || blocked}
+				onChange={(value) => {
+					setRefused(false)
+					latest.current += 1
+					if (value === 'choose') picker.current?.click()
+					else void settings.change({ notificationSound: value as NoticeSound })
+				}}
+			>
+				{choicesOf('notify-sound')
+					.filter((option) => mac || !isMacNoticeSound(option.value))
+					.map((option) => (
+						<option
+							key={option.value}
+							value={option.value}
+							data-default={defaultMarked('notify-sound', option.value, option.label)}
+						>
+							{option.label}
+						</option>
+					))}
+				{custom && <option value={sound}>{custom.name}</option>}
+				{takesFiles && <option value="choose">Choose custom sound…</option>}
+			</SelectControl>
+			<input
+				ref={picker}
+				type="file"
+				accept={NOTICE_SOUND_FILES}
+				hidden
+				onChange={(event) => {
+					const file = event.currentTarget.files?.[0]
+					// The same file can be chosen again after a change of mind.
+					event.currentTarget.value = ''
+					if (!file) return
+					latest.current += 1
+					const mine = latest.current
+					void importNoticeSound(file).then(
+						(value) => {
+							if (mine === latest.current)
+								return settings.change({ notificationSound: value as NoticeSound })
+						},
+						() => setRefused(true),
+					)
+				}}
+			/>
+		</CatalogueRow>
+	)
+}
+
 /** Every row here is about this computer: the icon count, the banners and their sound. */
-export function NotificationsSection({ settings }: { settings: DesktopSettingsControls }) {
+export function NotificationsSection({
+	settings,
+	os,
+}: {
+	settings: DesktopSettingsControls
+	os?: OsState | null
+}) {
 	const saved = settings.settings
 	const ready = saved !== undefined
+	// The system shows none of them: the choices about banners wait for that to change.
+	const blocked = os?.notificationsBlocked === true
 	const levelRow = (
 		id: string,
 		value: string,
@@ -1215,11 +1528,17 @@ export function NotificationsSection({ settings }: { settings: DesktopSettingsCo
 		badgeNeedsAttention?: boolean,
 	) => (
 		<CatalogueRow id={id} child={child}>
-			<SelectControl label={labelOf(id)} value={value} disabled={!ready} onChange={onChange}>
+			<SelectControl
+				label={labelOf(id)}
+				value={value}
+				disabled={!ready || blocked}
+				onChange={onChange}
+			>
 				{choicesOf(id).map((option) => (
 					<option
 						key={option.value}
 						value={option.value}
+						data-default={defaultMarked(id, option.value, option.label)}
 						// The icon count belongs to Draw attention, so Badge only does nothing while that is off.
 						disabled={
 							badgeNeedsAttention === true &&
@@ -1228,7 +1547,7 @@ export function NotificationsSection({ settings }: { settings: DesktopSettingsCo
 							saved?.attentionSignals === false
 						}
 					>
-						{defaultMarked(id, option.value, option.label)}
+						{option.label}
 					</option>
 				))}
 			</SelectControl>
@@ -1236,6 +1555,22 @@ export function NotificationsSection({ settings }: { settings: DesktopSettingsCo
 	)
 	return (
 		<>
+			{blocked && (
+				<Row
+					id="notifications-blocked"
+					label="Notifications are off"
+					description="Turn them on for Namzu in Windows Settings to use the choices below."
+				>
+					<Button
+						type="button"
+						variant="outline"
+						size="sm"
+						onClick={() => void window.namzu?.openNotificationSettings?.()}
+					>
+						Open Windows Settings
+					</Button>
+				</Row>
+			)}
 			<CatalogueRow id="attention-signals" description={attentionCopy(navigator.platform).does}>
 				<AppSwitch
 					settings={settings}
@@ -1270,7 +1605,7 @@ export function NotificationsSection({ settings }: { settings: DesktopSettingsCo
 			<CatalogueRow id="notify-long-reply" child>
 				<SecondsInput
 					value={saved?.notifyLongReplySeconds ?? FINISHED_NOTICE_AFTER_SECONDS}
-					disabled={!ready || saved?.notifyTaskComplete === 'off'}
+					disabled={!ready || blocked || saved?.notifyTaskComplete === 'off'}
 					onCommit={(value) => void settings.change({ notifyLongReplySeconds: value })}
 				/>
 			</CatalogueRow>
@@ -1279,11 +1614,7 @@ export function NotificationsSection({ settings }: { settings: DesktopSettingsCo
 				saved?.notifyError ?? 'banner',
 				(value) => void settings.change({ notifyError: value as BannerLevel }),
 			)}
-			{levelRow(
-				'notify-sound',
-				saved?.notificationSound ?? 'system',
-				(value) => void settings.change({ notificationSound: value as NoticeSound }),
-			)}
+			<NotificationSoundRow settings={settings} blocked={blocked} />
 		</>
 	)
 }
@@ -1380,7 +1711,7 @@ export function TerminalSettings({
 							value={current}
 							options={choices.map((choice) => ({
 								value: choice.value,
-								label: defaultMarked('terminal-shell', choice.value, choice.label),
+								label: choice.label,
 							}))}
 							disabled={!settings.settings}
 							onChange={(choice) =>
@@ -1398,8 +1729,12 @@ export function TerminalSettings({
 						>
 							{!current && <option value="">Choose a shell</option>}
 							{choices.map((choice) => (
-								<option key={choice.value} value={choice.value}>
-									{defaultMarked('terminal-shell', choice.value, choice.label)}
+								<option
+									key={choice.value}
+									value={choice.value}
+									data-default={defaultMarked('terminal-shell', choice.value, choice.label)}
+								>
+									{choice.label}
 								</option>
 							))}
 						</SelectControl>
@@ -1546,14 +1881,14 @@ export function GlobalShortcutRows({ settings, os }: Pick<SectionProps, 'setting
 					onChange={(value) => void settings.change({ dictationShortcut: value })}
 				>
 					{DICTATION_CHOICES.map((choice) => (
-						<option key={choice.value} value={choice.value}>
-							{defaultMarked(
-								'dictation-shortcut',
-								choice.value,
-								/Mac/.test(globalThis.navigator?.platform ?? '')
-									? choice.label.replace('Ctrl+', 'Cmd+')
-									: choice.label,
-							)}
+						<option
+							key={choice.value}
+							value={choice.value}
+							data-default={defaultMarked('dictation-shortcut', choice.value, choice.label)}
+						>
+							{/Mac/.test(globalThis.navigator?.platform ?? '')
+								? choice.label.replace('Ctrl+', 'Cmd+')
+								: choice.label}
 						</option>
 					))}
 				</SelectControl>
@@ -1874,6 +2209,90 @@ function AllowedAppsRow() {
 	)
 }
 
+/** The sites "Always allow" was chosen for, each with its way back. Only a card adds one. */
+function AllowedSitesRow() {
+	const bridge = typeof window === 'undefined' ? undefined : window.namzu
+	const [sites, setSites] = useState<string[]>()
+	const [problem, setProblem] = useState<string>()
+	useEffect(() => {
+		let live = true
+		const read = () =>
+			void bridge?.browserAllowedSites?.().then(
+				(next) => live && setSites(next),
+				() => live && setProblem('The list could not be read.'),
+			)
+		read()
+		window.addEventListener('focus', read)
+		return () => {
+			live = false
+			window.removeEventListener('focus', read)
+		}
+	}, [bridge])
+	const remove = (site: string) => {
+		setProblem(undefined)
+		void bridge
+			?.removeBrowserAllowedSite?.(site)
+			.then(setSites, () => setProblem(`${site} could not be removed. Try again.`))
+	}
+	return (
+		<CatalogueRow
+			id="browser-allowed-sites"
+			below={
+				<>
+					{sites?.length === 0 && <RowLine>No sites yet.</RowLine>}
+					{!!sites?.length && (
+						<ul className="flex flex-col gap-1" aria-label="Always allowed sites">
+							{sites.map((site) => (
+								<li key={site} className="flex items-center justify-between gap-3">
+									<span className="min-w-0 break-all">{site}</span>
+									<Button
+										type="button"
+										variant="outline"
+										size="sm"
+										aria-label={`Remove ${site}`}
+										onClick={() => remove(site)}
+									>
+										Remove
+									</Button>
+								</li>
+							))}
+						</ul>
+					)}
+					{problem && <RowLine>{problem}</RowLine>}
+				</>
+			}
+		/>
+	)
+}
+
+/** What the built-in browser keeps: one row, one button; the dialog says what goes. */
+function BrowsingDataRow() {
+	const bridge = typeof window === 'undefined' ? undefined : window.namzu
+	const [open, setOpen] = useState(false)
+	const opener = useRef<HTMLButtonElement>(null)
+	return (
+		<CatalogueRow id="browser-data">
+			<Button
+				ref={opener}
+				type="button"
+				variant="outline"
+				size="sm"
+				disabled={!bridge?.clearBrowserData}
+				onClick={() => setOpen(true)}
+			>
+				Delete data…
+			</Button>
+			{open && bridge && (
+				<BrowserDataDialog
+					api={bridge}
+					onClose={() => setOpen(false)}
+					returnFocus={() => opener.current}
+				/>
+			)}
+		</CatalogueRow>
+	)
+}
+
 /** Export your data: one row, one button; the dialog does the rest. */
 function ExportRow() {
 	const bridge = typeof window === 'undefined' ? undefined : window.namzu
@@ -1907,6 +2326,15 @@ function ExportRow() {
 
 function StoragePanelContainer({ bridge }: { bridge: DesktopApi | undefined }) {
 	return <StoragePanel storage={useStorageUsage(bridge, true)} />
+}
+
+function WorktreesRow() {
+	const bridge = typeof window === 'undefined' ? undefined : window.namzu
+	return (
+		<ManageRow id="worktrees-manage" label="worktrees" available={!!bridge?.worktreeInventory}>
+			{bridge && <WorktreesPanel bridge={bridge} />}
+		</ManageRow>
+	)
 }
 
 function TrustedFoldersRow() {
@@ -2018,10 +2446,10 @@ function ProjectsSection({
 									<Button
 										variant="outline"
 										size="sm"
-										aria-label={`Remove ${project.name}…`}
+										aria-label={`Remove project ${project.name}…`}
 										onClick={(event) => onRemoveProject(project, event.currentTarget)}
 									>
-										Remove…
+										Remove project…
 									</Button>
 								)}
 							</li>
@@ -2060,7 +2488,9 @@ const CODE_SIZE_CHOICES = (() => {
 
 const TEXT_SIZE_CHOICES = catalogueChoices<TranscriptTextSize>('transcript-text-size')
 const WIDTH_CHOICES = catalogueChoices<TranscriptWidth>('transcript-width')
+const DETAIL_CHOICES = catalogueChoices<TranscriptDetail>('transcript-detail')
 const MOTION_CHOICES = catalogueChoices<MotionChoice>('motion')
+const CONTRAST_CHOICES = catalogueChoices<ContrastChoice>('contrast')
 
 export function ThemeAndFontRows({ appearance, onAppearanceChange, settings }: SettingsPageProps) {
 	const [interfaceFont, setInterfaceFont] = useInterfaceFont()
@@ -2083,8 +2513,12 @@ export function ThemeAndFontRows({ appearance, onAppearanceChange, settings }: S
 					onChange={(value) => void settings.change({ homeScene: value as HomeScene })}
 				>
 					{choicesOf('home-scene').map((option) => (
-						<option key={option.value} value={option.value}>
-							{defaultMarked('home-scene', option.value, option.label)}
+						<option
+							key={option.value}
+							value={option.value}
+							data-default={defaultMarked('home-scene', option.value, option.label)}
+						>
+							{option.label}
 						</option>
 					))}
 				</SelectControl>
@@ -2095,7 +2529,8 @@ export function ThemeAndFontRows({ appearance, onAppearanceChange, settings }: S
 					value={interfaceFont}
 					named={INTERFACE_FONT_CHOICES.map((choice) => ({
 						value: choice.value,
-						label: defaultMarked('interface-font', choice.value, choice.label),
+						label: choice.label,
+						isDefault: defaultMarked('interface-font', choice.value, choice.label),
 					}))}
 					familyValue={(family) => `${FAMILY_PREFIX}${family}`}
 					familyOf={(value) => familyOf(parseInterfaceFont(value))}
@@ -2109,7 +2544,8 @@ export function ThemeAndFontRows({ appearance, onAppearanceChange, settings }: S
 					named={[
 						{
 							value: RESPONSE_FONT_MATCH,
-							label: defaultMarked('response-font', RESPONSE_FONT_MATCH, 'Match interface'),
+							label: 'Match interface',
+							isDefault: defaultMarked('response-font', RESPONSE_FONT_MATCH, 'Match interface'),
 						},
 						{ value: 'app', label: 'Namzu’s own' },
 						{ value: 'system', label: 'Your device’s' },
@@ -2128,6 +2564,15 @@ export function ConversationLookRows({ settings }: SettingsPageProps) {
 	const ready = saved !== undefined
 	return (
 		<>
+			<CatalogueRow id="transcript-detail">
+				<SegmentedControl
+					label={labelOf('transcript-detail')}
+					value={saved?.transcriptDetail ?? 'commands'}
+					options={DETAIL_CHOICES}
+					disabled={!ready}
+					onChange={(value) => void settings.change({ transcriptDetail: value })}
+				/>
+			</CatalogueRow>
 			<CatalogueRow id="transcript-text-size">
 				<SegmentedControl
 					label={labelOf('transcript-text-size')}
@@ -2156,6 +2601,16 @@ export function ConversationLookRows({ settings }: SettingsPageProps) {
 					onChange={(value) => void settings.change({ showConversationTabs: value })}
 				/>
 			</CatalogueRow>
+			<CatalogueRow id="spell-check">
+				<AppSwitch
+					settings={settings}
+					settingKey="spellCheck"
+					label={labelOf('spell-check')}
+					checked={saved?.spellCheck ?? true}
+					disabled={!ready}
+					onChange={(value) => void settings.change({ spellCheck: value })}
+				/>
+			</CatalogueRow>
 		</>
 	)
 }
@@ -2163,8 +2618,27 @@ export function ConversationLookRows({ settings }: SettingsPageProps) {
 export function AccessibilityRows({ settings }: SettingsPageProps) {
 	const saved = settings.settings
 	const ready = saved !== undefined
+	const zoom = saved?.appZoom ?? 100
 	return (
 		<>
+			<CatalogueRow id="app-zoom">
+				<SelectControl
+					label={labelOf('app-zoom')}
+					value={String(zoom)}
+					disabled={!ready}
+					onChange={(value) => void settings.change({ appZoom: Number(value) })}
+				>
+					{appZoomChoices(zoom).map((percent) => (
+						<option
+							key={percent}
+							value={String(percent)}
+							data-default={defaultMarked('app-zoom', String(percent), `${percent}%`)}
+						>
+							{percent}%
+						</option>
+					))}
+				</SelectControl>
+			</CatalogueRow>
 			<CatalogueRow id="motion">
 				<SegmentedControl
 					label={labelOf('motion')}
@@ -2172,6 +2646,15 @@ export function AccessibilityRows({ settings }: SettingsPageProps) {
 					options={MOTION_CHOICES}
 					disabled={!ready}
 					onChange={(value) => void settings.change({ motion: value })}
+				/>
+			</CatalogueRow>
+			<CatalogueRow id="contrast">
+				<SegmentedControl
+					label={labelOf('contrast')}
+					value={saved?.contrast ?? 'system'}
+					options={CONTRAST_CHOICES}
+					disabled={!ready}
+					onChange={(value) => void settings.change({ contrast: value })}
 				/>
 			</CatalogueRow>
 		</>
@@ -2194,8 +2677,12 @@ export function CodeLookRows({ settings }: SettingsPageProps) {
 					onChange={(value) => void settings.change({ lightCodeTheme: value as CodeThemeKey })}
 				>
 					{CODE_THEME_CHOICES.map((option) => (
-						<option key={option.value} value={option.value}>
-							{defaultMarked('code-theme-light', option.value, option.label)}
+						<option
+							key={option.value}
+							value={option.value}
+							data-default={defaultMarked('code-theme-light', option.value, option.label)}
+						>
+							{option.label}
 						</option>
 					))}
 				</SelectControl>
@@ -2211,8 +2698,12 @@ export function CodeLookRows({ settings }: SettingsPageProps) {
 					onChange={(value) => void settings.change({ darkCodeTheme: value as CodeThemeKey })}
 				>
 					{CODE_THEME_CHOICES.map((option) => (
-						<option key={option.value} value={option.value}>
-							{defaultMarked('code-theme-dark', option.value, option.label)}
+						<option
+							key={option.value}
+							value={option.value}
+							data-default={defaultMarked('code-theme-dark', option.value, option.label)}
+						>
+							{option.label}
 						</option>
 					))}
 				</SelectControl>
@@ -2232,8 +2723,12 @@ export function CodeLookRows({ settings }: SettingsPageProps) {
 					onChange={(value) => void settings.change({ codeFontSize: Number(value) })}
 				>
 					{CODE_SIZE_CHOICES.map((size) => (
-						<option key={size} value={size}>
-							{defaultMarked('code-font-size', String(size), `${size} px`)}
+						<option
+							key={size}
+							value={size}
+							data-default={defaultMarked('code-font-size', String(size), `${size} px`)}
+						>
+							{`${size} px`}
 						</option>
 					))}
 				</SelectControl>
@@ -2242,19 +2737,179 @@ export function CodeLookRows({ settings }: SettingsPageProps) {
 	)
 }
 
+/** Drawn only where there is a choice to make: two editors or more. */
+function OpenFilesInRow({ settings }: Pick<SettingsPageProps, 'settings'>) {
+	const editors = useEditors(typeof window === 'undefined' ? undefined : window.namzu)
+	if (editors.length < 2) return null
+	const saved = settings.settings
+	// A choice that was never made, or is gone, means the first one found.
+	const chosen = editors.find((editor) => editor.id === saved?.openFilesIn) ?? editors[0]
+	return (
+		<CatalogueRow id="open-files-in">
+			<SelectControl
+				label={labelOf('open-files-in')}
+				value={chosen?.id ?? ''}
+				disabled={!saved}
+				onChange={(value) =>
+					void settings.change({ openFilesIn: value === 'cursor' ? 'cursor' : 'vscode' })
+				}
+			>
+				{/* The same order whichever is chosen: the list arrives with the chosen one first. */}
+				{[...editors]
+					.sort((a, b) => b.id.localeCompare(a.id))
+					.map((editor) => (
+						<option key={editor.id} value={editor.id}>
+							{editor.label}
+						</option>
+					))}
+			</SelectControl>
+		</CatalogueRow>
+	)
+}
+
 export function ConversationRows({ settings }: SettingsPageProps) {
 	const saved = settings.settings
+	const mac = isMacKeyboard()
+	// The key that does the other depends on which key sends. While sending adds to the reply, the
+	// other is queueing, which the person may have given a key of their own, or none.
+	const own =
+		saved?.followUpBehavior === 'queue'
+			? undefined
+			: ownQueueKey(mac, saved?.commandShortcuts, saved?.composerEnter)
+	const key = own ?? followUpChords(mac, saved?.commandShortcuts, saved?.composerEnter)[0]
+	const other = key ? bindingHint(key, mac) : undefined
 	return (
-		<CatalogueRow id="confirm-move-conversation">
-			<AppSwitch
-				settings={settings}
-				settingKey="confirmMoveConversation"
-				label={labelOf('confirm-move-conversation')}
-				checked={saved?.confirmMoveConversation ?? true}
-				disabled={saved === undefined}
-				onChange={(value) => void settings.change({ confirmMoveConversation: value })}
-			/>
-		</CatalogueRow>
+		<>
+			<CatalogueRow
+				id="follow-up-behavior"
+				description={
+					other
+						? `${catalogueEntry('follow-up-behavior').description.replace(/\.$/, '')}; ${other} does the other once.`
+						: undefined
+				}
+			>
+				<SegmentedControl<FollowUpBehavior>
+					label={labelOf('follow-up-behavior')}
+					value={saved?.followUpBehavior}
+					options={choicesOf('follow-up-behavior').map((option) => ({
+						value: option.value as FollowUpBehavior,
+						label: option.label,
+					}))}
+					disabled={saved === undefined}
+					onChange={(value) => void settings.change({ followUpBehavior: value })}
+				/>
+			</CatalogueRow>
+			<CatalogueRow id="confirm-move-conversation">
+				<AppSwitch
+					settings={settings}
+					settingKey="confirmMoveConversation"
+					label={labelOf('confirm-move-conversation')}
+					checked={saved?.confirmMoveConversation ?? true}
+					disabled={saved === undefined}
+					onChange={(value) => void settings.change({ confirmMoveConversation: value })}
+				/>
+			</CatalogueRow>
+			<OpenFilesInRow settings={settings} />
+		</>
+	)
+}
+
+function isMacKeyboard(): boolean {
+	return typeof navigator !== 'undefined' && /Mac/.test(navigator.platform)
+}
+
+/** When Enter sends. A send key of the person's own stands until a choice is made here. */
+export function MessageBoxRows({ settings }: SettingsPageProps) {
+	const saved = settings.settings
+	const own = saved?.commandShortcuts['send-message'] !== undefined
+	const modifier = isMacKeyboard() ? 'Cmd' : 'Ctrl'
+	return (
+		<>
+			<CatalogueRow
+				id="composer-enter"
+				note={own ? 'Send message is set by you below.' : undefined}
+			>
+				<SelectControl
+					label={labelOf('composer-enter')}
+					value={own ? 'own' : (saved?.composerEnter ?? 'enter')}
+					disabled={saved === undefined}
+					onChange={(value) => {
+						if (!saved) return
+						const { 'send-message': _own, ...shortcuts } = saved.commandShortcuts
+						void settings.change({
+							composerEnter: value as ComposerEnterBehavior,
+							...(own ? { commandShortcuts: shortcuts } : {}),
+						})
+					}}
+				>
+					{own && (
+						<option value="own" disabled>
+							Custom
+						</option>
+					)}
+					{choicesOf('composer-enter').map((option) => (
+						<option
+							key={option.value}
+							value={option.value}
+							data-default={defaultMarked('composer-enter', option.value, option.label)}
+						>
+							{option.label.replace('Ctrl', modifier)}
+						</option>
+					))}
+				</SelectControl>
+			</CatalogueRow>
+			<CatalogueRow id="type-to-write">
+				<AppSwitch
+					settings={settings}
+					settingKey="typeToWrite"
+					label={labelOf('type-to-write')}
+					checked={saved?.typeToWrite ?? true}
+					disabled={saved === undefined}
+					onChange={(value) => void settings.change({ typeToWrite: value })}
+				/>
+			</CatalogueRow>
+		</>
+	)
+}
+
+/** How Namzu writes a commit for you and which pull request button leads. */
+export function GitRows({ settings }: SettingsPageProps) {
+	const saved = settings.settings
+	const entry = catalogueEntry('commit-instructions')
+	const [unsaved, setUnsaved] = useState(false)
+	return (
+		<>
+			<CatalogueRow id="commit-instructions" stacked>
+				<div className="settings-config-control">
+					<TextSummary
+						label={entry.label}
+						text={saved?.commitInstructions ?? ''}
+						description={entry.description}
+						maxLength={entry.control.kind === 'text' ? entry.control.maxLength : undefined}
+						disabled={saved === undefined}
+						error={unsaved ? 'Your instructions could not be saved.' : undefined}
+						saveText={async (commitInstructions) => {
+							await settings.change({ commitInstructions })
+							// A refused change is put back, and the editor keeps what was typed.
+							const stored = await window.namzu?.settings?.()
+							const kept = stored?.commitInstructions === commitInstructions
+							setUnsaved(!kept)
+							return kept
+						}}
+					/>
+				</div>
+			</CatalogueRow>
+			<CatalogueRow id="draft-pull-requests">
+				<AppSwitch
+					settings={settings}
+					settingKey="createDraftPullRequests"
+					label={labelOf('draft-pull-requests')}
+					checked={saved?.createDraftPullRequests ?? true}
+					disabled={saved === undefined}
+					onChange={(value) => void settings.change({ createDraftPullRequests: value })}
+				/>
+			</CatalogueRow>
+		</>
 	)
 }
 
@@ -2411,6 +3066,18 @@ function UpdatesRows({
 				</CatalogueRow>
 			)}
 			<MeteredRow settings={settings} os={os} />
+			{hasAppUpdater && (
+				<CatalogueRow id="install-when-idle">
+					<AppSwitch
+						settings={settings}
+						settingKey="installUpdatesWhenIdle"
+						label={labelOf('install-when-idle')}
+						checked={settings.settings?.installUpdatesWhenIdle ?? false}
+						disabled={!settings.settings}
+						onChange={(value) => void settings.change({ installUpdatesWhenIdle: value })}
+					/>
+				</CatalogueRow>
+			)}
 			<EngineUpdateRows target={engineTarget} />
 		</>
 	)
@@ -2574,6 +3241,34 @@ function PrivacySection({ settings }: SettingsPageProps) {
 	)
 }
 
+/** Drawn only where there is a choice to make: two speakers or more, or one chosen to put back. */
+function SpeakerRow({ settings }: Pick<SectionProps, 'settings'>) {
+	const names = useSpeakerNames()
+	const saved = settings.settings
+	const chosen = saved?.speaker ?? ''
+	if (names.length < 2 && !chosen) return null
+	return (
+		<CatalogueRow id="speaker">
+			<SelectControl
+				label={labelOf('speaker')}
+				value={chosen}
+				disabled={!saved}
+				onChange={(value) => void settings.change({ speaker: value })}
+			>
+				<option value="">System default</option>
+				{names.map((name) => (
+					<option key={name} value={name}>
+						{name}
+					</option>
+				))}
+				{chosen && !names.includes(chosen) && (
+					<option value={chosen}>{`${chosen} (not connected)`}</option>
+				)}
+			</SelectControl>
+		</CatalogueRow>
+	)
+}
+
 /** Which microphone live voice and voice input listen with. Where the devices' names are not given
  * yet, the button here opens one, which has the system ask. */
 function MicrophoneRow({ settings }: Pick<SectionProps, 'settings'>) {
@@ -2688,6 +3383,7 @@ function SpeechSection({ speech, listening, settings, onSection }: SettingsPageP
 			<div className="settings-speech-microphone">
 				<SettingsCard>
 					<MicrophoneRow settings={settings} />
+					<SpeakerRow settings={settings} />
 				</SettingsCard>
 			</div>
 			<div className="settings-speech">

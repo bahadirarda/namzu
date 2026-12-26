@@ -538,10 +538,10 @@ export class OutcomeLedger {
 				continue
 			}
 			if (written) continue
-			// The exit of a background check, read by `wait_for_job`, is that check's
-			// result: the job's own command, with the exit code the wait reported.
+			// The exit of a background check, read by `wait_for_job` or `write_stdin`, is
+			// that check's result: the job's own command, with the exit code reported.
 			const jobCommand =
-				call.toolName === 'wait_for_job' &&
+				(call.toolName === 'wait_for_job' || call.toolName === 'write_stdin') &&
 				call.facts?.kind === 'command' &&
 				call.facts.jobId !== undefined &&
 				call.facts.exitCode !== undefined

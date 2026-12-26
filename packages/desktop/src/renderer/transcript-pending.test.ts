@@ -1,10 +1,11 @@
-import { createElement } from 'react'
+import { type ComponentProps, createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { type ThreadState, applyEvent, emptyThread } from '../shared/projection.js'
+import { Composer } from './composer.js'
 import { PalChatTranscript } from './pal-chat-transcript.js'
 import { pendingMessages } from './pending-messages.js'
-import type { PendingActions } from './pending-tail.js'
+import { type PendingActions, PendingTail } from './pending-tail.js'
 import { Transcript } from './transcript.js'
 
 beforeEach(() => {
@@ -51,14 +52,62 @@ const queue = (thread: ThreadState, items: { id: string; prompt: string }[]) =>
 		queuedItems: items,
 	})
 
-function render(thread: ThreadState, over: { editing?: string | null } = {}): string {
+/** The conversation itself, which draws nothing that still waits. */
+const transcript = (thread: ThreadState): string =>
+	renderToStaticMarkup(createElement(Transcript, { thread }))
+
+/** The waiting rows as the message box draws them. */
+const tail = (thread: ThreadState, over: { editing?: string | null } = {}): string =>
+	renderToStaticMarkup(
+		createElement(PendingTail, {
+			pending: pendingMessages(thread),
+			actions,
+			editing: over.editing ?? null,
+			onEditingChange: () => {},
+		}),
+	)
+
+/** The whole message box, with the waiting messages of this conversation on it. */
+function box(thread: ThreadState, over: Partial<ComponentProps<typeof Composer>> = {}): string {
 	return renderToStaticMarkup(
-		createElement(Transcript, {
-			thread,
+		createElement(Composer, {
+			inputRef: { current: null },
+			draft: '',
+			onDraftChange: () => {},
+			providers: {
+				available: [{ id: 'zen', label: 'Zen', defaultModel: 'm' }],
+				selected: { id: 'zen', model: 'm' },
+			},
+			connected: true,
+			choice: { provider: 'zen', model: 'm' },
+			onChoiceChange: () => {},
+			running: thread.running,
+			liveInputSupported: true,
+			sending: false,
 			pending: pendingMessages(thread),
 			pendingActions: actions,
-			pendingEditing: over.editing ?? null,
-			onPendingEditingChange: () => {},
+			onEditPending: () => {},
+			onSend: () => {},
+			onStop: () => {},
+			projectName: 'demo',
+			projectId: 'p',
+			projectPath: '/demo',
+			onOpenProject: () => {},
+			empty: false,
+			permissions: [],
+			onApproval: () => {},
+			attachments: [],
+			attachmentsBusy: false,
+			onAttach: () => {},
+			onAddFiles: () => {},
+			onRemoveAttachment: () => {},
+			settings: { permissionMode: 'prompt' },
+			capabilities: null,
+			onSettingsChange: () => {},
+			pluginsLoading: false,
+			onOpenPlugins: () => {},
+			onSetPluginEnabled: async () => {},
+			...over,
 		}),
 	)
 }
@@ -69,17 +118,17 @@ const seen = (html: string): string =>
 
 const at = (html: string, needle: string) => html.indexOf(needle)
 
-describe('waiting messages in the conversation', () => {
-	it('draws one waiting message as a bubble after the last message and above the working row, with Send now', () => {
-		const html = render(queue(working(), [{ id: 'q', prompt: 'Selam' }]))
+describe('waiting messages on the message box', () => {
+	it('draws one waiting message as a row above the box and not in the conversation, with Send now', () => {
+		const thread = queue(working(), [{ id: 'q', prompt: 'Selam' }])
+		const html = box(thread)
 		expect(html).toContain('data-pending-tail')
+		expect(html).toContain('1 message waiting')
 		expect(html).toContain('Selam')
-		expect(html).toContain('Send now')
-		expect(at(html, 'First message')).toBeLessThan(at(html, 'Selam'))
-		// The working row stays below the waiting bubble.
-		const status = at(html, 'data-transcript-phase=')
-		expect(status).toBeGreaterThan(0)
-		expect(at(html, 'Selam')).toBeLessThan(status)
+		expect(html).toContain('aria-label="Send now: Selam"')
+		expect(at(html, 'data-pending-tail')).toBeLessThan(at(html, 'normal-composer-shell'))
+		expect(transcript(thread)).toContain('First message')
+		expect(transcript(thread)).not.toContain('Selam')
 	})
 
 	it('keeps a waiting message out of the history until the model takes it in', () => {
@@ -95,7 +144,7 @@ describe('waiting messages in the conversation', () => {
 			{ id: 'q1', prompt: 'THREE-after' },
 			{ id: 'q2', prompt: 'FOUR-after' },
 		])
-		const html = render(thread)
+		const html = tail(thread)
 		const order = ['ONE-into', 'TWO-into', 'THREE-after', 'FOUR-after'].map((text) =>
 			at(html, text),
 		)
@@ -112,18 +161,19 @@ describe('waiting messages in the conversation', () => {
 	it('turns a message into an ordinary bubble in place once the model has it, and the tail empties', () => {
 		let thread = steer(working(), 'a', 'Selam')
 		thread = steer(thread, 'a', 'Selam', 'delivered')
-		const html = render(thread)
+		expect(tail(thread)).toBe('')
+		const html = box(thread)
 		expect(html).not.toContain('data-pending-tail')
 		expect(html).not.toContain('Send now')
-		expect(html).toContain('Selam')
+		expect(transcript(thread)).toContain('Selam')
 		expect(thread.messages.map((message) => message.text)).toEqual(['First message', 'Selam'])
 	})
 
 	it('removes a queued message from the tail when it leaves the queue', () => {
 		let thread = queue(working(), [{ id: 'q', prompt: 'Later one' }])
-		expect(render(thread)).toContain('Later one')
+		expect(tail(thread)).toContain('Later one')
 		thread = queue(thread, [])
-		expect(render(thread)).not.toContain('Later one')
+		expect(tail(thread)).not.toContain('Later one')
 	})
 
 	it('draws a queued message that the turn ending starts as a normal bubble with its reply after it', () => {
@@ -140,8 +190,8 @@ describe('waiting messages in the conversation', () => {
 			applyEvent(thread, { kind: 'state', sessionId: 's', running: true, queued: [] }),
 			[],
 		)
-		const html = render(thread)
-		expect(html).not.toContain('data-pending-tail')
+		expect(tail(thread)).toBe('')
+		const html = transcript(thread)
 		expect(thread.messages.map((message) => message.text)).toEqual(['First message', 'Next up'])
 		// Once to the eye; the heading a screen reader jumps to says it too.
 		expect(seen(html).match(/Next up/g)).toHaveLength(1)
@@ -164,7 +214,7 @@ describe('waiting messages in the conversation', () => {
 				queuedItems: [{ id: 'q', prompt: 'Kept', paused: true }],
 			},
 		)
-		const html = render({ ...restored, stopReason: 'cancelled' })
+		const html = tail({ ...restored, stopReason: 'cancelled' })
 		expect(html).toContain('Kept')
 		expect(html).toMatch(/class="pending-note">Paused</)
 		expect(html).toContain('Paused because the reply was stopped')
@@ -172,63 +222,50 @@ describe('waiting messages in the conversation', () => {
 
 	it('opens the editor for the message being edited, in place', () => {
 		const thread = queue(working(), [{ id: 'q', prompt: 'Change me' }])
-		const html = render(thread, { editing: 'q' })
+		const html = tail(thread, { editing: 'q' })
 		expect(html).toContain('aria-label="Edit waiting message"')
 		expect(html).toContain('Change me')
 		expect(html).not.toContain('aria-label="Remove: ')
 	})
 
-	it('draws nothing extra when nothing waits, and without the tail props', () => {
-		expect(render(working())).not.toContain('data-pending-tail')
-		const plain = renderToStaticMarkup(
-			createElement(Transcript, { thread: queue(working(), [{ id: 'q', prompt: 'X-hidden' }]) }),
-		)
-		expect(plain).not.toContain('X-hidden')
+	it('draws nothing extra when nothing waits, and without the tail actions', () => {
+		expect(box(working())).not.toContain('data-pending-tail')
+		const thread = queue(working(), [{ id: 'q', prompt: 'X-hidden' }])
+		expect(box(thread, { pendingActions: undefined })).not.toContain('X-hidden')
+		expect(transcript(thread)).not.toContain('X-hidden')
 	})
 })
 
 describe('waiting messages in a Pal conversation', () => {
-	it('draws them after the last message with Send now, like any conversation', () => {
+	it('draws them on the Pal’s message box with Send now, like any conversation', () => {
 		let thread = steer(working(), 'a', 'Selam')
 		thread = queue(thread, [{ id: 'q', prompt: 'Later one' }])
-		const html = renderToStaticMarkup(
-			createElement(PalChatTranscript, {
-				thread,
-				name: 'Pal',
-				pending: pendingMessages(thread),
-				pendingActions: actions,
-				pendingEditing: null,
-				onPendingEditingChange: () => {},
-			}),
-		)
+		const html = box(thread, { variant: 'pal' })
 		expect(html).toContain('data-pending-tail')
 		expect(html.match(/data-pending-message-id=/g)).toHaveLength(2)
 		expect(html.match(/aria-label="Send now: /g)).toHaveLength(1)
-		expect(at(html, 'First message')).toBeLessThan(at(html, 'Selam'))
 		expect(at(html, 'Selam')).toBeLessThan(at(html, 'Later one'))
+		expect(at(html, 'Later one')).toBeLessThan(at(html, 'pal-composer-shell'))
+		const chat = renderToStaticMarkup(createElement(PalChatTranscript, { thread, name: 'Pal' }))
+		expect(chat).toContain('First message')
+		expect(chat).not.toContain('Selam')
+		expect(chat).not.toContain('Later one')
 	})
 
-	it('draws a message already going into the reply as a plain bubble, with no empty row of actions under it', () => {
-		const html = render(steer(working(), 'a', 'Selam'))
+	it('draws a message already going into the reply as a row with nothing to press', () => {
+		const html = tail(steer(working(), 'a', 'Selam'))
 		expect(html).toContain('data-pending-message-id="a"')
-		expect(html).not.toContain('pending-actions')
+		expect(html).not.toContain('<button')
 		expect(html).not.toContain('Send now')
+		expect(html).toContain('pending-spinner')
 		// The note is still there for a screen reader.
 		expect(html).toMatch(/<span class="sr-only">[^<]+<\/span>/)
 	})
 
 	it('draws an editor for the waiting message being edited', () => {
 		const thread = queue(working(), [{ id: 'q', prompt: 'Later one' }])
-		const html = renderToStaticMarkup(
-			createElement(PalChatTranscript, {
-				thread,
-				name: 'Pal',
-				pending: pendingMessages(thread),
-				pendingActions: actions,
-				pendingEditing: 'q',
-				onPendingEditingChange: () => {},
-			}),
-		)
+		const html = box(thread, { variant: 'pal', pendingEditing: 'q' })
 		expect(html).toContain('data-editing')
+		expect(html).toContain('aria-label="Edit waiting message"')
 	})
 })

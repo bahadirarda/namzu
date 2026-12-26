@@ -728,6 +728,8 @@ export class HttpProvider implements LLMProvider {
 		return new ProviderRequestError({
 			providerId: 'http',
 			kind: error.kind,
+			// A fixed word of the protocol, not words from the endpoint.
+			...(error.providerCode === 'overloaded_error' ? { providerCode: error.providerCode } : {}),
 			...(error.status === undefined ? {} : { status: error.status }),
 			...(error.retryAfterMs === undefined ? {} : { retryAfterMs: error.retryAfterMs }),
 			...(error.shouldRetry === undefined ? {} : { shouldRetry: error.shouldRetry }),
@@ -1011,9 +1013,10 @@ export class HttpProvider implements LLMProvider {
 						usage,
 					}
 					// A call is complete once the next one has begun: close it now, so
-					// the consumer can act on it while the reply goes on.
+					// the consumer can act on it while the reply goes on. This dialect
+					// sends nothing back beside a call, so it stands alone.
 					for (const end of toolEnds.after(toolCalls, mapped.finishReason)) {
-						yield { id: obj.id ?? '', delta: { toolCallEnd: end } }
+						yield { id: obj.id ?? '', delta: { toolCallEnd: { ...end, standsAlone: true } } }
 					}
 				}
 			}
@@ -1165,12 +1168,16 @@ export class HttpProvider implements LLMProvider {
 						}
 						case 'content_block_stop': {
 							// A tool call is complete here. Saying so lets the engine run it
-							// even when the connection drops before the reply ends.
+							// even when the connection drops before the reply ends. No
+							// thinking is asked for or sent back, so the call stands alone.
 							const idx = event.index ?? 0
 							const active = activeTools.get(idx)
 							if (active) {
 								activeTools.delete(idx)
-								yield { id: messageId, delta: { toolCallEnd: { index: idx, id: active.id } } }
+								yield {
+									id: messageId,
+									delta: { toolCallEnd: { index: idx, id: active.id, standsAlone: true } },
+								}
 							}
 							break
 						}

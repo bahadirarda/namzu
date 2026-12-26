@@ -13,12 +13,13 @@
 	display: flex;
 	flex-direction: column;
 	min-width: 0;
+	container: approval / inline-size;
 	padding: var(--ask-pad);
 	border: 1px solid var(--border);
 	border-radius: var(--radius-card);
 	background: var(--card);
-	font-size: var(--text-caption);
-	line-height: var(--leading-caption);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 }
 /* What follows the question keeps 12 between its parts; the path, the block and the footer set their own. */
 .approval-card > :not(.approval-head) {
@@ -51,6 +52,11 @@
 	line-height: var(--leading-interface);
 	text-overflow: ellipsis;
 	white-space: nowrap;
+}
+/* A question about a site shows the whole address: it is what the answer is about. */
+.approval-title[data-site] {
+	overflow-wrap: anywhere;
+	white-space: normal;
 }
 /* The path of the file, or the one line of the command: mono, all of it or cut in the middle. */
 .approval-card > .approval-path {
@@ -161,6 +167,14 @@
 	color: var(--foreground);
 	overflow-wrap: anywhere;
 }
+/* What a page's fields hold, one to a line; a long list scrolls inside the card. */
+.approval-entries[data-page] {
+	max-height: 180px;
+	overflow-y: auto;
+}
+.approval-entries[data-page] dd {
+	white-space: pre-line;
+}
 .approval-details {
 	color: var(--muted-foreground);
 }
@@ -216,8 +230,8 @@
 .approval-lasting {
 	margin-top: var(--ask-foot-gap);
 	color: var(--muted-foreground);
-	font-size: var(--text-caption);
-	line-height: var(--leading-caption);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 }
 .approval-lasting p {
 	margin: 0;
@@ -293,6 +307,15 @@
 	font-weight: var(--weight-text);
 	line-height: var(--leading-caption);
 	opacity: 0.7;
+}
+/* Three answers in a narrow card keep one row: the key hints go and the gap between them closes. */
+@container approval (max-width: 520px) {
+	.approval-actions:has(> :nth-child(3)) {
+		gap: 8px;
+	}
+	.approval-actions:has(> :nth-child(3)) .approval-key {
+		display: none;
+	}
 }
 .approval-icon-button {
 	gap: 4px;
@@ -380,8 +403,8 @@
 	gap: 6px;
 	margin: 0;
 	color: var(--warning-foreground);
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 }
 .approval-flag svg {
 	flex: none;
@@ -454,8 +477,8 @@
 }
 .approval-box[data-prose] {
 	font-family: inherit;
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 }
 .approval-more-button {
 	display: grid;
@@ -615,4 +638,11 @@
 .approval-folder > span {
 	min-width: 0;
 	overflow-wrap: anywhere;
+}
+/* A card taller than what a short pane leaves it scrolls in that room, so its question and its Close
+   stay in reach. */
+[data-chat-composer-stack] > fieldset {
+	max-height: max(7rem, var(--card-room, 100vh));
+	overflow-y: auto;
+	overscroll-behavior-y: contain;
 }

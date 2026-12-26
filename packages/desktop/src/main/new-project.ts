@@ -84,10 +84,15 @@ export async function discardNewProject(path: string): Promise<boolean> {
 	}
 }
 
-function gitInit(cwd: string): Promise<void> {
+/** `git init`; a rejection carries git's own words. */
+export function gitInit(cwd: string): Promise<void> {
 	return new Promise((resolve, reject) => {
-		execFile('git', ['init'], { cwd, timeout: GIT_INIT_TIMEOUT_MS, windowsHide: true }, (error) =>
-			error ? reject(error) : resolve(),
+		execFile(
+			'git',
+			['init'],
+			{ cwd, timeout: GIT_INIT_TIMEOUT_MS, windowsHide: true },
+			(error, _stdout, stderr) =>
+				error ? reject(new Error(String(stderr).trim() || error.message)) : resolve(),
 		)
 	})
 }

@@ -74,12 +74,14 @@ import { resolveNamzuHome } from '../integrations/state/home.js'
 import {
 	type JudgedProjectEntry,
 	type ProjectEntry,
+	WORKTREE_SETUP_EVENT,
 	judgeProjectEntries,
 	projectHookEntry,
 	projectServerEntry,
 } from '../integrations/trust/project-entries.js'
 import { readTrustedDirsAtStateRoot } from '../integrations/trust/store.js'
 import { isWorkflowSizeGuideline } from '../integrations/workflows/size.js'
+import { projectFolderOf } from '../integrations/worktrees/copy-registry.js'
 import { isFormatName } from '../output/index.js'
 import {
 	type BrowserSiteLevel,
@@ -193,6 +195,7 @@ import {
 import {
 	WORKTREE_BASE_REFS,
 	branchPrefixProblem,
+	setupCommandProblem,
 	sparseFolderProblem,
 	symlinkDirectoryProblem,
 	worktreeLocationShapeProblem,
@@ -457,7 +460,7 @@ function resolveConfigWithProvenance(
 						// own file under one key; they are lifted out here so the rest validates as usual.
 						const { [LOCAL_MCP_KEY]: local, ...mapping } = parsed as Record<string, unknown>
 						if (mode.includeProject && isConfigMapping(local)) {
-							let folder = resolve(cwd)
+							let folder = resolve(projectFolderOf(cwd))
 							try {
 								folder = canonicalProjectPath(folder)
 							} catch {
@@ -551,11 +554,24 @@ function resolveConfigWithProvenance(
 			: [],
 	)
 	for (const { config } of folderCfgs) keepApprovedServers(config, settings.servers)
+	// The hook switches hold a folder's setup command back as they hold its hooks.
+	const hooksOff =
+		managedCfg.hooksManagedOnly === true ||
+		lockedSurfacesOf(managedCfg.plugins?.lockCustomization).includes('hooks') ||
+		profiles.some(
+			(layer) =>
+				layer.config.disableHooks === true && !isProjectSource(layer.sourceFor('disableHooks')),
+		) ||
+		[userCfg, managedCfg, envCfg].some((config) => config.disableHooks === true)
+	for (const { config, file } of folderCfgs)
+		keepApprovedSetup(config, file.path, hooksOff ? new Set() : settings.approved)
 	const approvedProfiles = profiles.map((layer): ConfigLayer => {
 		const source = layer.sourceFor('mcpServers')
 		if (source.kind !== 'profile' || !source.repository) return layer
 		const config = { ...(layer.config as MutableConfig) }
 		keepApprovedServers(config, settings.servers)
+		// A setup command belongs in the folder's own settings, where it is asked about.
+		keepApprovedSetup(config, source.path, new Set())
 		return { config, sourceFor: layer.sourceFor }
 	})
 
@@ -584,10 +600,14 @@ function resolveConfigWithProvenance(
 				]
 			: []),
 		...folderCfgs.map(({ config, file }) =>
-			constantLayer(config, {
-				kind: file.layer === 'project' ? 'project-file' : 'local-file',
-				path: file.path,
-			}),
+			constantLayer(
+				config,
+				{
+					kind: file.layer === 'project' ? 'project-file' : 'local-file',
+					path: file.path,
+				},
+				ruleRootOf(file.path, cwd),
+			),
 		),
 	]
 	const localLayer =
@@ -841,7 +861,7 @@ export function readPermissionLayers(
 					splitPermissionsTable(config.permissions ?? {}, 'operator', source).rules,
 					path,
 					source === 'local-file',
-					source === 'project-file' || source === 'local-file' ? folderFileRoot(path) : undefined,
+					source === 'project-file' || source === 'local-file' ? ruleRootOf(path, cwd) : undefined,
 				),
 				...(browserDenies.length > 0 ? { browserDenies } : {}),
 			})
@@ -2798,13 +2818,19 @@ const CONFIG_READERS: ConfigReaders = {
 				key !== 'location' &&
 				key !== 'sparseFolders' &&
 				key !== 'baseRef' &&
-				key !== 'symlinkDirectories'
+				key !== 'symlinkDirectories' &&
+				key !== 'setupCommand'
 			)
 				return invalidConfigValue(
 					context,
 					[key],
-					'is not a worktrees setting (branchPrefix, location, sparseFolders, baseRef, symlinkDirectories)',
+					'is not a worktrees setting (branchPrefix, location, sparseFolders, baseRef, symlinkDirectories, setupCommand)',
 				)
+		if (raw.setupCommand !== undefined) {
+			const problem =
+				typeof raw.setupCommand === 'string' ? setupCommandProblem(raw.setupCommand) : 'Write text.'
+			if (problem) return invalidConfigValue(context, ['setupCommand'], problem)
+		}
 		if (
 			raw.baseRef !== undefined &&
 			!(WORKTREE_BASE_REFS as readonly unknown[]).includes(raw.baseRef)
@@ -4505,6 +4531,8 @@ interface ConfigLayer {
 	readonly config: MutableConfig
 	/** Called only for keys this layer's own `config` actually set. */
 	readonly sourceFor: (key: keyof NamzuCliConfig) => ConfigSource
+	/** Where this layer's relative path rules point, when not the folder its file is in. */
+	readonly ruleRoot?: string
 }
 
 /**
@@ -4678,8 +4706,34 @@ function declaredEntries(
 		}
 		for (const [name, spec] of Object.entries(config.mcpServers ?? {}))
 			declared.push(projectServerEntry(path, name, spec))
+		const setup = setupEntry(path, config)
+		if (setup) declared.push(setup)
 	}
 	return declared
+}
+
+/** A folder file's setup command for new worktrees, as an entry that needs approval. */
+export function setupEntry(path: string, config: MutableConfig): ProjectEntry | undefined {
+	const command = (config.worktrees as { setupCommand?: unknown } | undefined)?.setupCommand
+	return typeof command === 'string' && command.trim()
+		? projectHookEntry('settings', path, WORKTREE_SETUP_EVENT, {
+				type: 'command',
+				command,
+			} as HookEntry)
+		: undefined
+}
+
+/** A folder's file without a setup command the person has not approved. */
+function keepApprovedSetup(
+	config: MutableConfig,
+	path: string,
+	approved: ReadonlySet<string>,
+): void {
+	const entry = setupEntry(path, config)
+	if (!entry || approved.has(entry.key)) return
+	const { setupCommand: _held, ...rest } = config.worktrees as Record<string, unknown>
+	if (Object.keys(rest).length === 0) delete config.worktrees
+	else config.worktrees = rest as WorktreesCliConfig
 }
 
 /** One tool server declaration: its name and what it says, so one is never taken for another. */
@@ -4696,7 +4750,12 @@ function judgeFolderSettings(
 	cwd: string,
 	layers: readonly { readonly config: MutableConfig; readonly path: string }[],
 	profiles: readonly { readonly config: MutableConfig; readonly path: string }[],
-): { entries: readonly JudgedProjectEntry[]; servers: ReadonlySet<string> } {
+): {
+	entries: readonly JudgedProjectEntry[]
+	servers: ReadonlySet<string>
+	/** The keys of the approved hook entries, the setup command among them. */
+	approved: ReadonlySet<string>
+} {
 	const judged = judgeProjectEntries(
 		namzuHome,
 		cwd,
@@ -4715,6 +4774,9 @@ function judgeFolderSettings(
 	})
 	return {
 		entries,
+		approved: new Set(
+			entries.filter((entry) => entry.state === 'approved').map((entry) => entry.key),
+		),
 		servers: new Set(
 			entries
 				.filter((entry) => entry.kind === 'server' && entry.state === 'approved')
@@ -4747,11 +4809,26 @@ function withoutOwnServers(layer: ConfigLayer, managedPath: string): ConfigLayer
 	if (source.kind === 'managed' || (source.kind === 'profile' && source.path === managedPath))
 		return layer
 	const { mcpServers: _dropped, ...rest } = layer.config
-	return { config: rest, sourceFor: layer.sourceFor }
+	return { ...layer, config: rest }
 }
 
-function constantLayer(config: MutableConfig, source: ConfigSource): ConfigLayer {
-	return { config, sourceFor: () => source }
+function constantLayer(
+	config: MutableConfig,
+	source: ConfigSource,
+	ruleRoot?: string,
+): ConfigLayer {
+	return { config, sourceFor: () => source, ...(ruleRoot === undefined ? {} : { ruleRoot }) }
+}
+
+/**
+ * The folder a rule file's relative path patterns are read against. A conversation
+ * copy reads the person's local file from the project folder, and its patterns
+ * are about the files the conversation works on: the copy's.
+ */
+function ruleRootOf(path: string, cwd: string): string {
+	const root = folderFileRoot(path)
+	const project = projectFolderOf(cwd)
+	return project !== cwd && root === project ? resolve(cwd) : root
 }
 
 /**
@@ -4952,12 +5029,19 @@ function mergeConfigs(
 			}
 			if (key === 'worktrees' && layer.config.worktrees !== undefined) {
 				// A project cannot choose where Namzu writes checkouts, nor what they are called.
+				// Its setup command, once approved, is the exception: the rest is still ignored.
 				if (isProjectSource(layer.sourceFor(key))) {
-					warn(
-						layer.sourceFor(key),
-						key,
-						`worktrees in ${describeSource(layer.sourceFor(key))} is ignored: only your own config file or the managed file can set it.`,
-					)
+					const { setupCommand, ...rest } = layer.config.worktrees
+					if (Object.keys(rest).length > 0)
+						warn(
+							layer.sourceFor(key),
+							key,
+							`worktrees in ${describeSource(layer.sourceFor(key))} is ignored, except setupCommand: only your own config file or the managed file can set the rest.`,
+						)
+					if (setupCommand !== undefined) {
+						out.worktrees = { ...out.worktrees, setupCommand }
+						provenance[key] = layer.sourceFor(key)
+					}
 					continue
 				}
 				out.worktrees = { ...out.worktrees, ...layer.config.worktrees }
@@ -5004,7 +5088,7 @@ function mergeConfigs(
 								source.path,
 								source.kind === 'local-file',
 								source.kind === 'project-file' || source.kind === 'local-file'
-									? folderFileRoot(source.path)
+									? (layer.ruleRoot ?? folderFileRoot(source.path))
 									: undefined,
 							)
 						: split.rules,

@@ -373,6 +373,43 @@ export function resolveTriggerThreshold(
 	return Math.max(derived, Math.min(conversationFloor, replyCeiling))
 }
 
+/** A window over this many tokens is one a host's default summary size holds back. */
+const DEFAULT_SUMMARY_WINDOW_ABOVE_TOKENS = 432_000
+/** The size it is held to: a summary at 367,000 tokens by the derived rule. */
+const DEFAULT_SUMMARY_WINDOW_TOKENS = 400_000
+
+/**
+ * The summary size used where nothing was chosen: 400,000 tokens on a window over 432,000,
+ * undefined (the window itself) on a smaller one.
+ */
+export function defaultSummaryWindowTokens(windowTokens: number): number | undefined {
+	return windowTokens > DEFAULT_SUMMARY_WINDOW_ABOVE_TOKENS
+		? DEFAULT_SUMMARY_WINDOW_TOKENS
+		: undefined
+}
+
+/**
+ * The compaction settings for a request on a window of `windowTokens`: a host that asked for the
+ * default size (`defaultSummaryWindow`) and named no size or threshold gets
+ * {@link defaultSummaryWindowTokens}. Otherwise the settings as they are.
+ */
+export function withDefaultSummaryWindow<
+	Config extends {
+		readonly defaultSummaryWindow?: boolean
+		readonly autoCompactWindowTokens?: number
+		readonly triggerThreshold?: number
+	},
+>(config: Config | undefined, windowTokens: number): Config | undefined {
+	if (
+		!config?.defaultSummaryWindow ||
+		config.autoCompactWindowTokens !== undefined ||
+		config.triggerThreshold !== undefined
+	)
+		return config
+	const size = defaultSummaryWindowTokens(windowTokens)
+	return size === undefined ? config : { ...config, autoCompactWindowTokens: size }
+}
+
 export interface ResolvedContextWindow {
 	readonly tokens: number
 	/**

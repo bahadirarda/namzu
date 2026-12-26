@@ -64,10 +64,21 @@ export function DecisionRow({
 	decision: Decision
 }) {
 	const Icon = decision.kind === 'plan' ? ListChecksIcon : QuestionCircleIcon
+	// The word that says the row waits for the person carries the warning colour.
+	const word = state === 'waiting' && label.startsWith('Waiting ') ? 'Waiting' : undefined
 	const line = (
 		<>
 			<Icon className="tool-icon" aria-hidden="true" />
-			<span className="tool-label">{label}</span>
+			<span className="tool-label">
+				{word ? (
+					<>
+						<span className="tool-waiting-word">{word}</span>
+						{label.slice(word.length)}
+					</>
+				) : (
+					label
+				)}
+			</span>
 		</>
 	)
 	const props = {
@@ -133,7 +144,7 @@ export function DecisionRow({
 			<CollapsiblePanel>
 				<section className="decision-body decision-plan" aria-label="Plan text" data-prose>
 					<p className="decision-note">The plan:</p>
-					<MarkdownContent text={decision.plan} settled />
+					<MarkdownContent text={decision.plan} settled diagrams />
 					{decision.clipped && (
 						<p className="decision-note">The end of this plan was too long to keep.</p>
 					)}

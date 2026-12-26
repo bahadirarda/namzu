@@ -29,6 +29,8 @@ export interface PaneSession {
 	readonly ending: SessionEnding | undefined
 	readonly screen: HeadlessScreen
 	readonly pid: number | undefined
+	/** The tab title the session gave itself, if it gave one. */
+	readonly title?: string
 	/** True for the session the host runs inside of: it is not started or hung up like a child. */
 	readonly local?: boolean
 	write(data: string): void
@@ -81,6 +83,10 @@ export class ChildSession implements PaneSession {
 		this.cols = size.cols
 		this.rows = size.rows
 		this.screen = new HeadlessScreen(size.cols, size.rows, SCROLLBACK)
+	}
+
+	get title(): string {
+		return this.screen.title
 	}
 
 	/** The process id of the program, once it has started. */

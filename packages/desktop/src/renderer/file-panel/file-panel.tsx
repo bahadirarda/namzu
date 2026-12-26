@@ -1,20 +1,31 @@
+import { Menu } from '@base-ui/react/menu'
 import { useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { isArchivePath } from '../../shared/archive-protocol.js'
 import type { DesktopApi } from '../../shared/protocol.js'
-import { hasTableView } from '../document-preview/preview-kind.js'
-import { DownloadIcon, FileTextIcon } from '../icons.js'
+import { hasTableView, previewKindOf } from '../document-preview/preview-kind.js'
+import { CheckIcon, DownloadIcon, FileTextIcon, MoreHorizontalIcon } from '../icons.js'
 import { LineFeedback } from '../line-feedback.js'
 import { ActionTip } from '../message-actions.js'
 import { isHtmlPage } from '../outputs-model.js'
 import { Button } from '../ui/button.js'
+import { floatingPadding } from '../ui/floating.js'
 import { Tooltip, TooltipPopup, TooltipTrigger } from '../ui/tooltip.js'
+import { toggleGitBlame, useGitBlame } from './blame.js'
 import type { FileEdits } from './file-editor.js'
 import { FolderTreeIcon } from './file-icons.js'
-import { type FileMark, FileTree, type TreeReveal } from './file-tree.js'
+import { type FileMark, FileTree, type TreeActions, type TreeReveal } from './file-tree.js'
 import { FileBreadcrumb, FileView } from './file-view.js'
+import { isNotebookPath } from './notebook.js'
 import { type Editor, OpenInButton, type OpenTarget, preferredTarget } from './open-in.js'
 import { isMarkdownPath } from './project-refs.js'
 import './file-panel.css'
 import { plainErrorText } from '../plain-error.js'
+
+/** Whether a file is shown as lines of text, which is what has a history of its own. */
+const holdsLines = (path: string) =>
+	!isArchivePath(path) &&
+	previewKindOf(path)?.kind !== 'document' &&
+	!/\.(png|jpe?g|gif|webp|avif)$/i.test(path)
 
 /** The body under the tab strip for an open file, or for "+" before one is chosen. */
 export function FilePanelBody({
@@ -37,12 +48,14 @@ export function FilePanelBody({
 	edits,
 	onExpandedFolders,
 	marks,
+	treeActions,
 }: {
 	refreshToken?: number
 	previewRefreshToken?: number
 	edits: FileEdits
 	onExpandedFolders?: (folders: readonly string[]) => void
 	marks?: ReadonlyMap<string, FileMark>
+	treeActions?: TreeActions
 	api: DesktopApi
 	projectId: string
 	projectName: string
@@ -107,6 +120,7 @@ export function FilePanelBody({
 	}
 	const markdown = path ? isMarkdownPath(path) : false
 	const table = path ? hasTableView(path) : false
+	const notebook = path ? isNotebookPath(path) : false
 	const [editor] = editors
 	return (
 		<div className="file-panel" data-tree={treeOpen || undefined} data-wide={wide || undefined}>
@@ -125,7 +139,7 @@ export function FilePanelBody({
 					<span className="file-toolbar-hint">Choose a file</span>
 				)}
 				<div className="file-toolbar-actions">
-					{(markdown || table) && (
+					{(markdown || table || notebook) && (
 						<div className="file-view-toggle">
 							<Button
 								type="button"
@@ -192,6 +206,12 @@ export function FilePanelBody({
 							}
 						/>
 					)}
+					{(api.writeProjectFile || (path && api.projectBlame && holdsLines(path))) && (
+						<FileMenu
+							edits={api.writeProjectFile ? edits : undefined}
+							blame={Boolean(path && api.projectBlame && holdsLines(path))}
+						/>
+					)}
 				</div>
 			</div>
 			<div className="file-panel-body">
@@ -214,6 +234,7 @@ export function FilePanelBody({
 							}
 							onShowInFolder={() => openIn('file-manager')}
 							refreshToken={previewRefreshToken ?? refreshToken}
+							historyToken={refreshToken}
 						/>
 					) : (
 						<div className="file-view-note">
@@ -233,9 +254,68 @@ export function FilePanelBody({
 						refreshToken={refreshToken}
 						onExpandedFolders={onExpandedFolders}
 						marks={marks}
+						actions={treeActions}
 					/>
 				)}
 			</div>
 		</div>
+	)
+}
+
+/** What the file panel as a whole can be told. */
+function FileMenu({ edits, blame }: { edits?: FileEdits; blame: boolean }) {
+	const blameOn = useGitBlame()
+	return (
+		<Menu.Root>
+			<Tooltip>
+				<TooltipTrigger
+					render={
+						<Menu.Trigger
+							render={<Button type="button" size="icon-xs" variant="ghost-muted" />}
+							aria-label="More options"
+						/>
+					}
+				>
+					<MoreHorizontalIcon className="size-4" aria-hidden="true" />
+				</TooltipTrigger>
+				<TooltipPopup side="bottom">More options</TooltipPopup>
+			</Tooltip>
+			<Menu.Portal>
+				<Menu.Positioner
+					className="conversation-actions-positioner"
+					align="end"
+					sideOffset={6}
+					collisionPadding={floatingPadding(8)}
+				>
+					<Menu.Popup className="conversation-actions-popup" aria-label="File options">
+						{edits && (
+							<Menu.CheckboxItem
+								className="conversation-actions-item"
+								checked={edits.autoSave}
+								onCheckedChange={edits.setAutoSave}
+							>
+								<div className="conversation-actions-label">Auto save</div>
+								<Menu.CheckboxItemIndicator>
+									<CheckIcon aria-hidden="true" />
+								</Menu.CheckboxItemIndicator>
+							</Menu.CheckboxItem>
+						)}
+						{blame && (
+							<Menu.CheckboxItem
+								className="conversation-actions-item"
+								checked={blameOn}
+								onCheckedChange={toggleGitBlame}
+								closeOnClick
+							>
+								<div className="conversation-actions-label">Git blame</div>
+								<Menu.CheckboxItemIndicator>
+									<CheckIcon aria-hidden="true" />
+								</Menu.CheckboxItemIndicator>
+							</Menu.CheckboxItem>
+						)}
+					</Menu.Popup>
+				</Menu.Positioner>
+			</Menu.Portal>
+		</Menu.Root>
 	)
 }

@@ -52,6 +52,8 @@ const EVENTS_OF_THE_MAIN_CONVERSATION: ReadonlySet<ShellHookEvent> = new Set<She
 	'session_start',
 	'session_end',
 	'turn_failure',
+	// Told only of the person stopping the conversation's own turn.
+	'turn_interrupt',
 	// Fired by the host for the conversation it runs, or take over how a worktree is made.
 	'file_changed',
 	'cwd_changed',

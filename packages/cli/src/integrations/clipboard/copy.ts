@@ -14,6 +14,15 @@
  *    releases print an unknown sequence instead of ignoring it. Inside tmux the
  *    request is also loaded into tmux's paste buffer.
  *
+ * ## A rich copy
+ *
+ * A copy that brings HTML puts both on the clipboard on macOS (`osascript`) and
+ * Windows (PowerShell), the HTML for documents and the text for everything
+ * else, and falls back to the text alone when that fails. Over SSH, on Linux
+ * and under WSL the text alone is copied: those ways carry one form. Once both
+ * are on the clipboard no terminal request follows outside tmux and screen,
+ * since it would leave the text alone in their place.
+ *
  * ## Never in the way of typing
  *
  * The tool runs asynchronously. Only one copy runs at a time; a copy asked for
@@ -43,6 +52,8 @@ import {
 
 /** How long a platform clipboard tool may take before it counts as failed. */
 export const NATIVE_TIMEOUT_MS = 2_000
+/** A rich copy starts a slower tool (a scripting host that loads the desktop's clipboard). */
+export const RICH_TIMEOUT_MS = 5_000
 
 /**
  * Runs one program with `input` on its stdin; resolves whether it exited 0 in
@@ -89,6 +100,45 @@ export const POWERSHELL_COPY_SCRIPT = [
 ].join('; ')
 
 const POWERSHELL_ARGS = ['-NoProfile', '-NonInteractive', '-Command', POWERSHELL_COPY_SCRIPT]
+
+/** Both forms at once on Windows: a JSON `{ text, html }` on stdin, `html` in clipboard format. */
+export const POWERSHELL_RICH_COPY_SCRIPT = [
+	"$ErrorActionPreference = 'Stop'",
+	'[Console]::InputEncoding = New-Object System.Text.UTF8Encoding $false',
+	'$p = [Console]::In.ReadToEnd() | ConvertFrom-Json',
+	'Add-Type -AssemblyName System.Windows.Forms',
+	'$d = New-Object System.Windows.Forms.DataObject',
+	'$d.SetData([System.Windows.Forms.DataFormats]::UnicodeText, $p.text)',
+	'$d.SetData([System.Windows.Forms.DataFormats]::Html, $p.html)',
+	'[System.Windows.Forms.Clipboard]::SetDataObject($d, $true)',
+].join('; ')
+
+/** Both forms at once on macOS (JavaScript for Automation): a JSON `{ text, html }` on stdin. */
+export const OSASCRIPT_RICH_COPY_SCRIPT = [
+	"ObjC.import('AppKit')",
+	'const input = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile',
+	'const read = JSON.parse($.NSString.alloc.initWithDataEncoding(input, $.NSUTF8StringEncoding).js)',
+	'const board = $.NSPasteboard.generalPasteboard',
+	'board.clearContents',
+	"if (!board.setStringForType(read.html, 'public.html') || !board.setStringForType(read.text, 'public.utf8-plain-text')) throw new Error('refused')",
+].join('\n')
+
+/**
+ * ASCII HTML in the Windows clipboard's `HTML Format`: a header of byte offsets
+ * to the document and to the copied fragment in it.
+ */
+export function windowsClipboardHtml(html: string): string {
+	const open = '<html><body>\r\n<!--StartFragment-->'
+	const close = '<!--EndFragment-->\r\n</body></html>'
+	const header = (a: number, b: number, c: number, d: number) => {
+		const at = (n: number) => String(n).padStart(10, '0')
+		return `Version:0.9\r\nStartHTML:${at(a)}\r\nEndHTML:${at(b)}\r\nStartFragment:${at(c)}\r\nEndFragment:${at(d)}\r\n`
+	}
+	const start = header(0, 0, 0, 0).length
+	const from = start + open.length
+	const to = from + html.length
+	return `${header(start, to + close.length, from, to)}${open}${html}${close}`
+}
 
 /** The process-wide switch: `NAMZU_NO_CLIPBOARD=1` turns off every clipboard tool. */
 export const CLIPBOARD_KILL_SWITCH = 'NAMZU_NO_CLIPBOARD'
@@ -243,8 +293,36 @@ function nativeCandidates(host: CopyHost): readonly NativeTry[] {
 	return tries
 }
 
+/** The one tool that puts HTML and text on the clipboard together, or null. */
+function richCandidate(
+	host: CopyHost,
+): { name: string; command: string; args: readonly string[]; input: typeof richInput } | null {
+	const platform = host.platform ?? process.platform
+	if (platform === 'darwin') {
+		const osascript = (host.which ?? realWhich)('osascript', host.env ?? process.env)
+		return osascript
+			? {
+					name: 'osascript',
+					command: osascript,
+					args: ['-l', 'JavaScript', '-e', OSASCRIPT_RICH_COPY_SCRIPT],
+					input: richInput,
+				}
+			: null
+	}
+	if (platform !== 'win32') return null
+	return {
+		name: 'powershell',
+		command: 'powershell',
+		args: ['-NoProfile', '-NonInteractive', '-Command', POWERSHELL_RICH_COPY_SCRIPT],
+		input: (text, html) => richInput(text, windowsClipboardHtml(html)),
+	}
+}
+
+const richInput = (text: string, html: string): string => JSON.stringify({ text, html })
+
 interface Pending {
 	readonly text: string
+	readonly html: string | undefined
 	readonly wanted: () => boolean
 	/** Never replaced by a newer copy. */
 	readonly durable: boolean
@@ -259,7 +337,11 @@ export interface ClipboardCopier {
 	copy(
 		text: string,
 		wanted?: () => boolean,
-		options?: { readonly durable?: boolean },
+		options?: {
+			readonly durable?: boolean
+			/** The same text as ASCII HTML, for documents; see "A rich copy" above. */
+			readonly html?: string
+		},
 	): Promise<CopyOutcome | null>
 }
 
@@ -276,11 +358,20 @@ export function createClipboardCopier(
 	let candidates: readonly NativeTry[] | undefined
 	let tmuxPath: string | null | undefined
 
-	const perform = async (text: string): Promise<CopyOutcome> => {
+	const perform = async (text: string, html: string | undefined): Promise<CopyOutcome> => {
 		const bytes = Buffer.byteLength(text, 'utf8')
 		const chars = [...text].length
 		let native: string | null = null
-		if (!isSsh(env)) {
+		let rich = false
+		const forms = html !== undefined && !isSsh(env) ? richCandidate(host) : null
+		if (forms && html !== undefined) {
+			const done = await run(forms.command, forms.args, forms.input(text, html), RICH_TIMEOUT_MS)
+			if (done === true) {
+				native = forms.name
+				rich = true
+			}
+		}
+		if (native === null && !isSsh(env)) {
 			candidates ??= nativeCandidates(host)
 			for (const candidate of candidates) {
 				const result = await run(
@@ -308,6 +399,8 @@ export function createClipboardCopier(
 		let osc52: CopyOutcome['osc52']
 		let tmuxBuffer = false
 		if (native !== null && linuxLike && printsUnknownSequences(env)) osc52 = 'skipped'
+		// The request carries text only, and would take the place of both forms.
+		else if (rich && !env.TMUX && !env.STY) osc52 = 'skipped'
 		else if (!output.isTTY) osc52 = 'unavailable'
 		else if (bytes > MAX_CLIPBOARD_TEXT_BYTES) osc52 = 'too-large'
 		else {
@@ -339,7 +432,7 @@ export function createClipboardCopier(
 				if (!job.wanted()) job.resolve(null)
 				else {
 					try {
-						job.resolve(await perform(job.text))
+						job.resolve(await perform(job.text, job.html))
 					} catch {
 						job.resolve(null)
 					}
@@ -356,6 +449,7 @@ export function createClipboardCopier(
 			return new Promise((resolve) => {
 				const job: Pending = {
 					text,
+					html: options?.html,
 					wanted: wanted ?? (() => true),
 					durable: options?.durable === true,
 					resolve,

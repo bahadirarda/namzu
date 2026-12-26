@@ -109,7 +109,7 @@ export const updateBlockerText: Record<UpdateBlocker, string> = {
 	'background-work': 'Background work is still running',
 	'thread-working': 'A project’s thread is still working',
 	'scheduled-run-working': 'A scheduled task is still running',
-	'commit-running': 'A commit is still running',
+	'commit-running': 'A commit or push is still running',
 	'sign-in-waiting': 'A sign-in is not finished',
 	'dialog-open': 'A dialog is open',
 	'typing-unsaved': 'You are typing',

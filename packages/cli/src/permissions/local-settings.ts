@@ -61,6 +61,7 @@ import {
 	sameSettings,
 } from '../config/project-files.js'
 import { resolveNamzuHome } from '../integrations/state/home.js'
+import { personalFolderOf } from '../integrations/worktrees/copy-registry.js'
 import { cliLogger } from '../logging.js'
 import { readHintCount, writeHintCount } from '../tui/hint-counts.js'
 import { type PermissionsConfig, type ToolPermission, isPermissionEffect } from './rules.js'
@@ -92,12 +93,12 @@ const PRIVATE_DIR_MODE = 0o700
 
 /** The local settings file of the folder. */
 export function localSettingsPath(cwd: string): string {
-	return resolve(cwd, NAMZU_DIRECTORY, SETTINGS_NAME)
+	return resolve(personalFolderOf(cwd, LOCAL_SETTINGS_FILE), NAMZU_DIRECTORY, SETTINGS_NAME)
 }
 
 /** The local file's earlier place, at the top of the folder. */
 export function legacyLocalConfigPath(cwd: string): string {
-	return resolve(cwd, LEGACY_LOCAL_CONFIG_FILE)
+	return resolve(personalFolderOf(cwd, LEGACY_LOCAL_CONFIG_FILE), LEGACY_LOCAL_CONFIG_FILE)
 }
 
 function lockPath(cwd: string): string {
@@ -503,7 +504,7 @@ export function updateLocalSettings(
 	const legacy = options.target === 'legacy'
 	const path = legacy ? legacyLocalConfigPath(cwd) : localSettingsPath(cwd)
 	const name = legacy ? LEGACY_LOCAL_CONFIG_FILE : LOCAL_SETTINGS_FILE
-	const folder = namzuDirectory(cwd)
+	const folder = namzuDirectory(personalFolderOf(cwd, name))
 	if ('error' in folder) return { path, error: folder.error }
 	try {
 		const lock = takeLock(lockPath(cwd), options.lockWaitMs ?? LOCK_WAIT_MS)
@@ -562,9 +563,14 @@ function gitTracks(cwd: string, name: string): Tracked {
 	return /not a git repository/i.test(result.stderr ?? '') ? 'untracked' : 'unknown'
 }
 
+/** Whether git tracks `name` in exactly this folder, with no project folder standing in. */
+export function gitTracksIn(folder: string, name: string): boolean {
+	return gitTracks(folder, name) === 'tracked'
+}
+
 /** Whether git tracks the folder's file `name` (either local settings name). */
 export function gitTracksFile(cwd: string, name: string): boolean {
-	return gitTracks(resolve(cwd), name) === 'tracked'
+	return gitTracks(resolve(personalFolderOf(cwd, name)), name) === 'tracked'
 }
 
 /** Folders whose local file git was found not to track, in this process. */
@@ -581,7 +587,7 @@ export function localSettingsTracked(
 	cwd: string,
 	options: { readonly fresh?: boolean } = {},
 ): boolean {
-	const key = resolve(cwd)
+	const key = resolve(personalFolderOf(cwd, LOCAL_SETTINGS_FILE))
 	if (options.fresh !== true && untrackedFolders.has(key)) return false
 	const tracked = gitTracks(key, LOCAL_SETTINGS_FILE) === 'tracked'
 	if (tracked) untrackedFolders.delete(key)
@@ -715,9 +721,11 @@ function dropCopy(path: string, bytes: Buffer): void {
  * are read, the new one over the old.
  */
 export function moveLegacyLocalConfig(
-	cwd: string,
+	opened: string,
 	options: { readonly lockWaitMs?: number } = {},
 ): LocalMove {
+	// A conversation copy's local file is the project folder's.
+	const cwd = personalFolderOf(opened, LOCAL_SETTINGS_FILE)
 	const legacyPath = legacyLocalConfigPath(cwd)
 	try {
 		const info = lstatSync(legacyPath)
@@ -987,7 +995,7 @@ export interface SettledLocalSettings {
  * there. A sentence about a state is said once, until the state changes.
  */
 export function settleLocalSettings(cwd: string): SettledLocalSettings {
-	const key = resolve(cwd)
+	const key = resolve(personalFolderOf(cwd, LOCAL_SETTINGS_FILE))
 	movedFolders.add(key)
 	const move = moveLegacyLocalConfig(key)
 	removeStaleStagingFiles(key)
@@ -1085,10 +1093,11 @@ export type IgnoreOutcome =
  * way.
  */
 export async function ensureLocalConfigIgnored(
-	cwd: string,
+	opened: string,
 	env: NodeJS.ProcessEnv = process.env,
 ): Promise<IgnoreOutcome> {
 	try {
+		const cwd = personalFolderOf(opened, LOCAL_SETTINGS_FILE)
 		const inside = await git(['rev-parse', '--is-inside-work-tree'], cwd, env)
 		if (inside.code !== 0 || inside.stdout.trim() !== 'true') return { state: 'not-a-repository' }
 		const ignored = async () =>

@@ -11,15 +11,16 @@ import { EXPAND_HINT } from './truncation.js'
 import type { TranscriptMessage } from './types.js'
 
 /**
- * The counted line a run of reads, searches and listings leaves, and while
- * the run is open the same line in the present tense with a blinking dot and,
- * under it, the latest target.
+ * The counted line a run of reads, searches and listings leaves. While one of
+ * its calls runs it is in the present tense with a blinking dot; while the run
+ * is open the latest target is under it.
  *
  * Settled it is one quiet line with a blank two-column slot where the dot was.
  */
 export function ReadSearchGroup({ message }: { readonly message: TranscriptMessage }) {
 	const state = message.group
-	const live = message.pending === true
+	const open = message.pending === true
+	const live = open && message.resting !== true
 	// Redraws when the setting changes, so a blinking dot stops at once.
 	useReducedMotion()
 	const { stdout } = useStdout()
@@ -29,7 +30,7 @@ export function ReadSearchGroup({ message }: { readonly message: TranscriptMessa
 	const { frame } = useAnimation({ isActive: motion, interval: 300 })
 	if (!state) return null
 	const segments = groupSegments(state, live)
-	const hint = live ? visibleHint(state) : undefined
+	const hint = open ? visibleHint(state) : undefined
 	const hintLines = hint ? hint.split('\n').map(terminalDisplayText) : []
 	// The commands it ran, one row each and cut to the width, then the newest target.
 	const ran = message.detailExpanded
@@ -40,7 +41,7 @@ export function ReadSearchGroup({ message }: { readonly message: TranscriptMessa
 		...hintLines.map((text) => ({ text, wrap: 'wrap' as const })),
 	]
 	// The detailed transcript is where the hint points: it never points at itself.
-	const shownHint = message.detailExpanded ? undefined : live ? EXPAND_HINT : message.meta
+	const shownHint = message.detailExpanded ? undefined : open ? EXPAND_HINT : message.meta
 	const tone = live ? theme.text.secondary : theme.text.muted
 	const blink = motion ? Math.floor(frame / 2) % 2 === 0 : true
 	return (

@@ -7,16 +7,16 @@ import { type VersionFloor, reachesFloor } from './version-floor.js'
  * Fast mode: `speed: "fast"` on the Messages request, a premium low-latency
  * mode billed at twice the standard rates.
  *
- * Source: the vendor's fast-mode page and release notes (checked 2026-11-10).
+ * Source: the vendor's fast-mode page and release notes (checked 2026-12-25).
  * https://platform.claude.com/docs/en/build-with-claude/fast-mode and
  * https://platform.claude.com/docs/en/release-notes/overview.
  *
  * Two kinds of model take it, and they differ in the one thing this module
  * decides besides admission, the beta header:
  *
- * - Generally available from a floor, with NO beta header: Opus 5.5, Fable 5.2
- *   and Mythos 5.2. A floor and not a list, so the next release in those
- *   families inherits the answer (the same trade `version-floor.ts` explains).
+ * - Generally available with NO beta header: Opus 5.5 by name, and Fable 5.2
+ *   and Mythos 5.2 from a floor, so the next release in those two families
+ *   inherits the answer (the same trade `version-floor.ts` explains).
  * - Research preview, which still needs the `fast-mode-2026-02-01` beta header:
  *   Opus 5 and Opus 4.8 only, named exactly because no floor describes them.
  *
@@ -30,10 +30,16 @@ import { type VersionFloor, reachesFloor } from './version-floor.js'
 export const FAST_MODE_BETA = 'fast-mode-2026-02-01'
 
 const FAST_GA_FROM: readonly VersionFloor[] = [
-	{ family: 'opus', major: 5, minor: 5 },
 	{ family: 'fable', major: 5, minor: 2 },
 	{ family: 'mythos', major: 5, minor: 2 },
 ]
+
+/**
+ * Generally available on exactly one Opus. A floor held until Opus 5.6, which
+ * the vendor does not offer fast mode on from the direct API (only through
+ * Google Cloud), so a later Opus is not assumed to have it.
+ */
+const FAST_GA_OPUS = { major: 5, minor: 5 } as const
 
 interface PreviewModel {
 	readonly family: string
@@ -87,7 +93,11 @@ export function resolveFastMode(model: string, now: number): FastModeVerdict {
 		}
 		return { ok: true, beta: FAST_MODE_BETA }
 	}
-	if (reachesFloor(version, FAST_GA_FROM)) return { ok: true }
+	const fastOpus =
+		version.family === 'opus' &&
+		version.major === FAST_GA_OPUS.major &&
+		version.minor === FAST_GA_OPUS.minor
+	if (fastOpus || reachesFloor(version, FAST_GA_FROM)) return { ok: true }
 	return {
 		ok: false,
 		reason: `Model "${model}" has no fast mode. It is offered on Claude Opus 5.5, Fable 5.2 and Mythos 5.2 (and, in research preview, Opus 5); omit speed or choose one of those models.`,

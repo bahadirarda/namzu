@@ -16,6 +16,14 @@ import { foldedIncludes } from './text-fold.js'
 
 export type PluginKind = 'plugin' | 'skill' | 'connector' | 'extension'
 export type PluginFilter = 'all' | 'plugins' | 'connectors' | 'skills' | 'extensions'
+
+/** One thing a person added, as something that can be opened on the Plugins page. */
+export interface AddedItem {
+	kind: 'connector' | 'plugin' | 'skill'
+	/** A connector's or skill's name; a plugin's `scope:name`. */
+	key: string
+	name: string
+}
 /**
  * Owner decision (2026-12-06): one place to manage everything a person adds. Plugins, skills,
  * connectors and extensions are one list; the Extensions chip is the way to it. An extension keeps

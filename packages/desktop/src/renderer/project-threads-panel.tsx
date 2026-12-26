@@ -163,6 +163,15 @@ export function ProjectThreadsPanel({
 								: onOpenThread(row.id, row.title, row.name)
 						}
 						onStop={(row) => void act(row.id, () => api.stopAgent?.(overviewId, row.id))}
+						onStopAll={(running) =>
+							void act(STOPPING_ALL, async () => {
+								const asked = await Promise.allSettled(
+									running.map(async (row) => api.stopAgent?.(overviewId, row.id)),
+								)
+								const failed = asked.find((answer) => answer.status === 'rejected')
+								if (failed) throw failed.reason
+							})
+						}
 						onPause={(row, paused) =>
 							void act(row.id, () => api.setThreadPaused?.(overviewId, row.id, paused))
 						}
@@ -179,6 +188,9 @@ export function ProjectThreadsPanel({
 	)
 }
 
+/** The panel's busy mark while every running thread is being stopped. */
+const STOPPING_ALL = 'stop-all'
+
 function ThreadsTab({
 	api,
 	rows,
@@ -189,6 +201,7 @@ function ThreadsTab({
 	busy,
 	onOpen,
 	onStop,
+	onStopAll,
 	onPause,
 	onResolve,
 }: {
@@ -202,6 +215,7 @@ function ThreadsTab({
 	busy: string | undefined
 	onOpen: (row: ThreadRow) => void
 	onStop: (row: ThreadRow) => void
+	onStopAll: (running: readonly ThreadRow[]) => void
 	onPause: (row: ThreadRow, paused: boolean) => void
 	onResolve: (row: ThreadRow, resolved: boolean) => void
 }) {
@@ -216,6 +230,8 @@ function ThreadsTab({
 			</p>
 		)
 	const running = runningThreads(rows)
+	// Every thread still going, whatever a search hides.
+	const stoppable = rows.filter((row) => row.running)
 	const needle = query.trim().toLocaleLowerCase()
 	const found = needle ? rows.filter((row) => row.title.toLocaleLowerCase().includes(needle)) : rows
 	const shown = found.filter((row) => !threadResolved(row, marks))
@@ -227,7 +243,7 @@ function ThreadsTab({
 			key={row.id}
 			row={row}
 			now={now}
-			busy={busy === row.id}
+			busy={busy === row.id || busy === STOPPING_ALL}
 			unread={threadUnread(row, marks)}
 			resolved={threadResolved(row, marks)}
 			canResolve={marks !== undefined && canResolve(row)}
@@ -286,9 +302,22 @@ function ThreadsTab({
 					)}
 				</section>
 			)}
-			<p className="project-threads-foot" data-threads-foot>
-				{running} running
-			</p>
+			<div className="project-threads-footing">
+				<p className="project-threads-foot" data-threads-foot>
+					{running} running
+				</p>
+				{stoppable.length > 0 && api.stopAgent !== undefined && (
+					<Button
+						type="button"
+						variant="outline"
+						size="xs"
+						disabled={busy !== undefined}
+						onClick={() => onStopAll(stoppable)}
+					>
+						Stop all
+					</Button>
+				)}
+			</div>
 		</div>
 	)
 }

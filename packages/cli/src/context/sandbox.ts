@@ -98,7 +98,12 @@ export interface ResolvedSandbox extends SandboxSummary {
  * quietly would be answering a question they asked with a different
  * answer than the true one.
  */
-export function resolveSandbox(log: Logger, config: SandboxConfig | undefined): ResolvedSandbox {
+export function resolveSandbox(
+	log: Logger,
+	config: SandboxConfig | undefined,
+	/** The shared git folder of the repository, for a session that works in a copy of it. */
+	linkedWorktreesOf?: string,
+): ResolvedSandbox {
 	if (!sandboxRequested(config)) {
 		return {
 			notice:
@@ -122,7 +127,10 @@ export function resolveSandbox(log: Logger, config: SandboxConfig | undefined): 
 	// mean something: the provider refuses rather than downgrading, and the
 	// refusal names the control. Catching it here would turn a stated
 	// requirement back into a preference.
-	const provider = new LocalSandboxProvider(log, { requireIsolation: required })
+	const provider = new LocalSandboxProvider(log, {
+		requireIsolation: required,
+		...(linkedWorktreesOf === undefined ? {} : { linkedWorktreesOf }),
+	})
 
 	const report = isolationOf(provider.environment)
 	const enforced = SANDBOX_ISOLATION_CONTROLS.filter((c) => report[c])

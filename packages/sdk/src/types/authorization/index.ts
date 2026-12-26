@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { MAX_CUSTOM_PATTERN_LENGTH } from '../../constants/authorization/index.js'
+import type { ToolSourceRef } from '../../toolsets/types.js'
 import type { ShellDialect, ToolDefinition } from '../tool/index.js'
 
 export type GateDecision = 'allow' | 'deny' | 'review'
@@ -184,6 +185,11 @@ export interface AuthorizationPredicateCall {
 	readonly commandDialect: ShellDialect
 	/** The shell session the call runs in, when the caller knows it. */
 	readonly sessionId?: string
+	/**
+	 * Where the tool came from, when the caller knows it: what a `by_source`
+	 * rule reads, so a predicate that asks a gate of its own can pass it on.
+	 */
+	readonly toolSource?: ToolSourceRef
 	/**
 	 * The review mode the turn is decided under, when the caller knows it. A
 	 * rule about what a person has already accepted (the mode that runs without

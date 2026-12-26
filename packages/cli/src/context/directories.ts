@@ -7,6 +7,8 @@ import { isAbsolute, relative, resolve } from 'node:path'
  */
 export interface SessionDirectories {
 	list(): readonly string[]
+	/** Take one out again, under the canonical path it was stored as. */
+	remove?(path: string): void
 	/**
 	 * Add one for the rest of the session, stored under its canonical path.
 	 *
@@ -91,10 +93,17 @@ export function createSessionDirectories(
 	directories: string[],
 	/** Told once a folder has been added, so hooks can hear of it. A failure here never undoes the add. */
 	onAdded?: (path: string) => Promise<void>,
+	onRemoved?: () => void,
 ): SessionDirectories {
 	const root = resolve(cwd)
 	return {
 		list: () => [...directories],
+		remove: (path) => {
+			const at = directories.indexOf(path)
+			if (at < 0) return
+			directories.splice(at, 1)
+			onRemoved?.()
+		},
 		add: async (path, options) => {
 			const absolute = resolve(root, path)
 			if (absolute === root)

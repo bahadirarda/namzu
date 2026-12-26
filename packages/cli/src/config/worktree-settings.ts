@@ -107,4 +107,16 @@ export interface WorktreeSettings {
 	readonly sparseFolders?: readonly string[]
 	readonly baseRef?: WorktreeBaseRef
 	readonly symlinkDirectories?: readonly string[]
+	readonly setupCommand?: string
+}
+
+/** The longest setup command a settings file may hold. */
+const SETUP_COMMAND_MAX = 8_000
+
+/** The problem with a setup command, or `undefined` when it is usable. */
+export function setupCommandProblem(value: string): string | undefined {
+	if (value.trim().length === 0) return 'Write a command, or remove the setting.'
+	if (value.length > SETUP_COMMAND_MAX || value.includes('\0'))
+		return `Use ${SETUP_COMMAND_MAX} characters or fewer.`
+	return undefined
 }

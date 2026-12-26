@@ -3,8 +3,12 @@ import {
 	ACCEPT_EDITS_TOOLS,
 	type AcpFileChangePreview,
 	type AcpSedEditPreview,
+	BROWSER_ACT_TOOL_NAME,
+	BROWSER_TOOL_NAME,
+	type BrowserActSubject,
 	type MustAskCall,
 	builtinCommandArguments,
+	canonicalizeBrowserOrigin,
 	dryRunEdit,
 	mustAskPerson,
 	parseSedEdit,
@@ -159,6 +163,43 @@ async function readCurrent(path: string): Promise<string | null | undefined> {
 	return buffer.toString('utf-8')
 }
 
+/** The origin of a web address, or undefined for any other. */
+function webOriginOf(url: string): string | undefined {
+	try {
+		const { protocol, origin } = new URL(url)
+		return protocol === 'http:' || protocol === 'https:' ? origin : undefined
+	} catch {
+		return undefined
+	}
+}
+
+/**
+ * The origin of a call that opens, reads or acts on a page and is asked about only because nobody
+ * listed its site. A client that keeps the person's yes to a site draws its own choices for it; one
+ * the person wrote a rule for, or that something else also asks about, gets the plain card.
+ */
+function siteQuestionOf(call: CallLike): string | undefined {
+	if (
+		(call.name !== BROWSER_TOOL_NAME && call.name !== BROWSER_ACT_TOOL_NAME) ||
+		call.authorization?.defaultAsk !== true
+	) {
+		return undefined
+	}
+	if (
+		call.escalation !== undefined ||
+		call.requiresApproval === true ||
+		call.authorization.personOnly !== undefined
+	) {
+		return undefined
+	}
+	const input = call.input as { origin?: unknown; url?: unknown } | null
+	// Opening an address names it whole; a read or an act names the site of the page.
+	const origin = typeof input?.url === 'string' ? webOriginOf(input.url) : input?.origin
+	if (typeof origin !== 'string') return undefined
+	const named = canonicalizeBrowserOrigin(origin)
+	return named.ok ? named.origin : undefined
+}
+
 /**
  * The four fields a review shows, the preview when there is one, and the
  * agent's own mark on a call it asks about every time. Only the mark is sent:
@@ -187,10 +228,14 @@ export async function withPreviews(
 			  }
 			| undefined
 		>
+		/** What the page shows of an act in the browser: the control's name and what is written. */
+		readonly browser?: (call: CallLike) => Promise<BrowserActSubject | undefined>
 		/**
 		 * What a call that changes one of the person's settings says, in the words Settings uses:
 		 * the name and the old and new value. Sent so a card never shows a key or raw input.
 		 */
+		/** Site questions are about the app's Browser pane, so only then are they marked as such. */
+		readonly siteQuestions?: boolean
 		readonly settingChange?: (
 			call: CallLike,
 		) => { setting: string; from: string; to: string } | undefined
@@ -206,6 +251,7 @@ export async function withPreviews(
 			const preview = await buildFilePreview(call, roots)
 			const sedEdit = await buildSedPreview(call, roots)
 			const computer = await options.computer?.(call).catch(() => undefined)
+			const browser = await options.browser?.(call).catch(() => undefined)
 			const settingChange = (() => {
 				try {
 					return options.settingChange?.(call)
@@ -221,6 +267,7 @@ export async function withPreviews(
 				}
 			})()
 			return {
+				...(browser ? { browser } : {}),
 				...(workflow ? { workflow } : {}),
 				...(settingChange ? { settingChange } : {}),
 				...(computer && (computer.app || computer.consequence || computer.wide)
@@ -230,6 +277,7 @@ export async function withPreviews(
 				name: call.name,
 				input: call.input,
 				isDestructive: call.isDestructive,
+				...(options.siteQuestions && siteQuestionOf(call) ? { site: siteQuestionOf(call) } : {}),
 				...(preview ? { preview } : {}),
 				...(sedEdit ? { sedEdit } : {}),
 				...(options.askEveryCall === true || mustAskPerson(call)

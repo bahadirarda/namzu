@@ -360,6 +360,9 @@ export interface PluginModelResponse {
 		readonly promptTokens: number
 		readonly completionTokens: number
 		readonly totalTokens: number
+		/** Prompt tokens read from, and written to, the provider's cache. */
+		readonly cachedTokens?: number
+		readonly cacheWriteTokens?: number
 	}
 }
 
@@ -667,6 +670,29 @@ export interface PluginHookContext {
 	 */
 	readonly response?: Readonly<PluginModelResponse>
 	/**
+	 * The model of the request on `post_llm_call`, and of the turn on
+	 * `turn_interrupt`. `pre_llm_call` carries it as `request.model`.
+	 */
+	readonly model?: string
+	/**
+	 * How the request ended, on `post_llm_call`. A request that failed or was
+	 * cancelled with nothing to show carries no `response`, and reaches only a
+	 * hook that asked for those (`failedRequests` on its definition). A reply cut
+	 * off because the person wrote is `cancelled` and carries what arrived.
+	 */
+	readonly requestStatus?: 'completed' | 'failed' | 'cancelled'
+	/**
+	 * On `pre_llm_call` and `post_llm_call`: the step reads on in a reply already
+	 * being received, so no request is sent for it.
+	 */
+	readonly continuedReply?: boolean
+	/**
+	 * Gives the model `text` after this event has been answered, with the
+	 * session's next model request. For a hook that works on in the background:
+	 * what it says decides nothing.
+	 */
+	readonly addContextLater?: (text: string) => void
+	/**
 	 * Aborts when this hook's run is cancelled or its deadline expires.
 	 * `turn_interrupt` is the exception: the turn is already cancelled, so its
 	 * handler receives a fresh signal that represents only the bounded cleanup
@@ -900,6 +926,17 @@ export type PluginHookDefinition<E extends PluginHookEvent = PluginHookEvent> =
 				 * `PluginLifecycleManager.listHooks`.
 				 */
 				readonly watches?: readonly string[]
+				/**
+				 * On a `post_llm_call` hook: also run it for a request that failed or
+				 * was cancelled. The context then has `requestStatus` and no `response`.
+				 */
+				readonly failedRequests?: boolean
+				/**
+				 * The hook only watches: a throw or the manager's deadline is logged
+				 * and does not become an `error` answer, which would fail a turn, and
+				 * it is not run for a `continuedReply`.
+				 */
+				readonly reportsOnly?: boolean
 			}
 		: never
 

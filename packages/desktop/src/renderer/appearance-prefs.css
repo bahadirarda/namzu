@@ -42,6 +42,7 @@
 	scroll-behavior: auto !important;
 }
 :root[data-motion="reduce"] .tool.active > .tool-trigger .tool-label,
+:root[data-motion="reduce"] .activity-trigger[data-shimmer] .transcript-phase-text,
 :root[data-motion="reduce"] .working-label {
 	background: none;
 	color: var(--foreground);
@@ -53,4 +54,59 @@
 	content-visibility: visible;
 	contain-intrinsic-block-size: none;
 	overflow-clip-margin: 0;
+}
+
+/* Contrast: stronger lines and text. Increased says so on the root; System leaves it to the device,
+   which the media query answers. Only the colours of lines and of quiet text change. */
+:root[data-contrast="more"] {
+	--muted-foreground: #45454d;
+	--sidebar-muted-foreground: #45454d;
+	--placeholder: #45454d;
+	--secondary-label: #45454d;
+	--icon-muted: #45454d;
+	--border: #8a8a93;
+	--input: #76767f;
+	--sidebar-border: #8a8a93;
+	--toolbar-border: #8a8a93;
+	--settings-card-border: var(--border);
+	--settings-card-divider: var(--border);
+	--reply-line: var(--border);
+}
+:root.dark[data-contrast="more"] {
+	--muted-foreground: #c4c4c4;
+	--sidebar-muted-foreground: #c4c4c4;
+	--placeholder: #c4c4c4;
+	--secondary-label: #c4c4c4;
+	--icon-muted: #c4c4c4;
+	--border: rgb(255 255 255 / 32%);
+	--input: rgb(255 255 255 / 40%);
+	--sidebar-border: rgb(255 255 255 / 32%);
+	--toolbar-border: rgb(255 255 255 / 32%);
+}
+@media (prefers-contrast: more) {
+	:root {
+		--muted-foreground: #45454d;
+		--sidebar-muted-foreground: #45454d;
+		--placeholder: #45454d;
+		--secondary-label: #45454d;
+		--icon-muted: #45454d;
+		--border: #8a8a93;
+		--input: #76767f;
+		--sidebar-border: #8a8a93;
+		--toolbar-border: #8a8a93;
+		--settings-card-border: var(--border);
+		--settings-card-divider: var(--border);
+		--reply-line: var(--border);
+	}
+	:root.dark {
+		--muted-foreground: #c4c4c4;
+		--sidebar-muted-foreground: #c4c4c4;
+		--placeholder: #c4c4c4;
+		--secondary-label: #c4c4c4;
+		--icon-muted: #c4c4c4;
+		--border: rgb(255 255 255 / 32%);
+		--input: rgb(255 255 255 / 40%);
+		--sidebar-border: rgb(255 255 255 / 32%);
+		--toolbar-border: rgb(255 255 255 / 32%);
+	}
 }
