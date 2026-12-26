@@ -65,9 +65,7 @@ it('leaves the box alone when the picture named is not that box’s own', async 
 	expect(() =>
 		owner.replaceAttachment(to, picture?.id as string, { name: 'marked.png', bytes: PNG }),
 	).toThrow('no longer belongs')
-	expect(() =>
-		owner.replaceAttachment(from, picture?.id as string, text('notes.txt')),
-	).toThrow()
+	expect(() => owner.replaceAttachment(from, picture?.id as string, text('notes.txt'))).toThrow()
 	expect(owner.attachments(from)).toEqual(before)
 	expect(owner.attachments(to)).toEqual([])
 })

@@ -225,37 +225,34 @@ describe('Codex request projection', () => {
 		['max', 'max'],
 		// The service takes no `ultra`: the highest other listed level is sent.
 		['ultra', 'max'],
-	] as const)(
-		'sends discovered subscription effort %s as %s',
-		async (effort, sent) => {
-			const create = vi.fn(async (_request: unknown) => finishedStream())
-			const provider = new CodexProvider({
-				accessToken: 'fixture',
-				accountId: 'fixture',
-			})
-			;(provider as unknown as { client: unknown }).client = {
-				responses: { create },
-			}
-			await loadCatalogue(provider, [
-				catalogueRow(
-					'catalogue-request-model',
-					['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
-					'medium',
-				),
-			])
-			for await (const _chunk of provider.chatStream({
-				model: 'catalogue-request-model',
-				messages: [{ role: 'user', content: 'fixture' }],
-				effort,
-			})) {
-			}
-			expect(create).toHaveBeenCalledOnce()
-			expect(create.mock.calls[0]?.[0]).toMatchObject({
-				model: 'catalogue-request-model',
-				reasoning: { effort: sent, summary: 'auto' },
-			})
-		},
-	)
+	] as const)('sends discovered subscription effort %s as %s', async (effort, sent) => {
+		const create = vi.fn(async (_request: unknown) => finishedStream())
+		const provider = new CodexProvider({
+			accessToken: 'fixture',
+			accountId: 'fixture',
+		})
+		;(provider as unknown as { client: unknown }).client = {
+			responses: { create },
+		}
+		await loadCatalogue(provider, [
+			catalogueRow(
+				'catalogue-request-model',
+				['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
+				'medium',
+			),
+		])
+		for await (const _chunk of provider.chatStream({
+			model: 'catalogue-request-model',
+			messages: [{ role: 'user', content: 'fixture' }],
+			effort,
+		})) {
+		}
+		expect(create).toHaveBeenCalledOnce()
+		expect(create.mock.calls[0]?.[0]).toMatchObject({
+			model: 'catalogue-request-model',
+			reasoning: { effort: sent, summary: 'auto' },
+		})
+	})
 
 	it.each(['none', 'minimal'] as const)(
 		'refuses discovered subscription effort %s before transport',

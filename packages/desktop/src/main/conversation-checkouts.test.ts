@@ -2,7 +2,11 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { ConversationCheckoutStore, checkoutPresent, readCheckout } from './conversation-checkouts.js'
+import {
+	ConversationCheckoutStore,
+	checkoutPresent,
+	readCheckout,
+} from './conversation-checkouts.js'
 
 let directory: string
 beforeEach(() => {

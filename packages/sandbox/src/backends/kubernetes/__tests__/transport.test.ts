@@ -414,7 +414,7 @@ describe('KubernetesAgentTransport over a real TCP-listening agent', () => {
 			)
 			const timings: KubernetesTransportTiming[] = []
 
-			await transport.exec('/bin/true')
+			await transport.exec('/usr/bin/true')
 
 			expect(timings).toHaveLength(1)
 			const timing = timings[0] as KubernetesTransportTiming

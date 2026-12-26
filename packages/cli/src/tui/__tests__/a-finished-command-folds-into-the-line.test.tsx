@@ -198,15 +198,11 @@ it('folds finished commands into one line that lists them, oldest first, and kee
 		{ text: 'All green.' },
 	]
 	const screen = await send('check')
-	await waitUntil(screen, () =>
-		everything(screen).includes('Read 1 file, ran 1 shell command'),
-	)
+	await waitUntil(screen, () => everything(screen).includes('Read 1 file, ran 1 shell command'))
 	// Open with nothing running: the line reads in the past and the command is listed under it.
 	expect(everything(screen)).toContain('$ npm test')
 	gate('one').open()
-	await waitUntil(screen, () =>
-		everything(screen).includes('Read 1 file, ran 2 shell commands'),
-	)
+	await waitUntil(screen, () => everything(screen).includes('Read 1 file, ran 2 shell commands'))
 	// The second command joined the open line, which is not yet in the history.
 	expect(everything(screen)).toContain('$ tsc --noEmit')
 	expect(everything(screen)).not.toMatch(/(Reading|running) \d/)

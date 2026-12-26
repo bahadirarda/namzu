@@ -62,7 +62,9 @@ async function box(draft = 'My words.') {
 	}
 	const draw = () => root.render(createElement(Probe, { owner: state.owner, text: state.draft }))
 	await act(() => flushSync(draw))
-	mounted.push(() => act(() => flushSync(() => root.unmount())))
+	mounted.push(async () => {
+		await act(() => flushSync(() => root.unmount()))
+	})
 	return {
 		state,
 		refuse,

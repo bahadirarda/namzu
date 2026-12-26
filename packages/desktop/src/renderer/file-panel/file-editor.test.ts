@@ -71,7 +71,9 @@ async function editor(write: unknown, read: unknown) {
 	}
 	const root = createRoot(new MemoryNode(document) as unknown as HTMLElement)
 	await act(() => flushSync(() => root.render(createElement(Probe))))
-	mounted.push(() => act(() => flushSync(() => root.unmount())))
+	mounted.push(async () => {
+		await act(() => flushSync(() => root.unmount()))
+	})
 	return {
 		now: () => edits,
 		type: (text: string, original?: string, revision?: string) =>

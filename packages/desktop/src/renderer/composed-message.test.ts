@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { authoredText, joinComposed, materialRanges } from '../shared/composed-message.js'
-import { formatReferenceDraft, readReferenceDraft } from './line-reference.js'
+import { type LineReference, formatReferenceDraft, readReferenceDraft } from './line-reference.js'
 
 const read = (excerpt: string, note: string) => expect.objectContaining(passage(excerpt, note))
 
-const passage = (excerpt: string, note?: string) => ({
+const passage = (excerpt: string, note?: string): LineReference => ({
 	path: '',
 	start: 0,
 	end: 0,

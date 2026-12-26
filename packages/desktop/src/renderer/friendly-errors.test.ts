@@ -486,9 +486,7 @@ describe('the provider wait line', () => {
 
 	it('leaves the count out when the wait does not carry one', () => {
 		const { attempt: _a, maxRetries: _m, ...bare } = wait
-		expect(providerWaitText(bare, 1000, 'OpenAI')).toBe(
-			'OpenAI is busy · retrying\u00a0in\u00a08s',
-		)
+		expect(providerWaitText(bare, 1000, 'OpenAI')).toBe('OpenAI is busy · retrying\u00a0in\u00a08s')
 		expect(providerWaitText({ ...wait, maxRetries: 0 }, 1000, 'OpenAI')).not.toContain(
 			'retry\u00a02',
 		)

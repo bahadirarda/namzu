@@ -14,7 +14,9 @@ describe('the question before several archived conversations are deleted', () =>
 		expect(deleteManyTitle(1)).toBe('Delete 1 archived conversation?')
 		expect(deleteManyTitle(3)).toBe('Delete 3 archived conversations?')
 		const body = deleteManyBody([row('repo'), row('repo')], 0, projects)
-		expect(body).toContain('They will be deleted from this computer for good. This cannot be undone.')
+		expect(body).toContain(
+			'They will be deleted from this computer for good. This cannot be undone.',
+		)
 		expect(body).toContain('Conversations that are not archived stay.')
 		expect(body).toContain('Anything written in them and not sent is deleted too.')
 		expect(body).toContain('Files in your projects are not touched')

@@ -200,9 +200,7 @@ describe('a search landing', () => {
 		vi.stubGlobal('document', { getElementById: () => ({ querySelector, closest: () => null }) })
 		try {
 			domLanding().rowFor('theme')?.firstControl()
-			expect(querySelector).toHaveBeenCalledWith(
-				expect.stringContaining('button:not(:disabled)'),
-			)
+			expect(querySelector).toHaveBeenCalledWith(expect.stringContaining('button:not(:disabled)'))
 		} finally {
 			vi.unstubAllGlobals()
 		}

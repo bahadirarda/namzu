@@ -1,11 +1,5 @@
 import { beforeAll, expect, it } from 'vitest'
-import type { ConversationView } from '../shared/protocol.js'
-import {
-	groupByDay,
-	localDayStart,
-	nextLocalMidnight,
-	recentSections,
-} from './sidebar-date-groups.js'
+import { groupByDay, localDayStart, nextLocalMidnight } from './sidebar-date-groups.js'
 
 // A zone that changes its clocks, so the tests below hit a 25-hour and a 23-hour day.
 beforeAll(() => {
@@ -106,13 +100,3 @@ it('gives a day-change timer the real wait on the 23-hour day', () => {
 		22.5 * 3_600_000,
 	)
 })
-
-function view(id: string, updatedAt: number): ConversationView {
-	return {
-		id,
-		projectId: 'p',
-		title: id,
-		updatedAt: new Date(updatedAt).toISOString(),
-	}
-}
-

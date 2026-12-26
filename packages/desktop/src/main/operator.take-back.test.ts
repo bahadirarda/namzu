@@ -11,8 +11,7 @@ const operators: Operator[] = []
 const directories: string[] = []
 afterEach(async () => {
 	await Promise.all(operators.splice(0).map((owner) => owner.close()))
-	for (const directory of directories.splice(0))
-		rmSync(directory, { recursive: true, force: true })
+	for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true })
 })
 
 const WORDS = 'Take me back'

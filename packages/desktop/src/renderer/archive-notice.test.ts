@@ -23,9 +23,7 @@ describe('archive notice batches', () => {
 		expect(archiveNoticeText(3)).toMatch(/^3 conversations archived/)
 	})
 	it('points at Archived by Recents, in plain words', () => {
-		expect(archiveNoticeText(1)).toBe(
-			'Conversation archived. Find it under Archived, by Recents.',
-		)
+		expect(archiveNoticeText(1)).toBe('Conversation archived. Find it under Archived, by Recents.')
 		expect(archiveNoticeText(2)).toContain('Find them under Archived, by Recents.')
 	})
 	it('drops a restored conversation from the batch and keeps the clock', () => {

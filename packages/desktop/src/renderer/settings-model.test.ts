@@ -347,9 +347,7 @@ describe('projects', () => {
 	})
 
 	it('is honest about a folder that stays trusted', () => {
-		expect(removalNotice('App', { state: 'removed' })).toBe(
-			'Removed \u201cApp\u201d.',
-		)
+		expect(removalNotice('App', { state: 'removed' })).toBe('Removed \u201cApp\u201d.')
 		expect(removalNotice('App', { state: 'still-trusted', by: '/home/me' })).toBe(
 			'Removed \u201cApp\u201d. The folder is still trusted through /home/me.',
 		)

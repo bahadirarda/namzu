@@ -179,11 +179,12 @@ describe('a row says its default, its choice help and when a change applies', ()
 		expect(chosen(saved, 'Pick one')).toBe('Plain Y')
 		expect(saved).toMatch(/<input[^>]*aria-hidden="true"[^>]*value="y"/)
 		// The list marks which choice is the default and keeps each one's help with it.
-		expect(defaultChoices(select.control.kind === 'select' ? select.control.options : [], 'x', 'y'))
-			.toEqual([
-				{ value: '', label: 'Plain X', help: 'Does the X thing.', isDefault: true },
-				{ value: 'y', label: 'Plain Y', help: 'Does the Y thing.' },
-			])
+		expect(
+			defaultChoices(select.control.kind === 'select' ? select.control.options : [], 'x', 'y'),
+		).toEqual([
+			{ value: '', label: 'Plain X', help: 'Does the X thing.', isDefault: true },
+			{ value: 'y', label: 'Plain Y', help: 'Does the Y thing.' },
+		])
 	})
 
 	it('adds the help of the chosen option, and no default or apply line the page says elsewhere', () => {

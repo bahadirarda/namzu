@@ -53,7 +53,9 @@ async function surface(pending?: () => Promise<boolean> | undefined) {
 	}
 	const root = createRoot(new MemoryNode(document) as unknown as HTMLElement)
 	await act(() => flushSync(() => root.render(createElement(Probe))))
-	mounted.push(() => act(() => flushSync(() => root.unmount())))
+	mounted.push(async () => {
+		await act(() => flushSync(() => root.unmount()))
+	})
 	const leave = vi.fn()
 	return {
 		typed,

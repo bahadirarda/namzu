@@ -323,7 +323,7 @@ describe('a wait for the person', () => {
 			[noted, request('r1')],
 			[started(), { ...request('r1'), calls: [] }],
 			[noted, { ...request('r1'), calls: [] }],
-		] as const) {
+		] as [ThreadState, PermissionView][]) {
 			const thread = applyEvent(before, {
 				kind: 'permission',
 				request: asked,

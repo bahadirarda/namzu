@@ -30,7 +30,7 @@ describe('composer settings use the executing provider chain', () => {
 					{ provider: provider(), model: 'unknown' },
 				])
 			).effortLevels,
-		// A fallback that says nothing does not take the chosen model's menu away.
+			// A fallback that says nothing does not take the chosen model's menu away.
 		).toEqual(['high'])
 		expect(
 			(

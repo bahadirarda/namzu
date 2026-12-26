@@ -80,8 +80,8 @@ describe('terminalKeyAction', () => {
 		expect(terminalKeyAction(code('z', { code: 'KeyZ' }), linux(false))).toBe('send')
 		// Ctrl+Shift+W closes the window and Ctrl+Alt+N opens one, from a terminal too.
 		expect(terminalKeyAction(code('w', { code: 'KeyW', shiftKey: true }), linux(false))).toBe('app')
-		expect(
-			terminalKeyAction({ ...code('n', { code: 'KeyN' }), altKey: true }, linux(false)),
-		).toBe('app')
+		expect(terminalKeyAction({ ...code('n', { code: 'KeyN' }), altKey: true }, linux(false))).toBe(
+			'app',
+		)
 	})
 })

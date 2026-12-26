@@ -316,9 +316,11 @@ describe('where each setting sits', () => {
 		// Both are read by a Desktop conversation too, so neither says it is only the terminal app.
 		expect(sectionOf('browser.enabled')?.description).toMatch(/Desktop/)
 		expect(sectionOf('browser.enabled')?.description).not.toMatch(/only the terminal app/i)
-		expect(`${sectionOf('codeAnalysis.enabled')?.label} ${
-			sectionOf('codeAnalysis.enabled')?.description
-		}`).not.toMatch(/terminal/i)
+		expect(
+			`${sectionOf('codeAnalysis.enabled')?.label} ${
+				sectionOf('codeAnalysis.enabled')?.description
+			}`,
+		).not.toMatch(/terminal/i)
 	})
 
 	it('puts the image generation switch in Tools, worded for the person, not the vendor tool', () => {

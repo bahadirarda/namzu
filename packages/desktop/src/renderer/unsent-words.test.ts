@@ -167,7 +167,9 @@ async function tail(options: {
 		)
 	const render = (editing: string | null) => act(() => flushSync(() => draw(editing)))
 	await render(null)
-	mounted.push(() => act(() => flushSync(() => root.unmount())))
+	mounted.push(async () => {
+		await act(() => flushSync(() => root.unmount()))
+	})
 	const editor = () => all(body).find((node) => node.tagName === 'TEXTAREA') as MemoryNode
 	return {
 		holds,
@@ -278,7 +280,7 @@ async function sideBox(onSend: (text: string) => Promise<void> | void, keep: str
 		),
 	)
 	let open = true
-	const close = async () => {
+	const close = async (): Promise<void> => {
 		if (!open) return
 		open = false
 		await act(() => flushSync(() => root.unmount()))

@@ -118,9 +118,7 @@ it('keeps the note readable to a screen reader, and visible only when delivery i
 	const stopped = (queuedItems: QueuedMessageView[]) =>
 		renderToStaticMarkup(
 			createElement(PendingTail, {
-				pending: pendingMessages(
-					thread({ running: false, stopReason: 'cancelled', queuedItems }),
-				),
+				pending: pendingMessages(thread({ running: false, stopReason: 'cancelled', queuedItems })),
 				actions: {
 					onSendNow: vi.fn(),
 					onSave: vi.fn(async () => {}),
