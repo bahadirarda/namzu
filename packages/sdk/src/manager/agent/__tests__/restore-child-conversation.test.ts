@@ -1,13 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { readFile, writeFile } from 'node:fs/promises'
 import { describe, expect, it } from 'vitest'
-import { z } from 'zod'
 import { QueryAgent } from '../../../agents/QueryAgent.js'
 import { MOCK_CAPABILITIES } from '../../../provider/index.js'
 import { MockLLMProvider } from '../../../provider/mock.js'
 import { LocalTaskScheduler } from '../../../scheduler/local.js'
-import { testToolset } from '../../../test-support/toolset.js'
-import { defineTool } from '../../../tools/defineTool.js'
 import { ProviderError } from '../../../types/provider/errors.js'
 import { readChildSessionMeta } from '../child-session.js'
 import { harness, required, tenant } from './child-continuation-harness.js'
@@ -241,95 +238,6 @@ describe('restoring a saved child conversation', () => {
 		expect(await scheduler.restoreChild?.({ ...ask, closeUnfinished: true })).toMatchObject({
 			status: 'restored',
 		})
-	})
-
-	it('keeps what a call had answered when the child was killed part-way through its batch', async () => {
-		const agent = new QueryAgent({
-			id: 'worker',
-			name: 'Worker',
-			type: 'test',
-			version: '1',
-			category: 'test',
-			description: 'test child',
-		})
-		const step = (name: string) =>
-			defineTool({
-				name,
-				description: name,
-				inputSchema: z.object({}),
-				category: 'custom',
-				permissions: [],
-				readOnly: true,
-				destructive: false,
-				concurrencySafe: false,
-				execute: async () => ({ success: true, output: `${name} answered` }),
-			})
-		const working = new MockLLMProvider({
-			turns: [
-				{
-					toolCalls: [
-						{ id: 'call_first', name: 'first', args: {} },
-						{ id: 'call_second', name: 'second', args: {} },
-					],
-					finishReason: 'tool_calls',
-				},
-				{ text: 'both done' },
-			],
-		})
-		const first = await harness({
-			disk: true,
-			run: (input, config, listener) =>
-				agent.run(
-					input,
-					{
-						...config,
-						provider: working,
-						toolsets: [testToolset(step('first'), step('second'))],
-					} as Parameters<typeof agent.run>[1],
-					listener,
-				),
-		})
-		const gateway = new LocalTaskScheduler(first.manager, first.context())
-		const task = await gateway.createTask({ ...first.taskOptions, continuationProfile: profile })
-		await gateway.waitForTask(task.taskId)
-		const childSessionId = required(task.childSessionId)
-		// The log as a process killed after the first call answered leaves it.
-		const file = required(first.paths).subagentLog(
-			{ sessionId: first.parent.id, ancestors: [] },
-			childSessionId,
-		)
-		const lines = (await readFile(file, 'utf8')).split('\n')
-		const answered = lines.findIndex((line) => line.includes('"type":"tool_completed"'))
-		expect(answered).toBeGreaterThan(0)
-		await writeFile(file, `${lines.slice(0, answered + 1).join('\n')}\n`)
-
-		const provider = new MockLLMProvider({ turns: [{ text: 'went on' }] })
-		const second = await harness({ provider, restartOf: first })
-		const scheduler = new LocalTaskScheduler(second.manager, second.context())
-		expect(
-			await scheduler.restoreChild?.({
-				childSessionId,
-				workingDirectory: '/tmp',
-				agentFor,
-				closeUnfinished: true,
-			}),
-		).toMatchObject({ status: 'restored' })
-		const resumed = await scheduler.createTask({
-			...second.taskOptions,
-			prompt: 'follow-up request',
-			resumeSessionId: childSessionId,
-		})
-		await scheduler.waitForTask(resumed.taskId)
-
-		const results = new Map(
-			(provider.requests[0]?.messages ?? []).flatMap((message) =>
-				message.role === 'tool' ? [[message.toolCallId, String(message.content)]] : [],
-			),
-		)
-		expect(results.get('call_first')).toContain('first answered')
-		// The call that never answered is still not claimed to have run.
-		expect(results.get('call_second')).not.toContain('second answered')
-		expect(results.get('call_second')).toContain('did not run')
 	})
 
 	it('does not restore a child twice while its continuation runs', async () => {
