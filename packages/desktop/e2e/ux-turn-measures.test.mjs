@@ -1,9 +1,10 @@
 // The transcript obeys the turn's layout numbers, measured in the real app. The text column is 736 wide
-// (58 in from a pane of 640 or more, 42 in from one of 600 or less, in between a share of the two) on the
+// (28 in from the pane's edges with nothing beside the conversation; with a pane beside it, 54 from a
+// conversation of 600 or more, 38 from one of 560 or less, in between a share of the two) on the
 // input box's axis; the transcript starts 32 down; the person's message has 12 corners, 12 and 16 of
 // padding, takes at most 85 percent of the column and is 34 above whatever follows; a reply's prose starts
 // 4 in from the column and stops 56 before its end, its paragraphs are 12 apart, a list is a small square
-// 13 in from the prose's edge with its text 37 in and 4 between items, inline code is a chip 17 high; the
+// 13 in from the prose's edge with its text 37 in and 4 between items, inline code is a chip 18 high; the
 // folded row is 28 high in the reading size, starts on the prose's edge, has its chevron 7 after the last
 // letter and is 12 above the answer; two opened steps are one card of the column's width with 12 corners, a
 // hairline ring and a line between them, rows 36 high, 16 under the folded row and 26 above the answer; the working row is 28 high with a mark of four
@@ -59,6 +60,7 @@ const measure = (w) =>
 			e.remove();
 			return c;
 		};
+		const paint = (el) => el && { image: st(el, "background-image"), clip: st(el, "background-clip"), anim: st(el, "animation-name") };
 		const textRight = (el) => {
 			const range = document.createRange();
 			range.selectNodeContents(el);
@@ -99,6 +101,7 @@ const measure = (w) =>
 			chevronColor: st(trigger?.querySelector(".fold-chevron"), "color"),
 			elapsedColor: st(trigger?.querySelector(".turn-activity-elapsed"), "color"),
 			labelColor: st(trigger?.querySelector(".transcript-phase-text"), "color"),
+			labelPaint: paint(trigger?.querySelector(".transcript-phase-text")),
 			block: rect(block),
 			blockStyle: block && { radius: st(block, "border-top-left-radius"), width: st(block, "border-top-width"), edge },
 			rows: qa(".activity-block .tool-trigger").map(rect),
@@ -112,10 +115,11 @@ const measure = (w) =>
 			itemGap: items[1] ? st(items[1], "margin-top") : null,
 			marker: before && { w: before.width, h: before.height, left: before.left, top: before.top, bg: before.backgroundColor, content: before.content },
 			chip: rect(chip),
-			chipStyle: chip && { fs: st(chip, "font-size"), ff: st(chip, "font-family"), radius: st(chip, "border-top-left-radius"), pl: st(chip, "padding-left"), pr: st(chip, "padding-right") },
+			chipStyle: chip && { bg: st(chip, "background-color"), fs: st(chip, "font-size"), ff: st(chip, "font-family"), radius: st(chip, "border-top-left-radius"), pl: st(chip, "padding-left"), pr: st(chip, "padding-right") },
 			working: rect(working),
 			workingStyle: working && { fs: st(working, "font-size"), lh: st(working, "line-height"), color: st(working, "color") },
 			workingLabelColor: st(working?.querySelector(".working-label"), "color"),
+			workingLabelPaint: paint(working?.querySelector(".working-label")),
 			workingElapsedColor: st(working?.querySelector(".working-elapsed"), "color"),
 			workingMark: rect(working?.querySelector(".working-mark")),
 			dots: [...(working ?? trigger ?? document).querySelectorAll(".working-mark > i")].map((d) => ({ ...rect(d), bg: st(d, "background-color"), anim: st(d, "animation-name"), delay: st(d, "animation-delay") })),
@@ -128,6 +132,13 @@ const measure = (w) =>
 			latestStyle: q(".transcript-latest") && { radius: st(q(".transcript-latest"), "border-top-left-radius") },
 		};
 	});
+
+/** The words of running work: the muted tone with a band of light passing through, drawn through the letters. */
+function shimmers(color, paint, muted, message) {
+	assert.equal(color, "rgba(0, 0, 0, 0)", `${message}: the letters show the paint under them`);
+	assert.ok(paint.image.startsWith("linear-gradient(") && paint.image.includes(muted), `${message}: muted, with a band of light: ${paint.image}`);
+	assert.deepEqual([paint.clip, paint.anim], ["text", "working-shine"], `${message}: cut to the words and moving`);
+}
 
 const near = (actual, expected, message, tolerance = 0.6) =>
 	assert.ok(Math.abs(actual - expected) <= tolerance, `${message}: ${actual} is not ${expected}`);
@@ -164,7 +175,7 @@ const RULES = [
 ];
 
 flow(
-	"the text column is 736 wide on the box's axis, 58 in from a pane of 640 or more, 42 from one of 600 or less and a share of the two between, and the transcript starts 32 down",
+	"the text column is 736 wide on the box's axis, 28 in from the edges with nothing beside it and 38 to 54 with a pane beside it, and the transcript starts 32 down",
 	{ tabs: "hidden", files: { "notes.txt": "some notes\n", "src/a.ts": "x\n" }, rules: RULES },
 	async (w) => {
 		await openChat(w);
@@ -179,32 +190,30 @@ flow(
 		near(m.box.w, 768, "the box keeps its own width");
 		near(m.column.x - m.box.x, 16, "the text sits 16 inside the box's left edge");
 		near(m.box.right - m.column.right, 16, "and 16 inside its right edge");
-		// A pane of 640 or wider: 58 each side. 960 wide with the sidebar open is a 672 pane.
-		await size(w, 960, 820);
-		await settled(w);
-		m = await measure(w);
-		let lane = m.transcript.w;
-		assert.ok(lane >= 640 && lane < 736 + 2 * 58, `a ${lane}px pane`);
-		near(m.column.w, lane - 2 * 58, "58 in from each side of a pane of 640 or more");
-		near(m.column.x + m.column.w / 2, m.box.x + m.box.w / 2, "still on the box's axis");
-		// Between 600 and 640 the side grows from 42 to 58, so the column never narrows as the pane widens.
-		// 900 wide is a 612 pane.
-		await size(w, 900, 820);
-		await settled(w);
-		m = await measure(w);
-		lane = m.transcript.w;
-		assert.ok(lane > 600 && lane < 640, `a ${lane}px pane`);
-		const side = 42 + (lane - 600) * 0.4;
-		near(m.column.w, lane - 2 * side, `${side} in from each side of a ${lane}px pane`);
-		near(m.column.x + m.column.w / 2, m.box.x + m.box.w / 2, "on the box's axis between the two");
-		// A pane narrower than 600: 42 each side.
-		await size(w, 860, 820);
-		await settled(w);
-		m = await measure(w);
-		assert.ok(m.transcript.w < 600, `a ${m.transcript.w}px pane`);
-		near(m.column.w, m.transcript.w - 2 * 42, "42 in from each side of a pane narrower than 600");
-		near(m.column.x + m.column.w / 2, m.box.x + m.box.w / 2, "on the box's axis in a narrow pane");
+		// Nothing beside the conversation: 28 from each edge, however narrow the window. 960, 900 and 860
+		// wide with the sidebar open are panes of about 670, 610 and 570.
+		for (const width of [960, 900, 860]) {
+			await size(w, width, 820);
+			await settled(w);
+			m = await measure(w);
+			const lane = m.transcript.w;
+			assert.ok(lane < 736 + 2 * 28, `a ${lane}px pane`);
+			near(m.column.w, lane - 2 * 28, `28 in from each side of a ${lane}px pane`);
+			near(m.column.x + m.column.w / 2, m.box.x + m.box.w / 2, `on the box's axis in a ${lane}px pane`);
+		}
 		assert.ok(m.column.w < 736, "the column narrows with the pane");
+		// A pane beside the conversation: the column stands further in, 38 up to a conversation of 560 and 54
+		// from 600, and the side grows between the two, so the column never narrows as the room widens.
+		await size(w, 1280, 820);
+		await w.page.getByRole("toolbar", { name: "Panes" }).getByRole("button", { name: "Files", exact: true }).click();
+		await expect(w.page.locator(".workspace[data-panes-drawn]")).toHaveCount(1, { timeout: T });
+		await settled(w);
+		m = await measure(w);
+		const lane = m.transcript.w;
+		assert.ok(lane < 736 + 2 * 54, `a ${lane}px conversation beside the pane`);
+		const side = Math.min(54, Math.max(38, 38 + (lane - 560) * 0.4));
+		near(m.column.w, lane - 2 * side, `${side} in from each side of a ${lane}px conversation`);
+		near(m.column.x + m.column.w / 2, m.box.x + m.box.w / 2, "on the box's axis beside a pane");
 	},
 );
 
@@ -243,7 +252,7 @@ flow(
 );
 
 flow(
-	"a reply: prose 4 in from the column, paragraphs 12 apart, a list of squares 13 in from the prose with its text 37 in and 4 between items, inline code a chip 17 high",
+	"a reply: prose 4 in from the column, paragraphs 12 apart, a list of squares 13 in from the prose with its text 37 in and 4 between items, inline code a chip 18 high on a ground",
 	{ tabs: "hidden", files: { "notes.txt": "some notes\n" }, rules: RULES },
 	async (w) => {
 		await openChat(w);
@@ -266,8 +275,9 @@ flow(
 		assert.equal(m.marker.bg, m.muted, "the marker is the muted colour");
 		near(m.items[1].y - m.items[0].bottom, 4, "items are 4 apart");
 		near(m.items[2].y - m.items[1].bottom, 4, "all of them");
-		near(m.chip.h, 17, "an inline code chip is 17 high");
-		assert.equal(m.chipStyle.fs, "13px");
+		near(m.chip.h, 18, "an inline code chip is 18 high");
+		assert.equal(m.chipStyle.fs, "13.5px", "set at nine tenths of the words around it");
+		assert.notEqual(m.chipStyle.bg, "rgba(0, 0, 0, 0)", "on a ground that can be seen");
 		assert.match(m.chipStyle.ff, /mono|Mono|Code|Courier/);
 		assert.deepEqual([m.chipStyle.radius, m.chipStyle.pl, m.chipStyle.pr], ["4px", "4px", "4px"]);
 	},
@@ -337,10 +347,10 @@ flow(
 	"the working row is 28 high with a mark of four dots, 34 under the message; the plan is one box in the flow, 20 above the row",
 	{
 		tabs: "hidden",
-		files: { "notes.txt": "some notes\n" },
+		files: { "notes.txt": "some notes\n", "more.txt": "more notes\n" },
 		rules: [
 			{ match: /slowstart/, steps: [{ hold: "slowstart", text: "Started late." }] },
-			{ match: /noplan/, steps: [{ tool: "read", args: { path: "notes.txt" } }, { hold: "noplan", text: "Done without a plan." }] },
+			{ match: /noplan/, steps: [{ tool: "read", args: { path: "notes.txt" } }, { tool: "read", args: { path: "more.txt" } }, { hold: "noplan", text: "Done without a plan." }] },
 			{
 				match: /withplan/,
 				steps: [
@@ -380,18 +390,20 @@ flow(
 		const xs = [...new Set(m.dots.map((d) => Math.round(d.x - m.workingMark.x)))].sort((a, b) => a - b);
 		const ys = [...new Set(m.dots.map((d) => Math.round(d.y - m.workingMark.y)))].sort((a, b) => a - b);
 		assert.deepEqual([xs, ys], [[0, 10], [0, 10]], "two by two, in the mark's corners");
-		// One muted tone for the label and the time.
-		assert.equal(m.workingLabelColor, m.muted, "the label is muted");
+		// The label shimmers in the muted tone; the time holds still in it.
+		shimmers(m.workingLabelColor, m.workingLabelPaint, m.muted, "the label");
 		assert.equal(m.workingElapsedColor, m.muted, "so is the time");
 		// Reduced motion: the dots hold still.
 		await w.page.emulateMedia({ reducedMotion: "reduce" });
 		m = await measure(w);
 		for (const dot of m.dots) assert.equal(dot.anim, "none", "the dots hold still for reduced motion");
+		assert.equal(m.workingLabelPaint.image, "none", "and the label stops shimmering");
+		assert.equal(m.workingLabelColor, m.text, "it is then drawn in the text colour");
 		await w.page.emulateMedia({ reducedMotion: "no-preference" });
 		w.model.release("slowstart");
 		await expect(w.page.getByText("Started late.", { exact: true })).toBeVisible({ timeout: T });
 
-		// Work with no plan: the folded row is the working row.
+		// Work of two steps with no plan: the folded row is the working row. (A single step is its own row.)
 		await newConversation(w);
 		await send(w, "noplan please");
 		await expect(w.page.locator(".live-mark")).toBeVisible({ timeout: T });
@@ -406,7 +418,7 @@ flow(
 		near(m.liveMark.w, 14, "the live mark is 14 wide");
 		assert.equal(m.chevronColor, m.muted, "the chevron is muted");
 		assert.equal(m.elapsedColor, m.muted, "the time is muted");
-		assert.equal(m.labelColor, m.muted, "and the label");
+		shimmers(m.labelColor, m.labelPaint, m.muted, "the line's words");
 		assert.equal(m.planBox, null, "no plan, no box");
 		w.model.release("noplan");
 		await expect(w.page.getByText("Done without a plan.", { exact: true })).toBeVisible({ timeout: T });
@@ -561,6 +573,7 @@ flow(
 				nestedGap: nestedItems[0].getBoundingClientRect().top - lineBottom(parent),
 				nestedPitch: nestedItems[1].getBoundingClientRect().top - nestedItems[0].getBoundingClientRect().bottom,
 				nestedMarker: nestedItems[0].getBoundingClientRect().left + Number.parseFloat(getComputedStyle(nestedItems[0], "::before").left) - parent.getBoundingClientRect().left,
+				nestedText: nestedItems[0].getBoundingClientRect().left - parent.getBoundingClientRect().left,
 				afterNested: numbers.getBoundingClientRect().top - bullets.getBoundingClientRect().bottom,
 				lastGap: last.getBoundingClientRect().top - numbers.getBoundingClientRect().bottom,
 			};
@@ -573,7 +586,8 @@ flow(
 		assert.equal(m.secondNumber, m.numberContent);
 		near(m.nestedGap, 4, "a nested list is one item gap under its parent's last line");
 		near(m.nestedPitch, 4, "its items are 4 apart");
-		near(m.nestedMarker, 0, "its markers start where the parent's text starts (the parent's text is 0 right of its own box)");
+		near(m.nestedMarker, 13, "its markers sit 13 in from the parent's text, as the first level's do from the prose");
+		near(m.nestedText, 37, "and its text starts 37 in from the parent's, as far again as the first level");
 		near(m.afterNested, 12, "the next list is 12 under the nested one");
 		near(m.lastGap, 12, "lists are 12 apart");
 	},

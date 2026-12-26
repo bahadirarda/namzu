@@ -1,7 +1,8 @@
-// Messages typed while a reply runs are drawn at the end of the conversation as bubbles: one each in the order
-// they will be used, with Send now (and Edit / Remove where the message can still be taken back) under it, an
-// inline editor, and a message becomes an ordinary bubble the moment the model receives it. Nothing is drawn in
-// or above the message box. Real Electron app, real CLI host, scripted provider. No paid model.
+// Messages typed while a reply runs wait as one-line rows on a card on top of the message box, not in the
+// conversation: one each in the order they will be used, with Send now (and Edit / Remove where the message can
+// still be taken back) on its line, an inline editor, and a message becomes an ordinary bubble the moment the
+// model receives it. A message sent while the model is writing is read at once, so the flows that need one still
+// waiting hold the reply at a running subagent. Real Electron app, real CLI host, scripted provider. No paid model.
 // Run: pnpm --filter @namzu/desktop build && cd packages/desktop && xvfb-run -a node --test e2e/ux-pending-messages.test.mjs
 // Pictures go to $NAMZU_E2E_SHOTS when set.
 import assert from "node:assert/strict";
@@ -26,12 +27,22 @@ async function shot(w, name) {
 	await w.page.screenshot({ path: join(SHOTS, `${name}.png`) });
 }
 
-function flow(name, body) {
+/** The first reply, held before the model has answered: a message sent into it would be read at once. */
+const HELD_AT_THE_MODEL = [{ tool: "bash", args: { command: "echo birinci" }, hold: "h" }, { text: "Ilk cevap." }];
+/** The first reply, held while its subagent works: a message sent into it waits for the next step. */
+const HELD_AT_A_SUBAGENT = [
+	{ tool: "Agent", args: { description: "Wait for the fixture", prompt: "Wait for the fixture.", subagent_type: "explore", run_in_background: false } },
+	{ text: "Ilk cevap." },
+];
+const childAsked = (request) => (request.messages ?? []).some((m) => m.role === "user" && flat(m.content).includes("Wait for the fixture."));
+
+function flow(name, body, first = HELD_AT_THE_MODEL) {
 	test(name, { timeout: 280000 }, async () => {
 		const world = await createWorld({
 			rules: [
+				{ match: /^Wait for the fixture/, steps: [{ hold: "h", text: "The fixture is here." }] },
 				// The first message of a conversation carries a "[Sent at ...]" line before it, so this rule is not anchored.
-				{ match: /ilk-mesaj/, steps: [{ tool: "bash", args: { command: "echo birinci" }, hold: "h" }, { text: "Ilk cevap." }] },
+				{ match: /ilk-mesaj/, steps: first },
 				{ match: /^ikinci/, steps: [{ text: "Ikinci cevap." }] },
 				{ match: /^ucuncu/, steps: [{ text: "Ucuncu cevap." }] },
 				{ match: /^dorduncu/, steps: [{ text: "Dorduncu cevap." }] },
@@ -51,7 +62,10 @@ function flow(name, body) {
 			await world.page.getByRole("alertdialog", { name: "Allow Namzu full access?" }).getByRole("button", { name: "Enable full access" }).click();
 			await expect(world.page.getByRole("button", { name: /Permissions: Full access/ })).toBeVisible({ timeout: T });
 			await send(world, "ilk-mesaj");
-			await expect.poll(() => world.model.requests.length, { timeout: T }).toBeGreaterThanOrEqual(1);
+			// The reply is under way, and where it is to wait at a subagent the subagent has asked the model.
+			await expect
+				.poll(() => (first === HELD_AT_A_SUBAGENT ? world.model.requests.some(childAsked) : world.model.requests.length >= 1), { timeout: T })
+				.toBe(true);
 			await body(world);
 			failed = false;
 		} finally {
@@ -76,24 +90,21 @@ async function hold(w, text) {
 	await expect(box(w)).toHaveValue("", { timeout: T });
 }
 
-flow("a message typed while working waits as a bubble at the end of the conversation", async (w) => {
+flow("a message typed while working waits as a row on top of the message box", async (w) => {
 	await expect(w.page.locator("[data-pending-tail]")).toHaveCount(0);
 	await steer(w, "ikinci-mesaj");
 	await expect(rows(w)).toHaveCount(1);
 	await expect(rows(w).first()).toContainText("Sending to this reply");
-	// It is in the conversation, after the first message, above the working row; nothing is in the composer.
-	// A message rises a few pixels into its place as it arrives, so it is measured once it has arrived.
+	// It is on a card on top of the message box, under the first message, and not in the conversation. A row
+	// rises a few pixels into its place as it arrives, so it is measured once it has arrived.
 	await rows(w).first().evaluate((el) => Promise.allSettled(el.getAnimations().map((animation) => animation.finished)));
 	const layout = await w.page.evaluate(() => {
-		const bubble = document.querySelector("[data-pending-message-id]").getBoundingClientRect();
-		const body = document.querySelector(".conversation-body").getBoundingClientRect();
-		const first = [...document.querySelectorAll("[data-message-role=user]:not([data-pending-message-id])")].at(-1).getBoundingClientRect();
-		const working = document.querySelector("[data-transcript-phase]")?.getBoundingClientRect();
-		const host = document.querySelector("[data-slot=composer-host]").getBoundingClientRect();
-		return { inBody: bubble.left >= body.left - 1 && bubble.right <= body.right + 1, belowFirst: bubble.top >= first.bottom - 1, aboveWorking: working ? bubble.bottom <= working.top + 1 : true, aboveComposer: bubble.bottom <= host.top + 1, trayInComposer: !!document.querySelector("[data-slot=composer-shell] [data-pending-tail]") };
+		const card = document.querySelector("[data-pending-tail]").getBoundingClientRect();
+		const first = [...document.querySelectorAll(".normal-transcript [data-message-role=user]")].at(-1).getBoundingClientRect();
+		const shell = document.querySelector("[data-slot=composer-shell]").getBoundingClientRect();
+		return { inTranscript: !!document.querySelector(".normal-transcript [data-pending-message-id]"), belowFirst: card.top >= first.bottom - 1, onTheBox: Math.abs(card.bottom - shell.top) <= 2 };
 	});
-	assert.deepEqual(layout, { inBody: true, belowFirst: true, aboveWorking: true, aboveComposer: true, trayInComposer: false });
-	await expect(w.page.locator("[data-composer-tray]")).toHaveCount(0);
+	assert.deepEqual(layout, { inTranscript: false, belowFirst: true, onTheBox: true });
 	// A message already going into the reply has nothing to press (Send now is for the ones that wait for its end).
 	await expect(rows(w).first().getByRole("button", { name: /^Send now/ })).toHaveCount(0);
 	await shot(w, "pending-1-message");
@@ -109,7 +120,7 @@ flow("a message typed while working waits as a bubble at the end of the conversa
 	await expect(rows(w).first().getByRole("button", { name: /^Edit/ })).toHaveCount(0);
 	await expect(rows(w).first().getByRole("button", { name: /^Remove/ })).toHaveCount(0);
 	await expect(rows(w).first().getByRole("button", { name: /^Send now/ })).toHaveCount(0);
-});
+}, HELD_AT_A_SUBAGENT);
 
 flow("up in an empty composer edits the newest waiting message in place, keeping its order", async (w) => {
 	await hold(w, "ucuncu-mesaj");
@@ -166,4 +177,4 @@ flow("a message stops waiting when the model receives it, and then is a normal m
 	await expect(w.page.locator("[data-message-role=user]", { hasText: "ucuncu-mesaj" })).toHaveCount(1);
 	const order = w.model.requests.map((r) => typed(r)).filter((t) => t.length).map((t) => t.join("|"));
 	console.log("REQUESTS", JSON.stringify(order));
-});
+}, HELD_AT_A_SUBAGENT);

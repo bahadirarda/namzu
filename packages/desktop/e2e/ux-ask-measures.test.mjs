@@ -3,7 +3,7 @@
 // has a row of its own 10 under the band (43 high, 8 corners, mono 13/20, text 16 in); the preview is a framed
 // block 16 under it (1px edge, 8 corners, rows 20 high, 6 of air above the first row and under the last, line
 // numbers ending 28 in, the code starting 50 in, a 6px bar on each changed row, tints at 22 percent of the diff
-// colours); a note says what the lasting yes also covers, 12 under the block, and the footer is 24 under that note with buttons 28 high and 16 apart, 16 from the card's right and bottom
+// colours); a note says, at 14/20, what the lasting yes also covers, 12 under the block, and the footer is 24 under that note with buttons 28 high and 16 apart, 16 from the card's right and bottom
 // edges, Deny a quiet fill in the text colour, the lasting yes a split control, Allow once the lime button, and
 // the bound keys drawn as small chips. A command of one line has the path-style row and no block. Every
 // vertical position is relative to a neighbour. Scripted model, no paid call.
@@ -154,11 +154,11 @@ test("the approval card is on the measured numbers: padding, question, path line
 		assert.equal(m.addFill, m.expectAdd, "an added row is tinted at 22 percent of the addition colour");
 		assert.equal(m.removeFill, m.expectRemove, "a removed row at 22 percent of the deletion colour");
 		// 12 under the block, one note says what the lasting yes also covers: it is wider than the edit on screen.
-		await expect(card.locator(".approval-lasting")).toHaveText("“Allow all file edits” also lets Namzu delete, move and copy files in this project by command, without asking.");
+		await expect(card.locator(".approval-lasting")).toHaveText("“Allow all file edits” also lets Namzu delete and copy files in this project by command, without asking.");
 		// The footer: 24 under that note; buttons 28 high, 8 corners, 13 px weight 500, 16 apart, 16 from the edges.
 		assert.deepEqual(
 			{ blockToNote: m.note.y - m.block.bottom, note: m.note.h, noteToFooter: m.footer.y - m.note.bottom },
-			{ blockToNote: 12, note: 32, noteToFooter: 24 },
+			{ blockToNote: 12, note: 40, noteToFooter: 24 },
 			"the note is 12 under the block and the footer 24 under the note",
 		);
 		for (const [name, b] of [["Deny", m.reject], ["Allow once", m.accept], ["the lasting yes", m.split]]) assert.equal(b.h, 28, `${name} is 28 high`);

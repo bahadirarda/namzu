@@ -117,7 +117,7 @@ test("a project with no folder: created by name, chat in it, still there after a
 		// Project settings, Environment, says there is none and is where one is given: the consent opens for
 		// the folder picked, and Cancel gives nothing.
 		await w.page.getByRole("button", { name: /^Open Garden/ }).first().click({ button: "right" });
-		await w.page.getByRole("menuitem", { name: "Project settings" }).click();
+		await w.page.getByRole("menuitem", { name: "Edit", exact: true }).click();
 		const settings = w.page.locator("[data-project-settings]");
 		await settings.getByRole("navigation", { name: "Project settings sections" }).getByRole("button", { name: "Environment" }).click();
 		await expect(settings.locator("[data-project-environment]")).toBeVisible({ timeout: T });
@@ -173,7 +173,7 @@ test("an older install migrates: the folder project opens with its folder, proje
 		await w.page.getByRole("button", { name: /^Open project/ }).first().click();
 		// Its folder is listed in Project settings, Environment, as the one new conversations work in.
 		await w.page.getByRole("button", { name: /^Open project/ }).first().click({ button: "right" });
-		await w.page.getByRole("menuitem", { name: "Project settings" }).click();
+		await w.page.getByRole("menuitem", { name: "Edit", exact: true }).click();
 		const settings = w.page.locator("[data-project-settings]");
 		await settings.getByRole("navigation", { name: "Project settings sections" }).getByRole("button", { name: "Environment" }).click();
 		const folders = settings.locator(".project-folders li");

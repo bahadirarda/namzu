@@ -330,6 +330,7 @@ const ownBrowsers = (rows) =>
 
 const card = (w) =>
 	w.page.getByRole("region", { name: "Namzu is waiting for you" });
+/** The site question of the engine's own browser; the pane asks none for a page this computer serves. */
 const accept = async (w) => {
 	await w.page
 		.getByRole("button", { name: "Allow once", exact: true })
@@ -407,7 +408,6 @@ chain(
 	}),
 	async (w, fixture) => {
 		await send(w, "read the shop page");
-		await accept(w);
 		// Held before the last answer: the tool calls are done and the tab is at rest.
 		await expect
 			.poll(() => w.model.requests.length, { timeout: T })
@@ -514,11 +514,11 @@ chain(
 	}),
 	async (w, fixture) => {
 		await send(w, "open the login page");
-		await accept(w);
 		await expect(card(w)).toBeVisible({ timeout: T });
 		await expect(card(w)).toContainText(
 			`Sign in to ${fixture.host} in the Browser pane, then choose Continue.`,
 		);
+		await expect(w.page.getByRole("button", { name: "Allow once", exact: true })).toHaveCount(0);
 		assert.equal(
 			await card(w)
 				.getByText(/namzu browser login|terminal|browser window Namzu opened/i)

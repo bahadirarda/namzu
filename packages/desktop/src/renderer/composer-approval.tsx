@@ -999,7 +999,7 @@ export function ComposerApproval({
 				{offer?.kind === 'edits' && !editing && (
 					<div className="approval-lasting">
 						<p>
-							“{allowLabel}” also lets Namzu delete, move and copy files in this project by command,
+							“{allowLabel}” also lets Namzu delete and copy files in this project by command,
 							without asking.
 						</p>
 					</div>

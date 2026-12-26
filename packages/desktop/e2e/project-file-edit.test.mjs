@@ -30,8 +30,26 @@ test("edit project text, resolve disk changes, and keep drafts across conversati
 
 		await page.locator('[data-pane-button="files"]').click();
 		await pane.locator('.file-tree-row[title="a.txt"]').click();
+		// Auto save is on from the start: what is typed is written once the typing pauses, and editing goes on.
 		await edit.click();
 		await expect(editor).toHaveValue("original");
+		await editor.fill("saved by itself");
+		await expect.poll(() => readFileSync(source, "utf8"), { timeout: 30000 }).toBe("saved by itself");
+		await expect(editor).toHaveValue("saved by itself");
+		await pane.getByRole("button", { name: "Preview", exact: true }).click();
+		await expect(file.getByText("saved by itself")).toBeVisible();
+
+		// The rest is the editor that writes only when told, with Auto save off in the panel's menu.
+		await pane.getByRole("button", { name: "More options" }).click();
+		const autoSave = page.getByRole("menuitemcheckbox", { name: "Auto save" });
+		await expect(autoSave).toHaveAttribute("aria-checked", "true");
+		await autoSave.click();
+		await expect(autoSave).toHaveAttribute("aria-checked", "false");
+		await page.keyboard.press("Escape");
+		await expect(autoSave).toHaveCount(0);
+
+		await edit.click();
+		await expect(editor).toHaveValue("saved by itself");
 		await editor.fill("saved by shortcut");
 		await editor.press("ControlOrMeta+s");
 		await expect(file.getByText("saved by shortcut")).toBeVisible();

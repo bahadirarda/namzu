@@ -1,6 +1,6 @@
-// The Recents heading carries one quiet button that switches the section to the archived
-// conversations and back: the heading text and the button's tooltip change, an archived row offers
-// Restore and nothing else, and the button sits on the Projects "+" button's right edge.
+// The Recents heading carries one quiet "Group and sort" button whose menu switches the section to the
+// archived conversations and back: the heading text changes and the button is marked, an archived row
+// offers Restore, and the button sits on the Projects "+" button's right edge.
 // Scripted model, no paid call, no owner data.
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test e2e/ux-sidebar-archive-toggle.test.mjs
 import assert from "node:assert/strict";
@@ -8,7 +8,7 @@ import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { createWorld, dispose, expect, launch, openProject, send } from "./harness.mjs";
+import { backToRecents, createWorld, dispose, expect, launch, openArchived, openProject, send } from "./harness.mjs";
 
 const T = 60000;
 const CHATS = [
@@ -54,6 +54,7 @@ async function twoChats(w) {
 const tip = (w, text) =>
 	w.page.locator('[data-slot="tooltip-popup"]', { hasText: text });
 const section = (w) => w.page.locator(".sidebar-recents");
+const groupSort = (w) => section(w).getByRole("button", { name: "Group and sort" });
 const heading = (w) => section(w).locator(".sidebar-recents-label");
 const archivedRow = (w, title) =>
 	w.page.locator("li[data-thread-item][data-archived-row]", { hasText: title });
@@ -64,7 +65,7 @@ const tabNamed = (w, title) =>
 	w.page.locator(".conversation-tab", { has: w.page.locator(`.fitted-title[title="${title}"]`) });
 
 flow(
-	"the Recents heading switches to the archived conversations and back",
+	"the Recents heading's menu switches to the archived conversations and back",
 	{ rules: CHATS },
 	async (w) => {
 		await twoChats(w);
@@ -83,35 +84,22 @@ flow(
 		const recentRows = section(w).locator("li[data-thread-item]");
 		await expect(recentRows).toHaveCount(1, { timeout: T });
 		await expect(recentRows).toContainText("beta chat");
-		const toggle = section(w).getByRole("button", { name: "Show archived conversations" });
-		await expect(toggle).toHaveAttribute("aria-pressed", "false");
-		await toggle.hover();
-		await expect(tip(w, "Show archived conversations")).toBeVisible({
-			timeout: T,
-		});
+		await expect(groupSort(w)).not.toHaveAttribute("data-changed", "true");
 
 		// The button ends where the Projects "+" button ends.
 		const edge = await w.page.evaluate(() => {
 			const right = (selector) => document.querySelector(selector)?.getBoundingClientRect().right;
-			return { toggle: right(".sidebar-archive-toggle"), add: right(".sidebar-add-project") };
+			return { toggle: right(".sidebar-group-sort-trigger"), add: right(".sidebar-add-project") };
 		});
 		assert.ok(edge.toggle !== undefined && edge.add !== undefined, "both buttons were measured");
 		assert.ok(
 			Math.abs(edge.toggle - edge.add) <= 1,
-			`archive button right edge ${edge.toggle} matches the + button's ${edge.add}`,
+			`the Group and sort button's right edge ${edge.toggle} matches the + button's ${edge.add}`,
 		);
 
-		// Switch: heading, button, tooltip and list all change.
-		await toggle.click();
-		await expect(heading(w)).toHaveText("Archived", { timeout: T });
-		const back = section(w).getByRole("button", { name: "Back to recents" });
-		await expect(back).toHaveAttribute("aria-pressed", "true");
-		// A press closes the tooltip; it opens again when the pointer arrives afresh.
-		await w.page.mouse.move(700, 400);
-		await back.hover();
-		await expect(tip(w, "Back to recents")).toBeVisible({
-			timeout: T,
-		});
+		// Switch: the heading, the button's mark and the list all change.
+		await openArchived(w);
+		await expect(groupSort(w)).toHaveAttribute("data-changed", "true");
 		const archived = archivedRow(w, "alpha chat");
 		await expect(archived).toHaveCount(1, { timeout: T });
 		await expect(archived.locator(".conversation-row-project")).toHaveText("project");
@@ -122,15 +110,18 @@ flow(
 			.evaluate((el) => getComputedStyle(el).cursor);
 		assert.notEqual(cursor, "pointer");
 
-		// The keyboard toggles it: Enter and Space both, with the button focused.
-		await back.focus();
-		await expect(back).toBeFocused();
-		await w.page.keyboard.press("Enter");
-		await expect(heading(w)).toHaveText("Recents", { timeout: T });
-		const again = section(w).getByRole("button", { name: "Show archived conversations" });
-		await again.focus();
-		await w.page.keyboard.press("Space");
-		await expect(heading(w)).toHaveText("Archived", { timeout: T });
+		// The keyboard works the same button: Enter opens the menu and goes back, Space opens it and returns.
+		const menu = w.page.getByRole("menu", { name: "Group and sort" });
+		for (const [key, choice, shown] of [["Enter", "All", "Recents"], ["Space", "Archived", "Archived"]]) {
+			await groupSort(w).focus();
+			await expect(groupSort(w)).toBeFocused();
+			await w.page.keyboard.press(key);
+			await menu.getByRole("menuitemradio", { name: choice, exact: true }).focus();
+			await w.page.keyboard.press(key);
+			await expect(heading(w)).toHaveText(shown, { timeout: T });
+			await w.page.keyboard.press("Escape");
+			await expect(menu).toHaveCount(0);
+		}
 		await expect(archivedRow(w, "alpha chat")).toHaveCount(1, { timeout: T });
 
 		// Restore is the row's one action, with its own tooltip.
@@ -147,8 +138,7 @@ flow(
 
 		// Nothing is archived any more: the section stays, and Recents lists both conversations, which their project lists
 		// too.
-		await back.click();
-		await expect(heading(w)).toHaveText("Recents", { timeout: T });
+		await backToRecents(w);
 		await expect(recentRows).toHaveCount(2, { timeout: T });
 		await expect(recentRows.filter({ hasText: "alpha chat" })).toHaveCount(1);
 		await expect(recentRows.filter({ hasText: "beta chat" })).toHaveCount(1);
@@ -214,9 +204,7 @@ flow(
 		writeFileSync(file, JSON.stringify(saved));
 		await launch(w);
 		// Nothing is in Recents and nothing is remembered: only the archive can bring the section.
-		await expect(
-			section(w).getByRole("button", { name: "Show archived conversations" }),
-		).toBeVisible({ timeout: T });
+		await expect(groupSort(w)).toBeVisible({ timeout: T });
 	},
 );
 
@@ -239,7 +227,7 @@ flow(
 		await archiveRow("beta chat");
 		await expect(notice(/^2 conversations archived\./)).toBeVisible({ timeout: T });
 
-		await section(w).getByRole("button", { name: "Show archived conversations" }).click();
+		await openArchived(w);
 		await expect(archivedRow(w, "alpha chat")).toHaveCount(1, { timeout: T });
 		await archivedRow(w, "alpha chat").hover();
 		await archivedRow(w, "alpha chat").getByRole("button", { name: "Restore alpha chat" }).click();
@@ -254,17 +242,17 @@ flow(
 		await expect(projectRow(w, "beta chat")).toHaveCount(1, { timeout: T });
 		await expect(projectRow(w, "alpha chat")).toHaveCount(1);
 		await expect(w.page.getByText(/conversations? archived\./)).toHaveCount(0, { timeout: T });
-		await section(w).getByRole("button", { name: "Back to recents" }).click();
+		await backToRecents(w);
 
 		// Archive again and restore it: nothing is left to undo, so the notice goes away, and the next
 		// archive starts a count of one.
 		await archiveRow("alpha chat");
 		await expect(notice(/^Conversation archived\./)).toBeVisible({ timeout: T });
-		await section(w).getByRole("button", { name: "Show archived conversations" }).click();
+		await openArchived(w);
 		await archivedRow(w, "alpha chat").hover();
 		await archivedRow(w, "alpha chat").getByRole("button", { name: "Restore alpha chat" }).click();
 		await expect(w.page.getByText(/conversations? archived\./)).toHaveCount(0, { timeout: T });
-		await section(w).getByRole("button", { name: "Back to recents" }).click();
+		await backToRecents(w);
 		await archiveRow("alpha chat");
 		await expect(notice(/^Conversation archived\./)).toBeVisible({ timeout: T });
 		await expect(w.page.getByText(/^[0-9]+ conversations archived\./)).toHaveCount(0);
@@ -355,11 +343,11 @@ for (const restart of [false, true]) {
 			if (restart) {
 				await w.app.close();
 				await launch(w);
-				await section(w).getByRole("button", { name: "Show archived conversations" }).click({ timeout: T });
+				await openArchived(w);
 				const archived = archivedRow(w, "alpha chat");
 				await archived.hover();
 				await archived.getByRole("button", { name: "Restore alpha chat" }).click();
-				await section(w).getByRole("button", { name: "Back to recents" }).click();
+				await backToRecents(w);
 			} else {
 				await w.page.getByRole("button", { name: "Undo", exact: true }).click();
 			}
@@ -394,7 +382,7 @@ flow(
 				await w.page.getByRole("menuitem", { name: "Pin", exact: true }).click();
 				// A pinned conversation is listed under Pinned only, no longer also under its project.
 				await expect(projectRow(w, "alpha chat")).toHaveCount(0, { timeout: T });
-				await expect(section(w).locator("li[data-thread-item]", { hasText: "alpha chat" })).toHaveCount(1);
+				await expect(w.page.locator(".sidebar-pinned li[data-thread-item]", { hasText: "alpha chat" })).toHaveCount(1);
 			}
 			if (word === "draft") await composer(w).fill(localDraft);
 		}

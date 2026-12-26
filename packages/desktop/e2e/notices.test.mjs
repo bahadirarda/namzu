@@ -1,4 +1,5 @@
-// The system notification for a conversation that needs an answer, a reply that stopped with an
+// The system notification for a conversation that needs an answer (it names what is asked and can be
+// answered there), a reply that stopped with an
 // error and a reply that finished, in the real Electron app with the real CLI host and a scripted
 // model. Electron's Notification is not drawn here: with NAMZU_E2E_NOTICES=1 main records what it
 // would have shown in globalThis.__namzuNotices and lets a test click one, so the test asserts on the
@@ -48,7 +49,7 @@ const click = (w, index) => w.app.evaluate((_e, i) => globalThis.__namzuNoticeCl
 const card = (w) => w.page.getByRole("region", { name: "Permission to act" });
 
 test(
-	"each event shows one payload with the project name, a fixed sentence or the finished reply's first line, only while unfocused, and a click opens the conversation",
+	"each event shows one payload with the project name and what is asked, a fixed sentence or the finished reply's first line, only while unfocused, and a click opens the conversation",
 	{ timeout: 240000 },
 	async () => {
 		const world = await createWorld({
@@ -70,7 +71,7 @@ test(
 			await launch(world);
 			await openProjectHome(world);
 			const project = basename(world.project);
-			const sentences = ["A conversation needs your answer", "Finished", "Stopped with an error"];
+			const failedSentence = "Stopped with an error";
 			const settled = async (count) => {
 				await expect.poll(async () => (await notices(world)).length, { timeout: T }).toBe(count);
 				return notices(world);
@@ -81,7 +82,13 @@ test(
 			await send(world, "Please write the secret file");
 			await expect(card(world)).toBeVisible({ timeout: T });
 			let seen = await settled(1);
-			assert.deepEqual(seen[0], { title: project, body: sentences[0], silent: false });
+			// The line says the whole request, so it carries the two answers.
+			assert.deepEqual(seen[0], {
+				title: project,
+				body: "Allow Namzu to write secret-plans.txt?",
+				silent: false,
+				actions: ["Allow once", "Deny"],
+			});
 			await shot(world, "needs-you-waiting");
 
 			// 2. A click focuses the window and opens that conversation, even from another tab.
@@ -112,7 +119,7 @@ test(
 			await setFocus(world, false);
 			await send(world, "please go wrong");
 			seen = await settled(2);
-			assert.deepEqual(seen[1], { title: project, body: sentences[2], silent: false });
+			assert.deepEqual(seen[1], { title: project, body: failedSentence, silent: false });
 
 			// 5. A turn that ran for a while and finished.
 			await send(world, "this will take a while");
@@ -122,11 +129,15 @@ test(
 			// A finished reply is previewed: its first 80 characters, on one line.
 			assert.deepEqual(seen[2], { title: project, body: "That took a while.", silent: false });
 
-			// The needs-answer and failure notices carry a fixed sentence and nothing from the conversation.
-			const fixed = JSON.stringify([seen[0], seen[1]]);
+			// The needs-answer notice names the file and nothing of what would be written to it; the failure
+			// notice carries a fixed sentence and nothing from the conversation.
+			const asked = JSON.stringify(seen[0]);
+			for (const word of ["launch", "codes", "Incorrect API key", "while"])
+				assert.ok(!asked.includes(word), `no "${word}" in a needs-answer payload`);
+			const failure = JSON.stringify(seen[1]);
 			for (const word of ["secret", "plans", "launch", "write", "Incorrect API key", "while"])
-				assert.ok(!fixed.includes(word), `no "${word}" in a needs-answer or failure payload`);
-			for (const item of seen) assert.deepEqual(Object.keys(item).sort(), ["body", "silent", "title"]);
+				assert.ok(!failure.includes(word), `no "${word}" in a failure payload`);
+			for (const item of seen.slice(1)) assert.deepEqual(Object.keys(item).sort(), ["body", "silent", "title"]);
 			assert.deepEqual(world.faults, [], "the renderer raised no uncaught errors");
 			failed = false;
 		} finally {

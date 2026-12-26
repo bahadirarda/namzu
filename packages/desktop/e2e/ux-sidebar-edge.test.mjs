@@ -1,6 +1,7 @@
-// The sidebar is open attached to the left edge (or, in a window too narrow for it beside the content,
-// an overlay that starts at the rail's right edge), never offset into the main area; closed it is gone;
-// the toggle always matches what is drawn; the state survives a resize. Measured at several widths.
+// The sidebar is open attached to the window's left edge (or, in a window too narrow for it beside the
+// content, a drawer at that edge), never offset into the main area; closed it takes no room and only comes
+// over the page while the pointer rests at the left edge; the toggle always matches what is drawn; the
+// state survives a resize. Measured at several widths.
 // Scripted model, no paid call, no owner data.
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test --test-concurrency=1 e2e/ux-sidebar-edge.test.mjs
 import assert from "node:assert/strict";
@@ -12,7 +13,6 @@ import { createWorld, dispose, expect, launch, openProject, picture, pictureDir 
 
 const T = 60000;
 const SHOTS = resolve(pictureDir(process.env.SHOTS, join(tmpdir(), "ux-sidebar-edge")));
-const RAIL = 48;
 const WIDTHS = [1280, 1000, 900, 760, 600];
 
 async function size(w, width, height = 820) {
@@ -42,7 +42,7 @@ const settled = (w) =>
 				.map((a) => a.finished.catch(() => {})),
 		),
 	);
-/** What is drawn: the sidebar's visible box, the rail's, the content's left edge. */
+/** What is drawn: the sidebar's visible box and the content's left edge. */
 const read = (w) =>
 	w.page.evaluate(() => {
 		const box = (s) => {
@@ -63,7 +63,6 @@ const read = (w) =>
 		};
 		return {
 			sidebar: box("[data-app-sidebar]"),
-			rail: box(".navigation-rail"),
 			content: box(".workspace"),
 			collapsed: document
 				.querySelector(".app")
@@ -94,12 +93,7 @@ function check(label, s, wantOpen) {
 		return;
 	}
 	assert.equal(s.sidebar.shown, true, `${label}: the sidebar is drawn`);
-	const edge = s.narrow ? RAIL : s.rail?.shown ? s.rail.right : 0;
-	assert.equal(
-		s.sidebar.x,
-		edge,
-		`${label}: the sidebar starts at ${edge} (${s.narrow ? "the rail's edge" : "the window's edge"})`,
-	);
+	assert.equal(s.sidebar.x, 0, `${label}: the sidebar starts at the window's edge`);
 	assert.ok(
 		s.sidebar.w > 0 && s.sidebar.w <= 288,
 		`${label}: the sidebar is at most 288 wide`,
@@ -119,7 +113,7 @@ function check(label, s, wantOpen) {
 
 for (const width of WIDTHS) {
 	test(
-		`sidebar edge at ${width}: open, closed, hover, and the rail`,
+		`sidebar edge at ${width}: open, closed and hover`,
 		{ timeout: 280000 },
 		async () => {
 			const w = await createWorld({ rules: [], tabs: "hidden" });
@@ -143,9 +137,22 @@ for (const width of WIDTHS) {
 					s = await read(w);
 					check(`${width} round ${round} after first click`, s, narrow);
 					await shot(w, `${width}-after-toggle-${round}-a`);
-					// Hover the rail and leave it.
-					await w.page.mouse.move(10, 400);
-					await settled(w);
+					// Rest at the left edge and go on: a closed sidebar comes over the page and leaves again, the
+					// page keeping its room; an open drawer stays as it is.
+					await w.page.mouse.move(width - 20, 400);
+					await w.page.mouse.move(8, 400);
+					if (!narrow) {
+						const sidebar = w.page.locator("#namzu-sidebar");
+						await expect(sidebar).toHaveClass(/(^| )peek( |$)/, { timeout: T });
+						await settled(w);
+						s = await read(w);
+						assert.equal(s.sidebar.shown, true, `${width}: the closed sidebar comes over the page`);
+						assert.equal(s.sidebar.x, 0, `${width}: it comes from the window's edge`);
+						assert.equal(s.content.x, 0, `${width}: the page keeps its room`);
+						assert.equal(s.collapsed, "true", `${width}: it is not docked by this`);
+						await w.page.mouse.move(width - 20, 400);
+						await expect(sidebar).not.toHaveClass(/(^| )peek( |$)/, { timeout: T });
+					}
 					await w.page.mouse.move(width - 20, 400);
 					await settled(w);
 					s = await read(w);

@@ -76,7 +76,7 @@ flow("hovering the project row shows its card, with the conversation count, fold
 	await expect(card(w)).toBeVisible();
 });
 
-flow("the menu lists Pin, Edit, Project settings, Open, Archive conversations and Remove, each key picks its item", async (w) => {
+flow("the menu lists Pin, Edit, Open, Archive conversations and Remove, each key picks its item", async (w) => {
 	await twoChats(w);
 	await openMenu(w);
 	const items = await menu(w).getByRole("menuitem").allInnerTexts();
@@ -85,12 +85,10 @@ flow("the menu lists Pin, Edit, Project settings, Open, Archive conversations an
 		[
 			"Pin",
 			"Edit",
-			"Project settings",
 			// Named after the computer's own file manager.
 			{ darwin: "Reveal in Finder", win32: "Open in File Explorer" }[process.platform] ?? "Open in File Manager",
 			"Archive conversations",
 			"Archived conversations",
-			"Restart engine",
 			"Remove project…",
 		],
 	);

@@ -77,7 +77,7 @@ async function createFolderless(w, name) {
 /** Project settings, Environment, from the project's row: the one place its folders are listed. */
 async function openEnvironment(w) {
 	await w.page.locator("[data-project-group]").first().getByRole("button", { name: /^Open / }).first().click({ button: "right" });
-	await w.page.getByRole("menuitem", { name: "Project settings" }).click();
+	await w.page.getByRole("menuitem", { name: "Edit", exact: true }).click();
 	const settings = w.page.locator("[data-project-settings]");
 	await settings.getByRole("navigation", { name: "Project settings sections" }).getByRole("button", { name: "Environment" }).click();
 	await expect(settings.locator("[data-project-environment]")).toBeVisible({ timeout: T });

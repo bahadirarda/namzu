@@ -99,6 +99,14 @@ async function openAppearance(w) {
 	});
 }
 
+/** Picks a choice of "Interface font", a drop-down that opens the app's own list, by the choice's name. */
+async function pickFont(w, name) {
+	const font = w.page.getByRole("combobox", { name: "Interface font" });
+	await font.click();
+	await w.page.getByRole("option", { name }).click();
+	await expect(font).toHaveAttribute("aria-expanded", "false");
+}
+
 flow(
 	"the built app draws a reply, code and a sidebar row in the shipped faces, and the setting switches them",
 	{ rules, tabs: "hidden" },
@@ -222,11 +230,11 @@ flow(
 
 		// The setting: Appearance has "Interface font", and the system's fonts apply at once.
 		await openAppearance(w);
-		// The setting is a select (Namzu's own is the default); its values are "app" and "system".
+		// The setting is a drop-down of Namzu's own (the default) and the device's; closed, it says the choice.
 		const font = w.page.getByRole("combobox", { name: "Interface font" });
 		await expect(font).toBeVisible({ timeout: T });
-		await expect(font).toHaveValue("app");
-		await font.selectOption("system");
+		await expect(font).toHaveText("Namzu’s own");
+		await pickFont(w, /^Your device’s/);
 		await expect(w.page.locator("html")).toHaveAttribute("data-interface-font", "system");
 		const stacks = await w.page.evaluate(() => {
 			const root = getComputedStyle(document.documentElement);
@@ -257,7 +265,8 @@ flow(
 
 		// And back to the app's own, again without a restart.
 		await openAppearance(w);
-		await w.page.getByRole("combobox", { name: "Interface font" }).selectOption("app");
+		await expect(w.page.getByRole("combobox", { name: "Interface font" })).toHaveText("Your device’s");
+		await pickFont(w, /^Namzu’s own/);
 		await expect(w.page.locator("html")).not.toHaveAttribute("data-interface-font", /.+/);
 		assert.equal(
 			await w.page.evaluate(() => getComputedStyle(document.body).fontFamily.startsWith('Geist')),
@@ -312,7 +321,7 @@ flow("a terminal opens in the shipped mono, and the interface font setting leave
 	// The interface font setting does not touch the terminal.
 	await w.page.getByRole("button", { name: "Settings", exact: true }).click();
 	await w.page.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Appearance", exact: true }).click();
-	await w.page.getByRole("combobox", { name: "Interface font" }).selectOption("system");
+	await pickFont(w, /^Your device’s/);
 	await expect(w.page.locator("html")).toHaveAttribute("data-interface-font", "system");
 	const during = await w.page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--font-terminal").trim());
 	assert.match(during, /^"Geist Mono"/);
@@ -381,7 +390,7 @@ flow("the home heading is drawn in the serif face, the project's name too, and t
 
 	// "Your device's": the token resolves to a serif of the device.
 	await openAppearance(w);
-	await w.page.getByRole("combobox", { name: "Interface font" }).selectOption("system");
+	await pickFont(w, /^Your device’s/);
 	await expect(w.page.locator("html")).toHaveAttribute("data-interface-font", "system");
 	const token = await w.page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--font-brand").trim());
 	assert.doesNotMatch(token, /Geist/);

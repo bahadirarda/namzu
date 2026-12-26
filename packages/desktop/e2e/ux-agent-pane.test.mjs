@@ -351,9 +351,10 @@ test("a sign-in in the Browser pane says so, shows no terminal command, and Show
 		// A conversation of its own, beside the project's chat.
 		await openProjectHome(world);
 		await send(world, "open the login page");
-		await world.page.getByRole("button", { name: "Allow once", exact: true }).first().click({ timeout: T });
 		const card = world.page.getByRole("region", { name: "Namzu is waiting for you" });
 		await expect(card).toBeVisible({ timeout: T });
+		// A page this computer serves is opened without a site question.
+		await expect(world.page.getByRole("button", { name: "Allow once", exact: true })).toHaveCount(0);
 		await expect(card).toContainText(`Sign in to ${fixture.host} in the Browser pane, then choose Continue.`);
 		assert.equal(await card.getByText(/namzu browser login|terminal/i).count(), 0, "no terminal command");
 		await expect(card.getByRole("button", { name: /^Continue/ })).toBeEnabled();

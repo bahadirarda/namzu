@@ -172,7 +172,9 @@ test("Projects page: empty, create from the page and from the sidebar, search, s
 		// The card menu offers the project's own actions.
 		await w.page.locator('[data-project-card="' + (await cards(w).first().getAttribute("data-project-card")) + '"]').hover();
 		await w.page.getByRole("button", { name: "Actions for Harbor" }).click();
-		await expect(w.page.getByRole("menuitem", { name: /Project settings/ })).toBeVisible();
+		// Edit is the way to the project's settings.
+		await expect(w.page.getByRole("menuitem", { name: "Edit", exact: true })).toBeVisible();
+		await expect(w.page.getByRole("menuitem", { name: "Remove project…" })).toBeVisible();
 		await w.page.keyboard.press("Escape");
 
 		// A card opens the project.

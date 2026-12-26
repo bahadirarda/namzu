@@ -126,18 +126,20 @@ flow("a folder the person adds is used as it is and keeps its name on disk", {},
 	await consent.getByRole("button", { name: "Trust this folder" }).click();
 	await expect(w.page.locator("[data-project-group]").first()).toContainText("Notes", { timeout: T });
 	assert.equal(existsSync(join(w.osHome, "Namzu")), false, "no folder was made in Documents");
-	// The rename dialog says the folder keeps its name; the project is renamed, the folder is not.
+	// Edit opens Project settings, which says the folder keeps its name; the project is renamed, the folder is not.
 	const group = w.page.locator("[data-project-group]").first();
 	// The "..." shows while the project's own name line is hovered, not the group's middle (the pinned Overview row
 	// is part of the group now).
 	await group.locator(".sidebar-project-heading").hover();
 	await group.getByRole("button", { name: /^Actions for / }).click();
 	await w.page.getByRole("menuitem", { name: "Edit", exact: true }).click();
-	const rename = w.page.getByRole("dialog", { name: "Edit project" });
-	await expect(rename).toContainText("This folder is yours, so it keeps its name");
+	const rename = w.page.getByRole("dialog", { name: "Project settings" });
+	await expect(rename).toContainText("Your folder keeps its name, and an empty name shows it again.", { timeout: T });
 	await shot(w, "rename");
-	await rename.getByLabel("Project name").fill("Notes 2");
-	await rename.getByRole("button", { name: "Save" }).click();
+	await rename.getByLabel("Project name", { exact: true }).fill("Notes 2");
+	// There is no Save button: the name is saved as the field is left, and the dialog closes once it is.
+	await rename.getByRole("button", { name: "Close project settings" }).click();
+	await expect(rename).toHaveCount(0, { timeout: T });
 	await expect(group).toContainText("Notes 2", { timeout: T });
 	assert.equal(existsSync(mine), true);
 });

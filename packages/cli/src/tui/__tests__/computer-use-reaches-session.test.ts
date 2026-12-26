@@ -566,6 +566,8 @@ describe('computer use session reachability', () => {
 				'present_file',
 				// The built-in skills are loaded through it.
 				'skill',
+				// Writing to a moved command's input, where the shell has one.
+				...(process.platform === 'win32' ? [] : ['write_stdin']),
 				// The Pal tools are mounted but not sent: this owner has no Pals
 				// (see the Pal case below).
 			].sort(),
@@ -1015,7 +1017,12 @@ describe('computer use on the fast model', () => {
 				{ id: 'large', name: 'Large', reasoningEffortLevels: ['low'] },
 				{ id: 'test-mini', name: 'Small' },
 			])
-			if (failed) listModels.mockRejectedValueOnce(new Error('initial lookup failed'))
+			// The first lookup fails, and the one asked again never answers: a request that
+			// waited for it would never be drained.
+			if (failed)
+				listModels
+					.mockRejectedValueOnce(new Error('initial lookup failed'))
+					.mockImplementationOnce(() => new Promise<never>(() => {}))
 			const create = vi.spyOn(ProviderRegistry, 'create').mockImplementation(
 				() =>
 					({
@@ -1077,8 +1084,9 @@ describe('computer use on the fast model', () => {
 					expect(queriedCommandPrefix).toBeUndefined()
 					expect(queryToolNames).toEqual(['computer_use'])
 				}
-				// A failed effort lookup does not delay either request with a retry.
-				expect(listModels).toHaveBeenCalledTimes(1)
+				// A failed effort lookup is asked again with a later message, once, and no request
+				// waits for it.
+				expect(listModels).toHaveBeenCalledTimes(failed ? 2 : 1)
 				expect(decisionList).not.toHaveBeenCalled()
 				expect(run).not.toHaveBeenCalled()
 				expect(decisions.status().calls).toBe(0)

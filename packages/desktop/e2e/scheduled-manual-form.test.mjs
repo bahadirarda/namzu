@@ -39,6 +39,8 @@ async function audit(w) {
 		if (box.left < 0 || box.right > win.w || box.top < 0 || box.bottom > win.h + 1)
 			out.outside.push(`dialog ${JSON.stringify(box)}`);
 		for (const el of root.querySelectorAll("*")) {
+			// A drop-down keeps its value in a clipped one-pixel input that is not drawn.
+			if (el.matches('input[aria-hidden="true"]')) continue;
 			const r = el.getBoundingClientRect();
 			if (!r.width || !r.height) continue;
 			if (r.left < box.left - 1 || r.right > box.right + 1)
@@ -74,7 +76,8 @@ test("Set up manually: a one-time task is made on the default model and waits fo
 		await expect(dialog).toBeVisible({ timeout: T });
 		await dialog.getByLabel("Name", { exact: true }).fill("one time report");
 		await dialog.getByLabel("Instructions", { exact: true }).fill("Write a short report of what changed.");
-		await dialog.locator("label", { hasText: "Frequency" }).locator("select").selectOption("once");
+		await dialog.getByRole("combobox", { name: "Frequency" }).click();
+		await page.getByRole("option", { name: "Once", exact: true }).click();
 		await expect(dialog.getByLabel("Date", { exact: true })).toBeVisible();
 		await dialog.getByLabel("Date", { exact: true }).fill("2099-01-02");
 		await dialog.getByLabel("Time", { exact: true }).fill("09:30");

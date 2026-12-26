@@ -184,14 +184,16 @@ flow("Plugins and extensions are one list: the Extensions chip, the kind tag, th
 	await expect(settings(w).getByRole("heading", { name: /Filed Recorder/ }).first()).toBeVisible({ timeout: T });
 	await shoot(w, "3-extension-screen", ".settings-dialog");
 	await settings(w).getByRole("button", { name: "Back to Plugins" }).click();
-	// Settings, Plugins holds only the plugin settings: no list, no chips, a button to the page.
-	await expect(settings(w).getByRole("button", { name: "Manage plugins" })).toBeVisible({ timeout: T });
+	// Settings, Plugins holds only the plugin settings: no list, no chips.
+	await expect(settings(w).getByRole("heading", { level: 1, name: "Plugins" })).toBeVisible({ timeout: T });
 	await expect(settings(w).getByRole("searchbox", { name: "Search plugins" })).toHaveCount(0);
 	await expect(settings(w).getByRole("button", { name: "Open Filed Recorder", exact: true })).toHaveCount(0);
 	await shoot(w, "4-settings-plugins", ".settings-dialog");
 
 	// An extension that a plugin carries says so where it is removed; its screen still opens in Settings.
-	await settings(w).getByRole("button", { name: "Manage plugins" }).click();
+	// The Plugins entry of Settings is the Plugins page itself.
+	await settings(w).getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Plugins", exact: true }).click();
+	await expect(settings(w)).toHaveCount(0, { timeout: T });
 	await expect(page(w).getByRole("heading", { level: 1, name: "Plugins" })).toBeVisible({ timeout: T });
 	// The Included list may still be open from earlier on this page; open it only when it is not.
 	const included = rowOf(w, "suite-pack").getByRole("list", { name: "Included in suite-pack" });

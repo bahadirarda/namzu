@@ -70,9 +70,11 @@ async function assertCardClear(w, label) {
 	await expect(w.page.getByRole("textbox", { name: "Message Namzu" })).toHaveAccessibleDescription("A message here closes the request.");
 	const gap = m.bar.top - m.card.bottom;
 	assert.ok(gap >= 6 && gap <= 10, `${label}: the card ends ${m.card.bottom} and the bar starts at ${m.bar.top}: ${gap}px apart, not about 8`);
-	// The transcript's own status line says the same thing once (it is the live status, not a second caption).
-	await expect(w.page.locator(".working:not(.transcript-status-only)")).toHaveCount(1);
-	await expect(w.page.locator(".working:not(.transcript-status-only)")).toContainText("Waiting for you");
+	// The wait is said on screen once, by the work line's own row; the status row says it to a screen reader only.
+	await expect(w.page.locator(".tool.waiting .tool-verb")).toHaveCount(1);
+	await expect(w.page.locator(".tool.waiting .tool-verb")).toHaveText(/^Waiting to /);
+	await expect(w.page.locator(".working:not(.transcript-status-only)")).toHaveCount(0);
+	await expect(w.page.locator(".working.transcript-status-only")).toContainText("Waiting for you");
 }
 
 const WRITE = {
@@ -241,10 +243,10 @@ flow("the live line says what is happening before the first action", {
 		)
 		.toBe("whole");
 	await w.page.getByRole("textbox", { name: "Message Namzu" }).fill("and then this");
-	await w.page.getByRole("button", { name: "Queue message for the next reply" }).hover();
-	await expect(
-		w.page.getByText("Hold this message and send it when the current reply is done"),
-	).toBeVisible({ timeout: T });
+	// There is no second button: the send button's tooltip names the key that holds the message.
+	await expect(w.page.getByRole("button", { name: /^Queue message/ })).toHaveCount(0);
+	await w.page.getByRole("button", { name: "Send to current reply" }).hover();
+	await expect(w.page.locator(".composer-send-also")).toHaveText(/^Send after this reply · \S+/, { timeout: T });
 	w.model.release("slow");
 	await expect(w.page.getByText("Slow reply done.", { exact: true })).toBeVisible({ timeout: T });
 });

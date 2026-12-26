@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { DiskSessionLog, asSessionId, createUserMessage, generateMessageId, generateTurnId } from "@namzu/sdk";
-import { answerDialogs, closeNamzu, createWorld, dialogsSeen, dispose, expect, launch, openProject, openProjectHome, picture, pictureDir, relaunch, send } from "./harness.mjs";
+import { answerDialogs, closeNamzu, createWorld, dialogsSeen, dispose, expect, launch, openProject, openProjectHome, peekSidebar, picture, pictureDir, relaunch, send } from "./harness.mjs";
 
 const T = 60000;
 const SHOTS = pictureDir(process.env.NAMZU_E2E_SHOTS, join(tmpdir(), "namzu-dead-ends"));
@@ -67,21 +67,21 @@ flow("the navigation controls offer only places that exist, open and collapsed",
 	await expect(w.page.locator("aside.sidebar").getByRole("button", { name: "Plugins", exact: true })).toBeVisible();
 	await expect(w.page.locator("aside.sidebar").getByRole("button", { name: "New conversation" }).first()).toBeVisible();
 	await shot(w, "foot");
-	// Collapsed, the rail is drawn as it always was.
+	// Closed, the sidebar takes no room and no strip of icons is left behind, so nothing of it is offered until it
+	// is brought back over the page from its button.
 	await w.page.getByRole("button", { name: "Toggle sidebar" }).click();
-	await expect(w.page.locator(".navigation-rail")).toBeVisible({ timeout: T });
-	await expect(nav.getByRole("button", { name: "New conversation" })).toBeVisible({ timeout: T });
-	await expect(nav.getByRole("button", { name: "Settings" })).toBeVisible();
+	await expect(nav).toHaveCount(0);
+	assert.equal(await w.page.locator(".navigation-rail").count(), 0, "no rail while the sidebar is closed");
+	const sidebar = await peekSidebar(w);
+	await expect(nav.getByRole("button", { name: "Settings" })).toBeVisible({ timeout: T });
+	// Everything offered there is a place that exists: New conversation, search, Projects (the Projects page),
+	// Scheduled, Plugins, Computer Use and Settings.
+	for (const place of ["New conversation", "Search", "Projects page", "Scheduled", "Plugins"])
+		await expect(sidebar.getByRole("button", { name: place, exact: true }).first()).toBeVisible();
+	assert.deepEqual((await names()).sort(), ["Computer Use", "Settings"], "the foot is the same over the page");
 	for (const gone of ["Spaces", "Extensions"])
-		assert.equal(await nav.getByRole("button", { name: gone }).count(), 0, `${gone} is not offered`);
-	// Scheduled is a page of its own now (Scheduled page, run now, pause, resume, delete), so the rail offers it.
-	// Everything the rail offers is a place that exists: search, Projects (the Projects page), Scheduled, Plugins and Settings.
-	assert.deepEqual(
-		(await names()).sort(),
-		["Plugins", "New conversation", "Projects", "Scheduled", "Search", "Settings", "Computer Use"].sort(),
-		"the rail offers New conversation, search, Projects, Scheduled, Plugins, Computer Use and Settings only",
-	);
-	await shot(w, "rail");
+		assert.equal(await sidebar.getByRole("button", { name: gone }).count(), 0, `${gone} is not offered`);
+	await shot(w, "peek");
 });
 
 flow(

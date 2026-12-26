@@ -14,7 +14,7 @@ const SHOTS = process.env.NAMZU_E2E_SHOTS;
 
 const RULES = [
 	// The first answer says its words and calls a command; the answer to the command is held, so the reply
-	// is still running, with words on screen, when the next message is sent into it.
+	// is still running, with words on screen, when the next message is sent into it (and ends that request).
 	{ match: /^ilk/, steps: [{ say: "Ilk cevap bir.", tool: "bash", args: { command: "echo birinci" } }, { text: "Ilk cevap iki.", hold: "h" }] },
 	{ match: /^ikinci/, steps: [{ text: "Ikinci cevap." }] },
 	{ match: /^ucuncu/, steps: [{ text: "Ucuncu cevap." }] },
@@ -57,19 +57,19 @@ test("a message sent into a running reply and one sent right after it each sit a
 		await expect(w.page.getByRole("button", { name: "Stop reply" })).toBeVisible({ timeout: T });
 		await box(w).fill("ikinci-mesaj");
 		await box(w).press("Enter");
-		// The reply is released only once it has taken the message; released sooner, it ends first and the
-		// message stays in the box.
+		// The model is still writing, so the message ends that request and the model is asked again with it: the
+		// answer comes while the first request is still held, and what the held one would have said never shows.
 		await expect(w.page.locator("[data-message-role=user]", { hasText: "ikinci-mesaj" })).toBeVisible({ timeout: T });
 		await expect(box(w)).toHaveValue("", { timeout: T });
 		await shot(w, "reply-order-1-steer-sent");
-		w.model.release("h");
 		await expect(w.page.locator("[data-message-role=assistant]", { hasText: "Ikinci cevap." })).toBeVisible({ timeout: T });
+		w.model.release("h");
 		await shot(w, "reply-order-2-after-steer");
-		await expect(w.page.locator("[data-message-role=assistant]", { hasText: "Ilk cevap iki." })).toBeVisible({ timeout: T });
+		await expect(w.page.locator("[data-message-role=assistant]", { hasText: "Ilk cevap iki." })).toHaveCount(0);
 		let list = await order(w);
 		assert.ok(at(list, "ikinci-mesaj") !== -1, `the steered message is in the transcript: ${list}`);
 		assert.ok(at(list, "ikinci-mesaj") < at(list, "Ikinci cevap."), `the reply is below the message it answers: ${list}`);
-		assert.ok(at(list, "Ilk cevap bir.") < at(list, "ikinci-mesaj"), `the earlier answer stays above: ${list}`);
+		assert.ok(at(list, "Ilk cevap bir.") !== -1 && at(list, "Ilk cevap bir.") < at(list, "ikinci-mesaj"), `the earlier answer stays above: ${list}`);
 		// Right after the turn ends.
 		await expect(w.page.getByRole("button", { name: "Stop reply" })).toHaveCount(0, { timeout: T });
 		await box(w).fill("ucuncu-mesaj");
@@ -83,7 +83,8 @@ test("a message sent into a running reply and one sent right after it each sit a
 		await relaunch(w);
 		await expect(w.page.locator("[data-message-role=assistant]", { hasText: "Ucuncu cevap." })).toBeVisible({ timeout: T });
 		list = await order(w);
-		assert.ok(at(list, "Ilk cevap iki.") !== -1 && at(list, "Ilk cevap iki.") < at(list, "ikinci-mesaj"), `after a restart the parked answer is above: ${list}`);
+		assert.ok(at(list, "Ilk cevap bir.") !== -1 && at(list, "Ilk cevap bir.") < at(list, "ikinci-mesaj"), `after a restart the words written before the message are above it: ${list}`);
+		assert.equal(at(list, "Ilk cevap iki."), -1, `after a restart the ended answer is not there either: ${list}`);
 		assert.ok(at(list, "ikinci-mesaj") < at(list, "Ikinci cevap."), `after a restart the reply is below its message: ${list}`);
 		assert.deepEqual(w.faults, [], "the renderer raised no uncaught errors");
 		failed = false;

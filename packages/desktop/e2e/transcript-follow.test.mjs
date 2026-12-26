@@ -45,7 +45,8 @@ async function sendHeld(world) {
 	await expect(accept).toBeVisible({ timeout: T });
 	await expect(accept).not.toHaveAttribute("aria-disabled", "true", { timeout: T });
 	await accept.click();
-	await expect(world.page.locator(".activity-trigger[data-live]").first()).toContainText(/Running/, { timeout: T });
+	// A single running step is drawn as its own row, which is the live line of the turn.
+	await expect(world.page.locator(".turn-activity-lone[data-live]")).toContainText(/Running/, { timeout: T });
 }
 const release = (world) => writeFileSync(world.gate, "go\n");
 

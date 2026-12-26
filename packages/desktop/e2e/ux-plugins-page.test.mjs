@@ -308,18 +308,24 @@ flow("Plugins: one list of plugins, skills and connectors, its chips and menus, 
 	await shoot(w, "5-add-menu");
 	await w.page.keyboard.press("Escape");
 
-	// Settings, Plugins: only the plugin settings and a button to this page; the list is not here.
+	// Settings' own Plugins entry is this page: from Settings on another section it closes Settings and lands here.
 	await w.page.keyboard.press("ControlOrMeta+,");
 	await expect(settings(w)).toBeVisible({ timeout: T });
-	await settings(w).getByRole("button", { name: "Plugins", exact: true }).click();
-	const intro = settings(w).locator("#setting-plugins-manage");
-	await expect(intro.getByRole("button", { name: "Manage plugins" })).toBeVisible({ timeout: T });
+	const sections = settings(w).getByRole("navigation", { name: "Settings sections" });
+	await sections.getByRole("button", { name: "Plugins", exact: true }).click();
+	await expect(settings(w)).toHaveCount(0, { timeout: T });
+	await expect(page(w).getByRole("heading", { level: 1, name: "Plugins" })).toBeVisible({ timeout: T });
+
+	// Plugin settings, from the page's More menu: only the settings; the list is not here.
+	await page(w).locator(".plugins-page-more").click();
+	await w.page.getByRole("menuitem", { name: "Plugin settings", exact: true }).click();
+	await expect(settings(w).getByRole("heading", { level: 1, name: "Plugins" })).toBeVisible({ timeout: T });
 	await expect(settings(w).getByRole("searchbox", { name: "Search plugins" })).toHaveCount(0);
 	await expect(settings(w).getByRole("heading", { name: "Active", exact: true })).toHaveCount(0);
 	await expect(settings(w).getByRole("button", { name: "Open quiet-pack", exact: true })).toHaveCount(0);
 	await expect(settings(w).getByRole("switch", { name: /Find plugins automatically/ })).toBeVisible();
 	await shoot(w, "6-settings");
-	// Manage plugins shows the full page.
-	await intro.getByRole("button", { name: "Manage plugins" }).click();
+	// The same entry leads back to the full page.
+	await sections.getByRole("button", { name: "Plugins", exact: true }).click();
 	await expect(page(w).getByRole("heading", { level: 1, name: "Plugins" })).toBeVisible({ timeout: T });
 });

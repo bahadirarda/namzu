@@ -28,7 +28,9 @@ test("a stuck project is restarted by itself after the wait, and reads its earli
 		await expect(world.page.getByRole("button", { name: "Copy reply" })).toBeVisible({ timeout: T });
 
 		await world.page.locator(".project-row").first().click({ button: "right" });
-		await expect(world.page.getByRole("menuitem", { name: "Restart engine" })).toBeVisible();
+		// Restart engine is offered for an engine that failed to start or was lost, not for a working one.
+		await expect(world.page.getByRole("menuitem", { name: "Remove project…" })).toBeVisible();
+		await expect(world.page.getByRole("menuitem", { name: "Restart engine" })).toHaveCount(0);
 		await world.page.keyboard.press("Escape");
 
 		// Advance just the model-selection request's two waits, after the host receives that request: 30 seconds

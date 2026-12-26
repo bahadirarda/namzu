@@ -57,9 +57,18 @@ test("engine settings: save a number, confirm a risky switch, never show a secre
 		await expect(page.getByText("Enter 1 or more.")).toBeVisible();
 		await shot(w, "agent");
 
-		await openSettings(w, "Plugins");
-		// Settings, Plugins holds the plugin settings and a button to the Plugins page, not the list.
-		await expect(page.getByRole("button", { name: "Manage plugins" })).toBeVisible({ timeout: T });
+		// The refused number is still in its field, so leaving asks first. Settings' Plugins entry is the Plugins page.
+		const sections = w.page.getByRole("navigation", { name: "Settings sections" });
+		await sections.getByRole("button", { name: "Plugins", exact: true }).click();
+		const discard = w.page.getByRole("dialog", { name: "Discard your changes?" });
+		await discard.getByRole("button", { name: "Discard", exact: true }).click();
+		await expect(sections).toHaveCount(0, { timeout: T });
+		const plugins = w.page.locator(".customize-page");
+		await expect(plugins.getByRole("heading", { level: 1, name: "Plugins" })).toBeVisible({ timeout: T });
+		// Plugin settings, from the page's More menu, hold the settings and not the list.
+		await plugins.locator(".plugins-page-more").click();
+		await w.page.getByRole("menuitem", { name: "Plugin settings", exact: true }).click();
+		await expect(page.getByRole("heading", { level: 1, name: "Plugins" })).toBeVisible({ timeout: T });
 		await expect(page.getByText(/^Built in · \d+$/)).toHaveCount(0);
 		await shot(w, "tools");
 
@@ -76,7 +85,7 @@ test("engine settings: save a number, confirm a risky switch, never show a secre
 		await expect(unattended).not.toBeChecked();
 		assert.doesNotMatch(readFileSync(join(w.home, "config.yaml"), "utf8"), /allowUnattendedEscape/);
 		await unattended.click();
-		await dialog.getByRole("button", { name: "Change it" }).click();
+		await dialog.getByRole("button", { name: "Turn on" }).click();
 		await expect(dialog).toHaveCount(0, { timeout: T });
 		await expect(unattended).toBeChecked({ timeout: T });
 		await expect.poll(configFile(w), { timeout: T }).toMatch(/allowUnattendedEscape: true/);

@@ -255,6 +255,46 @@ export async function relaunch(world) {
 	return launch(world);
 }
 
+/** Picks what the sidebar's recent list shows (All, Needs you, Running, Archived) in its "Group and sort" menu. */
+export async function showInSidebar(world, name) {
+	const { page } = world;
+	await page.locator(".sidebar-recents").getByRole("button", { name: "Group and sort" }).click();
+	const menu = page.getByRole("menu", { name: "Group and sort" });
+	await menu.getByRole("menuitemradio", { name, exact: true }).click();
+	await page.keyboard.press("Escape");
+	await expect(menu).toHaveCount(0);
+}
+
+/** The recent list turned to the archived conversations; returns the list. */
+export async function openArchived(world) {
+	await showInSidebar(world, "Archived");
+	await expect(world.page.locator(".sidebar-recents-label")).toHaveText("Archived", { timeout: 60000 });
+	return world.page.locator("[data-archive-list]");
+}
+
+/** Back from the archived conversations to the recent ones. */
+export async function backToRecents(world) {
+	await showInSidebar(world, "All");
+	await expect(world.page.locator(".sidebar-recents-label")).toHaveText("Recents", { timeout: 60000 });
+}
+
+/**
+ * Brings a closed sidebar over the page the way a pointer does, by coming onto its button, and returns it.
+ * Only coming onto the button counts, so the pointer is taken off it first. It leaves again once the
+ * pointer has gone on into the page.
+ */
+export async function peekSidebar(world) {
+	const { page } = world;
+	const size = await page.evaluate(() => ({ w: innerWidth, h: innerHeight }));
+	await page.mouse.move(size.w - 40, size.h / 2);
+	await page.getByRole("button", { name: /^Toggle sidebar/ }).hover();
+	const sidebar = page.locator("#namzu-sidebar");
+	await expect(sidebar).toHaveClass(/(^| )peek( |$)/, { timeout: 60000 });
+	// It comes in with a short slide, so nothing is measured before that has ended.
+	await sidebar.evaluate((el) => Promise.allSettled(el.getAnimations().map((a) => a.finished)));
+	return sidebar;
+}
+
 /**
  * A conversation's row in the sidebar. The project's pinned Overview row (on by default) is also an
  * `li[data-thread-item]`, but it has no age, no hover actions and is not a conversation, so a flow that

@@ -206,7 +206,7 @@ test("the Overview greets, starts three threads, lists them, opens one, stops on
 
 		// A folder is given in Project settings, Environment, with its consent, and listed there.
 		await group.getByRole("button", { name: /^Open / }).first().click({ button: "right" });
-		await w.page.getByRole("menuitem", { name: "Project settings" }).click();
+		await w.page.getByRole("menuitem", { name: "Edit", exact: true }).click();
 		const settings = w.page.locator("[data-project-settings]");
 		await settings.getByRole("navigation", { name: "Project settings sections" }).getByRole("button", { name: "Environment" }).click();
 		await expect(settings.locator("[data-project-folders-empty]")).toHaveText("No folder yet.", { timeout: T });

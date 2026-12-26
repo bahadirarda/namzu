@@ -1,6 +1,7 @@
-// A notice toast is centred in the page's own area: over the conversation pane (its lane, not the
-// whole window and not the sidebar) just above the box, and in the page's content area where the
-// page has no box (Scheduled). Its two lines of text start at the same x, after the dot.
+// A notice toast sits at the right of the page's own area, 16 in from its edge and 360 wide (less when the
+// area is narrow): over the conversation pane (its lane, not the whole window and not the side panel) above
+// the box, and in the bottom corner of the page's content area where the page has no box (Scheduled). Its
+// lines of text start at the same x, after the dot.
 // Pictures go to TOAST_SHOTS when set. Run: pnpm --filter @namzu/desktop build &&
 // xvfb-run -a node --test --test-concurrency=1 e2e/toast-centre.test.mjs
 import assert from "node:assert/strict";
@@ -49,7 +50,7 @@ async function twoLines(w) {
 	}).toPass({ timeout: T });
 }
 
-/** Geometry of the visible toast, the host it centres in, the box, and where each text line starts. */
+/** Geometry of the visible toast, the host it sits in, the box, and where each text line starts. */
 const read = (w, hostSelector) =>
 	w.page.evaluate((selector) => {
 		const r = (el) => el.getBoundingClientRect();
@@ -78,20 +79,22 @@ const read = (w, hostSelector) =>
 	}, hostSelector);
 
 function check(label, m, { composer }) {
-	const toastMid = m.toast.left + m.toast.width / 2;
-	const hostMid = m.host.left + m.host.width / 2;
-	assert.ok(Math.abs(toastMid - hostMid) <= 2, `${label}: toast centre ${toastMid} is within 2px of the pane's ${hostMid}`);
+	const inset = m.host.right - m.toast.right;
+	assert.ok(Math.abs(inset - 16) <= 2, `${label}: the toast ends ${inset} from the pane's right edge, not 16`);
+	const wide = Math.min(360, m.host.width - 32);
+	assert.ok(Math.abs(m.toast.width - wide) <= 2, `${label}: the toast is ${m.toast.width} wide, not ${wide}`);
 	assert.ok(m.toast.left >= m.host.left && m.toast.right <= m.host.right, `${label}: toast is inside its pane`);
 	assert.ok(m.toast.left >= 0 && m.toast.right <= m.win.w && m.toast.bottom <= m.win.h, `${label}: toast is inside the window`);
 	assert.ok(m.lines.length >= 2, `${label}: the notice has two lines (${m.lines.length})`);
 	assert.ok(Math.abs(m.lines[0].left - m.lines[1].left) <= 0.5, `${label}: both lines start at x ${m.lines[0].left} / ${m.lines[1].left}`);
 	assert.ok(Math.abs(m.closeMid - m.contentMid) <= 1.5, `${label}: the close button is centred (${m.closeMid} vs ${m.contentMid})`);
 	if (composer) assert.ok(m.toast.bottom <= m.composer.top + 0.5, `${label}: toast ${m.toast.bottom} is above the box ${m.composer.top}`);
+	else assert.ok(Math.abs(m.host.bottom - m.toast.bottom - 16) <= 2, `${label}: toast ends ${m.host.bottom - m.toast.bottom} above the page's bottom, not 16`);
 }
 
 const shot = (w, name) => (SHOTS ? w.page.screenshot({ path: join(SHOTS, `${name}.png`) }) : undefined);
 
-test("a two-line notice is centred over the conversation pane and over a page without a box", { timeout: 280000 }, async () => {
+test("a wrapped notice sits at the right of the conversation pane and of a page without a box", { timeout: 280000 }, async () => {
 	const write = { match: /write the file/i, steps: [{ tool: "write", args: { path: "out.txt", content: "hello\n" } }, { text: "Wrote out.txt." }] };
 	const w = await createWorld({ rules: [write], electronArgs: ["--safe-start"] });
 	let failed = true;
@@ -135,7 +138,7 @@ test("a two-line notice is centred over the conversation pane and over a page wi
 		await size(w, 1280, 820);
 		await w.page.getByRole("button", { name: /^Changes/ }).first().click();
 
-		// A page with no box: Scheduled. The notice centres in the page's own area.
+		// A page with no box: Scheduled. The notice sits in the page's own bottom corner.
 		await w.page.getByRole("button", { name: /^Scheduled(, needs you)?$/ }).first().click();
 		await expect(w.page.getByRole("heading", { name: "Scheduled tasks" })).toBeVisible({ timeout: T });
 		for (const width of [1280, 900]) {

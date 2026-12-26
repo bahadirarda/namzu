@@ -27,7 +27,7 @@ test("Project settings pages: one look, the gear opens them, the brief reaches a
 		// The project's menu in the sidebar opens the dialog; the title bar has no gear of its own.
 		await expect(page.locator("[data-project-settings-button]")).toHaveCount(0);
 		await page.getByRole("button", { name: /^Open project/ }).first().click({ button: "right" });
-		await page.getByRole("menuitem", { name: "Project settings" }).click();
+		await page.getByRole("menuitem", { name: "Edit", exact: true }).click();
 		const dialog = page.getByRole("dialog", { name: "Project settings" });
 		await expect(dialog).toBeVisible();
 		const nav = dialog.getByRole("navigation", { name: "Project settings sections" });

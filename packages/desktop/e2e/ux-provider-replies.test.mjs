@@ -384,10 +384,9 @@ flow(
 		await createKiro(w);
 		await send(w, "the provider is busy");
 		const line = w.page.locator(".pal-chat-status");
-		await expect(line).toContainText(
-			new RegExp(`Waiting for ${PROVIDER_NAME} to accept more requests… retrying in \\d+s`),
-			{ timeout: T },
-		);
+		// The same one sentence as a project's, and the same words for a screen reader.
+		await expect(line).toContainText(new RegExp(`${PROVIDER_NAME} is busy · retry\\s1\\sof\\s\\d+\\sin\\s\\d+s`), { timeout: T });
+		await expect(line).toContainText(new RegExp(`Waiting for ${PROVIDER_NAME} to accept more requests\\. Retrying soon \\(retry 1 of \\d+\\)\\.`));
 		await shots(w, "pal-rate-limit-wait");
 	},
 );

@@ -92,6 +92,9 @@ test("in a narrow window the percentage goes first, the model name is cut, and t
 			await insideWindow(w, row, "row at 960");
 			await shot(w, "row-long-960");
 			// Zoomed in until the row is very narrow: it may wrap to two lines, but the mode is still whole and reachable.
+			// The window is narrowed with each zoom step so the row is about 400, then 320 wide: a sidebar that is out of
+			// the way takes no room, so the zoom alone leaves it 48 wider than the widths these steps are about.
+			await size(w, 864, 700);
 			await w.app.evaluate(({ BrowserWindow }) => {
 				for (const win of BrowserWindow.getAllWindows()) win.webContents.setZoomFactor(2);
 			});
@@ -112,6 +115,7 @@ test("in a narrow window the percentage goes first, the model name is cut, and t
 			await page.keyboard.press("Escape");
 			await shot(w, "row-long-narrow");
 			// Narrower still: the row wraps to two lines, the model and the context under the mode, and nothing is cut but the names.
+			await size(w, 844, 700);
 			await w.app.evaluate(({ BrowserWindow }) => {
 				for (const win of BrowserWindow.getAllWindows()) win.webContents.setZoomFactor(2.4);
 			});
