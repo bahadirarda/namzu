@@ -1,6 +1,9 @@
 /**
  * A draft survives the things the operator did not do.
  *
+ * A permission request that arrives while the box holds something unsent waits
+ * for it: the card is drawn once the box is sent or cleared.
+ *
  * The composer holds the draft in its own state, and two separate mechanisms
  * used to destroy it without a deliberate keystroke:
  *
@@ -30,6 +33,8 @@ import type { TuiContext } from '../types.js'
 const PREFS: Preferences = { version: 3, providers: [{ id: 'openai' }], subagents: { active: [] } }
 
 const decisions: PermissionDecision[] = []
+/** What each turn was sent, newest last. */
+const sentContents: unknown[] = []
 /** Held open so the test controls when the prompt appears. */
 let askPermission = true
 
@@ -82,7 +87,8 @@ vi.mock('../agent.js', async (importOriginal) => {
 			},
 			close: async () => {},
 			promptExemptTools: () => ['read'],
-			send: async function* (_messages, opts): AsyncIterable<AgentEvent> {
+			send: async function* (messages, opts): AsyncIterable<AgentEvent> {
+				sentContents.push(messages.at(-1)?.content)
 				yield { kind: 'delta', text: 'working' } as AgentEvent
 				if (!askPermission) {
 					// The interrupt tests need the turn to STILL BE RUNNING when Esc
@@ -255,6 +261,7 @@ let letThePromptOpen: () => void = () => {}
 
 beforeEach(() => {
 	decisions.length = 0
+	sentContents.length = 0
 	askPermission = true
 	nowMs = 1_000_000
 	permissionGate = new Promise<void>((resolve) => {
@@ -310,21 +317,35 @@ async function turnRunningWithDraft(draft: string) {
 	return harness
 }
 
+/** The request has arrived and waits for the box; nothing is drawn over it. */
+async function cardWaits(harness: { lastFrame: () => string | undefined }) {
+	await frameShows(harness.lastFrame, 'Waiting for you', 'no request waited for the draft')
+	expect(harness.lastFrame(), 'the prompt was drawn over a draft').not.toContain('Do you want to')
+	expect(decisions, 'a waiting request was decided').toEqual([])
+}
+
 describe('a draft while a permission prompt comes and goes', () => {
-	it('is still there after the prompt is answered', async () => {
+	it('is still there while the request waits for it, and is sent as it was written', async () => {
 		const draft = 'and then deploy'
 		const harness = await turnRunningWithDraft(draft)
 
-		// The prompt takes the screen. The draft is deliberately not shown while
-		// it is up — the composer is hidden, not unmounted. Waiting on the screen
-		// matters here: the Esc below has to reach an OPEN prompt.
-		await frameShows(harness.lastFrame, 'Do you want to', 'the prompt never opened')
-
-		// Answer it, and the composer comes back with the sentence intact.
-		harness.stdin.write('\x1B')
+		await cardWaits(harness)
 		// "Still there" is a claim about the screen. History would be satisfied by
-		// the frame from before the prompt, which is the state this asserts against.
-		await frameShows(harness.lastFrame, draft, 'the draft was destroyed by the prompt')
+		// the frame from before the request, which is the state this asserts against.
+		expect(harness.lastFrame(), 'the draft was destroyed by the request').toContain(draft)
+		// The box is still the person's: what they type goes on the end of it.
+		harness.stdin.write(' today')
+		await frameShows(harness.lastFrame, `${draft} today`, 'the box stopped taking keys')
+
+		// Sending it empties the box, and the prompt that waited is drawn.
+		harness.stdin.write('\r')
+		await frameShows(harness.lastFrame, 'Do you want to', 'the prompt never opened')
+		harness.stdin.write('\x1B')
+		await frameShows(
+			() => String(sentContents[1] ?? ''),
+			`${draft} today`,
+			'the message was lost across the prompt',
+		)
 
 		expect(decisions).toEqual([{ kind: 'reject', declined: {} }])
 	})
@@ -340,17 +361,27 @@ describe('a draft while a permission prompt comes and goes', () => {
 		// The turn is running and the composer is free again, read off the screen.
 		await frameShows(harness.lastFrame, /Working|Writing|Thinking/u, 'the turn never started')
 		// More than ten lines arriving in one keypress are held as a paste chip.
-		harness.stdin.write(Array.from({ length: 12 }, (_, line) => `line ${line + 1}`).join('\n'))
+		const pasted = Array.from({ length: 12 }, (_, line) => `line ${line + 1}`).join('\n')
+		harness.stdin.write(pasted)
 		// The chip appearing is an event — the keystrokes landed as a chip rather
 		// than being dropped by a composer that was not free.
 		await frameShows(() => said(harness), 'Pasted text', 'the paste chip never appeared')
 
 		letThePromptOpen()
+		await cardWaits(harness)
+		// The chip staying is a claim about the screen, for the same reason the
+		// draft is: history holds the frame from before the request.
+		expect(harness.lastFrame(), 'the paste chip was destroyed').toContain('Pasted text')
+
+		harness.stdin.write('\r')
 		await frameShows(harness.lastFrame, 'Do you want to', 'the prompt never opened')
 		harness.stdin.write('\x1B')
-		// The chip coming back is a claim about the screen, for the same reason
-		// the draft is: history holds the frame from before the prompt.
-		await frameShows(harness.lastFrame, 'Pasted text', 'the paste chip was destroyed')
+		await frameShows(
+			() => String(sentContents[1] ?? ''),
+			'line 12',
+			'the pasted text was lost across the prompt',
+		)
+		expect(String(sentContents[1])).toContain(pasted)
 	})
 })
 
@@ -420,7 +451,7 @@ describe('esc while a turn is running', () => {
 describe('while the prompt is up', () => {
 	it('the composer draws nothing and takes no keys', async () => {
 		// Hidden has to mean hidden: a keystroke aimed at the prompt must not
-		// also be appended to the draft behind it.
+		// also be typed into the box behind it.
 		//
 		// Honest about what this pins: the "takes no keys" half is currently
 		// enforced by `disabled`, not by `hidden`, because a permission prompt
@@ -429,23 +460,25 @@ describe('while the prompt is up', () => {
 		// outcome, which is the thing that matters if either flag later moves.
 		const draft = 'untouched'
 		const harness = await turnRunningWithDraft(draft)
+		await cardWaits(harness)
+		// Ctrl+U clears the box, and the prompt that waited is drawn.
+		harness.stdin.write('\x15')
 		await frameShows(harness.lastFrame, 'Do you want to', 'the prompt never opened')
 		expect(harness.lastFrame(), 'the composer is still drawing under the prompt').not.toContain(
-			draft,
+			'▏',
 		)
 
 		// `q` decides nothing at the prompt; it must not reach the composer. Both
 		// keys go in now, in order, with nothing waited for between them: the
-		// question is whether a keystroke the prompt owns can reach the draft, and
+		// question is whether a keystroke the prompt owns can reach the box, and
 		// a wait would only ask it later.
 		harness.stdin.write('q')
 		settle()
 		harness.stdin.write('\x1B')
-		await frameShows(harness.lastFrame, draft, 'the draft did not survive the prompt')
-
-		expect(harness.lastFrame(), 'a key meant for the prompt landed in the draft').not.toContain(
-			`${draft}q`,
-		)
+		// The placeholder is drawn only in an empty box.
+		await frameShows(harness.lastFrame, 'Type a message', 'a key meant for the prompt was typed')
+		expect(harness.lastFrame()).not.toContain('Do you want to')
+		expect(decisions).toEqual([{ kind: 'reject', declined: {} }])
 	})
 })
 

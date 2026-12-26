@@ -35,5 +35,6 @@ test('the NSIS guid is pinned to the one the previous app id produced', () => {
 
 test('the app id and the Windows app user model id are the new one and agree', () => {
 	assert.match(builder, /^appId: ai\.namzu\.desktop$/m)
-	assert.match(mainSource, /app\.setAppUserModelId\('ai\.namzu\.desktop'\)/)
+	assert.match(mainSource, /^const APP_USER_MODEL_ID = 'ai\.namzu\.desktop'$/m)
+	assert.match(mainSource, /app\.setAppUserModelId\(APP_USER_MODEL_ID\)/)
 })

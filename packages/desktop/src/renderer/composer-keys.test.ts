@@ -277,3 +277,32 @@ describe('a suggested next message', () => {
 		).toBe('none')
 	})
 })
+
+describe('the choice for when Enter sends', () => {
+	it('never sends on a bare Enter where Enter only adds a line', () => {
+		for (const canHold of [false, true]) {
+			const chosen = { enterBehavior: 'always' as const, canHold }
+			expect(decideComposerKey(input(chosen)).action).toBe('none')
+			expect(decideComposerKey(input({ ...chosen, ctrlKey: true })).action).toBe('send')
+		}
+	})
+
+	it('sends one line on Enter, and adds a line to a message of several', () => {
+		const chosen = { enterBehavior: 'multiline' as const }
+		expect(decideComposerKey(input({ ...chosen, value: 'one' })).action).toBe('send')
+		expect(decideComposerKey(input({ ...chosen, value: 'one\ntwo' })).action).toBe('none')
+		expect(decideComposerKey(input({ ...chosen, value: 'one\ntwo', metaKey: true })).action).toBe(
+			'send',
+		)
+	})
+
+	it('does the other thing once with the chord during a reply, where sending queues', () => {
+		const queues = { followUp: 'queue' as const, canHold: true, ctrlKey: true }
+		expect(decideComposerKey(input(queues)).action).toBe('steer')
+		expect(decideComposerKey(input({ ...queues, ctrlKey: false })).action).toBe('send')
+		// Where the chord is what sends, Shift is held too, so sending never steers by accident.
+		const chord = { ...queues, enterBehavior: 'always' as const }
+		expect(decideComposerKey(input(chord)).action).toBe('send')
+		expect(decideComposerKey(input({ ...chord, shiftKey: true })).action).toBe('steer')
+	})
+})

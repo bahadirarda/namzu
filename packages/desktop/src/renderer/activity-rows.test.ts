@@ -106,7 +106,7 @@ describe('run summary labels', () => {
 				false,
 				2,
 			),
-		).toBe('Edited a file, ran 2 commands, 2 failed')
+		).toBe('Edited a.ts, ran 2 commands (2 failed)')
 	})
 	it('counts a command handed to the background as a command, live or done', () => {
 		const actions = [a('command'), a('command'), { ...a('command'), background: true }]
@@ -129,7 +129,7 @@ describe('run summary labels', () => {
 		expect(actionRunLabel([done('subagent'), done('subagent')], false)).toBe('Finished 2 subagents')
 		expect(
 			actionRunLabel([done('command'), { ...done('command'), state: 'failed' }], false, false, 1),
-		).toBe('Finished 2 background commands, 1 failed')
+		).toBe('Finished 2 background commands (1 failed)')
 	})
 	it('names reads, searches and fetches beside commands', () => {
 		const run = [
@@ -146,8 +146,8 @@ describe('run summary labels', () => {
 	it('names a skill and counts the files written beside it as one number', () => {
 		const skill = { ...a('skill'), skill: 'document' }
 		const run = [skill, { ...skill, state: 'completed' as const }, a('edit', 'Kickoff.md')]
-		expect(actionRunLabel(run, false)).toBe('Used the document skill, wrote 1 file')
-		expect(actionRunLabel(run, true)).toBe('Using the document skill, writing 1 file')
+		expect(actionRunLabel(run, false)).toBe('Used the document skill, wrote Kickoff.md')
+		expect(actionRunLabel(run, true)).toBe('Using the document skill, writing Kickoff.md')
 		const two = [
 			skill,
 			{ ...a('edit', 'Kickoff.md'), created: true },
@@ -157,9 +157,9 @@ describe('run summary labels', () => {
 		expect(actionRunLabel(two, false)).toBe('Used the document skill, wrote 2 files')
 		expect(
 			actionRunLabel([skill, { ...a('skill'), skill: 'review' }, a('edit', 'a.md')], false),
-		).toBe('Used 2 skills, wrote 1 file')
-		// Without a skill the words stay as they were.
-		expect(actionRunLabel([{ ...a('edit', 'a.md'), created: true }], false)).toBe('Created a file')
+		).toBe('Used 2 skills, wrote a.md')
+		// Without a skill the one file is named too.
+		expect(actionRunLabel([{ ...a('edit', 'a.md'), created: true }], false)).toBe('Created a.md')
 	})
 	it('does not count a declined action as work that happened', () => {
 		const declined = (
@@ -173,7 +173,7 @@ describe('run summary labels', () => {
 			'Declined 2 actions',
 		)
 		expect(actionRunLabel([a('edit', 'b.ts'), declined('edit', 'a.ts')], false)).toBe(
-			'Edited a file, declined an action',
+			'Edited b.ts, declined an action',
 		)
 	})
 	it('keeps a run of many kinds on one short line and lists them all in full', () => {
@@ -186,15 +186,15 @@ describe('run summary labels', () => {
 			{ ...a('command'), state: 'failed' as const },
 		]
 		expect(actionRunLabel(run, false, false, 1)).toBe(
-			'Edited a file, ran 2 commands, read a file, and 2 more actions, 1 failed',
+			'Edited a.ts, ran 2 commands, read b.ts, and 2 more actions (1 failed)',
 		)
 		expect(actionRunLabel(run, false, true, 1)).toBe(
-			'Edited a file, ran 2 commands, read a file, searched, searched the web, 1 failed',
+			'Edited a.ts, ran 2 commands, read b.ts, searched, searched the web (1 failed)',
 		)
 	})
 	it('counts each kind in the order it first appears', () => {
 		expect(actionRunLabel([a('edit', 'a.ts'), a('command'), a('command')], false)).toBe(
-			'Edited a file, ran 2 commands',
+			'Edited a.ts, ran 2 commands',
 		)
 		expect(actionRunLabel([a('command'), a('edit', 'a.ts'), a('edit', 'b.ts')], false)).toBe(
 			'Ran a command, edited 2 files',
@@ -207,11 +207,11 @@ describe('run summary labels', () => {
 		expect(actionRunLabel([a('other'), a('other')], false)).toBe('Used 2 tools')
 	})
 	it('counts a file once however often it was edited', () => {
-		expect(actionRunLabel([a('edit', 'x.ts'), a('edit', 'x.ts')], false)).toBe('Edited a file')
+		expect(actionRunLabel([a('edit', 'x.ts'), a('edit', 'x.ts')], false)).toBe('Edited x.ts')
 	})
 	it('uses the present tense while the run is live', () => {
 		expect(actionRunLabel([a('edit', 'a'), a('command'), a('command')], true)).toBe(
-			'Editing a file, running 2 commands',
+			'Editing a, running 2 commands',
 		)
 	})
 	it('shows a pencil for any edit, otherwise the most common kind', () => {
@@ -396,7 +396,7 @@ describe('rendered activity', () => {
 			([, words]) => words,
 		)
 		// The last run is one edit in a finished reply: its row is its line.
-		expect(lines.filter(Boolean)).toEqual(['Ran 2 commands, created a file'])
+		expect(lines.filter(Boolean)).toEqual(['Ran 2 commands, created new.txt'])
 		expect(html).toContain('turn-activity-lone')
 		expect(html).not.toContain('tool-run-trigger')
 		expect(html.match(/data-tool-call-id=/g)).toHaveLength(4)
@@ -424,7 +424,7 @@ describe('rendered activity', () => {
 		expect(html.match(/class="plan-box"/g)).toHaveLength(1)
 		expect(html).not.toContain('data-tool-call-id="k1"')
 		expect(html).not.toContain('data-tool-call-id="k2"')
-		expect(html).toContain('Ran 2 commands, created a file')
+		expect(html).toContain('Ran 2 commands, created new.txt')
 	})
 	it('has no scroll box around a run', () => {
 		expect(render(work())).not.toContain('max-height')
@@ -445,7 +445,9 @@ describe('rendered activity', () => {
 		expect(html).toContain('class="tool-file"')
 	})
 	it('draws the live header as one phrase without a second status line', () => {
-		const thread = tool(begin(), 'c', 'bash', command('ls'), 'pending')
+		// Two steps: a single running one stands as its own line, with no header over it.
+		let thread = tool(begin(), 'b', 'bash', command('pwd'))
+		thread = tool(thread, 'c', 'bash', command('ls'), 'pending')
 		const html = render(thread)
 		expect(html).toContain('class="activity-text"')
 		expect(html).toContain('data-live=""')

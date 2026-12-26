@@ -62,7 +62,7 @@ describe('the coordinator setting', () => {
 		expect(row?.label).toBe('Project overview and threads')
 		expect(row?.default).toBe(true)
 		expect(row?.description).not.toMatch(/experimental|off by default/iu)
-		expect(row?.description).toMatch(/uses your limit/u)
+		expect(row?.description).toMatch(/per piece of work on your limit/u)
 	})
 
 	it('has a row for the first turn, on by default, shown while the Overview is on', () => {

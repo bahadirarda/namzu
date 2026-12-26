@@ -216,7 +216,8 @@ describe('waiting messages on the message box', () => {
 		)
 		const html = tail({ ...restored, stopReason: 'cancelled' })
 		expect(html).toContain('Kept')
-		expect(html).toMatch(/class="pending-note">Paused</)
+		// The one row waiting is parked, so the line above says so once; the row still reads "Paused".
+		expect(html).toContain('<span class="sr-only">Paused</span>')
 		expect(html).toContain('Paused because the reply was stopped')
 	})
 

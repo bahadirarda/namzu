@@ -203,7 +203,7 @@ describe('one count of failures', () => {
 				false,
 				attention.failedCommands,
 			),
-		).toBe('Ran a command, 1 failed')
+		).toBe('Ran a command (1 failed)')
 		expect(attentionFlags(attention)[0]?.text).toBe('1 command failed')
 	})
 })

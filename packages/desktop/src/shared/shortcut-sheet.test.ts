@@ -12,14 +12,16 @@ import {
 const fold = (text: string) => text.toLowerCase()
 
 describe('the shortcuts sheet', () => {
-	it('lists every command once, plus the pane focus chords, in the six groups', () => {
+	it('lists every command once, plus the pane focus chords, in the seven groups', () => {
 		const sheet = shortcutSheet('linux')
 		expect(sheet.map(({ group }) => group)).toEqual([...SHORTCUT_GROUPS])
 		const ids = sheet.flatMap(({ rows }) => rows.map((row) => row.id))
 		expect(new Set(ids).size).toBe(ids.length)
 		for (const id of COMMAND_IDS) expect(ids).toContain(id)
 		for (const action of PANE_FOCUS_ACTIONS) expect(ids).toContain(action.id)
-		expect(ids).toHaveLength(COMMAND_IDS.length + PANE_FOCUS_ACTIONS.length)
+		// The two clicks on a sidebar row that split or open a window have no command.
+		for (const id of ['split-click', 'window-click']) expect(ids).toContain(id)
+		expect(ids).toHaveLength(COMMAND_IDS.length + PANE_FOCUS_ACTIONS.length + 2)
 	})
 
 	it('shows the same bindings the keys use, with the person’s own changes', () => {

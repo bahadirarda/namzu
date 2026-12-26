@@ -73,6 +73,7 @@ async function context(
 		workingStateManager: manager,
 		tools: { toLLMTools: () => [] },
 		log: NOOP_LOGGER,
+		provider: { id: 'mock' },
 		abortController: new AbortController(),
 		recorder: {
 			turnId,

@@ -46,13 +46,11 @@ describe('Settings layout rules', () => {
 		)
 	})
 
-	it('leaves room for help and readable choices without styling a hidden description', () => {
+	it('leaves room for readable choices, with no help button and no hidden description', () => {
 		const page = css('settings-page.css')
-		expect(page).toContain('.settings-row-copy:has(> p:not([hidden]))')
-		expect(page).toMatch(/\.settings-row-help \{[^}]*width: 24px;[^}]*height: 24px/)
-		expect(page).toMatch(
-			/\.settings-row-help:focus-visible \{[^}]*background-color: var\(--focus-tint\)/,
-		)
+		// Each row's sentence is always in view, so nothing is left of the button that opened it.
+		expect(page).not.toContain('.settings-row-help')
+		expect(page).not.toContain('p[hidden]')
 		const band = page.slice(page.indexOf('@container settings-dialog (max-width: 760px)'))
 		expect(band).toMatch(
 			/\.settings-font-choice\)\s*> \.settings-row-control \{[^}]*calc\(100% - 138px\)/,

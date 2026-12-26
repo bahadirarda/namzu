@@ -3,6 +3,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { type ThreadState, applyEvent, emptyThread } from '../shared/projection.js'
+import { setTranscriptDetail } from './transcript-detail.js'
 import { replyClock, transcriptTurns, workBlockOpen } from './transcript-layout.js'
 import { turnInputsUnchanged } from './transcript-memo.js'
 import { Transcript } from './transcript.js'
@@ -67,6 +68,7 @@ beforeEach(() => {
 })
 afterEach(() => {
 	vi.restoreAllMocks()
+	setTranscriptDetail('commands')
 })
 
 describe('workBlockOpen', () => {
@@ -116,6 +118,8 @@ describe('the work lines draw no clocks of their own', () => {
 		let thread = say(begin(), 'Looking first', 'n1', 2000)
 		thread = update(thread, { kind: 'agent_thought_chunk', text: 'Thinking it over' }, 2500)
 		thread = command(thread, 'a', 3000)
+		// The thought has a row in the Everything view only.
+		setTranscriptDetail('everything')
 		const html = render(finish(answer(thread, 'All done.', 8000)))
 		const block = beforeAnswer(html)
 		const observed = 'Received at '
@@ -195,9 +199,12 @@ describe('the work lines draw no clocks of their own', () => {
 	it('shows no clock and keeps the steps behind their lines while the work is going', () => {
 		const html = render(worked())
 		expect(clocks(html)).toBe(1)
+		// Two steps stand behind a line; the single one after the note is its own shut row.
 		const lines = html.match(/<button\b[^>]*class="activity-trigger"[^>]*>/g) ?? []
-		expect(lines).toHaveLength(2)
+		expect(lines).toHaveLength(1)
 		for (const line of lines) expect(line).toContain('aria-expanded="false"')
+		expect(html).toContain('turn-activity-lone')
+		expect(html).toMatch(/data-tool-call-id="c"[^>]*>(?:(?!<\/button>).)*aria-expanded="false"/)
 	})
 	it('folds the block as soon as the answer starts, so the page does not shrink at the end', () => {
 		const html = render(answer(worked(), 'Partly', 8000))

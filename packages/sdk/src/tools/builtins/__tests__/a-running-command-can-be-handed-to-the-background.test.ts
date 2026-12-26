@@ -2,7 +2,11 @@ import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { BackgroundJobRegistry, bindOwner } from '../../../runtime/jobs/registry.js'
+import {
+	BackgroundJobLimitError,
+	BackgroundJobRegistry,
+	bindOwner,
+} from '../../../runtime/jobs/registry.js'
 import { TurnCancelled } from '../../../types/session/cancel-cause.js'
 import type { ToolContext } from '../../../types/tool/index.js'
 import {
@@ -186,31 +190,37 @@ describe('a running foreground command the person hands to the background', () =
 		await pending
 	})
 
-	it('stays in the foreground when the owner is at its job limit', async () => {
+	it('is taken even when the owner is at its job limit, which still refuses a new job', async () => {
 		vi.useFakeTimers()
 		const registry = new BackgroundJobRegistry({ maxJobsPerOwner: 1 })
-		registry.start({
-			owner: 'turn-1',
-			command: 'server',
-			workingDirectory: '/workspace',
-			spawn: () => ({
-				child: Object.assign(new EventEmitter(), {
-					pid: 2_147_483_000,
-					stdout: new PassThrough(),
-					stderr: new PassThrough(),
-				}) as never,
-			}),
-		})
+		const another = () =>
+			registry.start({
+				owner: 'turn-1',
+				command: 'server',
+				workingDirectory: '/workspace',
+				spawn: () => ({
+					child: Object.assign(new EventEmitter(), {
+						pid: 2_147_483_000,
+						stdout: new PassThrough(),
+						stderr: new PassThrough(),
+					}) as never,
+				}),
+			})
+		another()
 		const child = runningCommand()
 		const pending = BashTool.execute({ command: 'make all', timeout: 600_000 }, turn(registry))
 		vi.advanceTimersByTime(FOREGROUND_HANDOFF_AFTER_MS)
-		expect(registry.backgroundForeground('turn-1', 'user')).toBe(0)
-		// Still waiting on the command: it ends normally.
-		child.stdout.write('done\n')
-		child.finish(0)
+		expect(registry.backgroundForeground('turn-1', 'user')).toBe(1)
 		const result = await pending
 		expect(result.success).toBe(true)
-		expect(result.data).not.toHaveProperty('movedToBackground')
+		expect(result.data).toMatchObject({ movedToBackground: true })
+		expect(stopTree).not.toHaveBeenCalled()
+		expect(registry.list('turn-1').map((job) => [job.command, job.status])).toEqual([
+			['server', 'running'],
+			['make all', 'running'],
+		])
+		expect(another).toThrow(BackgroundJobLimitError)
+		child.finish(0)
 	})
 })
 

@@ -1619,7 +1619,9 @@ it('keeps browser permissions for private screen turns without mounting browser 
 		const bar = fixture.seen()
 		expect(bar).not.toHaveProperty('browser')
 		expect(bar).not.toHaveProperty('deferEffortCatalogue')
-		expect(bar.rules).toEqual(desktop.rules)
+		// A rule that decides by a function is built anew for each session; the rest is compared.
+		const written = (rules: unknown): unknown => JSON.parse(JSON.stringify(rules))
+		expect(written(bar.rules)).toEqual(written(desktop.rules))
 		expect((bar.readBrowserWindows as () => string)()).toBe('look')
 	} finally {
 		await fixture.runtime.close()
@@ -1669,8 +1671,9 @@ it('leaves the pane out for an app that did not name it, and for a browser set t
 
 it('passes the site rules the app enforces under the engine’s own', async () => {
 	const asked: Record<string, unknown>[] = []
+	// An application whose own tabs are not read: the listing opens the agent's tab, with the rules.
 	const recording = createAcpPaneLink({
-		offers: () => true,
+		offers: (capability) => capability === BROWSER_PANE_CAPABILITY,
 		ask: async (_method, params) => {
 			asked.push(params)
 			return { tabId: 't1' }

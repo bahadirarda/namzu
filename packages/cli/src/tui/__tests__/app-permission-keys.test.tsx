@@ -11,7 +11,8 @@
  * The scenario is the real one rather than a convenient one: a turn is running,
  * the operator is typing a follow-up into the composer (which stays live while
  * the agent works, and which the docs encourage using that way), and the agent
- * asks to run a tool. The overlay takes the screen under their hands.
+ * asks to run a tool. The card waits while the box holds what they typed, and is
+ * drawn once they clear it.
  *
  * Not a terminal. This drives Ink's own stdin and reads Ink's own frames, so it
  * proves which handler ran and what it decided. Real key repeat, real paste
@@ -226,7 +227,8 @@ async function decisionSettles(timeoutMs?: number): Promise<void> {
 }
 
 /**
- * Render, reach a running turn, type a draft, and stop with the prompt open.
+ * Render, reach a running turn, type a draft, see the card wait for it, clear the
+ * draft, and stop with the prompt open.
  *
  * Returns once the overlay is on screen — every assertion below starts here, so
  * the setup is shared rather than restated with slightly different waits.
@@ -258,6 +260,13 @@ async function promptOpenWithDraftInFlight() {
 	// step out, and a fixed wait here made the whole file fail intermittently
 	// with "the prompt never opened" — a flake in the setup, reported as a
 	// failure of whatever the test was actually about.
+	await vi.waitFor(() =>
+		expect(harness.lastFrame(), 'no card waited for the draft').toContain('Waiting for you'),
+	)
+	expect(harness.lastFrame(), 'the card was drawn over a draft').not.toContain('enter confirm')
+	expect(decisions, 'a waiting card decided').toEqual([])
+	// Ctrl+U clears the box, and the card that waited is drawn.
+	harness.stdin.write('\x15')
 	await vi.waitFor(() =>
 		expect(harness.lastFrame(), 'the prompt never opened').toContain('enter confirm'),
 	)

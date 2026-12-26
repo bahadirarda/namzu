@@ -2067,7 +2067,7 @@ export function createBrowserTools(
 	const browserAct = defineTool({
 		name: BROWSER_ACT_TOOL_NAME,
 		discoveryHint:
-			'Act on a browser page: click, right-click, drag, type, fill a form, select, press a key, upload, answer a dialog, several steps at once',
+			'Act on a browser page: click, right-click, drag, type, fill, select, keys, upload, dialogs, steps',
 		description: withNotes(actDescription(caps), options.notes?.browserAct),
 		inputSchema: actSchema,
 		modelInputSchema: actModelSchema(

@@ -5,6 +5,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { type ThreadState, applyEvent, emptyThread } from '../shared/projection.js'
+import { setTranscriptDetail } from './transcript-detail.js'
 import { ToolTranscriptRow } from './tool-transcript-row.js'
 import { foldParts } from './transcript-motion.js'
 import { Transcript } from './transcript.js'
@@ -162,11 +163,12 @@ describe('the closed lines of steps', () => {
 		expect(status).toBeLessThan(html.indexOf('disclosure-chevron'))
 	})
 
-	it('shows the chevron without a pointer and fades only words that are cut', () => {
+	it('shows the chevron without a pointer and cuts long words with an ellipsis', () => {
 		const motion = css('transcript-motion.css')
 		expect(motion).not.toMatch(/\.disclosure-chevron \{[^}]*opacity: 0/)
 		expect(motion).not.toContain('.tool.failed .tool-label')
-		expect(motion).toContain('.transcript-phase-label[data-cut]:dir(rtl)')
+		expect(motion).not.toContain('data-cut')
+		expect(motion).toMatch(/text-overflow: ellipsis/)
 	})
 })
 
@@ -183,9 +185,10 @@ describe('one thing said once', () => {
 		expect(html).toContain('Took 8s">')
 	})
 
-	it('keeps the line while the reply runs, for two actions, and for a reply that was stopped', () => {
+	it('puts no line over a single running step, and keeps one for two actions and a stopped reply', () => {
 		const one = act(begin(), 'a', 'read', read)
-		expect(lines(page(one))).toBe(1)
+		expect(lines(page(one))).toBe(0)
+		expect(page(one)).toContain('turn-activity-lone')
 		expect(page(finished(act(one, 'b', 'bash', shell('ls'))))).not.toContain('turn-activity-lone')
 		const stopped = applyEvent(update(one, { kind: 'turn_ended', stopReason: 'cancelled' }, 9000), {
 			kind: 'state',
@@ -197,7 +200,7 @@ describe('one thing said once', () => {
 		expect(lines(page(stopped))).toBe(1)
 	})
 
-	it('puts a lone thought straight under its line, with no second head', () => {
+	it('draws a thought only in the Everything view, a lone one straight under its line', () => {
 		let thread = update(
 			begin(),
 			{ kind: 'agent_thought_chunk', text: 'Look first.', messageId: 'r' },
@@ -206,10 +209,16 @@ describe('one thing said once', () => {
 		thread = finished(
 			update(thread, { kind: 'agent_thought', messageId: 'r', status: 'completed' }, 5000),
 		)
-		const html = page(thread)
-		expect(html).toContain('data-lone-thought="true"')
-		expect(html).toContain('Look first.')
-		expect(html).not.toContain('reasoning-head')
+		expect(page(thread)).not.toContain('Look first.')
+		setTranscriptDetail('everything')
+		try {
+			const html = page(thread)
+			expect(html).toContain('data-lone-thought="true"')
+			expect(html).toContain('Look first.')
+			expect(html).not.toContain('reasoning-head')
+		} finally {
+			setTranscriptDetail('commands')
+		}
 	})
 })
 

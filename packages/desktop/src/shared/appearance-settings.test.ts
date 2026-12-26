@@ -152,14 +152,18 @@ describe('the order of the Appearance rows', () => {
 			'home-scene',
 			'interface-font',
 			'response-font',
+			'transcript-detail',
 			'transcript-text-size',
 			'transcript-width',
+			'app-zoom',
+			'contrast',
 			'motion',
 			'code-theme-light',
 			'code-theme-dark',
 			'code-font',
 			'code-font-size',
 			'conversation-tabs',
+			'spell-check',
 			'auto-dismiss-popups',
 		])
 	})

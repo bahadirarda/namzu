@@ -72,11 +72,12 @@ function renderWithActions(pinned: boolean, withActions = true) {
 	)
 }
 
-it('offers Pin and Archive on hover in place of the more button', () => {
+it('offers the menu and Archive on hover, with Pin inside the menu', () => {
 	const html = renderWithActions(false)
-	expect(html).toContain('aria-label="Pin"')
+	expect(html).toContain('aria-label="More options"')
 	expect(html).toContain('aria-label="Archive"')
 	expect(html).not.toContain('Actions for')
-	expect(renderWithActions(true)).toContain('aria-label="Unpin"')
+	for (const row of [html, renderWithActions(true)])
+		expect(row).not.toMatch(/aria-label="(Pin|Unpin)"/)
 	expect(renderWithActions(false, false)).not.toContain('sidebar-thread-actions')
 })

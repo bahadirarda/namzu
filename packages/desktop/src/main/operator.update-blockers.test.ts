@@ -88,3 +88,22 @@ it('counts active replies and known jobs once across tracked conversations', () 
 		backgroundJobs: 3,
 	})
 })
+
+it('holds a restart nobody asked for over anything written or waiting that was not sent', () => {
+	const holds = (sessions: Record<string, object>, files: object[] = []) => {
+		const owner = new Operator({ program: process.execPath, args: [] }, () => {})
+		owners.push(owner)
+		const inside = owner as unknown as Inside & { attachmentFiles: Map<string, unknown> }
+		for (const [id, value] of Object.entries(sessions))
+			inside.conversations.set(id, { draft: '', queue: [], ...value })
+		for (const [index, file] of files.entries()) inside.attachmentFiles.set(String(index), file)
+		return owner.holdsIdleRestart
+	}
+	expect(holds({ a: {} })).toBe(false)
+	expect(holds({ a: { draft: '  \n' } })).toBe(false)
+	expect(holds({ a: { draft: 'half a sentence' } })).toBe(true)
+	// A parked message does not run by itself, and still is not sent.
+	expect(holds({ a: { queue: [{ state: 'parked' }] } })).toBe(true)
+	expect(holds({ a: {} }, [{ draft: true, ownerId: 'a' }])).toBe(true)
+	expect(holds({ a: {} }, [{ draft: false, ownerId: 'a' }])).toBe(false)
+})

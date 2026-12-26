@@ -68,6 +68,9 @@ describe('command shortcut registry', () => {
 			'terminal-right',
 			'open-settings',
 			'open-support-logs',
+			// Opening and closing a window works with the terminal in front too.
+			'new-window',
+			'close-window',
 			// Moving between conversations works with the terminal in front too (52a1c29b).
 			'next-conversation',
 			'previous-conversation',
@@ -97,6 +100,9 @@ describe('command shortcut registry', () => {
 				a === b ||
 				(a === 'Browser' && b === 'Window') ||
 				(a === 'Window' && b === 'Browser') ||
+				// A file's keys come before the window's in the same way.
+				(a === 'File' && b === 'Window') ||
+				(a === 'Window' && b === 'File') ||
 				(a === 'Terminal' && forwarded.has(right)) ||
 				(b === 'Terminal' && forwarded.has(left))
 			const overrides = { [left]: 'Ctrl+F24', [right]: 'Ctrl+F24' }

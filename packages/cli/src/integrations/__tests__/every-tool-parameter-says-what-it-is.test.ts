@@ -102,7 +102,17 @@ describe('the tools in a request', () => {
 		})
 		const bare = registry
 			.toLLMTools()
-			.flatMap((tool) => undescribed(tool.function.name, tool.function.parameters as Schema))
+			.flatMap((tool) => {
+				const schema = tool.function.parameters as Schema
+				const bare = undescribed(tool.function.name, schema)
+				// A step of a `steps` call takes the call's own fields, which are described once, on
+				// the call: a step field needs no words of its own only where the call describes it.
+				return bare.filter((path) => {
+					const [name, list, items, key, ...more] = path.split('.')
+					if (name !== 'browser_act' || list !== 'steps' || items !== '[]') return true
+					return more.length > 0 || !schema.properties?.[key ?? '']?.description?.trim()
+				})
+			})
 		expect(bare).toEqual([])
 	})
 

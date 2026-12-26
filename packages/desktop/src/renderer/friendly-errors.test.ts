@@ -475,20 +475,23 @@ describe('the provider wait line', () => {
 	const wait = { at: 1000, delayMs: 8000, throttled: true, attempt: 2, maxRetries: 3 }
 
 	it('says which retry is next, beside the countdown', () => {
+		// The try and its time wrap as one piece.
 		expect(providerWaitText(wait, 1000, 'OpenAI')).toBe(
-			'Waiting for OpenAI to accept more requests… retrying in 8s · retry 2 of 3',
+			'OpenAI is busy · retry\u00a02\u00a0of\u00a03\u00a0in\u00a08s',
 		)
 		expect(providerWaitText({ ...wait, throttled: false }, 9000, 'OpenAI')).toBe(
-			'Couldn’t get an answer from OpenAI… retrying now · retry 2 of 3',
+			'No answer from OpenAI · retry\u00a02\u00a0of\u00a03\u00a0now',
 		)
 	})
 
 	it('leaves the count out when the wait does not carry one', () => {
 		const { attempt: _a, maxRetries: _m, ...bare } = wait
 		expect(providerWaitText(bare, 1000, 'OpenAI')).toBe(
-			'Waiting for OpenAI to accept more requests… retrying in 8s',
+			'OpenAI is busy · retrying\u00a0in\u00a08s',
 		)
-		expect(providerWaitText({ ...wait, maxRetries: 0 }, 1000, 'OpenAI')).not.toContain('retry 2')
+		expect(providerWaitText({ ...wait, maxRetries: 0 }, 1000, 'OpenAI')).not.toContain(
+			'retry\u00a02',
+		)
 	})
 
 	it('announces text that does not change with the countdown', () => {

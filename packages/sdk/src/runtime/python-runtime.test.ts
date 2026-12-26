@@ -218,9 +218,12 @@ describe('checkPythonRuntime', () => {
 })
 
 describe('the runtime state', () => {
+	// The state is read for the machine the process runs on, not an injected one.
+	const host = { platform: `${process.platform}-${process.arch}` }
+
 	it('is present as soon as its folder has been found, without any process running', async () => {
 		const marker = join(scratch, 'ran')
-		const root = fakeRuntime(join(scratch, 'state'), '1.0.0', `echo ran >> "${marker}"`)
+		const root = fakeRuntime(join(scratch, 'state'), '1.0.0', `echo ran >> "${marker}"`, host)
 		const saved = process.env.NAMZU_PYTHON_RUNTIME
 		const savedHome = process.env.HOME
 		process.env.NAMZU_PYTHON_RUNTIME = root
@@ -242,7 +245,7 @@ describe('the runtime state', () => {
 	})
 
 	it('is present even when the interpreter would fail: nothing gates on running it', async () => {
-		const root = fakeRuntime(join(scratch, 'broken'), '1.0.0', 'exit 1')
+		const root = fakeRuntime(join(scratch, 'broken'), '1.0.0', 'exit 1', host)
 		const saved = process.env.NAMZU_PYTHON_RUNTIME
 		process.env.NAMZU_PYTHON_RUNTIME = root
 		try {

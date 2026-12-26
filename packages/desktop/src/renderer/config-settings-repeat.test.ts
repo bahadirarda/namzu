@@ -55,7 +55,7 @@ describe('a second line never repeats the description', () => {
 		expect(unlessRepeated(undefined, 'x')).toBe('')
 	})
 
-	it('draws no second line for the chosen option that repeats, and keeps one that adds', () => {
+	it('draws no second line under the row for the chosen option, repeating or adding', () => {
 		const view = (value: string): ConfigSettingsView => ({
 			file: '/f',
 			descriptors: [memorySelect],
@@ -68,7 +68,13 @@ describe('a second line never repeats the description', () => {
 					config: controlsFor(view(value)),
 				}),
 			)
-		expect(metaLines(html('on'))).not.toContain('A model picks which memories to bring in.')
-		expect(metaLines(html('off')).join(' ')).toContain('Memories are chosen without a model.')
+		// The row keeps its one sentence; what a choice says of itself is said in the open list.
+		for (const value of ['on', 'off']) {
+			expect(html(value)).toContain('A model picks which memories to bring in. It uses the model')
+			expect(metaLines(html(value)).join(' ')).not.toContain(
+				'A model picks which memories to bring in.',
+			)
+			expect(html(value)).not.toContain('Memories are chosen without a model.')
+		}
 	})
 })

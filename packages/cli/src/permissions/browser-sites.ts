@@ -173,6 +173,27 @@ function rulesFor(
  * host only ever holds a page the site rules let stay (or `about:blank`).
  * `tabs new` carries a `url` and is decided by the site rules instead.
  */
+const PREDICATE_TOOLS = new WeakMap<AuthorizationRule, string>()
+
+/** A rule that reads one tool's calls, and is known to decide nothing about any other tool. */
+function toolPredicate(
+	toolName: string,
+	rule: Omit<Extract<AuthorizationRule, { type: 'predicate' }>, 'type'>,
+): AuthorizationRule {
+	const made: AuthorizationRule = {
+		type: 'predicate',
+		description: rule.description,
+		decide: (call) => (call.toolName === toolName ? rule.decide(call) : null),
+	}
+	PREDICATE_TOOLS.set(made, toolName)
+	return made
+}
+
+/** The one tool a predicate rule made here can decide, or undefined for any other rule. */
+export function predicateRuleTool(rule: AuthorizationRule): string | undefined {
+	return PREDICATE_TOOLS.get(rule)
+}
+
 const LOOKING: readonly AuthorizationRule[] = [
 	{
 		type: 'argument_pattern',
@@ -191,11 +212,9 @@ const LOOKING: readonly AuthorizationRule[] = [
 	// An allow rule reads a value that is not a declared URL as a command line, and `select` is a
 	// shell keyword, so the `op` rule above never matches it: `tabs select` was asked about every
 	// time. Read from the call itself, and only for `tabs`: other actions name a tab too.
-	{
-		type: 'predicate',
+	toolPredicate(BROWSER_TOOL_NAME, {
 		description: 'Selecting or closing a tab is looking.',
 		decide: (call) => {
-			if (call.toolName !== BROWSER_TOOL_NAME) return null
 			const input = call.toolInput as { action?: unknown; op?: unknown; tab?: unknown } | null
 			return input?.action === 'tabs' &&
 				(input.op === 'select' || input.op === 'close') &&
@@ -204,7 +223,7 @@ const LOOKING: readonly AuthorizationRule[] = [
 				? 'allow'
 				: null
 		},
-	},
+	}),
 ]
 
 export interface CompiledBrowserSites {
@@ -272,15 +291,11 @@ export function compileBrowserSites(sites: BrowserSitesConfig | undefined): Comp
 			decision: 'allow',
 		},
 		// The call that carries several steps changes nothing: asking about it would cover none of them.
-		{
-			type: 'predicate',
+		toolPredicate(BROWSER_ACT_TOOL_NAME, {
 			description: 'Each step of several is decided on its own.',
 			decide: (call) =>
-				call.toolName === BROWSER_ACT_TOOL_NAME &&
-				(call.toolInput as { action?: unknown } | null)?.action === 'steps'
-					? 'allow'
-					: null,
-		},
+				(call.toolInput as { action?: unknown } | null)?.action === 'steps' ? 'allow' : null,
+		}),
 		...denies.flatMap((site) => rulesFor(originSource(site), 'deny')),
 		...others.flatMap((site) => rulesFor(originSource(site), site.level)),
 		// When the person wrote no `*`, the question for an unlisted site is the host's default, not
@@ -327,11 +342,9 @@ export function browserReadRules(
 	const forSite = (site: ParsedSite) => rule(`^${originSource(site)}$`, NAVIGATE[site.level])
 	return [
 		...written.filter((site) => site.level === 'deny').map(forSite),
-		{
-			type: 'predicate',
+		toolPredicate(BROWSER_TOOL_NAME, {
 			description: 'This page needs no site question of its own.',
 			decide: (call) => {
-				if (call.toolName !== BROWSER_TOOL_NAME) return null
 				const input = call.toolInput as {
 					origin?: unknown
 					tab?: unknown
@@ -344,7 +357,7 @@ export function browserReadRules(
 				const allowed = mayRead(tab, named.origin)
 				return allowed && normalized['*'] !== 'deny' ? 'allow' : null
 			},
-		},
+		}),
 		...written
 			.filter((site) => site.level !== 'deny')
 			.sort((a, b) => specificity(b) - specificity(a) || (a.key < b.key ? -1 : 1))
@@ -386,20 +399,16 @@ export function browserActRules(
 		}
 	}
 	return [
-		{
-			type: 'predicate',
+		toolPredicate(BROWSER_TOOL_NAME, {
 			description: 'Opening a page of this machine needs no site question.',
 			decide: (call) => {
-				if (call.toolName !== BROWSER_TOOL_NAME) return null
 				const url = (call.toolInput as { url?: unknown } | null)?.url
 				return typeof url === 'string' && opensLocal(url) ? 'allow' : null
 			},
-		},
-		{
-			type: 'predicate',
+		}),
+		toolPredicate(BROWSER_ACT_TOOL_NAME, {
 			description: 'This page needs no site question of its own.',
 			decide: (call) => {
-				if (call.toolName !== BROWSER_ACT_TOOL_NAME) return null
 				const input = call.toolInput as { origin?: unknown; tab?: unknown } | null
 				if (typeof input?.origin !== 'string') return null
 				const named = canonicalizeBrowserOrigin(input.origin)
@@ -408,7 +417,7 @@ export function browserActRules(
 				const held = mayAct(tab, named.origin)
 				return loopback.test(named.origin) || held ? 'allow' : null
 			},
-		},
+		}),
 	]
 }
 

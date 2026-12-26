@@ -16,6 +16,7 @@ import { lazyEngine } from './lazy-engine.js'
 import { watchSelectionSource } from './selection-source.js'
 import { Button } from './ui/button.js'
 import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
+import { viewState } from './view-state.js'
 import './dialog.css'
 import './diagram.css'
 
@@ -115,7 +116,7 @@ type Size = [hash: string, width: number, height: number]
 
 function storedSizes(): Size[] {
 	try {
-		const value: unknown = JSON.parse(localStorage.getItem(SIZES_KEY) ?? '[]')
+		const value: unknown = JSON.parse(viewState.getItem(SIZES_KEY) ?? '[]')
 		return Array.isArray(value)
 			? value.filter(
 					(item): item is Size =>
@@ -137,11 +138,7 @@ function rememberedSize(code: string): { width: number; height: number } | undef
 function rememberSize(code: string, width: number, height: number): void {
 	const hash = hashOf(code)
 	const rest = storedSizes().filter((item) => item[0] !== hash)
-	try {
-		localStorage.setItem(SIZES_KEY, JSON.stringify([[hash, width, height], ...rest].slice(0, 60)))
-	} catch {
-		// The room is only a convenience.
-	}
+	viewState.setItem(SIZES_KEY, JSON.stringify([[hash, width, height], ...rest].slice(0, 60)))
 }
 
 /**

@@ -40,13 +40,20 @@ describe('which size is in force', () => {
 			picked: true,
 		})
 		expect(read({ saved })).toMatchObject({ choice: 600_000, picked: false })
-		expect(read({})).toMatchObject({ choice: 'auto', windowTokens: 1_000_000 })
+		// With nothing named, a window over 432,000 is summarised at the engine's default size.
+		expect(read({})).toMatchObject({ choice: 'auto', windowTokens: 400_000 })
 	})
 
-	it("lets a picked auto return to the model's window", () => {
+	it('lets a picked auto return to the default', () => {
 		expect(read({ saved, byModel: { [KEY]: 'auto' } })).toMatchObject({
 			choice: 'auto',
-			windowTokens: 1_000_000,
+			windowTokens: 400_000,
+			picked: false,
+		})
+		// A window with no default size of its own is used whole.
+		expect(read({ saved, byModel: { [KEY]: 'auto' }, modelWindow: 420_000 })).toMatchObject({
+			choice: 'auto',
+			windowTokens: 420_000,
 			picked: false,
 		})
 	})

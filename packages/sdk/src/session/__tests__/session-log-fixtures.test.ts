@@ -285,9 +285,9 @@ describe('session-log fixtures', () => {
 })
 
 describe('the session event and record type lists', () => {
-	it('has 69 live event literals, 60 of them recorded', () => {
-		expect(SESSION_EVENT_TYPES).toHaveLength(69)
-		expect(new Set(SESSION_EVENT_TYPES).size).toBe(69)
+	it('has 70 live event literals, 60 of them recorded', () => {
+		expect(SESSION_EVENT_TYPES).toHaveLength(70)
+		expect(new Set(SESSION_EVENT_TYPES).size).toBe(70)
 		expect(PERSISTED_SESSION_EVENT_TYPES).toHaveLength(60)
 		for (const ephemeral of [
 			'text_delta',
@@ -296,6 +296,7 @@ describe('the session event and record type lists', () => {
 			'tool_progress',
 			'monitor_event',
 			'compaction_started',
+			'tool_auto_review',
 			'session_log_degraded',
 			'session_log_recovered',
 		]) {

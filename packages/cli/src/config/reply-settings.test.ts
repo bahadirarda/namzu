@@ -35,7 +35,7 @@ describe('workflow.enabled', () => {
 	it('is a described switch, on by default, that says it uses the limit faster', () => {
 		expect(row('workflow.enabled')?.default).toBe(true)
 		expect(row('workflow.enabled')?.group).toBe('helpers-workflows')
-		expect(row('workflow.enabled')?.description).toMatch(/Uses your limit faster/u)
+		expect(row('workflow.enabled')?.description).toMatch(/which uses your limit faster/u)
 		expect(row('workflow.enabled')?.appliesWhen).toBe('next-conversation')
 	})
 })
@@ -186,7 +186,7 @@ describe('outputStyle, attribution and promptSuggestions', () => {
 
 	it('are described rows: the suggestion row says what it costs and where it applies', () => {
 		expect(row('promptSuggestions')?.default).toBe(true)
-		expect(row('promptSuggestions')?.description).toMatch(/Adds a little to your usage/u)
+		expect(row('promptSuggestions')?.description).toMatch(/which adds a little to your usage/u)
 		expect(appliesTextFor(row('promptSuggestions') as never)).toMatch(/terminal app starts/u)
 		expect(row('outputStyle')?.appliesWhen).toBe('next-conversation')
 		expect(row('attribution')?.group).toBe('worktrees')

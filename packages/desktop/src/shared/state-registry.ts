@@ -80,6 +80,15 @@ export const STATE_KEYS: readonly StateKeyDef[] = [
 		restore: 'always',
 	},
 	{
+		// The size each diagram was drawn at, so its room is there before it is drawn again.
+		id: 'ui.diagram.sizes',
+		apart: true,
+		scope: 'app',
+		match: { exact: 'namzu.diagram-sizes' },
+		maxBytes: 4 * 1024,
+		restore: 'always',
+	},
+	{
 		// Whether files are shown with who changed each line.
 		id: 'ui.git.blame',
 		apart: true,

@@ -125,7 +125,7 @@
 .pending-row .attachment-file-icon {
 	width: 20px;
 	height: 20px;
-	border-radius: 4px;
+	border-radius: var(--radius-code);
 }
 .pending-row .attachment-file-icon svg {
 	width: 14px;

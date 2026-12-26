@@ -28,6 +28,8 @@ type Step =
 			readonly result: string
 			readonly isError?: boolean
 			readonly facts?: unknown
+			/** The gate the call runs behind: it has started and not ended until that opens. */
+			readonly holds?: string
 	  }
 
 /** What the scripted model does next turn; set by each test before it sends. */
@@ -135,6 +137,7 @@ vi.mock('../agent.js', async (importOriginal) => {
 							...(step.facts !== undefined ? { facts: step.facts } : {}),
 						},
 					]) {
+						if (event.type === 'tool_completed' && step.holds) await gate(step.holds).promise
 						const mapped = actual.toAgentEvent(event as unknown as SessionEvent, presenter)
 						if (mapped) yield mapped
 					}
@@ -178,12 +181,11 @@ const everything = (screen: Screen) => [...screen.scrollback(), ...screen.viewpo
 
 it('counts a run of looks live, settles it on the reply text, and starts a new line after it', async () => {
 	script = [
-		{ toolName: 'read', input: { path: 'one.ts' }, result: 'FIRST evidence' },
-		{ gate: 'one' },
+		{ toolName: 'read', input: { path: 'one.ts' }, result: 'FIRST evidence', holds: 'one' },
 		{ toolName: 'grep', input: { pattern: 'needle', path: 'src' }, result: 'SEARCH evidence' },
 		{ toolName: 'bash', input: { command: 'cat two.ts | head' }, result: 'SECOND evidence' },
-		{ toolName: 'ls', input: { path: 'src' }, result: 'a.ts\nb.ts' },
-		{ gate: 'two' },
+		{ toolName: 'ls', input: { path: 'src' }, result: 'a.ts\nb.ts', holds: 'two' },
+		{ gate: 'three' },
 		{ text: 'That explains it.' },
 		{ toolName: 'read', input: { path: 'three.ts' }, result: 'THIRD evidence' },
 		{ toolName: 'bash', input: { command: 'npm test' }, result: 'ok' },
@@ -198,6 +200,12 @@ it('counts a run of looks live, settles it on the reply text, and starts a new l
 		everything(screen).includes('Searching for 1 pattern, reading 2 files, listing 1 directory…'),
 	)
 	gate('two').open()
+	// Its last call ended and nothing runs: the same open line reads in the past tense.
+	await waitUntil(screen, () =>
+		everything(screen).includes('Searched for 1 pattern, read 2 files, listed 1 directory'),
+	)
+	expect(everything(screen)).not.toMatch(/(Searching|Reading|Listing) /)
+	gate('three').open()
 	await waitUntil(screen, () => everything(screen).includes('$ npm test'))
 	const text = screen.scrollback().join('\n')
 	expect(text.match(/Searched for 1 pattern, read 2 files, listed 1 directory/g)).toHaveLength(1)

@@ -87,7 +87,7 @@ describe('Codex provider registration', () => {
 		expect(provider.reasoningEffortDefaultFor('empty-model')).toBeUndefined()
 	})
 
-	it('does not guess from malformed, missing or partly unknown effort metadata', async () => {
+	it('does not guess from malformed or missing effort metadata, and keeps the levels it knows', async () => {
 		const provider = new CodexProvider({
 			accessToken: 'fixture',
 			accountId: 'fixture',
@@ -101,21 +101,23 @@ describe('Codex provider registration', () => {
 			catalogueRow('bad-default', ['low', 'high'], 'ultra'),
 			{ ...catalogueRow('hidden', ['high'], 'high'), visibility: 'hide' },
 		])
-		for (const name of [
-			'missing',
-			'future-level',
-			'duplicate',
-			'malformed',
-			'not-array',
-			'hidden',
-		]) {
+		for (const name of ['missing', 'duplicate', 'malformed', 'not-array']) {
 			expect(provider.reasoningEffortLevelsFor(name)).toBeUndefined()
 			expect(provider.reasoningEffortDefaultFor(name)).toBeUndefined()
 			expect(models.find((model) => model.id === name)?.reasoningEffortLevels).toBeUndefined()
 		}
 		expect(provider.reasoningEffortLevelsFor('bad-default')).toEqual(['low', 'high'])
 		expect(provider.reasoningEffortDefaultFor('bad-default')).toBeUndefined()
+		// A level this driver does not know is left out; the ones it knows stay.
+		expect(provider.reasoningEffortLevelsFor('future-level')).toEqual(['low'])
+		expect(provider.reasoningEffortDefaultFor('future-level')).toBe('low')
+		expect(models.find((model) => model.id === 'future-level')?.reasoningEffortLevels).toEqual([
+			'low',
+		])
+		// Left off the menu, a model that was selected keeps its levels.
 		expect(models.some((model) => model.id === 'hidden')).toBe(false)
+		expect(provider.reasoningEffortLevelsFor('hidden')).toEqual(['high'])
+		expect(provider.reasoningEffortDefaultFor('hidden')).toBe('high')
 	})
 
 	it('replaces obsolete cached metadata on a successful catalogue refresh', async () => {
@@ -177,13 +179,17 @@ describe('Codex request projection', () => {
 		expect(create).not.toHaveBeenCalled()
 		await loadCatalogue(provider, [catalogueRow('newly-discovered-model', ['ultra'], 'ultra')])
 		await send()
+		// Ultra goes out as `max` where no other listed level stands below it.
 		expect(create.mock.calls[0]?.[0]).toMatchObject({
-			reasoning: { effort: 'ultra' },
+			reasoning: { effort: 'max' },
 		})
 		await loadCatalogue(provider, [{ slug: 'newly-discovered-model' }])
 		expect(provider.reasoningEffortLevelsFor('newly-discovered-model')).toBeUndefined()
 		await send()
 		expect(create).toHaveBeenCalledTimes(2)
+		expect(create.mock.calls[1]?.[0]).toMatchObject({
+			reasoning: { effort: 'max' },
+		})
 	})
 
 	it('leaves an omitted discovered-model effort to the backend default', async () => {
@@ -211,9 +217,17 @@ describe('Codex request projection', () => {
 		expect(create.mock.calls[0]?.[0]).not.toHaveProperty('reasoning')
 	})
 
-	it.each(['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const)(
-		'forwards discovered subscription effort %s unchanged',
-		async (effort) => {
+	it.each([
+		['low', 'low'],
+		['medium', 'medium'],
+		['high', 'high'],
+		['xhigh', 'xhigh'],
+		['max', 'max'],
+		// The service takes no `ultra`: the highest other listed level is sent.
+		['ultra', 'max'],
+	] as const)(
+		'sends discovered subscription effort %s as %s',
+		async (effort, sent) => {
 			const create = vi.fn(async (_request: unknown) => finishedStream())
 			const provider = new CodexProvider({
 				accessToken: 'fixture',
@@ -238,7 +252,7 @@ describe('Codex request projection', () => {
 			expect(create).toHaveBeenCalledOnce()
 			expect(create.mock.calls[0]?.[0]).toMatchObject({
 				model: 'catalogue-request-model',
-				reasoning: { effort, summary: 'auto' },
+				reasoning: { effort: sent, summary: 'auto' },
 			})
 		},
 	)
@@ -300,7 +314,7 @@ describe('Codex request projection', () => {
 			// drain request admission
 		}
 		expect(create.mock.calls[0]?.[0]).toMatchObject({
-			reasoning: { effort: 'ultra', summary: 'auto' },
+			reasoning: { effort: 'max', summary: 'auto' },
 		})
 
 		await expect(

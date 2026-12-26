@@ -59,10 +59,14 @@ const rootTokens = all.filter((d) => d.file === 'theme.css' && d.selector === ':
 const tokenValue = (name: string) => rootTokens.find((d) => d.prop === name)?.value
 
 const EXPECTED: Record<string, string> = {
-	// The text column: 736 wide at most, 58 in from a pane of 600 or more, 42 in from a narrower one.
+	// The text column: 736 wide at most, 28 in with nothing beside it; beside a pane, 54 in from a pane of
+	// 600 or more and 38 in from a narrower one.
 	'--turn-column-width': '736px',
-	'--turn-gutter': '58px',
-	'--turn-gutter-narrow': '42px',
+	'--turn-gutter': '28px',
+	'--turn-gutter-narrow': '28px',
+	'--turn-gutter-beside': '54px',
+	'--turn-gutter-beside-narrow': '38px',
+	'--turn-break-gap': '1.5em',
 	'--turn-top': '32px',
 	// The person's message.
 	'--turn-message-radius': '12px',
@@ -171,7 +175,7 @@ describe('the turn tokens', () => {
 			(d) => d.file === 'style.css' && d.selector === '.transcript' && d.prop === '--turn-side',
 		)
 		expect(side?.value.replace(/\s+/g, ' ')).toBe(
-			'clamp( var(--turn-gutter-narrow), var(--turn-gutter-narrow) + (100cqw - 600px) * 0.4, var(--turn-gutter) )',
+			'clamp( var(--turn-gutter-narrow), var(--turn-gutter-narrow) + (100cqw - 560px) * 0.4, var(--turn-gutter) )',
 		)
 		const column = all.find(
 			(d) =>
@@ -180,12 +184,27 @@ describe('the turn tokens', () => {
 				d.prop === 'width',
 		)
 		expect(column?.value).toBe('min(var(--turn-column-width), 100cqw - 2 * var(--turn-side))')
+		// Only beside a pane do the two gutters differ: there they are the wider pair.
+		const beside = all.filter(
+			(d) => d.file === 'style.css' && d.value.startsWith('var(--turn-gutter-beside'),
+		)
+		expect(beside.map((d) => `${d.prop}: ${d.value}`)).toEqual([
+			'--turn-gutter: var(--turn-gutter-beside)',
+			'--turn-gutter-narrow: var(--turn-gutter-beside-narrow)',
+		])
 		// The rule above, worked out: the column at each pane width from a narrow one to past the full gutter.
 		const widths = Array.from({ length: 200 }, (_, step) => 520 + step)
-		const columns = widths.map(
-			(pane) => pane - 2 * Math.min(58, Math.max(42, 42 + (pane - 600) * 0.4)),
-		)
-		expect(columns.every((width, at) => at === 0 || width > (columns[at - 1] ?? width))).toBe(true)
+		for (const [narrow, full] of [
+			[28, 28],
+			[38, 54],
+		] as const) {
+			const columns = widths.map(
+				(pane) => pane - 2 * Math.min(full, Math.max(narrow, narrow + (pane - 560) * 0.4)),
+			)
+			expect(columns.every((width, at) => at === 0 || width > (columns[at - 1] ?? width))).toBe(
+				true,
+			)
+		}
 	})
 })
 
@@ -414,7 +433,7 @@ describe('the rules that place the turn', () => {
 		expect(rule(`${reply} .table-scroll`, 'border')).toBe('0')
 		expect(rule(`${reply} table`, 'font-size')).toBe('var(--text-reading)')
 		expect(rule(`${reply} :is(th, td)`, 'min-width')).toBe('6rem')
-		expect(rule(`${reply} thead th`, 'border-bottom-color')).toBe('var(--border)')
+		expect(rule(`${reply} thead th`, 'border-bottom-color')).toBe('var(--reply-line)')
 		const frame = all.find(
 			(d) =>
 				d.file === 'style.css' &&

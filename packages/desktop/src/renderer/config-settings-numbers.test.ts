@@ -1,6 +1,6 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
 	type ConfigSettingDescriptor,
 	type ConfigSettingsView,
@@ -168,9 +168,16 @@ describe('rows drawn from the engine', () => {
 				control: { kind: 'file-only' },
 			},
 		])
-		const html = draw(view, 'general')
-		expect(html).toContain('Not set')
-		expect(html).toContain('Config file: /home/x/.namzu/config.yaml.')
+		vi.stubGlobal('window', { namzu: { revealToolServerConfig: async () => {} } })
+		try {
+			const html = draw(view, 'general')
+			expect(html).toContain('Not set')
+			// One button for the page opens the file; its tooltip is the path.
+			expect(html.match(/>Open config file</g)).toHaveLength(1)
+			expect(html).toContain('title="/home/x/.namzu/config.yaml"')
+		} finally {
+			vi.unstubAllGlobals()
+		}
 	})
 	it('shows the range and a placeholder that fits, and a time as minutes', () => {
 		const view = raw(

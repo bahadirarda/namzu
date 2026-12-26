@@ -349,6 +349,9 @@
       "namzu/turns/redo-preview",
       "namzu/turns/redo"
     ],
+    "turnTakeBack": [
+      "namzu/conversations/take-back"
+    ],
     "turnRewind": [
       "namzu/turns/rewind"
     ],
@@ -503,6 +506,11 @@
       "namzu/computer/live-stop",
       "namzu/computer/live-end",
       "namzu/terminal/screen",
+      "namzu/conversations/checkout",
+      "namzu/conversations/checkout-restore",
+      "namzu/worktrees/list",
+      "namzu/worktrees/remove",
+      "namzu/worktrees/setup",
       "namzu/config/get",
       "namzu/config/set",
       "namzu/conversations/archive",

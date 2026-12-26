@@ -110,8 +110,8 @@ it('only maps native calls on opt-in, preserving their ids and linking results b
 	])
 	expect(calls[1]?.id).not.toBe('provided')
 	expect(chunks.flatMap((chunk) => chunk.delta.toolCallEnd ?? [])).toEqual([
-		{ index: 0, id: 'provided' },
-		{ index: 1, id: calls[1]?.id },
+		{ index: 0, id: 'provided', standsAlone: true },
+		{ index: 1, id: calls[1]?.id, standsAlone: true },
 	])
 	expect(chunks.at(-1)?.finishReason).toBe('tool_calls')
 	for await (const _chunk of enabled.chatStream({

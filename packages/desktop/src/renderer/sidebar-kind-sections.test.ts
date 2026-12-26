@@ -2,6 +2,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, it } from 'vitest'
 import type { ProjectView } from '../shared/protocol.js'
+import { DEFAULT_SIDEBAR_VIEW } from '../shared/sidebar-sections.js'
 import { setOverviewOn } from './overview-setting.js'
 import { Sidebar } from './sidebar.js'
 
@@ -116,4 +117,31 @@ it('keeps the chat of a project out of its list while the Overview is on', () =>
 		initialExpandedProjects: ['a'],
 	})
 	expect(section(html, 'Projects')).not.toContain('data-thread-item')
+})
+
+it('lists pinned conversations once, in their own group above Projects, in every grouping', () => {
+	const row = (id: string, pinned?: true) => ({
+		id,
+		projectId: 'a',
+		title: `Title ${id}`,
+		updatedAt: '2026-01-01T00:00:00.000Z',
+		...(pinned ? { pinned } : {}),
+	})
+	for (const groupBy of ['date', 'folder', 'none']) {
+		const html = markup([view('a', 'Trip', 'project')], {
+			conversations: [row('kept', true), row('plain')],
+			initialExpandedProjects: ['a'],
+			view: { ...DEFAULT_SIDEBAR_VIEW, groupBy },
+		})
+		const pinned = html.indexOf('aria-label="Pinned conversations"')
+		expect(pinned, groupBy).toBeGreaterThanOrEqual(0)
+		expect(pinned, groupBy).toBeLessThan(html.indexOf('<section aria-label="Projects"'))
+		expect(html.match(/data-session-id="kept"/g), groupBy).toHaveLength(1)
+		const above = html.slice(pinned, html.indexOf('<section aria-label="Projects"'))
+		expect(above, groupBy).toContain('data-session-id="kept"')
+		expect(above, groupBy).not.toContain('data-session-id="plain"')
+	}
+	expect(markup([view('a', 'Trip', 'project')], { conversations: [row('plain')] })).not.toContain(
+		'Pinned conversations',
+	)
 })

@@ -66,21 +66,19 @@ describe('the actions matrix', () => {
 		const groups = conversationActionGroups(input())
 		expect(groups.map((group) => group.map((entry) => entry.id))).toEqual([
 			['rename', 'pin'],
-			['side-chat', 'fork'],
-			['copy'],
-			['move-right', 'move-window'],
+			['side-chat', 'fork', 'copy', 'move-right', 'move-window'],
 			['archive'],
 		])
 		expect(ids(input())).toContain('copy-markdown')
 		expect(ids(input())).toContain('copy-path')
 	})
-	it('puts Delete alone under Archive, behind a rule, in red, only where the host can delete, with no shortcut', () => {
+	it('puts Delete under Archive in the last group, the only one in red, only where the host can delete, with no shortcut', () => {
 		const deletable = { ...can, delete: true }
 		const groups = conversationActionGroups(input({ can: deletable }))
-		expect(groups.slice(-2).map((group) => group.map((entry) => entry.id))).toEqual([
-			['archive'],
-			['delete'],
+		expect(groups.slice(-1).map((group) => group.map((entry) => entry.id))).toEqual([
+			['archive', 'delete'],
 		])
+		expect(find(input({ can: deletable }), 'archive')?.destructive).toBeUndefined()
 		expect(find(input({ can: deletable }), 'delete')).toMatchObject({
 			label: 'Delete',
 			icon: 'delete',

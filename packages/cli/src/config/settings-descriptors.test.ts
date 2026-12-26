@@ -314,9 +314,11 @@ describe('where each setting sits', () => {
 			),
 		)
 		// Both are read by a Desktop conversation too, so neither says it is only the terminal app.
-		for (const path of ['browser.enabled', 'codeAnalysis.enabled'])
-			expect(`${sectionOf(path)?.label} ${sectionOf(path)?.description}`).toMatch(/Desktop/)
+		expect(sectionOf('browser.enabled')?.description).toMatch(/Desktop/)
 		expect(sectionOf('browser.enabled')?.description).not.toMatch(/only the terminal app/i)
+		expect(`${sectionOf('codeAnalysis.enabled')?.label} ${
+			sectionOf('codeAnalysis.enabled')?.description
+		}`).not.toMatch(/terminal/i)
 	})
 
 	it('puts the image generation switch in Tools, worded for the person, not the vendor tool', () => {
@@ -414,10 +416,10 @@ describe('where each setting sits', () => {
 })
 
 describe('the smaller screenshots setting', () => {
-	it('says what is sent to the model and what turning it off does', () => {
+	it('says in one sentence what is done to a screenshot and on what condition', () => {
 		const descriptor = SETTING_DESCRIPTORS.find((d) => d.path === 'computerUse.smallScreenshots')
 		expect(descriptor?.description).toBe(
-			'Send the model compressed screenshots when that makes them smaller, so each step uploads less and text stays readable. Turn it off to always send full-quality pictures.',
+			'Compress screenshots when that makes them smaller while text stays readable.',
 		)
 	})
 })
@@ -433,7 +435,7 @@ describe('the computer use model settings', () => {
 			kind: 'model',
 			presets: [{ value: 'decision' }, { value: 'auto' }, { value: 'same' }],
 		})
-		expect(model?.description).toContain("provider's fast model")
+		expect(model?.description).toBe('The model for computer use, which sees your screenshots.')
 		expect(model?.defaultText).toContain('eligible ChatGPT plan')
 		expect(model?.defaultText).toContain('Otherwise, the conversation model')
 		expect(model?.confirm).toContain('only a brief task description')

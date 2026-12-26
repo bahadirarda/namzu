@@ -153,7 +153,12 @@ describe('read of a PDF on a computer with no poppler but with the document Pyth
 		const dir = dirWith({ 'scan.pdf': makePdf([{}]) })
 		const result = await ReadFileTool.execute({ path: 'scan.pdf' }, makeContext(dir))
 		expect(result.success).toBe(false)
-		expect(result.error ?? result.output).toContain('Python that comes with the Namzu desktop app')
+		expect(result.error ?? result.output).toContain(
+			"Page pictures need pdftoppm (poppler) or Namzu's own Python",
+		)
+		expect(result.error ?? result.output).toContain('Install poppler')
+		// Not every install of the desktop app carries that Python.
+		expect(result.error ?? result.output).not.toContain('desktop app')
 		expect(result.error ?? result.output).not.toContain('runtime setup')
 	})
 })

@@ -90,14 +90,13 @@ describe('refuseBeforeReview', () => {
 		expect(fresh).toBeUndefined()
 	})
 
-	it('refuses a command that opens with a long sleep only where jobs can be waited on', async () => {
+	it('lets a command that opens with a long sleep through, with and without jobs', async () => {
 		const dir = mkdtempSync(join(tmpdir(), 'rbr-'))
 		const input = { command: 'sleep 60 && echo done' }
 		const withJobs = ctx(dir, undefined, {
 			backgroundJobs: {} as ToolContext['backgroundJobs'],
 		})
-		const refusal = await BashTool.refuseBeforeReview?.(input as never, withJobs)
-		expect(refusal?.error).toContain('Blocked')
+		expect(await BashTool.refuseBeforeReview?.(input as never, withJobs)).toBeUndefined()
 		expect(await BashTool.refuseBeforeReview?.(input as never, ctx(dir))).toBeUndefined()
 		expect(
 			await BashTool.refuseBeforeReview?.({ command: 'sleep 2' } as never, withJobs),

@@ -41,6 +41,7 @@ import {
 	type BrowserSiteLevel,
 	canonicalBrowserSiteKey,
 	compileBrowserSites,
+	predicateRuleTool,
 } from '../permissions/browser-sites.js'
 import type { PermissionMode } from '../permissions/mode.js'
 import {
@@ -520,7 +521,8 @@ function mayReach(rule: AuthorizationRule, tool: string): boolean {
 			return named ? named[1] === tool : true
 		}
 		case 'predicate':
-			return !isFloorRule(rule)
+			// A browser site rule that reads one tool's calls cannot let another tool through.
+			return !isFloorRule(rule) && (predicateRuleTool(rule) ?? tool) === tool
 		default:
 			return true
 	}

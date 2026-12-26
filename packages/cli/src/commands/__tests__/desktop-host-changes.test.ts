@@ -206,6 +206,7 @@ describe('changes', () => {
 				'old.md',
 				'new.md',
 				'-\t-\timg.png',
+				'-\t-\tdata.bin',
 				'0\t7\tgone.ts',
 				'5\t0\tnew.ts',
 				'-\t-\t',
@@ -220,6 +221,8 @@ describe('changes', () => {
 				'new.md',
 				'M',
 				'img.png',
+				'M',
+				'data.bin',
 				'D',
 				'gone.ts',
 				'A',
@@ -242,8 +245,10 @@ describe('changes', () => {
 					oldPath: 'a.png',
 					binary: true,
 				},
+				{ path: 'data.bin', status: 'binary', added: 0, removed: 0 },
 				{ path: 'gone.ts', status: 'deleted', added: 0, removed: 7 },
-				{ path: 'img.png', status: 'binary', added: 0, removed: 0 },
+				// A picture has a view of its own, so it is listed by what happened to it.
+				{ path: 'img.png', status: 'modified', added: 0, removed: 0 },
 				{
 					path: 'new.md',
 					status: 'renamed',

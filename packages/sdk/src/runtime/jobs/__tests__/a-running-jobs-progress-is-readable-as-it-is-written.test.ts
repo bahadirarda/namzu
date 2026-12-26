@@ -32,8 +32,12 @@ afterEach(async () => {
 	dirs.length = 0
 })
 
-/** Resolves when `file` holds `text`, woken by the folder's own change events. */
-async function untilFileHas(file: string, folder: string, text: string): Promise<string> {
+/**
+ * Resolves when `file` holds `text`, woken by the file's own change events. The
+ * file itself is watched: watching its folder reports nothing on macOS while the
+ * writer keeps the file open.
+ */
+async function untilFileHas(file: string, text: string): Promise<string> {
 	const has = async (): Promise<string | undefined> => {
 		const body = await readFile(file, 'utf8').catch(() => '')
 		return body.includes(text) ? body : undefined
@@ -41,7 +45,7 @@ async function untilFileHas(file: string, folder: string, text: string): Promise
 	const now = await has()
 	if (now !== undefined) return now
 	return new Promise<string>((resolve, reject) => {
-		const watcher = watch(folder, () => {
+		const watcher = watch(file, () => {
 			has().then((body) => {
 				if (body === undefined) return
 				watcher.close()
@@ -81,7 +85,7 @@ describe.skipIf(process.platform === 'win32')('a running job whose meter redraws
 		const file = job.outputFile as string
 		const context = readContext(base, folder)
 
-		await untilFileHas(file, folder, '30%')
+		await untilFileHas(file, '30%')
 		expect(registry.get(job.id).status).toBe('running')
 		const first = await ReadFileTool.execute({ path: file }, context)
 		expect(first.success).toBe(true)
@@ -90,7 +94,7 @@ describe.skipIf(process.platform === 'win32')('a running job whose meter redraws
 		expect(first.output).toMatch(/redrawn with carriage returns/)
 
 		await writeFile(gate, 'go')
-		await untilFileHas(file, folder, '90%')
+		await untilFileHas(file, '90%')
 		const second = await ReadFileTool.execute({ path: file }, context)
 		expect(second.output).toContain('90%')
 		expect(second.output).not.toContain('30%')
@@ -114,9 +118,9 @@ describe.skipIf(process.platform === 'win32')('a running job whose meter redraws
 			outputDirectory: folder,
 		})
 		const file = job.outputFile as string
-		await untilFileHas(file, folder, 'out-1')
+		await untilFileHas(file, 'out-1')
 		await writeFile(gate, 'go')
-		await untilFileHas(file, folder, 'err-1')
+		await untilFileHas(file, 'err-1')
 		await writeFile(gate, 'go')
 		await registry.waitForExit(job.id)
 		expect(await readFile(file, 'utf8')).toBe('out-1\nerr-1\nout-2\n')

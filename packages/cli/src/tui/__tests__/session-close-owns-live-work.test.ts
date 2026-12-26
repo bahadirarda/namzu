@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createUserMessage } from '@namzu/sdk'
+import { createUserMessage, mcpJsonSchemaToZod } from '@namzu/sdk'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { emptySessionLog } from '../../__fixtures__/session-log.js'
 
@@ -125,13 +125,15 @@ vi.mock('../../integrations/subagents/runtime.js', () => ({
 		agentTool: {
 			name: operations.subagentToolName,
 			description: 'stub',
-			inputSchema: { type: 'object', properties: {} },
+			// A compaction renders the session's tools, so the stubs carry real schemas.
+			inputSchema: mcpJsonSchemaToZod({ type: 'object', properties: {} }),
 			execute: async () => ({ success: true, output: '' }),
 		},
 		waitForTaskTool: {
 			name: 'wait_for_task',
 			description: 'stub',
-			inputSchema: { type: 'object', properties: {} },
+			// A compaction renders the session's tools, so the stubs carry real schemas.
+			inputSchema: mcpJsonSchemaToZod({ type: 'object', properties: {} }),
 			execute: async () => ({ success: true, output: '' }),
 		},
 		allowedAgentIds: [],

@@ -140,8 +140,11 @@ describe('the built-in skills', () => {
 		expect(body).toMatch(/^## Check the result$/m)
 		expect(body).toMatch(/^## Never$/m)
 		for (const lib of ['pypdf', 'pdfplumber', 'pypdfium2', 'reportlab']) expect(body).toContain(lib)
-		// One plain line when the runtime is missing, naming where it comes from.
-		expect(body).toContain('namzu runtime setup')
+		// One plain sentence when the runtime is missing, with another file offered. Namzu fetches it
+		// itself, so the skill sends nobody to a setup command or a reinstall.
+		expect(body).toMatch(/say so in one plain sentence/)
+		expect(body).toMatch(/offer a Markdown or CSV\s+file/)
+		expect(body).not.toMatch(/runtime setup|reinstall/i)
 		// A table row read from text is matched against the page picture before it is stated.
 		expect(body).toMatch(/render that page and `read` the picture/)
 		expect(body).toMatch(/never present them as checked/)
@@ -162,7 +165,9 @@ describe('the built-in skills', () => {
 		expect(docBody).toMatch(/^## Office files$/m)
 		for (const lib of ['openpyxl', 'xlsxwriter', 'python-docx', 'python-pptx'])
 			expect(docBody).toContain(lib)
-		expect(docBody).toContain('namzu runtime setup')
+		expect(docBody).toMatch(/say so in one plain sentence/)
+		expect(docBody).toMatch(/offer a Markdown or CSV\s+file/)
+		expect(docBody).not.toMatch(/runtime setup|reinstall/i)
 		expect(docBody).toMatch(/give a Markdown or CSV file a\s+`\.docx`/)
 		// Spreadsheet guidance: formulas, visible results, no errors, match the file given.
 		expect(docBody).toMatch(/Formulas, not results/)

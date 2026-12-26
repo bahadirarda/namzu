@@ -111,12 +111,11 @@ describe('projectMenuEntries', () => {
 		onArchived: 1,
 		onRestart: 1,
 	}
-	it('lists Pin, Edit, Project settings, Open, Archive conversations, then the rest, with Remove last and set apart', () => {
+	it('lists Pin, Edit, Open, Archive conversations, then the rest, with Remove last and set apart', () => {
 		const entries = projectMenuEntries(all)
 		expect(entries.map((entry) => entry.label)).toEqual([
 			'Pin',
 			'Edit',
-			'Project settings',
 			'Open in File Explorer',
 			'Archive conversations',
 			'Archived conversations',
@@ -126,7 +125,6 @@ describe('projectMenuEntries', () => {
 		expect(entries.map((entry) => entry.key)).toEqual([
 			'P',
 			'E',
-			undefined,
 			'O',
 			'A',
 			undefined,

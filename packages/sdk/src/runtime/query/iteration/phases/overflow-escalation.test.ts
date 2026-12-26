@@ -60,6 +60,8 @@ function makeCtx(messages: Message[]): { ctx: IterationContext; log: Logger } {
 		workingStateManager: manager,
 		log,
 		tools: { toLLMTools: () => [] },
+		provider: { id: 'mock' },
+		abortController: new AbortController(),
 		recorder: {
 			id: '37ddff8e-e13f-4e57-937f-d048fa323f5e' as TurnId,
 			currentIteration: 6,

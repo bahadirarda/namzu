@@ -93,48 +93,54 @@ function render(
 	)
 }
 
-it('draws each waiting message as a user bubble in the order it will be used, with no count header', () => {
+it('draws each waiting message as a row that does not look sent, in order, under one count', () => {
 	const html = render()
-	expect(html).not.toContain('waiting<')
+	expect(html.split('2 messages waiting<')).toHaveLength(2)
 	expect(html).not.toContain('data-composer-tray')
 	const rows = html.split('data-pending-message-id=').slice(1)
 	expect(rows).toHaveLength(2)
 	expect(rows[0]).toContain('data-pending-kind="steer"')
 	expect(rows[1]).toContain('data-pending-kind="queued"')
 	for (const row of rows) {
-		expect(row).toContain('message-bubble')
-		expect(row).toContain('is-user')
+		expect(row).toContain('class="pending-preview"')
+		expect(row).not.toContain('message-bubble')
+		expect(row).not.toContain('is-user')
 	}
 	expect(html.indexOf('data-pending-kind="steer"')).toBeLessThan(
 		html.indexOf('data-pending-kind="queued"'),
 	)
 })
 
-it('keeps the note readable to a screen reader, and visible only when delivery is unsure or the message is parked', () => {
+it('keeps the note readable to a screen reader, and visible only when delivery is unsure or some messages are parked', () => {
 	const html = render()
 	expect(html).toContain('Sending to this reply')
 	expect(html).not.toMatch(/class="pending-note"[^>]*>Sending to this reply/)
-	const parked = renderToStaticMarkup(
-		createElement(PendingTail, {
-			pending: pendingMessages(
-				thread({
-					running: false,
-					stopReason: 'cancelled',
-					queuedItems: [{ ...item('q'), paused: true }],
-				}),
-			),
-			actions: {
-				onSendNow: vi.fn(),
-				onSave: vi.fn(async () => {}),
-				onRemove: vi.fn(),
-				canSendNow: true,
-			},
-			editing: null,
-			onEditingChange: vi.fn(),
-		}),
-	)
-	expect(parked).toMatch(/class="pending-note">Paused</)
+	const stopped = (queuedItems: QueuedMessageView[]) =>
+		renderToStaticMarkup(
+			createElement(PendingTail, {
+				pending: pendingMessages(
+					thread({ running: false, stopReason: 'cancelled', queuedItems }),
+				),
+				actions: {
+					onSendNow: vi.fn(),
+					onSave: vi.fn(async () => {}),
+					onRemove: vi.fn(),
+					canSendNow: true,
+				},
+				editing: null,
+				onEditingChange: vi.fn(),
+			}),
+		)
+	// Every row parked: the line above says so once, and the row keeps it for a screen reader.
+	const parked = stopped([{ ...item('q'), paused: true }])
 	expect(parked).toContain('Paused because the reply was stopped')
+	expect(parked).toContain('<span class="sr-only">Paused</span>')
+	expect(parked).not.toMatch(/class="pending-note"/)
+	// Only some parked: the row that is says so itself.
+	const mixed = stopped([{ ...item('q'), paused: true }, item('r')])
+	const [first, second] = mixed.split('data-pending-message-id=').slice(1)
+	expect(first).toMatch(/class="pending-note"[^>]*>Paused</)
+	expect(second).not.toMatch(/class="pending-note"/)
 })
 
 it('draws nothing when no message is waiting', () => {

@@ -51,6 +51,8 @@ vi.mock('../../user-commands/store.js', () => ({ discoverUserCommands: () => [] 
 
 /** Whether the mocked session can run the auto mode's classifier. */
 let autoModeUsable = true
+/** What auto mode says it refused, newest first. */
+let refused: readonly { tool: string; summary: string; detail: string; reason: string }[] = []
 /** The mode the last turn was sent with. */
 let sentMode: string | undefined
 /** The callback the turn hands the kernel for a classifier that stopped. */
@@ -108,7 +110,7 @@ vi.mock('../agent.js', async (importOriginal) => {
 			},
 			get autoMode() {
 				return autoModeUsable
-					? { available: true }
+					? { available: true, recentBlocks: () => refused }
 					: { available: false, reason: 'Auto mode has no model to ask in this test.' }
 			},
 			sandbox: { unconfined: true, enforced: [], required: [] },
@@ -175,6 +177,7 @@ const mounted: Array<{ unmount: () => void }> = []
 beforeEach(() => rmSync(acknowledgementsPath(), { force: true }))
 afterEach(() => {
 	autoModeUsable = true
+	refused = []
 	sentMode = undefined
 	limitHandler = undefined
 	turnsSent = 0
@@ -261,6 +264,21 @@ describe('a terminal nobody chose a mode for', () => {
 		await sendOne(harness)
 		expect(sentMode).toBe('prompt')
 		expect(hasSeenAutoModeDefaultNotice()).toBe(false)
+	})
+})
+
+describe('the calls auto mode refused', () => {
+	it('are listed with their reason by /permissions denied', async () => {
+		refused = [{ tool: 'bash', summary: 'curl x', detail: 'curl x', reason: 'Sends data out.' }]
+		const harness = await mount()
+		await until(() => flat(harness).includes('auto mode on'))
+		harness.stdin.write('/permissions denied')
+		await until(() => (harness.lastFrame() ?? '').includes('/permissions denied'))
+		harness.stdin.write('\r')
+		await until(() => flat(harness).includes('Refused by auto mode'))
+		await until(() => flat(harness).includes('bash: curl x'))
+		expect(flat(harness)).toContain('Sends data out.')
+		expect(turnsSent, 'listing them sends nothing').toBe(0)
 	})
 })
 

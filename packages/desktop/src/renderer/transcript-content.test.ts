@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { type ThreadState, applyEvent, emptyThread, restoreMessages } from '../shared/projection.js'
 import { PalActivity } from './pal-activity.js'
+import { setTranscriptDetail } from './transcript-detail.js'
 import { Transcript } from './transcript.js'
 
 // Inspect all admitted bodies here; the browser proof exercises real disclosures.
@@ -70,7 +71,11 @@ describe('public transcript content', () => {
 			result: 'The settings match.',
 		})
 		const before = structuredClone(thread)
+		// A finished thought is drawn in the Everything view only.
+		expect(seen(render(thread))).not.toContain('Compare the two recorded values.')
+		setTranscriptDetail('everything')
 		const html = seen(render(thread))
+		setTranscriptDetail('commands')
 		expect(html).toContain('data-message-phase="commentary"')
 		expect(html).toContain('aria-label="Progress update"')
 		expect(html).toContain('aria-label="Thinking"')

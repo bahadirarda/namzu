@@ -148,7 +148,11 @@ test('POSIX installer puts a fallback install on PATH once, in the login shell p
 	const rc = result.read('.bashrc')
 	assert.match(rc, /# >>> namzu >>>\nexport PATH="[^"]*fallback prefix\/bin:\$PATH"\n# <<< namzu <<</)
 	assert.equal(rc.split('>>> namzu >>>').length, 2, 'block must not be duplicated')
-	assert.equal(result.read('.bash_profile'), null)
+	// A macOS login shell reads .bash_profile, so the installer writes it there too.
+	if (process.platform === 'darwin') {
+		const login = result.read('.bash_profile')
+		assert.equal(login.split('>>> namzu >>>').length, 2, 'block must not be duplicated')
+	} else assert.equal(result.read('.bash_profile'), null)
 	assert.match(result.stdout, /already puts it on PATH/)
 	assert.match(result.stdout, /export PATH="[^"]*fallback prefix\/bin:\$PATH"/)
 })

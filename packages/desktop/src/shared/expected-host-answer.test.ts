@@ -61,6 +61,7 @@ describe('the preload turns the envelope back into an Error', () => {
 				send: () => undefined,
 				on: () => undefined,
 				removeListener: () => undefined,
+				setMaxListeners: () => undefined,
 			},
 			webUtils: {},
 		}

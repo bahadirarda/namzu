@@ -65,11 +65,14 @@ afterEach(() => {
 
 function open(asked: UserQuestion = question, columns = 100) {
 	const answers: Array<{ answer: QuestionAnswer }> = []
+	/** What the card handed to the message box. */
+	const kept: string[] = []
 	const harness = render(
 		<QuestionDialog
 			question={asked}
 			columns={columns}
 			onAnswer={(answer) => answers.push({ answer })}
+			onKeepWords={(words) => kept.push(words)}
 		/>,
 	)
 	mounted.push(harness)
@@ -79,7 +82,7 @@ function open(asked: UserQuestion = question, columns = 100) {
 		if (shows) await vi.waitFor(() => expect(harness.lastFrame()).toContain(shows))
 		else await new Promise((resolve) => setImmediate(resolve))
 	}
-	return { harness, answers, press, frame: () => harness.lastFrame() ?? '' }
+	return { harness, answers, kept, press, frame: () => harness.lastFrame() ?? '' }
 }
 
 describe('a card with three questions', () => {
@@ -185,15 +188,29 @@ describe('a card with three questions', () => {
 		expect(answers[0]?.answer).toEqual({ kind: 'abort' })
 	})
 
-	it('leaves the typed text out when Esc backs out of "Other…"', async () => {
-		const { press, frame } = open()
+	it('backs out of an untouched "Other…" line on Esc and stays on the card', async () => {
+		const { answers, kept, press, frame } = open()
+		await vi.waitFor(() => expect(frame()).toContain('Who is it for?'))
+		await press(DOWN)
+		await press(DOWN)
+		await press(ENTER)
+		await press(ESC, 'Other…')
+		expect(frame()).toContain('☐ Audience')
+		expect(answers).toEqual([])
+		expect(kept).toEqual([])
+	})
+
+	it('leaves the typed text out of the answer when Esc leaves "Other…", and hands it to the message box', async () => {
+		const { answers, kept, press, frame } = open()
 		await vi.waitFor(() => expect(frame()).toContain('Who is it for?'))
 		await press(DOWN)
 		await press(DOWN)
 		await press(ENTER)
 		await press('x', '3. x')
-		await press(ESC, 'Other…')
-		expect(frame()).toContain('☐ Audience')
+		await press(ESC)
+		await vi.waitFor(() => expect(answers).toHaveLength(1))
+		expect(answers[0]?.answer).toEqual({ kind: 'skip' })
+		expect(kept).toEqual(['x'])
 	})
 })
 

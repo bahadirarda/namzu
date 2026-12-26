@@ -1,4 +1,4 @@
-import { type ComponentProps, createElement } from 'react'
+import { Children, type ComponentProps, Fragment, createElement, isValidElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, it, vi } from 'vitest'
 import {
@@ -18,6 +18,29 @@ vi.mock('react', async (original) => {
 		useState(initial: unknown) {
 			return react.useState(initialState.get(initial)?.shift() ?? initial)
 		},
+	}
+})
+
+// A drop-down's choices are in its open list, which a server render leaves out: listed here beside it.
+vi.mock('./ui/field-select.js', async (original) => {
+	const actual = await original<typeof import('./ui/field-select.js')>()
+	return {
+		...actual,
+		FieldSelect: (props: ComponentProps<typeof actual.FieldSelect>) =>
+			createElement(
+				Fragment,
+				null,
+				createElement(actual.FieldSelect, props),
+				createElement(
+					'ul',
+					{ 'data-choices': props.label },
+					Children.map(props.children, (child) =>
+						isValidElement<{ children?: string }>(child)
+							? createElement('li', null, child.props.children)
+							: null,
+					),
+				),
+			),
 	}
 })
 
@@ -174,8 +197,9 @@ it('shows voice download progress and cancellation while the file is in transit'
 
 it('shows screen routing separately, filters installed tags, and explains screenshot verification', () => {
 	const page = render({ group: 'computer', installed: true })
-	expect(page).toContain('All screen steps')
-	expect(page).toContain('Routine tasks in Decision')
+	expect(page).toContain(
+		'<ul data-choices="Use the screen model for"><li>All screen steps</li><li>Routine tasks in Decision</li></ul>',
+	)
 	expect(page).toContain('screenshot')
 	expect(page).toContain('Selected')
 	expect(page).toContain(small.label)

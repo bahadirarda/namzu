@@ -385,7 +385,7 @@ describe('actual Pal chat activity', () => {
 			},
 		}
 		expect(palChatStatus(waiting, { now: 1000, provider: 'OpenAI' })).toBe(
-			'Waiting for OpenAI to accept more requests… retrying in 8s · retry 1 of 3',
+			'OpenAI is busy · retry\u00a01\u00a0of\u00a03\u00a0in\u00a08s',
 		)
 		expect(palChatStatus(waiting)).toBe('Working…')
 	})

@@ -53,6 +53,7 @@ function harness(options: {
 			clearLastPromptTokens: vi.fn(),
 		},
 		...(options.hostNote ? { postCompactionContext: options.hostNote } : {}),
+		provider: { id: 'mock' },
 		abortController: new AbortController(),
 		log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 	} as unknown as IterationContext

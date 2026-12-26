@@ -1693,9 +1693,12 @@ export function createDesktopHostExtensions(
 	}
 	const withState = async <T>(
 		run: (state: Awaited<ReturnType<typeof openSessions>>) => Promise<T>,
+		/** The home a request captured when it began; the one in force now where it kept none. */
+		home?: string,
 	): Promise<T> => {
-		if (!isTrusted(cwd)) throw new Error('Trust this folder before opening its conversations.')
-		const state = await openSessions(cwd)
+		if (!(home === undefined ? isTrusted(cwd) : isTrustedAtStateRoot(cwd, home)))
+			throw new Error('Trust this folder before opening its conversations.')
+		const state = await openSessions(cwd, home === undefined ? undefined : { stateRoot: home })
 		try {
 			return await run(state)
 		} finally {
@@ -2392,8 +2395,7 @@ export function createDesktopHostExtensions(
 		}
 	}
 	/** The archive every route shares: the sweep for idle conversations goes through the same gates. */
-	const archiveConversationById = async (requestedId: string) => {
-		const home = resolveNamzuHome()
+	const archiveConversationById = async (requestedId: string, home = resolveNamzuHome()) => {
 		const assertTrust = () => {
 			if (!isTrustedAtStateRoot(cwd, home))
 				throw new Error('Trust this folder before archiving its conversations.')
@@ -3659,11 +3661,14 @@ export function createDesktopHostExtensions(
 			const requested = session(params)
 			// The sweep of idle ones removes nothing, and an app that then asks for the archive of
 			// one it swept archives nothing new: only the archive made here lets a worktree go.
+			// One home for the whole request: what is read, archived and released is the same.
+			const home = resolveNamzuHome()
 			const already = await withState(
 				async (state) =>
 					(await readConversationFacts(state, asSessionId(requested)))?.archived === true,
+				home,
 			).catch(() => false)
-			const answer = await archiveConversationById(requested)
+			const answer = await archiveConversationById(requested, home)
 			// The conversation is archived by now, so nothing here may fail the answer.
 			try {
 				await withState(async (state) => {
@@ -3674,7 +3679,7 @@ export function createDesktopHostExtensions(
 					await closedConversation(answer.sessionId, () =>
 						releaseCheckout(state, checkout, answer.sessionId),
 					)
-				})
+				}, home)
 			} catch (error) {
 				cliLogger().warn('The conversation’s worktree was kept', {
 					'exception.message': error instanceof Error ? error.message : String(error),

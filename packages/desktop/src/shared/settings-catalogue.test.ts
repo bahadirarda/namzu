@@ -83,8 +83,12 @@ describe('the Desktop settings catalogue', () => {
 		has('attention-signals', 'tray')
 	})
 
-	it('says Locate asks to trust the new folder', () => {
-		expect(catalogueEntry('projects').description).toMatch(/Locate .* trust/)
+	it('says what removing and locating a project do, and is found by trust', () => {
+		// One sentence in view; the trust question itself is asked when the folder is picked.
+		expect(catalogueEntry('projects').description).toBe(
+			'Removing a project only takes it out of Namzu, and Locate points a moved one at its new folder.',
+		)
+		expect(catalogueEntry('projects').keywords).toContain('trust')
 	})
 })
 

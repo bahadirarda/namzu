@@ -96,7 +96,10 @@ describe('system notices', () => {
 		const methods = Object.getOwnPropertyNames(SystemNotices.prototype).filter(
 			(name) => name !== 'constructor',
 		)
-		expect(methods.filter((name) => /queue|waiting|pending|message/i.test(name))).toEqual([])
+		// `pending` asks whether a request for an answer still waits, not anything about a message.
+		expect(methods.filter((name) => /queue|waiting|pending|message/i.test(name))).toEqual([
+			'pending',
+		])
 		t.notices.turnStarted('a')
 		t.advance(1000)
 		// The first reply ends quickly and the queued message starts the next one at once.

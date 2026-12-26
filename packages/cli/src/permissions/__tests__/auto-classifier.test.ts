@@ -249,7 +249,13 @@ describe('the calls it refused', () => {
 		await inTurn(() => classifier.review(request))
 
 		expect(classifier.recentBlocks()).toEqual([
-			{ tool: 'bash', summary: 'npm test', reason: 'It uploads the file.' },
+			{
+				tool: 'bash',
+				summary: 'npm test',
+				reason: 'It uploads the file.',
+				// The whole call, for the list that shows one in full.
+				detail: '{"command":"npm test"}',
+			},
 		])
 	})
 

@@ -721,19 +721,40 @@ it('names the shortcut that takes the newest waiting message back, only while on
 	)
 })
 
-it('queues with an icon, not a text button, while a reply takes live input', () => {
-	const html = render({ running: true, liveInputSupported: true, onQueue: () => {}, draft: 'x' })
-	const tag = button(html, 'Queue message for the next reply')
-	expect(tag).not.toMatch(/\bdisabled=/)
-	expect(html).not.toMatch(/>\s*Queue message\s*</)
+it('has one Send button and no separate Queue button while a reply takes live input', () => {
+	const html = render({
+		running: true,
+		connected: true,
+		liveInputSupported: true,
+		onQueue: () => {},
+		draft: 'x',
+	})
+	expect(button(html, 'Send to current reply')).not.toMatch(/\bdisabled=/)
+	expect(html).not.toContain('Queue message')
+	// The one-item menu beside Send is for touch screens only.
+	expect(html).not.toContain('composer-send-more')
 })
 
-it('draws no tray in the composer: waiting messages are in the conversation', () => {
-	const html = render({ running: true, pending: { rows: [waiting('First'), waiting('Second')] } })
+it('draws the waiting rows above the box, and only for a box that can act on them', () => {
+	const pending = { rows: [waiting('First'), waiting('Second')] }
+	const html = render({ running: true, pending })
 	expect(html).not.toContain('data-composer-tray')
 	expect(html).not.toContain('composer-with-tray')
-	expect(html).not.toContain('2 waiting')
+	expect(html).not.toContain('data-pending-tail')
 	expect(html).not.toContain('Send now')
+	const acting = render({
+		running: true,
+		pending,
+		pendingActions: {
+			onSendNow: () => {},
+			onSave: async () => {},
+			onRemove: () => {},
+			canSendNow: true,
+		},
+	})
+	expect(acting.match(/data-pending-message-id=/g)).toHaveLength(2)
+	expect(acting).toContain('2 messages waiting')
+	expect(acting.indexOf('data-pending-tail')).toBeLessThan(acting.indexOf('<textarea'))
 })
 
 it('shows the branch pull request, quietly, beside the mode, and no tasks chip', () => {

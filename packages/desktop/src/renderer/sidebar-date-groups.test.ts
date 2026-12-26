@@ -107,37 +107,12 @@ it('gives a day-change timer the real wait on the 23-hour day', () => {
 	)
 })
 
-function view(id: string, updatedAt: number, pinned?: true): ConversationView {
+function view(id: string, updatedAt: number): ConversationView {
 	return {
 		id,
 		projectId: 'p',
 		title: id,
 		updatedAt: new Date(updatedAt).toISOString(),
-		...(pinned ? { pinned } : {}),
 	}
 }
 
-it('lists pinned conversations apart from the days, whatever day they were last touched', () => {
-	const now = local(2026, 11, 10, 15)
-	const sections = recentSections(
-		[
-			view('old-pin', local(2026, 1, 1), true),
-			view('a', local(2026, 11, 10, 9)),
-			view('b', local(2026, 11, 9, 9)),
-		],
-		now,
-	)
-	expect(sections.map((section) => [section.key, section.rows.map((row) => row.id)])).toEqual([
-		['pinned', ['old-pin']],
-		['today', ['a']],
-		['yesterday', ['b']],
-	])
-})
-
-it('has no Pinned heading when nothing is pinned', () => {
-	expect(
-		recentSections([view('a', local(2026, 11, 10, 9))], local(2026, 11, 10, 15)).map(
-			(section) => section.key,
-		),
-	).toEqual(['today'])
-})

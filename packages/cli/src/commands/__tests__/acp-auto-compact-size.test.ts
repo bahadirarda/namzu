@@ -136,14 +136,14 @@ async function open(saved: { autoCompact?: boolean } = {}) {
 it('offers the sizes and measures against the picked one from then on', async () => {
 	const { report, set, notices, told, windows } = await open()
 	expect(await report()).toMatchObject({
-		windowTokens: 1_000_000,
+		windowTokens: 400_000,
 		autoCompact: {
 			enabled: true,
 			bufferTokens: 33_000,
-			thresholdTokens: 967_000,
+			thresholdTokens: 367_000,
 			setting: {
 				choice: 'auto',
-				autoTokens: 1_000_000,
+				autoTokens: 400_000,
 				sizes: [1_000_000, 500_000, 400_000, 300_000],
 				provider: 'mock',
 				model: 'a-model',
@@ -151,28 +151,28 @@ it('offers the sizes and measures against the picked one from then on', async ()
 		},
 	})
 
-	await set('a-model', 400_000)
-	expect(loadConfig({ cwd }).autoCompactByModel).toEqual({ [KEY]: 400_000 })
+	await set('a-model', 300_000)
+	expect(loadConfig({ cwd }).autoCompactByModel).toEqual({ [KEY]: 300_000 })
 	const picked = await report()
 	expect(picked).toMatchObject({
-		windowTokens: 400_000,
+		windowTokens: 300_000,
 		windowSource: 'config',
 		totalTokens: 101_000,
-		percentage: 25,
+		percentage: 34,
 		autoCompact: {
 			bufferTokens: 33_000,
-			thresholdTokens: 367_000,
-			setting: { choice: 400_000, autoTokens: 1_000_000 },
+			thresholdTokens: 267_000,
+			setting: { choice: 300_000, autoTokens: 400_000 },
 		},
 	})
-	expect(picked?.categories.find((row) => row.id === 'free')?.tokens).toBe(266_000)
+	expect(picked?.categories.find((row) => row.id === 'free')?.tokens).toBe(166_000)
 	await told
-	expect(windows).toEqual([['session-size', 400_000]])
+	expect(windows).toEqual([['session-size', 300_000]])
 	expect(notices).toEqual([
 		{
 			sessionId: 'session-size',
 			contextTokens: 101_000,
-			contextWindowTokens: 400_000,
+			contextWindowTokens: 300_000,
 			contextMeasuredBy: 'provider',
 		},
 	])

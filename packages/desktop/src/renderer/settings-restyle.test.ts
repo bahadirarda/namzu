@@ -170,7 +170,7 @@ describe('the Terminal shell row', () => {
 
 	it('notes it beside the drop-down too', () => {
 		const out = render(many, 'auto')
-		expect(out).toContain('<select')
+		expect(out).toMatch(/<button[^>]*role="combobox"/)
 		expect(out).toContain(POWERSHELL_NOTE)
 	})
 
@@ -195,13 +195,13 @@ describe('the startup choice before the settings are known', () => {
 })
 
 describe('a search landing', () => {
-	it('skips the optional help button when locating the control', () => {
+	it('locates the control of a row, a button included', () => {
 		const querySelector = vi.fn()
 		vi.stubGlobal('document', { getElementById: () => ({ querySelector, closest: () => null }) })
 		try {
 			domLanding().rowFor('theme')?.firstControl()
 			expect(querySelector).toHaveBeenCalledWith(
-				expect.stringContaining('button:not(:disabled, .settings-row-help)'),
+				expect.stringContaining('button:not(:disabled)'),
 			)
 		} finally {
 			vi.unstubAllGlobals()

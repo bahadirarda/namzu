@@ -39,6 +39,7 @@ function conversation(headroom: number | undefined) {
 		workingStateManager: new WorkingStateManager(config),
 		tools: { toLLMTools: () => [] },
 		log: NOOP_LOGGER,
+		provider: { id: 'mock' },
 		abortController: new AbortController(),
 		pluginManager: {
 			executeHooks: vi.fn(async (event: PluginHookEvent): Promise<PluginHookResult[]> => {

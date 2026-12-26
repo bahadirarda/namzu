@@ -60,6 +60,7 @@ function harness(over: { compaction?: Partial<CompactionConfig>; reducer?: Conte
 		workingStateManager: new WorkingStateManager(config),
 		turnConfig: { model: 'mock-model' },
 		...(over.reducer ? { contextReducer: over.reducer } : {}),
+		abortController: new AbortController(),
 		recorder: {
 			id: 'e2fba0bc-4e38-409f-bbcb-d6d4a86a79c7',
 			currentIteration: 3,

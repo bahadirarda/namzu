@@ -132,7 +132,7 @@ describe('notify routing', () => {
 		hub.notify('Check this.', { tone: 'warning', timeoutMs: 0 })
 		leave(error)
 		expect(added.map((item) => [item.title, item.type, item.priority, item.timeout])).toEqual([
-			['Saved.', 'neutral', 'low', 4000],
+			['Saved.', 'neutral', 'low', 6000],
 			['Could not copy.', 'error', 'high', 8000],
 			['Check this.', 'warning', 'low', 0],
 		])
@@ -304,7 +304,8 @@ describe('lifetime in the real Base UI store', () => {
 		expect(live()).toHaveLength(1)
 		store.setHovering(false)
 		store.resumeTimers()
-		vi.advanceTimersByTime(999)
+		// 3 of its 6 seconds were spent before the pointer arrived.
+		vi.advanceTimersByTime(2999)
 		expect(live()).toHaveLength(1)
 		vi.advanceTimersByTime(1)
 		expect(live()).toEqual([])
@@ -354,14 +355,14 @@ describe('auto-dismiss popups', () => {
 		const { sink, added, leave } = recordingSink()
 		hub.register(sink)
 		hub.notify('Copied.')
-		expect(added[0]?.timeout).toBe(4000)
+		expect(added[0]?.timeout).toBe(6000)
 		hub.setAutoDismiss(false)
 		hub.notify('Saved.', { tone: 'success' })
 		expect(added.at(-1)?.timeout).toBe(0)
 		hub.setAutoDismiss(true)
 		leave(added.at(-1)?.id ?? '')
 		hub.notify('Again.')
-		expect(added.at(-1)?.timeout).toBe(4000)
+		expect(added.at(-1)?.timeout).toBe(6000)
 	})
 
 	it('keeps a notice with a plain own time until closed, but a countdown keeps its time', () => {

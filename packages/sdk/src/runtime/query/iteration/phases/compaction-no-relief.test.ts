@@ -52,6 +52,7 @@ function context(
 		workingStateManager: manager,
 		tools: { toLLMTools: () => [] },
 		log: NOOP_LOGGER,
+		provider: { id: 'mock' },
 		abortController: new AbortController(),
 		recorder: {
 			id: '38adc63f-8628-4f78-8554-036c8d7a57a0',

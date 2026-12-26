@@ -329,7 +329,7 @@ export function createLazyWorktreeCommand(
 	return lazyCommand(
 		{
 			name: 'worktree',
-			description: 'Create, fork, list and resume managed Git worktrees',
+			description: 'Create, fork, list, resume and remove managed Git worktrees',
 			passThrough: true,
 		},
 		async () => (await import('./worktree.js')).createWorktreeCommand(open),

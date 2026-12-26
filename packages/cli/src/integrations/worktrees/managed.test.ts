@@ -6,6 +6,7 @@ import {
 	mkdtempSync,
 	readFileSync,
 	realpathSync,
+	rmSync,
 	symlinkSync,
 	writeFileSync,
 } from 'node:fs'
@@ -57,7 +58,7 @@ afterEach(() => {
 })
 
 describe('CLI managed Git worktrees', () => {
-	it('creates at committed HEAD while preserving dirty source files, then lists from both checkouts', async () => {
+	it('creates at committed HEAD with the uncommitted changes copied, preserving the source, then lists from both checkouts', async () => {
 		const { repo, stateRoot } = fixture()
 		writeFileSync(join(repo, 'tracked.txt'), 'dirty source\n')
 		writeFileSync(join(repo, 'untracked.txt'), 'keep me\n')
@@ -67,14 +68,15 @@ describe('CLI managed Git worktrees', () => {
 		expect(created.branch).toBe('namzu/task-one')
 		expect(readFileSync(join(repo, 'tracked.txt'), 'utf8')).toBe('dirty source\n')
 		expect(readFileSync(join(repo, 'untracked.txt'), 'utf8')).toBe('keep me\n')
-		expect(readFileSync(join(created.path, 'tracked.txt'), 'utf8')).toBe('committed\n')
-		expect(existsSync(join(created.path, 'untracked.txt'))).toBe(false)
+		expect(git(created.path, 'rev-parse', 'HEAD')).toBe(git(repo, 'rev-parse', 'HEAD'))
+		expect(readFileSync(join(created.path, 'tracked.txt'), 'utf8')).toBe('dirty source\n')
+		expect(readFileSync(join(created.path, 'untracked.txt'), 'utf8')).toBe('keep me\n')
 		expect(await manager.list()).toEqual([
 			{
 				label: 'task-one',
 				path: created.path,
 				branch: created.branch,
-				dirty: false,
+				dirty: true,
 			},
 		])
 		const fromChild = await openManagedWorktrees(created.path, { stateRoot })
@@ -82,9 +84,15 @@ describe('CLI managed Git worktrees', () => {
 		expect(await fromChild.list()).toEqual(await manager.list())
 		const second = await fromChild.create('task-two')
 		expect(git(second.path, 'rev-parse', 'HEAD')).toBe(git(created.path, 'rev-parse', 'HEAD'))
+		// Without the copied changes the worktree is clean, and work in it shows again.
+		git(created.path, 'checkout', '--', 'tracked.txt')
+		rmSync(join(created.path, 'untracked.txt'))
+		expect(await manager.inspect('task-one')).toMatchObject({ dirty: false })
 		writeFileSync(join(created.path, 'tracked.txt'), 'still working\n')
 		expect(await manager.inspect('task-one')).toMatchObject({ dirty: true })
 		expect(readFileSync(join(created.path, 'tracked.txt'), 'utf8')).toBe('still working\n')
+		// The work in a worktree is never written back.
+		expect(readFileSync(join(repo, 'tracked.txt'), 'utf8')).toBe('dirty source\n')
 	})
 
 	it('refuses collisions and foreign or symlinked worktrees without changing either checkout', async () => {
@@ -363,6 +371,10 @@ describe('CLI managed Git worktrees', () => {
 		const outside = join(repo, '..', 'outside')
 		mkdirSync(outside)
 		symlinkSync(outside, join(repo, 'escape'), 'dir')
+		// Ignored, so only the setting could bring it: an uncommitted link is copied as a change.
+		writeFileSync(join(repo, '.gitignore'), 'escape\n')
+		git(repo, 'add', '.gitignore')
+		git(repo, '-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '-qm', 'ignore')
 		const notices: string[] = []
 		const manager = await openManagedWorktrees(repo, {
 			stateRoot,
