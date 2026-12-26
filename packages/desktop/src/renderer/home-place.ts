@@ -68,9 +68,23 @@ export function joinBoxWords(held: string, moved: string): string {
 	if (!moved) return held
 	const first = readReferenceDraft(held)
 	const second = readReferenceDraft(moved)
-	const named = new Set(first.references.map(referenceKey))
+	// One reference per place: a second comment on the same passage joins the first one's.
+	const named = new Map(first.references.map((item) => [referenceKey(item), item]))
+	for (const item of second.references) {
+		const at = named.get(referenceKey(item))
+		if (!at) named.set(referenceKey(item), item)
+		else if (item.note && item.note !== at.note) {
+			// Another passage under the same lines keeps its own comment beside it.
+			if (item.excerpt !== at.excerpt)
+				named.set(JSON.stringify([referenceKey(item), item.excerpt]), item)
+			else
+				named.set(referenceKey(item), {
+					...at,
+					note: [at.note, item.note].filter(Boolean).join('\n'),
+				})
+		}
+	}
 	return formatReferenceDraft([first.text, second.text].filter(Boolean).join('\n'), [
-		...first.references,
-		...second.references.filter((item) => !named.has(referenceKey(item))),
+		...named.values(),
 	])
 }

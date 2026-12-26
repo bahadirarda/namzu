@@ -36,6 +36,7 @@ import {
 	setMaximised,
 } from './pane-grid.js'
 import { PaneMenuItemsContext } from './pane-menu-context.js'
+import { RenderBoundary } from './render-boundary.js'
 import { Button } from './ui/button.js'
 import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
 import './pane-grid.css'
@@ -323,6 +324,8 @@ export interface PaneGridProps {
 	render: (kind: GridKind) => PaneContent
 	/** The Session pane, drawn docked or as a card; absent when there is nothing to show. */
 	session?: ReactNode
+	/** Names what the Session pane shows: after a failed drawing, another one is drawn afresh. */
+	sessionKey?: string
 	onCloseSession: () => void
 	/** Where the Session pane would be a card over the conversation, it takes the whole workspace. */
 	sessionFills?: boolean
@@ -344,6 +347,7 @@ export function PaneGrid({
 	host,
 	render,
 	session,
+	sessionKey,
 	onCloseSession,
 	sessionFills,
 	onHidesChat,
@@ -576,7 +580,9 @@ export function PaneGrid({
 							}
 						}}
 					>
-						{session}
+						<RenderBoundary title="The side panel couldn’t be shown." resetKey={sessionKey}>
+							{session}
+						</RenderBoundary>
 					</aside>
 					{(() => {
 						// A pane that fills the workspace has no edge to drag.

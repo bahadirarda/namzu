@@ -10,6 +10,10 @@ const JOB_RESULT_FOOTER = /\n*\[(?:job \S+ is [^;\]\n]+; )?next_offset \d+[^\]\n
 
 const JOB_TOOLS: ReadonlySet<string> = new Set(['job', 'wait_for_job'])
 
+/** How a `write_stdin` result ends: how the job stands, under its id. */
+const TYPED_STATUS_LINE =
+	/\n?\[Job \S+ (is still running|is no longer running|was ended by \w+|exited with code \d+)\.\]\s*$/u
+
 /** `Job <id> is killed.`: the answer to a stop, in the model's words. */
 const JOB_STATUS_SENTENCE = /^Job \S+ is (\w+)\.$/gmu
 /** `Job <id> has been running for 45s without finishing. It has not been stopped — call ...`. */
@@ -23,6 +27,10 @@ const JOB_STILL_RUNNING =
  * sees the command in the row above and has no use for it.
  */
 export function withoutJobFooter(toolName: string, result: string): string {
+	if (toolName === 'write_stdin')
+		return result.replace(TYPED_STATUS_LINE, (_line, status: string) =>
+			status === 'is still running' ? '' : `\nThe job ${status}.`,
+		)
 	if (!JOB_TOOLS.has(toolName)) return result
 	// The model reads a job's output as it was printed; this row draws it as plain text.
 	return (

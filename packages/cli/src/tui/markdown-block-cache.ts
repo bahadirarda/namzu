@@ -53,7 +53,7 @@ import { type MdBlock, parseBlock, scanBlocks } from './markdownParser.js'
 
 export interface BlockCache {
 	/** Blocks of `src`, reusing the block objects of unchanged segments. */
-	parse(src: string, startsAs?: 'text'): MdBlock[]
+	parse(src: string, startsAs?: 'text' | 'code'): MdBlock[]
 	/** How many segments are being held. One per completed block. */
 	readonly size: number
 }
@@ -61,7 +61,7 @@ export interface BlockCache {
 export function createBlockCache(): BlockCache {
 	const blocks = new Map<string, MdBlock>()
 	return {
-		parse(src: string, startsAs?: 'text'): MdBlock[] {
+		parse(src: string, startsAs?: 'text' | 'code'): MdBlock[] {
 			const segments = scanBlocks(src, startsAs)
 			const settled = segments.length - 2
 			return segments.map((segment, i) => {

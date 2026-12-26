@@ -1,10 +1,13 @@
 import type { SelectedLineRange } from '@pierre/diffs'
 import {
 	COMMENT_HEADING,
+	MARKED_HEADING,
+	PASSAGE_COMMENT_HEADING,
 	PR_HEADING,
 	QUOTE_HEADING,
 	REFERENCE_BLOCK,
 	markLines,
+	terminalHeading,
 	unmarkLines,
 } from '../shared/composed-message.js'
 import { LIVE_HEADINGS, type LiveKind, formatLiveFile } from '../shared/live-file-reference.js'
@@ -21,9 +24,16 @@ export type LineReference = {
 	live?: LiveKind
 	/** A passage of an earlier message (`excerpt`), quoted; it has no path and no lines. */
 	quote?: true
+	/**
+	 * Which of the commented passages with these same words this is, from 0, so two places that say
+	 * the same thing keep a comment each.
+	 */
+	nth?: number
 	/** What was written on a pull request (`excerpt`); it has no path and no lines. */
 	pr?: true
-	/** What the person wrote about these lines; it goes with them. */
+	/** What was selected (`excerpt`) in the terminal of this name; it has no path and no lines. */
+	terminal?: string
+	/** What the person wrote about these lines or this passage; it goes with them. */
 	note?: string
 }
 
@@ -46,6 +56,25 @@ export function quoteReference(selected: string): LineReference {
 					.trimEnd()}${QUOTE_SHORTENED}`
 			: text
 	return { path: '', start: 0, end: 0, excerpt, quote: true }
+}
+
+/**
+ * A terminal selection as it goes with a message: without the blank lines around it, the first
+ * line's indentation kept. Nothing when only blanks were selected.
+ */
+export function terminalReference(selected: string, label: string): LineReference | undefined {
+	const excerpt = selected
+		.replace(/\r\n?/g, '\n')
+		.replace(/^(?:[^\S\n]*\n)+/, '')
+		.trimEnd()
+	if (!excerpt) return undefined
+	return {
+		path: '',
+		start: 0,
+		end: 0,
+		excerpt,
+		terminal: label.replace(/\s+/g, ' ').trim(),
+	}
 }
 
 /** Kept with the draft, so it is still marked as other people's words after a restart. */
@@ -101,7 +130,8 @@ export function referenceRange(reference: LineReference): SelectedLineRange {
 }
 
 export function referenceLabel(reference: LineReference): string {
-	const { path, start, end, side, live, quote, pr, excerpt } = reference
+	const { path, start, end, side, live, quote, pr, terminal, excerpt } = reference
+	if (terminal !== undefined) return terminal
 	if (pr) return 'Pull request text'
 	if (quote) {
 		const words = excerpt.replace(/\s+/g, ' ')
@@ -115,17 +145,27 @@ export function referenceLabel(reference: LineReference): string {
 }
 
 export function referenceKey(reference: LineReference): string {
-	const { path, start, end, side, comparison, edit, live, quote, pr, excerpt } = reference
+	const { path, start, end, side, comparison, edit, live, quote, pr, terminal, excerpt, nth } =
+		reference
+	if (terminal !== undefined) return JSON.stringify(['terminal', terminal, excerpt])
+	if (quote && nth !== undefined) return JSON.stringify(['comment', excerpt, nth])
 	if (quote || pr) return JSON.stringify([pr ? 'pr' : 'quote', excerpt])
 	return JSON.stringify(live ? [path, live] : [path, start, end, side, comparison, edit])
 }
 
 function formatReference(reference: LineReference) {
 	const { path, start, end, excerpt, side, comparison, edit, live, quote, pr, note } = reference
+	if (reference.terminal !== undefined)
+		return `${terminalHeading(reference.terminal)}\n${markLines(excerpt)}`
 	if (live) return formatLiveFile(live, path)
 	if (pr) return `${PR_HEADING}\n${markLines(excerpt)}`
 	// Every line marked, so nothing in the passage reads as the person's own words or ends it.
-	if (quote) return `${QUOTE_HEADING}\n${markLines(excerpt)}`
+	if (quote) {
+		if (note === undefined) return `${QUOTE_HEADING}\n${markLines(excerpt)}`
+		// A comment may be left empty: the passage is marked and numbered all the same.
+		if (!note) return `${MARKED_HEADING}\n${markLines(excerpt)}`
+		return `${QUOTE_HEADING}\n${markLines(excerpt)}\n${PASSAGE_COMMENT_HEADING}\n${markLines(note)}`
+	}
 	let longest = 2
 	for (const [run] of excerpt.matchAll(/`+/g)) longest = Math.max(longest, run.length)
 	const fence = '`'.repeat(longest + 1)
@@ -165,12 +205,34 @@ export function readReferenceDraft(draft: string): { text: string; references: L
 			livePath,
 			quoteHeading,
 			quoted,
+			passageNote,
+			terminal,
+			selected,
 		] = match
+		if (selected !== undefined) {
+			references.push({
+				path: '',
+				start: 0,
+				end: 0,
+				excerpt: unmarkLines(selected),
+				terminal: terminal ?? '',
+			})
+			previousEnd = match.index + match[0].length
+			continue
+		}
 		if (quoted !== undefined) {
 			references.push(
 				quoteHeading === PR_HEADING
 					? prReference(unmarkLines(quoted))
-					: { path: '', start: 0, end: 0, excerpt: unmarkLines(quoted), quote: true },
+					: {
+							path: '',
+							start: 0,
+							end: 0,
+							excerpt: unmarkLines(quoted),
+							quote: true,
+							...(quoteHeading === MARKED_HEADING && { note: '' }),
+							...(passageNote !== undefined && { note: unmarkLines(passageNote) }),
+						},
 			)
 			previousEnd = match.index + match[0].length
 			continue
@@ -193,5 +255,13 @@ export function readReferenceDraft(draft: string): { text: string; references: L
 		})
 		previousEnd = match.index + match[0].length
 	}
-	return previousEnd === draft.length ? { text, references } : { text: draft, references: [] }
+	if (previousEnd !== draft.length) return { text: draft, references: [] }
+	// Commented passages are told apart by their order among those with the same words.
+	const seen = new Map<string, number>()
+	for (const reference of references) {
+		if (!reference.quote || reference.note === undefined) continue
+		reference.nth = seen.get(reference.excerpt) ?? 0
+		seen.set(reference.excerpt, reference.nth + 1)
+	}
+	return { text, references }
 }

@@ -24,6 +24,8 @@ export function preferredTarget(path: string, editors: readonly Editor[]): 'edit
 }
 
 const found = new WeakMap<object, Promise<Editor[]>>()
+/** The choice each window's list was asked under. */
+const askedUnder = new WeakMap<object, string>()
 const MAX_ATTEMPTS = 3
 const RETRY_MS = 1000
 
@@ -32,14 +34,27 @@ const RETRY_MS = 1000
  * there are none. A failed ask is not remembered, and is repeated a few times, because a pane's
  * bridge can refuse a call made in its very first moments.
  */
-export function useEditors(api: DesktopApi, wanted = true): Editor[] {
+export function useEditors(api: DesktopApi | undefined, wanted = true): Editor[] {
 	const [editors, setEditors] = useState<Editor[]>([])
 	const [attempt, setAttempt] = useState(0)
+	const [choice, setChoice] = useState(() => (api ? (askedUnder.get(api) ?? '') : ''))
+	// Another editor chosen in Settings changes which one comes first, and so what the menus name.
+	useEffect(
+		() =>
+			api?.onEvent?.((event) => {
+				if (event.kind === 'settings') setChoice(event.settings.openFilesIn)
+			}),
+		[api],
+	)
 	// biome-ignore lint/correctness/useExhaustiveDependencies: a new attempt asks again.
 	useEffect(() => {
-		if (!wanted || !api.projectEditors) return
+		if (!wanted || !api?.projectEditors) return
 		let current = true
 		let timer: ReturnType<typeof setTimeout> | undefined
+		if ((askedUnder.get(api) ?? '') !== choice) {
+			askedUnder.set(api, choice)
+			found.delete(api)
+		}
 		let pending = found.get(api)
 		if (!pending) {
 			pending = api.projectEditors()
@@ -57,7 +72,7 @@ export function useEditors(api: DesktopApi, wanted = true): Editor[] {
 			current = false
 			clearTimeout(timer)
 		}
-	}, [api, wanted, attempt])
+	}, [api, wanted, attempt, choice])
 	return editors
 }
 

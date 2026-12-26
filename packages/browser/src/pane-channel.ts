@@ -34,6 +34,25 @@ export interface PaneEvent {
 	readonly sessionId?: string
 }
 
+/** One tab of the pane as the app lists it, whether or not anything is attached to it. */
+export interface PaneListedTab {
+	readonly tabId: string
+	/** Whose tab it is: the person's, or one the agent opened. */
+	readonly owner: 'person' | 'agent'
+	/** The tab in front in this conversation's pane. */
+	readonly front: boolean
+	/** False for a tab restored from an earlier run that has not loaded its page. */
+	readonly loaded: boolean
+	/** The origin of its page, a `file:` page as `file://`; empty for a blank tab. */
+	readonly origin: string
+}
+
+export interface PaneListing {
+	/** Whether the person can see this conversation's pane now. */
+	readonly showing: boolean
+	readonly tabs: readonly PaneListedTab[]
+}
+
 export interface PaneChannel {
 	/** The tabs open now that the agent may drive. */
 	listTabs(): Promise<readonly PaneTabRef[]>
@@ -60,6 +79,16 @@ export interface PaneChannel {
 	 * gone. Absent when the agent may not close tabs; closing is then refused.
 	 */
 	closeTab?(tabId: string): Promise<void>
+	/**
+	 * Every tab of this conversation's pane, the person's included. Nothing is attached or
+	 * opened by asking. Absent when the app does not let the agent see the person's tabs.
+	 */
+	personTabs?(): Promise<PaneListing>
+	/**
+	 * Take up a person's tab for reading. The app refuses everything that would change its page.
+	 * Present together with {@link personTabs}.
+	 */
+	useTab?(tabId: string): Promise<PaneTabRef>
 	/**
 	 * The app cancelled a download (the pane never downloads files), with the file name the page
 	 * suggested. The host tells the model.

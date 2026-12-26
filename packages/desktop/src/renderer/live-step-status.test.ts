@@ -302,7 +302,7 @@ describe('a wait for the person', () => {
 		expect(html).toContain('transcript-status-only')
 	})
 
-	it('is said by the status line when no work header exists yet, also with the total held', () => {
+	it('is marked in sight when no work header exists yet, also with the total held', () => {
 		// The run where nothing told the person to answer: the status line was kept out of sight
 		// while an approval was open, and no header drew it either.
 		// A note the model wrote is no step, so there is still no header.
@@ -316,18 +316,30 @@ describe('a wait for the person', () => {
 			} as AcpSessionUpdate,
 			START + 1_000,
 		)
-		for (const before of [started(), noted]) {
+		// A request that names a call draws that call's own row; one that names none leaves the
+		// status line to say it in sight.
+		for (const [before, asked] of [
+			[started(), request('r1')],
+			[noted, request('r1')],
+			[started(), { ...request('r1'), calls: [] }],
+			[noted, { ...request('r1'), calls: [] }],
+		] as [ThreadState, PermissionView][]) {
 			const thread = applyEvent(before, {
 				kind: 'permission',
-				request: request('r1'),
+				request: asked,
 				at: START + 3_000,
 			})
 			expect(turnActiveMs(thread, 1, START + 600_000)).toBe(3_000)
 			vi.setSystemTime(START + 600_000)
 			const html = render(thread)
 			expect(plain(html)).toContain('Waiting for you')
-			expect(html).toContain('class="working waiting"')
-			expect(html).not.toContain('transcript-status-only')
+			if (asked.calls.length) {
+				expect(html).toMatch(/data-tool-state="waiting"[\s\S]*?class="tool-status">Waiting</)
+				expect(html).toContain('class="working waiting transcript-status-only"')
+			} else {
+				expect(html).toContain('class="working waiting"')
+				expect(html).not.toContain('transcript-status-only')
+			}
 			expect(html).not.toContain('working-elapsed')
 			expect(html).not.toContain('data-live-step-clock')
 		}

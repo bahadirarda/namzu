@@ -711,8 +711,12 @@ describe('/permissions rules', () => {
 				recentDenials: () => [{ tool: 'bash', summary: 'curl x', reason: 'Sends data out.' }],
 			}),
 		)
-		expect(denied).toMatchObject({ kind: 'message' })
-		expect((denied as { content: string }).content).toContain('bash: curl x')
+		// With something refused it opens the picker (its rows: auto-mode-is-the-default.test.tsx);
+		// with nothing refused it says so.
+		expect(denied).toEqual({ kind: 'denied-calls' })
+		const none = runSlash('/permissions denied', context({ recentDenials: () => [] }))
+		expect(none).toMatchObject({ kind: 'message' })
+		expect((none as { content: string }).content).toContain('No recent denials')
 	})
 
 	it('lists an allow held for this conversation that no file carries', () => {
@@ -1062,8 +1066,11 @@ describe('/effort', () => {
 		})
 		const selection = runSlash('/effort high', ctx)
 		expect(selection?.kind).toBe('message')
+		// Levels that are not known are never worded as none.
 		if (selection?.kind === 'message')
-			expect(selection.content).toContain('has no reasoning levels to choose from')
+			expect(selection.content).toBe(
+				"Reasoning was not changed. The provider does not say which reasoning levels future-model takes, so it runs at the provider's default.",
+			)
 	})
 
 	it('reports an explicit empty menu as unsupported rather than unknown', () => {

@@ -127,7 +127,7 @@ describe('the words of a row of finished work', () => {
 	})
 	it('says how many failed', () => {
 		expect(finishedWorkLabel([work('command'), work('command', true)])).toBe(
-			'Finished 2 background commands, 1 failed',
+			'Finished 2 background commands (1 failed)',
 		)
 	})
 })

@@ -2,6 +2,7 @@ import {
 	providerTriggerFraction,
 	resolveContextWindow,
 	resolveTriggerThreshold,
+	withDefaultSummaryWindow,
 } from '../../../../compaction/context-window.js'
 import { findDanglingMessages } from '../../../../compaction/dangling.js'
 import {
@@ -16,6 +17,8 @@ import {
 	handledSkillNames,
 	renderLoadedSkills,
 } from '../../../../compaction/loaded-skills.js'
+import { WorkingStateManager } from '../../../../compaction/manager.js'
+import { populateWorkingState } from '../../../../compaction/manual.js'
 import { replaceableSummaries, summarizeWithModel } from '../../../../compaction/model-summary.js'
 import {
 	type CompactionPlan,
@@ -37,6 +40,15 @@ import { fitRetainedImages } from '../../../../compaction/retained-images.js'
 import { findRetainedIndices } from '../../../../compaction/retention.js'
 import { serializeState } from '../../../../compaction/serializer.js'
 import {
+	buildServerSummaryMessage,
+	compactsOnServer,
+	earlierSummaries,
+	isServerCompactionSummary,
+	requestServerCompaction,
+	retainForServerCompaction,
+	serverCompactionInput,
+} from '../../../../compaction/server.js'
+import {
 	COMPACTION_RECOVERY_NOTE,
 	buildCompactionMessage,
 	collectRevealedTools,
@@ -53,6 +65,7 @@ import { CHARS_PER_TOKEN } from '../../../../constants/limits.js'
 import { NAMZU } from '../../../../constants/telemetry/index.js'
 import { invariants } from '../../../../invariants/index.js'
 import { resolveTaskModel } from '../../../../model-router/task-router.js'
+import { modelReadsImages } from '../../../../provider/capabilities.js'
 import { checklistLines } from '../../../../tools/task/todo-write.js'
 import {
 	type Message,
@@ -60,6 +73,7 @@ import {
 	turnContextEntries,
 } from '../../../../types/message/index.js'
 import { applyLifecycleHookResults } from '../../plugin-hooks.js'
+import { resolveMaxRequestRichContentBytes } from '../../request-rich-content.js'
 import {
 	COMPACTION_REFILL_MESSAGE,
 	compactionBreaker,
@@ -69,6 +83,7 @@ import {
 } from './compaction-breaker.js'
 import type { IterationContext } from './context.js'
 import { armPrecompute, bookPreparedSpend, takePrepared } from './precompute.js'
+import { serverCompactionParams } from './server-request.js'
 import { isWorkingMemoryMessage } from './working-memory.js'
 
 // `isCompactionMessage` and the header moved to `compaction/summary.ts` —
@@ -77,8 +92,37 @@ import { isWorkingMemoryMessage } from './working-memory.js'
 // because `runtime/query/index.ts` already imports it from this path.
 export { isCompactionMessage } from '../../../../compaction/summary.js'
 
-/** The selected request model owns the denominator, including overflow recovery. */
+/** The fallback member serving the turn, once the chain has moved on from its head. */
+function servingFallback(ctx: IterationContext) {
+	const serving = ctx.servingMember?.()
+	return serving && serving.index > 0 ? serving : undefined
+}
+
+/** The model a fallback serves: its own, else the one the turn asks for. */
+function fallbackModel(ctx: IterationContext): string | undefined {
+	const fallback = servingFallback(ctx)
+	return fallback ? (fallback.model ?? ctx.contextModel ?? ctx.turnConfig.model) : undefined
+}
+
+/** Asks the serving fallback's driver about its model; nothing while the head serves. */
+export async function resolveServingLimits(ctx: IterationContext): Promise<void> {
+	const model = fallbackModel(ctx)
+	if (model) await ctx.servingLimits?.resolve(model)
+}
+
+/**
+ * The model that serves the request owns the denominator, including overflow recovery: the
+ * selected one, or the fallback's own once the chain has moved on to it.
+ */
 export function activeContextWindow(ctx: IterationContext) {
+	const fallback = fallbackModel(ctx)
+	if (fallback) {
+		return resolveContextWindow(
+			ctx.compactionConfig?.contextWindowTokens,
+			fallback,
+			ctx.servingLimits?.read(fallback)?.contextWindow,
+		)
+	}
 	const model = ctx.contextModel ?? ctx.turnConfig.model
 	return resolveContextWindow(
 		ctx.compactionConfig?.contextWindowTokens,
@@ -93,10 +137,12 @@ export function activeContextWindow(ctx: IterationContext) {
  * so that member's model is the one asked about.
  */
 export function activeCompactionConfig(ctx: IterationContext) {
-	const serving = ctx.servingMember?.()
-	const member = serving && serving.index > 0 ? serving : undefined
+	const member = servingFallback(ctx)
 	const model = member?.model ?? ctx.contextModel ?? ctx.turnConfig.model
-	return (model ? ctx.compactionConfigForModel?.(model, member) : undefined) ?? ctx.compactionConfig
+	return withDefaultSummaryWindow(
+		(model ? ctx.compactionConfigForModel?.(model, member) : undefined) ?? ctx.compactionConfig,
+		activeContextWindow(ctx).tokens,
+	)
 }
 
 /**
@@ -118,8 +164,10 @@ export function activeProviderCompactTokens(
 	)
 		return undefined
 	const model = ctx.contextModel ?? ctx.turnConfig.model
-	const limit =
-		model === ctx.turnConfig.model
+	const fallback = fallbackModel(ctx)
+	const limit = fallback
+		? ctx.servingLimits?.read(fallback)?.autoCompactLimit
+		: model === ctx.turnConfig.model
 			? ctx.providerAutoCompactLimit
 			: ctx.activeProviderAutoCompactLimit
 	const fraction = providerTriggerFraction(limit, window.tokens)
@@ -476,6 +524,64 @@ export function measureContext(ctx: IterationContext): {
 		}
 	}
 	return { tokens: estimateTokens(ctx), source: 'estimate' }
+}
+
+interface ServerPass {
+	readonly state: unknown
+	/** How many leading system messages `history` had. */
+	readonly floor: number
+	/** What stays beside the state, in order. */
+	readonly retained: Message[]
+}
+
+/**
+ * Have the service compact `history`. `undefined` leaves the pass to write a
+ * summary: there is nothing to leave out, or the request failed.
+ */
+async function compactOnServer(
+	ctx: IterationContext,
+	config: CompactionConfig,
+	history: readonly Message[],
+): Promise<ServerPass | undefined> {
+	const floor = history.findIndex((message) => message.role !== 'system')
+	if (floor < 0) return undefined
+	const model = ctx.contextModel ?? ctx.turnConfig.model
+	const retained = retainForServerCompaction(history, floor, model)
+	// One summary takes the place of what is left out, so one message is no gain.
+	if (history.length - floor - retained.length < 2) return undefined
+	const params = serverCompactionParams(
+		ctx,
+		serverCompactionInput(history, {
+			richContentBytes: resolveMaxRequestRichContentBytes(
+				ctx.turnConfig.maxRequestRichContentBytes,
+				ctx.provider.capabilities?.maxRequestRichContentBytes,
+			),
+			imagesReadable: modelReadsImages(ctx.provider, model),
+			...(ctx.withheldKeys ? { withheldKeys: ctx.withheldKeys } : {}),
+		}),
+	)
+	try {
+		const answer = await requestServerCompaction(
+			ctx.provider,
+			params,
+			(usage) =>
+				ctx.recorder.accumulateUsage(usage, {
+					providerId: ctx.recorder.servingProviderId,
+					model: params.providerRoute?.model ?? params.model,
+				}),
+			config.modelSummaryTimeoutMs,
+		)
+		if (!answer) throw new Error('the service returned no compacted history')
+		return { state: answer.state, floor, retained }
+	} catch (error) {
+		if (ctx.abortController.signal.aborted) throw error
+		noteCompactionError(ctx, error)
+		ctx.log.warn('The service could not compact the conversation — writing the summary here', {
+			[NAMZU.TURN_ID]: ctx.recorder.turnId,
+			'exception.message': error instanceof Error ? error.message : String(error),
+		})
+		return undefined
+	}
 }
 
 /**
@@ -941,6 +1047,7 @@ export async function runCompactionCheck(
 		contextWindowTokens: 0,
 	}
 	try {
+		await resolveServingLimits(ctx)
 		await runCompactionCheckInner(ctx, pass, options)
 	} finally {
 		if (pass.attempted && ctx.pluginManager) {
@@ -1031,7 +1138,10 @@ async function runCompactionCheckInner(
 	// The salience strategy starts holding the context at `softTarget`,
 	// well before the summary trigger; every other strategy waits for it.
 	const salience = config.strategy === 'salience'
-	const maxOutputTokens = ctx.providerCapabilities?.maxOutputTokens
+	const served = fallbackModel(ctx)
+	const maxOutputTokens = served
+		? ctx.servingLimits?.read(served)?.maxOutputTokens
+		: ctx.providerCapabilities?.maxOutputTokens
 	const fixedTokens = estimateFixedTokens(ctx)
 	let trigger = resolveTriggerThreshold(
 		config.triggerThreshold,
@@ -1350,18 +1460,45 @@ async function runCompactionCheckInner(
 	// insufficient clear stays off the live turn until summary verification
 	// succeeds. If that side call stalls, fails or is cancelled, the turn keeps
 	// one coherent pre-edit history instead of publishing half a pass.
-	const stagedClear = clearPlan.kind === 'cleared' ? clearPlan : undefined
-	const messages = stagedClear?.messages ?? ctx.recorder.messages
-	const plan = planCompaction({
-		model,
-		messages,
-		config,
-		contextWindowTokens: budget,
-		...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
-		estimatedTokens,
-		skipToolResultClear: true,
-		...(options?.force ? { force: true } : {}),
-	})
+	const candidate = clearPlan.kind === 'cleared' ? clearPlan : undefined
+	const messages = candidate?.messages ?? ctx.recorder.messages
+	// Where the service compacts its own histories it is asked first, with the
+	// whole conversation, or the cleared one when the whole did not fit. What a
+	// hook asked a summary to keep can only be said to a summary.
+	let server: ServerPass | undefined
+	if (
+		!options?.preparedOnly &&
+		pass.hookInstructions === undefined &&
+		compactsOnServer(ctx.provider, serverCompactionParams(ctx, []), config)
+	) {
+		if (!options?.force && (await stopOnRefill(ctx))) {
+			if (candidate) {
+				await commitToolResultClear(ctx, candidate, budget, window.source, pass.reason)
+			}
+			return
+		}
+		server = await compactOnServer(ctx, config, options?.force ? messages : ctx.recorder.messages)
+	}
+	// The service's pass leaves every tool result out, so it has no clear to publish.
+	const stagedClear = server ? undefined : candidate
+	const plan = server
+		? {
+				kind: 'plan' as const,
+				systemMessages: messages.slice(0, server.floor),
+				olderMessages: messages.slice(server.floor),
+				recentMessages: [] as Message[],
+				keepStart: messages.length,
+			}
+		: planCompaction({
+				model,
+				messages,
+				config,
+				contextWindowTokens: budget,
+				...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
+				estimatedTokens,
+				skipToolResultClear: true,
+				...(options?.force ? { force: true } : {}),
+			})
 
 	if (plan.kind !== 'plan') {
 		if (await fitWithoutSummary(messages)) return
@@ -1418,7 +1555,7 @@ async function runCompactionCheckInner(
 	// write, when it still describes the start of the conversation. What was
 	// said after it was armed stays verbatim after the summary.
 	const prepared =
-		ctx.compactionSummaryRoute && config.precompute !== false && !ctx.contextReducer
+		!server && ctx.compactionSummaryRoute && config.precompute !== false && !ctx.contextReducer
 			? await takePrepared(ctx, {
 					messages,
 					floorLength: systemMessages.length,
@@ -1446,7 +1583,7 @@ async function runCompactionCheckInner(
 	let modelRoute: { providerId: string; model: string } | undefined
 	const modelWritten = prepared
 		? prepared.summary
-		: !ctx.compactionSummaryRoute
+		: server || !ctx.compactionSummaryRoute
 			? undefined
 			: await summarizeWithModel({
 					streamIdleCountsServiceEvents: ctx.turnConfig.streamIdleCountsServiceEvents,
@@ -1487,7 +1624,16 @@ async function runCompactionCheckInner(
 					},
 				})
 
-	if (modelWritten !== undefined) {
+	if (server) {
+		// The text a reader that cannot take the service's state is given. It is
+		// read off the history itself: a turn's own state starts from what the
+		// person wrote, not from the replies and results of earlier turns.
+		const replaced = new WorkingStateManager(config)
+		populateWorkingState(replaced, ctx.recorder.messages, config)
+		compactedContent = [serializeState(replaced.getState()), earlierSummaries(messages)]
+			.filter(Boolean)
+			.join('\n\n')
+	} else if (modelWritten !== undefined) {
 		compactedContent = modelWritten
 	} else if (
 		pass.hookInstructions !== undefined ||
@@ -1558,9 +1704,12 @@ async function runCompactionCheckInner(
 	// supersedes it. A retained summary came from outside this manager's state
 	// horizon (for example a host-triggered pass between turns) and remains
 	// opaque; deleting it would erase the only surviving record of that span.
+	// An earlier pass of the service is in the new state, pinned or not.
 	const preservedSystem = systemMessages.filter(
 		(m) =>
-			!isCompactionMessage(typeof m.content === 'string' ? m.content : null) || m.retain === true,
+			(!isCompactionMessage(typeof m.content === 'string' ? m.content : null) ||
+				m.retain === true) &&
+			!(server && isServerCompactionSummary(m)),
 	)
 
 	// Pinned turns from the older window survive verbatim, in order, between
@@ -1568,8 +1717,9 @@ async function runCompactionCheckInner(
 	// summary, which is the point rather than a waste: a paraphrase is what
 	// the pin exists to refuse.
 	const retained = findRetainedIndices(messages)
-	const retainedOlder =
-		retained.size === 0
+	const retainedOlder = server
+		? server.retained
+		: retained.size === 0
 			? []
 			: messages
 					.slice(systemMessages.length, keepStart)
@@ -1602,31 +1752,48 @@ async function runCompactionCheckInner(
 		...(mounted.has('create_task') ? { agentsTool: 'create_task' } : {}),
 		...(hostNote ? { hostNote } : {}),
 	})
-	if (restored) compactedContent = `${compactedContent}\n\n${restored}`
-
 	// The pointer is only worth a line when both tools it names are mounted.
-	const compactionMessage = buildCompactionMessage(
-		compactedContent,
+	const recoveryNote =
 		mounted.has('search_conversation') && mounted.has('read_conversation')
 			? COMPACTION_RECOVERY_NOTE
-			: undefined,
-		// The tools the model had loaded stay loaded: the messages that loaded
-		// them are what this pass cuts.
-		collectRevealedTools(messages),
-		{
+			: undefined
+	// The tools the model had loaded stay loaded: the messages that loaded
+	// them are what this pass cuts.
+	const revealed = collectRevealedTools(messages)
+	const messageOptions = {
+		toolsUsed: collectToolsUsed(messages),
+		...(ctx.sessionFile ? { sessionFile: ctx.sessionFile } : {}),
+		...(ctx.compactionAskWhenUnclear ? { askWhenUnclear: true } : {}),
+	}
+	let compactionMessage: Message
+	if (server) {
+		compactionMessage = buildServerSummaryMessage({
+			readable: compactedContent,
+			restored,
+			state: server.state,
+			...(recoveryNote ? { recoveryNote } : {}),
+			revealed,
+			options: messageOptions,
+		})
+		compactedContent = [compactedContent, restored].filter(Boolean).join('\n\n')
+	} else {
+		if (restored) compactedContent = `${compactedContent}\n\n${restored}`
+		compactionMessage = buildCompactionMessage(compactedContent, recoveryNote, revealed, {
 			// The summary was written without the messages kept after it.
 			keptTail: retainedOlder.length + recentMessages.length > 0,
-			toolsUsed: collectToolsUsed(messages),
-			...(ctx.sessionFile ? { sessionFile: ctx.sessionFile } : {}),
-			...(ctx.compactionAskWhenUnclear ? { askWhenUnclear: true } : {}),
-		},
-	)
+			...messageOptions,
+		})
+	}
 
+	// The service's summary comes after what stayed beside it: that is the order
+	// it happened in, and a history cut back to before it does not keep it.
 	const newMessages = fitRetainedImages(
-		[...preservedSystem, compactionMessage, ...retainedOlder, ...recentMessages],
+		server
+			? [...preservedSystem, ...retainedOlder, compactionMessage]
+			: [...preservedSystem, compactionMessage, ...retainedOlder, ...recentMessages],
 		Math.floor(budget * config.resetThreshold) - estimateToolCatalogTokens(ctx),
 		model,
-		config.keepRecentTokens === undefined
+		server || config.keepRecentTokens === undefined
 			? undefined
 			: {
 					start: preservedSystem.length + 1 + retainedOlder.length,
@@ -1668,8 +1835,9 @@ async function runCompactionCheckInner(
 		estimateMessagesTokensForModel(messages, model)
 	) {
 		if (await fitWithoutSummary(messages)) return
-		if (stagedClear && stagedClear.reclaimedTokens > 0) {
-			await commitToolResultClear(ctx, stagedClear, budget, window.source, pass.reason)
+		// A clear is useful with either summary rejected.
+		if (candidate && candidate.reclaimedTokens > 0) {
+			await commitToolResultClear(ctx, candidate, budget, window.source, pass.reason)
 		} else {
 			await declined(ctx, 'shed_nothing', oldCount)
 		}

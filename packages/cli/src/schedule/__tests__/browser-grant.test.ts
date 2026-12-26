@@ -275,6 +275,17 @@ describe('the tools a run is not sent', () => {
 			expect.arrayContaining(['Agent', 'save_memory', 'send_message', 'bash']),
 		)
 		expect(withheldTools(strict, policy(strict))).not.toContain('browser')
+		// A grant alone: the site rules read the browser's calls only, so they let no other tool through.
+		const grantOnly = expandPermissions({
+			unmatched: 'park',
+			browser: { profile: 'social', sites: { 'http://localhost:8123': 'act' } },
+		})
+		expect(withheldTools(grantOnly, policy(grantOnly))).toEqual([
+			'computer_use',
+			'generate_image',
+			'web_fetch',
+			'web_search',
+		])
 	})
 
 	it('keeps a tool a rule lets through, and the browser without a grant is withheld', () => {

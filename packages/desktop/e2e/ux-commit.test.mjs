@@ -95,7 +95,7 @@ test("Commit changes commits only this conversation's files with the edited mess
 		await expect(others).toHaveCount(1);
 		await expect(others.first()).toContainText("b.txt");
 		await expect(others.first().getByRole("checkbox")).not.toBeChecked();
-		await expect(dialog(w)).toContainText("Namzu will not push.");
+		await expect(dialog(w)).toContainText("This repository has no remote to push to.");
 		await expect(dialog(w).locator("[data-commit-branch]")).toHaveText("On trunk");
 		// The box opens at once: a blank message is written when Commit is pressed, not before.
 		const box = dialog(w).getByRole("textbox", { name: "Commit message" });

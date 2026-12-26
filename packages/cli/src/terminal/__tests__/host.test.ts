@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { createTerminalHost } from '../host.js'
-import { TERMINAL_METHODS, TERMINAL_NOTIFICATIONS } from '../protocol.js'
+import { TERMINAL_METHODS, TERMINAL_NOTIFICATIONS, TERMINAL_SCREEN_METHOD } from '../protocol.js'
 import { fakeBinding, manualDefer } from './support/fake-pty.js'
 
 function setup(load?: () => Promise<never>) {
@@ -26,7 +26,10 @@ function setup(load?: () => Promise<never>) {
 describe('terminal host extensions', () => {
 	it('registers exactly the documented methods', () => {
 		const { host } = setup()
-		expect(Object.keys(host.extensions).sort()).toEqual(Object.values(TERMINAL_METHODS).sort())
+		// Reading a screen is its own capability, named beside the table of methods.
+		expect(Object.keys(host.extensions).sort()).toEqual(
+			[...Object.values(TERMINAL_METHODS), TERMINAL_SCREEN_METHOD].sort(),
+		)
 	})
 
 	it('reports availability and the reason when the binding is missing', async () => {

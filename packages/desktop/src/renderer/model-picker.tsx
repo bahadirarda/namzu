@@ -223,6 +223,7 @@ export function ModelPicker({
 	catalogueEnabled = true,
 	positionerClassName,
 	settings,
+	onMenuOpen,
 	effort,
 	onEffortChange,
 	speed,
@@ -265,6 +266,8 @@ export function ModelPicker({
 	positionerClassName?: string
 	/** Null while this model's settings load; undefined when the picker offers no effort. */
 	settings?: ComposerModelSettings | null
+	/** Told each time the menu opens. */
+	onMenuOpen?: (() => void) | undefined
 	effort?: ReasoningEffort
 	onEffortChange?: (effort: ReasoningEffort | undefined) => void
 	speed?: 'fast' | 'ultrafast'
@@ -289,6 +292,11 @@ export function ModelPicker({
 	const surface = engineControl?.surface
 	const canOpenCli = surface?.opensImmediately && !surface.disabled
 	const [open, setOpen] = useState(false)
+	const wasOpen = useRef(false)
+	useEffect(() => {
+		if (open && !wasOpen.current) onMenuOpen?.()
+		wasOpen.current = open
+	}, [open, onMenuOpen])
 	const seenRequest = useRef(openRequest)
 	useEffect(() => {
 		if (seenRequest.current === openRequest) return

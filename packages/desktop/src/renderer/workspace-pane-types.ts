@@ -1,3 +1,4 @@
+import type { ConversationView } from '../shared/protocol.js'
 import type { WorkspaceAction, WorkspaceView } from '../shared/protocol.js'
 import type { WorkspaceGroup, WorkspaceWindowBounds } from '../shared/workspace-layout.js'
 import type { Appearance } from './sidebar.js'
@@ -5,6 +6,8 @@ import type { Appearance } from './sidebar.js'
 export interface WorkspacePaneController {
 	prepare(): Promise<void>
 	resume(): void
+	/** Brings a conversation to the front of this pane, as a click on its row in this pane would. */
+	show(view: ConversationView): void
 }
 import type { TerminalTabView } from '../shared/terminal-tabs.js'
 import type { UpdateControls } from './update-model.js'
@@ -42,5 +45,7 @@ export interface WorkspacePaneProps {
 	onReady: (groupId: string, sessionId: string) => void
 	onLoadFailure: (sessionId: string, error: unknown) => void
 	onSplit: (groupId: string, tabId: string, position: 'right' | 'bottom') => void
+	/** A window of its own for a conversation, or the pane on the right. */
+	onOpenElsewhere: (groupId: string, view: ConversationView, where: 'window' | 'right') => void
 	onDetach: (groupId: string, tabId: string, bounds?: WorkspaceWindowBounds) => void
 }

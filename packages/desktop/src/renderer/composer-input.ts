@@ -36,26 +36,16 @@ export const UNSUPPORTED_ATTACHMENTS_HINT = 'Remove attachments to send with thi
 
 export const PARKED_QUEUE_COPY = 'Paused — these start after your next message finishes.'
 
-/**
- * What the Stop button's tooltip says. While Queue is unavailable it says why, because a disabled
- * Queue button shows no tooltip of its own.
- */
+/** What the Stop button's tooltip says. */
 export function stopTooltip(input: {
 	waitingOnPerson: boolean
 	/** The engine takes a message while a reply is running. */
 	liveInputSupported: boolean
-	/** Queue is offered but cannot be used right now (nothing typed, or attachments stranded). */
-	queueDisabled: boolean
-	attachmentsStranded?: boolean
 }): string {
 	if (input.waitingOnPerson)
 		return 'Stop this reply · Esc. The action waiting for you will not run.'
 	if (!input.liveInputSupported)
 		return 'Stop · Esc. This engine can’t take a new message while it works.'
-	if (input.queueDisabled)
-		return input.attachmentsStranded
-			? 'Stop · Esc. Queue is off: remove the attachments first, this engine cannot take them.'
-			: 'Stop · Esc. Queue is off until you type a message.'
 	return 'Stop · Esc'
 }
 
@@ -102,6 +92,14 @@ export function queueModifierName(mac: boolean): string {
 }
 
 /**
+ * The one key the hints name for holding a message. Unchanged, Tab and Enter with Cmd (Ctrl) both
+ * hold, and the chord is the one named; changed, it is the person's own key, or none.
+ */
+export function queueKeyName(mac: boolean, changed: string | null | undefined): string | null {
+	return changed === undefined ? `${queueModifierName(mac)}+Enter` : changed
+}
+
+/**
  * The empty message box's invitation: one short line that never wraps, so the box stays one line
  * high. Only while a reply runs that takes messages does it name the key that holds one for later;
  * the other keys are on the send and stop tooltips, and `composerBoxDescription` says to a screen
@@ -124,12 +122,14 @@ export function composerPlaceholder(input: {
 	slashMenu?: boolean
 	/** The keys that hold a message for later, when the person changed them; `null` when none does. */
 	queueKey?: string | null
+	/** Set when sending queues: the keys that reach the running reply instead. */
+	sendNowKey?: string
 }): string {
 	if (input.cliMode) return `Optional first message for ${input.cliLabel} in a terminal`
 	// While a card waits, its keys are the card's, so the queue key is not offered.
 	if (input.running && input.liveInputSupported && !input.waitingOnPerson) {
-		const key =
-			input.queueKey === undefined ? `${queueModifierName(input.mac)}+Enter` : input.queueKey
+		if (input.sendNowKey) return `${input.sendNowKey} to send now`
+		const key = queueKeyName(input.mac, input.queueKey)
 		if (key) return `${key} to queue`
 	}
 	if (input.slashMenu) return 'Type / for commands'
@@ -177,11 +177,26 @@ export function composerPlaceholderTitle(input: {
 	running: boolean
 	liveInputSupported: boolean
 	mac: boolean
+	/** The key that sends; `null` when the person unbound it. */
+	sendKey?: string | null
+	/** The keys that hold a message, when the person changed them; `null` when none does. */
+	queueKey?: string | null
+	/** Set when sending queues: the keys that reach the running reply instead. */
+	sendNowKey?: string
 }): string | undefined {
-	if (input.cliMode || !input.running) return undefined
+	if (input.cliMode || !input.running || !input.liveInputSupported) return undefined
 	if (input.editableQueued && !input.hasDraft) return undefined
 	if (input.waitingOnPerson && !input.hasDraft) return undefined
-	return input.liveInputSupported
-		? `Enter sends now · ${queueModifierName(input.mac)}+Enter or Tab sends after this reply`
-		: undefined
+	const sendKey = input.sendKey === undefined ? 'Enter' : input.sendKey
+	const queueKey =
+		input.queueKey === undefined ? `${queueKeyName(input.mac, undefined)} or Tab` : input.queueKey
+	const lines: string[] = []
+	if (input.sendNowKey) {
+		if (sendKey) lines.push(`${sendKey} sends after this reply`)
+		lines.push(`${input.sendNowKey} sends now`)
+		return lines.join(' · ')
+	}
+	if (sendKey) lines.push(`${sendKey} sends now`)
+	if (queueKey) lines.push(`${queueKey} sends after this reply`)
+	return lines.join(' · ') || undefined
 }

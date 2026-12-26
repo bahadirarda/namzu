@@ -42,7 +42,10 @@ const detected: DetectedProvider[] = [
 ]
 // What a session sends before anything is loaded: the file and shell tools,
 // the skill tool, the delegation tools and discovery.
+// Typing into a command that runs in a terminal; no terminal is offered on Windows.
+const typing = process.platform === 'win32' ? [] : ['write_stdin']
 const core = [
+	...typing,
 	'bash',
 	'edit',
 	'glob',
@@ -281,7 +284,7 @@ describe('explicit tool loading reaches the real session and query', () => {
 				]),
 			)
 			expect(names(requests[0])).not.toContain('search_tools')
-			expect(names(requests[0])).toHaveLength(26)
+			expect(names(requests[0])).toHaveLength(26 + typing.length)
 			expect(JSON.stringify(requests[0].messages)).not.toContain('Before using a tool listed under')
 		} finally {
 			await session.close()
@@ -323,7 +326,7 @@ describe('explicit tool loading reaches the real session and query', () => {
 			)
 			expect(names(requests[0])).toContain('monitor')
 			expect(names(requests[0])).not.toContain('search_tools')
-			expect(names(requests[0])).toHaveLength(27)
+			expect(names(requests[0])).toHaveLength(27 + typing.length)
 			expect(JSON.stringify(requests[0].messages)).not.toContain('Before using a tool listed under')
 		} finally {
 			await session.close()

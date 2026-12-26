@@ -1,9 +1,55 @@
-import { describe, expect, it } from 'vitest'
+import { EventEmitter } from 'node:events'
+import { PassThrough } from 'node:stream'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { BackgroundJobRegistry, bindOwner } from '../../../runtime/jobs/registry.js'
 import type { ToolContext } from '../../../types/tool/index.js'
 import { BashTool } from '../bash.js'
 import { cappedSignIn, chainedSleeps, leadingLongSleep, longSleepRefusal } from '../sleep-guard.js'
+
+const { startSpawn } = vi.hoisted(() => ({ startSpawn: vi.fn() }))
+
+vi.mock('node:child_process', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('node:child_process')>()
+	return { ...actual, spawn: startSpawn }
+})
+
+afterEach(() => startSpawn.mockReset())
+
+/** A shell that prints nothing and exits 0 as soon as the tool has started it. */
+function shellThatExitsAtOnce(): void {
+	startSpawn.mockImplementation(() => {
+		const stdout = new PassThrough()
+		const stderr = new PassThrough()
+		const child = Object.assign(new EventEmitter(), {
+			pid: 2_147_483_000,
+			stdout,
+			stderr,
+			exitCode: null as number | null,
+			signalCode: null,
+		})
+		queueMicrotask(() => {
+			stdout.end()
+			stderr.end()
+			child.exitCode = 0
+			child.emit('exit', 0, null)
+			child.emit('close', 0, null)
+		})
+		return child
+	})
+}
+
+/** The command runs: it is not turned away before review or at execution. */
+async function runs(command: string): Promise<void> {
+	shellThatExitsAtOnce()
+	const context = turn(true)
+	expect(await BashTool.refuseBeforeReview?.({ command, timeout: 1000 }, context)).toBeUndefined()
+	const result = await BashTool.execute({ command, timeout: 1000 }, context)
+	expect(result.error, command).toBeUndefined()
+	expect(result.success, command).toBe(true)
+	expect(startSpawn, command).toHaveBeenCalledOnce()
+	expect(JSON.stringify(startSpawn.mock.calls[0]), command).toContain(command)
+}
 
 function turn(withJobs: boolean): ToolContext {
 	return {
@@ -33,13 +79,9 @@ describe('leadingLongSleep', () => {
 	})
 })
 
-describe('bash refuses a long leading sleep where a job can be waited on', () => {
-	it('refuses it and points at the better ways to wait', async () => {
-		const result = await BashTool.execute({ command: 'sleep 120', timeout: 1000 }, turn(true))
-		expect(result.success).toBe(false)
-		expect(result.error).toContain('Blocked: standalone sleep 120')
-		expect(result.error).toContain('run_in_background')
-		expect(result.error).toContain('monitor')
+describe('bash does not refuse a long leading sleep', () => {
+	it('runs it where a job can be waited on', async () => {
+		await runs('sleep 120')
 	})
 })
 
@@ -88,19 +130,18 @@ describe('waiting by chained sleeps or a timeout wrapper', () => {
 		expect(text).not.toMatch(/timeout/i)
 	})
 
-	it('refuses both in the foreground', async () => {
-		const chain = await BashTool.execute(
-			{ command: 'sleep 10; ls; sleep 10; ls; sleep 10', timeout: 1000 },
-			turn(true),
-		)
-		expect(chain.success).toBe(false)
-		expect(chain.error).toContain('chained sleeps')
+	it('runs a chain of sleeps in the foreground', async () => {
+		await runs('sleep 10; ls; sleep 10; ls; sleep 10')
+	})
+
+	it('refuses a timeout wrapper round a sign-in in the foreground', async () => {
 		const capped = await BashTool.execute(
 			{ command: 'timeout 20 ./login.sh', timeout: 1000 },
 			turn(true),
 		)
 		expect(capped.success).toBe(false)
 		expect(capped.error).toContain('end your turn')
+		expect(startSpawn).not.toHaveBeenCalled()
 	})
 
 	it('reads every sub-command and looks through env, assignments and gtimeout', () => {

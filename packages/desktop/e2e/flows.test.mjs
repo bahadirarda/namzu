@@ -13,12 +13,14 @@ import {
 import { join } from "node:path";
 import { ALLOWED } from "./log-allowlist.mjs";
 import {
+	backToRecents,
 	createWorld,
 	dialogsSeen,
 	dispose,
 	expect,
 	instrumentFrames,
 	launch,
+	openArchived,
 	openProject,
 	openProjectHome,
 	relaunch,
@@ -282,18 +284,6 @@ async function archive(w, title) {
 	});
 	await expect(sidebarRow(w, title)).toHaveCount(0, { timeout: T });
 }
-/** Switches the sidebar's Recents section to its archived conversations with the button on its heading. */
-async function openArchived(w) {
-	await w.page
-		.locator(".sidebar-recents")
-		.getByRole("button", { name: "Show archived conversations" })
-		.click();
-	const list = w.page.locator("[data-archive-list]");
-	await expect(w.page.locator(".sidebar-recents-label")).toHaveText("Archived", { timeout: T });
-	return list;
-}
-const backToRecents = (w) => w.page.getByRole("button", { name: "Back to recents" }).click();
-
 flow(
 	"archive, find it under Archived, restore it, then archive it again",
 	{ rules: CHATS },
@@ -352,13 +342,16 @@ flow(
 		await expect(sidebarRow(w, "Renamed alpha")).toBeVisible({ timeout: T });
 		await openRowMenu(w, "Renamed alpha");
 		await w.page.getByRole("menuitem", { name: /^Pin\b/ }).click();
-		// A pinned conversation is listed under Pinned in Recents, and no longer under its project.
+		// A pinned conversation is listed under Pinned, above Projects, and nowhere else.
 		// The locators are made anew after a restart, which brings a new page.
 		const pinnedOnly = async () => {
-			const recents = w.page.locator(".sidebar-recents");
-			const pinned = recents.getByRole("button", { name: "Renamed alpha", exact: true });
-			await expect(recents.getByRole("heading", { name: "Pinned" })).toBeVisible({ timeout: T });
+			const list = w.page.locator(".sidebar-pinned");
+			const pinned = list.getByRole("button", { name: "Renamed alpha", exact: true });
+			await expect(list.getByRole("heading", { name: "Pinned" })).toBeVisible({ timeout: T });
 			await expect(pinned).toHaveCount(1);
+			await expect(
+				w.page.locator(".sidebar-recents").getByRole("button", { name: "Renamed alpha", exact: true }),
+			).toHaveCount(0);
 			await expect(sidebarRow(w, "Renamed alpha")).toHaveCount(0);
 			await pinned.click({ button: "right" });
 			await expect(w.page.getByRole("menuitem", { name: /^Unpin\b/ })).toBeVisible({
@@ -627,7 +620,7 @@ flow(
 		const trustFile = join(w.home, "trust.json");
 		assert.equal(JSON.parse(readFileSync(trustFile, "utf8")).trusted.length, 1);
 		await openSettings(w, "Projects");
-		await w.page.getByRole("button", { name: "Remove project…", exact: true }).click();
+		await w.page.getByRole("button", { name: "Remove project project…", exact: true }).click();
 		const dialog = removeDialog(w);
 		await expect(dialog.getByText("Remove \u201cproject\u201d from Namzu?")).toBeVisible({
 			timeout: T,
@@ -676,7 +669,7 @@ flow(
 			timeout: T,
 		});
 		await openSettings(w, "Projects");
-		await w.page.getByRole("button", { name: "Remove project…", exact: true }).click();
+		await w.page.getByRole("button", { name: "Remove project project…", exact: true }).click();
 		const dialog = removeDialog(w);
 		await dialog.getByRole("button", { name: "Remove project", exact: true }).click();
 		await expect(dialog.getByRole("alert")).toContainText("still running", {
@@ -684,7 +677,7 @@ flow(
 		});
 		await dialog.getByRole("button", { name: "Cancel" }).click();
 		await expect(
-			w.page.getByRole("button", { name: "Remove project…", exact: true }),
+			w.page.getByRole("button", { name: "Remove project project…", exact: true }),
 		).toBeVisible();
 		w.model.release("slow");
 		// The turn ends on its own after the release; each pass retries the removal until it is accepted.
@@ -692,7 +685,7 @@ flow(
 			if ((await w.page.getByText("No projects yet.").count()) === 0) {
 				if ((await removeDialog(w).count()) === 0)
 					await w.page
-						.getByRole("button", { name: "Remove project…", exact: true })
+						.getByRole("button", { name: "Remove project project…", exact: true })
 						.click({ timeout: 3000 });
 				await removeDialog(w)
 					.getByRole("button", { name: "Remove project", exact: true })

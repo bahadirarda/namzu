@@ -19,7 +19,7 @@ import { restoreWorkingState, snapshotWorkingState } from '../../compaction/wire
 import { type CompactionConfig, CompactionConfigSchema } from '../../config/runtime.js'
 import { childSessionLog } from '../../manager/agent/child-session.js'
 import { type TurnRecorder, recordedTurnStart } from '../../manager/session/turn-recorder.js'
-import { frameOperatorHookContext } from '../../plugin/hook-context.js'
+import { boundHookContext, frameOperatorHookContext } from '../../plugin/hook-context.js'
 import { PromptContributionRegistry } from '../../prompt/contributions.js'
 import { modelReadsImages, resolveProviderCapabilities } from '../../provider/capabilities.js'
 import type { ProviderChainMember, ServingMember } from '../../provider/fallback.js'
@@ -76,6 +76,7 @@ import type { DurableInboundSource } from '../../types/message/inbound-delivery.
 import {
 	type AssistantMessage,
 	type Message,
+	createRuntimeContextMessage,
 	createSystemMessage,
 	lastPromptText,
 } from '../../types/message/index.js'
@@ -173,6 +174,7 @@ import {
 	supersededByRecovery,
 } from './resume-pending.js'
 import { readRunTime } from './run-time.js'
+import { asSaid, saidToTheReply } from './said-to-the-reply.js'
 import { acquireSandbox } from './sandbox-lifecycle.js'
 import {
 	SteeringBinding,
@@ -959,11 +961,30 @@ export interface QueryParams {
 
 	/**
 	 * Resolve when the operator wrote, and for no other reason. It is what
-	 * `answerWhileCallsRun` listens to: a notice from a child agent or mail from
-	 * a peer also wakes `waitForInbound`, but must not hand a running call back.
-	 * Abort removes the waiter, as for `waitForInbound`.
+	 * `answerWhileCallsRun` and `interruptReplyForOperator` listen to: a notice
+	 * from a child agent or mail from a peer also wakes `waitForInbound`, but must
+	 * not hand a running call back or end a reply. Abort removes the waiter, as
+	 * for `waitForInbound`.
 	 */
 	waitForOperator?: (signal: AbortSignal) => Promise<void>
+
+	/**
+	 * Read the operator's message at once while the model is thinking or writing.
+	 *
+	 * Default on wherever `waitForOperator` is given. When it resolves while a
+	 * reply streams, only that model request is ended, and the model is asked
+	 * again with the message (taken from `inboundMessages`) after what was whole
+	 * of the reply: text it had moved on from and tool calls it had closed, which
+	 * run as usual. An unfinished thought, half a tool call and the text being
+	 * written are left out of the history, though their events were already
+	 * sent. The turn is not cancelled. A reply that is already ending, one in
+	 * which a provider-run tool ran, the closing request of a turn that reached a
+	 * limit, and a closed call whose provider has not yet said what goes back with
+	 * it are let finish. Compaction and running tool calls are not ended.
+	 *
+	 * `false` keeps the earlier behaviour: the message waits for the reply to end.
+	 */
+	interruptReplyForOperator?: boolean
 
 	/** Durable host input: normal append, flush and exact acknowledgement before inference. Requires sessionLog. */
 	durableInbound?: DurableInboundSource
@@ -1267,6 +1288,7 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 		ctx,
 		resilientProvider,
 		serving,
+		servingLimits,
 		providerContextWindow,
 		providerAutoCompactLimit,
 		modelContextWindows,
@@ -2167,6 +2189,8 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 			})
 		}
 
+		// What a resumed turn's intent is read from, oldest first.
+		const resumedInput: Message[] = [...queuedResolved]
 		const iterationOrchestrator = new IterationOrchestrator({
 			captureSessionEvidence,
 			provider: resilientProvider,
@@ -2174,6 +2198,7 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 			strictCapabilities: params.strictCapabilities === true,
 			...(params.parentSessionId !== undefined ? { delegated: true } : {}),
 			servingMember: () => serving.current,
+			servingLimits,
 			turnConfig,
 			...(params.stopWhen ? { stopWhen: params.stopWhen } : {}),
 			...(params.prepareStep ? { prepareStep: params.prepareStep } : {}),
@@ -2248,9 +2273,10 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 			...(params.inboundMessages ? { inboundMessages: params.inboundMessages } : {}),
 			...(params.reminders ? { reminders: params.reminders } : {}),
 			...(params.durableInbound ? { durableInbound: params.durableInbound } : {}),
-			...(params.resumeFromCheckpoint ? { resumedInput: queuedResolved } : {}),
+			...(params.resumeFromCheckpoint ? { resumedInput } : {}),
 			...(params.waitForInbound ? { waitForInbound: params.waitForInbound } : {}),
 			...(params.waitForOperator ? { waitForOperator: params.waitForOperator } : {}),
+			...(params.interruptReplyForOperator === false ? { interruptReplyForOperator: false } : {}),
 			...(params.projectInstructionContext
 				? { projectInstructionContext: params.projectInstructionContext }
 				: {}),
@@ -2453,8 +2479,15 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 					? messages
 					: replaceProjectInstructionSnapshot(messages, resumedSnapshot)
 			}
+			// What was said to the reply after the saved step a resume goes on from.
+			let saidSince: readonly { readonly message: Message; readonly messageId: MessageId }[] = []
 			const addResumedArrivals = (): void => {
 				if (!params.resumeFromCheckpoint) return
+				// Before anything new: the step does not hold it, and it was said first.
+				for (const { message, messageId } of saidSince) {
+					ctx.recorder.restoreRecorded(message, messageId)
+				}
+				resumedInput.unshift(...saidSince.map(({ message }) => asSaid(message)))
 				const brought = withResumedInstructions(ctx.recorder.messages)
 				if (brought !== ctx.recorder.messages) ctx.recorder.replaceMessages(brought)
 				// The queue is drained unconditionally above, so leaving this out would
@@ -2629,6 +2662,9 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 					}
 					await eventTranslator.resumeTurn(checkpoint.id)
 					yield* eventTranslator.drainPending()
+					saidSince = (
+						await ctx.recorder.recordedSince(checkpoint.id, checkpoint.messageIds)
+					).filter(({ message }) => saidToTheReply(message))
 
 					// Budgets are properties of the TURN, not of the process hosting
 					// it. The checkpoint already carried all three; they were
@@ -2853,7 +2889,20 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 					for (const msg of initialMessages) pushRestored(msg, historyIds)
 				} else {
 					pushSystemMessages()
+					// What a background hook answered after the last turn goes ahead of the
+					// message that arrives now.
+					let late = params.pluginManager?.takeLateHookContext?.(params.sessionId) ?? []
 					for (const msg of initialMessages) {
+						if (late.length > 0 && msg.role === 'user' && !historyIds.has(msg)) {
+							pushRestored(
+								createRuntimeContextMessage(
+									boundHookContext(frameOperatorHookContext(late)),
+									'hook-feedback',
+								),
+								historyIds,
+							)
+							late = []
+						}
 						if (msg.role === 'system') {
 							// A fresh turn rebuilds its current static/dynamic prompt above,
 							// so arbitrary historical system messages stay out. These two
@@ -3164,6 +3213,10 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 						const acquisition = await startAcquisition(ctx.abortController.signal)
 						if (acquisition.kind !== 'created') {
 							applyAcquisitionStop(acquisition)
+							if (acquisition.kind === 'cancelled') {
+								await executeUserInterruptHooks(ctx.abortController.signal.reason)
+								yield* eventTranslator.drainPending()
+							}
 							yield* resultAssembler.completeTurn(rootSpan)
 							// The turn HAS settled, so the outer `finally` must not read
 							// this as an abandonment — it would persist a second time.
@@ -3203,7 +3256,11 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 						// A message queued beside a parked batch is added after the batch,
 						// and is judged before the batch runs.
 						messages: pendingResume
-							? [...withResumedInstructions(ctx.recorder.messages), ...queuedResolved]
+							? [
+									...withResumedInstructions(ctx.recorder.messages),
+									...saidSince.map(({ message }) => asSaid(message)),
+									...queuedResolved,
+								]
 							: ctx.recorder.messages,
 						...(segments?.static ? { systemPrompt: segments.static } : {}),
 					},
@@ -3396,6 +3453,9 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 				// way the eager path settles it, with nothing else to report.
 				if (err instanceof SandboxAcquisitionStopped) {
 					applyAcquisitionStop(err.acquisition)
+					if (err.acquisition.kind === 'cancelled') {
+						await executeUserInterruptHooks(ctx.abortController.signal.reason)
+					}
 					yield* eventTranslator.drainPending()
 					yield* resultAssembler.completeTurn(rootSpan)
 					settled = true
@@ -3460,7 +3520,13 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 		try {
 			return yield* runBody
 		} finally {
-			if (!settled) await settleAbandonedTurn(ctx.recorder, eventTranslator, ctx.log)
+			if (!settled) {
+				// A host that closes the turn while a person's stop is still unwinding.
+				if (ctx.abortController.signal.aborted) {
+					await executeUserInterruptHooks(ctx.abortController.signal.reason)
+				}
+				await settleAbandonedTurn(ctx.recorder, eventTranslator, ctx.log)
+			}
 		}
 	} finally {
 		try {

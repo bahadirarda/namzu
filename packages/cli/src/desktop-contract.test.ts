@@ -26,6 +26,7 @@ import {
 	BROWSER_PANE_CAPABILITY,
 	BROWSER_PANE_METHODS,
 	BROWSER_PANE_NEW_TAB_CAPABILITY,
+	BROWSER_PANE_PERSON_TABS_CAPABILITY,
 } from './commands/acp-browser-pane.js'
 import {
 	QUESTION_CLOSED_NOTIFICATION,
@@ -51,6 +52,7 @@ import {
 import { LIMITS_NOTIFICATION } from './commands/desktop-limits-feed.js'
 import { OUTCOME_NOTIFICATION } from './commands/desktop-outcome-feed.js'
 import { THREADS_APART_CAPABILITY } from './commands/desktop-project-context.js'
+import { SHELL_TAB_CAPABILITY, SHELL_TAB_READ_METHOD } from './commands/desktop-terminal-read.js'
 import { TITLE_NOTIFICATION } from './commands/desktop-title-feed.js'
 import {
 	TOOL_SERVERS_CAPABILITY,
@@ -334,6 +336,9 @@ describe('every recorded name still exists in what the host offers', () => {
 			'cli BROWSER_PANE_METHODS.newTab': BROWSER_PANE_METHODS.newTab,
 			'cli BROWSER_PANE_METHODS.cdp': BROWSER_PANE_METHODS.cdp,
 			'cli BROWSER_PANE_METHODS.close': BROWSER_PANE_METHODS.close,
+			'cli BROWSER_PANE_METHODS.tabs': BROWSER_PANE_METHODS.tabs,
+			'cli BROWSER_PANE_METHODS.useTab': BROWSER_PANE_METHODS.useTab,
+			'cli SHELL_TAB_READ_METHOD': SHELL_TAB_READ_METHOD,
 		}
 		const recorded = [
 			...inventory.notifications.consumed,
@@ -349,6 +354,7 @@ describe('every recorded name still exists in what the host offers', () => {
 		expect(inventory.initialize.client.optionalCapabilities).toEqual([
 			BROWSER_PANE_CAPABILITY,
 			BROWSER_PANE_NEW_TAB_CAPABILITY,
+			BROWSER_PANE_PERSON_TABS_CAPABILITY,
 			SCHEDULE_CARD_CAPABILITY,
 			WORKFLOW_CAPABILITY,
 			THREADS_APART_CAPABILITY,
@@ -357,6 +363,7 @@ describe('every recorded name still exists in what the host offers', () => {
 			COMPUTER_FRAME_JPEG_CAPABILITY,
 			TOOL_SERVERS_CAPABILITY,
 			RETRY_LIVE_INPUT_CAPABILITY,
+			SHELL_TAB_CAPABILITY,
 		])
 		expect(inventory.optionalGroups.agentBrowserPane?.sort()).toEqual(
 			[BROWSER_PANE_METHODS.event, BROWSER_PANE_METHODS.state].sort(),

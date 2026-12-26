@@ -2,7 +2,7 @@ import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Validator } from 'jsonschema'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { testToolset } from '../../../test-support/toolset.js'
 import { ToolManager } from '../../../toolsets/manager.js'
 import type {
@@ -661,13 +661,29 @@ describe('capabilities', () => {
 		expect(
 			(act.modelInputSchema as { properties: { action: { enum: string[] } } }).properties.action
 				.enum,
-		).toEqual(['click'])
+		).toEqual(['click', 'steps'])
 		const result = await run(host, 'browser_act', {
 			action: 'hover',
 			ref: 'e3',
 			origin: 'https://shop.example.com',
 		})
 		expect(result.error).toMatch(/not supported/)
+		expect(host.acted).toEqual([])
+		// Taking several steps at once widens nothing.
+		const dispatchTool = vi.fn()
+		const stepped = await run(
+			host,
+			'browser_act',
+			{
+				action: 'steps',
+				steps: [{ action: 'hover', ref: 'e3' }],
+				origin: 'https://shop.example.com',
+			},
+			{ ...context(), dispatchTool },
+		)
+		expect(stepped.success).toBe(false)
+		expect(stepped.error).toMatch(/not supported/)
+		expect(dispatchTool).not.toHaveBeenCalled()
 		expect(host.acted).toEqual([])
 	})
 })
@@ -829,7 +845,7 @@ describe('the browser descriptions', () => {
 
 	it('show one realistic fill_form call on browser_act', () => {
 		const [, act] = createBrowserTools(fakeHost())
-		const sample = /Example, filling two fields: (\{.*\})\./.exec(act?.description ?? '')?.[1]
+		const sample = /Example, filling two fields: (\{.*?\})\./.exec(act?.description ?? '')?.[1]
 		expect(sample).toBeDefined()
 		const parsed = JSON.parse(sample ?? '{}')
 		expect(act?.inputSchema.safeParse(parsed).success).toBe(true)

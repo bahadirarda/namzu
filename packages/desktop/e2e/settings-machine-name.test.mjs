@@ -1,16 +1,17 @@
-// The machine name row in Settings, against the real Electron app and the real CLI host: the box
-// shows the name made up for this computer, "Generate another" saves a new one, and clearing the
-// box goes back to the made-up name. The network stays off. Pictures go to SETTINGS_SHOTS when set.
+// The Namzu network rows, the machine name among them, against the real Electron app and the real CLI
+// host: only the terminal app runs that network, so Settings shows none of them, search finds no such
+// row, and a name saved in the config file stays as written. The network stays off.
+// Pictures go to SETTINGS_SHOTS when set.
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test e2e/settings-machine-name.test.mjs
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createWorld, dispose, expect, launch, openProject } from "./harness.mjs";
 
 const T = 60000;
 const SHOTS = process.env.SETTINGS_SHOTS;
-const NAME = /^[a-z]+-[a-z]+$/;
+const SAVED = JSON.stringify({ network: { machineName: "quiet-harbor" } });
 
 async function shot(w, name) {
 	if (!SHOTS) return;
@@ -18,13 +19,12 @@ async function shot(w, name) {
 	await w.page.screenshot({ path: join(SHOTS, `${name}.png`) });
 }
 
-const configFile = (w) => () => {
-	const path = join(w.home, "config.yaml");
-	return existsSync(path) ? readFileSync(path, "utf8") : "";
-};
-
-test("machine name: made up, shown in the box, another one on demand, empty goes back", { timeout: 240000 }, async () => {
-	const world = await createWorld({ rules: [], env: { NAMZU_NETWORK: "off" } });
+test("machine name: this app shows no network rows, and the saved name stays as written", { timeout: 240000 }, async () => {
+	const world = await createWorld({
+		rules: [],
+		env: { NAMZU_NETWORK: "off" },
+		seed: (w) => writeFileSync(join(w.home, "config.yaml"), SAVED),
+	});
 	let failed = true;
 	try {
 		await launch(world);
@@ -35,25 +35,18 @@ test("machine name: made up, shown in the box, another one on demand, empty goes
 			await w.page.getByRole("button", { name: "Settings", exact: true }).click();
 		await expect(sections).toBeVisible({ timeout: T });
 		await sections.getByRole("button", { name: "Capabilities", exact: true }).click();
-		const box = w.page.getByRole("textbox", { name: "This machine’s name" });
-		await expect(box).toBeVisible({ timeout: T });
-		await box.scrollIntoViewIfNeeded();
-		const first = await box.inputValue();
-		assert.match(first, NAME);
-		await shot(w, "machine-name-made-up");
+		// The engine's own rows are on the page, so an absent row is not one still being read.
+		await expect(w.page.getByRole("heading", { level: 2, name: "Long conversations", exact: true })).toBeVisible({ timeout: T });
+		await expect(w.page.getByRole("heading", { name: "Your Namzu network" })).toHaveCount(0);
+		await expect(w.page.getByRole("textbox", { name: "This machine’s name" })).toHaveCount(0);
+		await expect(w.page.getByRole("button", { name: /Generate another/ })).toHaveCount(0);
+		await shot(w, "no-network-rows");
 
-		await w.page.getByRole("button", { name: /Generate another/ }).click();
-		await expect.poll(configFile(w), { timeout: T }).toMatch(/machineName: [a-z]+-[a-z]+/);
-		const second = await box.inputValue();
-		assert.match(second, NAME);
-		assert.notEqual(second, first);
-		await shot(w, "machine-name-another");
+		await w.page.getByRole("searchbox", { name: "Search settings" }).fill("machine name");
+		await expect(w.page.getByRole("region", { name: "Search results" })).toBeVisible({ timeout: T });
+		await expect(w.page.locator(".settings-result-label", { hasText: "This machine’s name" })).toHaveCount(0);
 
-		// Emptying the box saves nothing of its own: the made-up name comes back.
-		await box.fill("");
-		await box.press("Enter");
-		await expect.poll(configFile(w), { timeout: T }).not.toMatch(/machineName/);
-		await expect.poll(() => box.inputValue(), { timeout: T }).toBe(first);
+		assert.match(readFileSync(join(w.home, "config.yaml"), "utf8"), /machineName"?: ?"?quiet-harbor/);
 		assert.deepEqual(w.faults, []);
 		failed = false;
 	} finally {

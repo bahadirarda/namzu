@@ -86,6 +86,9 @@ export interface RequestPrefixDigest {
  * envelope, or follow from `session_started.parent`). The record schema is in
  * `./records.ts`.
  */
+/** Where the check of one call stands: under way, or how it came out. */
+export type AutoReviewStatus = 'started' | 'allowed' | 'blocked' | 'unavailable'
+
 export interface SessionEventEnvelope {
 	/** Session record schema version; see `SESSION_RECORD_SCHEMA_VERSION`. */
 	v?: 1
@@ -737,6 +740,20 @@ type CoreSessionEvent =
 			sessionId: SessionId
 			turnId: TurnId
 			decision: 'approved' | 'modified' | 'rejected'
+	  }
+	/**
+	 * Auto mode's check began or finished judging one call. Ephemeral: it says what the turn is
+	 * waiting on, and the call's result is the record of what was decided.
+	 */
+	| {
+			type: 'tool_auto_review'
+			sessionId: SessionId
+			turnId: TurnId
+			toolUseId: ToolUseId
+			toolName: string
+			/** The command or path being judged, for a status line; absent when the call has neither. */
+			subject?: string
+			status: AutoReviewStatus
 	  }
 	| {
 			type: 'checkpoint_created'
@@ -1588,13 +1605,14 @@ export const EPHEMERAL_EVENT_TYPES: ReadonlySet<SessionEventType> = new Set<Sess
 	'compaction_skills_carried',
 	'session_log_degraded',
 	'session_log_recovered',
+	'tool_auto_review',
 ])
 
 export function isEphemeralEvent(event: { readonly type: string }): boolean {
 	return EPHEMERAL_EVENT_TYPES.has(event.type as SessionEventType)
 }
 
-/** The event types a session log records: every literal except the ephemeral nine. */
+/** The event types a session log records: every literal except the ephemeral ten. */
 export type PersistedSessionEventType = Exclude<
 	SessionEventType,
 	| 'text_delta'
@@ -1606,4 +1624,5 @@ export type PersistedSessionEventType = Exclude<
 	| 'compaction_skills_carried'
 	| 'session_log_degraded'
 	| 'session_log_recovered'
+	| 'tool_auto_review'
 >

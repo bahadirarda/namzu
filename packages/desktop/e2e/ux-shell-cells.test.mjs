@@ -124,8 +124,8 @@ test("follows foreground output until scrolled away and copies the settled lines
 	try {
 		await openShellFixture(w);
 		await send(w, "live fixture");
-		await openShellWork(w);
-		const shell = w.page.locator('.activity-block .tool[data-tool-state="running"].tool-kind-command');
+		// The reply does one thing, so the running command's own row stands where the work line would.
+		const shell = w.page.locator('.turn-activity-lone .tool[data-tool-state="running"].tool-kind-command');
 		await shell.getByRole("button", { expanded: false }).click({ timeout: T });
 		const output = shell.getByLabel("Command output");
 		await expect(output).toContainText("İş 😀 東京 45");
@@ -219,13 +219,4 @@ async function openShellFixture(w) {
 /** The row of a finished reply's one command, standing where the work line would. */
 function loneCommand(w) {
 	return w.page.locator(".turn-activity-lone .tool.tool-kind-command .tool-trigger");
-}
-
-async function openShellWork(w) {
-	const button = w.page.locator(".turn-activity > .activity-trigger").last();
-	await expect(button).toBeVisible({ timeout: T });
-	if (await button.getAttribute("aria-expanded") === "false") await button.click();
-	// A finished command that succeeded is a closed step; its output is under its row once opened.
-	const closed = w.page.locator('.tool[data-tool-state="completed"].tool-kind-command .tool-trigger[aria-expanded="false"]');
-	while ((await closed.count()) > 0) await closed.first().click();
 }

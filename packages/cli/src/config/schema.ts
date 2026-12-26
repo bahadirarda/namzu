@@ -111,7 +111,8 @@ export interface TuiConfig {
 	readonly theme?: ThemeSetting
 	/**
 	 * Turn off the working line's moving highlight and the composer's pulse.
-	 * Absent or `false` means motion is on. Your own config files only.
+	 * `false` keeps motion on. Absent follows the computer: still where it asks
+	 * for reduced motion or a screen reader is running. Your own config files only.
 	 */
 	readonly reducedMotion?: boolean
 	/**
@@ -451,6 +452,11 @@ export interface WorktreesCliConfig {
 	 * project, or whose real place is outside it is refused.
 	 */
 	readonly symlinkDirectories?: readonly string[]
+	/**
+	 * A command run in each new worktree, in the project's folder there, such as `npm install`.
+	 * The one `worktrees` key a project's own files may set; theirs runs only once approved.
+	 */
+	readonly setupCommand?: string
 }
 
 /** How long a conversation sits idle before it is archived. */
@@ -490,7 +496,11 @@ export interface WorkflowCliConfig {
 
 /** See `NamzuCliConfig.compaction`. */
 export interface CompactionCliConfig {
-	/** Automatic-summary window, bounded by the real model context without redefining it. */
+	/**
+	 * Automatic-summary window, bounded by the real model context without redefining it. Absent,
+	 * with no pick and no `autoCompactPercent`, a window over 432,000 tokens is summarised as if it
+	 * were 400,000 (near 367,000); a smaller one by its own size.
+	 */
 	readonly autoCompactWindowTokens?: number
 	/**
 	 * `false` stops the compaction the context size starts. `/compact` still
@@ -580,6 +590,8 @@ export interface CompactionCliConfig {
 	 * model) write the compaction summary. Default `true`; with no small model
 	 * set aside, or when its call fails, the summary is the one the kernel
 	 * extracts without a model. `false` always uses the extracted summary.
+	 * A provider that compacts histories itself does so instead of
+	 * this, and `false` turns that off too.
 	 */
 	readonly modelSummary?: boolean
 	/**
@@ -872,8 +884,8 @@ export interface PluginConfig {
 export interface NamzuCliConfig {
 	/**
 	 * The size a person picked for a model in a conversation, by
-	 * `provider/model`: tokens, or `auto` for the model's own window. Your own
-	 * config file only.
+	 * `provider/model`: tokens, or `auto` for the size the model gets with none
+	 * picked. Your own config file only.
 	 */
 	readonly autoCompactByModel?: AutoCompactByModel
 	/** Named endpoints from operator-owned or managed settings. */
@@ -972,7 +984,8 @@ export interface NamzuCliConfig {
 	readonly handBack?: HandBackCliConfig
 	/**
 	 * Where and how a new worktree is made; see {@link WorktreesCliConfig}. Read from the user
-	 * file and the managed file only: a project cannot choose where Namzu writes.
+	 * file and the managed file only: a project cannot choose where Namzu writes. A project's
+	 * `setupCommand` is the exception, and needs the person's approval.
 	 */
 	readonly worktrees?: WorktreesCliConfig
 	/**
@@ -991,8 +1004,9 @@ export interface NamzuCliConfig {
 	/**
 	 * Whether the prompts sent from the terminal app's box are kept in `history.jsonl`, so Up and
 	 * Ctrl+R in a new conversation bring back the project's earlier ones. Absent means on; off
-	 * writes and recalls nothing (the file is left as it is). Read from the user and managed files
-	 * only.
+	 * writes and recalls nothing (the file is left as it is). Off also keeps the terminal's record of
+	 * used commands (`command-usage.json`) neither read nor written. Read from the user and managed
+	 * files only.
 	 */
 	readonly promptHistory?: boolean
 	/**

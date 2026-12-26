@@ -40,7 +40,7 @@ const graphemeSegmenter = new Intl.Segmenter(undefined, {
 	granularity: 'grapheme',
 })
 
-function previousBoundary(source: string, cursor: number): number {
+export function previousBoundary(source: string, cursor: number): number {
 	let previous = 0
 	for (const segment of graphemeSegmenter.segment(source)) {
 		if (segment.index >= cursor) break
@@ -49,7 +49,7 @@ function previousBoundary(source: string, cursor: number): number {
 	return previous
 }
 
-function nextBoundary(source: string, cursor: number): number {
+export function nextBoundary(source: string, cursor: number): number {
 	for (const segment of graphemeSegmenter.segment(source)) {
 		const end = segment.index + segment.segment.length
 		if (end > cursor) return end
@@ -57,7 +57,7 @@ function nextBoundary(source: string, cursor: number): number {
 	return source.length
 }
 
-function previousWordBoundary(source: string, cursor: number): number {
+export function previousWordBoundary(source: string, cursor: number): number {
 	let start = cursor
 	while (start > 0) {
 		const previous = previousBoundary(source, start)
@@ -73,7 +73,7 @@ function previousWordBoundary(source: string, cursor: number): number {
 }
 
 /** A viewport around the cursor; source text and its grapheme boundaries stay intact. */
-function visibleInput(source: string, cursor: number, columns: number) {
+export function visibleInput(source: string, cursor: number, columns: number) {
 	const segments = [...graphemeSegmenter.segment(source)].map(({ segment, index }) => ({
 		index,
 		text: choiceDisplayText(segment),

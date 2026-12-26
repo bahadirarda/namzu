@@ -109,6 +109,10 @@ export class LocalSpeechService {
 	private idleTimer?: ReturnType<typeof setTimeout>
 	private disposed = false
 	private preferencesWarning?: string
+	/** A model is being downloaded: a restart would cut it off. */
+	get downloadingModel(): boolean {
+		return this.installing !== undefined
+	}
 	constructor(private readonly options: LocalSpeechOptions) {
 		if (options.onEvent) this.listeners.add(options.onEvent)
 		this.initialized = this.initialize()

@@ -50,6 +50,7 @@ import {
 	createWorkspaceTabDrag,
 	workspaceDragEndsOutsideWindow,
 } from './workspace-canvas-geometry.js'
+import { WorktreeName } from './worktree.js'
 import './computer-workspace-toolbar.css'
 import './conversation-tabs.css'
 import { MENU_OFFSET } from './menu-metrics.js'
@@ -162,7 +163,8 @@ const NEW_TAB_ICONS: Record<NewTabIconId, IconComponent> = {
 
 /** The right-click menu of the + button: what a new tab is, and where it opens. */
 export interface ConversationTabsNewMenu {
-	onAction: (id: NewTabActionId) => void
+	/** `from` is the terminal tab whose own menu asked, which need not be the one in front. */
+	onAction: (id: NewTabActionId, from?: TerminalTabView) => void
 	terminalReason?: string
 	conversationReason?: string
 	windowReason?: string
@@ -570,7 +572,10 @@ export function ConversationTabs({
 	palWorkspace,
 	terminals,
 	newMenu,
+	worktree,
 }: {
+	/** The worktree of what is in front, which the strip names in the place of the header. */
+	worktree?: { name: string }
 	newMenu?: ConversationTabsNewMenu
 	terminals?: ConversationTabTerminals
 	tabs: readonly ConversationView[]
@@ -680,7 +685,7 @@ export function ConversationTabs({
 							onClose={(tab) => terminals?.onClose(tab)}
 							onDetach={(tab, bounds) => terminals?.onDetach(tab, bounds)}
 							onSplit={terminals?.onSplit}
-							onNew={newMenu ? (id) => newMenu.onAction(id) : undefined}
+							onNew={newMenu ? (id) => newMenu.onAction(id, item.tab) : undefined}
 							newReason={newMenu?.terminalReason}
 						/>
 					) : (
@@ -715,6 +720,7 @@ export function ConversationTabs({
 				)}
 			</Tabs.List>
 			<div className="conversation-tab-controls">
+				{worktree && <WorktreeName worktree={worktree} />}
 				{overflowing && (
 					<Menu.Root>
 						<Menu.Trigger

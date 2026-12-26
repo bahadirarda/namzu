@@ -95,6 +95,22 @@ export function allowButtonLabel(allows: readonly ConversationAllow[]): string {
 	}
 }
 
+/** The engine's own tools, by what they do to a file or a computer. */
+export const FILE_TOOLS: ReadonlySet<string> = new Set(['edit', 'write', 'multiedit'])
+export const DELETE_TOOLS: ReadonlySet<string> = new Set([
+	'delete',
+	'delete_file',
+	'remove',
+	'remove_file',
+])
+export const COMMAND_TOOLS: ReadonlySet<string> = new Set([
+	'bash',
+	'powershell',
+	'shell',
+	'run_command',
+	'exec',
+])
+
 /** Commands whose effect on a person's files is hard to take back. */
 const RISKY_COMMAND =
 	/(^|[\s;&|])(rm\s+-[a-z]*[rf]|rmdir|del\s|rd\s|sudo\s|mkfs|dd\s+if=|shred|truncate\s|chmod\s+-R|chown\s+-R)|git\s+(reset\s+--hard|clean\s+-[a-z]*f|push\s+.*--force)|>\s*\/dev\/sd/i

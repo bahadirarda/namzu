@@ -74,7 +74,7 @@ function pidOf(token: string): number | undefined {
 	return Number.isInteger(pid) && pid > 0 ? pid : undefined
 }
 
-function processIsDead(pid: number): boolean {
+export function processIsDead(pid: number): boolean {
 	try {
 		process.kill(pid, 0)
 		return false

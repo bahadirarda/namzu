@@ -1,6 +1,6 @@
-// "Group and sort" on the Recents heading: a button opens a menu with Group by (Date, Project, None),
-// Sort by (Last updated, Date created, Name), a direction, Show (Empty projects) and a reset that is off at
-// the defaults. The choices change the list at once, and survive a restart.
+// "Group and sort" on the Recents heading: a button opens a menu with Show (All, Needs you, Running,
+// Archived), Group by (Date, Project, None), Sort by (Last updated, Date created, Name), Show empty
+// projects and, once something differs, a reset. The choices change the list at once, and survive a restart.
 // Scripted model, no paid call, no owner data. Pictures go to NAMZU_GROUP_SORT_SHOTS (outside the repository).
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test --test-concurrency=1 e2e/ux-sidebar-group-sort.test.mjs
 import assert from "node:assert/strict";
@@ -107,12 +107,12 @@ test("Group and sort changes the Recents list, persists, and resets", { timeout:
 		const menu = page.getByRole("menu", { name: "Group and sort" });
 		await trigger.click();
 		await expect(menu).toBeVisible();
-		await expect(menu.getByRole("menuitem", { name: "Reset to defaults" })).toBeDisabled();
-		await expect(menu.getByText("Grouping and sorting are already at their defaults.")).toBeVisible();
+		// Nothing differs from the defaults, so there is nothing to reset.
+		await expect(menu.getByRole("menuitem", { name: "Reset to defaults" })).toHaveCount(0);
+		await expect(menu.getByRole("menuitemradio", { name: "All", exact: true })).toHaveAttribute("aria-checked", "true");
 		await expect(menu.getByRole("menuitemradio", { name: "Date", exact: true })).toHaveAttribute("aria-checked", "true");
 		await expect(menu.getByRole("menuitemradio", { name: "Last updated" })).toHaveAttribute("aria-checked", "true");
-		await expect(menu.getByRole("menuitemradio", { name: "Descending" })).toHaveAttribute("aria-checked", "true");
-		await expect(menu.getByRole("menuitemcheckbox", { name: "Empty projects" })).toHaveAttribute("aria-checked", "true");
+		await expect(menu.getByRole("menuitemcheckbox", { name: "Show empty projects" })).toHaveAttribute("aria-checked", "true");
 		await audit(w, "menu at 1280");
 		await picture(page, { path: join(shots, "1-menu-default-1280.png") });
 		const fresh = await recentList(w);
@@ -120,18 +120,13 @@ test("Group and sort changes the Recents list, persists, and resets", { timeout:
 		assert.equal(fresh.filter((x) => x.startsWith("#")).length, 1);
 		await page.keyboard.press("Escape");
 
-		// Name, A to Z: one list of days, rows by name.
+		// Name sorts A to Z (no direction is offered): one list of days, rows by name.
 		await trigger.click();
 		await menu.getByRole("menuitemradio", { name: "Name" }).click();
-		await expect(menu.getByRole("menuitemradio", { name: "Ascending" })).toHaveAttribute("aria-checked", "true");
-		await expect(menu.getByRole("menuitem", { name: "Reset to defaults" })).toBeEnabled();
+		await expect(menu.getByRole("menuitem", { name: "Reset to defaults" })).toBeVisible();
 		await page.keyboard.press("Escape");
 		assert.deepEqual((await recentList(w)).filter((x) => !x.startsWith("#")), ["apple chat", "banana chat", "cherry chat", "Mango chat", "zebra chat"]);
 		await picture(page, { path: join(shots, "2-by-name-ascending-1280.png") });
-		await trigger.click();
-		await menu.getByRole("menuitemradio", { name: "Descending" }).click();
-		await page.keyboard.press("Escape");
-		assert.deepEqual((await recentList(w)).filter((x) => !x.startsWith("#")), ["zebra chat", "Mango chat", "cherry chat", "banana chat", "apple chat"]);
 
 		// Project: a heading per project, A to Z.
 		await trigger.click();
@@ -164,9 +159,9 @@ test("Group and sort changes the Recents list, persists, and resets", { timeout:
 		await expect(after.getByRole("menuitemradio", { name: "Date created" })).toHaveAttribute("aria-checked", "true", { timeout: T });
 		await expect(after.getByRole("menuitemradio", { name: "None" })).toHaveAttribute("aria-checked", "true");
 
-		// Reset brings the defaults back, and the reset row turns itself off.
+		// Reset brings the defaults back, and the reset row leaves with it.
 		await after.getByRole("menuitem", { name: "Reset to defaults" }).click();
-		await expect(after.getByRole("menuitem", { name: "Reset to defaults" })).toBeDisabled();
+		await expect(after.getByRole("menuitem", { name: "Reset to defaults" })).toHaveCount(0);
 		await expect(after.getByRole("menuitemradio", { name: "Date", exact: true })).toHaveAttribute("aria-checked", "true");
 		await after.keyboard.press("Escape");
 

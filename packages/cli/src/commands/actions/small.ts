@@ -207,7 +207,7 @@ export const WORKTREE_ACTIONS: readonly ActionHelp[] = [
 	{
 		path: ['create'],
 		operands: '[name]',
-		summary: 'Create a worktree from this checkout’s committed HEAD.',
+		summary: 'Create a worktree from this checkout’s HEAD, with its uncommitted files.',
 		example: 'namzu worktree create fix-login',
 	},
 	{
@@ -215,6 +215,12 @@ export const WORKTREE_ACTIONS: readonly ActionHelp[] = [
 		operands: '<conversation-id> [name]',
 		summary: 'Copy a settled conversation into a new worktree.',
 		example: 'namzu worktree fork 3f2a9c fix-login',
+	},
+	{
+		path: ['remove'],
+		operands: '<name> [--force]',
+		summary: 'Delete a managed worktree; its branch and conversations stay.',
+		example: 'namzu worktree remove fix-login',
 	},
 	{
 		path: ['resume'],

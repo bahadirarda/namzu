@@ -38,6 +38,8 @@ type TurnScript = {
 	/** Hold the turn on the decision, as a real one is, instead of finishing past it. */
 	readonly parkOnPermission?: boolean
 	readonly asksPermissionAfterHold?: boolean
+	/** The wait a paused turn's provider names; 3 s when left out. */
+	readonly retryAfterMs?: number
 	/**
 	 * Write the answer before the hold, so an interrupt during it comes after the model showed something:
 	 * a message interrupted before any answer goes back to the box and leaves no row to key on.
@@ -220,13 +222,13 @@ vi.mock('../agent.js', async (importOriginal) => {
 							code: 'provider_error',
 							message: 'request rejected after retries',
 							retryable: true,
-							details: { providerCode: 'rate_limit', retryAfterMs: 3_000 },
+							details: { providerCode: 'rate_limit', retryAfterMs: script.retryAfterMs ?? 3_000 },
 						},
 						providerError: {
 							kind: 'throttle',
 							providerId: 'openai',
 							status: 429,
-							retryAfterMs: 3_000,
+							retryAfterMs: script.retryAfterMs ?? 3_000,
 							detail: 'organization window exhausted',
 						},
 						explanation: {
@@ -356,7 +358,9 @@ describe('the approval notice', () => {
 		expect(hookNotices.filter((n) => n.type === 'approval_required')).toEqual([])
 		await vi.advanceTimersByTimeAsync(2_000)
 
-		expect(requests).toEqual([{ notification: { kind: 'approval-required' }, method: 'bel' }])
+		expect(requests).toEqual([
+			{ notification: { kind: 'approval-required', ask: 'command' }, method: 'bel' },
+		])
 		expect(hookNotices.filter((n) => n.type === 'approval_required')).toHaveLength(1)
 	})
 
@@ -444,7 +448,12 @@ it.each([
 )
 
 it('explains a resumable pause and holds dependent queued work', async () => {
-	scripts.push({ outcome: 'paused', hold: 'before-terminal-event' }, { outcome: 'completed' })
+	// A named limit is waited out and the reply goes on by itself; an hour keeps that wait from
+	// ending inside the test.
+	scripts.push(
+		{ outcome: 'paused', hold: 'before-terminal-event', retryAfterMs: 3_600_000 },
+		{ outcome: 'completed' },
+	)
 	const harness = await mountReady({ notifications: ['turn-settled'] })
 
 	await submit(harness, 'first premise')
@@ -452,8 +461,8 @@ it('explains a resumable pause and holds dependent queued work', async () => {
 	await submit(harness, 'depends on first')
 	gates[0]?.release()
 
-	await frameShows(harness, 'Paused. OpenAI is limiting requests right now.')
-	await frameShows(harness, 'Wait about 3s. Press Enter to continue, or Esc to stop.')
+	await frameShows(harness, 'Paused. OpenAI is limiting requests right now. Namzu continues at')
+	await frameShows(harness, 'Press Enter to try now, or Esc to stop.')
 	await frameShows(harness, 'OpenAI said: organization window exhausted')
 	expect(harness.lastFrame()).not.toContain('[provider.rate_limit]')
 	expect(harness.lastFrame()).not.toContain('7f6bf1c5-d9f6-4443-be52-d4c01f4f405b')

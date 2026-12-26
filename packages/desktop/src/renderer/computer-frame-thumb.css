@@ -51,9 +51,9 @@
 	max-height: 92vh;
 	padding: 12px;
 	border: 1px solid var(--border, rgba(255, 255, 255, 0.18));
-	border-radius: var(--radius-card);
-	background: var(--background, #1b1b1d);
-	color: var(--foreground, #f2f2f3);
+	border-radius: var(--dialog-radius);
+	background: var(--popover, #1b1b1d);
+	color: var(--popover-foreground, #f2f2f3);
 }
 .computer-frame-caption {
 	margin: 0;

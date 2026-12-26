@@ -1,68 +1,181 @@
-/* Waiting messages are bubbles at the end of the conversation, like any message the person sent. The
-   bubble keeps the usual look; the actions under it are small muted text, always visible, so a message
-   that has not been read yet can be sent now or taken back without hunting for the control. */
+/* Waiting messages are compact rows on top of the message box, apart from what was sent: a card
+   attached to the box, one line a message, its actions at the line's end and always there. A line
+   wraps only where the pane is too narrow for its words and its actions side by side. */
 .pending-tail {
 	display: flex;
 	flex-direction: column;
-	align-items: stretch;
+	min-width: 0;
+	margin: 0 12px -1px;
+	border: 1px solid var(--border);
+	border-bottom: 0;
+	border-radius: var(--radius-card) var(--radius-card) 0 0;
+	background: var(--card);
+	color: var(--foreground);
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
 }
-.normal-transcript .message.pending-message {
-	padding-bottom: var(--turn-message-gap);
+/* A Pal's box is a pill: the rows stand further in, clear of its curve. */
+.pending-tail:has(+ .pal-composer-shell) {
+	margin-inline: 22px;
 }
-.pending-actions {
-	display: inline-flex;
+.pending-head,
+.pending-row {
+	display: flex;
+	flex-wrap: wrap;
 	align-items: center;
-	justify-content: flex-end;
-	gap: 2px;
-	min-height: 24px;
-	font-size: var(--text-caption);
-	line-height: var(--leading-caption);
+	gap: 2px 8px;
+	min-width: 0;
+	min-height: 32px;
+	padding: 2px 6px 2px 12px;
+}
+.pending-head {
+	border-bottom: 1px solid var(--border);
+}
+/* Many messages scroll in their own room, a share of the pane's height and never less than a row, so
+   they do not push the box's cards or Resume out of a short pane. */
+.pending-list {
+	/* `--pending-room` is what the rest of the dock leaves of a short pane. */
+	max-height: max(
+		2.75rem,
+		min(15rem, calc(var(--pane-height, 100vh) * 0.3), var(--pending-room, 100vh))
+	);
+	margin: 0;
+	padding: 2px 0;
+	overflow: hidden auto;
+	overscroll-behavior-y: contain;
+	list-style: none;
+}
+.pending-body {
+	display: flex;
+	flex: 1 1 10rem;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 2px 8px;
+	min-width: 0;
+}
+.pending-count {
+	flex: none;
+	font-weight: var(--weight-control);
+}
+.pending-hold {
+	flex: 1 1 10rem;
+	min-width: 0;
+	color: var(--muted-foreground);
+}
+.pending-resume {
+	margin-left: auto;
+}
+.pending-preview {
+	flex: 1 1 6rem;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+/* Beside the count the words are quieter than it; in a list they are the row. */
+.pending-count + .pending-preview,
+.pending-row[data-pending-kind="sending"] .pending-preview {
 	color: var(--muted-foreground);
 }
 .pending-note {
-	padding-right: 6px;
+	flex: 0 1 auto;
+	min-width: 0;
+	margin-inline-end: 4px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 	font-size: var(--text-caption);
 	line-height: var(--leading-caption);
 	color: var(--muted-foreground);
 }
+.pending-actions {
+	display: flex;
+	flex-wrap: wrap;
+	flex: none;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 2px;
+	max-width: 100%;
+	margin-left: auto;
+}
+.pending-spinner {
+	flex: none;
+	margin-inline: 5px;
+	color: var(--muted-foreground);
+}
+/* A message's files are small chips in its line: a picture or an icon and the name. Many of them
+   scroll sideways instead of making the row a block. */
+.pending-row .attachment-list {
+	flex: 0 1 auto;
+	flex-wrap: nowrap;
+	gap: 4px;
+	min-width: 0;
+	max-width: 100%;
+	overflow-x: auto;
+	scrollbar-width: thin;
+}
+.pending-row .attachment-item {
+	flex: none;
+	gap: 6px;
+	padding: 1px 6px 1px 2px;
+	border-radius: var(--radius-control);
+	animation: none;
+}
+.pending-row .attachment-image,
+.pending-row .attachment-file-icon {
+	width: 20px;
+	height: 20px;
+	border-radius: var(--radius-code);
+}
+.pending-row .attachment-file-icon svg {
+	width: 14px;
+	height: 14px;
+}
+.pending-row .attachment-name small {
+	display: none;
+}
+.pending-row .attachment-name > span {
+	max-width: 9rem;
+}
+/* A picture is its own thumbnail; its button still names the file. */
+.pending-row .attachment-item:has(.attachment-image) {
+	padding: 1px;
+}
+.pending-row .attachment-item:has(.attachment-image) .attachment-name {
+	display: none;
+}
 .pending-editor-wrap {
 	display: flex;
+	flex: 1 1 100%;
 	flex-direction: column;
-	align-items: flex-end;
-	gap: 2px;
-	width: var(--turn-message-share, 80%);
+	gap: 4px;
+	min-width: 0;
+	padding: 4px 6px 4px 0;
 }
 .pending-editor {
 	display: block;
 	width: 100%;
 	resize: none;
 	margin: 0;
-	padding: var(--turn-message-pad-y) var(--turn-message-pad-x);
-	border-radius: var(--turn-message-radius);
+	padding: 6px 8px;
+	border-radius: var(--radius-control);
 	background: color-mix(in srgb, var(--foreground) 6%, transparent);
 	color: var(--foreground);
 	font: inherit;
 	outline: none;
 }
-.pending-hold {
-	display: flex;
-	align-items: center;
-	justify-content: flex-end;
-	gap: 4px;
-	margin: 0 0 var(--turn-message-gap);
-	text-align: right;
+/* A finger's targets are 44px around each button: the rows are as tall and the buttons that far apart. */
+@media (pointer: coarse) {
+	.pending-row {
+		min-height: 44px;
+		padding-inline-end: 10px;
+	}
+	.pending-actions {
+		gap: 16px;
+	}
+}
+.pending-editor-hint {
 	font-size: var(--text-caption);
 	line-height: var(--leading-caption);
 	color: var(--muted-foreground);
-}
-/* A message still on its way while another reply runs looks like the one in the transcript; the
-   pulse is that row's (transcript-motion.css). */
-.pending-message[data-pending-kind="sending"] .pending-bubble {
-	color: var(--muted-foreground);
-	animation: message-sending 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
-}
-@media (prefers-reduced-motion: reduce) {
-	:root:not([data-motion="full"]) .pending-message[data-pending-kind="sending"] .pending-bubble {
-		animation: none;
-	}
 }

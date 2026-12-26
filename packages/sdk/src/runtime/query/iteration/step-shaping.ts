@@ -120,14 +120,20 @@ export function stepContext(
 	const { ctx, latestUserMessage, steps } = shaping
 
 	const model = prepared.model ?? ctx.turnConfig.model
+	// Once a fallback serves the turn, the room left is that member's, whatever model was asked.
+	const serving = ctx.servingMember?.()
+	const fallback = serving && serving.index > 0 ? serving : undefined
+	const asked = fallback?.model ?? model
 	const window = resolveContextWindow(
 		ctx.compactionConfig?.contextWindowTokens,
-		model,
-		model === ctx.turnConfig.model
-			? ctx.providerContextWindow
-			: model === ctx.contextModel
-				? ctx.activeProviderContextWindow
-				: undefined,
+		asked,
+		fallback
+			? ctx.servingLimits?.read(asked)?.contextWindow
+			: model === ctx.turnConfig.model
+				? ctx.providerContextWindow
+				: model === ctx.contextModel
+					? ctx.activeProviderContextWindow
+					: undefined,
 	)
 	const skills = prepared.skills ? renderSkillsSection([...prepared.skills]) : null
 	const preamble = [prepared.system, skills].filter(Boolean).join('\n\n')

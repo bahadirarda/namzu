@@ -25,6 +25,7 @@ import './composer-menus.css'
 import { Button } from './ui/button.js'
 import { floatingPadding } from './ui/floating.js'
 import { SwitchMark } from './ui/switch.js'
+import { acceleratorLabel } from './window-menu-labels.js'
 
 export const TOOL_SERVER_STATE_WORDS: Record<McpServerState, string> = {
 	connected: 'Connected',
@@ -100,7 +101,9 @@ export function ComposerAddMenu({
 	const trigger = useTriggerOffset(open, hostRef)
 	const [switching, setSwitching] = useState(false)
 	const shortcuts = useCommandShortcuts()
-	const attachKeys = commandHint('attach-files', mac, shortcuts)
+	const attachHint = commandHint('attach-files', mac, shortcuts)
+	// The notation the app's other menus use.
+	const attachKeys = attachHint && acceleratorLabel(attachHint, mac)
 	return (
 		<Menu.Root
 			open={open}

@@ -2,7 +2,11 @@ import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { BackgroundJobRegistry, bindOwner } from '../../../runtime/jobs/registry.js'
+import {
+	BackgroundJobLimitError,
+	BackgroundJobRegistry,
+	bindOwner,
+} from '../../../runtime/jobs/registry.js'
 import type { ToolContext } from '../../../types/tool/index.js'
 import { BashTool, DISABLE_BACKGROUND_TASKS_ENV, movedToBackgroundMessage } from '../bash.js'
 
@@ -145,7 +149,7 @@ describe('a foreground command that outruns its timeout', () => {
 		expect(result.error).toContain('timed out after 1000ms')
 	})
 
-	it('is still stopped when it only waits (sleep)', async () => {
+	it('moves a command that only waits to the background too', async () => {
 		vi.useFakeTimers()
 		const registry = new BackgroundJobRegistry()
 		const child = runningCommand()
@@ -154,11 +158,16 @@ describe('a foreground command that outruns its timeout', () => {
 			turn(registry),
 		)
 		vi.advanceTimersByTime(1000)
-		expect(stopTree).toHaveBeenCalled()
-		child.finish(null)
 		const result = await pending
-		expect(result.data).toMatchObject({ timedOut: true })
-		expect(registry.list('turn-1')).toHaveLength(0)
+		expect(stopTree).not.toHaveBeenCalled()
+		expect(result.success).toBe(true)
+		expect(result.data).toMatchObject({ background: true, movedToBackground: true })
+		expect(registry.list('turn-1')).toMatchObject([
+			{ command: 'sleep 20 && echo done', status: 'running' },
+		])
+		const ended = registry.waitForExit(registry.list('turn-1')[0]?.id ?? '')
+		child.finish(0)
+		await expect(ended).resolves.toMatchObject({ status: 'exited', exitCode: 0 })
 	})
 
 	it('is still stopped when background jobs are switched off, and run_in_background is refused', async () => {
@@ -181,26 +190,37 @@ describe('a foreground command that outruns its timeout', () => {
 		expect(refused.error).toContain(DISABLE_BACKGROUND_TASKS_ENV)
 	})
 
-	it('is still stopped when the owner is already at its job limit', async () => {
+	it('moves past a full job list, which still refuses to start another', async () => {
 		vi.useFakeTimers()
 		const registry = new BackgroundJobRegistry({ maxJobsPerOwner: 1 })
-		registry.start({
-			owner: 'turn-1',
-			command: 'server',
-			workingDirectory: '/workspace',
-			spawn: () => ({
-				child: Object.assign(new EventEmitter(), {
-					pid: 2_147_483_000,
-					stdout: new PassThrough(),
-					stderr: new PassThrough(),
-				}) as never,
-			}),
+		const server = () => ({
+			child: Object.assign(new EventEmitter(), {
+				pid: 2_147_483_000,
+				stdout: new PassThrough(),
+				stderr: new PassThrough(),
+			}) as never,
 		})
+		const another = () =>
+			registry.start({
+				owner: 'turn-1',
+				command: 'server',
+				workingDirectory: '/workspace',
+				spawn: server,
+			})
+		another()
 		const child = runningCommand()
 		const pending = BashTool.execute({ command: 'make all', timeout: 1000 }, turn(registry))
 		vi.advanceTimersByTime(1000)
-		expect(stopTree).toHaveBeenCalled()
-		child.finish(null)
-		expect((await pending).success).toBe(false)
+		const result = await pending
+		expect(stopTree).not.toHaveBeenCalled()
+		expect(result.success).toBe(true)
+		expect(result.data).toMatchObject({ movedToBackground: true })
+		expect(registry.list('turn-1').map((job) => [job.command, job.status])).toEqual([
+			['server', 'running'],
+			['make all', 'running'],
+		])
+		// The moved command counts: the list is now over its number.
+		expect(another).toThrow(BackgroundJobLimitError)
+		child.finish(0)
 	})
 })

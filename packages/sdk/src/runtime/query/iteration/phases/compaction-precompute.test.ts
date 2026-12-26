@@ -82,6 +82,7 @@ function harness(
 		emitEvent: async (event: SessionEvent) => {
 			events.push(event)
 		},
+		provider: { id: 'mock' },
 		abortController: new AbortController(),
 		log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 	} as unknown as IterationContext

@@ -20,6 +20,19 @@ export const BACKGROUND_NOTE = 'Running in the background (↓ to manage)'
 /** The sentence under a command that was already running when it moved to the background. */
 export const CONTINUED_NOTE = 'Continues in the background (↓ to manage)'
 
+/** How the result of a call that started a background job opens: a command, or a monitor. */
+const LAUNCH_RECEIPT =
+	/^(?:(?:Command running in background with ID:|Started background job) (?:(b[0-9a-z]{8})\b)?|Monitor started \(job (b[0-9a-z]{8})\b)/
+
+/**
+ * The shell tools' closing paragraph for a command that was running when it
+ * moved to the background, at its time limit or by the person's or a message's
+ * doing, or when a call stopped waiting on a command in a terminal. Only the end of a result is read, before a hook's note or the line
+ * saying where the full output went: the words earlier in it are output.
+ */
+const MOVED_RECEIPT =
+	/(?:^|\n\n)(?:Command did not complete within its \d+s timeout and was moved to the background as job (b[0-9a-z]{8})|Command was moved to the background as job (b[0-9a-z]{8}) [^\n]*?|Command is still running in a terminal as job (b[0-9a-z]{8})); it was not stopped\. It is running now:[^\n]*(?=$|\n+(?:\[Hook note\]\n|The full output was ))/
+
 /** Output that is not text: a NUL byte, or a large share of control characters. */
 export function looksBinary(text: string): boolean {
 	if (text.includes('\u0000')) return true
@@ -47,7 +60,7 @@ export function looksBinary(text: string): boolean {
  * stream separation as structured fields; when it does, the two prose matches
  * below are replaced by those fields and nothing else here changes.
  */
-export function tidyTerminalOutput(raw: string): TidyOutput {
+export function tidyTerminalOutput(raw: string, toolName?: string): TidyOutput {
 	if (looksBinary(raw)) {
 		const output = 'The command printed binary data, which is not shown.'
 		return {
@@ -69,15 +82,22 @@ export function tidyTerminalOutput(raw: string): TidyOutput {
 	}
 	while (kept.length > 0 && plainOf(kept[kept.length - 1] ?? '').trim() === '') kept.pop()
 	const output = kept.map(plainOf).join('\n')
-	const background = /^(?:Command running in background with ID:|Started background job) /.test(
-		output,
-	)
+	const moved = MOVED_RECEIPT.exec(output)
+	const opening = LAUNCH_RECEIPT.exec(output)
+	// A command may print a monitor's opening words; only the monitor tool means them.
+	const launched = opening?.[2] && toolName && toolName !== 'monitor' ? null : opening
+	const background = moved !== null || launched !== null
+	// The id lets a reopened conversation without a journal match the job's end to this row.
+	const jobId = moved?.[1] ?? moved?.[2] ?? moved?.[3] ?? launched?.[1] ?? launched?.[2]
 	const code = failure ? /\d+/.exec(failure)?.[0] : undefined
 	const shell: ShellOutput = {
 		stdout: background || output.length === 0 ? [] : kept,
 		stderr: [],
 		failed: failure !== undefined,
-		...(background ? { background: true as const, note: BACKGROUND_NOTE } : {}),
+		...(background
+			? { background: true as const, note: moved ? CONTINUED_NOTE : BACKGROUND_NOTE }
+			: {}),
+		...(jobId ? { jobId } : {}),
 		...(failure ? { note: code ? `Exit code ${code}` : failure } : {}),
 		...(failure && output.length > 0 && !background
 			? { status: code ? `Exit code ${code}` : failure }

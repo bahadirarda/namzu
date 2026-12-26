@@ -285,6 +285,7 @@ describe('making sure git can be started', () => {
 		const h = home()
 		const result = await ensureGit({
 			platform: 'win32',
+			arch: 'x64',
 			target,
 			pins: fakePins,
 			fetch: serving(ARCHIVE),

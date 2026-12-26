@@ -28,16 +28,19 @@ it.each([
 	'openai (HTTP 408) — could not reach the provider: Request timed out.',
 ])('shows a visible and accessible retry action for %s', (raw) => {
 	const html = render({ failures: [describeFailure(raw)], retry, onRetry: () => {} })
-	expect(html).toContain('aria-label="Try again"')
-	// The action is an icon like the rest of the row, not loose text.
-	expect(html).not.toContain('>Try again</button>')
+	// The one action that gets past the failure is a button with words, and it is drawn once.
+	expect(html.match(/<button[^>]*aria-label="Try again"/g)).toHaveLength(1)
+	expect(html).toMatch(
+		/<button[^>]*class="[^"]*turn-recovery-main[^"]*"[^>]*><span class="turn-recovery-main-words">Try again<\/span><\/button>/,
+	)
 })
 
 it('explains what to do when a network failure has no retry target', () => {
 	const html = render({
 		failures: [describeFailure('openai — could not reach the provider: fetch failed')],
 	})
-	expect(html).not.toContain('>Try again</button>')
+	expect(html).not.toContain('Try again<')
+	expect(html).not.toContain('aria-label="Try again"')
 	expect(html).toContain('The engine has no saved retry point for this reply.')
 	expect(html).toMatch(/send your message\s+again/)
 })
@@ -64,7 +67,9 @@ it('says a failure in plain words with the original behind Details', () => {
 	expect(html).toMatch(/aria-label="Details"[^>]*aria-expanded="false" aria-controls="[^"]+"/)
 	expect(html).toMatch(/class="turn-recovery-details-text" hidden=""/)
 	// The main text carries no code, markup or internal word.
-	const main = sentenceOf(html)
+	// The mark beside it is a drawing, whose namespace is an address and not a word.
+	const main = sentenceOf(html).replace(/<svg[\s\S]*?<\/svg>/g, '')
+	expect(main).toContain('OpenAI had a problem on its side')
 	expect(main).not.toMatch(/502|html|HTTP|receipt|retained|token/i)
 })
 
@@ -99,7 +104,7 @@ it('names the model Retry will run on when it is not the one that stopped', () =
 	expect(render({ retry, onRetry: () => {} })).not.toContain('Retry with')
 })
 
-it('puts the time, Copy, Retry, the quiet actions and Details on one row, with Copy first', () => {
+it('puts the time, Copy, the worded way out, Retry and Details on one row, with Copy first', () => {
 	const blocked = describeBlockedRetry('The paused turn’s checkpoint is unavailable.')
 	const html = render({
 		retry,
@@ -111,14 +116,18 @@ it('puts the time, Copy, Retry, the quiet actions and Details on one row, with C
 	const order = [
 		'<time',
 		'aria-label="Copy"',
-		'aria-label="Retry"',
 		'aria-label="Continue without this reply"',
+		'aria-label="Retry"',
 		'aria-label="Details"',
 	]
 	const at = order.map((needle) => html.indexOf(needle))
 	expect(at.every((index) => index >= 0)).toBe(true)
 	expect([...at].sort((a, b) => a - b)).toEqual(at)
-	// Nothing is drawn as a filled or outlined button.
+	// Only the way out is worded and filled softly; the others stay quiet icons.
+	const framed = html.match(/<button[^>]*bg-\(--button-soft\)[^>]*>/g) ?? []
+	expect(framed).toHaveLength(1)
+	expect(framed[0]).toContain('aria-label="Continue without this reply"')
+	expect(html.match(/turn-recovery-main-words/g)).toHaveLength(1)
 	expect(html).not.toMatch(/bg-primary|bg-popover|border-input/)
 	// The row is MessageActions' own row, not a copy of it.
 	expect(html).toContain('class="message-actions message-actions-wrap"')

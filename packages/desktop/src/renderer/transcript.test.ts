@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { type ThreadState, applyEvent, emptyThread } from '../shared/projection.js'
 import type { ChatMessage } from '../shared/protocol.js'
+import { setTranscriptDetail } from './transcript-detail.js'
 import { writingMessage } from './transcript-motion.js'
 import { Transcript } from './transcript.js'
 import { workDisclosureKey } from './workspace-presentation.js'
@@ -95,6 +96,7 @@ beforeEach(() => {
 })
 afterEach(() => {
 	vi.restoreAllMocks()
+	setTranscriptDetail('commands')
 })
 
 /** The words a person reads: a row's verb sits in its own element, so tags are not part of a phrase. */
@@ -279,6 +281,7 @@ describe('single live transcript status', () => {
 			}),
 			'one',
 		)
+		thread = ranCommand(thread, 'also')
 		for (const status of ['unknown', 'delivered'] as const)
 			thread = applyEvent(thread, {
 				kind: 'live-input',
@@ -288,16 +291,19 @@ describe('single live transcript status', () => {
 				status,
 			})
 		thread = pendingCommand(
-			update(thread, {
-				kind: 'agent_message_chunk',
-				text: 'Second check',
-				phase: 'commentary',
-				messageId: 'second',
-			}),
+			ranCommand(
+				update(thread, {
+					kind: 'agent_message_chunk',
+					text: 'Second check',
+					phase: 'commentary',
+					messageId: 'second',
+				}),
+				'two',
+			),
 		)
 		const live = seen(render(thread))
 		// The earlier run says what it did; only the newest carries the step and the clock.
-		expect(phaseLabels(live)).toEqual(['Ran a command', 'Running a command', 'Running a command'])
+		expect(phaseLabels(live)).toEqual(['Ran 2 commands', 'Running a command', 'Running a command'])
 		expect(live.match(/class="turn-activity-elapsed"/g)).toHaveLength(1)
 		expect(live).toContain('aria-label="Running a command for 47s"')
 		for (const note of ['First check', 'Check again', 'Second check'])
@@ -311,13 +317,13 @@ describe('single live transcript status', () => {
 			running: false,
 			queued: [],
 		})
-		// Each run is one command: its row is its line now that the reply has ended.
+		// Each run keeps its own line now that the reply has ended.
 		const ended = render(thread)
-		expect(phaseLabels(ended)).toEqual([])
-		expect(ended.match(/turn-activity-lone/g)).toHaveLength(2)
+		expect(phaseLabels(ended).filter((label) => label.startsWith('Ran 2 commands'))).toHaveLength(2)
+		expect(ended).not.toContain('turn-activity-lone')
 	})
 	it('keeps one timed line with the step in the kernel\u2019s words while a tool runs', () => {
-		const thread = pendingCommand()
+		const thread = pendingCommand(ranCommand(started(), 'first'))
 		const before = structuredClone(thread)
 		const html = render(thread)
 		// The line's words are hidden from a screen reader, so the row under it says them, out of sight.
@@ -334,8 +340,19 @@ describe('single live transcript status', () => {
 		expect(thread).toEqual(before)
 	})
 
+	it('puts no header over a single running step: its row carries the clock', () => {
+		const html = render(pendingCommand())
+		expect(html).toContain('turn-activity-lone')
+		expect(lineOpen(html)).toEqual([])
+		expect(phaseLabels(html)).toEqual(['Running a command'])
+		expect(announced(html)).toEqual(['Running a command'])
+		expect(html.match(/class="turn-activity-elapsed"[^>]*>· 47s</g)).toHaveLength(1)
+		expect(html).not.toContain('class="working-elapsed"')
+	})
+
 	it('says a failed action on the closed line, opens nothing for it, and announces it', () => {
-		const failed = update(pendingCommand(), {
+		const before = pendingCommand(ranCommand(started(), 'first'))
+		const failed = update(before, {
 			kind: 'tool_call',
 			toolCallId: 'command',
 			title: 'Read working directory',
@@ -344,11 +361,13 @@ describe('single live transcript status', () => {
 		})
 		const html = render(failed)
 		expect(lineOpen(html)).toEqual(['false'])
-		expect(html).not.toContain('aria-expanded="true"')
+		// The failure opens nothing that was shut while the step was still going.
+		const opened = (page: string) => page.match(/aria-expanded="true"/g)?.length ?? 0
+		expect(opened(html)).toBe(opened(render(before)))
 		expect(html).toContain('aria-label="Working for 47s. 1 command failed"')
 		expect(announced(html)).toEqual(['Working', '1 command failed'])
 		// Nothing has gone wrong yet: nothing says so.
-		expect(render(pendingCommand())).not.toContain('command failed')
+		expect(render(before)).not.toContain('command failed')
 	})
 
 	it('says Thinking on the line, never the headline, and keeps the thought behind it', () => {
@@ -363,11 +382,18 @@ describe('single live transcript status', () => {
 			text: '**Comparing the public results**\n\nThe rows differ.',
 			blockId: 'thought',
 		})
+		// The default view draws no thought; the status line still says that one is being had.
+		const usual = seen(render(thread))
+		expect(phaseLabels(usual)).toEqual(['Thinking'])
+		expect(announced(usual)).toEqual(['Thinking'])
+		expect(usual).not.toContain('The rows differ.')
+		setTranscriptDetail('everything')
 		const html = seen(render(thread))
 		expect(phaseLabels(html)).toEqual(['Thinking', 'Thinking'])
 		expect(announced(html)).toEqual(['Thinking'])
 		expect(html).toContain('aria-label="Thinking for 47s"')
-		expect(lineOpen(html)).toEqual(['false'])
+		// Everything is the view that shows the work open.
+		expect(lineOpen(html)).toEqual(['true'])
 		// What the model wrote is in view; the thought keeps its own row, inside the fold.
 		const panel = html.indexOf('data-slot="collapsible-panel"')
 		expect(html.split('Inspecting the workspace')).toHaveLength(2)
@@ -387,6 +413,8 @@ describe('single live transcript status', () => {
 			blockId: 'thought',
 		})
 		thread = pendingCommand(thread)
+		expect(render(thread)).not.toContain('data-reasoning-id')
+		setTranscriptDetail('everything')
 		const html = render(thread)
 		expect(html).toContain('data-reasoning-id')
 		expect(html).toContain('The notes ask for roomier rows.')
@@ -408,7 +436,7 @@ describe('single live transcript status', () => {
 	})
 
 	it('says Working in a gap after an action finished, announced once', () => {
-		const thread = update(pendingCommand(), {
+		const thread = update(pendingCommand(ranCommand(started(), 'first')), {
 			kind: 'tool_call',
 			toolCallId: 'command',
 			title: 'Read working directory',
@@ -553,8 +581,8 @@ describe('single live transcript status', () => {
 	})
 
 	it('restores only an explicit disclosure choice and preserves the live/settled defaults', () => {
-		const live = pendingCommand()
-		const key = workDisclosureKey(1, 'tool-1:command')
+		const live = pendingCommand(ranCommand(started(), 'first'))
+		const key = workDisclosureKey(1, 'tool-1:first')
 		expect(key).toBeDefined()
 		const draw = (thread: ThreadState, choice?: boolean) =>
 			lineOpen(
@@ -576,8 +604,15 @@ describe('single live transcript status', () => {
 			running: false,
 			queued: [],
 		})
-		// Once it has ended the one step is its own line. Having opened the line says nothing about
-		// the step's output; what the person chose on the step itself is kept.
+		// A single step is its own line. Having opened the line says nothing about the step's
+		// output; what the person chose on the step itself is kept.
+		settled = update(pendingCommand(), { kind: 'turn_ended', stopReason: 'end_turn' }, 100000)
+		settled = applyEvent(settled, {
+			kind: 'state',
+			sessionId: 'session',
+			running: false,
+			queued: [],
+		})
 		const stepKey = workDisclosureKey(1, 'step:tool-1:command')!
 		const row = (choices: Record<string, boolean> = {}) =>
 			renderToStaticMarkup(
@@ -605,6 +640,7 @@ describe('single live transcript status', () => {
 	})
 
 	it('retains a completed historical work divider alongside the current single live status', () => {
+		setTranscriptDetail('everything')
 		let thread = update(started(1000), {
 			kind: 'agent_thought_chunk',
 			text: 'Earlier public work',
@@ -618,7 +654,8 @@ describe('single live transcript status', () => {
 		})
 		thread = pendingCommand(thread)
 		const html = render(thread)
-		expect(phaseLabels(html)).toEqual(['Worked for 5s', 'Running a command', 'Running a command'])
+		// The step running now is a single one: its row, then the status line.
+		expect(phaseLabels(html)).toEqual(['Worked for 5s', 'Running a command'])
 		expect(html).toContain('data-activity-turn="1"')
 		expect(html).toContain('data-activity-turn="2"')
 		expect(announced(html)).toEqual(['Running a command'])

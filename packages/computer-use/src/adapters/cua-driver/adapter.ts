@@ -5,6 +5,8 @@ import type {
 	ComputerUseAction,
 	ComputerUseCapabilities,
 	ComputerUseResult,
+	ComputerUseSettleRequest,
+	ComputerUseSettleResult,
 	DisplayGeometry,
 	DisplayInfo,
 	FocusWindowResult,
@@ -23,6 +25,7 @@ import type {
 } from '@namzu/sdk'
 import { A11yError, screenAreasOf } from '../../a11y/interface.js'
 import type { A11ySeq, A11yWindow, AccessibilityBackend } from '../../a11y/interface.js'
+import { waitForRest } from '../../a11y/rest.js'
 import { droppedInputNote, foregroundNote, interferenceNote } from '../../foreground/guard.js'
 import {
 	type ForegroundLadder,
@@ -222,8 +225,6 @@ const HELPER_REFUSED_BEFORE_SENDING: ReadonlySet<string> = new Set([
 	'bad_request',
 	'chromium_not_activated',
 ])
-/** How long (ms) a window must stay quiet after its last change before an action counts as settled. */
-const SETTLE_QUIET_MS = 120
 
 /** The window list as the driver gave it, and when it was read. */
 interface WindowListing {
@@ -861,9 +862,9 @@ export class CuaDriverAdapter implements Adapter {
 	 * the tool then pauses as it always did.
 	 */
 	async settleAfterInput(
-		request: { readonly windowId?: string; readonly budgetMs: number },
+		request: ComputerUseSettleRequest,
 		signal?: AbortSignal,
-	): Promise<{ readonly waitedMs: number; readonly changed: boolean } | undefined> {
+	): Promise<ComputerUseSettleResult | undefined> {
 		const a11y = this.a11y
 		if (!a11y || !a11y.isReady || request.windowId === undefined) return undefined
 		const hwnd = parseWindowId(request.windowId)
@@ -871,16 +872,7 @@ export class CuaDriverAdapter implements Adapter {
 		if (hwnd === undefined || since === undefined) return undefined
 		this.settleMarks.delete(hwnd)
 		try {
-			const waited = await a11y.waitForChange(
-				{
-					windowId: windowIdOf(hwnd),
-					since,
-					quietMs: Math.min(SETTLE_QUIET_MS, request.budgetMs),
-					timeoutMs: request.budgetMs,
-				},
-				signal,
-			)
-			return { waitedMs: waited.settledMs, changed: waited.changed }
+			return await waitForRest(a11y, { ...request, windowId: windowIdOf(hwnd), since }, signal)
 		} catch {
 			return undefined
 		}

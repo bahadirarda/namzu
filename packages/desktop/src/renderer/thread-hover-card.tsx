@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { conversationFilesId } from '../shared/conversation-files.js'
 import type { ConversationView, ProjectGitView, ProjectView } from '../shared/protocol.js'
 import { FolderIcon, GitBranchIcon, MonitorIcon, UserRoundIcon } from './icons.js'
 import {
@@ -21,20 +22,23 @@ function cacheFor(loader: GitLoader) {
 	return cache
 }
 
-/** The card's repository facts: cached, requested once per project, and never guessed. */
-function useProjectGit(project: ProjectView, loader: GitLoader | undefined) {
+/**
+ * The card's repository facts: cached, requested once per folder, and never guessed. `id` is the
+ * project, or the conversation that works in a worktree of its own.
+ */
+function useProjectGit(project: ProjectView, id: string, loader: GitLoader | undefined) {
 	const cache = loader && projectHasRepository(project) ? cacheFor(loader) : undefined
-	const [git, setGit] = useState<ProjectGitView | null | undefined>(() => cache?.peek(project.id))
+	const [git, setGit] = useState<ProjectGitView | null | undefined>(() => cache?.peek(id))
 	useEffect(() => {
 		if (!cache) return
 		let current = true
-		void cache.get(project.id).then((value) => {
+		void cache.get(id).then((value) => {
 			if (current) setGit(value)
 		})
 		return () => {
 			current = false
 		}
-	}, [cache, project.id])
+	}, [cache, id])
 	return git
 }
 
@@ -78,7 +82,11 @@ export function ThreadHoverCard({
 	loadGit?: GitLoader
 	messages?: readonly { role: 'user' | 'assistant'; text: string }[]
 }) {
-	const git = useProjectGit(project, loadGit)
+	const git = useProjectGit(
+		project,
+		conversation.worktree ? conversationFilesId(conversation.id) : project.id,
+		loadGit,
+	)
 	return (
 		<ThreadHoverCardView
 			model={hoverCardModel({ conversation, project, git, messages, now: Date.now() })}

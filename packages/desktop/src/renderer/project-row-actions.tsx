@@ -30,7 +30,7 @@ export interface ProjectRowActions {
 	onPin?: () => void
 	/** Whether the project is pinned now: the item then reads "Unpin". */
 	pinned?: boolean
-	/** Edit the project: its name and folders. */
+	/** Edit the project: opens its Project settings. */
 	onEdit?: () => void
 	/** Show the folder in the system's file manager. */
 	onOpenFolder?: () => void
@@ -47,8 +47,6 @@ export interface ProjectRowActions {
 	archiveChatsDisabled?: boolean
 	/** Switch the sidebar to its archived conversations, from every project. */
 	onArchived?: () => void
-	/** Open Project settings for this project. */
-	onSettings?: () => void
 	onRestart?: () => void
 	/** Leave Namzu; the caller confirms and performs it. */
 	onRemove: () => void
@@ -68,7 +66,6 @@ function ProjectMenuItems({
 	const handlers: Record<ProjectMenuEntry['id'], (() => void) | undefined> = {
 		pin: actions.onPin,
 		edit: actions.onEdit,
-		settings: actions.onSettings,
 		editor: actions.onOpenEditor,
 		open: actions.onOpenFolder,
 		terminal: actions.onOpenTerminal,

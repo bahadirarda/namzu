@@ -309,7 +309,9 @@ describe('the stylesheet', () => {
 			const css = readFileSync(join(dir, name), 'utf8')
 			for (const m of css.matchAll(/@media \(prefers-reduced-motion: reduce\) \{/g)) {
 				const rest = css.slice((m.index ?? 0) + m[0].length)
-				if (!/^\s*:root:not\(\[data-motion="full"\]\)/.test(rest)) ungated.push(name)
+				// A rule written only for Full cannot undo Full; every other one steps aside for it.
+				if (!/^\s*:root(:not\(\[data-motion="full"\]\)|\[data-motion="full"\])/.test(rest))
+					ungated.push(name)
 			}
 		}
 		expect(ungated).toEqual([])

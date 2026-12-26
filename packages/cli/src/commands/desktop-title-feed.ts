@@ -56,12 +56,16 @@ export interface TitleFeed {
 	flush(sessionId: string): Promise<void>
 	/** Settles once a save under way for the conversation is over; a turn waits for it before it claims the log. */
 	saved(sessionId: string): Promise<void>
+	/** The first message was taken back: no name made from it is told or kept. */
+	withdraw(sessionId: string): void
 }
 
 export function createTitleFeed(options: TitleFeedOptions): TitleFeed {
 	const waiting = new Map<string, string>()
 	const attempts = createTitleAttempts()
 	const unsaved = new Map<string, string>()
+	/** How often each conversation's first message was taken back. */
+	const withdrawn = new Map<string, number>()
 	const saving = new Map<string, Promise<void>>()
 	const flush = async (sessionId: string): Promise<void> => {
 		const title = unsaved.get(sessionId)
@@ -93,6 +97,7 @@ export function createTitleFeed(options: TitleFeedOptions): TitleFeed {
 			waiting.delete(sessionId)
 			const side = options.sideModel(sessionId)
 			if (!side || !attempts.begin(sessionId)) return
+			const asked = withdrawn.get(sessionId)
 			void (async () => {
 				try {
 					if (await options.hasTitle(sessionId)) {
@@ -106,6 +111,7 @@ export function createTitleFeed(options: TitleFeedOptions): TitleFeed {
 						message,
 						signal: AbortSignal.timeout(options.timeoutMs ?? 30_000),
 					})
+					if (withdrawn.get(sessionId) !== asked) return
 					if (generated === undefined) {
 						attempts.fail(sessionId)
 						return
@@ -122,6 +128,12 @@ export function createTitleFeed(options: TitleFeedOptions): TitleFeed {
 			})()
 		},
 		flush,
+		withdraw(sessionId) {
+			withdrawn.set(sessionId, (withdrawn.get(sessionId) ?? 0) + 1)
+			waiting.delete(sessionId)
+			unsaved.delete(sessionId)
+			attempts.forget(sessionId)
+		},
 		saved: async (sessionId) => {
 			await saving.get(sessionId)
 		},

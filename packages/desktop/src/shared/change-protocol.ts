@@ -3,6 +3,7 @@
  * the writes on them, read before anything trusts it. The desktop half of
  * `packages/cli/src/commands/desktop-host-stage.ts`.
  */
+import { checkedPicture } from './picture.js'
 import type { ProjectChangeFile, ProjectDiffView } from './protocol.js'
 
 export const INDEX_CHANGES_METHOD = 'namzu/project/index-changes'
@@ -100,11 +101,14 @@ export function readIndexDiff(value: unknown): IndexDiffView | null {
 		if (!isRecord(item) || (item.side !== 'old' && item.side !== 'new')) return null
 		hunks.push({ side: item.side, line: count(item.line) })
 	}
+	const picture = value.picture === undefined ? undefined : checkedPicture(value.picture)
+	if (value.picture !== undefined && !picture) return null
 	return {
 		before: value.before as string | null,
 		after: value.after as string | null,
 		binary: value.binary === true,
 		truncated: value.truncated === true,
+		...(picture ? { picture } : {}),
 		fingerprint: value.fingerprint,
 		hunks,
 	}

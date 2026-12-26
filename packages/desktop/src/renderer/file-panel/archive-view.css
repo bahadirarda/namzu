@@ -1,0 +1,61 @@
+.archive-view {
+	height: 100%;
+	min-height: 0;
+	container-type: inline-size;
+}
+.archive-split {
+	display: flex;
+	height: 100%;
+	min-height: 0;
+}
+.archive-tree {
+	display: flex;
+	flex: none;
+	flex-direction: column;
+	width: 220px;
+	min-width: 0;
+	min-height: 0;
+	border-right: 1px solid var(--border);
+}
+.file-panel .archive-split .archive-tree > .file-tree-column {
+	position: static;
+	padding: 6px 6px 6px 8px;
+	box-shadow: none;
+	flex: 1;
+	width: 100%;
+	min-height: 0;
+	border: 0;
+}
+.archive-member {
+	flex: 1;
+	min-width: 0;
+	min-height: 0;
+	overflow: auto;
+}
+.archive-member > .document-preview {
+	height: 100%;
+}
+.archive-plain {
+	margin: 0;
+	padding: 12px 16px;
+	font-family: var(--font-mono);
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+/* Too narrow for both side by side: the folders above, the entry below. */
+@container (max-width: 520px) {
+	.archive-split {
+		flex-direction: column;
+	}
+	.archive-tree {
+		width: auto;
+		height: 40%;
+		border-right: 0;
+		border-bottom: 1px solid var(--border);
+	}
+}
+.file-panel-main:has(> .archive-view) {
+	overflow: hidden;
+}

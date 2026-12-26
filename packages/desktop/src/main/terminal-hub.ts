@@ -59,6 +59,8 @@ export interface HostTerminals {
 		viewerId: string,
 		options?: { fromOffset?: number; writer?: boolean; force?: boolean },
 	): Promise<TerminalAttachResult>
+	/** Reads without attaching: views keep every byte of their output. */
+	screen(terminalId: string): Promise<TerminalAttachResult>
 	detach(terminalId: string, viewerId: string): Promise<void>
 	write(terminalId: string, viewerId: string, data: string): Promise<void>
 	resize(terminalId: string, viewerId: string, cols: number, rows: number): Promise<void>
@@ -85,6 +87,8 @@ export interface HubProject {
 	path: string
 	/** Namzu's own chat workspace: the terminal starts in the home folder and its tab carries no folder name. */
 	isChat?: boolean
+	/** Set when `path` is that conversation's worktree, not the project's folder. */
+	conversationId?: string
 }
 
 export interface TerminalHubOptions {
@@ -119,6 +123,23 @@ export interface TerminalHubOptions {
 	onError?(error: unknown, operation: string): void
 	/** A terminal started with `openCommand` ended, or its tab was closed before it did. */
 	onEnd?(info: TerminalEndInfo): void
+	/** Whether a folder a terminal was started in is still there; absent, it is taken to be. */
+	folderPresent?(folder: string): boolean
+	/** A running terminal of this conversation's was found in a folder that is gone. */
+	folderGone?(conversationId: string): void
+}
+
+/** The screen of one of the person's shell tabs, and the other tabs of the same folder. */
+export interface ShellTabReading {
+	terminal?: {
+		tabId: string
+		title: string
+		cols: number
+		rows: number
+		screen: string
+		data: string
+	}
+	others: { tabId: string; title: string }[]
 }
 
 /** What an owner of a command terminal is told when it is over. */
@@ -144,6 +165,10 @@ interface Entry {
 	viewers: Map<string, string>
 	/** Set for a command terminal whose owner wants to be told how it ended. */
 	watched?: { tail: string }
+	/** Runs a command of Namzu's own choosing, so it is not one of the person's shells. */
+	command?: true
+	/** Higher for the terminal the person had in front more recently. */
+	front?: number
 	/** The person typed here, or Namzu started work here: ending it could lose that. */
 	used?: boolean
 	/** A sign-in: it writes nothing of the project. */
@@ -156,6 +181,8 @@ interface Entry {
 	cut?: string
 	/** Gives back the engine folder this tab's program runs from; called once. */
 	release?: () => void
+	/** The conversation's worktree this terminal was started in; unset in the project's own folder. */
+	folder?: string
 }
 
 /** What the host says to a write or resize for a terminal whose program has ended. */
@@ -206,6 +233,7 @@ export class TerminalHub {
 	private cancelQuiet: (() => void) | undefined
 	private cancelMax: (() => void) | undefined
 	private closed = false
+	private fronted = 0
 
 	constructor(private readonly options: TerminalHubOptions) {}
 
@@ -435,6 +463,7 @@ export class TerminalHub {
 				title,
 				status: 'running',
 				createdAt: info.createdAt,
+				...(project.conversationId ? { conversationId: project.conversationId } : {}),
 				...(input.kind === 'engine' ? { activity: 'working' as const } : {}),
 			},
 			hostId: info.id,
@@ -444,7 +473,8 @@ export class TerminalHub {
 			lastOutputAt: this.options.clock.now(),
 			screen: '',
 			viewers: new Map(),
-			...(input.watched ? { watched: { tail: '' } } : {}),
+			...(project.conversationId ? { folder: project.path } : {}),
+			...(input.watched ? { watched: { tail: '' }, command: true as const } : {}),
 			...(input.watched || input.used ? { used: true } : {}),
 			...(input.signIn ? { signIn: true as const } : {}),
 			...(input.used && !input.signIn ? { awaitsTurn: true } : {}),
@@ -545,6 +575,76 @@ export class TerminalHub {
 			await entry.client.detach(entry.hostId, id).catch(() => undefined)
 	}
 
+	/** The person has this terminal in front: a window shows it, or its keyboard went there. */
+	shown(tabId: string): void {
+		terminalHostId(tabId)
+		const entry = this.entries.get(tabId)
+		if (!entry) return
+		entry.front = ++this.fronted
+		this.checkFolder(entry)
+	}
+
+	/** Looks for the folder of every worktree terminal now, before a removed one is put back. */
+	checkFolders(): void {
+		for (const entry of this.entries.values()) this.checkFolder(entry)
+	}
+
+	/**
+	 * A worktree removed from outside leaves its running shell in a folder that is not there. Once
+	 * seen it stays said: a folder put back at the same path is not the one the shell is in.
+	 */
+	private checkFolder(entry: Entry): void {
+		if (entry.folder === undefined || entry.view.folderGone || entry.view.status !== 'running')
+			return
+		if (this.options.folderPresent?.(entry.folder) !== false) return
+		entry.view.folderGone = true
+		this.afterChange()
+		if (entry.view.conversationId) this.options.folderGone?.(entry.view.conversationId)
+	}
+
+	/**
+	 * The screen of the shell the person last had in front among those running in one folder of a
+	 * project: a conversation's worktree, or with no `folder` the project's own. Engine tabs, sign-ins
+	 * and Namzu's own command tabs are not shells of theirs. `tabId` names another of the same ones.
+	 * Nothing is written to any terminal.
+	 */
+	async readShell(input: {
+		projectId: string
+		folder?: string
+		tabId?: string
+	}): Promise<ShellTabReading> {
+		const tabs = [...this.entries.values()]
+			.filter(
+				(entry) =>
+					entry.view.projectId === input.projectId &&
+					entry.view.kind === 'shell' &&
+					!entry.command &&
+					entry.view.status === 'running' &&
+					entry.folder === input.folder,
+			)
+			.sort((a, b) => (b.front ?? 0) - (a.front ?? 0))
+		const chosen =
+			input.tabId === undefined ? tabs[0] : tabs.find((entry) => entry.view.id === input.tabId)
+		const named = (entry: Entry) => ({
+			tabId: entry.view.id,
+			title: entry.view.title,
+		})
+		const others = tabs.filter((entry) => entry !== chosen).map(named)
+		if (!chosen?.client || !chosen.hostId) return { others }
+		const result = await chosen.client.screen(chosen.hostId)
+		return {
+			terminal: {
+				...named(chosen),
+				cols: result.terminal.cols,
+				rows: result.terminal.rows,
+				// A screen the output has outrun does not join up with what follows it.
+				screen: result.truncated ? '' : result.screen,
+				data: result.data,
+			},
+			others,
+		}
+	}
+
 	async write(tabId: string, viewerId: string, windowId: string, data: string): Promise<void> {
 		const { entry, id } = this.view(tabId, viewerId, windowId)
 		if (
@@ -558,6 +658,8 @@ export class TerminalHub {
 		// An unfinished line counts too. The emulator's own replies to the program begin with Escape;
 		// a bracketed paste does as well, and is the person's.
 		if (!data.startsWith('\u001b') || data.startsWith('\u001b[200~')) entry.used = true
+		// A command is about to run, or fail, where the shell is.
+		if (data.includes('\r')) this.checkFolder(entry)
 		await entry.client.write(entry.hostId, id, data)
 	}
 
@@ -628,6 +730,42 @@ export class TerminalHub {
 		return tabs
 	}
 
+	/**
+	 * Every terminal started in a worktree that is about to go, and every tab of the conversation
+	 * that leaves it: a tab kept over a restart names no folder. Returns the closed tab ids.
+	 */
+	/** Whether a terminal is still running in `root` or below it. */
+	openIn(root: string): boolean {
+		return [...this.entries.values()].some(
+			(entry) =>
+				entry.view.status === 'running' &&
+				(entry.folder === root ||
+					entry.folder?.startsWith(`${root}/`) ||
+					entry.folder?.startsWith(`${root}\\`)),
+		)
+	}
+
+	async closeIn(root: string, conversationId?: string): Promise<string[]> {
+		const tabs = [...this.entries.values()]
+			.filter(
+				(entry) =>
+					(conversationId !== undefined && entry.view.conversationId === conversationId) ||
+					entry.folder === root ||
+					entry.folder?.startsWith(`${root}/`) ||
+					entry.folder?.startsWith(`${root}\\`),
+			)
+			.map((entry) => entry.view.id)
+		await Promise.all(tabs.map((tab) => this.close(tab)))
+		return tabs
+	}
+
+	/** The tabs of a conversation that goes away belong to one that works in the same folder. */
+	hand(from: string, to: string): void {
+		const held = [...this.entries.values()].filter((entry) => entry.view.conversationId === from)
+		for (const entry of held) entry.view.conversationId = to
+		if (held.length > 0) this.afterChange()
+	}
+
 	/** Stop listening and keep what is kept. The hosts end their terminals with their own process. */
 	async shutdown(): Promise<void> {
 		this.closed = true
@@ -684,11 +822,12 @@ export class TerminalHub {
 	}
 
 	/**
-	 * The projects with an engine at work in a terminal. Namzu says when its turn begins and settles,
-	 * so a wait for an approval counts and an open prompt does not. Another engine says nothing: one
-	 * that was given something to do counts until it has been quiet for a minute.
+	 * The projects with an engine at work in a terminal, and the worktree it works in when it is in
+	 * one. Namzu says when its turn begins and settles, so a wait for an approval counts and an open
+	 * prompt does not. Another engine says nothing: one that was given something to do counts until
+	 * it has been quiet for a minute.
 	 */
-	working(): string[] {
+	working(): { projectId: string; folder?: string }[] {
 		return [...this.entries.values()]
 			.filter(
 				(entry) =>
@@ -697,7 +836,10 @@ export class TerminalHub {
 					!entry.signIn &&
 					(entry.turn ?? (entry.used === true && entry.view.activity !== 'idle')),
 			)
-			.map((entry) => entry.view.projectId)
+			.map((entry) => ({
+				projectId: entry.view.projectId,
+				...(entry.folder === undefined ? {} : { folder: entry.folder }),
+			}))
 	}
 
 	private onExit(note: TerminalExitNotification): void {

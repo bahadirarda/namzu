@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { WorkspaceAction, WorkspaceView } from '../shared/protocol.js'
+import type { ConversationView, WorkspaceAction, WorkspaceView } from '../shared/protocol.js'
 import { isTerminalTabId } from '../shared/terminal-tabs.js'
 import { workspaceGroups, workspaceSplitFits } from '../shared/workspace-layout.js'
 import type { WorkspaceWindowBounds } from '../shared/workspace-layout.js'
@@ -30,6 +30,25 @@ showStartupNotice(api, notify)
 const message = (error: unknown) => plainErrorText(error, 'finish that')
 
 /** The shell belongs to the native window; each stable leaf owns one conversation controller. */
+/**
+ * "The right pane" as seen from the pane `from`, by where the panes are drawn: the one furthest
+ * right of those level with it. Absent where nothing sits beside it.
+ */
+function rightPane(from: string): string | undefined {
+	const panes = [
+		...document.querySelectorAll<HTMLElement>('.workspace-canvas [data-workspace-group]'),
+	].map((node) => ({ id: node.dataset.workspaceGroup, box: node.getBoundingClientRect() }))
+	const here = panes.find((pane) => pane.id === from)?.box
+	if (!here) return undefined
+	const level = panes.filter(
+		({ box }) => Math.min(box.bottom, here.bottom) - Math.max(box.top, here.top) > 1,
+	)
+	const furthest = level.sort((a, b) => b.box.right - a.box.right)[0]?.id
+	if (furthest !== from) return furthest
+	// `from` is at the right edge itself: it is the right pane when another sits to its left.
+	return level.some(({ box }) => box.right <= here.left + 1) ? from : undefined
+}
+
 export function WorkspaceHost() {
 	const [view, setView] = useState<WorkspaceView | undefined>(() => api?.boot?.workspace)
 	const current = useRef(view)
@@ -313,53 +332,76 @@ export function WorkspaceHost() {
 		},
 		[action, prepare, report],
 	)
+	/** Where a split of this group would go, or what to say when the window has no room for one. */
+	const planSplit = useCallback((groupId: string, requested: 'right' | 'bottom') => {
+		const owner = current.current
+		if (!owner) return undefined
+		const canvas = document.querySelector<HTMLElement>('.workspace-canvas')
+		const sidebar = document.querySelector<HTMLElement>('[data-app-sidebar]')
+		// Below 768 px the sidebar is a drawer over the page: closing it gives the panes no room.
+		const docked = !window.matchMedia('(max-width: 767px)').matches
+		const sidebarWidth = sideCollapsedRef.current || !docked ? 0 : (sidebar?.offsetWidth ?? 0)
+		const available = { width: canvas?.clientWidth ?? 0, height: canvas?.clientHeight ?? 0 }
+		let position = requested
+		let room = workspaceSplitRoom(available, position, sidebarWidth)
+		// Two panes side by side need more width than this window has: stack them, as the canvas
+		// does for any side-by-side panes that stop fitting.
+		if (position === 'right' && room === 'too-small') {
+			const stacked = workspaceSplitRoom(available, 'bottom', sidebarWidth)
+			if (stacked === 'fits') {
+				position = 'bottom'
+				room = stacked
+			}
+		}
+		if (room === 'too-small') {
+			return 'This window is too narrow to split. Make it wider, or open a new window.'
+		}
+		// The canvas has room for two panes, but the pane being split may not: judge the pane itself,
+		// as the main process will, so a refusal reads as "too small" and not as a changed workspace.
+		const root = owner.layout.windows.find((item) => item.id === owner.windowId)?.root ?? null
+		const canvasSize = {
+			width:
+				(canvas?.clientWidth ?? 0) +
+				(room === 'collapse-sidebar' ? (sidebar?.offsetWidth ?? 0) : 0),
+			height: canvas?.clientHeight ?? 0,
+		}
+		if (!workspaceSplitFits(root, groupId, position, canvasSize)) {
+			const stacked = workspaceSplitFits(root, groupId, 'bottom', {
+				width: canvas?.clientWidth ?? 0,
+				height: canvasSize.height,
+			})
+			if (position === 'right' && stacked) {
+				position = 'bottom'
+				room = 'fits'
+			} else {
+				return 'This window is too small to split here. Make it larger, or open a new window.'
+			}
+		}
+		return { position, room, sidebar, canvas }
+	}, [])
+	const holdsTab = useCallback((groupId: string, tabId: string) => {
+		const owner = current.current
+		const root = owner?.layout.windows.find((item) => item.id === owner.windowId)?.root ?? null
+		return workspaceGroups(root).some((group) => group.id === groupId && group.tabs.includes(tabId))
+	}, [])
+	/** `sourceGroupId`: the pane that holds the tab, when it is not the one being split. */
 	const split = useCallback(
-		(groupId: string, tabId: string, requested: 'right' | 'bottom') => {
+		async (
+			groupId: string,
+			tabId: string,
+			requested: 'right' | 'bottom',
+			sourceGroupId = groupId,
+			/** The tab is in no pane yet: it joins this one, behind the tab in front, to be split off. */
+			joining = false,
+		): Promise<boolean> => {
 			const owner = current.current
-			if (!owner) return
-			const canvas = document.querySelector<HTMLElement>('.workspace-canvas')
-			const sidebar = document.querySelector<HTMLElement>('[data-app-sidebar]')
-			// Below 768 px the sidebar is a drawer over the page: closing it gives the panes no room.
-			const docked = !window.matchMedia('(max-width: 767px)').matches
-			const sidebarWidth = sideCollapsedRef.current || !docked ? 0 : (sidebar?.offsetWidth ?? 0)
-			const available = { width: canvas?.clientWidth ?? 0, height: canvas?.clientHeight ?? 0 }
-			let position = requested
-			let room = workspaceSplitRoom(available, position, sidebarWidth)
-			// Two panes side by side need more width than this window has: stack them, as the canvas
-			// does for any side-by-side panes that stop fitting.
-			if (position === 'right' && room === 'too-small') {
-				const stacked = workspaceSplitRoom(available, 'bottom', sidebarWidth)
-				if (stacked === 'fits') {
-					position = 'bottom'
-					room = stacked
-				}
+			const plan = planSplit(groupId, requested)
+			if (!owner || !plan) return false
+			if (typeof plan === 'string') {
+				tell(plan)
+				return false
 			}
-			if (room === 'too-small') {
-				tell('This window is too narrow to split. Make it wider, or open a new window.')
-				return
-			}
-			// The canvas has room for two panes, but the pane being split may not: judge the pane itself,
-			// as the main process will, so a refusal reads as "too small" and not as a changed workspace.
-			const root = owner.layout.windows.find((item) => item.id === owner.windowId)?.root ?? null
-			const canvasSize = {
-				width:
-					(canvas?.clientWidth ?? 0) +
-					(room === 'collapse-sidebar' ? (sidebar?.offsetWidth ?? 0) : 0),
-				height: canvas?.clientHeight ?? 0,
-			}
-			if (!workspaceSplitFits(root, groupId, position, canvasSize)) {
-				const stacked = workspaceSplitFits(root, groupId, 'bottom', {
-					width: canvas?.clientWidth ?? 0,
-					height: canvasSize.height,
-				})
-				if (position === 'right' && stacked) {
-					position = 'bottom'
-					room = 'fits'
-				} else {
-					tell('This window is too small to split here. Make it larger, or open a new window.')
-					return
-				}
-			}
+			const { position, room, sidebar, canvas } = plan
 			// The panes keep a readable width, so a docked sidebar steps aside instead of the page scrolling sideways.
 			if (room === 'collapse-sidebar') {
 				setSideCollapsed(true)
@@ -371,26 +413,99 @@ export function WorkspaceHost() {
 			}
 			const width =
 				(canvas?.clientWidth ?? 0) + (room === 'collapse-sidebar' ? (sidebar?.offsetWidth ?? 0) : 0)
-			void prepare({ windowId: owner.windowId, groupId, tabId })
-				.then(() =>
-					action({
-						kind: 'move',
-						sourceWindowId: owner.windowId,
-						sourceGroupId: groupId,
-						targetWindowId: owner.windowId,
-						targetGroupId: groupId,
-						tabId,
-						position,
-						size: { width, height: canvas?.clientHeight ?? 0 },
-					}),
-				)
-				.catch(report)
-				.finally(() => {
-					localMoves.current.delete(groupId)
-					controllers.current.get(groupId)?.resume()
+			try {
+				// Saving comes first: a pane that cannot save its draft is left as it was.
+				await prepare({ windowId: owner.windowId, groupId: sourceGroupId, tabId })
+				if (joining) await action({ kind: 'open', tabId, groupId, keepFront: true })
+				await action({
+					kind: 'move',
+					sourceWindowId: owner.windowId,
+					sourceGroupId,
+					targetWindowId: owner.windowId,
+					targetGroupId: groupId,
+					tabId,
+					position,
+					size: { width, height: canvas?.clientHeight ?? 0 },
 				})
+				return true
+			} catch (failure) {
+				report(failure)
+				// The host can refuse the split: the tab added for it goes again.
+				if (joining && holdsTab(groupId, tabId))
+					await action({ kind: 'close', groupId, tabId }).catch(report)
+				return false
+			} finally {
+				localMoves.current.delete(sourceGroupId)
+				controllers.current.get(sourceGroupId)?.resume()
+			}
 		},
-		[action, prepare, report, tell],
+		[action, holdsTab, planSplit, prepare, report, tell],
+	)
+	/**
+	 * A sidebar row Cmd-clicked or Alt-clicked: its conversation gets a window of its own, or goes
+	 * to the pane on the right. One that is already in a window or in front of a pane comes forward.
+	 */
+	const openElsewhere = useCallback(
+		async (fromGroupId: string, view: ConversationView, where: 'window' | 'right') => {
+			const owner = current.current
+			if (!owner) return
+			setError('')
+			const tabId = view.id
+			const root = owner.layout.windows.find((item) => item.id === owner.windowId)?.root ?? null
+			const groups = workspaceGroups(root)
+			const held = groups.find((group) => group.tabs.includes(tabId))
+			if (where === 'window' && held) return detach(held.id, tabId)
+			const away =
+				!held &&
+				owner.layout.windows.some((item) =>
+					workspaceGroups(item.root).some((group) => group.tabs.includes(tabId)),
+				)
+			// The pane opens it as it would from a click of its own, so a page over the pane is left
+			// and a pane without a strip of tabs keeps only what it shows.
+			const show = (groupId: string) => controllers.current.get(groupId)?.show(view)
+			try {
+				if (where === 'window' || away) {
+					await action({ kind: 'open-window', tabId })
+					return
+				}
+				if (held && held.activeTabId === tabId) return show(held.id)
+				const origin = groups.find((group) => group.id === fromGroupId) ?? groups[0]
+				const groupId = origin?.id ?? fromGroupId
+				const beside = rightPane(groupId)
+				const right = groups.find((group) => group.id === beside)
+				if (right) {
+					if (held && held.id !== right.id) {
+						await prepare({ windowId: owner.windowId, groupId: held.id, tabId })
+						try {
+							await action({
+								kind: 'move',
+								sourceWindowId: owner.windowId,
+								sourceGroupId: held.id,
+								targetWindowId: owner.windowId,
+								targetGroupId: right.id,
+								tabId,
+								position: 'center',
+							})
+						} finally {
+							localMoves.current.delete(held.id)
+							controllers.current.get(held.id)?.resume()
+						}
+					}
+					return show(right.id)
+				}
+				// With nothing else to keep on the left, the conversation opens where it is.
+				if (!origin?.tabs.some((id) => id !== tabId)) return show(groupId)
+				// Said before the conversation joins the pane, so a refused split changes nothing.
+				const plan = planSplit(groupId, 'right')
+				if (typeof plan === 'string') return tell(plan)
+				// Picking a conversation ends the home-screen start; a refused split picks nothing.
+				setStartAtHome(false)
+				await split(groupId, tabId, 'right', held?.id, !held)
+			} catch (failure) {
+				report(failure)
+			}
+		},
+		[action, detach, planSplit, prepare, report, split, tell],
 	)
 	const paneFocus = useCallback(
 		(groupId: string) => {
@@ -519,6 +634,7 @@ export function WorkspaceHost() {
 									onComputerFocus={syncComputerFocus}
 									onDetach={detach}
 									onSplit={split}
+									onOpenElsewhere={openElsewhere}
 								/>
 							)
 						}}

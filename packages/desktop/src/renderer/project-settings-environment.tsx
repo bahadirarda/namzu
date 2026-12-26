@@ -7,6 +7,7 @@ import { plainErrorText } from './plain-error.js'
 import { publishProjectAccess, subscribeProjectAccess } from './project-access-store.js'
 import { baseName } from './project-folder-strip-model.js'
 import { ProjectGroup, ProjectSelect } from './project-settings-group.js'
+import { ProjectWorktreeSetup } from './project-settings-worktree.js'
 import { SettingsConfirmDialog } from './settings-confirm-dialog.js'
 import { Button } from './ui/button.js'
 import './project-settings-environment.css'
@@ -106,7 +107,7 @@ export function ProjectSettingsEnvironment({ projectId }: { projectId: string })
 			<ProjectGroup
 				id="pe-computer"
 				title="Your computer"
-				description="Lets Namzu use your apps, screen and browser windows, and work in the folders below. Turning it off takes the folders away until you allow them again."
+				description="Let Namzu use your apps, screen, browser windows and the folders below."
 				action={
 					<ProjectSelect
 						label="Your computer"
@@ -126,11 +127,7 @@ export function ProjectSettingsEnvironment({ projectId }: { projectId: string })
 			<ProjectGroup
 				id="pe-folders"
 				title="Folders Namzu can use without asking"
-				description={
-					view.folderless
-						? 'Namzu can go to these folders without asking first. Your permission mode still decides each edit and command. This project has no folder of its own: new conversations work in the folder marked Default, or in the project’s own files while there is none.'
-						: 'Namzu can go to these folders without asking first. Your permission mode still decides each edit and command. This project’s own folder is always included, and new conversations work in the folder marked Default.'
-				}
+				description="Namzu goes to these folders without asking, though your permission mode still decides each edit and command."
 				action={
 					<Button
 						type="button"
@@ -245,6 +242,7 @@ export function ProjectSettingsEnvironment({ projectId }: { projectId: string })
 					</p>
 				)}
 			</ProjectGroup>
+			<ProjectWorktreeSetup projectId={projectId} />
 			{give.dialog}
 			{removing && (
 				<SettingsConfirmDialog

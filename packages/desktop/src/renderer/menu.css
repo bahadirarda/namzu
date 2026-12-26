@@ -145,6 +145,172 @@
 	margin: var(--menu-separator-space) var(--menu-separator-inset);
 	background: var(--border);
 }
+/* A menu or popup list that scrolls fades the side that has more, so a row cut by the edge reads as
+   one that goes on. A strip is stuck to each edge and shows only while there is something past it.
+   The three --fade-* values are the list's own padding and gap, which the strip has to reach across. */
+.menu-popup,
+.conversation-actions-popup,
+.plugin-actions-menu,
+.computer-workspace-menu,
+.composer-list-menu,
+.changes-goto-list,
+.changes-compare-list,
+.composer-project-popup [data-slot="popover-viewport"],
+.composer-project-list,
+.model-picker-body,
+.model-provider-list,
+.model-picker-list,
+.command-palette-list,
+.sidebar-group-sort-popup [data-slot="popover-viewport"],
+.browser-options-popup [data-slot="popover-viewport"],
+.document-outline {
+	--fade-block: var(--menu-padding);
+	--fade-inline: var(--menu-padding);
+	--fade-gap: 0px;
+	container-type: scroll-state;
+	scroll-padding-block: var(--menu-fade-size);
+}
+.composer-project-list,
+.model-picker-body,
+.model-picker-list,
+.document-outline {
+	--fade-block: 0px;
+	--fade-inline: 0px;
+}
+.command-palette-list {
+	--fade-block: 8px;
+	--fade-inline: var(--palette-list-inset);
+}
+.model-provider-list {
+	--fade-gap: 4px;
+}
+.menu-popup::before,
+.conversation-actions-popup::before,
+.plugin-actions-menu::before,
+.computer-workspace-menu::before,
+.composer-list-menu::before,
+.changes-goto-list::before,
+.changes-compare-list::before,
+.composer-project-popup [data-slot="popover-viewport"]::before,
+.composer-project-list::before,
+.model-picker-body::before,
+.model-provider-list::before,
+.model-picker-list::before,
+.command-palette-list::before,
+.sidebar-group-sort-popup [data-slot="popover-viewport"]::before,
+.browser-options-popup [data-slot="popover-viewport"]::before,
+.document-outline::before,
+.menu-popup::after,
+.conversation-actions-popup::after,
+.plugin-actions-menu::after,
+.computer-workspace-menu::after,
+.composer-list-menu::after,
+.changes-goto-list::after,
+.changes-compare-list::after,
+.composer-project-popup [data-slot="popover-viewport"]::after,
+.composer-project-list::after,
+.model-picker-body::after,
+.model-provider-list::after,
+.model-picker-list::after,
+.command-palette-list::after,
+.sidebar-group-sort-popup [data-slot="popover-viewport"]::after,
+.browser-options-popup [data-slot="popover-viewport"]::after,
+.document-outline::after {
+	content: "";
+	position: sticky;
+	z-index: 1;
+	display: block;
+	flex: none;
+	align-self: stretch;
+	height: var(--menu-fade-size);
+	margin-inline: calc(-1 * var(--fade-inline));
+	opacity: 0;
+	pointer-events: none;
+}
+.menu-popup::before,
+.conversation-actions-popup::before,
+.plugin-actions-menu::before,
+.computer-workspace-menu::before,
+.composer-list-menu::before,
+.changes-goto-list::before,
+.changes-compare-list::before,
+.composer-project-popup [data-slot="popover-viewport"]::before,
+.composer-project-list::before,
+.model-picker-body::before,
+.model-provider-list::before,
+.model-picker-list::before,
+.command-palette-list::before,
+.sidebar-group-sort-popup [data-slot="popover-viewport"]::before,
+.browser-options-popup [data-slot="popover-viewport"]::before,
+.document-outline::before {
+	top: calc(-1 * var(--fade-block));
+	margin-bottom: calc(-1 * (var(--menu-fade-size) + var(--fade-gap)));
+	background: linear-gradient(var(--popover), transparent);
+}
+.menu-popup::after,
+.conversation-actions-popup::after,
+.plugin-actions-menu::after,
+.computer-workspace-menu::after,
+.composer-list-menu::after,
+.changes-goto-list::after,
+.changes-compare-list::after,
+.composer-project-popup [data-slot="popover-viewport"]::after,
+.composer-project-list::after,
+.model-picker-body::after,
+.model-provider-list::after,
+.model-picker-list::after,
+.command-palette-list::after,
+.sidebar-group-sort-popup [data-slot="popover-viewport"]::after,
+.browser-options-popup [data-slot="popover-viewport"]::after,
+.document-outline::after {
+	bottom: calc(-1 * var(--fade-block));
+	margin-top: calc(-1 * (var(--menu-fade-size) + var(--fade-gap)));
+	background: linear-gradient(transparent, var(--popover));
+}
+/* The formatter would put a space before the parenthesis, which makes "scroll-state" a container's
+   name and leaves both strips hidden for good. */
+/* biome-ignore format: see above */
+@container scroll-state(scrollable: top) {
+	.menu-popup::before,
+	.conversation-actions-popup::before,
+	.plugin-actions-menu::before,
+	.computer-workspace-menu::before,
+	.composer-list-menu::before,
+	.changes-goto-list::before,
+	.changes-compare-list::before,
+	.composer-project-popup [data-slot="popover-viewport"]::before,
+	.composer-project-list::before,
+	.model-picker-body::before,
+	.model-provider-list::before,
+	.model-picker-list::before,
+	.command-palette-list::before,
+	.sidebar-group-sort-popup [data-slot="popover-viewport"]::before,
+	.browser-options-popup [data-slot="popover-viewport"]::before,
+	.document-outline::before {
+		opacity: 1;
+	}
+}
+/* biome-ignore format: see above */
+@container scroll-state(scrollable: bottom) {
+	.menu-popup::after,
+	.conversation-actions-popup::after,
+	.plugin-actions-menu::after,
+	.computer-workspace-menu::after,
+	.composer-list-menu::after,
+	.changes-goto-list::after,
+	.changes-compare-list::after,
+	.composer-project-popup [data-slot="popover-viewport"]::after,
+	.composer-project-list::after,
+	.model-picker-body::after,
+	.model-provider-list::after,
+	.model-picker-list::after,
+	.command-palette-list::after,
+	.sidebar-group-sort-popup [data-slot="popover-viewport"]::after,
+	.browser-options-popup [data-slot="popover-viewport"]::after,
+	.document-outline::after {
+		opacity: 1;
+	}
+}
 @media (prefers-reduced-motion: reduce) {
 	:root:not([data-motion="full"]) .menu-popup,
 	:root:not([data-motion="full"]) .conversation-actions-popup,

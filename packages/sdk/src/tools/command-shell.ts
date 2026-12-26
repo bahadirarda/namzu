@@ -780,6 +780,37 @@ function windowsCmdSpawn(
 	}
 }
 
+/** What is known of a command from its start, for whoever holds its process later. */
+export interface HostShellRun {
+	/** When it was started (epoch ms). */
+	readonly startedAt: number
+	/** Its stderr was pointed at its stdout: the two are one pipe. */
+	readonly mergedStderr: boolean
+}
+
+const hostShellRuns = new WeakMap<object, HostShellRun>()
+
+/** What {@link spawnHostShell} noted about `child`; absent for a process it did not start. */
+export function hostShellRun(child: object): HostShellRun | undefined {
+	return hostShellRuns.get(child)
+}
+
+/** The bytes each pipe ended on, the first part of a character, when the process changed hands. */
+export type HeldHostOutput = Partial<Record<'stdout' | 'stderr', Buffer>>
+
+const heldOutput = new WeakMap<object, HeldHostOutput>()
+
+/** Leave with `child` what whoever takes it over must decode before what it reads next. */
+export function holdHostOutput(child: object, held: HeldHostOutput): void {
+	heldOutput.set(child, held)
+}
+
+export function takeHeldHostOutput(child: object): HeldHostOutput | undefined {
+	const held = heldOutput.get(child)
+	heldOutput.delete(child)
+	return held
+}
+
 /**
  * Start one command on the host, in the shell {@link hostCommandShell} chose.
  *
@@ -842,20 +873,80 @@ export function spawnHostShell(
 		// (a shell hook writing its event JSON) passes its own stdio.
 		stdio: options.stdio ?? (['ignore', 'pipe', 'pipe'] as SpawnOptions['stdio']),
 	}
+	const noted = (child: ChildProcess): ChildProcess => {
+		if (child !== null && typeof child === 'object')
+			hostShellRuns.set(child, {
+				startedAt: Date.now(),
+				// Only a POSIX shell is told to point stderr at stdout; elsewhere they stay two pipes.
+				mergedStderr:
+					options.mergeStderr === true && shell.path !== undefined && shell.powershell !== true,
+			})
+		return child
+	}
 	if (resolved.file !== undefined) {
 		const child = spawnFn(resolved.file, [...resolved.args], common)
 		if (tag !== undefined && child !== null && typeof child === 'object') {
 			if (windowsBash) registerMsysShell(child, { bash: resolved.file, tag })
 			else registerProcessTag(child, tag)
 		}
-		return child
+		return noted(child)
 	}
 	const windows = windowsCmdSpawn(command, resolved.env)
-	return spawnFn(windows.file, [...windows.args], {
-		...common,
-		env: windows.env,
-		windowsVerbatimArguments: true,
-	})
+	return noted(
+		spawnFn(windows.file, [...windows.args], {
+			...common,
+			env: windows.env,
+			windowsVerbatimArguments: true,
+		}),
+	)
+}
+
+/**
+ * What a program in a terminal is told about it: no colour, no cursor tricks,
+ * and no pager, which would wait for a key nobody is there to press.
+ */
+const TERMINAL_ENV: Readonly<Record<string, string>> = {
+	TERM: 'dumb',
+	NO_COLOR: '1',
+	COLORTERM: '',
+	PAGER: 'cat',
+	GIT_PAGER: 'cat',
+	GH_PAGER: 'cat',
+}
+
+/**
+ * The spawn for one command line in a pseudo-terminal, for a host that has a
+ * POSIX shell: the same shell, the same session marker and the same credential
+ * rules as {@link spawnHostShell}, so the permission rules' reading of the line
+ * holds here too.
+ */
+export function hostTerminalSpawn(
+	command: string,
+	env: NodeJS.ProcessEnv,
+	shell: CommandShell = hostCommandShell(),
+): {
+	readonly file: string
+	readonly args: readonly string[]
+	readonly env: Record<string, string>
+	readonly tag?: string
+} {
+	const spawned = hostShellSpawn(command, env, shell)
+	if (spawned.file === undefined) throw new Error('This host has no shell a terminal can run.')
+	const tag = process.platform === 'linux' ? randomUUID() : undefined
+	const marked = withUtf8Python(withSessionChildMarker(spawned.env))
+	const full: NodeJS.ProcessEnv = {
+		...marked,
+		...TERMINAL_ENV,
+		...(tag !== undefined ? { [MSYS_TAG_VARIABLE]: tag } : {}),
+	}
+	return {
+		file: spawned.file,
+		args: spawned.args,
+		env: Object.fromEntries(
+			Object.entries(full).filter((entry): entry is [string, string] => entry[1] !== undefined),
+		),
+		...(tag !== undefined ? { tag } : {}),
+	}
 }
 
 /**

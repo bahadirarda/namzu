@@ -23,18 +23,25 @@ export function ShortcutsSheet({
 	open,
 	onOpenChange,
 	overrides,
+	sending,
 	platform,
 	fallbackFocusRef,
 }: {
 	open: boolean
 	onOpenChange: (open: boolean) => void
 	overrides?: CommandShortcuts
+	/** The choices made about sending, which change two of the keys. */
+	sending?: Parameters<typeof shortcutSheet>[2]
 	platform: SheetPlatform
 	fallbackFocusRef?: RefObject<HTMLElement | null>
 }) {
 	const input = useRef<HTMLInputElement>(null)
 	const [query, setQuery] = useState('')
-	const groups = filterShortcutSheet(shortcutSheet(platform, overrides), query, foldSearchText)
+	const groups = filterShortcutSheet(
+		shortcutSheet(platform, overrides, sending),
+		query,
+		foldSearchText,
+	)
 	return (
 		<Dialog.Root
 			open={open}

@@ -5,11 +5,17 @@ import {
 	type CommandShortcuts,
 	commandBindings,
 } from './commands.js'
+import {
+	type ComposerEnterBehavior,
+	type FollowUpBehavior,
+	composerBindings,
+} from './composer-sending.js'
 import { PANE_FOCUS_ACTIONS } from './pane-keys.js'
 
 export const SHORTCUT_GROUPS = [
 	'General',
 	'Conversation',
+	'Split view',
 	'Composer',
 	'Navigation',
 	'Panels',
@@ -37,6 +43,7 @@ const GROUP_OF: Readonly<Record<CommandId, ShortcutGroup>> = {
 	'find-in-conversation': 'Conversation',
 	'find-next': 'Conversation',
 	'find-previous': 'Conversation',
+	'cycle-transcript-view': 'Conversation',
 	'next-conversation': 'Navigation',
 	'previous-conversation': 'Navigation',
 	'history-back': 'Navigation',
@@ -55,6 +62,8 @@ const GROUP_OF: Readonly<Record<CommandId, ShortcutGroup>> = {
 	'toggle-sidebar': 'Navigation',
 	'reopen-closed-tab': 'Navigation',
 	'close-tab': 'Navigation',
+	'new-window': 'Navigation',
+	'close-window': 'Navigation',
 	'next-tab': 'Navigation',
 	'previous-tab': 'Navigation',
 	'move-tab-left': 'Navigation',
@@ -75,8 +84,10 @@ const GROUP_OF: Readonly<Record<CommandId, ShortcutGroup>> = {
 	'toggle-terminal': 'Panels',
 	'toggle-browser': 'Panels',
 	'toggle-files': 'Panels',
+	'toggle-git-blame': 'Panels',
 	'new-terminal': 'Panels',
 	'terminal-right': 'Panels',
+	'go-to-line': 'Panels',
 	'find-in-terminal': 'Panels',
 	'terminal-copy': 'Panels',
 	'terminal-paste': 'Panels',
@@ -160,6 +171,16 @@ function row(
 	}
 }
 
+/** Clicks on a conversation's row in the sidebar that open it somewhere else. */
+const ROW_CLICKS = [
+	{ id: 'split-click', label: 'Open in split view', binding: () => 'Alt+Click' },
+	{
+		id: 'window-click',
+		label: 'Open in new window',
+		binding: (mac: boolean) => `${mac ? 'Super' : 'Ctrl'}+Click`,
+	},
+] as const
+
 /**
  * Every shortcut the window answers to, by group, read from the same table that binds them and
  * with the person's own changes applied, so the sheet cannot say one thing while a key does another.
@@ -167,12 +188,22 @@ function row(
 export function shortcutSheet(
 	platform: SheetPlatform,
 	overrides?: CommandShortcuts,
+	sending: { enter?: ComposerEnterBehavior; followUp?: FollowUpBehavior } = {},
 ): ShortcutSheetGroup[] {
 	const mac = platform === 'darwin'
+	// The two keys of the message box follow the choices made about sending.
+	const bindings = (id: CommandId) =>
+		id === 'send-message' || id === 'queue-message'
+			? composerBindings(id, mac, overrides, sending.enter, sending.followUp)
+			: commandBindings(id, mac, overrides, true)
 	return SHORTCUT_GROUPS.map((group) => {
 		const rows = COMMAND_IDS.filter((id) => GROUP_OF[id] === group).map((id) =>
-			row(id, COMMANDS[id].label, group, commandBindings(id, mac, overrides, true), platform),
+			row(id, COMMANDS[id].label, group, bindings(id), platform),
 		)
+		if (group === 'Split view') {
+			for (const click of ROW_CLICKS)
+				rows.push(row(click.id, click.label, group, [click.binding(mac)], platform))
+		}
 		if (group === 'Panels') {
 			for (const action of PANE_FOCUS_ACTIONS)
 				rows.push(

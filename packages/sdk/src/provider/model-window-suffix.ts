@@ -24,6 +24,7 @@ const MODEL_FIRST_METHODS: ReadonlySet<string> = new Set([
 	'effortLevelsFor',
 	'resolveContextWindow',
 	'resolveAutoCompactLimit',
+	'resolveToolMode',
 	'refusalFallbackFor',
 	'healthCheck',
 	'doctorCheck',
@@ -42,7 +43,7 @@ const WRAPPED = Symbol.for('namzu.modelWindowSuffixStripped')
 type AnyMethod = (...args: unknown[]) => unknown
 
 function wrapMethod(name: string, method: AnyMethod): AnyMethod | undefined {
-	if (name === 'chatStream' || name === 'chat') {
+	if (name === 'chatStream' || name === 'chat' || name === 'compactsHistoryFor') {
 		return function (this: unknown, params: unknown, ...rest: unknown[]) {
 			return method.call(this, stripParams(params), ...rest)
 		}
@@ -78,7 +79,7 @@ export function withModelWindowSuffixStripped<T extends LLMProvider>(provider: T
 			},
 		})
 	}
-	for (const name of ['chatStream', 'chat', ...MODEL_FIRST_METHODS]) {
+	for (const name of ['chatStream', 'chat', 'compactsHistoryFor', ...MODEL_FIRST_METHODS]) {
 		const method = target[name]
 		if (typeof method !== 'function') continue
 		const wrapped = wrapMethod(name, method as AnyMethod)

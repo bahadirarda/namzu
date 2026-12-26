@@ -218,6 +218,11 @@ export class ProjectInstructionTracker {
 		return this.view().skipped
 	}
 
+	/** The files the model is given only the head of, included ones too. */
+	get cutInstructionFiles(): readonly Pick<ProjectInstructionFile, 'path' | 'omittedChars'>[] {
+		return this.view().files.filter((file) => file.omittedChars > 0)
+	}
+
 	private observe(observation: ToolResultObservation): void {
 		if (!observation.result.success || !['read', 'write', 'edit'].includes(observation.toolName)) {
 			return

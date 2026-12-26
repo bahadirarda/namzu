@@ -7,7 +7,11 @@ import {
 } from '@namzu/sdk'
 import type { CommandContext } from '../commands/types.js'
 import { closeSessions, loadConversation, openSessions } from '../integrations/sessions/store.js'
-import { compilePermissions } from '../permissions/rules.js'
+import {
+	compilePermissionLayers,
+	permissionLayersOf,
+	unrootedLayers,
+} from '../permissions/rules.js'
 import { createAgentSession, probeAgentSession } from '../tui/agent.js'
 import {
 	type CliPalIngressAuthorizationOptions,
@@ -92,7 +96,10 @@ export async function dispatchCliPalMessages(
 		let agent: Awaited<ReturnType<typeof createAgentSession>> | undefined
 		let workFailure: unknown
 		try {
-			const permission = compilePermissions(ctx.config.permissions, ctx.config.permissionChecks)
+			const permission = compilePermissionLayers(
+				unrootedLayers(permissionLayersOf(ctx.config)),
+				ctx.config.permissionChecks,
+			)
 			if (permission.diagnostics.length)
 				throw new Error(permission.diagnostics.map((item) => item.message).join('\n'))
 			agent = await createAgentSession(preferences, probe.detected, {

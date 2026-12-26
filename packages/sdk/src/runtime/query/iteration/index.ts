@@ -19,6 +19,7 @@ import {
 } from '../../../constants/tools/index.js'
 import { withStreamedMessageIdentity } from '../../../manager/session/streamed-message-identity.js'
 import { renderSkillsSection } from '../../../persona/assembler.js'
+import { boundHookContext, frameOperatorHookContext } from '../../../plugin/hook-context.js'
 import { modelReadsImages, resolveProviderCapabilities } from '../../../provider/capabilities.js'
 import { collectChatCompletion } from '../../../provider/collect-chat-completion.js'
 import { isProviderRequestError } from '../../../provider/errors.js'
@@ -68,12 +69,15 @@ import type { LLMToolSchema } from '../../../types/tool/index.js'
 import { toErrorMessage } from '../../../utils/error.js'
 import { stableDigest } from '../../../utils/hash.js'
 import { generateMessageId } from '../../../utils/id.js'
+import { errorAttributes } from '../../../utils/log/exception.js'
 import { parseStructuredResultJson } from '../../../utils/structured-result-json.js'
+import { isHeldBehindQuestion } from '../behind-question.js'
 import { type BudgetNudgeStage, budgetNudgeStage, budgetNudgeText } from '../budget-nudge.js'
 import { createCallbackInference } from '../callback-inference.js'
 import { SandboxAcquisitionStopped } from '../deferred-sandbox.js'
 import { deliverDurableInbound } from '../durable-inbound.js'
 import type { ToolCallOutcome } from '../executor.js'
+import { noRequestLeft } from '../guard.js'
 import { projectObservationContext } from '../observation-context.js'
 import { framePastedMessages } from '../pasted-frames.js'
 import { applyLifecycleHookResults, lastAssistantMessageField } from '../plugin-hooks.js'
@@ -129,14 +133,16 @@ import {
 	compactionErrorNote,
 	measureContext,
 	relieveOverflow,
+	resolveServingLimits,
 	runCompactionCheck,
 	runStaleResultClear,
 	stopOnRefill,
 } from './phases/compaction.js'
+import { abandonTurn, yieldingPendingWhile } from './phases/context.js'
 import { runHandoffPause } from './phases/handoff.js'
 import type { IterationContext } from './phases/index.js'
 import { runPlanGate } from './phases/plan.js'
-import { runToolReview } from './phases/tool-review.js'
+import { type ToolReviewOutcome, nestedCallReview, runToolReview } from './phases/tool-review.js'
 import { refreshWorkingMemory, splitWorkingMemoryForRequest } from './phases/working-memory.js'
 import {
 	type TextOnlyModelRecovery,
@@ -155,7 +161,11 @@ import {
 	stepContextMessage,
 	workContext,
 } from './step-shaping.js'
-import { failuresAfterHostedTool, streamProviderTurn } from './stream-turn.js'
+import {
+	failuresAfterHostedTool,
+	streamProviderTurn,
+	usageOfUnusableReplies,
+} from './stream-turn.js'
 import { streamingAdmit } from './streaming-admit.js'
 
 /** Notes a host may add before a turn ends (`TurnConfig.outcome.beforeEnd`) in one turn. */
@@ -205,6 +215,18 @@ const CLOSING_RESPONSE_GUIDANCE =
 export { awaitedJobGraceMs, settleGraceMs } from './outstanding-work.js'
 
 const STOP_HOOK_FEEDBACK_LEAD = 'A hook asked for more before this turn ends:'
+
+/** Runs `stream` and stops listening for the person, however it ends. */
+async function* stoppingAfter<T, R>(
+	listener: { stop(): void } | undefined,
+	stream: AsyncGenerator<T, R>,
+): AsyncGenerator<T, R> {
+	try {
+		return yield* stream
+	} finally {
+		listener?.stop()
+	}
+}
 
 /** One provider's model, as {@link IterationOrchestrator} remembers it. */
 function textOnlyKey(providerId: string, model: string): string {
@@ -377,6 +399,11 @@ export class IterationOrchestrator {
 	 * sets it.
 	 */
 	private stopDeferredForOutstandingWork = false
+	/**
+	 * A request was ended for a message that then was not there to deliver. No further request
+	 * is ended until one of the person's messages arrives, so a turn cannot spend itself on it.
+	 */
+	private replyCutSpent = false
 	/** The latest budget line this turn has recorded, so each stage is said once. */
 	private budgetNudgeStage: BudgetNudgeStage = 0
 	/** Nudges sent since the model last finished a call without hitting its output cap. */
@@ -534,6 +561,8 @@ export class IterationOrchestrator {
 				this.rememberUserMessage(createRuntimeContextMessage(text, 'steering'))
 			},
 		}
+		// Read through `this.ctx`, which is replaced as the turn goes.
+		ctx.toolExecutor.setNestedReview?.(nestedCallReview(() => this.ctx))
 		if (ctx.turnConfig.completionAudit === true) this.completionAudit = new CompletionAudit()
 		this.outcomeLedger = new OutcomeLedger(ctx.turnConfig.outcome)
 		ctx.checkpointMgr.setOutcomeSource?.(() => {
@@ -659,6 +688,8 @@ export class IterationOrchestrator {
 	/** Fresh input is recorded before guards; restored tool batches must finish first. */
 	async deliverInitialDurable(): Promise<void> {
 		if (this.initialDurableDelivered) return
+		// A resumed turn with no request left: what waits stays for the turn after it.
+		if (noRequestLeft(this.ctx.guard, this.ctx.recorder, this.ctx.abortController.signal)) return
 		await deliverDurableInbound(
 			this.ctx.recorder,
 			this.ctx.durableInbound,
@@ -806,6 +837,12 @@ export class IterationOrchestrator {
 				// and so can only speak after the step it disliked has already
 				// run and been paid for; this is the seam a host with a live
 				// rate limit or a revoked tenant actually needs.
+				// A message already written is part of the step being admitted.
+				if (!guardResult.forceFinalize && this.endsReplyForPerson()) {
+					if (await this.personHasWritten()) await this.deliverForPerson()
+					yield* this.ctx.drainPending()
+				}
+
 				const veto = await beforeStep(this.stepShaping(), recorder.currentIteration + 1)
 				// The hook may settle because its turn signal was aborted. Stop
 				// before interpreting that settlement as a policy refusal or
@@ -879,6 +916,10 @@ export class IterationOrchestrator {
 				let stepModel = model
 				let stepMessageId: MessageId | undefined
 				let stepResponse: ChatCompletionResponse | undefined
+				/** A request its `pre_llm_call` hooks heard of and `post_llm_call` has not. */
+				let requestOpen = false
+				/** The step reads on in a reply already being received: no request is sent. */
+				let continuedReply = false
 				let stepServedBy: StepProvenance | undefined
 
 				try {
@@ -971,6 +1012,7 @@ export class IterationOrchestrator {
 								this.ctx.log,
 							)
 					}
+					this.deliverLateHookContext()
 					// Before the limit ends the run, say so once per stage. Recorded, so
 					// the model keeps reading it, and only after the guard has passed
 					// this call: a run that is about to be stopped has no call to spend.
@@ -1013,6 +1055,20 @@ export class IterationOrchestrator {
 					// model needs a second check against its own window; never replay
 					// host preparation effects merely to rebuild its request guidance.
 					if (stepModel !== contextModelBeforePreparation) await runCompactionCheck(this.ctx)
+					// A message written while the step was prepared goes into this request: asking
+					// without it and ending the request a moment later would pay for a prompt and get
+					// nothing. It joined after the check of the window, so that is made again.
+					// Not past a host that admits each step: the request is ended at once instead,
+					// and the next step is admitted with the message.
+					if (
+						!forceFinalize &&
+						!this.ctx.beforeStep &&
+						this.endsReplyForPerson() &&
+						(await this.personHasWritten())
+					) {
+						await this.deliverForPerson(true)
+						await runCompactionCheck(this.ctx)
+					}
 					// Publish context edits before entering a possibly slow provider.
 					yield* this.ctx.drainPending()
 					if (this.stopForCompactionBreaker()) break
@@ -1217,8 +1273,12 @@ export class IterationOrchestrator {
 						}
 					}
 					// A forced action step runs at low effort, where the model is known
-					// to offer it; effort is refused, not clamped.
-					const offeredEfforts = this.ctx.provider.reasoningEffortLevelsFor?.(stepModel)
+					// to offer it; effort is refused, not clamped. A driver that names no
+					// level for a request with thinking off is going by the model's name,
+					// and nothing is picked from that.
+					const offeredEfforts = this.ctx.provider.reasoningEffortLevelsFor?.(stepModel, {
+						type: 'disabled',
+					})
 					const stepEffort: ReasoningEffort | undefined =
 						forcedAction && requestEffort && (offeredEfforts?.includes('low') ?? false)
 							? 'low'
@@ -1280,12 +1340,18 @@ export class IterationOrchestrator {
 								: {}),
 						})
 						this.previousRequestContext = snapshot
+						// A step that forces the final answer drops the held reply and asks anew.
+						continuedReply =
+							!forceFinalize && sequence?.holds(this.latestUserMessage, stepModel) === true
 						const hookResults = await this.ctx.pluginManager.executeHooks(
 							'pre_llm_call',
 							{
 								sessionId: recorder.sessionId,
 								turnId: recorder.turnId,
 								iteration: iterationNum,
+								// A chain that has fallen back asks its own member's model.
+								model: this.ctx.servingMember?.()?.model ?? stepModel,
+								...(continuedReply ? { continuedReply } : {}),
 								signal: this.ctx.abortController.signal,
 								// Built inside the guard: a turn with no plugins installed
 								// pays nothing for a projection nobody reads.
@@ -1306,6 +1372,7 @@ export class IterationOrchestrator {
 						)
 						applyLifecycleHookResults('pre_llm_call', hookResults)
 						yield* this.ctx.drainPending()
+						requestOpen = true
 					}
 
 					// Phase 4 (ses_001-tool-stream-events): consume the
@@ -1373,12 +1440,9 @@ export class IterationOrchestrator {
 						(this.ctx.reviewAnswer || this.ctx.structuredOutput?.review) && operatorInputAtDispatch
 							? structuredClone(operatorInputAtDispatch)
 							: undefined
-					const {
-						response,
-						messageId,
-						requestMessages,
-						reasoningCapped = false,
-					} = yield* streamProviderTurn(
+					// The closing request is let finish: it is the turn's last.
+					const personWrote = forceFinalize ? undefined : this.watchForPerson(stepModel)
+					const turnStream = streamProviderTurn(
 						this.ctx.provider,
 						{
 							model: stepModel,
@@ -1459,7 +1523,19 @@ export class IterationOrchestrator {
 						this.streamingStartsFor(forceFinalize || llmTools.length === 0),
 						forceFinalize ? undefined : turnConfig.computerCommandPrefix,
 						sequence?.forInput(operatorInputAtDispatch, this.ctx.tools.get('computer_use')),
+						this.ctx.onPendingEvents && {
+							onPendingEvents: this.ctx.onPendingEvents,
+							abandoned: () => abandonTurn(this.ctx),
+						},
+						personWrote?.signal,
 					)
+					const {
+						response,
+						messageId,
+						requestMessages,
+						reasoningCapped = false,
+						interrupted,
+					} = yield* stoppingAfter(personWrote, turnStream)
 					stepResponse = response
 					this.cappedStreak = reasoningCapped ? this.cappedStreak + 1 : 0
 					const reviewRequest: ReviewRequest = {
@@ -1501,10 +1577,14 @@ export class IterationOrchestrator {
 					// always-zero cost: the rate lookup happens per turn,
 					// against who actually answered, rather than against one
 					// table the turn was constructed with.
-					recorder.recordTurnUsage(response.usage, {
-						providerId: servedBy.providerId,
-						model: servedBy.model,
-					})
+					// An estimate counts toward the spend, and never stands for a measured prompt size.
+					const paidTo = { providerId: servedBy.providerId, model: servedBy.model }
+					// Under a spend limit an estimate with no rate stays a spend nobody knows.
+					if (interrupted?.usageEstimated)
+						recorder.accumulateUsage(response.usage, paidTo, {
+							estimated: !this.ctx.guard.limitsSpend(),
+						})
+					else recorder.recordTurnUsage(response.usage, paidTo)
 
 					// The turn went through, so the turn is not sitting on an
 					// irreducible prompt any more. Re-arm relief for the next one.
@@ -1514,23 +1594,31 @@ export class IterationOrchestrator {
 					if (response.finishReason !== 'length') this.outputContinuations = 0
 
 					if (this.ctx.pluginManager) {
-						const hookResults = await this.ctx.pluginManager.executeHooks(
-							'post_llm_call',
-							{
-								sessionId: recorder.sessionId,
-								turnId: recorder.turnId,
-								iteration: iterationNum,
-								signal: this.ctx.abortController.signal,
-								response: Object.freeze({
-									content: response.message.content,
-									toolNames: Object.freeze(
-										(response.message.toolCalls ?? []).map((c) => c.function.name),
-									),
-									finishReason: response.finishReason,
-									usage: Object.freeze({ ...response.usage }),
-								}),
-							},
-							this.ctx.emitEvent,
+						// A turn already stopped runs no hook here: the catch below tells of it.
+						if (!this.ctx.abortController.signal.aborted) requestOpen = false
+						const hookResults = yield* yieldingPendingWhile(
+							this.ctx,
+							this.ctx.pluginManager.executeHooks(
+								'post_llm_call',
+								{
+									sessionId: recorder.sessionId,
+									turnId: recorder.turnId,
+									iteration: iterationNum,
+									model: servedBy.model,
+									requestStatus: interrupted ? 'cancelled' : 'completed',
+									...(continuedReply ? { continuedReply } : {}),
+									signal: this.ctx.abortController.signal,
+									response: Object.freeze({
+										content: response.message.content,
+										toolNames: Object.freeze(
+											(response.message.toolCalls ?? []).map((c) => c.function.name),
+										),
+										finishReason: response.finishReason,
+										usage: Object.freeze({ ...response.usage }),
+									}),
+								},
+								this.ctx.emitEvent,
+							),
 						)
 						applyLifecycleHookResults('post_llm_call', hookResults)
 						yield* this.ctx.drainPending()
@@ -1559,6 +1647,8 @@ export class IterationOrchestrator {
 					// Absent when the turn has no compaction config: nothing then
 					// resolves a window, and inventing one would be the guess this
 					// replaces.
+					// A reply a fallback wrote is measured against that member's own window.
+					if (this.ctx.compactionConfig) await resolveServingLimits(this.ctx)
 					const contextFigures = this.ctx.compactionConfig
 						? (() => {
 								const measured = measureContext(this.ctx)
@@ -1662,7 +1752,9 @@ export class IterationOrchestrator {
 						),
 						messageId,
 					)
-					recorder.pushMessage(assistantMsg)
+					// A request ended for the person before anything was whole leaves no reply.
+					if (!interrupted || assistantMsg.content || assistantMsg.toolCalls?.length)
+						recorder.pushMessage(assistantMsg)
 					if (this.ctx.advisoryCtx && requestMessages) {
 						this.advisoryTurn = { iteration: iterationNum, requestMessages, response: assistantMsg }
 					}
@@ -1717,7 +1809,7 @@ export class IterationOrchestrator {
 						// the parent — the <task-notification> producer was removed
 						// in dc16d58, so waiting on the queue could only ever time
 						// out. Log the orphans honestly and end the turn normally.
-						if (!forceFinalize && this.hasRunningAgentTasks()) {
+						if (!forceFinalize && !interrupted && this.hasRunningAgentTasks()) {
 							this.ctx.log.warn(
 								'LLM ended turn with agent tasks still running — ending turn without waiting (orphan tasks have no delivery path)',
 								{
@@ -1782,6 +1874,20 @@ export class IterationOrchestrator {
 							usageBefore,
 							costBefore,
 						})
+
+						// The person wrote while the reply streamed: ask again, with their message
+						// after what was whole of it. Nothing below judges a reply that was not one.
+						if (interrupted) {
+							await this.deliverForPerson()
+							await this.ctx.emitEvent({
+								type: 'iteration_completed',
+								turnId: recorder.turnId,
+								iteration: iterationNum,
+								hasToolCalls: false,
+							})
+							yield* this.ctx.drainPending()
+							continue
+						}
 
 						// The step spent its whole reasoning allowance before acting. Tell
 						// the model so and make the next step an action step.
@@ -2268,8 +2374,15 @@ export class IterationOrchestrator {
 					// A real tool call: whatever a hook refused before it is behind us.
 					this.consecutiveHookRefusals = 0
 
-					await this.outcomeBefore(response)
-					const reviewOutcome = yield* runToolReview(this.ctx, response, iterationNum)
+					yield* yieldingPendingWhile(this.ctx, this.outcomeBefore(response))
+					let reviewOutcome: ToolReviewOutcome
+					try {
+						reviewOutcome = yield* runToolReview(this.ctx, response, iterationNum)
+					} catch (error) {
+						// A step cut off by Stop still ran what its programs had run.
+						await this.outcomeObserve(iterationNum, response, this.programsOf(response))
+						throw error
+					}
 					sequence?.acknowledge(
 						reviewOutcome.results,
 						this.ctx.tools.get('computer_use'),
@@ -2342,7 +2455,9 @@ export class IterationOrchestrator {
 
 					// End only after the batch has answered every tool call.
 					const hookHalt = this.ctx.toolExecutor.takeHalt?.()
-					const validationHalt = this.repeatedValidationFailure(reviewOutcome.results)
+					const validationHalt = this.repeatedValidationFailure(
+						this.stepCalls(response, reviewOutcome.results).results,
+					)
 					if (hookHalt !== undefined || validationHalt !== undefined) {
 						if (hookHalt !== undefined) {
 							this.ctx.log.info('A hook stopped the turn', {
@@ -2455,7 +2570,13 @@ export class IterationOrchestrator {
 					// worker already said — and to restate it through the parent's
 					// compacted view, so the caller did not even receive the
 					// worker's words.
-					const settled = this.terminalToolOutput(reviewOutcome.results, response)
+					let settled = this.terminalToolOutput(reviewOutcome.results, response)
+					// Not over a message that ended the request: the model reads it first. Every
+					// result is recorded by now, so it can join here.
+					if (settled !== undefined && interrupted) {
+						await this.deliverForPerson()
+						if (this.latestUserMessage !== operatorInputAtDispatch) settled = undefined
+					}
 					if (settled !== undefined) {
 						this.ctx.log.info('Terminal tool produced the answer — ending turn', {
 							[NAMZU.TURN_ID]: recorder.turnId,
@@ -2607,6 +2728,15 @@ export class IterationOrchestrator {
 					})
 					yield* this.ctx.drainPending()
 				} catch (err) {
+					if (requestOpen && !continuedReply) {
+						requestOpen = false
+						await this.reportUnfinishedRequest(
+							iterationNum,
+							this.ctx.servingMember?.()?.model ?? stepModel,
+							err,
+						)
+					}
+					// Read after that report: a Stop may have come while its hooks ran.
 					const cancelled = this.ctx.abortController.signal.aborted
 					// A deferred sandbox that was cancelled or ran out of time. The
 					// turn settles it as `cancelled` / `timeout` in `query()`, which is
@@ -2651,6 +2781,32 @@ export class IterationOrchestrator {
 					// the ledger would look fuller rather than emptier. That turn's
 					// own verdict is already written down; the failure that
 					// followed it reaches the caller as the turn's error.
+					// A reply that is billed and unusable is counted before the step is
+					// recorded, so the turn and its cost limit see what was spent.
+					const billed =
+						typeof err === 'object' && err !== null ? usageOfUnusableReplies.get(err) : undefined
+					if (billed) {
+						const member = this.ctx.servingMember?.()
+						stepServedBy = {
+							providerId: member?.providerId ?? this.ctx.provider.id,
+							model: member?.model ?? stepModel,
+							chainIndex: member?.index ?? 0,
+						}
+						recorder.accumulateUsage(billed, {
+							providerId: stepServedBy.providerId,
+							model: stepServedBy.model,
+						})
+						await this.ctx.emitEvent({
+							type: 'token_usage_updated',
+							turnId: recorder.turnId,
+							usage: recorder.tokenUsage,
+							budget: recorder.budget?.summary(),
+							cost: recorder.costInfo,
+							...(billed.billingRoute ? { billingRoute: billed.billingRoute } : {}),
+						})
+						yield* this.ctx.drainPending()
+					}
+
 					if (this.steps.at(-1)?.stepNumber === iterationNum) {
 						this.ctx.log.warn('Iteration failed after its step was already recorded', {
 							[NAMZU.TURN_ID]: recorder.turnId,
@@ -2886,6 +3042,7 @@ export class IterationOrchestrator {
 	private rememberUserMessage(message: Message, arriving = true): void {
 		if (!isOperatorUserMessage(message)) return
 		this.latestUserMessage = message
+		if (arriving) this.replyCutSpent = false
 		// A skill's `allowed-tools` pre-approves for the request that loaded
 		// it. The operator speaking again — a queued message or steering
 		// delivered into this same `query()` — is a new request, and it starts
@@ -2933,9 +3090,88 @@ export class IterationOrchestrator {
 		}
 	}
 
-	private async deliverInbound(): Promise<number> {
+	/** Whether a message the person writes ends the request in progress. */
+	private endsReplyForPerson(): boolean {
+		return (
+			this.ctx.waitForOperator !== undefined &&
+			this.ctx.interruptReplyForOperator !== false &&
+			!this.replyCutSpent
+		)
+	}
+
+	/** Aborts `signal` when the person writes, until `stop`. */
+	private watchForPerson(model: string): { signal: AbortSignal; stop(): void } | undefined {
+		const wait = this.ctx.waitForOperator
+		if (!wait || !this.endsReplyForPerson()) return undefined
+		// Under a spend limit an ended request has to be priced by its rate: its receipt never comes.
+		if (this.ctx.guard.limitsSpend()) {
+			const member = this.ctx.servingMember?.()
+			const providerId = member?.providerId ?? this.ctx.provider.id
+			if (!this.ctx.recorder.canPrice({ providerId, model: member?.model ?? model }))
+				return undefined
+		}
+		// With no request left to ask again with, the reply is all the person would get.
+		if (this.ctx.guard.budgetLeft(this.ctx.recorder.currentIteration).iterations?.left === 0)
+			return undefined
+		const listening = new AbortController()
+		const written = new AbortController()
+		void wait(listening.signal).then(
+			() => {
+				if (!listening.signal.aborted) written.abort()
+			},
+			// The box closed, or the wait was given up: nothing was written.
+			() => {},
+		)
+		return { signal: written.signal, stop: () => listening.abort() }
+	}
+
+	/** Whether a message is waiting now. */
+	private async personHasWritten(): Promise<boolean> {
+		const wait = this.ctx.waitForOperator
+		if (!wait) return false
+		const listening = new AbortController()
+		let written = false
+		void wait(listening.signal).then(
+			() => {
+				written = true
+			},
+			() => {},
+		)
+		// A wait that is already met has resolved by the next microtask.
+		await new Promise<void>((resolve) => queueMicrotask(resolve))
+		listening.abort()
+		return written
+	}
+
+	/** Deliver what waits, and note when the person's message was not among it. */
+	private async deliverForPerson(intoAdmittedRequest = false): Promise<void> {
+		const before = this.latestUserMessage
+		await this.deliverInbound(true, intoAdmittedRequest)
+		if (this.latestUserMessage === before) this.replyCutSpent = true
+	}
+
+	private async deliverInbound(duringReply = false, intoAdmittedRequest = false): Promise<number> {
+		// A request already admitted and not yet sent takes it whatever is left after it. So does a
+		// delegated run: its queue ends with it, and what reaches it is at least in its record.
+		if (
+			!intoAdmittedRequest &&
+			this.ctx.parentSessionId === undefined &&
+			noRequestLeft(this.ctx.guard, this.ctx.recorder, this.ctx.abortController.signal)
+		)
+			return 0
 		const queued = this.ctx.inboundMessages?.() ?? []
+		let said = 0
 		for (const message of queued) {
+			if (message.role === 'user' && isOperatorUserMessage(message)) {
+				// Messages taken together add to one another: neither cut the other short.
+				// Marked on the object itself, which keeps the id the recorder stamps on it.
+				const together =
+					said > 0 &&
+					this.ctx.waitForOperator !== undefined &&
+					this.ctx.interruptReplyForOperator !== false
+				if (duringReply || together) Object.assign(message, { duringReply: true })
+				said++
+			}
 			this.ctx.recorder.pushMessage(message)
 			this.rememberUserMessage(message)
 		}
@@ -3461,6 +3697,63 @@ export class IterationOrchestrator {
 	}
 
 	/** Evaluate the caller's halt predicate, if there is one. */
+	/** What background hooks answered since the last request, for the one about to be made. */
+	private deliverLateHookContext(): void {
+		const texts = this.ctx.pluginManager?.takeLateHookContext?.(this.ctx.recorder.sessionId)
+		if (!texts || texts.length === 0) return
+		this.ctx.recorder.pushMessage(
+			createRuntimeContextMessage(
+				boundHookContext(frameOperatorHookContext(texts)),
+				'hook-feedback',
+			),
+		)
+	}
+
+	/**
+	 * Tells `post_llm_call` hooks that asked for it of a request that gave no
+	 * response. A cancelled turn does not wait for them: stopping is not held
+	 * back by a hook.
+	 */
+	private async reportUnfinishedRequest(
+		iteration: number,
+		model: string,
+		error: unknown,
+	): Promise<void> {
+		const manager = this.ctx.pluginManager
+		if (!manager) return
+		const context = {
+			sessionId: this.ctx.recorder.sessionId,
+			turnId: this.ctx.recorder.turnId,
+			iteration,
+			model,
+		}
+		const failed = (hookError: unknown): void => {
+			this.ctx.log.warn('A hook told of an unfinished model request did not settle cleanly', {
+				[NAMZU.TURN_ID]: context.turnId,
+				...errorAttributes(hookError),
+			})
+		}
+		if (this.ctx.abortController.signal.aborted) {
+			void manager
+				.executeHooks('post_llm_call', { ...context, requestStatus: 'cancelled' })
+				.catch(failed)
+			return
+		}
+		await manager
+			.executeHooks(
+				'post_llm_call',
+				{
+					...context,
+					requestStatus: 'failed',
+					error: toErrorMessage(error),
+					// A Stop ends the wait for these hooks too.
+					signal: this.ctx.abortController.signal,
+				},
+				this.ctx.emitEvent,
+			)
+			.catch(failed)
+	}
+
 	private async shouldStop(): Promise<boolean> {
 		const stopWhen = this.ctx.stopWhen
 		const latestStep = this.steps.at(-1)
@@ -3837,8 +4130,9 @@ export class IterationOrchestrator {
 	): Promise<void> {
 		try {
 			this.hydrateOutcome()
-			const calls = new Map((response.message.toolCalls ?? []).map((c) => [c.id, c]))
-			const seen: OutcomeCall[] = results.map((result) => {
+			const done = this.stepCalls(response, results)
+			const calls = new Map(done.calls.map((c) => [c.id, c]))
+			const seen: OutcomeCall[] = done.results.map((result) => {
 				const input = this.parsedInput(calls.get(result.toolCallId))
 				return {
 					toolName: result.toolName,
@@ -3922,6 +4216,22 @@ export class IterationOrchestrator {
 		}
 	}
 
+	/** A place for each program of a step that did not settle, so its calls are counted. */
+	private programsOf(response: ChatCompletionResponse): readonly ToolCallOutcome[] {
+		return (response.message.toolCalls ?? [])
+			.filter((call) => this.ctx.toolExecutor.ranAsProgram?.(call.id, call.function.name))
+			.map((call) => ({ toolCallId: call.id, toolName: call.function.name, output: '' }))
+	}
+
+	/** The calls a step ran: the model's own, with what a program it wrote did. */
+	private stepCalls(
+		response: ChatCompletionResponse,
+		results: readonly ToolCallOutcome[],
+	): { readonly calls: readonly ToolCall[]; readonly results: readonly ToolCallOutcome[] } {
+		const calls = response.message.toolCalls ?? []
+		return this.ctx.toolExecutor.withNestedCalls?.(calls, results) ?? { calls, results }
+	}
+
 	/** Feed the completion audit the calls of one finished step. */
 	private observeAudit(
 		response: ChatCompletionResponse,
@@ -3929,9 +4239,12 @@ export class IterationOrchestrator {
 	): void {
 		const audit = this.completionAudit
 		if (!audit) return
-		const calls = new Map((response.message.toolCalls ?? []).map((c) => [c.id, c]))
+		const done = this.stepCalls(response, results)
+		const calls = new Map(done.calls.map((c) => [c.id, c]))
+		// A call held behind a question did nothing.
+		const ran = done.results.filter((result) => !isHeldBehindQuestion(result))
 		audit.observe(
-			results.map((result) => {
+			ran.map((result) => {
 				let input: unknown
 				try {
 					const call = calls.get(result.toolCallId)
@@ -3954,11 +4267,13 @@ export class IterationOrchestrator {
 	): boolean {
 		const monitor = this.stallMonitor
 		if (!monitor) return false
-		const calls = new Map((response.message.toolCalls ?? []).map((c) => [c.id, c]))
+		const done = this.stepCalls(response, results)
+		const calls = new Map(done.calls.map((c) => [c.id, c]))
 		let changedState = false
 		const question = asksQuestion(this.latestUserMessage?.content)
 		const cannotChange = this.stepCannotChange
-		for (const result of results) {
+		for (const result of done.results) {
+			if (isHeldBehindQuestion(result)) continue
 			const call = calls.get(result.toolCallId)
 			let readOnly: boolean | undefined
 			try {

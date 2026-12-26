@@ -227,6 +227,7 @@ export function ProviderSignIn({
 				const form = event.currentTarget
 				const code = new FormData(form).get('code')
 				form.reset()
+				form.querySelector('[data-unsaved]')?.removeAttribute('data-unsaved')
 				if (typeof code === 'string') void complete(id, code)
 			}}
 		>
@@ -239,6 +240,10 @@ export function ProviderSignIn({
 					className="models-key-input"
 					name="code"
 					type="password"
+					// A pasted answer not yet sent: closing Settings asks before it is dropped.
+					onInput={(event) =>
+						event.currentTarget.toggleAttribute('data-unsaved', event.currentTarget.value !== '')
+					}
 					required
 					autoComplete="off"
 					maxLength={8192}

@@ -1,3 +1,4 @@
+import { APP_ZOOM_MAX, APP_ZOOM_MIN } from './app-zoom.js'
 /**
  * Every setting the Desktop app owns, described once.
  *
@@ -19,6 +20,7 @@ import {
 	CODE_THEMES,
 } from './code-themes.js'
 import { readRememberedModel } from './model-memory.js'
+import { MAC_NOTICE_SOUNDS, customNoticeSound } from './notification-sound.js'
 import { placementOfId } from './settings-placement.js'
 import type { DesktopSettings } from './settings-protocol.js'
 import { SETTINGS_SECTIONS, type SettingsSection } from './settings-sections.js'
@@ -171,7 +173,17 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		},
 		default: 'continue',
 		appliesWhen: 'next-launch',
-		keywords: ['startup', 'launch', 'open', 'restore', 'tabs', 'home', 'restart', 'on start'],
+		keywords: [
+			'startup',
+			'launch',
+			'open',
+			'restore',
+			'resume',
+			'tabs',
+			'home',
+			'restart',
+			'on start',
+		],
 	},
 	{
 		id: 'projects-folder',
@@ -180,7 +192,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		label: 'Default projects folder',
 		description:
 			'Where Namzu makes the folder of a new project when you do not pick one. Use a full folder path. Empty keeps Documents/Namzu.',
-		control: { kind: 'text', maxLength: 400, placeholder: 'Default · Documents/Namzu' },
+		control: { kind: 'text', maxLength: 400, placeholder: 'Documents/Namzu' },
 		default: '',
 		appliesWhen: 'now',
 		// New projects are no longer made there; the value is still read, to know the folders an
@@ -196,6 +208,42 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 			'folder',
 		],
 	},
+	{
+		id: 'follow-up-behavior',
+		key: 'followUpBehavior',
+		owner: 'desktop',
+		label: 'Messages during a reply',
+		description: 'Add a new message to the reply in progress, or keep it until the reply ends.',
+		control: {
+			kind: 'select',
+			options: [
+				{ value: 'steer', label: 'Add to the reply' },
+				{ value: 'queue', label: 'Queue for later' },
+			],
+		},
+		default: 'steer',
+		appliesWhen: 'now',
+		keywords: ['queue', 'steer', 'follow-up', 'send', 'enter', 'running', 'wait'],
+	},
+	{
+		id: 'composer-enter',
+		key: 'composerEnter',
+		owner: 'desktop',
+		label: 'Send with',
+		description: 'Choose whether Enter sends or adds a new line.',
+		control: {
+			kind: 'select',
+			options: [
+				{ value: 'enter', label: 'Enter' },
+				{ value: 'multiline', label: 'Ctrl+Enter for multiline messages' },
+				{ value: 'always', label: 'Ctrl+Enter for every message' },
+			],
+		},
+		default: 'enter',
+		appliesWhen: 'now',
+		keywords: ['enter', 'return', 'new line', 'newline', 'send', 'keyboard', 'shortcut', 'cmd'],
+	},
+
 	// Notifications. Every row is about this computer, so the page has one heading for them.
 	{
 		id: 'attention-signals',
@@ -347,6 +395,8 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 			options: [
 				{ value: 'system', label: 'System sound' },
 				{ value: 'none', label: 'None' },
+				// Drawn on macOS only, the system that has them.
+				...MAC_NOTICE_SOUNDS.map((name) => ({ value: name, label: name })),
 			],
 		},
 		default: 'system',
@@ -365,8 +415,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		key: 'terminalShell',
 		owner: 'desktop',
 		label: 'Default terminal shell',
-		description:
-			'Windows only. Automatic uses PowerShell 7 when it is installed and otherwise Command Prompt, which is set to UTF-8. Windows PowerShell can drop some typed Turkish capitals.',
+		description: 'The shell new terminal tabs open.',
 		control: {
 			kind: 'select',
 			options: SHELL_CHOICES.map((value) => ({ value, label: SHELL_CHOICE_LABELS[value] })),
@@ -382,7 +431,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		owner: 'desktop',
 		label: 'Restore terminal tabs',
 		description:
-			'After a restart, terminal tabs return as ended terminals with their last screen. Their programs do not keep running while Namzu is closed.',
+			'Bring terminal tabs back after a restart as ended terminals with their last screen.',
 		control: toggle,
 		default: true,
 		appliesWhen: 'next-launch',
@@ -416,8 +465,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		key: 'runOnStartup',
 		owner: 'desktop',
 		label: 'Run on startup',
-		description:
-			'Automatically start Namzu when you log in to your computer. Available on Windows and macOS.',
+		description: 'Start Namzu when you sign in to your computer.',
 		control: toggle,
 		default: false,
 		appliesWhen: 'now',
@@ -438,7 +486,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		owner: 'desktop',
 		label: 'System tray',
 		description:
-			'Keep Namzu running in the system tray. Closing the window then leaves Namzu running so conversations keep working; choose Quit from the icon to close it.',
+			'Keep Namzu running when you close the window, until you choose Quit from its icon.',
 		control: toggle,
 		default: true,
 		appliesWhen: 'now',
@@ -457,13 +505,13 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		id: 'keep-awake',
 		key: 'keepAwakeAppOpen',
 		owner: 'desktop',
-		label: 'Keep computer awake',
-		description:
-			"Prevent your computer from going to sleep on its own for as long as Namzu is open. Your display can still turn off, and closing a laptop lid still puts it to sleep. To do this only while a conversation is working, use 'Keep computer awake while Namzu works', just below.",
+		label: 'Keep awake while Namzu is open',
+		description: 'Keep your computer from sleeping on its own as long as Namzu is open.',
 		control: toggle,
 		default: false,
 		appliesWhen: 'now',
 		keywords: [
+			'Keep computer awake',
 			'Stop the computer from going to sleep on its own while Namzu is open. The screen can still turn off, and closing a laptop lid still puts it to sleep.',
 			'sleep',
 			'suspend',
@@ -479,8 +527,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		key: 'pauseOnMetered',
 		owner: 'desktop',
 		label: 'Pause downloads on metered connections',
-		description:
-			'While this connection is metered, Namzu waits with the downloads it starts by itself, such as a new app version or engine. Downloads you start yourself still go. Windows only.',
+		description: 'On a metered connection, wait with the downloads Namzu starts by itself.',
 		control: toggle,
 		default: true,
 		appliesWhen: 'now',
@@ -500,8 +547,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		id: 'storage',
 		owner: 'view',
 		label: 'Storage',
-		description:
-			'See how much space Namzu uses on this computer, by part. Logs and caches can be cleared; your work and settings never are.',
+		description: 'See the space Namzu uses on this computer and clear its logs and caches.',
 		control: panel,
 		appliesWhen: 'now',
 		keywords: ['space', 'disk', 'size', 'clear', 'cache', 'logs', 'free up', 'manage'],
@@ -529,11 +575,20 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		id: 'trusted-folders',
 		owner: 'view',
 		label: 'Trusted folders',
-		description:
-			'The folders Namzu may use on this computer, and the folders inside them. Remove one and Namzu asks again the next time you add it.',
+		description: 'Folders Namzu may use, and the folders inside them, until you remove one.',
 		control: panel,
 		appliesWhen: 'now',
 		keywords: ['trust', 'trusted', 'folder', 'allow', 'permission', 'untrust', 'manage', 'remove'],
+	},
+	{
+		id: 'worktrees-manage',
+		owner: 'view',
+		label: 'Managed worktrees',
+		description:
+			'The worktrees Namzu made in your open projects, each removable while its branch and conversations stay.',
+		control: panel,
+		appliesWhen: 'now',
+		keywords: ['worktree', 'worktrees', 'delete', 'remove', 'branch', 'copy', 'manage', 'git'],
 	},
 	{
 		id: 'plugins-manage',
@@ -567,7 +622,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		owner: 'view',
 		label: 'Extensions',
 		description:
-			'Signed programs you add from a file or a plugin. Each has its own notice, licence and what it collects, and turning one on always shows its notice first.',
+			'Signed programs you add from a file or a plugin, each showing its notice before it turns on.',
 		control: panel,
 		appliesWhen: 'now',
 		keywords: [
@@ -587,8 +642,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		key: 'quickEntryShortcut',
 		owner: 'desktop',
 		label: 'Quick Entry shortcut',
-		description:
-			'Quickly open Namzu from anywhere. Type a line and press Enter to start a new conversation with it; Escape closes the box.',
+		description: 'Open a box from anywhere to start a new conversation with one line.',
 		// Ctrl+Alt+N, not Ctrl+Alt+Space: another desktop assistant often holds that one on Windows,
 		// and the box would then start unregistered.
 		control: { kind: 'shortcut', placeholder: 'Ctrl+Alt+N' },
@@ -620,6 +674,8 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		appliesWhen: 'now',
 		keywords: [
 			'In the message box, start or stop voice input with these keys.',
+			// What a Mac shows for the Ctrl choice.
+			'Cmd+D',
 			'hotkey',
 			'voice',
 			'microphone',
@@ -634,8 +690,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		key: 'voiceShortcut',
 		owner: 'desktop',
 		label: 'Voice shortcut',
-		description:
-			'Speak to Namzu from anywhere on your desktop: it brings Namzu forward and starts voice input in the message box. Off until you set it.',
+		description: 'Bring Namzu forward from anywhere and start voice input.',
 		control: { kind: 'shortcut', placeholder: 'Off' },
 		default: '',
 		appliesWhen: 'now',
@@ -656,7 +711,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		owner: 'desktop',
 		label: 'Computer Use shortcut',
 		description:
-			'On macOS, press it anywhere to open the Computer Use bar, or to hide it. During a live voice session it ends the session. Held only once Namzu Computer Use is set up and macOS does not use the keys itself.',
+			'On macOS, open or hide the Computer Use bar from anywhere once Computer Use is set up.',
 		// Not Option+Space and not Ctrl+Alt+Space: other assistants and macOS itself hold those.
 		control: { kind: 'shortcut', placeholder: 'Ctrl+Alt+B' },
 		default: 'Ctrl+Alt+B',
@@ -668,8 +723,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		key: 'controlStopShortcut',
 		owner: 'desktop',
 		label: 'Stop Computer Use shortcut',
-		description:
-			'On macOS, press it anywhere to stop what Namzu is doing on this computer and end a voice session of the Computer Use bar. Held only while Namzu uses the computer or the bar runs something. Two presses of Escape still stop a live session.',
+		description: 'On macOS, stop what Namzu is doing on this computer from anywhere.',
 		control: { kind: 'shortcut', placeholder: 'Cmd+Shift+.' },
 		default: 'Super+Shift+.',
 		appliesWhen: 'now',
@@ -681,7 +735,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		owner: 'desktop',
 		label: 'Start talking shortcut',
 		description:
-			'Press it anywhere to open the Computer Use bar and start listening; press it again to end voice. It starts the microphone only: screen sharing, on macOS, starts when you press Share screen. Off until you set it.',
+			'Open the Computer Use bar and start listening from anywhere, and press again to end.',
 		control: { kind: 'shortcut', placeholder: 'Off' },
 		default: '',
 		appliesWhen: 'now',
@@ -704,11 +758,22 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		owner: 'desktop',
 		label: 'Microphone',
 		description:
-			'The microphone live voice and voice input listen with. When it is not connected, the system default is used.',
+			'The microphone for live voice and voice input, or the system default when it is not connected.',
 		control: { kind: 'text', maxLength: 256 },
 		default: '',
 		appliesWhen: 'now',
 		keywords: ['voice', 'mic', 'headset', 'input device', 'audio', 'dictation'],
+	},
+	{
+		id: 'speaker',
+		key: 'speaker',
+		owner: 'desktop',
+		label: 'Speaker',
+		description: 'Where replies are read aloud, or the system default when it is not connected.',
+		control: { kind: 'text', maxLength: 256 },
+		default: '',
+		appliesWhen: 'now',
+		keywords: ['voice', 'sound', 'headphones', 'headset', 'output device', 'audio', 'read aloud'],
 	},
 	{
 		id: 'voice-history-recall',
@@ -716,7 +781,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		owner: 'desktop',
 		label: 'Remember recent voice sessions',
 		description:
-			'When subscription voice starts, send ChatGPT a short summary of your recent voice sessions under the same sign-in: what you typed or said, tasks, answers and steps. Off, nothing from earlier sessions is sent. The history itself stays on this computer.',
+			'Send ChatGPT a short summary of recent voice sessions when subscription voice starts.',
 		control: toggle,
 		default: false,
 		appliesWhen: 'now',
@@ -727,7 +792,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		owner: 'view',
 		label: 'Always allowed apps',
 		description:
-			'Apps you chose Always allow for. Namzu uses them without asking first; it still asks before steps that close, delete, send or submit, and about your whole screen. Denied apps win.',
+			'Apps you chose Always allow for, which Namzu still asks about before closing, deleting or sending.',
 		control: panel,
 		appliesWhen: 'now',
 		keywords: ['computer use', 'allowed apps', 'always allow', 'permissions', 'take back'],
@@ -752,7 +817,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		owner: 'desktop',
 		label: 'Record your screen to make skills',
 		description:
-			'Each recording requires your permission. Review it before sending it to the selected model.',
+			'Each recording needs your permission and your review before it is sent to the model.',
 		control: toggle,
 		default: true,
 		appliesWhen: 'now',
@@ -796,7 +861,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		owner: 'desktop',
 		label: 'Full access',
 		description:
-			'Skip action prompts in the bar. Screenshots may go to the current provider. Changing this ends the current session.',
+			'Skip action prompts in the bar; screenshots may go to your provider, and a change ends the session.',
 		control: toggle,
 		default: true,
 		appliesWhen: 'now',
@@ -808,7 +873,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		owner: 'desktop',
 		label: 'Keep listening after each request',
 		description:
-			'Pausing sends your request. The microphone stays on until you mute it, press Stop or close the bar.',
+			'A pause sends your request while the microphone stays on until you mute or close it.',
 		control: toggle,
 		default: true,
 		appliesWhen: 'now',
@@ -905,7 +970,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		owner: 'view',
 		label: 'Usage limits',
 		description:
-			'The limit windows each provider reports, how much of each is used, and when it starts over. Set a spending budget for a provider that has no limit of its own.',
+			"How much of each provider's limit is used and when it starts over, with budgets for the rest.",
 		control: panel,
 		appliesWhen: 'now',
 		keywords: [
@@ -933,7 +998,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		owner: 'view',
 		label: 'Instructions',
 		description:
-			'Namzu keeps these in mind in every conversation, here and in the terminal app. Live voice sends their first 4,000 characters to the voice service. Empty the text to remove them.',
+			'Kept in mind in every conversation, with the first 4,000 characters sent to the live voice service.',
 		control: panel,
 		appliesWhen: 'next-turn',
 		keywords: [
@@ -966,13 +1031,14 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		id: 'keep-awake-working',
 		key: 'keepAwakeWhileWorking',
 		owner: 'desktop',
-		label: 'Keep computer awake while Namzu works',
+		label: 'Keep awake while Namzu works',
 		description:
-			'Prevent your computer from going to sleep on its own while a conversation or a scheduled task is working, and let it sleep again when none is. Your display can still turn off, and closing a laptop lid still puts it to sleep.',
+			'Keep your computer from sleeping while a conversation or scheduled task is working.',
 		control: toggle,
 		default: true,
 		appliesWhen: 'now',
 		keywords: [
+			'Keep computer awake while Namzu works',
 			'Keep computer awake while working',
 			'Stop the computer from going to sleep on its own while a conversation is working. It ends when none is.',
 			'sleep',
@@ -988,13 +1054,14 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		id: 'keep-awake-battery',
 		key: 'keepAwakeOnBattery',
 		owner: 'desktop',
-		label: 'Keep awake on battery power',
+		label: 'Keep awake on battery',
 		description:
-			"Keep the computer awake on battery power too, while a conversation or a scheduled task is working. Needs 'Keep computer awake while Namzu works'. Off, it can sleep whenever it is unplugged.",
+			'Also stay awake on battery power while Namzu works, when the setting above is on.',
 		control: toggle,
 		default: true,
 		appliesWhen: 'now',
 		keywords: [
+			'Keep awake on battery power',
 			'Also keep the computer awake while it runs on battery. Off, Namzu lets it sleep whenever it is unplugged.',
 			'sleep',
 			'battery',
@@ -1031,8 +1098,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		id: 'models',
 		owner: 'view',
 		label: 'Providers and API keys',
-		description:
-			'Connect a provider: paste an API key, or use a sign-in Namzu finds on this computer. Check or remove a key.',
+		description: 'Connect a provider with an API key or a sign-in found on this computer.',
 		control: panel,
 		appliesWhen: 'next-conversation',
 		keywords: [
@@ -1060,8 +1126,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		id: 'mcpServers',
 		owner: 'view',
 		label: 'Connectors',
-		description:
-			'Connectors give Namzu more tools. They are added, switched off, tested and signed in on the Plugins page.',
+		description: 'Connectors give Namzu more tools and are managed on the Plugins page.',
 		control: panel,
 		appliesWhen: 'next-conversation',
 		keywords: [
@@ -1080,7 +1145,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		owner: 'view',
 		label: 'Run hooks',
 		description:
-			"Hooks are commands your settings, plugins, skills and agent files start by themselves at set moments. Switched off, the ones from your own and a project's files do not run; ones from your administrator still do.",
+			"Commands that run by themselves at set moments, except an administrator's, which always run.",
 		control: panel,
 		appliesWhen: 'next-conversation',
 		keywords: [
@@ -1220,12 +1285,30 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		key: 'alwaysUseBundledNode',
 		owner: 'desktop',
 		label: "Use Namzu's own Node",
-		description:
-			"Connectors, plugins and hooks run on the Node that comes with Namzu, even when this computer has one. Off, this computer's Node is used when it is new enough; with none, Namzu's own is used either way.",
+		description: 'Run connectors, plugins and hooks on the Node that comes with Namzu.',
 		control: toggle,
 		default: false,
 		appliesWhen: 'next-conversation',
 		keywords: ['node', 'npx', 'npm', 'git', 'tool servers', 'mcp', 'runtime', 'bundled', 'install'],
+	},
+	{
+		id: 'browser-data',
+		owner: 'view',
+		label: 'Browsing data',
+		description: "Cookies, site data and cached files of Namzu's own browser.",
+		control: panel,
+		appliesWhen: 'now',
+		keywords: ['browser', 'cookies', 'cache', 'clear', 'delete', 'sign out', 'site data'],
+	},
+	{
+		id: 'browser-allowed-sites',
+		owner: 'view',
+		label: 'Always allowed sites',
+		description:
+			'Sites you chose Always allow for, where Namzu still asks before it sends, deletes or pays.',
+		control: panel,
+		appliesWhen: 'now',
+		keywords: ['browser', 'allowed sites', 'always allow', 'permissions', 'take back'],
 	},
 	{
 		id: 'connected-browsers',
@@ -1243,7 +1326,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		owner: 'view',
 		label: 'Your projects',
 		description:
-			'Removing a project only takes it out of Namzu; your files and conversations stay. Locate points a moved project at its new folder and asks you to trust that folder.',
+			'Removing a project only takes it out of Namzu, and Locate points a moved one at its new folder.',
 		control: panel,
 		appliesWhen: 'now',
 		keywords: ['remove', 'folder', 'trusted', 'forget', 'locate', 'move', 'trust'],
@@ -1275,8 +1358,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		id: 'theme',
 		owner: 'renderer-mirror',
 		label: 'Theme',
-		description:
-			"System follows your device's light or dark setting. The terminal app has its own theme under Terminal.",
+		description: 'Light, dark or the same as your device.',
 		control: {
 			kind: 'select',
 			options: [
@@ -1302,7 +1384,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		key: 'homeScene',
 		owner: 'desktop',
 		label: 'New conversation background',
-		description: 'The drawing behind a new conversation. Off leaves it empty.',
+		description: 'The drawing behind a new conversation.',
 		control: {
 			kind: 'select',
 			options: [
@@ -1336,8 +1418,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		id: 'interface-font',
 		owner: 'renderer-mirror',
 		label: 'Interface font',
-		description:
-			'Font for the whole interface: menus, sidebars and panels. Code and the terminal use the Code font below.',
+		description: 'The font of menus, sidebars and panels.',
 		control: {
 			kind: 'select',
 			options: [
@@ -1373,13 +1454,14 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		key: 'responseFont',
 		owner: 'desktop',
 		label: 'Response font',
-		description:
-			'Font for the responses in a conversation. Match interface follows the interface font; code keeps the code font.',
-		control: { kind: 'text', maxLength: 90, placeholder: 'Default · Match interface' },
+		description: 'The font of replies in a conversation.',
+		control: { kind: 'text', maxLength: 90, placeholder: 'Match interface' },
 		default: RESPONSE_FONT_MATCH,
 		appliesWhen: 'now',
 		keywords: [
 			'The typeface of the replies in a conversation. Match interface follows the interface font. Code keeps the code font.',
+			'Your device’s',
+			'Namzu’s own',
 			'font',
 			'typeface',
 			'reply',
@@ -1389,6 +1471,36 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 			'serif',
 			'reading',
 		],
+	},
+	{
+		id: 'transcript-detail',
+		key: 'transcriptDetail',
+		owner: 'desktop',
+		label: 'Transcript view',
+		description: 'How much of the work a conversation shows.',
+		control: {
+			kind: 'select',
+			options: [
+				{
+					value: 'answers',
+					label: 'Answers only',
+					help: 'The work and the thinking are folded away.',
+				},
+				{
+					value: 'commands',
+					label: 'Commands',
+					help: 'Work lines and commands, with output folded.',
+				},
+				{
+					value: 'everything',
+					label: 'Everything',
+					help: 'Output open, and the thinking shown.',
+				},
+			],
+		},
+		default: 'commands',
+		appliesWhen: 'now',
+		keywords: ['detail', 'thinking', 'output', 'tool calls', 'commands', 'focus', 'verbose'],
 	},
 	{
 		id: 'transcript-text-size',
@@ -1435,12 +1547,68 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		],
 	},
 	{
+		id: 'type-to-write',
+		key: 'typeToWrite',
+		owner: 'desktop',
+		label: 'Type anywhere to write a message',
+		description: 'With nothing else selected, what you type goes into the message box.',
+		control: toggle,
+		default: true,
+		appliesWhen: 'now',
+		keywords: ['keyboard', 'typing', 'focus', 'composer', 'start typing'],
+	},
+	{
+		id: 'open-files-in',
+		key: 'openFilesIn',
+		owner: 'desktop',
+		label: 'Open files in',
+		description: 'The editor that opens a file or a project folder.',
+		control: {
+			kind: 'select',
+			options: [
+				{ value: '', label: 'First found' },
+				{ value: 'vscode', label: 'VS Code' },
+				{ value: 'cursor', label: 'Cursor' },
+			],
+		},
+		default: '',
+		appliesWhen: 'now',
+		keywords: ['editor', 'ide', 'code', 'VS Code', 'Cursor'],
+	},
+	{
+		id: 'app-zoom',
+		key: 'appZoom',
+		owner: 'desktop',
+		label: 'Zoom',
+		description: 'Make everything in Namzu larger or smaller.',
+		control: { kind: 'number', min: APP_ZOOM_MIN, max: APP_ZOOM_MAX, unit: '%' },
+		default: 100,
+		appliesWhen: 'now',
+		keywords: ['accessibility', 'size', 'scale', 'larger', 'smaller', 'bigger', 'magnify'],
+	},
+	{
+		id: 'contrast',
+		key: 'contrast',
+		owner: 'desktop',
+		label: 'Contrast',
+		description: "Stronger lines and text, or follow your device's contrast setting.",
+		control: {
+			kind: 'select',
+			options: [
+				{ value: 'system', label: 'System' },
+				{ value: 'more', label: 'Increased' },
+			],
+		},
+		default: 'system',
+		appliesWhen: 'now',
+		keywords: ['accessibility', 'faint', 'borders', 'lines', 'legibility', 'high contrast'],
+	},
+	{
 		id: 'motion',
 		key: 'motion',
 		owner: 'desktop',
 		label: 'Motion',
-		description:
-			"Reduce animation in streaming responses and other parts of the interface. System follows your device's reduce-motion setting; Full keeps animation even when your device asks for less. The terminal app has its own switch under Terminal.",
+		description: "Less animation, or follow your device's reduce-motion setting.",
 		control: {
 			kind: 'select',
 			options: [
@@ -1466,8 +1634,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		key: 'lightCodeTheme',
 		owner: 'desktop',
 		label: 'Light code theme',
-		description:
-			'The colors of code in replies, diffs and file views while Namzu is light. The card below shows a sample.',
+		description: 'Code colors while Namzu is light, shown in the sample below.',
 		control: {
 			kind: 'select',
 			options: CODE_THEMES.map(({ value, label, help }) => ({ value, label, help })),
@@ -1492,8 +1659,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		key: 'darkCodeTheme',
 		owner: 'desktop',
 		label: 'Dark code theme',
-		description:
-			'The colors of code in replies, diffs and file views while Namzu is dark. The card below shows a sample.',
+		description: 'Code colors while Namzu is dark, shown in the sample below.',
 		control: {
 			kind: 'select',
 			options: CODE_THEMES.map(({ value, label, help }) => ({ value, label, help })),
@@ -1518,8 +1684,8 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		key: 'codeFont',
 		owner: 'desktop',
 		label: 'Code font',
-		description: "Use your own monospace font for code and the terminal. Empty keeps Namzu's own.",
-		control: { kind: 'text', maxLength: 80, placeholder: 'Default · Namzu’s own' },
+		description: "A monospace font for code and the terminal, or empty for Namzu's own.",
+		control: { kind: 'text', maxLength: 80, placeholder: 'Namzu’s own' },
 		default: '',
 		appliesWhen: 'now',
 		keywords: [
@@ -1545,6 +1711,10 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		appliesWhen: 'now',
 		keywords: [
 			'The size of text in code blocks, diffs, file views and the terminal.',
+			...Array.from(
+				{ length: CODE_FONT_SIZE_MAX - CODE_FONT_SIZE_MIN + 1 },
+				(_, index) => `${CODE_FONT_SIZE_MIN + index} px`,
+			),
 			'font size',
 			'text size',
 			'code',
@@ -1559,20 +1729,51 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		key: 'showConversationTabs',
 		owner: 'desktop',
 		label: 'Show conversation tabs',
-		description:
-			'A strip of tabs above the conversation, one for each open conversation. Off, the sidebar lists your conversations and the bar above shows the one you are in. Also in the View menu.',
+		description: 'Show a tab for each open conversation above the conversation.',
 		control: toggle,
 		default: false,
 		appliesWhen: 'now',
 		keywords: ['tabs', 'strip', 'bar', 'conversations', 'window', 'layout'],
 	},
 	{
+		id: 'spell-check',
+		key: 'spellCheck',
+		owner: 'desktop',
+		label: 'Spell check',
+		description: 'Underlines misspelled words as you type.',
+		control: toggle,
+		default: true,
+		appliesWhen: 'now',
+		keywords: ['spelling', 'spell', 'typo', 'underline', 'dictionary', 'suggestions'],
+	},
+	{
+		id: 'commit-instructions',
+		key: 'commitInstructions',
+		owner: 'desktop',
+		label: 'Commit instructions',
+		description: 'Followed when a commit message is written for you.',
+		control: { kind: 'text', maxLength: 4000 },
+		default: '',
+		appliesWhen: 'now',
+		keywords: ['git', 'commit', 'message', 'style', 'convention'],
+	},
+	{
+		id: 'draft-pull-requests',
+		key: 'createDraftPullRequests',
+		owner: 'desktop',
+		label: 'Create draft pull requests',
+		description: 'A pull request you create here is a draft unless you choose otherwise.',
+		control: toggle,
+		default: true,
+		appliesWhen: 'now',
+		keywords: ['git', 'pull request', 'pr', 'draft', 'github'],
+	},
+	{
 		id: 'confirm-move-conversation',
 		key: 'confirmMoveConversation',
 		owner: 'desktop',
 		label: 'Confirm before moving conversations',
-		description:
-			'Moving a conversation to another project first lists what stays behind. Off, it moves at once.',
+		description: 'Show what stays behind before a conversation moves to another project.',
 		control: toggle,
 		default: true,
 		appliesWhen: 'now',
@@ -1583,8 +1784,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		key: 'autoDismissPopups',
 		owner: 'desktop',
 		label: 'Auto-dismiss popups',
-		description:
-			"Close popup messages, such as 'Copied to clipboard', after a few seconds. When off, each one stays until you close it.",
+		description: "Close short notices, such as 'Copied to clipboard', after a few seconds.",
 		control: toggle,
 		default: true,
 		appliesWhen: 'now',
@@ -1606,8 +1806,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		key: 'virtualizeConversations',
 		owner: 'desktop',
 		label: 'Render long conversations lazily',
-		description:
-			'Speeds up long conversations by not rendering the messages that are off screen. Turn it off if something in a long conversation looks wrong.',
+		description: 'Leave messages off screen undrawn so long conversations stay fast.',
 		control: toggle,
 		default: true,
 		appliesWhen: 'now',
@@ -1691,6 +1890,18 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		keywords: ['update', 'background', 'badge'],
 	},
 	{
+		id: 'install-when-idle',
+		key: 'installUpdatesWhenIdle',
+		owner: 'desktop',
+		label: 'Update when the computer is idle',
+		description:
+			'After an hour without use, restart into a downloaded update, unless Namzu is busy or a message is unsent.',
+		control: toggle,
+		default: false,
+		appliesWhen: 'now',
+		keywords: ['update', 'restart', 'idle', 'inactive', 'automatic', 'unattended'],
+	},
+	{
 		id: 'engine-delivery',
 		owner: 'view',
 		label: 'Namzu engine',
@@ -1705,7 +1916,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		owner: 'desktop',
 		label: 'Keep the engine up to date',
 		description:
-			'Namzu fetches a newer engine in the background and starts it the next time a project opens. Off, only the engine this app was installed with runs.',
+			'Fetch newer engines in the background and use them the next time a project opens.',
 		control: toggle,
 		default: true,
 		appliesWhen: 'now',
@@ -1718,8 +1929,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		id: 'voice',
 		owner: 'view',
 		label: 'Read replies aloud',
-		description:
-			'Namzu reads replies aloud in your selected voice. The voice runs on this device, so nothing is sent away. Download, remove and options.',
+		description: 'Replies are read aloud by a voice that runs on this device.',
 		control: panel,
 		appliesWhen: 'now',
 		keywords: [
@@ -1738,8 +1948,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		id: 'voice-input',
 		owner: 'view',
 		label: 'Voice input',
-		description:
-			'Talk to Namzu in the language you choose. What you say is turned into text on this computer and never sent away as audio. Download, remove and microphone permission.',
+		description: 'What you say is turned into text on this computer and never sent as audio.',
 		control: panel,
 		appliesWhen: 'now',
 		keywords: [
@@ -1769,7 +1978,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		owner: 'view',
 		label: 'Data folders',
 		description:
-			'Logs, crash reports and the downloaded voice are safe to delete. The Namzu home folder holds your work, so keep it.',
+			'Logs, crash reports and the downloaded voice are safe to delete, but keep the Namzu home folder.',
 		control: panel,
 		appliesWhen: 'now',
 		keywords: [
@@ -1825,7 +2034,11 @@ export function catalogueAccepts(entry: CatalogueEntry, value: unknown): boolean
 		)
 	if (entry.control.kind === 'toggle') return typeof value === 'boolean'
 	if (entry.control.kind === 'select')
-		return entry.control.options.some((option) => option.value === value)
+		return (
+			entry.control.options.some((option) => option.value === value) ||
+			// A chosen sound file is not one of the listed values.
+			(entry.key === 'notificationSound' && customNoticeSound(value) !== undefined)
+		)
 	if (entry.control.kind === 'number')
 		return (
 			typeof value === 'number' &&
@@ -1846,7 +2059,9 @@ export function catalogueAccepts(entry: CatalogueEntry, value: unknown): boolean
 				storedFamily(value) !== undefined
 			)
 		// A device's own name, which may hold any mark; only control characters are refused.
-		if (entry.key === 'microphone') return !/\p{Cc}/u.test(value)
+		if (entry.key === 'microphone' || entry.key === 'speaker') return !/\p{Cc}/u.test(value)
+		// The person's own prose: any mark and line breaks, no other control character.
+		if (entry.key === 'commitInstructions') return !/(?![\t\n\r])\p{Cc}/u.test(value)
 		return value === '' || isSafeFontName(value)
 	}
 	return false

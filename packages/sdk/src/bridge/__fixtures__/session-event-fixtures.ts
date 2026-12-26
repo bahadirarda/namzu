@@ -213,6 +213,15 @@ export const SESSION_EVENT_FIXTURES: Record<SessionEvent['type'], () => SessionE
 		flushedRecords: 1,
 		droppedRecords: 0,
 	}),
+	tool_auto_review: () => ({
+		type: 'tool_auto_review',
+		sessionId: FIXTURE_SESSION_ID,
+		turnId: FIXTURE_TURN_ID,
+		toolUseId: 'tu_wire' as ToolUseId,
+		toolName: 'bash',
+		subject: 'npm test',
+		status: 'started',
+	}),
 	compaction_started: () => ({
 		type: 'compaction_started',
 		sessionId: FIXTURE_SESSION_ID,

@@ -19,13 +19,15 @@ vi.mock('../../termination.js', () => ({
 
 const exited = vi.hoisted(() => ({ resolve: () => {} }))
 const appExit = vi.hoisted(() => vi.fn())
+/** The App's close of its session, which outlasts its unmount; a test may hold it open. */
+const sessionClose = vi.hoisted(() => ({ current: Promise.resolve() }))
 const unmount = vi.hoisted(() => vi.fn(() => exited.resolve()))
 const render = vi.hoisted(() =>
 	vi.fn(
 		(element: {
 			props: {
 				onExitSummary?: (value: unknown) => void
-				terminationExit?: { current: (() => void) | null }
+				terminationExit?: { current: (() => Promise<void>) | null }
 			}
 		}) => {
 			const done = new Promise<void>((resolve) => {
@@ -38,6 +40,7 @@ const render = vi.hoisted(() =>
 					appExit()
 					onExitSummary?.({ conversationId: '6c43cf3e-5512-4678-9b77-179a4d4daed6' })
 					exited.resolve()
+					return sessionClose.current
 				}
 			}
 			return { waitUntilExit: () => done, unmount }
@@ -56,6 +59,7 @@ const { launchTui } = await import('../index.js')
 afterEach(() => {
 	vi.restoreAllMocks()
 	cleanups.splice(0)
+	sessionClose.current = Promise.resolve()
 	dispose.mockClear()
 	appExit.mockClear()
 	unmount.mockClear()
@@ -74,6 +78,26 @@ describe('launchTui on a termination signal', () => {
 		expect(write).toHaveBeenLastCalledWith(
 			'\nTo resume this conversation, run:\ncd /workspace && namzu resume 6c43cf3e-5512-4678-9b77-179a4d4daed6\n',
 		)
+	})
+
+	it('does not finish the signal step before the session has closed', async () => {
+		vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
+		let closeSession = () => {}
+		sessionClose.current = new Promise<void>((resolve) => {
+			closeSession = resolve
+		})
+		const launched = launchTui({ cwd: '/workspace', version: '0.0.0-test' })
+		let stepDone = false
+		const step = Promise.resolve(cleanups[0]?.('SIGTERM')).then(() => {
+			stepDone = true
+		})
+		// The screen is gone by now; the signal step still waits for the close.
+		await launched
+		await new Promise<void>((resolve) => setImmediate(resolve))
+		expect(stepDone).toBe(false)
+		closeSession()
+		await step
+		expect(stepDone).toBe(true)
 	})
 
 	it('writes nothing to a terminal that hung up', async () => {

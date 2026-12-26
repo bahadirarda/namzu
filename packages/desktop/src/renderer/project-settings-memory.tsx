@@ -22,7 +22,12 @@ import { useUnsavedWork } from './unsaved-work.js'
 import { useSavedMemories } from './use-memory-controls.js'
 import { useProjectSettings } from './use-project-settings.js'
 
-export function ProjectSettingsMemory({ projectId, openConversation, close }: ProjectSectionProps) {
+export function ProjectSettingsMemory({
+	projectId,
+	openConversation,
+	close,
+	track,
+}: ProjectSectionProps) {
 	const api = typeof window === 'undefined' ? undefined : window.namzu
 	const { settings } = useProjectSettings(projectId)
 	const memory = useSavedMemories(api, projectId, true)
@@ -64,14 +69,18 @@ export function ProjectSettingsMemory({ projectId, openConversation, close }: Pr
 	}, [api, projectId])
 
 	const shown = draft ?? instructions?.text ?? ''
-	const saveInstructions = async (over?: string) => {
+	/** False when the file does not hold what was typed. */
+	const saveInstructions = async (over?: string): Promise<boolean> => {
 		const submitted = draft
-		if (!api?.saveProjectInstructions || !instructions || submitted === undefined) return
+		if (!api?.saveProjectInstructions || !instructions || submitted === undefined) return true
 		// A changed file is decided with the buttons, not by leaving the field.
-		if (changed && over === undefined) return
-		if (submitted === instructions.text && !changed) return setDraft(undefined)
+		if (changed && over === undefined) return false
+		if (submitted === instructions.text && !changed) {
+			setDraft(undefined)
+			return true
+		}
 		// Kept on screen until it fits; the line under the field says so.
-		if (submitted.length > PROJECT_INSTRUCTIONS_LIMIT) return
+		if (submitted.length > PROJECT_INSTRUCTIONS_LIMIT) return false
 		try {
 			const outcome = await api.saveProjectInstructions(
 				projectId,
@@ -81,13 +90,18 @@ export function ProjectSettingsMemory({ projectId, openConversation, close }: Pr
 			const fresh = await api.projectInstructions?.(projectId)
 			setProblem(undefined)
 			setSaved(outcome === 'saved')
-			if (outcome === 'changed') return setChanged(fresh)
+			if (outcome === 'changed') {
+				setChanged(fresh)
+				return false
+			}
 			if (fresh) setInstructions(fresh)
 			setChanged(undefined)
 			// What was typed while this was saving is still to be saved.
 			setDraft((now) => (now === submitted ? undefined : now))
+			return true
 		} catch (error) {
 			setProblem(plainErrorText(error, 'save the project instructions'))
+			return false
 		}
 	}
 
@@ -123,6 +137,15 @@ export function ProjectSettingsMemory({ projectId, openConversation, close }: Pr
 				<textarea
 					className="settings-config-input project-settings-field"
 					aria-labelledby="pm-instructions"
+					// Leaving the field cannot save this one, so closing asks before it is dropped.
+					data-unsaved={
+						(draft !== undefined &&
+							draft !== instructions?.text &&
+							(changed !== undefined ||
+								problem !== undefined ||
+								draft.length > PROJECT_INSTRUCTIONS_LIMIT)) ||
+						undefined
+					}
 					value={shown}
 					disabled={!instructions || instructions.locked}
 					placeholder="For example: answer in short plain sentences"
@@ -130,7 +153,7 @@ export function ProjectSettingsMemory({ projectId, openConversation, close }: Pr
 						setSaved(false)
 						setDraft(event.target.value)
 					}}
-					onBlur={() => void saveInstructions()}
+					onBlur={() => track?.(saveInstructions())}
 				/>
 				<span className="project-settings-count">
 					{counterText(shown.length, PROJECT_INSTRUCTIONS_LIMIT)}
@@ -242,12 +265,14 @@ export function ProjectSettingsMemory({ projectId, openConversation, close }: Pr
 						aria-label="Tell Namzu what to change or remove"
 						placeholder="Tell Namzu what to change or remove"
 						value={ask}
+						data-unsaved={(ask.trim() !== '' && !asking) || undefined}
+						readOnly={asking}
 						maxLength={PROJECT_MEMORY_ASSIST_LIMIT}
 						disabled={gate.reason !== undefined}
 						title={gate.reason}
 						onChange={(event) => setAsk(event.target.value)}
 					/>
-					<Button type="submit" variant="outline" aria-label="Send" disabled={!gate.canSend}>
+					<Button type="submit" aria-label="Send" title={gate.reason} disabled={!gate.canSend}>
 						Send
 					</Button>
 				</form>

@@ -25,7 +25,12 @@ describe('parseUnifiedLimits', () => {
 		expect(parseUnifiedLimits(headers(real), NOW)).toEqual({
 			windows: [
 				{ label: '5-hour limit', usedFraction: 0.27, resetsAt: 1_800_003_600_000 },
-				{ label: 'Weekly · all models', usedFraction: 0.05, resetsAt: 1_800_200_000_000 },
+				{
+					label: 'Weekly · all models',
+					usedFraction: 0.05,
+					resetsAt: 1_800_200_000_000,
+					warning: true,
+				},
 			],
 			asOf: NOW,
 		})

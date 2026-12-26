@@ -4,7 +4,7 @@ import {
 	parseSessionLogLine,
 } from '../../session/log-hash.js'
 import type { SessionId, TurnId } from '../../types/ids/index.js'
-import type { Message } from '../../types/message/index.js'
+import type { Message, ToolMessage } from '../../types/message/index.js'
 import { persistedTokenUsage } from '../../types/session/checkpoint.js'
 import {
 	type RecordPointer,
@@ -18,7 +18,7 @@ import {
 	TurnInProgressError,
 	type TurnSettlement,
 } from '../../types/session/turn.js'
-import { generateRecordId } from '../../utils/id.js'
+import { generateMessageId, generateRecordId } from '../../utils/id.js'
 import { cloneJsonValue } from '../../utils/json-snapshot.js'
 import { STRUCTURED_RESULT_MAX_BYTES } from '../../utils/structured-result-json.js'
 import {
@@ -152,6 +152,13 @@ export interface AbandonTurnLogOptions {
 	 * abandoned turn's messages remain in the context, as they always have.
 	 */
 	readonly withdrawMessages?: boolean
+	/**
+	 * Results of the turn's calls that finished but that no message holds yet,
+	 * written as `message` records just before the turn closes. A dead writer's
+	 * turn takes no other record, so this is the one place they can be kept. A
+	 * paused turn is marked resumed first.
+	 */
+	readonly toolResults?: readonly ToolMessage[]
 }
 
 export interface ActiveTurnOptions {
@@ -747,6 +754,30 @@ export class SessionLogCore implements SessionLog {
 			const state = this.#stateFor(active, lease.fence)
 			if (state === 'running') {
 				throw new TurnInProgressError({ sessionId: this.sessionId, activeTurnId: turnId, state })
+			}
+			const results = options.toolResults ?? []
+			// A paused turn takes messages only once it is resumed.
+			const resumeFrom = active.paused ? active.pausedCheckpointId : undefined
+			if (results.length > 0 && resumeFrom !== undefined) {
+				await this.#write(lease, {
+					type: 'turn_resuming',
+					turnId,
+					fromCheckpointId: resumeFrom,
+				})
+			}
+			for (const content of active.paused && resumeFrom === undefined ? [] : results) {
+				try {
+					await this.#write(lease, {
+						type: 'message',
+						turnId,
+						messageId: generateMessageId(),
+						role: 'tool',
+						content,
+					})
+				} catch {
+					// A result that cannot be written stays unknown; the turn still closes.
+					break
+				}
 			}
 			return this.#write(
 				lease,

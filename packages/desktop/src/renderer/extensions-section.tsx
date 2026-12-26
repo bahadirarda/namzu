@@ -35,7 +35,6 @@ import {
 	stateWord,
 } from './extensions-model.js'
 import {
-	ADD_EXTENSION_EVENT,
 	ADD_REQUEST_EVENT,
 	ask,
 	openExtensionPage,
@@ -301,7 +300,7 @@ function ExtensionScreen({
 						<Row
 							id={`extension-${row.id}-unlock`}
 							label="Unlock"
-							description="Take the lock off with the administrator password. After that anyone can turn it off."
+							description="Take the lock off with the administrator password so anyone can turn it off."
 						>
 							<Button
 								variant="outline"
@@ -350,7 +349,7 @@ function ExtensionScreen({
 			<Row
 				id={`extension-${row.id}-model-key`}
 				label="Model API key"
-				description={`A key for a model, entered by hand. Nothing uses it in this version.${lockNote}`}
+				description={`A key for a model, entered by hand and not used by this version.${lockNote}`}
 			>
 				<Button variant="outline" size="sm" onClick={() => setPanel({ kind: 'key', id: row.id })}>
 					Set…
@@ -426,7 +425,7 @@ function ExtensionScreen({
 			<Row
 				id={`extension-${row.id}-remove`}
 				label={`Remove ${row.name}`}
-				description={`Takes it off this computer. You are asked before anything is deleted.${partOfPlugin(row)}${lockNote}`}
+				description={`Takes it off this computer after asking you.${partOfPlugin(row)}${lockNote}`}
 			>
 				<Button
 					variant="destructive-outline"
@@ -560,17 +559,14 @@ export function ExtensionsSection({
 	const addRef = useRef(add)
 	addRef.current = add
 	useEffect(() => {
-		const again = () => void addRef.current()
 		// A request from outside this page (a menu, or a file the system opened): taken once, by whichever page is mounted.
 		const opened = () => {
 			const kind = takeAddExtension()
 			if (kind) void addRef.current(kind === 'opened')
 		}
-		window.addEventListener(ADD_EXTENSION_EVENT, again)
 		window.addEventListener(ADD_REQUEST_EVENT, opened)
 		opened()
 		return () => {
-			window.removeEventListener(ADD_EXTENSION_EVENT, again)
 			window.removeEventListener(ADD_REQUEST_EVENT, opened)
 		}
 	}, [])

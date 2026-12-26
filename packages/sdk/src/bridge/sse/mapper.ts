@@ -40,6 +40,8 @@ const MAPPING: {
 } = {
 	// Internal cumulative admission ledger, not a public UI event.
 	tool_calls_admitted: null,
+	// What the turn is waiting on inside this runtime; the call's result says what was decided.
+	tool_auto_review: null,
 	hosted_tool: {
 		wire: 'hosted.tool',
 		transform: (e) => ({

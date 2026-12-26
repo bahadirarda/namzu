@@ -2,6 +2,7 @@ import { resolve as resolvePath } from 'node:path'
 
 import { CHARS_PER_TOKEN } from '../constants/limits.js'
 import { LOG_SECRET_PATTERNS } from '../constants/secret-patterns.js'
+import { isBehindQuestionReceipt } from '../runtime/query/behind-question.js'
 import type { Message } from '../types/message/index.js'
 import {
 	CARRY_MAX_SKILLS,
@@ -82,7 +83,7 @@ export function recordRestorable(
 		typeof call.input === 'object' && call.input !== null
 			? (call.input as Record<string, unknown>)
 			: undefined
-	if (!input) return
+	if (!input || isBehindQuestionReceipt(call.output)) return
 	if (call.toolName === 'skill') {
 		if (!call.success || typeof input.name !== 'string') return
 		// A cleared result is a placeholder, not the instructions.

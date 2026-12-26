@@ -117,13 +117,17 @@ const html = (_page: string, config = controls()) =>
 		.map((section) => renderToStaticMarkup(createElement(ConfigSettingsGroup, { section, config })))
 		.join('')
 
+/** What the closed drop-down of that name shows: its choices are drawn only once it is open. */
+const chosen = (markup: string, label: string) =>
+	new RegExp(`<button[^>]*aria-label="${label}"[^>]*><span[^>]*>([^<]*)</span>`).exec(markup)?.[1]
+
 describe('engine settings in the page', () => {
 	it('draws each control the engine describes, with a one-line description', () => {
 		const out = html('your-namzu')
 		expect(out).toContain('role="switch"')
 		expect(out).toContain('type="number"')
 		expect(out).toContain('value="7"')
-		expect(out).toContain('<select')
+		expect(chosen(out, 'Answer shape')).toBe('Default')
 		// Owner decision (2026-12-06): a long text is a summary with Edit, never an open box.
 		expect(out).not.toContain('<textarea')
 		expect(out).toContain('aria-label="Edit Permission rules"')
@@ -178,8 +182,9 @@ describe('engine settings in the page', () => {
 			],
 		}
 		const out = html('appearance', controls({ view: settings }))
-		expect(out).toContain('aria-label="About Label conversations by status"')
-		expect(out).toContain('hidden="">Shows unread conversations.</p>')
+		// Every sentence stays in view: no help button hides one.
+		expect(out).not.toContain('aria-label="About Label conversations by status"')
+		expect(out).toContain('<p>Shows unread conversations.</p>')
 		expect(out).toContain('<p>Controls your computer.</p>')
 		expect(out).toContain('<p>Needs approval.</p>')
 		expect(out).toContain('<p>A newer engine warning.</p>')
@@ -210,11 +215,14 @@ describe('engine settings in the page', () => {
 	})
 
 	it('words the confirmation from the engine sentence', () => {
-		expect(confirmationCopy('Mouse changes.')).toEqual({
+		expect(
+			confirmationCopy({ path: 'computer.mouse', value: true, message: 'Mouse changes.' }),
+		).toEqual({
 			title: 'Change this setting?',
 			description: 'Mouse changes.',
 			confirm: 'Change it',
 			cancel: 'Cancel',
+			tone: 'default',
 		})
 	})
 
@@ -617,7 +625,11 @@ describe('the real engine list, section by section', () => {
 			expect(headings('privacy')).toEqual(['History', 'Saved conversations', 'Traces'])
 			expect(headings('desktop')).toEqual([])
 			// The floating bar is drawn by the Desktop page, outside the engine's list.
-			expect(headings('capabilities')).toEqual(pageHeadings('capabilities'))
+			// The Namzu network is the terminal app's: its rows and so its heading are not drawn here.
+			expect(pageHeadings('capabilities')).toContain('Your Namzu network')
+			expect(headings('capabilities')).toEqual(
+				pageHeadings('capabilities').filter((heading) => heading !== 'Your Namzu network'),
+			)
 			expect(headings('computer-use')).toEqual(['App permissions', 'Models and diagnostics'])
 		},
 		SLOW_IMPORT_MS,
@@ -710,11 +722,19 @@ describe('the typed list and map rows, drawn from the real engine list', () => {
 				await drawReal('terminal', 'tui.workspacesPrefix'),
 				'newer.tui.workspacesPrefix',
 			)
-			expect(html).toContain('<select')
-			expect(html).toContain('Default · Ctrl+B')
-			expect(html).toContain('value="ctrl+space"')
+			expect(chosen(html, 'Workspace shortcut key')).toBe('Ctrl+B')
+			const { SETTING_DESCRIPTORS } = (await import(/* @vite-ignore */ CLI_DESCRIPTORS)) as {
+				SETTING_DESCRIPTORS: readonly {
+					path: string
+					control: { options?: readonly { value: string }[] }
+				}[]
+			}
+			const keys = SETTING_DESCRIPTORS.find(
+				(d) => d.path === 'tui.workspacesPrefix',
+			)?.control.options?.map((option) => option.value)
+			expect(keys).toContain('ctrl+space')
 			for (const refused of ['ctrl+c', 'ctrl+d', 'ctrl+z', 'ctrl+i', 'ctrl+m'])
-				expect(html).not.toContain(`value="${refused}"`)
+				expect(keys).not.toContain(refused)
 		},
 		SLOW_IMPORT_MS,
 	)
@@ -726,11 +746,18 @@ describe('the typed list and map rows, drawn from the real engine list', () => {
 				await drawReal('terminal', 'composerTriggers.builtin'),
 				'newer.composerTriggers.builtin',
 			)
-			expect(html.match(/<select/g)?.length).toBe(5)
-			for (const name of ['Hypermode', 'Workflow', 'Save as skill', 'Schedule', 'Maximum effort'])
-				expect(html).toContain(name)
-			expect(html.match(/\(default\)/g)?.length).toBe(5)
-			expect(html).toContain('Suggest (default)')
+			expect(html.match(/role="combobox"/g)?.length).toBe(5)
+			for (const [name, choice] of [
+				['Hypermode', 'Arm'],
+				['Workflow', 'Arm'],
+				['Save as skill', 'Arm'],
+				['Schedule', 'Suggest'],
+				['Maximum effort', 'Arm'],
+			] as const)
+				expect(chosen(html, name), name).toBe(choice)
+			expect(html).toContain(
+				'Default: Hypermode Arm, Workflow Arm, Save as skill Arm, Schedule Suggest, Maximum effort Arm.',
+			)
 		},
 		SLOW_IMPORT_MS,
 	)
@@ -755,7 +782,7 @@ describe('the typed list and map rows, drawn from the real engine list', () => {
 			const boxes = events.match(/type="checkbox"/g)?.length ?? 0
 			expect(boxes).toBeGreaterThan(40)
 			expect(events.match(/checked=""/g)?.length).toBe(boxes)
-			expect(events).toContain('Default · All events')
+			expect(events).toContain('Default: All events.')
 			expect(events).not.toContain('<textarea')
 			const secrets = row(page, 'telemetry.sessionExport.redactors')
 			expect(secrets).toContain('role="switch"')
@@ -971,7 +998,6 @@ describe('the model rows, drawn from the real engine list', () => {
 			])
 				expect(html).toContain(`aria-label="${name}"`)
 			expect(html).toContain('Two yes or no questions')
-			expect(html).toContain('One rating')
 			expect(html).toContain('seconds')
 			expect(html).toContain('disabled')
 			expect(html).not.toContain('<textarea')
@@ -995,7 +1021,7 @@ describe('the model rows, drawn from the real engine list', () => {
 			expect(html).toContain('value="anthropic/claude-sonnet-4-5"')
 			expect(html).toContain('value="openai/gpt-x"')
 			expect(html).toContain('value="2.5"')
-			expect(html).toContain('<option value="score" selected="">One rating</option>')
+			expect(chosen(html, 'How a task is sized')).toBe('One rating')
 			expect(html).toContain('Use the default for Models for automatic choice')
 		},
 		SLOW_IMPORT_MS,
@@ -1134,7 +1160,7 @@ describe('the permission and browser rows, drawn from the real engine list', () 
 			expect(html).toContain('bash &quot;git status *&quot;')
 			expect(html).toContain('read (every call)')
 			expect(html).toContain('aria-label="Answer for bash &quot;rm *&quot;"')
-			expect(html).toContain('<option value="deny" selected="">Deny</option>')
+			expect(chosen(html, 'Answer for bash &quot;rm \\*&quot;')).toBe('Deny')
 			expect(html).toContain('aria-label="Remove read (every call)"')
 			// Owner decision (2026-12-06): Add a rule opens a dialog; no fields sit in the page.
 			expect(html).toContain('>Add a rule<')
@@ -1189,11 +1215,12 @@ describe('the permission and browser rows, drawn from the real engine list', () 
 			)
 			expect(saved).toContain('https://example.com')
 			expect(saved).toContain('aria-label="Level for every other site"')
-			expect(saved).toContain('<option value="deny" selected="">Deny</option>')
+			expect(chosen(saved, 'Level for every other site')).toBe('Deny')
 			expect(saved).not.toContain('<textarea')
 			const bare = row(await drawSection('capabilities'), 'browser.sites')
 			expect(bare).toContain('Every other site')
-			expect(bare).toContain('Default · Ask')
+			// Not the same as an explicit Ask, so the default has its own words.
+			expect(chosen(bare, 'Level for every other site')).toBe('Ask, except in bypass mode')
 			expect(bare).toContain('>Add a site<')
 			expect(bare).not.toContain('aria-label="Add a site"')
 		},
@@ -1404,17 +1431,30 @@ describe('the machine name row', () => {
 		)
 	}
 
+	// This machine's name is the terminal app's here; a newer engine's row of the kind still draws.
+	const newer = (view: ConfigSettingsView): ConfigSettingsView => ({
+		...view,
+		descriptors: view.descriptors.map((d) => ({ ...d, path: `newer.${d.path}` })),
+		settings: view.settings.map((s) => ({ ...s, path: `newer.${s.path}` })),
+	})
+
+	it('draws nothing for the terminal app’s own machine name', () => {
+		expect(out(named)).not.toContain('value="quiet-harbor"')
+	})
+
 	it('shows the made-up name in the box while nothing is saved, with a Generate another action', () => {
-		const markup = out(named)
+		const markup = out(newer(named))
 		expect(markup).toContain('value="quiet-harbor"')
 		expect(markup).toContain('Generate another')
 	})
 
 	it('shows the saved name instead once the person has set one', () => {
-		const markup = out({
-			...named,
-			settings: [{ path: 'network.machineName', set: true, value: 'studio' }],
-		})
+		const markup = out(
+			newer({
+				...named,
+				settings: [{ path: 'network.machineName', set: true, value: 'studio' }],
+			}),
+		)
 		expect(markup).toContain('value="studio"')
 		expect(markup).not.toContain('value="quiet-harbor"')
 	})

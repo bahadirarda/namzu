@@ -5,7 +5,7 @@
  */
 
 import { setUserConfigValue } from '../config/user-config.js'
-import { reducedMotion, setReducedMotion } from './motion.js'
+import { chooseReducedMotion, reducedMotion } from './motion.js'
 import { explainFailure } from './plain-failure.js'
 import { THEME_NAMES, type ThemeSetting, parseThemeSetting, themeLabel } from './theme-palettes.js'
 import { setThemeSetting } from './theme-store.js'
@@ -36,7 +36,7 @@ export function saveTheme(setting: ThemeSetting, opts: WriteOptions = {}): strin
 
 /** Apply and save reduced motion. */
 export function saveReducedMotion(on: boolean, opts: WriteOptions = {}): string {
-	setReducedMotion(on)
+	chooseReducedMotion(on)
 	const saying = on
 		? 'Reduced motion is on: the working line and the composer stay still.'
 		: 'Reduced motion is off.'

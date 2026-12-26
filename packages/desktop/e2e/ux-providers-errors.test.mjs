@@ -193,7 +193,11 @@ flow(
 		await field.fill("two words");
 		await w.page.getByRole("button", { name: "Save key" }).click();
 		await expect(w.page.getByText("An API key has no spaces or line breaks.")).toBeVisible();
+		// What was typed would be dropped, so closing asks first.
 		await field.press("Escape");
+		const discard = w.page.getByRole("dialog", { name: "Discard your changes?" });
+		await expect(discard).toBeVisible();
+		await discard.getByRole("button", { name: "Discard", exact: true }).click();
 		await expect(w.page.getByLabel("OpenAI API key")).toHaveCount(0);
 		await expect(w.page.getByRole("button", { name: "Add an API key for OpenAI", exact: true })).toBeFocused();
 		assert.equal(existsSync(join(w.home, "api-keys.json")), false);
@@ -391,9 +395,8 @@ flow(
 		await sendText(w, "the provider is busy");
 		const line = w.page.locator(".working-wait");
 		await expect(line).toBeVisible({ timeout: T });
-		await expect(line).toContainText(
-			new RegExp(`Waiting for ${PROVIDER_NAME} to accept more requests… retrying in \\d+s · retry 1 of \\d+`),
-		);
+		// One sentence: who is in the way, which retry is next and when (its spaces do not break).
+		await expect(line).toContainText(new RegExp(`${PROVIDER_NAME} is busy · retry\\s1\\sof\\s\\d+\\sin\\s\\d+s`));
 		// The announced text does not change every second.
 		const announced = await line.locator(".transcript-visually-hidden").innerText();
 		assert.match(

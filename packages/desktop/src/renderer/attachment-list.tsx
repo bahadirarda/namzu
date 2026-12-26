@@ -5,6 +5,7 @@ import { AttachmentSessionContext, usePicture } from './attachment-picture.js'
 import { AttachmentTypeIcon } from './file-panel/file-icons.js'
 import { fileFormatLabel, splitFileName } from './file-panel/file-kind.js'
 import { LoaderCircleIcon, XIcon } from './icons.js'
+import { ImageAnnotator } from './image-annotator.js'
 import { ImageLightbox } from './image-lightbox.js'
 import { Button } from './ui/button.js'
 import './attachment-list.css'
@@ -121,6 +122,7 @@ function AttachmentItem({
 									: 'attachment-image'
 						}
 						aria-label={`Preview ${attachment.name}`}
+						title={attachment.notes}
 						onClick={(event) => onOpenPicture?.(attachment.id, event.currentTarget)}
 					>
 						<img src={shown} alt={attachment.name} />
@@ -223,6 +225,7 @@ export function AttachmentList({
 	label: name,
 	onOpen,
 	onRemove,
+	onReplace,
 	disabled = false,
 	fallbackFocus,
 	layout = 'chips',
@@ -235,6 +238,8 @@ export function AttachmentList({
 	label?: string
 	onOpen?: (id: string) => void
 	onRemove?: (id: string) => void
+	/** Saves a marked copy over a picture; given only for pictures not sent yet. */
+	onReplace?: (id: string, file: File, notes: string) => Promise<void>
 	disabled?: boolean
 	/** Where focus goes when the last chip is removed. */
 	fallbackFocus?: RefObject<HTMLElement | null>
@@ -246,6 +251,11 @@ export function AttachmentList({
 	const list = useRef<HTMLUListElement | null>(null)
 	const scroller = useRef<HTMLUListElement | null>(null)
 	const [lightbox, setLightbox] = useState<{ id: string; opener: HTMLElement } | null>(null)
+	const [annotating, setAnnotating] = useState<{
+		attachment: AttachmentView
+		url: string
+		opener: HTMLElement
+	} | null>(null)
 	// The row fades at the edge that still has more to show.
 	const [fade, setFade] = useState(false)
 	const [fadeStart, setFadeStart] = useState(false)
@@ -332,12 +342,35 @@ export function AttachmentList({
 		/>
 	)
 	const pictures = attachments.filter((a) => a.kind === 'image' && (a.preview || a.source))
-	const viewer = lightbox ? (
+	const viewer = annotating ? (
+		<ImageAnnotator
+			name={annotating.attachment.name}
+			url={annotating.url}
+			notes={annotating.attachment.notes}
+			onSave={(file, notes) =>
+				(onReplace as NonNullable<typeof onReplace>)(annotating.attachment.id, file, notes)
+			}
+			onClose={() => {
+				const { opener } = annotating
+				setAnnotating(null)
+				// A saved copy is a new chip: the composer takes the keyboard when the old one is gone.
+				requestAnimationFrame(() => (opener.isConnected ? opener : fallbackFocus?.current)?.focus())
+			}}
+		/>
+	) : lightbox ? (
 		<ImageLightbox
 			pictures={pictures}
 			startId={lightbox.id}
 			opener={lightbox.opener}
 			onClose={() => setLightbox(null)}
+			onAnnotate={
+				onReplace && !disabled
+					? (attachment, url) => {
+							setAnnotating({ attachment, url, opener: lightbox.opener })
+							setLightbox(null)
+						}
+					: undefined
+			}
 		/>
 	) : null
 	const label =
@@ -389,6 +422,13 @@ export function AttachmentList({
 			>
 				{ordered.map(renderItem)}
 			</ul>
+			{attachments
+				.filter((item) => item.notes)
+				.map((item) => (
+					<p key={item.id} className="attachment-notes">
+						{item.notes?.replace(/ \(x: [\d.]+%, y: [\d.]+%\)/g, '')}
+					</p>
+				))}
 			{viewer}
 		</div>
 	)

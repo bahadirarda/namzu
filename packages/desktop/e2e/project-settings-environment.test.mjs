@@ -61,7 +61,7 @@ test("project settings: usage, computer, folders, pause and restart", { timeout:
 			const dialog = page.locator("[data-project-settings]");
 			if (!(await dialog.isVisible())) {
 				await page.getByRole("button", { name: /^Open / }).first().click({ button: "right" });
-				await page.getByRole("menuitem", { name: "Project settings" }).click();
+				await page.getByRole("menuitem", { name: "Edit", exact: true }).click();
 				await expect(dialog).toBeVisible({ timeout: T });
 			}
 			const label = section.charAt(0).toUpperCase() + section.slice(1);

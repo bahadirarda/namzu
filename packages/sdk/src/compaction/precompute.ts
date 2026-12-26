@@ -212,10 +212,13 @@ export function resetPrecomputeStores(): void {
 
 /**
  * The context size, as a share of the window, at which a summary starts:
- * `1 - armFraction` of the window, or the trigger when that is lower.
+ * `1 - armFraction` of the window while the trigger is past that. A trigger at
+ * or below it (a percentage, or a summary window the person set) would leave no
+ * head start, so the summary then starts at `1 - armFraction` of the trigger.
  */
 export function armUsage(trigger: number, armFraction: number): number {
-	return Math.min(1 - armFraction, trigger)
+	const start = 1 - armFraction
+	return trigger > start ? start : trigger * start
 }
 
 /** The same message: the same object, or the same recorded id (an edit copies the object and keeps the id). */

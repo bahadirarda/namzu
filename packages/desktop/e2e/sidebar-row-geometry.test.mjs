@@ -301,8 +301,14 @@ test("on hover no action button covers the title, the project chip or the state 
 					checkNoOverlap(`${tag} ${index} ${appearance}`, m);
 					if (index === 0)
 						await picture(rows.nth(index), { path: join(SHOTS, `overlap-${tag.replace(" ", "-")}-${appearance}.png`) });
-					// The tooltip of each button covers no other control.
-					for (const action of m.actions) {
+					// A hovered row has the menu button and Archive. The menu button has no tooltip (its menu says what
+					// it does); the tooltip of every other button covers no other control.
+					assert.deepEqual(
+						m.actions.map((action) => action.label),
+						["More options", "Archive"],
+						`${tag} ${index} ${appearance}: the hovered row's buttons`,
+					);
+					for (const action of m.actions.filter((each) => each.label !== "More options")) {
 						await rows.nth(index).hover();
 						await rows.nth(index).locator(`.sidebar-thread-action[aria-label="${action.label}"]`).hover();
 						await expect(w.page.locator('[data-slot="tooltip-popup"][data-open]')).toBeVisible({ timeout: T });

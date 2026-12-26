@@ -28,6 +28,7 @@ import {
 	unreadableStateFile,
 	withStateFileLock,
 } from '../state/state-file.js'
+import { projectFolderOf } from '../worktrees/copy-registry.js'
 import { approvalFolderKey } from './project-approval.js'
 import type { McpServerSpec } from './servers.js'
 
@@ -82,14 +83,19 @@ export function pluginSwitchOf(server: {
 	]
 }
 
+/** A switch is the person's: a conversation copy uses the one of its project folder. */
+function switchFolderKey(folder: string): string {
+	return approvalFolderKey(projectFolderOf(folder))
+}
+
 function scopeKey(scope: McpSwitchScope): string {
 	if (scope.origin === 'your-config')
 		return scope.profile === undefined ? scope.origin : `profile:${scope.profile}`
 	if (scope.origin === 'plugin')
 		return scope.folder === undefined
 			? `plugin:${scope.pluginId}`
-			: `plugin:${scope.pluginId}@${approvalFolderKey(scope.folder)}${scope.record ? `#${scope.record}` : ''}`
-	const folder = `${scope.origin}:${approvalFolderKey(scope.folder)}`
+			: `plugin:${scope.pluginId}@${switchFolderKey(scope.folder)}${scope.record ? `#${scope.record}` : ''}`
+	const folder = `${scope.origin}:${switchFolderKey(scope.folder)}`
 	if (scope.origin !== 'this-project') return folder
 	const file = scope.file ? `#${scope.file}` : ''
 	return `${folder}${file}${scope.profile === undefined ? '' : `#profile:${scope.profile}`}`

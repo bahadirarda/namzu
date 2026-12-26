@@ -50,6 +50,7 @@ import {
 	listRecent,
 	loadResumableConversation,
 } from '../integrations/sessions/store.js'
+import { refuseConversationWithCheckout } from '../integrations/worktrees/conversation-checkout.js'
 
 import { FULL_CONVERSATION_ID, parseConversationId } from './conversation-id.js'
 
@@ -225,6 +226,7 @@ async function load(
 	}
 	let messages: readonly Message[]
 	try {
+		refuseConversationWithCheckout(sessions, sessionId)
 		messages = await loadResumableConversation(sessions, sessionId)
 	} catch (err) {
 		// Reading the transcript failed after the conversation was found. NOT

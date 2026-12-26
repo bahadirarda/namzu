@@ -24,6 +24,27 @@ export function liveFilesIn(prompt: string): { kind: LiveKind; path: string }[] 
 	}))
 }
 
+/**
+ * The message with each named path that `move` answers for written as that answer, and where a
+ * place in the message as it was is now.
+ */
+export function withMovedFiles(
+	prompt: string,
+	move: (path: string) => string | undefined,
+): { text: string; offset: (at: number) => number } {
+	const moves: { end: number; by: number }[] = []
+	const text = prompt.replace(LIVE_BLOCK, (block, _kind, path: string, start: number) => {
+		const moved = move(path)
+		if (moved === undefined) return block
+		moves.push({ end: start + block.length, by: moved.length - path.length })
+		return `${block.slice(0, block.length - path.length)}${moved}`
+	})
+	return {
+		text,
+		offset: (at) => moves.reduce((place, item) => (item.end <= at ? place + item.by : place), at),
+	}
+}
+
 /** The message with each named path as its last part only, for a place that shows one short line. */
 export function withShortFileNames(prompt: string): string {
 	return prompt.replace(LIVE_BLOCK, (_, _kind, path: string) => {

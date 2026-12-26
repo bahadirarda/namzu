@@ -35,6 +35,7 @@ import {
 	unreadableStateFile,
 	withStateFileLock,
 } from '../integrations/state/state-file.js'
+import { projectFolderOf } from '../integrations/worktrees/copy-registry.js'
 import { canonicalProjectPath } from '../permissions/canonical-project.js'
 
 const FILE_VERSION = 1
@@ -43,11 +44,13 @@ export function goalGateApprovalsPath(namzuHome: string): string {
 	return join(namzuHome, 'goal-gate-approvals.json')
 }
 
+/** The person's yes is for the project: a conversation copy of it does not ask again. */
 function folderKey(cwd: string): string {
+	const project = projectFolderOf(cwd)
 	try {
-		return canonicalProjectPath(cwd)
+		return canonicalProjectPath(project)
 	} catch {
-		return resolve(cwd)
+		return resolve(project)
 	}
 }
 

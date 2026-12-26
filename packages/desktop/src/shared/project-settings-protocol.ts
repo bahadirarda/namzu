@@ -195,3 +195,7 @@ export function projectMemoryAssistPrompt(instruction: string): string {
 	return `Please update project memory files. What to change: ${instruction.trim()}`
 }
 export const PROJECT_MEMORY_ASSIST_LIMIT = 2000
+
+/** What a paused project's `error` says: it was stopped on purpose, so no start of it failed. */
+export const PROJECT_PAUSED_ERROR =
+	'This project is paused. Resume it in Project settings, Advanced.'

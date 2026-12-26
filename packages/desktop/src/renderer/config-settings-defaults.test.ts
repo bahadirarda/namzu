@@ -10,6 +10,7 @@ import {
 import {
 	appliesLine,
 	configPlacement,
+	defaultChoices,
 	defaultHelper,
 	defaultLabel,
 	defaultToggle,
@@ -53,6 +54,10 @@ const page = (view: ConfigSettingsView) =>
 			renderToStaticMarkup(createElement(ConfigSettingsGroup, { section, config: controls(view) })),
 		)
 		.join('')
+
+/** What the closed drop-down of that name shows: its choices are drawn only once it is open. */
+const chosen = (markup: string, label: string) =>
+	new RegExp(`<button[^>]*aria-label="${label}"[^>]*><span[^>]*>([^<]*)</span>`).exec(markup)?.[1]
 
 describe('a default is read from its typed value', () => {
 	it('shows an unset switch as on when the typed default is on, whatever the words say', () => {
@@ -128,7 +133,7 @@ describe('a default is read from its typed value', () => {
 			defaultText: 'a one-shot run does not wait; a scheduled run waits 10 minutes',
 		}
 		expect(defaultHelper(sentence)).toBe(
-			'Default · a one-shot run does not wait; a scheduled run waits 10 minutes',
+			'Default: a one-shot run does not wait; a scheduled run waits 10 minutes.',
 		)
 		const typed: ConfigSettingDescriptor = { ...sentence, default: 600000, defaultText: undefined }
 		expect(defaultHelper(typed)).toBe('')
@@ -168,22 +173,31 @@ describe('a row says its default, its choice help and when a change applies', ()
 	}
 
 	it('draws options as words and keeps the saved value in the value attribute', () => {
-		const out = page(viewOf([select]))
-		expect(out).toContain('value="y"')
-		expect(out).toContain('>Plain Y<')
-		expect(out).toContain('Default · Plain X')
+		// Nothing saved: the closed box shows the default in words, and no value is sent for it.
+		expect(chosen(page(viewOf([select])), 'Pick one')).toBe('Plain X')
+		const saved = page(viewOf([select], [{ path: 'a.b', set: true, value: 'y' }]))
+		expect(chosen(saved, 'Pick one')).toBe('Plain Y')
+		expect(saved).toMatch(/<input[^>]*aria-hidden="true"[^>]*value="y"/)
+		// The list marks which choice is the default and keeps each one's help with it.
+		expect(
+			defaultChoices(select.control.kind === 'select' ? select.control.options : [], 'x', 'y'),
+		).toEqual([
+			{ value: '', label: 'Plain X', help: 'Does the X thing.', isDefault: true },
+			{ value: 'y', label: 'Plain Y', help: 'Does the Y thing.' },
+		])
 	})
 
 	it('adds the help of the chosen option, and no default or apply line the page says elsewhere', () => {
 		const out = page(viewOf([select]))
-		expect(out).toContain('Does the X thing.')
+		// A choice's help is in the open list, not a line under the row.
+		expect(out).not.toContain('Does the X thing.')
 		// The default is marked inside the list, and a row that applies to new conversations carries
 		// no sentence: the section note says it once.
 		expect(out).not.toContain('Default: Plain X.')
 		expect(out).not.toContain('Applies to new conversations')
 		expect(out).not.toContain('settings-row-status')
 		const chosen = page(viewOf([select], [{ path: 'a.b', set: true, value: 'y' }]))
-		expect(chosen).toContain('Does the Y thing.')
+		expect(chosen).not.toContain('Does the Y thing.')
 	})
 
 	it('draws an unset default-on switch as on', () => {

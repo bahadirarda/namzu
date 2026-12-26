@@ -14,6 +14,7 @@ import type {
 	WorkspaceRef,
 	WorktreeHookHost,
 } from '@namzu/sdk'
+import { onlyCopies } from '../worktrees/copied-files.js'
 import { type ManagedWorktrees, openManagedWorktrees } from '../worktrees/managed.js'
 
 const runFile = promisify(execFile)
@@ -245,6 +246,12 @@ export class DelegatedWorktreeDriver {
 			} catch {
 				// The child runs; nothing else changes.
 			}
+			// The local files and the setup command's work are there before the child starts. The
+			// person's uncommitted changes are not: a child's diff is its own work.
+			if (ref.meta.hookOwned !== true)
+				await (await this.open()).managed.prepare(ref.meta.worktreePath, {
+					full: true,
+				})
 			return ref
 		} catch (cause) {
 			// The sub-agent's result tells the model why it did not start; the person
@@ -258,8 +265,18 @@ export class DelegatedWorktreeDriver {
 		return (await this.open()).driver.branch(source, params)
 	}
 
+	/** A file the worktree was only given, still as given, is not the child's change. */
 	async inspect(ref: WorkspaceRef): Promise<WorkspaceInspection> {
-		return (await this.open()).driver.inspect(ref)
+		const { driver, managed } = await this.open()
+		const seen = await driver.inspect(ref)
+		if (!seen.exists || ref.meta.hookOwned === true) return seen
+		// Git says nothing of a local file it ignores, and the only copy of one is not removed.
+		if ((await onlyCopies(ref.meta.worktreePath)).length > 0) return { ...seen, isDirty: true }
+		if (!seen.isDirty) return seen
+		const files = await managed.filesIn(ref.meta.worktreePath).catch(() => undefined)
+		return files && files.changed.length === 0 && files.repositories.length === 0
+			? { ...seen, isDirty: false }
+			: seen
 	}
 
 	/**

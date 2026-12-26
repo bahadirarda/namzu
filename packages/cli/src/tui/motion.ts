@@ -1,7 +1,8 @@
 /**
  * Whether decoration may move: the working line's sweep and the stall tint,
  * and the composer's pulse. Off when the person asked for reduced motion
- * (`tui.reducedMotion`, or `/config motion on`) and wherever colour itself is
+ * (`tui.reducedMotion`, `/config motion on`, or, where they have said neither,
+ * the computer's own setting: `system-motion.ts`) and wherever colour itself is
  * refused (`NO_COLOR`, `FORCE_COLOR=0`, a dumb terminal).
  */
 
@@ -10,7 +11,19 @@ import { useSyncExternalStore } from 'react'
 let reduced = false
 const listeners = new Set<() => void>()
 
-/** Set from the config at launch and from `/config motion`. */
+let chosen = false
+
+/** `/config motion`: the person's own word, which nothing read later may change. */
+export function chooseReducedMotion(value: boolean): void {
+	chosen = true
+	setReducedMotion(value)
+}
+
+export function motionChosen(): boolean {
+	return chosen
+}
+
+/** Set from the config at launch, and from what the computer asks for. */
 export function setReducedMotion(value: boolean): void {
 	if (reduced === value) return
 	reduced = value

@@ -77,7 +77,13 @@ export async function checkPythonRuntime(
 		return { ok: false, reason: 'missing', detail: (error as Error).message }
 	}
 	const timeoutMs = options.timeoutMs ?? IMPORT_TIMEOUT_MS
-	const cwd = await mkdtemp(join(tmpdir(), 'namzu-pyhealth-'))
+	let cwd: string
+	try {
+		cwd = await mkdtemp(join(tmpdir(), 'namzu-pyhealth-'))
+	} catch (error) {
+		// A full disk: the check could not start, and its caller still gets an answer.
+		return { ok: false, reason: 'start', detail: (error as Error).message }
+	}
 	const started = Date.now()
 	try {
 		const result = await (options.runner ?? runProcess)(

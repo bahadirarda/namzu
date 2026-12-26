@@ -1,6 +1,11 @@
 import { SCREEN_GOES_TO_PROVIDER, alwaysAllowNote } from '../shared/computer-protocol.js'
-import { riskyCommand } from '../shared/conversation-allows.js'
-import { PERMISSION_FEEDBACK_MAX } from '../shared/permission-protocol.js'
+import {
+	COMMAND_TOOLS,
+	DELETE_TOOLS,
+	FILE_TOOLS,
+	riskyCommand,
+} from '../shared/conversation-allows.js'
+import { PERMISSION_FEEDBACK_MAX, pageWords } from '../shared/permission-protocol.js'
 import type {
 	PermissionPreview,
 	PermissionView,
@@ -58,17 +63,18 @@ export interface ApprovalCardModel {
 	screenMoment?: { app: string; browser?: true }
 	/** The question whether Namzu may use these applications in this conversation. */
 	appAccess?: { apps: string[]; browser?: true; look?: true }
+	/** The site a question about reading a page is about. */
+	site?: string
 	/** A change to one of the person's settings: its name and the old and new value in Settings' words. */
 	settingChange?: { setting: string; from: string; to: string }
 	/** The start of a workflow: what it is, its steps and limits, and the script behind a disclosure. */
 	workflow?: WorkflowReviewView
+	/** An act on a page in the browser: the card shows the page's own words for it. */
+	page?: true
 	/** Titles of the other calls of the same batch, which one answer covers. */
 	others: string[]
 }
 
-const FILE_TOOLS = new Set(['edit', 'write', 'multiedit'])
-const DELETE_TOOLS = new Set(['delete', 'delete_file', 'remove', 'remove_file'])
-const COMMAND_TOOLS = new Set(['bash', 'powershell', 'shell', 'run_command', 'exec'])
 const VALUE_MAX = 240
 /** The name of the tool an ordinary conversation uses to message a Pal. */
 export const PAL_MESSAGE_TOOL = 'send_pal_message'
@@ -103,6 +109,7 @@ export function baseName(path: string): string {
 
 /** What each tool does, as a verb phrase that completes "Waiting to ...". */
 const TOOL_VERBS: Readonly<Record<string, string>> = {
+	write_stdin: 'send input to a terminal',
 	web_fetch: 'read a web page',
 	web_search: 'search the web',
 	read: 'read a file',
@@ -126,6 +133,7 @@ const TOOL_VERBS: Readonly<Record<string, string>> = {
 	consult_advisor: 'ask an advisor',
 	update_goal: 'change the goal',
 	browser: 'use the browser',
+	browser_act: 'use the browser',
 	skill: 'use a skill',
 	computer_use: 'use your computer',
 }
@@ -288,12 +296,30 @@ export function buildApprovalCard(
 			others: [],
 		}
 	}
-	const [first, ...rest] = permission.calls
+	// Where every call is in the browser, the one that sends, deletes or pays is the one drawn.
+	const inBrowser = permission.calls.every((call) => /^browser(?:_act)?$/i.test(call.name))
+	const lasting = inBrowser ? permission.calls.find((call) => effectOf(call)) : undefined
+	const calls = lasting
+		? [lasting, ...permission.calls.filter((call) => call !== lasting)]
+		: permission.calls
+	const [first, ...rest] = calls
 	const others = rest.map((call) => cardTitle(call, palNames))
 	if (!first) {
 		return {
 			kind: 'other',
 			title: 'Allow this action?',
+			previewMissing: false,
+			entries: [],
+			destructive: false,
+			others,
+		}
+	}
+	// A page of a site nobody listed is asked about as that site.
+	if (first.site && permission.calls.every((call) => call.site === first.site)) {
+		return {
+			kind: 'other',
+			title: `Allow Namzu to use ${first.site}?`,
+			site: first.site,
 			previewMissing: false,
 			entries: [],
 			destructive: false,
@@ -432,6 +458,22 @@ export function buildApprovalCard(
 		}
 	}
 
+	// Typing into a command that already runs: which one, and exactly what, with line ends and
+	// control keys written out so none of them is hidden.
+	if (name === 'write_stdin' && typeof input?.chars === 'string') {
+		return {
+			kind: 'other',
+			title: 'Send input to the terminal?',
+			previewMissing: false,
+			entries: [
+				{ label: 'Terminal', value: typeof input.id === 'string' ? clip(input.id) : '' },
+				{ label: 'Input', value: JSON.stringify(input.chars) },
+			],
+			destructive,
+			others,
+		}
+	}
+
 	if (name === 'skill') {
 		const skill = typeof input?.name === 'string' ? input.name.trim() : ''
 		return {
@@ -440,6 +482,30 @@ export function buildApprovalCard(
 			previewMissing: false,
 			entries: [],
 			destructive: false,
+			others,
+		}
+	}
+
+	if (name === BROWSER_ACT) {
+		return {
+			kind: 'other',
+			title: `Allow Namzu to ${actPhrase(first)}?`,
+			page: true,
+			previewMissing: false,
+			entries: actEntries(first),
+			destructive,
+			others,
+		}
+	}
+
+	if (name === BROWSER) {
+		return {
+			kind: 'other',
+			title: `Allow Namzu to ${visitPhrase(first)}?`,
+			page: true,
+			previewMissing: false,
+			entries: visitEntries(first),
+			destructive,
 			others,
 		}
 	}
@@ -534,10 +600,168 @@ export function scriptFilePath(
 	return /[$%~]/.test(script.path) ? undefined : script.path
 }
 
+const BROWSER_ACT = 'browser_act'
+/** What an act that leaves a lasting mark does, as the call says it. */
+const EFFECT_WORDS: Readonly<Record<string, string>> = {
+	send: 'send something to',
+	delete: 'delete something on',
+	pay: 'make a payment on',
+}
+const ACT_WORDS: Readonly<Record<string, string>> = {
+	click: 'click on',
+	type: 'type text into',
+	fill_form: 'fill in fields on',
+	upload: 'upload a file to',
+	drag: 'drag on',
+}
+const BROWSER = 'browser'
+/** The actions of `browser` that only read what the page holds. */
+const READ_ACTIONS: ReadonlySet<string> = new Set([
+	'snapshot',
+	'screenshot',
+	'wait_for',
+	'value',
+	'read_console',
+	'read_network',
+])
+
+/** What a `browser` call does to a tab, where its title does not already say it. */
+const MOVE_WORDS: Readonly<Record<string, string>> = {
+	back: 'Go back',
+	forward: 'Go forward',
+	reload: 'Reload the page',
+	resize: 'Resize the page',
+	scroll: 'Scroll',
+	list: 'List the tabs',
+	select: 'Switch to a tab',
+	close: 'Close a tab',
+	new: 'Open a new tab',
+}
+
+/** "navigate to https://shop.example": what a `browser` call does, and where if that is known. */
+function visitPhrase(call: Call): string {
+	const input = record(call.input) ? call.input : {}
+	const action = typeof input.action === 'string' ? input.action : ''
+	const address = typeof input.url === 'string' ? input.url : undefined
+	const site = pageWords(address ? originOf(address) : input.origin, 300) ?? call.browser?.site
+	if (!site) return 'use the browser'
+	if (action === 'navigate' || action === 'reload') return `navigate to ${site}`
+	if (READ_ACTIONS.has(action)) return `read page content on ${site}`
+	return `${address ? 'navigate to' : 'access'} ${site}`
+}
+
+function visitEntries(call: Call): { label: string; value: string }[] {
+	const input = record(call.input) ? call.input : {}
+	const word = input.action === 'tabs' ? input.op : input.action
+	return typeof word === 'string' && Object.hasOwn(MOVE_WORDS, word)
+		? [{ label: 'Action', value: MOVE_WORDS[word] as string }]
+		: []
+}
+
+function originOf(address: string): string {
+	try {
+		const url = new URL(address)
+		return url.origin === 'null' ? address : url.origin
+	} catch {
+		return address
+	}
+}
+
+const ELEMENT_WORDS: Readonly<Record<string, string>> = {
+	button: 'Button',
+	link: 'Link',
+	field: 'Field',
+	checkbox: 'Checkbox',
+	radio: 'Option',
+	list: 'List',
+	item: 'Item',
+}
+
+const effectOf = (call: Call): string | undefined =>
+	record(call.input) &&
+	typeof call.input.effect === 'string' &&
+	Object.hasOwn(EFFECT_WORDS, call.input.effect)
+		? call.input.effect
+		: undefined
+
+/** Where the act is: the page as the engine read it, else the origin the call names. */
+function actSite(call: Call): string {
+	const named = record(call.input) ? call.input.origin : undefined
+	return call.browser?.site ?? pageWords(named, 300) ?? 'this page'
+}
+
+/** "send something to https://shop.example": what will happen and where. */
+function actPhrase(call: Call): string {
+	const effect = effectOf(call)
+	const action = record(call.input) ? call.input.action : undefined
+	const right = record(call.input) && call.input.button === 'right'
+	const words = effect
+		? EFFECT_WORDS[effect]
+		: action === 'click' && right
+			? 'right-click on'
+			: typeof action === 'string'
+				? ACT_WORDS[action]
+				: undefined
+	return `${words ?? 'act on'} ${actSite(call)}`
+}
+
+/** The page's own words, marked as quoted so they never read as ours: no mark inside ends it. */
+const quotedWords = (words: string): string =>
+	`\u201c${words.replace(/["\u201c\u201d\u201e\u201f\u00ab\u00bb\uff02]/g, "'")}\u201d`
+
+/** What a field holds is the page's, quoted; "hidden" and "empty" are Namzu's own words. */
+const fieldValue = (field: { value?: string; hidden?: true }): string =>
+	field.hidden ? 'hidden' : field.value ? quotedWords(field.value) : 'empty'
+
+function fieldLine(field: { name?: string; value?: string; hidden?: true }): string {
+	const value = fieldValue(field)
+	return field.name ? `${quotedWords(field.name)}: ${value}` : value
+}
+
+/** What the card of an act says: the control, what goes into it, and what is sent. */
+function actEntries(call: Call): { label: string; value: string }[] {
+	const input = record(call.input) ? call.input : {}
+	const page = call.browser
+	const action = typeof input.action === 'string' ? input.action : ''
+	const entries: { label: string; value: string }[] = []
+	const add = (label: string, value: string | undefined) => {
+		if (value) entries.push({ label, value })
+	}
+	const element = page?.element
+	if (element) {
+		const name = element.name ? quotedWords(element.name) : 'with no name'
+		add(ELEMENT_WORDS[element.kind] ?? 'Item', name)
+	}
+	// Where the page could not be asked, a press is said by the words the call finds it with.
+	if (!element && action === 'click') {
+		const target = pageWords(input.name ?? input.text, 80)
+		if (target) add(ELEMENT_WORDS[String(input.role)] ?? 'Item', quotedWords(target))
+	}
+	const first = page?.fields?.[0]
+	const written = first ? fieldValue(first) : undefined
+	const lines = page?.fields?.map(fieldLine).join('\n')
+	if (action === 'type') add('Text', first ? written : pageWords(input.text, 200))
+	else if (action === 'fill_form') add('Fill in', lines)
+	else if (action === 'select') add('Choose', written)
+	else if (action === 'press') add('Key', pageWords(input.key, 40))
+	else if (action === 'upload' && typeof input.path === 'string')
+		add('File', pageWords(baseName(input.path), 120))
+	else if (action === 'dialog') {
+		add('Page says', page?.message ? quotedWords(page.message) : undefined)
+		add('Answer', input.accept === true ? 'OK' : 'Cancel')
+		add('Text', pageWords(input.promptText, 200))
+	}
+	add('Sends', page?.sends?.map(fieldLine).join('\n'))
+	add('To', page?.destination)
+	return entries
+}
+
 /** One-line title for a call that is only mentioned, not drawn. */
 function cardTitle(call: Call, palNames?: ReadonlyMap<string, string>): string {
 	const name = call.name.toLowerCase()
 	if (name === PAL_MESSAGE_TOOL) return palMessageTitle(call, palNames)
+	if (name === BROWSER_ACT) return sentenceCase(actPhrase(call))
+	if (name === BROWSER) return sentenceCase(visitPhrase(call))
 	if (call.settingChange) return `Change ${call.settingChange.setting}`
 	const path = pathOf(call)
 	if (FILE_TOOLS.has(name) && path)
@@ -847,7 +1071,8 @@ export function approvalFlags(
 	if (model.screenMoment || model.appAccess) return []
 	const flags: string[] = []
 	if (model.unread) flags.push(UNREAD_COMMAND_NOTE)
-	if (permission.calls.some((call) => call.alwaysAsk === true))
+	// Not said of a site: that card offers to stop asking.
+	if (permission.calls.some((call) => call.alwaysAsk === true && call.site === undefined))
 		flags.push('Namzu asks about this every time, whatever you allowed before.')
 	const paths = permission.calls.flatMap((call) => {
 		const path = pathOf(call)
@@ -862,7 +1087,10 @@ export function approvalFlags(
 		if (elevatedCommand(model.command)) flags.push('Runs as administrator.')
 		if (riskyCommand(model.command)) flags.push('Looks like it deletes or overwrites files.')
 		else if (model.destructive) flags.push(approvalWarning(model))
-	} else if (model.kind === 'other' && model.destructive) flags.push(approvalWarning(model))
+	}
+	// An act on a page is said in its title; a general warning adds nothing to it.
+	else if (model.kind === 'other' && model.destructive && !model.page)
+		flags.push(approvalWarning(model))
 	// A command in any other call of the request is judged the same way, so a harmless first call
 	// does not hide the one behind it.
 	for (const call of permission.calls) {
@@ -926,7 +1154,22 @@ export function approvalDetails(
 		if (call.settingChange) {
 			return calls.length > 1 ? { title: cardTitle(call, palNames), entries } : { entries }
 		}
-		if (record(input)) {
+		// An act on a page is said on the card in words; what is left is where, and which file.
+		if (call.name.toLowerCase() === BROWSER) {
+			const value = record(input) ? (input.url ?? call.browser?.address ?? input.origin) : undefined
+			if (typeof value === 'string') entries.push({ label: 'Address', value: clip(value) })
+		} else if (call.name.toLowerCase() === BROWSER_ACT) {
+			const address = call.browser?.address ?? actSite(call)
+			// Where one answer covers several acts, each says what it is on and what it sends.
+			if (calls.length > 1) entries.push(...actEntries(call))
+			entries.push({ label: 'Address', value: address })
+			const path = record(input) && input.action === 'upload' ? input.path : undefined
+			if (typeof path === 'string') {
+				const short = entries.findIndex((entry) => entry.label === 'File')
+				if (short >= 0) entries.splice(short, 1)
+				entries.push({ label: 'File', value: clip(path) })
+			}
+		} else if (record(input)) {
 			// A command's own line, its label and its time limit are on the card already (or mean nothing to a person).
 			const ofCommand = typeof input.command === 'string'
 			for (const [key, value] of Object.entries(input).slice(0, 12)) {

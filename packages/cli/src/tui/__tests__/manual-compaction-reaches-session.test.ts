@@ -13,7 +13,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { type Message, createAssistantMessage, createUserMessage, generateTurnId } from '@namzu/sdk'
+import {
+	type Message,
+	createAssistantMessage,
+	createUserMessage,
+	generateTurnId,
+	mcpJsonSchemaToZod,
+} from '@namzu/sdk'
 
 import { removeTempDir } from '../../__fixtures__/temp-dir.js'
 import type { Preferences } from '../../integrations/providers/index.js'
@@ -34,13 +40,15 @@ vi.mock('../../integrations/subagents/runtime.js', () => ({
 		agentTool: {
 			name: 'Agent',
 			description: 'stub',
-			inputSchema: { type: 'object', properties: {} },
+			// A compaction renders the session's tools, so the stubs carry real schemas.
+			inputSchema: mcpJsonSchemaToZod({ type: 'object', properties: {} }),
 			execute: async () => ({ success: true, output: '' }),
 		},
 		waitForTaskTool: {
 			name: 'wait_for_task',
 			description: 'stub',
-			inputSchema: { type: 'object', properties: {} },
+			// A compaction renders the session's tools, so the stubs carry real schemas.
+			inputSchema: mcpJsonSchemaToZod({ type: 'object', properties: {} }),
 			execute: async () => ({ success: true, output: '' }),
 		},
 		allowedAgentIds: [],

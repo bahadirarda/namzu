@@ -148,7 +148,9 @@ describe('the preview', () => {
 			async (_request: unknown, _signal?: AbortSignal, _session?: string) => 'Add two lines',
 		)
 		const commit = createProjectCommit({ isTrusted: trusted, suggest })
-		const preview = await commit.preview(dir, ['a.txt', '.env', 'server.pem'], 's1')
+		const preview = await commit.preview(dir, ['a.txt', '.env', 'server.pem'], 's1', {
+			others: true,
+		})
 		expect(preview.files.map((f) => f.path)).toEqual(['a.txt'])
 		expect(preview.skippedSecrets).toBe(2)
 		// The preview asks no model: a blank message is written by the commit.
@@ -178,11 +180,12 @@ describe('the preview', () => {
 		writeFileSync(join(dir, 'namzu.config.local.json'), '{"quiet":true}\n')
 		const suggest = vi.fn(async (_request: unknown) => 'Add a line')
 		const commit = createProjectCommit({ isTrusted: trusted, suggest })
-		const preview = await commit.preview(dir, [
-			'a.txt',
-			'.namzu/settings.local.json',
-			'namzu.config.local.json',
-		])
+		const preview = await commit.preview(
+			dir,
+			['a.txt', '.namzu/settings.local.json', 'namzu.config.local.json'],
+			undefined,
+			{ others: true },
+		)
 		expect(preview.files.map((f) => f.path)).toEqual(['a.txt'])
 		expect(preview.skippedLocalSettings).toBe(2)
 		expect(preview.skippedSecrets).toBe(0)
@@ -213,7 +216,7 @@ describe('the preview', () => {
 		writeFileSync(join(dir, 'a.txt'), `${'line\n'.repeat(5000)}`)
 		const suggest = vi.fn(async (_request: { diff: string }) => 'Grow a')
 		const commit = createProjectCommit({ isTrusted: trusted, suggest })
-		const preview = await commit.preview(dir, ['a.txt'])
+		const preview = await commit.preview(dir, ['a.txt'], undefined, { others: true })
 		await commit.commit(dir, {
 			paths: ['a.txt'],
 			message: '',

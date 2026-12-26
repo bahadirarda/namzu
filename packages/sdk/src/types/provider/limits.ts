@@ -14,6 +14,10 @@ export interface ProviderLimitWindow {
 	resetsAt?: number
 	/** The vendor refused requests because this window is used up. */
 	rejected?: boolean
+	/** The vendor says the use is past one of its warning thresholds; requests are still served. */
+	warning?: boolean
+	/** The highest of the vendor's warning thresholds the use has passed, 0 to 1. */
+	surpassedThreshold?: number
 }
 
 /** Money or credit the vendor reports for the account or key. */

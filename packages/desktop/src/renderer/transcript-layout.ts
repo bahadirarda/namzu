@@ -11,6 +11,7 @@ import {
 	type ToolTranscriptState,
 	isWorkflowTool,
 } from './tool-transcript-presentation.js'
+import { baseName } from './turn-changes.js'
 
 export interface TranscriptSegment {
 	user: TimelineEntry[]
@@ -239,6 +240,14 @@ function categoryPhrase(
 	return live ? counted(count, doing, doingMany) : counted(count, done, doneMany)
 }
 
+/** The words for one file, named where a count would stand: "edited config.ts". */
+const NAMED_FILE: Partial<Record<RunCategory, [done: string, doing: string]>> = {
+	read: ['read', 'reading'],
+	edit: ['edited', 'editing'],
+	create: ['created', 'creating'],
+	write: ['wrote', 'writing'],
+}
+
 /** The words for actions the person said No to. */
 export function declinedPhrase(count: number): string {
 	return count === 1 ? 'declined an action' : `declined ${count} actions`
@@ -313,32 +322,33 @@ export function actionRunLabel(
 			counts.set(category, seen.size)
 		} else counts.set(category, (counts.get(category) ?? 0) + 1)
 	}
-	let phrases = [...counts].map(([category, count]) =>
-		category === 'delegation' && count === 1 && delegation
-			? delegation.charAt(0).toLowerCase() + delegation.slice(1)
-			: categoryPhrase(category, count, live, skillNames),
-	)
-	// Many kinds of step stay one short line: the first three, then how many actions the rest were.
-	// `full` lists them all.
-	if (!full && phrases.length > 3) {
+	let phrases = [...counts].map(([category, count]) => {
+		if (category === 'delegation' && count === 1 && delegation)
+			return delegation.charAt(0).toLowerCase() + delegation.slice(1)
+		const named = NAMED_FILE[category]
+		const [only] = subjects.get(category) ?? []
+		return named && count === 1 && only
+			? `${named[live ? 1 : 0]} ${baseName(only)}`
+			: categoryPhrase(category, count, live, skillNames)
+	})
+	// Up to four kinds of step are all said. Past that the line stays short: the first three, then how
+	// many actions the rest were. `full` lists them all.
+	if (!full && phrases.length > 4) {
 		const rest = [...counts.values()].slice(3).reduce((total, count) => total + count, 0)
 		phrases = [
 			...phrases.slice(0, 3),
 			rest === 1 ? 'and 1 more action' : `and ${rest} more actions`,
 		]
 	}
-	// A folded run must not read as all done when some of it failed.
+	// A folded run must not read as all done when some of it failed. The count is the header's own
+	// (`turnAttention`), so a label and a header never disagree; it stands in brackets behind what ran.
+	if (failures && phrases.length)
+		phrases[phrases.length - 1] = `${phrases[phrases.length - 1]} (${failures} failed)`
 	if (declined) phrases.push(declinedPhrase(declined))
 	if (skipped) phrases.push(skipped === 1 ? 'skipped an action' : `skipped ${skipped} actions`)
-	// The count is the header's own (`turnAttention`), so a label and a header never disagree.
-	if (failures)
-		phrases.push(
-			phrases.length
-				? `${failures} failed`
-				: failures === 1
-					? '1 action failed'
-					: `${failures} actions failed`,
-		)
+	// With nothing that ran to stand behind, the failures are the line.
+	if (failures && !counts.size)
+		phrases.push(failures === 1 ? '1 action failed' : `${failures} actions failed`)
 	const text = phrases.join(', ')
 	return text.charAt(0).toUpperCase() + text.slice(1)
 }
@@ -370,17 +380,35 @@ export function actionRunKind(actions: RunAction[]): ActionKind {
 	return best
 }
 
-/** Entries of one turn split at narration: each run of consecutive actions, and each other entry alone. */
+/**
+ * Entries of one turn split at narration: each run of consecutive actions, and each other entry alone.
+ * A thought does not end a run: where thoughts are shown, one between two actions stands in their run,
+ * and one before the first action joins the run it leads into.
+ */
 export function splitActivity(
 	entries: TimelineEntry[],
 ): ({ run: TimelineEntry[] } | { entry: TimelineEntry })[] {
 	const parts: ({ run: TimelineEntry[] } | { entry: TimelineEntry })[] = []
+	let thoughts: TimelineEntry[] = []
+	const alone = () => {
+		for (const thought of thoughts) parts.push({ entry: thought })
+		thoughts = []
+	}
 	for (const entry of entries) {
 		const last = parts.at(-1)
-		if (entry.kind !== 'tool') parts.push({ entry })
-		else if (last && 'run' in last) last.run.push(entry)
-		else parts.push({ run: [entry] })
+		if (entry.kind === 'reasoning') {
+			if (last && 'run' in last) last.run.push(entry)
+			else thoughts.push(entry)
+		} else if (entry.kind !== 'tool') {
+			alone()
+			parts.push({ entry })
+		} else if (last && 'run' in last) last.run.push(entry)
+		else {
+			parts.push({ run: [...thoughts, entry] })
+			thoughts = []
+		}
 	}
+	alone()
 	return parts
 }
 
@@ -389,7 +417,12 @@ export function splitActivity(
  * before the person spoke again. Keeping the task list and loading a tool are bookkeeping, so a
  * message followed only by those is still the answer.
  */
-function progressNotes(thread: ThreadState, entries: TimelineEntry[]): Set<TimelineEntry> {
+function progressNotes(
+	thread: ThreadState,
+	entries: TimelineEntry[],
+	/** Whether a thought after a message makes it a note, as an action does. */
+	thoughtsFollow = true,
+): Set<TimelineEntry> {
 	const notes = new Set<TimelineEntry>()
 	let followed = false
 	for (let index = entries.length - 1; index >= 0; index--) {
@@ -399,7 +432,7 @@ function progressNotes(thread: ThreadState, entries: TimelineEntry[]): Set<Timel
 			if (message?.role === 'user') followed = false
 			else if (followed || message?.phase === 'commentary') notes.add(entry)
 		} else if (entry.kind === 'reasoning') {
-			if (thread.reasoning[entry.id]?.text.trim()) followed = true
+			if (thoughtsFollow && thread.reasoning[entry.id]?.text.trim()) followed = true
 		} else if (entry.kind === 'tool') {
 			const tool = thread.tools[entry.id]
 			// A card stands beside the reply; it does not turn the words before it into a note.
@@ -433,7 +466,14 @@ function isCardTool(tool: ThreadState['tools'][string]): boolean {
  * A turn as the screen reads it: what the model wrote stays where it wrote it, and each run of its
  * steps between two messages is one group of work.
  */
-export function transcriptTurns(thread: ThreadState): TranscriptTurn[] {
+export function transcriptTurns(
+	thread: ThreadState,
+	/**
+	 * The notes written on the way go into the work they were written in, so only the reply is in
+	 * view. The last thing the model wrote in a turn always stays out.
+	 */
+	{ foldNotes = false }: { foldNotes?: boolean } = {},
+): TranscriptTurn[] {
 	const groups = new Map<number, TimelineEntry[]>()
 	for (const entry of thread.timeline) {
 		const entries = groups.get(entry.turn) ?? []
@@ -442,6 +482,18 @@ export function transcriptTurns(thread: ThreadState): TranscriptTurn[] {
 	}
 	const built = [...groups].map(([turn, entries]) => {
 		const notes = progressNotes(thread, entries)
+		const folds = foldNotes ? progressNotes(thread, entries, false) : undefined
+		if (folds) {
+			const said = [...entries]
+				.reverse()
+				.find(
+					(entry) =>
+						entry.kind === 'message' &&
+						thread.messages[entry.index]?.role === 'assistant' &&
+						Boolean(thread.messages[entry.index]?.text.trim()),
+				)
+			if (said) folds.delete(said)
+		}
 		// The first call that keeps the task list is where the plan is drawn; the later ones show nothing.
 		const planAt = entries.find((entry) => isTaskEntry(thread, entry))
 		const segments: TranscriptSegment[] = []
@@ -464,7 +516,11 @@ export function transcriptTurns(thread: ThreadState): TranscriptTurn[] {
 			}
 			if (entry.kind === 'message') {
 				const message = thread.messages[entry.index]
-				if (message?.text.trim() || message?.attachments?.length) answer.push(entry)
+				if (!message?.text.trim() && !message?.attachments?.length) continue
+				if (folds?.has(entry)) {
+					if (answer.length) append()
+					activity.push(entry)
+				} else answer.push(entry)
 				continue
 			}
 			if (entry.kind === 'shortened') {

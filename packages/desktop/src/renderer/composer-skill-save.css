@@ -4,8 +4,8 @@
 .skill-save-description {
 	margin: 0;
 	color: var(--muted-foreground);
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 	overflow-wrap: anywhere;
 }
 .approval-card > .skill-save-file {
@@ -30,8 +30,8 @@
 	flex-direction: column;
 	gap: 4px;
 	color: var(--warning-foreground);
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 }
 .approval-card > .skill-save-targets {
 	display: flex;
@@ -59,8 +59,8 @@
 }
 .skill-save-note {
 	color: var(--muted-foreground);
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 	overflow-wrap: anywhere;
 }
 .skill-save-note[data-tone="warn"] {

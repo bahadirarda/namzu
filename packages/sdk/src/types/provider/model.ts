@@ -1,3 +1,10 @@
+/**
+ * How a model's service says the model is meant to use tools: calling each one
+ * itself (`direct`), writing programs that call them as well (`code_mode`), or
+ * through programs only (`code_mode_only`).
+ */
+export type ModelToolMode = 'direct' | 'code_mode' | 'code_mode_only'
+
 /** A kind of input a model is known to accept. */
 export type ModelInputModality = 'text' | 'image' | 'document'
 

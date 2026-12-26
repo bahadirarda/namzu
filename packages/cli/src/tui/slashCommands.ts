@@ -22,6 +22,7 @@ import {
 	apiKeyLogoutWord,
 } from '../integrations/providers/connections.js'
 import { ALL_PROVIDER_IDS } from '../integrations/providers/registry.js'
+import { effortUnknownText } from '../integrations/providers/session-effort.js'
 import { DEFAULT_SPEND_DAYS, MAX_SPEND_DAYS } from '../integrations/spend/day.js'
 import { namzuHomePath } from '../integrations/state/home.js'
 import type { AttachedAgentHook } from '../integrations/subagents/agent-hooks.js'
@@ -304,6 +305,8 @@ export type SlashAction =
 	| { kind: 'restore'; turn?: number }
 	/** Open the rewind picker: restore the files and/or the conversation to an earlier prompt. */
 	| { kind: 'rewind' }
+	/** The calls auto mode refused, to approve one retry of. */
+	| { kind: 'denied-calls' }
 	/** Let the file tools reach another directory for the rest of the session. */
 	| { kind: 'add-dir'; path: string }
 	/**
@@ -544,6 +547,8 @@ export interface SlashContext {
 	readonly reasoningEffort: {
 		readonly current: () => ReasoningEffort | undefined
 		readonly levels: readonly ReasoningEffort[] | undefined
+		/** The sentence for levels that are not known; reading it asks for them again. */
+		readonly unknown?: () => string
 	}
 	/**
 	 * Current or latest turn spend, or `null` before the first usage report.
@@ -664,6 +669,11 @@ export interface SlashCommand {
 	/** An alias that gives way to a command or skill of the person's own with its name. */
 	readonly yields?: true
 	/**
+	 * It ends the session, the sign-in or a paused reply, and the menu's first row is
+	 * what Enter runs: how often it was used never puts it there.
+	 */
+	readonly explicitSelection?: true
+	/**
 	 * Whether the dropdown lists the command right now, read from the session's
 	 * state each time the menu is built. When it answers false the command is
 	 * left out of the menu only: typing it still runs it, and `/help` still
@@ -716,6 +726,10 @@ export function listedCommands(
  * (`/`, `/me`, `/mo…` — slash + a partial name, no space yet). Returns []
  * once a space is typed (the user has moved on to arguments) or the value
  * isn't a slash command, so the dropdown only shows while picking a name.
+ *
+ * With `uses` (how often each name was used lately) the matches the person
+ * uses more come first; names used equally keep their order, and an exact
+ * name is still first.
  */
 export function matchSlashCommands(
 	value: string,
@@ -731,6 +745,8 @@ export function matchSlashCommands(
 	builtins: readonly SlashCommand[] = CLI_LOCAL_COMMANDS,
 	/** The session state `listedWhen` reads; without it every command is listed. */
 	listing?: SlashContext,
+	/** How often each command or skill was used lately, by name. */
+	uses?: ReadonlyMap<string, number>,
 ): SlashCommand[] {
 	const m = /^\/([\p{L}\p{M}\w:-]*(?: [\p{L}\p{M}\w-]*)?)$/u.exec(value)
 	if (!m) return []
@@ -746,26 +762,52 @@ export function matchSlashCommands(
 	)
 	if (findSlashCommand(unlisted, typed)) return []
 
-	const own: SlashCommand[] = userCommands.map((c) => ({
-		name: c.name,
-		description: c.problem
-			? `Unavailable: ${c.problem}`
-			: c.argumentHint
-				? `${c.argumentHint} ${c.description}`
-				: c.description,
-		action: () => ({ kind: 'none' }) as const,
-	}))
+	// A file that cannot run has no uses of its own, whatever ran under its name.
+	const broken = new Set<SlashCommand>()
+	const own: SlashCommand[] = userCommands.map((c) => {
+		const row: SlashCommand = {
+			name: c.name,
+			description: c.problem
+				? `Unavailable: ${c.problem}`
+				: c.argumentHint
+					? `${c.argumentHint} ${c.description}`
+					: c.description,
+			action: () => ({ kind: 'none' }) as const,
+		}
+		if (c.problem) broken.add(row)
+		return row
+	})
 
-	const matches = [
+	const listed = [
 		...listedCommands(builtins, listing).filter((command) => command.discoverable !== false),
 		...own,
 	].filter((command) => foldForSearch(command.name).startsWith(prefix))
+	const matches = uses && uses.size > 0 ? byUse(listed, uses, broken) : listed
 	if (prefix.length === 0) return matches
-	const exactMatch = findSlashCommand(matches, typed)
+	// Looked up before the sort: how often a name was used never changes which one was typed.
+	const exactMatch = findSlashCommand(listed, typed)
 	if (!exactMatch) return matches
 	const exact = matches.indexOf(exactMatch)
 	if (exact === 0) return matches
 	return [exactMatch, ...matches.slice(0, exact), ...matches.slice(exact + 1)]
+}
+
+/** The more used first, the rest as they were; see `explicitSelection` for the first row. */
+function byUse(
+	commands: readonly SlashCommand[],
+	uses: ReadonlyMap<string, number>,
+	unused: ReadonlySet<SlashCommand>,
+): SlashCommand[] {
+	const count = (command: SlashCommand): number =>
+		unused.has(command) ? 0 : (uses.get(command.name) ?? 0)
+	const sorted = [...commands].sort((a, b) => count(b) - count(a))
+	// By name: a file of the same name, listed beside the command, runs the command.
+	const guarded = new Set(commands.filter((c) => c.explicitSelection).map((c) => c.name))
+	const first = sorted[0]
+	if (!first || !guarded.has(first.name) || first.name === commands[0]?.name) return sorted
+	const next = sorted.findIndex((command) => !guarded.has(command.name))
+	if (next > 0) sorted.unshift(...sorted.splice(next, 1))
+	return sorted
 }
 
 /** A registry command whose name a CLI-local one already answers to. */
@@ -1628,6 +1670,7 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 		name: 'exit',
 		modelRun: 'never',
 		immediate: true,
+		explicitSelection: true,
 		description: 'Exit namzu.',
 		action: () => ({ kind: 'exit' }),
 	},
@@ -1635,6 +1678,7 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 		name: 'quit',
 		discoverable: false,
 		yields: true,
+		explicitSelection: true,
 		modelRun: 'never',
 		immediate: true,
 		description: 'Exit namzu.',
@@ -2004,6 +2048,7 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 		argumentSpec: {},
 		modelRun: 'confirm',
 		immediate: true,
+		explicitSelection: true,
 		description: 'Close a paused or stopped reply without resuming it.',
 		help: { usage: ['/abandon [reason]'] },
 		action: (_ctx, args) => ({
@@ -2071,6 +2116,7 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 			choices: ['all', ...ALL_PROVIDER_IDS.map(apiKeyLogoutWord).filter(apiKeyLogoutTarget)],
 		},
 		modelRun: 'never',
+		explicitSelection: true,
 		help: { usage: ['/logout [claude|codex|gemini|all]'] },
 		description: 'Remove a Namzu-owned credential: /logout [claude|codex|gemini|<provider>|all].',
 		action: (_ctx, args) => {
@@ -2516,6 +2562,19 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 		},
 	},
 	{
+		name: 'approve',
+		modelRun: 'never',
+		immediate: true,
+		description: 'Approve one retry of a call auto mode refused.',
+		help: {
+			usage: ['/approve'],
+			details: [
+				'Lists the calls auto mode refused in this conversation. Picking one approves one retry of exactly that call; auto mode still checks it, and rules still apply.',
+			],
+		},
+		action: (ctx) => deniedCallsReply(ctx),
+	},
+	{
 		name: 'permissions',
 		argumentSpec: {
 			choices: [...PERMISSION_MODE_NAMES, 'details', 'rules', 'add', 'remove', 'denied', 'dirs'],
@@ -2536,7 +2595,7 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 				'/permissions dirs',
 			],
 			details: [
-				'Rules are listed with the file they come from. Add and remove change the local project file and update later calls in this conversation. Other permission layers and sandbox restrictions still apply. denied lists calls auto mode refused in this conversation; dirs lists the folders the file tools can reach.',
+				'Rules are listed with the file they come from. Add and remove change the local project file and update later calls in this conversation. Other permission layers and sandbox restrictions still apply. denied lists calls auto mode refused in this conversation, to approve one retry of one (also /approve); dirs lists the folders the file tools can reach.',
 				'Choose a preset in the menu, or use a typed mode:',
 				...PERMISSION_MODE_NAMES.map((name) => {
 					const mode = permissionModeFromName(name) as PermissionMode
@@ -2547,6 +2606,7 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 		},
 		action: (ctx, args) => {
 			if (args.length === 0) return { kind: 'permission-mode-picker' }
+			if (args[0]?.toLowerCase() === 'denied') return deniedCallsReply(ctx)
 			const rulesReply = permissionRulesReply(ctx, args)
 			if (rulesReply !== undefined) return { kind: 'message', role: 'system', content: rulesReply }
 			const mode = args.length === 1 ? args[0]?.toLowerCase() : undefined
@@ -2604,7 +2664,7 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 		help: {
 			usage: ['/effort [level|default] [hypermode on|off]'],
 			details: [
-				'Run /effort to see the levels supported by the selected model and usable fallbacks. Changes affect future replies in this conversation.',
+				'Run /effort to see the levels supported by the selected model and usable fallbacks. A fallback whose levels are not known is sent no level. Changes affect future replies in this conversation.',
 				'Hypermode is an option of the effort, for any level and for this conversation only: /effort high hypermode on, or /effort hypermode off to leave the level as it is. It is never saved by this command; the hypermode value in the config file is what starts new conversations in it. It needs dynamic workflows to be on in Settings.',
 			],
 		},
@@ -2623,7 +2683,7 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 					return {
 						kind: 'message',
 						role: 'system',
-						content: `${ctx.modelSummary ?? 'This model'} has no reasoning levels to choose from.`,
+						content: unknownEffort(ctx),
 					}
 				}
 				return { kind: 'reasoning-effort-picker' }
@@ -2662,7 +2722,7 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 				return {
 					kind: 'message',
 					role: 'system',
-					content: `Reasoning was not changed: ${ctx.modelSummary ?? 'this model'} has no reasoning levels to choose from. It keeps the provider default.`,
+					content: `Reasoning was not changed. ${unknownEffort(ctx)}`,
 				}
 			}
 			const effort = offered.find((level) => level === token)
@@ -2819,6 +2879,11 @@ function speedAction(tier: 'fast' | 'ultrafast', args: readonly string[]): Slash
 	if (choice === 'on') return { kind: 'fast-mode', tier, on: true }
 	if (choice === 'off') return { kind: 'fast-mode', tier, on: false }
 	return { kind: 'message', role: 'system', content: `Usage: /${tier} [on|off]` }
+}
+
+/** Not known is not none: an empty menu is the only answer that says a model has no levels. */
+function unknownEffort(ctx: SlashContext): string {
+	return ctx.reasoningEffort.unknown?.() ?? effortUnknownText(ctx.modelSummary, undefined)
 }
 
 /** `/hypermode [on|off]`, and its deprecated `/orchestrate` alias. */
@@ -3282,7 +3347,8 @@ export function contextCleanupLines(
 	if (details) {
 		const pct = (fraction: number) => `${Math.round(fraction * 100)}%`
 		lines.push(`Strategy: ${compaction.strategy}`)
-		if (compaction.strategy === 'salience') {
+		// A summary point at or under the soft target leaves nothing to shorten before it.
+		if (compaction.strategy === 'salience' && compaction.softTarget < compaction.triggerThreshold) {
 			lines.push(
 				`Older, less useful content is shortened from ${pct(compaction.softTarget)} of the window; older history is summarised at ${pct(compaction.triggerThreshold)}.`,
 			)
@@ -3692,7 +3758,15 @@ function applyRuleEdit(
 	}
 }
 
-/** The answer to `/permissions rules|add|remove|denied|dirs`; undefined for anything else. */
+/** `/approve` and `/permissions denied`: the picker, or that there is nothing to pick. */
+function deniedCallsReply(ctx: SlashContext): SlashAction {
+	const rows = ctx.recentDenials?.() ?? []
+	return rows.length > 0
+		? { kind: 'denied-calls' }
+		: { kind: 'message', role: 'system', content: renderRecentDenials(rows) }
+}
+
+/** The answer to `/permissions rules|add|remove|dirs`; undefined for anything else. */
 function permissionRulesReply(ctx: SlashContext, args: readonly string[]): string | undefined {
 	const word = args[0]?.toLowerCase()
 	if (word === 'rules') {
@@ -3746,7 +3820,6 @@ function permissionRulesReply(ctx: SlashContext, args: readonly string[]): strin
 		const gone = `Removed ${rule} from the answers held for this conversation; that applies to later calls.`
 		return edit.missing === true ? gone : `${edit.message} ${gone}`
 	}
-	if (word === 'denied') return renderRecentDenials(ctx.recentDenials?.())
 	if (word === 'dirs') {
 		const added = ctx.directories?.() ?? []
 		return [

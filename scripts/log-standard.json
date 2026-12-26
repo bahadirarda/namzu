@@ -10,6 +10,12 @@
 	"namespacedAttributeKeyExcludes": [],
 	"consoleAllowlist": [
 		{
+			"file": "packages/desktop/src/renderer/index.tsx",
+			"symbol": "console.error",
+			"count": 1,
+			"reason": "the window has no Logger: its console is how the app's diagnostic log hears it (observeRendererConsole), and this line carries only the type of an error a boundary caught, never its message."
+		},
+		{
 			"file": "packages/telemetry/src/provider.ts",
 			"symbol": "console.error",
 			"count": 1,

@@ -1,10 +1,23 @@
-import type { spawn } from 'node:child_process'
+import type { ChildProcess, spawn } from 'node:child_process'
 import { closeSync, mkdirSync, openSync, writeSync } from 'node:fs'
 import { join as joinPath } from 'node:path'
 
 import { SANDBOX_KILL_GRACE_MS } from '../../constants/sandbox/index.js'
+import { afterExitDrain, ignoreError, keepDraining } from '../../process/exit-drain.js'
 import { isSignalablePid, killTree } from '../../process/kill-tree.js'
-import { describeSpawnFailure, spawnHostShell } from '../../tools/command-shell.js'
+import {
+	PTY_SPECIFIER,
+	type PtyLoader,
+	TerminalUnavailableError,
+	loadPty,
+} from '../../sandbox/terminal.js'
+import {
+	describeSpawnFailure,
+	hostShellRun,
+	hostTerminalSpawn,
+	spawnHostShell,
+	takeHeldHostOutput,
+} from '../../tools/command-shell.js'
 import { scrubInheritedEnv } from '../../tools/env-scrub.js'
 import { createHostOutputDecoder } from '../../tools/host-output.js'
 import { currentPowerShell, wrapPowerShellScript } from '../../tools/powershell-shell.js'
@@ -16,6 +29,7 @@ import {
 import type {
 	BackgroundJobOutputWaitOptions,
 	BackgroundJobOutputWaitResult,
+	TerminalCommand,
 } from '../../types/job/index.js'
 import type { MonitorWebSocketTarget } from '../../types/tool/index.js'
 import { subscribeToAbort } from '../../utils/abort.js'
@@ -29,6 +43,7 @@ import {
 	expiryNotice,
 	tooMuchOutputNotice,
 } from './monitor-stream.js'
+import { TerminalCommandChild, isControlOnlyInput, terminalMode } from './terminal-command.js'
 import { connectWebSocketSource, webSocketJobCommand } from './websocket-source.js'
 
 /**
@@ -358,7 +373,9 @@ export interface StartJobParams {
 
 export interface BackgroundJobRegistryConfig {
 	/**
-	 * Refused past this many LIVE jobs for one owner.
+	 * A new job is refused past this many LIVE jobs for one owner. A command a
+	 * call is already waiting on, moved to the background, is not: it is counted,
+	 * so it can take the owner past the number.
 	 *
 	 * Per owner rather than global: one turn spawning a hundred watchers must
 	 * not be able to refuse a different turn its first.
@@ -372,9 +389,50 @@ export interface BackgroundJobRegistryConfig {
 	readonly maxOutputWaitersPerOwner?: number
 	/** Concurrent output observers across the registry; default 256. */
 	readonly maxOutputWaiters?: number
+	/**
+	 * The host's pseudo-terminal binding (`node-pty`). With it, a command can be
+	 * run in a terminal and written into; without it, stdin stays closed. Not
+	 * used on Windows.
+	 */
+	readonly ptyLoader?: PtyLoader
 }
 
 const DEFAULT_MAX_JOBS_PER_OWNER = 8
+
+/** How much of a terminal's unread output is kept from its start. */
+const UNREAD_HEAD_CHARS = 64 * 1024
+
+/** The longest line a terminal that reads whole lines takes; past it the rest is dropped. */
+const MAX_LINE_BYTES = process.platform === 'linux' ? 4095 : 1023
+
+/** Ctrl-D. */
+const END_OF_INPUT = String.fromCharCode(4)
+/** Ctrl-C, Ctrl-U, Ctrl-Z and Ctrl-\, which each throw the unfinished line away. */
+const LINE_DISCARDED = String.fromCharCode(3, 21, 26, 28)
+/** Delete, which takes the last character back. */
+const ERASE = String.fromCharCode(127)
+
+/** The length of the unfinished line once `typed` has been added to `held` bytes of it. */
+function lineLength(held: number, typed: string): number {
+	let bytes = held
+	for (const character of typed) {
+		if (LINE_DISCARDED.includes(character)) bytes = 0
+		else if (character === ERASE) bytes = Math.max(0, bytes - 1)
+		else bytes += Buffer.byteLength(character)
+	}
+	return bytes
+}
+/**
+ * Marks the start of a job as a move: the process already runs, for a call that
+ * waits on it. The count of live jobs does not refuse it, because refusing would
+ * stop that command for what other jobs are doing.
+ */
+const MOVED = Symbol('moved')
+type MovedJobParams = StartJobParams & {
+	readonly [MOVED]?: true
+	/** When the process started, for one whose run the host's spawner did not record. */
+	readonly startedAt?: number
+}
 const DEFAULT_MAX_OUTPUT_BYTES = 1024 * 1024
 const MAX_CHANNEL_CHUNKS = 4096
 const MAX_WAIT_RESULT_BYTES = 32 * 1024
@@ -412,11 +470,14 @@ function outputTail(text: string, maxBytes: number): { text: string; omitted: nu
 
 /** A start that would exceed a declared bound. */
 export class BackgroundJobLimitError extends Error {
-	readonly details: { owner: string; limit: number }
+	readonly details: { owner: string; limit: number; running?: number }
 
-	constructor(details: { owner: string; limit: number }) {
+	constructor(details: { owner: string; limit: number; running?: number }) {
+		// Commands moved here can take an owner past the number; one kill is then not enough.
 		super(
-			`Owner ${details.owner} already has ${details.limit} running background jobs; kill one before starting another.`,
+			details.running !== undefined && details.running > details.limit
+				? `Owner ${details.owner} already has ${details.running} running background jobs; another can start once fewer than ${details.limit} are running.`
+				: `Owner ${details.owner} already has ${details.limit} running background jobs; kill one before starting another.`,
 		)
 		this.name = 'BackgroundJobLimitError'
 		this.details = details
@@ -440,6 +501,18 @@ export class UnknownBackgroundJobError extends Error {
  * owner drives it through {@link ExternalJobChild.write} and
  * {@link ExternalJobChild.end}.
  */
+/** Input a job was not given, and why. */
+export class JobInputRefusedError extends Error {
+	override readonly name = 'JobInputRefusedError'
+
+	constructor(
+		readonly reason: 'ended' | 'closed' | 'hidden' | 'unchecked' | 'lines' | 'long',
+		message: string,
+	) {
+		super(message)
+	}
+}
+
 class ExternalJobChild implements JobChild {
 	readonly pid = undefined
 	private readonly data = {
@@ -500,6 +573,12 @@ interface JobEntry {
 	terminateProcess?: (signal?: NodeJS.Signals) => Promise<void>
 	terminationAttempt?: Promise<void>
 	killRequested?: boolean
+	/** The process was started with its stderr going where its stdout goes. */
+	mergedStreams?: true
+	/** The command's own process has exited; its record closes a moment later. */
+	commandOver?: boolean
+	/** The job has ended: what still arrives on its pipes is not the job's and is dropped. */
+	over?: boolean
 	closedResult?: { code: number | null; signal: NodeJS.Signals | null }
 	finalize?: (code: number | null, signal: NodeJS.Signals | null) => void
 	/** Retained tail. */
@@ -514,6 +593,14 @@ interface JobEntry {
 	started: Promise<{ readonly error?: string }>
 	/** Present for a monitor. */
 	monitor?: MonitorState
+	/** Present for a command in a terminal, which input can be written into. */
+	terminal?: TerminalCommandChild
+	/** Where the model's next look at new output starts. */
+	unreadFrom?: number
+	/** The first of that new output, kept past the tail's cap so a long answer keeps its start. */
+	unreadHead?: string
+	/** Bytes typed into a line the terminal has not been given the end of. */
+	lineBytes?: number
 }
 
 interface MonitorState {
@@ -528,26 +615,14 @@ interface MonitorState {
 	sealed?: boolean
 }
 
-/** Whether any process of the group led by `pid` is still alive. */
-function groupAlive(pid: number | undefined): boolean {
-	if (!isSignalablePid(pid) || process.platform === 'win32') return false
-	try {
-		process.kill(-pid, 0)
-		return true
-	} catch {
-		return false
-	}
-}
-
 /**
- * The same probe for a status read: a group that exists but is not ours to
- * signal (EPERM) is there. The close handler keeps {@link groupAlive}, which
- * must not wait on a group it can never see end.
+ * Whether any process of the group led by `pid` is still there, for a status
+ * read: a group that exists but is not ours to signal (EPERM) is there.
  *
- * Not proof the group is still the job's: between the group ending and the
+ * Not proof the group is still the job's: between the command's exit and the
  * record closing, a recycled pid that leads a new group would read as alive.
- * The close handler polls every {@link GROUP_POLL_MS}, so the window is
- * that small.
+ * The record closes a short wait after that exit (`process/exit-drain.ts`), so
+ * the window is that small.
  */
 function groupPresent(pid: number): boolean {
 	if (!isSignalablePid(pid)) return false
@@ -558,8 +633,6 @@ function groupPresent(pid: number): boolean {
 		return (error as NodeJS.ErrnoException).code === 'EPERM'
 	}
 }
-
-const GROUP_POLL_MS = 250
 
 /** Longest `lastOutputLine` kept on a job record. */
 export const LAST_OUTPUT_LINE_MAX = 160
@@ -624,6 +697,8 @@ export class BackgroundJobRegistry {
 	private readonly exitListeners = new Set<(job: BackgroundJob) => void>()
 	private readonly monitorListeners = new Set<(event: MonitorEvent) => void>()
 	private outputWaiters = 0
+	/** Terminals a call still waits on, by owner: they count against the job cap. */
+	private readonly waitingTerminals = new Map<string, number>()
 	private readonly outputWaitersByOwner = new Map<string, number>()
 	private readonly foreground = new Map<string, ForegroundEntry>()
 	private readonly foregroundListeners = new Set<(owner: string) => void>()
@@ -845,9 +920,9 @@ export class BackgroundJobRegistry {
 		readonly description?: string
 		readonly outputDirectory?: string
 	}): BackgroundExternalJob {
-		const running = this.list(params.owner).filter((job) => job.status === 'running')
-		if (running.length >= this.maxJobs) {
-			throw new BackgroundJobLimitError({ owner: params.owner, limit: this.maxJobs })
+		const running = this.runningFor(params.owner)
+		if (running >= this.maxJobs) {
+			throw new BackgroundJobLimitError({ owner: params.owner, limit: this.maxJobs, running })
 		}
 		const child = new ExternalJobChild()
 		const stops = new Set<() => void>()
@@ -894,12 +969,12 @@ export class BackgroundJobRegistry {
 	}
 
 	start(params: StartJobParams): BackgroundJob {
-		const running = this.list(params.owner).filter((job) => job.status === 'running')
-		if (running.length >= this.maxJobs) {
+		const running = this.runningFor(params.owner)
+		if (running >= this.maxJobs && (params as MovedJobParams)[MOVED] !== true) {
 			// Refused, not queued. A queue would accept the call and start the
 			// work minutes later against a turn that has since ended — the model
 			// would be told its job is running and poll an id that does nothing.
-			throw new BackgroundJobLimitError({ owner: params.owner, limit: this.maxJobs })
+			throw new BackgroundJobLimitError({ owner: params.owner, limit: this.maxJobs, running })
 		}
 
 		const id = createBackgroundJobId((candidate) => this.jobs.has(candidate))
@@ -968,6 +1043,9 @@ export class BackgroundJobRegistry {
 					),
 				}
 		const child = started.child
+		// A command moved here from a call that was waiting on it: its time counts
+		// from its own start, and it may have had one pipe for both streams.
+		const earlier = params.hostOutput ? hostShellRun(child) : undefined
 		// Started, not adopted: this process stays the parent for the job's
 		// whole life. `unref` would let Node exit with the job still running,
 		// which is the orphan this registry exists to prevent.
@@ -1015,7 +1093,7 @@ export class BackgroundJobRegistry {
 					}),
 				}
 			: undefined
-		const startedAt = Date.now()
+		const startedAt = earlier?.startedAt ?? (params as MovedJobParams).startedAt ?? Date.now()
 
 		let finalizeEntry!: (code: number | null, signal: NodeJS.Signals | null) => void
 		let limitTimer: ReturnType<typeof setTimeout> | undefined
@@ -1040,6 +1118,10 @@ export class BackgroundJobRegistry {
 					: {}),
 			},
 			...(monitor ? { monitor } : {}),
+			...(earlier?.mergedStderr ? { mergedStreams: true as const } : {}),
+			...(child instanceof TerminalCommandChild
+				? { terminal: child, mergedStreams: true as const }
+				: {}),
 			child,
 			...(started.kill ? { killProcess: started.kill.bind(started) } : {}),
 			...(started.terminate ? { terminateProcess: started.terminate.bind(started) } : {}),
@@ -1052,9 +1134,12 @@ export class BackgroundJobRegistry {
 				let spawned = child.pid !== undefined
 				let failedToSpawn = false
 				let finalized = false
+				let cancelDrain: (() => void) | undefined
 				const finalize = (code: number | null, signal: NodeJS.Signals | null): void => {
 					if (finalized) return
 					finalized = true
+					entry.over = true
+					cancelDrain?.()
 					closeOutputFile()
 					if (limitTimer !== undefined) clearTimeout(limitTimer)
 					untrackAtHostExit()
@@ -1086,7 +1171,7 @@ export class BackgroundJobRegistry {
 					spawned = true
 					settleStarted()
 				})
-				child.on('error', (error) => {
+				const onError = (error: Error) => {
 					// A failed spawn emits both `error` and `close`. Waiting for
 					// `close` also covers errors on an already-running process
 					// (such as a failed kill) without announcing a false exit.
@@ -1094,8 +1179,14 @@ export class BackgroundJobRegistry {
 					failedToSpawn = true
 					startError ??= describeSpawnFailure(error, params.workingDirectory)
 					settleStarted()
-				})
-				child.once('close', (code, signal) => {
+				}
+				child.on('error', onError)
+				// The job is over: what its pipes still held goes in, then the record closes.
+				let concluded = false
+				const conclude = (code: number | null, signal: NodeJS.Signals | null): void => {
+					if (concluded) return
+					concluded = true
+					cancelDrain?.()
 					for (const stream of ['stdout', 'stderr'] as const) {
 						const rest = decoders[stream].end()
 						if (rest) append(rest, stream)
@@ -1106,15 +1197,6 @@ export class BackgroundJobRegistry {
 						append(`${startError}\n`, 'stderr')
 						entry.record = { ...entry.record, error: startError }
 					}
-					// The job is the process GROUP, not the shell. A command that
-					// backgrounds its real work (`server &`) exits the shell at
-					// once and leaves the server as the group's survivor; calling
-					// that "exited" told the model the job was over while the
-					// port was still held, and nothing stopped the survivor at
-					// session end because the job was no longer running. So a
-					// job whose shell has ended stays running while its group is
-					// alive, and ends — with the shell's exit code — when the
-					// group is empty.
 					const exitCode = failedToSpawn ? null : code
 					if (entry.terminateProcess) {
 						entry.closedResult = { code: exitCode, signal }
@@ -1124,17 +1206,45 @@ export class BackgroundJobRegistry {
 						})
 						return
 					}
-					if (entry.record.status !== 'killed' && groupAlive(child.pid)) {
-						const poll = setInterval(() => {
-							if (groupAlive(child.pid)) return
-							clearInterval(poll)
-							finalize(exitCode, signal)
-						}, GROUP_POLL_MS)
-						poll.unref()
-						return
-					}
 					finalize(exitCode, signal)
-				})
+				}
+				child.once('close', conclude)
+				// A job is over when its command's own process is over. `close` also
+				// waits for every program the command left holding the pipes
+				// (`server &`), which may run for as long as the session: such a
+				// program lives on, unowned, and what it prints from now on is read
+				// and dropped. Only a process has an exit to watch (a WebSocket or a
+				// host's own work ends with `close`), and a job whose owner confirms
+				// termination itself keeps waiting for that.
+				if (!started.terminate && 'exitCode' in child) {
+					const processChild = child as unknown as ChildProcess
+					processChild.once('exit', (code, signal) => {
+						// A stop in progress settles on `close`, so the signal that
+						// follows the grace still reaches the whole group.
+						if (entry.record.status !== 'running') return
+						// It ran to its end: no time limit and no stop has anything left
+						// to end, and what it left running is not signalled for them.
+						entry.commandOver = true
+						if (limitTimer !== undefined) clearTimeout(limitTimer)
+						if (entry.monitor) clearTimeout(entry.monitor.expiryTimer)
+						untrackAtHostExit()
+						cancelDrain = afterExitDrain(() => {
+							if (entry.record.status !== 'running') return
+							conclude(code, signal)
+							// The left program keeps the child object alive for as
+							// long as it runs: nothing of this job stays on it.
+							// Only the registry's own: whoever spawned it may listen too.
+							processChild.stdout?.off?.('data', listeners.stdout)
+							processChild.stderr?.off?.('data', listeners.stderr)
+							keepDraining(processChild.stdout)
+							keepDraining(processChild.stderr)
+							processChild.off('close', conclude)
+							processChild.off('error', onError)
+							processChild.on('error', ignoreError)
+							processChild.unref?.()
+						})
+					})
+				}
 			}),
 		}
 		entry.finalize = finalizeEntry
@@ -1174,6 +1284,9 @@ export class BackgroundJobRegistry {
 				lastOutputAt: Date.now(),
 				...(line !== undefined ? { lastOutputLine: line } : {}),
 			}
+			if (entry.unreadHead !== undefined && entry.unreadHead.length < UNREAD_HEAD_CHARS) {
+				entry.unreadHead += text.slice(0, UNREAD_HEAD_CHARS - entry.unreadHead.length)
+			}
 			entry.buffer += text
 			entry.buffer = outputTail(entry.buffer, this.maxBytes).text
 			entry.outputChunks.push(chunk)
@@ -1204,12 +1317,21 @@ export class BackgroundJobRegistry {
 			for (const observer of entry.outputObservers) observer(chunk)
 		}
 		const onData = (stream: 'stdout' | 'stderr') => (data: Buffer | string) => {
+			if (entry.over) return
 			const text = typeof data === 'string' ? data : decoders[stream].write(data)
 			if (text) append(text, stream)
 		}
+		const listeners = { stdout: onData('stdout'), stderr: onData('stderr') }
 		for (const seed of params.initialOutput ?? []) append(seed.text, seed.stream)
-		child.stdout?.on('data', onData('stdout'))
-		child.stderr?.on('data', onData('stderr'))
+		// What a moved command had printed is already in the call's result.
+		entry.unreadFrom = entry.produced
+		if (entry.terminal) entry.unreadHead = ''
+		// A character the move cut in two: its first bytes go in ahead of the rest.
+		const held = params.hostOutput ? takeHeldHostOutput(child) : undefined
+		if (held?.stdout) listeners.stdout(held.stdout)
+		if (held?.stderr) listeners.stderr(held.stderr)
+		child.stdout?.on('data', listeners.stdout)
+		child.stderr?.on('data', listeners.stderr)
 
 		this.jobs.set(id, entry)
 		const limitMs = monitor ? undefined : (params.timeoutMs ?? backgroundTimeoutFromEnv())
@@ -1231,6 +1353,235 @@ export class BackgroundJobRegistry {
 			monitor.expiryTimer.unref?.()
 		}
 		return entry.record
+	}
+
+	/** Running jobs, and terminal commands still being waited on before they are jobs. */
+	private runningFor(owner: string): number {
+		return (
+			this.list(owner).filter((job) => job.status === 'running').length +
+			(this.waitingTerminals.get(owner) ?? 0)
+		)
+	}
+
+	/** Whether this registry can start a command in a terminal and write into it. */
+	opensTerminals(): boolean {
+		// Windows has no `stty` to say when a terminal is hiding what is typed.
+		return this.config.ptyLoader !== undefined && process.platform !== 'win32'
+	}
+
+	/**
+	 * Start a command line in a pseudo-terminal. It is not a job yet: the caller
+	 * waits on it, and keeps it as one only if it is still running. It counts
+	 * against the owner's job cap from here, so the refusal comes before
+	 * anything runs.
+	 */
+	async openTerminal(params: {
+		readonly owner: string
+		readonly command: string
+		readonly workingDirectory: string
+		readonly env?: Record<string, string>
+		readonly pathDirs?: readonly string[]
+		/** Where the job's output file goes if the command is kept as a job. */
+		readonly outputDirectory?: () => string | undefined
+		readonly signal?: AbortSignal
+	}): Promise<TerminalCommand> {
+		if (!this.opensTerminals()) {
+			throw new TerminalUnavailableError({ specifier: PTY_SPECIFIER, reason: 'absent' })
+		}
+		const running = this.runningFor(params.owner)
+		if (running >= this.maxJobs) {
+			throw new BackgroundJobLimitError({ owner: params.owner, limit: this.maxJobs, running })
+		}
+		const count = (by: number): void => {
+			const next = (this.waitingTerminals.get(params.owner) ?? 0) + by
+			if (next > 0) this.waitingTerminals.set(params.owner, next)
+			else this.waitingTerminals.delete(params.owner)
+		}
+		let counted = true
+		const uncount = (): void => {
+			if (!counted) return
+			counted = false
+			count(-1)
+		}
+		count(1)
+		try {
+			const pty = await loadPty(this.config.ptyLoader)
+			params.signal?.throwIfAborted()
+			const spawn = hostTerminalSpawn(
+				params.command,
+				shellEnvironment(
+					{ ...scrubInheritedEnv().env, ...params.env },
+					{ python: currentShellPythonState(), pluginBinDirs: params.pathDirs ?? [] },
+				),
+			)
+			const startedAt = Date.now()
+			const child = new TerminalCommandChild(pty, { ...spawn, cwd: params.workingDirectory })
+			void child.exited.then(uncount)
+			return {
+				exited: child.exited,
+				get ending() {
+					return child.ending
+				},
+				takeOutput: () => child.takeOutput(),
+				onOutput: (listener) => child.onOutput(listener),
+				kill: async () => {
+					child.signal('SIGTERM')
+					const grace = setTimeout(() => child.signal('SIGKILL'), SANDBOX_KILL_GRACE_MS)
+					grace.unref?.()
+					try {
+						await child.exited
+					} finally {
+						clearTimeout(grace)
+					}
+				},
+				keep: ({ description, shown }) => {
+					uncount()
+					const outputDirectory = params.outputDirectory?.()
+					const moved: MovedJobParams = {
+						[MOVED]: true,
+						startedAt,
+						owner: params.owner,
+						command: params.command,
+						workingDirectory: params.workingDirectory,
+						...(description !== undefined ? { description } : {}),
+						...(outputDirectory !== undefined ? { outputDirectory } : {}),
+						spawn: () => ({
+							child: child as unknown as ChildProcess,
+							kill: (signal) => child.signal(signal),
+						}),
+						// The log gets everything printed, not the shortened text the caller saw.
+						initialOutput: shown === '' ? [] : [{ stream: 'stdout', text: child.printed() }],
+					}
+					return this.start(moved)
+				},
+			}
+		} catch (error) {
+			uncount()
+			throw error
+		}
+	}
+
+	/**
+	 * Write into a running job's terminal. Nothing is written when the terminal is
+	 * hiding what is typed: what is asked for there is a password, which is the
+	 * person's to give. Ctrl-C and the other bytes that only stop or end what
+	 * runs are always let through. A job with no terminal has a closed stdin;
+	 * Ctrl-C still interrupts it.
+	 */
+	async writeInput(id: string, data: string, signal?: AbortSignal): Promise<void> {
+		const entry = this.commandJob(id)
+		signal?.throwIfAborted()
+		// Nothing to type: the call only asked whether this job can be read this way.
+		if (data === '') return
+		const ended = (): void => {
+			if (entry.record.status !== 'running' || entry.commandOver || entry.terminal?.ending) {
+				throw new JobInputRefusedError(
+					'ended',
+					`Job ${id} is no longer running. Nothing was written.`,
+				)
+			}
+		}
+		ended()
+		const terminal = entry.terminal
+		if (terminal === undefined) {
+			if (data !== String.fromCharCode(3) || entry.terminateProcess || entry.monitor) {
+				throw new JobInputRefusedError(
+					'closed',
+					`Job ${id} has no terminal, so its stdin is closed. Nothing was written. To answer a command, run it again with tty set to true.`,
+				)
+			}
+			killTree(entry.child, 'SIGINT')
+			return
+		}
+		if (!isControlOnlyInput(data)) {
+			let mode: Awaited<ReturnType<typeof terminalMode>>
+			try {
+				if (terminal.ptsName === undefined) throw new Error('the terminal names no device')
+				mode = await terminalMode(terminal.ptsName)
+			} catch {
+				ended()
+				throw new JobInputRefusedError(
+					'unchecked',
+					'Whether this terminal is hiding what is typed could not be checked, so nothing was written.',
+				)
+			}
+			ended()
+			signal?.throwIfAborted()
+			if (mode.hidden) {
+				throw new JobInputRefusedError(
+					'hidden',
+					'The terminal is hiding what is typed, which is how a password is asked for. Nothing was written. A password is for the person to type, never for you: stop the job (send \\u0003) and ask the person to run that step themselves.',
+				)
+			}
+			if (mode.lines) this.checkLine(entry, data)
+		}
+		terminal.write(data)
+	}
+
+	/**
+	 * A program that reads whole lines takes one line at a time: what follows the
+	 * first would be read by whatever asks next, which may hide what it reads.
+	 * A line past the terminal's buffer would lose its end without a word.
+	 */
+	private checkLine(entry: JobEntry, data: string): void {
+		// A line ends at a return, a line feed or an end-of-input byte; a return
+		// with a line feed after it is two.
+		const last = data.slice(-1)
+		const ends = last === '\r' || last === '\n' || last === END_OF_INPUT
+		const line = ends ? data.slice(0, -1) : data
+		if (/[\r\n]/.test(line) || line.includes(END_OF_INPUT)) {
+			throw new JobInputRefusedError(
+				'lines',
+				'This program reads one line at a time, and what follows the first line would go to whatever asks next, which may be a password prompt. Nothing was written. Send one line, read the answer, then send the next.',
+			)
+		}
+		const bytes = lineLength(entry.lineBytes ?? 0, line)
+		if (bytes > MAX_LINE_BYTES) {
+			throw new JobInputRefusedError(
+				'long',
+				`This program reads a line of at most ${MAX_LINE_BYTES} bytes and would lose the rest. Nothing was written. Send shorter lines, or put the text in a file.`,
+			)
+		}
+		entry.lineBytes = ends ? 0 : bytes
+	}
+
+	/** A job that is a command: external work and monitors are read and stopped their own way. */
+	private commandJob(id: string): JobEntry {
+		const entry = this.jobs.get(id)
+		if (!entry) throw new UnknownBackgroundJobError({ id })
+		if (entry.monitor || entry.child instanceof ExternalJobChild) {
+			throw new JobInputRefusedError(
+				'closed',
+				`Job ${id} is not a command, so nothing can be typed into it or read this way. Use job.`,
+			)
+		}
+		return entry
+	}
+
+	/**
+	 * Output since the model was last given any, advancing that mark. Where more
+	 * arrived than is kept, the start of it is put back in front of the tail.
+	 */
+	readUnread(id: string): BackgroundJobOutput & { signal?: string } {
+		const entry = this.commandJob(id)
+		const output = this.read(id, { fromOffset: entry.unreadFrom ?? 0 })
+		entry.unreadFrom = output.nextOffset
+		let { chunk, droppedBytes } = output
+		if (droppedBytes > 0) {
+			const head = Buffer.from(entry.unreadHead ?? '')
+			let end = Math.min(head.length, droppedBytes)
+			while (end > 0 && ((head[end] ?? 0) & 0xc0) === 0x80) end--
+			droppedBytes -= end
+			const gap = droppedBytes > 0 ? `\n[${droppedBytes} bytes not kept]\n` : ''
+			chunk = `${head.subarray(0, end).toString('utf8')}${gap}${chunk}`
+		}
+		if (entry.unreadHead !== undefined) entry.unreadHead = ''
+		return {
+			...output,
+			chunk,
+			droppedBytes,
+			...(entry.record.signal === undefined ? {} : { signal: entry.record.signal }),
+		}
 	}
 
 	/** Stop a command that broke a limit, recording why for its exit notice. */
@@ -1390,9 +1741,10 @@ export class BackgroundJobRegistry {
 		) {
 			throw new RangeError('Output literal must be non-empty valid UTF-8, at most 4096 bytes.')
 		}
-		const stream = requestedStream ?? 'either'
-		if (!['stdout', 'stderr', 'either'].includes(stream))
+		if (!['stdout', 'stderr', 'either'].includes(requestedStream ?? 'either'))
 			throw new RangeError('Unknown output stream.')
+		// Where the two streams were one, neither name can tell their lines apart.
+		const stream = entry.mergedStreams ? 'either' : (requestedStream ?? 'either')
 		for (const [name, value] of [
 			['timeoutMs', timeoutMs],
 			['idleTimeoutMs', idleTimeoutMs],
@@ -1420,13 +1772,14 @@ export class BackgroundJobRegistry {
 			)
 				return
 			const skip = utf8Start(chunk.bytes, Math.max(0, from - chunk.offset))
-			const bytes = Buffer.concat([suffix[chunk.stream], chunk.bytes.subarray(skip)])
+			// One stream has one tail: a marker can straddle the move, where the
+			// bytes before it and after it came in under different names.
+			const channel = entry.mergedStreams ? 'stdout' : chunk.stream
+			const bytes = Buffer.concat([suffix[channel], chunk.bytes.subarray(skip)])
 			const found = bytes.indexOf(literal) !== -1
 			// Only the bytes that can prefix a future match survive each chunk.
 			// Copy so a tiny suffix never retains a large producer buffer.
-			suffix[chunk.stream] = Buffer.from(
-				bytes.subarray(Math.max(0, bytes.length - literal.length + 1)),
-			)
+			suffix[channel] = Buffer.from(bytes.subarray(Math.max(0, bytes.length - literal.length + 1)))
 			return found ? chunk.stream : undefined
 		}
 		let output = ''
@@ -1454,6 +1807,7 @@ export class BackgroundJobRegistry {
 			droppedBytes,
 			unsearchedBytes,
 			omittedOutputBytes,
+			...(entry.mergedStreams ? { mergedStreams: true as const } : {}),
 		})
 		if (signal?.aborted) return Promise.resolve({ ...progress(), kind: 'aborted' })
 		// Check synchronously before subscribing. No process event can intervene
@@ -1562,6 +1916,10 @@ export class BackgroundJobRegistry {
 		const entry = this.jobs.get(id)
 		if (!entry) throw new UnknownBackgroundJobError({ id })
 		if (entry.record.status !== 'running') return entry.record
+		if (entry.commandOver) {
+			await entry.exit
+			return entry.record
+		}
 		// A stop nobody else explained is the model's (or the operator's). The
 		// expiry and output rules record their own reason first.
 		const stoppedBy = entry.monitor !== undefined && entry.record.stopReason === undefined
@@ -1813,8 +2171,9 @@ export function bindOwner(
 			child: ReturnType<typeof spawn>
 			workingDirectory?: string
 			initialOutput?: StartJobParams['initialOutput']
-		}) =>
-			registry.start({
+		}) => {
+			const moved: MovedJobParams = {
+				[MOVED]: true,
 				owner,
 				command: params.command,
 				...(params.description !== undefined ? { description: params.description } : {}),
@@ -1825,7 +2184,36 @@ export function bindOwner(
 					? { outputDirectory: outputDirectory() as string }
 					: {}),
 				...(params.initialOutput ? { initialOutput: params.initialOutput } : {}),
-			}),
+			}
+			return registry.start(moved)
+		},
+		// A terminal is opened on this host: a binding with a sandbox's spawner has none.
+		...(!defaults.spawn && registry.opensTerminals()
+			? {
+					openTerminal: (params: {
+						command: string
+						workingDirectory: string
+						signal?: AbortSignal
+					}) =>
+						registry.openTerminal({
+							owner,
+							command: params.command,
+							workingDirectory: params.workingDirectory,
+							...(params.signal ? { signal: params.signal } : {}),
+							...(defaults.env ? { env: defaults.env } : {}),
+							...(defaults.pathDirs ? { pathDirs: defaults.pathDirs() } : {}),
+							outputDirectory,
+						}),
+					writeInput: (id: string, data: string, signal?: AbortSignal) => {
+						mine(id)
+						return registry.writeInput(id, data, signal)
+					},
+					readUnread: (id: string) => {
+						mine(id)
+						return registry.readUnread(id)
+					},
+				}
+			: {}),
 		// The owner is bound here, so a tool can offer its own waiting command and
 		// no other turn's.
 		registerForeground: (entry: {

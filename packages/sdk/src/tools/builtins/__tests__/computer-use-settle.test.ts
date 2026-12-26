@@ -182,7 +182,8 @@ describe('settling after an action', () => {
 		const tool = createComputerUseTool(host, { settleMs: 60_000 })
 		const result = await focus(tool)
 		expect(result.success).toBe(true)
-		expect(asked).toEqual([{ windowId: '0x10', budgetMs: 60_000 }])
+		// It may go on to four times the budget while the window still changes.
+		expect(asked).toEqual([{ windowId: '0x10', budgetMs: 60_000, maxMs: 240_000 }])
 		expect(order).toEqual(['focus', 'capture'])
 	})
 

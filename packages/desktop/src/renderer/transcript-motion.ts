@@ -39,13 +39,6 @@ export const sentMessageFrames: Keyframe[] = [
 	{ transform: 'none', transformOrigin: '100% 50%' },
 ]
 
-/** A message that waits behind a reply eases in where it will wait. */
-const waitingMessageFrames: Keyframe[] = [
-	{ opacity: 0, transform: 'translateY(4px)' },
-	{ opacity: 1, transform: 'none' },
-]
-const waitingMessageTiming = { duration: 200, easing: 'cubic-bezier(0.165, 0.84, 0.44, 1)' }
-
 /**
  * What can follow a reply's words: a line of work, a reply's action row, cards. One that arrives
  * while words above it are still fading waits for them, all but their last 100 ms.
@@ -91,15 +84,57 @@ function engineActivityLabel(thread: ThreadState): string | undefined {
 	if (thread.activity?.phase === 'computer-start') return 'Starting the computer helper'
 }
 
+/** How much of a command or path the status line carries. */
+const REVIEW_SUBJECT_SHOWN = 60
+
+/** What the status says while auto mode's check is judging calls; undefined with none under review. */
+export function reviewingText(thread: ThreadState, terse = false): string | undefined {
+	const subjects = Object.values(thread.reviewing ?? {})
+	if (subjects.length === 0) return undefined
+	if (subjects.length > 1) return `Reviewing ${subjects.length} actions`
+	const subject = subjects[0]?.replace(/\s+/g, ' ').trim()
+	// With the work folded away the action under review is not named.
+	if (terse || !subject) return 'Reviewing an action'
+	return subject.length > REVIEW_SUBJECT_SHOWN
+		? `Reviewing ${subject.slice(0, REVIEW_SUBJECT_SHOWN - 1)}…`
+		: `Reviewing ${subject}`
+}
+
 /** What there is to know about the live turn, in words; undefined while the mark says enough. */
 export function livePhaseLabel(thread: ThreadState): string | undefined {
 	const phase = threadPhase(thread)
 	if (phase === 'idle') return undefined
 	if (phase === 'waiting') return WAITING_FOR_YOU
 	if (thread.compaction) return compactionText(thread.compaction)
+	const reviewing = reviewingText(thread)
+	if (reviewing) return reviewing
 	const activity = engineActivityLabel(thread)
 	if (activity) return activity
 	return phase === 'thinking' ? 'Thinking' : undefined
+}
+
+const compactCount = new Intl.NumberFormat('en', {
+	notation: 'compact',
+	maximumFractionDigits: 1,
+})
+
+/**
+ * About how many tokens the model has written in the running turn, thoughts included, at four
+ * characters a token; undefined while it has written nothing.
+ */
+export function writtenLabel(thread: ThreadState): string | undefined {
+	let characters = 0
+	for (const entry of thread.timeline) {
+		if (entry.turn !== thread.turn) continue
+		if (entry.kind === 'message') {
+			const message = thread.messages[entry.index]
+			if (message?.role === 'assistant') characters += message.text.length
+		} else if (entry.kind === 'reasoning')
+			characters += thread.reasoning[entry.id]?.text.length ?? 0
+	}
+	const tokens = Math.round(characters / 4)
+	if (tokens < 1) return undefined
+	return `${compactCount.format(tokens)} ${tokens === 1 ? 'token' : 'tokens'}`
 }
 
 /** A message this window sent that the app has not accepted yet, when the conversation ends in one. */
@@ -128,6 +163,10 @@ export interface LiveIndicator {
 	spoken: string
 	/** The words are a running step's own, which are held against the next step's. */
 	step?: true
+	/** The words name a command or path: they keep to one line and are cut at the end. */
+	subject?: true
+	/** Nothing names this moment: a step ended and neither the next one, a thought nor the reply has begun. */
+	gap?: true
 }
 
 /** The word for an open thought, on the live line. */
@@ -153,6 +192,8 @@ export function liveIndicator(
 		stopping?: boolean
 		/** Nothing new for a long while (`useSlowReply`). */
 		slow?: boolean
+		/** Only the answers are shown: no action is named. */
+		terse?: boolean
 		now?: number
 		/** The provider's product name, for the wait line. */
 		provider?: string
@@ -190,12 +231,15 @@ export function liveIndicator(
 		})
 	}
 	if (thread.activity?.phase === 'computer-start') return say(engineActivityLabel(thread) ?? quiet)
+	const reviewing = reviewingText(thread, input.terse)
+	if (reviewing) return say(reviewing, { subject: true })
 	// An agent whose call has returned works on beside the reply: its own row names it, not this
 	// line, whose words would otherwise change with every short thought of the reply.
 	if (step && !step.detached)
 		return say(step.label, step.state === 'waiting' ? still : { step: true })
 	if (slow && phase === 'working') return say(SLOW_REPLY)
-	return say(thinking ? THINKING : quiet)
+	if (thinking) return say(THINKING)
+	return say(quiet, phase === 'responding' ? {} : { gap: true })
 }
 
 /** Changes when anything new arrives, so the wait for it starts over. */
@@ -237,6 +281,7 @@ export function useSlowReply(thread: ThreadState, on = true): boolean {
 			thread.providerWait !== undefined ||
 			thread.compaction?.state === 'running' ||
 			thread.activity?.phase === 'tool-input' ||
+			thread.reviewing !== undefined ||
 			engineActivityLabel(thread) !== undefined)
 	const progress = on && !named ? progressOf(thread, sending) : undefined
 	return useStillSame(progress)
@@ -279,6 +324,30 @@ export function useStepDwell(
 		return () => window.clearTimeout(timer)
 	})
 	return held.current.words
+}
+
+/**
+ * The words of a live line: the indicator's own, but the last step's stay through the gap after it,
+ * and through a retry wait on a work header, until the reply, a thought or the next step says
+ * something else. A wait for the person, or any other named state, lets them go. The words are then
+ * held against quick changes as `useStepDwell` holds them.
+ */
+export function useLineWords(
+	indicator: Pick<LiveIndicator, 'words' | 'step' | 'gap'> | undefined,
+	scope: string,
+	/** The line stands through a retry wait, which is said on another line. */
+	waitingToRetry = false,
+): string | undefined {
+	const last = useRef<{ words: string | undefined; scope: string }>(undefined)
+	if (indicator?.step) last.current = { words: indicator.words, scope }
+	else if (indicator && !indicator.gap) last.current = undefined
+	const between = indicator ? indicator.gap === true : waitingToRetry
+	const kept = between && last.current?.scope === scope ? last.current.words : undefined
+	return useStepDwell(
+		kept ?? indicator?.words,
+		indicator?.step === true || kept !== undefined,
+		scope,
+	)
 }
 
 export interface LiveStage {
@@ -467,6 +536,24 @@ function isRunningSubagent(presentation: {
 	return presentation.kind === 'delegate' && presentation.subagent?.verb === 'Running subagent'
 }
 
+/**
+ * Whether the agent a call started is still working: as the engine says it is now, else as the
+ * call's own receipt reads.
+ */
+export function subagentAtWork(
+	thread: ThreadState,
+	id: string,
+	live: ReadonlyMap<string, { running: boolean }> | undefined,
+): boolean {
+	const tool = thread.tools[id]
+	const presentation = toolTranscriptPresentation(thread, id)
+	if (!tool || presentation?.kind !== 'delegate') return false
+	const child =
+		tool.childSessionId ?? (tool.facts?.kind === 'delegate' ? tool.facts.childSessionId : undefined)
+	const agent = live?.get(child ? `session:${child}` : `tool:${tool.toolCallId}`)
+	return agent ? agent.running : isRunningSubagent(presentation)
+}
+
 /** The action row the live header names: the newest one that is waiting or running. */
 function liveStepEntry(thread: ThreadState, entries: TimelineEntry[]): TimelineEntry | undefined {
 	for (let index = entries.length - 1; index >= 0; index--) {
@@ -591,10 +678,14 @@ export function runParts(
 	turn: number,
 	entries: readonly TimelineEntry[],
 	last: boolean,
+	/** Only the count of steps, not what they were. */
+	terse = false,
 ): { text: string; added?: number; removed?: number; outcome?: string; took?: string } {
 	const thought = entries.find((entry) => entry.kind === 'reasoning')
+	const steps = terse ? turnStepCount(thread, turn, entries) : 0
 	const text =
-		sentenceOf(thread, entries) ||
+		(steps ? stepsLabel(steps) : '') ||
+		(terse ? '' : sentenceOf(thread, entries)) ||
 		sentenceOf(thread, entries, true) ||
 		(thought?.kind === 'reasoning'
 			? ((thread.reasoning[thought.id] && thoughtLabel(thread.reasoning[thought.id])) ?? 'Thought')
@@ -614,6 +705,8 @@ export function runParts(
 		...(/^(Worked|Work details)/.test(label) ? {} : { outcome: label }),
 	}
 }
+
+const stepsLabel = (steps: number): string => `${steps} ${steps === 1 ? 'step' : 'steps'}`
 
 /** Whether a turn ended well: not stopped, not cut off, not failed. */
 export function turnCompleted(thread: ThreadState, turn: number): boolean {
@@ -635,6 +728,8 @@ export function foldParts(
 	turn: number,
 	/** The rows the fold holds; actions drawn apart, as cards, are not counted on its line. */
 	entries: readonly TimelineEntry[] = entriesOf(thread, turn),
+	/** How long it took, else how many steps: not what the steps were. */
+	terse = false,
 ): {
 	text: string
 	duration?: string
@@ -643,6 +738,18 @@ export function foldParts(
 	removed?: number
 	sentence: boolean
 } {
+	if (terse) {
+		const label = turnActivityLabel(thread, turn)
+		const steps = turnStepCount(thread, turn, entries)
+		const text = label.startsWith('Worked for ')
+			? label
+			: !steps
+				? label
+				: label === 'Worked'
+					? stepsLabel(steps)
+					: `${label} · ${stepsLabel(steps)}`
+		return { text, sentence: false }
+	}
 	if (turnCompleted(thread, turn)) {
 		// A refused action did not happen: the flag on the line says so, the sentence does not count it.
 		// A declined one did not happen either: the sentence says it was declined.
@@ -725,9 +832,8 @@ export function createTranscriptEntryMotion(node: HTMLElement, record: SendRecor
 				enabled: boolean
 		  }
 		| undefined
-	/** Sent messages this transcript has moved, and waiting ones it has seen, by message id. */
+	/** Sent messages this transcript has moved, by message id. */
 	const settled = new Set<string>()
-	const waited = new Set<string>()
 	/** What can follow a reply's words and has been drawn before. */
 	const followed = new WeakSet<Element>()
 	const effects = new Set<Animation>()
@@ -777,15 +883,6 @@ export function createTranscriptEntryMotion(node: HTMLElement, record: SendRecor
 				previous.keys.every((key, index) => keys[index] === key)
 			const added =
 				eligible && previous ? new Set(keys.slice(previous.keys.length)) : new Set<string>()
-			// Waiting messages are seen on every update, shown or not, so none enters twice.
-			const mounted = previous !== undefined && !pendingHistory(previous.history)
-			const arrived: HTMLElement[] = []
-			for (const row of node.querySelectorAll<HTMLElement>('[data-pending-message-id]')) {
-				const id = row.dataset.pendingMessageId ?? ''
-				if (waited.has(id)) continue
-				waited.add(id)
-				if (mounted && !record.has(`live:${id}`)) arrived.push(row)
-			}
 			const followers: HTMLElement[] = []
 			for (const element of node.querySelectorAll<HTMLElement>(FOLLOWERS)) {
 				if (followed.has(element)) continue
@@ -801,10 +898,6 @@ export function createTranscriptEntryMotion(node: HTMLElement, record: SendRecor
 			}
 			if (!shown) cancel()
 			if (!shown || media?.matches) return
-			for (const row of arrived) {
-				if (!row.animate) continue
-				run(row, waitingMessageFrames, waitingMessageTiming, 'namzu-transcript-waiting')
-			}
 			// The person's own words never take the fade of the model's: they pop, or they are just there.
 			const own = new Set<string>()
 			const now = Date.now()

@@ -909,6 +909,24 @@ function remember(key: string, result: Coloured): void {
 }
 
 /**
+ * The runs of the leading lines of a block that is read by itself, or `undefined` when it
+ * is drawn plain: a side of a diff, which is not part of a reply and keeps its own memory.
+ * The same limits as a block of a reply; asking starts the read of the grammar.
+ */
+export function colourBlock(
+	word: string | undefined,
+	lines: readonly string[],
+): readonly CodeLine[] | undefined {
+	if (grammarState(word) !== 'ready') return undefined
+	const id = grammarOf(word)
+	if (id === undefined || !core) return undefined
+	const count = colourableLines(lines, NO_FLOW, word)
+	if (count === 0) return undefined
+	const source = count === lines.length ? lines : lines.slice(0, count)
+	return readWindows(id, source, { runs: [], start: 0, atRest: true, stopped: false })?.runs
+}
+
+/**
  * What the part of a block that follows `lines` starts from. Called as a reply is cut
  * into printed parts, with the lines the part just printed holds.
  */

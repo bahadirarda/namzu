@@ -6,8 +6,10 @@ import type {
 	CommitPreviewView,
 	CommitRequestView,
 	CommitResultView,
+	PushOutcomeView,
+	PushTargetView,
 } from '../shared/commit-protocol.js'
-import { commitDialogModel } from './commit-model.js'
+import { commitDialogModel, pushReason } from './commit-model.js'
 import { copyPlainText } from './copy-button.js'
 import { plainErrorText } from './plain-error.js'
 import { Button } from './ui/button.js'
@@ -18,19 +20,28 @@ type Stage =
 	| { name: 'loading' }
 	| { name: 'ready'; preview: CommitPreviewView }
 	| { name: 'failed'; error: string }
-	| { name: 'done'; result: CommitResultView }
+	| { name: 'done'; result?: CommitResultView; push?: PushState }
+
+/** The push of this dialog: what was asked, and how it went. */
+type PushState = { target: PushTargetView } & (
+	| { status: 'pushing' }
+	| { status: 'pushed' }
+	| { status: 'refused'; reason: string }
+)
 
 const STATE_WORD = { modified: 'Changed', added: 'New', deleted: 'Deleted', renamed: 'Renamed' }
 
 /**
  * Commit changes of the project folder: every changed file, with this conversation's ticked, a
- * message, and the branch. Nothing is committed until the person presses Commit. A message left
- * blank is written at that moment by the small model, which sees only the ticked files' changes; the
- * dialog says so. Namzu never pushes.
+ * message, and the branch. Nothing is committed until the person presses Commit, and nothing leaves
+ * the computer until they press Push or Commit and push. A message left blank is written at that
+ * moment by the small model, which sees only the ticked files' changes; the dialog says so. A push
+ * that is refused keeps the commit and is offered again without committing again.
  */
 export function CommitDialog({
 	load,
 	run,
+	push,
 	onClose,
 	returnFocus,
 	staged,
@@ -39,6 +50,7 @@ export function CommitDialog({
 	staged?: boolean
 	load: () => Promise<CommitPreviewView | null>
 	run: (request: CommitRequestView) => Promise<CommitOutcomeView>
+	push?: (target: PushTargetView) => Promise<PushOutcomeView>
 	onClose: () => void
 	returnFocus: () => HTMLElement | null
 }) {
@@ -53,6 +65,8 @@ export function CommitDialog({
 	)
 	const [error, setError] = useState('')
 	const [copied, setCopied] = useState(false)
+	/** A push with no commit before it is under way. */
+	const [sending, setSending] = useState(false)
 	const mounted = useRef(true)
 	const loadRef = useRef(load)
 	loadRef.current = load
@@ -127,7 +141,61 @@ export function CommitDialog({
 			</li>
 		)
 	}
-	const commit = async () => {
+	// Where a push would go; absent from an engine that cannot push from here.
+	const pushView = push ? preview?.push : undefined
+	const target =
+		pushView && !('blocker' in pushView)
+			? { from: pushView.from, remote: pushView.remote, branch: pushView.branch }
+			: undefined
+	const noPush = pushView ? pushReason(pushView) : undefined
+	const nothing = mode === 'files' && preview?.files.length === 0 && others.length === 0
+	/** Sends the branch; undefined when it arrived, else why it did not. */
+	const sendPush = async (to: PushTargetView): Promise<string | undefined> => {
+		if (!push) return 'This engine cannot push from here.'
+		try {
+			const outcome = await push(to)
+			return outcome.ok ? undefined : outcome.reason
+		} catch (failure) {
+			return plainErrorText(failure, 'push')
+		}
+	}
+	/** A push after the commit: the commit is kept whatever happens. */
+	const pushAfter = async (result: CommitResultView | undefined, to: PushTargetView) => {
+		const done = (state: PushState) => {
+			if (mounted.current) setStage({ name: 'done', ...(result ? { result } : {}), push: state })
+		}
+		done({ target: to, status: 'pushing' })
+		const reason = await sendPush(to)
+		done(
+			reason === undefined
+				? { target: to, status: 'pushed' }
+				: { target: to, status: 'refused', reason },
+		)
+	}
+	/** Runs one press of a push button, keeping the dialog open until it is answered. */
+	const hold = async (work: () => Promise<void>) => {
+		if (inFlight.current) return
+		inFlight.current = true
+		setPending(true)
+		setError('')
+		try {
+			await work()
+		} finally {
+			inFlight.current = false
+			if (mounted.current) setPending(false)
+		}
+	}
+	const pushOnly = () =>
+		hold(async () => {
+			if (!target) return
+			setSending(true)
+			const reason = await sendPush(target)
+			if (!mounted.current) return
+			setSending(false)
+			if (reason === undefined) setStage({ name: 'done', push: { target, status: 'pushed' } })
+			else setError(reason)
+		})
+	const commit = async (thenPush?: PushTargetView) => {
 		if (!preview || !model?.canCommit || inFlight.current) return
 		inFlight.current = true
 		setPending(true)
@@ -145,8 +213,9 @@ export function CommitDialog({
 				...(mode === 'staged' && preview.staged ? { staged: preview.staged.fingerprint } : {}),
 			})
 			if (!mounted.current) return
-			if (result.ok) setStage({ name: 'done', result })
-			else setError(result.reason)
+			if (!result.ok) setError(result.reason)
+			else if (thenPush) await pushAfter(result, thenPush)
+			else setStage({ name: 'done', result })
 		} catch (failure) {
 			if (mounted.current) setError(plainErrorText(failure, 'commit'))
 		} finally {
@@ -170,7 +239,13 @@ export function CommitDialog({
 						finalFocus={returnFocus}
 					>
 						<Dialog.Title className="dialog-title">
-							{stage.name === 'done' ? 'Committed' : 'Commit changes'}
+							{stage.name === 'done'
+								? stage.result
+									? 'Committed'
+									: 'Pushed'
+								: target
+									? 'Commit or push'
+									: 'Commit changes'}
 						</Dialog.Title>
 						{stage.name === 'loading' && <p className="dialog-body">Checking what changed…</p>}
 						{stage.name === 'failed' && (
@@ -180,24 +255,45 @@ export function CommitDialog({
 						)}
 						{stage.name === 'done' && (
 							<div className="dialog-body">
-								<p data-commit-result>
-									{stage.result.hash && <code>{stage.result.hash}</code>} {stage.result.subject}
-								</p>
-								{stage.result.note && (
+								{stage.result && (
+									<p data-commit-result>
+										{stage.result.hash && <code>{stage.result.hash}</code>} {stage.result.subject}
+									</p>
+								)}
+								{stage.result?.note && (
 									<p className="commit-note" role="alert">
 										{stage.result.note}
 									</p>
 								)}
-								<p className="commit-note">
-									The totals count this conversation’s edits, so they do not change.
-								</p>
-								{stage.result.hash && (
+								{stage.push?.status === 'pushing' && (
+									<output className="commit-note">Pushing changes…</output>
+								)}
+								{stage.push?.status === 'pushed' && (
+									<output data-push-result>
+										Pushed to {stage.push.target.remote}/{stage.push.target.branch}.
+									</output>
+								)}
+								{stage.push?.status === 'refused' && (
+									<div role="alert">
+										<p className="commit-note">
+											The push to {stage.push.target.remote}/{stage.push.target.branch} failed. The
+											commit is kept.
+										</p>
+										<pre className="commit-error">{stage.push.reason}</pre>
+									</div>
+								)}
+								{stage.result && (
+									<p className="commit-note">
+										The totals count this conversation’s edits, so they do not change.
+									</p>
+								)}
+								{stage.result?.hash && (
 									<Button
 										type="button"
 										variant="ghost-muted"
 										size="xs"
 										onClick={() => {
-											void copyPlainText(stage.result.hash).then(() => setCopied(true))
+											void copyPlainText(stage.result?.hash ?? '').then(() => setCopied(true))
 										}}
 									>
 										{copied ? 'Copied' : 'Copy the hash'}
@@ -279,21 +375,23 @@ export function CommitDialog({
 										</ul>
 									</>
 								)}
-								<label className="commit-message">
-									<span>Message</span>
-									<textarea
-										aria-label="Commit message"
-										aria-describedby={preview.writesMessage ? 'commit-blank-note' : undefined}
-										placeholder={
-											preview.writesMessage ? 'Leave blank to have it written' : undefined
-										}
-										value={message}
-										rows={4}
-										disabled={pending}
-										onChange={(event) => setMessage(event.target.value)}
-									/>
-								</label>
-								{preview.writesMessage && (
+								{!nothing && (
+									<label className="commit-message">
+										<span>Message</span>
+										<textarea
+											aria-label="Commit message"
+											aria-describedby={preview.writesMessage ? 'commit-blank-note' : undefined}
+											placeholder={
+												preview.writesMessage ? 'Leave blank to have it written' : undefined
+											}
+											value={message}
+											rows={4}
+											disabled={pending}
+											onChange={(event) => setMessage(event.target.value)}
+										/>
+									</label>
+								)}
+								{preview.writesMessage && !nothing && (
 									<p className="commit-note" id="commit-blank-note">
 										A blank message is written when you commit. The small model sees only the
 										changes being committed.
@@ -316,7 +414,7 @@ export function CommitDialog({
 								)}
 							</>
 						)}
-						<div className="dialog-actions">
+						<div className="dialog-actions commit-actions">
 							<Button type="button" variant="ghost" onClick={onClose} disabled={pending}>
 								{stage.name === 'done' ? 'Close' : 'Cancel'}
 							</Button>
@@ -325,6 +423,41 @@ export function CommitDialog({
 									Check again
 								</Button>
 							)}
+							{stage.name === 'done' && stage.push?.status === 'refused' && (
+								<Button
+									type="button"
+									variant="outline"
+									disabled={pending}
+									onClick={() => {
+										const { result, push: refused } = stage
+										if (refused) void hold(() => pushAfter(result, refused.target))
+									}}
+								>
+									Push
+								</Button>
+							)}
+							{preview && model && pushView && (
+								<>
+									<Button
+										type="button"
+										variant="outline"
+										disabled={noPush !== undefined || pending}
+										title={noPush}
+										onClick={() => void pushOnly()}
+									>
+										{sending ? 'Pushing…' : 'Push'}
+									</Button>
+									<Button
+										type="button"
+										variant="outline"
+										disabled={!target || !model.canCommit || pending}
+										title={'blocker' in pushView ? pushView.blocker : model.reason}
+										onClick={() => void commit(target)}
+									>
+										Commit and push
+									</Button>
+								</>
+							)}
 							{preview && model && (
 								<Button
 									type="button"
@@ -332,7 +465,7 @@ export function CommitDialog({
 									title={model.reason}
 									onClick={() => void commit()}
 								>
-									{pending ? 'Committing…' : 'Commit'}
+									{pending && !sending ? 'Committing…' : 'Commit'}
 								</Button>
 							)}
 						</div>

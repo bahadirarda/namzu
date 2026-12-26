@@ -651,8 +651,17 @@ function classifyFromProviderRequestError(
 	const retryAfterMs =
 		typeof candidate.retryAfterMs === 'number' ? candidate.retryAfterMs : readRetryAfterMs(err, now)
 
+	// An overload is a server failure that says so (status 529 or 503, or the body's
+	// own `overloaded_error`). It keeps a code of its own, so a chain that moves
+	// on after a few overloads in a row can see them.
+	const overloaded =
+		candidate.kind === 'server' &&
+		(candidate.status === 529 ||
+			candidate.status === 503 ||
+			candidate.providerCode === 'overloaded_error')
+
 	return new ProviderError({
-		code: spent ? 'usage_limit' : mapped.code,
+		code: spent ? 'usage_limit' : overloaded ? 'overloaded' : mapped.code,
 		message: err.message,
 		// The provider saying "do not resend" beats the kind's own verdict.
 		retryable: spent || candidate.shouldRetry === false ? false : mapped.retryable,

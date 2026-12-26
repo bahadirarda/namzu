@@ -49,6 +49,7 @@ import { chatStreamWithSamplingRepair } from '../iteration/side-call.js'
 import { describeCheckFailure } from './failure.js'
 import { renderGitStatus } from './git-status.js'
 import {
+	PERSON_APPROVED_RETRY,
 	POWERSHELL_HAZARDS,
 	STAGE_ONE_INSTRUCTION,
 	STAGE_TWO_INSTRUCTION,
@@ -138,6 +139,19 @@ export interface AutoReviewRequest {
 	 * shown to the judge as a hint about what to look at, never as a verdict.
 	 */
 	readonly askReason?: string
+	/**
+	 * The folder the shell is in, which a command starts in and a relative path is read from, when
+	 * the kernel knows it. The judge is not shown it; a host compares it to tell one call from the
+	 * same words run elsewhere.
+	 */
+	readonly workingDirectory?: string
+	/**
+	 * The person saw that this exact call had been blocked and approved one retry of it. The
+	 * check reads it as their authority for this action: it lifts a soft block, never a hard one.
+	 * The host says it for one review only; permission rules are applied before the check and are
+	 * not changed by it.
+	 */
+	readonly personApproved?: boolean
 	readonly signal?: AbortSignal
 }
 
@@ -207,6 +221,7 @@ export {
 	AUTO_REVIEW_UNAVAILABLE_PREFIX,
 	autoReviewBlockedFeedback,
 	autoReviewOversizedFeedback,
+	autoReviewRefusalLine,
 	autoReviewStoppedFeedback,
 	autoReviewUnavailableFeedback,
 } from './feedback.js'
@@ -470,7 +485,8 @@ export function createAutoReviewClassifier(
 		const workingTree =
 			renderAskReason(request.askReason) +
 			renderGitStatus(request.gitStatus) +
-			(projected.text.startsWith('[powershell ') ? POWERSHELL_HAZARDS : '')
+			(projected.text.startsWith('[powershell ') ? POWERSHELL_HAZARDS : '') +
+			(request.personApproved === true ? PERSON_APPROVED_RETRY : '')
 		if (renderedLength(lines) + action.length + launched.length + workingTree.length > maxChars) {
 			return { verdict: 'too_long' }
 		}

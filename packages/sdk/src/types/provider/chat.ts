@@ -105,6 +105,13 @@ export interface ChatCompletionParams {
 	 */
 	cacheKey?: string
 
+	/**
+	 * Compact `messages` on the service instead of answering them. Send it only
+	 * to a provider whose `compactsHistoryFor` says yes for this request. The
+	 * stream then carries {@link StreamChunk.compaction} and no content.
+	 */
+	compactHistory?: true
+
 	topP?: number
 	topK?: number
 	frequencyPenalty?: number

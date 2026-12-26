@@ -180,6 +180,8 @@ const REFUSED_NAMES: ReadonlySet<string> = new Set([
 	'KUBECONFIG',
 	'NETRC',
 	'SSLKEYLOGFILE',
+	// Namzu itself fetches nothing on its own while this is set, so a folder may not set it.
+	'VITEST',
 ])
 
 /** Name prefixes a folder's files may not use, compared in upper case. */

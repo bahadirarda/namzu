@@ -106,6 +106,7 @@ import {
 	setTitle,
 } from '../integrations/sessions/store.js'
 import { drainCommandLine } from '../integrations/sessions/uncheckpointed-turn.js'
+import { refuseConversationWithCheckout } from '../integrations/worktrees/conversation-checkout.js'
 import { cliLogger, contextLogging, installCliLogging } from '../logging.js'
 import { warnBroadAllowRules } from '../permissions/broad-allow.js'
 import { decideHeadlessTrust } from '../permissions/headless-trust.js'
@@ -131,6 +132,7 @@ import { expandHeadlessCommand } from '../user-commands/store.js'
 import { CLI_VERSION } from '../version.js'
 import {
 	type ExecFlags,
+	type ExecTaskOptions,
 	applyLaunchFlags,
 	buildGate,
 	launchMcpServers,
@@ -215,6 +217,7 @@ export async function execJson(
 	structuredOutput: StructuredOutputConfig | { readonly error: string } | undefined,
 	turnAbort: AbortController,
 	onTurnStart: () => void,
+	task: ExecTaskOptions = {},
 ): Promise<number> {
 	let ctx = bootstrapCtx
 	const write = writeJsonLine
@@ -298,7 +301,7 @@ export async function execJson(
 	let prompt = flags.rest.join(' ').trim()
 	try {
 		if (inputs) prompt = (await inputs.next()).value ?? ''
-		else if (flags.inputFormat === 'text') {
+		else if (flags.inputFormat === 'text' && !task.promptIsComplete) {
 			const piped = await readStdin({ deadline: Boolean(prompt) })
 			prompt =
 				prompt && piped.trim()
@@ -358,11 +361,13 @@ export async function execJson(
 
 	// Project command discovery belongs behind the target folder's trust
 	// gate, alongside project config and instructions.
-	const expansion = expandHeadlessCommand(prompt, {
-		cwd,
-		builtins: hostCommandNames(),
-		...(ctx.config.skills ? { skills: ctx.config.skills } : {}),
-	})
+	const expansion = task.promptIsComplete
+		? ({ kind: 'unchanged', prompt } as const)
+		: expandHeadlessCommand(prompt, {
+				cwd,
+				builtins: hostCommandNames(),
+				...(ctx.config.skills ? { skills: ctx.config.skills } : {}),
+			})
 	if (expansion.kind === 'refused') {
 		return expansion.fixable ? fail(expansion.reason) : refuse(expansion.reason)
 	}
@@ -384,7 +389,7 @@ export async function execJson(
 	let cli: Awaited<ReturnType<typeof openSessions>> | undefined
 	let conversationId: SessionId | null = null
 	let prior: Message[] = []
-	if (!sessionKey && flags.inputFormat === null) {
+	if (!sessionKey && flags.inputFormat === null && !task.promptIsComplete) {
 		const parsed = parsePriorMessages(await readStdin({ deadline: true }))
 		if (!parsed.ok) return fail(`invalid stdin history: ${parsed.error}`)
 		prior = [...parsed.messages]
@@ -395,6 +400,7 @@ export async function execJson(
 		if (sessionKey) {
 			cli = await openSessions(cwd)
 			conversationId = await resolveConversation(cli, sessionKey)
+			refuseConversationWithCheckout(cli, conversationId)
 			prior = await loadConversation(cli, conversationId)
 			// `--name`: the host conversation is listed under this name.
 			if (flags.name !== null) {
@@ -565,6 +571,8 @@ export async function execJson(
 		// gates is byte-identical to the one that shipped before them.
 		...(gate ?? {}),
 		permissionMode: modeResult.mode,
+		// A headless run is a real session: Python is fetched when there is none.
+		fetchPython: true,
 		// Every key the configuration sets for a session, through the one function
 		// the printing mode and the ACP host read them with (the folder gate above
 		// is past: the folder is trusted, by the store or by `--trust`).

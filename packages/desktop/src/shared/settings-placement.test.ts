@@ -50,7 +50,19 @@ describe('where every engine row lives', () => {
 				(d) => !placementOfPath(d.path) && !actsOnlyInTerminal(d.path),
 			).map((d) => d.path)
 			expect(missing).toEqual([])
-			for (const path of PLACED_PATHS) expect(actsOnlyInTerminal(path), path).toBe(false)
+			// These keep their place on a page and are drawn nowhere: the page leaves out what acts
+			// only in the terminal app. No other placed path may be one of them.
+			expect(PLACED_PATHS.filter(actsOnlyInTerminal).sort()).toEqual([
+				'cleanupPeriodDays',
+				'network.acceptMail',
+				'network.autoAdmit',
+				'network.enabled',
+				'network.machineName',
+				'network.sameComputer',
+				'promptHistory',
+				'skills.suggest',
+				'skills.suggestMinToolCalls',
+			])
 			// Every engine section has a successor page, so a row from a newer engine is never unreachable.
 			for (const d of SETTING_DESCRIPTORS)
 				expect(ENGINE_SECTION_SUCCESSOR[d.section], d.path).toBeDefined()

@@ -7,7 +7,7 @@ export const CONTEXT_REQUEST = 'namzu/session/context'
 /** Keeps the size a model's conversations are summarised at; the answer is a fresh report. */
 export const SET_AUTO_COMPACT_REQUEST = 'namzu/session/set-auto-compact'
 
-/** Tokens, or `auto` for the model's own window. */
+/** Tokens, or `auto` for the size the model gets with none picked. */
 export type AutoCompactChoice = 'auto' | number
 
 /** The pick the engine offers for the conversation's model. */

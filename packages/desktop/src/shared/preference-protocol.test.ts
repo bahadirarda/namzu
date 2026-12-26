@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
+import { MAC_NOTICE_SOUNDS } from './notification-sound.js'
 import {
 	AGENT_CHANGEABLE_PREFERENCES,
 	PREFERENCE_NOTIFICATION,
@@ -88,8 +89,19 @@ describe('the engine asking for a preference change', () => {
 			const fallback = typeof row?.default === 'string' ? `'${row.default}'` : String(row?.default)
 			expect(own, key).toContain(`default: ${fallback}`)
 			if (row?.control.kind === 'select')
-				for (const option of row.control.options)
+				for (const option of row.control.options) {
+					// The engine offers no Mac sound, and says a chosen one by its name.
+					if (
+						key === 'notificationSound' &&
+						(MAC_NOTICE_SOUNDS as readonly string[]).includes(option.value)
+					) {
+						expect(option.label, key).toBe(option.value)
+						continue
+					}
 					expect(engine, key).toContain(`{ value: '${option.value}', label: '${option.label}' }`)
+				}
+			if (key === 'notificationSound')
+				expect(own, key).toContain(`(${MAC_NOTICE_SOUNDS.join('|')})`)
 		}
 	})
 })

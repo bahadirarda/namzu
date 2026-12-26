@@ -6,6 +6,7 @@ import { computerUseEnabled, confirmationCopy } from './config-settings-model.js
 import { MacHelperCard } from './mac-helper-card.js'
 import { SettingsConfirmDialog } from './settings-confirm-dialog.js'
 import { Button } from './ui/button.js'
+import { Switch } from './ui/switch.js'
 import { useConfigSettings } from './use-config-settings.js'
 import { useDesktopSettings } from './use-desktop-settings.js'
 import { useOsState } from './use-os-state.js'
@@ -31,7 +32,10 @@ type Api = Pick<
 const COMPUTER_USE = 'computerUse.enabled'
 
 /** What `attentionSignals` does here (`main/attention-signals.ts`), named as this system names it. */
-export function attentionCopy(platform: string): { name: string; does: string } {
+export function attentionCopy(platform: string): {
+	name: string
+	does: string
+} {
 	if (/Mac/.test(platform))
 		return {
 			name: 'Dock badge and bounce',
@@ -91,7 +95,9 @@ function ComputerUseSteps({
 	const openSettings = microphone === 'refused' ? api.openMicrophoneSettings : undefined
 	/** Back from the system's page, the microphone can be asked for again. */
 	const toSettings = () => {
-		window.addEventListener('focus', () => setMicrophone(undefined), { once: true })
+		window.addEventListener('focus', () => setMicrophone(undefined), {
+			once: true,
+		})
 		void openSettings?.()
 	}
 	// A conversation without a project is enough for the bar, so this works on a new computer.
@@ -242,16 +248,13 @@ export function ExtrasBand({ api, productName }: { api: Api; productName: string
 							{attention.does} Notification banners are set in Settings, under Notifications.
 						</span>
 					</span>
-					<button
-						type="button"
-						role="switch"
-						className="first-run-switch"
-						aria-checked={notifications}
-						aria-labelledby="first-run-notifications"
-						aria-describedby="first-run-notifications-detail"
-						data-on={notifications || undefined}
+					<Switch
+						enter
+						labelledBy="first-run-notifications"
+						describedBy="first-run-notifications-detail"
+						checked={notifications}
 						disabled={!desktop.settings}
-						onClick={() => void desktop.change({ attentionSignals: !notifications })}
+						onChange={(value) => void desktop.change({ attentionSignals: value })}
 					/>
 				</div>
 				{api.configSettings && (
@@ -267,15 +270,12 @@ export function ExtrasBand({ api, productName }: { api: Api; productName: string
 								you turn it on.
 							</span>
 						</span>
-						<button
-							type="button"
-							role="switch"
-							className="first-run-switch"
-							aria-checked={computer}
-							aria-labelledby="first-run-computer-use"
-							data-on={computer || undefined}
+						<Switch
+							enter
+							labelledBy="first-run-computer-use"
+							checked={computer}
 							disabled={!config.view}
-							onClick={() => void config.change(COMPUTER_USE, !computer)}
+							onChange={(value) => void config.change(COMPUTER_USE, value)}
 						/>
 					</div>
 				)}
@@ -294,7 +294,7 @@ export function ExtrasBand({ api, productName }: { api: Api; productName: string
 			</div>
 			{config.confirmation && (
 				<SettingsConfirmDialog
-					copy={confirmationCopy(config.confirmation.message)}
+					copy={confirmationCopy(config.confirmation, config.view)}
 					onConfirm={config.confirm}
 					onCancel={config.dismiss}
 					returnFocus={() => document.getElementById('first-run-computer-use')}

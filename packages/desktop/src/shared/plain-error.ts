@@ -87,6 +87,11 @@ export function pausedLineText(line: string): string {
 	)
 }
 
+/** The engine's answer to a report turn whose news another reply was already given. */
+export function nothingLeftToReport(error: unknown): boolean {
+	return error instanceof Error && error.message.includes('Nothing new to report.')
+}
+
 /** What a person reads when the prompt failed before it started: the engine's own plain sentence, else this one. */
 export function notSentText(error: unknown): string {
 	const raw = error instanceof Error ? error.message : String(error)

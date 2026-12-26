@@ -39,6 +39,8 @@ export interface TerminalTabView {
 	/** `terminal-<host id>`. */
 	id: string
 	projectId: string
+	/** The conversation whose worktree it was started in; absent in the project's own folder. */
+	conversationId?: string
 	kind: 'shell' | 'engine'
 	engine?: TerminalEngine
 	title: string
@@ -50,6 +52,8 @@ export interface TerminalTabView {
 	exitCode?: number
 	/** Present on an engine CLI tab. */
 	activity?: TerminalActivity
+	/** The worktree this running terminal was started in was removed: its shell is in no folder. */
+	folderGone?: true
 	createdAt: number
 }
 

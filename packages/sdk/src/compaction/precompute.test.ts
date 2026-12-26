@@ -34,8 +34,14 @@ const fits = { tokensAfterSwap: () => 10, limitTokens: 100, hookInstructions: un
 describe('armUsage', () => {
 	it('is the share of the window at which a summary starts, never past the trigger', () => {
 		expect(armUsage(0.9, 0.2)).toBeCloseTo(0.8)
-		expect(armUsage(0.6, 0.2)).toBe(0.6)
 		expect(armUsage(0.9, 0)).toBe(0.9)
+		expect(armUsage(0.6, 0)).toBe(0.6)
+	})
+
+	it('keeps a head start under a low trigger: the same share of the trigger', () => {
+		expect(armUsage(0.6, 0.2)).toBeCloseTo(0.48)
+		expect(armUsage(0.8, 0.2)).toBeCloseTo(0.64)
+		expect(armUsage(0.5, 0.2)).toBeCloseTo(0.4)
 	})
 })
 

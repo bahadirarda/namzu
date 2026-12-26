@@ -137,8 +137,12 @@ export interface PageMenuOptions {
 	/** Whether this tab saves files: a tab of the person's own. */
 	saves: boolean
 	openInTab: (url: string) => void
+	/** Puts the picture under the pointer into the conversation's message. */
+	addImage?: (url: string) => void
 	openOutside?: (url: string) => void
 	copyText?: (text: string) => void
+	/** Opens the developer tools at what was clicked: offered for a local page only. */
+	inspect?: () => void
 }
 
 const SAVED_MEDIA: Readonly<Record<string, string>> = {
@@ -155,6 +159,24 @@ function plainWebAddress(url: string): boolean {
 			(parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
 			!parsed.username &&
 			!parsed.password
+		)
+	} catch {
+		return false
+	}
+}
+
+/** A page of this computer: a file, or a server that only this computer reaches. */
+export function localPage(url: string): boolean {
+	try {
+		const { protocol, hostname } = new URL(url)
+		if (protocol === 'file:') return true
+		if (protocol !== 'http:' && protocol !== 'https:') return false
+		return (
+			hostname === 'localhost' ||
+			hostname.endsWith('.localhost') ||
+			hostname === '[::1]' ||
+			hostname === '0.0.0.0' ||
+			/^127(\.\d{1,3}){3}$/.test(hostname)
 		)
 	} catch {
 		return false
@@ -190,6 +212,16 @@ export function buildPageMenu(params: PageMenuParams, options: PageMenuOptions):
 		group([item('Look up', () => contents.showDefinitionForSelection())])
 
 	const link = params.linkURL
+	const { addImage } = options
+	if (
+		addImage &&
+		!link &&
+		params.mediaType === 'image' &&
+		params.hasImageContents !== false &&
+		// A picture the page made in memory cannot be read from outside it.
+		/^(https?|file|data):/i.test(params.srcURL)
+	)
+		group([item('Add image to chat', () => addImage(params.srcURL))])
 	if (link) {
 		// A mail or script link has no page to put in a tab.
 		const entries = /^(https?|file):/i.test(link)
@@ -227,5 +259,6 @@ export function buildPageMenu(params: PageMenuParams, options: PageMenuOptions):
 	} else edit.push(item('Copy', () => contents.copy(), flags.canCopy))
 	group(edit)
 	if (flags.canSelectAll) group([item('Select all', () => contents.selectAll())])
+	if (options.inspect) group([item('Inspect', options.inspect)])
 	return out
 }

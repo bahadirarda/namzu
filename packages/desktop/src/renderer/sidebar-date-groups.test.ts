@@ -1,11 +1,5 @@
 import { beforeAll, expect, it } from 'vitest'
-import type { ConversationView } from '../shared/protocol.js'
-import {
-	groupByDay,
-	localDayStart,
-	nextLocalMidnight,
-	recentSections,
-} from './sidebar-date-groups.js'
+import { groupByDay, localDayStart, nextLocalMidnight } from './sidebar-date-groups.js'
 
 // A zone that changes its clocks, so the tests below hit a 25-hour and a 23-hour day.
 beforeAll(() => {
@@ -105,39 +99,4 @@ it('gives a day-change timer the real wait on the 23-hour day', () => {
 	expect(nextLocalMidnight(local(2026, 3, 8, 0, 30)) - local(2026, 3, 8, 0, 30)).toBe(
 		22.5 * 3_600_000,
 	)
-})
-
-function view(id: string, updatedAt: number, pinned?: true): ConversationView {
-	return {
-		id,
-		projectId: 'p',
-		title: id,
-		updatedAt: new Date(updatedAt).toISOString(),
-		...(pinned ? { pinned } : {}),
-	}
-}
-
-it('lists pinned conversations apart from the days, whatever day they were last touched', () => {
-	const now = local(2026, 11, 10, 15)
-	const sections = recentSections(
-		[
-			view('old-pin', local(2026, 1, 1), true),
-			view('a', local(2026, 11, 10, 9)),
-			view('b', local(2026, 11, 9, 9)),
-		],
-		now,
-	)
-	expect(sections.map((section) => [section.key, section.rows.map((row) => row.id)])).toEqual([
-		['pinned', ['old-pin']],
-		['today', ['a']],
-		['yesterday', ['b']],
-	])
-})
-
-it('has no Pinned heading when nothing is pinned', () => {
-	expect(
-		recentSections([view('a', local(2026, 11, 10, 9))], local(2026, 11, 10, 15)).map(
-			(section) => section.key,
-		),
-	).toEqual(['today'])
 })

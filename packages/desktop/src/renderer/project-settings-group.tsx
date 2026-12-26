@@ -1,12 +1,11 @@
 import type { ReactNode } from 'react'
-import { SettingsCard } from './settings-row.js'
+import { Row, SettingsCard } from './settings-row.js'
 import { Select, SelectItem, SelectPopup, SelectTrigger } from './ui/select.js'
 
 /**
- * One group on a Project settings page: a heading, a line that says what it is, and the control
- * at the right when there is one. Every page is built from these, so the headings, their spacing
- * and the card around the controls are the same on all five, and the same card the main Settings
- * draws: the title and its line outside, the controls inside.
+ * One group on a Project settings page. A group with one control of its own is a row, as the app's
+ * Settings draws one; a group of pieces is a heading and a line with its controls in the card under
+ * them.
  */
 export function ProjectGroup({
 	id,
@@ -22,21 +21,24 @@ export function ProjectGroup({
 	action?: ReactNode
 	children?: ReactNode
 }) {
-	const copy = (
-		<div className="project-settings-copy">
-			<h3 id={id}>{title}</h3>
-			{description && <p>{description}</p>}
-		</div>
-	)
 	return (
-		<section className="project-settings-group" aria-labelledby={id}>
+		<section
+			className="project-settings-group"
+			aria-labelledby={action ? `setting-${id}-label` : id}
+		>
 			{action ? (
-				<div className="project-settings-line">
-					{copy}
-					{action}
-				</div>
+				<SettingsCard>
+					<Row id={id} label={title} description={description}>
+						{action}
+					</Row>
+				</SettingsCard>
 			) : (
-				copy
+				<div className="project-settings-copy">
+					<h3 id={id} className="settings-section-title">
+						{title}
+					</h3>
+					{description && <p className="settings-help">{description}</p>}
+				</div>
 			)}
 			{children && (
 				<SettingsCard>

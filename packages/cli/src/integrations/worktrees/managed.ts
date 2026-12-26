@@ -48,7 +48,14 @@ import {
 	loadResumableConversation,
 	openSessions,
 } from '../sessions/store.js'
+import { type CopyOutcome, copyIntoWorktree, worktreeFiles } from './copied-files.js'
 import { readWorktreeSettings } from './settings.js'
+import {
+	type SetupOutcome,
+	runSetupCommand,
+	setupCommandOf,
+	setupFailureText,
+} from './setup-command.js'
 
 const runFile = promisify(execFile)
 
@@ -64,16 +71,57 @@ export const HOOK_MADE_BRANCH = '(made by a worktree_create hook)'
 
 export interface CreatedWorktree extends ManagedWorktree {
 	readonly sourceDirty: boolean
+	/** The commit the new checkout started at; absent for one a hook made. */
+	readonly baseCommit?: string
 	/** Cleanup for a launch that stopped before using this new Git checkout. */
 	readonly discardIfUnused?: () => Promise<boolean>
 	/** A `worktree_create` hook made the folder; Namzu does not manage it and `list` does not show it. */
 	readonly madeByHook?: boolean
+	/** What was copied into it beyond the checkout; absent for one a hook made. */
+	readonly files?: Pick<CopyOutcome, 'changes' | 'local'>
+	/** Sentences about what was not copied or not run. */
+	readonly notes?: readonly string[]
+	/** The setup command that ran in it, when one is set. */
+	readonly setup?: SetupOutcome
+}
+
+/** What a new worktree was given after Git checked it out. */
+export interface PreparedWorktree {
+	readonly files: Pick<CopyOutcome, 'changes' | 'local'>
+	readonly notes: readonly string[]
+	readonly setup?: SetupOutcome
 }
 
 export interface WorktreeFork extends CreatedWorktree {
 	readonly conversationId: string
 	readonly title: string
 	readonly copied: number
+}
+
+/** What removing a worktree now would lose or interrupt. */
+export interface WorktreeLosses {
+	/** Files whose content is not committed and is nowhere else. */
+	readonly changed: readonly string[]
+	/** Files and folders git ignores, which removal deletes without saying so. */
+	readonly ignored: readonly string[]
+	/** Other repositories inside it, whose own work cannot be listed. */
+	readonly repositories: readonly string[]
+	/** A merge, rebase, cherry-pick, revert or bisect is unfinished. */
+	readonly unfinished: boolean
+	/** It is detached at commits no branch holds. */
+	readonly unheld: boolean
+	/** Those commits, newest first, each its short id and subject. */
+	readonly commits: readonly string[]
+}
+
+export function losesNothing(losses: WorktreeLosses): boolean {
+	return (
+		losses.changed.length === 0 &&
+		losses.ignored.length === 0 &&
+		losses.repositories.length === 0 &&
+		!losses.unfinished &&
+		!losses.unheld
+	)
 }
 
 export interface WorktreeResume {
@@ -104,6 +152,44 @@ export interface ManagedWorktreesOptions {
 	readonly settings?: WorktreeSettings
 	/** A line for the person: a folder a hook made and nothing removed, a second answer ignored. */
 	readonly onNotice?: (line: string) => void
+	/** The command run in each new worktree. Absent, the one the folder's settings give. */
+	readonly setupCommand?: (folder: string) => string | undefined
+}
+
+/** What git leaves in a checkout's git folder while an operation is unfinished. */
+const UNFINISHED = [
+	'MERGE_HEAD',
+	'rebase-merge',
+	'rebase-apply',
+	'CHERRY_PICK_HEAD',
+	'REVERT_HEAD',
+	'BISECT_LOG',
+]
+
+async function exists(path: string): Promise<boolean> {
+	try {
+		await lstat(path)
+		return true
+	} catch (cause) {
+		if ((cause as NodeJS.ErrnoException).code === 'ENOENT') return false
+		throw cause
+	}
+}
+
+function gitReason(cause: unknown): string {
+	const stderr = (cause as { stderr?: unknown }).stderr
+	const text = typeof stderr === 'string' && stderr.trim() ? stderr : String(cause)
+	return text.trim().split('\n')[0] ?? text
+}
+
+/** What became of the source checkout's uncommitted files, or nothing when it had none. */
+export function uncommittedSentence(
+	made: Pick<CreatedWorktree, 'sourceDirty' | 'files'>,
+): string | undefined {
+	const changes = made.files?.changes ?? 0
+	if (changes > 0)
+		return `Copied ${changes} uncommitted ${changes === 1 ? 'file' : 'files'} into the worktree; the source checkout keeps them too.`
+	return made.sourceDirty ? 'Uncommitted files stayed in the source checkout.' : undefined
 }
 
 /** A copyable command for the host shell; no path is interpreted by the agent. */
@@ -127,7 +213,11 @@ function checkedLabel(value: string): string {
 }
 
 async function git(cwd: string, ...args: string[]): Promise<string> {
-	const { stdout } = await runFile('git', ['-C', cwd, ...args], { env: hostGitEnv() })
+	const { stdout } = await runFile('git', ['-C', cwd, ...args], {
+		env: hostGitEnv(),
+		// The status of a checkout with very many changes is long.
+		maxBuffer: 256 * 1024 * 1024,
+	})
 	return stdout
 }
 
@@ -222,6 +312,7 @@ export async function openManagedWorktrees(
 		notGit === undefined,
 		settings,
 		holds,
+		directory,
 	)
 }
 
@@ -281,6 +372,8 @@ export class ManagedWorktrees {
 		readonly isGit = true,
 		private readonly settings: WorktreeSettings = {},
 		private readonly holds: WorkspaceHoldStore = new DiskWorkspaceHoldStore(),
+		/** The folder it was opened in: the project's own, within `sourceRoot`. */
+		private readonly folder: string = sourceRoot,
 	) {}
 
 	/** The branch a worktree of this name carries: the configured prefix and the name. */
@@ -312,6 +405,11 @@ export class ManagedWorktrees {
 		const checked = checkedLabel(label)
 		const path = join(this.worktreesDir, checked)
 		return this.holds.add({ path, folder: folder ?? path, holder })
+	}
+
+	/** {@link hold} for a checkout known by its path, wherever the setting put it. */
+	async holdPath(path: string, holder: string, folder: string): Promise<() => Promise<void>> {
+		return this.holds.add({ path, folder, holder })
 	}
 
 	/** Live sessions and subagents working in a named checkout. */
@@ -405,13 +503,33 @@ export class ManagedWorktrees {
 			: null
 	}
 
-	/** Create at the selected checkout's committed HEAD, leaving its dirty files in place. */
-	async create(label?: string): Promise<CreatedWorktree> {
+	/**
+	 * Create at the selected checkout's committed HEAD, or at the tip of the local branch
+	 * `baseBranch`, or with `fromHead` at HEAD whatever the settings say. One that starts
+	 * where the checkout is gets its uncommitted changes too; they also stay where they are.
+	 */
+	async create(
+		label?: string,
+		options: { readonly baseBranch?: string; readonly fromHead?: boolean } = {},
+	): Promise<CreatedWorktree> {
 		const name = checkedLabel(label ?? `work-${randomUUID().slice(0, 8)}`)
 		const sourceDirty = this.isGit
 			? (await git(this.sourceRoot, 'status', '--porcelain')).trim().length > 0
 			: false
-		const head = this.isGit ? await this.startingPoint() : undefined
+		const head = !this.isGit
+			? undefined
+			: options.fromHead
+				? (await git(this.sourceRoot, 'rev-parse', 'HEAD')).trim()
+				: options.baseBranch === undefined
+					? await this.startingPoint()
+					: await this.branchTip(options.baseBranch)
+		// Another branch, or the remote's default, starts clean: only the checkout's own carries.
+		const carries =
+			this.isGit &&
+			(options.fromHead === true ||
+				(options.baseBranch === undefined
+					? this.settings.baseRef !== 'default'
+					: options.baseBranch === (await this.currentBranch())))
 		await mkdir(this.worktreesDir, { recursive: true, mode: 0o700 })
 		// The SDK driver correctly recovers a new checkout after a failing
 		// post-checkout hook, but the same evidence describes a pre-existing
@@ -442,6 +560,7 @@ export class ManagedWorktrees {
 						: `Git reported a worktree at ${ref.meta.worktreePath}, but it is not registered.`,
 				)
 			}
+			let prepared: PreparedWorktree | undefined
 			if (ref.meta.hookOwned !== true) {
 				try {
 					await this.keepOnlyChosenFolders(ref.meta.worktreePath)
@@ -452,6 +571,10 @@ export class ManagedWorktrees {
 					if (this.options.onNotice) this.options.onNotice(line)
 				}
 				await this.linkChosenFolders(ref.meta.worktreePath)
+				prepared = await this.prepare(
+					ref.meta.worktreePath,
+					carries && head !== undefined ? { changesAt: head } : {},
+				)
 			}
 			return {
 				label: name,
@@ -459,13 +582,337 @@ export class ManagedWorktrees {
 				branch: ref.meta.hookOwned === true ? HOOK_MADE_BRANCH : ref.meta.branch,
 				madeByHook: ref.meta.hookOwned === true,
 				...(ref.meta.hookOwned !== true && ref.meta.baseCommit !== undefined
+					? { baseCommit: ref.meta.baseCommit }
+					: {}),
+				...(ref.meta.hookOwned !== true && ref.meta.baseCommit !== undefined
 					? { discardIfUnused: () => this.discardUnused(ref) }
 					: {}),
-				dirty: inspection.isDirty,
+				// Looked at again: what was copied and what setup wrote are in it now.
+				dirty: prepared
+					? (await this.driver.inspect(ref).catch(() => inspection)).isDirty
+					: inspection.isDirty,
 				sourceDirty,
+				...(prepared
+					? {
+							files: prepared.files,
+							notes: prepared.notes,
+							...(prepared.setup ? { setup: prepared.setup } : {}),
+						}
+					: {}),
 			}
 		} finally {
 			await rmdir(lockPath)
+		}
+	}
+
+	/**
+	 * Gives a worktree just checked out what Git does not: the local files, the uncommitted
+	 * changes at `changesAt` when given, and then the setup command's work. Nothing here
+	 * fails the worktree; what did not happen is said.
+	 */
+	async prepare(
+		path: string,
+		options: {
+			readonly changesAt?: string
+			/** The worktree was not narrowed to the chosen folders. */
+			readonly full?: boolean
+		} = {},
+	): Promise<PreparedWorktree> {
+		if (!this.isGit) return { files: { changes: 0, local: 0 }, notes: [] }
+		// Held while it is filled and set up: nothing removes it under a setup command.
+		const release = await this.holds.add({
+			path,
+			folder: path,
+			holder: `setup-${randomUUID().slice(0, 8)}`,
+		})
+		let filled: PreparedWorktree | undefined
+		try {
+			filled = await this.fill(path, options)
+			return filled
+		} finally {
+			// A setup command that left a program running there keeps it held while this process lives.
+			if (!filled?.setup?.leftRunning) await release().catch(() => undefined)
+		}
+	}
+
+	private async fill(
+		path: string,
+		options: { readonly changesAt?: string; readonly full?: boolean },
+	): Promise<PreparedWorktree> {
+		const outcome = await copyIntoWorktree({
+			source: this.sourceRoot,
+			main: this.repoRoot,
+			target: path,
+			...(options.changesAt === undefined ? {} : { changesAt: options.changesAt }),
+			folders: options.full ? [] : (this.settings.sparseFolders ?? []).map(sparseFolderPath),
+		}).catch((cause: unknown) => ({
+			changes: 0,
+			local: 0,
+			notes: [
+				`Nothing was copied into the worktree: ${cause instanceof Error ? cause.message : String(cause)}`,
+			],
+		}))
+		const notes = [...outcome.notes]
+		for (const line of notes) this.options.onNotice?.(line)
+		const setup = await this.runSetup(path, notes)
+		return {
+			files: { changes: outcome.changes, local: outcome.local },
+			notes,
+			...(setup ? { setup } : {}),
+		}
+	}
+
+	private async runSetup(path: string, notes: string[]): Promise<SetupOutcome | undefined> {
+		const say = (line: string): void => {
+			notes.push(line)
+			this.options.onNotice?.(line)
+		}
+		let command: string | undefined
+		try {
+			command = (this.options.setupCommand ?? setupCommandOf)(this.folder)
+		} catch (cause) {
+			say(
+				`No setup command ran: the settings could not be read (${cause instanceof Error ? cause.message : String(cause)}).`,
+			)
+			return undefined
+		}
+		if (command === undefined) return undefined
+		const cwd = join(path, relative(this.sourceRoot, this.folder))
+		// A branch may hold a link where the project has a folder: it must not run elsewhere.
+		const [real, top] = await Promise.all(
+			[cwd, path].map((folder) => realpath(folder).catch(() => undefined)),
+		)
+		if (
+			!real ||
+			!top ||
+			!`${real}${sep}`.startsWith(`${top}${sep}`) ||
+			!(await lstat(real)).isDirectory()
+		) {
+			say(`The setup command did not run: ${cwd} is not a folder of the worktree.`)
+			return undefined
+		}
+		this.options.onNotice?.(`Running the worktree setup command: ${command}`)
+		const outcome = await runSetupCommand(command, cwd)
+		if (!outcome.ok) this.options.onNotice?.(setupFailureText(outcome))
+		return outcome
+	}
+
+	private async currentBranch(): Promise<string | undefined> {
+		return git(this.sourceRoot, 'symbolic-ref', '-q', '--short', 'HEAD')
+			.then((name) => name.trim())
+			.catch(() => undefined)
+	}
+
+	private async branchTip(branch: string): Promise<string> {
+		try {
+			// The exact ref: a name with revision syntax in it is not a branch.
+			return (
+				await git(this.sourceRoot, 'show-ref', '--verify', '--hash', `refs/heads/${branch}`)
+			).trim()
+		} catch {
+			throw new Error(`There is no branch named ${branch} here.`)
+		}
+	}
+
+	/**
+	 * Put a checkout that was removed or deleted back where it was: on the branch
+	 * it was last on when that is still there, else on its own branch, else on a
+	 * new branch of that name at the commit it started from. Never over something
+	 * that is there.
+	 */
+	async restore(checkout: {
+		readonly path: string
+		readonly branch: string
+		readonly baseCommit: string
+		/** The branch it was on when it was removed, when not its own. */
+		readonly on?: string
+	}): Promise<PreparedWorktree> {
+		const { path, branch, baseCommit } = checkout
+		if (await exists(path))
+			throw new Error(`${path} is there but is not this repository's worktree.`)
+		// Git still lists a folder deleted by hand, with where it was.
+		const listed = await this.listed(path)
+		const last = listed?.branch ?? checkout.on
+		const detached = listed?.detached
+		// This drops that one entry.
+		await git(this.repoRoot, 'worktree', 'remove', '--', path).catch(() => undefined)
+		const there = (name: string) =>
+			git(this.repoRoot, 'show-ref', '--verify', '--quiet', `refs/heads/${name}`)
+				.then(() => true)
+				.catch(() => false)
+		const existing =
+			last !== undefined && (await there(last)) ? last : (await there(branch)) ? branch : undefined
+		await mkdir(dirname(path), { recursive: true, mode: 0o700 })
+		await git(
+			this.repoRoot,
+			'worktree',
+			'add',
+			...(detached
+				? ['--detach', '--', path, detached]
+				: existing
+					? ['--', path, existing]
+					: ['-b', branch, '--', path, baseCommit]),
+		)
+		try {
+			await this.keepOnlyChosenFolders(path)
+		} catch (cause) {
+			this.options.onNotice?.(cause instanceof Error ? cause.message : String(cause))
+		}
+		await this.linkChosenFolders(path)
+		// The folder is new again: it needs its local files and its setup, not today's changes.
+		return this.prepare(path)
+	}
+
+	/** What Git lists at `path`: its branch, or the commit it is detached at. */
+	private async listed(
+		path: string,
+	): Promise<{ readonly branch?: string; readonly detached?: string } | undefined> {
+		const entry = (await git(this.repoRoot, 'worktree', 'list', '--porcelain'))
+			.split('\n\n')
+			.find((block) => block.split('\n')[0] === `worktree ${path}`)
+		if (entry === undefined) return undefined
+		const branch = /^branch refs\/heads\/(.+)$/m.exec(entry)?.[1]
+		const head = /^HEAD ([0-9a-f]+)$/m.exec(entry)?.[1]
+		return /^detached$/m.test(entry) && head ? { detached: head } : branch ? { branch } : {}
+	}
+
+	/** Whether no branch or other ref holds `commit`. */
+	private async unheld(at: string, commit: string): Promise<boolean> {
+		return (await git(at, 'for-each-ref', '--count=1', '--contains', commit)).trim() === ''
+	}
+
+	/**
+	 * Remove a checkout only when nothing in it would be lost, and its branch only
+	 * while that still points at the commit it started from. Answers why it was
+	 * kept, or `undefined` once the folder is gone. Never forced.
+	 */
+	async removeIfSafe(checkout: {
+		readonly path: string
+		readonly branch: string
+		readonly baseCommit: string
+	}): Promise<string | undefined> {
+		const { path, branch, baseCommit } = checkout
+		if (await exists(path)) {
+			const kept = await this.wouldLose(path)
+			if (typeof kept === 'string') return kept
+			await kept.clearCopies()
+		} else {
+			const detached = (await this.listed(path))?.detached
+			if (detached && (await this.unheld(this.repoRoot, detached)))
+				return 'It has commits that no branch holds.'
+		}
+		try {
+			await git(this.repoRoot, 'worktree', 'remove', '--', path)
+		} catch (cause) {
+			// Already gone and no longer listed: the branch is still to be looked at.
+			if (await exists(path)) return gitReason(cause)
+		}
+		const elsewhere = await git(
+			this.repoRoot,
+			'for-each-ref',
+			'--format=%(worktreepath)',
+			`refs/heads/${branch}`,
+		)
+		if (elsewhere.trim() !== '') return undefined
+		// The expected value makes this a no-op for a branch that has moved.
+		await git(
+			this.repoRoot,
+			'update-ref',
+			'--no-deref',
+			'-d',
+			`refs/heads/${branch}`,
+			baseCommit,
+		).catch(() => undefined)
+		return undefined
+	}
+
+	/**
+	 * What removing the checkout at `path` would lose or interrupt, in a sentence; or, when it
+	 * would lose nothing, the way to clear the untouched copies it was given.
+	 */
+	private async wouldLose(path: string): Promise<string | { clearCopies(): Promise<void> }> {
+		if ((await this.holds.holders(path)).length > 0) return 'Something is still working in it.'
+		if (await this.locked(path)) return 'It is locked in Git.'
+		const found = await this.losses(path)
+		if (found.unfinished)
+			return 'A merge, rebase, cherry-pick, revert or bisect is unfinished in it.'
+		if (found.repositories.length > 0)
+			return 'It holds another Git repository, so it can’t be removed safely.'
+		if (found.changed.length > 0 || found.ignored.length > 0)
+			return 'It has files that are not committed or that git ignores.'
+		if (found.unheld) return 'It has commits that no branch holds.'
+		return found
+	}
+
+	/** Whether `git worktree lock` holds it: Git would refuse after its files were cleared. */
+	private async locked(path: string): Promise<boolean> {
+		const real = await realpath(path).catch(() => path)
+		for (const block of (await git(this.repoRoot, 'worktree', 'list', '--porcelain')).split(
+			'\n\n',
+		)) {
+			const [first = '', ...rest] = block.split('\n')
+			const at = first.slice('worktree '.length)
+			if ((await realpath(at).catch(() => at)) !== real) continue
+			return rest.some((line) => line === 'locked' || line.startsWith('locked '))
+		}
+		return false
+	}
+
+	/** What removing the checkout at `path` would lose, and how to clear its untouched copies. */
+	async losses(path: string): Promise<WorktreeLosses & { clearCopies(): Promise<void> }> {
+		const admin = (await git(path, 'rev-parse', '--absolute-git-dir')).trim()
+		let unfinished = false
+		for (const name of UNFINISHED) if (await exists(join(admin, name))) unfinished = true
+		const files = await this.filesIn(path)
+		const onBranch = await git(path, 'symbolic-ref', '-q', 'HEAD')
+			.then(() => true)
+			.catch(() => false)
+		const unheld = !onBranch && (await this.unheld(path, 'HEAD'))
+		const commits = unheld
+			? (
+					await git(
+						path,
+						'log',
+						'--format=%h %s',
+						'--max-count=200',
+						'HEAD',
+						'--not',
+						'--branches',
+						'--tags',
+						'--remotes',
+						'--',
+					)
+				)
+					.split('\n')
+					.filter((line) => line !== '')
+			: []
+		return { ...files, unfinished, unheld, commits }
+	}
+
+	/**
+	 * Removes a checkout the person asked to delete after being shown `shown`, its losses now:
+	 * forced only when they are not nothing. The branch stays.
+	 */
+	async deleteShown(path: string, shown: WorktreeLosses & { clearCopies(): Promise<void> }) {
+		if (await this.locked(path)) throw new Error('It is locked in Git.')
+		const force = !losesNothing(shown)
+		if (!force) await shown.clearCopies()
+		await git(this.repoRoot, 'worktree', 'remove', ...(force ? ['--force'] : []), '--', path)
+	}
+
+	/** What the worktree at `path` holds that is its own; see `worktreeFiles`. */
+	async filesIn(path: string): ReturnType<typeof worktreeFiles> {
+		return worktreeFiles(path, (name) => this.isLinkedFolder(path, name))
+	}
+
+	/** Whether `name` in the checkout is a chosen folder linked to the main checkout's. */
+	private async isLinkedFolder(path: string, name: string): Promise<boolean> {
+		if (!(this.settings.symlinkDirectories ?? []).map(sparseFolderPath).includes(name)) return false
+		try {
+			if (!(await lstat(join(path, name))).isSymbolicLink()) return false
+			return (await realpath(join(path, name))) === (await realpath(join(this.repoRoot, name)))
+		} catch {
+			return false
 		}
 	}
 
@@ -473,11 +920,14 @@ export class ManagedWorktrees {
 		const { branch, worktreePath, baseCommit } = ref.meta
 		if (baseCommit === undefined) return false
 		const inspection = await this.driver.inspect(ref)
-		if (!inspection.exists || inspection.isDirty || inspection.hasNewCommits !== false) return false
-		// Git's ordinary worktree removal can delete ignored files.
-		if (await git(worktreePath, 'ls-files', '-z', '--others', '--ignored', '--exclude-standard'))
-			return false
+		if (!inspection.exists || inspection.hasNewCommits !== false) return false
 		if ((await this.holds.holders(worktreePath)).length > 0) return false
+		// Git's ordinary worktree removal can delete ignored files, so those count too.
+		const files = await this.filesIn(worktreePath)
+		if (files.changed.length > 0 || files.ignored.length > 0 || files.repositories.length > 0)
+			return false
+		if (await this.locked(worktreePath)) return false
+		await files.clearCopies()
 		// Git checks the files again at removal. Delete the branch only if its
 		// tip is still the commit recorded when this checkout was created.
 		await git(this.repoRoot, 'worktree', 'remove', '--', worktreePath)

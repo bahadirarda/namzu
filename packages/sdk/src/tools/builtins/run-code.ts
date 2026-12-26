@@ -1,8 +1,12 @@
 import { z } from 'zod'
 
+import { STOPPED_CALL_ADVICE } from '../../compaction/dangling.js'
 import type { CodeRuntime } from '../../execution/code-runtime/types.js'
 import { WorkerCodeRuntime } from '../../execution/code-runtime/worker.js'
+import type { ToolOutputWindow } from '../../types/tool/index.js'
+import { offerPrintedOutput, readMayChange } from '../../utils/printed-output.js'
 import { defineTool } from '../defineTool.js'
+import { ShellOutputWindow } from '../shell-output-window.js'
 
 /**
  * A program the model wrote, calling the turn's own tools.
@@ -18,7 +22,9 @@ import { defineTool } from '../defineTool.js'
  * child in the turn and applies the turn's operator authorization gate. An
  * explicit allow proceeds; a denial or an undecided child fails closed and
  * leaves a durable refusal, because an already-executing parent cannot open
- * a second durable human-review turn on the program's behalf.
+ * a second durable human-review turn on the program's behalf. With
+ * `reviewCalls` an undecided child is put to the turn's review as a model's
+ * own call is, with a question that lasts only as long as the program.
  *
  * Opt-in, and not in the default builtin set. A turn that does not need
  * model-authored control flow should not have a way to execute
@@ -55,6 +61,20 @@ export interface RunCodeToolOptions {
 	 * local filtering. Failures still reject; authority and dispatch are unchanged.
 	 */
 	readonly toolResultMode?: 'text' | 'structured'
+	/**
+	 * The only tools a program may call, on top of what the turn allows.
+	 * Default: any tool the turn allows.
+	 */
+	readonly callableTools?: readonly string[]
+	/**
+	 * Check and review each call the program makes as a call the model made
+	 * (`ToolDispatchOptions.review`), so one that needs a person's yes is asked
+	 * about instead of refused. The program's time limit then counts only its own
+	 * running, not the calls it waits on, and the tool itself is not marked
+	 * destructive: it does nothing but make calls that are each judged. Each call
+	 * keeps its own limit. Default: false.
+	 */
+	readonly reviewCalls?: boolean
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000
@@ -69,7 +89,7 @@ export function buildRunCodeTool(options: RunCodeToolOptions = {}) {
 			options.toolResultMode === 'structured'
 				? 'Each successful call() returns { output: string, data?: JSON value }. Filter data locally and return only the needed result. Failed calls reject.'
 				: 'Each successful call() returns the tool output string. Failed calls reject.'
-		}`,
+		}${options.callableTools ? ` The program can call these tools only: ${options.callableTools.join(', ')}.` : ''}`,
 		inputSchema,
 		category: 'custom',
 		permissions: [],
@@ -78,9 +98,13 @@ export function buildRunCodeTool(options: RunCodeToolOptions = {}) {
 		// is not knowable from the input — and a `readOnly: true` here would
 		// let a read-only preset auto-approve a program whose whole purpose
 		// is calling something else.
+		// With `reviewCalls` the effects are judged call by call, so asking
+		// about the program as well would ask twice.
 		readOnly: false,
-		destructive: true,
+		destructive: options.reviewCalls !== true,
 		concurrencySafe: false,
+		// Its waits are not the program's running: each call has its own limit.
+		...(options.reviewCalls ? { timeoutMs: Number.POSITIVE_INFINITY } : {}),
 
 		async execute(input: CodeToolInput, context) {
 			const dispatch = context.dispatchTool
@@ -98,16 +122,30 @@ export function buildRunCodeTool(options: RunCodeToolOptions = {}) {
 			// the privilege escalation this whole design exists to prevent.
 			const turnAllows = context.allowedTools
 			const granted = input.tools.filter(
-				(name) => turnAllows === undefined || turnAllows.includes(name),
+				(name) =>
+					(turnAllows === undefined || turnAllows.includes(name)) &&
+					(options.callableTools === undefined || options.callableTools.includes(name)),
 			)
 			const refused = input.tools.filter((name) => !granted.includes(name))
+
+			// What the program has printed, for a stop that arrives before it ends.
+			const printed = new ShellOutputWindow()
+			let shown: ToolOutputWindow | undefined
+			if (context.abortSignal) offerPrintedOutput(context.abortSignal, () => shown)
+			// Outside the kernel's executor nobody can say what a granted call did.
+			const mayChange = () =>
+				(context.abortSignal ? readMayChange(context.abortSignal) : undefined) ?? granted.length > 0
 
 			const result = await runtime.run({
 				source: input.code,
 				allowedCalls: granted,
 				timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+				...(options.reviewCalls ? { excludeHostCallTime: true } : {}),
 				maxOutputBytes: options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT,
 				...(context.abortSignal ? { signal: context.abortSignal } : {}),
+				onOutput: (line) => {
+					shown = printed.append('stdout', `${line}\n`)
+				},
 				onHostCall: async (request, operation) => {
 					// Through the turn-owned nested dispatch: registry narrowing,
 					// operator authorization, audit/event lineage and invocation
@@ -116,6 +154,7 @@ export function buildRunCodeTool(options: RunCodeToolOptions = {}) {
 						const toolResult = await dispatch(request.name, request.input, {
 							signal: operation.signal,
 							runtimeToolCallId: operation.runtimeToolCallId,
+							...(options.reviewCalls ? { review: true } : {}),
 						})
 						if (!toolResult.success) {
 							return { ok: false, error: toolResult.error ?? 'the tool failed' }
@@ -141,7 +180,7 @@ export function buildRunCodeTool(options: RunCodeToolOptions = {}) {
 
 			const notes = [
 				refused.length > 0
-					? `[not granted, and refused to the program: ${refused.join(', ')} — this turn allows only ${turnAllows?.join(', ') ?? 'the turn default'}]`
+					? `[not granted, and refused to the program: ${refused.join(', ')} — this turn allows only ${(options.callableTools ?? turnAllows)?.join(', ') ?? 'the turn default'}]`
 					: '',
 				result.outputTruncated
 					? '[the program printed more than the output limit and was cut here]'
@@ -165,7 +204,8 @@ export function buildRunCodeTool(options: RunCodeToolOptions = {}) {
 						// printed its progress and then hung has told the model
 						// where it got to, and discarding that leaves the model
 						// retrying from the start.
-						error: `The program ran longer than ${options.timeoutMs ?? DEFAULT_TIMEOUT_MS}ms and its worker was stopped. Admitted host calls were asked to cancel; an uncooperative one may still be running.`,
+						// A program changes nothing but through the calls it was granted.
+						error: `The program ran longer than ${options.timeoutMs ?? DEFAULT_TIMEOUT_MS}ms and its worker was stopped. Admitted host calls were asked to cancel; an uncooperative one may still be running.${mayChange() ? ` ${STOPPED_CALL_ADVICE}` : ''}`,
 					}
 				case 'cancelled':
 					return {

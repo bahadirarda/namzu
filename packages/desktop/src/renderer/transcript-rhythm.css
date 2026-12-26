@@ -65,6 +65,30 @@
 .normal-transcript .chat-markdown :where(p, ul, ol, blockquote, pre, .table-scroll) {
 	margin-block: var(--turn-paragraph-gap);
 }
+/* A block of code stands a paragraph gap from what is around it. */
+.normal-transcript .chat-markdown > .chat-markdown-codeblock {
+	margin-block: var(--turn-paragraph-gap);
+}
+/* More follows a list or a table than parts two paragraphs, and a rule has it on both sides. Margins
+   collapse, so a heading with more space of its own keeps it. */
+.normal-transcript .chat-markdown > :where(ul, ol, dl) {
+	margin-bottom: var(--turn-break-gap);
+}
+.normal-transcript .chat-markdown > hr {
+	margin-block: var(--turn-break-gap);
+}
+/* Inside an item what follows its words is one item gap away, and the air at the two ends of an item, a
+   quote or a footnote is its own: a child's margin must not show outside it. */
+.normal-transcript .chat-markdown li > :where(p, pre, blockquote, .chat-markdown-codeblock) {
+	margin-block: var(--turn-list-gap) 0;
+}
+.normal-transcript .chat-markdown li > p:first-child,
+.normal-transcript .chat-markdown blockquote > :first-child {
+	margin-top: 0;
+}
+.normal-transcript .chat-markdown blockquote > :last-child {
+	margin-bottom: 0;
+}
 .normal-transcript .chat-markdown > :first-child {
 	margin-top: 0;
 }
@@ -130,8 +154,33 @@
 .normal-transcript .chat-markdown ol > li::before {
 	content: counter(list-item) ".";
 	position: absolute;
-	inset-inline-start: calc(var(--turn-list-marker-inset) - var(--turn-list-text-inset));
+	inset-inline-start: calc(var(--turn-list-marker-inset) - var(--list-gutter));
 	color: var(--muted-foreground);
+	font-variant-numeric: tabular-nums;
+}
+/* A list whose numbers reach three digits or more is inset as far as its largest one, so a number never
+   lies over the words: the marker's place, the digits, the full stop and a gap. */
+.normal-transcript .chat-markdown ol[data-digits] {
+	--list-gutter: max(
+		var(--turn-list-text-inset),
+		var(--turn-list-marker-inset) +
+		(var(--list-digits) + 1) *
+		1ch +
+		4px
+	);
+	padding-inline-start: var(--list-gutter);
+}
+/* A task's box stands where the other items have their marker, numbered ones too, and its words where
+   theirs begin. */
+.normal-transcript .chat-markdown ol > li.task-list-item::before {
+	content: none;
+}
+.normal-transcript .chat-markdown li.task-list-item input[type="checkbox"] {
+	position: absolute;
+	top: calc(var(--leading-reading) / 2);
+	inset-inline-start: calc(var(--turn-list-marker-inset) - var(--list-gutter));
+	margin: 0;
+	translate: 0 -50%;
 }
 /* A nested list shows its level: an outlined square, then a smaller filled one; numbers, then letters, then
    roman numerals. */
@@ -165,21 +214,30 @@
 .normal-transcript .chat-markdown li + li {
 	margin-top: var(--turn-list-gap);
 }
-/* A list inside an item is one item gap under that item's text and starts where that item's text starts: its own
-   marker is that far left of its text. */
+/* A list inside an item is one item gap under that item's text, and each depth is the whole inset further
+   in than the one over it. */
 .normal-transcript .chat-markdown li > :is(ul, ol) {
 	margin-block: var(--turn-list-gap) 0;
-	padding-inline-start: calc(var(--turn-list-text-inset) - var(--turn-list-marker-inset));
 }
 /* Inline code: a chip --turn-code-height high, 4 in at each side. A long one wraps with the words,
    its fill round each line's words and not round the column. */
+/* The same space where a list, a table or a rule ends one part of a reply and the next begins. */
+.normal-transcript
+	.reply-column
+	> .message-part:has(
+		> .message-body > .chat-markdown > :is(ul, ol, hr, .chat-markdown-table):last-child
+	)
+	+ .message-part {
+	margin-top: var(--turn-break-gap);
+}
+
 .normal-transcript .chat-markdown :not(pre) > code {
 	display: inline;
 	box-decoration-break: clone;
 	padding: 0 var(--turn-code-pad);
 	border-radius: var(--turn-code-radius);
 	font-family: var(--font-mono);
-	font-size: var(--font-size-code);
+	font-size: 0.9em;
 	line-height: var(--turn-code-height);
 	vertical-align: baseline;
 }

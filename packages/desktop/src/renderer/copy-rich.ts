@@ -4,6 +4,8 @@ import Markdown, { type Components } from 'react-markdown'
 import remarkFrontmatter from 'remark-frontmatter'
 import remarkGfm from 'remark-gfm'
 import { type RichCopyPayload, copyRichPayload, copyTextPayload } from '../shared/clipboard-text.js'
+import { guardTablePipes } from './markdown-math-rules.js'
+import { remarkMathSpans } from './markdown-math.js'
 
 /**
  * Copying a reply puts two spellings of it on the clipboard: the rendered
@@ -25,14 +27,34 @@ type El<T extends keyof React.JSX.IntrinsicElements> = ComponentPropsWithoutRef<
 	node?: unknown
 }
 
+function formulaHtml(source: string, display: boolean): ReactNode {
+	const lines = source
+		.split('\n')
+		.flatMap((line, index) => [
+			...(index ? [createElement('br', { key: `br${index}` })] : []),
+			line,
+		])
+	// Its own spaces are kept, there and in the plain text read back from this.
+	return createElement(display ? 'p' : 'span', { style: { whiteSpace: 'pre-wrap' } }, ...lines)
+}
+
 /** Inline styles, because the apps pasted into drop a stylesheet but keep these. */
 const richComponents: Components = {
-	code: ({ node: _node, children, className }: El<'code'>) =>
-		createElement(
-			'code',
-			{ className, style: { fontFamily: MONO, fontSize: '0.92em', background: '#f2f2f2' } },
-			children,
-		),
+	code: ({
+		node: _node,
+		children,
+		className,
+		'data-math': math,
+		'data-math-source': source,
+	}: El<'code'> & { 'data-math'?: string; 'data-math-source'?: string }) =>
+		// A formula is copied as it was written, delimiters and all, not as code.
+		math
+			? formulaHtml(source ?? '', math === 'display')
+			: createElement(
+					'code',
+					{ className, style: { fontFamily: MONO, fontSize: '0.92em', background: '#f2f2f2' } },
+					children,
+				),
 	pre: ({ node: _node, children }: El<'pre'>) =>
 		createElement(
 			'pre',
@@ -74,11 +96,19 @@ const richComponents: Components = {
 
 /** The reply as an HTML fragment, rendered by the same Markdown pipeline as the transcript. */
 export function markdownToHtml(markdown: string): string {
+	const source = guardTablePipes(markdown)
 	return renderToStaticMarkup(
 		createElement(
 			Markdown,
-			{ remarkPlugins: [remarkFrontmatter, remarkGfm], components: richComponents },
-			markdown,
+			{
+				remarkPlugins: [
+					remarkFrontmatter,
+					remarkGfm,
+					[remarkMathSpans, { source, guarded: source !== markdown }],
+				],
+				components: richComponents,
+			},
+			source,
 		) as ReactNode as never,
 	)
 }
@@ -156,6 +186,8 @@ export function htmlToPlain(html: string): string {
 		if (parts.length === 0) return
 		while (!(endCode(1) === 10 && endCode(2) === 10)) add('\n')
 	}
+	/** The element a formula's source is written in, while it is being read. */
+	let kept = ''
 	const token = /<(\/?)([a-zA-Z][a-zA-Z0-9]*)((?:[^>"']|"[^"]*"|'[^']*')*)>|([^<]+)/g
 	for (let found = token.exec(html); found; found = token.exec(html)) {
 		if (found[4] !== undefined) {
@@ -170,6 +202,13 @@ export function htmlToPlain(html: string): string {
 		const closing = found[1] === '/'
 		const tag = (found[2] ?? '').toLowerCase()
 		const attrs = found[3] ?? ''
+		if (!closing && (tag === 'p' || tag === 'span') && attrs.includes('white-space:pre-wrap')) {
+			kept = tag
+			preDepth++
+		} else if (closing && tag === kept) {
+			kept = ''
+			preDepth--
+		}
 		if (tag === 'pre') {
 			if (closing) {
 				preDepth = Math.max(0, preDepth - 1)
@@ -337,6 +376,9 @@ export function tableToHtml(node: MarkupElement): string {
 			.map(tableToHtml)
 			.join('')
 	if (tag === 'br') return '<br>'
+	const formula = node.properties?.dataMathSource
+	if (typeof formula === 'string')
+		return `<span style="white-space:pre-wrap">${escapeHtml(formula).replaceAll('\n', '<br>')}</span>`
 	if (tag === 'input') return node.properties?.checked ? '\u2611 ' : '\u2610 '
 	if (tag === 'img') return escapeHtml(String(node.properties?.alt ?? ''))
 	if (tag === 'a') {

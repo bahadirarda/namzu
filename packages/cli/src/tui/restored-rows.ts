@@ -11,6 +11,7 @@ import type {
 import {
 	HAND_BACK_RECEIPT,
 	HAND_BACK_TOOL_NAME,
+	RUN_CODE_TOOL_NAME,
 	compareAnswerToOutcome,
 	parseHandBack,
 	parseTurnOutcome,
@@ -41,6 +42,7 @@ import { type AgentEvent, toAgentEvent } from './agent.js'
 import type { AskedQuestion } from './answered-questions.js'
 import { isRunning } from './background-agents.js'
 import { GENERATE_IMAGE_TOOL } from './generated-image-rows.js'
+import { type EndedJob, endedBackgroundRow, endedJobsInMessages } from './job-exit-row.js'
 import { type UsedMemory, memoryUsedRow, mergeUsedMemories } from './memory-used-row.js'
 import { claimMismatchLine, handedBackLines, outcomeNotice } from './outcome-line.js'
 import { systemRowStyle } from './system-rows.js'
@@ -108,6 +110,13 @@ export interface RestoredTrail {
 	 * result yet is in flight, not interrupted: it is drawn as one pending row.
 	 */
 	readonly liveTurnId?: string
+	/**
+	 * The calls a program made, under the `run_code` call that ran it. No saved
+	 * message holds them; the live run drew a row for each.
+	 */
+	readonly programCalls?: ReadonlyMap<string, readonly ToolCall[]>
+	/** Background jobs the journal says ended, by id. */
+	readonly endedJobs?: ReadonlyMap<string, EndedJob>
 }
 
 const NO_TRAIL: RestoredTrail = {
@@ -119,6 +128,14 @@ const NO_TRAIL: RestoredTrail = {
 
 const callKey = (turnId: string | undefined, toolUseId: string): string =>
 	`${turnId ?? ''}\u0000${toolUseId}`
+
+/** The `run_code` call a journaled call was made by, when a program made it. */
+function programOf(record: Record_): string | undefined {
+	const via = record.via as { tool?: unknown; toolUseId?: unknown } | undefined
+	return via?.tool === RUN_CODE_TOOL_NAME && typeof via.toolUseId === 'string'
+		? via.toolUseId
+		: undefined
+}
 
 function atOf(record: Record_): number | undefined {
 	const at = typeof record.ts === 'string' ? Date.parse(record.ts) : Number.NaN
@@ -160,6 +177,8 @@ export function trailFromRecords(
 	const turnOfMessage = new Map<string, string>()
 	const recalled = new Map<string, readonly UsedMemory[]>()
 	const spawnedIn = new Map<string, string>()
+	const programCalls = new Map<string, ToolCall[]>()
+	const endedJobs = new Map<string, EndedJob>()
 	const turn = (id: string): TurnTrail => {
 		let found = turns.get(id)
 		if (!found) {
@@ -227,16 +246,32 @@ export function trailFromRecords(
 				break
 			}
 			case 'tool_executing': {
-				if (typeof record.toolUseId !== 'string' || record.via) break
+				const program = programOf(record)
+				if (typeof record.toolUseId !== 'string' || (record.via && !program)) break
 				const key = callKey(turnId, record.toolUseId)
 				calls.set(key, { ...calls.get(key), start: record })
+				if (program) {
+					const under = callKey(turnId, program)
+					programCalls.set(under, [
+						...(programCalls.get(under) ?? []),
+						{
+							id: record.toolUseId,
+							type: 'function',
+							function: {
+								name: String(record.toolName),
+								arguments: JSON.stringify(record.input ?? {}),
+							},
+						},
+					])
+					break
+				}
 				if (turnId) turn(turnId).journaled = true
 				if (turnId && String(record.toolName).toLowerCase() === 'agent')
 					turn(turnId).agents.push(false)
 				break
 			}
 			case 'tool_completed': {
-				if (typeof record.toolUseId !== 'string' || record.via) break
+				if (typeof record.toolUseId !== 'string' || (record.via && !programOf(record))) break
 				const key = callKey(turnId, record.toolUseId)
 				calls.set(key, { ...calls.get(key), end: record })
 				break
@@ -252,23 +287,42 @@ export function trailFromRecords(
 				}
 				break
 			}
+			case 'background_job_exited': {
+				const { jobId, status, exitCode, signal, events } = record
+				if (typeof jobId !== 'string' || (status !== 'exited' && status !== 'killed')) break
+				endedJobs.set(jobId, {
+					id: jobId,
+					status,
+					...(typeof exitCode === 'number' ? { exitCode } : {}),
+					...(typeof signal === 'string' ? { signal: signal as NodeJS.Signals } : {}),
+					...(typeof events === 'number' ? { events } : {}),
+				})
+				break
+			}
 			default:
 				break
 		}
 	}
 	// A launch that ended in an error counts as a failed agent in the closing line.
 	for (const [key, call] of calls) {
-		if (call.end?.isError !== true || String(call.end.toolName).toLowerCase() !== 'agent') continue
+		const skipped = call.end?.skipped === true
+		if (call.end?.isError !== true && !skipped) continue
+		if (String(call.end?.toolName).toLowerCase() !== 'agent') continue
 		const turnId = key.split('\u0000')[0]
 		const agents = turnId ? turns.get(turnId)?.agents : undefined
 		const index = agents?.indexOf(false) ?? -1
-		if (agents && index >= 0) agents[index] = true
+		if (!agents || index < 0) continue
+		// A skipped launch started no agent.
+		if (skipped) agents.splice(index, 1)
+		else agents[index] = true
 	}
 	return {
 		calls,
 		turns,
 		turnOfMessage,
 		recalled,
+		programCalls,
+		endedJobs,
 		...(options?.liveTurnId !== undefined ? { liveTurnId: options.liveTurnId } : {}),
 	}
 }
@@ -465,7 +519,7 @@ export function restoredToolRows(
 	const name = toolName.toLowerCase()
 	// Drawn by other surfaces in the live run: the rail and the agent rows own
 	// a successful delegation, the band owns narration, the plan owns tasks.
-	if (!ended.isError && (name === 'agent' || name === 'wait_for_task')) return []
+	if (!ended.isError && !ended.skipped && (name === 'agent' || name === 'wait_for_task')) return []
 	if (!ended.isError && toolName === NARRATION_TOOL_NAME) return []
 	const built = toolEndRows(ended, start, {
 		...(ended.durationMs !== undefined ? { elapsedMs: ended.durationMs } : {}),
@@ -521,6 +575,12 @@ export function createRestoredTurnWriter(
 	const results = new Map<string, Message>()
 	for (const message of messages) {
 		if (message.role === 'tool') results.set(message.toolCallId, message)
+	}
+	// A row that said its command runs in the background reads as it did once that ended.
+	const endedJobs = new Map([...endedJobsInMessages(messages), ...(trail.endedJobs ?? [])])
+	const settled = (row: ToolRow): ToolRow => {
+		const job = row.shell?.jobId ? endedJobs.get(row.shell.jobId) : undefined
+		return job ? endedBackgroundRow(row as TranscriptMessage, job) : row
 	}
 	let current: string | undefined
 	const shownMemories = new Set<string>()
@@ -650,15 +710,12 @@ export function createRestoredTurnWriter(
 					)
 						handedBack.set(turnId, read)
 				}
-				for (const row of restoredToolRows(
-					turnId,
-					call,
-					results,
-					trail,
-					options.presenter,
-					options.cwd,
+				// A program's calls settle before the program does, as the live run drew them.
+				const made = trail.programCalls?.get(callKey(turnId, call.id)) ?? []
+				for (const row of [...made, call].flatMap((each) =>
+					restoredToolRows(turnId, each, results, trail, options.presenter, options.cwd),
 				)) {
-					const drawn: TranscriptMessage = { id: nextId(), ...row }
+					const drawn: TranscriptMessage = { id: nextId(), ...settled(row) }
 					if (
 						turnId &&
 						call.function.name === GENERATE_IMAGE_TOOL &&

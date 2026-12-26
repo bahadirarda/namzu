@@ -293,26 +293,19 @@ it('keeps the working border still through prompts and resizing and preserves th
 
 		await expectStaticBorder(screen, border)
 
+		// A request that arrives over a draft waits for it: nothing is drawn over the box, and the
+		// border stays where it was.
 		requestPermission()
 		await waitUntil(
 			screen,
-			() => screen.viewport().join('\n').includes('Do you want to'),
-			'Permission prompt did not open',
+			() => screen.viewport().join('\n').includes('Waiting for you'),
+			'The request did not wait for the draft',
 		)
-		const promptUntil = performance.now() + 320
-		do {
-			await pause()
-			await screen.waitForRender()
-			expect(await border.read()).toBeNull()
-			expect(screen.viewport().join('\n')).not.toContain(firstLine)
-		} while (performance.now() < promptUntil)
-		screen.press('\x1b')
-		await waitUntil(
-			screen,
-			() => screen.viewport().join('\n').includes(firstLine),
-			'Prompt discarded the draft',
-		)
-		expect(decisions).toEqual([{ kind: 'reject', declined: {} }])
+		expect(screen.viewport().join('\n')).not.toContain('Do you want to')
+		expect(screen.viewport().join('\n')).toContain(firstLine)
+		expect(screen.viewport().join('\n')).toContain(secondLine)
+		expect(decisions).toEqual([])
+		await expectStaticBorder(screen, border)
 
 		// A wrapping draft changes geometry; the border must remain intact.
 		await border.read()
@@ -334,6 +327,24 @@ it('keeps the working border still through prompts and resizing and preserves th
 		expect(screen.viewport().join('\n')).toContain('layouts')
 		await expectStaticBorder(screen, border)
 
+		// Sending the draft empties the box, and the prompt that waited takes its place.
+		screen.press('\r')
+		await waitUntil(
+			screen,
+			() => screen.viewport().join('\n').includes('Do you want to'),
+			'Permission prompt did not open',
+		)
+		const promptUntil = performance.now() + 320
+		do {
+			await pause()
+			await screen.waitForRender()
+			expect(await border.read()).toBeNull()
+			expect(screen.viewport().join('\n')).not.toContain(firstLine)
+		} while (performance.now() < promptUntil)
+		screen.press('\x1b')
+		await waitUntil(screen, () => decisions.length === 1, 'Prompt took no answer')
+		expect(decisions).toEqual([{ kind: 'reject', declined: {} }])
+
 		completeTurn()
 		await waitUntil(
 			screen,
@@ -343,8 +354,9 @@ it('keeps the working border still through prompts and resizing and preserves th
 					.filter((line) => line.trim())
 					.at(-1)
 					?.includes('interrupt') &&
-				screen.scrollback().join('\n').includes('Inspection finished.'),
-			'Turn did not finish',
+				screen.scrollback().join('\n').includes('Inspection finished.') &&
+				sent.length === 2,
+			'Turn did not finish and send the waiting message',
 		)
 		const idle = await border.read()
 		expect(idle?.length).toBeGreaterThan(20)
@@ -354,8 +366,6 @@ it('keeps the working border still through prompts and resizing and preserves th
 			await screen.waitForRender()
 			expect(await border.read(), 'Idle border kept animating').toEqual(idle)
 		} while (performance.now() < idleUntil)
-		screen.press('\r')
-		await waitUntil(screen, () => sent.length === 2, 'Retained draft did not submit')
 		expect(sent[1]?.at(-1)).toMatchObject({ role: 'user', content: draft })
 	} finally {
 		requestPermission()

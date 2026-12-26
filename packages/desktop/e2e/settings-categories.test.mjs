@@ -1,4 +1,5 @@
 // Settings is grouped by what a row does: 15 pages in four groups, no Agent page, old names still found.
+// The Plugins entry is the Plugins page itself; its settings page is reached from that page's menu.
 // Pictures go to $NAMZU_PICTURES_DIR (default e2e-pictures/settings-categories/).
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test e2e/settings-categories.test.mjs
 import { test } from "node:test";
@@ -48,7 +49,15 @@ test("the 15 pages open, each under its own title, without overflow, and Agent i
 		await expect(nav.getByRole("button", { name: "Agent", exact: true })).toHaveCount(0);
 		for (const name of PAGES) {
 			await nav.getByRole("button", { name, exact: true }).click();
-			await expect(w.page.getByRole("heading", { level: 1, name, exact: true })).toBeVisible({ timeout: T });
+			if (name === "Plugins") {
+				const plugins = w.page.locator(".customize-page");
+				await expect(plugins.getByRole("heading", { level: 1, name, exact: true })).toBeVisible({ timeout: T });
+				await expect(nav).toHaveCount(0);
+				await plugins.getByRole("button", { name: "More", exact: true }).click();
+				await w.page.getByRole("menuitem", { name: "Plugin settings", exact: true }).click();
+				await expect(nav).toBeVisible({ timeout: T });
+			}
+			await expect(w.page.getByRole("dialog", { name: "Settings" }).getByRole("heading", { level: 1, name, exact: true })).toBeVisible({ timeout: T });
 			const overflow = await w.page.evaluate(() => {
 				const c = document.querySelector(".settings-page");
 				return c ? c.scrollWidth > c.clientWidth + 1 : false;
@@ -83,7 +92,7 @@ test("rows sit where their effect is, and the old names still find them", { time
 		await expect(content.getByRole("switch", { name: "Full access" })).toBeVisible({ timeout: T });
 		await nav.getByRole("button", { name: "Desktop app", exact: true }).click();
 		await expect(content.getByRole("heading", { level: 2, name: "Keep awake", exact: true })).toBeVisible({ timeout: T });
-		await expect(content.getByRole("switch", { name: "Keep computer awake while Namzu works" })).toBeVisible();
+		await expect(content.getByRole("switch", { name: "Keep awake while Namzu works", exact: true })).toBeVisible();
 		await nav.getByRole("button", { name: "Keyboard", exact: true }).click();
 		await expect(content.getByRole("heading", { level: 2, name: "Global shortcuts", exact: true })).toBeVisible({ timeout: T });
 
@@ -94,6 +103,7 @@ test("rows sit where their effect is, and the old names still find them", { time
 			["speech", "Desktop app"],
 			["long conversations", "Capabilities"],
 			["full access", "Computer use"],
+			["keep computer awake while namzu works", "Desktop app"],
 		]) {
 			await search.fill(word);
 			const results = w.page.locator(".settings-results li");

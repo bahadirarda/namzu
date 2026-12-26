@@ -19,6 +19,7 @@ import {
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
 import { namedFailure } from '../shared/named-failures.js'
 import type { DesktopDiagnosticsView } from '../shared/protocol.js'
+import { renderFailureOf } from '../shared/render-failure.js'
 import {
 	SCREEN_INPUT_AGES,
 	SCREEN_INPUT_KINDS,
@@ -473,6 +474,10 @@ const OPERATIONS = new Set([
 	'eventLoop',
 	'openExternal',
 	'openMicrophoneSettings',
+	'saveNotificationSound',
+	'openNotificationSettings',
+	'browserData',
+	'clearBrowserData',
 	'copyText',
 	'copyRich',
 	'pasteTerminal',
@@ -497,6 +502,7 @@ const OPERATIONS = new Set([
 	'runWindowMenuItem',
 	'reportInView',
 	'setHistoryState',
+	'setTabMenuState',
 	'setQuickEntryDestination',
 	'holdQuickEntries',
 	'locateFiles',
@@ -642,9 +648,12 @@ const OPERATIONS = new Set([
 	'stopHandoff',
 	'continueWithoutReply',
 	'reopenLastMessage',
+	'takeBackMessage',
 	'undoStatus',
 	'undoPreview',
 	'undoTurn',
+	'restoreWorktree',
+	'spokenWorktree',
 	'draft',
 	'saveDraft',
 	'draftSettings',
@@ -657,6 +666,7 @@ const OPERATIONS = new Set([
 	'runInBackground',
 	'dropReplacement',
 	'updateQueued',
+	'holdQueued',
 	'approve',
 	'jobs',
 	'backgroundWorkStatuses',
@@ -1351,7 +1361,7 @@ export function observeRendererConsole(
 	if (details.level !== 'error' || isBenignResizeObserverNote(details.message)) return
 	try {
 		sink.record('renderer_failed', {
-			error: details.message,
+			error: renderFailureOf(details.message) ?? details.message,
 			line: details.lineNumber,
 		})
 	} catch {

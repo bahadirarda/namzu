@@ -305,6 +305,8 @@ test("Plugins: add a marketplace, see its offers, install, update, turn off, rem
 		await page(w).getByRole("button", { name: "Actions for ledger" }).click();
 		await expect(w.page.getByRole("menuitem", { name: "Turn on" })).toBeVisible({ timeout: T });
 		await w.page.keyboard.press("Escape");
+		// The menu leaves with a short motion: opened again while it is still going, its Remove is the old one's.
+		await expect(w.page.getByRole("menu")).toHaveCount(0);
 
 		// Remove: the dialog with its data checkbox.
 		await page(w).getByRole("button", { name: "Actions for ledger" }).click();
@@ -343,6 +345,7 @@ test("Plugins: add a marketplace, see its offers, install, update, turn off, rem
 		await expect(check).toBeDisabled();
 		await expect(check).toHaveAttribute("title", /no source/);
 		await w.page.keyboard.press("Escape");
+		await expect(w.page.getByRole("menu")).toHaveCount(0);
 
 		// Remove the marketplace: the notice names what goes with it.
 		await page(w).getByRole("button", { name: "Actions for marketplace team-tools" }).click();

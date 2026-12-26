@@ -16,6 +16,11 @@
 	line-height: 1;
 	color: var(--sidebar-muted-foreground);
 }
+.conversation-row-worktree > svg {
+	display: block;
+	width: 100%;
+	height: 100%;
+}
 .thread-background-work svg {
 	width: 12px;
 	height: 12px;
@@ -153,7 +158,8 @@
 	}
 }
 .conversation-row-pin,
-.conversation-row-scheduled {
+.conversation-row-scheduled,
+.conversation-row-worktree {
 	width: 12px;
 	height: 12px;
 	flex: none;

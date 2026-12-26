@@ -21,6 +21,7 @@ function setup() {
 		mainFrameCommits: 0,
 	}
 	const internals = host as unknown as {
+		ensureContext(): Promise<unknown>
 		activeTab(): Promise<typeof tab>
 		settle(): Promise<{ quiet: boolean; waitedMs: number; capMs: number }>
 		readTree(): Promise<unknown>
@@ -31,6 +32,8 @@ function setup() {
 		unknownOnFailure(tab: unknown, action: 'click', run: () => Promise<void>): Promise<void>
 		onDialog(tab: unknown, dialog: unknown): void
 	}
+	// A call takes its tab only once the browser is up: these cases start none.
+	vi.spyOn(internals, 'ensureContext').mockResolvedValue({})
 	vi.spyOn(internals, 'activeTab').mockResolvedValue(tab)
 	const settle = vi
 		.spyOn(internals, 'settle')

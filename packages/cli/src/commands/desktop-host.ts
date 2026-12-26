@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { lstat } from 'node:fs/promises'
-import { join } from 'node:path'
+import { join, relative, sep } from 'node:path'
 import type { LivePersonActivity } from '@namzu/computer-use'
 import {
 	type ACPServer,
@@ -13,7 +13,9 @@ import {
 	EDIT_COMPACTION_STRATEGY,
 	type MessageId,
 	type PalComputerInput,
+	type ReplacedUserMessage,
 	SessionEvidenceOffsetError,
+	type SessionId,
 	type SessionRecord,
 	type ToolCallView,
 	type ToolFacts,
@@ -30,10 +32,17 @@ import {
 } from '@namzu/sdk'
 import { asTheDesktopReads } from '../config/conversation-stamp.js'
 import { checkSetting, readSettings, writeSetting } from '../config/desktop-settings.js'
-import { MANAGED_CONFIG_PATH, loadConfig } from '../config/load.js'
+import {
+	ConfigLoadError,
+	ConfigValueError,
+	MANAGED_CONFIG_PATH,
+	loadConfig,
+	shortHomePath,
+} from '../config/load.js'
 import type { SkillsConfig } from '../config/schema.js'
 import { planSettingChange } from '../config/setting-cli.js'
 import { userConfigPath } from '../config/user-config.js'
+import { setupCommandProblem } from '../config/worktree-settings.js'
 import {
 	readEarlierSessions,
 	readScreenMemory,
@@ -76,6 +85,7 @@ import {
 import {
 	type CliSessionScope,
 	FORK_PROMPT_CHANGED,
+	type ForkOptions,
 	LISTING_DEPTH_MAX,
 	archiveConversation,
 	closeSessions,
@@ -124,6 +134,7 @@ import {
 	typedWords,
 } from '../integrations/threads/person.js'
 import { threadTaskOf } from '../integrations/threads/prompt.js'
+import { WORKTREE_SETUP_EVENT } from '../integrations/trust/project-entries.js'
 import {
 	isTrusted,
 	isTrustedAtStateRoot,
@@ -131,6 +142,25 @@ import {
 	untrustDir,
 } from '../integrations/trust/store.js'
 import { listWorkflowRuns } from '../integrations/workflows/history.js'
+import {
+	type ConversationCheckout,
+	ConversationCheckoutError,
+	WORKTREE_MISSING,
+	branchOn,
+	conversationCopy,
+	createConversationCheckout,
+	openConversationCheckout,
+	readCheckoutRecord,
+	removeConversationCheckout,
+	restoreConversationCheckout,
+	sessionsSharingCheckout,
+	writeCheckoutRecord,
+} from '../integrations/worktrees/conversation-checkout.js'
+import { deleteListedWorktree, listWorktrees } from '../integrations/worktrees/inventory.js'
+import type { PreparedWorktree } from '../integrations/worktrees/managed.js'
+import { setupFailureText } from '../integrations/worktrees/setup-command.js'
+import { readFolderSetup, saveFolderSetup } from '../integrations/worktrees/setup-setting.js'
+import { cliLogger } from '../logging.js'
 import {
 	claimPalConversation,
 	listPalConversations,
@@ -169,9 +199,11 @@ import { ANSWER_QUESTION_METHOD } from './acp-desktop-question.js'
 import type { CliHarnessRuntime } from './acp-harness.js'
 import type { CliAcpRuntime } from './acp.js'
 import { historyAttachmentRefs, readHistoryAttachment } from './desktop-attachment-read.js'
+import { isDesktopChatFolder } from './desktop-chat-workspace.js'
 import type { CompactOutcome } from './desktop-commands.js'
 /** Scoped operator methods; ACP owns prompts, cancellation and review. */
 import {
+	COMMIT_MESSAGE_MAX,
 	COMMIT_METHOD,
 	COMMIT_PREVIEW_METHOD,
 	CommitRefused,
@@ -187,10 +219,12 @@ import {
 } from './desktop-context.js'
 import { sharedExtensionHost } from './desktop-extensions.js'
 import { historyCitations } from './desktop-history-citations.js'
+import { BLAME_METHOD, createProjectBlame } from './desktop-host-blame.js'
 import {
 	BRANCHES_METHOD,
 	SWITCH_BRANCH_METHOD,
 	projectBranches,
+	recordedDefaultBranch,
 	switchProjectBranch,
 } from './desktop-host-branch.js'
 import { createProjectChanges } from './desktop-host-changes.js'
@@ -221,10 +255,20 @@ import {
 	indexDiff,
 } from './desktop-host-stage.js'
 import { LIMITS_REFRESH_METHOD, type LimitsFeed } from './desktop-limits-feed.js'
+import { isOlderDesktop } from './desktop-older-app.js'
 import { type SavedTurnOutcome, savedTurnOutcome } from './desktop-outcome-feed.js'
 import { THREADS_OPEN_METHOD } from './desktop-project-context.js'
 import { projectFoldersSettled, setProjectFolders } from './desktop-project-folders.js'
+import {
+	PR_CREATE_METHOD,
+	PR_PREVIEW_METHOD,
+	PUSH_METHOD,
+	createProjectPush,
+	readPrRequest,
+	readPushTarget,
+} from './desktop-push.js'
 import { savedContextLimits, storedContextReport } from './desktop-stored-context.js'
+import { choiceBefore, firstRequestChoice } from './desktop-turn-choice.js'
 import { readDesktopSavedCost } from './desktop-usage-feed.js'
 import { USAGE_REPORT_METHOD, buildUsageReport, readUsageRequest } from './desktop-usage-report.js'
 import { projectWorkflowRun } from './desktop-workflows.js'
@@ -470,6 +514,8 @@ interface CancelledReply {
 	time?: { at: number; source: 'journal' }
 	/** The connection cut it, rather than the person stopping it. */
 	cutOff?: true
+	/** Its turn went on to write again, as after a message read during the reply. */
+	wentOn?: true
 }
 
 /**
@@ -497,6 +543,8 @@ function unfinishedAssistantReplies(records: readonly SessionRecord[]) {
 	>()
 	const replacements = new Map<string, number>()
 	const promptTurns = new Map<string, string>()
+	/** The latest reply each turn began. */
+	const lastStart = new Map<string, number>()
 	// Per turn, the reply that just completed as refused; and those its turn showed were cut.
 	const refused = new Map<string, string>()
 	const cut = new Set<string>()
@@ -511,9 +559,12 @@ function unfinishedAssistantReplies(records: readonly SessionRecord[]) {
 				seq: previous?.seq ?? record.seq,
 				ambiguous: Boolean(previous && (previous.ambiguous || previous.turnId !== record.turnId)),
 			})
+			if (record.turnId && record.content.role === 'user' && record.content.duringReply)
+				lastStart.set(record.turnId, record.seq)
 		} else if (record.type === 'turn_started') {
 			promptTurns.set(record.userMessageId, record.turnId)
 		} else if (record.type === 'message_started') {
+			lastStart.set(record.turnId, record.seq)
 			refused.delete(record.turnId)
 			const previous = starts.get(record.messageId)
 			starts.set(record.messageId, {
@@ -571,6 +622,9 @@ function unfinishedAssistantReplies(records: readonly SessionRecord[]) {
 			...(completion.textParts ? { textParts: completion.textParts } : {}),
 			...(Number.isFinite(at) && at >= 0 ? { time: { at, source: 'journal' as const } } : {}),
 			...(cut.has(id) ? { cutOff: true as const } : {}),
+			...((lastStart.get(completion.turnId) ?? 0) > completion.seq
+				? { wentOn: true as const }
+				: {}),
 		})
 	}
 	replies.sort((a, b) => a.seq - b.seq)
@@ -618,6 +672,9 @@ interface HistoryTurnView {
 	outcome?: SavedTurnOutcome | undefined
 	/** Each time a model declined in this turn and what was done then, in order. */
 	refusals?: { outcome: string; model: string; fallbackModel?: string }[]
+	/** What the turn's first request was asked with. */
+	model?: string
+	effort?: string
 }
 interface HistoryToolView {
 	outputClipped?: true
@@ -957,7 +1014,10 @@ function historyShortenings(
 function historyWork(
 	records: readonly SessionRecord[],
 	rows: readonly { messageId?: string; role: 'user' | 'assistant' }[],
-	page?: { all: readonly { messageId?: string }[]; start: number },
+	page?: {
+		all: readonly { messageId?: string; role?: string; hidden?: true }[]
+		start: number
+	},
 	/** The rows hold every message, shortenings included, so nothing they took is missing. */
 	whole = false,
 ) {
@@ -1024,6 +1084,9 @@ function historyWork(
 						...(record.fallbackModel === undefined ? {} : { fallbackModel: record.fallbackModel }),
 					},
 				]
+			} else if (record.type === 'request_envelope') {
+				const choice = firstRequestChoice(record)
+				if (choice) Object.assign(turn, choice)
 			} else if (record.type === 'reasoning_completed') {
 				if (record.text?.trim()) turn.thought = true
 			} else if (record.type === 'turn_paused') {
@@ -1445,9 +1508,11 @@ function historyWork(
 		after = item.order
 		return own.length ? { ...item, decisions: own } : item
 	})
+	const before = page?.start ? choiceBefore(records, page.all.slice(0, page.start)) : undefined
 	return {
 		v: 1 as const,
 		partial,
+		...(before ? { choiceBefore: before } : {}),
 		messages: anchors.filter((anchor) => accepted.has(anchor.turnId)),
 		turns: selectedTurns,
 		tools,
@@ -1523,11 +1588,20 @@ export function createDesktopHostExtensions(
 ) {
 	const cwd = canonicalProjectPath(directory)
 	const pal = () => palAtWorkspace(cwd)
+	const push = createProjectPush({
+		suggest: (request, signal, sessionId) =>
+			sessionId
+				? (runtime.suggestPullRequest?.(sessionId, request, signal) ?? Promise.resolve(undefined))
+				: Promise.resolve(undefined),
+	})
+	const projectBlame = createProjectBlame()
 	const mcpActions = createDesktopMcpActions(
 		cwd,
 		() => Boolean(pal()),
-		(name) => runtime.retryPluginMcpServer?.(cwd, name),
-		(name, spec) => runtime.retryMcpServer?.(cwd, name, spec),
+		(name, folder) => runtime.retryPluginMcpServer?.(cwd, name, folder),
+		(name, spec, folder) => runtime.retryMcpServer?.(cwd, name, spec, folder),
+		// Declared later, and only asked while a request is being answered.
+		(sessionId) => workFolderOf(sessionId),
 	)
 	const scheduleView = createDesktopScheduleMethods({ pal: () => Boolean(pal()) })
 	if (!pal()) void migrateLegacyScheduleTask(schedulePaths(namzuHomePath())).catch(() => {})
@@ -1619,9 +1693,12 @@ export function createDesktopHostExtensions(
 	}
 	const withState = async <T>(
 		run: (state: Awaited<ReturnType<typeof openSessions>>) => Promise<T>,
+		/** The home a request captured when it began; the one in force now where it kept none. */
+		home?: string,
 	): Promise<T> => {
-		if (!isTrusted(cwd)) throw new Error('Trust this folder before opening its conversations.')
-		const state = await openSessions(cwd)
+		if (!(home === undefined ? isTrusted(cwd) : isTrustedAtStateRoot(cwd, home)))
+			throw new Error('Trust this folder before opening its conversations.')
+		const state = await openSessions(cwd, home === undefined ? undefined : { stateRoot: home })
 		try {
 			return await run(state)
 		} finally {
@@ -2008,9 +2085,9 @@ export function createDesktopHostExtensions(
 			for (const reply of stopped.replies) {
 				if (withdrawn.has(reply.turnId)) continue
 				let at = -1
-				// A stopped reply ends its turn. A cut one may have been written again
-				// since, so it stands where it happened.
-				if (!reply.cutOff)
+				// A stopped reply ends its turn. One the turn wrote on after, cut or ended
+				// for a message, stands where it happened.
+				if (!reply.cutOff && !reply.wentOn)
 					for (let index = 0; index < shown.length; index++)
 						if ((shown[index]?.turnId ?? stopped.turnOf(shown[index]?.messageId)) === reply.turnId)
 							at = index
@@ -2162,9 +2239,163 @@ export function createDesktopHostExtensions(
 			throw new Error('Live input requires this connection’s owned ordinary conversation.')
 		return id
 	}
+	// -- A conversation's own worktree ------------------------------------------
+
+	const checkoutOptions = () => ({
+		project: cwd,
+		config: loadConfig({ cwd }),
+		say: (line: string) => cliLogger().warn(line),
+	})
+	const sessionDirOf = (state: Pick<CliSessionScope, 'paths'>, id: string) =>
+		state.paths.sessionDir({ sessionId: asSessionId(id) })
+	/** What a new worktree was given that the person should hear of, as the app is told it. */
+	const preparedNews = (prepared: PreparedWorktree | undefined) =>
+		prepared?.setup && !prepared.setup.ok ? { setupFailure: setupFailureText(prepared.setup) } : {}
+	const shownCheckout = async (checkout: ConversationCheckout, folder: string) => ({
+		label: checkout.label,
+		path: checkout.path,
+		folder,
+		// The one it is on now: it may have been switched.
+		branch: (await branchOn(checkout.path)) ?? checkout.branch,
+		...(checkout.baseBranch !== undefined ? { baseBranch: checkout.baseBranch } : {}),
+		baseCommit: checkout.baseCommit,
+	})
+	/**
+	 * The folder a project's Git method works in: the worktree of the conversation it
+	 * names, when that conversation has one, else the project folder as before.
+	 */
+	/** Conversations with a worktree that were deleted on this connection. */
+	const deletedWithCopy = new Set<string>()
+	const workFolderOf = async (sessionId: unknown): Promise<string> => {
+		// A late request for one of those never lands in the project folder.
+		if (typeof sessionId === 'string' && deletedWithCopy.has(sessionId))
+			throw new ConversationCheckoutError(WORKTREE_MISSING, true)
+		// An untrusted folder is each method's own to refuse, in the shape it answers in.
+		if (typeof sessionId !== 'string' || !isEntityId(sessionId, 'session') || !isTrusted(cwd))
+			return cwd
+		return withReadScope(
+			async (state) => (await conversationCopy(cwd, sessionDirOf(state, sessionId)))?.folder ?? cwd,
+		)
+	}
+	/** Whether a conversation that is not archived works in the same worktree. */
+	const sharedWithAnother = async (
+		state: Awaited<ReturnType<typeof openSessions>>,
+		checkout: ConversationCheckout,
+		id: string,
+	): Promise<boolean> => {
+		for (const other of sessionsSharingCheckout(state.paths.projectDir(), checkout.path, id)) {
+			const facts = await readConversationFacts(state, asSessionId(other)).catch(() => null)
+			// One nothing was ever sent in was replaced, or goes with this one: it holds nothing.
+			if (facts === null && !(await state.store.getSession(asSessionId(other), state.tenantId)))
+				continue
+			if (!facts?.archived) return true
+		}
+		return false
+	}
+	/**
+	 * Remove the worktree of a conversation that is gone or put away, when no other
+	 * conversation works in it and nothing in it would be lost. Kept otherwise.
+	 */
+	const releaseCheckout = async (
+		state: Awaited<ReturnType<typeof openSessions>>,
+		checkout: ConversationCheckout,
+		id: string,
+	): Promise<void> => {
+		try {
+			if (await sharedWithAnother(state, checkout, id)) return
+			const records = [id, ...sessionsSharingCheckout(state.paths.projectDir(), checkout.path, id)]
+			const kept = await removeConversationCheckout(
+				checkoutOptions(),
+				checkout,
+				records.map((session) => sessionDirOf(state, session)),
+			)
+			if (kept !== undefined)
+				cliLogger().info('The conversation’s worktree was kept', {
+					'namzu.worktree.path': checkout.path,
+					'namzu.worktree.kept': kept,
+				})
+		} catch (error) {
+			// The conversation is archived or deleted either way; the folder stays.
+			cliLogger().warn('The conversation’s worktree was kept', {
+				'namzu.worktree.path': checkout.path,
+				'exception.message': error instanceof Error ? error.message : String(error),
+			})
+		}
+	}
+	const closedConversation = <T>(id: string, run: () => Promise<T>): Promise<T> =>
+		runtime.withConversationClosed ? runtime.withConversationClosed(id, run) : run()
+	/** Conversations in a worktree run on Namzu's own engine: another one would not see it. */
+	const ownEngine = async (id: string): Promise<boolean> => {
+		const harness = runtime as Partial<CliHarnessRuntime>
+		return !harness.harnesses || (await harness.harnesses(id)).selected === 'namzu'
+	}
+
+	/** A fork works in the worktree of the conversation it came from, or is not made. */
+	const forkInWorktree = <T>(
+		state: Awaited<ReturnType<typeof openSessions>>,
+		source: string,
+		fork: (options: ForkOptions) => Promise<T>,
+	): Promise<T> => {
+		// Read first: a record that cannot be read stops the fork before it exists.
+		const checkout = readCheckoutRecord(sessionDirOf(state, source))
+		if (!checkout) return fork({})
+		return fork({
+			// Before any history: a fork without its record would work in the project folder.
+			created: async (id) => {
+				try {
+					await writeCheckoutRecord(sessionDirOf(state, id), checkout)
+				} catch (error) {
+					await discardConversation(state, id)
+					throw error
+				}
+			},
+		})
+	}
+	/** Refuses moving a conversation whose reply or background work would be left behind. */
+	const assertMovable = async (
+		state: Awaited<ReturnType<typeof openSessions>>,
+		id: SessionId,
+	): Promise<void> => {
+		const facts = await readConversationFacts(state, id)
+		if (!facts) throw new Error('This conversation has no verified session header.')
+		if (facts.archived) throw new Error('An archived conversation cannot be moved.')
+		if (facts.activeTurn)
+			throw new Error('Wait for the current reply to finish before moving this conversation.')
+		const jobs = runtime.jobs(id)
+		if (
+			!Array.isArray(jobs) ||
+			jobs.some((job) => job.status === 'running' || job.recoveryRequired)
+		)
+			throw new Error('Stop this conversation’s background work before moving it.')
+	}
+	/** What the model is told on the first message after its conversation moved. */
+	const movedIntoWorktreeNote = (
+		from: string,
+		to: string,
+		prepared: PreparedWorktree | undefined,
+	): string => {
+		// Not said of what did not arrive: a hook's worktree is given nothing, and a copy can fail.
+		const holds = !prepared
+			? `A hook made it, so uncommitted changes in ${from} may not be in it.`
+			: prepared.notes.length > 0
+				? `It was given a copy of the uncommitted changes ${from} had when it moved, except as follows: ${prepared.notes.join(' ')}`
+				: `It holds the project's files, with the uncommitted changes ${from} had when it moved.`
+		return `The operator moved this conversation into a Git worktree of its own. Work in ${to} from now on. ${holds} ${from} is left as it was; do not change files there. Read a file again before you edit it.`
+	}
+	/** The engine and the worktree of a conversation are decided one at a time. */
+	const deciding = new Set<string>()
+	const decidingFor = async <T>(id: string, run: () => Promise<T>): Promise<T> => {
+		if (deciding.has(id))
+			throw new Error('This conversation is still opening. Wait a moment, then try again.')
+		deciding.add(id)
+		try {
+			return await run()
+		} finally {
+			deciding.delete(id)
+		}
+	}
 	/** The archive every route shares: the sweep for idle conversations goes through the same gates. */
-	const archiveConversationById = async (requestedId: string) => {
-		const home = resolveNamzuHome()
+	const archiveConversationById = async (requestedId: string, home = resolveNamzuHome()) => {
 		const assertTrust = () => {
 			if (!isTrustedAtStateRoot(cwd, home))
 				throw new Error('Trust this folder before archiving its conversations.')
@@ -2592,6 +2823,33 @@ export function createDesktopHostExtensions(
 					},
 				}
 			: {}),
+		...(turnUndo?.takeBack
+			? {
+					'namzu/conversations/take-back': async (params: Record<string, unknown>) => {
+						const { userOrdinal, expectedText, messageId } = params
+						if (
+							Object.keys(params).some(
+								(key) => !['sessionId', 'userOrdinal', 'expectedText', 'messageId'].includes(key),
+							) ||
+							typeof userOrdinal !== 'number' ||
+							!Number.isSafeInteger(userOrdinal) ||
+							userOrdinal < 0 ||
+							typeof expectedText !== 'string' ||
+							(messageId !== undefined && typeof messageId !== 'string')
+						)
+							throw new Error('Invalid take-back request.')
+						const takeBack = turnUndo.takeBack
+						return withReadScope(async (state) => {
+							await takeBack?.(await ownedSessionIn(params, state), cwd, state, {
+								ordinal: userOrdinal,
+								content: expectedText,
+								...(messageId ? { messageId: messageId as ReplacedUserMessage['messageId'] } : {}),
+							})
+							return {}
+						})
+					},
+				}
+			: {}),
 		...(retryStatus && retrySession
 			? {
 					'namzu/sessions/retry-status': async (params: Record<string, unknown>) =>
@@ -2685,7 +2943,17 @@ export function createDesktopHostExtensions(
 			if (pal()) throw new Error('External engines are available in normal conversations only.')
 			const harness = runtime as Partial<CliHarnessRuntime>
 			if (!harness.selectHarness) throw new Error('Update Namzu to use external engines.')
-			return harness.selectHarness(await ownedSession(params), text(params, 'engine'))
+			const id = await ownedSession(params)
+			const engine = text(params, 'engine')
+			const select = harness.selectHarness.bind(harness)
+			return decidingFor(id, async () => {
+				if (
+					engine !== 'namzu' &&
+					(await withReadScope(async (state) => readCheckoutRecord(sessionDirOf(state, id))))
+				)
+					throw new Error('Only the Namzu engine can work in a worktree.')
+				return select(id, engine)
+			})
 		},
 		'namzu/harnesses/release': async (params: Record<string, unknown>) => {
 			const harness = runtime as Partial<CliHarnessRuntime>
@@ -2696,7 +2964,14 @@ export function createDesktopHostExtensions(
 		'namzu/project/status': () => ({
 			cwd,
 			trusted: isTrusted(cwd),
-			...(pal() ? { pal: pal() } : {}),
+			// This engine can give a conversation a worktree of its own.
+			...(pal()
+				? { pal: pal() }
+				: {
+						conversationWorktrees: true as const,
+						// And list, delete and set up worktrees, and move a conversation into one.
+						worktreeManagement: true as const,
+					}),
 		}),
 		...createDesktopPalCommunicationExtensions({ cwd, withState }),
 		'namzu/pals/list': () => listPals(),
@@ -2793,6 +3068,9 @@ export function createDesktopHostExtensions(
 			// The hooks and tool servers the folder's own files declare that the person was shown:
 			// trusting approves those, and every other one waits for its own yes.
 			const shown = params.approve === undefined ? [] : shownEntries(params.approve)
+			// An older Desktop sends no list: for it a yes to the folder is a yes to all it declares now.
+			const all = params.approve === undefined && isOlderDesktop(clientOffers)
+			const trustedBefore = isTrusted(cwd)
 			try {
 				trustDir(cwd)
 			} catch (error) {
@@ -2801,9 +3079,46 @@ export function createDesktopHostExtensions(
 					throw error.withRemedy(DESKTOP_NEW_TRUST_LIST)
 				throw error
 			}
-			if (shown.length > 0) {
-				const { approveEntriesOnTrust } = await import('../config/folder-entries.js')
-				approveEntriesOnTrust({ cwd }, shown)
+			if (all || shown.length > 0) {
+				const { approveEntriesOnTrust, readFolderEntries } = await import(
+					'../config/folder-entries.js'
+				)
+				const declaredNow = () => {
+					try {
+						return readFolderEntries({ cwd }, true)
+					} catch (error) {
+						// Worded so the older Desktop shows it as it is written: it takes a path as it is
+						// only between these quotes.
+						const file =
+							error instanceof ConfigLoadError
+								? error.path
+								: error instanceof ConfigValueError && error.source.kind === 'file'
+									? error.source.path
+									: undefined
+						const named =
+							file === undefined
+								? 'the settings of this folder'
+								: `the settings in “${file.startsWith(`${cwd}${sep}`) ? relative(cwd, file) : shortHomePath(file)}”`
+						throw new Error(`Namzu can’t read ${named}. Fix that, then trust the folder again.`, {
+							cause: error,
+						})
+					}
+				}
+				try {
+					// `off` here is also a no given in the main checkout of this worktree.
+					// One that predates setup commands cannot have shown one: it keeps its own yes.
+					const declared = all
+						? declaredNow().filter(
+								(entry) => entry.state !== 'off' && entry.event !== WORKTREE_SETUP_EVENT,
+							)
+						: shown
+					approveEntriesOnTrust({ cwd }, declared)
+				} catch (error) {
+					// An older Desktop's yes is a yes to the folder and what it declares. Where that cannot
+					// be read or saved, a folder it added here is not left trusted with none of it running.
+					if (all && !trustedBefore) untrustDir(cwd)
+					throw error
+				}
 			}
 			return { cwd, trusted: true }
 		},
@@ -2981,19 +3296,29 @@ export function createDesktopHostExtensions(
 						throw new Error('Stop this conversation’s background work first, then delete it.')
 				}
 				const harness = runtime as Partial<CliHarnessRuntime>
-				await deleteConversationForGood(state, id, {
-					assertJobsIdle,
-					guard: async (remove) => {
-						const trusted = async () => {
-							if (!isTrustedAtStateRoot(cwd, state.root))
-								throw new Error('Trust this folder before deleting its conversations.')
-							await remove()
-						}
-						await (harness.withIdleConversationForArchive
-							? harness.withIdleConversationForArchive(id, state, trusted)
-							: trusted())
-					},
-				})
+				// Read now: the record goes with the conversation's folder.
+				const checkout = readCheckoutRecord(sessionDirOf(state, id))
+				const remove = () =>
+					deleteConversationForGood(state, id, {
+						assertJobsIdle,
+						guard: async (remove) => {
+							const trusted = async () => {
+								if (!isTrustedAtStateRoot(cwd, state.root))
+									throw new Error('Trust this folder before deleting its conversations.')
+								await remove()
+							}
+							await (harness.withIdleConversationForArchive
+								? harness.withIdleConversationForArchive(id, state, trusted)
+								: trusted())
+						},
+					})
+				if (!checkout) await remove()
+				else
+					await closedConversation(id, async () => {
+						await remove()
+						deletedWithCopy.add(id)
+						await releaseCheckout(state, checkout, id)
+					})
 				return { sessionId: id, deleted: true as const }
 			})
 		},
@@ -3223,7 +3548,27 @@ export function createDesktopHostExtensions(
 				const started = latest
 					? snapshot.records.find((record) => record.type === 'session_started')
 					: undefined
+				// The worktree the conversation works in, so an app that did not make it shows that
+				// folder. An unreadable record is not told here; every open of the conversation says it.
+				let worktree: ConversationCheckout | undefined
+				if (latest && !ownedPal) {
+					try {
+						worktree = readCheckoutRecord(sessionDirOf(state, id))
+					} catch {
+						worktree = undefined
+					}
+				}
 				return {
+					...(worktree
+						? {
+								worktree: {
+									label: worktree.label,
+									path: worktree.path,
+									branch: worktree.branch,
+									...(worktree.baseBranch !== undefined ? { baseBranch: worktree.baseBranch } : {}),
+								},
+							}
+						: {}),
 					...(verifyArchive
 						? {
 								conversation: {
@@ -3313,7 +3658,193 @@ export function createDesktopHostExtensions(
 				Object.keys(params).some((key) => key !== 'sessionId')
 			)
 				throw new Error('Invalid conversation archive request.')
-			return archiveConversationById(session(params))
+			const requested = session(params)
+			// The sweep of idle ones removes nothing, and an app that then asks for the archive of
+			// one it swept archives nothing new: only the archive made here lets a worktree go.
+			// One home for the whole request: what is read, archived and released is the same.
+			const home = resolveNamzuHome()
+			const already = await withState(
+				async (state) =>
+					(await readConversationFacts(state, asSessionId(requested)))?.archived === true,
+				home,
+			).catch(() => false)
+			const answer = await archiveConversationById(requested, home)
+			// The conversation is archived by now, so nothing here may fail the answer.
+			try {
+				await withState(async (state) => {
+					const checkout = already
+						? undefined
+						: readCheckoutRecord(sessionDirOf(state, answer.sessionId))
+					if (!checkout) return
+					await closedConversation(answer.sessionId, () =>
+						releaseCheckout(state, checkout, answer.sessionId),
+					)
+				}, home)
+			} catch (error) {
+				cliLogger().warn('The conversation’s worktree was kept', {
+					'exception.message': error instanceof Error ? error.message : String(error),
+				})
+			}
+			return answer
+		},
+		/**
+		 * Gives a conversation that has not started a worktree of its own, on the tip of
+		 * `baseBranch` or where the worktree settings say. Everything it does from then on
+		 * happens there; the project folder is not touched. Asked again, it answers the same.
+		 */
+		'namzu/conversations/checkout': async (params: Record<string, unknown>) => {
+			if (
+				!params ||
+				typeof params !== 'object' ||
+				Array.isArray(params) ||
+				Object.keys(params).some(
+					(key) => !['sessionId', 'baseBranch', 'from', 'continue'].includes(key),
+				) ||
+				(params.continue !== undefined &&
+					(params.continue !== true ||
+						params.baseBranch !== undefined ||
+						params.from !== undefined)) ||
+				(params.baseBranch !== undefined &&
+					(typeof params.baseBranch !== 'string' ||
+						params.baseBranch.length === 0 ||
+						params.baseBranch.length > 255)) ||
+				(params.from !== undefined &&
+					(typeof params.from !== 'string' ||
+						!isEntityId(params.from, 'session') ||
+						params.baseBranch !== undefined))
+			)
+				throw new Error('Invalid worktree request.')
+			const baseBranch = params.baseBranch as string | undefined
+			if (!isTrusted(cwd)) throw new Error('Trust this folder first.')
+			if (pal() || isDesktopChatFolder(cwd))
+				throw new Error('Only a project’s conversation can work in a worktree.')
+			const id = await ownedSession(params)
+			const from = params.from as string | undefined
+			const continued = params.continue === true
+			return decidingFor(id, async () => {
+				// A conversation nothing was sent in has no log to resume: after a restart its
+				// replacement takes its worktree. The older record stays, for a request still on its way.
+				if (from !== undefined)
+					return withState(async (state) => {
+						const checkout = readCheckoutRecord(sessionDirOf(state, from))
+						// Asked for every replacement: the app's own record may be the one that was lost.
+						if (!checkout) return null
+						for (const either of [from, id])
+							if (await state.store.getSession(asSessionId(either), state.tenantId))
+								throw new Error('A conversation that has started keeps its folder.')
+						await writeCheckoutRecord(sessionDirOf(state, id), checkout)
+						return { label: checkout.label, path: checkout.path, branch: checkout.branch }
+					})
+				if (!(await ownEngine(id))) throw new Error('Only the Namzu engine can work in a worktree.')
+				return closedConversation(id, () =>
+					withState(async (state) => {
+						const dir = sessionDirOf(state, id)
+						const existing = await conversationCopy(cwd, dir)
+						if (existing) return shownCheckout(existing.checkout, existing.folder)
+						const started = await state.store.getSession(asSessionId(id), state.tenantId)
+						if (started) {
+							if (!continued) throw new Error('A conversation that has started keeps its folder.')
+							await assertMovable(state, asSessionId(id))
+						}
+						let prepared: PreparedWorktree | undefined
+						const checkout = await createConversationCheckout({
+							...checkoutOptions(),
+							sessionDir: dir,
+							...(baseBranch !== undefined ? { baseBranch } : {}),
+							// A conversation that moves keeps what it was working on.
+							...(continued ? { fromHead: true as const } : {}),
+							prepared: (value) => {
+								prepared = value
+							},
+						})
+						const folder = await openConversationCheckout(cwd, checkout)
+						if (started) runtime.noteOnNextTurn?.(id, movedIntoWorktreeNote(cwd, folder, prepared))
+						else if (prepared && prepared.notes.length > 0)
+							runtime.noteOnNextTurn?.(
+								id,
+								`This conversation works in a new Git worktree. Not everything was carried into it: ${prepared.notes.join(' ')}`,
+							)
+						return {
+							...(await shownCheckout(checkout, folder)),
+							...preparedNews(prepared),
+						}
+					}),
+				)
+			})
+		},
+		/** The worktrees Namzu made in this repository, each with what removing it would lose. */
+		'namzu/worktrees/list': async (params: Record<string, unknown> = {}) => {
+			if (Object.keys(params).length > 0) throw new Error('Invalid worktree request.')
+			if (!isTrusted(cwd)) throw new Error('Trust this folder first.')
+			return { worktrees: await listWorktrees(cwd) }
+		},
+		/** Deletes one of those, in the state it was shown in. Branches and conversations stay. */
+		'namzu/worktrees/remove': async (params: Record<string, unknown>) => {
+			if (
+				!params ||
+				Object.keys(params).some((key) => key !== 'path' && key !== 'token') ||
+				typeof params.path !== 'string' ||
+				!params.path ||
+				params.path.length > 8192 ||
+				typeof params.token !== 'string'
+			)
+				throw new Error('Invalid worktree request.')
+			if (!isTrusted(cwd)) throw new Error('Trust this folder first.')
+			const request = { path: params.path, token: params.token }
+			const listed = (await listWorktrees(cwd)).find((item) => item.path === request.path)
+			// The conversations that work in it are closed first, so none is left holding it.
+			let remove = () => deleteListedWorktree(cwd, request)
+			for (const id of listed?.conversations ?? []) {
+				const inner = remove
+				remove = () => closedConversation(id, inner)
+			}
+			await remove()
+			return { removed: true as const }
+		},
+		/** The command run in each new worktree of this project; with `command`, saves it. */
+		'namzu/worktrees/setup': async (params: Record<string, unknown> = {}) => {
+			if (
+				Object.keys(params).some((key) => key !== 'command') ||
+				(params.command !== undefined &&
+					(typeof params.command !== 'string' ||
+						(params.command.trim() !== '' && setupCommandProblem(params.command) !== undefined)))
+			)
+				throw new Error('Invalid worktree request.')
+			if (!isTrusted(cwd)) throw new Error('Trust this folder first.')
+			if (typeof params.command === 'string') await saveFolderSetup(cwd, params.command)
+			return readFolderSetup(cwd)
+		},
+		/** Puts a conversation's missing worktree back on its branch. */
+		'namzu/conversations/checkout-restore': async (params: Record<string, unknown>) => {
+			if (
+				!params ||
+				typeof params !== 'object' ||
+				Array.isArray(params) ||
+				Object.keys(params).some((key) => key !== 'sessionId')
+			)
+				throw new Error('Invalid worktree request.')
+			if (!isTrusted(cwd)) throw new Error('Trust this folder first.')
+			const id = await ownedSession(params)
+			return closedConversation(id, () =>
+				withState(async (state) => {
+					const checkout = readCheckoutRecord(sessionDirOf(state, id))
+					if (!checkout) throw new Error('This conversation has no worktree.')
+					let prepared: PreparedWorktree | undefined
+					await restoreConversationCheckout(
+						{
+							...checkoutOptions(),
+							prepared: (value) => {
+								prepared = value
+							},
+						},
+						checkout,
+					)
+					return {
+						...(await shownCheckout(checkout, await openConversationCheckout(cwd, checkout))),
+						...preparedNews(prepared),
+					}
+				}),
+			)
 		},
 		'namzu/conversations/rename': async (params: Record<string, unknown>) => {
 			if (
@@ -3424,10 +3955,14 @@ export function createDesktopHostExtensions(
 					if (!selected)
 						throw new Error('The selected user message no longer exists in this conversation.')
 					if (selected.content !== expectedText) throw new Error(FORK_PROMPT_CHANGED)
-					const fork = await forkConversationBeforeUser(state, id, userOrdinal, selected)
+					const fork = await forkInWorktree(state, id, (options) =>
+						forkConversationBeforeUser(state, id, userOrdinal, selected, options),
+					)
 					return { id: fork.id, title: fork.title, replied: hasReply(fork.messages) }
 				}
-				const fork = await forkConversation(state, id)
+				const fork = await forkInWorktree(state, id, (options) =>
+					forkConversation(state, id, options),
+				)
 				return { id: fork.id, title: fork.title }
 			})
 		},
@@ -3459,6 +3994,8 @@ export function createDesktopHostExtensions(
 				const facts = await readConversationFacts(state, id)
 				if (!facts) throw new Error('This conversation has no verified session header.')
 				if (facts.archived) throw new Error('An archived conversation cannot be moved.')
+				if (readCheckoutRecord(sessionDirOf(state, id)))
+					throw new Error('A conversation with its own worktree cannot be moved.')
 				if (facts.activeTurn)
 					throw new Error('Wait for the current reply to finish before moving this conversation.')
 				const jobs = runtime.jobs(id)
@@ -3536,7 +4073,46 @@ export function createDesktopHostExtensions(
 				params.paths.length > 5000
 			)
 				throw new Error('Invalid commit preview request.')
-			return commit.preview(cwd, params.paths, sessionId, { others: params.others === true })
+			const folder = await workFolderOf(sessionId)
+			const preview = await commit.preview(folder, params.paths, sessionId, {
+				others: params.others === true,
+				// Only the older Desktop depends on the message here; any other client asks at commit.
+				plain: !isOlderDesktop(clientOffers),
+			})
+			// Where a push would go, for a folder that is a repository (it named its commit).
+			return preview.head && isTrusted(cwd)
+				? { ...preview, push: await push.status(folder) }
+				: preview
+		},
+		/** Where the branch would be pushed and a pull request opened; reads, writes nothing. */
+		[PR_PREVIEW_METHOD]: async (params: Record<string, unknown> = {}) => {
+			if (
+				!params ||
+				typeof params !== 'object' ||
+				Array.isArray(params) ||
+				Object.keys(params).some((key) => key !== 'sessionId')
+			)
+				throw new Error('Invalid pull request preview request.')
+			if (!isTrusted(cwd)) return { ok: false, reason: 'Trust this folder first.' }
+			return push.preview(await workFolderOf(params.sessionId))
+		},
+		/** Pushes the branch to where the person was shown, because they pressed to. */
+		[PUSH_METHOD]: async (params: Record<string, unknown> = {}) => {
+			const target = readPushTarget(params)
+			if (!target) throw new Error('Invalid push request.')
+			if (!isTrusted(cwd)) return { ok: false, reason: 'Trust this folder first.' }
+			return push.push(await workFolderOf(params.sessionId), target)
+		},
+		/** Pushes what is left and opens the pull request the person asked for. */
+		[PR_CREATE_METHOD]: async (params: Record<string, unknown> = {}) => {
+			const request = readPrRequest(params)
+			if (!request) throw new Error('Invalid pull request request.')
+			if (!isTrusted(cwd)) return { ok: false, reason: 'Trust this folder first.' }
+			return push.create(
+				await workFolderOf(params.sessionId),
+				request,
+				typeof params.sessionId === 'string' ? params.sessionId : undefined,
+			)
 		},
 		/** Commits the confirmed files, writing a blank message first; never pushes. */
 		[COMMIT_METHOD]: async (params: Record<string, unknown> = {}) => {
@@ -3545,13 +4121,16 @@ export function createDesktopHostExtensions(
 			try {
 				return {
 					ok: true,
-					...(await commit.commit(cwd, {
+					...(await commit.commit(await workFolderOf(params.sessionId), {
 						paths: Array.isArray(params.paths) ? params.paths : [],
 						message: params.message,
 						fingerprints: params.fingerprints,
 						head: params.head,
 						staged: params.staged,
 						...(typeof params.sessionId === 'string' ? { sessionId: params.sessionId } : {}),
+						...(typeof params.instructions === 'string' && params.instructions.trim()
+							? { instructions: params.instructions.trim().slice(0, COMMIT_MESSAGE_MAX) }
+							: {}),
 					})),
 				}
 			} catch (failure) {
@@ -3565,12 +4144,12 @@ export function createDesktopHostExtensions(
 				!params ||
 				typeof params !== 'object' ||
 				Array.isArray(params) ||
-				Object.keys(params).length > 0
+				Object.keys(params).some((key) => key !== 'sessionId')
 			)
 				throw new Error('Invalid project git request.')
 			// Never run git in a folder the person has not trusted: repository config can execute code.
 			if (!isTrusted(cwd)) return null
-			return projectGit(cwd)
+			return projectGit(await workFolderOf(params.sessionId))
 		},
 		/** The tool servers this project knows and where each stands; reads files, starts nothing. */
 		...(pal() ? {} : mcpActions.methods),
@@ -3579,16 +4158,21 @@ export function createDesktopHostExtensions(
 				!params ||
 				typeof params !== 'object' ||
 				Array.isArray(params) ||
-				Object.keys(params).length > 0
+				Object.keys(params).some((key) => key !== 'sessionId')
 			)
 				throw new Error('Invalid connectors request.')
 			// A folder nobody trusted reads none of its own files.
 			if (!isTrusted(cwd) || pal()) return { servers: [] }
+			// A conversation in a worktree starts the servers its own copy declares.
+			const folder = await workFolderOf(params.sessionId)
 			return listAllMcpServers({
-				cwd,
-				live: runtime.mcpStatus?.(cwd) ?? { connected: [], failed: [] },
-				plugins: pluginConfigFor(cwd),
-				decorate: mcpActions.row,
+				cwd: folder,
+				live: runtime.mcpStatus?.(cwd, folder) ?? {
+					connected: [],
+					failed: [],
+				},
+				plugins: pluginConfigFor(folder),
+				decorate: (row, spec) => mcpActions.row(row, spec, folder),
 			})
 		},
 		/**
@@ -3601,7 +4185,9 @@ export function createDesktopHostExtensions(
 			if (
 				!params ||
 				typeof params !== 'object' ||
-				Object.keys(params).some((key) => !['name', 'origin', 'enabled', 'own'].includes(key)) ||
+				Object.keys(params).some(
+					(key) => !['name', 'origin', 'enabled', 'own', 'sessionId'].includes(key),
+				) ||
 				typeof params.enabled !== 'boolean' ||
 				(params.own !== undefined && typeof params.own !== 'boolean')
 			)
@@ -3612,7 +4198,7 @@ export function createDesktopHostExtensions(
 			if (!origin) throw new Error('Choose the connector to turn on or off.')
 			await switchListedMcpServer({
 				// A folder nobody trusted reads none of its own files.
-				cwd: isTrusted(cwd) ? cwd : undefined,
+				cwd: isTrusted(cwd) ? await workFolderOf(params.sessionId) : undefined,
 				name: text(params, 'name', 64),
 				origin,
 				on: params.enabled,
@@ -3814,11 +4400,14 @@ export function createDesktopHostExtensions(
 				!params ||
 				typeof params !== 'object' ||
 				Array.isArray(params) ||
-				Object.keys(params).length > 0
+				Object.keys(params).some((key) => key !== 'sessionId')
 			)
 				throw new Error('Invalid hooks request.')
 			const { describeFolderHooks } = await import('../config/hooks-report.js')
-			return describeFolderHooks({ cwd, trusted: isTrusted(cwd) })
+			return describeFolderHooks({
+				cwd: await workFolderOf(params.sessionId),
+				trusted: isTrusted(cwd),
+			})
 		},
 		/**
 		 * The person's answer for entries of the folder's own files, as `namzu/hooks/list` showed
@@ -3830,7 +4419,11 @@ export function createDesktopHostExtensions(
 				throw new Error('Invalid hooks answer.')
 			if (!isTrusted(cwd)) throw new Error('Trust this folder first.')
 			const { answerFolderEntries } = await import('../config/folder-entries.js')
-			answerFolderEntries({ cwd }, answer, shownEntries(params.entries))
+			answerFolderEntries(
+				{ cwd: await workFolderOf(params.sessionId) },
+				answer,
+				shownEntries(params.entries),
+			)
 			return { answered: true }
 		},
 		/** Approves servers `.mcp.json` declared, as they were listed, the way `namzu mcp approve` does. */
@@ -3838,7 +4431,7 @@ export function createDesktopHostExtensions(
 			if (
 				!params ||
 				typeof params !== 'object' ||
-				Object.keys(params).some((key) => key !== 'servers')
+				Object.keys(params).some((key) => key !== 'servers' && key !== 'sessionId')
 			)
 				throw new Error('Approving connectors names only the connectors.')
 			if (!isTrusted(cwd) || pal()) throw new Error('Trust this folder first.')
@@ -3849,9 +4442,10 @@ export function createDesktopHostExtensions(
 				const row = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>
 				return { name: text(row, 'name', 64), fingerprint: text(row, 'fingerprint', 128) }
 			})
+			const folder = await workFolderOf(params.sessionId)
 			const approved = await approveListedAnyMcpServers({
-				cwd,
-				plugins: pluginConfigFor(cwd),
+				cwd: folder,
+				plugins: pluginConfigFor(folder),
 				shown: checked,
 			})
 			// A plugin server just approved starts in the conversations that are open now.
@@ -3863,12 +4457,12 @@ export function createDesktopHostExtensions(
 				!params ||
 				typeof params !== 'object' ||
 				Array.isArray(params) ||
-				Object.keys(params).length > 0
+				Object.keys(params).some((key) => key !== 'sessionId')
 			)
 				throw new Error('Invalid project pull request request.')
 			// gh runs git, and repository config can execute code in a folder nobody trusted.
 			if (!isTrusted(cwd)) return { pr: null }
-			return projectBranchPr(cwd)
+			return projectBranchPr(await workFolderOf(params.sessionId))
 		},
 		/** The local branches, for the branch menu under the message box. */
 		[BRANCHES_METHOD]: async (params: Record<string, unknown> = {}) => {
@@ -3876,11 +4470,17 @@ export function createDesktopHostExtensions(
 				!params ||
 				typeof params !== 'object' ||
 				Array.isArray(params) ||
-				Object.keys(params).length > 0
+				Object.keys(params).some((key) => key !== 'sessionId')
 			)
 				throw new Error('Invalid branches request.')
 			if (!isTrusted(cwd)) return null
-			return projectBranches(cwd)
+			const folder = await workFolderOf(params.sessionId)
+			const listed = await projectBranches(folder)
+			const startsFrom =
+				listed && loadConfig({ cwd }).worktrees?.baseRef === 'default'
+					? await recordedDefaultBranch(folder)
+					: undefined
+			return listed && startsFrom ? { ...listed, startsFrom } : listed
 		},
 		/** Switch to a branch, or create one and switch: only from the state the person was shown. */
 		[SWITCH_BRANCH_METHOD]: async (params: Record<string, unknown> = {}) => {
@@ -3890,7 +4490,9 @@ export function createDesktopHostExtensions(
 				!params ||
 				typeof params !== 'object' ||
 				Array.isArray(params) ||
-				Object.keys(params).some((key) => !['branch', 'create', 'from'].includes(key)) ||
+				Object.keys(params).some(
+					(key) => !['branch', 'create', 'from', 'sessionId'].includes(key),
+				) ||
 				typeof params.branch !== 'string' ||
 				params.branch.length === 0 ||
 				params.branch.length > 255 ||
@@ -3903,7 +4505,7 @@ export function createDesktopHostExtensions(
 				throw new Error('Invalid switch request.')
 			if (!isTrusted(cwd)) return { ok: false, reason: 'Trust this folder first.' }
 			return switchProjectBranch(
-				cwd,
+				await workFolderOf(params.sessionId),
 				params as unknown as Parameters<typeof switchProjectBranch>[1],
 			)
 		},
@@ -3913,18 +4515,18 @@ export function createDesktopHostExtensions(
 				!params ||
 				typeof params !== 'object' ||
 				Array.isArray(params) ||
-				Object.keys(params).length > 0
+				Object.keys(params).some((key) => key !== 'sessionId')
 			)
 				throw new Error('Invalid pull request review request.')
 			if (!isTrusted(cwd)) return { ok: false, reason: 'Trust this folder first.' }
-			return projectPrReview(cwd)
+			return projectPrReview(await workFolderOf(params.sessionId))
 		},
 		/** What a review of the chosen target sends: the terminal's `/review`, asked from Desktop. */
 		'namzu/project/review': async (params: Record<string, unknown> = {}) => {
 			const target = params?.target as Record<string, unknown> | undefined
 			if (
 				!target ||
-				Object.keys(params).length > 1 ||
+				Object.keys(params).some((key) => key !== 'target' && key !== 'sessionId') ||
 				!(
 					target.kind === 'uncommitted' ||
 					(target.kind === 'branch' &&
@@ -3937,31 +4539,43 @@ export function createDesktopHostExtensions(
 				throw new Error('Invalid review request.')
 			if (!isTrusted(cwd)) return { reason: 'Trust this folder first.' }
 			const { reviewRequest } = await import('../tui/review-request.js')
-			return reviewRequest(cwd, target as unknown as ReviewTarget)
+			return reviewRequest(await workFolderOf(params.sessionId), target as unknown as ReviewTarget)
 		},
 		'namzu/project/changes': async (params: Record<string, unknown> = {}) => {
 			if (
 				!params ||
 				typeof params !== 'object' ||
 				Array.isArray(params) ||
-				Object.keys(params).length > 0
+				Object.keys(params).some((key) => key !== 'sessionId')
 			)
 				throw new Error('Invalid project changes request.')
 			// Same rule as project/git: repository config can execute code in an untrusted folder.
 			if (!isTrusted(cwd)) return null
-			return projectChanges.changes(cwd)
+			return projectChanges.changes(await workFolderOf(params.sessionId))
 		},
 		'namzu/project/diff': async (params: Record<string, unknown>) => {
 			if (
 				!params ||
 				typeof params !== 'object' ||
 				Array.isArray(params) ||
-				Object.keys(params).some((key) => key !== 'path') ||
+				Object.keys(params).some((key) => key !== 'path' && key !== 'sessionId') ||
 				typeof params.path !== 'string'
 			)
 				throw new Error('Invalid project diff request.')
 			if (!isTrusted(cwd)) throw new Error('Trust this folder before reading its changes.')
-			return projectChanges.diff(cwd, params.path)
+			return projectChanges.diff(await workFolderOf(params.sessionId), params.path)
+		},
+		[BLAME_METHOD]: async (params: Record<string, unknown>) => {
+			if (
+				!params ||
+				typeof params !== 'object' ||
+				Array.isArray(params) ||
+				Object.keys(params).some((key) => key !== 'path' && key !== 'sessionId') ||
+				typeof params.path !== 'string'
+			)
+				throw new Error('Invalid project blame request.')
+			if (!isTrusted(cwd)) throw new Error('Trust this folder before reading its history.')
+			return projectBlame(await workFolderOf(params.sessionId), params.path)
 		},
 		/** The staged and the unstaged changes apart, each file with what a write would check. */
 		[INDEX_CHANGES_METHOD]: async (params: Record<string, unknown> = {}) => {
@@ -3969,24 +4583,24 @@ export function createDesktopHostExtensions(
 				!params ||
 				typeof params !== 'object' ||
 				Array.isArray(params) ||
-				Object.keys(params).some((key) => key !== 'scope') ||
+				Object.keys(params).some((key) => key !== 'scope' && key !== 'sessionId') ||
 				(params.scope !== 'staged' && params.scope !== 'unstaged')
 			)
 				throw new Error('Invalid staged changes request.')
 			if (!isTrusted(cwd)) return null
-			return indexChanges(cwd, params.scope)
+			return indexChanges(await workFolderOf(params.sessionId), params.scope)
 		},
 		[INDEX_DIFF_METHOD]: async (params: Record<string, unknown> = {}) => {
 			if (
 				!params ||
 				typeof params !== 'object' ||
 				Array.isArray(params) ||
-				Object.keys(params).some((key) => key !== 'scope' && key !== 'path') ||
+				Object.keys(params).some((key) => !['scope', 'path', 'sessionId'].includes(key)) ||
 				(params.scope !== 'staged' && params.scope !== 'unstaged')
 			)
 				throw new Error('Invalid staged diff request.')
 			if (!isTrusted(cwd)) throw new Error('Trust this folder before reading its changes.')
-			return indexDiff(cwd, params.scope, params.path)
+			return indexDiff(await workFolderOf(params.sessionId), params.scope, params.path)
 		},
 		/** Stage, unstage, revert or take a revert back: one file or one block, as the person saw it. */
 		[CHANGE_METHOD]: async (params: Record<string, unknown> = {}) => {
@@ -3996,14 +4610,18 @@ export function createDesktopHostExtensions(
 				typeof params !== 'object' ||
 				Array.isArray(params) ||
 				Object.keys(params).some(
-					(key) => !['action', 'path', 'fingerprint', 'hunk', 'undo'].includes(key),
+					(key) => !['action', 'path', 'fingerprint', 'hunk', 'undo', 'sessionId'].includes(key),
 				) ||
 				(action !== 'stage' && action !== 'unstage' && action !== 'revert' && action !== 'undo') ||
 				(params.hunk !== undefined && !Number.isSafeInteger(params.hunk))
 			)
 				throw new Error('Invalid change request.')
 			if (!isTrusted(cwd)) return { ok: false, reason: 'Trust this folder first.' }
-			return changeProjectFile(cwd, params as unknown as Parameters<typeof changeProjectFile>[1])
+			const { sessionId, ...change } = params
+			return changeProjectFile(
+				await workFolderOf(sessionId),
+				change as unknown as Parameters<typeof changeProjectFile>[1],
+			)
 		},
 		'namzu/tasks/list': async (params: Record<string, unknown>) => {
 			return withReadScope(async (state) => {

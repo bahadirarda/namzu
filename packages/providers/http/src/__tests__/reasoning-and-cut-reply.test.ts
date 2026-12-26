@@ -108,7 +108,7 @@ describe('a connection that fails late in a reply', () => {
 		const chunks: StreamChunk[] = []
 		await expect(collect('anthropic', chunks)).rejects.toMatchObject({ kind: 'network' })
 		expect(chunks.flatMap((chunk) => chunk.delta.toolCallEnd ?? [])).toEqual([
-			{ index: 0, id: 'toolu_1' },
+			{ index: 0, id: 'toolu_1', standsAlone: true },
 		])
 	})
 })

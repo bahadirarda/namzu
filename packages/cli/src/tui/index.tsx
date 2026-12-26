@@ -12,12 +12,17 @@ import { EXIT_OK, EXIT_USAGE } from '../exit-codes.js'
 import { firstFrameDrawn } from '../first-frame.js'
 import { primaryProvider, readPreferences } from '../integrations/providers/preferences.js'
 import { preloadDriver } from '../integrations/providers/register.js'
+import {
+	promptHistoryEnabled,
+	promptHistorySkipped,
+} from '../integrations/sessions/prompt-history.js'
 import { holdSessionCheckout } from '../integrations/worktrees/managed.js'
 import { startupMark } from '../startup-record.js'
 import { type TerminationSignal, handleTerminationSignals } from '../termination.js'
 import { MOUSE_OFF, mouseOn, resolveMouseMode, writeLaunchMouseReset } from '../workspaces/mouse.js'
 import { type AgentsFocus, hostedByHost, workspacesSignal } from '../workspaces/signal.js'
 import { App } from './App.js'
+import { fileCommandUsage } from './command-usage.js'
 import { openConsoleInput } from './console-input.js'
 import { installEnterSplit, installReplayGuard } from './early-input.js'
 import {
@@ -189,7 +194,7 @@ export async function launchTui(
 		inputStream.isTTY === true
 			? createTerminalProxy(process.stdout, inputStream as NodeJS.ReadStream)
 			: null
-	const terminationExit: { current: (() => void) | null } = { current: null }
+	const terminationExit: { current: (() => Promise<void> | void) | null } = { current: null }
 	const repaint: { current: (() => void) | null } = { current: null }
 	const workspaces: {
 		current: Promise<import('./zoom/entry.js').WorkspacesEntry> | null
@@ -355,6 +360,8 @@ export async function launchTui(
 			personShell,
 			...(fullscreenHost ? { fullscreen: fullscreenHost } : {}),
 			...(paint ? { paintsLiveRegion: true } : {}),
+			ownsTerminal: true,
+			...(proxy ? { writeTitle: (title: string) => proxy.setTitle(title) } : {}),
 			...(onOpenWorkspaces ? { onOpenWorkspaces } : {}),
 			...(onConfirmExit ? { onConfirmExit } : {}),
 			...(beforeExit ? { beforeExit } : {}),
@@ -362,6 +369,9 @@ export async function launchTui(
 			decisionSetup: {},
 			queuedHintCount: fileQueuedHintCount(),
 			tipHistory,
+			commandUsage: fileCommandUsage({
+				persist: () => !promptHistorySkipped() && promptHistoryEnabled(),
+			}),
 		}),
 		{
 			stdout: paint?.stream ?? inkOut,
@@ -382,6 +392,13 @@ export async function launchTui(
 	// The saved provider's code is loaded while the session is being built, so the first message
 	// does not wait for it.
 	void firstFrameDrawn().then(preloadSavedDriver)
+	// Where the person has not chosen, the computer's own "reduce motion" and a running screen
+	// reader are asked about, once the screen is up: nothing waits for the answer.
+	if (atTerminal)
+		void firstFrameDrawn()
+			.then(() => import('./system-motion.js'))
+			.then((system) => system.followSystemMotion(ctx.tui?.reducedMotion))
+			.catch(() => {})
 	// The wheel is asked of the terminal once Ink holds the alternate screen. If
 	// the process dies without the normal teardown, the exit hook still hands the
 	// pointer and the cursor back; Ink's own exit hook returns the main screen.
@@ -524,8 +541,8 @@ export async function launchTui(
 			process.stdout.on('error', () => undefined)
 			process.stderr.on('error', () => undefined)
 		}
-		if (terminationExit.current) terminationExit.current()
-		else instance.unmount()
+		const closed = terminationExit.current?.()
+		if (closed === undefined) instance.unmount()
 		await instance.waitUntilExit()
 		// The process ends when this step does, so hanging up the other sessions and handing the
 		// terminal back from the workspaces screen has to finish inside it.
@@ -534,6 +551,9 @@ export async function launchTui(
 		// `exit` hook, and the `finally` below may still be waiting on the checkout hold: the terminal
 		// is handed back here, not only there.
 		giveTerminalBack()
+		// Ink's unmount does not wait for the session to close, and a signal ends the process as soon
+		// as this step is done: what the close writes (how each background job ended) would be lost.
+		await closed
 	})
 	// The first frame is drawn by now; the start counts as healthy 10 seconds later.
 	bootCanary?.firstFrame()

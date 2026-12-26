@@ -37,6 +37,11 @@ export interface TerminalManagerOptions {
 	readonly emit: (event: TerminalEvent) => void
 	/** The project folder; a terminal may start here or below it. */
 	readonly cwd: string
+	/**
+	 * For a folder inside a conversation's worktree of this project, the folder of the project it
+	 * stands for; absent for any other. A terminal may start in such a worktree too.
+	 */
+	readonly copyPlaceOf?: (folder: string) => string | undefined
 	/** The home folder a terminal may also start in; defaults to the system's. */
 	readonly home?: string
 	readonly env?: NodeJS.ProcessEnv
@@ -155,13 +160,16 @@ export class TerminalManager {
 		// terminal there, as a plain shell would start. Only that folder, nothing below it.
 		const home = resolve(this.options.home ?? homedir())
 		const atHome = within(target, home) && within(home, target)
-		if (!atHome && !within(target, root)) throw new TerminalRequestError(refusal)
+		// Followed to where it leads before it is judged, so a link out of the worktree is not in it.
+		const copied = this.options.copyPlaceOf?.(target)
+		const inCopy = copied !== undefined && within(copied, realpathSync(root))
+		if (!atHome && !inCopy && !within(target, root)) throw new TerminalRequestError(refusal)
 		try {
 			if (!statSync(target).isDirectory()) throw new Error('not a directory')
 		} catch {
 			throw new TerminalRequestError('That terminal folder does not exist.')
 		}
-		if (atHome) return target
+		if (atHome || inCopy) return target
 		// A link inside the project that leads out of it is not below the project.
 		try {
 			if (!within(realpathSync(target), realpathSync(root))) throw new TerminalRequestError(refusal)
@@ -388,33 +396,16 @@ export class TerminalManager {
 		}
 		const end = terminal.ring.end
 		const replay = request.fromOffset === undefined ? null : terminal.ring.slice(request.fromOffset)
-		let mode: 'replay' | 'snapshot'
-		let screen = ''
-		let start: number
-		let data: string
-		let truncated = false
-		if (replay !== null && request.fromOffset !== undefined) {
-			mode = 'replay'
-			start = request.fromOffset
-			data = replay
-		} else {
-			mode = 'snapshot'
-			screen = terminal.screen.serialize(
-				TERMINAL_LIMITS.snapshotScrollback,
-				TERMINAL_LIMITS.maxScreen,
-			)
-			const parsed = terminal.screen.offset()
-			const tail = terminal.ring.slice(parsed)
-			if (tail === null) {
-				// The emulator is further behind than the ring reaches; say so.
-				truncated = true
-				start = terminal.ring.start
-				data = terminal.ring.slice(start) ?? ''
-			} else {
-				start = parsed
-				data = tail
-			}
-		}
+		const picture =
+			replay !== null && request.fromOffset !== undefined
+				? {
+						mode: 'replay' as const,
+						screen: '',
+						start: request.fromOffset,
+						data: replay,
+						truncated: false,
+					}
+				: this.snapshot(terminal)
 		terminal.viewers.add(request.viewerId)
 		let writer = terminal.writer === request.viewerId
 		if (request.writer && terminal.status === 'running') {
@@ -426,7 +417,43 @@ export class TerminalManager {
 		terminal.acked = end
 		terminal.pending = ''
 		this.applyFlow(terminal)
-		return { terminal: this.info(terminal), mode, screen, data, start, end, writer, truncated }
+		return { terminal: this.info(terminal), ...picture, end, writer }
+	}
+
+	/**
+	 * The screen and what follows it, for a reader that is not a view: no viewer is added and
+	 * nothing about what is sent, acknowledged or held back changes, so a view misses nothing.
+	 */
+	read(terminalId: string): TerminalAttachResult {
+		const terminal = this.get(terminalId)
+		return {
+			terminal: this.info(terminal),
+			...this.snapshot(terminal),
+			end: terminal.ring.end,
+			writer: false,
+		}
+	}
+
+	private snapshot(
+		terminal: Terminal,
+	): Pick<TerminalAttachResult, 'mode' | 'screen' | 'data' | 'start' | 'truncated'> {
+		const screen = terminal.screen.serialize(
+			TERMINAL_LIMITS.snapshotScrollback,
+			TERMINAL_LIMITS.maxScreen,
+		)
+		const parsed = terminal.screen.offset()
+		const tail = terminal.ring.slice(parsed)
+		if (tail !== null)
+			return { mode: 'snapshot', screen, start: parsed, data: tail, truncated: false }
+		// The emulator is further behind than the ring reaches; say so.
+		const start = terminal.ring.start
+		return {
+			mode: 'snapshot',
+			screen,
+			start,
+			data: terminal.ring.slice(start) ?? '',
+			truncated: true,
+		}
 	}
 
 	detach(request: { terminalId: string; viewerId: string }): void {

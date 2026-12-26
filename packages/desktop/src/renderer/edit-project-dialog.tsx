@@ -18,9 +18,8 @@ export const EDIT_PROJECT_COPY = {
 	add: 'Add folder',
 	remove: 'Remove local project',
 	saveFailed: 'Failed to save project',
-	nameWithFolder: 'The folder is renamed too. Leave the name empty to show the folder name.',
-	nameOnly:
-		'This folder is yours, so it keeps its name. Only the name in Namzu changes. Leave the name empty to show the folder name.',
+	nameWithFolder: 'The folder is renamed too, and an empty name shows the folder’s own.',
+	nameOnly: 'Your folder keeps its name, and an empty name shows it again.',
 	nameFolderless: 'Only the name in Namzu changes.',
 	folders: 'The folders this project can use are in Project settings, Environment.',
 	openFolders: 'Open Environment',
@@ -109,7 +108,7 @@ export function EditProjectDialog({
 									type="text"
 									aria-label="Project name"
 									placeholder={EDIT_PROJECT_COPY.namePlaceholder}
-									className="h-9 w-full rounded-lg border border-input bg-background pr-3 pl-9 text-sm outline-hidden"
+									className="h-7 w-full rounded-lg border border-input bg-background pr-3 pl-9 text-sm outline-hidden"
 									value={name}
 									maxLength={80}
 									disabled={pending}

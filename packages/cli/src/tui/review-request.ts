@@ -104,6 +104,9 @@ export type ReviewRequest =
 	  }
 	| { readonly reason: string }
 
+/** The reason when the working tree holds nothing to review. */
+export const NOTHING_TO_REVIEW = 'Nothing to review — the working tree is clean.'
+
 /** The turn a review of `target` sends, or why there is nothing to send. */
 export async function reviewRequest(cwd: string, target: ReviewTarget): Promise<ReviewRequest> {
 	if (target.kind === 'branch') {
@@ -135,7 +138,7 @@ export async function reviewRequest(cwd: string, target: ReviewTarget): Promise<
 			reason:
 				set.problems.length > 0
 					? `Cannot review here. ${set.problems.join(' ')}`
-					: 'Nothing to review — the working tree is clean.',
+					: NOTHING_TO_REVIEW,
 		}
 	return {
 		prompt: reviewPrompt(

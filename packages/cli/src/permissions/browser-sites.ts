@@ -28,7 +28,11 @@
  * Order is the gate's first match: every `deny` first, then the other sites
  * from most to least specific (the same order `@namzu/browser`'s host policy
  * uses, so the gate and the host agree on which key decides), then `*`.
- * Looking at the page (`snapshot`, `screenshot`, `scroll`, `wait_for`, `value`, and
+ * A `browser_act` call of action `steps` runs nothing itself: it is allowed, and each step is a
+ * `browser_act` call of its own that the gate decides by these rules. A step they would ask about
+ * does not run from inside the call, which stops there.
+ *
+ * Looking at the page (`snapshot`, `screenshot`, `scroll`, `wait_for`, `value`, `resize`, and
  * `tabs list|select|close`) is allowed: the browser tools are network tools,
  * which are reviewed even when read-only unless a rule allows them, and the
  * page being looked at is one the host already let stay loaded.
@@ -43,6 +47,7 @@ import {
 	type AuthorizationRule,
 	BROWSER_ACT_TOOL_NAME,
 	BROWSER_TOOL_NAME,
+	canonicalizeBrowserOrigin,
 	canonicalizeBrowserSitePattern,
 	canonicalizeBrowserUrl,
 } from '@namzu/sdk'
@@ -168,12 +173,33 @@ function rulesFor(
  * host only ever holds a page the site rules let stay (or `about:blank`).
  * `tabs new` carries a `url` and is decided by the site rules instead.
  */
+const PREDICATE_TOOLS = new WeakMap<AuthorizationRule, string>()
+
+/** A rule that reads one tool's calls, and is known to decide nothing about any other tool. */
+function toolPredicate(
+	toolName: string,
+	rule: Omit<Extract<AuthorizationRule, { type: 'predicate' }>, 'type'>,
+): AuthorizationRule {
+	const made: AuthorizationRule = {
+		type: 'predicate',
+		description: rule.description,
+		decide: (call) => (call.toolName === toolName ? rule.decide(call) : null),
+	}
+	PREDICATE_TOOLS.set(made, toolName)
+	return made
+}
+
+/** The one tool a predicate rule made here can decide, or undefined for any other rule. */
+export function predicateRuleTool(rule: AuthorizationRule): string | undefined {
+	return PREDICATE_TOOLS.get(rule)
+}
+
 const LOOKING: readonly AuthorizationRule[] = [
 	{
 		type: 'argument_pattern',
 		toolNames: [BROWSER_TOOL_NAME],
 		argument: 'action',
-		pattern: '^(?:snapshot|screenshot|scroll|wait_for|value)$',
+		pattern: '^(?:snapshot|screenshot|scroll|wait_for|value|resize)$',
 		decision: 'allow',
 	},
 	{
@@ -185,14 +211,19 @@ const LOOKING: readonly AuthorizationRule[] = [
 	},
 	// An allow rule reads a value that is not a declared URL as a command line, and `select` is a
 	// shell keyword, so the `op` rule above never matches it: `tabs select` was asked about every
-	// time. A tab id is no keyword in any shell, and only `select` and `close` carry one.
-	{
-		type: 'argument_pattern',
-		toolNames: [BROWSER_TOOL_NAME],
-		argument: 'tab',
-		pattern: '^t[0-9]+$',
-		decision: 'allow',
-	},
+	// time. Read from the call itself, and only for `tabs`: other actions name a tab too.
+	toolPredicate(BROWSER_TOOL_NAME, {
+		description: 'Selecting or closing a tab is looking.',
+		decide: (call) => {
+			const input = call.toolInput as { action?: unknown; op?: unknown; tab?: unknown } | null
+			return input?.action === 'tabs' &&
+				(input.op === 'select' || input.op === 'close') &&
+				typeof input.tab === 'string' &&
+				/^t[0-9]+$/.test(input.tab)
+				? 'allow'
+				: null
+		},
+	}),
 ]
 
 export interface CompiledBrowserSites {
@@ -259,6 +290,12 @@ export function compileBrowserSites(sites: BrowserSitesConfig | undefined): Comp
 			pattern: '^about:blank$',
 			decision: 'allow',
 		},
+		// The call that carries several steps changes nothing: asking about it would cover none of them.
+		toolPredicate(BROWSER_ACT_TOOL_NAME, {
+			description: 'Each step of several is decided on its own.',
+			decide: (call) =>
+				(call.toolInput as { action?: unknown } | null)?.action === 'steps' ? 'allow' : null,
+		}),
 		...denies.flatMap((site) => rulesFor(originSource(site), 'deny')),
 		...others.flatMap((site) => rulesFor(originSource(site), site.level)),
 		// When the person wrote no `*`, the question for an unlisted site is the host's default, not
@@ -271,6 +308,117 @@ export function compileBrowserSites(sites: BrowserSitesConfig | undefined): Comp
 		...LOOKING,
 	]
 	return { rules, sites: normalized.sites, diagnostics }
+}
+
+/** Pages this machine serves, which need no site question of their own. */
+const LOOPBACK_ORIGIN =
+	'^https?://(?:(?:[^/:]+\\.)?localhost|127(?:\\.\\d{1,3}){3}|\\[::1\\])(?::\\d{1,5})?$'
+
+/**
+ * The site rules for reading a page by its origin, which is how a tab the person opened in the
+ * app's pane is read. They go ahead of the compiled rules, whose "looking" rules would otherwise
+ * let such a read through unasked. A written `deny` first; then a page that needs no question of
+ * its own (the agent's tab, or one already allowed since it loaded); then the written sites, this
+ * machine's own pages (where `*` is not written), and `*`.
+ */
+export function browserReadRules(
+	sites: BrowserSitesConfig | undefined,
+	mayRead: (tab: string | undefined, origin: string) => boolean,
+): AuthorizationRule[] {
+	const normalized = normalizeBrowserSites(sites).sites
+	const written = Object.entries(normalized)
+		.filter(([key]) => key !== '*')
+		.map(([key, level]) => parseSite(key, level))
+		.filter((site): site is ParsedSite => site !== undefined)
+	const anyWritten = Object.keys(sites ?? {}).some((raw) => raw.trim() === '*')
+	const rule = (pattern: string, decision: Decision, fallback = false): AuthorizationRule => ({
+		type: 'argument_pattern',
+		toolNames: [BROWSER_TOOL_NAME],
+		argument: 'origin',
+		pattern,
+		decision,
+		...(fallback ? { fallback: true } : {}),
+	})
+	const forSite = (site: ParsedSite) => rule(`^${originSource(site)}$`, NAVIGATE[site.level])
+	return [
+		...written.filter((site) => site.level === 'deny').map(forSite),
+		toolPredicate(BROWSER_TOOL_NAME, {
+			description: 'This page needs no site question of its own.',
+			decide: (call) => {
+				const input = call.toolInput as {
+					origin?: unknown
+					tab?: unknown
+				} | null
+				if (typeof input?.origin !== 'string') return null
+				const named = canonicalizeBrowserOrigin(input.origin)
+				if (!named.ok) return null
+				const tab = typeof input.tab === 'string' ? input.tab : undefined
+				// A written `*` deny closes what no site rule opens, a page read before it included.
+				const allowed = mayRead(tab, named.origin)
+				return allowed && normalized['*'] !== 'deny' ? 'allow' : null
+			},
+		}),
+		...written
+			.filter((site) => site.level !== 'deny')
+			.sort((a, b) => specificity(b) - specificity(a) || (a.key < b.key ? -1 : 1))
+			.map(forSite),
+		// Only where nobody wrote `*`: a written one is for every site not listed, these included.
+		...(anyWritten ? [] : [rule(LOOPBACK_ORIGIN, 'allow')]),
+		rule('^', NAVIGATE[normalized['*'] ?? DEFAULT_BROWSER_SITE_LEVEL], !anyWritten),
+	]
+}
+
+/**
+ * The site rules for pressing and typing where the browser is the app's pane, ahead of the compiled
+ * ones: one yes to a page covers reading it and acting on it, the agent's tab or the person's, until
+ * it loads another. It answers only where nobody wrote a rule for the site: a written `deny`,
+ * `read`, `ask` or `act`, `*` included, holds as it does elsewhere. This machine's own pages need no
+ * question, to open or to act on. A step that says it sends, deletes or pays is asked about on its
+ * own whatever these say.
+ */
+export function browserActRules(
+	sites: BrowserSitesConfig | undefined,
+	mayAct: (tab: string | undefined, origin: string) => boolean,
+): AuthorizationRule[] {
+	const normalized = normalizeBrowserSites(sites).sites
+	const written = Object.entries(normalized)
+		.filter(([key]) => key !== '*')
+		.map(([key, level]) => parseSite(key, level))
+		.filter((site): site is ParsedSite => site !== undefined)
+	// A written `*` is for every site not listed; then nothing here answers.
+	if (Object.keys(sites ?? {}).some((raw) => raw.trim() === '*')) return []
+	const listed = (origin: string) =>
+		written.some((site) => new RegExp(`^${originSource(site)}$`).test(origin))
+	const loopback = new RegExp(LOOPBACK_ORIGIN)
+	const opensLocal = (url: string) => {
+		try {
+			const { origin } = new URL(url)
+			return loopback.test(origin) && !listed(origin)
+		} catch {
+			return false
+		}
+	}
+	return [
+		toolPredicate(BROWSER_TOOL_NAME, {
+			description: 'Opening a page of this machine needs no site question.',
+			decide: (call) => {
+				const url = (call.toolInput as { url?: unknown } | null)?.url
+				return typeof url === 'string' && opensLocal(url) ? 'allow' : null
+			},
+		}),
+		toolPredicate(BROWSER_ACT_TOOL_NAME, {
+			description: 'This page needs no site question of its own.',
+			decide: (call) => {
+				const input = call.toolInput as { origin?: unknown; tab?: unknown } | null
+				if (typeof input?.origin !== 'string') return null
+				const named = canonicalizeBrowserOrigin(input.origin)
+				if (!named.ok || listed(named.origin)) return null
+				const tab = typeof input.tab === 'string' ? input.tab : undefined
+				const held = mayAct(tab, named.origin)
+				return loopback.test(named.origin) || held ? 'allow' : null
+			},
+		}),
+	]
 }
 
 const BROWSER_TOOLS = new Set<string>([BROWSER_TOOL_NAME, BROWSER_ACT_TOOL_NAME])

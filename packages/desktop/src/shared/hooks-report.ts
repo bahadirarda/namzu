@@ -216,7 +216,9 @@ function readRow(value: unknown): HookRow | undefined {
 	const origin = readOrigin(r.origin)
 	const event = plainText(r.event, 80)
 	const id = plainText(r.id, 80)
-	const runs = typeof r.runs === 'string' ? safeRuns(plainText(r.runs, 400) ?? '') : ''
+	// A worktree's setup command is approved from this row, so all of it is shown.
+	const longest = event === 'worktree_setup' ? 9_000 : 400
+	const runs = typeof r.runs === 'string' ? safeRuns(plainText(r.runs, longest) ?? '') : ''
 	if (!origin || !event || !id) return undefined
 	const eventWritten = plainText(r.eventWritten, 80)
 	const matcher = plainText(r.matcher, 300)

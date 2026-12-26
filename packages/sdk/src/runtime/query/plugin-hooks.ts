@@ -2,6 +2,7 @@ import { boundLastAssistantMessage } from '../../plugin/hook-context.js'
 import { NamzuError } from '../../types/errors/index.js'
 import type { Message } from '../../types/message/index.js'
 import type { PluginHookEvent, PluginHookResult } from '../../types/plugin/index.js'
+import { isBehindQuestionReceipt } from './behind-question.js'
 import { isOperatorUserMessage } from './steering.js'
 
 /**
@@ -115,5 +116,6 @@ export function skippedToolResultText(toolName: string, reason: string): string 
 
 /** Whether `content` is the receipt {@link skippedToolResultText} writes for `toolName`. */
 export function isSkippedToolResult(toolName: string, content: string): boolean {
-	return content.startsWith(skippedToolResultText(toolName, ''))
+	// A call held behind a question did not run either.
+	return isBehindQuestionReceipt(content) || content.startsWith(skippedToolResultText(toolName, ''))
 }

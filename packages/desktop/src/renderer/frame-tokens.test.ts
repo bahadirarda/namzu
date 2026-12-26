@@ -90,10 +90,9 @@ describe('the frame tokens', () => {
 			'--frame-day-band': '22px',
 			'--frame-day-before': '8px',
 			'--frame-day-after': '2px',
-			// The foot and the rail.
+			// The foot, and a button such as the ones in it.
 			'--frame-foot-height': '45px',
 			'--frame-foot-button': '28px',
-			'--frame-rail-width': '48px',
 			'--frame-rail-button': '32px',
 			'--frame-bar-gap': '4px',
 			'--frame-bar-inset': '8px',
@@ -243,13 +242,13 @@ const READS: ReadonlyArray<readonly [string, string, string, string]> = [
 	// The row's end control: 24 by 24, 4 from the end of the row.
 	[
 		'sidebar-navigation.css',
-		'.sidebar-project-heading .sidebar-project-more, .sidebar-thread-item .sidebar-thread-action, .sidebar-section-head .sidebar-add-project, .sidebar-recents-head .sidebar-archive-toggle',
+		'.sidebar-project-heading .sidebar-project-more, .sidebar-thread-item .sidebar-thread-action, .sidebar-section-head .sidebar-add-project, .sidebar-recents-head .sidebar-group-sort-trigger',
 		'width',
 		'--frame-row-action',
 	],
 	[
 		'sidebar-navigation.css',
-		'.sidebar-project-heading .sidebar-project-more, .sidebar-thread-item .sidebar-thread-action, .sidebar-section-head .sidebar-add-project, .sidebar-recents-head .sidebar-archive-toggle',
+		'.sidebar-project-heading .sidebar-project-more, .sidebar-thread-item .sidebar-thread-action, .sidebar-section-head .sidebar-add-project, .sidebar-recents-head .sidebar-group-sort-trigger',
 		'height',
 		'--frame-row-action',
 	],
@@ -294,10 +293,11 @@ const READS: ReadonlyArray<readonly [string, string, string, string]> = [
 	['style.css', '.topbar', 'padding-left', '--frame-header-start'],
 	['pals-page.css', '.pal-onboarding-header', 'padding-left', '--frame-header-start'],
 	['style.css', '.topbar', 'padding-right', '--frame-controls-inset'],
+	// The traffic lights' room is where the header's buttons start, on a Mac out of full screen.
 	[
 		'style.css',
-		':root[data-chrome-platform="darwin"] .sidebar-chrome',
-		'padding-inline-start',
+		':root[data-chrome-platform="darwin"]:not([data-window-full-screen]) .app',
+		'--frame-cluster-start',
 		'--frame-lights-inset',
 	],
 	['sidebar-navigation.css', '.sidebar-day-heading > h3', 'font-weight', '--weight-control'],
@@ -314,30 +314,12 @@ const READS: ReadonlyArray<readonly [string, string, string, string]> = [
 	['style.css', '.conversation-row', 'gap', '--frame-row-gap'],
 	['style.css', '.conversation-row-mark', 'width', '--frame-icon-slot'],
 	['style.css', '.sidebar-scroll', '--sidebar-scroll-end', '--frame-row-inset-end'],
-	['style.css', '.sidebar-foot', 'height', '--frame-foot-height'],
+	['style.css', '.sidebar-foot', 'min-height', '--frame-foot-height'],
 	['style.css', '.sidebar-foot', 'padding', '--frame-foot-start'],
-	[
-		'style.css',
-		':is(.rail-band, .rail-foot, .sidebar-foot) > .rail-button',
-		'width',
-		'--frame-foot-button',
-	],
-	[
-		'style.css',
-		':is(.rail-band, .rail-foot, .sidebar-foot) > .rail-button',
-		'height',
-		'--frame-foot-button',
-	],
+	['style.css', '.sidebar-foot > .rail-button', 'width', '--frame-foot-button'],
+	['style.css', '.sidebar-foot > .rail-button', 'height', '--frame-foot-button'],
 	['style.css', '.rail-button', 'width', '--frame-rail-button'],
 	['style.css', '.rail-button', 'height', '--frame-rail-button'],
-	['style.css', '.rail-band', 'height', '--frame-header-height'],
-	['style.css', '.rail-foot', 'height', '--frame-foot-height'],
-	[
-		'style.css',
-		'.app[data-sidebar-collapsed="true"]',
-		'grid-template-columns',
-		'--frame-rail-width',
-	],
 	['settings-page.css', '.settings-sidebar-navigation button', 'height', '--frame-row-height'],
 	['settings-page.css', '.settings-sidebar-navigation button', 'gap', '--frame-row-gap'],
 	[
@@ -401,7 +383,10 @@ describe('the rules that place the frame', () => {
 		// The foot: a 1px line, inside its height.
 		expect(get('style.css', '.sidebar-foot', 'border-top')).toBe('1px solid var(--sidebar-border)')
 		expect(get('style.css', '.sidebar-foot', 'box-sizing')).toBe('border-box')
-		expect(get('style.css', '.rail-foot', 'border-top')).toBe('1px solid var(--sidebar-border)')
+		// A closed sidebar takes no room: no strip is left beside the page.
+		expect(get('style.css', '.app[data-sidebar-collapsed="true"]', 'grid-template-columns')).toBe(
+			'0 0 minmax(0, 1fr)',
+		)
 		const topbar = all.filter((d) => d.selector === '.topbar' && d.prop.startsWith('border'))
 		expect(topbar, 'the top bar draws no border that would change its height').toEqual([])
 	})

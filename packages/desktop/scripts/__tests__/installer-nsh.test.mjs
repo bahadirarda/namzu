@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
-import { readFileSync, readdirSync } from 'node:fs'
-import { join } from 'node:path'
+import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { PINNED_APP_BUILDER_LIB, patchTemplate, patchedMarker } from '../patch-installer-template.mjs'
@@ -162,14 +163,15 @@ test('the uninstaller removes what an update leaves beside the install folder', 
 })
 
 test('the template patch applies to the pinned template, once, and refuses a template that moved', () => {
-	const root = fileURLToPath(new URL('../../../../', import.meta.url))
-	const pnpmDir = join(root, 'node_modules', '.pnpm')
-	const found = readdirSync(pnpmDir).find((name) => name.startsWith(`app-builder-lib@${PINNED_APP_BUILDER_LIB}`))
-	assert.ok(found, 'the pinned app-builder-lib is not installed; run pnpm install')
-	const template = readFileSync(
-		join(pnpmDir, found, 'node_modules', 'app-builder-lib', 'templates', 'nsis', 'include', 'extractAppPackage.nsh'),
-		'utf8',
+	// Resolved the way the build resolves it, wherever pnpm keeps its store.
+	const builderEntry = createRequire(new URL('../../package.json', import.meta.url)).resolve('electron-builder')
+	const lib = dirname(createRequire(builderEntry).resolve('app-builder-lib/package.json'))
+	assert.equal(
+		JSON.parse(readFileSync(join(lib, 'package.json'), 'utf8')).version,
+		PINNED_APP_BUILDER_LIB,
+		'the pinned app-builder-lib is not installed; run pnpm install',
 	)
+	const template = readFileSync(join(lib, 'templates', 'nsis', 'include', 'extractAppPackage.nsh'), 'utf8')
 	// Written for the stock template: the install in the pnpm tree is the unpatched one.
 	const first = patchTemplate(template)
 	assert.ok(first.changed || template.includes(patchedMarker))

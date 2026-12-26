@@ -82,6 +82,12 @@ function readViewState(): Record<string, string> | undefined {
 		return undefined
 	}
 }
+// Every live part of a window that follows the engine listens for itself: some fifteen at once
+// with one conversation, a few more while Settings or a plugin page is open, and about ten more
+// for each pane of a split window. Each takes its listener away again, so Node's default of 10
+// warns about nothing; a listener left behind on every reply would still pass this.
+ipcRenderer.setMaxListeners(200)
+
 const api: DesktopApi = {
 	boot: readBoot(),
 	brand: readBrand(),
@@ -289,6 +295,7 @@ const api: DesktopApi = {
 	setComputerKeyboardCapture: (enabled) => invoke('setComputerKeyboardCapture', enabled),
 	reportInView: (paneId, conversationId) => invoke('reportInView', paneId, conversationId),
 	setHistoryState: (back, forward) => invoke('setHistoryState', back, forward),
+	setTabMenuState: (state) => invoke('setTabMenuState', state),
 	setQuickEntryDestination: (projectId) => invoke('setQuickEntryDestination', projectId),
 	setWindowAppearance: (appearance) => invoke('setWindowAppearance', appearance),
 	setWindowScrim: (strength) => invoke('setWindowScrim', strength),
@@ -384,7 +391,7 @@ const api: DesktopApi = {
 	trustProject: (id, token) => invoke('trustProject', id, token),
 	conversations: (id) => invoke('conversations', id),
 	olderConversations: (id, load) => invoke('olderConversations', id, load),
-	newConversation: (id) => invoke('newConversation', id),
+	newConversation: (id, options) => invoke('newConversation', id, ...(options ? [options] : [])),
 	openOverview: (id) => invoke('openOverview', id),
 	harnesses: (id, sessionId) => invoke('harnesses', id, sessionId),
 	selectHarness: (id, engine) => invoke('selectHarness', id, engine),
@@ -404,6 +411,9 @@ const api: DesktopApi = {
 	refreshLimits: (id, force) => invoke('refreshLimits', id, force),
 	usageReport: (id, days, groupBy) => invoke('usageReport', id, days, groupBy),
 	commitPreview: (id, paths) => invoke('commitPreview', id, paths),
+	pushBranch: (id, target) => invoke('pushBranch', id, target),
+	pullRequestPreview: (id) => invoke('pullRequestPreview', id),
+	createPullRequest: (id, request) => invoke('createPullRequest', id, request),
 	commit: (id, request) => invoke('commit', id, request),
 	startMcpSignIn: (id, name) => invoke('startMcpSignIn', id, name),
 	mcpSignInStatus: (id) => invoke('mcpSignInStatus', id),
@@ -453,13 +463,17 @@ const api: DesktopApi = {
 	projectIndexChanges: (id, scope) => invoke('projectIndexChanges', id, scope),
 	projectIndexDiff: (id, scope, path) => invoke('projectIndexDiff', id, scope, path),
 	projectChange: (id, request) => invoke('projectChange', id, request),
+	projectInitRepository: (id) => invoke('projectInitRepository', id),
 	watchProjectFiles: (id, folders) => invoke('watchProjectFiles', id, folders),
 	listProjectDirectory: (id, dir) => invoke('listProjectDirectory', id, dir),
 	projectFileIndex: (id) => invoke('projectFileIndex', id),
+	searchProjectText: (id, query) => invoke('searchProjectText', id, query),
 	readProjectFile: (id, path) => invoke('readProjectFile', id, path),
 	writeProjectFile: (id, path, contents, revision) =>
 		invoke('writeProjectFile', id, path, contents, revision),
 	readProjectDocument: (id, path) => invoke('readProjectDocument', id, path),
+	readProjectArchive: (id, path) => invoke('readProjectArchive', id, path),
+	projectBlame: (id, path) => invoke('projectBlame', id, path),
 	printDocumentPages: (name, pages) => invoke('printDocumentPages', name, pages),
 	readSessionOutput: (id, path) => invoke('readSessionOutput', id, path),
 	browserPane: (id, request) => invoke('browserPane', id, request),
@@ -483,6 +497,12 @@ const api: DesktopApi = {
 	wholeMessage: (id, messageId) => invoke('wholeMessage', id, messageId),
 	deleteConversation: (id, options) => invoke('deleteConversation', id, options),
 	restoreConversation: (sessionId) => invoke('restoreConversation', sessionId),
+	restoreWorktree: (sessionId) => invoke('restoreWorktree', sessionId),
+	continueInWorktree: (sessionId) => invoke('continueInWorktree', sessionId),
+	worktreeInventory: () => invoke('worktreeInventory'),
+	deleteWorktree: (id, path, token) => invoke('deleteWorktree', id, path, token),
+	worktreeSetup: (id, command) => invoke('worktreeSetup', id, command),
+	spokenWorktree: (sessionId, request) => invoke('spokenWorktree', sessionId, request),
 	providers: (id, sessionId, lookAgain) => invoke('providers', id, sessionId, lookAgain),
 	modelMemory: () => invoke('modelMemory'),
 	setModelMemory: (kind, model, enabled) => invoke('setModelMemory', kind, model, enabled),
@@ -508,7 +528,9 @@ const api: DesktopApi = {
 	attachFileCopy: (owner, path) => invoke('attachFileCopy', owner, path),
 	unsentOfTab: (tabId) => invoke('unsentOfTab', tabId),
 	removeAttachment: (owner, id) => invoke('removeAttachment', owner, id),
-	moveAttachments: (owner, target) => invoke('moveAttachments', owner, target),
+	replaceAttachment: (owner, id, file, notes) =>
+		invoke('replaceAttachment', owner, id, file, notes),
+	moveAttachments: (owner, target, words) => invoke('moveAttachments', owner, target, words),
 	send: (id, prompt, options) => invoke('send', id, prompt, options),
 	sendCurrent: (id, prompt, options) => invoke('sendCurrent', id, prompt, options),
 	retryLastTurn: (id) => invoke('retryLastTurn', id),
@@ -517,6 +539,7 @@ const api: DesktopApi = {
 	stopHandoff: (id) => invoke('stopHandoff', id),
 	continueWithoutReply: (id) => invoke('continueWithoutReply', id),
 	reopenLastMessage: (id, messageId) => invoke('reopenLastMessage', id, messageId),
+	takeBackMessage: (id) => invoke('takeBackMessage', id),
 	undoStatus: (id, turnIds) => invoke('undoStatus', id, turnIds),
 	readToolImage: (id, call, index) => invoke('readToolImage', id, call, index),
 	readAttachmentImage: (id, messageId, index, full) =>
@@ -542,12 +565,15 @@ const api: DesktopApi = {
 	dropReplacement: (id, messageId) => invoke('dropReplacement', id, messageId),
 	updateQueued: (id, itemId, prompt, command) =>
 		invoke('updateQueued', id, itemId, prompt, command),
+	holdQueued: (id, itemId, held, unsaved) => invoke('holdQueued', id, itemId, held, unsaved),
 	respondPermission: (id, request, response) => invoke('respondPermission', id, request, response),
 	allowPermissionFolder: (id, request) => invoke('allowPermissionFolder', id, request),
 	answerQuestion: (id, request, response) => invoke('answerQuestion', id, request, response),
 	revokeComputerApp: (id, app) => invoke('revokeComputerApp', id, app),
 	computerAllowedApps: () => invoke('computerAllowedApps'),
 	removeComputerAllowedApp: (app) => invoke('removeComputerAllowedApp', app),
+	browserAllowedSites: () => invoke('browserAllowedSites'),
+	removeBrowserAllowedSite: (origin) => invoke('removeBrowserAllowedSite', origin),
 	removeConversationAllow: (id, key) => invoke('removeConversationAllow', id, key),
 	jobs: (id) => invoke('jobs', id),
 	backgroundWorkStatuses: () => invoke('backgroundWorkStatuses'),
@@ -578,6 +604,10 @@ const api: DesktopApi = {
 	terminals: () => invoke('terminals'),
 	terminalAvailability: (projectId) => invoke('terminalAvailability', projectId),
 	osState: () => invoke('osState'),
+	saveNotificationSound: (wav) => invoke('saveNotificationSound', wav),
+	openNotificationSettings: () => invoke('openNotificationSettings'),
+	browserData: () => invoke('browserData'),
+	clearBrowserData: (kinds) => invoke('clearBrowserData', kinds),
 	exportPreview: (range) => invoke('exportPreview', range),
 	exportRun: (range) => invoke('exportRun', range),
 	exportCancel: () => invoke('exportCancel'),
@@ -613,6 +643,7 @@ const api: DesktopApi = {
 	openTerminal: (request) => invoke('openTerminal', request),
 	attachTerminal: (tabId, viewerId, options) => invoke('attachTerminal', tabId, viewerId, options),
 	detachTerminal: (tabId, viewerId) => invoke('detachTerminal', tabId, viewerId),
+	showTerminal: (tabId) => invoke('showTerminal', tabId),
 	writeTerminal: (tabId, viewerId, data) => invoke('writeTerminal', tabId, viewerId, data),
 	resizeTerminal: (tabId, viewerId, cols, rows) =>
 		invoke('resizeTerminal', tabId, viewerId, cols, rows),
@@ -661,6 +692,9 @@ const api: DesktopApi = {
 // Main says whether this window has the keyboard; the styles mute the accents of one that does not.
 ipcRenderer.on('namzu:window-active', (_event, active: unknown) => {
 	document.documentElement?.toggleAttribute('data-window-inactive', active === false)
+})
+ipcRenderer.on('namzu:window-full-screen', (_event, full: unknown) => {
+	document.documentElement?.toggleAttribute('data-window-full-screen', full === true)
 })
 contextBridge.exposeInMainWorld('namzu', api)
 // Report failures without transferring error text, stacks, URLs or page content.

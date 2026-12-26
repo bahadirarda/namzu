@@ -2,6 +2,8 @@ import type {
 	ComputerUseAction,
 	ComputerUseCapabilities,
 	ComputerUseResult,
+	ComputerUseSettleRequest,
+	ComputerUseSettleResult,
 	DisplayGeometry,
 	DisplayInfo,
 	FocusWindowResult,
@@ -10,6 +12,7 @@ import type {
 	ScreenshotResult,
 	UiActResult,
 	UiElementAction,
+	UiPickFileResult,
 	UiSnapshot,
 	UiSnapshotOptions,
 	WindowBinding,
@@ -49,6 +52,8 @@ export interface Adapter {
 	execute(action: ComputerUseAction): Promise<ComputerUseResult>
 	/** With `capabilities.windows`. */
 	listWindows?(): Promise<readonly WindowInfo[]>
+	/** Windows that are not on screen: minimised, or on another desktop. */
+	listAwayWindows?(): Promise<readonly WindowInfo[]>
 	/**
 	 * Every area a window takes up now, for leaving applications out of pictures. Without it the
 	 * host takes {@link Adapter.listWindows}, leaving minimised windows aside.
@@ -70,12 +75,13 @@ export interface Adapter {
 	): Promise<WindowInputResult | undefined>
 	/**
 	 * Waits for the window the last input went to to stop changing, as the
-	 * window reports it, within `budgetMs`. Undefined when it cannot say.
+	 * window reports it: within `budgetMs`, or up to `maxMs` while it is still
+	 * changing, loading or not answering. Undefined when it cannot say.
 	 */
 	settleAfterInput?(
-		request: { readonly windowId?: string; readonly budgetMs: number },
+		request: ComputerUseSettleRequest,
 		signal?: AbortSignal,
-	): Promise<{ readonly waitedMs: number; readonly changed: boolean } | undefined>
+	): Promise<ComputerUseSettleResult | undefined>
 	/** With `capabilities.regionCapture`. */
 	captureRegion?(rect: Rect, display?: string): Promise<ScreenshotResult>
 	/** With `capabilities.uiTree`. */
@@ -84,6 +90,15 @@ export interface Adapter {
 	uiAct?(ref: string, action: UiElementAction, value?: string): Promise<UiActResult>
 	/** Single native hit-tested press. Must never fall through to ordinary input. */
 	invokeVisible?(ref: string): Promise<UiActResult>
+	/** With `capabilities.filePanel`. */
+	uiPickFile?(
+		path: string,
+		options?: {
+			readonly windowId?: string
+			/** Asked before each thing sent to the panel: why it must not be sent now, if it must not. */
+			readonly held?: () => Promise<string | undefined>
+		},
+	): Promise<UiPickFileResult>
 	dispose?(): Promise<void>
 	/**
 	 * Lets go of what the adapter keeps running while nobody uses it; the next call starts it again.

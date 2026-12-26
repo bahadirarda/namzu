@@ -57,6 +57,7 @@ function harness(
 			clearLastPromptTokens: vi.fn(),
 		},
 		...(summaryRoute ? { compactionSummaryRoute: summaryRoute } : {}),
+		provider: { id: 'mock' },
 		abortController: new AbortController(),
 		log: { debug: vi.fn(), info: vi.fn(), warn, error: vi.fn() },
 	} as unknown as IterationContext

@@ -1,8 +1,16 @@
-import { type ReactNode, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 
 import { ArrowUpIcon } from './icons.js'
 import { Button } from './ui/button.js'
 import { useUnsavedWork } from './unsaved-work.js'
+
+/** What stands unsent in a box that the app closed itself, by the thread it was for. */
+const kept = new Map<string, string>()
+
+/** The person closed the box: what was in it goes with it. */
+export function forgetDraft(key: string): void {
+	kept.delete(key)
+}
 
 /**
  * The small message box that side panels share: one growing text field and a send arrow, with the
@@ -17,7 +25,10 @@ export function CompactComposer({
 	onSend,
 	notice,
 	autoFocus,
+	keep,
 }: {
+	/** Names this box, so what is unsent in it outlives a close that was not the person's. */
+	keep?: string
 	placeholder: string
 	label: string
 	disabled?: boolean
@@ -28,7 +39,12 @@ export function CompactComposer({
 	notice?: ReactNode
 	autoFocus?: boolean
 }) {
-	const [draft, setDraft] = useState('')
+	const [draft, setDraft] = useState(() => (keep && kept.get(keep)) || '')
+	useEffect(() => {
+		if (!keep) return
+		if (draft) kept.set(keep, draft)
+		else kept.delete(keep)
+	}, [keep, draft])
 	const [failure, setFailure] = useState('')
 	const [pending, setPending] = useState(false)
 	const sending = useRef(false)
@@ -81,7 +97,13 @@ export function CompactComposer({
 						}
 					}}
 				/>
-				<Button type="submit" size="icon-xs" aria-label="Send" disabled={disabled || !draft.trim()}>
+				<Button
+					type="submit"
+					size="icon-xs"
+					aria-label="Send"
+					title={disabled ? disabledReason : undefined}
+					disabled={disabled || !draft.trim()}
+				>
 					<ArrowUpIcon aria-hidden="true" />
 				</Button>
 			</div>

@@ -1,5 +1,11 @@
+import { constants } from 'node:fs'
 import { open, stat } from 'node:fs/promises'
 import { basename } from 'node:path'
+import {
+	ARCHIVE_MAX_BYTES,
+	type ProjectArchive,
+	isArchivePath,
+} from '../shared/archive-protocol.js'
 import {
 	DOCUMENT_PREVIEW_MAX_BYTES,
 	type ProjectDocument,
@@ -8,7 +14,7 @@ import {
 	signatureMatches,
 	sniffDocument,
 } from '../shared/document-preview-protocol.js'
-import { confineProjectPath } from './project-files.js'
+import { ProjectPathError, confineProjectPath } from './project-files.js'
 
 const refuse = (reason: string): ProjectDocument => ({ kind: 'refused', reason })
 
@@ -60,5 +66,52 @@ export async function readDocumentAt(absolute: string, relative: string): Promis
 		name: basename(absolute),
 		size: bytes.length,
 		bytes: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength),
+	}
+}
+
+/**
+ * The bytes of one ZIP in a project, for the pane that looks into it: the same path check as a
+ * document, a name that says ZIP, and its own bound on size.
+ */
+export async function readProjectArchive(root: string, path: unknown): Promise<ProjectArchive> {
+	const { absolute, relative } = await confineProjectPath(root, path)
+	return readArchiveAt(absolute, relative, async (opened) => {
+		// A folder on the way may have been swapped for a link after the check above.
+		const now = await stat((await confineProjectPath(root, relative)).absolute)
+		if (now.ino !== opened.ino || now.dev !== opened.dev)
+			throw new ProjectPathError('That file changed while it was opened.')
+	})
+}
+
+export async function readArchiveAt(
+	absolute: string,
+	relative: string,
+	verify?: (opened: { dev: number; ino: number }) => Promise<void>,
+): Promise<ProjectArchive> {
+	if (!isArchivePath(relative)) throw new ProjectPathError('That file is not a ZIP.')
+	// Never a link swapped in for the file itself, and never a pipe that waits for a writer.
+	const handle = await open(
+		absolute,
+		constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0),
+	)
+	try {
+		const info = await handle.stat()
+		if (!info.isFile()) throw new ProjectPathError('That path is not a file.')
+		await verify?.(info)
+		if (info.size > ARCHIVE_MAX_BYTES) return { kind: 'too-large', size: info.size }
+		const bytes = Buffer.alloc(info.size)
+		let filled = 0
+		while (filled < bytes.length) {
+			const { bytesRead } = await handle.read(bytes, filled, bytes.length - filled, filled)
+			if (bytesRead === 0) break
+			filled += bytesRead
+		}
+		return {
+			kind: 'archive',
+			size: info.size,
+			bytes: new Uint8Array(bytes.buffer, bytes.byteOffset, filled),
+		}
+	} finally {
+		await handle.close()
 	}
 }

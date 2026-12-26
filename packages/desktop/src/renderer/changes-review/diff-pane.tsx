@@ -1,7 +1,8 @@
 import type { DiffLineAnnotation, SelectedLineRange } from '@pierre/diffs'
 import { MultiFileDiff } from '@pierre/diffs/react'
-import { useContext, useMemo, useRef, useState } from 'react'
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeHunkView } from '../../shared/change-protocol.js'
+import { type PictureDiffView, isPicturePath } from '../../shared/picture.js'
 import { CUT_NOTE, formatLineCount } from '../changes-totals.js'
 import { useCodePrefs } from '../code-prefs.js'
 import { DIFF_VIEW_UNSAFE_CSS } from '../diff-theme.js'
@@ -15,6 +16,7 @@ import {
 } from '../line-reference.js'
 import { gateNotice, richDiffVerdict } from './diff-gate.js'
 import { type ReviewFile, unifiedDiff } from './model.js'
+import { PictureSides } from './picture-sides.js'
 
 export type DiffBody =
 	| { state: 'loading' }
@@ -25,6 +27,10 @@ export type DiffBody =
 			after: string | null
 			binary: boolean
 			truncated: boolean
+			/** A changed picture, drawn in place of the text. */
+			picture?: PictureDiffView
+			/** Stands for a picture's content in the "viewed" mark. */
+			stamp?: string
 			/** A staged or unstaged read: what a write sends back, and git's blocks. */
 			fingerprint?: string
 			hunks?: readonly ChangeHunkView[]
@@ -192,6 +198,11 @@ function SelectableDiff({
 }
 
 /** One file's diff body: the pierre view, or the note that says why there is none. */
+/** Told which large files are shown in full, against the gate. */
+export const ShownInFull = createContext<((path: string, full: boolean) => void) | undefined>(
+	undefined,
+)
+
 export function FileBody({
 	file,
 	body,
@@ -249,6 +260,14 @@ export function FileBody({
 	const jump = useContext(LineFeedback)?.jump?.reference
 	const reopening = jump?.path === file.path && jump.comparison === comparison
 	const gated = !verdict.rich && forcedPath !== file.path && !reopening
+	// Find reads what stands on screen: the patch, or the whole file once it was asked for.
+	const report = useContext(ShownInFull)
+	const inFull = !verdict.rich && !gated
+	useEffect(() => {
+		if (!inFull) return
+		report?.(file.path, true)
+		return () => report?.(file.path, false)
+	}, [report, inFull, file.path])
 	// Only built once the gate trips: parsing a huge file is the cost the gate avoids.
 	const patch = useMemo(
 		() =>
@@ -263,6 +282,10 @@ export function FileBody({
 				<p className="changes-message" role="alert">
 					{body.message}
 				</p>
+			) : body.picture ? (
+				<PictureSides path={file.path} picture={body.picture} />
+			) : body.binary && body.truncated && isPicturePath(file.path) ? (
+				<PaneMessage>This file is too large to show here.</PaneMessage>
 			) : body.binary || file.status === 'binary' ? (
 				<PaneMessage>This file is binary, so there is no text to compare.</PaneMessage>
 			) : file.whitespaceOnly ? (

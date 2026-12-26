@@ -36,6 +36,8 @@ export interface ProjectBranches {
 	unreferenced?: number
 	/** Why no branch can be switched to or created just now. */
 	blocked?: string
+	/** Where a new worktree starts when no branch is picked and the settings name the default one. */
+	startsFrom?: string
 }
 
 export interface SwitchRequest {
@@ -104,6 +106,27 @@ async function changesOf(cwd: string): Promise<{ count: number; changes: string 
 		count: paths.length,
 		changes: createHash('sha256').update(paths.join('\0')).digest('hex'),
 	}
+}
+
+/**
+ * The remote's default branch as this clone records it, for a label: the remote is not asked, and
+ * making the worktree fetches it.
+ */
+export async function recordedDefaultBranch(cwd: string): Promise<string | undefined> {
+	const named = await read(
+		['symbolic-ref', '-q', '--short', 'refs/remotes/origin/HEAD'],
+		cwd,
+	).catch(() => '')
+	if (named.startsWith('origin/')) return named
+	for (const name of ['main', 'master'])
+		if (
+			await read(['rev-parse', '-q', '--verify', `refs/remotes/origin/${name}`], cwd).then(
+				() => true,
+				() => false,
+			)
+		)
+			return `origin/${name}`
+	return undefined
 }
 
 /** Null where the folder is not in a work tree. */

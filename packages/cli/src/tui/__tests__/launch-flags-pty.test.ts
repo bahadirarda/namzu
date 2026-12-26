@@ -218,10 +218,15 @@ describe.skipIf(!binding || process.platform === 'win32')(
 				'--effort',
 				'high',
 			])
-			const screen = await screenHas((text) =>
-				text.includes('--effort high is not offered by gpt-launch-0'),
+			// This provider names no levels for its models, so the flag waits and says why.
+			const screen = await screenHas(
+				(text) =>
+					text.includes('--effort high is not applied.') && /provider's\s+default/.test(text),
 			)
-			expect(screen).toContain('--effort high is not offered by gpt-launch-0')
+			expect(screen).toContain('--effort high is not applied.')
+			expect(screen.replace(/\s+/g, ' ')).toContain(
+				'does not say which reasoning levels gpt-launch-0 takes',
+			)
 			expect(screen).not.toContain('effort high ·')
 		}, 60_000)
 	},

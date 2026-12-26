@@ -59,8 +59,10 @@ export interface ContextLimits {
 	readonly enabled: boolean
 	/** `compaction.autoCompactPercent`, when set. */
 	readonly percent?: number
-	/** The size in force; absent for the model's own window. */
+	/** The size chosen; absent for the model's own window and for the default. */
 	readonly sizeTokens?: number
+	/** Nothing was chosen, so the default summary size applies where the window has one. */
+	readonly byDefault?: boolean
 	/** What the model may write in one reply, where an engine knows it. */
 	readonly maxOutputTokens?: number
 }

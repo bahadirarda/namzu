@@ -23,8 +23,12 @@ it('lets the renderer handle shortcuts on every platform', () => {
 	for (const platform of ['win32', 'linux'] as const)
 		expect(tabMenuItems(platform, () => {}).every((item) => !item.registerAccelerator)).toBe(true)
 	const [close] = tabMenuItems('darwin', () => {})
-	expect(close).toMatchObject({ label: 'Close tab (Cmd+W)', registerAccelerator: false })
-	expect(close?.accelerator).toBeUndefined()
+	// A Mac shows the key itself; the page still takes it, so the menu registers nothing.
+	expect(close).toMatchObject({
+		label: 'Close tab',
+		accelerator: 'CmdOrCtrl+W',
+		registerAccelerator: false,
+	})
 })
 
 it('offers a checkbox for the tab strip that reports the new state', () => {

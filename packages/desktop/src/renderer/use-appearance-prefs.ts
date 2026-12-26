@@ -4,6 +4,7 @@ import { applyAppearancePrefs, writePrefsMirror } from './appearance-prefs.js'
 import { setCodePrefs } from './code-prefs.js'
 import { announceMotionChange } from './motion-setting.js'
 import { setNoticeAutoDismiss } from './notify.js'
+import { setTranscriptDetail } from './transcript-detail.js'
 import { viewState } from './view-state.js'
 
 /**
@@ -15,6 +16,7 @@ export function useAppearancePrefs(settings: DesktopSettings | undefined): void 
 	const size = settings?.transcriptTextSize
 	const width = settings?.transcriptWidth
 	const motion = settings?.motion
+	const contrast = settings?.contrast
 	const scene = settings?.homeScene
 	const virtualize = settings?.virtualizeConversations
 	const response = settings?.responseFont
@@ -23,11 +25,16 @@ export function useAppearancePrefs(settings: DesktopSettings | undefined): void 
 	const darkCode = settings?.darkCodeTheme
 	const codeFont = settings?.codeFont
 	const codeSize = settings?.codeFontSize
+	const detail = settings?.transcriptDetail
+	useEffect(() => {
+		if (detail !== undefined) setTranscriptDetail(detail)
+	}, [detail])
 	useEffect(() => {
 		if (
 			size === undefined ||
 			width === undefined ||
 			motion === undefined ||
+			contrast === undefined ||
 			scene === undefined ||
 			virtualize === undefined ||
 			response === undefined ||
@@ -42,6 +49,7 @@ export function useAppearancePrefs(settings: DesktopSettings | undefined): void 
 			transcriptTextSize: size,
 			transcriptWidth: width,
 			motion,
+			contrast,
 			homeScene: scene,
 			virtualizeConversations: virtualize,
 			responseFont: response,
@@ -61,6 +69,7 @@ export function useAppearancePrefs(settings: DesktopSettings | undefined): void 
 		size,
 		width,
 		motion,
+		contrast,
 		scene,
 		virtualize,
 		response,

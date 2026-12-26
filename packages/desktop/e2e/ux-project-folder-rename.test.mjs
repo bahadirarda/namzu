@@ -9,7 +9,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { addFolderFromSearch, createWorld, dispose, expect, launch, picture, pictureDir, repoRoot, send, watchText } from "./harness.mjs";
+import { addFolderFromSearch, createWorld, dispose, expect, launch, picture, pictureDir, repoRoot, send } from "./harness.mjs";
 
 const T = 60000;
 const SHOTS = pictureDir(process.env.PROJECT_RENAME_SHOTS, resolve(repoRoot, "e2e-pictures/project-folder-rename"));
@@ -65,17 +65,18 @@ async function settledAfterRename(w) {
 	await expect(w.page.getByText(/Namzu is renaming the project/)).toHaveCount(0, { timeout: T });
 }
 
+/** Types the new name in Project settings (the project menu's Edit) and closes it, which saves the field. */
 async function renameTo(w, name) {
 	const group = w.page.locator("[data-project-group]").first();
 	// The actions button shows while the pointer is on the heading row; the group also holds the Overview and conversation rows below it.
 	await group.locator(".sidebar-project-heading").hover();
 	await group.getByRole("button", { name: /^Actions for / }).click();
 	await w.page.getByRole("menuitem", { name: "Edit", exact: true }).click();
-	const dialog = w.page.getByRole("dialog", { name: "Edit project" });
-	await expect(dialog).toContainText("The folder is renamed too.");
-	await dialog.getByLabel("Project name").fill(name);
-	await dialog.getByRole("button", { name: "Save" }).click();
-	return group;
+	const dialog = w.page.getByRole("dialog", { name: "Project settings" });
+	await expect(dialog).toContainText("The folder is renamed too", { timeout: T });
+	await dialog.getByLabel("Project name", { exact: true }).fill(name);
+	await dialog.getByRole("button", { name: "Close project settings" }).click();
+	return { group, dialog };
 }
 
 flow("renaming a Namzu project renames its folder and keeps its conversation", { seed: (w) => namzuMade(w, "Trip plan") }, async (w) => {
@@ -87,7 +88,9 @@ flow("renaming a Namzu project renames its folder and keeps its conversation", {
 	const records = () => readdirSync(join(w.home, "projects"));
 	const before = records();
 	assert.equal(before.length, 1, "one project's records");
-	const group = await renameTo(w, "Copenhagen Trip");
+	const { group, dialog } = await renameTo(w, "Copenhagen Trip");
+	// The folder moved, so there is nothing to read about it and the dialog goes.
+	await expect(dialog).toHaveCount(0, { timeout: T });
 	await expect(group).toContainText("Copenhagen Trip", { timeout: T });
 	const newFolder = join(w.userData, "projects", "Copenhagen Trip");
 	await expect.poll(() => existsSync(newFolder), { timeout: T }).toBe(true);
@@ -113,11 +116,15 @@ flow(
 		const folder = join(w.userData, "projects", "Trip plan");
 		await send(w, "first message");
 		await expect(w.page.getByText("Reply first.", { exact: true }).first()).toBeVisible({ timeout: T });
-		// The reason is a notice that leaves by itself after a few seconds: the page reports it as it shows.
-		const told = await watchText(w.page, /keeps its name because something is using it/);
-		const group = await renameTo(w, "Copenhagen Trip");
+		const { group, dialog } = await renameTo(w, "Copenhagen Trip");
+		// The dialog stays up over its own close press to say why the folder did not follow, and closes on the next.
+		await expect(dialog).toContainText(
+			"The folder keeps its name because something is using it. Only the name in Namzu changed.",
+			{ timeout: T },
+		);
 		await expect(group).toContainText("Copenhagen Trip", { timeout: T });
-		await told();
+		await dialog.getByRole("button", { name: "Close project settings" }).click();
+		await expect(dialog).toHaveCount(0, { timeout: T });
 		assert.equal(existsSync(folder), true, "the folder kept its name");
 		assert.equal(existsSync(join(w.userData, "projects", "Copenhagen Trip")), false);
 		await expect(w.page.getByText("Reply first.", { exact: true }).first()).toBeVisible({ timeout: T });

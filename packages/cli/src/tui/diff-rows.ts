@@ -72,6 +72,7 @@ export function diffBodyFromFacts(
 		return bodyOf({
 			mode: 'file',
 			hunks,
+			path: facts.path,
 			preview: CREATE_PREVIEW_ROWS,
 			added,
 			removed,
@@ -82,6 +83,7 @@ export function diffBodyFromFacts(
 	return bodyOf({
 		mode: 'hunks',
 		hunks,
+		path: facts.path,
 		added,
 		removed,
 		...truncated,
@@ -204,5 +206,11 @@ export function proposedBody(
 	}))
 	if (hunks.length === 0) return undefined
 	const counts = countRows(hunks)
-	return bodyOf({ mode: 'hunks', hunks, dim: true, ...counts })
+	return bodyOf({
+		mode: 'hunks',
+		hunks,
+		...(proposed.path !== undefined ? { path: proposed.path } : {}),
+		dim: true,
+		...counts,
+	})
 }

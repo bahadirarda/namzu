@@ -318,7 +318,7 @@ for (const [width, height] of SIZES) {
 	});
 }
 
-test("a confirm dialog is 400 wide with padding 16, a 15 title, a 14 body, buttons 28 and 50 percent black behind it", { timeout: 280000 }, async () => {
+test("a confirm dialog is 400 wide with padding 16, a corner of 16, a 15 title, a 14 body, buttons 28 and 50 percent black behind it", { timeout: 280000 }, async () => {
 	// Full access is on offer only after the person opts in, in their own config file.
 	const w = await createWorld({
 		rules: [{ match: /hello/, steps: [{ text: "Hello there." }] }],
@@ -362,7 +362,7 @@ test("a confirm dialog is 400 wide with padding 16, a 15 title, a 14 body, butto
 			});
 			near(m.popup.w, 400, `${mode}: the confirm dialog is 400 wide`);
 			for (const side of m.padding) near(side, 16, `${mode}: dialog padding`);
-			assert.equal(m.radius, "12px");
+			assert.equal(m.radius, "16px");
 			assert.deepEqual([m.title.size, m.title.line, m.title.weight], ["15px", "22px", "600"]);
 			assert.deepEqual([m.body.size, m.body.line], ["14px", "20px"]);
 			near(m.body.y - m.title.bottom, 8, `${mode}: 8 between title and body`);

@@ -8,6 +8,11 @@ export interface StreamChunk {
 	 * retain the last defined value and the query stores it in message source.
 	 */
 	replayState?: unknown
+	/**
+	 * The history, compacted by the service: the whole answer to a request sent
+	 * with {@link ChatCompletionParams.compactHistory}.
+	 */
+	compaction?: { readonly state: unknown }
 	/** Complete ordered text snapshot, emitted at settlement; replaces accumulated text items. */
 	textParts?: readonly import('../message/index.js').AssistantTextPart[]
 	delta: {
@@ -85,6 +90,11 @@ export interface StreamChunk {
 		toolCallEnd?: {
 			index: number
 			id: string
+			/**
+			 * Nothing has to be sent back beside this call, so a reply ended after it can be
+			 * replayed without `replayState`. Absent means the driver does not say.
+			 */
+			standsAlone?: true
 		}
 
 		/**

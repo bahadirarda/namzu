@@ -110,7 +110,8 @@ test("Move to project: one, several, a running reply, and a restart", { timeout:
 
 		// Several at once. The box was ticked, so there is no confirmation this time.
 		const modifier = process.platform === "darwin" ? "Meta" : "Control";
-		await rowIn(mine, "beta chat").locator(".sidebar-conversation-button").click({ modifiers: [modifier] });
+		// Cmd or Ctrl on a first row opens it in a window; Shift starts a selection.
+		await rowIn(mine, "beta chat").locator(".sidebar-conversation-button").click({ modifiers: ["Shift"] });
 		await rowIn(mine, "gamma chat").locator(".sidebar-conversation-button").click({ modifiers: [modifier] });
 		const bar = page.getByRole("group", { name: "Selected conversations" });
 		await expect(bar.getByText("2 selected")).toBeVisible();
@@ -137,7 +138,7 @@ test("Move to project: one, several, a running reply, and a restart", { timeout:
 		assert.match((await blocked.getAttribute("title")) ?? "", /Wait for the reply to finish/);
 		await picture(page, { path: join(shots, "8-menu-running-1280.png") });
 		await page.keyboard.press("Escape");
-		await running.locator(".sidebar-conversation-button").click({ modifiers: [modifier] });
+		await running.locator(".sidebar-conversation-button").click({ modifiers: ["Shift"] });
 		await rowIn(page.locator("[data-project-group]"), "delta chat").locator(".sidebar-conversation-button").click({ modifiers: [modifier] });
 		await page.getByRole("group", { name: "Selected conversations" }).getByRole("button", { name: "Move to project" }).click();
 		await expect(dialog).toBeVisible();

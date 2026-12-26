@@ -1,5 +1,6 @@
 import type { FromViewer, ToViewer } from '../shared/document-preview-protocol.js'
 import { showDocx } from './docx.js'
+import { attachFind, domFinder, findCommand, setFindKeys } from './find.js'
 import { showPdf } from './pdf.js'
 import { readPptx } from './pptx-reader.js'
 import { showGrid } from './sheet-view.js'
@@ -14,14 +15,21 @@ function tell(message: FromViewer): void {
 	parent.postMessage(message, '*')
 }
 
-async function open(message: ToViewer): Promise<string | undefined> {
+/** A file drawn as page text can be looked through as soon as it is drawn. */
+function findable(summary: string | undefined): string | undefined {
+	attachFind(domFinder(host), 'Find in file')
+	return summary
+}
+
+async function open(message: Extract<ToViewer, { type: 'open' }>): Promise<string | undefined> {
 	document.documentElement.dataset.theme = message.dark ? 'dark' : 'light'
+	setFindKeys(message.find)
 	const { format, bytes } = message
 	if (format === 'pdf') return showPdf(bytes, host)
-	if (format === 'docx') return showDocx(bytes, host)
+	if (format === 'docx') return findable(await showDocx(bytes, host))
 	if (format === 'xlsx')
 		return showGrid(host, await readXlsx(bytes, undefined, { dark: message.dark }), message.dark)
-	if (format === 'pptx') return showSlides(host, await readPptx(bytes))
+	if (format === 'pptx') return findable(showSlides(host, await readPptx(bytes)))
 	const text = new TextDecoder('utf-8').decode(bytes)
 	return showGrid(
 		host,
@@ -33,9 +41,11 @@ async function open(message: ToViewer): Promise<string | undefined> {
 window.addEventListener('message', (event) => {
 	// Only the pane that embeds this page may speak to it.
 	if (event.source !== parent) return
-	const data = event.data as Partial<ToViewer> | null
-	if (!data || data.type !== 'open' || !(data.bytes instanceof ArrayBuffer) || !data.format) return
-	open(data as ToViewer).then(
+	const data = event.data as ToViewer | null
+	if (!data) return
+	if (data.type === 'find') return findCommand(data.command)
+	if (data.type !== 'open' || !(data.bytes instanceof ArrayBuffer) || !data.format) return
+	open(data).then(
 		(summary) => tell({ type: 'shown', ...(summary ? { summary } : {}) }),
 		(error: unknown) =>
 			tell({

@@ -2793,6 +2793,11 @@ export class ControlBar {
 		this.options.running?.(active)
 	}
 
+	/** Its task is running or it has the screen shared, so something other than the person may click. */
+	holdsScreen(): boolean {
+		return !!(this.panel?.session?.state.running || this.panel?.shared)
+	}
+
 	/** Tells the bar that the keys that stop from anywhere changed. */
 	refresh() {
 		const p = this.panel

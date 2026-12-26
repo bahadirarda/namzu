@@ -65,7 +65,7 @@ describe('menu tokens', () => {
 
 	it('holds the numbers every dialog is measured by', () => {
 		expect(token('--dialog-padding')).toBe('16px')
-		expect(token('--dialog-radius')).toBe('12px')
+		expect(token('--dialog-radius')).toBe('16px')
 		expect(token('--dialog-confirm-width')).toBe('400px')
 		expect(token('--dialog-gap')).toBe('8px')
 		expect(token('--dialog-actions-gap')).toBe('16px')

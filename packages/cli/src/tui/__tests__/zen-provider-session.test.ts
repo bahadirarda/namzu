@@ -70,7 +70,9 @@ beforeEach(() => {
 	resumeCalls.length = 0
 	compactionCalls.length = 0
 	vi.spyOn(ProviderRegistry, 'create').mockImplementation((config) => {
-		const provider = new MockLLMProvider()
+		// Read through a wrapper too: a fallback whose effort levels are not known is handed over
+		// inside one that leaves out a level its driver does not name.
+		const provider = Object.assign(new MockLLMProvider(), { builtFrom: config })
 		providerConfigurations.set(provider, config)
 		return { provider, capabilities: {} } as never
 	})
@@ -226,7 +228,7 @@ it('binds primary, fallback, compaction and durable resume to their conversation
 			})
 			expect(request.fallbackProviders).toHaveLength(1)
 			const fallback = request.fallbackProviders?.[0]
-			expect(fallback && providerConfigurations.get(fallback.provider)).toMatchObject({
+			expect((fallback?.provider as { builtFrom?: unknown }).builtFrom).toMatchObject({
 				type: 'zen',
 				sessionId,
 			})
@@ -254,7 +256,7 @@ it('binds primary, fallback, compaction and durable resume to their conversation
 			sessionId: originalSessionId,
 		})
 		const fallback = resumed?.fallbackProviders?.[0]
-		expect(fallback && providerConfigurations.get(fallback.provider)).toMatchObject({
+		expect((fallback?.provider as { builtFrom?: unknown }).builtFrom).toMatchObject({
 			type: 'zen',
 			sessionId: originalSessionId,
 		})

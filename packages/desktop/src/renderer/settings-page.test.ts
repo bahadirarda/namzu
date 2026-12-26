@@ -193,6 +193,10 @@ function page(
 	)
 }
 
+/** What the closed drop-down of that name shows. */
+const chosen = (markup: string, label: string) =>
+	new RegExp(`<button[^>]*aria-label="${label}"[^>]*><span[^>]*>([^<]*)</span>`).exec(markup)?.[1]
+
 describe('the engine rows on the settings page', () => {
 	it('are drawn in every section the engine files a row under', () => {
 		// Written as a record so a section added to the protocol fails to compile until it is listed.
@@ -234,9 +238,10 @@ describe('the settings page', () => {
 		expect(markup).toContain('aria-label="Home screen, Start on the home screen"')
 		expect(markup).toContain('<span>Resume</span>')
 		expect(markup).toContain('<span>Home screen</span>')
-		expect(markup).toContain('Your windows, tabs and drafts come back.')
-		expect(markup).toContain('aria-label="About When Namzu starts"')
-		expect(markup).toContain('aria-expanded="false"')
+		const sentence = '<p>Continue where you left off, or start on the home screen.</p>'
+		expect(markup).toContain(sentence)
+		// The sentence stays in view: there is no help button to open.
+		expect(markup).not.toContain('aria-label="About When Namzu starts"')
 		expect(isChecked(markup, 'continue')).toBe(true)
 		expect(isChecked(markup, 'home')).toBe(false)
 		const home = page('general', {
@@ -251,12 +256,14 @@ describe('the settings page', () => {
 		})
 		expect(isChecked(home, 'home')).toBe(true)
 		expect(isChecked(home, 'continue')).toBe(false)
-		expect(home).toContain('Your tabs are kept but not opened.')
+		expect(home).toContain(sentence)
 	})
 
 	it('shows the recording switch and consent notice before optional recording details', () => {
 		const markup = page('privacy')
-		expect(markup).toContain('Each recording requires your permission.')
+		expect(markup).toContain(
+			'Each recording needs your permission and your review before it is sent to the model.',
+		)
 		const details = markup.indexOf(
 			'<details class="settings-advanced"><summary>What gets recorded and shared?',
 		)
@@ -270,12 +277,12 @@ describe('the settings page', () => {
 		expect(markup).toContain('/work/docs')
 		expect(markup).toContain('Trusted')
 		expect(markup).toContain('Not trusted yet')
-		expect(markup).toContain('aria-label="Remove App…"')
-		expect(markup).toContain('aria-label="Remove Docs…"')
+		expect(markup).toContain('aria-label="Remove project App…"')
+		expect(markup).toContain('aria-label="Remove project Docs…"')
 		expect(markup).toMatch(/<input[^>]*role="switch"[^>]*>/)
 		expect((markup.match(/<input[^>]*role="switch"[^>]*>/) ?? [''])[0]).toContain('checked=""')
 		expect(markup).toContain('Ask again when a trusted project changes')
-		expect(page('projects', { onRemoveProject: undefined })).not.toContain('Remove App')
+		expect(page('projects', { onRemoveProject: undefined })).not.toContain('Remove project')
 		expect(page('projects', { projects: [] })).toContain('No projects yet')
 	})
 
@@ -379,7 +386,7 @@ describe('the settings page', () => {
 		expect(windows).toContain('Command Prompt')
 		expect(windows).toContain('Restore terminal tabs')
 		// The row says where it works, and Desktop's own process rows are not here any more.
-		expect(windows).toContain('Windows only.')
+		expect(windows).toContain('<p>The shell new terminal tabs open.</p>')
 		expect(windows).not.toContain('Use hardware acceleration')
 		// The page draws the heading ("Terminal tab") over it.
 		expect(windows.indexOf('Default terminal shell')).toBeLessThan(
@@ -506,7 +513,7 @@ describe('the settings page', () => {
 		// Folders say what is safe to delete and what holds the person's work.
 		expect(both).toContain('Safe to delete; it downloads again when needed.')
 		expect(both).toContain('Deleting it resets the app.')
-		expect(both).toContain('The Namzu home folder holds your work')
+		expect(both).toContain('but keep the Namzu home folder.')
 		expect(page('about', { info: undefined })).toContain('Loading')
 		expect(page('about', { onOpenFolder: undefined })).not.toContain('aria-label="Open Desktop')
 	})
@@ -810,17 +817,18 @@ describe('the code rows', () => {
 			expect(markup, label).toContain(label)
 		expect(markup).toContain('data-mode="light"')
 		expect(markup).toContain('data-mode="dark"')
-		expect(markup).toContain('High contrast')
-		expect(markup).toContain('placeholder="Default · Namzu’s own"')
-		expect(markup).toContain('>Default · 13 px</option>')
-		expect(markup).toContain('<option value="18">18 px</option>')
+		// A drop-down is the app's own list: the closed box shows the choice in force.
+		expect(chosen(markup, 'Light code theme')).toBe('Default')
+		expect(chosen(markup, 'Dark code theme')).toBe('Default')
+		expect(markup).toContain('placeholder="Namzu’s own"')
+		expect(chosen(markup, 'Code font size')).toBe('13 px')
 	})
 
 	it('marks the default inside a drop-down only, and draws no default or apply line under a row', () => {
 		const markup = page('appearance')
-		expect(markup).toContain('Default · Namzu’s own')
-		expect(markup).toContain('>Default · 13 px</option>')
-		// Side-by-side choices show every option at once, so they carry no mark.
+		// The list marks its default; the closed box and the choices side by side carry no mark.
+		expect(markup).not.toContain('Default · Namzu’s own')
+		expect(markup).not.toContain('Default · 13 px')
 		expect(markup).not.toContain('Default · System')
 		expect(markup).not.toContain('Default · Medium')
 		expect(markup).not.toContain('Default · Narrow')
@@ -851,10 +859,18 @@ describe('the code rows', () => {
 		].map((label) => markup.indexOf(`>${label}`))
 		expect(order.every((at) => at >= 0)).toBe(true)
 		expect([...order].sort((a, b) => a - b)).toEqual(order)
-		expect(markup).toContain('>Default · Banner</option>')
-		expect(markup).toContain('>Badge only</option>')
-		expect(markup).toContain('>Default · System sound</option>')
-		expect(markup).toContain('>None</option>')
+		for (const label of [
+			'Permission requests',
+			'Questions',
+			'Task complete',
+			'Response errors',
+		] as const)
+			expect(chosen(markup, label), label).toBe('Banner')
+		expect(chosen(markup, 'Notification sound')).toBe('System sound')
+		expect(defaultMarked('notify-permission', 'banner', 'Banner')).toBe(true)
+		expect(defaultMarked('notify-permission', 'badge', 'Badge only')).toBe(false)
+		expect(defaultMarked('notify-sound', 'system', 'System sound')).toBe(true)
+		expect(defaultMarked('notify-sound', 'none', 'None')).toBe(false)
 		expect(markup).toContain('placeholder="30"')
 		expect(markup).not.toContain('Default:')
 		// A conversation here can ask a question with choices, so that row is drawn.
@@ -884,10 +900,12 @@ describe('the code rows', () => {
 		expect(page('appearance')).not.toContain('settings-row-status')
 	})
 
-	it('offers optional explanations next to familiar controls without changing their names', () => {
+	it('explains a familiar control in a sentence that stays in view, without changing its name', () => {
 		const appearance = page('appearance')
-		expect(appearance).toContain('aria-label="About Show conversation tabs"')
-		expect(appearance).toMatch(/hidden="">A strip of tabs above the conversation/)
+		expect(appearance).toContain(
+			'<p>Show a tab for each open conversation above the conversation.</p>',
+		)
+		expect(appearance).not.toContain('aria-label="About Show conversation tabs"')
 		expect(appearance).toMatch(/role="switch"[^>]*aria-label="Show conversation tabs"/)
 		expect(page('notifications')).toContain('<p>When Namzu finishes a response that took longer')
 	})
@@ -903,22 +921,26 @@ describe('the code rows', () => {
 			'home-scene',
 			'interface-font',
 			'response-font',
+			'transcript-detail',
 			'transcript-text-size',
 			'transcript-width',
 			'conversation-tabs',
+			'spell-check',
 			'code-theme-light',
 			'code-theme-dark',
 			'code-font',
 			'code-font-size',
+			'app-zoom',
 			'motion',
+			'contrast',
 			'auto-dismiss-popups',
 		])
 	})
 
 	it('marks the default choice once: a choice already called Default reads Default, not Default · Default', () => {
-		expect(defaultMarked('code-theme-light', 'default', 'Default')).toBe('Default')
-		expect(defaultMarked('code-theme-light', 'soft', 'Soft')).toBe('Soft')
-		expect(defaultMarked('theme', 'system', 'System')).toBe('Default · System')
+		expect(defaultMarked('code-theme-light', 'default', 'Default')).toBe(false)
+		expect(defaultMarked('code-theme-light', 'soft', 'Soft')).toBe(false)
+		expect(defaultMarked('theme', 'system', 'System')).toBe(true)
 	})
 
 	it('the Terminal section no longer carries a pointer to the code rows, which live in Appearance', () => {
@@ -1046,12 +1068,12 @@ describe('the rows the system applies', () => {
 			createElement(DesktopSection, { settings: controls(), os: undefined }),
 		)
 		expect(unknown).not.toContain('System tray')
-		expect(unknown).toContain('Keep computer awake')
+		expect(unknown).toContain('Keep awake while Namzu is open')
 	})
 
 	it.each([
-		['Win32', 'Ctrl+Alt+N', 'Ctrl+Shift+D', 'Shift+Super+K'],
-		['MacIntel', 'Control+Option+N', 'Cmd+Shift+D', 'Shift+Cmd+K'],
+		['Win32', 'Ctrl+Alt+N', 'Ctrl+D', 'Shift+Super+K'],
+		['MacIntel', 'Control+Option+N', 'Cmd+D', 'Shift+Cmd+K'],
 	])(
 		'shows the three shortcut rows and reports registration problems on %s',
 		(platform, quickEntry, dictation, voice) => {
@@ -1066,7 +1088,7 @@ describe('the rows the system applies', () => {
 				expect(ok).toContain('id="setting-quick-entry-shortcut"')
 				expect(ok).toContain(quickEntry)
 				expect(ok).toContain('id="setting-dictation-shortcut"')
-				expect(ok).toContain(dictation)
+				expect(chosen(ok, 'Dictation shortcut')).toBe(dictation)
 				expect(ok).toContain('id="setting-voice-shortcut"')
 				expect(ok).toContain(voice)
 				const taken = renderToStaticMarkup(
@@ -1112,15 +1134,16 @@ describe('the rows the system applies', () => {
 				settings: controls(undefined, { keepAwakeWhileWorking: false }),
 			}),
 		)
-		expect(off).toContain('Keep computer awake while Namzu works')
-		expect(off).toMatch(/aria-label="Keep awake on battery power"[^>]*disabled/)
+		expect(off).toContain('Keep awake while Namzu works')
+		expect(off).toMatch(/aria-label="Keep awake on battery"[^>]*disabled/)
 		expect(off).toContain('data-child="true"')
 		const on = renderToStaticMarkup(
 			createElement(AgentSleepRows, {
 				settings: controls(),
 			}),
 		)
-		expect(on).not.toMatch(/aria-label="Keep awake on battery power"[^>]*disabled/)
+		expect(on).toContain('aria-label="Keep awake on battery"')
+		expect(on).not.toMatch(/aria-label="Keep awake on battery"[^>]*disabled/)
 	})
 
 	it('decides which rows search offers from what the system answered', () => {
@@ -1161,19 +1184,20 @@ describe('the storage and data rows', () => {
 		totalBytes: 3072,
 	}
 
-	it('draws Manage for storage in Desktop app, trusted folders in Projects and only a button to the Plugins page in Plugins', () => {
+	it('draws Manage for storage in Desktop app, trusted folders in Projects and no list of plugins in Plugins', () => {
 		expect(page('desktop')).toContain('id="setting-storage"')
 		expect(page('projects')).toContain('id="setting-trusted-folders"')
 		const plugins = page('plugins', { onOpenPlugins: () => {} })
 		expect(plugins).toContain('id="setting-plugins-manage"')
-		expect(plugins).toContain('Manage plugins')
+		// The Plugins entry opens the Plugins page itself, so no button here points at it.
+		expect(plugins).not.toContain('Manage plugins')
 		// The list, its chips, its filter and Add are the Plugins page's, not Settings'.
 		expect(plugins).not.toContain('Filter your plugins')
 		expect(plugins).not.toContain('Browse plugins')
 		expect(plugins).not.toContain('Built in')
 	})
 
-	it('draws no button where the window has no Plugins page to open', () => {
+	it('draws no button where the window has no Plugins page to open either', () => {
 		expect(page('plugins')).not.toContain('Manage plugins')
 	})
 
@@ -1271,12 +1295,13 @@ it('groups bar controls under a visible heading and keeps access and voice notic
 	expect(html).not.toContain('id="setting-screen-task-notch"')
 	expect(html).toContain('id="setting-screen-task-full-access"')
 	expect(html).not.toContain('aria-label="About Full access"')
-	expect(html).toContain('<p>Skip action prompts in the bar.')
-	expect(html).toContain('Screenshots may go to the current provider.')
-	expect(html).toContain('Changing this ends the current session.')
+	expect(html).toContain(
+		'<p>Skip action prompts in the bar; screenshots may go to your provider, and a change ends the session.</p>',
+	)
 	expect(html).toContain('id="setting-screen-task-continuous-voice"')
-	expect(html).toContain('Pausing sends your request.')
-	expect(html).toContain('mute it, press Stop or close the bar')
+	expect(html).toContain(
+		'A pause sends your request while the microphone stays on until you mute or close it.',
+	)
 	expect(page('capabilities')).not.toContain('id="setting-screen-task-full-access"')
 })
 

@@ -1,6 +1,6 @@
 /** Model-specific reasoning effort reaches the real AgentSession query boundary. */
 
-import { mkdtempSync } from 'node:fs'
+import { mkdirSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { MockLLMProvider, ProviderRegistry } from '@namzu/sdk'
@@ -30,9 +30,14 @@ let cwd: string
 beforeEach(() => {
 	queryCalls.length = 0
 	cwd = mkdtempSync(join(tmpdir(), 'namzu-effort-'))
+	// A listing that answers is kept under the Namzu home and stands in for a later one that is
+	// late or fails, so each case starts with a home that holds none.
+	mkdirSync(join(cwd, 'home'))
+	vi.stubEnv('NAMZU_HOME', join(cwd, 'home'))
 })
 
 afterEach(() => {
+	vi.unstubAllEnvs()
 	vi.restoreAllMocks()
 	removeTempDir(cwd)
 })
@@ -124,8 +129,15 @@ describe('the TUI reasoning-effort hop', () => {
 		const listing = new Promise<unknown[]>((resolve) => {
 			release = resolve
 		})
+		let askedFor: () => void = () => undefined
+		const asked = new Promise<void>((resolve) => {
+			askedFor = resolve
+		})
 		const provider = Object.assign(new MockLLMProvider(), {
-			listModels: vi.fn(() => listing),
+			listModels: vi.fn(() => {
+				askedFor()
+				return listing
+			}),
 		})
 		vi.spyOn(ProviderRegistry, 'create').mockReturnValue({ provider } as never)
 		const { createAgentSession } = await import('../agent.js')
@@ -141,9 +153,11 @@ describe('the TUI reasoning-effort hop', () => {
 		try {
 			// The listing has been asked for and has not answered; the session is open.
 			expect(session.hasProvider).toBe(true)
-			expect(provider.listModels).toHaveBeenCalledOnce()
 			expect(session.reasoningEffortLevels).toBeUndefined()
 			expect(session.reasoningSettled).toBeDefined()
+			// The sign-in is renewed before the list is asked, so the ask is a step behind the open.
+			await asked
+			expect(provider.listModels).toHaveBeenCalledOnce()
 			for await (const _event of session.send([])) {
 				// drain a turn while the listing is still pending
 			}

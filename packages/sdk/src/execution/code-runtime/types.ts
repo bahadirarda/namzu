@@ -97,6 +97,13 @@ export interface RunCodeOptions {
 	 */
 	readonly cpuLimits?: { readonly sliceMs: number; readonly totalMs: number }
 	/**
+	 * `timeoutMs` counts only the program's own running: the clock stops while a
+	 * host call is in flight, so the host must bound those calls itself. The
+	 * interpreter is then held to `cpuLimits`, or to `timeoutMs` of running time
+	 * when none are given.
+	 */
+	readonly excludeHostCallTime?: boolean
+	/**
 	 * Called with each line the program prints, in order, as it is printed and
 	 * within `maxOutputBytes`. A line is data, not a capability: the callback
 	 * must treat it as untrusted text.

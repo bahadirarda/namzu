@@ -52,6 +52,7 @@ function harness(
 		compactionConfig: config,
 		workingStateManager: new WorkingStateManager(config),
 		turnConfig: { model: 'mock-model' },
+		abortController: new AbortController(),
 		recorder: {
 			id: 'ce68b51c-1d26-429e-bf0d-782e55bdfccb',
 			messages,

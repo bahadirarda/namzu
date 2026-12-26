@@ -89,6 +89,8 @@ import {
 } from './schedule-store.js'
 import './schedule-page.css'
 import { ScheduledRunAsk } from './scheduled-run-ask.js'
+import { FieldSelect } from './ui/field-select.js'
+import { Switch as SharedSwitch } from './ui/switch.js'
 
 type Bridge = Pick<
 	DesktopApi,
@@ -254,7 +256,9 @@ export function SchedulePage({
 			next.delete(job.id)
 			return next
 		})
-		notify(result.ok ? done : result.message, { tone: result.ok ? 'success' : 'warning' })
+		notify(result.ok ? done : result.message, {
+			tone: result.ok ? 'success' : 'warning',
+		})
 	}
 	const rememberFocus = () => {
 		returnTo.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
@@ -309,7 +313,7 @@ export function SchedulePage({
 									c.toggle.action === 'pause' ? `${job.name} paused.` : `${job.name} resumed.`,
 								)
 						}}
-						onRun={(job) => void act(job, 'run', `${job.name} is queued and starts shortly.`)}
+						onRun={(job) => void act(job, 'run', `${job.name} starts shortly.`)}
 						version={edited}
 						onEdit={edit}
 						onReview={review}
@@ -459,7 +463,10 @@ export function SchedulePage({
 															: undefined,
 													),
 											},
-											{ label: 'Set up manually', onSelect: () => setCreating(true) },
+											{
+												label: 'Set up manually',
+												onSelect: () => setCreating(true),
+											},
 										]}
 									/>
 								</Menu.Root>
@@ -519,9 +526,7 @@ export function SchedulePage({
 															: `${job.name} resumed.`,
 													)
 											}}
-											onRun={() =>
-												void act(job, 'run', `${job.name} is queued and starts shortly.`)
-											}
+											onRun={() => void act(job, 'run', `${job.name} starts shortly.`)}
 											onEdit={() => edit(job)}
 											onDelete={() => {
 												returnTo.current =
@@ -654,18 +659,21 @@ export function Switch({
 	label,
 	title,
 	onChange,
-}: { on: boolean; disabled: boolean; label: string; title?: string; onChange: () => void }) {
+}: {
+	on: boolean
+	disabled: boolean
+	label: string
+	title?: string
+	onChange: () => void
+}) {
 	return (
-		<button
-			type="button"
-			role="switch"
-			aria-checked={on}
-			aria-label={label}
-			title={title}
+		<SharedSwitch
+			enter
+			checked={on}
 			disabled={disabled}
-			className="schedule-switch"
-			data-on={on || undefined}
-			onClick={onChange}
+			label={label}
+			title={title}
+			onChange={() => onChange()}
 		/>
 	)
 }
@@ -907,6 +915,8 @@ export function CreateDialog({
 	const when = cronFor({ frequency, time, weekday, custom, date })
 	const problem = createProblem({ name, prompt, folder, when })
 	const saved = slugName(name)
+	// A model the chosen folder does not offer shows as the default, so it is not sent either.
+	const chosenModel = services.some((row) => row.value === model) ? model : SAME_MODEL
 	const create = async () => {
 		if (problem || working || !when) return
 		setWorking(true)
@@ -917,7 +927,7 @@ export function CreateDialog({
 			when,
 			folder,
 			access,
-			...(model !== SAME_MODEL ? { model } : {}),
+			...(chosenModel !== SAME_MODEL ? { model: chosenModel } : {}),
 		})
 		setWorking(false)
 		if (result.ok) onCreated(result.id)
@@ -980,19 +990,20 @@ export function CreateDialog({
 								/>
 							</label>
 							<div className="schedule-field-row">
-								<label className="schedule-field">
+								<div className="schedule-field">
 									<span>Frequency</span>
-									<select
+									<FieldSelect
+										label="Frequency"
 										value={frequency}
-										onChange={(event) => setFrequency(event.target.value as Frequency)}
+										onChange={(next) => setFrequency(next as Frequency)}
 									>
 										{FREQUENCIES.map((item) => (
 											<option key={item.id} value={item.id}>
 												{item.label}
 											</option>
 										))}
-									</select>
-								</label>
+									</FieldSelect>
+								</div>
 								{frequency === 'once' && (
 									<label className="schedule-field">
 										<span>Date</span>
@@ -1005,19 +1016,20 @@ export function CreateDialog({
 									</label>
 								)}
 								{frequency === 'weekly' && (
-									<label className="schedule-field">
+									<div className="schedule-field">
 										<span>Day</span>
-										<select
+										<FieldSelect
+											label="Day"
 											value={weekday}
-											onChange={(event) => setWeekday(Number(event.target.value))}
+											onChange={(next) => setWeekday(Number(next))}
 										>
 											{WEEKDAYS.map((day, index) => (
 												<option key={day} value={index}>
 													{day}
 												</option>
 											))}
-										</select>
-									</label>
+										</FieldSelect>
+									</div>
 								)}
 								{frequency !== 'hourly' && frequency !== 'custom' && frequency !== 'manual' && (
 									<label className="schedule-field">
@@ -1051,11 +1063,12 @@ export function CreateDialog({
 									</p>
 								</div>
 							) : (
-								<label className="schedule-field">
+								<div className="schedule-field">
 									<span>Folder</span>
-									<select
+									<FieldSelect
+										label="Folder"
 										value={folder}
-										onChange={(event) => void chooseFolder(event.target.value)}
+										onChange={(next) => void chooseFolder(next)}
 									>
 										{options.length === 0 && <option value="">No folder yet</option>}
 										{options.map((item) => (
@@ -1064,34 +1077,37 @@ export function CreateDialog({
 											</option>
 										))}
 										{api.pickFolder && <option value={FOLDER_OTHER}>Choose another folder…</option>}
-									</select>
-								</label>
+									</FieldSelect>
+								</div>
 							)}
 							{services.length > 0 && (
-								<label className="schedule-field">
+								<div className="schedule-field">
 									<span>Model</span>
-									<select value={model} onChange={(event) => setModel(event.target.value)}>
+									<FieldSelect
+										label="Model"
+										value={chosenModel}
+										onChange={(next) => setModel(next)}
+									>
 										<option value={SAME_MODEL}>Same as new conversations</option>
 										{services.map((item) => (
 											<option key={item.value} value={item.value}>
 												{item.label}
 											</option>
 										))}
-									</select>
-								</label>
+									</FieldSelect>
+								</div>
 							)}
-							<label className="schedule-field">
+							<div className="schedule-field">
 								<span>Files</span>
-								<select
+								<FieldSelect
+									label="Files"
 									value={access}
-									onChange={(event) =>
-										setAccess(event.target.value as 'read-only' | 'edit-in-folder')
-									}
+									onChange={(next) => setAccess(next as 'read-only' | 'edit-in-folder')}
 								>
 									<option value="read-only">Read only</option>
 									<option value="edit-in-folder">Can change files in the folder</option>
-								</select>
-							</label>
+								</FieldSelect>
+							</div>
 							{refusal && (
 								<p className="schedule-problem" role="alert">
 									<TriangleAlertIcon aria-hidden="true" />
@@ -1164,7 +1180,9 @@ export function ConfirmDialog({
 		const result = await confirmScheduleJob(api, job.id, shown.token)
 		setWorking(false)
 		if (result.ok) {
-			notify(result.message || `${job.name} is confirmed.`, { tone: 'success' })
+			notify(result.message || `${job.name} is confirmed.`, {
+				tone: 'success',
+			})
 			onClose(true)
 		} else setRefusal(result.message)
 	}
@@ -1312,7 +1330,11 @@ function AllowedRules({
 /** A change somebody else wrote, waiting for the person: a run's suggestion or a held edit. */
 type WaitingChange = Exclude<ScheduleEditSource, { changes: unknown }>
 
-const SUGGESTED_FIELDS = { prompt: 'instructions', when: 'schedule', budget: 'limits' } as const
+const SUGGESTED_FIELDS = {
+	prompt: 'instructions',
+	when: 'schedule',
+	budget: 'limits',
+} as const
 
 const NOTE_FROM = {
 	cli: 'from the terminal',

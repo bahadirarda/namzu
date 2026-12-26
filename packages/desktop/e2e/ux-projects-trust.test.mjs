@@ -202,11 +202,12 @@ flow("A new project has no folder yet, says so, and keeps its name across a rest
 	await group.locator(".project-row").hover();
 	await group.getByRole("button", { name: /^Actions for / }).click();
 	await w.page.getByRole("menuitem", { name: "Edit", exact: true }).click();
-	const rename = w.page.getByRole("dialog", { name: "Edit project" });
-	await expect(rename).toBeVisible({ timeout: T });
+	const rename = w.page.getByRole("dialog", { name: "Project settings" });
+	await expect(rename).toContainText("Only the name in Namzu changes.", { timeout: T });
 	await shot(w, "rename-project");
-	await rename.getByLabel("Project name").fill("Garden plan");
-	await rename.getByRole("button", { name: "Save" }).click();
+	await rename.getByLabel("Project name", { exact: true }).fill("Garden plan");
+	// There is no Save button: the name is saved as the field is left, and the dialog closes once it is.
+	await rename.getByRole("button", { name: "Close project settings" }).click();
 	await expect(rename).toHaveCount(0, { timeout: T });
 	await expect(w.page.locator("[data-project-group]").first()).toContainText("Garden plan");
 	await relaunch(w);

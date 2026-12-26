@@ -384,7 +384,9 @@ function validateSequence(messages: readonly Message[]): string | null {
 		}
 
 		if (message.role === 'system') {
-			if (sawConversation) return `messages[${index}] is a system message after conversation began`
+			// A summary the model service wrote follows the messages that stayed beside it.
+			if (sawConversation && message.source?.compaction === undefined)
+				return `messages[${index}] is a system message after conversation began`
 			continue
 		}
 		if (!sawConversation) {

@@ -1,5 +1,11 @@
 import { readCardAllows } from './conversation-allows.js'
-import type { PermissionResponse, PermissionView, WorkflowReviewView } from './protocol.js'
+import type {
+	BrowserActView,
+	BrowserFieldView,
+	PermissionResponse,
+	PermissionView,
+	WorkflowReviewView,
+} from './protocol.js'
 
 /** What a person can type to redirect the agent; the card keeps its own prefix inside this. */
 export const PERMISSION_FEEDBACK_MAX = 4_000
@@ -236,6 +242,70 @@ export function readPermissionAsker(value: unknown): PermissionView['asker'] {
 	}
 }
 
+/** A web origin as a site question names it, or undefined. */
+export function readSiteOrigin(value: unknown): string | undefined {
+	if (typeof value !== 'string' || value.length > 300) return undefined
+	try {
+		const url = new URL(value)
+		if (url.protocol !== 'http:' && url.protocol !== 'https:') return undefined
+		return url.origin === value ? value : undefined
+	} catch {
+		return undefined
+	}
+}
+
+/**
+ * Words a page gave, as one line: nothing that reorders or hides text on screen, and no longer than
+ * `max`.
+ */
+export function pageWords(value: unknown, max: number): string | undefined {
+	if (typeof value !== 'string') return undefined
+	const plain = value
+		.replace(/[\u200B\u200E\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g, '')
+		.replace(/[\p{Cc}\s]+/gu, ' ')
+		.trim()
+	if (!plain) return undefined
+	return plain.length > max ? `${plain.slice(0, max - 1)}…` : plain
+}
+
+function readBrowserFields(value: unknown): BrowserFieldView[] | undefined {
+	if (!Array.isArray(value)) return undefined
+	const fields: BrowserFieldView[] = []
+	for (const raw of value.slice(0, 12)) {
+		if (!record(raw)) continue
+		const name = pageWords(raw.name, 60)
+		const shown = pageWords(raw.value, 200)
+		fields.push({
+			...(name ? { name } : {}),
+			...(raw.hidden === true ? { hidden: true as const } : shown ? { value: shown } : {}),
+		})
+	}
+	return fields.length > 0 ? fields : undefined
+}
+
+/** What the engine read from the page about an act, bounded; anything else is not shown. */
+function readBrowserAct(value: unknown): BrowserActView | undefined {
+	if (!record(value)) return undefined
+	const site = readSiteOrigin(value.site)
+	if (!site) return undefined
+	const address = pageWords(value.address, 2_000)
+	const message = pageWords(value.message, 400)
+	const kind = record(value.element) ? pageWords(value.element.kind, 20) : undefined
+	const name = record(value.element) ? pageWords(value.element.name, 80) : undefined
+	const fields = readBrowserFields(value.fields)
+	const sends = readBrowserFields(value.sends)
+	const destination = readSiteOrigin(value.destination)
+	return {
+		site,
+		...(address ? { address } : {}),
+		...(kind ? { element: { kind, ...(name ? { name } : {}) } } : {}),
+		...(fields ? { fields } : {}),
+		...(sends ? { sends } : {}),
+		...(destination ? { destination } : {}),
+		...(message ? { message } : {}),
+	}
+}
+
 /** The calls of a permission request, with a malformed or oversized preview dropped rather than shown. */
 export function readPermissionCalls(value: unknown): PermissionView['calls'] {
 	if (!Array.isArray(value)) return []
@@ -255,6 +325,8 @@ export function readPermissionCalls(value: unknown): PermissionView['calls'] {
 			...(raw.firstLook === true ? { firstLook: true as const } : {}),
 			...(raw.fullAccess === true ? { fullAccess: true as const } : {}),
 		}
+		const site = readSiteOrigin(raw.site)
+		if (site) call.site = site
 		const outside = Array.isArray(raw.outsidePaths)
 			? raw.outsidePaths
 					.filter((path): path is string => typeof path === 'string' && path.length <= 4096)
@@ -263,6 +335,8 @@ export function readPermissionCalls(value: unknown): PermissionView['calls'] {
 		if (outside.length > 0) call.outsidePaths = outside
 		const computer = readComputerCall(raw.computer)
 		if (computer) call.computer = computer
+		const browser = readBrowserAct(raw.browser)
+		if (browser) call.browser = browser
 		const settingChange = readSettingChange(raw.settingChange)
 		if (settingChange) call.settingChange = settingChange
 		const workflow = readWorkflowReview(raw.workflow)

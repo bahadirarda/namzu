@@ -70,8 +70,9 @@ describe('the Browser pane link', () => {
 		const transient = Object.assign(new Error('The pane has no window.'), {
 			data: { code: 'no-window' },
 		})
+		// An application whose own tabs are not read: the first listing opens the agent's tab.
 		const link = createAcpPaneLink({
-			offers: () => true,
+			offers: (capability) => capability === BROWSER_PANE_CAPABILITY,
 			ask: async (method) => {
 				asked.push(method)
 				if (asked.length === 1) throw transient
@@ -118,7 +119,7 @@ describe('the Browser pane link', () => {
 	it('asks only once per listing when every open fails', async () => {
 		let opens = 0
 		const channel = createAcpPaneLink({
-			offers: () => true,
+			offers: (capability) => capability === BROWSER_PANE_CAPABILITY,
 			ask: async () => {
 				opens++
 				throw new Error('Permanently unavailable')

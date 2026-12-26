@@ -700,7 +700,11 @@ export class BedrockProvider implements LLMProvider {
 						const active = idx === undefined ? undefined : activeToolCalls.get(idx)
 						if (idx !== undefined && active) {
 							activeToolCalls.delete(idx)
-							yield { id: requestId, delta: { toolCallEnd: { index: idx, id: active.id } } }
+							// No thinking is asked for or sent back, so the call stands alone.
+							yield {
+								id: requestId,
+								delta: { toolCallEnd: { index: idx, id: active.id, standsAlone: true } },
+							}
 						}
 					}
 

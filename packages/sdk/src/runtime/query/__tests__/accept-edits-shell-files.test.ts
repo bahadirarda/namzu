@@ -1,9 +1,9 @@
 /**
  * `accept-edits` approves the shell commands that only make, touch, remove,
- * move, copy or edit files, when every path they name is inside the roots, and
+ * copy or edit files, when every path they name is inside the roots, and
  * the host says what the roots are. Nothing else about the mode changes: a
  * catastrophic removal, a path outside, a protected name, a path in a variable
- * and any other program still ask.
+ * and any other program, `mv` among them, still ask.
  */
 
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -66,7 +66,6 @@ describe('accept-edits and shell file commands', () => {
 		'touch notes.txt',
 		'rm notes.txt',
 		'rmdir out',
-		'mv a.txt b.txt',
 		'cp src/a.ts src/b.ts',
 		"sed -i 's/old/new/g' src/a.ts",
 		"sed -i 's/old/new/' src/a.ts src/b.ts",
@@ -93,7 +92,10 @@ describe('accept-edits and shell file commands', () => {
 	it.each([
 		['a path outside the roots', 'touch /etc/namzu-test'],
 		['a source outside the roots', 'cp /etc/hosts hosts.txt'],
-		['a destination outside the roots', 'mv a.txt ../elsewhere/a.txt'],
+		['a destination outside the roots', 'cp a.txt ../elsewhere/a.txt'],
+		// A move takes the file from where it was and can replace another one.
+		['a move inside the roots', 'mv a.txt b.txt'],
+		['a move among commands it approves', 'touch a.txt && mv a.txt b.txt'],
 		['a path that climbs out', 'rm ../../x'],
 		['a cd that leaves the roots', 'cd .. && touch a.txt'],
 		['a catastrophic removal', 'rm -rf ~'],
@@ -101,7 +103,7 @@ describe('accept-edits and shell file commands', () => {
 		['a removal a variable may widen', 'rm -rf "$DIR/"'],
 		['a protected name', 'touch .git/hooks/pre-commit'],
 		['a path in a variable', 'touch "$OUT"'],
-		['a program that is not one of the seven', 'touch a.txt && git push'],
+		['a program that is not one of the six', 'touch a.txt && git push'],
 		['a command that reads, beside one that writes', 'touch a.txt | cat'],
 		['a program nobody can name', '$CMD a.txt'],
 		['sed with a command that runs a program', "sed -i 's/a/b/e' a.txt"],
@@ -141,7 +143,7 @@ describe('accept-edits and shell file commands', () => {
 		['sed -i after --', "sed -i -- 's/a/b/' a.txt"],
 		['sed -i with a script in a command substitution', 'sed -i "$(echo \'s/a/b/\')" a.txt'],
 		['a destination given with --target-directory=', 'cp a.txt b.txt --target-directory=/tmp'],
-		['a moved file whose destination follows it', 'mv a.txt --target-directory=/tmp'],
+		['a copied file whose destination follows it', 'cp a.txt --target-directory=/tmp'],
 		['a destination attached to -t', 'cp -t/tmp a.txt'],
 		['a reference file outside the roots', 'touch a.txt --reference=/etc/passwd'],
 		['a reference file attached to -r', 'touch -r/etc/passwd a.txt'],

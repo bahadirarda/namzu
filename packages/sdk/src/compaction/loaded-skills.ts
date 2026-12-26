@@ -1,4 +1,5 @@
 import { CHARS_PER_TOKEN } from '../constants/limits.js'
+import { isBehindQuestionReceipt } from '../runtime/query/behind-question.js'
 import { type Message, toolResultToText, turnContextKey } from '../types/message/index.js'
 import { isCompactionMessage } from './summary.js'
 import { isClearedToolResult } from './tool-result-editing.js'
@@ -110,7 +111,7 @@ export function collectLoadedSkills(messages: readonly Message[]): LoadedSkill[]
 				put({ name: call.name, body: earlier?.body ?? '', whole: false })
 				continue
 			}
-			if (text.trim().length === 0) continue
+			if (text.trim().length === 0 || isBehindQuestionReceipt(text)) continue
 			// What a delegated agent reported is not what the model was told to follow.
 			if (isForkedSkillReport(text)) continue
 			const body = skillResultBody(text)

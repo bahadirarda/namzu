@@ -1,5 +1,7 @@
 .quote-selection {
 	position: fixed;
+	display: flex;
+	gap: 4px;
 	z-index: var(--z-overlay);
 	transform: translateX(-50%);
 	border-radius: var(--radius-card);

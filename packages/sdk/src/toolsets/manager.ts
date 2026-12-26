@@ -19,7 +19,7 @@ import { failureFactsFromError } from '../tools/failure-facts.js'
 import { isTrustedReadOnly } from '../tools/trusted-read-only.js'
 import { wrapUntrusted } from '../tools/untrusted-envelope.js'
 import type { ToolResultGuardrailSpec } from '../types/guardrail/index.js'
-import type { Message, SystemMessage, ToolRevealReceipt } from '../types/message/index.js'
+import type { Message, ToolRevealReceipt } from '../types/message/index.js'
 import { PLAN_MODE_REFUSAL, PLAN_MODE_REFUSAL_WITH_PLAN_FILE } from '../types/permission/index.js'
 import type {
 	LLMToolSchema,
@@ -30,6 +30,7 @@ import type {
 	ToolExecutionResult,
 	ToolPreparationResult,
 	ToolProvenance,
+	ToolResult,
 	ToolTierConfig,
 	ToolsView,
 } from '../types/tool/index.js'
@@ -136,6 +137,27 @@ const MAX_DEFERRED_MCP_HINT_CHARS = 4_000
 /** Most characters of tool names one tools-changed announcement spells out; the rest is a count. */
 const MAX_TOOLS_CHANGED_CHARS = 1_500
 
+type StoppedScreen = (
+	toolName: string,
+	input: unknown,
+	result: ToolResult,
+	context: Pick<ToolContext, 'toolResultGuardrails'>,
+) => Promise<ToolResult>
+
+const stoppedScreens = new WeakMap<object, StoppedScreen>()
+
+/**
+ * For the executor, not part of the package's surface: put the answer of a call
+ * it stopped through the same result screens a finished call goes through.
+ */
+export function screenStoppedResult(
+	tools: object,
+	...args: Parameters<StoppedScreen>
+): Promise<ToolResult> {
+	const screen = stoppedScreens.get(tools)
+	return screen ? screen(...args) : Promise.resolve(args[2])
+}
+
 /**
  * The runtime-owned resolver of {@link Toolset}s.
  *
@@ -196,6 +218,15 @@ export class ToolManager {
 	constructor(config: ToolManagerConfig) {
 		this.toolsets = config.toolsets
 		this.resultGuardrails = config.resultGuardrails
+		stoppedScreens.set(this, (toolName, input, result, context) => {
+			const provenance = sourceToProvenance(this.sourceOf(toolName))
+			return screenToolResult(
+				config.resultGuardrails ?? context.toolResultGuardrails,
+				result,
+				{ toolName, input, ...(provenance ? { provenance } : {}) },
+				this.log,
+			)
+		})
 		this.tierConfig = config.tierConfig
 		this.messagesAccessor = config.messages
 		this.log = resolveLogger(undefined).child({
@@ -513,10 +544,10 @@ export class ToolManager {
 			receipt.name === name &&
 			receipt.sourceId === owner.source.id &&
 			receipt.sourceKind === owner.source.kind
-		const { summary, window } = postCompactionWindow(this.messagesAccessor())
-		// What the last summary carries was loaded before the pass cut the
-		// messages that loaded it; it is still loaded.
-		if (summary?.revealedTools?.some(owns)) return true
+		const { carried, window } = postCompactionWindow(this.messagesAccessor())
+		// What a summary carries was loaded before a pass cut the messages that
+		// loaded it; it is still loaded.
+		if (carried.some(owns)) return true
 		for (const message of window) {
 			if (message.role === 'tool' && !message.isError && message.revealedTools?.some(owns))
 				return true
@@ -586,8 +617,8 @@ export class ToolManager {
 				order.set(receipt.name, order.size)
 			}
 		}
-		const { summary, window } = postCompactionWindow(this.messagesAccessor())
-		note(summary?.revealedTools)
+		const { carried, window } = postCompactionWindow(this.messagesAccessor())
+		note(carried)
 		for (const message of window) {
 			if (message.role === 'tool' && !message.isError) note(message.revealedTools)
 		}
@@ -1342,23 +1373,26 @@ function sourceToProvenance(source: ToolSourceRef): ToolProvenance | undefined {
 }
 
 /**
- * Every message after the last compaction summary. `isCompactionMessage`
- * (`compaction/summary.ts`) is the one marker a compacted history carries: a
- * system message whose content starts with `COMPACTION_HEADER`. No such
- * message means nothing has been compacted yet, so the whole history is the
- * window.
+ * Every message after the last compaction summary, and the tools the summaries
+ * carry. `isCompactionMessage` (`compaction/summary.ts`) is the one marker a
+ * compacted history carries: a system message whose content starts with
+ * `COMPACTION_HEADER`. No such message means nothing has been compacted yet, so
+ * the whole history is the window. A pinned summary can stand after a newer
+ * one, so each summary's tools are read, not the last one's alone.
  */
 function postCompactionWindow(messages: readonly Message[]): {
-	readonly summary?: SystemMessage
+	readonly carried: readonly ToolRevealReceipt[]
 	readonly window: readonly Message[]
 } {
-	for (let i = messages.length - 1; i >= 0; i--) {
-		const message = messages[i]
-		if (message?.role === 'system' && isCompactionMessage(message.content)) {
-			return { summary: message, window: messages.slice(i + 1) }
+	const carried: ToolRevealReceipt[] = []
+	let last = -1
+	messages.forEach((message, index) => {
+		if (message.role === 'system' && isCompactionMessage(message.content)) {
+			carried.push(...(message.revealedTools ?? []))
+			last = index
 		}
-	}
-	return { window: messages }
+	})
+	return { carried, window: messages.slice(last + 1) }
 }
 
 /** The words of a tool name: `mcp__github__create_issue` is mcp, github, create, issue. */

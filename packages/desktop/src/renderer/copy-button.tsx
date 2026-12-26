@@ -65,6 +65,7 @@ export function CopyButton({
 	className,
 	markdown = false,
 	idleIcon,
+	feedbackMs = 2000,
 	writeText = markdown ? copyReplyText : copyPlainText,
 }: {
 	text: string
@@ -75,6 +76,8 @@ export function CopyButton({
 	markdown?: boolean
 	/** What the button shows at rest, for a second copy action beside the plain one. */
 	idleIcon?: ReactNode
+	/** How long the check mark stands after a copy. */
+	feedbackMs?: number
 	/** An explicit writer seam for isolated rendering; native uses its owned bridge. */
 	writeText?: (text: string) => Promise<void>
 }) {
@@ -95,9 +98,9 @@ export function CopyButton({
 	}, [action, text])
 	useEffect(() => {
 		if (state !== 'copied') return
-		const timer = setTimeout(() => action.reset(), 2000)
+		const timer = setTimeout(() => action.reset(), feedbackMs)
 		return () => clearTimeout(timer)
-	}, [action, state])
+	}, [action, state, feedbackMs])
 	const feedback =
 		state === 'copied'
 			? 'Copied to clipboard.'

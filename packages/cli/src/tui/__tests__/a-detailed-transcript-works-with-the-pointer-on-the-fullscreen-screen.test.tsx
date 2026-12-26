@@ -147,9 +147,13 @@ it('names its keys in a header', async () => {
 it('scrolls with the wheel and holds the whole conversation, not only the tail', async () => {
 	const m = await mount()
 	expect(m.view()).toContain('the final answer')
-	expect(m.view()).not.toContain('the very first question')
+	expect(m.view()).not.toContain('answer number 0')
+	// The question of the answer on top is held on the line under the header.
+	expect(m.screen.viewport()[1]).toContain('the very first question')
 	for (let i = 0; i < 20; i++) await m.wheel('up')
-	expect(m.view()).toContain('the very first question')
+	expect(m.view()).toContain('answer number 0')
+	// Its own row now, said once: nothing is held above a prompt that is on screen.
+	expect(m.view().match(/the very first question/g)).toHaveLength(1)
 })
 
 it('draws when and by which model each reply was written', async () => {

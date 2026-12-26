@@ -23,6 +23,8 @@ export interface ProjectBranchesView {
 	unreferenced?: number
 	/** Why no branch can be switched to or created just now. */
 	blocked?: string
+	/** Where a new worktree starts when no branch is picked and the settings name the default one. */
+	startsFrom?: string
 }
 
 export interface BranchSwitchRequestView {
@@ -75,6 +77,7 @@ export function readProjectBranches(value: unknown): ProjectBranchesView | null 
 		...(name(raw.changes) ? { changes: raw.changes } : {}),
 		...(raw.unreferenced === undefined ? {} : { unreferenced: raw.unreferenced as number }),
 		...(raw.blocked === undefined ? {} : { blocked: raw.blocked as string }),
+		...(name(raw.startsFrom) ? { startsFrom: raw.startsFrom } : {}),
 	}
 }
 

@@ -273,6 +273,7 @@ export function withoutConversationEvents(read: SkillHooksRead): SkillHooksRead 
 			'teammate_idle',
 			'teammate_start',
 			'teammate_stop',
+			'turn_interrupt',
 		],
 		'is fired for the conversation the host runs, never inside a delegated agent, so it will not run for a skill that runs as one.',
 	)

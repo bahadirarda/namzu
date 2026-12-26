@@ -592,7 +592,7 @@ it('deletes an idle conversation that is still in the list, without archiving it
 	expect(methods).not.toContain('namzu/conversations/archive')
 	expect(
 		(await requests()).find((call) => call.method === 'namzu/conversations/delete')?.params,
-	).toEqual({ sessionId: 'saved', confirmed: true })
+	).toEqual({ sessionId: 'runtime-saved', confirmed: true })
 	expect(events.at(-1)).toMatchObject({
 		kind: 'conversation-removed',
 		sessionId: 'saved',
@@ -712,4 +712,44 @@ it('keeps a local title through catalogue refresh and restart, and clears it bac
 		title: 'Updated automatic title',
 	})
 	expect(request.mock.calls.some(([method]) => method === 'namzu/conversations/rename')).toBe(false)
+})
+
+it('deletes many only from the archive: one restored meanwhile and a pinned one stay', async () => {
+	const rows = [{ id: 'old', title: 'Old chat', updatedAt: '2026-10-01T00:00:00.000Z' }]
+	const { owner, project, requests } = await setup({
+		FIXTURE_DELETE: 'yes',
+		FIXTURE_ARCHIVE: '1',
+		FIXTURE_ARCHIVED_ROWS: JSON.stringify(rows),
+	})
+	await owner.listConversations(project.id)
+	const deletes = async () =>
+		(await requests())
+			.filter((call) => call.method === 'namzu/conversations/delete')
+			.map((call) => call.params?.sessionId)
+	// Never archived: a list drawn before it was restored cannot take it.
+	await expect(owner.deleteConversation('saved', { archivedOnly: true })).rejects.toThrow(
+		'no longer archived',
+	)
+	await owner.archivedConversations(project.id)
+	await owner.restoreConversation('old')
+	await expect(owner.deleteConversation('old', { archivedOnly: true })).rejects.toThrow(
+		'no longer archived',
+	)
+	expect(await deletes()).toEqual([])
+})
+
+it('keeps a pinned conversation the archive also holds', async () => {
+	const rows = [{ id: 'runtime-saved', title: 'Saved', updatedAt: '2026-10-01T00:00:00.000Z' }]
+	const { owner, project, requests } = await setup({
+		FIXTURE_DELETE: 'yes',
+		FIXTURE_ARCHIVE: '1',
+		FIXTURE_ARCHIVED_ROWS: JSON.stringify(rows),
+	})
+	await owner.listConversations(project.id)
+	await owner.setConversationPinned('saved', true)
+	await owner.archivedConversations(project.id)
+	await expect(owner.deleteConversation('runtime-saved', { archivedOnly: true })).rejects.toThrow(
+		'pinned',
+	)
+	expect((await requests()).map((call) => call.method)).not.toContain('namzu/conversations/delete')
 })

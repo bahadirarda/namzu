@@ -79,7 +79,17 @@ export function providerStreamError(
 			value === 'rate_limit_error' ||
 			value === 'rate_limit_exceeded',
 	)
-	return new ProviderRequestError({ kind: throttled ? 'throttle' : 'server', providerId, detail })
+	const overloaded =
+		!throttled &&
+		[fields?.code, fields?.status, fields?.type].some(
+			(value) => value === 'overloaded_error' || value === 503 || value === 529,
+		)
+	return new ProviderRequestError({
+		kind: throttled ? 'throttle' : 'server',
+		providerId,
+		detail,
+		...(overloaded ? { providerCode: 'overloaded_error' } : {}),
+	})
 }
 
 /** Decode JSON SSE frames without logging parser errors or keeping the raw payload. */
@@ -165,9 +175,12 @@ export async function openAIEventStream<T>(
 	idleMs: number = DEFAULT_IDLE_MS,
 	/** Told of every event of the stream, whether or not it becomes output. */
 	onData?: () => void,
+	/** Told of the HTTP response, once it is in. */
+	onResponse?: (response: Response) => void,
 ): Promise<AsyncIterable<T>> {
 	if (typeof pending.withResponse !== 'function') return pending
 	const { data, response } = await pending.withResponse()
+	onResponse?.(response)
 	const stream = await eventStreamResponse(response, providerId)
 	// Use the vendor's SSE framing without its JSON parser, which can log raw frames.
 	return withStreamIdleTimeout(

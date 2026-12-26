@@ -1,6 +1,8 @@
 import type { CodeThemeKey } from './code-themes.js'
 import { type CommandShortcuts, readCommandShortcuts } from './commands.js'
+import type { ComposerEnterBehavior, FollowUpBehavior } from './composer-sending.js'
 import type { RememberedModel } from './model-memory.js'
+import type { NoticeSound } from './notification-sound.js'
 /**
  * Desktop preferences the main process acts on. Renderer-only cosmetic ones (theme, sidebar
  * width) stay in the renderer's own storage; nothing here is a secret or a path.
@@ -21,26 +23,38 @@ import type { ShellChoice } from './terminal-tabs.js'
 export type StartupBehavior = 'continue' | 'home'
 export type TranscriptTextSize = 'small' | 'medium' | 'large'
 export type TranscriptWidth = 'narrow' | 'medium' | 'wide'
+/** How much of the work a conversation shows. */
+export type TranscriptDetail = 'answers' | 'commands' | 'everything'
 export type BrowserCookieScope = 'quit' | 'restarts' | 'conversation'
 /** Where the agent's own browser work happens: a tab of the Browser pane, or a browser window of its own. */
 export type AgentBrowserPlace = 'pane' | 'window'
 export type MotionChoice = 'system' | 'reduce' | 'full'
+/** `system` follows the device's contrast setting; `more` draws stronger lines and text. */
+export type ContrastChoice = 'system' | 'more'
 /** The drawing behind a new conversation; `off` leaves it empty. */
 export type HomeScene = 'observatory' | 'snow' | 'moon' | 'sprout' | 'frost' | 'exposure' | 'off'
 /** `badge` is the count on the app icon only; `banner` is a system notification (and the count, while the icon count is on). */
 export type NoticeLevel = 'off' | 'badge' | 'banner'
 export type BannerLevel = 'off' | 'banner'
-export type NoticeSound = 'system' | 'none'
+export type { NoticeSound }
 
 export interface DesktopSettings {
 	newConversationModel: RememberedModel | null
 	commandShortcuts: CommandShortcuts
+	/** When Enter sends in the message box. */
+	composerEnter: ComposerEnterBehavior
+	/** What sending does while a reply runs. */
+	followUpBehavior: FollowUpBehavior
 	/** What the app shows when it starts. */
 	startup: StartupBehavior
 	/** Ask again before a trusted project's automatic settings are loaded after they changed. */
 	retrustOnConfigChange: boolean
 	/** Download an update as soon as it is found; when off, only the badge offers a download. */
+	/** Typing with nothing selected writes in the message box. */
+	typeToWrite: boolean
 	autoDownloadUpdates: boolean
+	/** Restart into a downloaded update once the computer has been unused for an hour. */
+	installUpdatesWhenIdle: boolean
 	/**
 	 * Keep the engine the app runs current by itself, in the background. When off, nothing is
 	 * asked of the network for it and the app runs the engine it was installed with.
@@ -95,7 +109,7 @@ export interface DesktopSettings {
 	notifyError: BannerLevel
 	/** Seconds a reply must take before its end is worth a notification; a shorter one never notifies. */
 	notifyLongReplySeconds: number
-	/** What a notification sounds like: the system's own sound, or none. */
+	/** What a notification sounds like: the system's own sound, none, a named one or a chosen file. */
 	notificationSound: NoticeSound
 	/**
 	 * Show the strip of conversation tabs above the conversation. Off by default: the sidebar is
@@ -107,16 +121,29 @@ export interface DesktopSettings {
 	 * built-in stacks; anything else is the name of a font installed on this computer.
 	 */
 	responseFont: string
+	/**
+	 * How much of the work every conversation shows: `answers` folds the work and the thinking away,
+	 * `commands` shows the work lines and commands with their output folded, `everything` opens the
+	 * output and shows the thinking. Failures, questions and approvals show at every level.
+	 */
+	transcriptDetail: TranscriptDetail
 	/** How large the words of a conversation are. `medium` is the size Namzu has always had. */
 	transcriptTextSize: TranscriptTextSize
 	/** How wide the conversation and the composer are. `narrow` is the width Namzu has always had. */
 	transcriptWidth: TranscriptWidth
 	/** `system` follows the device's reduce-motion flag; `reduce` and `full` decide on their own. */
 	motion: MotionChoice
+	/** The editor files open in; empty is the first one found on this computer. */
+	openFilesIn: '' | 'vscode' | 'cursor'
+	/** How large Namzu's windows are drawn, in percent. */
+	appZoom: number
+	contrast: ContrastChoice
 	/** The drawing behind a new conversation. */
 	homeScene: HomeScene
 	/** Notices leave by themselves after a few seconds. Off, each stays until it is closed. */
 	autoDismissPopups: boolean
+	/** Misspelled words are underlined, with suggestions on right click, in every window. */
+	spellCheck: boolean
 	/** Conversations and the conversation list leave what is off screen undrawn. */
 	virtualizeConversations: boolean
 	/** The colour set of code while the window is light (a `CODE_THEMES` value). */
@@ -153,6 +180,8 @@ export interface DesktopSettings {
 	controlVoiceShortcut?: string
 	/** The name of the microphone voice listens with; empty is the system default. */
 	microphone?: string
+	/** The name of the speaker replies are read aloud through; empty is the system default. */
+	speaker?: string
 	/** Send a short summary of recent voice sessions when subscription voice starts. Off when absent. */
 	voiceHistoryRecall?: boolean
 	/** Open beside the conversation a page, picture or PDF a reply wrote, when it ends, and a file it hands over. */
@@ -179,6 +208,10 @@ export interface DesktopSettings {
 	projectsFolder: string
 	/** Moving a conversation to another project first lists what stays behind; off, it moves at once. */
 	confirmMoveConversation: boolean
+	/** The person's own guidance for a commit message that is written for them; empty is none. */
+	commitInstructions: string
+	/** The pull request dialog leads with "Create draft PR"; off, with "Create PR". */
+	createDraftPullRequests: boolean
 	/** The section the Settings dialog was last on; it opens there again, also after a restart. */
 	lastSettingsSection: SettingsSection
 }

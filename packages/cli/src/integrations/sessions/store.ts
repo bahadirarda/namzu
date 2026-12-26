@@ -28,10 +28,12 @@ import {
 	type AssistantMessage,
 	DiskSessionGoalStore,
 	DiskSessionLog,
+	EDIT_COMPACTION_STRATEGY,
 	MESSAGES_WITHDRAWN_DETAIL,
 	type Message,
 	ProjectDocumentSchema,
 	type ProjectId,
+	type ReplacedUserMessage,
 	type Session,
 	type SessionGoalStore,
 	type SessionId,
@@ -50,10 +52,12 @@ import {
 	accountBoundPayload,
 	asSessionId,
 	asTopicId,
+	blockerOfReplacement,
 	ensureProject,
 	foldSessionMessages,
 	generateSessionId,
 	hashedSlugForCwd,
+	indexOfReplacedMessage,
 	isEntityId,
 	openSessionIndex,
 	readSessionLog,
@@ -63,6 +67,7 @@ import {
 	turnsReplacedByEdits,
 } from '@namzu/sdk'
 import { palAtWorkspace } from '../../pals/store.js'
+import { compactedByService } from '../../tui/compact-transcript.js'
 import { parseShellRecord } from '../../tui/shell-escape.js'
 import { isDefaultAccountId } from '../accounts/binding.js'
 import { type PullRequestLink, pullRequestRef } from '../github/pull-request.js'
@@ -79,6 +84,7 @@ import {
 	foldConversationFacts,
 } from './conversation-facts.js'
 import { titleFromMessages } from './display-title.js'
+import { copyJobEnds, withJobEnds } from './job-ends.js'
 import { rememberJournal } from './journal-trail.js'
 import { type StoredShellRecord, sortShellRecords } from './pending-shell.js'
 import { wordsOf } from './person-words.js'
@@ -426,6 +432,63 @@ async function appendOutsideTurn(
 		await log.release(lease)
 	}
 	await refreshIndex(s, sessionId)
+}
+
+/**
+ * Take the last message the person sent out of the conversation, with a reply that had said and
+ * done nothing yet. The records stay in the log; what the model is shown leaves them out, the way
+ * a replaced message is left out.
+ */
+export async function takeBackLastMessage(
+	s: ConversationReadContext & Pick<CliSessions, 'paths' | 'slug' | 'index'>,
+	sessionId: SessionId,
+	message: ReplacedUserMessage,
+	/** Called, with the log still held, when no message of the person's is left. */
+	emptied?: () => void,
+): Promise<void> {
+	const log = openConversationLog(s, sessionId)
+	const lease = await claimLease(log, 'take back a message')
+	try {
+		const saved = await loadConversationSnapshot(s, sessionId)
+		if (saved.facts.activeTurn) throw new Error('The reply has not ended yet.')
+		const at = indexOfReplacedMessage(saved.messages, message)
+		const last = saved.records.at(-1)
+		if (at < 0 || !last) throw new Error('That message has changed. Open the conversation again.')
+		const answered = saved.messages
+			.slice(at + 1)
+			.some(
+				(reply) =>
+					reply.role === 'tool' ||
+					(reply.role === 'assistant' && Boolean(reply.content?.trim() || reply.toolCalls?.length)),
+			)
+		if (answered || blockerOfReplacement(saved.messages, saved.records, at))
+			throw new Error('The conversation went on, so that message stays.')
+		const kept = saved.messages.slice(0, at)
+		await log.append(lease, {
+			type: 'compaction',
+			compactionId: randomUUID(),
+			strategy: EDIT_COMPACTION_STRATEGY,
+			trigger: 'manual',
+			replacesSeqRange: [1, last.seq],
+			summary: kept.filter((entry) => entry.id === undefined),
+			keptMessageIds: kept.flatMap((entry) => (entry.id === undefined ? [] : [entry.id])),
+			tokensBefore: 0,
+			tokensAfter: 0,
+		})
+		if (!kept.some((entry) => entry.role === 'user' && !entry.source)) {
+			emptied?.()
+			// A name a model made from the message goes with it; one the person chose stays.
+			if (!saved.facts.named)
+				await log
+					.append(lease, { type: 'session_updated', title: '', titleSource: 'derived' })
+					.catch(() => {})
+		}
+	} finally {
+		// A lease that cannot be released runs out by itself; what was written stays written.
+		await log.release(lease).catch(() => {})
+	}
+	// The index is rebuilt from the log, so failing to update it does not undo what was done.
+	await refreshIndex(s, sessionId).catch(() => {})
 }
 
 /** Bring the index's row for one conversation up to date with its log. */
@@ -933,7 +996,7 @@ export async function loadConversationSnapshot(
 ): Promise<{ messages: Message[]; records: readonly SessionRecord[]; facts: ConversationRecords }> {
 	const facts = await requireConversationRecordsInScope(s, sessionId, 'load conversation history')
 	const messages = await foldConversation(s, sessionId, facts.records)
-	rememberJournal(messages, facts.records)
+	rememberJournal(messages, withJobEnds(s.paths, sessionId, facts.records))
 	return { messages, records: facts.records, facts }
 }
 
@@ -952,7 +1015,7 @@ export async function loadResumableConversation(
 	const facts = await requireConversationRecordsInScope(s, checked, 'resume conversation')
 	assertWritableConversation(facts, checked, 'resume conversation')
 	const messages = await foldConversation(s, checked, facts.records)
-	rememberJournal(messages, facts.records)
+	rememberJournal(messages, withJobEnds(s.paths, checked, facts.records))
 	return messages
 }
 
@@ -1560,7 +1623,7 @@ export async function seedConversationHistory(
 	)
 }
 
-/** Save the mode a conversation is in, so a resume can bring plan mode back. */
+/** Save the mode a conversation is in, so a resume can bring it back. */
 export async function recordPermissionMode(
 	s: Pick<CliSessions, 'paths' | 'slug' | 'index'>,
 	sessionId: SessionId,
@@ -1572,6 +1635,12 @@ export async function recordPermissionMode(
 		[{ type: 'session_updated', approvalPolicy: mode }],
 		'save the permission mode',
 	)
+}
+
+/** What a fork is given before anything is copied into it. */
+export interface ForkOptions {
+	/** Called once the new conversation exists, for what has to be there before its history. */
+	readonly created?: (id: SessionId) => Promise<void>
 }
 
 /**
@@ -1590,6 +1659,7 @@ export async function recordPermissionMode(
 export async function forkConversation(
 	s: CliSessions,
 	sourceId: SessionId,
+	options: ForkOptions = {},
 ): Promise<{ id: SessionId; title: string; copied: number; messages: readonly Message[] }> {
 	await requireWritableConversation(s, sourceId, 'fork conversation')
 	const messages = await loadConversation(s, sourceId)
@@ -1598,7 +1668,11 @@ export async function forkConversation(
 		// that shows up in `/resume` forever and answers no question.
 		throw new Error('There is nothing to fork yet — this conversation has no messages.')
 	}
-	const { id, title, messages: forkMessages } = await writeFork(s, s, sourceId, messages, messages)
+	const {
+		id,
+		title,
+		messages: forkMessages,
+	} = await writeFork(s, s, sourceId, messages, messages, options)
 	return { id, title, copied: messages.length, messages: forkMessages }
 }
 
@@ -1656,6 +1730,81 @@ function sameMessageSequence(a: readonly Message[], b: readonly Message[]): bool
 	)
 }
 
+/**
+ * Where `selected` is in `messages`: by the id it was recorded under, else by
+ * its content, counted from the end, else (a compaction shortened it or left
+ * out its pictures) by the time it was written. A shell record written with a
+ * prompt can share its time, so the last of that time and source is taken.
+ */
+function findUserMessage(
+	messages: readonly Message[],
+	selected: UserMessage,
+	fromEnd: number,
+): number {
+	const named = messages.findIndex(
+		(message) => selected.id !== undefined && message.id === selected.id,
+	)
+	if (named >= 0) return named
+	const same = messages.flatMap((message, index) =>
+		sameMessageContent(message, selected) ? [index] : [],
+	)
+	const counted = same[same.length - fromEnd]
+	if (counted !== undefined) return counted
+	if (selected.timestamp === undefined) return -1
+	for (let index = messages.length - 1; index >= 0; index--) {
+		const message = messages[index]
+		if (
+			message?.role === 'user' &&
+			message.timestamp === selected.timestamp &&
+			isDeepStrictEqual(message.source, selected.source)
+		)
+			return index
+	}
+	return -1
+}
+
+/**
+ * The history holding the message at `messageIndex` as it stood before the
+ * service compacted what follows it. That compaction's state also covers what
+ * was said after the message, so a branch from before it takes the messages the
+ * compaction replaced, which are still in the log. `known` is then that history
+ * with what the log recorded since: a branch leaves behind the skill hooks of
+ * the calls it does not copy, and keeps those an earlier summary had absorbed.
+ */
+async function beforeServiceCompaction(
+	s: CliSessions,
+	sessionId: SessionId,
+	messages: readonly Message[],
+	messageIndex: number,
+): Promise<{
+	messages: readonly Message[]
+	messageIndex: number
+	known?: readonly Message[]
+}> {
+	const current = { messages, messageIndex }
+	const selected = messages[messageIndex]
+	if (selected?.role !== 'user' || !messages.slice(messageIndex + 1).some(compactedByService))
+		return current
+	const facts = await readConversationRecords(s, sessionId)
+	if (!facts) return current
+	const fromEnd = messages
+		.slice(messageIndex)
+		.filter((message) => sameMessageContent(message, selected)).length
+	for (let at = facts.records.length - 1; at >= 0; at--) {
+		if (facts.records[at]?.type !== 'compaction') continue
+		const earlier = await foldConversation(s, sessionId, facts.records.slice(0, at))
+		const found = findUserMessage(earlier, selected, fromEnd)
+		if (found >= 0 && !earlier.slice(found + 1).some(compactedByService)) {
+			return {
+				messages: earlier,
+				messageIndex: found,
+				known: [...earlier, ...recordedMessages(facts.records.slice(at)), ...messages],
+			}
+		}
+	}
+	return current
+}
+
 export interface ForkBeforeUserResult {
 	readonly id: SessionId
 	readonly title: string
@@ -1668,6 +1817,11 @@ export interface ForkBeforeUserResult {
 	readonly messages: readonly Message[]
 	/** Exact durable user message the caller selected and may reopen. */
 	readonly selected: UserMessage
+	/**
+	 * The branch holds the history from before a compaction, so its messages do
+	 * not line up with the ones the caller picked from.
+	 */
+	readonly restored?: true
 }
 
 export const FORK_PROMPT_CHANGED =
@@ -1690,6 +1844,7 @@ export async function forkConversationBeforeUser(
 	sourceId: SessionId,
 	userOrdinal: number,
 	expected: UserMessage,
+	options: ForkOptions = {},
 ): Promise<ForkBeforeUserResult> {
 	if (!Number.isInteger(userOrdinal) || userOrdinal < 0) {
 		throw new Error('The selected user-message position is invalid.')
@@ -1711,9 +1866,21 @@ export async function forkConversationBeforeUser(
 		throw new Error(FORK_PROMPT_CHANGED)
 	}
 
-	const prefix = messages.slice(0, messageIndex)
-	const { id, title, messages: forkMessages } = await writeFork(s, s, sourceId, messages, prefix)
-	return { id, title, messages: forkMessages, selected }
+	const source = await beforeServiceCompaction(s, sourceId, messages, messageIndex)
+	const prefix = source.messages.slice(0, source.messageIndex)
+	const {
+		id,
+		title,
+		messages: forkMessages,
+	} = await writeFork(s, s, sourceId, source.known ?? messages, prefix, options)
+	const original = source.messages[source.messageIndex]
+	return {
+		id,
+		title,
+		messages: forkMessages,
+		selected: original?.role === 'user' ? original : selected,
+		...(source.known ? { restored: true as const } : {}),
+	}
 }
 
 /** Create, seed and name one fork after every boundary decision has been validated. */
@@ -1723,7 +1890,7 @@ async function writeFork(
 	sourceId: SessionId,
 	sourceMessages: readonly Message[],
 	copiedMessages: readonly Message[],
-	options: { keepTitle?: boolean } = {},
+	options: ForkOptions & { keepTitle?: boolean } = {},
 ): Promise<{ id: SessionId; title: string; messages: Message[] }> {
 	const sourceFacts = await readConversationRecords(sourceStore, sourceId, 'tolerant')
 	const source =
@@ -1731,7 +1898,9 @@ async function writeFork(
 			? sourceFacts.title
 			: conversationTitle(sourceFacts ? recordedMessages(sourceFacts.records) : sourceMessages)
 	const id = await startConversation(targetStore)
+	await options.created?.(id)
 	await seedConversationHistory(targetStore, id, copiedMessages)
+	copyJobEnds(sourceStore.paths, sourceId, sourceFacts?.records ?? [], targetStore.paths, id)
 	await carrySkillHooks(
 		targetStore,
 		id,

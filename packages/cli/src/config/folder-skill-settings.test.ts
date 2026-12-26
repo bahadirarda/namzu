@@ -124,10 +124,12 @@ describe('the turned-off skills row', () => {
 })
 
 describe('the tool servers row', () => {
-	it('stays a file-only row in the terminal, where namzu mcp does the work', () => {
+	it('stays a file-only row in the terminal, with its secrets edited in the config file', () => {
 		const entry = findSetting('mcpServers')
 		expect(entry?.control.kind).toBe('file-only')
-		expect(entry?.description).toMatch(/namzu mcp/)
+		expect(entry?.description).toBe(
+			'Tool servers Namzu starts or reaches, whose secret variables and headers are edited in the config file.',
+		)
 		expect(refusal('mcpServers', '{}')).toMatch(/config file/)
 	})
 })

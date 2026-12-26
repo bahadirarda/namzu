@@ -6,6 +6,8 @@ import type {
 	ComputerUseAction,
 	ComputerUseCapabilities,
 	ComputerUseResult,
+	ComputerUseSettleRequest,
+	ComputerUseSettleResult,
 	DisplayGeometry,
 	DisplayInfo,
 	FocusWindowResult,
@@ -14,6 +16,7 @@ import type {
 	ScreenshotResult,
 	UiActResult,
 	UiElementAction,
+	UiPickFileResult,
 	UiSnapshot,
 	UiSnapshotOptions,
 	WindowBinding,
@@ -34,7 +37,6 @@ import {
 	MacAxSurface,
 	type MacPointer,
 	type MacPointerPreview,
-	type PickFileResult,
 	reportPointer,
 } from './darwin-ax.js'
 import { ActionCapabilityError, type Adapter, AdapterUnavailableError } from './types.js'
@@ -344,6 +346,8 @@ function darwinCapabilities(probeResult: ProbeResult, hasAx: boolean): ComputerU
 						'f12',
 					]),
 					uiTree: true,
+					filePanel: true,
+					awayWindows: true,
 					maxClickCount: 3 as const,
 				}
 			: {}),
@@ -563,9 +567,9 @@ export class DarwinAdapter implements Adapter {
 	}
 
 	async settleAfterInput(
-		request: { readonly windowId?: string; readonly budgetMs: number },
+		request: ComputerUseSettleRequest,
 		signal?: AbortSignal,
-	): Promise<{ readonly waitedMs: number; readonly changed: boolean } | undefined> {
+	): Promise<ComputerUseSettleResult | undefined> {
 		return this.ax?.settleAfterInput(request, signal)
 	}
 
@@ -581,12 +585,29 @@ export class DarwinAdapter implements Adapter {
 		return this.requireAx().invokeVisible(ref)
 	}
 
+	async listAwayWindows(): Promise<readonly WindowInfo[]> {
+		return this.ax ? this.ax.listAwayWindows() : []
+	}
+
 	/** Picks a file in the open or save panel in front, through its accessibility tree. macOS only. */
 	async uiPickFile(
 		path: string,
-		options?: { readonly windowId?: string | number; readonly confirm?: boolean },
-	): Promise<PickFileResult> {
-		return this.requireAx().pickFile(path, options)
+		options?: {
+			readonly windowId?: string | number
+			readonly held?: () => Promise<string | undefined>
+		},
+	): Promise<UiPickFileResult> {
+		// Only a panel that says it is one: any window with a Cancel and a Save would take the path.
+		const picked = await this.requireAx().pickFile(path, { ...options, identified: true })
+		if (picked.noPanel)
+			return { ...picked, delivery: 'not_delivered', retrySafety: 'safe', noPanel: true }
+		// A panel that closed does not say which file was taken, and a step that failed may still have
+		// moved it, so it is looked at before a retry.
+		return {
+			...picked,
+			delivery: 'delivered_unverified',
+			retrySafety: 'unsafe',
+		}
 	}
 
 	private requireAx(): MacAxSurface {

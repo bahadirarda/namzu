@@ -25,7 +25,7 @@ describe('the header over a turn of steps', () => {
 
 	it('uses a live verb for each kind while the steps run', () => {
 		const actions = [act('read', '/p/a.ts', 'running'), act('command', undefined, 'running')]
-		expect(actionRunLabel(actions, true)).toBe('Reading a file, running a command')
+		expect(actionRunLabel(actions, true)).toBe('Reading a.ts, running a command')
 		expect(actionRunLabel([act('read', '/p/a.ts'), act('read', '/p/b.ts')], true)).toBe(
 			'Reading 2 files',
 		)
@@ -49,7 +49,7 @@ describe('the header over a turn of steps', () => {
 			act('edit', '/p/b'),
 		]
 		expect(actionRunLabel(actions, false)).toBe(
-			'Read a file, searched, ran a command, and 2 more actions',
+			'Read a, searched, ran a command, and 2 more actions',
 		)
 	})
 

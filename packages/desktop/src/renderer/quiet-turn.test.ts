@@ -120,14 +120,22 @@ describe('the fold line of a finished turn', () => {
 		expect(html).not.toContain('tool-run-trigger')
 	})
 
-	it('keeps the groups when a thought splits one run into more than one', () => {
+	it('draws one group, and no thought, where a thought falls inside a run', () => {
 		let thread = command(command(begin(), 'a', 3000), 'b', 3200)
 		thread = update(thread, { kind: 'agent_thought_chunk', text: 'Once more', blockId: 't' }, 3500)
 		thread = finished(command(command(thread, 'c', 4000), 'd', 5000))
 		const html = render(thread)
 		expect(html.match(/data-activity-turn/g)).toHaveLength(1)
-		expect(html.match(/tool-run-trigger/g)).toHaveLength(2)
-		expect(html).not.toContain('data-sole')
+		expect(html).toContain('class="transcript-phase-text">Ran 4 commands<')
+		expect(html).not.toContain('Once more')
+		expect(html).not.toContain('tool-run-trigger')
+		expect(html).toContain('data-sole="true"')
+		expect([...html.matchAll(/data-tool-call-id="(\w)"/g)].map((found) => found[1])).toEqual([
+			'a',
+			'b',
+			'c',
+			'd',
+		])
 	})
 
 	it('keeps the plain form for a turn that did not end well', () => {
@@ -161,7 +169,9 @@ describe('the look of a finished turn, as the styles say it', () => {
 	it('inline code keeps its fill and loses its border; a file chip has a hover state', () => {
 		const style = css('style.css')
 		const code = block(style, '.chat-markdown :not(pre) > code')
-		expect(code).toContain('background: var(--muted)')
+		expect(code).toContain('background: var(--reply-code-fill)')
+		// The fill is its own colour in both themes.
+		expect(css('theme.css').match(/--reply-code-fill:/g)?.length).toBeGreaterThanOrEqual(2)
 		expect(code).not.toContain('border:')
 		expect(style).toContain('code:has(.message-file-link:hover)')
 	})

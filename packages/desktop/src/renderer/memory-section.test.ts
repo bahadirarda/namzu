@@ -36,11 +36,10 @@ const draw = (props: Partial<Parameters<typeof MemoryRows>[0]> = {}) =>
 
 // Owner decision (2026-12-06): the instructions are a summary row with an Edit button that opens a
 // dialog; no text box is open in the page.
-it('draws the instructions as a summary with Edit, and says emptying the text removes it', () => {
+it('draws the instructions as a summary with Edit, and says when they are read', () => {
 	const html = draw()
 	expect(html).toContain('id="setting-standingInstructions"')
 	expect(html).toContain('Keep it short.')
-	expect(html).toContain('Empty the text to remove them.')
 	expect(html).toContain('It is sent with every message, so keep it short.')
 	expect(html).toContain('aria-label="Edit Instructions"')
 	expect(html).not.toContain('<textarea')

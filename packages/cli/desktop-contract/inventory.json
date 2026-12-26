@@ -20,6 +20,7 @@
       "optionalCapabilities": [
         "namzu/browser-pane",
         "namzu/browser-pane/new-tab",
+        "namzu/browser-pane/person-tabs",
         "namzu/schedule-card",
         "namzu/workflows",
         "namzu/project-threads",
@@ -27,7 +28,8 @@
         "namzu/browser-sign-in",
         "namzu/computer-frame-jpeg",
         "namzu/tool-servers",
-        "namzu/retry-live-input"
+        "namzu/retry-live-input",
+        "namzu/shell-tab"
       ],
       "clientInfoName": "namzu-desktop"
     },
@@ -143,6 +145,9 @@
     ],
     "projectPrReview": [
       "namzu/project/pr-review"
+    ],
+    "projectBlame": [
+      "namzu/project/blame"
     ],
     "projectBranches": [
       "namzu/project/branches",
@@ -344,6 +349,9 @@
       "namzu/turns/redo-preview",
       "namzu/turns/redo"
     ],
+    "turnTakeBack": [
+      "namzu/conversations/take-back"
+    ],
     "turnRewind": [
       "namzu/turns/rewind"
     ],
@@ -406,6 +414,7 @@
       "namzu/project/commit-preview",
       "namzu/project/commit"
     ],
+    "projectPush": ["namzu/project/push", "namzu/project/pr-preview", "namzu/project/pr-create"],
     "extensions": [
       "namzu/extensions/list",
       "namzu/extensions/add",
@@ -482,8 +491,8 @@
       "reason": "Which files were changed when the branches were listed, sent back so a host can refuse a switch that would carry a change made since. A host that sent none is sent none, and one that does not know it ignores it."
     },
     "namzu/project/commit": {
-      "optional": ["sessionId", "head", "staged"],
-      "reason": "sessionId names whose small model writes a message left blank; a host that does not know it is only ever sent a written message. head is the preview's branch and commit, sent back so a host can refuse a commit on another one; an older host sends none and ignores it. staged commits the index as it is; it is sent only after a preview that listed what is staged."
+      "optional": ["sessionId", "head", "staged", "instructions"],
+      "reason": "sessionId names whose small model writes a message left blank; a host that does not know it is only ever sent a written message. head is the preview's branch and commit, sent back so a host can refuse a commit on another one; an older host sends none and ignores it. staged commits the index as it is; it is sent only after a preview that listed what is staged. instructions is the person's own guidance for a message written for them; a host that does not know it writes the message without it."
     }
   },
   "otherMethods": {
@@ -496,6 +505,12 @@
       "namzu/computer/live-escapes",
       "namzu/computer/live-stop",
       "namzu/computer/live-end",
+      "namzu/terminal/screen",
+      "namzu/conversations/checkout",
+      "namzu/conversations/checkout-restore",
+      "namzu/worktrees/list",
+      "namzu/worktrees/remove",
+      "namzu/worktrees/setup",
       "namzu/config/get",
       "namzu/config/set",
       "namzu/conversations/archive",
@@ -615,6 +630,19 @@
       {
         "name": "namzu/browser/pane/close",
         "from": "cli BROWSER_PANE_METHODS.close"
+      },
+      {
+        "name": "namzu/browser/pane/tabs",
+        "from": "cli BROWSER_PANE_METHODS.tabs"
+      },
+      {
+        "name": "namzu/browser/pane/use-tab",
+        "from": "cli BROWSER_PANE_METHODS.useTab"
+      },
+      {
+        "name": "namzu/shell-tab/read",
+        "from": "cli SHELL_TAB_READ_METHOD",
+        "reason": "The engine reads the screen of the shell tab the person has open, for read_terminal. Asked only of an application that named namzu/shell-tab; an older engine asks nothing."
       }
     ]
   },
@@ -1013,7 +1041,8 @@
       "head",
       "keptUntracked",
       "staged",
-      "partly"
+      "partly",
+      "push"
     ],
     "namzu/project/commit-preview.files[]": ["oldPath"],
     "namzu/project/commit": ["note"],

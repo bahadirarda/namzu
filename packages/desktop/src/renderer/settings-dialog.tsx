@@ -1,6 +1,7 @@
 import { Dialog } from '@base-ui/react/dialog'
 import { LoaderCircle } from 'lucide-react'
-import { type FormEvent, type ReactNode, useRef, useState } from 'react'
+import { type FocusEvent, type FormEvent, type ReactNode, useRef, useState } from 'react'
+import { SettingsConfirmDialog } from './settings-confirm-dialog.js'
 import { Button } from './ui/button.js'
 import './settings-dialog.css'
 
@@ -26,6 +27,54 @@ export function SettingsSectionHeader({
 const FIELD =
 	'input:not([type="hidden"]):not([disabled]), textarea:not([disabled]), select:not([disabled])'
 
+/** The fields a person types into: what a mistaken Escape would lose. */
+const TYPED =
+	'textarea, input:not([type]), input[type="text"], input[type="password"], input[type="url"], input[type="email"], input[type="number"], input[type="search"]'
+
+/**
+ * Closing a surface that holds typed text. The focused field is left first, so one that saves on
+ * leaving does; then `leave` runs, unless something marked `data-unsaved` inside `popup` would be
+ * dropped, which is asked about, or a save under way is refused or asks first, which keeps it open.
+ */
+export function useDiscardGuard(pending?: () => Promise<boolean> | undefined) {
+	const popup = useRef<HTMLDivElement>(null)
+	const [leaving, setLeaving] = useState<() => void>()
+	// Where the person was, so "Keep editing" goes back there.
+	const at = useRef<HTMLElement | null>(null)
+	/** True when `leave` ran at once. */
+	const guard = (leave: () => void): boolean => {
+		const focused = document.activeElement
+		if (focused instanceof HTMLElement) {
+			if (focused.matches(TYPED)) at.current = focused
+			focused.blur()
+		}
+		if (popup.current?.querySelector('[data-unsaved]')) {
+			setLeaving(() => leave)
+			return false
+		}
+		const writes = pending?.()
+		if (writes) {
+			// Asked again afterwards: something else may have been typed while this was saving.
+			void writes.then((taken) => taken && guard(leave))
+			return false
+		}
+		leave()
+		return true
+	}
+	const question = leaving ? (
+		<SettingsConfirmDialog
+			copy={DISCARD_TEXT_COPY}
+			onConfirm={async () => {
+				setLeaving(undefined)
+				leaving()
+			}}
+			onCancel={() => setLeaving(undefined)}
+			returnFocus={() => at.current}
+		/>
+	) : null
+	return { popup, guard, question }
+}
+
 /**
  * The one dialog every add and edit action in Settings opens: a title, one plain sentence, the
  * fields, and Cancel with the main action in the footer. Escape and Cancel close it, Enter in a
@@ -44,9 +93,13 @@ export function SettingsDialog({
 	name,
 	onSubmit,
 	onCancel,
+	onDismiss,
 	returnFocus,
+	dirty,
 	children,
 }: {
+	/** For a form that keeps more than its fields show: whether closing would drop something. */
+	dirty?: boolean
 	title: string
 	description: string
 	submitLabel: string
@@ -60,10 +113,31 @@ export function SettingsDialog({
 	name?: string
 	onSubmit: () => void
 	onCancel: () => void
+	/**
+	 * Escape or a press outside. Absent, the dialog asks before it drops a field that no longer holds
+	 * what it held when the person reached it, and otherwise cancels.
+	 */
+	onDismiss?: () => void
 	returnFocus?: () => HTMLElement | null
 	children: ReactNode
 }) {
 	const body = useRef<HTMLDivElement>(null)
+	const [asking, setAsking] = useState(false)
+	// What each field held when the person first reached it, and the one they were in last.
+	const held = useRef(new Map<HTMLInputElement | HTMLTextAreaElement, string>())
+	const last = useRef<HTMLElement>(null)
+	const reached = (event: FocusEvent) => {
+		const field = event.target as HTMLInputElement | HTMLTextAreaElement
+		if (!field.matches?.(TYPED)) return
+		last.current = field
+		if (!held.current.has(field)) held.current.set(field, field.value)
+	}
+	const dismiss = () => {
+		const typed =
+			dirty ?? [...held.current].some(([field, was]) => field.isConnected && field.value !== was)
+		if (typed) setAsking(true)
+		else onCancel()
+	}
 	const submit = (event: FormEvent<HTMLFormElement>) => {
 		event.preventDefault()
 		if (canSubmit && !busy) onSubmit()
@@ -72,7 +146,7 @@ export function SettingsDialog({
 		<Dialog.Root
 			open
 			onOpenChange={(open) => {
-				if (!open && !busy) onCancel()
+				if (!open && !busy) (onDismiss ?? dismiss)()
 			}}
 		>
 			<Dialog.Portal>
@@ -88,7 +162,7 @@ export function SettingsDialog({
 						<form noValidate onSubmit={submit}>
 							<Dialog.Title className="dialog-title">{title}</Dialog.Title>
 							<Dialog.Description className="dialog-body">{description}</Dialog.Description>
-							<div ref={body} className="settings-edit-body">
+							<div ref={body} className="settings-edit-body" onFocus={reached}>
 								{children}
 							</div>
 							{error && (
@@ -111,6 +185,14 @@ export function SettingsDialog({
 								</Button>
 							</div>
 						</form>
+						{asking && (
+							<SettingsConfirmDialog
+								copy={DISCARD_TEXT_COPY}
+								onConfirm={async () => onCancel()}
+								onCancel={() => setAsking(false)}
+								returnFocus={() => last.current}
+							/>
+						)}
 					</Dialog.Popup>
 				</Dialog.Viewport>
 			</Dialog.Portal>
@@ -166,6 +248,7 @@ export function TextSummary({
 	mono,
 	rows,
 	error,
+	onEdit,
 }: {
 	/** The setting's name, for the Edit button's accessible name. */
 	label: string
@@ -183,6 +266,8 @@ export function TextSummary({
 	mono?: boolean
 	rows?: number
 	error?: string | undefined
+	/** Told as the editor opens. */
+	onEdit?: () => void
 }) {
 	const [open, setOpen] = useState(false)
 	const opener = useRef<HTMLButtonElement>(null)
@@ -202,7 +287,10 @@ export function TextSummary({
 					variant="outline"
 					disabled={disabled}
 					aria-label={`Edit ${label}`}
-					onClick={() => setOpen(true)}
+					onClick={() => {
+						onEdit?.()
+						setOpen(true)
+					}}
 				>
 					Edit
 				</Button>
@@ -225,6 +313,13 @@ export function TextSummary({
 			)}
 		</div>
 	)
+}
+
+export const DISCARD_TEXT_COPY = {
+	title: 'Discard your changes?',
+	description: 'What you typed here has not been saved.',
+	confirm: 'Discard',
+	cancel: 'Keep editing',
 }
 
 /** The dialog that holds a setting's whole text, with Save and Cancel. */
@@ -256,6 +351,8 @@ export function TextEditDialog({
 	const [draft, setDraft] = useState(value)
 	const [busy, setBusy] = useState(false)
 	const [refused, setRefused] = useState(false)
+	const [asking, setAsking] = useState(false)
+	const field = useRef<HTMLTextAreaElement>(null)
 	const save = async () => {
 		setBusy(true)
 		setRefused(false)
@@ -280,14 +377,19 @@ export function TextEditDialog({
 			wide
 			onSubmit={() => void save()}
 			onCancel={onClose}
+			// Escape and a press outside are easy to make by mistake: they ask before typed text is lost.
+			onDismiss={() => (draft === value ? onClose() : setAsking(true))}
 			{...(returnFocus ? { returnFocus } : {})}
 		>
 			<textarea
+				ref={field}
 				className={`settings-config-input settings-config-area settings-edit-area${mono ? ' settings-edit-mono' : ''}`}
 				aria-label={title}
 				value={draft}
 				rows={rows}
 				maxLength={maxLength}
+				// What is being saved is what stays on the screen until it is.
+				readOnly={busy}
 				placeholder={placeholder ?? ''}
 				spellCheck={mono ? false : undefined}
 				onChange={(event) => {
@@ -301,6 +403,14 @@ export function TextEditDialog({
 					}
 				}}
 			/>
+			{asking && (
+				<SettingsConfirmDialog
+					copy={DISCARD_TEXT_COPY}
+					onConfirm={async () => onClose()}
+					onCancel={() => setAsking(false)}
+					returnFocus={() => field.current}
+				/>
+			)}
 		</SettingsDialog>
 	)
 }

@@ -113,7 +113,7 @@ export function domLanding(): LandingHost {
 			return Object.assign(row, {
 				firstControl: () =>
 					row.querySelector<HTMLElement>(
-						'input:not(:disabled), select:not(:disabled), textarea:not(:disabled), button:not(:disabled, .settings-row-help), summary, [tabindex]',
+						'input:not(:disabled), select:not(:disabled), textarea:not(:disabled), button:not(:disabled), summary, [tabindex]',
 					),
 			}) as unknown as LandingRow
 		},

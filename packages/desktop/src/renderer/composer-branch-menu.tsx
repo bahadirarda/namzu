@@ -19,6 +19,19 @@ export interface BranchControl {
 	switchTo: (request: BranchSwitchRequestView) => Promise<BranchSwitchOutcomeView>
 	/** Open the changes, where uncommitted work can be looked at and committed. */
 	onReview?: () => void
+	/**
+	 * With a worktree asked for, a branch is only where the copy starts: picking one switches
+	 * nothing in the folder.
+	 */
+	pick?: {
+		/** The branch picked; absent for the one a worktree starts from by itself. */
+		branch: string | undefined
+		/** That one, where it is not the branch checked out. */
+		startsFrom?: string
+		/** The worktree is being made from the branch named; it cannot be changed any more. */
+		locked?: boolean
+		onPick: (branch: string | undefined) => void
+	}
 }
 
 type Listed =
@@ -89,7 +102,12 @@ export function ComposerBranchMenu({
 	}
 
 	const view = listed.state === 'ready' ? listed.value : undefined
-	const stopped = view?.blocked ?? (running ? REPLY_RUNNING : undefined)
+	const pick = control.pick
+	const stopped = pick ? undefined : (view?.blocked ?? (running ? REPLY_RUNNING : undefined))
+	// Where the copy starts when none is picked, and what the chip names meanwhile.
+	const byItself = pick?.startsFrom ?? view?.current ?? undefined
+	const shown = pick ? (pick.branch ?? pick.startsFrom ?? label) : label
+	const checked = pick ? (pick.branch ?? byItself) : (view?.current ?? undefined)
 
 	const run = async (branch: string, create: boolean) => {
 		if (!view || busy) return
@@ -122,6 +140,10 @@ export function ComposerBranchMenu({
 	}
 	const choose = (branch: string) => {
 		if (!view || stopped || busy) return
+		if (pick) {
+			pick.onPick(branch === byItself ? undefined : branch)
+			return setOpen(false)
+		}
 		if (branch === view.current) return setOpen(false)
 		setRefusal(undefined)
 		if (view.uncommitted > 0 || view.unreferenced) setStep({ kind: 'confirm', branch })
@@ -129,7 +151,12 @@ export function ComposerBranchMenu({
 	}
 
 	const search = query.trim()
-	const visible = view?.branches.filter((branch) => !search || foldedIncludes(branch.name, search))
+	// The default branch of the remote is not a local one; it heads the list to be picked again.
+	const rows =
+		view && pick?.startsFrom && !view.branches.some((branch) => branch.name === pick.startsFrom)
+			? [{ name: pick.startsFrom }, ...view.branches]
+			: view?.branches
+	const visible = rows?.filter((branch) => !search || foldedIncludes(branch.name, search))
 	const wanted = name.trim()
 	const taken =
 		view !== undefined &&
@@ -180,23 +207,27 @@ export function ComposerBranchMenu({
 						variant="ghost-muted"
 						size="xs"
 						className="composer-footer-chip composer-branch-name"
-						aria-label={`Branch ${label}. Switch branch`}
-						title={label}
+						disabled={pick?.locked}
+						aria-label={
+							pick ? `Start from ${shown}. Choose a branch` : `Branch ${label}. Switch branch`
+						}
+						title={shown}
 					/>
 				}
 			>
 				<GitBranchIcon aria-hidden="true" />
-				<span className="composer-branch-text">{label}</span>
+				<span className="composer-branch-text">{shown}</span>
 			</PopoverTrigger>
 			<PopoverPopup
 				side="top"
 				align="start"
 				padding="none"
-				aria-label="Branches"
+				aria-label={pick ? 'Start from' : 'Branches'}
 				className="composer-project-popup composer-branch-popup"
 			>
 				{step.kind === 'list' && (
 					<>
+						{pick && <p className="composer-branch-said">Start from</p>}
 						<div className="composer-project-search">
 							<SearchIcon aria-hidden="true" />
 							<Input
@@ -229,7 +260,7 @@ export function ComposerBranchMenu({
 						)}
 						{view && visible && (
 							<RadioGroup
-								value={view.current ?? ''}
+								value={checked ?? ''}
 								// Arrow keys only move focus; a choice is committed by click, Enter or Space.
 								onValueChange={() => {}}
 								aria-label="Local branches"
@@ -243,7 +274,7 @@ export function ComposerBranchMenu({
 										render={<button type="button" />}
 										className="composer-project-row"
 										aria-label={branch.name}
-										disabled={busy || Boolean(stopped) || branch.elsewhere !== undefined}
+										disabled={busy || Boolean(stopped) || (!pick && branch.elsewhere !== undefined)}
 										onClick={(event) => {
 											event.preventDefault()
 											choose(branch.name)
@@ -258,7 +289,7 @@ export function ComposerBranchMenu({
 										<GitBranchIcon aria-hidden="true" />
 										<span className="composer-project-name">
 											<span title={branch.name}>{branch.name}</span>
-											{branch.elsewhere !== undefined ? (
+											{pick ? null : branch.elsewhere !== undefined ? (
 												<small title={branch.elsewhere}>Open in {branch.elsewhere}</small>
 											) : (
 												branch.name === view.current &&
@@ -288,7 +319,7 @@ export function ComposerBranchMenu({
 								Only the {view.branches.length} most recently changed branches are listed.
 							</p>
 						)}
-						{view && (
+						{view && !pick && (
 							<div className="composer-project-actions">
 								<Button
 									variant="ghost"

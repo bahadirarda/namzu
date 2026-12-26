@@ -1,6 +1,7 @@
 import type {
 	ConfigSettingDefault,
 	ConfigSettingDescriptor,
+	ConfigSettingOption,
 	ConfigSettingState,
 	ConfigSettingsView,
 } from '../shared/config-settings-protocol.js'
@@ -195,6 +196,30 @@ export function defaultLabel(
 }
 
 /**
+ * The choices of a drop-down whose empty value means nothing is chosen. A default that is one of the
+ * choices is listed once, marked, and picking it goes back to choosing nothing; a saved copy of it
+ * keeps its own value. A default that is none of them is its own marked first choice.
+ */
+export function defaultChoices(
+	options: readonly ConfigSettingOption[],
+	/** The default's value or its name; absent where the engine says none. */
+	standard: string | undefined,
+	saved: string,
+): (ConfigSettingOption & { isDefault?: boolean })[] {
+	const bare = (text: string) => text.replace(/\.$/, '').toLowerCase()
+	const match = standard
+		? options.find((o) => o.value === standard || bare(o.label) === bare(standard))
+		: undefined
+	if (!match)
+		return [{ value: '', label: standard || 'Default', isDefault: Boolean(standard) }, ...options]
+	return options.map((option) =>
+		option === match
+			? { ...option, value: saved === option.value ? option.value : '', isDefault: true }
+			: option,
+	)
+}
+
+/**
  * The default a row says in words under it, for the controls that cannot show it themselves. A
  * switch shows none, a choice marks its default inside the list, and a number or a text box shows
  * it as the placeholder. Empty for those, and for a row with nothing to say.
@@ -203,7 +228,14 @@ export function defaultHelper(
 	descriptor: ConfigSettingDescriptor,
 	view?: ConfigSettingsView,
 ): string {
-	const own: readonly string[] = ['toggle', 'toggle-list', 'toggle-checks', 'select', 'key']
+	const own: readonly string[] = [
+		'toggle',
+		'toggle-list',
+		'toggle-checks',
+		'select',
+		'key',
+		'sites',
+	]
 	if (own.includes(descriptor.control.kind)) return ''
 	// A text box with its own placeholder already says what an empty box means.
 	if (descriptor.control.kind === 'text' && descriptor.control.placeholder) return ''
@@ -219,7 +251,7 @@ export function defaultHelper(
 		if (fits) return ''
 	}
 	const label = defaultLabel(descriptor, view)
-	return label ? `Default · ${label.replace(/\.$/, '')}` : ''
+	return label ? `Default: ${label.replace(/\.$/, '')}.` : ''
 }
 
 /** What a row that waits for a restart shows beside its name, or nothing for one that does not. */
@@ -415,6 +447,30 @@ export const CONFIG_GROUP_SECTIONS: readonly SettingsSection[] = [
  */
 export const OWN_ROW_CONFIG_PATHS: readonly string[] = ['mcpServers', 'disableHooks', 'hooks']
 
+/** The two ways the routing form can size a task. */
+export const ROUTING_STRATEGIES: readonly ConfigSettingOption[] = [
+	{ value: 'yesno', label: 'Two yes or no questions' },
+	{ value: 'score', label: 'One rating' },
+]
+
+/** The names of a row's choices, so a search for one finds the row. */
+function choiceNames(control: ConfigSettingDescriptor['control']): string[] {
+	const lists =
+		control.kind === 'levels'
+			? [control.entries, control.levels]
+			: control.kind === 'model'
+				? [control.presets ?? []]
+				: control.kind === 'routing'
+					? [ROUTING_STRATEGIES]
+					: 'options' in control
+						? [control.options]
+						: []
+	// "On" and "Off" name no setting in particular.
+	return lists.flatMap((list) =>
+		list.map((option) => option.label).filter((label) => label !== 'On' && label !== 'Off'),
+	)
+}
+
 /** Search offers a row only where the page draws it. */
 export function configSearchEntries(view: ConfigSettingsView | undefined): SettingsEntry[] {
 	if (!view) return []
@@ -438,6 +494,12 @@ export function configSearchEntries(view: ConfigSettingsView | undefined): Setti
 				// The page and heading the row used to sit under still find it.
 				keywords: [
 					...(d.keywords ?? []),
+					...choiceNames(d.control),
+					// The choices of the editor that stands in this row's place.
+					...(d.path === 'decision'
+						? ['Through an API', 'Through your subscription', 'Azure AI Foundry', 'OpenRouter']
+						: []),
+					...(d.path === 'permissions.autoMode' ? ['Always blocked'] : []),
 					...d.path.split('.'),
 					...(was ? [was] : []),
 					...(d.groupLabel && d.groupLabel !== placed.heading ? [d.groupLabel] : []),
@@ -446,14 +508,103 @@ export function configSearchEntries(view: ConfigSettingsView | undefined): Setti
 		})
 }
 
-/** The words of the dialog that asks before a risky setting changes. */
-export function confirmationCopy(message: string) {
-	return {
-		title: 'Change this setting?',
+/** Settings whose confirmed change lets more run, reach more, or takes a safeguard away. */
+const WIDENING_SETTINGS: readonly string[] = [
+	'permissions',
+	'permissions.',
+	'permissionChecks',
+	'additionalDirectories',
+	'sandbox.',
+	'network.',
+	'web.',
+	'plugins.',
+	'browser.sites',
+	'computerUse.enabled',
+	'toolResultScreens',
+	'limits.',
+	'telemetry.sessionExport.redactors',
+]
+
+/** A change to a list of choices widens only when it adds one. */
+const addsNothing = (value: unknown, now: unknown) =>
+	Array.isArray(value) && Array.isArray(now) && value.every((item) => now.includes(item))
+
+/** The longest choice a button repeats; a longer one is cut. */
+const CHOICE_LENGTH = 40
+
+/**
+ * The words of the dialog that asks before a risky setting changes: which setting, the new choice,
+ * and a button that says what pressing it does. `tone` is `danger` when the change lets more run or
+ * takes something away.
+ */
+export function confirmationCopy(
+	confirmation: { path: string; value: unknown; message: string },
+	view?: ConfigSettingsView,
+) {
+	const { path, value, message } = confirmation
+	const descriptor = view?.descriptors.find((d) => d.path === path)
+	const state = view ? stateFor(view, path) : undefined
+	const widening =
+		WIDENING_SETTINGS.some((entry) =>
+			entry.endsWith('.') ? path.startsWith(entry) : path === entry,
+		) && !(descriptor?.control.kind === 'checks' && addsNothing(value, state?.effective))
+	const copy = {
 		description: message,
-		confirm: 'Change it',
 		cancel: 'Cancel',
+		tone: widening ? ('danger' as const) : ('default' as const),
 	}
+	if (!descriptor) return { ...copy, title: 'Change this setting?', confirm: 'Change it' }
+	const { label, control } = descriptor
+	const asks = (choice: string, confirm: string) => ({
+		...copy,
+		title: `${label}: ${choice}?`,
+		confirm,
+	})
+	// Nothing to save means the setting goes back to its default.
+	const next = value === undefined ? effectiveDefault(descriptor, view) : value
+	if (control.kind === 'toggle' || control.kind === 'toggle-checks') {
+		if (typeof next === 'boolean') return next ? asks('on', 'Turn on') : asks('off', 'Turn off')
+	}
+	if (control.kind === 'toggle-list' && Array.isArray(next)) {
+		const on = next.length === control.on.length && next.every((item) => control.on.includes(item))
+		return on ? asks('on', 'Turn on') : asks('off', 'Turn off')
+	}
+	// A limit put back to its default has no value to read: the question it asks says it is removed.
+	if (
+		control.kind === 'number' &&
+		(next === 0 || (next === undefined && descriptor.confirmWhen === 'zero'))
+	)
+		return asks('no limit', 'Remove the limit')
+	if (path === 'telemetry.otlp.endpoint' && value === undefined)
+		return {
+			...copy,
+			description: 'Namzu stops sending traces of your work.',
+			title: `${label}: stop sending?`,
+			confirm: 'Stop sending',
+		}
+	// Clearing the file stops the saving; the engine's question is about starting it.
+	if (path === 'telemetry.sessionExport.destination' && value === undefined)
+		return {
+			...copy,
+			description: 'Namzu stops writing the file and forgets what to save and what to hide.',
+			tone: 'danger' as const,
+			title: `${label}: stop saving?`,
+			confirm: 'Stop saving',
+		}
+	if (control.kind === 'select' || control.kind === 'model' || control.kind === 'text') {
+		const option =
+			control.kind === 'select' ? control.options.find((o) => o.value === next) : undefined
+		if (option?.label === 'On') return asks('on', 'Turn on')
+		if (option?.label === 'Off') return asks('off', 'Turn off')
+		const words = option?.label ?? (typeof next === 'string' ? next : '')
+		if (words) {
+			const choice = words.length > CHOICE_LENGTH ? `${words.slice(0, CHOICE_LENGTH - 1)}…` : words
+			return asks(choice, `Use ${choice}`)
+		}
+		return { ...copy, title: `${label}: clear it?`, confirm: 'Clear' }
+	}
+	// Rules, lists and tables: the choice is the edit itself, which the words above describe.
+	return { ...copy, title: `${label}: save this change?`, confirm: 'Save change' }
 }
 
 /**

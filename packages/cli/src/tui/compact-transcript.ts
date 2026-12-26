@@ -1,3 +1,4 @@
+import type { Message } from '@namzu/sdk'
 import type { TranscriptMessage } from './types.js'
 
 /**
@@ -59,4 +60,9 @@ function startOnPrompt(rows: readonly TranscriptMessage[], from: number): number
 		if (rows[i]?.role === 'user') return i
 	}
 	return from
+}
+
+/** A summary the model service wrote itself: what stayed beside it is not the conversation's end. */
+export function compactedByService(summary: Message): boolean {
+	return summary.role === 'system' && summary.source?.compaction !== undefined
 }

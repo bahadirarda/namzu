@@ -4,6 +4,8 @@ import { basename } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import type {
 	ActionDelivery,
+	ComputerUseSettleRequest,
+	ComputerUseSettleResult,
 	FocusWindowResult,
 	Rect,
 	ScreenArea,
@@ -19,17 +21,20 @@ import type {
 	WindowInputResult,
 	WindowScreenshotResult,
 } from '@namzu/sdk'
+import { namesBeside } from '../a11y/field-names.js'
 import type { A11ySeq, A11yWindow } from '../a11y/interface.js'
 import { A11yError } from '../a11y/interface.js'
-import { cgWindowId } from '../a11y/macos.js'
+import { LOST_ANSWERS, cgWindowId } from '../a11y/macos.js'
 import type {
 	MacA11yHost,
 	MacControlAction,
 	MacFrontTaken,
 	MacNode,
 	MacTree,
+	MacTypedState,
 	MacTypingStop,
 } from '../a11y/macos.js'
+import { waitForRest } from '../a11y/rest.js'
 import {
 	PERSON_CUT_TEXT,
 	PERSON_USED_TEXT,
@@ -173,6 +178,8 @@ const UNCERTAIN_PRESS: WindowInputResult = {
 	delivery: 'delivered_unverified',
 	retrySafety: 'unsafe',
 	detail: 'Pointer delivery is uncertain. Check the result before any further action.',
+	// It may have gone out or not: what was planned after it does not run.
+	interrupted: true,
 }
 
 /** A single panel request. Coordinates are global backing pixels, like window bounds. */
@@ -236,6 +243,7 @@ function windowInfo(w: A11yWindow): WindowInfo {
 		bounds: w.bounds,
 		focused: w.focused,
 		minimized: w.minimized,
+		...(w.otherDesktop ? { otherDesktop: true } : {}),
 	}
 }
 
@@ -308,6 +316,21 @@ function unsentText(error: unknown): WindowInputResult | undefined {
 			interrupted: true,
 		}
 	return
+}
+
+/** What is said of text that all went out, from what the field read afterwards. */
+function typedOutcome(state: MacTypedState | undefined): WindowInputResult {
+	// A helper that reads nothing back says nothing more than that it was sent.
+	if (!state) return { delivery: 'delivered_unverified', retrySafety: 'unsafe' }
+	return {
+		delivery: state === 'there' ? 'delivered_verified' : 'delivered_unverified',
+		retrySafety: 'unsafe',
+		detail: {
+			there: 'The typed words stand in the field.',
+			missing: 'The field with the keyboard does not show the typed words.',
+			unknown: 'Whether the typed words stand in a field cannot be known from here.',
+		}[state],
+	}
 }
 
 /** Text that did not all go out, in the words of its cause. */
@@ -481,6 +504,13 @@ function statesOf(node: MacNode, live: boolean): string[] {
 	else if (live && node.toggle === 'off') states.push('unchecked')
 	else if (node.toggle === 'mixed') states.push('mixed')
 	if (node.expand === 'expanded' || node.expand === 'collapsed') states.push(node.expand)
+	// A sheet or a dialog window takes all input until it is answered.
+	if (
+		node.role === 'AXSheet' ||
+		node.className === 'AXDialog' ||
+		node.className === 'AXSystemDialog'
+	)
+		states.push('modal')
 	return states
 }
 
@@ -492,6 +522,7 @@ function actionsOf(node: MacNode): UiElementAction[] {
 		else if (a === 'toggle') out.push('toggle')
 		else if (a === 'selectionItem') out.push('select')
 		else if (a === 'expandCollapse') out.push('expand', 'collapse')
+		else if (a === 'scrollIntoView') out.push('scroll_into_view')
 	}
 	if (TEXT_INPUT_ROLES.has(node.role) && !out.includes('focus')) out.push('focus')
 	return out
@@ -574,9 +605,17 @@ export class MacAxSurface {
 		return this.host.listScreenAreas()
 	}
 
+	/** Windows in the Dock or on another desktop; see {@link focusWindow}, which brings one back. */
+	async listAwayWindows(): Promise<readonly WindowInfo[]> {
+		const windows = (await this.host.listAwayWindows()).map(windowInfo)
+		for (const w of windows) this.apps.set(w.id, w.app)
+		return windows
+	}
+
+	/** A request for this window: it may be in the Dock or on another desktop. */
 	async focusWindow(id: string | number): Promise<FocusWindowResult> {
 		this.fieldHint = undefined
-		const result = await this.host.focus(String(cgWindowId(id)))
+		const result = await this.host.focus(String(cgWindowId(id)), undefined, false, undefined, true)
 		return {
 			ok: result.ok,
 			focusedId: result.focusedId,
@@ -1061,6 +1100,10 @@ export class MacAxSurface {
 		return {
 			delivery: result.delivery ?? 'delivered_unverified',
 			retrySafety: result.retrySafety ?? 'unsafe',
+			// A press nobody can vouch for ends what was planned after it.
+			...(!result.ok && result.delivery === 'delivered_unverified'
+				? { interrupted: true as const }
+				: {}),
 			...(result.detail ? { detail: result.detail } : {}),
 			...(result.readBack ? { readBack: result.readBack } : {}),
 		}
@@ -1193,6 +1236,7 @@ export class MacAxSurface {
 		let cut: MacTypingStop | undefined
 		let readback: typeof dispatch | undefined
 		let verified = false
+		let stands: MacTypedState | undefined
 		try {
 			const held = await this.options.quiet?.(window.id, window.app)
 			if (held) return { delivery: 'not_delivered', retrySafety: 'safe', detail: held }
@@ -1210,7 +1254,19 @@ export class MacAxSurface {
 				const boundary = await this.host.draftBoundary(draft, signal)
 				if (!boundary.atEnd || boundary.stamp !== draft.stamp || !current()) return typingRefusal()
 			}
-			const typed = { windowId: window.id, text, ...this.plannedActions() }
+			const typed = {
+				windowId: window.id,
+				text,
+				...this.plannedActions(),
+				// A draft is read back its own way, below.
+				...(draft
+					? {}
+					: {
+							onReadBack: (state: MacTypedState) => {
+								stands = state
+							},
+						}),
+			}
 			cut = await this.host.typeText(typed, undefined, () => {
 				if (posted || !current()) return false
 				if (draft) {
@@ -1262,6 +1318,7 @@ export class MacAxSurface {
 		} catch {
 			// The UI cannot change the outcome.
 		}
+		if (!draft) return typedOutcome(stands)
 		return {
 			delivery: verified ? 'delivered_verified' : 'delivered_unverified',
 			retrySafety: 'unsafe',
@@ -1495,8 +1552,16 @@ export class MacAxSurface {
 			}
 			case 'type_text': {
 				let cut: MacTypingStop | undefined
+				let typed: MacTypedState | undefined
 				try {
-					cut = await this.host.typeText({ windowId, text: action.text, ...this.plannedActions() })
+					cut = await this.host.typeText({
+						windowId,
+						text: action.text,
+						...this.plannedActions(),
+						onReadBack: (state) => {
+							typed = state
+						},
+					})
 				} catch (error) {
 					const unsent = unsentText(error)
 					if (unsent) return unsent
@@ -1513,7 +1578,7 @@ export class MacAxSurface {
 					sameForegroundWindow(frame.window, current)
 				)
 					reportPointer(this.options.onPointer, 'move', hint)
-				return unverified()
+				return typedOutcome(typed)
 			}
 			case 'key': {
 				const key = this.options.keyEvent(action.keys)
@@ -1535,25 +1600,18 @@ export class MacAxSurface {
 	}
 
 	async settleAfterInput(
-		request: { readonly windowId?: string; readonly budgetMs: number },
+		request: ComputerUseSettleRequest,
 		signal?: AbortSignal,
-	): Promise<{ readonly waitedMs: number; readonly changed: boolean } | undefined> {
+	): Promise<ComputerUseSettleResult | undefined> {
 		if (request.windowId === undefined || !this.host.isReady) return undefined
 		const windowId = String(cgWindowId(request.windowId))
 		const since = this.marks.get(windowId)
 		try {
-			const waited = await this.host.waitForChange(
-				{
-					windowId,
-					timeoutMs: request.budgetMs,
-					quietMs: 120,
-					...(since !== undefined ? { since } : {}),
-				},
+			return await waitForRest(
+				this.host,
+				{ ...request, windowId, ...(since !== undefined ? { since } : {}) },
 				signal,
 			)
-			return waited.changed
-				? { waitedMs: waited.settledMs, changed: true }
-				: { waitedMs: waited.settledMs, changed: false }
 		} catch {
 			return undefined
 		}
@@ -1573,8 +1631,14 @@ export class MacAxSurface {
 	/** Text for whatever has the keyboard: the same helper command as for a window, without one. */
 	async typeDisplay(text: string): Promise<WindowInputResult> {
 		try {
-			const cut = await this.host.typeText({ text })
-			return cut ? typingCut(cut) : { delivery: 'delivered_unverified', retrySafety: 'unsafe' }
+			let typed: MacTypedState | undefined
+			const cut = await this.host.typeText({
+				text,
+				onReadBack: (state) => {
+					typed = state
+				},
+			})
+			return cut ? typingCut(cut) : typedOutcome(typed)
 		} catch (error) {
 			const unsent = unsentText(error)
 			if (unsent) return unsent
@@ -1730,13 +1794,16 @@ export class MacAxSurface {
 			byIndex.set(node.parent, list)
 		}
 		const nodes = new Map<UiElement, MacNode>()
+		const beside = namesBeside(tree.nodes)
 		const make = (node: MacNode): UiElement[] => {
 			const secure = secureField(node)
 			// Some controls repeat the value as a static text child.
 			const kids = secure ? [] : (byIndex.get(node.index) ?? []).flatMap(make)
 			const hidden = !secure && kids.length === 0 ? (node.childCount ?? 0) : 0
 			const actions = actionsOf(node)
-			const name = secure && node.name === node.value ? '' : (node.name ?? '')
+			const own = secure && node.name === node.value ? '' : (node.name ?? '')
+			const near = own ? undefined : beside.get(node.index)
+			const name = own || node.label || near || ''
 			if (
 				TRANSPARENT_ROLES.has(node.role) &&
 				name === '' &&
@@ -1756,6 +1823,7 @@ export class MacAxSurface {
 				ref: '',
 				role: node.role,
 				name,
+				...(!own && !node.label && near ? { nameInferred: true as const } : {}),
 				...(!secure && node.value !== undefined ? { value: node.value } : {}),
 				...(node.automationId ? { automationId: node.automationId } : {}),
 				...(bounds ? { bounds } : {}),
@@ -1988,6 +2056,14 @@ export class MacAxSurface {
 				},
 				signal,
 			)
+			// The app may have taken it: nothing may go on as if it had not.
+			if (result.unknown)
+				return {
+					ok: false,
+					delivery: 'delivered_unverified',
+					retrySafety: 'unsafe',
+					detail: `The app did not confirm it: ${result.detail ?? 'no answer'}.`,
+				}
 			if (!result.done)
 				return {
 					ok: false,
@@ -2028,11 +2104,8 @@ export class MacAxSurface {
 					}
 				if (error.code === 'STALE_REF' || error.code === 'AMBIGUOUS_TARGET')
 					return failure(error.code, error.message)
-				if (
-					issued &&
-					this.options.verifyPointerOwner &&
-					['timeout', 'op_timeout', 'bad_reply', 'helper_exited', 'aborted'].includes(error.code)
-				)
+				// An answer lost after the action was asked for says nothing about whether it was done.
+				if (issued && (LOST_ANSWERS.has(error.code) || error.code === 'bad_reply'))
 					return {
 						ok: false,
 						delivery: 'delivered_unverified',
@@ -2061,36 +2134,58 @@ export class MacAxSurface {
 			readonly confirm?: boolean
 			/** For `~` and for the sidebar's home row; default the current user's home. */
 			readonly home?: string
+			/** Take only a panel known by its identifiers, never by the names of its buttons. */
+			readonly identified?: boolean
+			/** Asked before each thing sent to the panel: why it must not be sent now, if it must not. */
+			readonly held?: () => Promise<string | undefined>
 		} = {},
 	): Promise<PickFileResult> {
 		const wanted = path.trim()
 		if (wanted.length === 0) return { ok: false, detail: 'pickFile needs a path' }
-		const read = async (query?: string): Promise<readonly Located[]> => {
+		// Where the panel names itself, nothing outside it is read or touched.
+		let identified = false
+		const read: PanelRead = async (query, roles = PANEL_ROLES) => {
 			const snap = await this.uiSnapshot(options.windowId, {
-				...(query === undefined ? { role: PANEL_ROLES } : { query }),
+				...(query === undefined ? { role: roles } : { query }),
 			})
-			return flatten(snap.root)
+			const panel = firstOf(snap.root, (e) => PANEL_IDS.has(e.automationId ?? ''))
+			if (panel) identified = true
+			if (!identified) return flatten(snap.root)
+			return panel ? flatten(panel) : []
+		}
+		const act: PanelAct = async (ref, action, value) => {
+			const held = await options.held?.()
+			if (held !== undefined) return { ok: false, detail: held }
+			return this.uiAct(ref, action, value)
 		}
 		let elements = await read()
-		if (!findPanel(elements.map((e) => e.element)))
+		if (
+			!findPanel(
+				elements.map((e) => e.element),
+				options.identified === true,
+			)
+		)
 			return {
 				ok: false,
+				noPanel: true,
 				detail:
 					'no open or save panel is in that window; open it first (its Open, Save or Choose button and Cancel button show it)',
 			}
 		const confirm = options.confirm !== false
 		let sheet = findGoSheet(elements)
 		if (!sheet) {
-			const field = findPathField(elements)
+			const field = findPathField(
+				elements.filter((e) => this.refs.get(e.element.ref)?.node.className !== 'AXSearchField'),
+			)
 			if (field) {
-				const set = await this.uiAct(field.ref, 'set_value', wanted)
-				if (!set.ok)
+				const set = await act(field.ref, 'set_value', wanted)
+				if (!tookAsWritten(set))
 					return {
 						ok: false,
 						detail: set.detail ?? 'the path field refused the path',
 						via: 'path_field',
 					}
-				return this.confirmPick(read, confirm, 'path_field')
+				return this.confirmPick(read, act, confirm, 'path_field')
 			}
 			const goButton = elements.find(
 				(e) =>
@@ -2098,8 +2193,8 @@ export class MacAxSurface {
 					isRole(e.element, 'button', 'menuitem', 'menubutton') &&
 					GO_TO_FOLDER.test(e.element.name),
 			)
-			if (!goButton) return this.browseTo(wanted, options.home ?? homedir(), read, confirm)
-			const opened = await this.uiAct(goButton.element.ref, 'invoke')
+			if (!goButton) return this.browseTo(wanted, options.home ?? homedir(), read, act, confirm)
+			const opened = await act(goButton.element.ref, 'invoke')
 			if (!opened.ok)
 				return { ok: false, detail: opened.detail ?? 'Go to Folder did not open', via: 'go_sheet' }
 			elements = await read()
@@ -2111,17 +2206,17 @@ export class MacAxSurface {
 					via: 'go_sheet',
 				}
 		}
-		const set = await this.uiAct(sheet.field.ref, 'set_value', wanted)
-		if (!set.ok)
+		const set = await act(sheet.field.ref, 'set_value', wanted)
+		if (!tookAsWritten(set))
 			return {
 				ok: false,
 				detail: set.detail ?? 'the Go to Folder field refused the path',
 				via: 'go_sheet',
 			}
-		const go = await this.uiAct(sheet.go.ref, 'invoke')
+		const go = await act(sheet.go.ref, 'invoke')
 		if (!go.ok)
 			return { ok: false, detail: go.detail ?? 'the Go button did not press', via: 'go_sheet' }
-		return this.confirmPick(read, confirm, 'go_sheet')
+		return this.confirmPick(read, act, confirm, 'go_sheet')
 	}
 
 	/**
@@ -2131,7 +2226,8 @@ export class MacAxSurface {
 	private async browseTo(
 		wanted: string,
 		home: string,
-		read: (query?: string) => Promise<readonly Located[]>,
+		read: PanelRead,
+		act: PanelAct,
 		confirm: boolean,
 	): Promise<PickFileResult> {
 		const via = 'browse' as const
@@ -2147,61 +2243,72 @@ export class MacAxSurface {
 		const sidebarRow = row && lastOf(row.ancestors, (a) => isRole(a, 'row') && a.ref !== '')
 		if (!sidebarRow)
 			return { ok: false, detail: `the panel's sidebar has no "${start}" entry to start from`, via }
-		const first = await this.uiAct(sidebarRow.ref, 'select')
+		const first = await act(sidebarRow.ref, 'select')
 		if (!first.ok) return { ok: false, detail: first.detail ?? `${start} did not open`, via }
 		// Entries already chosen: right after a folder opens its old column can still be the last one listed,
 		// and a same-named entry there (a/a) must not be taken for the next step.
 		const chosen = new Set<string>()
+		/** The entries of the next name that were listed before its folder was opened. */
+		let seen: ReadonlySet<string> = new Set()
 		for (const [index, part] of parts.entries()) {
 			const last = index === parts.length - 1
-			const hit = await this.waitForEntry(read, part, chosen)
+			const next = parts[index + 1]
+			const parent = [...chosen].at(-1)
+			const before = seen
+			const hit = await this.waitForEntry(read, part, chosen, parent, before)
 			if (!hit) return { ok: false, detail: `"${part}" is not in the folder the panel shows`, via }
 			chosen.add(hit.element.ref)
-			const act = isRole(hit.element, 'group', 'row') ? 'select' : 'invoke'
-			const done = await this.uiAct(hit.element.ref, act)
-			if (!done.ok) {
+			if (next !== undefined)
+				seen = new Set(entriesNamed(await read(undefined, BROWSER_ROLES), next).map((e) => e.ref))
+			const how = isRole(hit.element, 'group', 'row') ? 'select' : 'invoke'
+			const done = await act(hit.element.ref, how)
+			// A choice that reads back as not made opens nothing afterwards.
+			if (!tookAsWritten(done)) {
 				// Opening the file closes the panel under the call, and macOS answers that call with an error.
 				if (last && (await this.panelGone(read)))
 					return { ok: true, detail: 'the panel opened the file', via }
 				return { ok: false, detail: done.detail ?? `${part} did not open`, via }
 			}
-			if (!last && hit.element.actions?.includes('expand') && act === 'select')
-				await this.uiAct(hit.element.ref, 'expand')
+			if (!last && hit.element.actions?.includes('expand') && how === 'select') {
+				const opened = await act(hit.element.ref, 'expand')
+				// A late answer: nothing more is pressed on a guess of what it did.
+				if (!opened.ok && opened.delivery === 'delivered_unverified')
+					return { ok: false, detail: opened.detail ?? `${part} did not open`, via }
+			}
 		}
-		return this.confirmPick(read, confirm, via)
+		return this.confirmPick(read, act, confirm, via)
 	}
 
-	private async panelGone(read: (query?: string) => Promise<readonly Located[]>): Promise<boolean> {
+	private async panelGone(read: PanelRead): Promise<boolean> {
 		try {
 			return !findPanel((await read()).map((e) => e.element))
 		} catch {
-			return true
+			return false
 		}
 	}
 
 	/** The browser entry named `name`, in the rightmost column, not one in `skip`; the panel needs a moment to list a folder. */
 	private async waitForEntry(
-		read: (query?: string) => Promise<readonly Located[]>,
+		read: PanelRead,
 		name: string,
 		skip: ReadonlySet<string> = new Set(),
+		/** The folder the name is in, once one was opened, and the entries of the name seen before. */
+		parent?: string,
+		before: ReadonlySet<string> = new Set(),
 	): Promise<{ readonly element: UiElement } | undefined> {
 		for (let attempt = 0; attempt < 8; attempt++) {
-			const found = (await read(name)).filter(
-				(e) =>
-					!e.inSidebar &&
-					isRole(e.element, 'textfield', 'statictext') &&
-					(e.element.value === name || e.element.name === name),
-			)
-			const hit = found.at(-1)
-			// The entry is the row (a list) or the item (a column) that holds the name; `select` picks it. A name
-			// whose holder is not in the tree is pressed itself.
-			const entries = found.flatMap((h) => {
-				const e =
-					lastOf(h.ancestors, (a) => a.ref !== '' && isRole(a, 'group', 'row')) ??
-					(h.element.ref !== '' ? h.element : undefined)
-				return e && !skip.has(e.ref) ? [e] : []
+			// The whole browser, not a search of it: the sidebar is told by its place, and the folder's
+			// column by standing before the name's.
+			const listed = await read(undefined, BROWSER_ROLES)
+			const column = columnOf(listed, parent)
+			const entries = entriesNamed(listed, name).filter((e) => {
+				if (skip.has(e.ref)) return false
+				if (parent === undefined) return true
+				const own = columnOf(listed, e.ref)
+				// In columns the folder's contents are in a later one; in one list they appear anew.
+				return column !== undefined && own !== undefined ? own > column : !before.has(e.ref)
 			})
-			const entry = hit && entries.at(-1)
+			const entry = entries.at(-1)
 			if (entry) return { element: entry }
 			await (
 				this.options.wait ?? ((ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
@@ -2211,23 +2318,30 @@ export class MacAxSurface {
 	}
 
 	private async confirmPick(
-		read: (query?: string) => Promise<readonly Located[]>,
+		read: PanelRead,
+		act: PanelAct,
 		confirm: boolean,
 		via: PickFileResult['via'],
 	): Promise<PickFileResult> {
 		if (!confirm) return { ok: true, detail: 'the path is entered; the panel is still open', via }
 		const elements = await read().catch(() => undefined)
-		if (!elements || !findPanel(elements.map((e) => e.element)))
-			return { ok: true, detail: 'the panel closed with the file chosen', via }
+		if (!elements)
+			return {
+				ok: false,
+				detail: 'the path is entered, but the window could not be read, so nothing was confirmed',
+				via,
+			}
+		if (!findPanel(elements.map((e) => e.element)))
+			return { ok: true, detail: 'the panel closed with the file chosen', closed: true, via }
 		const button = findDefaultButton(elements)
 		if (!button)
 			return {
-				ok: true,
+				ok: false,
 				detail:
 					'the path is entered; the panel has no Open, Choose or Save button in view to press',
 				via,
 			}
-		const pressed = await this.uiAct(button.ref, 'invoke')
+		const pressed = await act(button.ref, 'invoke')
 		if (!pressed.ok)
 			return { ok: false, detail: pressed.detail ?? `${button.name} did not press`, via }
 		return { ok: true, detail: `pressed ${button.name}`, via }
@@ -2245,9 +2359,53 @@ export class MacAxSurface {
 export interface PickFileResult {
 	readonly ok: boolean
 	readonly detail: string
+	/** The window shows no open or save panel; nothing was sent. */
+	readonly noPanel?: boolean
+	/** The panel closed with the file chosen. */
+	readonly closed?: boolean
 	/** Which part of the panel took the path. */
 	readonly via?: 'go_sheet' | 'path_field' | 'browse'
 }
+
+/**
+ * The entries of this name in a panel's browser: the row (a list) or the item (a column) that holds
+ * the name, which `select` picks, or the name itself where its holder is not in the tree.
+ */
+function entriesNamed(listed: readonly Located[], name: string): UiElement[] {
+	return listed
+		.filter(
+			(e) =>
+				!e.inSidebar &&
+				isRole(e.element, 'textfield', 'statictext') &&
+				(e.element.value === name || e.element.name === name),
+		)
+		.flatMap((h) => {
+			const e =
+				lastOf(h.ancestors, (a) => a.ref !== '' && isRole(a, 'group', 'row')) ??
+				(h.element.ref !== '' ? h.element : undefined)
+			return e ? [e] : []
+		})
+}
+
+/** Where, in reading order, the column that holds this control begins; undefined outside columns. */
+function columnOf(listed: readonly Located[], ref: string | undefined): number | undefined {
+	if (ref === undefined) return
+	const found = listed.find((e) => e.element.ref === ref)
+	const column = found && lastOf(found.ancestors, (a) => isRole(a, 'list', 'column'))
+	if (!column) return
+	return listed.findIndex((e) => e.element === column)
+}
+
+type PanelRead = (query?: string, roles?: string) => Promise<readonly Located[]>
+
+/** The roles of a panel's file browser: its columns, rows and names. */
+const BROWSER_ROLES = 'AXBrowser,AXColumn,AXList,AXOutline,AXRow,AXGroup,AXStaticText,AXTextField'
+
+type PanelAct = (ref: string, action: UiElementAction, value?: string) => Promise<UiActResult>
+
+/** Whether a write was taken: one that reads back otherwise is not confirmed. */
+const tookAsWritten = (set: UiActResult): boolean =>
+	set.ok && !(set.delivery === 'delivered_unverified' && set.detail !== undefined)
 
 const PANEL_ROLES =
 	'AXSheet,AXWindow,AXButton,AXMenuItem,AXMenuButton,AXTextField,AXComboBox,AXSearchField'
@@ -2268,11 +2426,14 @@ interface Located {
 
 function flatten(root: UiElement): Located[] {
 	const out: Located[] = []
+	// A panel's sidebar is named in the system's language: where none is called "sidebar", it is
+	// the first outline of the panel.
+	const sidebar = firstOf(root, (e) => e.name === 'sidebar') ?? firstOf(root, isOutline)
 	const walk = (element: UiElement, ancestors: readonly UiElement[]): void => {
 		out.push({
 			element,
 			ancestors,
-			inSidebar: ancestors.some((a) => a.name === 'sidebar'),
+			inSidebar: sidebar !== undefined && ancestors.includes(sidebar),
 		})
 		for (const child of element.children ?? []) walk(child, [...ancestors, element])
 	}
@@ -2283,9 +2444,32 @@ function flatten(root: UiElement): Located[] {
 const isRole = (element: UiElement, ...roles: string[]): boolean =>
 	roles.includes(stripAx(element.role))
 
-/** A panel shows as a Cancel button beside an Open, Choose, Select or Save one. */
-function findPanel(elements: readonly UiElement[]): boolean {
+const isOutline = (element: UiElement): boolean => isRole(element, 'outline')
+
+function firstOf(root: UiElement, test: (e: UiElement) => boolean): UiElement | undefined {
+	if (test(root)) return root
+	for (const child of root.children ?? []) {
+		const found = firstOf(child, test)
+		if (found) return found
+	}
+	return undefined
+}
+
+// AppKit gives its panels and their buttons identifiers that are the same in every language. The
+// English names below them are for a panel that carries none.
+const PANEL_IDS: ReadonlySet<string> = new Set(['open-panel', 'save-panel'])
+const hasId = (element: UiElement, id: string): boolean => element.automationId === id
+
+/**
+ * A panel shows by its identifier, by its two buttons' identifiers, or as a Cancel button beside an
+ * Open, Choose, Select or Save one.
+ */
+function findPanel(elements: readonly UiElement[], identified = false): boolean {
+	if (elements.some((e) => PANEL_IDS.has(e.automationId ?? ''))) return true
 	const buttons = elements.filter((e) => isRole(e, 'button'))
+	if (buttons.some((b) => hasId(b, 'OKButton')) && buttons.some((b) => hasId(b, 'CancelButton')))
+		return true
+	if (identified) return false
 	return (
 		buttons.some((b) => /^cancel$/i.test(b.name)) &&
 		buttons.some((b) => DEFAULT_BUTTON.test(b.name))
@@ -2293,15 +2477,22 @@ function findPanel(elements: readonly UiElement[]): boolean {
 }
 
 function findDefaultButton(elements: readonly Located[]): UiElement | undefined {
-	return elements.find(
-		(e) => e.element.ref && isRole(e.element, 'button') && DEFAULT_BUTTON.test(e.element.name),
+	const buttons = elements.filter((e) => e.element.ref && isRole(e.element, 'button'))
+	return (
+		buttons.find((e) => hasId(e.element, 'OKButton')) ??
+		buttons.find((e) => DEFAULT_BUTTON.test(e.element.name))
 	)?.element
 }
 
-/** The sheet "Go to the folder:" holds a text field and a Go button. */
+/**
+ * The "Go to the folder" sheet holds a path field, and either a Go button or a field that is
+ * confirmed by itself.
+ */
 function findGoSheet(
 	elements: readonly Located[],
 ): { readonly field: UiElement; readonly go: UiElement } | undefined {
+	const typed = elements.find((e) => e.element.ref && hasId(e.element, 'PathTextField'))?.element
+	if (typed?.actions?.includes('invoke')) return { field: typed, go: typed }
 	for (const sheet of elements.filter((e) => isRole(e.element, 'sheet'))) {
 		const inside = flatten(sheet.element).map((e) => e.element)
 		const field = inside.find((e) => e.ref && isRole(e, 'textfield', 'combobox'))

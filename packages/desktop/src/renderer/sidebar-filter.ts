@@ -21,12 +21,6 @@ export const filterLabels: Record<SidebarFilter, string> = {
 	running: 'Running',
 }
 
-export const nextSidebarFilter: Record<SidebarFilter, SidebarFilter> = {
-	all: 'needs-you',
-	'needs-you': 'running',
-	running: 'all',
-}
-
 export function filterSidebarRows(
 	rows: readonly ConversationView[],
 	filter: Exclude<SidebarFilter, 'all'>,

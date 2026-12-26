@@ -6,7 +6,7 @@ import { ACTIVITY_NOTIFICATION, COMPUTER_FRAME_NOTIFICATION } from '../shared/co
 import { LIMITS_NOTIFICATION } from '../shared/limits-protocol.js'
 import { OUTCOME_NOTIFICATION } from '../shared/outcome-protocol.js'
 import { QUESTION_CLOSED_NOTIFICATION, QUESTION_NOTIFICATION } from '../shared/question-protocol.js'
-import { TERMINAL_NOTIFICATIONS } from '../shared/terminal-protocol.js'
+import { TERMINAL_NOTIFICATIONS, TERMINAL_SCREEN_METHOD } from '../shared/terminal-protocol.js'
 import { buildEngineLaunch, namzuPermissionArgument } from '../shared/terminal-tabs.js'
 import { TITLE_NOTIFICATION } from '../shared/title-protocol.js'
 import { TOOL_SERVERS_NOTIFICATION } from '../shared/tool-servers-protocol.js'
@@ -21,6 +21,7 @@ import { KERNEL_CONTRACT_RANGE } from './kernel/keys.js'
 import {
 	DESKTOP_BROWSER_PANE_CAPABILITY,
 	DESKTOP_BROWSER_PANE_NEW_TAB_CAPABILITY,
+	DESKTOP_BROWSER_PANE_PERSON_TABS_CAPABILITY,
 	DESKTOP_BROWSER_SIGN_IN_CAPABILITY,
 	DESKTOP_CLIENT_CAPABILITIES,
 	DESKTOP_CLIENT_NAME,
@@ -29,6 +30,8 @@ import {
 	DESKTOP_PROJECT_THREADS_CAPABILITY,
 	DESKTOP_RETRY_LIVE_INPUT_CAPABILITY,
 	DESKTOP_SCHEDULE_CARD_CAPABILITY,
+	DESKTOP_SHELL_TAB_CAPABILITY,
+	DESKTOP_SHELL_TAB_READ_METHOD,
 	DESKTOP_TOOL_SERVERS_CAPABILITY,
 	DESKTOP_WORKFLOWS_CAPABILITY,
 	REQUIRED_EXTENSIONS,
@@ -117,6 +120,7 @@ describe('the app against the desktop contract inventory', () => {
 		expect([
 			DESKTOP_BROWSER_PANE_CAPABILITY,
 			DESKTOP_BROWSER_PANE_NEW_TAB_CAPABILITY,
+			DESKTOP_BROWSER_PANE_PERSON_TABS_CAPABILITY,
 			DESKTOP_SCHEDULE_CARD_CAPABILITY,
 			DESKTOP_WORKFLOWS_CAPABILITY,
 			DESKTOP_PROJECT_THREADS_CAPABILITY,
@@ -125,11 +129,13 @@ describe('the app against the desktop contract inventory', () => {
 			DESKTOP_COMPUTER_FRAME_JPEG_CAPABILITY,
 			DESKTOP_TOOL_SERVERS_CAPABILITY,
 			DESKTOP_RETRY_LIVE_INPUT_CAPABILITY,
+			DESKTOP_SHELL_TAB_CAPABILITY,
 		]).toEqual(inventory.initialize.client.optionalCapabilities)
 		expect(
 			desktopInitializeParams('1.2.3', [
 				DESKTOP_BROWSER_PANE_CAPABILITY,
 				DESKTOP_BROWSER_PANE_NEW_TAB_CAPABILITY,
+				DESKTOP_BROWSER_PANE_PERSON_TABS_CAPABILITY,
 				DESKTOP_SCHEDULE_CARD_CAPABILITY,
 				DESKTOP_WORKFLOWS_CAPABILITY,
 				DESKTOP_PROJECT_THREADS_CAPABILITY,
@@ -138,6 +144,7 @@ describe('the app against the desktop contract inventory', () => {
 				DESKTOP_COMPUTER_FRAME_JPEG_CAPABILITY,
 				DESKTOP_TOOL_SERVERS_CAPABILITY,
 				DESKTOP_RETRY_LIVE_INPUT_CAPABILITY,
+				DESKTOP_SHELL_TAB_CAPABILITY,
 			]).capabilities,
 		).toEqual([
 			...inventory.initialize.client.capabilities,
@@ -205,7 +212,10 @@ describe('the app against the desktop contract inventory', () => {
 	it('still uses every method the inventory lists as called without probing, and every core method', () => {
 		const all = [...sources.values()].join('\n')
 		for (const method of [...inventory.otherMethods.methods, ...inventory.coreMethods])
-			expect(all, method).toContain(`'${method}'`)
+			expect(all, method).toContain(
+				// One the window and the main process both name is called by their shared constant.
+				method === TERMINAL_SCREEN_METHOD ? 'request(TERMINAL_SCREEN_METHOD' : `'${method}'`,
+			)
 	})
 
 	it('consumes the notifications and requests the inventory lists, and no other', () => {
@@ -225,6 +235,8 @@ describe('the app against the desktop contract inventory', () => {
 			TERMINAL_NOTIFICATIONS.exit,
 			// The requests the engine sends for the agent's tab in the Browser pane.
 			...Object.values(AGENT_PANE_REQUESTS),
+			// The request the engine sends to read the shell tab the person has open.
+			DESKTOP_SHELL_TAB_READ_METHOD,
 		])
 		for (const [file, text] of sources) {
 			if (file.startsWith('kernel/')) continue

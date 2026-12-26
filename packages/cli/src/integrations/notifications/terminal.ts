@@ -1,15 +1,37 @@
+import { builtinCommandArguments } from '@namzu/sdk'
 import type { TerminalNotificationEvent, TerminalNotificationMethod } from '../../config/schema.js'
+import { pathRuleTools } from '../../permissions/path-rules.js'
 import { sanitizeLine } from './desktop/sanitize.js'
 
+/** What the question on screen wants a yes, or an answer, for. */
+export type TerminalAsk = 'command' | 'file' | 'question' | 'plan' | 'review'
+
 /** A semantic TUI moment, before it is rendered for a terminal protocol. */
-export type TerminalNotification =
-	| { readonly kind: 'approval-required' }
+export type TerminalNotification = (
+	| { readonly kind: 'approval-required'; readonly ask?: TerminalAsk }
 	/** A finished turn left alone for a minute; see `idle.ts`. */
 	| { readonly kind: 'idle-prompt' }
 	| {
 			readonly kind: 'turn-settled'
 			readonly outcome: 'completed' | 'stopped' | 'failed'
 	  }
+) & {
+	/** The conversation's name, as the terminal title shows it; absent until it has one. */
+	readonly conversation?: string
+}
+
+/**
+ * What a permission question is for, from the tools it asks about: one kind when
+ * they all agree, a plain review otherwise.
+ */
+export function permissionAsk(toolNames: readonly string[]): TerminalAsk {
+	const commands = builtinCommandArguments()
+	if (toolNames.length === 0) return 'review'
+	if (toolNames.every((name) => name === 'exit_plan_mode')) return 'plan'
+	if (toolNames.every((name) => commands.has(name))) return 'command'
+	const files = pathRuleTools('edit')
+	return toolNames.every((name) => files.includes(name)) ? 'file' : 'review'
+}
 
 export interface TerminalNotificationOutput {
 	readonly isTTY?: boolean
@@ -53,7 +75,8 @@ export function agentNotificationEnabled(
 }
 
 /**
- * Send one fixed, content-free notification request through Ink's stdout.
+ * Send one notification request through Ink's stdout: a fixed sentence and the
+ * conversation's name. No command, file or reply text goes into it.
  *
  * Neither protocol acknowledges that a terminal displayed anything. Success
  * therefore means only that the request was written, never that a desktop
@@ -123,8 +146,27 @@ function nextKittyId(): number {
 	return kittyId
 }
 
+/** Longest conversation name put in a notice: as long as the terminal title shows. */
+const CONVERSATION_NAME_MAX = 100
+
 function notificationText(notification: TerminalNotification): string {
-	if (notification.kind === 'approval-required') return 'approval required'
+	// The name is data from a person or a model: an escape or bell in it would end the sequence.
+	const name = sanitizeLine(notification.conversation ?? '', CONVERSATION_NAME_MAX)
+	return name === '' ? sentence(notification) : `${sentence(notification)} · ${name}`
+}
+
+const ASK_SENTENCES: Readonly<Record<TerminalAsk, string>> = {
+	command: 'approval required to run a command',
+	file: 'approval required to change a file',
+	question: 'a question is waiting for your answer',
+	plan: 'a plan is waiting for your approval',
+	review: 'approval required',
+}
+
+function sentence(notification: TerminalNotification): string {
+	if (notification.kind === 'approval-required') {
+		return ASK_SENTENCES[notification.ask ?? 'review']
+	}
 	if (notification.kind === 'idle-prompt') return 'waiting for your input'
 	switch (notification.outcome) {
 		case 'completed':

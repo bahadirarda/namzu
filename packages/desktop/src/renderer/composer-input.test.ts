@@ -1,6 +1,9 @@
+import { type ComponentProps, createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import {
 	DRAFT_LIMIT,
+	UNSUPPORTED_ATTACHMENTS_HINT,
 	composerBoxDescription,
 	composerPlaceholder,
 	composerPlaceholderTitle,
@@ -9,6 +12,7 @@ import {
 	pasteOverflowNotice,
 	stopTooltip,
 } from './composer-input.js'
+import { Composer } from './composer.js'
 
 const base = { text: '', fileCount: 0, importDisabled: false, attachmentsSupported: true }
 
@@ -39,17 +43,84 @@ it('says why files were refused instead of swallowing them', () => {
 	).toEqual({ action: 'notice', notice: 'This engine doesn’t take attachments yet.' })
 })
 
-it('explains in the Stop tooltip why Queue is off', () => {
-	const open = { waitingOnPerson: false, liveInputSupported: true, queueDisabled: false }
+it('says in the Stop tooltip what Stop costs, and nothing about queueing', () => {
+	const open = { waitingOnPerson: false, liveInputSupported: true }
 	expect(stopTooltip(open)).toBe('Stop · Esc')
-	expect(stopTooltip({ ...open, queueDisabled: true })).toContain('Queue is off until you type')
-	expect(stopTooltip({ ...open, queueDisabled: true, attachmentsStranded: true })).toContain(
-		'remove the attachments',
-	)
 	expect(stopTooltip({ ...open, liveInputSupported: false })).toContain('can’t take a new message')
-	expect(stopTooltip({ ...open, waitingOnPerson: true, queueDisabled: true })).toContain(
-		'action waiting for you will not run',
+	for (const liveInputSupported of [true, false])
+		expect(stopTooltip({ waitingOnPerson: true, liveInputSupported })).toContain(
+			'action waiting for you will not run',
+		)
+})
+
+/** The message box while a reply runs that takes messages. */
+function runningBox(over: Partial<ComponentProps<typeof Composer>> = {}): string {
+	return renderToStaticMarkup(
+		createElement(Composer, {
+			inputRef: { current: null },
+			draft: '',
+			onDraftChange: () => {},
+			providers: {
+				available: [{ id: 'zen', label: 'Zen', defaultModel: 'm' }],
+				selected: { id: 'zen', model: 'm' },
+			},
+			connected: true,
+			choice: { provider: 'zen', model: 'm' },
+			onChoiceChange: () => {},
+			running: true,
+			liveInputSupported: true,
+			onQueue: () => {},
+			sending: false,
+			pending: { rows: [] },
+			onEditPending: () => {},
+			onSend: () => {},
+			onStop: () => {},
+			projectName: 'demo',
+			projectId: 'p',
+			projectPath: '/demo',
+			onOpenProject: () => {},
+			empty: false,
+			permissions: [],
+			onApproval: () => {},
+			attachments: [],
+			attachmentsBusy: false,
+			onAttach: () => {},
+			onAddFiles: () => {},
+			onRemoveAttachment: () => {},
+			settings: { permissionMode: 'prompt' },
+			capabilities: null,
+			onSettingsChange: () => {},
+			pluginsLoading: false,
+			onOpenPlugins: () => {},
+			onSetPluginEnabled: async () => {},
+			...over,
+		}),
 	)
+}
+
+it('offers no way to hold a message until there is one to send', () => {
+	const empty = runningBox()
+	expect(empty).toContain('aria-label="Stop reply"')
+	expect(empty).not.toContain('class="composer-send"')
+	expect(empty).not.toContain('Other ways to send')
+	expect(empty).not.toContain('Queue message')
+	expect(runningBox({ draft: 'and then' })).toContain('class="composer-send"')
+})
+
+it('says to remove the attachments an engine cannot take, and sends nothing until then', () => {
+	const stranded = {
+		attachmentsSupported: false,
+		attachments: [
+			{ id: 'a', name: 'notes.md', kind: 'text' as const, mediaType: 'text/markdown', size: 1 },
+		],
+	}
+	const running = runningBox({ ...stranded, draft: 'and then' })
+	expect(running).toContain(UNSUPPORTED_ATTACHMENTS_HINT)
+	expect(running).toContain('aria-label="Stop reply"')
+	expect(running).not.toContain('class="composer-send"')
+	const idle = runningBox({ ...stranded, running: false, draft: 'and then' })
+	expect(idle).toContain(UNSUPPORTED_ATTACHMENTS_HINT)
+	expect(idle.match(/<button\b[^>]*class="composer-send"[^>]*>/)?.[0]).toMatch(/\bdisabled=/)
 })
 
 describe('a paste longer than the box', () => {

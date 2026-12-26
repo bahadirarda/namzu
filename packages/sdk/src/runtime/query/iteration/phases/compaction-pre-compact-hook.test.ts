@@ -44,6 +44,7 @@ function turn(answer: PluginHookResult) {
 		workingStateManager: manager,
 		tools: { toLLMTools: () => [] },
 		log: NOOP_LOGGER,
+		provider: { id: 'mock' },
 		abortController: new AbortController(),
 		pluginManager: {
 			executeHooks: vi.fn(async (event: PluginHookEvent): Promise<PluginHookResult[]> => {

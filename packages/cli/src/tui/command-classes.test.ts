@@ -80,6 +80,7 @@ describe('what the model may do with each slash command', () => {
 		expect(names('never')).toEqual(
 			[
 				'add dir',
+				'approve',
 				'archive',
 				'auth',
 				'browser',

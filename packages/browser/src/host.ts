@@ -1,6 +1,8 @@
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import type {
 	BrowserActAction,
+	BrowserActField,
+	BrowserActSubject,
 	BrowserCallOptions,
 	BrowserCapabilities,
 	BrowserConsoleEntry,
@@ -8,6 +10,7 @@ import type {
 	BrowserHost,
 	BrowserObserveAction,
 	BrowserPageInfo,
+	BrowserPoint,
 	BrowserRefDescription,
 	BrowserRequestEntry,
 	BrowserResult,
@@ -24,6 +27,7 @@ import {
 	canonicalizeBrowserUrl,
 	resolveNamzuHome,
 } from '@namzu/sdk'
+import * as sdk from '@namzu/sdk'
 import type {
 	BrowserContext,
 	CDPSession,
@@ -48,6 +52,7 @@ import {
 	type ExternalConnection,
 	LocalProvider,
 	type OpenedBrowserContext,
+	type PaneAccess,
 	WindowsCdpProvider,
 	firstLine,
 	quoteShort,
@@ -65,6 +70,7 @@ import {
 	BrowserNoEffectError,
 	BrowserOriginMismatchError,
 	BrowserOutcomeUnknownError,
+	BrowserRefusedStepError,
 	BrowserSiteDeniedError,
 	BrowserStaleRefError,
 	BrowserTargetUnclearError,
@@ -72,14 +78,50 @@ import {
 } from './errors.js'
 import {
 	type ElementFieldFacts,
+	chooseOptions,
+	controlAround,
+	controlFacts,
 	countCredentialFields,
+	elementAtPoint,
 	fieldFacts,
+	formControls,
+	frameContentStart,
 	hasVisibleContent,
+	heldValue,
+	holdsBoth,
+	holdsTypedInput,
 	installMutationClock,
+	leavesPage,
 	msSinceLastChange,
+	offersOptions,
+	rememberSecretFields,
+	selectionOf,
+	sendsTo,
+	submissionState,
 	valueFacts,
 } from './page-scripts.js'
+import {
+	PANE_ACT,
+	PANE_ACT_END,
+	PANE_ACT_STOP,
+	PANE_TAB_CLOSE,
+	PANE_TAB_STATE,
+	PANE_VIEWPORT,
+	PERSON_USE_YIELD_MS,
+	type PaneActEvents,
+	type PaneTabState,
+	blankedAddress,
+	isLoopbackOrigin,
+	sendsForm,
+} from './pane-acts.js'
+import type { PaneListedTab } from './pane-channel.js'
 import { paneReusesTabs } from './pane-provider.js'
+import {
+	HIDDEN_FIELD_SELECTOR,
+	isHiddenPersonField,
+	pageOrigin,
+	personTree,
+} from './person-tabs.js'
 import { BrowserSitePolicy, type BrowserSiteRules, DEFAULT_BROWSER_SITE_RULES } from './policy.js'
 import { type BrowserLease, DEFAULT_BROWSER_PROFILE } from './profiles.js'
 import {
@@ -114,7 +156,10 @@ import {
 
 export interface PlaywrightBrowserHostOptions {
 	/** Diagnostic reporting for a switch from the preferred pane to the plan's browser. */
-	readonly onPaneFallback?: (detail: { stage: 'open'; category: string }) => void
+	readonly onPaneFallback?: (detail: {
+		stage: 'open'
+		category: string
+	}) => void
 	/** Profile to run under. Default `default`. Chosen by the operator, never by the model. */
 	readonly profile?: string
 	/** `NAMZU_HOME`. Default: resolved from the environment when the browser first starts. */
@@ -178,7 +223,32 @@ export interface PlaywrightBrowserHostOptions {
 }
 
 interface Tab {
-	readonly id: string
+	/** A person's tab keeps the id it was listed under, which is set as it is taken up. */
+	id: string
+	/** The person opened this tab: its title and address are kept back, and more of what it holds. */
+	person?: boolean
+	/**
+	 * The document the site was allowed for, over a pane: a read or a press of it needs no question
+	 * of its own. Another document, or another address in this one, ends it.
+	 */
+	grant?: { commits: number; origin: string }
+	/** How often the person had pressed or typed on the tab when it was last shown to the model. */
+	readUse?: number
+	readCommits?: number
+	/** The same when the agent last opened an address in a tab of its own. */
+	loadedUse?: number
+	/** How often the person had taken a site's choice back when the tab was last asked about it. */
+	revoked?: number
+	/** The document of the agent's own tab the person took a choice back on. */
+	takenBack?: Set<string>
+	/** A call of the agent's that presses, types or opens is on the tab. */
+	acting?: boolean
+	/** A window a press of the agent's opened from the person's page: the site it was let load. */
+	pressedFrom?: string
+	/** The last step may or may not have happened: the tab is read before it is changed again. */
+	unsettled?: boolean
+	/** Opened by a page and not yet selected: it does not become the tab a call is on by itself. */
+	unseen?: boolean
 	readonly page: Page
 	onDialogOpened?: (() => void) | undefined
 	seen: RefSnapshot | undefined
@@ -215,7 +285,51 @@ interface Tab {
 	proxyAuthenticate?: string
 	/** The address the sign-in notice was last given for, so it is said once. */
 	signInNoticeFor?: string
+	/** The last screenshot of the tab, which a point is read off. */
+	shot?: Shot
+	/** The size the page had before `resize` gave it another, to go back to. */
+	ownSize?: { width: number; height: number } | null
 }
+
+/** What a screenshot showed: the page, and the sizes a point of the picture is turned by. */
+interface Shot {
+	readonly url: string
+	readonly commits: number
+	/** The visible page: its size in its own pixels and where it was scrolled. */
+	readonly view?: VisibleView
+	/** The picture's size, where it was of the visible page. */
+	readonly picture?: { readonly width: number; readonly height: number }
+}
+
+interface VisibleView {
+	readonly width: number
+	readonly height: number
+	readonly x: number
+	readonly y: number
+}
+
+/** What a point of a screenshot is on now, and the point in the page's own pixels. */
+interface AtPoint {
+	readonly element: ElementHandle
+	/** The button, field or link a press there reaches, or the element itself. */
+	readonly control: ElementHandle
+	readonly x: number
+	readonly y: number
+}
+
+/** One end of a drag: a ref, or a point of the screenshot. */
+interface DragEnd {
+	readonly probe: Probe
+	readonly locator?: Locator
+	readonly at?: AtPoint
+}
+
+/** A page laid out narrower than this is laid out as a phone lays it out. */
+const PHONE_BELOW = 768
+/** How many frames inside one another a point is followed into. */
+const FRAME_DEPTH_MAX = 8
+/** Moves of the pointer between the two ends of a drag made by points. */
+const DRAG_STEPS = 10
 
 interface RefSnapshot {
 	readonly tabId: string
@@ -237,6 +351,8 @@ interface PendingDialog {
 	readonly tab: Tab
 	readonly dialog: Dialog
 	checkpoint?: DocumentResponseCheckpoint
+	/** The press that opened it said what it was for, so the person was already asked. */
+	carded?: boolean
 }
 
 const DEFAULT_NAVIGATION_TIMEOUT_MS = 30_000
@@ -257,8 +373,98 @@ const NAVIGATE_SETTLE_CAP_MS = 5_000
 /** The wait before an action, for events left over from the last one. */
 const PRE_ACT_QUIET_MS = 100
 const PRE_ACT_CAP_MS = 500
+/** How long a look at the page before a question is put may take. */
+const ASKED_MAX = 32
+const OPTIONS_WAIT_MS = 5000
+const OPTIONS_POLL_MS = 100
+const CHECK_WAIT_MS = 3_000
+/** Most fields, and the longest value and dialog message, a person is shown of one act. */
+const SUBJECT_FIELDS_MAX = 12
+const SUBJECT_VALUE_MAX = 500
+const SUBJECT_MESSAGE_MAX = 1_000
+/** Why a list on the person's page was left as it was. */
+const UNSETTLED_REFUSAL =
+	'The last step on this tab may or may not have happened, so nothing was done. Read the tab before changing it, and do not make a press that sends, deletes or pays again unless the page shows that it did not happen.'
+const CHOICE_LEFT = {
+	changed: 'the list was changed meanwhile, so what they chose is left',
+	missing: 'the list has no such option; read it again',
+	unfit: 'it is not a list that can be chosen from',
+} as const
+
+async function within<T>(ms: number, work: Promise<T>): Promise<T> {
+	let timer: ReturnType<typeof setTimeout> | undefined
+	try {
+		return await Promise.race([
+			work,
+			new Promise<never>((_, reject) => {
+				timer = setTimeout(() => reject(new Error('The page did not answer in time.')), ms)
+			}),
+		])
+	} finally {
+		if (timer) clearTimeout(timer)
+	}
+}
 /** `wait_for` with `stable` and no time: how long it waits. */
 const STABLE_DEFAULT_WAIT_MS = 5_000
+
+// Read off the whole module: an engine of an earlier release has no fitting to import by name, and
+// offers no click at a point that would need it.
+const { fitScreenshot } = sdk as Partial<typeof sdk>
+
+/** The call a question was about: what names its target and what it does there. */
+function askedKey(action: BrowserActAction): string {
+	const call = action as unknown as Record<string, unknown>
+	const parts = [
+		'action',
+		'tab',
+		'origin',
+		'effect',
+		'ref',
+		'role',
+		'name',
+		'text',
+		'key',
+		'accept',
+	]
+	// What a point or a drag names, so one question never answers for another point.
+	const points = ['button', 'coordinate', 'toRef', 'toCoordinate']
+	return JSON.stringify([...parts, ...points].map((part) => call[part] ?? null))
+}
+
+/** What a question showed: what is on the card, and everything the press would send. */
+interface Asked {
+	readonly card: string
+	readonly whole: string
+	/** The same without the control typed into, which the act itself changes. */
+	readonly rest: string
+}
+
+function cardPayload(
+	subject: Pick<BrowserActSubject, 'element' | 'fields' | 'destination' | 'message'>,
+): string {
+	return JSON.stringify([
+		subject.element ?? null,
+		subject.fields ?? [],
+		subject.destination ?? '',
+		subject.message ?? '',
+	])
+}
+
+/** The actions of `browser_act`, told from those of `browser`. */
+const ACT_ACTION_NAMES: ReadonlySet<string> = new Set([
+	'click',
+	'hover',
+	'type',
+	'fill_form',
+	'select',
+	'press',
+	'upload',
+	'dialog',
+	'drag',
+])
+const isActAction = (action: BrowserObserveAction | BrowserActAction): action is BrowserActAction =>
+	ACT_ACTION_NAMES.has(action.action)
+
 /** Request kinds that can change what the page shows. */
 const PAGE_REQUEST_KINDS = new Set(['document', 'script', 'stylesheet', 'fetch', 'xhr'])
 /** Request kinds an effect counts: a script's call or a navigation, never a beacon or a resource. */
@@ -274,6 +480,23 @@ const REMEMBERED_DOCUMENTS_MAX = 64
 const LOGGED_REQUESTS_MAX = 200
 /** Most characters of one console message or address the host passes on. */
 const LOG_TEXT_MAX = 2000
+
+/** One act as it runs: what stops it, and what it has sent. */
+interface ActCall {
+	readonly signal?: AbortSignal
+	/** Input has gone to the page, so a stop from here leaves the outcome unknown. */
+	sent?: boolean
+	/** The tab the act is on, once it is known. */
+	tab?: Tab
+	/** The step was made: what fails from here leaves it made. */
+	acted?: boolean
+}
+
+/** Which press of a control a key is: Enter sends a form's field or button, Space only a button. */
+function sendingKey(key: string): 'click' | 'key' | undefined {
+	if (/(?:enter|return|[\r\n])$/i.test(key)) return 'key'
+	return /(?:^|\+)(?: |space)$/i.test(key) ? 'click' : undefined
+}
 
 /** Something the credential guards can ask about: a located element or a handle to one. */
 type Probe = Locator | ElementHandle
@@ -450,12 +673,32 @@ export class PlaywrightBrowserHost implements BrowserHost {
 	private readonly tabOf = new WeakMap<Page, Tab>()
 	private tabCounter = 0
 	private activeTabId: string | undefined
+	/** The site of the person's page, while a press of the agent's is on it. */
+	private pressedOn: string | undefined
 	private ownPageOpening = false
 	private pendingDialog: PendingDialog | undefined
 	private readonly notes: string[] = []
 	private paneFallback: BrowserResult['paneFallback']
 	private readonly blanking = new Set<Promise<unknown>>()
 	private cursorSnapshot: { tab: Tab; reading: RefSnapshot } | undefined
+	/** The pane's own list, where it lets the person's tabs be read. */
+	private pane: PaneAccess | undefined
+	/** The ids the person's tabs are listed under, by the pane's id. */
+	private readonly personIds = new Map<string, string>()
+	/** A person's tab is being taken up; events of a new page wait to learn whose it is. */
+	private attaching: Promise<unknown> | undefined
+	/**
+	 * The agent opened or moved a tab of its own, which goes behind the person's: a call of the same
+	 * reply that names no tab means that one, until the person brings another tab forward.
+	 */
+	private ownLead: { turn: string | undefined; front: string | undefined } | undefined
+	/** The reads last let through without a question, by the tab they name (or none) and origin. */
+	private readonly unasked = new Set<string>()
+	private readonly unaskedActs = new Set<string>()
+	/** The tab whose page was shown last, over a pane: a ref without a tab is one of its page. */
+	private lastReadTab: string | undefined
+	/** What each open question about a send showed. */
+	private readonly asked = new Map<string, Asked>()
 
 	constructor(options: PlaywrightBrowserHostOptions = {}) {
 		this.options = options
@@ -500,6 +743,9 @@ export class PlaywrightBrowserHost implements BrowserHost {
 			screenshot: true,
 			upload: true,
 			pageLog: true,
+			pointer: true,
+			viewport: true,
+			...((this.provider ?? this.preferredProvider)?.personTabs ? { personTabs: true } : {}),
 			snapshotMaxChars: pageChars,
 			// With a preferred provider the plan's browser is only the way back: a machine that has
 			// none can still use the pane, and the refusal comes when both are out.
@@ -585,19 +831,26 @@ export class PlaywrightBrowserHost implements BrowserHost {
 					`The Browser pane could not be used (${fallback.message}), so Namzu opened its own browser.`,
 				)
 				this.paneFallback = { reason: fallback.reason }
-				this.options.onPaneFallback?.({ stage: 'open', category: fallback.reason })
+				this.options.onPaneFallback?.({
+					stage: 'open',
+					category: fallback.reason,
+				})
 			}
 		}
 		const context = opened.context
 		this.lease = opened.lease
 		this.connection = opened.connection
 		this.context = context
+		this.pane = opened.pane
 		context.setDefaultTimeout(this.options.actionTimeoutMs ?? DEFAULT_ACTION_TIMEOUT_MS)
 		context.setDefaultNavigationTimeout(
 			this.options.navigationTimeoutMs ?? DEFAULT_NAVIGATION_TIMEOUT_MS,
 		)
 		// Every new document keeps a clock of its last change, for the quiet-page wait.
 		await context.addInitScript(installMutationClock).catch(() => undefined)
+		await context
+			.addInitScript(rememberSecretFields, this.pane !== undefined)
+			.catch(() => undefined)
 		context.on('page', (page) => this.adopt(page))
 		context.on('close', () => this.forget(context))
 		context.browser()?.on('disconnected', () => this.forget(context))
@@ -619,6 +872,7 @@ export class PlaywrightBrowserHost implements BrowserHost {
 			// A page that was open already has loaded its document.
 			if (page.url() !== 'about:blank') void this.followDocument(tab)
 			void page.evaluate(installMutationClock).catch(() => undefined)
+			void page.evaluate(rememberSecretFields, this.pane !== undefined).catch(() => undefined)
 		}
 		return context
 	}
@@ -667,6 +921,9 @@ export class PlaywrightBrowserHost implements BrowserHost {
 		if (connection) void connection.detach().catch(() => undefined)
 		this.tabs.clear()
 		this.activeTabId = undefined
+		this.pane = undefined
+		this.personIds.clear()
+		this.ownLead = undefined
 		this.pendingDialog = undefined
 		this.cursorSnapshot = undefined
 		this.lease?.release()
@@ -730,11 +987,13 @@ export class PlaywrightBrowserHost implements BrowserHost {
 			evicted: new WeakSet(),
 			documents: 0,
 			lastNetworkAt: Date.now(),
+			...(this.pressedOn ? { pressedFrom: this.pressedOn } : {}),
 		}
 		this.tabs.set(tab.id, tab)
 		this.tabOf.set(page, tab)
 		if (this.activeTabId === undefined) this.activeTabId = tab.id
-		if (announce && !this.ownPageOpening) {
+		if (announce && !this.ownPageOpening && !this.attaching) {
+			tab.unseen = true
 			this.notes.push(
 				`The page opened a new tab, ${tab.id}; it is not the active tab. Use tabs list or select to look at it.`,
 			)
@@ -792,7 +1051,10 @@ export class PlaywrightBrowserHost implements BrowserHost {
 			const failure = request.failure()?.errorText
 			// A success the full log gave up comes back when it fails after all.
 			if (failure && (logged || tab.evicted.has(request))) {
-				logRequest(tab, request, { ...(logged ?? requestEntry(request)), failure })
+				logRequest(tab, request, {
+					...(logged ?? requestEntry(request)),
+					failure,
+				})
 			}
 			// An abandoned load shows no document of its own.
 			if (failure === 'net::ERR_ABORTED' && tab.asked === request) tab.asked = undefined
@@ -800,6 +1062,8 @@ export class PlaywrightBrowserHost implements BrowserHost {
 		void seedLog(tab).catch(() => undefined)
 		page.on('dialog', (dialog) => this.onDialog(tab, dialog))
 		page.on('download', (download) => {
+			// The person's own download is theirs to keep.
+			if (tab.person) return
 			const name = download.suggestedFilename()
 			this.notes.push(
 				`A download of ${quoteShort(name)} was cancelled: the browser does not download files.`,
@@ -809,12 +1073,22 @@ export class PlaywrightBrowserHost implements BrowserHost {
 		page.on('close', () => {
 			this.tabs.delete(tab.id)
 			if (this.pendingDialog?.tab === tab) this.pendingDialog = undefined
-			if (this.activeTabId === tab.id) this.selectTab([...this.tabs.keys()].pop())
+			if (this.activeTabId === tab.id) this.selectTab(this.lastOwnTab())
 		})
 		return tab
 	}
 
+	private lastOwnTab(): string | undefined {
+		return [...this.tabs.values()].filter((tab) => !tab.person).at(-1)?.id
+	}
+
 	private onDialog(tab: Tab, dialog: Dialog): void {
+		if (this.attaching) {
+			void this.attaching.finally(() => this.onDialog(tab, dialog))
+			return
+		}
+		// A dialog on the person's page is theirs to answer, unless an act of the agent's opened it.
+		if (tab.person && (!tab.acting || dialog.type() === 'beforeunload')) return
 		if (dialog.type() === 'beforeunload') {
 			// The call that left the page was approved; a "leave site?" prompt
 			// would otherwise hold the navigation until it timed out.
@@ -837,7 +1111,14 @@ export class PlaywrightBrowserHost implements BrowserHost {
 	private async screen(route: Route): Promise<void> {
 		const request = route.request()
 		let topLevel = false
-		if (request.isNavigationRequest()) {
+		let person = false
+		try {
+			person = this.tabOf.get(request.frame().page())?.person !== undefined
+		} catch {
+			// A request without a frame is not one of a tab the person opened.
+		}
+		// The site rules bind what the agent opens, not what the person browses.
+		if (!person && request.isNavigationRequest()) {
 			try {
 				topLevel = request.frame().parentFrame() === null
 			} catch {
@@ -848,7 +1129,7 @@ export class PlaywrightBrowserHost implements BrowserHost {
 		}
 		if (topLevel) {
 			const verdict = this.policy.landing(request.url())
-			if (!verdict.allowed) {
+			if (!verdict.allowed && !this.pressOpened(request, verdict.origin)) {
 				this.notes.push(
 					`A navigation to ${verdict.origin} was blocked before it was sent: ${verdict.reason}. To go there, open it with navigate.`,
 				)
@@ -861,11 +1142,28 @@ export class PlaywrightBrowserHost implements BrowserHost {
 		await route.fallback().catch(() => undefined)
 	}
 
+	/** Whether `request` is a window a press on the person's page opened at that page's own site. */
+	private pressOpened(request: Request, origin: string): boolean {
+		try {
+			const tab = this.tabOf.get(request.frame().page())
+			if (tab) return tab.pressedFrom === origin
+		} catch {
+			// The window's first request is issued before its frame exists.
+		}
+		return this.pressedOn === origin
+	}
+
 	/** After a navigation lands: clear the tab if the policy does not allow where it is. */
 	private checkLanding(tab: Tab): void {
+		if (this.attaching) {
+			void this.attaching.finally(() => this.checkLanding(tab))
+			return
+		}
+		// The site rules bind what the agent opens, not what the person browses.
+		if (tab.person) return
 		const url = tab.page.url()
 		const verdict = this.policy.landing(url)
-		if (verdict.allowed) return
+		if (verdict.allowed || tab.pressedFrom === verdict.origin) return
 		// An internal error page belongs to a failed load. Clear it without
 		// leaving a policy notice for the next successful call.
 		if (!url.startsWith('chrome-error:')) {
@@ -905,7 +1203,10 @@ export class PlaywrightBrowserHost implements BrowserHost {
 		},
 	): Promise<SettleOutcome> {
 		const outcome = await waitUntilQuiet(
-			{ now: () => Date.now(), sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)) },
+			{
+				now: () => Date.now(),
+				sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+			},
 			this.quietProbe(tab),
 			options,
 		)
@@ -935,7 +1236,7 @@ export class PlaywrightBrowserHost implements BrowserHost {
 		if (current && !current.page.isClosed()) return current
 		if (paneReusesTabs(context)) {
 			// The pane cannot open a tab, but a tab it already has is ours to use.
-			const existing = [...this.tabs.values()].find((t) => !t.page.isClosed())
+			const existing = [...this.tabs.values()].find((t) => !t.page.isClosed() && !t.person)
 			if (existing) {
 				this.selectTab(existing.id)
 				return existing
@@ -979,8 +1280,325 @@ export class PlaywrightBrowserHost implements BrowserHost {
 		return {
 			origin: originOf(url),
 			url,
-			title: await this.title(tab),
+			// A person's tab is named by its origin only.
+			title: tab.person ? '' : await this.title(tab),
 			tab: tab.id,
+		}
+	}
+
+	// -------------------------------------------------------------------------
+	// The person's tabs
+	// -------------------------------------------------------------------------
+
+	private personId(paneTabId: string): string {
+		let id = this.personIds.get(paneTabId)
+		if (id === undefined) {
+			this.tabCounter += 1
+			id = `t${this.tabCounter}`
+			this.personIds.set(paneTabId, id)
+		}
+		return id
+	}
+
+	/** The person's tab, attached for reading if it is not yet. */
+	private async personTab(paneTabId: string): Promise<Tab> {
+		const id = this.personId(paneTabId)
+		const held = this.tabs.get(id)
+		if (held && !held.page.isClosed()) return held
+		const pane = this.pane
+		if (!pane) throw new BrowserUnavailableError('The Browser pane is not connected.')
+		const activeBefore = this.activeTabId
+		let done = (): void => {}
+		this.attaching = new Promise<void>((resolve) => {
+			done = resolve
+		})
+		try {
+			const page = await pane.open(paneTabId)
+			const tab = this.tabOf.get(page) ?? this.adopt(page, false)
+			this.tabs.delete(tab.id)
+			if (this.activeTabId === tab.id) this.activeTabId = activeBefore
+			tab.id = id
+			tab.person = true
+			this.tabs.set(id, tab)
+			// A page that was open already runs no script of a new document.
+			void Promise.resolve()
+				.then(() => page.evaluate(rememberSecretFields, true))
+				.catch(() => undefined)
+			await this.followDocument(tab)
+			return tab
+		} finally {
+			this.attaching = undefined
+			done()
+		}
+	}
+
+	/** The adopted page of one of the pane's tabs, if the host holds it. */
+	private async heldTab(paneTabId: string): Promise<Tab | undefined> {
+		for (const tab of this.tabs.values()) {
+			if (!tab.page.isClosed() && (await this.pane?.tabIdOf(tab.page)) === paneTabId) return tab
+		}
+		return undefined
+	}
+
+	/**
+	 * The tab a call is on: the one it names; else the tab in front in the pane, unless the agent
+	 * opened or moved a tab of its own in this reply. A person's tab is put to `gate` by its listed
+	 * origin before it is taken up, so a call that would be refused attaches and loads nothing.
+	 */
+	private async targetTab(
+		requested: string | undefined,
+		turn: string | undefined,
+		gate: (tabId: string, origin: string) => void,
+	): Promise<Tab> {
+		await this.ensureContext()
+		// Only a pane whose tabs can be listed has calls on a named tab; elsewhere it is the active one.
+		if (!this.pane) return this.activeTab()
+		if (requested !== undefined) {
+			const held = this.tabs.get(requested)
+			if (held && !held.page.isClosed()) return held
+			for (const [paneTabId, id] of this.personIds) {
+				if (id !== requested) continue
+				const entry = (await this.pane.list()).tabs.find((tab) => tab.tabId === paneTabId)
+				if (!entry) break
+				gate(requested, entry.origin)
+				return this.personTab(paneTabId)
+			}
+			throw new Error(
+				`There is no tab ${requested}; it may have been closed, and nothing is opened in its place.${await this.otherTabs()}`,
+			)
+		}
+		const front = (await this.pane.list()).tabs.find((tab) => tab.front)
+		const lead = this.ownLead
+		// An agent's tab in front means "this page" only where it was brought there since the agent
+		// last moved: one that has been in front all along is not what a call without a tab means.
+		if (!front || (lead && lead.turn === turn && lead.front === front.tabId))
+			return this.activeTab()
+		// A blank tab, or one restored and not loaded, is not a page anyone means.
+		if (front.owner === 'person') {
+			if (!front.loaded || front.origin === '') return this.activeTab()
+			gate(this.personId(front.tabId), front.origin)
+			return this.personTab(front.tabId)
+		}
+		if (!lead || lead.front === front.tabId) return this.activeTab()
+		const held = await this.heldTab(front.tabId)
+		if (!held || held.unseen) return this.activeTab()
+		this.selectTab(held.id)
+		return held
+	}
+
+	/**
+	 * The tab a call with no tab named would be on, taking nothing up and changing nothing.
+	 * Undefined where that cannot be told before the call runs.
+	 */
+	private async peekTab(): Promise<Tab | undefined> {
+		const active = () => this.tabs.get(this.activeTabId ?? '')
+		const front = (await this.pane?.list())?.tabs.find((tab) => tab.front)
+		if (!front) return active()
+		// Whether the agent's own move in this reply still leads is only known when the call runs.
+		if (this.ownLead?.front === front.tabId) return undefined
+		if (front.owner === 'person') {
+			if (!front.loaded || front.origin === '') return active()
+			return this.tabs.get(this.personIds.get(front.tabId) ?? '')
+		}
+		const lead = this.ownLead
+		if (!lead) return active()
+		// An agent's tab brought forward since the agent last moved is the one meant.
+		const held = await this.heldTab(front.tabId)
+		return held && !held.unseen ? held : active()
+	}
+
+	/** The tabs the pane holds now, by id and origin, to say in place of one that is gone. */
+	private async otherTabs(): Promise<string> {
+		const listing = await this.pane?.list().catch(() => undefined)
+		const named: string[] = []
+		for (const entry of listing?.tabs ?? []) {
+			const id =
+				entry.owner === 'person'
+					? this.personId(entry.tabId)
+					: (await this.heldTab(entry.tabId))?.id
+			if (id) named.push(`${id}${entry.origin ? ` (${entry.origin})` : ''}`)
+		}
+		return named.length > 0
+			? ` The open tabs are ${named.join(', ')}.`
+			: ' List the tabs to see their ids.'
+	}
+
+	private async leadWithOwnTab(turn: string | undefined): Promise<void> {
+		if (!this.pane) return
+		const listing = await this.pane.list().catch(() => undefined)
+		this.ownLead = {
+			turn,
+			front: listing?.tabs.find((tab) => tab.front)?.tabId,
+		}
+	}
+
+	/**
+	 * Holds a read to the page it names. A person's web page is read only with its own origin named,
+	 * which is what the permission question was about.
+	 */
+	private requireReadOf(tab: Tab, origin: string | undefined): void {
+		const live = pageOrigin(tab.page.url())
+		if (!tab.person) {
+			// The question over a pane is put by origin, so a read that names one is held to it.
+			if (this.pane && origin !== undefined && live !== origin) this.requireOrigin(tab, origin)
+			return
+		}
+		this.requireNamedOrigin(tab.id, live, origin)
+	}
+
+	/** A person's page at `live` is read only when the call names that origin. */
+	private requireNamedOrigin(tabId: string, shown: string, origin: string | undefined): void {
+		const live = pageOrigin(shown) || shown
+		if (live === 'file://') {
+			// A file has no origin to name. Naming one means a web page was asked about.
+			if (origin === undefined) return
+			throw new Error(
+				`Tab ${tabId} is at a local file, not ${origin}. To read it, leave origin out.`,
+			)
+		}
+		if (live === '') throw new Error(`Tab ${tabId} holds no web page.`)
+		if (this.policy.levelOf(live) === 'deny') throw new BrowserSiteDeniedError(live)
+		if (origin !== live) {
+			throw new Error(
+				origin === undefined
+					? `Tab ${tabId} is the person's, at ${live}. To read it, pass tab "${tabId}" and origin "${live}".`
+					: `Tab ${tabId} is at ${live}, not ${origin}. To read it, pass origin "${live}".`,
+			)
+		}
+	}
+
+	/**
+	 * A person's page as it was when the read began is the one that was allowed: what was read after
+	 * it loaded another document, or went to another site, is not given.
+	 */
+	private async readAllowed(tab: Tab, run: () => Promise<BrowserResult>): Promise<BrowserResult> {
+		if (!tab.person) return run()
+		const grant = {
+			commits: tab.mainFrameCommits,
+			origin: pageOrigin(tab.page.url()),
+		}
+		// A page stopped on a dialog cannot say which document it shows.
+		const documentNow = () =>
+			Promise.race([
+				this.loaderId(tab),
+				new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 1000)),
+			])
+		const before = await documentNow()
+		const result = await run()
+		const after = before === undefined ? undefined : await documentNow()
+		// Where the document cannot be named, any navigation counts as another page.
+		const replaced =
+			before === undefined || after === undefined
+				? tab.mainFrameCommits !== grant.commits
+				: after !== before
+		if (replaced || pageOrigin(tab.page.url()) !== grant.origin) {
+			// Nothing of it is kept either, for a later look to compare against or page through.
+			tab.lastSeen = undefined
+			tab.seen = undefined
+			if (this.cursorSnapshot?.tab === tab) this.cursorSnapshot = undefined
+			throw new Error(
+				`Tab ${tab.id} loaded another page while it was read, so nothing is given. Read it again with its origin.`,
+			)
+		}
+		tab.grant = grant
+		return result
+	}
+
+	/**
+	 * Whether reading `tabId` at `origin` needs no question of its own: it is one of the agent's
+	 * tabs, or a person's page that was already read since it loaded. A call that names no tab is
+	 * for the one in front, known only when it runs: {@link requireStillAllowed} checks it then.
+	 */
+	mayReadPage(tabId: string | undefined, origin: string): boolean {
+		const own = this.activeTabId === undefined ? undefined : this.tabs.get(this.activeTabId)
+		const allowed =
+			tabId !== undefined
+				? this.holdsRead(this.tabs.get(tabId), origin)
+				: (this.ownLead !== undefined && this.holdsRead(own, origin)) ||
+					[...this.tabs.values()].some((tab) => tab.person && this.holdsRead(tab, origin))
+		if (allowed) this.unasked.add(`${tabId ?? ''} ${origin}`)
+		else this.unasked.delete(`${tabId ?? ''} ${origin}`)
+		return allowed
+	}
+
+	private holdsRead(tab: Tab | undefined, origin: string): boolean {
+		if (!tab || tab.page.isClosed() || pageOrigin(tab.page.url()) !== origin) return false
+		return !tab.person || this.granted(tab, origin)
+	}
+
+	private granted(tab: Tab | undefined, origin: string): boolean {
+		if (!tab || tab.page.isClosed() || pageOrigin(tab.page.url()) !== origin) return false
+		return tab.grant?.origin === origin && tab.grant.commits === tab.mainFrameCommits
+	}
+
+	/**
+	 * Whether pressing or typing on `tabId` at `origin` needs no question of its own: the page was
+	 * already allowed since it loaded, the person's tab or one of the agent's. A call that names no
+	 * tab is checked against the one it lands on when it runs.
+	 */
+	mayActPage(tabId: string | undefined, origin: string): boolean {
+		if (!this.pane) return false
+		const allowed =
+			tabId !== undefined
+				? this.granted(this.tabs.get(tabId), origin)
+				: [...this.tabs.values()].some((tab) => this.granted(tab, origin))
+		if (allowed) this.unaskedActs.add(`${tabId ?? ''} ${origin}`)
+		else this.unaskedActs.delete(`${tabId ?? ''} ${origin}`)
+		return allowed
+	}
+
+	/** Every page is asked about again, as one that has just loaded is. */
+	forgetPageGrants(): void {
+		for (const tab of this.tabs.values()) tab.grant = undefined
+		this.unasked.clear()
+		this.unaskedActs.clear()
+	}
+
+	/**
+	 * A read let through without a question must still be of a page that needs none when it runs:
+	 * the person may have moved on, or taken the choice back, since it was let through.
+	 */
+	private requireStillAllowed(
+		tab: Tab,
+		named: string | undefined,
+		origin: string | undefined,
+	): void {
+		if (origin === undefined || !this.unasked.has(`${named ?? ''} ${origin}`)) return
+		if (!tab.person || this.holdsRead(tab, origin)) return
+		throw new Error(
+			`The page in tab ${tab.id} has not been read since it loaded. To read it, pass tab "${tab.id}" and origin "${origin}" again.`,
+		)
+	}
+
+	private async paneTabList(): Promise<BrowserResult> {
+		const listing = await (this.pane as PaneAccess).list()
+		const tabs: BrowserTabInfo[] = []
+		for (const entry of listing.tabs) {
+			if (entry.owner === 'person') tabs.push(this.listedPersonTab(entry))
+			else {
+				const held = await this.heldTab(entry.tabId)
+				if (!held) continue
+				tabs.push({
+					...(await this.pageInfo(held)),
+					active: held.id === this.activeTabId,
+					owner: 'agent',
+					front: entry.front,
+				})
+			}
+		}
+		return this.result({ tabs, paneShowing: listing.showing })
+	}
+
+	private listedPersonTab(entry: PaneListedTab): BrowserTabInfo {
+		return {
+			tab: this.personId(entry.tabId),
+			origin: entry.origin,
+			url: '',
+			title: '',
+			active: false,
+			owner: 'person',
+			front: entry.front,
+			loaded: entry.loaded,
 		}
 	}
 
@@ -1090,6 +1708,15 @@ export class PlaywrightBrowserHost implements BrowserHost {
 			...(this.options.signInDetection ? { signInDetection: this.options.signInDetection } : {}),
 		}
 		const reason = classifyHumanRequired(signals, classifier)
+		// On a page the person opened the browser is already theirs: what it asks is left to them.
+		if (tab.person) {
+			if (reason) {
+				this.notes.push(
+					'The page asks the person for something only they can do (a sign-in, a check or a second factor). Tell them, and do not try it yourself.',
+				)
+			}
+			return
+		}
 		if (reason) throw this.humanRequired(reason, url)
 		// A page with a password field that did not stop the turn: say so once
 		// per address, so the model reports it instead of trying to type.
@@ -1267,37 +1894,429 @@ export class PlaywrightBrowserHost implements BrowserHost {
 		action: BrowserObserveAction,
 		options?: BrowserCallOptions,
 	): Promise<BrowserResult> {
-		return this.guarded(options?.signal, () => this.runObserve(action))
+		return this.guarded(options?.signal, () =>
+			this.runObserve(action, options?.turnId, options?.signal),
+		)
 	}
 
 	async act(action: BrowserActAction, options?: BrowserCallOptions): Promise<BrowserResult> {
-		return this.guarded(options?.signal, () => this.runAct(action))
+		const call: ActCall = {
+			...(options?.signal ? { signal: options.signal } : {}),
+		}
+		try {
+			return await this.guarded(options?.signal, () => this.runAct(action, options?.turnId, call))
+		} catch (error) {
+			if (this.pane && call.tab && error instanceof BrowserOutcomeUnknownError) {
+				call.tab.unsettled = true
+			}
+			// Stopped after the input went: it may have happened, and saying only "cancelled" would
+			// invite doing it again.
+			if (options?.signal?.aborted && call.sent) {
+				// The next act waits for a read that shows what became of this one.
+				if (this.pane && call.tab) call.tab.unsettled = true
+				throw new BrowserOutcomeUnknownError(action.action, 'it was stopped')
+			}
+			// Made, and then its result could not be read: not a step to make again.
+			const told =
+				error instanceof BrowserOutcomeUnknownError || error instanceof BrowserSiteDeniedError
+			if (this.pane && call.acted && call.tab && !told) {
+				call.tab.unsettled = true
+				// A sign-in or a check the step led to is still handed to the person.
+				if (!(error instanceof BrowserHumanRequiredError)) {
+					throw new BrowserOutcomeUnknownError(action.action, error)
+				}
+			}
+			throw error
+		}
 	}
 
-	private async runObserve(action: BrowserObserveAction): Promise<BrowserResult> {
+	private async runObserve(
+		action: BrowserObserveAction,
+		turn: string | undefined,
+		signal: AbortSignal | undefined,
+	): Promise<BrowserResult> {
 		switch (action.action) {
-			case 'navigate':
-				return this.navigate(await this.activeTab(), action.url)
+			case 'navigate': {
+				if (this.pane && action.tab !== undefined) {
+					const named = await this.targetTab(action.tab, turn, () => {})
+					if (named.person) {
+						// What is typed there stays: the address opens in a tab of the agent's own.
+						if (await this.holdsTyped(named)) {
+							return this.openBeside(named, action.url, turn)
+						}
+						return this.movePerson(named, signal, () => this.open(named, action.url))
+					}
+					if (await this.holdsTyped(named)) return this.openBeside(named, action.url, turn)
+					this.selectTab(named.id)
+					const moved = await this.open(named, action.url)
+					await this.leadWithOwnTab(turn)
+					return moved
+				}
+				const opened = await this.open(await this.tabToOpenIn(), action.url)
+				await this.leadWithOwnTab(turn)
+				return opened
+			}
+			case 'tabs':
+				return this.tabsCall(action, turn, signal)
+			case 'resize': {
+				const theirs = (id: string): never => {
+					throw new Error(
+						`Tab ${id} is the person's, and only a tab of your own is resized. Nothing was done.`,
+					)
+				}
+				const tab = await this.targetTab(action.tab, turn, theirs)
+				if (tab.person) theirs(tab.id)
+				this.selectTab(tab.id)
+				await this.tabState(tab)
+				this.requireNotTakenBack(tab)
+				await this.resize(tab, action)
+				return this.result({ page: await this.pageInfo(tab) })
+			}
 			case 'back':
 			case 'forward':
 			case 'reload':
-				return this.history(action.action)
+			case 'scroll': {
+				const tab = await this.targetTab(action.tab, turn, () => {})
+				if (tab.person) {
+					if (action.action === 'scroll') {
+						// What scrolls into view is read, so the page is one that may be.
+						if (!this.granted(tab, pageOrigin(tab.page.url()))) {
+							throw new Error(
+								`Read tab ${tab.id} before scrolling it: snapshot with tab and origin "${pageOrigin(tab.page.url())}". Nothing was done.`,
+							)
+						}
+						return this.scroll(tab, action.direction, action.ref, action.amount)
+					}
+					// With no tab named, the one in front may be another than was read by now.
+					if (action.tab === undefined && this.lastReadTab !== tab.id) {
+						throw new Error(
+							`Tab ${tab.id} is the one in front now, and it has not been read, so nothing was done. Read it first.`,
+						)
+					}
+					return this.movePerson(tab, signal, () => this.history(tab, action.action as 'back'))
+				}
+				this.selectTab(tab.id)
+				if (action.action === 'scroll') {
+					return this.scroll(tab, action.direction, action.ref, action.amount)
+				}
+				this.requireNotTakenBack(tab)
+				await this.requireNothingTyped(tab)
+				const moved = await this.history(tab, action.action)
+				await this.leadWithOwnTab(turn)
+				// Back or forward can land on the site the choice was taken back from.
+				await this.tabState(tab)
+				if (!tab.takenBack?.has(pageOrigin(tab.page.url()))) return moved
+				return this.result({ page: await this.pageInfo(tab) })
+			}
+			default: {
+				const tab = await this.targetTab(action.tab, turn, (id, origin) =>
+					this.requireNamedOrigin(id, origin, action.origin),
+				)
+				this.requireReadOf(tab, action.origin)
+				this.requireStillAllowed(tab, action.tab, action.origin)
+				if (!tab.person) this.selectTab(tab.id)
+				await this.forgetAnsweredDialog(tab)
+				const shows = action.action !== 'read_console' && action.action !== 'read_network'
+				const before = await this.tabState(tab)
+				this.requireNotTakenBack(tab)
+				const commits = tab.mainFrameCommits
+				const result = await this.readAllowed(tab, () => this.read(tab, action))
+				// Only what came back with something of the page shows it: a wait shows nothing.
+				const kept = action.action === 'snapshot' && action.cursor !== undefined
+				if (shows && !kept && (result.snapshot || result.screenshot)) {
+					this.markRead(tab, before, commits)
+				}
+				return result
+			}
+		}
+	}
+
+	// -------------------------------------------------------------------------
+	// Over the pane: two hands on one page
+	// -------------------------------------------------------------------------
+
+	/** The app's own answer about a tab, or a call to it. Only a pane that lists tabs has one. */
+	private async paneCall<T>(tab: Tab, method: string, params: object = {}): Promise<T> {
+		tab.cdp ??= await tab.page.context().newCDPSession(tab.page)
+		const session = tab.cdp as unknown as {
+			send(method: string, params: object): Promise<T>
+		}
+		return session.send(method, params)
+	}
+
+	private async tabState(tab: Tab): Promise<PaneTabState | undefined> {
+		if (!this.pane || tab.page.isClosed()) return undefined
+		const state = await this.paneCall<PaneTabState>(tab, PANE_TAB_STATE).catch(() => undefined)
+		if (typeof state?.used !== 'number') return undefined
+		// A choice the person took back ends what it allowed, for a page still open too.
+		if ((state.revoked ?? 0) !== (tab.revoked ?? 0)) {
+			// The agent's own tab is not asked about by itself, so it is held back until it loads again.
+			if (!tab.person && (state.revoked ?? 0) > (tab.revoked ?? 0)) {
+				tab.takenBack ??= new Set()
+				tab.takenBack.add(pageOrigin(tab.page.url()))
+			}
+			tab.revoked = state.revoked
+			tab.grant = undefined
+		}
+		return state
+	}
+
+	/** The page in `tab` was shown to the model as it was when the person had used it this often. */
+	private markRead(tab: Tab, state: PaneTabState | undefined, commits: number): void {
+		if (!this.pane) return
+		if (state) tab.readUse = state.used
+		tab.readCommits = commits
+		tab.unsettled = false
+		this.lastReadTab = tab.id
+	}
+
+	/**
+	 * What leaves or closes the person's page loses what they put on it, so it waits for a read
+	 * since they last pressed or typed there.
+	 */
+	private async requireSeen(tab: Tab): Promise<void> {
+		const state = await this.tabState(tab)
+		if (state && state.used !== (tab.readUse ?? 0)) {
+			throw new BrowserRefusedStepError(
+				`The person pressed or typed on tab ${tab.id} since it was last read, so it is left as it is and nothing was done. Read it first.`,
+			)
+		}
+		if (tab.readCommits !== undefined && tab.mainFrameCommits !== tab.readCommits) {
+			throw new BrowserRefusedStepError(
+				`Tab ${tab.id} shows another page than was last read, so it is left as it is and nothing was done. Read it first.`,
+			)
+		}
+	}
+
+	/**
+	 * Whether a page holds something typed or chosen that loading another page would lose. A page
+	 * the person never pressed or typed on since it loaded holds nothing of theirs.
+	 */
+	private async holdsTyped(tab: Tab): Promise<boolean> {
+		const state = await this.tabState(tab)
+		if (!state?.pressed) return false
+		// A page held up by a dialog cannot be asked, so it is taken to hold something.
+		if (this.pendingDialog?.tab === tab) return true
+		const main = tab.page.mainFrame()
+		for (const frame of tab.page.frames()) {
+			// A page that cannot be asked is taken to hold something.
+			const holds = await frame.evaluate(holdsTypedInput, undefined).catch(() => frame === main)
+			if (holds) return true
+		}
+		return false
+	}
+
+	private async requireNothingTyped(tab: Tab): Promise<void> {
+		if (!(await this.holdsTyped(tab))) return
+		throw new BrowserRefusedStepError(
+			`Tab ${tab.id} has something typed into it that this would lose, so it is left as it is and nothing was done. Tell the person; they can reload, leave or close it themselves.`,
+		)
+	}
+
+	/** Opens `url` in a new tab of the agent's own, leaving `kept` as it is. */
+	private async openBeside(
+		kept: Tab,
+		url: string,
+		turn: string | undefined,
+	): Promise<BrowserResult> {
+		const fresh = this.adopt(await this.openOwnPage(await this.ensureContext()), false)
+		this.selectTab(fresh.id)
+		this.notes.push(
+			`Tab ${kept.id} has something typed into it, which loading another page would lose, so it is left as it is and the address is opened in tab ${fresh.id}.`,
+		)
+		const opened = await this.open(fresh, url)
+		await this.leadWithOwnTab(turn)
+		return opened
+	}
+
+	private requireNotTakenBack(tab: Tab): void {
+		if (tab.person || !tab.takenBack?.has(pageOrigin(tab.page.url()))) return
+		throw new BrowserRefusedStepError(
+			`The person took back Always allow for this site since tab ${tab.id} loaded it, so nothing was done. Open the page again with browser navigate, which asks them.`,
+		)
+	}
+
+	/**
+	 * Starts moving or closing the person's tab: not if they used it in the meantime, and not once
+	 * the call was stopped.
+	 */
+	private async beginPersonStep(
+		tab: Tab,
+		signal: AbortSignal | undefined,
+		looked?: number,
+	): Promise<void> {
+		const state = await this.tabState(tab)
+		if (signal?.aborted) throw new Error('The browser call was cancelled.')
+		const begun = await this.paneCall<{ stale?: boolean }>(
+			tab,
+			PANE_ACT,
+			state ? { used: looked ?? state.used } : {},
+		)
+		if (begun?.stale) {
+			throw new Error(
+				`The person pressed or typed on tab ${tab.id}, so it is left as it is and nothing was done. Read it first.`,
+			)
+		}
+		if (signal?.aborted) {
+			await this.paneCall(tab, PANE_ACT_END).catch(() => undefined)
+			throw new Error('The browser call was cancelled.')
+		}
+	}
+
+	/** A navigation of the person's tab waits out their own use of it. */
+	private async requireUnused(tab: Tab): Promise<void> {
+		const state = await this.tabState(tab)
+		if (state?.usedAgo !== undefined && state.usedAgo < PERSON_USE_YIELD_MS) {
+			throw new Error(
+				`The person used tab ${tab.id} a moment ago, so it is left as it is and nothing was done. Open the page in a tab of your own, or wait until they are done.`,
+			)
+		}
+	}
+
+	/**
+	 * Where an address with no tab named goes: the agent's own tab, or a new one of its own where the
+	 * person has pressed or typed on that one since it was opened there.
+	 */
+	private async tabToOpenIn(): Promise<Tab> {
+		const tab = await this.activeTab()
+		if (!this.pane) return tab
+		const state = await this.tabState(tab)
+		// What they typed while it was still loading counts as well.
+		if (!state || (state.used <= (tab.loadedUse ?? 0) && !(await this.holdsTyped(tab)))) return tab
+		const fresh = this.adopt(await this.openOwnPage(await this.ensureContext()), false)
+		this.selectTab(fresh.id)
+		return fresh
+	}
+
+	/** Opens `url` in a tab. Over a pane the landed page is allowed, as the address was. */
+	private async open(tab: Tab, url: string): Promise<BrowserResult> {
+		const result = await this.navigate(tab, url)
+		if (!this.pane) return result
+		const landed = tab.person ? tab : (this.tabs.get(this.activeTabId ?? '') ?? tab)
+		const asked = canonicalizeBrowserUrl(url)
+		const origin = pageOrigin(landed.page.url())
+		const state = await this.tabState(landed)
+		// An address of another site than the one asked for is another question.
+		if (asked.ok && origin !== '' && originOf(landed.page.url()) === asked.origin) {
+			landed.grant = { commits: landed.mainFrameCommits, origin }
+		}
+		if (state) landed.loadedUse = state.used
+		// Opening an address of a site asks about it, so that site is held back no longer.
+		if (asked.ok && originOf(landed.page.url()) === asked.origin) landed.takenBack?.delete(origin)
+		if (result.snapshot) this.markRead(landed, state, landed.mainFrameCommits)
+		return result
+	}
+
+	/**
+	 * A navigation of a person's tab: it yields to their own use, is marked while it runs, and what it
+	 * lands on is passed on only where that page may be read.
+	 */
+	private async movePerson(
+		tab: Tab,
+		signal: AbortSignal | undefined,
+		run: () => Promise<BrowserResult>,
+	): Promise<BrowserResult> {
+		await this.requireUnused(tab)
+		await this.requireSeen(tab)
+		// What they type from here on makes the step stale.
+		const state = await this.tabState(tab)
+		await this.requireNothingTyped(tab)
+		const before = await this.loaderId(tab)
+		await this.beginPersonStep(tab, signal, state?.used)
+		tab.acting = true
+		let result: BrowserResult
+		let events: PaneActEvents | undefined
+		try {
+			result = await run()
+		} finally {
+			tab.acting = false
+			events = await this.paneCall<PaneActEvents>(tab, PANE_ACT_END).catch(() => undefined)
+		}
+		this.noteEvents(events)
+		const after = await this.loaderId(tab)
+		if (!this.mayShow(tab, before === undefined || after !== before)) {
+			return this.withheld(tab)
+		}
+		if (result.snapshot) this.markRead(tab, state, tab.mainFrameCommits)
+		return this.result({
+			...(result.page ? { page: result.page } : {}),
+			...(result.snapshot ? { snapshot: result.snapshot } : {}),
+		})
+	}
+
+	/**
+	 * Whether what a person's tab shows after an act may be passed on: the same document at an allowed
+	 * address, a page allowed by the address that was asked for, or one that needs no question.
+	 */
+	private mayShow(tab: Tab, replaced: boolean): boolean {
+		const origin = pageOrigin(tab.page.url())
+		if (this.granted(tab, origin)) return true
+		if (origin === 'file://') return true
+		const level = origin === '' ? 'ask' : this.policy.levelOf(originOf(tab.page.url()))
+		if (level === 'deny') return false
+		if (level === 'act' || level === 'read') return true
+		// This machine's own pages need no question, unless a rule names them.
+		if (isLoopbackOrigin(origin) && !this.policy.listed(originOf(tab.page.url()))) return true
+		return !replaced && origin === tab.grant?.origin
+	}
+
+	/** Says a person's tab moved to a page that is read only when it is asked for. */
+	private withheld(tab: Tab, effect?: BrowserResult['effect']): BrowserResult {
+		const origin = pageOrigin(tab.page.url())
+		tab.lastSeen = undefined
+		tab.seen = undefined
+		tab.readUse = undefined
+		tab.readCommits = undefined
+		if (this.cursorSnapshot?.tab === tab) this.cursorSnapshot = undefined
+		this.notes.push(
+			`Tab ${tab.id} now shows another page${origin ? ` at ${origin}` : ''}. None of it is given here: read it with snapshot, passing tab "${tab.id}"${origin ? ` and origin "${origin}"` : ''}.`,
+		)
+		return this.result({
+			page: {
+				origin: originOf(tab.page.url()),
+				url: '',
+				title: '',
+				tab: tab.id,
+			},
+			...(effect ? { effect } : {}),
+		})
+	}
+
+	private noteEvents(events: PaneActEvents | undefined): void {
+		if (events?.popups?.length) {
+			this.notes.push('The page opened another tab; tabs list shows it.')
+		}
+		for (const name of events?.downloads ?? []) {
+			this.notes.push(
+				`The page offered a download of ${quoteShort(name)}. The person is asked where to save it; it is not yet saved.`,
+			)
+		}
+		for (const origin of events?.blocked ?? []) {
+			this.notes.push(`The page was kept from going to ${origin}, which is closed to you here.`)
+		}
+	}
+
+	private async read(
+		tab: Tab,
+		action: Extract<
+			BrowserObserveAction,
+			{
+				action: 'snapshot' | 'screenshot' | 'wait_for' | 'value' | 'read_console' | 'read_network'
+			}
+		>,
+	): Promise<BrowserResult> {
+		switch (action.action) {
 			case 'snapshot':
-				return this.snapshot(action)
+				return this.snapshot(tab, action)
 			case 'screenshot':
-				return this.screenshot(action.ref, action.fullPage)
-			case 'scroll':
-				return this.scroll(action.direction, action.ref, action.amount)
+				return this.screenshot(tab, action.ref, action.fullPage)
 			case 'wait_for':
-				return this.waitFor(action)
-			case 'tabs':
-				return this.tabsCall(action)
+				return this.waitFor(tab, action)
 			case 'value':
-				return this.readValue(action.ref)
+				return this.readValue(tab, action.ref)
 			case 'read_console':
 			case 'read_network': {
 				// What the page already said: nothing is asked of it, so a paused or broken page answers too.
-				const tab = await this.activeTab()
 				// The log is checked against the document on screen. A dialog or a busy page cannot say
 				// which one that is, and is answered with what is held.
 				if (this.pendingDialog?.tab !== tab) {
@@ -1324,11 +2343,13 @@ export class PlaywrightBrowserHost implements BrowserHost {
 			if (level === 'deny') throw new BrowserSiteDeniedError(verdict.origin)
 			this.policy.approve(verdict.origin)
 		}
-		if (this.context && paneReusesTabs(this.context)) {
+		if (!tab.person && this.context && paneReusesTabs(this.context)) {
 			const matching =
 				tab.page.url() === verdict.url
 					? tab
-					: [...this.tabs.values()].find((t) => !t.page.isClosed() && t.page.url() === verdict.url)
+					: [...this.tabs.values()].find(
+							(t) => !t.person && !t.page.isClosed() && t.page.url() === verdict.url,
+						)
 			if (matching) {
 				if (matching !== tab) {
 					this.selectTab(matching.id)
@@ -1382,7 +2403,10 @@ export class PlaywrightBrowserHost implements BrowserHost {
 		await tab.page
 			.waitForLoadState('load', { timeout: NAVIGATE_SETTLE_CAP_MS })
 			.catch(() => undefined)
-		const settled = await this.settle(tab, { quietMs: QUIET_MS, capMs: NAVIGATE_SETTLE_CAP_MS })
+		const settled = await this.settle(tab, {
+			quietMs: QUIET_MS,
+			capMs: NAVIGATE_SETTLE_CAP_MS,
+		})
 		this.checkLanding(tab)
 		while (this.blanking.size > 0) await Promise.all([...this.blanking])
 		await this.checkHuman(tab)
@@ -1412,8 +2436,7 @@ export class PlaywrightBrowserHost implements BrowserHost {
 		return this.result({ page: await this.pageInfo(tab) })
 	}
 
-	private async history(which: 'back' | 'forward' | 'reload'): Promise<BrowserResult> {
-		const tab = await this.activeTab()
+	private async history(tab: Tab, which: 'back' | 'forward' | 'reload'): Promise<BrowserResult> {
 		await this.dismissPendingDialog(tab)
 		const checkpoint = await this.beginDocumentResponseChange(tab)
 		// `commit`, then the document as a bonus: a page restored from the
@@ -1461,10 +2484,18 @@ export class PlaywrightBrowserHost implements BrowserHost {
 	private async readTree(tab: Tab) {
 		const url = tab.page.url()
 		const commits = tab.mainFrameCommits
-		const { nodes, hidden, redact } = await captureAriaTree(
+		const captured = await captureAriaTree(
 			tab.page,
 			this.options.actionTimeoutMs ?? DEFAULT_ACTION_TIMEOUT_MS,
 		)
+		const { hidden, redact } = captured
+		// The agent's tabs in the pane hold the person's sign-ins, so their hidden fields stay hidden.
+		const nodes =
+			tab.person || this.pane
+				? await personTree(tab.page, captured.nodes, {
+						frames: tab.person === true,
+					})
+				: captured.nodes
 		if (url !== tab.page.url() || commits !== tab.mainFrameCommits) {
 			throw new Error('The page moved while being read. Take a new snapshot.')
 		}
@@ -1506,7 +2537,10 @@ export class PlaywrightBrowserHost implements BrowserHost {
 				scope,
 				hidden,
 				redact,
-				{ ...(query !== undefined ? { query } : {}), ...(role !== undefined ? { role } : {}) },
+				{
+					...(query !== undefined ? { query } : {}),
+					...(role !== undefined ? { role } : {}),
+				},
 				BROWSER_FIND_MAX_MATCHES,
 			)
 			text = found.lines.join('\n')
@@ -1583,9 +2617,9 @@ export class PlaywrightBrowserHost implements BrowserHost {
 	}
 
 	private async snapshot(
+		tab: Tab,
 		request: Extract<BrowserObserveAction, { action: 'snapshot' }>,
 	): Promise<BrowserResult> {
-		const tab = await this.activeTab()
 		if (request.cursor !== undefined) {
 			const cursor = this.cursorSnapshot
 			const next =
@@ -1610,7 +2644,10 @@ export class PlaywrightBrowserHost implements BrowserHost {
 				},
 			})
 		}
-		await this.settle(tab, { quietMs: PRE_ACT_QUIET_MS, capMs: PRE_ACT_CAP_MS })
+		await this.settle(tab, {
+			quietMs: PRE_ACT_QUIET_MS,
+			capMs: PRE_ACT_CAP_MS,
+		})
 		return this.result({
 			snapshot: await this.takeSnapshot(tab, {
 				...(request.ref !== undefined ? { ref: request.ref } : {}),
@@ -1676,8 +2713,7 @@ export class PlaywrightBrowserHost implements BrowserHost {
 		return locator
 	}
 
-	private async screenshot(ref?: string, fullPage?: boolean): Promise<BrowserResult> {
-		const tab = await this.activeTab()
+	private async screenshot(tab: Tab, ref?: string, fullPage?: boolean): Promise<BrowserResult> {
 		if (this.pendingDialog?.tab === tab) {
 			throw new Error(
 				'A dialog is open; answer it with browser_act dialog before taking a screenshot.',
@@ -1689,8 +2725,18 @@ export class PlaywrightBrowserHost implements BrowserHost {
 		// cannot read cannot be checked. Closed shadow roots and page-drawn
 		// text remain outside this mask.
 		const mask = await this.credentialMask(tab)
-		const data =
-			ref !== undefined
+		if (tab.person) mask.push(...(await this.personMask(tab)))
+		else if (this.pane) {
+			mask.push(...tab.page.frames().map((frame) => frame.locator(HIDDEN_FIELD_SELECTOR)))
+		}
+		// A point is read off a picture of the visible page only; a person's is never of more.
+		const visible = ref === undefined && (tab.person === true || fullPage !== true)
+		const view = visible ? await this.visibleView(tab).catch(() => undefined) : undefined
+		const url = tab.page.url()
+		const commits = tab.mainFrameCommits
+		const data = tab.person
+			? await this.personPicture(tab, mask, ref, fullPage)
+			: ref !== undefined
 				? await (await this.resolveRef(tab, ref)).screenshot({
 						type: 'png',
 						mask,
@@ -1702,8 +2748,15 @@ export class PlaywrightBrowserHost implements BrowserHost {
 						mask,
 						maskColor: SCREENSHOT_INPUT_MASK_COLOR,
 					})
-		const bytes = new Uint8Array(data)
-		const size = pngSize(bytes)
+		let bytes = new Uint8Array(data)
+		let size = pngSize(bytes)
+		if (view && fitScreenshot) {
+			// No larger than a model reads whole, so the point it names is a point of this picture.
+			const fitted = await fitScreenshot(bytes)
+			bytes = new Uint8Array(fitted.data)
+			size = { width: fitted.width, height: fitted.height }
+		}
+		tab.shot = { url, commits, ...(view ? { view, picture: size } : {}) }
 		return this.result({
 			screenshot: {
 				page: await this.pageInfo(tab),
@@ -1713,6 +2766,67 @@ export class PlaywrightBrowserHost implements BrowserHost {
 				height: size.height,
 			},
 		})
+	}
+
+	/** What a picture of a person's page covers besides: every hidden field, and denied sites' frames. */
+	private async personMask(tab: Tab): Promise<Locator[]> {
+		const out = tab.page.frames().map((frame) => frame.locator(HIDDEN_FIELD_SELECTOR))
+		for (const frame of tab.page.frames()) {
+			const inner = frame.locator('iframe')
+			const count = await inner.count().catch(() => 0)
+			for (let index = 0; index < count; index++) {
+				const element = await inner
+					.nth(index)
+					.elementHandle({ timeout: 2000 })
+					.catch(() => null)
+				const url = (await element?.contentFrame())?.url()
+				const origin = url === undefined ? '' : pageOrigin(url)
+				if (origin.startsWith('http') && this.policy.levelOf(origin) === 'deny') {
+					out.push(inner.nth(index))
+				}
+			}
+		}
+		return out
+	}
+
+	/**
+	 * A person's page is not scrolled for a picture: what is on screen, or a part of that. A picture
+	 * of the whole page is answered with what is on screen, and says so.
+	 */
+	private async personPicture(
+		tab: Tab,
+		mask: Locator[],
+		ref: string | undefined,
+		fullPage: boolean | undefined,
+	): Promise<Buffer> {
+		if (fullPage === true) {
+			this.notes.push(
+				`Tab ${tab.id} is the person's and is not scrolled: the picture is of what is on screen.`,
+			)
+		}
+		const options = {
+			type: 'png' as const,
+			mask,
+			maskColor: SCREENSHOT_INPUT_MASK_COLOR,
+			// The person may be typing: their caret and the page's styles stay as they are.
+			caret: 'initial' as const,
+		}
+		if (ref === undefined) return tab.page.screenshot(options)
+		const box = await (await this.resolveRef(tab, ref)).boundingBox()
+		const view = await tab.page.evaluate(() => ({
+			width: window.innerWidth,
+			height: window.innerHeight,
+		}))
+		const x = Math.max(0, box?.x ?? 0)
+		const y = Math.max(0, box?.y ?? 0)
+		const width = Math.min(view.width, (box?.x ?? 0) + (box?.width ?? 0)) - x
+		const height = Math.min(view.height, (box?.y ?? 0) + (box?.height ?? 0)) - y
+		if (!box || width < 1 || height < 1) {
+			throw new Error(
+				`That element is not on screen in tab ${tab.id}, which is the person's and is not scrolled. Read it with snapshot or value.`,
+			)
+		}
+		return tab.page.screenshot({ ...options, clip: { x, y, width, height } })
 	}
 
 	/** Locators of the credential fields (password, one-time code) of every frame of the tab. */
@@ -1746,9 +2860,13 @@ export class PlaywrightBrowserHost implements BrowserHost {
 		return out
 	}
 
+	/** Whether what a field holds is kept from the model: more on the pane, where sign-ins are shared. */
+	private hidesValue(tab: Tab, facts: ElementFieldFacts): boolean {
+		return tab.person || this.pane ? isHiddenPersonField(facts) : isCredentialField(facts)
+	}
+
 	/** One element's current value and state, read from the page itself. */
-	private async readValue(ref: string): Promise<BrowserResult> {
-		const tab = await this.activeTab()
+	private async readValue(tab: Tab, ref: string): Promise<BrowserResult> {
 		if (this.pendingDialog?.tab === tab) {
 			throw new Error('A dialog is open; answer it with browser_act dialog before reading a value.')
 		}
@@ -1756,7 +2874,7 @@ export class PlaywrightBrowserHost implements BrowserHost {
 		const facts = await locator.evaluate(fieldFacts)
 		const described = this.currentRefs(tab)?.get(ref)
 		const page = await this.pageInfo(tab)
-		const hidden = isCredentialField(facts)
+		const hidden = this.hidesValue(tab, facts)
 		const read = hidden ? undefined : await locator.evaluate(valueFacts)
 		const value: BrowserValue = {
 			page,
@@ -1772,14 +2890,16 @@ export class PlaywrightBrowserHost implements BrowserHost {
 	}
 
 	private async scroll(
+		tab: Tab,
 		direction: 'up' | 'down' | 'left' | 'right',
 		ref?: string,
 		amount?: number,
 	): Promise<BrowserResult> {
-		const tab = await this.activeTab()
 		const screens = amount ?? 1
 		const vector = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] }[direction]
 		const [dx, dy] = vector as [number, number]
+		// A part of the page that scrolls moves what was under a point of the last screenshot.
+		tab.shot = undefined
 		if (ref !== undefined) {
 			const locator = await this.resolveRef(tab, ref)
 			await locator.evaluate(
@@ -1807,9 +2927,9 @@ export class PlaywrightBrowserHost implements BrowserHost {
 	}
 
 	private async waitFor(
+		tab: Tab,
 		action: Extract<BrowserObserveAction, { action: 'wait_for' }>,
 	): Promise<BrowserResult> {
-		const tab = await this.activeTab()
 		const timeout = Math.min(action.timeMs ?? 30_000, 30_000)
 		if (this.pendingDialog?.tab === tab) {
 			return this.result({ page: await this.pageInfo(tab) })
@@ -1848,6 +2968,8 @@ export class PlaywrightBrowserHost implements BrowserHost {
 	}
 
 	private selectTab(id: string | undefined): void {
+		const selected = id === undefined ? undefined : this.tabs.get(id)
+		if (selected) selected.unseen = false
 		if (this.activeTabId === id) return
 		this.activeTabId = id
 		const tab = id ? this.tabs.get(id) : undefined
@@ -1857,41 +2979,85 @@ export class PlaywrightBrowserHost implements BrowserHost {
 
 	private async tabsCall(
 		action: Extract<BrowserObserveAction, { action: 'tabs' }>,
+		turn: string | undefined,
+		signal: AbortSignal | undefined,
 	): Promise<BrowserResult> {
 		const context = await this.ensureContext()
-		const active = await this.activeTab()
+		if (this.pane) {
+			// Listing the pane opens nothing and attaches nothing.
+			if (action.op === 'list') return this.paneTabList()
+			const persons = [...this.personIds].find(([, id]) => id === action.tab)?.[0]
+			if (action.op !== 'new' && persons !== undefined) {
+				return this.personTabCall(action.op, action.tab as string, turn, signal)
+			}
+		}
+		if (action.op === 'list') {
+			await this.activeTab()
+			return this.result({ tabs: await this.tabList() })
+		}
 		switch (action.op) {
-			case 'list':
-				return this.result({ tabs: await this.tabList() })
 			case 'select': {
 				const tab = this.tabs.get(action.tab ?? '')
 				if (!tab) throw new Error(`There is no tab ${action.tab}. List the tabs to see their ids.`)
 				this.selectTab(tab.id)
 				if (action.show && this.where === 'pane') await this.showInPane(tab)
 				else await tab.page.bringToFront().catch(() => undefined)
+				await this.leadWithOwnTab(turn)
 				return this.result({ page: await this.pageInfo(tab) })
 			}
 			case 'close': {
 				const tab = this.tabs.get(action.tab ?? '')
 				if (!tab) throw new Error(`There is no tab ${action.tab}. List the tabs to see their ids.`)
+				if (this.pane) await this.requireNothingTyped(tab)
 				await this.closeTabPage(tab)
 				this.tabs.delete(tab.id)
-				if (this.activeTabId === tab.id) this.selectTab([...this.tabs.keys()].pop())
-				return this.result({ tabs: await this.tabList() })
+				if (this.activeTabId === tab.id) this.selectTab(this.lastOwnTab())
+				return this.pane ? this.paneTabList() : this.result({ tabs: await this.tabList() })
 			}
 			case 'new': {
 				if (action.url !== undefined && paneReusesTabs(context)) {
-					return this.navigate(active, action.url)
+					const opened = await this.open(await this.activeTab(), action.url)
+					await this.leadWithOwnTab(turn)
+					return opened
 				}
 				const page = await this.openOwnPage(context)
 				const tab = this.adopt(page, false)
 				this.selectTab(tab.id)
 				if (action.url === undefined || action.url === 'about:blank') {
+					await this.leadWithOwnTab(turn)
 					return this.result({ page: await this.pageInfo(tab) })
 				}
-				return this.navigate(tab, action.url)
+				const opened = await this.open(tab, action.url)
+				await this.leadWithOwnTab(turn)
+				return opened
 			}
 		}
+	}
+
+	/** Brings a tab the person opened forward, or closes it as they asked. */
+	private async personTabCall(
+		op: 'select' | 'close',
+		id: string,
+		turn: string | undefined,
+		signal: AbortSignal | undefined,
+	): Promise<BrowserResult> {
+		// Neither gives anything of the page, so no site is asked about.
+		const tab = await this.targetTab(id, turn, () => {})
+		if (op === 'select') {
+			await this.showInPane(tab)
+			this.ownLead = undefined
+			return this.result({ page: await this.pageInfo(tab) })
+		}
+		await this.requireSeen(tab)
+		const state = await this.tabState(tab)
+		await this.requireNothingTyped(tab)
+		await this.beginPersonStep(tab, signal, state?.used)
+		await this.paneCall(tab, PANE_TAB_CLOSE)
+		this.tabs.delete(tab.id)
+		for (const [paneTabId, held] of this.personIds) {
+			if (held === id) this.personIds.delete(paneTabId)
+		}
+		return this.paneTabList()
 	}
 
 	/**
@@ -1931,7 +3097,9 @@ export class PlaywrightBrowserHost implements BrowserHost {
 		const { targetInfo } = await tab.cdp.send('Target.getTargetInfo')
 		const session = await browser.newBrowserCDPSession()
 		try {
-			await session.send('Target.closeTarget', { targetId: targetInfo.targetId })
+			await session.send('Target.closeTarget', {
+				targetId: targetInfo.targetId,
+			})
 		} finally {
 			await session.detach().catch(() => undefined)
 		}
@@ -1940,7 +3108,7 @@ export class PlaywrightBrowserHost implements BrowserHost {
 	private async tabList(): Promise<BrowserTabInfo[]> {
 		const out: BrowserTabInfo[] = []
 		for (const tab of this.tabs.values()) {
-			if (tab.page.isClosed()) continue
+			if (tab.page.isClosed() || tab.person) continue
 			out.push({
 				...(await this.pageInfo(tab)),
 				active: tab.id === this.activeTabId,
@@ -1956,7 +3124,7 @@ export class PlaywrightBrowserHost implements BrowserHost {
 	private async guardField(locator: Probe): Promise<ElementFieldFacts> {
 		const facts = await evaluateOn(locator, fieldFacts)
 		if (isCredentialField(facts)) {
-			throw new Error(
+			throw new BrowserRefusedStepError(
 				'This action targets a password or one-time-code control. Ask the operator to use the browser window. Do the other steps of the task that do not need it, then tell the user which step was left and why.',
 			)
 		}
@@ -1974,7 +3142,11 @@ export class PlaywrightBrowserHost implements BrowserHost {
 			const labelledField = label?.control
 				? {
 						tag: label.control.tagName.toLowerCase(),
-						type: label.control instanceof HTMLInputElement ? label.control.type.toLowerCase() : '',
+						type: label.control.hasAttribute('data-namzu-secret')
+							? 'password'
+							: label.control instanceof HTMLInputElement
+								? label.control.type.toLowerCase()
+								: '',
 						autocomplete: label.control.getAttribute('autocomplete') ?? '',
 						name: label.control.getAttribute('name') ?? '',
 						id: label.control.id,
@@ -1991,7 +3163,11 @@ export class PlaywrightBrowserHost implements BrowserHost {
 						)
 						.map((field) => ({
 							tag: field.tagName.toLowerCase(),
-							type: field instanceof HTMLInputElement ? field.type.toLowerCase() : '',
+							type: field.hasAttribute('data-namzu-secret')
+								? 'password'
+								: field instanceof HTMLInputElement
+									? field.type.toLowerCase()
+									: '',
 							autocomplete: field.getAttribute('autocomplete') ?? '',
 							name: field.getAttribute('name') ?? '',
 							id: field.id,
@@ -2007,7 +3183,7 @@ export class PlaywrightBrowserHost implements BrowserHost {
 			return { isFormButton: button !== null, labelledField, fields }
 		})
 		if (context.labelledField && isCredentialField(context.labelledField)) {
-			throw new Error('This action targets a password or one-time-code control.')
+			throw new BrowserRefusedStepError('This action targets a password or one-time-code control.')
 		}
 		if (!context.fields.some(isCredentialField)) return
 		if (
@@ -2015,10 +3191,285 @@ export class PlaywrightBrowserHost implements BrowserHost {
 			(action === 'press' && (context.isFormButton || /enter|return/i.test(key ?? ''))) ||
 			action === 'type-submit'
 		) {
-			throw new Error(
+			throw new BrowserRefusedStepError(
 				'This action could submit a form containing a password or one-time-code control. Ask the operator to use the browser window. Do the other steps of the task that do not need it, then tell the user which step was left and why.',
 			)
 		}
+	}
+
+	/** Lays the agent's page out at the size asked, and light or dark. Both hold across loads. */
+	private async resize(
+		tab: Tab,
+		action: Extract<BrowserObserveAction, { action: 'resize' }>,
+	): Promise<void> {
+		const { size, colorScheme } = action
+		if (size !== undefined) {
+			const asked = size === 'own' ? undefined : size
+			const phone = asked !== undefined && asked.width < PHONE_BELOW
+			if (this.pane) {
+				// A page in the app's window is sized by the app, which also takes its pictures.
+				await this.paneCall(tab, PANE_VIEWPORT, {
+					size: asked ? { width: asked.width, height: asked.height, mobile: phone } : null,
+				})
+			} else await this.resizeOwn(tab, asked, phone)
+			this.notes.push(
+				asked
+					? `Viewport: emulating ${asked.width}x${asked.height}.`
+					: "Viewport: the browser's own size.",
+			)
+		}
+		if (colorScheme !== undefined) {
+			await tab.page.emulateMedia({ colorScheme })
+			this.notes.push(`Colour scheme: ${colorScheme}.`)
+		}
+		await this.settle(tab)
+	}
+
+	/** The same in a browser this host opened, or one it drives over the protocol. */
+	private async resizeOwn(
+		tab: Tab,
+		size: { readonly width: number; readonly height: number } | undefined,
+		phone: boolean,
+	): Promise<void> {
+		if (tab.ownSize === undefined) tab.ownSize = tab.page.viewportSize()
+		tab.cdp ??= await tab.page.context().newCDPSession(tab.page)
+		if (!size) {
+			// A window with no set size is given back to the window; a set one goes back to its own.
+			if (tab.ownSize) await tab.page.setViewportSize(tab.ownSize)
+			else await tab.cdp.send('Emulation.clearDeviceMetricsOverride')
+			return
+		}
+		if (tab.ownSize)
+			await tab.page.setViewportSize({
+				width: size.width,
+				height: size.height,
+			})
+		if (phone || !tab.ownSize) {
+			await tab.cdp.send('Emulation.setDeviceMetricsOverride', {
+				width: size.width,
+				height: size.height,
+				deviceScaleFactor: 0,
+				mobile: phone,
+			})
+		}
+	}
+
+	private visibleView(tab: Tab): Promise<VisibleView> {
+		return tab.page.evaluate(() => ({
+			width: window.innerWidth,
+			height: window.innerHeight,
+			x: window.scrollX,
+			y: window.scrollY,
+		}))
+	}
+
+	/**
+	 * What is at a point of the latest screenshot, frames and open shadow roots included. Refused
+	 * where the page is no longer as it was in that picture: the point would be on something else.
+	 */
+	private async atPoint(tab: Tab, action: BrowserActAction, point: BrowserPoint): Promise<AtPoint> {
+		const refuse = (why: string) => new BrowserNoEffectError(action.action, why)
+		const shot = tab.shot
+		if (!shot?.view || !shot.picture) {
+			throw refuse(
+				'a point is read off a screenshot of the visible page, and the latest of this tab is not one; take one first',
+			)
+		}
+		const view = await this.visibleView(tab)
+		if (
+			shot.url !== tab.page.url() ||
+			shot.commits !== tab.mainFrameCommits ||
+			shot.view.width !== view.width ||
+			shot.view.height !== view.height ||
+			shot.view.x !== view.x ||
+			shot.view.y !== view.y
+		) {
+			throw refuse('the page has loaded, moved or scrolled since the screenshot; take a new one')
+		}
+		const [px, py] = point
+		if (px >= shot.picture.width || py >= shot.picture.height) {
+			throw refuse(
+				`the point is outside the screenshot, which is ${shot.picture.width}x${shot.picture.height}`,
+			)
+		}
+		// A picture is scaled as much down as across; one the pane cut short still reads by its width.
+		const x = (px * view.width) / shot.picture.width
+		const y = (py * view.width) / shot.picture.width
+		return this.underPoint(tab, action, x, y)
+	}
+
+	/** What is at a place of the visible page, gone into through frames. */
+	private async underPoint(
+		tab: Tab,
+		action: BrowserActAction,
+		x: number,
+		y: number,
+	): Promise<AtPoint> {
+		const refuse = (why: string) => new BrowserNoEffectError(action.action, why)
+		let frame = tab.page.mainFrame()
+		let within: [number, number] = [x, y]
+		for (let depth = 0; depth < FRAME_DEPTH_MAX; depth++) {
+			const found = await frame.evaluateHandle(elementAtPoint, within)
+			const element = found.asElement() as ElementHandle<Element> | null
+			if (!element) break
+			const inner = await element.contentFrame()
+			if (!inner) {
+				const control = (await element.evaluateHandle(controlAround)).asElement()
+				return {
+					element,
+					control: (control ?? element) as ElementHandle,
+					x,
+					y,
+				}
+			}
+			const origin = pageOrigin(inner.url())
+			if (origin.startsWith('http') && this.policy.levelOf(origin) === 'deny') {
+				throw new BrowserSiteDeniedError(origin)
+			}
+			const start = await element.evaluate(frameContentStart)
+			// A frame drawn smaller or larger than its document reads the point in its own pixels.
+			within = [(within[0] - start.x) / start.scaleX, (within[1] - start.y) / start.scaleY]
+			frame = inner
+		}
+		throw refuse('there is nothing at that point to act on')
+	}
+
+	/** Refuses the press where what was checked at the point is no longer what is there. */
+	private async requireSamePoint(
+		tab: Tab,
+		action: BrowserActAction,
+		point: BrowserPoint,
+		was: AtPoint,
+	): Promise<void> {
+		const now = await this.atPoint(tab, action, point)
+		const same = await now.element
+			.evaluate((element, other) => element === other, was.element)
+			.catch(() => false)
+		if (!same) {
+			throw new BrowserNoEffectError(
+				action.action,
+				'what is at that point changed before the press; take a new screenshot',
+			)
+		}
+	}
+
+	/** The checks of a press on what a point is on; a right click sends and follows nothing. */
+	private async guardPoint(tab: Tab, action: BrowserActAction, at: AtPoint): Promise<void> {
+		await this.guardField(at.element)
+		await this.guardField(at.control)
+		if (action.action === 'click' && action.button === 'right') return
+		await this.guardCredentialForm(at.control, 'click')
+		await this.requireSaid(action, at.control, 'click')
+		await this.requireStays(tab, action, at.control)
+	}
+
+	private async dragEnd(
+		tab: Tab,
+		action: BrowserActAction,
+		ref: string | undefined,
+		point: BrowserPoint | undefined,
+	): Promise<DragEnd> {
+		if (point) {
+			const at = await this.atPoint(tab, action, point)
+			return { probe: at.element, at }
+		}
+		const locator = await this.resolveRef(tab, ref ?? '')
+		return { probe: locator, locator }
+	}
+
+	/**
+	 * The checks of a drag. Neither end may be a password or code field, and a press released inside
+	 * the control it began on is a click on it, held to what a click is held to.
+	 */
+	private async guardDrag(
+		tab: Tab,
+		action: BrowserActAction,
+		from: DragEnd,
+		to: DragEnd,
+	): Promise<void> {
+		const pressed = await this.dragHit(tab, action, from)
+		const released = await this.dragHit(tab, action, to)
+		for (const end of [from, to, pressed, released]) {
+			this.requireNotPersons(tab, await this.guardField(end.probe))
+			if (end.at) this.requireNotPersons(tab, await this.guardField(end.at.control))
+		}
+		const control = await this.dragClicks(pressed, released)
+		if (!control) return
+		await this.guardCredentialForm(control, 'click')
+		await this.requireSaid(action, control, 'click')
+		await this.requireStays(tab, action, control)
+	}
+
+	/** A drag's end as the pointer meets it: what is on top in the middle of an element named by ref. */
+	private async dragHit(tab: Tab, action: BrowserActAction, end: DragEnd): Promise<DragEnd> {
+		if (!end.locator) return end
+		const spot = await this.dragSpot(tab, action, end).catch(() => undefined)
+		if (!spot) return end
+		const at = await this.underPoint(tab, action, spot.x, spot.y).catch((error) => {
+			if (error instanceof BrowserSiteDeniedError) throw error
+			return undefined
+		})
+		return at ? { probe: at.element, at } : end
+	}
+
+	/** The control a drag is also a click on: the one that holds both of its ends. */
+	private async dragClicks(from: DragEnd, to: DragEnd): Promise<ElementHandle | undefined> {
+		const handle = async (end: DragEnd) =>
+			(end.locator ? await end.locator.elementHandle() : end.probe) as ElementHandle<Element>
+		const start = await handle(from)
+		const release = await handle(to)
+		// Ends in two frames hold no element between them, and the comparison cannot be made there.
+		const both = await start
+			.evaluateHandle(holdsBoth, release)
+			.then((found) => found.asElement() as ElementHandle<Element> | null)
+			.catch(() => null)
+		if (!both) return undefined
+		return (await both.evaluateHandle(controlAround)).asElement() as ElementHandle
+	}
+
+	/** Where a drag is released, and what it sends where it is a click on a form's control. */
+	private async dragSubmission(
+		tab: Tab,
+		action: Extract<BrowserActAction, { action: 'drag' }>,
+	): Promise<{ whole: string; rest: string }> {
+		const from = await this.dragEnd(tab, action, action.ref, action.coordinate)
+		const to = await this.dragEnd(tab, action, action.toRef, action.toCoordinate)
+		const control = await this.dragClicks(
+			await this.dragHit(tab, action, from),
+			await this.dragHit(tab, action, to),
+		)
+		const release = JSON.stringify(await evaluateOn(to.probe, controlFacts))
+		const digest = async (but: boolean) =>
+			createHash('sha256')
+				.update(release)
+				.update(control ? await (control as ElementHandle).evaluate(submissionState, but) : '')
+				.digest('hex')
+		return { whole: await digest(false), rest: await digest(true) }
+	}
+
+	/** Escape cancels a drag the driver holds, so nothing is dropped where it stopped. */
+	private async cancelDrag(tab: Tab): Promise<void> {
+		await tab.page.keyboard.press('Escape').catch(() => undefined)
+	}
+
+	/** Where on screen a drag's end is, for one made with the pointer; nothing is scrolled. */
+	private async dragSpot(
+		tab: Tab,
+		action: BrowserActAction,
+		end: DragEnd,
+	): Promise<{ x: number; y: number }> {
+		if (end.at) return end.at
+		const box = await (end.locator as Locator).boundingBox()
+		const view = await this.visibleView(tab)
+		const x = box ? box.x + box.width / 2 : -1
+		const y = box ? box.y + box.height / 2 : -1
+		if (x < 0 || y < 0 || x >= view.width || y >= view.height) {
+			throw new BrowserNoEffectError(
+				action.action,
+				'a drag needs both of its ends on screen at once; scroll, take a new snapshot and try again',
+			)
+		}
+		return { x, y }
 	}
 
 	/** What the action did, from the tree before and the tree now. */
@@ -2049,7 +3500,11 @@ export class PlaywrightBrowserHost implements BrowserHost {
 				urlNow: tab.page.url(),
 				tabsBefore,
 				tabsNow: this.tabs.size,
-				settle: { quiet: settled.quiet, waitedMs: settled.waitedMs, capMs: settled.capMs },
+				settle: {
+					quiet: settled.quiet,
+					waitedMs: settled.waitedMs,
+					capMs: settled.capMs,
+				},
 				...(sent ? { sent: sent.list, sentCount: sent.count } : {}),
 			},
 			EFFECT_LINES_SHOWN,
@@ -2073,9 +3528,156 @@ export class PlaywrightBrowserHost implements BrowserHost {
 		return live
 	}
 
-	private async runAct(action: BrowserActAction): Promise<BrowserResult> {
-		const tab = await this.activeTab()
-		await this.settle(tab, { quietMs: PRE_ACT_QUIET_MS, capMs: PRE_ACT_CAP_MS })
+	/** An act reaches the person's tab only where the call names the site it is listed at. */
+	private requireActOn(action: BrowserActAction, id: string, listed: string): void {
+		const named = canonicalizeBrowserOrigin(action.origin)
+		if (listed !== '' && this.policy.levelOf(listed) === 'deny') {
+			throw new BrowserSiteDeniedError(listed)
+		}
+		if (!named.ok || named.origin !== listed) {
+			throw new BrowserNoEffectError(
+				action.action,
+				`tab ${id}${action.tab === undefined ? ', the one in front now,' : ''} is at ${listed || 'no web page'}, not ${action.origin}; read it before changing it`,
+			)
+		}
+	}
+
+	/** An act let through without a question must still be of a page that needs none. */
+	private requireStillActable(tab: Tab, action: BrowserActAction): void {
+		if (!this.unaskedActs.has(`${action.tab ?? ''} ${action.origin}`)) return
+		if (this.granted(tab, action.origin)) return
+		throw new BrowserNoEffectError(
+			action.action,
+			`the page in tab ${tab.id} has not been allowed since it loaded; call again with tab "${tab.id}"`,
+		)
+	}
+
+	/** Refuses an act on a page that is no longer the one the model read. */
+	private requireUnchangedSinceRead(tab: Tab, action: BrowserActAction, state: PaneTabState): void {
+		const why = state.loading
+			? 'the page is still loading; wait for it and read it again'
+			: this.movedSinceRead(tab, state)
+		if (why) throw new BrowserNoEffectError(action.action, why)
+	}
+
+	private movedSinceRead(tab: Tab, state: PaneTabState): string | undefined {
+		return tab.readUse !== undefined && state.used !== tab.readUse
+			? 'the person pressed or typed on this tab since it was last read; read it again'
+			: tab.person && tab.readCommits !== undefined && tab.mainFrameCommits !== tab.readCommits
+				? 'the page loaded again or moved since it was last read; read it again'
+				: undefined
+	}
+
+	/**
+	 * A press that sends a form says what it is for, so the person is asked first. It is refused
+	 * here, on the control it would land on, when it does not.
+	 */
+	private async requireSaid(
+		action: BrowserActAction,
+		target: Probe,
+		how: 'click' | 'key',
+	): Promise<void> {
+		if (!this.pane || action.effect !== undefined) return
+		const sends =
+			'asElement' in target
+				? await (target as ElementHandle).evaluate(sendsForm, how)
+				: await (target as Locator).evaluate(sendsForm, how)
+		if (!sends) return
+		throw new BrowserNoEffectError(
+			action.action,
+			'it sends a form, which the person confirms first: call again with effect "send", or "delete" or "pay" where that is what it does, and they are asked',
+		)
+	}
+
+	/** A card number or a field drawn as dots on the person's page is theirs to fill. */
+	private requireNotPersons(tab: Tab, facts: ElementFieldFacts): void {
+		if (tab.person && isHiddenPersonField(facts)) {
+			throw new BrowserRefusedStepError(
+				"This field takes payment or other hidden details on the person's page, so they fill it in themselves. Nothing was typed.",
+			)
+		}
+	}
+
+	/** Why an act failed, told with what the person did meanwhile. */
+	private async actFailure(
+		tab: Tab,
+		action: BrowserActAction,
+		error: unknown,
+		used: number | undefined,
+	): Promise<unknown> {
+		if (!this.pane) return error
+		const unknown = error instanceof BrowserOutcomeUnknownError
+		if (tab.page.isClosed()) {
+			const why = `the tab was closed while it was worked on.${await this.otherTabs()}`
+			return unknown
+				? new BrowserOutcomeUnknownError(action.action, why)
+				: new BrowserNoEffectError(action.action, why)
+		}
+		if (unknown) tab.unsettled = true
+		const state = await this.tabState(tab)
+		if (unknown && used !== undefined && state && state.used !== used) {
+			return new BrowserOutcomeUnknownError(
+				action.action,
+				'the person pressed or typed on the tab meanwhile, so it stopped partway',
+			)
+		}
+		return error
+	}
+
+	/** Starts an act the app marks and holds to the person's use of the tab as it is now. */
+	private async beginAct(tab: Tab, action: BrowserActAction, used?: number): Promise<void> {
+		if (!this.pane) return
+		const begun = await this.paneCall<{ stale?: boolean }>(
+			tab,
+			PANE_ACT,
+			used === undefined ? {} : { used },
+		)
+		if (begun?.stale) {
+			throw new BrowserNoEffectError(
+				action.action,
+				'the person pressed or typed on this tab since it was last read; read it again',
+			)
+		}
+		tab.acting = true
+		// The call was let act on the person's page, so a window its press opens at that site may
+		// load as one of Namzu's own. A pointer resting on something presses nothing.
+		this.pressedOn = tab.person && action.action !== 'hover' ? originOf(tab.page.url()) : undefined
+	}
+
+	private async endAct(tab: Tab): Promise<void> {
+		if (!this.pane || !tab.acting) return
+		tab.acting = false
+		this.pressedOn = undefined
+		this.noteEvents(await this.paneCall<PaneActEvents>(tab, PANE_ACT_END).catch(() => undefined))
+	}
+
+	/** The person may have answered a dialog an act opened: it is on their screen too. */
+	private async forgetAnsweredDialog(tab: Tab): Promise<void> {
+		if (this.pendingDialog?.tab !== tab) return
+		const state = await this.tabState(tab)
+		if (state?.dialog !== false) return
+		this.pendingDialog = undefined
+		this.notes.push('The person has answered the dialog that was open.')
+	}
+
+	private async runAct(
+		action: BrowserActAction,
+		turn: string | undefined,
+		call: ActCall,
+	): Promise<BrowserResult> {
+		const tab = await this.targetTab(action.tab, turn, (id, origin) =>
+			this.requireActOn(action, id, origin),
+		)
+		call.tab = tab
+		if (tab.unsettled) {
+			throw new BrowserRefusedStepError(UNSETTLED_REFUSAL)
+		}
+		// The person's tab stays where it is in the pane; only the agent's own becomes its own.
+		if (!tab.person) this.selectTab(tab.id)
+		await this.settle(tab, {
+			quietMs: PRE_ACT_QUIET_MS,
+			capMs: PRE_ACT_CAP_MS,
+		})
 		const live = this.requireOrigin(tab, action.origin)
 		if (!this.policy.canAct(live)) {
 			throw new BrowserSiteDeniedError(
@@ -2083,21 +3685,35 @@ export class PlaywrightBrowserHost implements BrowserHost {
 				`${live} may be read but not changed under the site rules.`,
 			)
 		}
-		if (action.action === 'dialog') return this.answerDialog(tab, action)
+		const state = await this.tabState(tab)
+		this.requireNotTakenBack(tab)
+		this.requireStillActable(tab, action)
+		await this.forgetAnsweredDialog(tab)
+		const asked = await this.requireAsAsked(tab, action)
+		if (action.action === 'dialog') return this.answerDialog(tab, action, call)
 		if (this.pendingDialog?.tab === tab) {
 			throw new Error(
 				'A dialog is open on this tab; answer it with browser_act dialog first (accept or dismiss).',
 			)
 		}
+		if (state) this.requireUnchangedSinceRead(tab, action, state)
 		const urlBefore = tab.page.url()
 		const commitsBefore = tab.mainFrameCommits
 		const tabsBefore = this.tabs.size
 		const refs =
 			action.action === 'fill_form'
 				? action.fields.map((field) => field.ref)
-				: action.ref === undefined
-					? []
-					: [action.ref]
+				: (action.action === 'drag' ? [action.ref, action.toRef] : [action.ref]).filter(
+						(ref): ref is string => ref !== undefined,
+					)
+		// An act with no tab named is for the page that was shown: another brought forward since is
+		// another page, whatever the act names it by.
+		if (this.pane && action.tab === undefined && this.lastReadTab !== tab.id) {
+			throw new BrowserNoEffectError(
+				action.action,
+				`tab ${tab.id} is the one in front now, and it has not been read; read it first`,
+			)
+		}
 		const baseline = await this.readTree(tab).catch(() => undefined)
 		this.requireOrigin(tab, action.origin)
 		const fresh = baseline?.whole.refs ?? new Map()
@@ -2108,15 +3724,21 @@ export class PlaywrightBrowserHost implements BrowserHost {
 		const sent: NonNullable<Tab['sent']> = { count: 0, list: [] }
 		tab.sent = sent
 		const beforeDispatch = () => {
+			if (call.signal?.aborted) throw new BrowserNoEffectError(action.action, 'it was stopped')
 			this.requireOrigin(tab, action.origin)
 			for (const ref of refs) this.requireRef(tab, ref, fresh)
 			if (tab.page.url() !== urlBefore || tab.mainFrameCommits !== commitsBefore) {
 				throw new BrowserNoEffectError(action.action, 'the page moved before the action')
 			}
 		}
+		const stop = () => void this.paneCall(tab, PANE_ACT_STOP).catch(() => undefined)
+		let replaced = false
 		try {
+			await this.beginAct(tab, action, state?.used)
+			if (this.pane) call.signal?.addEventListener('abort', stop, { once: true })
 			beforeDispatch()
-			await this.perform(tab, action, beforeDispatch)
+			await this.perform(tab, action, beforeDispatch, call, state?.used, asked)
+			call.acted = true
 			if (this.pendingDialog?.tab !== tab) {
 				settled = await this.untilDialog(tab, () => this.settle(tab)).catch((error) => {
 					if (this.pendingDialog?.tab !== tab) throw error
@@ -2125,16 +3747,35 @@ export class PlaywrightBrowserHost implements BrowserHost {
 			}
 		} catch (error) {
 			await this.finishDocumentResponseChange(tab, checkpoint).catch(() => undefined)
-			throw error
+			throw await this.actFailure(tab, action, error, state?.used)
 		} finally {
 			tab.sent = undefined
+			call.signal?.removeEventListener('abort', stop)
+			await this.endAct(tab)
 		}
+		if (this.pendingDialog?.tab === tab) this.pendingDialog.carded = action.effect !== undefined
 		this.checkLanding(tab)
 		while (this.blanking.size > 0) await Promise.all([...this.blanking])
 		await this.finishDocumentResponseChange(tab, checkpoint)
+		if (this.pane && tab.person && this.pendingDialog?.tab !== tab) {
+			const loader = await this.loaderId(tab)
+			replaced = loader === undefined || loader !== checkpoint.loaderId
+		}
 		const dispatch = {
 			dispatched: true as const,
 			navigationCommitted: tab.mainFrameCommits !== commitsBefore,
+		}
+		if (this.pane) {
+			// A press that said what it was for was asked about on its own, which allows no more.
+			// The grant names the document acted on: a page this press loads is asked about again.
+			if (action.effect === undefined && !replaced && originOf(tab.page.url()) === live) {
+				tab.grant = { commits: commitsBefore, origin: live }
+			}
+			if (state) {
+				tab.readUse = state.used
+				tab.readCommits = tab.mainFrameCommits
+				this.lastReadTab = tab.id
+			}
 		}
 		const dialog = this.pendingDialog
 		if (dialog?.tab === tab) {
@@ -2150,11 +3791,20 @@ export class PlaywrightBrowserHost implements BrowserHost {
 						addedLines: [],
 						removedLines: [],
 					},
-					...(action.snapshot
+					...(action.snapshot && !tab.person
 						? { snapshot: await this.takeSnapshot(tab) }
 						: { page: await this.pageInfo(tab) }),
 				})
 			}
+		}
+		if (tab.person && !this.mayShow(tab, replaced)) {
+			return this.withheld(tab, {
+				...dispatch,
+				added: 0,
+				removed: 0,
+				addedLines: [],
+				removedLines: [],
+			})
 		}
 		await this.checkHuman(tab)
 		const after = this.tabs.get(tab.id) ?? tab
@@ -2170,9 +3820,21 @@ export class PlaywrightBrowserHost implements BrowserHost {
 				!action.snapshot,
 			))
 		const effect = {
-			...(observed ?? { added: 0, removed: 0, addedLines: [], removedLines: [] }),
+			...(observed ?? {
+				added: 0,
+				removed: 0,
+				addedLines: [],
+				removedLines: [],
+			}),
 			...dispatch,
 			...(settled ? { settle: settled } : {}),
+		}
+		// The person's addresses are printed without their secrets.
+		if (after.person && 'urlChanged' in effect && effect.urlChanged) {
+			effect.urlChanged = {
+				from: blankedAddress(effect.urlChanged.from),
+				to: blankedAddress(effect.urlChanged.to),
+			}
 		}
 		if (action.snapshot) {
 			return this.result({
@@ -2186,6 +3848,7 @@ export class PlaywrightBrowserHost implements BrowserHost {
 	private async answerDialog(
 		tab: Tab,
 		action: Extract<BrowserActAction, { action: 'dialog' }>,
+		call: ActCall,
 	): Promise<BrowserResult> {
 		const pending = this.pendingDialog
 		if (!pending || pending.tab !== tab) throw new Error('No dialog is open on this tab.')
@@ -2206,6 +3869,21 @@ export class PlaywrightBrowserHost implements BrowserHost {
 				'This prompt asks for a password, passcode or one-time code. Nothing was typed and the dialog is still open: credentials are only entered by the user, in the browser window. Dismiss it, or accept it without promptText.',
 			)
 		}
+		if (
+			this.pane &&
+			action.accept &&
+			(dialogType === 'confirm' || dialogType === 'prompt') &&
+			!pending.carded &&
+			action.effect === undefined
+		) {
+			throw new BrowserNoEffectError(
+				'dialog',
+				'accepting it may send, delete or pay for something, which the person confirms first: call again with effect "send", "delete" or "pay", and they are asked. The dialog is still open',
+			)
+		}
+		// The document the dialog stands on, read before the press: the page cannot be asked now.
+		const before = pending.checkpoint?.loaderId
+		await this.beginAct(tab, action)
 		this.pendingDialog = undefined
 		const checkpoint = pending.checkpoint ?? {
 			previous: this.documentResponse(tab),
@@ -2214,21 +3892,34 @@ export class PlaywrightBrowserHost implements BrowserHost {
 		}
 		this.clearDocumentResponse(tab)
 		try {
-			if (action.accept) await pending.dialog.accept(action.promptText)
-			else await pending.dialog.dismiss()
-		} catch (error) {
-			this.setDocumentResponse(tab, checkpoint.previous)
-			throw new BrowserOutcomeUnknownError('dialog', error)
+			if (call.signal?.aborted) {
+				this.pendingDialog = pending
+				throw new BrowserNoEffectError('dialog', 'it was stopped')
+			}
+			call.sent = true
+			try {
+				if (action.accept) await pending.dialog.accept(action.promptText)
+				else await pending.dialog.dismiss()
+			} catch (error) {
+				this.setDocumentResponse(tab, checkpoint.previous)
+				throw new BrowserOutcomeUnknownError('dialog', error)
+			}
+			call.acted = true
+			this.notes.unshift(
+				action.accept
+					? `The dialog was accepted${dialogType === 'prompt' ? (action.promptText ? ' with the text given' : ' with an empty answer') : ''}.`
+					: 'The dialog was dismissed.',
+			)
+			await this.settle(tab)
+		} finally {
+			await this.endAct(tab)
 		}
-		this.notes.unshift(
-			action.accept
-				? `The dialog was accepted${dialogType === 'prompt' ? (action.promptText ? ' with the text given' : ' with an empty answer') : ''}.`
-				: 'The dialog was dismissed.',
-		)
-		await this.settle(tab)
 		this.checkLanding(tab)
 		while (this.blanking.size > 0) await Promise.all([...this.blanking])
 		await this.finishDocumentResponseChange(tab, checkpoint)
+		if (tab.person && !this.mayShow(tab, before !== (await this.loaderId(tab)))) {
+			return this.withheld(tab)
+		}
 		await this.checkHuman(tab)
 		if (action.snapshot) return this.result({ snapshot: await this.takeSnapshot(tab) })
 		return this.result({ page: await this.pageInfo(tab) })
@@ -2243,24 +3934,99 @@ export class PlaywrightBrowserHost implements BrowserHost {
 		tab: Tab,
 		action: BrowserActAction,
 		beforeDispatch: () => void,
+		call: ActCall,
+		used: number | undefined,
+		asked?: Asked,
 	): Promise<void> {
 		const dispatch = (run: (begun: () => void) => Promise<unknown>) => {
 			beforeDispatch()
 			if (this.pendingDialog?.tab === tab) {
 				throw new BrowserNoEffectError(action.action, 'a dialog opened before the action')
 			}
+			call.sent = true
 			return this.unknownOnFailure(tab, action.action, run)
 		}
 		switch (action.action) {
 			case 'click': {
+				const button = action.button === 'right' ? ({ button: 'right' } as const) : {}
+				if (action.coordinate) {
+					const at = await this.atPoint(tab, action, action.coordinate)
+					await this.guardPoint(tab, action, at)
+					// The pointer goes there first: what a page shows only under it is there to be checked.
+					await this.noEffectOnFailure('click', () => tab.page.mouse.move(at.x, at.y))
+					await this.requireSamePoint(tab, action, action.coordinate, at)
+					await dispatch(() =>
+						tab.page.mouse.click(at.x, at.y, {
+							...button,
+							clickCount: action.doubleClick ? 2 : 1,
+						}),
+					)
+					return
+				}
 				const target = await this.reach(tab, action)
 				await this.guardField(target.locator)
-				await this.guardCredentialForm(target.locator, 'click')
-				const at = target.position ? { position: target.position } : {}
+				if (action.button !== 'right') {
+					await this.guardCredentialForm(target.locator, 'click')
+					await this.requireSaid(action, target.locator, 'click')
+					await this.requireStays(tab, action, target.locator)
+				}
+				const at = {
+					...button,
+					...(target.position ? { position: target.position } : {}),
+				}
 				await this.noEffectOnFailure('click', () => target.locator.click({ trial: true, ...at }))
 				await dispatch(() =>
 					action.doubleClick ? target.locator.dblclick(at) : target.locator.click(at),
 				)
+				return
+			}
+			case 'drag': {
+				const from = await this.dragEnd(tab, action, action.ref, action.coordinate)
+				const to = await this.dragEnd(tab, action, action.toRef, action.toCoordinate)
+				// An end named by ref is brought on screen and must be what the pointer reaches there. The
+				// pressed end comes last, so it is the one surely in view at the press.
+				for (const dragged of [to, from]) {
+					const named = dragged.locator
+					if (named) await this.noEffectOnFailure('drag', () => named.hover({ trial: true }))
+				}
+				await this.guardDrag(tab, action, from, to)
+				const start = await this.dragSpot(tab, action, from)
+				const end = await this.dragSpot(tab, action, to)
+				// The pointer goes there first: what a page shows only under it is there to be checked.
+				await this.noEffectOnFailure('drag', () => tab.page.mouse.move(start.x, start.y))
+				if (action.coordinate && from.at) {
+					await this.requireSamePoint(tab, action, action.coordinate, from.at)
+				}
+				if (action.toCoordinate && to.at) {
+					await this.requireSamePoint(tab, action, action.toCoordinate, to.at)
+				}
+				await dispatch(async (begun) => {
+					const { mouse } = tab.page
+					let released = false
+					let pressed = false
+					try {
+						// Inside: the driver counts the button as held even where the press is refused.
+						await mouse.down()
+						pressed = true
+						begun()
+						for (let step = 1; step <= DRAG_STEPS; step++) {
+							if (call.signal?.aborted) throw new Error('it was stopped')
+							await mouse.move(
+								start.x + ((end.x - start.x) * step) / DRAG_STEPS,
+								start.y + ((end.y - start.y) * step) / DRAG_STEPS,
+							)
+						}
+						if (call.signal?.aborted) throw new Error('it was stopped')
+						await mouse.up()
+						released = true
+					} finally {
+						// The button is never left held. A drag that did not end is called off first.
+						if (!released) {
+							if (pressed) await this.cancelDrag(tab)
+							await mouse.up().catch(() => undefined)
+						}
+					}
+				})
 				return
 			}
 			case 'hover': {
@@ -2273,9 +4039,15 @@ export class PlaywrightBrowserHost implements BrowserHost {
 			}
 			case 'type': {
 				const locator = await this.resolveRef(tab, action.ref)
-				await this.guardField(locator)
-				if (action.submit) await this.guardCredentialForm(locator, 'type-submit')
+				this.requireNotPersons(tab, await this.guardField(locator))
+				const text = await this.typable(locator, action.text)
+				if (action.submit) {
+					await this.guardCredentialForm(locator, 'type-submit')
+					await this.requireSaid(action, locator, 'key')
+					await this.requireStays(tab, action, locator, true)
+				}
 				await this.noEffectOnFailure('type', () => locator.click({ trial: true }))
+				let changed = false
 				await dispatch(async (begun) => {
 					if (action.keys) {
 						await locator.focus()
@@ -2283,17 +4055,31 @@ export class PlaywrightBrowserHost implements BrowserHost {
 						begun()
 						if (action.append) await locator.press('Control+End')
 						else await locator.fill('')
-						await locator.pressSequentially(action.text, { delay: KEY_DELAY_MS })
+						if (this.pane) await this.typeKeys(tab, locator, text)
+						else await locator.pressSequentially(text, { delay: KEY_DELAY_MS })
 					} else if (action.append) {
 						const held = await locator
 							.inputValue()
 							.catch(() => locator.evaluate((el) => el.textContent ?? ''))
-						await locator.fill(held + action.text)
+						await locator.fill(held + text)
 					} else {
-						await locator.fill(action.text)
+						await locator.fill(text)
 					}
-					if (action.submit) await locator.press('Enter')
+					if (action.submit) {
+						// Writing can change what the rest of the form holds, such as a total.
+						if (asked && asked.rest !== (await this.submission(tab, action)).rest) {
+							changed = true
+							return
+						}
+						begun()
+						await locator.press('Enter')
+					}
 				})
+				if (changed) {
+					throw new BrowserRefusedStepError(
+						'The text was typed but not sent: what the form would send changed since the person was asked. Read the page again.',
+					)
+				}
 				return
 			}
 			case 'fill_form': {
@@ -2305,19 +4091,58 @@ export class PlaywrightBrowserHost implements BrowserHost {
 				for (const field of action.fields) {
 					const locator = await this.resolveRef(tab, field.ref)
 					const facts = await this.guardField(locator)
+					this.requireNotPersons(tab, facts)
 					if (facts.kind === 'file') {
 						throw new Error(`${field.ref} is a file input; use browser_act upload for it.`)
 					}
-					plan.push({ locator, facts, value: field.value })
+					const value =
+						facts.kind === 'select' ? field.value : await this.typable(locator, field.value)
+					plan.push({ locator, facts, value })
 				}
-				await dispatch(async () => {
-					for (const step of plan) {
+				await dispatch(async (begun) => {
+					for (const [index, step] of plan.entries()) {
+						// One field written: a later failure is no longer one that did nothing.
+						if (index > 0) begun()
+						// Over a pane the person may take the form up again between two fields.
+						const state = used === undefined ? undefined : await this.tabState(tab)
+						if (call.signal?.aborted || (state && state.used !== used)) {
+							const filled = action.fields.slice(0, index).map((field) => field.ref)
+							const left = action.fields.slice(index).map((field) => field.ref)
+							throw new Error(
+								`${call.signal?.aborted ? 'it was stopped' : 'the person used the page'}; filled: ${filled.join(', ') || 'none'}; not filled: ${left.join(', ')}`,
+							)
+						}
+						// An earlier field may have changed what this one is.
+						this.requireNotPersons(tab, await this.guardField(step.locator))
 						if (step.facts.kind === 'checkbox' || step.facts.kind === 'radio') {
 							await step.locator.setChecked(step.value === 'true')
+						} else if (step.facts.kind === 'select' && this.pane) {
+							await this.awaitOptions(tab, step.locator, [step.value])
+							const before = await step.locator.evaluate(selectionOf)
+							const now = used === undefined ? undefined : await this.tabState(tab)
+							if (now && now.used !== used) throw new Error('the person used the page')
+							const wanted = { values: [step.value], before }
+							let outcome = await step.locator.evaluate(chooseOptions, {
+								...wanted,
+								labelsOnly: true,
+							})
+							if (outcome === 'missing') {
+								outcome = await step.locator.evaluate(chooseOptions, {
+									...wanted,
+									labelsOnly: false,
+								})
+							}
+							if (outcome !== 'chosen') {
+								throw new Error(
+									`${action.fields[index]?.ref} was not filled: ${CHOICE_LEFT[outcome]}`,
+								)
+							}
 						} else if (step.facts.kind === 'select') {
-							await step.locator
-								.selectOption([{ label: step.value }])
-								.catch(() => step.locator.selectOption(step.value))
+							await step.locator.selectOption([{ label: step.value }]).catch(async (error) => {
+								const now = used === undefined ? undefined : await this.tabState(tab)
+								if (call.signal?.aborted || (now && now.used !== used)) throw error
+								return step.locator.selectOption(step.value)
+							})
 						} else {
 							await step.locator.fill(step.value)
 						}
@@ -2327,14 +4152,47 @@ export class PlaywrightBrowserHost implements BrowserHost {
 			}
 			case 'select': {
 				const locator = await this.resolveRef(tab, action.ref)
-				await dispatch(() => locator.selectOption([...action.values]))
+				if (!this.pane) {
+					await dispatch(() => locator.selectOption([...action.values]))
+					return
+				}
+				this.requireNotPersons(tab, await locator.evaluate(fieldFacts))
+				await this.awaitOptions(tab, locator, [...action.values])
+				// On the person's page the choice is made only while the list shows what it showed, so
+				// what they pick meanwhile is not written over.
+				const before = await locator.evaluate(selectionOf)
+				const state = used === undefined ? undefined : await this.tabState(tab)
+				if (state && state.used !== used) {
+					throw new BrowserNoEffectError('select', 'the person used the page; read it again')
+				}
+				let outcome: ReturnType<typeof chooseOptions> = 'chosen'
+				await dispatch(async () => {
+					outcome = await locator.evaluate(chooseOptions, {
+						values: [...action.values],
+						labelsOnly: false,
+						before,
+					})
+				})
+				if (outcome !== 'chosen') {
+					throw new BrowserNoEffectError('select', CHOICE_LEFT[outcome])
+				}
 				return
 			}
 			case 'press': {
 				if (action.ref !== undefined) {
 					const locator = await this.resolveRef(tab, action.ref)
-					await this.guardField(locator)
+					this.requireNotPersons(tab, await this.guardField(locator))
 					await this.guardCredentialForm(locator, 'press', action.key)
+					const sending = sendingKey(action.key)
+					if (sending) await this.requireSaid(action, locator, sending)
+					if (sending) await this.requireStays(tab, action, locator, sending === 'key')
+					if (this.pane) {
+						// A control that takes no focus leaves the key to whatever holds it.
+						await locator.focus()
+						if (!(await this.holdsFocus(locator))) {
+							await this.guardFocus(tab, action.key as NamedKey, action)
+						}
+					}
 					await dispatch(() => locator.press(action.key))
 					return
 				}
@@ -2344,7 +4202,7 @@ export class PlaywrightBrowserHost implements BrowserHost {
 						`Without a ref, press takes only ${NAMED_KEYS.join(', ')}. Any other key goes to a specific control: give its ref.`,
 					)
 				}
-				await this.guardFocus(tab, key)
+				await this.guardFocus(tab, key, action)
 				await dispatch(() => tab.page.keyboard.press(key))
 				return
 			}
@@ -2358,10 +4216,10 @@ export class PlaywrightBrowserHost implements BrowserHost {
 				}
 				await this.guardCredentialForm(locator, 'click')
 				await locator.click({ trial: true })
-				await dispatch(async () => {
+				await dispatch(async (begun) => {
 					const [chooser] = await Promise.all([
 						tab.page.waitForEvent('filechooser'),
-						locator.click(),
+						locator.click().then(begun),
 					])
 					await chooser.setFiles(action.path)
 				})
@@ -2369,6 +4227,14 @@ export class PlaywrightBrowserHost implements BrowserHost {
 			}
 			case 'dialog':
 				return
+		}
+	}
+
+	/** Waits a little for a list the page is still filling to offer what is to be chosen. */
+	private async awaitOptions(tab: Tab, list: Locator, values: string[]): Promise<void> {
+		for (let waited = 0; waited < OPTIONS_WAIT_MS; waited += OPTIONS_POLL_MS) {
+			if ((await list.evaluate(offersOptions, values)) !== false) return
+			await tab.page.waitForTimeout(OPTIONS_POLL_MS)
 		}
 	}
 
@@ -2441,7 +4307,7 @@ export class PlaywrightBrowserHost implements BrowserHost {
 	 * whichever one holds the focus and a stale focus in another frame is
 	 * still a reason to be careful.
 	 */
-	private async guardFocus(tab: Tab, key: NamedKey): Promise<void> {
+	private async guardFocus(tab: Tab, key: NamedKey, action: BrowserActAction): Promise<void> {
 		for (const frame of tab.page.frames()) {
 			const handle = await frame.evaluateHandle(deepFocus).catch(() => undefined)
 			const element = handle?.asElement() ?? null
@@ -2451,8 +4317,11 @@ export class PlaywrightBrowserHost implements BrowserHost {
 					`The focus is on a component whose inside cannot be read, so ${key} could reach a password or code field. Use browser_act with the ref of a specific control.`,
 				)
 			}
-			await this.guardField(element)
+			this.requireNotPersons(tab, await this.guardField(element))
 			await this.guardCredentialForm(element, 'press', key)
+			const sending = sendingKey(key)
+			if (sending) await this.requireSaid(action, element, sending)
+			if (sending) await this.requireStays(tab, action, element, sending === 'key')
 		}
 	}
 
@@ -2465,6 +4334,43 @@ export class PlaywrightBrowserHost implements BrowserHost {
 			await run()
 		} catch (error) {
 			throw new BrowserNoEffectError(action, noEffectReason(error))
+		}
+	}
+
+	/**
+	 * The text as a field of a pane's page takes it. A single-line field holds no line break, and one
+	 * written into it sends its form as Enter does.
+	 */
+	private async typable(locator: Locator, text: string): Promise<string> {
+		if (!this.pane || !/[\r\n]/.test(text)) return text
+		const single = await locator.evaluate((element) => element.tagName === 'INPUT')
+		return single ? text.replace(/[\r\n]+/g, '') : text
+	}
+
+	/** Whether what is typed now goes into this control. */
+	private holdsFocus(locator: Locator): Promise<boolean> {
+		return locator.evaluate((element) => {
+			const active = (element.getRootNode() as Document | ShadowRoot).activeElement
+			if (active === element) return true
+			const editing = active as HTMLElement | null
+			return (
+				editing?.isContentEditable === true &&
+				(editing.contains(element) || element.contains(editing))
+			)
+		})
+	}
+
+	/**
+	 * Real key presses on one control. A page that moves the focus gets no key elsewhere, and a new
+	 * line in the text is put in without one, so it sends nothing.
+	 */
+	private async typeKeys(tab: Tab, locator: Locator, text: string): Promise<void> {
+		for (const [index, character] of Array.from(text.replace(/\r\n?/g, '\n')).entries()) {
+			if (!(await this.holdsFocus(locator))) {
+				throw new Error(`the page moved the focus after ${index} characters; the rest is not typed`)
+			}
+			if (character === '\n') await tab.page.keyboard.insertText(character)
+			else await tab.page.keyboard.type(character, { delay: KEY_DELAY_MS })
 		}
 	}
 
@@ -2505,12 +4411,524 @@ export class PlaywrightBrowserHost implements BrowserHost {
 		}
 	}
 
+	/** A press that would leave a page with what the person typed on it is not made. */
+	private async requireStays(
+		tab: Tab,
+		action: BrowserActAction,
+		target: Probe,
+		key = false,
+	): Promise<void> {
+		const leaves = await (target as Locator).evaluate(leavesPage, key).catch(() => undefined)
+		if (!leaves) return
+		if (leaves === 'submit') {
+			const state = await this.tabState(tab)
+			if (!state?.pressed) return
+			// The page is replaced by what the form's address answers: what is typed outside it is lost.
+			const elsewhere =
+				(await evaluateOn(target, holdsTypedInput).catch(() => true)) ||
+				(await this.framesUnderHold(tab, target))
+			if (!elsewhere) return
+			throw new BrowserNoEffectError(
+				action.action,
+				'the page has something typed outside this form that sending it would lose',
+			)
+		}
+		if (!(await this.holdsTyped(tab))) return
+		throw new BrowserNoEffectError(
+			action.action,
+			leaves === 'reset'
+				? 'it clears what is typed on the page'
+				: 'the page has something typed into it that following this would lose; open the address in a tab of your own with browser navigate',
+		)
+	}
+
+	/** For a form of the page itself: whether a frame it holds has something typed. */
+	private async framesUnderHold(tab: Tab, target: Probe): Promise<boolean> {
+		const top = await evaluateOn(
+			target,
+			(element) => element.ownerDocument.defaultView === window.top,
+		)
+		if (!top) return false
+		for (const frame of tab.page.frames()) {
+			if (frame === tab.page.mainFrame()) continue
+			if (await frame.evaluate(holdsTypedInput, undefined).catch(() => false)) return true
+		}
+		return false
+	}
+
+	// -------------------------------------------------------------------------
+	// Before anyone is asked
+	// -------------------------------------------------------------------------
+
+	/**
+	 * Throws what the call would be refused with if it ran now, so nobody is asked about a call that
+	 * cannot run. It reads and changes nothing, and every check is made again when the call runs.
+	 */
+	async checkBeforeReview(action: BrowserObserveAction | BrowserActAction): Promise<void> {
+		if (!this.pane) return
+		try {
+			await within(CHECK_WAIT_MS, this.checkStep(action))
+		} catch (error) {
+			// Anything that is not a refusal is left for the call itself to meet.
+			if (
+				error instanceof BrowserRefusedStepError ||
+				error instanceof BrowserNoEffectError ||
+				error instanceof BrowserStaleRefError ||
+				error instanceof BrowserOriginMismatchError ||
+				error instanceof BrowserSiteDeniedError
+			) {
+				throw error
+			}
+		}
+	}
+
+	private async checkStep(action: BrowserObserveAction | BrowserActAction): Promise<void> {
+		switch (action.action) {
+			case 'click':
+			case 'hover':
+			case 'type':
+			case 'fill_form':
+			case 'select':
+			case 'press':
+			case 'upload':
+			case 'dialog':
+			case 'drag':
+				return this.checkAct(action)
+			case 'navigate':
+			case 'back':
+			case 'forward':
+			case 'reload': {
+				const tab =
+					action.tab !== undefined
+						? this.tabs.get(action.tab)
+						: action.action === 'navigate'
+							? undefined
+							: await this.peekTab()
+				// A person's tab is moved without being named only where it was the one read.
+				if (action.tab === undefined && tab?.person && tab.id !== this.lastReadTab) {
+					throw new BrowserRefusedStepError(
+						`Tab ${tab.id} is the one in front now, and it has not been read, so nothing was done. Read it first.`,
+					)
+				}
+				if (!tab || tab.page.isClosed()) return
+				// An address for a page with something typed in it opens in another tab.
+				if (action.action === 'navigate' && (await this.holdsTyped(tab))) return
+				// Having used it a moment ago is not asked here: by the time of an answer that has passed.
+				if (tab.person) await this.requireSeen(tab)
+				await this.requireNothingTyped(tab)
+				return
+			}
+			case 'tabs': {
+				if (action.op !== 'close' || action.tab === undefined) return
+				const tab = this.tabs.get(action.tab)
+				if (!tab || tab.page.isClosed()) return
+				if (tab.person) await this.requireSeen(tab)
+				await this.requireNothingTyped(tab)
+				return
+			}
+			default:
+				return
+		}
+	}
+
+	private async checkAct(action: BrowserActAction): Promise<void> {
+		let tab = action.tab === undefined ? undefined : this.tabs.get(action.tab)
+		if (action.tab === undefined) {
+			const front = (await this.pane?.list())?.tabs.find((entry) => entry.front)
+			if (
+				front?.owner === 'person' &&
+				front.loaded &&
+				front.origin !== '' &&
+				this.ownLead?.front !== front.tabId &&
+				this.personIds.get(front.tabId) !== this.lastReadTab
+			) {
+				throw new BrowserNoEffectError(
+					action.action,
+					'another tab is in front now, and it has not been read; read it first',
+				)
+			}
+			tab = this.tabs.get(this.lastReadTab ?? '')
+			const meant = await this.peekTab()
+			// Where the call would land on another tab than was read, it is refused when it runs.
+			if (tab && meant && meant !== tab) {
+				throw new BrowserNoEffectError(
+					action.action,
+					`tab ${meant.id} is the one in front now, and it has not been read; read it first`,
+				)
+			}
+		}
+		// A named tab that is neither held nor one of the person's is gone.
+		if (!tab && action.tab !== undefined && ![...this.personIds.values()].includes(action.tab)) {
+			throw new BrowserNoEffectError(action.action, 'the tab was closed')
+		}
+		// The tab last read is gone once closed.
+		if (
+			!tab &&
+			this.lastReadTab !== undefined &&
+			(action.tab ?? this.lastReadTab) === this.lastReadTab
+		) {
+			throw new BrowserNoEffectError(action.action, 'the tab was closed')
+		}
+		if (!tab) return
+		if (tab.page.isClosed()) {
+			throw new BrowserNoEffectError(action.action, 'the tab was closed')
+		}
+		if (tab.unsettled) {
+			throw new BrowserRefusedStepError(UNSETTLED_REFUSAL)
+		}
+		this.requireOrigin(tab, action.origin)
+		const state = await this.tabState(tab)
+		this.requireNotTakenBack(tab)
+		if (action.action === 'dialog') return
+		if (this.pendingDialog?.tab === tab) return
+		if (!state) return
+		const moved = this.movedSinceRead(tab, state)
+		if (moved) throw new BrowserNoEffectError(action.action, moved)
+		if (state.loading) return
+		switch (action.action) {
+			case 'click': {
+				if (action.coordinate) {
+					await this.guardPoint(tab, action, await this.atPoint(tab, action, action.coordinate))
+					return
+				}
+				const target = await this.reach(tab, action)
+				await this.guardField(target.locator)
+				if (action.button === 'right') return
+				await this.guardCredentialForm(target.locator, 'click')
+				await this.requireSaid(action, target.locator, 'click')
+				await this.requireStays(tab, action, target.locator)
+				return
+			}
+			case 'type': {
+				const locator = await this.resolveRef(tab, action.ref)
+				this.requireNotPersons(tab, await this.guardField(locator))
+				if (action.submit) {
+					await this.guardCredentialForm(locator, 'type-submit')
+					await this.requireSaid(action, locator, 'key')
+					await this.requireStays(tab, action, locator, true)
+				}
+				return
+			}
+			case 'fill_form': {
+				for (const field of action.fields) {
+					const locator = await this.resolveRef(tab, field.ref)
+					this.requireNotPersons(tab, await this.guardField(locator))
+				}
+				return
+			}
+			case 'select': {
+				const locator = await this.resolveRef(tab, action.ref)
+				if (tab.person) this.requireNotPersons(tab, await locator.evaluate(fieldFacts))
+				return
+			}
+			case 'press': {
+				if (action.ref === undefined) {
+					const key = namedKey(action.key)
+					if (key) await this.guardFocus(tab, key, action)
+					return
+				}
+				const locator = await this.resolveRef(tab, action.ref)
+				this.requireNotPersons(tab, await this.guardField(locator))
+				await this.guardCredentialForm(locator, 'press', action.key)
+				const sending = sendingKey(action.key)
+				if (sending) await this.requireSaid(action, locator, sending)
+				if (sending) await this.requireStays(tab, action, locator, sending === 'key')
+				return
+			}
+			case 'drag': {
+				await this.guardDrag(
+					tab,
+					action,
+					await this.dragEnd(tab, action, action.ref, action.coordinate),
+					await this.dragEnd(tab, action, action.toRef, action.toCoordinate),
+				)
+				return
+			}
+			case 'hover':
+			case 'upload': {
+				const locator =
+					action.action === 'upload'
+						? await this.resolveRef(tab, action.ref)
+						: (await this.reach(tab, action)).locator
+				await this.guardField(locator)
+				return
+			}
+		}
+	}
+
+	// -------------------------------------------------------------------------
+	// What a person is shown of an act
+	// -------------------------------------------------------------------------
+
+	/** Bounded as a whole: a pane or a page that does not answer leaves the question as it is. */
+	async describeAct(
+		action: BrowserObserveAction | BrowserActAction,
+	): Promise<BrowserActSubject | undefined> {
+		return within(CHECK_WAIT_MS * 2, this.subjectOf(action)).catch(() => undefined)
+	}
+
+	private async subjectOf(
+		action: BrowserObserveAction | BrowserActAction,
+	): Promise<BrowserActSubject | undefined> {
+		const moves =
+			action.action === 'reload' || action.action === 'back' || action.action === 'forward'
+		const id =
+			action.action === 'tabs'
+				? action.tab
+				: 'tab' in action && action.tab !== undefined
+					? action.tab
+					: moves
+						? (await this.peekTab())?.id
+						: (this.lastReadTab ?? this.activeTabId)
+		const tab = id === undefined ? undefined : this.tabs.get(id)
+		if (!tab || tab.page.isClosed()) return undefined
+		const url = tab.page.url()
+		const site = pageOrigin(url)
+		if (site === '') return undefined
+		const page = { site, address: blankedAddress(url) }
+		// A call that reads or moves a tab is said by where the tab is.
+		if (!isActAction(action)) return page
+		// Another site than the call names is not the page it will act on: nothing of it is shown.
+		const named = canonicalizeBrowserOrigin(action.origin)
+		if (named.ok && originOf(url) !== named.origin) return undefined
+		const dialog = this.pendingDialog
+		if (dialog?.tab === tab) {
+			return action.action === 'dialog'
+				? {
+						...page,
+						message: dialog.dialog.message().slice(0, SUBJECT_MESSAGE_MAX),
+					}
+				: page
+		}
+		try {
+			const subject = {
+				...page,
+				...(await within(CHECK_WAIT_MS, this.actSubject(tab, action))),
+			}
+			if ('effect' in action && action.effect !== undefined) {
+				await within(CHECK_WAIT_MS, this.rememberAsked(tab, action, subject))
+			}
+			return subject
+		} catch {
+			// The question is still put, with what is known without the page.
+			return page
+		}
+	}
+
+	/** Keeps what the question about a send, delete or payment showed, to compare at the press. */
+	private async rememberAsked(
+		tab: Tab,
+		action: BrowserActAction,
+		subject: BrowserActSubject,
+	): Promise<void> {
+		if (this.asked.size >= ASKED_MAX) {
+			const oldest = this.asked.keys().next()
+			if (!oldest.done) this.asked.delete(oldest.value)
+		}
+		this.asked.set(askedKey(action), {
+			card: cardPayload(subject),
+			...(await this.submission(tab, action)),
+		})
+	}
+
+	/** Digests of all the press would send, where the act sends a form. */
+	private async submission(
+		tab: Tab,
+		action: BrowserActAction,
+	): Promise<{ whole: string; rest: string }> {
+		if (action.action === 'drag') return this.dragSubmission(tab, action)
+		const target: Probe | undefined =
+			action.action === 'click'
+				? await this.clicked(tab, action)
+				: action.action === 'type' && action.submit
+					? await this.resolveRef(tab, action.ref)
+					: action.action === 'press' && sendingKey(action.key)
+						? action.ref === undefined
+							? await this.focused(tab)
+							: await this.resolveRef(tab, action.ref)
+						: undefined
+		if (!target) return { whole: '', rest: '' }
+		const digest = async (but: boolean) =>
+			createHash('sha256')
+				.update(await (target as Locator).evaluate(submissionState, but))
+				.digest('hex')
+		return { whole: await digest(false), rest: await digest(true) }
+	}
+
+	/** What a click lands on: the control at its point, or the element it names. */
+	private async clicked(
+		tab: Tab,
+		action: Extract<BrowserActAction, { action: 'click' }>,
+	): Promise<Probe> {
+		return action.coordinate
+			? (await this.atPoint(tab, action, action.coordinate)).control
+			: (await this.reach(tab, action)).locator
+	}
+
+	/**
+	 * A send is not made where what would go is no longer what the person was asked about. Returns
+	 * what was shown, for a press that follows typing to be compared once more.
+	 */
+	private async requireAsAsked(tab: Tab, action: BrowserActAction): Promise<Asked | undefined> {
+		const key = askedKey(action)
+		const shown = this.asked.get(key)
+		if (shown === undefined) return undefined
+		this.asked.delete(key)
+		if (this.pendingDialog?.tab === tab) return undefined
+		const now = await within(
+			CHECK_WAIT_MS,
+			(async () => ({
+				card: cardPayload(await this.actSubject(tab, action)),
+				...(await this.submission(tab, action)),
+			}))(),
+		).catch(() => undefined)
+		if (!now || now.card !== shown.card || now.whole !== shown.whole) {
+			throw new BrowserNoEffectError(
+				action.action,
+				'what it would do is not what the person was asked about; read the page again',
+			)
+		}
+		return shown
+	}
+
+	private async actSubject(
+		tab: Tab,
+		action: BrowserActAction,
+	): Promise<Omit<BrowserActSubject, 'site' | 'address' | 'message'>> {
+		const element = async (target: Probe) => {
+			const facts = await evaluateOn(target, controlFacts)
+			return { kind: facts.kind, ...(facts.name ? { name: facts.name } : {}) }
+		}
+		// Which values are given is decided by the stricter rule, on every tab.
+		const held = async (target: Probe, name: string, value: string): Promise<BrowserActField> => {
+			const facts = await evaluateOn(target, fieldFacts)
+			const named = name ? { name } : {}
+			return isHiddenPersonField(facts) || isCredentialField(facts)
+				? { ...named, hidden: true }
+				: { ...named, value: value.slice(0, SUBJECT_VALUE_MAX) }
+		}
+		const written = async (ref: string, value: string, append?: boolean) => {
+			const locator = await this.resolveRef(tab, ref)
+			const { name } = await locator.evaluate(controlFacts)
+			const before = append ? await locator.evaluate(heldValue) : ''
+			return held(locator, name, before + value)
+		}
+		// Only a press that says it sends, deletes or pays carries what its form holds, and where to.
+		const sends = async (target: Probe, but?: boolean, key?: boolean) => {
+			if (!('effect' in action) || action.effect === undefined) return {}
+			const controls = await (target as Locator).evaluateHandle(formControls, but === true)
+			const out: BrowserActField[] = []
+			for (const property of (await controls.getProperties()).values()) {
+				const control = property.asElement() as ElementHandle | null
+				if (control && out.length < SUBJECT_FIELDS_MAX) {
+					const { name } = await control.evaluate(controlFacts)
+					out.push(await held(control, name, await control.evaluate(heldValue)))
+				}
+				await property.dispose()
+			}
+			await controls.dispose()
+			const destination = pageOrigin(await (target as Locator).evaluate(sendsTo, key === true))
+			return {
+				...(out.length > 0 ? { sends: out } : {}),
+				...(destination !== '' && destination !== pageOrigin(tab.page.url())
+					? { destination }
+					: {}),
+			}
+		}
+		switch (action.action) {
+			case 'click': {
+				const target = await this.clicked(tab, action)
+				return { element: await element(target), ...(await sends(target)) }
+			}
+			case 'drag': {
+				const from = await this.dragEnd(tab, action, action.ref, action.coordinate)
+				const to = await this.dragEnd(tab, action, action.toRef, action.toCoordinate)
+				const control = await this.dragClicks(
+					await this.dragHit(tab, action, from),
+					await this.dragHit(tab, action, to),
+				)
+				return {
+					element: await element(from.probe),
+					...(control ? await sends(control) : {}),
+				}
+			}
+			case 'hover':
+				return {
+					element: await element((await this.reach(tab, action)).locator),
+				}
+			case 'type': {
+				const locator = await this.resolveRef(tab, action.ref)
+				return {
+					element: await element(locator),
+					fields: [await written(action.ref, action.text, action.append)],
+					...(action.submit ? await sends(locator, true, true) : {}),
+				}
+			}
+			case 'fill_form': {
+				const fields: BrowserActField[] = []
+				for (const field of action.fields.slice(0, SUBJECT_FIELDS_MAX)) {
+					fields.push(await written(field.ref, field.value))
+				}
+				return { fields }
+			}
+			case 'select': {
+				const locator = await this.resolveRef(tab, action.ref)
+				const chosen = await locator.evaluate(
+					(select, values) =>
+						values
+							.map((value) => {
+								const options = Array.from((select as HTMLSelectElement).options ?? [])
+								return (
+									options.find((one) => one.value === value || one.label === value)?.label ?? value
+								)
+							})
+							.join(', '),
+					[...action.values],
+				)
+				return {
+					element: await element(locator),
+					fields: [await written(action.ref, chosen)],
+				}
+			}
+			case 'press': {
+				const locator =
+					action.ref === undefined
+						? await this.focused(tab)
+						: await this.resolveRef(tab, action.ref)
+				if (!locator) return {}
+				return {
+					element: await element(locator),
+					...(sendingKey(action.key)
+						? await sends(locator, false, sendingKey(action.key) === 'key')
+						: {}),
+				}
+			}
+			case 'upload':
+				return {
+					element: await element(await this.resolveRef(tab, action.ref)),
+				}
+			case 'dialog':
+				return {}
+		}
+	}
+
+	/** The control that has the keyboard, in whichever frame it is. */
+	private async focused(tab: Tab): Promise<ElementHandle | undefined> {
+		for (const frame of tab.page.frames()) {
+			const handle = await frame.evaluateHandle(deepFocus).catch(() => undefined)
+			const element = handle?.asElement()
+			if (element) return element as ElementHandle
+		}
+		return undefined
+	}
+
 	// -------------------------------------------------------------------------
 	// Labels
 	// -------------------------------------------------------------------------
 
-	describeRef(ref: string): BrowserRefDescription | undefined {
-		const tab = this.activeTabId ? this.tabs.get(this.activeTabId) : undefined
+	describeRef(ref: string, tabId?: string): BrowserRefDescription | undefined {
+		const id = tabId ?? this.lastReadTab ?? this.activeTabId
+		const tab = id ? this.tabs.get(id) : undefined
 		return tab ? this.currentRefs(tab)?.get(ref) : undefined
 	}
 

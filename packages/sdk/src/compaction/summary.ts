@@ -73,7 +73,7 @@ export const COMPACTION_SESSION_FILE_PREFIX = 'The full earlier conversation is 
 
 const SESSION_FILE_NOTE = new RegExp(`\\n\\n${COMPACTION_SESSION_FILE_PREFIX}[^\\n]*$`)
 
-function sessionFileNote(path: string): string {
+export function sessionFileNote(path: string): string {
 	return `${COMPACTION_SESSION_FILE_PREFIX} ${path.replace(/[\r\n]+/g, ' ')}. Search it for the exact text when this summary is not enough.`
 }
 
@@ -109,7 +109,7 @@ export function collectRevealedTools(messages: readonly Message[]): ToolRevealRe
 	return out
 }
 
-function loadedToolsNote(revealed: readonly ToolRevealReceipt[]): string {
+export function loadedToolsNote(revealed: readonly ToolRevealReceipt[]): string {
 	const names = [...new Set(revealed.map((receipt) => receipt.name))]
 	// The receipts on the message carry the full list; the line the model reads
 	// is bounded so a session that loaded many tools does not re-send it all.

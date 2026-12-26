@@ -1,14 +1,18 @@
 import { Dialog } from '@base-ui/react/dialog'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { XIcon } from './icons.js'
 import { onProjectSettingsRequest } from './project-settings-open.js'
 import {
 	PROJECT_SETTINGS_SECTIONS,
 	type ProjectSettingsSectionId,
 	sectionById,
 } from './project-settings-sections.js'
+import { useDiscardGuard } from './settings-dialog.js'
+import { Button } from './ui/button.js'
+import './settings-page.css'
 import './project-settings-dialog.css'
 
-/** Project settings: a settings-style dialog with the section list on the left. */
+/** Project settings: the frame of the app's Settings, with the project's own sections on the left. */
 export function ProjectSettingsDialog({
 	projectId,
 	initialSection,
@@ -25,39 +29,77 @@ export function ProjectSettingsDialog({
 	const Body = section.Component
 	// A field saves when it loses focus; closing with Escape or a click outside would unmount it
 	// first, so the focused field is released before the dialog goes.
-	const requestClose = () => {
-		if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
-		onClose()
-	}
+	const saves = useRef(new Set<Promise<boolean>>())
+	const track = useCallback((save: Promise<boolean>) => {
+		saves.current.add(save)
+		void save.finally(() => saves.current.delete(save))
+	}, [])
+	const { popup, guard, question } = useDiscardGuard(() =>
+		saves.current.size === 0
+			? undefined
+			: Promise.all(saves.current).then((kept) => kept.every(Boolean)),
+	)
+	const requestClose = () => void guard(onClose)
 	return (
 		<Dialog.Root open onOpenChange={(open) => !open && requestClose()}>
 			<Dialog.Portal>
-				<Dialog.Backdrop className="dialog-scrim" />
-				<Dialog.Viewport className="dialog-viewport">
-					<Dialog.Popup className="dialog-popup project-settings" data-project-settings>
-						<nav className="project-settings-nav" aria-label="Project settings sections">
-							<Dialog.Title className="project-settings-title">Project settings</Dialog.Title>
-							{PROJECT_SETTINGS_SECTIONS.map((item) => (
-								<button
-									key={item.id}
-									type="button"
-									className="project-settings-nav-item"
-									data-active={item.id === section.id || undefined}
-									aria-current={item.id === section.id ? 'page' : undefined}
-									onClick={() => setActive(item.id)}
-								>
-									{item.label}
-								</button>
-							))}
-						</nav>
-						<div className="project-settings-body">
-							<h2 className="project-settings-heading">{section.label}</h2>
-							<Body
-								projectId={projectId}
-								close={requestClose}
-								openConversation={openConversation}
-							/>
+				<Dialog.Backdrop className="settings-dialog-scrim" />
+				<Dialog.Viewport className="settings-dialog-viewport">
+					<Dialog.Popup
+						ref={popup}
+						className="settings-dialog project-settings"
+						aria-modal="true"
+						data-project-settings
+					>
+						<header className="settings-dialog-title">
+							<Dialog.Title>Project settings</Dialog.Title>
+							<Dialog.Close
+								className="settings-dialog-close"
+								aria-label="Close project settings"
+								render={<Button variant="ghost-muted" size="icon-xs" />}
+							>
+								<XIcon aria-hidden="true" />
+							</Dialog.Close>
+						</header>
+						<div className="settings-dialog-body">
+							<aside className="settings-dialog-nav">
+								<div className="settings-sidebar-content">
+									<nav
+										className="settings-sidebar-navigation"
+										aria-label="Project settings sections"
+									>
+										<div className="settings-nav-group">
+											{PROJECT_SETTINGS_SECTIONS.map((item) => (
+												<button
+													key={item.id}
+													type="button"
+													aria-current={item.id === section.id ? 'page' : undefined}
+													onClick={() => setActive(item.id)}
+												>
+													<span>{item.label}</span>
+												</button>
+											))}
+										</div>
+									</nav>
+								</div>
+							</aside>
+							<div key={section.id} className="settings-page">
+								<div className="settings-page-content project-settings-body">
+									<header className="settings-page-header">
+										<h2>{section.label}</h2>
+									</header>
+									<div className="settings-section">
+										<Body
+											projectId={projectId}
+											close={requestClose}
+											track={track}
+											openConversation={openConversation}
+										/>
+									</div>
+								</div>
+							</div>
 						</div>
+						{question}
 					</Dialog.Popup>
 				</Dialog.Viewport>
 			</Dialog.Portal>

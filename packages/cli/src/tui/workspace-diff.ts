@@ -716,7 +716,7 @@ export function renderChanges(set: ChangeSet): {
 
 	let room = PRINTED_PATCH_BYTES
 	let cut = false
-	const bodies: { heading: string; hunks: ToolDiffHunk[] }[] = []
+	const bodies: { heading: string; path: string; hunks: ToolDiffHunk[] }[] = []
 	for (const file of set.files.slice(0, PRINTED_FILES)) {
 		const hunks: ToolDiffHunk[] = []
 		for (const hunk of file.hunks) {
@@ -732,7 +732,7 @@ export function renderChanges(set: ChangeSet): {
 			if (lines.length > 0) hunks.push({ ...hunk, lines })
 		}
 		if (file.notice) cut = true
-		if (hunks.length > 0) bodies.push({ heading: fileHeading(file), hunks })
+		if (hunks.length > 0) bodies.push({ heading: fileHeading(file), path: file.path, hunks })
 	}
 	const footer = cut ? ['', '… not all of the change is printed here.'] : []
 	const info: DiffInfo | undefined =

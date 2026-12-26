@@ -1,0 +1,123 @@
+/* The colours of a diagram: the window's own surfaces and text, and a soft run of hues for the parts
+   that have to be told apart. */
+:root {
+	--diagram-surface: color-mix(in srgb, var(--foreground) 4%, var(--background));
+	--diagram-raised: color-mix(in srgb, var(--foreground) 9%, var(--background));
+	--diagram-border: color-mix(in srgb, var(--foreground) 32%, var(--background));
+	--diagram-series-1: #cbe7d2;
+	--diagram-series-2: #d3e2fb;
+	--diagram-series-3: #fae5c3;
+	--diagram-series-4: #e8dbf7;
+	--diagram-series-5: #f9d6d8;
+	--diagram-series-6: #cdecef;
+	--diagram-plot-1: #3f8f57;
+	--diagram-plot-2: #4a74c9;
+	--diagram-plot-3: #c2872b;
+	--diagram-plot-4: #8b63c4;
+	--diagram-plot-5: #c95a63;
+	--diagram-plot-6: #2f93a1;
+}
+.dark {
+	--diagram-series-1: #24512f;
+	--diagram-series-2: #27406e;
+	--diagram-series-3: #5c4616;
+	--diagram-series-4: #46325f;
+	--diagram-series-5: #602d30;
+	--diagram-series-6: #1a4a52;
+	--diagram-plot-1: #6fbf87;
+	--diagram-plot-2: #7ea3ee;
+	--diagram-plot-3: #e0ad57;
+	--diagram-plot-4: #b695e6;
+	--diagram-plot-5: #ea8b92;
+	--diagram-plot-6: #5fbdca;
+}
+.diagram {
+	display: flex;
+	min-width: 0;
+	margin: 0.65rem 0;
+	flex-direction: column;
+	gap: 4px;
+}
+.diagram-actions {
+	display: flex;
+	min-height: 24px;
+	justify-content: flex-end;
+	gap: 2px;
+}
+.diagram .chat-markdown-codeblock {
+	margin: 0;
+}
+.diagram-note {
+	margin: 0;
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	line-height: var(--leading-caption);
+}
+.diagram-frame {
+	min-width: 0;
+	padding: 16px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-card);
+}
+.diagram-drawing {
+	min-width: 0;
+	overflow: auto hidden;
+	/* Nothing a drawing holds may lie outside it. */
+	contain: paint;
+	animation: diagram-arrive 200ms ease-out;
+}
+@keyframes diagram-arrive {
+	from {
+		opacity: 0;
+	}
+}
+.diagram-skeleton {
+	height: 88px;
+	margin-inline: auto;
+	border-radius: var(--radius-chip);
+	background: var(--diagram-surface);
+	animation: diagram-wait 1.4s ease-in-out infinite;
+}
+.diagram-skeleton[data-sized] {
+	width: 100%;
+	height: auto;
+}
+@keyframes diagram-wait {
+	50% {
+		opacity: 0.45;
+	}
+}
+.dialog-popup.diagram-dialog {
+	display: flex;
+	max-width: 90vw;
+	flex-direction: column;
+	gap: 8px;
+}
+.diagram-dialog-head {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+}
+.diagram-dialog-head > .diagram-dialog-close {
+	margin-inline-start: auto;
+}
+.diagram-stage {
+	display: flex;
+	min-height: 0;
+	overflow: auto;
+	overscroll-behavior: contain;
+	cursor: grab;
+	user-select: none;
+}
+.diagram-stage:active {
+	cursor: grabbing;
+}
+.diagram-stage:focus-visible {
+	background-color: var(--focus-tint);
+}
+/* margin auto centres a small drawing and lets a large one scroll from its start. */
+.diagram-stage-drawing {
+	flex: none;
+	margin: auto;
+	contain: paint;
+}

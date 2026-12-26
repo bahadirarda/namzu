@@ -120,6 +120,16 @@ export class ModelCatalogueDisplayCache {
 		return this.knownByEngine.get(JSON.stringify([engine, provider]))
 	}
 
+	/** The name a list read so far gives `model` of this engine, whichever provider listed it. */
+	nameOf(engine: string, model: string): string | undefined {
+		for (const [key, view] of this.knownByEngine) {
+			if ((JSON.parse(key) as string[])[0] !== engine) continue
+			const found = view.models.find((row) => row.id === model)
+			if (found) return found.label
+		}
+		return undefined
+	}
+
 	load(
 		scope: ModelCatalogueDisplayScope,
 		read: () => Promise<ModelCatalogueView>,

@@ -4,7 +4,7 @@ import { AGENT_MANAGER_DEFAULTS } from '../../constants/agent/index.js'
 import { EMPTY_TOKEN_USAGE } from '../../constants/limits.js'
 import { GENAI } from '../../constants/telemetry/index.js'
 import type { AgentRegistry } from '../../registry/agent/definitions.js'
-import { abandonTurn } from '../../runtime/query/abandon-turn.js'
+import { abandonTurnKeepingResults } from '../../runtime/query/abandon-turn.js'
 import {
 	type CapacityValidator,
 	DelegationCapacityExceeded,
@@ -72,7 +72,7 @@ import {
  * messages stay. A turn parked on a decision, or paused by a handoff or a
  * policy, records no failure and is left for its answer.
  */
-async function closeTurnPausedOnFailure(log: SessionLog, sessionId: SessionId): Promise<void> {
+async function closeTurnPausedOnFailure(log: SessionLog): Promise<void> {
 	const open = await log.activeTurn()
 	if (open?.state !== 'paused') return
 	let onFailure = false
@@ -81,7 +81,7 @@ async function closeTurnPausedOnFailure(log: SessionLog, sessionId: SessionId): 
 			onFailure = record.failure !== undefined
 	}
 	if (!onFailure) return
-	await abandonTurn(sessionId, open.turnId, 'Paused on a failure, then continued.', { log })
+	await abandonTurnKeepingResults(log, open.turnId, 'Paused on a failure, then continued.')
 }
 
 /**
@@ -1933,14 +1933,18 @@ export class AgentManager {
 				return refuse('foreign')
 			break
 		}
-		await closeTurnPausedOnFailure(log, id)
+		await closeTurnPausedOnFailure(log)
 		// A turn the dead or interrupting host left open would refuse the next one.
 		// The host vouches that nothing stopped this child, so it is closed here.
 		if (options.interrupted || options.closeUnfinished) {
 			const open = await log.activeTurn()
 			if (open && (options.interrupted || open.state !== 'paused')) {
 				try {
-					await abandonTurn(id, open.turnId, 'The turn was interrupted before it ended.', { log })
+					await abandonTurnKeepingResults(
+						log,
+						open.turnId,
+						'The turn was interrupted before it ended.',
+					)
 				} catch (error) {
 					if (error instanceof TurnInProgressError) return refuse('running')
 					throw error
@@ -2107,7 +2111,7 @@ export class AgentManager {
 		const edges = await store.getChildren(options.parentSessionId, context.tenantId)
 		if (!edges.some((edge) => edge.id === origin.subSessionId && edge.childSessionId === id))
 			throw new Error('Child conversation origin is no longer attached to this parent')
-		await closeTurnPausedOnFailure(conversation.log, id)
+		await closeTurnPausedOnFailure(conversation.log)
 		const edge = await store.createSubSession(
 			{
 				parentSessionId: options.parentSessionId,

@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process'
-import { constants, accessSync, existsSync, realpathSync } from 'node:fs'
+import { constants, accessSync, existsSync, lstatSync, realpathSync } from 'node:fs'
 import { readFile as fsReadFile, open, readdir, realpath, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, parse, resolve } from 'node:path'
@@ -18,6 +18,7 @@ import {
 // The process-tree kill lives in its own leaf now: the background job
 // registry needs the same one, and a near-copy would reproduce in the copy
 // every bug the original's comment was written to record.
+import { afterExitDrain, ignoreError, keepDraining } from '../../process/exit-drain.js'
 import { killTree } from '../../process/kill-tree.js'
 import { SESSION_CHILD_ENV } from '../../process/session-child.js'
 import { atomicWriteResolvedFile } from '../../tools/builtins/atomic-write-file.js'
@@ -54,6 +55,8 @@ import { createTempDir, resolveTempBase } from '../../utils/temp.js'
 import { refuseExecStdin } from '../exec-stdin.js'
 import { walkFilesLocally } from '../file-walk.js'
 import { assertIsolation, describeIsolation } from '../isolation.js'
+import { type LinkedWorktreeGitAccess, linkedWorktreeGitAccess } from '../linked-worktree.js'
+import { ancestorsOf, isWithinPath, sandboxReadOnlyPaths } from '../read-only-folders.js'
 import type { PtyLoader } from '../terminal.js'
 
 // ---------------------------------------------------------------------------
@@ -219,6 +222,31 @@ export interface LimitedSpawnRequest {
 	readonly darwinUserTempDir?: string
 	readonly memoryLimitMb?: number
 	readonly maxProcesses?: number
+	/** The shared git folder of a linked worktree the root is in; see `linkedWorktreeGitAccess`. */
+	readonly gitAccess?: LinkedWorktreeGitAccess
+	/** What stays read-only inside the writable folders; see `sandboxReadOnlyPaths`. */
+	readonly readOnly?: ReadOnlyFolders
+}
+
+export interface ReadOnlyFolders {
+	/** The writable folders of the command, canonical. */
+	readonly roots: readonly string[]
+	/** What stays read-only inside them, and wherever else a `.git` file points. */
+	readonly paths: readonly string[]
+}
+
+/**
+ * The read-only paths, and the writable folders the host put inside one of
+ * them, outermost first: in both backends the later, inner rule wins.
+ */
+function readOnlyRules(folders: ReadOnlyFolders): readonly { path: string; writable: boolean }[] {
+	const inside = folders.roots.filter((root) =>
+		folders.paths.some((path) => path !== root && isWithinPath(root, path)),
+	)
+	return [
+		...folders.paths.map((path) => ({ path, writable: false })),
+		...inside.map((path) => ({ path, writable: true })),
+	].sort((a, b) => a.path.split('/').length - b.path.split('/').length)
 }
 
 function requiredWrapper(request: LimitedSpawnRequest): string {
@@ -274,7 +302,16 @@ export function buildLimitedSpawn(request: LimitedSpawnRequest): {
 		case 'linux-bwrap':
 			return {
 				spawnCommand: requiredWrapper(request),
-				spawnArgs: [...buildBwrapArgs(rootDir, request.additionalDirectories), '--', ...inner],
+				spawnArgs: [
+					...buildBwrapArgs(
+						rootDir,
+						request.additionalDirectories,
+						request.gitAccess,
+						request.readOnly,
+					),
+					'--',
+					...inner,
+				],
 			}
 
 		case 'linux-namespace':
@@ -287,7 +324,13 @@ export function buildLimitedSpawn(request: LimitedSpawnRequest): {
 			return {
 				spawnCommand: requiredWrapper(request),
 				spawnArgs: [
-					...buildSeatbeltArgs(rootDir, request.additionalDirectories, request.darwinUserTempDir),
+					...buildSeatbeltArgs(
+						rootDir,
+						request.additionalDirectories,
+						request.darwinUserTempDir,
+						request.gitAccess,
+						request.readOnly,
+					),
 					'--',
 					...inner,
 				],
@@ -394,6 +437,8 @@ function canonicalizePath(p: string): string {
 export function buildBwrapArgs(
 	sandboxRoot: string,
 	additionalDirectories: readonly string[] = [],
+	gitAccess?: LinkedWorktreeGitAccess,
+	readOnly?: ReadOnlyFolders,
 ): string[] {
 	const root = canonicalizePath(sandboxRoot)
 
@@ -453,9 +498,60 @@ export function buildBwrapArgs(
 		if (canonical === root) continue
 		args.push('--bind', canonical, canonical)
 	}
+	if (readOnly) args.push(...bwrapReadOnlyMounts(readOnly))
+	// A linked worktree's shared git folder: read-only as a whole, then what a
+	// commit writes. Read-only mounts come after the writable ones, on top.
+	if (gitAccess) {
+		args.push('--ro-bind', gitAccess.writable, gitAccess.writable)
+		for (const path of gitAccess.mounted) {
+			if (existsSync(path)) args.push('--bind', path, path)
+		}
+		// A path that is not there cannot be mounted over.
+		for (const path of gitAccess.readOnly) {
+			if (existsSync(path)) args.push('--ro-bind', path, path)
+		}
+	}
 	args.push('--chdir', root)
 
 	return args
+}
+
+/**
+ * The mounts that make the read-only paths so, after the writable ones.
+ *
+ * Only what is inside a writable folder is mounted: anything else is either
+ * absent here or read-only already, and mounting it would show the command a
+ * folder it could not see before. A path that is not there cannot be mounted
+ * over, so this tier does not stop its creation.
+ */
+function bwrapReadOnlyMounts(folders: ReadOnlyFolders): string[] {
+	const args: string[] = []
+	for (const rule of readOnlyRules(folders)) {
+		if (rule.writable) {
+			args.push('--bind', rule.path, rule.path)
+			continue
+		}
+		const root = folders.roots.find((kept) => kept !== rule.path && isWithinPath(rule.path, kept))
+		// A link cannot be mounted over; what it names is listed on its own.
+		if (root === undefined || !isPlainEntry(rule.path)) continue
+		// The folders between are made mount points, so none can be renamed
+		// away with the protected one inside it.
+		for (const above of ancestorsOf(rule.path)) {
+			if (above === root || !isWithinPath(above, root)) continue
+			if (folders.paths.some((path) => isWithinPath(above, path))) continue
+			args.push('--bind', above, above)
+		}
+		args.push('--ro-bind', rule.path, rule.path)
+	}
+	return args
+}
+
+function isPlainEntry(path: string): boolean {
+	try {
+		return !lstatSync(path).isSymbolicLink()
+	} catch {
+		return false
+	}
 }
 
 /**
@@ -490,6 +586,8 @@ async function resolveDarwinUserTempDir(): Promise<string | undefined> {
 export function buildSeatbeltProfile(
 	additionalDirectories: readonly string[] = [],
 	darwinUserTempDir?: string,
+	gitAccess?: LinkedWorktreeGitAccess,
+	readOnly?: ReadOnlyFolders,
 ): string {
 	// The system mktemp can prefer confstr() to TMPDIR. Match its generated
 	// names (including contents of mktemp -d), without granting the whole T tree.
@@ -565,6 +663,25 @@ export function buildSeatbeltProfile(
 		'(allow file-write* (subpath "/private/var/tmp"))',
 		...nativeTempRules,
 
+		// --- Folders that decide what runs later: read, never written ---
+		// After the writable rules, the temporary folders' included, so these win.
+		...(readOnly ? seatbeltReadOnlyRules(readOnly) : []),
+
+		// --- A linked worktree's shared git folder ---
+		// Writable for `git add` and `git commit`; what decides what git runs or
+		// where it looks is denied after, and the later rule wins.
+		...(gitAccess
+			? [
+					`(allow file-read* (subpath ${seatbeltString(gitAccess.writable)}))`,
+					`(allow file-write* (subpath ${seatbeltString(gitAccess.writable)}))`,
+					...gitAccess.readOnly.map(
+						(path) => `(deny file-write* (subpath ${seatbeltString(path)}))`,
+					),
+					// A folder renamed away takes its protected files with it.
+					...gitAccess.pinned.map((path) => `(deny file-write* (literal ${seatbeltString(path)}))`),
+				]
+			: []),
+
 		// --- File metadata — needed for realpath() traversal ---
 		'(allow file-read-metadata)',
 
@@ -597,6 +714,21 @@ export function buildSeatbeltProfile(
 	].join('\n')
 }
 
+function seatbeltReadOnlyRules(folders: ReadOnlyFolders): string[] {
+	const above = new Set(folders.paths.flatMap(ancestorsOf))
+	return [
+		...readOnlyRules(folders).map(
+			(rule) =>
+				`(${rule.writable ? 'allow' : 'deny'} file-write* (subpath ${seatbeltString(rule.path)}))`,
+		),
+		// A folder renamed away takes its protected folders with it.
+		...[...above].map(
+			(path) =>
+				`(deny file-write-unlink (require-all (vnode-type DIRECTORY) (literal ${seatbeltString(path)})))`,
+		),
+	]
+}
+
 /**
  * Keep caller-controlled paths out of SBPL source entirely.
  *
@@ -608,10 +740,12 @@ function buildSeatbeltArgs(
 	sandboxRoot: string,
 	additionalDirectories: readonly string[] = [],
 	darwinUserTempDir?: string,
+	gitAccess?: LinkedWorktreeGitAccess,
+	readOnly?: ReadOnlyFolders,
 ): string[] {
 	return [
 		'-p',
-		buildSeatbeltProfile(additionalDirectories, darwinUserTempDir),
+		buildSeatbeltProfile(additionalDirectories, darwinUserTempDir, gitAccess, readOnly),
 		`-DNAMZU_SANDBOX_ROOT=${canonicalizePath(sandboxRoot)}`,
 	]
 }
@@ -694,6 +828,7 @@ class LocalSandbox implements Sandbox {
 		private readonly darwinUserTempDir: string | undefined,
 		config: SandboxCreateConfig,
 		log: Logger,
+		private readonly linkedWorktreesOf?: string,
 	) {
 		this.id = id
 		this.rootDir = rootDir
@@ -739,10 +874,8 @@ class LocalSandbox implements Sandbox {
 
 		const cwd = opts?.cwd ? await resolveWithinAnyReal(this.roots, opts.cwd) : this.rootDir
 
-		const { spawnCommand, spawnArgs, bwrapInfoFd, bwrapBlockFd } = this.buildSpawnArgs(
-			command,
-			args,
-		)
+		const { spawnCommand, spawnArgs, bwrapInfoFd, bwrapBlockFd, readOnlyPaths } =
+			this.buildSpawnArgs(command, args)
 
 		this.log.debug('Executing command', {
 			'namzu.sandbox.command': command,
@@ -772,6 +905,7 @@ class LocalSandbox implements Sandbox {
 				bwrapInfoFd,
 				bwrapBlockFd,
 				maxOutputBytes,
+				readOnlyPaths,
 			)
 			return { ...result, durationMs: Date.now() - startTime }
 		} finally {
@@ -989,13 +1123,23 @@ class LocalSandbox implements Sandbox {
 		spawnArgs: string[]
 		bwrapInfoFd?: number
 		bwrapBlockFd?: number
+		readOnlyPaths: readonly string[]
 	} {
+		const readOnly = this.readOnlyFolders()
 		const additionalDirectories =
 			this.seatbeltTempDir === undefined
 				? this.additionalDirectories
 				: [...this.additionalDirectories, this.seatbeltTempDir]
+		// Read per command: a worktree added since the last one is protected too.
+		const gitAccess =
+			this.linkedWorktreesOf === undefined
+				? undefined
+				: linkedWorktreeGitAccess(this.rootDir, this.linkedWorktreesOf)
+		const readOnlyPaths = readOnly ? [...readOnly.paths, ...(gitAccess?.readOnly ?? [])] : []
 		const built = buildLimitedSpawn({
 			environment: this.environment,
+			...(gitAccess ? { gitAccess } : {}),
+			...(readOnly ? { readOnly } : {}),
 			...(this.wrapperCommand !== undefined ? { wrapperCommand: this.wrapperCommand } : {}),
 			command,
 			args,
@@ -1009,7 +1153,7 @@ class LocalSandbox implements Sandbox {
 				: {}),
 			...(this.config.maxProcesses !== undefined ? { maxProcesses: this.config.maxProcesses } : {}),
 		})
-		if (this.environment !== 'linux-bwrap') return built
+		if (this.environment !== 'linux-bwrap') return { ...built, readOnlyPaths }
 
 		const separator = built.spawnArgs.indexOf('--')
 		if (separator < 0) throw new Error('bwrap invocation has no command separator')
@@ -1025,7 +1169,25 @@ class LocalSandbox implements Sandbox {
 			],
 			bwrapInfoFd: BWRAP_INFO_FD,
 			bwrapBlockFd: BWRAP_BLOCK_FD,
+			readOnlyPaths,
 		}
+	}
+
+	/**
+	 * What this command may read and not write inside its writable folders, on
+	 * the tiers that confine writes. Read per command: a repository made or an
+	 * `.agents` folder added since the last one counts.
+	 *
+	 * A temporary root of this sandbox's own is left as it is: it is removed
+	 * with the sandbox, so nothing written there runs later.
+	 */
+	private readOnlyFolders(): ReadOnlyFolders | undefined {
+		if (this.environment !== 'linux-bwrap' && this.environment !== 'macos-seatbelt') {
+			return undefined
+		}
+		const kept = this.removeRootOnDestroy ? this.additionalDirectories : this.roots
+		if (kept.length === 0) return undefined
+		return { roots: this.roots, paths: sandboxReadOnlyPaths(kept) }
 	}
 
 	/**
@@ -1044,6 +1206,7 @@ class LocalSandbox implements Sandbox {
 		bwrapInfoFd?: number,
 		bwrapBlockFd?: number,
 		maxOutputBytes?: number,
+		readOnlyPaths: readonly string[] = [],
 	): Promise<Omit<SandboxExecResult, 'durationMs'>> {
 		return new Promise((resolvePromise, rejectPromise) => {
 			let child: ReturnType<typeof spawn>
@@ -1066,6 +1229,9 @@ class LocalSandbox implements Sandbox {
 				rejectPromise(err)
 				return
 			}
+			// Nothing is ever written to it (`stdin` is refused above): close it, so a
+			// command that reads gets end of file instead of waiting for the deadline.
+			child.stdin?.destroy()
 
 			const stdout = new CappedStream(SANDBOX_MAX_OUTPUT_BYTES)
 			const stderr = new CappedStream(SANDBOX_MAX_OUTPUT_BYTES)
@@ -1073,11 +1239,18 @@ class LocalSandbox implements Sandbox {
 			let bwrapChildPid: number | undefined
 			let terminationSignal: NodeJS.Signals | undefined
 			let settled = false
+			let exited = false
 			let escalation: ReturnType<typeof setTimeout> | undefined
 			const disposeAbortListeners: Array<() => void> = []
+			const disposeDeadlineListeners: Array<() => void> = []
+			let cancelDrain: (() => void) | undefined
 
+			const releaseDeadline = () => {
+				for (const dispose of disposeDeadlineListeners.splice(0)) dispose()
+			}
 			const finishSubscriptions = () => {
 				for (const dispose of disposeAbortListeners.splice(0)) dispose()
+				releaseDeadline()
 			}
 			const terminate = (signal: NodeJS.Signals) => {
 				terminationSignal = signal
@@ -1113,14 +1286,17 @@ class LocalSandbox implements Sandbox {
 					outputBytes += chunk.byteLength
 					if (outputBytes > maxOutputBytes) {
 						limitError = new SandboxLimitError('exec-output', maxOutputBytes, outputBytes)
-						cancel('output')
+						// A command that has already exited has nothing left to stop.
+						if (!exited) cancel('output')
 						return
 					}
 				}
 				stream.push(chunk)
 			}
-			child.stdout?.on('data', (chunk: Buffer) => output(stdout, chunk))
-			child.stderr?.on('data', (chunk: Buffer) => output(stderr, chunk))
+			const onStdout = (chunk: Buffer) => output(stdout, chunk)
+			const onStderr = (chunk: Buffer) => output(stderr, chunk)
+			child.stdout?.on('data', onStdout)
+			child.stderr?.on('data', onStderr)
 			const bwrapInfo = bwrapInfoFd === undefined ? undefined : child.stdio[bwrapInfoFd]
 			const bwrapBlock = bwrapBlockFd === undefined ? undefined : child.stdio[bwrapBlockFd]
 			let bwrapInfoBuffer = ''
@@ -1148,18 +1324,21 @@ class LocalSandbox implements Sandbox {
 				}
 			})
 
-			child.once('error', (err: NodeJS.ErrnoException) => {
+			const onError = (err: NodeJS.ErrnoException) => {
 				if (settled) return
 				settled = true
 				finishSubscriptions()
+				cancelDrain?.()
 				if (escalation !== undefined) clearTimeout(escalation)
 				rejectPromise(err)
-			})
+			}
+			child.once('error', onError)
 
-			child.once('close', (code, signal) => {
+			const finish = (code: number | null, signal: NodeJS.Signals | null): void => {
 				if (settled) return
 				settled = true
 				finishSubscriptions()
+				cancelDrain?.()
 				if (escalation !== undefined) {
 					clearTimeout(escalation)
 					escalation = undefined
@@ -1177,9 +1356,11 @@ class LocalSandbox implements Sandbox {
 				const attribution = attributeSandboxFailure({
 					environment: this.environment,
 					exitCode,
+					stdout: stdout.text,
 					stderr: stderr.text,
 					timedOut,
 					allowedRoots: [...this.roots, tmpdir(), resolveTempBase(), '/tmp', '/var/tmp', '/dev'],
+					readOnlyPaths,
 				})
 				resolvePromise({
 					exitCode,
@@ -1195,12 +1376,36 @@ class LocalSandbox implements Sandbox {
 					stderrTruncated: stderr.truncated,
 					...(attribution !== undefined ? { attribution } : {}),
 				})
+			}
+			child.once('close', finish)
+			// `close` also waits for every program the command left holding the
+			// output pipes. The command is over when its own process is: take in
+			// what is already there and settle. What the sandbox lets live goes on
+			// writing into pipes that are read and dropped.
+			child.once('exit', (code, signal) => {
+				exited = true
+				// A cancelled command settles on `close`, after its escalation.
+				if (settled || cancellation !== undefined) return
+				// It ran to its end: the deadline has nothing left to stop.
+				releaseDeadline()
+				cancelDrain = afterExitDrain(() => {
+					if (settled || cancellation !== undefined) return
+					child.stdout?.off('data', onStdout)
+					child.stderr?.off('data', onStderr)
+					keepDraining(child.stdout)
+					keepDraining(child.stderr)
+					child.unref?.()
+					child.off('close', finish)
+					child.off('error', onError)
+					child.on('error', ignoreError)
+					finish(code, signal)
+				})
 			})
 
 			// Register only after every terminal handler exists, then re-check.
 			// JavaScript cannot interleave an abort callback inside this synchronous
 			// block, and the check closes the already-aborted admission edge.
-			disposeAbortListeners.push(subscribeToAbort(deadlineSignal, () => cancel('deadline')))
+			disposeDeadlineListeners.push(subscribeToAbort(deadlineSignal, () => cancel('deadline')))
 			if (callerSignal !== undefined) {
 				disposeAbortListeners.push(subscribeToAbort(callerSignal, () => cancel('caller')))
 			}
@@ -1222,6 +1427,16 @@ export interface LocalSandboxProviderOptions {
 	 */
 	readonly requireIsolation?: readonly SandboxIsolationControl[]
 	/**
+	 * The shared git folder of a repository (`git rev-parse --git-common-dir`).
+	 *
+	 * A sandbox whose working directory is in a linked worktree of that
+	 * repository may write it, so `git add` and `git commit` work there. Its
+	 * configuration, its hooks and the files that point git at them stay
+	 * read-only. Sandboxes rooted anywhere else are unaffected. Absent, no git
+	 * folder outside the working directory is writable.
+	 */
+	readonly linkedWorktreesOf?: string
+	/**
 	 * Legacy test injection for the local backend's former terminal method.
 	 *
 	 * @deprecated The local backend cannot preserve its selected isolation
@@ -1241,6 +1456,7 @@ export class LocalSandboxProvider implements SandboxProvider {
 
 	private readonly log: Logger
 	private readonly wrapperCommand: string | undefined
+	private readonly linkedWorktreesOf: string | undefined
 
 	constructor(log: Logger, options: LocalSandboxProviderOptions = {}) {
 		if (options.ptyLoader !== undefined) {
@@ -1251,6 +1467,7 @@ export class LocalSandboxProvider implements SandboxProvider {
 		const detected = detectEnvironment()
 		this.environment = detected.environment
 		this.wrapperCommand = 'wrapperCommand' in detected ? detected.wrapperCommand : undefined
+		this.linkedWorktreesOf = options.linkedWorktreesOf
 		this.log = log.child({ [SCOPE_ATTRIBUTE]: 'sandbox/provider/local' })
 
 		assertIsolation(this.environment, options.requireIsolation ?? [])
@@ -1348,6 +1565,8 @@ export class LocalSandboxProvider implements SandboxProvider {
 				darwinUserTempDir,
 				config ?? {},
 				this.log,
+				// A sandbox with a temporary root of its own has no repository in it.
+				removeRootOnDestroy ? undefined : this.linkedWorktreesOf,
 			)
 		} catch (error) {
 			await Promise.all([

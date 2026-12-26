@@ -94,6 +94,10 @@ export class LocalListeningService {
 	private recognizerLoaded = false
 	private warming?: symbol
 	private disposed = false
+	/** A model is being downloaded: a restart would cut it off. */
+	get downloadingModel(): boolean {
+		return this.installing !== undefined
+	}
 	constructor(private readonly options: LocalListeningOptions) {
 		this.entries = LISTENING_MODELS.map((model) => ({
 			model,

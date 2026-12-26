@@ -31,6 +31,7 @@ export interface TerminalSessionApi {
 	resizeTerminal(tabId: string, viewerId: string, cols: number, rows: number): Promise<void>
 	onTerminalEvent(listener: (event: TerminalEvent) => void): () => void
 	openExternal?(url: string): Promise<void>
+	showTerminal?(tabId: string): Promise<void>
 	copyText?(text: string): Promise<void>
 	pasteTerminal?(): Promise<void>
 }
@@ -49,7 +50,20 @@ export interface TerminalSessionState {
 	error?: string
 	/** A multi-line paste waiting for the person's say, because each line would run at once. */
 	pendingPaste?: { lines: number }
+	/** The person dismissed the note that this terminal's folder is gone. */
+	folderNoteDismissed?: true
 }
+
+/** Where the offer for a selection goes, in the pane's own box. */
+export interface TerminalSelectionPlace {
+	text: string
+	top: number
+	left: number
+}
+
+/** The room the offer takes above the selection, and the least distance it keeps from the sides. */
+const OFFER_HEIGHT = 36
+const OFFER_SIDE = 64
 
 export interface TerminalSessionOptions {
 	theme: ITheme
@@ -97,6 +111,7 @@ export class TerminalSession {
 	}
 	private attachToken = 0
 	private held: string | undefined
+	private queued: string | undefined
 
 	constructor(
 		private readonly api: TerminalSessionApi,
@@ -141,7 +156,11 @@ export class TerminalSession {
 			(data) => this.term.write(data),
 			() => void this.attach({ fromOffset: this.feed.next }),
 		)
-		this.term.onData((data) => this.send(data))
+		// The person typing or pasting takes the keyboard: a line still waiting is not typed into theirs.
+		this.term.onData((data) => {
+			this.queued = undefined
+			this.send(data)
+		})
 		this.term.onResize(() => this.syncSize())
 		this.term.attachCustomKeyEventHandler((event) => this.key(event))
 		this.stop = this.api.onTerminalEvent((event) => this.onEvent(event))
@@ -162,6 +181,25 @@ export class TerminalSession {
 		// An ended session has nothing to type into; its cursor would only be a solid block.
 		if (patch.phase === 'ended' && !this.disposed) this.term.write('\u001b[?25l')
 		for (const listener of [...this.listeners]) listener()
+		if (patch.phase === 'ended' || patch.phase === 'failed') this.queued = undefined
+		else this.typeQueued()
+	}
+
+	/**
+	 * Types one line and runs it, once this view holds the keyboard and the program has printed
+	 * something to type after. It is typed once, or never if the terminal ends first.
+	 */
+	run(line: string): void {
+		this.queued = `${line}\r`
+		this.typeQueued()
+	}
+
+	private typeQueued(): void {
+		const line = this.queued
+		if (line === undefined || !this.current.writer || this.current.phase !== 'live') return
+		if (!this.feed.next) return
+		this.queued = undefined
+		this.send(line)
 	}
 
 	/** Show the terminal inside `host`. The emulator is made once and moved between hosts. */
@@ -275,6 +313,59 @@ export class TerminalSession {
 		if (text) await this.api.copyText?.(text).catch(() => undefined)
 	}
 
+	/** The person has this terminal in front. */
+	shown(): void {
+		void this.api.showTerminal?.(this.tabId).catch(() => undefined)
+	}
+
+	dismissFolderNote(): void {
+		this.update({ folderNoteDismissed: true })
+		this.focus()
+	}
+
+	clearSelection(): void {
+		if (!this.disposed) this.term.clearSelection()
+	}
+
+	/** The selected text and where it is, while some of it is in view inside `frame`. */
+	selectionPlace(frame: HTMLElement): TerminalSelectionPlace | undefined {
+		if (this.disposed || !this.opened || !this.term.hasSelection()) return undefined
+		const text = this.term.getSelection()
+		const range = this.term.getSelectionPosition()
+		const screen = this.term.element?.querySelector<HTMLElement>('.xterm-screen')
+		if (!text.trim() || !range || !screen) return undefined
+		const viewTop = this.term.buffer.active.viewportY
+		const first = range.start.y - viewTop
+		const last = range.end.y - viewTop
+		if (last < 0 || first >= this.term.rows) return undefined
+		const row = screen.clientHeight / this.term.rows
+		const column = screen.clientWidth / this.term.cols
+		const box = screen.getBoundingClientRect()
+		const around = frame.getBoundingClientRect()
+		const above = box.top - around.top + Math.max(0, first) * row - OFFER_HEIGHT
+		const below = box.top - around.top + (Math.min(last, this.term.rows - 1) + 1) * row + 4
+		const at =
+			box.left -
+			around.left +
+			(first === last ? (range.start.x + range.end.x) / 2 : range.start.x) * column
+		return {
+			text,
+			// A selection that fills the pane leaves no room on either side: stay inside it.
+			top: above >= 0 ? above : Math.min(below, Math.max(0, around.height - OFFER_HEIGHT)),
+			left: Math.min(Math.max(at, OFFER_SIDE), Math.max(OFFER_SIDE, around.width - OFFER_SIDE)),
+		}
+	}
+
+	/** Calls `listener` when the selection, or where it is drawn, may have changed. */
+	onSelection(listener: () => void): () => void {
+		const selected = this.term.onSelectionChange(listener)
+		const drawn = this.term.onRender(listener)
+		return () => {
+			selected.dispose()
+			drawn.dispose()
+		}
+	}
+
 	/** Ask for the keyboard back from another view. */
 	takeKeyboard(): void {
 		void this.attach({ fromOffset: this.feed.next, force: true })
@@ -343,8 +434,10 @@ export class TerminalSession {
 
 	private onEvent(event: TerminalEvent): void {
 		if (event.tabId !== this.tabId || this.disposed) return
-		if (event.kind === 'data') this.feed.accept(event.offset, event.data)
-		else
+		if (event.kind === 'data') {
+			this.feed.accept(event.offset, event.data)
+			this.typeQueued()
+		} else
 			this.update({
 				phase: 'ended',
 				status: 'exited',

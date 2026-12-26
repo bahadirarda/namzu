@@ -229,6 +229,9 @@ export function WorkspaceCanvas({
 							className="workspace-canvas-pane"
 							aria-label={`Conversation group ${index + 1}`}
 							data-workspace-group={group.id}
+							// Away from the window's top left corner, no pane lies under the title bar's buttons.
+							// Where the panes scroll, a lower one can reach the top, so it keeps the room.
+							data-inner={rect.x > 0 || (rect.y > 0 && !scrolls) || undefined}
 							data-focused={
 								windowLayout.focusedGroupId === group.id ||
 								(!windowLayout.root && group.id === emptyGroupId)

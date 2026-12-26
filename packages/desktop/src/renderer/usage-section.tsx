@@ -47,11 +47,11 @@ function BudgetRow({
 			<Row
 				id={`usage-budget-${provider}`}
 				label="Spending budget"
-				description="Compared with estimated spending in US dollars. Clear the field and save to remove the budget."
-				helpOnDemand
+				description="Compared with estimated spending in US dollars; save it empty to remove it."
 			>
 				<form
 					className="usage-budget"
+					data-unsaved={draft !== (current === undefined ? '' : String(current)) || undefined}
 					onSubmit={(event) => {
 						event.preventDefault()
 						if (!parsed.ok) return setRefused(true)
@@ -77,12 +77,7 @@ function BudgetRow({
 							onBlur={() => setRefused(!parsed.ok)}
 						/>
 					</label>
-					<Button
-						type="submit"
-						variant="outline"
-						size="sm"
-						disabled={parsed.ok && parsed.usd === current}
-					>
+					<Button type="submit" size="sm" disabled={parsed.ok && parsed.usd === current}>
 						Save
 					</Button>
 				</form>

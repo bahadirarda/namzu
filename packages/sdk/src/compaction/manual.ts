@@ -1,12 +1,15 @@
 import type { CompactionConfig } from '../config/runtime.js'
 import { CHARS_PER_TOKEN, EMPTY_TOKEN_USAGE } from '../constants/limits.js'
-import { resolveStreamIdleTimeoutMs } from '../provider/idle-timeout.js'
+import { modelReadsImages } from '../provider/capabilities.js'
+import { resolveStreamIdleTimeoutMs, withStreamIdleTimeout } from '../provider/idle-timeout.js'
+import { isBehindQuestionReceipt } from '../runtime/query/behind-question.js'
+import { resolveMaxRequestRichContentBytes } from '../runtime/query/request-rich-content.js'
 import { isOperatorUserMessage } from '../runtime/query/steering.js'
 import { type TokenUsage, accumulateTokenUsage } from '../types/common/index.js'
 import { NamzuError } from '../types/errors/index.js'
 import { toolResultToText } from '../types/message/content.js'
 import type { Message } from '../types/message/index.js'
-import type { LLMProvider } from '../types/provider/index.js'
+import type { ChatCompletionParams, LLMProvider } from '../types/provider/index.js'
 import { resolveContextWindow } from './context-window.js'
 import { findDanglingMessages, findSafeTrimIndex } from './dangling.js'
 import {
@@ -41,6 +44,16 @@ import {
 } from './restore.js'
 import { fitRetainedImages } from './retained-images.js'
 import { findRetainedIndices } from './retention.js'
+import { serializeState } from './serializer.js'
+import {
+	buildServerSummaryMessage,
+	compactsOnServer,
+	earlierSummaries,
+	isServerCompactionSummary,
+	requestServerCompaction,
+	retainForServerCompaction,
+	serverCompactionInput,
+} from './server.js'
 import { buildCompactionMessage, collectRevealedTools, isCompactionMessage } from './summary.js'
 import { estimateMessagesTokensForModel } from './token-estimate.js'
 import { type CompactionVerificationOptions, buildVerifiedSummary } from './verifier.js'
@@ -131,6 +144,22 @@ export interface CompactNowInput extends CompactionVerificationOptions {
 	 * left running (the caller stops it).
 	 */
 	readonly prepared?: { readonly sessionId: string; readonly only?: boolean }
+	/**
+	 * What an ordinary request of this conversation carries besides its
+	 * messages. A provider that compacts on its own side
+	 * ({@link LLMProvider.compactsHistoryFor}) is asked with the same, so it
+	 * reads the history as it has been reading it. That pass is not used where
+	 * the person or a hook said what a summary should keep.
+	 */
+	/**
+	 * Recorded-context keys a host leaves out of its requests after a refusal
+	 * (`QueryParams.withheldKeys`), so a service compaction is not sent them.
+	 */
+	readonly withheldKeys?: readonly string[]
+	readonly providerRequest?: Pick<
+		ChatCompletionParams,
+		'tools' | 'effort' | 'thinking' | 'speed' | 'cacheKey' | 'providerRoute'
+	>
 }
 
 /** The model-written summary of `span` for a host-triggered pass, if one can be had. */
@@ -283,9 +312,8 @@ function splice(
 	return { messages: [...preservedSystem, summary, ...retainedOlder, ...recentMessages], summary }
 }
 
-/** The summary with the loaded skills and read files put back after it. */
-function withRestoredContext(
-	body: string,
+/** The loaded skills and read files a pass puts back after its summary. */
+function restoredContext(
 	manager: WorkingStateManager,
 	input: CompactNowInput,
 	kept: readonly Message[],
@@ -295,20 +323,99 @@ function withRestoredContext(
 		input.contextWindowTokens ?? input.config.contextWindowTokens,
 		input.model,
 	)
-	const restored = renderRestoredContext(manager.getState(), {
-		contextWindowTokens: window.tokens,
-		// Instructions already whole in what the pass keeps are not put back twice.
-		wholeSkills: handledSkillNames(kept),
-		toolsUsed: collectToolsUsed(cut),
-		instructionFiles: keptInstructionFiles(kept),
-		...(input.restoreNote ? { hostNote: input.restoreNote } : {}),
-		...(input.checklist && input.checklist.length > 0 ? { checklist: input.checklist } : {}),
-	})
+	return (
+		renderRestoredContext(manager.getState(), {
+			contextWindowTokens: window.tokens,
+			// Instructions already whole in what the pass keeps are not put back twice.
+			wholeSkills: handledSkillNames(kept),
+			toolsUsed: collectToolsUsed(cut),
+			instructionFiles: keptInstructionFiles(kept),
+			...(input.restoreNote ? { hostNote: input.restoreNote } : {}),
+			...(input.checklist && input.checklist.length > 0 ? { checklist: input.checklist } : {}),
+		}) ?? ''
+	)
+}
+
+/** The summary with the loaded skills and read files put back after it. */
+function withRestoredContext(
+	body: string,
+	manager: WorkingStateManager,
+	input: CompactNowInput,
+	kept: readonly Message[],
+	cut: readonly Message[],
+): string {
+	const restored = restoredContext(manager, input, kept, cut)
 	return restored ? `${body}\n\n${restored}` : body
 }
 
-/** Build the state a host-triggered pass is about to replace. */
-function populateWorkingState(
+interface ServerPass {
+	readonly params: ChatCompletionParams
+	/** How many leading system messages the history has. */
+	readonly floor: number
+	/** What stays beside the state, in order. */
+	readonly retained: Message[]
+}
+
+/**
+ * The server pass this history gets, where the service compacts its own and
+ * there is something to leave out. The text summary's rules for what is kept
+ * word for word do not decide it.
+ */
+function serverPass(input: CompactNowInput): ServerPass | undefined {
+	// `prepared.only` asks for a summary that is already written, or nothing.
+	// What a person asked a summary to keep can only be said to a summary.
+	if (!input.model || input.prepared?.only || input.instructions?.trim()) return undefined
+	const cacheKey = input.providerRequest?.cacheKey ?? input.prepared?.sessionId
+	const params: ChatCompletionParams = {
+		...input.providerRequest,
+		model: input.model,
+		messages: [],
+		...(cacheKey ? { cacheKey } : {}),
+		...(input.signal ? { signal: input.signal } : {}),
+	}
+	if (!compactsOnServer(input.provider, params, input.config)) return undefined
+	const floor = input.messages.findIndex((message) => message.role !== 'system')
+	if (floor < 0) return undefined
+	const retained = retainForServerCompaction(input.messages, floor, input.model)
+	// One summary takes the place of what is left out, so one message is no gain.
+	if (input.messages.length - floor - retained.length < 2) return undefined
+	return { params, floor, retained }
+}
+
+/** Ask the service. `undefined` leaves the pass to write a summary. */
+async function compactOnServer(
+	input: CompactNowInput,
+	{ params }: ServerPass,
+	onUsage: (usage: TokenUsage) => void,
+): Promise<{ readonly state: unknown } | undefined> {
+	try {
+		return await requestServerCompaction(
+			withStreamIdleTimeout(input.provider, {
+				idleTimeoutMs: resolveStreamIdleTimeoutMs(input.streamIdleTimeoutMs),
+				countServiceEvents: input.streamIdleCountsServiceEvents,
+			}),
+			{
+				...params,
+				messages: serverCompactionInput(input.messages, {
+					richContentBytes: resolveMaxRequestRichContentBytes(
+						undefined,
+						input.provider.capabilities?.maxRequestRichContentBytes,
+					),
+					imagesReadable: modelReadsImages(input.provider, params.model),
+					...(input.withheldKeys ? { withheldKeys: new Set(input.withheldKeys) } : {}),
+				}),
+			},
+			onUsage,
+			input.config.modelSummaryTimeoutMs,
+		)
+	} catch (error) {
+		if (input.signal?.aborted) throw error
+		return undefined
+	}
+}
+
+/** Build the state a pass is about to replace. */
+export function populateWorkingState(
 	manager: WorkingStateManager,
 	messages: readonly Message[],
 	config: CompactionConfig,
@@ -353,6 +460,7 @@ function populateWorkingState(
 			case 'tool': {
 				const toolName = toolNames.get(message.toolCallId) ?? 'tool'
 				const text = toolResultToText(message.content)
+				if (isBehindQuestionReceipt(text)) break
 				extractFromToolResult(manager, toolName, text, message.isError === true)
 				recordRestorable(manager, {
 					toolName,
@@ -396,19 +504,26 @@ export async function compactNow(input: CompactNowInput): Promise<CompactionResu
 		allowNoSystemFloor: true,
 		skipToolResultClear: true,
 	})
-	if (plan.kind !== 'plan') return null
+	const offered = serverPass(input)
+	const textPlan = plan.kind === 'plan' ? plan : undefined
+	if (!textPlan && !offered) return null
 
 	const retained = findRetainedIndices(input.messages)
 	const retainedOlderOf = (older: readonly Message[], floor: number): Message[] =>
 		older.filter((_, offset) => retained.has(floor + offset))
-	const retainedOlderPlanned = retainedOlderOf(plan.olderMessages, plan.systemMessages.length)
-	const preservedSystem = preservedSystemFloor(plan.systemMessages)
-	const projectedLength =
-		preservedSystem.length + 1 + retainedOlderPlanned.length + plan.recentMessages.length
+	const retainedOlderPlanned = textPlan
+		? retainedOlderOf(textPlan.olderMessages, textPlan.systemMessages.length)
+		: []
+	const preservedSystem = preservedSystemFloor(textPlan?.systemMessages ?? [])
 	// Decide before building a summary (and before a possible verifier call).
 	// A pinned older message remains verbatim, so replacing one removable
 	// message with one summary has shed nothing and must be reported as a no-op.
-	if (input.messages.length - projectedLength < 1) return null
+	const textSheds =
+		textPlan !== undefined &&
+		input.messages.length -
+			(preservedSystem.length + 1 + retainedOlderPlanned.length + textPlan.recentMessages.length) >=
+			1
+	if (!textSheds && !offered) return null
 
 	const hooked = await beforePass(input, window.tokens)
 	if (hooked === 'cancelled') return null
@@ -420,8 +535,57 @@ export async function compactNow(input: CompactNowInput): Promise<CompactionResu
 	}
 	// A summary prepared ahead stands in for the one written here when it still
 	// describes the start of the history; what came after stays verbatim.
-	let olderMessages = plan.olderMessages
-	let recentMessages = plan.recentMessages
+	// Where the service compacts its own histories it is asked first. What a
+	// hook asked a summary to keep can only be said to a summary.
+	const server = hookInstructions === undefined ? offered : undefined
+	const answer = server ? await compactOnServer(input, server, onUsage) : undefined
+	if (server && answer) {
+		// A summary being written ahead is not used; its cost is still this pass's.
+		if (input.prepared) {
+			const stopped = await precomputeStoreFor(input.prepared.sessionId).cancel()
+			for (const { usage: spent } of stopped) onUsage(spent)
+		}
+		const manager = new WorkingStateManager(input.config)
+		populateWorkingState(manager, input.messages, input.config)
+		// An earlier pass of the service is in the new state, pinned or not.
+		const floor = preservedSystemFloor(input.messages.slice(0, server.floor)).filter(
+			(message) => !isServerCompactionSummary(message),
+		)
+		const kept = [...floor, ...server.retained]
+		const summary = buildServerSummaryMessage({
+			readable: [serializeState(manager.getState()), earlierSummaries(input.messages)]
+				.filter(Boolean)
+				.join('\n\n'),
+			restored: restoredContext(manager, input, kept, input.messages),
+			state: answer.state,
+			...(input.recoveryNote ? { recoveryNote: input.recoveryNote } : {}),
+			revealed: collectRevealedTools(input.messages),
+			options: {
+				toolsUsed: collectToolsUsed(input.messages),
+				...(input.sessionFile ? { sessionFile: input.sessionFile } : {}),
+				...(input.askWhenUnclear ? { askWhenUnclear: true } : {}),
+			},
+		})
+		// After what stayed beside it: that is the order it happened in, and a
+		// history cut back to before it does not keep it.
+		const messages = [...kept, summary]
+		const published = await publishManualCompaction(input, {
+			messages: fitRetainedImages(
+				messages,
+				Math.floor(window.tokens * input.config.resetThreshold),
+				input.model,
+			),
+			shed: input.messages.length - messages.length,
+			summary,
+			usage,
+		})
+		await afterPass(input, published, window.tokens)
+		return published
+	}
+
+	if (!textPlan || !textSheds) return null
+	let olderMessages = textPlan.olderMessages
+	let recentMessages = textPlan.recentMessages
 	let retainedOlder = retainedOlderPlanned
 	let preparedBody: string | undefined
 	// What the prepared summary cost is in `usage` once the pass produces a result;
@@ -435,7 +599,7 @@ export async function compactNow(input: CompactNowInput): Promise<CompactionResu
 			precomputeStoreFor(input.prepared.sessionId),
 			input.messages,
 			{
-				floorLength: plan.systemMessages.length,
+				floorLength: textPlan.systemMessages.length,
 				hookInstructions,
 				awaitPending: true,
 				// The swap must leave the history smaller than it is.
@@ -448,7 +612,7 @@ export async function compactNow(input: CompactNowInput): Promise<CompactionResu
 					: {}),
 				tokensAfterSwap: (keepStart, summary) =>
 					estimateMessagesTokensForModel(
-						input.messages.slice(0, plan.systemMessages.length),
+						input.messages.slice(0, textPlan.systemMessages.length),
 						input.model,
 					) +
 					estimateMessagesTokensForModel(input.messages.slice(keepStart), input.model) +
@@ -458,9 +622,9 @@ export async function compactNow(input: CompactNowInput): Promise<CompactionResu
 		claimedSpend = claimed.spend
 		for (const { usage: spent } of claimed.spend) onUsage(spent)
 		if (claimed.ok) {
-			olderMessages = input.messages.slice(plan.systemMessages.length, claimed.keepStart)
+			olderMessages = input.messages.slice(textPlan.systemMessages.length, claimed.keepStart)
 			recentMessages = input.messages.slice(claimed.keepStart)
-			retainedOlder = retainedOlderOf(olderMessages, plan.systemMessages.length)
+			retainedOlder = retainedOlderOf(olderMessages, textPlan.systemMessages.length)
 			preparedBody = claimed.summary
 		} else if (input.prepared.only) {
 			keepSpend()
@@ -485,7 +649,7 @@ export async function compactNow(input: CompactNowInput): Promise<CompactionResu
 			input,
 			manager,
 			olderMessages,
-			plan.systemMessages,
+			textPlan.systemMessages,
 			onUsage,
 			hookInstructions,
 		)) ??

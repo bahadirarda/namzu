@@ -184,3 +184,22 @@
 	min-width: max-content;
 	white-space: nowrap;
 }
+
+/* The setup command for new worktrees: the field, then what can be done with it. */
+.project-worktree-setup {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+.project-worktree-setup textarea {
+	width: 100%;
+	font-family: var(--font-mono);
+	font-size: var(--text-small);
+	resize: vertical;
+}
+.project-worktree-setup-actions {
+	display: flex;
+	justify-content: flex-end;
+	align-items: center;
+	gap: 8px;
+}

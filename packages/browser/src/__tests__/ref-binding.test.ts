@@ -11,6 +11,7 @@ function fixture() {
 	let active = tab
 	let name = 'Add item'
 	const internals = host as unknown as {
+		ensureContext(): Promise<unknown>
 		activeTab(): Promise<typeof tab>
 		settle(): Promise<{ quiet: boolean; waitedMs: number; capMs: number }>
 		pageInfo(tab: typeof active): Promise<{ url: string; origin: string; tab: string }>
@@ -21,6 +22,8 @@ function fixture() {
 		checkHuman(): Promise<void>
 		perform(): Promise<void>
 	}
+	// A call takes its tab only once the browser is up: these cases start none.
+	vi.spyOn(internals, 'ensureContext').mockResolvedValue({})
 	vi.spyOn(internals, 'activeTab').mockImplementation(async () => active)
 	vi.spyOn(internals, 'settle').mockResolvedValue({ quiet: true, waitedMs: 0, capMs: 0 })
 	vi.spyOn(internals, 'pageInfo').mockImplementation(async (current) => ({

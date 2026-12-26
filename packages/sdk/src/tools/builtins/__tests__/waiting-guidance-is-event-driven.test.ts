@@ -24,7 +24,10 @@ describe('what the model is told about waiting', () => {
 		expect(BashTool.description).toContain(
 			'run_in_background keeps the command running across turns and wakes you when it exits; do not poll its output file',
 		)
-		expect(BashTool.description).toContain('A foreground sleep of 25 seconds or more is blocked')
+		expect(BashTool.description).toContain(
+			'Do not wait with a long foreground sleep; to wait for a condition',
+		)
+		expect(BashTool.description).not.toContain('is blocked')
 		expect(BashTool.description).toContain('use monitor with an until-loop')
 		// The parameter no longer sends the model to a reader of a running job.
 		expect(schema).not.toContain('wait_for_job')

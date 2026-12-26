@@ -107,6 +107,7 @@ export {
 	isGitProgram,
 	withGitConfig,
 	withHostGitConfig,
+	withNonInteractiveEnv,
 	withSafeGitConfig,
 } from './tools/git-config-env.js'
 export { ReadFileTool } from './tools/builtins/read-file.js'
@@ -125,6 +126,9 @@ export { EditTool, dryRunEdit } from './tools/builtins/edit.js'
 export { NotebookEditTool } from './tools/builtins/notebook-edit.js'
 export {
 	BashTool,
+	// `BashTool` with `tty`, for a host whose job registry can open terminals.
+	TerminalBashTool,
+	type TerminalBashInput,
 	type ExecHostShellProgress,
 	type SpilledStream,
 	SANDBOX_ESCAPE_NOT_APPROVED,
@@ -191,6 +195,9 @@ export { GrepTool } from './tools/builtins/grep.js'
 // capability: an id with nothing that reads it is the unbacked suggestion
 // that was removed from bash's schema.
 export { JobTool } from './tools/builtins/job.js'
+// Types into a command `TerminalBashTool` left running. Not in the default set:
+// a host opts in together with `TerminalBashTool`.
+export { WriteStdinTool } from './tools/builtins/job.js'
 // Blocks until a job `JobTool` started ends, instead of reading it in a
 // loop. Ships in the default builtin set alongside `job` and `bash`, for
 // the same reason `job` does: a job with nothing that can block on it is
@@ -281,6 +288,7 @@ export {
 	computerUseUnavailableReason,
 	createComputerUseTool,
 	deniedScreenAreas,
+	fitScreenshot,
 	liveEditorMayHoldTerminal,
 	liveKeyAllowed,
 	liveShortcutAllowed,

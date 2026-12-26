@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs'
+import { STOPPED_CALL_ADVICE } from '../compaction/dangling.js'
 import { wrapUntrusted } from '../tools/untrusted-envelope.js'
 import type { TaskHandle, TaskScheduler } from '../types/agent/scheduler.js'
 import { isTerminalAgentTaskState } from '../types/agent/task.js'
@@ -48,6 +49,20 @@ const OWNED_WORK_DISPLAY_LIMIT = 16
 /** What the model is told about owned work, wherever it is shown. */
 const OWNED_WORK_GUIDANCE =
 	'Each task gives its id (taskId), its state, how its turn ended (turnStatus), why it stopped (stopReason), and whether its result has reached this conversation (resultDelivery: delivered-to-history, or not-delivered). Result delivery is not proof that you answered the original request. Answer the latest operator message and complete the requested synthesis of available results unless the operator cancelled or changed that request. Reuse delivered results when sufficient; do not relaunch completed work. If a delivered result is no longer visible, retrieve it by task ID. A terminal state with a non-end_turn stop reason is not successful task completion. Results reach you and not the user, so before you end a reply check that the result of every finished task has been reported to the user, once. Do not repeat a synthesis already given.'
+
+/**
+ * For a child that was stopped, or ran out of time, after it may have begun to
+ * use tools: what those did stands. Not part of the package's surface.
+ */
+export function stoppedChildNote(handle: TaskHandle): string | undefined {
+	const turn = handle.result
+	const mayHaveActed = turn
+		? (turn.stopReason === 'cancelled' || turn.stopReason === 'timeout') &&
+			turn.messages?.some((message) => message.role === 'assistant' && message.toolCalls?.length)
+		: // Stopped from outside, it is reported before it has handed anything back.
+			handle.state === 'canceled' && handle.childSessionId !== undefined
+	return mayHaveActed ? `stopped before it finished. ${STOPPED_CALL_ADVICE}` : undefined
+}
 
 /**
  * The ids of the tasks that earlier recorded entries name, read from the
@@ -859,6 +874,8 @@ export function formatCompletionNotification(
 				: handle.state === 'completed' && turn?.stopReason && turn.stopReason !== 'end_turn'
 					? ['outcome: incomplete — execution stopped; this does not establish task completion.']
 					: []),
+			// Stopped after it had begun to use tools: what those did stands.
+			...(stoppedChildNote(handle) ? [`outcome: ${stoppedChildNote(handle)}`] : []),
 			...(handle.result?.stopReason ? [`stop_reason: ${handle.result.stopReason}`] : []),
 			...(durationMs !== undefined ? [`duration_ms: ${durationMs}`] : []),
 			...(handle.completedAt ? [`finished_at: ${new Date(handle.completedAt).toISOString()}`] : []),

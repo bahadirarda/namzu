@@ -10,6 +10,7 @@ import { lstat, open, realpath, stat } from 'node:fs/promises'
 import { join, relative as relativePath, sep } from 'node:path'
 import { hostGitEnv } from '@namzu/sdk'
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
+import { PICTURE_MAX_BYTES, isPicturePath } from '../shared/picture.js'
 import type {
 	ProjectChangeFile,
 	ProjectChangesView,
@@ -18,6 +19,7 @@ import type {
 	ProjectCompareRequest,
 	ProjectDiffView,
 } from '../shared/protocol.js'
+import { type PictureRead, pictureDiff } from './picture-diff.js'
 
 export const COMPARE_MAX_FILES = 2_000
 export const COMPARE_UNTRACKED_COUNTED = 200
@@ -242,15 +244,38 @@ function decodeText(bytes: Buffer): Decoded {
 async function readCapped(absolute: string, max: number) {
 	const handle = await open(absolute, 'r')
 	try {
-		const { size } = await handle.stat()
-		const buffer = Buffer.alloc(Math.min(size, max) + 1)
-		let filled = 0
-		while (filled < buffer.length) {
-			const { bytesRead } = await handle.read(buffer, filled, buffer.length - filled, filled)
-			if (bytesRead === 0) break
-			filled += bytesRead
-		}
-		return { bytes: buffer.subarray(0, Math.min(filled, max)), tooLarge: filled > max }
+		return await readHandle(handle, max)
+	} finally {
+		await handle.close()
+	}
+}
+
+async function readHandle(handle: Awaited<ReturnType<typeof open>>, max: number) {
+	const { size } = await handle.stat()
+	const buffer = Buffer.alloc(Math.min(size, max) + 1)
+	let filled = 0
+	while (filled < buffer.length) {
+		const { bytesRead } = await handle.read(buffer, filled, buffer.length - filled, filled)
+		if (bytesRead === 0) break
+		filled += bytesRead
+	}
+	return { bytes: buffer.subarray(0, Math.min(filled, max)), tooLarge: filled > max }
+}
+
+/**
+ * A working file read for its picture: the file that was opened must still be the one the path
+ * resolves to inside the folder, so a folder swapped for a link in between sends nothing from
+ * outside it.
+ */
+async function readWorkingPicture(root: string, path: string, absolute: string) {
+	const handle = await open(absolute, 'r')
+	try {
+		const opened = await handle.stat()
+		const again = await confine(root, path)
+		const now = again.absolute ? await stat(again.absolute) : undefined
+		if (!opened.isFile() || !now || now.ino !== opened.ino || now.dev !== opened.dev)
+			throw new Error('That path is not inside this project.')
+		return await readHandle(handle, PICTURE_MAX_BYTES)
 	} finally {
 		await handle.close()
 	}
@@ -451,7 +476,7 @@ export function createProjectCompare(options: { run?: GitBytes } = {}) {
 			const oldPath = row.oldPath ?? known?.oldPath
 			const status: ProjectChangeFile['status'] = renamed
 				? 'renamed'
-				: row.binary
+				: row.binary && !isPicturePath(row.path)
 					? 'binary'
 					: known?.letter === 'A'
 						? 'added'
@@ -486,13 +511,12 @@ export function createProjectCompare(options: { run?: GitBytes } = {}) {
 		return { files, truncated }
 	}
 
-	async function blob(cwd: string, rev: string, path: string) {
+	async function blob(cwd: string, rev: string, path: string, max: number): Promise<PictureRead> {
 		if (rev === EMPTY_TREE) return { bytes: null, tooLarge: false }
 		try {
-			const shown = await git(['cat-file', 'blob', `${rev}:./${path}`], cwd, COMPARE_TEXT_MAX_BYTES)
-			return shown.truncated
-				? { bytes: null, tooLarge: true }
-				: { bytes: shown.data, tooLarge: false }
+			const shown = await git(['cat-file', 'blob', `${rev}:./${path}`], cwd, max)
+			// A cut blob is never compared; its first bytes still say what it is.
+			return { bytes: shown.data, tooLarge: shown.truncated }
 		} catch (error) {
 			if (error instanceof Error && error.message === slow().message) throw error
 			return { bytes: null, tooLarge: false }
@@ -507,32 +531,43 @@ export function createProjectCompare(options: { run?: GitBytes } = {}) {
 		const confined = await confine(cwd, path)
 		const relative = confined.segments.join('/')
 		const r = await resolve(cwd, base)
-		let after: Buffer | null = null
-		if (r.to) {
-			const end = await blob(cwd, r.to, relative)
-			if (end.tooLarge) return { before: null, after: null, binary: false, truncated: true }
-			after = end.bytes
-		} else if (confined.absolute) {
+		const picture = isPicturePath(relative)
+		const max = picture ? PICTURE_MAX_BYTES : COMPARE_TEXT_MAX_BYTES
+		const cut: ProjectDiffView = { before: null, after: null, binary: false, truncated: true }
+		let after: PictureRead = { bytes: null, tooLarge: false }
+		if (r.to) after = await blob(cwd, r.to, relative, max)
+		else if (confined.absolute) {
 			if (!(await stat(confined.absolute)).isFile()) throw new Error('That path is not a file.')
-			const read = await readCapped(confined.absolute, COMPARE_TEXT_MAX_BYTES)
-			if (read.tooLarge) return { before: null, after: null, binary: false, truncated: true }
-			after = read.bytes
+			after = picture
+				? await readWorkingPicture(cwd, relative, confined.absolute)
+				: await readCapped(confined.absolute, max)
 		}
-		let before = await blob(cwd, r.from, relative)
-		if (before.bytes === null && !before.tooLarge && after !== null) {
+		if (after.tooLarge && !picture) return cut
+		let before = await blob(cwd, r.from, relative, max)
+		if (before.bytes === null && after.bytes !== null) {
 			try {
 				const names = await git(diffArgs('--name-status', r, false), cwd)
 				const hit = parseNameStatus(names.data, names.truncated).get(relative)
 				if (hit?.letter === 'R' && hit.oldPath && projectPathSegments(hit.oldPath))
-					before = await blob(cwd, r.from, hit.oldPath)
+					before = await blob(cwd, r.from, hit.oldPath, max)
 			} catch {
 				// No rename to follow: the file is new on this side.
 			}
 		}
-		if (before.tooLarge) return { before: null, after: null, binary: false, truncated: true }
-		if (before.bytes === null && after === null)
+		if (picture) {
+			const shown = pictureDiff(before, after)
+			if (shown) return shown
+			// Not a picture after all: compared as text, under text's own bound.
+			const over = (read: PictureRead) =>
+				read.tooLarge || (read.bytes?.length ?? 0) > COMPARE_TEXT_MAX_BYTES
+			if (over(before) || over(after)) return cut
+		}
+		if (before.tooLarge) return cut
+		if (before.bytes === null && after.bytes === null)
 			throw new ExpectedHostAnswer('That file was not found.')
-		const sides = [before.bytes, after].map((bytes) => (bytes === null ? null : decodeText(bytes)))
+		const sides = [before.bytes, after.bytes].map((bytes) =>
+			bytes === null ? null : decodeText(bytes),
+		)
 		if (sides.some((side) => side !== null && 'binary' in side))
 			return { before: null, after: null, binary: true, truncated: false }
 		const pick = (side: Decoded | null) => (side && 'text' in side ? side.text : null)

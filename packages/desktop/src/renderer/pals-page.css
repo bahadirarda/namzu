@@ -15,6 +15,8 @@
 	min-height: var(--workspace-topbar-height);
 	padding-right: 20px;
 	padding-left: var(--frame-header-start);
+	/* In step with the column, as the top bar is. */
+	transition: padding-left var(--dur-base) var(--ease-out);
 	border-bottom: 1px solid var(--border);
 	font-size: var(--text-small);
 	line-height: var(--leading-small);
@@ -179,8 +181,8 @@
 	overflow: auto;
 	border: 1px solid var(--border);
 	border-radius: var(--dialog-radius);
-	background: var(--background);
-	color: var(--foreground);
+	background: var(--popover);
+	color: var(--popover-foreground);
 	outline: none;
 	box-shadow: var(--shadow-dialog);
 	opacity: 1;
@@ -571,7 +573,7 @@
 		order: 5;
 		padding: 12px 24px 16px;
 		border-top: 1px solid var(--border);
-		background: var(--background);
+		background: var(--popover);
 	}
 	.pal-onboarding-transcript {
 		padding: 20px 16px;

@@ -1,0 +1,199 @@
+.annotator {
+	position: fixed;
+	inset: 0;
+	z-index: var(--z-overlay);
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	box-sizing: border-box;
+	gap: 12px;
+	/* Below the header band, where the window's own buttons are. */
+	padding: calc(var(--frame-header-height) + 4px) 16px 24px;
+	outline: none;
+}
+
+.annotator-tools {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: center;
+	gap: 2px;
+	padding: 4px 6px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-card);
+	background: var(--popover);
+	color: var(--popover-foreground);
+	box-shadow: var(--shadow-popover);
+}
+
+.annotator-tool {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	min-width: 30px;
+	height: 30px;
+	gap: 2px;
+	border-radius: var(--radius-control);
+	color: inherit;
+}
+
+.annotator-tool svg {
+	width: 16px;
+	height: 16px;
+}
+
+.annotator-tool:hover:not(:disabled),
+.annotator-tool[data-popup-open] {
+	background: var(--button-soft-hover);
+}
+
+.annotator-tool[aria-pressed="true"],
+.annotator-current[data-on] {
+	background: var(--button-soft);
+}
+
+.annotator-tool:disabled {
+	opacity: 0.4;
+}
+
+.annotator-current {
+	display: inline-flex;
+	padding: 5px;
+	border-radius: var(--radius-chip);
+}
+
+.annotator-tool .annotator-chevron {
+	width: 11px;
+	height: 11px;
+	opacity: 0.6;
+}
+
+.annotator-choice {
+	padding-inline: 4px;
+}
+
+.annotator-swatch {
+	display: inline-block;
+	flex: none;
+	width: 14px;
+	height: 14px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-pill);
+}
+
+.annotator-width {
+	display: inline-block;
+	width: 16px;
+	border-radius: var(--radius-pill);
+	background: currentColor;
+}
+
+.annotator-rule {
+	width: 1px;
+	height: 18px;
+	margin-inline: 4px;
+	background: var(--border);
+}
+
+.annotator-stage {
+	display: flex;
+	flex: 1;
+	align-items: center;
+	justify-content: center;
+	width: 100%;
+	min-height: 0;
+}
+
+.annotator-picture {
+	position: relative;
+	flex: none;
+}
+
+.annotator-picture img,
+.annotator-picture canvas {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+}
+
+.annotator-picture canvas {
+	cursor: crosshair;
+	touch-action: none;
+}
+
+.annotator-picture canvas[data-tool="text"] {
+	cursor: text;
+}
+
+.annotator-label {
+	position: absolute;
+	min-width: 8ch;
+	padding: 0;
+	border: 0;
+	outline: 1px dashed currentColor;
+	background: transparent;
+	font-family: sans-serif;
+	font-weight: 600;
+	line-height: 1.2;
+}
+
+.annotator-note {
+	position: absolute;
+	z-index: 1;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	width: 260px;
+	padding: 8px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-control);
+	background: var(--popover);
+	color: var(--popover-foreground);
+	box-shadow: var(--shadow-popover);
+	font-size: 12px;
+}
+
+.annotator-note textarea {
+	width: 100%;
+	resize: none;
+	padding: 6px 8px;
+	border: 1px solid var(--input);
+	border-radius: var(--radius-chip);
+	background: var(--background);
+	color: inherit;
+	font: inherit;
+	outline: none;
+}
+
+.annotator-note textarea:focus-visible {
+	background-color: var(--focus-tint);
+}
+
+.annotator-note-actions {
+	display: flex;
+	justify-content: flex-end;
+	gap: 4px;
+}
+
+.annotator-delete {
+	margin-inline-end: auto;
+}
+
+.annotator-error {
+	margin: 0;
+	padding: 6px 10px;
+	border-radius: var(--radius-control);
+	background: var(--popover);
+	color: var(--destructive-foreground);
+	font-size: 13px;
+}
+
+.annotator-check[data-unchecked] {
+	visibility: hidden;
+}
+
+.annotator-note-refused {
+	margin: 0;
+	color: var(--muted-foreground);
+}

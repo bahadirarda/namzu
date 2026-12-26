@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util'
 import { drainQueuedMessages } from '../../agents/handle.js'
+import { resolveContextWindow, withDefaultSummaryWindow } from '../../compaction/context-window.js'
 import {
 	type ToolHistoryRepairReport,
 	repairToolMessageHistory,
@@ -46,7 +47,7 @@ import type { SessionApprovalPolicy } from '../../types/hitl/policy.js'
 import type { CheckpointId, MessageId, PlanId, TurnId } from '../../types/ids/index.js'
 import type { Message, MessageAttachment, UserMessage } from '../../types/message/index.js'
 import type { LLMProvider } from '../../types/provider/index.js'
-import { cancelCauseOf } from '../../types/session/cancel-cause.js'
+import { stoppedByPerson } from '../../types/session/cancel-cause.js'
 import type { TurnConfig } from '../../types/session/index.js'
 import type { SessionRecord } from '../../types/session/records.js'
 import type { TurnState } from '../../types/session/turn-state.js'
@@ -64,6 +65,7 @@ import { type TurnContext, TurnContextFactory } from './context.js'
 import { EventTranslator } from './events.js'
 import type { QueryParams } from './index.js'
 import { isCompactionMessage } from './iteration/phases/compaction.js'
+import type { IterationContext } from './iteration/phases/context.js'
 import { isWorkingMemoryMessage } from './iteration/phases/working-memory.js'
 import { PreludeSessionLease } from './prelude-lease.js'
 import {
@@ -100,6 +102,7 @@ export interface PreparedTurn {
 	readonly ctx: TurnContext
 	readonly resilientProvider: LLMProvider
 	readonly serving: { current: ServingMember }
+	readonly servingLimits: NonNullable<IterationContext['servingLimits']>
 	readonly providerContextWindow: number | undefined
 	readonly providerAutoCompactLimit: number | undefined
 	readonly modelContextWindows: Map<string, number | undefined>
@@ -552,6 +555,40 @@ export async function prepareTurn(params: QueryParams): Promise<PreparedTurn> {
 		)
 		const modelAutoCompactLimits = new Map<string, number | undefined>()
 		if (turnConfig.model) modelAutoCompactLimits.set(turnConfig.model, providerAutoCompactLimit)
+		// A fallback member's own figures: the chain answers these for its head only.
+		const memberLimits = new Map<
+			string,
+			{ contextWindow?: number; autoCompactLimit?: number; maxOutputTokens?: number }
+		>()
+		const memberKey = (model: string) => `${serving.current.index}/${model}`
+		const servingLimits = {
+			read: (model: string) => memberLimits.get(memberKey(model)),
+			resolve: async (model: string) => {
+				const { index } = serving.current
+				const key = memberKey(model)
+				const provider = chain[index]?.provider
+				if (index === 0 || !provider || memberLimits.has(key)) return
+				const ask = (member: 'resolveContextWindow' | 'resolveAutoCompactLimit') =>
+					resolveProviderContextWindow(
+						provider,
+						model,
+						params.signal,
+						turnConfig.timeoutMs,
+						log,
+						member,
+					)
+				const [contextWindow, autoCompactLimit] = await Promise.all([
+					ask('resolveContextWindow'),
+					ask('resolveAutoCompactLimit'),
+				])
+				const maxOutputTokens = provider.capabilities?.maxOutputTokens
+				memberLimits.set(key, {
+					...(contextWindow !== undefined ? { contextWindow } : {}),
+					...(autoCompactLimit !== undefined ? { autoCompactLimit } : {}),
+					...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
+				})
+			},
+		}
 
 		// The mode this conversation was left in, when the turn config names none.
 		// Read once, before the loop exists, for the same reason the context
@@ -655,8 +692,13 @@ export async function prepareTurn(params: QueryParams): Promise<PreparedTurn> {
 		// A size the host asked for holds for the first request too: the history may already be past
 		// it by the last turn's count while an estimate of its text reads far under. Not for a turn
 		// that replaces or goes on from part of the history, which the count does not describe.
-		const sizeAsked = (
-			params.compactionConfigForModel?.(turnConfig.model) ?? params.compactionConfig
+		const sizeAsked = withDefaultSummaryWindow(
+			params.compactionConfigForModel?.(turnConfig.model) ?? params.compactionConfig,
+			resolveContextWindow(
+				params.compactionConfig?.contextWindowTokens,
+				turnConfig.model,
+				providerContextWindow,
+			).tokens,
 		)?.autoCompactWindowTokens
 		const carriedPrompt =
 			sizeAsked !== undefined &&
@@ -964,7 +1006,7 @@ export async function prepareTurn(params: QueryParams): Promise<PreparedTurn> {
 				!isCallerAbortError(terminalError, ctx.abortController.signal) ||
 				params.parentSessionId !== undefined ||
 				(params.depth ?? 0) !== 0 ||
-				cancelCauseOf(ctx.abortController.signal.reason) !== 'user'
+				!stoppedByPerson(ctx.abortController.signal.reason)
 			) {
 				return
 			}
@@ -977,7 +1019,12 @@ export async function prepareTurn(params: QueryParams): Promise<PreparedTurn> {
 				// suppressing the cleanup hooks that follow it.
 				await params.pluginManager.executeHooks(
 					'turn_interrupt',
-					{ sessionId: ctx.sessionId, turnId: ctx.turnId, cancelCause: 'user' },
+					{
+						sessionId: ctx.sessionId,
+						turnId: ctx.turnId,
+						cancelCause: 'user',
+						model: params.turnConfig.model,
+					},
 					eventTranslator.emitEvent,
 				)
 			} catch (error) {
@@ -1029,6 +1076,7 @@ export async function prepareTurn(params: QueryParams): Promise<PreparedTurn> {
 			ctx,
 			resilientProvider,
 			serving,
+			servingLimits,
 			providerContextWindow,
 			providerAutoCompactLimit,
 			modelContextWindows,

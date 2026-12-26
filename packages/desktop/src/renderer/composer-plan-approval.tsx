@@ -110,7 +110,7 @@ export function ComposerPlanApproval({
 					tabIndex={0}
 					data-prose
 				>
-					<MarkdownContent text={card.plan} settled />
+					<MarkdownContent text={card.plan} settled diagrams="with-source" />
 				</section>
 				<textarea
 					className="question-other"

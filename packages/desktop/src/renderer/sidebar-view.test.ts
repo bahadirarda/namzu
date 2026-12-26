@@ -135,13 +135,10 @@ const projects = new Map([
 	['chat', { name: 'Chat', isChat: true }],
 ])
 
-it('groups by the day by default, pinned first', () => {
-	const list = [
-		view('t', local(10, 9), local(10, 9)),
-		view('p', local(1), local(1), { pinned: true }),
-		view('y', local(9, 9), local(9, 9)),
-	]
-	expect(recentSections(list, now).map((s) => s.label)).toEqual(['Pinned', 'Today', 'Yesterday'])
+it('groups by the day by default', () => {
+	// The pinned ones are not among them: the sidebar lists those above (sidebar-kind-sections).
+	const list = [view('t', local(10, 9), local(10, 9)), view('y', local(9, 9), local(9, 9))]
+	expect(recentSections(list, now).map((s) => s.label)).toEqual(['Today', 'Yesterday'])
 })
 
 it('lists the oldest day first when ascending', () => {
@@ -158,19 +155,19 @@ it('groups by created day when sorting by Date created', () => {
 	expect(recentSections(list, now).map((s) => s.label)).toEqual(['Today'])
 })
 
-it('groups by folder with titles A to Z, a plain chat as "No project", pinned first', () => {
+it('groups by folder with titles A to Z, a plain chat as "No project"', () => {
 	const list = [
 		view('a', 3, 3),
 		{ ...view('b', 2, 2), projectId: 'p2' },
 		{ ...view('c', 1, 1), projectId: 'chat' },
-		{ ...view('d', 4, 4, { pinned: true }), projectId: 'p2' },
+		{ ...view('d', 4, 4), projectId: 'p2' },
 	]
 	const folder = { ...DEFAULT_SIDEBAR_VIEW, groupBy: 'folder' as const }
 	const sections = recentSections(list, now, folder, projects)
-	expect(sections.map((s) => s.label)).toEqual(['Pinned', 'alpha', 'No project', 'Zeta'])
-	expect(sections.map((s) => s.key)).toEqual(['pinned', 'folder:p2', 'folder:chat', 'folder:p1'])
+	expect(sections.map((s) => s.label)).toEqual(['alpha', 'No project', 'Zeta'])
+	expect(sections.map((s) => s.key)).toEqual(['folder:p2', 'folder:chat', 'folder:p1'])
 	const reversed = recentSections(list, now, { ...folder, sortBy: 'name' }, projects)
-	expect(reversed.map((s) => s.label)).toEqual(['Pinned', 'Zeta', 'No project', 'alpha'])
+	expect(reversed.map((s) => s.label)).toEqual(['Zeta', 'No project', 'alpha'])
 })
 
 it('shows one flat list with no headings for None', () => {

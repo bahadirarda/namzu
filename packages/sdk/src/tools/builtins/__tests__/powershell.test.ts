@@ -382,7 +382,7 @@ describe('the timeout and the long wait', () => {
 		expect(registry.list('turn-1')).toHaveLength(0)
 	})
 
-	it('does not move a command that is only waiting', async () => {
+	it('moves a command that is only waiting to the background too', async () => {
 		vi.useFakeTimers()
 		const registry = new BackgroundJobRegistry()
 		const c = child()
@@ -392,25 +392,42 @@ describe('the timeout and the long wait', () => {
 			turn({ backgroundJobs: bound as never }),
 		)
 		await vi.advanceTimersByTimeAsync(1000)
-		expect(stopTree).toHaveBeenCalled()
-		expect(registry.list('turn-1')).toEqual([])
-		c.finish(null, 'SIGTERM')
-		await pending
+		const result = await pending
+		expect(stopTree).not.toHaveBeenCalled()
+		expect(result.success).toBe(true)
+		expect(result.data).toMatchObject({ movedToBackground: true })
+		expect(registry.list('turn-1')).toMatchObject([
+			{ command: 'Start-Sleep 20', status: 'running' },
+		])
+		c.finish(0)
 	})
 
-	it('refuses a long leading wait where a job can be waited on, with the PowerShell way', async () => {
+	it('runs a long leading wait where a job can be waited on, refusing none of them', async () => {
 		const registry = new BackgroundJobRegistry()
 		const bound = bindOwner(registry, 'turn-1', { workingDirectory: sandboxless })
 		for (const command of ['Start-Sleep 30', 'Start-Sleep -Seconds 60; Get-Date', 'sleep 25']) {
-			const result = await PowerShellTool.execute(
-				{ command, timeout: 5000 },
-				turn({ backgroundJobs: bound as never }),
-			)
-			expect(result.success, command).toBe(false)
-			expect(result.error).toContain('Start-Sleep 2')
-			expect(result.error).not.toContain('until <check>')
+			const context = turn({ backgroundJobs: bound as never })
+			expect(
+				await PowerShellTool.refuseBeforeReview?.({ command, timeout: 5000 }, context),
+				command,
+			).toBeUndefined()
+			startSpawn.mockClear()
+			const c = child()
+			const pending = PowerShellTool.execute({ command, timeout: 5000 }, context)
+			await vi.waitFor(() => expect(startSpawn).toHaveBeenCalled())
+			expect(lastCall().script, command).toContain(command)
+			c.finish(0)
+			const result = await pending
+			expect(result.error, command).toBeUndefined()
+			expect(result.success, command).toBe(true)
 		}
-		expect(startSpawn).not.toHaveBeenCalled()
+	})
+
+	it('tells the model how to wait for a condition instead', () => {
+		const description = powershellToolDescription('7', true)
+		expect(description).toContain('Do not wait with a long foreground Start-Sleep')
+		expect(description).toContain('run_in_background')
+		expect(description).not.toContain('until <check>')
 	})
 
 	it('reads the sleeps of a line', () => {

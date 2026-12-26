@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
+import { NEW_PROJECT_NAME_LIMIT } from '../shared/new-project-form.js'
 import { PROJECT_BRIEF_LIMIT, type ProjectSettings } from '../shared/project-settings-protocol.js'
 import type { ProviderView } from '../shared/protocol.js'
+import { EDIT_PROJECT_COPY } from './edit-project-dialog.js'
 import { effortLabel } from './model-choice.js'
 import { ModelPicker } from './model-picker.js'
 import { ProjectIconPicker } from './project-icon-picker.js'
@@ -84,7 +86,7 @@ function ProjectModelMenu({
 	)
 }
 
-export function ProjectSettingsGeneral({ projectId, close }: ProjectSectionProps) {
+export function ProjectSettingsGeneral({ projectId, close, track }: ProjectSectionProps) {
 	const api = typeof window === 'undefined' ? undefined : window.namzu
 	const controls = useProjectSettings(projectId)
 	const { settings } = controls
@@ -93,6 +95,8 @@ export function ProjectSettingsGeneral({ projectId, close }: ProjectSectionProps
 	const [kind, setKind] = useState<'project' | 'folder'>()
 	const [brief, setBrief] = useState<string>()
 	const [problem, setProblem] = useState<string>()
+	const [hint, setHint] = useState<string>()
+	const [note, setNote] = useState<string>()
 	useEffect(() => {
 		if (!api) return
 		let current = true
@@ -102,6 +106,13 @@ export function ProjectSettingsGeneral({ projectId, close }: ProjectSectionProps
 				setName(found.name)
 				setSavedName(found.name)
 				setKind(found.kind === 'project' ? 'project' : 'folder')
+				setHint(
+					found.folderless
+						? EDIT_PROJECT_COPY.nameFolderless
+						: found.folderIsNamzus
+							? EDIT_PROJECT_COPY.nameWithFolder
+							: EDIT_PROJECT_COPY.nameOnly,
+				)
 			}
 		})
 		return () => {
@@ -113,23 +124,37 @@ export function ProjectSettingsGeneral({ projectId, close }: ProjectSectionProps
 		name.trim() !== savedName || (brief !== undefined && brief !== (settings.brief ?? '')),
 		'An unsaved project name or description',
 	)
-	const saveName = async () => {
+	// False keeps the dialog up: the name was refused, or there is something to read about the folder.
+	const saveName = async (): Promise<boolean> => {
 		const next = name.trim()
-		if (!api?.renameProject || !next || next === savedName) return setName(savedName || next)
+		// An empty name is a choice too: the project goes back to its folder's name.
+		if (!api?.renameProject || next === savedName) {
+			setName(savedName || next)
+			return true
+		}
+		const submitted = name
 		try {
 			const view = await api.renameProject(projectId, next)
+			setNote(view.folderNote && `${view.folderNote} Only the name in Namzu changed.`)
 			setSavedName(view.name)
-			setName(view.name)
+			// What was typed while this was saving is still to be saved.
+			setName((now) => (now === submitted ? view.name : now))
 			setProblem(undefined)
+			return !view.folderNote
 		} catch (error) {
+			// The typed name stays, so it can be put right.
 			setProblem(error instanceof Error ? error.message : 'Namzu could not rename the project.')
-			setName(savedName)
+			return false
 		}
 	}
-	const saveBrief = async () => {
-		if (brief === undefined || brief === (settings.brief ?? '')) return
-		const ok = await controls.update({ brief: brief.length ? brief : null })
-		if (ok) setBrief(undefined)
+	const [briefRefused, setBriefRefused] = useState(false)
+	const saveBrief = async (): Promise<boolean> => {
+		if (brief === undefined || brief === (settings.brief ?? '')) return true
+		const submitted = brief
+		const ok = await controls.update({ brief: submitted.length ? submitted : null })
+		setBriefRefused(!ok)
+		if (ok) setBrief((now) => (now === submitted ? undefined : now))
+		return ok
 	}
 	const setModels = (models: NonNullable<ProjectSettings['models']>) =>
 		controls.update({ models: models.main || models.helper ? models : null })
@@ -137,7 +162,7 @@ export function ProjectSettingsGeneral({ projectId, close }: ProjectSectionProps
 	const archived = settings.archived === true
 	return (
 		<>
-			<ProjectGroup id="ps-name" title="Name and icon">
+			<ProjectGroup id="ps-name" title="Name and icon" description={hint}>
 				<div className="project-settings-name-row">
 					<ProjectIconPicker
 						icon={settings.icon}
@@ -148,14 +173,21 @@ export function ProjectSettingsGeneral({ projectId, close }: ProjectSectionProps
 						className="settings-config-input"
 						aria-label="Project name"
 						value={name}
-						maxLength={120}
+						maxLength={NEW_PROJECT_NAME_LIMIT}
+						data-unsaved={(problem !== undefined && name.trim() !== savedName) || undefined}
 						onChange={(event) => setName(event.target.value)}
-						onBlur={() => void saveName()}
+						onBlur={() => track?.(saveName())}
 						onKeyDown={(event) => {
-							if (event.key === 'Enter') void saveName()
+							if (event.key === 'Enter') track?.(saveName())
 						}}
 					/>
 				</div>
+				{note && <p className="project-settings-status">{note}</p>}
+				{problem && (
+					<p role="alert" className="settings-error">
+						{problem}
+					</p>
+				)}
 			</ProjectGroup>
 			<ProjectGroup
 				id="ps-brief"
@@ -166,9 +198,12 @@ export function ProjectSettingsGeneral({ projectId, close }: ProjectSectionProps
 					className="settings-config-input project-settings-field"
 					aria-labelledby="ps-brief"
 					value={shownBrief}
+					data-unsaved={
+						(briefRefused && brief !== undefined && brief !== (settings.brief ?? '')) || undefined
+					}
 					placeholder="A line or two about this project"
 					onChange={(event) => setBrief(cutToLimit(event.target.value, PROJECT_BRIEF_LIMIT))}
-					onBlur={() => void saveBrief()}
+					onBlur={() => track?.(saveBrief())}
 				/>
 				<span className="project-settings-count">
 					{counterText(shownBrief.length, PROJECT_BRIEF_LIMIT)}
@@ -177,7 +212,7 @@ export function ProjectSettingsGeneral({ projectId, close }: ProjectSectionProps
 			<ProjectGroup
 				id="ps-models"
 				title="Models"
-				description="New conversations in this project start on the main model. Helper agents is what agents a conversation starts (helpers, teammates, a workflow’s agents) run on when nothing else names one."
+				description="New conversations here start on the main model, and the agents they start use the helper model."
 			>
 				<div className="project-settings-line">
 					<span>Main model</span>
@@ -229,8 +264,8 @@ export function ProjectSettingsGeneral({ projectId, close }: ProjectSectionProps
 				title={archived ? 'Unarchive project' : 'Archive project'}
 				description={
 					archived
-						? 'This project is archived and hidden from the sidebar. Unarchive it to bring it back.'
-						: 'Hides the project from the sidebar. Its conversations and files stay.'
+						? 'This project is hidden from the sidebar until you unarchive it.'
+						: 'Hides the project from the sidebar and keeps its conversations and files.'
 				}
 				action={
 					<Button
@@ -245,9 +280,9 @@ export function ProjectSettingsGeneral({ projectId, close }: ProjectSectionProps
 					</Button>
 				}
 			/>
-			{(problem ?? controls.error) && (
+			{controls.error && (
 				<p role="alert" className="settings-error">
-					{problem ?? controls.error}
+					{controls.error}
 				</p>
 			)}
 		</>

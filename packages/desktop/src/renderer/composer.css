@@ -16,6 +16,40 @@
 .composer-dock-foot {
 	height: var(--frame-below-bottom);
 }
+/* What the running reply has come to, centred above the box: its plan step, then its changed lines. */
+.turn-progress {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: center;
+	gap: 2px 8px;
+	min-width: 0;
+	min-height: 28px;
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+	color: var(--muted-foreground);
+	font-variant-numeric: tabular-nums;
+}
+.turn-progress-part {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+}
+.turn-progress-part svg {
+	flex: none;
+}
+.turn-progress-track {
+	fill: none;
+	stroke: color-mix(in srgb, currentColor 32%, transparent);
+	stroke-width: 2;
+}
+.turn-progress-fill {
+	fill: none;
+	stroke: color-mix(in srgb, var(--foreground) 72%, transparent);
+	stroke-width: 2;
+	stroke-linecap: round;
+	transition: stroke-dashoffset var(--dur-base) ease-out;
+}
 /* One control treatment for project, permission, model and engine selectors. */
 .composer-control {
 	transition: background-color 140ms var(--motion-ease), color 140ms var(--motion-ease), box-shadow
@@ -30,7 +64,7 @@
 	font-size: var(--text-caption);
 	line-height: var(--leading-caption);
 }
-.composer-control:is(:hover, [data-highlighted]) {
+.composer-control:is(:hover:not(:disabled), [data-highlighted]) {
 	background: color-mix(in srgb, var(--foreground) 8%, transparent);
 	color: var(--foreground);
 }
@@ -1225,6 +1259,21 @@
 .composer-send:focus-visible {
 	background-color: var(--focus-tint);
 }
+/* The second line of the send tooltip: the other way to send, with its key. */
+.composer-send-also {
+	display: block;
+	color: var(--muted-foreground);
+}
+/* With a finger, the other ways to send open from a narrow button joined to Send. */
+.normal-composer-shell .pal-composer-send-actions > button.composer-send-more,
+.pal-composer-shell .pal-composer-send-actions button.composer-send-more {
+	width: 20px;
+	margin-inline-start: -6px;
+}
+/* Its finger target stays off Send, which it sits against. */
+.pal-composer-send-actions button.composer-send-more::after {
+	min-width: 24px;
+}
 /* Stop is a normal action, not an alarm: no fill, a small square in the text colour, an 8 percent fill under
    the pointer. */
 .composer-stop {
@@ -1273,4 +1322,74 @@
 	color: var(--muted-foreground);
 	font-size: var(--text-caption);
 	line-height: var(--leading-caption);
+}
+
+/* The worktree switch beside a new conversation's branch. */
+.composer-row .composer-worktree {
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+	gap: 5px;
+	height: 24px;
+	padding-inline: var(--row-control-padding);
+	color: var(--muted-foreground);
+	white-space: nowrap;
+}
+.composer-row .composer-worktree > input {
+	margin: 0;
+	accent-color: var(--primary);
+}
+/* The line above the box while a worktree is made, or once it is gone. */
+.worktree-line {
+	display: flex;
+	justify-content: center;
+	width: 100%;
+	margin-bottom: 8px;
+}
+.worktree-line > div {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	width: 100%;
+	padding: 8px 12px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-card);
+	background: var(--surface);
+}
+.worktree-line p {
+	flex: 1 1 12rem;
+	min-width: 0;
+	margin: 0;
+}
+.worktree-line svg {
+	flex: none;
+	width: 16px;
+	height: 16px;
+	color: var(--muted-foreground);
+}
+.worktree-line button {
+	margin-left: auto;
+}
+/* A worktree's name in the conversation's header. */
+.worktree-name {
+	display: inline-flex;
+	flex: 0 1 auto;
+	align-items: center;
+	gap: 4px;
+	min-width: 0;
+	max-width: 12rem;
+	color: var(--muted-foreground);
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+}
+.worktree-name > svg {
+	flex: none;
+	width: 13px;
+	height: 13px;
+}
+.worktree-name > span:last-child {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 }

@@ -90,7 +90,7 @@ test("a project lists its own scheduled tasks, the Scheduled page filters by pro
 			await expect(page.locator('[data-slot="project-hover-card"]')).toHaveCount(0);
 			await row.click();
 			await row.click({ button: "right" });
-			await page.getByRole("menuitem", { name: "Project settings" }).click();
+			await page.getByRole("menuitem", { name: "Edit", exact: true }).click();
 			await expect(dialog).toBeVisible({ timeout: T });
 			await nav.getByRole("button", { name: "Schedules" }).click();
 		};

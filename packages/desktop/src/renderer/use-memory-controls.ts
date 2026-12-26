@@ -21,7 +21,8 @@ export interface InstructionsControls {
 	view?: StandingInstructionsView
 	error?: string
 	/** `changed`: the file moved on since it was read, nothing was written and the current text is shown. */
-	save(text: string): Promise<'saved' | 'changed' | 'failed'>
+	/** `from` is the version the text was written over; the one last read when left out. */
+	save(text: string, from?: string): Promise<'saved' | 'changed' | 'failed'>
 }
 
 /** The person's standing instructions, read when the page opens and again when the window regains focus. */
@@ -56,10 +57,10 @@ export function useStandingInstructions(api: InstructionsBridge | undefined): In
 	}, [read])
 	const revision = state.view?.revision
 	const save = useCallback(
-		async (text: string) => {
+		async (text: string, from?: string) => {
 			if (!write) return 'failed' as const
 			try {
-				const view = await write(text, revision)
+				const view = await write(text, from ?? revision)
 				setState({ loading: false, view })
 				return view.changed ? ('changed' as const) : ('saved' as const)
 			} catch (failure) {

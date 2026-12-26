@@ -9,6 +9,7 @@ exports[`every SessionEvent has a decided place on the SSE wire > declines nothi
   "compaction_shed",
   "message_history_repaired",
   "request_envelope",
+  "tool_auto_review",
   "tool_calls_admitted",
   "turn_completed",
   "turn_failed",
@@ -501,6 +502,7 @@ exports[`every SessionEvent has a decided place on the SSE wire > pins the wire 
     ],
     "wire": "token.usage",
   },
+  "tool_auto_review": null,
   "tool_calls_admitted": null,
   "tool_completed": {
     "keys": [

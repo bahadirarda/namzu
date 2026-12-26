@@ -40,6 +40,11 @@ import type { HostPtyModule } from '../terminal/pty.js'
 import type { HeadlessScreen } from '../terminal/screen.js'
 import { motionAllowed } from '../tui/motion.js'
 import { createSuspend, stripSuspendKeys } from '../tui/suspend.js'
+import {
+	RESET_TERMINAL_TITLE_SEQUENCE,
+	isWaitingTitle,
+	setTerminalTitleSequence,
+} from '../tui/terminal-title.js'
 import { activeThemeName } from '../tui/theme.js'
 import { GitCache, type GitLookup, gitLookup } from './git.js'
 import { type GotoRow, currentRow, filterGoto, gotoRows } from './goto.js'
@@ -485,6 +490,8 @@ export class WorkspacesHost {
 	/** Answers the running conversation's wish to end while other sessions are mid-turn. */
 	private exitGate: ((leave: boolean) => void) | undefined
 	private paintFailures = 0
+	/** The tab title last written for the sessions. */
+	private titleShown: string | undefined
 	private cancelKill: (() => void) | undefined
 	private cancelPoll: (() => void) | undefined
 	private cancelReconcile: (() => void) | undefined
@@ -552,6 +559,14 @@ export class WorkspacesHost {
 	/** A signal is ending the process: give the terminal back now, before the default action kills us. */
 	private signalled(signal: EndingSignal): void {
 		const hooks = this.options.signals ?? realSignalHooks
+		if (this.titleShown && !this.options.local) {
+			try {
+				hooks.writeNow(RESET_TERMINAL_TITLE_SEQUENCE)
+			} catch {
+				// The terminal may already be gone.
+			}
+			this.titleShown = undefined
+		}
 		if (!this.hidden && !this.closed) {
 			try {
 				hooks.writeNow(LEAVE_SCREEN)
@@ -593,6 +608,8 @@ export class WorkspacesHost {
 		try {
 			this.options.input.setRawMode?.(false)
 			if (!this.hidden) this.options.output.write(LEAVE_SCREEN)
+			if (this.titleShown && !this.options.local)
+				this.options.output.write(RESET_TERMINAL_TITLE_SEQUENCE)
 		} catch {
 			// The terminal may already be gone.
 		}
@@ -684,7 +701,7 @@ export class WorkspacesHost {
 			entry = this.newTabIn(workspace)
 		}
 		entry.child = local.session
-		this.watchClipboard(local.session.screen)
+		this.watchScreen(local.session.screen)
 		entry.resume = undefined
 		entry.first = false
 		entry.verifyFolder = false
@@ -721,7 +738,7 @@ export class WorkspacesHost {
 		this.fit()
 		const size = this.paneSize(entry)
 		this.options.local?.session.attach(size.cols, size.rows)
-		if (this.options.local) this.watchClipboard(this.options.local.session.screen)
+		if (this.options.local) this.watchScreen(this.options.local.session.screen)
 		if (this.agentsHome) {
 			this.enterAgents(entry)
 			if (focus) this.wantAgentsRow(entry, focus)
@@ -825,6 +842,7 @@ export class WorkspacesHost {
 		this.options.output.write(LEAVE_TO_NATIVE)
 		this.pasteOn = false
 		local.session.detach()
+		this.paintTitle()
 	}
 
 	/**
@@ -1168,7 +1186,7 @@ export class WorkspacesHost {
 			(signal) => this.childSignal(entry, signal),
 		)
 		entry.child = child
-		this.watchClipboard(child.screen)
+		this.watchScreen(child.screen)
 		child.start(this.options.binding)
 		this.roster.update(entry)
 	}
@@ -1211,6 +1229,7 @@ export class WorkspacesHost {
 		) {
 			this.leaveFull(entry)
 		}
+		this.paintTitle()
 		if (this.quitting && this.everyChild().every((c) => c.status === 'exited')) this.close()
 		else this.requestRender()
 	}
@@ -3089,11 +3108,12 @@ export class WorkspacesHost {
 		return true
 	}
 
-	/** Gives the terminal a pane's clipboard requests, once per screen. Queries are never answered. */
-	private watchClipboard(screen: HeadlessScreen): void {
+	/** Passes on a pane's clipboard requests and title changes, once per screen. Queries are never answered. */
+	private watchScreen(screen: HeadlessScreen): void {
 		if (this.watched.has(screen)) return
 		this.watched.add(screen)
 		screen.onClipboard((data) => this.forwardClipboard(screen, data))
+		screen.onTitle(() => this.paintTitle())
 	}
 
 	private forwardClipboard(screen: HeadlessScreen, data: string): void {
@@ -3394,6 +3414,32 @@ export class WorkspacesHost {
 		frame.writeText(rect, 0, text, { fg: this.palette.warn })
 	}
 
+	/**
+	 * The terminal's tab title: the one of the conversation looked at, or of one out of view that
+	 * waits for an answer. Each session writes its own; this passes on the one that counts, also
+	 * while the running conversation has the whole terminal.
+	 */
+	private paintTitle(): void {
+		if (this.closed || this.quitting) return
+		// The reply panel shows another session without choosing it.
+		const panel = this.view === 'agents' ? this.agentsUi.reply?.key.split(':')[1] : undefined
+		const viewed =
+			(panel ? this.roster.entries.find((entry) => entry.slot === panel) : undefined) ??
+			this.roster.selected
+		const titleOf = (entry: Entry | undefined): string =>
+			entry?.child?.status === 'exited' ? '' : (entry?.child?.title ?? '')
+		const waiting = this.roster.entries.find(
+			(entry) => entry !== viewed && isWaitingTitle(titleOf(entry)),
+		)
+		// A session that has not said its name yet leaves the tab with the running conversation's.
+		const title = titleOf(waiting) || titleOf(viewed) || titleOf(this.localEntry)
+		if (title === this.titleShown) return
+		// Nothing to name: the running conversation gives the tab back itself; without one the host does.
+		if (title === '' && (this.options.local || this.titleShown === undefined)) return
+		this.titleShown = title
+		this.options.output.write(setTerminalTitleSequence(title))
+	}
+
 	private requestRender(): void {
 		if (this.closed || this.hidden || this.pending) return
 		const cancel = this.schedule(() => {
@@ -3429,6 +3475,7 @@ export class WorkspacesHost {
 
 	private async paint(): Promise<void> {
 		if (this.closed || this.hidden) return
+		this.paintTitle()
 		if (this.view === 'agents') {
 			// The reply panel reads the session's screen: what it printed is parsed before it is looked at.
 			const open = this.agentsUi.reply?.key.split(':')[1]
@@ -3753,6 +3800,8 @@ export class WorkspacesHost {
 		input.setRawMode?.(false)
 		input.pause?.()
 		if (!this.hidden) output.write(LEAVE_SCREEN)
+		// With no conversation of this process's own to give the tab back, the host does.
+		if (this.titleShown && !this.options.local) output.write(RESET_TERMINAL_TITLE_SEQUENCE)
 		for (const child of this.everyChild()) child.dispose()
 		this.finish(0)
 	}

@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { CONVERSATION_ITEM, createWorld, dispose, expect, launch, openProjectHome, picture, pictureDir, relaunch, send } from "./harness.mjs";
+import { CONVERSATION_ITEM, createWorld, openArchived, dispose, expect, launch, openProjectHome, picture, pictureDir, relaunch, send } from "./harness.mjs";
 
 const T = 60000;
 const shots = pictureDir(process.env.NAMZU_DELETE_SHOTS, "e2e-pictures/delete-conversation");
@@ -129,13 +129,13 @@ test("Delete from the row menu: asks first, Cancel keeps it, Delete removes only
 		const deleteItem = page.getByRole("menuitem", { name: "Delete", exact: true });
 		await expect(deleteItem).toBeEnabled();
 		assert.equal(await deleteItem.getAttribute("aria-keyshortcuts"), null);
-		// Delete stands alone: a rule sits right above it, below Archive.
-		const ruled = await page.evaluate(() => {
+		// Delete comes right under Archive, with no rule between them.
+		const under = await page.evaluate(() => {
 			const items = [...document.querySelectorAll('[role="menu"] > *')];
 			const at = items.findIndex((el) => el.textContent?.trim() === "Delete");
-			return items[at - 1]?.getAttribute("role") === "separator" && items[at - 2]?.textContent?.trim().startsWith("Archive");
+			return items[at - 1]?.getAttribute("role") !== "separator" && items[at - 1]?.textContent?.trim().startsWith("Archive");
 		});
-		assert.equal(ruled, true, "a separator between Archive and Delete");
+		assert.equal(under, true, "Delete sits right under Archive");
 		await settle(page);
 		await picture(page, { path: join(shots, "1-menu-with-delete-1280.png") });
 
@@ -271,8 +271,7 @@ test("Delete from the archived list: asks first, removes the journal, and a rest
 		await rowButton(page, "alpha chat").click({ button: "right" });
 		await page.getByRole("menuitem", { name: /^Archive/ }).click();
 		await expect(page.getByText("Conversation archived.")).toBeVisible({ timeout: T });
-		await page.locator(".sidebar-recents").getByRole("button", { name: "Show archived conversations" }).click();
-		const list = page.locator("[data-archive-list]");
+		const list = await openArchived(w);
 		await expect(list.getByText("alpha chat")).toBeVisible({ timeout: T });
 		await list.getByText("alpha chat").hover();
 		await list.getByRole("button", { name: "Delete alpha chat" }).hover();

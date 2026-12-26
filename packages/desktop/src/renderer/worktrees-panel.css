@@ -1,0 +1,63 @@
+/* Settings, Projects: the worktrees Namzu made, and what deleting one takes. */
+.worktrees-panel {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 8px;
+	width: 100%;
+}
+.worktree-group {
+	width: 100%;
+}
+.worktree-group h4 {
+	display: flex;
+	gap: 8px;
+	margin: 0;
+	font-size: var(--text-small);
+	font-weight: var(--weight-strong);
+}
+.worktree-group h4 span {
+	color: var(--muted-foreground);
+	font-weight: var(--weight-text);
+}
+.worktree-group ul {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+.worktree-group li {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	padding: 8px 0;
+}
+.worktree-group li + li {
+	border-top: 1px solid var(--border);
+}
+.worktree-copy {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	min-width: 0;
+}
+.worktree-facts {
+	color: var(--muted-foreground);
+	font-size: var(--text-small);
+	overflow-wrap: anywhere;
+}
+.worktree-losses {
+	max-height: 40vh;
+	overflow: auto;
+	margin-top: 12px;
+	font-size: var(--text-small);
+}
+.worktree-losses p {
+	margin: 0 0 4px;
+}
+.worktree-losses ul {
+	margin: 0 0 8px;
+	padding: 0;
+	list-style: none;
+	font-family: var(--font-mono);
+	overflow-wrap: anywhere;
+}

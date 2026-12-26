@@ -16,12 +16,21 @@ import { basename } from 'node:path'
 import { sandboxRetryNote } from '../permissions/sandbox-retry-note.js'
 
 import { Box, type DOMElement, Text } from 'ink'
-import { useRef } from 'react'
+import { type ReactNode, useMemo, useRef, useSyncExternalStore } from 'react'
 import stringWidth from 'string-width'
 
 import { ACCEPT_EDITS_TOOLS, type PermissionMode } from '../permissions/mode.js'
-import { type SessionAllow, allowsForBatch, describeAllows } from '../permissions/session-allow.js'
+import {
+	type SessionAllow,
+	allowsForBatch,
+	describeAllows,
+	editableAllow,
+	mustAskPerson,
+	withEditedAllow,
+} from '../permissions/session-allow.js'
+import { visibleInput } from './TextPrompt.js'
 import type { PermissionToolCall } from './agent.js'
+import { grammarVersion, subscribeGrammars } from './code-highlight.js'
 import { connectorToolLabel } from './connector-label.js'
 import { displayPath } from './display-path.js'
 import { boxedHintWidth, fitHints } from './key-hints.js'
@@ -33,11 +42,13 @@ import {
 	withheldNotice,
 } from './permission-review.js'
 import { usePointerRegion } from './pointer/context.js'
+import { type ReviewCodeRow, reviewCodeRows } from './review-syntax.js'
+import type { RuleDraft } from './rule-field.js'
 import { terminalDisplayText } from './terminal-display.js'
 import { theme } from './theme.js'
 
-/** The answers, in the order they are shown and numbered: three, or two for a batch-only prompt. */
-export type PermissionChoice = 0 | 1 | 2
+/** The answers, in the order they are shown and numbered: two to four of them. */
+export type PermissionChoice = 0 | 1 | 2 | 3
 
 export interface PermissionOverlayProps {
 	readonly toolCalls: readonly PermissionToolCall[]
@@ -81,8 +92,12 @@ export interface PermissionOverlayProps {
 	readonly batchOnly?: boolean
 	/** The session's mode now; the accept-edits answer is offered only from `prompt`. */
 	readonly mode?: PermissionMode
+	/** The session may enter auto mode; see `permissionAnswers`. */
+	readonly autoAvailable?: boolean
 	/** Present when the session can remember allows; see `permissionAnswers`. */
 	readonly commandArguments?: ReadonlyMap<string, string>
+	/** What the person wrote in the rule's field, when they changed it or moved in it. */
+	readonly ruleDraft?: RuleDraft | null
 	/** The folder the remembered answer is saved for, as the person sees it. */
 	readonly rememberWhere?: string
 	/** Which browser site rule decided each browser call, with the profile and engine. */
@@ -118,11 +133,14 @@ function AnswerRow({
 	label,
 	selected,
 	onChoose,
+	children,
 }: {
 	readonly marker: string
 	readonly label: string
 	readonly selected: boolean
 	readonly onChoose?: () => void
+	/** Drawn in place of the label: an answer that holds a text field. */
+	readonly children?: ReactNode
 }) {
 	const ref = useRef<DOMElement>(null)
 	const hovered = usePointerRegion(ref, {
@@ -149,7 +167,7 @@ function AnswerRow({
 					underline={hovered && !selected}
 					wrap="wrap"
 				>
-					{label}
+					{children ?? label}
 				</Text>
 			</Box>
 		</Box>
@@ -203,9 +221,12 @@ function browserTitle(call: PermissionToolCall): string | undefined {
 	}
 	if (call.name === 'browser_act') {
 		const where = originOf(call.input)
+		const right = (call.input as { button?: unknown } | null)?.button === 'right'
 		const verb =
 			action === 'click'
-				? 'Click'
+				? right
+					? 'Right-click'
+					: 'Click'
 				: action === 'type'
 					? 'Type'
 					: action === 'fill_form'
@@ -218,7 +239,9 @@ function browserTitle(call: PermissionToolCall): string | undefined {
 									? 'Upload a file'
 									: action === 'dialog'
 										? 'Answer a dialog'
-										: 'Change the page'
+										: action === 'drag'
+											? 'Drag'
+											: 'Change the page'
 		return where ? `${verb} on ${where}` : verb
 	}
 	return undefined
@@ -260,6 +283,8 @@ export function permissionTitle(toolCalls: readonly PermissionToolCall[], cwd?: 
 				return 'Bash command'
 			case 'powershell':
 				return 'PowerShell command'
+			case 'write_stdin':
+				return 'Terminal input'
 			case 'edit':
 				return path ? `Edit file ${path}` : 'Edit file'
 			case 'write':
@@ -300,6 +325,8 @@ export function teammateTitle(
 			case 'bash':
 			case 'powershell':
 				return `${name} wants to run a command`
+			case 'write_stdin':
+				return `${name} wants to send input to a terminal`
 			case 'edit':
 				return `${name} wants to edit ${path ?? 'a file'}`
 			case 'write':
@@ -357,6 +384,8 @@ export function permissionQuestion(toolCalls: readonly PermissionToolCall[]): st
 			case 'bash':
 			case 'powershell':
 				return 'Do you want to proceed?'
+			case 'write_stdin':
+				return 'Do you want to send input to the terminal?'
 			case 'edit':
 				return path
 					? `Do you want to make this edit to ${basename(path)}?`
@@ -429,17 +458,27 @@ export function permissionEscalationNotes(toolCalls: readonly PermissionToolCall
 
 /**
  * What an answer on the screen does. `approve-edits` switches the session to
- * accept-edits and `approve-rule` remembers the allows it carries, both for
- * the rest of the session; each also approves this batch. There is no
- * "allow every tool" answer: there is none.
+ * accept-edits, `approve-auto` switches it to auto mode and `approve-rule`
+ * remembers the allows it carries, each for the rest of the session; each
+ * also approves this batch. There is no "allow every tool" answer: there is
+ * none.
  */
-export type PermissionAnswerKind = 'approve' | 'approve-edits' | 'approve-rule' | 'reject'
+export type PermissionAnswerKind =
+	| 'approve'
+	| 'approve-edits'
+	| 'approve-rule'
+	| 'approve-auto'
+	| 'reject'
 
 export interface PermissionAnswer {
 	readonly label: string
 	readonly kind: PermissionAnswerKind
+	/** A short line after the label, drawn quietly. */
+	readonly note?: string
 	/** What `approve-rule` remembers. */
 	readonly allows?: readonly SessionAllow[]
+	/** The one command rule the person may rewrite, and the words of the label around it. */
+	readonly rule?: { readonly text: string; readonly before: string; readonly after: string }
 }
 
 export interface PermissionAnswerOptions {
@@ -447,6 +486,8 @@ export interface PermissionAnswerOptions {
 	readonly screenConsent?: boolean
 	/** The session's mode now; the edit answer is offered only from `prompt`. */
 	readonly mode?: PermissionMode
+	/** The session may enter auto mode: it is not switched off and there is a model to ask. */
+	readonly autoAvailable?: boolean
 	/** Tools whose command line is one argument, when this session can remember allows. */
 	readonly commandArguments?: ReadonlyMap<string, string>
 	/** The folder the answer is saved for (`.namzu/settings.local.json` there), as the person sees it. */
@@ -457,16 +498,19 @@ export interface PermissionAnswerOptions {
 	readonly endsTurn?: boolean
 	/** The working folder: a leading `cd` to it is left out of what a remembered answer says. */
 	readonly cwd?: string
+	/** The command rule as the person wrote it; absent while they have not touched it. */
+	readonly editedRule?: string
 }
 
 /**
  * The answers, in the order they are shown and numbered, with what each
- * does. Yes and No always; between them, at most one that is valid for every
- * call in the batch: switch to accept edits (every call a plain edit or
- * write, from `prompt`), or remember an allow for the rest of the session
- * (every call a plain command, fetch or MCP call). A call that crosses the
- * turn's boundary, asks by rule, or must always be asked, gets neither. A
- * `batchOnly` prompt (a scheduled run's) offers neither.
+ * does. Yes and No always; between them, what is valid for every call in the
+ * batch: switch to accept edits (every call a plain edit or write, from
+ * `prompt`), or remember an allow for the rest of the session (every call a
+ * plain command, fetch or MCP call), and for shell commands, switch to auto
+ * mode. A call that crosses the turn's boundary, asks by rule, or must always
+ * be asked, gets none of these. A `batchOnly` prompt (a scheduled run's)
+ * offers none.
  */
 export function permissionAnswers(
 	toolCalls: readonly PermissionToolCall[],
@@ -498,13 +542,40 @@ export function permissionAnswers(
 			? 'No, and send it back with what to change (esc)'
 			: 'No, and tell Namzu what to do differently (esc)'
 	// A plan is approved one at a time: nothing about it is remembered.
-	const extra =
-		options.batchOnly || options.withheld || plan ? undefined : extraAnswer(toolCalls, options)
+	const onceOnly = options.batchOnly === true || options.withheld === true || plan
+	const extra = onceOnly ? undefined : extraAnswer(toolCalls, options)
+	const auto = onceOnly ? undefined : autoAnswer(toolCalls, options)
 	return [
 		{ label: approve, kind: 'approve' },
 		...(extra ? [extra] : []),
+		...(auto ? [auto] : []),
 		{ label: reject, kind: 'reject' },
 	]
+}
+
+/** The tools that run a shell line. */
+const SHELL_TOOLS: ReadonlySet<string> = new Set(['bash', 'powershell'])
+
+/**
+ * Yes, and stop asking: auto mode takes over. Offered on shell commands only,
+ * from the two modes that ask about them, when the session may enter auto
+ * mode. Plan mode is left by approving a plan, never from here, and a call
+ * that auto mode would still put to the person gets no such answer.
+ */
+function autoAnswer(
+	toolCalls: readonly PermissionToolCall[],
+	options: PermissionAnswerOptions,
+): PermissionAnswer | undefined {
+	if (options.autoAvailable !== true) return undefined
+	if (options.mode !== 'prompt' && options.mode !== 'accept-edits') return undefined
+	if (toolCalls.length === 0) return undefined
+	if (!toolCalls.every((call) => SHELL_TOOLS.has(call.name) && !mustAskPerson(call)))
+		return undefined
+	return {
+		label: 'Yes, and switch to auto mode',
+		kind: 'approve-auto',
+		note: 'it decides prompts like this',
+	}
 }
 
 function extraAnswer(
@@ -527,10 +598,21 @@ function extraAnswer(
 	if (options.commandArguments === undefined) return undefined
 	const allows = allowsForBatch(toolCalls, options.commandArguments)
 	if (!allows) return undefined
+	const before = "Yes, and don't ask again for "
+	const where = options.rememberWhere ? `in ${options.rememberWhere}` : 'this session'
+	const editable = editableAllow(allows, options.cwd)
+	const remembered =
+		options.editedRule === undefined
+			? allows
+			: withEditedAllow(allows, options.editedRule, options.cwd)
+	const label = `${before}${describeAllows(remembered, options.cwd)} ${where}`
+	if (!editable) return { label, kind: 'approve-rule', allows }
+	const text = options.editedRule ?? editable.text
 	return {
-		label: `Yes, and don't ask again for ${describeAllows(allows, options.cwd)} ${options.rememberWhere ? `in ${options.rememberWhere}` : 'this session'}`,
+		label,
 		kind: 'approve-rule',
-		allows,
+		allows: remembered,
+		rule: { text, before, after: ` commands ${where}` },
 	}
 }
 
@@ -568,6 +650,75 @@ function rowColor(text: string, detailsOpen: boolean): string {
 }
 
 /**
+ * The words of the answer that remembers a command rule, with the rule in a text field: it
+ * shows its cursor while the answer is the one the keys are on, and a long rule scrolls with
+ * it. Also the empty field of an answer the keys have left.
+ */
+function RuleLabel({
+	rule,
+	draft,
+	focused,
+	columns,
+}: {
+	readonly rule: NonNullable<PermissionAnswer['rule']>
+	readonly draft: RuleDraft | null | undefined
+	readonly focused: boolean
+	readonly columns: number
+}) {
+	const value = rule.text
+	const shown = visibleInput(
+		value,
+		Math.min(draft?.cursor ?? value.length, value.length),
+		Math.max(1, columns - 10),
+	)
+	return (
+		<>
+			{rule.before}
+			{focused ? (
+				<>
+					{shown.before}
+					<Text inverse>{shown.under}</Text>
+					{/* The view ends in the cell for a cursor past the last character. */}
+					{shown.after.replace(/ $/, '')}
+				</>
+			) : null}
+			{value === '' ? <Text color={theme.text.muted}>{RULE_PLACEHOLDER}</Text> : null}
+			{rule.after}
+		</>
+	)
+}
+
+/** What the empty field says. */
+const RULE_PLACEHOLDER = 'command prefix, such as npm run *'
+
+/** A row of code in the card: its sign as the row is drawn today, its code in syntax colour. */
+function CodeRow({
+	row,
+	continuation,
+	signColor,
+}: {
+	readonly row: ReviewCodeRow
+	readonly continuation: boolean
+	readonly signColor: string
+}) {
+	return (
+		<Text color={theme.text.primary}>
+			{continuation ? '↳ ' : null}
+			{row.sign === '' ? null : <Text color={signColor}>{row.sign}</Text>}
+			{row.pieces.map((piece, i) => (
+				<Text
+					// biome-ignore lint/suspicious/noArrayIndexKey: pieces are positional.
+					key={i}
+					{...(piece.kind ? { color: theme.code[piece.kind] } : {})}
+				>
+					{piece.text}
+				</Text>
+			))}
+		</Text>
+	)
+}
+
+/**
  * The text the review pager shows. A workflow whose first part does not fit
  * the page gets the compact arrangement of the same words, so the name, the
  * purpose, the phases and the limits come before anything a person can do
@@ -596,6 +747,8 @@ export function permissionReviewSource(args: {
 	return readableBody(summary.text, single)
 }
 
+const NOTHING_SKIPPED = { lines: 0, columns: 0 } as const
+
 export function PermissionOverlay({
 	toolCalls,
 	review,
@@ -611,8 +764,10 @@ export function PermissionOverlay({
 	rows: terminalRows,
 	batchOnly = false,
 	mode,
+	autoAvailable = false,
 	commandArguments,
 	rememberWhere,
+	ruleDraft,
 	siteNotes = [],
 	screenConsent,
 	withheld = [],
@@ -629,9 +784,11 @@ export function PermissionOverlay({
 		withheld: withheld.length > 0,
 		endsTurn,
 		...(mode ? { mode } : {}),
+		autoAvailable,
 		...(commandArguments ? { commandArguments } : {}),
 		...(rememberWhere ? { rememberWhere } : {}),
 		...(cwd ? { cwd } : {}),
+		...(ruleDraft ? { editedRule: ruleDraft.value } : {}),
 	}
 	const answers = permissionAnswers(toolCalls, answerOptions)
 	const answerCount = answers.length
@@ -646,6 +803,25 @@ export function PermissionOverlay({
 	})
 	const scriptView = summary.expandedText !== undefined
 	const rows = permissionReviewRows(source, columns)
+	// The rows that are a file's code take its syntax colours, in the readable view only.
+	const grammar = useSyncExternalStore(subscribeGrammars, grammarVersion)
+	const marks = detailsOpen || compact ? undefined : summary.code
+	const singleBody = single && marks && source === readableBody(summary.text, true)
+	const wholeBody = !single && source === summary.text
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `source` and the width decide the rows, and a grammar that arrived changes the answer.
+	const codeRows = useMemo(
+		() =>
+			marks && (singleBody || wholeBody)
+				? reviewCodeRows(
+						source,
+						rows,
+						marks,
+						// A lone call's text is shown without its `1. name` row and its indent.
+						singleBody && source !== summary.text ? { lines: 1, columns: 3 } : NOTHING_SKIPPED,
+					)
+				: undefined,
+		[source, columns, marks, singleBody, wholeBody, grammar],
+	)
 	const maxOffset = Math.max(0, rows.length - pageRows)
 	const offset = Math.min(Math.max(0, reviewOffset), maxOffset)
 	const visibleRows = rows.slice(offset, offset + pageRows)
@@ -653,8 +829,9 @@ export function PermissionOverlay({
 	const first = rows.length === 0 ? 0 : offset + 1
 	const last = Math.min(rows.length, offset + pageRows)
 	const destructive = toolCalls.some((call) => call.isDestructive)
-	const choices = answers.map((answer) => answer.label)
 	const onRefusal = answers[choice]?.kind === 'reject'
+	// On the answer with the rule's field, the letter keys write in it.
+	const inRuleField = answers[choice]?.rule !== undefined
 	const offersEdits = answers.some((answer) => answer.kind === 'approve-edits')
 	const typing = reason !== undefined
 	const escalationNotes = permissionEscalationNotes(toolCalls)
@@ -738,13 +915,24 @@ export function PermissionOverlay({
 				</Text>
 			))}
 			<Box flexDirection="column" paddingLeft={2}>
-				{visibleRows.map((row) => (
-					<Box key={row.index} width="100%">
-						<Text color={rowColor(row.text, detailsOpen)}>
-							{row.continuation ? `↳ ${row.text}` : row.text}
-						</Text>
-					</Box>
-				))}
+				{visibleRows.map((row) => {
+					const code = codeRows?.get(row.index)
+					return (
+						<Box key={row.index} width="100%">
+							{code ? (
+								<CodeRow
+									row={code}
+									continuation={row.continuation}
+									signColor={rowColor(row.text, detailsOpen)}
+								/>
+							) : (
+								<Text color={rowColor(row.text, detailsOpen)}>
+									{row.continuation ? `↳ ${row.text}` : row.text}
+								</Text>
+							)}
+						</Box>
+					)
+				})}
 			</Box>
 			{paged ? (
 				<Text color={theme.text.muted}>
@@ -779,17 +967,31 @@ export function PermissionOverlay({
 							)}
 						</Text>
 					) : null}
-					{choices.map((label, index) => {
+					{answers.map((answer, index) => {
 						const selected = index === choice
 						const marker = `${selected ? '❯ ' : '  '}${index + 1}. `
 						return (
 							<AnswerRow
-								key={label}
+								key={answer.kind}
 								marker={marker}
-								label={label}
+								label={terminalDisplayText(answer.label)}
 								selected={selected}
 								{...(onChoose ? { onChoose: () => onChoose(index) } : {})}
-							/>
+							>
+								{answer.rule && (selected || answer.rule.text === '') ? (
+									<RuleLabel
+										rule={answer.rule}
+										draft={ruleDraft}
+										focused={selected}
+										columns={columns ?? 80}
+									/>
+								) : answer.note ? (
+									<>
+										{terminalDisplayText(answer.label)}
+										<Text color={theme.text.muted}>{` · ${answer.note}`}</Text>
+									</>
+								) : undefined}
+							</AnswerRow>
 						)
 					})}
 				</Box>
@@ -818,13 +1020,17 @@ export function PermissionOverlay({
 									// still answer, and the list shows which row is selected.
 									{ text: '↑↓ select', rank: scriptView ? 2 : 3 },
 									{ text: 'enter confirm', rank: scriptView ? 7 : 5 },
-									{
-										text: 'y / n answer',
-										short: 'y / n',
-										// The script key outranks it on a workflow review: at a narrow
-										// width it is the only key that shows what will run.
-										rank: scriptView ? 4 : 5,
-									},
+									...(inRuleField
+										? []
+										: [
+												{
+													text: 'y / n answer',
+													short: 'y / n',
+													// The script key outranks it on a workflow review: at a
+													// narrow width it is the only key that shows what will run.
+													rank: scriptView ? 4 : 5,
+												},
+											]),
 									{ text: 'esc cancel', rank: 5 },
 									...(onChoose ? [{ text: 'click an answer', short: 'click', rank: 2 }] : []),
 									...(offersEdits ? [{ text: 'shift+tab accept edits', rank: 3 }] : []),
@@ -832,25 +1038,29 @@ export function PermissionOverlay({
 										text: 'ctrl+c stop',
 										rank: scriptView ? 3 : 4,
 									},
-									{
-										text: `d ${
-											scriptView
-												? detailsOpen
-													? 'collapse'
-													: 'script'
-												: detailsOpen
-													? 'readable'
-													: compact
-														? 'instructions'
-														: 'view input'
-										}`,
-										short: `d ${scriptView ? (detailsOpen ? 'collapse' : 'script') : detailsOpen ? 'readable' : compact ? 'full' : 'input'}`,
-										// The only way to the exact input: it outranks the stop hint,
-										// whose key works without being shown. On a workflow review it
-										// also outlasts `esc cancel`: nothing else shows the whole
-										// script, and Escape cancels without its hint.
-										rank: scriptView ? 6 : 5,
-									},
+									...(inRuleField
+										? []
+										: [
+												{
+													text: `d ${
+														scriptView
+															? detailsOpen
+																? 'collapse'
+																: 'script'
+															: detailsOpen
+																? 'readable'
+																: compact
+																	? 'instructions'
+																	: 'view input'
+													}`,
+													short: `d ${scriptView ? (detailsOpen ? 'collapse' : 'script') : detailsOpen ? 'readable' : compact ? 'full' : 'input'}`,
+													// The only way to the exact input: it outranks the stop hint,
+													// whose key works without being shown. On a workflow review it
+													// also outlasts `esc cancel`: nothing else shows the whole
+													// script, and Escape cancels without its hint.
+													rank: scriptView ? 6 : 5,
+												},
+											]),
 									// On the No row the way to give a reason is the one hint that cannot be
 									// guessed, so it outlasts the arrows and the stop key. Last of its rank,
 									// it gives way first, and says less before it does.

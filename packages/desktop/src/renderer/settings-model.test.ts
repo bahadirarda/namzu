@@ -216,9 +216,9 @@ describe('where the Desktop rows sit', () => {
 		expect(entryIsDrawn('keep-engine', { ...windows, canFetchEngines: false })).toBe(false)
 		expect(entryIsDrawn('cfg-disableHooks', windows)).toBe(false)
 		expect(entryIsDrawn('theme', windows)).toBe(true)
-		// The row's own words say where it works.
+		// The row is drawn only where there is a shell to choose, so its words say what it does.
 		expect(SETTINGS_ENTRIES.find((entry) => entry.id === 'terminal-shell')?.description).toMatch(
-			/^Windows only\./,
+			/^The shell new terminal tabs open\.$/,
 		)
 	})
 })
@@ -347,9 +347,7 @@ describe('projects', () => {
 	})
 
 	it('is honest about a folder that stays trusted', () => {
-		expect(removalNotice('App', { state: 'removed' })).toBe(
-			'Removed \u201cApp\u201d. Namzu no longer trusts the folder.',
-		)
+		expect(removalNotice('App', { state: 'removed' })).toBe('Removed \u201cApp\u201d.')
 		expect(removalNotice('App', { state: 'still-trusted', by: '/home/me' })).toBe(
 			'Removed \u201cApp\u201d. The folder is still trusted through /home/me.',
 		)

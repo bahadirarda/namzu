@@ -5,7 +5,7 @@ import type {
 	ConfigSettingsView,
 } from '../shared/config-settings-protocol.js'
 import { environmentNote, layerNote, turnedOffNote } from '../shared/config-settings-values.js'
-import { isAdvancedHeading, pageHeadings, placementOfPath } from '../shared/settings-placement.js'
+import { isAdvancedHeading, pageHeadings } from '../shared/settings-placement.js'
 import type { SettingsSection } from '../shared/settings-protocol.js'
 import {
 	AutoModeEditor,
@@ -27,6 +27,7 @@ import {
 	configSettingId,
 	configSettingsFor,
 	confirmationCopy,
+	defaultChoices,
 	defaultHelper,
 	defaultLabel,
 	defaultToggle,
@@ -40,13 +41,14 @@ import {
 	restartBadge,
 	stateFor,
 	textCommitAction,
-	unlessRepeated,
 } from './config-settings-model.js'
 import { DefaultButton } from './default-button.js'
+import { plainErrorText } from './plain-error.js'
 import { SettingsConfirmDialog } from './settings-confirm-dialog.js'
 import { TextSummary } from './settings-dialog.js'
 import { Row, SettingsCard, Switch } from './settings-row.js'
 import { Button } from './ui/button.js'
+import { FieldSelect } from './ui/field-select.js'
 import { useUnsavedWork } from './unsaved-work.js'
 import type { ConfigSettingsControls } from './use-config-settings.js'
 
@@ -147,7 +149,7 @@ export function ConfigSettingsGroup({
 				<SettingsConfirmDialog
 					onConfirm={config.confirm}
 					onCancel={config.dismiss}
-					copy={confirmationCopy(config.confirmation.message)}
+					copy={confirmationCopy(config.confirmation, config.view)}
 				/>
 			)}
 			{ready && unheaded && (
@@ -163,6 +165,9 @@ export function ConfigSettingsGroup({
 				</SettingsCard>
 			)}
 			{shown.map(drawn)}
+			{ready && rows.some((descriptor) => descriptor.control.kind === 'file-only') && (
+				<OpenConfigFile path={config.view?.file} />
+			)}
 			{config.loadError ? (
 				<div className="settings-config-state">
 					<p role="alert" className="settings-error">
@@ -179,6 +184,36 @@ export function ConfigSettingsGroup({
 	)
 }
 
+/**
+ * One button for the page's rows that can only be set in the config file. It shows the file in its
+ * folder, creating it when there is none; the path is its tooltip.
+ */
+function OpenConfigFile({ path }: { path: string | undefined }) {
+	const [failure, setFailure] = useState('')
+	const reveal = typeof window === 'undefined' ? undefined : window.namzu?.revealToolServerConfig
+	if (!reveal) return null
+	return (
+		<div className="settings-config-file">
+			<Button
+				variant="outline"
+				size="sm"
+				title={path}
+				onClick={() => {
+					setFailure('')
+					reveal().catch((error) => setFailure(plainErrorText(error, 'open your config file')))
+				}}
+			>
+				Open config file
+			</Button>
+			{failure && (
+				<p role="alert" className="settings-error">
+					{failure}
+				</p>
+			)}
+		</div>
+	)
+}
+
 const STACKED_KINDS: readonly string[] = [
 	'checks',
 	'toggle-checks',
@@ -191,48 +226,6 @@ const STACKED_KINDS: readonly string[] = [
 	'permission-checks',
 	'sites',
 ]
-
-/** Only collapse familiar controls. An unknown engine row can include a warning in its copy. */
-function optionalConfigHelp(descriptor: ConfigSettingDescriptor): boolean {
-	if (descriptor.confirm) return false
-	const section = placementOfPath(descriptor.path)?.section
-	const kind = descriptor.control.kind
-	if (section === 'general') return kind === 'text' || kind === 'select'
-	if (section === 'notifications') return kind === 'toggle' || kind === 'select'
-	// The selected policy and any unmet requirements stay visible in the row.
-	if (
-		kind === 'select' &&
-		[
-			'computerUse.browserWindows',
-			'computerUse.foreground',
-			'computerUse.trail',
-			'browser.engine',
-		].includes(descriptor.path)
-	)
-		return true
-	if (kind !== 'toggle') return false
-	return (
-		section === 'appearance' ||
-		[
-			'modelCatalogueRefresh',
-			'closingSummary',
-			'computerUse.timings',
-			'computerUse.smallScreenshots',
-			'computerUse.screenSignal',
-			'computerUse.suggestFastModel',
-			'computerUse.offerLocalDecision',
-			'browser.enabled',
-			'browser.keepOpen',
-			'codeAnalysis.enabled',
-			'memory.recall',
-			'memory.identifierGrounding',
-			'compaction.autoCompact',
-			'compaction.clearStaleResultsAfterIdle',
-			'compaction.deduplicateObservations',
-			'skills.builtin',
-		].includes(descriptor.path)
-	)
-}
 
 function ConfigRow({
 	descriptor,
@@ -257,29 +250,20 @@ function ConfigRow({
 	const forbidden = state?.turnedOffBy !== undefined
 	const shownSet = forbidden || locked ? true : (state?.set ?? false)
 	const shownValue = forbidden ? false : locked ? state?.effective : state?.value
-	const chosen = locked
-		? state?.effective
-		: state?.set
-			? state.value
-			: effectiveDefault(descriptor, view)
-	const optionHelp =
-		control.kind === 'select' ? control.options.find((o) => o.value === chosen)?.help : undefined
 	// The sentence that says who decides the value, when it is not this person's own file.
 	const whyFixed = state?.turnedOffBy
-		? turnedOffNote(state.turnedOffBy)
+		? turnedOffNote(state.turnedOffBy, config.projectName)
 		: state?.layer && state.layer !== 'user' && state.env?.value !== ''
-			? layerNote(state.layer, state.env, state.set)
+			? layerNote(state.layer, state.env, state.set, config.projectName)
 			: state?.env
 				? environmentNote(state.env)
 				: ''
 	const meta = [
-		unlessRepeated(optionHelp, descriptor.description),
 		control.kind === 'number' ? rangeText(control) : '',
 		state?.set || locked ? '' : defaultHelper(descriptor, view),
 		requirementNote(descriptor, view),
 		// A fixed row says why on its own line (the row's managed reason), so it is not said twice.
 		locked || forbidden ? '' : whyFixed,
-		control.kind === 'file-only' && view.file ? `Config file: ${view.file}.` : '',
 	]
 		.filter(Boolean)
 		.join(' ')
@@ -306,7 +290,6 @@ function ConfigRow({
 			id={configSettingId(descriptor.path)}
 			label={descriptor.label}
 			description={descriptor.description}
-			helpOnDemand={optionalConfigHelp(descriptor)}
 			meta={meta}
 			badge={restartBadge(descriptor)}
 			stacked={stacked}
@@ -363,31 +346,27 @@ function Control({
 					onChange={(next) => void config.change(descriptor.path, next)}
 				/>
 			)
-		case 'select':
+		case 'select': {
+			const saved = set && typeof value === 'string' ? value : ''
 			return (
-				<select
-					className="settings-config-input"
-					aria-label={descriptor.label}
-					value={set && typeof value === 'string' ? value : ''}
-					onChange={(event) =>
-						void config.change(
-							descriptor.path,
-							event.target.value === '' ? undefined : event.target.value,
-						)
-					}
+				<FieldSelect
+					label={descriptor.label}
+					value={saved}
+					onChange={(next) => void config.change(descriptor.path, next === '' ? undefined : next)}
 				>
-					<option value="">
-						{defaultLabel(descriptor, view)
-							? `Default · ${defaultLabel(descriptor, view)}`
-							: 'Default'}
-					</option>
-					{control.options.map((option) => (
-						<option key={option.value} value={option.value}>
+					{defaultChoices(control.options, defaultLabel(descriptor, view), saved).map((option) => (
+						<option
+							key={option.value}
+							value={option.value}
+							data-default={option.isDefault}
+							data-note={option.help}
+						>
 							{option.label}
 						</option>
 					))}
-				</select>
+				</FieldSelect>
 			)
+		}
 		case 'toggle-checks':
 			return (
 				<EventSwitch
@@ -576,8 +555,16 @@ function NumberInput({
 		const parsed = numberFromText(draft, control)
 		if ('error' in parsed) return setLocal(parsed.error)
 		setLocal('')
-		if (await config.change(descriptor.path, parsed.value)) setDraft(undefined)
+		const submitted = draft
+		// What was typed while this was saving is still to be saved.
+		if (await config.change(descriptor.path, parsed.value))
+			setDraft((now) => (now === submitted ? undefined : now))
 	}
+	// Leaving the field cannot save a value that does not read or was refused, so closing asks.
+	const stuck =
+		draft !== undefined &&
+		draft !== saved &&
+		('error' in numberFromText(draft, control) || Boolean(config.errors[descriptor.path]))
 	return (
 		<span className="settings-config-field">
 			<input
@@ -587,6 +574,7 @@ function NumberInput({
 				className="settings-config-input settings-config-number"
 				aria-label={descriptor.label}
 				value={text}
+				data-unsaved={stuck || undefined}
 				placeholder={numberPlaceholder(descriptor)}
 				spellCheck={false}
 				min={typed ? undefined : control.min}
@@ -645,8 +633,9 @@ function TextInput({
 			setDraft(undefined)
 			return config.discard(descriptor.path)
 		}
+		const submitted = draft
 		const ok = await config.change(descriptor.path, draft?.trim() === '' ? undefined : draft)
-		if (ok) setDraft(undefined)
+		if (ok) setDraft((now) => (now === submitted ? undefined : now))
 	}
 	if (multiline) {
 		return (
@@ -656,10 +645,8 @@ function TextInput({
 				description={descriptor.description}
 				placeholder={placeholder ?? ''}
 				error={config.errors[descriptor.path]}
-				saveText={(next) => {
-					config.discard(descriptor.path)
-					return config.change(descriptor.path, next.trim() === '' ? undefined : next)
-				}}
+				// Not `discard` first: that draws the control anew, and the open editor goes with it.
+				saveText={(next) => config.change(descriptor.path, next.trim() === '' ? undefined : next)}
 			/>
 		)
 	}
@@ -669,6 +656,11 @@ function TextInput({
 			className="settings-config-input settings-config-wide"
 			aria-label={descriptor.label}
 			value={draft ?? (saved || fallback || '')}
+			// Refused and still here: closing asks before it is dropped.
+			data-unsaved={
+				(draft !== undefined && draft !== saved && Boolean(config.errors[descriptor.path])) ||
+				undefined
+			}
 			placeholder={placeholder ?? ''}
 			spellCheck={false}
 			onChange={(event) => setDraft(event.target.value)}
@@ -749,10 +741,7 @@ function JsonEditor({
 			mono
 			rows={10}
 			error={config.errors[descriptor.path]}
-			saveText={(next) => {
-				config.discard(descriptor.path)
-				return config.change(descriptor.path, next.trim() === '' ? undefined : next)
-			}}
+			saveText={(next) => config.change(descriptor.path, next.trim() === '' ? undefined : next)}
 		/>
 	)
 }

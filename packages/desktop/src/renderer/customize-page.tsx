@@ -53,6 +53,7 @@ import {
 	PencilIcon,
 	PlusIcon,
 	RefreshIcon,
+	SettingsIcon,
 	UploadIcon,
 } from './icons.js'
 import { notify } from './notify.js'
@@ -68,6 +69,7 @@ import {
 	offerSource,
 } from './plugins-list.js'
 import {
+	type AddedItem,
 	PAGE_SECTION_TITLES,
 	type PageSectionId,
 	type PluginBadge,
@@ -96,6 +98,8 @@ export interface CustomizePageProps extends PluginInventoryProps {
 	api: DesktopApi
 	/** The open project, when it is trusted and ready; skills and servers are read for it. */
 	projectId?: string
+	/** In a worktree conversation, its folder: the connectors are read and switched there. */
+	connectorsOf?: string
 	filter: PluginFilter
 	onFilterChange: (filter: PluginFilter) => void
 	onLoadPlugins: () => void
@@ -106,22 +110,28 @@ export interface CustomizePageProps extends PluginInventoryProps {
 	/** A connector to show on arrival: the composer's menu and the line over it lead here. */
 	connectorFocus?: string
 	onConnectorFocused?: () => void
+	/** A plugin or skill to show on arrival: a settings search leads here. */
+	itemFocus?: AddedItem
+	onItemFocused?: () => void
 	/** Opens the screen of a program added from a file; where the list is the page, Settings shows it. */
 	onOpenExtension?: () => void
 	/** Given only where Record your screen is offered; the Add menu then lists it. */
 	onRecordScreen?: () => void
+	/** Opens Settings, Plugins: hooks and the settings plugins and extensions run under. */
+	onOpenSettings?: () => void
 }
 
 const DAY_TICK = 60_000
 
 /**
  * The one Plugins page: plugins, your own skills, connectors and programs added from a file as one
- * list with chips, a menu on each row and a detail for each. Settings, Plugins holds only the
- * plugin settings and a button that opens this page.
+ * list with chips, a menu on each row and a detail for each. Settings' Plugins entry opens this
+ * page; the hooks and plugin settings are reached from its menu and from settings search.
  */
 export function CustomizePage({
 	api,
 	projectId,
+	connectorsOf,
 	filter,
 	onFilterChange,
 	onLoadPlugins,
@@ -130,8 +140,11 @@ export function CustomizePage({
 	onTryInChat,
 	connectorFocus,
 	onConnectorFocused,
+	itemFocus,
+	onItemFocused,
 	onOpenExtension,
 	onRecordScreen,
+	onOpenSettings,
 	...plugins
 }: CustomizePageProps) {
 	const [query, setQuery] = useState('')
@@ -259,7 +272,8 @@ export function CustomizePage({
 	}, [pluginKey, view, loading, plugin])
 
 	// Connectors and programs added from a file
-	const servers = useMcpServers(api, projectId)
+	const connectorsProject = projectId ? (connectorsOf ?? projectId) : undefined
+	const servers = useMcpServers(api, connectorsProject)
 	const own = useUserMcpServers(api, servers.reload)
 	const connectors = useMemo(
 		() => connectorRows(servers.view, own?.view?.servers),
@@ -275,11 +289,31 @@ export function CustomizePage({
 		setConnectorName(connectorFocus)
 		onConnectorFocused?.()
 	}, [connectorFocus, onConnectorFocused])
+	useEffect(() => {
+		if (!itemFocus) return
+		setConnectorName(undefined)
+		setUpload(false)
+		setUploadPlugin(false)
+		if (itemFocus.kind === 'skill') {
+			setPluginKey(undefined)
+			setSkillTab('overview')
+			setSkillName(itemFocus.key)
+		} else {
+			setSkillName(undefined)
+			setPluginTab('overview')
+			setPluginKey(itemFocus.key)
+		}
+		onItemFocused?.()
+	}, [itemFocus, onItemFocused])
 	const connector = connectorName
 		? connectors.find((item) => item.name === connectorName)
 		: undefined
 	// A connector that was removed has no page any more.
-	const listed = Boolean(servers.view ?? own?.view) && !servers.loading
+	// Both lists have answered: the one asked for may be in the slower of them.
+	const listed =
+		Boolean(servers.view ?? own?.view) &&
+		!servers.loading &&
+		(!own || Boolean(own.view ?? own.error))
 	useEffect(() => {
 		if (connectorName && listed && !connector) setConnectorName(undefined)
 	}, [connectorName, listed, connector])
@@ -318,7 +352,7 @@ export function CustomizePage({
 					: 'Conversations use it from their next message.'
 		setSwitching({ name, on })
 		void api
-			.setMcpServerEnabled(projectId, name, target.origin, on, target.own)
+			.setMcpServerEnabled(connectorsProject, name, target.origin, on, target.own)
 			.then(() => {
 				notify(`${name} is ${on ? 'on' : 'off'}${reach}. ${next}`, { tone: 'success' })
 			})
@@ -534,13 +568,16 @@ export function CustomizePage({
 					},
 				]
 			: []),
+		...(onOpenSettings
+			? [{ label: 'Plugin settings', icon: SettingsIcon, onSelect: onOpenSettings }]
+			: []),
 	]
 	const removeSkill = async (row: SkillRowModel) => {
 		if (!api.removeSkill || (row.tier !== 'user' && row.tier !== 'project')) return
 		const answer = await api.removeSkill(row.name, row.tier, projectId)
 		if (!answer) throw new Error('Update Namzu to remove skills from here.')
 		if (answer.outcome !== 'removed') throw new Error(answer.error ?? 'The skill was not removed.')
-		notify(`Removed ${row.name}. A copy is kept in Namzu's backups.`, { tone: 'success' })
+		notify(`Removed ${row.name}.`, { tone: 'success' })
 		setSkillName(undefined)
 		skills.reload()
 	}

@@ -20,6 +20,7 @@ import {
 	DiskSessionLog,
 	type SessionLease,
 	type SessionLog,
+	withMessageId,
 } from '../../store/session-log/index.js'
 import { accumulateTokenUsage } from '../../types/common/index.js'
 import { NamzuError } from '../../types/errors/index.js'
@@ -103,6 +104,7 @@ export async function compactSession(
 				// The session's own file, so the summary says where exact text is stored.
 				...(log instanceof DiskSessionLog ? { sessionFile: log.file } : {}),
 				...input,
+				providerRequest: { cacheKey: sessionId, ...input.providerRequest },
 				messages: history.map((entry) => entry.message),
 				...(hooks ? { hooks: { ...hooks, sessionId, trigger } } : {}),
 				...(usePrepared
@@ -130,7 +132,7 @@ export async function compactSession(
 				startedAt,
 				precomputed: result.precomputed === true,
 			})
-			return result
+			return asRecorded(result, keptMessageIds)
 		})
 	})
 }
@@ -223,9 +225,23 @@ export async function compactSessionRange(
 				startedAt,
 				precomputed: false,
 			})
-			return result
+			return asRecorded(result, keptMessageIds)
 		})
 	})
+}
+
+/**
+ * A pass whose whole context became the record's summary kept no message by
+ * id: a fresh read of the log names none, so neither does what is returned. A
+ * host that sends the history back would otherwise have its messages taken for
+ * ones the pass removed, and the summary for a new one.
+ */
+function asRecorded(
+	result: CompactionResult,
+	keptMessageIds: readonly MessageId[],
+): CompactionResult {
+	if (keptMessageIds.length > 0) return result
+	return { ...result, messages: result.messages.map((m) => withMessageId(m, undefined)) }
 }
 
 /** Check and close an interrupted turn under the same lease used for compaction. */

@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import type { EntryApproval, HooksReport } from '../shared/hooks-report.js'
+import { catalogueEntry } from '../shared/settings-catalogue.js'
 import {
 	EMPTY_HOOKS,
 	OLD_ENGINE_HOOKS,
@@ -143,11 +144,7 @@ export function HooksRows({
 	return (
 		<>
 			{canShowSwitch && (
-				<Row
-					id="runHooks"
-					label="Run hooks"
-					description="Hooks are commands your settings, plugins, skills and agent files start by themselves at set moments. Switched off, the ones from your own and a project’s files do not run; ones from your administrator still do."
-				>
+				<Row id="runHooks" label="Run hooks" description={catalogueEntry('runHooks').description}>
 					<div className="hooks-switch">
 						<Switch
 							label="Run hooks"

@@ -110,6 +110,10 @@ export interface PtyModule {
 }
 
 export interface PtyProcess {
+	/** The process the terminal started; a binding that does not say leaves it unstoppable as a group. */
+	readonly pid?: number
+	/** The device of the terminal itself (`/dev/ttys004`), where the binding has one. */
+	readonly ptsName?: string
 	write(data: string): void
 	resize(cols: number, rows: number): void
 	onData(listener: (data: string) => void): { dispose(): void }

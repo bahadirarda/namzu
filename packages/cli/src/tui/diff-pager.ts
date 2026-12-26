@@ -4,11 +4,13 @@
  * The document is a list of blocks, a long hunk cut into pieces, and a position
  * is a block and a row inside it. Only the blocks a move passes are turned into
  * terminal rows, so a key press costs the same on a patch of millions of lines
- * as on a small one. Pure: `DiffScreen.tsx` paints what this returns.
+ * as on a small one. A hunk's syntax is read whole, before it is cut, when the
+ * first of its pieces is drawn. Pure: `DiffScreen.tsx` paints what this returns.
  */
 
 import type { ToolDiffHunk } from '@namzu/sdk'
 
+import { hunkColours } from './diff-syntax.js'
 import { type DiffViewRow, HUNK_GAP, diffViewRows, expandTabs, wrapText } from './diff-view.js'
 import { terminalDisplayText } from './terminal-display.js'
 import { type ChangeSet, changeTotals, fileHeading } from './workspace-diff.js'
@@ -33,6 +35,12 @@ export type PagerBlock =
 			readonly removedBefore: number
 			/** A later stretch of a long line. */
 			readonly continued?: true
+			/** The whole hunk this is a piece of, and where the piece starts in it: for its syntax. */
+			readonly source?: {
+				readonly hunk: ToolDiffHunk
+				readonly path: string
+				readonly start: number
+			}
 	  }
 
 /** A long line as stretches of it, each with the line's own marker. */
@@ -49,20 +57,22 @@ function stretches(line: string): string[] {
 	return out
 }
 
-function pieces(hunk: ToolDiffHunk): PagerBlock[] {
+function pieces(hunk: ToolDiffHunk, path: string): PagerBlock[] {
 	const { lines } = hunk
 	const gutter = String(hunk.oldStart + lines.length).length + 1
 	const blocks: PagerBlock[] = []
 	let number = hunk.oldStart
 	// Removed lines of the run a piece starts in: they do not move `number`.
 	let removed = 0
-	const push = (part: string[], continued: boolean) =>
+	// `start` is where the part lies in the hunk; a stretch of a long line has no syntax.
+	const push = (part: string[], continued: boolean, start?: number) =>
 		blocks.push({
 			kind: 'hunk',
 			gutter,
 			removedBefore: removed,
 			hunk: { ...hunk, oldStart: number, lines: part },
 			...(continued ? { continued: true as const } : {}),
+			...(start === undefined ? {} : { source: { hunk, path, start } }),
 		})
 	const long = (line: string) => line.length > CHUNK_CHARS + 1
 	for (let start = 0; start < lines.length; ) {
@@ -79,7 +89,7 @@ function pieces(hunk: ToolDiffHunk): PagerBlock[] {
 			cut.forEach((stretch, at) =>
 				push(at === cut.length - 1 ? [stretch, ...notes] : [stretch], at > 0),
 			)
-		} else push(part, false)
+		} else push(part, false, start)
 		for (const line of part) {
 			if (line.startsWith('-')) removed += 1
 			else if (!line.startsWith('\\')) {
@@ -92,9 +102,20 @@ function pieces(hunk: ToolDiffHunk): PagerBlock[] {
 	return blocks
 }
 
+/** The code of a line as it is drawn here. */
+const safeCode = (code: string): string => terminalDisplayText(expandTabs(code))
+
 /** A line as it is drawn, made only for the pieces the screen reaches. */
 function drawable(line: string): string {
-	return `${line[0] ?? ' '}${terminalDisplayText(expandTabs(line.slice(1)))}`
+	return `${line[0] ?? ' '}${safeCode(line.slice(1))}`
+}
+
+/** The syntax runs of the lines of one piece, read from its whole hunk. */
+function pieceColours(block: PagerBlock & { readonly kind: 'hunk' }) {
+	const { source } = block
+	if (!source) return undefined
+	const whole = hunkColours(source.hunk, source.path, safeCode, 'safe')
+	return whole?.slice(source.start, source.start + block.hunk.lines.length)
 }
 
 export function pagerBlocks(set: ChangeSet): PagerBlock[] {
@@ -110,7 +131,7 @@ export function pagerBlocks(set: ChangeSet): PagerBlock[] {
 		blocks.push({ kind: 'text', text: fileHeading(file), tone: 'heading', file: index })
 		file.hunks.forEach((hunk, at) => {
 			if (at > 0) blocks.push({ kind: 'text', text: HUNK_GAP, tone: 'muted' })
-			blocks.push(...pieces(hunk))
+			blocks.push(...pieces(hunk, file.path))
 		})
 		if (file.notice) blocks.push({ kind: 'text', text: file.notice, tone: 'muted' })
 	})
@@ -139,6 +160,7 @@ export function createPager(blocks: readonly PagerBlock[], width: number) {
 			: block.kind === 'hunk'
 				? diffViewRows([{ ...block.hunk, lines: block.hunk.lines.map(drawable) }], {
 						width,
+						colours: [pieceColours(block)],
 						gutter: block.gutter,
 						removedBefore: block.removedBefore,
 						whole: true,

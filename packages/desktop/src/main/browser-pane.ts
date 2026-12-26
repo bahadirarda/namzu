@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { basename, dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import type {
 	BrowserWindow,
 	ContextMenuParams,
@@ -11,6 +12,7 @@ import type {
 	WebContentsView,
 	WebPreferences,
 } from 'electron'
+import { imageMediaType } from '../shared/attachment-limits.js'
 import {
 	BROWSER_ZOOM_STEPS,
 	type BrowserBounds,
@@ -51,7 +53,7 @@ import {
 	restorableAddress,
 	siteAllowed,
 } from './browser-address.js'
-import { type PageMenuItem, buildPageMenu } from './context-menu.js'
+import { type PageMenuItem, buildPageMenu, localPage } from './context-menu.js'
 import type { StateStore } from './state-store/store.js'
 
 /**
@@ -104,16 +106,35 @@ interface Tab {
 	owner: BrowserTabOwner
 	control: BrowserTabControl
 	agentSiteRules?: boolean
+	/** A tab Namzu opened that keeps the person's sign-ins: its engine reads and uses their tabs. */
+	shared?: boolean
+	/** Presses, keys and touches the person made on this page, counted. Namzu's own are not. */
+	used?: number
+	/** When they last pressed, typed or scrolled on this page. */
+	usedAt?: number
+	/** `used` as it was when the page it shows loaded. */
+	usedAtLoad?: number
+	/** How often the person took back a choice that allowed the site this tab showed. */
+	revoked?: number
+	/** Input Namzu is sending to this page, by kind, so it is not counted as the person's. */
+	expected?: string[]
+	/** A call of Namzu's that presses, types or opens is on this tab. */
+	acting?: Acting
 	/** The tab whose page asked for this one: closing this one goes back to it. */
 	opener?: string
 	/** Settles when a page is in the view that a debugger can talk to. */
 	ready?: Promise<void>
-	/** An agent's tab: true while a call is on the page, and for a moment after so the mark does not flicker. */
+	/** True while a call of the agent's is on the page, and for a moment after so the mark does not flicker. */
 	working?: boolean
 	/** Clears `working` a moment after the last call ended. */
 	workingTimer?: ReturnType<typeof setTimeout>
-	/** An agent's tab put outside the window for a picture: how many pictures wait on it, and where it was. */
-	revealed?: { count: number; bounds: Rectangle }
+	/** A tab of the person's that was taken up for reading. */
+	read?: boolean
+	/**
+	 * A tab put outside the window for a picture: how many pictures wait on it, where it was, and
+	 * whether it was not among the window's views.
+	 */
+	revealed?: { count: number; bounds: Rectangle; absent?: boolean }
 	/** The page size the person asked for, when not the pane's own. */
 	device?: BrowserDevice
 	/** The view's rectangle from before a size was chosen. */
@@ -129,6 +150,27 @@ interface Tab {
 	/** Opened by a page for an address that has not shown a page yet, as a link to a file does. */
 	awaitsPage?: boolean
 }
+/** The origin a tab is listed by: a web page's, `file://` for a local one, empty for none. */
+function listedOrigin(url: string): string {
+	if (url.startsWith('file:')) return 'file://'
+	return isWeb(url) ? originOf(url) : ''
+}
+
+/** How long a tab restored for reading is waited for before it is read as it stands. */
+const RESTORE_WAIT_MS = 15_000
+
+/** The tabs of one conversation as the agent may list them. */
+export interface PaneListing {
+	showing: boolean
+	tabs: {
+		tabId: string
+		owner: BrowserTabOwner
+		front: boolean
+		loaded: boolean
+		origin: string
+	}[]
+}
+
 /** Whether `next` is no looser than `current`: every deny kept, and an allow list only narrower. */
 export function siteRulesTighten(current: SiteRules, next: SiteRules): boolean {
 	const denied = new Set(next.deny ?? [])
@@ -166,16 +208,54 @@ function readSavedTabs(raw: string | undefined): SavedTabs | undefined {
 }
 
 function sizedAs(tab: Tab): { owner: BrowserTabOwner; agentRules?: boolean } {
-	return { owner: tab.owner, ...(tab.agentSiteRules ? { agentRules: true } : {}) }
+	return {
+		owner: tab.owner,
+		...(tab.agentSiteRules ? { agentRules: true } : {}),
+	}
 }
 
 /**
  * A tab whose space is the person's own: theirs, and not one a page of Namzu's opened. Only such a
  * tab saves files, and only such a tab is remembered when it closes.
  */
+/** The kinds of input that are a person pressing or typing. A key down has two names. */
+const PERSON_PRESSES = new Set(['mouseDown', 'keyDown', 'rawKeyDown', 'char', 'touchStart'])
+const inputKind = (type: string): string => (type === 'rawKeyDown' ? 'keyDown' : type)
+
+/** What happened on a tab while a call of Namzu's was on it. */
+export interface ActEvents {
+	/** Tabs the page opened. */
+	popups: string[]
+	/** Files it offered; the person is asked where to save one from their own tab. */
+	downloads: string[]
+	/** Sites it was kept from going to. */
+	blocked: string[]
+}
+
+interface Acting extends ActEvents {
+	sites?: SiteRules
+	/** `Tab.used` when the call took the tab up. */
+	used: number
+	/** Namzu has sent the page a press or a key of its own. */
+	pressed?: boolean
+	/** Among them a right press, whose menu is the page's to answer and not the person's to see. */
+	rightPressed?: boolean
+}
+
 function personsSpace(tab: Tab): boolean {
 	return tab.owner === 'person' && !tab.agentSiteRules
 }
+
+/**
+ * Whether a window the person's tab asks for now is Namzu's: a call of its own is on the tab and has
+ * pressed there, and the person has not pressed since the call took the tab up.
+ */
+function namzuOpens(tab: Tab): boolean {
+	const act = tab.owner === 'person' ? tab.acting : undefined
+	return act?.pressed === true && (tab.used ?? 0) === act.used
+}
+
+const WORDS_AGENT_TABS_FULL = 'Close one of the tabs Namzu opened before it opens another.'
 
 /** A tab Namzu holds now: its keys, its clicks and its downloads are Namzu's, not the person's. */
 function agentHolds(tab: Tab): boolean {
@@ -231,6 +311,26 @@ function zoomStep(factor: number, step: 'in' | 'out' | 'reset'): number {
 	return further ?? factor
 }
 
+/** The name a picture of a page goes to the message with: the file's own, where the address has one. */
+function pictureName(url: string, type: string): string {
+	const extension = type.slice(type.indexOf('/') + 1)
+	try {
+		const { protocol, pathname } = new URL(url)
+		if (protocol !== 'data:') {
+			const last = decodeURIComponent(pathname.slice(pathname.lastIndexOf('/') + 1))
+			if (/^[^/\\]+\.(png|jpe?g|gif|webp)$/i.test(last)) return last
+		}
+	} catch {
+		// An address that does not read as one names no file.
+	}
+	return `browser-image.${extension}`
+}
+
+/** A page laid out at a set size wider than its view is drawn smaller, to fit. */
+function drawnScale(tab: Tab): number {
+	return tab.device ? Math.min(1, tab.view.getBounds().width / tab.device.width) : 1
+}
+
 function tabUrl(tab: Tab): string {
 	return tab.restored?.url ?? tab.view.webContents.getURL()
 }
@@ -239,6 +339,7 @@ function tabUrl(tab: Tab): string {
 export function pageViewPreferences(partition: string): WebPreferences {
 	return {
 		partition,
+		preload: join(dirname(fileURLToPath(import.meta.url)), '../page-preload.cjs'),
 		nodeIntegration: false,
 		contextIsolation: true,
 		sandbox: true,
@@ -286,6 +387,87 @@ function failureKind(code: number, url: string): BrowserPageError['kind'] {
 /** Read in a world of its own, which the page's scripts cannot change. */
 const EMPTY_PAGE = '!document.head?.hasChildNodes() && !document.body?.hasChildNodes()'
 const PANE_WORLD = 1001
+/**
+ * Marks each field that is or was a password box, from the moment its page loads, so a page's "show
+ * password" control does not turn it into an ordinary field for what reads the page later.
+ * `@namzu/browser` keeps the same mark (`rememberSecretFields`) on the pages it reads.
+ */
+const SECRET_FIELDS = `(() => {
+	if (window.__namzuSecretFields) return
+	window.__namzuSecretFields = true
+	const mark = (input) => input.setAttribute('data-namzu-secret', '')
+	const note = (element) => {
+		if (element && element.tagName === 'INPUT' && element.type === 'password') mark(element)
+	}
+	const watched = new WeakSet()
+	const scan = (root) => {
+		for (const element of root.querySelectorAll('*')) {
+			note(element)
+			if (element.shadowRoot) {
+				observe(element.shadowRoot)
+				scan(element.shadowRoot)
+			}
+		}
+	}
+	const changed = (records) => {
+		for (const record of records) {
+			if (record.type === 'attributes') {
+				const was = (record.oldValue || '').toLowerCase()
+				if (was === 'password' && record.target.tagName === 'INPUT') mark(record.target)
+				continue
+			}
+			for (const node of record.addedNodes) {
+				if (node.nodeType !== 1) continue
+				note(node)
+				if (node.shadowRoot) {
+					observe(node.shadowRoot)
+					scan(node.shadowRoot)
+				}
+				scan(node)
+			}
+		}
+	}
+	function observe(root) {
+		if (watched.has(root)) return
+		watched.add(root)
+		new MutationObserver(changed).observe(root, { subtree: true, childList: true, attributeFilter: ['type'], attributeOldValue: true })
+	}
+	const seek = () => {
+		observe(document)
+		scan(document)
+	}
+	const use = (event) => {
+		const target = event.composedPath()[0]
+		note(target)
+		if (event.type === 'pointerdown' || event.key === 'Enter' || event.key === ' ') seek()
+		if (event.isTrusted && (event.type === 'input' || event.type === 'change') && target.setAttribute) {
+			target.setAttribute('data-namzu-edited', '')
+		}
+	}
+	for (const type of ['pointerdown', 'keydown', 'focusin', 'input', 'change']) {
+		window.addEventListener(type, use, true)
+	}
+	const settled = (event) => {
+		const form = event.target
+		setTimeout(() => {
+			const kept = event.defaultPrevented
+			for (const control of form.elements || []) {
+				const searched = event.type === 'submit' && control.type === 'search'
+				if (!kept || searched) control.removeAttribute('data-namzu-edited')
+			}
+		})
+	}
+	window.addEventListener('submit', settled, true)
+	window.addEventListener('reset', settled, true)
+	seek()
+})()`
+
+function markSecretFields(contents: WebContents): void {
+	if (typeof contents.executeJavaScriptInIsolatedWorld !== 'function') return
+	void Promise.resolve(
+		contents.executeJavaScriptInIsolatedWorld(PANE_WORLD, [{ code: SECRET_FIELDS }]),
+	).catch(() => undefined)
+}
 
 interface Browser {
 	tabs: Tab[]
@@ -316,7 +498,12 @@ export type AgentTabEvent =
 	| { kind: 'added'; sessionId: string; tabId: string; openerTabId?: string }
 	| { kind: 'download-refused'; sessionId: string; tabId: string; name: string }
 	| { kind: 'closed'; sessionId: string; tabId: string }
-	| { kind: 'control'; sessionId: string; tabId: string; control: BrowserTabControl }
+	| {
+			kind: 'control'
+			sessionId: string
+			tabId: string
+			control: BrowserTabControl
+	  }
 
 /** An agent's tab as the relay sees it: its id and the page, never the view. */
 export interface AgentTabHandle {
@@ -332,6 +519,8 @@ export interface AgentTabHandle {
 	 * the one on screen or already gone.
 	 */
 	revealInCorner?: () => (() => void) | undefined
+	/** How much smaller than its own pixels the page is drawn now: 1 unless a set size does not fit. */
+	drawnScale?: () => number
 }
 
 export type AgentTabRefusal = 'tab-cap' | 'address'
@@ -342,6 +531,11 @@ export interface BrowserPaneDeps {
 	/** `popup` is the page Electron already made for a window a page opened; the view takes it. */
 	createView: (partition: string, popup?: WebContents) => View
 	sessionOf: (partition: string) => Session
+	/** A frame of a page by its ids; Electron's `webFrameMain`. */
+	frameOf?: (
+		processId: number,
+		routingId: number,
+	) => { executeJavaScript(code: string): Promise<unknown> } | undefined
 	/** The conversation's work folder, from the host's own record; undefined when it has none. */
 	workFolder: (sessionId: string) => string | undefined
 	caseless: boolean
@@ -410,6 +604,16 @@ function hostsOfSessions(): Set<BrowserPaneHost>[] {
 	return out
 }
 
+/** Every partition a page was opened in since the app started. */
+const openedPartitions = new Set<string>()
+
+/** Where the built-in browser may hold data: what it keeps over restarts, and what was opened now. */
+export function browserPartitions(): string[] {
+	return [
+		...new Set([partitionOf('restarts', ''), AGENT_PERSISTENT_PARTITION, ...openedPartitions]),
+	]
+}
+
 /** How long the window has to put a tab on screen once it was asked to. */
 export const SHOW_WAIT_MS = 1500
 
@@ -430,7 +634,10 @@ export class BrowserPaneHost {
 	constructor(private readonly deps: BrowserPaneDeps) {}
 
 	private rules(sessionId: string): AddressRules {
-		return { workFolder: this.deps.workFolder(sessionId), caseless: this.deps.caseless }
+		return {
+			workFolder: this.deps.workFolder(sessionId),
+			caseless: this.deps.caseless,
+		}
 	}
 
 	private browser(sessionId: string): Browser {
@@ -529,7 +736,44 @@ export class BrowserPaneHost {
 			(asked.tab.owner === 'agent' || asked.tab.agentSiteRules === true) &&
 			(details.resourceType === 'mainFrame' || details.resourceType === 'subFrame') &&
 			!siteAllowed(details.url, this.browser(asked.sessionId).agentSites)
-		return blocked || shut
+		const taken = details.resourceType === 'mainFrame' && this.keptFrom(asked.tab, details.url)
+		return blocked || shut || taken
+	}
+
+	/**
+	 * Whether a press of Namzu's on the person's tab may not take it to `url`. Their own browsing is
+	 * not bound by the site rules; it is so only while the call is on the tab.
+	 */
+	private keptFrom(tab: Tab, url: string): boolean {
+		const acting = tab.owner === 'person' ? tab.acting : undefined
+		if (!acting || siteAllowed(url, acting.sites)) return false
+		const origin = listedOrigin(url)
+		if (origin && !acting.blocked.includes(origin)) acting.blocked.push(origin)
+		return true
+	}
+
+	/**
+	 * The sessions Namzu is browsing with right now: a tab of the person's it is acting on, or one of
+	 * its own, or one it took up to read, in a conversation that is working. Clearing under them would break that step.
+	 */
+	sessionsInUse(working: (sessionId: string) => boolean): Set<Session> {
+		const used = new Set<Session>()
+		for (const [sessionId, browser] of this.browsers)
+			for (const tab of browser.tabs) {
+				const contents = tab.view.webContents
+				if (contents.isDestroyed()) continue
+				const namzus = tab.owner === 'agent' || tab.read === true
+				if (tab.acting || (namzus && (tab.working || working(sessionId))))
+					used.add(contents.session)
+			}
+		return used
+	}
+
+	/** A file is still arriving in one of this window's browsers: a restart would cut it off. */
+	downloading(): boolean {
+		return [...this.browsers.values()].some((browser) =>
+			browser.downloads?.some((download) => download.view.state === 'progressing'),
+		)
 	}
 
 	/** Shuts a partition's doors once: permissions, downloads and files outside the work folder. */
@@ -539,6 +783,7 @@ export class BrowserPaneHost {
 			owner === 'agent' ? agentPartitionOf(scope, sessionId) : partitionOf(scope, sessionId)
 		if (this.guarded.has(partition)) return partition
 		this.guarded.add(partition)
+		openedPartitions.add(partition)
 		const ses = this.deps.sessionOf(partition)
 		ses.setPermissionCheckHandler(() => false)
 		ses.setDevicePermissionHandler(() => false)
@@ -610,6 +855,7 @@ export class BrowserPaneHost {
 		const { sessionId, tab } = asked
 		const name = basename(item.getFilename()) || 'download'
 		const saving = this.deps.saving
+		if (tab.owner === 'person') tab.acting?.downloads.push(name.slice(0, 200))
 		if (agentHolds(tab)) {
 			void this.tell({
 				kind: 'download-refused',
@@ -738,9 +984,8 @@ export class BrowserPaneHost {
 					...(tab.audible ? { audible: true } : {}),
 					...(contents.isAudioMuted() ? { muted: true } : {}),
 					...(tab.refused ? { refused: tab.refused } : {}),
-					...(tab.owner === 'agent'
-						? { control: tab.control, ...(tab.working ? { working: true } : {}) }
-						: {}),
+					...(tab.owner === 'agent' ? { control: tab.control } : {}),
+					...(tab.working ? { working: true } : {}),
 				}
 			}),
 			...(browser.active ? { active: browser.active } : {}),
@@ -750,7 +995,11 @@ export class BrowserPaneHost {
 				? { still: browser.still }
 				: {}),
 			...(browser.downloads?.length
-				? { downloads: browser.downloads.map((download) => ({ ...download.view })) }
+				? {
+						downloads: browser.downloads.map((download) => ({
+							...download.view,
+						})),
+					}
 				: {}),
 		}
 	}
@@ -808,9 +1057,21 @@ export class BrowserPaneHost {
 				.catch(() => undefined)
 		})
 		const changed = () => this.emit(sessionId)
+		contents.ipc?.on('namzu:page-mouse-navigation', (_event, direction: unknown) => {
+			// Not while Namzu is on the page: what it drives is moved by its own calls.
+			if (agentHolds(tab)) return
+			if (direction === 'back') contents.navigationHistory.goBack()
+			else if (direction === 'forward') contents.navigationHistory.goForward()
+		})
 		contents.on('context-menu', (_event, params) => {
 			// A click Namzu makes opens no menu in front of the person.
+			// A menu of the app's own for a right press of Namzu's would open over the person's window.
 			if (agentHolds(tab) || this.attached?.tab !== tab) return
+			// One right press of Namzu's, one menu held back: the next one is the person's.
+			if (tab.acting?.rightPressed) {
+				tab.acting.rightPressed = false
+				return
+			}
 			this.pageMenu(sessionId, tab, params)
 		})
 		let icons = 0
@@ -851,10 +1112,25 @@ export class BrowserPaneHost {
 			if (tab.find) contents.findInPage(tab.find.text, { findNext: true })
 		})
 		// A new document starts at the pane's own size; the chosen one is put back on it.
-		contents.on('dom-ready', () => this.emulate(tab))
+		contents.on('dom-ready', () => {
+			this.emulate(tab)
+			markSecretFields(contents)
+		})
+		// A frame's own document is marked too.
+		contents.on('did-frame-finish-load', (_event, isMainFrame, processId, routingId) => {
+			if (isMainFrame) return
+			void this.deps
+				.frameOf?.(processId, routingId)
+				?.executeJavaScript(SECRET_FIELDS)
+				.catch(() => undefined)
+		})
 		contents.on('found-in-page', (_event, result) => {
 			if (!tab.find || !result.finalUpdate) return
-			tab.find = { ...tab.find, count: result.matches, at: result.activeMatchOrdinal }
+			tab.find = {
+				...tab.find,
+				count: result.matches,
+				at: result.activeMatchOrdinal,
+			}
 			changed()
 		})
 		// Counts what was committed or failed, so a late answer about one page does not land on the next.
@@ -871,6 +1147,7 @@ export class BrowserPaneHost {
 			tab.restored = undefined
 			tab.refused = undefined
 			tab.awaitsPage = false
+			tab.usedAtLoad = tab.used ?? 0
 			if (tab.icon && tab.icon.origin !== originOf(contents.getURL())) tab.icon = undefined
 			if (tab.find) tab.find = { ...tab.find, count: 0, at: 0 }
 			this.emulate(tab)
@@ -911,7 +1188,11 @@ export class BrowserPaneHost {
 				.executeJavaScriptInIsolatedWorld(PANE_WORLD, [{ code: EMPTY_PAGE }])
 				.then((empty) => {
 					if (empty !== true || asked !== commits || contents.isDestroyed()) return
-					this.fail(sessionId, tab, { kind: 'empty', host: hostOf(contents.getURL()), code })
+					this.fail(sessionId, tab, {
+						kind: 'empty',
+						host: hostOf(contents.getURL()),
+						code,
+					})
 				})
 				.catch(() => undefined)
 		})
@@ -931,15 +1212,17 @@ export class BrowserPaneHost {
 			) {
 				event.preventDefault()
 				this.refuse(sessionId, 'This site is not open to Namzu here.')
-			}
+			} else if (this.keptFrom(tab, found.url)) event.preventDefault()
 		}
+		contents.on('input-event', (_event, input) => this.noteInput(tab, input.type))
 		contents.on('will-navigate', (event, url) => guardNavigation(event, url))
 		contents.on('will-redirect', (event, url) => guardNavigation(event, url))
 		// A page that asks for a window gets a tab in this pane, never a window.
 		// A popup follows whoever controls its opener when it is created.
 		contents.setWindowOpenHandler(({ url }) => {
 			if (tab.owner === 'agent' && tab.control === 'agent') {
-				this.createAgent(sessionId, url, tab.id)
+				const opened = this.createAgent(sessionId, url, tab.id, tab.shared)
+				if (opened) tab.acting?.popups.push(opened.id)
 				return { action: 'deny' }
 			}
 			// A sign-in popup is opened empty and pointed at its provider by the page afterwards, or
@@ -960,21 +1243,36 @@ export class BrowserPaneHost {
 					this.refuse(sessionId, 'This site is not open to Namzu here.')
 					return { action: 'deny' }
 				}
+				if (this.keptFrom(tab, found.url)) return { action: 'deny' }
 			}
-			const own = this.browser(sessionId).tabs.filter((other) => other.owner === 'person')
-			if (own.length >= MAX_TABS) {
-				this.refuse(sessionId, 'Close a tab before opening another.')
+			// What Namzu's own press opens is Namzu's; what cannot be tied to it is the person's.
+			const namzus = namzuOpens(tab)
+			const held = this.browser(sessionId).tabs.filter(
+				(other) => other.owner === (namzus ? 'agent' : 'person'),
+			)
+			if (held.length >= (namzus ? MAX_AGENT_BROWSER_TABS : MAX_TABS)) {
+				this.refuse(
+					sessionId,
+					namzus ? WORDS_AGENT_TABS_FULL : 'Close a tab before opening another.',
+				)
 				return { action: 'deny' }
 			}
 			const space = tab.owner === 'agent' || tab.agentSiteRules === true
+			// The rules of the act bind the tab it becomes, before anything loads in it.
+			if (namzus) this.bindAgentSites(this.browser(sessionId), tab.acting?.sites)
 			return {
 				action: 'allow',
 				// Electron has made the popup's page by now and takes no other in its place.
 				createWindow: (options) => {
 					const made = (options as { webContents?: WebContents }).webContents
-					const popup = this.create(sessionId, undefined, space, made) as Tab
+					const popup = (
+						namzus
+							? this.createAgent(sessionId, undefined, tab.id, !space, made)
+							: this.create(sessionId, undefined, space, made)
+					) as Tab
 					popup.awaitsPage = !blank
 					popup.opener = tab.id
+					tab.acting?.popups.push(popup.id)
 					// The popup is in front now: it takes the opener's place on screen.
 					this.refreshPlacement(sessionId)
 					const shown = popup.view.webContents
@@ -1138,6 +1436,10 @@ export class BrowserPaneHost {
 			},
 			...(this.deps.openOutside ? { openOutside: this.deps.openOutside } : {}),
 			...(this.deps.copyText ? { copyText: this.deps.copyText } : {}),
+			addImage: (url) => void this.addImage(sessionId, contents, url).catch(() => undefined),
+			...(localPage(contents.getURL())
+				? { inspect: () => contents.inspectElement(params.x, params.y) }
+				: {}),
 			contents,
 		})
 		if (!items.length) return
@@ -1154,6 +1456,43 @@ export class BrowserPaneHost {
 						},
 			),
 		)
+	}
+
+	/** Reads a picture of the page as the page's own session does, and sends it to the message. */
+	private async addImage(sessionId: string, contents: WebContents, url: string): Promise<void> {
+		const page = contents.getURL()
+		const answer = await contents.session.fetch(url, {
+			credentials: 'include',
+			...(/^https?:/i.test(page) ? { referrer: page } : {}),
+		})
+		if (!answer.ok) return
+		const bytes = new Uint8Array(await answer.arrayBuffer())
+		const type = imageMediaType(bytes)
+		if (!type || this.disposed || !this.browsers.has(sessionId)) return
+		this.deps.send({
+			...this.view(sessionId),
+			image: { name: pictureName(url, type), bytes },
+		})
+	}
+
+	/** Opens a tab's address again beside it, under the rules the tab itself is held to. */
+	private duplicate(sessionId: string, tab: Tab): void {
+		if (tab.view.webContents.isDestroyed()) return
+		const browser = this.browser(sessionId)
+		const url = tabUrl(tab)
+		const address = url && url !== 'about:blank' ? url : undefined
+		const space = tab.owner === 'agent' || tab.agentSiteRules === true
+		const found = address ? resolveAddress(address, this.rules(sessionId)) : undefined
+		if (space && found?.ok && !siteAllowed(found.url, browser.agentSites)) {
+			this.refuse(sessionId, 'This site is not open to Namzu here.')
+			return
+		}
+		// A local file is opened by its path, which drops what stands after it: the view it was at.
+		const view = address?.startsWith('file:') ? new URL(address) : undefined
+		const copy = this.create(sessionId, address, space, undefined, view && view.search + view.hash)
+		if (!copy) return
+		this.move(sessionId, copy.id, browser.tabs.indexOf(tab) + 1)
+		this.emit(sessionId)
 	}
 
 	/** A picture of the page as the person sees it, saved where they say. */
@@ -1214,6 +1553,7 @@ export class BrowserPaneHost {
 		address?: string,
 		agentSiteRules = false,
 		popup?: WebContents,
+		tail = '',
 	): Tab | undefined {
 		const browser = this.browser(sessionId)
 		const found = address ? resolveAddress(address, this.rules(sessionId)) : undefined
@@ -1229,7 +1569,7 @@ export class BrowserPaneHost {
 		browser.tabs.push(tab)
 		browser.active = tab.id
 		browser.notice = undefined
-		if (found?.ok) void tab.view.webContents.loadURL(found.url).catch(() => undefined)
+		if (found?.ok) void tab.view.webContents.loadURL(found.url + tail).catch(() => undefined)
 		this.saveTabs(sessionId, browser)
 		this.emit(sessionId)
 		return tab
@@ -1255,7 +1595,13 @@ export class BrowserPaneHost {
 	 * nobody looks at it. Whoever drives it hears of the tab before the first address loads, so
 	 * nothing the page does first is missed.
 	 */
-	private createAgent(sessionId: string, address?: string, opener?: string): Tab | undefined {
+	private createAgent(
+		sessionId: string,
+		address?: string,
+		opener?: string,
+		shared = false,
+		popup?: WebContents,
+	): Tab | undefined {
 		const browser = this.browser(sessionId)
 		const found = address ? resolveAddress(address, this.rules(sessionId)) : undefined
 		if (found && !found.ok) {
@@ -1267,10 +1613,10 @@ export class BrowserPaneHost {
 			return undefined
 		}
 		if (browser.tabs.filter((tab) => tab.owner === 'agent').length >= MAX_AGENT_BROWSER_TABS) {
-			this.refuse(sessionId, 'Close one of the tabs Namzu opened before it opens another.')
+			this.refuse(sessionId, WORDS_AGENT_TABS_FULL)
 			return undefined
 		}
-		const view = this.deps.createView(this.guard(sessionId, 'agent'))
+		const view = this.deps.createView(this.guard(sessionId, shared ? 'person' : 'agent'), popup)
 		const tab: Tab = {
 			id: randomUUID(),
 			view,
@@ -1279,6 +1625,7 @@ export class BrowserPaneHost {
 			owner: 'agent',
 			control: 'agent',
 			...(opener ? { opener } : {}),
+			...(shared ? { shared } : {}),
 		}
 		view.webContents.setBackgroundThrottling(false)
 		view.setVisible(false)
@@ -1292,8 +1639,11 @@ export class BrowserPaneHost {
 		this.watch(sessionId, tab)
 		this.refreshPlacement(sessionId)
 		// A view with no page has nothing for a debugger to talk to, so every tab first holds a blank
-		// page; whoever drives the tab is told after that and before the real address loads.
-		tab.ready = view.webContents.loadURL('about:blank').catch(() => undefined)
+		// page; whoever drives the tab is told after that and before the real address loads. A popup
+		// has its page already and is loaded by the one that opened it.
+		tab.ready = popup
+			? Promise.resolve()
+			: view.webContents.loadURL('about:blank').catch(() => undefined)
 		const heard = tab.ready.then(() =>
 			this.tell({
 				kind: 'added',
@@ -1403,8 +1753,9 @@ export class BrowserPaneHost {
 		}
 		if (this.attached?.tab !== tab) {
 			this.detach()
-			if (tab.owner === 'agent') tab.view.setVisible(true)
-			else this.deps.window.contentView.addChildView(tab.view)
+			if (tab.owner === 'person') this.deps.window.contentView.addChildView(tab.view)
+			// Either kind may have been left hidden: a picture taken out of sight hides what it showed.
+			tab.view.setVisible(true)
 			this.attached = { sessionId, tab }
 		}
 		tab.view.setBounds({
@@ -1451,14 +1802,14 @@ export class BrowserPaneHost {
 	}
 
 	/**
-	 * Asks for an agent's tab to be put in front of the person, and says whether it is. The window is
+	 * Asks for a tab to be put in front of the person, and says whether it is. The window is
 	 * never raised or focused. A person in the pane keeps it. Where the conversation's pane is not
 	 * laid out, the tab is selected, so it is the one there when they look; where it is, the window
 	 * decides, since only it knows where the person's cursor is.
 	 */
 	async presentAgentTab(sessionId: string, tabId: string): Promise<boolean> {
 		const browser = this.browsers.get(sessionId)
-		const tab = browser?.tabs.find((tab) => tab.id === tabId && tab.owner === 'agent')
+		const tab = browser?.tabs.find((tab) => tab.id === tabId)
 		if (this.disposed || !browser || !tab) return false
 		if (this.onScreen(tab)) return true
 		// A pane that is not laid out is set to the tab for when they look, unless they took its own.
@@ -1499,7 +1850,7 @@ export class BrowserPaneHost {
 			viewSize: size,
 			viewPosition: { x: 0, y: 0 },
 			deviceScaleFactor: 0,
-			scale: Math.min(1, tab.view.getBounds().width / device.width),
+			scale: drawnScale(tab),
 		})
 	}
 
@@ -1510,6 +1861,44 @@ export class BrowserPaneHost {
 		tab.device = device
 		if (device) this.emulate(tab)
 		else if (!tab.view.webContents.isDestroyed()) tab.view.webContents.disableDeviceEmulation()
+	}
+
+	/**
+	 * The agent lays a tab of its own out at `device`, or at the pane's own size again. The view takes
+	 * the size's shape at once, so a picture asked for next has it: on screen the shape the window
+	 * lays it in, out of sight the size itself.
+	 */
+	setAgentSize(sessionId: string, tabId: string, device: BrowserDevice | undefined): boolean {
+		const tab = this.browsers.get(sessionId)?.tabs.find((candidate) => candidate.id === tabId)
+		if (!tab || tab.owner !== 'agent' || tab.view.webContents.isDestroyed()) return false
+		this.size(tab, device)
+		if (!device) this.unshape(tab)
+		else {
+			this.shape(tab, device)
+			this.emulate(tab)
+		}
+		this.emit(sessionId)
+		return true
+	}
+
+	private shape(tab: Tab, device: BrowserDevice): void {
+		const { x, y } = tab.view.getBounds()
+		if (this.attached?.tab !== tab) {
+			tab.view.setBounds({ x, y, width: device.width, height: device.height })
+			return
+		}
+		// As the window's own style fits a size into the pane: no larger than it is, centred.
+		const area = tab.unsized ?? tab.view.getBounds()
+		const ratio = device.width / device.height
+		const width = Math.round(Math.min(device.width, area.width, area.height * ratio))
+		const bounds = {
+			x: area.x + Math.round((area.width - width) / 2),
+			y: area.y,
+			width,
+			height: Math.round(width / ratio),
+		}
+		tab.view.setBounds(bounds)
+		if (this.placed) this.placed = { ...this.placed, bounds }
 	}
 
 	/**
@@ -1558,10 +1947,10 @@ export class BrowserPaneHost {
 			const opener = browser.tabs.find((other) => other.id === tab.opener)
 			browser.active = (opener ?? browser.tabs[at] ?? browser.tabs[at - 1])?.id
 		}
-		if (tab.owner === 'agent') {
-			if (!this.deps.window.isDestroyed()) this.deps.window.contentView.removeChildView(tab.view)
-			void this.tell({ kind: 'closed', sessionId, tabId })
-		}
+		if (tab.owner === 'agent' && !this.deps.window.isDestroyed())
+			this.deps.window.contentView.removeChildView(tab.view)
+		// Whoever drives or reads it is told; a tab of the person's nobody took up is theirs alone.
+		if (tab.owner === 'agent' || tab.read) void this.tell({ kind: 'closed', sessionId, tabId })
 		// A page that closed its own window has no contents left here.
 		if (tab.view.webContents?.isDestroyed() === false) tab.view.webContents.close()
 		if (tab.owner === 'person') this.saveTabs(sessionId, browser)
@@ -1615,12 +2004,99 @@ export class BrowserPaneHost {
 			.map((tab) => this.handleOf(tab))
 	}
 
+	/**
+	 * Every tab of the conversation, for the agent to list: whose it is, whether it is the one in
+	 * front, and the origin of its page. Nothing is attached, loaded or opened by asking.
+	 */
+	paneListing(sessionId: string): PaneListing {
+		const browser = this.browser(sessionId)
+		const { window } = this.deps
+		return {
+			showing:
+				this.placed?.sessionId === sessionId &&
+				!window.isDestroyed() &&
+				window.isVisible() &&
+				!window.isMinimized(),
+			tabs: browser.tabs.map((tab) => ({
+				tabId: tab.id,
+				owner: tab.owner,
+				front: tab.id === browser.active,
+				loaded: !tab.restored?.dormant,
+				origin: listedOrigin(
+					tab.restored?.dormant ? tab.restored.url : tab.error ? '' : tabUrl(tab),
+				),
+			})),
+		}
+	}
+
+	hasPersonTab(sessionId: string, tabId: string): boolean {
+		return !!this.browsers
+			.get(sessionId)
+			?.tabs.some((tab) => tab.id === tabId && tab.owner === 'person')
+	}
+
+	/**
+	 * Whether the person's tab is on a file outside the folder the conversation works in now. A tab
+	 * opened in the project folder stays the person's once the conversation has a checkout of its
+	 * own, and is not Namzu's to read.
+	 */
+	onShutFile(sessionId: string, tabId: string): boolean {
+		const tab = this.browsers
+			.get(sessionId)
+			?.tabs.find((candidate) => candidate.id === tabId && candidate.owner === 'person')
+		if (!tab) return false
+		const url = tabUrl(tab)
+		return url.startsWith('file:') && !fileAllowed(url, this.rules(sessionId))
+	}
+
+	/**
+	 * Lets go of the person's tabs read at this origin, as when the choice that allowed them is taken
+	 * back: whoever read one is told it is gone, and reading it again is asked about anew.
+	 */
+	releaseReadTabs(origin: string): void {
+		for (const [sessionId, browser] of this.browsers)
+			for (const tab of browser.tabs) {
+				if (listedOrigin(tabUrl(tab)) === origin) tab.revoked = (tab.revoked ?? 0) + 1
+				if (!tab.read || listedOrigin(tabUrl(tab)) !== origin) continue
+				tab.read = false
+				void this.tell({ kind: 'closed', sessionId, tabId: tab.id })
+			}
+	}
+
+	/**
+	 * A tab of the person's, for reading. One restored from an earlier run loads its page now, as it
+	 * would if they chose it.
+	 */
+	readablePersonTab(sessionId: string, tabId: string): AgentTabHandle | undefined {
+		const tab = this.browsers
+			.get(sessionId)
+			?.tabs.find((candidate) => candidate.id === tabId && candidate.owner === 'person')
+		if (!tab) return undefined
+		tab.read = true
+		if (!this.activateRestored(sessionId, tab)) return this.handleOf(tab)
+		// The rules of addresses may have closed it instead of loading it.
+		if (!this.hasPersonTab(sessionId, tabId)) return undefined
+		const { webContents } = tab.view
+		const ready = new Promise<void>((resolve) => {
+			if (!webContents.isLoading()) return resolve()
+			const done = () => {
+				clearTimeout(timer)
+				webContents.removeListener('did-stop-loading', done)
+				resolve()
+			}
+			const timer = setTimeout(done, RESTORE_WAIT_MS)
+			webContents.on('did-stop-loading', done)
+		})
+		return { ...this.handleOf(tab), ready }
+	}
+
 	private handleOf(tab: Tab): AgentTabHandle {
 		return {
 			id: tab.id,
 			contents: tab.view.webContents,
 			ready: tab.ready ?? Promise.resolve(),
 			revealInCorner: () => this.revealInCorner(tab),
+			drawnScale: () => drawnScale(tab),
 		}
 	}
 
@@ -1639,7 +2115,17 @@ export class BrowserPaneHost {
 		if (this.attached?.tab === tab || view.webContents.isDestroyed() || window.isDestroyed())
 			return undefined
 		if (!tab.revealed) {
-			tab.revealed = { count: 0, bounds: view.getBounds() }
+			// A tab of the person's that is not on screen is not among the window's views; it is put
+			// there for the picture. One never laid out has no size, and is not given one.
+			const absent = !window.contentView.children.includes(view)
+			const size = view.getBounds()
+			if (absent && (size.width === 0 || size.height === 0)) return undefined
+			if (absent) window.contentView.addChildView(view)
+			tab.revealed = {
+				count: 0,
+				bounds: view.getBounds(),
+				...(absent ? { absent } : {}),
+			}
 			const { width, height } = tab.revealed.bounds
 			const [windowWidth, windowHeight] = window.getContentSize()
 			view.setBounds({
@@ -1663,7 +2149,21 @@ export class BrowserPaneHost {
 				return
 			view.setVisible(false)
 			view.setBounds(shown.bounds)
+			if (shown.absent) window.contentView.removeChildView(view)
 		}
+	}
+
+	/**
+	 * Rules bind from the first call that gives them. While the same engine holds the tabs a later
+	 * one may only tighten them: rules that would reach a site the first set shut are ignored. They
+	 * start again when the engine lets go, goes away, or the conversation ends.
+	 */
+	private bindAgentSites(browser: Browser, sites: SiteRules | undefined): void {
+		if (
+			sites !== undefined &&
+			(browser.agentSites === undefined || siteRulesTighten(browser.agentSites, sites))
+		)
+			browser.agentSites = sites
 	}
 
 	/**
@@ -1673,21 +2173,15 @@ export class BrowserPaneHost {
 	openAgentTab(
 		sessionId: string,
 		sites?: SiteRules,
+		shared = false,
 	): { ok: true; tab: AgentTabHandle; reused: boolean } | { ok: false; reason: AgentTabRefusal } {
 		if (this.disposed) return { ok: false, reason: 'tab-cap' }
 		const browser = this.browser(sessionId)
-		// Rules bind from the first open that gives them. While the same engine holds the tabs a
-		// later open may only tighten them: rules that would reach a site the first set shut are
-		// ignored. They start again when the engine lets go, goes away, or the conversation ends.
-		if (
-			sites !== undefined &&
-			(browser.agentSites === undefined || siteRulesTighten(browser.agentSites, sites))
-		)
-			browser.agentSites = sites
+		this.bindAgentSites(browser, sites)
 		const have = this.agentTabs(sessionId)
 		const first = have[0]
 		if (first) return { ok: true, tab: first, reused: true }
-		const tab = this.createAgent(sessionId)
+		const tab = this.createAgent(sessionId, undefined, undefined, shared)
 		return tab
 			? {
 					ok: true,
@@ -1698,10 +2192,107 @@ export class BrowserPaneHost {
 	}
 
 	/** Creates another agent tab under the same conversation's rules and cap. */
-	newAgentTab(sessionId: string, address?: string): AgentTabHandle | undefined {
+	newAgentTab(sessionId: string, address?: string, shared = false): AgentTabHandle | undefined {
 		if (this.disposed) return undefined
-		const tab = this.createAgent(sessionId, address)
+		const tab = this.createAgent(sessionId, address, undefined, shared)
 		return tab ? this.handleOf(tab) : undefined
+	}
+
+	/**
+	 * What a call of Namzu's asks before it presses or types: how often the person has pressed or
+	 * typed on the page, how long ago they last used it, and whether it is loading.
+	 */
+	inputState(
+		sessionId: string,
+		tabId: string,
+	):
+		| {
+				used: number
+				usedAgo?: number
+				loading: boolean
+				revoked: number
+				pressed: boolean
+		  }
+		| undefined {
+		const tab = this.tabOfSession(sessionId, tabId)
+		if (!tab) return undefined
+		return {
+			used: tab.used ?? 0,
+			pressed: (tab.used ?? 0) > (tab.usedAtLoad ?? 0),
+			...(tab.usedAt === undefined ? {} : { usedAgo: Math.max(0, Date.now() - tab.usedAt) }),
+			loading: !tab.view.webContents.isDestroyed() && tab.view.webContents.isLoadingMainFrame(),
+			revoked: tab.revoked ?? 0,
+		}
+	}
+
+	/** Namzu is about to send input of this kind; the returned function drops what never arrived. */
+	expectInput(sessionId: string, tabId: string, type: string, right = false): () => void {
+		const tab = this.tabOfSession(sessionId, tabId)
+		if (!tab) return () => {}
+		const kind = inputKind(type)
+		tab.expected ??= []
+		tab.expected.push(kind)
+		if (tab.acting && PERSON_PRESSES.has(type)) tab.acting.pressed = true
+		if (tab.acting && right) tab.acting.rightPressed = true
+		return () => {
+			const at = tab.expected?.indexOf(kind) ?? -1
+			if (at >= 0) tab.expected?.splice(at, 1)
+		}
+	}
+
+	private noteInput(tab: Tab, type: string): void {
+		const at = tab.expected?.indexOf(inputKind(type)) ?? -1
+		if (at >= 0) {
+			tab.expected?.splice(at, 1)
+			return
+		}
+		const pressed = PERSON_PRESSES.has(type)
+		if (pressed) {
+			tab.used = (tab.used ?? 0) + 1
+			// A press of the person's brings a menu of theirs, though a page kept Namzu's to itself.
+			if (tab.acting) tab.acting.rightPressed = false
+		}
+		if (pressed || type === 'mouseWheel') tab.usedAt = Date.now()
+	}
+
+	/**
+	 * Namzu answers a dialog its own press brought up: what the page does next is still that press.
+	 */
+	answeringDialog(sessionId: string, tabId: string): void {
+		const acting = this.tabOfSession(sessionId, tabId)?.acting
+		if (acting) acting.pressed = true
+	}
+
+	/** A call of Namzu's is on the tab; what the page does from here until {@link endAct} is noted. */
+	beginAct(sessionId: string, tabId: string, sites?: SiteRules): void {
+		const tab = this.tabOfSession(sessionId, tabId)
+		if (!tab) return
+		tab.acting = {
+			popups: [],
+			downloads: [],
+			blocked: [],
+			used: tab.used ?? 0,
+			...(sites ? { sites } : {}),
+		}
+	}
+
+	endAct(sessionId: string, tabId: string): ActEvents {
+		const tab = this.tabOfSession(sessionId, tabId)
+		const { popups = [], downloads = [], blocked = [] } = tab?.acting ?? {}
+		if (tab) tab.acting = undefined
+		return { popups, downloads, blocked }
+	}
+
+	/**
+	 * Closes one of the person's tabs because they asked Namzu to, as their own close button does:
+	 * they can open it again the same way.
+	 */
+	closePersonTab(sessionId: string, tabId: string): void {
+		if (this.hasPersonTab(sessionId, tabId)) this.closeByPerson(sessionId, tabId)
+	}
+
+	private tabOfSession(sessionId: string, tabId: string): Tab | undefined {
+		return this.browsers.get(sessionId)?.tabs.find((candidate) => candidate.id === tabId)
 	}
 
 	closeAgentTab(sessionId: string, tabId: string): void {
@@ -1751,7 +2342,7 @@ export class BrowserPaneHost {
 	setWorking(sessionId: string, tabId: string, working: boolean): void {
 		if (this.disposed) return
 		const tab = this.browsers.get(sessionId)?.tabs.find((candidate) => candidate.id === tabId)
-		if (!tab || tab.owner !== 'agent') return
+		if (!tab) return
 		if (tab.workingTimer) clearTimeout(tab.workingTimer)
 		tab.workingTimer = undefined
 		if (working) {
@@ -1776,7 +2367,9 @@ export class BrowserPaneHost {
 			case 'state':
 				break
 			case 'open': {
-				const found = resolveAddress(request.path, this.rules(sessionId), { relative: true })
+				const found = resolveAddress(request.path, this.rules(sessionId), {
+					relative: true,
+				})
 				if (!found.ok) {
 					this.refuse(sessionId, found.reason)
 					break
@@ -1801,7 +2394,9 @@ export class BrowserPaneHost {
 				break
 			case 'go': {
 				// Only what is typed into the bar is ever searched for.
-				const found = resolveAddress(request.address, this.rules(sessionId), { search: true })
+				const found = resolveAddress(request.address, this.rules(sessionId), {
+					search: true,
+				})
 				if (!found.ok) {
 					this.refuse(sessionId, found.reason)
 					break
@@ -1856,6 +2451,11 @@ export class BrowserPaneHost {
 			case 'move':
 				this.move(sessionId, request.tabId, request.to)
 				break
+			case 'duplicate': {
+				const tab = browser.tabs.find((tab) => tab.id === request.tabId)
+				if (tab) this.duplicate(sessionId, tab)
+				break
+			}
 			case 'key':
 				this.runChord(sessionId, request.chord)
 				break
@@ -1919,7 +2519,10 @@ export class BrowserPaneHost {
 			case 'device': {
 				const tab = this.activeTab(sessionId)
 				const held = tab?.owner === 'agent' ? tab.control : undefined
-				if (tab && tabTakesPageSize({ ...sizedAs(tab), control: held }))
+				// A tab of Namzu's it laid out at a size is put back to the pane's by the person too.
+				if (tab && !request.device && tab.device && agentHolds(tab))
+					this.setAgentSize(sessionId, tab.id, undefined)
+				else if (tab && tabTakesPageSize({ ...sizedAs(tab), control: held }))
 					this.size(tab, request.device ?? undefined)
 				break
 			}
@@ -1967,7 +2570,8 @@ export class BrowserPaneHost {
 		for (const [sessionId, browser] of this.browsers)
 			for (const tab of browser.tabs) {
 				if (tab.workingTimer) clearTimeout(tab.workingTimer)
-				if (tab.owner === 'agent') void this.tell({ kind: 'closed', sessionId, tabId: tab.id })
+				if (tab.owner === 'agent' || tab.read)
+					void this.tell({ kind: 'closed', sessionId, tabId: tab.id })
 				try {
 					tab.view.webContents.close()
 				} catch {

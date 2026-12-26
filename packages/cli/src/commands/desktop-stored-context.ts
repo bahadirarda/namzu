@@ -36,6 +36,7 @@ export function savedContextLimits(input: {
 			enabled: reading.enabled,
 			...(percent !== undefined ? { percent } : {}),
 			...(reading.sizeTokens !== undefined ? { sizeTokens: reading.sizeTokens } : {}),
+			...(reading.byDefault ? { byDefault: true } : {}),
 		}
 	} catch {
 		return { enabled: true }

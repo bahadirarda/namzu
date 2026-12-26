@@ -10,6 +10,7 @@ import {
 	renderNumberedRead,
 	resolveReadWindow,
 } from '../../tools/builtins/read-render.js'
+import { RUN_CODE_TOOL_NAME } from '../../tools/builtins/run-code.js'
 import { WriteFileTool } from '../../tools/builtins/write-file.js'
 import type { Message, ToolCall } from '../../types/message/index.js'
 import type { FileReadTracker } from '../../types/tool/index.js'
@@ -516,6 +517,19 @@ export function replayComparisonClaims(
 	return bodies
 }
 
+/** The built-in tools a program can change a file with. */
+const CHANGING_TOOLS = new Set(['write', 'edit', 'bash', 'powershell'])
+
+function programMayHaveChangedFiles(args: string): boolean {
+	try {
+		const tools: unknown = (JSON.parse(args) as { tools?: unknown }).tools
+		return Array.isArray(tools) && tools.some((tool) => CHANGING_TOOLS.has(String(tool)))
+	} catch {
+		// Arguments that do not read never started a program.
+		return false
+	}
+}
+
 function replayClaims(
 	messages: readonly Message[],
 	keyOf: FileKeyResolver,
@@ -533,6 +547,13 @@ function replayClaims(
 		if (message.role !== 'assistant') continue
 		for (const call of message.toolCalls ?? []) {
 			const name = call.function.name
+			// What a program's own calls did is not in the conversation, so no
+			// claim made before one that could change files survives it.
+			if (name === RUN_CODE_TOOL_NAME && programMayHaveChangedFiles(call.function.arguments)) {
+				claims.clear()
+				withBody.clear()
+				continue
+			}
 			if (name !== 'write' && name !== 'edit' && name !== 'read') continue
 			const receipt = history.results.get(call.id)
 			// Two receipts wearing one call id hide which of them this call got.

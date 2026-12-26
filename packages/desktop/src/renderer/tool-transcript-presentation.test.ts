@@ -273,7 +273,7 @@ describe('actual tool lifecycle', () => {
 			label: 'Waiting to run pwd',
 			tooltip: 'pwd',
 			state: 'waiting',
-			statusLabel: 'Waiting for approval',
+			statusLabel: 'Waiting',
 		})
 		expect(
 			toolTranscriptPresentation(

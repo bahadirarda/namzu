@@ -21,7 +21,6 @@ describe('settings and search overlay tokens', () => {
 			'--settings-dialog-height': '761px',
 			'--settings-dialog-margin-x': '128px',
 			'--settings-dialog-margin-y': '36px',
-			'--settings-dialog-radius': '12px',
 			'--settings-dialog-title-height': '44px',
 			'--settings-dialog-close-size': '28px',
 			'--settings-dialog-close-inset': '8px',
@@ -59,6 +58,9 @@ describe('settings and search overlay tokens', () => {
 		}
 		for (const [name, value] of Object.entries(want)) expect(token(name), name).toBe(value)
 		expect(token('--settings-column-width')).toBe('var(--frame-column-width)')
+		// The window has the corners of every dialog, from the one token.
+		expect(token('--settings-dialog-radius')).toBeUndefined()
+		expect(settings).toContain('border-radius: var(--dialog-radius)')
 	})
 
 	it('reads them in the rules', () => {
@@ -70,7 +72,6 @@ describe('settings and search overlay tokens', () => {
 			'--settings-search-height',
 			'--settings-dialog-width',
 			'--settings-dialog-height',
-			'--settings-dialog-radius',
 			'--settings-dialog-title-height',
 			'--settings-nav-width',
 			'--settings-scrim',

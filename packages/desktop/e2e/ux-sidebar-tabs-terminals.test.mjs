@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { createWorld, dispose, enableTerminalDebug, expect, launch, openProject, picture, relaunch, repoRoot, send } from "./harness.mjs";
+import { createWorld, dispose, enableTerminalDebug, expect, launch, openArchived, openProject, picture, relaunch, repoRoot, send } from "./harness.mjs";
 
 const T = 60000;
 const SHOTS = resolve(repoRoot, "e2e-pictures/ux-20261009/sidebar-tabs-terminals");
@@ -304,7 +304,7 @@ flow(
 );
 
 flow(
-	"archive says what it does, keeps Undo long, and Archived is next to Recents",
+	"archive says what it does, keeps Undo long, and Archived is under Recents",
 	{ rules: CHATS },
 	async (w) => {
 		await twoChats(w);
@@ -313,12 +313,11 @@ flow(
 		await expect(w.page.getByRole("menuitem", { name: "Archive", exact: true })).toBeVisible();
 		assert.equal(await w.page.getByRole("menuitem", { name: /Archive…/ }).count(), 0);
 		await w.page.getByRole("menuitem", { name: "Archive", exact: true }).click();
-		const toast = w.page.getByText(/Conversation archived\. Find it with the archive button next to Recents\./);
+		const toast = w.page.getByText(/Conversation archived\. Find it under Archived, by Recents\./);
 		await expect(toast).toBeVisible({ timeout: T });
 		await expect(w.page.getByRole("button", { name: "Undo", exact: true })).toBeVisible();
 		await shot(w, "archive-toast");
-		await w.page.getByRole("button", { name: "Show archived conversations" }).click();
-		const list = w.page.locator("[data-archive-list]");
+		const list = await openArchived(w);
 		await expect(list.getByText("alpha chat")).toBeVisible({ timeout: T });
 		await shot(w, "archived-from-sidebar");
 		// Restore shows while the pointer is on the row.
@@ -730,9 +729,8 @@ flow(
 		const input = w.page.locator("section.terminal-pane .xterm-helper-textarea");
 		await input.focus();
 		await w.page.keyboard.press("ControlOrMeta+f");
-		await expect(w.page.locator("section.terminal-pane output[aria-live='polite']")).toContainText(
-			"Find in terminal",
-		);
+		// The pane has a second announcer, for what is offered about selected text; it says nothing here.
+		await expect(w.page.locator("section.terminal-pane output[aria-live='polite']").filter({ hasText: "Find in terminal" })).toHaveCount(1);
 		await w.page.keyboard.press("Escape");
 		await input.focus();
 		// A program that did not ask for bracketed paste (the shell is told to stop asking, and kept busy).

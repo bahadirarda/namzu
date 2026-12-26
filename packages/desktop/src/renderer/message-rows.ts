@@ -1,9 +1,10 @@
 import { type RefObject, useEffect, useRef } from 'react'
 import { readingEvent } from './scroll-follow.js'
 
-/** The rows of a conversation that are messages: what the person sent and what was answered. */
+/** The rows of a conversation that are messages: what the person sent and what was answered. A note
+ * folded into the work is part of that work, and may be shut away where no key can reach it. */
 export const messageRows =
-	'.message.user:not(.pending-message), .message.assistant:not(.turn-clock)'
+	'.message.user, .message.assistant:not(.turn-clock, .activity-block .message)'
 
 /** On the row the keyboard brought the focus to; transcript-rhythm.css tints it and the arrows move from it. */
 const keyboardOn = 'data-keyboard-focus'

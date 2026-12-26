@@ -101,15 +101,16 @@ const USER_CONFIG = [
 	"",
 ].join("\n");
 
-async function openSettings(w, section) {
-	const sections = w.page.getByRole("navigation", { name: "Settings sections" });
-	if ((await sections.count()) === 0)
-		await w.page.getByRole("button", { name: "Settings", exact: true }).click();
-	await expect(sections).toBeVisible({ timeout: T });
-	await sections.getByRole("button", { name: section, exact: true }).click();
-	await expect(w.page.getByRole("heading", { level: 1, name: section, exact: true })).toBeVisible({
-		timeout: T,
-	});
+// The Plugins entry of Settings is the Plugins page itself; the plugin settings, hooks among them, are the section
+// that page's own menu opens.
+async function openPluginSettings(w) {
+	await w.page.locator("aside.sidebar").getByRole("button", { name: "Plugins", exact: true }).click();
+	await w.page.locator(".plugins-page-more").click();
+	await w.page.getByRole("menuitem", { name: "Plugin settings", exact: true }).click();
+	await expect(w.page.getByRole("navigation", { name: "Settings sections" })).toBeVisible({ timeout: T });
+	await expect(
+		w.page.locator("#settings-content").getByRole("heading", { level: 1, name: "Plugins", exact: true }),
+	).toBeVisible({ timeout: T });
 }
 
 async function addExistingFolder(w) {
@@ -187,7 +188,7 @@ flow(
 		await addExistingFolder(w);
 		await trustAndOpen(w);
 		const page = w.page.locator("#settings-content");
-		await openSettings(w, "Plugins");
+		await openPluginSettings(w);
 		const list = page.locator("#setting-hooks");
 		await expect(list).toContainText("What runs by itself in", { timeout: T });
 		await expect(list).toContainText("Before a tool runs");
@@ -231,7 +232,7 @@ flow(
 	async (w) => {
 		await addExistingFolder(w);
 		await trustAndOpen(w);
-		await openSettings(w, "Plugins");
+		await openPluginSettings(w);
 		const page = w.page.locator("#settings-content");
 		const run = page.getByRole("switch", { name: "Run hooks" });
 		await expect(page.getByText("Hooks are switched off by the environment variable NAMZU_DISABLE_HOOKS")).toBeVisible({
@@ -250,7 +251,7 @@ flow(
 	async (w) => {
 		await addExistingFolder(w);
 		await trustAndOpen(w);
-		await openSettings(w, "Plugins");
+		await openPluginSettings(w);
 		const page = w.page.locator("#settings-content");
 		await expect(page.getByText("No hooks are set up here:")).toBeVisible({ timeout: T });
 		await expect(page.getByRole("switch", { name: "Run hooks" })).toBeChecked();
@@ -291,7 +292,7 @@ flow(
 		await send(w, "hello one");
 		await expect(w.page.getByText("Scripted hello back.", { exact: true })).toBeVisible({ timeout: T });
 		assert.equal(marks(), 1, "the hook ran for the first message");
-		await openSettings(w, "Plugins");
+		await openPluginSettings(w);
 		const run = w.page.locator("#settings-content").getByRole("switch", { name: "Run hooks" });
 		await expect(run).toBeChecked({ timeout: T });
 		await run.click();

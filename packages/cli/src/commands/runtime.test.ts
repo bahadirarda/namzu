@@ -37,10 +37,11 @@ describe('namzu runtime', () => {
 		expect(status.text).toContain('Python: not installed')
 
 		const setup = await say('setup')
-		expect(setup.code).toBe(0)
+		// Setup could not set Python up, so it fails; status still exits 0 without one.
+		expect(setup.code).toBe(1)
 		expect(setup.text).toBe(`${RUNTIME_NOT_PUBLISHED}\n`)
 		expect(RUNTIME_NOT_PUBLISHED).toBe(
-			'Python is not published yet. Desktop installs include it; the terminal download arrives with the next release.',
+			'Python is not published yet, so there is nothing to download. Nothing was installed.',
 		)
 	})
 

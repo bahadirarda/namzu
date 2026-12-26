@@ -43,9 +43,11 @@ function readTab(value: unknown): SavedTerminalTab | undefined {
 			? record.screen
 			: ''
 	const ended = record.status === 'exited'
+	const conversationId = text(record.conversationId, 400)
 	const view: TerminalTabView = {
 		id,
 		projectId,
+		...(conversationId ? { conversationId } : {}),
 		kind: record.kind,
 		...(record.engine ? { engine: record.engine as TerminalTabView['engine'] } : {}),
 		title,
@@ -106,6 +108,7 @@ export class TerminalTabStore {
 					tabs: tabs.slice(0, MAX_TABS).map(({ view, screen }) => ({
 						id: view.id,
 						projectId: view.projectId,
+						...(view.conversationId ? { conversationId: view.conversationId } : {}),
 						kind: view.kind,
 						...(view.engine ? { engine: view.engine } : {}),
 						title: view.title,

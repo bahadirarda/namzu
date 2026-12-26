@@ -51,10 +51,10 @@ export function findInText(text: string, query: string): [number, number][] {
 
 /** Text of these is read as one line, so a word split by bold or a link is still one word. */
 const BLOCKS =
-	'p, li, pre, td, th, h1, h2, h3, h4, h5, h6, blockquote, summary, dt, dd, div, section, article, button, output'
+	'p, li, pre, td, th, h1, h2, h3, h4, h5, h6, blockquote, summary, dt, dd, div, section, article, button:not(.document-file-link), output'
 /** Controls, clocks and words only a screen reader hears are not the conversation. */
 const SKIPPED =
-	'.sr-only, .message-footer, .person-text-more, [aria-hidden="true"], textarea, input, select, script, style, button:not(.tool-trigger):not(.activity-trigger), [data-find-skip]'
+	'.sr-only, .transcript-visually-hidden, .message-footer, .person-text-more, [aria-hidden="true"], textarea, input, select, script, style, button:not(.tool-trigger):not(.activity-trigger):not(.document-file-link), [data-find-skip]'
 
 /** The last node that starts before `end`, by its place in the line. */
 function holding(nodes: readonly { at: number }[], end: number): number {
@@ -110,6 +110,9 @@ export function findRanges(root: HTMLElement, query: string): Range[] {
 	return ranges
 }
 
+/** How long an opening fold takes before what is inside it can be scrolled to. */
+export const UNFOLD_MS = 260
+
 /**
  * Opens whatever stands folded around a match: the work blocks above it, outermost first, and a
  * long message of the person. True when something had to be opened and is still on its way.
@@ -121,6 +124,14 @@ export function revealRange(root: HTMLElement, range: Range): boolean {
 	for (let at: HTMLElement | null = element; at && at !== root; at = at.parentElement)
 		if (at.hidden && at.dataset.slot === 'collapsible-panel') closed.unshift(at)
 	let opened = false
+	// A closed disclosure around the match, such as a notebook's cell or its raw output.
+	for (let at = element.closest('details'); at && root.contains(at); ) {
+		if (!at.open) {
+			at.open = true
+			opened = true
+		}
+		at = at.parentElement?.closest('details') ?? null
+	}
 	for (const panel of closed) {
 		const fold = panel.parentElement?.closest<HTMLElement>('[data-slot="collapsible"]')
 		const trigger = fold
@@ -150,8 +161,14 @@ export function paintMatches(owner: object, all: Range[] | null, current?: Range
 	else owners.delete(owner)
 	const every = [...owners.values()]
 	const set = (name: string, ranges: Range[]) => {
-		if (ranges.length) CSS.highlights.set(name, new Highlight(...ranges))
-		else CSS.highlights.delete(name)
+		if (!ranges.length) {
+			CSS.highlights.delete(name)
+			return
+		}
+		// One at a time: a very common word is more ranges than a call takes as arguments.
+		const highlight = new Highlight()
+		for (const range of ranges) highlight.add(range)
+		CSS.highlights.set(name, highlight)
 	}
 	set(
 		'namzu-find',

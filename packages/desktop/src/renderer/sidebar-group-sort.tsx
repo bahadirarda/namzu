@@ -1,6 +1,7 @@
 import { type KeyboardEvent, type ReactNode, useState } from 'react'
 import {
 	DEFAULT_SIDEBAR_VIEW,
+	type SidebarFilter,
 	type SidebarGroupBy,
 	type SidebarSortBy,
 	type SidebarView,
@@ -8,9 +9,14 @@ import {
 	withSidebarSort,
 } from '../shared/sidebar-sections.js'
 import { CheckIcon, FilterIcon } from './icons.js'
+import { filterLabels } from './sidebar-filter.js'
 import { Button } from './ui/button.js'
 import { Popover, PopoverPopup, PopoverTrigger } from './ui/popover.js'
 import './sidebar-group-sort.css'
+
+/** What the list below the Projects holds: recent conversations by state, or the archived ones. */
+export type SidebarShow = SidebarFilter | 'archived'
+const SHOW_LABELS: Record<SidebarShow, string> = { ...filterLabels, archived: 'Archived' }
 
 export const GROUP_BY_LABELS: Record<SidebarGroupBy, string> = {
 	date: 'Date',
@@ -22,7 +28,6 @@ export const SORT_BY_LABELS: Record<SidebarSortBy, string> = {
 	created: 'Date created',
 	name: 'Name',
 }
-export const AT_DEFAULTS_NOTE = 'Grouping and sorting are already at their defaults.'
 
 function Row({
 	role,
@@ -77,23 +82,28 @@ function walk(event: KeyboardEvent<HTMLElement>) {
 }
 
 /**
- * "Group and sort": one button on the Recents heading. Group by (Date, Project, None), Sort by (Last
- * updated, Date created, Name) with its direction, Show (Empty projects) and a reset that is off while
- * everything is at its default. Needs you and Running keep their own order: the popover says so.
+ * "Group and sort": the one button on the Recents heading. Show (All, Needs you, Running, Archived),
+ * Group by (Date, Project, None), Sort by (Last updated, Date created, Name), empty projects and, once
+ * something differs from the default, a reset. Needs you and Running keep their own order: the popover
+ * says so.
  */
 export function SidebarGroupSortMenu({
+	show,
+	shows,
+	onShow,
 	view,
-	filtered,
-	onChange,
+	onViewChange,
 }: {
+	show: SidebarShow
+	/** The choices the host can serve. */
+	shows: readonly SidebarShow[]
+	onShow: (show: SidebarShow) => void
 	view: SidebarView
-	/** The Needs you or Running filter is on: those lists keep their own order. */
-	filtered: boolean
-	onChange: (view: SidebarView) => void
+	/** Absent when the host keeps no view; grouping and sorting are then not offered. */
+	onViewChange?: (view: SidebarView) => void
 }) {
 	const [open, setOpen] = useState(false)
-	const atDefaults = sidebarViewAtDefaults(view)
-	const unusual = !atDefaults
+	const unusual = show !== 'all' || !sidebarViewAtDefaults(view)
 	return (
 		<Popover open={open} onOpenChange={setOpen}>
 			<PopoverTrigger
@@ -122,66 +132,67 @@ export function SidebarGroupSortMenu({
 					className="sidebar-group-sort-panel"
 					onKeyDown={walk}
 				>
-					<div className="menu-caption">Group by</div>
-					{(Object.keys(GROUP_BY_LABELS) as SidebarGroupBy[]).map((id) => (
-						<Row
-							key={id}
-							role="menuitemradio"
-							checked={view.groupBy === id}
-							onSelect={() => onChange({ ...view, groupBy: id })}
-						>
-							{GROUP_BY_LABELS[id]}
+					{shows.length > 0 && <div className="menu-caption">Show</div>}
+					{shows.map((id) => (
+						<Row key={id} role="menuitemradio" checked={show === id} onSelect={() => onShow(id)}>
+							{SHOW_LABELS[id]}
 						</Row>
 					))}
-					<div className="menu-separator" aria-hidden="true" />
-					<div className="menu-caption">Sort by</div>
-					{(Object.keys(SORT_BY_LABELS) as SidebarSortBy[]).map((id) => (
-						<Row
-							key={id}
-							role="menuitemradio"
-							checked={view.sortBy === id}
-							onSelect={() => onChange(withSidebarSort(view, id))}
-						>
-							{SORT_BY_LABELS[id]}
-						</Row>
-					))}
-					<div className="menu-separator" aria-hidden="true" />
-					<Row
-						role="menuitemradio"
-						checked={view.ascending}
-						onSelect={() => onChange({ ...view, ascending: true })}
-					>
-						Ascending
-					</Row>
-					<Row
-						role="menuitemradio"
-						checked={!view.ascending}
-						onSelect={() => onChange({ ...view, ascending: false })}
-					>
-						Descending
-					</Row>
-					<div className="menu-separator" aria-hidden="true" />
-					<div className="menu-caption">Show</div>
-					<Row
-						role="menuitemcheckbox"
-						checked={view.showEmptyFolders}
-						onSelect={() => onChange({ ...view, showEmptyFolders: !view.showEmptyFolders })}
-					>
-						Empty projects
-					</Row>
-					<div className="menu-separator" aria-hidden="true" />
-					<button
-						type="button"
-						role="menuitem"
-						className="menu-item sidebar-group-sort-row"
-						disabled={atDefaults}
-						title={atDefaults ? AT_DEFAULTS_NOTE : undefined}
-						onClick={() => onChange(DEFAULT_SIDEBAR_VIEW)}
-					>
-						<span className="menu-label">Reset to defaults</span>
-					</button>
-					{atDefaults && <p className="sidebar-group-sort-note">{AT_DEFAULTS_NOTE}</p>}
-					{filtered && (
+					{onViewChange && (
+						<>
+							{shows.length > 0 && <div className="menu-separator" aria-hidden="true" />}
+							<div className="menu-caption">Group by</div>
+							{(Object.keys(GROUP_BY_LABELS) as SidebarGroupBy[]).map((id) => (
+								<Row
+									key={id}
+									role="menuitemradio"
+									checked={view.groupBy === id}
+									onSelect={() => onViewChange({ ...view, groupBy: id })}
+								>
+									{GROUP_BY_LABELS[id]}
+								</Row>
+							))}
+							<div className="menu-separator" aria-hidden="true" />
+							<div className="menu-caption">Sort by</div>
+							{(Object.keys(SORT_BY_LABELS) as SidebarSortBy[]).map((id) => (
+								<Row
+									key={id}
+									role="menuitemradio"
+									checked={view.sortBy === id}
+									onSelect={() => onViewChange(withSidebarSort(view, id))}
+								>
+									{SORT_BY_LABELS[id]}
+								</Row>
+							))}
+							<div className="menu-separator" aria-hidden="true" />
+							<Row
+								role="menuitemcheckbox"
+								checked={view.showEmptyFolders}
+								onSelect={() => onViewChange({ ...view, showEmptyFolders: !view.showEmptyFolders })}
+							>
+								Show empty projects
+							</Row>
+						</>
+					)}
+					{unusual && (
+						<>
+							<div className="menu-separator" aria-hidden="true" />
+							<button
+								type="button"
+								role="menuitem"
+								className="menu-item sidebar-group-sort-row"
+								onClick={(event) => {
+									// The row leaves with the reset; the first row keeps the keyboard's place.
+									event.currentTarget.parentElement?.querySelector('button')?.focus()
+									onViewChange?.(DEFAULT_SIDEBAR_VIEW)
+									if (show !== 'all') onShow('all')
+								}}
+							>
+								<span className="menu-label">Reset to defaults</span>
+							</button>
+						</>
+					)}
+					{(show === 'needs-you' || show === 'running') && onViewChange && (
 						<p className="sidebar-group-sort-note">
 							Sorting applies to All. Needs you and Running keep their own order.
 						</p>

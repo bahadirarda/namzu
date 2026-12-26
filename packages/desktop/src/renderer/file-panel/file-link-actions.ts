@@ -3,9 +3,9 @@ import type { DesktopApi, ProjectFileContent } from '../../shared/protocol.js'
 import { plainErrorText } from '../plain-error.js'
 import { type Editor, type OpenTarget, openInEntries } from './open-in.js'
 
-/** One entry of a file link's right-click menu. */
+/** One entry of the right-click menu of a file link or of a row in the Files tree. */
 export interface FileLinkAction {
-	id: OpenTarget | 'copy-path' | 'copy-relative-path' | 'copy-contents'
+	id: OpenTarget | 'add-to-message' | 'copy-path' | 'copy-relative-path' | 'copy-contents'
 	label: string
 	run(): void
 }
@@ -17,6 +17,12 @@ export interface FileLinkTarget {
 	absolute: boolean
 	/** The folder a relative path stands in, when it is known. */
 	root?: string
+	/** Asks for that folder when the path is copied, where the menu cannot know it beforehand. */
+	rootLater?: () => Promise<string | undefined>
+	/** The path names a folder: nothing is offered that only a file can do. */
+	folder?: boolean
+	/** Names the path in the message box. Absent where the box cannot take it. */
+	addToMessage?: () => void
 	projectId: string
 	sessionId?: string
 	editors: readonly Editor[]
@@ -34,7 +40,7 @@ export function fileLinkActions(
 	api: DesktopApi,
 	notify: (text: string, options?: { tone: 'success' | 'warning' }) => void,
 ): FileLinkAction[] {
-	const { path, line, absolute, root, projectId, sessionId, editors } = target
+	const { path, line, absolute, root, rootLater, folder, projectId, sessionId, editors } = target
 	const attempt = (doing: string, action: () => Promise<unknown> | undefined) => () => {
 		void Promise.resolve()
 			.then(action)
@@ -45,7 +51,10 @@ export function fileLinkActions(
 		notify('Copied to clipboard.', { tone: 'success' })
 	}
 	const actions: FileLinkAction[] = []
+	if (target.addToMessage)
+		actions.push({ id: 'add-to-message', label: 'Add to message', run: target.addToMessage })
 	for (const entry of openInEntries(path, editors)) {
+		if (folder && entry.target === 'system') continue
 		let open: (() => Promise<void> | undefined) | undefined
 		if (!absolute) {
 			if (api.openProjectPath)
@@ -70,11 +79,16 @@ export function fileLinkActions(
 	}
 	if (!api.copyText) return actions
 	const full = absolute ? path : root ? pathOnComputer(root, path) : undefined
-	if (full)
+	if (full || (!absolute && rootLater))
 		actions.push({
 			id: 'copy-path',
 			label: 'Copy path',
-			run: attempt('copy the path', () => copy(full)),
+			run: attempt('copy the path', async () => {
+				if (full) return copy(full)
+				const found = await rootLater?.()
+				if (!found) throw new Error('The folder of this file is not known.')
+				return copy(pathOnComputer(found, path))
+			}),
 		})
 	if (!absolute)
 		actions.push({
@@ -91,7 +105,7 @@ export function fileLinkActions(
 		: api.readProjectFile
 			? () => api.readProjectFile?.(projectId, path) as Promise<ProjectFileContent>
 			: undefined
-	if (read)
+	if (read && !folder)
 		actions.push({
 			id: 'copy-contents',
 			label: 'Copy contents',

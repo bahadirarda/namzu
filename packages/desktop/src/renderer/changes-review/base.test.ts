@@ -65,6 +65,7 @@ describe('the menu rows', () => {
 		const { rows, compare } = baseRows({ kind: 'all' }, repo)
 		expect(compare).toBe(true)
 		expect(rows).toEqual([
+			{ id: 'last-reply', label: 'Last reply', checked: false },
 			{ id: 'all', label: 'All changes', hint: 'vs main', checked: true },
 			{ id: 'uncommitted', label: 'Uncommitted changes', checked: false },
 			{ id: 'conversation', label: 'Conversation edits', checked: false },
@@ -75,6 +76,7 @@ describe('the menu rows', () => {
 		expect(
 			baseRows({ kind: 'uncommitted' }, { repository: true, defaultBranch: null }).rows,
 		).toEqual([
+			{ id: 'last-reply', label: 'Last reply', checked: false },
 			{ id: 'uncommitted', label: 'Uncommitted changes', checked: true },
 			{ id: 'conversation', label: 'Conversation edits', checked: false },
 		])

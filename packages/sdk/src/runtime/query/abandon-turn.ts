@@ -8,7 +8,9 @@ import {
 } from '../../store/session-log/index.js'
 import { NamzuError } from '../../types/errors/index.js'
 import type { SessionId, TurnId } from '../../types/ids/index.js'
+import { type ToolMessage, createToolMessage } from '../../types/message/index.js'
 import { TurnInProgressError } from '../../types/session/turn.js'
+import { readToolExecutions } from './tool-executions.js'
 
 /** How a session-level operation finds the session's log. */
 export interface SessionLocatorOptions {
@@ -133,4 +135,67 @@ export async function abandonTurn(
 			...(options.withdrawMessages ? { withdrawMessages: true } : {}),
 		}),
 	)
+}
+
+/**
+ * Close a turn a process left open, keeping what its last calls had already
+ * answered. A batch's results enter the conversation together, after its last
+ * call; a turn that stopped part-way has them only as execution records, and
+ * closing it alone would leave the next turn to be told their outcome is
+ * unknown. Calls with no recorded completion stay that way.
+ */
+export async function abandonTurnKeepingResults(
+	log: SessionLog,
+	turnId: TurnId,
+	reason: string,
+): Promise<void> {
+	await withSessionLease(log, undefined, async (lease) => {
+		// What cannot be read back stays unknown; the turn is closed all the same.
+		const toolResults = await finishedResults(log, turnId).catch(() => [])
+		await log.abandonTurn(lease, turnId, reason, { toolResults })
+	})
+}
+
+/** The recorded results of the last batch's calls that the conversation does not hold yet. */
+async function finishedResults(log: SessionLog, turnId: TurnId): Promise<ToolMessage[]> {
+	const messages = await log.messages()
+	// Only results that would follow their calls directly: with anything else
+	// after them they would answer nothing.
+	let at = messages.length - 1
+	while (at >= 0 && messages[at]?.role === 'tool') at--
+	const asked = messages[at]
+	if (asked?.role !== 'assistant' || !asked.toolCalls?.length) return []
+	const answered = new Set(
+		messages.slice(at + 1).flatMap((m) => (m.role === 'tool' ? [m.toolCallId] : [])),
+	)
+	// Only a completion recorded in the latest step is this batch's: a provider
+	// may use a call id again, and compaction may have dropped its earlier use.
+	const latest = await completedInLatestStep(log, turnId)
+	const open = asked.toolCalls.filter((call) => !answered.has(call.id) && latest.has(call.id))
+	if (open.length === 0) return []
+	const { complete, records } = await readToolExecutions(
+		log,
+		turnId,
+		open.map((call) => call.id),
+	)
+	if (!complete) return []
+	return open.flatMap((call) => {
+		const done = records.get(call.id)
+		return done?.status === 'completed' && done.toolName === call.function.name
+			? [createToolMessage(done.result, call.id, done.isError)]
+			: []
+	})
+}
+
+async function completedInLatestStep(
+	log: SessionLog,
+	turnId: TurnId,
+): Promise<ReadonlySet<string>> {
+	const ids = new Set<string>()
+	for await (const { record } of log.read({ mode: 'tolerant' })) {
+		if (record.turnId !== turnId) continue
+		if (record.type === 'iteration_started') ids.clear()
+		else if (record.type === 'tool_completed') ids.add(record.toolUseId)
+	}
+	return ids
 }

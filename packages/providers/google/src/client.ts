@@ -14,6 +14,7 @@ import type {
 	ModelInfo,
 	ProviderCapabilities,
 	StreamChunk,
+	ThinkingConfig,
 	ToolCall,
 } from '@namzu/sdk'
 import type { GoogleConfig } from './types.js'
@@ -130,8 +131,8 @@ export class GoogleProvider implements LLMProvider {
 	supportsHostedWebSearchFor(model: string, mode: 'live' | 'cached') {
 		return !this.config.getAccessToken && mode === 'live' && supportsGoogleSearch(model)
 	}
-	reasoningEffortLevelsFor(model: string) {
-		return effortLevels(model)
+	reasoningEffortLevelsFor(model: string, thinking?: ThinkingConfig) {
+		return effortLevels(model, thinking)
 	}
 	private requestSignals(caller?: AbortSignal): RequestSignals {
 		const timeout = AbortSignal.timeout(this.config.timeoutMs ?? 120_000)

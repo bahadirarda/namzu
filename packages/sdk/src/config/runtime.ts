@@ -66,6 +66,14 @@ export const CompactionConfigSchema = z.object({
 	 */
 	triggerThreshold: z.number().min(0).max(1).optional(),
 	/**
+	 * `true` holds the summary of a window over 432,000 tokens to 400,000
+	 * (`defaultSummaryWindowTokens`), so it is written near 367,000 rather than
+	 * near the window's end. The window itself is unchanged. A
+	 * `triggerThreshold` or an `autoCompactWindowTokens` decides instead. Absent,
+	 * the default, the window is the window.
+	 */
+	defaultSummaryWindow: z.boolean().optional(),
+	/**
 	 * `false` stops the pass the context size starts (summary trigger and the
 	 * salience soft target). A pass a provider overflow forces, and a
 	 * host-requested compaction, still run. Absent or `true` keeps automatic
@@ -84,9 +92,10 @@ export const CompactionConfigSchema = z.object({
 	precompute: z.boolean().optional(),
 	/**
 	 * How far before the window is full the summary starts: the arm point is
-	 * `1 - precomputeArmFraction` of the window (0.2 when absent, so 0.8 of it), or
-	 * the trigger when that is lower. `0` arms only at the trigger, which is no
-	 * head start.
+	 * `1 - precomputeArmFraction` of the window (0.2 when absent, so 0.8 of it).
+	 * When the trigger is at or below that point, the arm point is that same share
+	 * of the trigger (a trigger of 0.5 arms at 0.4). `0` arms only at the trigger,
+	 * which is no head start.
 	 */
 	precomputeArmFraction: z.number().min(0).max(1).optional(),
 	/** Optional automatic-summary window; capped to the actual model window. */
@@ -225,7 +234,7 @@ export const CompactionConfigSchema = z.object({
 	modelSummaryInputChars: z.number().int().positive().optional(),
 	/** Characters of one tool result the summary model reads; a failed result and one among the newest messages keep twice as many. Default 4,000. */
 	modelSummaryToolResultChars: z.number().int().positive().optional(),
-	/** Longest the whole summary call may take, in milliseconds, however steadily it streams. Past it the extracted summary is used. Default 120,000. */
+	/** Longest the whole summary call may take, in milliseconds, however steadily it streams. Past it the extracted summary is used. Default 120,000. A service's own compaction is bounded by it only when it is set. */
 	modelSummaryTimeoutMs: z.number().int().positive().optional(),
 	richStateThreshold: z.number().int().positive().default(15),
 	convoTextBudget: z.number().int().positive().default(12_000),

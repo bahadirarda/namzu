@@ -26,6 +26,7 @@ export type ReminderKind =
 	| 'memory-index'
 	| 'session-settings'
 	| 'history-rules'
+	| 'python-runtime'
 	| 'mode-auto'
 	| 'mode-unattended'
 	| 'mode-strict'
@@ -51,6 +52,7 @@ const KINDS: ReadonlySet<string> = new Set<ReminderKind>([
 	'memory-index',
 	'session-settings',
 	'history-rules',
+	'python-runtime',
 	'mode-auto',
 	'mode-unattended',
 	'mode-strict',

@@ -31,6 +31,9 @@
 	overflow: clip;
 	background: var(--background);
 }
+.workspace-canvas-pane[data-inner] {
+	--frame-header-start: var(--frame-cluster-after);
+}
 .workspace-canvas-pane > .workspace {
 	flex: 1;
 	width: 100%;
