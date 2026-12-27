@@ -1,5 +1,146 @@
 # @namzu/cli
 
+## 73.0.0
+
+### Major Changes
+
+- 673c8c5: **Changed default:** in the desktop control bar, a typed `Click "..."` or `In "App", click "..."` is no longer pressed without the model. It goes to the model like any other request, so the model can mark a press that sends, deletes or pays, in any language, and you are asked before it. Before, with Full access, only certain English or Turkish words on the control could raise that question.
+
+  This costs time: a typed click that ran on this computer alone now waits for the model to look, to press and to answer. Spoken commands of a live voice session are unchanged.
+
+- 673c8c5: **Changed default:** under Full access and in auto mode, what the model is told about a browser window you have open no longer lists signing in, accepting terms, submitting personal data or changing organisation-wide settings among the things to ask about in chat first. It names sending, deleting and paying only. The other modes keep the longer list in a session that has the browser tools; a session without them is told the three in every mode. The person still types passwords themselves.
+- 673c8c5: **Changed default:** Full access and auto mode now ask before a computer step that sends, deletes or pays. Until now such a step ran without a card there. This holds in the terminal, in the desktop app and in the control bar with Full access, for a single step, a step inside a batch and a computer task. The card is the one every other mode draws, answered once each time: no allow rule, hook or earlier yes waives it, and there is no setting that brings the old behaviour back. A spoken task that was marked to be asked about, and that you allowed on its card in the control bar, is still asked about at its step, where the card names the act. A rule that denies the step still denies it. A run with nobody to ask (`namzu exec`, a scheduled or drained run) does what it did before.
+
+  In these two modes a step is taken for one by what the model says of it (`commits`), or, where it says nothing, by a sending or deleting key (Ctrl or Cmd with Enter, Delete, Shift+Delete, Ctrl+Shift+Delete) or by words for sending, deleting and paying in the control's name or in the step's stated purpose. A step that says `commits: false` is not asked about. A key, or a click at a place on the screen, that a live voice session makes itself is judged otherwise: it is asked about where the voice model marks it as sending, deleting or paying, and the control's name is not read for it. Closing, quitting, signing out, accepting, confirming and formatting are not asked about there, and neither is writing a value into a field.
+
+  Space and Enter are judged by the control that has the keyboard, as a click on it would be: after focusing a Send or Delete button, pressing either one is asked about first, and so is typed text that would press it, with a line break or with nothing but spaces. In a text field they go as before. Where only a look right before the key shows what has the keyboard, as after a Tab in the same call, the key is not sent and the model is told to run it on its own, which is asked about.
+
+  A delete key also removes text while it is edited, and there it is not asked about. The focus is looked at right before the key goes: where no text field is seen to have the keyboard, the key is not sent, and the model is told to run it on its own, which is asked about. Where an application's controls cannot be read at all, that costs one refused attempt before the question.
+
+  The modes that ask anyway keep the wider reading: a step that closes, quits, accepts or confirms, and every delete key, is asked about as well, and a rule or an earlier yes does not waive that either.
+
+  A step whose control read otherwise, or had not been read, when it was checked is not sent. A shortcut counts however it is spelled, and so does choosing such an entry from a drop-down list. A step that asked for a control by a description, and turned out to mean one that has to be asked about, is not pressed: the result tells the model to name the control. `commits` can now also be said of a drag and of a file chosen in an Open or Save window.
+
+  SDK: `createComputerUseTool` takes `confirmCommits`, off by default, which makes the tool require approval for such a step in every mode (`ToolDefinition.requiresApproval`); a call from inside `run_code` is then refused, as other calls that require approval are. The new `askOnlyCommits` tells it, at each judgement, that the person chose a mode that asks only about sending, deleting and paying. While `askOnlyCommits` answers true, a step that says nothing and only focuses a control or scrolls to it is not reported by `consequence`. The description of a tool given `askOnlyCommits` names only sending, deleting and paying as things to ask about first in a browser window.
+
+- 673c8c5: **Changed default:** in the desktop control bar, a typed request is now offered the computer whatever words or language it uses. Before, only a request with certain English or Turkish words was; any other was answered without the computer, so "open the calculator" in another language could not be done.
+
+  The model now decides whether a request needs the screen. Such a request does not wait for the computer helper: it starts when the model first uses the computer. A screen model chosen in settings does the screen steps of these requests too; with no choice made, the conversation's model does them. Its request to the provider is larger, since it now describes the computer. What asks before sending, deleting or paying, and what keeps input out of password fields, is unchanged.
+
+  To keep the computer out of the control bar, turn computer use off in Settings.
+
+- 673c8c5: **Changed default:** in the desktop control bar, a typed request that reads like a question about the screen is no longer limited to looking. Before, certain English or Turkish words offered only a look-only computer tool, so a request such as "read my draft and send it" could not act. The model now reads every typed request itself, in any language, and has the same computer tool for all of them. What asks before sending, deleting or paying is unchanged.
+- 673c8c5: **Changed default:** in live voice with Full access, a press is asked about only when it would send (posting and sharing included), delete or pay. Signing a document, installing, granting access, signing out and changing credentials are no longer asked about there. The instructions the voice model gets name the three acts only, so they are shorter. There is no setting that brings the old list back. The safety check of the voice service and its card are unchanged.
+
+### Minor Changes
+
+- 673c8c5: Under Full access the first step of a reply, a click or a command for example, now starts as soon as the model has finished writing it, not after the whole reply. Steps still run one at a time in the order written, and a step that sends, deletes or pays is asked about as before. A step that ran is kept in the conversation even if the reply then breaks off or is stopped. A step one of your permission rules allows starts early in the same way in every mode but Plan and Strict.
+- 673c8c5: Live voice with Full access now asks before a key or a click that would send,
+  delete or pay, not only before a named button. The card has one line for what
+  will be done and where, with secrets hidden, and one that says why it asks.
+
+  The card is answered with its buttons; nothing you say counts as a yes. A reply
+  the model gives meanwhile shows under the card, which stays until you answer it
+  or ask for something else.
+
+  A card no longer goes away by itself, after 30 seconds or otherwise. A card that
+  is not answered never counts as a yes. A yes presses only if you have not used the
+  computer for anything else since you were asked, and a named button or a key only
+  if what it was asked about is still there. While a card waits, no other click or
+  key of the model goes past it.
+
+  The command line's control bar host accepts a `describe` request from the app
+  that only reads what a press would reach.
+
+### Patch Changes
+
+- 673c8c5: A picture that computer use takes only to check the screen before or after an action is no longer listed as a look of its own in the record of what was done.
+- 673c8c5: With computer use, the model is now told to look at the address bar before pressing Enter and to remove an ending the browser added to the typed address, so an older page from the browser's history is not opened in its place.
+- 673c8c5: A Python download that is cut off, for example because a short `namzu exec` run ended before it finished, is now continued by the next attempt instead of starting from the beginning. What has arrived is kept under `~/.namzu/runtimes` until there is a runtime; a refusal that passes does not lose it, and a sign-in page answered in the archive's place is not kept.
+- 673c8c5: On a Mac without the helper app, typed text now pauses a tenth of a second after its first and its last line break before it looks for a password field, so that a form which moves to one on Return has time to do so. Nothing more of the text is typed there. A long run of text with many tabs or line breaks, such as a table, is also given more time, so that it is not cut off partway.
+- 673c8c5: Pictures a connected (MCP) server returns are no longer dropped for their size. Up to four PNG,
+  JPEG, WebP or GIF pictures of 2 MiB or less reach the model and are shown under the step, also when
+  the rest of the result is too large to carry.
+- 673c8c5: A skill step opens to what the skill was asked, and a failed skill or search opens to what went
+  wrong, while it runs and after the conversation is reopened.
+- 673c8c5: A message sent into a running reply leaves its waiting row and takes its place in the transcript as
+  soon as the model is asked with it, not when the next answer starts to arrive.
+- 673c8c5: When a control bar task is stopped before it ends, for example because you
+  correct it half way by voice, the next request is told which steps had already
+  been taken on the screen, so that it does not do them a second time. Typed text
+  and field values are not part of that record.
+- 673c8c5: Deleting archived conversations in a batch leaves one that was restored after the question was asked, also when it was restored from a terminal, and says which ones it left; a restored one is back in the lists at once, and on macOS and Linux keeps the terminals open in its worktree. The engine checks this while it holds the conversation. A restart for an update or an engine switch now waits while a worktree is being made or restored and its setup command runs.
+- 673c8c5: On macOS 27 and later, the permission that was called "Accessibility" is named "Device Control and
+  Data Access" everywhere Namzu names it: the Mac permissions card, the Computer Use bar, voice and
+  draft refusals, and the terminal. Older systems read as before. `@namzu/computer-use` exports
+  `macAccessibilityName()` for the name this Mac uses.
+- 673c8c5: A computer sold with 16 GB of memory is no longer told that it has too little for a local decision model. The system keeps part of the memory for itself and reports the rest, which was rounded down to 15 GB.
+- 673c8c5: A conversation on a named account now uses that account wherever it is asked, and its key goes only to the address the account was saved with.
+
+  - A fallback model saved with an account is asked with that account. A fallback whose account is missing or unreadable is left out and said so; the usual sign-in is never used in its place.
+  - `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` configure the usual sign-in only. They no longer move a named account's key or add a second credential to its requests. A saved sign-in or key also stays on the vendor's address when `ANTHROPIC_BASE_URL` is set without a key or token of its own.
+  - A Google account saved with its own address sends its key there, not to Google.
+  - The model and provider menus open for a provider that only a named account serves, and picking a model keeps the account.
+  - A provider on the usual sign-in stays on it when a fallback on the same provider is saved with an account, also after picking a model or naming the provider with `--provider`.
+  - A saved model pick keeps the account the preferences file names, and does not write one chosen for this session with `/auth` or `--account`.
+  - A typed API key, or a pick in the provider list, gets past a saved account that has been removed.
+  - The log and `--debug-file` no longer keep the name of an account that has to be signed in again or cannot be used.
+
+  `@namzu/anthropic` sends only the credential it is given: a client built with a key no longer adds `ANTHROPIC_AUTH_TOKEN` from the environment, and one built with a sign-in token no longer adds `ANTHROPIC_API_KEY`. A compatible endpoint (`compatibleEndpoint: true`) is unchanged.
+
+- 673c8c5: A reopened conversation no longer says "Some saved work details are unavailable" when nothing is
+  missing: a call a rule refused, a call the engine skipped and a refused command keep what they need.
+- 673c8c5: Whether a `computer_use` step is put to a person before it runs is now decided by what the model declares, in any language. `ui_act`, `ui_do`, `mouse_click`, `key` and `type_text` take the optional `commits` field that `ui_named` already had: true when the step sends, deletes or pays.
+
+  - `commits: true` asks: for a control by ref, name or description, for a click at a point, for any key, and for typed text. Before, a control named in another language, a click at a point and Enter never asked.
+  - `commits: false` does not ask, even where the control's name holds a word such as "Close" or "Delete", or the key is Delete or Ctrl+W.
+  - In the desktop bar's shorthand, which cannot carry the field, the model is told to make a committing click or key as an ordinary `computer_use` call.
+  - The CLI's approval screen reads a step with `commits` as it reads one without.
+  - A step without `commits` is judged as before, by its key or by English and Turkish words in the control's name or the step's intent.
+
+- 673c8c5: A background command whose exit code is an answer, such as a search that found nothing, reads as
+  finished instead of failed: in its row, in the list of background work and after the conversation
+  is reopened.
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+  - @namzu/computer-use@5.2.0
+  - @namzu/sdk@92.0.0
+  - @namzu/google@2.1.0
+  - @namzu/anthropic@7.7.1
+  - @namzu/browser@3.7.2
+  - @namzu/http@6.4.0
+  - @namzu/ollama@2.6.0
+  - @namzu/openai@7.1.0
+  - @namzu/openrouter@4.0.5
+  - @namzu/sandbox@67.0.0
+
 ## 72.1.0
 
 ### Minor Changes

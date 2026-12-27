@@ -1,5 +1,60 @@
 # @namzu/computer-use
 
+## 5.2.0
+
+### Minor Changes
+
+- 673c8c5: On macOS 27 and later, the permission that was called "Accessibility" is named "Device Control and
+  Data Access" everywhere Namzu names it: the Mac permissions card, the Computer Use bar, voice and
+  draft refusals, and the terminal. Older systems read as before. `@namzu/computer-use` exports
+  `macAccessibilityName()` for the name this Mac uses.
+- 673c8c5: `SubprocessComputerUseHost.liveInput` takes a new input kind, `describe`, with
+  an optional point. Nothing is sent: the outcome's new `about` field names the
+  app, window, control and, where there is a dialog, its sentence and default
+  button. The type is exported as `LiveTargetAbout`. macOS only; elsewhere the
+  request is refused as unavailable. The Mac helper is rebuilt on first use.
+
+### Patch Changes
+
+- 673c8c5: A picture that computer use takes only to check the screen before or after an action is no longer listed as a look of its own in the record of what was done.
+- 673c8c5: On a Mac without the helper app, typed text now pauses a tenth of a second after its first and its last line break before it looks for a password field, so that a form which moves to one on Return has time to do so. Nothing more of the text is typed there. A long run of text with many tabs or line breaks, such as a table, is also given more time, so that it is not cut off partway.
+- 673c8c5: On macOS, a mouse button the helper is holding is now lifted even if the helper crashes or is
+  force-quit: a small second process of the helper waits for it to end and releases the button where
+  it went down, so nothing is dropped. Locking the screen or putting the Mac to sleep also ends a drag
+  that is under way, with nothing dropped.
+- 673c8c5: On macOS, text typed with no window named now stops when another app takes the keyboard between two characters, and a space is not sent once the keyboard has moved onto a button. A drag in a window does not let go on a password field that came under it on the way: its button comes up where it started, and a drag that did not go out whole is reported as not sent or as partway. Without the helper, text cut short at a password field now ends the batch. When the helper does not answer after a click, a drag, a key or typed text was asked for, the result now says the input may have been sent, instead of failing as if nothing had happened.
+
+  After a press on a control by ref, `computer_use` waits for and returns the window that control is in, also when another window was read in between. After `ui_do`, a later step that names a control looks in the window the press went to.
+
+- 673c8c5: On macOS, text a computer-use task types now goes out one key per character, with the key code and
+  modifiers the selected keyboard layout has for it, so apps that wait for real key presses receive
+  it. A tab is a press of Tab. A line break typed into a window is Shift+Return, so a chat box takes
+  a new line and does not send. A character the layout has no key for is sent as text, as before.
+- 673c8c5: Picking a file in a Mac open or save panel no longer takes a field or an entry for the one it wants because of text that merely stands beside it: only the name the application itself gives counts.
+- 673c8c5: On Windows and Linux, text and presses that may already have been sent are no longer sent again, and an answer says what is known: sent, not sent, or not known.
+
+  On Windows:
+
+  - A background `type_text` or key after which the window did not change is no longer sent a second time on the screen. An application that shows input late got the text twice. The result is now `delivered_unverified` and unsafe to repeat; to use the screen, send it with `delivery_mode: "foreground"` after looking.
+  - Text that was pasted but not yet shown is no longer typed as well. A box that took `set_value` without showing it is not typed into at a caret whose control cannot be read.
+  - A helper that stops answering during a toggle, a row selection, a menu shortcut or a typed message no longer reads as done or as nothing sent, and nothing else is pressed or typed after it; a batch ends there.
+  - Typing into a box that is stopped part-way, by the person or a window in the way, is reported as possibly entered, not as nothing sent. A list is read once more before an option is typed into it. A text that could not be read before it was to be changed is reported as not sent. A row selection that fails after it was asked for is no longer called refused.
+  - A toggle, expand or collapse that shows no change is no longer called safe to repeat (a second toggle undoes the first).
+  - A classic text box that does not answer a write is no longer read as done: a batch ends there.
+  - A control press Windows turns away because the window has higher rights is reported as not sent, with that reason.
+
+  On Linux, a press or value an application answers late, or a helper that is stopped after it, is now reported as possibly done instead of "Nothing was sent".
+
+- 673c8c5: On Linux, a control the system reports as a password field is now marked as one in a control snapshot. Until now it was recognised only by its role reading like the word "password"; the refusal to press it or type into it now rests on what the system says about it.
+- 673c8c5: A password field is no longer pressed. On a Mac, a press by reference, a click or a drag that lands on one is not sent, and the model is told that it is a password field and that the person does this step. Where the Mac accessibility helper is not available, no key or text is sent while a password field has the keyboard, and a click on one is looked for first, which adds a short moment to each click there. A press on a control the application marks as a password field is refused on every system. Focusing such a field still works, so that the person can type into it.
+- 673c8c5: On a Mac, the screen helper now looks for a password field again at the moment it types, presses a key or sets a value, not only when the step was planned. A field that got the keyboard in between takes nothing: the answer says nothing was typed, or that only part of the text went out. Tab, Escape and the arrow, home, end and page keys still go.
+
+  A press of a control in a window behind that the app does not answer in time is now reported as possibly done, not as done.
+
+- 673c8c5: A switch or check box is no longer pressed back by mistake. A step that toggles one can say how it should stand (`value` "on" or "off"): it is read right before the press, and nothing is sent when it already stands that way. A switch that changes slowly is now read for about a second after the press, without pressing again, so the result says how it ended up. `UiSnapshotOptions` gains `offStates`, which asks a host to mark a switch that is off as `unchecked`.
+- 673c8c5: The record of what was done on the computer now names a password field only as "a secret field" when the system marks it as one, whatever the field is called. Until now that depended on its role or name containing an English word.
+- 673c8c5: Live screen voice on a Mac presses nothing into a password field. A click, a double click, a held button, a drag and a press by name are refused where a password field is at the point, also where the control found there only stands inside one. A drag does not let go on a password field: its button comes up where it went down. Where macOS does not answer the question about the point, the press goes out as before.
+
 ## 5.1.0
 
 ### Minor Changes

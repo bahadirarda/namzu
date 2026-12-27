@@ -1,5 +1,75 @@
 # @namzu/sdk
 
+## 92.0.0
+
+### Major Changes
+
+- 673c8c5: A tool call that needs no question now starts as soon as its arguments are complete, while the rest of the reply still arrives. Before, only plain reads started early.
+
+  **Changed default:** `streamingToolStart: true` (the default) now also starts calls that change something, when an authorization rule allows them or the new `approvesUnasked` option says your `resumeHandler` approves them without asking. Such calls run one after another in the order written, and results reach the model in that order. A call that needs a question, and everything after it, still waits for the reply to end. So does every call that changes something when the turn has a `maxToolCalls` limit, a `post_llm_call` or `post_tool_batch` hook, or `perCallReview.askTogether`, and a terminal tool always does. Pass `streamingToolStart: 'read-only'` to keep the old behaviour, or `false` to start nothing early.
+
+  When a reply that has run such a call breaks, is stopped or is declined, the call and its result are kept in the conversation and the request is not sent again without them. A call that ran before the process died is told to the model by the next turn.
+
+  Also new: `QueryParams.approvesUnasked`, `PluginLifecycleManager.hasHooks(event)`, `beforeReply` on a `tool_executing` event, and `ran` on a `tool_review` request (the calls it leaves out because they had already run).
+
+### Minor Changes
+
+- 673c8c5: A refused call's `failure` facts carry `refusedBy` (`permissions`, `auto_mode` or `hook`) when the
+  engine wrote the refusal. The `note` of a refusal that begins "Refused:" is now its first sentence
+  without that word: the rest is direction for the model, which still receives the whole text.
+  The refusal of a call that kept failing the same way names nobody: no permission made it.
+- 673c8c5: A search that finds nothing is no longer read as a failure in PowerShell or in the background:
+  `powershell` returns success with an `exitNote` when `rg`, `grep`, `egrep`, `fgrep`, `git grep` or
+  `git diff` itself exits 1 and PowerShell reported no error on the way, so a program that is not
+  installed stays a failure. A finished `bash` `BackgroundJob` carries the same `exitNote`; a
+  PowerShell job never does. The notice the model gets for such a job says it completed.
+  `backgroundJobs.adopt` accepts `shell: 'powershell'`. A real failure is
+  unchanged.
+- 673c8c5: `toolInputForDisplay` also returns the arguments of a `skill` call (bounded, with secrets hidden),
+  so the session updates and saved rows of a skill load carry them.
+- 673c8c5: **Changed default:** Full access and auto mode now ask before a computer step that sends, deletes or pays. Until now such a step ran without a card there. This holds in the terminal, in the desktop app and in the control bar with Full access, for a single step, a step inside a batch and a computer task. The card is the one every other mode draws, answered once each time: no allow rule, hook or earlier yes waives it, and there is no setting that brings the old behaviour back. A spoken task that was marked to be asked about, and that you allowed on its card in the control bar, is still asked about at its step, where the card names the act. A rule that denies the step still denies it. A run with nobody to ask (`namzu exec`, a scheduled or drained run) does what it did before.
+
+  In these two modes a step is taken for one by what the model says of it (`commits`), or, where it says nothing, by a sending or deleting key (Ctrl or Cmd with Enter, Delete, Shift+Delete, Ctrl+Shift+Delete) or by words for sending, deleting and paying in the control's name or in the step's stated purpose. A step that says `commits: false` is not asked about. A key, or a click at a place on the screen, that a live voice session makes itself is judged otherwise: it is asked about where the voice model marks it as sending, deleting or paying, and the control's name is not read for it. Closing, quitting, signing out, accepting, confirming and formatting are not asked about there, and neither is writing a value into a field.
+
+  Space and Enter are judged by the control that has the keyboard, as a click on it would be: after focusing a Send or Delete button, pressing either one is asked about first, and so is typed text that would press it, with a line break or with nothing but spaces. In a text field they go as before. Where only a look right before the key shows what has the keyboard, as after a Tab in the same call, the key is not sent and the model is told to run it on its own, which is asked about.
+
+  A delete key also removes text while it is edited, and there it is not asked about. The focus is looked at right before the key goes: where no text field is seen to have the keyboard, the key is not sent, and the model is told to run it on its own, which is asked about. Where an application's controls cannot be read at all, that costs one refused attempt before the question.
+
+  The modes that ask anyway keep the wider reading: a step that closes, quits, accepts or confirms, and every delete key, is asked about as well, and a rule or an earlier yes does not waive that either.
+
+  A step whose control read otherwise, or had not been read, when it was checked is not sent. A shortcut counts however it is spelled, and so does choosing such an entry from a drop-down list. A step that asked for a control by a description, and turned out to mean one that has to be asked about, is not pressed: the result tells the model to name the control. `commits` can now also be said of a drag and of a file chosen in an Open or Save window.
+
+  SDK: `createComputerUseTool` takes `confirmCommits`, off by default, which makes the tool require approval for such a step in every mode (`ToolDefinition.requiresApproval`); a call from inside `run_code` is then refused, as other calls that require approval are. The new `askOnlyCommits` tells it, at each judgement, that the person chose a mode that asks only about sending, deleting and paying. While `askOnlyCommits` answers true, a step that says nothing and only focuses a control or scrolls to it is not reported by `consequence`. The description of a tool given `askOnlyCommits` names only sending, deleting and paying as things to ask about first in a browser window.
+
+- 673c8c5: A switch or check box is no longer pressed back by mistake. A step that toggles one can say how it should stand (`value` "on" or "off"): it is read right before the press, and nothing is sent when it already stands that way. A switch that changes slowly is now read for about a second after the press, without pressing again, so the result says how it ended up. `UiSnapshotOptions` gains `offStates`, which asks a host to mark a switch that is off as `unchecked`.
+- 673c8c5: Whether a `computer_use` step is put to a person before it runs is now decided by what the model declares, in any language. `ui_act`, `ui_do`, `mouse_click`, `key` and `type_text` take the optional `commits` field that `ui_named` already had: true when the step sends, deletes or pays.
+
+  - `commits: true` asks: for a control by ref, name or description, for a click at a point, for any key, and for typed text. Before, a control named in another language, a click at a point and Enter never asked.
+  - `commits: false` does not ask, even where the control's name holds a word such as "Close" or "Delete", or the key is Delete or Ctrl+W.
+  - In the desktop bar's shorthand, which cannot carry the field, the model is told to make a committing click or key as an ordinary `computer_use` call.
+  - The CLI's approval screen reads a step with `commits` as it reads one without.
+  - A step without `commits` is judged as before, by its key or by English and Turkish words in the control's name or the step's intent.
+
+### Patch Changes
+
+- 673c8c5: With computer use, the model is now told to look at the address bar before pressing Enter and to remove an ending the browser added to the typed address, so an older page from the browser's history is not opened in its place.
+- 673c8c5: `admitToolFacts` keeps `shell: 'powershell'` on a command's facts, so a host no longer draws a
+  PowerShell command as a POSIX one once its facts have been admitted.
+- 673c8c5: A call that never ran because the turn was stopped, or because its question got no answer, is no longer reported as blocked: the app no longer says the action is not allowed, or counts it as not allowed. In the SDK its `tool_completed` event carries no `blocked` failure facts.
+- 673c8c5: A read that started while the reply was still arriving could be run a second time when the model wrote its arguments with other spacing or escapes than the finished reply carries. It now runs once.
+- 673c8c5: On macOS, text typed with no window named now stops when another app takes the keyboard between two characters, and a space is not sent once the keyboard has moved onto a button. A drag in a window does not let go on a password field that came under it on the way: its button comes up where it started, and a drag that did not go out whole is reported as not sent or as partway. Without the helper, text cut short at a password field now ends the batch. When the helper does not answer after a click, a drag, a key or typed text was asked for, the result now says the input may have been sent, instead of failing as if nothing had happened.
+
+  After a press on a control by ref, `computer_use` waits for and returns the window that control is in, also when another window was read in between. After `ui_do`, a later step that names a control looks in the window the press went to.
+
+- 673c8c5: A password field is no longer pressed. On a Mac, a press by reference, a click or a drag that lands on one is not sent, and the model is told that it is a password field and that the person does this step. Where the Mac accessibility helper is not available, no key or text is sent while a password field has the keyboard, and a click on one is looked for first, which adds a short moment to each click there. A press on a control the application marks as a password field is refused on every system. Focusing such a field still works, so that the person can type into it.
+- 673c8c5: The notes a page snapshot adds about options not listed and about a cut page state the fact only, so
+  a person reading the step is no longer shown directions written for the model. The browser tool's
+  description tells the model how to reach the rest.
+- 673c8c5: A call that was refused or declined keeps what it was about. A refusal by policy now records the
+  file, command or query for a saved conversation (`savedPresentation`, which live hosts ignore), and
+  a declined call whose tool describes nothing of its own, such as a web search, is named by its query
+  instead of by the tool.
+
 ## 91.1.0
 
 ### Minor Changes
