@@ -23,7 +23,12 @@ import {
 	parseCredentialStoreChoice,
 } from '../integrations/credentials/mode.js'
 import { fullscreenFromEnv } from '../tui/fullscreen/mode.js'
-import { MANAGED_CONFIG_PATH, projectLayerHolds } from './load.js'
+import {
+	LOCAL_DROPPED_KEYS,
+	MANAGED_CONFIG_PATH,
+	PROJECT_DROPPED_KEYS,
+	projectLayerHolds,
+} from './load.js'
 import { positiveTokenCount } from './model-environment.js'
 import { localConfigFiles, projectConfigFiles } from './project-files.js'
 import { storedSettingPath } from './stored-computer-models.js'
@@ -118,43 +123,19 @@ export const ENVIRONMENT_BINDINGS: Readonly<Record<string, EnvBinding>> = {
 			return text === 'latest' || text === 'stable' ? text : undefined
 		},
 	},
+	effort: {
+		variable: 'NAMZU_EFFORT_LEVEL',
+		read: (raw) => {
+			const text = raw.trim().toLowerCase()
+			return text === 'med' ? 'medium' : text
+		},
+	},
+	'tui.recap': { variable: 'NAMZU_RECAP', read: (raw) => readSwitch(raw) },
 	'tui.fullscreen': {
 		variable: 'NAMZU_FULLSCREEN',
 		read: (raw) => fullscreenFromEnv({ NAMZU_FULLSCREEN: raw }),
 	},
 }
-
-/**
- * Keys a project file may not carry (the loader drops them before reading it), so a value found
- * there is not in force. The local file's list is the same but for `smallModel`.
- */
-const PROJECT_DROPPED = [
-	'keepAwake',
-	'agentSettings',
-	'decision',
-	'apiKeyHelper',
-	'model',
-	'routing',
-	'smallModel',
-	'memory.select',
-	'memory.curation',
-	'memory.retireAfterDays',
-	'memory.fromConversations',
-	'memory.searchPastConversations',
-]
-const LOCAL_DROPPED = [
-	'keepAwake',
-	'agentSettings',
-	'decision',
-	'apiKeyHelper',
-	'model',
-	'routing',
-	'memory.select',
-	'memory.curation',
-	'memory.retireAfterDays',
-	'memory.fromConversations',
-	'memory.searchPastConversations',
-]
 
 function readJson(file: string): Record<string, unknown> {
 	try {
@@ -175,6 +156,16 @@ function lookup(doc: unknown, path: readonly string[]): unknown {
 		at = (at as Record<string, unknown>)[segment]
 	}
 	return at
+}
+
+/**
+ * `NAMZU_EFFORT_LEVEL` set to `auto`, `unset` or nothing replaces nothing; nor does a switch
+ * variable whose value its reader does not act on.
+ */
+function noOverride(path: string, raw: string): boolean {
+	if (path === 'effort') return /^(?:auto|unset)?$/i.test(raw.trim())
+	if (path === 'compaction.autoCompact') return readSwitch(raw) !== true
+	return path === 'tui.recap' && readSwitch(raw) === undefined
 }
 
 /** Reads the project, local and managed files once, for every row. */
@@ -209,7 +200,7 @@ export function layerReader(opts: LayerOptions): (path: string) => LayerAnswer |
 				env: { variable: 'NAMZU_UPDATE_CHECK', value: (opts.env.NAMZU_UPDATE_CHECK ?? '').trim() },
 			}
 		}
-		if (binding && raw !== undefined) {
+		if (binding && raw !== undefined && !noOverride(path, raw)) {
 			const effective = binding.read(raw, binding.variable)
 			return {
 				layer: 'env',
@@ -218,6 +209,7 @@ export function layerReader(opts: LayerOptions): (path: string) => LayerAnswer |
 			}
 		}
 		const held = (docs: readonly Record<string, unknown>[], dropped: readonly string[]) => {
+			// The loader's own list: a value it drops is not in force, whatever the file says.
 			if (dropped.some((key) => path === key || path.startsWith(`${key}.`))) return undefined
 			for (const doc of docs) {
 				const value = read(doc)
@@ -225,9 +217,9 @@ export function layerReader(opts: LayerOptions): (path: string) => LayerAnswer |
 			}
 			return undefined
 		}
-		const fromLocal = held(local, LOCAL_DROPPED)
+		const fromLocal = held(local, LOCAL_DROPPED_KEYS)
 		if (fromLocal !== undefined) return { layer: 'local', effective: fromLocal }
-		const fromProject = held(project, PROJECT_DROPPED)
+		const fromProject = held(project, PROJECT_DROPPED_KEYS)
 		if (fromProject !== undefined) return { layer: 'project', effective: fromProject }
 		return undefined
 	}

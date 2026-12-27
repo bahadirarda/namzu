@@ -1,12 +1,13 @@
-// The new-project screen against the real Electron app, the real CLI host and the scripted model:
-// the sidebar "+" opens a screen in the main area, Create stays off until there is a name, a project
+// The new-project dialog against the real Electron app, the real CLI host and the scripted model:
+// the sidebar "+" opens it over the view that was open, Create stays off until there is a name, a project
 // made without a folder has none (its own files live under the Namzu home), a chosen folder is used as it is,
-// the instructions are saved, and Escape returns to the view that was open.
+// the goal is saved, Escape and Cancel close it, a press outside does not, and a question it raises is
+// answered without losing what was typed.
 // Pictures (opt in): NEW_PROJECT_SHOTS=<folder>.
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test e2e/ux-new-project-screen.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createWorld, dispose, expect, launch, picture, pictureDir, repoRoot } from "./harness.mjs";
 
@@ -54,14 +55,14 @@ const pickNext = (w, path) =>
 	w.app.evaluate((_e, folder) => {
 		globalThis.__e2eDialog.open = [folder];
 	}, path);
-const screen = (w) => w.page.locator(".new-project-page");
+const screen = (w) => w.page.locator(".new-project-dialog");
 const openScreen = async (w) => {
 	await w.page.getByRole("button", { name: "New project", exact: true }).first().click();
 	await expect(screen(w)).toBeVisible({ timeout: T });
 };
 const create = (w) => w.page.getByRole("button", { name: "Create project" });
 
-flow("the sidebar plus opens the screen, Create waits for a name, Escape goes back", {}, async (w) => {
+flow("the sidebar plus opens the dialog, Create waits for a name, Escape closes it", {}, async (w) => {
 	await openScreen(w);
 	await expect(w.page.getByRole("heading", { name: "New project" })).toBeVisible();
 	await expect(w.page.getByLabel("Project name")).toBeFocused();
@@ -71,13 +72,64 @@ flow("the sidebar plus opens the screen, Create waits for a name, Escape goes ba
 	await shot(w, "new-project-screen");
 	await w.page.getByLabel("Project name").fill("Copenhagen Trip");
 	await expect(create(w)).toBeEnabled();
+	// A press outside, on what the dialog covers, keeps it and what was typed.
+	await w.page.mouse.click(8, 400);
+	await settled(w);
+	await expect(screen(w)).toBeVisible();
+	await expect(w.page.getByLabel("Project name")).toHaveValue("Copenhagen Trip");
+	// A window shortcut opens nothing behind it.
+	await w.page.keyboard.press("ControlOrMeta+k");
+	await settled(w);
+	await expect(w.page.locator(".command-palette-popup")).toHaveCount(0);
 	await w.page.keyboard.press("Escape");
 	await expect(screen(w)).toHaveCount(0);
-	// Cancel does the same.
+	await expect(w.page.getByRole("button", { name: "New project", exact: true }).first()).toBeFocused();
+	// The same shortcut works once it is gone.
+	await w.page.keyboard.press("ControlOrMeta+k");
+	await expect(w.page.locator(".command-palette-popup")).toBeVisible({ timeout: T });
+	await w.page.keyboard.press("Escape");
+	await expect(w.page.locator(".command-palette-popup")).toHaveCount(0);
+	// Cancel does the same, and the next dialog starts empty.
 	await openScreen(w);
+	await expect(w.page.getByLabel("Project name")).toHaveValue("");
 	await w.page.getByRole("button", { name: "Cancel" }).click();
 	await expect(screen(w)).toHaveCount(0);
 	assert.equal(existsSync(join(w.osHome, "Namzu")), false, "nothing was made on disk");
+});
+
+flow("a broad folder's question over the dialog is answered without losing what was typed", {}, async (w) => {
+	const other = join(w.root, "my-work");
+	mkdirSync(other, { recursive: true });
+	await pickNext(w, w.osHome);
+	await openScreen(w);
+	await w.page.getByLabel("Project name").fill("Work");
+	await w.page.getByLabel("Goal", { exact: true }).fill("Keep the work together.");
+	await w.page.getByRole("button", { name: "Add", exact: true }).click();
+	await expect(screen(w).locator(".new-project-chip")).toHaveCount(1, { timeout: T });
+	await create(w).click();
+	const question = w.page.getByRole("dialog", { name: /Allow access to your whole home folder\?/ });
+	await expect(question).toBeVisible({ timeout: T });
+	// Escape answers the question only.
+	await w.page.keyboard.press("Escape");
+	await expect(question).toHaveCount(0);
+	await expect(w.page.getByLabel("Project name")).toHaveValue("Work");
+	await expect(w.page.getByLabel("Goal", { exact: true })).toHaveValue("Keep the work together.");
+	// "Choose another folder" opens the picker, and the form takes the folder in place of the refused one.
+	await create(w).click();
+	await expect(question).toBeVisible({ timeout: T });
+	await pickNext(w, other);
+	await question.getByRole("button", { name: "Choose another folder" }).click();
+	await expect(screen(w).locator(".new-project-chip")).toHaveCount(1);
+	await expect(screen(w).locator(".new-project-chip")).toContainText("my-work", { timeout: T });
+	await expect(w.page.getByLabel("Project name")).toHaveValue("Work");
+	// The focus is back in the form, not on what the dialog covers.
+	await expect(screen(w).locator(".new-project-add")).toBeFocused();
+	await shot(w, "new-project-other-folder");
+	await create(w).click();
+	await w.page.getByRole("dialog", { name: "Trust this folder?" }).getByRole("button", { name: "Trust this folder" }).click();
+	await expect(screen(w)).toHaveCount(0, { timeout: T });
+	await expect(w.page.locator("[data-project-group]")).toHaveCount(1);
+	await expect(w.page.locator("[data-project-group]").first()).toContainText("Work");
 });
 
 flow("a project without a folder has no folder; its goal is kept by the app and shown on the welcome card", {}, async (w) => {
@@ -144,30 +196,25 @@ flow("a folder the person adds is used as it is and keeps its name on disk", {},
 	assert.equal(existsSync(mine), true);
 });
 
-flow("the screen fits a narrow window and hides the picture", {}, async (w) => {
+flow("the dialog fits a narrow window and holds no picture", {}, async (w) => {
 	await openScreen(w);
 	await w.page.getByLabel("Project name").fill("Copenhagen Trip");
 	await resize(w, 700, 800);
 	await settled(w);
-	const wide = await w.page.evaluate(() => document.querySelector(".new-project-card") !== null);
-	assert.equal(wide, true);
-	const hidden = await w.page.evaluate(
-		() => getComputedStyle(document.querySelector(".new-project-card")).display,
-	);
-	assert.equal(hidden, "none", "the picture is hidden below 760px");
-	const overflow = await w.page.evaluate(() => {
-		const page = document.querySelector(".new-project-page");
-		return page.scrollWidth - page.clientWidth;
+	await expect(screen(w).locator("img")).toHaveCount(0);
+	const fit = await w.page.evaluate(() => {
+		const dialog = document.querySelector(".new-project-dialog");
+		const box = dialog.getBoundingClientRect();
+		return { overflow: dialog.scrollWidth - dialog.clientWidth, left: box.left, right: box.right, width: window.innerWidth };
 	});
-	assert.ok(overflow <= 0, "the form never scrolls sideways");
+	assert.ok(fit.overflow <= 0, "the form never scrolls sideways");
+	assert.ok(fit.left >= 0 && fit.right <= fit.width, `the dialog is inside the window ${JSON.stringify(fit)}`);
 	await shot(w, "new-project-narrow");
-	writeFileSync(join(w.root, "ok"), "1");
 });
 
-flow("the form says the project keeps its own files until a folder is added", {}, async (w) => {
+flow("the dialog says a folder is optional, and nothing is made until Create", {}, async (w) => {
 	await openScreen(w);
-	await expect(screen(w)).toContainText("No folder yet", { timeout: T });
-	await expect(screen(w)).toContainText("keeps its own files in Namzu");
+	await expect(screen(w)).toContainText("Optional. Add a folder, or drop one here.", { timeout: T });
 	await shot(w, "new-project-no-folder");
 	assert.equal(existsSync(join(w.home, "projects")), false, "nothing is made until Create");
 });

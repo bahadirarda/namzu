@@ -29,7 +29,11 @@
         "namzu/computer-frame-jpeg",
         "namzu/tool-servers",
         "namzu/retry-live-input",
-        "namzu/shell-tab"
+        "namzu/shell-tab",
+        "namzu/question-aside",
+        "namzu/task-suggestion",
+        "namzu/app-actions",
+        "namzu/secret-prompt"
       ],
       "clientInfoName": "namzu-desktop"
     },
@@ -525,7 +529,8 @@
       "namzu/plugins/set_enabled",
       "namzu/providers/models",
       "namzu/providers/settings",
-      "namzu/providers/select_auto"
+      "namzu/providers/select_auto",
+      "namzu/pull-requests/status"
     ]
   },
   "notifications": {
@@ -602,6 +607,11 @@
       {
         "name": "namzu/session/turn-notice",
         "from": "cli TURN_NOTICE_NOTIFICATION"
+      },
+      {
+        "name": "namzu/conversations/pull-request",
+        "from": "cli PULL_REQUEST_LINK_NOTIFICATION",
+        "reason": "A conversation opened or worked on a pull request, so its sidebar row can show how it stands. An older application ignores it, and an older engine sends none."
       }
     ],
     "requestsFromHost": [
@@ -644,6 +654,21 @@
         "name": "namzu/shell-tab/read",
         "from": "cli SHELL_TAB_READ_METHOD",
         "reason": "The engine reads the screen of the shell tab the person has open, for read_terminal. Asked only of an application that named namzu/shell-tab; an older engine asks nothing."
+      },
+      {
+        "name": "namzu/secret/ask",
+        "from": "cli SECRET_ASK_METHOD",
+        "reason": "A command the engine runs wants a password. Asked only of an application that named namzu/secret-prompt; without one the command fails as before."
+      },
+      {
+        "name": "namzu/secret/cancel",
+        "from": "cli SECRET_CANCEL_METHOD",
+        "reason": "The command that wanted the password is gone, so the box is taken down."
+      },
+      {
+        "name": "namzu/app/act",
+        "from": "cli APP_ACT_METHOD",
+        "reason": "A reply asks the application to list, rename, pin, archive or bring back a conversation, or to open something beside it. Asked only of an application that named namzu/app-actions."
       }
     ]
   },
@@ -1004,7 +1029,7 @@
   "replyFields": {
     "about": "Fields the application takes from an engine reply when they are there. Every one is optional: an older engine sends none, and an older application ignores them.",
     "namzu/conversations/search.hits[]": ["title", "updatedAt", "findable"],
-    "namzu/conversations/list[]": ["more"],
+    "namzu/conversations/list[]": ["more", "pr.url"],
     "namzu/agents/list.live[]": ["threadName", "takesMessages", "branch", "pausedCause"],
     "namzu/project/threads/list.threads[]": ["waitingOn"],
     "namzu/project/folders": ["whole"],

@@ -246,11 +246,11 @@ flow(
 		await openProject(w);
 		await openModels(w);
 		// Unconnected rows say what to do.
-		await expect(w.page.getByRole("button", { name: "Add an API key for OpenAI", exact: true })).toBeVisible({ timeout: T });
+		await expect(w.page.getByRole("button", { name: "Connect OpenAI", exact: true })).toBeVisible({ timeout: T });
 		await expect(w.page.getByText(/or from the Namzu tab/)).toHaveCount(0);
 		await shots(w, "models-unconnected");
 
-		await w.page.getByRole("button", { name: "Add an API key for OpenAI", exact: true }).click();
+		await w.page.getByRole("button", { name: "Connect OpenAI", exact: true }).click();
 		// Owner decision (2026-12-06): the key is asked for in a dialog; an empty field leaves Save key off.
 		const save = w.page.getByRole("button", { name: "Save key" });
 		await expect(save).toBeDisabled();
@@ -260,12 +260,16 @@ flow(
 		await w.page.getByLabel("OpenAI API key").fill(KEY);
 		await save.click();
 		const row = providerRow(w);
-		await expect(row.getByText("Key not accepted")).toBeVisible({ timeout: T });
-		await expect(row.getByText(/^Connected with/)).toHaveCount(0);
+		const status = row.locator(".models-row-status");
+		await expect(status).toHaveText("Key not accepted", { timeout: T });
 		await expect(row.getByText(new RegExp(`${PROVIDER_NAME} did not accept this key`))).toBeVisible();
 		await shots(w, "models-key-rejected");
 
-		const check = row.getByRole("button", { name: "Check the connection to OpenAI" });
+		const more = row.getByRole("button", { name: "More options for OpenAI", exact: true });
+		const check = async () => {
+			await more.click();
+			await w.page.getByRole("menuitem", { name: "Check again", exact: true }).click();
+		};
 		for (const [listing, text] of [
 			[
 				json(429, "You exceeded your current quota, please check your plan and billing details."),
@@ -281,7 +285,7 @@ flow(
 			],
 		]) {
 			w.model.answerListing(listing);
-			await check.click();
+			await check();
 			await expect(row.getByText(text)).toBeVisible({ timeout: T });
 			assert.doesNotMatch(await row.innerText(), /without sending a message|saved but not confirmed/);
 		}
@@ -289,10 +293,18 @@ flow(
 
 		// The provider accepts it again: the row is connected, not rejected.
 		w.model.answerListing(undefined);
-		await check.click();
+		// Asked from the keyboard this time: the focus stays on the row's one control.
+		await more.press("Enter");
+		const again = w.page.getByRole("menuitem", { name: "Check again", exact: true });
+		await expect(again).toBeVisible();
+		for (let i = 0; i < 4 && !(await again.evaluate((item) => item === document.activeElement)); i++)
+			await w.page.keyboard.press("ArrowDown");
+		await expect(again).toBeFocused();
+		await w.page.keyboard.press("Enter");
 		await expect(row.getByText("OpenAI accepted the key.")).toBeVisible({ timeout: T });
-		await expect(row.getByText("Key not accepted")).toHaveCount(0);
-		await expect(row.getByText("Connected with the key you saved")).toBeVisible();
+		await expect(status).toHaveText("Connected");
+		await expect(status).toHaveAttribute("title", "Connected with the key you saved");
+		await expect(more).toBeFocused();
 	},
 );
 
@@ -304,9 +316,7 @@ flow(
 		await openModels(w);
 		const row = providerRow(w);
 		const status = row.locator(".models-row-status");
-		await expect(status).toHaveText("Connected with a key from your computer’s settings", {
-			timeout: T,
-		});
+		await expect(status).toHaveText("Connected", { timeout: T });
 		await expect(status).toHaveAttribute("title", /OPENAI_API_KEY/);
 		await shots(w, "models-env-key");
 	},

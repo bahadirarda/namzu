@@ -699,6 +699,11 @@ describe('/cost', () => {
 })
 
 describe('/permissions rules', () => {
+	it('opens the list on its own, and prints one group when a group is named', () => {
+		expect(runSlash('/permissions rules', context())).toEqual({ kind: 'permission-rules' })
+		expect(runSlash('/permissions rules deny', context())).toMatchObject({ kind: 'message' })
+	})
+
 	it('answers usage for a bad group and lists denials from the session', () => {
 		const bad = runSlash('/permissions rules nope', context())
 		expect(bad).toMatchObject({
@@ -742,6 +747,8 @@ describe('/permissions rules', () => {
 
 	it('lists the working folder and the added folders', () => {
 		const out = runSlash('/permissions dirs', context({ directories: () => ['/extra'] }))
+		// The terminal opens a list from this; a command the model runs prints the text.
+		expect(out?.kind).toBe('permission-dirs')
 		expect((out as { content: string }).content).toContain('/workspace/current  (working folder)')
 		expect((out as { content: string }).content).toContain('/extra')
 	})

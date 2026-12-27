@@ -1,10 +1,11 @@
+import { pageContextAt } from './page-context.js'
 import { MAX_PICTURE_NOTES, isPictureNote } from './picture-notes.js'
 import type { AttachmentView } from './protocol.js'
 
 /**
  * The model-facing prompt the host sends is the person's text followed by one
  * block per attachment: `Attached text file: "name"` then the file's text, or
- * `Attached image: "name"` and the notes pinned on it. A reloaded conversation
+ * `Attached image: "name"`, the notes pinned on it and, for one taken from a page, where it came from. A reloaded conversation
  * only has that text, so the blocks are read back into chips and the person's own words.
  */
 const MARKER = /(?:^|\n\n)Attached (text file|image): ("(?:[^"\\]|\\.)*")(?=\n|$)/g
@@ -37,9 +38,12 @@ export function splitAttachmentWrapper(prompt: string, idPrefix: string): SplitP
 		const end = found[index + 1]?.start ?? prompt.length
 		// A text file's body follows the marker line after one newline.
 		const body = block.kind === 'text' ? prompt.slice(block.bodyStart + 1, end) : ''
-		const notes = block.kind === 'image' ? notesAt(prompt.slice(block.bodyStart + 1, end)) : ''
+		const under = block.kind === 'image' ? prompt.slice(block.bodyStart + 1, end) : ''
+		const notes = under ? notesAt(under) : ''
+		const context = under ? pageContextAt(notes ? under.slice(notes.length + 1) : under) : ''
 		return {
 			...(notes && { notes }),
+			...(context && { context }),
 			id: `${idPrefix}-${index}`,
 			name: block.name,
 			kind: block.kind,
@@ -50,7 +54,10 @@ export function splitAttachmentWrapper(prompt: string, idPrefix: string): SplitP
 	return { text: prompt.slice(0, found[0]?.start ?? 0), attachments }
 }
 
-/** `views` with the notes their pictures have in `whole`, matched by the pictures' order. */
+/**
+ * `views` with what their pictures carry in `whole`, the notes and where they came from, matched by
+ * the pictures' order.
+ */
 export function withPictureNotes(
 	views: readonly AttachmentView[],
 	whole: readonly AttachmentView[],
@@ -59,8 +66,10 @@ export function withPictureNotes(
 	let next = 0
 	return views.map((view) => {
 		if (view.kind !== 'image') return view
-		const notes = pictures[next++]?.notes
-		return notes ? { ...view, notes } : view
+		const { notes, context } = pictures[next++] ?? {}
+		return notes || context
+			? { ...view, ...(notes && { notes }), ...(context && { context }) }
+			: view
 	})
 }
 

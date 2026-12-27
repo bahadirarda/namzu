@@ -47,10 +47,9 @@ async function audit(w, selector, tag) {
 		const out = [];
 		if (box.left < 0 || box.right > window.innerWidth || box.bottom > window.innerHeight + 1) out.push(`root outside ${JSON.stringify(box)}`);
 		for (const el of root.querySelectorAll("*")) {
-			// A drop-down keeps its value in a clipped one-pixel input that is not drawn.
-			if (el.matches('input[aria-hidden="true"]')) continue;
 			const r = el.getBoundingClientRect();
-			if (!r.width || !r.height) continue;
+			// A select keeps a 1 px input of its own off screen, for the form: nothing a person sees.
+			if (r.width <= 1 || r.height <= 1) continue;
 			if (r.left < box.left - 1 || r.right > box.right + 1) out.push(`out ${el.tagName}.${el.className}`.slice(0, 80));
 			if (el.children.length === 0 && el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).overflow === "visible" && el.textContent?.trim())
 				out.push(`overflow ${el.tagName}.${el.className}`.slice(0, 80));
@@ -129,7 +128,7 @@ test("a project lists its own scheduled tasks, the Scheduled page filters by pro
 		const form = page.locator(".schedule-create");
 		await expect(form).toBeVisible({ timeout: T });
 		await expect(form.locator("[data-schedule-locked-folder]")).toContainText("quiet-project");
-		// The other choices are drop-downs; the folder is not one of them.
+		// The folder is shown, not chosen; the other choices are drop-downs.
 		await expect(form.getByRole("combobox", { name: "Frequency" })).toBeVisible();
 		await expect(form.getByRole("combobox", { name: "Folder" })).toHaveCount(0);
 		await audit(w, ".schedule-create", "create form at 1280");
@@ -142,21 +141,27 @@ test("a project lists its own scheduled tasks, the Scheduled page filters by pro
 		await page.keyboard.press("Escape");
 		await expect(dialog).toBeHidden({ timeout: T });
 
-		// The Scheduled page: a project choice above the list.
+		// The Scheduled page: a project choice in the list's one filter button.
 		await page.getByRole("button", { name: /^Scheduled(, needs you)?$/ }).first().click();
 		await expect(page.getByRole("heading", { name: "Scheduled tasks" })).toBeVisible({ timeout: T });
 		await expect(page.locator("li.schedule-card")).toHaveCount(3, { timeout: T });
 		const choose = async (label) => {
-			await page.getByRole("button", { name: /^Project: / }).click();
-			await page.getByRole("menuitem", { name: label, exact: true }).click();
+			await page.getByRole("button", { name: "Filter and sort scheduled tasks" }).click();
+			await page.getByRole("menuitemradio", { name: label, exact: true }).click();
+			await expect(page.getByRole("menu")).toHaveCount(0);
 		};
 		await picture(page, { path: join(shots, "7-scheduled-all-1280.png") });
 		await choose(firstName);
 		await expect(page.locator("li.schedule-card")).toHaveCount(2, { timeout: T });
+		await expect(page.locator(".schedule-card-where")).toHaveText([firstName, firstName]);
 		await picture(page, { path: join(shots, "8-scheduled-project-1280.png") });
 		await choose("No project");
 		await expect(page.locator("li.schedule-card")).toHaveCount(1, { timeout: T });
 		await expect(page.locator(".schedule-card-name")).toHaveText(["elsewhere-disk-watch"]);
+		// A folder that is nobody's project goes by its own name, the whole path on hover.
+		const where = page.locator(".schedule-card-where");
+		await expect(where).toHaveText("not-a-project");
+		await expect(where).toHaveAttribute("title", /not-a-project/);
 		await choose("quiet-project");
 		await expect(page.locator("[data-schedule-scope-empty]")).toContainText("No scheduled tasks in this project");
 		await picture(page, { path: join(shots, "9-scheduled-quiet-1280.png") });

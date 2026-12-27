@@ -123,6 +123,8 @@ export interface PendingEntries {
 	computerUse?: true
 	/** Menu and tray rows the person chose, oldest first. */
 	commands?: MenuCommand[]
+	/** A conversation a menu asked to see while there was no window. */
+	conversation?: string
 	/** The place in Settings another window asked for while there was none to tell. */
 	settings?: PendingSettings
 	/** Quick Entry messages a window that closed still had. */
@@ -143,6 +145,7 @@ export class PendingQueue {
 	private voice: number | undefined
 	private computerUse = false
 	private commands: { command: MenuCommand; at: number }[] = []
+	private conversation: { id: string; at: number } | undefined
 	private settings: (PendingSettings & { at: number }) | undefined
 	/** What each window says it still has of Quick Entry. */
 	private readonly held = new Map<string, HeldQuickEntry[]>()
@@ -216,6 +219,16 @@ export class PendingQueue {
 		this.commands.push({ command, at: now })
 	}
 
+	/** A conversation chosen in the tray or Dock menu; a later choice takes its place. */
+	addConversation(id: string, now = Date.now()): void {
+		this.conversation = { id, at: now }
+	}
+
+	/** Whether a chosen conversation still waits for a window to take it. */
+	choiceWaits(now = Date.now()): boolean {
+		return this.conversation !== undefined && now - this.conversation.at < MENU_COMMAND_KEPT_MS
+	}
+
 	addSettings(wanted: PendingSettings, now = Date.now()): void {
 		this.settings = { ...wanted, at: now }
 	}
@@ -237,6 +250,9 @@ export class PendingQueue {
 		const taken: PendingEntries = {
 			...(at !== undefined && now - at < MENU_COMMAND_KEPT_MS ? { settings } : {}),
 			...(commands.length ? { commands } : {}),
+			...(this.conversation && now - this.conversation.at < MENU_COMMAND_KEPT_MS
+				? { conversation: this.conversation.id }
+				: {}),
 			quickEntries: this.lines,
 			voice: this.voice !== undefined && now - this.voice < VOICE_PRESS_KEPT_MS,
 			...(this.computerUse ? { computerUse: true as const } : {}),
@@ -247,6 +263,7 @@ export class PendingQueue {
 		this.voice = undefined
 		this.computerUse = false
 		this.commands = []
+		this.conversation = undefined
 		this.settings = undefined
 		return taken
 	}

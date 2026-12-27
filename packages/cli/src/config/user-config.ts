@@ -131,17 +131,17 @@ function setValue(file: string, path: readonly string[], value: unknown): string
  * several keys is never left half done. A file that does not parse is refused, not rewritten.
  */
 export function editUserConfigDocument(
-	change: (doc: Document) => void,
+	/** `false` says nothing changed, and the file is left as it is. */
+	change: (doc: Document) => unknown,
 	opts: UserConfigWriteOptions = {},
 ): string {
 	const file = userConfigPath(opts)
 	return withStateFileLock(file, () => editDocument(file, change))
 }
 
-function editDocument(file: string, change: (doc: Document) => void): string {
+function editDocument(file: string, change: (doc: Document) => unknown): string {
 	const doc = readWritableDocument(file)
-	change(doc)
-	writePrivateUserConfig(file, doc)
+	if (change(doc) !== false) writePrivateUserConfig(file, doc)
 	return file
 }
 

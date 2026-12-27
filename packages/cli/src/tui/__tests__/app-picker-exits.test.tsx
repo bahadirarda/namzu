@@ -20,9 +20,10 @@
  * answer the key itself, and that half is `tui/index.tsx`, not here.
  */
 
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { deleteUserConfigValue, userConfigPath } from '../../config/user-config.js'
 
 import { render } from 'ink-testing-library'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
@@ -549,7 +550,7 @@ describe('first-run signed-in subscriptions', () => {
 		expect(harness.lastFrame()).toContain('Choose a signed-in subscription')
 		expect(harness.lastFrame()).toContain('l create a Namzu sign-in')
 		candidate.resolve(sessionFixture('claude-device-session'))
-		await frameShows(harness.lastFrame, 'Set model to a-model for this conversation')
+		await frameShows(harness.lastFrame, 'Set model to a-model and saved it as your default')
 
 		expect(writePrefs).toHaveBeenCalledWith({
 			version: 3,
@@ -1236,7 +1237,7 @@ describe('publishing a picker selection', () => {
 		harness.stdin.write('\x1b[5~')
 		harness.stdin.write('\x1b[B')
 		harness.stdin.write('\r')
-		await frameShows(harness.lastFrame, 'Set effort level to low (this conversation)')
+		await frameShows(harness.lastFrame, 'Set effort level to low and saved it as your default')
 
 		await submit(harness, '/permissions')
 		await frameShows(harness.lastFrame, 'Ask before changes')
@@ -1274,7 +1275,11 @@ describe('publishing a picker selection', () => {
 		harness.stdin.write('6')
 		await frameShows(harness.lastFrame, 'More permission options')
 		harness.stdin.write('2')
-		await frameShows(harness.lastFrame, 'Allowed without asking (0)')
+		await frameShows(harness.lastFrame, 'Add a rule')
+		await tick(40)
+		harness.stdin.write('\x1b')
+		await frameShows(harness.lastFrame, 'Type a message')
+		await tick(40)
 
 		await submit(harness, 'use the selected settings')
 		await vi.waitFor(() => expect(efforts).toEqual(['low', 'low', 'low']))
@@ -1494,12 +1499,15 @@ describe('publishing a picker selection', () => {
 			await frameShows(harness.lastFrame, 'Type a message')
 			await tick(80)
 			await submit(harness, '/memory')
-			await frameShows(harness.lastFrame, 'Delete the 1 memory recorded by a turn')
-			expect(harness.lastFrame() ?? '').toContain('Delete all 2 memories')
-			harness.stdin.write('\x1b[B')
-			await tick(40)
-			harness.stdin.write('\x1b[B')
-			await tick(40)
+			// The switches come first; the rows that delete come last.
+			await frameShows(harness.lastFrame, '[x] Use saved memory')
+			harness.stdin.write('\x1b[F')
+			await frameShows(harness.lastFrame, 'Delete all 2 memories')
+			expect(harness.lastFrame() ?? '').toContain('Delete the 1 memory recorded by a turn')
+			for (let up = 0; up < 3; up += 1) {
+				harness.stdin.write('\x1b[A')
+				await tick(40)
+			}
 			harness.stdin.write('\r')
 			await frameShows(harness.lastFrame, 'Show')
 			harness.stdin.write('\x1b[B')
@@ -1513,6 +1521,23 @@ describe('publishing a picker selection', () => {
 			await frameShows(harness.lastFrame, 'Namzu will not recall it again.')
 			expect(existsSync(join(directory, 'use-pnpm.md'))).toBe(false)
 			expect(existsSync(join(directory, 'fixed-the-flake.md'))).toBe(true)
+		})
+
+		it('flips a memory switch on Enter, saves it and stays on the screen', async () => {
+			const harness = render(<App ctx={ctx} />)
+			mounted.push(harness)
+			await frameShows(harness.lastFrame, 'Type a message')
+			await tick(80)
+			await submit(harness, '/memory')
+			await frameShows(harness.lastFrame, '[x] Use saved memory')
+			await tick(40)
+			harness.stdin.write('\r')
+			await frameShows(harness.lastFrame, '[ ] Use saved memory')
+			expect(readFileSync(userConfigPath(), 'utf8')).toContain('recall: false')
+			harness.stdin.write('\r')
+			await frameShows(harness.lastFrame, '[x] Use saved memory')
+			expect(readFileSync(userConfigPath(), 'utf8')).toContain('recall: true')
+			deleteUserConfigValue(['memory', 'recall'])
 		})
 
 		it('deletes all recorded by turns and keeps the ones someone chose', async () => {
@@ -1531,13 +1556,16 @@ describe('publishing a picker selection', () => {
 			expect(existsSync(join(directory, 'use-pnpm.md'))).toBe(true)
 		})
 
-		it('deletes every memory from the first row, after a question that starts on Keep', async () => {
+		it('deletes every memory from the last row, after a question that starts on Keep', async () => {
 			const harness = render(<App ctx={ctx} />)
 			mounted.push(harness)
 			await frameShows(harness.lastFrame, 'Type a message')
 			await tick(80)
 			await submit(harness, '/memory')
+			await frameShows(harness.lastFrame, '[x] Use saved memory')
+			harness.stdin.write('\x1b[F')
 			await frameShows(harness.lastFrame, 'Delete all 2 memories')
+			await tick(40)
 			harness.stdin.write('\r')
 			await frameShows(harness.lastFrame, 'Delete all 2 memories?')
 			harness.stdin.write('\r')
@@ -1638,10 +1666,13 @@ describe('publishing a picker selection', () => {
 
 		await submit(harness, '/settings')
 		await frameShows(harness.lastFrame, 'Configuration')
-		expect(harness.lastFrame()).toContain('Reasoning effort')
+		harness.stdin.write('\x1b[D')
+		await frameShows(harness.lastFrame, 'Reasoning effort')
 		expect(harness.lastFrame()).toContain('Bypass permissions')
 		expect(harness.lastFrame()).not.toContain('/status config')
-		harness.stdin.write('Permissions')
+		harness.stdin.write('/')
+		await tick(40)
+		harness.stdin.write('permission mode')
 		await tick(40)
 		harness.stdin.write('\r')
 		await frameShows(harness.lastFrame, 'Current: Bypass permissions')
@@ -1653,13 +1684,20 @@ describe('publishing a picker selection', () => {
 		await frameShows(harness.lastFrame, 'Plan (read-only)')
 		harness.stdin.write('\x1b')
 		await frameShows(harness.lastFrame, 'Configuration')
-
-		harness.stdin.write('Permissions')
 		await tick(40)
+
 		harness.stdin.write('\r')
 		await frameShows(harness.lastFrame, 'Ask before changes')
 		harness.stdin.write('1')
 		await frameShows(harness.lastFrame, 'Permissions: Ask before changes for this conversation.')
+		// The settings screen comes back with the new mode; Esc leaves the search, then it.
+		await frameShows(harness.lastFrame, 'Configuration')
+		await tick(40)
+		harness.stdin.write('\x1b')
+		await tick(40)
+		harness.stdin.write('\x1b')
+		await frameShows(harness.lastFrame, 'Type a message')
+		await tick(40)
 		await submit(harness, 'continue with approvals')
 		await vi.waitFor(() => expect(modes).toEqual(['prompt']))
 	})
@@ -1866,7 +1904,7 @@ describe('publishing a picker selection', () => {
 		await frameShows(harness.lastFrame, 'Choose a model')
 		await tick(60)
 		harness.stdin.write('\r')
-		await frameShows(harness.lastFrame, 'Set model to b-session-model for this conversation')
+		await frameShows(harness.lastFrame, 'Set model to b-session-model and saved it as your default')
 		await vi.waitFor(() => expect(bHistories).toHaveLength(1))
 
 		expect(bHistories[0]?.at(-1)).toMatchObject({
@@ -1958,15 +1996,15 @@ describe('publishing a picker selection', () => {
 		stdin.write('\r')
 		await vi.waitFor(() => expect(constructed).toEqual(['openai', 'deepseek']))
 		b.resolve(sessionFixture('b-session', closeB))
-		await frameShows(lastFrame, 'Set model to b-session-model for this conversation')
-		expect(lastFrame()).toContain('Set model to b-session-model for this conversation')
+		await frameShows(lastFrame, 'Set model to b-session-model and saved it as your default')
+		expect(lastFrame()).toContain('Set model to b-session-model and saved it as your default')
 
 		// A is no longer the owner. Its late object is disposed, not published over B.
 		a.resolve(sessionFixture('a-session', closeA))
 		await vi.waitFor(() => expect(closeA).toHaveBeenCalledTimes(1))
 		expect(closeB).not.toHaveBeenCalled()
-		expect(lastFrame()).toContain('Set model to b-session-model for this conversation')
-		expect(lastFrame()).not.toContain('Set model to a-model for this conversation')
+		expect(lastFrame()).toContain('Set model to b-session-model and saved it as your default')
+		expect(lastFrame()).not.toContain('Set model to a-model and saved it as your default')
 		expect(writePrefs.mock.calls.at(-1)?.[0]).toMatchObject({
 			providers: [{ id: 'deepseek' }],
 		})
@@ -2108,7 +2146,7 @@ describe('publishing a picker selection', () => {
 		candidate.resolve(sessionFixture('late-credential-session', closeCandidate))
 		await vi.waitFor(() => expect(closeCandidate).toHaveBeenCalledTimes(1))
 
-		expect(lastFrame()).not.toContain('Set model to a-model for this conversation')
+		expect(lastFrame()).not.toContain('Set model to a-model and saved it as your default')
 	})
 })
 
@@ -2122,7 +2160,7 @@ describe('cancelling the picker opened by /model', () => {
 		await screenShows(screen, 'a-model')
 		expect(create).toHaveBeenCalledTimes(1)
 		expect(screen.scrollback().join('\n')).not.toContain(
-			'Set model to a-model for this conversation',
+			'Set model to a-model and saved it as your default',
 		)
 
 		screen.press('/model')
@@ -2131,12 +2169,12 @@ describe('cancelling the picker opened by /model', () => {
 		await screenShows(screen, 'a-model (current)')
 		expect(screen.viewport().join('\n')).toContain('Choose a model')
 		screen.press('\r')
-		await screenMatchCount(screen, /Set model to a-model for this conversation/g, 1)
+		await screenMatchCount(screen, /Set model to a-model and saved it as your default/g, 1)
 		expect(create).toHaveBeenCalledTimes(2)
 
 		const painted = screen.scrollback().join('\n')
 		expect(painted.match(/Namzu v0\.0\.0-test/g)).toHaveLength(1)
-		expect(painted.match(/Set model to a-model for this conversation/g)).toHaveLength(1)
+		expect(painted.match(/Set model to a-model and saved it as your default/g)).toHaveLength(1)
 	})
 
 	it('returns to the session that was already running', async () => {
@@ -2509,7 +2547,7 @@ describe('subscription selection from the ready TUI', () => {
 
 		harness.stdin.write('\r')
 		await vi.waitFor(() => expect(create).toHaveBeenCalledTimes(2))
-		await frameShows(harness.lastFrame, 'Set model to a-model for this conversation')
+		await frameShows(harness.lastFrame, 'Set model to a-model and saved it as your default')
 
 		expect(writePrefs).toHaveBeenCalledWith({
 			version: 3,

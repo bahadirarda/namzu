@@ -23,6 +23,7 @@ import stringWidth from 'string-width'
 
 import type { ChoicePickerOption } from './ChoicePicker.js'
 import { fitHints } from './key-hints.js'
+import { DEFAULT_HINT, SESSION_HINT } from './scope-choice.js'
 import { truncateChoiceText } from './terminal-choice-text.js'
 import { theme } from './theme.js'
 
@@ -96,6 +97,8 @@ export interface EffortSliderProps {
 	readonly selected: number
 	readonly layout: EffortSliderLayout
 	readonly columns: number
+	/** Enter saves the level as the default and `s` keeps it to this conversation. */
+	readonly saves?: boolean
 }
 
 export function EffortSlider({
@@ -105,6 +108,7 @@ export function EffortSlider({
 	selected,
 	layout,
 	columns,
+	saves = false,
 }: EffortSliderProps) {
 	const last = options.length - 1
 	const pad = ' '.repeat(layout.indent)
@@ -214,7 +218,7 @@ export function EffortSlider({
 						[
 							{ text: '←/→ adjust', rank: 5 },
 							{ text: '1–9 select', rank: 2 },
-							{ text: 'enter apply', rank: 5 },
+							...(saves ? [DEFAULT_HINT, SESSION_HINT] : [{ text: 'enter apply', rank: 5 }]),
 							{ text: 'tab hypermode on/off', rank: 4 },
 							{ text: 'esc back', rank: 5 },
 						],

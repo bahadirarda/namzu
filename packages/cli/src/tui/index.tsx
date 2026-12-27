@@ -312,6 +312,7 @@ export async function launchTui(
 	// Selecting text needs drags reported, which turns the terminal's own selection off:
 	// `tui.mouse` and the NAMZU_DISABLE_MOUSE variables keep it for whoever wants it.
 	const pointerListeners = new Set<(report: PointerReport) => void>()
+	const secondaryListeners = new Set<() => void>()
 	const mouseMode = resolveMouseMode(process.env, ctx.tui?.mouse)
 	const selectable = fullscreen && mouseMode === 'full'
 	// What answers a click or a hover (permission answers, footer items): asked before the
@@ -319,6 +320,16 @@ export async function launchTui(
 	const regions = createPointerRegions()
 	const fullscreenHost = fullscreen
 		? {
+				...(selectable
+					? {
+							subscribeSecondary: (listener: () => void) => {
+								secondaryListeners.add(listener)
+								return () => {
+									secondaryListeners.delete(listener)
+								}
+							},
+						}
+					: {}),
 				...(selectable
 					? {
 							regions,
@@ -475,7 +486,13 @@ export async function launchTui(
 							}
 						: undefined,
 					// Hover asks the terminal for motion with no button down.
-					{ hover: true, bypass: () => proxy?.mode === 'zoomed' },
+					{
+						hover: true,
+						bypass: () => proxy?.mode === 'zoomed',
+						onSecondary: () => {
+							for (const listener of secondaryListeners) listener()
+						},
+					},
 				)
 			: undefined
 	// Ctrl+Z (see `suspend.ts`). Where there is a proxy there is a shell's terminal to hand back: not

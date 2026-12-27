@@ -263,7 +263,7 @@ export interface TuiContext {
 	 */
 	readonly rules?: readonly AuthorizationRule[]
 	/** Refresh only the host-owned local permission layer after an editor save. */
-	readonly reloadPermissionRules?: () => void
+	readonly reloadPermissionRules?: (changed?: readonly string[]) => void
 	/**
 	 * `--append-system-prompt`: standing instructions for this launch's turns,
 	 * already read from the file when one was named. Session-only, never saved.

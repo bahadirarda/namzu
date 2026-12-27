@@ -93,33 +93,40 @@ describe('loadManagedMemories', () => {
 })
 
 describe('memoryListChoices', () => {
-	it('puts delete-all first, then the recorded row when only some were recorded, and words each row plainly', async () => {
+	it('lists the head rows, then each memory, then the recorded row when only some were recorded, and delete-all last', async () => {
 		const { store, directory } = tempStore()
 		await seed(store)
 		const items = await loadManagedMemories(store, directory)
 		const now = Date.now()
-		const { values, options } = memoryListChoices(items, now)
-		expect(values.slice(0, 2)).toEqual([DELETE_ALL, DELETE_ALL_RECORDED])
-		expect(options[0]?.label).toBe('Delete all 3 memories')
-		expect(options[1]?.label).toBe('Delete the 1 memory recorded by a turn')
-		expect(options.slice(2).map((option) => option.label)).toEqual([
+		const head = {
+			values: ['switch:memory.recall'],
+			options: [{ label: '[x] Use saved memory', description: 'd' }],
+		}
+		const { values, options } = memoryListChoices(items, now, head)
+		expect(values[0]).toBe('switch:memory.recall')
+		expect(options[0]?.label).toBe('[x] Use saved memory')
+		expect(options.slice(1, 4).map((option) => option.label)).toEqual([
 			'Use pnpm',
 			'Answer tersely',
 			'Fixed the flake',
 		])
-		expect(options.slice(2).map((option) => option.description)).toEqual([
+		expect(options.slice(1, 4).map((option) => option.description)).toEqual([
 			'you · project · today',
 			'Namzu saved · feedback · today',
 			'recorded by a turn · project · today',
 		])
+		expect(values.slice(-2)).toEqual([DELETE_ALL_RECORDED, DELETE_ALL])
+		expect(options.at(-2)?.label).toBe('Delete the 1 memory recorded by a turn')
+		expect(options.at(-1)?.label).toBe('Delete all 3 memories')
 		const chosen = items.filter((item) => item.origin !== 'derived')
 		expect(memoryListChoices(chosen, now).values).not.toContain(DELETE_ALL_RECORDED)
 		const onlyRecorded = items.filter((item) => item.origin === 'derived')
 		const single = memoryListChoices(onlyRecorded, now)
 		expect(single.values).not.toContain(DELETE_ALL_RECORDED)
-		expect(single.values[0]).toBe(DELETE_ALL)
-		expect(single.options[0]?.label).toBe('Delete the 1 memory')
+		expect(single.values.at(-1)).toBe(DELETE_ALL)
+		expect(single.options.at(-1)?.label).toBe('Delete the 1 memory')
 		expect(memoryListChoices([], now).values).toEqual([])
+		expect(memoryListChoices([], now, head).values).toEqual(['switch:memory.recall'])
 	})
 
 	it('orders newest first within a group', () => {
@@ -153,7 +160,7 @@ describe('memoryListChoices', () => {
 				updatedAt: 9,
 			},
 		])
-		expect(values).toEqual([DELETE_ALL, DELETE_ALL_RECORDED, 'new', 'old', 'rec'])
+		expect(values).toEqual(['new', 'old', 'rec', DELETE_ALL_RECORDED, DELETE_ALL])
 	})
 })
 

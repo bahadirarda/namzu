@@ -12,7 +12,7 @@
  */
 
 import type { MessageAttachment } from '@namzu/sdk'
-import { Box, type Key, Text, useInput, usePaste, useWindowSize } from 'ink'
+import { Box, type Key, Text, useWindowSize } from 'ink'
 import {
 	Fragment,
 	type ReactNode,
@@ -23,6 +23,7 @@ import {
 	useState,
 } from 'react'
 import stringWidth from 'string-width'
+import { useInput, usePaste } from './held-keys.js'
 
 import {
 	isMacScreenshotPreviewPath,
@@ -86,6 +87,7 @@ import {
 	widenOverChips,
 } from './paste-chips.js'
 import { explainFailure } from './plain-failure.js'
+import { type PendingPaste, createPendingPaste, useClipboardPaste } from './right-click-paste.js'
 import { SHELL_BUSY_NOTICE, proseHistoryLine, shellEscapeCommand } from './shell-escape.js'
 import { type ArgumentMatches, matchSlashArguments } from './slash-argument-completion.js'
 import {
@@ -190,6 +192,10 @@ export interface ComposerProps {
 	 */
 	readonly attachmentFloor?: number
 	readonly disabled?: boolean
+	/** Set while the box can take a paste from a right click; absent where nothing clicks. */
+	readonly clipboardPasteRef?: { current: (() => void) | null }
+	/** The read a right click starts, when the app must know that one is on its way. */
+	readonly pendingPaste?: PendingPaste
 	/** A bounded text editor for a child conversation, without host commands or image attachments. */
 	readonly plainText?: boolean
 	readonly placeholder?: string
@@ -847,6 +853,8 @@ function deleteNextWordAt(
 export function Composer({
 	attachmentFloor = 0,
 	disabled = false,
+	clipboardPasteRef,
+	pendingPaste,
 	plainText = false,
 	mayReadImage,
 	placeholder = 'Type a message… (/help for commands)',
@@ -1213,6 +1221,8 @@ export function Composer({
 	// ignored, and Enter pressed meanwhile waits so the chip it would leave
 	// behind as text is not sent before the image exists. Several dropped files
 	// can load at once, so the reads are counted: the box waits for the last one.
+	const [ownPaste] = useState(createPendingPaste)
+	const rightPaste = pendingPaste ?? ownPaste
 	const imageReadRef = useRef(false)
 	const imageReadsRef = useRef(0)
 	/** Moves when the box is cleared while files load: what they return then is dropped. */
@@ -1860,58 +1870,72 @@ export function Composer({
 
 	// Bracketed paste is one event even when the terminal splits its bytes.
 	// Its newlines are content, never Enter/shortcut events.
+	const takePaste = (text: string): void => {
+		setShortcuts(false)
+		const normalized = text.replace(/\r\n?/g, '\n')
+		// A paste is input like any other key: it ends both Esc windows.
+		if (editPreviousTimerRef.current) setEditPreviousArmed(false)
+		disarmClear()
+		if (normalized.length === 0) {
+			// Terminals send an empty paste for a clipboard holding only an image.
+			if (plainText || !(process.platform === 'darwin' || currentPathEnvironment().wsl)) return
+			const now = Date.now()
+			if (now - lastEmptyPasteRef.current < 50) return
+			lastEmptyPasteRef.current = now
+			pasteImageFromClipboard(false)
+			return
+		}
+		// A paste made only of image paths (a dropped file) is attached.
+		const paths = plainText ? null : parsePastedImagePaths(normalized, currentPathEnvironment())
+		if (paths) {
+			// Enter pressed while the files load waits, like a clipboard read.
+			markImageRead(true)
+			// A macOS screenshot preview's file is gone once the preview closes. The path then
+			// names nothing, but the picture is still on the clipboard, so that is read instead.
+			let readClipboard = false
+			const generation = imageReadGenerationRef.current
+			void loadImageFiles(paths, imageFileDeps)
+				.then((loaded) => {
+					if (generation !== imageReadGenerationRef.current) return
+					if (attachLoaded(loaded)) return
+					if (
+						loaded.kind === 'text' &&
+						process.platform === 'darwin' &&
+						isMacScreenshotPreviewPath(normalized)
+					) {
+						readClipboard = true
+						return
+					}
+					insertPastedText(normalized)
+				})
+				.finally(() => {
+					if (generation !== imageReadGenerationRef.current) return
+					// Keep a waiting Enter: the clipboard read's own finally releases it.
+					if (readClipboard) pasteImageFromClipboard(false, true)
+					else finishImageRead()
+				})
+			return
+		}
+		insertPastedText(normalized)
+	}
 	usePaste(
 		(text) => {
 			if (disabled || hidden) return
-			setShortcuts(false)
-			const normalized = text.replace(/\r\n?/g, '\n')
-			// A paste is input like any other key: it ends both Esc windows.
-			if (editPreviousTimerRef.current) setEditPreviousArmed(false)
-			disarmClear()
-			if (normalized.length === 0) {
-				// Terminals send an empty paste for a clipboard holding only an image.
-				if (plainText || !(process.platform === 'darwin' || currentPathEnvironment().wsl)) return
-				const now = Date.now()
-				if (now - lastEmptyPasteRef.current < 50) return
-				lastEmptyPasteRef.current = now
-				pasteImageFromClipboard(false)
-				return
-			}
-			// A paste made only of image paths (a dropped file) is attached.
-			const paths = plainText ? null : parsePastedImagePaths(normalized, currentPathEnvironment())
-			if (paths) {
-				// Enter pressed while the files load waits, like a clipboard read.
-				markImageRead(true)
-				// A macOS screenshot preview's file is gone once the preview closes. The path then
-				// names nothing, but the picture is still on the clipboard, so that is read instead.
-				let readClipboard = false
-				const generation = imageReadGenerationRef.current
-				void loadImageFiles(paths, imageFileDeps)
-					.then((loaded) => {
-						if (generation !== imageReadGenerationRef.current) return
-						if (attachLoaded(loaded)) return
-						if (
-							loaded.kind === 'text' &&
-							process.platform === 'darwin' &&
-							isMacScreenshotPreviewPath(normalized)
-						) {
-							readClipboard = true
-							return
-						}
-						insertPastedText(normalized)
-					})
-					.finally(() => {
-						if (generation !== imageReadGenerationRef.current) return
-						// Keep a waiting Enter: the clipboard read's own finally releases it.
-						if (readClipboard) pasteImageFromClipboard(false, true)
-						else finishImageRead()
-					})
-				return
-			}
-			insertPastedText(normalized)
+			rightPaste.cancel()
+			takePaste(text)
 		},
 		{ isActive: !disabled && !hidden },
 	)
+
+	// A right click reads the clipboard and puts the text in as a paste from the terminal would.
+	useClipboardPaste(clipboardPasteRef, rightPaste, {
+		ready: () => !disabled && !hidden && historySearchRef.current === null,
+		apply: takePaste,
+		failed: () => onNotice?.("Could not read the clipboard. Paste with your terminal's own key."),
+	})
+	useEffect(() => {
+		if (disabled || hidden) rightPaste.cancel()
+	}, [disabled, hidden, rightPaste])
 
 	/**
 	 * In NORMAL and VISUAL the cursor rests on a character, never past the end of its line.
@@ -2158,6 +2182,13 @@ export function Composer({
 			// Hidden means the screen belongs to something else, so a keypress
 			// aimed at that must not also land here.
 			if (disabled || hidden) return
+			// While a right click's text is on its way, Enter and Tab would send what has not
+			// arrived; any other key is the person going on, and drops it.
+			if (rightPaste.pending()) {
+				const sends = key.return || isAction('chat:queue', input, key)
+				if (sends && !isAction('chat:newline', input, key)) return
+				rightPaste.cancel()
+			}
 			const argumentMenuOpen = argumentCycleRef.current !== null
 			const argumentTab = key.tab && !key.ctrl && !key.meta
 			if (!argumentTab) clearArgumentCycle()

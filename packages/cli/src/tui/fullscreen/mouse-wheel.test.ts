@@ -27,8 +27,15 @@ describe('the pointer filter', () => {
 		])
 	})
 
-	it('swallows the other buttons without reporting them', () => {
+	it('swallows the other buttons, and says when the right one was pressed', () => {
 		const out = createMouseFilter().feed('\u001b[<2;3;4M\u001b[<1;3;4M\u001b[<2;3;4m')
+		expect(out).toEqual({ text: '', wheel: [], pointer: [], secondary: true })
+	})
+
+	it('takes no right click from a release, a drag, a held modifier or the middle button', () => {
+		const out = createMouseFilter().feed(
+			'\u001b[<2;3;4m\u001b[<34;3;4M\u001b[<6;3;4M\u001b[<10;3;4M\u001b[<18;3;4M\u001b[<1;3;4M',
+		)
 		expect(out).toEqual({ text: '', wheel: [], pointer: [] })
 	})
 

@@ -445,6 +445,17 @@ describe('removing a conversation', () => {
 		expect(store.forgetConversation('never-had-keys')).toBe(0)
 	})
 
+	it('keeps what was skipped or decided with an archived conversation, not a deleted one', () => {
+		const { store } = open(fakeDisk())
+		store.set('namzu.asides.c', '["call:0"]')
+		store.set('namzu.tasks.c', '["task_1"]')
+		store.set('namzu.workspace.files:c', '[]')
+		expect(store.forgetConversation('c', { archived: true })).toBe(1)
+		expect(Object.keys(store.snapshot()).sort()).toEqual(['namzu.asides.c', 'namzu.tasks.c'])
+		expect(store.forgetConversation('c', { archived: false })).toBe(2)
+		expect(store.snapshot()).toEqual({})
+	})
+
 	it('does not take a conversation whose id only starts the same way', () => {
 		const { store } = open(fakeDisk())
 		store.set('namzu.workspace.presentation:abc-2', '{}')

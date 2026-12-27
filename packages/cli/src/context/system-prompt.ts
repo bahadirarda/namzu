@@ -83,6 +83,12 @@ export const PLAIN_REPLY_GUIDANCE_DESKTOP =
 export const SHELL_ESCAPE_GUIDANCE =
 	'When the person has to run a command themselves, give it as one exact line they can paste and tell them they can run it here by typing `!` before it. A `!` line runs in this session, in the working directory, with their own authority, and its output comes back to you. It cannot answer a prompt: for a command that asks for a password or an interactive sign-in, tell them to run it in another terminal instead. Do not suggest it for a command you can run with your own tools.'
 
+/**
+ * Said where a password a command asks for can be typed into a hidden box; see `openAskpass`.
+ */
+export const SECRET_PROMPT_GUIDANCE =
+	'When SSH, Git over HTTPS or `sudo -A` run by your shell asks for a password or a passphrase, the person gets a hidden box to type it into. Run such a command as you normally would; never ask for the secret, and never put one into a command or a file.'
+
 /** The two rules of the question card that no other part of the request states. */
 export const ASK_USER_QUESTION_GUIDANCE =
 	'Ask with `ask_user_question`, never through a shell command: the shell has no keyboard. What the person types goes to you and into the conversation record, so never ask for a password or a secret.'
@@ -214,6 +220,8 @@ export interface SessionPromptInput {
 	/** The memory section, present only for a session that holds the tool it teaches. */
 	readonly memoryGuidance?: string | undefined
 	readonly shellEscapeGuidance?: string | undefined
+	/** See `SECRET_PROMPT_GUIDANCE`. */
+	readonly secretPromptGuidance?: string | undefined
 	/**
 	 * Card rules for a host whose question tool cannot say them itself. The
 	 * application sets none: its tool's description carries them.
@@ -264,6 +272,8 @@ export interface SessionPromptFacts {
 	readonly memoryGuidance?: string | undefined
 	/** For a session with a person typing at it; see `SHELL_ESCAPE_GUIDANCE`. */
 	readonly shellEscapeGuidance?: string | undefined
+	/** See {@link SessionPromptInput.secretPromptGuidance}. */
+	readonly secretPromptGuidance?: string | undefined
 	/** See {@link SessionPromptInput.filePlacementGuidance}. */
 	readonly filePlacementGuidance?: string | undefined
 	readonly toolLoading?: 'eager' | 'deferred' | undefined
@@ -347,6 +357,7 @@ export function sessionPromptInput(
 		),
 		memoryGuidance: withNote(facts.memoryGuidance, MEMORY_DEFERRED_NOTE),
 		shellEscapeGuidance: facts.shellEscapeGuidance,
+		secretPromptGuidance: toolOffered('bash') ? facts.secretPromptGuidance : undefined,
 		filePlacementGuidance: ['bash', 'powershell', 'edit', 'write'].some(toolOffered)
 			? facts.filePlacementGuidance
 			: undefined,
@@ -431,6 +442,7 @@ export function composeSessionSystemPrompt(input: SessionPromptInput): string | 
 		'Remembered file content may be stale. Re-read files named in a change reminder, and verify remembered values on disk when the task depends on their current state.',
 		input.memoryGuidance,
 		input.shellEscapeGuidance,
+		input.secretPromptGuidance,
 		input.questionGuidance,
 		// Whenever anything is deferred: a deferred tool the model was never
 		// told how to load is a tool it does not have.

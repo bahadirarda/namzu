@@ -57,6 +57,7 @@ import {
 	paneChord,
 	paneFocusChord,
 } from '../shared/pane-keys.js'
+import { MENU_PANES, type PaneMenuState } from '../shared/pane-menu.js'
 import {
 	archiveProjectChatsCopy,
 	archiveProjectChatsNotice,
@@ -92,6 +93,7 @@ import type {
 	HumanComputerView,
 	JobView,
 	MenuCommand,
+	OpenBesideTarget,
 	PalComputerInput,
 	PalComputerStreamView,
 	PalCreateInput,
@@ -109,6 +111,7 @@ import type {
 import { usableProviders } from '../shared/provider-connections.js'
 import { ReconnectRetry } from '../shared/reconnect-retry.js'
 import { sameRoute } from '../shared/reply-model.js'
+import { currentReviewMode } from '../shared/review-modes.js'
 import type { ReviewComparisonView, ReviewTargetView } from '../shared/review-protocol.js'
 import { normalizeFolder } from '../shared/schedule-folder.js'
 import type { ScheduleResultAnswer } from '../shared/schedule-protocol.js'
@@ -140,6 +143,7 @@ import {
 	removeFromArchiveBatch,
 } from './archive-notice.js'
 import { deleteEach, deleteManyBody, deleteManyResult, deleteManyTitle } from './archived-delete.js'
+import { useAsideQuestionCard } from './aside-questions.js'
 import { applyCachedAttachmentPreviewEviction } from './attachment-preview-events.js'
 import { BackgroundRunsQuestion } from './background-runs-question.js'
 import { showTasksButton } from './background-tasks-model.js'
@@ -207,6 +211,7 @@ import {
 	recordLocalActivity,
 	withLocalActivity,
 } from './conversation-order.js'
+import { ConversationStatusMark } from './conversation-status-mark.js'
 import {
 	blankConversationTabs,
 	conversationTop,
@@ -283,6 +288,7 @@ import {
 	providerName,
 	withoutSavedClaim,
 } from './friendly-errors.js'
+import { frontPane } from './front-pane.js'
 import { type GapRetry, createGapRetry } from './gap-retry.js'
 import { closeGoneTab } from './gone-tab.js'
 import { pickAgentTab } from './handoff-card-model.js'
@@ -394,6 +400,7 @@ import {
 import { normalConversationProject } from './normal-conversation.js'
 import { noticeClickAction } from './notice-target.js'
 import { dismissNotice, notify } from './notify.js'
+import { keepOpenBeside } from './open-beside-waiting.js'
 import {
 	type OutgoingMessage,
 	arrived,
@@ -448,6 +455,7 @@ import { palRecentActivity } from './pal-recent-activity.js'
 import { palMarker, palStartCard, palWaitingLine } from './pal-start-model.js'
 import { retireStaleTabs, stalePalTabs } from './pal-tab-siblings.js'
 import { unreadAfterOpen, unreadAfterSends } from './pal-unread.js'
+import { paletteConversationRows } from './palette-conversation-rows.js'
 import { PalCustomizeDialog, type PalOpening, PalSidebarSection, PalsPage } from './pals-page.js'
 import { BrowserBody, BrowserTabs, PaneTabs, fileTabItem, useBrowserPane } from './pane-bodies.js'
 import { runPaneDismiss, runPaneFind, runPaneGoToLine } from './pane-find.js'
@@ -470,6 +478,7 @@ import {
 	showPane,
 	toggleSessionWide,
 } from './pane-grid.js'
+import { usePaneMenuState } from './pane-menu-state.js'
 import { PassageLayer, usePassageComments } from './passage-comments.js'
 import { passagePlace, passageRange } from './passage-range.js'
 import {
@@ -541,6 +550,7 @@ import { pastedWithin, retryableReply } from './retry-reply.js'
 import { ReviewDialog } from './review-dialog.js'
 import { messageKey, readReviews, writeReviews } from './review-records.js'
 import { currentRowButton, keepRowFocus, nextRowButton } from './row-focus.js'
+import { startRowRename } from './row-rename.js'
 import { NEW_SCHEDULE_PROMPT } from './schedule-model.js'
 import { OPEN_SCHEDULED_EVENT } from './schedule-open.js'
 import { SchedulePage } from './schedule-page.js'
@@ -548,9 +558,11 @@ import { RUN_RESTORED, runOpeningNotice } from './schedule-project.js'
 import { scheduleMark, useSchedule } from './schedule-store.js'
 import { resultRows } from './scheduled-results-model.js'
 import { useScheduledResults } from './scheduled-results.js'
+import { withWaitingRuns } from './scheduled-run-ask-model.js'
 import { ScheduledRunDock } from './scheduled-run-ask.js'
 import { scheduledRunNoticeFor } from './scheduled-run-notice.js'
 import { readingEvent, readsHere } from './scroll-follow.js'
+import { useSecretPrompts } from './secret-prompt.js'
 import {
 	overviewPanelStep,
 	readSessionPanelOpen,
@@ -566,6 +578,7 @@ import { setupFailureOf, startSetupConversation } from './setup-chat-controller.
 import { ShortcutsSheet, sheetPlatform } from './shortcuts-sheet.js'
 import { SideChatPanel } from './side-chat-panel.js'
 import type { ArchiveView } from './sidebar-archive.js'
+import { replaceArrangedConversation } from './sidebar-arrangement-store.js'
 import {
 	type ListOutcome,
 	replaceProject,
@@ -588,7 +601,7 @@ import {
 	settleLaunchSeed,
 	sidebarSeed,
 } from './startup-restore.js'
-import { useStatusMarksSetting } from './status-marks.js'
+import { useStatusMarks, useStatusMarksSetting } from './status-marks.js'
 import { StopAllButton } from './stop-all-button.js'
 import { type StopRequests, clearStop, isStopping, requestStop } from './stop-request.js'
 import { SubagentChip } from './subagent-chip.js'
@@ -597,6 +610,7 @@ import { workingAgents } from './subagent-pane-model.js'
 import { SubagentPane } from './subagent-pane.js'
 import { createSubmitGuard } from './submit-guard.js'
 import { type TabChord, movedTabIndex, selectedTabIndex, steppedTab, tabChord } from './tab-keys.js'
+import { useTaskSuggestionCard } from './task-suggestions.js'
 import { chooseTerminalForPane } from './terminal-pane-choice.js'
 import { TerminalMark, TerminalPane } from './terminal-pane.js'
 import { openTerminalFind, terminalApi, terminalSessions } from './terminal-registry.js'
@@ -832,13 +846,15 @@ export function App({
 			beforeNewConversation: async () => {
 				await onAction({ kind: 'focus', groupId: context.current.group.id })
 			},
-			created: (id) => {
+			created: (id, background) => {
 				createdSessions.current.add(id)
-				hydratedSession.current = id
+				// One made behind the conversation in front is read when it is first shown.
+				if (!background) hydratedSession.current = id
 			},
 		})
 	const api = facade.current.api
 	useStatusMarksSetting(api)
+	const marksOn = useStatusMarks()
 	useOverviewSetting(api)
 	const hiddenProjects = useArchivedProjects()
 	const [projectsLoaded, setProjectsLoaded] = useState(false)
@@ -1717,6 +1733,19 @@ export function App({
 	)
 	const archived = useArchivedConversations(api, archivedProjects, archiveView)
 	const removeArchiveRow = archived.remove
+	const refreshArchive = archived.refresh
+	// An approval about a conversation carries its id; the card says its title.
+	const approvalNames = useMemo(
+		() =>
+			new Map([
+				...(archived.load.status === 'ready' ? archived.load.rows : []).map(
+					(item) => [item.id, item.title] as const,
+				),
+				...conversations.map((item) => [item.id, item.title] as const),
+				...palNames,
+			]),
+		[archived.load, conversations, palNames],
+	)
 	const renameTrigger = useRef<HTMLElement | null>(null)
 	const announce = useCallback((text: string) => void notify(text), [])
 	const [git, setGit] = useState<{ projectId: string; value: ProjectGitView | null }>()
@@ -2367,8 +2396,8 @@ export function App({
 	}, [earlier.pages, outputs, thread.turns])
 	// The conversation's browser pages; a page a turn writes is opened in them by the effect below.
 	const showTabRef = useRef<(tabId: string) => void>(() => undefined)
-	const addImageRef = useRef<(conversation: string, image: AttachmentInput) => void>(
-		() => undefined,
+	const addImageRef = useRef<(conversation: string, image: AttachmentInput) => Promise<void>>(
+		async () => undefined,
 	)
 	const browserPane = useBrowserPane(
 		api,
@@ -2521,6 +2550,25 @@ export function App({
 	const closedPaneInTurn = useRef(false)
 	const openPaneRef = useRef<(kind: GridKind) => void>(() => undefined)
 	const showAskedRef = useRef<(kind: GridKind) => void>(() => undefined)
+	/** Passwords running commands are waiting for; the card belongs to the conversation on screen. */
+	const secrets = useSecretPrompts(api.answerSecret, sessionId || undefined, api.secretPrompts)
+	const hearSecret = secrets.hear
+	/** Shows what a reply asked to have shown beside its conversation. */
+	const openBesideRef = useRef<(target: OpenBesideTarget) => void>(() => undefined)
+	/** What a reply asked to have shown while another conversation was on screen. */
+	const openBesideWaiting = useRef(new Map<string, OpenBesideTarget[]>())
+	// The conversations this window has had on screen or started: with the tab strip hidden, one
+	// gone from is no longer among its tabs.
+	const seenHere = useRef(new Set<string>())
+	useEffect(() => {
+		if (sessionId) seenHere.current.add(sessionId)
+	}, [sessionId])
+	useEffect(() => {
+		const targets = sessionId ? openBesideWaiting.current.get(sessionId) : undefined
+		if (!targets || historyPending) return
+		openBesideWaiting.current.delete(sessionId)
+		for (const target of targets) openBesideRef.current(target)
+	}, [sessionId, historyPending])
 	// True when the file did open.
 	const openUnaskedRef = useRef<(file: OutputFile) => boolean>(() => false)
 	useEffect(() => {
@@ -2644,6 +2692,13 @@ export function App({
 		},
 		[api, sessionId, workAt.folder, conversationFiles, announce, openOutputBeside, openProjectFile],
 	)
+	openBesideRef.current = (target) => {
+		if ('file' in target) openLinkedFile(target.file, target.line)
+		else if ('changes' in target) {
+			showConversationChanges()
+			showAskedRef.current('changes')
+		} else showAskedRef.current('terminal')
+	}
 	const openLinkedRef = useRef(openLinkedFile)
 	openLinkedRef.current = openLinkedFile
 	const openFromLink = useCallback(
@@ -3555,7 +3610,20 @@ export function App({
 		(failure) => showError(failure, 'attach the file'),
 		api,
 	)
-	addImageRef.current = (conversation, image) => void attached.addTo(conversation, [image])
+	// A picture of something the person pointed at on a page puts the cursor back in the message.
+	// It rejects when the message did not take the picture, so what the person drew is kept.
+	addImageRef.current = async (conversation, image) => {
+		// Conversations side by side each hear of every picture; the one that holds it takes it.
+		if (!group.tabs.includes(conversation) && !createdSessions.current.has(conversation)) return
+		const known = new Set(attached.get(conversation).map((file) => file.id))
+		await attached.addTo(conversation, [image]).catch((failure) => {
+			showError(failure, 'attach the file')
+			throw failure
+		})
+		if (!attached.get(conversation).some((file) => !known.has(file.id)))
+			throw new Error('The picture wasn’t added because this message is full.')
+		if (image.context && conversation === activeSession.current) input.current?.focus()
+	}
 	// Counts the times this project's connection came back after it was down, so a read that failed
 	// once is asked once more then (and not on a timer).
 	const [reconnects, setReconnects] = useState(0)
@@ -4074,8 +4142,27 @@ export function App({
 			if ('reuse' in choice) setTerminalShown(choice.reuse)
 		}
 	}
-	const togglePaneRef = useRef(togglePaneKind)
-	togglePaneRef.current = togglePaneKind
+	// From a key or the View menu, Changes opens as its header button opens it.
+	const togglePaneByName = (kind: PaneKind) =>
+		kind === 'session' && openedAgent
+			? setAgentPane(undefined)
+			: togglePaneKind(
+					kind,
+					kind === 'changes' && totals.files > 0 ? showConversationChanges : undefined,
+				)
+	const togglePaneRef = useRef(togglePaneByName)
+	togglePaneRef.current = togglePaneByName
+	/** Closes the panel in front, as its own close button would. */
+	const closeFrontPane = () => {
+		const host = paneRoot.current
+		if (!host || !headerActionsVisibleRef.current) return false
+		const kind = frontPane(host, document.activeElement)
+		if (!kind) return false
+		togglePaneRef.current(kind)
+		return true
+	}
+	const closeFrontPaneRef = useRef(closeFrontPane)
+	closeFrontPaneRef.current = closeFrontPane
 	// The pane never sits empty: shown with no terminal of this project, it starts a shell at once, in
 	// whatever way it was opened (a button, a shortcut, a restored layout, a project that became ready
 	// after the press). One try per project; after a failed start, "+" in the pane's tab strip tries again.
@@ -4665,7 +4752,10 @@ export function App({
 			}
 			if (event.kind === 'show-conversation') {
 				// Acted on by the effect below, which waits for the list and the window when it must.
-				setNoticeConversation(event.sessionId)
+				// In a split window the focused pane takes it, and the pane that has it as a tab, so
+				// that it is brought out there; the others are left as they are.
+				if (context.current.focused || context.current.group.tabs.includes(event.sessionId))
+					setNoticeConversation(event.sessionId)
 				return
 			}
 			if (event.kind === 'scheduled-run-notice') {
@@ -4726,6 +4816,8 @@ export function App({
 			}
 			if (event.kind === 'conversation-removed') {
 				const id = event.sessionId
+				// One archived by asking is not in the Archived list until that is read again.
+				if (event.archived) refreshArchive()
 				if (!event.archived) {
 					removeArchiveRow(id)
 					setArchivedPreview((current) => (current?.view.id === id ? undefined : current))
@@ -4738,6 +4830,7 @@ export function App({
 					conversations: new Set(removedConversations.current),
 				})
 				loadedHistory.current.delete(id)
+				openBesideWaiting.current.delete(id)
 				warmSessions.current.forget(id)
 				createdSessions.current.delete(id)
 				draftEditRevisions.current.delete(id)
@@ -4762,8 +4855,29 @@ export function App({
 				}
 				return
 			}
+			if (event.kind === 'secret-prompt' || event.kind === 'secret-closed') {
+				hearSecret(event)
+				return
+			}
 			if (event.kind === 'conversation-restored') {
 				unblockRestoredConversation(event.sessionId)
+				removeArchiveRow(event.sessionId)
+				setArchivedPreview((current) =>
+					current?.view.id === event.sessionId ? undefined : current,
+				)
+				return
+			}
+			if (event.kind === 'open-beside') {
+				// Beside the conversation that asked: at once on screen, else when it is next shown.
+				if (event.sessionId === activeSession.current) openBesideRef.current(event.target)
+				else
+					keepOpenBeside(
+						openBesideWaiting.current,
+						event.sessionId,
+						event.target,
+						context.current.group.tabs.includes(event.sessionId) ||
+							seenHere.current.has(event.sessionId),
+					)
 				return
 			}
 			if (event.kind === 'conversation-updated') {
@@ -4880,8 +4994,13 @@ export function App({
 				)
 				return
 			}
-			// The unread store listens for its own event; nothing here belongs to a conversation.
-			if (event.kind === 'unread') return
+			// The unread store and the pull request marks listen for their own events.
+			if (
+				event.kind === 'unread' ||
+				event.kind === 'pull-requests' ||
+				event.kind === 'sidebar-arrangement'
+			)
+				return
 			// Settings listens for this one itself. Which files may be listed is one of the settings.
 			if (event.kind === 'config-file-changed') return forgetListing()
 			// What the providers say about the account: held in memory for the popover and the ring.
@@ -5056,10 +5175,12 @@ export function App({
 				)
 		})
 	}, [
+		hearSecret,
+		unblockRestoredConversation,
 		removeArchiveRow,
+		refreshArchive,
 		updateProject,
 		upsertConversation,
-		unblockRestoredConversation,
 		attached.reload,
 		api,
 		invalidateComputerInput,
@@ -6077,7 +6198,10 @@ export function App({
 		},
 		[abandonTabRestore, adoptPicked, api],
 	)
+	const newProjectOpenRef = useRef(newProjectOpen)
+	newProjectOpenRef.current = newProjectOpen
 	const createBox = useRef<PickedBox>(undefined)
+	const newProjectFolder = useRef<() => void>(undefined)
 	const openNewProject = useCallback(() => {
 		createBox.current = undefined
 		setNewProjectOpen(true)
@@ -7316,6 +7440,8 @@ export function App({
 			return
 		}
 		for (const moved of result.moved) upsertConversation(moved.view)
+		// The moved conversation has a new id; its place in a section or among the pinned goes along.
+		for (const moved of result.moved) replaceArrangedConversation(moved.from, moved.view.id)
 		const place = placeName(target)
 		notify(moveResultText(result, place), {
 			tone: result.failed.length ? 'warning' : 'success',
@@ -7496,6 +7622,8 @@ export function App({
 		switch (id) {
 			case 'rename':
 				if (!api.renameConversation) return
+				// The name is typed into the sidebar's row; a dialog asks only when no row is on screen.
+				if (startRowRename(view.id, trigger)) return
 				renameTrigger.current = trigger
 				setRenamingConversation(view)
 				return
@@ -7610,6 +7738,21 @@ export function App({
 				? archiveConversationNow(view, trigger)
 				: runConversationAction(id, view, trigger)
 		},
+		rename: api.renameConversation
+			? (view, title) =>
+					new Promise<boolean>((saved) => {
+						void act(async () => {
+							try {
+								const next = await api.renameConversation?.(view.id, title)
+								if (next) upsertConversation(next)
+								saved(true)
+							} catch (failure) {
+								saved(false)
+								throw failure
+							}
+						})
+					})
+			: undefined,
 		archive: api.removeConversation
 			? (view, trigger) => {
 					if (isListed(view)) return archiveConversationNow(view, trigger)
@@ -8213,7 +8356,6 @@ export function App({
 	// What a person can see of a conversation here, for the notices about ones they cannot.
 	const chatCovered =
 		paneHidesChat ||
-		newProjectOpen ||
 		palsPage ||
 		Boolean(activeTerminal) ||
 		railSection === 'customize' ||
@@ -8222,7 +8364,7 @@ export function App({
 		(computerPage &&
 			(computerChat === 'hidden' || (computerChat === 'floating' && floatingChatMinimized)))
 	useReportInView(api, group.id, !chatCovered && sessionId ? sessionId : null)
-	useWindowCover(api, settingsOpen)
+	useWindowCover(api, settingsOpen || newProjectOpen)
 	const conversationsInView = useConversationsInView()
 	const sidebarShown = mobile ? sideOpen : !sideCollapsed
 	// With the sidebar away no row can show its mark, so the button that brings it back does.
@@ -9011,6 +9153,10 @@ export function App({
 		if (command === 'open-shortcuts') return setShortcutsOpen(true)
 		if (command === 'toggle-sidebar') return toggleSidebar()
 		closeSettings()
+		if (command === 'search') return openCommands()
+		if (command === 'close-pane') return closeFrontPane()
+		if (command.startsWith('toggle-pane-'))
+			return togglePaneRef.current(command.slice('toggle-pane-'.length) as PaneKind)
 		// A half-filled New project form stays until a folder is chosen; a cancelled chooser loses nothing.
 		if (command === 'add-folder') return void act(openProject)
 		closeNewProject()
@@ -9864,6 +10010,10 @@ export function App({
 		given?: string,
 		/** The words are about this folder's own state, so no worktree is made for them. */
 		inFolder = false,
+		/** Called once nothing here will turn the message away. */
+		accepted?: () => void,
+		/** A card holds the `given` words and offers them again if they are not taken. */
+		keptByCard = false,
 	) => {
 		if (context.current.frozen) return
 		const worktree = inFolder ? {} : worktreeOption
@@ -10017,6 +10167,8 @@ export function App({
 				providerVia: activeProviders.available.find((item) => item.id === choice.provider)?.via,
 			})
 		) {
+			// Only the box's own words can wait there: a card keeps its answer and is pressed again.
+			if (!ownWords) return
 			setDroppedHold(undefined)
 			setHeldSend({
 				owner: draftOwner,
@@ -10064,6 +10216,7 @@ export function App({
 			...(pastedRanges.length ? { pasted: pastedRanges } : {}),
 			...(replaces ? { replaces } : {}),
 		}
+		accepted?.()
 		const originalSettings = savedSettings.get(owner)
 		setHeldSend(undefined)
 		setDroppedHold(undefined)
@@ -10320,6 +10473,11 @@ export function App({
 			if (arrived(echo, threadsRef.current[target])) {
 				// The conversation has it: its own copy stands, and nothing is still on its way.
 				attached.consume(target, attachmentIds)
+				dropOutgoing(echo.id)
+				throw failure
+			}
+			// The card has these words again: in the box too they would be sent twice.
+			if (keptByCard && !stopped()) {
 				dropOutgoing(echo.id)
 				throw failure
 			}
@@ -10844,6 +11002,7 @@ export function App({
 			(pending) => {
 				if (!pending || !mounted.current) return
 				if (pending.commands) menuQueue.current.push(...pending.commands)
+				if (pending.conversation) setNoticeConversation(pending.conversation)
 				if (pending.settings) settingsAsked.current = pending.settings
 				if (pending.commands || pending.settings) setMenuRequests((count) => count + 1)
 				quickQueue.current.push(
@@ -11342,6 +11501,39 @@ export function App({
 		}
 	}
 
+	/** A suggested task in a conversation of its own, started without leaving this one. */
+	const startTaskElsewhere = async (from: ProjectView, prompt: string, worktree: boolean) => {
+		let place = from
+		if (place.isChat && api.openChat) {
+			place = await api.openChat()
+			updateProject(place)
+		}
+		const view = await api.newConversation(place.id, {
+			background: true,
+			...(worktree ? { worktree: {} } : {}),
+		})
+		// What its reply asks to open beside itself waits here for the person to go to it.
+		seenHere.current.add(view.id)
+		setConversations((all) => [view, ...all.filter((item) => item.id !== view.id)])
+		setThreads((all) => ({ ...all, [view.id]: emptyThread() }))
+		// Full access was chosen for this conversation; the new one is asked anew.
+		const mode = settings.permissionMode && currentReviewMode(settings.permissionMode)
+		const options = {
+			...settings,
+			permissionMode: mode === 'bypass' ? undefined : mode,
+			effort: effortToSend(capabilities, settings.effort),
+		}
+		const route = { ...choice }
+		const autoNow = autoRouting.active
+		await savedSettings.save(view.id, keepAuto({ choice: route, options }))
+		await savedSettings.applyModel(view.id, () => applyRoute(view.id, route, autoNow))
+		await api.send(view.id, prompt, {
+			...options,
+			attachmentIds: [],
+			submissionId: crypto.randomUUID(),
+		})
+	}
+
 	/**
 	 * Opens the thread the person just started beside the chat, once, and only where that takes
 	 * nothing from what they are doing or reading. Otherwise it is forgotten: its card opens it.
@@ -11740,14 +11932,18 @@ export function App({
 	runTabChordRef.current = runTabChord
 	useEffect(() => {
 		if (!noticeConversation) return
+		// Lists still on their way are waited for, as a tray row chosen with no window arrives first.
+		void catalogueEpoch
 		const action = noticeClickAction(noticeConversation, {
 			conversations,
-			loaded: projectsLoaded,
+			loaded: projectsLoaded && catalogueReady && catalogueOwner.current?.projects === projects,
 			frozen,
 		})
 		if (action.kind === 'wait') return
 		setNoticeConversation(null)
 		if (action.kind === 'open') {
+			// Settings would cover the conversation that was asked for.
+			setSettingsOpen(false)
 			openConversationRef.current(action.view)
 			setRevealConversation(noticeConversation)
 			return
@@ -11784,6 +11980,9 @@ export function App({
 		noticeConversation,
 		conversations,
 		projectsLoaded,
+		catalogueReady,
+		catalogueEpoch,
+		projects,
 		frozen,
 		loading,
 		act,
@@ -11865,7 +12064,7 @@ export function App({
 			if (closing && !replaceHold.current.held()) return
 			if (event.defaultPrevented || forwardedEscape(event)) return
 			// The dialog owns the keyboard while it is open: nothing behind it reacts.
-			if (settingsOpenRef.current) return
+			if (settingsOpenRef.current || newProjectOpenRef.current) return
 			const target = event.target instanceof HTMLElement ? event.target : undefined
 			const typing = target?.isContentEditable || target?.matches('input, textarea, select')
 			const terminalInput = target?.classList.contains('xterm-helper-textarea')
@@ -11937,9 +12136,21 @@ export function App({
 				return
 			}
 			const pane = acceptsWindowChord ? paneChord(event, macPlatform, commandShortcuts) : undefined
-			if (pane && headerActionsVisibleRef.current) {
+			// The same keys chosen for dictation stay dictation's in the message box.
+			if (
+				pane &&
+				headerActionsVisibleRef.current &&
+				!(
+					dictationPressed(dictationChoice, event, macPlatform) &&
+					target?.closest('.composer-input')
+				)
+			) {
 				event.preventDefault()
 				togglePaneRef.current(pane)
+				return
+			}
+			if (acceptsWindowChord && pressed('close-pane') && closeFrontPaneRef.current()) {
+				event.preventDefault()
 				return
 			}
 			if (pressed('toggle-git-blame')) {
@@ -12113,6 +12324,7 @@ export function App({
 		runPaneFocus,
 		commandShortcuts,
 		toggleSidebar,
+		dictationChoice,
 		pendingEditing,
 	])
 	const paletteKeys = (id: CommandId) => commandHint(id, macPlatform, commandShortcuts)?.split('+')
@@ -12131,21 +12343,13 @@ export function App({
 				.map((view) => [view.id, view] as const),
 		).values(),
 	].sort(compareConversationRecency)
-	// The box opens on the way back to work: what the person pinned, then what they used last.
-	const palettePinned = paletteConversations.filter((view) => view.pinned)
-	const paletteRecent = paletteConversations.filter((view) => !view.pinned)
-	const paletteRows = [
-		...palettePinned.map((view, index) => ({
-			view,
-			group: 'Pinned',
-			atRest: index < RECENT_PALETTE_CONVERSATIONS,
-		})),
-		...paletteRecent.map((view, index) => ({
-			view,
-			group: index < RECENT_PALETTE_CONVERSATIONS ? 'Recent' : 'Conversations',
-			atRest: index < RECENT_PALETTE_CONVERSATIONS,
-		})),
-	]
+	const paletteRows = paletteConversationRows(
+		paletteConversations,
+		// A scheduled run that waits is marked in search as it is in the sidebar.
+		withWaitingRuns(threads, schedule.jobs?.jobs),
+		unreadConversations,
+		RECENT_PALETTE_CONVERSATIONS,
+	)
 	/** "Sep 3", with the year once it is not this one. */
 	const dayOf = (updatedAt: string) => {
 		const changed = Date.parse(updatedAt)
@@ -12384,13 +12588,19 @@ export function App({
 				}
 			: null
 	const commandItems: CommandPaletteItem[] = [
-		...paletteRows.map(({ view, group, atRest }) => {
+		...paletteRows.map(({ view, group, atRest, glyph }) => {
 			const owner = projects.find((item) => item.id === view.projectId)
 			return {
 				id: `conversation:${view.id}`,
 				label: view.title,
 				group,
 				atRest,
+				...(marksOn && glyph.kind !== 'idle'
+					? {
+							icon: <ConversationStatusMark glyph={glyph} />,
+							name: `${view.title}, ${glyph.label}`,
+						}
+					: {}),
 				meta: owner?.name,
 				day: dayOf(view.updatedAt),
 				keywords: [owner?.name ?? '', view.id],
@@ -12981,6 +13191,51 @@ export function App({
 	const boxNotice = runNotice ?? (replacedNotice && replacedShown ? replacedNotice : undefined)
 	const anotherModel = usableProviders(activeProviders).length > 0
 	/** Above the box, where the model is chosen; the error card's own sign-in speaks first. */
+	const asideCard = useAsideQuestionCard({
+		sessionId: cliSurface ? undefined : sessionId,
+		thread,
+		waiting: outgoing,
+		onSend: (message) => act(() => send('current', message, false, undefined, true)),
+	})
+	const taskCard = useTaskSuggestionCard({
+		sessionId: cliSurface ? undefined : sessionId,
+		thread,
+		api,
+		worktreeProject:
+			project?.worktrees && project.trusted && !project.isChat && api.restoreWorktree
+				? project.id
+				: undefined,
+		moves: gitMoves,
+		onStart: async (task, how) => {
+			let started = false
+			await act(async () => {
+				if (context.current.frozen || loading || restoringTabs || !sessionId)
+					throw new Error('This conversation is not ready yet. Try again in a moment.')
+				if (!project?.trusted || project.status !== 'ready')
+					throw new Error('This project is not ready. Open it again, then start the task.')
+				if (!choice.provider || !providerReady)
+					throw new Error('No model is connected. Connect one, then start the task.')
+				if (how === 'here') {
+					let taken = false
+					await send(
+						'current',
+						task.prompt,
+						false,
+						() => {
+							taken = true
+						},
+						true,
+					)
+					// Only now: a send that failed threw, and one stopped before it left is offered again.
+					started = taken
+					return
+				}
+				await startTaskElsewhere(project, task.prompt, how === 'worktree')
+				started = true
+			})
+			return started
+		},
+	})
 	const modelNotice = boxNotice && !accountCard && (
 		<ModelReplacedNotice
 			text={boxNotice.text}
@@ -13458,6 +13713,30 @@ export function App({
 				/>
 			</div>
 		) : null
+	// The View menu lists the panels this pane's header offers now.
+	const menuPanes: PaneMenuState = {}
+	if (headerActionsVisible && conversation && !pageOpen && !loading && !frozen) {
+		const started = startedConversation
+		for (const kind of MENU_PANES) {
+			const offered = started
+				? kind !== 'tasks' || showTasksButton(visibleJobs.length, paneOpen.tasks)
+				: paneAvailableBeforeStart(kind)
+			const blocked =
+				(kind === 'files' && !filesEnabled) ||
+				(kind === 'terminal' && (makingHere || !(terminalReady || stripTerminals.length > 0)))
+			if (offered && !blocked) menuPanes[kind] = paneOpen[kind]
+		}
+		// A subagent's panel is the details panel too: it is on screen and can be closed.
+		if (openedAgent) menuPanes.session = true
+	}
+	usePaneMenuState(api, focused, menuPanes, (kind) => {
+		const host = paneRoot.current
+		if (!host || kind === 'session' || !hasPane(paneLayout, kind)) return false
+		// As `togglePaneKind` reads it: such a panel is brought up by its command, not closed.
+		if (host.dataset.paneMode === 'overlay') return host.dataset.paneFront !== kind
+		if (!paneLayout.sessionWanted || !detailsOpen || host.clientWidth <= 0) return false
+		return fitPanes(paneLayout, host.clientWidth, host.clientHeight).yielded === true
+	})
 	// An engine that says it needs an account is remembered as signed out, so Settings > Updates can
 	// say so. It is forgotten only on proof: a finished reply from a conversation on that engine.
 	const signInEngine = signInHelpForConversation(
@@ -13770,8 +14049,19 @@ export function App({
 									const landed = landedConnecting.current
 									if (landed?.id === target.id) landed.held = undefined
 									setFolderAccess(undefined)
-									if (chooseAgain) void act(() => openProject(source))
+									if (!chooseAgain) return
+									// Asked for the New project form's folder: the form stays and takes the other one.
+									if (newProjectOpenRef.current && folderAccess.pending)
+										newProjectFolder.current?.()
+									else void act(() => openProject(source))
 								}
+								// Over the New project form the focus goes back into it, not to what it covers.
+								const accessReturnFocus = () =>
+									document.querySelector<HTMLElement>(
+										newProjectOpenRef.current && folderAccess.pending
+											? '.new-project-dialog .new-project-add'
+											: '.welcome .primary',
+									)
 								// Trusting a pending folder adds it: the row appears at once, the engine starts behind it.
 								const trustPending = async (proof: string | undefined) => {
 									if (!proof || !api.trustFolder)
@@ -13817,7 +14107,7 @@ export function App({
 												// A drive or system folder offers "Choose another folder".
 												cancelAccess(chooseAgain)
 											}}
-											returnFocus={() => document.querySelector<HTMLElement>('.welcome .primary')}
+											returnFocus={accessReturnFocus}
 										/>
 									)
 								}
@@ -13836,7 +14126,7 @@ export function App({
 												: undefined
 										}
 										onClose={() => cancelAccess()}
-										returnFocus={() => document.querySelector<HTMLElement>('.welcome .primary')}
+										returnFocus={accessReturnFocus}
 										onCancel={() => cancelAccess(Boolean(folderAccess.broad))}
 										onConfirm={async () => {
 											// Confirming a known folder is consent the renderer captured: the person
@@ -14484,17 +14774,13 @@ export function App({
 				data-computer-chat={computerPage ? chatMotion.renderedLayout : undefined}
 				data-chat-minimized={computerPage && floatingChatMinimized}
 				data-page={
-					newProjectOpen
-						? 'new-project'
-						: railSection === 'customize' ||
-								railSection === 'scheduled' ||
-								railSection === 'projects'
-							? railSection
-							: palsPage
-								? 'pals'
-								: computerPage
-									? 'computer'
-									: 'chat'
+					railSection === 'customize' || railSection === 'scheduled' || railSection === 'projects'
+						? railSection
+						: palsPage
+							? 'pals'
+							: computerPage
+								? 'computer'
+								: 'chat'
 				}
 			>
 				<WorkspacePageHeader
@@ -14788,6 +15074,8 @@ export function App({
 						filter={pluginFilter}
 						onFilterChange={setPluginFilter}
 						scope={pluginsKey}
+						working={thread.running}
+						{...(sessionWork.state === 'known' ? { backgroundJobs: sessionWork.runningCount } : {})}
 						view={pluginStates[pluginsKey]?.value}
 						loading={pluginStates[pluginsKey]?.loading ?? false}
 						disabled={!project?.trusted || project.status !== 'ready'}
@@ -14809,7 +15097,7 @@ export function App({
 						}}
 					/>
 				)}
-				{railSection === 'projects' && !newProjectOpen && (
+				{railSection === 'projects' && (
 					<ProjectsPage
 						projects={projects.filter((item) => !item.palId && !item.isChat)}
 						conversations={conversations}
@@ -14818,7 +15106,6 @@ export function App({
 						now={Date.now()}
 						onOpen={(id) => void act(() => selectProject(id))}
 						onCreate={openNewProject}
-						onPin={api.setProjectPinned ? requestProjectPin : undefined}
 						onLocate={
 							api.locateProject ? (value) => void act(() => locateProject(value)) : undefined
 						}
@@ -14871,6 +15158,7 @@ export function App({
 						onCreate={submitNewProject}
 						onCancel={closeNewProject}
 						pickFolder={api.pickProjectFolder}
+						anotherFolder={newProjectFolder}
 					/>
 				)}
 				{palsPage && (
@@ -15194,6 +15482,7 @@ export function App({
 							</header>
 						)}
 						<div className="conversation-lane">
+							{taskCard}
 							{historyPending &&
 								(historyDisplay?.refreshing ? (
 									<output className="conversation-loading" aria-live="polite">
@@ -15595,7 +15884,7 @@ export function App({
 								draftDisabled={composerDraftDisabled}
 								inputRef={input}
 								permissions={shownPermissions}
-								palNames={palNames}
+								palNames={approvalNames}
 								palRunning={palRunning}
 								threadsToo={overviewHere}
 								onOpenThread={(child, label) => {
@@ -15843,7 +16132,9 @@ export function App({
 									recording.review ||
 									computerSetup ||
 									scheduledDock ||
-									editBar ? (
+									editBar ||
+									asideCard ||
+									secrets.card ? (
 										<>
 											{modelNotice}
 											{makingHere && <WorktreeMaking />}
@@ -15872,6 +16163,8 @@ export function App({
 											{editBar}
 											{scheduledDock}
 											{computerSetup}
+											{asideCard}
+											{secrets.card}
 											{subagentChip}
 											{recording.review ? (
 												<RecordingReview
@@ -16034,9 +16327,9 @@ export function App({
 								scene={
 									desktopSettings.settings?.homeScene ?? seed?.settings.homeScene ?? bootHomeScene()
 								}
-								shown={emptyStage && !pageOpen && !palsPage && !computerPage && !newProjectOpen}
+								shown={emptyStage && !pageOpen && !palsPage && !computerPage}
 								held={!focused || frozen}
-								covered={settingsOpen || paneHidesChat}
+								covered={settingsOpen || newProjectOpen || paneHidesChat}
 							/>
 							{speech.error && (
 								<p className="inline-error" role="alert">

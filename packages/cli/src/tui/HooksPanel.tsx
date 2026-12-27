@@ -3,10 +3,11 @@
 import { Box, Text, useWindowSize } from 'ink'
 
 import type { HookRow } from '../config/hooks-report.js'
-import { type HooksListState, hookFixed, hookMark } from './hooks-flow.js'
+import { type HooksListState, hookFixed, hookMark, waitingEntry } from './hooks-flow.js'
 import { fitHints } from './key-hints.js'
 import { selectionWindow } from './selection-window.js'
 import { truncateChoiceText } from './terminal-choice-text.js'
+import { terminalDisplayText } from './terminal-display.js'
 import { theme } from './theme.js'
 
 /** The most lines the chosen hook's command takes. */
@@ -42,6 +43,8 @@ export function HooksPanel({ state, columns }: { state: HooksListState; columns:
 	const terminal = useWindowSize()
 	const width = Math.max(1, columns - 4)
 	const row = state.rows[state.selected]
+	// One that waits for a yes shows all of what it runs, and can be reviewed.
+	const waiting = waitingEntry(state, row)
 	const detail = row ? detailOf(row) : []
 	const notes =
 		state.notes.length > NOTE_ROWS
@@ -85,7 +88,9 @@ export function HooksPanel({ state, columns }: { state: HooksListState; columns:
 					<Text key={`${name}-${value}`} color={theme.text.secondary}>
 						{/* The command is what the person decides about: it is shown whole. */}
 						{name === 'Command'
-							? `${name}: ${truncateChoiceText(value, width * COMMAND_ROWS)}`
+							? waiting
+								? `${name}: ${terminalDisplayText(waiting.runs)}`
+								: `${name}: ${truncateChoiceText(value, width * COMMAND_ROWS)}`
 							: truncateChoiceText(name ? `${name}: ${value}` : value, width)}
 					</Text>
 				))}
@@ -105,7 +110,9 @@ export function HooksPanel({ state, columns }: { state: HooksListState; columns:
 					{truncateChoiceText(
 						fitHints(
 							[
-								{ text: 'space/enter toggle', rank: 4 },
+								...(waiting
+									? [{ text: 't review', rank: 4 }]
+									: [{ text: 'space/enter toggle', rank: 4 }]),
 								{ text: '↑↓ select', rank: 1 },
 								{ text: 'esc close', rank: 5 },
 							],

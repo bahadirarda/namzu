@@ -46,6 +46,8 @@ export interface CurationRuntimeDeps {
 	readonly clearTimer: (handle: unknown) => void
 	/** The newest turn: whose ledger counts the model's tokens. Undefined before the first turn. */
 	readonly turn: () => { readonly sessionId: SessionId; readonly turnId: TurnId } | undefined
+	/** Whether memories may be written right now. Claims wait in the inbox while they may not. */
+	readonly enabled?: () => boolean
 	/** Whether a small model could be asked at all. Without one the drain needs no turn. */
 	readonly hasSideModel: () => boolean
 	/** Whether the person is using the terminal right now. Read at fire time; defaults to not. */
@@ -174,6 +176,7 @@ export class CurationRuntime {
 	/** Empty the inbox once. Never rejects. */
 	async drain(reason: DrainReason, signal?: AbortSignal): Promise<DrainResult | undefined> {
 		const { inbox, curator } = this.#deps
+		if (this.#deps.enabled?.() === false) return undefined
 		// The closing drain is the one that must not wait for a turn.
 		if (this.#turnRunning && reason !== 'dispose') {
 			this.#deferred = true

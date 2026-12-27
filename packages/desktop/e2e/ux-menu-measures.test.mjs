@@ -262,7 +262,8 @@ for (const [width, height] of SIZES) {
 				near(separator.below, 4, `${label("project")}: 4 below the separator`);
 				near(separator.inset, 10, `${label("project")}: the separator is inset 10`);
 				// A highlighted row (the pointer is over it) carries an 8 percent fill.
-				await w.page.locator(".conversation-actions-item").nth(1).hover();
+				// Not the second row: it is "Move to section", whose own menu would take the Escape below.
+				await w.page.locator(".conversation-actions-item").nth(2).hover();
 				await expect(w.page.locator(".conversation-actions-item[data-highlighted]")).toHaveCount(1, { timeout: T });
 				await settled(w);
 				const fill = await w.page.evaluate(() => {

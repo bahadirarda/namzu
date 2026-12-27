@@ -87,7 +87,18 @@ export async function prepareAttachments(
 				name: file.name,
 				bytes: picked ? file.bytes : new Uint8Array(await file.arrayBuffer()),
 			}
-			const upload = mediaType ? await shrunk(file, whole, picked, mediaType) : whole
+			// What a picture from a page carries stays with it through the re-encoding.
+			const carried =
+				picked && mediaType
+					? {
+							...(file.notes ? { notes: file.notes } : {}),
+							...(file.context ? { context: file.context } : {}),
+						}
+					: {}
+			const upload = {
+				...(mediaType ? await shrunk(file, whole, picked, mediaType) : whole),
+				...carried,
+			}
 			// A picture kept as it came that the engine would refuse: say so here, in the same words.
 			const tooBig = mediaType
 				? attachmentSizeError(file.name, upload.bytes.byteLength, true)

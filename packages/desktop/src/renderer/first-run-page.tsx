@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { DesktopApi } from '../shared/protocol.js'
 import { productName as readProductName } from './brand.js'
-import { ExtrasBand } from './first-run-extras.js'
 import { computerLine, startEnabled } from './first-run-model.js'
 import { ModelsBand } from './first-run-models.js'
 import { ProjectsBand } from './first-run-projects.js'
@@ -11,7 +10,7 @@ import { useProviderConnections } from './use-provider-connections.js'
 import './first-run.css'
 
 /**
- * The first thing a new profile sees: one page with the models, the projects and a few extras.
+ * The first thing a new profile sees: one page with the models and the projects.
  * Start needs a model that is ready; Skip is always there and lands on the normal welcome. Nothing
  * on the page trusts a folder by itself.
  */
@@ -61,7 +60,6 @@ export function FirstRunPage({ api, onDone }: { api: DesktopApi; onDone: () => v
 					</p>
 					<ModelsBand connections={connections} productName={name} decision={decision.view} />
 					<ProjectsBand api={api} productName={name} onAdded={() => undefined} />
-					<ExtrasBand api={api} productName={name} />
 				</main>
 			</div>
 			<footer className="first-run-footer">

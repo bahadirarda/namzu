@@ -32,7 +32,7 @@ function startProxy(key) {
 	);
 }
 
-test("the proxy row says Needs its key, Found and Not found, and Check again looks again", { timeout: 240_000 }, async () => {
+test("the proxy row says Needs key, Connected and Not connected, and Check again looks again", { timeout: 240_000 }, async () => {
 	const key = "proxy-key-fixture-value";
 	let proxy = await startProxy(key);
 	let world;
@@ -53,23 +53,26 @@ test("the proxy row says Needs its key, Found and Not found, and Check again loo
 		if (shots) mkdirSync(shots, { recursive: true });
 
 		// A proxy that wants its key says so before any message is sent.
-		await expect(row.locator(".models-row-status")).toHaveText("Needs its key");
+		await expect(row.locator(".models-row-status")).toHaveText("Needs key");
 		await expect(row).toContainText("key you started it with");
 		await layout(world, row, "needs-key");
 
-		await row.getByRole("button", { name: `Add a proxy key for ${NAME}` }).click();
+		// The proxy is found, so the row's one control is its menu.
+		await row.getByRole("button", { name: `More options for ${NAME}`, exact: true }).click();
+		await page.getByRole("menuitem", { name: "Add proxy key", exact: true }).click();
 		const dialog = page.getByRole("dialog", { name: `Add a proxy key for ${NAME}` });
 		await dialog.getByLabel(`${NAME} proxy key`).fill(key);
 		await dialog.getByRole("button", { name: "Save key" }).click();
 		await expect(dialog).toBeHidden();
-		await expect(row.locator(".models-row-status")).toHaveText("Found on this computer");
+		await expect(row.locator(".models-row-status")).toHaveText("Connected");
 		await layout(world, row, "found");
 
 		// The proxy stops: nothing changes until the person asks again.
 		await proxy.close();
-		await expect(row.locator(".models-row-status")).toHaveText("Found on this computer");
-		await row.getByRole("button", { name: `Check again for ${NAME}` }).click();
-		await expect(row.locator(".models-row-status")).toHaveText("Not found");
+		await expect(row.locator(".models-row-status")).toHaveText("Connected");
+		await row.getByRole("button", { name: `More options for ${NAME}`, exact: true }).click();
+		await page.getByRole("menuitem", { name: "Check again", exact: true }).click();
+		await expect(row.locator(".models-row-status")).toHaveText("Not connected");
 		await expect(row).toContainText("Start it, then press Check again");
 		await layout(world, row, "not-found");
 		assert.deepEqual(world.faults, []);

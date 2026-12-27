@@ -1,5 +1,6 @@
-import { Box, Text, useInput } from 'ink'
+import { Box, Text } from 'ink'
 import { useState } from 'react'
+import { useInput } from './held-keys.js'
 
 import type { RecapTurn } from '../integrations/sessions/recap.js'
 import type { SideChatState } from '../integrations/sessions/side-question.js'

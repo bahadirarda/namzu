@@ -1,10 +1,12 @@
+import { Menu } from '@base-ui/react/menu'
 import { LoaderCircle } from 'lucide-react'
 import { useEffect, useId, useRef, useState } from 'react'
 import type { ProviderConnectionView } from '../shared/protocol.js'
 import { AddEndpointButton, CustomEndpoints, useCustomEndpoints } from './custom-endpoints.js'
+import { type MenuEntry, MenuPopup, MoreMenu } from './customize-parts.js'
+import { modelName } from './first-run-model.js'
 import {
 	MICROSOFT_SIGN_IN_NOTE,
-	REJECTED_KEY_STATUS,
 	connectedCount,
 	connectionSource,
 	connectionStatus,
@@ -16,6 +18,7 @@ import {
 	savedKeyIgnoredNote,
 	signInSourceNote,
 	signedOutWords,
+	stateWord,
 	storedInLine,
 	testOutcome,
 	unconnectedHint,
@@ -83,7 +86,11 @@ function ProviderRow({
 }: { row: ProviderConnectionView; connections: ProviderConnectionsControls }) {
 	const inputId = useId()
 	const input = useRef<HTMLInputElement>(null)
-	const opener = useRef<HTMLButtonElement>(null)
+	const opener = useRef<HTMLButtonElement | null>(null)
+	const actions = useRef<HTMLDivElement>(null)
+	// A sign-in asked for from the row's button or menu, and whether one is under way.
+	const [signingIn, setSigningIn] = useState(false)
+	const [signInPending, setSignInPending] = useState(false)
 	const [editing, setEditing] = useState(false)
 	const [draft, setDraft] = useState('')
 	const [problem, setProblem] = useState<string>()
@@ -95,9 +102,11 @@ function ProviderRow({
 	}>()
 	// A check showed the provider turns this key down: the row stops saying "Connected".
 	const [rejected, setRejected] = useState(false)
-	// Counts replaced sign-ins: what a check said about the one before is dropped.
+	// Counts replaced sign-ins and keys, and newer checks: what was said about the one before is dropped.
 	const replaced = useRef(0)
-	// Counts sign-outs: the sign-in control starts over, also after one that finished here.
+	// The row's one automatic check is spent.
+	const probed = useRef(false)
+	// Counts new starts: the sign-in control starts over, also after one that finished or failed here.
 	const [signOuts, setSignOuts] = useState(0)
 	const item = useRef<HTMLLIElement>(null)
 	const busy = connections.busy === row.id
@@ -110,6 +119,21 @@ function ProviderRow({
 	const noun = keyNoun(row)
 	const article = proxy ? 'a' : 'an'
 	const api = typeof window === 'undefined' ? undefined : window.namzu
+	// The one name a service goes by, here and on the first-run page.
+	const name = modelName(row)
+	const signIn =
+		row.canSignIn &&
+		api?.startProviderSignIn &&
+		api.providerSignInStatus &&
+		api.cancelProviderSignIn &&
+		api.completeProviderSignIn
+			? {
+					startProviderSignIn: api.startProviderSignIn,
+					providerSignInStatus: api.providerSignInStatus,
+					cancelProviderSignIn: api.cancelProviderSignIn,
+					completeProviderSignIn: api.completeProviderSignIn,
+				}
+			: undefined
 
 	// The row's own sign-in going away, from here or elsewhere, ends what the control says about the
 	// one before: it starts over.
@@ -119,6 +143,8 @@ function ProviderRow({
 		if (wasHeld.current && !held) {
 			replaced.current++
 			setSignOuts((count) => count + 1)
+			setSigningIn(false)
+			setSignInPending(false)
 			setRejected(false)
 			setOutcome((current) => (current?.signedOut ? current : undefined))
 		}
@@ -132,11 +158,13 @@ function ProviderRow({
 	}
 	const check = async () => {
 		setOutcome(undefined)
-		const asked = replaced.current
+		// Whatever an earlier check still has to say is about what was there before.
+		const asked = ++replaced.current
+		probed.current = true
 		const result = await connections.test(row.id)
 		if (result && asked === replaced.current) {
 			setRejected(result === 'rejected' && !proxy)
-			setOutcome(proxy ? proxyCheckOutcome(result) : testOutcome(result, row.label, row.how))
+			setOutcome(proxy ? proxyCheckOutcome(result) : testOutcome(result, name, row.how))
 			// The proxy row's status line is read from the list, so it is read again.
 			if (proxy) connections.reload()
 		}
@@ -154,6 +182,9 @@ function ProviderRow({
 		setProblem(undefined)
 		setOutcome(undefined)
 		setRejected(false)
+		// The new key is checked below, once.
+		replaced.current++
+		probed.current = true
 		const saved = await connections.save(row.id, key)
 		if (!saved) {
 			// The error line says why; the box stays so the person can paste again.
@@ -161,30 +192,161 @@ function ProviderRow({
 			return
 		}
 		close()
+		// The row's "Connect" may give way to its menu under the closing dialog.
+		keepFocus()
 		// The list reorders after a save; keep the changed row in view.
 		requestAnimationFrame(() => item.current?.scrollIntoView?.({ block: 'nearest' }))
 		await check()
+		keepFocus()
 	}
+	// A connected row is checked once as the list opens, without holding up anything else. Only what
+	// the person has to know is said: an accepted key, or a sign-in that cannot be checked, says nothing.
+	const probe = connections.probe
+	useEffect(() => {
+		// A sign-in that is refused says nothing about a key the person typed, so it is not asked here.
+		const bySignIn = row.how?.endsWith('-sign-in') ?? false
+		if (probed.current || !probe || !connected || proxy || !row.canSaveKey || bySignIn) return
+		probed.current = true
+		const before = replaced.current
+		void probe(row.id).then((result) => {
+			if (!result || result === 'ok' || result === 'unchecked') return
+			if (before !== replaced.current) return
+			setRejected(result === 'rejected')
+			setOutcome(testOutcome(result, name, row.how))
+		})
+	}, [probe, connected, proxy, row.canSaveKey, row.id, row.how, name])
+	// A key removed elsewhere takes what was said about it with it.
+	useEffect(() => {
+		if (!connected && !row.hasSavedKey) setRejected(false)
+	}, [connected, row.hasSavedKey])
+	// A key replaced elsewhere leaves the row looking as it did, so what was refused may be the key
+	// before it: a refused row is asked about again when a change is said.
+	const changes = connections.changes ?? 0
+	const seenChanges = useRef(changes)
+	useEffect(() => {
+		if (seenChanges.current === changes) return
+		seenChanges.current = changes
+		// A change this row is making itself is checked by what made it.
+		if (!rejected || !probe || busy || (!connected && !row.hasSavedKey)) return
+		const asked = ++replaced.current
+		void probe(row.id).then((result) => {
+			if (!result || asked !== replaced.current) return
+			setRejected(result === 'rejected')
+			setOutcome(
+				result === 'ok' || result === 'unchecked' || result === 'missing'
+					? undefined
+					: testOutcome(result, name, row.how),
+			)
+		})
+	}, [changes, rejected, probe, busy, connected, row.hasSavedKey, row.id, row.how, name])
+	// The row's button, or the menu button in its place: the one that stays when an entry is gone.
+	const rowButton = () => [...(actions.current?.querySelectorAll('button') ?? [])].at(-1) ?? null
+	// An entry that takes something away can take its own button with it: the focus stays on the row.
+	// It is looked at once the row is drawn again. Focus that was dropped is on the page or, inside a
+	// dialog, on something around the row; a menu that is closing is about to drop it.
+	const [focusAsked, setFocusAsked] = useState(0)
+	const keepFocus = () => setFocusAsked((count) => count + 1)
+	useEffect(() => {
+		if (!focusAsked) return
+		const at = document.activeElement
+		if (at && !at.contains(item.current) && !at.closest('[role="menu"][data-closed]')) return
+		const buttons = actions.current?.querySelectorAll('button')
+		buttons?.[buttons.length - 1]?.focus()
+	}, [focusAsked])
+	const startSignIn = () => {
+		setOutcome(undefined)
+		// A control left by an attempt that failed starts over.
+		setSignOuts((count) => count + 1)
+		setSigningIn(true)
+	}
+	const openKey = () => {
+		setOutcome(undefined)
+		// The row's button is what gets the focus back: the menu entry is gone by then.
+		opener.current = rowButton()
+		setEditing(true)
+	}
+	const kept = connected || row.hasSavedKey || microsoft || !!row.ownSignIn
+	const entries: MenuEntry[] = []
+	if (signIn && !microsoft)
+		entries.push({
+			label: proxy ? 'Sign in with Microsoft' : signedIn ? 'Sign in again' : 'Sign in',
+			disabled: anyBusy,
+			onSelect: startSignIn,
+		})
+	if (row.canSaveKey)
+		entries.push({
+			label: row.hasSavedKey ? 'Replace key' : proxy ? 'Add proxy key' : 'Add API key',
+			disabled: anyBusy,
+			onSelect: openKey,
+		})
+	if (proxy)
+		entries.push({
+			label: 'Check again',
+			disabled: connections.loading,
+			onSelect: () => {
+				setOutcome(undefined)
+				connections.reload()
+			},
+		})
+	// The check is a key's: a sign-in without one and a server on this computer have none.
+	else if (connected && row.canSaveKey)
+		entries.push({
+			label: 'Check again',
+			disabled: anyBusy,
+			onSelect: () => void check().then(keepFocus),
+		})
+	if (row.hasSavedKey)
+		entries.push({
+			label: 'Remove key',
+			danger: true,
+			disabled: anyBusy,
+			onSelect: () => {
+				replaced.current++
+				void connections.remove(row.id).then((removed) => {
+					if (removed) {
+						setRejected(false)
+						setOutcome({ text: 'The saved key was removed.', tone: 'quiet' })
+					}
+					keepFocus()
+				})
+			},
+		})
+	if (microsoft || row.ownSignIn)
+		entries.push({
+			label: 'Sign out',
+			danger: true,
+			disabled: anyBusy,
+			onSelect: () => {
+				setOutcome(undefined)
+				void connections.signOut(row.id).then((done) => {
+					if (done) setOutcome({ signedOut: true, tone: 'quiet' })
+					keepFocus()
+				})
+			},
+		})
+	const only = entries.length === 1 ? entries[0] : undefined
+	// The one way in is the sign-in under way: its own control is the row's button meanwhile.
+	const onlySignIn = !kept && signingIn && !!signIn && !row.canSaveKey
+	const state = stateWord(row, rejected)
 	return (
 		<li ref={item} className="models-row" data-state={rejected ? 'rejected' : row.state}>
 			<div className="models-row-main">
 				<div className="models-row-copy">
-					<h3 className="models-row-name">{row.label}</h3>
+					<h3 className="models-row-name">{name}</h3>
 					<p
 						className="models-row-status"
 						data-state={rejected ? 'rejected' : row.state}
-						title={connectionSource(row)}
+						title={connectionSource(row) ?? (connected ? connectionStatus(row) : undefined)}
 					>
-						{rejected
-							? REJECTED_KEY_STATUS
-							: signedIn && !row.fromWsl && !proxy
-								? 'Connected via sign-in'
-								: connectionStatus(row)}
+						{state}
 					</p>
+					{microsoft && <p className="models-row-help">Signed in as {row.account}</p>}
 					{((!row.canSignIn && (!row.canSaveKey || row.help)) ||
 						wslStoppedHint(row) ||
 						(proxy && !microsoft)) &&
-						unconnectedHint(row) && <p className="models-row-help">{unconnectedHint(row)}</p>}
+						unconnectedHint({ ...row, label: name }) && (
+							<p className="models-row-help">{unconnectedHint({ ...row, label: name })}</p>
+						)}
 					{microsoft && unconnectedHint(row) && (
 						<p className="models-row-help">{unconnectedHint(row)}</p>
 					)}
@@ -201,123 +363,64 @@ function ProviderRow({
 						<p className="models-row-help">{savedKeyIgnoredNote(row)}</p>
 					)}
 				</div>
-				<div className="models-row-actions">
-					{row.canSignIn &&
-						api?.startProviderSignIn &&
-						api.providerSignInStatus &&
-						api.cancelProviderSignIn &&
-						api.completeProviderSignIn && (
-							<ProviderSignIn
-								key={signOuts}
-								api={{
-									startProviderSignIn: api.startProviderSignIn,
-									providerSignInStatus: api.providerSignInStatus,
-									cancelProviderSignIn: api.cancelProviderSignIn,
-									completeProviderSignIn: api.completeProviderSignIn,
-								}}
-								provider={row.id}
-								label={row.label}
-								reload={connections.reload}
-								disabled={anyBusy}
-								// A sign-in can have ended while the row still counts it, and signing in
-								// again is also how to change accounts. Microsoft's row has Sign out instead.
-								connected={microsoft}
-								{...(proxy ? { signInLabel: 'Sign in with Microsoft', windowed: true } : {})}
-								again={signedIn && !proxy}
-								onStart={() => setOutcome(undefined)}
-								onConnected={() => {
-									replaced.current++
-									setRejected(false)
-									setOutcome(proxy ? undefined : { text: 'Signed in.', tone: 'good' })
-								}}
-							/>
-						)}
-					{proxy && (
-						<Button
-							size="sm"
-							variant="outline"
-							disabled={connections.loading}
-							aria-label={`Check again for ${row.label}`}
-							onClick={() => {
-								setOutcome(undefined)
-								connections.reload()
-							}}
-						>
-							{connections.loading ? (
-								<LoaderCircle
-									aria-hidden="true"
-									className="animate-spin motion-reduce:animate-none"
-								/>
-							) : null}
-							Check again
-						</Button>
-					)}
-					{connected && !proxy && (
-						<Button
-							size="sm"
-							variant="outline"
+				<div className="models-row-actions" ref={actions}>
+					{signingIn && signIn && (
+						<ProviderSignIn
+							key={signOuts}
+							api={signIn}
+							provider={row.id}
+							label={name}
+							reload={connections.reload}
 							disabled={anyBusy}
-							aria-label={`Check the connection to ${row.label}`}
-							onClick={() => void check()}
-						>
-							{busy && !editing ? (
-								<LoaderCircle
-									aria-hidden="true"
-									className="animate-spin motion-reduce:animate-none"
-								/>
-							) : null}
-							Check
-						</Button>
-					)}
-					{(microsoft || row.ownSignIn) && (
-						<Button
-							size="sm"
-							variant="outline"
-							disabled={anyBusy}
-							aria-label={`Sign out of ${row.label}`}
-							onClick={() => {
-								setOutcome(undefined)
-								void connections.signOut(row.id).then((done) => {
-									if (done) setOutcome({ signedOut: true, tone: 'quiet' })
-								})
+							connected={false}
+							autoStart
+							again={signedIn && !proxy}
+							{...(proxy ? { signInLabel: 'Sign in with Microsoft', windowed: true } : {})}
+							onStart={() => setOutcome(undefined)}
+							onState={(next) => {
+								setSignInPending(next === 'pending')
+								if (next !== 'cancelled') return
+								setSigningIn(false)
+								keepFocus()
 							}}
-						>
-							Sign out
-						</Button>
+							onConnected={() => {
+								replaced.current++
+								setSigningIn(false)
+								setRejected(false)
+								setOutcome(proxy ? undefined : { text: 'Signed in.', tone: 'good' })
+								keepFocus()
+							}}
+						/>
 					)}
-					{row.canSaveKey && (
+					{busy && !editing && (
+						<LoaderCircle
+							aria-label={`Working on ${name}`}
+							role="status"
+							className="animate-spin motion-reduce:animate-none"
+						/>
+					)}
+					{signInPending || onlySignIn || entries.length === 0 ? null : kept ? (
+						<MoreMenu label={`More options for ${name}`} items={entries} />
+					) : only ? (
 						<Button
 							ref={opener}
 							size="sm"
 							variant="outline"
-							disabled={anyBusy}
-							aria-label={
-								row.hasSavedKey
-									? `Replace the ${noun} for ${row.label}`
-									: `Add ${article} ${noun} for ${row.label}`
-							}
-							onClick={() => {
-								setOutcome(undefined)
-								setEditing(true)
-							}}
+							disabled={only.disabled}
+							aria-label={`Connect ${name}`}
+							onClick={only.onSelect}
 						>
-							{row.hasSavedKey ? 'Replace key' : 'Add key'}
+							Connect
 						</Button>
-					)}
-					{row.hasSavedKey && !editing && (
-						<Button
-							size="sm"
-							variant="outline"
-							disabled={anyBusy}
-							aria-label={`Remove the saved ${noun} for ${row.label}`}
-							onClick={() =>
-								void connections.remove(row.id).then((removed) => {
-									if (removed) setOutcome({ text: 'The saved key was removed.', tone: 'quiet' })
-								})
-							}
-						>
-							Remove key
-						</Button>
+					) : (
+						<Menu.Root>
+							<Menu.Trigger
+								render={<Button size="sm" variant="outline" aria-label={`Connect ${name}`} />}
+							>
+								Connect
+							</Menu.Trigger>
+							<MenuPopup label={`Connect ${name}`} items={entries} />
+						</Menu.Root>
 					)}
 				</div>
 			</div>
@@ -326,8 +429,8 @@ function ProviderRow({
 					name="api-key"
 					title={
 						row.hasSavedKey
-							? `Replace the ${noun} for ${row.label}`
-							: `Add ${article} ${noun} for ${row.label}`
+							? `Replace the ${noun} for ${name}`
+							: `Add ${article} ${noun} for ${name}`
 					}
 					description="The key is stored on this computer, in Namzu’s private folder, and is never shown again."
 					submitLabel="Save key"
@@ -336,9 +439,9 @@ function ProviderRow({
 					error={problem ?? connections.error}
 					onSubmit={() => void submit()}
 					onCancel={close}
-					returnFocus={() => opener.current}
+					returnFocus={() => (opener.current?.isConnected ? opener.current : rowButton())}
 				>
-					<DialogField label={`${row.label} ${noun}`}>
+					<DialogField label={`${name} ${noun}`}>
 						<input
 							ref={input}
 							id={inputId}
@@ -363,7 +466,7 @@ function ProviderRow({
 			<output className="models-row-result" data-tone={outcome?.tone} aria-live="polite">
 				{/* Said only while Namzu holds no sign-in here: one made since, here or elsewhere, ends it. */}
 				{outcome?.signedOut && !row.ownSignIn && !microsoft
-					? signedOutWords(row.label, row)
+					? signedOutWords(name, row)
 					: outcome?.text}
 			</output>
 		</li>

@@ -47,7 +47,7 @@ describe('reading the clipboard text', () => {
 		expect(text).toBe('merhaba')
 		expect(calls[0]?.timeoutMs).toBe(TEXT_READ_TIMEOUT_MS)
 		expect(TEXT_READ_TIMEOUT_MS).toBe(2_000)
-		expect(calls[0]?.args.at(-1)).toContain('Get-Clipboard -Raw')
+		expect(calls[0]?.args.at(-1)).toContain('[Console]::Write((Get-Clipboard -Raw))')
 	})
 
 	it('uses xclip then wl-paste on plain Linux', async () => {

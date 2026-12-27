@@ -5,12 +5,13 @@
 
 import { relative } from 'node:path'
 
-import { Box, Text, useWindowSize } from 'ink'
+import { Box, Text, usePaste, useWindowSize } from 'ink'
 
 import { folderEntryTitle } from '../config/folder-entries.js'
 import type { JudgedProjectEntry } from '../integrations/trust/project-entries.js'
 import { boxedContentWidth } from './key-hints.js'
 import { wrapBalancedText } from './terminal-choice-text.js'
+import { terminalDisplayText } from './terminal-display.js'
 import { theme } from './theme.js'
 
 export interface EntryReviewProps {
@@ -32,8 +33,12 @@ export const ENTRY_REVIEW_KEYS = 'y run it · n not now · x turn it off · esc 
 
 export function EntryReview({ cwd, entry, position, total }: EntryReviewProps) {
 	const terminal = useWindowSize()
+	// With no listener a paste reaches the key handler as typed keys, and could answer this.
+	usePaste(() => {})
 	const width = Math.max(8, boxedContentWidth(terminal.columns, PADDING_X))
-	const cut = entry.runs.length > MAX_RUNS_CHARS
+	// What would hide or reorder the command is shown as its escape.
+	const runs = terminalDisplayText(entry.runs)
+	const cut = runs.length > MAX_RUNS_CHARS
 	return (
 		<Box
 			flexDirection="column"
@@ -53,7 +58,7 @@ export function EntryReview({ cwd, entry, position, total }: EntryReviewProps) {
 			</Box>
 			<Box marginTop={1} flexDirection="column">
 				<Text color={theme.accent.user} wrap="wrap">
-					{cut ? `${entry.runs.slice(0, MAX_RUNS_CHARS)}…` : entry.runs}
+					{cut ? `${runs.slice(0, MAX_RUNS_CHARS)}…` : runs}
 				</Text>
 				{cut ? (
 					<Text color={theme.text.muted}>Cut here. Read the file before you say yes.</Text>

@@ -159,7 +159,13 @@ describe('renameProjectAndFolder', () => {
 			},
 		})
 		const { project, path, ensured } = await namzuProject(env)
+		env.events.length = 0
 		const renamed = await env.owner.renameProjectAndFolder(project.id, 'Trip')
+		// The windows hear the new name too: the reopening before it told them the old one.
+		const told = env.events.flatMap((event) =>
+			event.kind === 'connection' && event.project.id === project.id ? [event.project] : [],
+		)
+		expect(told.at(-1)).toMatchObject({ name: 'Trip', path, status: 'ready' })
 		expect(renamed.folderNote).toBe('The folder keeps its name because something is using it.')
 		expect(renamed).toMatchObject({ id: project.id, path, name: 'Trip', status: 'ready' })
 		expect(renamed.folderRenamed).toBeUndefined()

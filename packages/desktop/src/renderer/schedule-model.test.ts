@@ -21,6 +21,7 @@ import {
 	railMark,
 	runButtonLabel,
 	runStatus,
+	scheduleGroups,
 	scheduleLine,
 	slugName,
 	statusChip,
@@ -343,6 +344,44 @@ describe('the list', () => {
 			'beta',
 		])
 		expect(listView(all, { ...options, filter: 'active' }).rows).toHaveLength(2)
+	})
+})
+
+describe('the groups of the list', () => {
+	const rows = [
+		job({ name: 'done', state: 'completed' }),
+		job({ name: 'held', state: 'held' }),
+		job({ name: 'waits', state: 'pending-confirmation' }),
+		job({ name: 'run', state: 'active' }),
+		job({ name: 'stopped', state: 'paused', pausedBy: 'operator' }),
+		job({ name: 'over', state: 'expired' }),
+	]
+	const options = {
+		query: '',
+		filter: 'all' as const,
+		sort: 'next-run' as const,
+		showCompleted: true,
+	}
+
+	it('stands each task under Active, Paused or Completed, in that order and the order given', () => {
+		expect(
+			scheduleGroups(rows).map((group) => [group.label, group.rows.map((row) => row.name)]),
+		).toEqual([
+			['Active', ['run']],
+			['Paused', ['held', 'waits', 'stopped']],
+			['Completed', ['done', 'over']],
+		])
+	})
+
+	it('leaves an empty group out', () => {
+		expect(scheduleGroups([])).toEqual([])
+		expect(scheduleGroups([job({ state: 'active' })]).map((group) => group.id)).toEqual(['active'])
+	})
+
+	it('lists under the Paused filter the same tasks as the Paused group', () => {
+		const paused = scheduleGroups(rows).find((group) => group.id === 'paused')?.rows ?? []
+		const filtered = listView(rows, { ...options, filter: 'paused' }).rows
+		expect(filtered.map((row) => row.name).sort()).toEqual(paused.map((row) => row.name).sort())
 	})
 })
 

@@ -37,6 +37,8 @@ export function isTerminalAppChord(
 		tabChord(event, { mac, overrides }) ||
 			paneChord(event, mac, overrides) ||
 			paneFocusChord(event, mac) ||
+			// Elsewhere Ctrl+\\ is the terminal's quit signal.
+			(mac && commandPressed('close-pane', event, mac, overrides, true)) ||
 			commandPressed('new-terminal', event, mac, overrides, true) ||
 			commandPressed('open-settings', event, mac, overrides, true) ||
 			commandPressed('open-support-logs', event, mac, overrides, true) ||

@@ -8,6 +8,8 @@
  * clipboard adapter have to agree end to end.
  */
 
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import {
 	type Message,
 	type StopReason,
@@ -53,6 +55,18 @@ let heldTurn: Promise<void> = Promise.resolve()
 let recentConversations: Array<{ id: string; title: string; updatedAt: string; count: number }> = []
 let loadedConversation: Message[] = []
 
+/** What the app hands a session for the commands the model asks for. */
+let commandHost:
+	| { run: (line: string, options: { deferred: boolean }) => Promise<unknown> }
+	| undefined
+function captureCommandHost(args: readonly unknown[]): object {
+	for (const arg of args) {
+		const host = (arg as { commandHost?: typeof commandHost } | undefined)?.commandHost
+		if (host) commandHost = host
+	}
+	return {}
+}
+
 function resetHeldTurn(): void {
 	heldTurn = new Promise<void>((resolve) => {
 		releaseHeldTurn = resolve
@@ -82,7 +96,8 @@ vi.mock('../agent.js', async (importOriginal) => {
 	return {
 		...actual,
 		probeAgentSession: async () => ({ preferences: PREFS, needsRepickReason: null, detected: [] }),
-		createAgentSession: async (): Promise<AgentSession> => ({
+		createAgentSession: async (...args: unknown[]): Promise<AgentSession> => ({
+			...captureCommandHost(args),
 			hasProvider: true,
 			sandbox: { unconfined: true, enforced: [], required: [] },
 			providerSummary: 'a-provider',
@@ -181,8 +196,8 @@ async function chooseWholeResponse(harness: {
 	harness.stdin.write('\r')
 }
 
-async function mountReady() {
-	const harness = render(<App ctx={ctx} clipboard={copier} />)
+async function mountReady(context: TuiContext = ctx) {
+	const harness = render(<App ctx={context} clipboard={copier} />)
 	mounted.push(harness)
 	// Wait for the live composer, because the probing screen drops every key
 	// before the feature is reachable and would report that as a command failure.
@@ -288,7 +303,7 @@ it('copies exact fenced-code and prose-quote source regions', async () => {
 	harness.stdin.write('\x1b[6~')
 	harness.stdin.write('\x1b[5~')
 	harness.stdin.write('\x1B[B')
-	await frameShows(harness, '2/3')
+	await frameShows(harness, '2/4')
 	harness.stdin.write('\r')
 	await waitUntil(() => requested.length === 1)
 
@@ -445,4 +460,76 @@ describe('clipboard results reach the operator', () => {
 
 		expect(requested).toEqual(['COPY_TARGET'])
 	})
+})
+
+it('saves the choice from the last row of the picker and copies the whole reply', async () => {
+	const raw = 'Run:\n\n```sh\nls\n```\n'
+	turns = [{ text: raw }]
+	const harness = await mountReady()
+
+	await submit(harness, 'answer me')
+	await waitUntil(() => sendCalls === 1)
+	await tick(80)
+	await openCopyPicker(harness)
+	await tick()
+	// End goes to the last row, which is the one that stops the picker asking.
+	harness.stdin.write('\u001b[F')
+	await frameShows(harness, '3/3')
+	harness.stdin.write('\r')
+
+	await waitUntil(() => requested.length === 1)
+	expect(requested).toEqual([raw])
+	await frameShows(harness, 'Set Always copy the whole reply to on')
+	expect(readFileSync(join(process.env.NAMZU_HOME as string, 'config.yaml'), 'utf8')).toContain(
+		'copyFullResponse: true',
+	)
+})
+
+it('copies the whole reply without the picker once told to', async () => {
+	const raw = 'Run:\n\n```sh\nls\n```\n'
+	turns = [{ text: raw }]
+	const harness = await mountReady({ ...ctx, tui: { copyFullResponse: true } })
+
+	await submit(harness, 'answer me')
+	await waitUntil(() => sendCalls === 1)
+	await tick(80)
+	await submit(harness, '/copy')
+
+	await waitUntil(() => requested.length === 1)
+	expect(requested).toEqual([raw])
+	expect(harness.frames.join('\n')).not.toContain('Copy from response')
+})
+
+it('offers a command the model asked for no row that saves a setting', async () => {
+	const raw = 'Run:\n\n```sh\nls\n```\n'
+	turns = [{ text: raw }]
+	const harness = await mountReady({ ...ctx, tui: { copyFullResponse: true } })
+
+	await submit(harness, 'answer me')
+	await waitUntil(() => sendCalls === 1)
+	await tick(80)
+	await commandHost?.run('/copy', { deferred: true })
+
+	await frameShows(harness, 'Copy from response')
+	expect(harness.lastFrame()).toContain('1/2')
+	expect(harness.lastFrame()).not.toContain('Always copy the whole reply')
+	expect(requested).toEqual([])
+})
+
+it('does not take the row that saves a setting from a typed digit', async () => {
+	const raw = 'Run:\n\n```sh\nls\n```\n'
+	turns = [{ text: raw }]
+	const harness = await mountReady()
+
+	await submit(harness, 'answer me')
+	await waitUntil(() => sendCalls === 1)
+	await tick(80)
+	await openCopyPicker(harness)
+	await tick()
+	expect(harness.lastFrame()).not.toContain('3.')
+	harness.stdin.write('3')
+	await tick()
+
+	expect(harness.lastFrame()).toContain('Copy from response')
+	expect(requested).toEqual([])
 })

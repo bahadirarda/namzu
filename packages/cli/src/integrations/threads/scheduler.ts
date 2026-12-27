@@ -365,6 +365,12 @@ export class ThreadScheduler {
 	 * the ones another run has, so a thread that waits for one of those is not left waiting.
 	 */
 	tick(): Promise<void> {
+		// Turned on again with threads already waiting: their timer is set now.
+		const auto = this.autoContinues()
+		if (auto !== this.lastAuto) {
+			this.lastAuto = auto
+			this.armLimitTimer()
+		}
 		if (!this.ports.self) return Promise.resolve()
 		const me = this.ports.self()
 		// After a sleep every hold looks old until its run has said it again.
@@ -388,6 +394,7 @@ export class ThreadScheduler {
 	}
 
 	private lastTick: number | undefined
+	private lastAuto: boolean | undefined
 
 	/** Whether another live run has this thread, so nothing said about it here would reach it. */
 	inAnotherRun(name: string): boolean {
@@ -796,9 +803,11 @@ export class ThreadScheduler {
 	}
 
 	private limitSentence(entry: ThreadEntry): string {
-		return entry.resumeAt !== undefined && this.autoContinues()
+		if (entry.resumeAt === undefined)
+			return 'The provider’s limit was reached and no one can say when it lifts. Threads stopped on it wait for Continue.'
+		return this.autoContinues()
 			? `The provider’s limit was reached. Threads are waiting for it and continue by themselves at ${clockText(entry.resumeAt)}.`
-			: 'The provider’s limit was reached and no one can say when it lifts. Threads stopped on it wait for Continue.'
+			: `The provider’s limit was reached; it lifts at ${clockText(entry.resumeAt)}. Threads stopped on it wait for Continue.`
 	}
 
 	private autoContinues(): boolean {
@@ -833,7 +842,8 @@ export class ThreadScheduler {
 	/** The limit's time has come: everything that waited for it carries on. */
 	private limitLifted(): Promise<void> {
 		return this.serial(async () => {
-			if (this.closed) return
+			// The switch may have been turned off since the timer was set.
+			if (this.closed || !this.autoContinues()) return
 			this.limitUntil = undefined
 			this.limitUnknown = false
 			this.told.delete('limit')

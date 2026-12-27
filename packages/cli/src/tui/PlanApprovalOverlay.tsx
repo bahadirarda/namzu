@@ -17,8 +17,9 @@
  * refusing never waits.
  */
 
-import { Box, Text, useInput } from 'ink'
+import { Box, Text } from 'ink'
 import { Fragment, useMemo, useRef, useState } from 'react'
+import { useInput } from './held-keys.js'
 
 import { permissionModeLabel } from '../permissions/mode.js'
 import {

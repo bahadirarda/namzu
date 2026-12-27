@@ -96,6 +96,7 @@ vi.mock('../agent.js', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('../agent.js')>()
 	return {
 		...actual,
+		verifyCredential: async () => ({ kind: 'verified' as const }),
 		probeAgentSession: async () => {
 			const saved = readPreferences(home)
 			if (saved.status !== 'ok') throw new Error('Fixture preferences were not readable')
@@ -495,5 +496,100 @@ describe('a pick on an account', () => {
 		await pickClaude()
 		expect(constructed[1]?.providers[0]?.id).toBe('anthropic')
 		expect(constructed[1]?.providers[0]).not.toHaveProperty('account')
+	})
+})
+
+describe('a model picked with `s` for one conversation', () => {
+	const fallback = { id: 'deepseek', model: 'model-next' } as const
+
+	/** The fallback runs this conversation: the chain the session holds no longer lists it. */
+	async function holdTheFallback() {
+		writePreferences(
+			{ ...original, providers: [{ id: 'openai', model: 'model-current' }, fallback] },
+			home,
+		)
+		const screen = await openModels()
+		await press(screen, 'p')
+		await until(
+			screen,
+			() => screen.viewport().join('\n').includes('Choose a provider'),
+			'Provider menu missing',
+		)
+		await press(screen, '\x1b[B')
+		await press(screen, '\r')
+		await until(
+			screen,
+			() => screen.viewport().join('\n').includes('Next model'),
+			'Fallback models did not load',
+		)
+		await press(screen, '\x1b[F')
+		await press(screen, 's')
+		await until(screen, () => closeOld.mock.calls.length === 1, 'The pick was not activated')
+		expect(constructed[1]?.providers).toEqual([fallback])
+		await press(screen, '\x1b')
+		await press(screen, '\x1b')
+		await until(
+			screen,
+			() => screen.viewport().join('\n').includes('Type a message'),
+			'Composer did not return',
+		)
+		await press(screen, '/model')
+		await press(screen, '\r')
+		await until(
+			screen,
+			() => screen.viewport().join('\n').includes('p change provider'),
+			'Models did not open again',
+		)
+		await press(screen, 'p')
+		await until(
+			screen,
+			() => screen.viewport().join('\n').includes('Choose a provider'),
+			'Provider menu did not open again',
+		)
+		return screen
+	}
+
+	const saved = () => {
+		const read = readPreferences(home)
+		return read.status === 'ok' ? read.prefs.providers : read.status
+	}
+
+	it('keeps the fallback it named when a later Enter pick is saved', async () => {
+		const screen = await holdTheFallback()
+		await press(screen, '\x1b[A')
+		await press(screen, '\r')
+		await until(
+			screen,
+			() => screen.viewport().join('\n').includes('Next model'),
+			'Models did not load',
+		)
+		await press(screen, '\x1b[F')
+		await press(screen, '\r')
+		await until(
+			screen,
+			() => closeCandidate.mock.calls.length === 1,
+			'The default was not activated',
+		)
+		expect(saved()).toEqual([{ id: 'openai', model: 'model-next' }, fallback])
+	})
+
+	it('saves a typed key’s provider over the defaults, not over the pick', async () => {
+		const screen = await holdTheFallback()
+		// OpenRouter, the second of those with no credential here.
+		await press(screen, '5')
+		await press(screen, '\r')
+		await until(
+			screen,
+			() => screen.viewport().join('\n').includes('API key'),
+			'Key entry did not open',
+		)
+		await press(screen, 'not-a-real-key-for-this-test')
+		await press(screen, '\r')
+		await until(
+			screen,
+			() => screen.scrollback().join('\n').includes('saved privately'),
+			'The key was not saved',
+		)
+		expect(saved()).toEqual([{ id: 'openrouter' }, fallback])
 	})
 })

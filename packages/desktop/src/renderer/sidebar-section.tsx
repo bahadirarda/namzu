@@ -1,4 +1,12 @@
-import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from 'react'
+import {
+	type HTMLAttributes,
+	type ReactNode,
+	useCallback,
+	useEffect,
+	useId,
+	useRef,
+	useState,
+} from 'react'
 import type { DesktopApi } from '../shared/protocol.js'
 import {
 	type SidebarFilter,
@@ -31,8 +39,20 @@ export function SidebarSection({
 	headingClassName,
 	titleClassName = 'sidebar-section-title',
 	ariaLabel,
+	keyName,
+	sectionProps,
+	headingProps,
 	children,
 }: {
+	/** What tells this heading from another of the same name; the label when absent. */
+	keyName?: string
+	/** On the whole section: a drop target. */
+	sectionProps?: HTMLAttributes<HTMLElement> & {
+		'data-drop'?: string
+		'data-drop-into'?: boolean
+	}
+	/** On the heading row: dragging it, keys and double-click. */
+	headingProps?: HTMLAttributes<HTMLDivElement>
 	label: string
 	/** Absent: the section keeps its own state and is not remembered. */
 	collapsed?: boolean
@@ -56,10 +76,16 @@ export function SidebarSection({
 		else setLocal(!folded)
 	}
 	return (
-		<section className={className} aria-label={ariaLabel ?? label} data-sidebar-section={label}>
+		<section
+			{...sectionProps}
+			className={className}
+			aria-label={ariaLabel ?? label}
+			data-sidebar-section={label}
+		>
 			<div
+				{...headingProps}
 				className={`sidebar-section-head ${headingClassName ?? ''}`.trim()}
-				data-sidebar-key={`heading:${label.toLowerCase()}`}
+				data-sidebar-key={`heading:${(keyName ?? label).toLowerCase()}`}
 			>
 				<h2 className={titleClassName}>
 					<button
@@ -171,5 +197,12 @@ export function useSidebarSections(
 		rememberSidebar({ sidebarView: next })
 		void api.setSidebarView?.(next).catch(() => {})
 	}
-	return { collapsed, setSectionCollapsed, filter, setRecentsFilter, view, setRecentsView }
+	return {
+		collapsed,
+		setSectionCollapsed,
+		filter,
+		setRecentsFilter,
+		view,
+		setRecentsView,
+	}
 }

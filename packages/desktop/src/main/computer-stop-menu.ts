@@ -10,6 +10,8 @@ export interface StopMenuItem {
 	label?: string
 	type?: 'separator'
 	click?: () => void
+	enabled?: boolean
+	submenu?: StopMenuItem[]
 }
 
 export const STOP_ONE_LABEL = 'Stop computer use'

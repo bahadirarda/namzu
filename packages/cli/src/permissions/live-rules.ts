@@ -4,9 +4,17 @@ import { AuthorizationGate, type AuthorizationRule, NOOP_LOGGER } from '@namzu/s
 import { readPermissionLayers } from '../config/load.js'
 import { isTrusted } from '../integrations/trust/store.js'
 import { legacyLocalConfigPath, localSettingsPath } from './local-settings.js'
-import { type PermissionsConfig, compilePermissionLayers, permissionTableSource } from './rules.js'
+import {
+	type PermissionsConfig,
+	compilePermissionLayers,
+	permissionTableFile,
+	permissionTableSource,
+} from './rules.js'
 
-/** Stable predicates captured by running gates; only the local layer is replaceable. */
+/**
+ * Stable predicates captured by running gates. The local layer is replaceable, and so is a user or
+ * project file's table once Namzu has changed that file.
+ */
 export function createLivePermissionRules(options: {
 	readonly cwd: string
 	readonly layers: readonly PermissionsConfig[]
@@ -38,13 +46,29 @@ export function createLivePermissionRules(options: {
 			NOOP_LOGGER,
 		)
 	const browser = gate(options.browserRules ?? [])
-	const compile = (local: readonly PermissionsConfig[]) => {
-		const compiled = compilePermissionLayers([...fixed, ...local], undefined, { cwd: options.cwd })
+	const compile = (
+		local: readonly PermissionsConfig[],
+		reread: ReadonlySet<string> = new Set(),
+	) => {
+		const kept = fixed.filter((table) => !reread.has(permissionTableFile(table) ?? ''))
+		const compiled = compilePermissionLayers([...kept, ...local], undefined, { cwd: options.cwd })
 		if (compiled.diagnostics.length)
 			throw new Error(compiled.diagnostics.map((d) => d.message).join('; '))
 		return gate(compiled.rules)
 	}
 	let current = compile(initialLocal)
+	// What each file Namzu has changed since launch held when it changed it. A later change to
+	// another file must not take up whatever has happened to this one since (a branch switch).
+	let accepted = new Map<string, readonly PermissionsConfig[]>()
+	const byFile = (tables: readonly PermissionsConfig[]) => {
+		const out = new Map<string, PermissionsConfig[]>()
+		for (const table of tables) {
+			const path = resolve(permissionTableSource(table) ?? '')
+			out.set(path, [...(out.get(path) ?? []), table])
+		}
+		return out
+	}
+	let held = byFile(initialLocal)
 	const evaluate = (call: Parameters<AuthorizationGate['evaluate']>[0]) => {
 		const table = current.evaluate(call)
 		if (table.matchedRule !== null && table.decision === 'deny') return table
@@ -72,15 +96,47 @@ export function createLivePermissionRules(options: {
 	}))
 	return {
 		rules,
-		reload(): void {
+		reload(changed: readonly string[] = []): void {
 			// A folder that is not trusted has its local files left unread, as at launch.
-			const local = readPermissionLayers({
+			const read = readPermissionLayers({
 				cwd: options.cwd,
 				...(trusted() ? {} : { includeProject: false }),
-			}).filter((layer) => layer.source === 'local-file')
-			const next = compile(local.map((layer) => layer.permissions))
+			})
+			const next = new Map(accepted)
+			for (const path of changed.map((each) => resolve(each)))
+				next.set(
+					path,
+					read
+						.filter(
+							(layer) =>
+								layer.source !== 'local-file' &&
+								layer.source !== 'managed' &&
+								resolve(layer.path) === path,
+						)
+						.map((layer) => layer.permissions),
+				)
+			// A local file is read again when it was the one changed; with nothing named, all are.
+			const fresh = byFile(
+				read.filter((layer) => layer.source === 'local-file').map((layer) => layer.permissions),
+			)
+			let local = fresh
+			if (changed.length > 0 && trusted()) {
+				local = new Map(held)
+				for (const path of changed.map((each) => resolve(each))) {
+					if (!localPaths.has(path)) continue
+					const now = fresh.get(path)
+					if (now) local.set(path, now)
+					else local.delete(path)
+				}
+			}
+			const compiled = compile(
+				[...[...next.values()].flat(), ...[...local.values()].flat()],
+				new Set(next.keys()),
+			)
 			// Publish only after every rule validated. Failure retains the previous policy.
-			current = next
+			current = compiled
+			accepted = next
+			held = local
 		},
 	}
 }

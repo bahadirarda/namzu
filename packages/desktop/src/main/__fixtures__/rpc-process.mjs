@@ -36,6 +36,9 @@ const questions = new Map()
 // The agent's browser asking for a tab of the app's Browser pane: the answers it got, by request id.
 const paneAnswers = new Map()
 let paneTurn
+// The engine's own requests to the app during a reply: what it was answered, by request id.
+const hostAnswers = new Map()
+let hostTurn
 const lines = createInterface({ input: process.stdin })
 lines.on('close', () => process.exit(0))
 lines.on('line', (line) => {
@@ -53,6 +56,17 @@ lines.on('line', (line) => {
 		}
 		return
 	}
+	if (!method && typeof id === 'string' && id.startsWith('host_') && hostTurn) {
+		hostAnswers.set(id, frame.error ? { error: frame.error.message } : frame.result)
+		if (hostAnswers.size === hostTurn.count) {
+			const text = JSON.stringify([...hostAnswers].sort(([a], [b]) => a.localeCompare(b)).map(([, answer]) => answer))
+			send({ method: 'session/update', params: { sessionId: hostTurn.sessionId, update: { kind: 'agent_message_chunk', text } } })
+			send({ method: 'session/update', params: { sessionId: hostTurn.sessionId, update: { kind: 'turn_ended', stopReason: 'end_turn' } } })
+			reply(hostTurn.id, { stopReason: 'end_turn' })
+			hostTurn = undefined
+		}
+		return
+	}
 	if (!method) {
 		const prompt = pending.get(id)
 		if (!prompt) return
@@ -66,7 +80,7 @@ lines.on('line', (line) => {
 		send({ method: 'session/update', params: { sessionId: prompt.sessionId, update: { kind: 'agent_message_chunk', text: frame.result.outcome === 'approve' ? 'Approved answer' : frame.result.outcome === 'approve_all' ? 'Approved for the conversation' : frame.result.feedback ? `Declined: ${frame.result.feedback}` : 'Declined answer' } } })
 		send({ method: 'session/update', params: { sessionId: prompt.sessionId, update: { kind: 'turn_ended', stopReason: 'end_turn' } } })
 		reply(prompt.id, { stopReason: 'end_turn' })
-	} else if (method === 'initialize') reply(id, { agentInfo: { name: 'namzu' }, promptAttachments: process.env.FIXTURE_NO_ATTACHMENTS ? undefined : true, promptReplaces: process.env.FIXTURE_TAKE_BACK ? true : undefined, promptOptions: process.env.FIXTURE_NO_OPTIONS ? undefined : true, promptPermissionModes: process.env.FIXTURE_PERMISSION_MODES === undefined ? undefined : JSON.parse(process.env.FIXTURE_PERMISSION_MODES), extensions: process.env.FIXTURE_INCOMPATIBLE ? [] : methods })
+	} else if (method === 'initialize') reply(id, { agentInfo: { name: 'namzu' }, promptAttachments: process.env.FIXTURE_NO_ATTACHMENTS ? undefined : true, promptReplaces: process.env.FIXTURE_TAKE_BACK ? true : undefined, promptPasted: process.env.FIXTURE_PROMPT_PASTED ? true : undefined, promptOptions: process.env.FIXTURE_NO_OPTIONS ? undefined : true, promptPermissionModes: process.env.FIXTURE_PERMISSION_MODES === undefined ? undefined : JSON.parse(process.env.FIXTURE_PERMISSION_MODES), extensions: process.env.FIXTURE_INCOMPATIBLE ? [] : methods })
 	else if (method === 'namzu/harnesses/list' || method === 'namzu/harnesses/select') {
 		if (method.endsWith('/select')) {
 			if (process.env.FIXTURE_ENFORCE_PROVIDER_BINDING && !sessions.has(params.sessionId)) {
@@ -250,6 +264,15 @@ lines.on('line', (line) => {
 			reply(id, { stopReason: 'cancelled', reason: 'paused' }); return
 		}
 		if (params.prompt === 'Break connection') { process.exit(0); return }
+		if (process.env.FIXTURE_HOST_REQUESTS) {
+			const requests = JSON.parse(process.env.FIXTURE_HOST_REQUESTS)
+			hostAnswers.clear()
+			hostTurn = { id, sessionId: params.sessionId, count: requests.length }
+			requests.forEach((request, index) => {
+				send({ id: `host_${index}`, method: request.method, params: { sessionId: params.sessionId, ...request.params } })
+			})
+			return
+		}
 		if (process.env.FIXTURE_AGENT_PANE && params.prompt === 'Browse with fixture') {
 			// The agent's browser asks for its tab, calls the page, asks as a conversation it does not have,
 			// and closes the tab: the answers come back in the reply.

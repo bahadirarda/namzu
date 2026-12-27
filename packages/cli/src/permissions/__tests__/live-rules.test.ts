@@ -140,3 +140,44 @@ it('reads no local rule of a folder that is not trusted when it reloads', () => 
 	live.reload()
 	expect(decide('write').decision).toBe('deny')
 })
+
+it('does not take up later changes of a shared file when another file is changed', () => {
+	const setupResult = setup()
+	const shared = join(setupResult.cwd, 'namzu.config.json')
+	writeFileSync(shared, JSON.stringify({ permissions: { edit: 'deny' } }))
+	const live = createLivePermissionRules(setupResult)
+	const decide = reader(live.rules)
+	live.reload([shared])
+	expect(decide('edit').decision).toBe('deny')
+	// The repository changes under the session (another branch), then a local rule is added.
+	writeFileSync(shared, JSON.stringify({ permissions: { edit: 'allow', bash: 'allow' } }))
+	addLocalRule(setupResult.cwd, 'ask', 'grep', TRUSTED)
+	live.reload()
+	expect(decide('edit').decision).toBe('deny')
+	expect(decide('bash').matchedRule).toBeNull()
+	// Changing that file again is what takes its new rules.
+	live.reload([shared])
+	expect(decide('bash').decision).toBe('allow')
+})
+
+it('leaves the local rules as read when only another file was changed', () => {
+	const setupResult = setup()
+	const shared = join(setupResult.cwd, 'namzu.config.json')
+	writeFileSync(shared, JSON.stringify({ permissions: { edit: 'deny' } }))
+	const live = createLivePermissionRules(setupResult)
+	const decide = reader(live.rules)
+	writeFileSync(join(setupResult.cwd, 'namzu.config.local.json'), '{"permissions":{}}')
+	live.reload([shared])
+	expect(decide('write').decision).toBe('deny')
+})
+
+it('drops the local rules once the folder is no longer trusted', () => {
+	const setupResult = setup()
+	let trusted = true
+	const live = createLivePermissionRules({ ...setupResult, trusted: () => trusted })
+	const decide = reader(live.rules)
+	expect(decide('read').decision).toBe('allow')
+	trusted = false
+	live.reload([join(setupResult.cwd, 'namzu.config.json')])
+	expect(decide('read').matchedRule).toBeNull()
+})

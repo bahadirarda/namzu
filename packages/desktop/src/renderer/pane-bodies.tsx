@@ -18,7 +18,7 @@ import type {
 	BrowserTabView,
 } from '../shared/browser-pane.js'
 import { formatSize } from '../shared/format-size.js'
-import type { DesktopApi } from '../shared/protocol.js'
+import type { AttachmentInput, DesktopApi } from '../shared/protocol.js'
 import { BrowserPageOptions, CustomSizeBar, useBrowserFind } from './browser-view-tools.js'
 import { FileTypeIcon } from './file-panel/file-icons.js'
 import { syncOverflow } from './file-panel/panel-tabs.js'
@@ -32,6 +32,7 @@ import {
 	VolumeXIcon,
 	XIcon,
 } from './icons.js'
+import { type PageDrawing, PageDrawingSurface, PagePointButtons } from './page-point.js'
 import { EDGE_KEEP_PX } from './sidebar-peek.js'
 import { Button } from './ui/button.js'
 import { FLOATING_PADDING } from './ui/floating.js'
@@ -231,6 +232,11 @@ export const fileTabItem = (path: string): PaneTabItem => ({
 export interface BrowserPane {
 	state: BrowserPaneState | undefined
 	act: (request: BrowserPaneRequest) => void
+	/** A picture of the page that waits to be drawn on. */
+	drawing?: PageDrawing
+	endDrawing?: () => void
+	/** Puts a picture in the message of the conversation it was taken from. */
+	add?: (sessionId: string, image: AttachmentInput) => Promise<void>
 }
 
 /** The conversation's browser pages, as the host keeps them, and a way to ask for a change. */
@@ -240,9 +246,10 @@ export function useBrowserPane(
 	/** The agent asks for one of its tabs to be seen. */
 	onShow?: (tabId: string) => void,
 	/** The person asks for a picture of a page to be in a conversation's message. */
-	onImage?: (sessionId: string, image: NonNullable<BrowserPaneState['image']>) => void,
+	onImage?: (sessionId: string, image: AttachmentInput) => Promise<void> | void,
 ): BrowserPane | undefined {
 	const [state, setState] = useState<BrowserPaneState>()
+	const [drawing, setDrawing] = useState<PageDrawing>()
 	const show = useRef(onShow)
 	show.current = onShow
 	const picture = useRef(onImage)
@@ -257,9 +264,14 @@ export function useBrowserPane(
 			if (!current) return
 			// The picture goes to the message of the conversation it was taken from, which may no longer
 			// be the one shown, and is not part of what the pane holds.
-			const { image, ...rest } = next
-			if (image) picture.current?.(next.sessionId, image)
+			const { image, drawOn, ...rest } = next
+			// A refusal has been told to the person where it was made.
+			if (image)
+				void Promise.resolve(picture.current?.(next.sessionId, image)).catch(() => undefined)
 			if (next.sessionId !== sessionId) return
+			// The picture on screen stays the one being drawn on; a second request changes nothing.
+			if (drawOn)
+				setDrawing((open) => (open?.sessionId === sessionId ? open : { sessionId, ...drawOn }))
 			setState(rest)
 			if (next.show) show.current?.(next.show)
 		})
@@ -280,8 +292,18 @@ export function useBrowserPane(
 		},
 		[ask, sessionId],
 	)
+	const endDrawing = useCallback(() => setDrawing(undefined), [])
+	const add = useCallback(async (from: string, image: AttachmentInput) => {
+		await picture.current?.(from, image)
+	}, [])
 	return ask && sessionId
-		? { state: state?.sessionId === sessionId ? state : undefined, act }
+		? {
+				state: state?.sessionId === sessionId ? state : undefined,
+				act,
+				...(drawing?.sessionId === sessionId ? { drawing } : {}),
+				endDrawing,
+				add,
+			}
 		: undefined
 }
 
@@ -660,6 +682,7 @@ export function BrowserBody({ browser }: { browser: BrowserPane | undefined }) {
 						{device.width} × {device.height}
 					</Button>
 				)}
+				<PagePointButtons tab={tab} picking={Boolean(state?.picking)} act={act} within={page} />
 				<BrowserPageOptions
 					tab={tab}
 					act={act}
@@ -762,6 +785,13 @@ export function BrowserBody({ browser }: { browser: BrowserPane | undefined }) {
 					</div>
 				)}
 			</div>
+			{browser?.drawing && browser.add && browser.endDrawing && (
+				<PageDrawingSurface
+					drawing={browser.drawing}
+					onAdd={browser.add}
+					onClose={browser.endDrawing}
+				/>
+			)}
 		</div>
 	)
 }

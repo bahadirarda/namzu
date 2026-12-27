@@ -345,6 +345,12 @@ export {
 	buildAskUserQuestionTool,
 	type AskUserQuestionToolOptions,
 } from './tools/coordinator/ask-user-question.js'
+export {
+	ASK_USER_QUESTION_ASYNC_TOOL_NAME,
+	buildAskUserQuestionAsyncTool,
+	type AskUserQuestionAsyncToolOptions,
+	type AsyncUserQuestion,
+} from './tools/coordinator/ask-user-question-async.js'
 export { buildAgentTool, type AgentToolOptions } from './tools/coordinator/agent.js'
 
 // Scheduled jobs and in-session loops, over host callbacks: the host stores

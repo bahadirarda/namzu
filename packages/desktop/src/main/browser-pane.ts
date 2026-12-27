@@ -5,6 +5,7 @@ import type {
 	BrowserWindow,
 	ContextMenuParams,
 	DownloadItem,
+	Input,
 	NativeImage,
 	Rectangle,
 	Session,
@@ -39,6 +40,7 @@ import {
 	browserChord,
 	keyIsForTyping,
 	pageChord,
+	pagePointChord,
 	paneFocusChord,
 } from '../shared/pane-keys.js'
 import type { BrowserCookieScope } from '../shared/settings-protocol.js'
@@ -54,6 +56,9 @@ import {
 	siteAllowed,
 } from './browser-address.js'
 import { type PageMenuItem, buildPageMenu, localPage } from './context-menu.js'
+import { PagePick } from './page-pick.js'
+import { type ImageMaker, PANE_WORLD, pagePicture } from './page-read.js'
+import { PanePointer, type PointerAction } from './pane-pointer.js'
 import type { StateStore } from './state-store/store.js'
 
 /**
@@ -91,6 +96,7 @@ const MAX_DOWNLOADS = 5
 /** The largest page picture that is kept, in bytes. */
 const MAX_ICON_BYTES = 128 * 1024
 const CANNOT_SAVE_PICTURE = 'Couldn’t save the screenshot. Try again.'
+const CANNOT_PICTURE_PAGE = 'Couldn’t take a picture of the page. Try again.'
 /** How long an agent's tab still reads as working after its last call, so a run of calls shows as one. */
 export const WORKING_LINGER_MS = 600
 /** The size an agent's tab has while it is not on screen, so its page still lays out like a window. */
@@ -326,6 +332,11 @@ function pictureName(url: string, type: string): string {
 	return `browser-image.${extension}`
 }
 
+/** How many of the view's points one of the page's pixels takes: its zoom, and its drawn size. */
+function pointsPerPagePixel(tab: Tab): number {
+	return (tab.view.webContents.getZoomFactor?.() || 1) * drawnScale(tab)
+}
+
 /** A page laid out at a set size wider than its view is drawn smaller, to fit. */
 function drawnScale(tab: Tab): number {
 	return tab.device ? Math.min(1, tab.view.getBounds().width / tab.device.width) : 1
@@ -386,7 +397,6 @@ function failureKind(code: number, url: string): BrowserPageError['kind'] {
 
 /** Read in a world of its own, which the page's scripts cannot change. */
 const EMPTY_PAGE = '!document.head?.hasChildNodes() && !document.body?.hasChildNodes()'
-const PANE_WORLD = 1001
 /**
  * Marks each field that is or was a password box, from the moment its page loads, so a page's "show
  * password" control does not turn it into an ordinary field for what reads the page later.
@@ -531,6 +541,17 @@ export interface BrowserPaneDeps {
 	/** `popup` is the page Electron already made for a window a page opened; the view takes it. */
 	createView: (partition: string, popup?: WebContents) => View
 	sessionOf: (partition: string) => Session
+	/**
+	 * What pointing at a page needs: clear views of our own that lie over it, one while the person
+	 * picks and a small one where Namzu presses, and Electron's `nativeImage`. Without it none of
+	 * the three is offered.
+	 */
+	pointing?: {
+		overlay: () => View
+		pointer: () => View
+		images: ImageMaker
+		reducedMotion?: () => boolean
+	}
 	/** A frame of a page by its ids; Electron's `webFrameMain`. */
 	frameOf?: (
 		processId: number,
@@ -631,7 +652,97 @@ export class BrowserPaneHost {
 	/** Each request to show a tab that waits for the window to put it on screen. */
 	private readonly showing = new Set<{ tab: Tab; look: () => void }>()
 
-	constructor(private readonly deps: BrowserPaneDeps) {}
+	/** Picking an element of the page on screen; made when the host can. */
+	private readonly pick: PagePick | undefined
+
+	/** Where Namzu presses, shown over the page on screen. */
+	private readonly pointer: PanePointer | undefined
+
+	constructor(private readonly deps: BrowserPaneDeps) {
+		const { pointing } = deps
+		this.pointer =
+			pointing &&
+			new PanePointer({
+				window: deps.window,
+				view: pointing.pointer,
+				...(pointing.reducedMotion ? { reducedMotion: pointing.reducedMotion } : {}),
+			})
+		this.pick =
+			pointing &&
+			new PagePick({
+				window: deps.window,
+				overlay: pointing.overlay,
+				images: pointing.images,
+				picked: (sessionId, image) => {
+					if (!this.disposed && this.browsers.has(sessionId))
+						this.deps.send({ ...this.view(sessionId), image })
+				},
+				// After whatever ended it has finished: a tab that is closing is still in the list now.
+				ended: (sessionId) => queueMicrotask(() => this.emit(sessionId)),
+				key: (sessionId, event, input) => {
+					const tab = this.activeTab(sessionId)
+					if (tab) this.pressed(sessionId, tab, event, input)
+				},
+			})
+	}
+
+	/**
+	 * Shows the person what Namzu is about to do on a tab they can see. Nothing is returned when
+	 * there is nothing to show; the promise settles when the arrow is at the place.
+	 */
+	agentPoint(sessionId: string, tabId: string, action: PointerAction): Promise<void> | undefined {
+		const tab = this.tabOfSession(sessionId, tabId)
+		if (!this.pointer || !tab || !this.onScreen(tab)) return undefined
+		// Namzu acting on the page ends the person's picking on it, so its first move shows too.
+		if (this.pick?.on(sessionId, tabId)) this.pick.end()
+		return this.pointer.act(
+			{
+				contents: tab.view.webContents,
+				bounds: tab.view.getBounds(),
+				factor: pointsPerPagePixel(tab),
+			},
+			action,
+		)
+	}
+
+	private startPick(sessionId: string): void {
+		const tab = this.activeTab(sessionId)
+		if (!tab || tab.error || this.attached?.tab !== tab) return
+		this.pointer?.hide()
+		this.pick?.start({
+			sessionId,
+			tabId: tab.id,
+			view: tab.view,
+			factor: () => pointsPerPagePixel(tab),
+		})
+		this.emit(sessionId)
+	}
+
+	/** A picture of the active page for the person to draw on; the page itself is left as it is. */
+	private async picturePage(sessionId: string): Promise<void> {
+		const { pointing } = this.deps
+		const tab = this.activeTab(sessionId)
+		// Only a page on the screen: what must not show is found on the page as it is now, which is
+		// not the page of a picture taken earlier.
+		if (!pointing || !tab || tab.error || this.attached?.tab !== tab) return
+		this.pick?.end()
+		try {
+			const bytes = await pagePicture(
+				tab.view.webContents,
+				pointing.images,
+				tab.view.getBounds(),
+				pointsPerPagePixel(tab),
+			)
+			if (!bytes) throw new Error('empty')
+			if (this.disposed || this.browsers.get(sessionId)?.active !== tab.id) return
+			this.deps.send({
+				...this.view(sessionId),
+				drawOn: { name: 'page-screenshot.png', bytes },
+			})
+		} catch {
+			if (this.browsers.has(sessionId)) this.refuse(sessionId, CANNOT_PICTURE_PAGE)
+		}
+	}
 
 	private rules(sessionId: string): AddressRules {
 		return {
@@ -989,6 +1100,7 @@ export class BrowserPaneHost {
 				}
 			}),
 			...(browser.active ? { active: browser.active } : {}),
+			...(this.pick?.on(sessionId) ? { picking: true } : {}),
 			...(browser.notice ? { notice: browser.notice } : {}),
 			// A picture of a page never lies over the card that says there is none.
 			...(browser.still && !browser.tabs.some((tab) => tab.id === browser.active && tab.error)
@@ -1015,47 +1127,7 @@ export class BrowserPaneHost {
 
 	private watch(sessionId: string, tab: Tab): void {
 		const contents: WebContents = tab.view.webContents
-		contents.on('before-input-event', (event, input) => {
-			// While Namzu holds the tab every key is the page's: its own calls press keys too, and none
-			// of them may work the pane.
-			if (this.attached?.tab !== tab || input.isComposing || agentHolds(tab)) return
-			const pressed = {
-				key: input.key,
-				code: input.code,
-				ctrlKey: input.control,
-				metaKey: input.meta,
-				shiftKey: input.shift,
-				altKey: input.alt,
-				getModifierState: () => input.modifiers.includes('altGr'),
-			}
-			const mac = process.platform === 'darwin'
-			const action = paneFocusChord(pressed, mac)
-			const shortcuts = this.deps.shortcuts?.()
-			const chord = action ? undefined : pageChord(pressed, mac, shortcuts)
-			if (!action && !chord) {
-				// A letter put on a command still types in the page.
-				if (!keyIsForTyping(pressed))
-					this.browserKey(event, input, sessionId, tab, browserChord(pressed, mac, shortcuts))
-				return
-			}
-			// A tab of Namzu's space keeps its size, and the keys stay the page's.
-			if (chord && 'zoom' in chord && !tabTakesViewSize(sizedAs(tab))) return
-			event.preventDefault()
-			const window = this.deps.window
-			if (input.type !== 'keyDown' || window.isDestroyed()) return
-			if (chord && 'zoom' in chord) {
-				this.zoom(sessionId, tab, chord.zoom)
-				return
-			}
-			const renderer = window.webContents
-			// Send the matched action to the app page. The guest supplies no script or event data.
-			renderer.focus()
-			void renderer
-				.executeJavaScript(
-					`window.dispatchEvent(new CustomEvent(${JSON.stringify(chord ? BROWSER_PANE_FIND_EVENT : BROWSER_PANE_FOCUS_EVENT)}, { detail: ${JSON.stringify(chord ? chord.find : action)} }))`,
-				)
-				.catch(() => undefined)
-		})
+		contents.on('before-input-event', (event, input) => this.pressed(sessionId, tab, event, input))
 		const changed = () => this.emit(sessionId)
 		contents.ipc?.on('namzu:page-mouse-navigation', (_event, direction: unknown) => {
 			// Not while Namzu is on the page: what it drives is moved by its own calls.
@@ -1151,6 +1223,8 @@ export class BrowserPaneHost {
 			if (tab.icon && tab.icon.origin !== originOf(contents.getURL())) tab.icon = undefined
 			if (tab.find) tab.find = { ...tab.find, count: 0, at: 0 }
 			this.emulate(tab)
+			// What was being picked from is gone with its document.
+			if (this.pick?.on(sessionId, tab.id)) this.pick.end()
 			if (tab.error) {
 				tab.error = undefined
 				this.refreshPlacement(sessionId)
@@ -1292,6 +1366,68 @@ export class BrowserPaneHost {
 			status = 0
 			this.fail(sessionId, tab, { kind: 'crash', host: hostOf(tabUrl(tab)) })
 		})
+	}
+
+	/** A key pressed on the page, or on the clear view over it while the person picks. */
+	private pressed(
+		sessionId: string,
+		tab: Tab,
+		event: { preventDefault(): void },
+		input: Input,
+	): void {
+		// While Namzu holds the tab every key is the page's: its own calls press keys too, and none
+		// of them may work the pane.
+		if (this.attached?.tab !== tab || input.isComposing || agentHolds(tab)) return
+		const pressed = {
+			key: input.key,
+			code: input.code,
+			ctrlKey: input.control,
+			metaKey: input.meta,
+			shiftKey: input.shift,
+			altKey: input.alt,
+			getModifierState: () => input.modifiers.includes('altGr'),
+		}
+		const mac = process.platform === 'darwin'
+		const shortcuts = this.deps.shortcuts?.()
+		const point = this.pick ? pagePointChord(pressed, mac, shortcuts) : undefined
+		if (point) {
+			event.preventDefault()
+			if (input.type !== 'keyDown' || input.isAutoRepeat) return
+			if (point === 'pick' && !this.pick?.on(sessionId)) {
+				this.startPick(sessionId)
+				return
+			}
+			// The keyboard goes back to the app, from the page or the view over it.
+			if (!this.deps.window.isDestroyed()) this.deps.window.webContents.focus()
+			if (point === 'draw') void this.picturePage(sessionId)
+			else this.pick?.end()
+			return
+		}
+		const action = paneFocusChord(pressed, mac)
+		const chord = action ? undefined : pageChord(pressed, mac, shortcuts)
+		if (!action && !chord) {
+			// A letter put on a command still types in the page.
+			if (!keyIsForTyping(pressed))
+				this.browserKey(event, input, sessionId, tab, browserChord(pressed, mac, shortcuts))
+			return
+		}
+		// A tab of Namzu's space keeps its size, and the keys stay the page's.
+		if (chord && 'zoom' in chord && !tabTakesViewSize(sizedAs(tab))) return
+		event.preventDefault()
+		const window = this.deps.window
+		if (input.type !== 'keyDown' || window.isDestroyed()) return
+		if (chord && 'zoom' in chord) {
+			this.zoom(sessionId, tab, chord.zoom)
+			return
+		}
+		const renderer = window.webContents
+		// Send the matched action to the app page. The guest supplies no script or event data.
+		renderer.focus()
+		void renderer
+			.executeJavaScript(
+				`window.dispatchEvent(new CustomEvent(${JSON.stringify(chord ? BROWSER_PANE_FIND_EVENT : BROWSER_PANE_FOCUS_EVENT)}, { detail: ${JSON.stringify(chord ? chord.find : action)} }))`,
+			)
+			.catch(() => undefined)
 	}
 
 	/** A browser key pressed while a page has the keyboard. */
@@ -1687,6 +1823,9 @@ export class BrowserPaneHost {
 
 	/** Takes whatever page is on screen off it. */
 	private detach(): void {
+		// Picking and the arrow are of the page on screen.
+		this.pick?.end()
+		this.pointer?.hide()
 		if (!this.attached) return
 		const { tab } = this.attached
 		this.attached = undefined
@@ -1765,6 +1904,8 @@ export class BrowserPaneHost {
 			height: Math.round(bounds.height),
 		})
 		this.emulate(tab)
+		this.pick?.follow()
+		this.pointer?.moved(tab.view.webContents, tab.view.getBounds())
 		// The page is back where it was: the picture that stood in for it goes.
 		if (stale) this.emit(sessionId)
 		for (const waiting of [...this.showing]) waiting.look()
@@ -1915,6 +2056,7 @@ export class BrowserPaneHost {
 	private zoom(sessionId: string, tab: Tab, step: 'in' | 'out' | 'reset'): void {
 		const contents = tab.view.webContents
 		contents.setZoomFactor(zoomStep(contents.getZoomFactor(), step))
+		this.pick?.follow()
 		this.emit(sessionId)
 	}
 
@@ -2229,6 +2371,8 @@ export class BrowserPaneHost {
 	expectInput(sessionId: string, tabId: string, type: string, right = false): () => void {
 		const tab = this.tabOfSession(sessionId, tabId)
 		if (!tab) return () => {}
+		// Namzu acting on the page ends the person's picking on it.
+		if (this.pick?.on(sessionId, tabId)) this.pick.end()
 		const kind = inputKind(type)
 		tab.expected ??= []
 		tab.expected.push(kind)
@@ -2324,6 +2468,8 @@ export class BrowserPaneHost {
 		if (!tab || tab.owner !== 'agent') return false
 		if (tab.control !== control) {
 			tab.control = control
+			// The arrow says Namzu is pressing; a tab the person took has none of that.
+			if (control === 'person' && this.attached?.tab === tab) this.pointer?.hide()
 			// Namzu drives its page at its own size again before it is told it may.
 			if (control === 'agent' && tab.device) {
 				this.size(tab, undefined)
@@ -2532,6 +2678,13 @@ export class BrowserPaneHost {
 			case 'freeze':
 				void this.freeze(sessionId)
 				break
+			case 'pick':
+				if (request.on) this.startPick(sessionId)
+				else this.pick?.end()
+				break
+			case 'page-picture':
+				void this.picturePage(sessionId)
+				break
 		}
 		// A change of tab changes which page is on screen: put the new one where the old one was.
 		if (
@@ -2566,6 +2719,8 @@ export class BrowserPaneHost {
 		if (this.disposed) return
 		this.detach()
 		this.disposed = true
+		this.pick?.dispose()
+		this.pointer?.dispose()
 		for (const peers of hostsOfSessions()) peers.delete(this)
 		for (const [sessionId, browser] of this.browsers)
 			for (const tab of browser.tabs) {

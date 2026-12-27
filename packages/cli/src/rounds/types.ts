@@ -192,6 +192,8 @@ export interface HandoffPark<Trigger extends string = string> {
 		readonly accountId?: string
 		/** `false` when there is no other account to offer: Enter tries this one again. */
 		readonly others?: boolean
+		/** The person turned waiting for limits off: nothing is timed, so Enter is how it goes on. */
+		readonly manual?: true
 		/** The person's message to send again when the limit opens; absent when none is waiting. */
 		readonly waiting?: QueuedPrompt<Trigger>
 		/** The conversation it waits in, by the screen's count of conversations. */

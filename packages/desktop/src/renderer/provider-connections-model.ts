@@ -66,7 +66,10 @@ export function proxyCheckOutcome(result: ProviderTestResult): {
 			text: 'The proxy did not accept its key. Add the key you started it with.',
 			tone: 'bad',
 		}
-	return { text: 'The proxy did not answer. Start it, then check again.', tone: 'quiet' }
+	return {
+		text: 'The proxy did not answer. Start it, then check again.',
+		tone: 'quiet',
+	}
 }
 
 /** Plain words for how a provider is connected. Never carries a key. */
@@ -131,6 +134,18 @@ export function unconnectedHint(row: ProviderConnectionView): string | undefined
 
 /** The row's status once a check or reply showed the saved key is no good. */
 export const REJECTED_KEY_STATUS = 'Key not accepted'
+
+/** The one state word of a provider row; how it is connected is said on hover and in its notes. */
+export function stateWord(row: ProviderConnectionView, rejected = false): string {
+	if (rejected) return REJECTED_KEY_STATUS
+	if (isSignedInToMicrosoft(row)) return 'Connected'
+	if (row.state === 'unknown') return 'Status not known'
+	if (isProxyRow(row)) {
+		if (row.proxy === 'needs-key') return 'Needs key'
+		if (row.proxy === 'needs-sign-in') return 'Needs sign-in'
+	}
+	return row.state === 'connected' ? 'Connected' : 'Not connected'
+}
 
 /** What the person is told after a check. */
 export function testOutcome(

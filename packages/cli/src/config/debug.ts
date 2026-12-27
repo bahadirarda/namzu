@@ -92,7 +92,11 @@ export function formatConfigSource(
 }
 
 /** Render the source snapshot without ever receiving a resolved config value. */
-export function renderConfigDebug(snapshot: ConfigDebugSnapshot | null): string {
+export function renderConfigDebug(
+	snapshot: ConfigDebugSnapshot | null,
+	/** What the folder's files hold that is not read, one line each. */
+	ignored: readonly string[] = [],
+): string {
 	if (!snapshot) {
 		return [
 			'Configuration provenance is unavailable in this embedded TUI.',
@@ -125,6 +129,7 @@ export function renderConfigDebug(snapshot: ConfigDebugSnapshot | null): string 
 			lines.push(`  ${key}: ${formatEffectiveSource(source)}`)
 		}
 	}
+	if (ignored.length > 0) lines.push('', ...ignored)
 	return lines.join('\n')
 }
 

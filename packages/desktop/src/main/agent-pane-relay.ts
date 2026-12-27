@@ -15,6 +15,7 @@ import {
 	siteAllowed,
 } from './browser-address.js'
 import type { AgentTabEvent, AgentTabHandle, BrowserPaneHost, PaneListing } from './browser-pane.js'
+import { pointerAction } from './pane-pointer.js'
 
 /**
  * The only door between an agent and the pages of the Browser pane.
@@ -150,6 +151,8 @@ interface Driven {
 	}
 	/** A dialog an act of Namzu's opened is up: its events are the driver's to hear. */
 	ownDialog?: boolean
+	/** A move or press waiting for the arrow to reach its place; input after it waits behind it. */
+	aimed?: Promise<void>
 	conversationId: string
 	host: BrowserPaneHost
 	tab: AgentTabHandle
@@ -1153,6 +1156,43 @@ export class AgentPaneRelay {
 			} finally {
 				if (--record.inFlight === 0) record.host.setWorking(conversationId, tabId, false)
 			}
+		}
+		// The person sees where on the page before it is pressed there.
+		const action =
+			sessionId || record.acting?.stopped ? undefined : pointerAction(method, screened.params)
+		const arrival = action && record.host.agentPoint?.(conversationId, tabId, action)
+		// A move waits too: the driver looks at what is under its point once the move has answered, so
+		// the press that follows the look is not held back.
+		if (arrival && (action?.kind === 'press' || action?.kind === 'move')) {
+			const aimed = arrival
+				.catch(() => undefined)
+				.then(() => {
+					if (record.aimed === aimed) record.aimed = undefined
+				})
+			record.aimed = aimed
+		}
+		// The driver sends a press and its release together: input keeps the order it came in, so
+		// whatever follows a press that waits for the arrow waits with it.
+		if (record.aimed && method.startsWith('Input.')) {
+			const acting = record.acting
+			await record.aimed
+			// The person may have taken the tab, or the act may be over, since the arrow set out.
+			if (
+				record.host.control(conversationId, tabId) === 'person' &&
+				!cancelsDrag(method, screened.params)
+			)
+				throw new RelayError(
+					'human-in-control',
+					'The person has taken over this tab. Wait for them to hand it back.',
+				)
+			if (!record.attached) throw new RelayError('detached', 'The tab is no longer attached.')
+			// Letting go of a drag is never refused; anything else of a stopped or ended act is.
+			const letsGo =
+				cancelsDrag(method, screened.params) ||
+				method === 'Input.cancelDragging' ||
+				(method === 'Input.setInterceptDrags' && screened.params?.enabled === false)
+			if (acting && (acting.stopped || record.acting !== acting) && !letsGo)
+				throw new RelayError('stopped', 'This was stopped, so nothing more is sent.')
 		}
 		// A stopped act writes nothing more: neither input nor what a script writes while it waits.
 		if (record.acting?.stopped && STOPPED_METHODS.has(method))

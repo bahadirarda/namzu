@@ -22,6 +22,8 @@ import { CodeIcon, ExternalLinkIcon } from './file-panel/file-icons.js'
 import {
 	AppWindowIcon,
 	ArchiveIcon,
+	ArrowDownIcon,
+	ArrowUpIcon,
 	ChevronRightIcon,
 	CircleIcon,
 	ConversationIcon,
@@ -162,13 +164,43 @@ function EntryItem({
 	)
 }
 
+/** Moving a row in a list the person orders; absent where the order is not theirs. */
+export interface RowMove {
+	up?: () => void
+	down?: () => void
+}
+
+function MoveItems({ move }: { move: RowMove }) {
+	return (
+		<>
+			{move.up && (
+				<Menu.Item className="conversation-actions-item" onClick={move.up}>
+					<ArrowUpIcon aria-hidden="true" />
+					<span className="conversation-actions-label">Move up</span>
+				</Menu.Item>
+			)}
+			{move.down && (
+				<Menu.Item className="conversation-actions-item" onClick={move.down}>
+					<ArrowDownIcon aria-hidden="true" />
+					<span className="conversation-actions-label">Move down</span>
+				</Menu.Item>
+			)}
+		</>
+	)
+}
+
 function ActionGroups({
 	groups,
 	mac,
 	busy,
 	afterMove,
+	move,
+	section,
 	onSelect,
 }: {
+	/** "Move to section", after the pin items. */
+	section?: ReactNode
+	move?: RowMove
 	/** A function is read only when this renders, which a closed menu never does. */
 	groups: ConversationActionEntry[][] | (() => ConversationActionEntry[][])
 	mac: boolean
@@ -184,6 +216,8 @@ function ActionGroups({
 				<EntryItem key={entry.id} entry={entry} mac={mac} busy={busy} onSelect={onSelect} />
 			))}
 			{afterMove && group.some((entry) => entry.id === 'move-window') && afterMove}
+			{move && group.some((entry) => entry.id === 'pin') && <MoveItems move={move} />}
+			{group.some((entry) => entry.id === 'pin') && section}
 		</Fragment>
 	))
 }
@@ -202,7 +236,11 @@ export function ConversationContextMenu({
 	restoreFocus,
 	onOpenChange,
 	onAction,
+	move,
+	section,
 }: {
+	section?: ReactNode
+	move?: RowMove
 	/** Read when the menu opens, so a closed row computes nothing. */
 	getInput: () => ConversationActionInput
 	mac: boolean
@@ -241,6 +279,8 @@ export function ConversationContextMenu({
 							groups={() => conversationActionGroups(getInput())}
 							mac={mac}
 							busy={busy}
+							move={move}
+							section={section}
 							onSelect={(id) => {
 								if (TAKES_FOCUS.has(id)) accepted.current = true
 								if (OPENS_AFTER_CLOSE.has(id)) later.current = () => onAction(id)
@@ -273,7 +313,11 @@ export function ConversationActionsMenu({
 	restoreFocus,
 	onOpenChange,
 	onAction,
+	move,
+	section,
 }: {
+	section?: ReactNode
+	move?: RowMove
 	/** A function is read when the menu opens, so a closed menu computes nothing. */
 	input: ConversationActionInput | (() => ConversationActionInput)
 	mac: boolean
@@ -345,6 +389,8 @@ export function ConversationActionsMenu({
 							mac={mac}
 							busy={busy}
 							afterMove={afterMove}
+							move={move}
+							section={section}
 							onSelect={(id) => {
 								if (TAKES_FOCUS.has(id)) accepted.current = true
 								const trigger = opener.current

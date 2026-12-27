@@ -522,8 +522,9 @@ function matchesFilter(job: ScheduleJobSummaryAnswer, filter: ScheduleFilter): b
 			return true
 		case 'active':
 			return job.state === 'active'
+		// The same tasks the "Paused" heading leads.
 		case 'paused':
-			return job.state === 'paused'
+			return groupOf(job) === 'paused'
 		case 'attention':
 			return needsAttention(job)
 	}
@@ -559,6 +560,30 @@ export function listView(
 		return x === y ? byName(a, b) : x - y
 	})
 	return { rows, hidden }
+}
+
+export interface ScheduleGroup {
+	id: 'active' | 'paused' | 'completed'
+	label: string
+	rows: ScheduleJobSummaryAnswer[]
+}
+
+/** The group a task stands in: what neither runs on its own nor is over is paused. */
+function groupOf(job: ScheduleJobSummaryAnswer): ScheduleGroup['id'] {
+	if (job.state === 'active') return 'active'
+	return job.state === 'completed' || job.state === 'expired' ? 'completed' : 'paused'
+}
+
+/** The listed tasks under the state they are in, each group in the order given; an empty one is left out. */
+export function scheduleGroups(rows: readonly ScheduleJobSummaryAnswer[]): ScheduleGroup[] {
+	const labels: Record<ScheduleGroup['id'], string> = {
+		active: 'Active',
+		paused: 'Paused',
+		completed: 'Completed',
+	}
+	return (['active', 'paused', 'completed'] as const)
+		.map((id) => ({ id, label: labels[id], rows: rows.filter((job) => groupOf(job) === id) }))
+		.filter((group) => group.rows.length > 0)
 }
 
 // -- templates

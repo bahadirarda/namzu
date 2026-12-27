@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import type { ImageAttachment } from '@namzu/sdk'
 import { MAX_ATTACHMENT_BYTES } from '../shared/attachment-limits.js'
 import { NO_PROJECT_DRAFT } from '../shared/no-project.js'
+import { isPageContext } from '../shared/page-context.js'
 import { arePictureNotes } from '../shared/picture-notes.js'
 import type { AttachmentView, ConversationView, DraftSettings } from '../shared/protocol.js'
 import { isReviewModeId } from '../shared/review-modes.js'
@@ -443,7 +444,16 @@ export function parseSavedAttachment(input: unknown): SavedDesktopAttachment {
 }
 function attachment(input: unknown): SavedDesktopAttachment {
 	const value = record(input, ATTACHMENT_KEYS)
-	const view = record(value.view, ['id', 'name', 'kind', 'size', 'mediaType', 'preview', 'notes'])
+	const view = record(value.view, [
+		'id',
+		'name',
+		'kind',
+		'size',
+		'mediaType',
+		'preview',
+		'notes',
+		'context',
+	])
 	if (value.draft !== true || (view.kind !== 'image' && view.kind !== 'text'))
 		throw new Error('Invalid saved draft attachment.')
 	if (
@@ -484,6 +494,8 @@ function attachment(input: unknown): SavedDesktopAttachment {
 		(view.kind !== 'image' || typeof view.notes !== 'string' || !arePictureNotes(view.notes))
 	)
 		throw new Error('Invalid saved picture notes.')
+	if (view.context !== undefined && (view.kind !== 'image' || !isPageContext(view.context)))
+		throw new Error('Invalid saved picture context.')
 	return {
 		...admitted,
 		ownerId: id(value.ownerId),
@@ -492,6 +504,7 @@ function attachment(input: unknown): SavedDesktopAttachment {
 			...admitted.view,
 			id: id(view.id),
 			...(typeof view.notes === 'string' && { notes: view.notes }),
+			...(typeof view.context === 'string' && { context: view.context }),
 		},
 	}
 }
@@ -912,13 +925,14 @@ function sameAttachments(input: unknown[], previous: SavedDesktopAttachment[]): 
 				'mediaType',
 				'preview',
 				'notes',
+				'context',
 			])
 			const before = previous[at] as SavedDesktopAttachment
 			if (
 				value.ownerId !== before.ownerId ||
 				value.draft !== true ||
 				value.text !== before.text ||
-				['id', 'name', 'kind', 'size', 'mediaType', 'preview', 'notes'].some(
+				['id', 'name', 'kind', 'size', 'mediaType', 'preview', 'notes', 'context'].some(
 					(key) => view[key] !== before.view[key as keyof AttachmentView],
 				)
 			)

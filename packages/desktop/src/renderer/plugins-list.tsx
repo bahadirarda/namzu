@@ -161,6 +161,7 @@ export function PluginItem({
 	onOpen,
 	menu,
 	onUpdate,
+	connect,
 	expandable = true,
 	showKind = false,
 	onOpenIncluded,
@@ -170,6 +171,12 @@ export function PluginItem({
 	menu: readonly MenuEntry[]
 	/** Given when an update is waiting and can be taken from the row. */
 	onUpdate?: (row: PluginRow) => void
+	/** A sign-in started from the row, or the cancelling of the one that is waiting. */
+	connect?: {
+		label: 'Connect' | 'Cancel sign-in'
+		disabled: boolean
+		onClick: () => void
+	}
 	expandable?: boolean
 	/** Draw the kind of the row as a small tag: on every row under All, and on an extension under any chip. */
 	showKind?: boolean
@@ -180,21 +187,28 @@ export function PluginItem({
 	const line = includedLine(row)
 	const rowBadge = row.status ? (
 		<Chip>{row.status}</Chip>
-	) : (
-		row.badge &&
+	) : row.badge ? (
 		!badgeSaidByOrigin(row) && (
 			<Chip tone={row.badge === 'disabled' ? 'off' : undefined} title={row.note}>
-				{BADGE_WORDS[row.badge]}
+				{row.signIn && row.badge === 'failed' ? 'Needs sign-in' : BADGE_WORDS[row.badge]}
 			</Chip>
 		)
+	) : (
+		row.connection && <Chip title={row.note}>{row.connection}</Chip>
 	)
 	return (
-		<li className="plugins-item" data-off={!row.enabled || undefined} data-kind={row.kind}>
+		<li
+			className="plugins-item"
+			data-off={!row.enabled || undefined}
+			data-kind={row.kind}
+			data-row={row.key}
+		>
 			<div className="plugins-item-head">
 				<button
 					type="button"
 					className="plugins-item-main"
 					aria-label={`Open ${row.name}`}
+					aria-describedby={`plugins-item-about-${row.key}`}
 					onClick={() => onOpen(row)}
 				>
 					<Tile icon={tileFor(row)} />
@@ -204,13 +218,15 @@ export function PluginItem({
 								{row.name}
 							</span>
 						</span>
-						<span className="customize-row-sub">
+						<span className="customize-row-sub" id={`plugins-item-about-${row.key}`}>
 							{(showKind || row.kind === 'extension') && (
 								<span className="plugins-item-badge">
 									<Chip tone="kind">{kindWord(row)}</Chip>
 								</span>
 							)}
 							{rowBadge && <span className="plugins-item-badge">{rowBadge}</span>}
+							{/* Read with the row by a screen reader, which the badge's tooltip is not. */}
+							{failedConnector(row) && row.note && <span className="sr-only">{row.note}</span>}
 							{/* A brand pack's "verified by Namzu" must not be rewritten to the pack's own name. */}
 							<span className="plugins-item-source" data-brand-skip={row.brand ? true : undefined}>
 								{rowSubtitle(row, showKind || row.kind === 'extension')}
@@ -226,6 +242,19 @@ export function PluginItem({
 						onClick={() => onUpdate(row)}
 					>
 						Update
+					</Button>
+				)}
+				{connect && (
+					<Button
+						variant="outline"
+						size="sm"
+						aria-label={
+							connect.label === 'Connect' ? `Connect ${row.name}` : `Cancel sign-in to ${row.name}`
+						}
+						disabled={connect.disabled}
+						onClick={connect.onClick}
+					>
+						{connect.label}
 					</Button>
 				)}
 				{menu.length > 0 && <MoreMenu label={`Actions for ${row.name}`} items={menu} />}
@@ -324,11 +353,17 @@ export const iconOfRow = tileFor
 const rowSubtitle = (row: PluginRow, kindShown: boolean): string => {
 	const sub = shipsSubtitle(row, !kindShown)
 	const head = row.kind !== 'plugin' && row.description ? `${sub} · ${row.description}` : sub
-	// Why a connector failed or needs setup is written, not only a tooltip a keyboard cannot reach.
-	return row.note && (row.badge === 'failed' || row.badge === 'needs-setup')
+	// Why a row failed or needs setup is written, not only a tooltip a keyboard cannot reach. A failed
+	// connector's row says only its state: the reason is its badge's, and is written on its page.
+	return row.note &&
+		(row.badge === 'failed' || row.badge === 'needs-setup') &&
+		!failedConnector(row)
 		? `${head} · ${row.note}`
 		: head
 }
+
+const failedConnector = (row: PluginRow): boolean =>
+	row.kind === 'connector' && row.badge === 'failed'
 
 export function offerSource(offer: OfferCard): string {
 	return `Plugin · ${offer.marketplace}${offer.plugin.version ? ` · ${offer.plugin.version}` : ''}`

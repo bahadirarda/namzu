@@ -1,8 +1,10 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import stringWidth from 'string-width'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+
+import { trustDir } from '../integrations/trust/store.js'
 
 import { readSettings } from './desktop-settings.js'
 import {
@@ -294,5 +296,84 @@ describe('the list names the group a row sits under', () => {
 			group: 'helpers-workflows',
 			groupLabel: 'Helpers and workflows',
 		})
+	})
+})
+
+describe('the line after a change names what overrules it', () => {
+	it('says the environment variable that is used instead of what was saved', () => {
+		const env = { NAMZU_EFFORT_LEVEL: 'low' } as NodeJS.ProcessEnv
+		const plan = planSettingChange('effort', 'high', { home, env })
+		if (!plan.ok) throw new Error(plan.error)
+		const note =
+			'Set by an environment variable (NAMZU_EFFORT_LEVEL). Your own saved value does not apply while it is set.'
+		expect(plan.applyForScreen()).toContain(`. ${note}`)
+		expect(plan.apply()).toContain(note)
+		expect(readSettingRow('effort', { home, env }).effective).toBe('low')
+	})
+
+	it('names no variable that replaces nothing', () => {
+		for (const value of ['auto', 'unset', '']) {
+			const env = { NAMZU_EFFORT_LEVEL: value } as NodeJS.ProcessEnv
+			const plan = planSettingChange('effort', 'high', { home, env })
+			if (!plan.ok) throw new Error(plan.error)
+			expect(plan.applyForScreen()).toBe('Set Default reasoning effort to High')
+		}
+	})
+
+	it('names the project only where its folder is trusted and its file is read', () => {
+		const project = mkdtempSync(join(tmpdir(), 'namzu-setting-project-'))
+		try {
+			writeFileSync(join(project, 'namzu.config.json'), '{"tui":{"recap":false}}')
+			const where = { ...opts(), cwd: project }
+			const before = planSettingChange('tui.recap', 'on', where)
+			if (!before.ok) throw new Error(before.error)
+			expect(before.applyForScreen()).not.toContain('Set by')
+			trustDir(project, home)
+			const after = planSettingChange('tui.recap', 'on', where)
+			if (!after.ok) throw new Error(after.error)
+			expect(after.applyForScreen()).toContain(
+				'Set by this project. Your own saved value does not apply while it is set.',
+			)
+		} finally {
+			rmSync(project, { recursive: true, force: true })
+		}
+	})
+
+	it('does not say a project decides a key the loader drops from its file', () => {
+		const project = mkdtempSync(join(tmpdir(), 'namzu-setting-project-'))
+		try {
+			writeFileSync(join(project, 'namzu.config.json'), '{"effort":"low","language":"xx"}')
+			trustDir(project, home)
+			for (const key of ['effort', 'language'])
+				expect(readSettingRow(key, { ...opts(), cwd: project }).layer).toBeUndefined()
+		} finally {
+			rmSync(project, { recursive: true, force: true })
+		}
+	})
+
+	it('names the variables that switch off compaction and set recap over a saved value', () => {
+		for (const [env, key, variable] of [
+			[{ NAMZU_DISABLE_AUTO_COMPACT: '1' }, 'compaction.autoCompact', 'NAMZU_DISABLE_AUTO_COMPACT'],
+			[{ NAMZU_RECAP: '0' }, 'tui.recap', 'NAMZU_RECAP'],
+		] as const) {
+			const plan = planSettingChange(key, 'on', { home, env: env as NodeJS.ProcessEnv })
+			if (!plan.ok) throw new Error(plan.error)
+			expect(plan.applyForScreen()).toContain(variable)
+		}
+	})
+
+	it('does not show a permission mode a project may not set as the one in force', () => {
+		const project = mkdtempSync(join(tmpdir(), 'namzu-setting-project-'))
+		try {
+			writeFileSync(
+				join(project, 'namzu.config.json'),
+				'{"permissions":{"defaultMode":"bypass"},"agentSettings":true}',
+			)
+			trustDir(project, home)
+			for (const key of ['permissions.defaultMode', 'agentSettings'])
+				expect(readSettingRow(key, { ...opts(), cwd: project }).layer).toBeUndefined()
+		} finally {
+			rmSync(project, { recursive: true, force: true })
+		}
 	})
 })

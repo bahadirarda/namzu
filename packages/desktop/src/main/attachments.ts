@@ -20,6 +20,8 @@ import {
 } from '../shared/attachment-limits.js'
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
 import { formatSize, shortFileName } from '../shared/format-size.js'
+import { isPageContext } from '../shared/page-context.js'
+import { arePictureNotes } from '../shared/picture-notes.js'
 import type { AttachmentInput, AttachmentView } from '../shared/protocol.js'
 
 export interface AdmittedAttachment {
@@ -72,6 +74,10 @@ export function admitAttachment(file: AttachmentInput): AdmittedAttachment {
 				size: bytes.byteLength,
 				mediaType,
 				preview: `data:${mediaType};base64,${data}`,
+				...(typeof file.notes === 'string' &&
+					file.notes &&
+					arePictureNotes(file.notes) && { notes: file.notes }),
+				...(isPageContext(file.context) && { context: file.context }),
 			},
 			image: { type: 'image', data, mediaType },
 		}

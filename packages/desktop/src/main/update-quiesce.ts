@@ -366,30 +366,26 @@ export function blockedMessage(holders: readonly Holder[]): string {
 	const service = holders.some((h) => h.role === 'service')
 	const copies = holders.filter((h) => h.role === 'copy')
 	const others = holders.filter((h) => h.role === 'app')
-	const list = (items: readonly Holder[]): string =>
-		`${items
-			.slice(0, 3)
-			.map((h) => h.pid)
-			.join(', ')}${items.length > 3 ? ' and more' : ''}`
 	const parts: string[] = []
-	if (service) parts.push('Namzu’s background service was still running and could not be stopped.')
-	if (others.length > 0)
-		parts.push(`Something Namzu started is still running (process number ${list(others)}).`)
+	if (service) parts.push('Namzu’s background service could not be stopped.')
+	if (others.length > 0) parts.push('Something Namzu started is still running.')
 	const closeRefused = copies.some((h) => h.refused)
 	if (copies.length > 0)
 		parts.push(
-			closeRefused
-				? `Another copy of Namzu is open (process number ${list(copies)}) and Namzu isn’t allowed to close it.`
-				: `Another copy of Namzu is open (process number ${list(copies)}).`,
+			`${copies.length > 1 ? 'Other copies of Namzu are open' : 'Another copy of Namzu is open'}${
+				closeRefused ? ` and Namzu isn’t allowed to close ${copies.length > 1 ? 'them' : 'it'}` : ''
+			}.`,
 		)
 	if (parts.length === 0) return ''
+	const them = copies.length > 1 ? 'them' : 'it'
 	const ask =
 		copies.length > 0
 			? closeRefused
-				? 'Close it yourself, then press Try again.'
-				: 'Close it and update, or close it yourself and press Try again.'
+				? `Close ${them} yourself, then press Try again.`
+				: `Close and update, or close ${them} yourself and press Restart.`
 			: 'Press Try again.'
-	return `Couldn’t update Namzu. ${parts.join(' ')} Your current version is still in place and nothing was changed. ${ask}`
+	// The notice's own title says the update did not finish.
+	return `${parts.join(' ')} Your current version is still in place. ${ask}`
 }
 
 /** True when the message offers to close the other copy: a copy is left and none refused. */

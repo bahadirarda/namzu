@@ -2,10 +2,11 @@ import { Dialog } from '@base-ui/react/dialog'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import type { UpdateBlocker, UpdateState } from '../shared/update-protocol.js'
+import { type UpdateBlocker, type UpdateState, stoppableWork } from '../shared/update-protocol.js'
 import { UpdateDialogContent } from './update-dialog.js'
 import {
 	readUiBusy,
+	restartNowNote,
 	sameUiBusy,
 	typingQuietMs,
 	updateAnnouncement,
@@ -215,16 +216,58 @@ describe('rendered notice', () => {
 		expect(html(downloading(5, true))).toContain('aria-disabled="true"')
 	})
 
-	it('offers Don’t restart while it waits', () => {
+	it('offers Don’t restart first while it waits, and Restart now with what it stops', () => {
 		const markup = html({ status: 'ready', version: '0.2.0', waiting: ['turn-running'] })
 		expect(markup).toContain('Restarts when the reply finishes')
-		expect(buttons(markup)).toEqual(['Don’t restart'])
+		// Taking it back stays first: the focus lands there, and a second Enter stops nothing.
+		expect(buttons(markup)).toEqual(['Don’t restart', 'Restart now'])
+		expect(markup).toMatch(/<button[^>]*data-update-primary[^>]*>Don’t restart</)
+		expect(markup).toContain('Restart now stops running replies.')
+		const described = markup.match(/aria-describedby="([^"]+)"[^>]*>Restart now</)?.[1]
+		expect(markup).toContain(`<p id="${described}"`)
+	})
+
+	it('names everything Restart now stops, and offers it only when all in the way can stop', () => {
+		expect(restartNowNote(['thread-working', 'turn-running', 'background-work'])).toBe(
+			'Restart now stops running replies, background work and the threads at work.',
+		)
+		expect(restartNowNote([])).toBeUndefined()
+		const persons: UpdateBlocker[] = [
+			'permission-pending',
+			'scheduled-run-working',
+			'commit-running',
+			'sign-in-waiting',
+			'dialog-open',
+			'typing-unsaved',
+			'computer-session',
+			'unsaved-edits',
+			'terminal-open',
+			'program-update',
+			'voice-active',
+			'control-bar-unsent',
+			'recording-open',
+		]
+		for (const reason of persons) {
+			expect(stoppableWork[reason], reason).toBeUndefined()
+			expect(restartNowNote([reason]), reason).toBeUndefined()
+			const markup = html({
+				status: 'ready',
+				version: '0.2.0',
+				waiting: ['turn-running', reason],
+			})
+			expect(buttons(markup), reason).toEqual(['Don’t restart'])
+			expect(markup, reason).not.toContain('Restart now')
+		}
 	})
 
 	it('says what closing the other copy costs, beside the button that does it', () => {
 		const markup = html({ status: 'ready', version: '0.2.0', error: 'Open.', closable: true })
-		expect(buttons(markup)).toEqual(['Close the other copy and update', 'Try again and restart'])
-		expect(markup).toContain('Closing it stops what it is doing.')
+		expect(buttons(markup)).toEqual(['Close and update', 'Restart'])
+		expect(markup).toContain('Closing stops what is running there.')
+		// Alone, the retry has room to say that it restarts.
+		expect(buttons(html({ status: 'ready', version: '0.2.0', error: 'Open.' }))).toEqual([
+			'Try again and restart',
+		])
 	})
 
 	it('draws nothing while there is nothing to say', () => {

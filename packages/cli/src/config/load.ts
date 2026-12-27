@@ -497,7 +497,7 @@ function resolveConfigWithProvenance(
 	const projectCfgs = projectFiles.map((file) => ({
 		file,
 		config: mode.includeProject
-			? readJsonIfExists(file.path, folderFileLabel(file), PROJECT_DROPPED_KEYS, strict)
+			? readFolderFile(file, userPath, strict, (line) => configWarnings.add(line))
 			: {},
 	}))
 	// The project's own files that git ignores: a person's answers for this
@@ -506,7 +506,7 @@ function resolveConfigWithProvenance(
 	const localCfgs = localFiles.map((file) => ({
 		file,
 		config: mode.includeProject
-			? readJsonIfExists(file.path, folderFileLabel(file), LOCAL_DROPPED_KEYS, strict)
+			? readFolderFile(file, userPath, strict, (line) => configWarnings.add(line))
 			: {},
 	}))
 	const managedCfg = readJsonIfExists(managedPath, shortHomePath(managedPath), [], strict)
@@ -823,7 +823,13 @@ export function readPermissionLayers(
 			file.path,
 			opts.includeProject === false
 				? {}
-				: readJsonIfExists(file.path, folderFileLabel(file), [LOCAL_MCP_KEY], strictConfig),
+				: readJsonIfExists(
+						file.path,
+						folderFileLabel(file),
+						// Left out as the loader leaves them out, so a key it ignores is not a fault here.
+						file.layer === 'project' ? PROJECT_DROPPED_KEYS : LOCAL_DROPPED_KEYS,
+						strictConfig,
+					),
 		] as const
 	for (const [source, path, config] of [
 		[
@@ -834,9 +840,12 @@ export function readPermissionLayers(
 				: readYamlIfExists(
 						userPath,
 						(parsed) => {
-							if (parsed && typeof parsed === 'object')
-								delete (parsed as Record<string, unknown>)[LOCAL_MCP_KEY]
-							return parsed
+							if (!isConfigMapping(parsed)) return parsed
+							const { [LOCAL_MCP_KEY]: _local, ...mapping } = parsed as Record<string, unknown>
+							if (mapping.decision !== true) return mapping
+							// The shorthand the loader resolves; no rule is read from it.
+							const { decision: _shorthand, ...rest } = mapping
+							return rest
 						},
 						strictConfig,
 					),
@@ -863,6 +872,7 @@ export function readPermissionLayers(
 					path,
 					source === 'local-file',
 					source === 'project-file' || source === 'local-file' ? ruleRootOf(path, cwd) : undefined,
+					source !== 'managed',
 				),
 				...(browserDenies.length > 0 ? { browserDenies } : {}),
 			})
@@ -1030,7 +1040,7 @@ const MANAGED_ONLY_PLUGIN_KEYS = [
 ] as const
 
 /** Keys a project file cannot carry; see the note where the project files are read. */
-const PROJECT_DROPPED_KEYS = [
+export const PROJECT_DROPPED_KEYS = [
 	LOCAL_MCP_KEY,
 	// A repository does not decide when the person's computer may sleep.
 	'keepAwake',
@@ -1072,7 +1082,7 @@ const PROJECT_DROPPED_KEYS = [
 ] as const
 
 /** Keys a local file cannot carry: the same limits, less the person's own taste. */
-const LOCAL_DROPPED_KEYS = [
+export const LOCAL_DROPPED_KEYS = [
 	'autoCompactByModel',
 	'profiles.*.autoCompactByModel',
 	'semanticSearch',
@@ -1150,6 +1160,8 @@ function readJsonIfExists(
 	/** Keys dropped before validation, for keys a layer must not carry; `a.b` names a key inside a section. */
 	drop: readonly string[] = [],
 	strict = false,
+	/** Told the name of every key that was dropped. */
+	removed?: (key: string) => void,
 ): MutableConfig {
 	const raw = readIfPresent(path)
 	if (raw === null) return {}
@@ -1163,7 +1175,7 @@ function readJsonIfExists(
 		})
 	}
 	if (drop.length > 0 && parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
-		for (const key of drop) dropKey(parsed, key.split('.'), strict ? path : undefined)
+		for (const key of drop) dropKey(parsed, key.split('.'), strict ? path : undefined, [], removed)
 	}
 	return asConfigObject(path, parsed, label, strict)
 }
@@ -1174,6 +1186,7 @@ function dropKey(
 	path: readonly string[],
 	strictFile?: string,
 	prefix: readonly string[] = [],
+	removed?: (key: string) => void,
 ): void {
 	if (node === null || typeof node !== 'object' || Array.isArray(node)) return
 	const [head, ...rest] = path
@@ -1186,11 +1199,118 @@ function dropKey(
 				formatSettingPath([...prefix, head]),
 				'cannot be set in this settings file',
 			)
+		if (Object.hasOwn(section, head)) removed?.([...prefix, head].join('.'))
 		delete section[head]
 		return
 	}
 	for (const key of head === '*' ? Object.keys(section) : [head])
-		dropKey(section[key], rest, strictFile, [...prefix, key])
+		dropKey(section[key], rest, strictFile, [...prefix, key], removed)
+}
+
+/** Keys only the administrator's file can set; naming the user file for them would be wrong. */
+const ADMINISTRATOR_ONLY_KEYS = new Set<string>(MANAGED_ONLY_PLUGIN_KEYS)
+
+/** Whether only the administrator's file can set it; `*` in a listed key stands for any name. */
+function administratorOnly(key: string): boolean {
+	const parts = key.split('.')
+	return [...ADMINISTRATOR_ONLY_KEYS].some((pattern) => {
+		const wanted = pattern.split('.')
+		return (
+			wanted.length === parts.length &&
+			wanted.every((part, index) => part === '*' || part === parts[index])
+		)
+	})
+}
+
+/**
+ * The keys of a folder's file that the merge takes from no folder, without a warning of its own
+ * there. A key the merge does warn about is left to that warning.
+ */
+function leftOutAtMerge(config: MutableConfig): string[] {
+	const out: string[] = []
+	if (config.providers !== undefined) out.push('providers')
+	if (config.customEndpoints !== undefined) out.push('customEndpoints')
+	for (const key of Object.keys(config.tui ?? {}))
+		if (PROJECT_DROPPED_TUI_KEYS.includes(key)) out.push(`tui.${key}`)
+	// A folder's file may only switch these off.
+	for (const [key, value] of Object.entries(config.updates ?? {}))
+		if (!((key === 'auto' || key === 'check') && value === false)) out.push(`updates.${key}`)
+	const learning = config.learningGenerator
+	if (learning === true || (typeof learning === 'object' && learning.enabled === true))
+		out.push('learningGenerator.enabled')
+	if (config.composerTriggers?.enabled === true) out.push('composerTriggers.enabled')
+	if (config.computerUse?.enabled === true) out.push('computerUse.enabled')
+	// Where screen content is sent is the person's own choice.
+	for (const key of ['model', 'fastModel', 'reasoningModel', 'suggestFastModel'] as const)
+		if (config.computerUse?.[key] !== undefined) out.push(`computerUse.${key}`)
+	return out
+}
+
+/**
+ * The lines that name what a folder's file holds and Namzu does not read from a folder, and where
+ * to set it instead. A key is a name out of the file, so nothing but printable text goes on.
+ */
+function ignoredKeyNotes(label: string, keys: readonly string[], userPath: string): string[] {
+	const shown = [...new Set(keys.map((key) => key.replace(/\p{C}/gu, '?')))]
+	const mine = shown.filter((key) => !administratorOnly(key))
+	const theirs = shown.filter(administratorOnly)
+	const notes: string[] = []
+	if (mine.length > 0)
+		notes.push(
+			`Ignored in ${label}: ${mine.join(', ')}. A folder's settings file cannot set ${mine.length === 1 ? 'this' : 'these'}; put ${mine.length === 1 ? 'it' : 'them'} in ${shortHomePath(userPath)}.`,
+		)
+	if (theirs.length > 0)
+		notes.push(
+			`Ignored in ${label}: ${theirs.join(', ')}. Only your administrator's settings can set ${theirs.length === 1 ? 'this' : 'these'}.`,
+		)
+	return notes
+}
+
+/** A folder file read under its layer's limits, with what was left out named to `note`. */
+function readFolderFile(
+	file: FolderConfigFile,
+	userPath: string,
+	strict: boolean,
+	note: (line: string) => void,
+): MutableConfig {
+	const removed: string[] = []
+	const config = readJsonIfExists(
+		file.path,
+		folderFileLabel(file),
+		file.layer === 'project' ? PROJECT_DROPPED_KEYS : LOCAL_DROPPED_KEYS,
+		strict,
+		(key) => removed.push(key),
+	)
+	removed.push(...leftOutAtMerge(config))
+	for (const line of ignoredKeyNotes(folderFileLabel(file), removed, userPath)) note(line)
+	return config
+}
+
+/**
+ * What the trusted folder's files hold that Namzu does not read from a folder, one line per file and
+ * kind, as the start-up warnings say it. For `/config sources`; a file that does not parse is left
+ * to the loader to report.
+ */
+export function ignoredFolderSettings(
+	opts: Pick<LoadConfigOptions, 'cwd' | 'home' | 'env'> = {},
+): string[] {
+	const cwd = opts.cwd ?? process.cwd()
+	const userPath = join(
+		resolveNamzuHome({
+			...(opts.home ? { home: opts.home } : {}),
+			env: opts.env ?? process.env,
+		}),
+		'config.yaml',
+	)
+	const notes: string[] = []
+	for (const file of [...projectConfigFiles(cwd), ...localConfigFiles(cwd)]) {
+		try {
+			readFolderFile(file, userPath, false, (line) => notes.push(line))
+		} catch {
+			// The launch or the next reload says what is wrong with the file.
+		}
+	}
+	return notes
 }
 
 /**
@@ -3701,6 +3821,7 @@ const CONFIG_READERS: ConfigReaders = {
 		rejectUnknownKeys(v, context, [
 			'notifications',
 			'notificationMethod',
+			'notifyWhen',
 			'theme',
 			'reducedMotion',
 			'showExpandedTodos',
@@ -3725,11 +3846,15 @@ const CONFIG_READERS: ConfigReaders = {
 			'spacesPrefix',
 			'mouse',
 			'copyOnSelect',
+			'rightClickPaste',
+			'continueAtUsageLimit',
+			'copyFullResponse',
 			'sound',
 		])
 		const raw = v as {
 			notifications?: unknown
 			notificationMethod?: unknown
+			notifyWhen?: unknown
 			theme?: unknown
 			reducedMotion?: unknown
 			showExpandedTodos?: unknown
@@ -3754,6 +3879,9 @@ const CONFIG_READERS: ConfigReaders = {
 			spacesPrefix?: unknown
 			mouse?: unknown
 			copyOnSelect?: unknown
+			rightClickPaste?: unknown
+			continueAtUsageLimit?: unknown
+			copyFullResponse?: unknown
 			sound?: unknown
 		}
 		if (raw.sound !== undefined && typeof raw.sound !== 'boolean')
@@ -3801,6 +3929,7 @@ const CONFIG_READERS: ConfigReaders = {
 		const method = raw.notificationMethod
 		if (
 			method !== undefined &&
+			method !== 'auto' &&
 			method !== 'osc9' &&
 			method !== 'bel' &&
 			method !== 'kitty' &&
@@ -3809,9 +3938,16 @@ const CONFIG_READERS: ConfigReaders = {
 			return invalidConfigValue(
 				context,
 				['notificationMethod'],
-				'must be "osc9", "bel", "kitty" or "ghostty"',
+				'must be "auto", "osc9", "bel", "kitty" or "ghostty"',
 			)
 		}
+
+		if (
+			raw.notifyWhen !== undefined &&
+			raw.notifyWhen !== 'unfocused' &&
+			raw.notifyWhen !== 'always'
+		)
+			return invalidConfigValue(context, ['notifyWhen'], 'must be "unfocused" or "always"')
 
 		const themeSetting = raw.theme === undefined ? undefined : parseThemeSetting(raw.theme)
 		if (raw.theme !== undefined && themeSetting === undefined) {
@@ -3901,13 +4037,31 @@ const CONFIG_READERS: ConfigReaders = {
 			return invalidConfigValue(context, ['mouse'], 'must be "full", "scroll" or "off"')
 		if (raw.copyOnSelect !== undefined && typeof raw.copyOnSelect !== 'boolean')
 			return invalidConfigValue(context, ['copyOnSelect'], 'must be true or false')
+		const rightClick = raw.rightClickPaste
+		if (
+			rightClick !== undefined &&
+			rightClick !== 'auto' &&
+			rightClick !== 'on' &&
+			rightClick !== 'off'
+		)
+			return invalidConfigValue(context, ['rightClickPaste'], 'must be "auto", "on" or "off"')
+		if (raw.continueAtUsageLimit !== undefined && typeof raw.continueAtUsageLimit !== 'boolean')
+			return invalidConfigValue(context, ['continueAtUsageLimit'], 'must be true or false')
+		if (raw.copyFullResponse !== undefined && typeof raw.copyFullResponse !== 'boolean')
+			return invalidConfigValue(context, ['copyFullResponse'], 'must be true or false')
 
 		return {
 			...(notifications !== undefined ? { notifications } : {}),
 			...(raw.mouse !== undefined ? { mouse: raw.mouse as 'full' | 'scroll' | 'off' } : {}),
 			...(raw.copyOnSelect !== undefined ? { copyOnSelect: raw.copyOnSelect } : {}),
+			...(rightClick !== undefined ? { rightClickPaste: rightClick } : {}),
+			...(raw.continueAtUsageLimit !== undefined
+				? { continueAtUsageLimit: raw.continueAtUsageLimit }
+				: {}),
+			...(raw.copyFullResponse !== undefined ? { copyFullResponse: raw.copyFullResponse } : {}),
 			...(workspacesPrefix !== undefined ? { workspacesPrefix: workspacesPrefix as string } : {}),
 			...(method !== undefined ? { notificationMethod: method } : {}),
+			...(raw.notifyWhen !== undefined ? { notifyWhen: raw.notifyWhen } : {}),
 			...(themeSetting !== undefined ? { theme: themeSetting } : {}),
 			...(raw.reducedMotion !== undefined ? { reducedMotion: raw.reducedMotion } : {}),
 			...(raw.showExpandedTodos !== undefined ? { showExpandedTodos: raw.showExpandedTodos } : {}),
@@ -4890,6 +5044,8 @@ function mergeConfigs(
 	const serverLayers = new Map<string, ConfigLayer>()
 	const provenance: { -readonly [K in keyof NamzuCliConfig]?: ConfigSource } = {}
 	const permissionTables: PermissionsConfig[] = []
+	// The folders of the project's local file: added to whatever list applies, once all are read.
+	const remembered: string[] = []
 	const warn = (source: ConfigSource, key: string, message: string) => {
 		if (strict && 'path' in source)
 			throw new ConfigValueError({ kind: 'file', path: source.path }, key, message)
@@ -5038,6 +5194,18 @@ function mergeConfigs(
 				provenance[key] = layer.sourceFor(key)
 				continue
 			}
+			if (key === 'additionalDirectories' && layer.config.additionalDirectories !== undefined) {
+				const source = layer.sourceFor(key)
+				// The project's local file holds what was remembered for this folder, so remembering
+				// one takes none away, and a profile's list does not drop it. An empty list there
+				// replaces as any other list does; the managed file's list decides alone.
+				if (source.kind === 'local-file' && layer.config.additionalDirectories.length > 0) {
+					remembered.push(...layer.config.additionalDirectories)
+					provenance[key] = source
+					continue
+				}
+				if (source.kind === 'managed' || source.kind === 'local-file') remembered.length = 0
+			}
 			if (key === 'env' && layer.config.env !== undefined) {
 				// Per name, the later layer winning. A folder's files may not set the names that change
 				// what runs or where a credential goes; those are dropped, the rest stand.
@@ -5127,6 +5295,9 @@ function mergeConfigs(
 								source.kind === 'project-file' || source.kind === 'local-file'
 									? (layer.ruleRoot ?? folderFileRoot(source.path))
 									: undefined,
+								source.kind === 'user-file' ||
+									source.kind === 'project-file' ||
+									source.kind === 'local-file',
 							)
 						: split.rules,
 				)
@@ -5276,6 +5447,8 @@ function mergeConfigs(
 			provenance[key] = layer.sourceFor(key)
 		}
 	}
+	if (remembered.length > 0)
+		out.additionalDirectories = [...new Set([...(out.additionalDirectories ?? []), ...remembered])]
 	return { config: out, provenance, serverLayers }
 }
 
@@ -5494,7 +5667,7 @@ export function mergeCodeAnalysisConfig(
 }
 
 /**
- * `tui` from one more layer: later keys win. `theme`, `reducedMotion`, `showExpandedTodos`, `agentCalls`, `fullscreen`, `syntaxHighlight`, `maxProseWidth`, `terminalProgressBar`, `wheelRows`, `wheelAccel`, `leftArrowOpensAgents`, `workspacesScreen`, `resumeFolder`, `editorMode`, `statusLineItems` and `terminalTitleItems` are the
+ * `tui` from one more layer: later keys win. `theme`, `reducedMotion`, `showExpandedTodos`, `agentCalls`, `fullscreen`, `syntaxHighlight`, `maxProseWidth`, `terminalProgressBar`, `wheelRows`, `wheelAccel`, `leftArrowOpensAgents`, `workspacesScreen`, `resumeFolder`, `editorMode`, `statusLineItems`, `terminalTitleItems`, `notifyWhen`, `rightClickPaste`, `continueAtUsageLimit` and `copyFullResponse` are the
  * operator's own taste, so a project layer's values for them are dropped.
  */
 export function mergeTuiConfig(
@@ -5531,6 +5704,10 @@ export const PROJECT_DROPPED_TUI_KEYS: readonly string[] = [
 	'editorMode',
 	'statusLineItems',
 	'terminalTitleItems',
+	'notifyWhen',
+	'rightClickPaste',
+	'continueAtUsageLimit',
+	'copyFullResponse',
 ]
 
 /**
@@ -5574,8 +5751,13 @@ export function projectLayerHolds(path: string, value: unknown): boolean {
 		case 'composerTriggers':
 			return (tail === 'enabled' || tail === 'suggest') && value === false
 		case 'permissions':
-			// A project's opt-in to bypass is dropped whatever it says, so it decides nothing.
-			return tail !== 'allowBypassMode'
+			// A project's opt-in to bypass is dropped whatever it says, so it decides nothing; nor
+			// does a mode that stops asking, or the model and words that steer auto mode.
+			if (tail === 'defaultMode')
+				return !['bypass', 'bypassPermissions', 'auto'].includes(value as string)
+			return tail !== 'allowBypassMode' && tail !== 'autoMode'
+		case 'agentSettings':
+			return false
 		case 'computerUse':
 			// A project can only close computer use, and its denied apps add to the user's own list.
 			return tail === 'enabled' && value === false

@@ -136,6 +136,7 @@ import type {
 	PalSubscriptionDisable,
 } from './pal-communication-protocol.js'
 import type { PalComputerSetupState } from './pal-computer-setup.js'
+import type { MenuPane, PaneMenuState } from './pane-menu.js'
 import type { PictureDiffView } from './picture.js'
 import type { PrReviewView } from './pr-review-protocol.js'
 import type {
@@ -159,6 +160,7 @@ import type {
 	ProjectSettings,
 } from './project-settings-protocol.js'
 import type { ThreadMarkChange, ThreadMarks } from './project-threads.js'
+import type { PullRequestMarks } from './pull-request-marks.js'
 import type {
 	PlanApprovalCard,
 	QuestionItem,
@@ -190,6 +192,7 @@ import type {
 	SettingsChangeResult,
 	SettingsSection,
 } from './settings-protocol.js'
+import type { SidebarArrangement } from './sidebar-arrangement.js'
 import type { SidebarFilter, SidebarSectionId, SidebarView } from './sidebar-sections.js'
 import type { SidebarSnapshot } from './sidebar-snapshot.js'
 import type { SignInStart, SignInStatus, SignInWay } from './sign-in-protocol.js'
@@ -290,10 +293,19 @@ export interface AttachmentView {
 	source?: { messageId: string; index: number }
 	/** The notes pinned on a picture, one line each; they go with it to the model. */
 	notes?: string
+	/**
+	 * Where a picture from a page of the Browser pane comes from, as the block the model reads under
+	 * its name (`page-context.ts`).
+	 */
+	context?: string
 }
 export interface AttachmentInput {
 	name: string
 	bytes: Uint8Array
+	/** The notes pinned on a picture that was marked before it was attached. */
+	notes?: string
+	/** See `AttachmentView.context`. */
+	context?: string
 	/** A file that could not be read: the plain reason. It carries no bytes and is never attached. */
 	skipped?: string
 	/** The file is in the conversation's folders: it is named by its path, not copied. No bytes. */
@@ -645,6 +657,21 @@ export interface ConversationWorktree {
 export interface WorktreeRequest {
 	baseBranch?: string
 }
+/** A password prompt of a command that is running. What is typed for it is never kept. */
+export interface SecretPromptView {
+	requestId: string
+	/** What the program asks, in its own words. */
+	prompt: string
+	program: string
+	command: string
+}
+
+/** What a reply can ask a window to show beside its conversation. */
+export type OpenBesideTarget =
+	| { file: string; line?: number }
+	| { changes: true }
+	| { terminal: true }
+
 export interface ConversationView {
 	canDeleteArchived?: boolean
 	id: string
@@ -1743,13 +1770,24 @@ export type DesktopEvent = (
 			sessionIds: string[]
 	  }
 	| { kind: 'conversation-updated'; sessionId: string; view: ConversationView }
-	/** A conversation this window saw removed is one again: its rows may be shown. */
+	/**
+	 * A conversation this window saw removed is one again, a reply's unarchive among the ways: its
+	 * rows may be shown, and a window that had put it away takes it again.
+	 */
 	| { kind: 'conversation-restored'; sessionId: string }
+	/** A running command wants a password; `secret-closed` takes the box down. */
+	| { kind: 'secret-prompt'; sessionId: string; prompt: SecretPromptView }
+	| { kind: 'secret-closed'; sessionId: string; requestId: string }
+	/** A reply asked for something to be shown beside its conversation. */
+	| { kind: 'open-beside'; sessionId: string; target: OpenBesideTarget }
 	/**
 	 * The conversations with a finished turn nobody has looked at, whole each time. Main owns the
 	 * set; `sequence` grows with every change, so a window keeps only the newest answer it saw.
 	 */
 	| { kind: 'unread'; ids: string[]; sequence: number }
+	/** How linked pull requests stand, whole each time. */
+	| { kind: 'pull-requests'; marks: PullRequestMarks }
+	| { kind: 'sidebar-arrangement'; arrangement: SidebarArrangement }
 	| {
 			kind: 'conversation-removed'
 			sessionId: string
@@ -1894,6 +1932,7 @@ export interface DesktopBoot {
 	collapsedSections?: SidebarSectionId[]
 	sidebarFilter?: SidebarFilter
 	sidebarView?: SidebarView
+	sidebarArrangement?: SidebarArrangement
 	/**
 	 * One plain sentence about files this start set aside because they were damaged. It is handed
 	 * to every window, including one reloaded after a crash, until a window acknowledges it.
@@ -1984,6 +2023,9 @@ export type MenuCommand =
 	| 'open-settings'
 	| 'open-updates'
 	| 'open-shortcuts'
+	| 'search'
+	| `toggle-pane-${MenuPane}`
+	| 'close-pane'
 
 /** What the window in front has for the File menu to close and to step through. */
 export interface TabMenuState {
@@ -2525,6 +2567,9 @@ export interface DesktopApi {
 	setSidebarFilter?(filter: SidebarFilter): Promise<void>
 	/** How the sidebar is grouped and sorted; kept by main across restarts. */
 	setSidebarView?(view: SidebarView): Promise<SidebarView>
+	/** The order the person arranged the sidebar in. */
+	sidebarArrangement?(): Promise<SidebarArrangement>
+	setSidebarArrangement?(arrangement: SidebarArrangement): Promise<SidebarArrangement>
 	/** Sidebar sections the person folded away; kept by main across restarts. */
 	sidebarCollapsed?(): Promise<SidebarSectionId[]>
 	setSidebarSectionCollapsed?(id: SidebarSectionId, collapsed: boolean): Promise<SidebarSectionId[]>
@@ -2538,6 +2583,10 @@ export interface DesktopApi {
 	setPalUnread?(id: string, unread: boolean): Promise<string[]>
 	/** Conversations that finished a turn while no window showed them; one owner in main. */
 	conversationUnread?(): Promise<ConversationUnreadView>
+	/** The pull request each conversation is linked to, as last looked up. */
+	pullRequestMarks?(): Promise<PullRequestMarks>
+	/** The panels this window can show and which are open, for the View menu. */
+	setPaneMenuState?(state: PaneMenuState): Promise<void>
 	/** Mark one conversation unread (menu) or read. Every window follows through an `unread` event. */
 	setConversationUnread?(id: string, unread: boolean): Promise<ConversationUnreadView>
 	palProviders(): Promise<ProviderView>
@@ -2709,7 +2758,8 @@ export interface DesktopApi {
 	 */
 	newConversation(
 		projectId: string,
-		options?: { worktree?: WorktreeRequest },
+		/** `background`: the conversation joins the window behind the one in front. */
+		options?: { worktree?: WorktreeRequest; background?: true },
 	): Promise<ConversationView>
 	/** The project's Overview conversation, made on first use; one per project. */
 	openOverview?(projectId: string): Promise<ConversationView>
@@ -3062,6 +3112,10 @@ export interface DesktopApi {
 	): Promise<import('./project-usage-protocol.js').ProjectAccessView>
 	/** Answer a question the agent put to the person, or decline it. Absent in an older shell. */
 	answerQuestion?(sessionId: string, requestId: string, response: QuestionResponse): Promise<void>
+	/** The password boxes a conversation waits on, for a window that loaded after they were asked. */
+	secretPrompts?(sessionId: string): Promise<SecretPromptView[]>
+	/** Hands a command's password to the program waiting for it; null declines. */
+	answerSecret?(sessionId: string, requestId: string, answer: string | null): Promise<void>
 	/** Take an application back from the conversation: the next action in it asks again. Absent in an older shell. */
 	revokeComputerApp?(sessionId: string, app: string): Promise<ComputerAppsView>
 	/** The applications allowed for every conversation. Absent in an older shell. */
@@ -3257,6 +3311,8 @@ export interface DesktopApi {
 		computerUse?: true
 		/** Menu and tray rows the person chose, oldest first. */
 		commands?: MenuCommand[]
+		/** A conversation a tray or Dock menu asked to see while there was no window. */
+		conversation?: string
 		/** The place in Settings another window asked for while there was none to tell. */
 		settings?: { section?: SettingsSection; focusId?: string }
 		/** Quick Entry messages a window that closed still had. */

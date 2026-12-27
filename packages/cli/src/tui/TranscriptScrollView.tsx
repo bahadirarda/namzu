@@ -1,5 +1,6 @@
-import { Box, Text, useInput } from 'ink'
+import { Box, Text } from 'ink'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { useInput } from './held-keys.js'
 
 import { baselineOf, newsSince, replyList } from './new-output.js'
 import { theme } from './theme.js'

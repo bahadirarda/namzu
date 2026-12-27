@@ -16,6 +16,8 @@ interface Entry {
 	readonly read: () => Promise<unknown>
 	readonly current: () => boolean
 	status: BackgroundWorkStatus
+	/** The jobs of the last read that were running, each by a name no later job takes. */
+	running?: readonly string[]
 	nextReadAt: number
 	failures: number
 	refreshAfterRead: boolean
@@ -102,6 +104,16 @@ export class BackgroundWorkStatusTracker {
 		)
 	}
 
+	/** Every job `snapshot` counts as running, named: it tells one that ended from one that began. */
+	runningJobs(): string[] {
+		const now = Date.now()
+		return [...this.entries].flatMap(([id, entry]) =>
+			entry.status.state === 'known' && now < entry.status.expiresAt
+				? (entry.running ?? []).map((job) => `${id}:${job}`)
+				: [],
+		)
+	}
+
 	/** Trigger after a tool/turn settles or an ordinary conversation is opened. */
 	observe(owner: BackgroundWorkOwner, read: () => Promise<unknown>, current: () => boolean): void {
 		if (this.closed || !current()) return
@@ -170,6 +182,13 @@ export class BackgroundWorkStatusTracker {
 	private publishRows(entry: Entry, rows: unknown): void {
 		const status = summarizeBackgroundWork(rows, Date.now())
 		entry.status = status
+		// A known status says the rows are whole: see summarizeBackgroundWork.
+		entry.running =
+			status.state === 'known'
+				? (rows as { id: string; status: string; startedAt: number }[])
+						.filter((row) => row.status === 'running')
+						.map((row) => `${row.id}:${row.startedAt}`)
+				: []
 		entry.failures = status.state === 'known' ? 0 : entry.failures + 1
 		entry.nextReadAt =
 			status.state === 'known'

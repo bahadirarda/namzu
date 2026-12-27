@@ -323,3 +323,9 @@
 	margin-bottom: 4px;
 	font-size: var(--text-caption);
 }
+
+/* A question left beside the work may carry many options; they scroll inside their card. */
+[data-aside-question] .question-options {
+	max-height: min(40vh, 18rem);
+	overflow-y: auto;
+}

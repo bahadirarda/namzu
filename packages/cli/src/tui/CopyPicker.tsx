@@ -33,10 +33,10 @@ export function CopyPicker({ targets, selected }: CopyPickerProps) {
 							<Box width={4} flexShrink={0}>
 								<Text color={theme.accent.user}>
 									{index === selected ? '›' : ' '}
-									{index < 9 ? `${index + 1}.` : '  '}
+									{index < 9 && target.kind !== 'always' ? `${index + 1}.` : '  '}
 								</Text>
 							</Box>
-							<Box width={22} flexShrink={0}>
+							<Box width={target.kind === 'always' ? 29 : 22} flexShrink={0}>
 								<Text
 									color={index === selected ? theme.text.primary : theme.text.secondary}
 									bold={index === selected}
@@ -47,7 +47,7 @@ export function CopyPicker({ targets, selected }: CopyPickerProps) {
 							</Box>
 							<Box flexGrow={1}>
 								<Text color={theme.text.muted} wrap="truncate-end">
-									{preview(target.text)}
+									{target.kind === 'always' ? '/config turns it off' : preview(target.text)}
 								</Text>
 							</Box>
 						</Box>

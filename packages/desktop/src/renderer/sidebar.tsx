@@ -1,4 +1,5 @@
 import {
+	type DragEvent,
 	Fragment,
 	type ReactNode,
 	useEffect,
@@ -11,6 +12,12 @@ import type { BackgroundWorkStatus } from '../shared/background-work-protocol.js
 import type { ProjectIcon } from '../shared/project-settings-protocol.js'
 import type { ThreadState } from '../shared/projection.js'
 import type { ConversationView, ProjectView } from '../shared/protocol.js'
+import {
+	inPersonsOrder,
+	keptInPlace,
+	movedBeside,
+	sectionOf,
+} from '../shared/sidebar-arrangement.js'
 import {
 	DEFAULT_SIDEBAR_VIEW,
 	type SidebarFilter,
@@ -65,16 +72,22 @@ import {
 	archiveHeading,
 	archiveSectionVisible,
 } from './sidebar-archive.js'
+import { arrangeSidebar, useSidebarArrangement } from './sidebar-arrangement-store.js'
+import { carry } from './sidebar-carry.js'
 import { recentSections } from './sidebar-date-groups.js'
 import { type SidebarSelection, filterSidebarRows, selectSidebarRow } from './sidebar-filter.js'
 import { SidebarGroupSortMenu, type SidebarShow } from './sidebar-group-sort.js'
 import { createSidebarListMotion } from './sidebar-motion.js'
+import { SidebarOwnSections, sectionDropOut } from './sidebar-own-sections.js'
 import { ProjectRowWithCard } from './sidebar-project-hover-card.js'
+import { type ReorderRow, useReorder } from './sidebar-reorder.js'
 import {
 	conversationWaits,
 	conversationsAttention,
 	hasVisibleBackgroundWork,
 } from './sidebar-section-attention.js'
+import { SidebarSectionMenu } from './sidebar-section-menu.js'
+import { askSectionName } from './sidebar-section-moves.js'
 import { SidebarSection } from './sidebar-section.js'
 import { useStatusMarks } from './status-marks.js'
 import { TerminalBadge, TerminalMark, terminalStatusText } from './terminal-pane.js'
@@ -329,6 +342,7 @@ export function Sidebar({
 	const marksOn = useStatusMarks()
 	// The remembered choice until the settings arrive, so the first frame lists what the next one will.
 	const settingOn = useOverviewRowOn()
+	const arrangement = useSidebarArrangement()
 	// The chat of a project has no row of its own while the Overview is on: the project's row opens it.
 	// With the Overview off the chat stays in the list.
 	const hideProjectChat = settingOn
@@ -343,7 +357,17 @@ export function Sidebar({
 						(left.id < right.id ? -1 : 1),
 				)
 			: projects.filter((project) => !project.isChat)
-	const groups = pinnedFirst(projectsByView, pinnedFolders ?? NO_PINS)
+	const arrangedProjects = inPersonsOrder(
+		projectsByView,
+		arrangement.projects,
+		(project) => project.id,
+	)
+	// What is in a section is listed there; a pinned conversation stays under Pinned.
+	const sectionedProjects = new Set(arrangement.sections.flatMap((section) => section.projects))
+	const sectionedConversations = new Set(
+		arrangement.sections.flatMap((section) => section.conversations),
+	)
+	const allGroups = pinnedFirst(arrangedProjects, pinnedFolders ?? NO_PINS)
 		.map((project) => ({
 			project,
 			rows: sortedForView(
@@ -356,10 +380,26 @@ export function Sidebar({
 			({ project, rows }) =>
 				view.showEmptyFolders ||
 				rows.length > 0 ||
+				sectionedProjects.has(project.id) ||
 				project.missing ||
 				project.id === (projectId ?? ''),
 		)
-	const noProjectNote = groups.length === 0 && (projectsLoaded || projects.length > 0)
+	const groups = allGroups.filter(({ project }) => !sectionedProjects.has(project.id))
+	const noProjectNote = allGroups.length === 0 && (projectsLoaded || projects.length > 0)
+	// A missing folder's row has nothing to fold.
+	const foldableProjects = allGroups.filter(({ project }) => !project.missing)
+	const anyProjectOpen = foldableProjects.some(
+		({ project }) => collapsedProjects[project.id] === false,
+	)
+	/** Folds or opens every project at once, kept as a fold made by hand is. */
+	const foldProjects = (fold: boolean) => {
+		const ids = foldableProjects.map(({ project }) => project.id)
+		setTravelling((current) => new Set([...current, ...ids]))
+		setCollapsedProjects((current) => ({
+			...current,
+			...Object.fromEntries(ids.map((id) => [id, fold])),
+		}))
+	}
 	const projectById = new Map(projects.map((project) => [project.id, project]))
 	const candidates = [...new Map(conversations.map((item) => [item.id, item])).values()]
 		.filter((item) => projectById.has(item.projectId) && !projectById.get(item.projectId)?.missing)
@@ -373,15 +413,19 @@ export function Sidebar({
 	// The pinned conversations are a group of their own above Projects, in every grouping. It follows
 	// the filter, and the archive shows none of it. A project's own chat is not among them while the
 	// Overview is on, though it may be pinned, unless a filter lists it.
-	const pinnedRows =
+	// The order made by hand is for the whole list: "Needs you" and "Running" keep their own.
+	const pinnedRows = inPersonsOrder(
 		archiveView === 'archived'
 			? []
 			: filter === 'all'
 				? listed.filter((item) => item.pinned).sort(order)
-				: filtered.filter((item) => item.pinned)
+				: filtered.filter((item) => item.pinned),
+		filter === 'all' ? arrangement.pinned : [],
+		(item) => item.id,
+	)
 	// A conversation in that group is listed there only. One it does not draw stays under its project.
 	const pinnedShown = new Set(pinnedRows.map((item) => item.id))
-	const unpinned = listed.filter((item) => !item.pinned)
+	const unpinned = listed.filter((item) => !item.pinned && !sectionedConversations.has(item.id))
 	const recent =
 		filter === 'all'
 			? unpinned.filter(
@@ -393,7 +437,12 @@ export function Sidebar({
 						threads[item.id]?.running ||
 						hasVisibleBackgroundWork(item, backgroundWork?.[item.id]),
 				)
-			: filtered.filter((item) => !pinnedShown.has(item.id))
+			: filtered.filter((item) => !pinnedShown.has(item.id) && !sectionedConversations.has(item.id))
+	// The rows of a section's conversations, filtered as the pinned ones are. The archived view holds
+	// archived rows only, so a live one there could be checked and never acted on.
+	const inSections = (
+		archiveView === 'archived' ? [] : filter === 'all' ? [...listed].sort(order) : filtered
+	).filter((item) => sectionedConversations.has(item.id) && !pinnedShown.has(item.id))
 	const olderRecents = onShowOlder
 		? projects.filter((project) => olderProjects.has(project.id)).map((project) => project.id)
 		: []
@@ -433,6 +482,63 @@ export function Sidebar({
 		previousView.current = archiveView
 	}, [archiveView])
 	const clearSelection = () => setSelection({ ids: new Set() })
+	// A filtered list shows only some of the pinned rows, so it is not the place to order them.
+	const movePinned = useReorder(
+		'pinned',
+		pinnedRows.map((item) => item.id),
+		filter === 'all'
+			? (moved, target, after) =>
+					arrangeSidebar((now) => {
+						const shown = pinnedRows.map((item) => item.id)
+						// Places kept for pinned rows not on screen; an unpinned one gives its place up.
+						const unpinnedNow = new Set(
+							conversations.filter((item) => !item.pinned).map((item) => item.id),
+						)
+						const kept = now.pinned.filter((id) => !unpinnedNow.has(id))
+						return {
+							...now,
+							pinned: movedBeside(keptInPlace(shown, kept), moved, target, after),
+						}
+					})
+			: undefined,
+	)
+	const moveProject = (moved: string, target: string, after: boolean) =>
+		arrangeSidebar((now) => ({
+			...now,
+			projects: movedBeside(
+				// The whole list, so a project listed in a section, or archived for now, keeps its place.
+				keptInPlace(
+					allGroups
+						.map(({ project }) => project.id)
+						.concat(
+							arrangedProjects
+								.map((project) => project.id)
+								.filter((id) => !allGroups.some(({ project }) => project.id === id)),
+						),
+					now.projects,
+				),
+				moved,
+				target,
+				after,
+			),
+		}))
+	// Pinned projects stay above the others, and a section's projects are drawn apart, so each part
+	// is ordered within itself.
+	const sectionIdOf = (id: string) => sectionOf(arrangement, 'projects', id)?.id
+	const projectIds = (pinned: boolean) => (moved: string) =>
+		allGroups
+			.filter(
+				({ project }) =>
+					(pinnedFolders ?? NO_PINS).has(project.path) === pinned &&
+					sectionIdOf(project.id) === sectionIdOf(moved),
+			)
+			.map(({ project }) => project.id)
+	const movePinnedProject = useReorder('pinned-projects', projectIds(true), moveProject)
+	const moveOtherProject = useReorder('projects', projectIds(false), moveProject)
+	const resetProjectOrder =
+		arrangement.projects.length > 0
+			? () => arrangeSidebar((now) => ({ ...now, projects: [] }))
+			: undefined
 	// Which list the selection's anchor row is in: one conversation can have a row in both.
 	const anchorInRecents = useRef(false)
 	const selectRow = (id: string, row: Element | null, range?: readonly string[]) => {
@@ -512,7 +618,7 @@ export function Sidebar({
 				: []),
 		...(archive ? (['archived'] as const) : []),
 	]
-	const listedCount = recent.length + pinnedRows.length
+	const listedCount = recent.length + pinnedRows.length + inSections.length
 	const emptyText =
 		archiveView === 'recents' && filter !== 'all'
 			? listedCount === 0
@@ -534,7 +640,7 @@ export function Sidebar({
 		? (conversations.find((item) => item.id === sessionId)?.projectId ?? projectId)
 		: projectId
 	// A pinned one is marked in its own list, so its project stays as the person left it.
-	const pinnedOpen = pinnedShown.has(sessionId)
+	const pinnedOpen = pinnedShown.has(sessionId) || sectionedConversations.has(sessionId)
 	useLayoutEffect(() => {
 		if (!activeProjectId || pinnedOpen || (sessionId && conversationCollection === 'recents'))
 			return
@@ -564,7 +670,9 @@ export function Sidebar({
 					onRemove={onRemoveProject}
 				/>
 			)
-		const listed = listRows(rows).filter((item) => !pinnedShown.has(item.id))
+		const listed = listRows(rows).filter(
+			(item) => !pinnedShown.has(item.id) && !sectionedConversations.has(item.id),
+		)
 		// A conversation with a row on screen carries its own mark; the project's row speaks only for
 		// the others: all but the pinned while folded, else those behind "Show more" or without a row.
 		const folded = collapsedProjects[project.id] !== false
@@ -575,14 +683,21 @@ export function Sidebar({
 					? listed
 					: visibleProjectRows(listed, { sessionId, threads, backgroundWork }),
 		)
-		const unseen = rows.filter((item) => !onScreen.has(item) && !pinnedShown.has(item.id))
+		const unseen = rows.filter(
+			(item) =>
+				!onScreen.has(item) && !pinnedShown.has(item.id) && !sectionedConversations.has(item.id),
+		)
 		const mark = projectAttention(unseen, threads, unread, marksOn)
+		const move = (pinnedFolders?.has(project.path) ? movePinnedProject : moveOtherProject)(
+			project.id,
+		)
 		return (
 			<Collapsible
 				key={project.id}
 				className="sidebar-project-group"
 				data-project-group={project.id}
 				data-sidebar-key={`project:${project.id}`}
+				{...move?.drop}
 				open={collapsedProjects[project.id] === false}
 				onOpenChange={(expanded) => {
 					panelTravels(project.id)
@@ -612,6 +727,9 @@ export function Sidebar({
 					onRestartProject={onRestartProject}
 					onOpenProjectFolder={onOpenProjectFolder}
 					onOpenArchived={archive?.onShowArchived}
+					reorder={move}
+					onResetOrder={resetProjectOrder}
+					sectioned={arrangement.sections.length > 0}
 				>
 					{({ menuOpen, card }) => (
 						<>
@@ -746,6 +864,8 @@ export function Sidebar({
 				data-selecting={selection.ids.size > 0 || undefined}
 				onClickCapture={(event) => {
 					if (!(event.target instanceof Element)) return
+					// A click in a name being typed is the field's: Shift there selects text.
+					if (event.target.closest('.sidebar-row-rename')) return
 					const row = event.target.closest<HTMLElement>('.sidebar-conversation-button')
 					const item = row?.closest<HTMLElement>('[data-thread-item]')
 					const id = item?.dataset.sessionId
@@ -863,12 +983,27 @@ export function Sidebar({
 					{pals}
 					{pinnedRows.length > 0 && (
 						<section className="sidebar-pinned" aria-label="Pinned conversations">
-							<div className="sidebar-section-head" data-sidebar-key="heading:pinned">
+							<div
+								className="sidebar-section-head sidebar-section-heading"
+								data-sidebar-key="heading:pinned"
+							>
 								<h2 className="sidebar-section-title">Pinned</h2>
+								<SidebarSectionMenu
+									label="More options for Pinned"
+									entries={[
+										{
+											id: 'new-section',
+											label: 'New section',
+											icon: <PlusIcon aria-hidden="true" />,
+											run: () => askSectionName({ kind: 'new' }),
+										},
+									]}
+								/>
 							</div>
 							<RecentList
 								label="Pinned conversations"
 								rows={pinnedRows}
+								reorder={movePinned}
 								checkbox={checkbox}
 								grouped={false}
 								view={view}
@@ -892,9 +1027,70 @@ export function Sidebar({
 							/>
 						</section>
 					)}
+					<SidebarOwnSections
+						arrangement={arrangement}
+						unpin={(id) => {
+							const row = candidates.find((item) => item.id === id)
+							if (row?.pinned) rowActions?.pin?.(row)
+						}}
+						onCollapseOthers={() => onSectionCollapsedChange?.('projectsKind', true)}
+						attention={(section) => {
+							const owned = allGroups.filter(({ project }) => section.projects.includes(project.id))
+							const rows = [
+								...inSections.filter((item) => section.conversations.includes(item.id)),
+								...owned.flatMap((group) => group.rows),
+							]
+							return {
+								attention: conversationsAttention(rows, threads, backgroundWork, unread),
+								waiting: rows.some((row) => conversationWaits(threads[row.id])),
+							}
+						}}
+						// A filtered view shows its matches, folded section or not; the fold is kept.
+						shows={(section) =>
+							filter !== 'all' && inSections.some((item) => section.conversations.includes(item.id))
+						}
+						body={(section) => {
+							const owned = allGroups.filter(({ project }) => section.projects.includes(project.id))
+							const rows = inSections.filter((item) => section.conversations.includes(item.id))
+							if (owned.length === 0 && rows.length === 0)
+								return filter === 'all' && archiveView !== 'archived' ? undefined : false
+							return (
+								<>
+									{rows.length > 0 && (
+										<RecentList
+											label={`${section.name} conversations`}
+											rows={rows}
+											checkbox={checkbox}
+											grouped={false}
+											view={view}
+											projects={projectById}
+											threads={threads}
+											backgroundWork={backgroundWork}
+											unread={unread}
+											sessionId={sessionId}
+											// Its only row, so it carries the mark however it was opened.
+											active
+											onConversation={(view) => onConversation(view, 'recents')}
+											rowActions={rowActions}
+											quietMotion={quietMotion}
+										/>
+									)}
+									{owned.length > 0 && (
+										<nav
+											className="conversations sidebar-project-navigation"
+											aria-label={`${section.name} projects`}
+										>
+											{owned.map(renderGroup)}
+										</nav>
+									)}
+								</>
+							)
+						}}
+					/>
 					<SidebarSection
 						label="Projects"
 						ariaLabel="Projects"
+						sectionProps={sectionDropOut(arrangement)}
 						headingClassName="sidebar-section-heading"
 						onAttention={() => {
 							changeFilter('needs-you')
@@ -906,19 +1102,33 @@ export function Sidebar({
 							group.rows.some((row) => conversationWaits(threads[row.id])),
 						)}
 						actions={
-							<Button
-								variant="ghost-muted"
-								size="icon-xs"
-								className="sidebar-add-project"
-								aria-label={NEW_PROJECT_LABEL}
-								title={NEW_PROJECT_LABEL}
-								disabled={opening || !onCreateProject}
-								// The note in an empty list names this button.
-								data-keep={noProjectNote || undefined}
-								onClick={onCreateProject}
-							>
-								<PlusIcon aria-hidden="true" />
-							</Button>
+							<div className="sidebar-section-actions">
+								{foldableProjects.length > 0 && (
+									<SidebarSectionMenu
+										label="More options for Projects"
+										entries={[
+											{
+												id: 'fold-all',
+												label: anyProjectOpen ? 'Collapse all projects' : 'Expand all projects',
+												run: () => foldProjects(anyProjectOpen),
+											},
+										]}
+									/>
+								)}
+								<Button
+									variant="ghost-muted"
+									size="icon-xs"
+									className="sidebar-add-project"
+									aria-label={NEW_PROJECT_LABEL}
+									title={NEW_PROJECT_LABEL}
+									disabled={opening || !onCreateProject}
+									// The note in an empty list names this button.
+									data-keep={noProjectNote || undefined}
+									onClick={onCreateProject}
+								>
+									<PlusIcon aria-hidden="true" />
+								</Button>
+							</div>
 						}
 					>
 						<nav className="conversations sidebar-project-navigation" aria-label="Projects">
@@ -928,7 +1138,7 @@ export function Sidebar({
 									Use + to add a project.
 								</p>
 							)}
-							{groups.length === 0 && !noProjectNote && (
+							{allGroups.length === 0 && !noProjectNote && (
 								<output className="sidebar-skeleton" aria-busy="true">
 									<span className="sr-only">Loading projects</span>
 								</output>
@@ -946,6 +1156,7 @@ export function Sidebar({
 							aria-label={
 								archiveView === 'archived' ? 'Archived conversations' : 'Recent conversations'
 							}
+							{...sectionDropOut(arrangement)}
 							data-archive-view={archiveView}
 							data-swapped={swapped.current || undefined}
 						>
@@ -978,7 +1189,15 @@ export function Sidebar({
 										shows={shows}
 										onShow={changeShow}
 										view={view}
-										onViewChange={onViewChange}
+										onViewChange={
+											onViewChange &&
+											((next) => {
+												// Sorting by name takes the place of an order of projects made by
+												// hand; the other sorts do not move projects.
+												if (next.sortBy === 'name' && view.sortBy !== 'name') resetProjectOrder?.()
+												onViewChange(next)
+											})
+										}
 									/>
 								)}
 							</div>
@@ -1283,8 +1502,15 @@ function ProjectHeading({
 	onRestartProject,
 	onOpenProjectFolder,
 	onOpenArchived,
+	reorder,
+	onResetOrder,
+	sectioned,
 	children,
 }: {
+	/** There is a section to drag the project into. */
+	sectioned?: boolean
+	reorder?: ReorderRow
+	onResetOrder?: () => void
 	project: ProjectView
 	selected: boolean
 	pinned: boolean
@@ -1314,6 +1540,13 @@ function ProjectHeading({
 		'data-selected': selected || undefined,
 		'data-removable': removable || undefined,
 		'data-menu-open': menuOpen || undefined,
+		...reorder?.drag,
+		draggable: Boolean(reorder) || (sectioned && removable) || undefined,
+		onDragStart: (event: DragEvent) => {
+			reorder?.drag.onDragStart(event)
+			if (sectioned && removable) carry(event, { kind: 'projects', id: project.id })
+		},
+		onKeyDown: reorder?.onKeyDown,
 	}
 	const trigger = () => row.current?.querySelector<HTMLElement>('.project-row') ?? null
 	const card = projectCardModel({
@@ -1329,6 +1562,10 @@ function ProjectHeading({
 					onRemove: () => onRemoveProject(project, trigger()),
 					pinned,
 					...(onPinProject ? { onPin: () => onPinProject(project, !pinned) } : {}),
+					onMoveUp: reorder?.up,
+					onMoveDown: reorder?.down,
+					onResetOrder,
+					section: { kind: 'projects' as const, id: project.id },
 					...(onEditProject ? { onEdit: () => onEditProject(project, trigger()) } : {}),
 					...(onArchiveChats
 						? {
@@ -1615,7 +1852,10 @@ function RecentList({
 	checkbox,
 	quietMotion,
 	view,
+	reorder,
 }: {
+	/** Present where the person orders the rows. */
+	reorder?: (id: string) => ReorderRow | undefined
 	label: string
 	view: SidebarView
 	rows: ConversationView[]
@@ -1657,6 +1897,7 @@ function RecentList({
 								onClick={() => onConversation(item)}
 								rowActions={rowActions}
 								checkbox={checkbox(item)}
+								reorder={reorder?.(item.id)}
 								projectLabel={project.isChat ? 'No project' : project.name}
 							/>
 						) : null

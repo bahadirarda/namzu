@@ -31,6 +31,7 @@ import {
 	type CliSessionScope,
 	type CliSessions,
 	closeSessions,
+	linkConversationToPullRequest,
 	loadResumableConversation,
 	openConversationLog,
 	openSessions,
@@ -43,6 +44,7 @@ import { palAtWorkspace } from '../pals/store.js'
 import { canonicalProjectPath } from '../permissions/canonical-project.js'
 import { decideHeadlessTrust } from '../permissions/headless-trust.js'
 import type { CliAcpRuntime } from './acp.js'
+import { createPullRequestLinks } from './desktop-pull-requests.js'
 
 export type CliHarnessId = 'namzu' | 'codex-cli' | 'claude-code'
 type ExternalEngine = Exclude<CliHarnessId, 'namzu'>
@@ -191,6 +193,8 @@ export function withCliHarnesses(
 	base: CliAcpRuntime,
 	directory: string,
 	deps: CliHarnessDependencies = createDefaults(),
+	/** The desktop's notifications; with them, a reply's pull request is recorded for its sidebar. */
+	announce?: (method: string, params: Record<string, unknown>) => void,
 ): CliHarnessRuntime {
 	const selections = new Map<string, Selection>()
 	const records = new Map<
@@ -202,6 +206,13 @@ export function withCliHarnesses(
 			review?: (request: import('@namzu/sdk').HarnessReviewRequest) => void
 		}
 	>()
+	const pullRequestLinks = createPullRequestLinks({
+		...(announce ? { notify: announce } : {}),
+		save: async (id, link) => {
+			const state = records.get(id)?.state
+			if (state) await linkConversationToPullRequest(state, asSessionId(id), link)
+		},
+	})
 	const reserving = new Set<string>()
 	/**
 	 * Conversations whose prompt is a plain Namzu turn. They stay in `reserving` for the whole turn, so no
@@ -510,7 +521,12 @@ export function withCliHarnesses(
 				}
 				const owner = record
 				if (owner.route) throw new Error('This conversation is already running.')
-				owner.route = request.onEvent
+				owner.route = announce
+					? (event) => {
+							pullRequestLinks.observeEngine(request.sessionId, event)
+							request.onEvent(event)
+						}
+					: request.onEvent
 				owner.review = (review) => {
 					// Each turn owns its asker. Never wait for a human inside the native event sink.
 					void request
@@ -563,6 +579,7 @@ export function withCliHarnesses(
 					owner.route = undefined
 					owner.review = undefined
 					await refreshIndex(owner.state, asSessionId(request.sessionId))
+					void pullRequestLinks.flush(request.sessionId)
 				}
 			} finally {
 				reserving.delete(request.sessionId)

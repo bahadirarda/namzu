@@ -5,8 +5,9 @@
  */
 
 import type { ScheduleJobPreview } from '@namzu/sdk'
-import { Box, Text, useInput } from 'ink'
+import { Box, Text } from 'ink'
 import { useMemo, useRef, useState } from 'react'
+import { useInput } from './held-keys.js'
 
 import { wrapExact } from './SaveSkillOverlay.js'
 import { consentPress } from './consent-timing.js'

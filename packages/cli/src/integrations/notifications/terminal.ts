@@ -2,6 +2,7 @@ import { builtinCommandArguments } from '@namzu/sdk'
 import type { TerminalNotificationEvent, TerminalNotificationMethod } from '../../config/schema.js'
 import { pathRuleTools } from '../../permissions/path-rules.js'
 import { sanitizeLine } from './desktop/sanitize.js'
+import { resolveNotificationMethod, tmuxPassthrough } from './method.js'
 
 /** What the question on screen wants a yes, or an answer, for. */
 export type TerminalAsk = 'command' | 'file' | 'question' | 'plan' | 'review'
@@ -36,6 +37,8 @@ export function permissionAsk(toolNames: readonly string[]): TerminalAsk {
 export interface TerminalNotificationOutput {
 	readonly isTTY?: boolean
 	readonly write: (data: string) => void
+	/** What `auto` reads to tell the terminal; the process environment unless given. */
+	readonly env?: Readonly<Record<string, string | undefined>>
 }
 
 export type TerminalNotificationResult =
@@ -118,16 +121,22 @@ function emitTerminalNotification(
 	output: TerminalNotificationOutput,
 ): TerminalNotificationResult {
 	try {
-		if (method === 'bel') output.write('\x07')
-		else if (method === 'kitty') {
+		const { method: protocol, passthrough } = resolveNotificationMethod(
+			method,
+			output.env ?? process.env,
+		)
+		const write = (sequence: string): void =>
+			output.write(passthrough ? tmuxPassthrough(sequence) : sequence)
+		if (protocol === 'bel') write('\x07')
+		else if (protocol === 'kitty') {
 			// Kitty's notification protocol (OSC 99): title, body, then a request
 			// to focus the window when the notice is clicked, all under one id.
 			const id = nextKittyId()
-			output.write(`\x1b]99;i=${id}:d=0:p=title;${TITLE}\x07`)
-			output.write(`\x1b]99;i=${id}:p=body;${text}\x07`)
-			output.write(`\x1b]99;i=${id}:d=1:a=focus;\x07`)
-		} else if (method === 'ghostty') output.write(`\x1b]777;notify;${TITLE};${text}\x07`)
-		else output.write(`\x1b]9;${TITLE}: ${text}\x07`)
+			write(`\x1b]99;i=${id}:d=0:p=title;${TITLE}\x07`)
+			write(`\x1b]99;i=${id}:p=body;${text}\x07`)
+			write(`\x1b]99;i=${id}:d=1:a=focus;\x07`)
+		} else if (protocol === 'ghostty') write(`\x1b]777;notify;${TITLE};${text}\x07`)
+		else write(`\x1b]9;${TITLE}: ${text}\x07`)
 		return { kind: 'request-sent' }
 	} catch (err) {
 		return {

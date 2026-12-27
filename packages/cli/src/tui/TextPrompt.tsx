@@ -9,8 +9,9 @@
  * cancel.
  */
 
-import { Box, Text, useInput, useWindowSize } from 'ink'
+import { Box, Text, useWindowSize } from 'ink'
 import { useCallback, useRef, useState } from 'react'
+import { useInput } from './held-keys.js'
 
 import { fitHints } from './key-hints.js'
 import { isAction } from './keymap.js'
@@ -41,7 +42,8 @@ export interface TextPromptProps {
 	/** Width available after the parent's padding. */
 	readonly columns?: number
 	readonly onSubmit: (value: string) => void
-	readonly onCancel: () => void
+	/** `interrupted`: ctrl+c, which leaves the whole flow where Esc goes back one step. */
+	readonly onCancel: (interrupted?: boolean) => void
 }
 
 const graphemeSegmenter = new Intl.Segmenter(undefined, {
@@ -184,7 +186,7 @@ export function TextPrompt({
 	useInput(
 		(input, key) => {
 			if (key.escape || (key.ctrl && input === 'c')) {
-				onCancel()
+				onCancel(!key.escape)
 				return
 			}
 			const insert = (text: string) => {

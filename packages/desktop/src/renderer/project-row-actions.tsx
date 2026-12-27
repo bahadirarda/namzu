@@ -3,6 +3,8 @@ import { Menu } from '@base-ui/react/menu'
 import { Fragment, type KeyboardEvent, type ReactElement, type ReactNode, useRef } from 'react'
 import {
 	ArchiveIcon,
+	ArrowDownIcon,
+	ArrowUpIcon,
 	CodeIcon,
 	FolderOpenIcon,
 	MoreHorizontalIcon,
@@ -22,6 +24,7 @@ import {
 	projectMenuEntries,
 	projectMenuKeyFor,
 } from './project-row-model.js'
+import { type SectionItem, SectionMoveMenu } from './sidebar-section-moves.js'
 import { FLOATING_PADDING } from './ui/floating.js'
 
 /** What a project row can do. Removal is last, and only here: never a one-click button on the row. */
@@ -30,6 +33,13 @@ export interface ProjectRowActions {
 	onPin?: () => void
 	/** Whether the project is pinned now: the item then reads "Unpin". */
 	pinned?: boolean
+	/** Move the project one place; absent at the end of its group. */
+	onMoveUp?: () => void
+	onMoveDown?: () => void
+	/** Give up the order made by hand; absent when there is none. */
+	onResetOrder?: () => void
+	/** The project as "Move to section" takes it. */
+	section?: SectionItem
 	/** Edit the project: opens its Project settings. */
 	onEdit?: () => void
 	/** Show the folder in the system's file manager. */
@@ -65,6 +75,9 @@ function ProjectMenuItems({
 	}
 	const handlers: Record<ProjectMenuEntry['id'], (() => void) | undefined> = {
 		pin: actions.onPin,
+		'move-up': actions.onMoveUp,
+		'move-down': actions.onMoveDown,
+		'reset-order': actions.onResetOrder,
 		edit: actions.onEdit,
 		editor: actions.onOpenEditor,
 		open: actions.onOpenFolder,
@@ -77,6 +90,9 @@ function ProjectMenuItems({
 	}
 	const icons = {
 		pin: actions.pinned ? PinOffIcon : PinIcon,
+		'move-up': ArrowUpIcon,
+		'move-down': ArrowDownIcon,
+		'reset-order': RefreshIcon,
 		edit: PencilIcon,
 		settings: SettingsIcon,
 		editor: CodeIcon,
@@ -87,9 +103,14 @@ function ProjectMenuItems({
 		restart: RefreshIcon,
 		remove: XIcon,
 	}
+	const entries = projectMenuEntries(actions)
+	// "Move to section" follows the items that move the project.
+	const after = entries
+		.filter((entry) => ['pin', 'move-up', 'move-down', 'reset-order'].includes(entry.id))
+		.at(-1)?.id
 	return (
 		<>
-			{projectMenuEntries(actions).map((entry) => {
+			{entries.map((entry) => {
 				const Icon = icons[entry.id]
 				const action = handlers[entry.id]
 				if (!action) return null
@@ -112,6 +133,7 @@ function ProjectMenuItems({
 								</span>
 							)}
 						</Menu.Item>
+						{entry.id === after && actions.section && <SectionMoveMenu item={actions.section} />}
 					</Fragment>
 				)
 			})}

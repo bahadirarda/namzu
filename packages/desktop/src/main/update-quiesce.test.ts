@@ -212,18 +212,26 @@ describe('the words for a holder', () => {
 		expect(service).toContain('background service')
 		expect(service).toContain('Try again')
 		const copy = blockedMessage([{ pid: 4812, role: 'copy' }])
-		expect(copy).toContain('Another copy of Namzu is open (process number 4812)')
-		expect(copy).toContain('Close it and update, or close it yourself and press Try again')
+		expect(copy).toContain('Another copy of Namzu is open.')
+		expect(copy).toContain('Close and update, or close it yourself and press Restart')
 		expect(blockedMessage([])).toBe('')
 		for (const text of [service, copy]) {
 			expect(text).not.toMatch(/taskkill|powershell|cmd|\.exe|Task Manager/i)
 			expect(text).toContain('Your current version is still in place')
+			// A process number is nothing a person can act on.
+			expect(text).not.toMatch(/process number|4812|301/)
 		}
 	})
 
-	it('shortens a long list of copies', () => {
+	it('names several copies in the plural', () => {
 		const many = [1, 2, 3, 4, 5].map((pid) => ({ pid, role: 'copy' as const }))
-		expect(blockedMessage(many)).toContain('1, 2, 3 and more')
+		const text = blockedMessage(many)
+		expect(text).toContain('Other copies of Namzu are open.')
+		expect(text).toContain('Close and update, or close them yourself and press Restart')
+		expect(text).not.toMatch(/\d/)
+		const refused = blockedMessage(many.map((holder) => ({ ...holder, refused: true as const })))
+		expect(refused).toContain('isn’t allowed to close them')
+		expect(refused).toContain('Close them yourself, then press Try again.')
 	})
 })
 
@@ -557,7 +565,7 @@ describe('closing Namzu’s own processes by what they are', () => {
 		const text = blockedMessage(result.holders)
 		expect(text).toContain('isn’t allowed to close it')
 		expect(text).toContain('Close it yourself, then press Try again.')
-		expect(text).not.toContain('Close it and update')
+		expect(text).not.toContain('Close and update')
 		expect(canCloseCopies([{ pid: 400, role: 'copy' }])).toBe(true)
 	})
 

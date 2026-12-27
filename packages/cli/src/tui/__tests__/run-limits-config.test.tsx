@@ -120,14 +120,13 @@ it('opens limits from /config, edits a field, and forwards the next turn without
 	)
 	mounted = harness
 	await waitFor(harness, '❯ Type a message')
-	// The settings picker is built from the session when /config runs. Before the session exists its
-	// effort row is disabled and skipped, so the three steps down below would land one row past Reply
-	// limits; the footer names the session's model once it is there.
+	// Reply limits open only once the session exists; the footer names its model then.
 	await vi.waitFor(() => expect(harness.lastFrame()).toContain('a-model'), WAIT_TIMEOUT_MS)
 	await command(harness, '/config')
-	await vi.waitFor(() => expect(harness.lastFrame()).toContain('Reply limits'), WAIT_TIMEOUT_MS)
-	// Model, effort, permissions, then run limits.
-	harness.stdin.write('\u001b[B\u001b[B\u001b[B')
+	await vi.waitFor(() => expect(harness.lastFrame()).toContain('Configuration'), WAIT_TIMEOUT_MS)
+	harness.stdin.write('/')
+	await tick()
+	harness.stdin.write('reply limits')
 	await tick()
 	harness.stdin.write('\r')
 	await vi.waitFor(() => expect(harness.lastFrame()).toContain('Token budget'), WAIT_TIMEOUT_MS)
@@ -141,6 +140,11 @@ it('opens limits from /config, edits a field, and forwards the next turn without
 	harness.stdin.write('\r')
 	await vi.waitFor(() => expect(harness.lastFrame()).toContain('Updated.'), WAIT_TIMEOUT_MS)
 	expect(harness.lastFrame()).toContain('Unlimited')
+	// Leaving the limits comes back to the settings screen; then its search, then the screen.
+	harness.stdin.write('\u001b')
+	await vi.waitFor(() => expect(harness.lastFrame()).toContain('Configuration'), WAIT_TIMEOUT_MS)
+	harness.stdin.write('\u001b')
+	await tick()
 	harness.stdin.write('\u001b')
 	await vi.waitFor(() => expect(harness.lastFrame()).toContain('❯ Type a message'), WAIT_TIMEOUT_MS)
 	await command(harness, 'hello')

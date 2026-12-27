@@ -2,15 +2,16 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import {
-	NEW_PROJECT_TIP,
-	NewProjectScreen,
+	NewProjectForm,
 	dragCarriesFiles,
 	nameMessage,
+	replaceMainFolder,
 } from './new-project-screen.js'
 
 const render = (pickFolder?: () => Promise<null>) =>
 	renderToStaticMarkup(
-		createElement(NewProjectScreen, {
+		// The dialog is drawn in a portal, which a static render leaves empty: its form is what is read.
+		createElement(NewProjectForm, {
 			onCreate: async () => undefined,
 			onCancel: () => undefined,
 			pickFolder,
@@ -18,7 +19,7 @@ const render = (pickFolder?: () => Promise<null>) =>
 	)
 
 describe('new project screen', () => {
-	it('shows the form fields in order with the example name, the tip and a disabled Create', () => {
+	it('shows the form fields in order with the example name and a disabled Create', () => {
 		const html = render(async () => null)
 		const order = [
 			'New project',
@@ -27,9 +28,8 @@ describe('new project screen', () => {
 			'Goal',
 			'Source folders',
 			'Add',
-			NEW_PROJECT_TIP,
-			'Create project',
 			'Cancel',
+			'Create project',
 		].map((text) => html.indexOf(text))
 		expect(order.every((index) => index >= 0)).toBe(true)
 		expect([...order].sort((a, b) => a - b)).toEqual(order)
@@ -39,10 +39,10 @@ describe('new project screen', () => {
 	it('has no folder button when the host cannot pick one', () => {
 		expect(render()).not.toContain('>Add<')
 	})
-	it('keeps the picture decorative', () => {
+	it('is the form alone, with no picture', () => {
 		const html = render()
-		expect(html).toMatch(/class="new-project-card" aria-hidden="true"/)
-		expect(html).toContain('alt=""')
+		expect(html).not.toContain('<img')
+		expect(html).toContain('id="new-project-heading"')
 	})
 	it('shows a name problem only once the field was touched', () => {
 		expect(nameMessage('', false)).toBeUndefined()
@@ -53,5 +53,22 @@ describe('new project screen', () => {
 		expect(dragCarriesFiles(['Files'])).toBe(true)
 		expect(dragCarriesFiles(['text/plain'])).toBe(false)
 		expect(dragCarriesFiles(undefined)).toBe(false)
+	})
+	it('takes another folder in place of the main one and keeps the further ones', () => {
+		const folder = (name: string) => ({ name, path: `/p/${name}` })
+		const before = { added: [folder('home'), folder('notes')], asking: [folder('photos')] }
+		expect(replaceMainFolder(before, folder('work'))).toEqual({
+			added: [folder('work'), folder('notes')],
+			asking: [folder('photos')],
+		})
+		// One already further down or still asking becomes the main one, listed once.
+		expect(replaceMainFolder(before, folder('notes'))).toEqual({
+			added: [folder('notes')],
+			asking: [folder('photos')],
+		})
+		expect(replaceMainFolder(before, folder('photos'))).toEqual({
+			added: [folder('photos'), folder('notes')],
+			asking: [],
+		})
 	})
 })

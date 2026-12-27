@@ -36,7 +36,8 @@ const POWERSHELL_TEXT_ARGS = [
 	'-NoProfile',
 	'-NonInteractive',
 	'-Command',
-	'[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-Clipboard -Raw',
+	// Written as it is: PowerShell's own output would add a line ending that was never copied.
+	'[Console]::OutputEncoding = [Text.Encoding]::UTF8; [Console]::Write((Get-Clipboard -Raw))',
 ]
 
 export interface TextReadDeps {
@@ -46,8 +47,20 @@ export interface TextReadDeps {
 	readonly readText?: (path: string) => string | undefined
 }
 
+/** What a read of the clipboard came back with. `failed`: no program could be asked, or it did not answer. */
+export type ClipboardText =
+	| { readonly kind: 'text'; readonly text: string }
+	| { readonly kind: 'empty' }
+	| { readonly kind: 'failed' }
+
 /** The clipboard's text, or `null` when there is none, it is binary, or it cannot be read. */
 export async function readClipboardText(deps: TextReadDeps = {}): Promise<string | null> {
+	const read = await readClipboardContent(deps)
+	return read.kind === 'text' ? read.text : null
+}
+
+/** As `readClipboardText`, telling a clipboard with no text apart from one that could not be read. */
+export async function readClipboardContent(deps: TextReadDeps = {}): Promise<ClipboardText> {
 	const platform = deps.platform ?? process.platform
 	const env = deps.env ?? process.env
 	const run = deps.run ?? runCommand
@@ -64,21 +77,24 @@ export async function readClipboardText(deps: TextReadDeps = {}): Promise<string
 		attempts.push(['xclip', ['-selection', 'clipboard', '-o']])
 		attempts.push(['wl-paste', ['--no-newline']])
 	}
+	// xclip and wl-paste exit with a failure when the clipboard holds no text.
+	let answered = false
 	try {
 		for (const [file, args] of attempts) {
 			const result = await run(file, args, { timeoutMs: TEXT_READ_TIMEOUT_MS })
 			if (result.spawnFailed) continue
-			if (result.timedOut) return null
+			if (result.timedOut) return { kind: 'failed' }
 			// A PowerShell that ran and failed would fail again at its other paths.
 			if (result.code !== 0) {
-				if (file.toLowerCase().includes('powershell')) return null
+				if (file.toLowerCase().includes('powershell')) return { kind: 'failed' }
+				answered = file !== 'pbpaste'
 				continue
 			}
 			const text = result.stdout.toString('utf8')
-			return text.length === 0 || looksLikeBinary(text) ? null : text
+			return text.length === 0 || looksLikeBinary(text) ? { kind: 'empty' } : { kind: 'text', text }
 		}
 	} catch {
-		return null
+		return { kind: 'failed' }
 	}
-	return null
+	return { kind: answered ? 'empty' : 'failed' }
 }

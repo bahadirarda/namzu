@@ -340,3 +340,38 @@ describe('a chain that moves on after a half-written reply', () => {
 		expect(flat(harness.lastFrame())).not.toContain('the first member began')
 	})
 })
+
+describe('a pause on a usage limit with a known end', () => {
+	async function mountLimited(tui?: { continueAtUsageLimit: boolean }) {
+		facts.limitFirst = true
+		const harness = render(
+			<App ctx={{ cwd: '/w', version: '0.0.0-test', ...(tui ? { tui } : {}) }} />,
+		)
+		mounted.push(harness)
+		lastShown = () => flat(harness.lastFrame())
+		await until(() => flat(harness.lastFrame()).includes('Type a message'), 'no composer')
+		harness.stdin.write('go')
+		await vi.advanceTimersByTimeAsync(40)
+		harness.stdin.write('\r')
+		await until(() => flat(harness.lastFrame()).includes('Paused.'), 'no pause')
+		return harness
+	}
+
+	it('continues by itself when the limit ends', async () => {
+		const harness = await mountLimited()
+		await until(() => flat(harness.lastFrame()).includes('Continues at'), 'no time')
+		await vi.advanceTimersByTimeAsync(61_100)
+		await until(() => facts.resumes === 1, 'never continued')
+	})
+
+	it('waits for Enter when going on by itself is switched off', async () => {
+		const harness = await mountLimited({ continueAtUsageLimit: false })
+		await until(() => flat(harness.lastFrame()).includes('enter continue'), 'no offer')
+		expect(flat(harness.lastFrame())).toContain('Press Enter to continue')
+		expect(flat(harness.lastFrame())).not.toContain('Continues at')
+		await vi.advanceTimersByTimeAsync(600_000)
+		expect(facts.resumes).toBe(0)
+		harness.stdin.write('\r')
+		await until(() => facts.resumes === 1, 'Enter did not continue')
+	})
+})

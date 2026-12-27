@@ -59,6 +59,17 @@ export function createTerminalFocus(now: () => number = Date.now): TerminalFocus
 /** The one store for this process's terminal. */
 export const terminalFocus: TerminalFocusStore = createTerminalFocus()
 
+/**
+ * Whether a notification is held back because the person is looking: only when
+ * the terminal has said it has focus, and `tui.notifyWhen` is not `always`.
+ */
+export function heldWhileLooking(
+	notifyWhen: 'unfocused' | 'always' | undefined,
+	store: TerminalFocusStore = terminalFocus,
+): boolean {
+	return notifyWhen !== 'always' && store.state() === 'focused'
+}
+
 /** `false` only after an explicit blur report. */
 export function useTerminalFocused(store: TerminalFocusStore = terminalFocus): boolean {
 	return useSyncExternalStore(store.subscribe, store.isFocused, store.isFocused)

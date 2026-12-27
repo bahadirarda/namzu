@@ -1,35 +1,16 @@
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import type { DesktopApi } from '../shared/protocol.js'
 import type { DesktopSettings } from '../shared/settings-protocol.js'
 import { shortcutLabel } from '../shared/shortcuts.js'
-import { computerUseEnabled, confirmationCopy } from './config-settings-model.js'
-import { MacHelperCard } from './mac-helper-card.js'
-import { SettingsConfirmDialog } from './settings-confirm-dialog.js'
 import { Button } from './ui/button.js'
-import { Switch } from './ui/switch.js'
-import { useConfigSettings } from './use-config-settings.js'
-import { useDesktopSettings } from './use-desktop-settings.js'
 import { useOsState } from './use-os-state.js'
 import { failureKind } from './voice-capture.js'
 import './first-run.css'
 
 type Api = Pick<
 	DesktopApi,
-	| 'settings'
-	| 'setSettings'
-	| 'onEvent'
-	| 'configSettings'
-	| 'setConfigSetting'
-	| 'macHelperPermissions'
-	| 'macHelperAction'
-	| 'openMicrophoneSettings'
-	| 'openChat'
-	| 'openControlBar'
-	| 'osState'
-	| 'takePendingEntries'
+	'onEvent' | 'openMicrophoneSettings' | 'openChat' | 'openControlBar' | 'osState'
 >
-
-const COMPUTER_USE = 'computerUse.enabled'
 
 /** What `attentionSignals` does here (`main/attention-signals.ts`), named as this system names it. */
 export function attentionCopy(platform: string): {
@@ -60,14 +41,11 @@ function ComputerUseSteps({
 	api,
 	settings,
 	target,
-	takesShortcut,
 }: {
 	api: Api
 	settings?: DesktopSettings
 	/** The project and conversation in front, for the bar to open on, where there are any. */
 	target?: { projectId?: string; sessionId?: string }
-	/** No app window is there to take the Computer Use shortcut: these steps do. */
-	takesShortcut?: boolean
 }) {
 	const [microphone, setMicrophone] = useState<'asking' | 'allowed' | 'refused' | 'unopened'>()
 	const [problem, setProblem] = useState<string>()
@@ -112,22 +90,6 @@ function ComputerUseSteps({
 			setProblem('Could not open the bar. Try again.')
 		}
 	}
-	// The shortcut, pressed while there is no bar, leaves its request for the app window. On the
-	// first-run page nothing else would read it, so the bar is opened from here.
-	const pressed = useRef(open)
-	pressed.current = open
-	useEffect(() => {
-		if (!takesShortcut) return
-		const take = () =>
-			void api.takePendingEntries?.('computerUse').then(
-				(pending) => pending?.computerUse && pressed.current(),
-				() => undefined,
-			)
-		take()
-		return api.onEvent?.((event) => {
-			if (event.kind === 'pending-entry') take()
-		})
-	}, [api, takesShortcut])
 	return (
 		<>
 			{api.openControlBar && (
@@ -221,85 +183,6 @@ export function ComputerUseFirstTry({
 	return (
 		<section className="first-run-rows first-try" aria-label="Try computer use">
 			<ComputerUseSteps api={api} settings={settings} target={target} />
-		</section>
-	)
-}
-
-/**
- * The extras band: two switches wired to the settings they always were. A switch writes when it
- * is pressed, so closing the window at any point keeps what the person chose.
- */
-export function ExtrasBand({ api, productName }: { api: Api; productName: string }) {
-	const desktop = useDesktopSettings(api, true)
-	const config = useConfigSettings(api, Boolean(api.configSettings))
-	const notifications = desktop.settings?.attentionSignals ?? true
-	const computer = computerUseEnabled(config.view)
-	const attention = attentionCopy(typeof navigator === 'undefined' ? '' : navigator.platform)
-	return (
-		<section className="first-run-band" aria-label="Extras">
-			<h2 className="first-run-label">Extras</h2>
-			<div className="first-run-rows">
-				<div className="first-run-row">
-					<span className="first-run-copy">
-						<span className="first-run-name" id="first-run-notifications">
-							{attention.name}
-						</span>
-						<span className="first-run-detail" id="first-run-notifications-detail">
-							{attention.does} Notification banners are set in Settings, under Notifications.
-						</span>
-					</span>
-					<Switch
-						enter
-						labelledBy="first-run-notifications"
-						describedBy="first-run-notifications-detail"
-						checked={notifications}
-						disabled={!desktop.settings}
-						onChange={(value) => void desktop.change({ attentionSignals: value })}
-					/>
-				</div>
-				{api.configSettings && (
-					<div className="first-run-row">
-						<span className="first-run-copy">
-							<span className="first-run-name" id="first-run-computer-use">
-								Computer use
-							</span>
-							<span className="first-run-detail">
-								Let {productName} see your screen and use the mouse and keyboard in apps on this
-								computer. In a conversation it asks before it uses an app. The control bar has Full
-								access and asks there only before sending, deleting or paying, until you turn that
-								off in Settings. Off until you turn it on.
-							</span>
-						</span>
-						<Switch
-							enter
-							labelledBy="first-run-computer-use"
-							checked={computer}
-							disabled={!config.view}
-							onChange={(value) => void config.change(COMPUTER_USE, value)}
-						/>
-					</div>
-				)}
-				{/* The switch shows the press at once; what it leads to waits for the saved setting. */}
-				{computerUseEnabled(config.saved) && (
-					<>
-						<MacHelperCard api={api} placement="first-run" />
-						<ComputerUseSteps api={api} settings={desktop.settings} takesShortcut />
-					</>
-				)}
-				{(desktop.error || config.errors[COMPUTER_USE]) && (
-					<p className="first-run-problem" role="alert">
-						{desktop.error || config.errors[COMPUTER_USE]}
-					</p>
-				)}
-			</div>
-			{config.confirmation && (
-				<SettingsConfirmDialog
-					copy={confirmationCopy(config.confirmation, config.view)}
-					onConfirm={config.confirm}
-					onCancel={config.dismiss}
-					returnFocus={() => document.getElementById('first-run-computer-use')}
-				/>
-			)}
 		</section>
 	)
 }

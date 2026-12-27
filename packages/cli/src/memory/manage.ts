@@ -215,26 +215,31 @@ export function recordedMemories(items: readonly ManagedMemory[]): readonly Mana
 }
 
 /**
- * The list picker: a row that deletes every memory, a row that deletes those
- * turns recorded when only some were, then every memory.
+ * The list picker: the rows the screen puts first (the switches and the files a person writes), then
+ * every memory, then a row that deletes those turns recorded when only some were and a row that
+ * deletes every memory.
  */
 export function memoryListChoices(
 	items: readonly ManagedMemory[],
 	now: number = Date.now(),
+	head: {
+		readonly values: readonly string[]
+		readonly options: readonly MemoryChoice[]
+	} = { values: [], options: [] },
 ): {
 	readonly values: readonly string[]
 	readonly options: readonly MemoryChoice[]
 } {
-	const values: string[] = []
-	const options: MemoryChoice[] = []
-	const recorded = recordedMemories(items).length
-	if (items.length > 0) {
-		values.push(DELETE_ALL)
+	const values: string[] = [...head.values]
+	const options: MemoryChoice[] = [...head.options]
+	for (const item of sortManagedMemories(items)) {
+		values.push(item.id)
 		options.push({
-			label: items.length === 1 ? 'Delete the 1 memory' : `Delete all ${items.length} memories`,
-			description: 'Every memory of this project, also those you or Namzu saved.',
+			label: memoryLabel(item),
+			description: memoryDescription(item, now),
 		})
 	}
+	const recorded = recordedMemories(items).length
 	if (recorded > 0 && recorded < items.length) {
 		values.push(DELETE_ALL_RECORDED)
 		options.push({
@@ -245,11 +250,11 @@ export function memoryListChoices(
 			description: 'Memories you or Namzu saved stay.',
 		})
 	}
-	for (const item of sortManagedMemories(items)) {
-		values.push(item.id)
+	if (items.length > 0) {
+		values.push(DELETE_ALL)
 		options.push({
-			label: memoryLabel(item),
-			description: memoryDescription(item, now),
+			label: items.length === 1 ? 'Delete the 1 memory' : `Delete all ${items.length} memories`,
+			description: 'Every memory of this project, also those you or Namzu saved.',
 		})
 	}
 	return { values, options }

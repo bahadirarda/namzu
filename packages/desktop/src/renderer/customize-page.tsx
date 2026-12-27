@@ -91,6 +91,7 @@ import { useCustomizeSkills, useSkillFiles } from './use-customize-skills.js'
 import { useMarketplaces } from './use-marketplaces.js'
 import { useMcpServers } from './use-mcp-servers.js'
 import { usePluginActions } from './use-plugin-actions.js'
+import { useToolServerSignIn } from './use-tool-server-sign-in.js'
 import { useUserMcpServers } from './use-user-mcp-servers.js'
 import './customize-page.css'
 
@@ -103,6 +104,10 @@ export interface CustomizePageProps extends PluginInventoryProps {
 	filter: PluginFilter
 	onFilterChange: (filter: PluginFilter) => void
 	onLoadPlugins: () => void
+	/** A reply of the open conversation is under way. */
+	working?: boolean
+	/** Its background jobs still running; absent while that is not known. */
+	backgroundJobs?: number
 	onChooseSpace: () => void
 	onCreateSkill: () => void
 	/** `description` tells a skill from another of the same name; a plugin's name already does. */
@@ -128,6 +133,26 @@ const DAY_TICK = 60_000
  * list with chips, a menu on each row and a detail for each. Settings' Plugins entry opens this
  * page; the hooks and plugin settings are reached from its menu and from settings search.
  */
+/**
+ * Work that ends changes what may be switched: the list is read again, so the line about it goes.
+ */
+export function useReloadWhenWorkEnds(
+	working: boolean | undefined,
+	backgroundJobs: number | undefined,
+	disabled: boolean | undefined,
+	reload: () => void,
+): void {
+	const wasWorking = useRef(working)
+	// The last count that was known: a read that failed in between says nothing either way.
+	const jobsBefore = useRef(backgroundJobs)
+	useEffect(() => {
+		const ended = (wasWorking.current && !working) || (!!jobsBefore.current && backgroundJobs === 0)
+		wasWorking.current = working
+		if (backgroundJobs !== undefined) jobsBefore.current = backgroundJobs
+		if (ended && !disabled) reload()
+	}, [working, backgroundJobs, disabled, reload])
+}
+
 export function CustomizePage({
 	api,
 	projectId,
@@ -145,6 +170,8 @@ export function CustomizePage({
 	onOpenExtension,
 	onRecordScreen,
 	onOpenSettings,
+	working,
+	backgroundJobs,
 	...plugins
 }: CustomizePageProps) {
 	const [query, setQuery] = useState('')
@@ -171,7 +198,13 @@ export function CustomizePage({
 		| 'connector'
 		| 'marketplace'
 		| { remove: SkillRowModel }
-		| { change: { name: string; tier: 'user' | 'project'; action: 'edit' | 'copy' } }
+		| {
+				change: {
+					name: string
+					tier: 'user' | 'project'
+					action: 'edit' | 'copy'
+				}
+		  }
 		| { removePlugin: ComposerPlugin }
 		| { removeMarketplace: string }
 		| { install: { id: string; name: string } }
@@ -236,6 +269,7 @@ export function CustomizePage({
 			onLoadPlugins()
 		}
 	}, [scope, disabled, onLoadPlugins])
+	useReloadWhenWorkEnds(working, backgroundJobs, disabled, onLoadPlugins)
 	// The marketplaces and what an installed plugin can be asked to do come from the engine; an older one has neither.
 	const markets = useMarketplaces(api, projectId, true, true)
 	const pluginActions = usePluginActions(api, projectId, {
@@ -275,11 +309,13 @@ export function CustomizePage({
 	const connectorsProject = projectId ? (connectorsOf ?? projectId) : undefined
 	const servers = useMcpServers(api, connectorsProject)
 	const own = useUserMcpServers(api, servers.reload)
-	const connectors = useMemo(
-		() => connectorRows(servers.view, own?.view?.servers),
-		[servers.view, own?.view?.servers],
-	)
+	const connectors = useMemo(() => {
+		const rows = connectorRows(servers.view, own?.view?.servers)
+		// With no project chosen there is nothing to read: none of them is connected.
+		return disabled ? rows.map(({ unread, ...row }) => row) : rows
+	}, [servers.view, own?.view?.servers, disabled])
 	const extensions = useExtensionsSnapshot()
+	const signingIn = useToolServerSignIn(servers.rowActions, () => void servers.reload?.())
 	useEffect(() => {
 		if (!connectorFocus) return
 		setSkillName(undefined)
@@ -354,10 +390,14 @@ export function CustomizePage({
 		void api
 			.setMcpServerEnabled(connectorsProject, name, target.origin, on, target.own)
 			.then(() => {
-				notify(`${name} is ${on ? 'on' : 'off'}${reach}. ${next}`, { tone: 'success' })
+				notify(`${name} is ${on ? 'on' : 'off'}${reach}. ${next}`, {
+					tone: 'success',
+				})
 			})
 			.catch((failure) =>
-				notify(plainErrorText(failure, 'change the connector'), { tone: 'error' }),
+				notify(plainErrorText(failure, 'change the connector'), {
+					tone: 'error',
+				}),
 			)
 			.finally(async () => {
 				// The switch holds what was asked until the lists that draw it have answered.
@@ -378,7 +418,11 @@ export function CustomizePage({
 					{ tone: passed ? 'success' : 'error' },
 				)
 			})
-			.catch((failure) => notify(plainErrorText(failure, 'test the connector'), { tone: 'error' }))
+			.catch((failure) =>
+				notify(plainErrorText(failure, 'test the connector'), {
+					tone: 'error',
+				}),
+			)
 			.finally(() => servers.reload?.())
 	}
 
@@ -448,7 +492,10 @@ export function CustomizePage({
 	}
 	const menuOf = (row: PluginRow): MenuEntry[] => {
 		const name = row.key.slice(row.key.indexOf(':') + 1)
-		const details: MenuEntry = { label: 'Details', onSelect: () => openRow(row) }
+		const details: MenuEntry = {
+			label: 'Details',
+			onSelect: () => openRow(row),
+		}
 		if (row.kind === 'plugin') {
 			const entry = view?.plugins.find((item) => `${item.scope}:${item.name}` === name)
 			return entry && view
@@ -504,46 +551,60 @@ export function CustomizePage({
 		return [details]
 	}
 
-	const addEntries: MenuEntry[] = [
-		...(canManagePlugins
-			? [
-					{
-						label: 'Add marketplace',
-						icon: FolderPlusIcon,
-						onSelect: () => openDialog('marketplace'),
-					},
-					{ label: 'Upload plugin', icon: UploadIcon, onSelect: () => setUploadPlugin(true) },
-				]
-			: []),
-		{
-			label: 'Create plugin with Namzu',
-			icon: PlusIcon,
-			onSelect: () => window.dispatchEvent(new Event(NEW_PLUGIN_EVENT)),
-		},
-		...(canManage
-			? [
-					{ label: 'Upload skill', icon: UploadIcon, onSelect: () => setUpload(true) },
-					{ label: 'Create a skill', icon: PencilIcon, onSelect: () => openDialog('create') },
-				]
-			: []),
-		{ label: 'Create skill with Namzu', icon: PlusIcon, onSelect: onCreateSkill },
-		// A signed `.nzx` (an extension or a brand pack): Settings, Plugins opens with the file dialog.
-		...(api.extensionsAddFromFile
-			? [
-					{
-						label: 'Add extension from file…',
-						icon: UploadIcon,
-						onSelect: () => {
-							requestAddExtension('pick')
-							openExtensionsPage()
+	// What each kind can be added by: a chip's Add menu offers its own, and All offers them in turn.
+	const addByKind: Record<Exclude<PluginFilter, 'all'>, MenuEntry[]> = {
+		plugins: [
+			...(canManagePlugins
+				? [
+						{
+							label: 'Add marketplace',
+							icon: FolderPlusIcon,
+							onSelect: () => openDialog('marketplace'),
 						},
-					},
-				]
-			: []),
-		...(onRecordScreen
-			? [{ label: 'Record your screen', icon: MonitorIcon, onSelect: onRecordScreen }]
-			: []),
-		...(addable
+						{
+							label: 'Upload plugin',
+							icon: UploadIcon,
+							onSelect: () => setUploadPlugin(true),
+						},
+					]
+				: []),
+			{
+				label: 'Create plugin with Namzu',
+				icon: PlusIcon,
+				onSelect: () => window.dispatchEvent(new Event(NEW_PLUGIN_EVENT)),
+			},
+		],
+		skills: [
+			...(canManage
+				? [
+						{
+							label: 'Upload skill',
+							icon: UploadIcon,
+							onSelect: () => setUpload(true),
+						},
+						{
+							label: 'Create a skill',
+							icon: PencilIcon,
+							onSelect: () => openDialog('create'),
+						},
+					]
+				: []),
+			{
+				label: 'Create skill with Namzu',
+				icon: PlusIcon,
+				onSelect: onCreateSkill,
+			},
+			...(onRecordScreen
+				? [
+						{
+							label: 'Record your screen',
+							icon: MonitorIcon,
+							onSelect: onRecordScreen,
+						},
+					]
+				: []),
+		],
+		connectors: addable
 			? [
 					{
 						label: 'Add connector',
@@ -554,8 +615,30 @@ export function CustomizePage({
 						},
 					},
 				]
-			: []),
-	]
+			: [],
+		// A signed `.nzx` (an extension or a brand pack): Settings, Plugins opens with the file dialog.
+		extensions: api.extensionsAddFromFile
+			? [
+					{
+						label: 'Add extension from file…',
+						icon: UploadIcon,
+						onSelect: () => {
+							requestAddExtension('pick')
+							openExtensionsPage()
+						},
+					},
+				]
+			: [],
+	}
+	const addEntries: MenuEntry[] =
+		filter === 'all'
+			? [
+					...addByKind.plugins,
+					...addByKind.skills,
+					...addByKind.connectors,
+					...addByKind.extensions,
+				]
+			: addByKind[filter]
 	// The ⋯ at the end of the title line: reading the list again, and the marketplaces' own way in.
 	const headEntries: MenuEntry[] = [
 		{ label: 'Refresh', icon: RefreshIcon, onSelect: onLoadPlugins },
@@ -569,7 +652,13 @@ export function CustomizePage({
 				]
 			: []),
 		...(onOpenSettings
-			? [{ label: 'Plugin settings', icon: SettingsIcon, onSelect: onOpenSettings }]
+			? [
+					{
+						label: 'Plugin settings',
+						icon: SettingsIcon,
+						onSelect: onOpenSettings,
+					},
+				]
 			: []),
 	]
 	const removeSkill = async (row: SkillRowModel) => {
@@ -702,7 +791,9 @@ export function CustomizePage({
 						setDialog(undefined)
 						// A project with its own connector table does not use the person's: said as it is.
 						void Promise.resolve(servers.reload?.()).then((read) => {
-							notify(addedConnectorNotice(name, read as typeof servers.view), { tone: 'success' })
+							notify(addedConnectorNotice(name, read as typeof servers.view), {
+								tone: 'success',
+							})
 						})
 					}}
 				/>
@@ -792,6 +883,40 @@ export function CustomizePage({
 		const entry = view?.plugins.find((item) => `${item.scope}:${item.name}` === name)
 		if (entry && rowActions) void rowActions.actions.update(entry)
 	}
+	// The row whose Connect was pressed. The button leaves with the sign-in, and the focus it had
+	// stays with the row; a row that leaves too (a plugin's connector) leaves it on the page.
+	const connecting = useRef<string | undefined>(undefined)
+	useEffect(() => {
+		const key = connecting.current
+		if (!key || !signingIn.signedIn || allRows.some((row) => row.key === key && row.signIn)) return
+		connecting.current = undefined
+		if (document.activeElement !== document.body) return
+		const row = [...(root.current?.querySelectorAll<HTMLElement>('[data-row]') ?? [])].find(
+			(item) => item.dataset.row === key,
+		)
+		;(row?.querySelector<HTMLElement>('.plugins-item-main') ?? root.current)?.focus()
+	}, [allRows, signingIn.signedIn])
+	// A connector that wants a sign-in is connected from its row; its page has the same button.
+	const connectOf = (row: PluginRow) => {
+		if (!servers.rowActions || row.kind !== 'connector') return undefined
+		const name = row.key.slice(row.key.indexOf(':') + 1)
+		// A sign-in under way can always be taken back, whatever the row says by then.
+		if (signingIn.waitingFor !== name && !row.signIn) return undefined
+		return signingIn.waitingFor === name
+			? {
+					label: 'Cancel sign-in' as const,
+					disabled: signingIn.busy,
+					onClick: () => void signingIn.cancel(),
+				}
+			: {
+					label: 'Connect' as const,
+					disabled: signingIn.busy || signingIn.waitingFor !== undefined,
+					onClick: () => {
+						connecting.current = row.key
+						void signingIn.start(name)
+					},
+				}
+	}
 	const item = (row: PluginRow) => (
 		<PluginItem
 			key={row.key}
@@ -801,6 +926,7 @@ export function CustomizePage({
 			onOpenIncluded={openExtensionById}
 			menu={menuOf(row)}
 			onUpdate={row.kind === 'plugin' && rowActions ? updateRow : undefined}
+			connect={connectOf(row)}
 		/>
 	)
 	const card = (row: PluginRow) => (
@@ -829,6 +955,16 @@ export function CustomizePage({
 			{view?.live && !view.canChange && (
 				<p className="customize-note">Finish the active work before changing plugins.</p>
 			)}
+			{signingIn.waitingFor !== undefined && (
+				<output className="customize-note">
+					Complete the sign-in to “{signingIn.waitingFor}” in your browser.
+				</output>
+			)}
+			{signingIn.waitingFor === undefined && signingIn.message && (
+				<p className="customize-error" role="alert">
+					{signingIn.message}
+				</p>
+			)}
 			{inventory.error && (
 				<p className="customize-error" role="alert">
 					{inventory.error}
@@ -852,8 +988,7 @@ export function CustomizePage({
 						Choose a space
 					</Button>
 				) : (
-					// No "Add marketplace" here. With no marketplace yet, the section right below offers it;
-					// after that, the page's + and ⋯ menus do.
+					// No "Add marketplace" here: the page's + and ⋯ menus have it.
 					canManagePlugins && (
 						<Button variant="outline" size="sm" onClick={() => setUploadPlugin(true)}>
 							Upload plugin
@@ -881,7 +1016,9 @@ export function CustomizePage({
 						source={offerSource(offer)}
 						onClick={() =>
 							offer.plugin.installable &&
-							openDialog({ install: { id: offer.plugin.id, name: offer.plugin.name } })
+							openDialog({
+								install: { id: offer.plugin.id, name: offer.plugin.name },
+							})
 						}
 					/>
 				))}
@@ -894,7 +1031,8 @@ export function CustomizePage({
 			<ul className="plugins-grid">{limited(mostUsed.rows, all).map(card)}</ul>
 		)
 		const show = (id: PageSectionId) => () => setExpanded(id)
-		if (expanded) {
+		// A search that leaves no offer leaves their full list too.
+		if (expanded && !(expanded === 'marketplaces' && offers.length === 0)) {
 			const body =
 				expanded === 'yours' ? (
 					yoursList(true)
@@ -935,32 +1073,17 @@ export function CustomizePage({
 				>
 					{sections.yours.length > 0 ? yoursList(false) : empty}
 				</PluginsSection>
-				<PluginsSection
-					id="marketplaces"
-					title={PAGE_SECTION_TITLES.marketplaces}
-					count={offers.length}
-					onShowAll={offers.length > 6 ? show('marketplaces') : undefined}
-				>
-					{offers.length > 0 ? (
-						offerGrid(false)
-					) : marketCount === 0 && canManagePlugins ? (
-						<EmptyState
-							action={
-								<Button variant="outline" size="sm" onClick={() => openDialog('marketplace')}>
-									Add marketplace
-								</Button>
-							}
-						>
-							Add a marketplace to find plugins.
-						</EmptyState>
-					) : (
-						<p className="customize-muted">
-							{searching
-								? 'No plugins in your marketplaces match.'
-								: 'Nothing new in your marketplaces.'}
-						</p>
-					)}
-				</PluginsSection>
+				{/* A section with nothing in it is not drawn: the + and ⋯ menus add a marketplace. */}
+				{offers.length > 0 && (
+					<PluginsSection
+						id="marketplaces"
+						title={PAGE_SECTION_TITLES.marketplaces}
+						count={offers.length}
+						onShowAll={offers.length > 6 ? show('marketplaces') : undefined}
+					>
+						{offerGrid(false)}
+					</PluginsSection>
+				)}
 				{mostUsed.rows.length > 0 && (
 					<PluginsSection
 						id={mostUsed.id}

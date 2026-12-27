@@ -136,6 +136,10 @@ const TOOL_VERBS: Readonly<Record<string, string>> = {
 	browser_act: 'use the browser',
 	skill: 'use a skill',
 	computer_use: 'use your computer',
+	rename_conversation: 'rename a conversation',
+	pin_conversation: 'pin a conversation',
+	archive_conversation: 'archive a conversation',
+	unarchive_conversation: 'unarchive a conversation',
 }
 
 /**
@@ -162,6 +166,14 @@ function sentenceCase(value: string): string {
 
 function clip(text: string): string {
 	return text.length > VALUE_MAX ? `${text.slice(0, VALUE_MAX)}…` : text
+}
+
+/** The input of a conversation tool with the conversation's title where its id stood. */
+function namingConversation(input: unknown, names?: ReadonlyMap<string, string>): unknown {
+	if (!record(input) || typeof input.conversation_id !== 'string') return input
+	const { conversation_id: id, ...rest } = input
+	const title = names?.get(id)
+	return title ? { conversation: title, ...rest } : input
 }
 
 export function summarizeInput(input: unknown): { label: string; value: string }[] {
@@ -534,7 +546,7 @@ export function buildApprovalCard(
 		kind: 'other',
 		title: `Allow Namzu to ${plainName(first.name)}?`,
 		previewMissing: false,
-		entries: summarizeInput(first.input),
+		entries: summarizeInput(namingConversation(first.input, palNames)),
 		destructive,
 		others,
 	}
@@ -1178,6 +1190,11 @@ export function approvalDetails(
 				if (key === 'palId' && typeof value === 'string') {
 					const name = palNames?.get(value)
 					if (name) entries.push({ label: 'To', value: name })
+					continue
+				}
+				if (key === 'conversation_id' && typeof value === 'string') {
+					const name = palNames?.get(value)
+					if (name) entries.push({ label: 'Conversation', value: name })
 					continue
 				}
 				if (typeof value === 'string' && UUID.test(value)) continue

@@ -62,8 +62,14 @@ export type PermissionsConfig = Readonly<Record<string, ToolPermission>>
 // inject. Each layer keeps its own root even when the combined view is merged.
 const permissionRuleRoots = new WeakMap<PermissionsConfig, string>()
 const permissionRuleSources = new WeakMap<PermissionsConfig, string>()
+const permissionRuleFiles = new WeakMap<PermissionsConfig, string>()
 
 /** Loader-owned source identity, used to replace only the editable local layer. */
+/** The user, project or local file whose own table this is. */
+export function permissionTableFile(table: PermissionsConfig): string | undefined {
+	return permissionRuleFiles.get(table)
+}
+
 export function permissionTableSource(table: PermissionsConfig): string | undefined {
 	return permissionRuleSources.get(table)
 }
@@ -75,9 +81,12 @@ export function bindPermissionTableToSource(
 	editableLocal = false,
 	/** The folder relative patterns are read against; the file's own folder when absent. */
 	root: string = dirname(resolve(settingsPath)),
+	/** The table is a settings file's own, not a profile's inside one: the file can be read again. */
+	ownFile = false,
 ): PermissionsConfig {
 	const bound = { ...table }
 	permissionRuleRoots.set(bound, resolve(root))
+	if (ownFile) permissionRuleFiles.set(bound, resolve(settingsPath))
 	if (editableLocal) permissionRuleSources.set(bound, resolve(settingsPath))
 	return bound
 }

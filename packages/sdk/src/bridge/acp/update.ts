@@ -222,7 +222,10 @@ export function toAcpSessionUpdate(
 			if (
 				facts?.kind === 'delegate' ||
 				facts?.kind === 'thread' ||
-				facts?.kind === 'thread_suggestions'
+				facts?.kind === 'thread_suggestions' ||
+				facts?.kind === 'async_questions' ||
+				facts?.kind === 'task_suggestion' ||
+				facts?.kind === 'task_withdrawn'
 			)
 				facts = admitToolFacts(facts)
 			else if (facts?.kind === 'search' || facts?.kind === 'list') {

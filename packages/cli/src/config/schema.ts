@@ -44,8 +44,11 @@ export type TerminalNotificationEvent =
 	| 'idle-prompt'
 	| 'agent-message'
 
-/** Escape protocol used for an opted-in terminal notification. */
-export type TerminalNotificationMethod = 'osc9' | 'bel' | 'kitty' | 'ghostty'
+/**
+ * Escape protocol used for a terminal notification. `auto` picks the one this
+ * terminal understands, and the bell where it has none.
+ */
+export type TerminalNotificationMethod = 'auto' | 'osc9' | 'bel' | 'kitty' | 'ghostty'
 
 export interface TuiConfig {
 	/**
@@ -62,6 +65,13 @@ export interface TuiConfig {
 	readonly notifications?: boolean | readonly TerminalNotificationEvent[]
 	/** Terminal protocol to write. Defaults to `osc9`. */
 	readonly notificationMethod?: TerminalNotificationMethod
+	/**
+	 * `unfocused` (the default) holds a notification back while the terminal
+	 * reports that it has focus; a terminal that reports no focus is notified.
+	 * `always` sends whether or not it has focus. Hooks and the sound are the
+	 * same either way.
+	 */
+	readonly notifyWhen?: 'unfocused' | 'always'
 	/**
 	 * Play a short chime when a turn needs you back: a soft rising pair when a
 	 * turn that ran for ten seconds or more finishes, a double tap when it stops,
@@ -107,6 +117,22 @@ export interface TuiConfig {
 	 * button is released. Absent means `true`. When `false`, ctrl+c copies the selection.
 	 */
 	readonly copyOnSelect?: boolean
+	/**
+	 * Whether a right click in the full-screen view pastes the clipboard into the message box.
+	 * `auto` (the default) does on Windows, WSL and Linux; `off` never. Either way it stays out
+	 * where the terminal pastes by itself or the clipboard is another machine's.
+	 */
+	readonly rightClickPaste?: 'auto' | 'on' | 'off'
+	/**
+	 * Whether a reply stopped by a usage limit with a known end is continued by itself then.
+	 * Absent means `true`; with `false` it stays paused until the person continues it.
+	 */
+	readonly continueAtUsageLimit?: boolean
+	/**
+	 * `/copy` takes the whole reply without asking which part. Absent means off. Taken from your
+	 * own config files only.
+	 */
+	readonly copyFullResponse?: boolean
 	/**
 	 * The colours the terminal UI is drawn in: `auto` (follow the terminal's
 	 * light or dark background), `dark`, `light`, `dark-daltonized`,

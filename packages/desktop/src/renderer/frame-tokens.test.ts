@@ -242,13 +242,13 @@ const READS: ReadonlyArray<readonly [string, string, string, string]> = [
 	// The row's end control: 24 by 24, 4 from the end of the row.
 	[
 		'sidebar-navigation.css',
-		'.sidebar-project-heading .sidebar-project-more, .sidebar-thread-item .sidebar-thread-action, .sidebar-section-head .sidebar-add-project, .sidebar-recents-head .sidebar-group-sort-trigger',
+		'.sidebar-project-heading .sidebar-project-more, .sidebar-thread-item .sidebar-thread-action, .sidebar-section-head .sidebar-add-project, .sidebar-section-head .sidebar-section-more, .sidebar-recents-head .sidebar-group-sort-trigger',
 		'width',
 		'--frame-row-action',
 	],
 	[
 		'sidebar-navigation.css',
-		'.sidebar-project-heading .sidebar-project-more, .sidebar-thread-item .sidebar-thread-action, .sidebar-section-head .sidebar-add-project, .sidebar-recents-head .sidebar-group-sort-trigger',
+		'.sidebar-project-heading .sidebar-project-more, .sidebar-thread-item .sidebar-thread-action, .sidebar-section-head .sidebar-add-project, .sidebar-section-head .sidebar-section-more, .sidebar-recents-head .sidebar-group-sort-trigger',
 		'height',
 		'--frame-row-action',
 	],
@@ -374,9 +374,10 @@ describe('the rules that place the frame', () => {
 			get('style.css', '.workspace:has([data-composer-home]):not([data-panes-drawn]) > .topbar'),
 		).toBe('none')
 		// Settings, Customize, Scheduled and Pals have no top bar: the same line, at the same y, inside the same band.
-		// The new-project page is one of them since the batch that added that screen.
+		// New project is a dialog over whichever page is in front, not a page with a line of its own.
 		const page =
-			'.workspace:is( [data-page="customize"], [data-page="scheduled"], [data-page="projects"], [data-page="pals"], [data-page="new-project"] )::before'
+			'.workspace:is( [data-page="customize"], [data-page="scheduled"], [data-page="projects"], [data-page="pals"] )::before'
+		expect(all.filter((d) => d.selector.includes('[data-page="new-project"]'))).toEqual([])
 		expect(get('style.css', page)).toBe('inset 0 -1px 0 var(--border)')
 		expect(get('style.css', page, 'height')).toBe('var(--frame-header-height)')
 		expect(get('style.css', page, 'top') ?? get('style.css', page, 'inset')).toBeDefined()

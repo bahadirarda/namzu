@@ -39,6 +39,7 @@ import {
 	desktopServerExtensions,
 	parseAcpArgs,
 } from './commands/acp.js'
+import { APP_ACTIONS_CAPABILITY, APP_ACT_METHOD } from './commands/desktop-app-tools.js'
 import {
 	ACTIVITY_NOTIFICATION,
 	COMPUTER_FRAME_NOTIFICATION,
@@ -52,6 +53,13 @@ import {
 import { LIMITS_NOTIFICATION } from './commands/desktop-limits-feed.js'
 import { OUTCOME_NOTIFICATION } from './commands/desktop-outcome-feed.js'
 import { THREADS_APART_CAPABILITY } from './commands/desktop-project-context.js'
+import { PULL_REQUEST_LINK_NOTIFICATION } from './commands/desktop-pull-requests.js'
+import {
+	SECRET_ASK_METHOD,
+	SECRET_CANCEL_METHOD,
+	SECRET_PROMPT_CAPABILITY,
+} from './commands/desktop-secret.js'
+import { TASK_SUGGESTION_CAPABILITY } from './commands/desktop-task-suggestion.js'
 import { SHELL_TAB_CAPABILITY, SHELL_TAB_READ_METHOD } from './commands/desktop-terminal-read.js'
 import { TITLE_NOTIFICATION } from './commands/desktop-title-feed.js'
 import {
@@ -62,6 +70,7 @@ import { TURN_NOTICE_NOTIFICATION } from './commands/desktop-turn-notices.js'
 import { USAGE_NOTIFICATION } from './commands/desktop-usage-feed.js'
 import { readPalComputerBundle } from './computer/bundle.js'
 import { COMPUTER_HELP, runComputerCommand } from './computer/run.js'
+import { QUESTION_ASIDE_CAPABILITY } from './context/aside-questions.js'
 import { DESKTOP_CONTRACT } from './desktop-contract.js'
 import {
 	WORKFLOW_CAPABILITY,
@@ -339,6 +348,10 @@ describe('every recorded name still exists in what the host offers', () => {
 			'cli BROWSER_PANE_METHODS.tabs': BROWSER_PANE_METHODS.tabs,
 			'cli BROWSER_PANE_METHODS.useTab': BROWSER_PANE_METHODS.useTab,
 			'cli SHELL_TAB_READ_METHOD': SHELL_TAB_READ_METHOD,
+			'cli SECRET_ASK_METHOD': SECRET_ASK_METHOD,
+			'cli SECRET_CANCEL_METHOD': SECRET_CANCEL_METHOD,
+			'cli APP_ACT_METHOD': APP_ACT_METHOD,
+			'cli PULL_REQUEST_LINK_NOTIFICATION': PULL_REQUEST_LINK_NOTIFICATION,
 		}
 		const recorded = [
 			...inventory.notifications.consumed,
@@ -364,6 +377,10 @@ describe('every recorded name still exists in what the host offers', () => {
 			TOOL_SERVERS_CAPABILITY,
 			RETRY_LIVE_INPUT_CAPABILITY,
 			SHELL_TAB_CAPABILITY,
+			QUESTION_ASIDE_CAPABILITY,
+			TASK_SUGGESTION_CAPABILITY,
+			APP_ACTIONS_CAPABILITY,
+			SECRET_PROMPT_CAPABILITY,
 		])
 		expect(inventory.optionalGroups.agentBrowserPane?.sort()).toEqual(
 			[BROWSER_PANE_METHODS.event, BROWSER_PANE_METHODS.state].sort(),

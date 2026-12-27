@@ -274,7 +274,8 @@ export const isMarkdownPath = (path: string): boolean => /\.(md|markdown)$/i.tes
 export type ConnectorStatus =
 	| { kind: 'connected' }
 	| { kind: 'approve' }
-	| { kind: 'failed'; reason?: string }
+	/** `signIn`: it failed because it wants a sign-in, which can be started from its row. */
+	| { kind: 'failed'; reason?: string; signIn?: true }
 	| { kind: 'setup'; reason?: string }
 	| { kind: 'idle' }
 	| { kind: 'off' }
@@ -290,6 +291,8 @@ export interface ConnectorRowModel {
 	title: string
 	/** The plugin that brought the server, when one did; such a server belongs to that plugin's row. */
 	plugin?: string
+	/** The project's servers have not been read, so nothing is known about its connection. */
+	unread?: true
 }
 
 const SOURCE: Record<McpServerView['origin'], string> = {
@@ -312,9 +315,16 @@ export function connectorRow(server: McpServerView): ConnectorRowModel {
 			: server.state === 'waiting' && server.fingerprint
 				? { kind: 'approve' }
 				: server.state === 'failed'
-					? { kind: 'failed', ...(server.reason ? { reason: server.reason } : {}) }
+					? {
+							kind: 'failed',
+							...(server.reason ? { reason: server.reason } : {}),
+							...(server.needsAuthorization ? { signIn: true as const } : {}),
+						}
 					: server.state === 'needs-setup'
-						? { kind: 'setup', ...(server.reason ? { reason: server.reason } : {}) }
+						? {
+								kind: 'setup',
+								...(server.reason ? { reason: server.reason } : {}),
+							}
 						: { kind: 'idle' }
 	return {
 		name: server.name,
@@ -376,7 +386,8 @@ export function connectorRows(
 		}
 	})
 	// A project whose settings could not be read says nothing about what it uses.
-	if (!view || (view.error && view.servers.length === 0)) return mine
+	if (!view || (view.error && view.servers.length === 0))
+		return mine.map((row) => ({ ...row, unread: true as const }))
 	const listed = shownServers(view)
 	return [
 		...[...listed.values()].map(connectorRow),

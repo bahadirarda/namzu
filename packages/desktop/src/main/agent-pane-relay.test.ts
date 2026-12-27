@@ -150,6 +150,7 @@ function setup(workFolders: Record<string, string> = { a: '/work/a', b: '/work/b
 				},
 				isFocused: () => page.focused === true,
 				getZoomFactor: () => 1,
+				isLoadingMainFrame: () => false,
 				executeJavaScript: () => {
 					page.frames = (page.frames ?? 0) + 1
 					page.framesSeenAt?.push({ visible: page.visible, x: page.bounds.x })
@@ -1558,5 +1559,114 @@ describe('putting an agent tab in front of the person', () => {
 		const third = host.newAgentTab('a')
 		expect(third?.id).toBeDefined()
 		expect(host.handle('a', { kind: 'state' }).active).toBe(second)
+	})
+})
+
+describe('input that waits for the arrow to reach its place', () => {
+	/** An agent's tab whose arrow arrives only when the test says so. */
+	async function aimed() {
+		const pane = setup()
+		const { tabId } = await pane.relay.open({ conversationId: 'a' })
+		const dbg = (pane.pages[0] as FakePage).dbg
+		const arrivals: (() => void)[] = []
+		const shown = vi.spyOn(pane.host, 'agentPoint').mockImplementation((_session, _tab, action) => {
+			if (action.kind !== 'press' && action.kind !== 'move') return undefined
+			return new Promise<void>((resolve) => arrivals.push(resolve))
+		})
+		const call = (method: string, params: Record<string, unknown>) =>
+			pane.relay.cdp({ conversationId: 'a', tabId, method, params })
+		const mouse = (type: string, more: Record<string, unknown> = {}) =>
+			call('Input.dispatchMouseEvent', { type, x: 10, y: 10, button: 'left', ...more })
+		const inputs = () =>
+			dbg.calls
+				.filter((each) => each.method.startsWith('Input.'))
+				.map((each) => (each.params as { type?: string }).type ?? each.method)
+		const arrive = () => {
+			for (const resolve of arrivals.splice(0)) resolve()
+		}
+		const act = () => call('Namzu.act', {})
+		return { pane, tabId, call, mouse, inputs, arrive, act, shown, arrivals }
+	}
+	/** Every promise that can settle without the arrow has settled. */
+	const settled = () => new Promise<void>((resolve) => setImmediate(resolve))
+
+	it('holds a press, and what follows it, until then, in the order it came', async () => {
+		const { mouse, call, inputs, arrive } = await aimed()
+		const sent = [
+			mouse('mousePressed'),
+			mouse('mouseReleased'),
+			call('Input.insertText', { text: 'after' }),
+		]
+		await settled()
+		expect(inputs()).toEqual([])
+		arrive()
+		await Promise.all(sent)
+		expect(inputs()).toEqual(['mousePressed', 'mouseReleased', 'Input.insertText'])
+	})
+
+	it('holds the answer of a move too, so the driver looks once the arrow is there', async () => {
+		const { mouse, inputs, arrive } = await aimed()
+		let answered = false
+		const moved = mouse('mouseMoved', { button: 'none' }).then(() => {
+			answered = true
+		})
+		await settled()
+		expect(answered).toBe(false)
+		arrive()
+		await moved
+		expect(inputs()).toEqual(['mouseMoved'])
+		// Nothing is waited for afterwards.
+		await mouse('mouseReleased')
+		expect(inputs()).toEqual(['mouseMoved', 'mouseReleased'])
+	})
+
+	it('sends nothing once the act was stopped while the arrow travelled', async () => {
+		const { mouse, call, inputs, arrive, act } = await aimed()
+		await act()
+		const sent = Promise.allSettled([mouse('mousePressed'), mouse('mouseReleased')])
+		await settled()
+		await call('Namzu.stop', {})
+		arrive()
+		const results = await sent
+		expect(results.map((result) => result.status)).toEqual(['rejected', 'rejected'])
+		expect(results[0]).toMatchObject({ reason: { code: 'stopped' } })
+		expect(inputs()).toEqual([])
+	})
+
+	it('sends nothing once the act was over before the arrow arrived', async () => {
+		const { mouse, call, inputs, arrive, act } = await aimed()
+		await act()
+		const press = mouse('mousePressed').catch((error: RelayError) => error.code)
+		await settled()
+		await call('Namzu.actEnd', {})
+		arrive()
+		expect(await press).toBe('stopped')
+		// A later act is not the one that press belonged to either.
+		await act()
+		const second = mouse('mousePressed').catch((error: RelayError) => error.code)
+		await settled()
+		await call('Namzu.actEnd', {})
+		await act()
+		arrive()
+		expect(await second).toBe('stopped')
+		expect(inputs()).toEqual([])
+	})
+
+	it('presses nothing on a tab the person took while the arrow travelled', async () => {
+		const { pane, tabId, mouse, inputs, arrive } = await aimed()
+		const press = mouse('mousePressed').catch((error: RelayError) => error.code)
+		await settled()
+		expect(pane.relay.takeOver('a', tabId)).toBe(true)
+		arrive()
+		expect(await press).toBe('human-in-control')
+		expect(inputs()).not.toContain('mousePressed')
+	})
+
+	it('shows nothing, and waits for nothing, for a press of a stopped act', async () => {
+		const { mouse, call, act, shown } = await aimed()
+		await act()
+		await call('Namzu.stop', {})
+		await mouse('mousePressed').catch(() => undefined)
+		expect(shown).not.toHaveBeenCalled()
 	})
 })

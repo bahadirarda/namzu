@@ -1,9 +1,9 @@
 import { Menu } from '@base-ui/react/menu'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ProjectIcon } from '../shared/project-settings-protocol.js'
 import type { ConversationView, ProjectView } from '../shared/protocol.js'
 import './customize-page.css'
-import { PinIcon, PlusIcon, SearchIcon, SortIcon, XIcon } from './icons.js'
+import { PlusIcon, SearchIcon, SortIcon, XIcon } from './icons.js'
 import { MENU_OFFSET } from './menu-metrics.js'
 import { ProjectIconGlyph } from './project-icon-picker.js'
 import {
@@ -54,7 +54,6 @@ export interface ProjectsPageProps {
 	now: number
 	onOpen: (id: string) => void
 	onCreate: () => void
-	onPin?: (project: ProjectView, pinned: boolean) => void
 	/** Points a project whose folder is gone at its new place. */
 	onLocate?: (project: ProjectView) => void
 	/** What the card's "..." menu offers; a missing action is left out of the menu. */
@@ -62,8 +61,9 @@ export interface ProjectsPageProps {
 }
 
 /**
- * The page that lists every project as a card: its icon, its name, when it was last used and a
- * pin. Search and sort sit above the cards; "New project" opens the form.
+ * The page that lists every project as a card: its icon, its name and when it was last used. The
+ * pinned ones lead under their own heading, pinned from a card's menu. Search, sort and "New
+ * project" sit above the cards once there is a project.
  */
 export function ProjectsPage({
 	projects,
@@ -73,7 +73,6 @@ export function ProjectsPage({
 	now,
 	onOpen,
 	onCreate,
-	onPin,
 	onLocate,
 	menuActions,
 }: ProjectsPageProps) {
@@ -89,89 +88,183 @@ export function ProjectsPage({
 		setQuery('')
 		setSearching(false)
 	}
+	const search = useRef<HTMLInputElement>(null)
+	const results = useRef<HTMLDivElement>(null)
+	// A pin or unpin draws the card anew in the other list: the focus goes to it there.
+	const repinned = useRef<string | undefined>(undefined)
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the moved card is there once the pins change.
+	useEffect(() => {
+		const id = repinned.current
+		if (!id) return
+		repinned.current = undefined
+		// The person has moved on meanwhile: the focus stays where they put it.
+		if (document.activeElement && document.activeElement !== document.body) return
+		results.current
+			?.querySelector<HTMLElement>(`[data-project-card="${CSS.escape(id)}"] .sidebar-project-more`)
+			?.focus()
+	}, [pinned])
+	const pinnedShown = shown.filter((project) => pinned.has(project.path))
+	const others = shown.filter((project) => !pinned.has(project.path))
+	const newProject = (
+		<button
+			type="button"
+			className="customize-add projects-new"
+			data-projects-new
+			onClick={onCreate}
+		>
+			<PlusIcon aria-hidden="true" />
+			New project
+		</button>
+	)
+	const card = (project: ProjectView) => {
+		const offered = menuActions(project)
+		const pin = offered?.onPin
+		const actions =
+			offered && pin
+				? {
+						...offered,
+						onPin: () => {
+							repinned.current = project.id
+							pin()
+						},
+					}
+				: offered
+		const note = projectCardNote(project)
+		const gone = project.missing === true
+		return (
+			<li
+				key={project.id}
+				className="projects-card"
+				data-project-card={project.id}
+				data-pinned={pinned.has(project.path) || undefined}
+			>
+				<button
+					type="button"
+					className="projects-card-main"
+					aria-label={gone ? `Locate the folder for “${project.name}”` : `Open ${project.name}`}
+					aria-describedby={note ? `project-card-note-${project.id}` : undefined}
+					disabled={gone && !onLocate}
+					onClick={() => (gone ? onLocate?.(project) : onOpen(project.id))}
+					onKeyDown={(event) => {
+						if (event.key !== 'Escape' || !search.current) return
+						event.preventDefault()
+						search.current.focus()
+					}}
+				>
+					<span className="projects-card-tile" aria-hidden="true">
+						<ProjectIconGlyph
+							icon={icons.get(project.id)}
+							kind={project.kind ?? 'folder'}
+							size={18}
+						/>
+					</span>
+					<span className="projects-card-text">
+						<span className="projects-card-name">{project.name}</span>
+						<span className="projects-card-when" id={`project-card-note-${project.id}`}>
+							{note ?? projectActivityLabel(activity.get(project.id), now)}
+							{gone && onLocate ? '. Select to locate it.' : ''}
+						</span>
+					</span>
+				</button>
+				<span className="projects-card-actions">
+					{actions && (
+						<ProjectMoreMenu
+							label={`${project.name} actions`}
+							triggerLabel={`Actions for ${project.name}`}
+							restoreFocus={() => null}
+							actions={actions}
+						/>
+					)}
+				</span>
+			</li>
+		)
+	}
 	return (
 		<section className="projects-page" aria-labelledby="projects-page-heading">
 			<div className="projects-content">
 				<h1 id="projects-page-heading" className="projects-title">
 					Projects
 				</h1>
-				<div className="projects-controls" data-audit-row>
-					<p className="projects-count" data-projects-count>
-						{projects.length === 1 ? '1 project' : `${projects.length} projects`}
-					</p>
-					<div className="projects-tools" data-audit-row>
-						{searching ? (
-							<div className="customize-search projects-search">
-								<SearchIcon aria-hidden="true" />
-								<input
-									type="search"
-									aria-label="Search projects"
-									placeholder="Search"
-									value={query}
-									// biome-ignore lint/a11y/noAutofocus: the person just pressed the search button
-									autoFocus
-									onChange={(event) => setQuery(event.target.value)}
-									onKeyDown={(event) => {
-										if (event.key === 'Escape') closeSearch()
-									}}
-								/>
+				{projects.length > 0 && (
+					<div className="projects-controls" data-audit-row>
+						<div className="projects-tools" data-audit-row>
+							{searching ? (
+								<div className="customize-search projects-search">
+									<SearchIcon aria-hidden="true" />
+									<input
+										ref={search}
+										type="search"
+										aria-label="Search projects"
+										aria-describedby="projects-search-hint"
+										placeholder="Search"
+										value={query}
+										// biome-ignore lint/a11y/noAutofocus: the person just pressed the search button
+										autoFocus
+										onChange={(event) => setQuery(event.target.value)}
+										onKeyDown={(event) => {
+											if (event.key === 'Escape') closeSearch()
+											if (event.key !== 'ArrowDown') return
+											const first = results.current?.querySelector<HTMLButtonElement>(
+												'.projects-card-main:not(:disabled)',
+											)
+											if (!first) return
+											event.preventDefault()
+											first.focus()
+										}}
+									/>
+									<button
+										type="button"
+										className="customize-search-clear"
+										aria-label="Close search"
+										onClick={closeSearch}
+									>
+										<XIcon />
+									</button>
+									<span id="projects-search-hint" className="sr-only">
+										Down Arrow goes to the results. Escape on a result comes back here.
+									</span>
+								</div>
+							) : (
 								<button
 									type="button"
-									className="customize-search-clear"
-									aria-label="Close search"
-									onClick={closeSearch}
+									className="projects-icon-button"
+									aria-label="Search projects"
+									onClick={() => setSearching(true)}
 								>
-									<XIcon />
+									<SearchIcon />
 								</button>
-							</div>
-						) : (
-							<button
-								type="button"
-								className="projects-icon-button"
-								aria-label="Search projects"
-								onClick={() => setSearching(true)}
-							>
-								<SearchIcon />
-							</button>
-						)}
-						<Menu.Root>
-							<Menu.Trigger className="projects-icon-button" aria-label="Sort projects">
-								<SortIcon />
-							</Menu.Trigger>
-							<Menu.Portal>
-								<Menu.Positioner
-									className="conversation-actions-positioner"
-									align="end"
-									sideOffset={MENU_OFFSET}
-									collisionPadding={floatingPadding(8)}
-								>
-									<Menu.Popup className="conversation-actions-popup" aria-label="Sort projects">
-										{PROJECT_KIND_SORTS.map((item) => (
-											<Menu.CheckboxItem
-												key={item.id}
-												className="conversation-actions-item"
-												checked={sort === item.id}
-												closeOnClick
-												onCheckedChange={() => setSort(item.id)}
-											>
-												<span className="conversation-actions-label">{item.label}</span>
-											</Menu.CheckboxItem>
-										))}
-									</Menu.Popup>
-								</Menu.Positioner>
-							</Menu.Portal>
-						</Menu.Root>
-						<button
-							type="button"
-							className="customize-add projects-new"
-							data-projects-new
-							onClick={onCreate}
-						>
-							<PlusIcon aria-hidden="true" />
-							New project
-						</button>
+							)}
+							<Menu.Root>
+								<Menu.Trigger className="projects-icon-button" aria-label="Sort projects">
+									<SortIcon />
+								</Menu.Trigger>
+								<Menu.Portal>
+									<Menu.Positioner
+										className="conversation-actions-positioner"
+										align="end"
+										sideOffset={MENU_OFFSET}
+										collisionPadding={floatingPadding(8)}
+									>
+										<Menu.Popup className="conversation-actions-popup" aria-label="Sort projects">
+											{PROJECT_KIND_SORTS.map((item) => (
+												<Menu.CheckboxItem
+													key={item.id}
+													className="conversation-actions-item"
+													checked={sort === item.id}
+													closeOnClick
+													onCheckedChange={() => setSort(item.id)}
+												>
+													<span className="conversation-actions-label">{item.label}</span>
+												</Menu.CheckboxItem>
+											))}
+										</Menu.Popup>
+									</Menu.Positioner>
+								</Menu.Portal>
+							</Menu.Root>
+							{newProject}
+						</div>
 					</div>
-				</div>
+				)}
 				{projects.length === 0 ? (
 					<div className="projects-empty" data-projects-empty>
 						<p className="projects-empty-title">No projects yet</p>
@@ -179,75 +272,39 @@ export function ProjectsPage({
 							A project keeps conversations, files and instructions for one piece of work in one
 							place.
 						</p>
+						{newProject}
 					</div>
 				) : shown.length === 0 ? (
 					<p className="projects-empty-text" data-projects-no-match>
 						No project matches “{query.trim()}”.
 					</p>
 				) : (
-					<ul className="projects-grid" aria-label="Projects">
-						{shown.map((project) => {
-							const isPinned = pinned.has(project.path)
-							const actions = menuActions(project)
-							const note = projectCardNote(project)
-							const gone = project.missing === true
-							return (
-								<li
-									key={project.id}
-									className="projects-card"
-									data-project-card={project.id}
-									data-pinned={isPinned || undefined}
-								>
-									<button
-										type="button"
-										className="projects-card-main"
-										aria-label={
-											gone ? `Locate the folder for “${project.name}”` : `Open ${project.name}`
-										}
-										aria-describedby={note ? `project-card-note-${project.id}` : undefined}
-										disabled={gone && !onLocate}
-										onClick={() => (gone ? onLocate?.(project) : onOpen(project.id))}
-									>
-										<span className="projects-card-tile" aria-hidden="true">
-											<ProjectIconGlyph
-												icon={icons.get(project.id)}
-												kind={project.kind ?? 'folder'}
-												size={18}
-											/>
-										</span>
-										<span className="projects-card-text">
-											<span className="projects-card-name">{project.name}</span>
-											<span className="projects-card-when" id={`project-card-note-${project.id}`}>
-												{note ?? projectActivityLabel(activity.get(project.id), now)}
-												{gone && onLocate ? '. Select to locate it.' : ''}
-											</span>
-										</span>
-									</button>
-									<span className="projects-card-actions">
-										{actions && (
-											<ProjectMoreMenu
-												label={`${project.name} actions`}
-												triggerLabel={`Actions for ${project.name}`}
-												restoreFocus={() => null}
-												actions={actions}
-											/>
-										)}
-										{onPin && (
-											<button
-												type="button"
-												className="projects-pin"
-												aria-pressed={isPinned}
-												aria-label={`${isPinned ? 'Unpin' : 'Pin'} ${project.name}`}
-												onClick={() => onPin(project, !isPinned)}
-											>
-												<PinIcon aria-hidden="true" />
-											</button>
-										)}
-									</span>
-								</li>
-							)
-						})}
-					</ul>
+					<div ref={results}>
+						{pinnedShown.length > 0 && (
+							<>
+								<h2 id="projects-pinned-heading" className="projects-heading">
+									Pinned
+								</h2>
+								<ul className="projects-grid" aria-labelledby="projects-pinned-heading">
+									{pinnedShown.map(card)}
+								</ul>
+								{others.length > 0 && (
+									<h2 id="projects-other-heading" className="projects-heading">
+										Other projects
+									</h2>
+								)}
+							</>
+						)}
+						{others.length > 0 && (
+							<ul
+								className="projects-grid"
+								aria-label={pinnedShown.length > 0 ? undefined : 'Projects'}
+								aria-labelledby={pinnedShown.length > 0 ? 'projects-other-heading' : undefined}
+							>
+								{others.map(card)}
+							</ul>
+						)}
+					</div>
 				)}
 			</div>
 		</section>

@@ -84,6 +84,7 @@ flow("the menu lists Pin, Edit, Open, Archive conversations and Remove, each key
 		items.map((text) => text.replace(/\s+[PEOA]$/, "").trim()),
 		[
 			"Pin",
+			"Move to section",
 			"Edit",
 			// Named after the computer's own file manager.
 			{ darwin: "Reveal in Finder", win32: "Open in File Explorer" }[process.platform] ?? "Open in File Manager",

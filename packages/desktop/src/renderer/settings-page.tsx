@@ -174,7 +174,7 @@ import type { Appearance } from './sidebar.js'
 import { useSpeakerNames } from './speakers.js'
 import { Button } from './ui/button.js'
 import { useUnsavedWork } from './unsaved-work.js'
-import type { UpdateControls } from './update-model.js'
+import { type UpdateControls, restartNowNote } from './update-model.js'
 import { UpdateNotice, preparingRestart, usePressedRestart } from './update-notice.js'
 import type { UsageLimitsControl } from './usage-limits-popover.js'
 import { UsageSection } from './usage-section.js'
@@ -2948,7 +2948,13 @@ function UpdateStatusBlock({
 }) {
 	const [pressed, press] = usePressedRestart()
 	const note = useId()
+	const stopsNote = useId()
 	const action = view?.action
+	// The same offer as the sidebar's notice, which this page stands over.
+	const stops =
+		update?.state.status === 'ready' && update.state.waiting && update.onRestartNow
+			? restartNowNote(update.state.waiting)
+			: undefined
 	// One button that changes with the state, so the focus stays on it from one state to the next.
 	const primary =
 		update && action === 'download' && update.onDownload
@@ -2963,7 +2969,8 @@ function UpdateStatusBlock({
 	return (
 		<div className="settings-update-status" aria-live="polite">
 			{view && <p>{view.text}</p>}
-			{view?.closeCopies && <p id={note}>Closing the other copy stops what it is doing.</p>}
+			{view?.closeCopies && <p id={note}>Closing stops what is running there.</p>}
+			{stops && <p id={stopsNote}>{stops}</p>}
 			<div className="settings-actions">
 				{view?.closeCopies && update?.onCloseCopies && (
 					<Button
@@ -2974,20 +2981,33 @@ function UpdateStatusBlock({
 							if (!pressed) press(update.onCloseCopies)
 						}}
 					>
-						Close the other copy and update
+						Close and update
 					</Button>
 				)}
 				{primary && (
 					<Button
 						size="sm"
 						variant={action === 'cancel' || view?.closeCopies ? 'outline' : 'default'}
-						aria-disabled={pressed || undefined}
+						aria-disabled={(pressed && action !== 'cancel') || undefined}
 						onClick={() => {
-							if (!pressed) primary.run()
+							if (!pressed || action === 'cancel') primary.run()
 						}}
 					>
 						{action === 'download' && <DownloadIcon aria-hidden="true" />}
-						{pressed ? preparingRestart : primary.label}
+						{pressed && action !== 'cancel' ? preparingRestart : primary.label}
+					</Button>
+				)}
+				{stops && (
+					<Button
+						size="sm"
+						variant="outline"
+						aria-describedby={stopsNote}
+						aria-disabled={pressed || undefined}
+						onClick={() => {
+							if (!pressed) press(update?.onRestartNow)
+						}}
+					>
+						{pressed ? preparingRestart : 'Restart now'}
 					</Button>
 				)}
 				<Button size="sm" variant="outline" disabled={!canCheck} onClick={onCheck}>

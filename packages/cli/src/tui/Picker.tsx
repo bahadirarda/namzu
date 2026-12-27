@@ -7,8 +7,9 @@
  * live agent session lives in `agent.ts`.
  */
 
-import { Box, Text, useInput, useStdout, useWindowSize } from 'ink'
+import { Box, Text, useStdout, useWindowSize } from 'ink'
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
+import { useInput } from './held-keys.js'
 import { explainFailure } from './plain-failure.js'
 
 import { canSelectModel } from '../integrations/providers/access.js'
@@ -70,6 +71,7 @@ import {
 	rowNeedsChoice,
 	typedCredentialEntry,
 } from './provider-list.js'
+import { DEFAULT_HINT, SESSION_HINT, SESSION_KEY } from './scope-choice.js'
 import { type SelectionWindow, moveSelection, selectionWindow } from './selection-window.js'
 import {
 	capChoiceLines,
@@ -105,8 +107,12 @@ export interface PickerProps {
 	 */
 	readonly auto?: { readonly active: boolean }
 	/** Choose Auto. Absent with `auto` absent; never saved as a provider pick. */
-	readonly onAuto?: (signal: AbortSignal) => void
-	readonly onSubmit: (selection: { provider: string; model?: string }, signal: AbortSignal) => void
+	readonly onAuto?: (signal: AbortSignal, sessionOnly?: boolean) => void
+	readonly onSubmit: (
+		/** `sessionOnly`: the model was picked with `s`, for this conversation and not the default. */
+		selection: { provider: string; model?: string; sessionOnly?: boolean },
+		signal: AbortSignal,
+	) => void
 	readonly onCancel: () => void
 	readonly onSetup?: () => void
 	/**
@@ -1093,6 +1099,31 @@ export function Picker({
 			return
 		}
 
+		// `s` picks the highlighted model for this conversation only; Enter saves it as the default.
+		// A temporary credential's pick is never saved, so the key stays a letter to search for.
+		if (
+			modelPhase &&
+			input === SESSION_KEY &&
+			modelQueryRef.current === null &&
+			!key.ctrl &&
+			!key.meta &&
+			modelPhase.provider.source.kind !== 'session'
+		) {
+			const chosen = filterModelChoices(modelPhase.step?.choices ?? [], '')[cursorRef.current]
+			if (!chosen) return
+			const operation = beginOperation()
+			// Auto is only ever this session's, so `s` takes it as Enter does.
+			if (isAutoChoice(chosen)) {
+				onAuto?.(operation.controller.signal, true)
+				return
+			}
+			onSubmit(
+				{ provider: modelPhase.provider.entry.id, model: chosen.id, sessionOnly: true },
+				operation.controller.signal,
+			)
+			return
+		}
+
 		if (
 			modelPhase &&
 			(key.leftArrow || (modelQueryRef.current === null && (input === 'p' || input === 'P')))
@@ -2055,7 +2086,9 @@ function ModelStepView({
 							{ text: '↑↓ select', rank: 5 },
 							{ text: 'PgUp/PgDn', rank: 1 },
 							{ text: 'Home/End', rank: 1 },
-							{ text: 'enter apply', rank: 5 },
+							...(sessionOnly
+								? [{ text: 'enter apply', rank: 5 }]
+								: [DEFAULT_HINT, ...(query === null ? [SESSION_HINT] : [])]),
 							// Ranked with the other keys that must stay, and said short
 							// before anything is dropped: at 40 columns the line is
 							// `↑↓ select · enter apply · esc keep`.
@@ -2068,7 +2101,7 @@ function ModelStepView({
 								short: returnToProviders ? undefined : cancelExits ? 'esc exit' : 'esc keep',
 								rank: 5,
 							},
-							...(returnToProviders || cancelExits ? [] : [{ text: 'ctrl+c exit', rank: 1 }]),
+							...(returnToProviders || cancelExits ? [] : [{ text: 'ctrl+c exit', rank: 2 }]),
 							query === null ? { text: '1–9 select', rank: 2 } : { text: 'ctrl+u clears', rank: 2 },
 						],
 						pickerContentWidth(columns),

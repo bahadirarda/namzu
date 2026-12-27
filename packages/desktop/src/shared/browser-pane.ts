@@ -140,10 +140,15 @@ export interface BrowserPaneState {
 	 */
 	show?: string
 	/**
-	 * A picture of the page the person asked to have in their message. Sent once, with the event that
-	 * carries it, like `show`.
+	 * A picture the person asked to have in their message: one a page holds, or an element they picked
+	 * on it, which says where it came from in `context` (`page-context.ts`). Sent once, with the event
+	 * that carries it, like `show`.
 	 */
-	image?: { name: string; bytes: Uint8Array }
+	image?: { name: string; bytes: Uint8Array; context?: string }
+	/** The person is picking an element of the active page. */
+	picking?: boolean
+	/** A picture of the whole page, for the person to draw on. Sent once, like `image`. */
+	drawOn?: { name: string; bytes: Uint8Array }
 	/** Plain words when the last address was refused; cleared by the next one that works. */
 	notice?: string
 	/** The files saved, or being saved, from the person's tabs here, oldest first. */
@@ -207,6 +212,10 @@ export type BrowserPaneRequest =
 	| { kind: 'place'; bounds: BrowserBounds | null }
 	/** Something lies over the pane: take a picture of the page, then take the page off the screen. */
 	| { kind: 'freeze' }
+	/** Start or stop picking an element of the active page. */
+	| { kind: 'pick'; on: boolean }
+	/** A picture of the active page to draw on (`BrowserPaneState.drawOn`). */
+	| { kind: 'page-picture' }
 
 const text = (value: unknown, max: number): string => {
 	if (typeof value !== 'string' || value.length > max) throw new Error('Invalid browser request.')
@@ -284,7 +293,10 @@ export function readBrowserRequest(value: unknown): BrowserPaneRequest {
 		case 'print':
 		case 'state':
 		case 'freeze':
+		case 'page-picture':
 			return { kind: request.kind }
+		case 'pick':
+			return { kind: 'pick', on: request.on === true }
 		case 'zoom': {
 			if (request.step !== 'in' && request.step !== 'out' && request.step !== 'reset')
 				throw new Error('Invalid browser request.')

@@ -1,4 +1,9 @@
-import type { UpdateBlocker, UpdateState, UpdateUiBusy } from '../shared/update-protocol.js'
+import {
+	type UpdateBlocker,
+	type UpdateState,
+	type UpdateUiBusy,
+	stoppableWork,
+} from '../shared/update-protocol.js'
 
 /** Typing within this window counts as someone at the keyboard. */
 export const typingQuietMs = 3_000
@@ -18,6 +23,8 @@ export interface UpdateControls {
 	onDownload?: () => void
 	/** Don't restart: the waiting request is taken back. */
 	onCancel?: () => void
+	/** Ends the work in the way and restarts; offered only where that loses nothing typed. */
+	onRestartNow?: () => unknown
 	onCloseCopies?: () => unknown
 	/** Try the update again after it did not finish. */
 	onRetry?: () => unknown
@@ -117,6 +124,19 @@ export function waitingBody(waiting: readonly UpdateBlocker[], inSettings = fals
 	return first ? waitingFor[first] : 'Restarts when the work in the way is done'
 }
 
+/**
+ * What Restart now would end, in one line. Absent while anything in the way is not for a restart
+ * to end: typed words, an unanswered request, a commit, a recording.
+ */
+export function restartNowNote(waiting: readonly UpdateBlocker[]): string | undefined {
+	const names = blockerOrder
+		.filter((reason) => waiting.includes(reason))
+		.map((reason) => stoppableWork[reason])
+	if (names.length === 0 || names.some((name) => name === undefined)) return undefined
+	const last = names.pop()
+	return `Restart now stops ${names.length > 0 ? `${names.join(', ')} and ` : ''}${last}.`
+}
+
 /** Only a restart under way opens a window. Everything before it is the notice. */
 export function updateDialogModel(state: UpdateState): UpdateDialogModel | undefined {
 	if (state.status !== 'installing') return undefined
@@ -133,6 +153,7 @@ export type UpdateBannerAction =
 	| 'retry'
 	| 'close-copies'
 	| 'cancel'
+	| 'restart-now'
 	| 'check'
 	| 'dismiss'
 
@@ -152,6 +173,8 @@ export interface UpdateBannerModel {
 	/** Said on hover and as part of the name: the version, the progress. */
 	hover?: string
 	actions: UpdateBannerAction[]
+	/** Said under the actions: what one of them ends. */
+	note?: string
 }
 
 const heldText: Record<'metered' | 'off', string> = {
@@ -209,13 +232,17 @@ export function updateBannerModel(
 					detail: state.error,
 					actions: state.closable ? ['close-copies', 'retry'] : ['retry'],
 				}
-			if (state.waiting)
+			if (state.waiting) {
+				const note = restartNowNote(state.waiting)
 				return {
 					kind: 'waiting',
 					text: 'Update waiting',
 					detail: waitingBody(state.waiting, options.inSettings),
-					actions: ['cancel'],
+					// Taking it back stays first: the focus lands there, and a second Enter stops nothing.
+					actions: note ? ['cancel', 'restart-now'] : ['cancel'],
+					...(note ? { note } : {}),
 				}
+			}
 			return {
 				kind: 'ready',
 				text: 'Restart to update',

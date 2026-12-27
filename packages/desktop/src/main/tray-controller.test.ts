@@ -57,6 +57,23 @@ describe('the tray', () => {
 		expect(host.quit).toHaveBeenCalledTimes(1)
 	})
 
+	it('lists conversations above Open, kept for an icon drawn later, and none when empty', async () => {
+		const { trays, controller } = setup()
+		const labels = () => (trays[0]?.menu as { label?: string }[]).map((item) => item.label)
+		controller.setConversations([{ label: 'Recent' }, { label: 'Fix the build' }])
+		await controller.sync(true, 'System tray')
+		expect(labels()).toEqual([
+			'Recent',
+			'Fix the build',
+			undefined,
+			'Open Namzu',
+			undefined,
+			'Quit Namzu',
+		])
+		controller.setConversations([])
+		expect(labels()).toEqual(['Open Namzu', undefined, 'Quit Namzu'])
+	})
+
 	it('shows Stop computer use above Open while a run is going on, and drops it after', async () => {
 		const { trays, controller } = setup()
 		await controller.sync(true, 'System tray')

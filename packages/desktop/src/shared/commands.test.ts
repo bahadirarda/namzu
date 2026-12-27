@@ -75,6 +75,9 @@ describe('command shortcut registry', () => {
 			'next-conversation',
 			'previous-conversation',
 			'toggle-terminal',
+			'toggle-changes',
+			// Outside a Mac the terminal keeps Ctrl+\\, its quit signal; the key is still the window's.
+			'close-pane',
 			'toggle-browser',
 			'toggle-files',
 			'close-tab',

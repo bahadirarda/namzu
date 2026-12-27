@@ -507,15 +507,17 @@ test("Models, Speech and Updates keep the page's group and row rules: headings 1
 				const copy = row.querySelector(".models-row-copy");
 				const name = row.querySelector(".models-row-name");
 				const status = row.querySelector(".models-row-status");
-				const buttons = [...row.querySelectorAll(".models-row-main .models-row-actions button")].map((b) => ({ ...rect(b), radius: getComputedStyle(b).borderTopLeftRadius, bg: getComputedStyle(b).backgroundColor }));
+				const buttons = [...row.querySelectorAll(".models-row-main .models-row-actions button")].map((b) => ({ ...rect(b), radius: getComputedStyle(b).borderTopLeftRadius, bg: getComputedStyle(b).backgroundColor, words: b.textContent.trim() }));
 				const cs = getComputedStyle(row);
 				return { row: rect(row), main: rect(row.querySelector(".models-row-main")), copy: rect(copy), name: rect(name), status: rect(status), buttons, pad: [cs.paddingTop, cs.paddingBottom], border: cs.borderTopWidth };
 			});
 			return { content, rows };
 		});
 		assert.ok(models.rows.length >= 3, "Models lists its providers");
-		const backgrounds = new Set();
+		// One control to a row: "Connect" in words, or the menu of a row that is set up.
+		const backgrounds = { words: new Set(), menu: new Set() };
 		for (const row of models.rows) {
+			assert.ok(row.buttons.length <= 1, `Models: a row has one control (${row.buttons.length})`);
 			assert.deepEqual(row.pad, ["12px", "12px"], "Models: a row is padded 12 above and below");
 			assert.equal(row.border, "0px", "Models: the hairline is drawn inside the row, not as a border");
 			near(row.status.y - row.name.bottom, 4, "Models: 4 between the name and its status");
@@ -524,11 +526,14 @@ test("Models, Speech and Updates keep the page's group and row rules: headings 1
 				assert.equal(b.radius, "8px");
 				// The row's own buttons, centred on its own line: the sign-in control sits beside the key controls.
 				near(b.y + b.h / 2, row.main.y + row.main.h / 2, "Models: a button is centred on its row", 1.5);
-				backgrounds.add(b.bg);
+				if (b.words) assert.equal(b.words, "Connect");
+				backgrounds[b.words ? "words" : "menu"].add(b.bg);
 			}
 			if (row.buttons.length > 0) near(row.buttons.at(-1).right, models.content.right, "Models: the buttons end on the column's right edge", 1);
 		}
-		assert.equal(backgrounds.size, 1, `Models: every row button has one look, so no column of lime (${[...backgrounds].join(" | ")})`);
+		for (const [kind, seen] of Object.entries(backgrounds))
+			assert.ok(seen.size <= 1, `Models: every ${kind} button has one look, so no column of lime (${[...seen].join(" | ")})`);
+		assert.deepEqual([...backgrounds.menu].filter((bg) => bg !== "rgba(0, 0, 0, 0)"), [], "Models: a row's menu button is bare");
 
 		// Updates: the programs list's rows are centred on their control, and the install commands stand apart.
 		await openSection(w, "Desktop app");

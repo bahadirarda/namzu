@@ -249,7 +249,7 @@ export function paneShortcut(
 	mac: boolean,
 	overrides?: CommandShortcuts,
 ): string | undefined {
-	if (kind === 'terminal' || kind === 'browser' || kind === 'files')
+	if (kind === 'terminal' || kind === 'changes' || kind === 'browser' || kind === 'files')
 		return commandHint(`toggle-${kind}`, mac, overrides)
 	return undefined
 }

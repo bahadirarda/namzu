@@ -49,7 +49,7 @@ type TurnScript = {
 
 type NotificationRequest = {
 	readonly notification: TerminalNotification
-	readonly method: 'osc9' | 'bel'
+	readonly method: 'auto' | 'osc9' | 'bel'
 }
 
 const requests: NotificationRequest[] = []
@@ -93,7 +93,7 @@ vi.mock('../../integrations/notifications/terminal.js', async (importOriginal) =
 		...actual,
 		writeTerminalNotification: (
 			notification: TerminalNotification,
-			method: 'osc9' | 'bel',
+			method: 'auto' | 'osc9' | 'bel',
 		): TerminalNotificationResult => {
 			requests.push({ notification, method })
 			return results.shift() ?? { kind: 'request-sent' }
@@ -257,6 +257,7 @@ vi.mock('../agent.js', async (importOriginal) => {
 })
 
 const { App } = await import('../App.js')
+const { terminalFocus } = await import('../terminal-focus.js')
 
 const tick = (ms = 30) => new Promise((resolve) => setTimeout(resolve, ms))
 const mounted: { unmount: () => void }[] = []
@@ -326,7 +327,7 @@ it('sends the settled notice with no notification setting at all', async () => {
 	await waitUntil(() => requests.length === 1)
 
 	expect(requests).toEqual([
-		{ notification: { kind: 'turn-settled', outcome: 'completed' }, method: 'osc9' },
+		{ notification: { kind: 'turn-settled', outcome: 'completed' }, method: 'auto' },
 	])
 })
 
@@ -404,7 +405,7 @@ it.each([
 		expect(requests).toEqual([
 			{
 				notification: { kind: 'turn-settled', outcome: expectedOutcome },
-				method: 'osc9',
+				method: 'auto',
 			},
 		])
 	},
@@ -424,7 +425,7 @@ it('suppresses the first settlement while queued work immediately continues', as
 	expect(requests).toEqual([
 		{
 			notification: { kind: 'turn-settled', outcome: 'completed' },
-			method: 'osc9',
+			method: 'auto',
 		},
 	])
 })
@@ -446,7 +447,7 @@ it.each([
 		await tick(100)
 
 		expect(sendCalls, 'the dependent prompt ran after its premise failed').toBe(1)
-		expect(requests).toEqual([{ notification: { kind: 'turn-settled', outcome }, method: 'osc9' }])
+		expect(requests).toEqual([{ notification: { kind: 'turn-settled', outcome }, method: 'auto' }])
 	},
 )
 
@@ -474,7 +475,7 @@ it('explains a resumable pause and holds dependent queued work', async () => {
 
 	expect(sendCalls, 'the dependent prompt ran after a resumable stop').toBe(1)
 	expect(requests).toEqual([
-		{ notification: { kind: 'turn-settled', outcome: 'stopped' }, method: 'osc9' },
+		{ notification: { kind: 'turn-settled', outcome: 'stopped' }, method: 'auto' },
 	])
 })
 
@@ -534,7 +535,7 @@ it('pauses a pre-event throw, keeps its attachment in the history, and resumes F
 	expect(requests).toEqual([
 		{
 			notification: { kind: 'turn-settled', outcome: 'failed' },
-			method: 'osc9',
+			method: 'auto',
 		},
 	])
 	await submit(harness, 'continue explicitly')
@@ -613,7 +614,7 @@ it('cannot emit a late approval or settlement from an interrupted turn once /res
 	expect(requests).toEqual([
 		{
 			notification: { kind: 'turn-settled', outcome: 'completed' },
-			method: 'osc9',
+			method: 'auto',
 		},
 	])
 })
@@ -686,7 +687,7 @@ describe('the idle notice', () => {
 		expect(requests).toEqual([])
 		await vi.advanceTimersByTimeAsync(2_000)
 
-		expect(requests).toEqual([{ notification: { kind: 'idle-prompt' }, method: 'osc9' }])
+		expect(requests).toEqual([{ notification: { kind: 'idle-prompt' }, method: 'auto' }])
 		await vi.advanceTimersByTimeAsync(180_000)
 		expect(requests, 'one completion is announced once').toHaveLength(1)
 	})
@@ -730,5 +731,41 @@ describe('the idle notice', () => {
 		await vi.advanceTimersByTimeAsync(120_000)
 
 		expect(requests.map((request) => request.notification.kind)).toEqual(['turn-settled'])
+	})
+})
+
+describe('while somebody is looking', () => {
+	const reported = (state: 'unknown' | 'focused' | 'blurred') =>
+		vi.spyOn(terminalFocus, 'state').mockReturnValue(state)
+
+	it('holds a notice back from a terminal that says it has focus, and still tells the hooks', async () => {
+		reported('focused')
+		scripts.push({ outcome: 'completed' })
+		const harness = await mountReady()
+
+		await submit(harness, 'go')
+		await waitUntil(() => hookNotices.length === 1)
+		await tick(80)
+
+		expect(requests).toEqual([])
+		expect(hookNotices.map((notice) => notice.type)).toEqual(['turn_settled'])
+	})
+
+	it('sends it once the terminal says it has lost focus', async () => {
+		reported('blurred')
+		scripts.push({ outcome: 'completed' })
+		const harness = await mountReady()
+
+		await submit(harness, 'go')
+		await waitUntil(() => requests.length === 1)
+	})
+
+	it('sends it anyway under notifyWhen: always', async () => {
+		reported('focused')
+		scripts.push({ outcome: 'completed' })
+		const harness = await mountReady({ notifyWhen: 'always' })
+
+		await submit(harness, 'go')
+		await waitUntil(() => requests.length === 1)
 	})
 })

@@ -7,6 +7,7 @@ import {
 	type MessageId,
 	type SessionLease,
 	type SessionLog,
+	type ToolFacts,
 	type TurnId,
 	createAssistantMessage,
 	createToolMessage,
@@ -1152,6 +1153,54 @@ it('starts a fresh turn from the journal without appending another user message'
 			repeated: true,
 			status: 'completed',
 		})
+	} finally {
+		await f.close()
+	}
+})
+
+it('keeps an older question and suggestion that may still wait, past the calls it hands over', async () => {
+	const f = await fixture()
+	try {
+		const turn = await begin(f.log, f.lease)
+		const call = async (toolName: string, facts?: ToolFacts) => {
+			const toolUseId = generateMessageId()
+			await f.log.append(f.lease, {
+				type: 'tool_completed',
+				turnId: turn.turnId,
+				toolUseId,
+				toolName,
+				result: 'done',
+				isError: false,
+				savedPresentation: { kind: 'generic', label: toolName },
+				...(facts ? { facts } : {}),
+			})
+			return toolUseId
+		}
+		const asked: ToolFacts = { kind: 'async_questions', questions: [{ title: 'By when?' }] }
+		const offered: ToolFacts = {
+			kind: 'task_suggestion',
+			taskId: 'task_0a1b2c3d',
+			title: 'Fix it',
+			tldr: 'It is broken.',
+			prompt: 'Fix the date parser.',
+		}
+		const question = await call('ask_user_question_async', asked)
+		const suggestion = await call('suggest_task', offered)
+		const withdrawn = await call('dismiss_task', {
+			kind: 'task_withdrawn',
+			taskId: 'task_99999999',
+		})
+		const old = await call('grep')
+		for (let index = 0; index < 100; index++) await call('grep')
+		await answer(f.log, f.lease, turn.turnId)
+		await finish(f.log, f.lease, turn.turnId)
+		const work = (await f.history()).work
+		const kept = [...(work?.decisions ?? []), ...(work?.tools ?? [])]
+		const facts = (id: string) => kept.find((row) => row.toolUseId === id)?.facts
+		expect(facts(question)).toEqual(asked)
+		expect(facts(suggestion)).toEqual(offered)
+		expect(facts(withdrawn)).toEqual({ kind: 'task_withdrawn', taskId: 'task_99999999' })
+		expect(kept.some((row) => row.toolUseId === old)).toBe(false)
 	} finally {
 		await f.close()
 	}

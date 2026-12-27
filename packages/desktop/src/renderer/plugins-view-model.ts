@@ -91,6 +91,10 @@ export interface PluginRow {
 	usage?: number
 	/** Why a connector failed or needs setup, for the badge's tooltip. */
 	note?: string
+	/** A connector's state word where no badge says it. */
+	connection?: 'Connected' | 'Not connected'
+	/** The connector failed for want of a sign-in: its row says so and offers to connect. */
+	signIn?: boolean
 	/** The last update check in words: "Up to date", "Version 1.2.0 is available". */
 	status?: string
 	/** A brand pack is an extension that only names and colours the app; its tag says so. */
@@ -161,17 +165,32 @@ export function extensionBadge(
 	if (!extension.enabled && extension.needs?.includes('notice'))
 		return { badge: 'needs-approval', note: 'Read its notice and turn it on.' }
 	if (!extension.enabled && extension.needs?.includes('license'))
-		return { badge: 'needs-approval', note: 'It needs a licence before it can start.' }
+		return {
+			badge: 'needs-approval',
+			note: 'It needs a licence before it can start.',
+		}
 	switch (extension.state) {
 		case 'needs-notice':
-			return { badge: 'needs-approval', note: 'Read its notice and turn it on.' }
+			return {
+				badge: 'needs-approval',
+				note: 'Read its notice and turn it on.',
+			}
 		case 'needs-license':
-			return { badge: 'needs-approval', note: 'It needs a licence before it can start.' }
+			return {
+				badge: 'needs-approval',
+				note: 'It needs a licence before it can start.',
+			}
 		case 'license-expired':
 		case 'license-revoked':
-			return { badge: 'needs-approval', note: 'Its licence is no longer valid.' }
+			return {
+				badge: 'needs-approval',
+				note: 'Its licence is no longer valid.',
+			}
 		case 'update-waiting':
-			return { badge: 'needs-approval', note: 'An update asks for more and waits for you.' }
+			return {
+				badge: 'needs-approval',
+				note: 'An update asks for more and waits for you.',
+			}
 		case 'failed':
 		case 'not-responding':
 			return { badge: 'failed', note: 'It stopped or does not answer.' }
@@ -255,7 +274,11 @@ export function toRows(source: RowSources): PluginRow[] {
 				local,
 				setup,
 			}),
-			...(setup ? { note: 'Its extension is added and waits for you to read its notice.' } : {}),
+			...(setup
+				? {
+						note: 'Its extension is added and waits for you to read its notice.',
+					}
+				: {}),
 			ships,
 			...(plugin.author ? { author: plugin.author } : {}),
 			// The names its connectors are shown under elsewhere, so a search for one finds the plugin.
@@ -272,7 +295,10 @@ export function toRows(source: RowSources): PluginRow[] {
 					kind: 'skill' as const,
 					name: unprefixed(item.name, plugin.name),
 				})),
-				...[...connectorNames].map((name) => ({ kind: 'connector' as const, name })),
+				...[...connectorNames].map((name) => ({
+					kind: 'connector' as const,
+					name,
+				})),
 				...carried.map((item) => ({
 					kind: 'extension' as const,
 					name: item.name,
@@ -311,6 +337,13 @@ export function toRows(source: RowSources): PluginRow[] {
 		)
 			continue
 		const off = connector.status.kind === 'off'
+		const kind = connector.status.kind
+		const connection =
+			kind === 'connected'
+				? ('Connected' as const)
+				: (kind === 'idle' || kind === 'unused') && !connector.unread
+					? ('Not connected' as const)
+					: undefined
 		rows.push({
 			key: `connector:${connector.name}`,
 			kind: 'connector',
@@ -330,6 +363,8 @@ export function toRows(source: RowSources): PluginRow[] {
 				: connector.status.kind === 'unused'
 					? { note: 'Not used in this project' }
 					: {}),
+			...(connection ? { connection } : {}),
+			...(connector.status.kind === 'failed' && connector.status.signIn ? { signIn: true } : {}),
 			ships: ['connectors'],
 			origin: connector.source,
 			enabled: !off,
@@ -427,7 +462,12 @@ export function filterRows(rows: readonly PluginRow[], by: RowFilters): PluginRo
 
 const byName = (a: PluginRow, b: PluginRow) => a.name.localeCompare(b.name)
 /** Plugins and programs first, then your skills, then connectors: what a person installed leads the page. */
-const KIND_ORDER: Record<PluginKind, number> = { plugin: 0, extension: 1, skill: 2, connector: 3 }
+const KIND_ORDER: Record<PluginKind, number> = {
+	plugin: 0,
+	extension: 1,
+	skill: 2,
+	connector: 3,
+}
 const byKindThenName = (a: PluginRow, b: PluginRow) =>
 	KIND_ORDER[a.kind] - KIND_ORDER[b.kind] || byName(a, b)
 
@@ -533,7 +573,11 @@ export function offerCards(
 				!foldedIncludes(`${plugin.name} ${plugin.description ?? ''} ${plugin.author ?? ''}`, query)
 			)
 				continue
-			cards.push({ key: `offer:${marketplace}:${plugin.id}`, marketplace, plugin })
+			cards.push({
+				key: `offer:${marketplace}:${plugin.id}`,
+				marketplace,
+				plugin,
+			})
 		}
 	}
 	return cards.sort((a, b) => a.plugin.name.localeCompare(b.plugin.name))

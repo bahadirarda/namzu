@@ -95,6 +95,31 @@ export const DESKTOP_RETRY_LIVE_INPUT_CAPABILITY = 'namzu/retry-live-input'
 export const DESKTOP_SHELL_TAB_CAPABILITY = 'namzu/shell-tab'
 /** The engine's request for that screen, with `sessionId` and at most a `tabId`. */
 export const DESKTOP_SHELL_TAB_READ_METHOD = 'namzu/shell-tab/read'
+/**
+ * Named at `initialize` by an app that keeps a question which does not wait above the message box,
+ * drawn from the call itself. An engine offers no such question to an app that did not name it.
+ */
+export const DESKTOP_QUESTION_ASIDE_CAPABILITY = 'namzu/question-aside'
+/**
+ * Named at `initialize` by an app that can offer a task the reply noticed and start it in a
+ * conversation of its own. An engine gives the model no way to offer one to an app that did not.
+ */
+export const DESKTOP_TASK_SUGGESTION_CAPABILITY = 'namzu/task-suggestion'
+/**
+ * Named at `initialize` by an app that can act on its own conversation list and open a file, the
+ * changes or a terminal when a reply asks. An engine gives the model no way to ask an app that did
+ * not name it.
+ */
+export const DESKTOP_APP_ACTIONS_CAPABILITY = 'namzu/app-actions'
+/**
+ * Named at `initialize` by an app with a box that hides what is typed. An engine points a command's
+ * password prompt at an app only when it named this; otherwise the command fails as before.
+ */
+export const DESKTOP_SECRET_PROMPT_CAPABILITY = 'namzu/secret-prompt'
+export const DESKTOP_SECRET_ASK_METHOD = 'namzu/secret/ask'
+export const DESKTOP_SECRET_CANCEL_METHOD = 'namzu/secret/cancel'
+/** The engine's request, with `sessionId`, `action` and what the action needs. */
+export const DESKTOP_APP_ACT_METHOD = 'namzu/app/act'
 
 export function desktopInitializeParams(clientVersion?: string, added: readonly string[] = []) {
 	return {

@@ -724,8 +724,7 @@ pre {
 		[data-page="customize"],
 		[data-page="scheduled"],
 		[data-page="projects"],
-		[data-page="pals"],
-		[data-page="new-project"]
+		[data-page="pals"]
 	)::before {
 	content: "";
 	position: absolute;
@@ -2006,9 +2005,6 @@ pre {
 }
 
 .workspace[data-page="pals"] > :not(.pals-page) {
-	display: none;
-}
-.workspace[data-page="new-project"] > :not(.new-project-page, .toast-viewport) {
 	display: none;
 }
 .pal-screen-popup {

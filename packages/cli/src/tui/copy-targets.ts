@@ -1,11 +1,20 @@
 import type { Message } from '@namzu/sdk'
 import { type FenceOpener, closesFence, openingFence, stripFenceIndent } from './markdown-fence.js'
 
+const ALWAYS_LABEL = 'Always copy the whole reply'
+
+/** What the picker lists: every part of the reply, then the row that stops it asking. */
+export function copyPickerRows(source: string): readonly CopyResponseTarget[] {
+	return [...copyTargetsForResponse(source), { kind: 'always', label: ALWAYS_LABEL, text: source }]
+}
+
 /** A source-preserving target offered by `/copy`. */
 export type CopyResponseTarget =
 	| { readonly kind: 'whole'; readonly label: 'Whole response'; readonly text: string }
 	| { readonly kind: 'code'; readonly label: string; readonly text: string }
 	| { readonly kind: 'quote'; readonly label: 'Blockquote'; readonly text: string }
+	/** The picker's last row: copy the whole reply now and stop asking (`tui.copyFullResponse`). */
+	| { readonly kind: 'always'; readonly label: typeof ALWAYS_LABEL; readonly text: string }
 
 interface SourceLine {
 	readonly body: string
@@ -21,7 +30,7 @@ interface PositionedTarget {
 	readonly line: number
 	/** A containing quote is offered before a fenced block inside it. */
 	readonly priority: number
-	readonly target: Exclude<CopyResponseTarget, { readonly kind: 'whole' }>
+	readonly target: Extract<CopyResponseTarget, { readonly kind: 'code' | 'quote' }>
 }
 
 /**

@@ -262,6 +262,37 @@ export function publicFacts(value: unknown): ToolFacts | undefined {
 			if (!name || !title) return undefined
 			return { kind: 'thread', name: name.slice(0, 200), title: title.slice(0, 200) }
 		}
+		case 'async_questions': {
+			const asked = value.questions
+			if (!Array.isArray(asked) || asked.length === 0 || asked.length > 32) return undefined
+			const questions: { title: string; options?: string[] }[] = []
+			for (const entry of asked) {
+				const title = text((entry as { title?: unknown } | null)?.title)
+				if (!title) return undefined
+				const options = (entry as { options?: unknown }).options
+				if (options === undefined) {
+					questions.push({ title })
+					continue
+				}
+				if (!Array.isArray(options) || options.length > 32) return undefined
+				const kept = options.map(text)
+				if (kept.some((option) => !option)) return undefined
+				questions.push({ title, options: kept as string[] })
+			}
+			return { kind: 'async_questions', questions }
+		}
+		case 'task_suggestion': {
+			const taskId = text(value.taskId)
+			const title = text(value.title)
+			const tldr = text(value.tldr)
+			const prompt = typeof value.prompt === 'string' ? value.prompt : ''
+			if (!taskId || !title || !tldr || !prompt || prompt.length > 32_000) return undefined
+			return { kind: 'task_suggestion', taskId, title, tldr, prompt }
+		}
+		case 'task_withdrawn': {
+			const taskId = text(value.taskId)
+			return taskId ? { kind: 'task_withdrawn', taskId } : undefined
+		}
 		case 'thread_suggestions': {
 			if (!Array.isArray(value.items) || value.items.length === 0) return undefined
 			const items: { title: string; summary?: string }[] = []

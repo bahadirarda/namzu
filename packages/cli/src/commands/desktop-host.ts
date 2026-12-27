@@ -48,6 +48,7 @@ import {
 	readScreenMemory,
 	readScreenResume,
 } from '../integrations/computer-use/screen-voice.js'
+import { parsePullRequestLink } from '../integrations/github/pull-request.js'
 import {
 	approveListedAnyMcpServers,
 	listAllMcpServers,
@@ -97,6 +98,7 @@ import {
 	forkConversationBeforeUser,
 	forkConversationInto,
 	hasReply,
+	linkConversationToPullRequest,
 	listArchived,
 	listRecent,
 	listRecentUpTo,
@@ -260,6 +262,7 @@ import { isOlderDesktop } from './desktop-older-app.js'
 import { type SavedTurnOutcome, savedTurnOutcome } from './desktop-outcome-feed.js'
 import { THREADS_OPEN_METHOD } from './desktop-project-context.js'
 import { projectFoldersSettled, setProjectFolders } from './desktop-project-folders.js'
+import { PULL_REQUEST_STATUS_METHOD, pullRequestStatuses } from './desktop-pull-requests.js'
 import {
 	PR_CREATE_METHOD,
 	PR_PREVIEW_METHOD,
@@ -739,6 +742,17 @@ const historyId = (value: unknown): value is string =>
  * work came after them, so the record can be read again.
  */
 const DECISION_TOOLS: ReadonlySet<string> = new Set(['ask_user_question', 'exit_plan_mode'])
+/**
+ * Calls that left something with the person that may still wait: a question beside the work, a
+ * suggested task, a suggestion taken back. Older ones are kept as decisions are.
+ */
+const LEFT_WAITING_TOOLS: ReadonlySet<string> = new Set([
+	'ask_user_question_async',
+	'suggest_task',
+	'dismiss_task',
+])
+const keptWhenOld = (name: string): boolean =>
+	DECISION_TOOLS.has(name) || LEFT_WAITING_TOOLS.has(name)
 const MAX_OLDER_DECISIONS = 50
 
 /** What a question call asked, from its input in either of the shapes the tool accepts. */
@@ -1291,7 +1305,7 @@ function historyWork(
 		else if (
 			record.type !== 'hosted_tool' &&
 			olderDecisions.size < MAX_OLDER_DECISIONS &&
-			DECISION_TOOLS.has(record.toolName)
+			keptWhenOld(record.toolName)
 		)
 			olderDecisions.add(key)
 	}
@@ -1360,7 +1374,7 @@ function historyWork(
 				(!turn ||
 					call.firstOrder <= turn.order ||
 					// A decision whose turn is still shown is kept through a shortening.
-					(!DECISION_TOOLS.has(call.name) &&
+					(!keptWhenOld(call.name) &&
 						compacted.some((record) => call.firstOrder <= record.replacesSeqRange[1]))))
 		) {
 			partial = true
@@ -1959,14 +1973,17 @@ export function createDesktopHostExtensions(
 	const conversationRows = (
 		state: Awaited<ReturnType<typeof openSessions>>,
 		rows: Awaited<ReturnType<typeof listRecent>>,
+		sayNamed = false,
 	) =>
 		Promise.all(
 			rows.map(async (row) => {
-				const engine = (await readConversationFacts(state, row.id))?.started.harness?.engineId
-				const harness = savedHarness(engine)
+				const facts = await readConversationFacts(state, row.id)
+				const harness = savedHarness(facts?.started.harness?.engineId)
 				return {
 					...row,
 					...(harness ? { harness } : {}),
+					// Asked for by an app that leaves a title the person chose to them.
+					...(sayNamed && facts?.named ? { named: true as const } : {}),
 					...(isScheduledRun(row.id, row.title) ? { scheduled: true as const } : {}),
 				}
 			}),
@@ -3301,7 +3318,11 @@ export function createDesktopHostExtensions(
 				// Rows the sweep took are made up from the older ones, or "no more" would be wrong.
 				if (asked && archived.length > 0 && pool.length > wanted)
 					kept = await listRecentUpTo(state, wanted + 1)
-				const rows = await conversationRows(state, kept.slice(0, wanted))
+				const rows = await conversationRows(
+					state,
+					kept.slice(0, wanted),
+					params?.namedRows === true,
+				)
 				// The app may still hold a row it drew earlier for a conversation just archived: naming it
 				// lets the app drop that row the way it drops one the person archived. Only an app that asks
 				// for these names gets them; an older one would draw each as an empty row.
@@ -4199,11 +4220,26 @@ export function createDesktopHostExtensions(
 			const request = readPrRequest(params)
 			if (!request) throw new Error('Invalid pull request request.')
 			if (!isTrusted(cwd)) return { ok: false, reason: 'Trust this folder first.' }
-			return push.create(
+			const made = await push.create(
 				await workFolderOf(params.sessionId),
 				request,
 				typeof params.sessionId === 'string' ? params.sessionId : undefined,
 			)
+			// The conversation it was made from links it, as when its reply runs `gh pr create`.
+			const link = made.ok && 'url' in made && made.url ? parsePullRequestLink(made.url) : null
+			const sessionId = params.sessionId
+			if (link && typeof sessionId === 'string' && isEntityId(sessionId, 'session'))
+				await withState((state) =>
+					linkConversationToPullRequest(state, asSessionId(sessionId), link),
+				).catch(() => {
+					// A reply holds the log: the request is made either way, and the app keeps its address.
+				})
+			return made
+		},
+		/** How linked pull requests stand, asked by their own addresses. */
+		[PULL_REQUEST_STATUS_METHOD]: async (params: Record<string, unknown> = {}) => {
+			if (!Array.isArray(params.urls)) throw new Error('Invalid pull request status request.')
+			return pullRequestStatuses(params.urls)
 		},
 		/** Commits the confirmed files, writing a blank message first; never pushes. */
 		[COMMIT_METHOD]: async (params: Record<string, unknown> = {}) => {

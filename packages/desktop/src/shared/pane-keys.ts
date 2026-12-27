@@ -1,5 +1,6 @@
 import type { BrowserChord } from './browser-pane.js'
 import {
+	COMMAND_IDS,
 	type CommandId,
 	type CommandKey,
 	type CommandShortcuts,
@@ -12,6 +13,7 @@ const PANE_COMMANDS = [
 	['terminal', 'toggle-terminal'],
 	['browser', 'toggle-browser'],
 	['files', 'toggle-files'],
+	['changes', 'toggle-changes'],
 ] as const
 
 /** The panes a toggle chord can name; a subset of the renderer's grid kinds. */
@@ -75,6 +77,23 @@ export function paneFocusChord(event: PaneKeyEvent, mac: boolean): PaneFocusActi
 	if (!primary || !event.shiftKey || event.altKey || event.getModifierState?.('AltGraph'))
 		return undefined
 	return PANE_FOCUS_ACTIONS.find(({ key }) => event.code === `Key${key}`)?.id
+}
+
+/** Pick an element of the Browser pane's page, or draw on a picture of it. */
+export function pagePointChord(
+	event: PaneKeyEvent,
+	mac: boolean,
+	overrides?: CommandShortcuts,
+): 'pick' | 'draw' | undefined {
+	// A key the person has put on a command of their own stays that command's.
+	const taken = COMMAND_IDS.some(
+		(id) => overrides?.[id] !== undefined && commandPressed(id, event, mac, overrides),
+	)
+	if (taken) return undefined
+	const primary = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
+	if (!primary || !event.shiftKey || event.altKey || event.getModifierState?.('AltGraph'))
+		return undefined
+	return event.code === 'KeyS' ? 'pick' : event.code === 'KeyX' ? 'draw' : undefined
 }
 
 const BROWSER_COMMANDS: readonly (readonly [CommandId, BrowserChord])[] = [

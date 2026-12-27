@@ -1,16 +1,17 @@
 /** Interactive model selection offers the hydrated replacement's exact effort menu. */
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Message } from '@namzu/sdk'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { removeTempDir } from '../../__fixtures__/temp-dir.js'
+import { deleteUserConfigValue, userConfigPath } from '../../config/user-config.js'
 import {
 	type DetectedProvider,
 	PROVIDER_REGISTRY,
 	type Preferences,
 } from '../../integrations/providers/index.js'
-import { writePreferences } from '../../integrations/providers/preferences.js'
+import { readPreferences, writePreferences } from '../../integrations/providers/preferences.js'
 import { fakeAgentSession } from '../__fixtures__/agent-session.js'
 import type { AgentSession, AgentSessionOptions, SendOptions } from '../agent.js'
 import { type Screen, renderToScreen } from './support/screen.js'
@@ -49,6 +50,11 @@ function deferred<T>() {
 		resolve = r
 	})
 	return { promise, resolve }
+}
+
+function savedModel(): string | undefined {
+	const read = readPreferences(home)
+	return read.status === 'ok' ? read.prefs.providers[0]?.model : read.status
 }
 
 function makeSession(model: string): AgentSession {
@@ -152,7 +158,7 @@ async function submit(screen: Screen, text: string) {
 }
 async function open(cols = 100) {
 	const screen = await renderToScreen(
-		<App ctx={{ cwd: '/workspace/namzu', version: '0.0.0-test' }} />,
+		<App ctx={{ cwd: '/workspace/namzu', version: '0.0.0-test', sessionOptions: {} }} />,
 		{ cols, rows: 30 },
 	)
 	screens.push(screen)
@@ -224,7 +230,7 @@ it('offers exactly the hydrated model levels and sends the chosen effort on the 
 	// Select the exact published level by number rather than End, which now
 	// lands on the trailing hypermode stop instead of the highest level.
 	await press(screen, '3')
-	await shows(screen, 'Set effort level to xhigh (this conversation)')
+	await shows(screen, 'Set effort level to xhigh and saved it as your default')
 	await submit(screen, 'Continue this task')
 	await until(screen, () => sent.length === 1, 'Prompt did not reach replacement')
 	expect(sent[0]?.model).toBe(NEXT)
@@ -234,7 +240,7 @@ it('offers exactly the hydrated model levels and sends the chosen effort on the 
 	await shows(screen, `Select Reasoning Level for ${NEXT}`)
 	expect(choices(screen)).toEqual(['default', 'medium', 'xhigh', 'hypermode (workflows)'])
 	await press(screen, '1')
-	await shows(screen, 'Effort level set to default (this conversation)')
+	await shows(screen, 'Effort level set to default and saved')
 	await submit(screen, 'Use the provider default now')
 	await until(screen, () => sent.length === 2, 'Separate effort command did not resume composer')
 	expect(sent[1]?.model).toBe(NEXT)
@@ -283,7 +289,7 @@ it('flips hypermode with Tab from any stop and leaves the effort alone', async (
 	await shows(screen, 'Type a message')
 	const text = screen.viewport().join('\n').replace(/\s+/g, ' ')
 	expect(text).toContain(
-		'Set effort level to high (this conversation): Deeper reasoning for complex problems · Hypermode on',
+		'Set effort level to high and saved it as your default: Deeper reasoning for complex problems · Hypermode on',
 	)
 	expect(screen.viewport().find((row) => /^\s*─+ hypermode ─\s*$/u.test(row))).toBeDefined()
 })
@@ -409,7 +415,7 @@ it('turns ultrafast on with the first /ultrafast typed after the model and reaso
 	await chooseNextModel(screen)
 	await shows(screen, `Select Reasoning Level for ${NEXT}`)
 	await press(screen, '1')
-	await shows(screen, 'Effort level set to default (this conversation)')
+	await shows(screen, 'Effort level set to default and saved')
 	await submit(screen, '/ultrafast')
 	await shows(screen, 'Ultrafast on')
 	await submit(screen, '/ultrafast')
@@ -424,9 +430,7 @@ it('hands a command typed over the post-model reasoning picker to the composer i
 	await submit(screen, '/ultrafast')
 	await shows(screen, 'Ultrafast on')
 	expect(screen.viewport().join('\n')).not.toContain('Select Reasoning Level')
-	expect(screen.viewport().join('\n')).not.toContain(
-		'Effort level set to default (this conversation)',
-	)
+	expect(screen.viewport().join('\n')).not.toContain('Effort level set to default and saved')
 })
 
 it('keeps a command typed one key at a time over the post-model reasoning picker', async () => {
@@ -436,9 +440,7 @@ it('keeps a command typed one key at a time over the post-model reasoning picker
 	for (const ch of '/ultrafast') await press(screen, ch)
 	await press(screen, '\r')
 	await shows(screen, 'Ultrafast on')
-	expect(screen.viewport().join('\n')).not.toContain(
-		'Effort level set to default (this conversation)',
-	)
+	expect(screen.viewport().join('\n')).not.toContain('Effort level set to default and saved')
 })
 
 it('refuses a typed model name when the live list cannot be read, and changes nothing', async () => {
@@ -448,4 +450,143 @@ it('refuses a typed model name when the live list cannot be read, and changes no
 	await shows(screen, 'Couldn’t check "gpt-5.6-luna"')
 	await shows(screen, 'the model was not changed')
 	expect(constructed).toHaveLength(1)
+})
+
+const savedEffort = () => {
+	try {
+		return readFileSync(userConfigPath(), 'utf8')
+	} catch {
+		return ''
+	}
+}
+
+it('saves the effort Enter picks and keeps the one `s` picks to this conversation', async () => {
+	deleteUserConfigValue(['effort'])
+	const screen = await open()
+	await submit(screen, '/effort')
+	await shows(screen, 'Select Reasoning Level')
+	await shows(screen, 'enter default · s this conversation')
+
+	await press(screen, '\x1b[C')
+	await press(screen, 's')
+	await shows(screen, 'Set effort level to low (this conversation only)')
+	expect(savedEffort()).not.toContain('effort:')
+
+	await submit(screen, '/effort')
+	await shows(screen, 'Select Reasoning Level')
+	await press(screen, '\x1b[C')
+	await press(screen, '\r')
+	await shows(screen, 'Set effort level to high and saved it as your default')
+	expect(savedEffort()).toContain('effort: high')
+
+	await submit(screen, '/effort')
+	await shows(screen, 'Select Reasoning Level')
+	await press(screen, '1')
+	await shows(screen, 'Effort level set to default and saved')
+	expect(savedEffort()).not.toContain('effort:')
+})
+
+it('keeps a model picked with `s` out of the saved preferences, and its effort with it', async () => {
+	deleteUserConfigValue(['effort'])
+	const screen = await open()
+	await submit(screen, '/model')
+	await shows(screen, 'Choose a model')
+	await shows(screen, NEXT)
+	await press(screen, '\x1b[F')
+	await press(screen, 's')
+	await until(screen, () => constructed.length === 2, 'Replacement construction did not start')
+	await shows(screen, `Set model to ${NEXT} for this conversation only`)
+	await shows(screen, `Select Reasoning Level for ${NEXT}`)
+	expect(screen.viewport().join('\n')).not.toContain('s this conversation')
+	await press(screen, '2')
+	await shows(screen, 'Set effort level to medium (this conversation)')
+	expect(savedEffort()).not.toContain('effort:')
+	expect(savedModel()).toBe(OLD)
+})
+
+it('saves a model picked with Enter as the default and says so', async () => {
+	const screen = await open()
+	await chooseNextModel(screen)
+	await shows(screen, `Set model to ${NEXT} and saved it as your default`)
+	expect(savedModel()).toBe(NEXT)
+})
+
+it('leaves a new conversation the defaults that `s` picks had stood in for', async () => {
+	deleteUserConfigValue(['effort'])
+	const screen = await open()
+	await submit(screen, '/model')
+	await shows(screen, 'Choose a model')
+	await shows(screen, NEXT)
+	await press(screen, '\x1b[F')
+	await press(screen, 's')
+	await shows(screen, `Select Reasoning Level for ${NEXT}`)
+	// Back to the model list, then out of it.
+	await press(screen, '\x1b')
+	await press(screen, '\x1b')
+	await shows(screen, 'Type a message')
+	await submit(screen, '/new')
+	await until(screen, () => constructed.length === 3, 'The default model did not come back')
+	expect(constructed[2]?.prefs.providers[0]?.model).toBe(OLD)
+
+	await shows(screen, 'Type a message')
+	await submit(screen, '/effort')
+	await shows(screen, 'Select Reasoning Level')
+	await press(screen, '\x1b[C')
+	await press(screen, 's')
+	await shows(screen, 'Set effort level to low (this conversation only)')
+	await submit(screen, '/new')
+	await until(
+		screen,
+		() => screen.viewport().join('\n').split('Started a fresh conversation').length === 3,
+		'The second conversation did not start',
+	)
+	await submit(screen, 'Hello')
+	await until(screen, () => sent.length === 1, 'The prompt was not sent')
+	expect(sent[0]?.options?.effort).toBeUndefined()
+})
+
+it('gives the running session the effort just saved as the default', async () => {
+	deleteUserConfigValue(['effort'])
+	const screen = await open()
+	await submit(screen, '/effort')
+	await shows(screen, 'Select Reasoning Level')
+	await press(screen, '\x1b[C')
+	await press(screen, '\x1b[C')
+	await press(screen, '\r')
+	await shows(screen, 'Set effort level to high and saved it as your default')
+	expect(constructed[0]?.options.readSavedEffort?.()).toBe('high')
+})
+
+it('does not carry the level picked for a model held with `s` into the next conversation', async () => {
+	deleteUserConfigValue(['effort'])
+	const screen = await open()
+	await submit(screen, '/model')
+	await shows(screen, 'Choose a model')
+	await shows(screen, NEXT)
+	await press(screen, '\x1b[F')
+	await press(screen, 's')
+	await shows(screen, `Select Reasoning Level for ${NEXT}`)
+	await press(screen, '2')
+	await shows(screen, 'Set effort level to medium (this conversation)')
+	await submit(screen, '/new')
+	await until(screen, () => constructed.length === 3, 'The default model did not come back')
+	await shows(screen, 'Type a message')
+	await submit(screen, 'Hello')
+	await until(screen, () => sent.length === 1, 'The prompt was not sent')
+	expect(sent[0]?.model).toBe(OLD)
+	expect(sent[0]?.options?.effort).toBeUndefined()
+})
+
+it('does not send the saved effort where `default` was picked for the conversation', async () => {
+	deleteUserConfigValue(['effort'])
+	const screen = await open()
+	await submit(screen, '/effort')
+	await shows(screen, 'Select Reasoning Level')
+	await press(screen, '\x1b[C')
+	await press(screen, '\x1b[C')
+	await press(screen, '\r')
+	await shows(screen, 'Set effort level to high and saved it as your default')
+	await submit(screen, '/effort default')
+	await shows(screen, 'Effort level set to default (this conversation)')
+	expect(constructed[0]?.options.readSavedEffort?.()).toBeUndefined()
 })

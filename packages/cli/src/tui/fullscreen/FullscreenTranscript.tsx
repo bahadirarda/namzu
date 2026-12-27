@@ -1,5 +1,6 @@
-import { Box, type DOMElement, Text, measureElement, useBoxMetrics, useInput } from 'ink'
+import { Box, type DOMElement, Text, measureElement, useBoxMetrics } from 'ink'
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useInput } from '../held-keys.js'
 
 import { ClickCounter } from '../../workspaces/selection.js'
 import { grammarVersion } from '../code-highlight.js'
@@ -77,6 +78,8 @@ export interface FullscreenControl {
 	 * it is not an interrupt.
 	 */
 	takeCopy(): boolean
+	/** Whether text is selected in the view. */
+	selected(): boolean
 }
 
 /** What a copy reports back: a line to show, and whether it worked. */
@@ -887,6 +890,7 @@ export function FullscreenTranscript({
 	useEffect(() => {
 		control.current = {
 			scroll,
+			selected: () => selectionRef.current?.moved === true,
 			takeEscape: () => {
 				if (searchRef.current) {
 					closeSearch()
