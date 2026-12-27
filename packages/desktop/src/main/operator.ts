@@ -7676,7 +7676,10 @@ export class Operator {
 			if (result.error instanceof FolderKept && result.undoFailed.length === 0 && reopenedOld) {
 				names.set(oldPath, trimmed)
 				const kept = this.projects.get(projectId)
-				if (kept) kept.view.name = trimmed
+				if (kept) {
+					kept.view.name = trimmed
+					this.emit({ kind: 'connection', project: { ...kept.view } })
+				}
 				this.persistDesktop(true)
 				return done({
 					...(this.projects.get(projectId)?.view ?? view),
@@ -8432,6 +8435,9 @@ export class Operator {
 		}
 		source.conversationCatalogue?.delete(oldId)
 		target.conversationCatalogue?.set(copy.id, { ...view })
+		// A list asked for before the move still names the original, and must not put it back.
+		this.removedConversations.set(oldId, true)
+		this.removedConversations.set(session.runtimeSessionId, true)
 		// The original stays under Archived, and Restore from there still finds its project.
 		this.archivedOwners.set(oldId, source.view.id)
 		if (this.savedDesktop)

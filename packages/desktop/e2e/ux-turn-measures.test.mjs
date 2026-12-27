@@ -3,7 +3,7 @@
 // conversation of 600 or more, 38 from one of 560 or less, in between a share of the two) on the
 // input box's axis; the transcript starts 32 down; the person's message has 12 corners, 12 and 16 of
 // padding, takes at most 85 percent of the column and is 34 above whatever follows; a reply's prose starts
-// 4 in from the column and stops 56 before its end, its paragraphs are 12 apart, a list is a small square
+// 4 in from the column and stops 56 before its end, its paragraphs are 12 apart (after a list 22.5), a list is a small square
 // 13 in from the prose's edge with its text 37 in and 4 between items, inline code is a chip 18 high; the
 // folded row is 28 high in the reading size, starts on the prose's edge, has its chevron 7 after the last
 // letter and is 12 above the answer; two opened steps are one card of the column's width with 12 corners, a
@@ -576,6 +576,8 @@ flow(
 				nestedText: nestedItems[0].getBoundingClientRect().left - parent.getBoundingClientRect().left,
 				afterNested: numbers.getBoundingClientRect().top - bullets.getBoundingClientRect().bottom,
 				lastGap: last.getBoundingClientRect().top - numbers.getBoundingClientRect().bottom,
+				// More follows a list than parts two paragraphs: one and a half of the reply's type size.
+				breakGap: 1.5 * Number.parseFloat(getComputedStyle(numbers).fontSize),
 			};
 		});
 		near(m.prose, 4, "the prose starts 4 in from the column's edge");
@@ -588,7 +590,8 @@ flow(
 		near(m.nestedPitch, 4, "its items are 4 apart");
 		near(m.nestedMarker, 13, "its markers sit 13 in from the parent's text, as the first level's do from the prose");
 		near(m.nestedText, 37, "and its text starts 37 in from the parent's, as far again as the first level");
-		near(m.afterNested, 12, "the next list is 12 under the nested one");
-		near(m.lastGap, 12, "lists are 12 apart");
+		near(m.breakGap, 22.5, "the reply's type is 15, so a new part is 22.5 away");
+		near(m.afterNested, m.breakGap, "the next list is a new part's space under the nested one");
+		near(m.lastGap, m.breakGap, "lists are that far apart");
 	},
 );

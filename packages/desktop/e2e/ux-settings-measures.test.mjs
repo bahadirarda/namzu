@@ -297,6 +297,8 @@ test("Settings dialog: rows 52 and 68, compact headings, switch 36 by 20, contro
 		let plain = 0;
 		let switches = 0;
 		let headingsSeen = 0;
+		// Held to the end, so that one page out of place does not leave the pages after it unmeasured.
+		const firstHeadings = [];
 		for (const section of ["General", "Models", "Desktop app", "Terminal", "Projects", "Your Namzu", "Capabilities", "Computer use", "Appearance", "Notifications", "Plugins", "Privacy"]) {
 			await openSection(w, section);
 			const m = await w.page.evaluate(() => {
@@ -311,6 +313,14 @@ test("Settings dialog: rows 52 and 68, compact headings, switch 36 by 20, contro
 				const sectionEl = document.querySelector(".settings-section");
 				// What the section's own content sits under: the title block, or the note that follows it.
 				const above = sectionEl.previousElementSibling;
+				// The first heading is the first thing drawn in the section: an empty anchor that a search result
+				// lands on takes no room and is not something to stand under.
+				const underSomething = (el) => {
+					for (let node = el; node !== sectionEl; node = node.parentElement)
+						for (let s = node.previousElementSibling; s; s = s.previousElementSibling)
+							if (s.getBoundingClientRect().height > 0) return true;
+					return false;
+				};
 				const headings = [...document.querySelectorAll(".settings-section-title, .settings-subtitle")].filter((el) => !el.classList.contains("sr-only")).map((el) => ({
 					...rect(el),
 					...style(el, "fontSize", "lineHeight", "fontWeight"),
@@ -321,7 +331,9 @@ test("Settings dialog: rows 52 and 68, compact headings, switch 36 by 20, contro
 					// The Privacy note keeps its list 12 under its heading (flex gap in .settings-privacy).
 					gap12: el.parentElement?.classList.contains("settings-privacy") ?? false,
 					actionsBeside: el.nextElementSibling?.classList.contains("settings-section-actions") || el.nextElementSibling?.tagName === "SECTION" || false,
-					first: sectionEl.firstElementChild === el || sectionEl.firstElementChild?.firstElementChild === el,
+					first: !underSomething(el),
+					// A heading with its buttons beside it is centred on their line: the line is what stands under the title.
+					lineTop: (el.closest(".settings-section-header") ?? el).getBoundingClientRect().top,
 					// A group folded under "Advanced" says so on the heading's own line.
 					folded: el.parentElement?.tagName === "SUMMARY",
 				}));
@@ -370,7 +382,10 @@ test("Settings dialog: rows 52 and 68, compact headings, switch 36 by 20, contro
 				assert.equal(heading.fontSize, "15px", label(`heading "${heading.fontSize}" size`));
 				assert.equal(heading.lineHeight, "22px");
 				assert.equal(heading.fontWeight, "600");
-				if (heading.first && m.above?.isHeader) near(heading.y - m.header.bottom, 16, label("the first heading is 16 under the title block"));
+				if (heading.first && m.above?.isHeader) {
+					const under = heading.lineTop - m.header.bottom;
+					if (Math.abs(under - 16) > 0.6) firstHeadings.push(label(`the first heading is ${under} under the title block, not 16`));
+				}
 				else if (!heading.first && heading.prev !== null) near(heading.y - heading.prev, 22, label("a heading is 22 under what came before"));
 				// A heading with its buttons beside it (Providers and Add provider) has them on its own line, not below it.
 				if (heading.folded) assert.ok(heading.next !== null && heading.next < heading.bottom, label(`"Advanced" is on the line of the folded heading "${heading.text}"`));
@@ -418,6 +433,7 @@ test("Settings dialog: rows 52 and 68, compact headings, switch 36 by 20, contro
 		assert.ok(described > 0, "a row with one line of description was measured");
 		assert.ok(switches >= 5, "switches were measured");
 		assert.ok(headingsSeen > 0, "group headings were measured");
+		assert.deepEqual(firstHeadings, [], "every page's first heading is 16 under its title block");
 		failed = false;
 	} finally {
 		await dispose(w, { failed });

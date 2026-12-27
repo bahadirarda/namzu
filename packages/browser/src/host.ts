@@ -510,6 +510,26 @@ const SCREENSHOT_INPUT_MASK_COLOR = '#666666'
 /** Most inputs one screenshot checks for a credential. */
 const MASK_CANDIDATES_MAX = 200
 
+/** Why the pane was given up for the browser behind it. */
+type PaneRefusal = { readonly reason: string; readonly message: string }
+
+/** The pane's code for a refusal it made, or undefined where the failure is not one of its own. */
+function paneCode(error: unknown): string | undefined {
+	const code = (error as { data?: { code?: unknown } } | null | undefined)?.data?.code
+	return typeof code === 'string' && /^[a-z][a-z-]{0,39}$/.test(code) ? code : undefined
+}
+
+/** The pane could not open the first page of its context, so nothing was done on one. */
+class FirstPageRefused extends Error {
+	constructor(
+		readonly context: BrowserContext,
+		readonly refusal: PaneRefusal,
+		cause: unknown,
+	) {
+		super(cause instanceof Error ? cause.message : String(cause), { cause })
+	}
+}
+
 /** The page's origin as the header shows it: canonical, or `null` for anything that is not a web page. */
 function originOf(url: string): string {
 	if (url === 'about:blank' || url === '') return 'null'
@@ -679,6 +699,9 @@ export class PlaywrightBrowserHost implements BrowserHost {
 	private pendingDialog: PendingDialog | undefined
 	private readonly notes: string[] = []
 	private paneFallback: BrowserResult['paneFallback']
+	private tabError: (() => unknown) | undefined
+	/** A page of this context was taken up, so the context is no longer left for another. */
+	private pageTaken = false
 	private readonly blanking = new Set<Promise<unknown>>()
 	private cursorSnapshot: { tab: Tab; reading: RefSnapshot } | undefined
 	/** The pane's own list, where it lets the person's tabs be read. */
@@ -793,7 +816,7 @@ export class PlaywrightBrowserHost implements BrowserHost {
 		return this.launching
 	}
 
-	private async launch(): Promise<BrowserContext> {
+	private async launch(refused?: PaneRefusal): Promise<BrowserContext> {
 		const plan = this.plan
 		const services = {
 			note: (text: string) => {
@@ -801,18 +824,16 @@ export class PlaywrightBrowserHost implements BrowserHost {
 			},
 		}
 		let opened: OpenedBrowserContext | undefined
-		let fallback: { reason: string; message: string } | undefined
+		let fallback = refused
 		this.viaPreferred = false
-		if (!this.provider && this.preferredProvider) {
+		this.pageTaken = false
+		if (!fallback && !this.provider && this.preferredProvider) {
 			try {
 				opened = await this.preferredProvider.open(services)
 				this.viaPreferred = true
 			} catch (error) {
 				const cause = error instanceof Error ? (error.cause ?? error) : error
-				const code = (cause as { data?: { code?: unknown } } | null)?.data?.code
-				const reason =
-					typeof code === 'string' && /^[a-z][a-z-]{0,39}$/.test(code) ? code : 'open-failed'
-				fallback = { reason, message: firstLine(error) }
+				fallback = { reason: paneCode(cause) ?? 'open-failed', message: firstLine(error) }
 			}
 		}
 		if (!opened) {
@@ -842,6 +863,7 @@ export class PlaywrightBrowserHost implements BrowserHost {
 		this.connection = opened.connection
 		this.context = context
 		this.pane = opened.pane
+		this.tabError = opened.tabError
 		context.setDefaultTimeout(this.options.actionTimeoutMs ?? DEFAULT_ACTION_TIMEOUT_MS)
 		context.setDefaultNavigationTimeout(
 			this.options.navigationTimeoutMs ?? DEFAULT_NAVIGATION_TIMEOUT_MS,
@@ -991,6 +1013,7 @@ export class PlaywrightBrowserHost implements BrowserHost {
 		}
 		this.tabs.set(tab.id, tab)
 		this.tabOf.set(page, tab)
+		this.pageTaken = true
 		if (this.activeTabId === undefined) this.activeTabId = tab.id
 		if (announce && !this.ownPageOpening && !this.attaching) {
 			tab.unseen = true
@@ -1255,6 +1278,11 @@ export class PlaywrightBrowserHost implements BrowserHost {
 		this.ownPageOpening = true
 		try {
 			return await context.newPage()
+		} catch (error) {
+			const refusal = this.viaPreferred && !this.pageTaken ? this.tabError?.() : undefined
+			const reason = paneCode(refusal)
+			if (!reason) throw error
+			throw new FirstPageRefused(context, { reason, message: firstLine(refusal) }, error)
 		} finally {
 			this.ownPageOpening = false
 		}
@@ -1894,9 +1922,34 @@ export class PlaywrightBrowserHost implements BrowserHost {
 		action: BrowserObserveAction,
 		options?: BrowserCallOptions,
 	): Promise<BrowserResult> {
-		return this.guarded(options?.signal, () =>
-			this.runObserve(action, options?.turnId, options?.signal),
-		)
+		const run = () => this.runObserve(action, options?.turnId, options?.signal)
+		return this.guarded(options?.signal, async () => {
+			try {
+				return await run()
+			} catch (error) {
+				if (!(error instanceof FirstPageRefused) || options?.signal?.aborted) throw error
+				// Nothing was done on a page of the pane, so the call is made once in Namzu's own.
+				await this.leavePane(error)
+				return run()
+			}
+		})
+	}
+
+	/** Lets go of a pane that could not open its first page, and starts the browser behind it. */
+	private async leavePane({ context, refusal }: FirstPageRefused): Promise<void> {
+		// Another call that met the same refusal may have left already.
+		if (this.context === context) {
+			const connection = this.connection
+			this.connection = undefined
+			this.forget(context)
+			this.launching = Promise.resolve(connection?.detach())
+				.catch(() => undefined)
+				.then(() => this.launch(refusal))
+				.finally(() => {
+					this.launching = undefined
+				})
+		}
+		await this.ensureContext()
 	}
 
 	async act(action: BrowserActAction, options?: BrowserCallOptions): Promise<BrowserResult> {

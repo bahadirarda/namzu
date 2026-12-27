@@ -46,10 +46,12 @@ test("Project settings pages: one look, the gear opens them, the brief reaches a
 			// The first group starts right under the title, with no empty band.
 			const gap = await dialog.locator(".project-settings-body").evaluate((body) => {
 				const title = body.querySelector("h2").getBoundingClientRect();
-				const first = body.querySelector("h3").getBoundingClientRect();
+				// A group with one control is a row in a card, as in the app's Settings, so the group starts above
+				// its heading. A page with no group starts with the heading itself.
+				const first = body.querySelector(".project-settings-group, h3").getBoundingClientRect();
 				return first.top - title.bottom;
 			});
-			assert.ok(gap < 48, `${name}: ${gap}px between the title and the first heading`);
+			assert.ok(gap < 48, `${name}: ${gap}px between the title and the first group`);
 		};
 
 		// General: the pickers name what is in effect and offer Default; icon and name are one field.
@@ -65,7 +67,7 @@ test("Project settings pages: one look, the gear opens them, the brief reaches a
 			await nav.getByRole("button", { name: section }).click();
 			await audit(section.toLowerCase());
 		}
-		// Memory: the index row is there before any note exists; Send is a neutral button.
+		// Memory: the index row is there before any note exists; Send, the form's one button, is the main one.
 		await nav.getByRole("button", { name: "Memory" }).click();
 		await expect(dialog.getByText("Read every conversation")).toBeVisible();
 		const sendIsPrimary = await dialog.getByRole("button", { name: "Send" }).evaluate((el) => {
@@ -76,7 +78,7 @@ test("Project settings pages: one look, the gear opens them, the brief reaches a
 			probe.remove();
 			return getComputedStyle(el).backgroundColor === primary;
 		});
-		assert.equal(sendIsPrimary, false, "Send is drawn in the accent colour");
+		assert.equal(sendIsPrimary, true, "Send is the form's main button, in the accent colour");
 		// Environment: the switch is the dialog's own select, and turning it off still asks first.
 		await nav.getByRole("button", { name: "Environment" }).click();
 		await expect(dialog.getByRole("combobox", { name: "Your computer" })).toBeVisible();

@@ -72,7 +72,10 @@ async function assertCardClear(w, label) {
 	assert.ok(gap >= 6 && gap <= 10, `${label}: the card ends ${m.card.bottom} and the bar starts at ${m.bar.top}: ${gap}px apart, not about 8`);
 	// The wait is said on screen once, by the work line's own row; the status row says it to a screen reader only.
 	await expect(w.page.locator(".tool.waiting .tool-verb")).toHaveCount(1);
-	await expect(w.page.locator(".tool.waiting .tool-verb")).toHaveText(/^Waiting to /);
+	// The verb carries the warning colour and opens with "Waiting": a file's row colours the whole of
+	// "Waiting to edit", a command's the first word. The row still says what it is waiting to do.
+	await expect(w.page.locator(".tool.waiting .tool-verb")).toHaveText(/^Waiting( to [a-z ]+)?$/);
+	await expect(w.page.locator(".tool.waiting")).toContainText(/Waiting to \S/);
 	await expect(w.page.locator(".working:not(.transcript-status-only)")).toHaveCount(0);
 	await expect(w.page.locator(".working.transcript-status-only")).toContainText("Waiting for you");
 }
@@ -245,6 +248,9 @@ flow("the live line says what is happening before the first action", {
 	await w.page.getByRole("textbox", { name: "Message Namzu" }).fill("and then this");
 	// There is no second button: the send button's tooltip names the key that holds the message.
 	await expect(w.page.getByRole("button", { name: /^Queue message/ })).toHaveCount(0);
+	// Send came back under the pointer the first Send left there; a tooltip opens only for a pointer
+	// that moved onto its button, so it comes from the box.
+	await w.page.getByRole("textbox", { name: "Message Namzu" }).hover();
 	await w.page.getByRole("button", { name: "Send to current reply" }).hover();
 	await expect(w.page.locator(".composer-send-also")).toHaveText(/^Send after this reply · \S+/, { timeout: T });
 	w.model.release("slow");

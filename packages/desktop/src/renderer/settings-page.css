@@ -50,6 +50,10 @@
 	line-height: var(--leading-reading);
 }
 .settings-section > .settings-section-title:first-child,
+/* The empty anchors a search result lands on take no room. */
+	.settings-section
+	> #setting-plugins-manage:first-child
+	+ .settings-section-title,
 .settings-section > :first-child > .settings-subtitle:first-child,
 .settings-results > .settings-section-title:first-child {
 	margin-top: 0;

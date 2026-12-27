@@ -95,7 +95,6 @@ flow("send now hands the message to the running reply without stopping it", asyn
 		throw new Error(`${error.message}\nno request ended on the sent message; the typed messages of each request were ${JSON.stringify(w.model.requests.map((r) => typed(r)))}`);
 	}
 	await expect(rows(w).filter({ hasText: "ucuncu-mesaj" })).toContainText("After this reply", { timeout: T });
-	await expect(w.page.locator("[data-message-role=user]", { hasText: "dorduncu-mesaj" })).toHaveCount(1);
 	// It went alone: the one held ahead of it is not in the request that took it.
 	const carried = typed(w.model.requests.find((r) => typed(r).at(-1) === "dorduncu-mesaj"));
 	assert.equal(carried.filter((text) => text.includes("ucuncu-mesaj")).length, 0);
@@ -106,6 +105,8 @@ flow("send now hands the message to the running reply without stopping it", asyn
 	await expect(w.page.getByText(/^Stopped/)).toHaveCount(0);
 	w.model.release("d");
 	await expect(w.page.getByText("Dorduncu cevap.", { exact: true })).toBeVisible({ timeout: T });
+	// The app learns that the message was read at the reply's next words, and draws it as one of the person's.
+	await expect(w.page.locator("[data-message-role=user]", { hasText: "dorduncu-mesaj" })).toHaveCount(1);
 	// The one that waited runs by itself once that reply has ended well.
 	await expect(w.page.getByText("Ucuncu cevap.", { exact: true })).toBeVisible({ timeout: T });
 	await expect(rows(w)).toHaveCount(0, { timeout: T });

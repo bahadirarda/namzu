@@ -82,6 +82,7 @@ export class PaneProvider implements BrowserContextProvider {
 			context,
 			policy: 'external',
 			...(pane ? { pane } : {}),
+			tabError: () => transport.openError(),
 			connection: {
 				// Leaving the pane means letting go of its tabs; they stay open for the person.
 				detach: async () => {

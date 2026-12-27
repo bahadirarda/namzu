@@ -1,5 +1,5 @@
 // Leftovers of the interface review, in real Electron with the scripted model: a missing project in the
-// composer's chooser, Stop and Send's one place, the File menu's tab entries, and the wording
+// composer's chooser, Stop and Send's one place, the File menu and the tab steps, and the wording
 // of message times. Pictures go to e2e-pictures/ux-20261009/leftovers/.
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test --test-concurrency=1 e2e/ux-leftovers.test.mjs
 import assert from "node:assert/strict";
@@ -109,6 +109,9 @@ flow("the Stop tooltip says Stop, and Stop gives its place to Send once words ar
 	await expect(sendNow).toBeEnabled();
 	// Send and Stop have one place at the end of the box: with words that can be sent it is Send's.
 	await expect(stop).toHaveCount(0);
+	// Send came back under the pointer the first Send left there; a tooltip opens only for a pointer
+	// that moved onto its button, so it comes from the box.
+	await w.page.getByRole("textbox", { name: "Message Namzu" }).hover();
 	await sendNow.hover();
 	await expect(w.page.locator(".composer-send-also")).toHaveText(/^Send after this reply · \S+/, { timeout: T });
 	await w.page.getByRole("textbox", { name: "Message Namzu" }).fill("");
@@ -120,38 +123,64 @@ flow("the Stop tooltip says Stop, and Stop gives its place to Send once words ar
 	await expect(w.page.getByText("Slow reply done.", { exact: true })).toBeVisible({ timeout: T });
 });
 
-flow("the File menu lists the tab entries and runs the same actions as the keys", { rules: CHATS }, async (w) => {
+flow("the File menu lists what can be made and closed, and the tab steps run from it or their keys", { rules: CHATS }, async (w) => {
 	await openProject(w);
 	await chat(w, "alpha chat", "Reply alpha.");
 	await w.page.getByRole("button", { name: "New conversation tab" }).click();
 	await chat(w, "beta chat", "Reply beta.");
 	// The first conversation is the project's own, whose tab carries the project's name.
 	await expect(tabs(w)).toHaveCount(2);
-	const entries = await w.app.evaluate(({ Menu }) => {
-		const file = Menu.getApplicationMenu()?.items.find((item) => item.label === "File");
-		return file?.submenu?.items
-			.filter((item) => item.type !== "separator")
-			.map((item) => [item.label, String(item.accelerator)]);
-	});
-	// File starts with what can be made or added, then what closes and the tab steps. Every platform names an
-	// entry without its key and sets the key on the item: each of these has a modifier a Mac menu can show.
-	assert.deepEqual(
-		entries.slice(0, 4).map(([label]) => label),
-		["New conversation", "New window", "New project", "Add folder"],
-	);
-	assert.deepEqual(entries.slice(4, 8), [
-		["Close tab", "CmdOrCtrl+W"],
-		["Close window", "CmdOrCtrl+Shift+W"],
-		["Next tab", "Ctrl+Tab"],
-		["Previous tab", "Ctrl+Shift+Tab"],
-	]);
+	// Only a Mac shows the native File menu, and keeps its tab rows in step with the window. Windows and
+	// Linux have the header's menu, and the tab steps are keys.
+	const mac = process.platform === "darwin";
+	if (mac) {
+		const entries = () =>
+			w.app.evaluate(({ Menu }) => {
+				const file = Menu.getApplicationMenu()?.items.find((item) => item.label === "File");
+				return file?.submenu?.items
+					.filter((item) => item.type !== "separator")
+					.map((item) => [item.label, String(item.accelerator)]);
+			});
+		// File starts with what can be made or added, then what closes and the tab steps. Every platform names
+		// an entry without its key and sets the key on the item: each of these has a modifier a Mac menu can show.
+		await expect.poll(async () => (await entries()).slice(4, 8), { timeout: T }).toEqual([
+			["Close tab", "CmdOrCtrl+W"],
+			["Close window", "CmdOrCtrl+Shift+W"],
+			["Next tab", "Ctrl+Tab"],
+			["Previous tab", "Ctrl+Shift+Tab"],
+		]);
+		assert.deepEqual(
+			(await entries()).slice(0, 4).map(([label]) => label),
+			["New conversation", "New window", "New project", "Add folder"],
+		);
+	} else {
+		await w.page.getByRole("button", { name: "Menu", exact: true }).click();
+		// The File row opens its commands to the side, with the arrow key as with the pointer.
+		await w.page.getByRole("menu", { name: "Menu", exact: true }).getByRole("menuitem", { name: "File", exact: true }).focus();
+		await w.page.keyboard.press("ArrowRight");
+		const file = w.page.getByRole("menu", { name: "File", exact: true });
+		await expect(file.getByRole("menuitem").locator("span")).toHaveText([
+			"New conversation",
+			"New window",
+			"New project",
+			"Use an existing folder",
+			"Close window",
+		]);
+		await expect(file.getByRole("menuitem", { name: /^Close window/ }).locator("kbd")).toHaveText("Ctrl+Shift+W");
+		await shot(w, "file-menu");
+		await expect(async () => {
+			await w.page.keyboard.press("Escape");
+			await expect(w.page.getByRole("menu")).toHaveCount(0, { timeout: 1000 });
+		}).toPass({ timeout: T });
+	}
+	const step = (label, key) => (mac ? fileMenu(w, label) : w.page.keyboard.press(key));
 	await expect(activeTab(w)).toContainText("beta chat");
-	await fileMenu(w, "Previous tab");
+	await step("Previous tab", "Control+Shift+Tab");
 	await expect(activeTab(w)).toContainText("project");
-	await fileMenu(w, "Next tab");
+	await step("Next tab", "Control+Tab");
 	await expect(activeTab(w)).toContainText("beta chat");
 	await shot(w, "file-menu-tabs");
-	await fileMenu(w, "Close tab");
+	await step("Close tab", "Control+w");
 	await expect(tabs(w)).toHaveCount(1);
 	await expect(activeTab(w)).toContainText("project");
 	// Ctrl+W with a terminal holding the keyboard closes the terminal, not a word of the shell's line.

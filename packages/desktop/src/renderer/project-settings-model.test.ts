@@ -2,6 +2,7 @@ import { expect, it } from 'vitest'
 import type { SavedMemory } from '../shared/memory-protocol.js'
 import {
 	counterText,
+	createSaveOnce,
 	cutToLimit,
 	formatProjectModel,
 	memoryAssistState,
@@ -80,4 +81,26 @@ it('tells a listener which project and section to open', () => {
 	off()
 	openProjectSettings('p2')
 	expect(seen).toEqual([{ projectId: 'p1' }, { projectId: 'p1', section: 'memory' }])
+})
+
+it('saves once when a value is asked for again while it is being saved', async () => {
+	const once = createSaveOnce()
+	let take: (kept: boolean) => void = () => {}
+	const taken = new Promise<boolean>((resolve) => {
+		take = resolve
+	})
+	let writes = 0
+	const save = () => {
+		writes += 1
+		return taken
+	}
+	// Enter in the field, then the field is left as the dialog closes.
+	const entered = once('Trip', save)
+	const left = once('Trip', save)
+	expect(writes).toBe(1)
+	take(false)
+	expect(await Promise.all([entered, left])).toEqual([false, false])
+	// Once it has ended, asking again is a new save.
+	await once('Trip', save)
+	expect(writes).toBe(2)
 })

@@ -9,6 +9,7 @@ import { ProjectIconPicker } from './project-icon-picker.js'
 import { ProjectGroup, ProjectSelect } from './project-settings-group.js'
 import {
 	counterText,
+	createSaveOnce,
 	cutToLimit,
 	formatProjectModel,
 	parseProjectModel,
@@ -97,6 +98,7 @@ export function ProjectSettingsGeneral({ projectId, close, track }: ProjectSecti
 	const [problem, setProblem] = useState<string>()
 	const [hint, setHint] = useState<string>()
 	const [note, setNote] = useState<string>()
+	const [once] = useState(createSaveOnce)
 	useEffect(() => {
 		if (!api) return
 		let current = true
@@ -133,19 +135,22 @@ export function ProjectSettingsGeneral({ projectId, close, track }: ProjectSecti
 			return true
 		}
 		const submitted = name
-		try {
-			const view = await api.renameProject(projectId, next)
-			setNote(view.folderNote && `${view.folderNote} Only the name in Namzu changed.`)
-			setSavedName(view.name)
-			// What was typed while this was saving is still to be saved.
-			setName((now) => (now === submitted ? view.name : now))
-			setProblem(undefined)
-			return !view.folderNote
-		} catch (error) {
-			// The typed name stays, so it can be put right.
-			setProblem(error instanceof Error ? error.message : 'Namzu could not rename the project.')
-			return false
-		}
+		const rename = api.renameProject
+		return once(next, async () => {
+			try {
+				const view = await rename(projectId, next)
+				setNote(view.folderNote && `${view.folderNote} Only the name in Namzu changed.`)
+				setSavedName(view.name)
+				// What was typed while this was saving is still to be saved.
+				setName((now) => (now === submitted ? view.name : now))
+				setProblem(undefined)
+				return !view.folderNote
+			} catch (error) {
+				// The typed name stays, so it can be put right.
+				setProblem(error instanceof Error ? error.message : 'Namzu could not rename the project.')
+				return false
+			}
+		})
 	}
 	const [briefRefused, setBriefRefused] = useState(false)
 	const saveBrief = async (): Promise<boolean> => {

@@ -395,6 +395,7 @@ export function createPaneTransport(
 			case 'Target.detachFromTarget':
 				return answer(m, {})
 			case 'Target.createTarget': {
+				openError = undefined
 				// A closed primary tab can be opened again, and a tab the person handed
 				// back can be taken up again before creating an additional tab.
 				if (targets.size === 0) {
@@ -461,6 +462,7 @@ export function createPaneTransport(
 			)
 			answer(m, result ?? {})
 		} catch (error) {
+			if (m.method === 'Target.createTarget') openError = error
 			emit({
 				id: m.id,
 				sessionId: m.sessionId,
