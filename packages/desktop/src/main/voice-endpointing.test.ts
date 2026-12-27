@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
 	UtteranceEndpointer,
 	endpointDelayMs,
-	endsWithConnective,
 	foldSpoken,
+	goesOn,
 	isControlCorrection,
 	isControlStop,
 	isInventedTranscript,
@@ -78,26 +78,26 @@ describe('stop words', () => {
 	})
 })
 
-describe('connectives', () => {
+describe('a sentence that goes on', () => {
 	it.each([
-		'bunu yap ve',
-		'Bunu yap, ama',
-		'önce şunu sonra',
-		'bunu bununla ya da',
-		'çünkü',
-		'ben de',
-		'tamam ki',
-	])('%s ends on a connective', (text) => expect(endsWithConnective(text)).toBe(true))
-	it('does not treat the end of a longer word as a connective', () => {
-		expect(endsWithConnective('dosyayı bul')).toBe(false)
-		expect(endsWithConnective('bunu kapat')).toBe(false)
-		expect(endsWithConnective('')).toBe(false)
+		'bunu yap ve,',
+		'Bunu yap, ama...',
+		'önce şunu sonra\u2026',
+		'bunu bununla ya da -',
+		'çünkü:',
+		'ben de;',
+		'tamam ki \u2014 ',
+	])('%s goes on', (text) => expect(goesOn(text)).toBe(true))
+	it('does not treat a finished or unmarked sentence as going on', () => {
+		expect(goesOn('dosyayı bul.')).toBe(false)
+		expect(goesOn('bunu kapat')).toBe(false)
+		expect(goesOn('')).toBe(false)
 	})
-	it('waits 800 ms normally and 1600 ms after a connective, both adjustable', () => {
+	it('waits 800 ms normally and 1600 ms after a mark that goes on, both adjustable', () => {
 		expect(endpointDelayMs('bunu yap')).toBe(800)
-		expect(endpointDelayMs('bunu yap ve')).toBe(1600)
+		expect(endpointDelayMs('bunu yap ve,')).toBe(1600)
 		expect(endpointDelayMs('x', { endpointMs: 10 })).toBe(10)
-		expect(endpointDelayMs('x ve', { connectiveEndpointMs: 20 })).toBe(20)
+		expect(endpointDelayMs('x,', { continuingEndpointMs: 20 })).toBe(20)
 	})
 })
 
@@ -149,37 +149,37 @@ describe('endpointing', () => {
 		expect(utterances).toEqual(['Bir dosya aç oku'])
 	})
 
-	it('waits 1600 ms when the text so far ends with a connective', async () => {
-		segment('Önce testleri çalıştır ve', 0, 1500)
+	it('waits 1600 ms when the text so far ends with a mark that goes on', async () => {
+		segment('Önce testleri çalıştır ve,', 0, 1500)
 		await vi.advanceTimersByTimeAsync(1599)
 		expect(utterances).toEqual([])
 		await vi.advanceTimersByTimeAsync(1)
-		expect(utterances).toEqual(['Önce testleri çalıştır ve'])
+		expect(utterances).toEqual(['Önce testleri çalıştır ve,'])
 	})
 
 	it('a continuation inside the extended wait is still joined', async () => {
-		segment('Önce testleri çalıştır ve', 0, 1500)
+		segment('Önce testleri çalıştır ve,', 0, 1500)
 		await vi.advanceTimersByTimeAsync(1200)
 		segment('sonra özetle', 2700, 3500)
 		await vi.advanceTimersByTimeAsync(800)
-		expect(utterances).toEqual(['Önce testleri çalıştır ve sonra özetle'])
+		expect(utterances).toEqual(['Önce testleri çalıştır ve, sonra özetle'])
 	})
 
 	it('the delays are options', async () => {
 		endpointer.dispose()
 		endpointer = new UtteranceEndpointer({
 			endpointMs: 50,
-			connectiveEndpointMs: 120,
+			continuingEndpointMs: 120,
 			onUtterance: (text) => utterances.push(text),
 		})
 		segment('tamam', 0, 500)
 		await vi.advanceTimersByTimeAsync(50)
 		expect(utterances).toEqual(['tamam'])
-		segment('bunu yap ve', 1000, 1500)
+		segment('bunu yap ve,', 1000, 1500)
 		await vi.advanceTimersByTimeAsync(119)
 		expect(utterances).toEqual(['tamam'])
 		await vi.advanceTimersByTimeAsync(1)
-		expect(utterances).toEqual(['tamam', 'bunu yap ve'])
+		expect(utterances).toEqual(['tamam', 'bunu yap ve,'])
 	})
 
 	it('waits for a transcript that has not arrived yet', async () => {

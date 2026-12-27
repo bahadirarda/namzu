@@ -284,6 +284,12 @@ export function publicFacts(value: unknown): ToolFacts | undefined {
 				reason,
 				subject: text(value.subject),
 				note: text(value.note),
+				refusedBy:
+					value.refusedBy === 'permissions' ||
+					value.refusedBy === 'auto_mode' ||
+					value.refusedBy === 'hook'
+						? value.refusedBy
+						: undefined,
 			})
 		}
 		default:

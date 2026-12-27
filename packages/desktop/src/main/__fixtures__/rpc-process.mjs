@@ -27,6 +27,7 @@ let listCalls = 0
 const methods = ['namzu/harnesses/list', 'namzu/harnesses/select', 'namzu/project/status', 'namzu/project/trust', ...(process.env.FIXTURE_NO_UNTRUST ? [] : ['namzu/project/untrust']), 'namzu/conversations/list', 'namzu/conversations/history', ...(process.env.FIXTURE_ATTACHMENT_IMAGE ? ['namzu/conversations/attachment'] : []), 'namzu/providers/status', 'namzu/providers/models', 'namzu/providers/select', ...(process.env.FIXTURE_AUTO ? ['namzu/providers/select_auto'] : []), 'namzu/jobs/list', 'namzu/jobs/read', 'namzu/jobs/stop', ...(process.env.FIXTURE_LIVE_INPUT ? ['namzu/conversations/input/status', 'namzu/conversations/input'] : []), ...(process.env.FIXTURE_LIVE_MODE ? ['namzu/session/set-permission-mode'] : []), ...(process.env.FIXTURE_QUESTION ? ['namzu/session/answer-question'] : []), ...(process.env.FIXTURE_REVOKE_BROWSER ? ['namzu/session/revoke-browser'] : []), ...(process.env.FIXTURE_AGENT_PANE ? ['namzu/browser/pane/event', 'namzu/browser/pane/state'] : []), 'namzu/conversations/rename', 'namzu/conversations/fork', ...(process.env.FIXTURE_NO_MOVE ? [] : ['namzu/conversations/move']), 'namzu/conversations/markdown', 'namzu/project/git', ...(process.env.FIXTURE_SUGGESTION !== undefined ? ['namzu/prompt-suggestion/ask'] : []), ...(process.env.FIXTURE_PR ? ['namzu/project/pr'] : []), ...(process.env.FIXTURE_MCP ? ['namzu/mcp/servers', 'namzu/mcp/approve'] : []), ...(process.env.FIXTURE_HOOKS ? ['namzu/hooks/list'] : []), ...(process.env.FIXTURE_DECISION ? ['namzu/decision/read', 'namzu/decision/set', 'namzu/decision/test'] : []), ...(process.env.FIXTURE_DECISION_LOCAL ? ['namzu/decision/get', 'namzu/decision/get_cancel'] : []), ...(process.env.FIXTURE_DECISION_SUBSCRIPTION ? ['namzu/decision/subscriptions'] : []), ...(process.env.FIXTURE_DECISION_OFFER ? ['namzu/decision/offer', 'namzu/decision/offer_answer'] : []), ...(process.env.FIXTURE_DECISION_SETUP ? ['namzu/decision/setup', 'namzu/decision/setup_check'] : []), ...(process.env.FIXTURE_SCHEDULE ? ['jobs', 'job', 'history', 'service', 'pause', 'resume', 'run', 'delete', 'confirm/review', 'confirm'].map((name) => `namzu/schedule/${name}`) : []), ...(process.env.FIXTURE_EXTENSIONS ? ['list', 'add', 'license', 'notice', 'acknowledge', 'enable', 'disable', 'unlock', 'remove', 'grant', 'revoke', 'query', 'settings/get', 'settings/set', 'audit', 'background/get', 'background/set', 'ui', 'action', 'runner'].map((name) => `namzu/extensions/${name}`) : []), ...(process.env.FIXTURE_SEARCH ? ['namzu/conversations/search'] : []), ...(process.env.FIXTURE_NO_CHANGES ? [] : ['namzu/project/changes', 'namzu/project/diff']), 'namzu/conversations/archived', 'namzu/conversations/unarchive', ...(process.env.FIXTURE_ARCHIVE ? ['namzu/conversations/archive'] : []), ...(process.env.FIXTURE_PROVIDER_SETUP || process.env.FIXTURE_NOT_CONFIGURED_FILE ? ['connections', 'save_key', 'remove_key', 'test', 'refresh'].map((name) => `namzu/providers/${name}`) : []), ...(process.env.FIXTURE_TERMINALS ? ['status', 'create', 'list', 'attach', 'detach', 'write', 'resize', 'ack', 'kill', 'close'].map((name) => `namzu/terminal/${name}`) : [])]
 if (process.env.FIXTURE_TAKE_BACK) methods.push('namzu/conversations/take-back')
 if (process.env.FIXTURE_DELETE) methods.push('namzu/conversations/delete')
+if (process.env.FIXTURE_DELETE_ARCHIVED) methods.push('namzu/conversations/delete_archived')
 if (process.env.FIXTURE_COMPUTER_SESSION) methods.push('namzu/computer/session')
 // Sessions whose conversation runs on Auto; a model picked by hand removes it.
 const autoSessions = new Set()
@@ -145,6 +146,7 @@ lines.on('line', (line) => {
 	}
 	else if (method === 'namzu/mcp/approve') reply(id, { approved: params.servers.map((server) => server.name) })
 	else if (method === 'namzu/conversations/delete') reply(id, { sessionId: params.sessionId, deleted: process.env.FIXTURE_DELETE !== 'refuse' })
+	else if (method === 'namzu/conversations/delete_archived') reply(id, process.env.FIXTURE_DELETE_ARCHIVED === 'restored' ? { sessionId: params.sessionId, deleted: false, reason: 'notArchived' } : { sessionId: params.sessionId, deleted: true })
 	else if (method === 'namzu/conversations/search') reply(id, JSON.parse(process.env.FIXTURE_SEARCH))
 	else if (method === 'namzu/prompt-suggestion/ask') {
 		if (process.env.FIXTURE_SUGGESTION_LOG) appendFileSync(process.env.FIXTURE_SUGGESTION_LOG, `${JSON.stringify(params)}\n`)
@@ -343,7 +345,16 @@ lines.on('line', (line) => {
 		if (previous && previous.prompt !== params.prompt) { send({ id, error: { code: -32602, message: 'Live input ID was reused for different text.' } }); return }
 		if (!previous) scope.inputs.set(params.inputId, { id: params.inputId, prompt: params.prompt, status: 'pending' })
 		if (process.env.FIXTURE_LIVE_INPUT_MODE_FILE && existsSync(process.env.FIXTURE_LIVE_INPUT_MODE_FILE) && readFileSync(process.env.FIXTURE_LIVE_INPUT_MODE_FILE, 'utf8') === 'lost-ack-and-status') { send({ id, error: { code: -32603, message: 'ACK lost in isolated fixture.' } }); return }
+		const inputMode = process.env.FIXTURE_LIVE_INPUT_MODE_FILE && existsSync(process.env.FIXTURE_LIVE_INPUT_MODE_FILE) ? readFileSync(process.env.FIXTURE_LIVE_INPUT_MODE_FILE, 'utf8') : ''
+		// The engine says the model has the message, with the reply still running: after the answer
+		// to the send, or ahead of it.
+		const taken = () => {
+			scope.inputs.get(params.inputId).status = 'delivered'
+			send({ method: 'namzu/session/turn-notice', params: { sessionId: params.sessionId, kind: 'input-delivered', scopeId: scope.scopeId, inputIds: [params.inputId] } })
+		}
+		if (inputMode === 'taken-before-ack') taken()
 		reply(id, { accepted: true, scopeId: scope.scopeId, inputId: params.inputId })
+		if (inputMode === 'taken-after-ack') taken()
 	} else if (method === 'test/pid') {
 		reply(id, process.pid)
 	} else if (method === 'test/coded') {

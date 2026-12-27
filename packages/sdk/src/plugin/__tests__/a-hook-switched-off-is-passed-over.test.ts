@@ -52,4 +52,20 @@ describe('a hook switched off', () => {
 		expect(ran).toEqual(['other', 'switched', 'other'])
 		expect(manager.listHooks().some((listed) => listed.off)).toBe(false)
 	})
+
+	// A call may start while its reply streams only where no hook is owed the whole reply.
+	it('does not count as registered while it is off', () => {
+		const manager = makeManager()
+		let on = false
+		manager.attachHooks(OWNER, [
+			{
+				event: 'post_llm_call' as const,
+				enabled: () => on,
+				handler: async () => ({ action: 'continue' as const }),
+			},
+		])
+		expect(manager.hasHooks('post_llm_call')).toBe(false)
+		on = true
+		expect(manager.hasHooks('post_llm_call')).toBe(true)
+	})
 })

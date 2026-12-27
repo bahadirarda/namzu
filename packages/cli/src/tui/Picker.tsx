@@ -221,6 +221,8 @@ export interface PickerProps {
 	 * caller changes.
 	 */
 	readonly cancelExits?: boolean
+	/** Providers a pick from which is not saved, so no model list promises it for later. */
+	readonly unsavedProviders?: ReadonlySet<string>
 }
 
 /**
@@ -459,6 +461,7 @@ export function Picker({
 	startSignInFor,
 	notice,
 	cancelExits = false,
+	unsavedProviders,
 }: PickerProps) {
 	/**
 	 * The one foreign operation still allowed to publish into this picker.
@@ -1482,6 +1485,7 @@ export function Picker({
 					returnToProviders={modelPhase.returnToProviders}
 					cancelExits={cancelExits}
 					sessionOnly={modelPhase.provider.source.kind === 'session'}
+					unsaved={unsavedProviders?.has(modelPhase.provider.entry.id) === true}
 				/>
 			</Box>
 		)
@@ -1894,6 +1898,7 @@ function ModelStepView({
 	returnToProviders,
 	cancelExits,
 	sessionOnly,
+	unsaved,
 }: {
 	readonly providerLabel: string
 	readonly otherProviders: readonly string[]
@@ -1906,6 +1911,8 @@ function ModelStepView({
 	readonly returnToProviders: boolean
 	readonly cancelExits: boolean
 	readonly sessionOnly: boolean
+	/** A pick here is not saved: nothing is said about later launches. */
+	readonly unsaved: boolean
 }) {
 	const terminal = useWindowSize()
 	const columns = terminal.columns ?? 80
@@ -1916,7 +1923,7 @@ function ModelStepView({
 	// Leave a row for the host footer and another for the live-region cap.
 	// Count the border, title, provider action, search and keys before the list.
 	const height = (terminal.rows || 24) - 2
-	const showScope = height >= 9
+	const showScope = height >= 9 && !unsaved
 	const showError = Boolean(errorHint) && height >= 8
 	const available = Math.max(1, height - 6 - Number(showScope) - Number(showError))
 	const anyWraps = choices.some((c, i) => modelRowNote(c, i, columns, currentModel, width).wraps)

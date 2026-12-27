@@ -40,7 +40,17 @@ const REQUIRED_CAPS = ['capture', 'input', 'foreground'] as const
 const REQUEST_MS = 8_000
 
 /** Errors after which the input may already have reached the desktop. */
-const OUTCOME_UNKNOWN = new Set(['timeout', 'helper_exited', 'bad_reply', 'input_blocked'])
+const OUTCOME_UNKNOWN = new Set([
+	'timeout',
+	'helper_exited',
+	'bad_reply',
+	'input_blocked',
+	// A request cut off by a closing helper or a cancellation, or one the helper failed inside of,
+	// may have been sent first.
+	'closed',
+	'aborted',
+	'internal',
+])
 
 export interface NativeWin32AdapterOptions extends NativeWinProcessOptions {
 	readonly fallbackReason?: string | undefined

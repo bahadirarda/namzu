@@ -88,3 +88,32 @@ it('parks queued messages after a stop but not after a clean end', () => {
 	expect(queueParked({ ...base, running: true, stopReason: undefined })).toBe(false)
 	expect(queueParked({ running: false, queuedItems: [], stopReason: 'cancelled' })).toBe(false)
 })
+
+it('puts a message the model was just asked with after everything shown until then', () => {
+	let thread = applyEvent(emptyThread(), {
+		kind: 'prompt',
+		sessionId: 'conversation',
+		prompt: 'Original request',
+	})
+	const input = { sessionId: 'conversation', inputId: 'input-1', prompt: 'New direction' }
+	thread = applyEvent(thread, { kind: 'live-input', ...input, status: 'pending' })
+	// What the reply did between the send and the model's next request came before the message.
+	thread = applyEvent(thread, {
+		kind: 'update',
+		projectId: 'project',
+		sessionId: 'conversation',
+		update: {
+			kind: 'tool_call',
+			toolCallId: 'read-1',
+			title: 'read',
+			status: 'pending',
+			view: { kind: 'generic', label: 'read' },
+		},
+	})
+	thread = applyEvent(thread, { kind: 'live-input', ...input, status: 'delivered', atEnd: true })
+	expect(
+		thread.timeline.map((entry) =>
+			entry.kind === 'message' ? thread.messages[entry.index]?.text : entry.kind,
+		),
+	).toEqual(['Original request', 'tool', 'New direction'])
+})

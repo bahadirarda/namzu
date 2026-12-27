@@ -9,6 +9,7 @@ import {
 	type SessionLog,
 	type TurnId,
 	createAssistantMessage,
+	createToolMessage,
 	createUserMessage,
 	generateCheckpointId,
 	generateMessageId,
@@ -371,6 +372,116 @@ it('invalidates old success after another start, scopes reused call IDs to their
 		expect(result.work?.tools[1]?.order).toBeGreaterThan(result.work?.turns[1]?.order ?? 0)
 		expect(JSON.stringify(result)).not.toContain('OLD_PUBLIC_SUCCESS')
 		expect(JSON.stringify(result)).not.toContain('PRIVATE_')
+	} finally {
+		await f.close()
+	}
+})
+
+it('says nothing is missing for a skipped call or a refused command saved without a label', async () => {
+	const f = await fixture()
+	try {
+		const turn = await begin(f.log, f.lease)
+		const skipped = generateMessageId()
+		const refused = generateMessageId()
+		await f.log.append(f.lease, {
+			type: 'tool_executing',
+			turnId: turn.turnId,
+			toolUseId: skipped,
+			toolName: 'bash',
+			input: { command: 'ls' },
+		})
+		await f.log.append(f.lease, {
+			type: 'tool_completed',
+			turnId: turn.turnId,
+			toolUseId: skipped,
+			toolName: 'bash',
+			result: 'Not run.',
+			isError: false,
+			skipped: true,
+		})
+		await f.log.append(f.lease, {
+			type: 'tool_executing',
+			turnId: turn.turnId,
+			toolUseId: refused,
+			toolName: 'bash',
+			input: { command: 'rm -r build' },
+		})
+		await f.log.append(f.lease, {
+			type: 'tool_completed',
+			turnId: turn.turnId,
+			toolUseId: refused,
+			toolName: 'bash',
+			result: 'Not run.',
+			isError: true,
+			facts: { kind: 'failure', reason: 'blocked', subject: 'bash' },
+		})
+		await answer(f.log, f.lease, turn.turnId)
+		await finish(f.log, f.lease, turn.turnId)
+		const result = await f.history()
+		expect(result.work?.tools.map((tool) => tool.status)).toEqual(['skipped', 'failed'])
+		expect(result.work?.tools[1]?.callFacts).toMatchObject({ command: 'rm -r build' })
+		expect(result.work?.partial).toBe(false)
+	} finally {
+		await f.close()
+	}
+})
+
+it('keeps what a failed search or skill load said, and no other failed output', async () => {
+	const f = await fixture()
+	try {
+		const turn = await begin(f.log, f.lease)
+		for (const [toolName, result] of [
+			['grep', 'Error: Invalid regex pattern.'],
+			['read', 'Error: PRIVATE_READ_FAILURE'],
+		] as const)
+			await f.log.append(f.lease, {
+				type: 'tool_completed',
+				turnId: turn.turnId,
+				toolUseId: generateMessageId(),
+				toolName,
+				result,
+				isError: true,
+				savedPresentation: { kind: 'generic', label: toolName },
+			})
+		await answer(f.log, f.lease, turn.turnId)
+		await finish(f.log, f.lease, turn.turnId)
+		const result = await f.history()
+		expect(result.work?.tools[0]).toMatchObject({ failureText: 'Error: Invalid regex pattern.' })
+		expect(JSON.stringify(result)).not.toContain('PRIVATE_')
+	} finally {
+		await f.close()
+	}
+})
+
+it('gives a search Stop ended no failure text to open to', async () => {
+	const f = await fixture()
+	try {
+		const turn = await begin(f.log, f.lease)
+		const toolUseId = generateMessageId()
+		await f.log.append(f.lease, {
+			type: 'tool_completed',
+			turnId: turn.turnId,
+			toolUseId,
+			toolName: 'grep',
+			result: 'Error: PRIVATE_STOPPED_SEARCH',
+			isError: true,
+			savedPresentation: { kind: 'generic', label: 'Search TODO in .' },
+		})
+		await f.log.append(f.lease, {
+			type: 'message',
+			turnId: turn.turnId,
+			messageId: generateMessageId(),
+			role: 'tool',
+			content: {
+				...createToolMessage('Error: PRIVATE_STOPPED_SEARCH', toolUseId),
+				outcome: 'interrupted',
+			},
+		})
+		await answer(f.log, f.lease, turn.turnId)
+		await finish(f.log, f.lease, turn.turnId, 'cancelled')
+		const result = await f.history()
+		expect(result.work?.tools[0]).toMatchObject({ toolUseId, stopped: true })
+		expect(result.work?.tools[0]).not.toHaveProperty('failureText')
 	} finally {
 		await f.close()
 	}

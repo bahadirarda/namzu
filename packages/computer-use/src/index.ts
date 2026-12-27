@@ -17,6 +17,7 @@ export type {
 	LivePersonCount,
 	LivePersonKeys,
 	LiveSurfacePress,
+	LiveTargetAbout,
 	LiveTextWindow,
 } from './live-input.js'
 export {
@@ -97,6 +98,7 @@ export {
 	type MacA11yFactoryOptions,
 	type MacShortcut,
 } from './a11y/macos.js'
+export { macAccessibilityName } from './a11y/macos-permission-name.js'
 export type {
 	A11yAction,
 	A11yChangeKind,

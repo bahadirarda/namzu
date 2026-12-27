@@ -212,7 +212,9 @@ export async function detectMachine(deps: MachineDeps = {}): Promise<MachineFact
 	const vmMemory = wsl && gpu.kind === 'nvidia' && gpu.vramGb >= 8
 	return {
 		gpu,
-		...(ramBytes !== undefined && !vmMemory ? { ramGb: Math.round(ramBytes / GB) } : {}),
+		// The system keeps some of the memory for itself and reports the rest: a computer sold with 16 GB can
+		// report 15.4. Round up to the GB it is sold as, or it is told that it has too little.
+		...(ramBytes !== undefined && !vmMemory ? { ramGb: Math.ceil(ramBytes / GB) } : {}),
 		...(freeBytes !== undefined && Number.isFinite(freeBytes) && freeBytes >= 0
 			? { freeDiskGb: roundGb(freeBytes) }
 			: {}),

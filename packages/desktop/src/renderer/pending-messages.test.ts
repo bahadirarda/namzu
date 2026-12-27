@@ -44,6 +44,22 @@ it('says a queued message leaves the open request open', () => {
 	).toBe('After this reply')
 })
 
+it('words only what goes into the reply as waiting for the running command', () => {
+	const rows = pendingMessages({
+		...thread({ liveInputs: [live('s1')], queuedItems: [item('q1')] }),
+		activeToolIds: ['t'],
+		tools: {
+			t: { status: 'pending', callView: { kind: 'terminal', command: 'npm test' } },
+		} as never,
+		commandsMovable: true,
+	}).rows
+	// The one press that moves the command is offered on both; only the first goes in after it.
+	expect(rows.map((row) => [row.id, row.note, row.shows, row.movable])).toEqual([
+		['s1', 'Waiting for npm test', true, true],
+		['q1', 'After this reply', undefined, true],
+	])
+})
+
 it('drops a delivered message, says an unconfirmed one is unconfirmed, and shows no steer once settled', () => {
 	expect(
 		pendingMessages(thread({ liveInputs: [live('a', 'delivered'), live('b', 'unknown')] })).rows,

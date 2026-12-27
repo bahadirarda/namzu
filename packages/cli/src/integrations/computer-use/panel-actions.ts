@@ -361,6 +361,8 @@ type PanelActionOptions = {
 	visiblePress?: boolean
 	liveTargets?: boolean
 	visualPointPress?: boolean
+	/** The person typed these words: nothing is pressed from them here, the model reads them. */
+	typed?: boolean
 	/** Global window-list coordinates, valid only until this epoch millisecond. */
 	livePoint?: LivePoint
 	/**
@@ -1574,6 +1576,8 @@ export function createPanelActions(
 			: undefined
 		: parse(text, live)
 	if (!request && !point && !isForegroundSelection(text)) return
+	if (options.typed && !point && (isForegroundSelection(text) || (request && 'label' in request)))
+		return
 	if (request && 'foregroundOnly' in request && request.foregroundOnly)
 		evidence.afterActivation = true
 	const readiness =

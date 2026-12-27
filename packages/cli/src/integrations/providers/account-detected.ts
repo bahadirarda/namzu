@@ -7,17 +7,74 @@
  */
 
 import { createHash } from 'node:crypto'
-import { type Account, type ResolvedAccountCredential, parseAccountId } from '@namzu/sdk'
+import { join } from 'node:path'
+import {
+	ACCOUNTS_FILE_NAME,
+	type Account,
+	type ResolvedAccountCredential,
+	parseAccountId,
+} from '@namzu/sdk'
 
-import { isDefaultAccountId } from '../accounts/binding.js'
-import { type CliAccounts, openCliAccounts } from '../accounts/open.js'
+import { accountForProvider, isDefaultAccountId } from '../accounts/binding.js'
+import { namingAccount } from '../accounts/log-names.js'
+import { type CliAccounts, openCliAccounts, storedAccountSignedIn } from '../accounts/open.js'
+import { namzuHomePath } from '../state/home.js'
 import { heldCodexAccountCredential } from './codex-account.js'
 import type { DetectedProvider } from './discover.js'
-import type { ProviderId } from './registry.js'
+import type { ProviderChoice } from './preferences.js'
+import { PROVIDER_REGISTRY, type ProviderId } from './registry.js'
 import { isUnansweredRenewal } from './sign-in-renewal.js'
 
 /** How long reading an account's credential may take. */
 const ACCOUNT_READ_TIMEOUT_MS = 30_000
+
+/**
+ * Where an account that names no address of its own is asked: the vendor's. Said outright, because
+ * a driver given no address reads one from the environment, and a base URL variable set for another
+ * key must not take this one with it.
+ */
+const VENDOR_ADDRESS: Partial<Record<ProviderId, string>> = {
+	anthropic: 'https://api.anthropic.com',
+	openai: 'https://api.openai.com/v1',
+}
+
+/**
+ * The host an account's requests go to when it is not the vendor's own; `null` when it is, and
+ * `undefined` for the usual sign-in, whose host the environment names.
+ */
+export function accountHost(found: DetectedProvider | null): string | null | undefined {
+	if (found?.account === undefined) return undefined
+	const vendor = VENDOR_ADDRESS[found.entry.id]
+	if (!found.baseUrl || !vendor) return null
+	try {
+		const host = new URL(found.baseUrl).host
+		return host === new URL(vendor).host ? null : host
+	} catch {
+		return null
+	}
+}
+
+/** {@link accountHost} for an account before it is signed in, read from where it is kept. */
+export function savedAccountHost(
+	accountId: string | undefined,
+	accounts: () => CliAccounts = openCliAccounts,
+): string | null | undefined {
+	if (accountId === undefined || isDefaultAccountId(accountId)) return undefined
+	try {
+		const account = accounts().registry.get(accountId)
+		const entry = account ? PROVIDER_REGISTRY[account.provider as ProviderId] : undefined
+		if (!account || !entry) return undefined
+		return accountHost({
+			entry,
+			account: account.id,
+			source: { kind: 'session' },
+			alternatives: [],
+			...(account.baseUrl !== undefined ? { baseUrl: account.baseUrl } : {}),
+		})
+	} catch {
+		return undefined
+	}
+}
 
 /** The detected entry for a provider signed in as one named account. */
 export function accountEntry(
@@ -26,12 +83,13 @@ export function accountEntry(
 	resolved: ResolvedAccountCredential,
 	accounts: CliAccounts,
 ): DetectedProvider {
+	const address = resolved.baseUrl ?? entry.defaultBaseUrl ?? VENDOR_ADDRESS[entry.id]
 	return {
 		entry,
 		source: { kind: 'session' },
 		account: account.id,
 		apiKey: resolved.accessToken,
-		...(resolved.baseUrl !== undefined ? { baseUrl: resolved.baseUrl } : {}),
+		...(address !== undefined ? { baseUrl: address } : {}),
 		...(entry.id === 'codex' && resolved.accountId !== undefined
 			? {
 					codex: {
@@ -149,8 +207,190 @@ export async function detectedForAccount(
 	} catch (err) {
 		if (options.signal?.aborted) throw options.signal.reason
 		throw new AccountUnavailableError(
-			`Namzu could not use the account ${account.label}. Sign in to it again, or choose another account.`,
+			namingAccount(
+				account.label,
+				(name) =>
+					`Namzu could not use the account ${name}. Sign in to it again, or choose another account.`,
+			),
 			{ cause: err },
 		)
+	}
+}
+
+/** Whether `accountId` is a named account that is still set up and signed in. */
+export function accountUsable(
+	accountId: string | undefined,
+	accounts: () => CliAccounts = openCliAccounts,
+): boolean {
+	if (accountId === undefined || isDefaultAccountId(accountId)) return false
+	try {
+		const account = accounts().registry.get(accountId)
+		return account !== undefined && storedAccountSignedIn(account)
+	} catch {
+		return false
+	}
+}
+
+/** Whether a named account has since been removed. A registry that cannot be read does not say. */
+export function accountRemoved(
+	accountId: string,
+	accounts: () => CliAccounts = openCliAccounts,
+): boolean {
+	if (isDefaultAccountId(accountId)) return false
+	try {
+		return accounts().registry.get(accountId) === undefined
+	} catch {
+		return false
+	}
+}
+
+/**
+ * The providers `detected` has no usual sign-in for and one of `accountIds` does serve, each signed
+ * in as the first such account: what a menu needs to list them and ask them. An account that cannot
+ * be used adds nothing.
+ */
+export async function accountOnlyProviders(
+	detected: readonly DetectedProvider[],
+	accountIds: readonly (string | undefined)[],
+	options: {
+		readonly accounts?: () => CliAccounts
+		readonly signal?: AbortSignal
+	} = {},
+): Promise<readonly DetectedProvider[]> {
+	// The accounts of each provider discovery has nothing for, in the order given.
+	const wanted = new Map<ProviderId, Set<string>>()
+	for (const id of accountIds) {
+		if (id === undefined || isDefaultAccountId(id)) continue
+		const provider = parseAccountId(id)?.provider as ProviderId | undefined
+		if (!provider || !PROVIDER_REGISTRY[provider]) continue
+		if (detected.some((item) => item.entry.id === provider)) continue
+		wanted.set(provider, (wanted.get(provider) ?? new Set()).add(id))
+	}
+	const signInFirst = async (
+		provider: ProviderId,
+		ids: ReadonlySet<string>,
+	): Promise<DetectedProvider | undefined> => {
+		const entry = PROVIDER_REGISTRY[provider]
+		for (const id of ids) {
+			try {
+				const account = (options.accounts ?? openCliAccounts)().registry.get(id)
+				if (!account) continue
+				const signedIn = await detectedForAccount(
+					{ entry, source: { kind: 'session' }, alternatives: [] },
+					id,
+					options,
+				)
+				return {
+					...signedIn,
+					// Where it is kept, so no menu calls a saved account a key typed for this run.
+					source:
+						account.source.kind === 'codex-home'
+							? { kind: 'stored', path: account.source.dir }
+							: { kind: 'stored-api-key', path: join(namzuHomePath(), ACCOUNTS_FILE_NAME) },
+				}
+			} catch (error) {
+				if (!(error instanceof AccountUnavailableError)) throw error
+			}
+		}
+		return undefined
+	}
+	// Providers side by side: a renewal that gets no answer holds up no other.
+	const added = await Promise.all([...wanted].map(([provider, ids]) => signInFirst(provider, ids)))
+	return added.filter((item): item is DetectedProvider => item !== undefined)
+}
+
+/** The sign-ins a provider chain is served with. */
+export interface ChainSignIns {
+	/**
+	 * What discovery found, with every provider the chain runs under an account signed in as that
+	 * account; a provider whose account cannot be used is left out. For every request that is not a
+	 * chain member's own: delegated agents, side questions, a routed model.
+	 */
+	readonly detected: readonly DetectedProvider[]
+	/** The sign-in one member of the chain is asked with. */
+	of(member: ProviderChoice): DetectedProvider | null
+	/** Why a member's account cannot be used. */
+	unavailable(member: ProviderChoice): string | undefined
+}
+
+function namedAccount(member: ProviderChoice): string | undefined {
+	const id = member.account
+	if (id === undefined || isDefaultAccountId(id)) return undefined
+	return parseAccountId(id)?.provider === member.id ? id : undefined
+}
+
+/**
+ * Sign every member of a chain in as the account it names. A member that names none is asked with
+ * the usual sign-in, or with the head's account where it is on the head's provider. Never the usual
+ * sign-in in an account's place.
+ */
+export async function chainSignIns(
+	members: readonly ProviderChoice[],
+	detected: readonly DetectedProvider[],
+	options: {
+		readonly accounts?: () => CliAccounts
+		readonly signal?: AbortSignal
+	} = {},
+): Promise<ChainSignIns> {
+	const named = new Map<string, ProviderChoice['id']>()
+	for (const member of members) {
+		const id = namedAccount(member)
+		if (id !== undefined && PROVIDER_REGISTRY[member.id]) named.set(id, member.id)
+	}
+	const found = new Map<string, DetectedProvider | AccountUnavailableError>()
+	// Side by side: a renewal that gets no answer is waited for once, not once for each account.
+	await Promise.all(
+		[...named].map(async ([id, provider]) => {
+			const entry = PROVIDER_REGISTRY[provider]
+			const known = detected.find((item) => item.entry.id === provider && item.account === id)
+			try {
+				found.set(
+					id,
+					known ??
+						(await detectedForAccount(
+							{ entry, source: { kind: 'session' }, alternatives: [] },
+							id,
+							options,
+						)),
+				)
+			} catch (error) {
+				if (!(error instanceof AccountUnavailableError)) throw error
+				found.set(id, error)
+			}
+		}),
+	)
+	const signedInAs = (
+		list: readonly DetectedProvider[],
+		provider: ProviderId,
+		account: string,
+	): readonly DetectedProvider[] => {
+		const next = found.get(account)
+		const others = list.filter((item) => item.entry.id !== provider)
+		return next && !(next instanceof AccountUnavailableError) ? [...others, next] : others
+	}
+	const head = members[0]
+	const headAccount = head ? namedAccount(head) : undefined
+	// What a member that names no account of its own is asked with.
+	const usual = head && headAccount ? signedInAs(detected, head.id, headAccount) : detected
+	let all = usual
+	for (const member of members) {
+		// The head's provider follows the head: a fallback's account is never what the head runs on.
+		if (member.id === head?.id) continue
+		const pinned = accountForProvider({ providers: members }, member.id)
+		if (pinned && found.has(pinned)) all = signedInAs(all, member.id, pinned)
+	}
+	return {
+		detected: all,
+		of(member) {
+			const id = namedAccount(member)
+			if (id === undefined) return usual.find((item) => item.entry.id === member.id) ?? null
+			const next = found.get(id)
+			return next && !(next instanceof AccountUnavailableError) ? next : null
+		},
+		unavailable(member) {
+			const id = namedAccount(member)
+			const next = id === undefined ? undefined : found.get(id)
+			return next instanceof AccountUnavailableError ? next.message : undefined
+		},
 	}
 }

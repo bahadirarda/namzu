@@ -84,6 +84,7 @@ import {
 } from '../integrations/sessions/side-question.js'
 import {
 	type CliSessionScope,
+	ConversationNotArchivedError,
 	FORK_PROMPT_CHANGED,
 	type ForkOptions,
 	LISTING_DEPTH_MAX,
@@ -689,6 +690,8 @@ interface HistoryToolView {
 	callFacts?: ToolFacts
 	/** Stop ended the call while it ran. */
 	stopped?: true
+	/** What a failed search or skill load said, which is what its row opens to. */
+	failureText?: string
 	/** What a connected server's tool, or a tool that does not exist, was asked, with secrets hidden. */
 	input?: Readonly<Record<string, unknown>>
 	/** What a question call asked, when it left no record of the answers. */
@@ -700,6 +703,7 @@ interface HistoryToolView {
 	startedAt?: number
 	endedAt?: number
 }
+const OPENS_TO_ITS_FAILURE: ReadonlySet<string> = new Set(['grep', 'glob', 'skill'])
 const historyReasons = new Set([
 	'end_turn',
 	'stop_condition',
@@ -1366,11 +1370,15 @@ function historyWork(
 		let presentation: ToolCallView | undefined
 		// A call that finished without ever having a label saved (a tool with no readable field) is
 		// still shown by its name: that is how the call was made, not a loss, so it does not mark the
-		// snapshot partial, whether it succeeded or failed. A call refused by policy (it carries refusal
-		// facts and never had its label saved), or one that has no result at all, with no label still does.
+		// snapshot partial, whether it succeeded or failed. Nor does a call the engine skipped, which
+		// never has one. A failed call that carries facts and no label, or one that has no result at
+		// all, with no label still does.
 		let neverLabelled = false
 		let facts: ToolFacts | undefined
 		let durationMs: number | undefined
+		let failureText: string | undefined
+		// The person's No. The row says it in their words, never in the ones the model was told.
+		let declined = false
 		if (
 			latest.type === 'tool_completed' &&
 			typeof latest.isError === 'boolean' &&
@@ -1378,12 +1386,14 @@ function historyWork(
 		) {
 			status = latest.skipped === true ? 'skipped' : latest.isError ? 'failed' : 'completed'
 			// A truncated output blocks the result view only; the saved label never held output.
-			if (latest.skipped === undefined) {
+			if (latest.skipped !== undefined) neverLabelled = true
+			else {
 				const kept =
 					latest.outputTruncated === true
 						? latest.savedPresentation
 						: (latest.presentation ?? latest.savedPresentation)
 				presentation = historyPresentation(kept)
+				declined = kept?.kind === 'generic' && kept.declined !== undefined
 				neverLabelled =
 					kept === undefined &&
 					(status === 'completed' || (status === 'failed' && latest.facts === undefined))
@@ -1404,6 +1414,23 @@ function historyWork(
 			// What the call did, as fields, so a restored row is headlined the way a
 			// live one was. The streams' text is not kept.
 			if (latest.skipped === undefined) facts = admitToolFacts(latest.facts)
+			// A search or a skill load that failed without a reason of its own opens to what it said.
+			// Declined or stopped, it did not fail: the text is what the model was told about that.
+			if (
+				status === 'failed' &&
+				!declined &&
+				!stopped.has(key) &&
+				latest.facts === undefined &&
+				latest.outputTruncated !== true &&
+				OPENS_TO_ITS_FAILURE.has(call.name)
+			) {
+				const said = latest.result.slice(0, 4_000)
+				const size = Buffer.byteLength(said)
+				if (said.trim() && presentationBytes + size <= 128 * 1024) {
+					failureText = said
+					presentationBytes += size
+				}
+			}
 		}
 		if (
 			(!facts || facts.kind === 'delegate') &&
@@ -1422,11 +1449,17 @@ function historyWork(
 				})
 			}
 		}
-		if (!presentation && !neverLabelled) partial = true
 		const input = toolInputForDisplay(call.name, call.input, {
 			unknownTool: facts?.kind === 'failure' && facts.reason === 'unknown_tool',
 		})
 		const callFacts = status === 'skipped' ? undefined : commandCallFacts(call.name, call.input)
+		// A refused command has its own words in the call: a record that kept no label for the
+		// refusal has still lost nothing.
+		const refusedCommand =
+			callFacts !== undefined &&
+			facts?.kind === 'failure' &&
+			(facts.reason === 'blocked' || facts.reason === 'needs_administrator')
+		if (!presentation && !neverLabelled && !refusedCommand) partial = true
 		const asked =
 			call.name === 'ask_user_question' && facts?.kind !== 'questions'
 				? askedQuestions(call.input)
@@ -1449,6 +1482,7 @@ function historyWork(
 			)
 				? { stopped: true as const }
 				: {}),
+			...(failureText ? { failureText } : {}),
 			...(asked ? { asked } : {}),
 			...(latest.type === 'tool_completed' && !latest.skipped && latest.toolName !== 'computer_use'
 				? { attachments: admitToolImageReferences(latest.attachments) }
@@ -2514,6 +2548,59 @@ export function createDesktopHostExtensions(
 			closeSessions(state)
 		}
 	}
+	/** Deleting for good, by either route; `onlyArchived` leaves one that was restored. */
+	const deleteForGood = async (params: Record<string, unknown>, onlyArchived: boolean) => {
+		if (
+			!params ||
+			params.confirmed !== true ||
+			Object.keys(params).some((key) => key !== 'sessionId' && key !== 'confirmed')
+		)
+			throw new Error('Confirm permanent conversation deletion first.')
+		return withState(async (state) => {
+			if (palAtWorkspace(cwd, state.root))
+				throw new Error('A Pal conversation cannot be deleted here.')
+			const id = asSessionId(await ownedSessionIn(params, state))
+			const assertJobsIdle = (sessionId: string) => {
+				const jobs = runtime.jobs(sessionId)
+				if (
+					!Array.isArray(jobs) ||
+					jobs.some((job) => job.status === 'running' || job.recoveryRequired)
+				)
+					throw new Error('Stop this conversation’s background work first, then delete it.')
+			}
+			const harness = runtime as Partial<CliHarnessRuntime>
+			// Read now: the record goes with the conversation's folder.
+			const checkout = readCheckoutRecord(sessionDirOf(state, id))
+			const remove = () =>
+				deleteConversationForGood(state, id, {
+					assertJobsIdle,
+					...(onlyArchived ? { onlyArchived: true } : {}),
+					guard: async (remove) => {
+						const trusted = async () => {
+							if (!isTrustedAtStateRoot(cwd, state.root))
+								throw new Error('Trust this folder before deleting its conversations.')
+							await remove()
+						}
+						await (harness.withIdleConversationForArchive
+							? harness.withIdleConversationForArchive(id, state, trusted)
+							: trusted())
+					},
+				})
+			try {
+				if (!checkout) await remove()
+				else
+					await closedConversation(id, async () => {
+						await remove()
+						deletedWithCopy.add(id)
+						await releaseCheckout(state, checkout, id)
+					})
+			} catch (error) {
+				if (!(error instanceof ConversationNotArchivedError)) throw error
+				return { sessionId: id, deleted: false as const, reason: 'notArchived' as const }
+			}
+			return { sessionId: id, deleted: true as const }
+		})
+	}
 	return {
 		...createMemoryHost(cwd, pal),
 		...(computerScreenVoice && publishedSessionCwd
@@ -3322,52 +3409,10 @@ export function createDesktopHostExtensions(
 				return conversationRows(state, await listArchived(state, limit, offset))
 			})
 		},
-		'namzu/conversations/delete': async (params: Record<string, unknown>) => {
-			if (
-				!params ||
-				params.confirmed !== true ||
-				Object.keys(params).some((key) => key !== 'sessionId' && key !== 'confirmed')
-			)
-				throw new Error('Confirm permanent conversation deletion first.')
-			return withState(async (state) => {
-				if (palAtWorkspace(cwd, state.root))
-					throw new Error('A Pal conversation cannot be deleted here.')
-				const id = asSessionId(await ownedSessionIn(params, state))
-				const assertJobsIdle = (sessionId: string) => {
-					const jobs = runtime.jobs(sessionId)
-					if (
-						!Array.isArray(jobs) ||
-						jobs.some((job) => job.status === 'running' || job.recoveryRequired)
-					)
-						throw new Error('Stop this conversation’s background work first, then delete it.')
-				}
-				const harness = runtime as Partial<CliHarnessRuntime>
-				// Read now: the record goes with the conversation's folder.
-				const checkout = readCheckoutRecord(sessionDirOf(state, id))
-				const remove = () =>
-					deleteConversationForGood(state, id, {
-						assertJobsIdle,
-						guard: async (remove) => {
-							const trusted = async () => {
-								if (!isTrustedAtStateRoot(cwd, state.root))
-									throw new Error('Trust this folder before deleting its conversations.')
-								await remove()
-							}
-							await (harness.withIdleConversationForArchive
-								? harness.withIdleConversationForArchive(id, state, trusted)
-								: trusted())
-						},
-					})
-				if (!checkout) await remove()
-				else
-					await closedConversation(id, async () => {
-						await remove()
-						deletedWithCopy.add(id)
-						await releaseCheckout(state, checkout, id)
-					})
-				return { sessionId: id, deleted: true as const }
-			})
-		},
+		'namzu/conversations/delete': (params: Record<string, unknown>) => deleteForGood(params, false),
+		/** The same removal, for a list of the archive: a conversation restored meanwhile is left. */
+		'namzu/conversations/delete_archived': (params: Record<string, unknown>) =>
+			deleteForGood(params, true),
 		'namzu/conversations/unarchive': async (params: Record<string, unknown>) => {
 			if (
 				!params ||

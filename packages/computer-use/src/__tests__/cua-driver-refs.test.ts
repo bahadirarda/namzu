@@ -1630,10 +1630,40 @@ describe('filling a text box the value call did not change', () => {
 		await w.adapter.dispose()
 	})
 
+	it('does not type as well where set_value was taken and the focus cannot be read', async () => {
+		const box = composer('Message', 'Type a message\n', false)
+		const w = window(page(box), {
+			foreground: ladder(async () => '0x64'),
+			onTool: (call) => {
+				if (call.name === 'type_text') box.value = String(call.arguments.text)
+			},
+		})
+		const outcome = await act(w, 'hello')
+		expect(outcome).toMatchObject({
+			ok: false,
+			delivery: 'delivered_unverified',
+			retrySafety: 'unsafe',
+		})
+		expect(outcome.detail).toMatch(/does not report which control holds the focus/)
+		expect(outcome.detail).toMatch(/It was not typed as well/)
+		expect(keys(w.calls)).toEqual([])
+		expect(names(w.calls)).toEqual(['set_value', 'click'])
+		await w.adapter.dispose()
+	})
+
 	it('does not select all where the focus cannot be read: it types at the caret and says unverified', async () => {
 		const box = composer('Message', 'Type a message\n', false)
 		const w = window(page(box), {
 			foreground: ladder(async () => '0x64'),
+			answer: (call) =>
+				call.name === 'set_value'
+					? {
+							result: {
+								isError: true,
+								content: [{ type: 'text', text: 'element does not implement ValuePattern' }],
+							},
+						}
+					: undefined,
 			onTool: (call) => {
 				if (call.name === 'type_text') box.value = String(call.arguments.text)
 			},
@@ -1704,14 +1734,21 @@ describe('filling a text box the value call did not change', () => {
 			await t.w.adapter.dispose()
 		})
 
-		it('types the text once when the paste never arrived and the box is unchanged', async () => {
+		it('does not type the text again when the paste has not shown and the box is unchanged', async () => {
 			const t = setup(undefined)
 			const outcome = await act(t.w, long)
-			expect(outcome).toMatchObject({ ok: true, delivery: 'delivered_verified' })
+			expect(outcome).toMatchObject({
+				ok: false,
+				delivery: 'delivered_unverified',
+				retrySafety: 'unsafe',
+			})
 			expect(t.waits()).toBe(4)
 			expect(t.written).toEqual([long, copied])
-			expect(t.w.calls.filter((call) => call.name === 'type_text')).toHaveLength(1)
-			expect(outcome.detail).toMatch(/paste did not show/)
+			expect(t.w.calls.filter((call) => call.name === 'type_text')).toHaveLength(0)
+			expect(keys(t.w.calls).filter((chord) => (chord as string[]).includes('v'))).toHaveLength(1)
+			expect(outcome.detail).toMatch(
+				/pasted but the box did not show it, so it was not typed again/,
+			)
 			await t.w.adapter.dispose()
 		})
 

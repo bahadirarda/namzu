@@ -278,13 +278,28 @@ function singleQuote(text: string): string {
  *
  * The exit status is the command's own when it is a native program's, 1 when the
  * last statement failed, and 0 otherwise.
+ *
+ * A 1 is both "the program answered no" and "PowerShell could not run it". With
+ * `programStatusFile`, that file is written only for the first: the status is a
+ * program's own and PowerShell recorded no error on the way.
  */
-export function wrapPowerShellScript(command: string, cwdFile?: string): string {
+export function wrapPowerShellScript(
+	command: string,
+	cwdFile?: string,
+	programStatusFile?: string,
+): string {
 	const lines = [
+		// What an earlier line of the prologue left behind is not this command's.
+		...(programStatusFile === undefined ? [] : ['$global:LASTEXITCODE = $null; $Error.Clear()']),
 		command,
 		'$__ok = $?',
 		'$__ec = if ($__ok) { 0 } elseif ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { $LASTEXITCODE } else { 1 }',
 	]
+	if (programStatusFile !== undefined) {
+		lines.push(
+			`if (-not $__ok -and $Error.Count -eq 0 -and $LASTEXITCODE -eq $__ec) { try { [System.IO.File]::WriteAllText(${singleQuote(programStatusFile)}, '') } catch {} }`,
+		)
+	}
 	if (cwdFile !== undefined) {
 		lines.push(
 			`try { [System.IO.File]::WriteAllText(${singleQuote(cwdFile)}, (Get-Location).ProviderPath, [System.Text.UTF8Encoding]::new($false)) } catch {}`,

@@ -1,4 +1,4 @@
-import { AudioLines, History, Loader, MicOff, ScreenShare } from 'lucide-react'
+import { AudioLines, History, Loader, MicOff, ScreenShare, ShieldAlert } from 'lucide-react'
 import { type CSSProperties, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import Markdown from 'react-markdown'
@@ -53,6 +53,53 @@ function ControlBarReply({ text }: { text: string }) {
 			<Markdown skipHtml unwrapDisallowed allowedElements={['br']}>
 				{text}
 			</Markdown>
+		</section>
+	)
+}
+
+/** What a safety check of the voice service blocked. It stays until it is answered or replaced. */
+function ControlBarBlocked({
+	blocked,
+	approve,
+	dismiss,
+}: {
+	blocked: NonNullable<ControlBarState['blocked']>
+	approve: (cardId: string) => Promise<boolean>
+	dismiss: (cardId: string) => void
+}) {
+	const [pending, setPending] = useState(false)
+	const [failed, setFailed] = useState(false)
+	const allow = async () => {
+		if (pending) return
+		setPending(true)
+		setFailed(false)
+		// One that left takes the card away.
+		if (await approve(blocked.id)) return
+		setPending(false)
+		setFailed(true)
+	}
+	return (
+		<section className="control-note control-blocked" aria-label="Blocked action">
+			<ShieldAlert aria-hidden="true" size={28} />
+			<h2>{blocked.title}</h2>
+			{blocked.reason && <p>{blocked.reason}</p>}
+			{failed && <p role="alert">Couldn’t send your approval. Try again.</p>}
+			<div className="control-choices">
+				<button type="button" onClick={() => dismiss(blocked.id)}>
+					Dismiss
+				</button>
+				{blocked.approvable && (
+					<button
+						type="button"
+						className="control-approve"
+						title="Sends your approval now"
+						disabled={pending}
+						onClick={() => void allow()}
+					>
+						Approve
+					</button>
+				)}
+			</div>
 		</section>
 	)
 }
@@ -1233,7 +1280,9 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 					// Said before a task is given, also where no voice source line says it.
 					<div className="control-source">
 						<p>
-							<span>Full access is on. Tasks here run without asking.</span>
+							<span>
+								Full access is on. Tasks here ask only before sending, deleting or paying.
+							</span>
 						</p>
 					</div>
 				)}
@@ -1268,6 +1317,18 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 					)}
 				{state?.approval && (
 					<ControlBarApproval key={state.approval.id} approval={state.approval} api={api} />
+				)}
+				{state?.blocked && (
+					<ControlBarBlocked
+						key={state.blocked.id}
+						blocked={state.blocked}
+						approve={async (id) => {
+							const sent = (await voice.approve?.(id).catch(() => false)) === true
+							api.screenVoiceBlocked?.(id, sent ? 'sent' : 'unsent')
+							return sent
+						}}
+						dismiss={(id) => api.screenVoiceBlocked?.(id, 'dismissed')}
+					/>
 				)}
 				{queueVisible && (
 					<ControlTaskQueue
@@ -1315,7 +1376,8 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 								</button>
 							)}
 							<div className="control-choices">
-								{transientIssue.message === BAR_VOICE_MESSAGES.accessibility &&
+								{(transientIssue.message === BAR_VOICE_MESSAGES.accessibility ||
+									transientIssue.message === BAR_VOICE_MESSAGES.deviceControl) &&
 									api.macHelperAction && (
 										<button
 											type="button"
@@ -1358,7 +1420,8 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 						</div>
 					</section>
 				)}
-				{state?.voiceNote && !state.approval && !state.error && !sending && (
+				{/* Under a card of the voice session too: what answers a question about it. */}
+				{state?.voiceNote && !state.error && !sending && (
 					<TemporaryControlNote key={state.voiceNote.id} label="Voice reply" durationMs={10000}>
 						<ControlBarReply text={state.voiceNote.text} />
 					</TemporaryControlNote>

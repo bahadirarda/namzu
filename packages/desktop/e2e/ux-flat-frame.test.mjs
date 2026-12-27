@@ -185,6 +185,45 @@ test("the keyboard is not lost when a narrow window puts the sidebar away", { ti
 	}
 });
 
+// A browser takes the keyboard off a control that stopped being visible in its own time, which can be before
+// the page hears that the window is narrow. The narrow layout's rule is put on first here, so that order is
+// the one that happens.
+test("the keyboard is not lost when the sidebar is already hidden as the window is found narrow", { timeout: 280000 }, async () => {
+	const w = await createWorld({ tabs: "hidden" });
+	let failed = true;
+	try {
+		await launch(w);
+		await openProject(w);
+		await size(w, 1280, 820);
+		await open(w);
+		await settled(w);
+		const settings = w.page.locator(".sidebar-foot").getByRole("button", { name: "Settings", exact: true });
+		const onPage = () => w.page.evaluate(() => document.activeElement === document.body);
+		const hide = () => w.page.addStyleTag({ content: ".sidebar { visibility: hidden }" });
+		await settings.focus();
+		await expect(settings).toBeFocused();
+		let hidden = await hide();
+		await expect.poll(onPage, { timeout: T }).toBe(true);
+		await size(w, 700, 700);
+		await expect(toggle(w)).toBeFocused({ timeout: T });
+		// A keyboard that had already left the sidebar stays where it was put.
+		await hidden.evaluate((style) => style.remove());
+		await size(w, 1280, 820);
+		// The app has heard of the width once the button says the sidebar is open again.
+		await expect(toggle(w)).toHaveAttribute("aria-expanded", "true", { timeout: T });
+		await settings.focus();
+		await expect(settings).toBeFocused({ timeout: T });
+		await settings.evaluate((button) => button.blur());
+		hidden = await hide();
+		await size(w, 700, 700);
+		await expect(toggle(w)).toHaveAttribute("aria-expanded", "false", { timeout: T });
+		assert.equal(await onPage(), true, "nothing took the keyboard");
+		failed = false;
+	} finally {
+		await dispose(w, { failed });
+	}
+});
+
 test("an update is a row above the foot and, closed, a mark on the sidebar button, announced once", { timeout: 280000 }, async () => {
 	const w = await createWorld({ tabs: "hidden" });
 	let failed = true;

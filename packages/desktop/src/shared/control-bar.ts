@@ -71,6 +71,8 @@ export interface ControlBarState {
 	/** Something claimed in live voice that nothing confirmed. It stays until the person dismisses it. */
 	voiceWarning?: { id: string; text: string }
 	error?: string
+	/** What the voice service's safety check blocked. The person can allow it, or dismiss the card. */
+	blocked?: { id: string; title: string; reason?: string; approvable?: true }
 	approval?: {
 		id: string
 		title: string

@@ -13,7 +13,7 @@
  * are pinned there by recorded dumps in `src/__tests__/fixtures/atspi`.
  */
 export const ATSPI_SCRIPT = String.raw`
-import sys, json
+import sys, json, time
 try:
     import gi
     gi.require_version('Atspi', '2.0')
@@ -30,7 +30,7 @@ for name in ('FRAME', 'WINDOW', 'DIALOG', 'FILE_CHOOSER', 'ALERT'):
 
 STATE_NAMES = ['ENABLED', 'SENSITIVE', 'FOCUSED', 'FOCUSABLE', 'SELECTED', 'CHECKED', 'EXPANDED',
                'COLLAPSED', 'EXPANDABLE', 'SHOWING', 'EDITABLE', 'ACTIVE', 'ICONIFIED', 'PRESSED',
-               'READ_ONLY', 'MODAL']
+               'READ_ONLY', 'MODAL', 'INDETERMINATE']
 STATES = [(n.lower(), getattr(Atspi.StateType, n)) for n in STATE_NAMES if hasattr(Atspi.StateType, n)]
 
 def safe(f, default=None):
@@ -44,6 +44,25 @@ def state_names(node):
     if ss is None:
         return []
     return [name for name, st in STATES if safe(lambda: ss.contains(st), False)]
+
+def states_read(node):
+    # None where a control that was acted on no longer answers for its state: that says nothing changed or not.
+    ss = safe(node.get_state_set)
+    if ss is None or safe(lambda: ss.contains(Atspi.StateType.DEFUNCT), True):
+        return None
+    return state_names(node) or None
+
+def states_after_toggle(node, before):
+    # A switch that changes slowly is read again, never pressed again, until it stands otherwise, for about a second.
+    def stands(states):
+        return ('checked' in states, 'pressed' in states, 'indeterminate' in states)
+    now = states_read(node)
+    until = time.monotonic() + 1.1
+    while before is not None and now is not None and stands(now) == stands(before) and time.monotonic() < until:
+        time.sleep(0.1)
+        safe(lambda: node.clear_cache_single())
+        now = states_read(node)
+    return now
 
 def bounds_of(node):
     comp = safe(node.get_component_iface)
@@ -65,7 +84,9 @@ def text_of(node):
     ti = safe(node.get_text_iface)
     if ti is None:
         return None
-    n = safe(ti.get_character_count, 0) or 0
+    n = safe(ti.get_character_count)
+    if n is None:
+        return None
     if n <= 0:
         return ''
     return safe(lambda: Atspi.Text.get_text(ti, 0, min(n, 2000)))
@@ -189,6 +210,19 @@ def find_again(win, role, name):
                 stack.append((c, path + [i]))
     return found
 
+# Set once a call that acts has been made: a failure after that is not one that came before anything was sent.
+ACTED = False
+
+def attempt(call):
+    # True: done. False: the application answered that it did not. None: the call did not come back
+    # (a late or busy application), so it is not known whether it acted.
+    global ACTED
+    ACTED = True
+    try:
+        return bool(call())
+    except Exception:
+        return None
+
 def first_action(names, wanted):
     for w in wanted:
         for i, n in enumerate(names):
@@ -210,7 +244,7 @@ def do_act(req):
         node = walk_to(win, found[0])
     action = req['action']
     before = value_of(node)
-    states_before = state_names(node)
+    states_before = states_read(node)
     via = None
     done = False
     names = action_names(node)
@@ -219,57 +253,59 @@ def do_act(req):
         if i is None and len(names) == 1:
             i = 0
         if i is not None:
-            done = bool(safe(lambda: node.get_action_iface().do_action(i), False))
+            done = attempt(lambda: node.get_action_iface().do_action(i))
             via = 'action:' + names[i]
     elif action == 'toggle':
         i = first_action(names, ['toggle', 'check', 'uncheck', 'click', 'press', 'activate'])
         if i is not None:
-            done = bool(safe(lambda: node.get_action_iface().do_action(i), False))
+            done = attempt(lambda: node.get_action_iface().do_action(i))
             via = 'action:' + names[i]
     elif action in ('expand', 'collapse'):
         i = first_action(names, [action, 'expand or contract', 'expand', 'toggle'] if action == 'expand' else [action, 'expand or contract', 'contract', 'toggle'])
         if i is not None:
-            done = bool(safe(lambda: node.get_action_iface().do_action(i), False))
+            done = attempt(lambda: node.get_action_iface().do_action(i))
             via = 'action:' + names[i]
     elif action == 'select':
         parent = safe(node.get_parent)
         si = safe(parent.get_selection_iface) if parent is not None else None
         idx = safe(node.get_index_in_parent)
         if si is not None and idx is not None:
-            done = bool(safe(lambda: si.select_child(idx), False))
+            done = attempt(lambda: si.select_child(idx))
             via = 'selection'
         else:
             i = first_action(names, ['select', 'click', 'press', 'activate'])
             if i is not None:
-                done = bool(safe(lambda: node.get_action_iface().do_action(i), False))
+                done = attempt(lambda: node.get_action_iface().do_action(i))
                 via = 'action:' + names[i]
     elif action == 'focus':
         ci = safe(node.get_component_iface)
         if ci is not None:
-            done = bool(safe(lambda: ci.grab_focus(), False))
+            done = attempt(lambda: ci.grab_focus())
             via = 'focus'
     elif action == 'set_value':
         ei = safe(node.get_editable_text_iface)
         if ei is not None:
-            done = bool(safe(lambda: ei.set_text_contents(req.get('value', '')), False))
+            done = attempt(lambda: ei.set_text_contents(req.get('value', '')))
             via = 'editable_text'
         else:
             vi = safe(node.get_value_iface)
             if vi is not None:
-                try:
-                    done = bool(vi.set_current_value(float(req.get('value', ''))))
+                number = safe(lambda: float(req.get('value', '')))
+                if number is not None:
+                    done = attempt(lambda: vi.set_current_value(number))
                     via = 'value'
-                except Exception:
-                    done = False
     elif action == 'scroll_into_view':
         ci = safe(node.get_component_iface)
         if ci is not None:
-            done = bool(safe(lambda: ci.scroll_to(Atspi.ScrollType.ANYWHERE), False))
+            done = attempt(lambda: ci.scroll_to(Atspi.ScrollType.ANYWHERE))
             via = 'scroll_to'
     if via is None:
         return {'ok': True, 'done': False, 'detail': 'the control offers no way to ' + action.replace('_', ' ')}
+    if done is None:
+        return {'ok': True, 'done': False, 'unknown': True, 'via': via}
+    states_after = states_after_toggle(node, states_before) if done and action == 'toggle' else states_read(node)
     return {'ok': True, 'done': done, 'via': via, 'before': before, 'after': value_of(node),
-            'statesBefore': states_before, 'statesAfter': state_names(node)}
+            'statesBefore': states_before, 'statesAfter': states_after}
 
 def do_active(req):
     for w in window_list():
@@ -294,5 +330,7 @@ try:
         reply = {'ok': False, 'error': 'bad_request'}
 except Exception as e:
     reply = {'ok': False, 'error': 'failed', 'detail': str(e)}
+    if not ACTED:
+        reply['sent'] = False
 print(json.dumps(reply))
 `

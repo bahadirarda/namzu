@@ -105,6 +105,21 @@ describe('which background work a reply reports', () => {
 		).toBe(0)
 		expect(finishedWorkBefore(thread(250), group, undefined, undefined).size).toBe(0)
 	})
+	it('says a stopped job was stopped, and counts no search that found nothing as failed', () => {
+		const stopped = finishedWorkBefore(thread(250), group, undefined, [
+			job({ status: 'killed', exitCode: undefined }),
+		])
+		expect(stopped.get(2)?.[0]).toMatchObject({ failed: false, stopped: true })
+		expect(finishedWorkLabel(stopped.get(2) ?? [])).toBe(
+			'Finished a background command (1 stopped)',
+		)
+		const empty = finishedWorkBefore(thread(250), group, undefined, [
+			job({ exitCode: 1, exitNote: 'No matches found' }),
+		])
+		expect(empty.get(2)?.[0]?.failed).toBe(false)
+		expect(finishedWorkLabel(empty.get(2) ?? [])).toBe('Finished a background command')
+	})
+
 	it('says a job that exited with a code failed', () => {
 		const rows = finishedWorkBefore(thread(250), group, undefined, [job({ exitCode: 2 })])
 		expect(rows.get(2)?.[0]?.failed).toBe(true)

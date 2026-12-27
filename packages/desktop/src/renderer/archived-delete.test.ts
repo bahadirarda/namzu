@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
+import {
+	ExpectedHostAnswer,
+	NOT_ARCHIVED_ANSWER,
+	fromExpectedEnvelope,
+	toExpectedEnvelope,
+} from '../shared/expected-host-answer.js'
 import type { ConversationView } from '../shared/protocol.js'
-import { deleteManyBody, deleteManyResult, deleteManyTitle } from './archived-delete.js'
+import { deleteEach, deleteManyBody, deleteManyResult, deleteManyTitle } from './archived-delete.js'
 
 const row = (projectId: string) => ({ id: projectId, projectId }) as unknown as ConversationView
 const projects = [
@@ -41,5 +47,27 @@ describe('the question before several archived conversations are deleted', () =>
 		)
 		expect(deleteManyResult(2, 0)).toBe('Deleted 2 conversations.')
 		expect(deleteManyResult(1, 2)).toBe('Deleted 1 conversation, 2 could not be deleted.')
+		expect(deleteManyResult(2, 0, ['Fix login'])).toBe(
+			'Deleted 2 conversations. “Fix login” is no longer in the archive.',
+		)
+		expect(deleteManyResult(0, 1, ['a', 'b', 'c', 'd', 'e'])).toBe(
+			'Deleted 0 conversations, 1 could not be deleted. “a”, “b”, “c” and 2 more are no longer in the archive.',
+		)
 	})
+})
+
+it('deletes the rest past one that fails, and names a restored one apart', async () => {
+	const rows = ['First', 'Back', 'Broken', 'Last'].map(
+		(title) => ({ id: title, title }) as unknown as ConversationView,
+	)
+	const asked: string[] = []
+	const outcome = await deleteEach(rows, async (row) => {
+		asked.push(row.id)
+		// As the answer reaches the window from the host.
+		if (row.id === 'Back')
+			throw fromExpectedEnvelope(toExpectedEnvelope(new ExpectedHostAnswer(NOT_ARCHIVED_ANSWER)))
+		if (row.id === 'Broken') throw new Error('Permanent deletion was not confirmed.')
+	})
+	expect(asked).toEqual(['First', 'Back', 'Broken', 'Last'])
+	expect(outcome).toEqual({ deleted: 2, failed: 1, restored: ['Back'] })
 })

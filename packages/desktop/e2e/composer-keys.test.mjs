@@ -31,6 +31,9 @@ async function shot(w, name) {
 }
 
 const RULES = [
+	// A reply held as it ends is let finish, so a message sent into it waits for the next step. One held
+	// before the model has answered is ended by such a message, which is then read at once.
+	{ match: /^ilk-acik/, steps: [{ say: "Bakiyorum.", tool: "bash", args: { command: "echo birinci" }, holdEnd: "h" }, { text: "Ilk cevap." }] },
 	{ match: /^ilk/, steps: [{ tool: "bash", args: { command: "echo birinci" }, hold: "h" }, { text: "Ilk cevap." }] },
 	{ match: /^ikinci/, steps: [{ text: "Ikinci cevap." }] },
 	{ match: /^ucuncu/, steps: [{ text: "Ucuncu cevap." }] },
@@ -133,9 +136,10 @@ flow("up and down walk the messages sent here and give the unsent draft back", {
 });
 
 flow("Ctrl+Enter holds a message for after the reply and Enter steers it into the reply", {}, async (w) => {
-	await box(w).fill("ilk-mesaj");
+	await box(w).fill("ilk-acik-mesaj");
 	await w.page.getByRole("button", { name: "Send message" }).click();
-	await expect.poll(() => w.model.requests.length, { timeout: T }).toBeGreaterThanOrEqual(1);
+	// The reply is held as it ends: its words are on screen.
+	await expect(w.page.getByText("Bakiyorum.", { exact: true })).toBeVisible({ timeout: T });
 	// The empty box teaches both keys while a reply runs.
 	// The short hint is the placeholder; the box's tooltip carries the whole sentence (composer-input.ts).
 	await expect(box(w)).toHaveAttribute("placeholder", /^(Ctrl|Cmd)\+Enter to queue$/);
@@ -147,6 +151,9 @@ flow("Ctrl+Enter holds a message for after the reply and Enter steers it into th
 	await expect(rows(w).first()).toContainText("After this reply");
 	await expect(box(w)).toHaveValue("");
 	await box(w).fill("dorduncu-mesaj");
+	// The box empties before the app has answered for the held message, and Enter sends nothing until it
+	// has: the send button is offered for these words only then.
+	await expect(w.page.getByRole("button", { name: "Send to current reply" })).toBeEnabled({ timeout: T });
 	await box(w).press("Enter");
 	// The message sent into the reply is listed before the one held for after it.
 	await expect(rows(w)).toHaveCount(2);

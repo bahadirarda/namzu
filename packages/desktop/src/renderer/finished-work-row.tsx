@@ -56,9 +56,14 @@ export function FinishedWorkRow({
 								key={`${item.kind}:${item.jobId ?? item.child}`}
 								className="tool group-row"
 								data-group-row={item.kind}
-								data-state={item.failed ? 'failed' : 'completed'}
+								data-state={item.failed ? 'failed' : item.stopped ? 'stopped' : 'completed'}
 							>
 								<span className="group-row-title">{item.title}</span>
+								{item.failed || item.stopped ? (
+									<span className={`group-row-note ${item.failed ? 'err' : 'dim'}`}>
+										{item.failed ? 'Failed' : 'Stopped'}
+									</span>
+								) : null}
 								{item.kind === 'subagent' && item.child && delegation ? (
 									<RowAction
 										label="Open"

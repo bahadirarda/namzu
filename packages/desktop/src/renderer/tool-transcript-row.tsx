@@ -301,7 +301,9 @@ export function ToolTranscriptRow({
 		tool.progress?.message === 'Writing a reply' && tool.progress.fraction === undefined
 			? undefined
 			: tool.progress
-	const expandable = !shell && Boolean(callDetail || detailView || body || progress || connector)
+	const expandable =
+		!shell &&
+		Boolean(callDetail || detailView || body || progress || connector || (reason && !reasonOnRow))
 	// A declined change never happened, so there is no file to open; its note is what the row opens to.
 	// A call that failed for want of the file has nothing to open.
 	const opens =
@@ -798,7 +800,7 @@ export function ToolTranscriptRow({
 				{body ? <ToolBodyView body={body} /> : null}
 				{detailView && <ToolView view={detailView} state={state} />}
 				{connector && <ConnectorStep detail={connector} state={state} />}
-				{(connector || kind === 'command') && reason && !reasonOnRow && (
+				{reason && !reasonOnRow && (
 					<p className="tool-reason" title={reasonDetail}>
 						{reason}
 					</p>

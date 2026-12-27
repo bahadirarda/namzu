@@ -83,7 +83,7 @@ function statusText(job: BackgroundJob): string {
 	}
 	if (endOutcome(job.status) === 'stopped') return 'stopped'
 	if (job.exitCode === undefined) return 'done'
-	return `${job.exitCode === 0 ? 'done' : 'error'} (exit code: ${job.exitCode})`
+	return `${job.exitCode === 0 || job.exitNote ? 'done' : 'error'} (exit code: ${job.exitCode})`
 }
 
 /** The exact physical lines the output pager uses; App uses the same count for keys. */

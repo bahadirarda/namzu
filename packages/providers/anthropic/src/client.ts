@@ -1428,6 +1428,13 @@ export class AnthropicProvider implements LLMProvider {
 			}
 		}
 		if (config.baseURL) clientOpts.baseURL = config.baseURL
+		// One credential, the one given here. The client would otherwise add whatever the
+		// environment holds for the other header, and send it along. A compatible endpoint is
+		// configured by those variables, so both may be meant for it.
+		if (config.compatibleEndpoint !== true) {
+			clientOpts.apiKey ??= null
+			clientOpts.authToken ??= null
+		}
 
 		this.client = new Anthropic(clientOpts)
 	}

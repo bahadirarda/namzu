@@ -9,7 +9,7 @@ import type {
 } from '@namzu/sdk'
 import type { ForegroundLadder } from '../../foreground/ladder.js'
 import { holdForPerson } from '../../foreground/quiet.js'
-import { hasExecutable, runCommand } from '../../util/spawn.js'
+import { type SpawnResult, hasExecutable, runCommand } from '../../util/spawn.js'
 import { ATSPI_SCRIPT } from './helper-script.js'
 import {
 	type AtspiNodeRecord,
@@ -27,20 +27,27 @@ const REQUEST_MS = 10_000
 
 /** Runs the helper once through `python3 -I -c`. A failure to start is an answer, not a throw. */
 export const runAtspiHelper: AtspiRunner = async (request) => {
+	const failed = (error: unknown) => ({
+		ok: false,
+		error: 'failed',
+		detail: error instanceof Error ? error.message : String(error),
+	})
+	let result: SpawnResult
 	try {
-		const result = await runCommand('python3', ['-I', '-c', ATSPI_SCRIPT], {
+		result = await runCommand('python3', ['-I', '-c', ATSPI_SCRIPT], {
 			stdin: JSON.stringify(request),
 			timeoutMs: REQUEST_MS,
 		})
-		if (result.timedOut)
-			return { ok: false, error: 'failed', detail: 'the helper did not answer in time' }
+	} catch (error) {
+		// The helper never ran, so it sent nothing.
+		return { ...failed(error), sent: false }
+	}
+	if (result.timedOut)
+		return { ok: false, error: 'failed', detail: 'the helper did not answer in time' }
+	try {
 		return JSON.parse(result.stdout.toString('utf8').trim() || '{}') as Record<string, unknown>
 	} catch (error) {
-		return {
-			ok: false,
-			error: 'failed',
-			detail: error instanceof Error ? error.message : String(error),
-		}
+		return failed(error)
 	}
 }
 
@@ -49,6 +56,16 @@ export async function atspiAvailable(run: AtspiRunner = runAtspiHelper): Promise
 	if (run === runAtspiHelper && !(await hasExecutable('python3'))) return false
 	const reply = await run({ op: 'probe' })
 	return reply.ok === true
+}
+
+/** An action the helper was asked for and could not say the end of: it may have been taken. */
+function notKnown(why: string): UiActResult {
+	return {
+		ok: false,
+		delivery: 'delivered_unverified',
+		retrySafety: 'unsafe',
+		detail: `${why}. Whether the control took the action is not known. Look at the window before repeating it.`,
+	}
 }
 
 function failure(detail: string, code?: 'STALE_REF' | 'AMBIGUOUS_TARGET'): UiActResult {
@@ -167,6 +184,7 @@ export class AtspiSurface {
 			pid: target.pid,
 			...(options.query ? { query: options.query } : {}),
 			...(options.role ? { role: options.role } : {}),
+			...(options.offStates ? { offStates: true } : {}),
 		})
 		// Refs of this window are replaced by the ones this reading names; the other windows keep theirs.
 		if (root === undefined && !options.query && !options.role)
@@ -213,13 +231,18 @@ export class AtspiSurface {
 		})
 		if (reply.ok !== true) {
 			const text = helperFailure(reply as { error?: string; detail?: string })
-			return reply.error === 'gone'
-				? failure(
-						`${text}. Nothing was sent. Take a ui_snapshot and choose from what it shows.`,
-						'STALE_REF',
-					)
-				: failure(`${text}. Nothing was sent.`)
+			if (reply.error === 'gone')
+				return failure(
+					`${text}. Nothing was sent. Take a ui_snapshot and choose from what it shows.`,
+					'STALE_REF',
+				)
+			// Only a refusal known to come before the action says nothing was sent: a helper that was
+			// stopped or failed otherwise may have acted first.
+			return reply.error === 'no_atspi' || reply.error === 'bad_request' || reply.sent === false
+				? failure(`${text}. Nothing was sent.`)
+				: notKnown(text)
 		}
+		if (reply.unknown === true) return notKnown('the application did not answer')
 		if (reply.done !== true) {
 			const code =
 				reply.code === 'STALE_REF' || reply.code === 'AMBIGUOUS_TARGET' ? reply.code : undefined
@@ -253,13 +276,30 @@ export class AtspiSurface {
 		const was = Array.isArray(reply.statesBefore) ? (reply.statesBefore as string[]) : []
 		const now = Array.isArray(reply.statesAfter) ? (reply.statesAfter as string[]) : []
 		if (action === 'toggle') {
+			// A state that could not be read, before the press or after it, is no proof of a change.
 			const flipped =
-				was.includes('checked') !== now.includes('checked') ||
-				was.includes('pressed') !== now.includes('pressed')
+				Array.isArray(reply.statesBefore) &&
+				Array.isArray(reply.statesAfter) &&
+				(was.includes('checked') !== now.includes('checked') ||
+					was.includes('indeterminate') !== now.includes('indeterminate') ||
+					was.includes('pressed') !== now.includes('pressed'))
+			// How it stands now, so that a result says where a change ended.
+			const readBack = Array.isArray(reply.statesAfter)
+				? {
+						readBack: {
+							observed: now.includes('indeterminate')
+								? 'mixed'
+								: now.includes('checked') || now.includes('pressed')
+									? 'on'
+									: 'off',
+						},
+					}
+				: {}
 			return flipped
-				? { ok: true, delivery: 'delivered_verified', retrySafety: 'unsafe' }
+				? { ok: true, delivery: 'delivered_verified', retrySafety: 'unsafe', ...readBack }
 				: {
 						ok: true,
+						...readBack,
 						delivery: 'delivered_unverified',
 						retrySafety: 'unsafe',
 						detail: 'The control took the action; its state did not read as changed.',

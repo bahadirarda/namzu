@@ -5415,6 +5415,93 @@ describe('input to a captured window', () => {
 		const seqs = helper.asked.filter((r) => r.cmd === 'seq')
 		expect(seqs.length).toBeGreaterThan(0)
 	})
+
+	const inputs = [
+		['a click', 'click', { type: 'mouse_click', at: { x: 200, y: 100 }, button: 'left' }],
+		[
+			'a drag',
+			'click',
+			{ type: 'mouse_drag', from: { x: 200, y: 100 }, to: { x: 500, y: 350 }, button: 'left' },
+		],
+		['a key', 'key', { type: 'key', keys: 'Return' }],
+		['text', 'type', { type: 'type_text', text: 'Hello' }],
+	] as const
+	const refusing = (cmd: string, code: string) => ({
+		[cmd]: () => {
+			throw Object.assign(new Error('The helper says why.'), { code })
+		},
+	})
+
+	it.each(
+		inputs.flatMap(([name, cmd, action]) =>
+			['timeout', 'helper_exited', 'op_timeout'].map((code) => [name, code, cmd, action] as const),
+		),
+	)('says %s may have been sent when its answer is lost (%s)', async (_, code, cmd, action) => {
+		const { surface, helper, shot } = await captured(refusing(cmd, code))
+		expect(await surface.executeWindow(shot.captureId, action)).toEqual({
+			delivery: 'delivered_unverified',
+			retrySafety: 'unsafe',
+			detail: 'The input may have been sent; look at the window before repeating it.',
+			interrupted: true,
+		})
+		// Asked for once, and never again.
+		expect(helper.asked.filter((r) => r.cmd === cmd)).toHaveLength(1)
+	})
+
+	it.each(inputs.filter(([, cmd]) => cmd !== 'key'))(
+		'tells %s refused for a password field as not sent',
+		async (_, cmd, action) => {
+			const { surface, helper, shot } = await captured(
+				refusing(cmd, cmd === 'type' ? 'input_not_sent' : 'password_field'),
+			)
+			expect(await surface.executeWindow(shot.captureId, action)).toEqual({
+				delivery: 'not_delivered',
+				retrySafety: 'safe',
+				detail: 'The helper says why.',
+			})
+			expect(helper.asked.filter((r) => r.cmd === cmd)).toHaveLength(1)
+		},
+	)
+
+	it.each(inputs.filter(([, cmd]) => cmd !== 'key'))(
+		'ends what was planned when %s went out only partway',
+		async (_, cmd, action) => {
+			const { surface, shot } = await captured(refusing(cmd, 'input_partial'))
+			expect(await surface.executeWindow(shot.captureId, action)).toEqual({
+				delivery: 'delivered_unverified',
+				retrySafety: 'unsafe',
+				detail: 'The helper says why.',
+				interrupted: true,
+			})
+		},
+	)
+
+	it('says how much went out when another app took the keyboard during the text', async () => {
+		const { surface, helper, shot } = await captured({
+			type: () => ({ done: false, stopped: 'partway', cause: 'target', typed: 3, total: 11 }),
+		})
+		const result = await surface.executeWindow(shot.captureId, {
+			type: 'type_text',
+			text: 'Hello there',
+		})
+		expect(result).toMatchObject({
+			delivery: 'delivered_unverified',
+			retrySafety: 'unsafe',
+			interrupted: true,
+		})
+		expect(result?.detail).toContain('3 of 11 characters went out.')
+		expect(helper.asked.filter((r) => r.cmd === 'type')).toHaveLength(1)
+	})
+
+	it('types nothing further when another app had the keyboard before the first character', async () => {
+		const { surface, helper, shot } = await captured({
+			type: () => ({ done: false, stopped: 'before', cause: 'target' }),
+		})
+		expect(
+			await surface.executeWindow(shot.captureId, { type: 'type_text', text: 'Hello' }),
+		).toMatchObject({ delivery: 'not_delivered', retrySafety: 'safe' })
+		expect(helper.asked.filter((r) => r.cmd === 'type')).toHaveLength(1)
+	})
 })
 
 function isOpenssl(command: string | undefined): boolean {

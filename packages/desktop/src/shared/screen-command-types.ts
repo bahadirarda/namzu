@@ -46,9 +46,11 @@ export const NATIVE_SCREEN_COMMANDS: ReadonlySet<string> = new Set([
 	'computer.wait',
 	/** Turns the drawn pointer. Answered, so a begun one does not end the session. */
 	'computer.angle',
-	/** Holds a button where the pointer is. The moves after it are its path, and release sends the
-	 * whole drag at once: no button is ever left down between commands. */
+	/** Holds a button where the pointer is. Each move after it drags, and release lifts it. The button
+	 * stays down between commands, and the engine lets it go on its own when anything ends the work. */
 	'computer.drag',
+	/** The model says its work is done. Held keys and buttons come up and the session goes on. */
+	'computer.stop',
 	/** Ends the session once the commands before it are answered, as the stop button would. */
 	'computer.hangup',
 ])

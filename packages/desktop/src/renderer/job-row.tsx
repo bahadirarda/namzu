@@ -34,7 +34,7 @@ export function jobStatusOf(job: JobView): { label: string; tone: string } {
 	}
 	if (job.status === 'killed') return { label: 'Stopped', tone: 'muted' }
 	if (job.status === 'exited') {
-		if (job.exitCode === 0) return { label: 'Done', tone: 'success' }
+		if (job.exitCode === 0 || job.exitNote) return { label: 'Done', tone: 'success' }
 		if (job.exitCode !== undefined) return { label: 'Failed', tone: 'error' }
 		return { label: 'Finished', tone: 'muted' }
 	}

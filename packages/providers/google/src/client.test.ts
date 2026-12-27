@@ -578,3 +578,20 @@ it.each([
 		}
 	}
 })
+
+describe('a key with its own address', () => {
+	it.each([
+		['https://own.example', 'https://own.example/v1beta/models?pageSize=1'],
+		['https://own.example/', 'https://own.example/v1beta/models?pageSize=1'],
+		['https://own.example/gemini/v1beta/', 'https://own.example/gemini/v1beta/models?pageSize=1'],
+		[undefined, 'https://generativelanguage.googleapis.com/v1beta/models?pageSize=1'],
+	])('sends a key with address %s to %s', async (baseURL, expected) => {
+		const fetch = vi.fn<typeof globalThis.fetch>(async () => response([]))
+		await new GoogleProvider({ apiKey: 'synthetic', baseURL, fetch }).probeCredential()
+		expect(fetch.mock.calls.map(([url]) => String(url))).toEqual([expected])
+	})
+
+	it('refuses an address it cannot read rather than sending the key to Google', () => {
+		expect(() => new GoogleProvider({ apiKey: 'synthetic', baseURL: 'not an address' })).toThrow()
+	})
+})

@@ -221,6 +221,11 @@ export class RuntimeClient extends EventEmitter {
 	supportsArchiveManagement(): boolean {
 		return this.archiveManagement
 	}
+	private archivedOnlyDelete = false
+	/** An older runtime cannot check the archive under its own lock. */
+	supportsArchivedOnlyDelete(): boolean {
+		return this.archivedOnlyDelete
+	}
 	private archivedConversations = false
 	supportsArchivedConversations(): boolean {
 		return this.archivedConversations
@@ -787,6 +792,7 @@ export class RuntimeClient extends EventEmitter {
 		this.conversationMove = offers('conversationMove')
 		this.archivedConversations = offers('archivedConversations')
 		this.archiveManagement = offers('archiveManagement')
+		this.archivedOnlyDelete = offers('archivedOnlyDelete')
 		this.terminals = offers('terminals')
 		this.providerSetup = offers('providerSetup')
 		this.customEndpoints = offers('customEndpoints')

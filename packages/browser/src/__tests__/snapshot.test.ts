@@ -240,7 +240,10 @@ describe('a native select', () => {
 		expect(out.split('\n')[0]).toBe('- combobox "Plan" [ref=e7]: Country 110')
 		expect(out).toContain('option "Country 110" [selected]')
 		expect(out.match(/- option /g)?.length).toBe(SELECT_OPTIONS_SHOWN)
-		expect(out).toContain(`(${120 - SELECT_OPTIONS_SHOWN} more options not listed`)
+		// A person reads this line too: it states the fact and gives no order.
+		expect(out.split('\n').at(-1)?.trim()).toBe(
+			`- (${120 - SELECT_OPTIONS_SHOWN} more options not listed)`,
+		)
 	})
 })
 

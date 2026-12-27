@@ -254,6 +254,12 @@ async function settleCancelledTurn(args: {
 	}
 }
 
+/**
+ * A provider that asks for a reply to start over after one of its calls ran is
+ * not followed: the request stays as it is, so the step is not made twice.
+ */
+const RESTART_AFTER_ACTION = 'The reply was restarted after one of its calls had already run.'
+
 /** What the wait for the next piece of a reply resolves with when the person wrote first. */
 const WRITTEN = Symbol('person wrote')
 
@@ -626,6 +632,8 @@ export async function* streamProviderTurn(
 	let wake: (() => void) | undefined
 	let waiting = false
 	const stopListening = whileQuiet?.onPendingEvents(() => wake?.())
+	// Left false only when the consumer closed the generator while it streamed.
+	let streamEnded = false
 
 	try {
 		for (let first = true; ; first = false) {
@@ -692,7 +700,13 @@ export async function* streamProviderTurn(
 					...(chunk.retry.waiting ? { waiting: chunk.retry.waiting } : {}),
 				})
 				yield* drainPending()
-				if (chunk.retry.restart) discardAttempt()
+				if (chunk.retry.restart) {
+					if (starts?.acted()) {
+						streamError = RESTART_AFTER_ACTION
+						break
+					}
+					discardAttempt()
+				}
 				waitingUntil = Date.now() + chunk.retry.delayMs
 				continue
 			}
@@ -722,7 +736,13 @@ export async function* streamProviderTurn(
 					...(chunk.fallback.restart ? { restart: true } : {}),
 				})
 				yield* drainPending()
-				if (chunk.fallback.restart) discardAttempt()
+				if (chunk.fallback.restart) {
+					if (starts?.acted()) {
+						streamError = RESTART_AFTER_ACTION
+						break
+					}
+					discardAttempt()
+				}
 				continue
 			}
 
@@ -752,6 +772,8 @@ export async function* streamProviderTurn(
 				heldLength = 0
 			}
 			if (!id && chunk.id) id = chunk.id
+			// A declined reply starts nothing more, and neither does what waits.
+			if (chunk.refusal || chunk.finishReason === 'content_filter') starts?.close()
 			if (chunk.replayState !== undefined) replayState = chunk.replayState
 			// A new text item means the one before it is whole.
 			const opening = chunk.delta.textPart
@@ -1091,13 +1113,26 @@ export async function* streamProviderTurn(
 						})
 						// The block is closed and its input read: the one point where a
 						// call that needs no question may start while the reply goes on.
-						if (starts) {
+						// Nothing starts from a reply already known to be declined.
+						const declined =
+							!!refusal ||
+							!!chunk.refusal ||
+							chunk.finishReason === 'content_filter' ||
+							reportedFinishReason === 'content_filter'
+						if (starts && !declined) {
 							// Its place among the calls, in the order they opened.
 							starts.offer({
 								index: [...toolBuckets.values()].indexOf(bucket),
 								id: bucket.id,
 								name: bucket.name,
-								arguments: bucket.argsBuf,
+								// As the finished reply writes them, so the two are one call.
+								arguments: JSON.stringify(parsed.value),
+								reply: {
+									content: text.text,
+									...(text.textParts ? { textParts: text.textParts } : {}),
+									reasoning: closedReasoning(),
+									replayState,
+								},
 							})
 						}
 						yield* drainPending()
@@ -1150,7 +1185,9 @@ export async function* streamProviderTurn(
 				break
 			}
 		}
+		streamEnded = true
 	} catch (err) {
+		streamEnded = true
 		// An abort tears the turn down: propagate it so the turn loop settles the
 		// run as cancelled rather than recording a normal (errored) turn. Any
 		// other stream error is captured into the synthesized response as before.
@@ -1188,7 +1225,8 @@ export async function* streamProviderTurn(
 	} finally {
 		if (onAbort) signal?.removeEventListener('abort', onAbort)
 		stopListening?.()
-		if (waiting) whileQuiet?.abandoned()
+		// A call that changes something does not go on for a consumer that left.
+		if (waiting || (!streamEnded && starts?.acted())) whileQuiet?.abandoned()
 		// Request cleanup on every exit, but never wait for a blocked provider's
 		// pending next(). An async generator queues return() behind that pull;
 		// awaiting it would undo the cancellation race above. Provider metering
@@ -1384,8 +1422,13 @@ export async function* streamProviderTurn(
 		streamCause !== undefined &&
 		classifyProviderError(streamCause).retryable
 	// Nor where the provider said not to use the reply: none of its calls runs.
+	// A reply declined after one of its calls already ran is one of those: what
+	// ran is kept, and nothing else of it is started by the way back.
+	const declinedAfterAction =
+		(refusal !== undefined || reportedFinishReason === 'content_filter') && starts?.acted() === true
 	const recoveredToolInputFromStreamError =
 		streamError !== undefined &&
+		!declinedAfterAction &&
 		!framingViolated &&
 		!isUnusableBilledReply(streamCause) &&
 		toolCalls.some(

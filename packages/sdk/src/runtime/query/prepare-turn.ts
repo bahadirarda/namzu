@@ -12,6 +12,7 @@ import {
 	type TurnBeginDraft,
 	readEverRecordedMessageIndex,
 	readFoldedHistory,
+	readUnsavedCallsNote,
 } from '../../manager/session/turn-recorder.js'
 import { resolveModelPricing } from '../../pricing/index.js'
 import { isCallerAbortError } from '../../provider/errors.js'
@@ -884,8 +885,15 @@ export async function prepareTurn(params: QueryParams): Promise<PreparedTurn> {
 					return entry.message
 				})
 			: projectRecordedHistory(history, historyIds)
+		// A process that died while a reply was arriving left calls that ran and no
+		// reply: this turn says so, ahead of what it adds. A resumed turn is told
+		// where its checkpoint is restored.
+		const unsaved = params.resumeFromCheckpoint
+			? undefined
+			: await readUnsavedCallsNote(storage.log)
 		const projectedInitialMessages = collapseProjectInstructionSnapshots([
 			...projectedHistory,
+			...(unsaved ? [unsaved] : []),
 			...(params.resumeFromCheckpoint || params.continuationMode
 				? resolvedInitialMessages
 				: projectStateBearingHistory(resolvedInitialMessages, {

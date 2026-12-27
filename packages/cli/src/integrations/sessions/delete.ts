@@ -15,6 +15,8 @@ export async function deleteConversationForGood(
 	options: {
 		/** Throws, in words for the person, while the conversation has background work. */
 		readonly assertJobsIdle: (id: SessionId) => void
+		/** Leave a conversation that is no longer archived. */
+		readonly onlyArchived?: boolean
 		/** Runs around the removal itself, once everything else has allowed it. */
 		readonly guard?: (remove: () => Promise<void>) => Promise<void>
 	},
@@ -36,6 +38,9 @@ export async function deleteConversationForGood(
 			)
 		options.assertJobsIdle(target)
 	}
-	const remove = () => deleteIdleConversation(s, id, assertIdle)
+	const remove = () =>
+		deleteIdleConversation(s, id, assertIdle, {
+			...(options.onlyArchived === true ? { onlyArchived: true } : {}),
+		})
 	await (options.guard ? options.guard(remove) : remove())
 }

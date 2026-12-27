@@ -130,12 +130,13 @@ export function pendingMessages(
 	const paused = queued.some((row) => row.paused)
 	const waited = waitingCommand(thread)
 	const command = waited ? shortCommand(waited, 48) : undefined
+	// Only what goes into the running reply waits for its command: a message for after the reply
+	// keeps saying so, and keeps the press that moves the command out of its way.
 	const behindCommand = (row: PendingRow): PendingRow =>
 		command && !row.paused && !row.recover && row.note !== UNCONFIRMED_NOTE
 			? {
 					...row,
-					note: `Waiting for ${command}`,
-					shows: true,
+					...(row.kind === 'steer' ? { note: `Waiting for ${command}`, shows: true as const } : {}),
 					...(thread.commandsMovable ? { movable: true as const } : {}),
 				}
 			: row

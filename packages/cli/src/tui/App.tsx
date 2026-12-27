@@ -117,6 +117,7 @@ import {
 	peerMailLabel,
 	peerMailMessage,
 } from '../integrations/peers/runtime.js'
+import { accountOnlyProviders, accountRemoved } from '../integrations/providers/account-detected.js'
 import { resetAdoptedClaudeSession } from '../integrations/providers/claude-session-pick.js'
 import { discoverProviders, findDetected } from '../integrations/providers/discover.js'
 import { wordsOf } from '../integrations/sessions/person-words.js'
@@ -991,7 +992,7 @@ import {
 	presetWritten,
 } from './preset-flow.js'
 import { type PresetSlot, presetProblem } from './presets.js'
-import { selectPrimaryProvider } from './provider-selection.js'
+import { preferencesToSave, selectPrimaryProvider, withoutAccounts } from './provider-selection.js'
 import {
 	queuedToolRow,
 	withQueuedRow,
@@ -2804,6 +2805,58 @@ function AppBody({
 	>('provider-and-model')
 	/** Active preferences, or the saved chain awaiting its missing credential. */
 	const savedPrefsRef = useRef<Preferences | null>(null)
+	// The providers with no usual sign-in that a named account serves, so their menus open too:
+	// the account the conversation is on, and those the saved choice names.
+	const [accountEntries, setAccountEntries] = useState<readonly DetectedProvider[]>([])
+	useEffect(() => {
+		let live = true
+		const file = readPreferences()
+		void accountOnlyProviders(detected, [
+			session?.account?.id,
+			...(savedPrefsRef.current?.providers ?? []).map((member) => member.account),
+			...(file.status === 'ok' ? file.prefs.providers : []).map((member) => member.account),
+		])
+			.then((next) => {
+				if (!live) return
+				setAccountEntries(next)
+				setUnsavedProviders(
+					new Set(
+						next
+							.filter(
+								(added) =>
+									file.status !== 'ok' ||
+									accountForProvider(file.prefs, added.entry.id) !== added.account,
+							)
+							.map((added) => added.entry.id),
+					),
+				)
+			})
+			.catch(() => undefined)
+		return () => {
+			live = false
+		}
+	}, [detected, session])
+	// A pick on an account the preferences file does not name cannot be saved as a default.
+	const [unsavedProviders, setUnsavedProviders] = useState<ReadonlySet<string>>(new Set<string>())
+	const menuDetected = useMemo(
+		() => [
+			...detected,
+			...accountEntries.filter(
+				(added) => !detected.some((item) => item.entry.id === added.entry.id),
+			),
+		],
+		[detected, accountEntries],
+	)
+	/** A pick from a provider only an account serves names that account. */
+	const onItsAccount = useCallback(
+		<T extends ProviderChoice>(choice: T): T => {
+			const account = menuDetected.find(
+				(item) => item.entry.id === choice.id && !detected.includes(item),
+			)?.account
+			return account === undefined ? choice : { ...choice, account }
+		},
+		[detected, menuDetected],
+	)
 	// `--provider`/`--model`/`--effort` apply to the first session this launch opens and then
 	// step aside, so a later `/model` or a re-login behaves as it always did.
 	const launchModelPendingRef = useRef(choosesModel(initialCtx.launchSettings))
@@ -3340,6 +3393,7 @@ function AppBody({
 					...(job.description !== undefined ? { description: job.description } : {}),
 					status: job.status === 'killed' ? 'killed' : 'exited',
 					...(job.exitCode !== undefined ? { exitCode: job.exitCode } : {}),
+					...(job.exitNote ? { exitNote: job.exitNote } : {}),
 					...(job.signal ? { signal: job.signal } : {}),
 					...(job.exitedAt !== undefined ? { runtimeMs: job.exitedAt - job.startedAt } : {}),
 				})
@@ -9832,7 +9886,22 @@ function AppBody({
 						})
 				// Construction and validation precede the saved change. There is no
 				// await between this atomic write and publishing the usable session.
-				if (persistSelection && !definition) writePreferences(prefs)
+				if (persistSelection && !definition) {
+					const file = readPreferences()
+					const saved = preferencesToSave(
+						prefs,
+						file.status === 'ok'
+							? withoutAccounts(file.prefs, prefs.providers[0]?.id ?? '', accountRemoved)
+							: null,
+					)
+					// One that was on this session's account and cannot start without it is no default
+					// to save: the file keeps the last.
+					if (
+						saved.providers[0]?.account === prefs.providers[0]?.account ||
+						credentialGap(saved, detectedNow) === null
+					)
+						writePreferences(saved)
+				}
 			} catch (error) {
 				try {
 					await s.close()
@@ -10457,7 +10526,9 @@ function AppBody({
 			const kept = [running, saved]
 				.map((prefs) => prefs && withoutAccount(prefs))
 				.find((prefs) => prefs && credentialGap(prefs, available) === null)
-			const chosen = kept ?? selectPrimaryProvider(saved ?? savedPrefsRef.current, { id: signedIn })
+			const previous = saved ?? savedPrefsRef.current
+			const chosen =
+				kept ?? selectPrimaryProvider(previous && withoutAccount(previous), { id: signedIn })
 			const pal = palDefinitionRef.current
 			const prefs = (pal?.model ? tuiPalPreferences(pal, chosen) : undefined) ?? chosen
 			const head = primaryProvider(prefs)
@@ -18236,7 +18307,7 @@ function AppBody({
 								model: pending.ownerSession.modelSummary,
 							}
 							await hydrateSession(
-								selectPrimaryProvider(savedPrefsRef.current, selection),
+								selectPrimaryProvider(savedPrefsRef.current, onItsAccount(selection)),
 								detected,
 								{
 									signal: pending.signal,
@@ -18419,7 +18490,7 @@ function AppBody({
 			try {
 				resolved = await resolveModelSelectionIntent(query, {
 					currentProvider,
-					detected,
+					detected: menuDetected,
 					describeModels: accountLists.describeModels,
 					signal: appLifetime.signal,
 				})
@@ -18473,6 +18544,9 @@ function AppBody({
 								providerId: selection.id,
 								modelSummary: selection.model,
 								speedTiersFor: session.speedTiersFor,
+								...(selection.id === session.providerId && session.otherHost !== undefined
+									? { otherHost: session.otherHost }
+									: {}),
 								readModelFacts: session.readModelFacts,
 							},
 							fastModeRef.current,
@@ -18513,7 +18587,7 @@ function AppBody({
 			accountLists,
 			appLifetime.signal,
 			currentProvider,
-			detected,
+			menuDetected,
 			pushMessage,
 			session,
 			askModelSwitchHooks,
@@ -18648,7 +18722,7 @@ function AppBody({
 				const lookupNoticeId = pushMessage('system', `Looking up ${query} in the model lists…`)
 				const resolved = await resolveModelSelectionIntent(query, {
 					currentProvider,
-					detected,
+					detected: menuDetected,
 					describeModels: accountLists.describeModels,
 					signal: pending.signal,
 				}).finally(() => {
@@ -18675,7 +18749,7 @@ function AppBody({
 				await persistenceTailRef.current
 				beforePublish()
 				await hydrateSession(
-					selectPrimaryProvider(savedPrefsRef.current, resolved.selection),
+					selectPrimaryProvider(savedPrefsRef.current, onItsAccount(resolved.selection)),
 					detected,
 					{
 						signal: pending.signal,
@@ -18728,6 +18802,8 @@ function AppBody({
 			appLifetime.signal,
 			pushMessage,
 			detected,
+			menuDetected,
+			onItsAccount,
 			hydrateSession,
 			wakeGoalDriver,
 		],
@@ -18737,7 +18813,7 @@ function AppBody({
 		void selectModelIntent(query)
 	}
 
-	const modelCompletionProvider = detected.find((item) => item.entry.id === currentProvider)
+	const modelCompletionProvider = menuDetected.find((item) => item.entry.id === currentProvider)
 	const loadModelArguments = useCallback(
 		async (signal: AbortSignal): Promise<readonly string[]> => {
 			if (!modelCompletionProvider) return []
@@ -18756,7 +18832,7 @@ function AppBody({
 	 * Another provider is one typed line away (`/model provider/model`).
 	 */
 	const openLiveModelPicker = useCallback(async (): Promise<void> => {
-		const entry = detected.find((item) => item.entry.id === currentProvider)
+		const entry = menuDetected.find((item) => item.entry.id === currentProvider)
 		if (!session?.hasProvider || !currentProvider || !entry) {
 			pushMessage('system', 'Choose a model with /model once a provider is connected.')
 			return
@@ -18804,7 +18880,7 @@ function AppBody({
 		accountLists,
 		appLifetime.signal,
 		currentProvider,
-		detected,
+		menuDetected,
 		hasUnsettledTurn,
 		pushMessage,
 		session,
@@ -24133,13 +24209,13 @@ function AppBody({
 			pushMessage('system', disposition)
 			// Supplying a credential changes the primary's access, not unrelated
 			// fallbacks, model pins, delegation or capability preferences.
-			const saved = savedPrefsRef.current
+			// A key typed now is what is meant, not an account the chain names for its provider.
+			const saved =
+				savedPrefsRef.current && withoutAccounts(savedPrefsRef.current, credential.entry.id)
 			const prefs: Preferences =
 				saved && primaryProvider(saved).id === credential.entry.id
 					? saved
-					: selectPrimaryProvider(saved, {
-							id: credential.entry.id as ProviderId,
-						})
+					: selectPrimaryProvider(saved, { id: credential.entry.id as ProviderId })
 			void (async () => {
 				const started = await hydrateFromPicker(prefs, next, signal)
 				if (!started) return
@@ -24194,10 +24270,17 @@ function AppBody({
 
 	const handlePickerSubmit = useCallback(
 		(selection: { provider: string; model?: string }, signal: AbortSignal) => {
-			const prefs = selectPrimaryProvider(savedPrefsRef.current, {
-				id: selection.provider as ProviderId,
-				...(selection.model !== undefined ? { model: selection.model } : {}),
-			})
+			// An account that has since been removed is nothing for a pick to keep.
+			const previous =
+				savedPrefsRef.current &&
+				withoutAccounts(savedPrefsRef.current, selection.provider, accountRemoved)
+			const prefs = selectPrimaryProvider(
+				previous,
+				onItsAccount({
+					id: selection.provider as ProviderId,
+					...(selection.model !== undefined ? { model: selection.model } : {}),
+				}),
+			)
 			setKeyEntryFor(null)
 			setPickerNotice(null)
 			// Keep a narrowed signed-in roster stable while construction is pending.
@@ -24211,7 +24294,7 @@ function AppBody({
 					'session',
 			})
 		},
-		[detected, hydrateFromPicker],
+		[detected, hydrateFromPicker, onItsAccount],
 	)
 
 	/**
@@ -26650,7 +26733,8 @@ function AppBody({
 						) : null
 					) : phase === 'picker' ? (
 						<Picker
-							detected={pickerDetected ?? detected}
+							detected={pickerDetected ?? menuDetected}
+							unsavedProviders={unsavedProviders}
 							describeModels={accountLists.describeForPicker}
 							readCachedListing={accountLists.readCachedListing}
 							currentProvider={currentProvider}

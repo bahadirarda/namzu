@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createMacScreenAreaReader } from '@namzu/computer-use'
+import { createMacScreenAreaReader, macAccessibilityName } from '@namzu/computer-use'
 import { panelActionWarning } from '@namzu/sdk'
 import {
 	BrowserWindow,
@@ -22,6 +22,7 @@ import {
 	SCREEN_TYPED_BYTES,
 	SCREEN_VOICE_HEALTH_STAGES,
 	type ScreenClickResult,
+	type ScreenInput,
 	type ScreenInputNotice,
 	type ScreenSet,
 	type ScreenVoiceHealthStage,
@@ -265,6 +266,8 @@ interface ControlOptions {
 	openVoiceSettings?(window: BrowserWindow | undefined): void
 	/** Whether the bar has work or a voice session under way, told when that changes. */
 	running?(active: boolean): void
+	/** The bar came on screen or left it; `shown` says which. */
+	shownChanged?(): void
 	/** The keys that stop from anywhere, as shown to the person, while they are registered. */
 	stopKeys?(): string | undefined
 }
@@ -530,6 +533,9 @@ interface Panel {
 export class ControlBar {
 	private panel?: Panel
 	private readonly ink = new ControlInk()
+	/** Rings, on the screen sent large, what the question on the bar is about. */
+	private readonly askingInk = new ControlInk(true)
+	private ringed?: ScreenVoice['asking']
 	/** What the live voice model writes on the screen. It stays until the model or the person clears it. */
 	private readonly board = new LiveBoards([
 		(change) => this.panel?.shared?.drawingChanged(change),
@@ -624,10 +630,14 @@ export class ControlBar {
 			const offer = replies.takeProposal(id, choice === 'allow')
 			const task = typeof offer === 'string' ? offer : offer?.task
 			if (task) {
-				if (isSharedLabelClick(task) && !p.sharedTaskTarget?.current())
+				if (isSharedLabelClick(task) && !p.sharedTaskTarget?.current()) {
+					replies.dropApproved()
 					throw new ExpectedHostAnswer(changedScreenTarget)
+				}
 				// The user selected this exact proposal. Tool review still applies.
 				const command = replies.takeApprovedCommand()
+				// A named press goes on only where what it was asked about is still there.
+				if (typeof offer === 'object' && 'still' in offer && !(await offer.still())) return
 				if (
 					!(await p.live?.reviewed(
 						task,
@@ -636,6 +646,7 @@ export class ControlBar {
 					))
 				)
 					throw new ExpectedHostAnswer('This request is no longer available.')
+				p.shared?.taskChanged()
 			}
 			return
 		})
@@ -691,7 +702,11 @@ export class ControlBar {
 				if (status?.status === 'ready') this.opened(p)
 				if (status?.status === 'ready' && !status.accessibility) {
 					this.needHelper(p)
-					throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.accessibility)
+					throw new ExpectedHostAnswer(
+						macAccessibilityName(process.getSystemVersion?.() ?? '') === 'Accessibility'
+							? BAR_VOICE_MESSAGES.accessibility
+							: BAR_VOICE_MESSAGES.deviceControl,
+					)
 				}
 				return prepare()
 			})
@@ -783,13 +798,29 @@ export class ControlBar {
 				throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.typedLimit)
 			const request = p.shared.type(text.trim())
 			if (!request) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
-			p.recap?.typing(request.eventId, request.text)
-			// The keys that typed this are not a use of the computer the model has to hear of. What the
-			// person does after them is.
-			p.person?.restart()
-			this.forgetWorkTitle(p)
-			p.session.retireResult()
-			return request
+			return this.typedRequest(p, request)
+		})
+		call('screen-voice-approve', (p, id) => {
+			if (
+				!p.shared?.signaled ||
+				!p.display?.selected ||
+				!p.sharedTaskTarget?.current() ||
+				typeof id !== 'string'
+			)
+				throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.screenUnavailable)
+			const request = p.shared.approve(id)
+			if (!request) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
+			return this.typedRequest(p, request)
+		})
+		on('screen-voice-blocked', (p, id, outcome) => {
+			if (
+				typeof id === 'string' &&
+				(outcome === 'dismissed' || outcome === 'sent' || outcome === 'unsent')
+			)
+				p.shared?.blockedAnswered(id, outcome)
+		})
+		on('screen-voice-unsent', (p, eventId) => {
+			if (typeof eventId === 'string') p.shared?.unsent(eventId)
 		})
 		call('screen-question-start', (p, sdp, text) => this.askScreen(p, sdp, text))
 		on('screen-question-event', (p, event) => {
@@ -924,6 +955,7 @@ export class ControlBar {
 				p.question ||
 				p.live?.working ||
 				p.shared?.unfinished ||
+				p.shared?.blocked ||
 				// Work the service still holds as under way is not done because the microphone is off, and
 				// neither is work a successor is still to take up.
 				(p.shared && p.remembering === p.shared && this.memory.open) ||
@@ -1114,7 +1146,7 @@ export class ControlBar {
 		const plan = p.plan
 		p.plan = undefined
 		if (voiced) this.options.history?.end()
-		const hadReply = !!plan?.replies.view || !!p.shared?.view
+		const hadReply = !!plan?.replies.view || !!p.shared?.view || !!p.shared?.blocked
 		p.voiceDiagnostics = undefined
 		p.live?.close()
 		p.live = undefined
@@ -1250,7 +1282,8 @@ export class ControlBar {
 			},
 			receive: (event) => {
 				this.followCleared()
-				const { answer, window, tasks } = memory.receive(event)
+				const { answer, window, tasks, moved } = memory.receive(event)
+				if (moved && p.shared === shared) shared.taskChanged()
 				if (window !== undefined) this.screenMark('screenWindowNew', { count: window })
 				if (!answer) return
 				if (answer.outcome === 'committed')
@@ -1803,6 +1836,11 @@ export class ControlBar {
 			taken: (eventId) => {
 				if (p.shared === shared) recap.taken(eventId)
 			},
+			workFinished: () => {
+				if (p.shared !== shared) return
+				recap.completed()
+				this.forgetWorkTitle(p)
+			},
 			warned: (text) => {
 				if (p.shared !== shared) return
 				p.warning = { id: randomUUID(), text }
@@ -1870,6 +1908,9 @@ export class ControlBar {
 									? new LiveInputNotSent('The person is typing.', 'typing')
 									: new LiveInputNotSent('The shared screen changed.', 'screen')
 							if (!liveScreen || !target || !open()) throw unsent()
+							// Only asked what is there, for a question: no pointer moves and nothing is noted.
+							if (input.kind === 'describe')
+								return this.options.operator.computerLiveInput(target.sessionId, liveScreen, input)
 							if (input.kind === 'hold') holdTarget = target
 							// The virtual pointer shows where a click or scroll goes, or where a drag starts, as
 							// The session's pointer stays in view while it works. The person's own pointer stays put.
@@ -1969,7 +2010,12 @@ export class ControlBar {
 									liveScreen,
 									input,
 								)
-								went(reply.status)
+								went(
+									reply.status,
+									reply.status === 'uncertain' && reply.cause === 'visual_stopped'
+										? reply.typed
+										: undefined,
+								)
 							} catch (error) {
 								if (p.shared === shared && pressedBy <= op) {
 									buttonAt = undefined
@@ -2114,7 +2160,7 @@ export class ControlBar {
 				const current = () => currentDraft(point, signal)
 				if (!this.options.prepareDraft || !current() || !point.current()) throw new Error()
 				// Only a live Full Access request may raise a visible editor. Never
-				// move a stamped insertion to a new focus or bypass draft review.
+				// move a stamped insertion to a new focus or write past the grant.
 				const focusedLive = !!stamp && !!focusAtPoint && shared.automaticActions
 				if (focusedLive && !canFocus(point, signal)) throw new Error()
 				const focusIfNeeded = stamp ? undefined : allowTerminalFocus(point, signal)
@@ -2587,6 +2633,7 @@ export class ControlBar {
 		return {
 			...state,
 			...(p.shared?.checking ? { checking: true as const } : {}),
+			...(p.shared?.blocked ? { blocked: p.shared.blocked } : {}),
 			...(state === session &&
 			!state.approval &&
 			!state.error &&
@@ -2689,7 +2736,43 @@ export class ControlBar {
 		}
 	}
 
+	/** The ring goes up with a question about a send, a delete or a payment and goes with it. Like every
+	 * drawing it takes no clicks and is left out of the pictures. */
+	private ringAsked(p: Panel) {
+		// A bar that is no longer the one on screen takes nothing off the one that is.
+		if (this.panel && this.panel !== p) return
+		const places = p.shared?.asking
+		if (places === this.ringed) return
+		this.ringed = places
+		this.askingInk.clear()
+		const display = p.display
+		const shown = places && display?.shownDisplay()
+		if (!display || !places || !shown) return
+		const marks = places.flatMap((place): ControlMark[] => {
+			const mark: ControlMark = {
+				kind: 'circle',
+				x: place.x,
+				y: place.y,
+				radius: 24,
+				color: 'cyan',
+			}
+			if ('screenId' in place) {
+				// A field already placed for the helper, in its pixels.
+				const at = display.pointerPoint(place)
+				const { x, y, width, height } = shown.bounds
+				return at
+					? [{ ...mark, x: ((at.x - x) * 1000) / width, y: ((at.y - y) * 1000) / height }]
+					: []
+			}
+			// A place with its pixels is already one on the screen sent large, as the click reads it.
+			const placed = place.pixel ? mark : largeMark(display, mark)
+			return placed ? [placed] : []
+		})
+		void this.askingInk.show(shown, marks, () => this.ringed === places)
+	}
+
 	private showState(p: Panel, state: ControlBarState) {
+		this.ringAsked(p)
 		// A card hides a voice reply without dropping it: it shows once the card is answered.
 		if (p.shared && (state.error || !p.sharedTaskTarget?.current())) p.shared.voiceNote = undefined
 		if (p.reply && p.session.state.result !== p.reply.result) {
@@ -2768,6 +2851,18 @@ export class ControlBar {
 		if (p.title === undefined) return
 		p.title = undefined
 		this.showState(p, p.session.state)
+	}
+
+	/** Typed words the live session is about to be sent, an approval among them. */
+	private typedRequest(p: Panel, request: ScreenInput): ScreenInput {
+		if (request.approval) p.recap?.approving(request.eventId, request.text)
+		else p.recap?.typing(request.eventId, request.text)
+		// The keys or the click that made this are not a use of the computer the model has to hear of.
+		// What the person does after them is.
+		p.person?.restart()
+		this.forgetWorkTitle(p)
+		p.session.retireResult()
+		return request
 	}
 
 	private needHelper(p: Panel) {
@@ -2876,6 +2971,20 @@ export class ControlBar {
 		// yet, and it must not start listening after a stop.
 		this.interruptVoice()
 		this.noteRun()
+	}
+
+	/** Whether the bar is on screen now. */
+	get shown(): boolean {
+		const p = this.panel
+		return !!(p?.visible && !p.window.isDestroyed() && p.window.isVisible())
+	}
+
+	/** Takes the bar off the screen. Its window's own hiding ends a voice that is on. */
+	hide() {
+		const p = this.panel
+		if (!p || p.window.isDestroyed()) return
+		p.visible = false
+		p.window.hide()
 	}
 
 	/** Keep one visible, protected surface. Hiding an active microphone would be misleading. */
@@ -3320,16 +3429,19 @@ export class ControlBar {
 			}
 			task.close()
 			this.cancelVoice(panel)
+			this.options.shownChanged?.()
 		})
 		win.on('show', () => {
 			panel.position.show()
 			this.opened(panel)
+			this.options.shownChanged?.()
 		})
 		win.on('hide', () => {
 			if (this.panel === panel) this.clearPresentation(panel)
 			panel.position.hide()
 			this.ink.clear()
 			if (this.panel === panel) this.interruptVoice()
+			this.options.shownChanged?.()
 		})
 		win.webContents.once('render-process-gone', ownerClosed)
 		win.webContents.on('will-navigate', (event) => event.preventDefault())

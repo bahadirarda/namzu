@@ -105,14 +105,15 @@ describe('judgeHelperAct', () => {
 			readBack: { observed: 'on' },
 		})
 	})
-	it('a toggle that did not change says so and is safe to send again', () => {
+	it('a toggle that did not change says so and is not safe to send again', () => {
 		const result = judgeHelperAct(
 			'toggle',
 			'Chat',
 			reply({ verified: false, after: { toggle: 'off' } }),
 		)
-		expect(result).toMatchObject({ delivery: 'delivered_unverified', retrySafety: 'safe' })
+		expect(result).toMatchObject({ delivery: 'delivered_unverified', retrySafety: 'unsafe' })
 		expect(result.detail).toMatch(/nothing changed \(state: off\)/)
+		expect(result.detail).toMatch(/look before pressing again/)
 	})
 	it('no read-back stays unverified and unsafe', () => {
 		expect(judgeHelperAct('select', 'Row', reply({}))).toMatchObject({

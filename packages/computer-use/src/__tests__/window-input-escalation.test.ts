@@ -1,8 +1,7 @@
 /**
- * A background input that provably had no effect is sent once more on the
- * screen, through the idle gate, the lease and the restore; one that changed
- * the window in a way that cannot be tied to it is never sent twice; and a
- * retry that cannot run says it is waiting for the person to be idle.
+ * No input is sent twice. A background input that the window does not show is
+ * reported as not known, never sent again on the screen, whatever the screen,
+ * the person or the permission says; the model looks and decides.
  * Fake driver, fake ladder, fake clock: nothing here reaches a desktop or waits.
  */
 import { describe, expect, it } from 'vitest'
@@ -10,9 +9,7 @@ import { CuaDriverAdapter } from '../adapters/cua-driver/adapter.js'
 import {
 	MIN_STILL_READS,
 	canBeJudgedByStillness,
-	escalationDetail,
 	judgeStillness,
-	shouldRetryOnScreen,
 } from '../adapters/cua-driver/escalation.js'
 import type { Observation } from '../adapters/cua-driver/observe.js'
 import {
@@ -114,41 +111,29 @@ const unverified = () => toolResult({ effect: 'unverifiable', route: 'synthetic_
 const modeOf = (call: ToolCall) => call.arguments.delivery_mode
 
 describe('an input that had no effect in the background', () => {
-	it('is sent once more on the screen, and the effect it has there is verified', async () => {
+	it('is sent once: not again on the screen, though the screen is free', async () => {
 		const { adapter, sent, monitor } = rig((call, page) => {
+			// A second send, on the screen, would show the text. There is none.
 			if (modeOf(call) === 'foreground') page.push({ role: 'Text', label: 'hi' })
 			return unverified()
 		})
 		const shot = await adapter.captureWindow('0x111')
 		const result = await adapter.executeWindow(shot.captureId, { type: 'type_text', text: 'hi' })
-		expect(result).toMatchObject({
-			delivery: 'delivered_verified',
-			readBack: { observed: 'hi' },
-		})
-		expect(result?.detail).toMatch(/first attempt, in the background, had no effect/)
-		expect(sent().map(modeOf)).toEqual([undefined, 'foreground'])
-		// One burst: gate, begin, end; the window and pointer put back.
-		expect(monitor.calls.filter((call) => call === 'begin')).toHaveLength(1)
-		expect(monitor.ends).toMatchObject([{ restore: true }])
+		expect(sent().map(modeOf)).toEqual([undefined])
+		expect(monitor.calls).not.toContain('begin')
+		expect(result).toMatchObject({ delivery: 'delivered_unverified', retrySafety: 'unsafe' })
+		expect(result?.readBack).toBeUndefined()
+		expect(result?.detail).toMatch(/did not change while it was watched/)
+		expect(result?.detail).toMatch(/look at the window before sending it again/)
 		await adapter.dispose()
 	})
 
-	it('is tried on the screen once and no more, and a second no-effect is final and says why', async () => {
+	it('sends a key combination once, as it does a click', async () => {
 		const { adapter, sent } = rig(() => unverified())
 		const shot = await adapter.captureWindow('0x111')
-		const result = await adapter.executeWindow(shot.captureId, { type: 'type_text', text: 'hi' })
-		expect(sent()).toHaveLength(2)
-		expect(result).toMatchObject({ delivery: 'delivered_unverified', retrySafety: 'safe' })
-		expect(result?.detail).toMatch(/still did not change/)
-		expect(result?.detail).toMatch(/click the field first/)
-		await adapter.dispose()
-	})
-
-	it('also retries a key combination, but never a click: its usual effects (focus, caret) are not in the controls', async () => {
-		const { adapter, sent } = rig(() => unverified())
-		const shot = await adapter.captureWindow('0x111')
-		await adapter.executeWindow(shot.captureId, { type: 'key', keys: 'ctrl+o' })
-		expect(sent()).toHaveLength(2)
+		const key = await adapter.executeWindow(shot.captureId, { type: 'key', keys: 'ctrl+o' })
+		expect(sent()).toHaveLength(1)
+		expect(key).toMatchObject({ delivery: 'delivered_unverified', retrySafety: 'unsafe' })
 		await adapter.dispose()
 		const click = rig(() => unverified())
 		const shot2 = await click.adapter.captureWindow('0x111')
@@ -162,31 +147,24 @@ describe('an input that had no effect in the background', () => {
 		await click.adapter.dispose()
 	})
 
-	it('waits for the person to be idle, in words, when the screen is in use: nothing more is sent', async () => {
+	it('neither waits for the person nor asks for the screen while it is in use', async () => {
 		const monitor = new FakeMonitor()
 		monitor.state_ = () => ({ ...baseState, userIdleMs: 0 })
-		const { adapter, sent, clock } = rig(() => unverified(), { monitor })
+		let asked = 0
+		const { adapter, sent } = rig(() => unverified(), {
+			monitor,
+			approve: async () => {
+				asked += 1
+				return 'deny'
+			},
+		})
 		const shot = await adapter.captureWindow('0x111')
 		const result = await adapter.executeWindow(shot.captureId, { type: 'type_text', text: 'hi' })
-		expect(result).toMatchObject({ delivery: 'not_delivered', retrySafety: 'safe' })
-		expect(result?.detail).toMatch(/^Waiting for you to be idle/)
-		expect(result?.detail).toMatch(/safe to send it again once the keyboard and mouse are still/)
-		// Only the background attempt reached the driver; the wait ran on the fake clock.
+		expect(result).toMatchObject({ delivery: 'delivered_unverified', retrySafety: 'unsafe' })
+		expect(result?.detail).not.toMatch(/Waiting for you to be idle/)
 		expect(sent()).toHaveLength(1)
-		expect(clock.sleeps.length).toBeGreaterThan(0)
-		await adapter.dispose()
-	})
-
-	it('names the blocker when the person refused the screen', async () => {
-		const monitor = new FakeMonitor()
-		monitor.state_ = () => ({ ...baseState, userIdleMs: 0 })
-		const { adapter, sent } = rig(() => unverified(), { monitor, approve: async () => 'deny' })
-		const shot = await adapter.captureWindow('0x111')
-		const result = await adapter.executeWindow(shot.captureId, { type: 'type_text', text: 'hi' })
-		expect(result).toMatchObject({ delivery: 'not_delivered', retrySafety: 'safe' })
-		expect(result?.detail).toMatch(/first attempt, in the background, had no effect/)
-		expect(result?.detail).toMatch(/did not allow/)
-		expect(sent()).toHaveLength(1)
+		expect(monitor.calls).not.toContain('begin')
+		expect(asked).toBe(0)
 		await adapter.dispose()
 	})
 })
@@ -405,7 +383,7 @@ describe('the retry decision', () => {
 	it('needs enough reads, something to read, and a window that did not move by itself', () => {
 		const base = { before: still, afters: [still, still], opened: false }
 		expect(MIN_STILL_READS).toBe(2)
-		expect(judgeStillness(base)).toMatchObject({ outcome: 'no_effect', retrySafety: 'safe' })
+		expect(judgeStillness(base)).toMatchObject({ outcome: 'no_effect', retrySafety: 'unsafe' })
 		expect(judgeStillness({ ...base, afters: [still] })).toBeUndefined()
 		expect(judgeStillness({ ...base, before: obs(), afters: [obs(), obs()] })).toBeUndefined()
 		expect(judgeStillness({ ...base, earlier: obs('Text\u0000clock 1') })).toBeUndefined()
@@ -434,22 +412,6 @@ describe('the retry decision', () => {
 		).toMatchObject({ outcome: 'no_effect' })
 	})
 
-	it('retries only a first background attempt that left no effect, with no mode asked for', () => {
-		const first = {
-			delivery: 'delivered_unverified',
-			retrySafety: 'safe',
-			outcome: 'no_effect',
-			onScreen: false,
-		} as const
-		const screen = { hasScreen: true, explicitMode: undefined }
-		expect(shouldRetryOnScreen(first, screen)).toBe(true)
-		expect(shouldRetryOnScreen(first, { ...screen, hasScreen: false })).toBe(false)
-		expect(shouldRetryOnScreen(first, { ...screen, explicitMode: 'background' })).toBe(false)
-		expect(shouldRetryOnScreen({ ...first, onScreen: true }, screen)).toBe(false)
-		expect(shouldRetryOnScreen({ ...first, outcome: 'unexplained' }, screen)).toBe(false)
-		expect(shouldRetryOnScreen({ ...first, retrySafety: 'unsafe' }, screen)).toBe(false)
-	})
-
 	it('judges only the inputs a read of the window can show the absence of', () => {
 		expect(canBeJudgedByStillness({ type: 'type_text' })).toBe(true)
 		expect(canBeJudgedByStillness({ type: 'key', keys: 'ctrl+o' })).toBe(true)
@@ -460,19 +422,6 @@ describe('the retry decision', () => {
 			expect(canBeJudgedByStillness({ type: 'key', keys })).toBe(false)
 		expect(canBeJudgedByStillness({ type: 'scroll' })).toBe(false)
 		expect(canBeJudgedByStillness({ type: 'mouse_click' })).toBe(false)
-	})
-
-	it('writes each ending in words', () => {
-		const second = { delivery: 'not_delivered', retrySafety: 'safe', onScreen: false } as const
-		expect(escalationDetail({ ...second, blocked: 'lease_busy' })).toMatch(
-			/^Waiting for you to be idle/,
-		)
-		expect(escalationDetail({ ...second, blocked: 'locked_desktop', detail: 'locked' })).toMatch(
-			/not possible, so nothing more was sent. locked/,
-		)
-		expect(escalationDetail({ ...second, onScreen: true, outcome: 'unexplained' })).toMatch(
-			/not safe to send it again/,
-		)
 	})
 })
 

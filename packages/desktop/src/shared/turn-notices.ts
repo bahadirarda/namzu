@@ -65,6 +65,8 @@ export type TurnNotice =
 	| { sessionId: string; kind: 'saving'; saving: SavingState }
 	/** Instructions or memory the model was given only part of, one line for each. */
 	| { sessionId: string; kind: 'context-cut'; lines: string[] }
+	/** Messages sent into the running reply that the model now has. */
+	| { sessionId: string; kind: 'input-delivered'; scopeId: string; inputIds: string[] }
 
 /** How many lines a notice keeps, and how long one may be. */
 const CUT_LINES = 20
@@ -86,6 +88,15 @@ export function readEngineTurnNotice(value: unknown): TurnNotice | undefined {
 			)
 			.slice(0, CUT_LINES)
 		return lines.length > 0 ? { sessionId, kind: 'context-cut', lines } : undefined
+	}
+	if (source.kind === 'input-delivered') {
+		const scopeId = name(source.scopeId)
+		const inputIds = (Array.isArray(source.inputIds) ? source.inputIds : []).flatMap(
+			(id) => name(id) ?? [],
+		)
+		return scopeId && inputIds.length > 0
+			? { sessionId, kind: 'input-delivered', scopeId, inputIds }
+			: undefined
 	}
 	if (source.kind === 'attempt') {
 		const turnId = name(source.turnId)

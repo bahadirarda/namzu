@@ -91,10 +91,11 @@ async function steer(w, text) {
 	await box(w).press("Enter");
 }
 async function hold(w, text) {
-	// Tab queues only once the message before it has reached the app; until then it moves on to the next
-	// control, so it is pressed when nothing is still on its way.
-	await expect(w.page.locator('[data-pending-kind="sending"]')).toHaveCount(0, { timeout: T });
 	await box(w).fill(text);
+	// Tab queues only once the app has answered for the message before it; until then it moves on to the
+	// next control. The box empties before that answer, so what says it came is the send button, which is
+	// offered for these words only then.
+	await expect(w.page.getByRole("button", { name: "Send to current reply" })).toBeEnabled({ timeout: T });
 	await box(w).press("Tab");
 	await expect(box(w)).toHaveValue("", { timeout: T });
 }
@@ -140,7 +141,8 @@ if (process.platform !== "win32") {
 		await expect(rows(w).first()).toContainText("Waiting for cat gate");
 		await hold(w, "ucuncu-mesaj");
 		await expect(rows(w)).toHaveCount(2);
-		await expect(rows(w).nth(1)).toContainText("Waiting for cat gate");
+		// It is for after the reply, not for the end of the command, and does not claim otherwise.
+		await expect(rows(w).nth(1)).not.toContainText("Waiting for cat gate");
 		// Behind a command that can be moved, sending now is offered as that. The message already going into
 		// the reply has nothing to press.
 		await expect(rows(w).nth(1).getByRole("button", { name: /^Run the command in the background and send now/ })).toBeVisible();

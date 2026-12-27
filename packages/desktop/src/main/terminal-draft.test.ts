@@ -226,7 +226,7 @@ describe('Dictation in focused editors', () => {
 		['prose', { boundary: 'empty', atEnd: false }, 'Selam', true],
 		['draft', { boundary: 'space', atEnd: false }, '  Selam İstanbul!  ', true],
 	] as const)(
-		'reviews a %s once in a drawn editor with %j, even with direct access',
+		'puts a %s once into a drawn editor with %j, with no card under direct access',
 		async (kind, edge, text, literal) => {
 			const { host, push, grant, voice } = setup()
 			const focusDraft = vi.fn(async () => ({ ...end, ...edge, pressed: true, review: true }))
@@ -241,17 +241,8 @@ describe('Dictation in focused editors', () => {
 				literal,
 				'Canvas',
 			)
-			const card = voice.view!.approval!
-			expect(card.title).toBe(
-				edge.atEnd
-					? 'Insert into Canvas without sending?'
-					: 'Insert at the caret in Canvas, before existing content or placeholder, without sending?',
-			)
-			expect(card.detail).toBe(JSON.stringify(text))
-			expect(grant.insert).not.toHaveBeenCalled()
-			voice.takeProposal(card.id, true)
-			voice.takeProposal(card.id, true)
-			await vi.advanceTimersByTimeAsync(1)
+			// Nothing is sent, deleted or paid, so nothing is asked.
+			expect(voice.view?.approval).toBeUndefined()
 			expect(focusDraft).toHaveBeenCalledOnce()
 			expect(grant.insert).toHaveBeenCalledOnce()
 			expect(host.dispatch).not.toHaveBeenCalled()
@@ -282,7 +273,28 @@ describe('Dictation in focused editors', () => {
 		expect(host.dispatch).not.toHaveBeenCalled()
 		voice.close()
 	})
-	it.each(['mid-word prose', 'no review path', 'refused', 'interrupted'])(
+	it('drops a drawn-editor draft when a reply comes while its field is still being checked', async () => {
+		const { host, push, grant, voice } = setup()
+		const focusDraft = vi.fn(async () => ({ ...end, pressed: false, review: true }))
+		Object.assign(host, { focusDraft })
+		let release!: () => void
+		host.prepareDraft.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					release = () => resolve(grant)
+				}),
+		)
+		push(1, { ...prose, app: 'Canvas' })
+		await vi.advanceTimersByTimeAsync(1)
+		expect(host.prepareDraft).toHaveBeenCalledOnce()
+		push(2, { kind: 'reply', text: 'OK' })
+		release()
+		await vi.advanceTimersByTimeAsync(1)
+		expect(grant.insert).not.toHaveBeenCalled()
+		expect(grant.close).toHaveBeenCalledOnce()
+		voice.close()
+	})
+	it.each(['mid-word prose', 'no review path', 'refused'])(
 		'never types into a drawn editor on %s',
 		async (reason) => {
 			const { host, push, grant, voice } = setup()
@@ -297,17 +309,9 @@ describe('Dictation in focused editors', () => {
 			if (reason === 'refused') host.prepareDraft.mockRejectedValueOnce(new Error('private input'))
 			push(1, { ...prose, app: 'Canvas' })
 			await vi.advanceTimersByTimeAsync(1)
-			const id = voice.view?.approval?.id
-			if (reason === 'interrupted') {
-				push(2, { kind: 'reply', text: 'OK' })
-				voice.takeProposal(id!, true)
-				await vi.advanceTimersByTimeAsync(1)
-				expect(grant.close).toHaveBeenCalledOnce()
-			} else {
-				expect(id).toBeUndefined()
-				expect(host.turnIssue).toHaveBeenCalledOnce()
-				expect(voice.view?.error ?? '').not.toContain('private input')
-			}
+			expect(voice.view?.approval).toBeUndefined()
+			expect(host.turnIssue).toHaveBeenCalledOnce()
+			expect(voice.view?.error ?? '').not.toContain('private input')
 			expect(grant.insert).not.toHaveBeenCalled()
 			expect(host.dispatch).not.toHaveBeenCalled()
 			voice.close()
@@ -524,7 +528,7 @@ describe('Terminal drafts in a live speech session', () => {
 		'denied',
 		'gap',
 		'cancel',
-		'interruption',
+		'new request',
 		'busy',
 		'stop',
 		'prompt',
@@ -549,8 +553,8 @@ describe('Terminal drafts in a live speech session', () => {
 			case 'cancel':
 				voice.close()
 				break
-			case 'interruption':
-				push(2, { kind: 'reply', text: 'Hi' })
+			case 'new request':
+				push(2, { kind: 'task', text: 'Open Mail.' })
 				break
 			case 'busy':
 				host.working.mockReturnValue(true)
@@ -565,6 +569,22 @@ describe('Terminal drafts in a live speech session', () => {
 		voice.takeProposal(saved, true)
 		await vi.advanceTimersByTimeAsync(10)
 		expect(grant.insert).not.toHaveBeenCalled()
+		expect(grant.close).toHaveBeenCalledOnce()
+		voice.close()
+	})
+	it('keeps the card past a reply, and writes once when it is allowed', async () => {
+		const { voice, grant, push } = setup()
+		push(1)
+		await vi.advanceTimersByTimeAsync(1)
+		const id = voice.view!.approval!.id
+		push(2, { kind: 'reply', text: 'Hi' })
+		await vi.advanceTimersByTimeAsync(1)
+		expect(voice.view?.approval?.id).toBe(id)
+		expect(grant.insert).not.toHaveBeenCalled()
+		voice.takeProposal(id, true)
+		voice.takeProposal(id, true)
+		await vi.advanceTimersByTimeAsync(1)
+		expect(grant.insert).toHaveBeenCalledOnce()
 		expect(grant.close).toHaveBeenCalledOnce()
 		voice.close()
 	})

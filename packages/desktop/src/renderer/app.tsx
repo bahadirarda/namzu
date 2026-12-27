@@ -139,7 +139,7 @@ import {
 	archiveNoticeText,
 	removeFromArchiveBatch,
 } from './archive-notice.js'
-import { deleteManyBody, deleteManyResult, deleteManyTitle } from './archived-delete.js'
+import { deleteEach, deleteManyBody, deleteManyResult, deleteManyTitle } from './archived-delete.js'
 import { applyCachedAttachmentPreviewEviction } from './attachment-preview-events.js'
 import { BackgroundRunsQuestion } from './background-runs-question.js'
 import { showTasksButton } from './background-tasks-model.js'
@@ -1474,17 +1474,34 @@ export function App({
 	const [mobile, setMobile] = useState(() => window.matchMedia('(max-width: 767px)').matches)
 	useEffect(() => {
 		const media = window.matchMedia('(max-width: 767px)')
+		// The browser may take the keyboard off a control the narrow layout has hidden before the app
+		// hears of the new width, so leaving a hidden control does not forget where the keyboard was.
+		let held = document.activeElement
+		const arrived = (event: FocusEvent) => {
+			held = event.target as Element
+		}
+		const left = (event: FocusEvent) => {
+			if (getComputedStyle(event.target as Element).visibility !== 'hidden') held = null
+		}
 		const update = () => {
 			setMobile(media.matches)
+			const focused = document.activeElement
+			const from = focused && focused !== document.body ? focused : held
 			if (!media.matches) setSideOpen(false)
-			// The docked sidebar is about to hide with the keyboard in it: its button takes over.
-			else if (document.activeElement?.closest('#namzu-sidebar'))
+			// The docked sidebar hides with the keyboard in it: its button takes over.
+			else if (from?.closest('#namzu-sidebar'))
 				document
 					.querySelector<HTMLButtonElement>('[data-sidebar-toggle]')
 					?.focus({ preventScroll: true })
 		}
+		document.addEventListener('focusin', arrived)
+		document.addEventListener('focusout', left)
 		media.addEventListener('change', update)
-		return () => media.removeEventListener('change', update)
+		return () => {
+			document.removeEventListener('focusin', arrived)
+			document.removeEventListener('focusout', left)
+			media.removeEventListener('change', update)
+		}
 	}, [])
 	const previousSideOpen = useRef(sideOpen)
 	useEffect(() => {
@@ -4745,6 +4762,10 @@ export function App({
 				}
 				return
 			}
+			if (event.kind === 'conversation-restored') {
+				unblockRestoredConversation(event.sessionId)
+				return
+			}
 			if (event.kind === 'conversation-updated') {
 				// Rename and pin come from any window; tabs, sidebar and recents read this one list.
 				upsertConversation(event.view)
@@ -5038,6 +5059,7 @@ export function App({
 		removeArchiveRow,
 		updateProject,
 		upsertConversation,
+		unblockRestoredConversation,
 		attached.reload,
 		api,
 		invalidateComputerInput,
@@ -14119,23 +14141,17 @@ export function App({
 								onConfirm={async () => {
 									if (!api.deleteConversation)
 										throw new Error('Deleting a conversation is unavailable.')
-									let deleted = 0
-									let failed = 0
-									// One that cannot be deleted must not stop the others. One restored
-									// meanwhile is not archived any more, and the host keeps it.
-									for (const row of deletingMany.rows) {
-										try {
-											await api.deleteConversation(row.id, { archivedOnly: true })
+									const { deleted, failed, restored } = await deleteEach(
+										deletingMany.rows,
+										async (row) => {
+											await api.deleteConversation?.(row.id, { archivedOnly: true })
 											withdrawFromArchiveNotice(row.id)
 											removeArchiveRow(row.id)
-											deleted += 1
-										} catch {
-											failed += 1
-										}
-									}
+										},
+									)
 									archived.refresh()
-									notify(deleteManyResult(deleted, failed), {
-										tone: failed ? 'warning' : 'success',
+									notify(deleteManyResult(deleted, failed, restored), {
+										tone: failed || restored.length ? 'warning' : 'success',
 									})
 								}}
 							/>

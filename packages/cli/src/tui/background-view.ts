@@ -129,7 +129,7 @@ export function rowMeta(row: BackgroundRow): RowMeta {
 	const { job } = row
 	if (job.status === 'running') return 'running'
 	if (job.status === 'killed') return 'stopped'
-	return job.exitCode === 0 ? 'done' : 'error'
+	return job.exitCode === 0 || job.exitNote ? 'done' : 'error'
 }
 
 export interface BackgroundCounts {

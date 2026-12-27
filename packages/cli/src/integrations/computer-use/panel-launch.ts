@@ -4,6 +4,7 @@ import { lstat, readdir, realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
+import { macAccessibilityName } from '@namzu/computer-use'
 import { type LLMProvider, type ToolDefinition, defineTool, mcpJsonSchemaToZod } from '@namzu/sdk'
 
 const run = promisify(execFile)
@@ -732,9 +733,13 @@ export async function panelLaunch(
 		appName: name,
 		provider,
 		appForReview: (input) => (isAction(input) ? name : undefined),
-		hostUnavailable: request.tr
-			? 'Namzu Computer Use hazır değil. Erişilebilirlik iznini kontrol et.'
-			: 'Namzu Computer Use is not ready. Check Accessibility access.',
+		// Read only when it is said: the name of the switch differs by macOS version.
+		get hostUnavailable() {
+			const name = macAccessibilityName()
+			return request.tr
+				? `Namzu Computer Use hazır değil. ${name === 'Accessibility' ? 'Erişilebilirlik' : name} iznini kontrol et.`
+				: `Namzu Computer Use is not ready. Check ${name} access.`
+		},
 		settledResult: () => done,
 		verifiedFrontmost: () => settledFrontmost && !signal.aborted,
 	}

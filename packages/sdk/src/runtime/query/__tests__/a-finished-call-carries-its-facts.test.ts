@@ -132,6 +132,7 @@ describe('a finished call', () => {
 			reason: 'needs_administrator',
 			subject: 'shell',
 			note: 'Denied by a pattern rule matching the args: sudo',
+			refusedBy: 'permissions',
 		})
 	})
 
@@ -142,6 +143,7 @@ describe('a finished call', () => {
 			reason: 'blocked',
 			subject: 'shell',
 			note: 'Denied by a pattern rule matching the args: rm -r',
+			refusedBy: 'permissions',
 		})
 	})
 

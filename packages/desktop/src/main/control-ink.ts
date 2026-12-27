@@ -181,6 +181,9 @@ function markSvg(mark: ControlMark, width: number, height: number): string {
 export class ControlInk {
 	private readonly overlays = new Map<number, Overlay>()
 
+	/** `stays` keeps a drawing until it is cleared; otherwise it goes after a few seconds. */
+	constructor(private readonly stays = false) {}
+
 	async show(
 		display: Display,
 		marks: readonly ControlMark[],
@@ -256,8 +259,10 @@ export class ControlInk {
 					clearTimeout(active.timer)
 					window.showInactive()
 					if (!window.isVisible() || this.overlays.get(display.id) !== active) return dismiss()
-					active.timer = setTimeout(dismiss, VISIBLE_MS)
-					active.timer.unref()
+					if (!this.stays) {
+						active.timer = setTimeout(dismiss, VISIBLE_MS)
+						active.timer.unref()
+					}
 					settle(true)
 				})
 				.catch(dismiss)
@@ -272,7 +277,9 @@ export class ControlInk {
 		for (const display of this.overlays.keys()) this.dismiss(display)
 	}
 
-	private onDisplayChange = (_event: unknown, display: Display): void => {
+	private onDisplayChange = (_event: unknown, display: Display, changed?: string[]): void => {
+		// A drawing that stays is not taken off because the Dock or the taskbar moved.
+		if (this.stays && changed?.every((metric) => metric === 'workArea')) return
 		this.dismiss(display.id)
 	}
 

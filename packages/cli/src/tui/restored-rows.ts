@@ -289,11 +289,14 @@ export function trailFromRecords(
 			}
 			case 'background_job_exited': {
 				const { jobId, status, exitCode, signal, events } = record
+				// Kept beside the log only; the log's own record of an end carries no note.
+				const { exitNote } = record as { exitNote?: unknown }
 				if (typeof jobId !== 'string' || (status !== 'exited' && status !== 'killed')) break
 				endedJobs.set(jobId, {
 					id: jobId,
 					status,
 					...(typeof exitCode === 'number' ? { exitCode } : {}),
+					...(typeof exitNote === 'string' ? { exitNote } : {}),
 					...(typeof signal === 'string' ? { signal: signal as NodeJS.Signals } : {}),
 					...(typeof events === 'number' ? { events } : {}),
 				})
@@ -577,7 +580,15 @@ export function createRestoredTurnWriter(
 		if (message.role === 'tool') results.set(message.toolCallId, message)
 	}
 	// A row that said its command runs in the background reads as it did once that ended.
-	const endedJobs = new Map([...endedJobsInMessages(messages), ...(trail.endedJobs ?? [])])
+	const endedJobs = endedJobsInMessages(messages)
+	// The record stands, keeping what only the message said about the same end.
+	for (const [id, job] of trail.endedJobs ?? []) {
+		const told = endedJobs.get(id)
+		endedJobs.set(
+			id,
+			told?.exitNote && told.exitCode === job.exitCode ? { ...job, exitNote: told.exitNote } : job,
+		)
+	}
 	const settled = (row: ToolRow): ToolRow => {
 		const job = row.shell?.jobId ? endedJobs.get(row.shell.jobId) : undefined
 		return job ? endedBackgroundRow(row as TranscriptMessage, job) : row

@@ -43,7 +43,11 @@ afterEach(() => {
 	vi.unstubAllEnvs()
 	removeTempDir(root)
 })
-function fixture(send: AgentSession['send'], overrides: Partial<AcpRuntimeDependencies> = {}) {
+function fixture(
+	send: AgentSession['send'],
+	overrides: Partial<AcpRuntimeDependencies> = {},
+	announce?: (method: string, params: unknown) => void,
+) {
 	const deps = {
 		probe: async () => ({
 			preferences: { version: 3, providers: [{ id: 'mock' }], subagents: { active: [] } },
@@ -69,6 +73,7 @@ function fixture(send: AgentSession['send'], overrides: Partial<AcpRuntimeDepend
 	const runtime = createCliAcpRuntime(
 		{ config: {}, formatter: { name: 'text', print() {}, info() {}, error() {} } },
 		deps,
+		announce ? { announce } : {},
 	)
 	const run = (sessionId: string, signal = new AbortController().signal) =>
 		runtime.gateway.prompt({
@@ -243,12 +248,19 @@ it('keeps pending receipts after cancellation, drains once, and refuses idle, fo
 	const starts = [deferred<SendOptions>(), deferred<SendOptions>()]
 	const releases = [deferred<void>(), deferred<void>()]
 	let run = 0
-	const owner = fixture(async function* (_messages, options) {
-		const index = run++
-		starts[index]?.resolve(options as SendOptions)
-		await releases[index]?.promise
-		yield { kind: 'done', stopReason: options?.signal?.aborted ? 'cancelled' : 'end_turn' }
-	})
+	const said: unknown[] = []
+	const owner = fixture(
+		async function* (_messages, options) {
+			const index = run++
+			starts[index]?.resolve(options as SendOptions)
+			await releases[index]?.promise
+			yield { kind: 'done', stopReason: options?.signal?.aborted ? 'cancelled' : 'end_turn' }
+		},
+		{},
+		(method, params) => {
+			if (method === 'namzu/session/turn-notice') said.push(params)
+		},
+	)
 	const id = generateSessionId()
 	const cancel = new AbortController()
 	const first = owner.run(id, cancel.signal)
@@ -272,6 +284,10 @@ it('keeps pending receipts after cancellation, drains once, and refuses idle, fo
 			},
 		])
 		expect(options.inboundMessages?.()).toEqual([])
+		// The app is told once, as the reply takes the message, and not for an empty read.
+		expect(said).toEqual([
+			{ sessionId: id, kind: 'input-delivered', scopeId: status.scopeId, inputIds: ['first'] },
+		])
 		await owner.runtime.liveInput?.(id, {
 			...input,
 			inputId: 'pending',

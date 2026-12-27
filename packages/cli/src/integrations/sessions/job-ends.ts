@@ -66,6 +66,7 @@ export function recordJobEnds(params: {
 			jobId: job.id,
 			status: job.status === 'killed' ? 'killed' : 'exited',
 			...(job.exitCode !== undefined ? { exitCode: job.exitCode } : {}),
+			...(job.exitNote ? { exitNote: job.exitNote } : {}),
 			...(job.signal ? { signal: job.signal } : {}),
 			...(events !== undefined ? { events } : {}),
 		})
@@ -140,8 +141,11 @@ export function copyJobEnds(
 	for (const copied of copyListeners) copied(sourceId, targetId)
 	const lines = withJobEnds(source, sourceId, records).flatMap((record) => {
 		if (record.type !== 'background_job_exited') return []
-		const { jobId, status, exitCode, signal, events } = record as unknown as Record<string, unknown>
-		return [JSON.stringify({ jobId, status, exitCode, signal, events })]
+		const { jobId, status, exitCode, exitNote, signal, events } = record as unknown as Record<
+			string,
+			unknown
+		>
+		return [JSON.stringify({ jobId, status, exitCode, exitNote, signal, events })]
 	})
 	if (lines.length === 0) return
 	try {

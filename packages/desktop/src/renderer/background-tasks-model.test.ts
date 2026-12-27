@@ -134,6 +134,9 @@ it('words a background command by its job', () => {
 		tone: 'err',
 	})
 	expect(backgroundNote(job({ id: 'a', status: 'killed' })).text).toBe('Stopped in background')
+	const nothing = job({ id: 'a', status: 'exited', exitCode: 1, exitNote: 'No matches found' })
+	expect(backgroundNote(nothing)).toEqual({ text: 'Finished in background', tone: 'dim' })
+	expect(taskCaption(nothing, 0)).not.toMatchObject({ words: 'Failed' })
 	expect(movedByLimitText(120_000)).toBe('Moved to the background after its time limit of 2m 0s')
 })
 

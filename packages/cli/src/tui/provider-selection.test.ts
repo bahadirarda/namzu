@@ -29,3 +29,43 @@ it('preserves delegation and fallback policy when a new credential changes the p
 	})
 	expect(previous).toEqual(original)
 })
+
+it('keeps the account a provider runs under when a model is picked', () => {
+	const previous: Preferences = {
+		version: 3,
+		providers: [{ id: 'anthropic', model: 'first', account: 'anthropic:work' }],
+		subagents: { active: [] },
+	}
+	const next = selectPrimaryProvider(previous, { id: 'anthropic', model: 'second' })
+	expect(next.providers).toEqual([{ id: 'anthropic', model: 'second', account: 'anthropic:work' }])
+})
+
+it('keeps a head on the usual sign-in there, whatever a fallback on its provider names', () => {
+	const previous: Preferences = {
+		version: 3,
+		providers: [
+			{ id: 'anthropic', model: 'first' },
+			{ id: 'anthropic', model: 'spare', account: 'anthropic:work' },
+		],
+		subagents: { active: [] },
+	}
+	const next = selectPrimaryProvider(previous, { id: 'anthropic', model: 'second' })
+	expect(next.providers).toEqual([{ id: 'anthropic', model: 'second' }, previous.providers[1]])
+})
+
+it('takes the account a fallback names when its provider was not the head', () => {
+	const previous: Preferences = {
+		version: 3,
+		providers: [
+			{ id: 'openai', model: 'first' },
+			{ id: 'anthropic', model: 'spare', account: 'anthropic:work' },
+		],
+		subagents: { active: [] },
+	}
+	const next = selectPrimaryProvider(previous, { id: 'anthropic', model: 'second' })
+	expect(next.providers[0]).toEqual({
+		id: 'anthropic',
+		model: 'second',
+		account: 'anthropic:work',
+	})
+})

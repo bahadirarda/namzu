@@ -106,57 +106,81 @@ fn amount(steps: i32) -> ScrollAmount {
     }
 }
 
-/// Makes the call the plan names. An error is the platform's own.
-pub fn perform(el: &El, plan: &Plan) -> windows::core::Result<()> {
+/// Why a plan was not carried out to the end. The error is the platform's own.
+pub enum Failure {
+    /// The control's pattern was not to be had: no call was made.
+    Unsent(windows::core::Error),
+    /// The call was made and returned this.
+    Called(windows::core::Error),
+}
+
+/// Makes the call the plan names.
+pub fn perform(el: &El, plan: &Plan) -> Result<(), Failure> {
+    use Failure::{Called, Unsent};
     unsafe {
         match plan {
             Plan::Invoke => {
-                el.0.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)?
+                el.0.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+                    .map_err(Unsent)?
                     .Invoke()
+                    .map_err(Called)
             }
             Plan::SetValue(text) => {
-                el.0.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)?
+                el.0.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                    .map_err(Unsent)?
                     .SetValue(&BSTR::from(text.as_str()))
+                    .map_err(Called)
             }
             Plan::Toggle => {
-                el.0.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)?
+                el.0.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
+                    .map_err(Unsent)?
                     .Toggle()
+                    .map_err(Called)
             }
             Plan::Expand => {
                 el.0.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(
                     UIA_ExpandCollapsePatternId,
-                )?
+                )
+                .map_err(Unsent)?
                 .Expand()
+                .map_err(Called)
             }
             Plan::Collapse => {
                 el.0.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(
                     UIA_ExpandCollapsePatternId,
-                )?
+                )
+                .map_err(Unsent)?
                 .Collapse()
+                .map_err(Called)
             }
             Plan::Select => {
                 el.0.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
                     UIA_SelectionItemPatternId,
-                )?
+                )
+                .map_err(Unsent)?
                 .Select()
+                .map_err(Called)
             }
             Plan::ScrollIntoView => {
-                el.0.GetCurrentPatternAs::<IUIAutomationScrollItemPattern>(UIA_ScrollItemPatternId)?
+                el.0.GetCurrentPatternAs::<IUIAutomationScrollItemPattern>(UIA_ScrollItemPatternId)
+                    .map_err(Unsent)?
                     .ScrollIntoView()
+                    .map_err(Called)
             }
             Plan::Scroll { dx, dy } => {
                 let pattern =
-                    el.0.GetCurrentPatternAs::<IUIAutomationScrollPattern>(UIA_ScrollPatternId)?;
+                    el.0.GetCurrentPatternAs::<IUIAutomationScrollPattern>(UIA_ScrollPatternId)
+                        .map_err(Unsent)?;
                 // One small step at a time, the way a wheel notch is one step.
                 let (mut h, mut v) = (*dx, *dy);
                 while h != 0 || v != 0 {
-                    pattern.Scroll(amount(h), amount(v))?;
+                    pattern.Scroll(amount(h), amount(v)).map_err(Called)?;
                     h -= h.signum();
                     v -= v.signum();
                 }
                 Ok(())
             }
-            Plan::Focus => el.0.SetFocus(),
+            Plan::Focus => el.0.SetFocus().map_err(Called),
         }
     }
 }

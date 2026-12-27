@@ -107,7 +107,7 @@ export function actionsOf(node: AtspiNodeRecord): UiElementAction[] {
 	return [...new Set(out)]
 }
 
-export function statesOf(node: AtspiNodeRecord): string[] {
+export function statesOf(node: AtspiNodeRecord, offStates = false): string[] {
 	const out: string[] = []
 	if (
 		node.states.length > 0 &&
@@ -117,9 +117,19 @@ export function statesOf(node: AtspiNodeRecord): string[] {
 		out.push('disabled')
 	if (node.states.includes('focused')) out.push('focused')
 	if (node.states.includes('selected')) out.push('selected')
-	if (node.states.includes('checked') || node.states.includes('pressed')) out.push('checked')
+	if (node.states.includes('indeterminate')) out.push('mixed')
+	else if (node.states.includes('checked') || node.states.includes('pressed')) out.push('checked')
+	// A control that reports no states at all says nothing about being off.
+	else if (
+		offStates &&
+		node.states.length > 0 &&
+		(TOGGLE_ROLES.test(roleName(node.role)) || TOGGLE_ROLES.test(node.role))
+	)
+		out.push('unchecked')
 	if (node.states.includes('expanded')) out.push('expanded')
 	if (node.states.includes('collapsed')) out.push('collapsed')
+	// The system says what the field is: its role, whatever the field is named.
+	if (roleName(node.role) === 'PasswordText') out.push('secure')
 	return out
 }
 
@@ -145,6 +155,8 @@ export interface BuildOptions {
 	readonly query?: string
 	/** Only controls of these roles (comma separated, case-insensitive), with the elements above them. */
 	readonly role?: string
+	/** Say of a switch that is off that it is `unchecked`. */
+	readonly offStates?: boolean
 }
 
 /**
@@ -204,7 +216,7 @@ export function buildTree(root: AtspiNodeRecord, options: BuildOptions): BuiltTr
 			})
 		}
 		const bounds = rectOf(node.bounds)
-		const states = statesOf(node)
+		const states = statesOf(node, options.offStates === true)
 		return [
 			{
 				ref: actions.length > 0 || node.hidden > 0 ? ref : '',

@@ -33,3 +33,6 @@ export const UNANSWERED_REFUSALS: readonly string[] = [
 	NOT_THIS_QUESTION,
 	APPROVAL_NOT_COMPLETED,
 ]
+
+/** What a call of a reply is told when the turn was stopped before it started. */
+export const STOPPED_BEFORE_START = 'Not run: the turn was stopped before this call started.'

@@ -486,11 +486,20 @@ it.each([
 				for (const { options } of sent) {
 					expect(options.onlyTools).toEqual(['computer_use', 'computer_task'])
 					expect(options.permissionMode).toBe('prompt')
+					// The live voice's own commands, which alone may press a click named in words.
+					expect(options.voiceCommand).toBe(true)
+					expect(options.computerOnDemand).toBeUndefined()
 				}
 			}
 			if (mode === 'no screen') {
 				await prompt(sessionId, undefined, 'What is two plus two?')
-				expect(sent[1]?.options.onlyTools).toEqual([])
+				// A typed request the words say nothing about is offered the computer all the same.
+				expect(sent[1]?.options).toMatchObject({
+					onlyTools: ['computer_use', 'computer_task'],
+					computerOnDemand: true,
+					permissionMode: 'prompt',
+				})
+				for (const { options } of sent) expect(options.voiceCommand).toBeUndefined()
 			}
 			if (defer) {
 				expect(sent[0]?.options.onlyTools).toEqual(['computer_use', 'computer_task'])
@@ -1112,9 +1121,18 @@ it('routes an identified app lookup intact and keeps the next question conversat
 			permissionMode: 'prompt',
 		})
 		await prompt(id, undefined, 'How do I find someone?')
-		expect(sent[1]?.options.onlyTools).toEqual([])
+		expect(sent[1]?.options).toMatchObject({
+			onlyTools: ['computer_use', 'computer_task'],
+			computerOnDemand: true,
+		})
 		await prompt(id, undefined, 'Search for "Ada Lovelace" in the Work Chat app.')
 		expect(sent[2]?.options.onlyTools).toEqual(['computer_use', 'computer_task'])
+		// Only the request the words say nothing about waits for its first call to ready the helper.
+		expect([sent[0], sent[2]].map((turn) => turn?.options.computerOnDemand)).toEqual([
+			undefined,
+			undefined,
+		])
+		for (const { options } of sent) expect(options.voiceCommand).toBeUndefined()
 		expect(lookup).toHaveBeenCalledTimes(2)
 	} finally {
 		lookup.mockRestore()
@@ -1275,14 +1293,21 @@ it.each([false, true])(
 				signal,
 			)
 			expect(send).toHaveBeenCalledTimes(3)
+			// Every typed request gets both tools; the one the words say nothing about waits
+			// for its first call to ready the helper.
+			const typed = { permissionMode: 'prompt', onlyTools: ['computer_use', 'computer_task'] }
 			expect(send.mock.calls.map(([, options]) => options)).toMatchObject([
-				{
-					permissionMode: 'prompt',
-					onlyTools: ['computer_use', 'computer_task'],
-				},
-				{ permissionMode: 'prompt', onlyTools: [] },
-				{ permissionMode: 'prompt', onlyTools: ['computer_use'] },
+				typed,
+				{ ...typed, computerOnDemand: true },
+				typed,
 			])
+			const sentOptions = send.mock.calls.map(([, options]) => options as Record<string, unknown>)
+			expect(sentOptions.map((options) => options.computerOnDemand)).toEqual([
+				undefined,
+				true,
+				undefined,
+			])
+			for (const options of sentOptions) expect(options).not.toHaveProperty('voiceCommand')
 			await expect(runtime.setPermissionMode?.(sessionId, 'auto')).rejects.toThrow(/permission/)
 			await expect(control({ sessionId, action: 'close', fullAccess: true })).rejects.toThrow(
 				/access/,

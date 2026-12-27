@@ -109,6 +109,21 @@ it('leaves a card open that no mode settles, such as a rule that asks', async ()
 	expect(() => owner.respondPermission(session.id, review.id, { outcome: 'approve' })).not.toThrow()
 })
 
+it('leaves a card about a send, a deletion or a payment for the person', async () => {
+	const { owner, session, review, modeRequests } = await working({
+		FIXTURE_LIVE_MODE: '1',
+		FIXTURE_COMPUTER_CALLS: JSON.stringify([
+			{ computer: { app: 'Notepad', consequence: 'presses Delete' } },
+		]),
+	})
+
+	await owner.saveDraftSettings(session.id, { options: { permissionMode: 'bypass' } })
+
+	expect(modeRequests()).toHaveLength(1)
+	// Still pending: the switch neither approved nor refused it.
+	expect(() => owner.respondPermission(session.id, review.id, { outcome: 'reject' })).not.toThrow()
+})
+
 it('does not show a mode the engine refused, and says why', async () => {
 	const { owner, session, review } = await working({
 		FIXTURE_LIVE_MODE: '1',

@@ -18,7 +18,11 @@ import { serializeState as serializeWorkingState } from '../../compaction/serial
 import { restoreWorkingState, snapshotWorkingState } from '../../compaction/wire.js'
 import { type CompactionConfig, CompactionConfigSchema } from '../../config/runtime.js'
 import { childSessionLog } from '../../manager/agent/child-session.js'
-import { type TurnRecorder, recordedTurnStart } from '../../manager/session/turn-recorder.js'
+import {
+	type TurnRecorder,
+	readUnsavedCallsNote,
+	recordedTurnStart,
+} from '../../manager/session/turn-recorder.js'
 import { boundHookContext, frameOperatorHookContext } from '../../plugin/hook-context.js'
 import { PromptContributionRegistry } from '../../prompt/contributions.js'
 import { modelReadsImages, resolveProviderCapabilities } from '../../provider/capabilities.js'
@@ -67,6 +71,7 @@ import type { InputGuardrailSpec, OutputGuardrailSpec } from '../../types/guardr
 import {
 	type HITLResumeDecision,
 	type ResumeHandler,
+	type ToolCallSummary,
 	autoApproveHandler,
 } from '../../types/hitl/index.js'
 import type { CheckpointId, MessageId, SessionId, TenantId } from '../../types/ids/index.js'
@@ -170,6 +175,7 @@ import {
 	interruptedToolCalls,
 	planCrashResume,
 	planPendingResume,
+	readUnreviewedCalls,
 	recoverCompletedCalls,
 	supersededByRecovery,
 } from './resume-pending.js'
@@ -412,13 +418,24 @@ export interface QueryParams {
 	/** Max concurrently-executing concurrency-safe tools in one batch. */
 	maxToolConcurrency?: number
 	/**
-	 * Start read-only tool calls that need no question while the model's reply is
-	 * still streaming, so a reply of several reads does not wait for its last
-	 * word before the first read begins. Results reach the model in the order
-	 * the calls were written, exactly as when nothing starts early. Default
-	 * `true`; `false` runs every call after the reply ends.
+	 * Start tool calls that need no question while the model's reply is still
+	 * streaming, so the first step does not wait for the reply's last word.
+	 *
+	 * A call starts when its arguments are complete and every call before it in
+	 * the reply has started. One that may not run beside another runs after the
+	 * calls before it, in the order written, and results reach the model in
+	 * that order. A call that needs a question waits, with everything after it,
+	 * for the reply to end. Plain reads need a rule's `allow`; any other call
+	 * also starts when {@link approvesUnasked} says the handler runs it unasked.
+	 *
+	 * A reply that then breaks, is stopped or is declined does not undo what
+	 * ran: the calls and their results are saved in the conversation.
+	 *
+	 * Default `true`. `'read-only'` starts only plain reads that a rule allows,
+	 * which is what `true` meant before; `false` runs every call after the reply
+	 * ends.
 	 */
-	streamingToolStart?: boolean
+	streamingToolStart?: boolean | 'read-only'
 	/** Per-turn cumulative tool attempt limit, including nested calls and retries. Unset is unlimited. Re-supply on resume; durable reservations are never refunded. */
 	maxToolCalls?: number
 	/**
@@ -1050,6 +1067,19 @@ export interface QueryParams {
 	 * Absent, both shortcuts apply as they always have.
 	 */
 	reviewAllowedCalls?: () => boolean
+
+	/**
+	 * Whether `resumeHandler` would approve this call as it stands, without
+	 * asking anyone and without any check of its own. Asked while the reply
+	 * streams, for a call the authorization rules left to review: `true` lets
+	 * it start before the reply ends (see {@link streamingToolStart}), and it
+	 * is then not put to the handler. Not asked for a call a rule was written
+	 * to ask about, for a tool that always needs approval, or when a
+	 * `permission_request` hook is registered.
+	 *
+	 * Absent, only calls a rule allows start early.
+	 */
+	approvesUnasked?: (call: ToolCallSummary) => boolean
 
 	/**
 	 * Ask about one call at a time while the batch runs, instead of reviewing the
@@ -2252,6 +2282,7 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 			toolGrants: new ToolGrantSet(),
 			skillGrants,
 			...(params.reviewAllowedCalls ? { reviewAllowedCalls: params.reviewAllowedCalls } : {}),
+			...(params.approvesUnasked ? { approvesUnasked: params.approvesUnasked } : {}),
 			reviewMode: () => approvalPolicy.current.name,
 			...(params.perCallReview ? { perCallReview: params.perCallReview } : {}),
 			// Turn-scoped for the same reason. A repeat count carried into a later
@@ -2786,6 +2817,14 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 					if (!pendingResume && recoveredResults.size > 0) {
 						pendingResume = planCrashResume(projectedCheckpoint, recoveredResults, ctx.log)
 					}
+					if (pendingResume) {
+						const unreviewed = await readUnreviewedCalls(
+							ctx.storage.log,
+							ctx.turnId,
+							pendingResume.response.message.toolCalls ?? [],
+						)
+						if (unreviewed.size > 0) pendingResume = { ...pendingResume, unreviewed }
+					}
 
 					// An incomplete turn with a durable owner is NOT abandoned. A
 					// pending decision or crash-resume plan re-appends that exact
@@ -2869,9 +2908,12 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 						}
 						pushRestored(msg, checkpoint.messageIds)
 					}
-					if (!pendingResume)
+					if (!pendingResume) {
 						for (const { message, messageId } of ctx.recorder.trailingTurnContext())
 							ctx.recorder.pushMessage(message, { messageId, restored: true })
+						const unsaved = await readUnsavedCallsNote(ctx.storage.log)
+						if (unsaved) ctx.recorder.pushMessage(unsaved)
+					}
 
 					// The parked batch's own assistant message is out of the context
 					// until it is applied below: the log is not re-based without it,

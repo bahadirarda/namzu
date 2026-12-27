@@ -1,11 +1,15 @@
 /**
- * Fetch Python when this computer has none: download the pinned archive into a staging folder,
- * check its size and SHA-256, unpack it, check the unpacked folder, and rename it to
+ * Fetch Python when this computer has none: download the pinned archive, check its size and
+ * SHA-256, unpack it into a staging folder, check the unpacked folder, and rename it to
  * `~/.namzu/runtimes/python/<version>`, where the engine already looks; when a runtime of another
  * platform is there (an x64 process on an arm64 computer), to `python/<platform>-<arch>/<version>`
  * beside it. One process installs at a time; a lock left by a process that was killed is taken
  * over. Nothing is asked, nothing is added to the system, and a failed install leaves no runtime
  * behind.
+ *
+ * The download outlives the process that started it: what has arrived stays in one file named for
+ * the archive's SHA-256, and the next attempt asks for the rest. So commands that end before the
+ * download does still finish it between them.
  */
 
 import { createHash, randomBytes } from 'node:crypto'
@@ -194,10 +198,95 @@ function stateWriter(
 	}
 }
 
+/** Where the archive is kept while it arrives: one file per platform, named for its contents. */
+function partialName(target: string, asset: PythonAsset): string {
+	return `python-download.${target}.${asset.sha256.slice(0, 12)}.partial`
+}
+
+/** The files in which this platform's archives are kept. */
+async function partialsOf(
+	runtimes: string,
+	target: string,
+	files: PythonInstallFiles,
+): Promise<string[]> {
+	const names = await files.readdir(runtimes).catch(() => [])
+	return names
+		.map(String)
+		.filter((name) => name.startsWith(`python-download.${target}.`) && name.endsWith('.partial'))
+}
+
+/** Remove what was kept of this platform's archives, but for `keep`: nothing resumes them now. */
+async function removePartials(
+	runtimes: string,
+	target: string,
+	files: PythonInstallFiles,
+	keep?: string,
+): Promise<void> {
+	for (const name of await partialsOf(runtimes, target, files)) {
+		if (name === keep) continue
+		await files.rm(join(runtimes, name), { force: true }).catch(() => undefined)
+	}
+}
+
+/** The server's answer does not continue what is kept. */
+class CannotResume extends Error {
+	override readonly name = 'CannotResume'
+}
+
+/** How much of the archive is kept from before. Anything but a plain, short enough file is removed. */
+async function keptBytes(
+	partial: string,
+	asset: PythonAsset,
+	files: PythonInstallFiles,
+): Promise<number> {
+	const found = await files.lstat(partial).catch((error: NodeJS.ErrnoException) => {
+		if (error.code === 'ENOENT') return undefined
+		throw error
+	})
+	if (!found) return 0
+	if (found.isFile() && found.size <= asset.bytes) return found.size
+	await files.rm(partial, { recursive: true, force: true })
+	return 0
+}
+
+/**
+ * Leave the whole archive, checked, at `partial`. What is kept there from an earlier attempt is
+ * continued from where it ends; where it cannot be, a whole answer replaces it. It is removed when
+ * it does not check.
+ */
 async function download(
 	url: string,
 	asset: PythonAsset,
-	target: string,
+	partial: string,
+	options: EnsurePythonOptions,
+	files: PythonInstallFiles,
+	onPercent: (percent: number) => void,
+): Promise<void> {
+	const kept = await keptBytes(partial, asset, files)
+	const hash = createHash('sha256')
+	if (kept > 0) for await (const chunk of files.read(partial)) hash.update(chunk)
+	if (kept === asset.bytes) {
+		onPercent(100)
+		if (hash.digest('hex') === asset.sha256) return
+		await files.rm(partial, { force: true })
+		return download(url, asset, partial, options, files, onPercent)
+	}
+	try {
+		await fetchRest(url, asset, partial, kept, hash, options, files, onPercent)
+	} catch (error) {
+		if (!(error instanceof CannotResume)) throw error
+		// Asked again from the start, which cannot end up here a second time. What is kept stays
+		// until a whole answer takes its place: a refusal that passes costs nothing that arrived.
+		await fetchRest(url, asset, partial, 0, createHash('sha256'), options, files, onPercent)
+	}
+}
+
+async function fetchRest(
+	url: string,
+	asset: PythonAsset,
+	partial: string,
+	kept: number,
+	keptHash: ReturnType<typeof createHash>,
 	options: EnsurePythonOptions,
 	files: PythonInstallFiles,
 	onPercent: (percent: number) => void,
@@ -214,16 +303,20 @@ async function download(
 		const response = await (options.fetch ?? fetch)(url, {
 			redirect: 'follow',
 			signal: controller.signal,
+			...(kept > 0 ? { headers: { Range: `bytes=${kept}-` } } : {}),
 		})
+		if (kept > 0 && !continues(response, kept)) throw new CannotResume()
 		if (!response.ok || !response.body) throw new InstallFailure('network')
-		const hash = createHash('sha256')
-		let received = 0
-		const handle = await files.open(target, 'w')
+		// A whole answer to a request for the rest starts the file over.
+		const resumed = kept > 0 && response.status === 206
+		const hash = resumed ? keptHash : createHash('sha256')
+		let received = resumed ? kept : 0
+		const handle = await files.open(partial, resumed ? 'a' : 'w')
 		try {
 			for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
 				beat()
 				received += chunk.byteLength
-				if (received > asset.bytes) throw new InstallFailure('checksum')
+				if (received > asset.bytes) break
 				hash.update(chunk)
 				await handle.writeFile(chunk)
 				onPercent(Math.floor((received / asset.bytes) * 100))
@@ -231,13 +324,29 @@ async function download(
 		} finally {
 			await handle.close()
 		}
-		if (received < asset.bytes) throw new InstallFailure('network')
-		if (hash.digest('hex') !== asset.sha256) throw new InstallFailure('checksum')
+		// Cut off: what arrived is kept for the next attempt. A whole answer that ended by itself
+		// short of the archive is something else (a sign-in page): there is nothing of it to continue.
+		if (received < asset.bytes && resumed) throw new InstallFailure('network')
+		if (received !== asset.bytes || hash.digest('hex') !== asset.sha256) {
+			await files.rm(partial, { force: true })
+			throw new InstallFailure('checksum')
+		}
 	} finally {
 		clearTimeout(timer)
 		// Stops a response that is not going to be read to its end.
 		controller.abort()
 	}
+}
+
+/**
+ * Whether the answer to a request for the bytes from `kept` on can be used: that part of the file,
+ * the whole file, or a failure that says nothing about what is kept.
+ */
+function continues(response: Response, kept: number): boolean {
+	if (response.status === 206)
+		return Number(/^bytes (\d+)-/i.exec(response.headers.get('content-range') ?? '')?.[1]) === kept
+	// The server has no such part, or refuses the request for it.
+	return response.status !== 416 && response.status !== 400 && response.status !== 403
 }
 
 /**
@@ -314,7 +423,17 @@ export async function ensurePythonRuntime(
 	let stage: PythonInstallReason = 'disk'
 	try {
 		const existing = await find()
-		if (existing) return await present(existing.root)
+		if (existing) {
+			// A download begun before this runtime turned up is of no more use. Not while another
+			// process installs, whose file it may be.
+			const runtimes = pythonRuntimesFolder(home)
+			const target = `${platform}-${arch}`
+			if ((await partialsOf(runtimes, target, files)).length > 0)
+				await withFileLock(join(runtimes, 'python-install.lock'), () =>
+					removePartials(runtimes, target, files),
+				).catch(() => undefined)
+			return await present(existing.root)
+		}
 		if ((options.carriesOwnRuntime ?? appCarriesPythonRuntime)()) return { status: 'bundled' }
 		const { base, runtimeVersion } = assets
 		// A test run requests nothing from the network unless it injects `fetch`.
@@ -348,16 +467,19 @@ export async function ensurePythonRuntime(
 				// Another process may have finished while this one waited.
 				const done = await find()
 				if (done) {
+					await removePartials(runtimes, `${platform}-${arch}`, files)
 					await files.rm(statePath, { force: true }).catch(() => undefined)
 					return present(done.root)
 				}
 				await removeLeftStaging(runtimes, files)
 				const staging = join(runtimes, stagingName())
+				const target = `${platform}-${arch}`
+				const archive = join(runtimes, partialName(target, asset))
+				await removePartials(runtimes, target, files, partialName(target, asset))
 				let root: string
 				try {
 					const staged = join(staging, 'root')
 					await files.mkdir(staged, { recursive: true })
-					const archive = join(staging, 'archive.tar.gz')
 
 					stage = 'network'
 					await say({ phase: 'downloading', percent: 0 })
@@ -417,12 +539,16 @@ export async function ensurePythonRuntime(
 								: stage
 					// The space first, so that the report of a full disk can be written.
 					await files.rm(staging, { recursive: true, force: true }).catch(() => undefined)
+					const code = (error as NodeJS.ErrnoException).code
+					if (code === 'ENOSPC' || code === 'EDQUOT')
+						await files.rm(archive, { force: true }).catch(() => undefined)
 					await say({ phase: 'failed', reason })
 					return { status: 'failed', reason }
 				} finally {
 					await files.rm(staging, { recursive: true, force: true }).catch(() => undefined)
 				}
 				// The rename was the install: nothing after it takes it back.
+				await files.rm(archive, { force: true }).catch(() => undefined)
 				await files.rm(statePath, { force: true }).catch(() => undefined)
 				await adoptPythonRuntime().catch(() => undefined)
 				return { status: 'installed', root }

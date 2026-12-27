@@ -189,11 +189,30 @@ function questionNote(command: string): string | undefined {
  * Anything else, or a line the reading cannot follow, fails on any non-zero.
  */
 export function judgeExit(command: string, exitCode: number): ExitJudgement {
+	return judge(command, exitCode, questionNote)
+}
+
+/**
+ * {@link judgeExit} for a PowerShell line, where `find` is Windows' own program and `diff` and
+ * `test` are not the Unix ones: only `rg`, `grep`, `egrep`, `fgrep`, `git grep` and `git diff`
+ * answer with a 1. The caller establishes first that the 1 is the program's own.
+ */
+export function judgePowerShellExit(command: string, exitCode: number): ExitJudgement {
+	return judge(command, exitCode, (last) =>
+		/^(?:find|diff|test|\[)(?:\s|$)/.test(last.trim()) ? undefined : questionNote(last),
+	)
+}
+
+function judge(
+	command: string,
+	exitCode: number,
+	noteFor: (command: string) => string | undefined,
+): ExitJudgement {
 	if (exitCode === 0) return { isError: false }
 	if (exitCode !== 1 || command.length > MAX_COMMAND_CHARS) return PLAIN_FAILURE
 	const parsed = split(command)
 	if (!parsed || followsAndChain(parsed)) return PLAIN_FAILURE
-	const note = questionNote(parsed.segments[parsed.segments.length - 1] as string)
+	const note = noteFor(parsed.segments[parsed.segments.length - 1] as string)
 	return note === undefined ? PLAIN_FAILURE : { isError: false, note }
 }
 

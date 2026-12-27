@@ -312,6 +312,8 @@ export interface BackgroundJobRegistryRef {
 	adopt?(params: {
 		command: string
 		description?: string
+		/** The command runs in PowerShell, whose exit status is not judged as a shell line's. */
+		shell?: 'powershell'
 		child: ChildProcess
 		workingDirectory?: string
 		initialOutput?: readonly { readonly stream: 'stdout' | 'stderr'; readonly text: string }[]

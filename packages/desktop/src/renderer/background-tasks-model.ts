@@ -89,7 +89,7 @@ export function taskCaption(job: JobView, now: number, stopping = false): TaskCa
 	}
 	if (job.status === 'killed') return { words: 'Stopped', tone: 'muted', ...base }
 	if (job.status === 'exited') {
-		if (job.exitCode !== undefined && job.exitCode !== 0)
+		if (job.exitCode !== undefined && job.exitCode !== 0 && !job.exitNote)
 			return { words: 'Failed', tone: 'danger', ...base }
 		return { tone: 'muted', ...base }
 	}
@@ -263,7 +263,8 @@ export function backgroundNote(job: JobView | undefined): { text: string; tone: 
 	if (isRunning(job)) return { text: 'Running in background', tone: 'dim' }
 	if (job.status === 'killed') return { text: 'Stopped in background', tone: 'dim' }
 	// A process that exited with no code was ended by a signal.
-	if (job.exitCode === undefined ? job.status === 'exited' : job.exitCode !== 0)
+	// A search that found nothing finished: its code is an answer.
+	if (job.exitCode === undefined ? job.status === 'exited' : job.exitCode !== 0 && !job.exitNote)
 		return { text: 'Failed in background', tone: 'err' }
 	return { text: 'Finished in background', tone: 'dim' }
 }

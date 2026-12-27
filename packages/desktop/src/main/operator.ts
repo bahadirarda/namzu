@@ -214,6 +214,7 @@ import {
 	ChoiceNotSaved,
 	ExpectedHostAnswer,
 	LiveInputNotSent,
+	NOT_ARCHIVED_ANSWER,
 } from '../shared/expected-host-answer.js'
 import { EXTENSION_BRIDGE_METHODS, readStateEvent } from '../shared/extensions-view.js'
 import {
@@ -687,6 +688,15 @@ function projectKindField(
 }
 
 const FULL_ACCESS_NOT_COVERED = 'Full access does not cover this request. No action ran.'
+/** A step that sends, deletes or pays, as the engine told it: the one thing Full access asks about. */
+const asksUnderFullAccess = (calls: PermissionView['calls']): boolean =>
+	calls.some((call) => call.name === 'computer_use' && call.computer?.consequence !== undefined)
+/** The engine's own mark on a computer step, for a request of the bar's Full access, where only such
+ * a step carries it. The words above come from a second reading, which may no longer name it. */
+const markedToAsk = (calls: PermissionView['calls']): boolean =>
+	calls.some(
+		(call) => call.name === 'computer_use' && call.alwaysAsk === true && call.firstLook !== true,
+	)
 /** The tools whose question is about the computer. */
 const COMPUTER_ASKS: ReadonlySet<string> = new Set([
 	COMPUTER_TOOL,
@@ -759,10 +769,29 @@ function readPastedRanges(value: unknown, prompt: string): { start: number; end:
  * word, and for a click that went out the window and process it went to, when both are well formed. Any
  * other answer may have come after the input went out, so it is uncertain.
  */
+/** What the engine read of a target, for the question: short strings and a window's number. */
+function readLiveAbout(about: unknown) {
+	const row = (about && typeof about === 'object' ? about : {}) as Record<string, unknown>
+	const said = (key: string) => {
+		const value = row[key]
+		return typeof value === 'string' && value ? { [key]: value.slice(0, 1000) } : {}
+	}
+	return {
+		...said('app'),
+		...said('window'),
+		...said('control'),
+		...said('dialog'),
+		...said('button'),
+		...(typeof row.hwnd === 'number' && Number.isSafeInteger(row.hwnd) && row.hwnd > 0
+			? { hwnd: row.hwnd }
+			: {}),
+	}
+}
 export function readLiveInputReply(reply: unknown, kind: LiveInputRequest['kind']): LiveInputReply {
 	if (reply && typeof reply === 'object' && 'status' in reply) {
 		const row = reply as Record<string, unknown>
 		if (row.status === 'sent') {
+			if (kind === 'describe') return { status: 'sent', about: readLiveAbout(row.about) }
 			if (kind === 'click' && liveWindowIds(row.hwnd, row.pid))
 				return { status: 'sent', hwnd: row.hwnd as number, pid: row.pid as number }
 			const keyed = kind === 'key' || kind === 'hotkey'
@@ -1688,6 +1717,11 @@ export class Operator {
 	private readonly checkouts: ConversationCheckoutStore
 	/** Conversations whose worktree is being made before their first message. */
 	private readonly makingWorktree = new Set<string>()
+	/**
+	 * Worktree requests the engines have not answered. Making and restoring one runs the project's
+	 * setup command inside the request, which a restart would cut off.
+	 */
+	private worktreeWork = 0
 	/** Failed setup commands of new worktrees, until shown: `unsent` still holds one message back. */
 	private readonly setupFailures = new Map<string, { details: string; unsent: boolean }>()
 	/** Conversations whose window was already told that their worktree is gone. */
@@ -1983,6 +2017,7 @@ export class Operator {
 		}
 		for (const status of Object.values(this.backgroundWork.snapshot()))
 			if (status.state === 'known' && status.runningCount > 0) found.add('background-work')
+		if (this.worktreeWork > 0) found.add('background-work')
 		if (this.threadsAtWorkTotal() > 0) found.add('thread-working')
 		if ((this.options.scheduledRunsWorking?.() ?? 0) > 0) found.add('scheduled-run-working')
 		return [...found]
@@ -6772,17 +6807,23 @@ export class Operator {
 			)
 		}
 	}
-	/** A request that checks out files and may run hooks: the engine is not ended meanwhile. */
+	/**
+	 * A request about worktrees: making or restoring one checks out files and may run hooks, and
+	 * removing one deletes files. The engine is not ended meanwhile.
+	 */
 	private async worktreeRequest(
 		client: RuntimeClient,
 		method: string,
 		params: Record<string, unknown>,
 	): Promise<unknown> {
+		this.worktreeWork += 1
 		try {
 			return await client.request(method, params, WORKTREE_TIMEOUT_MS)
 		} catch (error) {
 			// The engine's sentence says what stopped it.
 			throw new ExpectedHostAnswer(error instanceof Error ? error.message : String(error))
+		} finally {
+			this.worktreeWork -= 1
 		}
 	}
 	/**
@@ -10432,7 +10473,7 @@ export class Operator {
 			throw new Error('Invalid conversation.')
 		// Deleting many at once: one that was restored meanwhile, in any window, stays.
 		if (options?.archivedOnly === true && !this.archivedOwners.has(sessionId))
-			throw new ExpectedHostAnswer('This conversation is no longer archived.')
+			throw new ExpectedHostAnswer(NOT_ARCHIVED_ANSWER)
 		// Archived from outside the app, it can still be pinned here: what is pinned stays.
 		if (
 			options?.archivedOnly === true &&
@@ -10500,7 +10541,7 @@ export class Operator {
 			sessionId
 		this.archivingConversations.add(sessionId)
 		try {
-			await this.deleteOnEngine(project, client, sessionId, logged)
+			await this.deleteOnEngine(project, client, sessionId, logged, options?.archivedOnly === true)
 		} finally {
 			this.archivingConversations.delete(sessionId)
 		}
@@ -10511,15 +10552,29 @@ export class Operator {
 		sessionId: string,
 		/** The id the engine's log is under, where the tab's own has none. */
 		logged: string = sessionId,
+		/** Restored outside this app, from a terminal, the engine leaves it. */
+		onlyArchived = false,
 	): Promise<void> {
 		const projectId = project.view.id
-		await this.closeWorktreeTerminals(sessionId)
-		const result = (await client.request('namzu/conversations/delete', {
-			sessionId: logged,
-			confirmed: true,
-		})) as { sessionId?: string; deleted?: boolean } | null
+		// A conversation the engine may leave alone keeps its terminals until it says it went. Not on
+		// Windows: a folder a shell stands in cannot be removed there, so they end before it is asked.
+		const terminalsAfter = onlyArchived && process.platform !== 'win32'
+		if (!terminalsAfter) await this.closeWorktreeTerminals(sessionId)
+		const result = (await client.request(
+			onlyArchived && client.supportsArchivedOnlyDelete()
+				? 'namzu/conversations/delete_archived'
+				: 'namzu/conversations/delete',
+			{ sessionId: logged, confirmed: true },
+		)) as { sessionId?: string; deleted?: boolean; reason?: string } | null
+		if (result?.sessionId === logged && result.reason === 'notArchived') {
+			// It is a conversation again: nothing here treats it as archived or removed any more.
+			this.archivedOwners.delete(sessionId)
+			await this.bringBack(projectId, sessionId, logged)
+			throw new ExpectedHostAnswer(NOT_ARCHIVED_ANSWER)
+		}
 		if (result?.sessionId !== logged || result.deleted !== true)
 			throw new Error('Permanent deletion was not confirmed.')
+		if (terminalsAfter) await this.closeWorktreeTerminals(sessionId)
 		this.checkouts.delete(sessionId)
 		if (logged !== sessionId) {
 			// A listing may still name the log's own id.
@@ -10553,6 +10608,19 @@ export class Operator {
 			}
 		this.persistDesktop(true)
 		this.emit({ kind: 'conversation-removed', sessionId, projectId, archived: false })
+	}
+	/**
+	 * A conversation restored outside this app, one removed here earlier in this run among them,
+	 * returns to every window's lists.
+	 */
+	private async bringBack(projectId: string, sessionId: string, logged: string): Promise<void> {
+		this.removedConversations.delete(sessionId)
+		this.removedConversations.delete(logged)
+		this.emit({ kind: 'conversation-restored', sessionId })
+		// A list that cannot be read now is read again later; the answer about the delete stands.
+		const rows = await this.listConversations(projectId).catch(() => [])
+		const row = rows.find((item) => item.id === sessionId || item.id === logged)
+		if (row) this.emit({ kind: 'conversation-updated', sessionId: row.id, view: row })
 	}
 	async restoreConversation(sessionId: string): Promise<ConversationView> {
 		if (typeof sessionId !== 'string' || !sessionId.trim() || sessionId.length > 400)
@@ -12475,6 +12543,7 @@ export class Operator {
 		if (sessions.some((s) => !s.view.palId && live(s))) found.push('a reply or a question')
 		if (sessions.some((s) => s.view.palId && live(s))) found.push('a Pal’s turn')
 		if (
+			this.worktreeWork > 0 ||
 			Object.values(this.backgroundWork.snapshot()).some(
 				(status) => status.state === 'known' && status.runningCount > 0,
 			)
@@ -13518,18 +13587,7 @@ export class Operator {
 					})
 				}
 				if (observed !== 'delivered') continue
-				session.turn.confirmReceipt(receipt, 'delivered')
-				if (session.draft === receipt.prompt && session.draftRevision === receipt.draftRevision) {
-					session.draft = ''
-					this.persistDesktop()
-				}
-				this.emit({
-					kind: 'live-input',
-					sessionId: session.view.id,
-					inputId: receipt.id,
-					prompt: receipt.prompt,
-					status: 'delivered',
-				})
+				this.liveInputDelivered(session, receipt)
 			}
 			return status
 		})()
@@ -13539,6 +13597,26 @@ export class Operator {
 		} finally {
 			if (session.liveInputRead === read) session.liveInputRead = undefined
 		}
+	}
+	/** The model has a message sent into the reply: its waiting row gives way to the message. */
+	private liveInputDelivered(
+		session: Conversation,
+		receipt: Readonly<LiveInputReceipt>,
+		atEnd?: true,
+	): void {
+		session.turn.confirmReceipt(receipt, 'delivered')
+		if (session.draft === receipt.prompt && session.draftRevision === receipt.draftRevision) {
+			session.draft = ''
+			this.persistDesktop()
+		}
+		this.emit({
+			kind: 'live-input',
+			sessionId: session.view.id,
+			inputId: receipt.id,
+			prompt: receipt.prompt,
+			status: 'delivered',
+			...(atEnd ? { atEnd } : {}),
+		})
 	}
 	async sendCurrent(
 		sessionId: string,
@@ -13754,7 +13832,9 @@ export class Operator {
 				throw new ExpectedHostAnswer(
 					'The conversation changed after live input admission. Its delivery is being reconciled.',
 				)
-			session.turn.confirmReceipt(receipt, acceptedStatus ?? 'pending')
+			// The engine may have said the model has it before this answer to the send came back.
+			if (receipt.status !== 'delivered')
+				session.turn.confirmReceipt(receipt, acceptedStatus ?? 'pending')
 			session.turn.clearSteerAttempt()
 			if (this.waitingMessages?.readOnly) this.released(session)
 			if (session.draft === prompt && session.draftRevision === draftRevision) {
@@ -15608,11 +15688,12 @@ export class Operator {
 	}
 	/**
 	 * A question about the computer, under Full access: what the grant covers runs this once and
-	 * nothing of it is kept, and what needs the person's own review does not run.
+	 * nothing of it is kept, and what needs the person's own review does not run. A card about a step
+	 * that sends, deletes or pays stays open for the person.
 	 */
 	private answerUnderFullAccess(session: Conversation, request: PermissionView): void {
 		const pending = session.permissions.get(request.id)
-		if (!pending || pending.kind === 'question') return
+		if (!pending || pending.kind === 'question' || asksUnderFullAccess(request.calls)) return
 		const covered =
 			this.options.environment?.computerAllowed(session.view.projectId) !== false &&
 			this.grantsFor(session.view.id).coversFullAccess(request.calls) &&
@@ -17879,6 +17960,16 @@ export class Operator {
 			const session = notice ? this.runtimeSession(project, notice.sessionId) : undefined
 			if (!notice || !session) return
 			const sessionId = session.view.id
+			if (notice.kind === 'input-delivered') {
+				for (const receipt of session.turn.liveInputs.values())
+					if (
+						receipt.status !== 'delivered' &&
+						receipt.scopeId === notice.scopeId &&
+						notice.inputIds.includes(receipt.id)
+					)
+						this.liveInputDelivered(session, receipt, true)
+				return
+			}
 			this.emit(
 				notice.kind === 'saving'
 					? { kind: 'saving', sessionId, saving: notice.saving }
@@ -18196,16 +18287,19 @@ export class Operator {
 					this.options.environment?.computerAllowed(project.view.id) !== false &&
 					calls.length === params.toolCalls.length &&
 					this.grantsFor(session.view.id).coversFullAccess(calls)
-				project.client.answer(
-					frame.id,
-					allowed
-						? { outcome: 'approve' }
-						: {
-								outcome: 'reject',
-								feedback: FULL_ACCESS_NOT_COVERED,
-							},
-				)
-				return
+				// A step that sends, deletes or pays gets the ordinary card, below.
+				if (!allowed || !(asksUnderFullAccess(calls) || markedToAsk(calls))) {
+					project.client.answer(
+						frame.id,
+						allowed
+							? { outcome: 'approve' }
+							: {
+									outcome: 'reject',
+									feedback: FULL_ACCESS_NOT_COVERED,
+								},
+					)
+					return
+				}
 			}
 			// A conversation in Full access never asks: what the grant covers is answered, and the
 			// rest refused, without a card.

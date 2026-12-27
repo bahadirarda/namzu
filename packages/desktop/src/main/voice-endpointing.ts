@@ -3,8 +3,8 @@
  * Pure rules plus one small timer-driven class; nothing here touches audio or the window.
  */
 export const DEFAULT_ENDPOINT_MS = 800
-/** Longer when the sentence ends on a word that usually continues it. */
-export const DEFAULT_CONNECTIVE_ENDPOINT_MS = 1600
+/** Longer when the recognizer's own punctuation says the sentence goes on. */
+export const DEFAULT_CONTINUING_ENDPOINT_MS = 1600
 /** A speech segment the recognizer never answers (too short, or blank) stops blocking after this. */
 export const DEFAULT_TRANSCRIPT_GRACE_MS = 1000
 /** A spoken message is committed at once past this length, so it can never outgrow a message. */
@@ -26,34 +26,7 @@ export function foldSpoken(text: string): string {
 }
 
 const STOP_WORDS = new Set(['dur', 'durdur', 'iptal', 'vazgec', 'stop'])
-const CONNECTIVES = [
-	've',
-	'ama',
-	'fakat',
-	'sonra',
-	'ile',
-	'veya',
-	'ya da',
-	'cunku',
-	'ki',
-	'da',
-	'de',
-]
-
 export const SPOKEN_STOP_WORDS: readonly string[] = ['dur', 'durdur', 'iptal', 'vazgeç', 'stop']
-export const SPOKEN_CONNECTIVES: readonly string[] = [
-	've',
-	'ama',
-	'fakat',
-	'sonra',
-	'ile',
-	'veya',
-	'ya da',
-	'çünkü',
-	'ki',
-	'da',
-	'de',
-]
 
 /**
  * Lines the recognizer is known to invent from noise or silence: subtitle credits and video
@@ -99,22 +72,23 @@ export function isControlCorrection(text: string): boolean {
 	return /^(?:no|hayir) (?:not |dont |do not |onu degil|yanlis |bunu degil)/u.test(phrase)
 }
 
-export function endsWithConnective(text: string): boolean {
-	const folded = foldSpoken(text)
-	if (!folded) return false
-	return CONNECTIVES.some((word) => folded === word || folded.endsWith(` ${word}`))
+/** A comma, colon, semicolon or dash, or dots that trail off, in the scripts that write them. */
+const GOES_ON = /(?:[,;:\-\u2013\u2014\u2026\u060c\u061b\u3001\uff0c\uff1a\uff1b]|\.{2,})$/u
+
+export function goesOn(text: string): boolean {
+	return GOES_ON.test(text.trim())
 }
 
 export interface EndpointOptions {
 	endpointMs?: number
-	connectiveEndpointMs?: number
+	continuingEndpointMs?: number
 	transcriptGraceMs?: number
 	now?: () => number
 }
 
 export function endpointDelayMs(text: string, options: EndpointOptions = {}): number {
-	return endsWithConnective(text)
-		? (options.connectiveEndpointMs ?? DEFAULT_CONNECTIVE_ENDPOINT_MS)
+	return goesOn(text)
+		? (options.continuingEndpointMs ?? DEFAULT_CONTINUING_ENDPOINT_MS)
 		: (options.endpointMs ?? DEFAULT_ENDPOINT_MS)
 }
 

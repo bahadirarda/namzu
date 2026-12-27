@@ -12,7 +12,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { test } from "node:test";
-import { createWorld, dispose, expect, launch, openProject, send } from "./harness.mjs";
+import { createWorld, dispose, expect, launch, openProject, rested, send } from "./harness.mjs";
 
 const T = 120000;
 const SHOTS = process.env.NAMZU_E2E_SHOTS;
@@ -141,11 +141,12 @@ flow(
 		await expect(card(w).getByRole("button", { name: /^Continue/ })).toBeEnabled();
 		await expect(card(w).getByRole("button", { name: /^Stop/ })).toBeEnabled();
 		await shot(w, "handoff-card-dark");
-		for (const [width, height, name] of [
-			[1280, 833, "1280"],
-			[900, 700, "900"],
+		for (const [width, height, name, panel] of [
+			[1280, 833, "1280", "dock"],
+			[900, 700, "900", "card"],
 		]) {
 			await size(w, width, height);
+			await rested(w, panel);
 			for (const mode of ["dark", "light"]) {
 				await appearance(w, mode);
 				await audit(w, `${mode} ${width}`);

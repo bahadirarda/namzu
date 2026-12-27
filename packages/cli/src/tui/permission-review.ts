@@ -1333,8 +1333,20 @@ function computerUseAction(
 		Number.isInteger(value.y)
 			? `(${value.x as number}, ${value.y as number})`
 			: null
+	// Any step that can press may declare `commits`; why it is asked about is said beside the list.
+	const declared =
+		typeof item.commits === 'boolean' &&
+		['mouse_click', 'mouse_drag', 'type_text', 'key', 'ui_do', 'ui_act', 'pick_file'].includes(
+			item.type as string,
+		)
 	const fields = (...names: string[]): boolean =>
-		Object.keys(item).every((key) => key === 'type' || names.includes(key) || extra.includes(key))
+		Object.keys(item).every(
+			(key) =>
+				key === 'type' ||
+				names.includes(key) ||
+				extra.includes(key) ||
+				(declared && key === 'commits'),
+		)
 	const text = (value: unknown): value is string => typeof value === 'string'
 	const delivery = (): string | null =>
 		item.delivery_mode === undefined || item.delivery_mode === 'background'

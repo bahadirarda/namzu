@@ -128,3 +128,34 @@ describe('a cancellable job exit wait', () => {
 		expect(registry.activeExitListeners).toBe(0)
 	})
 })
+
+describe('what a background job’s exit code means', () => {
+	const ended = async (command: string, code: number) => {
+		const registry = new BackgroundJobRegistry()
+		const process_ = child()
+		const job = registry.start({
+			owner: 'test-owner',
+			command,
+			workingDirectory: process.cwd(),
+			spawn: () => ({ child: process_ as ReturnType<typeof spawn> }),
+		})
+		const waiting = registry.waitForExit(job.id)
+		process_.emit('spawn')
+		process_.emit('exit', code, null)
+		process_.emit('close', code, null)
+		await waiting
+		return registry.get(job.id)
+	}
+
+	it('says a search that found nothing found nothing, and keeps the code', async () => {
+		expect(await ended('rg -n TODO src', 1)).toMatchObject({
+			exitCode: 1,
+			exitNote: 'No matches found',
+		})
+	})
+
+	it('says nothing of the kind about a command that failed', async () => {
+		expect(await ended('rg -n TODO src', 2)).not.toHaveProperty('exitNote')
+		expect(await ended('npm test', 1)).not.toHaveProperty('exitNote')
+	})
+})

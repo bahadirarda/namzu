@@ -11,6 +11,7 @@ import {
 	TerminalUnavailableError,
 	loadPty,
 } from '../../sandbox/terminal.js'
+import { judgeExit } from '../../tools/builtins/exit-semantics.js'
 import {
 	describeSpawnFailure,
 	hostShellRun,
@@ -83,6 +84,11 @@ export interface BackgroundJob {
 	readonly lastOutputLine?: string
 	readonly exitedAt?: number
 	readonly exitCode?: number
+	/**
+	 * What a non-zero exit code means when it is an answer and not a failure ("No matches found"),
+	 * judged from the command as a foreground run judges it. Never set for a monitor.
+	 */
+	readonly exitNote?: string
 	readonly signal?: string
 	/**
 	 * Why the command never started, in words for the model: set when the
@@ -1143,6 +1149,12 @@ export class BackgroundJobRegistry {
 					closeOutputFile()
 					if (limitTimer !== undefined) clearTimeout(limitTimer)
 					untrackAtHostExit()
+					// A PowerShell job ends with 1 for the program's "no" and for PowerShell's own
+					// errors alike, so nothing is read into its status.
+					const judged =
+						code === null || entry.monitor || params.shell === 'powershell'
+							? undefined
+							: judgeExit(entry.record.command, code)
 					entry.record = {
 						...entry.record,
 						// A job killed by this registry says `killed`, not
@@ -1151,6 +1163,7 @@ export class BackgroundJobRegistry {
 						status: entry.killRequested || entry.record.status === 'killed' ? 'killed' : 'exited',
 						exitedAt: Date.now(),
 						...(code === null ? {} : { exitCode: code }),
+						...(judged && !judged.isError && judged.note ? { exitNote: judged.note } : {}),
 						...(signal ? { signal } : {}),
 					}
 					resolve()
@@ -2168,6 +2181,7 @@ export function bindOwner(
 		adopt: (params: {
 			command: string
 			description?: string
+			shell?: 'powershell'
 			child: ReturnType<typeof spawn>
 			workingDirectory?: string
 			initialOutput?: StartJobParams['initialOutput']
@@ -2177,6 +2191,7 @@ export function bindOwner(
 				owner,
 				command: params.command,
 				...(params.description !== undefined ? { description: params.description } : {}),
+				...(params.shell !== undefined ? { shell: params.shell } : {}),
 				workingDirectory: params.workingDirectory ?? defaults.workingDirectory ?? process.cwd(),
 				spawn: () => ({ child: params.child }),
 				hostOutput: true,

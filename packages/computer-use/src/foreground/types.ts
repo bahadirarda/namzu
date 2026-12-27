@@ -111,7 +111,7 @@ export interface EditTextResult {
 	/**
 	 * Why nothing was done or read: `gone`, `uipi` (the program has higher
 	 * rights), `no_edit`, `ambiguous`, `read_only`, `password`, `hung`, `refused`,
-	 * `unreadable`. Empty on success.
+	 * `unreadable`, `lost` (a change was asked for and not answered). Empty on success.
 	 */
 	readonly reason: string
 	readonly hwnd?: string

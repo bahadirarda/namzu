@@ -22,6 +22,12 @@ const spawn = vi.hoisted(() => ({
 	/** What `system_profiler` reports: panel pixels and points. */
 	pixels: '2880 x 1800',
 	points: '1440 x 900 @ 60.00Hz',
+	/** The points, as `x,y`, where the hit test finds a password field. */
+	secure: [] as string[],
+	/** What the typing and key scripts answer. */
+	script: '',
+	/** The time each typing or key script was given. */
+	limits: [] as (number | undefined)[],
 }))
 
 /** A PNG header is all the adapter reads: width and height from IHDR. */
@@ -42,8 +48,16 @@ vi.mock('node:fs/promises', async (original) => ({
 vi.mock('../util/spawn.js', () => ({
 	hasExecutable: async () => true,
 	runCommand: async () => ({ stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), exitCode: 0 }),
-	runCommandOrThrow: async (command: string, args: readonly string[]) => {
+	runCommandOrThrow: async (
+		command: string,
+		args: readonly string[],
+		options?: { timeoutMs?: number },
+	) => {
 		spawn.commands.push({ command, args })
+		const hit = /CopyElementAtPosition\(system, (-?\d+), (-?\d+), found\)/.exec(args.join('\n'))
+		if (command === 'osascript' && !hit) spawn.limits.push(options?.timeoutMs)
+		if (command === 'osascript' && !hit)
+			return { stdout: Buffer.from(spawn.script), stderr: Buffer.alloc(0), exitCode: 0 }
 		const stdout =
 			command === 'system_profiler'
 				? JSON.stringify({
@@ -60,7 +74,9 @@ vi.mock('../util/spawn.js', () => ({
 					})
 				: command === 'cliclick' && args[0] === 'p'
 					? spawn.cursor
-					: ''
+					: hit && spawn.secure.includes(`${hit[1]},${hit[2]}`)
+						? 'password'
+						: ''
 		return { stdout: Buffer.from(stdout), stderr: Buffer.alloc(0), exitCode: 0, timedOut: false }
 	},
 }))
@@ -72,6 +88,9 @@ beforeEach(() => {
 	spawn.capture = { width: 2880, height: 1800 }
 	spawn.pixels = '2880 x 1800'
 	spawn.points = '1440 x 900 @ 60.00Hz'
+	spawn.secure = []
+	spawn.script = ''
+	spawn.limits = []
 })
 
 function context(): ToolContext {
@@ -84,6 +103,13 @@ function context(): ToolContext {
 		log: () => {},
 	}
 }
+
+/** What was spawned, with the password hit test told by the point it asks about. */
+const spawned = () =>
+	spawn.commands.map(({ command, args }) => {
+		const hit = /CopyElementAtPosition\(system, (-?\d+), (-?\d+), found\)/.exec(args.join('\n'))
+		return command === 'osascript' && hit ? [`hit ${hit[1]},${hit[2]}`] : [...args]
+	})
 
 describe('live panel display geometry', () => {
 	const bounds = { x: 0, y: 0, width: 3360, height: 2100 }
@@ -174,10 +200,15 @@ describe('DarwinAdapter on a Retina display', () => {
 			to: { x: 300, y: 500 },
 			button: 'left',
 		})
-		expect(spawn.commands.map((call) => call.args)).toEqual([
+		// Each press is looked for a password field first, at the same converted point.
+		expect(spawned()).toEqual([
+			['hit 1000,500'],
 			['c:1000,500'],
+			['hit 1001,500'],
 			['rc:1001,500'],
 			['m:5,10'],
+			['hit 50,50'],
+			['hit 150,250'],
 			['dd:50,50', 'du:150,250'],
 		])
 		const cursor = await adapter.execute({ type: 'cursor_position' })
@@ -228,8 +259,12 @@ describe('DarwinAdapter on a Retina display', () => {
 	it('converts before any capture using the display geometry', async () => {
 		const adapter = await DarwinAdapter.create()
 		await adapter.execute({ type: 'mouse_click', at: { x: 2000, y: 1000 }, button: 'left' })
-		expect(spawn.commands.map((call) => call.command)).toEqual(['system_profiler', 'cliclick'])
-		expect(spawn.commands[1]?.args).toEqual(['c:1000,500'])
+		expect(spawn.commands.map((call) => call.command)).toEqual([
+			'system_profiler',
+			'osascript',
+			'cliclick',
+		])
+		expect(spawned().slice(1)).toEqual([['hit 1000,500'], ['c:1000,500']])
 	})
 
 	it('converts exactly once end to end: screenshot pixel (200, 100) on a 2x display is cliclick point (100, 50)', async () => {
@@ -259,7 +294,8 @@ describe('DarwinAdapter on a Retina display', () => {
 			context(),
 		)
 		expect(click.success).toBe(true)
-		expect(spawn.commands).toEqual([{ command: 'cliclick', args: ['c:100,50'] }])
+		expect(spawned()).toEqual([['hit 100,50'], ['c:100,50']])
+		expect(spawn.commands.map((call) => call.command)).toEqual(['osascript', 'cliclick'])
 		// And back: the cursor at point (100, 50) is screenshot pixel (200, 100).
 		spawn.cursor = '100,50'
 		const cursor = await tool.execute({ type: 'cursor_position' }, context())
@@ -283,6 +319,68 @@ describe('DarwinAdapter on a Retina display', () => {
 		})
 		spawn.commands.length = 0
 		await adapter.execute({ type: 'mouse_click', at: { x: 3000, y: 2000 }, button: 'left' })
-		expect(spawn.commands.map((call) => call.args)).toEqual([['c:1500,1000']])
+		expect(spawned()).toEqual([['hit 1500,1000'], ['c:1500,1000']])
 	})
+})
+
+describe('a password field, without the helper', () => {
+	const notSent = { delivery: 'not_delivered', retrySafety: 'safe' }
+
+	it('is not clicked', async () => {
+		const adapter = await DarwinAdapter.create()
+		spawn.secure = ['1000,500']
+		expect(
+			await adapter.execute({ type: 'mouse_click', at: { x: 2000, y: 1000 }, button: 'left' }),
+		).toMatchObject(notSent)
+		expect(spawned().filter(([first]) => first?.startsWith('c:'))).toEqual([])
+	})
+
+	it.each(['50,50', '150,250'])('is at neither end of a drag (%s)', async (secure) => {
+		const adapter = await DarwinAdapter.create()
+		spawn.secure = [secure]
+		expect(
+			await adapter.execute({
+				type: 'mouse_drag',
+				from: { x: 100, y: 100 },
+				to: { x: 300, y: 500 },
+				button: 'left',
+			}),
+		).toMatchObject(notSent)
+		expect(spawned().filter(([first]) => first?.startsWith('dd:'))).toEqual([])
+	})
+
+	it.each([
+		{ type: 'type_text', text: 'hunter2' },
+		{ type: 'key', keys: 'h' },
+	] as const)('takes no %s while it has the keyboard', async (action) => {
+		const adapter = await DarwinAdapter.create()
+		spawn.script = 'password'
+		expect(await adapter.execute(action)).toMatchObject(notSent)
+		// The one script that looked is the one that would have typed.
+		expect(spawn.commands.filter((call) => call.command === 'osascript')).toHaveLength(1)
+	})
+
+	it('that takes the keyboard midway ends the text there and what was planned after it', async () => {
+		const adapter = await DarwinAdapter.create()
+		spawn.script = 'partial'
+		expect(await adapter.execute({ type: 'type_text', text: 'name\tsecret' })).toMatchObject({
+			delivery: 'delivered_unverified',
+			retrySafety: 'unsafe',
+			interrupted: true,
+		})
+		const scripts = spawn.commands.filter((call) => call.command === 'osascript')
+		expect(scripts).toHaveLength(1)
+		// The field is looked at again after the Tab, before the rest is typed.
+		const script = scripts[0]?.args.join('\n') ?? ''
+		expect(script).toContain('keystroke "\t"')
+		expect(script.indexOf('return "partial"')).toBeGreaterThan(script.indexOf('keystroke "\t"'))
+		expect(script.indexOf('keystroke "secret"')).toBeGreaterThan(script.indexOf('return "partial"'))
+	})
+})
+
+it('gives a text with tabs and line breaks longer to be typed, and plain text the usual time', async () => {
+	const adapter = await DarwinAdapter.create()
+	await adapter.execute({ type: 'type_text', text: 'plain words' })
+	await adapter.execute({ type: 'type_text', text: 'a\tb\tc\nd' })
+	expect(spawn.limits).toEqual([undefined, 15_000 + 3 * 300])
 })

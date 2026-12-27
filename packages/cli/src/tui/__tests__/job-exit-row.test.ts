@@ -1,6 +1,8 @@
+import { createRuntimeContextMessage, formatJobExitNotice } from '@namzu/sdk'
 import { describe, expect, it } from 'vitest'
 
-import { jobExitRow, jobLabel } from '../job-exit-row.js'
+import { endedBackgroundRow, endedJobsInMessages, jobExitRow, jobLabel } from '../job-exit-row.js'
+import { noticeDisplay } from '../notice-display.js'
 import { tokenColor } from '../theme.js'
 
 describe('the row for a finished background command', () => {
@@ -25,6 +27,45 @@ describe('the row for a finished background command', () => {
 		expect(jobExitRow({ command: 'x', status: 'exited', signal: 'SIGSEGV' }).text).toContain(
 			'failed with signal SIGSEGV',
 		)
+	})
+
+	it('does not call an exit that answers a failure, live or read back', () => {
+		const ended = {
+			id: 'b0000abcd',
+			command: 'rg TODO',
+			status: 'exited' as const,
+			exitCode: 1,
+			exitNote: 'No matches found',
+		}
+		const row = jobExitRow(ended)
+		expect(row).toMatchObject({
+			text: 'Background command "rg TODO" finished (exit code 1)',
+			color: tokenColor('status.ok'),
+		})
+		// The row of the call that started it says the same once the job has ended.
+		const launch = {
+			role: 'system' as const,
+			content: '',
+			shell: { jobId: ended.id, background: true, command: 'rg TODO' },
+		} as unknown as Parameters<typeof endedBackgroundRow>[0]
+		expect(endedBackgroundRow(launch, ended).shell).toMatchObject({
+			note: 'Finished in the background',
+		})
+		expect(endedBackgroundRow(launch, ended).shell).not.toHaveProperty('failed')
+		// What the model is told says it completed, and a reopened conversation reads the same.
+		const notice = formatJobExitNotice(ended)
+		expect(notice).toContain('status="completed"')
+		const saved = createRuntimeContextMessage(notice, 'job-exit', [
+			{ kind: 'job-exit', jobIds: [ended.id] },
+		])
+		expect(endedJobsInMessages([saved]).get(ended.id)).toMatchObject({
+			exitCode: 1,
+			exitNote: 'No matches found',
+		})
+		expect(
+			noticeDisplay('Background job b0000abcd (rg TODO) exited with code 1 (No matches found).')
+				.label,
+		).toBe(row.text)
 	})
 
 	it('says stopped in yellow', () => {

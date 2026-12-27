@@ -1557,7 +1557,7 @@ func requireAccessibility(pid: pid_t? = nil) throws {
         let name = (Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String) ?? "Namzu Computer Use"
         throw HelperError(
             code: "accessibility_denied",
-            message: "Accessibility is off for \(name). Open System Settings > Privacy & Security > \(accessibilityPaneName()) and turn on \"\(name)\", then try again.")
+            message: "\(accessibilityPaneName()) is off for \(name). Open System Settings > Privacy & Security > \(accessibilityPaneName()) and turn on \"\(name)\", then try again.")
     }
 }
 
@@ -2007,7 +2007,7 @@ func readState(_ el: AXUIElement) -> String {
 func axErrorText(_ e: AXError) -> String {
     switch e {
     case .success: return "ok"
-    case .apiDisabled: return "accessibility is off for this helper"
+    case .apiDisabled: return "\(accessibilityPaneName()) is off for this helper"
     case .actionUnsupported: return "the control does not offer that action"
     case .attributeUnsupported: return "the control does not have that property"
     case .cannotComplete: return "the app did not answer in time"
@@ -2687,13 +2687,16 @@ private func pointTarget(at point: CGPoint, in entry: WindowEntry, name: String,
         return chain
     }
     var chain = try walk(from: element)
+    // What stands around an element that is not the window's own is not read, and can be a password field: nothing
+    // is pressed into one, whether that element is left off below or the system's answer takes its place.
+    if spoken, let last = chain.last, !last.node.owned, takesPassword(last.element) {
+        throw visualFailure("visual_surface").because("element_protected")
+    }
     if spoken, !chain.allSatisfy({ $0.node.owned }) {
-        if let owned = ownedBySystemTest() {
-            chain = owned
-        } else if password {
-            // The system's answer does not count as a whole, yet the password field it met does.
-            throw visualFailure("visual_surface").because("element_protected")
-        }
+        let owned = ownedBySystemTest()
+        // A password field that either answer met stays one, also where the system's answer replaces the app's.
+        if password { throw visualFailure("visual_surface").because("element_protected") }
+        if let owned { chain = owned }
     }
     // The walk ends at the first element that is not the window's own, so what is left is the window's. A password
     // field is never taken for nothing.
@@ -3047,6 +3050,146 @@ private func liveTargetReply(_ req: Json) throws -> Json {
     return ["window": window]
 }
 
+/// The most of a dialog that is read for a question: elements looked at and characters kept.
+private let describedNodes = 160, describedCharacters = 400
+
+/// The name a control or a window gives itself. Never a value of something that can be written in.
+private func describedName(_ element: AXUIElement) -> String? {
+    for key in ["AXTitle", "AXDescription"] {
+        if let name = cfString(attr(element, key))?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+            return name
+        }
+    }
+    return nil
+}
+
+private func describedChildren(_ element: AXUIElement) -> [AXUIElement] {
+    attr(element, "AXChildren") as? [AXUIElement] ?? []
+}
+
+private func isDialog(_ element: AXUIElement) -> Bool {
+    let dialogs: Set<String> = ["AXSheet", "AXDialog", "AXSystemDialog", "AXApplicationDialog", "AXApplicationAlertDialog"]
+    return dialogs.contains(cfString(attr(element, "AXRole")) ?? "") ||
+        dialogs.contains(cfString(attr(element, "AXSubrole")) ?? "") || cfBool(attr(element, "AXModal")) == true
+}
+
+/// What the dialog's own static texts say, in reading order. No field is read.
+private func describedDialog(_ dialog: AXUIElement, until: TimeInterval) -> String? {
+    var queue = [dialog], said: [String] = [], seen = 0, length = 0
+    while !queue.isEmpty, seen < describedNodes, length < describedCharacters,
+          ProcessInfo.processInfo.systemUptime < until {
+        let element = queue.removeFirst()
+        seen += 1
+        let role = cfString(attr(element, "AXRole")) ?? ""
+        if cfBool(attr(element, "AXProtectedContent")) == true || role == "AXSecureTextField" { continue }
+        if role == "AXStaticText" {
+            let text = (cfString(attr(element, "AXValue")) ?? describedName(element) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty {
+                said.append(String(text.prefix(describedCharacters)))
+                length += text.count
+            }
+        }
+        queue.append(contentsOf: describedChildren(element))
+    }
+    return said.isEmpty ? nil : String(said.joined(separator: " ").prefix(describedCharacters))
+}
+
+/// What a press at a point would reach, or a key where the keyboard is, for the question a live session asks the
+/// person first: the app, the window's title, the name of the control at the point, and where there is a dialog,
+/// what it says and the name of its default button. Read only: nothing is sent, and no field's value is read.
+private func liveDescribeReply(_ req: Json) throws -> Json {
+    func number(_ value: Any?) -> Double? {
+        guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue.isFinite else { return nil }
+        return n.doubleValue
+    }
+    guard number(req["version"]) == 1,
+          let exclude = (req["exclude"] as? [NSNumber])?.compactMap({ number($0).flatMap { pid_t(exactly: $0) } }),
+          exclude.count <= 8, exclude.allSatisfy({ $0 > 0 }) else {
+        throw HelperError(code: "bad_request", message: "A target is required.")
+    }
+    try requireAccessibility()
+    let until = ProcessInfo.processInfo.systemUptime + 1.2
+    AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.2)
+    var out: Json = [:]
+    var owner: pid_t?
+    var window: AXUIElement?
+    var hit: AXUIElement?
+    if let x = number(req["x"]), let y = number(req["y"]), let scale = number(req["scale"]), scale > 0,
+       abs(x) <= 131_072, abs(y) <= 131_072 {
+        let point = CGPoint(x: x / scale, y: y / scale)
+        guard let entry = pressWindow(at: point, passing: exclude) else { return out }
+        owner = entry.pid
+        out["hwnd"] = entry.id
+        let app = appElement(entry.pid)
+        AXUIElementSetMessagingTimeout(app, 0.2)
+        _ = AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit)
+        if let element = hit, let found = attr(element, "AXWindow"), CFGetTypeID(found) == AXUIElementGetTypeID() {
+            window = (found as! AXUIElement)
+        }
+    } else {
+        // The caller names the window it would send the key to, where that is not simply the one in front.
+        let named = number(req["pid"]).flatMap { pid_t(exactly: $0) }
+        let asked = number(req["window"]).flatMap { Int(exactly: $0) }
+        var pid = named ?? keyboardPid() ?? frontmostPid()
+        // The session's own bar can have the keyboard: the key goes to the app in front then.
+        if let has = pid, exclude.contains(has) { pid = frontmostPid() }
+        guard let pid, pid > 0, !exclude.contains(pid) else { return out }
+        owner = pid
+        let app = appElement(pid)
+        AXUIElementSetMessagingTimeout(app, 0.2)
+        if let asked {
+            out["hwnd"] = asked
+            window = (attr(app, "AXWindows") as? [AXUIElement])?.first {
+                var id: CGWindowID = 0
+                return _AXUIElementGetWindow($0, &id) == .success && Int(id) == asked
+            }
+        } else {
+            if let id = focusedWindowId(pid: pid, timeout: 0.2) { out["hwnd"] = id }
+            if let found = attr(app, "AXFocusedWindow"), CFGetTypeID(found) == AXUIElementGetTypeID() {
+                window = (found as! AXUIElement)
+            }
+        }
+        // The control a key would act on, where one of that window has the keyboard.
+        if let found = attr(app, "AXFocusedUIElement"), CFGetTypeID(found) == AXUIElementGetTypeID(),
+           let window, let own = attr(found as! AXUIElement, "AXWindow"), CFEqual(own, window) {
+            hit = (found as! AXUIElement)
+        }
+    }
+    guard let pid = owner, !exclude.contains(pid), !protectedPointOwners.contains(bundleOf(pid) ?? "") else { return [:] }
+    out["app"] = appNames(of: pid).shown
+    // The control at the point, or the one its text stands in.
+    var element = hit, dialog: AXUIElement?, steps = 0
+    while let current = element, steps < 12, ProcessInfo.processInfo.systemUptime < until {
+        let role = cfString(attr(current, "AXRole")) ?? ""
+        if out["control"] == nil, pointControlRoles.contains(role), let name = describedName(current) {
+            out["control"] = String(name.prefix(160))
+        }
+        if dialog == nil, isDialog(current) { dialog = current }
+        if role == "AXWindow" || role == "AXApplication" { break }
+        guard let parent = attr(current, "AXParent"), CFGetTypeID(parent) == AXUIElementGetTypeID() else { break }
+        element = (parent as! AXUIElement)
+        steps += 1
+    }
+    if out["control"] == nil, let start = hit, cfString(attr(start, "AXRole")) == "AXStaticText",
+       let text = cfString(attr(start, "AXValue")) {
+        out["control"] = String(text.prefix(160))
+    }
+    if let window {
+        if let title = cfString(attr(window, "AXTitle")), !title.isEmpty { out["window"] = String(title.prefix(200)) }
+        if dialog == nil {
+            dialog = isDialog(window) ? window
+                : describedChildren(window).first { cfString(attr($0, "AXRole")) == "AXSheet" }
+        }
+    }
+    if let dialog, let says = describedDialog(dialog, until: until) { out["dialog"] = says }
+    if let from = dialog ?? window, let button = attr(from, "AXDefaultButton"),
+       CFGetTypeID(button) == AXUIElementGetTypeID(), let name = describedName(button as! AXUIElement) {
+        out["button"] = String(name.prefix(160))
+    }
+    return out
+}
+
 /// One click at a point that a person's live session chose. It needs no picture of its own: the window
 /// and the control are read here, right before the events go out, and the reply does not wait for an
 /// effect. `done` means that both events were posted, nothing more.
@@ -3250,7 +3393,7 @@ let liveClickNeutralCommands: Set<String> = [
     "permissions", "windows", "displays", "presence", "snapshot", "seq", "wait_change", "identity", "resolve",
     "capture_window", "sample_focused_window", "selfcheck", "locate_app_icon", "draft_boundary", "live_click",
     "live_escapes", "live_drag_stop", "live_target", "live_person", "shortcuts_taken",
-    "live_hold", "live_move", "live_release", "live_end", "answer_card",
+    "live_hold", "live_move", "live_release", "live_end", "answer_card", "live_describe", "password_at",
 ]
 
 /// The key for one character on a keyboard layout, with the shift and option it needs.
@@ -3309,13 +3452,18 @@ final class LayoutKeys {
 
     /// Nil when the selected layout has no key for the character.
     func key(for character: String, command held: Bool) -> LayoutKey? {
+        keys(command: held)[character.precomposedStringWithCanonicalMapping]
+    }
+
+    /// The whole map, by each character as `precomposedStringWithCanonicalMapping` writes it.
+    func keys(command held: Bool) -> [String: LayoutKey] {
         // The text input source APIs belong to the main thread.
         let current = onMain { () -> (Data, UInt32)? in
             guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
                   let raw = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return nil }
             return (Unmanaged<CFData>.fromOpaque(raw).takeUnretainedValue() as Data, UInt32(LMGetKbdType()))
         }
-        guard let current, current.0.count >= MemoryLayout<UCKeyboardLayout>.size else { return nil }
+        guard let current, current.0.count >= MemoryLayout<UCKeyboardLayout>.size else { return [:] }
         let (data, kind) = current
         lock.lock(); defer { lock.unlock() }
         if data != layout || kind != self.kind {
@@ -3327,7 +3475,7 @@ final class LayoutKeys {
             layout = data
             self.kind = kind
         }
-        return (held ? command : plain)[character.precomposedStringWithCanonicalMapping]
+        return held ? command : plain
     }
 }
 
@@ -4056,9 +4204,13 @@ private func liveKeyReply(_ req: Json) throws -> Json {
     // All of the system's shortcuts are read only there.
     if aim.route == .system ||
         (shared && (aim.route == .front || systemHotKeys.contains { isHotKey($0, code, mask) })) {
+        // A shortcut that macOS itself takes reaches no field.
+        let systems = opens || leaves || systemHotKeys.contains { isHotKey($0, code, mask) }
         func ready() throws {
+            let secret = !systems && !writesNothing(code: code, flags: mask) && passwordHasKeyboard(aim.owner)
             guard try target() == aim else { throw visualFailure("visual_owner") }
             try still(false)
+            if secret { throw visualFailure("visual_secure") }
         }
         func holding() throws { try still(true); try aim.require() }
         if let id { snapshots.invalidate(id) }
@@ -4083,9 +4235,12 @@ private func liveKeyReply(_ req: Json) throws -> Json {
         for event in events { event.flags = mask }
     }
     if let id { snapshots.invalidate(id) }
+    // The key goes to the app, so its field is the one asked about, whoever has the keyboard.
+    let secret = !writesNothing(code: code, flags: mask) && passwordHasKeyboard(pid)
     // The lookup above can have taken a while.
     try still(false)
     try aim.require()
+    if secret { throw visualFailure("visual_secure") }
     guard inputOwner.down(events[0], release: events[1], to: pid, code: code) else {
         try inputOwner.requireGoing()
         throw visualFailure(inputOwner.codes.contains(code) ? "visual_held" : "visual_event")
@@ -4186,8 +4341,11 @@ private func liveTextReply(_ req: Json) throws -> Json {
         // the active field of the same window.
         if let held, !(replaces && sent == 0 ? held.stands() : held.follows()) { throw visualFailure("visual_owner") }
         let target = try keyTarget(id, pid, passing: exclude, editor: editor, legacy: legacy)
-        // Nor a space onto a button, which it would press. A sheet that another process runs has its own control.
-        if space, (target.owner == pid ? control : TypingTarget(target.owner).now)?.pressable == true {
+        // A sheet that another process runs has its own control, which takes the keys that go out as a keyboard
+        // sends them: no password field there either, nor a space onto a button, which it would press.
+        let other = target.owner != pid && target.route == .system ? TypingTarget(target.owner).now : nil
+        if other?.secure == true { throw visualFailure("visual_secure") }
+        if space, (target.owner == pid ? control : other ?? TypingTarget(target.owner).now)?.pressable == true {
             throw visualFailure("visual_surface")
         }
         try still(false)
@@ -4516,6 +4674,8 @@ private func liveDragReply(_ req: Json) throws -> Json {
         target = latest
     }
     guard settled else { throw visualFailure("visual_surface") }
+    // Nor does a drag let go on a password field. Where its button goes down was read above.
+    if passwordAt(last, pid: entry.pid) { throw visualFailure("visual_surface").because("element_protected") }
     let down: CGEvent, lift: CGEvent
     do {
         down = try windowEvent(button.down, at: first, in: entry, button: button, flags: flags, clickCount: 1, pressure: 1)
@@ -4643,6 +4803,7 @@ private func holdKey(_ req: Json, lease: Int, opens: Bool) throws -> Json {
     }
     let toApp = aim.route == .app
     let exclude = request.exclude
+    let writes = !writesNothing(code: code, flags: mask)
     // A modifier stays as the keyboard moves, as its own presses move it. Any other key stays only in the window it
     // went down in. A password field or a macOS prompt that takes the keyboard lets either go.
     let stands: () -> Bool = {
@@ -4651,12 +4812,14 @@ private func holdKey(_ req: Json, lease: Int, opens: Bool) throws -> Json {
               (try? requireNoSecureInput(pid, exclude: exclude)) != nil else { return false }
         guard flag.isEmpty else { return true }
         guard aim.stands(), let now = liveKeyRoute(id, pid, passing: exclude) else { return false }
-        return now.owner == aim.owner
+        return now.owner == aim.owner && !(writes && passwordHasKeyboard(toApp ? pid : now.owner))
     }
     if let id { snapshots.invalidate(id) }
     // The lookup above can have taken a while.
+    let secret = writes && passwordHasKeyboard(toApp ? pid : aim.owner)
     try still(false)
     try aim.require()
+    if secret { throw visualFailure("visual_secure") }
     try inputOwner.press(code: code, flag: flag, down: down, up: up, to: toApp ? pid : nil, lease: lease,
                          opens: opens, stands: stands)
     // A held modifier is no key of its own.
@@ -4877,6 +5040,8 @@ private func pressVisualPointReply(_ req: Json) throws -> Json {
     }
     guard valid() else { throw visualRefusal }
     let hit = try visualSurface(at: point, in: entry)
+    // Text drawn inside a password field passes for a surface of its own.
+    if takesPassword(hit) { throw visualRefusal }
     let events = try windowEvents(point, in: entry)
     let first = try rangeLabel(hit, point: point, name: name)
     let patch: CGRect
@@ -4947,6 +5112,8 @@ func pressAtPointReply(_ req: Json) throws -> Json {
           !CGEventSource.buttonState(.hidSystemState, button: .center), heldModifiers().isEmpty,
           inputRevision(actionsOnly: pointerless) == revision,
           ProcessInfo.processInfo.systemUptime < deadline else { throw changed }
+    // A password field can offer a press too, and only the person types there.
+    if takesPassword(current.element) { throw passwordPressRefusal }
     defer { snapshots.invalidate(id) }
     AXUIElementSetMessagingTimeout(current.element, 2.0)
     inputOwner.accepted {
@@ -5007,6 +5174,33 @@ func waitBeforeActionRead(_ action: String, visibleOnly: Bool,
     pause(0.12)
 }
 
+/// Whether a press that still reads as it did before may yet show a change: a toggle, a selection, or a press on a
+/// check box or radio button. A radio button that was on already has nothing more to show.
+func mayStillChange(_ action: String, role: String?, before: String) -> Bool {
+    // A selection is waited for only while what was read says it is not selected.
+    if action == "select" { return ["0", "not selected"].contains(before) }
+    if before.isEmpty || (role == "AXRadioButton" && before == "1") { return false }
+    if action == "toggle" { return true }
+    return (action == "invoke" || action == "press")
+        && ["AXCheckBox", "AXRadioButton", "AXSwitch", "AXToggle"].contains(role ?? "")
+}
+
+/// What a switch that changes slowly reads in the end: it is read again, never pressed again, until it reads other
+/// than `before`, for about a second. Once the person acts, or the control no longer answers, what was last read
+/// of it stands.
+func lateState(before: String, read: () -> String?, stop: () -> Bool,
+               pause: (TimeInterval) -> Void = Thread.sleep(forTimeInterval:),
+               now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) -> String {
+    let until = now() + 1.1
+    while now() < until {
+        pause(0.1)
+        if stop() { break }
+        guard let state = read() else { break }
+        if state != before { return state }
+    }
+    return before
+}
+
 func actReply(_ req: Json, visibleOnly: Bool = false) throws -> Json {
     let action = (req["action"] as? String) ?? "invoke"
     var expectedPoint: CGPoint?
@@ -5043,6 +5237,9 @@ func actReply(_ req: Json, visibleOnly: Bool = false) throws -> Json {
           matchesLiveReference(el, fp: fp, entry: current, allowAppMenu: false) else {
         throw HelperError(code: "STALE_REF", message: "the control or window changed; take a new snapshot")
     }
+    // Asked of the control right before the press: a field can become a password field where it stands. It can offer
+    // a press too, so this is asked for the visible press as well.
+    if pressingActions.contains(action), takesPassword(el) { throw passwordPressRefusal }
     // Even a failed operation can leave controls changed. Exclude snapshots read
     // concurrently with an attempted mutation from subsequent index-based requests.
     defer { snapshots.invalidate(current.id) }
@@ -5069,7 +5266,7 @@ func actReply(_ req: Json, visibleOnly: Bool = false) throws -> Json {
         err = try perform(el, kAXPressAction)
         if err == .cannotComplete {
             // The other process may have accepted AXPress before the reply timed out.
-            return ["done": true, "verified": false, "detail": "Check the control before any further action."]
+            return ["done": false, "delivery": "unknown", "detail": axErrorText(err), "axError": Int(err.rawValue)]
         }
     case "invoke", "press":
         err = try pressLike(el)
@@ -5088,6 +5285,13 @@ func actReply(_ req: Json, visibleOnly: Bool = false) throws -> Json {
             err = try change(el, kAXValueAttribute, NSNumber(value: d))
         } else {
             _ = try change(el, kAXFocusedAttribute, kCFBooleanTrue)
+            // Asked of the field right before the value goes in: a field can become a password field where it stands.
+            var ax = AXRead()
+            let now = ax.attributes(el, ["AXRole", "AXSubrole", "AXProtectedContent"], fallback: true)
+            if passwordControl(role: cfString(now[0]), subrole: cfString(now[1]), protected: cfBool(now[2])) {
+                throw HelperError(code: "input_not_sent", message:
+                    "Nothing was entered: this is a password field, and only the person types there.")
+            }
             err = try change(el, kAXValueAttribute, v as CFString)
         }
     case "toggle":
@@ -5118,13 +5322,15 @@ func actReply(_ req: Json, visibleOnly: Bool = false) throws -> Json {
             "axError": Int(err.rawValue),
         ]
     }
+    // Their keys, buttons and wheel from here on end the waiting for a late change.
+    let actedAtPress = personActionRevision()
     waitBeforeActionRead(action, visibleOnly: visibleOnly)
     var after = readState(el)
-    if action == "toggle" || action == "invoke" || action == "press" || action == "select" {
-        if after == before && (action == "toggle" || action == "select") {
-            Thread.sleep(forTimeInterval: 0.25)
-            after = readState(el)
-        }
+    if !visibleOnly, after == before,
+       mayStillChange(action, role: cfString(attr(el, kAXRoleAttribute as String)), before: before) {
+        after = lateState(before: before, read: {
+            attr(el, kAXRoleAttribute as String) == nil ? nil : readState(el)
+        }, stop: { personActionRevision() != actedAtPress })
     }
     var reply: Json = ["done": true, "via": loc.via, "before": before, "after": after]
     if let e = expected {
@@ -5331,6 +5537,10 @@ func clickReply(_ req: Json, verifyPointOwner: Bool = false) throws -> Json {
             throw HelperError(code: "pointer_target_unverified", message: "The foreground window or physical input changed. Check the target before continuing.")
         }
     }
+    // Where the press goes down, and where a drag lets go: neither is a password field.
+    if passwordAt(at, pid: pid) { throw passwordPressRefusal }
+    if let to = req["to"] as? Json, let tx = to["x"] as? NSNumber, let ty = to["y"] as? NSNumber,
+       passwordAt(CGPoint(x: tx.doubleValue, y: ty.doubleValue), pid: pid) { throw passwordPressRefusal }
     let button = (req["button"] as? String) ?? "left"
     let count = max(1, min(3, intOf(req["count"]) ?? 1))
     let (downType, upType, cgButton): (CGEventType, CGEventType, CGMouseButton) =
@@ -5365,7 +5575,8 @@ func clickReply(_ req: Json, verifyPointOwner: Bool = false) throws -> Json {
             }
             Thread.sleep(forTimeInterval: 0.012)
         }
-        guard moved, inputOwner.up(lift, dropping: drop) else {
+        // A field can scroll or open under the drop while the drag is on its way: it does not let go on a password one.
+        guard moved, !passwordAt(destination, pid: pid), inputOwner.up(lift, dropping: drop) else {
             inputOwner.up(lift)
             throw HelperError(code: "input_partial", message:
                 "The drag was stopped: its button came up where it started. Look at the window before the next step.")
@@ -5422,6 +5633,90 @@ func pressedBySpace(role: String?) -> Bool {
      "AXColorWell", "AXSwitch", "AXToggle"].contains(role ?? "")
 }
 
+/// Whether a control takes a password: by its role, its kind or what it says of its contents.
+func passwordControl(role: String?, subrole: String?, protected: Bool?) -> Bool {
+    protected == true || [role, subrole].contains("AXSecureTextField")
+}
+
+/// What is said of a press that would go to a password field. Nothing was posted when it is.
+private let passwordPressRefusal = HelperError(code: "password_field", message:
+    "Nothing was pressed: this is a password field, and only the person types there. Ask them to do this step.")
+
+/// The actions of `act` that press a control. Focusing one and scrolling to it press nothing.
+private let pressingActions: Set<String> = [
+    "invoke", "press", "toggle", "select", "expand", "collapse", "show_menu", "increment", "decrement",
+]
+
+/// Whether an element, or one it stands in, takes a password.
+private func takesPassword(_ element: AXUIElement) -> Bool {
+    var current = element
+    for _ in 0..<3 {
+        var ax = AXRead()
+        let v = ax.attributes(current, ["AXRole", "AXSubrole", "AXProtectedContent"], fallback: true)
+        if passwordControl(role: cfString(v[0]), subrole: cfString(v[1]), protected: cfBool(v[2])) { return true }
+        if ["AXWindow", "AXApplication"].contains(cfString(v[0]) ?? "") { return false }
+        guard let parent = attr(current, "AXParent"), CFGetTypeID(parent) == AXUIElementGetTypeID() else { break }
+        current = (parent as! AXUIElement)
+    }
+    return false
+}
+
+/// Whether the control at a point takes a password: in the app of `pid`, where the press goes to one, else whichever
+/// is in front there. A point macOS names no control for takes none.
+private func passwordAt(_ point: CGPoint, pid: pid_t?) -> Bool {
+    guard point.x.isFinite, point.y.isFinite, pid != getpid() else { return false }
+    let root: AXUIElement
+    if let pid {
+        root = appElement(pid)
+        AXUIElementSetMessagingTimeout(root, 0.5)
+        if procInfo.isChromium(pid) { procInfo.activateChromium(pid, app: root) }
+    } else {
+        root = AXUIElementCreateSystemWide()
+    }
+    var hit: AXUIElement?
+    guard AXUIElementCopyElementAtPosition(root, Float(point.x), Float(point.y), &hit) == .success, let hit else {
+        return false
+    }
+    return takesPassword(hit)
+}
+
+/// For a press the helper does not post itself: whether the point, in global points, is a password field.
+private func passwordAtReply(_ req: Json) throws -> Json {
+    try requireAccessibility()
+    guard let x = req["x"] as? NSNumber, let y = req["y"] as? NSNumber else {
+        throw HelperError(code: "bad_request", message: "x and y are required")
+    }
+    return ["secret": passwordAt(CGPoint(x: x.doubleValue, y: y.doubleValue), pid: nil)]
+}
+
+/// Keys that put nothing into a password field, and may go out while one has the keyboard: tab and escape leave it,
+/// the arrows, home, end and the page keys move in it, and a modifier on its own is no character.
+func writesNothing(code: Int, flags: CGEventFlags) -> Bool {
+    if modifierKeyFlags[code] != nil { return true }
+    let held = flags.intersection([.maskShift, .maskCommand, .maskControl, .maskAlternate])
+    if code == 48 { return held.subtracting(.maskShift).isEmpty }
+    return held.isEmpty && [53, 115, 116, 119, 121, 123, 124, 125, 126].contains(code)
+}
+
+/// Whether what goes out to `pid` now would go into a password field. Asked right before keys, text or a value go
+/// out, of the control that has its keyboard at that moment: the looks of the layers above are older. Where the app
+/// names no such control, or does not say what it is, macOS's secure input stands for it, unless another app holds it.
+/// The same look says whether a space would press that control.
+private func keyboardControl(_ pid: pid_t?) -> (password: Bool, pressable: Bool) {
+    if let pid, let focused = TypingTarget.focused(pid) {
+        var ax = AXRead()
+        let v = ax.attributes(focused, ["AXRole", "AXSubrole", "AXProtectedContent"], fallback: true)
+        if passwordControl(role: cfString(v[0]), subrole: cfString(v[1]), protected: cfBool(v[2])) { return (true, false) }
+        if let role = cfString(v[0]) { return (false, pressedBySpace(role: role)) }
+    }
+    guard onMain({ IsSecureEventInputEnabled() }) else { return (false, false) }
+    guard let pid else { return (true, false) }
+    let isApp = { (other: pid_t) in onMain { NSRunningApplication(processIdentifier: other) != nil } }
+    return (secureInputBlocks(pid, enabled: true, holder: secureInputHolder, isApp: isApp), false)
+}
+
+private func passwordHasKeyboard(_ pid: pid_t?) -> Bool { keyboardControl(pid).password }
+
 /// What text is held to: the app it goes to, with its window and, where it reports one, the control that had its
 /// keyboard when this was made.
 struct TypingTarget {
@@ -5446,11 +5741,6 @@ struct TypingTarget {
         return (value as! AXUIElement)
     }
 
-    /// Whether the control that has the keyboard is a password field.
-    var secure: Bool {
-        field.map { cfString(attr($0, "AXSubrole")) == "AXSecureTextField" } ?? false
-    }
-
     /// False once another window or control has the app's keyboard. A control the app does not name, as while it is
     /// too busy to answer, is not taken for another one.
     func stands() -> Bool {
@@ -5466,7 +5756,7 @@ struct TypingTarget {
         guard let now = TypingTarget.focused(pid) else { return (false, false) }
         var ax = AXRead()
         let v = ax.attributes(now, ["AXRole", "AXSubrole", "AXProtectedContent"], fallback: true)
-        return ([cfString(v[0]), cfString(v[1])].contains("AXSecureTextField") || cfBool(v[2]) == true,
+        return (passwordControl(role: cfString(v[0]), subrole: cfString(v[1]), protected: cfBool(v[2])),
                 pressedBySpace(role: cfString(v[0])))
     }
 
@@ -5684,46 +5974,122 @@ func typeReply(_ req: Json) throws -> Json {
     let wantsRead = (req["readBack"] as? Bool) == true
     let read = wantsRead ? owner.flatMap { TypedRead($0) } : nil
     var sent = 0, out = false, moved = false
+    /// Whether a system shortcut takes a key, plain or with shift, by both.
+    var shortcuts: [Int: Bool] = [:]
+    /// A character's key on the selected layout. For no window it goes out to the whole system, where option or a
+    /// system shortcut would make something else of it than its character.
+    func keyFor(_ character: String, on layout: [String: LayoutKey]) -> LayoutKey? {
+        guard let key = layout[character.precomposedStringWithCanonicalMapping] else { return nil }
+        guard pid == nil else { return key }
+        if key.option { return nil }
+        let chord = key.code << 1 | (key.shift ? 1 : 0), mask = flagsOf(key.flags)
+        let taken = shortcuts[chord] ?? systemHotKeys.contains { isHotKey($0, key.code, mask) }
+        shortcuts[chord] = taken
+        return taken ? nil : key
+    }
+    /// The last key that needed a modifier and went out to the whole system.
+    var chorded: Int?
+    // Read by the system before the next input asks what the person holds.
+    defer { if let chorded { awaitReleased(chorded) } }
+    /// Sends one key whole, its modifiers down first and up last, a short gap after the key's own two events. False
+    /// when a part was refused: whatever of it went down is up again, and the key itself may not have gone out.
+    func press(_ strokes: [(code: Int?, down: CGEvent, up: CGEvent)]) -> Bool {
+        var pressed: [CGEvent] = []
+        // Never leave a key down, whatever changed in the meantime.
+        defer {
+            for release in pressed.reversed() {
+                inputOwner.up(release)
+                if release === strokes.last?.up { usleep(250) }
+            }
+        }
+        for stroke in strokes {
+            guard inputOwner.down(stroke.down, release: stroke.up, to: pid, code: stroke.code) else { return false }
+            pressed.append(stroke.up)
+        }
+        usleep(250)
+        return true
+    }
     func stopped(_ cause: String) -> Json {
         ["done": true, "stopped": out ? "partway" : "before", "cause": cause, "typed": sent, "total": text.count]
     }
-    /// Why no more of it may go out.
-    func cause() -> String? {
+    /// The person or a stop: cheap enough to ask before every key.
+    func halted() -> String? {
         if inputOwner.over { return "stop" }
         if escapeWatcher.keyboardCount != escapes || person?() == true { return "person" }
         if !out, let planned, personActionRevision() != planned { return "person" }
+        return nil
+    }
+    /// Why no more of it may go out.
+    func cause() -> String? {
+        if let why = halted() { return why }
         if pid == nil, keyboard() != front { return "target" }
-        if let target, !target.stands() || (moved && target.secure) { return "target" }
+        if let target, !target.stands() { return "target" }
         return nil
     }
     for piece in typingPieces(text) {
-        if let why = cause() { return stopped(why) }
-        // A tab or a return can have moved the keyboard onto a button.
-        if moved, piece.units.contains(32), target?.now.pressable == true {
-            throw HelperError(code: "input_partial", message:
-                "Only part of the text went out: the keyboard moved to a button or box, where a space would press it. Look before the next step.")
-        }
-        // For no window a tab or a return goes out as a keyboard sends it.
-        let named: CGKeyCode? = pid == nil && piece.moves ? (piece.units == [9] ? 48 : 36) : nil
-        let events = [true, false].compactMap { down -> CGEvent? in
-            let ev = CGEvent(keyboardEventSource: nil, virtualKey: named ?? 0, keyDown: down)
-            if named == nil { ev?.keyboardSetUnicodeString(stringLength: piece.units.count, unicodeString: piece.units) }
-            return ev
+        // For a window too a tab or a return is its own key, as every other character is the layout's key for it.
+        let named: Int? = piece.moves ? (piece.units == [9] ? 48 : 36) : nil
+        // A line break typed into a window never sends: Shift+Return, as a composer takes a new line.
+        let broken = named == 36 && pid != nil ? ["shift"] : []
+        // An input method composes text of its own from the keys it gets: its characters go without one.
+        let layout = named == nil && plainLayoutSelected() ? layoutKeys.keys(command: false) : [:]
+        let characters = Array(String(utf16CodeUnits: piece.units, count: piece.units.count))
+        let keys = characters.map { character
+            -> [(code: Int?, down: CGEvent, up: CGEvent)]? in
+            let units = Array(String(character).utf16)
+            let key = named == nil ? keyFor(String(character), on: layout) : nil
+            let code = named ?? key?.code ?? 0
+            let events = [true, false].compactMap {
+                CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(code), keyDown: $0)
+            }
+            guard events.count == 2, let chord = modifierKeys(flagsOf(key?.flags ?? broken), held: []) else { return nil }
+            // A keypad key carries flags of its own.
+            let own = key == nil ? [] : events[0].flags.intersection([.maskSecondaryFn, .maskNumericPad])
+            for event in events {
+                event.flags = chord.held.union(own)
+                if named == nil { event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units) }
+            }
+            if pid == nil, !chord.keys.isEmpty { chorded = code }
+            return chord.keys.map { (code: Int?($0.code), down: $0.down, up: $0.up) }
+                + [(code: key?.code, down: events[0], up: events[1])]
         }
         // A piece that cannot go out is said, never skipped: nothing after it goes out.
-        guard events.count == 2, inputOwner.down(events[0], release: events[1], to: pid) else {
-            if let why = cause() { return stopped(why) }
-            throw out
-                ? HelperError(code: "input_partial", message:
-                    "Only part of the text went out: the key events could not be sent. Look at the field before the next step.")
-                : HelperError(code: "input_not_sent", message: "Nothing was typed: the key events could not be sent.")
+        for (at, strokes) in keys.enumerated() {
+            // Asked of the control that has the keyboard, right before each key: text goes out key by key, so a form
+            // can move on to a password field between any two, and no character goes into one, the first neither.
+            // An app can take a while to answer, so everything else is asked after it.
+            let control = keyboardControl(owner)
+            // The target is asked about before the first key of a piece, the person and a stop before every one. For no
+            // window a key goes to whichever app has the keyboard, so that is asked before every one too: the check
+            // above was of the app the text started in.
+            if let why = at == 0 ? cause() : halted() ?? (pid == nil && keyboard() != front ? "target" : nil) {
+                return stopped(why)
+            }
+            // A tab or a return, or a field that moves on by itself, can have put the keyboard onto a button.
+            if control.pressable, (at == 0 && moved && piece.units.contains(32)) || (out && characters[at] == " ") {
+                throw HelperError(code: "input_partial", message:
+                    "Only part of the text went out: the keyboard moved to a button or box, where a space would press it. Look before the next step.")
+            }
+            if control.password {
+                throw out
+                    ? HelperError(code: "input_partial", message:
+                        "Only part of the text went out: a password field has the keyboard now, and only the person types there. Look before the next step. \(sent) of \(text.count) characters went out.")
+                    : HelperError(code: "input_not_sent", message:
+                        "Nothing was typed: a password field has the keyboard, and only the person types there.")
+            }
+            guard let strokes, press(strokes) else {
+                if let why = cause() { return stopped(why) }
+                throw out
+                    ? HelperError(code: "input_partial", message:
+                        "Only part of the text went out: the key events could not be sent. Look at the field before the next step.")
+                    : HelperError(code: "input_not_sent", message: "Nothing was typed: the key events could not be sent.")
+            }
+            // The look it was planned on has done its part: from here the target says what may go on.
+            if !out { inputOwner.accepted { true } }
+            out = true
+            // A character too long for one event goes in several, and counts once, with the last.
+            if piece.characters > 0 { sent += 1 }
         }
-        inputOwner.up(events[1])
-        // The look it was planned on has done its part: from here the target says what may go on.
-        if !out { inputOwner.accepted { true } }
-        out = true
-        sent += piece.characters
-        Thread.sleep(forTimeInterval: 0.008)
         if piece.moves {
             // The app moves its keyboard only once it has read the key.
             Thread.sleep(forTimeInterval: 0.05)
@@ -5780,12 +6146,23 @@ func keyReply(_ req: Json) throws -> Json {
     let own = pid == nil ? events[0].flags.intersection([.maskSecondaryFn, .maskNumericPad]) : []
     guard let chord = modifierKeys(pid == nil ? flags.subtracting(own) : [], held: []) else { throw unsent }
     for event in events { event.flags = pid == nil ? chord.held.union(own) : flags }
+    // Who the key would reach: its window's app, or for no window whoever has the keyboard, who is asked about
+    // here and has to be the same when the key goes out.
+    let recipient = pid ?? keyboardPid() ?? frontmostPid()
+    if !writesNothing(code: code, flags: flags), passwordHasKeyboard(recipient) {
+        throw HelperError(code: "input_not_sent", message:
+            "The key was not sent: a password field has the keyboard, and only the person types there.")
+    }
     if personTookOver(req) { return ["done": true, "stopped": "before"] }
     try refuseSystemQuestion(pid ?? keyboardPid() ?? frontmostPid(), "The key was not sent")
     var pressed: [CGEvent] = []
     // Never leave a key down, whatever refused the next one.
     defer { for release in pressed.reversed() { inputOwner.up(release) } }
     let strokes = chord.keys.map { (code: Int?($0.code), down: $0.down, up: $0.up) }
+    if pid == nil, !writesNothing(code: code, flags: flags), (keyboardPid() ?? frontmostPid()) != recipient {
+        throw HelperError(code: "input_not_sent", message:
+            "The key was not sent: the keyboard moved to another app first. Look before the next step.")
+    }
     for stroke in strokes + [(code: nil, down: events[0], up: events[1])] {
         guard inputOwner.down(stroke.down, release: stroke.up, to: pid, code: stroke.code) else { throw unsent }
         pressed.append(stroke.up)
@@ -6051,6 +6428,91 @@ final class InputTicket {
     fileprivate var gesture: Bool { ["live_hold", "live_move", "live_drag"].contains(command) }
 }
 
+/// Lifts a mouse button this helper left down by dying with none of its own code run: a crash, SIGKILL, a forced
+/// quit. A second run of this program only reads a pipe from the first. Each record on it says how the button that
+/// is down now is lifted, or that none is; at the pipe's end the last one is carried out.
+final class ReleaseGuard {
+    static let argument = "--release-guard"
+    private var out: Int32 = -1
+    /// Only the helper that started one starts another in its place.
+    private var started = false
+
+    /// Run before the helper listens, so that no input waits for it and it inherits no socket.
+    func start() {
+        started = true
+        guard let executable = Bundle.main.executableURL else { return }
+        let process = Process(), pipe = Pipe()
+        process.executableURL = executable
+        process.arguments = [ReleaseGuard.argument]
+        process.standardInput = pipe
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return }
+        // A copy that no other child of the helper gets: the pipe ends when the helper does.
+        let end = dup(pipe.fileHandleForWriting.fileDescriptor)
+        try? pipe.fileHandleForWriting.close()
+        try? pipe.fileHandleForReading.close()
+        guard end >= 0 else { return }
+        _ = fcntl(end, F_SETFD, FD_CLOEXEC)
+        // Said under the owner's lock, which waits for no one.
+        _ = fcntl(end, F_SETFL, O_NONBLOCK)
+        out = end
+    }
+
+    /// `release` lifts the button that is down now, sent to `pid` or, without one, to the whole system.
+    func holding(_ release: CGEvent?, _ pid: pid_t?) {
+        guard started else { return }
+        let record = ReleaseGuard.record(release, pid)
+        if tell(record) { return }
+        // It is gone, or never started: another takes its place and is told.
+        if out >= 0 { close(out) }
+        out = -1
+        start()
+        _ = tell(record)
+    }
+
+    private func tell(_ record: [UInt8]) -> Bool {
+        out >= 0 && record.withUnsafeBytes { write(out, $0.baseAddress, $0.count) } == record.count
+    }
+
+    /// The length of what follows, then the process the release goes to, -1 for the whole system, and the event
+    /// itself. Length 0: nothing is down.
+    static func record(_ release: CGEvent?, _ pid: pid_t?) -> [UInt8] {
+        var body: [UInt8] = []
+        if let data = release?.data as Data? {
+            withUnsafeBytes(of: (pid ?? -1).littleEndian) { body += $0 }
+            body += data
+        }
+        var record: [UInt8] = []
+        withUnsafeBytes(of: UInt32(body.count).littleEndian) { record += $0 }
+        return record + body
+    }
+
+    /// Reads until the first run is gone, then lifts what it left down.
+    static func watch(_ input: Int32, post: (CGEvent, pid_t?) -> Void) {
+        var bytes: [UInt8] = [], last: [UInt8] = []
+        var chunk = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let count = chunk.withUnsafeMutableBytes { read(input, $0.baseAddress, $0.count) }
+            if count < 0, errno == EINTR { continue }
+            if count <= 0 { break }
+            bytes += chunk[0..<count]
+            while bytes.count >= 4 {
+                let length = bytes[0..<4].reversed().reduce(0) { $0 << 8 | Int($1) }
+                guard bytes.count >= 4 + length else { break }
+                last = Array(bytes[4..<4 + length])
+                bytes.removeFirst(4 + length)
+            }
+        }
+        guard last.count > 4, let event = CGEvent(withDataAllocator: nil, data: Data(last[4...]) as CFData)
+        else { return }
+        let pid = Int32(bitPattern: last[0..<4].reversed().reduce(0) { $0 << 8 | UInt32($1) })
+        post(event, pid < 0 ? nil : pid)
+    }
+}
+
+private let releaseGuard = ReleaseGuard()
+
 /// What the owner reads of the Mac, and where its events go: closures, so that its rules run without them.
 struct InputProbes {
     var now: () -> TimeInterval
@@ -6071,6 +6533,10 @@ struct InputProbes {
     var flags: () -> CGEventFlags
     var onConsole: () -> Bool
     var pasteboard: () -> Int
+    /// Told what lifts the mouse button that is down, before it goes down; nil once none is.
+    var holding: (CGEvent?, pid_t?) -> Void = { _, _ in }
+    /// Whether the control of that app at a point takes a password.
+    var password: (CGPoint, pid_t) -> Bool = { _, _ in false }
 }
 
 private let modifierStateFlags: CGEventFlags =
@@ -6098,7 +6564,9 @@ private let inputProbes = InputProbes(
     windowAt: { point in screenWindows().first { $0.shown && $0.bounds.contains(point) }?.id },
     flags: { CGEventSource.flagsState(.hidSystemState).intersection(modifierStateFlags) },
     onConsole: { sessionOnConsole() },
-    pasteboard: { dragPasteboardCount() })
+    pasteboard: { dragPasteboardCount() },
+    holding: { releaseGuard.holding($0, $1) },
+    password: { passwordAt($0, pid: $1) })
 
 /// The one owner of everything this helper has put down: each key, modifier and mouse button, of a live session's
 /// holds, of a drag and of a single key or click. A press is posted and written down in one step under one lock,
@@ -6188,6 +6656,8 @@ final class InputOwner {
     private var seen: [CGEventType: UInt64] = [:]
     private let probes: InputProbes
     private let watches: Bool
+    /// What was last said to lift the button.
+    private var guarded: CGEvent?
 
     init(probes: InputProbes, watches: Bool = true) {
         (self.probes, self.watches) = (probes, watches)
@@ -6379,6 +6849,8 @@ final class InputOwner {
     func lifecycle() {
         locked {
             for ticket in tickets where ticket.gesture { ticket.over = ticket.over ?? "target" }
+            // A drag of one request too: what has its button down posts nothing more and drops nothing.
+            for key in keys where key.mouse != nil { key.ticket?.over = key.ticket?.over ?? "target" }
             if holds != nil || button != nil { endLocked("target") }
         }
     }
@@ -6414,6 +6886,7 @@ final class InputOwner {
             if let code { ticket?.pressed.insert(code) }
             keys.append(Key(code: code, flag: code.flatMap { modifierKeyFlags[$0] } ?? [], up: release, pid: pid,
                             ticket: ticket, mouse: mouse))
+            guardLocked()
             postLocked(event, pid)
             return true
         }
@@ -6543,6 +7016,7 @@ final class InputOwner {
             button = grabbed
             // Their pointer counts from there: it may move while only keys are held.
             seen[.mouseMoved] = pointer
+            guardLocked()
             postLocked(down, grabbed.entry.pid)
             watchLocked()
         }
@@ -6615,8 +7089,15 @@ final class InputOwner {
         // An app can begin a drag of the system only a moment after it handled the last step.
         let asked = probes.now()
         probes.sleep(liveDragSettleSeconds)
-        var why: String?, read = asked
-        if !processed(down.entry.pid) || !down.stands(down.at) {
+        var why: String?, read = asked, looking: TimeInterval = 0
+        // A drag never lets go on a password field: its button comes up where it went down. Asked once the app has
+        // taken the last step, as a field can come under a drag that rests. Its time counts against neither limit.
+        func password() -> Bool {
+            let before = probes.now()
+            defer { looking = probes.now() - before }
+            return probes.password(down.at, down.entry.pid)
+        }
+        if !processed(down.entry.pid) || !down.stands(down.at) || password() {
             why = "drag_cut"
         } else {
             // What can change on its own is read last: the clipboard of the drag, which the main thread can be slow
@@ -6639,7 +7120,9 @@ final class InputOwner {
             if person.moved { why = "pointer" }
             // An approval that took long, or reads that are no longer fresh, say little about how things are now.
             let commit = probes.now()
-            if commit - asked > liveDropApprovalSeconds || commit - read > liveDropFreshSeconds { why = why ?? "drag_cut" }
+            if commit - asked - looking > liveDropApprovalSeconds || commit - read > liveDropFreshSeconds {
+                why = why ?? "drag_cut"
+            }
             if now.session, holds?.cancelled == true { why = why ?? "stopped" }
             why = ticket?.over ?? why
             if why == nil, (try? passLocked(ticket)) == nil { why = goingLocked(ticket) ? "input" : "stopped" }
@@ -6649,6 +7132,7 @@ final class InputOwner {
                 button = nil
                 changes += 1
                 postLocked(now.up, now.entry.pid)
+                guardLocked()
             }
             closeLocked()
             return why
@@ -6717,6 +7201,16 @@ final class InputOwner {
 
     // MARK: Letting go
 
+    /// Whatever outlives the helper hears how the button that is down is lifted: asked before its press is posted
+    /// and after its release is.
+    private func guardLocked() {
+        let held: (up: CGEvent, pid: pid_t?)? = button.map { ($0.startUp, $0.entry.pid) }
+            ?? keys.last { $0.mouse != nil }.map { ($0.up, $0.pid) }
+        guard held?.up !== guarded else { return }
+        guarded = held?.up
+        probes.holding(held?.up, held?.pid)
+    }
+
     private func postLocked(_ event: CGEvent, _ pid: pid_t?) {
         // Said before it goes out, so that whatever counts it knows of it.
         if pid == nil {
@@ -6733,6 +7227,7 @@ final class InputOwner {
     /// `current` goes out in place of the release kept.
     private func releaseLocked(_ key: Key, as current: CGEvent? = nil) {
         changes += 1
+        defer { guardLocked() }
         // Where the hardware's state never shows our own press, it says what the person has down: for what went to
         // one app, and for a held key the system was sent once that is seen not to show there.
         let live = key.session || key.ticket?.live == true
@@ -6771,6 +7266,7 @@ final class InputOwner {
         guard let down = button else { return }
         button = nil
         changes += 1
+        defer { guardLocked() }
         // Where the person holds that button down over the same window, their release reaches it and is the one
         // that counts: one of ours would end their drag there, where nobody asked for a drop.
         if !theyHold(Int(down.kind.number), over: down.entry.id) { postLocked(down.startUp, down.entry.pid) }
@@ -9075,6 +9571,8 @@ func dispatchNow(_ cmd: String, _ req: Json) throws -> Json {
     case "live_hotkey": return try liveHotKeyReply(req)
     case "live_text": return try liveTextReply(req)
     case "live_target": return try liveTargetReply(req)
+    case "live_describe": return try liveDescribeReply(req)
+    case "password_at": return try passwordAtReply(req)
     case "live_person": return livePersonReply()
     case "shortcuts_taken": return try shortcutsTakenReply(req)
     case "live_click": return try liveClickReply(req)
@@ -10605,6 +11103,21 @@ if CommandLine.arguments.contains("--selfcheck") {
     exit(0)
 }
 
+if CommandLine.arguments.contains(ReleaseGuard.argument) {
+    // A signal meant for the helper is not one for its guard, which ends when the helper has.
+    for number in [SIGTERM, SIGINT, SIGHUP, SIGQUIT] { signal(number, SIG_IGN) }
+    ReleaseGuard.watch(STDIN_FILENO) { release, pid in
+        // Theirs to let go where they hold that button over the window it went to.
+        let number = Int(release.getIntegerValueField(.mouseEventButtonNumber))
+        let window = Int(release.getIntegerValueField(.mouseEventWindowUnderMousePointer))
+        if pid != nil, inputProbes.buttonHeld(number),
+           inputProbes.pointerAt().flatMap(inputProbes.windowAt) == window { return }
+        release.timestamp = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        inputProbes.post(release, pid)
+    }
+    exit(0)
+}
+
 signal(SIGPIPE, SIG_IGN)
 // A stop from outside is taken on a queue of its own, where it can wait for a key to be let go.
 let stopSignals = [SIGTERM, SIGINT, SIGHUP, SIGQUIT].map { number -> DispatchSourceSignal in
@@ -10617,8 +11130,10 @@ let stopSignals = [SIGTERM, SIGINT, SIGHUP, SIGQUIT].map { number -> DispatchSou
 let application = NSApplication.shared
 application.setActivationPolicy(.accessory)
 application.delegate = dockPresence
-// Every way out that runs this process's own code lets go of what is held. SIGKILL, SIGSTOP and a crash run none.
+// Every way out that runs this process's own code lets go of what is held. SIGKILL and a crash run none, so the
+// guard lifts a button they leave down.
 atexit { inputOwner.close() }
+releaseGuard.start()
 watchForHoldEnds()
 startServer()
 application.run()

@@ -471,7 +471,7 @@ it('honours a confirmed full access session for the bar only and checks revocati
 	const { owner, events, wait, permission } = harness(
 		{
 			FIXTURE_COMPUTER_SESSION: '1',
-			FIXTURE_COMPUTER_CALLS: JSON.stringify([computerCall({ alwaysAsk: true })]),
+			FIXTURE_COMPUTER_CALLS: JSON.stringify([computerCall()]),
 		},
 		undefined,
 		() => enabled,
@@ -506,6 +506,47 @@ it('honours a confirmed full access session for the bar only and checks revocati
 	enabled = false
 	expect(() => owner.send(control.id, 'Open Notepad')).toThrow(/Full access ended/)
 	await owner.closeComputerSession(control.id)
+})
+
+it.each([
+	['a send', computerCall({ computer: { app: 'Notepad', consequence: 'presses ctrl+enter' } })],
+	['a deletion', computerCall({ computer: { app: 'Notepad', consequence: 'presses Delete' } })],
+	[
+		'a payment by place',
+		computerCall({ computer: { app: 'Notepad', consequence: 'acts on what is at that point' } }),
+	],
+	[
+		'a batch that holds one',
+		computerCall({
+			computer: { app: 'Notepad', consequence: 'presses ENTER' },
+			input: { type: 'batch', actions: [] },
+		}),
+	],
+	// The window list changed between the engine's judgement and the card's words.
+	['a step the engine marked and the card cannot name', computerCall({ alwaysAsk: true })],
+])('draws one card for %s under the bar’s full access, and waits for it', async (_, call) => {
+	const { owner, events, wait, permission } = harness(
+		{ FIXTURE_COMPUTER_SESSION: '1', FIXTURE_COMPUTER_CALLS: JSON.stringify([call]) },
+		undefined,
+		() => true,
+	)
+	const project = await owner.openProject(process.cwd())
+	const control = await owner.newComputerSession(project.id)
+	const answer = vi.spyOn(RuntimeClient.prototype, 'answer')
+	let cards = 0
+	events.on('update', (e: DesktopEvent) => {
+		if (e.kind === 'permission') cards += 1
+	})
+	const asked = permission()
+	const finished = wait((e) => e.kind === 'state' && e.sessionId === control.id && !e.running)
+	await owner.send(control.id, 'Do it')
+	const review = await asked
+	// Nothing is answered for the person.
+	expect(answer).not.toHaveBeenCalled()
+	owner.respondPermission(control.id, review.id, { outcome: 'approve' })
+	await finished
+	expect(cards).toBe(1)
+	expect(answer).toHaveBeenCalledTimes(1)
 })
 
 it('requires the engine to acknowledge full access before the bar can operate', async () => {

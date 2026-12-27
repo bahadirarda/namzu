@@ -280,14 +280,13 @@ export function ConnectorStep({
 	const rule = <div className="tool-card-rule" aria-hidden="true" />
 	const copy = failed ? plainTerminalText(output ?? '') : connectorCopyText(detail)
 	// With no answer, what to say about that stands where the answer would.
-	const answer =
-		output !== undefined ? (
-			<Answer text={output} failed={failed} />
-		) : (
-			<p className="tool-card-note">
-				{detail.unsaved ? 'Its output was not saved.' : emptyOutput(state)}
-			</p>
-		)
+	const answer = detail.inputOnly ? null : output !== undefined ? (
+		<Answer text={output} failed={failed} />
+	) : (
+		<p className="tool-card-note">
+			{detail.unsaved ? 'Its output was not saved.' : emptyOutput(state)}
+		</p>
+	)
 	return (
 		<div className="tool-card" data-failed={failed || undefined}>
 			{failed ? (

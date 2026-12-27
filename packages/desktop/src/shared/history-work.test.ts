@@ -531,10 +531,13 @@ it('reads a reopened command that Stop ended as stopped, keeping what it was and
 	]
 	const thread = restoreHistoryWork(emptyThread(), messages, work)
 	const row = toolTranscriptPresentation(thread, '1:stopped')
-	// Not a failure, and never told as done. The saved output wins over the call's own words.
-	expect(row).toMatchObject({ label: 'Running a command', meta: command, state: 'interrupted' })
+	// Not a failure, and never told as done. It is headed as it was live, and opens to what it printed.
+	expect(row).toMatchObject({ label: 'Deploy the site', state: 'interrupted' })
 	expect(row?.statusLabel).toBe('Stopped')
 	expect(row?.detailView).toMatchObject({ kind: 'terminal', output: 'uploaded 3 of 9' })
+	// The saved output is what opens: no empty command cell stands in front of it.
+	expect(row?.shell).toBeUndefined()
+	expect(row?.blockedCommand).toBeUndefined()
 
 	// With nothing printed, the call's description heads the row and the command opens.
 	work.tools[0] = {
@@ -547,6 +550,149 @@ it('reads a reopened command that Stop ended as stopped, keeping what it was and
 	)
 	expect(silent).toMatchObject({ label: 'Deploy the site', state: 'interrupted' })
 	expect(silent?.blockedCommand).toBe(command)
+})
+
+it.each([
+	['write', 'notes/todo.md', 'todo.md'],
+	['edit', '/repo/src/app.css', 'app.css'],
+	['web_search', 'vite dev server port', 'vite dev server port'],
+])('names what a refused %s was about after reopening', (name, label, named) => {
+	const work = snapshot()
+	work.tools = [
+		{
+			turnId: 't1',
+			toolUseId: 'refused',
+			name,
+			order: 4,
+			status: 'failed',
+			presentation: { kind: 'generic', label },
+			facts: { kind: 'failure', reason: 'blocked', subject: name, refusedBy: 'permissions' },
+		},
+	]
+	const row = toolTranscriptPresentation(
+		restoreHistoryWork(emptyThread(), messages, work),
+		'1:refused',
+	)
+	expect(row).toMatchObject({ meta: named, reason: 'Blocked by permissions', state: 'declined' })
+})
+
+it.each([
+	['grep', 'Search (( in .', 'Error: Invalid regex pattern: Unterminated group.'],
+	['skill', 'Read skill review', 'Error: Skill "review" is not available.'],
+])('opens a failed %s to what it said after reopening', (name, label, said) => {
+	const work = snapshot()
+	work.tools = [
+		{
+			turnId: 't1',
+			toolUseId: 'failed',
+			name,
+			order: 4,
+			status: 'failed',
+			presentation: { kind: 'generic', label },
+			failureText: said,
+		},
+	]
+	const row = toolTranscriptPresentation(
+		restoreHistoryWork(emptyThread(), messages, work),
+		'1:failed',
+	)
+	expect(row?.state).toBe('failed')
+	expect(row?.label).toMatch(/^Couldn’t (search for|use the review skill)/)
+	const opens =
+		row?.detailView?.kind === 'terminal' ? row.detailView.output : row?.connector?.output
+	// A skill's card drops the "Error:" prefix, live and here alike.
+	expect(said).toContain(opens)
+	expect(opens).toBeTruthy()
+})
+
+it.each([
+	['grep', 'Search TODO in /etc', 'Declined search for TODO'],
+	['glob', 'Find *.pem in /etc', 'Declined listing *.pem'],
+	['skill', 'Read skill review', 'Declined the review skill'],
+])('keeps a declined %s declined after reopening, with the note', (name, label, said) => {
+	const work = snapshot()
+	work.tools = [
+		{
+			turnId: 't1',
+			toolUseId: 'no',
+			name,
+			order: 4,
+			status: 'failed',
+			presentation: { kind: 'generic', label, declined: { note: 'Not that folder.' } },
+			// What the model was told about the No, should a host send it.
+			failureText: 'Error: Tool "x" was not executed.',
+			...(name === 'skill' ? { input: { name: 'review' } } : {}),
+		},
+	]
+	const row = toolTranscriptPresentation(restoreHistoryWork(emptyThread(), messages, work), '1:no')
+	expect(row).toMatchObject({ state: 'declined', label: said, note: 'Not that folder.' })
+	expect(row?.detailView).toBeUndefined()
+	expect(JSON.stringify(row)).not.toContain('not executed')
+})
+
+it.each([
+	['grep', 'Search TODO in /etc'],
+	['glob', 'Find *.pem in /etc'],
+])('names what a refused %s was about after reopening', (name, label) => {
+	const work = snapshot()
+	work.tools = [
+		{
+			turnId: 't1',
+			toolUseId: 'refused',
+			name,
+			order: 4,
+			status: 'failed',
+			presentation: { kind: 'generic', label },
+			facts: { kind: 'failure', reason: 'blocked', subject: name, refusedBy: 'permissions' },
+		},
+	]
+	const row = toolTranscriptPresentation(
+		restoreHistoryWork(emptyThread(), messages, work),
+		'1:refused',
+	)
+	expect(row).toMatchObject({ state: 'declined', meta: label, reason: 'Blocked by permissions' })
+})
+
+it('names a failed skill load saved before labels were kept, and opens it', () => {
+	const work = snapshot()
+	work.tools = [
+		{
+			turnId: 't1',
+			toolUseId: 'old',
+			name: 'skill',
+			order: 4,
+			status: 'failed',
+			detailUnavailable: true,
+			failureText: 'Error: Skill "review" is not available.',
+			input: { name: 'team__review' },
+		},
+	]
+	const row = toolTranscriptPresentation(restoreHistoryWork(emptyThread(), messages, work), '1:old')
+	expect(row).toMatchObject({
+		state: 'failed',
+		label: 'Couldn’t use the review skill',
+		connector: { input: { name: 'team__review' }, output: 'Skill "review" is not available.' },
+	})
+})
+
+it('opens a reopened skill step to what it was asked, and says nothing about an answer', () => {
+	const work = snapshot()
+	work.tools = [
+		{
+			turnId: 't1',
+			toolUseId: 'loaded',
+			name: 'skill',
+			order: 4,
+			status: 'completed',
+			presentation: { kind: 'generic', label: 'Read skill review' },
+			input: { name: 'review', args: 'src/a.ts', cursor: 'opaque' },
+		},
+	]
+	const row = toolTranscriptPresentation(
+		restoreHistoryWork(emptyThread(), messages, work),
+		'1:loaded',
+	)
+	expect(row?.connector).toEqual({ input: { name: 'review', args: 'src/a.ts' }, inputOnly: true })
 })
 
 describe('the figure read back from the log', () => {

@@ -2652,6 +2652,28 @@ it('lists archived conversations and restores one back into the ordinary list', 
 	}
 })
 
+it('deletes for the archive only what is still archived when the engine holds it', async () => {
+	const owner = runtime()
+	const host = createDesktopHostExtensions(owner, cwd)
+	host['namzu/project/trust']({ confirmed: true, cwd })
+	const { state, sessionId } = await seeded()
+	const remove = () => host['namzu/conversations/delete_archived']({ sessionId, confirmed: true })
+	try {
+		await host['namzu/conversations/archive']({ sessionId })
+		// Restored from somewhere else after the question was asked.
+		await host['namzu/conversations/unarchive']({ sessionId })
+		await expect(remove()).resolves.toEqual({ sessionId, deleted: false, reason: 'notArchived' })
+		expect(existsSync(state.paths.sessionLog({ sessionId }))).toBe(true)
+		expect(await host['namzu/conversations/list']()).toHaveLength(1)
+		await host['namzu/conversations/archive']({ sessionId })
+		await expect(remove()).resolves.toEqual({ sessionId, deleted: true })
+		expect(existsSync(state.paths.sessionLog({ sessionId }))).toBe(false)
+	} finally {
+		closeSessions(state)
+		await owner.close()
+	}
+})
+
 it('lists no archived conversations and refuses a restore in a Pal workspace', async () => {
 	const pal = createPal({ name: 'Archive boundary fixture' })
 	const owner = runtime()

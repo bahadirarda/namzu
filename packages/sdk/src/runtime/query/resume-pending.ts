@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util'
 
 import type { TurnRecorder } from '../../manager/session/turn-recorder.js'
+import type { SessionLog } from '../../store/session-log/index.js'
 import type {
 	CheckpointId,
 	HITLDecisionRequest,
@@ -8,7 +9,7 @@ import type {
 	ToolCallEscalation,
 	ToolCallSummary,
 } from '../../types/hitl/index.js'
-import type { MessageId } from '../../types/ids/index.js'
+import type { MessageId, TurnId } from '../../types/ids/index.js'
 import type { AssistantMessage, Message, ToolCall } from '../../types/message/index.js'
 import type { ChatCompletionResponse } from '../../types/provider/index.js'
 import type { ToolExecutionSnapshot } from '../../types/session/tool-execution.js'
@@ -83,6 +84,12 @@ export interface PendingResumePlan {
 	 */
 	readonly partial?: true
 	/**
+	 * Calls of a batch that had started while its reply streamed which have no
+	 * record of starting: nothing says they were reviewed, so one the decision
+	 * does not name is not run. See {@link readUnreviewedCalls}.
+	 */
+	readonly unreviewed?: ReadonlySet<string>
+	/**
 	 * Answers to deliver to tools that parked on a question, keyed by the
 	 * asking call's id. Present only on a question resume.
 	 */
@@ -144,11 +151,13 @@ export function planPendingResume(
 	// calls no longer match the recorded request, the decision does not
 	// describe this state and applying it would be consent-by-coincidence.
 	const recordedIds = new Set(pending.request.toolCalls.map((tc) => tc.id))
+	const ran = new Set(pending.request.ran ?? [])
+	const unrun = assistant.toolCalls.filter((tc) => !ran.has(tc.id))
 	// A call behind a question is never shown: it does not run whatever is decided.
 	const behind = heldOnResume(assistant.toolCalls, {
 		reviewed: new Map(pending.request.toolCalls.map((tc) => [tc.id, tc.name])),
 	})
-	const actualIds = assistant.toolCalls.map((tc) => tc.id).filter((id) => !behind.has(id))
+	const actualIds = unrun.map((tc) => tc.id).filter((id) => !behind.has(id))
 	if (pending.request.perCall === true) {
 		return planPartialResume(checkpoint, pending.request.toolCalls, assistant, decision, log)
 	}
@@ -162,9 +171,9 @@ export function planPendingResume(
 		return null
 	}
 
-	const denials = derriveDenials(assistant.toolCalls, decision)
+	const denials = derriveDenials(unrun, decision)
 	if (!denials) return null
-	const declines = derriveDeclines(assistant.toolCalls, decision, pending.request.toolCalls)
+	const declines = derriveDeclines(unrun, decision, pending.request.toolCalls)
 
 	return {
 		source: 'decision',
@@ -185,6 +194,29 @@ export function planPendingResume(
 /** What a call is told when it had not run, and nobody had answered it, when the session stopped. */
 export const NOT_RUN_BEFORE_RESTART =
 	'This call had not run when the session stopped, and an earlier approval does not carry over. Ask again if it is still needed.'
+
+/**
+ * A call may run while its reply still streams, before the batch it belongs to
+ * is reviewed. A process that stops then leaves a batch that looks part-way
+ * through, with calls nobody was asked about: those with no record of starting.
+ * Empty when no call of the batch ran that way.
+ */
+export async function readUnreviewedCalls(
+	log: SessionLog,
+	turnId: TurnId,
+	calls: readonly ToolCall[],
+): Promise<ReadonlySet<string>> {
+	const ids = new Set(calls.map((call) => call.id))
+	const started = new Set<string>()
+	let early = false
+	for await (const { record } of log.read({ mode: 'tolerant' })) {
+		if (record.type !== 'tool_executing' || record.turnId !== turnId) continue
+		if (!ids.has(record.toolUseId)) continue
+		started.add(record.toolUseId)
+		if ((record as { beforeReply?: unknown }).beforeReply === true) early = true
+	}
+	return new Set(early ? [...ids].filter((id) => !started.has(id)) : [])
+}
 
 /**
  * Resume a park that asked about some calls of a batch, not all of them.
@@ -577,6 +609,11 @@ export async function applyPendingResume(
 			if (prior?.has(call.id) || reviewedById.has(call.id) || denials.has(call.id)) continue
 			denials.set(call.id, NOT_RUN_BEFORE_RESTART)
 		}
+	}
+
+	for (const id of plan.unreviewed ?? []) {
+		if (prior?.has(id) || reviewedById.has(id) || denials.has(id)) continue
+		denials.set(id, NOT_RUN_BEFORE_RESTART)
 	}
 
 	// A gate denial belongs to the turn, not to the process that first evaluated

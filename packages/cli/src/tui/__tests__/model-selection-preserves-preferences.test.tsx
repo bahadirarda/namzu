@@ -4,8 +4,9 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { openCliAccounts } from '../../integrations/accounts/open.js'
 import {
 	type DetectedProvider,
 	PROVIDER_REGISTRY,
@@ -38,6 +39,8 @@ const detected: readonly DetectedProvider[] = ['openai', 'deepseek', 'anthropic'
 let home = ''
 let saveError: Error | undefined
 let temporaryCredential = false
+/** Providers this machine has no usual sign-in for. */
+let withoutSignIn: readonly string[] = []
 let activate: (prefs: Preferences) => Promise<AgentSession>
 const constructed: Preferences[] = []
 const sentBy: string[] = []
@@ -104,7 +107,7 @@ vi.mock('../agent.js', async (importOriginal) => {
 								? { ...provider, source: { kind: 'session' as const } }
 								: provider,
 						)
-					: detected,
+					: detected.filter((provider) => !withoutSignIn.includes(provider.entry.id)),
 				needsRepickReason: null,
 			}
 		},
@@ -129,6 +132,9 @@ beforeEach(() => {
 	writePreferences(original, home)
 	saveError = undefined
 	temporaryCredential = false
+	withoutSignIn = []
+	// The accounts and the preferences file the app reads are this test's own.
+	vi.stubEnv('NAMZU_HOME', join(home, '.namzu'))
 	constructed.length = 0
 	sentBy.length = 0
 	closeOld.mockClear()
@@ -137,6 +143,7 @@ beforeEach(() => {
 })
 afterEach(async () => {
 	for (const screen of screens.splice(0)) await screen.unmount()
+	vi.unstubAllEnvs()
 	rmSync(home, { recursive: true, force: true })
 })
 
@@ -150,9 +157,15 @@ async function press(screen: Screen, input: string) {
 	screen.press(input)
 	await screen.waitForRender()
 }
-async function openModels() {
+async function openModels(account?: string) {
 	const screen = await renderToScreen(
-		<App ctx={{ cwd: '/workspace/namzu', version: '0.0.0-test' }} />,
+		<App
+			ctx={{
+				cwd: '/workspace/namzu',
+				version: '0.0.0-test',
+				...(account ? { launchSettings: { account } } : {}),
+			}}
+		/>,
 		{ cols: 100, rows: 30 },
 	)
 	screens.push(screen)
@@ -373,4 +386,114 @@ it('keeps a temporary credential model change session-only as advertised', async
 	await press(screen, '\r')
 	await until(screen, () => sentBy.length === 1, 'Temporary model could not run')
 	expect(sentBy).toEqual(['model-next'])
+})
+
+describe('a pick on an account', () => {
+	const addAccount = (provider: 'openai' | 'anthropic', label: string) =>
+		openCliAccounts().registry.add({ provider, label, kind: 'api-key', apiKey: `${label}-key` }).id
+	const savedProviders = () => {
+		const saved = readPreferences(home)
+		return saved.status === 'ok' ? saved.prefs.providers : saved.status
+	}
+	const published = (screen: Screen) =>
+		until(screen, () => closeOld.mock.calls.length === 1, 'Replacement not published')
+
+	it('saves the model and not the account chosen for this session', async () => {
+		const work = addAccount('openai', 'work')
+		const screen = await openModels(work)
+		await chooseNext(screen)
+		await published(screen)
+		expect(constructed[1]?.providers[0]).toEqual({
+			id: 'openai',
+			model: 'model-next',
+			account: work,
+		})
+		// `--account` starts a chain of its own, so there is no fallback to keep here.
+		expect(savedProviders()).toEqual([{ id: 'openai', model: 'model-next' }])
+	})
+
+	it('keeps the account the file names while this session is on another', async () => {
+		const own = addAccount('openai', 'own')
+		const work = addAccount('openai', 'work')
+		writePreferences(
+			{
+				...original,
+				providers: [{ id: 'openai', model: 'model-current', account: own }],
+			},
+			home,
+		)
+		const screen = await openModels(work)
+		await chooseNext(screen)
+		await published(screen)
+		expect(constructed[1]?.providers[0]?.account).toBe(work)
+		expect(savedProviders()).toEqual([{ id: 'openai', model: 'model-next', account: own }])
+	})
+
+	it('leaves the file as it was when the pick cannot start without this session’s account', async () => {
+		withoutSignIn = ['anthropic']
+		const work = addAccount('anthropic', 'work')
+		const bytes = readFileSync(preferencesPath(home), 'utf8')
+		const screen = await openModels(work)
+		// Nothing is saved here, so nothing is promised for later.
+		expect(screen.viewport().join('\n')).not.toContain('future launches')
+		await chooseNext(screen)
+		await published(screen)
+		expect(constructed[1]?.providers[0]).toMatchObject({ id: 'anthropic', account: work })
+		expect(readFileSync(preferencesPath(home), 'utf8')).toBe(bytes)
+	})
+
+	async function pickClaude() {
+		const screen = await openModels()
+		await press(screen, 'p')
+		await until(
+			screen,
+			() => screen.viewport().join('\n').includes('Choose a provider'),
+			'Provider menu missing',
+		)
+		await press(screen, '\x1b[B')
+		await press(screen, '\x1b[B')
+		await press(screen, '\r')
+		await until(
+			screen,
+			() => screen.viewport().join('\n').includes('Next model'),
+			'Claude models did not load',
+		)
+		expect(screen.viewport().join('\n')).toContain('this conversation and future launches')
+		await press(screen, '\r')
+		await published(screen)
+	}
+
+	it('names the account of a provider that only an account serves', async () => {
+		withoutSignIn = ['anthropic']
+		const work = addAccount('anthropic', 'work')
+		writePreferences(
+			{
+				...original,
+				providers: [
+					{ id: 'openai', model: 'model-current' },
+					{ id: 'anthropic', model: 'spare', account: work },
+				],
+			},
+			home,
+		)
+		await pickClaude()
+		expect(constructed[1]?.providers[0]).toMatchObject({ id: 'anthropic', account: work })
+		expect(savedProviders()).toEqual(constructed[1]?.providers)
+	})
+
+	it('does not keep an account that has been removed', async () => {
+		writePreferences(
+			{
+				...original,
+				providers: [
+					{ id: 'openai', model: 'model-current' },
+					{ id: 'anthropic', model: 'spare', account: 'anthropic:gone' },
+				],
+			},
+			home,
+		)
+		await pickClaude()
+		expect(constructed[1]?.providers[0]?.id).toBe('anthropic')
+		expect(constructed[1]?.providers[0]).not.toHaveProperty('account')
+	})
 })

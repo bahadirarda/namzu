@@ -107,3 +107,34 @@ it('holds a restart nobody asked for over anything written or waiting that was n
 	expect(holds({ a: {} }, [{ draft: true, ownerId: 'a' }])).toBe(true)
 	expect(holds({ a: {} }, [{ draft: false, ownerId: 'a' }])).toBe(false)
 })
+
+it('holds a restart while an engine makes or restores a worktree and runs its setup', async () => {
+	const owner = fixture({})
+	let answer: (value: unknown) => void = () => {}
+	let fail: (error: Error) => void = () => {}
+	const client = {
+		request: () =>
+			new Promise((resolve, reject) => {
+				answer = resolve
+				fail = reject
+			}),
+	}
+	const asked = (method: string) =>
+		(
+			owner as unknown as {
+				worktreeRequest(client: unknown, method: string, params: object): Promise<unknown>
+			}
+		).worktreeRequest(client, method, {})
+
+	const restoring = asked('namzu/conversations/checkout-restore')
+	expect(owner.updateBlockers()).toEqual(['background-work'])
+	answer({})
+	await restoring
+	expect(owner.updateBlockers()).toEqual([])
+
+	const making = asked('namzu/conversations/checkout')
+	expect(owner.updateBlockers()).toEqual(['background-work'])
+	fail(new Error('The setup command failed.'))
+	await expect(making).rejects.toThrow('setup command failed')
+	expect(owner.updateBlockers()).toEqual([])
+})

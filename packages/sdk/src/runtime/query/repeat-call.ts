@@ -29,6 +29,17 @@ import { stableStringify } from './tool-grants.js'
  * turn it sees a history, not a count.
  */
 
+/** What the guard's refusal says between the tool's name and the count. */
+const REPEAT_REFUSAL_WORDS = 'with these exact arguments has failed'
+
+/**
+ * Whether a refusal is this guard's own. It opens like a permission refusal and no permission made
+ * it, so whoever names the source of a refusal has to know it apart.
+ */
+export function isRepeatRefusal(reason: string): boolean {
+	return reason.startsWith('Refused: `') && reason.includes(`\` ${REPEAT_REFUSAL_WORDS} `)
+}
+
 /** Same key `ToolGrantSet` uses, so "the same call" means one thing here. */
 function keyFor(name: string, input: unknown): string {
 	return `${name}:${stableStringify(input)}`
@@ -154,7 +165,7 @@ export class RepeatCallTracker {
 	refusal(toolName: string, input: unknown): string | undefined {
 		const failed = this.failures.get(keyFor(toolName, input))?.count ?? 0
 		if (failed < this.thresholds.refuseFailedAfter) return undefined
-		return `Refused: \`${toolName}\` with these exact arguments has failed ${failed} times in a row in this turn, with the same result each time. It will not be run again with these arguments. Change the arguments, use a different tool, or tell the user what is blocking you and stop.`
+		return `Refused: \`${toolName}\` ${REPEAT_REFUSAL_WORDS} ${failed} times in a row in this turn, with the same result each time. It will not be run again with these arguments. Change the arguments, use a different tool, or tell the user what is blocking you and stop.`
 	}
 }
 

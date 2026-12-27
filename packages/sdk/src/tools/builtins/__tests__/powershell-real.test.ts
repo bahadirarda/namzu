@@ -78,6 +78,43 @@ describe.runIf(process.env.NAMZU_REQUIRE_REAL_POWERSHELL === '1')('a required Po
 
 describe.skipIf(shell === undefined)('the powershell tool against a real PowerShell', () => {
 	it(
+		'reads a search that found nothing as an answer, as bash does',
+		async () => {
+			// `git grep --no-index` needs no repository and runs on every platform the tool does.
+			const result = await run('git grep --no-index -e namzu_nothing_to_find -- .')
+			expect(result.success).toBe(true)
+			expect(result.facts).toMatchObject({ exitCode: 1, exitNote: 'No matches found' })
+		},
+		REAL_PROCESS_TIMEOUT_MS,
+	)
+
+	it(
+		'keeps a search program that is not installed a failure, never "no matches"',
+		async () => {
+			// A PATH with no `egrep` in it, as a Windows computer without the Unix tools has.
+			const bare = join(work, 'bare-path')
+			mkdirSync(bare, { recursive: true })
+			const without = (command: string) =>
+				PowerShellTool.execute(
+					{ command, timeout: 60_000 },
+					turn(session(), { env: { PATH: bare, Path: bare } }),
+				)
+			// Alone, and after a program of the same line already left a 1 behind.
+			for (const command of [
+				'egrep -n TODO .',
+				`& '${(shell?.path ?? '').replace(/'/gu, "''")}' -NoProfile -Command 'exit 1'; egrep -n TODO .`,
+			]) {
+				const result = await without(command)
+				expect(result.success, command).toBe(false)
+				expect(result.data, command).toMatchObject({ exitCode: 1 })
+				expect(result.data, command).not.toHaveProperty('exitNote')
+				expect(result.facts, command).not.toHaveProperty('exitNote')
+			}
+		},
+		REAL_PROCESS_TIMEOUT_MS,
+	)
+
+	it(
 		'runs a command sent as -EncodedCommand with quotes, dollars and backticks intact',
 		async () => {
 			const result = await run(
@@ -184,6 +221,15 @@ describe.skipIf(shell === undefined)('the powershell tool against a real PowerSh
 			expect(finishedGood.exitCode).toBe(0)
 			expect(registry.read(good.id).chunk).toContain('job output')
 			expect(finishedBad.exitCode).toBe(7)
+			// A job's 1 may be PowerShell's own, so no job is told it means "nothing found".
+			const missing = bound.start({
+				command: 'rg --namzu-no-such; egrep x',
+				workingDirectory: work,
+				shell: 'powershell',
+			})
+			const finishedMissing = await registry.waitForExit(missing.id)
+			expect(finishedMissing.exitCode).toBe(1)
+			expect(finishedMissing.exitNote).toBeUndefined()
 			await registry.killOwner('real-owner')
 		},
 		REAL_PROCESS_TIMEOUT_MS,

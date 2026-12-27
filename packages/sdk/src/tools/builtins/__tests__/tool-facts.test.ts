@@ -94,6 +94,27 @@ describe('a refusal carries its reason', () => {
 	})
 })
 
+describe('what a saved record keeps of who refused and which shell ran', () => {
+	it('keeps a refusal’s source only when it is one of the three', () => {
+		const blocked = { kind: 'failure', reason: 'blocked' } as const
+		for (const refusedBy of ['permissions', 'auto_mode', 'hook'])
+			expect(admitToolFacts({ ...blocked, refusedBy })).toEqual({ ...blocked, refusedBy })
+		expect(admitToolFacts({ ...blocked, refusedBy: 'somebody' })).toEqual(blocked)
+	})
+
+	it('keeps that a command ran in PowerShell', () => {
+		expect(admitToolFacts({ kind: 'command', command: 'ls', shell: 'powershell' })).toEqual({
+			kind: 'command',
+			command: 'ls',
+			shell: 'powershell',
+		})
+		expect(admitToolFacts({ kind: 'command', command: 'ls', shell: 'fish' })).toEqual({
+			kind: 'command',
+			command: 'ls',
+		})
+	})
+})
+
 describe('failureFactsFromError', () => {
 	it('reads the kind from the error code and the subject from its path', () => {
 		expect(failureFactsFromError({ code: 'ENOENT', path: '/p/missing.txt' })).toEqual({

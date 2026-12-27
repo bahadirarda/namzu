@@ -29,7 +29,8 @@ describe('an Anthropic-compatible endpoint from the standard variables', () => {
 		// Does not throw: the saved sign-in keeps going to the vendor's own host.
 		const config = configOf(constructProvider('anthropic', saved, 'claude-sonnet-4-5'))
 		expect(config.authToken).toBe('sk-ant-oat-saved-signin')
-		expect(config.baseURL).toBeUndefined()
+		// Named, not left out: with no address the vendor's own library reads the variable.
+		expect(config.baseURL).toBe('https://api.anthropic.com')
 	})
 
 	it('marks the driver as talking to a compatible endpoint', async () => {
@@ -54,7 +55,7 @@ describe('an Anthropic-compatible endpoint from the standard variables', () => {
 			),
 		)
 		expect(oauth.authToken).toBe('sk-ant-oat-saved')
-		expect(oauth.baseURL).toBeUndefined()
+		expect(oauth.baseURL).toBe('https://api.anthropic.com')
 		const key = configOf(
 			constructProvider(
 				'anthropic',

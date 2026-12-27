@@ -624,6 +624,65 @@ describe('failures', () => {
 		expect(row(thread)?.label).toBe('Blocked: this command isn’t allowed')
 	})
 
+	it.each([
+		[
+			'permissions',
+			'Matched rule: deny_by_name',
+			'Blocked by permissions: Matched rule: deny_by_name',
+		],
+		['hook', 'Not on Fridays', 'Blocked by a hook: Not on Fridays'],
+		['permissions', undefined, 'Blocked by permissions'],
+	] as const)('says who refused it and why when it is opened: %s %s', (refusedBy, note, said) => {
+		const thread = failed('bash', bash('rm -r x'), {
+			kind: 'failure',
+			reason: 'blocked',
+			subject: 'bash',
+			refusedBy,
+			...(note ? { note } : {}),
+		})
+		expect(row(thread)?.reason).toBe(said)
+		// Said in the row's own body, so no tooltip repeats it.
+		expect(row(thread)?.reasonDetail).toBeUndefined()
+		const draw = () => renderToStaticMarkup(createElement(ToolTranscriptRow, { thread, id: key() }))
+		expect(plain(draw())).not.toContain(said)
+		expect(plain(opened(draw))).toContain(said)
+	})
+
+	it.each([
+		["{ note: 'Keep the file.' }", { note: 'Keep the file.' }, 'Declined: Keep the file.'],
+		['no note', {}, 'Declined'],
+	] as const)('opens a declined edit to who said no: %s', (_name, declined, said) => {
+		const asked: ToolCallView = { kind: 'generic', label: '/p/app.css' }
+		const thread = call('edit', asked, { ...asked, declined }, undefined, 'failed')
+		expect(row(thread)?.reason).toBe(said)
+		const draw = () => renderToStaticMarkup(createElement(ToolTranscriptRow, { thread, id: key() }))
+		expect(draw()).toContain('disclosure-chevron')
+		expect(plain(opened(draw))).toContain(said)
+	})
+
+	it.each(['web_search', 'search_memory'])('keeps the query of a declined %s', (tool) => {
+		const asked: ToolCallView = { kind: 'generic', label: 'dev server port' }
+		const thread = call(tool, asked, { ...asked, declined: {} }, undefined, 'failed')
+		expect(row(thread)).toMatchObject({ meta: 'dev server port', state: 'declined' })
+		expect(row(thread)?.label).toMatch(/^Declined /)
+	})
+
+	it('opens a failed search that gives no reason to what it said', () => {
+		const asked: ToolCallView = {
+			kind: 'generic',
+			label: 'Search (( in .',
+			facts: { kind: 'search', pattern: '((' },
+		}
+		const thread = call(
+			'grep',
+			asked,
+			modelText('Error: Invalid regex pattern.'),
+			undefined,
+			'failed',
+		)
+		expect(row(thread)?.detailView).toMatchObject({ output: 'Error: Invalid regex pattern.' })
+	})
+
 	it('explains a write that would have replaced a file nobody read', () => {
 		const thread = failed(
 			'write',

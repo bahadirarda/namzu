@@ -226,6 +226,20 @@ export type LiveInput =
 			readonly expiresAt: number
 			readonly exclude: readonly number[]
 	  }
+	| {
+			/**
+			 * Only asks what a press at the point, or without one a key where the keyboard is, would reach,
+			 * for the question a session asks its person first. Nothing is sent and no field's value is
+			 * read. The answer is `sent` with `about`.
+			 */
+			readonly kind: 'describe'
+			readonly x?: number
+			readonly y?: number
+			readonly modifiers: readonly []
+			readonly expiresAt: number
+			readonly exclude: readonly number[]
+			readonly refuseApp: (app: string) => boolean
+	  }
 
 /** One left click of a live session's turn, for a point that is not on an ordinary window. */
 export interface LiveSurfacePress {
@@ -240,6 +254,21 @@ export interface LiveSurfacePress {
 	readonly refuseApp: (app: string) => boolean
 	/** Asked right before the click goes out. False keeps it from going out. */
 	readonly claim?: () => boolean
+}
+
+/** What a `describe` read of the target of a press or a key. Each part is absent where it cannot be
+ * told. */
+export interface LiveTargetAbout {
+	readonly app?: string
+	/** The window's title. */
+	readonly window?: string
+	readonly hwnd?: number
+	/** The name of the control at the point. */
+	readonly control?: string
+	/** What the dialog at the target says. */
+	readonly dialog?: string
+	/** The name of the default button of that dialog, or of the window. */
+	readonly button?: string
 }
 
 /** The window a live text must go to, as the `sent` outcome of a live click names it. */
@@ -287,6 +316,8 @@ export type LiveInputOutcome =
 			/** For a release: everything is up, and something of it was let go before, or not where asked.
 			 * A fixed code word for why, such as `expired`, `pointer`, `input`, `target` or `drag_system`. */
 			readonly lost?: string
+			/** For `describe`: what was read of the target. */
+			readonly about?: LiveTargetAbout
 	  }
 	| {
 			readonly status: 'refused'

@@ -243,6 +243,21 @@ export function judgeEdit(op: 'set' | 'type', text: string, reading: EditReading
 			retrySafety: 'safe',
 			detail: 'this text control takes a password, so nothing was sent.',
 		}
+	if (reading.reason === 'unread')
+		return {
+			ok: false,
+			delivery: 'not_delivered',
+			retrySafety: 'safe',
+			detail: 'the program did not let the text be read, so nothing was sent.',
+		}
+	if (reading.reason === 'lost')
+		return {
+			ok: false,
+			delivery: 'delivered_unverified',
+			retrySafety: 'unsafe',
+			detail:
+				'the helper did not answer, so whether the text was entered is not known. Look at the window before sending it again.',
+		}
 	if (reading.reason === 'hung')
 		return {
 			ok: true,

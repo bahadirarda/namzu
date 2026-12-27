@@ -1,4 +1,8 @@
+import { NOT_ARCHIVED_ANSWER } from '../shared/expected-host-answer.js'
 import type { ConversationView, ProjectView } from '../shared/protocol.js'
+
+/** The titles a result names before it only counts the rest. */
+const NAMED = 3
 
 /** What the question before deleting several archived conversations says, and what comes after. */
 export function deleteManyTitle(count: number): string {
@@ -30,7 +34,41 @@ export function deleteManyBody(
 		.join(' ')
 }
 
-export function deleteManyResult(deleted: number, failed: number): string {
+export function deleteManyResult(
+	deleted: number,
+	failed: number,
+	/** Titles of the ones left because they are not archived any more. */
+	restored: readonly string[] = [],
+): string {
 	const done = deleted === 1 ? 'Deleted 1 conversation' : `Deleted ${deleted} conversations`
-	return failed ? `${done}, ${failed} could not be deleted.` : `${done}.`
+	const result = failed ? `${done}, ${failed} could not be deleted.` : `${done}.`
+	if (restored.length === 0) return result
+	const names = restored.slice(0, NAMED).map((title) => `“${title}”`)
+	if (restored.length > NAMED) names.push(`${restored.length - NAMED} more`)
+	const last = names.pop() as string
+	const list = names.length ? `${names.join(', ')} and ${last}` : last
+	return `${result} ${list} ${restored.length === 1 ? 'is' : 'are'} no longer in the archive.`
+}
+
+/**
+ * Deletes the chosen ones in turn. One that cannot be deleted does not stop the others, and one the
+ * host kept because it was restored meanwhile is named apart from a failure.
+ */
+export async function deleteEach(
+	rows: readonly ConversationView[],
+	remove: (row: ConversationView) => Promise<void>,
+): Promise<{ deleted: number; failed: number; restored: string[] }> {
+	let deleted = 0
+	let failed = 0
+	const restored: string[] = []
+	for (const row of rows) {
+		try {
+			await remove(row)
+			deleted += 1
+		} catch (error) {
+			if (error instanceof Error && error.message === NOT_ARCHIVED_ANSWER) restored.push(row.title)
+			else failed += 1
+		}
+	}
+	return { deleted, failed, restored }
 }
