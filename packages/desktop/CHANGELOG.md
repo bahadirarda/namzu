@@ -1,5 +1,136 @@
 # @namzu/desktop
 
+## 0.8.112
+
+### Patch Changes
+
+- 7e97c0e: If the service refuses a request as invalid while it carries a web search call that still waits to run, the turn no longer fails. That one request is sent again without the call, and the call is left out for the rest of that conversation; the model may then search again. A warning goes to the log. Any other error is reported as before.
+
+  `AnthropicConfig` takes an optional `logger` for the driver's warnings, and the CLI passes its own.
+
+- 7e97c0e: A web search asked for in the same reply as another tool call now runs. The service runs such a search on the next request, and it was left out of that request, so the search never ran and the model asked for it again. Finished searches also stay in later requests when the reply's thinking text was left out or the reply wrote no text. The search's activity is reported once, under the step that asked for it. It is still left out, and the model may ask again, when you write during that step, when new project instructions arrive with its results, or when the turn is at its last step.
+- 7e97c0e: A server or other background command that Namzu started only to check something now counts as work to stop once the check is done. One you asked for, or are using, keeps running. Stopping one that was only its own check is no longer announced. The note about running work no longer tells the model to leave a background command alone; it still tells it not to poll it.
+- 7e97c0e: Asked to check a formula in a sheet, Namzu is told to calculate it rather than to drive a spreadsheet application, unless you ask for the application. The `read` tool says that it works out formulas the file holds no value for.
+
+  Two faults in that calculation are fixed: `INDEX` over another sheet read the cell from the formula's own sheet, and a formula over a whole column or row, such as `=SUM(B:B)`, did not finish.
+
+  A worked-out value also treats empty cells as a spreadsheet does in more places. `COUNTBLANK`, `COUNTIF` and `COUNTIFS` count the empty cells of a whole column or row to the end of the sheet, and `COUNTIF` and `COUNTIFS` count one only when the criterion takes an empty cell. `MEDIAN`, `SMALL`, `AVERAGEIFS`, `MINIFS`, `MAXIFS` and some other statistical functions no longer read an empty cell as 0.
+
+- 7e97c0e: A formula the file holds no value for could be worked out wrongly without any error. The faults listed here are fixed, and where this reader cannot tell what a spreadsheet would show, the formula is now left without a value.
+
+  What was wrong: a formula that needed another such formula could read a cell from the wrong sheet; a range beside an operator, as in `SUMPRODUCT((A1:A3="y")*B1:B3)`, used only its first cell; `SUM` and `AVERAGE` added up past an error; text was compared with regard to case, the dotted and dotless `i` then counted as one letter, and an empty cell did not equal `""`; `SUMIF` with a list of criteria added up nothing; `ROW` and `COLUMN` over a range gave the first row or column only; a date written as `05.03.2024` was read month first; text functions saw the binary number, so `LEN(0.1+0.2)` was 19; `TEXT` rounded halves wrongly; `0^0` was 1; `COUNTIF` with `"*"` counted numbers; a criterion with many `*` could take minutes; and several functions (among them `EDATE`, `WORKDAY`, `ISOWEEKNUM`, `FLOOR`, `CEILING`, `ROUND` and names of up to three letters) gave a wrong result.
+
+  What you will see instead: `(not worked out)` for a formula this reader cannot answer, and for every formula that reads it. That includes:
+
+  - functions it no longer offers because it could not vouch for them, `SUBTOTAL`, `AGGREGATE`, `OFFSET`, `INDIRECT`, `SWITCH`, `MODE` and `PERCENTILE` among them;
+  - a name that stands for a constant or a formula, and a range used where one value is expected outside `SUMPRODUCT` or an array formula;
+  - what depends on the locale or the computer: a date in text that is not written year first, a `TEXT` format with a locale tag or letters of another language, the order of accented letters, and `CHAR` or `CODE` past 127.
+
+  Opening the file in a spreadsheet application still works them out. `SUMIFS`, `COUNTIFS` and their kin now show `#VALUE!`, as a spreadsheet does, for ranges of different shapes.
+
+  For SDK hosts: `SpreadsheetCell` has a new optional `notWorkedOut`. Such a cell has the value `null`, which does not mean it is empty.
+
+- 7e97c0e: Auto mode gives one safety check 90 seconds in all. A check that stopped answering could hold a step for over three minutes before it was refused, and twice that before you were asked. A check that is slow but still answering is stopped at 90 seconds too, and counts as one with no verdict. Each attempt that is tried again is now written to the log.
+
+  For SDK hosts: `createAutoReviewClassifier` takes a new optional `deadlineMs`, the longest one review may take across both passes and every retry. Without it only the per-pass limits apply, as before.
+
+- 7e97c0e: A message left unsent on the new conversation screen keeps its files. Sending the next message, or choosing another project, no longer takes them along and leaves the unsent one with its words alone.
+- 7e97c0e: Files and pictures waiting to be sent now sit together in one strip above your words, in the order you added them, wrapping to a new row when the strip is full. A picture's remove button shows on hover or keyboard focus and always on a touch screen, and Delete or Backspace removes the focused file.
+- 7e97c0e: The message box's buttons share one shape and picture size, Send fades in where Stop was while a reply runs, and the box's shadow deepens while you are typing in it. With reduced motion, nothing fades.
+- 7e97c0e: Long command output now fades at the edge where more is hidden, and a failed command opens at the end of its output, where the reason is.
+- 7e97c0e: Pressing Enter while files are still being added, or while your last message is still on its way, is
+  now kept: the send button spins and the message goes by itself. Escape, a change to the words or the
+  files, or a failure takes it back and leaves your words in the box.
+- 7e97c0e: While a reply runs, a message you sent into it can be taken back as long as the model has not read it: press Escape with the box empty and its words return to the box while the reply goes on. Press Escape again to stop the reply. The command line's engine gains `namzu/conversations/input/withdraw` for this; an app running an older engine stops the reply as before.
+- 7e97c0e: A fetched page now opens to its answer as formatted text, under the page's address as a link.
+- 7e97c0e: While voice input is listening, the empty message box says so.
+- 7e97c0e: A saved or updated note's row now opens to the note itself. A note that could not be saved is shown open, with why.
+- 7e97c0e: A file read now opens in the conversation to the lines that were read, with their numbers. A notebook change says whether a cell was edited, added or deleted, and opens to that cell. The file name still opens the file.
+- 7e97c0e: A command that is still running can be opened at once. It shows the command in its box, with what it has printed inside.
+- 7e97c0e: An edited or written file now opens in the conversation to the changed lines, with the file's path and a button that copies the new text. The file name still opens the file or the Changes panel.
+- 7e97c0e: A shut group of steps now shows small thumbnails of the last pictures its steps made, with a count of the earlier ones. A generated picture's card is named "Generated image" instead of the id of the call that made it.
+- 7e97c0e: A plan you decided on now carries its first heading in its line. Opened, a long plan scrolls inside its box and can be copied.
+- 7e97c0e: The Browser pane now closes the tabs Namzu opened only to read a page once its reply ends. A tab stays when you pressed, typed or scrolled in it, selected it or used a control of the pane on it, when Namzu acted on it or asked to show it to you, when it waits for you to sign in, and when it is the one in front in an open Browser pane. Your own tabs are never closed this way.
+- 7e97c0e: A message or a file the message box turns down is now said by the box in a short notice, instead of
+  as an error card inside the conversation. A lost connection, a sign-in and a fault of the app keep
+  the card with its actions and details.
+- 7e97c0e: An opened change in a reopened conversation says "Not all of it is shown here" when only a part of it was kept.
+- 7e97c0e: Waiting messages can be put in another order: drag a row by its handle, or pick the handle up with
+  Space and move it with the arrows. The order is the one they run in and is kept across a restart.
+- 7e97c0e: Search results in a step are now grouped by file, with a hit count per file and each line number opening the file there. Where only the first results were kept, the step says how many there were.
+- 7e97c0e: Ctrl+R in the message box now searches the messages you sent earlier in the conversation. Type part of one and the box shows the newest match; Ctrl+R or Up goes to an older one and Down to a newer one, Enter keeps it without sending, and Escape brings back what you had written. The key can be changed in Settings, under Keyboard shortcuts. If you had given Ctrl+R to another command, it stays with that command and the search has no key until you give it one.
+- 7e97c0e: The Send button reached with the keyboard stays green with a readable arrow, and neither Send nor Stop turns grey while its tooltip shows.
+- 7e97c0e: A message sent in the moment a reply is ending is no longer refused with "Wait for this
+  conversation's admission to finish". It leaves the box and waits behind the reply like any other,
+  and the two other refusals that used that wording now say in plain words that the conversation is
+  still busy.
+- 7e97c0e: A step you open in a conversation now stays open. It no longer shuts when the reply finishes, when more steps join its group, or when you have opened many others since.
+- 7e97c0e: A command you stop keeps what it had printed: its row opens to the command and that output.
+- 7e97c0e: An opened step of a command you stopped shows the command again above what it had printed.
+- 7e97c0e: "+N more" on the task card now shows the remaining tasks right there, and finished tasks are struck through. It no longer opens the details panel, which had no task list.
+- 7e97c0e: With the message box empty while a reply runs, Escape first brings back a message still waiting for the reply to end, and only a further press stops the reply. Cmd+Enter (Ctrl+Enter) on the empty box sends the first waiting message now.
+- 7e97c0e: A message waiting for the reply to end no longer has "After this reply" written on its row; a screen
+  reader is still told. While a command runs, such a message is not said to wait for the command: only
+  a message on its way into the reply is.
+- 7e97c0e: Waiting messages now stand in their own card above the message box. One is a single row with send
+  now, edit and remove. Two or more fold into one bar that counts them and names the next; open it for
+  the list, where each row's actions show as you point at it, and Remove all empties it after asking.
+  Send now's tooltip says whether the running reply reads the message at its next step or is stopped
+  for it.
+- 7e97c0e: When you stop a reply before anything came back and your message stays in the conversation, "Edit message" now stands beside "Stopped." and puts it back in the message box. While it shows, the pencil under that message is left out.
+- 7e97c0e: The notice of a failed reply stands in line with the reply's text, as wide as the conversation, and keeps the usual room before your next message. An earlier failed reply no longer shows a Try again button that could not be pressed, and its buttons start at the text instead of the middle of the card. "Stopped." and the other notes under a reply start in the same line.
+- 7e97c0e: The app can set and follow a conversation goal. Type `/goal` in the message box, or `/goal <objective>`, and Namzu keeps working toward it, one turn after another, until it is reached, stalls, or you pause, stop or clear it. A line above the box shows the goal with Pause or Resume, Edit and Clear. It is the same goal the terminal's `/goal` reads and writes, run by the same rules: a goal turn asks for the same permissions as any reply, and reopening a conversation does not restart its goal; the app asks whether to resume it.
+
+  A reply the app started itself (a goal's turn, or a report on work that finished) no longer offers to send your earlier message again: it was not the question that reply answered. A goal waits while a failed message of yours can still be tried again, and for a new conversation it follows the worktree switch.
+
+  Also in the terminal: stopping a goal's turn now ends the completion command it is running, instead of letting it run on.
+
+  For hosts of the desktop bridge: two new methods, `namzu/goal/get` and `namzu/goal/change`.
+
+- 7e97c0e: Holding Enter or space down now answers one permission question only: a card that appears under a held key waits for a press of its own, in the conversation and in the control bar.
+- 7e97c0e: The Help menu now has Documentation, What’s new and Report a problem beside the shortcuts and support logs. What’s new shows the notes of the version you have installed and only opens when you ask for it; Report a problem opens the issue page in your browser and sends nothing by itself. On Windows and Linux the menu button now reaches Help and Settings too.
+- 7e97c0e: The app has a Library page: the files conversations wrote or handed over, from every project, newest first, searchable by name. A name opens the file, and the conversation under it opens the conversation that wrote it. A file that has since been moved or deleted says so. The list is read from the receipts each conversation keeps; files that only a shell command made are not in it.
+
+  The engine adds `namzu/folders/files`.
+
+- 7e97c0e: A screen reader is no longer given an empty announcement region under every copy button: one region now says whether a copy worked. When a reply fails, it reads the reason alone, without the time and the button names after it.
+- 7e97c0e: Empty the name field while renaming a conversation in its sidebar row or header and a name is suggested in its place; Tab writes it in, and nothing is saved until you save it. The engine answers a new `namzu/conversations/title/suggest` request for this, from the words you typed in the conversation, on the model that conversation uses.
+- 7e97c0e: The buttons under the newest reply stay in view without pointing at it, and so do the buttons under a message whose reply failed before anything came. The time beside them still shows when you point at the row. Under your own message, Edit now comes first, before Copy.
+- 7e97c0e: A running subagent's row now names the tool it started last and how many it has used. The live agent list (`namzu/agents/list`) carries a new optional `latestTool` field with that tool's name.
+- 7e97c0e: A scheduled task made in a conversation of the app can go on there. Ask for it when the task is made, or turn off "Start each run in a new conversation" in its edit form: each run is then a new turn in that conversation, with its history, under the task's own permissions. A new conversation for each run stays the default.
+
+  A run waits while the conversation is replying or waiting for you. Archiving the conversation pauses the task. The conversation's details list the task with its next run.
+
+  Such a task is saved in a newer job format: an older background scheduler on the same machine leaves it alone instead of running it somewhere else. Update it to run the task.
+
+  For SDK hosts: `ScheduleToolHost.conversationRuns` offers the choice to the schedule tool, and the job draft and changes carry `newConversationEachRun`. A host without it sees the tool unchanged.
+
+- 7e97c0e: On the new conversation screen, Cmd+Enter (Ctrl+Enter on Windows and Linux) now starts the conversation in the background and leaves you with an empty box for the next task; Enter still sends and opens it. Full access chosen for that task is not carried to the next one. It follows your own queue key if you set one, and where Cmd or Ctrl with Enter is what sends, the chord is Cmd+Alt+Shift+Enter (Ctrl+Alt+Shift+Enter).
+- 7e97c0e: Summarising a conversation shows as one row among the work: it runs while the summary is being made, then says how far the conversation was shortened, or that it could not be. The "Summarising the conversation…" and "Conversation summarised." notices no longer cover it; they show only when the conversation is not on screen. A summary that failed leaves no row after the conversation is opened again.
+- 7e97c0e: A side chat (`/btw`, and the side conversation in the app) now answers from the whole conversation, tool results included, and may read, list and search files to do it. It runs on the conversation's own model, not on the small model, so that the service's prompt cache is reused; a side question therefore costs what a message of that model costs for the part not in the cache. No setting brings back the small model for it.
+
+  It still writes, runs and changes nothing: every other tool call is refused, the service's own web search is left out, reads stay inside the conversation's sandbox where it has one, a call that would ask you is refused rather than asked, and nothing of it enters the conversation or its saved history. Closing it discards it. While it looks something up, the working line says which file or search. It also answers in a conversation you have just reopened, before your next message. With Microsoft 365 Copilot, which keeps each conversation on its service, a side question is answered from a short excerpt as before.
+
+- 7e97c0e: Namzu is now told to close what it opened only for its own work, such as an app, a window, a tab, a server or a simulator, when that work ends, also when it failed. After a stop it is told to do so in its next reply, unless it goes on with that work. What was already open, what you asked it to open or start, what you are using or should see and anything with unsaved changes that are not its own stay, and it says what it could not close. When a port is in use, it is now told to stop the program holding it only if it started that program, and otherwise to use another port.
+
+  This is an instruction to the model, not a step the program carries out, so it is not a guarantee. It is part of the working rules of `@namzu/sdk` (`CODING_AGENT_WORKING_SECTIONS.finishing`) and reaches sub-agents too.
+
+- 7e97c0e: Nine small fixes around things getting lost or stuck. An unsent message from the new conversation screen survives a reload, and an edit of a waiting message stays open when it could not be saved. Stop now ends a summary you started with `/compact` in the app. Read-aloud starts in your system's language with a matching voice instead of Turkish; a voice you chose is kept. A connector sign-in lock left behind by a crash is taken over, a `!cd` line now says the folder is unchanged, and "Archive inactive" reaches conversations older than the ones the list shows.
+- 7e97c0e: Asking for a worktree in a Desktop conversation now moves that conversation into one. In a trusted Git project's conversation that is not already in a worktree, the model has a `continue_in_worktree` tool for when you ask for a worktree or the project's instructions do. The reply ends, the app makes the same move as "Continue in a worktree", and the same request goes on there without a second message. When the move cannot be made, or the new copy's setup command fails, the reason is shown and nothing goes on by itself.
+- Updated dependencies [7e97c0e]
+- Updated dependencies [7e97c0e]
+- Updated dependencies [7e97c0e]
+- Updated dependencies [7e97c0e]
+- Updated dependencies [7e97c0e]
+- Updated dependencies [7e97c0e]
+- Updated dependencies [7e97c0e]
+- Updated dependencies [7e97c0e]
+- Updated dependencies [7e97c0e]
+- Updated dependencies [7e97c0e]
+- Updated dependencies [7e97c0e]
+- Updated dependencies [7e97c0e]
+  - @namzu/sdk@92.2.0
+
 ## 0.8.111
 
 ### Patch Changes
