@@ -31,6 +31,8 @@ export interface ComposerModelSettings {
 	 * and no kept list names them. Asking again can help.
 	 */
 	readonly effortUnread?: true
+	/** No model list has said yet whether the model has a faster tier: ask again later. */
+	readonly speedUnknown?: true
 	/**
 	 * The chain positions of fallbacks whose levels are not known. They do not
 	 * narrow the menu, and the host must send them no level.

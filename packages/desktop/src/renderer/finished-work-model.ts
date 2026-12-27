@@ -105,7 +105,8 @@ export function finishedWorkBefore(
 					tool.facts.command ?? job.command,
 				),
 				at: job.completedAt,
-				failed: job.exitCode !== undefined && job.exitCode !== 0,
+				// A process that exited with no code was ended by a signal.
+				failed: job.exitCode === undefined ? job.status === 'exited' : job.exitCode !== 0,
 				jobId,
 			}
 		}

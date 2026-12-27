@@ -5,7 +5,13 @@ import { QUESTION_TOOL } from '../shared/conversation-status.js'
 import { type ProjectedToolCall, type ThreadState, threadPhase } from '../shared/projection.js'
 import { leadingMove, withFolderBeside } from '../shared/shell-folder-label.js'
 import { receiptCounts, receiptOf } from './changes-totals.js'
-import { commandTitle } from './command-title.js'
+import {
+	type CommandTense,
+	actionTitle,
+	commandTitle,
+	gitResultTitle,
+	namedCommandTitle,
+} from './command-title.js'
 import { type Decision, decisionReading, isDecisionTool } from './decision-model.js'
 import type { ShellCellData } from './shell-cell.js'
 import { type ThreadStep, threadRowLabel, threadStepOf } from './thread-tool-words.js'
@@ -120,8 +126,17 @@ export interface ToolTranscriptPresentation {
 	reason?: string
 	/** The rule's own wording behind `reason`, for a person who wants it; never the headline. */
 	reasonDetail?: string
-	/** The whole command a refused row was about, drawn in an expandable block with a copy button, never as a tooltip. */
+	/**
+	 * The whole command of a row that was refused, declined or stopped and has no output to open:
+	 * drawn in an expandable block with a copy button, never as a tooltip.
+	 */
 	blockedCommand?: string
+	/** `reason` stays under the row instead of inside what the row opens to. */
+	reasonOnRow?: true
+	/** The headline already says how the row ended, so no status word is drawn beside it. */
+	outcomeSaid?: true
+	/** A command handed to the background, worded for its job once that is known. */
+	job?: { running: string; finished: string; attempt?: string; command?: string }
 }
 
 export interface ConnectorDetail {
@@ -153,6 +168,43 @@ function connectorAnswer(tool: ProjectedToolCall, state: ToolTranscriptState): s
 	return text?.trim() ? text : undefined
 }
 
+/** The fields that name what a call acted on, the most telling first. */
+const ARGUMENT_KEYS = [
+	'query',
+	'q',
+	'search',
+	'title',
+	'name',
+	'path',
+	'file_path',
+	'filePath',
+	'url',
+	'uri',
+	'pageId',
+	'page_id',
+	'slug',
+	'id',
+]
+const PATH_KEYS: ReadonlySet<string> = new Set(['path', 'file_path', 'filePath'])
+
+/** What a call was about, short enough for its line, and whole when the line had to shorten it. */
+function mainArgument(input: unknown): { text: string; full?: string } | undefined {
+	if (typeof input !== 'object' || input === null || Array.isArray(input)) return undefined
+	for (const key of ARGUMENT_KEYS) {
+		const value = (input as Record<string, unknown>)[key]
+		const whole =
+			typeof value === 'string'
+				? firstLine(value)
+				: typeof value === 'number' && Number.isFinite(value)
+					? String(value)
+					: ''
+		if (!whole) continue
+		const text = clip(PATH_KEYS.has(key) ? baseName(whole) : whole, 60)
+		return { text, ...(text === whole ? {} : { full: clip(whole, 200) }) }
+	}
+	return undefined
+}
+
 function connectorDetail(
 	tool: ProjectedToolCall,
 	state: ToolTranscriptState,
@@ -178,9 +230,29 @@ const statusLabels: Record<ToolTranscriptState, string> = {
 	completed: 'Completed',
 	failed: 'Failed',
 	cancelled: 'Cancelled',
-	interrupted: 'Interrupted',
+	interrupted: 'Stopped',
 	skipped: 'Skipped',
 	declined: 'Declined',
+}
+
+/** The tense an app-written headline takes: past only once the step did what it says. */
+function tenseOf(state: ToolTranscriptState): CommandTense {
+	return state === 'completed' ? 'done' : state === 'waiting' ? 'infinitive' : 'running'
+}
+
+function childCanceled(tool: ProjectedToolCall): boolean {
+	return (
+		tool.childStatus === 'canceled' ||
+		(tool.facts?.kind === 'delegate' && tool.facts.childStatus === 'canceled')
+	)
+}
+
+function childFailed(tool: ProjectedToolCall): boolean {
+	// A paused helper is headlined as paused, whatever its last run reported.
+	if (tool.facts?.kind === 'delegate' && tool.facts.paused) return false
+	const status =
+		tool.childStatus ?? (tool.facts?.kind === 'delegate' ? tool.facts.childStatus : undefined)
+	return status === 'failed' || status === 'rejected'
 }
 
 function nonBlank(text?: string): string | undefined {
@@ -207,12 +279,10 @@ function toolState(thread: ThreadState, id: string, tool: ProjectedToolCall): To
 	// A call that ended badly after the person pressed Stop is not a failure to count: it was
 	// stopped while it ran, and what it was doing may have finished.
 	if (tool.stoppedWhileRunning && tool.status === 'failed') return 'interrupted'
-	if (
-		tool.childStatus === 'canceled' ||
-		(tool.facts?.kind === 'delegate' && tool.facts.childStatus === 'canceled')
-	)
-		return 'cancelled'
+	if (childCanceled(tool)) return 'cancelled'
 	if (tool.status !== 'pending') {
+		// The call that started a helper can end well while the helper did not.
+		if (childFailed(tool)) return 'failed'
 		if (tool.view.kind === 'generic' && tool.view.outcome === 'cancelled') return 'cancelled'
 		// A structured field from the review answer, never a reading of the refusal text.
 		if (tool.view.kind === 'generic' && tool.view.declined) return 'declined'
@@ -235,18 +305,11 @@ function toolState(thread: ThreadState, id: string, tool: ProjectedToolCall): To
 		: 'running'
 }
 
+/** A command the model did not describe: past once it ran; a failed or stopped one did not. */
 function commandLabel(state: ToolTranscriptState): string {
-	const labels: Record<ToolTranscriptState, string> = {
-		waiting: 'Waiting to run a command',
-		running: 'Running a command',
-		completed: 'Ran a command',
-		failed: 'Command failed',
-		cancelled: 'Command cancelled',
-		interrupted: 'Command interrupted',
-		skipped: 'Command skipped',
-		declined: 'Declined command',
-	}
-	return labels[state]
+	if (state === 'waiting') return 'Waiting to run a command'
+	if (state === 'declined') return 'Declined command'
+	return state === 'completed' ? 'Ran a command' : 'Running a command'
 }
 
 type Operation = 'created' | 'edited' | 'deleted'
@@ -265,8 +328,8 @@ function diffLead(operation: Operation, state: ToolTranscriptState): string {
 		running: 'Editing',
 		completed: done,
 		failed: 'Couldn’t edit',
-		cancelled: 'Cancelled edit of',
-		interrupted: 'Interrupted edit of',
+		cancelled: 'Editing',
+		interrupted: 'Editing',
 		skipped: 'Skipped edit of',
 		declined: 'Declined edit to',
 	}
@@ -279,8 +342,8 @@ function readLead(state: ToolTranscriptState): string {
 		running: 'Reading',
 		completed: 'Read',
 		failed: 'Couldn’t read',
-		cancelled: 'Cancelled read of',
-		interrupted: 'Interrupted read of',
+		cancelled: 'Reading',
+		interrupted: 'Reading',
 		skipped: 'Skipped read of',
 		declined: 'Declined read of',
 	}
@@ -337,8 +400,8 @@ function searchLead(
 		running: 'Searching for',
 		completed: 'Searched for',
 		failed: 'Couldn’t search for',
-		cancelled: 'Cancelled search for',
-		interrupted: 'Interrupted search for',
+		cancelled: 'Searching for',
+		interrupted: 'Searching for',
 		skipped: 'Skipped search for',
 		declined: 'Declined search for',
 	}
@@ -348,8 +411,8 @@ function searchLead(
 				running: 'Listing',
 				completed: 'Listed',
 				failed: 'Couldn’t list',
-				cancelled: 'Cancelled listing',
-				interrupted: 'Interrupted listing',
+				cancelled: 'Listing',
+				interrupted: 'Listing',
 				skipped: 'Skipped listing',
 				declined: 'Declined listing',
 			}
@@ -358,8 +421,8 @@ function searchLead(
 				running: 'Listing files in',
 				completed: 'Listed files in',
 				failed: 'Couldn’t list files in',
-				cancelled: 'Cancelled listing files in',
-				interrupted: 'Interrupted listing files in',
+				cancelled: 'Listing files in',
+				interrupted: 'Listing files in',
 				skipped: 'Skipped listing files in',
 				declined: 'Declined listing files in',
 			}
@@ -381,14 +444,7 @@ export function memoryRowLabel(
 		delete_memory: ['Removed a note', 'Removing a note', 'Couldn’t remove a note'],
 	}
 	const [done, doing, failed] = verbs[title] ?? verbs.save_memory!
-	const lead =
-		state === 'completed'
-			? done
-			: state === 'failed'
-				? failed
-				: state === 'running' || state === 'waiting'
-					? doing
-					: `Stopped: ${doing.toLowerCase()}`
+	const lead = state === 'completed' ? done : state === 'failed' ? failed : doing
 	return noteTitle ? `${lead}: ${clip(noteTitle, 80)}` : lead
 }
 
@@ -402,6 +458,24 @@ function memoryNoteTitle(tool: ProjectedToolCall): string | undefined {
 	return undefined
 }
 
+/** What a provider's own search or fetch was about, as the engine wrote it on the row. */
+function hostedTarget(tool: ProjectedToolCall): string | undefined {
+	for (const view of [tool.view, tool.callView]) {
+		if (view?.kind !== 'generic') continue
+		// " failed" is the engine's ending only on a failed call; a query may end with that word.
+		const ending = tool.status === 'failed' ? /(?: · \d+ sources?| failed)$/ : / · \d+ sources?$/
+		const target = /^Web (?:search|fetch): (.*)$/.exec(
+			firstLine(view.label).replace(ending, ''),
+		)?.[1]
+		if (target) return target
+	}
+	return undefined
+}
+
+/**
+ * The rows of the calls a model or its provider makes by itself. Only a finished one is past: a
+ * failed or stopped one keeps the words of the attempt, and its status says how it ended.
+ */
 function observedActionLabel(
 	tool: ProjectedToolCall,
 	state: ToolTranscriptState,
@@ -411,59 +485,31 @@ function observedActionLabel(
 	const fetch = hosted && tool.title === 'Web fetch'
 	const earlier = tool.title === 'search_conversation'
 	if (!search && !fetch && !earlier) return undefined
-	const names = earlier
-		? {
-				waiting: 'Waiting to check earlier messages',
-				running: 'Checking earlier messages',
-				completed: 'Checked earlier messages',
-				failed: 'Could not check earlier messages',
-				cancelled: 'Stopped checking earlier messages',
-				interrupted: 'Stopped checking earlier messages',
-				skipped: 'Skipped checking earlier messages',
-				declined: 'Declined checking earlier messages',
-			}
-		: search
-			? {
-					waiting: 'Waiting to search the web',
-					running: 'Searching the web',
-					completed: 'Searched the web',
-					failed: 'Web search failed',
-					cancelled: 'Web search cancelled',
-					interrupted: 'Web search interrupted',
-					skipped: 'Web search skipped',
-					declined: 'Web search declined',
-				}
-			: {
-					waiting: 'Waiting to fetch a page',
-					running: 'Fetching a page',
-					completed: 'Fetched a page',
-					failed: 'Page fetch failed',
-					cancelled: 'Page fetch cancelled',
-					interrupted: 'Page fetch interrupted',
-					skipped: 'Page fetch skipped',
-					declined: 'Page fetch declined',
-				}
-	return names[state]
+	const done = state === 'completed'
+	const waiting = state === 'waiting'
+	if (earlier)
+		return waiting
+			? 'Waiting to check earlier messages'
+			: done
+				? 'Checked earlier messages'
+				: 'Checking earlier messages'
+	const target = hostedTarget(tool)
+	if (search) {
+		const words = waiting
+			? 'Waiting to search the web'
+			: done
+				? 'Searched the web'
+				: 'Searching the web'
+		return target ? `${words} for ${clip(target, 120)}` : words
+	}
+	const site = siteOf(target) ?? 'a page'
+	return waiting ? `Waiting to fetch ${site}` : `${done ? 'Fetched' : 'Fetching'} ${site}`
 }
 
 /** The first line of a command, collapsed to one line and cut to what a headline can hold. */
 export function shortCommand(command: string, max = 60): string {
 	const line = withScratchLabel(firstLine(command)).replace(/\s+/g, ' ')
 	return line.length > max ? `${line.slice(0, max - 1).trimEnd()}…` : line
-}
-
-function commandVerb(state: ToolTranscriptState): string {
-	const verbs: Record<ToolTranscriptState, string> = {
-		waiting: 'Waiting to run',
-		running: 'Running',
-		completed: 'Ran',
-		failed: 'Ran',
-		cancelled: 'Cancelled',
-		interrupted: 'Interrupted',
-		skipped: 'Skipped',
-		declined: 'Declined',
-	}
-	return verbs[state]
 }
 
 function plural(count: number, one: string, many: string): string {
@@ -510,9 +556,14 @@ function commandBody(
 	}
 }
 
+/** A non-zero exit that is the command's answer ("No matches found"), and not a failure. */
+function exitAnswer(facts: CommandFacts): string | undefined {
+	return facts.timedOut || facts.signal ? undefined : nonBlank(facts.exitNote)
+}
+
 /** How a command that did not succeed ended, in the cell's words. */
 function commandStatus(facts: CommandFacts): string | undefined {
-	if (facts.background) return undefined
+	if (facts.background || exitAnswer(facts)) return undefined
 	if (facts.timedOut) return 'Timed out'
 	if (facts.signal) return 'Stopped before it finished'
 	if (facts.exitCode !== undefined && facts.exitCode !== 0)
@@ -541,6 +592,7 @@ function commandShell(facts: CommandFacts): ShellCellData {
 		...(stdout ? { stdout } : {}),
 		...(stderr ? { stderr } : {}),
 		...(status ? { status } : {}),
+		...(exitAnswer(facts) ? { note: exitAnswer(facts) } : {}),
 		...(facts.background ? { background: true as const } : {}),
 		...(facts.background && facts.jobId ? { jobId: facts.jobId } : {}),
 		...(facts.background && facts.timeLimitMs ? { timeLimitMs: facts.timeLimitMs } : {}),
@@ -621,6 +673,9 @@ export interface FactsRow {
 	reason?: string
 	reasonDetail?: string
 	blockedCommand?: string
+	reasonOnRow?: true
+	outcomeSaid?: true
+	job?: { running: string; finished: string; attempt?: string }
 	/** The rules refused it before it ran: shown as declined, never as a failure. */
 	refused?: true
 }
@@ -644,56 +699,81 @@ function commandRow(
 			: shortCommand(command)
 		: ''
 	const finished = state === 'completed' || state === 'failed'
-	// A step is titled with what the model said it is for, while it runs as well as after: the live
-	// line and the group's rows name it, never its raw command. A request waiting for an answer keeps
-	// the command, because that is what the person is deciding on.
-	const titled =
-		finished || state === 'running' || stopped
-			? commandTitle(
-					description?.replace(/\s+/g, ' ').trim() ?? '',
-					// A stopped or failed step did not do it: the order stays as written.
-					stopped || state === 'failed' ? 'infinitive' : finished ? 'done' : 'running',
-				)
-			: undefined
-	const named = titled ? clip(titled.text, 120) : ''
-	const verb =
-		named && titled?.verb
-			? titled.verb.start < named.length
-				? { start: titled.verb.start, end: Math.min(titled.verb.end, named.length) }
-				: null
-			: named
-				? null
-				: undefined
+	// The call that handed a command to the background ended when it started it: only its job says
+	// how it went, so the words stay as the model wrote them.
+	const background = facts?.background === true
+	const succeeded = state === 'completed' && !background && !facts?.exitCode
+	// A request waiting for an answer keeps the command, because that is what the person is deciding on.
+	const asked = state === 'waiting' || state === 'declined'
+	const said = asked ? '' : (description?.replace(/\s+/g, ' ').trim() ?? '')
+	// What git did speaks for a command that succeeded; a plain name of our own only where the model
+	// gave none.
+	const own =
+		asked || !command
+			? undefined
+			: ((succeeded ? gitResultTitle(command) : undefined) ??
+				(said || background
+					? undefined
+					: namedCommandTitle(command, state === 'completed' ? 'done' : 'running')))
+	// A step that did not do it keeps the order as written: never the past.
+	const tense: CommandTense =
+		state === 'running' ? 'running' : state === 'completed' && !background ? 'done' : 'infinitive'
+	const titled = said && !own ? commandTitle(said, tense) : undefined
+	const named = own ?? (titled ? clip(titled.text, 120) : '')
+	const verb = titled
+		? titled.verb && titled.verb.start < named.length
+			? {
+					start: titled.verb.start,
+					end: Math.min(titled.verb.end, named.length),
+				}
+			: null
+		: undefined
 	// Without a name from the model the headline is a plain verb; the command itself is in the opened
 	// step and the tooltip. Only a request waiting for an answer shows it, because that is what is decided on.
 	const waitingOn = shown && state === 'waiting'
-	const main =
-		named ||
-		(waitingOn
-			? `${commandVerb(state)} ${shown}`
-			: commandLabel(state === 'failed' ? 'completed' : state))
+	const main = named || (waitingOn ? `Waiting to run ${shown}` : commandLabel(state))
 	// With no description the command (its folded form) sits beside the plain verb, as code.
 	const meta = !named && !waitingOn && shown ? shown : undefined
-	// A command that ran and failed says so beside its name; a refused or stopped one is its own state.
-	// With typed facts the cell under the row says how it ended, once; the headline does not repeat it.
-	const tail = state === 'failed' && !facts ? ' · failed' : ''
+	// A command that found nothing succeeded, and its line says what it found.
+	const answer = state === 'completed' && facts ? exitAnswer(facts) : undefined
+	// "Found TODOs · no matches found" would contradict itself: it looked.
+	const headed = answer
+		? main.replace(/^found /i, (word) => (word.startsWith('F') ? 'Looked for ' : 'looked for '))
+		: main
+	const tail = answer ? ` · ${answer.charAt(0).toLowerCase()}${answer.slice(1)}` : ''
 	const body =
 		facts && state !== 'running' && state !== 'waiting'
 			? commandBody(facts, command, shown)
 			: undefined
 	const shell =
 		facts && finished ? { ...commandShell(facts), command: facts.command ?? command } : undefined
+	const job = background
+		? {
+				running: said ? clip(commandTitle(said, 'running').text, 120) : 'Running a command',
+				finished: said ? clip(commandTitle(said, 'done').text, 120) : 'Ran a command',
+				// A job that failed or was stopped is worded as the attempt, like any command.
+				...(said ? {} : { attempt: commandLabel('failed') }),
+				...(shown ? { command: shown } : {}),
+			}
+		: undefined
+	// A stopped command with nothing else to open still opens to what it was.
+	const whole = stopped && !body && !shell ? nonBlank(command)?.trim() : undefined
 	return {
-		label: `${main}${tail}`,
-		main,
+		label: `${headed}${tail}`,
+		main: headed,
 		kind: 'command',
 		...(meta ? { meta } : {}),
-		...(verb !== undefined ? { verb } : {}),
+		...(verb !== undefined
+			? { verb: headed === main ? verb : { start: 0, end: 'Looked'.length } }
+			: {}),
 		...(tail ? { tail } : {}),
 		...(command?.trim() ? { tooltip: clip(command.trim(), 1000) } : {}),
 		...(body ? { body } : {}),
 		...(shell ? { shell } : {}),
-		...(stopped ? { reason: STOPPED_WHILE_RUNNING } : {}),
+		...(job ? { job } : {}),
+		// The warning is not something to open a row for: it stays under it.
+		...(stopped ? { reason: STOPPED_WHILE_RUNNING, reasonOnRow: true as const } : {}),
+		...(whole ? { blockedCommand: whole } : {}),
 	}
 }
 
@@ -768,7 +848,18 @@ function failureRow(
 	const command = COMMAND_TOOLS.has(name) || call?.kind === 'command'
 	if (facts.reason === 'unknown_tool') {
 		const main = 'Namzu couldn’t use that tool'
-		return { label: main, main, kind: 'other' }
+		// The tool is named beside it, in words, with what it was asked about.
+		const meta = [tool.title.replace(/[_-]+/g, ' ').trim(), mainArgument(tool.input)?.text]
+			.filter(Boolean)
+			.join(' · ')
+		return {
+			label: main,
+			main,
+			kind: 'other',
+			verb: null,
+			outcomeSaid: true,
+			...(meta ? { meta } : {}),
+		}
 	}
 	if (facts.reason === 'blocked' || facts.reason === 'needs_administrator') {
 		const what = command ? 'this command' : 'this action'
@@ -786,20 +877,52 @@ function failureRow(
 			(facts.reason === 'needs_administrator'
 				? 'It needs administrator rights, so it was stopped before it ran.'
 				: 'It was stopped before it ran, so nothing changed.')
+		// The line names what was refused: the command, the server's tool, or the file.
+		const server = connectorCall(tool.title)
+		const argument = server ? mainArgument(connectorInput(tool.title, tool.input)) : undefined
+		// An edit's path comes with its diff and a write's as the call's label.
+		const fileTool = FILE_TOOLS.has(name) || name === 'read'
+		const asked =
+			tool.callView?.kind === 'diff'
+				? tool.callView.path
+				: tool.view.kind === 'diff'
+					? tool.view.path
+					: fileTool
+						? caption(tool.callView)
+						: undefined
+		const subject = facts.subject === tool.title ? undefined : facts.subject
+		const path = command ? undefined : (pathOfFacts(call) ?? asked ?? subject)
+		const said =
+			WEB_TOOLS.has(tool.title) || tool.title === 'computer_use'
+				? caption(tool.callView)
+				: undefined
+		const meta = typed
+			? shortCommand(typed)
+			: server
+				? `${server.server}: ${server.tool}${argument ? ` · ${argument.text}` : ''}`
+				: path && (/[\\/.]/.test(path) || (fileTool && !/\s/.test(path)))
+					? baseName(path)
+					: said
+						? clip(said, 80)
+						: undefined
 		return {
 			label: auto?.main ?? main,
 			main: auto?.main ?? main,
 			kind: command ? 'command' : 'other',
 			refused: true,
+			outcomeSaid: true,
+			...(meta ? { meta } : {}),
 			...(typed ? { blockedCommand: typed.trim() } : {}),
 			reason,
+			...(auto ? { reasonOnRow: true as const } : {}),
 			...(detail ? { reasonDetail: detail } : {}),
 		}
 	}
+	// A saved call keeps no call facts: the tool's own name still says what kind of step it was.
 	const kind: ActionKind =
-		call?.kind === 'read'
+		call?.kind === 'read' || (!call && name === 'read')
 			? 'read'
-			: call?.kind === 'search' || call?.kind === 'list'
+			: call?.kind === 'search' || call?.kind === 'list' || (!call && /^(?:grep|glob)$/.test(name))
 				? 'search'
 				: FILE_TOOLS.has(name) || call?.kind === 'edit' || call?.kind === 'write'
 					? 'edit'
@@ -926,8 +1049,8 @@ function imageLabel(state: ToolTranscriptState): string {
 		running: 'Generating an image',
 		completed: 'Generated an image',
 		failed: 'Couldn’t generate an image',
-		cancelled: 'Cancelled the image',
-		interrupted: 'Interrupted the image',
+		cancelled: 'Generating an image',
+		interrupted: 'Generating an image',
 		skipped: 'Skipped the image',
 		declined: 'Declined the image',
 	}
@@ -991,8 +1114,8 @@ function skillLabel(name: string, state: ToolTranscriptState): string {
 		running: `Using the ${name} skill`,
 		completed: `Used the ${name} skill`,
 		failed: `Couldn’t use the ${name} skill`,
-		cancelled: `Cancelled the ${name} skill`,
-		interrupted: `Interrupted the ${name} skill`,
+		cancelled: `Using the ${name} skill`,
+		interrupted: `Using the ${name} skill`,
 		skipped: `Skipped the ${name} skill`,
 		declined: `Declined the ${name} skill`,
 	}
@@ -1020,8 +1143,8 @@ function palMessageLabel(name: string, state: ToolTranscriptState): string {
 		running: `Messaging ${name}`,
 		completed: `Messaged ${name}`,
 		failed: `Couldn’t message ${name}`,
-		cancelled: `Cancelled message to ${name}`,
-		interrupted: `Interrupted message to ${name}`,
+		cancelled: `Messaging ${name}`,
+		interrupted: `Messaging ${name}`,
 		skipped: `Skipped message to ${name}`,
 		declined: `Declined message to ${name}`,
 	}
@@ -1105,7 +1228,8 @@ function plainToolNoun(title: string): string {
 /** The headline of a call nothing else could name: a plain verb for its state, never the tool's id. */
 function plainToolLabel(title: string | undefined, state: ToolTranscriptState): string {
 	if (title === undefined) return 'Tool action'
-	const live = state === 'running' || state === 'waiting'
+	// Past only for a call that did what it says.
+	const live = state !== 'completed'
 	if (!isToolId(title)) return title
 	const known = PLAIN_TOOLS[title.trim().toLowerCase()]
 	if (known) return live ? known[1] : known[2]
@@ -1124,6 +1248,12 @@ const WEB_TOOLS: ReadonlyMap<string, 'browser' | 'page' | 'fetch'> = new Map([
 	['open_url', 'page'],
 	['web_fetch', 'fetch'],
 ])
+
+/** Looks through the notes kept for this project. Its result is that text, and it is no command. */
+const MEMORY_SEARCH_TOOL = 'search_memory'
+
+/** Tools whose caption opens with what they do, and whose result is plain text, not a command's. */
+const ACTION_TOOLS: ReadonlySet<string> = new Set(['computer_use', 'present_file'])
 
 /** Reads the screen of the person's shell. Its result is that text, and it is no command. */
 const TERMINAL_READ_TOOL = 'read_terminal'
@@ -1188,8 +1318,11 @@ function declinedPresentation(tool: ProjectedToolCall): ToolTranscriptPresentati
 	const palName = palMessageName(tool)
 	const server = connectorCall(tool.title)
 	const input = connectorInput(tool.title, tool.input)
+	const argument = server ? mainArgument(input) : undefined
+	let meta: string | undefined
+	let blockedCommand: string | undefined
 	let label = server
-		? `Declined ${server.server}: ${server.tool}`
+		? `Declined ${server.server}: ${server.tool}${argument ? ` · ${argument.text}` : ''}`
 		: palName
 			? palMessageLabel(palName, 'declined')
 			: `Declined ${plainToolNoun(tool.title)}`
@@ -1210,11 +1343,23 @@ function declinedPresentation(tool: ProjectedToolCall): ToolTranscriptPresentati
 	} else if (COMMAND_TOOLS.has(name)) {
 		kind = 'command'
 		label = commandLabel('declined')
+		const call = callFactsOf(tool)
+		// The label can be cut short: only the call's own command is whole enough to copy.
+		const whole = call?.kind === 'command' ? nonBlank(call.command) : undefined
 		if (target) tooltip = clip(target, 200)
+		const named = whole ?? target
+		// The line names the command; the whole of it opens below.
+		if (named) meta = shortCommand(named)
+		if (whole) blockedCommand = whole.trim()
+	} else if ((WEB_TOOLS.has(name) || name === 'computer_use') && target) {
+		// Which click or which page was refused.
+		meta = clip(target, 80)
 	}
 	return {
 		label,
 		kind,
+		...(meta ? { main: label, meta } : {}),
+		...(blockedCommand ? { blockedCommand } : {}),
 		...(lead ? { lead } : {}),
 		...(file ? { file } : {}),
 		...(tooltip ? { tooltip } : {}),
@@ -1241,7 +1386,9 @@ export function delegateRowParts(
 	state: ToolTranscriptState,
 	childStatus?: string,
 ): { verb: string; title?: string } {
-	if (childStatus === 'canceled') return { verb: 'Stopped' }
+	if (childStatus === 'canceled' || state === 'cancelled' || state === 'interrupted')
+		return { verb: 'Stopped subagent', title: name }
+	if (state === 'skipped') return { verb: 'Skipped subagent', title: name }
 	// The call that started a background agent is done at once; the agent itself is still going.
 	if (
 		state === 'running' ||
@@ -1249,7 +1396,7 @@ export function delegateRowParts(
 		(state === 'completed' && (childStatus === 'running' || childStatus === 'pending'))
 	)
 		return { verb: 'Running subagent', title: name }
-	if (state === 'failed' || childStatus === 'failed')
+	if (state === 'failed' || childStatus === 'failed' || childStatus === 'rejected')
 		return { verb: 'Failed to run subagent', title: name }
 	return { verb: 'Ran subagent', title: name }
 }
@@ -1271,9 +1418,8 @@ export function isDelegateTool(
 
 /** The row for the conversation writing to one of its subagents. */
 export function messagedAgentLabel(state: ToolTranscriptState): string {
-	if (state === 'running' || state === 'waiting') return 'Messaging agent'
 	if (state === 'failed') return 'Failed to message agent'
-	return 'Messaged agent'
+	return state === 'completed' ? 'Messaged agent' : 'Messaging agent'
 }
 
 /** Present only admitted tool metadata; never infer outcomes from result text. */
@@ -1323,6 +1469,9 @@ export function toolTranscriptPresentation(
 	let reason: string | undefined
 	let reasonDetail: string | undefined
 	let blockedCommand: string | undefined
+	let reasonOnRow = false
+	let outcomeSaid = false
+	let job: FactsRow['job']
 	let connector: ConnectorDetail | undefined
 	const server = connectorCall(tool.title)
 	let refused = false
@@ -1343,10 +1492,13 @@ export function toolTranscriptPresentation(
 		(facts.reason === 'blocked' || facts.reason === 'needs_administrator')
 	// A call auto mode kept from running says so whatever kind of step it was to be.
 	const autoStopped = facts?.kind === 'failure' && autoModeRefusal(facts.note, '') !== undefined
+	const unknownTool = facts?.kind === 'failure' && facts.reason === 'unknown_tool'
 	const typed =
-		(autoStopped || (!palName && !skill && !asked && !observed && view.kind !== 'diff')) &&
+		(autoStopped ||
+			unknownTool ||
+			(!palName && !skill && !asked && !observed && view.kind !== 'diff')) &&
 		facts &&
-		!(server && facts.kind === 'failure' && !refusal)
+		!(server && facts.kind === 'failure' && !refusal && !unknownTool)
 			? factsRow(tool, state, facts, call)
 			: undefined
 	const takeTyped = (row: NonNullable<typeof typed>): void => {
@@ -1367,13 +1519,37 @@ export function toolTranscriptPresentation(
 		reason = row.reason
 		reasonDetail = row.reasonDetail
 		blockedCommand = row.blockedCommand
+		reasonOnRow = row.reasonOnRow === true
+		outcomeSaid = row.outcomeSaid === true
+		job = row.job
 		refused = row.refused === true
 		detailView = undefined
 		// What it was asked stays readable under a refusal.
 		if (server && refused) connector = connectorDetail(tool, 'declined')
+		// A tool that does not exist opens to what it was asked and that there is no such tool.
+		if (unknownTool) {
+			const input =
+				typeof tool.input === 'object' && tool.input && Object.keys(tool.input).length > 0
+					? tool.input
+					: undefined
+			connector = {
+				...(input ? { input } : {}),
+				output: `Unknown tool “${tool.title}”.`,
+			}
+		}
+	}
+	// Output a stopped command had already printed stays readable under its command.
+	if (
+		tool.stoppedWhileRunning === true &&
+		!tool.facts &&
+		tool.view.kind === 'terminal' &&
+		tool.view.output.trim()
+	) {
+		detailView = tool.view
+		blockedCommand = undefined
 	}
 	const threadStep = threadStepOf(tool.title)
-	if (autoStopped && typed) {
+	if ((autoStopped || unknownTool) && typed) {
 		takeTyped(typed)
 	} else if (threadStep) {
 		// A project chat's thread tools are never "Ran a command": each says what it did to a thread.
@@ -1425,8 +1601,8 @@ export function toolTranscriptPresentation(
 			running: 'Delegating',
 			completed: 'Delegated',
 			failed: 'Couldn’t delegate',
-			cancelled: 'Cancelled delegation of',
-			interrupted: 'Interrupted delegation of',
+			cancelled: 'Delegating',
+			interrupted: 'Delegating',
 			skipped: 'Skipped delegation of',
 		}
 		label = `${labels[state]} ${task}`
@@ -1442,7 +1618,13 @@ export function toolTranscriptPresentation(
 	} else if (observed) {
 		label = observed
 		kind = tool.title === 'search_conversation' ? 'lookup' : 'web'
-		if (view.kind === 'generic' && !view.label.trim()) detailView = undefined
+		// A provider's own search says nothing more than its row until it has finished.
+		const hosted = tool.title !== 'search_conversation'
+		// A query the line has to cut is still readable whole.
+		const target = hosted ? hostedTarget(tool) : undefined
+		if (target && target.length > 120) tooltip = clip(target, 200)
+		if (view.kind === 'generic' && (!view.label.trim() || (hosted && state !== 'completed')))
+			detailView = undefined
 	} else if (view.kind === 'diff') {
 		// The Before/After block is not drawn in the transcript; the Changes panel shows the diff.
 		kind = 'edit'
@@ -1463,24 +1645,50 @@ export function toolTranscriptPresentation(
 	} else if (typed) {
 		takeTyped(typed)
 	} else if (server) {
-		// A connected server's step is named for the server and the tool, not for its first argument.
-		const verbWord = state === 'running' || state === 'waiting' ? 'Using' : 'Used'
-		label = `${verbWord} ${server.server}: ${server.tool}`
+		// A connected server's step is named for the server and the tool, then for what it acted on.
+		const verbWord = state === 'completed' ? 'Used' : 'Using'
+		const argument = mainArgument(connectorInput(tool.title, tool.input))
+		label = `${verbWord} ${server.server}: ${server.tool}${argument ? ` · ${argument.text}` : ''}`
+		tooltip = argument?.full
 		detailView = undefined
 		connector = connectorDetail(tool, state)
+	} else if (tool.title === MEMORY_SEARCH_TOOL) {
+		// What was looked for is not a command, and not a line by itself.
+		kind = 'other'
+		// A saved row without its call has only a stand-in name, which is not what was searched.
+		const query = callCaption || (tool.detailUnavailable ? undefined : caption(view))
+		label = `${state === 'completed' ? 'Searched' : 'Searching'} notes${query ? `: ${clip(query, 80)}` : ''}`
+		if (view.kind === 'terminal' && !view.output.trim()) detailView = undefined
 	} else if (WEB_TOOLS.has(tool.title)) {
 		const web = WEB_TOOLS.get(tool.title) ?? 'browser'
 		kind = web
 		// A saved conversation keeps no call: its view then holds the words the call came with, or says
 		// the step was skipped. A result is never the row's name.
-		const said = callCaption || (view.kind === 'generic' ? caption(view) : undefined)
-		if (web === 'browser') label = said || plainToolLabel(title, state)
+		const said = callCaption || caption(view)
+		if (web === 'browser')
+			label = said ? actionTitle(said, tenseOf(state)) : plainToolLabel(title, state)
 		else {
 			label = pageRowLabel(web, state, said)
 			if (siteOf(said)) tooltip = clip(said ?? '', 200)
 		}
 		// A view that only repeats those words has nothing to open.
-		if (view.kind === 'generic' && (!view.label.trim() || view.label.trim() === said))
+		if (
+			(view.kind === 'generic' && (!view.label.trim() || view.label.trim() === said)) ||
+			(view.kind === 'terminal' && !view.output.trim())
+		)
+			detailView = undefined
+	} else if (ACTION_TOOLS.has(tool.title)) {
+		// The tool's own caption, in the tense of how the call stands. A saved call keeps that caption
+		// as its view's command.
+		const said = callCaption || caption(view)
+		label = said ? actionTitle(said, tenseOf(state)) : plainToolLabel(title, state)
+		if (
+			(view.kind === 'generic' &&
+				(!view.label.trim() ||
+					view.label.trim() === said ||
+					(state === 'completed' && view.visibility === 'hidden'))) ||
+			(view.kind === 'terminal' && !view.output.trim())
+		)
 			detailView = undefined
 	} else if (tool.title === IMAGE_TOOL) {
 		// A picture the agent made: its card carries the picture, so a finished row has nothing to
@@ -1511,11 +1719,25 @@ export function toolTranscriptPresentation(
 	} else if (tool.title === TERMINAL_READ_TOOL) {
 		// Kept openable to what was read, and counted with the other tools, not the commands.
 		label = terminalReadLabel(state)
+	} else if (tool.title === 'web_search') {
+		// A saved search keeps its query where a command's line goes: it is a search all the same.
+		const query =
+			callCaption ||
+			(view.kind === 'terminal'
+				? nonBlank(view.command)
+				: tool.detailUnavailable
+					? undefined
+					: caption(view))
+		kind = 'web'
+		label = query
+			? `${state === 'completed' ? 'Searched' : 'Searching'} the web for ${clip(firstLine(query), 80)}`
+			: plainToolLabel(tool.title, state)
 	} else if (view.kind === 'terminal') {
-		kind = 'command'
 		const command =
 			nonBlank(view.command) ||
 			(tool.callView?.kind === 'terminal' ? nonBlank(tool.callView.command) : undefined)
+		// A result in plain text is a command only when a command tool made it, or it names one.
+		if (command || COMMAND_TOOLS.has(tool.title.toLowerCase())) kind = 'command'
 		// Without a command the caption the call came with is the best name there is.
 		if (command) {
 			const row = commandRow(
@@ -1531,6 +1753,9 @@ export function toolTranscriptPresentation(
 			verb = row.verb
 			tooltip = row.tooltip
 			reason = row.reason
+			reasonOnRow = row.reasonOnRow === true
+			// The command block stands in for a body only when there is no output to show.
+			blockedCommand = view.output.trim() ? undefined : row.blockedCommand
 		}
 	} else {
 		// A hidden success suppresses its redundant receipt, never the action row.
@@ -1558,6 +1783,19 @@ export function toolTranscriptPresentation(
 		// What it was asked may have been kept though its answer was not: then the row opens to that.
 		if (!connector) tooltip = tooltip ?? 'Details were not saved'
 	}
+	// A refusal is not a failure: the rules stopped it before it ran, so the row reads as declined.
+	const shownState = refused && state === 'failed' ? 'declined' : state
+	const statusLabel =
+		// A question waits for an answer, not for an approval.
+		asked && state === 'waiting'
+			? 'Waiting'
+			: // The call that started a background command is over; the command may still run.
+				shell?.background && state === 'completed'
+				? ''
+				: state === 'cancelled' && childCanceled(tool)
+					? 'Stopped'
+					: statusLabels[shownState]
+	if (asked && (state === 'cancelled' || state === 'interrupted')) outcomeSaid = true
 	return {
 		label,
 		kind,
@@ -1572,10 +1810,15 @@ export function toolTranscriptPresentation(
 		...(stats ? { stats } : {}),
 		...(body ? { body } : {}),
 		// A command read back from saved history kept no output: its cell says so, not "(No output)".
+		// One saved without its call has no call view either.
 		...(shell
 			? {
 					shell:
-						!tool.callView && !shell.stdout && !shell.stderr && !shell.background && !shell.notice
+						(tool.outputNotKept || !tool.callView) &&
+						!shell.stdout &&
+						!shell.stderr &&
+						!shell.background &&
+						!shell.notice
 							? { ...shell, unsaved: true as const }
 							: shell,
 				}
@@ -1583,18 +1826,20 @@ export function toolTranscriptPresentation(
 		...(reason ? { reason } : {}),
 		...(reasonDetail ? { reasonDetail } : {}),
 		...(blockedCommand ? { blockedCommand } : {}),
+		...(reasonOnRow ? { reasonOnRow: true as const } : {}),
+		...(outcomeSaid ? { outcomeSaid: true as const } : {}),
+		...(job ? { job } : {}),
 		...(operation ? { operation } : {}),
 		...(tooltip ? { tooltip } : {}),
 		...(subagent ? { subagent } : {}),
-		// A refusal is not a failure: the rules stopped it before it ran, so the row reads as declined.
-		state: refused && state === 'failed' ? 'declined' : state,
-		// A question waits for an answer, not for an approval.
-		statusLabel:
-			asked && state === 'waiting'
-				? 'Waiting'
-				: statusLabels[refused && state === 'failed' ? 'declined' : state],
+		state: shownState,
+		statusLabel,
 		...(observed && state === 'completed' ? { quietCompleted: true as const } : {}),
-		...(observed && tool.callView?.kind === 'generic' && tool.callView.label.trim()
+		// The title of a provider's own search already says what it was asked.
+		...(observed &&
+		tool.title === 'search_conversation' &&
+		tool.callView?.kind === 'generic' &&
+		tool.callView.label.trim()
 			? { callDetail: tool.callView }
 			: {}),
 		...(detailView ? { detailView } : {}),

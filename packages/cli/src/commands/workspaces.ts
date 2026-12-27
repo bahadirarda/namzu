@@ -1,10 +1,12 @@
 import { spawn } from 'node:child_process'
+import { resolve } from 'node:path'
 import { openCliAccounts, storedAccountSignedIn } from '../integrations/accounts/open.js'
 import { type HostPtyModule, buildPtyEnv, loadHostPty } from '../terminal/pty.js'
 import { backgroundFromColorFgBg } from '../tui/theme-detect.js'
 import { type ThemeSetting, resolveTheme } from '../tui/theme-palettes.js'
 import { applyPalette } from '../tui/theme.js'
 import { CLI_VERSION } from '../version.js'
+import { workspaceConversations } from '../workspaces/conversations.js'
 import { WorkspacesHost } from '../workspaces/host.js'
 import type { ConversationQuery, HostAccount, SessionRequest } from '../workspaces/host.js'
 import { type MouseMode, resolveMouseMode } from '../workspaces/mouse.js'
@@ -170,14 +172,21 @@ export function sessionSpec(
 	const home = (byId ?? (byLabel.length === 1 ? byLabel[0] : undefined))?.codexHome
 	const argv = request.resume
 		? [deps.entry, '--resume', request.resume, ...(byId ? ['--account', byId.id] : [])]
-		: request.first
-			? [...args]
-			: [
+		: request.picker
+			? [
 					deps.entry,
 					...(byId ? ['--account', byId.id] : []),
-					// What was typed in the agents screen's box is the new session's first message; `--` keeps a message that starts with a dash from being read as an option.
-					...(request.prompt ? ['--', request.prompt] : []),
+					// With no words, `--resume` opens the list of saved conversations.
+					'--resume',
 				]
+			: request.first
+				? [...args]
+				: [
+						deps.entry,
+						...(byId ? ['--account', byId.id] : []),
+						// What was typed in the agents screen's box is the new session's first message; `--` keeps a message that starts with a dash from being read as an option.
+						...(request.prompt ? ['--', request.prompt] : []),
+					]
 	return {
 		file: process.execPath,
 		args: argv,
@@ -190,6 +199,10 @@ export function sessionSpec(
 			// A session started on an account runs on that account's provider and model. A
 			// provider or model chosen for the host through the environment would contradict it.
 			...(byId ? { NAMZU_PROVIDER: null, NAMZU_MODEL: null } : {}),
+			// A home named by a relative path is the same folder for a session started elsewhere.
+			...(deps.env.NAMZU_HOME ? { NAMZU_HOME: resolve(deps.env.NAMZU_HOME) } : {}),
+			// The conversation still being answered beside it is not one to open a second time.
+			NAMZU_RESUME_BESIDE: request.picker?.beside ?? null,
 		}),
 	}
 }
@@ -284,6 +297,7 @@ export async function runWorkspaces(
 		mouse: resolveMouseMode(deps.env, pointer.mouse),
 		...(pointer.copyOnSelect !== undefined ? { copyOnSelect: pointer.copyOnSelect } : {}),
 		...(peers ? { peers } : {}),
+		conversations: workspaceConversations(deps.env),
 		agentsScreen: pointer.screen !== 'sidebar',
 		// Windows has no job control.
 		...(process.platform !== 'win32' ? { suspendKey: true } : {}),

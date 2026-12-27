@@ -37,6 +37,8 @@ export interface PaneSession {
 	resize(cols: number, rows: number): void
 	stop(signal?: 'SIGHUP' | 'SIGTERM' | 'SIGKILL'): void
 	dispose(): void
+	/** Resolves once the program is gone; absent where the host never stops it. */
+	whenExited?(): Promise<void>
 }
 
 /**
@@ -128,6 +130,7 @@ export class ChildSession implements PaneSession {
 		if (this.status === 'exited') return
 		this.status = 'exited'
 		this.ending = ending
+		for (const exited of this.exits.splice(0)) exited()
 		this.onChange()
 	}
 
@@ -158,6 +161,13 @@ export class ChildSession implements PaneSession {
 		} catch {
 			/* Ended while this was being asked. */
 		}
+	}
+
+	private readonly exits: (() => void)[] = []
+
+	whenExited(): Promise<void> {
+		if (this.status === 'exited' || !this.pty) return Promise.resolve()
+		return new Promise((resolve) => this.exits.push(resolve))
 	}
 
 	/** Ends the program and what it started. */

@@ -56,6 +56,39 @@ export function hookIdentity(event: string, entry: HookEntry): string {
 	return JSON.stringify([event, sorted])
 }
 
+const managedIdentities = new Set<string>()
+
+/**
+ * Whether the organisation-managed file declares this entry, in any load of this
+ * process. Such a hook is always on, also where the same entry is written in
+ * another file and attached from there.
+ */
+export function isManagedHook(event: string, entry: HookEntry): boolean {
+	return managedIdentities.has(hookIdentity(event, entry))
+}
+
+let folderOnlyIdentities: ReadonlySet<string> = new Set()
+
+/** Which entries only a folder's files declare, as of this load. */
+export function noteFolderHooks(
+	folder: readonly Pick<HookLayer, 'hooks'>[],
+	own: readonly Pick<HookLayer, 'hooks'>[],
+): void {
+	const identities = (layers: readonly Pick<HookLayer, 'hooks'>[]) =>
+		layers.flatMap((layer) =>
+			Object.entries(layer.hooks ?? {}).flatMap(([event, entries]) =>
+				(entries ?? []).map((entry) => hookIdentity(event, entry)),
+			),
+		)
+	const theirs = new Set(identities(own))
+	folderOnlyIdentities = new Set(identities(folder).filter((identity) => !theirs.has(identity)))
+}
+
+/** Whether the person's own files never declare this entry and a folder's do. */
+export function isFolderOnlyHook(event: string, entry: HookEntry): boolean {
+	return folderOnlyIdentities.has(hookIdentity(event, entry))
+}
+
 export function assembleHooks(
 	layers: readonly HookLayer[],
 	switches: {
@@ -80,6 +113,7 @@ export function assembleHooks(
 					continue
 				}
 				const identity = hookIdentity(event, entry)
+				if (layer.managed) managedIdentities.add(identity)
 				if (seen.has(identity)) {
 					duplicates += 1
 					continue

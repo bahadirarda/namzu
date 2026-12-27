@@ -16,6 +16,8 @@ export interface SavedSession {
 	readonly account?: string
 	/** The account id picked when it started, for a session with no conversation yet. */
 	readonly pickedAccount?: string
+	/** The folder the session moved to, when that is not its workspace's. */
+	readonly folder?: string
 	/** Kept at the top of the agents screen. */
 	readonly pinned?: true
 }
@@ -104,12 +106,14 @@ function readSession(raw: unknown): SavedSession | undefined {
 	const conversationId = text(session.conversationId, 128)
 	const account = text(session.account, 128)
 	const pickedAccount = text(session.pickedAccount, 128)
+	const folder = text(session.folder, 4096)
 	return {
 		label,
 		...(session.pinned === true ? { pinned: true as const } : {}),
 		...(conversationId ? { conversationId } : {}),
 		...(account ? { account } : {}),
 		...(pickedAccount ? { pickedAccount } : {}),
+		...(folder ? { folder } : {}),
 	}
 }
 

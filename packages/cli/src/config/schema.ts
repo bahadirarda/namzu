@@ -21,6 +21,7 @@ import type { BrowserSitesConfig } from '../permissions/browser-sites.js'
 import type { PermissionChecksConfig } from '../permissions/checks.js'
 import type { PermissionsConfig } from '../permissions/rules.js'
 import type { PermissionSettings } from '../permissions/settings.js'
+import type { FooterItemId } from '../tui/footer-items.js'
 import type { ThemeSetting } from '../tui/theme-palettes.js'
 import type { CustomisationLockSetting } from './customisation-lock.js'
 import type { ToolResultScreenConfig } from './tool-result-screens.js'
@@ -83,6 +84,11 @@ export interface TuiConfig {
 	 * out and is removed in the next major.
 	 */
 	readonly workspacesScreen?: 'agents' | 'sidebar'
+	/**
+	 * Which folder a conversation of another folder continues in when picked in `/resume`: its
+	 * own (`session`), this one, copied here (`current`), or asked each time (`ask`, the default).
+	 */
+	readonly resumeFolder?: 'ask' | 'session' | 'current'
 	/**
 	 * @deprecated The name from before `namzu workspaces` was renamed. It is still read
 	 * when `workspacesPrefix` is absent; move the value to `workspacesPrefix`. Removed in the next major.
@@ -162,6 +168,18 @@ export interface TuiConfig {
 	 * running session and saves it). Absent means `normal`. Your own config files only.
 	 */
 	readonly editorMode?: 'normal' | 'vim'
+	/**
+	 * What `/statusline` chose to show on a line above the footer, in order. Absent or empty
+	 * means no such line. A `statusLine` command draws the line instead of these. Your own
+	 * config files only.
+	 */
+	readonly statusLineItems?: readonly FooterItemId[]
+	/**
+	 * What `/title` chose to put in the terminal's title, in order. Absent or empty means the
+	 * title as it is without a choice. The marks for a waiting question and for computer use
+	 * are always said. Your own config files only.
+	 */
+	readonly terminalTitleItems?: readonly FooterItemId[]
 	/**
 	 * The one-line recap shown when a person returns to the terminal after a few
 	 * minutes away. Absent or `true` means on; only `false` turns it off. The

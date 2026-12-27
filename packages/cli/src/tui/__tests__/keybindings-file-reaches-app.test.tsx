@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { InMemoryTaskStore } from '@namzu/sdk'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { type Mock, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { Preferences } from '../../integrations/providers/index.js'
 import { genericPresenter } from '../__fixtures__/generic-presenter.js'
@@ -141,6 +141,18 @@ const shown = (screen: TestScreen, needle: string): number =>
 		screen.viewport().join('\n').split(needle).length - 1,
 	)
 
+/** `/keybindings` lists the shortcuts; its first row, already selected, opens the file. */
+async function openKeybindingsFile(screen: TestScreen, editor: Mock): Promise<void> {
+	const opened = editor.mock.calls.length
+	screen.press('/keybindings')
+	await screen.waitForRender()
+	screen.press('\r')
+	await waitUntil(screen, () => screen.viewport().join('\n').includes('Open the file'))
+	// The list alone opens nothing.
+	expect(editor).toHaveBeenCalledTimes(opened)
+	screen.press('\r')
+}
+
 let home = ''
 let file = ''
 let savedHome: string | undefined
@@ -239,9 +251,7 @@ describe('the keybindings file in the App', () => {
 			await waitUntil(screen, () =>
 				screen.scrollback().some((line) => line.includes('Type a message')),
 			)
-			screen.press('/keybindings')
-			await screen.waitForRender()
-			screen.press('\r')
+			await openKeybindingsFile(screen, editor)
 			await waitUntil(screen, () => editor.mock.calls.length === 1)
 			expect(opened).toEqual([{ seed: '', file }])
 			await waitUntil(screen, () => isAction('chat:stash', 'y', { meta: true }))
@@ -267,17 +277,13 @@ describe('the keybindings file in the App', () => {
 			await waitUntil(screen, () =>
 				screen.scrollback().some((line) => line.includes('Type a message')),
 			)
-			screen.press('/keybindings')
-			await screen.waitForRender()
-			screen.press('\r')
+			await openKeybindingsFile(screen, editor)
 			await waitUntil(screen, () => editor.mock.calls.length === 1)
 			expect(seen).toBe(keybindingsTemplate())
 			await waitUntil(screen, () => everything(screen).includes('Your keyboard shortcuts are in'))
 			// Again: the file exists now and is left as the person has it.
 			writeFileSync(file, '// mine\n{}')
-			screen.press('/keybindings')
-			await screen.waitForRender()
-			screen.press('\r')
+			await openKeybindingsFile(screen, editor)
 			await waitUntil(screen, () => editor.mock.calls.length === 2)
 			expect(seen).toBe('// mine\n{}')
 			expect(everything(screen)).toContain(`Opening ${file}.`)

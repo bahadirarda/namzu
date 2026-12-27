@@ -15,7 +15,7 @@ export type NetworkDecision =
 	| { readonly run: true; readonly anyNetwork: boolean }
 	| { readonly run: false; readonly reason: NetworkOffReason; readonly text: string }
 
-export type NetworkOffReason = 'disabled' | 'env-off' | 'headless' | 'not-private'
+export type NetworkOffReason = 'disabled' | 'env-off' | 'headless' | 'not-private' | 'no-socket'
 
 export const NETWORK_ENV = 'NAMZU_NETWORK'
 

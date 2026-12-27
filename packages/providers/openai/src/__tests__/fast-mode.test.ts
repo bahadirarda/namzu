@@ -116,6 +116,8 @@ describe('fast mode on the subscription route', () => {
 			ok: false,
 			reason:
 				'Fast mode needs your Codex model list, which has not loaded yet. Try /fast again in a moment.',
+			// Not a "no": a host must not record that the model has no fast mode.
+			unknown: true,
 		})
 	})
 

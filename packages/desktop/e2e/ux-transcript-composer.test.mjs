@@ -75,7 +75,7 @@ async function assertCardClear(w, label) {
 	// The verb carries the warning colour and opens with "Waiting": a file's row colours the whole of
 	// "Waiting to edit", a command's the first word. The row still says what it is waiting to do.
 	await expect(w.page.locator(".tool.waiting .tool-verb")).toHaveText(/^Waiting( to [a-z ]+)?$/);
-	await expect(w.page.locator(".tool.waiting")).toContainText(/Waiting to \S/);
+	await expect(w.page.locator(".tool.waiting .tool-trigger")).toContainText(/Waiting to \S/);
 	await expect(w.page.locator(".working:not(.transcript-status-only)")).toHaveCount(0);
 	await expect(w.page.locator(".working.transcript-status-only")).toContainText("Waiting for you");
 }
@@ -563,9 +563,12 @@ flow(
 		await expect(toolRow(w, "Edited a.ts")).toContainText("+2");
 		await expect(toolRow(w, "Created n.txt")).toBeVisible();
 		// A command nobody described is titled "Ran a command" and carries its own text beside the title.
-		for (const command of ["printf", "head -c 3000 /dev/urandom", "seq 1 600", FAILING]) {
+		for (const command of ["printf", "head -c 3000 /dev/urandom", "seq 1 600"]) {
 			await expect(toolRow(w, command)).toContainText("Ran a command");
 		}
+		// A failed command keeps the words of the attempt: it never says it ran.
+		await expect(toolRow(w, FAILING)).toContainText("Running a command");
+		await expect(toolRow(w, FAILING)).not.toContainText("Ran a command");
 		await expect(toolRow(w, FAILING)).toContainText("Failed");
 		const transcript = await page.locator(".normal-transcript").innerText();
 		for (const forbidden of [

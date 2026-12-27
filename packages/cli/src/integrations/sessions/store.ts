@@ -67,6 +67,7 @@ import {
 	turnsReplacedByEdits,
 } from '@namzu/sdk'
 import { palAtWorkspace } from '../../pals/store.js'
+import { isInsideFolder } from '../../skills/restore-skill-hooks.js'
 import { compactedByService } from '../../tui/compact-transcript.js'
 import { parseShellRecord } from '../../tui/shell-escape.js'
 import { isDefaultAccountId } from '../accounts/binding.js'
@@ -88,6 +89,8 @@ import { copyJobEnds, withJobEnds } from './job-ends.js'
 import { rememberJournal } from './journal-trail.js'
 import { type StoredShellRecord, sortShellRecords } from './pending-shell.js'
 import { wordsOf } from './person-words.js'
+import { readSavedFolders, saveFolders } from './saved-folders.js'
+import { savedPermissionMode } from './saved-mode.js'
 
 /**
  * The part of the kernel's `SessionStore` contract the CLI still reads: one
@@ -146,12 +149,17 @@ export interface RecentConversation {
 	 */
 	readonly named: boolean
 	readonly updatedAt: string
+	/** When the conversation was started, for a list ordered by it. */
+	readonly createdAt?: string
 	readonly count: number
 	readonly preview?: string
 	/** The first thing the person typed, line breaks kept, for search and the picker's preview. */
 	readonly firstPrompt?: string
 	/** The folder's short name; set only on rows listed from another folder. */
 	readonly folder?: string
+	/** That folder's path and project directory name, set with {@link folder}. */
+	readonly folderPath?: string
+	readonly slug?: string
 	/** The pull request this conversation made or worked on, when its log links one. */
 	readonly pr?: PullRequestLink
 	/** The log holds at least one reply from the assistant that a person could read. */
@@ -1070,9 +1078,21 @@ export async function unansweredReviewPark(
 	return { turnId: active.turnId }
 }
 
+/** Which time a list of conversations is ordered by, newest first. */
+export type ConversationOrder = 'updated' | 'created'
+
+/** The time a row is ordered by, and the one the list shows beside it. */
+export function orderedAt(row: RecentConversation, order: ConversationOrder): string {
+	return order === 'created' ? (row.createdAt ?? row.updatedAt) : row.updatedAt
+}
+
 /** Recent non-empty conversations, newest first — for the `/resume` list. */
-export async function listRecent(s: CliSessions, limit = 20): Promise<RecentConversation[]> {
-	return listConversations(s, false, limit)
+export async function listRecent(
+	s: CliSessions,
+	limit = 20,
+	order: ConversationOrder = 'updated',
+): Promise<RecentConversation[]> {
+	return listConversations(s, false, limit, 0, false, undefined, order)
 }
 
 /**
@@ -1101,9 +1121,10 @@ export async function listArchived(
 	s: CliSessions,
 	limit = 100,
 	offset = 0,
+	order: ConversationOrder = 'updated',
 ): Promise<RecentConversation[]> {
 	await refreshProjectListingIndex(s)
-	return listConversations(s, true, limit, offset)
+	return listConversations(s, true, limit, offset, undefined, undefined, order)
 }
 
 /**
@@ -1147,6 +1168,7 @@ async function listConversations(
 	offset = 0,
 	includeEmpty = archived,
 	ceiling = 100,
+	order: ConversationOrder = 'updated',
 ): Promise<RecentConversation[]> {
 	const boundedLimit = Number.isFinite(limit)
 		? Math.max(0, Math.min(Math.floor(limit), ceiling))
@@ -1165,7 +1187,11 @@ async function listConversations(
 		})
 	)
 		.filter((row) => row.projectId === s.projectId && row.archived === archived)
-		.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+		.sort((a, b) =>
+			order === 'created'
+				? b.createdAt.localeCompare(a.createdAt)
+				: b.updatedAt.localeCompare(a.updatedAt),
+		)
 	// A session id the index holds twice is one row: the newest.
 	const seen = new Set<SessionId>()
 	let skipped = 0
@@ -1204,7 +1230,7 @@ async function listConversations(
 		out.push(command ? commandRow(listed, command) : listed)
 		if (out.length >= boundedLimit) break
 	}
-	return out.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+	return out.sort((a, b) => orderedAt(b, order).localeCompare(orderedAt(a, order)))
 }
 
 /** Every root conversation of this folder, newest first, without reading any log. */
@@ -1407,6 +1433,7 @@ function recentRow(
 		...(first ? { firstPrompt: first } : {}),
 		named: facts.named,
 		updatedAt: facts.updatedAt,
+		createdAt: facts.createdAt,
 		count: messages.filter(
 			(message) =>
 				(message.role === 'user' && message.source === undefined) ||
@@ -1428,17 +1455,22 @@ function recentRow(
 export async function listOtherFolders(
 	s: Pick<CliSessions, 'root' | 'slug' | 'tenantId' | 'index'>,
 	limit = 50,
+	order: ConversationOrder = 'updated',
 ): Promise<RecentConversation[]> {
 	const bounded = Math.max(0, Math.min(Math.floor(limit), 100))
 	if (bounded === 0) return []
 	const rows = (await s.index.listSessions({ rootsOnly: true, includeArchived: false }))
 		.filter((row) => row.slug !== s.slug && !row.archived)
-		.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+		.sort((a, b) =>
+			order === 'created'
+				? b.createdAt.localeCompare(a.createdAt)
+				: b.updatedAt.localeCompare(a.updatedAt),
+		)
 		.slice(0, bounded * 3)
-	const folders = new Map<string, { paths: SessionPaths; name: string } | null>()
+	const folders = new Map<string, { paths: SessionPaths; name: string; cwd: string } | null>()
 	const folderOf = async (slug: string) => {
 		if (folders.has(slug)) return folders.get(slug) ?? null
-		let found: { paths: SessionPaths; name: string } | null = null
+		let found: { paths: SessionPaths; name: string; cwd: string } | null = null
 		try {
 			const raw = await readFile(join(s.root, 'projects', slug, 'project.json'), 'utf8')
 			const doc = JSON.parse(raw) as { cwd?: unknown }
@@ -1446,6 +1478,7 @@ export async function listOtherFolders(
 			found = {
 				paths: new SessionPaths({ home: s.root, slug }),
 				name: cwd.split(/[\\/]/).filter(Boolean).pop() || 'another folder',
+				cwd,
 			}
 		} catch {
 			found = null
@@ -1467,13 +1500,35 @@ export async function listOtherFolders(
 				continue
 			const messages = await foldConversation(folder, row.id, facts.records)
 			if (messages.length === 0) continue
-			out.push({ ...recentRow(row.id, facts, messages), folder: folder.name })
+			out.push({
+				...recentRow(row.id, facts, messages),
+				folder: folder.name,
+				folderPath: folder.cwd,
+				slug: row.slug,
+			})
 		} catch {
 			continue
 		}
 		if (out.length >= bounded) break
 	}
-	return out.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+	return out.sort((a, b) => orderedAt(b, order).localeCompare(orderedAt(a, order)))
+}
+
+/**
+ * A conversation as it stands, for a look before resuming it. Nothing is claimed,
+ * repaired or written, and a log another process is appending to is read up to
+ * what is whole. `paths` are the folder's own, so another folder's row reads too.
+ */
+export async function readConversationForPreview(
+	s: Pick<CliSessions, 'paths' | 'tenantId'>,
+	sessionId: SessionId,
+): Promise<Message[]> {
+	const facts = await readConversationRecords(s, sessionId, 'tolerant')
+	if (!facts || (facts.started.tenantId !== undefined && facts.started.tenantId !== s.tenantId))
+		throw new Error(`Conversation ${sessionId} was not found.`)
+	const messages = await foldConversation(s, sessionId, facts.records)
+	rememberJournal(messages, withJobEnds(s.paths, sessionId, facts.records))
+	return messages
 }
 
 /** The name a person gave this conversation, or `undefined`. */
@@ -1641,6 +1696,11 @@ export async function recordPermissionMode(
 export interface ForkOptions {
 	/** Called once the new conversation exists, for what has to be there before its history. */
 	readonly created?: (id: SessionId) => Promise<void>
+	/**
+	 * The copy keeps the permission mode, account and added folders the conversation had saved, for
+	 * one opened from a list rather than from the session it is already running in.
+	 */
+	readonly carrySettings?: boolean
 }
 
 /**
@@ -1685,7 +1745,14 @@ export async function forkConversationInto(
 	source: CliSessions,
 	target: CliSessions,
 	sourceId: SessionId,
-	options: { keepTitle?: boolean } = {},
+	options: {
+		keepTitle?: boolean
+		/** Written after the copied history, such as why the copy is in another folder. */
+		note?: Message
+		carrySettings?: boolean
+		/** The copy goes to another project: the hooks of this project's skills stay behind. */
+		leaveProjectHooks?: boolean
+	} = {},
 ): Promise<{ id: SessionId; title: string; copied: number }> {
 	if (source.root !== target.root || source.tenantId !== target.tenantId) {
 		throw new Error('A conversation can only be forked within the same Namzu installation.')
@@ -1701,7 +1768,14 @@ export async function forkConversationInto(
 	if (messages.length === 0) {
 		throw new Error('There is nothing to fork yet — this conversation has no messages.')
 	}
-	const { id, title } = await writeFork(source, target, sourceId, messages, messages, options)
+	const { id, title } = await writeFork(
+		source,
+		target,
+		sourceId,
+		messages,
+		options.note ? [...messages, options.note] : messages,
+		options,
+	)
 	return { id, title, copied: messages.length }
 }
 
@@ -1890,7 +1964,7 @@ async function writeFork(
 	sourceId: SessionId,
 	sourceMessages: readonly Message[],
 	copiedMessages: readonly Message[],
-	options: ForkOptions & { keepTitle?: boolean } = {},
+	options: ForkOptions & { keepTitle?: boolean; leaveProjectHooks?: boolean } = {},
 ): Promise<{ id: SessionId; title: string; messages: Message[] }> {
 	const sourceFacts = await readConversationRecords(sourceStore, sourceId, 'tolerant')
 	const source =
@@ -1904,10 +1978,22 @@ async function writeFork(
 	await carrySkillHooks(
 		targetStore,
 		id,
-		sourceFacts?.skillHooks ?? [],
+		(sourceFacts?.skillHooks ?? []).filter(
+			(fact) =>
+				options.leaveProjectHooks !== true ||
+				!isInsideFolder(sourceStore.projectRoot, fact.directory),
+		),
 		sourceMessages,
 		copiedMessages,
 	)
+	if (options.carrySettings) {
+		await carrySettings(targetStore, id, sourceFacts?.records ?? [])
+		// A resume adds these again, so a copy without them would come back with less.
+		saveFolders(
+			targetStore.paths.sessionDir({ sessionId: id }),
+			readSavedFolders(sourceStore.paths.sessionDir({ sessionId: sourceId })),
+		)
+	}
 	const copiedBack = await loadConversation(targetStore, id)
 	if (!sameMessageSequence(copiedBack, copiedMessages)) {
 		throw new Error(`The forked conversation did not preserve its exact copied history (${id}).`)
@@ -1993,6 +2079,29 @@ async function carrySkillHooks(
 		),
 		'carry skill hooks into a copy',
 	)
+}
+
+/** Writes the permission mode and accounts a conversation last saved into a copy's own log. */
+async function carrySettings(
+	targetStore: Pick<CliSessions, 'paths' | 'slug' | 'index'>,
+	targetId: SessionId,
+	records: readonly SessionRecord[],
+): Promise<void> {
+	const mode = savedPermissionMode(records)
+	if (mode !== undefined) await recordPermissionMode(targetStore, targetId, mode)
+	const accounts = new Map<string, Extract<SessionRecord, { type: 'account_bound' }>>()
+	for (const record of records)
+		if (record.type === 'account_bound') accounts.set(record.provider, record)
+	// The last bound goes last, as it was: it names the account the conversation ran on.
+	for (const record of records) {
+		if (record.type !== 'account_bound' || accounts.get(record.provider) !== record) continue
+		await appendOutsideTurn(
+			targetStore,
+			targetId,
+			[accountBoundPayload(record.accountId, record.provider, record.reason)],
+			'record account',
+		)
+	}
 }
 
 /** Every title in use among this project's conversations, keyed by session id. */

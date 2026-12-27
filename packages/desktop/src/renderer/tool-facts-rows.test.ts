@@ -457,8 +457,10 @@ describe('commands', () => {
 		const failed = row(thread)
 		expect(failed).toMatchObject({
 			// The headline never repeats the failure: the cell under it says "Didn’t finish (code 3)", once.
-			label: 'Ran a command',
+			// It keeps the words of the attempt, and one status word says how it ended.
+			label: 'Running a command',
 			state: 'failed',
+			statusLabel: 'Failed',
 			shell: {
 				failed: true,
 				status: 'Didn’t finish (code 3)',
@@ -749,7 +751,8 @@ describe('the rendered row', () => {
 		expect(draw()).toMatch(/class="tool-status">Failed</)
 		expect(draw()).not.toContain('data-command-input')
 		const html = opened(draw)
-		expect(plain(html)).toContain('Ran a command')
+		expect(plain(html)).toContain('Running a command')
+		expect(plain(html)).not.toContain('Ran a command')
 		// The step opens as input and output: the command box, the code once, then the output.
 		expect(html.match(/Exit code 3/g)).toHaveLength(1)
 		expect(html).not.toContain('Didn’t finish')

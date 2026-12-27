@@ -88,7 +88,9 @@ test("the box holds the text, the plus, and Send once there is something to send
 		await expect(box.getByRole("button", { name: /^Model:/ })).toHaveCount(0);
 		await expect(box.getByText("This computer")).toHaveCount(0);
 
-		// The row: under the box, outside it, as wide as it, 8px below.
+		// The row: under the box, outside it, as wide as it, 8px below. The screen arrives with a short movement,
+		// so it is measured once that has ended.
+		await page.evaluate(() => Promise.allSettled(document.getAnimations().filter((a) => a.effect?.getTiming().iterations !== Number.POSITIVE_INFINITY).map((a) => a.finished)));
 		const b = await rect(box);
 		const r = await rect(row);
 		assert.ok(Math.abs(r.left - b.left) <= 1.5 && Math.abs(r.width - b.width) <= 2, `the row is as wide as the box (${r.left}/${r.width} against ${b.left}/${b.width})`);

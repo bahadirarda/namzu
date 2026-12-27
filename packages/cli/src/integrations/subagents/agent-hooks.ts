@@ -388,6 +388,12 @@ export function createAgentHooksHost(options: AgentHooksHostOptions): AgentHooks
 					let runs = 0
 					const created = createShellHook(event, withoutOnce as ShellHookHandler, {
 						...base,
+						// Asked about the entry as its file writes it: what `/hooks` turns off by.
+						enabled: () =>
+							base.enabled?.(event, {
+								...(configured as ShellHookHandler),
+								source: `agent ${agent.name}`,
+							}) !== false,
 						onRun: (info) => {
 							runs += 1
 							base.onRun?.(info)

@@ -67,7 +67,11 @@ import {
 	rememberLimitsSource,
 } from '../integrations/limits/sources.js'
 import { changeDetectorFor } from '../integrations/outcome/change-detector.js'
-import { heldCodexAccountCredential } from '../integrations/providers/codex-account.js'
+import {
+	accountEntry,
+	detectedForAccount,
+	readAccountCredential,
+} from '../integrations/providers/account-detected.js'
 import { createCurrentCredentialReader } from '../integrations/providers/current-credential.js'
 import {
 	endpointDriverConfig,
@@ -2150,6 +2154,8 @@ export interface AgentSession {
 	 * provider has none. Read by the fast-mode check.
 	 */
 	readonly speedTiersFor?: (model: string) => readonly ('fast' | 'ultrafast')[] | undefined
+	/** Ask the model lists about `model` again: its window and speed tiers. Never rejects. */
+	readonly readModelFacts?: (model: string) => Promise<void>
 	/**
 	 * Present only on a session opened with `deferEffortCatalogue` whose levels
 	 * were not final at open. Resolves, never rejects, once the model listing has
@@ -2254,6 +2260,14 @@ export interface AgentSession {
 	readonly stopJob?: (id: string) => Promise<BackgroundJob>
 	/** The shell hooks this session runs, by event; what `/hooks` lists. */
 	readonly hooks?: HooksConfig
+	/** The file a conversation is written to; undefined where none is. */
+	readonly transcriptPath?: (sessionId: SessionId) => string | undefined
+	/**
+	 * A folder's entry was turned off, on or approved from `/hooks`: the running
+	 * session passes over it, or attaches it from `hooks`, the config files' hooks
+	 * as they are approved now. False when this session has nothing to attach it to.
+	 */
+	readonly applyHook?: (key: string, off: boolean, hooks: HooksConfig | undefined) => boolean
 	/**
 	 * The hooks skills of this conversation have attached, and a way to hear what
 	 * the person should be told about a skill whose hooks could not be loaded.
@@ -4473,55 +4487,20 @@ export async function createAgentSession(
 		}
 		let resolved: ResolvedAccountCredential
 		try {
-			resolved = await accountsHandle.registry.resolve(found.id, AbortSignal.timeout(30_000))
+			resolved = await readAccountCredential(found, accountsHandle)
 		} catch (err) {
-			// A renewal that got no answer does not keep the session from opening, as with the
-			// usual sign-in: the account stays this one, and its requests wait for the renewal.
-			const held =
-				found.source.kind === 'codex-home' &&
-				(isUnansweredRenewal(err) || (err as Error | null)?.name === 'TimeoutError')
-					? heldCodexAccountCredential(found.source.dir)
-					: undefined
-			if (!held) {
-				return refuse(
-					err instanceof AccountCredentialWithdrawnError
-						? `${found.label} needs to be signed in again. Choose it in /auth to add it once more, or pick another account.`
-						: explainFailure(err, `Namzu could not use the account ${found.label}.`),
-					'environment',
-					describeError(err),
-				)
-			}
-			resolved = held
+			return refuse(
+				err instanceof AccountCredentialWithdrawnError
+					? `${found.label} needs to be signed in again. Choose it in /auth to add it once more, or pick another account.`
+					: explainFailure(err, `Namzu could not use the account ${found.label}.`),
+				'environment',
+				describeError(err),
+			)
 		}
 		boundAccount = found
 		detected = [
 			...detected.filter((item) => item.entry.id !== primary.id),
-			{
-				entry,
-				source: { kind: 'session' },
-				account: found.id,
-				apiKey: resolved.accessToken,
-				...(resolved.baseUrl !== undefined ? { baseUrl: resolved.baseUrl } : {}),
-				...(primary.id === 'codex' && resolved.accountId !== undefined
-					? {
-							codex: {
-								accountId: resolved.accountId,
-								...(resolved.expiresAt !== undefined ? { expiresAt: resolved.expiresAt } : {}),
-								origin: 'stored' as const,
-								reread: async (signal: AbortSignal) => {
-									const next = await (
-										accountsHandle as NonNullable<typeof accountsHandle>
-									).registry.resolve(found.id, signal)
-									return {
-										accessToken: next.accessToken,
-										...(next.accountId === undefined ? {} : { accountId: next.accountId }),
-									}
-								},
-							},
-						}
-					: {}),
-				alternatives: [],
-			},
+			accountEntry(entry, found, resolved, accountsHandle),
 		]
 	}
 	const det = findDetected(detected, primary.id)
@@ -8051,6 +8030,8 @@ export async function createAgentSession(
 		pagesMode = mode
 	}
 	let pluginRuntime: Awaited<ReturnType<typeof createCliPluginRuntime>>
+	/** What `/hooks` lists as configured; a list approved while the session is open replaces it. */
+	let sessionHooks = options.hooks
 	try {
 		const spanStart_plugins = startupNow()
 		pluginRuntime = await createCliPluginRuntime(
@@ -10494,6 +10475,15 @@ export async function createAgentSession(
 		rereadReasoningEffort: () => sessionEffort.reread(),
 		speedTiersFor: (forModel: string) =>
 			providerForSession(scope.sessionId).speedTiersFor?.(forModel),
+		async readModelFacts(forModel: string) {
+			const serving = providerForSession(scope.sessionId)
+			await serving.resolveContextWindow?.(forModel).catch(() => undefined)
+			// The tiers come with the serving driver's own list, which the window lookup does not
+			// ask again for some minutes after a failure: asked directly where it brought none.
+			if (serving.speedTiersFor?.(forModel) === undefined) {
+				await serving.listModels?.(AbortSignal.timeout(5_000)).catch(() => undefined)
+			}
+		},
 		get reasoningEffortDefault() {
 			return sessionEffort.defaultLevel
 		},
@@ -10781,7 +10771,19 @@ export async function createAgentSession(
 					stopJob: (id: string) => ownedJobs.kill(id),
 				}
 			: {}),
-		...(options.hooks ? { hooks: options.hooks } : {}),
+		get hooks() {
+			return sessionHooks
+		},
+		transcriptPath: (sessionId: SessionId) =>
+			options.ephemeral ? undefined : paths.sessionLog({ sessionId }),
+		applyHook: (key: string, off: boolean, hooks: HooksConfig | undefined) => {
+			sessionHooks = hooks
+			pluginRuntime?.holdHook(key, off)
+			if (off) return true
+			if (!pluginRuntime) return false
+			if (hooks) pluginRuntime.addConfigHooks(hooks, key)
+			return true
+		},
 		skillHooks: {
 			attached: () => skillHooks.attached(),
 			use: (skill: { name: string; dirPath: string; hooksSource: string; source?: string }) =>
@@ -12311,7 +12313,9 @@ export async function describeProviderReasoning(
 		const entry = PROVIDER_REGISTRY[primary.id]
 		if (!entry) return { notice: 'The selected provider is unavailable.' }
 		const model = primary.model ?? entry.defaultModel
-		const det = findDetected(detected, primary.id)
+		const usual = findDetected(detected, primary.id)
+		// A chain pinned to a named account is asked with that account's sign-in.
+		const det = usual ? await detectedForAccount(usual, primary.account, { signal }) : usual
 		if (requiresCredentialForModel(entry, model) && !hasApiCredential(entry, det?.apiKey)) {
 			return {
 				notice: 'Set up the selected provider to choose its reasoning effort.',

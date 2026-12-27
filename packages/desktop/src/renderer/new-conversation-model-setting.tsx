@@ -24,8 +24,10 @@ export function NewConversationModelSetting({
 	const api = typeof window === 'undefined' ? undefined : window.namzu
 	const [chatProject, setChatProject] = useState<string>()
 	const projectId = target?.projectId ?? chatProject
-	const sessionId = target?.sessionId
 	const engine = target?.engine ?? 'namzu'
+	// A new conversation uses the usual sign-in, so the open conversation's account does not list
+	// these models. Another engine lists them through the open conversation.
+	const sessionId = engine === 'namzu' ? undefined : target?.sessionId
 	const [catalogue, setCatalogue] = useState<ProviderView>()
 	const [error, setError] = useState(false)
 	// Without an open project the list is read when it is asked for, and then opens by itself.

@@ -9,6 +9,8 @@ export interface TuiExitSummary {
 export interface TuiResumeInvocation {
 	/** Absolute conversation working directory, independent of the caller's next shell location. */
 	readonly cwd?: string
+	/** The folder the shell is left in; this process's own when absent. */
+	readonly shellCwd?: string
 	/**
 	 * Executable and arguments from the binary entrypoint or embedding host. Only
 	 * the public command (`namzu`, `namzu.cmd`) is printed; a launch through
@@ -40,7 +42,9 @@ export function formatTuiExitSummary(
 			: ['resume', summary.conversationId]),
 	]
 	const cwd =
-		!palId && invocation.cwd && invocation.cwd !== process.cwd() ? invocation.cwd : undefined
+		!palId && invocation.cwd && invocation.cwd !== (invocation.shellCwd ?? process.cwd())
+			? invocation.cwd
+			: undefined
 	const command = formatResumeShellCommand(args, { platform, cwd })
 	if (platform === 'win32') {
 		// Name the shell rather than guessing it from inherited environment.

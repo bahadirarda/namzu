@@ -8,6 +8,7 @@ import { resolve } from 'node:path'
 import { render } from 'ink'
 import React from 'react'
 
+import { canResolveTrustedProject } from '../config/trusted-project-context.js'
 import { EXIT_OK, EXIT_USAGE } from '../exit-codes.js'
 import { firstFrameDrawn } from '../first-frame.js'
 import { primaryProvider, readPreferences } from '../integrations/providers/preferences.js'
@@ -20,8 +21,13 @@ import { holdSessionCheckout } from '../integrations/worktrees/managed.js'
 import { startupMark } from '../startup-record.js'
 import { type TerminationSignal, handleTerminationSignals } from '../termination.js'
 import { MOUSE_OFF, mouseOn, resolveMouseMode, writeLaunchMouseReset } from '../workspaces/mouse.js'
-import { type AgentsFocus, hostedByHost, workspacesSignal } from '../workspaces/signal.js'
-import { App } from './App.js'
+import {
+	type AgentsFocus,
+	hostedByHost,
+	workspacesFolderSignal,
+	workspacesSignal,
+} from '../workspaces/signal.js'
+import { App, type AppProps } from './App.js'
 import { fileCommandUsage } from './command-usage.js'
 import { openConsoleInput } from './console-input.js'
 import { installEnterSplit, installReplayGuard } from './early-input.js'
@@ -31,6 +37,7 @@ import {
 	formatTuiExitSummary,
 } from './exit-summary.js'
 import { installFocusReporting } from './focus-reporting.js'
+import { type FolderSwitch, folderContext } from './folder-switch.js'
 import { armBootCanary, settleEarlierStarts } from './fullscreen/boot-canary.js'
 import { fullscreenFromEnv, resolveFullscreen, setScreenModeNow } from './fullscreen/mode.js'
 import {
@@ -78,11 +85,15 @@ export async function launchTui(
 	ctx: TuiContext,
 	options: { readonly resumeCommand?: readonly [string, ...string[]] } = {},
 ): Promise<typeof EXIT_OK | typeof EXIT_USAGE> {
-	const invocation: TuiResumeInvocation = {
+	let invocation: TuiResumeInvocation = {
 		cwd: resolve(ctx.cwd),
+		// Where the shell is, whatever folder the session moves to later.
+		shellCwd: process.cwd(),
 		command: options.resumeCommand,
 		...(ctx.palId ? { palId: ctx.palId } : {}),
 	}
+	/** The one private terminal message a hosted session sends the host that owns it. */
+	const tellHost = (signal: string) => process.stdout.write(signal)
 	// Ink owns the terminal for the life of this function: it repaints the
 	// screen from its own virtual buffer, and any other write to
 	// stdout/stderr while it holds the terminal corrupts the frame
@@ -237,13 +248,31 @@ export async function launchTui(
 	}
 	const onOpenWorkspaces: ((focus?: AgentsFocus) => Promise<boolean>) | undefined = hosted
 		? (focus) => {
-				process.stdout.write(workspacesSignal(focus ? `agents-${focus}` : 'zoom-out'))
+				tellHost(workspacesSignal(focus ? `agents-${focus}` : 'zoom-out'))
 				return Promise.resolve(true)
 			}
 		: proxy !== null
 			? async (focus) => {
 					try {
 						return await (await workspacesEntry()).open(focus)
+					} catch {
+						return false
+					}
+				}
+			: undefined
+	// `/new` and `/resume` asked for while a reply runs: another session, this one carrying on.
+	// A `/resume` with words waits for the reply: they could name the conversation being answered.
+	const onOpenSession: AppProps['onOpenSession'] = hosted
+		? (_cwd, picker) => {
+				if (picker?.query) return Promise.resolve(false)
+				tellHost(workspacesSignal(picker ? 'session-resume' : 'session-new'))
+				return Promise.resolve(true)
+			}
+		: proxy !== null
+			? async (cwd, picker) => {
+					if (picker?.query) return false
+					try {
+						return await (await workspacesEntry()).openSession(cwd, picker)
 					} catch {
 						return false
 					}
@@ -348,9 +377,18 @@ export async function launchTui(
 			// The terminal refuses raw mode; Ink would have been refused the same.
 		}
 	}
-	const instance = render(
+	/** The checkout hold of the folder the session is in; replaced on a move. */
+	let heldCheckout: Promise<(() => Promise<void>) | undefined> = Promise.resolve(undefined)
+	let holdCheckout: (cwd: string) => void = () => {}
+	// Moving to another folder (`/cd`) replaces the App and keeps the terminal, its filters and
+	// the workspaces screen: the new one is a launch in that folder.
+	let shown = ctx
+	let moves = 0
+	const app = (): React.ReactElement =>
 		React.createElement(App, {
-			ctx,
+			key: moves,
+			ctx: shown,
+			...(folders ? { folders } : {}),
 			onExitSummary: (summary: TuiExitSummary) => {
 				exit.summary = summary
 			},
@@ -363,6 +401,7 @@ export async function launchTui(
 			ownsTerminal: true,
 			...(proxy ? { writeTitle: (title: string) => proxy.setTitle(title) } : {}),
 			...(onOpenWorkspaces ? { onOpenWorkspaces } : {}),
+			...(onOpenSession ? { onOpenSession } : {}),
 			...(onConfirmExit ? { onConfirmExit } : {}),
 			...(beforeExit ? { beforeExit } : {}),
 			examplePrompts: true,
@@ -372,23 +411,40 @@ export async function launchTui(
 			commandUsage: fileCommandUsage({
 				persist: () => !promptHistorySkipped() && promptHistoryEnabled(),
 			}),
-		}),
-		{
-			stdout: paint?.stream ?? inkOut,
-			stderr: process.stderr,
-			stdin: proxy?.stdin ?? inputStream,
-			exitOnCtrlC: false,
-			// A CI marker in the environment must not blank a real terminal (see render-mode.ts).
-			...liveRenderOption(process.stdout, process.stdin, consoleInput !== undefined),
-			// Ink enters the alternate screen here and leaves it on every way out
-			// (unmount, a signal, a crash). It repaints only the lines that changed.
-			...(fullscreen ? { alternateScreen: true, incrementalRendering: true } : {}),
-			kittyKeyboard: {
-				mode: 'auto',
-				flags: ['disambiguateEscapeCodes'],
-			},
+		})
+	const folders: FolderSwitch | undefined =
+		canResolveTrustedProject(ctx) && !ctx.palId
+			? {
+					contextFor: (cwd, carry) => folderContext(ctx, cwd, carry),
+					enter: (next) => {
+						moves += 1
+						shown = next
+						// The host starts what comes after this session (a new one, a fork) in this folder.
+						if (hosted) tellHost(workspacesFolderSignal(next.cwd))
+						// A home named by a relative path stays the folder it names now.
+						if (process.env.NAMZU_HOME) process.env.NAMZU_HOME = resolve(process.env.NAMZU_HOME)
+						process.chdir(next.cwd)
+						invocation = { ...invocation, cwd: resolve(next.cwd) }
+						holdCheckout(next.cwd)
+						instance.rerender(app())
+					},
+				}
+			: undefined
+	const instance = render(app(), {
+		stdout: paint?.stream ?? inkOut,
+		stderr: process.stderr,
+		stdin: proxy?.stdin ?? inputStream,
+		exitOnCtrlC: false,
+		// A CI marker in the environment must not blank a real terminal (see render-mode.ts).
+		...liveRenderOption(process.stdout, process.stdin, consoleInput !== undefined),
+		// Ink enters the alternate screen here and leaves it on every way out
+		// (unmount, a signal, a crash). It repaints only the lines that changed.
+		...(fullscreen ? { alternateScreen: true, incrementalRendering: true } : {}),
+		kittyKeyboard: {
+			mode: 'auto',
+			flags: ['disambiguateEscapeCodes'],
 		},
-	)
+	})
 	// The saved provider's code is loaded while the session is being built, so the first message
 	// does not wait for it.
 	void firstFrameDrawn().then(preloadSavedDriver)
@@ -563,10 +619,18 @@ export async function launchTui(
 	// Test-only hold point: NAMZU_TEST_HOLD_CHECKOUT=1 leaves the hold unanswered for good, so a test
 	// can send a signal at the one moment the screen's modes are on and the start-up wait is not over,
 	// every time. Never set outside the real-terminal test; inert when unset.
-	const heldCheckout: Promise<(() => Promise<void>) | undefined> =
+	const hold = (cwd: string): Promise<(() => Promise<void>) | undefined> =>
 		process.env.NAMZU_TEST_HOLD_CHECKOUT === '1'
 			? new Promise(() => undefined)
-			: holdSessionCheckout(ctx.cwd, `session:${process.pid}`).catch(() => undefined)
+			: holdSessionCheckout(cwd, `session:${process.pid}`).catch(() => undefined)
+	// A move lets go of the folder left before it holds the one entered.
+	holdCheckout = (cwd) => {
+		heldCheckout = heldCheckout.then(async (release) => {
+			if (release) await release().catch(() => undefined)
+			return hold(cwd)
+		})
+	}
+	heldCheckout = hold(ctx.cwd)
 	try {
 		await instance.waitUntilExit()
 	} catch (error) {

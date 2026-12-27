@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { commandTitle, inflectCommandTitle } from './command-title.js'
+import { commandTitle, gitResultTitle, inflectCommandTitle } from './command-title.js'
 
 describe('a command description in the tense of its row', () => {
 	it('says what is happening while it runs and what happened once it ran', () => {
@@ -121,5 +121,36 @@ describe('a command description in the tense of its row', () => {
 			text: 'Syntax-check it',
 			verb: null,
 		})
+	})
+})
+
+// A person who reads "Pushed" closes the lid. The words are given only where the command did it.
+describe('what git did, in the words of a finished command', () => {
+	it('says committed, amended, pushed and opened for commands that do so', () => {
+		expect(gitResultTitle('git commit -m "Fix the sum"')).toBe('Committed')
+		expect(gitResultTitle('git add a.ts && git commit -m x && git push')).toBe(
+			'Committed and pushed',
+		)
+		expect(gitResultTitle('git commit --amend --no-edit')).toBe('Amended a commit')
+		expect(gitResultTitle('git -C packages/a push origin main')).toBe('Pushed')
+		expect(gitResultTitle('gh pr create --fill')).toBe('Created a pull request')
+	})
+
+	it('says nothing of the kind for a preview, a form, a comment or anything it cannot prove', () => {
+		for (const command of [
+			'git push --dry-run',
+			'git push -n',
+			'git push "--dry-run"',
+			'git commit --short',
+			'git cherry-pick --abort',
+			'gh pr create --web',
+			'git push | tail -1',
+			'git push; true',
+			'git push || true',
+			'git push &',
+			'echo done # git push',
+			'echo "git push"',
+		])
+			expect(gitResultTitle(command), command).toBeUndefined()
 	})
 })

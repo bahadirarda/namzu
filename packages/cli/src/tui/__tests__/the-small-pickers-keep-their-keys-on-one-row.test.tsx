@@ -1,6 +1,8 @@
 /**
  * The copy, edit and resume pickers draw their key line on one row and keep
- * the key that leaves, at the widths a person's terminal really has.
+ * the key that leaves, at the widths a person's terminal really has. The resume
+ * picker has a second line under it, for what can be done with the highlighted
+ * row without opening it; that one is a single row too.
  *
  * Found in a real terminal: at 40 columns the edit picker lost `enter` and
  * `esc` altogether and the copy picker wrapped `esc cancel` onto a second row
@@ -17,7 +19,8 @@ import { RewindPicker } from '../RewindPicker.js'
 import { buildRewindRows, openRewind } from '../rewind.js'
 import { renderToScreen } from './support/screen.js'
 
-const pickers: readonly (readonly [string, () => ReactNode, RegExp])[] = [
+/** Picker, its drawing, the choosing key, and how the line under the key line begins, if any. */
+const pickers: readonly (readonly [string, () => ReactNode, RegExp, RegExp | null])[] = [
 	[
 		'copy',
 		() => (
@@ -27,6 +30,7 @@ const pickers: readonly (readonly [string, () => ReactNode, RegExp])[] = [
 			/>
 		),
 		/enter/,
+		null,
 	],
 	[
 		'rewind',
@@ -44,6 +48,7 @@ const pickers: readonly (readonly [string, () => ReactNode, RegExp])[] = [
 			/>
 		),
 		/enter/,
+		null,
 	],
 	[
 		'resume',
@@ -62,10 +67,11 @@ const pickers: readonly (readonly [string, () => ReactNode, RegExp])[] = [
 			/>
 		),
 		/enter/,
+		/^\s*│\s*ctrl\+t (transcript|preview)/,
 	],
 ]
 
-describe.each(pickers)('the %s picker key line', (_name, picker, enter) => {
+describe.each(pickers)('the %s picker key line', (_name, picker, enter, under) => {
 	it.each([40, 50, 60, 80, 116, 160])(
 		'is one row with enter and esc at %i columns',
 		async (cols) => {
@@ -76,9 +82,15 @@ describe.each(pickers)('the %s picker key line', (_name, picker, enter) => {
 				const text = view.join('\n')
 				const bottom = view.findIndex((line) => line.includes('╰'))
 				expect(bottom, text).toBeGreaterThan(0)
-				const key = view[bottom - 1] ?? ''
-				// The row above the border is the key row and the one above that is not a
-				// continuation of it: it holds a list row or the blank before it.
+				const key = view[bottom - (under ? 2 : 1)] ?? ''
+				// The second line begins on the row above the border, so it did not wrap.
+				if (under) {
+					const last = view[bottom - 1] ?? ''
+					expect(last, text).toMatch(under)
+					expect(last.replace(/[│\s]+$/, ''), text).not.toMatch(/[·]\s*$/)
+				}
+				// The key row holds the choosing key and the leaving one, so it did not
+				// wrap either.
 				expect(key, text).toMatch(enter)
 				expect(key, text).toMatch(/\besc\b/)
 				expect(key.replace(/[│\s]+$/, ''), text).not.toMatch(/[·]\s*$/)
@@ -112,7 +124,8 @@ describe('the resume picker key line keeps the rename key reachable', () => {
 			await screen.waitForRender()
 			const view = screen.viewport().filter((line) => line.trim() !== '')
 			const bottom = view.findIndex((line) => line.includes('╰'))
-			const key = view[bottom - 1] ?? ''
+			const key = view[bottom - 2] ?? ''
+			expect(view[bottom - 1] ?? '', view.join('\n')).toMatch(/ctrl\+t (transcript|preview)/)
 			expect(key, view.join('\n')).toMatch(/ctrl\+r (rename|name)/)
 			expect(key, view.join('\n')).toMatch(/\besc\b/)
 		} finally {

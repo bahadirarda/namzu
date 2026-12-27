@@ -290,7 +290,8 @@ export function createSkillHooksHost(options: SkillHooksHostOptions): SkillHooks
 			return refuse(firstSentence(read.problems, 'problem'))
 		}
 		const root = skill.dirPath ?? ''
-		const digest = digestOf(skill.hooksSource)
+		// What is attached, not only what the file says: an approval given later adds to it.
+		const digest = digestOf(`${skill.hooksSource}\0${JSON.stringify(read.hooks)}`)
 		const events = SHELL_HOOK_EVENTS.filter((event) => (read.hooks[event]?.length ?? 0) > 0)
 		const setAside = firstSentence(read.problems, 'note')
 		const unreadable = read.guardLost ? firstSentence(read.problems, 'problem') : ''
@@ -353,6 +354,12 @@ export function createSkillHooksHost(options: SkillHooksHostOptions): SkillHooks
 						let runs = 0
 						const created = createShellHook(event, withoutOnce as ShellHookHandler, {
 							...base,
+							// Asked about the entry as its file writes it: what `/hooks` turns off by.
+							enabled: () =>
+								base.enabled?.(event, {
+									...(configured as ShellHookHandler),
+									source: `skill ${name}`,
+								}) !== false,
 							extraEnv: { ...base.extraEnv, ...skillHookEnv(root) },
 							skillRoot: root,
 							onRun: (info) => {

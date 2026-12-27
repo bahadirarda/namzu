@@ -44,6 +44,16 @@ export class Entry {
 	/** The label of the non-usual account the session is on, as its terminal last reported. */
 	account: string | undefined
 	conversationId: string | undefined
+	/** The conversation its terminal last reported, so that moving off it is noticed. */
+	reportedConversation: string | undefined
+	/** The folder the session moved to, when that is not its workspace's. */
+	folder: string | undefined
+	/** The project folder its terminal last reported, so that a move is noticed. */
+	reportedFolder: string | undefined
+	/** The label a name from the list replaced, and the conversation that name is of. */
+	labelled: { readonly id: string; readonly was: string } | undefined
+	/** A name given from the list, held while the terminal still reports the one before it. */
+	renamed: { readonly from: string | undefined; readonly to: string } | undefined
 	/** What the session's terminal calls its conversation; absent until it is named. */
 	peerName: string | undefined
 	/** A message this session has just sent or received, shown on its row for a few seconds. */
@@ -77,6 +87,9 @@ export class Entry {
 	detail: string | undefined
 	/** What a session started from the agents screen's box opens with; used once, when it first starts. */
 	prompt: string | undefined
+	/** A session that opens on the list of saved conversations, narrowed by `query`; used once. */
+	/** Opens on the list of saved conversations, less the one still being answered beside it. */
+	picker: { readonly beside?: string } | undefined
 	private seen: SessionActivity = 'not-started'
 
 	constructor(

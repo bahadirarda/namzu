@@ -252,7 +252,12 @@ describe('action row labels', () => {
 		thread = tool(thread, 'c', 'bash', command('pnpm test'), 'completed')
 		expect(row(thread, 'c')?.label).toBe('Ran a command')
 		thread = tool(thread, 'c', 'bash', command('pnpm test'), 'failed')
-		expect(row(thread, 'c')?.label).toBe('Ran a command · failed')
+		// Only a command that did what it says is past; a failed one keeps the attempt and a status word.
+		expect(row(thread, 'c')).toMatchObject({
+			label: 'Running a command',
+			state: 'failed',
+			statusLabel: 'Failed',
+		})
 	})
 	it('keeps the whole command in the tooltip and a short first line in the headline', () => {
 		const thread = tool(begin(), 'c', 'bash', command(`echo ${'x'.repeat(400)}\nsecond line`))
@@ -465,7 +470,10 @@ describe('rendered activity', () => {
 		// The verb and the command are separate elements: the command sits beside the verb as code.
 		expect(html).toContain('<code class="tool-meta">false</code>')
 		const text = plain(html)
+		// The five that ran are past; the failed one is worded as the attempt.
 		expect(text).toContain('Ran a command')
+		expect(html).toContain('<code class="tool-meta">false</code>')
+		expect(text).toMatch(/Running a command\s*false/)
 		expect(text).toContain('Failed')
 		expect(html).toContain('aria-description="false. Received at')
 	})

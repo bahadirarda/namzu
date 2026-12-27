@@ -178,7 +178,10 @@ vi.mock('../../integrations/trust/store.js', () => ({
 vi.mock('../../integrations/updates.js', () => ({
 	checkUpdates: async () => [],
 }))
-vi.mock('../../integrations/sessions/store.js', () => ({
+vi.mock('../../integrations/sessions/store.js', async (importOriginal) => ({
+	// The resume list asks which time a row is ordered by and shows; the real answer.
+	orderedAt: (await importOriginal<typeof import('../../integrations/sessions/store.js')>())
+		.orderedAt,
 	// The /resume and /abandon paths ask for the parked turn first; none here.
 	activeConversationTurn: async () => undefined,
 	openSessions: async () => ({ tenantId: 't', index: { syncPending: false } }),
@@ -195,6 +198,8 @@ vi.mock('../../integrations/sessions/store.js', () => ({
 	requireWritableConversation: async () => {},
 	appendMessages: async () => {},
 	listRecent: async () => [],
+	// A folder with nothing of its own looks at the other folders before saying so.
+	listOtherFolders: async () => [],
 	listArchived: async () => {
 		archivedListCalls += 1
 		return archivedRows

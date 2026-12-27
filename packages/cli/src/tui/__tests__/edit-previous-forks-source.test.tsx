@@ -51,7 +51,10 @@ const forkCalls: Array<{ sourceId: string; userOrdinal: number; expected: Messag
 
 vi.mock('../../integrations/trust/store.js', () => ({ isTrusted: () => true, trustDir: () => {} }))
 vi.mock('../../integrations/updates.js', () => ({ checkUpdates: async () => [] }))
-vi.mock('../../integrations/sessions/store.js', () => ({
+vi.mock('../../integrations/sessions/store.js', async (importOriginal) => ({
+	// The resume list asks which time a row is ordered by and shows; the real answer.
+	orderedAt: (await importOriginal<typeof import('../../integrations/sessions/store.js')>())
+		.orderedAt,
 	// The log the list of prompts reads for messages replaced by an edit; none here.
 	readConversationRecords: async () => null,
 	// The /resume and /abandon paths ask for the parked turn first; none here.

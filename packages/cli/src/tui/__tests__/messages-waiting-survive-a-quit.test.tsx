@@ -40,7 +40,10 @@ const gates: Array<{ wait: Promise<void>; release: () => void }> = []
 vi.mock('../../integrations/trust/store.js', () => ({ isTrusted: () => true, trustDir: () => {} }))
 vi.mock('../../integrations/updates.js', () => ({ checkUpdates: async () => [] }))
 vi.mock('../../user-commands/store.js', () => ({ discoverUserCommands: () => [] }))
-vi.mock('../../integrations/sessions/store.js', () => ({
+vi.mock('../../integrations/sessions/store.js', async (importOriginal) => ({
+	// The resume list asks which time a row is ordered by and shows; the real answer.
+	orderedAt: (await importOriginal<typeof import('../../integrations/sessions/store.js')>())
+		.orderedAt,
 	activeConversationTurn: async () => undefined,
 	openSessions: async () => ({
 		tenantId: 't',

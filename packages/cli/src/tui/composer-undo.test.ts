@@ -91,3 +91,49 @@ describe('composer undo', () => {
 		expect(stack.size).toBe(2)
 	})
 })
+
+describe('composer redo', () => {
+	it('puts back what undo took out, newest first', () => {
+		const stack = createUndoStack()
+		type(stack, '', 'hello world')
+
+		expect(stack.undo(snap('hello world'))?.value).toBe('hello ')
+		expect(stack.undo(snap('hello '))?.value).toBe('hello')
+		expect(stack.redo(snap('hello'))?.value).toBe('hello ')
+		expect(stack.redo(snap('hello '))?.value).toBe('hello world')
+		expect(stack.redo(snap('hello world'))).toBeUndefined()
+		expect(stack.undo(snap('hello world'))?.value).toBe('hello ')
+	})
+
+	it('has nothing to redo after a new edit, or after the text changed another way', () => {
+		const edited = createUndoStack()
+		type(edited, '', 'one')
+		edited.undo(snap('one'))
+		edited.record(snap(''), 'x', 'x')
+		expect(edited.redo(snap('x'))).toBeUndefined()
+
+		const recalled = createUndoStack()
+		type(recalled, '', 'one')
+		recalled.undo(snap('one'))
+		expect(recalled.redo(snap('a recalled message'))).toBeUndefined()
+		expect(recalled.redo(snap(''))).toBeUndefined()
+	})
+
+	it('does not put a message into a shell line', () => {
+		const stack = createUndoStack()
+		type(stack, '', 'rm')
+		stack.undo(snap('rm'))
+
+		expect(stack.redo({ ...snap(''), shell: true })).toBeUndefined()
+		expect(stack.redo(snap(''))).toBeUndefined()
+	})
+
+	it('keeps redo over a key that changed nothing', () => {
+		const stack = createUndoStack()
+		type(stack, '', 'one')
+		stack.undo(snap('one'))
+		stack.record(snap(''), '', null)
+
+		expect(stack.redo(snap(''))?.value).toBe('one')
+	})
+})

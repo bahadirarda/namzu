@@ -100,6 +100,9 @@ export function publicFacts(value: unknown): ToolFacts | undefined {
 			return compact<ToolFacts>({
 				kind: 'command',
 				command: text(value.command),
+				// The words the row was headed with, and what a non-zero code means when it is an answer.
+				description: text(value.description),
+				exitNote: text(value.exitNote),
 				exitCode:
 					typeof value.exitCode === 'number' && Number.isSafeInteger(value.exitCode)
 						? value.exitCode

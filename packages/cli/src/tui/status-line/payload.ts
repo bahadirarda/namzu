@@ -6,8 +6,8 @@
  * fact; a script must read every field except `session_id`, `cwd`, `model`,
  * `workspace` and `version` as possibly absent. What is never sent, because
  * Namzu has no data for it: `output_style`, `fast_mode`, `thinking`,
- * `vim`, `prompt_cache`, `remote`, `worktree`,
- * `transcript_path`, `cost.total_api_duration_ms` and the line counters.
+ * `prompt_cache`, `remote`, `worktree`,
+ * `cost.total_api_duration_ms` and the line counters.
  * `rate_limits` is sent for a subscription whose windows have been read.
  */
 
@@ -32,6 +32,12 @@ export interface StatusLinePayloadInput {
 	readonly permissionMode?: PermissionMode | undefined
 	readonly effort?: string | undefined
 	readonly agentName?: string | undefined
+	/** The message box's vim mode; absent with the usual keys. */
+	readonly vimMode?: string | undefined
+	/** The file the conversation is written to; absent where none is. */
+	readonly transcriptPath?: string | undefined
+	/** All tokens of the conversation; not sent, the ticked items show it. */
+	readonly sessionTokens?: number | undefined
 	readonly pr?: PrFooterState | undefined
 	readonly totalCostUsd?: number
 	readonly includedTokens?: number
@@ -76,6 +82,8 @@ export function buildStatusLinePayload(input: StatusLinePayloadInput): Record<st
 		session_id: input.sessionId ?? '',
 		...(input.sessionName ? { session_name: input.sessionName } : {}),
 		cwd: input.cwd,
+		...(input.transcriptPath ? { transcript_path: input.transcriptPath } : {}),
+		...(input.vimMode ? { vim: { mode: input.vimMode } } : {}),
 		...(input.permissionMode ? { permission_mode: permissionModeName(input.permissionMode) } : {}),
 		model: { id: model, display_name: model },
 		workspace: {

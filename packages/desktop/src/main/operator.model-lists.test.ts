@@ -426,3 +426,45 @@ it('keeps the Auto choice with the draft settings and refuses a malformed one', 
 		'Invalid draft Auto choice',
 	)
 })
+
+it('keeps no list that was asked for before a key changed, and asks again', async () => {
+	const f = await setup()
+	await f.list('earlier-account')
+	const owner = f.open({ FIXTURE_PROVIDER_SETUP: '1' })
+	const view = await project(owner)
+	// The first list is answered, then held on its way back while the key changes under it.
+	const later = () => {
+		let resolve = () => {}
+		const promise = new Promise<void>((done) => {
+			resolve = done
+		})
+		return { promise, resolve }
+	}
+	const answered = later()
+	const release = later()
+	const host = owner as unknown as {
+		askProviders(project: unknown, method: string, params: unknown): Promise<unknown>
+	}
+	const ask = host.askProviders.bind(owner)
+	let held = false
+	vi.spyOn(host, 'askProviders').mockImplementation(async (target, method, params) => {
+		const answer = await ask(target, method, params)
+		if (method === 'namzu/providers/models' && !held) {
+			held = true
+			answered.resolve()
+			await release.promise
+		}
+		return answer
+	})
+	const reading = owner.models(view.id, 'fixture')
+	await answered.promise
+	await f.list('new-account')
+	await owner.saveProviderKey('fixture', 'fixture-key')
+	release.resolve()
+
+	expect((await reading).models.map((model) => model.id)).toEqual(['new-account'])
+	await owner.modelReadsSettled()
+	const file = await readFile(join(f.root, 'model-lists.json'), 'utf8')
+	expect(file).toContain('new-account')
+	expect(file).not.toContain('earlier-account')
+})

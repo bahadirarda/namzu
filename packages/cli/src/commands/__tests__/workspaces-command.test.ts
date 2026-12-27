@@ -1,9 +1,11 @@
+import { resolve } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import {
 	AGENTS_HELP,
 	type WorkspacesDeps,
 	agentsCommand,
 	runWorkspaces,
+	sessionSpec,
 	workspacesCommand,
 } from '../workspaces.js'
 
@@ -52,5 +54,27 @@ describe('namzu agents', () => {
 		expect(AGENTS_HELP).toContain('ctrl+b p')
 		expect(AGENTS_HELP).toContain('tui.workspacesScreen')
 		expect(workspacesCommand.help).toContain('namzu agents --help')
+	})
+})
+
+describe('a session asked for beside a running reply', () => {
+	const spec = (picker: { query?: string; beside?: string } | undefined) =>
+		sessionSpec(
+			{ cwd: '/work', slot: 's1', first: false, ...(picker ? { picker } : {}) },
+			{ env: { NAMZU_HOME: 'relative-home', NAMZU_RESUME_BESIDE: 'inherited' }, entry: 'bin.js' },
+			[],
+			[],
+		)
+
+	it('opens the list, leaving out the conversation being answered', () => {
+		const made = spec({ beside: 'ses_answering' })
+
+		expect(made.args).toEqual(['bin.js', '--resume'])
+		expect(made.env.NAMZU_RESUME_BESIDE).toBe('ses_answering')
+		expect(made.env.NAMZU_HOME).toBe(resolve('relative-home'))
+	})
+
+	it('passes on no conversation to leave out to any other session', () => {
+		expect(spec(undefined).env.NAMZU_RESUME_BESIDE).toBeUndefined()
 	})
 })

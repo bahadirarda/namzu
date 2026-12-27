@@ -149,9 +149,9 @@ describe('engine activity', () => {
 			START + 64_000,
 		)
 		const step = liveStep(thread, thread.timeline)
-		expect(step?.label).toBe('List windows')
-		expect(liveIndicator(thread, { step, slow: true }).words).toBe('List windows')
-		expect(plain(render(thread))).toContain('List windows')
+		expect(step?.label).toBe('Listing windows')
+		expect(liveIndicator(thread, { step, slow: true }).words).toBe('Listing windows')
+		expect(plain(render(thread))).toContain('Listing windows')
 	})
 
 	it('names a running subagent by its title alone', () => {

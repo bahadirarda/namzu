@@ -1,11 +1,18 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { removeTempDir } from '../__fixtures__/temp-dir.js'
-import { type ChangeSet, parsePatch, renderChanges, workspaceDiff } from './workspace-diff.js'
+import {
+	type ChangeSet,
+	mergeRepositoryChanges,
+	parsePatch,
+	renderChanges,
+	sessionRepositories,
+	workspaceDiff,
+} from './workspace-diff.js'
 
 /**
  * `/diff` answers "what is uncommitted here", and the thing it must never do is
@@ -307,5 +314,64 @@ describe('the patch as rows', () => {
 		])
 		// A file with no lines to draw is named in the summary.
 		expect(summary).toContain('b.png · binary')
+	})
+})
+
+describe('the repositories of a session', () => {
+	/** A folder that is not a repository, holding `names` as repositories. */
+	function holding(...names: string[]): string {
+		const root = realpathSync(mkdtempSync(join(tmpdir(), 'namzu-diff-repos-')))
+		dirs.push(root)
+		for (const name of names) {
+			mkdirSync(join(root, name), { recursive: true })
+			git(join(root, name), 'init', '-q')
+		}
+		return root
+	}
+
+	it('are those directly inside a start folder that is not one, then the added folders', async () => {
+		const start = holding('web', 'api')
+		mkdirSync(join(start, 'notes'))
+		const other = holding('api')
+
+		const found = await sessionRepositories(start, [join(other, 'api'), join(start, 'web')])
+
+		expect(found.map((each) => each.root)).toEqual([
+			join(start, 'api'),
+			join(start, 'web'),
+			join(other, 'api'),
+		])
+		const [first, second, third] = found.map((each) => each.name)
+		expect(second).toBe('web')
+		expect(first).not.toBe(third)
+		expect(found.some((each) => each.holdsWorkingFolder)).toBe(false)
+	})
+
+	it('start with the one the working folder is in', async () => {
+		const start = holding('app')
+		const added = holding('lib')
+		mkdirSync(join(start, 'app', 'src'))
+
+		const found = await sessionRepositories(join(start, 'app', 'src'), [added])
+
+		expect(found).toEqual([
+			{ root: join(start, 'app'), name: 'app', holdsWorkingFolder: true },
+			{ root: join(added, 'lib'), name: 'lib' },
+		])
+	})
+
+	it('list their changes under their own names', () => {
+		const set = changeSet([{ path: 'a.ts', added: 1, removed: 0 } as never])
+
+		const merged = mergeRepositoryChanges([
+			{ name: 'web', set },
+			{ name: 'api', set: { kind: 'unavailable', reason: 'gone' } },
+		])
+
+		expect(merged).toMatchObject({
+			kind: 'changes',
+			files: [{ path: 'web/a.ts' }],
+			problems: ['api: gone'],
+		})
 	})
 })

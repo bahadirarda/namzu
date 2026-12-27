@@ -435,6 +435,8 @@ export interface ComposerModelSettings {
 	hypermodeDefault?: boolean
 	/** The model's levels are not known, which is not the same as it having none. */
 	effortUnknown?: boolean
+	/** No model list has said yet whether it has a faster tier, which is not the same as none. */
+	speedUnknown?: boolean
 	notice?: string
 }
 export interface PluginInventoryView {
@@ -877,7 +879,10 @@ export interface ProviderView {
 		id: string
 		label: string
 		defaultModel: string
-		/** An external engine's installed build; a stored model list is keyed by it. */
+		/**
+		 * What a stored model list is keyed by besides the row: an external engine's installed build,
+		 * or a digest of the sign-in the list is asked with (no credential or account name).
+		 */
 		identity?: string
 		/**
 		 * @deprecated Sent only by an engine older than the one that removed the free models; a row

@@ -63,8 +63,8 @@ export function threadRowLabel(step: ThreadStep, state: ToolTranscriptState): st
 	if (state === 'waiting') return wait
 	if (state === 'running') return run
 	if (state === 'completed') return done
-	if (state === 'failed') return fail
-	return `Stopped: ${run.toLowerCase()}`
+	// Stopped or skipped keeps the words of the attempt; the status beside them says which.
+	return state === 'failed' ? fail : run
 }
 
 /** A run's sentence part for a count of one step: "started 2 threads", "asked a thread". */

@@ -9,6 +9,7 @@
 import { CLI_VERSION } from '../../version.js'
 import type { HostInput, HostOutput, WorkspacesHost } from '../../workspaces/host.js'
 import type { AgentsFocus } from '../../workspaces/signal.js'
+import type { SessionPick } from '../folder-switch.js'
 import { LocalSession } from './local.js'
 import type { TerminalProxy } from './proxy.js'
 
@@ -37,6 +38,11 @@ export interface WorkspacesEntryDeps {
 export interface WorkspacesEntry {
 	/** Shows the workspaces screen, or moves the keyboard to its sidebar when it is already up. False when it cannot be shown here. */
 	open(focus?: AgentsFocus): Promise<boolean>
+	/**
+	 * A new session, or the saved conversations with `picker`, over the running one, which carries
+	 * on in the list. False when it cannot be shown here.
+	 */
+	openSession(cwd: string, picker?: SessionPick): Promise<boolean>
 	/** The conversation wants to end: false when it was asked to stay because other sessions are mid-turn. */
 	confirmExit(): Promise<boolean>
 	/** The conversation is about to unmount: leaves the workspaces screen and has the history printed on the main screen. True when it did. */
@@ -72,6 +78,7 @@ export function createWorkspacesEntry(deps: WorkspacesEntryDeps): WorkspacesEntr
 		const binding = await pty.loadHostPty().catch(() => null)
 		if (binding === null) return null
 		const palette = await import('../../workspaces/palette.js')
+		const { workspaceConversations } = await import('../../workspaces/conversations.js')
 		const peers = peersModule.createPeerSource(deps.env)
 		const workspacesStore = store.fileStore(
 			store.workspacesFilePath(deps.env),
@@ -144,8 +151,10 @@ export function createWorkspacesEntry(deps: WorkspacesEntryDeps): WorkspacesEntr
 			mouse: mouse.resolveMouseMode(deps.env, deps.mouseSetting),
 			...(deps.copyOnSelect !== undefined ? { copyOnSelect: deps.copyOnSelect } : {}),
 			...(peers ? { peers } : {}),
+			conversations: workspaceConversations(deps.env),
 			local: {
 				session: local,
+				cwd: () => process.cwd(),
 				conversationId: () => {
 					try {
 						return peersModule.recordForPid(peers?.records() ?? [], process.pid)?.conversationId
@@ -168,6 +177,11 @@ export function createWorkspacesEntry(deps: WorkspacesEntryDeps): WorkspacesEntr
 			if (parts.host.visible) parts.host.focusSidebar()
 			else parts.host.openWorkspaces(focus)
 			return true
+		},
+		async openSession(cwd, picker) {
+			built ??= build().catch(() => null)
+			const parts = await built
+			return parts === null ? false : parts.host.openFromLocal(cwd, picker)
 		},
 		suspendScreen() {
 			return ready?.suspendScreen() ?? null

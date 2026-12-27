@@ -262,7 +262,8 @@ export function backgroundNote(job: JobView | undefined): { text: string; tone: 
 	}
 	if (isRunning(job)) return { text: 'Running in background', tone: 'dim' }
 	if (job.status === 'killed') return { text: 'Stopped in background', tone: 'dim' }
-	if (job.exitCode !== undefined && job.exitCode !== 0)
+	// A process that exited with no code was ended by a signal.
+	if (job.exitCode === undefined ? job.status === 'exited' : job.exitCode !== 0)
 		return { text: 'Failed in background', tone: 'err' }
 	return { text: 'Finished in background', tone: 'dim' }
 }

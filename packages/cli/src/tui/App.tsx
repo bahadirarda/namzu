@@ -34,7 +34,8 @@ import { TURN_LIMIT_FIELDS, turnLimitCommands } from './turn-limits-settings.js'
 
 import { existsSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join, relative, resolve } from 'node:path'
+import { basename, join, relative, resolve } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import {
 	type Account,
 	type BackgroundJob,
@@ -155,6 +156,7 @@ import {
 	fileAttachmentSource,
 	isModelOnlyContext,
 	isOperatorShellMessage,
+	isWorkingFolderNote,
 	runtimeContextRowLabel,
 } from '../context/runtime-message.js'
 import { claimPalConversation, listPalConversations } from '../pals/conversations.js'
@@ -183,7 +185,7 @@ import {
 	toolOptionsFromConfig,
 	waitOptionsFromHost,
 } from '../config/session-options.js'
-import { setUserConfigValue } from '../config/user-config.js'
+import { deleteUserConfigValue, setUserConfigValue } from '../config/user-config.js'
 import { messageTimeNote, previousSentAt } from '../context/message-time.js'
 import {
 	accountForProvider,
@@ -360,7 +362,6 @@ import {
 import { storageOffSentence } from '../integrations/providers/store-failure.js'
 import { createTitleAttempts, generateTitle } from '../integrations/sessions/ai-title.js'
 import { conversationFactsOf } from '../integrations/sessions/conversation-facts.js'
-import { deleteConversationForGood } from '../integrations/sessions/delete.js'
 import {
 	chipTypedPastes,
 	displayConversationTitle,
@@ -393,6 +394,7 @@ import {
 import {
 	type CliSessions,
 	ConversationIndexRefreshError,
+	type ConversationOrder,
 	type RecentConversation,
 	activeConversationTurn,
 	archiveConversation,
@@ -408,6 +410,7 @@ import {
 	loadConversation,
 	loadResumableConversation,
 	openSessions,
+	orderedAt,
 	readConversationRecords,
 	recordAccountBound,
 	recordGeneratedTitle,
@@ -424,7 +427,7 @@ import {
 	conversationMarkdown,
 	writeConversationExport,
 } from '../integrations/sessions/transcript-export.js'
-import { holdWorking, workingHere } from '../integrations/sessions/working.js'
+import { holdWorking } from '../integrations/sessions/working.js'
 import type { SideModel } from '../integrations/small-model/side-model.js'
 import { readSessionTreeCost } from '../integrations/spend/session-cost.js'
 import { resolveNamzuHome } from '../integrations/state/home.js'
@@ -626,6 +629,8 @@ import { CopyPicker } from './CopyPicker.js'
 import { EffortSlider, effortSliderLayout } from './EffortSlider.js'
 import { EntryReview } from './EntryReview.js'
 import { ExtensionIndicatorRow } from './ExtensionIndicatorRow.js'
+import { HooksPanel } from './HooksPanel.js'
+import { KeymapCapture } from './KeymapCapture.js'
 import { type ActiveTool, HeldCardLine, LiveActivity, formatElapsed } from './LiveActivity.js'
 import { PendingInputPanel, pendingInputPanelRows } from './PendingInputPanel.js'
 import {
@@ -638,8 +643,9 @@ import {
 import { Picker } from './Picker.js'
 import { PlanApprovalOverlay } from './PlanApprovalOverlay.js'
 import { PluginScreen, maxScroll as pluginScreenMaxScroll } from './PluginScreen.js'
+import { PresetsPanel } from './PresetsPanel.js'
 import { QuestionDialog } from './QuestionDialog.js'
-import { ResumePicker } from './ResumePicker.js'
+import { FolderChoice, ResumePicker } from './ResumePicker.js'
 import { RewindPicker } from './RewindPicker.js'
 import { SaveSkillOverlay } from './SaveSkillOverlay.js'
 import {
@@ -662,6 +668,7 @@ import {
 	unreadableTrustListNotice,
 } from './TrustPrompt.js'
 import { ViewportBound } from './ViewportBound.js'
+import { WarningsPanel } from './WarningsPanel.js'
 import {
 	ACCOUNT_PICKER_HINTS,
 	ADD_ACCOUNT_VALUE,
@@ -677,6 +684,7 @@ import {
 	startApiKeyWizard,
 	wizardProvider,
 } from './account-flow.js'
+import { accountModelLists } from './account-model-lists.js'
 import {
 	stopAllRow,
 	stopAllStep,
@@ -708,7 +716,6 @@ import {
 	builtinToolPresenter,
 	createAgentSession,
 	credentialGap,
-	describeProviderModels,
 	probeAgentSession,
 } from './agent.js'
 import {
@@ -763,7 +770,7 @@ import {
 } from './computer-use-decision-offer.js'
 import { browserWindowQuestionApp, screenQuestionApp } from './computer-use-screen-approval.js'
 import { approvalIsDeliberate, consentPress } from './consent-timing.js'
-import { windowGuessLine } from './context-grid.js'
+import { formatTokens, windowGuessLine } from './context-grid.js'
 import { CONTEXT_NOTICE_KEY, contextMeter, contextNotice } from './context-meter.js'
 import {
 	type ReportedContext,
@@ -772,6 +779,7 @@ import {
 	shownContext,
 } from './context-usage.js'
 import { assistantTranscriptTexts } from './conversation-history.js'
+import { useConversationMoves } from './conversation-moves.js'
 import {
 	type CopyResponseTarget,
 	assistantAnswersNewestFirst,
@@ -834,10 +842,13 @@ import {
 	fastOnMessage,
 	launchFastOutcome,
 	requestedFastTier,
+	speedViewFor,
 } from './fast-mode.js'
+import type { FolderSwitch, SessionPick } from './folder-switch.js'
 import { FullscreenTranscript } from './fullscreen/FullscreenTranscript.js'
 import type { FullscreenControl } from './fullscreen/FullscreenTranscript.js'
 import type { PointerReport, WheelDirection } from './fullscreen/mouse-wheel.js'
+import { type HooksHost, type HooksListState, changeHook, openHooksList } from './hooks-flow.js'
 import {
 	HYPERMODE,
 	HYPERMODE_ROW_LABEL,
@@ -850,7 +861,15 @@ import {
 import { endedBackgroundRow, jobExitRow, monitorEndRow } from './job-exit-row.js'
 import { startKeybindings } from './keybindings-watch.js'
 import { ensureKeybindingsFile, keybindingsPath } from './keybindings.js'
-import { isAction, isChordAction, isChordLead, setKeyOverrides } from './keymap.js'
+import {
+	type KeymapHost,
+	type KeymapPickerState,
+	captureKey,
+	chooseKeymap,
+	keymapBack,
+	openKeymap,
+} from './keymap-flow.js'
+import { type KeyEvent, isAction, isChordAction, isChordLead, setKeyOverrides } from './keymap.js'
 import { choosesModel, launchMessageOf, launchPreferences } from './launch-settings.js'
 import { activateLink, createLinkFinder, realFileWorld, realLinkHost } from './links.js'
 import {
@@ -962,6 +981,16 @@ import {
 import { emptyPluginReport, noPluginsReason, pluginDetails, pluginOption } from './plugin-view.js'
 import { PointerRegionsContext } from './pointer/context.js'
 import type { PointerRegions } from './pointer/regions.js'
+import {
+	type PresetHost,
+	type PresetPickerState,
+	choosePreset,
+	openPresets,
+	presetBack,
+	presetListKey,
+	presetWritten,
+} from './preset-flow.js'
+import { type PresetSlot, presetProblem } from './presets.js'
 import { selectPrimaryProvider } from './provider-selection.js'
 import {
 	queuedToolRow,
@@ -1122,6 +1151,14 @@ import { type TypedKeySave, logoutWordFor, saveTypedKey } from './typed-key-save
 import { formatCompactCount } from './units.js'
 import { useResumeSearch } from './use-resume-search.js'
 import { useSpinnerTip } from './use-spinner-tip.js'
+import {
+	type SessionWarning,
+	type WarningsViewState,
+	addWarning,
+	dismissedByClosing,
+	openWarnings,
+	warningsKey,
+} from './warnings.js'
 import { type WebActivity, webCallTitle, webLiveStatus } from './web-activity.js'
 import { withWorkflowRuns } from './workflow-runs.js'
 import { reviewingLabel, workingLabel } from './working-label.js'
@@ -1136,6 +1173,7 @@ import { IdleNotifier } from '../integrations/notifications/idle.js'
 import { joinText } from '../reply-text.js'
 import { startupMark, startupNow, startupReady, startupSpan } from '../startup-record.js'
 import { type AgentsFocus, hostSlot } from '../workspaces/signal.js'
+import { FooterSetupPanel } from './FooterSetupPanel.js'
 import {
 	ShellRunning,
 	type ShellRunningView,
@@ -1154,6 +1192,17 @@ import type { QueuedHintCount } from './composer-hints.js'
 import type { ProposedChange } from './diff-rows.js'
 import { EXIT_HINT_MS } from './exit-hint.js'
 import { useExtensionIndicators } from './extension-indicators.js'
+import {
+	FOOTER_ITEM_IDS,
+	type FooterFacts,
+	type FooterSetupState,
+	footerItemText,
+	footerLine,
+	footerReads,
+	footerSetupKey,
+	joinFitting,
+	openFooterSetup,
+} from './footer-items.js'
 import { GENERATE_IMAGE_TOOL } from './generated-image-rows.js'
 import { mergeGroupRows } from './group-rows.js'
 import { runMcpControl, toolServerStatus } from './mcp-control.js'
@@ -1236,6 +1285,7 @@ import {
 	type SlashContext,
 	commandPickerDescription,
 	commitReviewPrompt,
+	hookNoteLines,
 	hostCommandNames,
 	kernelCommandDescriptors,
 	listedCommands,
@@ -1263,10 +1313,12 @@ import { terminalFocus, useTerminalFocused } from './terminal-focus.js'
 import { terminalSupportsHyperlinks } from './terminal-hyperlinks.js'
 import { terminalProgressEnabled, terminalProgressSequence } from './terminal-progress.js'
 import {
+	IDLE_TITLE_GLYPH,
 	setTerminalTitleSequence,
 	terminalTitleEnabled,
 	terminalTitleText,
 	titleAnimates,
+	titleFromItems,
 	underMultiplexer,
 } from './terminal-title.js'
 import { theme, tokenColor } from './theme.js'
@@ -1298,6 +1350,7 @@ import {
 import { useIdleCompaction } from './use-idle-compaction.js'
 import { usePrStatus } from './use-pr-status.js'
 import { useSelectionIndex } from './use-selection-index.js'
+import { useFooterReadings } from './useFooterReadings.js'
 import { useNotifications } from './useNotifications.js'
 import { useReadSearchGroup } from './useReadSearchGroup.js'
 import { wakeSettleMs } from './wake-settle.js'
@@ -1347,6 +1400,13 @@ export interface AppProps {
 	 * width does not change and the App's own resize reset would not run.
 	 */
 	readonly repaint?: { current: (() => void) | null }
+	/**
+	 * Opens another session (`/new`, or `/resume` with `picker`) beside this one while its reply
+	 * runs; false where that cannot be shown, and the command then waits for the reply.
+	 */
+	readonly onOpenSession?: (cwd: string, picker?: SessionPick) => Promise<boolean>
+	/** Moves the session to another folder (`/cd`); absent where it cannot. */
+	readonly folders?: FolderSwitch
 	/** Filled with a redraw of the last frame, for coming back from Ctrl+Z in fullscreen. */
 	readonly redraw?: { current: (() => void) | null }
 	/** The person's own shell for their `!` lines; absent, they run in the model's shell. */
@@ -1469,7 +1529,7 @@ type LifecyclePhase =
 	| 'resume'
 	| 'unarchive'
 	| 'edit'
-type ConversationMutation = 'fork' | 'edit' | 'new' | 'archive' | 'materialize'
+type ConversationMutation = 'fork' | 'edit' | 'new' | 'archive' | 'materialize' | 'move'
 
 interface PendingModelSwitch {
 	readonly turnToken: object
@@ -1531,6 +1591,9 @@ type TextPromptState = {
 		| 'account-step'
 		| 'decision-step'
 		| 'schedule-edit'
+		| 'preset'
+	/** Which slot a preset being written belongs to, and the label it keeps. */
+	readonly preset?: { readonly slot?: PresetSlot; readonly label?: string }
 	/** The job, field and timing a value typed for `/schedule` belongs to. */
 	readonly scheduleEdit?: ScheduleValue
 	readonly decisionStep?: DecisionStep
@@ -1565,6 +1628,8 @@ type ChoicePickerState = {
 	readonly back?: ChoicePickerState
 	readonly request?: object
 } & (
+	| PresetPickerState
+	| KeymapPickerState
 	| {
 			/**
 			 * `/memory`: the project's stored memories, one memory's actions, and the
@@ -1623,6 +1688,33 @@ type ChoicePickerState = {
 			readonly values: readonly CommandPickerEntry[]
 			readonly options: readonly ChoicePickerOption[]
 			readonly windowSize: number
+	  }
+	| {
+			/** `/statusline` and `/title`: the list of what to show, with its own keys. */
+			readonly kind: 'footer-setup'
+			readonly title: string
+			readonly notice?: string
+			readonly values: readonly never[]
+			readonly options: readonly ChoicePickerOption[]
+			readonly setup: FooterSetupState
+	  }
+	| {
+			/** `/hooks`: the list of hooks, with its own keys. */
+			readonly kind: 'hooks-list'
+			readonly title: string
+			readonly notice?: string
+			readonly values: readonly never[]
+			readonly options: readonly ChoicePickerOption[]
+			readonly list: HooksListState
+	  }
+	| {
+			/** `/warnings`: one warning at a time, with its own keys. */
+			readonly kind: 'warnings'
+			readonly title: string
+			readonly notice?: string
+			readonly values: readonly never[]
+			readonly options: readonly ChoicePickerOption[]
+			readonly view: WarningsViewState
 	  }
 	| {
 			/** `/approve`: the calls auto mode refused; picking one approves one retry of it. */
@@ -2095,6 +2187,8 @@ export function projectConversation(
 	})
 	const out: TranscriptMessage[] = []
 	for (const [index, message] of messages.entries()) {
+		// The move to another folder has its own line; the note is the model's.
+		if (isWorkingFolderNote(message)) continue
 		out.push(...writer.enter(message))
 		if (message.role === 'assistant') out.push(...writer.memoryRows(message))
 		const rows = projectMessage(message, messages[index + 1])
@@ -2440,6 +2534,8 @@ function AppBody({
 	terminationExit,
 	repaint,
 	redraw,
+	folders,
+	onOpenSession,
 	personShell,
 	paintsLiveRegion = false,
 	ownsTerminal = false,
@@ -2573,6 +2669,8 @@ function AppBody({
 	const [rawOutput, setRawOutput] = useState(false)
 	/** The detailed transcript screen (Ctrl+O) is up in place of the composer. */
 	const [transcriptScreen, setTranscriptScreen] = useState(false)
+	/** ctrl+t in the resume list: the rows of the conversation being looked at. */
+	const [resumePreview, setResumePreview] = useState<readonly TranscriptMessage[] | null>(null)
 	/** The `/diff` screen, up in place of the composer like the detailed transcript. */
 	const [diffScreen, setDiffScreen] = useState<{
 		readonly source: DiffSource
@@ -2580,9 +2678,10 @@ function AppBody({
 		readonly load: (source: DiffSource, signal?: AbortSignal) => Promise<ChangeSet>
 		/** Loaded with the first `/diff`: a start has no use for the screen or what reads for it. */
 		readonly Screen: typeof DiffScreen
+		readonly repositories?: readonly { readonly name: string }[]
 	} | null>(null)
 	/** A screen the person is reading stands where the composer was. */
-	const readingScreen = transcriptScreen || diffScreen !== null
+	const readingScreen = transcriptScreen || diffScreen !== null || resumePreview !== null
 	/** The scrollable transcript, opened by paging up from the composer. */
 	const [scrollOpen, setScrollOpen] = useState(false)
 	/**
@@ -2598,6 +2697,8 @@ function AppBody({
 	const modelHistoryRef = useRef<readonly Message[]>([])
 	/** Consumed only after the exact durable conversation has loaded successfully. */
 	const initialConversationIdRef = useRef(initialCtx.initialConversationId)
+	/** Said once, after the history, in a session moved here from another folder. */
+	const folderNoticeRef = useRef(initialCtx.folderNotice)
 	const palDefinitionRef = useRef<Pal | null>(null)
 	const palRouteSessionRef = useRef<string | null>(null)
 	const palDefaultPreferencesRef = useRef<Preferences | null>(null)
@@ -2871,40 +2972,28 @@ function AppBody({
 		readonly tiers: readonly FastTier[]
 		readonly reasons: Partial<Record<FastTier, string>>
 	}>({ tiers: [], reasons: {} })
-	// Recomputed whenever the session (so the provider or model) changes, and
-	// again once the Codex model listing has arrived. While the listing is
-	// unknown the faster tier is left out; fast mode alone is judged without it.
+	// Recomputed whenever the session (so the provider or model) changes. A list
+	// that has not spoken yet is asked once more, then the view is read again.
 	useEffect(() => {
 		if (!session?.hasProvider) {
 			setSpeedView({ tiers: [], reasons: {} })
 			return
 		}
 		let current = true
-		const compute = async (): Promise<void> => {
-			const model = session.modelSummary
-			const advertised = model ? session.speedTiersFor?.(model) : undefined
-			const unknown = session.providerId === 'codex' && advertised === undefined
-			const tiers: FastTier[] = []
-			const reasons: Partial<Record<FastTier, string>> = {}
-			for (const tier of ['fast', 'ultrafast'] as const) {
-				if (tier === 'ultrafast' && unknown) {
-					reasons.ultrafast =
-						'Ultrafast needs the list of models your Codex subscription offers, which has not loaded yet. Try again in a moment.'
-					continue
-				}
-				const verdict = await fastModeVerdict(session.providerId, model, {
-					tier,
-					...(advertised !== undefined ? { advertised } : {}),
-				})
-				if (verdict.ok) tiers.push(tier)
-				else reasons[tier] = verdict.reason
-			}
-			if (current) setSpeedView({ tiers, reasons })
+		const compute = async (): Promise<boolean> => {
+			const view = await speedViewFor(session)
+			if (current) setSpeedView(view)
+			return view.unknown
 		}
 		void compute()
-		if (session.providerId === 'codex' && session.reasoningSettled) {
-			void session.reasoningSettled.then(() => compute()).catch(() => undefined)
-		}
+			.then(async (unknown) => {
+				if (!unknown) return
+				await session.reasoningSettled
+				const model = session.modelSummary
+				if ((await compute()) && model) await session.readModelFacts?.(model)
+				await compute()
+			})
+			.catch(() => undefined)
 		return () => {
 			current = false
 		}
@@ -3570,7 +3659,10 @@ function AppBody({
 	// `--from-pr`: the picker lists only conversations linked to a pull request.
 	const [resumePr, setResumePr] = useState<PullRequestFilter | null>(null)
 	const [resumeScope, setResumeScope] = useState<ResumeScope>('folder')
+	const [resumeOrder, setResumeOrder] = useState<ConversationOrder>('updated')
 	const [resumeRenaming, setResumeRenaming] = useState<string | null>(null)
+	const renamingRowRef = useRef<RecentConversation | null>(null)
+	const orderTicketRef = useRef(0)
 	const [resumeNotice, setResumeNotice] = useState<string | undefined>(undefined)
 	const resumeSearch = useResumeSearch({
 		list: phase === 'resume' ? 'active' : phase === 'unarchive' ? 'archived' : null,
@@ -3585,7 +3677,9 @@ function AppBody({
 		const listed = filterConversations(
 			onlyLinkedToPullRequest(
 				resumeScope === 'all' && resumeOthers
-					? [...resumeHere, ...resumeOthers].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+					? [...resumeHere, ...resumeOthers].sort((a, b) =>
+							orderedAt(b, resumeOrder).localeCompare(orderedAt(a, resumeOrder)),
+						)
 					: resumeHere,
 				resumePr,
 			),
@@ -3595,8 +3689,19 @@ function AppBody({
 		// under the cursor while older logs are still being read.
 		const shown = new Set(listed.map((conversation) => conversation.id))
 		const said = resumeSearch.matches.map((match) => match.row).filter((row) => !shown.has(row.id))
-		return [...listed, ...onlyLinkedToPullRequest(said, resumePr)]
-	}, [resumeHere, resumeOthers, resumeScope, resumeQuery, resumePr, resumeSearch.matches])
+		// Opened beside a running session: what that one writes is not opened a second time.
+		return [...listed, ...onlyLinkedToPullRequest(said, resumePr)].filter(
+			(row) => row.id !== process.env.NAMZU_RESUME_BESIDE,
+		)
+	}, [
+		resumeHere,
+		resumeOthers,
+		resumeScope,
+		resumeOrder,
+		resumeQuery,
+		resumePr,
+		resumeSearch.matches,
+	])
 	const resumeMatchLines = useMemo(
 		() => new Map(resumeSearch.matches.map((match) => [match.row.id as string, match.line])),
 		[resumeSearch.matches],
@@ -3723,6 +3828,19 @@ function AppBody({
 	const [textPrompt, setTextPromptState] = useState<TextPromptState | null>(null)
 	const textPromptRef = useRef<TextPromptState | null>(null)
 	const textPromptTokenRef = useRef(0)
+	/** What the session was warned about and has not dismissed. */
+	const [sessionWarnings, setSessionWarnings] = useState<readonly SessionWarning[]>([])
+	const sessionWarningsRef = useRef<readonly SessionWarning[]>([])
+	const raiseWarning = useCallback((source: string, text: string) => {
+		sessionWarningsRef.current = addWarning(sessionWarningsRef.current, source, text)
+		setSessionWarnings(sessionWarningsRef.current)
+	}, [])
+	/** What the `/presets` screens ask of the app; assigned where a message can be sent. */
+	const presetHostRef = useRef<PresetHost | null>(null)
+	const keymapHostRef = useRef<KeymapHost | null>(null)
+	const hooksHostRef = useRef<HooksHost | null>(null)
+	/** `/statusline <words>` was asked: the setting is read again when a reply ends. */
+	const statusLineSetupRef = useRef(false)
 	/** The decision-model connect flow: what has been typed so far, and who handles each answer. */
 	const decisionDraftRef = useRef<SetupDraft | null>(null)
 	const decisionOfferPendingRef = useRef(false)
@@ -3773,6 +3891,7 @@ function AppBody({
 	/** A resumed conversation's recorded account, applied by the first session build. */
 	const resumeAccountRef = useRef<string | null>(null)
 	const accountFellBackNoticeRef = useRef<string | null>(null)
+	const accountLists = useMemo(() => accountModelLists(() => sessionAccountRef.current?.id), [])
 	const lastHumanTurnRef = useRef<QueuedPrompt | null>(null)
 	/** What was armed for the reply last run, kept for when it goes on. */
 	const armedTriggersRef = useRef<{ turnId: TurnId; triggers: readonly TriggerId[] } | null>(null)
@@ -4005,7 +4124,7 @@ function AppBody({
 	const railWorkflowsRef = useRef<readonly RailWorkflow[]>([])
 	const railJustFocusedRef = useRef(false)
 	/** ctrl+x was the last key on the rail: ctrl+k next stops every running agent. */
-	const railChordRef = useRef(false)
+	const railChordRef = useRef<{ input: string; key: KeyEvent } | null>(null)
 	/** The first press of the stop-all chord is waiting for its second (3 s). */
 	const stopAllArmedRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 	/** The team of this conversation: its members now and the shared task list. */
@@ -5109,7 +5228,8 @@ function AppBody({
 	 * with `run_in_background` used to outlive `/exit`, and a `session_end`
 	 * hook never ran.
 	 */
-	const closeAndExit = useCallback(() => {
+	/** Closes the session and what it opened, bounded; used to leave and to move folders. */
+	const closeRunning = useCallback((): Promise<void> => {
 		cancelPendingModelSwitch()
 		peersRef.current?.setEnabled(false)
 		const closing = Promise.all([
@@ -5128,17 +5248,20 @@ function AppBody({
 				).unref?.(),
 			),
 		])
-		const closed = bounded.then(
+		return bounded.then(
 			() => undefined,
 			() => undefined,
 		)
+	}, [cancelPendingModelSwitch, session])
+	const closeAndExit = useCallback(() => {
+		const closed = closeRunning()
 		void closed
 			.then(() => beforeExit?.())
 			.catch(() => undefined)
 			.finally(() => exit())
 		// For a signal: Ink unmounts on it by itself, and the process must not go before this.
 		return closed
-	}, [beforeExit, cancelPendingModelSwitch, exit, session])
+	}, [beforeExit, closeRunning, exit])
 	// What is waiting (the queue and the steers a reply has not read) is kept in
 	// the conversation's own folder as it changes, so a quit or a crash does not
 	// lose it; a resume puts it back in the box. See `./pending-input.ts`.
@@ -6059,6 +6182,7 @@ function AppBody({
 	pushSystemLatestRef.current = pushSystem
 	/** The person's keybindings file: read now, read again when saved. */
 	const keybindingsRef = useRef<{ reload(): void; stop(): void } | null>(null)
+	const raiseWarningRef = useRef(raiseWarning)
 	useEffect(() => {
 		let reported = ''
 		const handle = startKeybindings({
@@ -6072,6 +6196,13 @@ function AppBody({
 					'warning',
 					'Some keyboard shortcuts in your keybindings file were ignored.',
 					{ detail: result.warnings },
+				)
+				raiseWarningRef.current(
+					'Warning',
+					[
+						'Some keyboard shortcuts in your keybindings file were ignored.',
+						...result.warnings,
+					].join('\n'),
 				)
 			},
 		})
@@ -7445,6 +7576,8 @@ function AppBody({
 	 * the reason, when the provider, endpoint or model cannot take it; it is
 	 * never saved.
 	 */
+	const liveSessionRef = useRef(session)
+	liveSessionRef.current = session
 	const applyFastMode = useCallback(
 		async (tier: FastTier, on?: boolean, command?: string): Promise<void> => {
 			const say = (text: string): void => {
@@ -7477,6 +7610,11 @@ function AppBody({
 				session.modelSummary,
 				await fastModeOptionsFor(session, wanted),
 			)
+			// The list may just have answered: the menu follows what it said.
+			const view = await speedViewFor(session)
+			// A switch of model or account in the meantime: this answer was about the one left behind.
+			if (liveSessionRef.current !== session) return
+			setSpeedView(view)
 			if (!verdict.ok) {
 				pushMessage('system', verdict.reason)
 				return
@@ -7664,6 +7802,38 @@ function AppBody({
 			}
 		},
 		[attachSkillHooks, conversationLearning, ctx.cwd, ctx.skills, pushMessage, pushSystem],
+	)
+
+	/** Keep what was ticked in the user config; nothing ticked takes the key out. */
+	const saveFooterItems = useCallback(
+		(
+			surface: 'status' | 'title',
+			items: readonly FooterSetupState['entries'][number]['id'][],
+		): void => {
+			const key = surface === 'status' ? 'statusLineItems' : 'terminalTitleItems'
+			try {
+				if (items.length > 0) setUserConfigValue(['tui', key], items)
+				else deleteUserConfigValue(['tui', key])
+			} catch (error) {
+				pushSystem(
+					'error',
+					explainFailure(
+						error,
+						`Failed to save ${surface === 'status' ? 'status line' : 'terminal title'} items.`,
+					),
+				)
+				return
+			}
+			const next = { ...ctxRef.current, tui: { ...ctxRef.current.tui, [key]: items } }
+			ctxRef.current = next
+			setCtx(next)
+			if (surface === 'status' && items.length > 0 && next.statusLine)
+				pushMessage(
+					'system',
+					'Saved. Your statusLine command still draws the line; the items show without it.',
+				)
+		},
+		[pushMessage, pushSystem],
 	)
 
 	const removeStoredCredential = useCallback(
@@ -8206,6 +8376,19 @@ function AppBody({
 			const value = picker.values[index]
 			if (index < 0 || index >= picker.values.length) return
 			if (picker.options[index]?.disabledReason) return
+			if (
+				picker.kind === 'keymap' ||
+				picker.kind === 'keymap-action' ||
+				picker.kind === 'keymap-replace' ||
+				picker.kind === 'keymap-conflict'
+			) {
+				if (keymapHostRef.current) chooseKeymap(keymapHostRef.current, picker, index)
+				return
+			}
+			if (picker.kind === 'preset-slot' || picker.kind === 'preset-confirm') {
+				if (presetHostRef.current) choosePreset(presetHostRef.current, picker, value as string)
+				return
+			}
 			if (picker.kind === 'memory') {
 				if (picker.owner !== session) return
 				const manage = picker.owner.storedMemories
@@ -8692,6 +8875,11 @@ function AppBody({
 			}
 			// The skills screen has its own keys and never reaches here.
 			if (
+				picker.kind === 'footer-setup' ||
+				picker.kind === 'hooks-list' ||
+				picker.kind === 'keymap-capture' ||
+				picker.kind === 'warnings' ||
+				picker.kind === 'presets' ||
 				picker.kind === 'skills-manager' ||
 				picker.kind === 'plugin-screen' ||
 				picker.kind === 'schedule-screen'
@@ -9154,6 +9342,10 @@ function AppBody({
 						]
 					: []),
 			])
+			if (folderNoticeRef.current) {
+				pushMessage('system', folderNoticeRef.current)
+				folderNoticeRef.current = undefined
+			}
 			await offerUnfinishedReply(sessions, sessionId, journalOf(restored), !!restoredWaiting)
 			setHistory(promptHistoryFromConversation([...restored, ...unsentShell]))
 			const persistedOutput = latestAssistantOutput(restored)
@@ -9175,6 +9367,10 @@ function AppBody({
 				await claimPalConversation(owner.workspace, owner.id, sessionId)
 				palDefinitionRef.current = await tuiPalDefinition(owner.workspace, sessionId, owner.id)
 				conversationMaterializedRef.current = true
+			}
+			if (folderNoticeRef.current) {
+				pushMessage('system', folderNoticeRef.current)
+				folderNoticeRef.current = undefined
 			}
 		}
 		sessionsRef.current = sessions
@@ -9207,7 +9403,7 @@ function AppBody({
 			})()
 		}
 		return scopeRef.current
-	}, [nextId, offerUnfinishedReply, restoreShellRecords, restoreWaitingMessages])
+	}, [nextId, offerUnfinishedReply, pushMessage, restoreShellRecords, restoreWaitingMessages])
 
 	/** Publish the provisional conversation exactly once, at first durable use. */
 	const materializeConversation = useCallback(async (): Promise<SessionScope | undefined> => {
@@ -9874,6 +10070,7 @@ function AppBody({
 				// remember and most likely to be surprised by.
 				for (const notice of s.configNotices) {
 					pushMessage('system', notice)
+					raiseWarning('Startup', notice)
 				}
 				// Once per session: a provider change re-enters this block.
 				if (!workingFolderNoticeShownRef.current) {
@@ -9899,10 +10096,9 @@ function AppBody({
 					)
 				}
 				for (const skip of s.skippedInstructionFiles) {
-					pushMessage(
-						'system',
-						`Skipped ${relative(activeCtx.cwd, skip.path) || skip.path}: ${skip.reason}`,
-					)
+					const line = `Skipped ${relative(activeCtx.cwd, skip.path) || skip.path}: ${skip.reason}`
+					pushMessage('system', line)
+					raiseWarningRef.current('Project', line)
 				}
 				// Files and lists the model gets only part of: said once, and only past a limit.
 				void s.contextCutNotices?.().then(
@@ -9912,6 +10108,7 @@ function AppBody({
 							if (shownContextCutsRef.current.has(line)) continue
 							shownContextCutsRef.current.add(line)
 							pushSystem('warning', line)
+							raiseWarningRef.current('Project', line)
 						}
 					},
 					() => {},
@@ -9933,8 +10130,10 @@ function AppBody({
 					if (rows.length === 0) return
 					reportedToolServers.add(name)
 					for (const row of rows) {
-						if (row.level === 'warning') pushSystem('warning', row.text)
-						else pushMessage('system', row.text)
+						if (row.level === 'warning') {
+							pushSystem('warning', row.text)
+							raiseWarning(`MCP · ${name}`, row.text)
+						} else pushMessage('system', row.text)
 					}
 				}
 				s.onMcpSettled?.(reportToolServer)
@@ -9950,6 +10149,7 @@ function AppBody({
 			advanceQueueContinuation,
 			ensureSessions,
 			pushMessage,
+			raiseWarning,
 			setChoicePicker,
 			setReasoningEffort,
 			setSelectedChoice,
@@ -10847,64 +11047,139 @@ function AppBody({
 			}),
 		[],
 	)
+	// The person's status line command gets everything; the ticked items only what they show.
+	const readStatusInput = async (wants = { spend: true, limits: true }) => {
+		const sessionId = scopeRef.current?.sessionId
+		const reading = sessionId && wants.spend ? await readSavedSpend(sessionId) : null
+		const provider = wants.limits ? session?.providerId : undefined
+		const rateLimits = provider
+			? statusLineRateLimits(await terminalLimits.forStatusLine(provider, Boolean(usage)))
+			: undefined
+		const spend = sessionId === scopeRef.current?.sessionId ? reading : null
+		return {
+			sessionId,
+			cwd: ctx.cwd,
+			projectDir: trustedCwdRef.current,
+			addedDirs: ctx.additionalDirectories ?? [],
+			model: session?.modelSummary ?? null,
+			version: ctx.version,
+			permissionMode,
+			...(reasoningEffort ? { effort: reasoningEffort } : {}),
+			...(palDefinitionRef.current ? { agentName: palDefinitionRef.current.name } : {}),
+			pr: prStatus,
+			...(rateLimits ? { rateLimits } : {}),
+			...(spend
+				? {
+						...(spend.unpricedTokens === 0 && spend.includedTokens !== spend.tokens
+							? { totalCostUsd: spend.totalCost }
+							: {}),
+						includedTokens: spend.includedTokens,
+						unpricedTokens: spend.unpricedTokens,
+						sessionTokens: spend.tokens,
+					}
+				: {}),
+			...(vimIndicator ? { vimMode: vimIndicator.mode } : {}),
+			...(sessionId ? { transcriptPath: session?.transcriptPath?.(sessionId as SessionId) } : {}),
+			sessionStartedAt: statusLineStartedAt.current,
+			...(usage?.context
+				? {
+						context: {
+							tokens: usage.context.tokens,
+							windowTokens: usage.context.windowTokens,
+						},
+					}
+				: {}),
+		}
+	}
+	const statusTriggers = [
+		scopeRef.current?.sessionId,
+		usage?.totalTokens,
+		usage?.context?.tokens,
+		permissionMode,
+		session?.modelSummary,
+		reasoningEffort,
+		prStatus.kind === 'pr' ? `${prStatus.number}:${prStatus.review}` : prStatus.kind,
+		limitsReadings,
+		session?.account?.id,
+		finalized.length,
+		vimIndicator?.mode,
+	]
 	const statusLineText = useStatusLine({
 		config: ctx.statusLine,
 		enabled: stdout.isTTY === true && phase !== 'trust' && phase !== 'review',
 		cwd: ctx.cwd,
 		columns: terminal.columns,
-		read: async () => {
-			const sessionId = scopeRef.current?.sessionId
-			const reading = sessionId ? await readSavedSpend(sessionId) : null
-			const provider = session?.providerId
-			const rateLimits = provider
-				? statusLineRateLimits(await terminalLimits.forStatusLine(provider, Boolean(usage)))
-				: undefined
-			const spend = sessionId === scopeRef.current?.sessionId ? reading : null
-			return {
-				sessionId,
-				cwd: ctx.cwd,
-				projectDir: trustedCwdRef.current,
-				addedDirs: ctx.additionalDirectories ?? [],
-				model: session?.modelSummary ?? null,
-				version: ctx.version,
-				permissionMode,
-				...(reasoningEffort ? { effort: reasoningEffort } : {}),
-				...(palDefinitionRef.current ? { agentName: palDefinitionRef.current.name } : {}),
-				pr: prStatus,
-				...(rateLimits ? { rateLimits } : {}),
-				...(spend
-					? {
-							...(spend.unpricedTokens === 0 && spend.includedTokens !== spend.tokens
-								? { totalCostUsd: spend.totalCost }
-								: {}),
-							includedTokens: spend.includedTokens,
-							unpricedTokens: spend.unpricedTokens,
-						}
-					: {}),
-				sessionStartedAt: statusLineStartedAt.current,
-				...(usage?.context
-					? {
-							context: {
-								tokens: usage.context.tokens,
-								windowTokens: usage.context.windowTokens,
-							},
-						}
-					: {}),
-			}
-		},
-		triggers: [
-			scopeRef.current?.sessionId,
-			usage?.totalTokens,
-			usage?.context?.tokens,
-			permissionMode,
-			session?.modelSummary,
-			reasoningEffort,
-			prStatus.kind === 'pr' ? `${prStatus.number}:${prStatus.review}` : prStatus.kind,
-			limitsReadings,
-			session?.account?.id,
-			finalized.length,
-		],
+		read: () => readStatusInput(),
+		triggers: statusTriggers,
 	})
+	useEffect(() => {
+		if (!statusLineSetupRef.current || state !== 'idle') return
+		// The one reply that was asked to set it up has ended.
+		statusLineSetupRef.current = false
+		try {
+			const fresh = refreshTrustedProjectContext(initialCtx, trustedCwdRef.current)
+			if (isDeepStrictEqual(fresh.statusLine, ctxRef.current.statusLine)) return
+			const next = { ...ctxRef.current, statusLine: fresh.statusLine }
+			ctxRef.current = next
+			setCtx(next)
+		} catch (error) {
+			pushSystem(
+				'error',
+				explainFailure(error, 'The status line setting could not be read; restart to apply it.'),
+			)
+		}
+	}, [state, initialCtx, pushSystem])
+	const statusItems = ctx.tui?.statusLineItems
+	const titleItems = ctx.tui?.terminalTitleItems
+	// What the items on show take a read for; the open list previews every one.
+	const reads = footerReads(
+		choicePicker?.kind === 'footer-setup'
+			? FOOTER_ITEM_IDS
+			: [...(ctx.statusLine ? [] : (statusItems ?? [])), ...(titleItems ?? [])],
+	)
+	const footerReadings = useFooterReadings({
+		enabled:
+			phase !== 'trust' && phase !== 'review' && (reads.branch || reads.spend || reads.limits),
+		branch: reads.branch,
+		cwd: ctx.cwd,
+		read: () => readStatusInput(reads),
+		triggers: [...statusTriggers, reads.branch, reads.spend, reads.limits],
+	})
+	const footerContext = usage?.context
+	const footerFacts: FooterFacts = {
+		model: session?.modelSummary ?? null,
+		reasoning: reasoningEffort,
+		folder: homePath(ctx.cwd),
+		branch: footerReadings?.branch,
+		pullRequest: prStatus.kind === 'pr' ? prStatus.number : undefined,
+		contextLeft:
+			footerContext && footerContext.windowTokens > 0
+				? Math.max(0, 100 - (footerContext.tokens / footerContext.windowTokens) * 100)
+				: undefined,
+		fiveHourUsed: footerReadings?.input.rateLimits?.five_hour?.used_percentage,
+		weeklyUsed: footerReadings?.input.rateLimits?.seven_day?.used_percentage,
+		tokens: footerReadings?.input.sessionTokens
+			? formatTokens(footerReadings.input.sessionTokens)
+			: undefined,
+		costUsd: footerReadings?.input.totalCostUsd,
+		name: conversationNames.named ?? conversationNames.generated,
+		activity:
+			state === 'awaiting-permission'
+				? 'Waiting for you'
+				: state === 'thinking'
+					? 'Thinking'
+					: state === 'tool' || shellRunning
+						? 'Working'
+						: 'Ready',
+	}
+	// A tab is narrow: its title names the folder, not the way to it.
+	const titleFacts: FooterFacts = { ...footerFacts, folder: basename(ctx.cwd) }
+	// A `statusLine` command draws the line; the ticked items draw it only without one.
+	const footerRows = ctx.statusLine
+		? statusLineText
+		: statusItems?.length && phase !== 'trust' && phase !== 'review'
+			? footerLine(statusItems, footerFacts, Math.max(1, (terminal.columns ?? 80) - 2))
+			: undefined
 	const pendingInputItems = pendingSteers.map((input) => ({
 		text: input.prompt.recallText ?? input.prompt.text,
 		attachmentCount: (input.prompt.attachments?.length ?? 0) + input.attachedFiles,
@@ -11886,7 +12161,9 @@ function AppBody({
 				clearLoading()
 				// Don't offer the active (empty/just-started) conversation.
 				const needle = query?.trim() ?? ''
-				const everyone = recent.filter((c) => c.id !== scopeRef.current?.sessionId)
+				const everyone = recent.filter(
+					(c) => c.id !== scopeRef.current?.sessionId && c.id !== process.env.NAMZU_RESUME_BESIDE,
+				)
 				// A full session id names one conversation: open it, no list.
 				const exact = needle.length > 0 ? everyone.find((c) => c.id === needle) : undefined
 				if (exact && !pr && openConversationRef.current) {
@@ -11908,7 +12185,12 @@ function AppBody({
 				// Words that no title holds may still be in what was said, which the open picker
 				// searches; only a list with nothing to search is turned down here.
 				const others = needle.length > 0 && !owner ? linked : filterConversations(linked, needle)
-				if (others.length === 0) {
+				// Nothing to offer here, but other folders may have something: the list opens, to widen.
+				const elsewhere =
+					others.length === 0 && !needle && !pr && !owner
+						? await listOtherFolders(sessions, 50)
+						: []
+				if (others.length === 0 && elsewhere.length === 0) {
 					pushMessage(
 						'system',
 						noResumeText({
@@ -11921,7 +12203,7 @@ function AppBody({
 				}
 				setResumePr(pr ?? null)
 				setResumeList(everyone)
-				setResumeOthers(null)
+				setResumeOthers(elsewhere.length > 0 ? elsewhere : null)
 				setResumeQuery(needle)
 				setResumeScope('folder')
 				setResumeRenaming(null)
@@ -12147,7 +12429,7 @@ function AppBody({
 		const sessions = sessionsRef.current
 		if (!sessions) return
 		try {
-			const others = resumeOthers ?? (await listOtherFolders(sessions))
+			const others = resumeOthers ?? (await listOtherFolders(sessions, 50, resumeOrder))
 			setResumeOthers(others)
 			setResumeNotice(others.length === 0 ? 'No conversations in other folders yet.' : undefined)
 			setResumeScope('all')
@@ -12155,67 +12437,107 @@ function AppBody({
 		} catch (err) {
 			setResumeNotice(explainFailure(err, 'Could not list conversations in other folders.'))
 		}
-	}, [resumeScope, resumeOthers, setSelectedResume])
+	}, [resumeScope, resumeOthers, resumeOrder, setSelectedResume])
 
-	/** Save a new name for a conversation in the picker, then show the list as it now reads. */
-	const renameResumeRow = useCallback(
-		async (target: RecentConversation, value: string) => {
-			const sessions = sessionsRef.current
-			if (!sessions) return
-			const name = value.trim()
-			// An empty name on a conversation nobody named changes nothing.
-			if (name === '' && !target.named) return
-			try {
-				await setTitle(sessions, target.id, name)
-				resumeSearch.changed(target.id)
-				const refreshed = (await listRecent(sessions, 50)).filter(
-					(c) => c.id !== scopeRef.current?.sessionId,
-				)
-				setResumeList(refreshed)
-				setResumeNotice(undefined)
-			} catch (err) {
-				setResumeNotice(explainFailure(err, 'Could not save the name.'))
-			}
-		},
-		[resumeSearch.changed],
-	)
+	/** ←/→ in the picker: order the list by last use or by start, as the list then reads. */
+	const toggleResumeOrder = useCallback(async () => {
+		const sessions = sessionsRef.current
+		if (!sessions || palDefinitionRef.current) return
+		const next: ConversationOrder = resumeOrder === 'updated' ? 'created' : 'updated'
+		const phase = phaseRef.current
+		const ticket = ++orderTicketRef.current
+		try {
+			const here =
+				phaseRef.current === 'unarchive'
+					? await listArchived(sessions, 100, 0, next)
+					: (await listRecent(sessions, 50, next)).filter(
+							(c) => c.id !== scopeRef.current?.sessionId,
+						)
+			const others = resumeOthers ? await listOtherFolders(sessions, 50, next) : null
+			if (ticket !== orderTicketRef.current || phase !== phaseRef.current) return
+			setResumeOrder(next)
+			setResumeList(here)
+			setResumeOthers(others)
+			setResumeNotice(undefined)
+			setSelectedResume(0)
+		} catch (err) {
+			setResumeNotice(explainFailure(err, 'Could not list conversations.'))
+		}
+	}, [resumeOrder, resumeOthers, setSelectedResume])
 
-	/** Delete a conversation from the picker for good, after its second key. */
-	const deleteResumeRow = useCallback(
-		async (target: RecentConversation) => {
-			const sessions = sessionsRef.current
-			if (!sessions) return
-			// The keyboard waits, as it does while a conversation is being opened.
-			resumeCommittedRef.current = true
-			setResumeNotice('Deleting…')
-			try {
-				await deleteConversationForGood(sessions, target.id, {
-					// A job, or a `!` command, started in that conversation and still running.
-					assertJobsIdle: (id) => {
-						if (workingHere(namzuHomePath(), id)) {
-							throw new Error('Stop this conversation’s background work first, then delete it.')
-						}
-					},
-				})
-				const without = (rows: readonly RecentConversation[]) =>
-					rows.filter((row) => row.id !== target.id)
-				setResumeList(without)
-				resumeSearch.changed(target.id)
-				setSelectedResume((index) => Math.max(0, index - 1))
-				setResumeNotice(`Deleted “${displayConversationTitle(target.title)}”.`)
-			} catch (err) {
-				// A refusal is a sentence of its own; a failure of the system is put in plain words.
-				setResumeNotice(
-					err instanceof Error && !('code' in err)
-						? `Not deleted. ${err.message}`
-						: explainFailure(err, 'Could not delete the conversation.'),
-				)
-			} finally {
-				resumeCommittedRef.current = false
-			}
+	const moves = useConversationMoves({
+		initial: initialCtx,
+		folders,
+		onOpenSession,
+		ctxRef,
+		sessionsRef,
+		scopeRef,
+		materializedRef: conversationMaterializedRef,
+		palRef: palDefinitionRef,
+		committedRef: resumeCommittedRef,
+		modeSourceRef: permissionModeSourceRef,
+		modeRef: permissionModeRef,
+		trustShownAtRef,
+		busy: () =>
+			abortRef.current !== null ||
+			shellRunRef.current !== null ||
+			hasUnsettledTurn() ||
+			roundQueueRef.current.items().length > 0 ||
+			compactingRef.current ||
+			exportingRef.current ||
+			conversationMutationRef.current !== null,
+		// Every agent still running counts, those of conversations left behind too: leaving
+		// stops them all.
+		backgroundRunning: () => stoppedByExit().lines.length,
+		lock: () => {
+			if (conversationMutationRef.current) return false
+			conversationMutationRef.current = 'move'
+			setConversationMutation('move')
+			return true
 		},
-		[resumeSearch.changed, setSelectedResume],
-	)
+		unlock: () => {
+			conversationMutationRef.current = null
+			setConversationMutation(null)
+		},
+		settled: () => persistenceTailRef.current,
+		unsaved: () =>
+			!conversationMaterializedRef.current &&
+			modelHistoryRef.current.some((message) => message.role === 'assistant'),
+		account: () => sessionAccountRef.current?.id ?? resumeAccountRef.current ?? undefined,
+		opened: () => {
+			hostOpenedRef.current = true
+			setHostOpened(true)
+		},
+		replyRunning: () => state !== 'idle' || abortRef.current !== null,
+		say: (text) => pushMessage('system', text),
+		sayError: (text) => pushSystem('error', text),
+		close: closeRunning,
+		clearScreen: () => {
+			if (stdout.isTTY && !fullscreenOn) writeStdout('\x1b[2J\x1b[3J\x1b[H')
+		},
+		setPhase,
+		setNotice: setResumeNotice,
+		open: async (conversation) => openConversationRef.current?.(conversation),
+		order: () => resumeOrder,
+		setList: setResumeList,
+		setOthers: setResumeOthers,
+		selectPrevious: () => setSelectedResume((index) => Math.max(0, index - 1)),
+		changed: resumeSearch.changed,
+		preview: (messages, options) =>
+			setResumePreview(
+				projectConversation(messages, nextId, [], {
+					...options,
+					showTurnDuration: showTurnDurationRef.current,
+				}),
+			),
+	})
+
+	useEffect(() => {
+		if (phase === 'resume' || phase === 'unarchive') return moves.listShown()
+		moves.leaveList()
+		setResumePreview(null)
+		setResumeOrder('updated')
+	}, [phase, moves.leaveList, moves.listShown])
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: the list predates linting of .tsx files; changing it changes when this runs, so it is left as written.
 	const doUnarchive = useCallback(async () => {
@@ -13328,6 +13650,13 @@ function AppBody({
 		waiting: titleNeedsAnswer,
 		blinkOff: titleBlinkOff,
 		computer: computerUsing,
+		...(titleItems?.length
+			? {
+					chosen: titleItems.map((id) =>
+						id === 'activity' ? { activity: true } : (footerItemText(id, titleFacts) ?? ''),
+					),
+				}
+			: {}),
 	})
 	useEffect(() => {
 		if (!titledStream) return
@@ -14227,6 +14556,15 @@ function AppBody({
 			}
 			setTextPrompt(null)
 
+			if (prompt.kind === 'preset') {
+				const { slot, label } = prompt.preset ?? {}
+				if (presetHostRef.current)
+					presetWritten(presetHostRef.current, {
+						...(slot !== undefined ? { slot } : {}),
+						preset: { input: value, ...(label !== undefined ? { label } : {}) },
+					})
+				return
+			}
 			if (prompt.kind === 'account-step') {
 				accountActionsRef.current?.submitStep(value)
 				return
@@ -15883,7 +16221,10 @@ function AppBody({
 						// For the person only: a command the model runs meanwhile never gets it.
 						const capture = commandCaptureRef.current
 						commandCaptureRef.current = null
-						for (const line of lines) pushMessage('system', line)
+						for (const line of lines) {
+							pushMessage('system', line)
+							raiseWarningRef.current('Usage limit', line)
+						}
 						commandCaptureRef.current = capture
 					})
 					// A window Namzu had to guess is said once, in plain words, with the setting that fixes it.
@@ -16022,6 +16363,7 @@ function AppBody({
 						)
 					} else if (event.row !== 'hidden') {
 						pushSystem(event.row === 'warning' ? 'warning' : 'notice', event.text)
+						if (event.row === 'warning') raiseWarningRef.current('Conversation', event.text)
 					}
 					if (event.shed) {
 						setCompactionTally((tally) => ({
@@ -16038,6 +16380,7 @@ function AppBody({
 					break
 				case 'hook-notice':
 					pushSystem(event.halted ? 'warning' : 'notice', event.text)
+					if (event.halted) raiseWarningRef.current('Hooks', event.text)
 					break
 				case 'provider-fallback':
 					// The transcript, for the reason compaction is in the transcript
@@ -16046,6 +16389,7 @@ function AppBody({
 					// which answers came from the provider they picked and which did
 					// not. A swap is a permanent fact about this turn.
 					pushSystem('warning', event.text)
+					raiseWarningRef.current('Provider', event.text)
 					break
 				case 'model-refusal': {
 					st.refusalRowShown = true
@@ -16065,6 +16409,7 @@ function AppBody({
 						describeModelRefusal(event),
 						detail.length > 0 ? { detail } : undefined,
 					)
+					raiseWarningRef.current('Model', describeModelRefusal(event))
 					break
 				}
 				case 'transcript-writes':
@@ -16072,6 +16417,8 @@ function AppBody({
 						event.state === 'working' ? 'notice' : 'warning',
 						describeTranscriptWrites(event.state),
 					)
+					if (event.state !== 'working')
+						raiseWarningRef.current('Conversation', describeTranscriptWrites(event.state))
 					break
 				case 'memory-recalled': {
 					const held = st.memoryRow?.memories ?? []
@@ -16103,6 +16450,7 @@ function AppBody({
 					break
 				}
 				case 'capability-warning':
+					raiseWarningRef.current('Model', event.text)
 					pushSystem(
 						'warning',
 						withDebugDetail(
@@ -16185,6 +16533,7 @@ function AppBody({
 								pending.row,
 								pending.detail.length > 0 ? { detail: pending.detail } : undefined,
 							)
+							raiseWarningRef.current('Model', pending.row)
 							st.answeredFallbackModel = pending.model
 						}
 					}
@@ -16886,8 +17235,10 @@ function AppBody({
 					steered: false,
 				})
 				if (tagLine) userEchoTagId = pushSystem('notice', tagLine)
-				for (const note of [...(filesExpanded.notes ?? []), ...(mentioned?.notes ?? [])])
+				for (const note of [...(filesExpanded.notes ?? []), ...(mentioned?.notes ?? [])]) {
 					pushSystem('warning', note)
+					raiseWarningRef.current('Attachments', note)
+				}
 				for (const id of requestedTriggers) {
 					const reason = triggerUnavailable(id, triggerContext)
 					if (reason) pushSystem('notice', notAppliedLine([triggerDefinition(id).label], reason))
@@ -17058,7 +17409,7 @@ function AppBody({
 					const result = await resolveModelSwitch(request, {
 						currentProvider,
 						detected,
-						describeModels: describeProviderModels,
+						describeModels: accountLists.describeModels,
 						signal: requestSignal
 							? AbortSignal.any([pending.signal, requestSignal])
 							: pending.signal,
@@ -18069,7 +18420,7 @@ function AppBody({
 				resolved = await resolveModelSelectionIntent(query, {
 					currentProvider,
 					detected,
-					describeModels: describeProviderModels,
+					describeModels: accountLists.describeModels,
 					signal: appLifetime.signal,
 				})
 			} catch (error) {
@@ -18114,10 +18465,19 @@ function AppBody({
 					// refuses `speed` on a model without it. A pick that cannot keep it
 					// takes over when the reply finishes, where the session is rebuilt
 					// and fast mode is dropped with the reason.
-					const verdict = await fastModeVerdict(selection.id, selection.model, {
-						tier: fastModeRef.current,
-						advertised: session.speedTiersFor?.(selection.model),
-					})
+					const verdict = await fastModeVerdict(
+						selection.id,
+						selection.model,
+						await fastModeOptionsFor(
+							{
+								providerId: selection.id,
+								modelSummary: selection.model,
+								speedTiersFor: session.speedTiersFor,
+								readModelFacts: session.readModelFacts,
+							},
+							fastModeRef.current,
+						),
+					)
 					if (!verdict.ok) {
 						deferredModelRef.current = { query: target, quiet: false }
 						pushMessage(
@@ -18149,7 +18509,15 @@ function AppBody({
 				`Switching to ${selection.id} · ${selection.model} when this reply finishes.`,
 			)
 		},
-		[appLifetime.signal, currentProvider, detected, pushMessage, session, askModelSwitchHooks],
+		[
+			accountLists,
+			appLifetime.signal,
+			currentProvider,
+			detected,
+			pushMessage,
+			session,
+			askModelSwitchHooks,
+		],
 	)
 
 	const selectModelIntent = useCallback(
@@ -18281,7 +18649,7 @@ function AppBody({
 				const resolved = await resolveModelSelectionIntent(query, {
 					currentProvider,
 					detected,
-					describeModels: describeProviderModels,
+					describeModels: accountLists.describeModels,
 					signal: pending.signal,
 				}).finally(() => {
 					// The progress line is superseded by the answer under it.
@@ -18347,6 +18715,7 @@ function AppBody({
 			}
 		},
 		[
+			accountLists,
 			askModelSwitchHooks,
 			announceModelSwitch,
 			deferModelSelection,
@@ -18373,12 +18742,12 @@ function AppBody({
 		async (signal: AbortSignal): Promise<readonly string[]> => {
 			if (!modelCompletionProvider) return []
 			const { entry, apiKey } = modelCompletionProvider
-			const listing = await describeProviderModels(entry.id, modelCompletionProvider, signal)
+			const listing = await accountLists.describeModels(entry.id, modelCompletionProvider, signal)
 			return listing.kind === 'ok'
 				? listing.models.filter(({ id }) => canSelectModel(entry, apiKey, id)).map(({ id }) => id)
 				: []
 		},
-		[modelCompletionProvider],
+		[accountLists, modelCompletionProvider],
 	)
 
 	/**
@@ -18392,9 +18761,9 @@ function AppBody({
 			pushMessage('system', 'Choose a model with /model once a provider is connected.')
 			return
 		}
-		const listing = await describeProviderModels(currentProvider, entry, appLifetime.signal).catch(
-			() => undefined,
-		)
+		const listing = await accountLists
+			.describeModels(currentProvider, entry, appLifetime.signal)
+			.catch(() => undefined)
 		if (appLifetime.signal.aborted) return
 		const models =
 			listing?.kind === 'ok'
@@ -18432,6 +18801,7 @@ function AppBody({
 		setChoicePicker(picker)
 		if (busy) retireAtTurnEndRef.current = picker
 	}, [
+		accountLists,
 		appLifetime.signal,
 		currentProvider,
 		detected,
@@ -19736,12 +20106,14 @@ function AppBody({
 				slashTiming(dispatch, userCommands, hostCommands) === 'queue' &&
 				busyForCommand()
 			) {
-				enqueueQueued({
-					kind: 'human',
-					text: dispatch.trim(),
-					command: true,
-					...(meta.source === 'composer' ? { recallable: true as const } : {}),
-				})
+				moves.openBeside(dispatch.trim(), () =>
+					enqueueQueued({
+						kind: 'human',
+						text: dispatch.trim(),
+						command: true,
+						...(meta.source === 'composer' ? { recallable: true as const } : {}),
+					}),
+				)
 				return
 			}
 			if (
@@ -20090,8 +20462,69 @@ function AppBody({
 						void runDoctorInSession()
 						return
 					}
+					case 'footer-setup':
+						setChoicePicker({
+							kind: 'footer-setup',
+							title: slash.surface === 'status' ? 'Status line' : 'Terminal title',
+							values: [],
+							options: [],
+							setup: openFooterSetup(
+								slash.surface,
+								slash.surface === 'status'
+									? ctxRef.current.tui?.statusLineItems
+									: ctxRef.current.tui?.terminalTitleItems,
+							),
+						})
+						return
+					case 'hooks': {
+						const host = hooksHostRef.current
+						// A command the model ran prints; so does a launch with no config to list from.
+						if (!host || commandCaptureRef.current !== null || !initialCtx.configOptions) {
+							pushMessage('system', slash.content)
+							return
+						}
+						const generation = conversationGenRef.current
+						const view = slashCtx.hooksView?.() ?? {}
+						const live = view.pluginEntries ?? []
+						void host.read().then(
+							(report) => {
+								if (generation !== conversationGenRef.current) return
+								if (report.hooks.length === 0 && live.length === 0)
+									pushMessage('system', slash.content)
+								else if (!choicePickerRef.current && !textPromptRef.current)
+									openHooksList(host, report, {
+										notes: hookNoteLines(view, report.servers ?? []),
+										live,
+									})
+							},
+							() => {
+								if (generation === conversationGenRef.current) pushMessage('system', slash.content)
+							},
+						)
+						return
+					}
+					case 'warnings':
+						setChoicePicker({
+							kind: 'warnings',
+							title: 'Warnings',
+							values: [],
+							options: [],
+							view: openWarnings(sessionWarningsRef.current),
+						})
+						return
+					case 'presets': {
+						const kept = keybindingDraftRef.current
+						chooserDraftRef.current = kept
+						if (presetHostRef.current && openPresets(presetHostRef.current)) return
+						chooserDraftRef.current = null
+						if (kept) {
+							composerDraftTokenRef.current += 1
+							setComposerDraft({ token: composerDraftTokenRef.current, ...kept })
+						}
+						return
+					}
 					case 'keybindings': {
-						void openKeybindingsInSession()
+						if (keymapHostRef.current) openKeymap(keymapHostRef.current)
 						return
 					}
 					case 'spend': {
@@ -20401,6 +20834,21 @@ function AppBody({
 								name: 'theme',
 								label: 'Theme',
 								description: `${THEME_CHOICES.find((choice) => choice.value === savedThemeSetting())?.label ?? 'Dark mode'} · pick the colors, with a preview.`,
+							},
+							{
+								name: 'statusline',
+								label: 'Status line',
+								description: `${ctxRef.current.statusLine ? 'Your command' : ctxRef.current.tui?.statusLineItems?.join(', ') || 'Default'} · choose and reorder what shows above the footer.`,
+							},
+							{
+								name: 'title',
+								label: 'Terminal title',
+								description: `${ctxRef.current.tui?.terminalTitleItems?.join(', ') || 'Default'} · choose and reorder what the tab is called.`,
+							},
+							{
+								name: 'keybindings',
+								label: 'Keyboard shortcuts',
+								description: 'Browse actions and remap their keys.',
 							},
 							{
 								name: `config motion ${reducedMotion() ? 'off' : 'on'}`,
@@ -21053,6 +21501,12 @@ function AppBody({
 					case 'resume':
 						void doResume(slash.query)
 						return
+					case 'cd':
+						moves.changeFolder(slash.path)
+						return
+					case 'pwd':
+						pushMessage('system', `Working in ${ctxRef.current.cwd}`)
+						return
 					case 'unarchive':
 						void doUnarchive()
 						return
@@ -21294,6 +21748,7 @@ function AppBody({
 						return
 					}
 					case 'prompt': {
+						if (slash.statusLineSetup) statusLineSetupRef.current = true
 						// Hooks that hear of the command come first, then the skill's own hooks,
 						// then the shell commands its text holds, so a hook that blocks the
 						// expansion leaves no side effect and the skill's own guards cover its own
@@ -21630,10 +22085,13 @@ function AppBody({
 					}
 					case 'diff': {
 						const { source } = slash
+						/** The session's repositories, when `/diff` has more to name than the working folder. */
+						let repositories: readonly { readonly root: string; readonly name: string }[] = []
 						const load = async (from: DiffSource, signal?: AbortSignal) => {
 							if (from !== 'turn') {
 								const { workspaceDiff } = await import('./workspace-diff.js')
-								return workspaceDiff(ctxRef.current.cwd)
+								const at = from === 'tree' ? -1 : Number(from.slice('repo:'.length))
+								return workspaceDiff(repositories[at]?.root ?? ctxRef.current.cwd)
 							}
 							const { readLatestTurnId, turnChanges } = await import('./turn-changes.js')
 							return turnChanges(
@@ -21652,19 +22110,60 @@ function AppBody({
 						const generation = conversationGenRef.current
 						// Not awaited by the key press: a git invocation is not something to block it on.
 						const shown = (async () => {
-							const set = await load(source)
+							let initial: DiffSource = source
+							let set: ChangeSet | undefined
+							/** All repositories as one list, for the answer that is printed. */
+							let whole: ChangeSet | undefined
+							const { mergeRepositoryChanges, sessionRepositories, workspaceDiff } = await import(
+								'./workspace-diff.js'
+							)
+							// The model's `/diff` reads the working folder's repository and no other.
+							const found = printed
+								? []
+								: await sessionRepositories(
+										ctxRef.current.cwd,
+										session?.directories?.list() ?? ctxRef.current.additionalDirectories ?? [],
+									)
+							// The one repository that holds the working folder is what `/diff` always showed.
+							if (found.length > 1 || (found[0] && !found[0].holdsWorkingFolder))
+								repositories = found
+							if (source === 'tree' && repositories.length > 0) {
+								// The files alone say which have changes; their lines are read for the one shown.
+								const listed: { name: string; set: ChangeSet }[] = []
+								for (const { root, name } of found) {
+									listed.push({ name, set: await workspaceDiff(root, { bodies: printed }) })
+								}
+								const readable = listed.findIndex(
+									({ set }) => set.kind !== 'unavailable' && set.files.length > 0,
+								)
+								const changed =
+									readable >= 0
+										? readable
+										: listed.findIndex(
+												({ set }) =>
+													set.kind === 'unavailable' || set.files.length + set.problems.length > 0,
+											)
+								whole = mergeRepositoryChanges(listed)
+								initial = `repo:${Math.max(0, changed)}`
+								if (changed < 0) set = whole
+							}
+							set ??= await load(initial)
 							if (generation !== conversationGenRef.current) return
-							const nothing =
-								set.kind === 'unavailable' || (set.files.length === 0 && set.problems.length === 0)
+							const { hasSomethingToRead, renderChanges } = await import('./workspace-diff.js')
 							// Nothing to scroll, so one line says it; a pending question keeps the screen.
-							if (!printed && !nothing) {
+							if (!printed && hasSomethingToRead(set)) {
 								const { DiffScreen: Screen } = await import('./DiffScreen.js')
 								if (generation !== conversationGenRef.current) return
-								setDiffScreen({ source, set, load, Screen })
+								setDiffScreen({
+									source: initial,
+									set,
+									load,
+									Screen,
+									...(repositories.length > 0 ? { repositories } : {}),
+								})
 								return
 							}
-							const { renderChanges } = await import('./workspace-diff.js')
-							const { summary, detail, diff } = renderChanges(set)
+							const { summary, detail, diff } = renderChanges(whole ?? set)
 							// Through the one row writer, so a long diff is numbered and Ctrl+O opens it.
 							pushMessage(
 								'system',
@@ -22200,7 +22699,10 @@ function AppBody({
 						})
 					) {
 						bindSteeredTriggers(armedTriggers)
-						for (const note of expanded.notes ?? []) pushSystem('warning', note)
+						for (const note of expanded.notes ?? []) {
+							pushSystem('warning', note)
+							raiseWarningRef.current('Attachments', note)
+						}
 						// A command still running would hold the message until it ends:
 						// it moves to the background so the message reaches the model now.
 						const before = new Set((session?.jobs?.() ?? []).map((job) => job.id))
@@ -22270,6 +22772,117 @@ function AppBody({
 		],
 	)
 	handleSubmitRef.current = handleSubmit
+	hooksHostRef.current = {
+		say: (text) => {
+			pushMessage('system', text)
+		},
+		show: (list) => {
+			setChoicePicker(
+				list ? { kind: 'hooks-list', title: 'Hooks', values: [], options: [], list } : null,
+			)
+		},
+		read: async () => {
+			const { describeFolderHooks } = await import('../config/hooks-report.js')
+			const profile = ctxRef.current.configDebug?.selectedProfile?.name
+			return describeFolderHooks({
+				...initialCtx.configOptions,
+				cwd: ctxRef.current.cwd,
+				...(profile ? { profile } : {}),
+			})
+		},
+		answer: (answer, entry) =>
+			answerFolderEntries({ ...initialCtx.configOptions, cwd: ctxRef.current.cwd }, answer, [
+				entry,
+			]),
+		apply: (key, off) => {
+			const profile = ctxRef.current.configDebug?.selectedProfile?.name
+			try {
+				const loaded = loadConfigWithProvenance({
+					...initialCtx.configOptions,
+					cwd: ctxRef.current.cwd,
+					...(profile ? { profile } : {}),
+				})
+				// A session built later (another model) starts from the same hooks.
+				const { hooks: _was, ...options } = ctxRef.current.sessionOptions ?? {}
+				const next = {
+					...ctxRef.current,
+					sessionOptions: {
+						...options,
+						...(loaded.config.hooks ? { hooks: loaded.config.hooks } : {}),
+					},
+				}
+				ctxRef.current = next
+				setCtx(next)
+				if (session?.applyHook?.(key, off, loaded.config.hooks) === false)
+					pushMessage('system', 'The hook runs from the next time Namzu starts.')
+			} catch (error) {
+				pushSystem(
+					'error',
+					explainFailure(error, 'The hooks could not be read again; restart to apply.'),
+				)
+			}
+		},
+	}
+	keymapHostRef.current = {
+		say: (text) => {
+			pushMessage('system', text)
+		},
+		show: (next, selected = 0) => {
+			setSelectedChoice(selected)
+			setChoicePicker(next)
+		},
+		openFile: () => void openKeybindingsInSession(),
+		reload: () => keybindingsRef.current?.reload(),
+	}
+	presetHostRef.current = {
+		say: (text) => {
+			pushMessage('system', text)
+		},
+		show: (next, selected = 0) => {
+			const from = choicePickerRef.current
+			setSelectedChoice(selected)
+			// Esc on a confirmation goes back to the slots it was chosen from.
+			setChoicePicker(
+				next?.kind === 'preset-confirm' && from?.kind === 'preset-slot'
+					? { ...next, back: from }
+					: next,
+			)
+		},
+		edit: ({ slot, label, title, initialValue }) => {
+			textPromptTokenRef.current += 1
+			setTextPrompt({
+				token: textPromptTokenRef.current,
+				kind: 'preset',
+				title,
+				placeholder: 'Write a prompt or slash command',
+				emptyNotice: 'Preset input cannot be empty.',
+				initialValue,
+				sessionId: scopeRef.current?.sessionId ?? ('' as SessionId),
+				preset: {
+					...(slot !== undefined ? { slot } : {}),
+					...(label !== undefined ? { label } : {}),
+				},
+			})
+		},
+		draft: () => chooserDraftRef.current ?? undefined,
+		send: (input) => {
+			const kept = chooserDraftRef.current
+			// A command is what typing it would be, with the draft held for a chooser it opens.
+			if (input.trimStart().startsWith('/'))
+				handleSubmit(input.trim(), undefined, 'submit', {
+					source: 'keybinding',
+					...(kept ? { draft: kept } : {}),
+				})
+			else
+				handleSubmit(input, undefined, 'submit', {
+					source: 'composer',
+					triggers: [],
+					onlyTriggers: false,
+					// Kept text is not typed here, so an `@` in it names nothing outside the folder.
+					notTyped: [{ start: 0, end: input.length }],
+				})
+		},
+	}
 	commandHostRef.current = {
 		unavailable: (name, args) => {
 			const refused = goalApprovalRefusedForModel(name, args)
@@ -22778,7 +23391,9 @@ function AppBody({
 				const key = JSON.stringify([generation, source])
 				if (sourceDeliveryIssueRef.current === key) return
 				sourceDeliveryIssueRef.current = key
-				pushSystem('warning', sourceDeliveryReadError(error))
+				const line = sourceDeliveryReadError(error)
+				pushSystem('warning', line)
+				raiseWarningRef.current('Sources', line)
 			})
 	}, [appLifetime.signal, pushMessage, pushSystem])
 	sourceDeliveryPollRef.current = pollSourceDeliveries
@@ -23793,14 +24408,18 @@ function AppBody({
 				// second read and an Esc would hand back a screen that is about to be
 				// replaced regardless.
 				if (resumeCommittedRef.current) return
+				if (moves.questionKey(input, key)) return
+				// A preview still being read is for the row that was highlighted when it was asked.
+				if (!(key.ctrl && input === 't')) moves.giveUpPreview()
 				// A name being typed owns the keys until it is saved or put away.
 				if (resumeRenaming !== null) {
 					if (key.escape || isAction('app:interrupt', input, key)) setResumeRenaming(null)
 					else if (key.return) {
-						const target = resumeList[selectedResumeRef.current]
+						// The row the name was asked for, though the list may have been reordered since.
+						const target = renamingRowRef.current
 						const value = resumeRenaming
 						setResumeRenaming(null)
-						if (target) void renameResumeRow(target, value)
+						if (target) void moves.rename(target, value)
 					} else {
 						const next = editLine(resumeRenaming, { ...key, input })
 						if (next !== null) setResumeRenaming(next)
@@ -23812,16 +24431,12 @@ function AppBody({
 				if (deleting !== null) {
 					setResumeDeleting(null)
 					const target = resumeList[selectedResumeRef.current]
-					if (key.ctrl && input === 'x' && target?.id === deleting) void deleteResumeRow(target)
+					if (key.ctrl && input === 'x' && target?.id === deleting) void moves.remove(target)
 					return
 				}
 				if (key.ctrl && input === 'x') {
 					const target = resumeList[selectedResumeRef.current]
 					if (!target) return
-					if (target.folder !== undefined) {
-						setResumeNotice('Open Namzu in that folder to delete its conversation.')
-						return
-					}
 					if (palDefinitionRef.current) {
 						setResumeNotice('A Pal conversation cannot be deleted here.')
 						return
@@ -23837,12 +24452,25 @@ function AppBody({
 				if (phase === 'resume' && key.ctrl && input === 'r') {
 					const target = resumeList[selectedResumeRef.current]
 					if (!target) return
-					if (target.folder !== undefined) {
-						setResumeNotice('Open that conversation from its own folder to rename it.')
-						return
-					}
 					setResumeNotice(undefined)
+					renamingRowRef.current = target
 					setResumeRenaming(target.named ? target.title : '')
+					return
+				}
+				if (phase === 'resume' && key.ctrl && (input === 'g' || input === 'o')) {
+					const target = resumeList[selectedResumeRef.current]
+					if (!target) return
+					setResumeNotice(undefined)
+					void (input === 'g' ? moves.archive(target) : moves.fork(target))
+					return
+				}
+				if (key.ctrl && input === 't') {
+					const target = resumeList[selectedResumeRef.current]
+					if (target) void moves.openPreview(target)
+					return
+				}
+				if (key.leftArrow || key.rightArrow) {
+					void toggleResumeOrder()
 					return
 				}
 				if (key.home || key.end || key.pageUp || key.pageDown) {
@@ -23860,17 +24488,16 @@ function AppBody({
 				else if (key.return) {
 					const conv = resumeList[selectedResumeRef.current]
 					if (conv?.folder !== undefined) {
-						setResumeNotice(
-							`That conversation belongs to ${conv.folder}. Open Namzu in that folder to continue it.`,
-						)
+						moves.openOtherRow(conv)
 						return
 					}
 					if (conv)
 						void (phase === 'unarchive'
 							? restoreArchivedConversation(conv)
 							: resumeConversation(conv))
-				} else if (key.escape || isAction('app:interrupt', input, key)) setPhase('ready')
-				else {
+				} else if (key.escape || isAction('app:interrupt', input, key)) {
+					setPhase('ready')
+				} else {
 					// Anything else typed narrows the list.
 					const next = editLine(resumeQuery, { ...key, input })
 					if (next !== null) {
@@ -23903,6 +24530,7 @@ function AppBody({
 			// Trust gate owns the keyboard until the folder is trusted or we exit.
 			if (phase === 'trust') {
 				const ch = input.toLowerCase()
+				if (moves.trustKey(input, key)) return
 				// Refusal answers on the first press and is never deferred. It only
 				// exits: nothing is written, nothing has run, and a relaunch costs a
 				// second — so an accidental refusal is the recoverable direction,
@@ -24321,7 +24949,7 @@ function AppBody({
 				const rows = railRowsRef.current
 				const flows = railWorkflowsRef.current
 				const chordPending = railChordRef.current
-				railChordRef.current = false
+				railChordRef.current = null
 				// `main` (only beside agent rows), then the agents, then the workflows:
 				// the order they are drawn in.
 				const ids = [
@@ -24349,9 +24977,9 @@ function AppBody({
 					setRailFocus(null)
 					return
 				} else if (isChordLead(input, key)) {
-					railChordRef.current = true
+					railChordRef.current = { input, key }
 					return
-				} else if (chordPending && isChordAction('chat:killAgents', input, key)) {
+				} else if (chordPending && isChordAction('chat:killAgents', input, key, chordPending)) {
 					// Background agents only; workflows are stopped one at a time with `x`.
 					requestStopAllAgents()
 					return
@@ -24448,7 +25076,11 @@ function AppBody({
 					}
 				}
 			}
-			if (isAction('app:toggleTodos', input, key)) {
+			// The shortcut being recorded may be this very key.
+			if (
+				choicePickerRef.current?.kind !== 'keymap-capture' &&
+				isAction('app:toggleTodos', input, key)
+			) {
 				const next = !checklistOpenRef.current
 				setChecklistExpanded(next)
 				setChecklistPinned(next)
@@ -24788,6 +25420,84 @@ function AppBody({
 				// the synchronous ref is an ownership fence but not yet an actionable
 				// menu. Only the exact object React committed may consume a choice.
 				if (choicePickerCommittedRef.current !== picker) return
+				if (picker.kind === 'footer-setup') {
+					const step = footerSetupKey(picker.setup, input, key)
+					if (step.kind === 'show') setChoicePicker({ ...picker, setup: step.state })
+					else {
+						setChoicePicker(null)
+						if (step.kind === 'save') saveFooterItems(picker.setup.surface, step.items)
+					}
+					return
+				}
+				if (picker.kind === 'hooks-list') {
+					const host = hooksHostRef.current
+					if (!host) return
+					const { rows, selected } = picker.list
+					const move = (to: number) =>
+						host.show({ ...picker.list, selected: Math.max(0, Math.min(rows.length - 1, to)) })
+					if (key.escape || isAction('app:interrupt', input, key)) host.show(null)
+					else if (key.upArrow || (key.ctrl && input === 'p')) move(selected - 1)
+					else if (key.downArrow || (key.ctrl && input === 'n')) move(selected + 1)
+					else if (input === ' ' || key.return) {
+						const row = rows[selected]
+						if (!row) return
+						try {
+							if (!changeHook(host, rows, row)) return
+						} catch (error) {
+							host.say(explainFailure(error, 'The hook was not changed.'))
+							return
+						}
+						void host.read().then(
+							(report) => {
+								// The list may have been closed while it was read again.
+								if (choicePickerRef.current?.kind === 'hooks-list')
+									openHooksList(host, report, picker.list, selected)
+							},
+							(error: unknown) => host.say(explainFailure(error, 'The hooks could not be read.')),
+						)
+					}
+					return
+				}
+				// The next key is the answer here, so nothing else reads it.
+				if (picker.kind === 'keymap-capture') {
+					if (keymapHostRef.current) captureKey(keymapHostRef.current, picker, input, key)
+					return
+				}
+				if (picker.kind === 'presets') {
+					if (key.escape || isAction('app:interrupt', input, key)) setChoicePicker(null)
+					else if (!key.ctrl && !key.meta && presetHostRef.current)
+						presetListKey(presetHostRef.current, picker.presets, input)
+					return
+				}
+				if (picker.kind === 'warnings') {
+					const step = warningsKey(
+						picker.view,
+						input,
+						key,
+						Math.max(1, (terminal.columns ?? 80) - SCREEN_MARGIN - 4),
+					)
+					if (step.kind === 'view') {
+						if (step.view !== picker.view) setChoicePicker({ ...picker, view: step.view })
+					} else if (step.kind === 'copy') {
+						void clipboard.copy(step.text).then((outcome) => {
+							notices.add({
+								key: 'warning-copied',
+								text: describeSignInCopy(outcome, 'warning'),
+								priority: 'immediate',
+								timeoutMs: 3000,
+							})
+						})
+					} else {
+						// Closing dismisses what was drawn and not kept.
+						const gone = dismissedByClosing(step.view)
+						sessionWarningsRef.current = sessionWarningsRef.current.filter(
+							(warning) => !gone.has(warning.id),
+						)
+						setSessionWarnings(sessionWarningsRef.current)
+						setChoicePicker(null)
+					}
+					return
+				}
 				if (picker.kind === 'plugin-screen') {
 					const screen = pluginScreenRef.current
 					if (!screen) return
@@ -24926,6 +25636,25 @@ function AppBody({
 					const option = options[index]
 					if (option) applyChoiceSelection(picker.options.indexOf(option))
 				}
+				if (
+					key.escape &&
+					(picker.kind === 'keymap' ||
+						picker.kind === 'keymap-action' ||
+						picker.kind === 'keymap-replace' ||
+						picker.kind === 'keymap-conflict') &&
+					keymapHostRef.current
+				) {
+					keymapBack(keymapHostRef.current, picker)
+					return
+				}
+				if (
+					key.escape &&
+					(picker.kind === 'preset-slot' || picker.kind === 'preset-confirm') &&
+					!picker.back &&
+					presetHostRef.current &&
+					presetBack(presetHostRef.current, picker)
+				)
+					return
 				if (key.escape || isAction('app:interrupt', input, key)) {
 					reviewChoiceInFlightRef.current = null
 					setSelectedChoice(0)
@@ -25052,6 +25781,12 @@ function AppBody({
 					}
 					return
 				}
+				// The slots are numbered as the keys are, `0` last; a confirmation takes Enter only.
+				if (picker.kind === 'preset-slot' && input === '0') {
+					applyVisibleChoice(options.length - 1)
+					return
+				}
+				if (picker.kind === 'preset-confirm') return
 				if (/^[1-9]$/.test(input)) {
 					const index = Number(input) - 1
 					if (options[index]) applyVisibleChoice(index)
@@ -25839,12 +26574,16 @@ function AppBody({
 							total={entryReview.entries.length}
 						/>
 					) : phase === 'trust' ? (
-						<TrustPrompt
-							cwd={ctx.cwd}
-							grants={trustGrants}
-							notice={trustListNotice}
-							newList={trustListNotice !== undefined}
-						/>
+						moves.movingTo ? (
+							<TrustPrompt cwd={moves.movingTo.cwd} grants={moves.movingTo.grants} stays />
+						) : (
+							<TrustPrompt
+								cwd={ctx.cwd}
+								grants={trustGrants}
+								notice={trustListNotice}
+								newList={trustListNotice !== undefined}
+							/>
+						)
 					) : phase === 'unhealthy' ? (
 						// The sentence above already says what to do when it is a complete
 						// one; saying "resolve the error above" under it is the same advice
@@ -25859,6 +26598,25 @@ function AppBody({
 								</Text>
 							</Box>
 						)
+					) : (phase === 'resume' || phase === 'unarchive') && resumePreview !== null ? (
+						<TranscriptScreen
+							messages={resumePreview}
+							pending={null}
+							rows={terminal.rows}
+							columns={terminal.columns}
+							hyperlinks={hyperlinks}
+							dialogWaiting={cardsHeld || permission !== null}
+							preview
+							onClose={() => setResumePreview(null)}
+						/>
+					) : phase === 'resume' && moves.folderQuestion !== null ? (
+						<FolderChoice
+							title={moves.folderQuestion.conv.title}
+							theirs={moves.folderQuestion.conv.folderPath ?? ''}
+							here={ctx.cwd}
+							selected={moves.folderQuestion.selected}
+							fork={moves.folderQuestion.fork}
+						/>
 					) : phase === 'resume' || phase === 'unarchive' ? (
 						<ResumePicker
 							conversations={resumeList}
@@ -25866,6 +26624,7 @@ function AppBody({
 							mode={phase === 'unarchive' ? 'restore' : 'resume'}
 							query={resumeQuery}
 							scope={resumeScope}
+							order={palDefinitionRef.current ? null : resumeOrder}
 							renaming={resumeRenaming}
 							{...(resumeNotice !== undefined ? { notice: resumeNotice } : {})}
 							matches={resumeMatchLines}
@@ -25892,6 +26651,8 @@ function AppBody({
 					) : phase === 'picker' ? (
 						<Picker
 							detected={pickerDetected ?? detected}
+							describeModels={accountLists.describeForPicker}
+							readCachedListing={accountLists.readCachedListing}
 							currentProvider={currentProvider}
 							selectionKind={pickerSelectionKind}
 							currentModel={session?.modelSummary ?? null}
@@ -26126,6 +26887,16 @@ function AppBody({
 								<TextPrompt
 									columns={Math.max(1, (terminal.columns ?? 80) - SCREEN_MARGIN)}
 									key={textPrompt.token}
+									{...(textPrompt.kind === 'preset'
+										? {
+												multiline: true,
+												validate: presetProblem,
+												submitHint:
+													textPrompt.preset?.slot !== undefined
+														? 'enter review changes'
+														: 'enter choose slot',
+											}
+										: {})}
 									title={textPrompt.title}
 									placeholder={textPrompt.placeholder}
 									initialValue={textPrompt.initialValue}
@@ -26160,6 +26931,45 @@ function AppBody({
 											columns={Math.max(1, (terminal.columns ?? 80) - SCREEN_MARGIN)}
 										/>
 									) : null
+								) : choicePicker.kind === 'footer-setup' ? (
+									<FooterSetupPanel
+										state={choicePicker.setup}
+										facts={choicePicker.setup.surface === 'title' ? titleFacts : footerFacts}
+										preview={(parts, width) =>
+											choicePicker.setup.surface === 'status'
+												? joinFitting(
+														parts.map((part) => part.text),
+														width,
+													)
+												: titleFromItems(
+														parts.map((part) =>
+															part.id === 'activity' ? { activity: true } : part.text,
+														),
+														IDLE_TITLE_GLYPH,
+													)
+										}
+										columns={Math.max(1, (terminal.columns ?? 80) - SCREEN_MARGIN)}
+									/>
+								) : choicePicker.kind === 'hooks-list' ? (
+									<HooksPanel
+										state={choicePicker.list}
+										columns={Math.max(1, (terminal.columns ?? 80) - SCREEN_MARGIN)}
+									/>
+								) : choicePicker.kind === 'keymap-capture' ? (
+									<KeymapCapture
+										picker={choicePicker}
+										columns={Math.max(1, (terminal.columns ?? 80) - SCREEN_MARGIN)}
+									/>
+								) : choicePicker.kind === 'warnings' ? (
+									<WarningsPanel
+										view={choicePicker.view}
+										columns={Math.max(1, (terminal.columns ?? 80) - SCREEN_MARGIN)}
+									/>
+								) : choicePicker.kind === 'presets' ? (
+									<PresetsPanel
+										presets={choicePicker.presets}
+										columns={Math.max(1, (terminal.columns ?? 80) - SCREEN_MARGIN)}
+									/>
 								) : choicePicker.kind === 'schedule-screen' ? (
 									scheduleScreen ? (
 										<ScheduleScreen
@@ -26183,6 +26993,18 @@ function AppBody({
 										notice={choicePicker.notice}
 										{...(choicePicker.kind === 'denied-calls'
 											? { subtitle: choicePicker.subtitle }
+											: {})}
+										{...(choicePicker.kind === 'preset-slot' && choicePicker.subtitle
+											? { subtitle: choicePicker.subtitle }
+											: {})}
+										{...(choicePicker.kind === 'preset-confirm' ||
+										choicePicker.kind === 'keymap-conflict'
+											? { body: choicePicker.body }
+											: {})}
+										{...(choicePicker.kind === 'keymap' ? { subtitle: choicePicker.subtitle } : {})}
+										{...(choicePicker.kind === 'keymap-action' ||
+										choicePicker.kind === 'keymap-replace'
+											? { subtitle: choicePicker.subtitle, body: choicePicker.body }
 											: {})}
 										{...(choicePicker.kind === 'workflow-runs'
 											? {
@@ -26510,8 +27332,8 @@ function AppBody({
 					readingScreen ||
 					workflowDetailOpen ||
 					!showComposerSurface ||
-					statusLineText === undefined ? null : (
-						<StatusLineRows text={statusLineText} padding={ctx.statusLine?.padding ?? 0} />
+					footerRows === undefined ? null : (
+						<StatusLineRows text={footerRows} padding={ctx.statusLine?.padding ?? 0} />
 					)}
 					{/* The always-visible mark of a running extension: no setting hides it, and it is
 				    drawn whatever panel is open, except on the trust screen that precedes any run. */}
@@ -26557,11 +27379,12 @@ function AppBody({
 							canCycleMode
 							sandboxShell={sandboxShell}
 							composerMounted={showComposerSurface}
-							restingHint={ctx.statusLine === undefined}
+							restingHint={ctx.statusLine === undefined && !statusItems?.length}
 							shellCount={showComposerSurface && !childSurfaceOpen ? runningShellCount : 0}
 							monitorCount={showComposerSurface && !childSurfaceOpen ? runningMonitorCount : 0}
 							joinRequests={joinRequestCount}
 							pr={prStatus}
+							warnings={sessionWarnings.length}
 							hyperlinks={hyperlinks}
 							// `←` is offered only where it does something: no workspaces screen to open, and a reply
 							// running (its second press moves into the rows). `↓` always does.
@@ -26722,6 +27545,7 @@ function AppBody({
 						<diffScreen.Screen
 							initial={diffScreen.source}
 							initialSet={diffScreen.set}
+							{...(diffScreen.repositories ? { repositories: diffScreen.repositories } : {})}
 							load={diffScreen.load}
 							rows={terminal.rows}
 							columns={Math.max(10, terminal.columns - SCREEN_MARGIN)}
@@ -26951,6 +27775,7 @@ function withAccountLabel(
 
 function choicePickerSearchable(picker: ChoicePickerState): boolean {
 	return [
+		'keymap',
 		'command',
 		'plugin',
 		'review-branch',

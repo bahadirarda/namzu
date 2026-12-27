@@ -94,6 +94,8 @@ export interface StatusBarProps {
 	readonly monitorCount?: number
 	/** The pull request for the current branch, from `pr-status.ts`. */
 	readonly pr?: PrFooterState
+	/** Warnings waiting in `/warnings`; 0 or omitted hides the count. */
+	readonly warnings?: number
 	/** Whether the terminal understands OSC 8 links; the PR number is plain text without it. */
 	readonly hyperlinks?: boolean
 	/**
@@ -243,6 +245,7 @@ export function StatusBar({
 	canManage = false,
 	shellsSelected = false,
 	tasksOpen,
+	warnings = 0,
 	railHint,
 	notice,
 	onClickItem,
@@ -324,6 +327,7 @@ export function StatusBar({
 		joins: joinRequestPill(joinRequests),
 		shells: shellPill(shellCount),
 		monitors: monitorPill(monitorCount),
+		warnings,
 		agents: runningText(agentCount, workflowCount) ?? (offerAgentsScreen ? AGENTS_OFFER : null),
 		tasks: tasksOpen === undefined ? null : tasksOpen ? HIDE_TASKS_HINT : SHOW_TASKS_HINT,
 		manage:
@@ -434,6 +438,14 @@ export function StatusBar({
 			</Text>,
 		)
 	}
+	if (layout.warnings) {
+		parts.push(
+			<Text key="warnings" color={theme.text.muted}>
+				⚠ <Text color={theme.status.warn}>{layout.warnings.count}</Text>
+				{layout.warnings.tail}
+			</Text>,
+		)
+	}
 	if (railHint) {
 		return (
 			<Box>
@@ -461,6 +473,7 @@ export function StatusBar({
 		['agents', layout.agents],
 		['manage', layout.manage],
 		['tasks', layout.tasks],
+		['warnings', layout.warnings ? `⚠ ${layout.warnings.count}${layout.warnings.tail}` : null],
 	]
 	const spans: Partial<Record<ClickItem, { from: number; width: number }>> = {}
 	let cursor = 0
@@ -563,6 +576,8 @@ export interface StatusLineLayout {
 	readonly agents: string | null
 	readonly manage: string | null
 	readonly tasks: string | null
+	/** `⚠ 1 warning · /warnings to view`: the count is coloured, the tail is not. */
+	readonly warnings: { readonly count: string; readonly tail: string } | null
 	readonly gap: string
 	readonly right:
 		| {
@@ -613,6 +628,7 @@ export function fitStatusLine(input: {
 	/** `ctrl+t to hide tasks` / `ctrl+t to show tasks`; the first hint to go. */
 	readonly tasks?: string | null
 	readonly pr?: { readonly prefix: string | null; readonly label: string } | null
+	readonly warnings?: number
 }): StatusLineLayout {
 	const columns = Math.max(0, input.columns)
 	const source: 'hint' | 'notice' | 'goal' | null = input.hint
@@ -651,6 +667,14 @@ export function fitStatusLine(input: {
 	let manage: string | null = input.manage ?? null
 	let tasks: string | null = input.tasks ?? null
 	let pr = input.pr ?? null
+	const warned = input.warnings ?? 0
+	let warnings =
+		warned > 0
+			? {
+					count: `${warned} ${warned === 1 ? 'warning' : 'warnings'}`,
+					tail: ' · /warnings to view',
+				}
+			: null
 	// Hypermode is named once, on the composer frame's upper rule; the footer never repeats it.
 	let effort: string | null = input.effort ? `effort ${input.effort}` : null
 	let fast: string | null =
@@ -674,12 +698,16 @@ export function fitStatusLine(input: {
 			agents,
 			manage,
 			tasks,
+			warnings ? `⚠ ${warnings.count}${warnings.tail}` : null,
 		].filter((value): value is string => Boolean(value))
 	const left = (): string => parts().join(' · ')
 	const over = (): boolean => left().length > leftBudget
 
 	// A reminder of where `←` leads is not worth the model's column: it goes first.
 	if (over() && agents === AGENTS_OFFER) agents = null
+	// The warning count says less before anything else gives way: its number stays.
+	if (over() && warnings) warnings = { ...warnings, tail: ' · /warnings' }
+	if (over() && warnings) warnings = { count: String(warned), tail: '' }
 	if (over() && rightText === null && modelLabel !== null) {
 		// The model is recoverable from `/status`; nothing on the left is.
 		modelLabel = null
@@ -703,6 +731,7 @@ export function fitStatusLine(input: {
 		monitors = null
 	}
 	if (over()) pr = null
+	if (over()) warnings = null
 	// The quiet reminder is only a reminder: cut in half it reads as "shift…cycle".
 	if (over() && (mode === QUIET_MODE_HINT || mode === QUIET_SANDBOX_HINT)) mode = null
 	// A machine waiting for an Allow is the one thing here that is time-bound: it goes after the rest.
@@ -735,6 +764,7 @@ export function fitStatusLine(input: {
 		agents,
 		manage,
 		tasks,
+		warnings,
 		gap,
 		right:
 			rightText !== null

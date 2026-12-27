@@ -25,7 +25,9 @@ export interface TranscriptScreenProps {
 	/** A dialog is queued behind the screen and appears when it closes. */
 	readonly dialogWaiting: boolean
 	readonly hyperlinks?: boolean
-	/** Back to the composer. */
+	/** Another conversation looked at from the resume list; ctrl+t closes it too. */
+	readonly preview?: boolean
+	/** Back to the composer, or to the list. */
 	readonly onClose: () => void
 }
 
@@ -48,6 +50,7 @@ export function TranscriptScreen({
 	columns,
 	dialogWaiting,
 	hyperlinks = false,
+	preview = false,
 	onClose,
 }: TranscriptScreenProps) {
 	// The whole conversation, unless it is long enough that drawing all of it costs: then the tail,
@@ -77,7 +80,11 @@ export function TranscriptScreen({
 	})
 
 	useInput((input, key) => {
-		if (key.escape || input === 'q' || (key.ctrl && (input === 'o' || input === 'c'))) {
+		if (
+			key.escape ||
+			input === 'q' ||
+			(key.ctrl && (input === 'o' || input === 'c' || (preview && input === 't')))
+		) {
 			onClose()
 			return
 		}
@@ -101,7 +108,12 @@ export function TranscriptScreen({
 		else if (key.end || input === 'G') setOffset(0)
 	})
 
-	const footer = screenFooter({ showAll, dialogWaiting, columns: Math.max(10, columns - 12) })
+	const footer = screenFooter({
+		showAll,
+		dialogWaiting,
+		preview,
+		columns: Math.max(10, columns - 12),
+	})
 	return (
 		<Box flexDirection="column">
 			<Box

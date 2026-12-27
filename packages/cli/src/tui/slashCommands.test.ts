@@ -416,7 +416,7 @@ describe('runSlash', () => {
 		expect(runSlash('/cmd', ctx)).toEqual({
 			kind: 'message',
 			role: 'system',
-			content: 'Unknown command: /cmd. Try /help.',
+			content: 'Unknown command: /cmd. Did you mean /cd? Try /help.',
 		})
 	})
 
@@ -1546,17 +1546,25 @@ describe('commands that became keys or folded into another command', () => {
 		'/agent',
 		'/clear-screen',
 		'/mention',
-		'/pwd',
 		'/provider',
 		'/tools',
 		'/remember',
-		'/title',
 		'/skill',
 		'/debug-config',
 	])('%s is no longer a command', (command) => {
 		const r = runSlash(command, ctx)
 		expect(r).toMatchObject({ kind: 'message' })
 		expect((r as { content: string }).content).toContain('Unknown command')
+	})
+})
+
+describe('commands that exist again under a name once given up', () => {
+	it('/pwd asks for the folder of the conversation', () => {
+		expect(runSlash('/pwd', ctx)).toEqual({ kind: 'pwd' })
+	})
+
+	it('/title opens the list of what the terminal title shows', () => {
+		expect(runSlash('/title', ctx)).toEqual({ kind: 'footer-setup', surface: 'title' })
 	})
 })
 
