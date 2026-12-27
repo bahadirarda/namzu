@@ -1,5 +1,19 @@
 # @namzu/cli
 
+## 72.0.1
+
+### Patch Changes
+
+- b0c481d: Opening a conversation's edit history no longer removes a saved file body that another Namzu working in the same conversation stored while the history was being read.
+- b0c481d: A `[permissions]` deny of a browser tool now holds when more than one settings file has permission rules. Desktop conversations and `namzu exec` decided such a call by the site rules alone, so the page could be opened or pressed although one of the files denied it.
+- b0c481d: Desktop's conversation requests check the folder's trust again after the conversations are opened, so a trust taken back in that moment is not read past.
+- Updated dependencies [b0c481d]
+- Updated dependencies [b0c481d]
+- Updated dependencies [b0c481d]
+- Updated dependencies [b0c481d]
+  - @namzu/sdk@91.0.1
+  - @namzu/browser@3.7.1
+
 ## 72.0.0
 
 ### Major Changes

@@ -1,5 +1,11 @@
 # @namzu/browser
 
+## 3.7.1
+
+### Patch Changes
+
+- b0c481d: A call that was stopped while Namzu's own browser was starting in place of the Browser pane no longer opens its page there afterwards.
+
 ## 3.7.0
 
 ### Minor Changes
