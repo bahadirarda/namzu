@@ -548,3 +548,20 @@ export async function showProvider(page, name) {
 	await openModelMore(page);
 	await page.getByRole("radio", { name, exact: typeof name === "string" }).click();
 }
+
+/**
+ * The project's panel docks beside the conversation or floats over it, by the width. The app reads the new
+ * width after the window has it and then moves the conversation's column to what the panel leaves, so in
+ * between the column is narrower than it ever rests at. The layout is measured once it is there.
+ */
+export async function rested(w, panel) {
+	await expect(w.page.locator(".pane-session")).toHaveAttribute("data-mode", panel, { timeout: 60_000 });
+	await w.page.evaluate(() =>
+		Promise.all(
+			document
+				.getAnimations()
+				.filter((a) => a.effect?.getComputedTiming().iterations !== Infinity)
+				.map((a) => a.finished.catch(() => {})),
+		),
+	);
+}

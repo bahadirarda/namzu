@@ -12,7 +12,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { test } from "node:test";
-import { createWorld, dispose, expect, launch, openProject, send } from "./harness.mjs";
+import { createWorld, dispose, expect, launch, openProject, rested, send } from "./harness.mjs";
 
 const T = 120000;
 const SHOTS = process.env.NAMZU_E2E_SHOTS;
@@ -96,23 +96,6 @@ async function size(w, width, height) {
 		[width, height],
 	);
 	await w.page.waitForFunction(([x]) => Math.abs(window.innerWidth - x) < 2, [width]);
-}
-
-/**
- * The project's panel docks beside the conversation or floats over it, by the width. The app reads the new
- * width after the window has it and then moves the conversation's column to what the panel leaves, so in
- * between the column is narrower than it ever rests at. The layout is measured once it is there.
- */
-async function rested(w, panel) {
-	await expect(w.page.locator(".pane-session")).toHaveAttribute("data-mode", panel, { timeout: T });
-	await w.page.evaluate(() =>
-		Promise.all(
-			document
-				.getAnimations()
-				.filter((a) => a.effect?.getComputedTiming().iterations !== Infinity)
-				.map((a) => a.finished.catch(() => {})),
-		),
-	);
 }
 
 /** The layout audit: inside the window, nothing sideways, buttons inside the card, the box not covered. */

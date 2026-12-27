@@ -13,7 +13,7 @@ import { connect } from "node:net";
 import { totalmem } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { createWorld, dispose, expect, launch, openProject, send } from "./harness.mjs";
+import { createWorld, dispose, expect, launch, openProject, rested, send } from "./harness.mjs";
 
 const SHOTS = process.env.SETUP_SHOTS;
 const OLLAMA_PORT = 11434;
@@ -100,11 +100,12 @@ async function overflowing(page, selector) {
 /** The picture at 1280 and 640 wide, dark and light, with the layout checked at every size. */
 async function shots(world, name, selector) {
 	const { page } = world;
-	for (const [width, height] of [
-		[1280, 820],
-		[640, 720],
+	for (const [width, height, panel] of [
+		[1280, 820, "dock"],
+		[640, 720, "card"],
 	]) {
 		await resize(world, width, height);
+		await rested(world, panel);
 		for (const mode of ["dark", "light"]) {
 			await theme(world, mode);
 			assert.deepEqual(await overflowing(page, selector), [], `${name} at ${width} (${mode}) overflows`);
