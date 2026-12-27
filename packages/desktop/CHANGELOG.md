@@ -1,5 +1,74 @@
 # @namzu/desktop
 
+## 0.8.111
+
+### Patch Changes
+
+- 9a6a41d: In the desktop app you can ask in a conversation to list, rename, pin, archive or unarchive your conversations, or to open a file, the changes or a terminal beside it. These are the same actions the menus have and nothing is deleted. Archiving, bringing one back, pinning or unpinning another conversation and replacing a title you chose are asked about first, as your permission mode says; a title you did not choose is replaced without asking, in this conversation or another; the conversation you are in is archived only after its reply ends.
+- 9a6a41d: In the desktop app, when the agent notices a task outside what you asked for, it can offer it instead of doing it: a card at the top right of the conversation with one press to start it in a new conversation (in a worktree where the project allows it), do it here, or dismiss it. The current reply is not interrupted and nothing starts by itself. The SDK adds the `task_suggestion` and `task_withdrawn` kinds to `ToolFacts`.
+- 9a6a41d: A command that asks for a password can now get one. When SSH, Git over HTTPS or `sudo` run by the agent asks for a passphrase or a password, you get a box that hides what you type, in the terminal and in the desktop app. What you type goes to that program and nowhere else: not to the model, the conversation, a log or the clipboard. Only those programs can ask, your own `SSH_ASKPASS` or `SUDO_ASKPASS` is kept, and runs with nobody to answer fail at once as before. Not available on Windows.
+- 9a6a41d: On GPT-6 models, the agent can now ask you a question and keep working instead of waiting for you. The question stays above the message box until you answer or skip it (in the terminal it is one line you open with shift+left, and it stays only while Namzu is open), and your answer arrives as your next message, including while the reply is still running. Other models are not offered this, and runs with nobody to answer are told so.
+
+  The SDK adds `buildAskUserQuestionAsyncTool`, `ASK_USER_QUESTION_ASYNC_TOOL_NAME` and an `async_questions` kind to `ToolFacts`.
+
+- 9a6a41d: The Projects heading in the sidebar has a menu that collapses every project at once, or expands them
+  all when none is open.
+- 9a6a41d: Plugins: every connector row says where it stands (Connected, Not connected, Needs sign-in, Failed and so on), and one that needs a sign-in has a Connect button on the row. Once it is connected, the keyboard focus stays on the row. A failed connector's row no longer writes out the reason: it is shown when you point at "Failed" and on the connector's page. The Add menu now offers what belongs to the chosen tab; All still offers everything. The "From your marketplaces" section is no longer drawn when it has nothing to show; to add the first marketplace, use the + or "..." menu.
+- 9a6a41d: In the Browser pane you can draw on a page: the pencil button (or Cmd/Ctrl+Shift+X) takes a picture of the page to mark with the same tools as an attached picture, and adds it to your message, with or without marks. The page itself is not changed.
+- 9a6a41d: Renaming a project whose folder is in use now shows the new name in the sidebar at once. The folder
+  still keeps its old name, as the message says.
+- 9a6a41d: In the Browser pane you can select an element on a page and send it: the new button beside the address (or Cmd/Ctrl+Shift+S) highlights what is under the pointer, and a click adds a picture of the element and its details to your message. Hold Shift to pick more than one; Escape stops. The page gets no click and cannot see the selection. What was read from the page is marked for the model as data from the web, and what a password field holds is never read or pictured.
+- 9a6a41d: When Namzu works on a page you can see where: an arrow moves to the place, a ring marks a click and a short word says what is happening. It does not appear in the pictures Namzu takes of the page. A click is now sent after the arrow arrives, a fraction of a second later than before.
+- 9a6a41d: The head of the sidebar has more room. The word Namzu moves out of the button row to a row of its own
+  above "New conversation", and no row moves when the sidebar is hidden, peeked and shown again. On a
+  Mac, back and forward stand at the right end of the open sidebar and join the sidebar button when it
+  is closed, and the traffic lights start on the same column as the word and the row icons. The three
+  buttons are round and brighten under the pointer. Their tooltips start at the button and show the keys
+  as the menus do (⌘B on a Mac). An arrow with nowhere to go no longer reacts, pointing at the sidebar
+  button of a closed sidebar brings it out without a tooltip over it, and it stays out while the pointer
+  is in the title bar above it. In a narrow window the sidebar's close button stands at the right end of
+  the word's row. Elsewhere in the app, a disabled button no longer shrinks when pressed, and a tooltip
+  that replaces a system one appears in place instead of flying in from the window's corner.
+- 9a6a41d: New project now opens as a small dialog over what you are doing, with the name and icon, the goal, one box for folders, Cancel and Create project. The picture and the long explanation are gone. Escape and Cancel close it; a click outside leaves it open. "Choose another folder" in the trust question now gives the dialog the other folder; before, the dialog was dropped and the folder was opened as a project of its own.
+- 9a6a41d: Settings, Models: each provider row now shows one state word (Connected, Not connected, Key not accepted and so on) and one control. A provider that is not set up has Connect; a set-up one has a "..." menu with sign in again, check again, replace or remove the key and sign out. A connected provider is checked by itself when the page opens, and only a problem is said. A row that says "Key not accepted" is checked again when its key is replaced in another window. A service has the same name here as on the first-run page. After a sign-in is cancelled, the keyboard focus stays on the row.
+
+  While a sign-in waits, the countdown is gone and the long web address is a copy button. The first-run page no longer has an Extras section: the icon badge and computer use are switched on in Settings, where they already were. The text under "Bring in your projects" is one sentence.
+
+- 9a6a41d: Plugins page: "Finish the active work before changing plugins." now goes away by itself when the reply or the background work ends, and the switches work without reopening the page.
+- 9a6a41d: Projects page: pinned projects come first under a "Pinned" heading, and pinning moved from a button on every card into the card's "..." menu. An empty page shows only the sentence and "New project"; the project count is gone. In the search box, Down Arrow goes to the first result and Escape comes back.
+- 9a6a41d: A waiting update can be told to go now. When the only things in the way are a reply, background work or a thread at work, the notice (in the sidebar and in Settings) says what "Restart now" stops, and the button ends it and restarts. It stops only what was named when you pressed it: anything new holds the restart again. It is not offered while something holds words or choices of yours: a permission request, typed text, unsaved edits, a terminal you used, a commit, a sign-in, a recording.
+
+  The notice after a failed update is shorter: its two buttons ("Close and update", "Restart") stand in one row and it no longer prints process numbers.
+
+  A running workflow now holds a restart as other background work does. Before, it left the count of background work unreadable, so a restart did not wait for it.
+
+- 9a6a41d: Scheduled tasks: the list is grouped into Active, Paused and Completed, and a task that waits for you to confirm it stands under Paused (also in the "Paused" filter). Edit and Delete moved into each task's "..." menu, a task names its project (or its folder's name, with the whole path on hover), and the project, status and sort choices are one button. On a task's page the newest run is the first line of History instead of a section of its own.
+- 9a6a41d: Search opens with the conversations that wait for you, then the running ones, and marks each result
+  as its sidebar row is marked. Renaming happens in the sidebar row (also by double-click or F2), with
+  Enter to save and Escape to restore. New keys: Changes (Cmd+Shift+D), Close pane (Cmd+\), and on a
+  Mac Cmd+J for the terminal (Cmd+' still works). The View menu gained Search and a show or hide row
+  for each panel.
+- 9a6a41d: Pinned conversations and projects in the sidebar can be put in your own order: drag a row, press
+  Alt+Shift with the up or down arrow, or use "Move up" and "Move down" in its menu. The order is kept
+  across restarts. A project's menu offers "Reset order", and choosing Name under "Sort by" does the same
+  for projects.
+- 9a6a41d: You can make your own sidebar sections and move conversations and projects into them, from "Move to
+  section" in their menu or by dragging. Sections can be renamed, reordered, folded and deleted;
+  deleting one keeps what was in it. Moving a pinned conversation into a section unpins it. They are
+  kept across restarts.
+- 9a6a41d: A conversation's sidebar row now shows how its pull request stands: open, draft, approved, changes
+  requested, merge conflicts, failed checks, merged or closed. A reply that runs `gh pr create` (or
+  another command that changes a pull request) in the app links the conversation to it, as the terminal
+  already did. It needs `gh` installed and signed in; without that the row shows nothing. The engine
+  host gains the `namzu/pull-requests/status` method and the `namzu/conversations/pull-request`
+  notification.
+- 9a6a41d: The tray menu and, on a Mac, the Dock menu now list conversations that need your input, are running,
+  are unread, are pinned or are recent, with the rest under "More". Choosing one opens it, also when no
+  window is open.
+- Updated dependencies [9a6a41d]
+- Updated dependencies [9a6a41d]
+  - @namzu/sdk@92.1.0
+
 ## 0.8.110
 
 ### Patch Changes

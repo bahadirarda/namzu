@@ -1,5 +1,59 @@
 # @namzu/cli
 
+## 74.0.0
+
+### Major Changes
+
+- 9a6a41d: In the reasoning-effort list (`/effort`), Enter now saves the picked level as your default (the `effort` key of your user config; `default` removes it). It used to hold the level to the running conversation only. Press `s` instead to keep the old behaviour. `/effort <level>` still changes this conversation only, and a Pal conversation and the list that follows an `s` model pick save nothing. A new conversation (`/new`, `/clear`) goes back from an `s` pick to what it stood in for.
+
+  In the model picker (`/model`), Enter still saves the model as your default and now says so; the new `s` key uses the highlighted model in this conversation only. Because `s` is a key there, start a search for a name beginning with `s` with `/`.
+
+- 9a6a41d: The terminal app now holds a notification back while your terminal says it has focus, so you are only notified when you are looking elsewhere. A terminal that does not report focus is notified as before, and hooks and the sound are unchanged. To be notified every time, set `tui.notifyWhen: always` (also the "When to notify" row under Notifications in `/config`).
+- 9a6a41d: `tui.notificationMethod` has a new value, `auto`, and it is now the default. It sends Kitty and Ghostty their own notifications, iTerm2, Warp and WezTerm an OSC 9 notice, and rings the bell in a terminal that shows no notices. Inside tmux the notice is wrapped so tmux can pass it on (with its `allow-passthrough` option). The default used to be `osc9`: set `tui.notificationMethod: osc9` to keep it.
+- 9a6a41d: The `/add dir` question has a new answer, "Yes, and remember for this project". It saves the folder in the project's `.namzu/settings.local.json`, so later conversations in the project can reach it without asking. That widens what the file tools can reach beyond the conversation you asked in. `/permissions dirs` is now a list: Enter on an added folder removes it, after a question, from the running conversation and from that file.
+
+  Changed default: folders listed in `.namzu/settings.local.json` under `additionalDirectories` now add to the folders from your other config files and from a selected profile, instead of replacing them. If you listed folders there to narrow what a project file or your own file grants, remove the unwanted folder from the file that lists it, or set the local list to `[]`, which still replaces the others; a folder is not remembered into an empty list.
+
+- 9a6a41d: In the full-screen view, a right click with nothing selected now pastes the clipboard into the message box on Windows, WSL and Linux. It stays out over SSH, in the VS Code terminal and where mouse clicks are off (`tui.mouse`). The new setting is `tui.rightClickPaste: auto | on | off` (the "Right-click paste" row under Input in `/config`): set it to `off` to keep the old behaviour, or `on` to have it on a Mac too.
+
+### Minor Changes
+
+- 9a6a41d: In the desktop app you can ask in a conversation to list, rename, pin, archive or unarchive your conversations, or to open a file, the changes or a terminal beside it. These are the same actions the menus have and nothing is deleted. Archiving, bringing one back, pinning or unpinning another conversation and replacing a title you chose are asked about first, as your permission mode says; a title you did not choose is replaced without asking, in this conversation or another; the conversation you are in is archived only after its reply ends.
+- 9a6a41d: In the desktop app, when the agent notices a task outside what you asked for, it can offer it instead of doing it: a card at the top right of the conversation with one press to start it in a new conversation (in a worktree where the project allows it), do it here, or dismiss it. The current reply is not interrupted and nothing starts by itself. The SDK adds the `task_suggestion` and `task_withdrawn` kinds to `ToolFacts`.
+- 9a6a41d: A command that asks for a password can now get one. When SSH, Git over HTTPS or `sudo` run by the agent asks for a passphrase or a password, you get a box that hides what you type, in the terminal and in the desktop app. What you type goes to that program and nowhere else: not to the model, the conversation, a log or the clipboard. Only those programs can ask, your own `SSH_ASKPASS` or `SUDO_ASKPASS` is kept, and runs with nobody to answer fail at once as before. Not available on Windows.
+- 9a6a41d: On GPT-6 models, the agent can now ask you a question and keep working instead of waiting for you. The question stays above the message box until you answer or skip it (in the terminal it is one line you open with shift+left, and it stays only while Namzu is open), and your answer arrives as your next message, including while the reply is still running. Other models are not offered this, and runs with nobody to answer are told so.
+
+  The SDK adds `buildAskUserQuestionAsyncTool`, `ASK_USER_QUESTION_ASYNC_TOOL_NAME` and an `async_questions` kind to `ToolFacts`.
+
+- 9a6a41d: `/config` (and `/settings`) is now a settings screen with tabs Look, Notifications, Input and Conversation. Each row shows the setting's value; Enter or Space changes it where it stands, the screen stays, and the change reaches the running terminal where it can. `←`/`→` or Tab moves between tabs, `/` searches every tab, and Esc leaves the search and then the screen. A row another place overrules shows the value in force and says who set it.
+
+  What changes from the earlier list: typing no longer filters straight away (press `/` first), number keys no longer pick a row, and every row it had is still there under its tab (Composer triggers is now Trigger words, Session recap is Recap when you return).
+
+- 9a6a41d: `/memory` now opens with two switches (use saved memory, generate memory from conversations) and then your instruction and memory files, which open in `VISUAL` or `EDITOR` and are created if missing. The stored memories follow, and the rows that delete them moved from the top of the list to the bottom. With nothing stored, `/memory` opens this screen instead of printing the report; `/memory show` still prints it. A switch changed here or with `/config` applies from the next conversation that starts, without restarting; the one you are in keeps what it started with.
+- 9a6a41d: `/permissions rules` (and "View rules" in `/permissions`) now opens a searchable list of every rule with its effect and file. Enter on a rule asks before deleting it, from your user settings or this project's files as well as the local one, and the first row adds a rule and asks which of the three files keeps it. Administrator rules are listed and say why they cannot be changed. A change holds for later calls in the running conversation. Adding a rule never replaces a stricter one of the same name, and a `permissions` table written with YAML anchors is edited by hand. The list replaces the printed text; `/permissions rules allow|ask|deny` still prints one group.
+- 9a6a41d: A conversation's sidebar row now shows how its pull request stands: open, draft, approved, changes
+  requested, merge conflicts, failed checks, merged or closed. A reply that runs `gh pr create` (or
+  another command that changes a pull request) in the app links the conversation to it, as the terminal
+  already did. It needs `gh` installed and signed in; without that the row shows nothing. The engine
+  host gains the `namzu/pull-requests/status` method and the `namzu/conversations/pull-request`
+  notification.
+- 9a6a41d: In `/hooks`, a folder hook that waits for your approval now shows its whole command, and `t` opens its review: `y` runs it, `x` turns it off, `n` or Esc leaves it waiting. You no longer need another terminal for `namzu hooks` to approve one.
+- 9a6a41d: You can stop Namzu from going on by itself after a usage limit: turn off "Go on after a limit" under Conversation in `/config` (`tui.continueAtUsageLimit: false`). The reply then stays paused and Enter continues it. Threads waiting on a limit wait for Continue as well. It is on by default.
+- 9a6a41d: `/copy` can stop asking which part to copy: the picker's last row, "Always copy the whole reply", saves `tui.copyFullResponse` and copies the whole reply. With the setting on, `/copy` and `/copy <n>` copy the whole reply at once. It is off by default and can be turned off again in `/config`.
+- 9a6a41d: `/config` has a "Try a notification" row under Notifications. It sends a test notification five seconds later with your notification method, so you can switch away and see whether it reaches you, and says whether it was sent. It is sent even while the terminal has focus.
+- 9a6a41d: `/status` has a new `Account` row under `Provider` that says which sign-in or saved account the conversation runs under, with the plan when it has been read. A plain API key has no row.
+
+### Patch Changes
+
+- 9a6a41d: A project's settings files (`namzu.config.json`, `.namzu/settings.json`, `.namzu/settings.local.json`) may not set some keys, such as the model, the effort or fast mode, and Namzu used to drop them without a word. It now says at start which keys each file held that were ignored and where to set them, and `/config sources` lists the same lines.
+- 9a6a41d: `/config <setting> <value>` and `namzu config set` now end with the reason a saved value is not the one in force: an environment variable (by name), a project file, the profile in use or your administrator. `NAMZU_EFFORT_LEVEL` is named for the reasoning-effort setting too, and a setting that a project file holds but Namzu never reads from a project is no longer reported as decided by the project.
+- 9a6a41d: Searching in `/config` also finds a setting by the name `namzu config list` gives it and by its key, such as `tui.spinnerTips`.
+- 9a6a41d: A workflow that was running when the app closed now says after the restart that it was stopped, and offers Continue, also when its journal got its last line before the process exited. Before, such a run was listed as a plain "Stopped" with no way to continue it from the app.
+- 9a6a41d: On Windows and WSL, text read from the clipboard no longer gains a line break that was never copied.
+- Updated dependencies [9a6a41d]
+- Updated dependencies [9a6a41d]
+  - @namzu/sdk@92.1.0
+
 ## 73.0.0
 
 ### Major Changes
