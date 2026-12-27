@@ -177,8 +177,22 @@ function measureHome(
 	for (const node of [root, dock, box, row, options]) observer.observe(node)
 	// A name wrapping onto a second line can move the field in a short pane.
 	if (heading) observer.observe(heading)
+	// A bar above the stage that comes, goes or changes its words moves this whole surface at once. The
+	// sizes above report it only after the frame's callbacks, and a menu that places itself in between
+	// reads the field where it will never be drawn. A change to the page is reported in the same turn.
+	const bars = new MutationObserver((changes) => {
+		// What a side pane draws is its own affair: a terminal or a page can change many times a second.
+		const above = ({ target }: MutationRecord) =>
+			!root.contains(target) &&
+			!(target instanceof Element ? target : target.parentElement)?.closest('.pane-tile')
+		if (changes.some(above)) measure()
+	})
+	if (pane) bars.observe(pane, { childList: true, characterData: true, subtree: true })
 	measure()
-	return () => observer.disconnect()
+	return () => {
+		observer.disconnect()
+		bars.disconnect()
+	}
 }
 
 function fadingCopy(node: HTMLElement) {

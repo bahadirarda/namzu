@@ -807,6 +807,8 @@ export function App({
 	const paneRoot = useRef<HTMLElement>(null)
 	const context = useRef({ group, focused, frozen })
 	context.current = { group, focused, frozen }
+	const windowFrozen = useRef(externalFrozen)
+	windowFrozen.current = externalFrozen
 	const createdSessions = useRef(new Set<string>())
 	for (const id of group.tabs) createdSessions.current.delete(id)
 	const operations = useRef(new Set<Promise<unknown>>())
@@ -6832,6 +6834,9 @@ export function App({
 					writePresentation.current()
 				},
 				resume: () => {
+					// Said at once, as the hold is: what waited for a replaced tab to close runs before the
+					// next draw, and would still find the pane held.
+					context.current.frozen = windowFrozen.current
 					setLocalFrozen(false)
 				},
 				show: (view) => showInPaneRef.current(view),
@@ -11831,7 +11836,11 @@ export function App({
 
 	useEffect(() => {
 		const onKey = (event: KeyboardEvent) => {
-			if (!context.current.focused || context.current.frozen || !commandKeyAllowed(event)) return
+			if (!context.current.focused || !commandKeyAllowed(event)) return
+			// Closing the tab another conversation replaced holds the pane still, with that conversation
+			// already on screen.
+			const closing = context.current.frozen
+			if (closing && !replaceHold.current.held()) return
 			if (event.defaultPrevented || forwardedEscape(event)) return
 			// The dialog owns the keyboard while it is open: nothing behind it reacts.
 			if (settingsOpenRef.current) return
@@ -11843,6 +11852,19 @@ export function App({
 			const pressed = (id: CommandId) =>
 				(acceptsWindowChord || commandShortcuts?.[id] === undefined) &&
 				commandPressed(id, event, macPlatform, commandShortcuts)
+			// Meanwhile only a step to another tab or conversation is taken, and runTabChord keeps it
+			// until the pane has settled.
+			if (closing) {
+				if (commandOpen || creatingPal || editingPal || shortcutsOpen) return
+				const chord = tabChord(event, { mac: macPlatform, overrides: commandShortcuts })
+				const step =
+					chord?.kind === 'next' ||
+					chord?.kind === 'previous' ||
+					chord?.kind === 'select' ||
+					chord?.kind === 'conversation'
+				if (step && acceptsWindowChord && runTabChordRef.current(chord)) event.preventDefault()
+				return
+			}
 			if (pressed('command-palette')) {
 				event.preventDefault()
 				setShortcutsOpen(false)

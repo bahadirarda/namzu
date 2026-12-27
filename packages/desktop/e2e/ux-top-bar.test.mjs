@@ -4,6 +4,7 @@
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test e2e/ux-top-bar.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { createWorld, dispose, expect, launch, openProjectHome, send } from "./harness.mjs";
 
 const T = 60000;
@@ -114,6 +115,39 @@ test("hidden by default: one 36 px bar, sidebar and chords still move between co
 		await w.page.keyboard.type("conversation tabs");
 		await expect(w.page.locator(".command-palette-popup .command-palette-label", { hasText: "Show conversation tabs" })).toBeVisible({ timeout: T });
 		await w.page.keyboard.press("Escape");
+		failed = false;
+	} finally {
+		await dispose(w, { failed });
+	}
+});
+
+test("a chord pressed while the replaced conversation's tab is still closing is acted on once it has", { timeout: 280000 }, async () => {
+	const mainPreload = fileURLToPath(new URL("./hold-tab-close.cjs", import.meta.url));
+	const w = await createWorld({ rules, tabs: "hidden", mainPreload });
+	let failed = true;
+	try {
+		await launch(w);
+		await openProjectHome(w);
+		await converse(w, ONE);
+		await w.page.getByRole("button", { name: "New conversation" }).first().click();
+		await expect(w.page.getByText("First answer.")).toHaveCount(0, { timeout: T });
+		await converse(w, TWO);
+		const terminal = bar(w).getByRole("button", { name: "Terminal", exact: true });
+		await rowFor(w, "first thing").click();
+		await expect(frontTitle(w)).toContainText("Explain the first thing");
+		await expect(terminal).toBeEnabled({ timeout: T });
+
+		await w.app.evaluate(() => globalThis.__holdNextClose());
+		await w.page.keyboard.press("ControlOrMeta+1");
+		await w.app.evaluate(() => globalThis.__closeArrived);
+		// The second conversation is on screen and the pane is still held: its buttons say so.
+		await expect(frontTitle(w)).toContainText("Explain the second thing");
+		await expect(w.page.getByText("Second answer.", { exact: true })).toBeVisible({ timeout: T });
+		await expect(terminal).toBeDisabled();
+		await w.page.keyboard.press("ControlOrMeta+2");
+		await w.app.evaluate(() => globalThis.__releaseClose());
+		await expect(frontTitle(w)).toContainText("Explain the first thing");
+		await expect(w.page.getByText("First answer.", { exact: true })).toBeVisible({ timeout: T });
 		failed = false;
 	} finally {
 		await dispose(w, { failed });
