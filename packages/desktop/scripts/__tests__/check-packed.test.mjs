@@ -145,6 +145,28 @@ test('the engine accepts missing guarded binding fallbacks and still rejects a r
 	assert.match(checkPackedResources(resources).failures.join('\n'), /The engine cannot load: the package "@bindings\/fallback"/)
 })
 
+test('a binary needs its build for the packed system, and no build for another machine', () => {
+	const resources = scratch()
+	writeAsar(resources, complete, { unpacked: UNPACKED })
+	const cli = join(resources, 'cli')
+	const builds = ['darwin-arm64', 'darwin-x64', 'linux-x64', 'linuxmusl-x64', 'win32-arm64', 'win32-x64', 'freebsd-wasm32']
+	const cases = builds.map((name) => `\t\tcase '${name}':\n\t\t\tbinding = require('@pictures/lib-${name}/lib.node')\n\t\t\tbreak\n`)
+	put(cli, {
+		'dist/bin.js': "import('pictures')\n",
+		'node_modules/pictures/package.json': pkg('pictures', { main: 'index.js' }),
+		'node_modules/pictures/index.js': `try {\n\tswitch (machine) {\n${cases.join('')}\t}\n} catch (error) {\n\terrors.push(error)\n}\n`,
+		'node_modules/@pictures/lib-win32-x64/package.json': pkg('@pictures/lib-win32-x64'),
+		'node_modules/@pictures/lib-win32-x64/lib.node': '',
+	})
+	assert.deepEqual(checkPackedResources(resources, { platform: 'win32' }).failures, [])
+	// The same folder packed for a system whose build it does not carry.
+	const onLinux = checkPackedResources(resources, { platform: 'linux' }).failures.join('\n')
+	assert.match(onLinux, /The engine cannot load: the package "@pictures\/lib-linuxmusl-x64" is not packed/)
+	// An import that runs at once is no choice between machines.
+	put(cli, { 'node_modules/pictures/index.js': "import '@pictures/lib-linux-x64'\n" })
+	assert.match(checkPackedResources(resources, { platform: 'win32' }).failures.join('\n'), /"@pictures\/lib-linux-x64" is not packed/)
+})
+
 test('a native file that needs a Visual C++ runtime DLL which is not beside it is reported', () => {
 	const root = scratch()
 	put(root, {
