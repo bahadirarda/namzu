@@ -47,6 +47,13 @@ import {
 	nextQueuedHintEpisode,
 } from './composer-hints.js'
 import { type DraftSnapshot, createUndoStack } from './composer-undo.js'
+import {
+	closeEmojiName,
+	emojiNames,
+	emojiWord,
+	loadEmojiNames,
+	matchEmoji,
+} from './emoji-completion.js'
 import { fitHints } from './key-hints.js'
 import {
 	type KeyEvent,
@@ -86,6 +93,7 @@ import {
 	snapOutOfChip,
 	widenOverChips,
 } from './paste-chips.js'
+import { ComposerPictures } from './pictures/ComposerPictures.js'
 import { explainFailure } from './plain-failure.js'
 import { type PendingPaste, createPendingPaste, useClipboardPaste } from './right-click-paste.js'
 import { SHELL_BUSY_NOTICE, proseHistoryLine, shellEscapeCommand } from './shell-escape.js'
@@ -198,6 +206,10 @@ export interface ComposerProps {
 	readonly pendingPaste?: PendingPaste
 	/** A bounded text editor for a child conversation, without host commands or image attachments. */
 	readonly plainText?: boolean
+	/** The terminal draws pictures: attached ones are previewed above the box. */
+	readonly pictures?: boolean
+	/** `tui.emojiCompletion`: offer emoji for `:word` and replace a whole `:name:`. */
+	readonly emoji?: boolean
 	readonly placeholder?: string
 	/** In place of the `❯` mark: who the line is written to (a teammate's `@name`, in its colour). */
 	readonly badge?: { readonly text: string; readonly color: string }
@@ -856,6 +868,8 @@ export function Composer({
 	clipboardPasteRef,
 	pendingPaste,
 	plainText = false,
+	pictures = false,
+	emoji = true,
 	mayReadImage,
 	placeholder = 'Type a message… (/help for commands)',
 	badge,
@@ -1319,10 +1333,36 @@ export function Composer({
 	useEffect(() => {
 		if (pathMenuGone) setPathMenuAt(null)
 	}, [pathMenuGone, setPathMenuAt])
+	/** The `:word` at the cursor, when the person typed it: a recalled or pasted one is left as it is. */
+	const typedEmojiWord = (text: string, at: number) => {
+		const word = emojiWord(text, at)
+		return word && !spansRef.current.some(([from, to]) => from < word.end && word.start < to)
+			? word
+			: null
+	}
+	const colonWord = emoji && !shellMode ? typedEmojiWord(value, cursor) : null
+	const [names, setNames] = useState(emojiNames)
+	// Read on the first `:` word, so a session that types none never loads them.
+	const wantsNames = colonWord !== null && names === undefined
+	useEffect(() => {
+		if (wantsNames) void loadEmojiNames().then(setNames)
+	}, [wantsNames])
+	const emojiSuggestions =
+		colonWord && names && !menuClosed ? matchEmoji(colonWord.query, names) : []
 	const suggestionKind =
-		commandSuggestions.length > 0 ? 'command' : fileSuggestions.length > 0 ? 'file' : null
+		commandSuggestions.length > 0
+			? 'command'
+			: fileSuggestions.length > 0
+				? 'file'
+				: emojiSuggestions.length > 0
+					? 'emoji'
+					: null
 	const suggestionCount =
-		suggestionKind === 'command' ? commandSuggestions.length : fileSuggestions.length
+		suggestionKind === 'command'
+			? commandSuggestions.length
+			: suggestionKind === 'emoji'
+				? emojiSuggestions.length
+				: fileSuggestions.length
 	const suggestionWindow = suggestionWindowSize(terminal.rows)
 	const selIdx = Math.min(selected, Math.max(0, suggestionCount - 1))
 	const suggestionStart = Math.min(
@@ -2304,16 +2344,27 @@ export function Composer({
 					: livePathWord && livePathWord.start === pathMenuAtRef.current
 						? pathRows(livePathWord)
 						: []
+			const liveColonWord =
+				emoji && !shellRef.current ? typedEmojiWord(valueRef.current, cursorRef.current) : null
+			const liveNames = emojiNames()
+			const liveEmojiSuggestions =
+				liveColonWord && liveNames && !liveMenuClosed
+					? matchEmoji(liveColonWord.query, liveNames)
+					: []
 			const liveSuggestionKind =
 				liveCommandSuggestions.length > 0
 					? 'command'
 					: liveFileSuggestions.length > 0
 						? 'file'
-						: null
+						: liveEmojiSuggestions.length > 0
+							? 'emoji'
+							: null
 			const liveSuggestionCount =
 				liveSuggestionKind === 'command'
 					? liveCommandSuggestions.length
-					: liveFileSuggestions.length
+					: liveSuggestionKind === 'emoji'
+						? liveEmojiSuggestions.length
+						: liveFileSuggestions.length
 			const hasLiveSuggestions = liveSuggestionKind !== null
 			const liveSelection = Math.min(selectedRef.current, Math.max(0, liveSuggestionCount - 1))
 			const writeWord = (word: PathWord, text: string) =>
@@ -2401,6 +2452,18 @@ export function Composer({
 							replacement +
 							valueRef.current.slice(end),
 						liveMention.start + replacement.length,
+						'completion',
+					)
+					setSelectedIndex(0)
+					return true
+				}
+				if (liveSuggestionKind === 'emoji' && liveColonWord) {
+					const picked = liveEmojiSuggestions[liveSelection]
+					if (!picked) return false
+					const { start, end } = liveColonWord
+					editBuffer(
+						valueRef.current.slice(0, start) + picked.emoji + valueRef.current.slice(end),
+						start + picked.emoji.length,
 						'completion',
 					)
 					setSelectedIndex(0)
@@ -2718,7 +2781,13 @@ export function Composer({
 				submit('submit')
 				return
 			}
-			if (argumentTab && liveSuggestionKind !== 'file' && completeSlashArgument(key.shift)) return
+			if (
+				argumentTab &&
+				liveSuggestionKind !== 'file' &&
+				liveSuggestionKind !== 'emoji' &&
+				completeSlashArgument(key.shift)
+			)
+				return
 			if (isAction('chat:cycleMode', input, key)) {
 				// Shift+Tab cycles the permission mode. Before the plain-Tab
 				// branch below, which would otherwise queue the draft.
@@ -3145,6 +3214,17 @@ export function Composer({
 				position + input.length,
 				graphemes > 1 ? 'burst' : 'typed',
 			)
+			// The closing colon of a whole name puts the emoji there; undo brings the text back.
+			const closing = emoji && !shellRef.current && input === ':' ? emojiNames() : undefined
+			const before = valueRef.current.slice(0, position)
+			const closed =
+				closing && typedEmojiWord(before, position) && closeEmojiName(before, position, closing)
+			if (closed)
+				editBuffer(
+					closed.value + valueRef.current.slice(position + input.length),
+					closed.cursor,
+					'completion',
+				)
 		}),
 		// A text prompt hides the composer without disabling it. Keep this
 		// listener attached across that transition: Ink installs it in an
@@ -3258,6 +3338,18 @@ export function Composer({
 	const promptGlyph = disabled && !shown ? '…' : shellGlyph ? '!' : '❯'
 	// Shell mode clears the placeholder: the `!` and the green rules already say what the line is.
 	const showPlaceholder = (!disabled || shown) && value.length === 0 && !shellMode
+	// In the order their chips stand; gone while a list is open over the box.
+	const previewed =
+		pictures &&
+		!disabled &&
+		attachments.length > 0 &&
+		suggestionKind === null &&
+		visibleArguments === null &&
+		historySearch === null
+			? [...attachments].sort(
+					(a, b) => value.indexOf(chipFor(a, idFor(a))) - value.indexOf(chipFor(b, idFor(b))),
+				)
+			: null
 	const historySearchQuery = historySearch
 		? composerDisplayValue(historySearch.query, historySearch.query.length)
 		: null
@@ -3287,6 +3379,14 @@ export function Composer({
 					>
 						{triggerRow}
 					</Text>
+				</Box>
+			) : null}
+			{previewed ? (
+				<Box paddingLeft={2} flexDirection="column">
+					<ComposerPictures
+						attachments={previewed}
+						columns={Math.max(1, (terminal.columns ?? 80) - 4)}
+					/>
 				</Box>
 			) : null}
 			<Box>
@@ -3411,6 +3511,36 @@ export function Composer({
 								{ text: 'PgUp/PgDn jump', short: 'PgUp/PgDn', rank: 1 },
 								{ text: 'enter run', rank: 5 },
 								{ text: 'tab complete', rank: 3 },
+							],
+							menuTextWidth,
+						)}
+					</Text>
+				</Box>
+			) : suggestionKind === 'emoji' ? (
+				<Box flexDirection="column" paddingTop={1} width="100%">
+					{emojiSuggestions
+						.slice(suggestionStart, suggestionStart + suggestionWindow)
+						.map((row, i) => {
+							const marked = suggestionStart + i === selIdx
+							return (
+								<Text
+									key={row.name}
+									color={marked ? theme.accent.user : theme.text.secondary}
+									bold={marked}
+									wrap="truncate-end"
+								>
+									{marked ? '› ' : '  '}
+									{row.emoji} :{row.name}:
+								</Text>
+							)
+						})}
+					<Text color={theme.text.muted}>
+						{fitHints(
+							[
+								{ text: `${selIdx + 1}/${emojiSuggestions.length}`, rank: 5 },
+								{ text: '↑↓ select', rank: 5 },
+								{ text: 'PgUp/PgDn jump', short: 'PgUp/PgDn', rank: 1 },
+								{ text: 'enter / tab insert', short: 'enter insert', rank: 4 },
 							],
 							menuTextWidth,
 						)}

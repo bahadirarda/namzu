@@ -95,7 +95,7 @@ export function extractRows(rows: readonly FsRow[], cols: number, range: Range):
 		const row = rows[line]
 		if (!row) break
 		// The rule that marks where new replies begin is not text: a copy skips it.
-		if (row.mark !== undefined) continue
+		if (row.mark !== undefined || row.picture !== undefined) continue
 		const covered = colsOnLine(range, line, cols)
 		let text = ''
 		if (covered) {

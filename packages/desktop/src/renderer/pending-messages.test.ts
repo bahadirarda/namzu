@@ -226,3 +226,71 @@ it('keeps the same rows, in the same order and under the same ids, when Send now
 		).rows.map((row) => row.id),
 	).toEqual(['c'])
 })
+
+it('says what sending a waiting message now would do to it', () => {
+	const when = (
+		over: Partial<Parameters<typeof pendingMessages>[0]>,
+		extra: Partial<QueuedMessageView> = {},
+	) =>
+		pendingMessages(thread({ queuedItems: [{ ...item('q'), ...extra }], ...over })).rows.at(-1)
+			?.sends
+	expect(when({ liveInputSupported: true })).toBe('step')
+	expect(when({ liveInputSupported: false })).toBe('stops')
+	// A command and a message with files cannot be read into the running reply.
+	expect(when({ liveInputSupported: true }, { command: true })).toBe('stops')
+	expect(when({ liveInputSupported: true }, { attachments: [{ id: 'f' } as never] })).toBe('stops')
+	expect(when({ running: false, stopReason: 'end_turn' })).toBe('starts')
+	// Nothing is promised of one that cannot be sent as it is, or of one already on its way.
+	expect(when({}, { lost: ['notes.txt'] })).toBeUndefined()
+	expect(pendingMessages(thread({ liveInputs: [live('s')] })).rows[0]?.sends).toBeUndefined()
+})
+
+const card = (
+	queued: QueuedMessageView[],
+	over: Partial<Parameters<typeof pendingMessages>[0]> = {},
+) =>
+	renderToStaticMarkup(
+		createElement(PendingTail, {
+			pending: pendingMessages(thread({ queuedItems: queued, ...over })),
+			actions: {
+				onSendNow: vi.fn(),
+				onSave: vi.fn(async () => {}),
+				onRemove: vi.fn(),
+				onClearAll: vi.fn(async () => {}),
+				canSendNow: true,
+			},
+			editing: null,
+			onEditingChange: vi.fn(),
+		}),
+	)
+
+it('keeps one message as a row, and folds two or more into a shut bar that names the next', () => {
+	const one = card([item('a')])
+	expect(one).not.toContain('pending-toggle')
+	expect(one).not.toMatch(/<ul[^>]*hidden/)
+	const two = card([item('a'), item('b')])
+	expect(two).toMatch(/class="pending-toggle" aria-expanded="false"/)
+	expect(two).toContain('2 messages waiting')
+	expect(two).toContain('Up next: a')
+	expect(two).toMatch(/<ul[^>]*hidden/)
+	// Removing them all is offered in the open list only.
+	expect(two).not.toContain('Remove all')
+})
+
+it('names the next by its files where it has no words', () => {
+	const files = { attachments: [{ id: 'f', name: 'one.png' } as never] }
+	expect(card([{ id: 'a', prompt: '', ...files }, item('b')])).toContain('Up next: one.png')
+})
+
+it('starts open where a message asks something of the person, with Remove all under it', () => {
+	const paused = card(
+		[
+			{ ...item('a'), paused: true },
+			{ ...item('b'), paused: true },
+		],
+		{ running: false, stopReason: 'cancelled' },
+	)
+	expect(paused).toMatch(/class="pending-toggle" aria-expanded="true"/)
+	expect(paused).not.toMatch(/<ul[^>]*hidden/)
+	expect(paused).toContain('Remove all')
+})

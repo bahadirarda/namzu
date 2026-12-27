@@ -1,5 +1,6 @@
 import type { AcpTask } from '@namzu/sdk'
-import { useState } from 'react'
+import { useContext, useState } from 'react'
+import { DisclosureContext } from './activity-actions.js'
 import { CheckIcon, ChevronRightIcon, ListTodoIcon, LoaderCircleIcon, XIcon } from './icons.js'
 import { planLabel, planSummary, planVisibleTasks } from './plan-row.js'
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from './ui/collapsible.js'
@@ -59,6 +60,19 @@ export function stepText(task: AcpTask, working: boolean): string {
 	return working && task.activeForm ? task.activeForm : task.subject
 }
 
+/** The list with its "+N more" pressed or not; the press is kept with the other opened things. */
+function useAllTasks(tasks: readonly AcpTask[], moreKey: string | undefined) {
+	const store = useContext(DisclosureContext)
+	const [chosen, setChosen] = useState(false)
+	const all = (moreKey ? store?.choices[moreKey] : undefined) ?? chosen
+	const { shown, more } = planVisibleTasks(tasks)
+	const showAll = () => {
+		setChosen(true)
+		if (moreKey) store?.choose(moreKey, true)
+	}
+	return { shown: all ? tasks : shown, more: all ? 0 : more, showAll }
+}
+
 /**
  * The plan of one turn: a card at the top of it, one row per step. Done steps and waiting steps read muted,
  * the working step reads in normal text with a spinner. Once the turn has ended nothing spins: a step left
@@ -67,14 +81,15 @@ export function stepText(task: AcpTask, working: boolean): string {
 export function PlanBox({
 	tasks,
 	turnLive = true,
-	onOpenTasks,
+	moreKey,
 }: {
 	tasks: readonly AcpTask[]
 	turnLive?: boolean
-	onOpenTasks?: () => void
+	/** Where the "+N more" press is kept. */
+	moreKey?: string
 }) {
+	const { shown, more, showAll } = useAllTasks(tasks, moreKey)
 	if (!planSummary(tasks).total) return null
-	const { shown, more } = planVisibleTasks(tasks)
 	return (
 		<section className="plan-box" aria-label="Plan">
 			<ul className="plan-box-steps">
@@ -91,8 +106,8 @@ export function PlanBox({
 					)
 				})}
 			</ul>
-			{more > 0 && onOpenTasks && (
-				<button type="button" className="plan-more" onClick={onOpenTasks}>
+			{more > 0 && (
+				<button type="button" className="plan-more" onClick={showAll}>
 					+{more} more
 				</button>
 			)}
@@ -109,21 +124,22 @@ export function PlanRow({
 	turnLive,
 	open,
 	onOpenChange,
-	onOpenTasks,
+	moreKey,
 }: {
 	tasks: readonly AcpTask[]
 	turnLive: boolean
 	/** The person's saved choice; without one the row folds. */
 	open?: boolean
 	onOpenChange?: (open: boolean) => void
-	onOpenTasks?: () => void
+	/** Where the "+N more" press is kept. */
+	moreKey?: string
 }) {
 	const [chosen, setChosen] = useState<boolean>()
+	const { shown, more, showAll } = useAllTasks(tasks, moreKey)
 	const summary = planSummary(tasks)
 	// The tool call can land a moment before the first task does.
 	if (!summary.total) return turnLive ? null : <PlanTouched />
 	const label = planLabel(summary, turnLive)
-	const { shown, more } = planVisibleTasks(tasks)
 	const live = label.tone === 'live'
 	return (
 		<Collapsible
@@ -156,8 +172,8 @@ export function PlanRow({
 						</li>
 					))}
 				</ul>
-				{more > 0 && onOpenTasks && (
-					<button type="button" className="plan-more" onClick={onOpenTasks}>
+				{more > 0 && (
+					<button type="button" className="plan-more" onClick={showAll}>
 						+{more} more
 					</button>
 				)}

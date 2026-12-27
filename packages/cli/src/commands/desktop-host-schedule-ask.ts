@@ -164,7 +164,10 @@ export function createDesktopScheduleAsk(deps: { pal: () => boolean; home?: stri
 				const timeEnds = Math.max(counted, lastAt || 0) + wait
 				const next = state.nextFireAt ? Date.parse(state.nextFireAt) : Number.NaN
 				const nextEnds =
-					job.state === 'active' && nextTimeEndsWait(job) && next < timeEnds && next > Date.now()
+					job.state === 'active' &&
+					nextTimeEndsWait(job, run) &&
+					next < timeEnds &&
+					next > Date.now()
 				const scheduler = await schedulerState(paths)
 				const blocked =
 					scheduler.refusal ??

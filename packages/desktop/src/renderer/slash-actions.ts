@@ -11,6 +11,7 @@ export type SlashId =
 	| 'btw'
 	| 'fork'
 	| 'compact'
+	| 'goal'
 	| 'context'
 	| 'mcp'
 	| 'plugins'
@@ -62,6 +63,7 @@ export const SLASH_DEFINITIONS: readonly SlashDefinition[] = [
 	def('compact', 'Summarise the conversation so far to make room', true, {
 		argHint: '[what to keep]',
 	}),
+	def('goal', 'Set a goal to keep working toward', false, { argHint: '[objective]' }),
 	def('context', 'See what fills this conversation’s context', true),
 	def('mcp', "See this project's connectors", false, { aliases: ['tools'] }),
 	def('plugins', 'See and switch plugins', false),

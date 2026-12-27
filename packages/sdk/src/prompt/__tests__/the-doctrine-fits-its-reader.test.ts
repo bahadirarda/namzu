@@ -59,7 +59,7 @@ describe('the coding-agent doctrine', () => {
 
 	it('tells the model that background work it started is its to end, naming the tool only where offered', () => {
 		expect(CODING_AGENT_DELEGATION_DOCTRINE).toContain(
-			'- Background work you started is yours to end: stop it (with `stop_task`, where offered) when the person changed course, a result in hand already answers the question, or an earlier stage failed; never because it is only slow. Say in one sentence what you stopped and why.',
+			'- Background work you started is yours to end: stop it (with `stop_task`, where offered) when the person changed course, a result in hand already answers the question, an earlier stage failed, or the check you started it for is done (one the person asked for or is using stays); never because it is only slow. Say in one sentence what you stopped and why, unless it was only your own check.',
 		)
 	})
 
@@ -273,6 +273,27 @@ describe('the coding-agent doctrine', () => {
 			CODING_AGENT_WORKING_DOCTRINE.indexOf('### Reporting'),
 		)
 		expect(codingAgentDoctrineContribution({ delegation: false }).render({})).toContain(text)
+	})
+
+	it('has every agent close what it opened for its own work, and leave the rest', () => {
+		const text = section('### Finishing the work', '### Asking and proceeding')
+		for (const rule of [
+			'Close what you opened only for your own work',
+			'when that work ends, also if it failed; after a stop, in your next reply unless you go on',
+			'Before opening for it, check what is open. Leave that open',
+			// A sub-agent is asked by its parent, a person presses Stop to take over by hand.
+			'what you were asked to open or start',
+			'what the person is using or should see',
+			'anything with unsaved changes not yours',
+			'Stop only processes you started',
+			'Say what you could not close',
+		]) {
+			expect(text).toContain(rule)
+		}
+		for (const delegation of [true, false]) {
+			const prompt = codingAgentDoctrineContribution({ delegation }).render({}) ?? ''
+			expect(prompt.split('Close what you opened only for your own work')).toHaveLength(2)
+		}
 	})
 
 	it('acts on enough information, keeps decisions settled, and recommends instead of surveying', () => {

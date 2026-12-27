@@ -1421,6 +1421,17 @@ function unavailableHostActions(host: ComputerUseHost, caps: ComputerUseCapabili
 // Model-facing description and schema
 // ---------------------------------------------------------------------------
 
+/** Said where a command line or a connected tool can reach the same result as the screen. */
+const SCREEN_ORDER_SENTENCE =
+	'Prefer a connected tool or a command line to the screen when one does the job.'
+
+/**
+ * The line a model reads beside the tool's name before the description is loaded, so what the
+ * screen is not for has to be in it. Kept within the catalogue's 100 characters.
+ */
+const SCREEN_CATALOGUE_LINE =
+	"See or use apps on the person's screen; not for what a command, file, test or browser can do"
+
 function buildDescription(
 	host: ComputerUseHost,
 	caps: ComputerUseCapabilities,
@@ -1446,6 +1457,9 @@ function buildDescription(
 		lines.push(
 			'When the user asks to bring a specific document to the front and names its app and title, start with focus_window_by_title {app,title}. It checks for a unique match and confirms its focused ID. Reuse any returned window image. Never guess a title.',
 		)
+	// Ahead of the sentence that sends screen work to the screen, so the order is read first. Only
+	// beside a screenshot, as the rest of the guidance it comes from.
+	if (!requireFocusedWindow && available.includes('screenshot')) lines.push(SCREEN_ORDER_SENTENCE)
 	if (available.length > 0)
 		lines.push(
 			requireFocusedWindow
@@ -1502,12 +1516,13 @@ function buildDescription(
 			: available.includes('ui_snapshot')
 				? 'A picture only when the controls cannot answer: a window with no usable controls (a canvas, a game, a remote desktop, a picture), something you must judge by sight (layout, colour, an image), or a controls step that failed twice in a way the controls do not explain. Say what state an application is in from its controls; a window with none you read from its picture. Click coordinates need a screenshot to refer to; any action that changes something already returns one.'
 				: 'Click coordinates need a screenshot to refer to; any action that changes something already returns one, so take one yourself only when none has been shown yet.',
-		requireFocusedWindow
-			? 'For a window click use mouse_click directly. A separate mouse_move is display-only. Never expand the capture to the display to move the pointer.'
-			: available.includes('ui_snapshot')
-				? 'Prefer a connected tool or a command line to the screen when one does the job.'
-				: 'Look at the screen before you say what state an application is in. Prefer a connected tool or a command line to the screen when one does the job.',
 	)
+	if (requireFocusedWindow)
+		lines.push(
+			'For a window click use mouse_click directly. A separate mouse_move is display-only. Never expand the capture to the display to move the pointer.',
+		)
+	else if (!available.includes('ui_snapshot'))
+		lines.push('Look at the screen before you say what state an application is in.')
 	if (settings.screenshotAfterActions)
 		lines.push(
 			`After any action that changes something, the tool itself waits for the window to stop changing (at most ${settings.settleMs} ms), longer only while it can see the window still changing or loading, and then returns the result — do not add a wait or call screenshot after acting.`,
@@ -7868,6 +7883,11 @@ export function createComputerUseTool(
 
 	const tool = defineTool({
 		name: COMPUTER_USE_TOOL_NAME,
+		// The focused-window variant works only the screen, and a host with no control has its own
+		// first sentence, which says so.
+		...(options.requireFocusedWindow !== true && available.size > 0
+			? { discoveryHint: SCREEN_CATALOGUE_LINE }
+			: {}),
 		description: buildDescription(
 			host,
 			caps,

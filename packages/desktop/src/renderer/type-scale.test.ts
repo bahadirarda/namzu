@@ -241,7 +241,7 @@ describe('the serif face', () => {
 	const DOCUMENT_HEADINGS =
 		/^\.document-page-sheet \.document-markdown h[1-4](, \.document-page-sheet \.document-markdown h[1-4])*$/
 
-	it('is named only in theme.css, on the sidebar wordmark, the home heading, the Customize and Scheduled titles, the document headings and the new-project heading', () => {
+	it('is named only in theme.css, on the sidebar wordmark, the home heading, the Customize, Scheduled and Library titles, the document headings and the new-project heading', () => {
 		const bad = uses
 			.filter(
 				(d) =>
@@ -252,6 +252,7 @@ describe('the serif face', () => {
 						(d.file === 'home-screen.css' && d.selector === '.home-heading') ||
 						(d.file === 'customize-page.css' && d.selector === '.customize-title') ||
 						(d.file === 'projects-page.css' && d.selector === '.projects-title') ||
+						(d.file === 'library-page.css' && d.selector === '.made-files-title') ||
 						(d.file === 'schedule-page.css' &&
 							(d.selector === '.schedule-title' || d.selector === '.schedule-detail-copy h2')) ||
 						(d.file === 'document-page.css' && DOCUMENT_HEADINGS.test(d.selector)) ||

@@ -84,6 +84,8 @@ export interface ScheduleReviewCard {
 	model?: string
 	/** Where the results go. */
 	delivery: 'source-conversation' | 'none'
+	/** Each run is a new turn in that conversation. */
+	continues?: true
 	notifyOnFinish: boolean
 	/** Which credential the agent phase uses; absent for a pure script. */
 	credentialSource?: string
@@ -411,6 +413,9 @@ export function readScheduleReviewCard(value: unknown): ScheduleReviewCard | und
 		kind,
 		...(model ? { model } : {}),
 		delivery,
+		...(value.continues === true && delivery === 'source-conversation'
+			? { continues: true as const }
+			: {}),
 		notifyOnFinish: value.notifyOnFinish,
 		...(credentialSource ? { credentialSource } : {}),
 		prompt,

@@ -2,8 +2,7 @@
 import { type RefObject, useEffect } from 'react'
 
 /** What has a click of its own. */
-const OWN =
-	'button, a, input, textarea, label, summary, [role="button"], .attachment-list, .attachment-tray'
+const OWN = 'button, a, input, textarea, label, summary, [role="button"], .attachment-list'
 
 export function useBoxFocus(
 	hostRef: RefObject<HTMLElement | null>,

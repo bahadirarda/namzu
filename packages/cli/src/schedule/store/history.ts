@@ -20,6 +20,7 @@ import { dirname } from 'node:path'
 import type { SchedulePaths } from '../paths.js'
 import {
 	SCHEDULE_FORMAT_VERSION,
+	SCHEDULE_FORMAT_VERSION_CONVERSATION,
 	SCHEDULE_FORMAT_VERSION_LEGACY,
 	SCHEDULE_FORMAT_VERSION_SCRIPT,
 	type ScheduleHistoryRecord,
@@ -124,7 +125,8 @@ function parseHistory(text: string): ScheduleHistoryRecord[] {
 				record &&
 				(record.v === SCHEDULE_FORMAT_VERSION_LEGACY ||
 					record.v === SCHEDULE_FORMAT_VERSION_SCRIPT ||
-					record.v === SCHEDULE_FORMAT_VERSION) &&
+					record.v === SCHEDULE_FORMAT_VERSION ||
+					record.v === SCHEDULE_FORMAT_VERSION_CONVERSATION) &&
 				typeof record.kind === 'string'
 			)
 				out.push(record)

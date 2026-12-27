@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import type { AcpInitializeResult } from '@namzu/sdk'
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
+import { ENGINE_NOT_CONNECTED, ENGINE_SILENT, ENGINE_SLOW } from '../shared/plain-error.js'
 import {
 	type DesktopDiagnosticContext,
 	type DesktopDiagnosticEvent,
@@ -66,7 +67,7 @@ const PASSIVE_METHODS: ReadonlySet<string> = new Set([
 /** The engine answered other things but not this one in time. Nothing was lost; asking again is safe. */
 export class EngineSlowError extends Error {
 	constructor() {
-		super('Namzu is taking longer than usual. Try again in a moment.')
+		super(ENGINE_SLOW)
 		this.name = 'EngineSlowError'
 	}
 }
@@ -74,7 +75,7 @@ export class EngineSlowError extends Error {
 /** The engine said nothing at all for the whole wait: it is stuck, and the app restarts it by itself. */
 export class EngineNotAnsweringError extends Error {
 	constructor() {
-		super('Namzu stopped responding, so it is reconnecting. Your conversation is safe.')
+		super(ENGINE_SILENT)
 		this.name = 'EngineNotAnsweringError'
 	}
 }
@@ -168,6 +169,11 @@ export class RuntimeClient extends EventEmitter {
 	supportsLiveInput(): boolean {
 		return this.liveInput
 	}
+	private liveInputWithdraw = false
+	/** The engine gives back a live message the reply has not read. */
+	supportsLiveInputWithdraw(): boolean {
+		return this.liveInputWithdraw
+	}
 	private livePermissionMode = false
 	/** The engine takes a mode change for a turn that is running (an older one only reads it per message). */
 	supportsLivePermissionMode(): boolean {
@@ -198,9 +204,18 @@ export class RuntimeClient extends EventEmitter {
 	supportsPromptSuggestion(): boolean {
 		return this.promptSuggestion
 	}
+	private titleSuggestion = false
+	/** The host offers a name for a conversation on request. */
+	supportsTitleSuggestion(): boolean {
+		return this.titleSuggestion
+	}
 	private sideChat = false
 	supportsSideChat(): boolean {
 		return this.sideChat
+	}
+	private goals = false
+	supportsGoals(): boolean {
+		return this.goals
 	}
 	private computerSession = false
 	supportsComputerSession(): boolean {
@@ -447,6 +462,10 @@ export class RuntimeClient extends EventEmitter {
 	/** The engine searches and exports the saved chats of folders it was not started in. */
 	supportsSavedFolders(): boolean {
 		return this.savedFolders
+	}
+	private libraryFiles = false
+	supportsLibraryFiles(): boolean {
+		return this.libraryFiles
 	}
 	private folderDates = false
 	/** The engine says when the chats of other folders were last used. */
@@ -787,10 +806,12 @@ export class RuntimeClient extends EventEmitter {
 		this.tasks = offers('tasks')
 		this.palCommunication = offers('palCommunication')
 		this.sideChat = offers('sideChat')
+		this.goals = offers('goals')
 		this.computerSession = offers('computerSession')
 		this.deniedApps = offers('deniedApps')
 		this.promptSuggestion = offers('promptSuggestion')
 		this.conversationActions = offers('conversationActions')
+		this.titleSuggestion = offers('titleSuggestion')
 		this.conversationMove = offers('conversationMove')
 		this.archivedConversations = offers('archivedConversations')
 		this.archiveManagement = offers('archiveManagement')
@@ -846,6 +867,7 @@ export class RuntimeClient extends EventEmitter {
 		this.conversationSearch = offers('conversationSearch')
 		this.savedFolders = offers('savedFolders')
 		this.folderDates = offers('folderDates')
+		this.libraryFiles = offers('libraryFiles')
 		this.projectUntrust = offers('projectUntrust')
 		this.projectChanges = offers('projectChanges')
 		this.projectBlame = offers('projectBlame')
@@ -870,6 +892,7 @@ export class RuntimeClient extends EventEmitter {
 		this.toolImage = offers('toolImage')
 		this.attachmentImage = offers('attachmentImage')
 		this.liveInput = offers('liveInput')
+		this.liveInputWithdraw = offers('liveInputWithdraw')
 		this.livePermissionMode = offers('livePermissionMode')
 		this.questionAnswer = offers('questionAnswer')
 		this.browserRevoke = offers('browserRevoke')
@@ -1001,7 +1024,7 @@ export class RuntimeClient extends EventEmitter {
 		if (this.closed || !this.child) {
 			const error = this.expectedClose
 				? new ExpectedRuntimeCloseError()
-				: new Error('Namzu is not connected.')
+				: new Error(ENGINE_NOT_CONNECTED)
 			if (!this.expectedClose)
 				this.report('cli_request_failed', {
 					operation: method,

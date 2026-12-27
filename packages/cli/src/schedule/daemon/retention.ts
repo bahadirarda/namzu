@@ -5,7 +5,8 @@
  * newest `retention.keepSessions` — `session_updated{ archived: true }`, the
  * same read-only tombstone `/archive` writes. Parked, failed and interrupted
  * runs are never archived here. `namzu schedule prune` is the only thing that
- * deletes.
+ * deletes. A run that was a turn in the person's own conversation is not a
+ * run's session and is left out of both.
  */
 
 import { asSessionId } from '@namzu/sdk'
@@ -27,7 +28,10 @@ export function sessionsToArchive(
 	const done = new Set(state.archivedSessions ?? [])
 	const completed = foldHistory(readHistory(paths, job.id)).filter(
 		(r): r is Extract<typeof r, { kind: 'run' }> =>
-			r.kind === 'run' && r.status === 'completed' && typeof r.sessionId === 'string',
+			r.kind === 'run' &&
+			r.status === 'completed' &&
+			typeof r.sessionId === 'string' &&
+			!r.inConversation,
 	)
 	return completed
 		.slice(Math.max(0, job.retention.keepSessions))

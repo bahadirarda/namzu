@@ -1,5 +1,8 @@
 import { encode } from 'fast-png'
 import { describe, expect, it } from 'vitest'
+import { ToolManager } from '../../../toolsets/manager.js'
+import { toolset } from '../../../toolsets/toolset.js'
+import { deferred } from '../../../toolsets/wrappers.js'
 import type { ComputerUseHost, WindowInfo } from '../../../types/computer-use/index.js'
 import type { ToolContext, ToolResult } from '../../../types/tool/index.js'
 import {
@@ -254,6 +257,37 @@ describe('computer_use app tiers', () => {
 			'Prefer a connected tool or a command line to the screen when one does the job.',
 		)
 		expect(description).toContain('Only look')
+	})
+
+	it('says before it is loaded what the screen is not for, uncut', () => {
+		const { host } = makeHost('notepad')
+		const tool = createComputerUseTool(host, { settleMs: 0 })
+		const manager = new ToolManager({
+			toolsets: [deferred(toolset('computer-use', [tool]))],
+			messages: () => [],
+		})
+		expect(manager.toPromptSection()).toContain(
+			"- computer_use: See or use apps on the person's screen; not for what a command, file, test or browser can do\n",
+		)
+	})
+
+	it('puts the order of things to try before the sentence that sends the work to the screen', () => {
+		const { host } = makeHost('notepad')
+		const { description } = createComputerUseTool(host, { settleMs: 0 })
+		const order = 'Prefer a connected tool or a command line to the screen when one does the job.'
+		expect(description.split(order)).toHaveLength(2)
+		expect(description.indexOf(order)).toBeGreaterThan(-1)
+		expect(description.indexOf(order)).toBeLessThan(
+			description.indexOf('When the person asks you to use an application on the screen'),
+		)
+		expect(description).toContain('do it here, on the screen')
+	})
+
+	it('leaves the focused-window variant without either', () => {
+		const { host } = makeHost('notepad')
+		const tool = createComputerUseTool(host, { settleMs: 0, requireFocusedWindow: true })
+		expect(tool.discoveryHint).toBeUndefined()
+		expect(tool.description).not.toContain('Prefer a connected tool or a command line')
 	})
 })
 

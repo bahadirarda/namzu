@@ -95,6 +95,9 @@ flow("send now hands the message to the running reply without stopping it", asyn
 	await hold(w, "ucuncu-mesaj");
 	await hold(w, "dorduncu-mesaj");
 	await expect(rows(w)).toHaveCount(2);
+	// Two or more wait folded into one bar; open, each row has its actions.
+	await w.page.locator("[data-pending-tail] .pending-toggle").click();
+	await rows(w).nth(1).hover();
 	await rows(w).nth(1).getByRole("button", { name: /^Send now/ }).click();
 	// The model is still writing its first step, so the message ends that request at once and the model is
 	// asked again with it: nothing is released here. The one held ahead of it was not pressed and still waits
@@ -121,6 +124,7 @@ flow("send now hands the message to the running reply without stopping it", asyn
 	await expect(w.page.getByText(/^Stopped/)).toHaveCount(0);
 	w.model.release("d");
 	await expect(w.page.getByText("Dorduncu cevap.", { exact: true })).toBeVisible({ timeout: T });
+	await expect(said(w, "dorduncu-mesaj")).toHaveCount(1);
 	// The one that waited runs by itself once that reply has ended well.
 	await expect(w.page.getByText("Ucuncu cevap.", { exact: true })).toBeVisible({ timeout: T });
 	await expect(rows(w)).toHaveCount(0, { timeout: T });
@@ -139,6 +143,9 @@ flow(
 		await hold(w, "ucuncu-mesaj");
 		await hold(w, "dorduncu-mesaj");
 		await expect(rows(w)).toHaveCount(2);
+		// Two or more wait folded into one bar; open, each row has its actions.
+		await w.page.locator("[data-pending-tail] .pending-toggle").click();
+		await rows(w).nth(1).hover();
 		await rows(w).nth(1).getByRole("button", { name: /^Send now/ }).click();
 		await expect(rows(w).filter({ hasText: "dorduncu-mesaj" })).toContainText("Sending to this reply", { timeout: T });
 		await expect(rows(w).filter({ hasText: "ucuncu-mesaj" })).toContainText("After this reply");

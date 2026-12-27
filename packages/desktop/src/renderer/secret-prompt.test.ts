@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SecretPromptView } from '../shared/protocol.js'
-import { type MemoryNode, installMemoryPage } from './memory-page.test-support.js'
+import { type MemoryNode, all, installMemoryPage, reactProps } from './memory-page.test-support.js'
 import { SecretPromptCard, useSecretPrompts } from './secret-prompt.js'
 
 /** The box for a command's password: whose conversation it is in, and where the answer goes. */
@@ -86,6 +86,30 @@ describe('a password box', () => {
 		expect(view.card()?.prompt.requestId).toBe('r1')
 		await view.show('two')
 		expect(view.card()).toBeUndefined()
+	})
+
+	it('takes an Escape handed to the card itself, from outside it, as a cancel', async () => {
+		const answers: (string | null)[] = []
+		const root = createRoot(body as unknown as HTMLElement)
+		mounted.push(async () => {
+			await act(() => flushSync(() => root.unmount()))
+		})
+		await act(async () =>
+			flushSync(() =>
+				root.render(
+					createElement(SecretPromptCard, {
+						prompt: prompt('r1'),
+						onAnswer: (value) => answers.push(value),
+					}),
+				),
+			),
+		)
+		const card = all(body).find((node) => node.attributes.has('data-secret-prompt'))
+		if (!card) throw new Error('No card was drawn.')
+		const key = { key: 'Escape', preventDefault: vi.fn(), stopPropagation: vi.fn() }
+		await act(async () => reactProps(card).onKeyDown?.(key))
+		expect(answers).toEqual([null])
+		expect(key.preventDefault).toHaveBeenCalled()
 	})
 
 	it('hides what is typed and takes no focus by itself', () => {

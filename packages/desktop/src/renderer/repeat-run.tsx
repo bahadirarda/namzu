@@ -1,11 +1,13 @@
 import { type ReactNode, useContext, useState } from 'react'
 import type { ThreadState, TimelineEntry } from '../shared/projection.js'
+import { DisclosureContext } from './activity-actions.js'
 import { changeTotals, receiptOf } from './changes-totals.js'
 import { ChevronRightIcon } from './icons.js'
 import { toolTranscriptPresentation } from './tool-transcript-presentation.js'
 import { actionIcon, countedLines } from './tool-transcript-row.js'
-import { RowChoicesContext, useTranscriptDetail } from './transcript-detail.js'
+import { useTranscriptDetail } from './transcript-detail.js'
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from './ui/collapsible.js'
+import { workDisclosureKey } from './workspace-presentation.js'
 
 /** Calls that count as the same work when they name the same file, by tool. */
 const REPEATABLE: Partial<Record<string, string>> = {
@@ -62,7 +64,7 @@ export function RepeatRow({
 }) {
 	const [chosen, setChosen] = useState<boolean>()
 	const everything = useTranscriptDetail() === 'everything'
-	const rows = useContext(RowChoicesContext)
+	const store = useContext(DisclosureContext)
 	const shown = entries.flatMap((entry) => {
 		const presentation =
 			entry.kind === 'tool' ? toolTranscriptPresentation(thread, entry.id) : undefined
@@ -70,11 +72,16 @@ export function RepeatRow({
 	})
 	const last = shown.at(-1)
 	if (!last?.file) return null
+	const keyOf = (entry: TimelineEntry | undefined, name: 'repeat' | 'step') =>
+		entry?.kind === 'tool' ? workDisclosureKey(entry.turn, `${name}:tool-${entry.id}`) : undefined
 	// The row's own choice is kept by its first call, so it survives moving into a group.
-	const first = entries[0]?.kind === 'tool' ? `repeat:${entries[0].id}` : undefined
-	const kept = first ? rows?.get(first) : undefined
+	const first = keyOf(entries[0], 'repeat')
+	const kept = first ? store?.choices[first] : undefined
 	// A call the person had opened by hand stays in view when others fold in with it.
-	const opened = entries.some((entry) => entry.kind === 'tool' && rows?.get(entry.id))
+	const opened = entries.some((entry) => {
+		const key = keyOf(entry, 'step')
+		return Boolean(key && store?.choices[key])
+	})
 	// Counted as the file's changes are elsewhere: a change that was undone is not counted twice.
 	const { added, removed } = changeTotals(
 		entries.flatMap((entry) => {
@@ -95,8 +102,9 @@ export function RepeatRow({
 			open={kept ?? open ?? chosen ?? (everything || opened)}
 			onOpenChange={(next) => {
 				setChosen(next)
-				if (first) rows?.set(first, next)
-				onOpenChange?.(next)
+				// Where a saved choice has its own writer, that one keeps it.
+				if (onOpenChange) onOpenChange(next)
+				else if (first) store?.choose(first, next)
 			}}
 		>
 			<CollapsibleTrigger

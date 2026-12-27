@@ -17,7 +17,7 @@ export interface ApplicationMenuLike {
 }
 
 /** The menus the header's menu button shows after File, in this order. */
-export const WINDOW_MENUS: readonly WindowMenu[] = ['edit', 'view', 'window']
+export const WINDOW_MENUS: readonly WindowMenu[] = ['edit', 'view', 'window', 'help']
 
 function accelerator(item: MenuItemLike): string | undefined {
 	const value = item.accelerator
@@ -40,7 +40,7 @@ function entries(menu: WindowMenu, items: readonly MenuItemLike[]): WindowMenuEn
 			out.push({ id: '', kind: 'separator', label: '', enabled: false })
 			return
 		}
-		// A submenu inside these three is not drawn: none of them has one today.
+		// A submenu inside these is not drawn: none of them has one today.
 		const shortcut = accelerator(item)
 		out.push({
 			id: `${menu}/${index}`,
@@ -55,9 +55,9 @@ function entries(menu: WindowMenu, items: readonly MenuItemLike[]): WindowMenuEn
 	return out
 }
 
-/** Edit, View and Window as the application menu holds them now, in order. File is the renderer's own. */
+/** Edit, View, Window and Help as the application menu holds them now. File is the renderer's own. */
 export function windowMenuModel(menu: ApplicationMenuLike | null): WindowMenuModel {
-	const model: WindowMenuModel = { edit: [], view: [], window: [] }
+	const model: WindowMenuModel = { edit: [], view: [], window: [], help: [] }
 	for (const name of WINDOW_MENUS)
 		model[name] = entries(name, menu?.getMenuItemById(name)?.submenu?.items ?? [])
 	return model
@@ -66,7 +66,7 @@ export function windowMenuModel(menu: ApplicationMenuLike | null): WindowMenuMod
 /** An id as `windowMenuModel` writes it; anything else is refused at the main-process boundary. */
 export function readWindowMenuItemId(value: unknown): { menu: WindowMenu; index: number } {
 	if (typeof value !== 'string') throw new Error('Unknown window menu item.')
-	const match = /^(edit|view|window)\/(0|[1-9]\d{0,2})$/.exec(value)
+	const match = /^(edit|view|window|help)\/(0|[1-9]\d{0,2})$/.exec(value)
 	if (!match) throw new Error('Unknown window menu item.')
 	return { menu: match[1] as WindowMenu, index: Number(match[2]) }
 }

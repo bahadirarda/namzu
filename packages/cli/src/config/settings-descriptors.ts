@@ -3235,6 +3235,14 @@ const DECLARED: readonly SettingDescriptor[] = [
 		{ group: 'terminal-mouse', keywords: ['clipboard', 'mouse', 'paste'], default: 'auto' },
 	),
 	d(
+		'tui.emojiCompletion',
+		'terminal',
+		'Emoji suggestions',
+		'Offer emoji for a :word in the message box, and turn a whole :name: into its emoji.',
+		on,
+		{ group: 'terminal-look', keywords: ['shortcode', 'emoji'], default: true, appliesWhen: 'now' },
+	),
+	d(
 		'tui.continueAtUsageLimit',
 		'terminal',
 		'Go on after a usage limit',

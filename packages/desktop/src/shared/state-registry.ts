@@ -56,7 +56,21 @@ const BROWSER_TABS_PREFIX = 'browser.tabs.'
 export const browserTabsKey = (conversationId: string): string =>
 	`${BROWSER_TABS_PREFIX}${conversationId}`
 
+const UNSENT_HOME_PREFIX = 'namzu.unsent-home.'
+
+/** A pane's messages that were not sent from a new conversation's box. */
+export const unsentHomeKey = (pane: string): string => `${UNSENT_HOME_PREFIX}${pane}`
+
 export const STATE_KEYS: readonly StateKeyDef[] = [
+	{
+		id: 'ui.home.unsent',
+		apart: true,
+		scope: 'window',
+		match: { prefix: UNSENT_HOME_PREFIX },
+		maxBytes: 256 * KIB,
+		maxEntries: 20,
+		restore: 'always',
+	},
 	{
 		// The place the person used last: a project's id, or `none` for no project.
 		id: 'ui.home.place',

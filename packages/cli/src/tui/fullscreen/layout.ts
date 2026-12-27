@@ -12,6 +12,7 @@
 import { contentColorForRole, screenMessage } from '../Transcript.js'
 import { grammarVersion } from '../code-highlight.js'
 import { newRepliesRule } from '../new-output.js'
+import { pictureToggle, withPictureRows } from '../pictures/transcript-rows.js'
 import { laterReplyBlocks } from '../reply-mark.js'
 import { tailView } from '../stream-flow.js'
 import { RESULT_GUTTER_INDENT, RESULT_GUTTER_WIDTH } from '../system-rows.js'
@@ -55,6 +56,8 @@ interface Cached {
 	readonly click: boolean
 	readonly open: boolean
 	readonly detailed: boolean
+	/** The message's enlarged pictures; null where no picture is drawn. */
+	readonly large: string | null
 	readonly block: FsMessageRows
 }
 
@@ -88,9 +91,12 @@ export interface RowMode {
 	 * click folds it.
 	 */
 	readonly detailed?: boolean
+	/** Pictures are drawn under the rows that name them; absent where the terminal cannot. */
+	readonly pictures?: { readonly enlarged: ReadonlySet<string> }
 }
 
 const PLAIN: RowMode = { click: false, open: false }
+const NONE: ReadonlySet<string> = new Set()
 
 /** The message as an open row shows it: what the detailed transcript shows, and how to fold it. */
 function openedMessage(message: TranscriptMessage): TranscriptMessage {
@@ -194,7 +200,10 @@ export function fullscreenMessageRows(
 	streams?: Map<string, StreamedReply>,
 	later = false,
 ): FsMessageRows {
-	const block = messageRowsOf(asked, hasPrev, width, mode, streams, later)
+	const own = messageRowsOf(asked, hasPrev, width, mode, streams, later)
+	const block = mode.pictures
+		? withPictureRows(own, asked, width, mode.pictures.enlarged, mode.click)
+		: own
 	return mode.detailed ? withDetails(block, asked, width) : block
 }
 
@@ -328,6 +337,10 @@ export interface ClickView {
 	readonly open: ReadonlySet<string>
 	/** The detailed transcript: bodies are open unless their id is in `open` (a click folded them). */
 	readonly detailed?: boolean
+	/** The terminal draws pictures. */
+	readonly pictures?: boolean
+	/** The pictures a click made large (`pictureToggle`). */
+	readonly enlarged?: ReadonlySet<string>
 }
 
 /** The rule drawn above the first reply the reader has not seen. */
@@ -373,7 +386,15 @@ function keptBlock(
 		click: view.click,
 		open: view.click && (detailed ? !view.open.has(message.id) : view.open.has(message.id)),
 		detailed,
+		...(view.pictures ? { pictures: { enlarged: view.enlarged ?? NONE } } : {}),
 	}
+	// Which of this message's pictures are large, so a click lays it out again.
+	const prefix = pictureToggle(message.id, '')
+	const large = !view.pictures
+		? null
+		: view.enlarged?.size
+			? [...view.enlarged].filter((key) => key.startsWith(prefix)).join('\n')
+			: ''
 	let hit = cache.kept.get(message)
 	if (
 		!hit ||
@@ -383,7 +404,8 @@ function keptBlock(
 		hit.theme !== theme ||
 		hit.click !== mode.click ||
 		hit.open !== mode.open ||
-		hit.detailed !== detailed
+		hit.detailed !== detailed ||
+		hit.large !== large
 	) {
 		hit = {
 			width,
@@ -393,6 +415,7 @@ function keptBlock(
 			click: mode.click,
 			open: mode.open,
 			detailed,
+			large,
 			block: fullscreenMessageRows(message, hasPrev, width, mode, cache.streams, later),
 		}
 		cache.kept.set(message, hit)

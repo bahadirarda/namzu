@@ -51,6 +51,7 @@ function fakeView(
 		setAudioMuted: vi.fn(),
 		reload: vi.fn(),
 		reloadIgnoringCache: vi.fn(),
+		stopFindInPage: vi.fn(),
 		stop: vi.fn(),
 		print: vi.fn(),
 		focus: vi.fn(),
@@ -1070,5 +1071,77 @@ describe('the picture that stands in for a page under a menu', () => {
 		await Promise.resolve()
 		expect(sent).toEqual([])
 		expect(pane.host.knows('a')).toBe(false)
+	})
+})
+
+describe('a tab of Namzu’s it only read, when the reply ends', () => {
+	const bounds = { x: 600, y: 80, width: 400, height: 500 }
+
+	/** Three agent tabs, the first in front of the conversation's pane, and the view id of each. */
+	function read() {
+		const made = setup({})
+		const ids = ['one', 'two', 'three'].map((name) => {
+			const tab = made.host.newAgentTab('a', `http://127.0.0.1:1/${name}`)
+			if (!tab) throw new Error('no tab')
+			return tab.id
+		})
+		const view = (at: number) => made.views[at]?.webContents.id as number
+		const open = () => ids.map((id) => made.host.readTabMayClose('a', id))
+		return { ...made, ids, view, open }
+	}
+
+	it('may close every one while the pane is shut, and never a tab of the person’s', () => {
+		const pane = read()
+		expect(pane.open()).toEqual([true, true, true])
+		const theirs = pane.host.handle('a', { kind: 'new', address: 'http://127.0.0.1:1/mine' })
+		const own = theirs.tabs.find((tab) => tab.owner === 'person')
+		expect(pane.host.readTabMayClose('a', own?.id ?? '')).toBe(false)
+		expect(pane.host.readTabMayClose('b', pane.ids[0] ?? '')).toBe(false)
+	})
+
+	it('keeps the one in front of the person while the pane shows, a menu over it too', () => {
+		const pane = read()
+		pane.host.handle('a', { kind: 'place', bounds })
+		expect(pane.open()).toEqual([false, true, true])
+		pane.host.handle('a', { kind: 'freeze' })
+		expect(pane.open()).toEqual([false, true, true])
+		pane.host.handle('a', { kind: 'place', bounds: null })
+		expect(pane.open()).toEqual([true, true, true])
+	})
+
+	it.each(['mouseDown', 'keyDown', 'mouseWheel', 'touchStart'])(
+		'keeps a tab the person put a %s on',
+		(type) => {
+			const pane = read()
+			pageDoes(pane.view(1), 'input-event', {}, { type })
+			expect(pane.open()).toEqual([true, false, true])
+		},
+	)
+
+	it('keeps a tab the person worked from the pane, after they have left it too', () => {
+		const pane = read()
+		const [first, second, third] = pane.ids as [string, string, string]
+		pane.host.handle('a', { kind: 'select', tabId: second })
+		pane.host.handle('a', { kind: 'takeover', tabId: third })
+		pane.host.handle('a', { kind: 'handback', tabId: third })
+		pane.host.handle('a', { kind: 'select', tabId: first })
+		pane.host.handle('a', { kind: 'select', tabId: second })
+		expect(pane.open()).toEqual([false, false, false])
+	})
+
+	it('keeps a tab Namzu acted on or asked to show', async () => {
+		const pane = read()
+		const [, second, third] = pane.ids as [string, string, string]
+		pane.host.beginAct('a', second)
+		pane.host.endAct('a', second)
+		pane.host.presentAgentTab('a', third).catch(() => undefined)
+		expect(pane.open()).toEqual([true, false, false])
+	})
+
+	it('is not held by an emptied search or a pick that was called off', () => {
+		const pane = read()
+		pane.host.handle('a', { kind: 'find', text: '' })
+		pane.host.handle('a', { kind: 'pick', on: false })
+		expect(pane.open()).toEqual([true, true, true])
 	})
 })

@@ -105,6 +105,19 @@ export function notSentText(error: unknown): string {
 	)
 }
 
+/** The engine's own faults, as the app's main process words them. */
+export const ENGINE_SLOW = 'Namzu is taking longer than usual. Try again in a moment.'
+export const ENGINE_SILENT =
+	'Namzu stopped responding, so it is reconnecting. Your conversation is safe.'
+export const ENGINE_NOT_CONNECTED = 'Namzu is not connected.'
+export const ENGINE_CLOSED = 'The Namzu connection was closed.'
+const ENGINE_FAULTS: ReadonlySet<string> = new Set([
+	ENGINE_SLOW,
+	ENGINE_SILENT,
+	ENGINE_NOT_CONNECTED,
+	ENGINE_CLOSED,
+])
+
 /** The sentence for an engine code; undefined for a code this Desktop does not know. */
 export function engineCodeSentence(code: string | undefined): string | undefined {
 	return code ? ENGINE_CODE_SENTENCES[code] : undefined
@@ -150,7 +163,11 @@ function validationSentence(message: string): string {
 		: 'Namzu got a value it couldn’t read. Check your settings, then try again.'
 }
 
-const KNOWN: { match: RegExp; text: string }[] = [
+/** What the network failing reads as: a connection matter, whatever was being done. */
+const NO_NETWORK = 'Namzu couldn’t reach the network. Check your connection, then try again.'
+
+/** `file` marks a failure of the person's own file or folder: it turns that file down, nothing more. */
+const KNOWN: { match: RegExp; text: string; file?: true }[] = [
 	{ match: /invalid undo status/i, text: NAMED_FAILURE_SENTENCES['undo-status-invalid'] },
 	{
 		match: /provider.*not configured/i,
@@ -163,23 +180,27 @@ const KNOWN: { match: RegExp; text: string }[] = [
 	{
 		match: /\bENOENT\b|no such file or directory|file not found|ERR_FILE_NOT_FOUND/i,
 		text: 'That file or folder no longer exists. Choose another one.',
+		file: true,
 	},
 	{
 		match: /\b(?:EACCES|EPERM)\b|permission denied|access is denied|operation not permitted/i,
 		text: 'Namzu isn’t allowed to open that. Check its permissions, then try again.',
+		file: true,
 	},
 	{
 		match: /\bEBUSY\b|resource busy|being used by another process/i,
 		text: 'Another program is using that. Close it, then try again.',
+		file: true,
 	},
 	{
 		match: /\bENOSPC\b|no space left/i,
 		text: 'The disk is full. Free some space, then try again.',
+		file: true,
 	},
 	{
 		match:
 			/\b(?:ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH)\b|network (?:is )?(?:unreachable|error)|fetch failed/i,
-		text: 'Namzu couldn’t reach the network. Check your connection, then try again.',
+		text: NO_NETWORK,
 	},
 	{
 		match:
@@ -277,4 +298,24 @@ export function ensurePlain(text: string, context?: string): PlainError {
 /** `plainError(...).text`, for the places that carry only a sentence. */
 export function plainErrorText(error: unknown, context?: string, operation?: string): string {
 	return plainError(error, context, operation).text
+}
+
+/**
+ * The sentence for a message or a file the box turned down, to be said at the box. Undefined for
+ * what is not such a refusal: a lost connection, a sign-in and a fault of the app's own stay on the
+ * conversation's card, with their actions and their Details.
+ */
+export function refusalText(error: unknown): string | undefined {
+	const cleaned = cleanErrorMessage(error instanceof Error ? error.message : '')
+	if (!cleaned || signInFailure(cleaned) || ENGINE_FAULTS.has(cleaned)) return undefined
+	const code = engineErrorCode(error) ?? engineCodeFromText(cleaned)
+	if (code === 'connection-closed' || code === 'no-provider') return undefined
+	const plain = plainError(error)
+	if (plain.text === NO_NETWORK || plain.text === ENGINE_CODE_SENTENCES['connection-closed'])
+		return undefined
+	const said =
+		!plain.details ||
+		engineCodeSentence(code) === plain.text ||
+		KNOWN.some((item) => item.file && item.text === plain.text)
+	return said ? plain.text : undefined
 }

@@ -5,6 +5,7 @@ import Markdown from 'react-markdown'
 import { isControlCorrection, isControlStop } from '../main/voice-endpointing.js'
 import { BAR_VOICE_MESSAGES } from '../shared/control-bar-voice.js'
 import { type ControlBarApi, type ControlBarState, TASK_STOPPED } from '../shared/control-bar.js'
+import { ignoreHeldKey } from './approval-gate.js'
 import { ControlBarAccess } from './control-bar-access.js'
 import { useControlBarPosition } from './control-bar-position.js'
 import type { ScreenVoiceActivity } from './control-bar-turns.js'
@@ -79,7 +80,11 @@ function ControlBarBlocked({
 		setFailed(true)
 	}
 	return (
-		<section className="control-note control-blocked" aria-label="Blocked action">
+		<section
+			className="control-note control-blocked"
+			aria-label="Blocked action"
+			onKeyDownCapture={ignoreHeldKey}
+		>
 			<ShieldAlert aria-hidden="true" size={28} />
 			<h2>{blocked.title}</h2>
 			{blocked.reason && <p>{blocked.reason}</p>}
@@ -124,7 +129,11 @@ function ControlBarApproval({
 		}
 	}
 	return (
-		<section className="control-note" aria-label="Permission requested">
+		<section
+			className="control-note"
+			aria-label="Permission requested"
+			onKeyDownCapture={ignoreHeldKey}
+		>
 			<h2>{approval.title}</h2>
 			{approval.detail && <p>{approval.detail}</p>}
 			{failed && <p role="alert">Couldn’t record that choice. Try again.</p>}

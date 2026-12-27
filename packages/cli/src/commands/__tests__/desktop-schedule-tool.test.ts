@@ -166,6 +166,19 @@ describe('the schedule confirmation card', () => {
 		await done
 	})
 
+	it('goes on in its conversation only when a new one for each run was declined', async () => {
+		const { run, card, reply, settled } = setup('session-a', true)
+		const done = run({ ...input, newConversationEachRun: false })
+		await settled()
+		const payload = card()?.params.scheduleReview as ScheduleReviewCard
+		expect(payload.continues).toBe(true)
+		reply(['create'])
+		await expect(done).resolves.toMatchObject({ success: true })
+		const saved = listJobs(sb.paths).jobs[0]
+		expect(saved?.v).toBe(5)
+		expect(saved?.delivery).toMatchObject({ continues: true, sessionId: 'session-a' })
+	})
+
 	it('says what a change alters on the card itself, with the - and + lines', async () => {
 		const first = setup()
 		const created = first.run()

@@ -153,6 +153,23 @@ it('fits search, selection markers and controls into a 40-column terminal', asyn
 	expect(onSubmit.mock.calls[0]?.[0]).toEqual({ provider: 'openai', model: 'vendor/model-499' })
 })
 
+it('promises no saved default on the Auto row, which is only this conversation’s', async () => {
+	const { screen } = await open({
+		auto: { active: false },
+		onAuto: vi.fn(),
+		currentModel: 'vendor/model-0',
+	})
+	screen.press('\x1b[H')
+	await screen.waitForRender()
+	expect(selected(screen)).toContain('Auto')
+	expect(screen.viewport().join('\n')).toContain('enter apply')
+	expect(screen.viewport().join('\n')).not.toContain('enter default')
+
+	screen.press('\x1b[B')
+	await screen.waitForRender()
+	expect(screen.viewport().join('\n')).toContain('enter default')
+})
+
 it('counts models hidden above and below the visible window', async () => {
 	const { screen } = await open({ currentModel: 'vendor/model-0' })
 	expect(screen.viewport().join('\n')).toContain('1/500 · ↓495 more')

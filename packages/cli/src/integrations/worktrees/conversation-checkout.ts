@@ -274,6 +274,25 @@ async function manager(
 }
 
 /**
+ * Whether a conversation that works in `project` has a worktree to move into: a Git checkout with a
+ * commit that is not itself a linked worktree.
+ */
+export async function canMoveIntoWorktree(project: string): Promise<boolean> {
+	try {
+		const [own, common] = await Promise.all([
+			git(project, 'rev-parse', '--absolute-git-dir'),
+			git(project, 'rev-parse', '--path-format=absolute', '--git-common-dir'),
+			git(project, 'rev-parse', '-q', '--verify', 'HEAD^{commit}'),
+			// The move needs a folder of files, which Git's own folder is not.
+			git(project, 'rev-parse', '--show-toplevel'),
+		])
+		return resolve(project, own) === resolve(project, common)
+	} catch {
+		return false
+	}
+}
+
+/**
  * Make a copy for a conversation and record it in its session directory. It
  * starts at the tip of `baseBranch`, at HEAD with `fromHead`, or where the
  * worktree settings say. Nothing is left behind when it fails.

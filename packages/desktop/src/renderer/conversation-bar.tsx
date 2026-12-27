@@ -25,6 +25,7 @@ import {
 	TerminalIcon,
 } from './icons.js'
 import type { PaneKind } from './pane-grid.js'
+import { TitleSuggestionField, useTitleSuggestion } from './title-suggestion.js'
 import { Button } from './ui/button.js'
 import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
 import { acceleratorLabel } from './window-menu-labels.js'
@@ -64,6 +65,8 @@ export interface ConversationBarProps {
 	disabled?: boolean
 	/** Saves a new name; an empty one asks for the automatic title. Absent: the title is not editable. */
 	onRename?: (title: string) => Promise<void> | void
+	/** A name to offer while the title's field is empty. */
+	onSuggestTitle?: (() => Promise<string | null>) | undefined
 	/** The "∨" menu right after the title: the conversation's actions. */
 	actions?: ReactNode
 	/** The pane buttons, drawn at the right edge. */
@@ -77,15 +80,18 @@ export interface ConversationBarProps {
 function EditableTitle({
 	title,
 	onRename,
+	onSuggestTitle: suggest,
 	disabled,
 }: {
 	title: string
 	onRename?: ((title: string) => Promise<void> | void) | undefined
+	onSuggestTitle?: (() => Promise<string | null>) | undefined
 	disabled?: boolean | undefined
 }) {
 	const [editing, setEditing] = useState(false)
 	const [value, setValue] = useState(title)
 	const field = useRef<HTMLInputElement>(null)
+	const suggestion = useTitleSuggestion(value, editing ? suggest : undefined, setValue)
 	// One edit ends once: Enter saves and the blur that follows the field's removal must not save again.
 	const ended = useRef(false)
 	useEffect(() => {
@@ -109,25 +115,30 @@ function EditableTitle({
 	if (editing)
 		return (
 			<h2 className="conversation-bar-title" data-editing data-conversation-title>
-				<input
-					ref={field}
-					className="conversation-bar-rename"
-					aria-label="Conversation name"
-					maxLength={200}
-					value={value}
-					onChange={(event) => setValue(event.target.value)}
-					onBlur={() => finish(true)}
-					onKeyDown={(event) => {
-						if (event.key === 'Enter') {
-							event.preventDefault()
-							finish(true)
-						} else if (event.key === 'Escape') {
-							event.preventDefault()
-							event.stopPropagation()
-							finish(false)
-						}
-					}}
-				/>
+				<TitleSuggestionField badge={suggestion.badge}>
+					<input
+						ref={field}
+						className="conversation-bar-rename"
+						aria-label="Conversation name"
+						maxLength={200}
+						value={value}
+						placeholder={suggestion.placeholder}
+						aria-describedby={suggestion.describedBy}
+						onChange={(event) => setValue(event.target.value)}
+						onBlur={() => finish(true)}
+						onKeyDown={(event) => {
+							if (suggestion.take(event)) return
+							if (event.key === 'Enter') {
+								event.preventDefault()
+								finish(true)
+							} else if (event.key === 'Escape') {
+								event.preventDefault()
+								event.stopPropagation()
+								finish(false)
+							}
+						}}
+					/>
+				</TitleSuggestionField>
 			</h2>
 		)
 	return (
@@ -218,13 +229,19 @@ export function ConversationBar({
 	onSelectDraft,
 	disabled,
 	onRename,
+	onSuggestTitle,
 	actions,
 	children,
 }: ConversationBarProps) {
 	return (
 		<div className="conversation-bar">
 			{leading}
-			<EditableTitle title={title} onRename={onRename} disabled={disabled} />
+			<EditableTitle
+				title={title}
+				onRename={onRename}
+				onSuggestTitle={onSuggestTitle}
+				disabled={disabled}
+			/>
 			{actions}
 			{project && (
 				<span className="conversation-bar-project" title={project} data-project-label>

@@ -127,9 +127,10 @@ export interface ScheduledNoticeHost {
 	deliver(notices: ScheduledRunNotice[], opening?: boolean): void
 	/**
 	 * The conversations of runs that just ended or began to wait, whether or not the task asks to
-	 * be told: they have something new to read.
+	 * be told: they have something new to read. `own`: they are conversations of the person's that
+	 * a task goes on in, not conversations of the runs.
 	 */
-	ran?(sessionIds: string[]): void
+	ran?(sessionIds: string[], own?: true): void
 }
 
 /**
@@ -167,6 +168,7 @@ export class ScheduledRunNotices {
 		const seen = new Set(memory.seen)
 		const found: ScheduledRunNotice[] = []
 		const ran: string[] = []
+		const wentOn: string[] = []
 		let mark = memory.mark
 		// The first look at task states, ever or since an update, only records them.
 		const quiet = first || memory.stopped === undefined
@@ -219,7 +221,8 @@ export class ScheduledRunNotices {
 							at: this.host.now(),
 						})
 				}
-				if (!seen.has(key) && !first && waiting.sessionId) ran.push(waiting.sessionId)
+				if (!seen.has(key) && !first && waiting.sessionId)
+					(waiting.inConversation ? wentOn : ran).push(waiting.sessionId)
 				seen.add(key)
 			}
 			const last = job.lastRun
@@ -240,7 +243,7 @@ export class ScheduledRunNotices {
 					? { kind: 'needs-you' as const, text: 'Nobody answered, so a step was left out.' }
 					: runSentence(last.status, last.refusedCalls)
 				const fresh = !first && !seen.has(key) && (clockBack || ended > memory.mark)
-				if (fresh && last.sessionId) ran.push(last.sessionId)
+				if (fresh && last.sessionId) (last.inConversation ? wentOn : ran).push(last.sessionId)
 				// A run stopped at changed settings is told by the task's own notice.
 				const told = last.status === 'blocked-config' && job.blocked?.kind === 'settings'
 				if (
@@ -285,6 +288,7 @@ export class ScheduledRunNotices {
 		this.memory = next
 		if (changed) this.host.save(next)
 		if (ran.length > 0) this.host.ran?.(ran)
+		if (wentOn.length > 0) this.host.ran?.(wentOn, true)
 		if (found.length > 0) this.host.deliver(found, opening)
 	}
 }

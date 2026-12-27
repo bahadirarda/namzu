@@ -24,6 +24,14 @@ export const SCHEDULE_FORMAT_VERSION = 3
  * does not know the kind refuses that one file and leaves it as it is.
  */
 export const SCHEDULE_FORMAT_VERSION_MANUAL = 4
+/**
+ * A run that was a turn in the conversation its task was made in. Only run results and history
+ * records carry it: its session id is a person's own conversation, which no older build may see and
+ * then archive or delete as a run's.
+ */
+export const SCHEDULE_FORMAT_VERSION_CONVERSATION = 4
+/** A job whose runs are turns in a conversation: above every version an earlier reader takes. */
+export const SCHEDULE_FORMAT_VERSION_CONTINUING = 5
 
 /** What a scheduled run may do. Required on every job; there is no default. */
 export interface SchedulePermissionSet {
@@ -120,6 +128,12 @@ export interface SourceConversationDelivery {
 	readonly projectSlug: string
 	readonly projectId: string
 	readonly tenantId: string
+	/**
+	 * Each run is a new turn in that conversation, with its history, under the task's own
+	 * permissions. `false`: the person switched it to a conversation per run; the conversation is
+	 * kept to switch back to and no result is posted into it. Absent: a conversation per run.
+	 */
+	readonly continues?: boolean
 }
 
 /**
@@ -174,7 +188,7 @@ export interface ScheduleAllowedForLater {
 export type JobSteering = 'off' | 'person' | 'peers'
 
 export interface ScheduleJob {
-	readonly v: 1 | 2 | 3 | 4
+	readonly v: 1 | 2 | 3 | 4 | 5
 	readonly kind: 'schedule-job'
 	readonly id: string
 	readonly name: string
@@ -271,7 +285,13 @@ export interface ScheduleJob {
 	readonly retention: { readonly keepSessions: number }
 	readonly state: ScheduleJobLifecycle
 	readonly pausedAt?: string
-	readonly pausedBy?: 'operator' | 'auto-failure-streak' | 'auto-event-rate' | 'tool' | 'run'
+	readonly pausedBy?:
+		| 'operator'
+		| 'auto-failure-streak'
+		| 'auto-event-rate'
+		| 'conversation-archived'
+		| 'tool'
+		| 'run'
 	/** How long a run may stay parked on a decision before it is abandoned. */
 	readonly approvalTtlMs: number
 	/**
@@ -335,7 +355,9 @@ export function jobFormatVersion(job: {
 	readonly deliveryWaiverRunIds?: readonly string[]
 	readonly expiresAt?: string
 	readonly watch?: ScheduleJobWatch
-}): 1 | 2 | 3 | 4 {
+}): 1 | 2 | 3 | 4 | 5 {
+	// A reader that does not know a task goes on in a conversation would start one per run.
+	if (job.delivery && continuedConversation(job)) return SCHEDULE_FORMAT_VERSION_CONTINUING
 	if (job.schedule?.kind === 'manual') return SCHEDULE_FORMAT_VERSION_MANUAL
 	if (
 		job.script?.report === 'json-v1' ||
@@ -360,7 +382,9 @@ export function runResultVersion(fields: {
 	readonly scriptOutput?: unknown
 	readonly scriptReport?: unknown
 	readonly scriptStateRevision?: unknown
-}): 1 | 2 | 3 {
+	readonly inConversation?: true
+}): 1 | 2 | 3 | 4 {
+	if (fields.inConversation) return SCHEDULE_FORMAT_VERSION_CONVERSATION
 	if (
 		fields.scriptReport !== undefined ||
 		fields.scriptStateRevision !== undefined ||
@@ -377,6 +401,18 @@ export function runResultVersion(fields: {
 
 /** `event`: a watch's resource changed. */
 export type ScheduleRunTrigger = 'scheduled' | 'late' | 'catch-up' | 'manual' | 'event'
+
+/** Why a due run waited: no free slot, its folder in use, or its conversation replying. */
+export type ScheduleDelayReason = 'concurrency-cap' | 'folder-busy' | 'conversation-busy'
+
+/** The conversation a task's runs are turns in, when it runs in one. */
+export function continuedConversation(
+	job: Pick<ScheduleJob, 'delivery'>,
+): SourceConversationDelivery | undefined {
+	return job.delivery?.kind === 'source-conversation' && job.delivery.continues
+		? job.delivery
+		: undefined
+}
 
 /**
  * Tool calls of one run that were refused (never ran) or failed (ran and
@@ -419,7 +455,7 @@ export interface ActiveRun {
 	readonly turnId?: string
 	readonly parkedAt?: string
 	readonly delayedMs?: number
-	readonly delayReason?: 'concurrency-cap' | 'folder-busy'
+	readonly delayReason?: ScheduleDelayReason
 	/**
 	 * Set when the run is parked because a tool asked for a person (a
 	 * sign-in, a CAPTCHA) rather than on a batch waiting for approval: what
@@ -450,7 +486,13 @@ export interface ScheduleRunAnswer {
 }
 
 /** Why a run that did nothing failed, when trying again may succeed. */
-export type ScheduleTransientFailure = 'sign-in' | 'network' | 'tool-server' | 'provider'
+export type ScheduleTransientFailure =
+	| 'sign-in'
+	| 'network'
+	| 'tool-server'
+	| 'provider'
+	// Nothing ran: the conversation the task goes on in was replying or waiting.
+	| 'conversation-busy'
 
 /**
  * Another try owed after a run that failed before it did anything. An older
@@ -513,6 +555,8 @@ export interface ScheduleJobState {
 		readonly status: ScheduleRunStatus
 		readonly endedAt: string
 		readonly sessionId?: string
+		/** `sessionId` is the person's own conversation: the run was a turn there. */
+		readonly inConversation?: true
 		/** How many of its calls were refused, when any were. */
 		readonly refusedCalls?: number
 		/** How many of its calls failed, when any did. */
@@ -589,7 +633,7 @@ export interface ScheduleWatchState {
 
 export type ScheduleHistoryRecord =
 	| {
-			readonly v: 1 | 2 | 3
+			readonly v: 1 | 2 | 3 | 4
 			readonly kind: 'run'
 			readonly at: string
 			readonly runId: string
@@ -601,7 +645,9 @@ export type ScheduleHistoryRecord =
 			/** The folder the run worked in; absent on older records. */
 			readonly folder?: string
 			readonly delayedMs?: number
-			readonly delayReason?: 'concurrency-cap' | 'folder-busy'
+			readonly delayReason?: ScheduleDelayReason
+			/** The run was a turn in the person's own conversation, which is never archived or deleted as a run's. */
+			readonly inConversation?: true
 			readonly sessionId?: string
 			readonly status: ScheduleRunStatus
 			/** Which another try this run is, and when the next one is due after it failed. */
@@ -691,7 +737,7 @@ export type ScheduleHistoryRecord =
 
 /** What a fire child leaves behind. Authoritative over its exit code. */
 export interface ScheduleRunResult {
-	readonly v: 1 | 2 | 3
+	readonly v: 1 | 2 | 3 | 4
 	readonly kind: 'schedule-run-result'
 	readonly runId: string
 	readonly jobId: string
@@ -699,6 +745,11 @@ export interface ScheduleRunResult {
 	/** The session's project directory name under `projects/`. */
 	readonly projectSlug?: string
 	readonly turnId?: string
+	/**
+	 * `sessionId` is the conversation the task was made in: the run was a turn there. `turnId` is
+	 * set once that turn was recorded.
+	 */
+	readonly inConversation?: true
 	readonly status: ScheduleRunStatus
 	readonly exitCode: number
 	readonly reason?: string

@@ -53,6 +53,8 @@ export interface ScheduleEditChanges {
 	notifyFinished?: boolean
 	/** Takes the end date off. */
 	noEndDate?: true
+	/** Each run a new conversation, or a turn in the one the task was made in. */
+	newConversationEachRun?: boolean
 }
 
 export interface ScheduleEditReviewAnswer {
@@ -71,7 +73,7 @@ export interface ScheduleEditReviewAnswer {
 
 /** How long a review stays good to save. */
 const REVIEW_GOOD_MS = 60 * 60_000
-const EDIT_SPEC = [...ADD_FLAGS, 'pending!', 'expect-revision']
+const EDIT_SPEC = [...ADD_FLAGS, 'pending!', 'expect-revision', 'runs-in']
 
 /** Where the change comes from: the form, a run's proposal, or a change staged during a run. */
 type Source =
@@ -79,7 +81,16 @@ type Source =
 	| { kind: 'proposal'; proposal: string }
 	| { kind: 'pending' }
 
-const CHANGE_KEYS = ['prompt', 'when', 'folder', 'model', 'access', 'notifyFinished', 'noEndDate']
+const CHANGE_KEYS = [
+	'prompt',
+	'when',
+	'folder',
+	'model',
+	'access',
+	'notifyFinished',
+	'noEndDate',
+	'newConversationEachRun',
+]
 
 const invalid = (): Error => new Error('Invalid schedule edit request.')
 
@@ -112,6 +123,8 @@ function sourceOf(params: Record<string, unknown>): Source {
 			record.access !== 'read-only' &&
 			record.access !== 'edit-in-folder') ||
 		(record.notifyFinished !== undefined && typeof record.notifyFinished !== 'boolean') ||
+		(record.newConversationEachRun !== undefined &&
+			typeof record.newConversationEachRun !== 'boolean') ||
 		(record.noEndDate !== undefined && record.noEndDate !== true)
 	)
 		throw invalid()
@@ -150,6 +163,8 @@ function argvOfChanges(job: ScheduleJob, changes: ScheduleEditChanges): string[]
 	}
 	if (changes.notifyFinished !== undefined) argv.push(`--notify-finished=${changes.notifyFinished}`)
 	if (changes.noEndDate) argv.push('--expires=never')
+	if (changes.newConversationEachRun !== undefined)
+		argv.push(`--runs-in=${changes.newConversationEachRun ? 'new' : 'same'}`)
 	return argv
 }
 

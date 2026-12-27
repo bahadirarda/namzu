@@ -1,9 +1,12 @@
+import { CopyButton } from './copy-button.js'
 import type { Decision, DecisionQuestion } from './decision-model.js'
 import { CheckIcon, ChevronRightIcon, ListChecksIcon, QuestionCircleIcon } from './icons.js'
 import { MarkdownContent } from './message.js'
 import { PersonText } from './person-text.js'
+import { ScrollBox } from './scroll-box.js'
 import type { ToolTranscriptState } from './tool-transcript-presentation.js'
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from './ui/collapsible.js'
+import './step-box.css'
 import './decision-row.css'
 
 /** What they typed themselves, with what a number is counted in. */
@@ -57,11 +60,16 @@ export function DecisionRow({
 	state,
 	label,
 	decision,
+	open,
+	onOpenChange,
 }: {
 	toolCallId: string
 	state: ToolTranscriptState
 	label: string
 	decision: Decision
+	/** Whether the plan's text is open, kept outside the row. */
+	open?: boolean
+	onOpenChange?: (open: boolean) => void
 }) {
 	const Icon = decision.kind === 'plan' ? ListChecksIcon : QuestionCircleIcon
 	// The word that says the row waits for the person carries the warning colour.
@@ -78,6 +86,7 @@ export function DecisionRow({
 				) : (
 					label
 				)}
+				{decision.kind === 'plan' && decision.title && `: ${decision.title}`}
 			</span>
 		</>
 	)
@@ -135,7 +144,7 @@ export function DecisionRow({
 			</div>
 		)
 	return (
-		<Collapsible {...props}>
+		<Collapsible {...props} open={open} onOpenChange={onOpenChange}>
 			<CollapsibleTrigger className="tool-trigger">
 				{line}
 				<ChevronRightIcon className="disclosure-chevron" aria-hidden="true" />
@@ -143,8 +152,13 @@ export function DecisionRow({
 			{said}
 			<CollapsiblePanel>
 				<section className="decision-body decision-plan" aria-label="Plan text" data-prose>
-					<p className="decision-note">The plan:</p>
-					<MarkdownContent text={decision.plan} settled diagrams />
+					<div className="decision-plan-head">
+						<p className="decision-note">The plan:</p>
+						<CopyButton label="Copy plan" text={decision.plan} />
+					</div>
+					<ScrollBox label="Plan" className="step-scroll" content={decision.plan}>
+						<MarkdownContent text={decision.plan} settled diagrams />
+					</ScrollBox>
 					{decision.clipped && (
 						<p className="decision-note">The end of this plan was too long to keep.</p>
 					)}

@@ -77,6 +77,8 @@ describe('the outstanding-work note', () => {
 			expect(note).toContain(verdict)
 		expect(note).toContain('how long since it last moved')
 		expect(note).toContain('do not read its output file or sleep until it ends')
+		// Only polling is ruled out: a server a check is done with may still be stopped.
+		expect(note).not.toContain('leave it')
 		expect(note).toContain('finished (with its result), running (and where it is), queued')
 		expect(note).toContain('say it is still running')
 		expect(note).toContain('offer to run it again')

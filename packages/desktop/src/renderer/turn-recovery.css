@@ -3,7 +3,18 @@
 	flex-direction: column;
 	align-items: flex-start;
 	gap: 4px;
-	margin: 8px 0;
+	/* It stands where the reply's words start. */
+	margin: 8px 0 8px var(--turn-prose-inset);
+}
+/* The sentences of the notice, spaced as the notice's own rows are. */
+.turn-recovery-words {
+	display: flex;
+	flex-direction: column;
+	gap: inherit;
+	min-width: 0;
+}
+.turn-recovery-words:empty {
+	display: none;
 }
 .turn-recovery-text {
 	margin: 0;
@@ -48,13 +59,25 @@
 .turn-recovery[data-card] {
 	box-sizing: border-box;
 	gap: 8px;
-	width: fit-content;
-	min-width: min(480px, 100%);
-	max-width: 100%;
 	margin-top: 12px;
 	padding: 16px;
 	border: 1px solid var(--turn-edge);
 	border-radius: var(--radius-card);
+}
+/* A later message keeps the room it has after any turn. */
+.normal-transcript .transcript-turn:has(~ .transcript-turn) > .turn-recovery,
+.normal-transcript[data-past] .transcript-turn > .turn-recovery {
+	margin-bottom: var(--turn-end-gap);
+}
+/* In the conversation the time waits for the pointer, as under a reply. It closes the row there, so
+   no empty place stands before the buttons while it is out of sight. */
+.normal-transcript .turn-recovery .message-actions-time {
+	order: 1;
+	margin-inline: 4px 0;
+}
+.normal-transcript .turn-recovery:hover .message-time,
+.normal-transcript .turn-recovery:focus-within .message-time {
+	opacity: 1;
 }
 .turn-recovery[data-card] .turn-recovery-text {
 	color: var(--muted-foreground);
@@ -64,6 +87,12 @@
 .turn-recovery[data-card] .turn-recovery-text[data-headline] {
 	color: var(--foreground);
 	font-weight: var(--weight-control);
+}
+/* "Stopped." and the other lines under a reply start where its words do. */
+.normal-transcript > .notice,
+.normal-transcript > .stopped-edit,
+.normal-transcript .transcript-turn > .notice {
+	margin-inline-start: var(--turn-prose-inset);
 }
 .turn-recovery-details-text {
 	align-self: stretch;

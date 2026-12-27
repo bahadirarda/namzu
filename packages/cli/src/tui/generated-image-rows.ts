@@ -75,6 +75,7 @@ export function generatedImageRows(
 			role: 'tool',
 			// The home folder as `~`, like every other path row, so the line is short enough to stay whole.
 			content: `  └ Saved to ${homePath(saved, home)}`,
+			picture: saved,
 			glyph: ' ',
 			glyphColor: tokenColor('text.muted'),
 		},

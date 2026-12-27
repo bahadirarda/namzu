@@ -40,6 +40,24 @@
 	min-height: 24px;
 	margin-inline-end: 6px;
 }
+/* The line that says a reply was stopped before it began, and the way to change the message. */
+.stopped-edit {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+}
+/* With its line already said elsewhere, the link keeps that line's own room. */
+.stopped-edit:not(:has(> .notice)) {
+	margin: 12px 0;
+}
+.stopped-edit > button {
+	font-size: var(--text-caption);
+	line-height: var(--leading-caption);
+}
+.stopped-edit > button[aria-disabled="true"] {
+	opacity: 0.45;
+	cursor: default;
+}
 /* A button's tooltip reads in two lines: the name in bold, then one plain sentence under it. */
 .message-action-tip {
 	display: flex;

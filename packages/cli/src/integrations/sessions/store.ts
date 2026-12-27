@@ -1246,6 +1246,21 @@ async function listConversations(
 	return out.sort((a, b) => orderedAt(b, order).localeCompare(orderedAt(a, order)))
 }
 
+/**
+ * Whether a conversation list would show it: it holds a message, or a `!` command waiting for the
+ * first one. False for a log this process cannot read.
+ */
+export async function isListedConversation(s: CliSessions, id: SessionId): Promise<boolean> {
+	try {
+		const facts = await readConversationRecords(s, id, 'tolerant')
+		if (!facts) return false
+		if ((await foldConversation(s, id, facts.records)).length > 0) return true
+		return sortShellRecords(conversationDir(s, id), [], { move: false }).waiting.length > 0
+	} catch {
+		return false
+	}
+}
+
 /** Every root conversation of this folder, newest first, without reading any log. */
 export async function listConversationStamps(
 	s: CliSessions,

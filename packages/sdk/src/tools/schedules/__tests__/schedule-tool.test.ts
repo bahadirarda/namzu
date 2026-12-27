@@ -1287,6 +1287,50 @@ describe('schedule tool: run now, past runs and jobs with no time', () => {
 	})
 })
 
+describe('schedule tool: the conversation a run goes on in', () => {
+	const updates = () => ({
+		previewUpdate: vi.fn(async () => {
+			throw new Error('the host was asked')
+		}),
+		confirmUpdate: vi.fn(async () => true),
+		update: vi.fn(async () => ({ name: 'nightly' })),
+	})
+	const switching = { action: 'update', job: 'nightly', newConversationEachRun: false }
+
+	it('hands the choice to a host that has such a conversation', async () => {
+		const { previewUpdate, ...rest } = updates()
+		const { host } = fakeHost('create', { conversationRuns: true, previewUpdate, ...rest })
+		const t = tool(host)
+		const input = t.inputSchema.parse({ ...createInput, newConversationEachRun: false })
+		await t.execute(input, context)
+		expect(host.preview).toHaveBeenCalledWith(
+			expect.objectContaining({ newConversationEachRun: false }),
+		)
+		await t.execute(switching as never, context)
+		expect(previewUpdate).toHaveBeenCalledWith(
+			'nightly',
+			expect.objectContaining({ newConversationEachRun: false }),
+		)
+	})
+
+	it('never offers or forwards it on a host that has none', async () => {
+		const { previewUpdate, ...rest } = updates()
+		const { host } = fakeHost('create', { previewUpdate, ...rest })
+		const t = tool(host)
+		const parsed = t.inputSchema.parse({ ...createInput, newConversationEachRun: false })
+		expect(parsed).not.toHaveProperty('newConversationEachRun')
+		await t.execute({ ...createInput, newConversationEachRun: false } as never, context)
+		expect(host.preview).toHaveBeenCalledWith(
+			expect.not.objectContaining({ newConversationEachRun: expect.anything() }),
+		)
+		const result = await t.execute(switching as never, context)
+		expect(result.success).toBe(false)
+		expect(result.error).toMatch(/needs at least one of/)
+		expect(result.error).not.toContain('newConversationEachRun')
+		expect(previewUpdate).not.toHaveBeenCalled()
+	})
+})
+
 describe('the description shows one realistic call', () => {
 	it('carries a sample create call whose JSON parses and passes the tool schema', () => {
 		const t = tool(fakeHost('create').host)

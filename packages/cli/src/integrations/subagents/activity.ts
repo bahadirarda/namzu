@@ -224,6 +224,8 @@ export interface SubagentActivity {
 	readonly lastProgressAt?: number
 	readonly completedAt?: number
 	readonly latestActivity?: string
+	/** The name of the tool the child started last. */
+	readonly latestTool?: string
 	readonly transcript: readonly SubagentTranscriptRow[]
 	/**
 	 * This row was rebuilt from evidence a finished child left on disk, not
@@ -449,6 +451,7 @@ interface MutableActivity {
 	lastProgressAt?: number
 	completedAt?: number
 	latestActivity?: string
+	latestTool?: string
 	rows: SubagentTranscriptRow[]
 	closed: boolean
 }
@@ -529,6 +532,7 @@ export class SubagentActivityMonitor implements SubagentActivitySource {
 		if (prior.sentTokens !== undefined) opened.record.sentTokens = prior.sentTokens
 		if (prior.cachedTokens !== undefined) opened.record.cachedTokens = prior.cachedTokens
 		if (prior.toolCalls !== undefined) opened.record.toolCalls = prior.toolCalls
+		if (prior.latestTool !== undefined) opened.record.latestTool = prior.latestTool
 		opened.record.rows = [...prior.rows]
 		opened.record.sessionId = prior.sessionId
 		pushRow(opened.record, {
@@ -934,6 +938,7 @@ export class SubagentActivityMonitor implements SubagentActivitySource {
 			...(record.lastProgressAt !== undefined ? { lastProgressAt: record.lastProgressAt } : {}),
 			...(record.completedAt !== undefined ? { completedAt: record.completedAt } : {}),
 			...(record.latestActivity ? { latestActivity: record.latestActivity } : {}),
+			...(record.latestTool ? { latestTool: record.latestTool } : {}),
 			...(failureOf(record) !== undefined ? { error: failureOf(record) as string } : {}),
 			transcript: Object.freeze(record.rows.map((row) => Object.freeze({ ...row }))),
 		})
@@ -1258,6 +1263,7 @@ function projectEvent(record: MutableActivity, event: SessionEvent): void {
 			const said = genericLabel(event.input)
 			const label = said ? `${event.toolName}(${said})` : event.toolName
 			record.latestActivity = bounded(label, MAX_AGENT_ACTIVITY_LABEL_CODE_UNITS)
+			record.latestTool = bounded(event.toolName, MAX_AGENT_ACTIVITY_LABEL_CODE_UNITS)
 			const rowId = `${record.viewId}:tool:${event.toolUseId}`
 			if (repeated && record.rows.some((row) => row.id === rowId)) return
 			pushRow(record, {

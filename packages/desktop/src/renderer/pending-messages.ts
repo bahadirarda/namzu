@@ -31,6 +31,11 @@ export interface PendingRow {
 	paused?: true
 	/** It cannot be sent as it is: its words can go back into the box. */
 	recover?: true
+	/**
+	 * What "Send now" would do with a waiting message: the running reply reads it at its next step,
+	 * the reply is stopped for it, or a new reply starts with it.
+	 */
+	sends?: 'step' | 'stops' | 'starts'
 }
 
 export interface PendingMessages {
@@ -149,8 +154,19 @@ export function pendingMessages(
 		!(thread.liveInputSupported && !row.command && !row.attachments?.length)
 			? { ...row, endsCommand: true as const }
 			: row
+	const when = (row: PendingRow): PendingRow =>
+		row.kind !== 'queued' || row.recover
+			? row
+			: {
+					...row,
+					sends: !thread.running
+						? 'starts'
+						: thread.liveInputSupported && !row.command && !row.attachments?.length
+							? 'step'
+							: 'stops',
+				}
 	return {
-		rows: [...steers, ...queued].map(behindCommand).map(sendNow),
+		rows: [...steers, ...queued].map(behindCommand).map(sendNow).map(when),
 		...(paused ? { hold: holdText(thread), resumable: true as const } : {}),
 	}
 }

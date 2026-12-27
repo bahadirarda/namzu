@@ -136,6 +136,8 @@ export interface TranscriptMessage {
 	readonly box?: import('./box-rows.js').BoxRow
 	/** On a message the person sent: the files that went with it, one quiet row each under it. */
 	readonly attachments?: readonly AttachmentRow[]
+	/** The picture file this row names (a generated image's), drawn under it where the terminal can. */
+	readonly picture?: string
 	/** Dim suffix after the content (e.g. a tool's elapsed time). */
 	readonly meta?: string
 	/** Collapsible body under the line (tool diff / output). */

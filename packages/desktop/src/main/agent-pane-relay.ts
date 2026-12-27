@@ -1336,6 +1336,18 @@ export class AgentPaneRelay {
 			}
 			case 'Namzu.actEnd':
 				return this.endAct(record)
+			case 'Namzu.done':
+				// Asked and done in one go, so no press of the person's can fall between.
+				if (
+					record.person ||
+					record.acting ||
+					record.ownDialog ||
+					!host.readTabMayClose(conversationId, tab.id)
+				)
+					return { closed: false }
+				this.drop(record, 'closed-by-engine', false, conversationId, false)
+				host.closeAgentTab(conversationId, tab.id)
+				return { closed: true }
 			case 'Namzu.close':
 				if (!record.person || !record.acting) throw new RelayError('method-refused', WORDS_PERSON)
 				if (record.acting.stopped)

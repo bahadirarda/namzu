@@ -3,6 +3,7 @@
 // questions answering as they would for a window a person looks at (focus is kept here and told by
 // events), and stops what leaves the app: links, files, shortcuts, login items, banners, dialogs, sound.
 const { existsSync, promises: fs } = require("node:fs");
+const { types } = require("node:util");
 const electron = require("electron");
 const { app, BrowserWindow, Menu, Notification, desktopCapturer, dialog, globalShortcut, shell, systemPreferences } =
 	electron;
@@ -27,12 +28,19 @@ try {
 		[sw.getSwitchValue("disable-features"), "MacWebContentsOcclusion"].filter(Boolean).join(","),
 	);
 
-	const patch = (target, methods) => {
-		for (const [name, value] of Object.entries(methods))
-			Object.defineProperty(target, name, { configurable: true, writable: true, value });
+	// Electron hands out some modules (globalShortcut) as a proxy: a read gives the member of the object
+	// behind it, so only an assignment reaches that object, and a property defined on the proxy is never
+	// read. Each member is read back, and the app does not start while one of them is still the real one.
+	const patch = (module, target, methods) => {
+		for (const [name, value] of Object.entries(methods)) {
+			if (types.isProxy(target)) target[name] = value;
+			else Object.defineProperty(target, name, { configurable: true, writable: true, value });
+			if (Object.getOwnPropertyDescriptor(target, name)?.value !== value)
+				throw new Error(`the app under test would reach the real ${module}.${name}: its stand-in does not take`);
+		}
 	};
 
-	patch(shell, {
+	patch("shell", shell, {
 		openExternal: async () => {},
 		openPath: async () => "",
 		showItemInFolder: () => {},
@@ -43,7 +51,7 @@ try {
 
 	// The harness replaces the two a flow drives; these hold for everything before that and for the rest.
 	const answer = (args) => args.at(-1)?.cancelId ?? 0;
-	patch(dialog, {
+	patch("dialog", dialog, {
 		showOpenDialog: async () => ({ canceled: true, filePaths: [] }),
 		showOpenDialogSync: () => undefined,
 		showSaveDialog: async () => ({ canceled: true, filePath: "" }),
@@ -54,7 +62,7 @@ try {
 	});
 
 	const shortcuts = new Map();
-	patch(globalShortcut, {
+	patch("globalShortcut", globalShortcut, {
 		register: (accelerator, run) => !!shortcuts.set(accelerator, run),
 		registerAll: (accelerators, run) => {
 			for (const accelerator of accelerators) shortcuts.set(accelerator, run);
@@ -64,7 +72,7 @@ try {
 		unregisterAll: () => shortcuts.clear(),
 	});
 
-	patch(Notification.prototype, {
+	patch("Notification", Notification.prototype, {
 		show() {
 			this.emit("show", {});
 		},
@@ -73,7 +81,7 @@ try {
 		},
 	});
 
-	patch(Menu.prototype, {
+	patch("Menu", Menu.prototype, {
 		popup(options) {
 			this.quietPopup = options;
 			this.emit("menu-will-show");
@@ -85,9 +93,9 @@ try {
 		},
 	});
 
-	patch(desktopCapturer, { getSources: async () => [] });
-	patch(systemPreferences, { askForMediaAccess: async () => false, isTrustedAccessibilityClient: () => false });
-	patch(app, {
+	patch("desktopCapturer", desktopCapturer, { getSources: async () => [] });
+	patch("systemPreferences", systemPreferences, { askForMediaAccess: async () => false, isTrustedAccessibilityClient: () => false });
+	patch("app", app, {
 		setLoginItemSettings: () => {},
 		setAsDefaultProtocolClient: () => false,
 		removeAsDefaultProtocolClient: () => false,
@@ -96,11 +104,11 @@ try {
 		setActivationPolicy: () => {},
 		focus: () => {},
 	});
-	if (app.dock) patch(app.dock, { show: async () => {}, bounce: () => 0 });
+	if (app.dock) patch("app.dock", app.dock, { show: async () => {}, bounce: () => 0 });
 
 	// A relaunched app is quiet too.
 	const relaunch = app.relaunch.bind(app);
-	patch(app, {
+	patch("app", app, {
 		relaunch: (options = {}) => relaunch({ ...options, args: ["-r", __filename, ...(options.args ?? process.argv.slice(1))] }),
 	});
 
@@ -128,7 +136,7 @@ try {
 		const shownByCall = new WeakSet();
 		const { restore, isMinimized, isVisible } = real;
 		const setVisibleOnAllWorkspaces = real.setVisibleOnAllWorkspaces;
-		patch(real, {
+		patch("BrowserWindow", real, {
 			show() {
 				shownByCall.add(this);
 				showInactive.call(this);
@@ -186,10 +194,10 @@ try {
 				setVisibleOnAllWorkspaces.call(this, visible, { ...options, skipTransformProcessType: true });
 			},
 		});
-		patch(BrowserWindow, { getFocusedWindow: () => (alive(focused) ? focused : null) });
+		patch("BrowserWindow", BrowserWindow, { getFocusedWindow: () => (alive(focused) ? focused : null) });
 		// The zoom keys ask which page has them. An unseen window's page never does, so it is the focused one's.
 		const { getFocusedWebContents } = electron.webContents;
-		patch(electron.webContents, {
+		patch("webContents", electron.webContents, {
 			getFocusedWebContents: () =>
 				getFocusedWebContents.call(electron.webContents) ?? (alive(focused) ? focused.webContents : null),
 		});

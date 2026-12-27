@@ -1,4 +1,9 @@
-import type { ToolDiffHunk, ToolFacts, ToolFailureReason } from '../types/tool/presentation.js'
+import type {
+	ToolDiffHunk,
+	ToolFacts,
+	ToolFailureReason,
+	ToolNotebookCell,
+} from '../types/tool/presentation.js'
 import { isEntityId } from '../utils/id.js'
 import { admitSearchSample } from './search-sample.js'
 
@@ -123,6 +128,24 @@ function hunks(value: unknown): readonly ToolDiffHunk[] | undefined {
 	return out.length > 0 ? out : undefined
 }
 
+const CELL_CHANGES = ['replaced', 'inserted', 'deleted'] as const
+const CELL_TYPES = ['code', 'markdown', 'raw'] as const
+/** The longest address, or reason, a record carries. */
+const MAX_PAGE_ADDRESS_CHARS = 2_000
+
+/** The most of one notebook cell a record carries. */
+export const MAX_CELL_SOURCE_CHARS = 20_000
+
+function cell(value: unknown): ToolNotebookCell | undefined {
+	if (!isRecord(value)) return undefined
+	const change = CELL_CHANGES.find((candidate) => candidate === value.change)
+	const type = CELL_TYPES.find((candidate) => candidate === value.type)
+	const source = value.source
+	if (!change || !type || typeof source !== 'string' || source.length > MAX_CELL_SOURCE_CHARS)
+		return undefined
+	return pick<ToolNotebookCell>({ change, type, source, truncated: flag(value.truncated) })
+}
+
 /**
  * Read a recorded `ToolFacts` back into the closed shape, or `undefined` when
  * it is not one. A journal is read by hosts that did not write it, and an
@@ -226,6 +249,7 @@ export function admitToolFacts(value: unknown): ToolFacts | undefined {
 				removed: count(value.removed),
 				hunks: hunks(value.hunks),
 				hunksTruncated: flag(value.hunksTruncated),
+				cell: cell(value.cell),
 			})
 		case 'write': {
 			const path = text(value.path)
@@ -386,6 +410,25 @@ export function admitToolFacts(value: unknown): ToolFacts | undefined {
 				})
 			}
 			return { kind: 'thread_suggestions', items }
+		}
+		case 'page': {
+			const url = text(value.url)
+			return url && url.length <= MAX_PAGE_ADDRESS_CHARS && /^https?:\/\/\S+$/i.test(url)
+				? { kind: 'page', url }
+				: undefined
+		}
+		case 'memory': {
+			const note = typeof value.note === 'string' ? value.note : undefined
+			if (!note) return undefined
+			const cut = note.length > MAX_CELL_SOURCE_CHARS || value.truncated === true
+			return {
+				kind: 'memory',
+				note: note.slice(0, MAX_CELL_SOURCE_CHARS),
+				...(cut ? { truncated: true as const } : {}),
+				...(typeof value.error === 'string' && value.error
+					? { error: value.error.slice(0, MAX_PAGE_ADDRESS_CHARS) }
+					: {}),
+			}
 		}
 		case 'failure': {
 			const reason = FAILURE_REASONS.find((candidate) => candidate === value.reason)

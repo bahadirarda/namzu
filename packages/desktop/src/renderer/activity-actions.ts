@@ -2,6 +2,7 @@ import { createContext } from 'react'
 import type { ThreadRow } from '../shared/project-threads.js'
 import type { DesktopApi, JobView, LiveAgentActivity, SavedToolOutput } from '../shared/protocol.js'
 import type { TurnChanges } from './turn-changes.js'
+import type { WorkDisclosureChoices } from './workspace-presentation.js'
 
 export interface DelegationActions {
 	live?: ReadonlyMap<string, LiveAgentActivity>
@@ -52,6 +53,14 @@ export const OpenMemoryContext = createContext<(() => void) | null>(null)
 export const BackgroundJobsContext = createContext<BackgroundJobs | null>(null)
 
 export const ActivityActionsContext = createContext<ActivityActions | null>(null)
+
+/** What the person opened or shut in this conversation; a step's row reads and writes its own. */
+export interface DisclosureStore {
+	choices: WorkDisclosureChoices
+	choose: (key: string, open: boolean) => void
+}
+
+export const DisclosureContext = createContext<DisclosureStore | null>(null)
 
 /** What the card of a thread, under the request that started it, reads and does. */
 export interface ThreadCardActions {

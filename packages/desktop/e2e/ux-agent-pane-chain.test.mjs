@@ -9,6 +9,8 @@
 // Case 2: a sign-in page stops the turn; the card says "in the Browser pane", the tab shows the login page,
 //         the person signs in there (the fixture moves on), Continue resumes and the engine reads the page again.
 // Case 3: the setting "window": the app offers nothing, the engine opens its own browser, the card says so.
+// Case 4: three pages read for one reply: when it ends the one in front of the person stays, the others
+//         are closed, and a later call on a closed one says so and the page is opened again.
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test e2e/ux-agent-pane-chain.test.mjs
 // Cases 1 and 2 need no browser engine; case 3 needs PLAYWRIGHT_BROWSERS_PATH to a folder that holds one.
 // Pictures go to $NAMZU_E2E_SHOTS when set.
@@ -896,5 +898,61 @@ chain(
 			.toHaveText("The Browser pane couldn’t open. Namzu opened its own browser.", { timeout: T });
 		await expect(w.page.getByText("I opened the page.", { exact: true })).toBeVisible({ timeout: T });
 		assert.match(w.model.requests.map(requestText).join("\n"), /so Namzu opened its own browser/);
+	},
+);
+
+chain(
+	"the tabs a reply only read are closed when it ends, and the one in front of the person stays",
+	(fixture) => ({
+		rules: [
+			{
+				match: /^read three pages$/i,
+				steps: [
+					SEARCH,
+					{ tool: "browser", args: { action: "navigate", url: `${fixture.base}/?page=1` } },
+					{ tool: "browser", args: { action: "tabs", op: "new", url: `${fixture.base}/?page=2` } },
+					{ tool: "browser", args: { action: "tabs", op: "new", url: `${fixture.base}/?page=3` } },
+					{ text: "I read the three pages.", hold: "finish" },
+				],
+			},
+			{
+				match: /^open the second one again$/i,
+				steps: [
+					SEARCH,
+					{ tool: "browser", args: { action: "snapshot", tab: "t2" } },
+					{ tool: "browser", args: { action: "tabs", op: "new", url: `${fixture.base}/?page=2` } },
+					{ text: "I opened it again." },
+				],
+			},
+		],
+	}),
+	async (w, fixture) => {
+		allowFixture(w, fixture);
+		await send(w, "read three pages");
+		await expect
+			.poll(() => w.model.requests.length, { timeout: T })
+			.toBeGreaterThanOrEqual(5);
+		const id = await conversationId(w);
+		const addresses = async () =>
+			(await paneTabs(w, id)).filter((t) => t.owner === "agent").map((t) => t.address);
+		await expect(w.page.locator("[data-browser-pane]")).toBeVisible({ timeout: T });
+		// Held before the answer: the reply has not ended and all three are there.
+		await expect.poll(addresses, { timeout: T }).toHaveLength(3);
+		w.model.release("finish");
+		await expect(w.page.getByText("I read the three pages.").first()).toBeVisible({ timeout: T });
+		await expect.poll(addresses, { timeout: T }).toEqual([`${fixture.base}/?page=1`]);
+		await shot(w, "chain-closed-1280-dark");
+
+		const before = w.model.requests.length;
+		await send(w, "open the second one again");
+		await expect(w.page.getByText("I opened it again.", { exact: true })).toBeVisible({ timeout: T });
+		const results = JSON.stringify(
+			w.model.requests
+				.slice(before)
+				.flatMap((request) => (request.messages ?? []).filter((m) => m.role === "tool")),
+		);
+		assert.match(results, /There is no tab t2; it may have been closed/);
+		assert.match(results, /Fixture shop/);
+		await expect.poll(addresses, { timeout: T }).toEqual([`${fixture.base}/?page=1`]);
 	},
 );

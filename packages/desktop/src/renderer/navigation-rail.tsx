@@ -3,7 +3,14 @@ import { type CommandShortcuts, commandHint } from '../shared/commands.js'
 import { useCommandShortcuts } from './command-shortcuts-context.js'
 import { pageEntries } from './extensions-model.js'
 import { openExtensionPage, useExtensionsSnapshot } from './extensions-store.js'
-import { ClockIcon, CustomizeIcon, HomeIcon, ProjectsIcon, SettingsIcon } from './icons.js'
+import {
+	ClockIcon,
+	CustomizeIcon,
+	HomeIcon,
+	LibraryIcon,
+	ProjectsIcon,
+	SettingsIcon,
+} from './icons.js'
 import { scheduleMark, useSchedule } from './schedule-store.js'
 import { Button } from './ui/button.js'
 import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
@@ -65,6 +72,23 @@ export function ScheduledSidebarRow({ active, onClick }: { active: boolean; onCl
 	)
 }
 
+/** The Library entry of the open sidebar, under Plugins in the same look. */
+export function LibrarySidebarRow({ active, onClick }: { active: boolean; onClick: () => void }) {
+	return (
+		<button
+			type="button"
+			className="sidebar-scheduled-row"
+			data-control="library"
+			aria-label="Library"
+			aria-current={active ? 'page' : undefined}
+			onClick={onClick}
+		>
+			<LibraryIcon aria-hidden="true" />
+			<span className="sidebar-scheduled-name">Library</span>
+		</button>
+	)
+}
+
 /** The Plugins entry of the open sidebar, a full-width row under Scheduled in the same look. */
 export function PluginsSidebarRow({ active, onClick }: { active: boolean; onClick: () => void }) {
 	return (
@@ -102,7 +126,7 @@ export function SidebarFoot({
 	onUpdateFocusLost,
 	computerUse,
 }: {
-	section: 'home' | 'spaces' | 'customize' | 'scheduled' | 'projects' | 'settings'
+	section: 'home' | 'spaces' | 'customize' | 'scheduled' | 'projects' | 'library' | 'settings'
 	onHome?: () => void
 	onCustomize?: () => void
 	onSettings: () => void

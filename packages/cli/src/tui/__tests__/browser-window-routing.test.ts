@@ -2,24 +2,18 @@ import { describe, expect, it } from 'vitest'
 import { browserWindowRouting } from '../agent.js'
 
 describe('what the model is told about the person’s own browser window', () => {
-	it('keeps the same window as the target in every setting and never offers a reload', () => {
+	it('keeps to a window the person means, in every setting, and never offers a reload', () => {
 		for (const setting of ['look', 'ask', 'act'] as const) {
 			const text = browserWindowRouting(setting)
-			expect(text, setting).toContain('Keep the desktop browser window that is already open')
+			expect(text, setting).toContain(
+				'When the person means a desktop browser window that is already open, keep that window as the target.',
+			)
+			expect(text, setting).not.toContain('Keep the desktop browser window that is already open')
 			expect(text, setting).toContain('Keep that window ID')
 			expect(text, setting).toContain('Say which route you use')
 			expect(text, setting).not.toMatch(/reload/i)
 			expect(text, setting).not.toContain('Do not claim to have verified')
 			expect(text, setting).not.toContain('Never click links')
-		}
-	})
-
-	it('keeps to a window the person means where pages go to the Browser pane', () => {
-		for (const setting of ['look', 'ask', 'act'] as const) {
-			const text = browserWindowRouting(setting, false, true)
-			expect(text, setting).toContain('When the person means a desktop browser window')
-			expect(text, setting).not.toContain('Keep the desktop browser window that is already open')
-			expect(text, setting).toContain('Keep that window ID')
 		}
 	})
 
@@ -53,7 +47,7 @@ describe('what the model is told about the person’s own browser window', () =>
 
 	it('names only sending, deleting and paying where those alone are asked about', () => {
 		for (const setting of ['look', 'ask', 'act'] as const) {
-			const text = browserWindowRouting(setting, false, false, true)
+			const text = browserWindowRouting(setting, false, true)
 			expect(text, setting).toContain('Ask before sending, deleting or paying.')
 			expect(text, setting).not.toMatch(/sign-in|terms|admin settings|personal data/)
 		}

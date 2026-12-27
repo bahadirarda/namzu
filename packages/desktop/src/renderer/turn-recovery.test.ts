@@ -236,3 +236,40 @@ it('marks the first failure as the headline, and no line after it', () => {
 	expect(html.match(/data-headline=""/g)).toHaveLength(1)
 	expect(html.indexOf('data-headline')).toBeLessThan(html.indexOf('Trying again sends'))
 })
+
+it('says only its words as the alert, not the buttons and the time beside them', () => {
+	const html = render({
+		failures: [describeFailure('openai — could not reach the provider: fetch failed')],
+		retry,
+		onRetry: () => {},
+		time: { at: 1000, source: 'host' },
+	})
+	const alert = /<div class="turn-recovery-words" role="alert"[^>]*>(.*?)<\/div>/s.exec(html)?.[1]
+	expect(alert).toContain('turn-recovery-text')
+	expect(alert).not.toContain('<button')
+	expect(alert).not.toContain('<time')
+	expect(html.match(/role="alert"/g)).toHaveLength(1)
+})
+
+it('draws no way to try again on a reply a later message followed', () => {
+	for (const raw of [
+		'openai — could not reach the provider: fetch failed',
+		'openai (HTTP 502) — the provider failed to complete the request: 502 Bad Gateway',
+	]) {
+		const earlier = render({
+			failures: [describeFailure(raw)],
+			retry,
+			onRetry: () => {},
+			past: true,
+		})
+		expect(earlier).not.toMatch(/aria-label="(Retry|Try again)/)
+		expect(earlier).toContain('aria-label="Copy"')
+		const saved = render({
+			failures: [describeFailure(raw)],
+			retrySavedMessage: true,
+			onRetry: () => {},
+			past: true,
+		})
+		expect(saved).not.toMatch(/aria-label="(Retry|Try again)/)
+	}
+})

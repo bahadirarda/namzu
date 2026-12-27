@@ -7,6 +7,7 @@
  * only where a row has more than one style (rendered Markdown).
  */
 
+import type { PictureCells } from '../pictures/transcript-rows.js'
 import type { ScrollRow } from '../transcript-scroll.js'
 
 /** A run of text drawn in one style. */
@@ -45,6 +46,8 @@ export interface FsRow extends ScrollRow {
 	 * replies the reader has not seen begin.
 	 */
 	readonly mark?: string
+	/** The row is one line of a picture's box: `text` is empty, as on a rule. */
+	readonly picture?: PictureCells
 }
 
 export function plainRow(row: ScrollRow, joins: Joiner | null = null): FsRow {

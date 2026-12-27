@@ -35,6 +35,12 @@ export function statusChip(job: ScheduleJobSummaryAnswer): Chip {
 		case 'active':
 			return { label: 'Active', tone: 'good' }
 		case 'paused':
+			if (job.pausedBy === 'conversation-archived')
+				return {
+					label: 'Paused: conversation gone',
+					tone: 'warn',
+					title: 'The conversation it goes on in was archived or deleted.',
+				}
 			if (job.pausedBy === 'auto-event-rate')
 				return {
 					label: 'Paused: too many updates',

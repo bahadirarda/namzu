@@ -410,6 +410,28 @@ export function valueFacts(el: Element): ValueFacts {
 }
 
 /**
+ * Notes that the page was pressed, typed or scrolled by an input of the browser's own, not one a
+ * script made. On a tab Namzu only reads, such an input is the person's.
+ */
+// Serialised; keep it self-contained.
+export function notePersonInput(): void {
+	const w = window as unknown as { __namzuPersonUsed?: boolean; __namzuPersonWatched?: true }
+	if (w.__namzuPersonWatched) return
+	w.__namzuPersonWatched = true
+	const use = (event: Event): void => {
+		if (event.isTrusted) w.__namzuPersonUsed = true
+	}
+	for (const type of ['pointerdown', 'keydown', 'wheel', 'touchstart']) {
+		window.addEventListener(type, use, { capture: true, passive: true })
+	}
+}
+
+// Serialised; keep it self-contained.
+export function personUsedPage(): boolean {
+	return (window as unknown as { __namzuPersonUsed?: boolean }).__namzuPersonUsed === true
+}
+
+/**
  * Whether this document holds something the person wrote or chose that loading another page would
  * lose. Only controls noted as edited count, so what a page fills in by itself does not.
  */

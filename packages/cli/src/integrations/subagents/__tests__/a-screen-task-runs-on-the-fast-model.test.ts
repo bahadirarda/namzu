@@ -7,8 +7,10 @@ import {
 	type ResumeHandler,
 	SessionPaths,
 	type ToolContext,
+	ToolManager,
 	type Toolset,
 	asTurnId,
+	deferred,
 	defineTool,
 	mcpJsonSchemaToZod,
 	toolset,
@@ -177,6 +179,54 @@ async function build(over: {
 }
 
 describe('a screen task on the fast model', () => {
+	it('says before it is loaded what the screen is not for, and teaches it with a native app', async () => {
+		const { runtime } = await build({})
+		try {
+			const tool = runtime.computerTaskTool
+			if (!tool) throw new Error('no computer_task')
+			const manager = new ToolManager({
+				toolsets: [deferred(toolset('computer-task', [tool]))],
+				messages: () => [],
+			})
+			expect(manager.toPromptSection()).toContain(
+				'- computer_task: Hand an on-screen task to an operator; not for what a command, file, test or browser can do\n',
+			)
+			expect(tool.description).toContain(
+				'Prefer a connected tool or a command line to the screen when one does the job.',
+			)
+			const schema = JSON.stringify(manager.toDeferredLLMTools())
+			manager.dispose()
+			expect(schema).toContain('In the notes app, add a note')
+			expect(schema).toContain('the new note with those words is on screen')
+			expect(schema).not.toContain('opening hours')
+		} finally {
+			await runtime.close()
+		}
+	})
+
+	it('keeps the wording it had where one focused window is worked, as in the control bar', async () => {
+		const { runtime } = await build({ host: { focusedWindow: true } })
+		try {
+			const tool = runtime.computerTaskTool
+			if (!tool) throw new Error('no computer_task')
+			expect(tool.discoveryHint).toBeUndefined()
+			expect(tool.description).not.toContain('command line')
+			expect(tool.description).toContain(
+				'one picture of the screen. Say the goal and how to tell it is done',
+			)
+			const manager = new ToolManager({
+				toolsets: [deferred(toolset('computer-task', [tool]))],
+				messages: () => [],
+			})
+			expect(JSON.stringify(manager.toDeferredLLMTools())).toContain(
+				"search for the shop's opening hours",
+			)
+			manager.dispose()
+		} finally {
+			await runtime.close()
+		}
+	})
+
 	it("holds the operator to the conversation's own compaction setting, off included", async () => {
 		const compaction = vi.fn(() => ({ ...compactionConfigFor(undefined), autoCompact: false }))
 		const { runtime, context } = await build({ host: { compaction } })

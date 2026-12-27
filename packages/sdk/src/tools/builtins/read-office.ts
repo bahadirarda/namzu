@@ -268,7 +268,13 @@ function resolveTarget(base: string, target: string): string {
 }
 
 /** A cell's text on a tab-separated row: a worked-out value carries a star. */
-function cellText(cell: { value: unknown; computed?: boolean }): string {
+function cellText(cell: {
+	value: unknown
+	computed?: boolean
+	notWorkedOut?: boolean
+}): string {
+	// Left blank it would read as an empty cell.
+	if (cell.notWorkedOut) return '(not worked out)'
 	const text = (cell.value === null ? '' : String(cell.value)).replace(/[\t\r\n]+/g, ' ')
 	return cell.computed && text !== '' ? `${text}*` : text
 }

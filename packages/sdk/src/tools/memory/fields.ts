@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { MEMORY_NAME_MAX_LENGTH } from '../../store/memory/naming.js'
+import { admitToolFacts } from '../admit-facts.js'
 
 /** The optional typed fields save_memory and update_memory both take. */
 export const memoryFieldsSchema = {
@@ -23,4 +24,13 @@ export const memoryFieldsSchema = {
 		.describe(
 			'user, feedback, project or reference; stores that require a type use project when omitted',
 		),
+}
+
+/**
+ * The note as a person may read it, on the result of the call that was to keep it; with why it was
+ * not kept, where it was not.
+ */
+export function noteFacts(content: string | undefined, error?: string) {
+	const facts = admitToolFacts({ kind: 'memory', note: content, error })
+	return facts ? { facts } : {}
 }

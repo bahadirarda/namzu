@@ -9,6 +9,7 @@ import {
 	type ComposerEnterBehavior,
 	type FollowUpBehavior,
 	composerBindings,
+	stayChord,
 } from './composer-sending.js'
 import { PANE_FOCUS_ACTIONS } from './pane-keys.js'
 
@@ -51,6 +52,7 @@ const GROUP_OF: Readonly<Record<CommandId, ShortcutGroup>> = {
 	'attach-files': 'Composer',
 	'composer-older': 'Composer',
 	'composer-newer': 'Composer',
+	'search-history': 'Composer',
 	'queue-message': 'Composer',
 	'send-message': 'Composer',
 	'composer-menu-up': 'Composer',
@@ -202,6 +204,21 @@ export function shortcutSheet(
 		const rows = COMMAND_IDS.filter((id) => GROUP_OF[id] === group).map((id) =>
 			row(id, COMMANDS[id].label, group, bindings(id), platform),
 		)
+		if (group === 'Composer') {
+			// Not a command of its own: it follows the queue key and the choice for Enter.
+			const stay = stayChord(mac, overrides, sending.enter, sending.followUp)
+			rows.splice(
+				rows.findIndex((item) => item.id === 'send-message') + 1,
+				0,
+				row(
+					'send-and-stay',
+					'Send and stay on the new conversation screen',
+					group,
+					stay ? [stay] : [],
+					platform,
+				),
+			)
+		}
 		if (group === 'Split view') {
 			for (const click of ROW_CLICKS)
 				rows.push(row(click.id, click.label, group, [click.binding(mac)], platform))

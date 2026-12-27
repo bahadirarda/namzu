@@ -93,7 +93,9 @@ import {
 	installMutationClock,
 	leavesPage,
 	msSinceLastChange,
+	notePersonInput,
 	offersOptions,
+	personUsedPage,
 	rememberSecretFields,
 	selectionOf,
 	sendsTo,
@@ -105,6 +107,7 @@ import {
 	PANE_ACT_END,
 	PANE_ACT_STOP,
 	PANE_TAB_CLOSE,
+	PANE_TAB_DONE,
 	PANE_TAB_STATE,
 	PANE_VIEWPORT,
 	PERSON_USE_YIELD_MS,
@@ -249,6 +252,23 @@ interface Tab {
 	unsettled?: boolean
 	/** Opened by a page and not yet selected: it does not become the tab a call is on by itself. */
 	unseen?: boolean
+	/**
+	 * The turn that opened this tab for its own work. Only such a tab is closed when that turn
+	 * ends ({@link PlaywrightBrowserHost.endTurn}); any other stays.
+	 */
+	openedIn?: string
+	/** The blank page a browser of the host's own started with, which no turn has used yet. */
+	startPage?: boolean
+	/** An act reached the tab's page. */
+	acted?: boolean
+	/** The agent asked for the tab to be shown to the person. */
+	shown?: boolean
+	/** The page asks for something only the person can do, so it is there for them to do it. */
+	needsPerson?: boolean
+	/** In a window of the host's own, the document the host last left the tab on. */
+	leftDocument?: string
+	/** There too, the person had a hand on a page of the tab that a later load has replaced. */
+	personUsed?: boolean
 	readonly page: Page
 	onDialogOpened?: (() => void) | undefined
 	seen: RefSnapshot | undefined
@@ -357,6 +377,11 @@ interface PendingDialog {
 
 const DEFAULT_NAVIGATION_TIMEOUT_MS = 30_000
 const DEFAULT_ACTION_TIMEOUT_MS = 10_000
+/** How long the end of a turn waits on one tab before it leaves it open. */
+const CLOSE_WAIT_MS = 5_000
+/** What a call is told when the end of a turn left the host no page of its own to be on. */
+const PAGES_CLOSED =
+	'The pages your last reply only read were closed; open the one you need again with navigate.'
 /** How long a history move waits for the document after it committed. */
 const HISTORY_LOAD_WAIT_MS = 5_000
 const SNAPSHOT_PAGE_MAX = 20_000
@@ -722,6 +747,19 @@ export class PlaywrightBrowserHost implements BrowserHost {
 	private lastReadTab: string | undefined
 	/** What each open question about a send showed. */
 	private readonly asked = new Map<string, Asked>()
+	/** The closing of pages at the end of a turn; a call waits for it. */
+	private ending: Promise<void> = Promise.resolve()
+	/** The calls still running, with the turn each belongs to. */
+	private readonly inFlight = new Map<Promise<unknown>, string>()
+	/** The turn of the latest call that named one. */
+	private lastTurn: string | undefined
+	/**
+	 * The tab calls are on because the end of a turn closed the one they were on. It was kept for a
+	 * reason, so no address is loaded over it until a call goes to it.
+	 */
+	private fellBackTo: string | undefined
+	/** The end of a turn closed the last page of the agent's, and none has been opened since. */
+	private closedAll = false
 
 	constructor(options: PlaywrightBrowserHostOptions = {}) {
 		this.options = options
@@ -873,6 +911,11 @@ export class PlaywrightBrowserHost implements BrowserHost {
 		await context
 			.addInitScript(rememberSecretFields, this.pane !== undefined)
 			.catch(() => undefined)
+		// In a window of the host's own the page is the only witness of the person's hand on it.
+		const ownWindow = !this.viaPreferred && !this.provider
+		if (this.watchesPerson()) {
+			await context.addInitScript(notePersonInput).catch(() => undefined)
+		}
 		context.on('page', (page) => this.adopt(page))
 		context.on('close', () => this.forget(context))
 		context.browser()?.on('disconnected', () => this.forget(context))
@@ -891,6 +934,12 @@ export class PlaywrightBrowserHost implements BrowserHost {
 		}
 		for (const page of context.pages()) {
 			const tab = this.adopt(page, false)
+			// A browser this host alone started holds a blank page: the turn that first loads it
+			// has opened it. A browser shared with others may hold theirs.
+			if (ownWindow && !opened.connection && page.url() === 'about:blank') tab.startPage = true
+			if (this.watchesPerson()) {
+				void page.evaluate(notePersonInput).catch(() => undefined)
+			}
 			// A page that was open already has loaded its document.
 			if (page.url() !== 'about:blank') void this.followDocument(tab)
 			void page.evaluate(installMutationClock).catch(() => undefined)
@@ -1253,8 +1302,10 @@ export class PlaywrightBrowserHost implements BrowserHost {
 		}
 	}
 
-	private async activeTab(): Promise<Tab> {
+	/** `act` names the act asking, which needs a page that is already there. */
+	private async activeTab(turn?: string, act?: BrowserActAction['action']): Promise<Tab> {
 		const context = await this.ensureContext()
+		this.claimStartPage(turn)
 		const current = this.activeTabId ? this.tabs.get(this.activeTabId) : undefined
 		if (current && !current.page.isClosed()) return current
 		if (paneReusesTabs(context)) {
@@ -1268,10 +1319,37 @@ export class PlaywrightBrowserHost implements BrowserHost {
 				'The browser pane has no open tab and does not let the agent open one. Open a tab in the Browser pane first.',
 			)
 		}
+		const emptied = this.closedAll
+		// Nothing to act on: a blank page would only be refused, without saying why.
+		if (emptied && act) throw new BrowserNoEffectError(act, PAGES_CLOSED)
+		const tab = await this.openForTurn(context, turn)
+		this.activeTabId = tab.id
+		if (emptied) this.notes.push(PAGES_CLOSED)
+		return tab
+	}
+
+	/** A tab the host opens in `turn` for its own work. */
+	private async openForTurn(context: BrowserContext, turn: string | undefined): Promise<Tab> {
+		// A pane may answer with a tab it already has; that one was not opened now.
+		const before = new Set(context.pages())
+		this.claimStartPage(turn)
 		const page = await this.openOwnPage(context)
 		const tab = this.adopt(page, false)
-		this.activeTabId = tab.id
+		this.closedAll = false
+		if (turn !== undefined && !before.has(page)) tab.openedIn = turn
 		return tab
+	}
+
+	/**
+	 * The blank page a browser of the host's own started with was opened for the first call that
+	 * comes, whichever it is, so it closes with that call's turn.
+	 */
+	private claimStartPage(turn: string | undefined): void {
+		for (const tab of this.tabs.values()) {
+			if (!tab.startPage) continue
+			tab.startPage = false
+			if (turn !== undefined && tab.page.url() === 'about:blank') tab.openedIn = turn
+		}
 	}
 
 	private async openOwnPage(context: BrowserContext): Promise<Page> {
@@ -1377,10 +1455,18 @@ export class PlaywrightBrowserHost implements BrowserHost {
 		requested: string | undefined,
 		turn: string | undefined,
 		gate: (tabId: string, origin: string) => void,
+		act?: BrowserActAction['action'],
 	): Promise<Tab> {
 		await this.ensureContext()
-		// Only a pane whose tabs can be listed has calls on a named tab; elsewhere it is the active one.
-		if (!this.pane) return this.activeTab()
+		const own = () => this.activeTab(turn, act)
+		// Only a pane whose tabs can be listed has calls on a named tab; elsewhere it is the active
+		// one, and a name the host no longer holds is not taken for it.
+		if (!this.pane) {
+			if (requested !== undefined && (this.tabs.get(requested)?.page.isClosed() ?? true)) {
+				throw await this.noSuchTab(requested)
+			}
+			return own()
+		}
 		if (requested !== undefined) {
 			const held = this.tabs.get(requested)
 			if (held && !held.page.isClosed()) return held
@@ -1391,25 +1477,22 @@ export class PlaywrightBrowserHost implements BrowserHost {
 				gate(requested, entry.origin)
 				return this.personTab(paneTabId)
 			}
-			throw new Error(
-				`There is no tab ${requested}; it may have been closed, and nothing is opened in its place.${await this.otherTabs()}`,
-			)
+			throw await this.noSuchTab(requested)
 		}
 		const front = (await this.pane.list()).tabs.find((tab) => tab.front)
 		const lead = this.ownLead
 		// An agent's tab in front means "this page" only where it was brought there since the agent
 		// last moved: one that has been in front all along is not what a call without a tab means.
-		if (!front || (lead && lead.turn === turn && lead.front === front.tabId))
-			return this.activeTab()
+		if (!front || (lead && lead.turn === turn && lead.front === front.tabId)) return own()
 		// A blank tab, or one restored and not loaded, is not a page anyone means.
 		if (front.owner === 'person') {
-			if (!front.loaded || front.origin === '') return this.activeTab()
+			if (!front.loaded || front.origin === '') return own()
 			gate(this.personId(front.tabId), front.origin)
 			return this.personTab(front.tabId)
 		}
-		if (!lead || lead.front === front.tabId) return this.activeTab()
+		if (!lead || lead.front === front.tabId) return own()
 		const held = await this.heldTab(front.tabId)
-		if (!held || held.unseen) return this.activeTab()
+		if (!held || held.unseen) return own()
 		this.selectTab(held.id)
 		return held
 	}
@@ -1433,6 +1516,12 @@ export class PlaywrightBrowserHost implements BrowserHost {
 		// An agent's tab brought forward since the agent last moved is the one meant.
 		const held = await this.heldTab(front.tabId)
 		return held && !held.unseen ? held : active()
+	}
+
+	private async noSuchTab(id: string): Promise<Error> {
+		return new Error(
+			`There is no tab ${id}; it may have been closed, and nothing is opened in its place.${await this.otherTabs()}`,
+		)
 	}
 
 	/** The tabs the pane holds now, by id and origin, to say in place of one that is gone. */
@@ -1745,6 +1834,7 @@ export class PlaywrightBrowserHost implements BrowserHost {
 			}
 			return
 		}
+		tab.needsPerson = reason !== undefined
 		if (reason) throw this.humanRequired(reason, url)
 		// A page with a password field that did not stop the turn: say so once
 		// per address, so the model reports it instead of trying to type.
@@ -1755,6 +1845,7 @@ export class PlaywrightBrowserHost implements BrowserHost {
 			this.asksPersonToSignIn() && (!this.plan.headless || this.viaPreferred),
 			this.viaPreferred ? 'the Browser pane' : undefined,
 		)
+		if (notice) tab.needsPerson = true
 		if (notice && tab.signInNoticeFor !== withoutQuery(url)) {
 			tab.signInNoticeFor = withoutQuery(url)
 			this.notes.push(notice)
@@ -1923,7 +2014,7 @@ export class PlaywrightBrowserHost implements BrowserHost {
 		options?: BrowserCallOptions,
 	): Promise<BrowserResult> {
 		const run = () => this.runObserve(action, options?.turnId, options?.signal)
-		return this.guarded(options?.signal, async () => {
+		const attempt = async (): Promise<BrowserResult> => {
 			try {
 				return await run()
 			} catch (error) {
@@ -1934,7 +2025,130 @@ export class PlaywrightBrowserHost implements BrowserHost {
 				if (options?.signal?.aborted) throw error
 				return run()
 			}
-		})
+		}
+		return this.guarded(options?.signal, () =>
+			this.counted(options?.turnId, options?.signal, attempt),
+		)
+	}
+
+	/** Runs a call once no tab is being closed, and keeps it in view until it has settled. */
+	private async counted<T>(
+		turn: string | undefined,
+		signal: AbortSignal | undefined,
+		run: () => Promise<T>,
+	): Promise<T> {
+		await this.ending
+		if (signal?.aborted) throw new Error('The browser call was cancelled.')
+		if (turn === undefined) return run()
+		this.lastTurn = turn
+		const call = run()
+		const settled = call.then(
+			() => undefined,
+			() => undefined,
+		)
+		this.inFlight.set(settled, turn)
+		void settled.then(() => this.inFlight.delete(settled))
+		return call
+	}
+
+	/**
+	 * The turn is over, finished, failed or stopped: the tabs it opened and only read are closed.
+	 * One stays where any of this is so: an act reached its page, it was asked to be shown, it waits
+	 * for the person, a dialog is open on it, or the person has had a hand on it or has it in front
+	 * of them. A tab that cannot be told about stays too, as does every tab another turn or the
+	 * person opened. With `keepOpen`, a browser of the host's own closes none. Call it only for a turn that has ended, not one waiting for an answer.
+	 */
+	endTurn(turnId: string): Promise<void> {
+		this.ending = this.ending.then(() => this.closeOnlyRead(turnId)).catch(() => undefined)
+		// A call the turn was stopped in the middle of may still open a tab: it is looked at again.
+		const late = [...this.inFlight].filter(([, turn]) => turn === turnId).map(([call]) => call)
+		if (late.length > 0) {
+			void Promise.all(late).then(() => {
+				// Not once another turn is at work: it may be in that tab by now.
+				if (this.lastTurn === turnId) return this.endTurn(turnId)
+				return undefined
+			})
+		}
+		return this.ending
+	}
+
+	private async closeOnlyRead(turnId: string): Promise<void> {
+		// An app's pane that does not say what its tabs are leaves nothing to know about them.
+		if (this.where === 'pane' && !this.pane) return
+		// The person asked for this browser to be kept, so its pages are not given up either.
+		if (this.options.keepOpen && this.where === 'own') return
+		for (const tab of [...this.tabs.values()]) {
+			if (tab.openedIn !== turnId || tab.person || tab.acted || tab.shown || tab.needsPerson)
+				continue
+			if (tab.personUsed) continue
+			if (tab.page.isClosed() || this.pendingDialog?.tab === tab) continue
+			// One that cannot be asked about, or does not close, stays open: once the wait on it is
+			// given up, a late answer closes nothing under the calls that follow.
+			let givenUp = false
+			await within(
+				CLOSE_WAIT_MS,
+				this.closeRead(tab, () => givenUp),
+			).catch(() => {
+				givenUp = true
+			})
+			if (!this.tabs.has(tab.id) && this.lastOwnTab() === undefined) this.closedAll = true
+		}
+	}
+
+	private async closeRead(tab: Tab, givenUp: () => boolean): Promise<void> {
+		const inUse = this.activeTabId === tab.id
+		if (this.where === 'pane') {
+			// Only the app knows what the person did with a tab, so it closes it or leaves it.
+			const answer = await this.paneCall<{ closed?: boolean }>(tab, PANE_TAB_DONE)
+			if (answer?.closed !== true) return
+		} else {
+			if (this.watchesPerson() && (await this.personMayHave(tab))) return
+			// Asking took a while: the tab may have been given up on, or taken into use.
+			if (givenUp() || tab.acted || tab.shown) return
+			await tab.page.close()
+		}
+		this.tabs.delete(tab.id)
+		if (this.activeTabId === tab.id) this.selectTab(this.lastOwnTab())
+		if (inUse) this.fellBackTo = this.activeTabId
+	}
+
+	/** A call that goes to a tab makes it the one in use, however it came to be that. */
+	private chose(id: string | undefined): void {
+		if (id === this.fellBackTo) this.fellBackTo = undefined
+	}
+
+	/** Whether the person can put a hand on a page of this host's browser, with no app to say so. */
+	private watchesPerson(): boolean {
+		return this.where !== 'pane' && !this.plan.headless
+	}
+
+	/** Whether the person pressed, typed or scrolled on the page, or took it somewhere else. */
+	private async personMayHave(tab: Tab): Promise<boolean> {
+		if (tab.page.url() !== 'about:blank') {
+			const document = await this.loaderId(tab)
+			if (document === undefined || document !== tab.leftDocument) return true
+		}
+		for (const frame of tab.page.frames()) {
+			// A frame that cannot be asked is taken to have been used.
+			if (await frame.evaluate(personUsedPage, undefined).catch(() => true)) return true
+		}
+		return false
+	}
+
+	/**
+	 * A load of the host's own replaces the page that alone saw the person's hand on it, so a tab
+	 * that may be closed later is asked before it is loaded again.
+	 */
+	private async rememberPersonUse(tab: Tab): Promise<void> {
+		if (!this.watchesPerson() || tab.openedIn === undefined || tab.personUsed) return
+		// A page that does not answer cannot be told about.
+		if (await within(CLOSE_WAIT_MS, this.personMayHave(tab)).catch(() => true))
+			tab.personUsed = true
+	}
+
+	/** Takes the document the tab is on now as the one the host left there. */
+	private async noteLeftDocument(tab: Tab): Promise<void> {
+		if (this.watchesPerson()) tab.leftDocument = await this.loaderId(tab)
 	}
 
 	/** Lets go of a pane that could not open its first page, and starts the browser behind it. */
@@ -1959,7 +2173,11 @@ export class PlaywrightBrowserHost implements BrowserHost {
 			...(options?.signal ? { signal: options.signal } : {}),
 		}
 		try {
-			return await this.guarded(options?.signal, () => this.runAct(action, options?.turnId, call))
+			return await this.guarded(options?.signal, () =>
+				this.counted(options?.turnId, options?.signal, () =>
+					this.runAct(action, options?.turnId, call),
+				),
+			)
 		} catch (error) {
 			if (this.pane && call.tab && error instanceof BrowserOutcomeUnknownError) {
 				call.tab.unsettled = true
@@ -1990,6 +2208,7 @@ export class PlaywrightBrowserHost implements BrowserHost {
 		turn: string | undefined,
 		signal: AbortSignal | undefined,
 	): Promise<BrowserResult> {
+		if ('tab' in action && action.tab !== undefined) this.chose(action.tab)
 		switch (action.action) {
 			case 'navigate': {
 				if (this.pane && action.tab !== undefined) {
@@ -2007,7 +2226,7 @@ export class PlaywrightBrowserHost implements BrowserHost {
 					await this.leadWithOwnTab(turn)
 					return moved
 				}
-				const opened = await this.open(await this.tabToOpenIn(), action.url)
+				const opened = await this.open(await this.tabToOpenIn(turn), action.url)
 				await this.leadWithOwnTab(turn)
 				return opened
 			}
@@ -2174,7 +2393,7 @@ export class PlaywrightBrowserHost implements BrowserHost {
 		url: string,
 		turn: string | undefined,
 	): Promise<BrowserResult> {
-		const fresh = this.adopt(await this.openOwnPage(await this.ensureContext()), false)
+		const fresh = await this.openForTurn(await this.ensureContext(), turn)
 		this.selectTab(fresh.id)
 		this.notes.push(
 			`Tab ${kept.id} has something typed into it, which loading another page would lose, so it is left as it is and the address is opened in tab ${fresh.id}.`,
@@ -2230,15 +2449,27 @@ export class PlaywrightBrowserHost implements BrowserHost {
 
 	/**
 	 * Where an address with no tab named goes: the agent's own tab, or a new one of its own where the
-	 * person has pressed or typed on that one since it was opened there.
+	 * person has pressed or typed on that one since it was opened there, or where the end of a turn
+	 * left the calls on a tab it kept.
 	 */
-	private async tabToOpenIn(): Promise<Tab> {
-		const tab = await this.activeTab()
-		if (!this.pane) return tab
-		const state = await this.tabState(tab)
-		// What they typed while it was still loading counts as well.
-		if (!state || (state.used <= (tab.loadedUse ?? 0) && !(await this.holdsTyped(tab)))) return tab
-		const fresh = this.adopt(await this.openOwnPage(await this.ensureContext()), false)
+	private async tabToOpenIn(turn: string | undefined): Promise<Tab> {
+		// An address is about to load, so there is nothing to say of the pages that were closed.
+		this.closedAll = false
+		const tab = await this.activeTab(turn)
+		const context = await this.ensureContext()
+		const kept =
+			this.fellBackTo !== undefined &&
+			tab.id === this.fellBackTo &&
+			tab.page.url() !== 'about:blank' &&
+			!paneReusesTabs(context)
+		if (!kept) {
+			if (!this.pane) return tab
+			const state = await this.tabState(tab)
+			// What they typed while it was still loading counts as well.
+			if (!state || (state.used <= (tab.loadedUse ?? 0) && !(await this.holdsTyped(tab))))
+				return tab
+		}
+		const fresh = await this.openForTurn(context, turn)
 		this.selectTab(fresh.id)
 		return fresh
 	}
@@ -2414,6 +2645,7 @@ export class PlaywrightBrowserHost implements BrowserHost {
 			}
 		}
 		await this.dismissPendingDialog(tab)
+		await this.rememberPersonUse(tab)
 		const checkpoint = await this.beginDocumentResponseChange(tab)
 		const notesBefore = this.notes.length
 		const urlBefore = tab.page.url()
@@ -2421,10 +2653,13 @@ export class PlaywrightBrowserHost implements BrowserHost {
 			await tab.page.goto(verdict.url, { waitUntil: 'domcontentloaded' })
 		} catch (error) {
 			await this.finishDocumentResponseChange(tab, checkpoint).catch(() => undefined)
+			// A load that failed leaves Chromium's error page: the host's doing, not the person's.
+			await this.noteLeftDocument(tab)
 			const reason = firstLine(error)
 			// An origin auth challenge can reject goto before the document commits.
 			if (/^page\.goto: net::ERR_INVALID_AUTH_CREDENTIALS\b/.test(reason)) {
 				await this.settle(tab)
+				tab.needsPerson = true
 				throw this.humanRequired('http-auth', verdict.url)
 			}
 			if (reason.includes('ERR_UNEXPECTED_PROXY_AUTH')) {
@@ -2464,6 +2699,7 @@ export class PlaywrightBrowserHost implements BrowserHost {
 		})
 		this.checkLanding(tab)
 		while (this.blanking.size > 0) await Promise.all([...this.blanking])
+		await this.noteLeftDocument(tab)
 		await this.checkHuman(tab)
 		if (!settled.quiet) {
 			this.notes.push(
@@ -2493,6 +2729,7 @@ export class PlaywrightBrowserHost implements BrowserHost {
 
 	private async history(tab: Tab, which: 'back' | 'forward' | 'reload'): Promise<BrowserResult> {
 		await this.dismissPendingDialog(tab)
+		await this.rememberPersonUse(tab)
 		const checkpoint = await this.beginDocumentResponseChange(tab)
 		// `commit`, then the document as a bonus: a page restored from the
 		// back-forward cache fires no `domcontentloaded`, so waiting for it
@@ -2511,7 +2748,10 @@ export class PlaywrightBrowserHost implements BrowserHost {
 						: await tab.page.reload(options)
 		} catch (error) {
 			await this.finishDocumentResponseChange(tab, checkpoint).catch(() => undefined)
-			if (!/ERR_BLOCKED_BY_CLIENT|ERR_ABORTED/.test(firstLine(error))) throw error
+			if (!/ERR_BLOCKED_BY_CLIENT|ERR_ABORTED/.test(firstLine(error))) {
+				await this.noteLeftDocument(tab)
+				throw error
+			}
 		}
 		await this.finishDocumentResponseChange(tab, checkpoint)
 		if (response !== null) {
@@ -3047,7 +3287,7 @@ export class PlaywrightBrowserHost implements BrowserHost {
 			}
 		}
 		if (action.op === 'list') {
-			await this.activeTab()
+			await this.activeTab(turn)
 			return this.result({ tabs: await this.tabList() })
 		}
 		switch (action.op) {
@@ -3055,6 +3295,7 @@ export class PlaywrightBrowserHost implements BrowserHost {
 				const tab = this.tabs.get(action.tab ?? '')
 				if (!tab) throw new Error(`There is no tab ${action.tab}. List the tabs to see their ids.`)
 				this.selectTab(tab.id)
+				if (action.show) tab.shown = true
 				if (action.show && this.where === 'pane') await this.showInPane(tab)
 				else await tab.page.bringToFront().catch(() => undefined)
 				await this.leadWithOwnTab(turn)
@@ -3071,12 +3312,11 @@ export class PlaywrightBrowserHost implements BrowserHost {
 			}
 			case 'new': {
 				if (action.url !== undefined && paneReusesTabs(context)) {
-					const opened = await this.open(await this.activeTab(), action.url)
+					const opened = await this.open(await this.activeTab(turn), action.url)
 					await this.leadWithOwnTab(turn)
 					return opened
 				}
-				const page = await this.openOwnPage(context)
-				const tab = this.adopt(page, false)
+				const tab = await this.openForTurn(context, turn)
 				this.selectTab(tab.id)
 				if (action.url === undefined || action.url === 'about:blank') {
 					await this.leadWithOwnTab(turn)
@@ -3720,8 +3960,11 @@ export class PlaywrightBrowserHost implements BrowserHost {
 		turn: string | undefined,
 		call: ActCall,
 	): Promise<BrowserResult> {
-		const tab = await this.targetTab(action.tab, turn, (id, origin) =>
-			this.requireActOn(action, id, origin),
+		const tab = await this.targetTab(
+			action.tab,
+			turn,
+			(id, origin) => this.requireActOn(action, id, origin),
+			action.action,
 		)
 		call.tab = tab
 		if (tab.unsettled) {
@@ -3740,6 +3983,9 @@ export class PlaywrightBrowserHost implements BrowserHost {
 				`${live} may be read but not changed under the site rules.`,
 			)
 		}
+		// Only now is it an act on this page: one refused for where the tab is changed nothing there.
+		tab.acted = true
+		this.chose(tab.id)
 		const state = await this.tabState(tab)
 		this.requireNotTakenBack(tab)
 		this.requireStillActable(tab, action)

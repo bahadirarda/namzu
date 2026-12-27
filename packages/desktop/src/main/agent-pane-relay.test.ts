@@ -1424,6 +1424,51 @@ afterEach(() => {
 	vi.useRealTimers()
 })
 
+describe('closing a tab that was only read', () => {
+	async function two() {
+		const made = setup()
+		const first = await made.relay.open({ conversationId: 'a' })
+		const second = await made.relay.newTab({ conversationId: 'a', tabId: first.tabId })
+		const done = (tabId: string) =>
+			made.relay.cdp({ conversationId: 'a', tabId, method: 'Namzu.done' })
+		const tabs = () => made.host.handle('a', { kind: 'state' }).tabs.map((tab) => tab.id)
+		return { ...made, first: first.tabId, second: second.tabId, done, tabs }
+	}
+
+	it('closes it and tells the engine, down to the last tab, and a new one opens after', async () => {
+		const pane = await two()
+		await expect(pane.done(pane.second)).resolves.toEqual({ closed: true })
+		await expect(pane.done(pane.first)).resolves.toEqual({ closed: true })
+		expect(pane.tabs()).toEqual([])
+		for (const tabId of [pane.first, pane.second])
+			expect(pane.events).toContainEqual({ kind: 'tab-closed', conversationId: 'a', tabId })
+		expect(pane.pages.map((page) => page.dbg.attached)).toEqual([false, false])
+		const next = await pane.relay.open({ conversationId: 'a' })
+		expect([pane.first, pane.second]).not.toContain(next.tabId)
+		expect(pane.tabs()).toEqual([next.tabId])
+	})
+
+	it('leaves the one in front of the person, and one Namzu is acting on', async () => {
+		const pane = await two()
+		pane.host.handle('a', { kind: 'place', bounds: { x: 600, y: 80, width: 400, height: 500 } })
+		await expect(pane.done(pane.first)).resolves.toEqual({ closed: false })
+		await pane.relay.cdp({ conversationId: 'a', tabId: pane.second, method: 'Namzu.act' })
+		await expect(pane.done(pane.second)).resolves.toEqual({ closed: false })
+		await pane.relay.cdp({ conversationId: 'a', tabId: pane.second, method: 'Namzu.actEnd' })
+		await expect(pane.done(pane.second)).resolves.toEqual({ closed: false })
+		expect(pane.tabs()).toEqual([pane.first, pane.second])
+	})
+
+	it('refuses while the person has the tab, and still leaves it after they hand it back', async () => {
+		const pane = await two()
+		pane.relay.takeOver('a', pane.second)
+		await expect(pane.done(pane.second)).rejects.toMatchObject({ code: 'human-in-control' })
+		pane.relay.handBack('a', pane.second)
+		await expect(pane.done(pane.second)).resolves.toEqual({ closed: false })
+		expect(pane.tabs()).toEqual([pane.first, pane.second])
+	})
+})
+
 describe('putting an agent tab in front of the person', () => {
 	const bounds = { x: 600, y: 80, width: 400, height: 500 }
 

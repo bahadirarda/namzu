@@ -192,6 +192,12 @@ export interface AutoReviewClassifierOptions {
 	readonly quickDeadlineMs?: number
 	/** How long the second pass may take. Default 120 s. */
 	readonly reasonedDeadlineMs?: number
+	/**
+	 * How long one review may take in all: both passes, every retry and the
+	 * waits between them. An attempt runs under what is left of it when that is
+	 * less than its pass allows. Unset, only the limits of each pass apply.
+	 */
+	readonly deadlineMs?: number
 	/** Sampling temperature. Default 0. */
 	readonly temperature?: number
 	/** The wait between retries; replaced by tests so they never wait for real. */
@@ -249,11 +255,16 @@ function readable(answer: Answer): string {
 
 class DeadlineError extends Error {
 	readonly retryable = true
-	constructor() {
+	/** The limit that ran out, in milliseconds. */
+	constructor(readonly limitMs: number) {
 		super('the safety check took too long')
 		this.name = 'DeadlineError'
 	}
 }
+
+/** The limit to name for a failed pass: the one that ran out, else the pass's own. */
+const limitOf = (error: unknown, passMs: number): number =>
+	error instanceof DeadlineError ? error.limitMs : passMs
 
 class TooLongError extends Error {}
 
@@ -287,12 +298,20 @@ export function createAutoReviewClassifier(
 		messages: Message[],
 		stage: 1 | 2,
 		signal: AbortSignal | undefined,
+		/** When the whole review runs out of time, on `now`'s clock. */
+		until: number,
 		again = false,
 	): Promise<Answer> {
-		const deadlineMs =
+		const passMs =
 			stage === 1 ? (options.quickDeadlineMs ?? 60_000) : (options.reasonedDeadlineMs ?? 120_000)
 		const small = stage === 1 || again
 		for (let attempt = 0; ; attempt += 1) {
+			const left = until - now()
+			// Only a review with a limit in all can have none of it left.
+			const inAll = options.deadlineMs ?? passMs
+			if (left <= 0) throw new DeadlineError(inAll)
+			const deadlineMs = Math.min(passMs, left)
+			const limitMs = left < passMs ? inAll : passMs
 			const controller = new AbortController()
 			const onAbort = (): void => controller.abort(signal?.reason)
 			if (signal?.aborted) throw signal.reason ?? new Error('aborted')
@@ -300,7 +319,7 @@ export function createAutoReviewClassifier(
 			let expired = false
 			const timer = setTimeout(() => {
 				expired = true
-				controller.abort(new DeadlineError())
+				controller.abort(new DeadlineError(limitMs))
 			}, deadlineMs)
 			try {
 				// Raced against the abort, not only handed the signal: a provider that
@@ -342,11 +361,24 @@ export function createAutoReviewClassifier(
 				}
 			} catch (error) {
 				if (signal?.aborted) throw error
-				const cause = expired ? new DeadlineError() : error
+				const cause = expired ? new DeadlineError(limitMs) : error
 				const classified = classifyProviderError(cause)
 				if (classified.code === 'context_length_exceeded') throw new TooLongError()
 				if ((!expired && !classified.retryable) || attempt >= maxRetries) throw cause
-				await sleep(backoffProportional(attempt, retryDelay, random), signal)
+				const wait = backoffProportional(attempt, retryDelay, random)
+				// No time for another attempt after the wait: this failure is the answer.
+				if (now() + wait >= until) throw cause
+				// A retried attempt is otherwise silent, and a slow review cannot be
+				// told from one whose attempts keep failing.
+				log.warn('auto review attempt failed, trying again', {
+					'namzu.auto_review.stage': stage,
+					'namzu.auto_review.attempt': attempt + 1,
+					'namzu.auto_review.failure': describeCheckFailure(cause, limitMs, options.model),
+					'namzu.auto_review.model': options.model,
+					'namzu.auto_review.error_code': classified.code,
+					...statusOf(cause),
+				})
+				await sleep(wait, signal)
 			} finally {
 				clearTimeout(timer)
 				signal?.removeEventListener('abort', onAbort)
@@ -502,15 +534,20 @@ export function createAutoReviewClassifier(
 			createUserMessage(`${body}${instruction}`),
 		]
 
+		const until = started + (options.deadlineMs ?? Number.POSITIVE_INFINITY)
 		let quick: Answer
 		try {
-			quick = await ask(conversation(STAGE_ONE_INSTRUCTION), 1, request.signal)
+			quick = await ask(conversation(STAGE_ONE_INSTRUCTION), 1, request.signal, until)
 		} catch (error) {
 			if (error instanceof TooLongError) return { verdict: 'too_long' }
 			if (request.signal?.aborted) {
 				return blocked(started, 0, 'aborted', 'the review was cancelled before it finished')
 			}
-			const why = describeCheckFailure(error, options.quickDeadlineMs ?? 60_000, options.model)
+			const why = describeCheckFailure(
+				error,
+				limitOf(error, options.quickDeadlineMs ?? 60_000),
+				options.model,
+			)
 			log.warn('auto review could not complete', {
 				'namzu.auto_review.stage': 1,
 				'namzu.auto_review.failure': why,
@@ -537,7 +574,7 @@ export function createAutoReviewClassifier(
 		let second: ReturnType<typeof parseVerdict>
 		let refusalCategory: string | undefined
 		try {
-			careful = await ask(conversation(STAGE_TWO_INSTRUCTION), 2, request.signal)
+			careful = await ask(conversation(STAGE_TWO_INSTRUCTION), 2, request.signal, until)
 			second = parseVerdict(readable(careful))
 			// A closer look that was refused, or ended with no verdict, is asked once
 			// more for the verdict alone. Nothing is taken from the cut text, and the
@@ -546,7 +583,13 @@ export function createAutoReviewClassifier(
 				if (careful.finishReason === 'content_filter') {
 					refusalCategory = noteRefusal(request.call.name, 2, careful)
 				}
-				careful = await ask(conversation(STAGE_TWO_RETRY_INSTRUCTION), 2, request.signal, true)
+				careful = await ask(
+					conversation(STAGE_TWO_RETRY_INSTRUCTION),
+					2,
+					request.signal,
+					until,
+					true,
+				)
 				second = parseVerdict(readable(careful))
 				if (second === undefined && careful.finishReason === 'content_filter') {
 					refusalCategory = noteRefusal(request.call.name, 2, careful) ?? refusalCategory
@@ -557,7 +600,11 @@ export function createAutoReviewClassifier(
 			if (request.signal?.aborted) {
 				return blocked(started, 1, 'aborted', 'the review was cancelled before it finished')
 			}
-			const why = describeCheckFailure(error, options.reasonedDeadlineMs ?? 120_000, options.model)
+			const why = describeCheckFailure(
+				error,
+				limitOf(error, options.reasonedDeadlineMs ?? 120_000),
+				options.model,
+			)
 			log.warn('auto review could not complete', {
 				'namzu.auto_review.stage': 2,
 				'namzu.auto_review.failure': why,

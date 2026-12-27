@@ -16,9 +16,7 @@ const tasks = Array.from({ length: 8 }, (_, index) => ({
 }))
 
 it('draws the live plan as one shimmering line and folds the list to six rows and a link', () => {
-	const html = renderToStaticMarkup(
-		createElement(PlanRow, { tasks, turnLive: true, open: true, onOpenTasks: () => {} }),
-	)
+	const html = renderToStaticMarkup(createElement(PlanRow, { tasks, turnLive: true, open: true }))
 	expect(html).toContain('Plan · 2/8')
 	expect(html).toContain('Step 2')
 	expect(html).toContain('class="tool tool-group plan-row active"')
@@ -44,7 +42,7 @@ it('draws nothing while a live turn has no task yet, and a quiet line once it ha
 })
 
 it('draws the live plan as one box: a disc for done, an arc for the current task, a dashed ring for the rest', () => {
-	const html = renderToStaticMarkup(createElement(PlanBox, { tasks, onOpenTasks: () => {} }))
+	const html = renderToStaticMarkup(createElement(PlanBox, { tasks }))
 	expect(html.startsWith('<section class="plan-box" aria-label="Plan"')).toBe(true)
 	const rows = html.split('<li ').slice(1)
 	expect(rows).toHaveLength(6)

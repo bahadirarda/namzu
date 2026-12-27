@@ -92,14 +92,14 @@ it('holds settlement ownership across a deferred status read and atomically star
 		owner.respondPermission(session.id, first.request.id, { outcome: 'approve' })
 		await entered.promise
 		owner.saveDraft(session.id, 'New prompt during settlement refresh')
-		expect(() => owner.send(session.id, 'New prompt during settlement refresh')).toThrow(
-			'admission',
-		)
+		// The reply has ended and is still being closed: the message is taken and waits behind it.
+		await owner.send(session.id, 'New prompt during settlement refresh')
 		await expect(owner.selectProvider(session.id, 'fixture', 'new')).rejects.toThrow('Stop')
 		await expect(owner.selectHarness(session.id, 'codex-cli')).rejects.toThrow('Stop')
 		await expect(owner.setPluginEnabled(session.id, 'fixture', true)).rejects.toThrow('Stop')
 		expect((await owner.openConversation(project.id, session.id)).thread?.queued).toEqual([
 			'Already authored queued prompt',
+			'New prompt during settlement refresh',
 		])
 		expect(requests().filter((item) => item.method === 'session/prompt')).toHaveLength(1)
 		const queuedReview = wait((event) => event.kind === 'permission')
@@ -113,7 +113,8 @@ it('holds settlement ownership across a deferred status read and atomically star
 		expect((await owner.openConversation(project.id, session.id)).thread?.permissions).toHaveLength(
 			1,
 		)
-		expect(owner.draft(session.id)).toBe('New prompt during settlement refresh')
+		// It left the box for the queue.
+		expect(owner.draft(session.id)).toBe('')
 		expect(recorded.filter((event) => event.kind === 'prompt')).toHaveLength(2)
 		const cancelled = wait(settled)
 		await owner.cancel(session.id)

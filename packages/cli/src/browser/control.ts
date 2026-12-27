@@ -130,6 +130,11 @@ export interface BrowserControl {
 	 */
 	release(): Promise<void>
 	/**
+	 * A turn has ended, finished, failed or stopped: close the tabs it opened and only read. Not
+	 * for a turn that waits for the person.
+	 */
+	endTurn(turnId: string): Promise<void>
+	/**
 	 * Run under `profile` and `sites` from the next browser call on, until
 	 * the returned function puts the session's own profile and sites back.
 	 * For a parked scheduled run continued in this session: its turn drives
@@ -261,6 +266,11 @@ export function createBrowserControl(
 			await closeBrowserLocalPages(host)
 			await previous.dispose()
 			return control.status()
+		},
+		async endTurn(turnId: string) {
+			if (disposed) return
+			// An older `@namzu/browser` closes nothing.
+			await current.endTurn?.(turnId)
 		},
 		async release() {
 			if (disposed) return

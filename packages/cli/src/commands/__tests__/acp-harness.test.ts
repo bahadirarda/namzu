@@ -85,6 +85,7 @@ async function fixture(engine: 'codex-cli' | 'claude-code' = 'codex-cli') {
 			scopeId: input.scopeId,
 			inputId: input.inputId,
 		})),
+		liveInputWithdraw: vi.fn(async () => ({ withdrawn: true })),
 		close: vi.fn(async () => {}),
 	}
 	let reviewed = false
@@ -684,6 +685,9 @@ it('lets a message typed while a Namzu turn runs reach that turn, but not an eng
 	await expect(
 		f.runtime.liveInput?.(f.sessionId, { scopeId: 'native-scope', inputId: 'one', prompt: 'Hi' }),
 	).resolves.toMatchObject({ accepted: true })
+	await expect(
+		f.runtime.liveInputWithdraw?.(f.sessionId, { scopeId: 'native-scope', inputId: 'one' }),
+	).resolves.toEqual({ withdrawn: true })
 	completion.resolve({ stopReason: 'end_turn' })
 	await sending
 	// A conversation that chose an engine never offers it.
@@ -691,6 +695,9 @@ it('lets a message typed while a Namzu turn runs reach that turn, but not an eng
 	expect(await f.runtime.liveInputStatus?.(f.sessionId)).toEqual({ available: false, inputs: [] })
 	await expect(
 		f.runtime.liveInput?.(f.sessionId, { scopeId: 'x', inputId: 'two', prompt: 'Hi' }),
+	).rejects.toThrow('unavailable in this engine')
+	await expect(
+		f.runtime.liveInputWithdraw?.(f.sessionId, { scopeId: 'x', inputId: 'two' }),
 	).rejects.toThrow('unavailable in this engine')
 })
 

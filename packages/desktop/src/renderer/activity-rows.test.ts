@@ -442,11 +442,11 @@ describe('rendered activity', () => {
 		expect(long).toContain('data-closed')
 		expect(render(work())).toContain('tool-group')
 	})
-	it('makes an edit row a button only when the caller can open it', () => {
+	it('makes the file name of an edit row a button only when the caller can open it', () => {
 		const thread = work()
-		expect(render(thread)).not.toContain('tool-open')
+		expect(render(thread)).not.toContain('tool-file-open')
 		const html = render(thread, { onOpenChangedFile: () => {} })
-		expect(html).toContain('class="tool-trigger tool-open"')
+		expect(html).toContain('class="tool-file-open"')
 		expect(html).toContain('class="tool-file"')
 	})
 	it('draws the live header as one phrase without a second status line', () => {

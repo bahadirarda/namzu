@@ -92,6 +92,7 @@ import type {
 	HeldQuickEntry,
 	HumanComputerView,
 	JobView,
+	LiveWithdrawResult,
 	MenuCommand,
 	OpenBesideTarget,
 	PalComputerInput,
@@ -172,6 +173,8 @@ import { changedPaths, commitButtonState } from './commit-model.js'
 import { forgetDraft } from './compact-composer.js'
 import { unlessSlow } from './compare-reply.js'
 import type { AddMenuToolServers } from './composer-add-menu.js'
+import type { HeldDraft } from './composer-history-search-line.js'
+import { searchEntries } from './composer-history-search.js'
 import { historyEntries } from './composer-history.js'
 import { DRAFT_LIMIT } from './composer-input.js'
 import { commandNamed } from './composer-menu-model.js'
@@ -290,6 +293,7 @@ import {
 } from './friendly-errors.js'
 import { frontPane } from './front-pane.js'
 import { type GapRetry, createGapRetry } from './gap-retry.js'
+import { useConversationGoal } from './goal.js'
 import { closeGoneTab } from './gone-tab.js'
 import { pickAgentTab } from './handoff-card-model.js'
 import { type EngineSurface, type EngineSurfaceControl, engineLabel } from './harness-picker.js'
@@ -332,6 +336,7 @@ import {
 } from './in-view.js'
 import { JumpToLatest } from './jump-to-latest.js'
 import { KeepAwakeItem } from './keep-awake.js'
+import { LibraryPage } from './library-page.js'
 import { useLineComments } from './line-comments.js'
 import { LineFeedback, type ReferenceJump, comparisonOf } from './line-feedback.js'
 import {
@@ -353,6 +358,7 @@ import {
 	MessageActionButton,
 	MessageActions,
 	RewindMessageAction,
+	StoppedEditLink,
 } from './message-actions.js'
 import { RunCommandContext } from './message.js'
 import {
@@ -385,6 +391,7 @@ import { ModelReplacedNotice } from './model-replaced-notice.js'
 import { MoveToProjectDialog } from './move-to-project-dialog.js'
 import { placeName } from './move-to-project-model.js'
 import {
+	LibrarySidebarRow,
 	PluginsSidebarRow,
 	ProjectsSidebarRow,
 	ScheduledSidebarRow,
@@ -407,7 +414,9 @@ import {
 	delivered,
 	filesInBox,
 	keepEarlier,
+	leftBehind,
 	recordSent,
+	rejoinsNewerWords,
 	settleSent,
 	withOutgoing,
 	withSent,
@@ -490,7 +499,7 @@ import {
 } from './paste-ranges.js'
 import { pendingMessages } from './pending-messages.js'
 import type { PendingActions, PendingDraft } from './pending-tail.js'
-import { plainError, plainErrorText } from './plain-error.js'
+import { plainError, plainErrorText, refusalText } from './plain-error.js'
 import { NEW_PLUGIN_EVENT, NEW_PLUGIN_PROMPT, PLUGINS_CHANGED_EVENT } from './plugin-create.js'
 import type { AddedItem, PluginFilter } from './plugins-view-model.js'
 import { overviewPanelFits } from './project-chat-layout.js'
@@ -542,6 +551,7 @@ import { reconnectFailure } from './reconnect-outcome.js'
 import { RecordingReview } from './record-review.js'
 import { RenameConversationDialog } from './rename-conversation-dialog.js'
 import { createReplaceHold } from './replace-hold.js'
+import { stoppedPrompt } from './reply-end.js'
 import { replyUndoRows } from './reply-undo-model.js'
 import { ReplyUndo } from './reply-undo.js'
 import { RestoreSkeleton } from './restore-skeleton.js'
@@ -563,12 +573,14 @@ import { ScheduledRunDock } from './scheduled-run-ask.js'
 import { scheduledRunNoticeFor } from './scheduled-run-notice.js'
 import { readingEvent, readsHere } from './scroll-follow.js'
 import { useSecretPrompts } from './secret-prompt.js'
+import { chatTaken, settingsForNextTask, tabHomeHolds } from './send-and-stay.js'
 import {
 	overviewPanelStep,
 	readSessionPanelOpen,
 	writeSessionPanelOpen,
 } from './session-panel-state.js'
 import { SessionPanel } from './session-panel.js'
+import { SessionScheduled } from './session-scheduled.js'
 import { transcriptChipFor } from './session-sources.js'
 import { type SessionServers, type SessionWork, sessionSummary } from './session-summary-model.js'
 import { SettingsConfirmDialog } from './settings-confirm-dialog.js'
@@ -637,6 +649,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from './ui/empty.js'
 import { UndoDialog } from './undo-dialog.js'
 import { undoNotice } from './undo-model.js'
 import { useUnsavedWork } from './unsaved-work.js'
+import { onlyInThisWindow, readUnsentHome, writeUnsentHome } from './unsent-home.js'
 import { updateBadge, updateBannerModel } from './update-model.js'
 import { UpdateAnnouncer } from './update-notice.js'
 import {
@@ -651,7 +664,7 @@ import type { UsageLimitsControl } from './usage-limits-popover.js'
 import { useAppearancePrefs } from './use-appearance-prefs.js'
 import { useArchivedConversations } from './use-archived-conversations.js'
 import { useArchivedProjects } from './use-archived-projects.js'
-import { type FoundFiles, useAttachments } from './use-attachments.js'
+import { FilesRefused, type FoundFiles, useAttachments } from './use-attachments.js'
 import { useClock } from './use-clock.js'
 import { useComputerUseDecisionOffer } from './use-computer-use-decision-offer.js'
 import { useConversationSearch } from './use-conversation-search.js'
@@ -681,6 +694,7 @@ import { useUndoKept } from './use-undo-kept.js'
 import { useBargeIn, useSpokenReplies, useVoiceInput } from './use-voice-input.js'
 import { useStateKey, viewState } from './view-state.js'
 import { VoiceInputStatus, VoiceMicButton, micAvailable } from './voice-input-ui.js'
+import { WhatsNewDialog } from './whats-new-dialog.js'
 import { WindowDropOverlay } from './window-drop-overlay.js'
 import { WindowTitlebar } from './window-titlebar.js'
 import { WorkflowActionsContext } from './workflow-run-card.js'
@@ -763,6 +777,19 @@ function conversationOfProject(
 	const known = rows.find((item) => item.id === conversationId)
 	return !known || known.projectId === projectId
 }
+/** A press on Enter that waits for the box: the words it was pressed on, and how they were to go. */
+interface HeldPress {
+	owner: string
+	words: string
+	delivery: 'current' | 'queue'
+	/** The model, mode and place as they were, for a press that waits for files. */
+	choices?: string
+	/** A reply was running: a Stop or a failure of it drops the press. */
+	running?: boolean
+	/** On the start screen: the person stays there. */
+	stay?: boolean
+}
+
 export function App({
 	group,
 	terminals: terminalGroup,
@@ -1289,7 +1316,7 @@ export function App({
 	const conversationCollection =
 		conversationSelection?.sessionId === sessionId ? conversationSelection.collection : 'projects'
 	const [railSection, setRailSection] = useState<
-		'spaces' | 'customize' | 'scheduled' | 'projects' | null
+		'spaces' | 'customize' | 'scheduled' | 'projects' | 'library' | null
 	>(null)
 	const [navigationHistory, setNavigationHistory] = useState<{
 		entries: HistoryPlace[]
@@ -1411,7 +1438,7 @@ export function App({
 	const engineTimeoutNotices = useRef(new Map<string, string>())
 	activeProjectId.current = projectId
 	const editingQueue = useRef(new Set<string>())
-	const [, setQueueEditing] = useState<Record<string, boolean>>({})
+	const [queueEditing, setQueueEditing] = useState<Record<string, boolean>>({})
 	const [providers, setProviders] = useState<ProviderView>({
 		available: [],
 		selected: null,
@@ -1449,6 +1476,7 @@ export function App({
 		setCommandOpen(true)
 	}, [])
 	const [shortcutsOpen, setShortcutsOpen] = useState(false)
+	const [whatsNewOpen, setWhatsNewOpen] = useState(false)
 	const refreshCommands = useCallback(() => {
 		if (!api) return
 		const generation = ++commandRead.current
@@ -1568,7 +1596,10 @@ export function App({
 	const settingsOpener = useRef<HTMLElement | null>(null)
 	/** Customize replaces the conversation with a page of its own. */
 	const pageOpen =
-		railSection === 'customize' || railSection === 'scheduled' || railSection === 'projects'
+		railSection === 'customize' ||
+		railSection === 'scheduled' ||
+		railSection === 'projects' ||
+		railSection === 'library'
 	// Closed, the sidebar comes over the page from the window's left edge and from its button.
 	const sidebarPeek = useSidebarPeek(
 		focused && !frozen && !settingsOpen && (mobile ? !sideOpen : sideCollapsed),
@@ -1622,7 +1653,10 @@ export function App({
 		const previous = previousRailSection.current
 		previousRailSection.current = railSection
 		if (
-			(previous === 'customize' || previous === 'scheduled' || previous === 'projects') &&
+			(previous === 'customize' ||
+				previous === 'scheduled' ||
+				previous === 'projects' ||
+				previous === 'library') &&
 			railSection === null
 		)
 			input.current?.focus({ preventScroll: true })
@@ -1788,6 +1822,14 @@ export function App({
 	const [errorDetails, setErrorDetails] = useState<{ text: string; details: string }>()
 	// What detection of a signed-out engine reads: the cleaned original, since its sentence is the clue.
 	const rawError = errorDetails && errorDetails.text === error ? errorDetails.details : error
+	// Enter pressed while files were still being added, or the last message was still on its way:
+	// the press is kept and the message goes by itself. The ref is read by steps between renders.
+	const [heldPress, setHeldPress] = useState<HeldPress>()
+	const heldPressRef = useRef(heldPress)
+	const keepPress = useCallback((next: HeldPress | undefined) => {
+		heldPressRef.current = next
+		setHeldPress(next)
+	}, [])
 	const showError = useCallback((failure: unknown, context?: string) => {
 		// The line above the box already says why: no error card over the conversation for it.
 		if (failure instanceof ModelUnavailableRefusal) {
@@ -1798,13 +1840,35 @@ export function App({
 		setError(plain.text)
 		setErrorDetails(plain.details ? { text: plain.text, details: plain.details } : undefined)
 	}, [])
+	// A message or a file the box turned down is said by the box, and the conversation stays where
+	// it is. A lost connection, a sign-in and a fault keep the card.
+	const sayAtBox = useCallback(
+		(failure: unknown, context: string, owner?: string) => {
+			// What a kept press waited for did not come through: it does not send by itself. A
+			// failure in another conversation leaves this one's press alone.
+			if (!owner || heldPressRef.current?.owner === owner) keepPress(undefined)
+			const said = failure instanceof FilesRefused ? failure.message : refusalText(failure)
+			if (said) notify(said, { tone: 'warning' })
+			else showError(failure, context)
+		},
+		[showError, keepPress],
+	)
 	// The conversation whose "Continue without this reply" failed, so the card also offers a copy.
 	const [sending, setSending] = useState<Record<string, boolean>>({})
 	const sendingRef = useRef(new Set<string>())
+	/** Conversations whose message for the running reply is still being handed over. */
+	const joiningReply = useRef(new Set<string>())
 	// Messages drawn at Enter and not yet shown by their conversation. The ref is read by steps that
 	// run between renders.
-	const [outgoing, setOutgoing] = useState<readonly OutgoingMessage[]>([])
+	const [outgoing, setOutgoing] = useState<readonly OutgoingMessage[]>(() =>
+		readUnsentHome(viewState, `${windowId}:${group.id}`),
+	)
 	const outgoingRef = useRef(outgoing)
+	// What a new conversation's box could not send has no conversation to wait in: kept here.
+	useEffect(
+		() => writeUnsentHome(viewState, `${windowId}:${group.id}`, outgoing),
+		[outgoing, windowId, group.id],
+	)
 	const changeOutgoing = useCallback(
 		(change: (all: readonly OutgoingMessage[]) => readonly OutgoingMessage[]) => {
 			outgoingRef.current = change(outgoingRef.current)
@@ -1901,6 +1965,18 @@ export function App({
 		}) === 'restore'
 	const openErrorStage = stage === 'error'
 	const conversation = conversations.find((item) => item.id === sessionId)
+	const goalWorktree = useRef<WorktreeRequest | undefined>(undefined)
+	const conversationGoal = useConversationGoal(
+		api,
+		sessionId,
+		Boolean(
+			conversation &&
+				(conversation.harness ?? 'namzu') === 'namzu' &&
+				project?.trusted &&
+				project.status === 'ready',
+		),
+		goalWorktree,
+	)
 	// The folder this conversation's files, branch and terminals are read in: its own worktree, or
 	// its project's.
 	const workAt = workPlace(project, conversation)
@@ -2022,13 +2098,22 @@ export function App({
 		.at(-1)
 	// The newest call that started or wrote to an agent: a new one asks the engine again, so a
 	// finished agent the conversation wakes up shows as working.
+	// A call still waiting on its agent reports the child, not yet the facts.
 	const lastAgentTool = Object.values(thread.tools)
-		.filter((tool) => tool.facts?.kind === 'delegate' || tool.title === 'send_message')
+		.filter(
+			(tool) =>
+				tool.facts?.kind === 'delegate' ||
+				tool.childSessionId !== undefined ||
+				tool.title === 'send_message',
+		)
 		.at(-1)
 	const backgroundAgents = useBackgroundAgents(
 		api,
 		sessionId,
-		agentEngine === sessionId ? (backgroundDelegation ?? lastAgentTool)?.toolCallId : undefined,
+		// Either changing asks again: an earlier background agent does not hide a newer call.
+		agentEngine === sessionId && (backgroundDelegation ?? lastAgentTool)
+			? `${backgroundDelegation?.toolCallId ?? ''} ${lastAgentTool?.toolCallId ?? ''}`
+			: undefined,
 	)
 	const delegationActions = useMemo<DelegationActions | undefined>(
 		() =>
@@ -3529,6 +3614,8 @@ export function App({
 	}
 	const paneOwner = paneOwnerOf(projectId)
 	const draftOwner = sessionId || paneOwner
+	const draftOwnerRef = useRef(draftOwner)
+	draftOwnerRef.current = draftOwner
 	/** The conversation with the message on its way in it, for the transcript alone. */
 	const sentThread = useMemo(
 		() => withSent(thread, outgoing, draftOwner),
@@ -3607,7 +3694,7 @@ export function App({
 	const attached = useAttachments(
 		draftOwner,
 		draftReadable && !historyPending,
-		(failure) => showError(failure, 'attach the file'),
+		(failure, owner) => sayAtBox(failure, 'attach the file', owner),
 		api,
 	)
 	// A picture of something the person pointed at on a page puts the cursor back in the message.
@@ -3617,11 +3704,13 @@ export function App({
 		if (!group.tabs.includes(conversation) && !createdSessions.current.has(conversation)) return
 		const known = new Set(attached.get(conversation).map((file) => file.id))
 		await attached.addTo(conversation, [image]).catch((failure) => {
-			showError(failure, 'attach the file')
+			sayAtBox(failure, 'attach the file', conversation)
 			throw failure
 		})
 		if (!attached.get(conversation).some((file) => !known.has(file.id)))
 			throw new Error('The picture wasn’t added because this message is full.')
+		// The files changed: a kept press of Enter is taken back, as for a file added at the box.
+		if (heldPressRef.current?.owner === conversation) keepPress(undefined)
 		if (image.context && conversation === activeSession.current) input.current?.focus()
 	}
 	// Counts the times this project's connection came back after it was down, so a read that failed
@@ -3876,6 +3965,7 @@ export function App({
 						: {},
 				}
 			: {}
+	goalWorktree.current = worktreeOption.worktree
 	// A spoken message does not come from the box, so the host is told what the switch says.
 	const spokenWorktree = worktreeOption.worktree
 		? (worktreeOption.worktree.baseBranch ?? '')
@@ -4430,6 +4520,21 @@ export function App({
 			}
 		},
 		[showError],
+	)
+	/** `act` for what is done at the message box: what it turns down is said there. */
+	const atBox = useCallback(
+		(action: () => Promise<unknown>) => {
+			// The box the person acted in, also when another is in front by the time it fails.
+			const owner = draftOwnerRef.current
+			return act(async () => {
+				try {
+					await action()
+				} catch (failure) {
+					sayAtBox(failure, 'finish that', owner)
+				}
+			})
+		},
+		[act, sayAtBox],
 	)
 	const restartProject = useCallback(
 		(id: string) => {
@@ -5012,6 +5117,9 @@ export function App({
 			if (event.kind === 'op-progress') return
 			// Settings, Decision model, shows how far a download is.
 			if (event.kind === 'decision-progress') return
+			if (event.kind === 'side-chat-activity') return
+			// The goal line listens for its own events.
+			if (event.kind === 'goal') return
 			// The Extensions page and the window mark listen for their own event.
 			if (event.kind === 'extensions-state') return
 			// The Extensions layer takes a file the system opened; a page of an extension speaks to its own host.
@@ -5670,7 +5778,9 @@ export function App({
 			project?.isChat &&
 			conversation?.title === EMPTY_CONVERSATION_TITLE &&
 			!thread.messages.length &&
-			!thread.running
+			!thread.running &&
+			// One with a message on its way is not that screen any more, though nothing shows it yet.
+			!outgoingRef.current.some((item) => item.owner === sessionId)
 		if (sessionId ? !untouchedChat : group.activeTabId && !homeOverTabs) return false
 		const draft = project && !project.isChat ? projectDrafts.current.get(project.id) : undefined
 		if (draft && draftHoldsRef.current(draft)) return false
@@ -6067,8 +6177,6 @@ export function App({
 	}, [projects, landingTarget, arriveOverview, carryPendingDraft, boxMoves, showError])
 	// A project that was just added lands on its chat with the composer focused; there is no
 	// step in between for a trusted one.
-	const draftOwnerRef = useRef(draftOwner)
-	draftOwnerRef.current = draftOwner
 	const landOnProject = useCallback(
 		async (item: ProjectView, generation: number, source?: string) => {
 			updateProject(item)
@@ -7753,6 +7861,10 @@ export function App({
 						})
 					})
 			: undefined,
+		suggestTitle:
+			api.renameConversation && api.suggestConversationTitle
+				? async (view) => (await api.suggestConversationTitle?.(view.id)) ?? null
+				: undefined,
 		archive: api.removeConversation
 			? (view, trigger) => {
 					if (isListed(view)) return archiveConversationNow(view, trigger)
@@ -8361,8 +8473,12 @@ export function App({
 		railSection === 'customize' ||
 		railSection === 'scheduled' ||
 		railSection === 'projects' ||
+		railSection === 'library' ||
 		(computerPage &&
 			(computerChat === 'hidden' || (computerChat === 'floating' && floatingChatMinimized)))
+	// Read when a summary ends, which can be long after the press that asked for it.
+	const chatCoveredRef = useRef(false)
+	chatCoveredRef.current = chatCovered
 	useReportInView(api, group.id, !chatCovered && sessionId ? sessionId : null)
 	useWindowCover(api, settingsOpen || newProjectOpen)
 	const conversationsInView = useConversationsInView()
@@ -8409,7 +8525,10 @@ export function App({
 		if (focused)
 			onShellState({
 				page:
-					railSection === 'customize' || railSection === 'scheduled' || railSection === 'projects'
+					railSection === 'customize' ||
+					railSection === 'scheduled' ||
+					railSection === 'projects' ||
+					railSection === 'library'
 						? railSection
 						: palsPage
 							? 'pals'
@@ -9010,6 +9129,39 @@ export function App({
 		setSettingsOpen(false)
 		setSideOpen(false)
 	}
+	/** The Library page replaces the conversation the way Scheduled does. */
+	const openLibrary = () => {
+		abandonTabRestore()
+		navigation.current += 1
+		setPalScreen(undefined)
+		setPalsPage(false)
+		setNewProjectOpen(false)
+		setRailSection('library')
+		setSettingsOpen(false)
+		setSideOpen(false)
+	}
+	/** A Library file's conversation: the live one opens, an archived one is shown to be restored. */
+	const openLibraryConversation = async (id: string) => {
+		const found = await api.libraryConversation?.(id)
+		if (!found || found.kind === 'not-found') {
+			notify('That conversation is no longer there.', { tone: 'warning' })
+			return
+		}
+		const view: ConversationView = {
+			id: found.sessionId,
+			projectId: found.projectId,
+			title: found.title,
+			updatedAt: found.updatedAt,
+		}
+		if (found.kind === 'archived') {
+			const preview = await api.openArchivedConversation?.(view.id)
+			if (preview)
+				setArchivedPreview({ view: { ...view, title: preview.title }, thread: preview.thread })
+			return
+		}
+		setRailSection(null)
+		await openConversation(view)
+	}
 	/** The Projects page replaces the conversation the way Scheduled does. */
 	const openProjectsPage = () => {
 		abandonTabRestore()
@@ -9148,9 +9300,11 @@ export function App({
 	runMenuCommandRef.current = (command) => {
 		setCommandOpen(false)
 		setShortcutsOpen(false)
+		setWhatsNewOpen(false)
 		if (command === 'open-settings') return openSettings()
 		if (command === 'open-updates') return openSettings('desktop', 'version')
 		if (command === 'open-shortcuts') return setShortcutsOpen(true)
+		if (command === 'open-whats-new') return setWhatsNewOpen(true)
 		if (command === 'toggle-sidebar') return toggleSidebar()
 		closeSettings()
 		if (command === 'search') return openCommands()
@@ -9278,13 +9432,16 @@ export function App({
 	// "/" list, or staged by "Try in chat". Held with the whole draft that was true of, so a draft put
 	// there past this page's own changes is only text. `skill` is what "Try in chat" staged.
 	const commandDrafts = useRef(new Map<string, { draft: string; skill?: string }>())
+	/** Conversations whose recalled words are in the box while the rest is still coming back. */
+	const recalledWords = useRef(new Set<string>())
 	/** A draft that moves to its new conversation keeps whose command it is. */
 	const moveCommandDraft = (from: string, to: string, text: string) => {
 		const intent = commandDrafts.current.get(from)
 		if (intent?.draft === text) commandDrafts.current.set(to, intent)
 	}
 	const changeDraft = (target: string, value: string, edit?: DraftEdit) => {
-		if (editingQueue.current.has(target)) return
+		// Once the recalled words are in the box, what is typed over them is kept.
+		if (editingQueue.current.has(target) && !recalledWords.current.has(target)) return
 		const before = draftsRef.current[target] ?? ''
 		const intent = commandDrafts.current.get(target)
 		const armed = intent?.draft === before
@@ -9327,6 +9484,27 @@ export function App({
 		if (target === draftOwner && !sessionId && value) readyChat()
 		void api.saveDraft(target, value).catch((failure) => showError(failure, 'save your draft'))
 	}
+	// The draft a search of earlier messages shows other words over, while it does.
+	const [searchedDraft, setSearchedDraft] = useState<string>()
+	/**
+	 * Holds a draft while earlier messages are searched. What shows meanwhile is on the screen only:
+	 * it is not saved, and whatever else writes the draft (a quote, a message put back) writes onto
+	 * the person's own words.
+	 */
+	const holdDraft = (target: string): HeldDraft => {
+		const show = (words: string) => setDrafts((all) => ({ ...all, [target]: words }))
+		setSearchedDraft(target)
+		return {
+			show,
+			end: (words) => {
+				setSearchedDraft(undefined)
+				// Another road wrote the draft: it shows that already.
+				if (words === null) return
+				show(draftsRef.current[target] ?? '')
+				if (words !== undefined) changeDraft(target, words, REPLACED)
+			},
+		}
+	}
 	/** What an add found that is not a copy: files are named in the draft, outside folders said. */
 	const takeFound = async (owner: string, adding: Promise<FoundFiles>) => {
 		const { live, outsideFolders } = await adding
@@ -9342,9 +9520,13 @@ export function App({
 						.map((item) => liveReference(item.path, item.folder ? 'folder' : 'file')),
 				]),
 			)
+			// A press waiting for these files still waits for the words with them named.
+			const pressed = heldPressRef.current
+			if (pressed?.owner === owner) keepPress({ ...pressed, words: draftsRef.current[owner] ?? '' })
 		}
 		const [first] = outsideFolders
 		if (first === undefined) return
+		if (heldPressRef.current?.owner === owner) keepPress(undefined)
 		const owned = project && !project.isChat && !project.palId ? project.id : undefined
 		const said =
 			outsideFolders.length === 1
@@ -9367,14 +9549,16 @@ export function App({
 	/** The person wants a copy after all: the copy takes the place of the name in the draft. */
 	const attachCopy = async (owner: string, path: string) => {
 		await attached.copy(path)
-		const { text, references } = readReferenceDraft(draftsRef.current[owner] ?? '')
-		changeDraft(
-			owner,
-			formatReferenceDraft(
-				text,
-				references.filter((item) => !(item.live && item.path === path)),
-			),
+		const before = draftsRef.current[owner] ?? ''
+		const { text, references } = readReferenceDraft(before)
+		const without = formatReferenceDraft(
+			text,
+			references.filter((item) => !(item.live && item.path === path)),
 		)
+		changeDraft(owner, without)
+		const pressed = heldPressRef.current
+		if (pressed?.owner === owner && pressed.words === before)
+			keepPress({ ...pressed, words: without })
 	}
 	// Which waiting message is open for editing in the conversation. It is only what the person is doing
 	// right now, like an open dialog: it is not kept, and it is not part of the conversation.
@@ -9392,10 +9576,10 @@ export function App({
 	const pendingActions: PendingActions = {
 		canSendNow: Boolean(api.sendNow),
 		disabled: loading || restoringTabs || frozen,
-		onSendNow: (id) => void act(() => api.sendNow?.(sessionId, id) ?? Promise.resolve()),
+		onSendNow: (id) => void atBox(() => api.sendNow?.(sessionId, id) ?? Promise.resolve()),
 		onSave: async (id, text, command) => {
 			let kept = false
-			await act(async () => {
+			await atBox(async () => {
 				const row = threadsRef.current[sessionId]?.queuedItems.find((item) => item.id === id)
 				await api.updateQueued?.(sessionId, id, text, command)
 				kept = true
@@ -9406,7 +9590,7 @@ export function App({
 			})
 			return kept
 		},
-		onRemove: (id) => void act(() => api.removeQueued(sessionId, id)),
+		onRemove: (id) => void atBox(() => api.removeQueued(sessionId, id)),
 		draftOf: (id) => pendingDrafts.current.get(`${sessionId} ${id}`),
 		onDraft: (id, draft) => {
 			if (draft) pendingDrafts.current.set(`${sessionId} ${id}`, draft)
@@ -9425,13 +9609,13 @@ export function App({
 				}
 			: {}),
 		...(sessionId && api.resumeQueued
-			? { onResume: () => void act(() => api.resumeQueued?.(sessionId) ?? Promise.resolve()) }
+			? { onResume: () => void atBox(() => api.resumeQueued?.(sessionId) ?? Promise.resolve()) }
 			: {}),
-		onRecover: (id) => void act(() => editQueued(id)),
+		onRecover: (id) => void atBox(() => editQueued(id)),
 		...(sessionId && api.runInBackground
 			? {
 					onRunInBackground: (row) =>
-						void act(
+						void atBox(
 							// One already in the reply is read as soon as the command is out of the way. A
 							// waiting one is named, so the app's main process hands it over unless a Stop came.
 							() =>
@@ -9440,8 +9624,28 @@ export function App({
 						),
 				}
 			: {}),
-		...(sessionId ? { onSendAgain: (id: string) => void act(() => sendAgain(id)) } : {}),
+		...(sessionId ? { onSendAgain: (id: string) => void atBox(() => sendAgain(id)) } : {}),
 		onPutBack: (id) => putBack(id),
+		...(sessionId && api.moveQueued
+			? {
+					onMove: (id: string, before: string | null) =>
+						atBox(() => api.moveQueued?.(sessionId, id, before) ?? Promise.resolve()),
+				}
+			: {}),
+		...(sessionId
+			? {
+					onClearAll: (ids: string[]) =>
+						atBox(async () => {
+							// One that started or left meanwhile is gone already; the rest still go.
+							const failed = (
+								await Promise.allSettled(ids.map((id) => api.removeQueued(sessionId, id)))
+							).find((result) => result.status === 'rejected')
+							const left = threadsRef.current[sessionId]?.queuedItems ?? []
+							if (failed && ids.some((id) => left.some((item) => item.id === id)))
+								throw failed.reason
+						}),
+				}
+			: {}),
 	}
 	const onPendingEditingChange = (id: string | null) =>
 		setPendingEditing(id === null ? null : { sessionId, id })
@@ -9458,8 +9662,11 @@ export function App({
 				const item = itemId ? items.find((item) => item.id === itemId) : items.at(-1)
 				const message = await api.takeQueued(target, itemId)
 				if (message !== null) {
+					const pressed = heldPressRef.current
+					if (pressed?.owner === target) keepPress({ ...pressed, words: message })
 					draftsRef.current[target] = message
 					setDrafts((all) => ({ ...all, [target]: message }))
+					recalledWords.current.add(target)
 					// A waiting command is still the line the person submitted, so it still runs.
 					if (item?.command && item.prompt === message)
 						commandDrafts.current.set(target, { draft: message })
@@ -9479,6 +9686,7 @@ export function App({
 				}
 			} finally {
 				editingQueue.current.delete(target)
+				recalledWords.current.delete(target)
 				setQueueEditing((all) => ({ ...all, [target]: false }))
 				if (activeSession.current === target) input.current?.focus()
 			}
@@ -9493,6 +9701,7 @@ export function App({
 			savedSettings.save,
 			api,
 			pal,
+			keepPress,
 		],
 	)
 	const chosenProviderLabel = activeProviders.available.find(
@@ -9831,11 +10040,30 @@ export function App({
 			<RefreshIcon aria-hidden="true" />
 		</MessageActionButton>
 	)
+	// A message stopped before anything answered it offers the edit in words beside that stop, so its
+	// row's pencil stands down meanwhile.
+	const stoppedMessage = stoppedPrompt(sentThread, conversation?.closedWhileRunning === true)
+	const renderStoppedEdit = canForkHere
+		? (message: ChatMessage) =>
+				message === lastPrompt ? (
+					<StoppedEditLink
+						reason={promptEditReason}
+						onEdit={() => void act(() => editMessage(message))}
+					/>
+				) : null
+		: undefined
 	const renderPromptAction = canForkHere
 		? (message: ChatMessage, userOrdinal: number) => {
 				const { messageId } = message
 				return (
 					<Fragment key={`${userOrdinal}:${messageId}`}>
+						{message === lastPrompt && message !== stoppedMessage && (
+							<EditMessageAction
+								reason={promptEditReason}
+								replaces={restoreSupport?.owner === sessionId && restoreSupport.replace}
+								onEdit={() => void act(() => editMessage(message))}
+							/>
+						)}
 						<CopyButton text={message.text} label="Copy message" />
 						{!message.shortened && (
 							<ForkMessageAction
@@ -9858,13 +10086,6 @@ export function App({
 									if (choice === 'conversation') void act(() => openFork(conversation, before))
 									else setRewinding({ view: conversation, before, both: choice === 'both' })
 								}}
-							/>
-						)}
-						{message === lastPrompt && (
-							<EditMessageAction
-								reason={promptEditReason}
-								replaces={restoreSupport?.owner === sessionId && restoreSupport.replace}
-								onEdit={() => void act(() => editMessage(message))}
 							/>
 						)}
 					</Fragment>
@@ -9927,7 +10148,10 @@ export function App({
 		(typed.skill === undefined || (row.source === 'skill' && row.description === typed.skill))
 	/** `/compact`: the engine summarises the conversation now, and says what came of it. */
 	const summarise = async (target: string, keep: string) => {
-		const working = notify('Summarising the conversation…', { timeoutMs: 0 })
+		// Where the conversation is on screen, its own row says the summary is being made and then
+		// that it was: a notice over it would only say it twice.
+		const inView = () => activeSession.current === target && !chatCoveredRef.current
+		const working = inView() ? undefined : notify('Summarising the conversation…', { timeoutMs: 0 })
 		setSummarisingByHand((all) => [...all, target])
 		try {
 			const result = await api.compactConversation?.(target, keep || undefined)
@@ -9938,10 +10162,14 @@ export function App({
 						? `A hook refused the summary: ${result.reason}`
 						: 'A hook refused the summary.',
 				)
-			else if (result) announce('Conversation summarised.')
+			else if (result && !inView()) announce('Conversation summarised.')
 		} finally {
-			dismissNotice(working)
-			setSummarisingByHand((all) => all.filter((id) => id !== target))
+			if (working) dismissNotice(working)
+			// One entry for one request: a second press is turned down while the first still runs.
+			setSummarisingByHand((all) => {
+				const at = all.indexOf(target)
+				return at < 0 ? all : all.filter((_, index) => index !== at)
+			})
 		}
 	}
 	const online = useOnline()
@@ -9952,6 +10180,7 @@ export function App({
 		delivery: 'current' | 'queue'
 		/** A reply was running at Enter. That it ends meanwhile changes nothing of the message. */
 		running: boolean
+		stay: boolean
 	}>()
 	// The conversation whose held send was dropped, until it is sent or held again.
 	const [droppedHold, setDroppedHold] = useState<string>()
@@ -9962,6 +10191,7 @@ export function App({
 		files: string
 		worktree: string
 		delivery: 'current' | 'queue'
+		stay: boolean
 	}>()
 	const [placeDropped, setPlaceDropped] = useState<string>()
 	// A conversation that has its id and no message yet waits for its place like the home does.
@@ -10001,9 +10231,26 @@ export function App({
 			// A message held for a worktree is not sent into the folder, nor from another base.
 			worktreeOption.worktree ?? null,
 		])
-	const latestSend = useRef<(delivery?: 'current' | 'queue') => Promise<void>>(
-		async () => undefined,
-	)
+	/** Where and how a send would go: a press kept for files does not outlive a change of these. */
+	const pressChoices = () =>
+		JSON.stringify([
+			cliSurface,
+			choice.provider,
+			choice.model,
+			settings,
+			autoRouting.active,
+			worktreeOption.worktree ?? null,
+		])
+	const latestSend = useRef<
+		(
+			delivery?: 'current' | 'queue',
+			given?: string,
+			inFolder?: boolean,
+			accepted?: () => void,
+			keptByCard?: boolean,
+			stay?: boolean,
+		) => Promise<void>
+	>(async () => undefined)
 	/** Sends what is in the box, or `given` words, which leave the box and its files as they are. */
 	const send = async (
 		delivery: 'current' | 'queue' = 'current',
@@ -10014,6 +10261,8 @@ export function App({
 		accepted?: () => void,
 		/** A card holds the `given` words and offers them again if they are not taken. */
 		keptByCard = false,
+		/** On the start screen: the conversation starts without being opened, and the box stays. */
+		stay = false,
 	) => {
 		if (context.current.frozen) return
 		const worktree = inFolder ? {} : worktreeOption
@@ -10030,17 +10279,40 @@ export function App({
 		const othersWords = othersText !== undefined
 		const insteadOfTerminal =
 			ownWords && cliSurface && (attached.get(draftOwner).length > 0 || othersWords)
+		// Files still being added, or the last message still on its way: the press is kept, and the
+		// message goes by itself once they are through.
+		const keptForLater = () => {
+			if (!ownWords) return false
+			const adding = attached.isBusy(draftOwner)
+			const going = sendingRef.current.has(draftOwner)
+			const busy =
+				adding ||
+				// A waiting message on its way back into the box brings its files after its words.
+				(editingQueue.current.has(draftOwner) && words.trim() !== '') ||
+				(going &&
+					(words.trim() !== '' ||
+						filesInBox(attached.get(draftOwner), outgoingRef.current, draftOwner).length > 0))
+			if (busy)
+				keepPress({
+					owner: draftOwner,
+					words,
+					delivery,
+					...(adding && !going ? { choices: pressChoices() } : {}),
+					...(thread.running ? { running: true } : {}),
+					...(stay ? { stay: true } : {}),
+				})
+			return busy
+		}
 		if (ownWords && cliSurface && !insteadOfTerminal) {
-			// The same lock as a message sent from here: a second Enter starts no second terminal. A file
-			// still on its way is waited for, or the words would go without it.
+			// A terminal already on its way takes no second one, also from an empty box.
+			if (keptForLater() || sendingRef.current.has(draftOwner)) return
+			// The hold above and this lock: a second Enter starts no second terminal, and a file still
+			// on its way is waited for, or the words would go without it.
 			const owner = draftOwner
-			const wait = sendingRef.current.has(owner)
-				? asSent('Your last message is still being sent. Press Enter again in a moment.')
-				: attached.isBusy(owner)
-					? asSent('Files are still being added. Press Enter again in a moment.')
-					: words.trim() && (restoringTabs || !attached.loaded)
-						? asSent('Still getting ready. Press Enter again in a moment.')
-						: undefined
+			const wait =
+				words.trim() && (restoringTabs || !attached.loaded)
+					? asSent('Still getting ready. Press Enter again in a moment.')
+					: undefined
 			// A terminal opened with words would take them out of the box to a model that cannot answer.
 			const unreachable = !wait && words.trim() && !autoRouting.active && blockedFor(choice)
 			if (unreachable) {
@@ -10068,6 +10340,7 @@ export function App({
 					? describeBlockedRetry(thread.retryNotice).text
 					: 'The last reply stopped early. Choose Try again, or Continue without this reply. Your message is kept.',
 			)
+		if (keptForLater()) return
 		// A new conversation whose place is not ready yet: the message waits and goes by itself.
 		if (ownWords && placeWaiting) {
 			const files = filesInBox(attached.get(draftOwner), outgoingRef.current, draftOwner)
@@ -10082,6 +10355,7 @@ export function App({
 				files: files.map((file) => file.id).join(),
 				worktree: JSON.stringify(worktreeOption.worktree ?? null),
 				delivery,
+				stay,
 			})
 			return
 		}
@@ -10121,9 +10395,15 @@ export function App({
 			if (blocked && refusal === unreachable) {
 				const owner = draftOwner
 				sendingRef.current.add(owner)
-				back = await lookAgain(blocked).finally(() => sendingRef.current.delete(owner))
+				back = await lookAgain(blocked).finally(() => {
+					sendingRef.current.delete(owner)
+					// A press kept meanwhile is looked at again: this lock draws nothing of its own.
+					keepPress(heldPressRef.current && { ...heldPressRef.current })
+				})
 			}
 			if (!back || blocked !== choice.provider) {
+				// A message that cannot go takes what waited behind it along: nothing sends by itself.
+				if (heldPressRef.current?.owner === draftOwner) keepPress(undefined)
 				notify(refusal, { tone: 'warning' })
 				return
 			}
@@ -10176,6 +10456,7 @@ export function App({
 				signature: heldSignature(ownWords ? words : draft),
 				delivery,
 				running: thread.running,
+				stay,
 			})
 			return
 		}
@@ -10225,6 +10506,12 @@ export function App({
 		const autoNow = autoRouting.active
 		const generation = navigation.current
 		let target = sessionId
+		const staying = stay && ownWords && !target && !thread.running
+		// The screen "New conversation" opens has a conversation already: the message goes in that one,
+		// and another such screen comes in front of it.
+		const movingOn = stay && ownWords && emptyNew
+		// Once the conversation has its files, the start screen's box takes the next message.
+		let boxFreed = false
 		let targetEditRevision = draftEditRevisions.current.get(owner) ?? 0
 		let submitted = false
 		// A message that starts a reply is drawn now and the box is free for the next one. One for a
@@ -10243,6 +10530,7 @@ export function App({
 					...(typed ? { typed } : {}),
 					...(replaces ? { replaces } : {}),
 					...(worktree.worktree ? { worktree: true as const } : {}),
+					...(staying ? { away: true as const } : {}),
 					state: 'sending',
 				}
 		const stopsBefore = stopCounts.current.get(owner) ?? 0
@@ -10253,6 +10541,7 @@ export function App({
 		/** What a message for a running reply took out of the box, to put back if it isn't taken. */
 		let left: { ranges?: ReturnType<typeof pasteRanges.current.get> } | undefined
 		sendingRef.current.add(owner)
+		if (!echo) joiningReply.current.add(owner)
 		setSending((all) => ({ ...all, [owner]: true }))
 		if (echo) {
 			recordSent(echo.id, echo.at, { replaces: echo.replaces })
@@ -10268,6 +10557,7 @@ export function App({
 		// so a reader who scrolls up stays there.
 		follow.current = true
 		transcriptScroll.pinNow()
+		if (movingOn) void act(() => newConversationRef.current())
 		try {
 			if (!target) {
 				let place = project
@@ -10275,12 +10565,11 @@ export function App({
 				if (
 					place.isChat &&
 					api.openChat &&
-					catalogueRows.current.conversations.some(
-						(row) =>
-							row.projectId === place.id &&
-							(row.title !== EMPTY_CONVERSATION_TITLE ||
-								threadsRef.current[row.id]?.messages.length),
-					)
+					chatTaken(place.id, catalogueRows.current.conversations, {
+						words: (id) => Boolean(threadsRef.current[id]?.messages.length),
+						sending: sendingRef.current,
+						outgoing: outgoingRef.current,
+					})
 				) {
 					place = await api.openChat()
 					updateProject(place)
@@ -10288,9 +10577,13 @@ export function App({
 				}
 				creatingHere.current = true
 				// Where a worktree is asked for, it is made before there is a conversation at all.
+				// A person who stays leaves it behind what is in front of the pane.
 				const view = await whileMaking(owner, Boolean(worktree.worktree), () =>
-					worktree.worktree
-						? api.newConversation(place.id, worktree)
+					staying || worktree.worktree
+						? api.newConversation(place.id, {
+								...worktree,
+								...(staying ? { background: true as const } : {}),
+							})
 						: api.newConversation(place.id),
 				).catch((failure) => {
 					creatingHere.current = false
@@ -10298,14 +10591,23 @@ export function App({
 				})
 				target = view.id
 				const created = view.id
+				if (staying) {
+					// What its reply asks to open beside itself waits for the person to go to it.
+					seenHere.current.add(created)
+					// The start screen stays, also where the pane had no tab for it to stay over.
+					if (generation === navigation.current && !activeSession.current)
+						setHeldTab(tabHomeHolds(context.current.group.activeTabId, created))
+				}
 				targetEditRevision = draftEditRevisions.current.get(target) ?? 0
 				setConversations((all) => [view, ...all.filter((item) => item.id !== view.id)])
 				setThreads((all) => ({ ...all, [view.id]: emptyThread() }))
 				// The created conversation owns retries, even if route selection fails.
 				// Move typing that arrived during creation rather than replacing it.
 				// With the message drawn, the box holds only what was typed since Enter.
-				const latest =
-					generation === navigation.current
+				// What is typed on the start screen after a send that stays there is the next one's.
+				const latest = staying
+					? ''
+					: generation === navigation.current
 						? (draftsRef.current[owner] ?? (echo || !ownWords ? '' : prompt))
 						: echo || !ownWords
 							? ''
@@ -10315,6 +10617,8 @@ export function App({
 						all.map((item) => (item.id === echo.id ? { ...item, owner: created } : item)),
 					)
 				moveCommandDraft(owner, target, latest || prompt)
+				const pressed = heldPressRef.current
+				if (pressed?.owner === owner) keepPress({ ...pressed, owner: created })
 				draftsRef.current[target] = latest
 				setDrafts((all) => ({ ...all, [target]: latest }))
 				const promotedSettings = savedSettings.save(
@@ -10327,7 +10631,8 @@ export function App({
 				sendingRef.current.add(target)
 				setSending((all) => ({ ...all, [target]: true }))
 				const draftWrites: Promise<void>[] = []
-				if (generation === navigation.current) {
+				if (staying) draftWrites.push(api.saveDraft(owner, draftsRef.current[owner] ?? ''))
+				else if (generation === navigation.current) {
 					draftWrites.push(api.saveDraft(owner, ''))
 					draftsRef.current[owner] = ''
 					setDrafts((all) => ({ ...all, [owner]: '' }))
@@ -10348,11 +10653,20 @@ export function App({
 				// With nothing newer typed, the words stay saved until the message is taken.
 				draftWrites.push(api.saveDraft(target, latest || (echo && ownWords ? prompt : '')))
 				const pastedBefore = pasteRanges.current.get(owner)
-				if (!ownWords && pastedBefore) pasteRanges.current.set(created, pastedBefore)
+				// With the first message drawn, what the old box holds now was typed after it.
+				if (pastedBefore && (!ownWords || echo)) pasteRanges.current.set(created, pastedBefore)
 				await Promise.all(draftWrites)
 				await attached.promote(owner, target)
 				await promotedSettings
-				if (savedSettings.get(owner) === originalSettings) await savedSettings.save(owner, {})
+				// The start screen keeps its choices for the next message, Full access aside.
+				if (staying) {
+					const next = settingsForNextTask(savedSettings.get(owner))
+					if (next) await savedSettings.save(owner, next)
+					boxFreed = true
+					sendingRef.current.delete(owner)
+					setSending((all) => ({ ...all, [owner]: false }))
+				} else if (savedSettings.get(owner) === originalSettings)
+					await savedSettings.save(owner, {})
 			}
 			if (stopped()) {
 				const unkept =
@@ -10434,7 +10748,9 @@ export function App({
 			}
 			submitted = true
 			if (!echo) {
-				if (!left && ownWords) pasteRanges.current.delete(owner)
+				// Words written since keep their own pasted ranges.
+				const since = draftsRef.current[owner]
+				if (!left && ownWords && (!since || since === prompt)) pasteRanges.current.delete(owner)
 			}
 			// The conversation's own copy takes the drawn one's place as it arrives; this covers an
 			// engine or a preview that answers without one.
@@ -10458,6 +10774,9 @@ export function App({
 					showError(failure, 'load the attached files')
 			})
 		} catch (failure) {
+			// Also when the box has moved to the conversation just made: nothing follows one that failed.
+			const pressed = heldPressRef.current
+			if (pressed && (pressed.owner === owner || pressed.owner === target)) keepPress(undefined)
 			if (left && target) {
 				// Not taken: back into the box, ahead of anything typed since.
 				const box = target
@@ -10486,9 +10805,11 @@ export function App({
 			notify('Stopped. Your message wasn’t sent.')
 		} finally {
 			if (!submitted) draftAdmissions.current.delete(target)
-			sendingRef.current.delete(owner)
+			joiningReply.current.delete(owner)
+			// A freed box may hold the lock of the next message by now.
+			if (!boxFreed) sendingRef.current.delete(owner)
 			sendingRef.current.delete(target)
-			setSending((all) => ({ ...all, [owner]: false, [target]: false }))
+			setSending((all) => ({ ...all, ...(boxFreed ? {} : { [owner]: false }), [target]: false }))
 		}
 	}
 
@@ -10511,16 +10832,16 @@ export function App({
 		}
 		const since = draftsRef.current[box]
 		// One that asked for a worktree is never parked: a waiting row is released into the folder
-		// the conversation has. Its words go back before what was written since.
+		// the conversation has. Its words go back before what was written since. A person who stayed
+		// on the start screen is writing the next task there, so that one is kept apart instead.
+		const rejoins = rejoinsNewerWords(message)
 		const words =
-			message.worktree && since && since !== message.text
-				? joinComposed(message.text, since)
-				: message.text
+			rejoins && since && since !== message.text ? joinComposed(message.text, since) : message.text
 		// The app's main process may already have written these words back.
 		if (
 			((!since || since === message.text) &&
 				filesInBox(attached.get(box), outgoingRef.current, box).length === 0) ||
-			(message.worktree && words.length <= DRAFT_LIMIT)
+			(rejoins && words.length <= DRAFT_LIMIT)
 		) {
 			draftsRef.current[box] = words
 			setDrafts((all) => ({ ...all, [box]: words }))
@@ -10703,6 +11024,12 @@ export function App({
 		})
 	}
 	const stopReply = (target: string) => {
+		if (heldPressRef.current?.owner === target) keepPress(undefined)
+		// A summary made by hand is stopped like a reply, and no message is on its way.
+		if (summarisingByHand.includes(target)) {
+			void act(() => api.cancel(target))
+			return
+		}
 		const live = threadsRef.current[target]
 		const waiting = live?.running
 			? undefined
@@ -10740,17 +11067,102 @@ export function App({
 		})
 	}
 	const sendingHere = outgoing.some(
-		(item) => item.owner === draftOwner && item.state === 'sending' && !delivered(item, thread),
+		(item) =>
+			item.owner === draftOwner &&
+			item.state === 'sending' &&
+			!leftBehind(item) &&
+			!delivered(item, thread),
 	)
 	/** A message this window drew is in this conversation, so it is not an empty one. */
-	const drawnHere = outgoing.some((item) => item.owner === draftOwner && !delivered(item, thread))
-	// Escape stops through the same function as the Stop button: the reply, or a message whose reply
-	// has not started.
+	const drawnHere = outgoing.some(
+		(item) => item.owner === draftOwner && !leftBehind(item) && !delivered(item, thread),
+	)
+	/** One Escape brings one waiting message back; presses meanwhile neither take another nor stop. */
+	const recalling = useRef(new Set<string>())
+	/** Unread messages not to ask for again: read by now, or the engine could not give one back. */
+	const notTakenBack = useRef(new Set<string>())
+	/**
+	 * With the box empty, Escape first brings back a message that still waits: the newest one sent
+	 * into the reply that the model has not read, then the newest one waiting for the reply to end.
+	 * `false` when there is none, so that the press goes on to stop.
+	 */
+	const recallWaiting = (target: string): boolean => {
+		if (recalling.current.has(target)) return true
+		if ((draftsRef.current[target] ?? '').length > 0 || attached.get(target).length > 0)
+			return false
+		const live = threadsRef.current[target]
+		// One that only a later reply shows as read is still asked for: the engine knows.
+		const unread = api.withdrawLiveInput
+			? live?.liveInputs
+					.filter(
+						(item) =>
+							(item.status !== 'delivered' || item.assumed) && !notTakenBack.current.has(item.id),
+					)
+					.at(-1)
+			: undefined
+		// A parked or unconfirmed row does not send by itself; one open in its row is being edited.
+		const queued =
+			pendingEditing?.sessionId === target
+				? undefined
+				: live?.queuedItems
+						.filter((item) => !item.paused && !item.uncertain && !item.lost?.length)
+						.at(-1)
+		if (!unread && !queued) return false
+		recalling.current.add(target)
+		void atBox(async () => {
+			if (unread) {
+				let result: LiveWithdrawResult | undefined
+				try {
+					result = await api.withdrawLiveInput?.(target, unread.id)
+				} catch (failure) {
+					// Said once: the next press goes on instead of asking for the same one again.
+					notTakenBack.current.add(unread.id)
+					throw failure
+				}
+				if (result?.outcome === 'read') {
+					// Said once: the next press goes on to what else waits, or stops.
+					notTakenBack.current.add(unread.id)
+					return notify('Namzu already read that message.')
+				}
+				// Gone from the reply by another road: there is nothing to say or to stop.
+				if (result?.outcome === 'gone') return
+				if (result?.outcome === 'withdrawn') {
+					const { prompt, pasted } = result
+					const typed = draftsRef.current[target] ?? ''
+					if (typed.trim() && typed !== prompt) changeDraft(target, joinComposed(prompt, typed))
+					else {
+						draftsRef.current[target] = prompt
+						setDrafts((all) => ({ ...all, [target]: prompt }))
+					}
+					if (pasted?.length)
+						pasteRanges.current.set(
+							target,
+							pasted.map((range) => ({ ...range, text: prompt.slice(range.start, range.end) })),
+						)
+					if (activeSession.current === target) input.current?.focus()
+					return
+				}
+				// An engine that cannot give one back: the press does what it would have without it.
+				if (!queued) return stopReply(target)
+			}
+			if (queued) await editQueued(queued.id)
+		}).finally(() => recalling.current.delete(target))
+		return true
+	}
+	// Escape brings a waiting message back, and otherwise stops through the same function as the
+	// Stop button: the reply, or a message whose reply has not started.
 	const escapeStopRef = useRef(() => {})
 	escapeStopRef.current = () => {
 		if (thread.running && !loading && !restoringTabs) {
-			if (!isStopping(stopRequests, sessionId, thread)) stopReply(draftOwner)
-		} else if (sendingHere) stopReply(draftOwner)
+			// Pressed right after Enter, before the message has its row, it has nothing to take back
+			// yet and must not stop the reply.
+			if (
+				!isStopping(stopRequests, sessionId, thread) &&
+				!recallWaiting(draftOwner) &&
+				!joiningReply.current.has(draftOwner)
+			)
+				stopReply(draftOwner)
+		} else if (sendingHere || summarisingByHand.includes(draftOwner)) stopReply(draftOwner)
 		// Only an edit that changed nothing yet leaves at a key press.
 		else if (editActive && editUntouched(editActive)) cancelEdit()
 	}
@@ -10769,6 +11181,44 @@ export function App({
 		/>
 	)
 	latestSend.current = send
+	// A kept press sends once nothing is in its way. Words changed since, or another box in front,
+	// drop it; so do Escape, Stop, a change to the files or to where they would go, and a failure.
+	// Words a search of earlier messages only shows are no change: the press waits for it to end.
+	const choicesNow = heldPress?.choices === undefined ? undefined : pressChoices()
+	const recallingHere = queueEditing[draftOwner] ?? false
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `sending`, `attached.busy` and `recallingHere` say when to look again; the refs and latestSend are read as they are then.
+	useEffect(() => {
+		if (!heldPress) return
+		if (searchedDraft === heldPress.owner && searchedDraft === draftOwner) return
+		if (
+			heldPress.owner !== draftOwner ||
+			draft !== heldPress.words ||
+			choicesNow !== heldPress.choices ||
+			(heldPress.running && !thread.running && thread.stopReason !== 'end_turn')
+		)
+			return keepPress(undefined)
+		if (
+			sendingRef.current.has(draftOwner) ||
+			attached.isBusy(draftOwner) ||
+			editingQueue.current.has(draftOwner)
+		)
+			return
+		keepPress(undefined)
+		void atBox(() =>
+			latestSend.current(heldPress.delivery, undefined, false, undefined, false, heldPress.stay),
+		)
+	}, [
+		heldPress,
+		draftOwner,
+		draft,
+		sending,
+		attached.busy,
+		choicesNow,
+		recallingHere,
+		searchedDraft,
+		thread.running,
+		thread.stopReason,
+	])
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `act` is a fresh closure each render; the send itself is read through latestSend.
 	useEffect(() => {
 		if (!placeHeld) return
@@ -10794,7 +11244,9 @@ export function App({
 		}
 		if (placeWaiting) return
 		setPlaceHeld(undefined)
-		void act(() => latestSend.current(placeHeld.delivery))
+		void atBox(() =>
+			latestSend.current(placeHeld.delivery, undefined, false, undefined, false, placeHeld.stay),
+		)
 	}, [
 		placeHeld,
 		draftOwner,
@@ -10816,6 +11268,9 @@ export function App({
 		!pal &&
 		!historyPending &&
 		thread.messages.length === 0 &&
+		// A goal's turn draws no message of the person's, and the conversation has started.
+		!thread.running &&
+		thread.timeline.length === 0 &&
 		!welcomeCard &&
 		!drawnHere &&
 		!thread.queuedItems.length
@@ -10899,7 +11354,7 @@ export function App({
 	// kept by the app, is not anyone's but this window's. Emptying its box takes a promise back.
 	useUnsavedWork(editUnderWay, 'An edit of your last message')
 	useUnsavedWork(
-		Object.values(sending).some(Boolean) || outgoing.length > 0,
+		Object.values(sending).some(Boolean) || onlyInThisWindow(outgoing),
 		'A message that hasn’t been handed over yet',
 	)
 	useUnsavedWork(
@@ -10918,6 +11373,8 @@ export function App({
 				: heldSend.running && thread.stopReason !== 'end_turn'))
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `act` is a fresh closure each render; the send itself is read through latestSend.
 	useEffect(() => {
+		// Words a search shows are not the draft: a held message waits for the search to end.
+		if (searchedDraft === draftOwner) return
 		const step = releaseHeld({
 			online,
 			held: heldSend?.owner,
@@ -10929,9 +11386,10 @@ export function App({
 		if (step === 'drop') setDroppedHold(heldSend?.owner)
 		else {
 			const delivery = heldSend?.delivery
-			void act(() => latestSend.current(delivery))
+			const stay = heldSend?.stay
+			void atBox(() => latestSend.current(delivery, undefined, false, undefined, false, stay))
 		}
-	}, [online, heldSend, draftOwner, changedSinceHeld, attached.loaded])
+	}, [online, heldSend, draftOwner, changedSinceHeld, attached.loaded, searchedDraft])
 
 	// Quick Entry: what the global box sent starts a conversation of its own, where the box said it
 	// would. The steps wait for each render in between, and only that conversation is filled or sent.
@@ -11149,7 +11607,7 @@ export function App({
 					),
 					{ tone: 'warning' },
 				)
-			else void act(() => latestSend.current())
+			else void atBox(() => latestSend.current())
 		}
 	}, [
 		api,
@@ -11394,7 +11852,7 @@ export function App({
 		if (sessionId) return void (await sendWords(reply.prompt, true))
 		// From the new conversation screen: the review is its first message.
 		setReviewAsk(undefined)
-		void act(() => send('current', reply.prompt, true))
+		void atBox(() => send('current', reply.prompt, true))
 	}
 	const openReview = (target?: ReviewTargetView) =>
 		setReviewAsk({
@@ -12076,7 +12534,7 @@ export function App({
 			// Meanwhile only a step to another tab or conversation is taken, and runTabChord keeps it
 			// until the pane has settled.
 			if (closing) {
-				if (commandOpen || creatingPal || editingPal || shortcutsOpen) return
+				if (commandOpen || creatingPal || editingPal || shortcutsOpen || whatsNewOpen) return
 				const chord = tabChord(event, { mac: macPlatform, overrides: commandShortcuts })
 				const step =
 					chord?.kind === 'next' ||
@@ -12093,13 +12551,19 @@ export function App({
 				else openCommands()
 				return
 			}
-			if (pressed('shortcuts-sheet') && !commandOpen && !creatingPal && !editingPal) {
+			if (
+				pressed('shortcuts-sheet') &&
+				!commandOpen &&
+				!creatingPal &&
+				!editingPal &&
+				!whatsNewOpen
+			) {
 				event.preventDefault()
 				setShortcutsOpen((open) => !open)
 				return
 			}
 			// Modal dismissal must never become a cancellation of the underlying turn.
-			if (commandOpen || creatingPal || editingPal || shortcutsOpen) return
+			if (commandOpen || creatingPal || editingPal || shortcutsOpen || whatsNewOpen) return
 			const paneFocus = paneFocusChord(event, macPlatform)
 			if (
 				paneFocus &&
@@ -12255,7 +12719,10 @@ export function App({
 				else if (!pageOpen && !renamingConversation && !removingConversation) {
 					// A held key answers one card and no more: what it repeats never stops the reply.
 					if (event.repeat || deletingConversation) return
-					if (!escapeAnswersCard(paneRoot.current)) escapeStopRef.current()
+					if (escapeAnswersCard(paneRoot.current)) return
+					// A message waiting to send by itself is taken back before anything is stopped.
+					if (heldPressRef.current) keepPress(undefined)
+					else escapeStopRef.current()
 				}
 				return
 			}
@@ -12289,7 +12756,7 @@ export function App({
 				pendingEditing?.sessionId !== sessionId
 			) {
 				event.preventDefault()
-				void act(() => editQueued())
+				void atBox(() => editQueued())
 			}
 		}
 		window.addEventListener('keydown', onKey)
@@ -12307,8 +12774,11 @@ export function App({
 		newConversation,
 		openProject,
 		editQueued,
+		atBox,
+		keepPress,
 		commandOpen,
 		shortcutsOpen,
+		whatsNewOpen,
 		creatingPal,
 		editingPal,
 		openCommands,
@@ -13103,6 +13573,7 @@ export function App({
 					key: crypto.randomUUID(),
 				})
 		if (offered.has('fork')) slashHandlers.fork = runAction('fork')
+		if (conversation && conversationGoal.command) slashHandlers.goal = conversationGoal.command
 		// Instructions after the name are sent by the box itself, as any message is.
 		if (canReview) slashHandlers.review = () => openReview()
 		if (listedCommands?.compact && conversation && api.compactConversation) {
@@ -13195,7 +13666,8 @@ export function App({
 		sessionId: cliSurface ? undefined : sessionId,
 		thread,
 		waiting: outgoing,
-		onSend: (message) => act(() => send('current', message, false, undefined, true)),
+		// Turned down, it is said by the box, as a message typed there is.
+		onSend: (message) => atBox(() => send('current', message, false, undefined, true)),
 	})
 	const taskCard = useTaskSuggestionCard({
 		sessionId: cliSurface ? undefined : sessionId,
@@ -14573,6 +15045,11 @@ export function App({
 							platform={sheetPlatform(navigator.platform)}
 							fallbackFocusRef={input}
 						/>
+						<WhatsNewDialog
+							open={whatsNewOpen}
+							onOpenChange={setWhatsNewOpen}
+							fallbackFocusRef={input}
+						/>
 						<WindowTitlebar
 							appearance={appearance}
 							onBack={() => void act(() => navigateHistory(-1))}
@@ -14589,6 +15066,7 @@ export function App({
 							onCreateProject={openNewProject}
 							onNewConversation={() => void act(newConversation)}
 							onNewWindow={() => newTabMenuAction('window')}
+							onOpenSettings={() => openSettings()}
 							newConversationDisabled={loading}
 							update={update}
 							onError={setError}
@@ -14624,6 +15102,9 @@ export function App({
 										active={railSection === 'customize'}
 										onClick={() => openCustomize()}
 									/>
+									{api.libraryFiles && (
+										<LibrarySidebarRow active={railSection === 'library'} onClick={openLibrary} />
+									)}
 								</>
 							}
 							projectsLoaded={projectsLoaded}
@@ -14776,7 +15257,10 @@ export function App({
 				data-computer-chat={computerPage ? chatMotion.renderedLayout : undefined}
 				data-chat-minimized={computerPage && floatingChatMinimized}
 				data-page={
-					railSection === 'customize' || railSection === 'scheduled' || railSection === 'projects'
+					railSection === 'customize' ||
+					railSection === 'scheduled' ||
+					railSection === 'projects' ||
+					railSection === 'library'
 						? railSection
 						: palsPage
 							? 'pals'
@@ -14827,6 +15311,11 @@ export function App({
 												showError(failure, 'rename the conversation')
 											}
 										}
+									: undefined
+							}
+							onSuggestTitle={
+								conversation && !activeTerminal && !projectHeader && api.suggestConversationTitle
+									? async () => (await api.suggestConversationTitle?.(conversation.id)) ?? null
 									: undefined
 							}
 							actions={
@@ -15155,6 +15644,13 @@ export function App({
 						}}
 					/>
 				)}
+				{railSection === 'library' && (
+					<LibraryPage
+						api={api}
+						folders={projects}
+						onOpenConversation={(id) => void act(() => openLibraryConversation(id))}
+					/>
+				)}
 				{newProjectOpen && (
 					<NewProjectScreen
 						onCreate={submitNewProject}
@@ -15211,6 +15707,7 @@ export function App({
 						}}
 						onAddFiles={async (entry) => {
 							if (!entry.target || !entry.missing) return
+							keepPress(undefined)
 							const missing = await addQuickFiles(entry.target, entry.missing)
 							setUnsentMissing(entry.key, missing)
 						}}
@@ -15649,6 +16146,7 @@ export function App({
 																									sessionId,
 																									thread,
 																								)}
+																								summarising={summarisingByHand.includes(sessionId)}
 																								scheduledResults={scheduledRows}
 																								scheduledResultsProblem={postedResults?.problem}
 																								onOpenScheduledRun={
@@ -15685,9 +16183,6 @@ export function App({
 																										}),
 																									)
 																								}
-																								onOpenTasks={() => {
-																									openSessionPane()
-																								}}
 																								onUndoTurn={
 																									api.undoPreview && api.undoTurn
 																										? (turnId) =>
@@ -15731,6 +16226,7 @@ export function App({
 																								}
 																								stopShownBelow={stopShownBelow && !sendingHere}
 																								renderPromptAction={renderPromptAction}
+																								renderStoppedEdit={renderStoppedEdit}
 																								renderUnsentAction={renderUnsentAction}
 																								renderMessageAction={(message, key, text) => (
 																									<MessageActions
@@ -15858,6 +16354,7 @@ export function App({
 								nameRef={nameInBox}
 								modelMenuRequest={modelMenuRequest}
 								slashHandlers={slashHandlers}
+								goal={conversationGoal.composer}
 								userCommands={listedCommands?.commands}
 								onCommandsWanted={loadCommands}
 								loadProjectFiles={
@@ -16125,6 +16622,7 @@ export function App({
 								noticeSlot={toolServersNotice || undefined}
 								progress={progress}
 								topSlot={
+									conversationGoal.banner ||
 									modelNotice ||
 									makingHere ||
 									workAt.worktree?.missing ||
@@ -16138,35 +16636,41 @@ export function App({
 									asideCard ||
 									secrets.card ? (
 										<>
-											{modelNotice}
-											{makingHere && <WorktreeMaking />}
-											{workAt.worktree?.missing && (
-												<WorktreeMissing
-													disabled={thread.running || restoringWorktree === sessionId}
-													onRestore={
-														api.restoreWorktree
-															? () =>
-																	void act(async () => {
-																		setRestoringWorktree(sessionId)
-																		try {
-																			const view = await api.restoreWorktree?.(sessionId)
-																			if (view) upsertConversation(view)
-																			setFilesRefresh(refreshAllFiles)
-																		} finally {
-																			setRestoringWorktree(undefined)
-																		}
-																	})
-															: undefined
-													}
-												/>
-											)}
-											{homeNotice}
-											{emptyStage && offlineLine}
-											{editBar}
-											{scheduledDock}
-											{computerSetup}
-											{asideCard}
-											{secrets.card}
+											{/* One block with a height of its own, so what stands here never
+											    pushes itself out of the window. */}
+											<div data-composer-cards>
+												{conversationGoal.banner}
+												{modelNotice}
+												{makingHere && <WorktreeMaking />}
+												{workAt.worktree?.missing && (
+													<WorktreeMissing
+														disabled={thread.running || restoringWorktree === sessionId}
+														onRestore={
+															api.restoreWorktree
+																? () =>
+																		void act(async () => {
+																			setRestoringWorktree(sessionId)
+																			try {
+																				const view = await api.restoreWorktree?.(sessionId)
+																				if (view) upsertConversation(view)
+																				setFilesRefresh(refreshAllFiles)
+																			} finally {
+																				setRestoringWorktree(undefined)
+																			}
+																		})
+																: undefined
+														}
+													/>
+												)}
+												{homeNotice}
+												{emptyStage && offlineLine}
+												{editBar}
+												{scheduledDock}
+												{computerSetup}
+												{asideCard}
+												{secrets.card}
+											</div>
+											{/* Outside it: its list hangs below the chip and would be cut. */}
 											{subagentChip}
 											{recording.review ? (
 												<RecordingReview
@@ -16191,18 +16695,33 @@ export function App({
 								attachmentsBusy={attached.busy}
 								onAttach={() => {
 									readyChat()
-									void act(() => takeFound(draftOwner, attached.pick()))
+									keepPress(undefined)
+									void atBox(() => takeFound(draftOwner, attached.pick()))
 								}}
-								onAddFiles={(files) => {
+								onAddFiles={(files, waited) => {
 									readyChat()
-									void act(() => takeFound(draftOwner, attached.add(files)))
+									// Files dropped earlier do not undo a press made after the drop.
+									if (!waited) keepPress(undefined)
+									void atBox(() => takeFound(draftOwner, attached.add(files)))
 								}}
+								onFilesWaiting={() => keepPress(undefined)}
 								onAttachCopy={(path) => {
 									readyChat()
-									void act(() => attachCopy(draftOwner, path))
+									keepPress(undefined)
+									void atBox(() => attachCopy(draftOwner, path))
 								}}
-								onRemoveAttachment={(id) => void act(() => attached.remove(id))}
-								onReplaceAttachment={api.replaceAttachment ? attached.replace : undefined}
+								onRemoveAttachment={(id) => {
+									keepPress(undefined)
+									void atBox(() => attached.remove(id))
+								}}
+								onReplaceAttachment={
+									api.replaceAttachment
+										? (id, file, notes) => {
+												keepPress(undefined)
+												return attached.replace(id, file, notes)
+											}
+										: undefined
+								}
 								settings={settings}
 								capabilities={capabilities}
 								// Opening the model menu asks once more for levels that could not be read.
@@ -16238,9 +16757,18 @@ export function App({
 									/>
 								}
 								speechStatus={<VoiceInputStatus voice={voice} />}
+								listening={voice.phase === 'listening' || voice.phase === 'hearing'}
 								running={thread.running}
 								stopping={isStopping(stopRequests, sessionId, thread)}
 								history={composerHistory}
+								earlier={{
+									entries: () =>
+										searchEntries([
+											...earlier.pages.flatMap((page) => page.messages),
+											...thread.messages,
+										]),
+									hold: () => holdDraft(draftOwner),
+								}}
 								liveInputSupported={thread.liveInputSupported && !palConversation}
 								sending={sending[draftOwner] ?? false}
 								usage={palConversation ? undefined : thread.usage}
@@ -16317,10 +16845,18 @@ export function App({
 								onEditPending={onPendingEditingChange}
 								enterBehavior={desktopSettings.settings?.composerEnter}
 								followUp={desktopSettings.settings?.followUpBehavior}
-								onSend={() => void act(send)}
-								onQueue={() => void act(() => send('queue'))}
+								holding={heldPress?.owner === draftOwner}
+								onSend={() => void atBox(send)}
+								{...((atHome || emptyNew) && !cliSurface && !palConversation
+									? {
+											onSendStay: () =>
+												void atBox(() => send('current', undefined, false, undefined, false, true)),
+										}
+									: {})}
+								onQueue={() => void atBox(() => send('queue'))}
 								onStop={() => stopReply(draftOwner)}
-								stoppable={sendingHere}
+								stoppable={sendingHere || summarisingByHand.includes(draftOwner)}
+								summarising={summarisingByHand.includes(draftOwner)}
 							/>
 							{/* After the composer: a first message takes the drawing with the heading first. */}
 							<StartScene
@@ -16371,6 +16907,7 @@ export function App({
 						returnFocus={() => commitTrigger.current}
 					/>
 				)}
+				{conversationGoal.dialogs}
 				{commitFor && commitFor.sessionId === sessionId && api.commitPreview && api.commit && (
 					<CommitDialog
 						staged={commitFor.staged}
@@ -16497,6 +17034,7 @@ export function App({
 										})
 									}
 									onAnswerThread={answerThread}
+									scheduled={<SessionScheduled api={api} sessionId={sessionId} />}
 								/>
 							) : sessionPanelActive && sessionPanelSummary ? (
 								<SessionPanel
@@ -16518,6 +17056,7 @@ export function App({
 									usage={thread.usage}
 									outputs={outputs}
 									onOpenOutput={openOutput}
+									scheduled={<SessionScheduled api={api} sessionId={sessionId} />}
 									onSaveOutput={
 										api.saveSessionOutput ? (file) => saveFileCopy(file.path) : undefined
 									}
@@ -16537,7 +17076,10 @@ export function App({
 												? 'Wait for the conversation to finish loading.'
 												: undefined
 									}
-									onAttach={() => void act(() => takeFound(draftOwner, attached.pick()))}
+									onAttach={() => {
+										keepPress(undefined)
+										void atBox(() => takeFound(draftOwner, attached.pick()))
+									}}
 									sessionId={sessionId}
 									onShowSource={(key) => {
 										const chips = [...document.querySelectorAll('[data-attachment-id]')].filter(

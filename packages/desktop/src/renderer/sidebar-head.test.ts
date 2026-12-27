@@ -35,6 +35,7 @@ const titlebar = (props: Record<string, unknown>) =>
 			onOpenProject: () => {},
 			onNewConversation: () => {},
 			onNewWindow: () => {},
+			onOpenSettings: () => {},
 			onError: () => {},
 			...props,
 		}),

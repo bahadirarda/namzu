@@ -131,7 +131,7 @@ describe('the words of stop_task', () => {
 		expect(STOP_TASK_DESCRIPTION).toContain('Acceptance is not proof of termination')
 		expect(STOP_TASK_DESCRIPTION).not.toContain('job tool')
 		expect(STOP_WORK_GUIDANCE).toBe(
-			'Background work you started is yours to end once it no longer serves the task: stop it when the person changed course, when a result already in hand answers the question, or when an earlier stage failed so the rest is pointless. Do not stop work that is only slow; a task agent_task_list labels stalled or dead is a candidate. Say in one sentence what you stopped and why.',
+			'Background work you started is yours to end once it no longer serves the task: stop it when the person changed course, when a result already in hand answers the question, when an earlier stage failed so the rest is pointless, or when the check you started it for is done (one the person asked for or is using stays). Do not stop work that is only slow; a task agent_task_list labels stalled or dead is a candidate. Say in one sentence what you stopped and why, unless it was only your own check.',
 		)
 	})
 

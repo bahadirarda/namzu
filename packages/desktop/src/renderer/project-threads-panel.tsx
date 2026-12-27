@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useState } from 'react'
 import {
 	GROUP_ORDER,
 	GROUP_WORDS,
@@ -40,6 +40,7 @@ export function ProjectThreadsPanel({
 	initialTab = 'threads',
 	expanded,
 	onToggleExpanded,
+	scheduled,
 }: {
 	api: DesktopApi
 	project: Pick<ProjectView, 'id' | 'name' | 'path' | 'folderless' | 'kind'>
@@ -53,6 +54,8 @@ export function ProjectThreadsPanel({
 	/** Whether the panel is wide now, and how to switch; absent hides the button. */
 	expanded?: boolean
 	onToggleExpanded?: () => void
+	/** The scheduled tasks that go on in this chat. */
+	scheduled?: ReactNode
 }) {
 	const [tab, setTab] = useState<Tab>(initialTab)
 	const [now, setNow] = useState(() => Date.now())
@@ -183,6 +186,7 @@ export function ProjectThreadsPanel({
 				) : (
 					<ContextTab api={api} project={project} />
 				)}
+				{tab === 'threads' && scheduled}
 			</div>
 		</div>
 	)

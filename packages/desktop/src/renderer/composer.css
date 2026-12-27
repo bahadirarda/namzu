@@ -243,6 +243,12 @@
    file is in it, it has two parts (`data-two-part`, below): the words above and the controls under them. */
 .normal-composer-shell [data-slot="composer-host"] {
 	min-height: var(--frame-input-height);
+	box-shadow: var(--shadow-box);
+	transition: box-shadow 200ms ease;
+}
+/* The box answers focus: its shadow deepens. */
+.normal-composer-shell [data-slot="composer-host"]:focus-within {
+	box-shadow: var(--shadow-box-focus);
 }
 .normal-composer-shell [data-chat-composer-main-surface] {
 	display: grid;
@@ -291,11 +297,11 @@
 	flex: none;
 	width: var(--box-send);
 	height: var(--box-send);
-	border-radius: 50%;
+	border-radius: var(--box-send-radius);
 }
-.composer-add > svg {
-	width: 16px;
-	height: 16px;
+.normal-composer-shell .composer-add > svg {
+	width: var(--box-glyph);
+	height: var(--box-glyph);
 }
 .composer-row .composer-footer-chip {
 	font-size: var(--text-small);
@@ -329,8 +335,8 @@
 	height: var(--box-send);
 }
 .normal-composer-shell .voice-mic svg {
-	width: 16px;
-	height: 16px;
+	width: var(--box-glyph);
+	height: var(--box-glyph);
 }
 .composer-selected-model {
 	display: flex;
@@ -405,11 +411,11 @@
 .pal-composer-shell .pal-composer-add {
 	width: 32px;
 	height: 32px;
-	border-radius: 50%;
+	border-radius: var(--box-send-radius);
 }
 .pal-composer-shell .pal-composer-add svg {
-	width: 16px;
-	height: 16px;
+	width: var(--box-glyph);
+	height: var(--box-glyph);
 }
 .pal-composer-shell .pal-composer-send-actions {
 	gap: 6px;
@@ -950,7 +956,7 @@
 .normal-composer-shell [data-chat-composer-main-surface] {
 	cursor: text;
 }
-.normal-composer-shell :is(.attachment-tray, .attachment-list) {
+.normal-composer-shell .attachment-list {
 	cursor: default;
 }
 .normal-composer-shell [data-chat-composer-footer] button:not(:disabled, [aria-disabled="true"]) {
@@ -1256,8 +1262,58 @@
 	color: var(--muted-foreground);
 	pointer-events: none;
 }
+/* Send that takes Stop's place comes in after it, and Stop's square goes out; every other change of
+   the two is at once. */
+.pal-composer-send-actions {
+	position: relative;
+}
+.composer-send[data-swapped] {
+	animation: composer-send-enter 120ms ease-out 80ms backwards;
+}
+@keyframes composer-send-enter {
+	from {
+		opacity: 0;
+	}
+}
+.composer-stop-leaving {
+	position: absolute;
+	right: 0;
+	bottom: 0;
+	display: grid;
+	width: var(--box-send);
+	height: var(--box-send);
+	place-items: center;
+	color: var(--foreground);
+	pointer-events: none;
+	animation: composer-stop-leave 80ms ease-out forwards;
+}
+.pal-composer-shell .composer-stop-leaving {
+	width: 32px;
+	height: 32px;
+}
+@keyframes composer-stop-leave {
+	to {
+		opacity: 0;
+		visibility: hidden;
+	}
+}
+:root[data-motion="reduce"] .composer-stop-leaving {
+	display: none;
+}
+@media (prefers-reduced-motion: reduce) {
+	:root:not([data-motion="full"]) .composer-send[data-swapped] {
+		animation: none;
+	}
+	:root:not([data-motion="full"]) .composer-stop-leaving {
+		display: none;
+	}
+	:root:not([data-motion="full"]) .normal-composer-shell [data-slot="composer-host"] {
+		transition: none;
+	}
+}
+/* The keyboard's focus is laid over the fill, which stays. */
 .composer-send:focus-visible {
-	background-color: var(--focus-tint);
+	background-image: linear-gradient(var(--ink-3), var(--ink-3));
 }
 /* The second line of the send tooltip: the other way to send, with its key. */
 .composer-send-also {

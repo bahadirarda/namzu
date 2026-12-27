@@ -471,6 +471,7 @@ import {
 	sandboxResolvedSeverity,
 } from '../context/sandbox.js'
 import {
+	BROWSER_OWN_WINDOW_GUIDANCE,
 	BROWSER_PANE_WEB_TASK_GUIDANCE,
 	BROWSER_PERSON_TABS_GUIDANCE,
 	BROWSER_TOOL_NOTES,
@@ -673,6 +674,11 @@ import { recordJobEnds } from '../integrations/sessions/job-ends.js'
 import { buildPastConversationSearchTool } from '../integrations/sessions/past-conversations.js'
 import { wordsOf } from '../integrations/sessions/person-words.js'
 import {
+	SideConversationSource,
+	type SideQuestionRequest,
+	askBesideConversation,
+} from '../integrations/sessions/side-conversation.js'
+import {
 	type ConversationContext,
 	conversationLogPath,
 	displayTitleOf,
@@ -873,6 +879,11 @@ import { type ModelSwitchOutcome, buildSwitchModelTool } from './model-switch-to
 import { type ModelSwitchRequest, resolveModelSwitch } from './model-switch.js'
 import { type FoldOp, classifyCall } from './read-search-group.js'
 import { admitToolView, createCliToolPresenter, hasOwnedView } from './tool-presentation.js'
+import {
+	WORKTREE_MOVE_TOOL_NAME,
+	type WorktreeMoveOutcome,
+	buildWorktreeMoveTool,
+} from './worktree-move-tool.js'
 
 /**
  * The kernel's own tools (the task tools, the hand-back tool, the tool search)
@@ -1573,6 +1584,11 @@ export interface SendOptions {
 		request: ModelSwitchRequest,
 		signal?: AbortSignal,
 	) => Promise<ModelSwitchOutcome>
+	/**
+	 * Take this turn's request to move the conversation into a worktree; the host makes the move
+	 * after the turn. Absent means this turn's host cannot.
+	 */
+	readonly onWorktreeMove?: (signal?: AbortSignal) => Promise<WorktreeMoveOutcome>
 	/**
 	 * Live user messages accepted while this turn is running.
 	 *
@@ -2400,6 +2416,8 @@ export interface AgentSession {
 		instructions?: string,
 		/** Who asked. `idle` marks a compaction nobody requested; the log records it as such. */
 		trigger?: 'manual' | 'idle',
+		/** Stops the summary; the conversation then stays as it was. */
+		signal?: AbortSignal,
 	) => Promise<CompactionResult | null>
 	/**
 	 * Summarise one span of a conversation on request, leaving the rest as it
@@ -2824,6 +2842,11 @@ export interface AgentSession {
 		input: unknown,
 	) => Promise<BrowserActSubject | undefined>
 	send(messages: readonly Message[], opts?: SendOptions): AsyncIterable<AgentEvent>
+	/**
+	 * Answer a side chat question from this conversation, reading, listing and searching only.
+	 * Runs beside a turn and leaves nothing in the conversation. `undefined` when there is no answer.
+	 */
+	readonly askBeside?: (request: SideQuestionRequest) => Promise<string | null | undefined>
 	/**
 	 * Continue a turn some OTHER process started, from its session log.
 	 *
@@ -3479,21 +3502,18 @@ export function deferExceptToolset(ts: Toolset, eager: readonly string[]): reado
 }
 
 /**
- * What the model is told about a browser window the person already has open, by the setting. Beside
- * the Browser pane, where a page asked for is opened, the open window is the target only when it is
- * the one the person means. `asksOnlyCommits` is true under Full access and auto mode, where only a
- * send, a deletion or a payment is asked about.
+ * What the model is told about a browser window the person already has open, by the setting. The open
+ * window is the target only when it is the one the person means, in the terminal as beside the
+ * Browser pane. `asksOnlyCommits` is true under Full access and auto mode, where only a send, a
+ * deletion or a payment is asked about.
  */
 export function browserWindowRouting(
 	setting: 'look' | 'ask' | 'act',
 	browserConnectionAvailable = false,
-	browserInPane = false,
 	asksOnlyCommits = false,
 ): string {
-	const kept = browserInPane
-		? 'When the person means a desktop browser window that is already open, keep that window as the target.'
-		: 'Keep the desktop browser window that is already open as the target.'
-	const target = `${kept} Identify it with computer_use list_windows, then take a window screenshot or read its controls. Keep that window ID and its screenshot or control refs if you load browser tools.`
+	const target =
+		'When the person means a desktop browser window that is already open, keep that window as the target. Identify it with computer_use list_windows, then take a window screenshot or read its controls. Keep that window ID and its screenshot or control refs if you load browser tools.'
 	const connection = browserConnectionAvailable
 		? 'Check the configured browser connection for that exact window. Prefer the browser tool when the connection is confirmed for that window. A tab list alone does not establish a match.'
 		: 'This session has no browser-tool connection configured for external desktop windows. The managed profile and the Desktop Browser pane are separate targets.'
@@ -3967,6 +3987,11 @@ export interface AgentSessionOptions {
 	readonly reminders?: boolean
 	/** Mount the current-chat model selection tool in an interactive host. */
 	readonly allowModelSwitch?: boolean
+	/**
+	 * Mount `continue_in_worktree`, for a conversation whose host can move it: a trusted Git project's
+	 * own conversation that is not in a worktree yet.
+	 */
+	readonly allowWorktreeMove?: boolean
 	/**
 	 * Mount the `command` tool, which runs the person's own Namzu commands when
 	 * they ask in words. Only the main interactive terminal supplies it: a
@@ -6391,6 +6416,8 @@ export async function createAgentSession(
 		runningJobLines(collectOutstanding({ ...outstandingFacts(sessionId), now: Date.now() }))
 	const progressNotices = createProgressNotices()
 	const goalToolNames = new Set<string>(SESSION_GOAL_TOOL_NAMES)
+	// A Stop of a goal's turn also ends the completion command it is running.
+	const goalSignals = new Map<TurnId, AbortSignal>()
 	// What ends a goal: the model's report, as before, unless the setting or the
 	// goal itself says the record of the work does. The controller is built for
 	// every session with goals so a goal set with `--confirmed-by record` works
@@ -6408,6 +6435,7 @@ export async function createAgentSession(
 				// The commands the person set for a goal run here when a round ends: as a list,
 				// with no shell, in a trusted folder, under the operator's deny rules.
 				gates: createGoalGateHost({
+					signal: (input) => goalSignals.get(input.turnId as TurnId),
 					cwd: () => cwd,
 					trusted: () => options.folderTrusted === true || isTrusted(cwd),
 					exec: sandbox.provider
@@ -6640,6 +6668,8 @@ export async function createAgentSession(
 	// The most recent turn, whose ledger takes the tokens of a compaction made
 	// between turns (the small model's summary); a compaction has no turn of its own.
 	let latestTurn: { readonly sessionId: SessionId; readonly turnId: TurnId } | undefined
+	// What a side chat forks from: the last request of each conversation's own turn.
+	const sideSource = new SideConversationSource()
 	const delegationLimits = new Map<TurnId, TurnLimitsConfig>()
 	/** When each turn began, so a helper's time limit is measured from the turn's start, not from its first helper. */
 	const delegationStartedAt = new Map<TurnId, number>()
@@ -7257,6 +7287,7 @@ export async function createAgentSession(
 			...(computerUseLive !== undefined
 				? {
 						computerOperator: {
+							focusedWindow: panel,
 							compaction: () => compactionConfigFor(options.compaction),
 							buildProvider: (selection) =>
 								selection.provider === 'ollama'
@@ -7675,6 +7706,19 @@ export async function createAgentSession(
 						}
 					}
 					return handler(request, context.abortSignal)
+				}),
+			]),
+		)
+	}
+	const worktreeMoveHandlers = new Map<TurnId, NonNullable<SendOptions['onWorktreeMove']>>()
+	if (options.allowWorktreeMove) {
+		toolsets.push(
+			toolset('agents:worktree-move', [
+				buildWorktreeMoveTool(async (context) => {
+					const handler = worktreeMoveHandlers.get(context.turnId)
+					if (!handler || context.abortSignal?.aborted)
+						return { kind: 'rejected', reason: 'This turn cannot move the conversation.' }
+					return handler(context.abortSignal)
 				}),
 			]),
 		)
@@ -8451,7 +8495,6 @@ export async function createAgentSession(
 						? 'look'
 						: (options.readBrowserWindows?.() ?? options.browserWindows ?? 'ask'),
 					options.browser?.browserAttachedToWindow !== undefined,
-					browserInPane,
 					askOnlyCommits(),
 				)
 			: undefined
@@ -8464,7 +8507,10 @@ export async function createAgentSession(
 				? browserControl.host.capabilities.personTabs
 					? `${BROWSER_PANE_WEB_TASK_GUIDANCE}\n${BROWSER_PERSON_TABS_GUIDANCE}`
 					: BROWSER_PANE_WEB_TASK_GUIDANCE
-				: BROWSER_WEB_TASK_GUIDANCE
+				: // A browser the person keeps open gives up no page, so there is nothing to warn of.
+					options.browser?.keepOpen
+					? BROWSER_WEB_TASK_GUIDANCE
+					: `${BROWSER_WEB_TASK_GUIDANCE}\n${BROWSER_OWN_WINDOW_GUIDANCE}`
 			: undefined
 	// A live toolset (a plugin's) can change between session boot and any
 	// later ask — `/tools`, `/permissions`, a review decision. `manager`
@@ -9431,6 +9477,8 @@ export async function createAgentSession(
 			// the turn before it starts).
 			const turnId = continuation?.entry.turnId ?? opts?.turnId ?? generateTurnId()
 			const claimed = new Set<TurnId>()
+			// Whether the turn is over, rather than left waiting for an answer it can go on from.
+			let over = false
 			let capturedAuthority: GoalRoundAuthority | undefined
 			const claimTurn = (turnId: TurnId): void => {
 				if (claimed.has(turnId)) return
@@ -9442,6 +9490,7 @@ export async function createAgentSession(
 				delegatedReviewAllowedCalls.set(turnId, modeControl.reviewAllowedCalls)
 				delegatedModeControls.set(turnId, modeControl)
 				if (opts?.onModelSwitch) modelSwitchHandlers.set(turnId, opts.onModelSwitch)
+				if (opts?.onWorktreeMove) worktreeMoveHandlers.set(turnId, opts.onWorktreeMove)
 				if (opts?.waitForInbound) delegatedInputWaiters.set(turnId, opts.waitForInbound)
 				delegationScopes.set(turnId, turnScope)
 				if (continuation?.rules) delegationRules.set(turnId, continuation.rules)
@@ -9461,6 +9510,7 @@ export async function createAgentSession(
 						throw new Error(`Turn ${turnId} already owns goal-round authority.`)
 					}
 					goalAuthorities.set(turnId, capturedAuthority)
+					goalSignals.set(turnId, signal)
 				}
 			}
 			try {
@@ -10297,6 +10347,7 @@ export async function createAgentSession(
 					}
 				}
 				const roots = [...directories]
+				let endSideTurn: (() => void) | undefined
 				turnRoots.add(roots)
 				turnFolders.list = roots
 				try {
@@ -10328,7 +10379,10 @@ export async function createAgentSession(
 					const asTurnServes = (serving: LLMProvider): LLMProvider => {
 						const informed = textOnlyModels.informing(serving)
 						const asking = asideMounted ? offeringAsideQuestionsWhereTaken(informed) : informed
-						return programsMounted ? offeringProgramsWhereAsked(asking) : asking
+						return sideSource.watch(
+							programsMounted ? offeringProgramsWhereAsked(asking) : asking,
+							turnScope.sessionId,
+						)
 					}
 					// A routed turn has no fallback chain, like a pinned resume.
 					const fallbacks = autoRoute
@@ -10344,6 +10398,7 @@ export async function createAgentSession(
 									),
 								}))
 					turnEfforts.set(turnScope.sessionId, pinned?.effort ?? turnOpts.effort)
+					endSideTurn = sideSource.turnStarted(turnScope.sessionId)
 					for await (const event of runTurn({
 						commandEnv,
 						retry: retryFor(turnProviderId, {
@@ -10596,6 +10651,13 @@ export async function createAgentSession(
 									failedOnItsModel(event, signal?.aborted === true),
 								)
 						}
+						// A pause with no failure waits for the person; the turn goes on from their answer.
+						if (
+							event.kind === 'done' ||
+							event.kind === 'error' ||
+							(event.kind === 'paused' && event.failure !== undefined)
+						)
+							over = true
 						// A helper started inside this turn may have something to say about itself.
 						for (const text of computerBackendNotices.splice(0))
 							yield { kind: 'computer-backend-notice', text }
@@ -10614,15 +10676,20 @@ export async function createAgentSession(
 					}
 					if (screenUsed && finished && !signal?.aborted) void fastModelOffer.offer()
 				} finally {
+					endSideTurn?.()
 					turnRoots.delete(roots)
 					for (const turnId of claimed) {
 						if (capturedAuthority && goalAuthorities.get(turnId) === capturedAuthority) {
 							goalAuthorities.delete(turnId)
+							goalSignals.delete(turnId)
 							// A report the turn never answered for is not carried into the next round.
 							goalConfirmation?.forget(capturedAuthority.id)
 						}
 					}
 				}
+			} catch (error) {
+				over = true
+				throw error
 			} finally {
 				if (panelEvidence) {
 					panelEvidence.visualTarget = undefined
@@ -10637,6 +10704,8 @@ export async function createAgentSession(
 				// The turn is over: the screen lease and the input monitor go with it.
 				if (panel) await computerUseHost?.endTurn?.()
 				else void computerUseHost?.endTurn?.()
+				// So do the browser tabs it opened and only read; a turn that waits keeps them.
+				if (over || signal.aborted) for (const id of claimed) void browserControl?.endTurn(id)
 				if (runManager !== manager) runManager.dispose()
 				liveModeControls.delete(modeControl)
 				recordedModes.set(String(turnScope.sessionId), modeControl.current())
@@ -10646,6 +10715,7 @@ export async function createAgentSession(
 					delegatedReviewAllowedCalls.delete(turnId)
 					delegatedModeControls.delete(turnId)
 					modelSwitchHandlers.delete(turnId)
+					worktreeMoveHandlers.delete(turnId)
 					delegatedInputWaiters.delete(turnId)
 					delegationScopes.delete(turnId)
 					delegationRules.delete(turnId)
@@ -10751,8 +10821,8 @@ export async function createAgentSession(
 				}
 			: {}),
 		clearStaleResultsAfterIdle: options.compaction?.clearStaleResultsAfterIdle !== false,
-		compact: (messages, instructions, trigger) =>
-			operations.promise(undefined, async (signal) => {
+		compact: (messages, instructions, trigger, stop) =>
+			operations.promise(stop, async (signal) => {
 				const sessionId = scope.sessionId
 				const sessions = options.conversationSessions
 				await prepareProviderCredential(signal)
@@ -11841,6 +11911,44 @@ export async function createAgentSession(
 			const tool = standIn()?.lookingUp(signal) ?? computerUseTool
 			return (await import('./computer-call.js')).describeComputerCall(tool, input)
 		},
+		askBeside: (request) => {
+			const at = { ...scope }
+			const effort = turnEfforts.get(at.sessionId)
+			return askBesideConversation(
+				{
+					source: sideSource,
+					sessionId: at.sessionId,
+					tenantId: at.tenantId,
+					projectId: at.projectId,
+					topicId: at.topicId,
+					cwd,
+					additionalDirectories: [...directories],
+					route: () => ({
+						provider: providerForSession(at.sessionId),
+						model,
+						...(effort !== undefined ? { effort } : {}),
+					}),
+					toolsets: sessionToolsets,
+					toolNames: liveManager().listNames(),
+					authorization: gateFor(sessionRules),
+					...(pluginRuntime?.manager ? { plugins: pluginRuntime.manager } : {}),
+					...(screensConfig !== undefined ? { toolResultGuardrails: screensConfig } : {}),
+					spent: (usage) => countCompactionSpend(at.sessionId, usage),
+					...(sandbox.provider
+						? {
+								sandbox: {
+									provider: sandbox.provider,
+									workspace: sandboxWorkspace,
+									...(options.sandbox?.teardownTimeoutMs !== undefined
+										? { teardownTimeoutMs: options.sandbox.teardownTimeoutMs }
+										: {}),
+								},
+							}
+						: {}),
+				},
+				request,
+			)
+		},
 		send: (input, opts) => {
 			// A menu standing on a kept list, or one that could not be read, is brought up to date
 			// while the reply is written.
@@ -12181,6 +12289,7 @@ function constructBareProvider(
 					compatibleEndpoint: true,
 					model,
 					timeout: DRIVER_READ_LIMIT_MS,
+					logger: cliLogger(),
 					...(promptCacheTtl() ? { promptCacheTtl: promptCacheTtl() } : {}),
 				})
 				return provider
@@ -12201,6 +12310,7 @@ function constructBareProvider(
 					eagerToolInputStreaming: true,
 					// Loading a tool mid-conversation keeps the cached history.
 					deferredToolLoading: true,
+					logger: cliLogger(),
 				}).provider
 			}
 			const token = det?.apiKey ?? ''
@@ -13986,6 +14096,11 @@ export function reviewExemptionFor(
 			name === START_THREAD_TOOL &&
 			manager.has(START_THREAD_TOOL)) ||
 		(mode !== 'strict' && mode !== 'plan' && confirmsItself(name, input)) ||
+		// The person asked for the worktree in words; their own menu item asks nothing either.
+		(mode !== 'strict' &&
+			mode !== 'plan' &&
+			name === WORKTREE_MOVE_TOOL_NAME &&
+			manager.has(WORKTREE_MOVE_TOOL_NAME)) ||
 		((mode === 'prompt' || mode === 'accept-edits') &&
 			MEMORY_WRITE_TOOLS.has(name) &&
 			manager.has(name)) ||

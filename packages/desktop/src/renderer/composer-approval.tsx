@@ -36,7 +36,7 @@ import {
 	rejectsFirst,
 	screenMomentNote,
 } from './approval-card-model.js'
-import { createClickGuard } from './approval-gate.js'
+import { createClickGuard, ignoreHeldKey } from './approval-gate.js'
 import { type ApprovalPreview, commandChip, diffPreview, textPreview } from './approval-preview.js'
 import { useCardDraft } from './card-drafts.js'
 import { richDiffVerdict } from './changes-review/diff-gate.js'
@@ -45,6 +45,7 @@ import { formatLineCount } from './changes-totals.js'
 import { useCodePrefs } from './code-prefs.js'
 import { ApprovalPermissionRuleEditor } from './config-settings-lists.js'
 import { copyPlainText } from './copy-button.js'
+import { PreviewRows } from './diff-rows.js'
 import { DIFF_VIEW_UNSAFE_CSS } from './diff-theme.js'
 import { GrantFolderDialog } from './give-folder-access.js'
 import {
@@ -213,50 +214,6 @@ function FullDiff({
 					{patch}
 				</pre>
 			)}
-		</div>
-	)
-}
-
-/** The first rows of the change or the command, drawn by the card itself. */
-function PreviewRows({
-	preview,
-	wrap,
-	command,
-	numbered,
-}: {
-	preview: ApprovalPreview
-	wrap: boolean
-	command?: boolean
-	numbered: boolean
-}) {
-	return (
-		<div className="approval-rows" data-wrap={wrap || undefined}>
-			{preview.rows.map((row, index) => (
-				<div
-					// biome-ignore lint/suspicious/noArrayIndexKey: the rows are a fixed prefix of one change
-					key={index}
-					className="approval-row"
-					data-kind={row.kind}
-				>
-					{numbered && <span className="approval-row-line">{row.line}</span>}
-					<span className="approval-row-sign" aria-hidden="true">
-						{command
-							? index === 0
-								? '$'
-								: ''
-							: row.kind === 'add'
-								? '+'
-								: row.kind === 'remove'
-									? '−'
-									: ''}
-					</span>
-					<span className="approval-row-text">
-						{row.kind === 'add' && <span className="sr-only">Added: </span>}
-						{row.kind === 'remove' && <span className="sr-only">Removed: </span>}
-						{row.text === '' ? ' ' : row.text}
-					</span>
-				</div>
-			))}
 		</div>
 	)
 }
@@ -713,6 +670,7 @@ export function ComposerApproval({
 							: 'A question about the screen'
 						: 'Permission to act'
 			}
+			onKeyDownCapture={ignoreHeldKey}
 			onKeyDown={onKeyDown}
 		>
 			<div className="approval-card" data-kind={model.kind}>

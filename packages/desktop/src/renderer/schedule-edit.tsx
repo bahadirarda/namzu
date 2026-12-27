@@ -62,6 +62,7 @@ function startOf(job: ScheduleJobDetailAnswer) {
 		model: job.model?.model ? `${job.model.provider}/${job.model.model}` : '',
 		access: preset === 'read-only' || preset === 'edit-in-folder' ? preset : ('' as const),
 		notifyFinished: job.notify.finished,
+		newChat: job.runsIn !== 'same',
 		noEndDate: false,
 	}
 }
@@ -86,6 +87,7 @@ function changesOf(start: Fields, now: Fields): ScheduleEditChanges | 'no-time' 
 	if (now.model !== start.model && now.model) changes.model = now.model
 	if (now.access !== start.access && now.access) changes.access = now.access
 	if (now.notifyFinished !== start.notifyFinished) changes.notifyFinished = now.notifyFinished
+	if (now.newChat !== start.newChat) changes.newConversationEachRun = now.newChat
 	if (now.noEndDate) changes.noEndDate = true
 	return Object.keys(changes).length > 0 ? changes : undefined
 }
@@ -493,6 +495,16 @@ export function EditDialog({
 									/>
 									<span>Tell me when a run finishes</span>
 								</label>
+								{detail.runsIn && (
+									<label className="schedule-check">
+										<input
+											type="checkbox"
+											checked={fields.newChat}
+											onChange={(event) => set({ newChat: event.target.checked })}
+										/>
+										<span>Start each run in a new conversation</span>
+									</label>
+								)}
 								{detail.expiresAt && (
 									<label className="schedule-check">
 										<input

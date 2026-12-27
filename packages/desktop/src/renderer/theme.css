@@ -315,6 +315,8 @@
 	--box-line: 22px;
 	--box-send: 28px;
 	--box-send-radius: 8px;
+	/* The picture inside each of the box's square buttons. */
+	--box-glyph: 20px;
 	--box-stop-square: 12px;
 	--box-stop-radius: 2px;
 	--box-hover: color-mix(in srgb, var(--foreground) 8%, transparent);
@@ -480,6 +482,8 @@
 	--radius-code: 4px;
 	--radius-chip: 6px;
 	--radius-card: 12px;
+	/* A card's content inside its own 1px border. */
+	--radius-card-inner: calc(var(--radius-card) - 1px);
 	--radius-panel: 16px;
 	/* The Computer Use bar's field: its close mark sits on this corner. */
 	--radius-bar: 18px;
@@ -681,6 +685,9 @@
 /* Colour-derived tokens resolve against the theme of the element they apply on. */
 :root,
 .dark {
+	/* The docked message box: the same lift at rest, deeper while it holds focus. */
+	--shadow-box: 0 4px 20px rgb(0 0 0 / 3.5%);
+	--shadow-box-focus: 0 4px 20px rgb(0 0 0 / 7.5%);
 	--shadow-1: 0 1px 2px rgb(0 0 0 / 6%), 0 2px 8px rgb(0 0 0 / 8%);
 	--shadow-2: 0 2px 4px rgb(0 0 0 / 7%), 0 6px 16px rgb(0 0 0 / 8%);
 	--shadow-popover: 0 8px 24px rgb(0 0 0 / 12%), 0 2px 6px rgb(0 0 0 / 8%);

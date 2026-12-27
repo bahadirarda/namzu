@@ -117,3 +117,66 @@ it('puts a message the model was just asked with after everything shown until th
 		),
 	).toEqual(['Original request', 'tool', 'New direction'])
 })
+
+/** A message sent into a running reply whose receipt is still out when a later reply starts. */
+const placedByTheReply = () => {
+	let thread = applyEvent(emptyThread(), {
+		kind: 'prompt',
+		sessionId: 'conversation',
+		prompt: 'Original request',
+	})
+	thread = applyEvent(thread, {
+		kind: 'live-input',
+		sessionId: 'conversation',
+		inputId: 'input-1',
+		prompt: 'New direction',
+		status: 'pending',
+	})
+	return applyEvent(thread, {
+		kind: 'update',
+		projectId: 'project',
+		sessionId: 'conversation',
+		update: { kind: 'agent_message_chunk', text: 'Following answer' },
+	})
+}
+const receipt = (status: 'delivered' | 'queued', withdrawn?: true) =>
+	({
+		kind: 'live-input',
+		sessionId: 'conversation',
+		inputId: 'input-1',
+		prompt: 'New direction',
+		status,
+		...(withdrawn ? { withdrawn } : {}),
+	}) as const
+const said = (thread: ReturnType<typeof placedByTheReply>) =>
+	thread.timeline.flatMap((entry) =>
+		entry.kind === 'message' ? [thread.messages[entry.index]?.text] : [],
+	)
+
+it('keeps a message placed only by a later reply askable until the engine says it was read', () => {
+	const placed = placedByTheReply()
+	expect(said(placed)).toEqual(['Original request', 'New direction', 'Following answer'])
+	expect(placed.liveInputs).toMatchObject([{ status: 'delivered', assumed: true }])
+	// The settled reply does not drop it: the engine has not confirmed it.
+	const settled = applyEvent(placed, {
+		kind: 'state',
+		projectId: 'project',
+		sessionId: 'conversation',
+		running: false,
+		queued: 0,
+		queuedItems: [],
+	} as never)
+	expect(settled.liveInputs).toHaveLength(1)
+	const read = applyEvent(placed, receipt('delivered'))
+	expect(read.liveInputs[0]?.assumed).toBeUndefined()
+	expect(said(read)).toEqual(said(placed))
+})
+
+it('takes the bubble away with a message that was not read after all, so it is not shown twice', () => {
+	for (const event of [receipt('queued'), receipt('queued', true)]) {
+		const after = applyEvent(placedByTheReply(), event)
+		expect(after.liveInputs).toEqual([])
+		expect(said(after)).toEqual(['Original request', 'Following answer'])
+		expect(after.messages.map((message) => message.text)).not.toContain('New direction')
+	}
+})

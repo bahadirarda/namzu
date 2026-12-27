@@ -51,6 +51,7 @@ import {
 	describeChanges,
 	permissionsChanged,
 } from '../../schedule/changes.js'
+import { folderOwnsConversation } from '../../schedule/conversation.js'
 import { callEndpoint, readEndpoint } from '../../schedule/daemon/endpoint.js'
 import { callsCount } from '../../schedule/fire/calls.js'
 import { storedRunFolder } from '../../schedule/fire/result.js'
@@ -116,6 +117,13 @@ export interface ScheduleUi {
 	readonly sessionId: () => string | undefined
 	/** The persisted requesting conversation, if this session has been materialized. */
 	readonly sourceConversation?: () => SourceConversationDelivery | undefined
+	/** A task made here can have its runs be turns of this conversation. */
+	readonly conversationRuns?: true
+	/**
+	 * This conversation, for a task that goes on in it, where the host posts no results back into
+	 * it otherwise. Default: `sourceConversation`.
+	 */
+	readonly ownConversation?: () => SourceConversationDelivery | undefined
 	/** Which screen the conversation is on, for the history of a note left from it. Default `tui`. */
 	readonly surface?: 'tui' | 'desktop'
 	/** Show a system line in the transcript. */
@@ -439,7 +447,7 @@ export function updateRequest(
 			? { approvalTtlChosen: current.approvalTtlChosen }
 			: {}),
 		createdBy: current.createdBy,
-		...(current.delivery ? { delivery: current.delivery } : {}),
+		...(current.delivery ? { delivery: changedDelivery(current, changes, cwd) } : {}),
 		...(current.deliveryWaiverRunIds?.length
 			? { deliveryWaiverRunIds: current.deliveryWaiverRunIds }
 			: {}),
@@ -497,6 +505,50 @@ export function chosenByTheModel(
 	if (draft.notifyOnFinish === false)
 		out.push('Namzu’s generic successful-run notification is off; the default is on')
 	return out
+}
+
+/** The new job's runs as turns of this conversation: only where the host says it can. */
+function goingOn(
+	ui: ScheduleUi,
+	bound: ScheduleJob['delivery'],
+	elsewhere: boolean,
+): NonNullable<ScheduleJob['delivery']> {
+	if (!ui.conversationRuns || bound?.kind !== 'source-conversation')
+		throw new JobRequestError(
+			'there is no conversation here for the task to go on in; leave newConversationEachRun out',
+		)
+	if (elsewhere)
+		throw new JobRequestError(
+			'a task that goes on in this conversation works in its folder; leave folder out, or start each run in a new conversation',
+		)
+	return { ...bound, continues: true }
+}
+
+/** An update's delivery: the job's own, with where its runs happen changed when the update says so. */
+function changedDelivery(
+	current: ScheduleJob,
+	changes: ScheduleJobChanges,
+	cwd: string,
+): NonNullable<ScheduleJob['delivery']> {
+	const delivery = current.delivery as NonNullable<ScheduleJob['delivery']>
+	const folder = changes.folder === undefined ? current.folder.path : resolve(cwd, changes.folder)
+	if (delivery.kind !== 'source-conversation') {
+		if (changes.newConversationEachRun === false)
+			throw new JobRequestError('this task was not made in a conversation it could go on in')
+		return delivery
+	}
+	const { continues, ...source } = delivery
+	const goesOn =
+		changes.newConversationEachRun === undefined
+			? continues === true
+			: !changes.newConversationEachRun
+	if (goesOn && !folderOwnsConversation(folder, source))
+		throw new JobRequestError(
+			'a task that goes on in its conversation stays in that folder; start each run in a new conversation to move it',
+		)
+	if (goesOn) return { ...source, continues: true }
+	// Switched off here: kept to switch back to, and nothing is posted into it meanwhile.
+	return continues === undefined ? source : { ...source, continues: false }
 }
 
 export function createScheduleToolHost(ui: ScheduleUi): ScheduleToolHost {
@@ -661,6 +713,7 @@ export function createScheduleToolHost(ui: ScheduleUi): ScheduleToolHost {
 		// The job stores the grant, the fire enforces it, and the
 		// confirmation shows it line by line, so the model may propose one.
 		browserGrants: true,
+		...(ui.conversationRuns ? { conversationRuns: true as const } : {}),
 		async preview(draft: ScheduleJobDraft): Promise<ScheduleJobPreview> {
 			if (draft.workspace === 'none' && draft.runKind !== 'script')
 				throw new JobRequestError("workspace: 'none' is only for a pure script job")
@@ -685,7 +738,7 @@ export function createScheduleToolHost(ui: ScheduleUi): ScheduleToolHost {
 			const folder = draft.workspace === 'none' ? undefined : resolve(ui.cwd(), draft.folder ?? '.')
 			// A session the model named wins over the conversation it was asked in; the
 			// person sees it in the preview and confirms it with the rest of the job.
-			const delivery: ScheduleJob['delivery'] =
+			const bound: ScheduleJob['delivery'] =
 				draft.deliverTo !== undefined && draft.workspace !== 'none'
 					? await resolveSessionTarget(
 							{ home: ui.home(), version: CLI_VERSION },
@@ -699,6 +752,15 @@ export function createScheduleToolHost(ui: ScheduleUi): ScheduleToolHost {
 								)
 							})()
 						: ui.sourceConversation?.()
+			const delivery =
+				draft.newConversationEachRun === false
+					? goingOn(
+							ui,
+							// Only the conversation the task is made in: a named one is not gone on in.
+							draft.deliverTo === undefined ? (ui.ownConversation?.() ?? bound) : undefined,
+							folder !== undefined && folder !== resolve(ui.cwd()),
+						)
+					: bound
 			const job = buildJob(
 				{
 					name: draft.name,
@@ -826,6 +888,8 @@ export function createScheduleToolHost(ui: ScheduleUi): ScheduleToolHost {
 		async previewUpdate(ref: string, changes: ScheduleJobChanges) {
 			const current = findJob(paths(), ref)
 			const now = new Date()
+			if (changes.newConversationEachRun === false && !current.delivery)
+				throw new JobRequestError('this task was not made in a conversation it could go on in')
 			const job = editedJob(
 				current,
 				buildJob(updateRequest(current, changes, ui.cwd(), ui.model()), {

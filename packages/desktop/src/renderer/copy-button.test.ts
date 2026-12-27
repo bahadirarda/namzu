@@ -74,12 +74,13 @@ it('fences late results after text changes, unmount and StrictMode effect remoun
 	expect(states.at(-1)).toBe('copied')
 })
 
-it('keeps a fixed icon slot, accessible stable action name and polite feedback region', () => {
+it('keeps a fixed icon slot and accessible stable action name, with no live region of its own', () => {
 	const html = renderToStaticMarkup(createElement(CopyButton, { text: 'answer' }))
 	expect(html).toContain('aria-label="Copy reply"')
 	expect(html).toContain('data-copy-state="idle"')
 	expect(html).toContain('size-6')
-	expect(html).toContain('aria-live="polite"')
+	// One region for the whole window says whether a copy worked.
+	expect(html).not.toContain('aria-live')
 	expect(html).not.toContain('aria-pressed')
 	expect(html).not.toContain('Copied to clipboard.')
 })

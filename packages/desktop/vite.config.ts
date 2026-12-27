@@ -1,7 +1,8 @@
-import { readdirSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import tailwindcss from '@tailwindcss/vite'
 import { type Plugin, defineConfig } from 'vite'
+import { releaseNotesOf } from './scripts/release-notes.mjs'
 import { readStreamRendererPort } from './src/main/stream-renderer-policy.js'
 
 function localDevelopment(): Plugin {
@@ -79,7 +80,14 @@ function diagramLayout(): Plugin {
 	}
 }
 
+const here = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8')
+const version = (JSON.parse(here('./package.json')) as { version: string }).version
+
 export default defineConfig({
+	define: {
+		__NAMZU_VERSION__: JSON.stringify(version),
+		__NAMZU_RELEASE_NOTES__: JSON.stringify(releaseNotesOf(here('./CHANGELOG.md'), version)),
+	},
 	plugins: [formulaTypefaces(), diagramLayout(), tailwindcss(), localDevelopment()],
 	base: './',
 	build: {

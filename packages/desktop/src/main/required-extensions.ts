@@ -121,6 +121,13 @@ export const DESKTOP_SECRET_CANCEL_METHOD = 'namzu/secret/cancel'
 /** The engine's request, with `sessionId`, `action` and what the action needs. */
 export const DESKTOP_APP_ACT_METHOD = 'namzu/app/act'
 
+/**
+ * Named at `initialize` by every app that moves a conversation into a worktree when the model asks
+ * for it. An engine that does not see it never offers the tool, so no reply ends waiting for a move
+ * nobody makes.
+ */
+export const DESKTOP_WORKTREE_MOVE_CAPABILITY = 'namzu/worktree-move'
+
 export function desktopInitializeParams(clientVersion?: string, added: readonly string[] = []) {
 	return {
 		protocolVersion: 1,

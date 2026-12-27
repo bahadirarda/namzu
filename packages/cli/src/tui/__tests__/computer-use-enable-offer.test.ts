@@ -60,6 +60,19 @@ describe('request_computer_use when the setting cannot be saved', () => {
 })
 
 describe('request_computer_use', () => {
+	it('is described as the step for what nothing else can do, or for a screen the person named', () => {
+		const tool = createComputerUseEnableTool({
+			ask: () => yes,
+			isOn: () => false,
+			notify: () => {},
+		})
+		expect(tool.description).toContain(
+			'Call it when they ask for something on their screen, or when no command, file, browser or connected tool can do the step, and computer_use is not in your tool list.',
+		)
+		expect(tool.description).not.toContain('when the task needs an app on their screen')
+		expect(tool.description).toContain('If they say no, do not ask again')
+	})
+
 	it.each([
 		[
 			'the conversation prompt',

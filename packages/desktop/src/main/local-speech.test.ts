@@ -73,6 +73,7 @@ async function setup(
 		enabled?: boolean
 		settingsText?: string
 		read?: Promise<LocalSpeechInstallation | undefined>
+		languages?: readonly string[]
 	} = {},
 ) {
 	const directory = await mkdtemp(join(tmpdir(), 'namzu-local-speech-'))
@@ -97,6 +98,9 @@ async function setup(
 				: Promise.resolve(undefined),
 		),
 		install,
+		...(options.languages
+			? { systemLanguages: async () => options.languages as readonly string[] }
+			: {}),
 		onEvent: (event) => events.push(event),
 	})
 	fixtures.push({ directory, service })
@@ -578,4 +582,34 @@ it('keeps speech on when an older app turned it on, and drops the second file wi
 	} finally {
 		await service.dispose()
 	}
+})
+
+it.each([
+	[['en-US', 'tr-TR'], 'piper-en-us-ljspeech', 'en'],
+	[['en-GB'], 'piper-en-gb-alba', 'en'],
+	[['tr-TR'], 'ema-lightning', 'tr'],
+	[['de_DE'], 'piper-de-de-thorsten', 'de'],
+	[['ja-JP'], 'piper-en-us-ljspeech', 'en'],
+])(
+	'starts a person who never chose with the voice of a %s system',
+	async (languages, engine, language) => {
+		const fixture = await setup({ languages })
+		expect((await fixture.service.state()).settings).toMatchObject({
+			enabled: false,
+			engine,
+			language,
+		})
+		// Turning speech on keeps voice and language together, so nothing is refused.
+		await expect(fixture.service.configure({ enabled: false })).resolves.toMatchObject({
+			settings: { engine, language },
+		})
+	},
+)
+
+it('keeps a saved voice whatever the system speaks', async () => {
+	const fixture = await setup({ languages: ['en-US'], enabled: true })
+	expect((await fixture.service.state()).settings).toMatchObject({
+		engine: 'ema-lightning',
+		language: 'tr',
+	})
 })

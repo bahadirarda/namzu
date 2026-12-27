@@ -37,6 +37,7 @@ const GROUPS: readonly { id: MenuGroup; label: string }[] = [
 	{ id: 'edit', label: 'Edit' },
 	{ id: 'view', label: 'View' },
 	{ id: 'window', label: 'Window' },
+	{ id: 'help', label: 'Help' },
 ]
 const POPUP =
 	'window-titlebar-popup dropdown-glass min-w-52 rounded-lg p-1 text-base text-popover-foreground shadow-[var(--shadow-popover)] outline-none'
@@ -61,6 +62,7 @@ export function WindowTitlebar({
 	onCreateProject,
 	onNewConversation,
 	onNewWindow,
+	onOpenSettings,
 	newConversationDisabled = false,
 	update,
 	onError,
@@ -84,6 +86,7 @@ export function WindowTitlebar({
 	onCreateProject?: () => void
 	onNewConversation: () => void
 	onNewWindow: () => void
+	onOpenSettings: () => void
 	newConversationDisabled?: boolean
 	/** The app's update, for the menu's one row about it. */
 	update?: MenuUpdate
@@ -150,6 +153,7 @@ export function WindowTitlebar({
 						onCreateProject={onCreateProject}
 						onNewConversation={onNewConversation}
 						onNewWindow={onNewWindow}
+						onOpenSettings={onOpenSettings}
 						newConversationDisabled={newConversationDisabled}
 						update={update}
 						onError={onError}
@@ -253,8 +257,8 @@ export interface MenuUpdate {
 }
 
 /**
- * One menu with File, Edit, View and Window as rows, each opening its commands beside it. File is the
- * app's own; the other three are the application menu's items as the main process holds them, so a
+ * One menu with File, Edit, View, Window and Help as rows, each opening its commands beside it. File
+ * is the app's own; the others are the application menu's items as the main process holds them, so a
  * shortcut and a row run the same command.
  */
 function ApplicationMenu({
@@ -263,6 +267,7 @@ function ApplicationMenu({
 	onCreateProject,
 	onNewConversation,
 	onNewWindow,
+	onOpenSettings,
 	newConversationDisabled,
 	update,
 	onError,
@@ -272,6 +277,7 @@ function ApplicationMenu({
 	onCreateProject?: () => void
 	onNewConversation: () => void
 	onNewWindow: () => void
+	onOpenSettings: () => void
 	newConversationDisabled: boolean
 	update?: MenuUpdate
 	onError: (message: string) => void
@@ -286,7 +292,7 @@ function ApplicationMenu({
 					? update?.onRestart
 					: undefined
 	const [open, setOpen] = useState(false)
-	const [model, setModel] = useState<WindowMenuModel>({ edit: [], view: [], window: [] })
+	const [model, setModel] = useState<WindowMenuModel>({ edit: [], view: [], window: [], help: [] })
 	const button = useRef<HTMLButtonElement>(null)
 	// Edit's commands act on the field that had focus before the menu opened, so a command that ran
 	// gives focus back there; leaving with Escape gives it to the button.
@@ -354,6 +360,7 @@ function ApplicationMenu({
 	const openKeys = commandHint('open-project', mac, shortcuts)
 	const windowKeys = commandHint('new-window', mac, shortcuts)
 	const closeWindowKeys = commandHint('close-window', mac, shortcuts)
+	const settingsKeys = commandHint('open-settings', mac, shortcuts)
 	const file: ReactNode = (
 		<>
 			<Menu.Item
@@ -385,6 +392,11 @@ function ApplicationMenu({
 			<Menu.Item className="window-titlebar-item" onClick={() => window.close()}>
 				<span>Close window</span>
 				{closeWindowKeys && <kbd>{acceleratorLabel(closeWindowKeys, mac)}</kbd>}
+			</Menu.Item>
+			<Menu.Separator className="window-titlebar-separator" />
+			<Menu.Item className="window-titlebar-item" onClick={() => run(onOpenSettings)}>
+				<span>Settings…</span>
+				{settingsKeys && <kbd>{acceleratorLabel(settingsKeys, mac)}</kbd>}
 			</Menu.Item>
 		</>
 	)

@@ -133,6 +133,7 @@ function control(): BrowserControl & { switched: string[] } {
 		}),
 		peekSignIn: async () => 'unknown',
 		release: async () => {},
+		endTurn: async () => {},
 		runAs: async () => async () => {},
 		dispose: async () => {},
 	}

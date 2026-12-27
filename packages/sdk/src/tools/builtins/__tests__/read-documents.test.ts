@@ -2,6 +2,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from '
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { deflateRawSync } from 'node:zlib'
+import { utils, write } from '@e965/xlsx'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ToolResultBlock } from '../../../types/message/index.js'
 import type { ToolContext, ToolResult } from '../../../types/tool/index.js'
@@ -180,6 +181,16 @@ describe('read of an Office document', () => {
 		const bare = await ReadFileTool.execute({ path: 'bare.xlsx' }, makeContext(dir))
 		expect(bare.output).toContain('60*')
 		expect(bare.output).toContain('worked out here')
+	})
+
+	it('says which cells it could not work out, so that they do not read as empty', async () => {
+		const book = utils.book_new()
+		const sheet = { '!ref': 'A1:B1', A1: { t: 'n', v: 2 }, B1: { t: 'z', f: 'SUBTOTAL(9,A1)' } }
+		utils.book_append_sheet(book, sheet, 'S')
+		const dir = dirWith({ 'total.xlsx': write(book, { type: 'buffer', bookType: 'xlsx' }) })
+		const result = await ReadFileTool.execute({ path: 'total.xlsx' }, makeContext(dir))
+		expect(result.output).toContain('2\t(not worked out)')
+		expect(result.output).not.toContain('worked out here')
 	})
 
 	it('says plainly when a workbook cannot be read', async () => {

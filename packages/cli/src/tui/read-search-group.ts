@@ -37,6 +37,8 @@ export interface FoldOp {
 	readonly label?: string
 	/** What to show under the line while the call runs. */
 	readonly hint?: string
+	/** The picture file a read looked at. */
+	readonly picture?: string
 	/** A command that ended well: the command line. */
 	readonly command?: string
 	/** A command that ended well: its row, for the group that holds only it. */
@@ -59,6 +61,8 @@ export interface GroupState {
 	readonly cell?: CommandCell
 	/** The newest call's hint, drawn under the line while the group is open. */
 	readonly hintShown?: string
+	/** Picture files the group's reads looked at, each once. */
+	readonly pictures?: readonly string[]
 }
 
 export const EMPTY_GROUP: GroupState = {
@@ -76,6 +80,12 @@ export const HINT_MAX_CHARS = 300
 
 function cap(text: string): string {
 	return text.length > HINT_MAX_CHARS ? `${text.slice(0, HINT_MAX_CHARS - 1)}…` : text
+}
+
+/** The group with a picture its reads looked at, each once. */
+export function withPicture(state: GroupState, picture: string): GroupState {
+	if (state.pictures?.includes(picture)) return state
+	return { ...state, pictures: [...(state.pictures ?? []), picture] }
 }
 
 /** Add one call. Counts only ever go up, so a failed call never makes a number drop. */
@@ -115,6 +125,7 @@ export function foldOp(state: GroupState, op: FoldOp): GroupState {
 			break
 	}
 	next = aloneOrNot(next)
+	if (op.picture !== undefined) next = withPicture(next, op.picture)
 	return op.hint === undefined ? next : withHint(next, cap(op.hint))
 }
 
@@ -159,7 +170,9 @@ export function hintRows(state: GroupState): readonly string[] {
 /** Two groups that sat next to each other, as one. Hints belong to a live run and are dropped. */
 export function mergeGroups(a: GroupState, b: GroupState): GroupState {
 	const cell = a.cell ?? b.cell
+	const pictures = [...new Set([...(a.pictures ?? []), ...(b.pictures ?? [])])]
 	return aloneOrNot({
+		...(pictures.length > 0 ? { pictures } : {}),
 		readKeys: [...a.readKeys, ...b.readKeys.filter((key) => !a.readKeys.includes(key))],
 		anonymousReads: a.anonymousReads + b.anonymousReads,
 		searches: a.searches + b.searches,
@@ -625,6 +638,15 @@ function text(value: unknown): string | undefined {
 	return typeof value === 'string' && value.length > 0 ? value : undefined
 }
 
+const PICTURE_NAME = /\.(png|jpe?g|gif|webp)$/i
+
+/** The whole path of a read that looks at a picture, by its name. */
+function pictureRead(path: string, cwd: string | undefined): string | undefined {
+	if (!PICTURE_NAME.test(path)) return undefined
+	if (isAbsolute(path)) return path
+	return cwd ? resolve(cwd, path) : undefined
+}
+
 function mcpServer(toolName: string): string | undefined {
 	if (!toolName.startsWith('mcp__')) return undefined
 	const server = toolName.slice('mcp__'.length).split('__')[0]
@@ -653,7 +675,8 @@ export function classifyCall(call: FoldCall): FoldOp | undefined {
 			const path = text(input.path)
 			if (!path) return undefined
 			const shown = displayPath(path, call.cwd)
-			return { kind: 'read', key: shown, hint: shown }
+			const picture = pictureRead(path, call.cwd)
+			return { kind: 'read', key: shown, hint: shown, ...(picture ? { picture } : {}) }
 		}
 		case 'grep':
 		case 'glob': {

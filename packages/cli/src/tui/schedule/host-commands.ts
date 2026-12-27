@@ -211,8 +211,12 @@ async function listHome(ctx: ScheduleCommandContext, paths: SchedulePaths): Prom
 		)
 		if (stop) lines.push(`    Blocked: ${blockedWords(job, stop, `/schedule confirm ${job.name}`)}`)
 		for (const waiting of pendingLines(paths, job.id, job.name)) lines.push(`    ${waiting}`)
-		if (job.delivery?.kind === 'source-conversation')
-			lines.push(`    Results return to source conversation ${job.delivery.sessionId}`)
+		if (job.delivery?.kind === 'source-conversation' && job.delivery.continues !== false)
+			lines.push(
+				job.delivery.continues
+					? `    Each run goes on in conversation ${job.delivery.sessionId}`
+					: `    Results return to source conversation ${job.delivery.sessionId}`,
+			)
 		if (job.delivery?.kind === 'session')
 			lines.push(`    Results go to the live session "${job.delivery.title}" (${job.delivery.ref})`)
 		if (state.activeRun?.status === 'awaiting-approval' && state.activeRun.sessionId) {

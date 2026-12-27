@@ -1,10 +1,12 @@
 import { type ReactNode, useContext, useState } from 'react'
 import { withScratchLabel } from '../shared/conversation-files.js'
+import { humanToolName } from '../shared/history-work.js'
 import type { ThreadState } from '../shared/projection.js'
 import {
 	ActivityActionsContext,
 	BackgroundJobsContext,
 	BackgroundWorkContext,
+	DisclosureContext,
 	OpenMemoryContext,
 	fullPath,
 	openAction,
@@ -28,12 +30,14 @@ import {
 	WrenchIcon,
 } from './icons.js'
 import { ActionTip } from './message-actions.js'
-import { MessageTime, timeDescription } from './message.js'
+import { MarkdownContent, MessageTime, timeDescription } from './message.js'
 import { ScheduleCreatedCard } from './schedule-created-card.js'
 import { scheduleCreatedOfTool } from './schedule-review-card-model.js'
-import { ShellCell } from './shell-cell-view.js'
+import { ScrollBox } from './scroll-box.js'
+import { CommandInput, ShellCell } from './shell-cell-view.js'
 import { savedSkillOfTool } from './skill-save-card-model.js'
 import { SkillSavedCard } from './skill-saved-card.js'
+import { StepBox } from './step-box.js'
 import { ConnectorStep } from './tool-input-view.js'
 import { ToolBodyView } from './tool-output-view.js'
 import { plainTerminalText } from './tool-output.js'
@@ -43,12 +47,13 @@ import {
 	workflowOfTool,
 } from './tool-transcript-presentation.js'
 import { ToolView } from './tool-view.js'
-import { RowChoicesContext, useTranscriptDetail } from './transcript-detail.js'
+import { useTranscriptDetail } from './transcript-detail.js'
 import { elapsedLabel } from './transcript-layout.js'
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from './ui/collapsible.js'
 import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
 import { useClock } from './use-clock.js'
 import { WorkflowRunCard } from './workflow-run-card.js'
+import { workDisclosureKey } from './workspace-presentation.js'
 
 export function actionIcon(kind: ActionKind) {
 	return kind === 'command'
@@ -188,17 +193,12 @@ export function countedLines(added = 0, removed = 0): string[] {
 export function ToolTranscriptRow({
 	thread,
 	id,
-	onOpenChange,
 	quiet = false,
-	open,
 	lineTitle,
 	live,
 }: {
 	thread: ThreadState
 	id: string
-	onOpenChange?: (open: boolean) => void
-	/** Set when the row's open state is kept outside it. */
-	open?: boolean
 	/** The row stands as the line of its work: the tooltip that line would have had. */
 	lineTitle?: string
 	/** The row is the running work's line: the line's mark and time stand in for its own. */
@@ -212,15 +212,29 @@ export function ToolTranscriptRow({
 	const delegation = actions?.delegation
 	const [stopping, setStopping] = useState(false)
 	const [focused, setFocused] = useState(false)
+	const disclosures = useContext(DisclosureContext)
+	// Only where no conversation keeps the choice.
+	const [localOpen, setLocalOpen] = useState<boolean>()
 	const tool = thread.tools[id]
-	// Open as the person left it; untouched, open only at the most detailed view level.
+	// Untouched, a row is open only at the most detailed view level.
 	const everything = useTranscriptDetail() === 'everything'
-	const choices = useContext(RowChoicesContext)
-	const [chosenRow, setChosenRow] = useState(() => tool && choices?.get(id))
-	// The latest choice in this window wins over one kept from before, wherever the row is drawn.
-	const rowOpen = choices?.get(id) ?? open ?? chosenRow ?? everything
 	const presentation = toolTranscriptPresentation(thread, id)
 	if (!tool || !presentation) return null
+	// The call's own key, so what the person opened stays open as the row moves into a group or
+	// finishes. Nothing but a press writes it: the row never opens or shuts by itself.
+	const turn = thread.timeline.find((entry) => entry.kind === 'tool' && entry.id === id)?.turn
+	const openKey =
+		turn === undefined ? undefined : (workDisclosureKey(turn, `step:tool-${id}`) ?? id)
+	// A note that could not be saved starts open at every level.
+	const open =
+		(openKey ? disclosures?.choices[openKey] : undefined) ??
+		localOpen ??
+		presentation.kept?.unsaved ??
+		everything
+	const onOpenChange = (next: boolean) => {
+		setLocalOpen(next)
+		if (openKey) disclosures?.choose(openKey, next)
+	}
 	// A skill that was saved reads as a card, not as one more action line.
 	const saved = savedSkillOfTool(tool)
 	if (saved) return <SkillSavedCard name={saved.name} path={saved.path} />
@@ -234,6 +248,8 @@ export function ToolTranscriptRow({
 				state={presentation.state}
 				label={presentation.label}
 				decision={presentation.decision}
+				open={open}
+				onOpenChange={onOpenChange}
 			/>
 		)
 	// What the model saw after this call, when the host sent it and it is among the newest few.
@@ -274,20 +290,31 @@ export function ToolTranscriptRow({
 		blockedCommand,
 		reasonOnRow,
 		connector,
+		code,
+		kept,
 	} = presentation
 	const Icon = actionIcon(kind)
-	const setRowOpen = (next: boolean) => {
-		setChosenRow(next)
-		choices?.set(id, next)
-		onOpenChange?.(next)
-	}
 	const openMemory = useContext(OpenMemoryContext) ?? undefined
 	const active = state === 'running' || state === 'waiting'
 	const liveOutput = active && kind === 'command' ? tool.progress?.output : undefined
 	const callFacts =
 		tool.facts ?? (tool.callView?.kind === 'generic' ? tool.callView.facts : undefined)
-	const turn = thread.timeline.find((entry) => entry.kind === 'tool' && entry.id === id)?.turn
 	const turnId = turn === undefined ? undefined : thread.turns[turn]?.turnId
+	const running = kind === 'command' && !shell && (state === 'running' || liveOutput !== undefined)
+	const powershell =
+		callFacts?.kind === 'command' && callFacts.shell === 'powershell'
+			? { shell: 'powershell' as const }
+			: {}
+	const runningCommand =
+		(callFacts?.kind === 'command' ? callFacts.command : undefined) ??
+		(tool.view.kind === 'terminal' ? tool.view.command : undefined) ??
+		(tool.callView?.kind === 'terminal' ? tool.callView.command : undefined)
+	// What a stopped command had printed, where its answer brought nothing to show instead.
+	const stoppedOutput =
+		kind === 'command' && !shell && !active && !detailView
+			? (tool.stoppedOutput ??
+				(state === 'interrupted' || state === 'cancelled' ? tool.progress?.output : undefined))
+			: undefined
 	const clipped =
 		tool.outputClipped ||
 		(tool.view.kind === 'terminal' &&
@@ -335,13 +362,24 @@ export function ToolTranscriptRow({
 			setFocused(focusVisible(event.currentTarget)),
 		onBlur: () => setFocused(false),
 	}
+	const openFile = opens && file && actions ? () => openAction(actions, file.path) : undefined
+	// The path over an opened read or edit is the file itself; the row's name keeps its own way.
+	const openPath =
+		file && actions?.onOpenChangedFile ? () => actions.onOpenChangedFile?.(file.path) : openFile
 	const name = file ? (
 		<Tip
 			className="tool-file"
 			text={withTook(fullPath(file.path, actions?.projectRoot), took)}
 			focused={focused}
 		>
-			{file.name}
+			{/* In a row that also opens in place, the name is the one way to the file. */}
+			{code && openFile ? (
+				<button type="button" className="tool-file-open" onClick={openFile} {...focusProps}>
+					{file.name}
+				</button>
+			) : (
+				file.name
+			)}
 		</Tip>
 	) : null
 	const tailText = tail ? <span className={`tool-tail ${state}`}>{tail}</span> : null
@@ -543,6 +581,15 @@ export function ToolTranscriptRow({
 				) : (
 					text
 				)}
+				{/* What it is doing while it works: the last tool it started, and how many so far. */}
+				{canStop && liveAgent?.latestTool && (
+					<span className="tool-delegate-step">
+						<span className="tool-delegate-step-name" title={liveAgent.latestTool}>
+							{humanToolName(liveAgent.latestTool)}
+						</span>
+						{liveAgent.toolCalls !== undefined && <span>· {liveAgent.toolCalls}</span>}
+					</span>
+				)}
 				{canStop && <LoaderCircleIcon className="tool-delegate-spinner" aria-hidden="true" />}
 				{/* In a group of rows how it ended stands before the way to the agent. */}
 				{quiet && status}
@@ -595,6 +642,30 @@ export function ToolTranscriptRow({
 			</div>
 		)
 	}
+	// A finished read or edit opens in place to what it read or changed.
+	if (code)
+		return (
+			<Collapsible {...props} open={open} onOpenChange={onOpenChange}>
+				<div className="tool-code-line">
+					<CollapsibleTrigger
+						className="tool-trigger tool-code-cover"
+						aria-label={[label, ...countedLines(stats?.added, stats?.removed)].join('. ')}
+						{...focusProps}
+					/>
+					<div className="tool-trigger tool-code-words">
+						{rowIcon}
+						{text}
+						{status}
+						<ChevronRightIcon className="disclosure-chevron" aria-hidden="true" />
+						{clock}
+					</div>
+				</div>
+				{thumb}
+				<CollapsiblePanel instant>
+					<StepBox code={code} onOpen={openPath} />
+				</CollapsiblePanel>
+			</Collapsible>
+		)
 	if (opens && file && actions)
 		return (
 			<div {...props}>
@@ -614,7 +685,7 @@ export function ToolTranscriptRow({
 		)
 	if (step && shell)
 		return (
-			<Collapsible {...props} open={rowOpen} onOpenChange={setRowOpen}>
+			<Collapsible {...props} open={open} onOpenChange={onOpenChange}>
 				<CollapsibleTrigger className="tool-trigger" {...focusProps}>
 					{rowIcon}
 					{text}
@@ -627,6 +698,35 @@ export function ToolTranscriptRow({
 					<ShellCell
 						structured
 						cell={{ ...shell, clipped: shell.clipped || clipped }}
+						turnId={turnId}
+						callId={tool.toolCallId}
+					/>
+					{reason && (
+						<p className="tool-reason" title={reasonDetail}>
+							{reason}
+						</p>
+					)}
+				</CollapsiblePanel>
+			</Collapsible>
+		)
+	// A command that is still running opens at once to its box, with what it has printed inside.
+	if (running && (runningCommand || liveOutput))
+		return (
+			<Collapsible {...props} open={open} onOpenChange={onOpenChange}>
+				<CollapsibleTrigger className="tool-trigger" {...focusProps}>
+					{rowIcon}
+					{text}
+					{status}
+					<ChevronRightIcon className="disclosure-chevron" aria-hidden="true" />
+					{clock}
+				</CollapsibleTrigger>
+				{thumb}
+				<CollapsiblePanel instant>
+					<ShellCell
+						structured
+						running
+						cell={{ failed: false, command: runningCommand, ...powershell }}
+						output={liveOutput}
 						turnId={turnId}
 						callId={tool.toolCallId}
 					/>
@@ -670,6 +770,34 @@ export function ToolTranscriptRow({
 			</div>
 		)
 	// A note kept for later: the row says what was kept, with Open to the notes of the project.
+	if (kind === 'memory' && kept)
+		return (
+			<Collapsible {...props} open={open} onOpenChange={onOpenChange}>
+				<div className="tool-blocked-line">
+					<CollapsibleTrigger className="tool-trigger" {...focusProps}>
+						{rowIcon}
+						{text}
+						{status}
+						<ChevronRightIcon className="disclosure-chevron" aria-hidden="true" />
+						{clock}
+					</CollapsibleTrigger>
+					{openMemory && state === 'completed' && tool.title !== 'delete_memory' && (
+						<RowAction label="Open" onClick={openMemory} />
+					)}
+				</div>
+				<CollapsiblePanel instant>
+					{kept.text !== undefined && (
+						<div className="step-box tool-note">
+							<ScrollBox label="Note" className="step-scroll" content={kept.text}>
+								<MarkdownContent text={kept.text} settled literalHtml />
+								{kept.cut && <p className="step-box-note">Not all of it is shown here.</p>}
+							</ScrollBox>
+						</div>
+					)}
+					{kept.error && <p className="tool-reason">{kept.error}</p>}
+				</CollapsiblePanel>
+			</Collapsible>
+		)
 	if (kind === 'memory')
 		return (
 			<div {...props}>
@@ -684,10 +812,45 @@ export function ToolTranscriptRow({
 				</div>
 			</div>
 		)
+	// A stopped command keeps what it had printed, under its command; why it ended stays on the row.
+	if (stoppedOutput) {
+		const command = runningCommand ?? blockedCommand
+		return (
+			<Collapsible {...props} open={open} onOpenChange={onOpenChange}>
+				<div className="tool-blocked-line">
+					<CollapsibleTrigger className="tool-trigger" {...focusProps}>
+						{rowIcon}
+						{text}
+						{status}
+						<ChevronRightIcon className="disclosure-chevron" aria-hidden="true" />
+						{clock}
+					</CollapsibleTrigger>
+					{/* Open, the command's own box has this. */}
+					{command && !open && (
+						<CopyButton className="tool-copy-action" label="Copy command" text={command} />
+					)}
+				</div>
+				<CollapsiblePanel instant>
+					<ShellCell
+						structured
+						cell={{ failed: false, command, ...powershell }}
+						output={stoppedOutput}
+						turnId={turnId}
+						callId={tool.toolCallId}
+					/>
+					{reason && (
+						<p className="tool-reason" title={reasonDetail}>
+							{reason}
+						</p>
+					)}
+				</CollapsiblePanel>
+			</Collapsible>
+		)
+	}
 	// A refused command: its whole text sits in a block the row opens, and its copy button is in the row.
 	if (blockedCommand)
 		return (
-			<Collapsible {...props} open={rowOpen} onOpenChange={setRowOpen}>
+			<Collapsible {...props} open={open} onOpenChange={onOpenChange}>
 				<div className="tool-blocked-line">
 					<CollapsibleTrigger className="tool-trigger" {...focusProps}>
 						{rowIcon}
@@ -725,48 +888,23 @@ export function ToolTranscriptRow({
 				)}
 			</Collapsible>
 		)
-	if (shell || liveOutput || !expandable)
+	if (shell || !expandable)
 		return (
 			<div {...props}>
 				{/* A row whose only extra is a tooltip is still a keyboard stop, so focus can show it. */}
-				{liveOutput ? (
-					<button
-						type="button"
-						className="tool-trigger"
-						aria-expanded={rowOpen}
-						{...focusProps}
-						onClick={() => setRowOpen(!rowOpen)}
-					>
-						{rowIcon}
-						{text}
-						{status}
-						<ChevronRightIcon className="disclosure-chevron" aria-hidden="true" />
-						{clock}
-					</button>
-				) : (
-					<div
-						className="tool-trigger tool-summary"
-						tabIndex={file || presentation.tooltip ? 0 : undefined}
-						{...focusProps}
-					>
-						{rowIcon}
-						{text}
-						{trailing}
-					</div>
-				)}
+				<div
+					className="tool-trigger tool-summary"
+					tabIndex={file || presentation.tooltip ? 0 : undefined}
+					{...focusProps}
+				>
+					{rowIcon}
+					{text}
+					{trailing}
+				</div>
 				{thumb}
-				{(shell || (liveOutput && rowOpen)) && (
+				{shell && (
 					<ShellCell
-						cell={
-							shell
-								? { ...shell, clipped: shell.clipped || clipped }
-								: {
-										failed: false,
-										command: callFacts?.kind === 'command' ? callFacts.command : undefined,
-									}
-						}
-						output={liveOutput}
-						initiallyExpanded={liveOutput ? rowOpen : undefined}
+						cell={{ ...shell, clipped: shell.clipped || clipped }}
 						turnId={turnId}
 						callId={tool.toolCallId}
 					/>
@@ -786,7 +924,7 @@ export function ToolTranscriptRow({
 			</div>
 		)
 	return (
-		<Collapsible {...props} open={rowOpen} onOpenChange={setRowOpen}>
+		<Collapsible {...props} open={open} onOpenChange={onOpenChange}>
 			<CollapsibleTrigger className="tool-trigger" {...focusProps}>
 				{rowIcon}
 				{text}
@@ -796,6 +934,12 @@ export function ToolTranscriptRow({
 			</CollapsibleTrigger>
 			{thumb}
 			<CollapsiblePanel instant>
+				{/* A stopped command's answer can bring the printed lines and no command: it keeps its box. */}
+				{tool.stoppedWhileRunning &&
+					kind === 'command' &&
+					runningCommand &&
+					detailView?.kind === 'terminal' &&
+					!detailView.command && <CommandInput command={runningCommand} {...powershell} />}
 				{callDetail && <ToolView view={callDetail} state={state} />}
 				{body ? <ToolBodyView body={body} /> : null}
 				{detailView && <ToolView view={detailView} state={state} />}

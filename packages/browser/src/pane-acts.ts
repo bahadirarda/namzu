@@ -31,6 +31,12 @@ export const PANE_ACT = 'Namzu.act'
 export const PANE_ACT_END = 'Namzu.actEnd'
 export const PANE_ACT_STOP = 'Namzu.stop'
 export const PANE_TAB_CLOSE = 'Namzu.close'
+/**
+ * Closes a tab of the agent's own that it only read, at the end of its turn, unless the app knows
+ * of a reason to leave it: the person had a hand on it, it is in front of them, or it was shown or
+ * acted on. The app answers `{ closed }`; one that does not know the call refuses it.
+ */
+export const PANE_TAB_DONE = 'Namzu.done'
 /** Lays a page of the agent's own out at a size, or at the pane's again. */
 export const PANE_VIEWPORT = 'Namzu.viewport'
 

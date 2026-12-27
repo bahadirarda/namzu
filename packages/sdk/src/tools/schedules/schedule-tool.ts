@@ -123,6 +123,12 @@ const inputSchema = z.object({
 		.describe(
 			"create: name or ref of a live session in the job's folder that receives each run's result as a queued message (see list_sessions). Leave unset unless the user named a session.",
 		),
+	newConversationEachRun: z
+		.boolean()
+		.optional()
+		.describe(
+			'create/update: true, the default, gives every run a new conversation. false makes each run a new turn in the conversation the job was made in, with its history, under the job’s own permissions; set it when the user wants the job to carry on in this conversation. Agent and script+agent jobs in the conversation’s own folder only.',
+		),
 	notifyOnFinish: z
 		.boolean()
 		.optional()
@@ -399,6 +405,9 @@ async function create(
 		...(input.expires !== undefined ? { expires: input.expires } : {}),
 		...(input.deliverTo !== undefined ? { deliverTo: input.deliverTo } : {}),
 		...(input.notifyOnFinish !== undefined ? { notifyOnFinish: input.notifyOnFinish } : {}),
+		...(input.newConversationEachRun !== undefined
+			? { newConversationEachRun: input.newConversationEachRun }
+			: {}),
 		permissions,
 		...(input.budget ? { budget: input.budget } : {}),
 	}
@@ -537,6 +546,7 @@ const CHANGEABLE = [
 	'budget',
 	'kind',
 	'script',
+	'newConversationEachRun',
 ] as const
 
 async function update(
@@ -556,9 +566,12 @@ async function update(
 			'update cannot rename a job: name the job to change with job, and leave name out.',
 		)
 	}
-	const given = CHANGEABLE.filter((k) => input[k] !== undefined)
+	const changeable = CHANGEABLE.filter(
+		(k) => k !== 'newConversationEachRun' || host.conversationRuns,
+	)
+	const given = changeable.filter((k) => input[k] !== undefined)
 	if (given.length === 0) {
-		return refuse(`update needs at least one of ${CHANGEABLE.join(', ')} to change.`)
+		return refuse(`update needs at least one of ${changeable.join(', ')} to change.`)
 	}
 	if (input.kind === 'agent' && input.script !== undefined) {
 		return refuse(
@@ -605,6 +618,9 @@ async function update(
 		...(input.budget ? { budget: input.budget } : {}),
 		...(input.kind !== undefined ? { runKind: input.kind } : {}),
 		...(input.script !== undefined ? { script: input.script } : {}),
+		...(input.newConversationEachRun !== undefined
+			? { newConversationEachRun: input.newConversationEachRun }
+			: {}),
 	}
 	let proposal: ScheduleJobUpdateProposal
 	try {
@@ -848,7 +864,10 @@ export function buildScheduleTools(host: ScheduleToolHost): ToolDefinition[] {
 			name: SCHEDULE_TOOL_NAME,
 			description:
 				'Manage durable jobs that run later, including while Namzu is closed when its scheduler is installed. For repetition in this open conversation while the TUI is open, use session_loop (/loop); a loop is not a background service. Use schedule only when the user asks for durable scheduled work, or asks about the scheduled jobs they have. create, update, resume, delete and run ask the operator; pause does not. run starts a job once now without changing its schedule; it does not wait for the run, so read history later rather than claiming a result. history answers how a job has been going. A job needs name and explicit permissions; give when for one that runs by itself, and leave it out for one that runs only when asked. agent and script+agent need prompt; script and script+agent need script. For a pure script, use permissions {rules:{},unmatched:\'deny\'} without a preset unless you intend deny rules: read-only denies bash and blocks every script. A pure script has no prompt, model, agent budget, browser grant or run session; set script.timeoutMs to limit it. A pure script may opt into script.report:\'json-v1\': one JSON stdout line says quiet or changed with a summary and optional scheduler-owned nextState. For a project-free pure script set workspace:\'none\' and omit folder; its private scheduler workspace is not a sandbox, and its shell still has host authority. For project work, use the actual existing project folder; home, root and NAMZU_HOME are invalid. Do not create a visible folder merely to satisfy validation. The requesting conversation can receive important results separately from the run workspace. To change a job, update it with job and only the fields that change; do not delete and recreate it. A gate (a command the operator runs before every run to decide whether to wake the model) is the operator\'s alone: this tool cannot set or change one, and a job that has one keeps it. Leave tz, execution, budget and headed unset unless requested: defaults are the operator\'s. Scheduled runs cannot ask questions. note leaves a short piece of information from the user for the job\'s next run (at most 8 notes of 2 KiB; the run reads it as data, once unless sticky); use it only when the user asks to tell the job something, never to change what the job may do. Example, a weekday-morning agent job: {"action":"create","name":"daily-report","kind":"agent","when":"0 9 * * 1-5","prompt":"Summarise yesterday\'s changes","permissions":{"preset":"read-only","unmatched":"deny"}}.',
-			inputSchema,
+			// Only a host with a conversation a run can go on in offers that choice.
+			inputSchema: host.conversationRuns
+				? inputSchema
+				: (inputSchema.omit({ newConversationEachRun: true }) as unknown as typeof inputSchema),
 			category: 'custom',
 			permissions: [],
 			readOnly: (input) =>
@@ -866,13 +885,17 @@ export function buildScheduleTools(host: ScheduleToolHost): ToolDefinition[] {
 			// see `OPERATOR_CONFIRM_TIMEOUT_MS`.
 			timeoutMs: OPERATOR_CONFIRM_TIMEOUT_MS,
 			async execute(input, context: ToolContext) {
+				// A host that offers no choice of conversation is never handed one.
+				const asked = host.conversationRuns
+					? input
+					: { ...input, newConversationEachRun: undefined }
 				switch (input.action) {
 					case 'create':
-						return create(host, input, context.abortSignal)
+						return create(host, asked, context.abortSignal)
 					case 'list':
 						return list(host, input)
 					case 'update':
-						return update(host, input, context.abortSignal)
+						return update(host, asked, context.abortSignal)
 					case 'note':
 						return note(host, input)
 					case 'run':

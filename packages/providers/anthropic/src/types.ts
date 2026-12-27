@@ -15,6 +15,8 @@ export interface AnthropicConfig {
 	apiKey?: string
 	/** Default model. Can be overridden per-call. */
 	model?: string
+	/** Where the driver's warnings go. Without it they are dropped. */
+	logger?: import('@namzu/sdk').Logger
 	/** Override base URL (e.g. for AWS Bedrock Anthropic or Google Vertex endpoints — though use @namzu/bedrock for those). */
 	baseURL?: string
 	/** Vendor transport retries. Default 0: let the host own retry/backoff and observe throttles immediately. Set 2 for the previous vendor default. */

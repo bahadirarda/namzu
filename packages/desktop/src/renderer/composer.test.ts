@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { type ComponentProps, createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { expect, it, vi } from 'vitest'
+import { expect, it, onTestFinished, vi } from 'vitest'
 import { Composer } from './composer.js'
 
 // Materialize portal content for these rendering/admission assertions. Native tests
@@ -12,6 +12,19 @@ vi.mock('./ui/popover.js', async (importOriginal) => {
 		...actual,
 		PopoverPopup: ({ children, ...props }: ComponentProps<typeof actual.PopoverPopup>) =>
 			createElement('div', { 'aria-label': props['aria-label'] }, children),
+	}
+})
+
+// A tooltip's words are drawn only once it opens; a test that reads them turns this on.
+const { tips } = vi.hoisted(() => ({ tips: { drawn: false } }))
+vi.mock('./ui/tooltip.js', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('./ui/tooltip.js')>()
+	return {
+		...actual,
+		TooltipPopup: (props: ComponentProps<typeof actual.TooltipPopup>) =>
+			tips.drawn
+				? createElement('div', null, props.children)
+				: createElement(actual.TooltipPopup, props),
 	}
 })
 
@@ -906,4 +919,25 @@ it('takes /context itself before anything is counted, so it is never sent as a m
 	offered.length = 0
 	render({ connected: true, limits })
 	expect(offered.at(-1)).not.toContain('context')
+})
+
+it('names the send-and-stay chord on the send button of the start screen only', () => {
+	tips.drawn = true
+	onTestFinished(() => {
+		tips.drawn = false
+	})
+	const stay = 'Send and stay here'
+	const ready = { connected: true, draft: 'a task', onSendStay: () => {} }
+	expect(render(ready)).toContain(stay)
+	expect(render({ ...ready, onSendStay: undefined })).not.toContain(stay)
+	// Where Enter only adds a line, the send button names the sending chord and nothing else.
+	expect(render({ ...ready, enterBehavior: 'always' })).not.toContain(stay)
+})
+
+it('offers Stop while the conversation is summarised, by that name', () => {
+	const html = render({ connected: true, draft: '', stoppable: true, summarising: true })
+	expect(button(html, 'Stop summarising')).toContain('composer-stop')
+	// What is typed meanwhile cannot be sent, so it does not take Stop's place.
+	const typed = render({ connected: true, draft: 'next', stoppable: true, summarising: true })
+	expect(button(typed, 'Stop summarising')).toContain('composer-stop')
 })

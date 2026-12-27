@@ -306,3 +306,66 @@ describe('the choice for when Enter sends', () => {
 		expect(decideComposerKey(input({ ...chord, shiftKey: true })).action).toBe('steer')
 	})
 })
+
+describe('Cmd or Ctrl with Enter on an empty box', () => {
+	const ready = (overrides: Partial<ComposerKeyInput> = {}) =>
+		input({ sendNowReady: true, ...overrides })
+
+	it('sends the waiting message now', () => {
+		expect(decideComposerKey(ready({ ctrlKey: true })).action).toBe('send-now')
+		expect(decideComposerKey(ready({ metaKey: true, mac: true })).action).toBe('send-now')
+	})
+
+	it('keeps its own meaning with words or files in the box, or with nothing to send now', () => {
+		for (const other of [
+			{ value: 'words' },
+			{ hasDraft: true },
+			{ sendNowReady: false },
+			{ shiftKey: true },
+		])
+			expect(decideComposerKey(ready({ ctrlKey: true, ...other })).action).not.toBe('send-now')
+		expect(decideComposerKey(ready()).action).not.toBe('send-now')
+	})
+})
+
+describe('the start screen', () => {
+	const home = (overrides: Partial<ComposerKeyInput> = {}) =>
+		decideComposerKey(input({ canStay: true, value: 'a task', hasDraft: true, ...overrides }))
+			.action
+
+	it('sends and stays with the platform chord, and sends with Enter as before', () => {
+		expect(home({ mac: true, metaKey: true })).toBe('send-and-stay')
+		expect(home({ mac: false, ctrlKey: true })).toBe('send-and-stay')
+		expect(home({ mac: true })).toBe('send')
+		// The other platform's chord keeps what it did.
+		expect(home({ mac: true, ctrlKey: true })).toBe('send')
+	})
+
+	it('is the chord only where there is a conversation to stay away from', () => {
+		expect(home({ canStay: false, mac: true, metaKey: true })).toBe('send')
+		expect(home({ canHold: true, mac: true, metaKey: true })).toBe('queue')
+	})
+
+	it('asks for Alt and Shift too where Ctrl or Cmd with Enter is what sends', () => {
+		for (const enterBehavior of ['multiline', 'always'] as const) {
+			expect(home({ mac: true, metaKey: true, enterBehavior })).toBe('send')
+			expect(home({ mac: true, metaKey: true, altKey: true, shiftKey: true, enterBehavior })).toBe(
+				'send-and-stay',
+			)
+		}
+		const own = { 'send-message': 'Ctrl+Enter' }
+		expect(home({ ctrlKey: true, overrides: own })).toBe('send')
+		expect(home({ ctrlKey: true, altKey: true, shiftKey: true, overrides: own })).toBe(
+			'send-and-stay',
+		)
+	})
+
+	it('follows a queue key of the person’s own, and none when it was cleared', () => {
+		const overrides = { 'queue-message': 'Alt+Enter' }
+		expect(home({ altKey: true, overrides })).toBe('send-and-stay')
+		expect(home({ mac: true, metaKey: true, overrides })).not.toBe('send-and-stay')
+		expect(home({ mac: true, metaKey: true, overrides: { 'queue-message': '' } })).not.toBe(
+			'send-and-stay',
+		)
+	})
+})

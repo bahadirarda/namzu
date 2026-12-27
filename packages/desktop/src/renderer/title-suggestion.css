@@ -1,0 +1,18 @@
+.title-suggestion-field {
+	display: flex;
+	flex: 1;
+	align-items: center;
+	gap: 4px;
+	width: 100%;
+	min-width: 0;
+}
+.title-suggestion-key {
+	flex: none;
+	padding: 0 4px;
+	border: 1px solid var(--border);
+	border-radius: var(--control-radius);
+	color: var(--muted-foreground);
+	font-size: var(--text-interface);
+	font-weight: var(--weight-text);
+	line-height: 16px;
+}

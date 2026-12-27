@@ -413,6 +413,14 @@ export function buildJob(
 		if (!checked.ok) throw new JobRequestError(checked.reason)
 		return { path, canonical: checked.canonical }
 	})()
+	if (request.delivery?.kind === 'source-conversation' && request.delivery.continues) {
+		if (runKind === 'script')
+			throw new JobRequestError(
+				'a pure script job has no reply, so it cannot go on in a conversation',
+			)
+		if (request.workspace === 'none')
+			throw new JobRequestError('a job with no project folder cannot go on in a conversation')
+	}
 	if (request.delivery?.kind === 'session') {
 		if (request.workspace === 'none')
 			throw new JobRequestError('a job with no project folder has no session to hand results to')
@@ -857,8 +865,12 @@ export function previewLines(job: ScheduleJob, policy: CompiledJobPolicy, now: D
 				]
 			: []),
 		`Notify      ${job.notify.finished ? 'routine completion notices enabled (rate limited)' : 'no routine completed-run notice; failures still notify'}`,
-		...(job.delivery?.kind === 'source-conversation'
-			? ['Results     post back to the source conversation']
+		...(job.delivery?.kind === 'source-conversation' && job.delivery.continues !== false
+			? [
+					job.delivery.continues
+						? 'Conversation  each run is a new turn in the source conversation, with its history'
+						: 'Results     post back to the source conversation',
+				]
 			: []),
 		...(job.delivery?.kind === 'session'
 			? [

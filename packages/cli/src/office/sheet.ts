@@ -164,6 +164,9 @@ async function read(path: string) {
 function show(cell: SpreadsheetCell | undefined): string {
 	if (!cell) return ''
 	const value = cell.value === null ? '' : String(cell.value)
+	if (cell.notWorkedOut) {
+		return cell.formula === undefined ? '(not worked out)' : `=${cell.formula} (not worked out)`
+	}
 	if (cell.formula === undefined) return value
 	return `=${cell.formula} (${value}${cell.computed ? ', computed here' : ''})`
 }

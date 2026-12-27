@@ -32,6 +32,8 @@ export interface ScheduleLastRunAnswer {
 	status: string
 	endedAt: string
 	sessionId?: string
+	/** `sessionId` is the person's own conversation: the run was a turn there. */
+	inConversation?: true
 	refusedCalls?: number
 	failedCalls?: number
 	reason?: string
@@ -55,7 +57,15 @@ export interface ScheduleJobSummaryAnswer {
 	id: string
 	name: string
 	state: ScheduleStateCode
-	pausedBy?: 'operator' | 'auto-failure-streak' | 'auto-event-rate' | 'tool' | 'run'
+	pausedBy?:
+		| 'operator'
+		| 'auto-failure-streak'
+		| 'auto-event-rate'
+		| 'conversation-archived'
+		| 'tool'
+		| 'run'
+	/** The conversation each run is a turn in, when the task goes on in one. */
+	conversation?: string
 	schedule: string
 	tz: string
 	folder?: string
@@ -73,6 +83,8 @@ export interface ScheduleJobSummaryAnswer {
 	activeRun?: {
 		status: 'running' | 'awaiting-approval'
 		sessionId?: string
+		/** `sessionId` is the person's own conversation: the run is a turn there. */
+		inConversation?: true
 		handoff?: string
 		/** For a waiting run: when this wait began, which tells one wait of a run from its next. */
 		since?: string
@@ -105,6 +117,8 @@ export interface ScheduleJobsAnswer {
 }
 
 export interface ScheduleJobDetailAnswer extends ScheduleJobSummaryAnswer {
+	/** Where its runs happen, for a task made in a conversation that can choose. */
+	runsIn?: 'same' | 'new'
 	createdAt: string
 	updatedAt: string
 	createdBy: 'cli' | 'tui' | 'tool'
@@ -177,6 +191,8 @@ export type ScheduleHistoryEntryAnswer =
 			startedAt: string
 			endedAt?: string
 			sessionId?: string
+			/** `sessionId` is the person's own conversation: the run was a turn there. */
+			inConversation?: true
 			reason?: string
 			summary?: string
 			totalTokens?: number
@@ -361,7 +377,14 @@ const STATE_CODES: readonly ScheduleStateCode[] = [
 	'completed',
 	'expired',
 ]
-const PAUSED_BY = ['operator', 'auto-failure-streak', 'auto-event-rate', 'tool', 'run'] as const
+const PAUSED_BY = [
+	'operator',
+	'auto-failure-streak',
+	'auto-event-rate',
+	'conversation-archived',
+	'tool',
+	'run',
+] as const
 const SHELLS = ['bash', 'sh'] as const
 /** A script job may also record PowerShell, on native Windows. */
 const SCRIPT_SHELLS = ['bash', 'sh', 'powershell'] as const
@@ -383,6 +406,7 @@ function readLastRun(value: unknown): ScheduleLastRunAnswer | undefined {
 		status,
 		endedAt,
 		...(sessionId ? { sessionId } : {}),
+		...(r.inConversation === true ? { inConversation: true as const } : {}),
 		...(refused ? { refusedCalls: refused } : {}),
 		...(failed ? { failedCalls: failed } : {}),
 		...(reason ? { reason } : {}),
@@ -409,6 +433,7 @@ function readSummary(value: unknown): ScheduleJobSummaryAnswer | undefined {
 			? active.status
 			: undefined
 	const activeSession = sessionIdText(active?.sessionId)
+	const conversation = sessionIdText(r.conversation)
 	const handoff = text(active?.handoff, 300)
 	const since = isoTime(active?.since)
 	const notify = record(r.notify)
@@ -440,6 +465,7 @@ function readSummary(value: unknown): ScheduleJobSummaryAnswer | undefined {
 		...(r.form === true ? { form: true as const } : {}),
 		...(r.runsByHand === true ? { runsByHand: true as const } : {}),
 		...(r.manual === true ? { manual: true as const } : {}),
+		...(conversation ? { conversation } : {}),
 		...(notify
 			? {
 					notify: {
@@ -457,6 +483,7 @@ function readSummary(value: unknown): ScheduleJobSummaryAnswer | undefined {
 					activeRun: {
 						status: activeStatus,
 						...(activeSession ? { sessionId: activeSession } : {}),
+						...(active?.inConversation === true ? { inConversation: true as const } : {}),
 						...(handoff ? { handoff } : {}),
 						...(since ? { since } : {}),
 						...(active?.answered === true ? { answered: true as const } : {}),
@@ -627,6 +654,7 @@ export function readScheduleJob(value: unknown): ScheduleJobAnswer | undefined {
 			updatedAt,
 			createdBy: createdBy ?? 'cli',
 			...(made ? { made } : {}),
+			...(j.runsIn === 'same' || j.runsIn === 'new' ? { runsIn: j.runsIn } : {}),
 			prompt,
 			...(j.promptTruncated === true ? { promptTruncated: true as const } : {}),
 			...(script && scriptBody !== undefined && scriptShell
@@ -708,6 +736,7 @@ function readEntry(value: unknown): ScheduleHistoryEntryAnswer | undefined {
 			startedAt,
 			...(endedAt ? { endedAt } : {}),
 			...(sessionId ? { sessionId } : {}),
+			...(e.inConversation === true ? { inConversation: true as const } : {}),
 			...(reason ? { reason } : {}),
 			...(summary ? { summary } : {}),
 			...(tokens !== undefined ? { totalTokens: tokens } : {}),
@@ -1101,6 +1130,8 @@ export interface ScheduleEditChanges {
 	notifyFinished?: boolean
 	/** Takes the end date off. */
 	noEndDate?: true
+	/** Each run a new conversation, or a turn in the one the task was made in. */
+	newConversationEachRun?: boolean
 }
 
 export type ScheduleEditSource =
@@ -1125,7 +1156,8 @@ export function isScheduleEditSource(value: unknown): value is ScheduleEditSourc
 	if (!changes || Object.keys(changes).length === 0) return false
 	return Object.entries(changes).every(([key, item]) => {
 		if (key === 'access') return (SCHEDULE_CREATE_ACCESS as readonly unknown[]).includes(item)
-		if (key === 'notifyFinished') return typeof item === 'boolean'
+		if (key === 'notifyFinished' || key === 'newConversationEachRun')
+			return typeof item === 'boolean'
 		if (key === 'noEndDate') return item === true
 		const max = EDIT_TEXT[key]
 		return max !== undefined && typeof item === 'string' && item.length <= max

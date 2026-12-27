@@ -13,6 +13,8 @@ import * as sdk from '@namzu/sdk'
 import { createRuntimeContextMessage, createUserMessage } from '@namzu/sdk'
 import { describe, expect, it } from 'vitest'
 
+import { COMPUTER_BAR_PROMPT } from '../../integrations/computer-use/operator.js'
+import { liveVoiceInstructions } from '../../integrations/computer-use/screen-voice.js'
 import { CONVERSATION_EVIDENCE_GUIDANCE } from '../../integrations/sessions/conversation-search.js'
 import { subagentParentFixture } from '../../integrations/subagents/__fixtures__/parent.js'
 import {
@@ -37,7 +39,7 @@ import {
 import { type EnvironmentFacts, composeEnvironmentPrompt } from '../environment.js'
 import { composeFilePlacementGuidance } from '../file-placement.js'
 import { AGENT_LAUNCH_TOOL, FOREGROUND_BASH_DESCRIPTION, NAMZU_IDENTITY } from '../identity.js'
-import { replyRules } from '../system-prompt.js'
+import { composeSessionSystemPrompt, replyRules, sessionPromptInput } from '../system-prompt.js'
 
 /** Every builtin tool the SDK ships, by the name the model calls it. */
 function sdkToolNames(): Set<string> {
@@ -126,6 +128,9 @@ function environments(): readonly string[] {
 const MAIN_CEILING = 17_650
 
 const join = (parts: readonly string[]): string => parts.join('\n\n')
+
+/** The rule that what was opened for the work is closed afterwards, by its first words. */
+const PUT_AWAY = /Close what you opened only for your own work/g
 
 function assembled(): ReadonlyArray<readonly [string, string]> {
 	const common = [
@@ -299,6 +304,39 @@ describe('the assembled prompts', () => {
 		expect(SUBAGENT_PROMPT).toContain('focused sub-agent')
 	})
 
+	it('says once to close what was opened for the work, to every session and sub-agent', () => {
+		const sessions = [undefined, 'Namzu Desktop'].flatMap((hostName) =>
+			[false, true].map((desktopChat) =>
+				composeSessionSystemPrompt(
+					sessionPromptInput(
+						{
+							hostName,
+							environment: composeEnvironmentPrompt({ ...FACTS, desktopChat }),
+							anyToolDeferred: true,
+						},
+						{},
+					),
+				),
+			),
+		)
+		const prompts = [...sessions, SUBAGENT_PROMPT, EXPLORE_PROMPT, PLAN_PROMPT]
+		for (const prompt of prompts) expect(prompt?.match(PUT_AWAY) ?? []).toHaveLength(1)
+	})
+
+	it('leaves that rule out of the control bar and live voice, where an app is the request', () => {
+		const controlBar = composeSessionSystemPrompt(
+			sessionPromptInput({ systemOverride: COMPUTER_BAR_PROMPT, anyToolDeferred: false }, {}),
+		)
+		expect(controlBar).toBe(COMPUTER_BAR_PROMPT)
+		for (const text of [
+			controlBar,
+			liveVoiceInstructions(false, false),
+			liveVoiceInstructions(true, true, true),
+		]) {
+			expect(text?.match(PUT_AWAY) ?? []).toHaveLength(0)
+		}
+	})
+
 	it('keeps the system prompts short', () => {
 		// A lean main prompt is part of how many requests a task costs. The pieces a
 		// default interactive session sends before the environment block (identity,
@@ -321,7 +359,8 @@ describe('the assembled prompts', () => {
 			if (name.startsWith('explore') || name.startsWith('planner'))
 				// 10,900: what to do when nobody can answer is said to a read-only agent too (about 600).
 				// 9,900: the data-not-instructions rule, the least destructive route and the `gh` line reach a read-only agent too (about 350 characters); 10,300: the three git habits reach it as well (about 610).
-				expect(text.length, name).toBeLessThan(10_900)
+				// 11,350: the rule to close what was opened only for the work reaches it as well (about 430).
+				expect(text.length, name).toBeLessThan(11_350)
 		}
 	})
 

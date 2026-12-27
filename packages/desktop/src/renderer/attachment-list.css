@@ -121,43 +121,22 @@
 	height: 18px;
 	animation: attachment-spin 1s linear infinite;
 }
-/* The composer's row: large square thumbnails and compact chips side by side, scrolling sideways. */
-.attachment-tray {
-	position: relative;
-	min-width: 0;
-}
-.attachment-tray-row {
-	flex-wrap: nowrap;
+/* The composer's strip: square pictures and compact file chips, wrapping in the order added. */
+.attachment-strip {
 	align-items: flex-start;
-	gap: 8px;
-	overflow-x: auto;
-	overflow-y: hidden;
-	padding-bottom: 4px;
+	/* Many files scroll inside the strip, so the box never outgrows its pane. The room above and at
+	   the end is for a picture's remove button; only the top is taken back from the margin, since a
+	   strip wider than its box would scroll the box sideways. */
+	max-height: max(8.5rem, min(19rem, calc(var(--pane-height, 100vh) * 0.4)));
+	overflow-y: auto;
+	margin: -5px 0 0;
+	padding: 9px 9px 10px 4px;
 }
-.attachment-tray-row > .attachment-item {
-	flex: none;
-}
-.attachment-tray[data-fade-end] .attachment-tray-row {
-	-webkit-mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent);
-	mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent);
-}
-.attachment-tray[data-fade-start] .attachment-tray-row {
-	-webkit-mask-image: linear-gradient(to left, #000 calc(100% - 40px), transparent);
-	mask-image: linear-gradient(to left, #000 calc(100% - 40px), transparent);
-}
-.attachment-tray[data-fade-start][data-fade-end] .attachment-tray-row {
-	-webkit-mask-image: linear-gradient(
-		to right,
-		transparent,
-		#000 40px,
-		#000 calc(100% - 40px),
-		transparent
-	);
-	mask-image: linear-gradient(to right, transparent, #000 40px, #000 calc(100% - 40px), transparent);
+.attachment-strip > .attachment-item:not(.attachment-tile) {
+	min-height: 64px;
 }
 .attachment-tile {
 	padding: 0;
-	overflow: hidden;
 	border-radius: var(--radius-card);
 }
 .attachment-tile .attachment-name {
@@ -167,10 +146,10 @@
 	display: grid;
 	place-items: center;
 	flex: none;
-	/* 116 inside a 1px border makes the 118px tile. */
-	width: 116px;
-	height: 116px;
-	border-radius: 0;
+	/* 118 inside a 1px border makes the 120px tile. */
+	width: 118px;
+	height: 118px;
+	border-radius: var(--radius-card-inner);
 	background: var(--accent);
 	color: var(--muted-foreground);
 }
@@ -179,18 +158,28 @@
 	height: 100%;
 	object-fit: cover;
 }
+/* A round 20px button on the tile's top corner, over the edge. */
 .attachment-tile .attachment-remove {
 	position: absolute;
-	top: 6px;
-	right: 6px;
+	top: -9px;
+	right: -9px;
+	width: 20px;
+	height: 20px;
 	opacity: 0;
+	border: 1px solid var(--border);
 	border-radius: var(--radius-pill);
-	background: color-mix(in srgb, var(--background) 85%, transparent);
+	background: var(--background);
 	transition: opacity 120ms ease;
 }
 .attachment-tile:hover .attachment-remove,
 .attachment-tile:focus-within .attachment-remove {
 	opacity: 1;
+}
+/* A finger has no hover. */
+@media (pointer: coarse) {
+	.attachment-tile .attachment-remove {
+		opacity: 1;
+	}
 }
 @keyframes attachment-spin {
 	to {

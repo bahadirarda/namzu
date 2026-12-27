@@ -174,3 +174,48 @@ describe('notices kept for a window that was still opening', () => {
 		expect(kept.take(110_000)).toEqual([])
 	})
 })
+
+describe('runs that are turns in the person’s own conversation', () => {
+	it('are news to read there, and do not make the conversation a run’s', async () => {
+		const ran: [string[], true | undefined][] = []
+		let saved: ScheduledNoticeMemory | undefined = { mark: T0, seen: [], stopped: [] }
+		const watcher = new ScheduledRunNotices({
+			jobs: async () => [],
+			load: () => saved,
+			save: (value) => {
+				saved = value
+			},
+			now: () => T0,
+			deliver: () => {},
+			ran: (ids, own) => ran.push([ids, own]),
+		})
+		watcher.observe([
+			job({
+				lastRun: {
+					runId: 'r1',
+					status: 'completed',
+					endedAt: at(5),
+					sessionId: 'mine',
+					inConversation: true,
+				},
+			}),
+			job({
+				id: '0190a000-0000-7000-8000-000000000002',
+				activeRun: {
+					status: 'awaiting-approval',
+					sessionId: 'also-mine',
+					inConversation: true,
+					since: at(6),
+				},
+			}),
+			job({
+				id: '0190a000-0000-7000-8000-000000000003',
+				lastRun: { runId: 'r2', status: 'completed', endedAt: at(7), sessionId: 'its-own' },
+			}),
+		])
+		expect(ran).toEqual([
+			[['its-own'], undefined],
+			[['mine', 'also-mine'], true],
+		])
+	})
+})

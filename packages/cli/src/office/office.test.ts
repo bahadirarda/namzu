@@ -136,6 +136,16 @@ describe('a spreadsheet', () => {
 		expect(cached).toContain('1\t=SUM(Veri!B2:B4) (60)')
 	})
 
+	it('says which formula it could not work out, and holds nothing against the file', async () => {
+		const path = join(dir, 'subtotal.xlsx')
+		writeFileSync(
+			path,
+			await buildSheet({ sheets: [{ name: 'A', rows: [[2], ['=SUBTOTAL(9,A1)']] }] }),
+		)
+		expect(await readSheet(path)).toContain('2\t=SUBTOTAL(9,A1) (not worked out)')
+		expect(await checkSheet(path)).toMatch(/^ok: /)
+	})
+
 	it('says plainly when the file cannot be read', async () => {
 		const path = join(dir, 'broken.xlsx')
 		writeFileSync(path, 'not a workbook')

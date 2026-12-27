@@ -83,6 +83,7 @@ const EXPECTED: Record<string, string> = {
 	'--box-line': '22px',
 	'--box-send': '28px',
 	'--box-send-radius': '8px',
+	'--box-glyph': '20px',
 	'--box-stop-square': '12px',
 	'--box-stop-radius': '2px',
 	'--notice-height': '48px',

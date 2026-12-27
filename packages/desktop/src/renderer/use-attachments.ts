@@ -17,13 +17,17 @@ export interface FoundFiles {
  */
 const changed = new Set<(target: string, by: object) => void>()
 
+/** Files that were not taken, each with its reason in words for the person. */
+export class FilesRefused extends Error {}
+
 const NOT_CHANGED = 'The files in your message weren’t changed. Open the conversation again.'
 
 /** Draft ownership is captured before a chooser or file read yields. */
 export function useAttachments(
 	owner: string,
 	connected: boolean,
-	onError: (error: unknown) => void,
+	/** `owner` is the draft whose files the failure is about. */
+	onError: (error: unknown, owner: string) => void,
 	api: DesktopApi = window.namzu,
 ) {
 	const report = useRef(onError)
@@ -152,7 +156,7 @@ export function useAttachments(
 					// With a list on screen, a failed second look takes nothing from it.
 					scope.values[owner] === undefined
 				)
-					report.current(error)
+					report.current(error, owner)
 			})
 		return () => {
 			active = false
@@ -166,7 +170,7 @@ export function useAttachments(
 		const { uploads, notes } = prepared
 		const before = scope.values[target] ?? []
 		if (!uploads.length) {
-			if (notes.length) report.current(new Error(notes.join(' ')))
+			if (notes.length) report.current(new FilesRefused(notes.join(' ')), target)
 			return api.attachments(target)
 		}
 		let files: AttachmentView[]
@@ -180,7 +184,7 @@ export function useAttachments(
 		const known = new Set(before.map((file) => file.id))
 		if (files.filter((file) => !known.has(file.id)).length < uploads.length)
 			notes.push('Some files weren’t added because this message is full.')
-		if (notes.length) report.current(new Error(notes.join(' ')))
+		if (notes.length) report.current(new FilesRefused(notes.join(' ')), target)
 		return files
 	}
 	const change = async (target: string, operation: () => Promise<AttachmentView[]>) => {

@@ -32,6 +32,7 @@ afterEach(() => {
 const config = () => join(root, 'state', 'config.yaml')
 
 async function open(saved: { autoCompact?: boolean } = {}) {
+	const summaries: (AbortSignal | undefined)[] = []
 	let emit: (event: SessionEvent) => void = () => {}
 	const send: AgentSession['send'] = async function* () {
 		emit({
@@ -88,7 +89,10 @@ async function open(saved: { autoCompact?: boolean } = {}) {
 				instructionFiles: [],
 				mcpStatus: () => ({ connected: [], failed: [] }),
 				autoCompactReading,
-				compact: async () => ({ messages: [{ role: 'user', content: 'the summary' }] }),
+				compact: async (...given: Parameters<AgentSession['compact']>) => {
+					summaries.push(given[3])
+					return { messages: [{ role: 'user', content: 'the summary' }] }
+				},
 			}
 		},
 	} as unknown as AcpRuntimeDependencies
@@ -130,7 +134,7 @@ async function open(saved: { autoCompact?: boolean } = {}) {
 	const report = () => runtime.contextUsage?.('session-size', 'summary')
 	const set = (model: string, value: 'auto' | number, provider = 'mock') =>
 		runtime.setAutoCompact?.('session-size', provider, model, value)
-	return { runtime, report, set, notices, observed, told, windows }
+	return { runtime, report, set, notices, observed, told, windows, summaries }
 }
 
 it('offers the sizes and measures against the picked one from then on', async () => {
@@ -227,4 +231,16 @@ it('says the smaller size after a summary made by hand, before it answers', asyn
 	expect(said.contextMeasuredBy).toBe('estimate')
 	expect(said.contextTokens).toBeLessThan(101_000)
 	expect((await report())?.totalTokens).toBe(said.contextTokens)
+})
+
+it('gives a summary made by hand the request’s own stop signal', async () => {
+	const { runtime, summaries } = await open()
+	const stop = new AbortController()
+	await runtime.compactConversation?.({
+		sessionId: 'session-size',
+		cwd,
+		signal: stop.signal,
+		history: [{ role: 'user', content: 'word' }],
+	} as unknown as Parameters<NonNullable<typeof runtime.compactConversation>>[0])
+	expect(summaries).toEqual([stop.signal])
 })

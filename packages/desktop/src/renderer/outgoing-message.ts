@@ -46,6 +46,24 @@ export interface OutgoingMessage {
 	again?: { box: boolean }
 	/** It asked for a worktree, so only a send that asks again may carry it. */
 	worktree?: true
+	/** Sent from the start screen by a person who stays there. */
+	away?: true
+}
+
+/** Not drawn on the start screen it left: its conversation shows it once there is one. */
+export function leftBehind(message: Pick<OutgoingMessage, 'away' | 'owner' | 'state'>): boolean {
+	return (
+		message.away === true && message.state === 'sending' && message.owner.startsWith('project:')
+	)
+}
+
+/**
+ * Whether a message not sent goes back into a box that holds something newer, ahead of it. Only one
+ * that asked for a worktree does, as it cannot wait anywhere else; and not where the person stayed on
+ * the start screen, whose box is by then the next task's.
+ */
+export function rejoinsNewerWords(message: Pick<OutgoingMessage, 'away' | 'worktree'>): boolean {
+	return message.worktree === true && message.away !== true
 }
 
 /**
@@ -228,6 +246,7 @@ export function withSent(
 	for (const item of thread.queuedItems) view = withoutUnsent(view, undefined, `live:${item.id}`)
 	for (const item of outgoing) {
 		if (item.owner !== owner || item.state !== 'sending' || delivered(item, thread)) continue
+		if (leftBehind(item)) continue
 		const named = `live:${item.id}`
 		const index = view.messages.findIndex((message) => message.messageId === named)
 		if (index >= 0) {
@@ -292,6 +311,7 @@ export function withOutgoing(
 		.filter(
 			(item) =>
 				item.owner === owner &&
+				!leftBehind(item) &&
 				!arrived(item, thread) &&
 				(item.state !== 'sending' || thread.running),
 		)

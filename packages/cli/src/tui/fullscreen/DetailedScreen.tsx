@@ -25,6 +25,7 @@ type Passed = Pick<
 	| 'wheelAccel'
 	| 'noteMs'
 	| 'clock'
+	| 'pictures'
 >
 
 export interface DetailedScreenProps extends Passed {

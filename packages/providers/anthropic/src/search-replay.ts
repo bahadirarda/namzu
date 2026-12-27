@@ -36,7 +36,8 @@ export function restoreSearch(msg: Assistant, route: ProviderRoute): Block[] | u
 		!Array.isArray(state.blocks) ||
 		state.blocks.some((b) => !b || typeof b !== 'object') ||
 		state.digest !== digest(state.blocks) ||
-		state.text !== msg.content
+		// A reply that wrote no text is recorded as '' here and as null in the history.
+		state.text !== (msg.content ?? '')
 	)
 		return
 	const calls = state.blocks.filter((b) => b.type === 'tool_use')
@@ -68,13 +69,180 @@ export function restoreSearch(msg: Assistant, route: ProviderRoute): Block[] | u
 			return (
 				b.type !== r.type ||
 				(b.type === 'thinking'
-					? b.thinking !== r.text || b.signature !== r.signature
+					? // The history holds no text for thinking whose text the service left out.
+						b.thinking !== (r.text ?? '') || b.signature !== r.signature
 					: b.data !== r.encrypted)
 			)
 		})
 	)
 		return
-	return structuredClone(state.blocks)
+	const restored = structuredClone(state.blocks)
+	// Thinking whose text the service left out is not sent back, with or without a search.
+	return restored.some((b) => b.type === 'thinking' && !b.thinking)
+		? restored.filter((b) => b.type !== 'thinking' && b.type !== 'redacted_thinking')
+		: restored
+}
+
+/** A message as it goes on the wire, read only as far as pairing searches needs. */
+interface Wire {
+	role: 'user' | 'assistant'
+	content: unknown
+}
+
+const listOf = (message: Wire): Block[] =>
+	Array.isArray(message.content) ? (message.content as Block[]) : []
+
+const resultsOf = (message: Wire): Block[] =>
+	message.role === 'user' ? listOf(message).filter((b) => b.type === 'tool_result') : []
+
+const resultIds = (blocks: Block[]) =>
+	new Set(blocks.filter((b) => b.type === 'web_search_tool_result').map((b) => b.tool_use_id))
+
+/** A result of tool references takes nothing else beside them. */
+const takesText = (result: Block) =>
+	!Array.isArray(result.content) ||
+	!(result.content as Block[]).some((b) => b.type === 'tool_reference')
+
+function withText(result: Block, text: string): Block {
+	const content = result.content
+	return {
+		...result,
+		content: Array.isArray(content)
+			? [...content, { type: 'text', text }]
+			: content
+				? `${String(content)}\n\n${text}`
+				: text,
+	}
+}
+
+/**
+ * A reply without one of its search results: the citations that point into it go
+ * with it.
+ */
+function withoutResults(blocks: Block[], gone: Block[]): Block[] {
+	const urls = new Set(
+		gone.flatMap((b) =>
+			Array.isArray(b.content) ? (b.content as Block[]).map((hit) => hit.url) : [],
+		),
+	)
+	return blocks
+		.filter((b) => !gone.includes(b))
+		.map((b) => {
+			if (!Array.isArray(b.citations)) return b
+			const { citations, ...rest } = b
+			const kept = (citations as Block[]).filter((c) => !urls.has(c.url))
+			return kept.length > 0 ? { ...rest, citations: kept } : rest
+		})
+}
+
+/**
+ * Keep each server search and its result together in one request.
+ *
+ * A search asked for beside a client tool call is not run in that reply. It goes
+ * back unanswered, followed by a user message that holds the tool results and
+ * nothing else, and the next reply opens with its result. So what of ours would
+ * follow those tool results (`notes`) goes into the last of them; where the
+ * message that follows is not ours to move, or the request cannot run the search
+ * and no later reply holds its result, the unanswered call is left out. A result
+ * whose call is not in the request is left out too.
+ *
+ * @param notes our own text per message: a runtime note's content, or what a
+ * results message says beside its results.
+ * @param volatile the messages this request alone carries; a message that takes
+ * in text from one of them is added.
+ */
+export function pairServerSearches<M extends Wire>(
+	messages: M[],
+	notes: ReadonlyMap<M, string>,
+	volatile: Set<M>,
+	canSearch: boolean,
+): M[] {
+	const out = [...messages]
+	const asked = new Set<unknown>()
+	for (let i = 0; i < out.length; i++) {
+		const message = out[i] as M
+		if (message.role !== 'assistant') continue
+		let blocks = listOf(message)
+		if (!blocks.some((b) => b.type === 'server_tool_use' || b.type === 'web_search_tool_result'))
+			continue
+		const orphans: Block[] = []
+		const here = new Set<unknown>()
+		for (const block of blocks) {
+			if (block.type === 'server_tool_use') here.add(block.id)
+			else if (
+				block.type === 'web_search_tool_result' &&
+				!here.has(block.tool_use_id) &&
+				!asked.has(block.tool_use_id)
+			)
+				orphans.push(block)
+		}
+		if (orphans.length > 0) blocks = withoutResults(blocks, orphans)
+
+		const answered = resultIds(blocks)
+		const open = blocks.filter((b) => b.type === 'server_tool_use' && !answered.has(b.id))
+		let dropped: Block[] = []
+		if (open.length > 0) {
+			let end = i + 1
+			while (end < out.length && out[end]?.role !== 'assistant') end++
+			const between = out.slice(i + 1, end)
+			const next = out[end]
+			const results = between.flatMap(resultsOf)
+			const ours = between.every((m) => resultsOf(m).length > 0 || notes.has(m))
+			const later = next ? resultIds(listOf(next)) : undefined
+			const runs = open.filter(
+				(call) => results.length > 0 && ours && (later ? later.has(call.id) : canSearch),
+			)
+			const text = between
+				.map((m) => notes.get(m))
+				.filter(Boolean)
+				.join('\n\n')
+			let carrier = results.length - 1
+			while (carrier >= 0 && !takesText(results[carrier] as Block)) carrier--
+			const sendable = runs.length > 0 && (!text || carrier >= 0)
+			dropped = open.filter((call) => !sendable || !runs.includes(call))
+			if (sendable) {
+				if (text) results[carrier] = withText(results[carrier] as Block, text)
+				const merged = { role: 'user', content: results } as M
+				if (between.some((m) => volatile.has(m))) volatile.add(merged)
+				out.splice(i + 1, between.length, merged)
+			}
+		}
+		if (dropped.length > 0) {
+			// Thinking after a block that is left out was signed over it.
+			const from = Math.min(...dropped.map((call) => blocks.indexOf(call)))
+			blocks = blocks.filter(
+				(b, at) =>
+					!dropped.includes(b) &&
+					!(at > from && (b.type === 'thinking' || b.type === 'redacted_thinking')),
+			)
+		}
+		for (const block of blocks) if (block.type === 'server_tool_use') asked.add(block.id)
+		if (blocks.length === 0) {
+			out.splice(i, 1)
+			i--
+		} else out[i] = { ...message, content: blocks }
+	}
+	return out
+}
+
+/** Whether a request carries a search call that still waits to be run. */
+export function carriesWaitingSearch(messages: readonly unknown[]): boolean {
+	const blocks = (messages as Wire[]).flatMap(listOf)
+	const answered = resultIds(blocks)
+	return blocks.some((b) => b.type === 'server_tool_use' && !answered.has(b.id))
+}
+
+/** The searches a request carries without their result, by id, with what each asked for. */
+export function unansweredSearches(messages: readonly unknown[]): Map<string, string> {
+	const blocks = (messages as Wire[]).flatMap(listOf)
+	const answered = resultIds(blocks)
+	const open = new Map<string, string>()
+	for (const block of blocks) {
+		if (block.type !== 'server_tool_use' || answered.has(block.id)) continue
+		const query = (block.input as { query?: unknown } | undefined)?.query
+		if (typeof query === 'string' && query.trim()) open.set(String(block.id), query.trim())
+	}
+	return open
 }
 
 /**

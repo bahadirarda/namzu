@@ -27,6 +27,8 @@ export interface DesktopScheduleToolDeps {
 	readonly model: ScheduleUi['model']
 	readonly config: () => Pick<NamzuCliConfig, 'limits'>
 	readonly sourceConversation: NonNullable<ScheduleUi['sourceConversation']>
+	/** This conversation, for a task whose runs are turns in it. */
+	readonly ownConversation?: ScheduleUi['ownConversation']
 }
 
 /** The host: what the tool calls, with the app's card as its only confirmation. */
@@ -40,6 +42,8 @@ export function desktopScheduleToolHost(deps: DesktopScheduleToolDeps): Schedule
 		sessionId: () => deps.sessionId,
 		surface: 'desktop',
 		sourceConversation: deps.sourceConversation,
+		conversationRuns: true,
+		...(deps.ownConversation ? { ownConversation: deps.ownConversation } : {}),
 		// The card carries the outcome; there is no transcript line to write to.
 		say: () => {},
 		ask: deps.relay.hostQuestion(deps.sessionId),

@@ -483,6 +483,8 @@ export class IterationOrchestrator {
 	private refusalRetryUsed = false
 	/** The request has already been re-run once without its withheld recorded entries. */
 	private refusalWithholdUsed = false
+	/** The step each still running provider-run call began in. */
+	private readonly runningHostedCalls = new Map<string, number>()
 	/**
 	 * `turn_end` (and, for a child, `subagent_stop`) fired when the model
 	 * finished and no hook asked for more. `finalizeTurn` then does not fire
@@ -600,6 +602,23 @@ export class IterationOrchestrator {
 	private initialDurableDelivered = false
 	private resumedToolResults: readonly ToolCallOutcome[] = []
 	private toolStructuredCounterHydrated = false
+
+	/**
+	 * A call the provider runs itself can end one step after it began: a search
+	 * asked for beside another call runs with the next request. Its end is
+	 * reported under the step that began it, so it stays one call.
+	 */
+	private readonly emitReplyEvent: IterationContext['emitEvent'] = async (event) => {
+		if (event.type !== 'hosted_tool') return this.ctx.emitEvent(event)
+		const { id, status } = event.tool
+		if (status === 'running') {
+			this.runningHostedCalls.set(id, event.iteration)
+			return this.ctx.emitEvent(event)
+		}
+		const iteration = this.runningHostedCalls.get(id) ?? event.iteration
+		this.runningHostedCalls.delete(id)
+		return this.ctx.emitEvent({ ...event, iteration })
+	}
 
 	constructor(ctx: IterationContext) {
 		this.ctx = {
@@ -1543,7 +1562,7 @@ export class IterationOrchestrator {
 							// also races it). Inert when never aborted.
 							signal: this.ctx.abortController.signal,
 						},
-						this.ctx.emitEvent,
+						this.emitReplyEvent,
 						this.ctx.drainPending,
 						recorder.turnId,
 						iterationNum,

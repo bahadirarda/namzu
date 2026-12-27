@@ -1,7 +1,8 @@
-import { type ReactNode, useEffect, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 import { useHighlightedCode } from './chat-code.js'
 import { CopyButton } from './copy-button.js'
 import { MarkdownContent, MessageLink } from './message.js'
+import { ScrollBox } from './scroll-box.js'
 import { humanBytes, looksBinaryText, plainTerminalText } from './tool-output.js'
 import type { ConnectorDetail, ToolTranscriptState } from './tool-transcript-presentation.js'
 import { emptyOutput } from './tool-view.js'
@@ -166,57 +167,6 @@ export function looksLikeMarkdown(text: string): boolean {
 /** Lines laid out in columns, which only a fixed-width face keeps straight. */
 function looksAligned(text: string): boolean {
 	return text.split('\n').filter((line) => /\S(?: {2,}|\t)\S/.test(line)).length >= 2
-}
-
-/** A box that scrolls on its own, reached by keyboard, fading where there is more to see. */
-function ScrollBox({
-	label,
-	className,
-	content,
-	children,
-}: {
-	label: string
-	className: string
-	/** Changes when what is inside does, so the edges are read again. */
-	content: unknown
-	children: ReactNode
-}) {
-	const ref = useRef<HTMLDivElement>(null)
-	const [edges, setEdges] = useState({ above: false, below: false })
-	// biome-ignore lint/correctness/useExhaustiveDependencies: new content has new edges.
-	useEffect(() => {
-		const node = ref.current
-		if (!node) return
-		const read = () => {
-			const above = node.scrollTop > 1
-			const below = node.scrollTop + node.clientHeight < node.scrollHeight - 1
-			setEdges((was) => (was.above === above && was.below === below ? was : { above, below }))
-		}
-		read()
-		node.addEventListener('scroll', read, { passive: true })
-		const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(read)
-		observer?.observe(node)
-		if (node.firstElementChild) observer?.observe(node.firstElementChild)
-		return () => {
-			node.removeEventListener('scroll', read)
-			observer?.disconnect()
-		}
-	}, [content])
-	return (
-		<div
-			ref={ref}
-			className={className}
-			// biome-ignore lint/a11y/useSemanticElements: a scroll box, not a form's fields.
-			role="group"
-			// biome-ignore lint/a11y/noNoninteractiveTabindex: a long value is scrolled by keyboard.
-			tabIndex={0}
-			aria-label={label}
-			data-more-above={edges.above || undefined}
-			data-more-below={edges.below || undefined}
-		>
-			{children}
-		</div>
-	)
 }
 
 /** An answer as what it is written as; how a call failed is shown as the words it came in. */

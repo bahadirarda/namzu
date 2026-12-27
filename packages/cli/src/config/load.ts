@@ -3835,6 +3835,7 @@ const CONFIG_READERS: ConfigReaders = {
 			'terminalTitleItems',
 			'recap',
 			'spinnerTips',
+			'emojiCompletion',
 			'showTurnDuration',
 			'respondToShellCommands',
 			'syntaxHighlight',
@@ -3868,6 +3869,7 @@ const CONFIG_READERS: ConfigReaders = {
 			terminalTitleItems?: unknown
 			recap?: unknown
 			spinnerTips?: unknown
+			emojiCompletion?: unknown
 			showTurnDuration?: unknown
 			respondToShellCommands?: unknown
 			syntaxHighlight?: unknown
@@ -3888,6 +3890,8 @@ const CONFIG_READERS: ConfigReaders = {
 			return invalidConfigValue(context, ['sound'], 'must be true or false')
 		if (raw.spinnerTips !== undefined && typeof raw.spinnerTips !== 'boolean')
 			return invalidConfigValue(context, ['spinnerTips'], 'must be a boolean')
+		if (raw.emojiCompletion !== undefined && typeof raw.emojiCompletion !== 'boolean')
+			return invalidConfigValue(context, ['emojiCompletion'], 'must be true or false')
 		if (raw.showTurnDuration !== undefined && typeof raw.showTurnDuration !== 'boolean')
 			return invalidConfigValue(context, ['showTurnDuration'], 'must be true or false')
 		if (raw.respondToShellCommands !== undefined && typeof raw.respondToShellCommands !== 'boolean')
@@ -4087,6 +4091,7 @@ const CONFIG_READERS: ConfigReaders = {
 				: {}),
 			...(raw.recap !== undefined ? { recap: raw.recap } : {}),
 			...(raw.spinnerTips !== undefined ? { spinnerTips: raw.spinnerTips } : {}),
+			...(raw.emojiCompletion !== undefined ? { emojiCompletion: raw.emojiCompletion } : {}),
 			...(raw.showTurnDuration !== undefined ? { showTurnDuration: raw.showTurnDuration } : {}),
 			...(raw.respondToShellCommands !== undefined
 				? { respondToShellCommands: raw.respondToShellCommands }

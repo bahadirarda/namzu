@@ -107,8 +107,11 @@ export function activeRunOf(
 			run = readState(paths, job.id).activeRun
 			named = run?.sessionId
 			// The state learns a run's conversation late; until then the run's own result names it.
-			if (run?.status === 'running' && !named)
-				named = readRunResult(paths, job.id, run.runId)?.sessionId
+			if (run?.status === 'running' && !named) {
+				const result = readRunResult(paths, job.id, run.runId)
+				// Before its turn is recorded there, a run in a person's conversation holds nothing of it.
+				named = result?.inConversation && !result.turnId ? undefined : result?.sessionId
+			}
 		} catch {
 			continue
 		}

@@ -61,6 +61,10 @@ export function proseHistoryLine(text: string): string {
 	return text.startsWith('!') ? ` ${text}` : text
 }
 
+/** A line that only changes folder: `cd`, `pushd` or `popd` with its arguments and nothing after. */
+const FOLDER_CHANGE_ONLY =
+	/^\s*(?:cd|pushd|popd)(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'|[^\s;&|<>()`"']+))*\s*$/u
+
 export async function runShellEscape(
 	command: string,
 	options: {
@@ -139,6 +143,11 @@ export async function runShellEscape(
 		if (!output && !timedOut && !overflow && !options.signal?.aborted)
 			append(own ? failure.message.replace(own.line, () => command) : failure.message)
 	}
+	// Each command starts afresh, so a change of folder alone is put back: the person is told.
+	if (exitCode === 0 && !options.signal?.aborted && FOLDER_CHANGE_ONLY.test(command))
+		append(
+			`${output && !output.endsWith('\n') ? '\n' : ''}The folder is unchanged: each ! command starts in ${options.cwd}\n`,
+		)
 	return {
 		output,
 		exitCode,

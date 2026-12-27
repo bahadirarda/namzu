@@ -82,9 +82,10 @@ function fileCard(
 	path: string,
 	detail: SessionOutputDetail | undefined,
 	generated?: { prompt: string },
+	named?: string,
 ): OutputCard {
 	const gone = detail?.missing === true
-	const name = baseName(path)
+	const name = named ?? baseName(path)
 	return {
 		key: `${turn}:${path}`,
 		path,
@@ -108,6 +109,8 @@ function fileCard(
 export interface ReplyFile {
 	path: string
 	generated?: { prompt: string }
+	/** What the card calls it, where the file is named by nothing a person would read. */
+	name?: string
 }
 
 type Reply = Pick<ThreadState, 'timeline' | 'tools' | 'turns' | 'undo'>
@@ -116,6 +119,18 @@ type Reply = Pick<ThreadState, 'timeline' | 'tools' | 'turns' | 'undo'>
 const putBack = (thread: Pick<Reply, 'turns' | 'undo'>, turn: number): boolean => {
 	const turnId = thread.turns[turn]?.turnId
 	return turnId ? thread.undo?.[turnId]?.status === 'undone' : false
+}
+
+/** A made picture is saved under its call's id, with a number where that name was taken. */
+function namedByCall(path: string, callId: string): boolean {
+	const stem = baseName(path).replace(/\.[^.]*$/, '')
+	const own = callId.replace(/[^A-Za-z0-9_-]/g, '_')
+	return stem === own || (stem.startsWith(`${own}-`) && /^\d+$/.test(stem.slice(own.length + 1)))
+}
+
+function generatedName(path: string, number?: number): string {
+	const extension = /\.[^./\\]*$/.exec(path)?.[0] ?? ''
+	return `Generated image${number === undefined ? '' : ` ${number}`}${extension}`
 }
 
 /**
@@ -129,6 +144,7 @@ export function sharedFilesOf(
 ): ReplyFile[] {
 	const wanted = new Set(turns.filter((turn) => !putBack(thread, turn)))
 	const out = new Map<string, ReplyFile>()
+	let named = 0
 	for (const entry of thread.timeline) {
 		if (entry.kind !== 'tool' || !wanted.has(entry.turn)) continue
 		const tool = thread.tools[entry.id]
@@ -136,13 +152,22 @@ export function sharedFilesOf(
 		for (const file of tool.facts.files) {
 			const key = keyOf(file.path)
 			if (out.has(key)) continue
+			const readable =
+				tool.facts.generatedImage && namedByCall(file.path, tool.toolCallId)
+					? generatedName(file.path, ++named)
+					: undefined
 			out.set(key, {
 				path: file.path,
 				...(tool.facts.generatedImage ? { generated: tool.facts.generatedImage } : {}),
+				...(readable ? { name: readable } : {}),
 			})
 		}
 	}
-	return [...out.values()]
+	const files = [...out.values()]
+	// One picture needs no number.
+	if (named === 1)
+		return files.map((file) => (file.name ? { ...file, name: generatedName(file.path) } : file))
+	return files
 }
 
 /** How a reply's links are matched to the conversation's outputs. */
@@ -198,7 +223,9 @@ export function outputCards(
 	files: readonly ReplyFile[],
 	details: ReadonlyMap<string, SessionOutputDetail>,
 ): OutputCard[] {
-	return files.map((file) => fileCard(turn, file.path, details.get(file.path), file.generated))
+	return files.map((file) =>
+		fileCard(turn, file.path, details.get(file.path), file.generated, file.name),
+	)
 }
 
 export interface OutputGroupView {

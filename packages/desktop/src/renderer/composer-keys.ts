@@ -10,7 +10,9 @@ import {
 	type FollowUpBehavior,
 	composerBindings,
 	enterBehaviorInUse,
+	enterChords,
 	followUpChords,
+	stayChord,
 } from '../shared/composer-sending.js'
 import { commandAccelerator } from '../shared/shortcuts.js'
 import { caretAtEdge } from './composer-history.js'
@@ -23,8 +25,12 @@ export type ComposerKey =
 	| { action: 'recall'; direction: 'older' | 'newer' }
 	| { action: 'queue' }
 	| { action: 'send' }
+	/** On the start screen: the message goes and the person stays there. */
+	| { action: 'send-and-stay' }
 	/** Into the running reply, when sending itself would queue. */
 	| { action: 'steer' }
+	/** The box is empty: the first waiting message is sent now, as its row's button does. */
+	| { action: 'send-now' }
 	/** A list above the box ("/" or "@") is open and owns this key. */
 	| { action: 'menu'; step: 'up' | 'down' | 'page-up' | 'page-down' | 'pick' | 'close' }
 	/** The add-files chord. */
@@ -47,6 +53,8 @@ export interface ComposerKeyInput extends CommandKey {
 	hasDraft: boolean
 	/** A waiting message can be taken back to edit. */
 	editableQueued: boolean
+	/** A reply is running and a message waits for it that can be sent now. */
+	sendNowReady?: boolean
 	editingPending: boolean
 	/** Earlier messages exist to walk through. */
 	hasHistory: boolean
@@ -54,6 +62,8 @@ export interface ComposerKeyInput extends CommandKey {
 	walking: boolean
 	/** A reply is running and the engine takes a new message into it, so a message can be held. */
 	canHold: boolean
+	/** The box is the start screen's: a message can go without its conversation being opened. */
+	canStay?: boolean
 	/** When Enter sends. */
 	enterBehavior?: ComposerEnterBehavior
 	/** What sending does during a reply. */
@@ -137,6 +147,21 @@ export function decideComposerKey(input: ComposerKeyInput): ComposerKey {
 			accelerator,
 		)
 	const sends = bound('send-message')
+	// Ctrl or Cmd with Enter on an empty box. Every other key keeps its own meaning.
+	if (
+		input.sendNowReady &&
+		input.value === '' &&
+		!input.hasDraft &&
+		enterChords(mac).includes(accelerator)
+	)
+		return { action: 'send-now' }
+	if (
+		input.canStay &&
+		!input.canHold &&
+		!sends &&
+		accelerator === stayChord(mac, input.overrides, input.enterBehavior, input.followUp)
+	)
+		return { action: 'send-and-stay' }
 	if (input.canHold) {
 		if (
 			input.followUp === 'queue' &&

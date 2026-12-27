@@ -8,10 +8,10 @@ import { Transcript } from './transcript.js'
 const signIn = 'The subscription refresh token is no longer usable. Sign in again with /login.'
 
 it.each([
-	{ reason: 'error', error: signIn, text: signIn, retry: true },
-	{ reason: 'error', text: 'This reply could not finish.', retry: true },
-	{ reason: 'abandoned', text: 'This reply could not finish.', retry: false },
-])('restores a failed reply with $reason and error $error', ({ reason, error, text, retry }) => {
+	{ reason: 'error', error: signIn, text: signIn },
+	{ reason: 'error', text: 'This reply could not finish.' },
+	{ reason: 'abandoned', text: 'This reply could not finish.' },
+])('restores a failed reply with $reason and error $error', ({ reason, error, text }) => {
 	const first: HistoryTurn = {
 		turnId: 't1',
 		userMessageId: 'u1',
@@ -52,7 +52,8 @@ it.each([
 	expect(html).toContain(text)
 	expect(html).toContain('<time')
 	expect(html).not.toContain('turn-clock')
-	expect(html.includes('aria-label="Try again"')).toBe(retry)
+	// Only the latest failed reply can be tried again, so an earlier one offers no button.
+	expect(html).not.toContain('aria-label="Try again"')
 })
 
 it('retains the live error when starting a later reply', () => {

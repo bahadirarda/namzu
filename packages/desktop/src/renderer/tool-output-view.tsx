@@ -1,6 +1,8 @@
-import { useContext, useId, useState } from 'react'
+import { type ReactNode, useContext, useId, useState } from 'react'
 import './tool-output.css'
 import { ActivityActionsContext, searchMatchTarget } from './activity-actions.js'
+import { MarkdownContent, MessageLink } from './message.js'
+import { ScrollBox } from './scroll-box.js'
 import {
 	COLLAPSED_HEAD_LINES,
 	COLLAPSED_TAIL_LINES,
@@ -168,31 +170,119 @@ export function TextBlock({ text }: { text: string }) {
 }
 
 /** What a row opens to when the tool reported typed facts. */
+/** One name or hit that opens its file, or plain words where nothing can be opened. */
+function MatchTarget({
+	target,
+	openFile,
+	label,
+	children,
+}: {
+	target: string | undefined
+	openFile: ((path: string) => void) | undefined
+	/** What it opens, where what is drawn does not say: a hit's line stands under its file's name. */
+	label?: string
+	children: ReactNode
+}) {
+	return target && openFile ? (
+		<button type="button" aria-label={label} onClick={() => openFile(target)}>
+			{children}
+		</button>
+	) : (
+		<span>{children}</span>
+	)
+}
+
+/**
+ * What a search found: under each file its hits, and a listing of files as their names. The total is
+ * said where the call carried only the first of them.
+ */
+function Matches({
+	entries,
+	total,
+	openFile,
+}: {
+	entries: Extract<ToolBody, { kind: 'matches' }>['entries']
+	total?: number
+	openFile?: (path: string) => void
+}) {
+	const files = new Map<string, (typeof entries)[number][]>()
+	for (const entry of entries) {
+		const hits = files.get(entry.path)
+		if (hits) hits.push(entry)
+		else files.set(entry.path, [entry])
+	}
+	const hit = (entry: (typeof entries)[number]) => entry.line !== undefined || Boolean(entry.text)
+	const listing = !entries.some(hit)
+	return (
+		<div className="tool-content">
+			<ScrollBox label="Search results" className="step-scroll" content={entries}>
+				<ul className="tool-matches" aria-label="Search matches">
+					{[...files].map(([path, hits]) => (
+						<li key={path}>
+							<span className="tool-match-file">
+								<MatchTarget target={searchMatchTarget(path)} openFile={openFile}>
+									{path}
+								</MatchTarget>
+							</span>
+							{!listing && (
+								<>
+									{/* A count of part of the hits would read as the file's own. */}
+									{total === undefined && <span className="tool-match-count">{hits.length}</span>}
+									<ul>
+										{hits.filter(hit).map((entry, index) => (
+											// biome-ignore lint/suspicious/noArrayIndexKey: repeated hits on one line are positional
+											<li key={index}>
+												{entry.line === undefined ? (
+													<span> {plainTerminalText(entry.text ?? '')}</span>
+												) : (
+													<MatchTarget
+														target={searchMatchTarget(path, entry.line)}
+														openFile={openFile}
+														label={[
+															`${path}, line ${entry.line}`,
+															...(entry.text ? [plainTerminalText(entry.text)] : []),
+														].join(': ')}
+													>
+														{entry.line}
+														{entry.text && <span> {plainTerminalText(entry.text)}</span>}
+													</MatchTarget>
+												)}
+											</li>
+										))}
+									</ul>
+								</>
+							)}
+						</li>
+					))}
+				</ul>
+			</ScrollBox>
+			{total !== undefined && (
+				<p className="tool-note">
+					Showing {entries.length} of {total.toLocaleString('en')}.
+				</p>
+			)}
+		</div>
+	)
+}
+
 export function ToolBodyView({ body }: { body: ToolBody }) {
 	const openFile = useContext(ActivityActionsContext)?.onOpenChangedFile
-	if (body.kind === 'matches') {
+	if (body.kind === 'page')
 		return (
-			<ul className="tool-content" aria-label="Search matches">
-				{body.entries.map(({ path, line, text }, index) => {
-					const target = searchMatchTarget(path, line)
-					const label = target ?? path
-					return (
-						// biome-ignore lint/suspicious/noArrayIndexKey: repeated matches at the same line are positional
-						<li key={index}>
-							{target && openFile ? (
-								<button type="button" onClick={() => openFile(target)}>
-									{label}
-								</button>
-							) : (
-								<span>{label}</span>
-							)}
-							{text && <span> {plainTerminalText(text)}</span>}
-						</li>
-					)
-				})}
-			</ul>
+			<div className="tool-content tool-page">
+				{body.address && (
+					<p className="tool-page-address">
+						<MessageLink href={body.address}>{body.address}</MessageLink>
+					</p>
+				)}
+				{body.asked && <p className="tool-page-address">{body.asked}</p>}
+				<ScrollBox label="Page answer" className="step-scroll" content={body.text}>
+					<MarkdownContent text={plainTerminalText(body.text)} settled literalHtml />
+				</ScrollBox>
+			</div>
 		)
-	}
+	if (body.kind === 'matches')
+		return <Matches entries={body.entries} total={body.total} openFile={openFile} />
 	if (body.kind === 'notice')
 		return (
 			<div className="tool-content">

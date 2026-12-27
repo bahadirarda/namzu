@@ -71,7 +71,9 @@ import * as palConversations from '../../pals/conversations.js'
 import * as palEnvironment from '../../pals/environment.js'
 import { createPal, getCliPalStore, getPal, getPalRevision, listPals } from '../../pals/store.js'
 import { decideHeadlessTrust } from '../../permissions/headless-trust.js'
+import { confirmedJob, sandbox } from '../../schedule/__tests__/fixtures.js'
 import { schedulePaths } from '../../schedule/paths.js'
+import { createJob, readJob } from '../../schedule/store/jobs.js'
 import { withCliHarnesses } from '../acp-harness.js'
 import { type AcpRuntimeDependencies, createCliAcpRuntime } from '../acp.js'
 import { createDesktopHostExtensions } from '../desktop-host.js'
@@ -464,6 +466,10 @@ it('keeps side-chat requests scoped to the published conversation and cancels th
 			[],
 			messages,
 			expect.any(AbortSignal),
+			// This host has no channel to say what the side chat is doing; the folder opens a
+			// conversation only read so far.
+			undefined,
+			cwd,
 		)
 		const signal = ask.mock.calls[0]?.[4]
 		cancel({ sessionId: foreign, requestId: request.requestId })
@@ -471,6 +477,66 @@ it('keeps side-chat requests scoped to the published conversation and cancels th
 		cancel(request)
 		await expect(pending).resolves.toBeNull()
 		expect(signal?.aborted).toBe(true)
+	} finally {
+		await owner.close()
+	}
+})
+
+it('takes live input back only for a published conversation of this workspace', async () => {
+	const owner = runtime()
+	const sessionId = generateSessionId()
+	const withdraw = vi.spyOn(owner, 'liveInputWithdraw').mockResolvedValue({ withdrawn: true })
+	const host = createDesktopHostExtensions(owner, cwd, (id) => (id === sessionId ? cwd : undefined))
+	host['namzu/project/trust']({ confirmed: true, cwd })
+	const take = (params: Record<string, unknown>) =>
+		host['namzu/conversations/input/withdraw']?.({
+			sessionId,
+			scopeId: 'scope',
+			inputId: 'entry',
+			...params,
+		})
+	try {
+		expect(await take({})).toEqual({ withdrawn: true })
+		expect(withdraw).toHaveBeenCalledExactlyOnceWith(
+			sessionId,
+			{ scopeId: 'scope', inputId: 'entry' },
+			expect.objectContaining({ root: join(root, 'state') }),
+		)
+		await expect(take({ sessionId: generateSessionId() })).rejects.toThrow('does not belong')
+		await expect(take({ prompt: 'Text' })).rejects.toThrow('accepts only')
+		expect(withdraw).toHaveBeenCalledTimes(1)
+	} finally {
+		await owner.close()
+	}
+})
+
+it('reads and changes a goal only for a conversation this host published', async () => {
+	const owner = runtime()
+	const sessionId = generateSessionId()
+	const foreign = generateSessionId()
+	const read = vi.spyOn(owner, 'goalState').mockResolvedValue({ goal: null })
+	const change = vi.spyOn(owner, 'changeGoal').mockResolvedValue({ goal: null })
+	const host = createDesktopHostExtensions(owner, cwd, (id) => (id === sessionId ? cwd : undefined))
+	host['namzu/project/trust']({ confirmed: true, cwd })
+	try {
+		const get = host['namzu/goal/get']
+		const set = host['namzu/goal/change']
+		if (!get || !set) throw new Error('Missing goal methods')
+		await expect(get({ sessionId: foreign })).rejects.toThrow('does not belong')
+		await expect(set({ sessionId: foreign, action: 'clear' })).rejects.toThrow('does not belong')
+		await expect(set({ sessionId, action: 'forget' })).rejects.toThrow('Invalid goal request.')
+		expect(read).not.toHaveBeenCalled()
+		expect(change).not.toHaveBeenCalled()
+		await get({ sessionId })
+		await set({ sessionId, action: 'line', text: 'Make the tests pass' })
+		expect(read).toHaveBeenCalledExactlyOnceWith(sessionId, expect.anything())
+		expect(change).toHaveBeenCalledExactlyOnceWith(
+			sessionId,
+			cwd,
+			'line',
+			'Make the tests pass',
+			expect.any(AbortSignal),
+		)
 	} finally {
 		await owner.close()
 	}
@@ -953,6 +1019,51 @@ it('archives an idle conversation when it lists, and names it so the app drops i
 		await owner.close()
 	}
 })
+
+it('offers a name made from what the person typed, and saves none', async () => {
+	const suggestTitle = vi.fn(async (_id: string, _words: string) => 'Stored request name')
+	const owner = Object.assign(runtime(), { suggestTitle })
+	const host = createDesktopHostExtensions(owner, cwd)
+	host['namzu/project/trust']({ confirmed: true, cwd })
+	const { state, sessionId } = await seeded()
+	try {
+		expect(await host['namzu/conversations/title/suggest']({ sessionId })).toEqual({
+			title: 'Stored request name',
+		})
+		expect(suggestTitle).toHaveBeenCalledWith(sessionId, 'Stored request', expect.anything())
+		expect((await sessionStorage.titlesOf(state, sessionId)).named).toBeUndefined()
+		await expect(
+			host['namzu/conversations/title/suggest']({ sessionId, title: 'x' }),
+		).rejects.toThrow('Invalid title suggestion request.')
+		suggestTitle.mockResolvedValueOnce(undefined as never)
+		expect(await host['namzu/conversations/title/suggest']({ sessionId })).toEqual({ title: null })
+	} finally {
+		closeSessions(state)
+		await owner.close()
+	}
+})
+
+it('archives an idle conversation older than every row an asking app is shown', async () => {
+	writeFileSync(join(root, 'state', 'config.yaml'), 'archiveInactive: 7d\n')
+	const owner = runtime()
+	const host = createDesktopHostExtensions(owner, cwd)
+	host['namzu/project/trust']({ confirmed: true, cwd })
+	vi.useFakeTimers({ toFake: ['Date'] })
+	vi.setSystemTime(Date.now() - 30 * 24 * 60 * 60 * 1000)
+	const old = await seeded('The oldest request')
+	vi.useRealTimers()
+	const opened = [old.state]
+	try {
+		for (let index = 0; index < 100; index++) opened.push((await seeded()).state)
+		const rows = await host['namzu/conversations/list']({ moreRow: true, idleArchivedRows: true })
+		expect(rows).toContainEqual({ id: old.sessionId, idleArchived: true })
+		expect(rows.filter((row) => 'title' in row)).toHaveLength(100)
+	} finally {
+		for (const state of opened) closeSessions(state)
+		await owner.close()
+	}
+	// A hundred and one logs are written and read on real disks.
+}, 30_000)
 
 it('renames a conversation at once, and keeps the name for the end of a running reply instead of refusing it', async () => {
 	const owner = runtime()
@@ -2248,6 +2359,39 @@ it('names an identity change instead of calling a saved conversation foreign, an
 	}
 })
 
+it('switches off the task that goes on in a conversation the person archives', async () => {
+	const owner = runtime()
+	const host = createDesktopHostExtensions(owner, cwd)
+	host['namzu/project/trust']({ confirmed: true, cwd })
+	const { state, sessionId } = await seeded()
+	const made = sandbox()
+	const paths = schedulePaths(namzuHomePath())
+	const job = createJob(
+		paths,
+		confirmedJob(made, {
+			delivery: {
+				kind: 'source-conversation',
+				sessionId,
+				projectSlug: state.slug,
+				projectId: state.projectId,
+				tenantId: state.tenantId,
+				continues: true,
+			},
+		}),
+	)
+	closeSessions(state)
+	try {
+		await host['namzu/conversations/archive']({ sessionId })
+		expect(readJob(paths, job.id)).toMatchObject({
+			state: 'paused',
+			pausedBy: 'conversation-archived',
+		})
+	} finally {
+		made.cleanup()
+		await owner.close()
+	}
+})
+
 it('reports a journal-less id as missing and still refuses one published for another workspace', async () => {
 	const owner = runtime()
 	const host = createDesktopHostExtensions(owner, cwd, () => join(root, 'elsewhere'))
@@ -3111,6 +3255,7 @@ it('passes the person\u2019s message to an agent through the engine and says why
 				model: 'mock-model',
 				tokens: 1200,
 				toolCalls: 2,
+				latestTool: `mcp__${'long'.repeat(40)}`,
 				startedAt: 1000,
 			},
 		],
@@ -3152,6 +3297,7 @@ it('passes the person\u2019s message to an agent through the engine and says why
 			tokens: 1200,
 			toolCalls: 2,
 			startedAt: 1000,
+			latestTool: `mcp__${'long'.repeat(40)}`.slice(0, 120),
 		})
 	} finally {
 		closeSessions(state)

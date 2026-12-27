@@ -19,7 +19,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync, readdirSync, rmSync, statSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import type { SchedulePaths } from '../paths.js'
-import { SCHEDULE_FORMAT_VERSION_MANUAL, type ScheduleJob, jobFormatVersion } from '../types.js'
+import { SCHEDULE_FORMAT_VERSION_CONTINUING, type ScheduleJob, jobFormatVersion } from '../types.js'
 import {
 	ScheduleFormatError,
 	ensureDir,
@@ -128,7 +128,11 @@ export function steeringDigest(steering: NonNullable<ScheduleJob['steering']>): 
 }
 
 export function readJob(paths: SchedulePaths, id: string): ScheduleJob | undefined {
-	return readVersioned<ScheduleJob>(paths.job(id), 'schedule-job', SCHEDULE_FORMAT_VERSION_MANUAL)
+	return readVersioned<ScheduleJob>(
+		paths.job(id),
+		'schedule-job',
+		SCHEDULE_FORMAT_VERSION_CONTINUING,
+	)
 }
 
 export interface JobListing {
@@ -174,7 +178,11 @@ export function listJobs(paths: SchedulePaths): JobListing {
 		if (!name.endsWith('.json') || name.startsWith('.')) continue
 		const path = join(paths.jobs, name)
 		try {
-			const job = readVersioned<ScheduleJob>(path, 'schedule-job', SCHEDULE_FORMAT_VERSION_MANUAL)
+			const job = readVersioned<ScheduleJob>(
+				path,
+				'schedule-job',
+				SCHEDULE_FORMAT_VERSION_CONTINUING,
+			)
 			if (job) jobs.push(job)
 		} catch (error) {
 			errors.push({

@@ -49,6 +49,8 @@ export interface ScrollRow {
 	readonly plainMark?: true
 	/** The row's own styling (a change's filled rows); `text` is the same row as plain characters. */
 	readonly spans?: readonly ScrollSpan[]
+	/** The picture file the row names, for a view that can draw it under the row. */
+	readonly pictureFile?: string
 }
 
 /** A run of a row drawn in one style. */
@@ -182,9 +184,11 @@ export function messageScrollRows(
 	// An attachment is one quiet row, cut to the width rather than wrapped.
 	const attachmentRows = message.statusRows
 		? []
-		: (message.attachments ?? []).map((row) =>
-				truncateChoiceText(terminalDisplayText(attachmentLine(row)), width + GUTTER),
-			)
+		: (message.attachments ?? []).map((row) => ({
+				text: truncateChoiceText(terminalDisplayText(attachmentLine(row)), width + GUTTER),
+				hint: false,
+				...(row.path ? { pictureFile: row.path } : {}),
+			}))
 	// The lines worded as asked, beside the same lines worded as always: the
 	// ones that differ are the hint's own rows, whatever text a body quotes.
 	const plainLines = message.statusRows ? [] : renderedDetailLines(message)
@@ -202,43 +206,47 @@ export function messageScrollRows(
 	const drawn = message.statusRows ? null : renderedDiffRows(message, columns)
 	const drawnWorded =
 		drawn && options.hint !== undefined ? renderedDiffRows(message, columns, options.hint) : drawn
-	const detail: { text: string; hint: boolean; spans?: readonly ScrollSpan[] }[] =
-		message.statusRows
-			? []
-			: [
-					...attachmentRows.map((text) => ({ text, hint: false })),
-					...(drawn
-						? drawn.map((row, i) => {
-								const worded = drawnWorded?.[i] ?? row
-								const indent = ' '.repeat(DIFF_HANG)
-								const spans: ScrollSpan[] = [
-									{ text: indent },
-									...worded.map((seg) => ({
-										text: terminalDisplayText(seg.text),
-										...(seg.fg || seg.dim ? { color: seg.fg ?? theme.text.muted } : {}),
-										...(seg.bg ? { background: seg.bg } : {}),
-									})),
-								]
-								const text = spans.map((span) => span.text).join('')
-								return { text, hint: viewRowText(worded) !== viewRowText(row), spans }
+	const detail: {
+		text: string
+		hint: boolean
+		spans?: readonly ScrollSpan[]
+		pictureFile?: string
+	}[] = message.statusRows
+		? []
+		: [
+				...attachmentRows,
+				...(drawn
+					? drawn.map((row, i) => {
+							const worded = drawnWorded?.[i] ?? row
+							const indent = ' '.repeat(DIFF_HANG)
+							const spans: ScrollSpan[] = [
+								{ text: indent },
+								...worded.map((seg) => ({
+									text: terminalDisplayText(seg.text),
+									...(seg.fg || seg.dim ? { color: seg.fg ?? theme.text.muted } : {}),
+									...(seg.bg ? { background: seg.bg } : {}),
+								})),
+							]
+							const text = spans.map((span) => span.text).join('')
+							return { text, hint: viewRowText(worded) !== viewRowText(row), spans }
+						})
+					: shellRows
+						? shellRows.flatMap((row, i) => {
+								const plainRow = plainShellRows?.[i]
+								const hinted =
+									plainRow !== undefined && plainOf(plainRow.text) !== plainOf(row.text)
+								return shellRowDetail(row.text, width + GUTTER, hinted)
 							})
-						: shellRows
-							? shellRows.flatMap((row, i) => {
-									const plainRow = plainShellRows?.[i]
-									const hinted =
-										plainRow !== undefined && plainOf(plainRow.text) !== plainOf(row.text)
-									return shellRowDetail(row.text, width + GUTTER, hinted)
-								})
-							: wordedLines.flatMap((line, i) =>
-									wrapChoiceText(
-										fitHintPlain(line.length > 0 ? line : ' ', width + GUTTER),
-										width + GUTTER,
-									).map((text) => ({
-										text,
-										hint: line !== plainLines[i],
-									})),
-								)),
-				]
+						: wordedLines.flatMap((line, i) =>
+								wrapChoiceText(
+									fitHintPlain(line.length > 0 ? line : ' ', width + GUTTER),
+									width + GUTTER,
+								).map((text) => ({
+									text,
+									hint: line !== plainLines[i],
+								})),
+							)),
+			]
 	const hinted = (message.meta?.endsWith(EXPAND_HINT) ?? false) || detail.some((line) => line.hint)
 	const rows: ScrollRow[] = []
 	const tint = message.role === 'user' && glyph === '›' ? rowTints()?.user : undefined
@@ -250,6 +258,9 @@ export function messageScrollRows(
 			color,
 			...(replyMark && i === 0 ? { plainMark: true as const } : {}),
 			...(tint !== undefined ? { tint } : {}),
+			...(message.picture !== undefined && i === body.length - 1
+				? { pictureFile: message.picture }
+				: {}),
 		})
 	})
 	// The commands a group folded, one row each, as the live transcript lists them.
@@ -271,7 +282,7 @@ export function messageScrollRows(
 			})
 		})
 	}
-	for (const { text, hint, spans } of detail) {
+	for (const { text, hint, spans, pictureFile } of detail) {
 		rows.push({
 			glyph: ' ',
 			glyphColor,
@@ -279,6 +290,7 @@ export function messageScrollRows(
 			color: theme.text.muted,
 			...(spans && text.trimStart() ? { spans } : {}),
 			...(hint ? { hint: true as const } : {}),
+			...(pictureFile !== undefined ? { pictureFile } : {}),
 		})
 	}
 	const wantsGap = hasPrev && glyph !== '⎿'

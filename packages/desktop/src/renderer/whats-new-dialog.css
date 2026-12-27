@@ -1,0 +1,22 @@
+.dialog-popup.whats-new-dialog {
+	display: flex;
+	flex-direction: column;
+	width: min(720px, 100%);
+	max-height: 85vh;
+}
+.whats-new-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--dialog-gap);
+}
+.whats-new-version {
+	margin: 0;
+	color: var(--muted-foreground);
+	font-size: var(--text-interface);
+}
+.whats-new-notes {
+	min-height: 0;
+	margin-top: var(--dialog-gap);
+	overflow-y: auto;
+}

@@ -5,7 +5,7 @@ import type { MemoryStore } from '../../types/memory/index.js'
 import { hasConditionalMemoryWrites } from '../../types/memory/index.js'
 import type { ToolDefinition } from '../../types/tool/index.js'
 import { defineTool } from '../defineTool.js'
-import { memoryFieldsSchema } from './fields.js'
+import { memoryFieldsSchema, noteFacts } from './fields.js'
 import { resolveMemoryReference } from './resolve.js'
 import { refuseSecret } from './secret-guard.js'
 
@@ -63,9 +63,11 @@ export function buildUpdateMemoryTool(store: MemoryStore): ToolDefinition {
 			if (refused) return refused
 			const reference = await resolveMemoryReference(store, id)
 			if (!reference.found) {
+				const output = `No memory is named ${id}. Find it with search_memory, or save it with save_memory if it does not exist.`
 				return {
 					success: false,
-					output: `No memory is named ${id}. Find it with search_memory, or save it with save_memory if it does not exist.`,
+					...noteFacts(updates.content, 'No note has this name.'),
+					output,
 					error: 'Memory not found',
 				}
 			}
@@ -82,6 +84,7 @@ export function buildUpdateMemoryTool(store: MemoryStore): ToolDefinition {
 				if (error instanceof MemoryRevisionConflictError) {
 					return {
 						success: false,
+						...noteFacts(updates.content, 'The note had changed since it was read.'),
 						output: error.message,
 						error: 'Memory changed since read',
 						data: { reason: 'revision_conflict' },
@@ -96,9 +99,11 @@ export function buildUpdateMemoryTool(store: MemoryStore): ToolDefinition {
 					}
 				}
 				if (!(error instanceof MemoryNameConflictError)) throw error
+				const output = `Another memory is already named "${error.memoryName}" (${error.existingId}). Choose a different name, or update that memory instead.`
 				return {
 					success: false,
-					output: `Another memory is already named "${error.memoryName}" (${error.existingId}). Choose a different name, or update that memory instead.`,
+					...noteFacts(updates.content, 'A note with this name already exists.'),
+					output,
 					error: 'Memory name already exists',
 					data: { existingId: error.existingId, name: error.memoryName },
 				}
@@ -106,11 +111,13 @@ export function buildUpdateMemoryTool(store: MemoryStore): ToolDefinition {
 			if (!entry)
 				return {
 					success: false,
+					...noteFacts(updates.content, 'The note no longer exists.'),
 					output: `Memory ${id} no longer exists.`,
 					error: 'Memory not found',
 				}
 			return {
 				success: true,
+				...noteFacts(updates.content),
 				output: `Memory updated: ${memoryId}${entry.name ? ` (${entry.name})` : ''} — ${entry.title} (${entry.status}).`,
 				data: {
 					id: memoryId,

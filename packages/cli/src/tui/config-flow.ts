@@ -197,6 +197,7 @@ const ROWS: readonly Spec[] = [
 	{ tab: 'Input', key: 'tui.copyOnSelect', label: 'Copy on select' },
 	{ tab: 'Input', key: 'tui.copyFullResponse', label: 'Always copy the whole reply' },
 	{ tab: 'Input', key: 'tui.rightClickPaste', label: 'Right-click paste' },
+	{ tab: 'Input', key: 'tui.emojiCompletion', label: 'Emoji suggestions' },
 	{ tab: 'Input', key: 'tui.wheelRows', label: 'Wheel scroll distance' },
 	{
 		tab: 'Input',

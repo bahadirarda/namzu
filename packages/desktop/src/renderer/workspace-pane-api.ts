@@ -68,6 +68,7 @@ export function createWorkspacePaneApi(
 		setSettings,
 		localSpeechUninstall,
 		renameConversation,
+		suggestConversationTitle,
 		setConversationPinned,
 		forkConversation,
 		moveConversations,
@@ -454,6 +455,22 @@ export function createWorkspacePaneApi(
 				}
 			: {}),
 		cancel: (owner) => invoke(() => base.cancel(owner), [owner]),
+		...(base.changeGoal
+			? {
+					changeGoal: (
+						owner: string,
+						...rest: [
+							action: Parameters<NonNullable<DesktopApi['changeGoal']>>[1],
+							text?: string,
+							worktree?: Parameters<NonNullable<DesktopApi['changeGoal']>>[3],
+						]
+					) => {
+						const change = base.changeGoal as NonNullable<DesktopApi['changeGoal']>
+						// Behind the settings still being saved: the goal's turn takes what the box shows.
+						return invoke(() => change(owner, ...rest), [owner], { serializeOwner: owner })
+					},
+				}
+			: {}),
 		takeQueued: (owner, itemId) => invoke(() => base.takeQueued(owner, itemId), [owner]),
 		removeQueued: (owner, itemId) => invoke(() => base.removeQueued(owner, itemId), [owner]),
 		...(base.updateQueued
@@ -481,6 +498,23 @@ export function createWorkspacePaneApi(
 			? {
 					dropReplacement: (owner: string, messageId: string) =>
 						invoke(() => base.dropReplacement?.(owner, messageId) ?? Promise.resolve(), [owner]),
+				}
+			: {}),
+		...(base.withdrawLiveInput
+			? {
+					withdrawLiveInput: (owner: string, inputId: string) =>
+						invoke(
+							() =>
+								base.withdrawLiveInput?.(owner, inputId) ??
+								Promise.resolve({ outcome: 'unsupported' as const }),
+							[owner],
+						),
+				}
+			: {}),
+		...(base.moveQueued
+			? {
+					moveQueued: (owner: string, itemId: string, beforeId: string | null) =>
+						invoke(() => base.moveQueued?.(owner, itemId, beforeId) ?? Promise.resolve(), [owner]),
 				}
 			: {}),
 		...(base.resumeQueued
@@ -602,6 +636,13 @@ export function createWorkspacePaneApi(
 							global: true,
 							serializeOwner: id,
 						}),
+				}
+			: {}),
+		// It changes nothing, so it waits for no write of the same conversation.
+		...(suggestConversationTitle
+			? {
+					suggestConversationTitle: (id) =>
+						invoke(() => suggestConversationTitle(id), [], { global: true }),
 				}
 			: {}),
 		...(setConversationPinned

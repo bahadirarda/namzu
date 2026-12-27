@@ -133,7 +133,10 @@ flow(
 		const field = question(w).getByRole("textbox");
 		await field.fill(answer);
 		await question(w).getByRole("button", { name: "Send", exact: true }).click();
-		await expect(w.page.getByText("under 50,000 characters").first()).toBeVisible({ timeout: T });
+		// Said by the message box, not as a card inside the conversation.
+		await expect(w.page.locator(".toast-root").filter({ hasText: "under 50,000 characters" })).toBeVisible({
+			timeout: T,
+		});
 		await expect(question(w).getByRole("textbox")).toHaveValue(answer);
 		await expect(box(w)).toHaveValue("");
 	},
@@ -193,4 +196,67 @@ flow(
 	},
 	// The helper is not offered on Windows.
 	{ skip: process.platform === "win32" },
+);
+
+flow(
+	"cards above the box stay in a small window, and Escape pressed there cancels the password",
+	{
+		model: "gpt-6-luna",
+		models: ["gpt-6-luna"],
+		rules: [
+			{
+				match: /check the key/i,
+				steps: [
+					{
+						tool: "ask_user_question_async",
+						args: {
+							questions: [
+								{ title: "Which audience is this for?", options: ["Board", "Engineers", "Customers", "Everyone"] },
+							],
+						},
+					},
+					{ tool: "bash", args: { command: "ssh-keygen -y -f signing-key" } },
+					{ text: "The key was not read." },
+				],
+			},
+		],
+		seed: (w) =>
+			execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", PASSPHRASE, "-C", "e2e", "-f", join(w.project, "signing-key")]),
+	},
+	async (w) => {
+		await send(w, "Please check the key");
+		await w.page
+			.getByRole("region", { name: "Permission to act" })
+			.getByRole("button", { name: "Allow once", exact: true })
+			.click({ timeout: T });
+		const secret = w.page.getByRole("region", { name: "ssh-keygen asks for a password" });
+		await expect(secret).toBeVisible({ timeout: T });
+		await expect(question(w)).toBeVisible();
+
+		await w.app.evaluate(({ BrowserWindow }) => {
+			for (const window of BrowserWindow.getAllWindows()) window.setContentSize(900, 600);
+		});
+		await expect.poll(() => w.page.evaluate(() => window.innerWidth)).toBe(900);
+		await box(w).fill(Array.from({ length: 25 }, (_, line) => `line ${line + 1}`).join("\n"));
+		// Nothing above the box starts above the conversation, so nothing is out of reach.
+		const spare = () =>
+			w.page.evaluate(() => {
+				const stack = document.querySelector("[data-chat-composer-stack]");
+				const stage = document.querySelector("[data-chat-composer-overlay]");
+				return stack.getBoundingClientRect().top - stage.getBoundingClientRect().top;
+			});
+		await expect.poll(spare, { timeout: T }).toBeGreaterThanOrEqual(0);
+		await expect(question(w).getByText("Which audience is this for?")).toBeInViewport({ ratio: 1 });
+		// What does not fit is scrolled to, down to the password box.
+		await secret.getByRole("button", { name: "Cancel" }).scrollIntoViewIfNeeded();
+		await expect(secret.getByRole("button", { name: "Cancel" })).toBeInViewport({ ratio: 1 });
+		await expect.poll(spare, { timeout: T }).toBeGreaterThanOrEqual(0);
+
+		// The question above has no answer to the key, so it goes to the password box below it.
+		await box(w).fill("");
+		await box(w).press("Escape");
+		await expect(secret).toHaveCount(0);
+		await expect(w.page.getByText("The key was not read.").first()).toBeVisible({ timeout: T });
+		await expect(question(w)).toBeVisible();
+	},
 );

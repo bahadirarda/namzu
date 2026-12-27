@@ -568,11 +568,14 @@ export function MessageFooter({
 	children,
 	focusable = false,
 	direction = 'received',
+	atRest = false,
 }: {
 	time?: ChatMessage['time']
 	children?: ReactNode
 	focusable?: boolean
 	direction?: MessageTimeRole
+	/** The row's buttons stay in view without the pointer; its time still waits for it. */
+	atRest?: boolean
 }) {
 	const heading = useContext(TurnHeadingContext)
 	if (!knownMessageTime(time) && !children) return null
@@ -582,6 +585,7 @@ export function MessageFooter({
 		<div
 			className="message-footer"
 			data-footer-side={direction === 'sent' ? 'end' : 'start'}
+			data-at-rest={atRest && children ? '' : undefined}
 			role={heading ? 'group' : undefined}
 			aria-labelledby={heading}
 		>

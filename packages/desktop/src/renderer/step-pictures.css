@@ -1,0 +1,59 @@
+/* The strip of small pictures under a shut line of work. */
+.step-pictures {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	height: 24px;
+	margin: 4px 0;
+}
+.step-pictures .computer-frame-thumb {
+	margin: 0;
+}
+.step-pictures .tool-image-attachment {
+	height: 24px;
+	min-height: 0;
+	margin: 0;
+}
+.step-pictures .computer-frame-thumb img {
+	width: auto;
+	height: 22px;
+	min-width: 22px;
+	max-width: 48px;
+	max-height: 22px;
+}
+.step-pictures .computer-frame-point {
+	display: none;
+}
+.step-pictures .tool-image-attachment output {
+	display: block;
+	width: 32px;
+	height: 24px;
+	overflow: hidden;
+	color: transparent;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-chip);
+}
+.step-pictures-more {
+	padding: 0 4px;
+	border: 0;
+	background: none;
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	line-height: 24px;
+	font-variant-numeric: tabular-nums;
+	cursor: zoom-in;
+}
+.step-pictures-more:focus-visible {
+	background-color: var(--focus-tint);
+}
+.step-pictures-narrow {
+	display: none;
+}
+@media (max-width: 640px) {
+	.step-pictures-wide {
+		display: none;
+	}
+	.step-pictures-narrow {
+		display: inline;
+	}
+}

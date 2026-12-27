@@ -53,6 +53,19 @@ export const DEFAULT_LOCAL_SPEECH_SETTINGS: Readonly<LocalSpeechSettings> = {
 	engine: 'ema-lightning',
 	idleUnloadSeconds: 300,
 }
+/** The voice a person who never chose one starts with, from the system's languages in order. */
+export function localSpeechSystemVoice(
+	languages: readonly string[],
+): Pick<LocalSpeechSettings, 'engine' | 'language'> {
+	const [primary, region] = (languages[0] ?? '').toLowerCase().split(/[-_]/u)
+	const voices = Object.keys(LOCAL_SPEECH_LANGUAGES) as LocalSpeechEngine[]
+	const engine =
+		primary === 'en' && region === 'gb'
+			? 'piper-en-gb-alba'
+			: // A language none of the voices speaks reads in English.
+				(voices.find((id) => LOCAL_SPEECH_LANGUAGES[id] === primary) ?? 'piper-en-us-ljspeech')
+	return { engine, language: LOCAL_SPEECH_LANGUAGES[engine] }
+}
 export interface LocalSpeechResources {
 	modelDownloadBytes: number
 	/** Exact retained wheel bytes after installation; unknown before installation. */

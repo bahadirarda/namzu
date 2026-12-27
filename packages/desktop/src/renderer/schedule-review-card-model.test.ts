@@ -273,3 +273,24 @@ describe('a change card', () => {
 		expect(readScheduleReviewCard(card({ folder: 'f'.repeat(30_000) }))).toBeDefined()
 	})
 })
+
+describe('a task that goes on in a conversation', () => {
+	const results = (value: ScheduleReviewCard) =>
+		scheduleReviewView(value).rows.find((row) => row.label === 'Results')?.value
+
+	it('says where the runs go, not that results come back', () => {
+		expect(results(card({ continues: true }))).toBe('Each run continues this conversation')
+		expect(results(card())).toBe('Posted back into this conversation')
+		// A change may be asked from another conversation than the one the task goes on in.
+		expect(results(card({ action: 'update', continues: true }))).toBe(
+			'Each run continues the conversation it was made in',
+		)
+	})
+
+	it('reads the choice only with a conversation to go back to', () => {
+		expect(readScheduleReviewCard(card({ continues: true }))?.continues).toBe(true)
+		expect(readScheduleReviewCard(card({ continues: true, delivery: 'none' }))).not.toHaveProperty(
+			'continues',
+		)
+	})
+})

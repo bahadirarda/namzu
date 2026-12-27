@@ -234,16 +234,33 @@ describe('the queue while a waiting message is edited', () => {
 		expect(unsavedWorkCount()).toBe(0)
 	})
 
-	it('says the words were not kept where saving them failed', async () => {
+	it('stays open with the words where saving them failed', async () => {
 		for (const save of [() => Promise.resolve(false), () => Promise.reject(new Error('refused'))]) {
 			const view = await tail({ save })
 			await view.render('m1')
 			await view.type('new words')
 			await view.key('Enter')
 			await view.settle()
+			expect(reactProps(view.editor()).value).toBe('new words')
+			expect(view.holds).toEqual([['m1', true]])
+			// Closed under them, the queue is told the old words must not go.
+			await view.render(null)
+			await view.settle()
 			expect(view.holds.at(-1)).toEqual(['m1', false, true])
 			await mounted.pop()?.()
 		}
+	})
+
+	it('lets the old words go where an edit that failed to save is given up', async () => {
+		const view = await tail({ save: () => Promise.resolve(false) })
+		await view.render('m1')
+		await view.type('new words')
+		await view.key('Enter')
+		await view.settle()
+		await view.key('Escape')
+		await view.settle()
+		expect(view.holds.at(-1)).toEqual(['m1', false, false])
+		expect(view.drafts.size).toBe(0)
 	})
 
 	it('keeps typed words where the editor is closed under them, and shows them again', async () => {

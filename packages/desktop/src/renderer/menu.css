@@ -346,7 +346,8 @@
 	background: var(--menu-highlight);
 }
 /* While a menu is open, the control that opened it carries the same fill as a highlighted row. */
-button[data-popup-open]:not(.window-titlebar-menu) {
+/* Send and Stop open only their tooltip, which is not a menu: they keep their own fill. */
+button[data-popup-open]:not(.window-titlebar-menu, .composer-send, .composer-stop) {
 	background: var(--menu-highlight);
 }
 /* A group under the attach row is set off by the menu's separator: 1 px, 4 above and below, inset. */

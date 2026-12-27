@@ -253,6 +253,13 @@ describe('the session system prompt', () => {
 		expect(compose()).not.toContain(NAMZU_DELEGATION_DOCTRINE)
 	})
 
+	it('asks for a matching listed tool to be loaded without overruling a simpler way', () => {
+		expect(DEFERRED_TOOL_GUIDANCE).toContain(
+			'When the step in front of you matches a catalogue line and that tool is not loaded, load it as your next step.',
+		)
+		expect(DEFERRED_TOOL_GUIDANCE).not.toContain('even if another route')
+	})
+
 	it('leaves out the deferred-tool guidance when nothing is deferred', () => {
 		expect(compose({ toolsDeferred: false })).not.toContain(DEFERRED_TOOL_GUIDANCE)
 	})

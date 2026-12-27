@@ -31,9 +31,16 @@ function Marker({ frame }: { frame: ComputerFrameView }) {
  * A small picture of what the model received after a computer action, with the click point marked
  * when the action was a click. A click opens it large; Escape or another click closes it.
  */
-export function ComputerFrameThumb({ frame }: { frame: ComputerFrameView }) {
+export function ComputerFrameThumb({
+	frame,
+	trigger,
+}: {
+	frame: ComputerFrameView
+	trigger?: PictureTrigger
+}) {
 	return (
 		<ToolImageThumb
+			trigger={trigger}
 			src={source(frame)}
 			description={frameDescription(frame)}
 			caption={frame.app ? `${appLabel(frame.app)}: ${frame.action}` : frame.action}
@@ -45,8 +52,21 @@ export function ComputerFrameThumb({ frame }: { frame: ComputerFrameView }) {
 	)
 }
 
+/** Words that stand for the picture and open it, where the picture itself is not drawn. */
+export interface PictureTrigger {
+	label: string
+	text: string
+	className: string
+}
+
 /** Fetch the picture only when its placeholder enters the visible transcript. */
-export function ToolImageAttachment({ read }: { read: () => Promise<string> }) {
+export function ToolImageAttachment({
+	read,
+	trigger,
+}: {
+	read: () => Promise<string>
+	trigger?: PictureTrigger
+}) {
 	const placeholder = useRef<HTMLDivElement>(null)
 	const readImage = useRef(read)
 	const [attempt, setAttempt] = useState(0)
@@ -80,7 +100,9 @@ export function ToolImageAttachment({ read }: { read: () => Promise<string> }) {
 	}, [attempt])
 	return (
 		<div ref={placeholder} className="tool-image-attachment">
-			{failed ? (
+			{trigger && (failed || !src) ? (
+				<span className={trigger.className}>{trigger.text}</span>
+			) : failed ? (
 				<button
 					type="button"
 					onClick={() => {
@@ -93,6 +115,7 @@ export function ToolImageAttachment({ read }: { read: () => Promise<string> }) {
 				</button>
 			) : src ? (
 				<ToolImageThumb
+					trigger={trigger}
 					src={src}
 					description="Tool result image"
 					caption="Tool result image"
@@ -114,7 +137,9 @@ export function ToolImageThumb({
 	width,
 	height,
 	onError,
+	trigger,
 }: {
+	trigger?: PictureTrigger
 	src: string
 	description: string
 	caption: string
@@ -147,15 +172,19 @@ export function ToolImageThumb({
 			<button
 				ref={opener}
 				type="button"
-				className="computer-frame-thumb"
+				className={trigger ? trigger.className : 'computer-frame-thumb'}
 				data-testid={frame ? 'computer-frame-thumb' : 'tool-image-thumb'}
-				aria-label={`${description} Open larger.`}
+				aria-label={trigger ? trigger.label : `${description} Open larger.`}
 				onClick={() => setOpen(true)}
 			>
-				<span className="computer-frame-box">
-					<img src={src} alt="" width={width} height={height} onError={onError} />
-					{marker}
-				</span>
+				{trigger ? (
+					trigger.text
+				) : (
+					<span className="computer-frame-box">
+						<img src={src} alt="" width={width} height={height} onError={onError} />
+						{marker}
+					</span>
+				)}
 			</button>
 			{open && (
 				<div

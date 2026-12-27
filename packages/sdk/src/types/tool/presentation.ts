@@ -100,6 +100,18 @@ export interface ToolDiffHunk {
 	readonly lines: readonly string[]
 }
 
+/**
+ * The one notebook cell a change touched. `source` is what the cell holds now, or what it held when
+ * it was deleted.
+ */
+export interface ToolNotebookCell {
+	readonly change: 'replaced' | 'inserted' | 'deleted'
+	readonly type: 'code' | 'markdown' | 'raw'
+	readonly source: string
+	/** Only the start of the source is carried. */
+	readonly truncated?: true
+}
+
 /** Why a call did not do what it was asked, as a kind a host can phrase for a person. */
 export type ToolFailureReason =
 	| 'not_found'
@@ -225,6 +237,8 @@ export type ToolFacts =
 			readonly hunks?: readonly ToolDiffHunk[]
 			/** Some rows of the change are not in `hunks`; `added` and `removed` still cover all of it. */
 			readonly hunksTruncated?: true
+			/** Present when the change was one cell of a notebook. */
+			readonly cell?: ToolNotebookCell
 	  }
 	| {
 			readonly kind: 'write'
@@ -316,6 +330,24 @@ export type ToolFacts =
 			 * the refusal, as for a person's own No.
 			 */
 			readonly refusedBy?: 'permissions' | 'auto_mode' | 'hook'
+	  }
+	| {
+			/**
+			 * A page a fetch really read. Absent where the answer is only a notice (an HTTP error, a
+			 * redirect, a file that is not text), which the call also reports as a success.
+			 */
+			readonly kind: 'page'
+			/** The address the text came from, after any redirect. */
+			readonly url: string
+	  }
+	| {
+			/** A note the call was asked to keep for later, as it was given; on failure, what was not kept. */
+			readonly kind: 'memory'
+			readonly note: string
+			/** `note` is cut short. */
+			readonly truncated?: true
+			/** Why it was not kept, in the words of the call's answer. */
+			readonly error?: string
 	  }
 	| {
 			/**

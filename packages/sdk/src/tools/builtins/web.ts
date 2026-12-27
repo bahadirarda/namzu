@@ -13,6 +13,7 @@ import { WebFetchRefusedError, type WebFetchResult } from '../../connector/web/t
 import type { ToolContext, ToolResult } from '../../types/tool/index.js'
 import { nodeHttp } from '../../utils/node-http.js'
 import { VERSION } from '../../version.js'
+import { admitToolFacts } from '../admit-facts.js'
 import { defineTool } from '../defineTool.js'
 import { clip } from './classifier-input.js'
 import { fileNameFor, kindOf, looksLikeHtml, saveBinary, sizeText } from './web-save.js'
@@ -335,6 +336,12 @@ export function createWebFetchTool(options: WebFetchToolOptions = {}) {
 		// of what a rule compares.
 		urlArgument: 'url',
 
+		// The whole address, so a host can link to the page it names.
+		presentCall: (input) => ({
+			kind: 'generic',
+			label: typeof input.url === 'string' ? clip(input.url, 2000) : '',
+		}),
+
 		async execute(input, context) {
 			const fetcher = context.web?.fetch
 			if (!fetcher) {
@@ -471,11 +478,14 @@ export function createWebFetchTool(options: WebFetchToolOptions = {}) {
 				...(page.contentType === undefined ? {} : { contentType: page.contentType }),
 			}
 
+			// Only a page that was read says so: what a host links is where the text came from.
+			const read = admitToolFacts({ kind: 'page', url: page.url })
 			if (offset > 0 && offset >= page.content.length) {
 				return {
 					success: true,
 					output: `Nothing left to read from offset ${offset}: this page's text is ${page.content.length} characters long.`,
 					data,
+					...(read ? { facts: read } : {}),
 				}
 			}
 
@@ -497,6 +507,7 @@ export function createWebFetchTool(options: WebFetchToolOptions = {}) {
 				success: true,
 				output: `${answer}${unread}${arrivedAt}${cut}`,
 				data,
+				...(read ? { facts: read } : {}),
 			}
 		},
 	})

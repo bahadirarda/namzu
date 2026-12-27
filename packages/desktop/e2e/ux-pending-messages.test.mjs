@@ -105,14 +105,14 @@ flow("a message typed while working waits as a row on top of the message box", a
 	await steer(w, "ikinci-mesaj");
 	await expect(rows(w)).toHaveCount(1);
 	await expect(rows(w).first()).toContainText("Sending to this reply");
-	// It is on a card on top of the message box, under the first message, and not in the conversation. A row
+	// It is on a card of its own, 8 above the message box, under the first message, and not in the conversation. A row
 	// rises a few pixels into its place as it arrives, so it is measured once it has arrived.
 	await rows(w).first().evaluate((el) => Promise.allSettled(el.getAnimations().map((animation) => animation.finished)));
 	const layout = await w.page.evaluate(() => {
 		const card = document.querySelector("[data-pending-tail]").getBoundingClientRect();
 		const first = [...document.querySelectorAll(".normal-transcript [data-message-role=user]")].at(-1).getBoundingClientRect();
 		const shell = document.querySelector("[data-slot=composer-shell]").getBoundingClientRect();
-		return { inTranscript: !!document.querySelector(".normal-transcript [data-pending-message-id]"), belowFirst: card.top >= first.bottom - 1, onTheBox: Math.abs(card.bottom - shell.top) <= 2 };
+		return { inTranscript: !!document.querySelector(".normal-transcript [data-pending-message-id]"), belowFirst: card.top >= first.bottom - 1, onTheBox: Math.abs(shell.top - card.bottom - 8) <= 2 };
 	});
 	assert.deepEqual(layout, { inTranscript: false, belowFirst: true, onTheBox: true });
 	// A message already going into the reply has nothing to press (Send now is for the ones that wait for its end).
@@ -121,6 +121,9 @@ flow("a message typed while working waits as a row on top of the message box", a
 	await hold(w, "ucuncu-mesaj");
 	await expect(rows(w)).toHaveCount(2);
 	await expect(rows(w).nth(1)).toContainText("After this reply");
+	// Two or more wait folded into one bar; open, each row shows its actions under the pointer.
+	await w.page.locator("[data-pending-tail] .pending-toggle").click();
+	await rows(w).nth(1).hover();
 	await expect(rows(w).nth(1).getByRole("button", { name: /^Send now/ })).toBeVisible();
 	await shot(w, "pending-2-messages");
 	for (const text of ["dorduncu-mesaj", "besinci-mesaj", "altinci-mesaj"]) await hold(w, text);

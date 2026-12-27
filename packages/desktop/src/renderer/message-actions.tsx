@@ -8,7 +8,7 @@ import { EditIcon, GitBranchIcon, RefreshIcon, RewindIcon } from './icons.js'
 import './message-actions.css'
 import './conversation-actions-menu.css'
 import { MENU_OFFSET } from './menu-metrics.js'
-import { Button } from './ui/button.js'
+import { Button, InlineButton } from './ui/button.js'
 import { floatingPadding } from './ui/floating.js'
 import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
 
@@ -200,6 +200,27 @@ export function EditMessageAction({
 		>
 			<EditIcon aria-hidden="true" />
 		</MessageActionButton>
+	)
+}
+
+/** The same edit, in words, beside the line that says a reply was stopped before it began. */
+export function StoppedEditLink({ onEdit, reason }: { onEdit: () => void; reason?: string }) {
+	// With nothing more to say than its words, it needs no tooltip.
+	if (!reason)
+		return (
+			<InlineButton tone="muted" onClick={onEdit}>
+				Edit message
+			</InlineButton>
+		)
+	return (
+		<Tooltip>
+			<TooltipTrigger render={<InlineButton tone="muted" aria-disabled />}>
+				Edit message
+			</TooltipTrigger>
+			<TooltipPopup>
+				<ActionTip title="Edit message" description={reason} />
+			</TooltipPopup>
+		</Tooltip>
 	)
 }
 

@@ -1,6 +1,6 @@
 ---
 name: document
-description: Write a document or report as a Markdown file, or make a real Word, Excel or PowerPoint file. Use when asked for a document file, or a Word, sheet or slide file ("prepare this as Word", "make an Excel sheet with a chart", "make slides"); load it before any Office file; a research or analysis request is answered in the reply, except by deep-research. Not for a PDF: use the `pdf` skill.
+description: Write a document or report as a Markdown file, or make, read, check or change a Word, Excel or PowerPoint file. Use when asked for a document file, or anything with a Word, sheet or slide file ("make an Excel sheet", "check this total", "make slides"); load it before any Office file; a research or analysis request is answered in the reply, except by deep-research. Not for a PDF: use the `pdf` skill.
 invocation: both
 ---
 
@@ -122,8 +122,11 @@ as native `slide.shapes.add_chart` rather than pictures.
 **Use `xlsxwriter` for every new workbook** (tables, charts, number formats,
 conditional formats and print setup are first class, and it stores the value of
 a formula). Use `openpyxl` only to edit a file you were given; `pandas` shapes
-the data first. Reading a file opens any workbook (also `.xls`, `.ods`) and
-shows computed values with a footnote.
+the data first. `read` opens any workbook (also `.xls`, `.ods`) and works out,
+marked `*`, each formula the file stores no value for; a stored value is shown
+as it is (`xlsxwriter` stores the one you passed). To check a formula, print it
+with `openpyxl` and work its result out in Python from the cells it names, not in
+a spreadsheet application unless the person asks for the app.
 
 Spreadsheet rules:
 

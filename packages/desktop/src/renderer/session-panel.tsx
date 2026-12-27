@@ -93,6 +93,8 @@ export interface SessionPanelProps {
 	onOpenOutput?: (file: OutputFile) => void
 	/** Saves a copy of one output where the person chooses; absent when the host cannot. */
 	onSaveOutput?: (file: OutputFile) => void
+	/** The scheduled tasks that go on in this conversation. */
+	scheduled?: ReactNode
 }
 
 const COLLAPSED_SOURCES = 3
@@ -254,6 +256,7 @@ export function SessionPanel({
 	outputs,
 	onOpenOutput,
 	onSaveOutput,
+	scheduled,
 }: SessionPanelProps) {
 	const [serversOpen, setServersOpen] = useState(false)
 	const [showAllSources, setShowAllSources] = useState(false)
@@ -570,6 +573,7 @@ export function SessionPanel({
 						</div>
 					</Section>
 				)}
+				{scheduled}
 				<Section title="Background tasks">
 					{!jobsKnown && (
 						<button type="button" className="session-row session-row-button" onClick={onOpenWork}>
