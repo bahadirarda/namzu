@@ -1,5 +1,24 @@
 # @namzu/computer-use
 
+## 5.1.0
+
+### Minor Changes
+
+- c917475: On macOS, `computer_use` now lists windows that are minimized or on another desktop, marked as such, and they can be named: `focus_window` takes a minimized window out of the Dock or goes to its desktop when the model asks for that window. Nothing else brings them forward. A window on another desktop cannot be reached while its application also has a window on this one; `focus_window` then says it did not come forward and moves nothing. New host method `listAwayWindows`, capability `awayWindows`, `WindowInfo.otherDesktop` and `A11yWindow.otherDesktop`. A window without a title is listed only when it is minimized, and seeing window titles needs Screen Recording.
+- c917475: On a Mac, a text field an app leaves unnamed is now named in UI snapshots by the text the app says titles it, or else by a short text standing right before it or right above it. Where the place leaves any doubt it stays unnamed. A name taken from the text beside a field is marked `nameInferred` and nothing is allowed, asked or refused on its words.
+- c917475: The model can choose a file in an Open or Save window by its path, in one step: `computer_use` offers `pick_file {path, window_id}` where the host can (`uiPickFile`, capability `filePanel`; macOS today). It works in a batch, waiting briefly for the window a step before it opens. Through `uiPickFile` the macOS picker takes only a panel it knows by its identifiers, keeps to it, opens a folder's own contents and never a same-named file beside the folder, and presses nothing when a field does not read back the path or the window cannot be read. The result (`UiPickFileResult`) says when there was no panel (`noPanel`), and is otherwise reported as sent, not verified.
+- c917475: On a Mac, a control that is scrolled out of sight can now be brought into view: UI snapshots offer `scroll_into_view` on it. The app's own scroll action is used where it has one, else the scroll bars around the control are set. The person's pointer does not move.
+- c917475: After an action, computer use now waits for a slow screen instead of looking half a second in. A window that changed and went quiet, or did not change, is answered as fast as before. One that is still changing when the half second ends gets up to two seconds in all, on macOS and Windows; on a Mac so does one whose app stopped answering or whose web page started loading. When the window had still not come to rest, the result says so rather than that the screen did not change. A host's `settle` receives the ceiling as `maxMs` and may answer with `unfinished`; a host that ignores both behaves as before. Linux keeps the fixed wait.
+- c917475: On a Mac, after `type_text` the text field that has the keyboard is read back and the result says whether the typed words stand in it, that it does not show them, or that this cannot be known (a password field is never read). Nothing is typed again by itself.
+
+### Patch Changes
+
+- c917475: On a Mac, text with a space in it is no longer typed while a button, checkbox or menu holds the keyboard, where the space would press it: nothing is typed and the result says to click in the field first. Keys and text are also no longer sent while a permission or password question of macOS has the keyboard; only the person can answer it.
+- c917475: On a Mac, a press that an app answers late (for example because it opened a dialog) is now reported as possibly done, not as "nothing was sent, safe to try again". Nothing else is pressed after it in the same call, and the rest of a batch does not run; that now holds for a click of unsure delivery too. The same holds for toggles, steppers and set values, and when the screen helper does not answer in time after an action was asked of it. What is looked at afterwards is the window that was worked in, not the whole display.
+- c917475: `computer_use` can act on a control it has not read yet. A new action, `ui_named {role, name, action, value, commits}`, names a control by its role and whole name; it is looked up on the screen when the step runs, with a short wait for it to appear, so one batch can open a menu, choose, fill in a dialog and press. Two controls that fit, or none, stop the batch and say so. A step the model marks as sending, deleting or paying is not run on a control it has not been shown, and a press that answers a dialog holding only words and buttons is not run before the model has been shown what the dialog says; after such a named press, ENTER is held back the same way.
+
+  `set_value` on a drop-down list now chooses the entry with that name in one step: it opens the list, presses the entry and reads the choice back. On macOS, sheets and dialog windows carry the `modal` state.
+
 ## 5.0.0
 
 ### Major Changes
