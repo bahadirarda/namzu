@@ -1,9 +1,0 @@
----
-'@namzu/cli': minor
----
-
-The engine can give a conversation a Git worktree of its own, for an app that asks for it: `namzu/project/status` reports `conversationWorktrees`, and the new methods are `namzu/conversations/checkout` and `namzu/conversations/checkout-restore`. The conversation keeps its place under the project; its commands and file edits happen in the worktree, and the project's committed settings, hooks, skills, agents, tool servers and instruction files are read from the worktree. A new or changed hook or tool server there waits for your approval as usual. Your own local settings and project memory stay those of the project folder, and so does the settings `env` block: one engine has one environment. The project's Git methods, and the hook and tool server lists, approvals and switches, accept the conversation's `sessionId`. The history answer says which worktree a conversation works in, an app's terminal can start in it, and `namzu/conversations/checkout` with `from` hands the worktree of a conversation nothing was sent in to the one that replaces it, or answers `null` when there is none. With `worktrees.baseRef` set to `default`, `namzu/project/branches` also answers `startsFrom`, the remote's default branch as the clone records it. What a connector test found is now kept for the folder it ran in, so a project and its worktrees do not show each other's result.
-
-A forked conversation shares the worktree. Deleting or archiving removes it only when nothing in it would be lost; a branch with commits is kept. The sweep of idle conversations removes nothing. A conversation with a worktree cannot be moved to another folder or switched to another engine, and the terminal, `namzu exec` and `namzu drain` do not continue it: they refuse with the worktree's path.
-
-An older Namzu does not know about the worktree: a conversation that has one, opened there, works in the project folder.

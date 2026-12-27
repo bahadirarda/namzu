@@ -1,5 +1,189 @@
 # @namzu/sdk
 
+## 91.0.0
+
+### Major Changes
+
+- c917475: A command is over when its own process is over. What it leaves running no longer holds the call or the background job.
+
+  - A foreground `bash` or `powershell` call, and `execHostShell`, now answers about 0.1 s after the shell exits, with the command's own exit code. Before, a program it left running could hold the call until it had been quiet for 1.5 s, or until the time limit, when the command was reported as timed out and the program was killed. The program now keeps running and what it prints from then on is read and dropped. The local sandbox answers at the same moment; before, it waited for the output to close.
+  - Changed default: a background job (`run_in_background`, or a command moved there) now ends when its command's process exits. Before, it stayed running until every process of its group had gone and its output had closed. A program the command left running lives on, and stopping the job or quitting no longer reaches it. To keep the old behaviour, have the command wait for what it starts (`server & wait`).
+  - Changed default: `bash` and `powershell` no longer refuse a long or chained leading `sleep` (`Start-Sleep`), and where there are background jobs a command that starts with one moves to the background at its time limit instead of being killed.
+  - A program left running that prints after the host process has exited gets a broken pipe. Redirect its output to a file if it has to outlive the host.
+  - A command moved to the background before it printed anything now says that it has no output yet.
+  - The local sandbox closes a command's standard input, so a command that reads it gets end of file instead of waiting for the time limit.
+  - The end of a call that ran beside the reply is now reported while the provider is quiet and while a tool review is being answered, not with the next piece of the reply or the answer.
+
+- c917475: Three fixes for a command that moves to the background while it runs (at its time limit, on the person's request, or so that their message can go first).
+
+  - Changed default: `BackgroundJobRegistry`'s `maxJobsPerOwner` (8) no longer applies to such a move, only to starting a job. With the list full, the command was stopped instead, as timed out at its limit. The moved command is counted, so starting another job is refused until the count is under the number again. The refusal then says how many are running. A host that wants the old behaviour can throw from the `adopt` it hands to the tools when its own count of running jobs has reached the number.
+  - The job's start time is the command's own start, not the moment it moved, so elapsed times and the exit notice count the whole run.
+  - `wait_for_job` with `output_stream` now finds lines of a moved `bash` command. Its stderr had been joined to stdout, so asking for `stderr` matched nothing; either name now searches the one stream. The result then carries `mergedStreams: true`, and the tool says the two streams are one instead of naming one.
+
+- c917475: A connector (MCP) tool now receives only the arguments the model sent. A `default` the server declares in its input schema is still shown to the model, but is no longer written into the call: until now an argument the model left out arrived as `false`, `""` or whatever the schema named, which some servers read as an instruction to clear or archive something.
+
+  Two things change for a host that uses `mcpToolset` or `mcpToolToToolDefinition`:
+
+  - `execute` and hooks see no key for an omitted argument. Apply the default in the server, or read it from the tool's schema.
+  - A property the server lists in `required` and also gives a `default` is now shown as required, and a call without it is refused like any other missing required argument. Until now it was shown as optional and filled.
+
+  `mcpJsonSchemaToZod` is unchanged and still fills defaults, for hosts that build their own tools from a JSON Schema.
+
+- c917475: In `accept-edits` mode (Edit automatically) a shell `mv` now asks first. A move or rename takes a file from where it was and can replace another file without a word, and until now it ran without a question when its paths were inside the project. `mkdir`, `touch`, `rm`, `rmdir`, `cp`, in-place `sed` and the edit tools run as before. An unattended run, where nobody can be asked, now refuses an `mv` it used to run.
+
+  `classify` mode no longer approves `mv` this way either: the call goes to the classifier. `mv` is gone from the exported `ACCEPT_EDITS_SHELL_COMMANDS`.
+
+  To keep the old behaviour, add the allow rule `Bash(mv *)`:
+
+  ```yaml
+  permissions:
+    allow: ["Bash(mv *)"]
+  ```
+
+  The rule is not quite the old behaviour. It is not limited to paths inside the project, though the separate checks for protected files, and for outside paths where the host asks about them, still apply. It allows a line only when the line is made of moves: `mkdir out && mv a out/` is still asked about (or refused when nobody can be asked), so run the two as separate calls.
+
+- c917475: What a reply calls after it asks you a question no longer runs. Before, an edit or a command the model had planned in the same reply ran as soon as you answered, whatever you said.
+
+  **Changed default.** When a reply calls `ask_user_question`, every call after it in that reply is answered with a skipped result (`tool_completed` with `skipped: true`, not an error) that says to decide again with the answer. No `pre_tool_use` hook runs for a skipped call and nobody is asked to approve it, so it is also absent from the review request. Calls before the question run as before, and the same holds for a batch resumed after a restart. A question whose own input is refused holds nothing back. A held call does not count as work done for the completion check, and the terminal draws a skipped call as one that did not run, outside its counted groups. There is no setting for the old order: the model makes the call again when it still wants it.
+
+- c917475: **What breaks in the SDK types:** `BrowserActActionName` has a new member, `drag`, `BrowserActAction` has a new member for it, and the `click` member gains `button` and `coordinate`. Code that switches over every member needs the new case.
+
+  The agent can now drag from one place to another, right-click, and click at a point of the latest screenshot, in the engine's own browser and in the Desktop's browser pane. The same site permissions, questions and password rules hold as for an ordinary click. For hosts that implement `BrowserHost` themselves: set the new `capabilities.pointer` to be offered these; a host that does not set it is never sent them. The SDK also exports `fitScreenshot`, which fits a picture to the size a model reads.
+
+  In the Desktop's browser pane, a screenshot of one of the agent's tabs is no longer cut short once the page has been scrolled.
+
+- c917475: **What breaks in the SDK types:** `BrowserObserveActionName` has a new member, `resize`, and `BrowserObserveAction` has a new member for it. Code that switches over every member needs the new case.
+
+  The agent can now look at a page at phone or tablet size, or a size of its own, and as light or dark, with `browser` `action: "resize"`. It holds for that tab across reloads until set back, and only the agent's own tabs are resized, never one you opened. In the Desktop's browser pane the size shows beside the address, and pressing it puts the page back to the pane's size. For hosts that implement `BrowserHost` themselves: set the new `capabilities.viewport` to be offered it.
+
+- c917475: A message sent while the model is thinking or writing is now read at once. Before, it waited until the reply had ended.
+
+  **Changed default.** A host that gives `query` / `drainQuery` a `waitForOperator` now has the model request in progress ended when it resolves, and the model asked again with the message after what was whole of the reply: text the model had moved on from and tool calls it had closed, which run as usual. The text being written, an unfinished thought and a half-written tool call are left out of the conversation the model reads, although their events were already sent. The turn is not cancelled and the message is delivered once. Pass `interruptReplyForOperator: false` to keep the earlier behaviour.
+
+  Some requests are still let finish: one that is already ending, one in which a tool run by the provider itself has started, one that has closed a tool call whose driver has neither handed over what goes back with it nor said the call stands alone (`toolCallEnd.standsAlone`, a new optional field), one under `costLimitUsd` on a route with no rate (its cost arrives only with the finished request), the last request `maxIterations` allows, and the closing request of a turn that reached a limit. A terminal tool that was whole when the request ended does not end the turn over the message. Messages delivered together are no longer marked as cutting each other short. Running tool calls, open questions and approvals, compaction, sub-agents, and messages with attached images or documents behave as before.
+
+  A host's `waitForOperator` must resolve for the person's own input only. Usage of an ended request that the provider never reported is estimated (`TurnRecorder.accumulateUsage` takes `{ estimated: true }`, which leaves the cost out where there is no rate for it; `TurnRecorder.canPrice` says whether there is one). The new optional `UserMessage.duringReply` marks a message that was read this way, so the message before it is not marked as interrupted.
+
+  In the terminal interface, its Pal conversations included, and in `namzu acp` this is how a plain send during a reply now works; the terminal has no setting for the old timing. Queueing (Tab) and send-now are unchanged. A `/loop` prompt that arrives during a reply does not end it.
+
+- c917475: A program in the local sandbox can no longer write `.git`, `.agents`, `.namzu` or `.aws`. This applies to the macOS sandbox and to Linux with `bwrap`, at the top of the working folder and of every added folder, and to the git folder a `.git` file points to. Every other write in those folders works as before, and reading is unchanged. Nothing changes with the sandbox off (the CLI's default), on Windows, or on a Linux machine without `bwrap`, where the sandbox does not confine files.
+
+  What stops working with the sandbox on:
+
+  - A sandboxed command that changes the repository, such as `git add`, `git commit`, `git checkout <branch>`, `git stash` or `git config`, now fails. The model is told why and can ask to run that one command outside the sandbox, which you approve each time. Where nobody can be asked (`namzu exec` without approval, a scheduled run) it stays refused.
+  - A tool or install script that writes these folders (a hook installer, a skill script that writes beside itself) fails the same way. A completion gate that does so fails.
+  - On macOS such a folder also cannot be created where none exists, so `git init` at the top of a project needs the same approval. On Linux a folder that does not exist yet can still be created.
+
+  A linked worktree given with `linkedWorktreesOf` (a conversation's own worktree) still commits inside the sandbox; its hooks and configuration stay read-only.
+
+  To keep one of these folders writable, name it as an added folder by its full path: `additionalDirectories` in the CLI's configuration, or `SandboxCreateConfig.additionalDirectories` in the SDK.
+
+### Minor Changes
+
+- c917475: A delegated agent that is continued after the program stopped, or its reply paused on a failure, in the middle of a set of tool calls now has the results of the calls that had finished. Before, it was told their outcome was unknown and checked again, or ran them again. A call with no recorded completion is still reported as unknown. `SessionLog.abandonTurn` takes a new option, `toolResults`: results written as the turn's last messages before it closes.
+- c917475: A reply that is resumed from a saved step now keeps what was said to it after that step, such as a correction you typed while a tool was running, or a notice that reached it. Before, going on from the step (Retry in the app, `exec --resume`) dropped them and the model carried on as if they had never been sent. They are kept even when the resumed reply is itself cut off and resumed again. Going back to an earlier step on purpose still leaves what came after it behind. `TurnRecorder` has two new methods for this, `recordedSince` and `restoreRecorded`.
+- c917475: A subscription window read from a reply now says when the vendor warns about it: `ProviderLimitWindow` gains the optional `warning` and `surpassedThreshold` fields, and `@namzu/anthropic` fills them from the response headers.
+- c917475: Approve one retry of a call auto mode refused.
+
+  `/approve`, or `/permissions denied`, now opens a searchable list of the calls auto mode refused in
+  this conversation. Picking one records your approval for one retry of exactly that call. The model is
+  told, and the check still judges the retry: a changed command, or the same one run from another
+  folder or launching a changed script, is judged without the approval, hard blocks stay, and
+  permission rules are not changed.
+
+  `@namzu/sdk` adds the optional `AutoReviewRequest.personApproved` and
+  `AutoReviewRequest.workingDirectory` fields, `ResumeContext.shellDirectory` and
+  `LaunchedScript.fingerprint`, for hosts that offer the same.
+
+- c917475: On macOS, `computer_use` now lists windows that are minimized or on another desktop, marked as such, and they can be named: `focus_window` takes a minimized window out of the Dock or goes to its desktop when the model asks for that window. Nothing else brings them forward. A window on another desktop cannot be reached while its application also has a window on this one; `focus_window` then says it did not come forward and moves nothing. New host method `listAwayWindows`, capability `awayWindows`, `WindowInfo.otherDesktop` and `A11yWindow.otherDesktop`. A window without a title is listed only when it is minimized, and seeing window titles needs Screen Recording.
+- c917475: New `compaction.defaultSummaryWindow` option: `true` holds the summary of a window over 432,000 tokens to a 400,000-token size (summarising at 367,000) unless a `triggerThreshold` or `autoCompactWindowTokens` says otherwise. It is off by default, so an SDK host's behaviour does not change. `defaultSummaryWindowTokens(windowTokens)` returns that size for a meter.
+- c917475: On a Mac, a text field an app leaves unnamed is now named in UI snapshots by the text the app says titles it, or else by a short text standing right before it or right above it. Where the place leaves any doubt it stays unnamed. A name taken from the text beside a field is marked `nameInferred` and nothing is allowed, asked or refused on its words.
+- c917475: A hook that runs in the background (`async: true`) can now tell the model something: what it returns as `additionalContext` (or prints, on the events where plain output is context) goes with the next request of the running turn, or with your next message if the turn is over. It still cannot block anything. Hooks can also run when a reply is stopped (`turn_interrupt`, or `Interrupt`) and before and after each request to the model (`pre_llm_call` / `PreModelRequest`, `post_llm_call` / `PostModelRequest`). These three only report: their answer changes nothing. They receive `model`, and the request events also `iteration`; after a request the input has `status` (`completed`, `failed` or `cancelled`), `error` for a failed one and `token_usage` for a completed one. A stop waits at most one second for an interrupt hook, or its `timeoutMs` up to three. A headless run ended by a signal leaves without running it.
+
+  For code that embeds the engine: `PluginHookContext` gains `model`, `requestStatus` and `addContextLater`, a `post_llm_call` hook definition may set `failedRequests: true` to also hear of requests that failed or were cancelled, and `PluginLifecycleManager` gains `addLateHookContext` and `takeLateHookContext`. A stop sent with the agent protocol's `session/cancel` now runs `turn_interrupt` hooks, as a stop in the terminal does.
+
+- c917475: `computer_use` can act on a control it has not read yet. A new action, `ui_named {role, name, action, value, commits}`, names a control by its role and whole name; it is looked up on the screen when the step runs, with a short wait for it to appear, so one batch can open a menu, choose, fill in a dialog and press. Two controls that fit, or none, stop the batch and say so. A step the model marks as sending, deleting or paying is not run on a control it has not been shown, and a press that answers a dialog holding only words and buttons is not run before the model has been shown what the dialog says; after such a named press, ENTER is held back the same way.
+
+  `set_value` on a drop-down list now chooses the entry with that name in one step: it opens the list, presses the entry and reads the choice back. On macOS, sheets and dialog windows carry the `modal` state.
+
+- c917475: **Changed default:** on a GPT model of OpenAI, with an API key or a ChatGPT sign-in, a long conversation is now compacted by the service itself, automatically and when you ask with `/compact`, instead of being replaced by a summary written from it. What stays is the service's own compacted state, what you wrote (the newest 64,000 tokens), and the loaded skills and files that are put back after any compaction. The model's earlier replies and tool results are no longer kept word for word beside it, so `keepRecentMessages` and `keepRecentTokens` do not apply to such a pass. The full history stays in the session log.
+
+  - To keep the old behaviour, set `compaction.modelSummary: false`. Then no model is called to summarise, on OpenAI or elsewhere.
+  - A summary is still written the old way when you give `/compact` instructions, when a `pre_compact` hook asks for something to be kept, when part of the conversation is chosen to be summarised, or when the service refuses the request.
+  - The state can only be read by the sign-in that made it. Move the conversation to another provider or sign-in and it is sent a text summary of the working state instead.
+  - Rewinding or branching to a message from before such a compaction brings the conversation back as it was before it.
+  - Only models sent on the Responses API are compacted this way. A compatible endpoint and a model on Chat Completions behave as before.
+
+  For SDK hosts: a provider offers this with the new optional `LLMProvider.compactsHistoryFor(params)`. It is then sent `ChatCompletionParams.compactHistory`, answers with `StreamChunk.compaction`, and receives the state back on the summary message as `SystemMessage.source.compaction` (the new `ServerCompaction` type). A provider that does not implement it is unaffected.
+
+- c917475: `browser_act` can take several steps in one call: `action: "steps"` with a list of up to 20 acts on one page. Each step is asked about, checked and reviewed exactly as a call of its own. The batch stops at the first step that fails, needs a yes, meets a dialog or leaves the page, and says how many steps ran. In auto mode, a step only an auto-mode review could allow does not run inside a batch.
+- c917475: The `browser` and `browser_act` tools can name a tab. A host that offers the person's own tabs (`capabilities.personTabs`) lists them beside its own; the read actions take `tab` and `origin`, so the tab in front can be read without giving an address, and `navigate` takes `tab`. For such a host, `browser_act` takes an optional `effect` of `send`, `delete` or `pay`, and a call with an effect, like an upload, always needs approval. New optional fields: `tab` on the browser observe and act actions, `origin` on the read ones, `effect` on the act ones, `owner`, `front` and `loaded` on `BrowserTabInfo`, `paneShowing` on `BrowserResult`, `personTabs` on `BrowserCapabilities` and `turnId` on `BrowserCallOptions`. New type `BrowserActEffect`. `BrowserHost.describeRef` is passed the tab as a second argument. `BrowserHost` implementations need no change.
+
+  A `BrowserHost` may also implement the new optional `describeAct(action)`, which says in the page's words what a `browser_act` call is on, and `checkBeforeReview(action)`, which throws a refusal the host can already tell so that nobody is asked about a call that would not run. `browser` and `browser_act` use the second to refuse before review. New types `BrowserActSubject` and `BrowserActField`. A `BrowserActSubject` may name a `destination`, the other origin a press sends to. `describeAct` is also asked about `browser` calls. The pre-review check is skipped for a browser call that follows another one in the same batch.
+
+- c917475: The model can choose a file in an Open or Save window by its path, in one step: `computer_use` offers `pick_file {path, window_id}` where the host can (`uiPickFile`, capability `filePanel`; macOS today). It works in a batch, waiting briefly for the window a step before it opens. Through `uiPickFile` the macOS picker takes only a panel it knows by its identifiers, keeps to it, opens a folder's own contents and never a same-named file beside the folder, and presses nothing when a field does not read back the path or the window cannot be read. The result (`UiPickFileResult`) says when there was no panel (`noPanel`), and is otherwise reported as sent, not verified.
+- c917475: A tool that calls other tools can ask for those calls to be handled like the model's own.
+
+  - `context.dispatchTool(name, input, { review: true })` runs the call through the same rules, permission review, hooks, budgets and events as a call the model made, including a question to the person. Without `review`, a nested call that would need a question is still refused. The turn's outcome record, completion audit and `post_tool_batch` hooks see these calls too.
+  - `buildRunCodeTool` takes `reviewCalls` (its program's calls are reviewed as above, its time limit does not run while a call is being answered, and Stop still cancels it) and `callableTools` (the tools the program may call).
+  - `RunCodeOptions.excludeHostCallTime` keeps time spent in host calls out of the program's time limit.
+  - `LLMProvider.resolveToolMode` and the `ModelToolMode` type let a driver report that a model is built to write programs that call tools.
+
+  A nested question cannot be parked for later: a host that answers "pause" refuses that call and tells the model to make it directly. Nothing changes for code that does not pass these options.
+
+- c917475: `LocalSandboxProvider` takes a new option, `linkedWorktreesOf`: the Git directory of a repository whose linked worktree a sandbox may work in. With it, a sandboxed `git add`, `commit`, `switch` or `stash` in that worktree works; the repository's configuration and hooks, and the files that say where a worktree's Git directory is, stay unwritable, as do the main folder's files and which branch it has checked out. Branches and other refs are shared by all of a repository's worktrees and can be changed from there, as with Git itself. It applies only to a folder that the repository itself records as one of its linked worktrees. Without the option nothing changes.
+- c917475: `withNonInteractiveEnv` is now exported: it returns an environment in which git, SSH and `gh` fail
+  at once instead of waiting for a password or a confirmation nobody can type.
+- c917475: See what auto mode is checking, and why it stopped a call.
+
+  While the check judges a call, the terminal's working line and the app's status say `Reviewing
+<command or path>`, or the tool's name when the call has neither. A call auto mode kept from running now says why on its own line, without the
+  directions written for the model; the app names whether auto mode blocked it or could not check it.
+
+  `@namzu/sdk` adds the live-only `tool_auto_review` session event (a new member of `SessionEvent`, so
+  an exhaustive switch over it needs a case), the `auto_review` ACP session update,
+  `ResumeContext.onAutoReview` and `autoReviewRefusalLine`. The `note` of a refused call's facts is now
+  that short line for auto mode's refusals.
+
+- c917475: After an action, computer use now waits for a slow screen instead of looking half a second in. A window that changed and went quiet, or did not change, is answered as fast as before. One that is still changing when the half second ends gets up to two seconds in all, on macOS and Windows; on a Mac so does one whose app stopped answering or whose web page started loading. When the window had still not come to rest, the result says so rather than that the screen did not change. A host's `settle` receives the ceiling as `maxMs` and may answer with `unfinished`; a host that ignores both behaves as before. Linux keeps the fixed wait.
+- c917475: A `sources` deny or ask rule now applies when permission rules come from more than one file: the tool's source was not passed on to the combined rule, so such a call could be allowed. In the SDK, a `predicate` rule is now given the call's `toolSource`.
+- c917475: The model can now type into a command that is running or asking something. A command started with `tty: true` runs in a real terminal and keeps running as a background job while it waits, and the new `write_stdin` tool sends it text (a generator's answer, a line for a REPL, Ctrl-C) and reads what comes back. The job is listed, stopped and ended at exit like any other background job. Writing is asked about like a command in the default permission mode; a passive read is not. While the terminal hides a typed line, which is how `sudo`, `ssh`, `getpass` and `read -s` ask for a password, nothing is written. A program that reads whole lines is sent one line at a time. A prompt that reads single keys cannot be told apart from a REPL: the model is told never to answer a password, and in the default mode you see every write before it is sent.
+
+  This is offered on macOS and Linux, outside a sandbox. Without `node-pty` the terminal option says it could not open one and commands keep running as before.
+
+  A rule that allows a `write_stdin` input must cover all of it, and no "don't ask again" rule is offered for typed input.
+
+  SDK: new exports `TerminalBashTool`, `WriteStdinTool`, `JobInputRefusedError` and the `TerminalCommand` types; `BackgroundJobRegistry` takes an optional `ptyLoader`; `PtyProcess` may report `pid` and `ptsName`; `BackgroundJobRegistryRef` has the optional `openTerminal`, `writeInput` and `readUnread`. Nothing changes for a host that does not pass `ptyLoader` and add the two tools.
+
+### Patch Changes
+
+- c917475: A character of several bytes that a running command had only half written when it moved to the background is now whole in the job's output, instead of two replacement characters. A wait for text that contains it now finds it.
+- c917475: A message written just before a step, token, spend or time limit ended the turn was added to the conversation and never answered. It is now left undelivered, so it is still yours: the terminal keeps it in the queue and the desktop app hands it back. A host that reads live messages through `inboundMessages`, a steering channel or a durable inbox finds it still there after the turn. A delegated agent, whose queue ends with its run, records it as before.
+- c917475: A provider that answers that it is overloaded (status 529 or 503, or an `overloaded_error` inside a stream) is now classified as `overloaded` and not as a general server failure. A fallback chain therefore moves to the next model after the configured number of overloads in a row, where it used to wait out every retry first. `ProviderRequestError.kind` is still `server`; `providerCode` is `overloaded_error` for an overload reported inside a stream, also from the OpenAI and DeepSeek drivers and from the HTTP driver with error details turned off.
+- c917475: Claude Opus 5.6 (`claude-opus-5-6`) and Claude Sonnet 5.6 (`claude-sonnet-5-6`) now have list prices, so a turn on them reports its cost and works under a money limit, and both are in the offline model list. Fast mode is refused for Claude Opus 5.6 before the request is sent, because the direct API does not offer it; a later Opus is no longer assumed to have fast mode.
+- c917475: A forced action step no longer lowers the effort to `low` for a model whose driver cannot state its levels for a request with thinking off.
+- c917475: On a Mac, a press that an app answers late (for example because it opened a dialog) is now reported as possibly done, not as "nothing was sent, safe to try again". Nothing else is pressed after it in the same call, and the rest of a batch does not run; that now holds for a click of unsure delivery too. The same holds for toggles, steppers and set values, and when the screen helper does not answer in time after an action was asked of it. What is looked at afterwards is the window that was worked in, not the whole display.
+- c917475: The message for a PDF whose page pictures cannot be made no longer says to use the desktop app's Python, which not every install of the app has.
+- c917475: `findPythonRuntime` also looks in `~/.namzu/runtimes/python/<platform>-<arch>/<version>`. A runtime is put there when one of another platform already has `python/<version>`, so that processes of both (x64 and arm64 on one computer) keep theirs.
+- c917475: `checkPythonRuntime` answers `ok: false` when it cannot make its temporary folder; before, it rejected.
+- c917475: A reply that the service could not make match the requested format (`stop_reason: "schema_enforcement_failed"`) now fails, with the provider code `schema_enforcement_failed`; before, it read as a finished answer. Its tool calls do not run, the request is not sent again by itself, and the tokens it spent are still counted in the turn's usage and cost. A fallback chain does not ask its next provider in its place.
+- c917475: A screen task that goes in circles is noticed. When `computer_use` keeps ending on the same screen after the same kind of act, or goes back and forth between two screens, the model is told in a note only it sees to take another way. `repeatCallAdvisory: false` turns it off with the repeated-call notices.
+- c917475: After a provider fallback, the context window, the point at which the conversation is summarised and the reported usage now follow the model that serves, as its driver states it or as the model table has it. They kept the first model's figures, so a move to a smaller model was only noticed when the provider refused the prompt. A window the host sets (`compaction.contextWindowTokens`) still wins.
+- c917475: A tool call that is stopped or times out after it had started now tells the model that it may have taken effect in part or in full and that it should check before repeating it. Until now the model read only "was cancelled". Calls that only read get no warning, and a call that never started says it did not run.
+
+  The answer also keeps what the call had printed until then (command output, the lines a `run_code` program printed), after the same result guardrails as a finished call. A command that a "send now" message moved to the background is reported as still running under its job id instead of as cancelled. A sub-agent stopped or out of time after it had used tools, or stopped from outside before it reported back, carries the same warning. So do a shell command killed by its own time limit and a connector request that outlived its deadline, unless the call only reads.
+
+  A stop now waits up to five seconds for a result guardrail to screen the printed output, and drops the output if it has not answered by then.
+
+  A `run_code` program now reads both ends of a long error from a call it made, not only its first 4096 characters.
+
+- c917475: A compaction summary is now prepared in the background when the trigger is at or below 80 percent of the window, such as a lower percentage or a smaller summary window you set. Before, no summary was ever prepared there, so the turn that reached the trigger waited for it to be written. It now starts when the context reaches 80 percent of the way to the trigger. Triggers above 80 percent, which includes the defaults of a 200,000-token model, behave as before.
+- c917475: Namzu now trusts the certificate authorities your computer trusts, beside the ones Node ships with, in the terminal and in the app's engine. On a company network that inspects encrypted traffic, where the browser connected and Namzu reported an untrusted certificate, it now connects with nothing set.
+
+  This needs Node 22.19 or later (24.5 or later on the 24 line). On an older Node nothing changes, and `NODE_EXTRA_CA_CERTS` works as before. `namzu doctor` says which certificate sources are in use.
+
+  No connection that worked before is refused. What changes is that a server whose certificate only your computer's store vouches for is now accepted. To keep the old behaviour, set `NODE_USE_SYSTEM_CA=0`, or start Node with `--use-bundled-ca`. `NODE_EXTRA_CA_CERTS` stays in force either way.
+
 ## 90.0.0
 
 ### Major Changes

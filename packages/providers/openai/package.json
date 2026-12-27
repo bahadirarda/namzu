@@ -1,6 +1,6 @@
 {
   "name": "@namzu/openai",
-  "version": "6.0.0",
+  "version": "7.0.0",
   "description": "OpenAI API-key and ChatGPT subscription model drivers for the Namzu agent engine, with streaming and tool use.",
   "keywords": [
     "agent",
