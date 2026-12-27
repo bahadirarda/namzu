@@ -68,6 +68,9 @@ export function explainFailure(
 	}
 	if (cause) return `${couldNot} ${cause}`
 	if (err instanceof StartupRefusal) return `${couldNot} ${err.message}`
+	// The refusal names the worktree's path, which the sentence test below reads as machine output.
+	if (err instanceof Error && err.name === 'ConversationCheckoutError')
+		return `${couldNot} ${err.message}`
 	// A settings file Windows would not let Namzu make private or replace: the reason and the step.
 	if (err instanceof UserConfigWriteError) return `${couldNot} ${err.sentence(homePath)}`
 	// Its `code` field would otherwise hide the one sentence the person needs.

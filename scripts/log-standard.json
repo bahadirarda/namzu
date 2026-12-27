@@ -291,7 +291,7 @@
 			"file": "packages/cli/src/tui/index.tsx",
 			"symbol": "process.stdout.write",
 			"count": 5,
-			"reason": "the TUI's five user-facing terminal writes: the clear/home control before Ink takes ownership, the terminal-escaped conversation/resume handoff after Ink and the buffered log sink have both settled, the private terminal message a session started by the workspaces host sends the host when its left-arrow gesture fires, the fullscreen mode's last-resort reset that leaves the alternate screen and turns mouse reporting off when the process dies, and the one writer of Ctrl+Z's hand-over to the shell and back (the modes switched off and on again, and the line saying how to return). None is a diagnostic record."
+			"reason": "the TUI's five user-facing terminal writes: the clear/home control before Ink takes ownership, the terminal-escaped conversation/resume handoff after Ink and the buffered log sink have both settled, the private terminal message a session started by the workspaces host sends the host (its left-arrow gesture, `/new` or `/resume` beside a reply, a move to another folder), the fullscreen mode's last-resort reset that leaves the alternate screen and turns mouse reporting off when the process dies, and the one writer of Ctrl+Z's hand-over to the shell and back (the modes switched off and on again, and the line saying how to return). None is a diagnostic record."
 		},
 		{
 			"file": "packages/cli/src/tui/console-input.ts",

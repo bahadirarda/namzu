@@ -27,7 +27,9 @@ import { CodexProvider } from './codex.js'
 import { openAIEventStream, providerStreamError } from './event-stream.js'
 import { assertFastModeAccepted, isFirstPartyOpenAIEndpoint, servedSpeed } from './fast-mode.js'
 import { chatModelsOnly } from './listed-chat-models.js'
+import { ModelCatalogue } from './model-catalogue.js'
 import { declaredContextWindow, firstCount } from './model-limits.js'
+import { isNewerOpenAIModel } from './newer-model.js'
 import { ToolCallEnds } from './tool-call-ends.js'
 import type { OpenAIConfig } from './types.js'
 
@@ -210,6 +212,16 @@ function isCompatibleHost(baseURL: string | undefined): boolean {
 	return !isFirstPartyOpenAIEndpoint(baseURL)
 }
 
+/** Whether a resolved base URL is OpenAI's own API and nothing that only resembles it. */
+function isOpenAIItself(baseURL: string): boolean {
+	try {
+		const url = new URL(baseURL)
+		return url.protocol === 'https:' && url.host === 'api.openai.com'
+	} catch {
+		return false
+	}
+}
+
 /** The host a base URL names, for a refusal that has to say where requests go. */
 function hostOf(baseURL: string | undefined): string | undefined {
 	if (!baseURL) return undefined
@@ -222,6 +234,8 @@ function hostOf(baseURL: string | undefined): string | undefined {
 
 /** The most a compatible endpoint's listing may take before the window is left to the SDK's table. */
 const WINDOW_LISTING_TIMEOUT_MS = 3_000
+/** How long after a model list was asked for it may still wait for the vendor's catalogue. */
+const CATALOGUE_LIST_BUDGET_MS = 2_000
 /** How long a failed listing is remembered, so a gateway without a usable listing is not asked every turn. */
 const WINDOW_LISTING_RETRY_MS = 5 * 60_000
 
@@ -603,6 +617,8 @@ export class OpenAIProvider implements LLMProvider {
 	private readonly effectiveBaseURL: string | undefined
 	private readonly config: OpenAIConfig
 	private responses?: CodexProvider
+	/** The vendor's model catalogue, for models this build does not know. Its own endpoint only. */
+	private readonly catalogue?: ModelCatalogue
 
 	constructor(config: OpenAIConfig) {
 		if (!config.apiKey) {
@@ -632,13 +648,49 @@ export class OpenAIProvider implements LLMProvider {
 		// The client reads the standard base-URL variable when none is given, so that is where requests go.
 		this.effectiveBaseURL = config.baseURL ?? process.env.OPENAI_BASE_URL
 		this.compatibleHost = isCompatibleHost(this.effectiveBaseURL)
+		// Judged by the URL the client really sends to, which it may have taken from somewhere the
+		// check above does not read: the key goes to the catalogue only for OpenAI's own API.
+		if (isOpenAIItself(this.client.baseURL)) {
+			// The client's own organization and project, which it may have taken from the environment.
+			this.catalogue = new ModelCatalogue({
+				apiKey: config.apiKey,
+				...(this.client.organization ? { organization: this.client.organization } : {}),
+				...(this.client.project ? { project: this.client.project } : {}),
+			})
+		}
+	}
+
+	/**
+	 * What the vendor's catalogue states about a model this build does not know. `undefined`, with
+	 * nothing asked, for a model it does know and on any other endpoint.
+	 */
+	private async catalogueFacts(model: string, signal?: AbortSignal) {
+		if (!this.catalogue || !isNewerOpenAIModel(model)) return undefined
+		await this.catalogue.load(signal, { model })
+		return this.catalogue.facts(model)
+	}
+
+	/**
+	 * The speed tiers the vendor's catalogue states for a model this build does not know.
+	 * `undefined` until it has answered, and for every other model, which the built-in table
+	 * decides.
+	 */
+	speedTiersFor(model: string): readonly ('fast' | 'ultrafast')[] | undefined {
+		if (!this.catalogue || !isNewerOpenAIModel(model)) return undefined
+		return this.catalogue.facts(model)?.speedTiers
+	}
+
+	/** The catalogue's compaction threshold, for a model this build does not know. */
+	async resolveAutoCompactLimit(model: string, signal?: AbortSignal): Promise<number | undefined> {
+		return (await this.catalogueFacts(model, signal))?.autoCompactTokenLimit
 	}
 
 	/**
 	 * The window the runtime measures compaction against, as a compatible endpoint's own model
 	 * listing declares it, or `undefined` when it declares none, which leaves the SDK's table to
 	 * answer. The table is a hand-kept guess by model name; an endpoint that serves a model knows
-	 * how long a prompt it takes. OpenAI's own API declares no window, so it is not asked.
+	 * how long a prompt it takes. OpenAI's public listing declares no window: there the vendor's model
+	 * catalogue answers, and only for a model this build does not know.
 	 *
 	 * The listing is asked once and a fulfilled one is kept. A failure is remembered for a few
 	 * minutes, so an endpoint with no usable listing is not asked at the start of every turn, and a
@@ -646,7 +698,7 @@ export class OpenAIProvider implements LLMProvider {
 	 */
 	async resolveContextWindow(model: string, signal?: AbortSignal): Promise<number | undefined> {
 		signal?.throwIfAborted()
-		if (!this.compatibleHost) return undefined
+		if (!this.compatibleHost) return (await this.catalogueFacts(model, signal))?.contextWindow
 		if (!this.declaredWindows) {
 			if (Date.now() < this.windowListingRetryAt) return undefined
 			const controller = new AbortController()
@@ -688,6 +740,7 @@ export class OpenAIProvider implements LLMProvider {
 			timeout: this.config.timeout,
 			maxRetries: this.config.maxRetries,
 			defaultHeaders: { ...attributionHeaders(), ...(this.config.defaultHeaders ?? {}) },
+			advertisedSpeedTiers: (model) => this.speedTiersFor(model),
 		})
 		return this.responses
 	}
@@ -733,6 +786,10 @@ export class OpenAIProvider implements LLMProvider {
 		// The model's own rules apply on OpenAI's own host only; a compatible
 		// endpoint reached through a custom base URL keeps the classic fields.
 		const firstParty = !this.compatibleHost
+		// A faster tier on a model this build does not know waits for what the catalogue says.
+		if (params.speed === 'fast' || params.speed === 'ultrafast') {
+			await this.catalogueFacts(model, params.signal)
+		}
 		if (firstParty && openAIModelNeedsResponses(model, params)) {
 			yield* this.responsesRoute().chatStream({ ...params, model })
 			return
@@ -773,6 +830,7 @@ export class OpenAIProvider implements LLMProvider {
 				tier: params.speed,
 				firstPartyEndpoint: !this.compatibleHost,
 				host: hostOf(this.effectiveBaseURL),
+				advertised: this.speedTiersFor(model),
 			})
 			serviceTier = accepted.wire === 'priority' ? 'priority' : undefined
 		}
@@ -968,17 +1026,30 @@ export class OpenAIProvider implements LLMProvider {
 
 	async listModels(signal?: AbortSignal): Promise<ModelInfo[]> {
 		signal?.throwIfAborted()
+		const startedAt = Date.now()
 		const page = await this.client.models.list(signal ? { signal } : undefined)
 		signal?.throwIfAborted()
 		// OpenAI's own listing mixes in speech, image and embedding models; a compatible host's does not.
 		const rows = this.compatibleHost ? page.data : chatModelsOnly(page.data)
-		return rows.map((m) => ({
+		const listed: ModelInfo[] = rows.map((m) => ({
 			id: m.id,
 			name: m.id,
 			supportsToolUse: true,
 			supportsStreaming: true,
 			...compatibleModelMetadata(m),
 		}))
+		const newer = listed.filter((entry) => isNewerOpenAIModel(entry.id))
+		if (!this.catalogue || newer.length === 0) return listed
+		// The ids are already here: a slow catalogue must not cost the whole list, whose caller
+		// gives it a few seconds in all. The read goes on and is there for the next reader.
+		await this.catalogue.load(signal, {
+			waitMs: Math.max(0, CATALOGUE_LIST_BUDGET_MS - (Date.now() - startedAt)),
+			model: newer.find((entry) => !this.catalogue?.facts(entry.id))?.id ?? newer[0]?.id,
+		})
+		return listed.map((entry) => {
+			const facts = isNewerOpenAIModel(entry.id) ? this.catalogue?.facts(entry.id) : undefined
+			return facts ? { ...entry, ...facts } : entry
+		})
 	}
 
 	async healthCheck(): Promise<boolean> {

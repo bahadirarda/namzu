@@ -116,3 +116,17 @@ describe('permission_mode', () => {
 		expect(payload.permission_mode).toBe(word)
 	})
 })
+
+describe('the message box mode and the transcript', () => {
+	it('are sent when there are any', () => {
+		const payload = buildStatusLinePayload({
+			...base,
+			vimMode: 'NORMAL',
+			transcriptPath: '/home/me/.namzu/sessions/one.jsonl',
+		})
+
+		expect(payload.vim).toEqual({ mode: 'NORMAL' })
+		expect(payload.transcript_path).toBe('/home/me/.namzu/sessions/one.jsonl')
+		expect(buildStatusLinePayload(base)).not.toHaveProperty('transcript_path')
+	})
+})

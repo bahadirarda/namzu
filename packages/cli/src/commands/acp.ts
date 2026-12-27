@@ -176,6 +176,11 @@ import { type PluginInventoryView, readPluginInventory } from '../integrations/p
 import { pluginIdentity } from '../integrations/plugins/settings.js'
 import { canSelectModel } from '../integrations/providers/access.js'
 import {
+	AccountUnavailableError,
+	detectedForAccount,
+	signInName,
+} from '../integrations/providers/account-detected.js'
+import {
 	type ComposerModelSettings,
 	validateComposerSendSettings,
 } from '../integrations/providers/composer-settings.js'
@@ -270,6 +275,7 @@ import {
 	type AgentEvent,
 	type AgentSession,
 	type LiveSessionInput,
+	type ModelListing,
 	type PermissionFn,
 	type SendOptions,
 	createAgentSession,
@@ -647,6 +653,7 @@ type AcpLiveSession = Pick<
 	// Absent on a session that keeps no history of its own to summarise.
 	Partial<Pick<AgentSession, 'compact'>> & {
 		readonly speedTiersFor?: AgentSession['speedTiersFor']
+		readonly readModelFacts?: AgentSession['readModelFacts']
 		readonly reasoningSettled?: AgentSession['reasoningSettled']
 		readonly reasoningEffortUnknown?: AgentSession['reasoningEffortUnknown']
 		readonly reasoningEffortInferred?: AgentSession['reasoningEffortInferred']
@@ -2163,7 +2170,31 @@ export function createCliAcpRuntime(
 		await heldNames.flush(sessionId)
 	}
 	const catalogueController = new AbortController()
-	const catalogueRequests = new Map<string, ReturnType<typeof describeProviderModels>>()
+	const catalogueRequests = new Map<string, ReturnType<typeof listModelsAs>>()
+	/** One provider's model list, asked with the sign-in of `account` (the usual one when absent). */
+	const listModelsAs = async (detected: DetectedProvider, account: string | undefined) => {
+		let asked: DetectedProvider
+		try {
+			asked = await detectedForAccount(detected, account, {
+				signal: catalogueController.signal,
+			})
+		} catch (error) {
+			if (!(error instanceof AccountUnavailableError)) throw error
+			const listing: ModelListing = {
+				kind: 'failed',
+				reason: error.message,
+				failure: 'credential-unavailable',
+				cause: 'rejected',
+			}
+			return { listing, asked: detected }
+		}
+		const listing = await (deps.describeModels ?? describeProviderModels)(
+			asked.entry.id,
+			asked,
+			catalogueController.signal,
+		)
+		return { listing, asked }
+	}
 	let probePromise: ReturnType<typeof probeAgentSession> | undefined
 	/** A key, sign-in or endpoint changed: what was discovered is read again. */
 	const providersChanged = (): void => {
@@ -2205,6 +2236,7 @@ export function createCliAcpRuntime(
 		}
 	}
 	const presenter: ToolPresenter = {
+		holds: (toolName) => activeRecord?.session.presenter.holds?.(toolName) ?? true,
 		presentCall: (toolName, input) =>
 			activeRecord?.session.presenter.presentCall(toolName, input) ?? {
 				kind: 'generic',
@@ -3817,12 +3849,17 @@ export function createCliAcpRuntime(
 					modelSummary: record.model,
 					speedTiersFor: record.session.speedTiersFor,
 					reasoningSettled: record.session.reasoningSettled,
+					readModelFacts: record.session.readModelFacts,
 				},
 				speed,
 			),
 		)
 		if (!verdict.ok)
-			throw new Error('This speed is unavailable for the selected model. Choose Standard speed.')
+			throw new Error(
+				verdict.unknown
+					? 'Whether this model has that speed is not known yet. Try again in a moment, or choose Standard speed.'
+					: 'This speed is unavailable for the selected model. Choose Standard speed.',
+			)
 	}
 	/** Where the person writes to a running turn. */
 	const openLiveInbox = (
@@ -5921,7 +5958,12 @@ export function createCliAcpRuntime(
 				: bootstrapCtx.config.hypermode === true
 					? { hypermodeDefault: true as const }
 					: {}
-			const live = record?.provider === provider && record.model === model ? record : undefined
+			// A conversation still holding the sign-in from before a change answers for that account:
+			// the menu is then read for the one the next message will use.
+			const live =
+				record?.provider === provider && record.model === model && !(await signInBehind(record))
+					? record
+					: undefined
 			// An explicit settings request still gets the settled effort and tier menus.
 			const pending = live?.session.reasoningSettled
 			if (sessionId && computerSessions.has(sessionId) && pending) {
@@ -5930,17 +5972,23 @@ export function createCliAcpRuntime(
 					throw new Error('This computer session has ended.')
 			}
 			let advertised = live?.session.speedTiersFor?.(model)
-			// Subscription tiers are confirmed by the account's model listing.
-			if (provider === 'codex' && advertised === undefined) {
-				const listing = await (deps.describeModels ?? describeProviderModels)(
-					detected.entry.id,
+			// Where no table says, a model list does: the subscription's own, or the vendor's
+			// catalogue for a model newer than this build.
+			const stated = advertised === undefined ? await fastModeVerdict(provider, model) : undefined
+			if (stated && !stated.ok && stated.unknown) {
+				const { listing } = await listModelsAs(
 					detected,
-					catalogueController.signal,
+					accountPin(preferences, detected.entry.id).account,
 				)
 				if (listing.kind === 'ok')
 					advertised = listing.models.find(({ id }) => id === model)?.speedTiers
 			}
 			const speedTiers = await describeSpeedTiers(provider, model, advertised)
+			// No table and no list has said: not the same as none, so the client asks again.
+			const speedUnknown =
+				advertised === undefined && stated && !stated.ok && stated.unknown
+					? { speedUnknown: true as const }
+					: {}
 			if (closed) throw new Error('The connection is closed.')
 			// The running session answers only for the model it runs on, which can lag its Pal's.
 			if (live) {
@@ -5953,6 +6001,7 @@ export function createCliAcpRuntime(
 					effortLevels: live.session.reasoningEffortLevels,
 					effortDefault: live.session.reasoningEffortDefault,
 					speedTiers,
+					...speedUnknown,
 					...workflowsOff,
 					...unknownEffortAnswer(
 						live.session.reasoningEffortLevels,
@@ -5980,6 +6029,7 @@ export function createCliAcpRuntime(
 				effortLevels: result.effortLevels,
 				effortDefault: result.effortDefault,
 				speedTiers,
+				...speedUnknown,
 				...workflowsOff,
 				...(result.notice
 					? {
@@ -6247,7 +6297,8 @@ export function createCliAcpRuntime(
 		},
 		providerStatus: async (sessionId) => {
 			const probe = await sharedProbe()
-			const choice = (await preferencesFor(sessionId, probe, undefined, true))?.providers[0]
+			const opened = await preferencesFor(sessionId, probe, undefined, true)
+			const choice = opened?.providers[0]
 			const ran = !(sessionId && selections.has(sessionId))
 				? scheduledRunModel(sessionId)
 				: undefined
@@ -6287,12 +6338,18 @@ export function createCliAcpRuntime(
 			return {
 				...(auto ? { auto } : {}),
 				...(runSignedOut ? { runSignedOut } : {}),
-				available: probe.detected.map((found) => ({
-					id: found.entry.id,
-					label: found.entry.label,
-					defaultModel: found.entry.defaultModel,
-					via: automaticKind(found),
-				})),
+				available: probe.detected.map((found) => {
+					// Which sign-in this conversation asks the provider with: a model list kept by the
+					// client is that account's, never another's.
+					const identity = signInName(found, accountPin(opened, found.entry.id).account)
+					return {
+						id: found.entry.id,
+						label: found.entry.label,
+						defaultModel: found.entry.defaultModel,
+						via: automaticKind(found),
+						...(identity ? { identity } : {}),
+					}
+				}),
 				selected: choice
 					? {
 							id: choice.id,
@@ -6311,26 +6368,26 @@ export function createCliAcpRuntime(
 			if (closed) throw new Error('The connection is closed.')
 			const detected = probe.detected.find(({ entry }) => entry.id === provider)
 			if (!detected) throw providerMissing(provider)
-			let request = catalogueRequests.get(provider)
+			const preferences = await preferencesFor(sessionId, probe)
+			// The account this conversation is pinned to lists its own models; the usual sign-in is
+			// never asked in its place.
+			const { account } = accountPin(preferences, detected.entry.id)
+			const key = JSON.stringify([provider, account ?? null])
+			let request = catalogueRequests.get(key)
 			if (!request) {
-				request = (deps.describeModels ?? describeProviderModels)(
-					detected.entry.id,
-					detected,
-					catalogueController.signal,
-				)
-				catalogueRequests.set(provider, request)
-				void request.finally(() => catalogueRequests.delete(provider)).catch(() => {})
+				request = listModelsAs(detected, account)
+				catalogueRequests.set(key, request)
+				void request.finally(() => catalogueRequests.delete(key)).catch(() => {})
 			}
-			const listing = await request
+			const { listing, asked } = await request
 			if (closed) throw new Error('The connection is closed.')
-			const choice = (await preferencesFor(sessionId, probe))?.providers[0]
+			const choice = preferences?.providers[0]
 			return desktopModelCatalogue(
 				listing,
 				detected.entry.defaultModel,
 				choice?.id === provider ? choice.model : undefined,
 				(model) =>
-					canSelectModel(detected.entry, detected.apiKey, model) &&
-					isOfferableModel(provider, model),
+					canSelectModel(asked.entry, asked.apiKey, model) && isOfferableModel(provider, model),
 				detected.entry.label,
 			)
 		},

@@ -8,16 +8,20 @@ import { Box, Text, useStdout } from 'ink'
 
 import { pullRequestLabel } from '../integrations/github/pull-request.js'
 import { displayConversationTitle } from '../integrations/sessions/display-title.js'
-import type { RecentConversation } from '../integrations/sessions/store.js'
+import {
+	type ConversationOrder,
+	type RecentConversation,
+	orderedAt,
+} from '../integrations/sessions/store.js'
 import { boxedHintWidth, fitHints } from './key-hints.js'
-import { plural } from './person-terms.js'
+import { homePath, plural } from './person-terms.js'
 import {
 	type ResumeScope,
 	distinguishingTails,
 	openingLines,
 	resumeScopeLabel,
 } from './resume-picker-state.js'
-import { selectionWindow } from './selection-window.js'
+import { SELECTION_WINDOW_SIZE, selectionWindow } from './selection-window.js'
 import { theme } from './theme.js'
 
 export interface ResumePickerProps {
@@ -28,6 +32,8 @@ export interface ResumePickerProps {
 	readonly query?: string
 	/** Which conversations are listed; the folder switch is offered only in `resume`. */
 	readonly scope?: ResumeScope
+	/** The time the list is ordered by, or `null` where the order cannot be changed. */
+	readonly order?: ConversationOrder | null
 	/** The name being typed for the selected conversation, or `null` when not renaming. */
 	readonly renaming?: string | null
 	/** A short plain line under the list, such as why Enter did nothing. */
@@ -48,6 +54,7 @@ export function ResumePicker({
 	mode = 'resume',
 	query = '',
 	scope = 'folder',
+	order = null,
 	renaming = null,
 	notice,
 	matches,
@@ -56,8 +63,14 @@ export function ResumePicker({
 	confirmingDelete = false,
 }: ResumePickerProps) {
 	const { stdout } = useStdout()
-	const showPreview = (stdout.rows ?? 24) >= 20
-	const { start, items: visible } = selectionWindow(conversations, selected)
+	const rows = stdout.rows ?? 24
+	const showPreview = rows >= 20
+	// Fewer rows on a short terminal, so the highlighted one stays on screen above the hints.
+	const { start, items: visible } = selectionWindow(
+		conversations,
+		selected,
+		Math.max(3, Math.min(SELECTION_WINDOW_SIZE, rows - (showPreview ? 17 : 11))),
+	)
 	const tails = distinguishingTails(conversations)
 	return (
 		<Box flexDirection="column" borderStyle="round" borderColor={theme.border.focus} paddingX={1}>
@@ -88,7 +101,18 @@ export function ResumePicker({
 					)}
 				</Text>
 			)}
-			{mode === 'resume' && <Text color={theme.text.muted}>{resumeScopeLabel(scope)}</Text>}
+			{(mode === 'resume' || order !== null) && (
+				<Text color={theme.text.muted} wrap="truncate-end">
+					{mode === 'resume' ? resumeScopeLabel(scope) : null}
+					{mode === 'resume' && order !== null ? ' · ' : null}
+					{order !== null ? (
+						<>
+							Sort: <SortValue label="Updated" active={order === 'updated'} />{' '}
+							<SortValue label="Created" active={order === 'created'} />
+						</>
+					) : null}
+				</Text>
+			)}
 			{conversations.length === 0 && (
 				<Box paddingTop={1}>
 					<Text color={theme.text.secondary}>
@@ -132,7 +156,10 @@ export function ResumePicker({
 								<Text color={theme.text.muted}> {pullRequestLabel(c.pr)}</Text>
 							)}
 							{c.folder !== undefined && <Text color={theme.text.muted}> {c.folder}</Text>}
-							<Text color={theme.text.muted}> {relativeTime(c.updatedAt)}</Text>
+							<Text color={theme.text.muted}>
+								{' '}
+								{relativeTime(orderedAt(c, order ?? 'updated'))}
+							</Text>
 						</Box>
 					)
 				})}
@@ -214,7 +241,101 @@ export function ResumePicker({
 					)}
 				</Text>
 			</Box>
+			{renaming === null && (
+				// What can be done with the highlighted row without opening it, on a line of its own.
+				<Text color={theme.text.muted}>
+					{fitHints(
+						[
+							{ text: 'ctrl+t transcript', short: 'ctrl+t preview', rank: 4 },
+							...(mode === 'resume'
+								? [
+										{ text: 'ctrl+o fork', rank: 3 },
+										{ text: 'ctrl+g archive', short: 'ctrl+g arch', rank: 3 },
+									]
+								: []),
+							...(order !== null ? [{ text: '←→ sort', rank: 2 }] : []),
+						],
+						boxedHintWidth(stdout.columns),
+					)}
+				</Text>
+			)}
 		</Box>
+	)
+}
+
+/**
+ * Enter on a conversation of another folder: which folder it continues in. Its own folder moves the
+ * session there; this folder copies the conversation here. The last two also remember the answer
+ * (`tui.resumeFolder`).
+ */
+export function FolderChoice({
+	title,
+	theirs,
+	here,
+	selected,
+	fork,
+}: {
+	readonly title: string
+	/** A copy is being made: it is the copy that goes to the folder chosen. */
+	readonly fork: boolean
+	/** The conversation's folder. */
+	readonly theirs: string
+	/** The session's folder. */
+	readonly here: string
+	readonly selected: number
+}) {
+	const { stdout } = useStdout()
+	const options = [
+		`Continue in its folder (${homePath(theirs)})`,
+		`Continue in this folder (${homePath(here)})`,
+		'Always continue in a conversation’s own folder',
+		'Always continue in the current folder',
+	]
+	return (
+		<Box flexDirection="column" borderStyle="round" borderColor={theme.border.focus} paddingX={1}>
+			<Text color={theme.accent.user} bold wrap="truncate-end">
+				Which folder should {fork ? 'the fork of ' : ''}“{displayConversationTitle(title)}” continue
+				in?
+			</Text>
+			<Box flexDirection="column" paddingTop={1}>
+				{options.map((option, index) => (
+					<Box key={option}>
+						<Box width={2} flexShrink={0}>
+							<Text color={theme.accent.user}>{index === selected ? '›' : ' '}</Text>
+						</Box>
+						<Text
+							color={index === selected ? theme.text.primary : theme.text.secondary}
+							bold={index === selected}
+							wrap="truncate-middle"
+						>
+							{index + 1}. {option}
+						</Text>
+					</Box>
+				))}
+			</Box>
+			<Box paddingTop={1}>
+				<Text color={theme.text.muted}>
+					{fitHints(
+						[
+							{ text: '↑↓ select', rank: 3 },
+							{ text: 'enter continue', short: 'enter', rank: 5 },
+							{ text: 'esc its folder', short: 'esc', rank: 4 },
+							{ text: 'ctrl+c back', rank: 2 },
+						],
+						boxedHintWidth(stdout.columns),
+					)}
+				</Text>
+			</Box>
+		</Box>
+	)
+}
+
+/** One of the two orders, the one in force standing out without relying on colour alone. */
+function SortValue({ label, active }: { readonly label: string; readonly active: boolean }) {
+	return (
+		<Text color={active ? theme.text.primary : theme.text.muted} bold={active} underline={active}>
+			{label}
+		</Text>
 	)
 }
 

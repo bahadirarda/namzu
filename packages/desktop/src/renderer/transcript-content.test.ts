@@ -152,8 +152,14 @@ describe('truthful action receipts in normal and Pal views', () => {
 			expect(html).toContain('data-tool-state="waiting"')
 			expect(plain(html)).toContain('Waiting to run check-review')
 			expect(html).toContain('data-tool-state="running"')
-			expect(plain(html)).toContain('Ran a command')
-			expect(html).toContain('failed')
+			// The failed command keeps the words of the attempt: no row claims one ran.
+			expect(plain(html)).not.toContain('Ran a command')
+			// It is the last of the three rows, so what follows its id is its own.
+			const failedRow = html.slice(html.indexOf('data-tool-call-id="failed"'))
+			expect(failedRow).toContain('data-tool-state="failed"')
+			expect(plain(failedRow)).toContain('Running a command')
+			expect(failedRow).toContain('check-failed')
+			expect(failedRow).toMatch(/class="tool-status[^"]*">Failed</)
 			expect(html).toContain('Exact error evidence')
 			expect(html).toContain('No output yet.')
 			expect(html).not.toContain('Ran command')

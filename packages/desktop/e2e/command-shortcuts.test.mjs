@@ -102,6 +102,9 @@ test("pane and conversation shortcuts update their dispatch, hints and saved set
 		await page.keyboard.press("Escape");
 
 		await relaunch(world);
+		// The page has loaded before the app has drawn anything or listens for a key, and a chord pressed
+		// into that blank window goes nowhere: wait for the conversation to be back.
+		await expect(world.page.getByText("Ready for shortcut exercise.", { exact: true })).toBeVisible({ timeout: 60000 });
 		await keyboard(world.page);
 		const saved = world.page.locator('[data-command="toggle-files"]');
 		await expect(saved.getByRole("button", { name: "Toggle Files pane: Ctrl+F9. Press to change." })).toBeVisible();

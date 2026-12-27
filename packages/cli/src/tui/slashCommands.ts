@@ -119,6 +119,7 @@ import {
 } from '../user-commands/store.js'
 import { timeLeft } from './background-view.js'
 import { VIM_USAGE, parseVimArgument } from './editor-mode.js'
+import { type FooterSurface, statusLineSetupPrompt } from './footer-items.js'
 import { keysHelpText } from './keymap.js'
 import { isCompletionArgument } from './login-prompt.js'
 import { type ModelRunDeclaration, byForm, declarationOf } from './model-run.js'
@@ -180,6 +181,12 @@ export type SlashAction =
 	| { kind: 'doctor' }
 	/** `/keybindings`: create the keyboard shortcuts file if missing and open it in the editor. */
 	| { kind: 'keybindings' }
+	| { kind: 'presets' }
+	/** The list of hooks to turn off and on; `content` is what is printed where there is no list. */
+	| { kind: 'hooks'; content: string }
+	/** `/statusline` and `/title`: the list of what to show. */
+	| { kind: 'footer-setup'; surface: FooterSurface }
+	| { kind: 'warnings' }
 	/** `/cost days [n]`: spend across conversations by local day and model, read from the session logs. */
 	| { kind: 'spend'; days: number }
 	| { kind: 'settings-picker' }
@@ -278,6 +285,10 @@ export type SlashAction =
 	| { kind: 'skill-suggestions'; on: boolean }
 	/** `/resume [session id or search words]`: the picker, narrowed to the words; an exact id opens that conversation. */
 	| { kind: 'resume'; query?: string }
+	/** Move this conversation to another folder; `path` is as typed, empty for the home folder. */
+	| { kind: 'cd'; path: string }
+	/** Say which folder the session works in. */
+	| { kind: 'pwd' }
 	/** Manage separate Git checkouts; a new checkout opens in a fresh TUI launch. */
 	| { kind: 'worktree'; args: readonly string[] }
 	/**
@@ -391,6 +402,8 @@ export type SlashAction =
 			text: string
 			/** The command is a skill that carries hooks: attached when the person runs it. */
 			skillHooks?: { name: string; dirPath: string; hooksSource: string; source?: string }
+			/** The reply is to set up the `statusLine` command: it is read again when the reply ends. */
+			statusLineSetup?: boolean
 			/** Set when a command the person typed expanded into `text`: what `user_prompt_expansion` hooks are told. */
 			expansion?: { commandName: string; commandArgs: string; commandSource: string }
 			/** The text still holds shell commands: run them (`session.skillShell`) before it goes on. */
@@ -1182,7 +1195,8 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 		name: 'config',
 		argumentSpec: { choices: ['sources', ...Object.keys(configBranches)], after: configBranches },
 		modelRun: 'never',
-		immediate: (args) => args.length > 0,
+		// Reading the settings changes nothing; what is chosen there follows its own timing.
+		immediate: true,
 		description: 'View or change model, reasoning, permissions and limits.',
 		help: {
 			usage: [
@@ -1327,7 +1341,8 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 		name: 'settings',
 		discoverable: false,
 		modelRun: 'never',
-		immediate: (args) => args.length > 0,
+		// Reading the settings changes nothing; what is chosen there follows its own timing.
+		immediate: true,
 		description: 'View or change model, reasoning and permissions.',
 		action: () => ({ kind: 'settings-picker' }),
 	},
@@ -1649,8 +1664,8 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 	{
 		name: 'new',
 		modelRun: 'confirm',
-		// Changes which conversation is open, so it never runs over a reply: it is
-		// kept as typed and runs, with its guards met, when the reply has ended.
+		// Changes which conversation is open, so it never runs over a reply. Typed during one, it
+		// opens beside it where the terminal can; otherwise it is kept and runs when the reply ends.
 		description: 'Start a fresh conversation without clearing the terminal.',
 		action: () => ({ kind: 'new-conversation', clearScreen: false }),
 	},
@@ -1722,6 +1737,24 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 		// kept as typed and runs, with its guards met, when the reply has ended.
 		description: 'Continue in a copy, leaving the original unchanged.',
 		action: () => ({ kind: 'fork' }),
+	},
+	{
+		name: 'cd',
+		argumentSpec: {},
+		modelRun: 'never',
+		// Never queued: during a reply it says why it cannot move, rather than moving later.
+		immediate: true,
+		help: { usage: ['/cd [path]'] },
+		description: 'Move this conversation to another folder.',
+		action: (_ctx, args) => ({ kind: 'cd', path: args.join(' ') }),
+	},
+	{
+		name: 'pwd',
+		argumentSpec: {},
+		modelRun: 'never',
+		immediate: true,
+		description: 'Show the folder this conversation works in.',
+		action: () => ({ kind: 'pwd' }),
 	},
 	{
 		name: 'worktree',
@@ -2032,8 +2065,8 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 		name: 'resume',
 		argumentSpec: {},
 		modelRun: 'confirm',
-		// Changes which conversation is open, so it never runs over a reply: it is
-		// kept as typed and runs, with its guards met, when the reply has ended.
+		// Changes which conversation is open, so it never runs over a reply. Typed during one, it
+		// opens beside it where the terminal can; otherwise it is kept and runs when the reply ends.
 		help: { usage: ['/resume', '/resume <conversation id or search words>'] },
 		description: 'Continue a paused reply, or resume a past conversation.',
 		action: (_ctx, args) => {
@@ -2229,16 +2262,48 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 				: { kind: 'message', role: 'system', content: 'Usage: /terminal setup' },
 	},
 	{
+		name: 'warnings',
+		modelRun: 'never',
+		immediate: true,
+		help: {
+			usage: ['/warnings'],
+			details: [
+				'The warnings of this session, one at a time: settings that could not be used, ignored shortcuts and tool servers that did not connect. Closing the panel dismisses the ones you saw; k keeps one, ctrl+o copies it.',
+			],
+		},
+		description: 'Read and dismiss this session’s warnings.',
+		action: (_ctx, args) =>
+			args.length === 0
+				? { kind: 'warnings' }
+				: { kind: 'message', role: 'system', content: 'Usage: /warnings' },
+	},
+	{
+		name: 'presets',
+		modelRun: 'never',
+		immediate: true,
+		help: {
+			usage: ['/presets'],
+			details: [
+				'Ten slots, 1 to 9 and 0, for prompts and slash commands you send often. A digit sends the slot, or writes a new one into an empty slot. n writes a new preset, starting from what is in the box, e edits one, d deletes one. Ctrl+X P opens the same list and keeps your draft. They are kept in presets.json in the Namzu home; a label written there is shown instead of the first line.',
+			],
+		},
+		description: 'Run or save reusable prompts and slash commands.',
+		action: (_ctx, args) =>
+			args.length === 0
+				? { kind: 'presets' }
+				: { kind: 'message', role: 'system', content: 'Usage: /presets' },
+	},
+	{
 		name: 'keybindings',
 		modelRun: 'never',
 		immediate: true,
 		help: {
 			usage: ['/keybindings'],
 			details: [
-				'Opens your keyboard shortcuts file in your editor (VISUAL or EDITOR), creating it with a commented starting point when it is missing. Saving the file applies the change at once. /help keys lists the keys now in force.',
+				'Lists every action with its keys. Choose one and press the new key: it is saved in your keyboard shortcuts file, whose comments and other entries stay as they are, and works at once. A key another action already uses is refused. The first row opens the file in your editor (VISUAL or EDITOR) instead. /help keys lists the keys now in force.',
 			],
 		},
-		description: 'Open your keyboard shortcuts file.',
+		description: 'Browse actions and remap their keys.',
 		action: (_ctx, args) =>
 			args.length === 0
 				? { kind: 'keybindings' }
@@ -2307,13 +2372,51 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 		}),
 	},
 	{
+		name: 'statusline',
+		argumentSpec: {},
+		modelRun: 'never',
+		immediate: (args) => args.length === 0,
+		help: {
+			usage: ['/statusline', '/statusline <what you want>'],
+			details: [
+				'Alone, ticks and orders what a line above the footer shows, saved in your user config (tui.statusLineItems). With words, Namzu writes a script and the statusLine setting for you, asking as it would for any change. A statusLine command draws the line in place of the ticked items.',
+			],
+		},
+		description: 'Choose what the status line shows, or describe the one you want.',
+		action: (ctx, args) => {
+			const request = args.join(' ').trim()
+			if (request === '') return { kind: 'footer-setup', surface: 'status' }
+			if (!ctx.providerSummary) {
+				return {
+					kind: 'message',
+					role: 'system',
+					content:
+						'Describing a status line asks the agent to write it, so it needs a provider. Run /model to pick one, or /statusline alone to tick items.',
+				}
+			}
+			return { kind: 'prompt', text: statusLineSetupPrompt(request), statusLineSetup: true }
+		},
+	},
+	{
+		name: 'title',
+		modelRun: 'never',
+		immediate: true,
+		description: 'Choose what the terminal title shows.',
+		action: () => ({ kind: 'footer-setup', surface: 'title' }),
+	},
+	{
 		name: 'hooks',
 		modelRun: 'run',
 		immediate: true,
-		description: 'List every hook this conversation runs, and where it came from.',
+		help: {
+			usage: ['/hooks'],
+			details: [
+				'Every hook of this folder, where it comes from and whether it is on. Space turns the chosen one off or on: a hook of your own or a plugin’s stays off after a restart, and a hook of the folder is answered as namzu hooks would. The managed file’s hooks are always on.',
+			],
+		},
+		description: 'List every hook, and turn one off or on.',
 		action: (ctx) => ({
-			kind: 'message',
-			role: 'system',
+			kind: 'hooks',
 			content: renderHooks(ctx.hooks?.(), ctx.hooksView?.()),
 		}),
 	},
@@ -2424,7 +2527,8 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 		modelRun: 'run',
 		immediate: true,
 		// The picker shows up to the `;`.
-		description: 'Show what is uncommitted here; /diff turn shows what the last reply changed.',
+		description:
+			'Show what is uncommitted in the session’s repositories; /diff turn shows what the last reply changed.',
 		argumentSpec: { choices: ['turn'] },
 		action: (_ctx, args) =>
 			args.length === 0 || (args.length === 1 && args[0] === 'turn')
@@ -3008,6 +3112,40 @@ export function skillHookLines(
 		)
 	}
 	return lines
+}
+
+/** What the `/hooks` list says under its rows: what is not about one hook entry. */
+export function hookNoteLines(
+	view: HooksView,
+	servers: readonly {
+		readonly name: string
+		readonly runs: string
+		readonly approval: { readonly state: 'approved' | 'waiting' | 'off' }
+	}[],
+): string[] {
+	const held = servers.filter((server) => server.approval.state !== 'approved')
+	const pluginHooks = view.pluginHooks ?? []
+	return [
+		...(view.switch ? [hooksSwitchLine(view.switch)] : []),
+		...hookConfigProblemLines(view.problems ?? hookConfigProblems()),
+		...pluginHookProblemLines(view.pluginProblems ?? []),
+		...(held.length > 0
+			? [
+					'Not run from this folder. namzu hooks, in your own terminal, approves or turns off each:',
+					...held.map(
+						(server) =>
+							`  Tool server ${server.name} · ${server.runs} · ${server.approval.state === 'off' ? 'turned off' : 'waiting for your approval'}`,
+					),
+				]
+			: []),
+		...(pluginHooks.length > 0
+			? [
+					'plugin hooks (JavaScript, set by the plugin)',
+					...pluginHooks.map((hook) => `  ${hook.event} · plugin ${hook.plugin}`),
+				]
+			: []),
+		...hookActivityLines(view.activity),
+	]
 }
 
 /** The lines `/hooks` gives for the variables hooks have set and the files they watch. */
@@ -4041,8 +4179,9 @@ export function runSlash(
 		const reason = cmd.unavailable?.(commandContext)
 		if (reason) return { kind: 'message', role: 'system', content: reason }
 		const action = cmd.action(commandContext, parsed.args)
-		// A schedule's prompt and its quoted file names keep the spaces they were typed with,
-		// which the words above have lost.
+		// A schedule's prompt, its quoted file names and a folder keep the spaces they were typed
+		// with, which the words above have lost.
+		if (action?.kind === 'cd') return { ...action, path: argumentText(line) }
 		if (action?.kind !== 'host-command' || action.name !== 'schedule') return action
 		const text = argumentText(line)
 		return text === parsed.args.join(' ') ? action : { ...action, text }

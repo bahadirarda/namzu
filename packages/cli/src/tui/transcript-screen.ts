@@ -59,9 +59,14 @@ export function screenFooter(options: {
 	readonly showAll: boolean
 	readonly dialogWaiting: boolean
 	readonly columns: number
+	/** A look at a listed conversation, left the way it was entered. */
+	readonly preview?: boolean
 }): { readonly prefix: string; readonly text: string } {
 	const prefix = options.dialogWaiting ? 'dialog waiting · ' : ''
-	const full = `Showing detailed transcript · ctrl+o to toggle · ctrl+e to ${options.showAll ? 'collapse' : 'show all'}`
+	const lead = options.preview
+		? 'Showing transcript · esc to go back'
+		: 'Showing detailed transcript · ctrl+o to toggle'
+	const full = `${lead} · ctrl+e to ${options.showAll ? 'collapse' : 'show all'}`
 	const room = Math.max(1, options.columns - prefix.length)
 	const text = full.length <= room ? full : `${full.slice(0, Math.max(0, room - 1))}…`
 	return { prefix, text }

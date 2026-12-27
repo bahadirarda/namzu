@@ -17,10 +17,12 @@ const catalogueMetadata = ({
 	id,
 	label,
 	defaultModel,
-}: Provider): [string, string, string | null] => [
+	identity,
+}: Provider): [string, string, string | null, string | null] => [
 	id,
 	label,
 	id === 'codex-cli' || id === 'claude-code' ? null : defaultModel,
+	identity ?? null,
 ]
 
 export interface ModelCatalogueDisplayScope {

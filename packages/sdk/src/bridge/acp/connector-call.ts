@@ -116,12 +116,16 @@ function copyObject(value: object, depth: number, budget: Budget): Record<string
 	return Object.fromEntries(entries)
 }
 
-/** The arguments of a connected server's tool, for a host to show; undefined for any other call. */
+/**
+ * The arguments of a connected server's tool, for a host to show; undefined for any other call.
+ * `unknownTool` copies them the same way for a name no tool answers to.
+ */
 export function toolInputForDisplay(
 	toolName: string,
 	input: unknown,
+	options?: { unknownTool?: boolean },
 ): Readonly<Record<string, unknown>> | undefined {
-	if (!isConnectorToolName(toolName)) return undefined
+	if (!isConnectorToolName(toolName) && !options?.unknownTool) return undefined
 	if (typeof input !== 'object' || input === null || Array.isArray(input)) return undefined
 	// A copy that weighs too much is made again with half the room, so it is cut where it reads.
 	for (let chars = MAX_CHARS; chars > 0; chars = Math.floor(chars / 2)) {

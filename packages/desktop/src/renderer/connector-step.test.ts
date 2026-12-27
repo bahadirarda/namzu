@@ -50,16 +50,19 @@ const draw = (thread: ThreadState) => {
 }
 
 describe('a connected server’s step', () => {
-	it('is named for the server and the tool, not for its first argument', () => {
-		expect(read(called())?.label).toBe('Using design docs: read page')
+	it('is named for the server and the tool, then for what it acted on', () => {
+		expect(read(called())?.label).toBe('Using design docs: read page · intro')
 		expect(read(called('completed'))).toMatchObject({
-			label: 'Used design docs: read page',
+			label: 'Used design docs: read page · intro',
 			kind: 'other',
 		})
 		const row = renderToStaticMarkup(
 			createElement(ToolTranscriptRow, { thread: called('completed'), id: '1:c' }),
 		)
-		expect(row).not.toContain('intro')
+		// The line carries its main argument only; the rest of the call and its answer wait inside.
+		expect(row).toContain('design docs: read page · intro')
+		expect(row).not.toContain('Limit')
+		expect(row).not.toContain('The page.')
 		expect(row).toContain('disclosure-chevron')
 	})
 
@@ -128,7 +131,11 @@ describe('a connected server’s step', () => {
 			view: { kind: 'terminal', output: 'Error: format must be "md" or "html"' },
 			facts: { kind: 'failure', reason: 'invalid_arguments', note: 'format is wrong' },
 		} as AcpSessionUpdate)
-		expect(read(failed)?.label).toBe('Used design docs: read page')
+		expect(read(failed)).toMatchObject({
+			label: 'Using design docs: read page · intro',
+			state: 'failed',
+			statusLabel: 'Failed',
+		})
 		const html = draw(failed)
 		expect(html).toContain('format must be')
 		expect(html).toContain('>Input<')

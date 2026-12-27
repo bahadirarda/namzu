@@ -201,6 +201,8 @@ export interface TuiContext {
 	readonly version: string
 	/** Exact durable conversation requested by `namzu resume <id>`. */
 	readonly initialConversationId?: string
+	/** Said once when a session starts in another folder than the one before it in this terminal. */
+	readonly folderNotice?: string
 	/**
 	 * `namzu --resume` with no title that matches: open the `/resume` picker once
 	 * the screen is ready, pre-filtered by `query` when one was given.

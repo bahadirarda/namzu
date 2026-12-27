@@ -357,7 +357,6 @@ import {
 	ModelUnavailableRefusal,
 	blockedService,
 	effortToSend,
-	effortUnread,
 	followsPalModel,
 	homeCanDescribe,
 	isUnchosen,
@@ -366,6 +365,7 @@ import {
 	resolveAutoRouting,
 	resolveComposerModelChoice,
 	runUnavailableNotice,
+	settingsUnread,
 	staleEffort,
 } from './model-choice.js'
 import {
@@ -807,6 +807,8 @@ export function App({
 	const paneRoot = useRef<HTMLElement>(null)
 	const context = useRef({ group, focused, frozen })
 	context.current = { group, focused, frozen }
+	const windowFrozen = useRef(externalFrozen)
+	windowFrozen.current = externalFrozen
 	const createdSessions = useRef(new Set<string>())
 	for (const id of group.tabs) createdSessions.current.delete(id)
 	const operations = useRef(new Set<Promise<unknown>>())
@@ -3729,7 +3731,7 @@ export function App({
 	if (warmSession) {
 		if (providerReady) warmSession.providers = providers
 		if (harnessView) warmSession.harness = harnessView
-		if (capabilities && !effortUnread(capabilities))
+		if (capabilities && !settingsUnread(capabilities))
 			warmSession.modelSettings.set(modelSettingsKey, capabilities)
 	}
 	const pluginsKey = modelSettingsKey
@@ -4880,6 +4882,9 @@ export function App({
 				// A key was saved or removed. Forget what each pane remembered about providers
 				// and read them again; the send button follows the new answer.
 				warmSessions.current.invalidateAll()
+				// A changed account has other models and levels: nothing read before is shown.
+				invalidateModelCatalogueDisplayCache(window.namzu)
+				setModelSettings(null)
 				providerGeneration.current++
 				setProviderOwner('')
 				setMetadataEpoch((epoch) => epoch + 1)
@@ -6829,6 +6834,9 @@ export function App({
 					writePresentation.current()
 				},
 				resume: () => {
+					// Said at once, as the hold is: what waited for a replaced tab to close runs before the
+					// next draw, and would still find the pane held.
+					context.current.frozen = windowFrozen.current
 					setLocalFrozen(false)
 				},
 				show: (view) => showInPaneRef.current(view),
@@ -10012,6 +10020,13 @@ export function App({
 		const typed = intent?.draft === prompt ? intent : undefined
 		const pastedRanges = ownWords ? confirmedRanges(pasteRanges.current.get(owner), prompt) : []
 		const speedTiers = capabilities?.speedTiers
+		if (settings.speed && capabilities?.speedUnknown) {
+			// Not known is not "none": it is asked again, and the chosen speed is kept.
+			setModelSettings(null)
+			throw new Error(
+				'Whether this model has that speed is not known yet. Try again in a moment, or choose Standard from the lightning-bolt menu.',
+			)
+		}
 		if (
 			settings.speed &&
 			(!capabilities || (speedTiers && !speedTiers.some(({ tier }) => tier === settings.speed)))
@@ -11821,7 +11836,11 @@ export function App({
 
 	useEffect(() => {
 		const onKey = (event: KeyboardEvent) => {
-			if (!context.current.focused || context.current.frozen || !commandKeyAllowed(event)) return
+			if (!context.current.focused || !commandKeyAllowed(event)) return
+			// Closing the tab another conversation replaced holds the pane still, with that conversation
+			// already on screen.
+			const closing = context.current.frozen
+			if (closing && !replaceHold.current.held()) return
 			if (event.defaultPrevented || forwardedEscape(event)) return
 			// The dialog owns the keyboard while it is open: nothing behind it reacts.
 			if (settingsOpenRef.current) return
@@ -11833,6 +11852,19 @@ export function App({
 			const pressed = (id: CommandId) =>
 				(acceptsWindowChord || commandShortcuts?.[id] === undefined) &&
 				commandPressed(id, event, macPlatform, commandShortcuts)
+			// Meanwhile only a step to another tab or conversation is taken, and runTabChord keeps it
+			// until the pane has settled.
+			if (closing) {
+				if (commandOpen || creatingPal || editingPal || shortcutsOpen) return
+				const chord = tabChord(event, { mac: macPlatform, overrides: commandShortcuts })
+				const step =
+					chord?.kind === 'next' ||
+					chord?.kind === 'previous' ||
+					chord?.kind === 'select' ||
+					chord?.kind === 'conversation'
+				if (step && acceptsWindowChord && runTabChordRef.current(chord)) event.preventDefault()
+				return
+			}
 			if (pressed('command-palette')) {
 				event.preventDefault()
 				setShortcutsOpen(false)
@@ -15864,7 +15896,7 @@ export function App({
 								capabilities={capabilities}
 								// Opening the model menu asks once more for levels that could not be read.
 								onModelMenuOpen={
-									effortUnread(capabilities) && !modelSettingsBusy
+									settingsUnread(capabilities) && !modelSettingsBusy
 										? () => setModelSettings(null)
 										: undefined
 								}

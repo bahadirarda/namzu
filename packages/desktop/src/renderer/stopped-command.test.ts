@@ -1,9 +1,12 @@
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { type ThreadState, applyEvent, emptyThread } from '../shared/projection.js'
 import {
 	STOPPED_WHILE_RUNNING,
 	toolTranscriptPresentation,
 } from './tool-transcript-presentation.js'
+import { ToolTranscriptRow } from './tool-transcript-row.js'
 import { attentionFlags, turnAttention } from './turn-attention.js'
 
 const key = '1:call'
@@ -40,6 +43,15 @@ describe('a command stopped while it ran', () => {
 		const attention = turnAttention(thread, thread.timeline)
 		expect(attention.failedCommands).toBe(0)
 		expect(attentionFlags(attention)).toEqual([])
+	})
+
+	it('keeps the warning under a closed row, not inside it', () => {
+		const thread = failed(running(), true)
+		// A server render leaves a closed panel out, so what is drawn here is what is seen.
+		const html = renderToStaticMarkup(createElement(ToolTranscriptRow, { thread, id: key }))
+		expect(html).toContain('aria-expanded="false"')
+		expect(html).toContain(STOPPED_WHILE_RUNNING)
+		expect(html.match(/may have finished/g)).toHaveLength(1)
 	})
 
 	it('still counts a command that failed before anyone asked to stop', () => {

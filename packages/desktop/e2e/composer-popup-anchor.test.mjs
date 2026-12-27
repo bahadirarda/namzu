@@ -6,7 +6,6 @@
 // Run: pnpm --filter @namzu/desktop build && cd packages/desktop && xvfb-run -a node --test e2e/composer-popup-anchor.test.mjs
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { createWorld, dispose, expect, launch, openProjectHome, send, showProvider } from "./harness.mjs";
 import { ALLOWED } from "./log-allowlist.mjs";
@@ -37,10 +36,15 @@ function flow(name, body, options = {}) {
 	});
 }
 
-/** Starts a recorder on every frame: the open model popup against the live trigger, or a popup with no trigger. */
+/**
+ * Starts a recorder on every frame: the open model popup against the live trigger, or a popup with no trigger.
+ * A frame is read as it will be painted, after the page's resize observers have answered it. An animation
+ * frame callback runs before them, so it can read a box where it is never drawn: the first screen holds the
+ * message box still under a bar that takes room above it, and puts it back from such an observer.
+ */
 function startRecording() {
 	window.__frames = [];
-	const tick = () => {
+	const read = () => {
 		const popup = document.querySelector('[data-slot="popover-popup"].model-picker-popup');
 		if (popup) {
 			const trigger = document.querySelector(".model-picker-trigger");
@@ -54,6 +58,14 @@ function startRecording() {
 				state: popup.hasAttribute("data-open") ? "open" : popup.hasAttribute("data-ending-style") ? "closing" : "closed",
 			});
 		}
+	};
+	const tick = () => {
+		// An observer made now is told after every one the page already has, in this same frame.
+		const painted = new ResizeObserver(() => {
+			painted.disconnect();
+			read();
+		});
+		painted.observe(document.body);
 		window.__recording = requestAnimationFrame(tick);
 	};
 	window.__recording = requestAnimationFrame(tick);
@@ -228,7 +240,8 @@ const engineProcesses = (root) => {
 	found.delete(root);
 	return [...found].filter((pid) => {
 		try {
-			return readFileSync(`/proc/${pid}/cmdline`, "utf8").includes("cli-entry.mjs");
+			// By `ps`, which a Mac has too; /proc is Linux's own.
+			return execFileSync("ps", ["-ww", "-o", "command=", "-p", String(pid)], { encoding: "utf8" }).includes("cli-entry.mjs");
 		} catch {
 			return false;
 		}
@@ -239,11 +252,26 @@ flow(
 	"the model popup is never away from its trigger when the engine is stopped under it",
 	async (w) => {
 		await opened(w);
-		for (const pid of engineProcesses(w.app.process().pid)) {
+		// A menu places itself again when the window changes, at any moment. Here it does so the moment the
+		// bar for the lost engine is in the page, before anything is drawn: the worst moment there is.
+		await w.page.evaluate(() => {
+			const bar = new MutationObserver(() => {
+				if (!document.querySelector(".connection-error")) return;
+				bar.disconnect();
+				window.__barCame = true;
+				window.dispatchEvent(new Event("resize"));
+			});
+			bar.observe(document.querySelector(".workspace"), { childList: true, subtree: true });
+		});
+		const engines = engineProcesses(w.app.process().pid);
+		assert.ok(engines.length > 0, "there is an engine to stop");
+		for (const pid of engines) {
 			try {
 				process.kill(pid, "SIGKILL");
 			} catch {}
 		}
+		// The bar for the lost engine comes when the window hears of it; the frames after that are read.
+		await w.page.waitForFunction(() => window.__barCame === true, undefined, { timeout: T });
 		await frames(w.page, 90);
 		const seen = await stopRecording(w.page);
 		// The popup may close; while a frame shows it, it is beside the trigger.

@@ -49,6 +49,11 @@ const frame = (type: string, body: Record<string, unknown>): string =>
 async function model(commands: readonly string[]) {
 	const toolResults: string[] = []
 	const server = createServer((req, res) => {
+		// The driver also asks for the model list; this stand-in has none to give.
+		if (req.method !== 'POST') {
+			res.writeHead(404).end()
+			return
+		}
 		let raw = ''
 		req.on('data', (chunk) => {
 			raw += chunk

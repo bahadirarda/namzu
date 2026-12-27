@@ -54,7 +54,8 @@ export function normaliseKey(raw: string): { key: string } | { problem: string }
 		}
 		if (!isKnownBase(base)) return { problem: `uses "${base}", which is not a key Namzu knows` }
 		const stroke = describeStroke(text)
-		if (!stroke.ctrl && !stroke.meta && base.length === 1) {
+		// After a lead key a letter alone is not typing: it is the rest of the chord.
+		if (out.length === 0 && !stroke.ctrl && !stroke.meta && base.length === 1) {
 			return { problem: `"${text}" is plain typing; add ctrl or alt` }
 		}
 		out.push(
@@ -132,7 +133,8 @@ export function parseKeybindings(text: string): KeybindingsResult {
 					ok = false
 					break
 				}
-				const reserved = RESERVED_KEYS.find((r) => norm.key === r)
+				// An action's own default stays writable beside the other keys given to it.
+				const reserved = RESERVED_KEYS.find((r) => norm.key === r && !spec.keys.includes(r))
 				if (reserved) {
 					warnings.push(`"${id}": ${keyLabel(reserved)} is reserved and cannot be bound; ignored.`)
 					ok = false
@@ -145,6 +147,9 @@ export function parseKeybindings(text: string): KeybindingsResult {
 	}
 	return resolveConflicts(wanted, warnings)
 }
+
+/** Actions added after files of bindings were already being written. */
+const NEWER_ACTIONS: readonly string[] = ['chat:presets', 'chat:redo']
 
 function overlaps(a: KeyContext, b: KeyContext): boolean {
 	return a === b || a === 'Global' || b === 'Global'
@@ -187,6 +192,19 @@ function resolveConflicts(
 		let dropped = false
 		for (const [id, w] of wanted) {
 			const clash = clashOf(id, table, contexts, w.keys)
+			// An action that came later gives way to a key the person had already chosen:
+			// its default goes unbound and theirs stays.
+			const newer = ACTIONS.find(
+				(a) =>
+					NEWER_ACTIONS.includes(a.id) &&
+					!wanted.has(a.id) &&
+					clash?.endsWith(` already used by ${a.id}`),
+			)
+			if (newer) {
+				wanted.set(newer.id, { context: newer.context, keys: [] })
+				dropped = true
+				break
+			}
 			if (clash) {
 				warnings.push(`"${id}": ${clash}; ignored.`)
 				wanted.delete(id)

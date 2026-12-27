@@ -3,11 +3,14 @@
 // still be taken back) on its line, an inline editor, and a message becomes an ordinary bubble the moment the
 // model receives it. A message sent while the model is writing is read at once, and a waited subagent goes on by
 // itself to let one be read, so the flows that need a message still waiting hold a reply that has given its finish
-// reason but not closed its stream. Real Electron app, real CLI host, scripted provider. No paid model.
+// reason but not closed its stream, or one whose command is still running. Real Electron app, real CLI host,
+// scripted provider. No paid model.
 // Run: pnpm --filter @namzu/desktop build && cd packages/desktop && xvfb-run -a node --test e2e/ux-pending-messages.test.mjs
 // Pictures go to $NAMZU_E2E_SHOTS when set.
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { constants, mkdirSync, writeFileSync } from "node:fs";
+import { open, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createWorld, dispose, expect, launch, openProject, send } from "./harness.mjs";
@@ -32,6 +35,11 @@ async function shot(w, name) {
 const HELD_AT_THE_MODEL = [{ tool: "bash", args: { command: "echo birinci" }, hold: "h" }, { text: "Ilk cevap." }];
 /** The first reply, held as it ends: it is let finish, so a message sent into it waits for the next step. */
 const HELD_AS_IT_ENDS = [{ say: "Bakiyorum.", tool: "read", args: { path: "notes.txt" }, holdEnd: "h" }, { text: "Ilk cevap." }];
+/**
+ * The first reply, held while its command runs: a message sent into it waits for the next step. The command
+ * reads a named pipe, so it ends when the flow writes to it and at no time of its own.
+ */
+const HELD_AT_A_COMMAND = [{ tool: "bash", args: { command: "cat gate" } }, { text: "Ilk cevap." }];
 
 function flow(name, body, first = HELD_AT_THE_MODEL) {
 	test(name, { timeout: 280000 }, async () => {
@@ -50,6 +58,7 @@ function flow(name, body, first = HELD_AT_THE_MODEL) {
 		// Full access is offered only after the person opts in (Allow bypass permissions mode), and only the
 		// user's own file can say so.
 		writeFileSync(join(world.home, "config.yaml"), "permissions:\n  allowBypassMode: true\n");
+		if (first === HELD_AT_A_COMMAND) execFileSync("mkfifo", [join(world.project, "gate")]);
 		let failed = true;
 		try {
 			await launch(world);
@@ -62,9 +71,13 @@ function flow(name, body, first = HELD_AT_THE_MODEL) {
 			// The reply is under way, and where it is held as it ends its words are on screen.
 			await expect.poll(() => world.model.requests.length, { timeout: T }).toBeGreaterThanOrEqual(1);
 			if (first === HELD_AS_IT_ENDS) await expect(world.page.getByText("Bakiyorum.", { exact: true })).toBeVisible({ timeout: T });
+			// Where it is to wait at a command, the command is on screen as running.
+			if (first === HELD_AT_A_COMMAND) await expect(world.page.locator(".normal-transcript").getByText("cat gate").first()).toBeVisible({ timeout: T });
 			await body(world);
 			failed = false;
 		} finally {
+			// A flow that failed leaves no command reading: with a reader this ends it, with none it is refused.
+			if (first === HELD_AT_A_COMMAND) await open(join(world.project, "gate"), constants.O_WRONLY | constants.O_NONBLOCK).then((pipe) => pipe.close(), () => {});
 			await dispose(world, { failed });
 		}
 	});
@@ -117,6 +130,32 @@ flow("a message typed while working waits as a row on top of the message box", a
 	await expect(rows(w).first().getByRole("button", { name: /^Remove/ })).toHaveCount(0);
 	await expect(rows(w).first().getByRole("button", { name: /^Send now/ })).toHaveCount(0);
 }, HELD_AS_IT_ENDS);
+
+// A named pipe and `cat` are what hold this reply, so it does not run on Windows.
+if (process.platform !== "win32") {
+	flow("a message behind a running command says what it waits for, and can be sent by moving the command", async (w) => {
+		await steer(w, "ikinci-mesaj");
+		await expect(rows(w)).toHaveCount(1);
+		// The row says what the message waits for.
+		await expect(rows(w).first()).toContainText("Waiting for cat gate");
+		await hold(w, "ucuncu-mesaj");
+		await expect(rows(w)).toHaveCount(2);
+		await expect(rows(w).nth(1)).toContainText("Waiting for cat gate");
+		// Behind a command that can be moved, sending now is offered as that. The message already going into
+		// the reply has nothing to press.
+		await expect(rows(w).nth(1).getByRole("button", { name: /^Run the command in the background and send now/ })).toBeVisible();
+		await expect(rows(w).first().getByRole("button", { name: /^Send now/ })).toHaveCount(0);
+		await shot(w, "pending-behind-a-command");
+		await writeFile(join(w.project, "gate"), "gate-open\n");
+		// The command ends: the steered message goes into the next request, the held one waits for the reply.
+		await expect.poll(() => w.model.requests.findIndex((r) => typed(r).includes("ikinci-mesaj")), { timeout: T }).toBeGreaterThan(0);
+		const firstWith = w.model.requests.findIndex((r) => typed(r).includes("ikinci-mesaj"));
+		assert.equal(typed(w.model.requests[firstWith]).includes("ucuncu-mesaj"), false, "the held message did not ride along");
+		await expect(rows(w)).toHaveCount(0, { timeout: T });
+		await expect(w.page.locator("[data-message-role=user]", { hasText: "ikinci-mesaj" })).toHaveCount(1);
+		await expect(w.page.locator("[data-message-role=user]", { hasText: "ucuncu-mesaj" })).toHaveCount(1);
+	}, HELD_AT_A_COMMAND);
+}
 
 flow("up in an empty composer edits the newest waiting message in place, keeping its order", async (w) => {
 	await hold(w, "ucuncu-mesaj");

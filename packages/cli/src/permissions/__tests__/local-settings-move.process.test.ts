@@ -46,6 +46,11 @@ const frame = (type: string, body: Record<string, unknown>): string =>
 /** A model that runs `commands` one tool call at a time, then says it is done. */
 async function model(commands: readonly string[]): Promise<number> {
 	const server = createServer((req, res) => {
+		// The driver also asks for the model list; this stand-in has none to give.
+		if (req.method !== 'POST') {
+			res.writeHead(404).end()
+			return
+		}
 		let raw = ''
 		req.on('data', (chunk) => {
 			raw += chunk

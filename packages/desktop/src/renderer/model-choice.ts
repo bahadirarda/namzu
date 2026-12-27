@@ -576,6 +576,11 @@ export function effortUnread(settings: ComposerModelSettings | null | undefined)
 	return settings?.effortUnknown === true && settings.notice !== undefined
 }
 
+/** Something could not be read yet, so the settings are asked for again, not held on to. */
+export function settingsUnread(settings: ComposerModelSettings | null | undefined): boolean {
+	return effortUnread(settings) || settings?.speedUnknown === true
+}
+
 /**
  * A saved effort survives a model change when the new model offers it. Once the new model's
  * settings are really known, an effort it does not offer is stale and is cleared. A failed or

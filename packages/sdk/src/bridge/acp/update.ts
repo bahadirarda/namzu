@@ -9,7 +9,9 @@ import type { ProviderErrorInfo, ProviderErrorKind } from '../../types/provider/
 import type { ProviderErrorCode } from '../../types/provider/errors.js'
 import type { SessionEvent } from '../../types/session/events.js'
 import type { StopReason } from '../../types/session/stop-reason.js'
+import type { ToolResultView } from '../../types/tool/presentation.js'
 import { isConnectorToolName, toolInputForDisplay, unframedResult } from './connector-call.js'
+import { isNotLoadedAnswer, personResultText, writesForTheModel } from './person-text.js'
 
 // Leave room for the notification envelope and its session routing fields.
 const MAX_SEARCH_UPDATE_BYTES = 3800
@@ -109,6 +111,26 @@ function thoughtIdentity(event: {
 }
 
 /**
+ * The browser's and the screen's answers, and the engine's for a tool not loaded yet, are written
+ * for the model; a person reads what came back.
+ */
+function forPerson(
+	toolName: string,
+	view: ToolResultView,
+	answer: string,
+	failed: boolean,
+): ToolResultView {
+	if (!writesForTheModel(toolName) && !(failed && isNotLoadedAnswer(answer))) return view
+	if (view.kind !== 'terminal' && view.kind !== 'generic') return view
+	const shown = view.kind === 'terminal' ? view.output : view.label
+	// Words the presenter wrote itself are already for a person; only the tool's answer is cleaned.
+	if (!answer || !shown.startsWith(answer)) return view
+	// What a presenter appended after the answer is its own and stays as written.
+	const text = `${personResultText(answer)}${shown.slice(answer.length)}`
+	return view.kind === 'terminal' ? { ...view, output: text } : { ...view, label: text }
+}
+
+/**
  * One session event as a session update, or `null`.
  *
  * Takes the presenter rather than reaching for a registry, so this stays
@@ -165,7 +187,10 @@ export function toAcpSessionUpdate(
 			return { kind: 'agent_thought', status: 'completed', ...thoughtIdentity(event) }
 
 		case 'tool_executing': {
-			const input = toolInputForDisplay(event.toolName, event.input)
+			// A tool that does not exist has nothing but its arguments to say what was asked.
+			const input = toolInputForDisplay(event.toolName, event.input, {
+				unknownTool: presenter.holds?.(event.toolName) === false,
+			})
 			return {
 				kind: 'tool_call',
 				toolCallId: event.toolUseId,
@@ -228,11 +253,16 @@ export function toAcpSessionUpdate(
 				// would claim it ran.
 				view: event.skipped
 					? { kind: 'generic', label: `Skipped ${event.toolName}` }
-					: (event.presentation ??
-						presenter.presentResult(event.toolName, undefined, {
-							success: event.isError !== true,
+					: forPerson(
+							event.toolName,
+							event.presentation ??
+								presenter.presentResult(event.toolName, undefined, {
+									success: event.isError !== true,
+									output,
+								}),
 							output,
-						})),
+							event.isError === true,
+						),
 			} satisfies AcpSessionUpdate
 			if (
 				(facts?.kind === 'search' || facts?.kind === 'list') &&
@@ -265,8 +295,9 @@ export function toAcpSessionUpdate(
 			const page = Boolean(event.tool.url && !event.tool.query)
 			const title = page ? 'Web fetch' : 'Web search'
 			const target = (page ? event.tool.url : event.tool.query)?.replace(/\s+/g, ' ').trim()
+			// A running search already says what it is looking for.
 			const label =
-				event.tool.status === 'running'
+				event.tool.status === 'running' && !target
 					? ''
 					: `${title}${target ? `: ${target.slice(0, 200)}` : ''}${
 							event.tool.status === 'failed'

@@ -87,6 +87,9 @@ test("a command the rules refused reads as declined, not failed", { timeout: 180
 		await expect(row).toHaveClass(/declined/);
 		await expect(row).not.toHaveClass(/failed/);
 		await expect(row.locator(".tool-status")).toHaveText("Declined");
+		// The closed row names what was refused; why is inside it.
+		await expect(row.locator(".tool-trigger")).toContainText("echo refused-by-rule");
+		await row.locator(".tool-trigger").click();
 		await expect(row.getByText("It was stopped before it ran, so nothing changed.")).toBeVisible();
 		failed = false;
 	} finally {

@@ -61,6 +61,10 @@ export interface HistoryTool {
 	presentation?: ToolCallView
 	/** What the call did, as fields; a command's output text is not kept. */
 	facts?: ToolFacts
+	/** A shell call's line and description; an older engine sends none. */
+	callFacts?: ToolFacts
+	/** Stop ended the call while it ran; an older engine does not say. */
+	stopped?: true
 	/** What a connected server's tool was asked; an older engine sends none. */
 	input?: Readonly<Record<string, unknown>>
 	/** What a question call asked, when it left no record of the answers. */
@@ -433,8 +437,9 @@ export function restoreHistoryWork(
 		(tool.hosted === undefined || tool.hosted === true)
 	/** One saved call as the row a live one would have been, kept under `key`. */
 	const keep = (tool: HistoryTool, key: string) => {
+		// A provider's own search keeps what it asked even when it was cut off: that is its row.
 		let view =
-			tool.status === 'skipped' || tool.status === 'interrupted'
+			tool.status === 'skipped' || (tool.status === 'interrupted' && !tool.hosted)
 				? undefined
 				: publicView(tool.presentation)
 		if (view?.kind === 'generic' && view.outcome === 'cancelled' && tool.status !== 'cancelled')
@@ -448,24 +453,43 @@ export function restoreHistoryWork(
 			else viewBytes += size
 		}
 		const unsaved = !view
-		let input = connectorInput(tool.name, tool.input)
+		const facts = tool.status === 'skipped' ? undefined : publicFacts(tool.facts)
+		// What a connected server's tool, or a tool that does not exist, was asked.
+		let input =
+			facts?.kind === 'failure' && facts.reason === 'unknown_tool'
+				? record(tool.input)
+					? tool.input
+					: undefined
+				: connectorInput(tool.name, tool.input)
 		if (input) {
 			const size = bytes(JSON.stringify(input))
 			if (size > 64 * 1024 || inputBytes + size > 128 * 1024) input = undefined
 			else inputBytes += size
 		}
-		const facts = tool.status === 'skipped' ? undefined : publicFacts(tool.facts)
 		if (!view)
 			view = {
 				kind: 'generic',
 				label:
 					tool.hosted && (tool.name === 'Web search' || tool.name === 'Web fetch')
 						? tool.name
-						: ((tool.status === 'skipped' ? undefined : savedActionLabel(tool.name)) ??
-							`${tool.status === 'skipped' ? 'Skipped' : 'Used'} ${humanToolName(tool.name)}`),
+						: // The saved words are past ones: only a finished call may read them.
+							((tool.status === 'completed' ? savedActionLabel(tool.name) : undefined) ??
+							`${tool.status === 'skipped' ? 'Skipped' : tool.status === 'completed' ? 'Used' : 'Using'} ${humanToolName(tool.name)}`),
 				presentation: 'activity',
 				...(tool.status === 'cancelled' ? { outcome: 'cancelled' } : {}),
 			}
+		const call = tool.status === 'skipped' ? undefined : publicFacts(tool.callFacts)
+		// Saved output is kept when no result fields are: the call's fields would replace it.
+		const callView: ToolCallView | undefined =
+			call?.kind === 'command' &&
+			call.command &&
+			(facts || !(view.kind === 'terminal' && view.output.trim()))
+				? {
+						kind: 'generic',
+						label: call.command.split('\n')[0] ?? '',
+						facts: call,
+					}
+				: undefined
 		const questions = publicAsked(tool.asked)
 		if (questions) asked[key] = questions
 		// A question's or a plan's row is named from its tool and its fields, not from a saved label.
@@ -482,8 +506,16 @@ export function restoreHistoryWork(
 						? 'failed'
 						: 'completed',
 			view,
+			...(callView ? { callView } : {}),
 			...(facts ? { facts } : {}),
 			...(input ? { input } : {}),
+			// Stop ended it while it ran: the row reads as it did live, not as a failure.
+			...(tool.stopped === true && tool.status === 'failed'
+				? { stoppedWhileRunning: true as const }
+				: {}),
+			...(facts?.kind === 'command' || (callView && !facts)
+				? { outputNotKept: true as const }
+				: {}),
 			...(Array.isArray(tool.attachments) && tool.attachments.length
 				? { attachments: tool.attachments.slice(0, 4) }
 				: {}),

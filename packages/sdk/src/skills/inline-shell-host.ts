@@ -155,7 +155,8 @@ function createShellEventHook(
 	const manager = options.manager
 	if (manager === undefined) return undefined
 	const countAttached = (): number =>
-		manager.listHooks().filter((hook) => hook.event === event).length
+		// One turned off is passed over, so no answer is due from it.
+		manager.listHooks().filter((hook) => hook.event === event && hook.off !== true).length
 	if (countAttached() === 0) return undefined
 	const toolName = options.toolName ?? SKILL_SHELL_TOOL_NAME
 	return async (command, toolUseId) => {

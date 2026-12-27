@@ -149,7 +149,10 @@ export function codexCodeView(start: {
 }
 
 /** What became of ctrl+x, without claiming more than is known. */
-export function describeSignInCopy(outcome: CopyOutcome | null, what: 'address' | 'code'): string {
+export function describeSignInCopy(
+	outcome: CopyOutcome | null,
+	what: 'address' | 'code' | 'warning',
+): string {
 	if (outcome?.native) return `Copied the ${what}.`
 	if (outcome?.tmuxBuffer) return `Copied the ${what} to the tmux buffer.`
 	if (outcome?.osc52 === 'sent') {

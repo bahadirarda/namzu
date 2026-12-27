@@ -8,15 +8,39 @@
  */
 
 /** What a hosted session can ask of its host. */
-export type SignalName = 'zoom-out' | 'agents-tasks' | 'agents-workflows' | 'agents-team'
+export type SignalName =
+	| 'zoom-out'
+	| 'agents-tasks'
+	| 'agents-workflows'
+	| 'agents-team'
+	| 'session-new'
+	| 'session-resume'
+	| `folder=${string}`
 
 /** Which kind of row the agents screen focuses when a session's `/tasks`, `/workflows` or `/team` opens it. */
 export type AgentsFocus = 'tasks' | 'workflows' | 'team'
 
-const NAMES: readonly string[] = ['zoom-out', 'agents-tasks', 'agents-workflows', 'agents-team']
+const NAMES: readonly string[] = [
+	'zoom-out',
+	'agents-tasks',
+	'agents-workflows',
+	'agents-team',
+	'session-new',
+	'session-resume',
+]
 
 export function isSignalName(name: string): name is SignalName {
-	return NAMES.includes(name)
+	return NAMES.includes(name) || name.startsWith(FOLDER)
+}
+
+const FOLDER = 'folder='
+/** A path makes a longer sequence than a name does. */
+const MAX_PENDING_FOLDER = 8192
+
+/** The folder a `folder=` signal names, or `undefined` for any other signal. */
+export function signalledFolder(name: SignalName): string | undefined {
+	if (!name.startsWith(FOLDER)) return undefined
+	return Buffer.from(name.slice(FOLDER.length), 'base64url').toString('utf8')
 }
 
 const HEAD = '\x1b]7777;namzu-workspaces;'
@@ -31,6 +55,11 @@ const MAX_PENDING = 64
 /** The bytes a session writes to ask its host to leave it. */
 export function workspacesSignal(name: SignalName): string {
 	return `${HEAD}${name}${BEL}`
+}
+
+/** What a session writes once it has moved to another folder (`/cd`). */
+export function workspacesFolderSignal(folder: string): string {
+	return workspacesSignal(`${FOLDER}${Buffer.from(folder, 'utf8').toString('base64url')}`)
 }
 
 /** True when this process is a session the workspaces host started directly. */
@@ -83,7 +112,7 @@ export class SignalFilter {
 					i = start + length
 					continue
 				}
-				if (rest.length <= MAX_PENDING) {
+				if (rest.length <= (body.startsWith(FOLDER) ? MAX_PENDING_FOLDER : MAX_PENDING)) {
 					this.carry = rest
 					break
 				}

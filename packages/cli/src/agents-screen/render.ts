@@ -66,6 +66,8 @@ export interface ScreenInput {
 	readonly banner?: boolean
 	/** What is typed in the box. */
 	readonly boxText?: string
+	/** A session being renamed: the box holds the new name until enter or esc. */
+	readonly renaming?: { readonly name: string; readonly text: string }
 	/** Which frame of the working spinner to draw. */
 	readonly frame?: number
 	/** The reply panel under the list, open on the focused row. */
@@ -543,10 +545,15 @@ const HELP_ITEMS: readonly (readonly [string, string])[] = [
 	['esc', 'to go back'],
 	['ctrl+b p', 'for panes'],
 	['ctrl+c', 'twice to exit all'],
+	['ctrl+r', 'to rename'],
+	['ctrl+o', 'to fork'],
+	['ctrl+g', 'to archive'],
+	['ctrl+d', 'to delete'],
+	['ctrl+w', 'for a new worktree'],
 ]
 
 /** Rows of the grid; the hint row is replaced by this many. */
-export const HELP_ROWS = 5
+export const HELP_ROWS = 7
 
 function helpGrid(columns: number): Line[] {
 	const cell = Math.max(18, Math.floor((columns - MARGIN) / 3))
@@ -745,8 +752,11 @@ export function layoutAgentsScreen(input: ScreenInput): ScreenLayout {
 	}
 
 	const rule: Line = { spans: [span('─'.repeat(columns), 'muted')] }
-	const prompt = input.boxText ?? ''
-	const placeholder = `describe a task for a new session in ${input.newSessions.workspace}`
+	const renaming = input.renaming
+	const prompt = renaming ? renaming.text : (input.boxText ?? '')
+	const placeholder = renaming
+		? `new name for ${renaming.name}`
+		: `describe a task for a new session in ${input.newSessions.workspace}`
 	const boxSpans: Span[] = [span('❯ ', 'muted')]
 	boxSpans.push(prompt === '' ? span(placeholder, 'muted') : span(prompt, 'text'))
 	const target = input.focus === 'box' ? 'box' : findTarget(model, input.focus, input.collapsed)
@@ -765,7 +775,9 @@ export function layoutAgentsScreen(input: ScreenInput): ScreenLayout {
 								],
 								columns,
 							)
-						: footer(target, prompt, columns, input.basicKeys === true),
+						: renaming
+							? fitLine([span(`${' '.repeat(MARGIN)}enter save${SEP}esc cancel`, 'muted')], columns)
+							: footer(target, prompt, columns, input.basicKeys === true),
 			]
 	const out = built
 		? [...top, ...shown, ...built.lines, ...hint]

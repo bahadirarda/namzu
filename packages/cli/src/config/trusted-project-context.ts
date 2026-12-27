@@ -73,3 +73,15 @@ export function refreshCachedContext<T>(
 		return cached
 	}
 }
+
+/** Whether `bootstrap` can build another folder's context: the CLI's own, not a hand-built one. */
+export function canResolveTrustedProject(bootstrap: object): boolean {
+	return trustedResolvers.has(bootstrap)
+}
+
+/** Gives `context` the same way to another folder as `bootstrap` has, for a session moved to one. */
+export function rebindTrustedProjectContext<T extends object>(bootstrap: T, context: T): T {
+	const resolve = trustedResolvers.get(bootstrap) as ((cwd: string) => T) | undefined
+	const refresh = trustedRefreshers.get(bootstrap) as ((cwd: string) => T) | undefined
+	return resolve ? bindTrustedProjectContext(context, resolve, refresh) : context
+}

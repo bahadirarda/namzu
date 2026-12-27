@@ -24,16 +24,22 @@ export function NewConversationModelSetting({
 	const api = typeof window === 'undefined' ? undefined : window.namzu
 	const [chatProject, setChatProject] = useState<string>()
 	const projectId = target?.projectId ?? chatProject
-	const sessionId = target?.sessionId
 	const engine = target?.engine ?? 'namzu'
+	// A new conversation uses the usual sign-in, so the open conversation's account does not list
+	// these models. Another engine lists them through the open conversation.
+	const sessionId = engine === 'namzu' ? undefined : target?.sessionId
 	const [catalogue, setCatalogue] = useState<ProviderView>()
 	const [error, setError] = useState(false)
+	// Providers changed and the list is being read again: the one still held may name a service that
+	// is gone, so no model list is read from it.
+	const [behind, setBehind] = useState(false)
 	// Without an open project the list is read when it is asked for, and then opens by itself.
 	const [asked, setAsked] = useState(false)
 	const [openRequest, setOpenRequest] = useState(0)
 	useEffect(() => {
 		setCatalogue(undefined)
 		setError(false)
+		setBehind(false)
 		if (!api || !projectId) return
 		let generation = 0
 		const read = () => {
@@ -43,17 +49,21 @@ export function NewConversationModelSetting({
 					if (current !== generation) return
 					setCatalogue(value)
 					setError(false)
+					setBehind(false)
 				},
 				() => {
 					if (current !== generation) return
 					setCatalogue(undefined)
 					setError(true)
+					setBehind(false)
 				},
 			)
 		}
 		read()
 		const unsubscribe = api.onEvent((event) => {
-			if (event.kind === 'providers-changed') read()
+			if (event.kind !== 'providers-changed') return
+			setBehind(true)
+			read()
 		})
 		return () => {
 			generation++
@@ -107,6 +117,7 @@ export function NewConversationModelSetting({
 					triggerText={savedName || LAST_PICKED}
 					openRequest={openRequest}
 					providers={catalogue}
+					catalogueEnabled={!behind}
 					choice={
 						saved?.engine === engine
 							? saved

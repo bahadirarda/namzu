@@ -30,7 +30,10 @@ vi.mock('../../integrations/trust/store.js', () => ({
 vi.mock('../../integrations/updates.js', () => ({
 	checkUpdates: async () => [],
 }))
-vi.mock('../../integrations/sessions/store.js', () => ({
+vi.mock('../../integrations/sessions/store.js', async (importOriginal) => ({
+	// The resume list asks which time a row is ordered by and shows; the real answer.
+	orderedAt: (await importOriginal<typeof import('../../integrations/sessions/store.js')>())
+		.orderedAt,
 	// The /resume and /abandon paths ask for the parked turn first; none here.
 	activeConversationTurn: async () => undefined,
 	openSessions: async () => ({ tenantId: 't', index: { syncPending: false }, root: '/tmp/.namzu' }),
@@ -69,6 +72,7 @@ vi.mock('../../integrations/sessions/store.js', () => ({
 			count: 2,
 			named: false,
 			folder: 'billing',
+			folderPath: '/elsewhere/billing',
 		},
 	],
 }))
@@ -172,7 +176,7 @@ it('renames the selected conversation without leaving the picker', async () => {
 	expect(painted(screen)).toContain('Resume a conversation')
 })
 
-it('switches to every folder and explains that those conversations open from their own folder', async () => {
+it('switches to every folder and asks which folder a conversation from another continues in', async () => {
 	const screen = await openPicker()
 	screen.press('\x01')
 	await waitUntil(screen, () => painted(screen).includes('All folders'))
@@ -180,6 +184,12 @@ it('switches to every folder and explains that those conversations open from the
 	screen.press('Invoice')
 	await waitUntil(screen, () => !painted(screen).includes('Fix the build'))
 	screen.press('\r')
-	await waitUntil(screen, () => painted(screen).includes('belongs to billing'))
-	expect(painted(screen)).toContain('Resume a conversation')
+	await waitUntil(screen, () => painted(screen).includes('Which folder should'))
+	expect(painted(screen)).toContain('“Invoice question” continue')
+	expect(painted(screen)).toContain('1. Continue in its folder (/elsewhere/billing)')
+	expect(painted(screen)).toContain('2. Continue in this folder (/w)')
+	// Nothing is opened by asking: Ctrl+C backs out to the list, as it was.
+	screen.press('\x03')
+	await waitUntil(screen, () => painted(screen).includes('Resume a conversation'))
+	expect(painted(screen)).toContain('Search: Invoice')
 })
