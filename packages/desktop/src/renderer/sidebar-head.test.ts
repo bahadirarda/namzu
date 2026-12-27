@@ -127,7 +127,7 @@ describe('the buttons at the head of the sidebar', () => {
 
 	it('never presses a disabled button in', () => {
 		expect(read('./ui/button.tsx')).toContain(
-			'[&:active:not([aria-haspopup]):not(:disabled):not([aria-disabled=true])]:scale-[0.97]',
+			'not-disabled:not-aria-disabled:[&:active:not([aria-haspopup])]:scale-[0.97]',
 		)
 	})
 })
