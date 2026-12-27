@@ -1,4 +1,4 @@
-import { ProviderRequestError, parseVersionedModelId } from '@namzu/sdk'
+import { ProviderRequestError, parseVersionedModelId, resolveModelPricing } from '@namzu/sdk'
 
 import { MODEL_ID_GRAMMAR } from './thinking-capability.js'
 import { type VersionFloor, reachesFloor } from './version-floor.js'
@@ -98,9 +98,14 @@ export function resolveFastMode(model: string, now: number): FastModeVerdict {
 		version.major === FAST_GA_OPUS.major &&
 		version.minor === FAST_GA_OPUS.minor
 	if (fastOpus || reachesFloor(version, FAST_GA_FROM)) return { ok: true }
+	// A model this build has no facts about may have it: the service's model list does not say.
+	const what =
+		resolveModelPricing('anthropic', model) === undefined
+			? `Namzu does not know whether model "${model}" has fast mode.`
+			: `Model "${model}" has no fast mode.`
 	return {
 		ok: false,
-		reason: `Model "${model}" has no fast mode. It is offered on Claude Opus 5.5, Fable 5.2 and Mythos 5.2 (and, in research preview, Opus 5); omit speed or choose one of those models.`,
+		reason: `${what} It is offered on Claude Opus 5.5, Fable 5.2 and Mythos 5.2 (and, in research preview, Opus 5); omit speed or choose one of those models.`,
 	}
 }
 

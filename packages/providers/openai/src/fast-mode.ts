@@ -1,6 +1,8 @@
 import { ProviderRequestError } from '@namzu/sdk'
 import type { InferenceSpeed, TokenUsage } from '@namzu/sdk'
 
+import { isNewerOpenAIModel } from './newer-model.js'
+
 /**
  * Fast mode on OpenAI models: a premium low-latency tier, asked for with
  * `speed: 'fast'` (or `'ultrafast'` where the route offers it).
@@ -10,10 +12,10 @@ import type { InferenceSpeed, TokenUsage } from '@namzu/sdk'
  * - `api` (an API key, Chat Completions): a table of exact model ids, from the
  *   Fast rows of the vendor's API pricing page and its fast-mode guide
  *   (checked 2026-11-22). A table and not a floor, because OpenAI ids do not
- *   follow one family-and-version grammar. A model absent from the table is
- *   refused until a one-line change, which is cheaper than sending a tier a
- *   model rejects. `ultrafast` is never sent here: Chat Completions has no such
- *   value.
+ *   follow one family-and-version grammar. A model released after this build is
+ *   admitted only where the vendor's model catalogue lists the tier for it
+ *   (see `model-catalogue.ts`), and is otherwise refused as not known.
+ *   `ultrafast` is never sent here: Chat Completions has no such value.
  * - `subscription` (the Codex subscription, Responses): no model list in code.
  *   The account's own model listing says which tiers a model offers
  *   (`ModelInfo.speedTiers`), and a tier is admitted only when it is listed.
@@ -39,13 +41,22 @@ export type OpenAIFastVerdict =
 			readonly wire: 'priority' | 'ultrafast'
 			readonly rate: OpenAIFastRate
 	  }
-	| { readonly ok: false; readonly reason: string }
+	| {
+			readonly ok: false
+			readonly reason: string
+			/** No listing has said either way yet: asking again may answer differently. */
+			readonly unknown?: true
+	  }
 
 export interface OpenAIFastInput {
 	readonly route: OpenAIFastRoute
 	readonly model: string
 	readonly tier: FastTier
-	/** Subscription only: the tiers the account's model listing established for `model`. Absent: not loaded. */
+	/**
+	 * The tiers a listing established for `model`: the account's own on a subscription; with an
+	 * API key, the vendor's catalogue, asked only for a model this build does not know. Absent:
+	 * not loaded, or not stated.
+	 */
 	readonly advertised?: readonly FastTier[]
 	/** Whether requests go to OpenAI's own endpoint. Only the `api` route reads it. */
 	readonly firstPartyEndpoint: boolean
@@ -120,6 +131,11 @@ function offeredModelsText(): string {
 }
 
 const refuse = (reason: string): OpenAIFastVerdict => ({ ok: false, reason })
+const notKnown = (reason: string): OpenAIFastVerdict => ({
+	ok: false,
+	reason,
+	unknown: true,
+})
 
 /**
  * Whether `tier` may be sent to `model` on `route`, and what it costs. Pure:
@@ -141,21 +157,37 @@ export function resolveFastMode(input: OpenAIFastInput): OpenAIFastVerdict {
 			)
 		}
 		const multiplier = OPENAI_FAST_TABLE[id]
-		if (multiplier === undefined) {
-			return refuse(
-				`Model "${model}" has no fast mode. It is offered on ${offeredModelsText()}; choose one of those with /model.`,
+		if (multiplier !== undefined) {
+			return {
+				ok: true,
+				tier: 'fast',
+				wire: 'priority',
+				rate: { kind: 'billing', multiplier },
+			}
+		}
+		if (input.advertised?.includes('fast')) {
+			// The catalogue states the tier and no multiple, so none is given.
+			return {
+				ok: true,
+				tier: 'fast',
+				wire: 'priority',
+				rate: { kind: 'billing' },
+			}
+		}
+		if (input.advertised === undefined && isNewerOpenAIModel(model)) {
+			return notKnown(
+				`Namzu does not know whether model "${model}" has fast mode: OpenAI's model catalogue has not said. Try again in a moment, or choose ${offeredModelsText()} with /model.`,
 			)
 		}
-		return {
-			ok: true,
-			tier: 'fast',
-			wire: 'priority',
-			rate: { kind: 'billing', multiplier },
-		}
+		return refuse(
+			`Model "${model}" has no fast mode. It is offered on ${offeredModelsText()}; choose one of those with /model.`,
+		)
 	}
 	if (input.advertised === undefined) {
-		return refuse(
-			'Fast mode needs your Codex model list, which has not loaded yet. Try /fast again in a moment.',
+		const [label, command] =
+			tier === 'ultrafast' ? ['Ultrafast', 'ultrafast'] : ['Fast mode', 'fast']
+		return notKnown(
+			`${label} needs your Codex model list, which has not loaded yet. Try /${command} again in a moment.`,
 		)
 	}
 	if (!input.advertised.includes(tier)) {

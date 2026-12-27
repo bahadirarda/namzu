@@ -87,7 +87,9 @@ it('reports actual pending, interrupted and failed action states without claimin
 	)
 	expect(render(thread)).toContain('Running')
 	const interrupted = { ...thread, activeToolIds: [] }
-	expect(render(interrupted)).toContain('Interrupted')
+	// A step cut off has the same word as one the person stopped.
+	expect(render(interrupted)).toContain('data-tool-state="interrupted"')
+	expect(render(interrupted)).toMatch(/class="tool-status[^"]*">Stopped</)
 	expect(render(interrupted)).not.toContain('Completed')
 	const failed = update(thread, {
 		kind: 'tool_call',

@@ -1329,6 +1329,10 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 			// Loaded here and not at the top: the resolver reaches the SDK, and the lazy command
 			// shell must print its help without it.
 			const { sessionOptionsFromConfig } = await import('./config/session-options.js')
+			// `/cd` builds a context for another folder: paths typed on the command line stay those of
+			// the folder they were typed in.
+			const launchFolder = process.cwd()
+			const launchAddDirs = launchOpts.addDir?.map((dir) => resolve(launchFolder, dir))
 			const buildTuiContext = (resolvedCtx: ResolvedCommandContext, cwd: string) => {
 				// The clock and zone the screen draws are read before the first row is drawn, not when a session starts.
 				applyPromptSettings(promptSettingsFromOptions(resolvedCtx.config))
@@ -1337,6 +1341,8 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 					launchOpts.mcpConfig ?? [],
 					launchOpts.strictMcpConfig === true,
 					resolvedCtx.config.plugins?.disableLaunchSources === true,
+					false,
+					launchFolder,
 				)
 				if ('error' in launchMcp) throw new Error(launchMcp.error)
 				// The files named on this command line alone, without the configured servers under them.
@@ -1345,6 +1351,8 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 					launchOpts.mcpConfig ?? [],
 					launchOpts.strictMcpConfig === true,
 					resolvedCtx.config.plugins?.disableLaunchSources === true,
+					false,
+					launchFolder,
 				)
 				if ('error' in launchOnly) throw new Error(launchOnly.error)
 				runtime().warnLegacyMcpPermissionNames(resolvedCtx.config.permissions)
@@ -1383,7 +1391,7 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 							: {}),
 						...(launchOpts.doneGate === false ? { doneGate: false } : {}),
 					},
-					...(launchOpts.addDir?.length ? { additionalDirectories: launchOpts.addDir } : {}),
+					...(launchAddDirs?.length ? { additionalDirectories: launchAddDirs } : {}),
 					...(launchMcp.servers ? { mcpServers: launchMcp.servers } : {}),
 					...(launchOpts.strictMcpConfig ? { strictMcpConfig: true } : {}),
 				})

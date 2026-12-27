@@ -26,6 +26,8 @@ export interface TrustPromptProps {
 	readonly notice?: string | undefined
 	/** Offer `s`, a new list with this folder: only while the list cannot be read. */
 	readonly newList?: boolean
+	/** Asked for a move from another folder: refusing stays there instead of exiting. */
+	readonly stays?: boolean
 }
 
 const PADDING_X = 2
@@ -37,6 +39,8 @@ const SENTENCES = [
 ] as const
 const YES = 'y trust this folder'
 const NO = 'enter, n or esc exit'
+/** For a move from another folder, where saying no leaves the session where it is. */
+const NO_STAY = 'enter, n or esc stay here'
 const NEW_LIST = 's start a new list with this folder'
 const KEYS = new Set(['enter,', 'n', 'esc'])
 const GO_KEYS = new Set(['y', 's'])
@@ -208,16 +212,18 @@ export function trustGrantLines(
 export function trustChoiceRows(
 	columns: number,
 	newList = false,
+	stays = false,
 ): readonly (readonly [string, string])[] {
+	const no = stays ? NO_STAY : NO
 	const room = trustPathWidth(columns)
 	const extra: (readonly [string, string])[] = newList
 		? stringWidth(NEW_LIST) <= room
 			? [[NEW_LIST, '']]
 			: [['s start a new list', '']]
 		: []
-	return stringWidth(`${YES} · ${NO}`) <= room
-		? [[YES, NO], ...extra]
-		: [[YES, ''], ...extra, ['', NO]]
+	return stringWidth(`${YES} · ${no}`) <= room
+		? [[YES, no], ...extra]
+		: [[YES, ''], ...extra, ['', no]]
 }
 
 /** One choice: its keys in colour and bold, the rest of the words quiet. */
@@ -238,9 +244,15 @@ function choice(text: string) {
 	})
 }
 
-export function TrustPrompt({ cwd, grants, notice, newList = false }: TrustPromptProps) {
+export function TrustPrompt({
+	cwd,
+	grants,
+	notice,
+	newList = false,
+	stays = false,
+}: TrustPromptProps) {
 	const terminal = useWindowSize()
-	const choices = trustChoiceRows(terminal.columns, newList)
+	const choices = trustChoiceRows(terminal.columns, newList, stays)
 	return (
 		<Box
 			flexDirection="column"

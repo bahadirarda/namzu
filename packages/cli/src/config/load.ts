@@ -102,6 +102,7 @@ import {
 	permissionSettingsProblem,
 	splitPermissionsTable,
 } from '../permissions/settings.js'
+import { type FooterItemId, isFooterItemId } from '../tui/footer-items.js'
 import { homePath } from '../tui/person-terms.js'
 import { THEME_NAMES, parseThemeSetting } from '../tui/theme-palettes.js'
 import {
@@ -126,7 +127,7 @@ import {
 	unknownEventMessage,
 	unreadableElement,
 } from './hook-common-shape.js'
-import { type HookLayer, assembleHooks } from './hook-layers.js'
+import { type HookLayer, assembleHooks, noteFolderHooks } from './hook-layers.js'
 import {
 	MAX_LEARNING_TOKENS,
 	MIN_LEARNING_TOKENS,
@@ -3709,6 +3710,8 @@ const CONFIG_READERS: ConfigReaders = {
 			'wheelAccel',
 			'leftArrowOpensAgents',
 			'editorMode',
+			'statusLineItems',
+			'terminalTitleItems',
 			'recap',
 			'spinnerTips',
 			'showTurnDuration',
@@ -3718,6 +3721,7 @@ const CONFIG_READERS: ConfigReaders = {
 			'terminalProgressBar',
 			'workspacesPrefix',
 			'workspacesScreen',
+			'resumeFolder',
 			'spacesPrefix',
 			'mouse',
 			'copyOnSelect',
@@ -3735,6 +3739,8 @@ const CONFIG_READERS: ConfigReaders = {
 			wheelAccel?: unknown
 			leftArrowOpensAgents?: unknown
 			editorMode?: unknown
+			statusLineItems?: unknown
+			terminalTitleItems?: unknown
 			recap?: unknown
 			spinnerTips?: unknown
 			showTurnDuration?: unknown
@@ -3744,6 +3750,7 @@ const CONFIG_READERS: ConfigReaders = {
 			terminalProgressBar?: unknown
 			workspacesPrefix?: unknown
 			workspacesScreen?: unknown
+			resumeFolder?: unknown
 			spacesPrefix?: unknown
 			mouse?: unknown
 			copyOnSelect?: unknown
@@ -3833,12 +3840,29 @@ const CONFIG_READERS: ConfigReaders = {
 		if (raw.editorMode !== undefined && raw.editorMode !== 'normal' && raw.editorMode !== 'vim') {
 			return invalidConfigValue(context, ['editorMode'], 'must be "normal" or "vim"')
 		}
+		for (const key of ['statusLineItems', 'terminalTitleItems'] as const) {
+			const items = raw[key]
+			if (items !== undefined && !(Array.isArray(items) && items.every(isFooterItemId)))
+				return invalidConfigValue(
+					context,
+					[key],
+					'must be a list of item names, as /statusline lists them',
+				)
+		}
 		if (
 			raw.workspacesScreen !== undefined &&
 			raw.workspacesScreen !== 'agents' &&
 			raw.workspacesScreen !== 'sidebar'
 		) {
 			return invalidConfigValue(context, ['workspacesScreen'], 'must be "agents" or "sidebar"')
+		}
+		if (
+			raw.resumeFolder !== undefined &&
+			raw.resumeFolder !== 'ask' &&
+			raw.resumeFolder !== 'session' &&
+			raw.resumeFolder !== 'current'
+		) {
+			return invalidConfigValue(context, ['resumeFolder'], 'must be "ask", "session" or "current"')
 		}
 		if (raw.wheelAccel !== undefined && typeof raw.wheelAccel !== 'boolean') {
 			return invalidConfigValue(context, ['wheelAccel'], 'must be true or false')
@@ -3895,8 +3919,17 @@ const CONFIG_READERS: ConfigReaders = {
 				? { leftArrowOpensAgents: raw.leftArrowOpensAgents }
 				: {}),
 			...(raw.editorMode !== undefined ? { editorMode: raw.editorMode as 'normal' | 'vim' } : {}),
+			...(raw.statusLineItems !== undefined
+				? { statusLineItems: raw.statusLineItems as FooterItemId[] }
+				: {}),
+			...(raw.terminalTitleItems !== undefined
+				? { terminalTitleItems: raw.terminalTitleItems as FooterItemId[] }
+				: {}),
 			...(raw.workspacesScreen !== undefined
 				? { workspacesScreen: raw.workspacesScreen as 'agents' | 'sidebar' }
+				: {}),
+			...(raw.resumeFolder !== undefined
+				? { resumeFolder: raw.resumeFolder as 'ask' | 'session' | 'current' }
 				: {}),
 			...(raw.recap !== undefined ? { recap: raw.recap } : {}),
 			...(raw.spinnerTips !== undefined ? { spinnerTips: raw.spinnerTips } : {}),
@@ -4662,6 +4695,10 @@ function withAssembledHooks(
 	})
 	const approved = new Set(
 		projectEntries.filter((entry) => entry.state === 'approved').map((entry) => entry.key),
+	)
+	noteFolderHooks(
+		hookLayers.filter((layer) => isProjectSource(layer.source)),
+		hookLayers.filter((layer) => !isProjectSource(layer.source)),
 	)
 	const assembled = assembleHooks(
 		hookLayers.map((layer) =>
@@ -5457,7 +5494,7 @@ export function mergeCodeAnalysisConfig(
 }
 
 /**
- * `tui` from one more layer: later keys win. `theme`, `reducedMotion`, `showExpandedTodos`, `agentCalls`, `fullscreen`, `syntaxHighlight`, `maxProseWidth`, `terminalProgressBar`, `wheelRows`, `wheelAccel`, `leftArrowOpensAgents`, `workspacesScreen` and `editorMode` are the
+ * `tui` from one more layer: later keys win. `theme`, `reducedMotion`, `showExpandedTodos`, `agentCalls`, `fullscreen`, `syntaxHighlight`, `maxProseWidth`, `terminalProgressBar`, `wheelRows`, `wheelAccel`, `leftArrowOpensAgents`, `workspacesScreen`, `resumeFolder`, `editorMode`, `statusLineItems` and `terminalTitleItems` are the
  * operator's own taste, so a project layer's values for them are dropped.
  */
 export function mergeTuiConfig(
@@ -5490,7 +5527,10 @@ export const PROJECT_DROPPED_TUI_KEYS: readonly string[] = [
 	'wheelAccel',
 	'leftArrowOpensAgents',
 	'workspacesScreen',
+	'resumeFolder',
 	'editorMode',
+	'statusLineItems',
+	'terminalTitleItems',
 ]
 
 /**

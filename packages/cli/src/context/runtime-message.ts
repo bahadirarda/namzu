@@ -1,4 +1,9 @@
-import type { Message, RuntimeContextMessageKind, RuntimeContextMessageSource } from '@namzu/sdk'
+import {
+	type Message,
+	type RuntimeContextMessageKind,
+	type RuntimeContextMessageSource,
+	createUserMessage,
+} from '@namzu/sdk'
 import { sanitizeLine } from '../integrations/notifications/desktop/sanitize.js'
 
 /**
@@ -28,6 +33,36 @@ export function isOperatorShellMessage(message: {
 		source?.type === 'runtime-context' &&
 		source.kind === 'host-observation' &&
 		source.key === OPERATOR_SHELL_KEY
+	)
+}
+
+/** Marks the note that tells the model the session moved to another folder. */
+const WORKING_FOLDER_KEY = 'working-folder'
+
+/** The note a conversation carried into another folder ends with, for the model to read. */
+export function workingFolderNote(from: string, to: string): Message {
+	return createUserMessage(
+		`The working directory changed from ${from} to ${to}. Relative paths, commands and project instructions are now those of ${to}; files named earlier in this conversation may belong to ${from}.`,
+		undefined,
+		{
+			type: 'runtime-context',
+			kind: 'host-observation',
+			key: WORKING_FOLDER_KEY,
+		},
+	)
+}
+
+/** The screen has its own line for the move, so the note draws no row. */
+export function isWorkingFolderNote(message: {
+	readonly role: string
+	readonly source?: unknown
+}): boolean {
+	const source = message.source as RuntimeContextMessageSource | undefined
+	return (
+		message.role === 'user' &&
+		source?.type === 'runtime-context' &&
+		source.kind === 'host-observation' &&
+		source.key === WORKING_FOLDER_KEY
 	)
 }
 

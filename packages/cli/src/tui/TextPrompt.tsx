@@ -1,5 +1,6 @@
 /**
- * A small, single-line text prompt for host-owned decisions.
+ * A small text prompt for host-owned decisions: one line, or several for a value
+ * that is a whole message (`multiline`).
  *
  * This is intentionally not the main composer wearing a different label. A
  * value entered here is never a model prompt, never enters prompt history, and
@@ -12,6 +13,7 @@ import { Box, Text, useInput, useWindowSize } from 'ink'
 import { useCallback, useRef, useState } from 'react'
 
 import { fitHints } from './key-hints.js'
+import { isAction } from './keymap.js'
 import {
 	choiceDisplayText,
 	choiceDisplayWidth,
@@ -28,6 +30,12 @@ export interface TextPromptProps {
 	readonly mask?: boolean
 	/** An empty answer is accepted. For an optional step. */
 	readonly allowEmpty?: boolean
+	/** The value may run over several lines and is handed back exactly as written. */
+	readonly multiline?: boolean
+	/** What Enter does, in place of "enter save". */
+	readonly submitHint?: string
+	/** Why an answer cannot be accepted; the text stays for the person to change. */
+	readonly validate?: (value: string) => string | undefined
 	/** Stay mounted while a higher-priority permission prompt owns the screen. */
 	readonly hidden?: boolean
 	/** Width available after the parent's padding. */
@@ -70,6 +78,22 @@ export function previousWordBoundary(source: string, cursor: number): number {
 		start = previous
 	}
 	return start
+}
+
+/** Rows of a several-line value shown at once. */
+const MULTILINE_ROWS = 8
+
+/** The lines of a value with where each starts, and the one the cursor is on. */
+function linesOf(value: string, cursor: number) {
+	let start = 0
+	const lines = value.split('\n').map((text) => {
+		const line = { text, start }
+		start += text.length + 1
+		return line
+	})
+	let at = 0
+	while (at + 1 < lines.length && (lines[at + 1]?.start ?? 0) <= cursor) at += 1
+	return { lines, at }
 }
 
 /** A viewport around the cursor; source text and its grapheme boundaries stay intact. */
@@ -127,6 +151,9 @@ export function TextPrompt({
 	emptyNotice = 'A value is required. Press Esc to cancel.',
 	mask = false,
 	allowEmpty = false,
+	multiline = false,
+	validate,
+	submitHint,
 	hidden = false,
 	columns,
 	onSubmit,
@@ -160,10 +187,38 @@ export function TextPrompt({
 				onCancel()
 				return
 			}
+			const insert = (text: string) => {
+				const position = cursorRef.current
+				setBuffer(
+					valueRef.current.slice(0, position) + text + valueRef.current.slice(position),
+					position + text.length,
+				)
+			}
+			if (multiline && isAction('chat:newline', input, key)) {
+				insert('\n')
+				return
+			}
+			if (multiline && (key.upArrow || key.downArrow)) {
+				const { lines, at } = linesOf(valueRef.current, cursorRef.current)
+				const next = lines[at + (key.upArrow ? -1 : 1)]
+				if (next) {
+					const to =
+						next.start + Math.min(cursorRef.current - (lines[at]?.start ?? 0), next.text.length)
+					const value = valueRef.current
+					// Never between the two halves of one character.
+					setCursor(to >= value.length ? value.length : previousBoundary(value, to + 1))
+				}
+				return
+			}
 			if (key.return) {
-				const submitted = valueRef.current.trim()
-				if (submitted.length === 0 && !allowEmpty) {
+				const submitted = multiline ? valueRef.current : valueRef.current.trim()
+				if (submitted.trim().length === 0 && !allowEmpty) {
 					setNotice(emptyNotice)
+					return
+				}
+				const refusal = validate?.(submitted)
+				if (refusal !== undefined) {
+					setNotice(refusal)
 					return
 				}
 				onSubmit(submitted)
@@ -209,14 +264,9 @@ export function TextPrompt({
 				return
 			}
 			if (key.ctrl || key.meta || input.length === 0) return
-			// This prompt is deliberately one line. Terminal paste can contain CRLF;
-			// collapse it to the same spaces `/rename <name>` would receive.
-			const inserted = input.replace(/[\r\n]+/g, ' ')
-			const position = cursorRef.current
-			setBuffer(
-				valueRef.current.slice(0, position) + inserted + valueRef.current.slice(position),
-				position + inserted.length,
-			)
+			// A terminal paste can contain CR or CRLF. A one-line value takes them as the
+			// spaces `/rename <name>` would receive; a several-line one keeps its lines.
+			insert(multiline ? input.replace(/\r\n?/g, '\n') : input.replace(/[\r\n]+/g, ' '))
 		},
 		{ isActive: !hidden },
 	)
@@ -225,9 +275,14 @@ export function TextPrompt({
 	// higher-priority permission request briefly takes over the screen.
 	if (hidden) return null
 
+	const several = multiline ? linesOf(value, cursor) : undefined
+	const first = several
+		? Math.max(0, Math.min(several.at - MULTILINE_ROWS + 1, several.lines.length - MULTILINE_ROWS))
+		: 0
+	const current = several?.lines[several.at]
 	const visible = visibleInput(
-		mask ? '•'.repeat([...value].length) : value,
-		mask ? [...value.slice(0, cursor)].length : cursor,
+		mask ? '•'.repeat([...value].length) : (current?.text ?? value),
+		mask ? [...value.slice(0, cursor)].length : cursor - (current?.start ?? 0),
 		inputWidth,
 	)
 
@@ -245,6 +300,20 @@ export function TextPrompt({
 						<Text inverse> </Text>
 						<Text color={theme.text.muted}>{truncateChoiceText(placeholder, inputWidth - 1)}</Text>
 					</Text>
+				) : several ? (
+					<Box flexDirection="column">
+						{several.lines.slice(first, first + MULTILINE_ROWS).map((line, index) =>
+							first + index === several.at ? (
+								<Text key={line.start}>
+									{visible.before}
+									<Text inverse>{visible.under}</Text>
+									{visible.after}
+								</Text>
+							) : (
+								<Text key={line.start}>{truncateChoiceText(line.text, inputWidth) || ' '}</Text>
+							),
+						)}
+					</Box>
 				) : (
 					<Text>
 						{visible.before}
@@ -264,11 +333,13 @@ export function TextPrompt({
 						fitHints(
 							[
 								{
-									text: allowEmpty
-										? 'enter skip or continue'
-										: mask
-											? 'enter continue'
-											: 'enter save',
+									text:
+										submitHint ??
+										(allowEmpty
+											? 'enter skip or continue'
+											: mask
+												? 'enter continue'
+												: 'enter save'),
 									rank: 5,
 								},
 								{ text: 'esc cancel', rank: 5 },

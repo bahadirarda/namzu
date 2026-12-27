@@ -139,6 +139,7 @@ export function createCliToolPresenter(registry: Pick<ToolManager, 'get'>): Tool
 		}
 	}
 	return {
+		holds: (toolName) => presenter.holds?.(toolName) ?? true,
 		presentCall: (toolName, input) =>
 			(OWNED_VIEWS[toolName]
 				? admit(toolName, 'presentCall', () => (OWNED_VIEWS[toolName] as OwnedView).call(input))

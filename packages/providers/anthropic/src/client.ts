@@ -68,6 +68,9 @@ const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 0
 //   2. a `claude-code/<version>` user-agent (version validated server-side),
 //   3. the CLI application marker,
 //   4. a system prompt whose first block is the Claude Code identity line.
+/** The most one read of the model list may take, and how long a failed one is remembered. */
+const WINDOW_LISTING_TIMEOUT_MS = 3_000
+const WINDOW_LISTING_RETRY_MS = 5 * 60_000
 const OAUTH_BETAS = 'claude-code-20250219,oauth-2025-04-20'
 const CLAUDE_CODE_SYSTEM_PREFIX = "You are Claude Code, Anthropic's official CLI for Claude."
 const CLAUDE_CODE_VERSION_FALLBACK = '2.1.74'
@@ -1370,6 +1373,10 @@ export class AnthropicProvider implements LLMProvider {
 	private lastLimits: ProviderLimits | undefined
 	/** The service answered 400 naming tool loading: not asked for again. */
 	private deferredLoadingRefused = false
+	/** The windows the service's own model list states, once it has been read. */
+	private listedWindows: ReadonlyMap<string, number> | undefined
+	private windowListing: Promise<void> | undefined
+	private windowListingRetryAt = 0
 
 	constructor(config: AnthropicConfig) {
 		if (!config.apiKey && !config.authToken) {
@@ -2263,6 +2270,57 @@ export class AnthropicProvider implements LLMProvider {
 		}
 	}
 
+	/**
+	 * How long a prompt the service's model list says `model` takes. `undefined` when the list
+	 * states nothing for it or could not be read, so the built-in table answers.
+	 */
+	async resolveContextWindow(model: string, signal?: AbortSignal): Promise<number | undefined> {
+		signal?.throwIfAborted()
+		if (!this.listedWindows && Date.now() >= this.windowListingRetryAt) {
+			this.windowListing ??= this.readWindows().finally(() => {
+				this.windowListing = undefined
+			})
+			let stop: (() => void) | undefined
+			const abandoned = new Promise<never>((_, reject) => {
+				stop = () => reject(signal?.reason)
+				signal?.addEventListener('abort', stop, { once: true })
+			})
+			try {
+				await Promise.race([this.windowListing, abandoned])
+			} finally {
+				if (stop) signal?.removeEventListener('abort', stop)
+			}
+		}
+		const id = model.toLowerCase()
+		return this.listedWindows?.get(id) ?? this.listedWindows?.get(id.replace(/-\d{8}$/, ''))
+	}
+
+	/** One bounded read; a failure is remembered for a while and never fails a turn. */
+	private async readWindows(): Promise<void> {
+		const controller = new AbortController()
+		const timer = setTimeout(() => controller.abort(), WINDOW_LISTING_TIMEOUT_MS)
+		try {
+			await this.listModelsStrict(controller.signal)
+		} catch {
+			this.windowListingRetryAt = Date.now() + WINDOW_LISTING_RETRY_MS
+		} finally {
+			clearTimeout(timer)
+		}
+	}
+
+	/** Keeps what a read list states, under each row's id and under its name without the date. */
+	private noteWindows(models: readonly ModelInfo[]): void {
+		const windows = new Map<string, number>()
+		for (const { id, contextWindow } of models) {
+			if (contextWindow === undefined) continue
+			const listed = id.toLowerCase()
+			windows.set(listed, contextWindow)
+			const undated = listed.replace(/-\d{8}$/, '')
+			if (!windows.has(undated)) windows.set(undated, contextWindow)
+		}
+		this.listedWindows = windows
+	}
+
 	async listModels(signal?: AbortSignal): Promise<ModelInfo[]> {
 		signal?.throwIfAborted()
 		try {
@@ -2278,7 +2336,12 @@ export class AnthropicProvider implements LLMProvider {
 	async listModelsStrict(signal?: AbortSignal): Promise<ModelInfo[]> {
 		signal?.throwIfAborted()
 		type ModelPage = {
-			data?: Array<{ id?: string; display_name?: string; type?: string }>
+			data?: Array<{
+				id?: string
+				display_name?: string
+				type?: string
+				max_input_tokens?: number | null
+			}>
 			hasNextPage?: () => boolean
 			getNextPage?: () => Promise<ModelPage>
 		}
@@ -2303,14 +2366,21 @@ export class AnthropicProvider implements LLMProvider {
 				if (rows > 10_000) throw new Error('The actual model catalogue exceeded its row limit.')
 				for (const model of data) {
 					if (typeof model.id !== 'string' || !model.id.length) continue
+					const window = model.max_input_tokens
 					catalogue.push({
 						id: model.id,
 						name: model.display_name || model.id,
 						supportsToolUse: true,
 						supportsStreaming: true,
+						...(typeof window === 'number' && Number.isSafeInteger(window) && window > 0
+							? { contextWindow: window }
+							: {}),
 					})
 				}
-				if (!page?.hasNextPage?.()) return catalogue
+				if (!page?.hasNextPage?.()) {
+					this.noteWindows(catalogue)
+					return catalogue
+				}
 				if (pages >= 100) throw new Error('The actual model catalogue exceeded its page limit.')
 				if (typeof page.getNextPage !== 'function')
 					throw new Error('This SDK version cannot read the next actual model catalogue page.')

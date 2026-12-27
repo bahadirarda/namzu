@@ -114,6 +114,41 @@
 	align-items: center;
 	gap: 8px;
 }
+/* A background command says what its job is doing; its words and its command are cut first. */
+.normal-transcript [data-group-row="command"] .group-row-title {
+	flex: 0 1 auto;
+	min-width: 0;
+}
+/* The command keeps a share of the line however long the title is. */
+.normal-transcript [data-group-row="command"] .tool-meta {
+	flex: 1 1 8em;
+	min-width: 0;
+	margin-left: 0;
+}
+.normal-transcript .activity-block .tool-status-beside-words ~ .row-action-word {
+	margin-left: 8px;
+}
+.group-row-note {
+	flex: none;
+	font-size: var(--text-caption);
+	color: var(--muted-foreground);
+}
+.group-row-note.err {
+	color: var(--error-foreground);
+}
+/* A helper row outside a group says how it ended in its words; a group shows only the task's name,
+   so the word stands there. */
+.normal-transcript .tool:not(.activity-block .tool) .tool-status-beside-words {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	padding: 0;
+	margin: -1px;
+	overflow: hidden;
+	clip: rect(0, 0, 0, 0);
+	white-space: nowrap;
+	border: 0;
+}
 
 /* The thought's own line: how long it took, in the row's muted tone, above its words. */
 .normal-transcript .reasoning-head {

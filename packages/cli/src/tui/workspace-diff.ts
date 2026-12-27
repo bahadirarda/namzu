@@ -9,8 +9,8 @@
  */
 
 import { spawn } from 'node:child_process'
-import { constants } from 'node:fs'
-import { lstat, open, readlink } from 'node:fs/promises'
+import { constants, existsSync } from 'node:fs'
+import { lstat, open, readdir, readlink, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { hostGitEnv } from '@namzu/sdk'
@@ -39,6 +39,8 @@ const LONG_LINE_BYTES = 64 * 1024
 const PRINTED_PATCH_BYTES = 24_000
 /** Files named in such a printed answer. */
 const PRINTED_FILES = 200
+/** Repositories looked for inside a start folder that is not one itself. */
+const CHILD_REPOSITORIES_MAX = 50
 
 export interface ChangedFile {
 	/** Relative to the top of the repository or the project folder, safe to print. */
@@ -542,6 +544,115 @@ async function untrackedFile(top: string, name: string, budget: ByteBudget): Pro
 	} catch (error) {
 		const code = (error as NodeJS.ErrnoException).code
 		return { ...base, notice: `Could not be read (${code ?? 'unknown error'}).` }
+	}
+}
+
+/** One repository a session works in. */
+export interface SessionRepository {
+	/** The top of its working tree. */
+	readonly root: string
+	/** Its folder's name, with enough of the path to tell two of the same name apart. */
+	readonly name: string
+	/** The working folder is inside this one. */
+	readonly holdsWorkingFolder?: true
+}
+
+/** The top of the working tree `folder` is in; undefined when it is in none. */
+async function repositoryOf(folder: string): Promise<string | undefined> {
+	const top = await gitText(folder, ['rev-parse', '--show-toplevel'])
+	return top.failure === undefined && top.text !== '' ? top.text : undefined
+}
+
+/** The repositories directly inside a folder that is not in one. */
+async function childRepositories(folder: string): Promise<string[]> {
+	const entries = await readdir(folder, { withFileTypes: true }).catch(() => [])
+	const found: string[] = []
+	for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+		const child = join(folder, entry.name)
+		if (!entry.isDirectory() || !existsSync(join(child, '.git'))) continue
+		const top = await repositoryOf(child)
+		if (top !== undefined) found.push(top)
+		if (found.length >= CHILD_REPOSITORIES_MAX) break
+	}
+	return found
+}
+
+/** A name per root, longer only where two roots would read the same. */
+function repositoryNames(roots: readonly string[]): readonly string[] {
+	const parts = roots.map((root) => root.split(/[/\\]/u).filter((part) => part !== ''))
+	return roots.map((root, index) => {
+		const own = parts[index] ?? []
+		for (let depth = 1; depth <= own.length; depth++) {
+			const name = own.slice(-depth).join('/')
+			const shared = parts.some(
+				(other, at) => at !== index && other.slice(-depth).join('/') === name,
+			)
+			if (!shared) return name
+		}
+		return root
+	})
+}
+
+/**
+ * Every repository of a session: the one the working folder is in (or, when it
+ * is in none, the ones directly inside it), then the ones of the added folders.
+ */
+export async function sessionRepositories(
+	cwd: string,
+	addedDirs: readonly string[],
+): Promise<readonly SessionRepository[]> {
+	const here = await repositoryOf(cwd)
+	const candidates = here !== undefined ? [here] : await childRepositories(cwd)
+	for (const folder of addedDirs) {
+		const top = await repositoryOf(folder)
+		// An added folder that is not a repository may hold several, as the start folder may.
+		if (top !== undefined) candidates.push(top)
+		else candidates.push(...(await childRepositories(folder)))
+	}
+	const roots: string[] = []
+	const seen = new Set<string>()
+	for (const root of candidates) {
+		const real = await realpath(root).catch(() => root)
+		if (seen.has(real)) continue
+		seen.add(real)
+		roots.push(root)
+	}
+	const names = repositoryNames(roots)
+	return roots.map((root, index) => ({
+		root,
+		name: names[index] as string,
+		...(here !== undefined && index === 0 ? { holdsWorkingFolder: true as const } : {}),
+	}))
+}
+
+/** Whether a `/diff` screen has something to scroll: a changed file, or a read that failed. */
+export function hasSomethingToRead(set: ChangeSet): boolean {
+	return set.kind === 'changes' && (set.files.length > 0 || set.problems.length > 0)
+}
+
+/** The changes of several repositories as one list, each path under its repository's name. */
+export function mergeRepositoryChanges(
+	sets: readonly { readonly name: string; readonly set: ChangeSet }[],
+): ChangeSet {
+	const files: ChangedFile[] = []
+	const problems: string[] = []
+	const notes: string[] = []
+	for (const { name, set } of sets) {
+		if (set.kind === 'unavailable') {
+			problems.push(`${name}: ${set.reason}`)
+			continue
+		}
+		files.push(...set.files.map((file) => ({ ...file, path: `${name}/${file.path}` })))
+		problems.push(...set.problems.map((problem) => `${name}: ${problem}`))
+		for (const note of set.notes) if (!notes.includes(note)) notes.push(note)
+	}
+	const first = sets.find(({ set }) => set.kind === 'changes')?.set
+	return {
+		kind: 'changes',
+		files,
+		problems,
+		notes,
+		empty: first?.kind === 'changes' ? first.empty : '',
 	}
 }
 

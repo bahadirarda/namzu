@@ -7,6 +7,7 @@ import {
 	type NetworkDiscovery,
 	type NetworkEvent,
 	type NetworkService,
+	PeerDirectoryError,
 	type RosterView,
 	createFileAuditSink,
 	createMdnsDiscovery,
@@ -149,7 +150,7 @@ export function createNetworkRuntime(options: NetworkRuntimeOptions): NetworkRun
 			reportDelivered: () => Promise.resolve(),
 		}
 	}
-	if (!decision.run) {
+	const offRuntime = (decision: NetworkDecision & { run: false }): NetworkRuntime => {
 		const control = off(decision.text)
 		return {
 			decision,
@@ -162,6 +163,21 @@ export function createNetworkRuntime(options: NetworkRuntimeOptions): NetworkRun
 			close: async () => {},
 		}
 	}
+	if (!decision.run) return offRuntime(decision)
+
+	// The terminal reaches its service over a local socket. With no folder for one (every candidate
+	// path is too long, or cannot be made private) the network stays off; the terminal still opens.
+	let runtimeDir: ReturnType<typeof resolvePeerRuntime>
+	try {
+		runtimeDir = resolvePeerRuntime(options.home, env)
+	} catch (error) {
+		if (!(error instanceof PeerDirectoryError)) throw error
+		return offRuntime({
+			run: false,
+			reason: 'no-socket',
+			text: `Your Namzu network is off in this terminal. ${error.message}`,
+		})
+	}
 
 	const networkDir = join(options.home, 'network')
 	const leadership = createLeadership({
@@ -172,7 +188,6 @@ export function createNetworkRuntime(options: NetworkRuntimeOptions): NetworkRun
 		harden: hardenDirectory,
 	})
 	const auditSink = createFileAuditSink({ dir: networkDir })
-	const runtimeDir = resolvePeerRuntime(options.home, env)
 	const socketPath = controlPath(options.home, runtimeDir.path)
 	const client = createControlClient(() => {
 		const holder = leadership.holder()

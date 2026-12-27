@@ -66,7 +66,7 @@ function dropTrailingCommas(text: string): string {
 }
 
 /** The index just past the string that opens at `start`; an unterminated string runs to the end. */
-function stringEnd(text: string, start: number): number {
+export function stringEnd(text: string, start: number): number {
 	let i = start + 1
 	while (i < text.length) {
 		if (text[i] === '\\') i += 2

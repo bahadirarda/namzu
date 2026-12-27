@@ -30,7 +30,12 @@ export type FastModeVerdict =
 			readonly tier: FastTier
 			readonly rate: FastRate
 	  }
-	| { readonly ok: false; readonly reason: string }
+	| {
+			readonly ok: false
+			readonly reason: string
+			/** No model list has said either way yet: asking again may answer differently. */
+			readonly unknown?: true
+	  }
 
 export interface FastModeOptions {
 	/** The tier asked for; `fast` when absent. */
@@ -42,7 +47,10 @@ export interface FastModeOptions {
 	 * environment for the provider; `null` says there is none.
 	 */
 	readonly otherHost?: string | null
-	/** The tiers the Codex subscription's model listing offers for the model; absent until it has loaded. */
+	/**
+	 * The tiers a model list states for the model: the Codex subscription's own, or, with an API key,
+	 * the vendor's catalogue for a model newer than this build. Absent until it has said.
+	 */
 	readonly advertised?: readonly FastTier[]
 }
 
@@ -72,7 +80,11 @@ export async function fastModeVerdict(
 ): Promise<FastModeVerdict> {
 	const tier = options.tier ?? 'fast'
 	const now = options.now ?? Date.now()
-	const refuse = (reason: string): FastModeVerdict => ({ ok: false, reason })
+	const refuse = (reason: string, unknown?: true): FastModeVerdict => ({
+		ok: false,
+		reason,
+		...(unknown ? { unknown } : {}),
+	})
 	if (providerId !== 'anthropic' && providerId !== 'openai' && providerId !== 'codex') {
 		return refuse(
 			'Fast mode is available on Anthropic and OpenAI models only. Pick one with /model.',
@@ -114,7 +126,7 @@ export async function fastModeVerdict(
 	})
 	return verdict.ok
 		? { ok: true, provider: providerId, tier: verdict.tier, rate: verdict.rate }
-		: refuse(verdict.reason)
+		: refuse(verdict.reason, verdict.unknown)
 }
 
 /** Why fast mode cannot run here, or `undefined` when it can. */
@@ -200,12 +212,14 @@ export interface FastSessionView {
 	readonly modelSummary: string | null
 	readonly speedTiersFor?: (model: string) => readonly FastTier[] | undefined
 	readonly reasoningSettled?: Promise<unknown>
+	/** Ask the model lists about `model` again; resolves once they have answered or failed. */
+	readonly readModelFacts?: (model: string) => Promise<void>
 }
 
 /**
- * The tiers the subscription's model listing offers for the session's model.
- * The listing may still be on its way when the session opens, so a first miss
- * waits for it once.
+ * The tiers a model list states for the session's model. The list may still be on its way when the
+ * session opens, so a first miss waits for it once, and asks again when that brought nothing: a
+ * list that failed earlier must not leave the answer at "not loaded" for the whole conversation.
  */
 export async function fastModeOptionsFor(
 	session: FastSessionView,
@@ -215,13 +229,52 @@ export async function fastModeOptionsFor(
 	readonly advertised?: readonly FastTier[]
 }> {
 	const model = session.modelSummary
-	if (session.providerId !== 'codex' || !model || !session.speedTiersFor) return { tier }
+	const { providerId } = session
+	if ((providerId !== 'codex' && providerId !== 'openai') || !model || !session.speedTiersFor) {
+		return { tier }
+	}
 	let advertised = session.speedTiersFor(model)
-	if (advertised === undefined && session.reasoningSettled) {
-		await session.reasoningSettled
-		advertised = session.speedTiersFor(model)
+	if (advertised === undefined) {
+		// The built-in table decides for a model this build knows: only an unknown answer is waited for.
+		const verdict = await fastModeVerdict(providerId, model, { tier })
+		if (!verdict.ok && verdict.unknown) {
+			await session.reasoningSettled
+			advertised = session.speedTiersFor(model)
+			if (advertised === undefined) {
+				await session.readModelFacts?.(model)
+				advertised = session.speedTiersFor(model)
+			}
+		}
 	}
 	return { tier, ...(advertised !== undefined ? { advertised } : {}) }
+}
+
+/**
+ * What the command menu offers for the session's model, and why a missing tier is not. A tier no
+ * list has spoken about yet is left out of both: the typed command then runs, asks the list and
+ * says what it answered.
+ */
+export async function speedViewFor(session: FastSessionView): Promise<{
+	readonly tiers: readonly FastTier[]
+	readonly reasons: Partial<Record<FastTier, string>>
+	/** A list has not spoken yet, so asking it again may change the answer. */
+	readonly unknown: boolean
+}> {
+	const model = session.modelSummary
+	const advertised = model ? session.speedTiersFor?.(model) : undefined
+	const tiers: FastTier[] = []
+	const reasons: Partial<Record<FastTier, string>> = {}
+	let unknown = false
+	for (const tier of ['fast', 'ultrafast'] as const) {
+		const verdict = await fastModeVerdict(session.providerId, model, {
+			tier,
+			...(advertised !== undefined ? { advertised } : {}),
+		})
+		if (verdict.ok) tiers.push(tier)
+		else if (verdict.unknown) unknown = true
+		else reasons[tier] = verdict.reason
+	}
+	return { tiers, reasons, unknown }
 }
 
 /**

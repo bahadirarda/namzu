@@ -17,6 +17,8 @@ import { resolveLogger } from '../../utils/logger.js'
 export interface ToolPresenter {
 	presentCall(toolName: string, input: unknown): ToolCallView
 	presentResult(toolName: string, input: unknown, result: ToolResult): ToolResultView
+	/** Whether a tool of this name exists; absent where the presenter cannot tell. */
+	holds?(toolName: string): boolean
 }
 
 const MAX_LABEL = 120
@@ -102,6 +104,10 @@ export function createToolPresenter(
 	}
 
 	return {
+		holds(toolName) {
+			return registry.get(toolName) !== undefined
+		},
+
 		presentCall(toolName, input) {
 			const definition = registry.get(toolName)
 			const view = definition?.presentCall

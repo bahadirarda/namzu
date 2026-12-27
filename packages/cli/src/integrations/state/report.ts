@@ -30,6 +30,8 @@ const CONFIG_TOP_LEVEL = new Set([
 	'identity.json',
 	'mcp-approvals.json',
 	'preferences.json',
+	'presets.json',
+	'hooks-off.json',
 	'plugin-settings',
 	'trust.json',
 ])

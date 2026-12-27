@@ -35,7 +35,7 @@ import { createHash } from 'node:crypto'
 import { openAIEventStream, providerStreamError } from './event-stream.js'
 import { type FastTier, assertFastModeAccepted, servedSpeed } from './fast-mode.js'
 import { CODEX_DEFAULT_BASE_URL, codexRequestHeaders } from './images.js'
-import { subscriptionLimits } from './model-limits.js'
+import { subscriptionLimits, subscriptionSpeedTiers } from './model-limits.js'
 import { markAnswered, mayConnect, responseOutput, responsesStream } from './responses-socket.js'
 import { joinText } from './text-seam.js'
 import type { CodexConfig } from './types.js'
@@ -592,28 +592,6 @@ function responseUsage(
 	}
 }
 
-/**
- * The speed tiers a model listing entry offers, from the current
- * `service_tiers` objects and the older `additional_speed_tiers` strings.
- * Only the two tiers this driver can request are kept: `priority` (or `fast`)
- * is fast, `ultrafast` is ultrafast; anything else, flex included, is not a
- * speed tier here.
- */
-function subscriptionSpeedTiers(item: Record<string, unknown>): readonly FastTier[] {
-	const tiers = new Set<FastTier>()
-	const note = (id: unknown) => {
-		if (id === 'priority' || id === 'fast') tiers.add('fast')
-		else if (id === 'ultrafast') tiers.add('ultrafast')
-	}
-	if (Array.isArray(item.service_tiers)) {
-		for (const entry of item.service_tiers) note(record(entry)?.id)
-	}
-	if (Array.isArray(item.additional_speed_tiers)) {
-		for (const entry of item.additional_speed_tiers) note(entry)
-	}
-	return (['fast', 'ultrafast'] as const).filter((tier) => tiers.has(tier))
-}
-
 function buildRequest(
 	params: ChatCompletionParams,
 	model: string,
@@ -874,6 +852,11 @@ export interface ResponsesApiConfig {
 	timeout?: number
 	defaultHeaders?: Record<string, string>
 	maxRetries?: number
+	/**
+	 * The speed tiers the vendor's catalogue states for a model this build does not know;
+	 * `undefined` where it states nothing.
+	 */
+	advertisedSpeedTiers?: (model: string) => readonly FastTier[] | undefined
 }
 
 export const RESPONSES_API_BASE_URL = 'https://api.openai.com/v1'
@@ -884,6 +867,8 @@ export class CodexProvider implements LLMProvider {
 	readonly capabilities = CODEX_CAPABILITIES
 	/** True when an API key (not a subscription) is the credential. */
 	private readonly apiKeyRoute: boolean
+	/** See {@link ResponsesApiConfig.advertisedSpeedTiers}. */
+	private readonly advertisedSpeedTiers?: (model: string) => readonly FastTier[] | undefined
 
 	private client: OpenAI
 	private defaultModel?: string
@@ -919,6 +904,7 @@ export class CodexProvider implements LLMProvider {
 			this.id = 'openai'
 			this.name = 'OpenAI'
 			this.apiKeyRoute = true
+			this.advertisedSpeedTiers = config.advertisedSpeedTiers
 			this.client = new OpenAI({
 				apiKey: config.apiKey,
 				baseURL: config.baseURL ?? RESPONSES_API_BASE_URL,
@@ -1092,7 +1078,7 @@ export class CodexProvider implements LLMProvider {
 						route: apiKey ? 'api' : 'subscription',
 						model,
 						tier: params.speed,
-						advertised: apiKey ? undefined : this.speedTiersFor(model),
+						advertised: apiKey ? this.advertisedSpeedTiers?.(model) : this.speedTiersFor(model),
 						firstPartyEndpoint: true,
 					})
 				: undefined

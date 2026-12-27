@@ -37,7 +37,8 @@ export function recordForPid(
 	pid: number | undefined,
 ): PeerRecord | undefined {
 	if (pid === undefined) return undefined
-	return records.find((r) => r.pid === pid)
+	// A terminal on a network publishes a second record for it; the session's own is the other one.
+	return records.find((r) => r.pid === pid && r.kind !== 'net')
 }
 
 export function createPeerSource(env: NodeJS.ProcessEnv): PeerSource | undefined {

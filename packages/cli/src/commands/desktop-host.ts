@@ -685,7 +685,11 @@ interface HistoryToolView {
 	status: 'completed' | 'failed' | 'cancelled' | 'interrupted' | 'skipped'
 	presentation?: ToolCallView
 	facts?: ToolFacts
-	/** What a connected server's tool was asked, bounded and with secrets hidden. */
+	/** What a command call was asked with: its line and what the model said it is for. */
+	callFacts?: ToolFacts
+	/** Stop ended the call while it ran. */
+	stopped?: true
+	/** What a connected server's tool, or a tool that does not exist, was asked, with secrets hidden. */
 	input?: Readonly<Record<string, unknown>>
 	/** What a question call asked, when it left no record of the answers. */
 	asked?: { question: string; header?: string }[]
@@ -797,6 +801,24 @@ function hostedHistoryView(activity: HostedHistoryActivity): ToolCallView {
 		}`,
 		presentation: 'activity',
 	}
+}
+
+/** A shell call's line and description, which the live row was headed with. */
+function commandCallFacts(name: string, input: unknown): ToolFacts | undefined {
+	if (name !== 'bash' && name !== 'powershell') return undefined
+	if (!input || typeof input !== 'object' || Array.isArray(input)) return undefined
+	const { command, description } = input as { command?: unknown; description?: unknown }
+	// A longer line cannot be kept whole, and half a command must not be offered for copying.
+	if (typeof command !== 'string' || command.length > 2000) return undefined
+	const said = typeof description === 'string' ? description.replace(/\s+/gu, ' ').trim() : ''
+	const facts = admitToolFacts({
+		kind: 'command',
+		command,
+		...(said ? { description: said.slice(0, 500) } : {}),
+	})
+	return facts?.kind === 'command' && name === 'powershell'
+		? { ...facts, shell: 'powershell' as const }
+		: facts
 }
 
 // UTF-16 units: the kernel cuts at 4,000 code points, which can be twice that.
@@ -1297,10 +1319,18 @@ function historyWork(
 	}
 	const childSpawns = new Map<string, Extract<SessionRecord, { type: 'child_session_spawned' }>>()
 	const childEnds = new Map<string, Extract<SessionRecord, { type: 'child_session_ended' }>>()
+	// The calls a Stop ended while they ran: the model's copy of their result says so.
+	const stopped = new Set<string>()
 	for (const record of records) {
 		if (record.type === 'child_session_spawned')
 			childSpawns.set(`${record.turnId}:${record.toolCallId}`, record)
 		else if (record.type === 'child_session_ended') childEnds.set(record.childSessionId, record)
+		else if (
+			record.type === 'message' &&
+			record.content.role === 'tool' &&
+			record.content.outcome === 'interrupted'
+		)
+			stopped.add(JSON.stringify([record.turnId, record.content.toolCallId]))
 	}
 	// A replaced last message shortens nothing: the work of the turns before it stays shown.
 	const compacted = whole
@@ -1393,7 +1423,10 @@ function historyWork(
 			}
 		}
 		if (!presentation && !neverLabelled) partial = true
-		const input = toolInputForDisplay(call.name, call.input)
+		const input = toolInputForDisplay(call.name, call.input, {
+			unknownTool: facts?.kind === 'failure' && facts.reason === 'unknown_tool',
+		})
+		const callFacts = status === 'skipped' ? undefined : commandCallFacts(call.name, call.input)
 		const asked =
 			call.name === 'ask_user_question' && facts?.kind !== 'questions'
 				? askedQuestions(call.input)
@@ -1406,6 +1439,16 @@ function historyWork(
 			status,
 			...(presentation ? { presentation } : { detailUnavailable: true as const }),
 			...(facts ? { facts } : {}),
+			...(callFacts ? { callFacts } : {}),
+			// A refused call, or one whose approval never came, did not run to be stopped.
+			...(status === 'failed' &&
+			stopped.has(key) &&
+			!(
+				facts?.kind === 'failure' &&
+				(facts.reason === 'blocked' || facts.reason === 'needs_administrator')
+			)
+				? { stopped: true as const }
+				: {}),
 			...(asked ? { asked } : {}),
 			...(latest.type === 'tool_completed' && !latest.skipped && latest.toolName !== 'computer_use'
 				? { attachments: admitToolImageReferences(latest.attachments) }
@@ -1493,9 +1536,8 @@ function historyWork(
 			order: call.firstOrder,
 			status,
 			hosted: true,
-			...(status === 'interrupted'
-				? { detailUnavailable: true as const }
-				: { presentation: hostedHistoryView(activity) }),
+			// A search cut off mid-way still says what it was looking for.
+			presentation: hostedHistoryView(activity),
 			...(call.startedAt === undefined ? {} : { startedAt: call.startedAt }),
 			...(call.endedAt === undefined ? {} : { endedAt: call.endedAt }),
 		})

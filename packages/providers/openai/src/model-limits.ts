@@ -1,3 +1,5 @@
+import type { FastTier } from './fast-mode.js'
+
 /**
  * Reading limits out of a model catalogue row, shared by the API-key client and the subscription
  * route so the two spell the same fields the same way.
@@ -83,4 +85,28 @@ export function subscriptionLimits(row: Record<string, unknown> | undefined): Su
 		...(contextWindow !== undefined ? { contextWindow } : {}),
 		...(autoCompactTokenLimit !== undefined ? { autoCompactTokenLimit } : {}),
 	}
+}
+
+/**
+ * The speed tiers a model listing entry offers, from the current
+ * `service_tiers` objects and the older `additional_speed_tiers` strings.
+ * Only the two tiers this driver can request are kept: `priority` (or `fast`)
+ * is fast, `ultrafast` is ultrafast; anything else, flex included, is not a
+ * speed tier here.
+ */
+export function subscriptionSpeedTiers(item: Record<string, unknown>): readonly FastTier[] {
+	const tiers = new Set<FastTier>()
+	const note = (id: unknown) => {
+		if (id === 'priority' || id === 'fast') tiers.add('fast')
+		else if (id === 'ultrafast') tiers.add('ultrafast')
+	}
+	if (Array.isArray(item.service_tiers)) {
+		for (const entry of item.service_tiers) {
+			note((entry as { id?: unknown } | null)?.id)
+		}
+	}
+	if (Array.isArray(item.additional_speed_tiers)) {
+		for (const entry of item.additional_speed_tiers) note(entry)
+	}
+	return (['fast', 'ultrafast'] as const).filter((tier) => tiers.has(tier))
 }

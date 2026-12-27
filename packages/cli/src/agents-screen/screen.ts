@@ -42,6 +42,10 @@ export interface ScreenState {
 	reply: ReplyState | undefined
 	/** The session whose current turn the first ctrl+x asked about; a second one stops it. */
 	stopArmed: string | undefined
+	/** The session the first ctrl+g or ctrl+d asked about; the same key again does it. */
+	doomed: { readonly kind: 'archive' | 'delete'; readonly key: string } | undefined
+	/** A new name being typed in the box for a session, after ctrl+r. */
+	rename: { readonly key: string; text: string } | undefined
 	/** A line the host shows for a moment in place of the hint row (what was sent, what could not be). */
 	note: { readonly text: string; readonly at: number } | undefined
 }
@@ -69,6 +73,8 @@ export function createScreenState(focus?: string): ScreenState {
 		grouping: 'workspace',
 		reply: undefined,
 		stopArmed: undefined,
+		doomed: undefined,
+		rename: undefined,
 		note: undefined,
 	}
 }
@@ -96,6 +102,17 @@ export type ScreenAction =
 	| { readonly kind: 'note'; readonly text: string }
 	/** Pin or unpin a session. */
 	| { readonly kind: 'pin'; readonly session: string }
+	/** Act on a session's saved conversation without opening it. */
+	| { readonly kind: 'rename'; readonly session: string; readonly name: string }
+	| { readonly kind: 'archive'; readonly session: string }
+	| { readonly kind: 'delete'; readonly session: string }
+	| { readonly kind: 'fork'; readonly session: string }
+	/** A new session in a new worktree of this session's or workspace's folder. */
+	| {
+			readonly kind: 'worktree'
+			readonly session?: string
+			readonly workspace?: string
+	  }
 	/** Something the host remembers changed (the grouping). */
 	| { readonly kind: 'remember' }
 
@@ -219,6 +236,13 @@ function matches(model: AgentsModel, collapsed: ReadonlySet<string>, text: strin
 		.map(rowKey)
 }
 
+/** The line the first ctrl+g or ctrl+d on a session shows. */
+export function doomQuestion(name: string, kind: 'archive' | 'delete'): string {
+	return kind === 'archive'
+		? `Archive ${name}? Its running work stops first. ctrl+g again to archive · esc to keep it`
+		: `Permanently delete ${name} and its history? ctrl+d again to delete · esc to keep it`
+}
+
 /** A line of the stop question the first ctrl+x on a session shows. */
 export function stopQuestion(name: string, asking = false): string {
 	if (asking)
@@ -240,8 +264,13 @@ export function screenPaste(state: ScreenState, text: string): void {
 	state.escArmed = false
 	state.quitArmed = false
 	state.stopArmed = undefined
+	state.doomed = undefined
 	state.note = undefined
 	if (clean === '') return
+	if (state.rename) {
+		state.rename.text += clean
+		return
+	}
 	if (state.reply) {
 		state.reply.text += clean
 		return
@@ -342,6 +371,8 @@ export function screenKey(state: ScreenState, model: AgentsModel, key: NavKey): 
 	const target = targetOf(model, state.collapsed, state.focus)
 	const armedStop = state.stopArmed
 	state.stopArmed = undefined
+	const doomed = state.doomed
+	state.doomed = undefined
 	state.note = undefined
 	const touch = (): void => {
 		const at = targetOf(model, state.collapsed, state.focus)
@@ -349,6 +380,25 @@ export function screenKey(state: ScreenState, model: AgentsModel, key: NavKey): 
 		if (id !== undefined) state.workspace = id
 	}
 	touch()
+
+	// A name being typed takes every key until it is saved or put away.
+	if (state.rename) {
+		const rename = state.rename
+		if (key.kind === 'escape') state.rename = undefined
+		else if (key.kind === 'enter') {
+			state.rename = undefined
+			const name = rename.text.trim()
+			if (name !== '') return { kind: 'rename', session: rename.key.slice(2), name }
+		} else if (key.kind === 'backspace') rename.text = [...rename.text].slice(0, -1).join('')
+		else if (key.kind === 'char') {
+			if (key.char === '\x03') {
+				if (armedQuit) return { kind: 'quit' }
+				state.quitArmed = true
+			} else if (key.char === '\x15') rename.text = ''
+			else if (printable(key.char)) rename.text += key.char
+		}
+		return NONE
+	}
 
 	if (state.reply) {
 		const panel = state.reply
@@ -395,8 +445,8 @@ export function screenKey(state: ScreenState, model: AgentsModel, key: NavKey): 
 			return NONE
 		}
 		case 'escape':
-			// The first ctrl+x asked; esc keeps the turn running.
-			if (armedStop) return NONE
+			// The first ctrl+x, ctrl+g or ctrl+d asked; esc keeps things as they are.
+			if (armedStop || doomed) return NONE
 			if (state.help) {
 				state.help = false
 				return NONE
@@ -458,6 +508,30 @@ export function screenKey(state: ScreenState, model: AgentsModel, key: NavKey): 
 					return { kind: 'pin', session: target.session.key }
 				return NONE
 			}
+			// ctrl+r rename, ctrl+o fork, ctrl+g archive, ctrl+d delete: the focused session's
+			// saved conversation. ctrl+w: a new session in a new worktree of its folder.
+			if (c === '\x17') {
+				if (target?.kind === 'workspace')
+					return { kind: 'worktree', workspace: target.workspace.id }
+				return target ? { kind: 'worktree', session: target.session.key } : NONE
+			}
+			if (target?.kind === 'session') {
+				const session = target.session.key
+				if (c === '\x12') {
+					state.rename = { key: `s:${session}`, text: '' }
+					return NONE
+				}
+				if (c === '\x0f') return { kind: 'fork', session }
+				if (c === '\x07' || c === '\x04') {
+					const kind = c === '\x07' ? 'archive' : 'delete'
+					const rowId = `s:${session}`
+					if (doomed?.kind === kind && doomed.key === rowId) return { kind, session }
+					state.doomed = { kind, key: rowId }
+					// The list of keys would cover the question.
+					state.help = false
+					return NONE
+				}
+			}
 			if (c === '\x13') {
 				state.grouping = state.grouping === 'workspace' ? 'state' : 'workspace'
 				return { kind: 'remember' }
@@ -512,6 +586,8 @@ export function screenPress(
 ): void {
 	const key = hits[y]
 	if (key === undefined) return
+	if (state.rename && state.rename.key !== key) state.rename = undefined
+	if (state.doomed && state.doomed.key !== key) state.doomed = undefined
 	state.escArmed = false
 	state.quitArmed = false
 	state.scroll = undefined

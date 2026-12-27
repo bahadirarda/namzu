@@ -937,6 +937,13 @@ export type PluginHookDefinition<E extends PluginHookEvent = PluginHookEvent> =
 				 * it is not run for a `continuedReply`.
 				 */
 				readonly reportsOnly?: boolean
+				/**
+				 * Asked each time the event fires. While it answers false the hook is
+				 * left out of that event: it does not run and no
+				 * `plugin_hook_executing` says it did. It stays attached, in its place
+				 * among the others, so a host can turn one hook off and on again.
+				 */
+				readonly enabled?: () => boolean
 			}
 		: never
 

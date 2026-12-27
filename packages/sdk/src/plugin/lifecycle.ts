@@ -378,6 +378,8 @@ export class PluginLifecycleManager {
 			shell?: true
 			/** On `file_changed`: the paths the hook's matcher names. */
 			watches?: readonly string[]
+			/** Answers false while the host has the hook turned off. */
+			enabled?: () => boolean
 		}>
 	> = new Map()
 	private hookSeq = 0
@@ -590,6 +592,7 @@ export class PluginLifecycleManager {
 			...(hook.watches !== undefined ? { watches: hook.watches } : {}),
 			...(hook.failedRequests === true ? { failedRequests: true as const } : {}),
 			...(hook.reportsOnly === true ? { reportsOnly: true as const } : {}),
+			...(hook.enabled !== undefined ? { enabled: hook.enabled } : {}),
 			// Registration order, so the sort has something stable to fall back
 			// on when priorities are equal. A counter, not the list's length: a
 			// hook taken off again would otherwise hand its number to the next.
@@ -701,16 +704,20 @@ export class PluginLifecycleManager {
 		readonly shell?: true
 		/** On `file_changed`: the paths the hook's matcher names. */
 		readonly watches?: readonly string[]
+		/** The hook is turned off right now: attached, and passed over at its event. */
+		readonly off?: true
 	}[] {
 		const out: {
 			pluginId: PluginId
 			event: PluginHookEvent
 			shell?: true
 			watches?: readonly string[]
+			off?: true
 		}[] = []
 		for (const [event, handlers] of this.hookHandlers) {
 			for (const handler of handlers) {
 				out.push({
+					...(handler.enabled?.() === false ? { off: true as const } : {}),
 					pluginId: handler.pluginId,
 					event,
 					...(handler.shell === true ? { shell: true as const } : {}),
@@ -1501,7 +1508,8 @@ export class PluginLifecycleManager {
 	): Promise<PluginHookResult[]> {
 		const callerSignal = context.signal
 		callerSignal?.throwIfAborted()
-		let handlers = this.hookHandlers.get(event)
+		// A hook the host has turned off is passed over, whatever else it asks for.
+		let handlers = this.hookHandlers.get(event)?.filter((hook) => hook.enabled?.() !== false)
 		// A request that did not complete and has no response to show is told
 		// only to a hook that asked to hear of those.
 		if (

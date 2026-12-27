@@ -137,7 +137,7 @@ it('restores only journal-proven hosted search activity and its recorded boundar
 	expect(
 		toolTranscriptPresentation(restored, '1:provider-hosted-web-search:0:search'),
 	).toMatchObject({
-		label: 'Searched the web',
+		label: 'Searched the web for H100 hourly price',
 		state: 'completed',
 		detailView: { kind: 'generic', label: 'Web search: H100 hourly price · 9 sources' },
 	})
@@ -150,7 +150,10 @@ it('restores only journal-proven hosted search activity and its recorded boundar
 	const interrupted = restoreHistoryWork(emptyThread(), messages, work)
 	expect(
 		toolTranscriptPresentation(interrupted, '1:provider-hosted-web-search:0:search'),
-	).toMatchObject({ label: 'Web search interrupted', state: 'interrupted' })
+	).toMatchObject({ state: 'interrupted', statusLabel: 'Stopped' })
+	expect(
+		toolTranscriptPresentation(interrupted, '1:provider-hosted-web-search:0:search')?.label,
+	).toMatch(/^Searching the web/)
 	expect(JSON.stringify(interrupted.tools)).not.toContain('9 sources')
 })
 
@@ -212,7 +215,10 @@ it('renders missing, interrupted, skipped and cancelled records truthfully witho
 		const view = toolTranscriptPresentation(thread, `1:tool${index}`)
 		expect(view?.state).toBe(status)
 		expect(view?.label).toBe(
-			status === 'skipped' ? 'Skipped technical dispatch' : 'Used technical dispatch',
+			status === 'skipped' ? 'Skipped technical dispatch' : 'Using technical dispatch',
+		)
+		expect(view?.statusLabel).toBe(
+			status === 'skipped' ? 'Skipped' : status === 'cancelled' ? 'Cancelled' : 'Stopped',
 		)
 		// A name with no saved view is not expandable; the tooltip says why.
 		expect(view?.detailView).toBeUndefined()
@@ -502,9 +508,45 @@ it('restores what a call did as fields, drops extra fields, and never keeps a co
 	})
 	expect(restored.tools['2:bad']?.facts).toBeUndefined()
 	expect(toolTranscriptPresentation(restored, '1:run')).toMatchObject({
-		label: 'Ran a command',
+		label: 'Running a command',
 		state: 'failed',
+		statusLabel: 'Failed',
 	})
+})
+
+it('reads a reopened command that Stop ended as stopped, keeping what it was and what it printed', () => {
+	const work = snapshot()
+	const command = 'npm run deploy -- --target site'
+	work.tools = [
+		{
+			turnId: 't1',
+			toolUseId: 'stopped',
+			name: 'bash',
+			order: 4,
+			status: 'failed',
+			stopped: true,
+			presentation: { kind: 'terminal', command, output: 'uploaded 3 of 9' },
+			callFacts: { kind: 'command', command, description: 'Deploy the site' },
+		},
+	]
+	const thread = restoreHistoryWork(emptyThread(), messages, work)
+	const row = toolTranscriptPresentation(thread, '1:stopped')
+	// Not a failure, and never told as done. The saved output wins over the call's own words.
+	expect(row).toMatchObject({ label: 'Running a command', meta: command, state: 'interrupted' })
+	expect(row?.statusLabel).toBe('Stopped')
+	expect(row?.detailView).toMatchObject({ kind: 'terminal', output: 'uploaded 3 of 9' })
+
+	// With nothing printed, the call's description heads the row and the command opens.
+	work.tools[0] = {
+		...work.tools[0]!,
+		presentation: { kind: 'terminal', command, output: '' },
+	}
+	const silent = toolTranscriptPresentation(
+		restoreHistoryWork(emptyThread(), messages, work),
+		'1:stopped',
+	)
+	expect(silent).toMatchObject({ label: 'Deploy the site', state: 'interrupted' })
+	expect(silent?.blockedCommand).toBe(command)
 })
 
 describe('the figure read back from the log', () => {

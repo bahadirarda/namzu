@@ -8,6 +8,9 @@
  * says so instead, before the name, with a mark that blinks. The title is
  * reset when the interface closes, so the shell's own title comes back.
  *
+ * `/title` may choose other words ({@link TerminalTitleInput.chosen}); what
+ * waits for the person and what uses their computer is said all the same.
+ *
  * `NAMZU_DISABLE_TERMINAL_TITLE` turns every write off. Nothing is written to
  * a stream that is not a terminal.
  */
@@ -60,6 +63,28 @@ export interface TerminalTitleInput {
 	readonly waiting?: boolean | undefined
 	/** The waiting mark is in its other blink phase. */
 	readonly blinkOff?: boolean | undefined
+	/**
+	 * What the person ticked, in order, in place of the glyph and the name: texts, and the
+	 * moving mark where `activity` stands.
+	 */
+	readonly chosen?: readonly (string | { readonly activity: true })[] | undefined
+}
+
+/** The ticked items joined; the moving mark needs no bar on either side. */
+export function titleFromItems(
+	chosen: NonNullable<TerminalTitleInput['chosen']>,
+	glyph: string | undefined,
+): string {
+	let text = ''
+	let afterMark = false
+	for (const item of chosen) {
+		const mark = typeof item !== 'string'
+		const part = mark ? glyph : printable(item)
+		if (!part) continue
+		text = text ? `${text}${mark || afterMark ? ' ' : ' | '}${part}` : part
+		afterMark = mark
+	}
+	return text
 }
 
 /**
@@ -91,10 +116,17 @@ export function terminalTitleText(input: TerminalTitleInput): string {
 	const glyph = input.busy
 		? (BUSY_TITLE_FRAMES[(((input.frame ?? 0) % frames) + frames) % frames] ?? BUSY_TITLE_GLYPH)
 		: IDLE_TITLE_GLYPH
-	const lead = input.waiting
+	const waiting = input.waiting
 		? `${input.blinkOff ? WAITING_TITLE_MARK_OFF : WAITING_TITLE_MARK} ${WAITING_TITLE_WORDS} ·`
-		: glyph
-	return input.computer ? `${lead} ${shown} · using your computer` : `${lead} ${shown}`
+		: undefined
+	let words: string
+	if (input.chosen) {
+		// The waiting mark takes the moving mark's place.
+		const items =
+			titleFromItems(input.chosen, waiting ? undefined : glyph) || DEFAULT_TERMINAL_TITLE
+		words = waiting ? `${waiting} ${items}` : items
+	} else words = `${waiting ?? glyph} ${shown}`
+	return input.computer ? `${words} · using your computer` : words
 }
 
 /** Whether a title one of our sessions wrote says it waits for the person. */

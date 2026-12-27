@@ -2126,12 +2126,21 @@ export class Operator {
 	 * read asks the new build. Open pickers read again.
 	 */
 	engineUpdated(engine: 'codex-cli' | 'claude-code'): void {
-		this.modelLists?.forgetEngine(engine)
+		this.forgetModelLists(engine)
+		this.emit({ kind: 'model-catalogue-updated', engine, provider: engine })
+	}
+	/** How often each engine's lists were put in doubt: a read started before that is not kept. */
+	private readonly modelListEpochs = new Map<string, number>()
+	/** `keepStored` leaves the saved rows, filed by sign-in, to be shown and read again. */
+	private forgetModelLists(engine: string, { keepStored = false } = {}): void {
+		this.modelListEpochs.set(engine, (this.modelListEpochs.get(engine) ?? 0) + 1)
+		for (const key of [...this.modelReads.keys()])
+			if (key.startsWith(`${engine}/`)) this.modelReads.delete(key)
+		if (!keepStored) this.modelLists?.forgetEngine(engine)
 		for (const set of [this.modelsRevalidated, this.modelsStale])
 			for (const key of [...set]) if (key.startsWith(`${engine}/`)) set.delete(key)
 		for (const key of [...this.modelsRetryAt.keys()])
 			if (key.startsWith(`${engine}/`)) this.modelsRetryAt.delete(key)
-		this.emit({ kind: 'model-catalogue-updated', engine, provider: engine })
 	}
 	/** Volatile UI knowledge. Missing entries are unknown, never zero. */
 	backgroundWorkStatuses(): Record<string, BackgroundWorkStatus> {
@@ -4156,6 +4165,9 @@ export class Operator {
 				clients.add(project.client)
 		}
 		for (const session of this.conversations.values()) session.providers = undefined
+		// A sign-in or key change: a read still on its way may be the previous account's, and every
+		// saved list is read again.
+		this.forgetModelLists('namzu', { keepStored: true })
 		clients.delete(registry)
 		await Promise.allSettled(
 			[...clients].map((client) => client.request('namzu/providers/refresh', change, 10_000)),
@@ -12888,11 +12900,17 @@ export class Operator {
 		const operation = (async (): Promise<ModelRead> => {
 			if (session?.needsLoad) await this.reattach(session)
 			const assertCurrent = this.metadataRead(project, session)
+			const engine = session?.view.harness ?? 'namzu'
+			const epoch = this.modelListEpochs.get(engine) ?? 0
 			const view = (await this.askProviders(project, 'namzu/providers/models', {
 				provider,
 				...(session ? { sessionId: session.runtimeSessionId } : {}),
 			})) as ModelCatalogueView
 			assertCurrent()
+			// The account or the engine changed while this was asked: these may be the old one's rows,
+			// so the caller asks again.
+			if ((this.modelListEpochs.get(engine) ?? 0) !== epoch)
+				throw new SupersededConversationSettingsError()
 			this.recordEngineTimings(view?.timings)
 			let key = keyed
 			// A failed listing arrives as a notice with no rows. It is shown, never kept.
@@ -12907,6 +12925,9 @@ export class Operator {
 				key = this.modelListKeyFor(project, session, provider, status)
 			}
 			if (!key) return { view }
+			// The status read above may already describe the account that came after these rows.
+			if ((this.modelListEpochs.get(engine) ?? 0) !== epoch)
+				throw new SupersededConversationSettingsError()
 			// Only a usable list counts as this run's revalidation; a failed read is tried again.
 			this.modelsRevalidated.add(key)
 			this.modelsRetryAt.delete(key)

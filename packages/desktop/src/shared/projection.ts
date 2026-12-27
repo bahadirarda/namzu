@@ -119,6 +119,8 @@ export type ProjectedToolCall = Extract<AcpSessionUpdate, { kind: 'tool_call' }>
 	readonly detailUnavailable?: true
 	/** The person had asked to stop when this call ended badly: it was stopped while running and may have finished. */
 	readonly stoppedWhileRunning?: true
+	/** A saved command's output was never kept, which is not the same as having printed nothing. */
+	readonly outputNotKept?: true
 	readonly startedTime?: TranscriptTime
 	readonly endedTime?: TranscriptTime
 }

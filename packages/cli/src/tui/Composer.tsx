@@ -45,9 +45,10 @@ import {
 	type QueuedHintEpisode,
 	nextQueuedHintEpisode,
 } from './composer-hints.js'
-import { createUndoStack } from './composer-undo.js'
+import { type DraftSnapshot, createUndoStack } from './composer-undo.js'
 import { fitHints } from './key-hints.js'
 import {
+	type KeyEvent,
 	imagePasteKeyName,
 	isAction,
 	isChordAction,
@@ -1607,7 +1608,8 @@ export function Composer({
 		[clearDraftRef],
 	)
 
-	const sendNowChordRef = useRef(false)
+	/** The first stroke of a two-key chord, until the next key. */
+	const sendNowChordRef = useRef<{ input: string; key: KeyEvent } | null>(null)
 	/** Restore synchronously when Alt+Up is pressed, before the next typed key. */
 	const restoreDraft = useCallback(
 		(draft: Omit<ComposerDraft, 'token'>) => {
@@ -1643,7 +1645,11 @@ export function Composer({
 			const missing = restoredAttachments
 				.map((attachment) => chipFor(attachment, idFor(attachment)))
 				.filter((chip) => !restoredText.includes(chip))
-			if (!draft.ahead) clearPastes()
+			if (!draft.ahead) {
+				// What undo and redo remember names the pastes by numbers given out anew here.
+				if (pasteStoreRef.current.size > 0) undoRef.current.clear()
+				clearPastes()
+			}
 			// A pasted stretch is held again, so what it quotes is not read as typed: an `@name`
 			// in it stays words.
 			restoredText = holdPasted(draft.text, draft.pasted)
@@ -1920,10 +1926,28 @@ export function Composer({
 		if (end > start && position >= end) placeCursor(previousGraphemeBoundary(source, end), -1)
 	}
 
+	/** The draft as it is now, for the undo stack. */
+	const draftSnapshot = () => ({
+		value: valueRef.current,
+		cursor: cursorRef.current,
+		spans: spansRef.current,
+		attachments: attachmentsRef.current,
+		shell: shellRef.current,
+	})
 	/** Undo one edit, as Ctrl+_ does. */
 	const undoDraft = (): void => {
-		const previous = undoRef.current.undo()
+		const previous = undoRef.current.undo(draftSnapshot())
 		if (!previous) return
+		showDraft(previous)
+	}
+	/** Put back the draft the last undo took away. */
+	const redoDraft = (): void => {
+		// A message put back into a shell line would be run as a command, and the other way round.
+		const next = undoRef.current.redo(draftSnapshot())
+		if (next) showDraft(next)
+	}
+	/** Put a saved draft back in the box. */
+	const showDraft = (previous: DraftSnapshot): void => {
 		verticalColumnRef.current = null
 		historyDraftRef.current = null
 		setHistorySearch(null)
@@ -2146,7 +2170,7 @@ export function Composer({
 			if (toggles || (shortcutsWereOpen && key.escape)) {
 				if (!shortcutsWereOpen) setShortcuts(true)
 				// A key used up here ends a chord and both Esc windows, as any other key does.
-				sendNowChordRef.current = false
+				sendNowChordRef.current = null
 				if (editPreviousTimerRef.current) setEditPreviousArmed(false)
 				disarmClear()
 				return
@@ -2189,17 +2213,21 @@ export function Composer({
 			}
 			// ctrl+x ctrl+s, a two-key chord: any other key in between drops it.
 			const chordArmed = sendNowChordRef.current
-			sendNowChordRef.current = false
+			sendNowChordRef.current = null
 			if (isChordLead(input, key)) {
-				sendNowChordRef.current = true
+				sendNowChordRef.current = { input, key }
 				return
 			}
 			if (isAction('task:background', input, key) && onBackgroundCommand?.()) return
-			if (chordArmed && isChordAction('chat:killAgents', input, key) && onStopAllAgents) {
+			if (
+				chordArmed &&
+				isChordAction('chat:killAgents', input, key, chordArmed) &&
+				onStopAllAgents
+			) {
 				onStopAllAgents()
 				return
 			}
-			if (chordArmed && isChordAction('chat:externalEditor', input, key)) {
+			if (chordArmed && isChordAction('chat:externalEditor', input, key, chordArmed)) {
 				openExternalEditor(pressedKeyLabel('chat:externalEditor', input, key, true))
 				return
 			}
@@ -2386,6 +2414,8 @@ export function Composer({
 				vimOnRef.current &&
 				!vimBypass &&
 				historySearchRef.current === null &&
+				// The second stroke of the presets chord is not a vim command.
+				!(chordArmed && isChordAction('chat:presets', input, key, chordArmed)) &&
 				vimStep(input, key, hasLiveSuggestions)
 			)
 				return
@@ -2467,7 +2497,7 @@ export function Composer({
 				}
 				return true
 			}
-			if (chordArmed && isChordAction('chat:sendNow', input, key) && onSendNow) {
+			if (chordArmed && isChordAction('chat:sendNow', input, key, chordArmed) && onSendNow) {
 				// With text in the box, send-now sends that text first (it reaches the
 				// reply being cut); with an empty box it sends what is already waiting.
 				// A slash or `!` line is a command, not a message: it runs on its own
@@ -2490,12 +2520,29 @@ export function Composer({
 				undoDraft()
 				return
 			}
+			if (isAction('chat:redo', input, key)) {
+				redoDraft()
+				return
+			}
 			// A key that opens a chooser keeps what was typed: the draft goes to the
 			// host with the request and comes back when the chooser closes.
 			const typedDraft = (): Omit<ComposerDraft, 'token'> | undefined => {
 				const draft = keptDraft()
 				if (draft.text.trim().length === 0 && attachmentsRef.current.length === 0) return undefined
 				return draft
+			}
+			// A side conversation's box is plain text: it has no commands to open.
+			if (
+				!plainText &&
+				(isAction('chat:presets', input, key) ||
+					(chordArmed && isChordAction('chat:presets', input, key, chordArmed)))
+			) {
+				const draft = typedDraft()
+				onSubmit('/presets', undefined, 'submit', {
+					source: 'keybinding',
+					...(draft ? { draft } : {}),
+				})
+				return
 			}
 			if (isAction('chat:modelPicker', input, key) && !plainText) {
 				const draft = typedDraft()

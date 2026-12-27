@@ -1,4 +1,5 @@
 import {
+	type HookAttachment,
 	type HookModuleCapability,
 	type PluginHookDefinition,
 	PluginLifecycleManager,
@@ -18,7 +19,14 @@ import {
 	withHookModuleRecovery,
 } from '@namzu/sdk'
 
-import type { HooksSwitch } from '../../config/hook-layers.js'
+import { type HooksSwitch, isFolderOnlyHook, isManagedHook } from '../../config/hook-layers.js'
+import {
+	type HookOwner,
+	hookOffKey,
+	hooksOffProblem,
+	isHookOff,
+	pluginHookOwner,
+} from '../../config/hooks-off.js'
 import type { HookEntry, HooksConfig, PluginConfig, PluginScope } from '../../config/schema.js'
 import { cliLogger } from '../../logging.js'
 import {
@@ -95,6 +103,8 @@ export interface PluginHookEntryView {
 	readonly entry: HookEntry
 	/** Set when a switch left it off; it is listed and does not run. */
 	readonly off?: HooksSwitch
+	/** What this installation's entries are turned off by. */
+	readonly offOwner?: HookOwner
 }
 
 export interface CliPluginRuntime {
@@ -110,6 +120,13 @@ export interface CliPluginRuntime {
 	 * the files they watch and the lines they gave for the person.
 	 */
 	readonly hookActivity: SessionHookActivity
+	/**
+	 * Attach the config files' entries that are not attached yet: one approved while the
+	 * session is open. With `only`, the entry that has that key and no other.
+	 */
+	addConfigHooks(hooks: HooksConfig, only?: string): void
+	/** Pass over, or stop passing over, one folder entry in this session. */
+	holdHook(key: string, off: boolean): void
 	list(): readonly CliPluginInfo[]
 	/**
 	 * Installed plugins that were not loaded, with the reason, so a listing can
@@ -267,7 +284,15 @@ export async function createCliPluginRuntime(
 		cwd,
 		sessionId: currentSession ?? (() => ''),
 	})
+	/** Folder entries turned off while this session is open; their lasting record is the approvals. */
+	const heldOff = new Set<string>()
 	const shellOptions: ShellHookOptions = {
+		// Every shell hook of the session asks, a skill's and an agent file's too.
+		enabled: (event, entry) => {
+			const from = (entry as { readonly source?: string }).source ?? ''
+			const key = hookOffKey(`carried:${from}`, event, entry as HookEntry)
+			return !heldOff.has(key) && !isHookOff(key)
+		},
 		hookEnv: hookActivity.hookEnv,
 		cwd,
 		// The folder the session was started for, for a hook script to find its own files.
@@ -288,6 +313,8 @@ export async function createCliPluginRuntime(
 		string,
 		{
 			readonly name: string
+			/** What the entries of this installation are turned off by. */
+			readonly offOwner: HookOwner
 			readonly entries: readonly {
 				readonly event: string
 				readonly entry: HookEntry
@@ -396,7 +423,22 @@ export async function createCliPluginRuntime(
 				})
 				return false
 			})
+			const installed = installedInfo.get(plugin.id)
+			const offOwner = pluginHookOwner(
+				installed
+					? {
+							installId: installed.id,
+							installScope: installed.scope,
+							projectPath: installed.scope === 'user' ? undefined : installed.projectPath,
+						}
+					: {
+							scope: plugin.scope,
+							rootDir: plugin.rootDir,
+							name: plugin.manifest.name,
+						},
+			)
 			shipped.set(plugin.id, {
+				offOwner,
 				name,
 				entries,
 				problems,
@@ -411,6 +453,7 @@ export async function createCliPluginRuntime(
 			if (hooksSwitch !== undefined || !usable) return []
 			const options: ShellHookOptions = {
 				...shellOptions,
+				enabled: (event, entry) => !isHookOff(hookOffKey(offOwner, event, entry as HookEntry)),
 				plugin: {
 					root: plugin.rootDir,
 					dataDir,
@@ -424,20 +467,61 @@ export async function createCliPluginRuntime(
 	})
 	// The watcher and the variables file need the manager; the manager's hooks need the file.
 	hookActivity.attach(manager)
-	if (hooks && hookCount > 0) {
+	/** The config files' entries attached so far, so a later list adds only what is new. */
+	const attachedConfigHooks = new Set<string>()
+	// The organisation's entries are taken off and put back after a later addition,
+	// so that of two rewrites theirs is still the one that counts.
+	const managedDefinitions: PluginHookDefinition[] = []
+	let managedAttached: HookAttachment | undefined
+	const attachConfigHooks = (list: HooksConfig, only?: string): void => {
 		// An operator entry over the host's limits is named and left off; the rest attach.
 		const allowed: Record<string, HookEntry[]> = {}
-		for (const [event, list] of Object.entries(hooks as Record<string, readonly HookEntry[]>)) {
-			if (!Array.isArray(list)) continue
-			allowed[event] = list.filter((entry) => {
+		for (const [event, entries] of Object.entries(list as Record<string, readonly HookEntry[]>)) {
+			if (!Array.isArray(entries)) continue
+			allowed[event] = entries.filter((entry) => {
+				const key = hookOffKey('config', event, entry)
+				if (attachedConfigHooks.has(key) || (only !== undefined && key !== only)) return false
 				const why = shellHookEntryLimitProblem(entry, shellOptions)
-				if (why === undefined) return true
+				if (why === undefined) {
+					attachedConfigHooks.add(key)
+					return true
+				}
 				warningLines.push(`Hook problem in your hooks, ${event}: ${why}`)
 				return false
 			})
 		}
-		attachShellHooks(manager, allowed as unknown as HooksConfig, shellOptions)
+		const options: ShellHookOptions = {
+			...shellOptions,
+			// One hook turned off from `/hooks` stays attached and is passed over; the
+			// organisation's own hooks are not the person's to turn off.
+			enabled: (event, entry) => {
+				if (isManagedHook(event, entry as HookEntry)) return true
+				const key = hookOffKey('config', event, entry as HookEntry)
+				return !heldOff.has(key) && (isFolderOnlyHook(event, entry as HookEntry) || !isHookOff(key))
+			},
+		}
+		const own: Record<string, HookEntry[]> = {}
+		let added = 0
+		for (const event of SHELL_HOOK_EVENTS) {
+			for (const entry of allowed[event] ?? []) {
+				added += 1
+				if (isManagedHook(event, entry))
+					managedDefinitions.push(createShellHook(event, entry, options))
+				else {
+					const list = own[event] ?? []
+					list.push(entry)
+					own[event] = list
+				}
+			}
+		}
+		if (added === 0) return
+		managedAttached?.remove()
+		attachShellHooks(manager, own as unknown as HooksConfig, options)
+		managedAttached = manager.attachHooks(SHELL_HOOKS_PLUGIN_ID, managedDefinitions)
 	}
+	if (hooks && hookCount > 0) attachConfigHooks(hooks)
+	const unreadRecord = hooksOffProblem()
+	if (unreadRecord !== undefined) warningLines.push(unreadRecord)
 	const allowedScopes = config?.allowedScopes ?? (['project', 'user'] as const)
 	const discovered = pluginsEnabled
 		? await discoverAllPluginDirs(cwd, {
@@ -460,7 +544,12 @@ export async function createCliPluginRuntime(
 	const installed: Awaited<ReturnType<PluginLifecycleManager['install']>>[] = []
 	const installedInfo = new Map<
 		string,
-		{ id: string; scope: 'user' | 'project' | 'local'; recordedOn: boolean }
+		{
+			id: string
+			scope: 'user' | 'project' | 'local'
+			projectPath?: string
+			recordedOn: boolean
+		}
 	>()
 	const installedSkipped: { id: string | undefined; message: string }[] = []
 	const remoteServers: PluginRemoteServer[] = []
@@ -570,6 +659,7 @@ export async function createCliPluginRuntime(
 			installedInfo.set(plugin.id, {
 				id: candidate.id,
 				scope: candidate.record.scope,
+				...(candidate.record.projectPath ? { projectPath: candidate.record.projectPath } : {}),
 				recordedOn: candidate.answer.on,
 			})
 			noteLayoutFindings(plugin)
@@ -705,6 +795,11 @@ export async function createCliPluginRuntime(
 		pluginCount: installed.length,
 		sessionEndBudgetMs: sessionEndHookBudgetMs(hooks),
 		hookActivity,
+		addConfigHooks: attachConfigHooks,
+		holdHook: (key, off) => {
+			if (off) heldOff.add(key)
+			else heldOff.delete(key)
+		},
 		pluginHookEntries: () =>
 			plugins
 				.getAll()
@@ -713,6 +808,7 @@ export async function createCliPluginRuntime(
 					const state = shipped.get(plugin.id)
 					return (state?.entries ?? []).map(({ event, entry }) => ({
 						plugin: state?.name ?? plugin.manifest.name,
+						...(state ? { offOwner: state.offOwner } : {}),
 						event,
 						entry,
 						...(state?.off !== undefined ? { off: state.off } : {}),

@@ -46,7 +46,14 @@ import { isTrusted } from '../integrations/trust/store.js'
 import { discoverSkills, isOffProblem } from '../skills/store.js'
 import { readFolderEntries } from './folder-entries.js'
 import { isGuardHookEvent } from './hook-common-shape.js'
-import { type HooksSwitch, assembleHooks, hookIdentity, hookSwitch } from './hook-layers.js'
+import {
+	type HooksSwitch,
+	assembleHooks,
+	hookIdentity,
+	hookSwitch,
+	isManagedHook,
+} from './hook-layers.js'
+import { type HookOwner, hookOffKey, pluginHookOwner, readHooksOff } from './hooks-off.js'
 import {
 	type ConfigProvenance,
 	type ConfigSource,
@@ -161,6 +168,13 @@ export interface HookRow {
 	readonly notes?: readonly string[]
 	/** Present on an entry of the folder's own files, which runs only once the person approved it. */
 	readonly approval?: EntryApproval
+	/**
+	 * Present on an entry a person can turn off by itself: a config file's (not the managed
+	 * file's) and a plugin's. What the record of turned-off hooks is kept by.
+	 */
+	readonly offKey?: string
+	/** The organisation-managed file declares this entry too: it cannot be turned off. */
+	readonly alwaysOn?: true
 }
 
 /** A JavaScript module a plugin lists as hooks. It is named, never imported. */
@@ -259,6 +273,7 @@ export interface DescribeFolderHooksOptions {
 }
 
 const MAX_RUNS_CHARS = 200
+const NONE_OFF: ReadonlySet<string> = new Set()
 
 const clip = (text: string, max = MAX_RUNS_CHARS): string => {
 	const flat = text.replace(/\s+/g, ' ').trim()
@@ -466,6 +481,21 @@ const NEEDS_APPROVAL: HookWhy = {
 
 const TURNED_OFF: HookWhy = { code: 'turned-off', text: 'You turned it off.' }
 
+/** The row with the key it is turned off by, and said to be off when the person did that. */
+function switchable(
+	row: HookRow,
+	owner: HookOwner,
+	entry: HookEntry,
+	off: ReadonlySet<string>,
+): HookRow {
+	if (owner === 'config' && isManagedHook(row.event, entry)) return { ...row, alwaysOn: true }
+	const offKey = hookOffKey(owner, row.event, entry)
+	const running = row.state === 'runs' || row.state === 'attaches-when-used'
+	return running && off.has(offKey)
+		? { ...row, offKey, state: 'off', why: TURNED_OFF }
+		: { ...row, offKey }
+}
+
 /** The row with the person's answer on it, and said to be held back when that answer is not yes. */
 function answered(row: HookRow, approval: EntryApproval, trusted: boolean): HookRow {
 	const held = trusted && (row.state === 'runs' || row.state === 'attaches-when-used')
@@ -517,7 +547,12 @@ export async function describeFolderHooks(
 		state: judged.get(declaration(entry)) ?? (trusted ? 'approved' : 'waiting'),
 	})
 	const pushAnswered = (row: HookRow, unit: ProjectEntryUnit, entry: HookEntry): void => {
-		hooks.push(answered(row, approvalOf(projectHookEntry(unit, '', row.event, entry)), trusted))
+		// A skill's or an agent's entry is held off in the open session by a key of its own.
+		const keyed =
+			row.offKey === undefined && unit !== 'settings'
+				? { ...row, offKey: hookOffKey(`carried:${unit}`, row.event, entry) }
+				: row
+		hooks.push(answered(keyed, approvalOf(projectHookEntry(unit, '', row.event, entry)), trusted))
 	}
 
 	/**
@@ -539,6 +574,13 @@ export async function describeFolderHooks(
 			if (row.state === 'attaches-when-used') hooks[index] = { ...row, state: 'not-loaded', why }
 		}
 	}
+
+	const turnedOff = readHooksOff(
+		resolveNamzuHome({
+			...(options.home !== undefined ? { home: options.home } : {}),
+			...(options.env !== undefined ? { env: options.env } : {}),
+		}),
+	)
 
 	// ---- config files ------------------------------------------------------
 	const layerByLabel = new Map<string, DeclaredHookLayer>()
@@ -583,7 +625,10 @@ export async function describeFolderHooks(
 					why = switchWhy(state ?? 'disabled')
 				}
 			}
-			const row = makeRow(origin, event, entry, rowState, why)
+			const made = makeRow(origin, event, entry, rowState, why)
+			// A folder's entry is answered in the approvals record, not in `hooks-off.json`.
+			const theirs = source !== undefined && isFolderLayer(source) ? NONE_OFF : turnedOff
+			const row = source?.kind === 'managed' ? made : switchable(made, 'config', entry, theirs)
 			if (source !== undefined && isFolderLayer(source)) pushAnswered(row, 'settings', entry)
 			else hooks.push(row)
 		}
@@ -720,7 +765,14 @@ export async function describeFolderHooks(
 			const entries = pluginState(false)
 			for (const [event, list] of Object.entries(plugin.entries as HooksConfig)) {
 				for (const entry of list ?? []) {
-					hooks.push(makeRow(origin, event, entry, entries.state, entries.why))
+					hooks.push(
+						switchable(
+							makeRow(origin, event, entry, entries.state, entries.why),
+							pluginHookOwner({ scope: plugin.scope, rootDir: plugin.rootDir, name: plugin.name }),
+							entry,
+							turnedOff,
+						),
+					)
 				}
 			}
 			const js = pluginState(true)
@@ -800,7 +852,7 @@ export async function describeFolderHooks(
 				for (const entry of list ?? []) {
 					const row = makeRow(origin, event, entry, rowState, why)
 					if (skill.source === 'project') pushAnswered(row, `skill ${skill.name}`, entry)
-					else hooks.push(row)
+					else hooks.push(switchable(row, `carried:skill ${skill.name}`, entry, turnedOff))
 				}
 			}
 			holdWithTheirGuard(from, {
@@ -872,7 +924,7 @@ export async function describeFolderHooks(
 				for (const entry of list ?? []) {
 					const row = makeRow(origin, event, entry, rowState, why)
 					if (agent.source === 'project') pushAnswered(row, `agent ${agent.name}`, entry)
-					else hooks.push(row)
+					else hooks.push(switchable(row, `carried:agent ${agent.name}`, entry, turnedOff))
 				}
 			}
 			holdWithTheirGuard(from, {

@@ -91,8 +91,8 @@ describe('authored tool content', () => {
 			toolTranscriptPresentation(
 				result(pending, { kind: 'terminal', output: '' }, 'failed', 'search_conversation'),
 				key,
-			)?.label,
-		).toBe('Could not check earlier messages')
+			),
+		).toMatchObject({ label: 'Checking earlier messages', state: 'failed', statusLabel: 'Failed' })
 		const actualOtherTool = result(
 			start({ kind: 'generic', label: 'web_search' }, 'other_tool'),
 			{ kind: 'generic', label: 'web_search' },
@@ -114,7 +114,7 @@ describe('authored tool content', () => {
 			toolCallId: 'provider-hosted-web-search:2:actual-provider-id',
 		}
 		expect(toolTranscriptPresentation(thread, key)).toMatchObject({
-			label: 'Searched the web',
+			label: 'Searched the web for H100 price',
 			state: 'completed',
 			quietCompleted: true,
 			detailView: { kind: 'generic', label: 'Web search: H100 price · 10 sources' },
@@ -303,7 +303,11 @@ describe('actual tool lifecycle', () => {
 		// The whole line stays where a person inspects it.
 		expect(row?.tooltip).toBe(typed)
 		const failed = result(running, { kind: 'terminal', command: typed, output: 'x' }, 'failed')
-		expect(toolTranscriptPresentation(failed, key)?.label).toBe('Ran a command · failed')
+		expect(toolTranscriptPresentation(failed, key)).toMatchObject({
+			label: 'Running a command',
+			state: 'failed',
+			statusLabel: 'Failed',
+		})
 		expect(toolTranscriptPresentation(failed, key)?.meta).toBe(
 			'npm test 2>&1 | tail -40 · in packages/b',
 		)
@@ -324,8 +328,8 @@ describe('actual tool lifecycle', () => {
 			toolTranscriptPresentation(
 				result(terminal, { kind: 'terminal', command: 'pwd', output: 'Actual failure' }, 'failed'),
 				key,
-			)?.label,
-		).toBe('Ran a command · failed')
+			),
+		).toMatchObject({ label: 'Running a command', state: 'failed', statusLabel: 'Failed' })
 		expect(
 			toolTranscriptPresentation(
 				result(terminal, { kind: 'terminal', output: 'workspace' }, 'completed'),
@@ -640,7 +644,8 @@ it('labels a delegated child while waiting and after it stops', () => {
 	}
 	expect(toolTranscriptPresentation(stopped, key)).toMatchObject({
 		kind: 'delegate',
-		label: 'Stopped',
+		label: 'Stopped subagent Çalışma 🧪 東京',
+		statusLabel: 'Stopped',
 	})
 })
 
@@ -656,7 +661,7 @@ it('words the subagent rows for running, done, failed and stopped, and the messa
 	expect(delegateRowLabel('Scan', 'completed')).toBe('Ran subagent Scan')
 	expect(delegateRowLabel('Scan', 'failed')).toBe('Failed to run subagent Scan')
 	expect(delegateRowLabel('Scan', 'completed', 'failed')).toBe('Failed to run subagent Scan')
-	expect(delegateRowLabel('Scan', 'failed', 'canceled')).toBe('Stopped')
+	expect(delegateRowLabel('Scan', 'failed', 'canceled')).toBe('Stopped subagent Scan')
 	expect(messagedAgentLabel('running')).toBe('Messaging agent')
 	expect(messagedAgentLabel('completed')).toBe('Messaged agent')
 	expect(messagedAgentLabel('failed')).toBe('Failed to message agent')
@@ -672,10 +677,13 @@ it('labels a send_message call as a message to an agent', () => {
 	expect(toolTranscriptPresentation(thread, key)).toMatchObject({ label: 'Messaged agent' })
 })
 
-it('splits a subagent row into the muted words and the task name, and stops at the verb when stopped', () => {
+it('splits a subagent row into the muted words and the task name, and keeps the name when stopped', () => {
 	expect(delegateRowParts('Scan', 'completed')).toEqual({ verb: 'Ran subagent', title: 'Scan' })
 	expect(delegateRowParts('Scan', 'running')).toEqual({ verb: 'Running subagent', title: 'Scan' })
-	expect(delegateRowParts('Scan', 'completed', 'canceled')).toEqual({ verb: 'Stopped' })
+	expect(delegateRowParts('Scan', 'completed', 'canceled')).toEqual({
+		verb: 'Stopped subagent',
+		title: 'Scan',
+	})
 	// The call that started a background agent is done, the agent is not.
 	expect(delegateRowParts('Scan', 'completed', 'running')).toEqual({
 		verb: 'Running subagent',
@@ -689,6 +697,27 @@ it('takes a call that started an agent as a row of its own, and no other call', 
 	expect(isDelegateTool({ title: 'x', status: 'completed', childSessionId: 'c' })).toBe(true)
 	expect(isDelegateTool({ title: 'read', status: 'completed' })).toBe(false)
 	expect(isDelegateTool(undefined)).toBe(false)
+})
+
+// The copy button puts the block on the clipboard: a cut line there would run as another command.
+it('offers a declined command for copying only when the whole of it is known', () => {
+	const whole = `rm -r build && ${'echo keep; '.repeat(30)}`.trim()
+	const cut = `${whole.slice(0, 80)}…`
+	const declined = result(
+		start({ kind: 'generic', label: cut }, 'bash'),
+		{ kind: 'generic', label: cut, declined: {} },
+		'failed',
+		'bash',
+	)
+	declined.tools[key] = { ...declined.tools[key]!, callView: undefined }
+	const unknown = toolTranscriptPresentation(declined, key)
+	expect(unknown?.state).toBe('declined')
+	expect(unknown?.blockedCommand).toBeUndefined()
+	declined.tools[key] = {
+		...declined.tools[key]!,
+		callView: { kind: 'generic', label: cut, facts: { kind: 'command', command: whole } },
+	}
+	expect(toolTranscriptPresentation(declined, key)?.blockedCommand).toBe(whole)
 })
 
 describe('plain row titles', () => {
@@ -869,7 +898,7 @@ describe('steps that work with web pages', () => {
 			['web_fetch', 'https://example.net/a', 'The page'],
 		])
 		expect(shown.map((row) => row.label)).toEqual([
-			'Open https://www.example.com/watch',
+			'Opened https://www.example.com/watch',
 			'Opened example.com in your browser',
 			'Opened docs.example.org in your browser',
 			'Fetched example.net',
@@ -901,7 +930,7 @@ describe('steps that work with web pages', () => {
 
 	it('keeps the words a saved step came with, and says when one was skipped', () => {
 		for (const [title, saved, label] of [
-			['browser_act', 'Click Confirm', 'Click Confirm'],
+			['browser_act', 'Click Confirm', 'Clicked Confirm'],
 			['web_fetch', 'https://www.example.com/a', 'Fetched example.com'],
 			['open_url', 'https://docs.example.org/', 'Opened docs.example.org in your browser'],
 		] as const) {

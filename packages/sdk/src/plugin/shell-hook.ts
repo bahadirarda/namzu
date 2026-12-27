@@ -2212,6 +2212,12 @@ export function shellHookEntryLimitProblem(
 }
 
 export interface ShellHookOptions {
+	/**
+	 * Whether this entry is on now, asked each time its event fires. While it
+	 * answers false the hook does not run (see `PluginHookDefinition.enabled`).
+	 * Absent, every entry is on.
+	 */
+	readonly enabled?: (event: ShellHookEvent, entry: ShellHookHandler) => boolean
 	/** Answers `prompt` hooks. Without it a `prompt` hook is logged and lets the action go ahead. */
 	readonly judge?: ShellHookJudge
 	/**
@@ -2690,6 +2696,7 @@ export function createShellHook(
 	const definition = {
 		event,
 		...(entry.statusMessage !== undefined ? { statusMessage: entry.statusMessage } : {}),
+		...(options.enabled ? { enabled: () => options.enabled?.(event, configured) !== false } : {}),
 		// A file named by the matcher is watched for as long as the hook is attached.
 		...(event === 'file_changed' && fileChangedMatcherPaths(entry.matcher).length > 0
 			? { watches: fileChangedMatcherPaths(entry.matcher) }

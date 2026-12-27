@@ -19,6 +19,8 @@ export interface ShellCellData {
 	exitCode?: number
 	/** How it ended, once: "Exit code 3", "Timed out", "Stopped before it finished". */
 	status?: string
+	/** What a non-zero code means when it is the command's answer, printed dim under the output. */
+	note?: string
 	/** The command was handed to a background job. */
 	background?: true
 	/** That job, so the row can say what it is doing now. */
@@ -120,14 +122,10 @@ export function shellCellRows(
 		}
 	}
 	const unsaved = 'Its output was not saved.'
-	if (cell.status)
-		return {
-			lines,
-			hidden,
-			note: cell.status,
-			noteTone: 'err',
-			...(cell.unsaved ? { extraNote: unsaved } : {}),
-		}
+	// A saved command keeps no output, whatever the row says about how it ended.
+	const notKept = cell.unsaved ? { extraNote: unsaved } : {}
+	if (cell.status) return { lines, hidden, note: cell.status, noteTone: 'err', ...notKept }
+	if (cell.note) return { lines, hidden, note: cell.note, noteTone: 'dim', ...notKept }
 	if (lines.length === 0)
 		return {
 			lines,

@@ -107,6 +107,13 @@ export const ACTIONS = [
 		help: 'While searching, go to a newer match',
 	}),
 	action({
+		id: 'chat:presets',
+		context: 'Chat',
+		group: 'Conversation',
+		keys: ['ctrl+x p'],
+		help: 'Open your presets, keeping the draft',
+	}),
+	action({
 		id: 'chat:cancel',
 		context: 'Chat',
 		group: 'Conversation',
@@ -168,6 +175,13 @@ export const ACTIONS = [
 		group: 'Editing',
 		keys: ['ctrl+_', 'ctrl+-'],
 		help: 'Undo the last edit to the draft',
+	}),
+	action({
+		id: 'chat:redo',
+		context: 'Chat',
+		group: 'Editing',
+		keys: ['meta+shift+z'],
+		help: 'Put back what undo took out of the draft',
 	}),
 	action({
 		id: 'chat:externalEditor',
@@ -355,6 +369,11 @@ export function setKeyOverrides(next: ReadonlyMap<string, readonly string[]>): v
 	overrides = new Map(next)
 }
 
+/** Whether the person's keybindings file replaced this action's keys. */
+export function hasOwnKeys(id: string): boolean {
+	return overrides.has(id)
+}
+
 /** The keys that run an action now: the person's, else the default. */
 export function keysOf(id: string): readonly string[] {
 	const own = overrides.get(id)
@@ -425,7 +444,8 @@ function matchStroke(text: string, input: string, key: KeyEvent): boolean {
 	// A modified letter is the letter itself in `input`; an unmodified one
 	// would be typing, which no action binds.
 	if (!stroke.ctrl && !stroke.meta) return false
-	return input === stroke.base
+	// With Shift held a terminal sends the capital letter.
+	return input === stroke.base || (stroke.shift && input === stroke.base.toUpperCase())
 }
 
 /** One stroke split into its modifiers and base key, for the keybindings file's checks. */
@@ -463,14 +483,31 @@ export function isChordLead(input: string, key: KeyEvent): boolean {
 	return false
 }
 
-/** Whether a keypress is the second stroke of a chord action, the lead having just been pressed. */
-export function isChordAction(id: ActionId, input: string, key: KeyEvent): boolean {
+/**
+ * Whether a keypress is the second stroke of a chord action, the lead having just
+ * been pressed. `pressed` is that lead: chords share their second strokes, so only
+ * an action whose own first stroke it was may answer.
+ */
+export function isChordAction(
+	id: ActionId,
+	input: string,
+	key: KeyEvent,
+	pressed?: { readonly input: string; readonly key: KeyEvent },
+): boolean {
 	for (const chord of keysOf(id)) {
 		const strokes = strokesOf(chord)
-		const second = strokes[1]
-		if (strokes.length === 2 && second !== undefined && matchStroke(second, input, key)) return true
+		const [first, second] = strokes
+		if (strokes.length !== 2 || first === undefined || second === undefined) continue
+		if (pressed && !matchStroke(first, pressed.input, pressed.key)) continue
+		if (matchStroke(second, input, key) || matchPlain(second, input, key)) return true
 	}
 	return false
+}
+
+/** A chord's second stroke may be the letter alone, as the `p` of `ctrl+x p`. */
+function matchPlain(text: string, input: string, key: KeyEvent): boolean {
+	const { ctrl, meta, shift, base } = parseStroke(text)
+	return !ctrl && !meta && !shift && base.length === 1 && !key.ctrl && !key.meta && input === base
 }
 
 /**

@@ -357,7 +357,6 @@ import {
 	ModelUnavailableRefusal,
 	blockedService,
 	effortToSend,
-	effortUnread,
 	followsPalModel,
 	homeCanDescribe,
 	isUnchosen,
@@ -366,6 +365,7 @@ import {
 	resolveAutoRouting,
 	resolveComposerModelChoice,
 	runUnavailableNotice,
+	settingsUnread,
 	staleEffort,
 } from './model-choice.js'
 import {
@@ -3729,7 +3729,7 @@ export function App({
 	if (warmSession) {
 		if (providerReady) warmSession.providers = providers
 		if (harnessView) warmSession.harness = harnessView
-		if (capabilities && !effortUnread(capabilities))
+		if (capabilities && !settingsUnread(capabilities))
 			warmSession.modelSettings.set(modelSettingsKey, capabilities)
 	}
 	const pluginsKey = modelSettingsKey
@@ -4880,6 +4880,9 @@ export function App({
 				// A key was saved or removed. Forget what each pane remembered about providers
 				// and read them again; the send button follows the new answer.
 				warmSessions.current.invalidateAll()
+				// A changed account has other models and levels: nothing read before is shown.
+				invalidateModelCatalogueDisplayCache(window.namzu)
+				setModelSettings(null)
 				providerGeneration.current++
 				setProviderOwner('')
 				setMetadataEpoch((epoch) => epoch + 1)
@@ -10012,6 +10015,13 @@ export function App({
 		const typed = intent?.draft === prompt ? intent : undefined
 		const pastedRanges = ownWords ? confirmedRanges(pasteRanges.current.get(owner), prompt) : []
 		const speedTiers = capabilities?.speedTiers
+		if (settings.speed && capabilities?.speedUnknown) {
+			// Not known is not "none": it is asked again, and the chosen speed is kept.
+			setModelSettings(null)
+			throw new Error(
+				'Whether this model has that speed is not known yet. Try again in a moment, or choose Standard from the lightning-bolt menu.',
+			)
+		}
 		if (
 			settings.speed &&
 			(!capabilities || (speedTiers && !speedTiers.some(({ tier }) => tier === settings.speed)))
@@ -15864,7 +15874,7 @@ export function App({
 								capabilities={capabilities}
 								// Opening the model menu asks once more for levels that could not be read.
 								onModelMenuOpen={
-									effortUnread(capabilities) && !modelSettingsBusy
+									settingsUnread(capabilities) && !modelSettingsBusy
 										? () => setModelSettings(null)
 										: undefined
 								}

@@ -204,7 +204,8 @@ export interface LLMProvider {
 	 */
 	/**
 	 * The speed tiers above standard that `model` offers on this route, when the
-	 * driver learned them from the account's own model listing. `undefined`
+	 * driver learned them from a model list the service publishes (the account's
+	 * own, or the vendor's catalogue). `undefined`
 	 * means unknown (the listing has not answered, or the model is not in it);
 	 * `[]` means none. Same convention as {@link ModelInfo.speedTiers}.
 	 */

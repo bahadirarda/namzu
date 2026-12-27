@@ -120,11 +120,11 @@ function RunningTime({ since }: { since: number }) {
  */
 const OUTCOME_SAID: Partial<Record<string, RegExp>> = {
 	waiting: /^Waiting /,
-	failed: /^(?:Couldn’t |Failed to |Command failed)/,
-	cancelled: /^(?:Cancelled |Command cancelled)/,
-	interrupted: /^(?:Interrupted |Command interrupted)/,
-	skipped: /^(?:Skipped |Command skipped)/,
-	declined: /^(?:Declined |Command declined)/,
+	failed: /^(?:Couldn’t |Failed to )/,
+	cancelled: /^(?:Cancelled |Stopped )/,
+	interrupted: /^Stopped /,
+	skipped: /^Skipped /,
+	declined: /^Declined /,
 }
 
 function VerbAndObject({
@@ -272,6 +272,7 @@ export function ToolTranscriptRow({
 		reason,
 		reasonDetail,
 		blockedCommand,
+		reasonOnRow,
 		connector,
 	} = presentation
 	const Icon = actionIcon(kind)
@@ -362,6 +363,23 @@ export function ToolTranscriptRow({
 	// What follows the headline (how it ended, how much changed) never shrinks: only the words
 	// before it are cut with an ellipsis when the row is narrow.
 	const split = `${tailText || changed || meta || runningTime ? ' tool-label-split' : ''}${meta ? ' tool-label-meta' : ''}`
+	// A command handed to the background is worded for its job: running, or finished.
+	const job =
+		shell?.background && shell.jobId
+			? backgroundJobs?.jobs.find((row) => row.id === shell.jobId)
+			: undefined
+	const jobNote = shell?.background ? backgroundNote(job) : undefined
+	const jobTitle =
+		job && jobNote && presentation.job
+			? /^(?:Running|Watching) /.test(jobNote.text)
+				? presentation.job.running
+				: jobNote.text === 'Finished in background'
+					? presentation.job.finished
+					: presentation.job.attempt
+			: undefined
+	const headline = jobTitle ?? main ?? label
+	// The job's words are the app's own tense of the same sentence: its first word is the verb.
+	const headlineVerb = jobTitle ? undefined : verb
 	const text =
 		lead && file ? (
 			<span className={`tool-label${split}`}>
@@ -380,7 +398,7 @@ export function ToolTranscriptRow({
 						text={withTook(presentation.tooltip, took)}
 						focused={focused}
 					>
-						<VerbAndObject text={main ?? label} verb={verb} />
+						<VerbAndObject text={headline} verb={headlineVerb} />
 					</Tip>
 				</span>
 				{metaText}
@@ -390,25 +408,23 @@ export function ToolTranscriptRow({
 		) : (
 			<span className={`tool-label${split}`}>
 				<span className="tool-main">
-					<VerbAndObject text={main ?? label} verb={verb} />
+					<VerbAndObject text={headline} verb={headlineVerb} />
 				</span>
 				{metaText}
 				{tailText}
 				{runningTime}
 			</span>
 		)
-	// A failed command already says how it ended after its headline ("· failed (exit 3)"): the
-	// separate badge would say it twice, so it stays for screen readers only.
 	// A finished command opens as input and output, and its row says "Failed" itself.
 	const step = Boolean(shell && !shell.background && !shell.notice && !liveOutput)
-	// The same goes for a headline the app wrote that opens with how the row ended. A step named in the
-	// model's own words (`verb` is set for those) says what it was for, not how it went.
-	const outcomeSaid = verb === undefined && Boolean(OUTCOME_SAID[state]?.test(lead ?? label))
+	// A headline the app wrote that already says how the row ended keeps its status word for screen
+	// readers only. A step named in the model's own words (`verb` is set for those) says what it was
+	// for, not how it went.
+	const outcomeSaid =
+		presentation.outcomeSaid === true ||
+		(verb === undefined && Boolean(OUTCOME_SAID[state]?.test(lead ?? label)))
 	const waitingSaid = state === 'waiting' && outcomeSaid
-	const quietStatus =
-		quietCompleted ||
-		outcomeSaid ||
-		(state === 'failed' && kind === 'command' && Boolean(tail || (shell && !step)))
+	const quietStatus = quietCompleted || outcomeSaid
 	const delegate = tool.facts?.kind === 'delegate' ? tool.facts : undefined
 	const recordedChild = tool.childSessionId ?? delegate?.childSessionId
 	const liveAgent = recordedChild
@@ -421,11 +437,34 @@ export function ToolTranscriptRow({
 		(liveAgent ? liveAgent.pausedCause !== undefined : delegate?.paused === true)
 	// A paused delegation is headlined so: the call's own "failed" would contradict it.
 	// How it ended follows the words; the clock stands at the far edge, past the chevron.
-	const status = (paused || statusLabel) && (
+	// A helper that ended while the call stayed as it was says how it ended.
+	const agentEnd =
+		kind !== 'delegate' || !liveAgent || liveAgent.running || paused
+			? undefined
+			: liveAgent.status === 'cancelled'
+				? 'Stopped'
+				: liveAgent.status === 'failed' || liveAgent.status === 'rejected'
+					? 'Failed'
+					: undefined
+	// A helper taken up again after it failed is running now, whatever the call recorded.
+	const resumed =
+		kind === 'delegate' &&
+		!paused &&
+		state === 'failed' &&
+		(liveAgent?.running === true || liveAgent?.status === 'completed')
+	const statusWord = paused ? 'Paused' : resumed ? '' : (agentEnd ?? statusLabel)
+	const status = statusWord && (
 		<span
-			className={quietStatus || paused ? 'tool-status transcript-visually-hidden' : 'tool-status'}
+			className={
+				// In a group of helpers only the task's name shows, so the word stands beside it there.
+				kind === 'delegate' && !paused && (quietStatus || agentEnd)
+					? 'tool-status tool-status-beside-words'
+					: quietStatus || paused
+						? 'tool-status transcript-visually-hidden'
+						: 'tool-status'
+			}
 		>
-			{paused ? 'Paused' : statusLabel}
+			{statusWord}
 		</span>
 	)
 	const clock = !quiet && <MessageTime time={tool.startedTime ?? tool.endedTime} />
@@ -435,10 +474,19 @@ export function ToolTranscriptRow({
 			{clock}
 		</>
 	)
+	const shownState = resumed
+		? liveAgent?.running
+			? 'running'
+			: 'completed'
+		: agentEnd === 'Failed'
+			? 'failed'
+			: agentEnd === 'Stopped'
+				? 'cancelled'
+				: state
 	const props = {
-		className: `tool ${state}${active ? ' active' : ''} tool-kind-${kind}`,
+		className: `tool ${shownState}${active ? ' active' : ''} tool-kind-${kind}`,
 		'data-tool-call-id': tool.toolCallId,
-		'data-tool-state': state,
+		'data-tool-state': shownState,
 		'data-waiting-said': waitingSaid ? '' : undefined,
 		// A row with its own hover tooltip carries the time for screen readers only.
 		title:
@@ -472,8 +520,11 @@ export function ToolTranscriptRow({
 	if (kind === 'delegate') {
 		const summary = (
 			<>
-				{liveAgent?.status === 'cancelled' ? (
-					<span className="tool-label">Stopped</span>
+				{agentEnd && presentation.subagent ? (
+					<SubagentWords
+						{...presentation.subagent}
+						verb={agentEnd === 'Stopped' ? 'Stopped subagent' : 'Failed to run subagent'}
+					/>
 				) : paused && presentation.subagent ? (
 					// Its work is kept: neither a failure nor a finished run.
 					<SubagentWords {...presentation.subagent} verb="Paused subagent" />
@@ -481,9 +532,9 @@ export function ToolTranscriptRow({
 					<SubagentWords
 						{...(liveAgent &&
 						!liveAgent.running &&
-						presentation.subagent.verb === 'Running subagent'
+						(resumed || presentation.subagent.verb === 'Running subagent')
 							? { ...presentation.subagent, verb: 'Ran subagent' }
-							: liveAgent?.running && presentation.subagent.verb === 'Ran subagent'
+							: liveAgent?.running && (resumed || presentation.subagent.verb === 'Ran subagent')
 								? { ...presentation.subagent, verb: 'Running subagent' }
 								: presentation.subagent)}
 					/>
@@ -491,12 +542,14 @@ export function ToolTranscriptRow({
 					text
 				)}
 				{canStop && <LoaderCircleIcon className="tool-delegate-spinner" aria-hidden="true" />}
+				{/* In a group of rows how it ended stands before the way to the agent. */}
+				{quiet && status}
 				{/* In a group of rows the way to the agent is a word, not a chevron that shows on hover. */}
 				{child && delegation && quiet && <span className="row-action-word">Open</span>}
 				{child && delegation && (
 					<ChevronRightIcon className="disclosure-chevron" aria-hidden="true" />
 				)}
-				{trailing}
+				{quiet ? clock : trailing}
 			</>
 		)
 		const openChild = () => {
@@ -575,41 +628,41 @@ export function ToolTranscriptRow({
 						turnId={turnId}
 						callId={tool.toolCallId}
 					/>
+					{reason && (
+						<p className="tool-reason" title={reasonDetail}>
+							{reason}
+						</p>
+					)}
 				</CollapsiblePanel>
-				{reason && (
-					<p className="tool-reason" title={reasonDetail}>
-						{reason}
-					</p>
-				)}
 			</Collapsible>
 		)
 	// In a group of rows a background command's output is one action on the row, in the pane that
 	// lists the tasks: "View live output" while the job runs, "Open" once it ended. A job nobody can
 	// read the output of, or a window with no such pane, has no action.
-	const groupJob =
-		quiet && shell?.background && shell.jobId && openBackground
-			? { id: shell.jobId, job: backgroundJobs?.jobs.find((row) => row.id === shell.jobId) }
-			: undefined
-	if (groupJob && shell)
+	const groupJobId =
+		quiet && openBackground ? (shell?.background ? shell.jobId : undefined) : undefined
+	if (groupJobId && jobNote)
 		return (
-			<div {...props} data-group-row="command" data-job-state={groupJob.job?.status}>
+			<div {...props} data-group-row="command" data-job-state={job?.status}>
 				<div className="tool-trigger tool-summary" {...focusProps}>
-					<span className="group-row-title">{main ?? label}</span>
-					{/* What the job is doing, for a screen reader: the row itself says it with its action. */}
-					<span className="transcript-visually-hidden">{backgroundNote(groupJob.job).text}</span>
+					<span className="group-row-title">{headline}</span>
+					{presentation.job?.command && (
+						<code className="tool-meta">{presentation.job.command}</code>
+					)}
+					<span className={`group-row-note ${jobNote.tone}`}>{jobNote.text}</span>
 					{trailing}
 					<RowAction
 						// Until the jobs have been read, a job that was just handed over is taken to be running.
 						label={
-							groupJob.job
-								? groupJob.job.status === 'running'
+							job
+								? job.status === 'running'
 									? 'View live output'
 									: 'Open'
 								: backgroundJobs?.known
 									? 'Open'
 									: 'View live output'
 						}
-						onClick={() => openBackground?.({ id: groupJob.id })}
+						onClick={() => openBackground?.({ id: groupJobId })}
 					/>
 				</div>
 			</div>
@@ -657,8 +710,13 @@ export function ToolTranscriptRow({
 							<code>{withScratchLabel(blockedCommand)}</code>
 						</pre>
 					</div>
+					{reason && !reasonOnRow && (
+						<p className="tool-reason" title={reasonDetail}>
+							{reason}
+						</p>
+					)}
 				</CollapsiblePanel>
-				{reason && (
+				{reason && reasonOnRow && (
 					<p className="tool-reason" title={reasonDetail}>
 						{reason}
 					</p>
@@ -740,7 +798,7 @@ export function ToolTranscriptRow({
 				{body ? <ToolBodyView body={body} /> : null}
 				{detailView && <ToolView view={detailView} state={state} />}
 				{connector && <ConnectorStep detail={connector} state={state} />}
-				{connector && reason && (
+				{(connector || kind === 'command') && reason && !reasonOnRow && (
 					<p className="tool-reason" title={reasonDetail}>
 						{reason}
 					</p>
@@ -759,6 +817,11 @@ export function ToolTranscriptRow({
 					</output>
 				)}
 			</CollapsiblePanel>
+			{reason && reasonOnRow && (
+				<p className="tool-reason" title={reasonDetail}>
+					{reason}
+				</p>
+			)}
 		</Collapsible>
 	)
 }

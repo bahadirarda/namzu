@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, statSync, writeSync } from 'node:fs'
+import { existsSync, realpathSync, statSync, writeSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, isAbsolute, join, resolve } from 'node:path'
 import stringWidth from 'string-width'
@@ -16,6 +16,7 @@ import {
 	type ScreenAction,
 	type ScreenState,
 	createScreenState,
+	doomQuestion,
 	filterModel,
 	newSessionWorkspace,
 	screenKey,
@@ -33,6 +34,7 @@ import {
 	describeCopy,
 } from '../integrations/clipboard/copy.js'
 import { MAX_CLIPBOARD_TEXT_BYTES } from '../integrations/clipboard/text.js'
+import { cliProjectRoot } from '../integrations/state/project.js'
 import { ATTR_BOLD, ATTR_INVERSE, ATTR_UNDERLINE } from '../terminal/host/cell.js'
 import { type CellStyle, Frame, type Rect } from '../terminal/host/frame.js'
 import { DiffWriter } from '../terminal/host/writer.js'
@@ -46,6 +48,7 @@ import {
 	setTerminalTitleSequence,
 } from '../tui/terminal-title.js'
 import { activeThemeName } from '../tui/theme.js'
+import type { WorkspaceConversations } from './conversations.js'
 import { GitCache, type GitLookup, gitLookup } from './git.js'
 import { type GotoRow, currentRow, filterGoto, gotoRows } from './goto.js'
 import {
@@ -120,7 +123,7 @@ import {
 	ruleRow,
 	workspaceSlots,
 } from './sidebar.js'
-import type { AgentsFocus, SignalName } from './signal.js'
+import { type AgentsFocus, type SignalName, signalledFolder } from './signal.js'
 import type { SavedLayout, SavedNode, SavedTab, WorkspacesStore } from './store.js'
 import { drawTabBar, ellipsize, layoutTabBar, tabBarTarget } from './tabbar.js'
 import {
@@ -206,6 +209,8 @@ export interface SessionRequest {
 	readonly resume?: string
 	/** What a session started from the agents screen's box opens with, sent as its first message. */
 	readonly prompt?: string
+	/** A session that opens on the list of saved conversations, narrowed by `query`. */
+	readonly picker?: { readonly beside?: string }
 }
 
 /** An account a new session can start on. */
@@ -231,9 +236,13 @@ export interface LocalPane {
 	readonly session: LocalPaneSession
 	/** The id of the conversation it is in, once it has one; a pane that carries it is this session. */
 	readonly conversationId: () => string | undefined
+	/** The folder that conversation is in now. */
+	readonly cwd?: () => string
 }
 
 export interface WorkspacesHostOptions {
+	/** The agents screen's actions on saved conversations; absent, those keys do nothing. */
+	readonly conversations?: WorkspaceConversations
 	/**
 	 * `input` is the terminal itself and a shell started the host, so Ctrl+Z is answered here.
 	 * Not set where the screen is inside a conversation, which answers it.
@@ -418,6 +427,15 @@ function defaultIsDirectory(path: string): boolean {
 	}
 }
 
+/** Whether `folder` belongs to the project a session reports, by its real path. */
+function sameProject(folder: string, reported: string): boolean {
+	try {
+		return realpathSync.native(cliProjectRoot(folder)) === reported
+	} catch {
+		return true
+	}
+}
+
 /**
  * The workspaces shell: a sidebar of workspaces and sessions, and beside it the shown
  * workspace's tab, a tiling of panes, each a session.
@@ -442,6 +460,7 @@ export class WorkspacesHost {
 	private confirm: Confirm | undefined
 	private prompt: Prompt | undefined
 	private picker: Picker | undefined
+	private agentsArmed: { readonly key: string; readonly id: string } | undefined
 	private help: Help | undefined
 	private goto: Goto | undefined
 	private accountList: Accounts | undefined
@@ -750,6 +769,38 @@ export class WorkspacesHost {
 		this.requestRender()
 	}
 
+	/**
+	 * A new session in `cwd`, full size, asked for while the running conversation keeps its reply:
+	 * it stays in the list, one `←` away. With `picker` it opens on the saved conversations.
+	 */
+	openFromLocal(cwd: string, picker?: Entry['picker']): boolean {
+		if (this.closed || !this.localEntry) return false
+		this.openWorkspaces()
+		return this.startBeside(
+			cwd,
+			picker && (picker.beside ? { beside: picker.beside } : {}),
+			this.localEntry,
+		)
+	}
+
+	/** A new tab in the folder's workspace, shown full size. */
+	private startBeside(cwd: string, picker: Entry['picker'], from: Entry): boolean {
+		const workspace =
+			this.roster.workspaces.find((w) => w.cwd === cwd) ??
+			this.roster.addWorkspace(cwd, cwd.split(/[\\/]/u).filter(Boolean).pop() ?? 'session')
+		const entry = this.newTabIn(workspace)
+		// A conversation picked from the list runs on its own account, not the folder's last one.
+		if (picker) entry.picker = picker
+		else this.onAccountOf(entry, from)
+		this.show(entry)
+		this.ensureStarted(entry)
+		// A terminal that did not start stays in the panes: full screen it would take no key.
+		const started = entry.child?.status !== 'exited'
+		if (started) this.openFull()
+		this.requestRender()
+		return started
+	}
+
 	/** Puts the agents list up for a session, with focus on the first row of the kind it asked for. */
 	focusAgents(entry: Entry, focus: AgentsFocus): void {
 		if (this.closed || this.hidden || !this.agentsHome) return
@@ -918,7 +969,24 @@ export class WorkspacesHost {
 
 	/** What a hosted session asked of the host through its terminal. */
 	private childSignal(entry: Entry, signal: SignalName): void {
+		const folder = signalledFolder(signal)
+		if (folder !== undefined) {
+			const home = this.roster.workspaceOf(entry).cwd
+			entry.folder = folder === home ? undefined : folder
+			this.persist()
+			return
+		}
 		if (this.closed || this.hidden) return
+		if (signal === 'session-new' || signal === 'session-resume') {
+			if (this.view === 'full' && this.roster.selected !== entry) return
+			const beside = entry.conversationId
+			this.startBeside(
+				entry.folder ?? this.roster.workspaceOf(entry).cwd,
+				signal === 'session-resume' ? (beside ? { beside } : {}) : undefined,
+				entry,
+			)
+			return
+		}
 		if (signal !== 'zoom-out') {
 			// `/tasks`, `/workflows` and `/team` typed in a session: the agents list, on the matching row.
 			if (this.agentsHome && (this.view === 'full' || this.roster.selected === entry)) {
@@ -1009,6 +1077,7 @@ export class WorkspacesHost {
 			entry.folderMissing = !found
 			if (item.account) entry.account = item.account
 			if (item.pickedAccount) entry.pickedAccount = item.pickedAccount
+			if (item.folder) entry.folder = item.folder
 			if (item.pinned) entry.pinned = true
 			return leaf(entry)
 		}
@@ -1134,7 +1203,7 @@ export class WorkspacesHost {
 		if (entry.child || this.closed || entry.checking) return
 		if (entry.verifyFolder) {
 			const found = (this.options.isDirectory ?? defaultIsDirectory)(
-				this.roster.workspaceOf(entry).cwd,
+				entry.folder ?? this.roster.workspaceOf(entry).cwd,
 			)
 			if (entry.folderMissing === found) {
 				entry.folderMissing = !found
@@ -1147,7 +1216,7 @@ export class WorkspacesHost {
 			// A conversation open in another terminal is never given a second writer.
 			entry.checking = true
 			const workspace = this.roster.workspaceOf(entry)
-			void guard({ cwd: workspace.cwd, conversationId: entry.resume })
+			void guard({ cwd: entry.folder ?? workspace.cwd, conversationId: entry.resume })
 				.catch(() => false)
 				.then((busy) => {
 					entry.checking = false
@@ -1166,17 +1235,19 @@ export class WorkspacesHost {
 		if (entry.child || this.closed) return
 		const workspace = this.roster.workspaceOf(entry)
 		const spec = this.options.spec({
-			cwd: workspace.cwd,
+			cwd: entry.folder ?? workspace.cwd,
 			slot: entry.slot,
 			first: entry.first,
 			...(entry.pickedAccount ? { account: entry.pickedAccount } : {}),
 			...(entry.account ? { accountLabel: entry.account } : {}),
 			...(entry.resume ? { resume: entry.resume } : {}),
 			...(entry.prompt ? { prompt: entry.prompt } : {}),
+			...(entry.picker ? { picker: entry.picker } : {}),
 		})
 		entry.first = false
 		entry.resume = undefined
 		entry.prompt = undefined
+		entry.picker = undefined
 		const child = new ChildSession(
 			entry.label,
 			spec,
@@ -1301,8 +1372,9 @@ export class WorkspacesHost {
 			}
 			entry.account = record.account
 			// A session with no name of its own is titled by its folder, which says nothing new.
-			const peerName =
-				record.title && record.title !== basename(record.cwd) ? record.title : undefined
+			const title = record.title && record.title !== basename(record.cwd) ? record.title : undefined
+			if (entry.renamed && entry.renamed.from !== title) entry.renamed = undefined
+			const peerName = entry.renamed?.to ?? title
 			if (entry.peerName !== peerName) changed = true
 			entry.peerName = peerName
 			if (entry.limited !== (record.limited === true)) changed = true
@@ -1313,6 +1385,20 @@ export class WorkspacesHost {
 			entry.detail = record.detail
 			if (record.conversationId && entry.conversationId !== record.conversationId) {
 				entry.conversationId = record.conversationId
+				this.persist()
+			}
+			if (record.conversationId) entry.reportedConversation = record.conversationId
+			else if (entry.reportedConversation) {
+				// It moved to a conversation with nothing said yet: the one before is no longer this row's.
+				entry.reportedConversation = undefined
+				entry.conversationId = undefined
+				this.persist()
+			}
+			this.followFolder(entry, record.cwd)
+			if (entry.labelled && entry.labelled.id !== entry.conversationId) {
+				entry.label = entry.labelled.was
+				entry.labelled = undefined
+				entry.renamed = undefined
 				this.persist()
 			}
 			this.roster.update(entry)
@@ -1937,6 +2023,14 @@ export class WorkspacesHost {
 				? { banner: true }
 				: {}),
 			boxText: ui.boxText,
+			...(ui.rename
+				? {
+						renaming: {
+							name: this.agentsRowName(visible, ui.rename.key),
+							text: ui.rename.text,
+						},
+					}
+				: {}),
 			collapsed: ui.collapsed,
 			...(ui.scroll !== undefined ? { scroll: ui.scroll } : {}),
 			...(ui.help ? { help: true } : {}),
@@ -1950,11 +2044,15 @@ export class WorkspacesHost {
 								this.agentsRowAsking(visible, ui.stopArmed),
 							),
 						}
-					: ui.escArmed
-						? { notice: 'Press esc again to clear what you typed' }
-						: ui.note && now - ui.note.at < NOTE_MS
-							? { notice: ui.note.text }
-							: {}),
+					: ui.doomed
+						? {
+								notice: doomQuestion(this.agentsRowName(visible, ui.doomed.key), ui.doomed.kind),
+							}
+						: ui.escArmed
+							? { notice: 'Press esc again to clear what you typed' }
+							: ui.note && now - ui.note.at < NOTE_MS
+								? { notice: ui.note.text }
+								: {}),
 			// Three frames of the spinner, a second apart; none when motion is off.
 			frame: motionAllowed() ? Math.floor(now / 1000) : 0,
 		}
@@ -1989,6 +2087,7 @@ export class WorkspacesHost {
 		const { visible } = this.agentsModels()
 		const wasOpen = this.agentsUi.reply !== undefined
 		this.agentsAct(screenKey(this.agentsUi, visible, key))
+		this.noteAsked()
 		if (!wasOpen && this.agentsUi.reply) this.sizeForPeek(this.agentsUi.reply.key)
 		this.requestRender()
 	}
@@ -2224,6 +2323,13 @@ export class WorkspacesHost {
 				this.persist()
 				return
 			}
+			case 'rename':
+			case 'archive':
+			case 'delete':
+			case 'fork':
+			case 'worktree':
+				void this.agentsManage(action, this.agentsArmed?.id)
+				return
 			case 'remember':
 				this.agentsNote(
 					this.agentsUi.grouping === 'state' ? 'Grouped by state' : 'Grouped by workspace',
@@ -2232,6 +2338,194 @@ export class WorkspacesHost {
 				return
 			default:
 				return
+		}
+	}
+
+	/** Rename, fork, archive, delete or branch off a session's saved conversation from the list. */
+	private async agentsManage(
+		action: Extract<ScreenAction, { kind: 'rename' | 'archive' | 'delete' | 'fork' | 'worktree' }>,
+		asked: string | undefined,
+	): Promise<void> {
+		const conversations = this.options.conversations
+		if (!conversations) return
+		const entry =
+			action.session === undefined
+				? undefined
+				: this.roster.entries.find((e) => e.slot === action.session)
+		const workspace = entry
+			? this.roster.workspaceOf(entry)
+			: this.roster.workspaces.find(
+					(w) => w.id === (action.kind === 'worktree' ? action.workspace : undefined),
+				)
+		if (!workspace) return
+		const local = entry?.child?.local === true
+		// The running conversation may have moved since the list first showed it.
+		const cwd = local
+			? (this.options.local?.cwd?.() ?? workspace.cwd)
+			: (entry?.folder ?? workspace.cwd)
+		const gone = () => this.closed || this.quitting
+		const say = (text: string) => {
+			this.agentsNote(text)
+			this.requestRender()
+		}
+		try {
+			if (action.kind === 'worktree') {
+				say('Making a worktree…')
+				const problems: string[] = []
+				const path = await conversations.worktree(cwd, (line) => problems.push(line))
+				if (gone()) return
+				const made = this.newTabIn(
+					this.roster.addWorkspace(path, path.split(/[\\/]/u).filter(Boolean).pop() ?? 'worktree'),
+				)
+				if (entry) this.onAccountOf(made, entry)
+				else if (workspace.lastAccount) made.pickedAccount = workspace.lastAccount
+				this.ensureStarted(made)
+				this.agentsUi.focus = `s:${made.slot}`
+				// The notice is one row: what went wrong comes first, so the path is what gets cut.
+				say([...problems, `New worktree at ${path}`].join(' · '))
+				this.persist()
+				return
+			}
+			if (!entry) return
+			const name = entry.peerName ?? entry.label
+			let id = this.entryConversation(entry)
+			const current = this.options.local?.conversationId()
+			// The pane moved to another conversation between the question and the answer: a name goes
+			// to the one it was typed for; taking one away is asked again.
+			if (asked !== undefined && asked !== (id ?? '')) {
+				if (action.kind === 'rename') id = asked
+				else if (action.kind === 'archive' || action.kind === 'delete') {
+					this.agentsUi.doomed = { kind: action.kind, key: `s:${entry.slot}` }
+					this.agentsArmed = { key: `s:${entry.slot}`, id: id ?? '' }
+					this.requestRender()
+					return
+				}
+			}
+			if (!id) {
+				say(`${name} has no saved conversation yet`)
+				return
+			}
+			if (action.kind === 'rename') {
+				await conversations.rename(cwd, id, action.name)
+				if (gone()) return
+				if (id !== this.entryConversation(entry)) {
+					say(`Renamed to ${action.name}`)
+					return
+				}
+				const reported = entry.renamed ? entry.renamed.from : entry.peerName
+				entry.renamed = { from: reported, to: action.name }
+				entry.labelled ??= { id, was: entry.label }
+				entry.label = action.name
+				entry.peerName = action.name
+				this.roster.update(entry)
+				this.persist()
+				say(`Renamed to ${action.name}`)
+				return
+			}
+			if (action.kind === 'fork') {
+				// Read now: the pane may move on while the copy is written.
+				const source = {
+					reported: entry.reported,
+					account: entry.account,
+					pickedAccount: entry.pickedAccount,
+				}
+				const copy = await conversations.fork(cwd, id)
+				if (gone()) return
+				const opened = this.newTabIn(workspace)
+				this.onAccountOf(opened, source)
+				opened.folder = cwd !== workspace.cwd ? cwd : undefined
+				opened.resume = copy
+				opened.conversationId = copy
+				this.ensureStarted(opened)
+				this.agentsUi.focus = `s:${opened.slot}`
+				this.persist()
+				say(`Forked ${name}`)
+				return
+			}
+			// Another row can be on the running conversation too: it is just as much this session's.
+			if (local || id === current) {
+				say('This is the session you started from. Use /archive or /resume in it.')
+				return
+			}
+			// Its program stops first, so nothing writes the conversation while it goes.
+			const child = entry.child
+			const running = child !== undefined && child.status !== 'exited'
+			if (running) {
+				child.stop('SIGHUP')
+				await child.whenExited?.()
+			}
+			if (gone()) return
+			try {
+				if (action.kind === 'archive') await conversations.archive(cwd, id)
+				else await conversations.remove(cwd, id)
+			} catch (error) {
+				// Refused: the conversation is still there, so opening the pane starts it again.
+				if (running) {
+					child.dispose()
+					entry.child = undefined
+					entry.resume = id
+					this.roster.update(entry)
+				}
+				throw error
+			}
+			if (gone()) return
+			// The list keeps one session at least; a new one stands in for the last.
+			if (this.roster.entries.length === 1) this.newTabIn(workspace)
+			if (this.roster.entries.includes(entry)) this.closeEntries([entry])
+			say(action.kind === 'archive' ? `Archived ${name}` : `Deleted ${name}`)
+		} catch (error) {
+			say(error instanceof Error ? error.message : String(error))
+		}
+	}
+
+	/**
+	 * Keeps the folder a session runs in current after `/cd`. Its record names only the project's
+	 * root, so a move within one project is not seen; one to another project is. The session this
+	 * process runs says its folder outright.
+	 */
+	private followFolder(entry: Entry, reported: string): void {
+		const home = this.roster.workspaceOf(entry).cwd
+		let folder: string | undefined
+		if (entry.child?.local) folder = this.options.local?.cwd?.() ?? home
+		else {
+			if (entry.reportedFolder === reported) return
+			entry.reportedFolder = reported
+			const known = entry.folder ?? home
+			folder = sameProject(known, reported) ? known : reported
+		}
+		const moved = folder === home ? undefined : folder
+		if (entry.folder === moved) return
+		entry.folder = moved
+		this.persist()
+	}
+
+	/** Starts `entry` on the account `from` runs on; the usual sign-in when it reported none. */
+	private onAccountOf(
+		entry: Entry,
+		from: Pick<Entry, 'reported' | 'account' | 'pickedAccount'>,
+	): void {
+		entry.account = from.account
+		entry.pickedAccount = from.account
+			? this.options.accounts?.().find((account) => account.label === from.account)?.id
+			: from.reported === undefined
+				? from.pickedAccount
+				: undefined
+	}
+
+	/** The saved conversation a session is on, when it has one. */
+	private entryConversation(entry: Entry): string | undefined {
+		return entry.child?.local
+			? this.options.local?.conversationId()
+			: (entry.conversationId ?? entry.resume)
+	}
+
+	/** Keeps which conversation a row was on when archiving, deleting or naming it was first asked. */
+	private noteAsked(): void {
+		const key = this.agentsUi.doomed?.key ?? this.agentsUi.rename?.key
+		if (key === undefined) this.agentsArmed = undefined
+		else if (this.agentsArmed?.key !== key) {
+			const entry = this.roster.entries.find((e) => `s:${e.slot}` === key)
+			this.agentsArmed = entry ? { key, id: this.entryConversation(entry) ?? '' } : undefined
 		}
 	}
 
@@ -3697,6 +3991,7 @@ export class WorkspacesHost {
 					...(conversationId ? { conversationId } : {}),
 					...(entry.account ? { account: entry.account } : {}),
 					...(entry.pickedAccount ? { pickedAccount: entry.pickedAccount } : {}),
+					...(entry.folder ? { folder: entry.folder } : {}),
 					...(entry.pinned ? { pinned: true as const } : {}),
 				},
 			}

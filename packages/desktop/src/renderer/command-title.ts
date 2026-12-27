@@ -70,12 +70,12 @@ const DOUBLING = new Set([
 // (plan, patch, build as a noun, state, log ...) is left out on purpose.
 const VERBS = new Set(
 	(
-		'add analyze apply archive ask audit back benchmark build bundle cancel change check clean clear clone close collect ' +
+		'add analyze apply archive ask audit back benchmark build bundle cancel capture change check clean clear clone close collect ' +
 		'commit compare compile compress configure confirm connect convert copy count create cut debug decompress delete ' +
 		'deploy detect diff disable discard download dump edit enable estimate evaluate examine execute export extract ' +
 		'fetch filter find fix format generate get inspect install kill launch list load locate lint make measure merge ' +
-		'migrate move open pack parse pin ping print probe pull push put query read reindex reload remove rename reset resolve restart ' +
-		'restore retry revert run save scan search send set show sort split start stop strip submit sum switch sync tag ' +
+		'migrate move open pack parse pin ping print probe pull push put query read reindex reload remove rename replace reset resolve restart ' +
+		'restore retry revert run save scan search send set share show sort split start stop strip submit sum switch sync tag ' +
 		'test trim uninstall unpack unzip update upgrade upload validate verify view watch write zip'
 	).split(' '),
 )
@@ -228,6 +228,128 @@ function turkish(text: string, tense: CommandTense): CommandTitle | undefined {
  */
 export function commandTitle(text: string, tense: CommandTense): CommandTitle {
 	return english(text, tense) ?? turkish(text, tense) ?? { text, verb: null }
+}
+
+/**
+ * The first words of what the browser, screen and file-sharing tools say they are doing ("Capture
+ * screenshot", "Go back"): a closed set those tools write, so each has its forms spelled out.
+ */
+const ACTION_WORDS: Readonly<Record<string, readonly [running: string, done: string]>> = {
+	Accept: ['Accepting', 'Accepted'],
+	Append: ['Appending', 'Appended'],
+	Capture: ['Capturing', 'Captured'],
+	Choose: ['Choosing', 'Chose'],
+	Click: ['Clicking', 'Clicked'],
+	Close: ['Closing', 'Closed'],
+	Collapse: ['Collapsing', 'Collapsed'],
+	Dismiss: ['Dismissing', 'Dismissed'],
+	'Double-click': ['Double-clicking', 'Double-clicked'],
+	Drag: ['Dragging', 'Dragged'],
+	Expand: ['Expanding', 'Expanded'],
+	Fill: ['Filling', 'Filled'],
+	Find: ['Looking for', 'Looked for'],
+	Focus: ['Focusing', 'Focused'],
+	Go: ['Going', 'Went'],
+	Hover: ['Hovering', 'Hovered'],
+	List: ['Listing', 'Listed'],
+	Move: ['Moving', 'Moved'],
+	Open: ['Opening', 'Opened'],
+	Press: ['Pressing', 'Pressed'],
+	Read: ['Reading', 'Read'],
+	Reload: ['Reloading', 'Reloaded'],
+	'Right-click': ['Right-clicking', 'Right-clicked'],
+	Screenshot: ['Capturing', 'Captured'],
+	Scroll: ['Scrolling', 'Scrolled'],
+	Select: ['Selecting', 'Selected'],
+	Set: ['Setting', 'Set'],
+	Share: ['Sharing', 'Shared'],
+	Show: ['Showing', 'Showed'],
+	Switch: ['Switching', 'Switched'],
+	Toggle: ['Toggling', 'Toggled'],
+	'Triple-click': ['Triple-clicking', 'Triple-clicked'],
+	Type: ['Typing', 'Typed'],
+	Upload: ['Uploading', 'Uploaded'],
+	Wait: ['Waiting', 'Waited'],
+	Zoom: ['Zooming', 'Zoomed'],
+}
+
+/** An action's caption in the tense of its row; one that does not open with a known word is as written. */
+export function actionTitle(text: string, tense: CommandTense): string {
+	const first = /^[A-Z][a-z]+(?:-[a-z]+)?(?= |$)/u.exec(text)?.[0]
+	const forms = first && Object.hasOwn(ACTION_WORDS, first) ? ACTION_WORDS[first] : undefined
+	if (!first || !forms || tense === 'infinitive') return text
+	return `${forms[tense === 'running' ? 0 : 1]}${text.slice(first.length)}`
+}
+
+/** A script that ships in a skill's own folder, run by itself or by its interpreter. */
+const SKILL_SCRIPT =
+	/^(?:(?:bash|sh|zsh|python3?|node|ruby|pwsh|powershell|tsx)\s+(?:-\S+\s+)*)?(?:(["'])(?:(?:(?!\1).)*?[\\/])?skills[\\/]([^"'\\/]+)[\\/](?:(?:(?!\1).)*[\\/])?([^"'\\/]+\.(?:sh|py|js|mjs|cjs|ts|rb|ps1))\1|(?:[^\s"'|;&]*?[\\/])?skills[\\/]([^\s"'\\/|;&]+)[\\/](?:[^\s"'|;&]*[\\/])?([^\s"'\\/|;&]+\.(?:sh|py|js|mjs|cjs|ts|rb|ps1)))(?=\s|$)/u
+
+const PLAIN_DATE =
+	/^date(?:\s+(?:-u|-R|--utc|--iso-8601(?:=\S+)?|-I[a-z]*|\+(?:'[^']*'|"[^"]*"|[^\s'";|&<>]+)))*$/u
+
+/**
+ * The plainer words a few commands get when the model gave none of its own: a skill's script is
+ * named with its skill, and a bare `date` is the date and time being read.
+ */
+export function namedCommandTitle(command: string, tense: 'running' | 'done'): string | undefined {
+	const line = command.trim()
+	if (/[\r\n]/u.test(line)) return undefined
+	if (PLAIN_DATE.test(line))
+		return `${tense === 'running' ? 'Checking' : 'Checked'} the date and time`
+	const script = SKILL_SCRIPT.exec(line)
+	if (!script) return undefined
+	const skill = script[2] ?? script[4]
+	const file = script[3] ?? script[5]
+	const name = skill?.split('__').pop()
+	return `${tense === 'running' ? 'Running' : 'Ran'} ${file} from the ${name} skill`
+}
+
+/**
+ * What a command that succeeded did to the repository, read from the command itself. Only a single
+ * command or a chain that stops at its first failure (`&&`) proves that each part of it happened.
+ */
+export function gitResultTitle(command: string): string | undefined {
+	// What is quoted is a message or a path, never another command.
+	// An option stays an option in quotes, so those are unquoted first.
+	const bare = command
+		.trim()
+		.replace(/(["'])(-[\w=-]*)\1/gu, '$2')
+		.replace(/"(?:\\.|[^"\\])*"|'[^']*'/gu, '""')
+	// Anything but a plain command or an `&&` chain, a comment included, proves nothing.
+	if (/[\r\n;|`]|\$\(|(?<!&)&(?!&)|(?:^|\s)#/u.test(bare)) return undefined
+	let committed: 'Committed' | 'Amended' | undefined
+	let picked = false
+	let pushed = false
+	let opened = false
+	for (const part of bare.split('&&')) {
+		const words = part.trim().split(/\s+/u)
+		if (words.includes('--dry-run') || words.includes('--help')) continue
+		// `--web` only opens the form in a browser.
+		if (words[0] === 'gh' && words[1] === 'pr' && words[2] === 'create')
+			opened ||= !words.includes('--web') && !words.includes('-w')
+		if (words[0] !== 'git') continue
+		let at = 1
+		while (words[at] === '-C' || words[at] === '-c') at += 2
+		const verb = words[at]
+		const rest = words.slice(at + 1)
+		// `commit --short` and its kind only show what would be committed; `push -n` pushes nothing.
+		if (
+			verb === 'commit' &&
+			!rest.some((word) => ['--short', '--porcelain', '--long'].includes(word))
+		)
+			committed = rest.includes('--amend') ? 'Amended' : 'Committed'
+		else if (verb === 'push') pushed ||= !rest.some((word) => /^-[A-Za-z]*n/.test(word))
+		else if (verb === 'cherry-pick')
+			picked ||= !rest.some((word) =>
+				['--abort', '--quit', '--skip', '-n', '--no-commit'].includes(word),
+			)
+	}
+	if (opened) return 'Created a pull request'
+	const changed = committed ?? (picked ? 'Cherry-picked' : undefined)
+	if (!changed) return pushed ? 'Pushed' : undefined
+	if (pushed) return `${changed} and pushed`
+	return changed === 'Amended' ? 'Amended a commit' : changed
 }
 
 /** `text` in the tense of the row; see `commandTitle`. */

@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { personResultText } from '../../bridge/acp/person-text.js'
 import { redactSecrets } from '../../provider/errors.js'
 import type {
 	BrowserActAction,
@@ -1263,7 +1264,8 @@ function presentPaneFallback(_input: unknown, result: ToolResult) {
 	if (fallback) {
 		return {
 			kind: 'terminal' as const,
-			output: result.output,
+			// Saved with the call, so a reopened conversation reads what the live one did.
+			output: personResultText(result.output),
 			paneFallback: fallback,
 		}
 	}

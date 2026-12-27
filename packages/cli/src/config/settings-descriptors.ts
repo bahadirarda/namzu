@@ -3357,6 +3357,22 @@ const DECLARED: readonly SettingDescriptor[] = [
 		},
 	),
 	d(
+		'tui.resumeFolder',
+		'terminal',
+		'Folder of a resumed conversation',
+		'Where a conversation from another folder continues when you pick it in /resume.',
+		pick(
+			['ask', 'Ask', 'Ask each time.'],
+			['session', 'Its own folder', 'Move to the folder the conversation ran in.'],
+			['current', 'This folder', 'Copy it into the folder you are in.'],
+		),
+		{
+			group: 'terminal-look',
+			keywords: ['resume', 'folder', 'directory', 'working directory'],
+			default: 'ask',
+		},
+	),
+	d(
 		'tui.workspacesPrefix',
 		'terminal',
 		'Workspace shortcut key',
@@ -3524,6 +3540,11 @@ export const SETTING_SUBKEY_EXCLUSIONS: readonly SettingExclusion[] = [
 			'Set by the loader to say whose file goal.gates came from; a settings file that names it is refused.',
 	},
 	{ key: 'tui.spacesPrefix', reason: 'A deprecated alias of tui.workspacesPrefix; read only.' },
+	...['statusLineItems', 'terminalTitleItems'].map((key) => ({
+		key: `tui.${key}`,
+		reason:
+			'Ticked and ordered in the terminal app with /statusline and /title; this window has no such list.',
+	})),
 	{
 		key: 'skills.overrides',
 		reason:
