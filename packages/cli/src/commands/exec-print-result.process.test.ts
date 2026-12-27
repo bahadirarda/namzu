@@ -87,6 +87,8 @@ describe('print mode final result', () => {
 				cwd: join(home, 'work'),
 				env: {
 					PATH: process.env.PATH ?? '',
+					// A test run: the command fetches nothing by itself, so no Python download.
+					VITEST: 'true',
 					HOME: home,
 					CI: '1',
 					LANG: 'C.UTF-8',

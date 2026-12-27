@@ -107,6 +107,8 @@ function run(
 			{
 				env: {
 					PATH: process.env.PATH ?? '',
+					// A test run: the command fetches nothing by itself, so no Python download.
+					VITEST: 'true',
 					HOME: w.home,
 					NAMZU_HOME: join(w.home, '.namzu'),
 					NAMZU_LOG_LEVEL: 'silent',

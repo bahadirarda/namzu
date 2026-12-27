@@ -48,6 +48,8 @@ it('writes only events on stdout and the logs on stderr, with --debug and --verb
 					cwd: home,
 					env: {
 						PATH: process.env.PATH ?? '',
+						// A test run: the command fetches nothing by itself, so no Python download.
+						VITEST: 'true',
 						HOME: home,
 						CI: '1',
 						LANG: 'C.UTF-8',
@@ -161,6 +163,8 @@ it('keeps stdout to events through a model turn, and reports the whole prompt', 
 					cwd: home,
 					env: {
 						PATH: process.env.PATH ?? '',
+						// A test run: the command fetches nothing by itself, so no Python download.
+						VITEST: 'true',
 						HOME: home,
 						CI: '1',
 						LANG: 'C.UTF-8',

@@ -42,6 +42,8 @@ it(
 						env: {
 							PATH: process.env.PATH,
 							SystemRoot: process.env.SystemRoot,
+							// A test run: the command fetches nothing by itself, so no Python download.
+							VITEST: 'true',
 							HOME: home,
 							USERPROFILE: home,
 							GEMINI_CLI_HOME: home,

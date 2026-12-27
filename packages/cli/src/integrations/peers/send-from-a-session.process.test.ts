@@ -188,6 +188,8 @@ async function world() {
 	mkdirSync(runtime, { mode: 0o700 })
 	const env: NodeJS.ProcessEnv = {
 		PATH: `${bin}:${process.env.PATH ?? ''}`,
+		// A test run: the command fetches nothing by itself, so no Python download.
+		VITEST: 'true',
 		HOME: h.root,
 		NAMZU_HOME: h.home,
 		XDG_RUNTIME_DIR: runtime,

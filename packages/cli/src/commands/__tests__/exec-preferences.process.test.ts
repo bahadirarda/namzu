@@ -44,6 +44,8 @@ it.each([
 				env: {
 					PATH: process.env.PATH,
 					ELECTRON_RUN_AS_NODE: process.env.ELECTRON_RUN_AS_NODE,
+					// A test run: the command fetches nothing by itself, so no Python download.
+					VITEST: 'true',
 					HOME: home,
 					NAMZU_HOME: home,
 					NAMZU_LOG_LEVEL: 'silent',

@@ -137,6 +137,8 @@ function world() {
 	writeFileSync(join(namzuHome, 'config.yaml'), 'sandbox:\n  enabled: false\n')
 	const env: NodeJS.ProcessEnv = {
 		PATH: process.env.PATH,
+		// A test run: the command fetches nothing by itself, so no Python download.
+		VITEST: 'true',
 		HOME: home,
 		NAMZU_HOME: namzuHome,
 		XDG_RUNTIME_DIR: runtime,
