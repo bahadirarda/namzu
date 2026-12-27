@@ -1,5 +1,13 @@
 # @namzu/sdk
 
+## 91.0.1
+
+### Patch Changes
+
+- b0c481d: The writable Python layer is no longer emptied and rebuilt when it is looked at while its own record is being rewritten.
+- b0c481d: The session index follows its logs more closely. Conversations of a project whose folder was renamed, or of a copied home, are now filed where their logs are, so they are listed under the new name. A conversation deleted in a copied home no longer keeps its row because the original home still has the file. A log deleted while it is being read no longer leaves a row behind or ends a catch-up early, and two processes reading one log no longer leave the index short of its last records.
+- b0c481d: The session index no longer drops the row of a conversation that another process created while it was catching up, and a refresh whose rows were removed under it reads that log again from the start. Before, this could refuse a write with "The records for session … start at seq 2, which does not continue the indexed head (seq 0)", for example when moving a conversation to a project that had just been opened.
+
 ## 91.0.0
 
 ### Major Changes

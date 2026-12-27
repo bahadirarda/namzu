@@ -1,5 +1,17 @@
 # @namzu/desktop
 
+## 0.8.108
+
+### Patch Changes
+
+- b0c481d: - A browser tool you denied in your permission rules stays denied when more than one settings file has rules. Before, an allowed site could still be opened or pressed.
+  - Moving a conversation to another project, or out of one, is no longer refused now and then.
+  - After a project's folder is renamed, its conversations are listed under the new name at once.
+- Updated dependencies [b0c481d]
+- Updated dependencies [b0c481d]
+- Updated dependencies [b0c481d]
+  - @namzu/sdk@91.0.1
+
 ## 0.8.107
 
 ### Patch Changes
