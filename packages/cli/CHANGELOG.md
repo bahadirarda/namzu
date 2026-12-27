@@ -1,5 +1,68 @@
 # @namzu/cli
 
+## 72.1.0
+
+### Minor Changes
+
+- 5b6fc27: `/keybindings` now opens a searchable list of every action and its keys. Choose one and press the new key: it is written into your `keybindings.json`, whose comments and other entries stay untouched, and it works at once. A key another action already uses is refused before anything is saved, and "Remove custom binding" returns an action to its default. To edit the file yourself, as `/keybindings` did before, pick "Open the file" at the top of the list.
+
+  A chord in the file may now end in a letter alone, such as `"ctrl+x p"`.
+
+- 5b6fc27: Act on a conversation without opening it. In `/resume`, ctrl+o forks and ctrl+g archives the
+  highlighted one, and ctrl+r renames and ctrl+x deletes conversations of other folders too. On the
+  agents screen, ctrl+r renames, ctrl+o forks, ctrl+g archives and ctrl+d deletes a session's
+  conversation (the last two ask for the key again), and ctrl+w starts a session in a new worktree of
+  that folder.
+- 5b6fc27: `/cd <path>` moves the conversation to another folder and `/pwd` says which folder it is in. After
+  a move, relative paths, commands, project instructions, permissions, project settings and `/resume`
+  are the new folder's. The conversation is copied there and the original stays where it was. A folder
+  you have not trusted asks first, and saying no stays put. `/cd` is refused while a reply, command,
+  shell or agent is running. Bare `/cd` goes to your home folder. The permission mode you chose comes along where the
+  folder allows it, and so do the account the conversation runs on and the folders you added to it.
+- 5b6fc27: `/new`, `/resume`, `/config` and `/settings` no longer wait for a running reply. `/new` and
+  `/resume` open another session beside it, and the reply goes on where the left arrow reaches it.
+  `/config` and `/settings` open over it. On Windows, `/new` and `/resume` still wait for the reply to
+  end.
+- 5b6fc27: Picking a conversation of another folder in `/resume` now continues it: you choose whether the
+  session moves to its folder or the conversation is copied into yours. "Always" answers are saved as
+  the new `tui.resumeFolder` setting (`ask`, the default, `session` or `current`).
+- 5b6fc27: `/resume` lets you look before you load. ctrl+t opens the highlighted conversation's transcript,
+  including one from another folder or one open in another terminal; it reads only, and esc returns to
+  the list with the same selection and search. ←/→ orders the list by when each conversation was last
+  used or by when it was started, and the list shows which order is in force.
+- 5b6fc27: `/diff` covers every repository of the session. With a folder added by `/add-dir`, or when Namzu is started in a folder that holds several repositories, each repository has a tab of its own, named by its folder, beside "Last reply". `/diff` opens on the first one that has changes; Tab and the arrow keys move between them. In a single repository nothing changes.
+- 5b6fc27: A model released after your version of Namzu is now described by what the service says about it, not by its name alone.
+
+  - **OpenAI with an API key:** for a newer model (one Namzu has no price for, and either no window or a version from 5.6 on) it now reads OpenAI's model catalogue for that model's context window, compaction threshold and fast mode. That catalogue is served from `chatgpt.com`, so your API key is sent there as well as to `api.openai.com`, for those models only and only when you use OpenAI's own endpoint (never with `OPENAI_BASE_URL` or a custom base URL). If it does not answer, the model is treated as before, and `/fast` says Namzu does not know rather than that the model has no fast mode. The catalogue states no price multiple for fast mode, so none is shown.
+  - **Anthropic:** the context window the service's model list states is now used before the built-in table, so a new model is no longer treated as a 200k one. A refusal of fast mode for a model Namzu knows nothing about says so.
+  - **Terminal:** `/fast` no longer stays at "has not loaded yet" after a model list failed once. The command asks the list again.
+
+  Prices of newer models stay "not known": no model list states them.
+
+- 5b6fc27: `/presets` keeps ten prompts or slash commands in numbered slots. Press a digit to send a slot (or write a new one into an empty slot), `n` to write one starting from what is in the box, `e` to edit and `d` to delete. `Ctrl+X P` opens the same list without losing a half-written message. Shell commands starting with `!` cannot be saved. The slots are stored in `presets.json` in the Namzu home; the action is `chat:presets` in the keybindings file.
+- 5b6fc27: `/hooks` is now a list of every hook with a mark saying whether it is on. Space (or Enter) turns the chosen one off or on: a hook of your own (from your config, a skill or an agent file) or one a plugin ships stays off after a restart (the record is `hooks-off.json` in the Namzu home), and a hook from the folder's files is answered the way `namzu hooks off` and `namzu hooks approve` answer it. A folder's new or changed hook is marked `[!]` and is still approved as before. The managed file's hooks cannot be turned off. A command the model runs still gets the text listing.
+- 5b6fc27: The message box has redo. After undo (`Ctrl+-`), `Alt+Shift+Z` puts back what undo took out, one step at a time, with the cursor, attached files and pasted blocks as they were. Typing anything new after an undo leaves nothing to redo. The action is `chat:redo` in the keybindings file.
+- 5b6fc27: The work history the desktop host sends now carries, for a shell call, its command and description (`callFacts`), marks a call that Stop ended while it ran (`stopped`), and keeps the redacted arguments of a call to a tool that does not exist. A hosted web search that was cut off now carries its view, with the query, instead of being marked `detailUnavailable`. A host that reads them can show a reopened conversation as it read live.
+- 5b6fc27: The status line and the terminal title can be set up without writing a script. `/statusline` alone ticks and orders what a line above the footer shows (model, reasoning, folder, branch, pull request, context left, usage limits, tokens, cost, conversation name, activity), and `/title` does the same for the terminal title; both show a preview and are saved as `tui.statusLineItems` and `tui.terminalTitleItems` in your user config. With words (`/statusline show model and branch`) Namzu writes the script and the `statusLine` setting for you, and the line appears when the reply ends. A `statusLine` command still draws the line in place of the ticked items, and the marks for a waiting question and for computer use stay in the title. A status line command is now also sent `vim.mode` in vim mode and `transcript_path`. `/config` has rows for the status line, the title and the keyboard shortcuts. With nothing chosen the footer and the title look as before.
+- 5b6fc27: Warnings about settings that could not be used, ignored keyboard shortcuts, tool servers that did not connect, usage limits and attachments that could not be read are kept in one place. The footer shows how many are waiting, and `/warnings` shows them one at a time: closing dismisses the ones you saw, `k` keeps one and `Ctrl+O` copies it. They are still printed in the conversation as before.
+
+### Patch Changes
+
+- 5b6fc27: The model and effort menus now show what the account in use has, not what the previous or the usual sign-in had.
+
+  - A conversation on a named account lists that account's models and reasoning levels, in the app and in the terminal. If that account cannot be read, the menu says so instead of showing the usual sign-in's list.
+  - After a key or sign-in changes in the app, the stored model lists are read again, and open menus drop what they showed for the old account.
+
+- 5b6fc27: On the agents screen, a session is named by its conversation again instead of "network", and the
+  screen knows which conversation it is on.
+- 5b6fc27: The terminal no longer stops with "an unexpected problem" when the folder paths are too long for a local socket (a long `NAMZU_HOME` together with a long temporary folder). It opens as usual, says that messaging between terminals is unavailable (`--debug` shows why), and keeps your Namzu network off. A shorter `NAMZU_HOME` or `TMPDIR` turns both back on.
+- Updated dependencies [5b6fc27]
+- Updated dependencies [5b6fc27]
+- Updated dependencies [5b6fc27]
+  - @namzu/openai@7.1.0
+  - @namzu/anthropic@7.7.0
+  - @namzu/sdk@91.1.0
+
 ## 72.0.1
 
 ### Patch Changes

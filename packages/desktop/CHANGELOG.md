@@ -1,5 +1,33 @@
 # @namzu/desktop
 
+## 0.8.109
+
+### Patch Changes
+
+- 5b6fc27: The model and effort menus now show what the account in use has, not what the previous or the usual sign-in had.
+
+  - A conversation on a named account lists that account's models and reasoning levels, in the app and in the terminal. If that account cannot be read, the menu says so instead of showing the usual sign-in's list.
+  - After a key or sign-in changes in the app, the stored model lists are read again, and open menus drop what they showed for the old account.
+
+- 5b6fc27: A shortcut that steps to another conversation or tab is no longer lost when it is pressed just after the last one. With the tab strip hidden, the conversation you stepped to is on screen while the one before it is still closing, and a second step pressed in that moment did nothing. It now runs as soon as the close has finished.
+- 5b6fc27: A model released after your version of Namzu is now described by what the service says about it, not by its name alone.
+
+  - **OpenAI with an API key:** for a newer model (one Namzu has no price for, and either no window or a version from 5.6 on) it now reads OpenAI's model catalogue for that model's context window, compaction threshold and fast mode. That catalogue is served from `chatgpt.com`, so your API key is sent there as well as to `api.openai.com`, for those models only and only when you use OpenAI's own endpoint (never with `OPENAI_BASE_URL` or a custom base URL). If it does not answer, the model is treated as before, and `/fast` says Namzu does not know rather than that the model has no fast mode. The catalogue states no price multiple for fast mode, so none is shown.
+  - **Anthropic:** the context window the service's model list states is now used before the built-in table, so a new model is no longer treated as a 200k one. A refusal of fast mode for a model Namzu knows nothing about says so.
+  - **Terminal:** `/fast` no longer stays at "has not loaded yet" after a model list failed once. The command asks the list again.
+
+  Prices of newer models stay "not known": no model list states them.
+
+- 5b6fc27: On the first screen, an open model menu is no longer drawn over its own button for a moment when a bar, such as a lost engine connection, appears above it.
+- 5b6fc27: Each step line in a conversation now says what happened to it. A step that failed, was stopped or was skipped keeps the words of the attempt ("Running a command", "Using tracker: delete board", "Searching the web for …") with one status word beside it, and only a finished step is told in the past. A search that simply found nothing is no longer marked as unfinished: its line says "no matches found" and its output carries the same note. A refused or declined step names what was refused on its line. A failed or stopped helper says so, a background command ended by a signal reads as failed, a background command says what its job is doing beside its command, and a step for a tool that does not exist names it and opens to what was asked.
+
+  Screen, browser and file-sharing steps are worded in the tense of how they stand, connector steps name what they acted on, commands without a description get plain words for commits, pushes, skill scripts and the date, and a reopened conversation keeps these words, including a command's description and whether Stop ended it.
+
+- Updated dependencies [5b6fc27]
+- Updated dependencies [5b6fc27]
+- Updated dependencies [5b6fc27]
+  - @namzu/sdk@91.1.0
+
 ## 0.8.108
 
 ### Patch Changes

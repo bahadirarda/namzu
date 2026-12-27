@@ -123,6 +123,11 @@ describe('the whole check', () => {
 		expect(describeMachine(facts)).toBe('')
 	})
 
+	it('a computer sold with 16 GB that reports a little less counts as 16', async () => {
+		const facts = await detectMachine({ ...base, totalMemory: () => 15.4 * 1024 ** 3 })
+		expect(facts.ramGb).toBe(16)
+	})
+
 	it('each probe has its own time limit: a stuck program leaves only its own fact unknown', async () => {
 		vi.useFakeTimers()
 		const never: Run = () => new Promise(() => {})
