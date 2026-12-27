@@ -207,6 +207,8 @@ describe.skipIf(!built)('a build replaced while a command runs from it', () => {
 				JSON.stringify({ version: 1, trusted: [project] }),
 			)
 			const env: NodeJS.ProcessEnv = {
+				// A test run: the command fetches nothing by itself, so no Python download.
+				VITEST: 'true',
 				HOME: home,
 				USERPROFILE: home,
 				NAMZU_HOME: join(home, '.namzu'),

@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { clearPythonRuntimeCache } from '@namzu/sdk'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { RUNTIME_NOT_PUBLISHED } from '../runtime/python-assets.js'
+import { type PythonAssets, RUNTIME_NOT_PUBLISHED } from '../runtime/python-assets.js'
+import type { EnsurePythonOptions } from '../runtime/python-install.js'
 import { renderRuntimeStatus } from '../runtime/status.js'
 import { runRuntimeCommand } from './runtime.js'
 
@@ -22,27 +23,69 @@ afterEach(() => {
 	rmSync(scratch, { recursive: true, force: true })
 })
 
+// Stand-ins for the published figures, so that no test asks for the real files.
+const archive = { file: 'python.tar.gz', bytes: 1, sha256: '0'.repeat(64) }
+const STAND_IN: PythonAssets = {
+	runtimeVersion: '1.0.0',
+	base: 'https://downloads.invalid/runtime',
+	platforms: { [`${process.platform}-${process.arch}`]: archive },
+}
+
 async function say(...args: string[]): Promise<{ code: number; text: string }> {
+	return sayWith({}, ...args)
+}
+
+async function sayWith(
+	install: EnsurePythonOptions,
+	...args: string[]
+): Promise<{ code: number; text: string }> {
 	let text = ''
-	const code = await runRuntimeCommand(args, (chunk) => {
-		text += chunk
-	})
+	const code = await runRuntimeCommand(
+		args,
+		(chunk) => {
+			text += chunk
+		},
+		install,
+	)
 	return { code, text }
 }
 
 describe('namzu runtime', () => {
-	it('says plainly that nothing is installed, and that setup is not published yet', async () => {
+	it('says plainly that nothing is installed, and fails a setup that cannot download', async () => {
 		const status = await say('status')
 		expect(status.code).toBe(0)
 		expect(status.text).toContain('Python: not installed')
 
-		const setup = await say('setup')
+		const asked: string[] = []
+		const setup = await sayWith(
+			{
+				assets: STAND_IN,
+				carriesOwnRuntime: () => false,
+				fetch: async (url) => {
+					asked.push(String(url))
+					return new Response(null, { status: 404 })
+				},
+			},
+			'setup',
+		)
 		// Setup could not set Python up, so it fails; status still exits 0 without one.
 		expect(setup.code).toBe(1)
-		expect(setup.text).toBe(`${RUNTIME_NOT_PUBLISHED}\n`)
-		expect(RUNTIME_NOT_PUBLISHED).toBe(
-			'Python is not published yet, so there is nothing to download. Nothing was installed.',
+		expect(setup.text).toContain(
+			'Python could not be set up: the download could not be completed (check the internet connection). Nothing was installed.',
 		)
+		expect(asked).toEqual(['https://downloads.invalid/runtime/python.tar.gz'])
+	})
+
+	it('fails a setup that has no download to ask for', async () => {
+		const setup = await sayWith(
+			{
+				assets: { ...STAND_IN, base: undefined, platforms: {} },
+				carriesOwnRuntime: () => false,
+			},
+			'setup',
+		)
+		expect(setup.code).toBe(1)
+		expect(setup.text).toBe(`${RUNTIME_NOT_PUBLISHED}\n`)
 	})
 
 	it('shows the help for no verb and refuses an unknown one', async () => {

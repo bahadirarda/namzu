@@ -85,7 +85,7 @@ export type PythonInstallResult =
 	| { readonly status: 'installed'; readonly root: string }
 	/** The app this engine runs under has its own. */
 	| { readonly status: 'bundled' }
-	/** No download is published. */
+	/** There is no download to ask for, or this is a test run that was given no `fetch`. */
 	| { readonly status: 'not-published' }
 	| { readonly status: 'failed'; readonly reason: PythonInstallReason }
 
@@ -317,7 +317,7 @@ export async function ensurePythonRuntime(
 		if (existing) return await present(existing.root)
 		if ((options.carriesOwnRuntime ?? appCarriesPythonRuntime)()) return { status: 'bundled' }
 		const { base, runtimeVersion } = assets
-		// A test run requests nothing from the network: it injects `fetch`, or nothing is published.
+		// A test run requests nothing from the network unless it injects `fetch`.
 		if (base === undefined || (!options.fetch && process.env.VITEST !== undefined))
 			return { status: 'not-published' }
 		report = stateWriter(home, runtimeVersion, files, options.onProgress)
