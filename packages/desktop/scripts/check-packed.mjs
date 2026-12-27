@@ -358,14 +358,29 @@ export const ENGINE_KNOWN_ABSENT = [
 	{ from: /^\/node_modules\/playwright-core\//, packages: ['vite', 'playwright', 'chromium-bidi', 'enquirer'], why: 'test-runner and prompt helpers playwright-core loads only for its own CLI' },
 ]
 
+/** A binary package names the system it is built for: `<family>-<system>-<processor>`. */
+const BINARY_PACKAGE = /^(.+)-(?:win32|darwin|linux|linuxmusl|android|freebsd|openharmony|webcontainers)-[a-z0-9]+$/
+
+/**
+ * Whether a missing package is another machine's build of a binary whose own build is packed. A loader
+ * names one package per system and asks at run time for its own only, so the others are never read.
+ * With no build for the packed system there is nothing to load, and every one of them stays missing.
+ */
+function builtForAnotherMachine(vfs, { kind, missingPackage }, platform) {
+	const family = missingPackage !== undefined && kind.startsWith('require') ? BINARY_PACKAGE.exec(missingPackage)?.[1] : undefined
+	if (family === undefined || platform === undefined) return false
+	return [...vfs.dirs].some((dir) => dir.includes(`/node_modules/${family}-${platform}`))
+}
+
 /**
  * Walk everything the entries reach and list what cannot be resolved.
  *
  * `entries(vfs)` returns the files to start from. In `strict: false` (the engine folder, whose bundled
  * vendor chunks hold require strings no code path reaches) only a missing package counts, and only when
- * `knownAbsent` does not name it for that file.
+ * `knownAbsent` does not name it for that file and it is not another machine's build of a packed binary
+ * (`platform` says which system the app is packed for).
  */
-export function checkVfs(vfs, { entries, strict = true, knownAbsent = [] }) {
+export function checkVfs(vfs, { entries, strict = true, knownAbsent = [], platform }) {
 	const resolveSpec = createResolver(vfs)
 	const queue = []
 	const seen = new Set()
@@ -411,7 +426,7 @@ export function checkVfs(vfs, { entries, strict = true, knownAbsent = [] }) {
 	const all = [...problems.values()]
 	const absentHere = (p) =>
 		p.missingPackage !== undefined &&
-		knownAbsent.some((k) => k.from.test(p.file) && k.packages.includes(p.missingPackage))
+		(knownAbsent.some((k) => k.from.test(p.file) && k.packages.includes(p.missingPackage)) || builtForAnotherMachine(vfs, p, platform))
 	const failing = all.filter((p) => !p.guarded && (strict || (p.missingPackage !== undefined && !absentHere(p))))
 	const optional = all.filter((p) => !failing.includes(p))
 	const missingPackages = [...new Set(failing.map((p) => p.missingPackage).filter(Boolean))]
@@ -636,6 +651,7 @@ export function checkPackedResources(resources, options = {}) {
 			entries: (v) => [...v.files.keys()].filter((f) => f.startsWith('/dist/') && JS.test(f)),
 			strict: false,
 			knownAbsent: ENGINE_KNOWN_ABSENT,
+			platform: options.platform ?? process.platform,
 		})
 		report.engine = { roots: engine.roots, scanned: engine.scanned, packages: engine.packages, optional: engine.optional.length }
 		failures.push(...describeFailures(engine.failing, 'The engine cannot load'))
