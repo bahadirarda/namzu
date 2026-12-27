@@ -21,6 +21,7 @@ describe('the setup recipe on the read', () => {
 
 describe('the prepared conversation from the engine', () => {
 	const start = {
+		job: 'engine-job',
 		recipe: 'decision-local',
 		title: 'Set up the local decision model',
 		message: 'Rules: ask me before every command.',

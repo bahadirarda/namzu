@@ -16,6 +16,7 @@ import {
 } from './setup-chat-controller.js'
 
 const START: DecisionSetupStart = {
+	job: 'engine-job',
 	recipe: 'decision-local',
 	title: 'Set up the local decision model',
 	message: 'Set up a small local model.\nRules: ask me before every command.',
@@ -102,7 +103,7 @@ describe('starting', () => {
 		expect(bridge.checkDecisionSetup).toHaveBeenCalledWith({
 			recipe: 'decision-local',
 			model: 'kev-4b',
-			job: expect.any(String),
+			job: 'engine-job',
 		})
 		controller.dispose()
 	})
@@ -191,7 +192,7 @@ describe('noticing success from the engine read', () => {
 		expect(bridge.checkDecisionSetup).toHaveBeenCalledWith({
 			recipe: 'decision-local',
 			model: 'kev-4b',
-			job: expect.any(String),
+			job: 'engine-job',
 		})
 		controller.dispose()
 	})
@@ -249,7 +250,7 @@ describe('failure', () => {
 		expect(check).toHaveBeenCalledWith({
 			recipe: 'decision-local',
 			model: 'kev-4b',
-			job: expect.any(String),
+			job: 'engine-job',
 			giveUp: 'winget is not installed',
 		})
 		expect(controller.state.value).toMatchObject({
@@ -276,7 +277,7 @@ describe('failure', () => {
 		expect(bridge.checkDecisionSetup).toHaveBeenLastCalledWith({
 			recipe: 'decision-local',
 			model: 'kev-4b',
-			job: expect.any(String),
+			job: 'engine-job',
 			giveUp: 'the conversation ended before the model was installed',
 		})
 		controller.dispose()
@@ -306,7 +307,7 @@ describe('failure', () => {
 		expect(bridge.checkDecisionSetup).toHaveBeenLastCalledWith({
 			recipe: 'decision-local',
 			model: 'kev-4b',
-			job: expect.any(String),
+			job: 'engine-job',
 			giveUp: 'the model did not appear within 30 minutes',
 		})
 		controller.dispose()
@@ -355,7 +356,7 @@ describe('failure', () => {
 		await controller.start('decision-local')
 		await vi.advanceTimersByTimeAsync(SETUP_POLL_MS)
 		const job = (check.mock.calls[0]?.[0] as { job?: string }).job
-		expect(job).toEqual(expect.any(String))
+		expect(job).toBe('engine-job')
 		controller.dismiss()
 		expect(check).toHaveBeenLastCalledWith({
 			recipe: 'decision-local',
@@ -498,17 +499,20 @@ describe('a model found after the person connected something else', () => {
 		expect(check).toHaveBeenLastCalledWith({
 			recipe: 'decision-local',
 			model: 'kev-4b',
-			job: expect.any(String),
+			job: 'engine-job',
 			use: true,
 		})
 		expect(controller.state.value).toMatchObject({ kind: 'done', text: READY.text })
 	})
 
 	it('Close leaves it as it is', async () => {
-		const { controller } = make({ checkDecisionSetup: vi.fn(async () => FOUND) })
+		const { controller, bridge } = make({ checkDecisionSetup: vi.fn(async () => FOUND) })
 		await controller.start('decision-local')
 		await vi.advanceTimersByTimeAsync(SETUP_POLL_MS)
 		controller.dismiss()
+		expect(bridge.checkDecisionSetup).toHaveBeenLastCalledWith(
+			expect.objectContaining({ job: 'engine-job', cancel: true }),
+		)
 		expect(controller.state.value.kind).toBe('idle')
 	})
 })

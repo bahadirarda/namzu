@@ -61,6 +61,7 @@ export function watchSetup(deps: SetupWatchDeps): SetupWatch {
 	let idleSince: number | undefined
 	let looking = false
 	let over = false
+	let found = false
 
 	const stop = () => {
 		if (over) return
@@ -70,6 +71,7 @@ export function watchSetup(deps: SetupWatchDeps): SetupWatch {
 	}
 
 	const finish = (answer: SetupCheck) => {
+		found = answer.state === 'found'
 		stop()
 		if (answer.state === 'found') deps.onFound(answer.text)
 		else if (answer.state !== 'waiting') deps.say(answer.text)
@@ -96,7 +98,17 @@ export function watchSetup(deps: SetupWatchDeps): SetupWatch {
 					: undefined
 			let answer: SetupCheck
 			try {
-				answer = await checkSetup(deps.recipe, deps.modelId, deps.check, giveUp)
+				answer = await checkSetup(
+					deps.recipe,
+					deps.modelId,
+					{
+						...deps.check,
+						started: true,
+						cancelled: () =>
+							over || deps.currentSessionId() !== deps.sessionId || !!deps.check.cancelled?.(),
+					},
+					giveUp,
+				)
 			} catch {
 				// A look that failed is tried again, unless the job is already over.
 				if (giveUp !== undefined && !over) {
@@ -118,10 +130,18 @@ export function watchSetup(deps: SetupWatchDeps): SetupWatch {
 		stop,
 		tick,
 		async useFound() {
+			if (!found || deps.signal?.aborted) return
+			found = false
 			try {
-				const answer = await checkSetup(deps.recipe, deps.modelId, deps.check, undefined, {
-					use: true,
-				})
+				const answer = await checkSetup(
+					deps.recipe,
+					deps.modelId,
+					{ ...deps.check, started: true },
+					undefined,
+					{
+						use: true,
+					},
+				)
 				if (answer.state === 'found' || answer.state === 'waiting') return
 				deps.say(answer.text)
 			} catch (failure) {

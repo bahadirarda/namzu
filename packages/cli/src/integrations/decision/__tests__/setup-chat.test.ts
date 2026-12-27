@@ -39,6 +39,7 @@ function deps(read: () => SetupReadView, test?: () => Promise<never>) {
 		connect,
 		test: run,
 		deps: {
+			started: true,
 			read: async () => read(),
 			connect,
 			test: test ?? run,
@@ -78,6 +79,16 @@ describe('the read view', () => {
 })
 
 describe('connecting after install only for the setup that was started', () => {
+	it('only reports a discovered model without a started setup', async () => {
+		const { deps: d, connect, test } = deps(() => view())
+		const { read } = d
+		expect((await checkSetup(DECISION_LOCAL_RECIPE, 'kev-4b', { read, connect, test })).state).toBe(
+			'found',
+		)
+		expect(connect).not.toHaveBeenCalled()
+		expect(test).not.toHaveBeenCalled()
+	})
+
 	it('connects and tests when nothing else was saved', async () => {
 		const { deps: d, connect, test } = deps(() => view())
 		const answer = await checkSetup(DECISION_LOCAL_RECIPE, 'kev-4b', d)

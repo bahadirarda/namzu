@@ -97,6 +97,18 @@ describe('the terminal watch of a setup conversation', () => {
 		expect(r.said).toEqual(['Ready: Kev 4B on this computer, answers in about 50 ms.'])
 	})
 
+	it('stopping during discovery prevents saving, testing and later Use it', async () => {
+		const r = rig()
+		r.world.installed = true
+		const watch = watchSetup(r.deps)
+		const checking = watch.tick()
+		watch.stop()
+		await checking
+		await watch.useFound()
+		expect(r.connect).not.toHaveBeenCalled()
+		expect(r.test).not.toHaveBeenCalled()
+	})
+
 	it('Cancel (stop) ends it with no further look and no line', async () => {
 		const r = rig()
 		const watch = watchSetup(r.deps)
