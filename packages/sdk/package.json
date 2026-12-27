@@ -1,6 +1,6 @@
 {
 	"name": "@namzu/sdk",
-	"version": "91.0.1",
+	"version": "91.1.0",
 	"description": "The Namzu agent engine for TypeScript: agents that get their abilities from where they run, work until done and resume after a crash.",
 	"keywords": [
 		"agent",
