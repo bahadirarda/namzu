@@ -1,5 +1,19 @@
 # @namzu/anthropic
 
+## 7.6.0
+
+### Minor Changes
+
+- c917475: A subscription window read from a reply now says when the vendor warns about it: `ProviderLimitWindow` gains the optional `warning` and `surpassedThreshold` fields, and `@namzu/anthropic` fills them from the response headers.
+- c917475: Claude Opus 5.6 (`claude-opus-5-6`) and Claude Sonnet 5.6 (`claude-sonnet-5-6`) now have list prices, so a turn on them reports its cost and works under a money limit, and both are in the offline model list. Fast mode is refused for Claude Opus 5.6 before the request is sent, because the direct API does not offer it; a later Opus is no longer assumed to have fast mode.
+
+### Patch Changes
+
+- c917475: A provider that answers that it is overloaded (status 529 or 503, or an `overloaded_error` inside a stream) is now classified as `overloaded` and not as a general server failure. A fallback chain therefore moves to the next model after the configured number of overloads in a row, where it used to wait out every retry first. `ProviderRequestError.kind` is still `server`; `providerCode` is `overloaded_error` for an overload reported inside a stream, also from the OpenAI and DeepSeek drivers and from the HTTP driver with error details turned off.
+- c917475: The chunk that closes a tool call now also says what goes back with it: the thinking blocks finished so far (`replayState`), or that the call stands alone (`toolCallEnd.standsAlone`). A reply ended after that call can then be sent back as it stood.
+- c917475: The provider's own web search is now offered for Claude model families numbered 6 and later, not only 4 and 5.
+- c917475: A reply that the service could not make match the requested format (`stop_reason: "schema_enforcement_failed"`) now fails, with the provider code `schema_enforcement_failed`; before, it read as a finished answer. Its tool calls do not run, the request is not sent again by itself, and the tokens it spent are still counted in the turn's usage and cost. A fallback chain does not ask its next provider in its place.
+
 ## 7.5.0
 
 ### Minor Changes

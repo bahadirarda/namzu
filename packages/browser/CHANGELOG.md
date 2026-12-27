@@ -1,5 +1,29 @@
 # @namzu/browser
 
+## 3.7.0
+
+### Minor Changes
+
+- c917475: **What breaks in the SDK types:** `BrowserActActionName` has a new member, `drag`, `BrowserActAction` has a new member for it, and the `click` member gains `button` and `coordinate`. Code that switches over every member needs the new case.
+
+  The agent can now drag from one place to another, right-click, and click at a point of the latest screenshot, in the engine's own browser and in the Desktop's browser pane. The same site permissions, questions and password rules hold as for an ordinary click. For hosts that implement `BrowserHost` themselves: set the new `capabilities.pointer` to be offered these; a host that does not set it is never sent them. The SDK also exports `fitScreenshot`, which fits a picture to the size a model reads.
+
+  In the Desktop's browser pane, a screenshot of one of the agent's tabs is no longer cut short once the page has been scrolled.
+
+- c917475: **What breaks in the SDK types:** `BrowserObserveActionName` has a new member, `resize`, and `BrowserObserveAction` has a new member for it. Code that switches over every member needs the new case.
+
+  The agent can now look at a page at phone or tablet size, or a size of its own, and as light or dark, with `browser` `action: "resize"`. It holds for that tab across reloads until set back, and only the agent's own tabs are resized, never one you opened. In the Desktop's browser pane the size shows beside the address, and pressing it puts the page back to the pane's size. For hosts that implement `BrowserHost` themselves: set the new `capabilities.viewport` to be offered it.
+
+- c917475: A host driving a Browser pane can read and use the tabs the person opened there: it lists them, reads the one in front and takes its picture, and clicks, types and navigates on it once the page is allowed. It never presses or types into password or one-time code fields, never fills card fields on the person's page, refuses a press that sends a form unless the call says it sends, deletes or pays, refuses to act on a page the person used since it was read, and does not repeat a press whose outcome is unknown. A tab of the person's is closed only when a call names it. Page text of a frame from another site is left out of a reading. A `PaneChannel` offers this with the new optional `personTabs()` and `useTab(tabId)`; a channel without them behaves as before. New: `PlaywrightBrowserHost.mayActPage(tab, origin)`, and the types `PaneListedTab`, `PaneListing` and `PaneAccess`.
+
+  When a named target is unclear, the listed candidates are named by their labels and no longer by what was typed into them, and a press the driver could not finish after sending is reported as outcome unknown rather than safe to retry.
+
+  The host implements `describeAct` and `checkBeforeReview`. A field that was a password field in a document stays one for reads, pictures and typing, also after a page's own control shows it as text. Card number, security code and expiry fields are hidden on the driver's own tabs of a Browser pane as well. A tab of the person's with something typed in it is not reloaded, replaced or closed; an address asked for it opens in a new tab. A choice the person makes in a list in the meantime is left as they made it. New optional `pressed` on `PaneTabState`. A send, delete or payment is not made where what the form would send, or where to, is no longer what the person was asked about. What the person typed is kept on the driver's own tabs as well, after they used one.
+
+### Patch Changes
+
+- c917475: A tab or window that opens because Namzu pressed something on your page is now one of Namzu's tabs, which it can read and close. It used to count as yours and stayed behind. The site rules hold for it as for Namzu’s other tabs: a window the page opens by script for a site that was not allowed can stay empty. One that opens after you pressed or typed on the page yourself is still yours.
+
 ## 3.6.0
 
 ### Minor Changes

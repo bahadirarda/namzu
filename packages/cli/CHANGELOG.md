@@ -1,5 +1,421 @@
 # @namzu/cli
 
+## 72.0.0
+
+### Major Changes
+
+- c917475: **Changed default:** a conversation you come back to in the terminal (`--resume`, `--continue`, `/resume`) now returns in the permission mode you left it in, and with the folders you added to it with `/add dir`. Before, only plan mode came back, and added folders had to be added again.
+
+  - A mode you never chose (the default, or one your settings name) is not kept: such a conversation takes whatever the default is when you return.
+  - A mode your settings no longer allow is not put back: bypass only where this launch can reach it, auto only where it can run. A folder that no longer exists is skipped. A line says what came back. What came back with a conversation leaves with it: `/new` and another conversation do not inherit it, and work still running for the conversation you left keeps its mode.
+  - To keep the old behaviour, name the mode when you start (`--permission-mode`); it wins over the saved one. A launch with `--add-dir` does not add the saved folders again.
+
+- c917475: **Changed default:** a delegated agent is now summarised like the conversation that started it, when nothing is configured too: near its model's own limit, or at the default size on a very large window. Before, it had no summarising settings at all unless `compaction.autoCompact`, `compaction.autoCompactPercent` or `compaction.autoCompactWindowTokens` was set, so a long delegated task ended in an error when its history outgrew the model. To stop summarising ahead of the limit, set `compaction.autoCompact: false`; this applies to the conversation too, and a request the provider refuses as too long is still summarised and tried again. No setting leaves delegated agents alone unsummarised.
+- c917475: The terminal app now stays still by itself when the computer asks for it. Where `tui.reducedMotion` is not set, the working line and the message box no longer animate if the system's "reduce motion" setting is on (macOS, Windows, Linux desktops that publish it), and a screen reader found running at the first such launch saves `tui.reducedMotion: true`. Before, an unset `tui.reducedMotion` always meant moving; to keep that whatever the computer says, set `tui.reducedMotion: false` or run `/config motion off`.
+- c917475: In `accept-edits` mode (Edit automatically) a shell `mv` now asks first. A move or rename takes a file from where it was and can replace another file without a word, and until now it ran without a question when its paths were inside the project. `mkdir`, `touch`, `rm`, `rmdir`, `cp`, in-place `sed` and the edit tools run as before. An unattended run, where nobody can be asked, now refuses an `mv` it used to run.
+
+  `classify` mode no longer approves `mv` this way either: the call goes to the classifier. `mv` is gone from the exported `ACCEPT_EDITS_SHELL_COMMANDS`.
+
+  To keep the old behaviour, add the allow rule `Bash(mv *)`:
+
+  ```yaml
+  permissions:
+    allow: ["Bash(mv *)"]
+  ```
+
+  The rule is not quite the old behaviour. It is not limited to paths inside the project, though the separate checks for protected files, and for outside paths where the host asks about them, still apply. It allows a line only when the line is made of moves: `mkdir out && mv a out/` is still asked about (or refused when nobody can be asked), so run the two as separate calls.
+
+- c917475: In the terminal, a usage limit the service gave a time for is now waited out: the work goes on by
+  itself at that time.
+
+  Before, a rate limit that outlasted the retries paused the reply until you pressed Enter, and a
+  spent allowance ended it. Now the footer says `Continues at <time> · enter try now · esc stop`.
+  When the limit hits, Namzu continues the paused reply, or sends your message again after a spent
+  allowance, at that time, without adding it to the conversation a second time; the offer to use
+  another account stays. Esc, a new message, another
+  account or closing Namzu cancels the wait, and it goes on by itself at most three times in a row before it
+  waits for you. To keep a reply waiting for you as before, press Esc. A limit with no time named behaves as it
+  did. Switching accounts after a spent allowance now sends only the message that failed, not an
+  earlier one you typed.
+
+- c917475: **Changed default:** with a ChatGPT sign-in, a GPT model is now asked for the answer length the account's model list gives for it (`text.verbosity`), which for most listed models is `low`. Replies, including the summaries that shorten a long conversation, are shorter than before. There is no setting for the old length.
+
+  Nothing changes with an API key, on Chat Completions, or for a model whose list entry names no answer length or has not been read. A request that asks for a JSON answer keeps its format. If the service refuses the field, it is dropped for that account and model and the reply completes.
+
+- c917475: **Changed rule:** in `.namzu/settings.local.json`, a deny or ask rule for `bash` or `web_fetch` now wins over every allow of that tool in the same file, however long the allow's pattern is.
+
+  - That file holds the saved "don't ask again" answers beside the rules you or `/permissions` wrote there. A saved answer used to outrank them: after saving `git push origin *`, adding a deny for `git push *`, or for the whole tool, changed nothing for `git push origin main`.
+  - This also applies to what you wrote by hand in that one file, a `*` rule included. To keep a narrow allow under a broader deny or ask, write both in your user or project settings, where the more specific pattern still wins within a file.
+  - Pal conversations apply the permission tables file by file, as other runs do, so a deny in one file is no longer outranked by a narrower allow in another.
+
+- c917475: **Changed default:** on a GPT model of OpenAI, with an API key or a ChatGPT sign-in, a long conversation is now compacted by the service itself, automatically and when you ask with `/compact`, instead of being replaced by a summary written from it. What stays is the service's own compacted state, what you wrote (the newest 64,000 tokens), and the loaded skills and files that are put back after any compaction. The model's earlier replies and tool results are no longer kept word for word beside it, so `keepRecentMessages` and `keepRecentTokens` do not apply to such a pass. The full history stays in the session log.
+
+  - To keep the old behaviour, set `compaction.modelSummary: false`. Then no model is called to summarise, on OpenAI or elsewhere.
+  - A summary is still written the old way when you give `/compact` instructions, when a `pre_compact` hook asks for something to be kept, when part of the conversation is chosen to be summarised, or when the service refuses the request.
+  - The state can only be read by the sign-in that made it. Move the conversation to another provider or sign-in and it is sent a text summary of the working state instead.
+  - Rewinding or branching to a message from before such a compaction brings the conversation back as it was before it.
+  - Only models sent on the Responses API are compacted this way. A compatible endpoint and a model on Chat Completions behave as before.
+
+  For SDK hosts: a provider offers this with the new optional `LLMProvider.compactsHistoryFor(params)`. It is then sent `ChatCompletionParams.compactHistory`, answers with `StreamChunk.compaction`, and receives the state back on the summary message as `SystemMessage.source.compaction` (the new `ServerCompaction` type). A provider that does not implement it is unaffected.
+
+- c917475: With a Namzu Desktop that offers it, "do this on this page" works without an address: the engine reads and uses the page in front of the Browser pane. What changes for conversations in such an app: a site with no rule of its own is asked about once, and one yes then covers reading it, opening it and clicking and typing on that page until it loads another; before, every `browser_act` call and every navigation was asked about. A press that says it sends, deletes or pays is still asked about every time, Full access included, and so is an upload. Opening and acting on this machine's own pages (`localhost`) is no longer asked about. To keep a question for every call, write `"*": "ask"` under `browser.sites`; a written `deny`, `read`, `ask` or `act` rule holds as before. With such an app an empty Namzu tab is no longer opened just by connecting to the pane, its first tab can be closed once it is done with, and new tabs keep the sign-ins of the pane. The terminal and older apps behave as before.
+
+  A question about an act on a page now carries the site, the control's name as the page shows it and what would be sent. An act the page or the person has already ruled out is refused without a question.
+
+- c917475: A session now fetches Namzu's Python by itself when the computer has none, and `namzu runtime setup` can end with a failure code.
+
+  - An interactive terminal session, `namzu exec` and a conversation in the desktop app start the fetch in the background, without asking, into `~/.namzu/runtimes`. Only a file that matches the size and SHA-256 built into the release is used. This release names no published download yet, so nothing is requested and no Python arrives until a release that names one.
+  - `namzu runtime setup` now runs the same fetch, shows progress and waits. It exits 1 when Python cannot be set up, including while there is no published download: before, it printed a notice and exited 0. A script that must not fail there should run `namzu runtime status`, which still exits 0 when no Python is installed, or ignore the exit code of `setup`.
+  - While Python is missing and the shell tool runs on this computer, the model is told whether it is being set up, why the download failed, or that it is not available. The `document` and `pdf` skills no longer promise Python when it is not there, or tell the person to reinstall the app or run setup. They also no longer name `matplotlib`, which the runtime does not include: a chart in Word is drawn with Pillow, one in a PDF with reportlab.
+
+- c917475: A message sent while the model is thinking or writing is now read at once. Before, it waited until the reply had ended.
+
+  **Changed default.** A host that gives `query` / `drainQuery` a `waitForOperator` now has the model request in progress ended when it resolves, and the model asked again with the message after what was whole of the reply: text the model had moved on from and tool calls it had closed, which run as usual. The text being written, an unfinished thought and a half-written tool call are left out of the conversation the model reads, although their events were already sent. The turn is not cancelled and the message is delivered once. Pass `interruptReplyForOperator: false` to keep the earlier behaviour.
+
+  Some requests are still let finish: one that is already ending, one in which a tool run by the provider itself has started, one that has closed a tool call whose driver has neither handed over what goes back with it nor said the call stands alone (`toolCallEnd.standsAlone`, a new optional field), one under `costLimitUsd` on a route with no rate (its cost arrives only with the finished request), the last request `maxIterations` allows, and the closing request of a turn that reached a limit. A terminal tool that was whole when the request ended does not end the turn over the message. Messages delivered together are no longer marked as cutting each other short. Running tool calls, open questions and approvals, compaction, sub-agents, and messages with attached images or documents behave as before.
+
+  A host's `waitForOperator` must resolve for the person's own input only. Usage of an ended request that the provider never reported is estimated (`TurnRecorder.accumulateUsage` takes `{ estimated: true }`, which leaves the cost out where there is no rate for it; `TurnRecorder.canPrice` says whether there is one). The new optional `UserMessage.duringReply` marks a message that was read this way, so the message before it is not marked as interrupted.
+
+  In the terminal interface, its Pal conversations included, and in `namzu acp` this is how a plain send during a reply now works; the terminal has no setting for the old timing. Queueing (Tab) and send-now are unchanged. A `/loop` prompt that arrives during a reply does not end it.
+
+- c917475: A program in the local sandbox can no longer write `.git`, `.agents`, `.namzu` or `.aws`. This applies to the macOS sandbox and to Linux with `bwrap`, at the top of the working folder and of every added folder, and to the git folder a `.git` file points to. Every other write in those folders works as before, and reading is unchanged. Nothing changes with the sandbox off (the CLI's default), on Windows, or on a Linux machine without `bwrap`, where the sandbox does not confine files.
+
+  What stops working with the sandbox on:
+
+  - A sandboxed command that changes the repository, such as `git add`, `git commit`, `git checkout <branch>`, `git stash` or `git config`, now fails. The model is told why and can ask to run that one command outside the sandbox, which you approve each time. Where nobody can be asked (`namzu exec` without approval, a scheduled run) it stays refused.
+  - A tool or install script that writes these folders (a hook installer, a skill script that writes beside itself) fails the same way. A completion gate that does so fails.
+  - On macOS such a folder also cannot be created where none exists, so `git init` at the top of a project needs the same approval. On Linux a folder that does not exist yet can still be created.
+
+  A linked worktree given with `linkedWorktreesOf` (a conversation's own worktree) still commits inside the sandbox; its hooks and configuration stay read-only.
+
+  To keep one of these folders writable, name it as an added folder by its full path: `additionalDirectories` in the CLI's configuration, or `SandboxCreateConfig.additionalDirectories` in the SDK.
+
+- c917475: Namzu now trusts the certificate authorities your computer trusts, beside the ones Node ships with, in the terminal and in the app's engine. On a company network that inspects encrypted traffic, where the browser connected and Namzu reported an untrusted certificate, it now connects with nothing set.
+
+  This needs Node 22.19 or later (24.5 or later on the 24 line). On an older Node nothing changes, and `NODE_EXTRA_CA_CERTS` works as before. `namzu doctor` says which certificate sources are in use.
+
+  No connection that worked before is refused. What changes is that a server whose certificate only your computer's store vouches for is now accepted. To keep the old behaviour, set `NODE_USE_SYSTEM_CA=0`, or start Node with `--use-bundled-ca`. `NODE_EXTRA_CA_CERTS` stays in force either way.
+
+- c917475: **Changed default:** with no summary size chosen, or with `auto`, a conversation on a model whose window is over 432,000 tokens is now summarised at 367,000 tokens (a 400,000-token summary window) instead of near the window's end (967,000 on a 1M model). While automatic compaction is on, both context meters measure against that 400,000-token window. Windows of 432,000 tokens and under are unchanged.
+
+  This also changes what `auto` means where it is picked for a model (`autoCompactByModel`, or **Auto** in the desktop app's summary size menu): it is now the same as choosing nothing, not the model's whole window. To keep the old behaviour for a model, pick **1M** for it in that menu, or write it in your user config as `autoCompactByModel: { "<provider>/<model>": 1000000 }`. To cover every model at once instead, set `compaction.autoCompactWindowTokens` to `1000000` or start with `NAMZU_AUTO_COMPACT_WINDOW=1m` (a window over 1,000,000 tokens then summarises at 967,000). A percentage (`compaction.autoCompactPercent`), a size picked for the model and `/autocompact <size>` decide as before, and a provider's own compaction limit still caps any size.
+
+  `/autocompact` now names that size before the first reply too, where the model's window is known.
+
+- c917475: A new worktree now comes ready to work.
+
+  Changed default: a worktree that starts where your checkout is (not another branch, and not with `worktrees.baseRef: "default"`) now gets a copy of your uncommitted changes. They also stay where they are. Before, a new worktree started clean. To get a clean one, set `worktrees.baseRef` to `default`, start from another branch, or commit or stash first.
+
+  Also new:
+
+  - Untracked files that `.worktreeinclude` names (gitignore syntax), and the untracked `.mcp.json`, `AGENTS.md`, `AGENTS.local.md`, `CLAUDE.md` and `CLAUDE.local.md` of the main checkout, are copied into it. Nothing is overwritten.
+  - `worktrees.setupCommand` runs in each new or restored worktree, at the project's folder, for up to ten minutes. In a project's own settings file it runs only after you approve it (`namzu hooks approve`, or Project settings in the app, which saves it to `.namzu/settings.local.json`). If it fails, the desktop app keeps your message in the box and shows what the command said; sending again goes on without it.
+  - Copies that were only given to a worktree, and still match the file they were copied from, do not count as your work when Namzu decides whether it can be removed.
+
+### Minor Changes
+
+- c917475: Approve one retry of a call auto mode refused.
+
+  `/approve`, or `/permissions denied`, now opens a searchable list of the calls auto mode refused in
+  this conversation. Picking one records your approval for one retry of exactly that call. The model is
+  told, and the check still judges the retry: a changed command, or the same one run from another
+  folder or launching a changed script, is judged without the approval, hard blocks stay, and
+  permission rules are not changed.
+
+  `@namzu/sdk` adds the optional `AutoReviewRequest.personApproved` and
+  `AutoReviewRequest.workingDirectory` fields, `ResumeContext.shellDirectory` and
+  `LaunchedScript.fingerprint`, for hosts that offer the same.
+
+- c917475: At a question card you can type your own answer straight away: a printed key on any option opens the answer line with it (digits still pick a row, and Space still toggles where several may be chosen). Esc after typing closes the card as before and puts what you typed in the message box, so the words are not lost.
+- c917475: A shell command's permission question has one more answer, "Yes, and switch to
+  auto mode": it runs the command and puts the conversation in auto mode, where a
+  second model then decides questions like this one. The answer is there when the
+  session may use auto mode and is asking before changes or accepting edits. It is
+  not offered for a plan, for sharing your screen, for a command that reaches past
+  the working folder or the sandbox, one your rules say to ask about, one shown
+  only in part, or a scheduled run's question.
+
+  It stands above "No", so where it is offered "No" has a number one higher than
+  before. `n` and Escape still refuse.
+
+- c917475: A reply copied in the terminal now keeps its headings, lists, tables and links when pasted into a document or a mail. On macOS and Windows `/copy` of the whole response, and a selection in the full-screen view that takes whole paragraphs, lists or tables of a reply, put an HTML form on the clipboard beside the text; a plain editor still gets the Markdown (for `/copy`) or the selected text. Code blocks, quotes and part of a paragraph are copied as text only, as are copies over SSH, on Linux and under WSL. A link whose address holds parentheses is now read whole, in the terminal and in the copy.
+- c917475: The host a desktop app talks to can push a branch and open a pull request, only when asked:
+  `namzu/project/push`, `namzu/project/pr-preview` and `namzu/project/pr-create` are new.
+  `namzu/project/commit-preview` also reports where a push would go (`push`), and
+  `namzu/project/commit` accepts `instructions` for a message that is written for you. Committing
+  still never pushes.
+- c917475: The terminal's `/` menu now lists the commands and skills you use first. Among
+  the commands that match what you typed, those used more often in your last 50
+  uses come before the others, on a bare `/` too; a name typed in full is still
+  first, and `/exit`, `/quit`, `/logout` and `/abandon` are never moved onto the row Enter
+  would run. The names are kept in `~/.namzu/command-usage.json`, shared by every
+  terminal. With `promptHistory: false` the file is neither read nor written and
+  the order follows the current run only. With no uses recorded the order is as
+  before.
+- c917475: Pressing `?` in an empty message box now shows the keyboard shortcuts under it, as they are bound now. `?` or Esc closes them (Esc then does not stop a running reply), and any other key closes them and does what it usually does. With text in the box `?` is typed as before. Where the window is too short for the whole list, `/help keys` prints it all.
+- c917475: In the full-screen terminal view, the question an answer belongs to now stays on the top line while the answer is on screen and the question has scrolled above it. It is one line, cut with `…` when the question is longer. A click on it (where the terminal reports clicks) goes to the question. Selection, copy and search do not include it.
+- c917475: You are now told when something the model is given was only partly read: an instructions file over 32,000 characters, a curated memory file (`MEMORY.md`, `USER.md`, `.namzu/MEMORY.md`) over 8,000 characters, or more stored memories than the index lists. The terminal prints one line for each when it starts, naming the file and how much was left out, and the Desktop app is sent the same lines with a conversation's first reply. Nothing appears under the limits.
+- c917475: The terminal's tab title now says when a conversation is waiting for you. While a
+  permission question, a question from the model, a plan, a scheduled task or a
+  skill to save is open, an offer or "Continue the saved goal?" waits for an
+  answer, or a card waits for you to send or clear the message box, the
+  title reads "● Waiting for you · <conversation name>" instead of the busy or idle
+  mark. The mark blinks about once a second; with reduced motion, or inside tmux,
+  screen or Zellij, it stays steady.
+
+  The title is also written again on the default and hosted screens, where it had
+  not been written at all: expect the tab to show the conversation's name and the
+  busy mark. `NAMZU_DISABLE_TERMINAL_TITLE=1` turns every title write off.
+
+- c917475: The engine can give a conversation a Git worktree of its own, for an app that asks for it: `namzu/project/status` reports `conversationWorktrees`, and the new methods are `namzu/conversations/checkout` and `namzu/conversations/checkout-restore`. The conversation keeps its place under the project; its commands and file edits happen in the worktree, and the project's committed settings, hooks, skills, agents, tool servers and instruction files are read from the worktree. A new or changed hook or tool server there waits for your approval as usual. Your own local settings and project memory stay those of the project folder, and so does the settings `env` block: one engine has one environment. The project's Git methods, and the hook and tool server lists, approvals and switches, accept the conversation's `sessionId`. The history answer says which worktree a conversation works in, an app's terminal can start in it, and `namzu/conversations/checkout` with `from` hands the worktree of a conversation nothing was sent in to the one that replaces it, or answers `null` when there is none. With `worktrees.baseRef` set to `default`, `namzu/project/branches` also answers `startsFrom`, the remote's default branch as the clone records it. What a connector test found is now kept for the folder it ran in, so a project and its worktrees do not show each other's result.
+
+  A forked conversation shares the worktree. Deleting or archiving removes it only when nothing in it would be lost; a branch with commits is kept. The sweep of idle conversations removes nothing. A conversation with a worktree cannot be moved to another folder or switched to another engine, and the terminal, `namzu exec` and `namzu drain` do not continue it: they refuse with the worktree's path.
+
+  An older Namzu does not know about the worktree: a conversation that has one, opened there, works in the project folder.
+
+- c917475: The file panel can show who last changed each line: "Git blame" in the file menu, or "Enable Git blame" in the search window, adds the author beside each line and the commit of the selected line above the file. It is off until turned on. The CLI's desktop host gains a `namzu/project/blame` method that the app uses for this; with an older CLI the app says it could not load the history.
+- c917475: Pressing Esc or Stop before a reply has said or done anything now puts your message and its files back in the message box, and takes it out of the conversation. It only does so when the box is empty; once a word or an action has appeared, or you have started typing, Stop works as before. If the message cannot be taken back, the app says so and leaves it where it is.
+
+  The engine host has a new method for this, `namzu/conversations/take-back`, which removes the last message of a conversation from what the model is shown. An app talking to an older engine keeps the old Stop behaviour.
+
+- c917475: A hook that runs in the background (`async: true`) can now tell the model something: what it returns as `additionalContext` (or prints, on the events where plain output is context) goes with the next request of the running turn, or with your next message if the turn is over. It still cannot block anything. Hooks can also run when a reply is stopped (`turn_interrupt`, or `Interrupt`) and before and after each request to the model (`pre_llm_call` / `PreModelRequest`, `post_llm_call` / `PostModelRequest`). These three only report: their answer changes nothing. They receive `model`, and the request events also `iteration`; after a request the input has `status` (`completed`, `failed` or `cancelled`), `error` for a failed one and `token_usage` for a completed one. A stop waits at most one second for an interrupt hook, or its `timeoutMs` up to three. A headless run ended by a signal leaves without running it.
+
+  For code that embeds the engine: `PluginHookContext` gains `model`, `requestStatus` and `addContextLater`, a `post_llm_call` hook definition may set `failedRequests: true` to also hear of requests that failed or were cancelled, and `PluginLifecycleManager` gains `addLateHookContext` and `takeLateHookContext`. A stop sent with the agent protocol's `session/cancel` now runs `turn_interrupt` hooks, as a stop in the terminal does.
+
+- c917475: `browser_act` can take several steps in one call: `action: "steps"` with a list of up to 20 acts on one page. Each step is asked about, checked and reviewed exactly as a call of its own. The batch stops at the first step that fails, needs a yes, meets a dialog or leaves the page, and says how many steps ran. In auto mode, a step only an auto-mode review could allow does not run inside a batch.
+- c917475: Models whose model list asks for it now get `run_code`: one small program that searches, reads, edits and runs commands in a single step, so many-file work takes fewer round trips. On a ChatGPT sign-in these are the models the list marks for it; every other model is unchanged, and there is no setting to turn on.
+
+  Each call the program makes is shown as its own row and is held to what it would be held to on its own: permission mode and questions, allow and deny rules, hooks, limits, undo and change totals. Stop cancels the program. A turn whose questions are kept for later, such as a scheduled one, does not get it. To refuse it, add a deny rule for `run_code`.
+
+- c917475: In the desktop app Namzu can read the end of the shell tab you have open, so you can ask it about an error without copying it over. It reads the tab you last had in front for the folder the conversation works in (its worktree when it has one), never a sign-in tab, another engine's tab or another project's, and it can only read: nothing is typed or run in your terminal. What looks like a key, token or password is cut out before the model sees it; text you select yourself is added as it is. In the transcript the read shows as "Read terminal", not as a command that was run. Conversations of Pals and computer sessions do not have it. Both the app and the engine need this version.
+- c917475: New command: `namzu review`. It reviews changes without opening the session and
+  prints the findings on stdout.
+
+  ```
+  namzu review --uncommitted
+  namzu review --base main
+  namzu review --commit a1b2c3d
+  namzu review "look only at the error handling"
+  ```
+
+  A target sends what `/review` sends for it; instructions are sent as they are
+  written (a lone `-` reads them from stdin, and nothing else is read from it).
+  Give one target or instructions, not both. The options and exit codes are those
+  of `namzu exec`, so like `exec` it needs a trusted folder (or `--trust`) and
+  runs under `exec`'s permission mode: pass `--permission-mode plan` to keep
+  the review read-only. With nothing to review it says so on stderr and
+  exits 0 without calling a model.
+
+  `review` is now a command name, so `namzu review` and `namzu -p review` no
+  longer send that one word as a message. To send it, write
+  `namzu -p -- review`.
+
+- c917475: See what auto mode is checking, and why it stopped a call.
+
+  While the check judges a call, the terminal's working line and the app's status say `Reviewing
+<command or path>`, or the tool's name when the call has neither. A call auto mode kept from running now says why on its own line, without the
+  directions written for the model; the app names whether auto mode blocked it or could not check it.
+
+  `@namzu/sdk` adds the live-only `tool_auto_review` session event (a new member of `SessionEvent`, so
+  an exhaustive switch over it needs a case), the `auto_review` ACP session update,
+  `ResumeContext.onAutoReview` and `autoReviewRefusalLine`. The `note` of a refused call's facts is now
+  that short line for auto mode's refusals.
+
+- c917475: Code in a file change is now drawn in syntax colour, by the file's extension, with the same colours as a code block in a reply: in the transcript, the full-screen view, `/diff` and the permission card of an edit or a write. A comment or a string that runs over several lines keeps its colour. The add and remove backgrounds and the word marks stay; on a terminal whose diff backgrounds are its own named colours (no 24-bit colour, and the ANSI themes), added and removed rows stay as before and unchanged lines take the colour. A file of a type with no grammar, a refused change, `NO_COLOR` and `tui.syntaxHighlight: false` look as before.
+- c917475: The command rule in a permission question can be changed before you accept it. When the card offers "Yes, and don't ask again for … commands" with one command rule, move onto that answer and the rule becomes a text field, already holding the suggested words: change `pnpm run build *` to `pnpm run *`, press Enter, and every `pnpm run` command runs without a question. What is saved to `.namzu/settings.local.json` is exactly what you wrote. A field left empty approves this one call and remembers nothing. Deny rules, ask rules and the check for dangerous commands still decide first.
+
+  While that answer is selected the letter and number keys type into the field, so `y`, `n` and `d` do not answer or open the input there; Enter accepts, Esc refuses, and the arrows move to the other answers. A question that names several commands, a site or a tool is answered as before.
+
+- c917475: Terminal notifications say what is wanted and in which conversation: an approval notice says whether it is to run a command, change a file, approve a plan or answer a question, and every notice ends with the conversation's name once it has one. No command, file or reply text is put in a notification.
+- c917475: On a Claude subscription, the terminal now says by itself when a usage window is close to its limit. When a reply comes back with the vendor's warning, one line names the window, how much of it is used, when it resets and `/usage`. It is said once for each window and warning threshold, again after the window has reset, and never for an API key or a provider that reports no windows. Nothing is blocked and no extra request is made.
+- c917475: The desktop host now says which model and effort each turn was asked with: a `namzu/session/turn_choice` notification as the turn starts, `model` and `effort` on each turn of a saved conversation's history, and `choiceBefore` on a page of history that does not start the conversation. Nothing to do when upgrading.
+- c917475: The reply to an app that reads one changed file (`namzu/project/diff` and `namzu/project/index-diff`) has a new `picture` field for a PNG, JPEG, GIF, WebP, AVIF, BMP or ICO: both sides as data URLs. `binary` stays `true` beside it, so an app that draws no picture behaves as before. In the file lists a changed picture now keeps its own status (`modified`, `added` or `deleted`) where it was listed as `binary`.
+- c917475: You can see and delete the worktrees Namzu made. In the app, Settings, Projects, Managed worktrees lists them for your open projects; deleting one first names every uncommitted and ignored file that goes with it. In the terminal, `namzu worktree remove <name>` deletes one and refuses while it holds uncommitted or ignored files, which `--force` deletes with it. A worktree something is working in or a terminal tab is open in, one locked in Git, and one that holds another Git repository (a submodule or a clone) are not deleted. Its branch and its conversations stay, and such a conversation offers to restore its worktree.
+- c917475: A conversation that has already started can move into a worktree of its own: "Move to a worktree…" in its menu. The worktree is made from the current branch with a copy of your uncommitted files, the project folder stays as it is, and the conversation's next message works in the worktree.
+- c917475: The model can now type into a command that is running or asking something. A command started with `tty: true` runs in a real terminal and keeps running as a background job while it waits, and the new `write_stdin` tool sends it text (a generator's answer, a line for a REPL, Ctrl-C) and reads what comes back. The job is listed, stopped and ended at exit like any other background job. Writing is asked about like a command in the default permission mode; a passive read is not. While the terminal hides a typed line, which is how `sudo`, `ssh`, `getpass` and `read -s` ask for a password, nothing is written. A program that reads whole lines is sent one line at a time. A prompt that reads single keys cannot be told apart from a REPL: the model is told never to answer a password, and in the default mode you see every write before it is sent.
+
+  This is offered on macOS and Linux, outside a sandbox. Without `node-pty` the terminal option says it could not open one and commands keep running as before.
+
+  A rule that allows a `write_stdin` input must cover all of it, and no "don't ask again" rule is offered for typed input.
+
+  SDK: new exports `TerminalBashTool`, `WriteStdinTool`, `JobInputRefusedError` and the `TerminalCommand` types; `BackgroundJobRegistry` takes an optional `ptyLoader`; `PtyProcess` may report `pid` and `ptsName`; `BackgroundJobRegistryRef` has the optional `openTerminal`, `writeInput` and `readUnread`. Nothing changes for a host that does not pass `ptyLoader` and add the two tools.
+
+### Patch Changes
+
+- c917475: A reopened conversation now says how its background commands ended. A command stopped from the list of background work between replies, one that finished on an idle screen and one stopped because Namzu was closed were all shown as still "Running in the background". Closing the terminal or sending the process a stop signal now also waits for the session to close before the process leaves, so its `session_end` hook runs.
+- c917475: A command that reads, searches or lists and is then moved to the background keeps its own row that says it is running in the background. It was counted as a finished search in the collapsed line.
+- c917475: A forked conversation now shows a command that moved to the background while it ran (at its time limit, or on your request) as a background command, with how it ended. It was drawn as a command that had simply run, even when it failed afterwards.
+- c917475: With the model set to `auto`, a message that carries your picture no longer goes to a model that cannot read pictures while another one you have can. Before, when the automatic choice fell back to the default model, or could not be made at all, a text-only default or conversation model received the message without the picture. Now the conversation's model or another configured one that reads pictures takes it; when none does, nothing changes.
+- c917475: A monitor's row in a reopened or forked conversation now reads as it did while it ran: how the watch ended and how many events it delivered, instead of the text the model was given. A monitor whose first events arrive before its row is written now counts them at once.
+- c917475: A workflow you stop before its first agent has started now shows as a stopped workflow, with its card and its end line. The terminal says Stopped. Before, it read as a workflow that could not be started.
+- c917475: On macOS, `computer_use` now lists windows that are minimized or on another desktop, marked as such, and they can be named: `focus_window` takes a minimized window out of the Dock or goes to its desktop when the model asks for that window. Nothing else brings them forward. A window on another desktop cannot be reached while its application also has a window on this one; `focus_window` then says it did not come forward and moves nothing. New host method `listAwayWindows`, capability `awayWindows`, `WindowInfo.otherDesktop` and `A11yWindow.otherDesktop`. A window without a title is listed only when it is minimized, and seeing window titles needs Screen Recording.
+- c917475: A card no longer takes the keyboard while you are typing. In the terminal, a
+  permission request, a question from the model, a plan to approve, a scheduled
+  task or a skill to save that arrives while the message box holds something
+  unsent (text, spaces included, an attachment or a picture still loading, a `!`
+  line or an open history search, in the main box or the side conversation's) now
+  waits: what you type stays in the box and decides nothing, a line says something
+  is waiting, and the card appears once you send or clear the box. A picker, panel
+  or editor your message opened stays in front until you close it. With an empty
+  box a card appears at once, as before.
+
+  A message sent with Enter while a card waits does not join the running reply, so
+  it does not close the request you have not seen: it takes its turn in the queue,
+  behind what already waits. Send-now works as before. Ctrl+C still stops a
+  running turn or `!` command; with nothing running it clears the box first, which
+  brings the card up. A question that had to wait takes a choice only after the
+  same short beat a permission request does, so a second Enter does not answer it.
+
+  Two questions, or two scheduled task reviews, asked while the first has not been
+  answered or seen are now shown one after the other instead of the second taking
+  the first one's place. A plan and a question are no longer on screen together.
+
+- c917475: Questions, plans and reviews that arrive while you are busy are no longer answered or lost by accident.
+
+  - What you have typed or picked on a question or plan card is still there after a permission request has been in front of it.
+  - A saved agent transcript or agent view no longer pushes a question, plan or skill review off the screen.
+  - A second Enter right after sending a message, or after answering the question before, no longer submits or skips the next one.
+  - A second scheduled-task review waits for the first instead of cancelling it.
+  - Dropping two images and pressing Enter at once sends both in one message.
+  - Ctrl+C while an image is still loading clears it, and no longer rejects a teammate's request you have not seen.
+
+- c917475: Asked about Desktop's settings, the agent now names a notification sound chosen in Settings (a named macOS sound, or "Custom sound" for a file of your own) instead of reporting "System sound", and can set it back to the system sound.
+- c917475: A table that a reply wraps in a ` ```markdown ` or ` ```md ` block is now drawn as a table in the terminal, not as raw pipes. A block of either kind with no table in it, and every other code block, is still shown as code. While the reply is still arriving the block stays code until it closes.
+- c917475: "Commit changes" now keeps files that may hold a secret, and Namzu's own settings for this computer, out of the list, the message request and the commit when the project folder is itself one of the folders that protects them (such as `.aws` or `.namzu` inside a repository, or a repository of that name). Before, such files were listed and their changes could reach the small model that writes the commit message.
+
+  A commit message written for a changed submodule now sees only the submodule's short line, whatever your `diff.submodule` setting says.
+
+  What is staged is now read in full whatever `diff.relative`, `diff.ignoreSubmodules` or a submodule's `ignore` setting says, so nothing is committed that was not checked. With `status.renames=false`, a renamed settings or secret file is no longer offered under its new name. Staged files outside the folder are listed as `../…` instead of with their names cut short.
+
+- c917475: `/effort` no longer says that a model has no reasoning levels when Namzu simply could not learn them.
+
+  - The list the provider last answered with is kept (in `model-listings.json`, per account and endpoint, without keys) and used while a new one is late or has failed, so the levels are there right after start, after switching models and on a resumed conversation.
+  - When the levels are not known, Namzu says whether they are still loading, could not be read, or are not stated by the provider, and asks again. A saved level or `--effort` waits and is applied once the levels are known.
+  - A fallback model whose levels are unknown no longer removes the menu of the model you chose. It is sent no level it does not name.
+  - A delegated agent with a chosen effort no longer fails because the model list was slow.
+  - Where the levels are read from a model's name and not stated by the provider, the Overview's first reply no longer picks a low effort by itself.
+  - A kept list is filed under the server `OPENAI_BASE_URL` points at.
+  - A level chosen from a kept list is dropped, and said so, if the provider's newer answer no longer has it.
+
+- c917475: Turning thinking back on no longer restores a level the current model does not have, and `ultrathink` says a model's levels are not known, instead of that it has none, when they could not be learned.
+- c917475: On OpenAI models with hosted web search on, the note telling the model to use it is now part of the system prompt instead of being added after the history on every step. Over OpenAI's lasting connection this is what lets each step send only what is new; before, every step sent the whole conversation again.
+- c917475: `computer_use` can act on a control it has not read yet. A new action, `ui_named {role, name, action, value, commits}`, names a control by its role and whole name; it is looked up on the screen when the step runs, with a short wait for it to appear, so one batch can open a menu, choose, fill in a dialog and press. Two controls that fit, or none, stop the batch and say so. A step the model marks as sending, deleting or paying is not run on a control it has not been shown, and a press that answers a dialog holding only words and buttons is not run before the model has been shown what the dialog says; after such a named press, ENTER is held back the same way.
+
+  `set_value` on a drop-down list now chooses the entry with that name in one step: it opens the list, presses the entry and reads the choice back. On macOS, sheets and dialog windows carry the `modal` state.
+
+- c917475: A reply during which a background command finished is no longer followed by a second, empty reply that fails with "This reply could not finish."
+- c917475: What a reply calls after it asks you a question no longer runs. Before, an edit or a command the model had planned in the same reply ran as soon as you answered, whatever you said.
+
+  **Changed default.** When a reply calls `ask_user_question`, every call after it in that reply is answered with a skipped result (`tool_completed` with `skipped: true`, not an error) that says to decide again with the answer. No `pre_tool_use` hook runs for a skipped call and nobody is asked to approve it, so it is also absent from the review request. Calls before the question run as before, and the same holds for a batch resumed after a restart. A question whose own input is refused holds nothing back. A held call does not count as work done for the completion check, and the terminal draws a skipped call as one that did not run, outside its counted groups. There is no setting for the old order: the model makes the call again when it still wants it.
+
+- c917475: Fixes what Namzu Desktop 0.8.105 meets when it runs a newer engine.
+
+  - Trusting a folder approves the hooks and tool servers its files declare at that moment, skill and agent hooks included, so a safety hook runs from the first message. Entries you turned off stay off. If its settings cannot be read or the approval cannot be saved, the folder is not left trusted without them: fix what is wrong and trust it again. A settings file that cannot be read is named.
+  - A scheduled run that waits for you no longer shows a "Continue without this reply" button that the engine refuses. The conversation says the reply is waiting for a decision; answer it in the terminal or update the app.
+  - "Commit changes" fills the message box with a message written by the small model again, or a plain one when no model answers.
+
+- c917475: **What breaks in the SDK types:** `BrowserActActionName` has a new member, `drag`, `BrowserActAction` has a new member for it, and the `click` member gains `button` and `coordinate`. Code that switches over every member needs the new case.
+
+  The agent can now drag from one place to another, right-click, and click at a point of the latest screenshot, in the engine's own browser and in the Desktop's browser pane. The same site permissions, questions and password rules hold as for an ordinary click. For hosts that implement `BrowserHost` themselves: set the new `capabilities.pointer` to be offered these; a host that does not set it is never sent them. The SDK also exports `fitScreenshot`, which fits a picture to the size a model reads.
+
+  In the Desktop's browser pane, a screenshot of one of the agent's tabs is no longer cut short once the page has been scrolled.
+
+- c917475: **What breaks in the SDK types:** `BrowserObserveActionName` has a new member, `resize`, and `BrowserObserveAction` has a new member for it. Code that switches over every member needs the new case.
+
+  The agent can now look at a page at phone or tablet size, or a size of its own, and as light or dark, with `browser` `action: "resize"`. It holds for that tab across reloads until set back, and only the agent's own tabs are resized, never one you opened. In the Desktop's browser pane the size shows beside the address, and pressing it puts the page back to the pane's size. For hosts that implement `BrowserHost` themselves: set the new `capabilities.viewport` to be offered it.
+
+- c917475: The permission card no longer breaks on tab-indented code: a tab now counts as the cells it takes, so review rows wrap inside the card instead of leaving blank rows and cutting the right border.
+- c917475: The model can choose a file in an Open or Save window by its path, in one step: `computer_use` offers `pick_file {path, window_id}` where the host can (`uiPickFile`, capability `filePanel`; macOS today). It works in a batch, waiting briefly for the window a step before it opens. Through `uiPickFile` the macOS picker takes only a panel it knows by its identifiers, keeps to it, opens a folder's own contents and never a same-named file beside the folder, and presses nothing when a field does not read back the path or the window cannot be read. The result (`UiPickFileResult`) says when there was no panel (`noPanel`), and is otherwise reported as sent, not verified.
+- c917475: Settings explain each row in one sentence that is always in view: the info buttons are gone. A drop-down now shows the chosen value by its name and marks the default one inside the list, with the meaning of each choice under it. "Model for new conversations" is one control whose first choice is "Last picked". The three keep-awake switches have clearer names: "Keep awake while Namzu is open", "Keep awake while Namzu works" and "Keep awake on battery". Many engine settings, in Desktop and in the terminal app, have shorter descriptions.
+- c917475: The desktop settings no longer show settings that only the terminal app reads: the offer to keep a finished task as a skill, its step count, the typed-message history, the removal of old conversations, and the Namzu network group. Saved values are kept, and the terminal settings and the config file still change them. The check-your-work and dynamic-workflows rows no longer say they are for the terminal app, because they work in the desktop app too.
+- c917475: When the Browser pane cannot be used and Namzu opens its own browser, the question about a site is the ordinary one for that browser. An "Always allow" you chose for a site in the pane no longer answers it.
+- c917475: A `sources` deny or ask rule now applies when permission rules come from more than one file: the tool's source was not passed on to the combined rule, so such a call could be allowed. In the SDK, a `predicate` rule is now given the call's `toolSource`.
+- c917475: A tool call that is stopped or times out after it had started now tells the model that it may have taken effect in part or in full and that it should check before repeating it. Until now the model read only "was cancelled". Calls that only read get no warning, and a call that never started says it did not run.
+
+  The answer also keeps what the call had printed until then (command output, the lines a `run_code` program printed), after the same result guardrails as a finished call. A command that a "send now" message moved to the background is reported as still running under its job id instead of as cancelled. A sub-agent stopped or out of time after it had used tools, or stopped from outside before it reported back, carries the same warning. So do a shell command killed by its own time limit and a connector request that outlived its deadline, unless the call only reads.
+
+  A stop now waits up to five seconds for a result guardrail to screen the printed output, and drops the output if it has not answered by then.
+
+  A `run_code` program now reads both ends of a long error from a call it made, not only its first 4096 characters.
+
+- c917475: Accepting "don't ask again" for a very long command no longer leaves the permission question stuck. A rule too long for the permission check is not remembered: the command is approved once and a line says so.
+- c917475: With several conversations on the agents screen, the terminal's tab title now follows the one you are looking at, and says "Waiting for you" when another one waits for an answer out of view. Before, it kept naming the first conversation.
+- c917475: The terminal's counted line of reads, searches and commands is in the present tense only while one of its calls runs. Once the last one ends it reads "Read", "Ran" and so on, and the moving mark goes, though later calls may still join it. Before, it kept saying "running 2 shell commands…" until text followed.
+
+  A command's row that says it runs in the background now says "Finished in the background", "Failed in the background" or "Stopped in the background" once it has ended. A reopened conversation says the same for a command that ended. A row already printed into the terminal's scrollback stays as it was.
+
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+- Updated dependencies [c917475]
+  - @namzu/sdk@91.0.0
+  - @namzu/anthropic@7.6.0
+  - @namzu/openai@7.0.0
+  - @namzu/http@6.4.0
+  - @namzu/deepseek@2.6.0
+  - @namzu/computer-use@5.1.0
+  - @namzu/ollama@2.6.0
+  - @namzu/google@2.0.4
+  - @namzu/browser@3.7.0
+  - @namzu/sandbox@66.0.0
+  - @namzu/openrouter@4.0.5
+
 ## 71.0.0
 
 ### Major Changes
