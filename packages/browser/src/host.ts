@@ -1930,6 +1930,8 @@ export class PlaywrightBrowserHost implements BrowserHost {
 				if (!(error instanceof FirstPageRefused) || options?.signal?.aborted) throw error
 				// Nothing was done on a page of the pane, so the call is made once in Namzu's own.
 				await this.leavePane(error)
+				// Stopped while the other browser was starting: the call is over.
+				if (options?.signal?.aborted) throw error
 				return run()
 			}
 		})

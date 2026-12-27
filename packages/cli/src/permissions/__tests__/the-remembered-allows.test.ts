@@ -10,9 +10,16 @@ import {
 	NOOP_LOGGER,
 	builtinCommandArguments,
 } from '@namzu/sdk'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
-import { allowFor, allowsForBatch, createSessionAllows, describeAllows } from '../session-allow.js'
+import {
+	allowFor,
+	allowsForBatch,
+	createSessionAllows,
+	describeAllows,
+	editableAllow,
+	withEditedAllow,
+} from '../session-allow.js'
 
 const commands = builtinCommandArguments()
 
@@ -216,5 +223,42 @@ describe('the rule the kernel consults', () => {
 			}).decision,
 		).toBe('deny')
 		expect(gate.evaluate(call('rm -rf /')).decision).toBe('deny')
+	})
+})
+
+describe('a rule the person rewrote before accepting it', () => {
+	const offered = (command: string) => {
+		const allows = allowsForBatch([{ name: 'bash', input: { command } }], commands)
+		if (!allows) throw new Error(`nothing is offered to remember for ${command}`)
+		return allows
+	}
+	const prefix = offered('pnpm run build')
+
+	it('offers one command rule to rewrite, and nothing where the answer names several', () => {
+		expect(editableAllow(prefix)?.text).toBe('pnpm run *')
+		const two = offered('npm test && npm run lint')
+		expect(editableAllow(two)).toBeUndefined()
+		expect(withEditedAllow(two, 'anything *')).toEqual(two)
+	})
+
+	it('takes what was written as the rule, and remembers nothing for an empty one', () => {
+		expect(withEditedAllow(prefix, '  pnpm *  ')).toEqual([
+			{ kind: 'prefix', tool: 'bash', prefix: 'pnpm' },
+		])
+		expect(withEditedAllow(prefix, 'pnpm * build *')).toEqual([
+			{ kind: 'command', tool: 'bash', command: 'pnpm * build *' },
+		])
+		expect(withEditedAllow(prefix, '   ')).toEqual([])
+	})
+
+	it('says a rule too long for the gate was not remembered, and saves nothing', () => {
+		const persist = vi.fn(() => ({ path: '/project/settings' }))
+		const session = createSessionAllows(commands, { cwd: '/project', persist })
+		const long = withEditedAllow(prefix, `pnpm ${'a'.repeat(100_000)}`)
+		expect(session.add(long)).toMatch(/too long to remember/)
+		expect(persist).not.toHaveBeenCalled()
+		// The next answer is taken as usual.
+		session.add(prefix)
+		expect(persist).toHaveBeenCalledOnce()
 	})
 })

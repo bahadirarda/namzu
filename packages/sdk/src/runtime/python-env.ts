@@ -12,6 +12,7 @@ import {
 } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { posix, win32 } from 'node:path'
+import { atomicWriteFile } from '../utils/atomic-write.js'
 import { cleanPythonEnvironment } from '../utils/python-on-path.js'
 import type { PythonRuntime } from './python-runtime.js'
 
@@ -130,7 +131,8 @@ async function readMarker(file: string): Promise<LayerMarker | undefined> {
 }
 
 async function writeMarker(file: string, marker: LayerMarker): Promise<void> {
-	await writeFile(file, `${JSON.stringify(marker)}\n`)
+	// Replaced whole: a marker read half-written would have the layer emptied and made again.
+	await atomicWriteFile(file, `${JSON.stringify(marker)}\n`)
 }
 
 /** `pip` and `pip3` for a layer made without pip of its own: they run the base's pip module. */

@@ -16,7 +16,7 @@ import {
 	normalizeBrowserSites,
 	withBrowserSiteRules,
 } from '../browser-sites.js'
-import { compilePermissions } from '../rules.js'
+import { compilePermissionLayers, compilePermissions } from '../rules.js'
 
 /**
  * The site compiler against the kernel's own gate, with the real browser
@@ -196,6 +196,19 @@ describe('browser.sites through the real gate', () => {
 				url: 'https://example.com/evil',
 			}),
 		).toBe('deny')
+	})
+
+	it('keeps a deny written in one config layer of several ahead of the site rules', () => {
+		// Two layers with rules compile to rules that name no tool.
+		const table = compilePermissionLayers([{ browser: 'deny' }, { bash: 'allow' }]).rules
+		const merged = withBrowserSiteRules(table, rules)
+		expect(decide(merged, 'browser', { action: 'navigate', url: 'https://example.com/' })).toBe(
+			'deny',
+		)
+		expect(decide(merged, 'browser', { action: 'tabs', op: 'select', tab: 't2' })).toBe('deny')
+		// The tool the layers do not deny is still the site rules' to decide.
+		const act = { action: 'click', ref: 'e1', origin: 'https://example.com' }
+		expect(decide(merged, 'browser_act', act)).toBe('allow')
 	})
 })
 

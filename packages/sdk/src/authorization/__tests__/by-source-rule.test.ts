@@ -72,6 +72,31 @@ describe('by_source authorization rules', () => {
 		expect(matched.matchedRule?.type).toBe('by_source')
 	})
 
+	it('a predicate that asks a gate of its own can pass the source on to it', () => {
+		// Two tables: the outer predicate asks the inner gate, and the inner
+		// table's ban on a server must still be read.
+		const inner = gate([{ type: 'by_source', sources: ['mcp:github'], decision: 'deny' }])
+		const outer = gate([
+			{
+				type: 'predicate',
+				description: 'asks the inner table',
+				decide: (call) =>
+					inner.evaluate({
+						toolName: call.toolName,
+						toolInput: call.toolInput,
+						toolDef: call.toolDef,
+						toolSource: call.toolSource,
+					}).decision === 'deny'
+						? 'deny'
+						: null,
+			} as AuthorizationRule,
+			{ type: 'by_source', sources: ['mcp:*'], decision: 'allow' },
+		])
+
+		expect(evaluate(outer, server).decision).toBe('deny')
+		expect(evaluate(outer, otherServer).decision).toBe('allow')
+	})
+
 	it('keeps first-match rule order', () => {
 		const sourceRule: AuthorizationRule = {
 			type: 'by_source',

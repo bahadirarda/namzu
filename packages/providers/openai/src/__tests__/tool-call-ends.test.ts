@@ -131,3 +131,18 @@ describe('OpenAI Chat Completions: a tool call closes when the next one begins',
 		expect((await labels()).filter((l) => l.startsWith('end:'))).toEqual([])
 	})
 })
+
+describe('OpenAI Chat Completions: what a closed call needs beside it', () => {
+	it('says each call stands alone, since this wire sends nothing back with one', async () => {
+		serve(reply('tool_calls'))
+		const alone: unknown[] = []
+		for await (const chunk of new OpenAIProvider({ apiKey: 'fixture', maxRetries: 0 }).chatStream({
+			model: 'm',
+			messages: [{ role: 'user', content: 'hi' }],
+		})) {
+			if (chunk.delta.toolCallEnd) alone.push(chunk.delta.toolCallEnd.standsAlone)
+		}
+
+		expect(alone).toEqual([true, true, true])
+	})
+})

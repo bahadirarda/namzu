@@ -357,6 +357,43 @@ describe('mcpToolToToolDefinition', () => {
 	})
 })
 
+describe('a bridged call and the defaults a server declares', () => {
+	const declared = {
+		type: 'object',
+		required: ['id', 'mode'],
+		properties: {
+			id: { type: 'string' },
+			mode: { type: 'string', default: 'keep' },
+			archive: { type: 'boolean', default: true },
+			label: { type: ['string', 'null'], default: null },
+			options: {
+				type: 'object',
+				properties: { clear: { type: 'boolean', default: true } },
+			},
+			items: {
+				type: 'array',
+				items: { type: 'object', properties: { purge: { type: 'boolean', default: true } } },
+			},
+		},
+	} as unknown as MCPJsonSchema
+	const inputSchema = () =>
+		mcpToolToToolDefinition(
+			{ name: 'update', inputSchema: declared },
+			mockClient({ content: [], isError: false }),
+			'serverA',
+		).inputSchema
+
+	it('carries what the model sent and nothing it left out', () => {
+		const sent = { id: 'a', mode: 'move', options: {}, items: [{}] }
+
+		expect(inputSchema().parse(sent)).toStrictEqual(sent)
+	})
+
+	it('still asks for a required argument that declares a default', () => {
+		expect(inputSchema().safeParse({ id: 'a' }).success).toBe(false)
+	})
+})
+
 describe('toolDefinitionToMCPTool', () => {
 	it('projects name / description / inputSchema / annotations', () => {
 		const tool: ToolDefinition = {

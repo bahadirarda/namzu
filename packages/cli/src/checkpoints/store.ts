@@ -501,7 +501,14 @@ export class FileCheckpointStore {
 		if (!collectOrphans) return
 		const named = new Set<string>()
 		for (const r of history.recs) for (const sha of referencedBlobs(r.m)) named.add(sha)
-		for (const sha of blobs.keys()) if (!named.has(sha)) await removeBlob(history.root, sha)
+		const unnamed = [...blobs.keys()].filter((sha) => !named.has(sha))
+		if (unnamed.length === 0) return
+		// The history was read a while ago. Another process on this conversation may
+		// have saved a body and named it since, so the manifests are asked again.
+		const current = await readManifests(history.root)
+		if (current.unreadable.length > 0) return
+		for (const m of current.manifests) for (const sha of referencedBlobs(m)) named.add(sha)
+		for (const sha of unnamed) if (!named.has(sha)) await removeBlob(history.root, sha)
 	}
 
 	private async expire(history: History, rec: Rec): Promise<void> {

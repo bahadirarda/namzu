@@ -1700,6 +1700,9 @@ export function createDesktopHostExtensions(
 			throw new Error('Trust this folder before opening its conversations.')
 		const state = await openSessions(cwd, home === undefined ? undefined : { stateRoot: home })
 		try {
+			// Opening takes a while, and the trust may have been taken back during it.
+			if (!isTrustedAtStateRoot(cwd, state.root))
+				throw new Error('Trust this folder before opening its conversations.')
 			return await run(state)
 		} finally {
 			closeSessions(state)
@@ -2305,7 +2308,8 @@ export function createDesktopHostExtensions(
 			if (await sharedWithAnother(state, checkout, id)) return
 			const records = [id, ...sessionsSharingCheckout(state.paths.projectDir(), checkout.path, id)]
 			const kept = await removeConversationCheckout(
-				checkoutOptions(),
+				// The holds that say who works in it are read from the home the conversation was.
+				{ ...checkoutOptions(), stateRoot: state.root },
 				checkout,
 				records.map((session) => sessionDirOf(state, session)),
 			)

@@ -131,3 +131,29 @@ describe('DeepSeek: a tool call closes when the next one begins', () => {
 		expect((await labels()).filter((l) => l.startsWith('end:'))).toEqual([])
 	})
 })
+
+describe('DeepSeek: what a closed call needs beside it', () => {
+	async function alone(text: string): Promise<unknown[]> {
+		serve(text)
+		const out: unknown[] = []
+		for await (const chunk of new DeepSeekProvider({ apiKey: 'fixture', maxRetries: 0 }).chatStream(
+			{
+				model: 'deepseek-chat',
+				messages: [{ role: 'user', content: 'hi' }],
+			},
+		)) {
+			if (chunk.delta.toolCallEnd) out.push(chunk.delta.toolCallEnd.standsAlone)
+		}
+		return out
+	}
+
+	it('says a call the model did not reason before stands alone', async () => {
+		expect(await alone(reply('tool_calls'))).toEqual([true, true, true])
+	})
+
+	it('does not say so of a call reasoned before, whose reasoning has to go back with it', async () => {
+		const reasoned = sse({ index: 0, delta: { reasoning_content: 'read both first' } })
+
+		expect(await alone(reasoned + reply('tool_calls'))).toEqual([undefined, undefined, undefined])
+	})
+})

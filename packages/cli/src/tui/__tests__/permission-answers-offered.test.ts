@@ -152,3 +152,37 @@ describe('a call the review could not show in full', () => {
 		expect(kinds([bash('npm test')])).toContain('approve-rule')
 	})
 })
+
+describe('the answer that switches to auto mode', () => {
+	const auto = { autoAvailable: true }
+
+	it('comes after the narrower ones on a shell command, from a mode that asks', () => {
+		expect(kinds([bash('npm test')], auto)).toEqual([
+			'approve',
+			'approve-rule',
+			'approve-auto',
+			'reject',
+		])
+		expect(kinds([bash('npm test')], { ...auto, mode: 'accept-edits' })).toContain('approve-auto')
+	})
+
+	it.each([
+		['auto cannot run here', {}],
+		['plan mode', { ...auto, mode: 'plan' }],
+		['a scheduled run', { ...auto, batchOnly: true }],
+		['a call not shown in full', { ...auto, withheld: true }],
+		['the screen question', { ...auto, screenConsent: true }],
+	])('is not offered when %s', (_why, options) => {
+		expect(kinds([bash('npm test')], options)).not.toContain('approve-auto')
+	})
+
+	it('is not offered beside a call of another kind, or one a person is always asked about', () => {
+		expect(kinds([bash('ls'), edit], auto)).not.toContain('approve-auto')
+		expect(kinds([bash('curl x', { escalation: { sandboxEscape: true } })], auto)).not.toContain(
+			'approve-auto',
+		)
+		expect(kinds([bash('npm test', { authorization: { askRule: true } })], auto)).not.toContain(
+			'approve-auto',
+		)
+	})
+})

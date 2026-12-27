@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { PluginRegistry } from '../../registry/plugin/index.js'
 import { SkillRegistry } from '../../skills/registry.js'
@@ -375,6 +375,14 @@ describe('the hook environment of a common-layout plugin', () => {
 	})
 
 	it('does not widen the environment of a Namzu plugin', async () => {
+		// What the test's own process carries is inherited and is not the plugin's doing:
+		// another program that started the run may have set any of the three.
+		for (const name of [COMMON_ROOT_VARIABLE, COMMON_DATA_VARIABLE, COMMON_PROJECT_VARIABLE]) {
+			vi.stubEnv(name, undefined)
+		}
+		onTestFinished(() => {
+			vi.unstubAllEnvs()
+		})
 		const env = await lines({ root: '/p/root', dataDir })
 		expect(env.some((line) => line.startsWith(`${COMMON_ROOT_VARIABLE}=`))).toBe(false)
 		expect(env.some((line) => line.startsWith(`${COMMON_DATA_VARIABLE}=`))).toBe(false)

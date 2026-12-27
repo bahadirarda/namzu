@@ -42,9 +42,13 @@ function fixture() {
 	}
 	const inbox = createMonitorInbox()
 	const sent: { messages: readonly Message[]; options: SendOptions }[] = []
+	/** What happens while the next turn runs. */
+	const during: { run?: () => void } = {}
 	const send = vi.fn((messages: readonly Message[], options: SendOptions) =>
 		(async function* () {
 			sent.push({ messages, options })
+			during.run?.()
+			during.run = undefined
 			options.onConversationMessages?.(messages)
 			yield { kind: 'done', stopReason: 'end_turn' } as const
 		})(),
@@ -104,7 +108,7 @@ function fixture() {
 			ask: async () => ({ kind: 'approve' }),
 			options: { permissionMode: 'prompt' },
 		})
-	return { runtime, prompt, inbox, sent, announce, sessionId }
+	return { runtime, prompt, inbox, sent, announce, sessionId, during }
 }
 
 const text = (message: Message | undefined): string =>
@@ -156,6 +160,40 @@ describe('background commands wake an idle Desktop conversation', () => {
 		try {
 			await f.prompt('Start the jobs')
 			await expect(f.prompt(WORK_WAKE_PREFIX)).rejects.toThrow('Nothing new to report.')
+		} finally {
+			await f.runtime.close()
+		}
+	})
+
+	it('says nothing while a turn runs, and says it once when the turn did not carry it', async () => {
+		const f = fixture()
+		try {
+			await f.prompt('Start the jobs')
+			f.announce.mockClear()
+			let saidDuring = -1
+			f.during.run = () => {
+				f.inbox.addExit(job())
+				saidDuring = f.announce.mock.calls.length
+			}
+			await f.prompt('Keep going')
+			expect(saidDuring).toBe(0)
+			expect(f.announce.mock.calls).toEqual([[WORK_ENDED_NOTIFICATION, { sessionId: f.sessionId }]])
+		} finally {
+			await f.runtime.close()
+		}
+	})
+
+	it('wakes no turn for an end the running turn carried to the model', async () => {
+		const f = fixture()
+		try {
+			await f.prompt('Start the jobs')
+			f.announce.mockClear()
+			f.during.run = () => {
+				f.inbox.addExit(job())
+				f.inbox.take()
+			}
+			await f.prompt('Keep going')
+			expect(f.announce).not.toHaveBeenCalled()
 		} finally {
 			await f.runtime.close()
 		}

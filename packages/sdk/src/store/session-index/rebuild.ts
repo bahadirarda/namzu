@@ -1,6 +1,6 @@
-import { type Dirent, constants as fsConstants } from 'node:fs'
+import { type Dirent, constants as fsConstants, lstatSync } from 'node:fs'
 import { type FileHandle, open, readdir, stat } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, dirname, join, relative } from 'node:path'
 import { parseSessionLogLine, recordSha256 } from '../../session/log-hash.js'
 import type { ProjectId, SessionId, TurnId } from '../../types/ids/index.js'
 import { SESSION_RECORD_MAX_BYTES, type SessionRecord } from '../../types/session/records.js'
@@ -244,6 +244,52 @@ async function onePerSession(found: SessionLogLocation[]): Promise<SessionLogLoc
 		chosen.add(best)
 	}
 	return found.filter((log) => chosen.has(log))
+}
+
+/** Whether an error says there is nothing at the path: no entry, or a file where a folder was. */
+function isGone(error: unknown): boolean {
+	const { code } = error as NodeJS.ErrnoException
+	return code === 'ENOENT' || code === 'ENOTDIR'
+}
+
+/** Whether `folder` is a session's `subagents/` folder, where its children's logs are filed. */
+function isSubagentsFolder(folder: string): boolean {
+	return basename(folder) === 'subagents' && isEntityId(basename(dirname(folder)), 'session')
+}
+
+/**
+ * Whether the log at `logPath` is on disk at this moment where
+ * {@link discoverSessionLogs} would find it: a file, and for a child's log its
+ * parent's log too. Synchronous, so it can be asked inside a write transaction.
+ */
+function logStillThere(logPath: string): boolean {
+	let path = logPath
+	for (;;) {
+		try {
+			if (lstatSync(path, { throwIfNoEntry: false })?.isFile() !== true) return false
+		} catch (error) {
+			if (isGone(error)) return false
+			throw error
+		}
+		const folder = dirname(path)
+		if (!isSubagentsFolder(folder)) return true
+		path = `${dirname(folder)}.jsonl`
+	}
+}
+
+/** The `projects/` folder a log is filed in: above its slug and any `subagents/` tree. */
+function projectsFolderOf(logPath: string): string {
+	let folder = dirname(logPath)
+	while (isSubagentsFolder(folder)) folder = dirname(dirname(folder))
+	return dirname(folder)
+}
+
+/**
+ * Where the log a row names is filed under `projects`. A row written in a home
+ * this one was copied from names a file there, which says nothing about this home.
+ */
+function sameLogUnder(projects: string, logPath: string): string {
+	return join(projects, relative(projectsFolderOf(logPath), logPath))
 }
 
 // ─── rows ──────────────────────────────────────────────────────────────────
@@ -779,16 +825,23 @@ export abstract class SessionIndexBase implements SessionIndex {
 
 	/**
 	 * Writes wait for a background catch-up as reads do: a catch-up that reads a
-	 * log while its first record is being written finds no intact record and
-	 * clears the row, so a write that ran beside it could be undone.
+	 * log while it is being written sees less of it than the writer does, so the
+	 * two do not run beside each other in one process.
 	 */
 	async indexSession(input: SessionLogInput): Promise<IndexedSession | undefined> {
 		await this.settledForWrite()
 		return this.indexSessionNow(input)
 	}
 
-	/** {@link indexSession} without waiting for the catch-up; the catch-up's own path. */
-	protected async indexSessionNow(input: SessionLogInput): Promise<IndexedSession | undefined> {
+	/**
+	 * {@link indexSession} without waiting for the catch-up; the catch-up's own path.
+	 * `onRowsGone` is called when the rows these records continue are not there
+	 * to be continued.
+	 */
+	protected async indexSessionNow(
+		input: SessionLogInput,
+		onRowsGone?: () => void,
+	): Promise<IndexedSession | undefined> {
 		const location = { slug: input.slug, logPath: input.logPath }
 		let batch: IndexableRecord[] = []
 		let first = true
@@ -817,10 +870,13 @@ export abstract class SessionIndexBase implements SessionIndex {
 					// (another connection or process refreshing the same log since this one
 					// read the head): stand down, as a later batch does. Only a gap, where
 					// the row stops short of the records, is the caller's mistake.
-					if (first && (row === undefined || row.headSeq < head.record.seq - 1)) {
-						throw new SessionIndexError(
-							`The records for session ${head.record.sessionId} start at seq ${head.record.seq}, which does not continue the indexed head (seq ${row?.headSeq ?? 0}).`,
-						)
+					if (row === undefined || (first && row.headSeq < head.record.seq - 1)) {
+						onRowsGone?.()
+						if (first) {
+							throw new SessionIndexError(
+								`The records for session ${head.record.sessionId} start at seq ${head.record.seq}, which does not continue the indexed head (seq ${row?.headSeq ?? 0}).`,
+							)
+						}
 					}
 					return false
 				} else if (
@@ -907,26 +963,108 @@ export abstract class SessionIndexBase implements SessionIndex {
 	/** {@link refresh} without waiting for the catch-up; the catch-up's own path. */
 	protected async refreshNow(location: SessionLogLocation): Promise<SessionStaleness> {
 		const state = await this.staleness(location)
-		if (state === 'fresh') return state
-		if (state === 'missing') {
-			this.transaction((sink) => sink.clearSession(location.sessionId))
+		if (state === 'fresh') {
+			this.fileUnder(location)
 			return state
 		}
-		const row = state === 'grown' ? this.readSession(location.sessionId) : undefined
-		const from =
+		if (state !== 'missing') {
+			try {
+				await this.readLog(location, state)
+				// A slower read's rows can land over longer ones, and a faster writer's can
+				// make this one stand down short of the log: look once more.
+				const after = await this.staleness(location)
+				if (after !== 'fresh' && after !== 'missing') await this.readLog(location, after)
+			} catch (error) {
+				// Deleted between the look and the read.
+				if (!isGone(error)) throw error
+			}
+			if (logStillThere(location.logPath)) {
+				// A tail that yields no record leaves the row as it was, wherever that says it is.
+				this.fileUnder(location)
+				return state
+			}
+		}
+		// No log, so no rows: also those just read from a file deleted while it was open.
+		this.clearIfLogGone([location.sessionId], projectsFolderOf(location.logPath))
+		return 'missing'
+	}
+
+	/** Index what a log holds past its rows when `state` is 'grown', and all of it otherwise. */
+	private async readLog(location: SessionLogLocation, state: SessionStaleness): Promise<void> {
+		const before = this.readSession(location.sessionId)
+		const row = state === 'grown' ? before : undefined
+		let from =
 			row === undefined
 				? undefined
 				: { offset: row.logBytes, seq: row.headSeq, sha256: row.headSha256 }
-		const indexed = await this.indexSessionNow({
-			slug: location.slug,
-			logPath: location.logPath,
-			records: readIndexableRecords(location.logPath, from),
-		})
-		// A log re-read from the start that yields no intact record keeps no rows.
-		if (indexed === undefined && from === undefined) {
-			this.transaction((sink) => sink.clearSession(location.sessionId))
+		let rowsGone = false
+		const read = () =>
+			this.indexSessionNow(
+				{
+					slug: location.slug,
+					logPath: location.logPath,
+					records: readIndexableRecords(location.logPath, from),
+				},
+				() => {
+					rowsGone = true
+				},
+			)
+		let indexed: IndexedSession | undefined
+		try {
+			indexed = await read()
+		} catch (error) {
+			if (!rowsGone) throw error
 		}
-		return state
+		// Another writer took the rows away while this read was continuing them:
+		// read the log again from its start, once. A log that is gone has no rows.
+		if (rowsGone && logStillThere(location.logPath)) {
+			from = undefined
+			indexed = await read()
+		}
+		// A log re-read from the start that yields no intact record keeps no rows.
+		// Only the rows seen before the read go: ones written since then were read
+		// from more of the log than this was.
+		if (indexed === undefined && from === undefined && before !== undefined) {
+			this.transaction((sink) => {
+				if (sink.getSession(location.sessionId)?.headSha256 === before.headSha256) {
+					sink.clearSession(location.sessionId)
+				}
+			})
+		}
+	}
+
+	/**
+	 * Move a current row to where its log is now. A renamed project folder, or a
+	 * copied home, holds the same bytes at another path, so no read follows that
+	 * would rewrite the row.
+	 */
+	private fileUnder({ sessionId, slug, logPath }: SessionLogLocation): void {
+		const seen = this.readSession(sessionId)
+		if (seen === undefined || (seen.slug === slug && seen.logPath === logPath)) return
+		this.transaction((sink) => {
+			const row = sink.getSession(sessionId)
+			// Not if the log has since moved on: the path is then the old one.
+			if (row?.headSha256 === seen.headSha256 && logStillThere(logPath)) {
+				sink.putSession({ ...row, slug, logPath })
+			}
+		})
+	}
+
+	/**
+	 * Clear the rows of the sessions whose log is gone from `projects`. The look and
+	 * the removal happen in one write transaction: a list of logs is out of date as
+	 * soon as it is made, but no row can be written while the transaction is held,
+	 * and a log that appears after the look is indexed after it.
+	 */
+	private clearIfLogGone(sessionIds: readonly SessionId[], projects: string): void {
+		this.transaction((sink) => {
+			for (const id of sessionIds) {
+				const row = sink.getSession(id)
+				if (row === undefined || !logStillThere(sameLogUnder(projects, row.logPath))) {
+					sink.clearSession(id)
+				}
+			}
+		})
 	}
 
 	async sync(home: string): Promise<void> {
@@ -942,12 +1080,10 @@ export abstract class SessionIndexBase implements SessionIndex {
 			present.add(log.sessionId)
 			await this.refreshNow(log)
 		}
-		const gone = this.indexedSessionIds().filter((id) => !present.has(id))
-		if (gone.length > 0) {
-			this.transaction((sink) => {
-				for (const id of gone) sink.clearSession(id)
-			})
-		}
+		// Not in the list is not yet gone: another process may have created and
+		// indexed a log after the list was made.
+		const unlisted = this.indexedSessionIds().filter((id) => !present.has(id))
+		if (unlisted.length > 0) this.clearIfLogGone(unlisted, join(home, 'projects'))
 	}
 }
 

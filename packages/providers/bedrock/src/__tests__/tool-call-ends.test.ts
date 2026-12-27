@@ -79,4 +79,21 @@ describe('bedrock tool blocks', () => {
 		])
 		expect(seen.filter((l) => l.startsWith('end:'))).toEqual([])
 	})
+
+	it('says a closed call needs nothing sent back beside it', async () => {
+		const ends: unknown[] = []
+		for await (const chunk of providerOver([
+			toolStart(0, 'call_a'),
+			toolArgs(0, '{}'),
+			stop(0),
+			{ messageStop: { stopReason: 'tool_use' } },
+		]).chatStream({
+			model: 'anthropic.claude-haiku-4-5-20251001-v1:0',
+			messages: [{ role: 'user', content: 'q' }],
+		})) {
+			if (chunk.delta.toolCallEnd) ends.push(chunk.delta.toolCallEnd)
+		}
+
+		expect(ends).toEqual([{ index: 0, id: 'call_a', standsAlone: true }])
+	})
 })

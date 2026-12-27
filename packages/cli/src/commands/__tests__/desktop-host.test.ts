@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import {
 	appendFileSync,
 	existsSync,
@@ -61,6 +62,10 @@ import { namzuHomePath } from '../../integrations/state/home.js'
 import { LogWriter } from '../../integrations/subagents/__fixtures__/session-logs.js'
 import { teamNameFor } from '../../integrations/teams/runner.js'
 import { threadBrief } from '../../integrations/threads/prompt.js'
+import {
+	createConversationCheckout,
+	holdConversationCheckout,
+} from '../../integrations/worktrees/conversation-checkout.js'
 import { claimPalConversation } from '../../pals/conversations.js'
 import * as palConversations from '../../pals/conversations.js'
 import * as palEnvironment from '../../pals/environment.js'
@@ -3636,3 +3641,69 @@ it('answers a suggested next message from the last exchange, and nothing when th
 		await owner.close()
 	}
 })
+
+it('reads no conversation of a folder whose trust is taken back while they are opened', async () => {
+	const owner = runtime()
+	const host = createDesktopHostExtensions(owner, cwd)
+	host['namzu/project/trust']({ confirmed: true, cwd })
+	const { state } = await seeded()
+	const actualOpen = sessionStorage.openSessions
+	vi.spyOn(sessionStorage, 'openSessions').mockImplementation(async (...args) => {
+		const opened = await actualOpen(...args)
+		writeFileSync(join(opened.root, 'trust.json'), JSON.stringify({ version: 1, trusted: [] }))
+		return opened
+	})
+	try {
+		await expect(host['namzu/conversations/list']()).rejects.toThrow('Trust this folder')
+	} finally {
+		closeSessions(state)
+		await owner.close()
+	}
+})
+
+it.each([
+	['removes it when nothing works in it', false],
+	['keeps it while something works in it', true],
+])(
+	'judges an archived conversation’s worktree in the home the request began in: %s',
+	async (_what, held) => {
+		rmSync(join(cwd, '.git'), { recursive: true })
+		const git = (...args: string[]) => execFileSync('git', ['-C', cwd, ...args], { stdio: 'pipe' })
+		git('init', '-q')
+		git(
+			...['-c', 'user.name=T', '-c', 'user.email=t@example.invalid'],
+			...['commit', '-q', '--allow-empty', '-m', 'one'],
+		)
+		const owner = runtime()
+		const host = createDesktopHostExtensions(owner, cwd)
+		host['namzu/project/trust']({ confirmed: true, cwd })
+		const { state, sessionId } = await seeded()
+		const checkout = await createConversationCheckout({
+			project: cwd,
+			stateRoot: state.root,
+			config: {},
+			say: () => {},
+			sessionDir: state.paths.sessionDir({ sessionId }),
+		})
+		const release = held
+			? await holdConversationCheckout(cwd, checkout, 'another', checkout.path, state.root)
+			: undefined
+		const replacementHome = join(root, 'replacement-state')
+		mkdirSync(replacementHome)
+		const actualOpen = sessionStorage.openSessions
+		vi.spyOn(sessionStorage, 'openSessions').mockImplementation(async (...args) => {
+			const opened = await actualOpen(...args)
+			vi.stubEnv('NAMZU_HOME', replacementHome)
+			return opened
+		})
+		try {
+			await host['namzu/conversations/archive']({ sessionId })
+			expect(existsSync(checkout.path)).toBe(held)
+		} finally {
+			vi.stubEnv('NAMZU_HOME', state.root)
+			await release?.()
+			closeSessions(state)
+			await owner.close()
+		}
+	},
+)

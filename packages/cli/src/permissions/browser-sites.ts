@@ -442,6 +442,21 @@ function isBrowserDeny(rule: AuthorizationRule): boolean {
 }
 
 /**
+ * A rule that decides by a function names no tool, and the rules of several config layers are of
+ * that kind: what such a rule denies of a browser call is asked of it here, ahead of the site rules.
+ */
+function browserDenyOf(rule: AuthorizationRule): AuthorizationRule[] {
+	if (rule.type !== 'predicate') return []
+	return [
+		{
+			...rule,
+			decide: (call) =>
+				BROWSER_TOOLS.has(call.toolName) && rule.decide(call) === 'deny' ? 'deny' : null,
+		},
+	]
+}
+
+/**
  * The session's rules with the site rules in them: a `[permissions]` deny
  * that names a browser tool first (it still wins), then the site rules, then
  * the rest of the table. An `allow` or `ask` for `browser` in the table is
@@ -453,6 +468,7 @@ export function withBrowserSiteRules(
 ): AuthorizationRule[] {
 	return [
 		...tableRules.filter(isBrowserDeny),
+		...tableRules.flatMap(browserDenyOf),
 		...siteRules,
 		...tableRules.filter((rule) => !isBrowserDeny(rule)),
 	]

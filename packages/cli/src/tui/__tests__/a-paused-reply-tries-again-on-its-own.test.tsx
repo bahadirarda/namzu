@@ -29,6 +29,29 @@ const pausedByNetwork = (): AgentEvent =>
 		providerError: { kind: 'network', providerId: 'openai', providerCode: 'ECONNRESET' },
 	}) as unknown as AgentEvent
 
+/** A usage limit whose end the service named, a minute from now. */
+const pausedByLimit = (): AgentEvent =>
+	({
+		kind: 'paused',
+		turnId: TURN,
+		checkpointId: '01a12552-fe6b-733f-bdfd-ee9abb0b6021',
+		reason: 'rate limit',
+		explanation: { id: 'provider.rate_limit', message: 'x', hint: 'y' },
+		failure: {
+			code: 'provider_error',
+			message: 'rate limit',
+			retryable: true,
+			details: { providerCode: 'rate_limit', retryAfterMs: 60_000 },
+		},
+		providerError: {
+			kind: 'throttle',
+			providerId: 'openai',
+			status: 429,
+			retryAfterMs: 60_000,
+			detail: 'quota exhausted',
+		},
+	}) as unknown as AgentEvent
+
 const facts = vi.hoisted(() => ({
 	/** Whether the store still holds the paused turn. */
 	active: true,
@@ -36,7 +59,9 @@ const facts = vi.hoisted(() => ({
 	sends: 0,
 	resumes: 0,
 	/** What each continued reply does, in order; the last one repeats. */
-	outcomes: [] as Array<'paused' | 'done'>,
+	outcomes: [] as Array<'paused' | 'limited' | 'done'>,
+	/** The first send stops at a usage limit instead of a lost connection. */
+	limitFirst: false,
 	/** Holds the first send open when set, so the screen stays busy. */
 	hold: undefined as Promise<void> | undefined,
 	/** Plays a chain that moves on after the first member streamed a few words. */
@@ -73,7 +98,9 @@ vi.mock('../agent.js', async (importOriginal) => {
 					return (async function* (): AsyncIterable<AgentEvent> {
 						yield outcome === 'paused'
 							? pausedByNetwork()
-							: ({ kind: 'done', stopReason: 'end_turn' } as AgentEvent)
+							: outcome === 'limited'
+								? pausedByLimit()
+								: ({ kind: 'done', stopReason: 'end_turn' } as AgentEvent)
 					})()
 				},
 				send: async function* (): AsyncIterable<AgentEvent> {
@@ -86,7 +113,7 @@ vi.mock('../agent.js', async (importOriginal) => {
 						return
 					}
 					if (facts.sends === 1) {
-						yield pausedByNetwork()
+						yield facts.limitFirst ? pausedByLimit() : pausedByNetwork()
 						if (facts.hold) await facts.hold
 						return
 					}
@@ -107,6 +134,7 @@ beforeEach(() => {
 	facts.sends = 0
 	facts.resumes = 0
 	facts.outcomes = ['done']
+	facts.limitFirst = false
 	facts.hold = undefined
 	facts.fallbackRestart = false
 	vi.useFakeTimers({
@@ -132,7 +160,7 @@ let lastShown = () => ''
 const flat = (frame: string | undefined) => (frame ?? '').replace(/\s+/g, ' ')
 
 /** Mount, send one message and wait for the pause that mends itself. */
-async function mountPaused() {
+async function mountPaused(shown = 'trying again in') {
 	const harness = render(<App ctx={{ cwd: '/w', version: '0.0.0-test' }} />)
 	mounted.push(harness)
 	lastShown = () => flat(harness.lastFrame())
@@ -140,7 +168,7 @@ async function mountPaused() {
 	harness.stdin.write('go')
 	await vi.advanceTimersByTimeAsync(40)
 	harness.stdin.write('\r')
-	await until(() => flat(harness.lastFrame()).includes('trying again in'), 'no countdown')
+	await until(() => flat(harness.lastFrame()).includes(shown), 'no countdown')
 	return harness
 }
 
@@ -258,6 +286,44 @@ describe('a pause that mends itself', () => {
 		release()
 		await vi.advanceTimersByTimeAsync(2_000)
 		await until(() => facts.resumes === 1, 'did not go on once free')
+	})
+})
+
+describe('a usage limit with a named end', () => {
+	const WAIT = 60_000
+	const limited = async () => {
+		facts.limitFirst = true
+		return mountPaused('Namzu continues at')
+	}
+
+	it('is waited until that time, not on the network’s schedule, and continues once', async () => {
+		const harness = await limited()
+		await vi.advanceTimersByTimeAsync(WAIT - 2_000)
+		expect(facts.resumes).toBe(0)
+		await vi.advanceTimersByTimeAsync(2_000 + 1_100)
+		await until(() => facts.resumes === 1, 'did not continue at the named time')
+		await vi.advanceTimersByTimeAsync(20 * 60_000)
+		expect(facts.resumes).toBe(1)
+	})
+
+	it('stops waiting on Esc, and leaves the reply paused', async () => {
+		const harness = await limited()
+		harness.stdin.write('\x1b')
+		await vi.advanceTimersByTimeAsync(100)
+		await vi.advanceTimersByTimeAsync(20 * 60_000)
+		expect(facts.resumes).toBe(0)
+		expect(flat(harness.lastFrame())).not.toContain('enter try now')
+	})
+
+	it('gives up after three tries in a row', async () => {
+		facts.outcomes = ['limited']
+		await limited()
+		for (let turn = 1; turn <= 3; turn++) {
+			await vi.advanceTimersByTimeAsync(WAIT + 1_100)
+			await until(() => facts.resumes === turn, `try ${turn} missing`)
+		}
+		await vi.advanceTimersByTimeAsync(30 * 60_000)
+		expect(facts.resumes).toBe(3)
 	})
 })
 

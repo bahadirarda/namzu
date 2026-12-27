@@ -87,10 +87,19 @@ function child() {
 		signalCode: null,
 		unref: () => undefined,
 	})
-	startSpawn.mockReturnValue(emitter)
+	let started!: () => void
+	const spawned = new Promise<void>((resolve) => {
+		started = resolve
+	})
+	startSpawn.mockImplementation(() => {
+		started()
+		return emitter
+	})
 	return {
 		stdout,
 		stderr,
+		/** Resolves when the tool has started its shell. */
+		spawned,
 		finish: (code: number | null = 0, signal: NodeJS.Signals | null = null) => {
 			stdout.end()
 			stderr.end()
@@ -414,7 +423,7 @@ describe('the timeout and the long wait', () => {
 			startSpawn.mockClear()
 			const c = child()
 			const pending = PowerShellTool.execute({ command, timeout: 5000 }, context)
-			await vi.waitFor(() => expect(startSpawn).toHaveBeenCalled())
+			await c.spawned
 			expect(lastCall().script, command).toContain(command)
 			c.finish(0)
 			const result = await pending

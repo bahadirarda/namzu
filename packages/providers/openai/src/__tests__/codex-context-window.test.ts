@@ -156,4 +156,23 @@ describe('the subscription route reads the context window from its model list', 
 		controller.abort(new Error('stop'))
 		await expect(p.resolveContextWindow('a', controller.signal)).rejects.toThrow('stop')
 	})
+
+	it('says how a model is meant to use tools only where the listing names a way it knows', async () => {
+		const p = provider()
+		answerWith(p, async () => ({
+			models: [
+				{ slug: 'runs-code', tool_mode: 'code_mode_only' },
+				{ slug: 'either', tool_mode: 'code_mode' },
+				{ slug: 'plain', tool_mode: 'direct' },
+				{ slug: 'newer', tool_mode: 'something_later' },
+				{ slug: 'silent' },
+			],
+		}))
+		expect(await p.resolveToolMode('RUNS-CODE')).toBe('code_mode_only')
+		expect(await p.resolveToolMode('either')).toBe('code_mode')
+		expect(await p.resolveToolMode('plain')).toBe('direct')
+		expect(await p.resolveToolMode('newer')).toBeUndefined()
+		expect(await p.resolveToolMode('silent')).toBeUndefined()
+		expect(await p.resolveToolMode('absent')).toBeUndefined()
+	})
 })

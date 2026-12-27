@@ -16,6 +16,7 @@ import {
 	parseNameStatus,
 	parseNumstat,
 	projectPathSegments,
+	readWorkingPicture,
 } from '../desktop-host-changes.js'
 import { type GitRunBytes, runGitBytes } from '../desktop-host-header.js'
 import { createDesktopHostExtensions } from '../desktop-host.js'
@@ -467,6 +468,69 @@ describe('diff', () => {
 			throw Object.assign(new Error('x'), { killed: true })
 		}
 		await expect(createProjectChanges({ run: hung }).diff(cwd, 'a.ts')).rejects.toThrow('too long')
+	})
+})
+
+describe('a changed picture', () => {
+	const png = (tail: string) =>
+		Buffer.concat([
+			Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+			Buffer.from(tail),
+		])
+	const src = (bytes: Buffer) => `data:image/png;base64,${bytes.toString('base64')}`
+
+	it('is sent as both sides, and only for bytes that are a picture', async () => {
+		writeFileSync(join(cwd, 'a.png'), png('new'))
+		writeFileSync(join(cwd, 'pointer.png'), 'version https://example.invalid/spec\n')
+		const git = scripted({
+			shown: {
+				'HEAD:./a.png': png('old'),
+				'HEAD:./pointer.png': Buffer.from('version 1\n'),
+			},
+		})
+		const reader = createProjectChanges({ run: git.run })
+		expect(await reader.diff(cwd, 'a.png')).toEqual({
+			before: null,
+			after: null,
+			binary: true,
+			truncated: false,
+			picture: { before: { src: src(png('old')) }, after: { src: src(png('new')) } },
+		})
+		// A text saved under a picture's name is still compared as text.
+		expect(await reader.diff(cwd, 'pointer.png')).toEqual({
+			before: 'version 1\n',
+			after: 'version https://example.invalid/spec\n',
+			binary: false,
+			truncated: false,
+		})
+	})
+
+	it('takes the before side of a renamed picture from its old path', async () => {
+		writeFileSync(join(cwd, 'new.png'), png('same'))
+		const git = scripted({
+			nameStatus: nul('R100', 'old.png', 'new.png'),
+			shown: { 'HEAD:./old.png': png('same') },
+		})
+		const diff = await createProjectChanges({ run: git.run }).diff(cwd, 'new.png')
+		expect(diff.picture?.before).toEqual({ src: src(png('same')) })
+	})
+
+	it('sends no bytes of a side over the cap', async () => {
+		writeFileSync(join(cwd, 'big.png'), Buffer.concat([png(''), Buffer.alloc(4 * 1024 * 1024)]))
+		const diff = await createProjectChanges({ run: scripted({}).run }).diff(cwd, 'big.png')
+		expect(diff).toEqual({ before: null, after: null, binary: true, truncated: true })
+	})
+
+	it('reads nothing through a link that leaves the folder, also one put there late', async () => {
+		writeFileSync(join(root, 'private.png'), png('outside'))
+		symlinkSync(join(root, 'private.png'), join(cwd, 'link.png'))
+		const reader = createProjectChanges({ run: scripted({}).run })
+		await expect(reader.diff(cwd, 'link.png')).rejects.toThrow('not inside this project')
+		// The path was checked, then became a link: what was opened is not what it resolves to now.
+		writeFileSync(join(cwd, 'swapped.png'), png('inside'))
+		await expect(readWorkingPicture(cwd, 'swapped.png', join(root, 'private.png'))).rejects.toThrow(
+			'not inside this project',
+		)
 	})
 })
 

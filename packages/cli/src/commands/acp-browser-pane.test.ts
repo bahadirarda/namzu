@@ -65,6 +65,25 @@ describe('the Browser pane link', () => {
 		expect(calls).toHaveLength(1)
 	})
 
+	it('opens nothing on connecting where the person’s tabs are read, until the agent has one', async () => {
+		let tabs: object[] = [{ tabId: 'theirs', owner: 'person' }]
+		const asked: string[] = []
+		const link = createAcpPaneLink({
+			offers: () => true,
+			ask: async (method) => {
+				asked.push(method)
+				return method === BROWSER_PANE_METHODS.tabs ? { tabs } : { tabId: 'mine' }
+			},
+		})
+		const channel = link.channel('s1')
+		expect(await channel.listTabs()).toEqual([])
+		expect(asked).toEqual([BROWSER_PANE_METHODS.tabs])
+
+		tabs = [...tabs, { tabId: 'mine', owner: 'agent' }]
+		expect(await channel.listTabs()).toEqual([{ tabId: 'mine' }])
+		expect(asked.slice(1)).toEqual([BROWSER_PANE_METHODS.tabs, BROWSER_PANE_METHODS.open])
+	})
+
 	it('retries a failed first open only on the next listing and preserves the relay code', async () => {
 		const asked: string[] = []
 		const transient = Object.assign(new Error('The pane has no window.'), {
