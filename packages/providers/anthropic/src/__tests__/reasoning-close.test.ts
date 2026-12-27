@@ -214,6 +214,50 @@ describe('a reasoning block streams, then closes', () => {
 	})
 })
 
+describe('what a closed tool call needs sent back beside it', () => {
+	const toolUse = (index: number) => [
+		{
+			type: 'content_block_start',
+			index,
+			content_block: { type: 'tool_use', id: 'call_1', name: 'read' },
+		},
+		{ type: 'content_block_stop', index },
+	]
+	const closing = (chunks: StreamChunk[]) => chunks.find((c) => c.delta.toolCallEnd)
+
+	it('says a call with no thinking before it stands alone', async () => {
+		const chunks = await chunksOf([{ type: 'message_start', message: { id: 'm' } }, ...toolUse(0)])
+
+		expect(closing(chunks)?.delta.toolCallEnd?.standsAlone).toBe(true)
+	})
+
+	it('hands over the thinking with a call reasoned before, and does not say it stands alone', async () => {
+		const chunks = await chunksOf([...THINKING_STREAM.slice(0, 6), ...toolUse(1)])
+
+		expect(closing(chunks)?.delta.toolCallEnd).toBeDefined()
+		expect(closing(chunks)?.delta.toolCallEnd?.standsAlone).toBeUndefined()
+		expect(closing(chunks)?.replayState).toMatchObject({
+			blocks: [{ type: 'thinking', signature: 'sig-abc' }],
+		})
+	})
+
+	it('says the same of a redacted block of thinking', async () => {
+		const chunks = await chunksOf([
+			{ type: 'message_start', message: { id: 'm' } },
+			{
+				type: 'content_block_start',
+				index: 0,
+				content_block: { type: 'redacted_thinking', data: 'opaque-bytes' },
+			},
+			{ type: 'content_block_stop', index: 0 },
+			...toolUse(1),
+		])
+
+		expect(closing(chunks)?.delta.toolCallEnd?.standsAlone).toBeUndefined()
+		expect(closing(chunks)?.replayState).toBeDefined()
+	})
+})
+
 describe('thinking can be asked for', () => {
 	async function bodyFor(thinking: unknown): Promise<Record<string, unknown>> {
 		const seen: { body?: Record<string, unknown> } = {}

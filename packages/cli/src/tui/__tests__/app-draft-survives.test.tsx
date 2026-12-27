@@ -464,7 +464,8 @@ describe('while the prompt is up', () => {
 		// Ctrl+U clears the box, and the prompt that waited is drawn.
 		harness.stdin.write('\x15')
 		await frameShows(harness.lastFrame, 'Do you want to', 'the prompt never opened')
-		expect(harness.lastFrame(), 'the composer is still drawing under the prompt').not.toContain('▏')
+		// The box is empty here, so no words of its own would show it: the card is the last thing drawn.
+		expect(harness.lastFrame(), 'the composer is still drawing under the prompt').toMatch(/╯\s*$/u)
 
 		// `q` decides nothing at the prompt; it must not reach the composer. Both
 		// keys go in now, in order, with nothing waited for between them: the

@@ -498,8 +498,8 @@ export function historySeenBy(request, text) {
 }
 
 /**
- * Starts watching the page for text that matches `pattern` and returns a function that resolves once it has
- * been on screen. A notice (a toast) lives a few seconds; a check that looks for it on a poll can miss it on
+ * Starts watching the page for text that matches `pattern` and returns a function that resolves, with the
+ * text that matched, once it has been on screen. A notice (a toast) lives a few seconds; a check that looks for it on a poll can miss it on
  * a slow machine, so the page itself reports the moment it shows up. Call it before the action that causes it.
  */
 export async function watchText(page, pattern) {
@@ -510,9 +510,10 @@ export async function watchText(page, pattern) {
 			window.__watched ??= {};
 			window.__watched[name] = new Promise((done) => {
 				const look = () => {
-					if (re.test(document.body.innerText)) {
+					const found = re.exec(document.body.innerText);
+					if (found) {
 						observer.disconnect();
-						done(true);
+						done(found[0]);
 					}
 				};
 				const observer = new MutationObserver(look);

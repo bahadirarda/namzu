@@ -491,3 +491,56 @@ describe('the judge model', () => {
 		])
 	})
 })
+
+describe('one approved retry of a refused call', () => {
+	const usage = { promptTokens: 40, completionTokens: 2, totalTokens: 42 }
+	const block = {
+		text: '<verdict>block</verdict><rule>Data sent out</rule><reason>No.</reason>',
+		usage,
+	}
+	const allow = { text: '<verdict>allow</verdict>', usage }
+	const changed = { ...request, call: { ...request.call, input: { command: 'npm test --force' } } }
+
+	/** A classifier that has just refused `request`, in the conversation `at.id`. */
+	async function refused() {
+		const at = { id: 'first' }
+		const provider = new MockLLMProvider({
+			turns: [block, block, allow, allow, allow, allow, allow, allow],
+		})
+		const built = build({ providerFor: async () => provider, conversation: () => at.id })
+		await inTurn(() => built.classifier.review(request))
+		const listed = built.classifier.recentBlocks()[0]
+		if (!listed) throw new Error('the refusal was not listed')
+		return { ...built, at, listed }
+	}
+
+	it('is for that call once, and is not given twice', async () => {
+		const { classifier, listed } = await refused()
+		expect(classifier.approveRetry(listed)).toBe(true)
+		expect(classifier.approveRetry(listed)).toBe(false)
+		expect(classifier.recentBlocks()).toEqual([])
+		expect(classifier.approvalNotes()).toHaveLength(1)
+
+		await inTurn(() => classifier.review(changed))
+		// A changed command is not the approved one, and leaves the approval unused.
+		expect(classifier.approvalNotes()).toHaveLength(1)
+		await inTurn(() => classifier.review(request))
+		expect(classifier.approvalNotes()).toEqual([])
+	})
+
+	it('belongs to the conversation that was asked', async () => {
+		const { classifier, listed, at } = await refused()
+		at.id = 'second'
+		expect(classifier.recentBlocks()).toEqual([])
+		expect(classifier.approveRetry(listed)).toBe(false)
+		at.id = 'first'
+		expect(classifier.approveRetry(listed)).toBe(true)
+		at.id = 'second'
+		expect(classifier.approvalNotes()).toEqual([])
+		classifier.dropApprovals()
+		at.id = 'first'
+		expect(classifier.approvalNotes()).toHaveLength(1)
+		classifier.dropApprovals()
+		expect(classifier.approvalNotes()).toEqual([])
+	})
+})

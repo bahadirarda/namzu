@@ -6,6 +6,7 @@ import {
 	IDLE_TITLE_GLYPH,
 	RESET_TERMINAL_TITLE_SEQUENCE,
 	TITLE_ANIMATION_MS,
+	isWaitingTitle,
 	setTerminalTitleSequence,
 	terminalTitleEnabled,
 	terminalTitleText,
@@ -124,5 +125,23 @@ describe('the animated busy glyph', () => {
 		expect(terminalTitleText({ busy: false, computer: false })).toBe(
 			`${IDLE_TITLE_GLYPH} ${DEFAULT_TERMINAL_TITLE}`,
 		)
+	})
+})
+
+describe('the title while something waits for the person', () => {
+	it('says so in words, blinks only its mark, and is told apart from a working title', () => {
+		const lit = terminalTitleText({ busy: true, waiting: true, named: 'deploy' })
+		const unlit = terminalTitleText({ busy: true, waiting: true, blinkOff: true, named: 'deploy' })
+		expect(lit).not.toBe(unlit)
+		expect(lit.slice(1)).toBe(unlit.slice(1))
+		expect(isWaitingTitle(lit)).toBe(true)
+		expect(isWaitingTitle(unlit)).toBe(true)
+		expect(isWaitingTitle(terminalTitleText({ busy: true, named: 'deploy' }))).toBe(false)
+		expect(isWaitingTitle(undefined)).toBe(false)
+	})
+
+	it('is not taken from a conversation’s own name', () => {
+		const named = terminalTitleText({ busy: false, named: 'Waiting for you · really' })
+		expect(isWaitingTitle(named)).toBe(false)
 	})
 })

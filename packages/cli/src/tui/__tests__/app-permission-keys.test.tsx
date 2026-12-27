@@ -76,6 +76,8 @@ let permissionHandoff = Promise.resolve()
  */
 let nowMs = 1_000_000
 let permissionDelayMs = 30
+/** Set by a test that says itself when the turn may ask; the delay above is for the rest. */
+let askGate: Promise<void> | undefined
 
 vi.mock('../../integrations/trust/store.js', () => ({
 	isTrusted: () => true,
@@ -153,7 +155,7 @@ vi.mock('../agent.js', async (importOriginal) => {
 					permissionModes.push(opts?.permissionMode)
 					turnSignals.push(opts?.signal)
 					yield { kind: 'delta', text: 'working' } as AgentEvent
-					await new Promise((r) => setTimeout(r, permissionDelayMs))
+					await (askGate ?? new Promise((r) => setTimeout(r, permissionDelayMs)))
 					if (opts?.permissionMode === 'auto') {
 						toolExecutions += 1
 						return
@@ -227,6 +229,30 @@ async function decisionSettles(timeoutMs?: number): Promise<void> {
 }
 
 /**
+ * Resolves on the first frame Ink draws that `shows` accepts, or at once when the
+ * one on screen already does. There is no deadline here: a frame that never
+ * comes is a hang, and the test's own timeout reports it.
+ */
+async function frameShows(
+	harness: ReturnType<typeof render>,
+	shows: (frame: string) => boolean,
+): Promise<void> {
+	if (!shows(harness.lastFrame() ?? '')) {
+		await new Promise<void>((resolve) => {
+			const write = harness.stdout.write
+			harness.stdout.write = (frame: string) => {
+				write(frame)
+				if (!shows(frame)) return
+				harness.stdout.write = write
+				resolve()
+			}
+		})
+	}
+	// Ink hands keys to what it has just drawn in an effect that runs after the write.
+	await new Promise((resolve) => setImmediate(resolve))
+}
+
+/**
  * Render, reach a running turn, type a draft, see the card wait for it, clear the
  * draft, and stop with the prompt open.
  *
@@ -234,6 +260,10 @@ async function decisionSettles(timeoutMs?: number): Promise<void> {
  * the setup is shared rather than restated with slightly different waits.
  */
 async function promptOpenWithDraftInFlight() {
+	let ask: () => void = () => {}
+	askGate = new Promise<void>((resolve) => {
+		ask = resolve
+	})
 	const harness = render(<App ctx={ctx} />)
 	// Registered for teardown BEFORE the first assertion below, so an assertion
 	// that throws still gets torn down. Unmounting at the end of each test
@@ -242,34 +272,32 @@ async function promptOpenWithDraftInFlight() {
 	// prompt never opened" — four misleading failures stacked on one real one.
 	// Found while mutation-checking this file, where exactly that happened.
 	mounted.push(harness)
-	// Probe → session → ready.
-	await tick(60)
+	// Probe → session → ready: the footer names the session's model.
+	await frameShows(harness, (frame) => frame.includes('a-model'))
 	// Start a turn. The keys go in separately on purpose: Ink delivers one
 	// `stdin.write` as ONE keypress, so `'go\r'` arrives as a single event whose
 	// `input` is the whole string and whose `key.return` is false — the
 	// composer takes it as pasted text and nothing is ever submitted. A test
 	// that batched them would sit there asserting against a turn that never ran.
 	harness.stdin.write('go')
-	await tick(20)
+	await frameShows(harness, (frame) => frame.includes('❯ go▏'))
 	harness.stdin.write('\r')
-	await tick(40)
-	// The follow-up the operator is part-way through typing while it runs.
+	await frameShows(harness, (frame) => turnSignals.length > 0 && frame.includes('esc to interrupt'))
+	// The follow-up the operator is part-way through typing while it runs. The
+	// turn does not ask until it is in the box.
 	harness.stdin.write('and then deploy')
-	// Poll rather than sleep a fixed interval. The mock parks 30ms before
-	// asking, but under the full parallel run the transform cost pushes every
-	// step out, and a fixed wait here made the whole file fail intermittently
-	// with "the prompt never opened" — a flake in the setup, reported as a
-	// failure of whatever the test was actually about.
-	await vi.waitFor(() =>
-		expect(harness.lastFrame(), 'no card waited for the draft').toContain('Waiting for you'),
+	await frameShows(harness, (frame) => frame.includes('❯ and then deploy'))
+	ask()
+	await frameShows(
+		harness,
+		(frame) => frame.includes('Waiting for you') || frame.includes('enter confirm'),
 	)
+	expect(harness.lastFrame(), 'no card waited for the draft').toContain('Waiting for you')
 	expect(harness.lastFrame(), 'the card was drawn over a draft').not.toContain('enter confirm')
 	expect(decisions, 'a waiting card decided').toEqual([])
 	// Ctrl+U clears the box, and the card that waited is drawn.
 	harness.stdin.write('\x15')
-	await vi.waitFor(() =>
-		expect(harness.lastFrame(), 'the prompt never opened').toContain('enter confirm'),
-	)
+	await frameShows(harness, (frame) => frame.includes('enter confirm'))
 	return harness
 }
 
@@ -297,6 +325,7 @@ beforeEach(() => {
 		releasePermissionHandoff = resolve
 	})
 	permissionDelayMs = 30
+	askGate = undefined
 	nowMs = 1_000_000
 	vi.spyOn(Date, 'now').mockImplementation(() => nowMs)
 })
@@ -483,19 +512,18 @@ describe('the permission prompt', () => {
 	})
 
 	it('toggles the immutable exact envelope without deciding the prompt', async () => {
-		const { stdin, lastFrame } = await promptOpenWithDraftInFlight()
+		const harness = await promptOpenWithDraftInFlight()
+		const { stdin, lastFrame } = harness
 		expect(lastFrame()).toContain('Bash command')
 		expect(lastFrame()).not.toContain('"calls"')
 
 		stdin.write('d')
-		await tick(100)
-		expect(lastFrame()).toContain('Exact prepared input')
+		await frameShows(harness, (frame) => frame.includes('Exact prepared input'))
 		expect(lastFrame()).toContain('"calls"')
 		expect(decisions).toEqual([])
 
 		stdin.write('d')
-		await tick(100)
-		expect(lastFrame()).toContain('Bash command')
+		await frameShows(harness, (frame) => frame.includes('Bash command'))
 		expect(decisions).toEqual([])
 	})
 
@@ -614,6 +642,62 @@ describe('the answers beyond yes and no', () => {
 		await decisionSettles()
 		expect(decisions).toEqual([{ kind: 'approve' }])
 		expect(remembered).toEqual([[{ kind: 'prefix', tool: 'bash', prefix: 'npm test' }]])
+	})
+
+	/** The card of `pnpm run build`, moved to the answer that holds its rule. */
+	async function onTheRule() {
+		requestedToolCalls = [
+			{ id: 'call-1', name: 'bash', input: { command: 'pnpm run build' }, isDestructive: false },
+		]
+		const harness = await promptOpenWithDraftInFlight()
+		harness.stdin.write('\u001b[B')
+		// Ctrl+A then Ctrl+E: keys of the field, so the answer under the cursor is the rule's.
+		harness.stdin.write('\x05')
+		await tick(60)
+		return harness
+	}
+
+	it('remembers the rule as the person rewrote it, n included', async () => {
+		const { stdin, lastFrame } = await onTheRule()
+		settle()
+		stdin.write('\x15')
+		stdin.write('pnpm *')
+		await vi.waitFor(() => expect(lastFrame()).not.toContain('pnpm run *'))
+		// `n` is a letter in the field: nothing was refused on the way.
+		expect(decisions).toEqual([])
+		stdin.write('\r')
+		await decisionSettles()
+		expect(decisions).toEqual([{ kind: 'approve' }])
+		expect(remembered).toEqual([[{ kind: 'prefix', tool: 'bash', prefix: 'pnpm' }]])
+	})
+
+	it('starts the guard again for typing in the rule that goes on past the card opening', async () => {
+		const { stdin } = await onTheRule()
+		nowMs += 200
+		stdin.write('x')
+		await tick(40)
+		// 400ms after the card, but only 200 after the last key.
+		nowMs += 200
+		stdin.write('\r')
+		await tick(60)
+		expect(decisions).toEqual([])
+
+		settle()
+		stdin.write('\r')
+		await decisionSettles()
+		expect(decisions).toEqual([{ kind: 'approve' }])
+	})
+
+	it('approves once and remembers nothing when the rule is left empty', async () => {
+		const { stdin } = await onTheRule()
+		settle()
+		stdin.write('\x15')
+		await tick(40)
+		settle()
+		stdin.write('\r')
+		await decisionSettles()
+		expect(decisions).toEqual([{ kind: 'approve' }])
+		expect(remembered.flat()).toEqual([])
 	})
 
 	it('does not settle a queued request on an answer given to another prompt', async () => {

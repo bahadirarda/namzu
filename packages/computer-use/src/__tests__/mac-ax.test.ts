@@ -3564,6 +3564,39 @@ describe('acting on controls', () => {
 		})
 	})
 
+	it.each([
+		['says it cannot tell', { done: false, delivery: 'unknown', detail: 'the app is busy' }],
+		['names the system’s late answer, as an older one does', { done: false, axError: -25204 }],
+	])(
+		'never says nothing was done when the helper %s: a repeat could press twice',
+		async (_case, reply) => {
+			const { surface } = setup({ snapshot: () => simpleTree(), act: () => reply })
+			const snap = await surface.uiSnapshot('501')
+
+			expect(await surface.uiAct(snap.root.children?.[0]?.ref ?? '', 'invoke')).toMatchObject({
+				ok: false,
+				delivery: 'delivered_unverified',
+				retrySafety: 'unsafe',
+			})
+		},
+	)
+
+	it('keeps an answer it could not read after asking as one that may have been acted on', async () => {
+		const { surface } = setup({
+			snapshot: () => simpleTree(),
+			act: () => {
+				throw { code: 'bad_reply', message: 'garbled' }
+			},
+		})
+		const snap = await surface.uiSnapshot('501')
+
+		expect(await surface.uiAct(snap.root.children?.[0]?.ref ?? '', 'invoke')).toMatchObject({
+			ok: false,
+			delivery: 'delivered_unverified',
+			retrySafety: 'unsafe',
+		})
+	})
+
 	it('turns the helper’s stale and ambiguous answers into typed failures', async () => {
 		let code = 'STALE_REF'
 		const { surface } = setup({
@@ -3645,6 +3678,49 @@ describe('input to a captured window', () => {
 		const shot = await ctx.surface.captureWindow('501')
 		return { ...ctx, shot }
 	}
+
+	it.each([
+		['there', 'delivered_verified', 'stand in the field'],
+		['missing', 'delivered_unverified', 'does not show'],
+		['unknown', 'delivered_unverified', 'cannot be known'],
+	])('says what the field read after typing: %s', async (readBack, delivery, detail) => {
+		const { surface, shot } = await captured({ type: () => ({ done: true, readBack }) })
+
+		const result = await surface.executeWindow(shot.captureId, {
+			type: 'type_text',
+			text: 'Hello',
+			delivery_mode: 'foreground',
+		})
+
+		expect(result).toMatchObject({ delivery, retrySafety: 'unsafe' })
+		expect(result?.detail).toContain(detail)
+	})
+
+	it.each([
+		['before', 'target', 'not_delivered', 'safe'],
+		['partway', 'target', 'delivered_unverified', 'unsafe'],
+		['partway', 'person', 'delivered_unverified', 'unsafe'],
+	])(
+		'says how far text got when it stopped %s for the %s',
+		async (stopped, cause, delivery, retrySafety) => {
+			const { surface, shot } = await captured({
+				type: () => ({ done: false, stopped, cause, typed: 3, total: 5 }),
+			})
+
+			const result = await surface.executeWindow(shot.captureId, {
+				type: 'type_text',
+				text: 'Hello',
+				delivery_mode: 'foreground',
+			})
+
+			expect(result).toMatchObject({ delivery, retrySafety })
+			if (stopped === 'partway') {
+				// What was planned after it must not run on half a text.
+				expect(result?.interrupted).toBe(true)
+				expect(result?.detail).toContain('3 of 5 characters went out')
+			}
+		},
+	)
 
 	it('keeps the helper timestamp and held keys with each regular and sampled image', async () => {
 		const dir = mkdtempSync(join(tmpdir(), 'mac-cap-'))

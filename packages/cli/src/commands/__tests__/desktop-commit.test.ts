@@ -1,7 +1,16 @@
-import { execFileSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import { execFile, execFileSync } from 'node:child_process'
+import {
+	chmodSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	symlinkSync,
+	unlinkSync,
+	writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { promisify } from 'node:util'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { removeTempDir } from '../../__fixtures__/temp-dir.js'
@@ -464,5 +473,110 @@ describe('the commit', () => {
 			"'reset', '-q', '--', ...all.map(literal)",
 			"'reset', '-q', '--', ...fresh",
 		])
+	})
+})
+
+describe('a project folder whose own name is what protects its files', () => {
+	/** A repository with a changed key file in `folder`, committed once before. */
+	function withFile(folder: string, name: string) {
+		const dir = repo()
+		mkdirSync(join(dir, folder))
+		writeFileSync(join(dir, folder, name), 'one\n')
+		git(dir, 'add', '.')
+		git(dir, 'commit', '-q', '-m', 'Folder')
+		writeFileSync(join(dir, folder, name), 'two\n')
+		return dir
+	}
+
+	it.each([
+		['.aws', 'config'],
+		['.namzu', 'settings.local.json'],
+	])('lists, sends and commits nothing of %s opened as the project', async (folder, name) => {
+		const dir = withFile(folder, name)
+		const project = join(dir, folder)
+		const suggest = vi.fn(async () => 'Change')
+		const commit = createProjectCommit({ isTrusted: trusted, suggest })
+
+		const preview = await commit.preview(project, [name])
+		expect(preview.files).toEqual([])
+		expect(suggest).not.toHaveBeenCalled()
+		await expect(
+			commit.commit(project, { paths: [name], message: 'x', fingerprints: {} }),
+		).rejects.toThrow()
+
+		git(dir, 'add', '.')
+		const staged = await commit.preview(project, [], undefined, { others: true })
+		expect(staged.staged?.blocker).toBeDefined()
+		expect(git(dir, 'log', '-1', '--format=%s').trim()).toBe('Folder')
+	})
+
+	it('judges a folder reached through a link by the name it was opened under as well', async () => {
+		const dir = withFile('plain', 'config')
+		symlinkSync(join(dir, 'plain'), join(dir, '.aws'))
+		const commit = createProjectCommit({ isTrusted: trusted })
+		const preview = await commit.preview(join(dir, '.aws'), ['config'], undefined, { plain: true })
+		expect(preview.files).toEqual([])
+	})
+
+	it('names a staged file outside the folder from the folder, so no two share a name', async () => {
+		const dir = withFile('app', 'a.txt')
+		writeFileSync(join(dir, 'a.txt'), 'two\n')
+		git(dir, 'add', '.')
+		git(dir, 'config', 'diff.relative', 'true')
+		const commit = createProjectCommit({ isTrusted: trusted })
+		const preview = await commit.preview(join(dir, 'app'), [], undefined, { others: true })
+		expect(preview.staged?.files.map((file) => file.path).sort()).toEqual(['../a.txt', 'a.txt'])
+		expect(preview.staged?.blocker).toBeDefined()
+	})
+})
+
+describe('a preview that writes its own message', () => {
+	/** A change the conversation made. */
+	const changed = () => {
+		const dir = repo()
+		writeFileSync(join(dir, 'a.txt'), 'two\n')
+		return dir
+	}
+
+	it('answers with the model’s, and with the plain one when no model answers', async () => {
+		const dir = changed()
+		const written = await createProjectCommit({
+			isTrusted: trusted,
+			suggest: async () => 'Say two',
+		}).preview(dir, ['a.txt'])
+		expect(written).toMatchObject({ suggestedMessage: 'Say two', messageSource: 'model' })
+
+		const plain = await createProjectCommit({
+			isTrusted: trusted,
+			suggest: async () => undefined,
+		}).preview(dir, ['a.txt'])
+		expect(plain).toMatchObject({ suggestedMessage: 'Update a.txt', messageSource: 'plain' })
+	})
+
+	it.each([{ others: true }, { plain: true }])('asks no model with %o', async (ask) => {
+		const suggest = vi.fn(async () => 'Say two')
+		const commit = createProjectCommit({ isTrusted: trusted, suggest })
+		const preview = await commit.preview(changed(), ['a.txt'], undefined, ask)
+		expect(preview.messageSource).toBe('plain')
+		expect(suggest).not.toHaveBeenCalled()
+	})
+
+	it('sends nothing of a file that changed while its diff was read', async () => {
+		const dir = changed()
+		const suggest = vi.fn(async () => 'Say two')
+		const run = promisify(execFile)
+		const commit = createProjectCommit({
+			isTrusted: trusted,
+			suggest,
+			git: async (args, cwd, env) => {
+				const out = await run('git', [...args], { cwd, env: { ...process.env, ...env } })
+				if (args[0] === 'diff' && args[1] === 'HEAD')
+					writeFileSync(join(dir, 'a.txt'), 'a token was pasted here\n')
+				return out
+			},
+		})
+		const preview = await commit.preview(dir, ['a.txt'])
+		expect(preview.messageSource).toBe('plain')
+		expect(suggest).not.toHaveBeenCalled()
 	})
 })

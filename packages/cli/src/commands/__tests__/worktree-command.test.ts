@@ -116,3 +116,34 @@ it('keeps a checkout a running session is working in, and names both folders', a
 	await manager.workspaceDriver.dispose(ref)
 	expect(existsSync(checkout)).toBe(false)
 })
+
+it('keeps a worktree with work in it until --force, and names what would go', async () => {
+	const { repo, invoke } = await fixture()
+	const created = await invoke('create', 'review')
+	expect(created.code).toBe(0)
+	const path = String(created.output?.path)
+	writeFileSync(join(path, 'notes.txt'), 'only here\n')
+
+	const kept = await invoke('remove', 'review')
+	expect(kept.code).toBe(64)
+	expect(kept.stderr).toContain('notes.txt')
+	expect(kept.stderr).toContain('--force')
+	expect(existsSync(join(path, 'notes.txt'))).toBe(true)
+
+	const forced = await invoke('remove', 'review', '--force')
+	expect(forced.code).toBe(0)
+	expect(existsSync(path)).toBe(false)
+	const branches = execFileSync('git', ['-C', repo, 'branch', '--list', 'namzu/review'], {
+		encoding: 'utf8',
+	})
+	expect(branches).toContain('namzu/review')
+})
+
+it('removes nothing under a name it does not manage', async () => {
+	const { invoke } = await fixture()
+	await invoke('create', 'review')
+	const wrong = await invoke('remove', 'other')
+	expect(wrong.code).not.toBe(0)
+	expect(wrong.stderr).toContain('no managed worktree named other')
+	expect((await invoke('list')).output?.worktrees).toMatchObject([{ label: 'review' }])
+})

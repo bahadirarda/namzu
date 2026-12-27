@@ -1019,10 +1019,17 @@ describe('computer use on the fast model', () => {
 			])
 			// The first lookup fails, and the one asked again never answers: a request that
 			// waited for it would never be drained.
+			let askedAgain = () => {}
+			const again = new Promise<void>((resolve) => {
+				askedAgain = resolve
+			})
 			if (failed)
 				listModels
 					.mockRejectedValueOnce(new Error('initial lookup failed'))
-					.mockImplementationOnce(() => new Promise<never>(() => {}))
+					.mockImplementationOnce(() => {
+						askedAgain()
+						return new Promise<never>(() => {})
+					})
 			const create = vi.spyOn(ProviderRegistry, 'create').mockImplementation(
 				() =>
 					({
@@ -1085,7 +1092,8 @@ describe('computer use on the fast model', () => {
 					expect(queryToolNames).toEqual(['computer_use'])
 				}
 				// A failed effort lookup is asked again with a later message, once, and no request
-				// waits for it.
+				// waits for it. The ask goes out a step behind the message, so it is awaited.
+				if (failed) await again
 				expect(listModels).toHaveBeenCalledTimes(failed ? 2 : 1)
 				expect(decisionList).not.toHaveBeenCalled()
 				expect(run).not.toHaveBeenCalled()

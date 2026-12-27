@@ -1334,3 +1334,96 @@ describe("a page's console and requests", () => {
 		expect(result.output).not.toContain('logo.png')
 	})
 })
+
+describe('several steps in one call', () => {
+	const origin = 'https://shop.example.com'
+	const steps = (refs: string[]) => ({
+		action: 'steps',
+		origin,
+		steps: refs.map((ref) => ({ action: 'click', ref })),
+	})
+
+	/** Runs each step as the turn does: a call of its own, told when it starts. */
+	async function stepped(
+		host: FakeHost,
+		refs: string[],
+		allow: (ref: string) => 'run' | 'refuse' | 'answer' = () => 'run',
+	) {
+		const { registry } = tools(host)
+		const ctx: ToolContext = {
+			...context(),
+			dispatchTool: async (name, input, options) => {
+				const verdict = allow((input as { ref: string }).ref)
+				if (verdict === 'refuse') return { success: false, output: '', error: 'needs a yes' }
+				// A hook may answer for a call that never runs.
+				if (verdict === 'answer') return { success: true, output: 'answered by a hook' }
+				await options?.beforeRun?.({ name, input, toolUseId: 'step' })
+				return registry.execute(name, input, context())
+			},
+		}
+		return registry.execute('browser_act', steps(refs), ctx)
+	}
+	const clicked = (host: FakeHost) => host.acted.map((action) => (action as { ref: string }).ref)
+
+	it('makes each step once, in order', async () => {
+		const host = fakeHost()
+		const result = await stepped(host, ['e1', 'e2', 'e3'])
+
+		expect(result.success).toBe(true)
+		expect(clicked(host)).toEqual(['e1', 'e2', 'e3'])
+	})
+
+	it('stops at a step that is not allowed, and says it did not run', async () => {
+		const host = fakeHost()
+		const result = await stepped(host, ['e1', 'e2', 'e3'], (ref) =>
+			ref === 'e2' ? 'refuse' : 'run',
+		)
+
+		expect(clicked(host)).toEqual(['e1'])
+		expect(`${result.output} ${result.error ?? ''}`).toContain(
+			'Stopped at step 2 of 3: it did not run.',
+		)
+	})
+
+	it('stops where a step was answered without running', async () => {
+		const host = fakeHost()
+		const result = await stepped(host, ['e1', 'e2', 'e3'], (ref) =>
+			ref === 'e2' ? 'answer' : 'run',
+		)
+
+		expect(clicked(host)).toEqual(['e1'])
+		expect(`${result.output} ${result.error ?? ''}`).toContain(
+			'Stopped at step 2 of 3: it did not run.',
+		)
+	})
+
+	it('stops when a step leaves another page in front', async () => {
+		const host = fakeHost()
+		const act = host.act.bind(host)
+		host.act = async (action) => {
+			const result = await act(action)
+			return {
+				...result,
+				effect: {
+					navigationCommitted: true,
+					added: 0,
+					removed: 0,
+					addedLines: [],
+					removedLines: [],
+				},
+			}
+		}
+		const result = await stepped(host, ['e1', 'e2'])
+
+		expect(clicked(host)).toEqual(['e1'])
+		expect(`${result.output} ${result.error ?? ''}`).toContain('Stopped after step 1 of 2')
+	})
+
+	it('runs nothing where the steps cannot each be made a call of their own', async () => {
+		const host = fakeHost()
+		const result = await run(host, 'browser_act', steps(['e1']))
+
+		expect(result.success).toBe(false)
+		expect(clicked(host)).toEqual([])
+	})
+})

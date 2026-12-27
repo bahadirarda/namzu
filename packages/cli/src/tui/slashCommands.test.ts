@@ -2302,3 +2302,43 @@ it('prefers exact saved commands over folded built-ins', () => {
 		rmSync(root, { recursive: true, force: true })
 	}
 })
+
+describe('the menu ordered by what was used', () => {
+	const names = (value: string, uses: Record<string, number>, files: readonly object[] = []) =>
+		matchSlashCommands(
+			value,
+			files as never,
+			undefined,
+			undefined,
+			new Map(Object.entries(uses)),
+		).map((command) => command.name)
+	const guarded = CLI_LOCAL_COMMANDS.find((command) => command.explicitSelection)?.name as string
+
+	it('lists the most used first and keeps the typed command in front of it', () => {
+		const plain = names('/c', {})
+		const last = plain.at(-1) as string
+		expect(names('/c', { [last]: 3 })[0]).toBe(last)
+		expect(names('/clear', { context: 9 })[0]).toBe('clear')
+	})
+
+	it('never lets use alone put a command that needs choosing on the first row', () => {
+		expect(guarded).toBeDefined()
+		// The bare slash lists everything, with the guarded command not first by itself.
+		const value = '/'
+		const plain = names(value, {})
+		expect(plain[0]).not.toBe(guarded)
+		const used = names(value, { [guarded]: 20 })
+		expect(used[0]).not.toBe(guarded)
+		expect(used).toContain(guarded)
+		// Nor through a file of the same name, listed beside it, which runs the command.
+		const file = { name: guarded, description: 'mine', body: '' }
+		expect(names(value, { [guarded]: 20 }, [file])[0]).not.toBe(guarded)
+	})
+
+	it('counts no use for a command file that cannot run', () => {
+		const broken = { name: 'clbroken', description: '', body: '', problem: 'no body' }
+		const listed = names('/cl', { clbroken: 50 }, [broken])
+		expect(listed[0]).not.toBe('clbroken')
+		expect(listed).toContain('clbroken')
+	})
+})

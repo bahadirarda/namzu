@@ -167,9 +167,11 @@ test("Move to project: one, several, a running reply, and a restart", { timeout:
 		// "Don’t work in a project" moves it to a chat of its own.
 		await rowIn(page.locator("[data-project-group]"), "gamma chat").locator(".sidebar-conversation-button").click({ button: "right" });
 		await page.getByRole("menuitem", { name: "Move to project…" }).click();
-		const movedOut = await watchText(page, /Moved to No project\./);
+		// The notice of the mixed move names the same place and may still be up, so only a whole line counts.
+		// A refusal is watched for too, so that it is reported in its own words.
+		const movedOut = await watchText(page, /^(?:Moved to No project\.|Couldn’t move .+)$/m);
 		await dialog.getByRole("button", { name: "Don’t work in a project" }).click();
-		await movedOut();
+		assert.equal(await movedOut(), "Moved to No project.");
 		await expect(dialog).toHaveCount(0);
 		await expect(rowIn(page.locator("[data-project-group]").filter({ hasText: "second-folder" }), "gamma chat")).toHaveCount(0, { timeout: T });
 		await picture(page, { path: join(shots, "12-moved-no-project-900.png") });
