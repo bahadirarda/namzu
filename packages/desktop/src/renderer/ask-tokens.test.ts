@@ -242,6 +242,19 @@ describe('the rules that place the ask, the box and the starters', () => {
 		expect(source).not.toContain('rounded-full')
 	})
 
+	// The square that goes out stays in the row, hidden. A filled animation is kept for as long as its
+	// element is, so the box would read as animating after every reply.
+	it('leaves nothing animating once the Stop square has gone out', () => {
+		const leaving = all.filter(
+			(d) => d.file === 'composer.css' && d.selector === '.composer-stop-leaving',
+		)
+		const value = (prop: string) => leaving.find((d) => d.prop === prop)?.value
+		expect(value('animation')).toContain('composer-stop-leave')
+		expect(value('animation')).not.toMatch(/\b(forwards|both)\b/)
+		expect(value('opacity')).toBe('0')
+		expect(value('visibility')).toBe('hidden')
+	})
+
 	it('draws Reject as a quiet answer, not an error', () => {
 		const reject = all.filter(
 			(d) =>

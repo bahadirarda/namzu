@@ -7,6 +7,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { GOAL_METHODS, GOAL_WAKE_PREFIX, type GoalView } from '../shared/goal-protocol.js'
 import { FAST_MODEL_CARD_ID } from '../shared/projection.js'
 import type { DesktopEvent, PermissionView } from '../shared/protocol.js'
+import { DesktopConversationStore } from './desktop-conversation-store.js'
 import { Operator } from './operator.js'
 import { RuntimeClient } from './rpc-client.js'
 
@@ -131,6 +132,65 @@ async function goalConversation(
 }
 
 const OBJECTIVE = 'Make the tests pass'
+
+it('reads the goal of a restored conversation once the engine holds it again', async () => {
+	// Nothing was sent in it, so it has no journal: a new engine refuses the id of the last run.
+	const held = new Set<string>()
+	vi.spyOn(RuntimeClient.prototype, 'supportsGoals').mockReturnValue(true)
+	const request = RuntimeClient.prototype.request
+	vi.spyOn(RuntimeClient.prototype, 'request').mockImplementation(async function (
+		this: RuntimeClient,
+		method,
+		params,
+		timeout,
+	) {
+		if (method === GOAL_METHODS.get) {
+			if (!held.has((params as { sessionId: string }).sessionId))
+				throw new Error('This conversation does not belong to this project.')
+			return { goal: null }
+		}
+		const result = await request.call(this, method, params, timeout)
+		if (method === 'session/new') held.add((result as { sessionId: string }).sessionId)
+		return result
+	})
+	const root = mkdtempSync(join(tmpdir(), 'namzu-operator-goal-'))
+	roots.push(root)
+	new DesktopConversationStore(root).write({
+		version: 1,
+		projects: [{ id: 'goal-project', path: process.cwd() }],
+		conversations: [
+			{
+				view: {
+					id: 'unsent-ui-session',
+					projectId: 'goal-project',
+					title: 'New conversation',
+					updatedAt: '2026-10-04T00:00:00.000Z',
+				},
+				runtimeSessionId: 'last-runs-runtime',
+				hasPrompted: false,
+				draft: 'half written',
+			},
+		],
+		projectDrafts: [],
+		attachments: [],
+	})
+	const owner = new Operator(
+		{
+			program: process.execPath,
+			args: [fileURLToPath(new URL('./__fixtures__/rpc-process.mjs', import.meta.url))],
+			env: { ...process.env, FIXTURE_REQUEST_LOG: join(root, 'requests.jsonl') },
+		},
+		() => {},
+		root,
+	)
+	owners.push(owner)
+	await owner.openProject(process.cwd())
+	// The window asks once, as soon as it shows the restored tab.
+	await expect(owner.readGoal('unsent-ui-session')).resolves.toEqual({
+		supported: true,
+		goal: null,
+	})
+})
 
 it('starts a goal as the first thing said, in the shown mode, with no message of the person’s', async () => {
 	const { owner, project, id, recorded, review, sent } = await goalConversation()

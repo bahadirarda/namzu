@@ -8607,15 +8607,8 @@ export class Operator {
 	private readonly goalDriver = new GoalDriver({
 		engine: (sessionId) => {
 			const session = this.conversations.get(sessionId)
-			if (
-				!session ||
-				session.computerSession ||
-				session.view.palId ||
-				(session.view.harness !== undefined && session.view.harness !== 'namzu')
-			)
-				return undefined
-			const project = this.projects.get(session.view.projectId)
-			if (!project?.view.trusted || !project.client.supportsGoals()) return undefined
+			const project = this.goalProject(session)
+			if (!session || !project) return undefined
 			return {
 				runtimeSessionId: session.runtimeSessionId,
 				request: (method, params) => project.client.request(method, params, 70_000),
@@ -8636,6 +8629,18 @@ export class Operator {
 		},
 		changed: (sessionId, state) => this.emit({ kind: 'goal', sessionId, state }),
 	})
+	/** The project whose engine keeps this conversation's goal; `undefined` where it has none. */
+	private goalProject(session: Conversation | undefined): Project | undefined {
+		if (
+			!session ||
+			session.computerSession ||
+			session.view.palId ||
+			(session.view.harness !== undefined && session.view.harness !== 'namzu')
+		)
+			return undefined
+		const project = this.projects.get(session.view.projectId)
+		return project?.view.trusted && project.client.supportsGoals() ? project : undefined
+	}
 	private idleForGoal(session: Conversation): boolean {
 		return (
 			this.idleForWake(session) &&
@@ -8691,6 +8696,15 @@ export class Operator {
 	async readGoal(sessionId: string): Promise<GoalState> {
 		// A conversation from the list that was not opened here yet has its goal too.
 		if (!this.conversations.has(sessionId)) this.adoptCatalogued(sessionId)
+		const session = this.conversations.get(sessionId)
+		// The window asks as soon as it shows a conversation, which after a restart is before the engine
+		// holds it again. It is attached first, as for the other reads of a conversation.
+		if (session?.needsLoad && this.goalProject(session)) {
+			this.assertConversationAvailable(sessionId)
+			await this.reattach(session).catch((error) => {
+				throw goneRowRead(session, error)
+			})
+		}
 		return this.goalDriver.read(sessionId)
 	}
 	async changeGoal(

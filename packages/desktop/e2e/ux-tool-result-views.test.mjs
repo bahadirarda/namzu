@@ -77,7 +77,14 @@ test(
 				.locator(".turn-activity-lone .tool-kind-search")
 				.filter({ hasText: "1 match in 1 file" });
 			await row.getByRole("button", { expanded: false }).click();
-			await row.getByRole("button", { name: "search-target.txt:2" }).click();
+			// The hits stand under the file they are in: its name, how many, and each line's number.
+			const file = row.getByRole("list", { name: "Search matches" }).locator(":scope > li");
+			await expect(file).toHaveCount(1);
+			await expect(file.getByRole("button", { name: "search-target.txt", exact: true })).toBeVisible();
+			await expect(file.locator(".tool-match-count")).toHaveText("1");
+			const hit = file.getByRole("button", { name: "search-target.txt, line 2: lane-match marker", exact: true });
+			await expect(hit).toHaveText("2 lane-match marker");
+			await hit.click();
 			await expect(
 				world.page.getByRole("tab", { name: /search-target.txt/ }),
 			).toBeVisible();

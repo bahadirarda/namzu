@@ -1285,16 +1285,19 @@
 	place-items: center;
 	color: var(--foreground);
 	pointer-events: none;
-	animation: composer-stop-leave 80ms ease-out forwards;
+	/* Gone by its own rule: a filled animation is never over, and this element stays. */
+	opacity: 0;
+	visibility: hidden;
+	animation: composer-stop-leave 80ms ease-out;
 }
 .pal-composer-shell .composer-stop-leaving {
 	width: 32px;
 	height: 32px;
 }
 @keyframes composer-stop-leave {
-	to {
-		opacity: 0;
-		visibility: hidden;
+	from {
+		opacity: 1;
+		visibility: visible;
 	}
 }
 :root[data-motion="reduce"] .composer-stop-leaving {
