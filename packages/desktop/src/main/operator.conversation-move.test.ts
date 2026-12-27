@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import type { DesktopEvent } from '../shared/protocol.js'
 import { DesktopConversationStore } from './desktop-conversation-store.js'
 import { Operator } from './operator.js'
@@ -148,4 +148,27 @@ it('a conversation that was never prompted is not moved', async () => {
 	const result = await owner.moveConversations([fresh.id], target.id)
 	expect(result.moved).toEqual([])
 	expect(result.failed[0]?.message).toContain('Send a message first')
+})
+
+it('a list asked for before the move does not put the original back', async () => {
+	const { owner, project, target } = await setup()
+	await owner.listConversations(project.id)
+	const { client } = (
+		owner as unknown as {
+			projects: Map<string, { client: { request(method: string): Promise<unknown> } }>
+		}
+	).projects.get(project.id) as { client: { request(method: string): Promise<unknown> } }
+	const request = client.request.bind(client)
+	let answer: (rows: unknown) => void = () => {}
+	const held = new Promise<unknown>((resolve) => {
+		answer = resolve
+	})
+	vi.spyOn(client, 'request').mockImplementation((...args) =>
+		args[0] === 'namzu/conversations/list' ? held : request(...args),
+	)
+	const listing = owner.listConversations(project.id)
+	expect((await owner.moveConversations(['saved'], target.id)).moved).toHaveLength(1)
+	// Read before the original was archived, and under the id the engine keeps it by.
+	answer([{ id: 'runtime-saved', title: 'Saved title', updatedAt: '2026-10-04T00:00:00.000Z' }])
+	expect(await listing).toEqual([])
 })

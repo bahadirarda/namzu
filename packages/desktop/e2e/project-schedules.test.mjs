@@ -47,6 +47,8 @@ async function audit(w, selector, tag) {
 		const out = [];
 		if (box.left < 0 || box.right > window.innerWidth || box.bottom > window.innerHeight + 1) out.push(`root outside ${JSON.stringify(box)}`);
 		for (const el of root.querySelectorAll("*")) {
+			// A drop-down keeps its value in a clipped one-pixel input that is not drawn.
+			if (el.matches('input[aria-hidden="true"]')) continue;
 			const r = el.getBoundingClientRect();
 			if (!r.width || !r.height) continue;
 			if (r.left < box.left - 1 || r.right > box.right + 1) out.push(`out ${el.tagName}.${el.className}`.slice(0, 80));
@@ -127,7 +129,9 @@ test("a project lists its own scheduled tasks, the Scheduled page filters by pro
 		const form = page.locator(".schedule-create");
 		await expect(form).toBeVisible({ timeout: T });
 		await expect(form.locator("[data-schedule-locked-folder]")).toContainText("quiet-project");
-		await expect(form.locator("select").filter({ hasText: "Choose another folder" })).toHaveCount(0);
+		// The other choices are drop-downs; the folder is not one of them.
+		await expect(form.getByRole("combobox", { name: "Frequency" })).toBeVisible();
+		await expect(form.getByRole("combobox", { name: "Folder" })).toHaveCount(0);
 		await audit(w, ".schedule-create", "create form at 1280");
 		await picture(page, { path: join(shots, "5-new-task-locked-folder-1280.png") });
 		await size(w, 900);

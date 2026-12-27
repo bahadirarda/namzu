@@ -506,7 +506,8 @@ describe.skipIf(IS_WINDOWS)('a peer that speaks the wire badly', () => {
 		for (;;) {
 			try {
 				pid = Number(readFileSync(marker, 'utf8'))
-				if (Number.isInteger(pid)) break
+				// A file just created is still empty, and an empty one reads as 0.
+				if (Number.isInteger(pid) && pid > 0) break
 			} catch {}
 			await new Promise((resolve) => setTimeout(resolve, 5))
 		}

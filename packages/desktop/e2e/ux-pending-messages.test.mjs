@@ -1,8 +1,9 @@
 // Messages typed while a reply runs wait as one-line rows on a card on top of the message box, not in the
 // conversation: one each in the order they will be used, with Send now (and Edit / Remove where the message can
 // still be taken back) on its line, an inline editor, and a message becomes an ordinary bubble the moment the
-// model receives it. A message sent while the model is writing is read at once, so the flows that need one still
-// waiting hold the reply at a running subagent. Real Electron app, real CLI host, scripted provider. No paid model.
+// model receives it. A message sent while the model is writing is read at once, and a waited subagent goes on by
+// itself to let one be read, so the flows that need a message still waiting hold a reply that has given its finish
+// reason but not closed its stream. Real Electron app, real CLI host, scripted provider. No paid model.
 // Run: pnpm --filter @namzu/desktop build && cd packages/desktop && xvfb-run -a node --test e2e/ux-pending-messages.test.mjs
 // Pictures go to $NAMZU_E2E_SHOTS when set.
 import assert from "node:assert/strict";
@@ -29,18 +30,14 @@ async function shot(w, name) {
 
 /** The first reply, held before the model has answered: a message sent into it would be read at once. */
 const HELD_AT_THE_MODEL = [{ tool: "bash", args: { command: "echo birinci" }, hold: "h" }, { text: "Ilk cevap." }];
-/** The first reply, held while its subagent works: a message sent into it waits for the next step. */
-const HELD_AT_A_SUBAGENT = [
-	{ tool: "Agent", args: { description: "Wait for the fixture", prompt: "Wait for the fixture.", subagent_type: "explore", run_in_background: false } },
-	{ text: "Ilk cevap." },
-];
-const childAsked = (request) => (request.messages ?? []).some((m) => m.role === "user" && flat(m.content).includes("Wait for the fixture."));
+/** The first reply, held as it ends: it is let finish, so a message sent into it waits for the next step. */
+const HELD_AS_IT_ENDS = [{ say: "Bakiyorum.", tool: "read", args: { path: "notes.txt" }, holdEnd: "h" }, { text: "Ilk cevap." }];
 
 function flow(name, body, first = HELD_AT_THE_MODEL) {
 	test(name, { timeout: 280000 }, async () => {
 		const world = await createWorld({
+			files: { "notes.txt": "some notes\n" },
 			rules: [
-				{ match: /^Wait for the fixture/, steps: [{ hold: "h", text: "The fixture is here." }] },
 				// The first message of a conversation carries a "[Sent at ...]" line before it, so this rule is not anchored.
 				{ match: /ilk-mesaj/, steps: first },
 				{ match: /^ikinci/, steps: [{ text: "Ikinci cevap." }] },
@@ -62,10 +59,9 @@ function flow(name, body, first = HELD_AT_THE_MODEL) {
 			await world.page.getByRole("alertdialog", { name: "Allow Namzu full access?" }).getByRole("button", { name: "Enable full access" }).click();
 			await expect(world.page.getByRole("button", { name: /Permissions: Full access/ })).toBeVisible({ timeout: T });
 			await send(world, "ilk-mesaj");
-			// The reply is under way, and where it is to wait at a subagent the subagent has asked the model.
-			await expect
-				.poll(() => (first === HELD_AT_A_SUBAGENT ? world.model.requests.some(childAsked) : world.model.requests.length >= 1), { timeout: T })
-				.toBe(true);
+			// The reply is under way, and where it is held as it ends its words are on screen.
+			await expect.poll(() => world.model.requests.length, { timeout: T }).toBeGreaterThanOrEqual(1);
+			if (first === HELD_AS_IT_ENDS) await expect(world.page.getByText("Bakiyorum.", { exact: true })).toBeVisible({ timeout: T });
 			await body(world);
 			failed = false;
 		} finally {
@@ -120,7 +116,7 @@ flow("a message typed while working waits as a row on top of the message box", a
 	await expect(rows(w).first().getByRole("button", { name: /^Edit/ })).toHaveCount(0);
 	await expect(rows(w).first().getByRole("button", { name: /^Remove/ })).toHaveCount(0);
 	await expect(rows(w).first().getByRole("button", { name: /^Send now/ })).toHaveCount(0);
-}, HELD_AT_A_SUBAGENT);
+}, HELD_AS_IT_ENDS);
 
 flow("up in an empty composer edits the newest waiting message in place, keeping its order", async (w) => {
 	await hold(w, "ucuncu-mesaj");
@@ -177,4 +173,4 @@ flow("a message stops waiting when the model receives it, and then is a normal m
 	await expect(w.page.locator("[data-message-role=user]", { hasText: "ucuncu-mesaj" })).toHaveCount(1);
 	const order = w.model.requests.map((r) => typed(r)).filter((t) => t.length).map((t) => t.join("|"));
 	console.log("REQUESTS", JSON.stringify(order));
-}, HELD_AT_A_SUBAGENT);
+}, HELD_AS_IT_ENDS);

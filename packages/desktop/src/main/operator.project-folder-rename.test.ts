@@ -167,6 +167,10 @@ describe('renameProjectAndFolder', () => {
 		expect(await readdir(join(env.home, 'projects'))).toEqual([ensured.slug])
 		expect(env.names.get(path)).toBe('Trip')
 		expect(env.origins.has(path)).toBe(true)
+		// The window is told the new name; the reopened connection went out with the old one.
+		expect(env.events.filter((event) => event.kind === 'connection').at(-1)).toMatchObject({
+			project: { id: project.id, path, name: 'Trip', status: 'ready' },
+		})
 	})
 
 	it('puts everything back when a step after the move fails', async () => {

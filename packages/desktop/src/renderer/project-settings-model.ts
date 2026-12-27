@@ -63,6 +63,22 @@ export function projectMemoryRows(memories: readonly SavedMemory[]): ProjectMemo
 	}
 }
 
+/**
+ * A save that is asked for again, with the same value, while it is under way is that one save:
+ * leaving a field after Enter in it must not write twice.
+ */
+export function createSaveOnce() {
+	let pending: { value: string; done: Promise<boolean> } | undefined
+	return (value: string, save: () => Promise<boolean>): Promise<boolean> => {
+		if (pending?.value === value) return pending.done
+		const done = save().finally(() => {
+			if (pending?.done === done) pending = undefined
+		})
+		pending = { value, done }
+		return done
+	}
+}
+
 /** Whether the "Tell Namzu what to change" box may send, and why it may not. */
 export function memoryAssistState(input: {
 	text: string

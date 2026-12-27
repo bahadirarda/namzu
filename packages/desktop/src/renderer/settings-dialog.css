@@ -11,7 +11,8 @@
 	margin: 0;
 	min-width: 0;
 }
-.settings-section > .settings-section-header:first-child {
+.settings-section > .settings-section-header:first-child,
+.settings-section > .models-section:first-child > .settings-section-header:first-child {
 	margin-top: 0;
 }
 .settings-section-actions {

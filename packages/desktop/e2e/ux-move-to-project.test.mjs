@@ -110,9 +110,11 @@ test("Move to project: one, several, a running reply, and a restart", { timeout:
 
 		// Several at once. The box was ticked, so there is no confirmation this time.
 		const modifier = process.platform === "darwin" ? "Meta" : "Control";
-		// Cmd or Ctrl on a first row opens it in a window; Shift starts a selection.
-		await rowIn(mine, "beta chat").locator(".sidebar-conversation-button").click({ modifiers: ["Shift"] });
-		await rowIn(mine, "gamma chat").locator(".sidebar-conversation-button").click({ modifiers: [modifier] });
+		// Cmd or Ctrl on a first row opens it in a window; Shift starts a selection, which runs from the open
+		// conversation to the row clicked. Beta is opened first, so the two rows of this project are taken.
+		await rowIn(mine, "beta chat").locator(".sidebar-conversation-button").click();
+		await expect(page.locator(".normal-transcript").getByText("beta chat", { exact: true }).first()).toBeVisible({ timeout: T });
+		await rowIn(mine, "gamma chat").locator(".sidebar-conversation-button").click({ modifiers: ["Shift"] });
 		const bar = page.getByRole("group", { name: "Selected conversations" });
 		await expect(bar.getByText("2 selected")).toBeVisible();
 		await picture(page, { path: join(shots, "5-selection-bar-1280.png") });

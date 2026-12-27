@@ -50,6 +50,8 @@ function startRecording() {
 				popup: { top: p.top, bottom: p.bottom, left: p.left, right: p.right },
 				trigger: t && { top: t.top, bottom: t.bottom, left: t.left, right: t.right },
 				viewport: window.innerHeight,
+				// Said in a failure, so it tells a popup that is leaving from one that is open.
+				state: popup.hasAttribute("data-open") ? "open" : popup.hasAttribute("data-ending-style") ? "closing" : "closed",
 			});
 		}
 		window.__recording = requestAnimationFrame(tick);
@@ -75,7 +77,7 @@ function assertBesideTrigger(frames, label) {
 		const near = (gap) => gap >= -1 && gap <= 24;
 		assert.ok(
 			near(above) || near(below),
-			`${label}: frame ${index} of ${frames.length} puts the popup at ${f.popup.top.toFixed(0)}..${f.popup.bottom.toFixed(0)} for a trigger at ${f.trigger.top.toFixed(0)}..${f.trigger.bottom.toFixed(0)}`,
+			`${label}: frame ${index} of ${frames.length} puts the popup at ${f.popup.top.toFixed(0)}..${f.popup.bottom.toFixed(0)} for a trigger at ${f.trigger.top.toFixed(0)}..${f.trigger.bottom.toFixed(0)}; the popup by frame: ${frames.map((x) => `${x.state} ${x.popup.bottom.toFixed(0)}/${x.trigger?.top.toFixed(0)}`).join(", ")}`,
 		);
 		assert.ok(
 			f.popup.right >= f.trigger.left - 1 && f.popup.left <= f.trigger.right + 1,

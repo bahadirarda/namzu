@@ -421,3 +421,34 @@ describe('a Project settings group', () => {
 		)
 	})
 })
+
+describe('the first heading of a page stands where the title block leaves it', () => {
+	// The margin comes off in the rule that already takes it off, for the two headings that are
+	// not the section's own first child.
+	const zeroed = (sheet: string, selector: string) =>
+		sheet
+			.replace(/\/\*[\s\S]*?\*\//g, '')
+			.split('}')
+			.filter((rule) => /\{\s*margin-top: 0;\s*$/.test(rule))
+			.some((rule) =>
+				rule
+					.slice(0, rule.indexOf('{'))
+					.split(',')
+					.some((part) => part.replace(/\s+/g, ' ').trim() === selector),
+			)
+
+	it('takes the margin off Providers inside its wrapper and Hooks after the empty anchor', () => {
+		expect(
+			zeroed(
+				readFileSync(join(dir, 'settings-dialog.css'), 'utf8'),
+				'.settings-section > .models-section:first-child > .settings-section-header:first-child',
+			),
+		).toBe(true)
+		expect(
+			zeroed(
+				css,
+				'.settings-section > #setting-plugins-manage:first-child + .settings-section-title',
+			),
+		).toBe(true)
+	})
+})

@@ -50,6 +50,8 @@ export interface OpenedBrowserContext {
 	readonly connection?: ExternalConnection
 	/** The pane's own list of tabs, where it lets the person's be read. */
 	readonly pane?: PaneAccess
+	/** The pane's own refusal of the last tab asked of this context. */
+	readonly tabError?: () => unknown
 }
 
 /** The tabs of the app's pane, seen from the context that drives them. */

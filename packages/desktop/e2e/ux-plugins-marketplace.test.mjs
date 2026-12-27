@@ -196,6 +196,19 @@ function fixtures() {
 	return { dir, market, ledger, zip };
 }
 
+/**
+ * Escape closes the open menu. It is pressed once the menu holds the keyboard, which is a frame or so
+ * after its rows are drawn. The menu then leaves with a short motion: opened again while it is still
+ * going, its rows are the old one's, so it is waited for.
+ */
+async function closeMenu(w) {
+	await expect
+		.poll(() => w.page.evaluate(() => Boolean(document.activeElement?.closest('[role="menu"]'))), { timeout: T })
+		.toBe(true);
+	await w.page.keyboard.press("Escape");
+	await expect(w.page.getByRole("menu")).toHaveCount(0);
+}
+
 test("Plugins: add a marketplace, see its offers, install, update, turn off, remove, upload", { timeout: 600000 }, async () => {
 	const { market, ledger, zip } = fixtures();
 	const world = await createWorld({
@@ -304,9 +317,7 @@ test("Plugins: add a marketplace, see its offers, install, update, turn off, rem
 		await expect(page(w).locator(".plugins-item", { hasText: "ledger" }).getByText("Off", { exact: true })).toBeVisible({ timeout: T });
 		await page(w).getByRole("button", { name: "Actions for ledger" }).click();
 		await expect(w.page.getByRole("menuitem", { name: "Turn on" })).toBeVisible({ timeout: T });
-		await w.page.keyboard.press("Escape");
-		// The menu leaves with a short motion: opened again while it is still going, its Remove is the old one's.
-		await expect(w.page.getByRole("menu")).toHaveCount(0);
+		await closeMenu(w);
 
 		// Remove: the dialog with its data checkbox.
 		await page(w).getByRole("button", { name: "Actions for ledger" }).click();
@@ -344,8 +355,7 @@ test("Plugins: add a marketplace, see its offers, install, update, turn off, rem
 		const check = w.page.getByRole("menuitem", { name: "Check for updates" });
 		await expect(check).toBeDisabled();
 		await expect(check).toHaveAttribute("title", /no source/);
-		await w.page.keyboard.press("Escape");
-		await expect(w.page.getByRole("menu")).toHaveCount(0);
+		await closeMenu(w);
 
 		// Remove the marketplace: the notice names what goes with it.
 		await page(w).getByRole("button", { name: "Actions for marketplace team-tools" }).click();

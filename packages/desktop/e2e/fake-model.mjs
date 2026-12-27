@@ -6,6 +6,8 @@
 // A rule matches the latest user message; its steps are consumed by the number
 // of tool results already present after that message, so replay is a pure
 // function of the request and never depends on timing.
+// A step with `hold: name` is not answered until `release(name)`; with `holdEnd: name` the whole answer and
+// its finish reason are sent and only the end of the stream waits for the release.
 import { createServer } from "node:http";
 import { failureHeaders } from "./fake-failure.mjs";
 
@@ -91,27 +93,27 @@ export async function startFakeModel(rules = [], options = {}) {
 				return;
 			}
 			const step = pick(rules, parsed.messages ?? []);
-			const emit = () => respond(res, parsed, step);
+			const emit = () =>
+				respond(res, parsed, step, step.holdEnd ? (end) => park(step.holdEnd, end) : undefined);
 			// A step may take real time to answer (`delayMs`), so a flow that needs the turn to have run for a while
 			// before a step begins gets it from the model, and the wait is the same on a slow machine or a fast one.
 			if (step.delayMs && !step.hold) return void setTimeout(emit, step.delayMs);
-			if (step.hold) {
-				const entry = holds.get(step.hold) ?? { released: false, waiters: [] };
-				holds.set(step.hold, entry);
-				if (!entry.released) {
-					entry.waiters.push(emit);
-					// A request's own "close" fires once its body was read, long before the client
-					// goes away; only the response closing early means the caller gave up.
-					res.on("close", () => {
-						if (!res.writableEnded)
-							entry.waiters = entry.waiters.filter((w) => w !== emit);
-					});
-					return;
-				}
-			}
+			if (step.hold) return void park(step.hold, emit, res);
 			emit();
 		});
 	});
+	/** Runs `go` once `name` is released, at once if it already was; dropped if the caller of `res` gives up. */
+	function park(name, go, res) {
+		const entry = holds.get(name) ?? { released: false, waiters: [] };
+		holds.set(name, entry);
+		if (entry.released) return go();
+		entry.waiters.push(go);
+		// A request's own "close" fires once its body was read, long before the client
+		// goes away; only the response closing early means the caller gave up.
+		res?.on("close", () => {
+			if (!res.writableEnded) entry.waiters = entry.waiters.filter((w) => w !== go);
+		});
+	}
 	await new Promise((r) => server.listen(0, "127.0.0.1", r));
 	const { port } = server.address();
 	return {
@@ -272,7 +274,7 @@ function responsesUsage(step) {
 }
 
 /** The step as a Responses answer: a stream of events, or one object when the request did not stream. */
-function respondResponses(res, request, step) {
+function respondResponses(res, request, step, atEnd) {
 	const id = "resp_e2e";
 	const usage = responsesUsage(step);
 	const item = step.tool
@@ -321,10 +323,12 @@ function respondResponses(res, request, step) {
 		send({ type: "response.output_item.done", output_index, item: part });
 	}
 	send({ type: "response.completed", response });
-	res.end();
+	const end = () => res.end();
+	if (atEnd) atEnd(end);
+	else end();
 }
 
-function respond(res, request, step) {
+function respond(res, request, step, atEnd) {
 	// A provider failure: `{ status, body, headers }` answers with that HTTP status instead of a reply.
 	if (step.status) {
 		res.writeHead(step.status, {
@@ -334,7 +338,7 @@ function respond(res, request, step) {
 		res.end(step.body ?? "");
 		return;
 	}
-	if (request.route === "responses") return respondResponses(res, request, step);
+	if (request.route === "responses") return respondResponses(res, request, step, atEnd);
 	const id = "chatcmpl-e2e";
 	const message = step.tool
 		? {
@@ -409,7 +413,9 @@ function respond(res, request, step) {
 		res.write(
 			`data: ${JSON.stringify({ id, object: "chat.completion.chunk", created: 1, model: request.model, choices: [], usage })}\n\n`,
 		);
-	res.end("data: [DONE]\n\n");
+	const end = () => res.end("data: [DONE]\n\n");
+	if (atEnd) atEnd(end);
+	else end();
 }
 
 function hash(s) {
