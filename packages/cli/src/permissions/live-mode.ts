@@ -1,4 +1,10 @@
-import { type ResumeHandler, type SessionApprovalPolicy, modeReviewsAllowedCalls } from '@namzu/sdk'
+import {
+	type ResumeHandler,
+	type SessionApprovalPolicy,
+	type ToolCallSummary,
+	modeReviewsAllowedCalls,
+	mustAskPerson,
+} from '@namzu/sdk'
 
 import { type PermissionMode, permissionModeLabel } from './mode.js'
 
@@ -68,6 +74,14 @@ export interface LiveModeControl {
 	 * for. Read per batch, so entering either mid-turn reaches the next batch.
 	 */
 	reviewAllowedCalls(): boolean
+	/**
+	 * Whether `handler` runs this call without asking anyone and without a check
+	 * of its own, so the kernel may start it while the reply still streams
+	 * (`approvesUnasked`). True under Full access for every call it would not
+	 * put to the person. False in the classifier mode, which reads each call
+	 * before it runs, and in the modes that ask.
+	 */
+	approvesUnasked(call: ToolCallSummary): boolean
 	/** Receive the turn's approval-policy box (`onApprovalPolicy`). */
 	attach(box: SessionApprovalPolicy): void
 	/**
@@ -137,6 +151,7 @@ export function createLiveModeControl(options: LiveModeOptions): LiveModeControl
 		initialName,
 		current,
 		reviewAllowedCalls: () => modeReviewsAllowedCalls(current()),
+		approvesUnasked: (call) => current() === 'bypass' && !mustAskPerson(call, 'bypass'),
 		attach(next) {
 			box = next
 			const now = current()

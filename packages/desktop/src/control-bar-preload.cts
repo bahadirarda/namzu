@@ -113,6 +113,11 @@ const panel: ControlBarApi = {
 				screenVoiceReady: () => call<boolean>('screen-voice-ready'),
 				screenVoiceAsk: (text: string) => call<ScreenInput>('screen-voice-ask', text),
 				screenVoiceType: (text: string) => call<ScreenInput>('screen-voice-type', text),
+				screenVoiceApprove: (cardId: string) => call<ScreenInput>('screen-voice-approve', cardId),
+				screenVoiceBlocked: (cardId: string, outcome: 'dismissed' | 'sent' | 'unsent') =>
+					ipcRenderer.send('control-bar:screen-voice-blocked', cardId, outcome),
+				screenVoiceUnsent: (eventId: string) =>
+					ipcRenderer.send('control-bar:screen-voice-unsent', eventId),
 				onScreenVoiceAnswer: (listener) =>
 					listen<{ eventId: string; answered: boolean }>(
 						'control-bar:screen-voice-answer',

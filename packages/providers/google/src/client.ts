@@ -59,6 +59,14 @@ export const GOOGLE_CAPABILITIES: ProviderCapabilities = {
 }
 const API = 'https://generativelanguage.googleapis.com/v1beta'
 const ASSIST = 'https://cloudcode-pa.googleapis.com/v1internal'
+
+/** Where a key's requests go. An address that cannot be read throws rather than falling back. */
+function apiAddress(baseURL: string | undefined): string {
+	if (!baseURL) return API
+	const url = new URL(baseURL)
+	const path = url.pathname.replace(/\/+$/, '')
+	return `${url.origin}${path || '/v1beta'}`
+}
 interface RequestSignals {
 	readonly signal: AbortSignal
 	readonly caller?: AbortSignal
@@ -117,6 +125,7 @@ export class GoogleProvider implements LLMProvider {
 	readonly capabilities = GOOGLE_CAPABILITIES
 	private readonly fetcher: typeof globalThis.fetch
 	private readonly projectId?: string
+	private readonly api: string
 	constructor(private readonly config: GoogleConfig) {
 		if (Boolean(config.apiKey) === Boolean(config.getAccessToken))
 			throw new Error('Configure exactly one of Gemini apiKey or getAccessToken.')
@@ -127,6 +136,7 @@ export class GoogleProvider implements LLMProvider {
 			throw new Error('Gemini timeoutMs must be positive.')
 		this.fetcher = config.fetch ?? globalThis.fetch
 		this.projectId = config.projectId
+		this.api = apiAddress(config.baseURL)
 	}
 	supportsHostedWebSearchFor(model: string, mode: 'live' | 'cached') {
 		return !this.config.getAccessToken && mode === 'live' && supportsGoogleSearch(model)
@@ -249,7 +259,7 @@ export class GoogleProvider implements LLMProvider {
 	async probeCredential(signal?: AbortSignal): Promise<void> {
 		const signals = this.requestSignals(signal)
 		if (this.config.getAccessToken) await this.project(signals, true)
-		else await this.request(`${API}/models?pageSize=1`, signals).then((r) => r.body?.cancel())
+		else await this.request(`${this.api}/models?pageSize=1`, signals).then((r) => r.body?.cancel())
 	}
 	async listModels(signal?: AbortSignal): Promise<ModelInfo[]> {
 		signal?.throwIfAborted()
@@ -267,7 +277,7 @@ export class GoogleProvider implements LLMProvider {
 		const signals = this.requestSignals(signal)
 		do {
 			const res = await this.request(
-				`${API}/models?pageSize=100${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`,
+				`${this.api}/models?pageSize=100${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`,
 				signals,
 			)
 			const data = (await res.json()) as {
@@ -318,7 +328,7 @@ export class GoogleProvider implements LLMProvider {
 				const accessToken = oauth ? await this.resolveToken(op) : undefined
 				const url = oauth
 					? `${ASSIST}:streamGenerateContent?alt=sse`
-					: `${API}/models/${encodeURIComponent(p.model)}:streamGenerateContent?alt=sse`
+					: `${this.api}/models/${encodeURIComponent(p.model)}:streamGenerateContent?alt=sse`
 				const payload = oauth
 					? {
 							model: p.model,

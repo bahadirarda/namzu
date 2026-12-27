@@ -996,7 +996,7 @@ describe('screen voice data channel', () => {
 	})
 
 	it.each([
-		['voiceUnknownStop', 'computer.stop'],
+		['voiceUnknownDraw', 'computer.canvas'],
 		['voiceUnknownConfirm', 'computer.confirm'],
 		['voiceUnknownOther', 'computer.warp'],
 	])(

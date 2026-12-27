@@ -139,7 +139,7 @@ import {
 	archiveNoticeText,
 	removeFromArchiveBatch,
 } from './archive-notice.js'
-import { deleteManyBody, deleteManyResult, deleteManyTitle } from './archived-delete.js'
+import { deleteEach, deleteManyBody, deleteManyResult, deleteManyTitle } from './archived-delete.js'
 import { applyCachedAttachmentPreviewEviction } from './attachment-preview-events.js'
 import { BackgroundRunsQuestion } from './background-runs-question.js'
 import { showTasksButton } from './background-tasks-model.js'
@@ -4745,6 +4745,10 @@ export function App({
 				}
 				return
 			}
+			if (event.kind === 'conversation-restored') {
+				unblockRestoredConversation(event.sessionId)
+				return
+			}
 			if (event.kind === 'conversation-updated') {
 				// Rename and pin come from any window; tabs, sidebar and recents read this one list.
 				upsertConversation(event.view)
@@ -5038,6 +5042,7 @@ export function App({
 		removeArchiveRow,
 		updateProject,
 		upsertConversation,
+		unblockRestoredConversation,
 		attached.reload,
 		api,
 		invalidateComputerInput,
@@ -14119,23 +14124,17 @@ export function App({
 								onConfirm={async () => {
 									if (!api.deleteConversation)
 										throw new Error('Deleting a conversation is unavailable.')
-									let deleted = 0
-									let failed = 0
-									// One that cannot be deleted must not stop the others. One restored
-									// meanwhile is not archived any more, and the host keeps it.
-									for (const row of deletingMany.rows) {
-										try {
-											await api.deleteConversation(row.id, { archivedOnly: true })
+									const { deleted, failed, restored } = await deleteEach(
+										deletingMany.rows,
+										async (row) => {
+											await api.deleteConversation?.(row.id, { archivedOnly: true })
 											withdrawFromArchiveNotice(row.id)
 											removeArchiveRow(row.id)
-											deleted += 1
-										} catch {
-											failed += 1
-										}
-									}
+										},
+									)
 									archived.refresh()
-									notify(deleteManyResult(deleted, failed), {
-										tone: failed ? 'warning' : 'success',
+									notify(deleteManyResult(deleted, failed, restored), {
+										tone: failed || restored.length ? 'warning' : 'success',
 									})
 								}}
 							/>

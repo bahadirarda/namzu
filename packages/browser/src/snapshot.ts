@@ -255,9 +255,9 @@ export function renderAriaTree(
 		}
 		for (const child of children) emit(child, depth + 1, childFrame, item.role)
 		if (omitted > 0) {
-			lines.push(
-				`${inner}- (${omitted} more options not listed; read the chosen one with the value action, or find an option by name with snapshot query)`,
-			)
+			// A fact only: a person reads this text too. How to reach the rest is in the tool's own
+			// description, which only the model reads.
+			lines.push(`${inner}- (${omitted} more options not listed)`)
 		}
 	}
 
@@ -705,7 +705,7 @@ export class SnapshotPager {
 		this.id += 1
 		this.text =
 			text.length > SNAPSHOT_TOTAL_MAX_CHARS
-				? `${text.slice(0, SNAPSHOT_TOTAL_MAX_CHARS)}\n[The page's snapshot was cut at ${SNAPSHOT_TOTAL_MAX_CHARS} characters. Take a snapshot of one region with ref to read the rest.]`
+				? `${text.slice(0, SNAPSHOT_TOTAL_MAX_CHARS)}\n[The page's snapshot was cut at ${SNAPSHOT_TOTAL_MAX_CHARS} characters.]`
 				: text
 		return this.pageAt(0)
 	}

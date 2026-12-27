@@ -183,6 +183,7 @@ import {
 	observeRendererConsole,
 	watchEventLoop,
 } from './diagnostics.js'
+import { dockMenuItems } from './dock-menu.js'
 import { printDocumentPages } from './document-print.js'
 import { DocumentRuntimeKeeper, withDocumentRuntime } from './document-runtime.js'
 import { createEngineDelivery, webFetch } from './engine-delivery.js'
@@ -2017,6 +2018,7 @@ working.pill = new WorkingPill({
 		}
 		trayController.setStops(computerStopItems(runs, stopComputerRun))
 		refreshCommandMenu?.()
+		refreshDockMenu?.()
 	},
 	inline: (view) => working.bar?.present(view) ?? false,
 	create: (act) =>
@@ -2263,6 +2265,8 @@ let viewStateOrigin: string | undefined
 /** Windows created by this app start that have not read their pre-paint snapshot yet. */
 const launchWindows = new Set<string>()
 let refreshCommandMenu: (() => void) | undefined
+/** Remakes the Mac's Dock menu; set once the app is ready. */
+let refreshDockMenu: (() => void) | undefined
 /** Whether the first-run page has been through (`first-run.json`). */
 const firstRunStore = new FirstRunStore(join(app.getPath('userData'), 'first-run.json'))
 /** True while a window is on the first-run page; it has no workspace to acknowledge a close. */
@@ -2848,10 +2852,7 @@ const shortcuts = new ShortcutController(
 			deliverPending()
 		},
 		controlBar: () => {
-			if (working.bar?.shortcut()) return
-			// With no bar yet, the app window opens one for the project it shows.
-			pendingEntries.addComputerUse()
-			deliverPending()
+			if (!working.bar?.shortcut()) openNewBar()
 		},
 		controlStop: () => {
 			working.bar?.stopAll()
@@ -2865,6 +2866,11 @@ const shortcuts = new ShortcutController(
 		},
 	},
 )
+/** With no bar yet, the app window opens one for the project it shows. */
+function openNewBar(): void {
+	pendingEntries.addComputerUse()
+	deliverPending()
+}
 /** The Mac helper's place in the Dock: held from when the person opens computer use, until they quit
  * it there, the helper goes or this app ends. */
 let helperDock: (() => void) | undefined
@@ -3628,6 +3634,7 @@ function register(): void {
 			windows.authenticate(event, page)
 			firstRunPending ??= firstRunShows(firstRunStore, app.getPath('userData'))
 			event.returnValue = { show: firstRunPending }
+			refreshDockMenu?.()
 		} catch {
 			event.returnValue = { show: false }
 		}
@@ -3637,6 +3644,7 @@ function register(): void {
 			throw new Error('Invalid first-run outcome.')
 		firstRunStore.finish(outcome)
 		firstRunPending = false
+		refreshDockMenu?.()
 		return { show: false }
 	})
 	ipcMain.on('namzu:viewState', (event) => {
@@ -4060,7 +4068,9 @@ function register(): void {
 			controlBarRunning = active
 			syncShortcuts()
 			working.bar?.refresh()
+			refreshDockMenu?.()
 		},
+		shownChanged: () => refreshDockMenu?.(),
 		stopKeys: controlStopKeys,
 	})
 	working.bar = control
@@ -7637,6 +7647,37 @@ void app
 			applyHistoryMenu()
 		}
 		refreshCommandMenu()
+		if (process.platform === 'darwin') {
+			try {
+				// Decided here so the first menu already knows. The window is told the same answer.
+				firstRunPending ??= firstRunShows(firstRunStore, app.getPath('userData'))
+			} catch {
+				// Not known yet: the window asks again, and the menu follows.
+			}
+			refreshDockMenu = () => {
+				const rows = dockMenuItems(
+					{
+						setupPending: firstRunPending === true,
+						barShown: working.bar?.shown === true,
+						working: controlBarRunning || computerRuns.length > 0,
+					},
+					{
+						continueSetup: () => void showMainWindow(),
+						showBar: () => {
+							if (!working.bar?.show()) openNewBar()
+						},
+						hideBar: (stopping) => {
+							if (stopping) void stopComputerUse()
+							working.bar?.hide()
+						},
+						stop: () => void stopComputerUse(),
+						settings: openSettingsFromMenu,
+					},
+				)
+				app.dock?.setMenu(Menu.buildFromTemplate(rows))
+			}
+			refreshDockMenu()
+		}
 		register()
 		updates.start()
 		if (appCanUpdate) idleUpdate.start()

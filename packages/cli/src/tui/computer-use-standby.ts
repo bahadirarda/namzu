@@ -231,6 +231,13 @@ export function createComputerUseStandby(options: ComputerUseStandbyOptions): Co
 		appsOf: (input) => appsOf(input, turnSignal),
 		looksBeyondWindows: (input) => current().looksBeyondWindows(input),
 		consequence: (input) => current().consequence(input),
+		// Judged by the tool that runs the call: it knows the controls the model was shown.
+		...(planned.requiresApproval
+			? {
+					requiresApproval: (input: Parameters<ComputerUseTool['consequence']>[0]) =>
+						current().requiresApproval?.(input as never) === true,
+				}
+			: {}),
 		describeUiRef: (ref) => current().describeUiRef(ref),
 		usage: () => current().usage(),
 		browserGrants: () => current().browserGrants(),

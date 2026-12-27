@@ -288,7 +288,7 @@ describe('toggle and select read-back', () => {
 		await adapter.dispose()
 	})
 
-	it('says a toggle that reports its state and did not change had no effect, and is safe to send again', async () => {
+	it('says a toggle that reports its state and did not change may change late, so it is not pressed again', async () => {
 		const { adapter } = page([
 			{ index: 0, role: 'Button', label: 'Chat', toggle_state: 'off', actions: ['toggle'] },
 		])
@@ -297,8 +297,9 @@ describe('toggle and select read-back', () => {
 		expect(result).toMatchObject({
 			ok: true,
 			delivery: 'delivered_unverified',
-			retrySafety: 'safe',
-			detail: 'pressed, nothing changed (state: off).',
+			retrySafety: 'unsafe',
+			detail:
+				'pressed, nothing changed (state: off). It may show the change late, and a second toggle would undo it: look before pressing again.',
 		})
 		await adapter.dispose()
 	})

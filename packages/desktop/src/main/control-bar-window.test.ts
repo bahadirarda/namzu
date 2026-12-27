@@ -658,7 +658,7 @@ describe('screen and microphone on a private panel', () => {
 				clear: vi.fn(),
 				taskContext: vi.fn(() => '42:current'),
 				// One shared screen: it is the one shown large, and the whole picture is it.
-				shownDisplay: vi.fn(() => ({ id: 42 })),
+				shownDisplay: vi.fn(() => ({ id: 42, bounds: { x: 0, y: 0, width: 1500, height: 800 } })),
 				large: vi.fn((at: { x: number; y: number }) => at),
 				pictureSize: vi.fn((size: unknown) => size),
 				pointerPoint: vi.fn(({ x, y }: { x: number; y: number }) => ({
@@ -678,7 +678,9 @@ describe('screen and microphone on a private panel', () => {
 			visible: true,
 			ready: true,
 		}
-		Object.assign(bar, { panel })
+		// The ring round the place a question is about: recorded, never drawn.
+		const askingInk = { show: vi.fn(async () => true), clear: vi.fn() }
+		Object.assign(bar, { panel, askingInk })
 		const call = (method: string, ...args: unknown[]) =>
 			handlers.get(`control-bar:${method}`)!(event, ...args)
 		const wire = (data: unknown, turn?: number, size?: unknown) =>
@@ -708,6 +710,7 @@ describe('screen and microphone on a private panel', () => {
 			bar.interruptVoice()
 		}
 		return {
+			askingInk,
 			event,
 			call,
 			wire,
@@ -2226,13 +2229,13 @@ describe('screen and microphone on a private panel', () => {
 			// Only the move is answered while the person decides.
 			expect(receipts()).toEqual([answered('location', 'succeeded')])
 			if (scenario === 'unanswered') {
-				await vi.advanceTimersByTimeAsync(5001)
-				expect(receipts()).toEqual([
-					answered('location', 'succeeded'),
-					answered('name', 'skipped', 'stale_context'),
-					answered('press', 'skipped', 'stale_context'),
-				])
-				expect(voiceHealth.mock.calls.flat()).toEqual(['voiceSessionVerified', 'voiceTextSkipped'])
+				// An unanswered card is never a yes, and does not go away by itself.
+				await vi.advanceTimersByTimeAsync(10 * 60_000)
+				expect(receipts()).toEqual([answered('location', 'succeeded')])
+				expect(await call('state')).toMatchObject({
+					value: { approval: { id: state.value.approval?.id } },
+				})
+				expect(computerLiveInput).not.toHaveBeenCalled()
 				expect(send).not.toHaveBeenCalled()
 				return
 			}
@@ -3041,8 +3044,8 @@ describe('screen and microphone on a private panel', () => {
 			expect(send).not.toHaveBeenCalled()
 		},
 	)
-	it.each(['allow', 'deny', 'revoked'])(
-		'reviews a drawn editor in any app after one virtual click (%s)',
+	it.each(['granted', 'revoked while the field is checked'])(
+		'writes into a drawn editor with no card, and not at all once Full access goes (%s)',
 		async (mode) => {
 			const {
 				start,
@@ -3059,6 +3062,11 @@ describe('screen and microphone on a private panel', () => {
 				expect(await preview(editPoint)).toBe(true)
 				return { ...focused, atEnd: false, pressed: true, review: true }
 			})
+			if (mode !== 'granted')
+				prepareDraft.mockImplementationOnce(async () => {
+					disableFullAccess()
+					return draftPermit
+				})
 			await start()
 			wire(batch(editor), 1, picture)
 			await vi.advanceTimersByTimeAsync(0)
@@ -3074,15 +3082,19 @@ describe('screen and microphone on a private panel', () => {
 				expect.any(AbortSignal),
 			)
 			expect(pointer.show).toHaveBeenCalledExactlyOnceWith({ kind: 'click', ...editPoint }, true)
-			expect(draftPermit.insert).not.toHaveBeenCalled()
 			const { value } = (await call('state')) as {
-				value: { approval: { id: string; detail: string } }
+				value: { approval?: { id: string; detail: string } }
 			}
-			expect(value.approval.detail).toBe(JSON.stringify(editor.text))
-			if (mode === 'revoked') disableFullAccess()
-			await call('answer', value.approval.id, mode === 'deny' ? 'deny' : 'allow')
-			await vi.advanceTimersByTimeAsync(0)
-			expect(draftPermit.insert).toHaveBeenCalledTimes(mode === 'allow' ? 1 : 0)
+			if (mode === 'granted') {
+				expect(value.approval).toBeUndefined()
+				expect(draftPermit.insert).toHaveBeenCalledOnce()
+			} else {
+				// Full access went away before the write: the permit is given up, and nothing is left
+				// on the bar to say yes to.
+				expect(value.approval).toBeUndefined()
+				expect(draftPermit.insert).not.toHaveBeenCalled()
+				expect(draftPermit.close).toHaveBeenCalledOnce()
+			}
 			expect(send).not.toHaveBeenCalled()
 		},
 	)
@@ -3216,7 +3228,7 @@ describe('screen and microphone on a private panel', () => {
 	it.each(['allow', 'deny', 'changed screen', 'no grant', 'other display'])(
 		'binds a voice clear to a reviewed field on the same display (%s)',
 		async (scenario) => {
-			const { start, wire, bar, prepareClear, clearPermit, display, send, call } = setup(
+			const { start, wire, bar, prepareClear, clearPermit, display, send, call, askingInk } = setup(
 				true,
 				scenario !== 'no grant',
 			)
@@ -3256,9 +3268,17 @@ describe('screen and microphone on a private panel', () => {
 				value: { approval: { id: string; detail: string } }
 			}
 			expect(value.approval.detail).toContain('7 characters')
+			// The field it asks about has a ring round it, at the place on the shared screen.
+			expect(askingInk.show).toHaveBeenCalledExactlyOnceWith(
+				expect.objectContaining({ id: 42 }),
+				[{ kind: 'circle', x: 500, y: 500, radius: 24, color: 'cyan' }],
+				expect.any(Function),
+			)
+			const cleared = askingInk.clear.mock.calls.length
 			if (scenario === 'changed screen') display.taskContext.mockReturnValue('43:other')
 			await call('answer', value.approval.id, scenario === 'deny' ? 'deny' : 'allow')
 			await vi.advanceTimersByTimeAsync(0)
+			expect(askingInk.clear.mock.calls.length).toBeGreaterThan(cleared)
 			expect(clearPermit.clear).toHaveBeenCalledTimes(scenario === 'allow' ? 1 : 0)
 			expect(clearPermit.close).toHaveBeenCalledOnce()
 			expect(send).not.toHaveBeenCalled()
@@ -3644,7 +3664,7 @@ describe('screen and microphone on a private panel', () => {
 		{ kind: 'task', text: 'Open Notes.' },
 		{ kind: 'clearDraft', app: 'Editor', at: '510,242' },
 		{ kind: 'draft', app: 'Terminal', text: 'Hello', at: '510,242' },
-	])('retires a delayed $kind when a spoken answer follows on the same turn', async (intent) => {
+	])('keeps a delayed $kind card past a reply, until the next request', async (intent) => {
 		const { start, event, wire, send, call, bar, clearPermit, draftPermit, prepareDraft } = setup(
 			true,
 			true,
@@ -3666,17 +3686,26 @@ describe('screen and microphone on a private panel', () => {
 			expect(prepareDraft.mock.calls[0][0].focusIfNeeded).toBeUndefined()
 		}
 		wire(batch({ kind: 'reply', text: 'Nine.' }, 2), 6)
-		expect(await call('state')).toHaveProperty('value.result', 'Nine.')
-		await expect(call('answer', state.value.approval.id, 'allow')).resolves.toHaveProperty(
-			'problem',
-		)
+		// The answer shows under the card, which stays: nothing runs without a press on it.
+		expect(await call('state')).toMatchObject({
+			value: { approval: { id: state.value.approval.id }, voiceNote: { text: 'Nine.' } },
+		})
 		expect(clearPermit.clear).not.toHaveBeenCalled()
 		expect(draftPermit.insert).not.toHaveBeenCalled()
 		expect(send).not.toHaveBeenCalled()
+		// What is asked for next is planned on a later picture, so it takes the card's place.
+		await vi.advanceTimersByTimeAsync(1)
 		wire(batch({ kind: 'task', text: 'Open Notes.' }, 3), 7)
 		const next = (await call('state')) as {
 			value: { approval: { id: string } }
 		}
+		expect(next.value.approval.id).not.toBe(state.value.approval.id)
+		await expect(call('answer', state.value.approval.id, 'allow')).resolves.toHaveProperty(
+			'problem',
+		)
+		await vi.advanceTimersByTimeAsync(0)
+		expect(clearPermit.clear).not.toHaveBeenCalled()
+		expect(draftPermit.insert).not.toHaveBeenCalled()
 		expect(send).not.toHaveBeenCalled()
 		await call('answer', next.value.approval.id, 'allow')
 		expect(send).toHaveBeenCalledExactlyOnceWith('reserved', 'Open Notes.')

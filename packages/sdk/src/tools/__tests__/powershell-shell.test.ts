@@ -256,6 +256,18 @@ describe('the script a call runs', () => {
 		expect(script.endsWith('exit $__ec')).toBe(true)
 	})
 
+	it('records a status as the program’s own only when PowerShell had no error', () => {
+		const lines = wrapPowerShellScript('rg x', undefined, 'C:\\t\\status').split('\n')
+		expect(lines.slice(0, 3)).toEqual([
+			'$global:LASTEXITCODE = $null; $Error.Clear()',
+			'rg x',
+			'$__ok = $?',
+		])
+		expect(lines).toContain(
+			"if (-not $__ok -and $Error.Count -eq 0 -and $LASTEXITCODE -eq $__ec) { try { [System.IO.File]::WriteAllText('C:\\t\\status', '') } catch {} }",
+		)
+	})
+
 	it('a trailing comment cannot swallow the status lines', () => {
 		const lines = wrapPowerShellScript('Get-Date # now', 'f').split('\n')
 		expect(lines[0]).toBe('Get-Date # now')

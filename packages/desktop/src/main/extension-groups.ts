@@ -28,6 +28,8 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 	conversationMove: ['namzu/conversations/move'],
 	archivedConversations: ['namzu/conversations/archived', 'namzu/conversations/unarchive'],
 	archiveManagement: ['namzu/conversations/delete'],
+	/** A removal the engine refuses once the conversation was restored. */
+	archivedOnlyDelete: ['namzu/conversations/delete_archived'],
 	terminals: Object.values(TERMINAL_METHODS),
 	providerSetup: [
 		'namzu/providers/connections',

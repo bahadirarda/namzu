@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { z } from 'zod'
@@ -9,6 +11,7 @@ import { appendDirsToPath } from '../../plugin/bin-path.js'
 import { genericLabel } from '../../registry/tool/presentation.js'
 import type { ToolDefinition } from '../../types/tool/index.js'
 import { withNodeOnPath } from '../../utils/node-on-path.js'
+import { tempFilePath } from '../../utils/temp.js'
 import { effectivePowerShellWorkingDirectory, powershellCarryKey } from '../carried-directory.js'
 import { type CommandShellProbe, hostCommandShell, isWindowsBash } from '../command-shell.js'
 import { defineTool } from '../defineTool.js'
@@ -38,6 +41,7 @@ import {
 	backgroundTasksDisabled,
 	commandFacts,
 	execHostShell,
+	exitCodeLine,
 	formatShellOutput,
 	handedOffMessage,
 	killedBySignalMessage,
@@ -46,6 +50,7 @@ import {
 	withLeftRunningNotice,
 	withResetNotice,
 } from './bash.js'
+import { judgePowerShellExit } from './exit-semantics.js'
 import { jsonStringEscapes } from './json-string-hint.js'
 import { LONG_SLEEP_SECONDS, longSleepRefusal } from './sleep-guard.js'
 
@@ -375,6 +380,7 @@ const PowerShellToolBase = defineTool({
 		}) =>
 			adopt?.({
 				command: input.command,
+				shell: 'powershell',
 				...(adoptLabel !== undefined ? { description: adoptLabel } : {}),
 				child: running.child,
 				workingDirectory: startDirectory,
@@ -387,6 +393,8 @@ const PowerShellToolBase = defineTool({
 		const carryKey =
 			typeof context.sessionId === 'string' ? powershellCarryKey(context.sessionId) : undefined
 		const cwdFile = carryKey === undefined ? undefined : newCwdFile()
+		// Written by the script when a 1 it ends with is the program's own.
+		const programStatusFile = tempFilePath(`ps-status-${randomUUID()}`)
 		let settled = false
 		const settle = async (): Promise<string | undefined> => {
 			if (cwdFile === undefined || carryKey === undefined) return undefined
@@ -403,7 +411,7 @@ const PowerShellToolBase = defineTool({
 				backgroundedJobId,
 				backgroundedBy,
 				leftRunning,
-			} = await execHostShell(wrapPowerShellScript(input.command, cwdFile), {
+			} = await execHostShell(wrapPowerShellScript(input.command, cwdFile, programStatusFile), {
 				cwd: startDirectory,
 				timeout: input.timeout,
 				shell,
@@ -504,12 +512,21 @@ const PowerShellToolBase = defineTool({
 			}
 			if (context.abortSignal?.aborted) throw err
 			const timedOut = failure.timedOut === true
-			const exitCode = typeof failure.code === 'number' ? failure.code : undefined
+			// `ErrnoException` types `code` as text; a command that ran and failed carries a number there.
+			const code: unknown = failure.code
+			const exitCode = typeof code === 'number' ? code : undefined
 			const clipped = [
 				failure.stdoutTruncated ? 'stdout' : '',
 				failure.stderrTruncated ? 'stderr' : '',
 			].filter(Boolean)
 			const reset = await settle()
+			// A search that found nothing answered the question, as it does under bash. A 1 that is
+			// PowerShell's own (a program that is not installed) stays a failure.
+			const judged =
+				timedOut || exitCode === undefined || !existsSync(programStatusFile)
+					? undefined
+					: judgePowerShellExit(input.command, exitCode)
+			const answered = judged !== undefined && !judged.isError
 			const output = [
 				formatShellOutput(failure.stdout, failure.stderr),
 				clipped.length > 0
@@ -517,32 +534,37 @@ const PowerShellToolBase = defineTool({
 					: '',
 				failure.leftRunning === true ? LEFT_RUNNING_NOTICE : '',
 				powershellNotFoundHint(failure.stderr ?? '') ?? '',
+				answered && exitCode !== undefined ? exitCodeLine(exitCode, judged?.note) : '',
 			]
 				.filter(Boolean)
 				.join('\n\n')
 			return {
-				success: false,
+				success: answered,
 				output: withResetNotice(output || '(no output)', reset),
 				data: {
 					...(exitCode !== undefined ? { exitCode } : {}),
+					...(judged?.note ? { exitNote: judged.note } : {}),
 					...(inherited.dropped.length > 0 ? { withheldEnv: inherited.dropped.length } : {}),
 					timedOut,
 					stdoutTruncated: failure.stdoutTruncated ?? false,
 					stderrTruncated: failure.stderrTruncated ?? false,
 					...(failure.signal ? { signal: failure.signal } : {}),
 				},
-				error: timedOut
-					? `Command timed out after ${input.timeout}ms. Any output it produced before the deadline is above.${timeLimitNote(input)}`
-					: exitCode !== undefined
-						? `Command exited with code ${exitCode}`
-						: failure.message.startsWith('Command failed')
-							? failure.signal
-								? killedBySignalMessage(failure.signal)
-								: failure.message
-							: `Command failed: ${failure.message}`,
+				error: answered
+					? undefined
+					: timedOut
+						? `Command timed out after ${input.timeout}ms. Any output it produced before the deadline is above.${timeLimitNote(input)}`
+						: exitCode !== undefined
+							? `Command exited with code ${exitCode}`
+							: failure.message.startsWith('Command failed')
+								? failure.signal
+									? killedBySignalMessage(failure.signal)
+									: failure.message
+								: `Command failed: ${failure.message}`,
 				facts: commandFacts({
 					command: input.command,
 					...(exitCode !== undefined ? { exitCode } : {}),
+					...(judged?.note ? { exitNote: judged.note } : {}),
 					timedOut,
 					...(failure.signal ? { signal: failure.signal } : {}),
 					stdout: failure.stdout ?? '',
@@ -554,6 +576,7 @@ const PowerShellToolBase = defineTool({
 			}
 		} finally {
 			if (cwdFile !== undefined && !settled) await rm(cwdFile, { force: true })
+			await rm(programStatusFile, { force: true })
 			if (offerTimer !== undefined) clearTimeout(offerTimer)
 			withdrawOffer?.()
 		}

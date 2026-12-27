@@ -108,6 +108,9 @@ export function MacHelperView({
 	const hint = useId()
 	const ready = status?.status === 'ready'
 	const allowed = macHelperAllowed(status)
+	// Its name on this Mac: macOS 27 calls the Accessibility switch something else.
+	const accessibility =
+		(status?.status === 'ready' ? status.accessibilityName : undefined) ?? 'Accessibility'
 	const message = !status
 		? busy
 			? 'Checking Namzu Computer Use on this Mac…'
@@ -115,7 +118,7 @@ export function MacHelperView({
 		: !ready
 			? unavailable[status.reason]
 			: allowed
-				? 'Accessibility and Screen Recording are on for Namzu Computer Use.'
+				? `${accessibility} and Screen Recording are on for Namzu Computer Use.`
 				: undefined
 	return (
 		<section className="mac-helper" data-placement={placement} aria-labelledby={label}>
@@ -156,25 +159,28 @@ export function MacHelperView({
 			{ready && !allowed && (
 				<div className="mac-helper-controls">
 					<div className="mac-helper-grants">
-						{grants.map(({ action, label }) => (
-							<button
-								key={action}
-								type="button"
-								className="mac-helper-grant"
-								aria-label={`Open ${label} in System Settings, ${status[action] ? 'allowed' : 'needed'}`}
-								onClick={() => act(action)}
-							>
-								<span>{label}</span>
-								<span data-granted={status[action]}>
-									{status[action] ? 'Allowed' : 'Needed'}
-									{status[action] ? (
-										<CheckIcon aria-hidden="true" />
-									) : (
-										<ArrowUpRightIcon aria-hidden="true" />
-									)}
-								</span>
-							</button>
-						))}
+						{grants.map(({ action, label: known }) => {
+							const label = action === 'accessibility' ? accessibility : known
+							return (
+								<button
+									key={action}
+									type="button"
+									className="mac-helper-grant"
+									aria-label={`Open ${label} in System Settings, ${status[action] ? 'allowed' : 'needed'}`}
+									onClick={() => act(action)}
+								>
+									<span>{label}</span>
+									<span data-granted={status[action]}>
+										{status[action] ? 'Allowed' : 'Needed'}
+										{status[action] ? (
+											<CheckIcon aria-hidden="true" />
+										) : (
+											<ArrowUpRightIcon aria-hidden="true" />
+										)}
+									</span>
+								</button>
+							)
+						})}
 					</div>
 					<span id={hint} hidden>
 						{dragHelp}

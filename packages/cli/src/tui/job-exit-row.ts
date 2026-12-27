@@ -50,6 +50,8 @@ export function jobExitRow(job: {
 	readonly description?: string
 	readonly status: 'exited' | 'killed'
 	readonly exitCode?: number
+	/** What a non-zero exit code means when it is an answer and not a failure. */
+	readonly exitNote?: string
 	readonly signal?: string
 	readonly runtimeMs?: number
 }): JobExitRow {
@@ -58,9 +60,9 @@ export function jobExitRow(job: {
 	if (job.status === 'killed') {
 		return { text: `${label} was stopped`, color: tokenColor('status.warn'), ...meta }
 	}
-	if (job.exitCode === 0) {
+	if (job.exitCode === 0 || job.exitNote) {
 		return {
-			text: `${label} finished (exit code 0)`,
+			text: `${label} finished (exit code ${job.exitCode ?? 0})`,
 			color: tokenColor('status.ok'),
 			...meta,
 		}
@@ -79,7 +81,10 @@ export function jobExitRow(job: {
 }
 
 /** How one background job ended: what its launch row needs to say so. */
-export type EndedJob = Pick<BackgroundJob, 'id' | 'status' | 'exitCode' | 'signal' | 'error'> & {
+export type EndedJob = Pick<
+	BackgroundJob,
+	'id' | 'status' | 'exitCode' | 'exitNote' | 'signal' | 'error'
+> & {
 	/** How many events a monitor delivered, where that was kept. */
 	readonly events?: number
 }
@@ -88,7 +93,7 @@ export type EndedJob = Pick<BackgroundJob, 'id' | 'status' | 'exitCode' | 'signa
 const JOB_END =
 	/<system-event-([0-9a-f]+) kind="job" id="(b[0-9a-z]{8})" status="(completed|failed|cancelled)"[^>]*>\n([\s\S]*?)\n<\/system-event-\1>/g
 
-const EXIT = /exited with code (\d+|unknown)(?: \((SIG[A-Z0-9]+)\))?/g
+const EXIT = /exited with code (\d+|unknown)(?: \((SIG[A-Z0-9]+)\))?(?: \(([^)\n]+)\))?/g
 
 /**
  * The jobs the saved messages say have ended. A job that ends between turns
@@ -114,7 +119,10 @@ export function endedJobsInMessages(messages: readonly Message[]): Map<string, E
 				id,
 				status: status === 'cancelled' ? 'killed' : 'exited',
 				...(status === 'completed'
-					? { exitCode: 0 }
+					? // Finished with a status that is an answer: the notice says which.
+						exit?.[3] !== undefined
+						? { exitCode: Number(exit[1]), exitNote: exit[3] }
+						: { exitCode: 0 }
 					: // A failed job never reads a zero out of its command's own words.
 						exit?.[1] !== undefined && exit[1] !== 'unknown' && exit[1] !== '0'
 						? { exitCode: Number(exit[1]) }
@@ -144,9 +152,9 @@ export function endedBackgroundRow(
 	const { background, ...shell } = message.shell
 	if (!background) return message
 	const stopped = job.status === 'killed'
-	const failed = !stopped && (job.exitCode !== 0 || job.error !== undefined)
+	const failed = !stopped && ((job.exitCode !== 0 && !job.exitNote) || job.error !== undefined)
 	const how =
-		job.exitCode !== undefined && job.exitCode !== 0
+		job.exitCode !== undefined && job.exitCode !== 0 && !job.exitNote
 			? ` (exit code ${job.exitCode})`
 			: job.signal
 				? ` (signal ${job.signal})`

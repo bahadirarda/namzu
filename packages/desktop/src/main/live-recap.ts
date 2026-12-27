@@ -37,7 +37,9 @@ function line(value: unknown, max = MAX_WORDS): string | undefined {
 	return clean ? [...clean].slice(0, max).join('') : undefined
 }
 
-function describe(input: Exclude<LiveInputRequest, { kind: 'text' | 'release' }>): string {
+function describe(
+	input: Exclude<LiveInputRequest, { kind: 'text' | 'release' | 'describe' }>,
+): string {
 	const held = input.modifiers.length ? `${input.modifiers.join('+')}+` : ''
 	switch (input.kind) {
 		case 'click':
@@ -79,6 +81,7 @@ export class LiveRecap {
 		{
 			readonly text: string
 			readonly question?: true
+			readonly approval?: true
 			readonly since?: number
 			/** In the order the bar was to send them. */
 			readonly order: number
@@ -165,6 +168,22 @@ export class LiveRecap {
 		})
 	}
 
+	/** An approval of a blocked action is about to be sent. It is history, never a request that a
+	 * successor goes on with: it was said once, of one action. */
+	approving(eventId: string, text: string): void {
+		this.typing(eventId, text)
+		const input = this.staged.get(eventId)
+		if (input) this.staged.set(eventId, { ...input, approval: true })
+	}
+
+	/** The model said the work is done: a successor does not go on with it. */
+	completed(): void {
+		this.followClear()
+		this.unfinished = false
+		this.activeAt = Number.NEGATIVE_INFINITY
+		this.resumedAt = undefined
+	}
+
 	/** The service took them. Words the person has stopped meanwhile stay stopped. */
 	taken(eventId: string): void {
 		const input = this.staged.get(eventId)
@@ -176,7 +195,7 @@ export class LiveRecap {
 			return
 		}
 		// A receipt that comes late keeps a newer request in its place.
-		if (input.order < this.requestOrder) {
+		if (input.approval || input.order < this.requestOrder) {
 			const words = line(input.text, MAX_TYPED)
 			if (words && record) this.kept?.('typed', words)
 			return
@@ -216,18 +235,24 @@ export class LiveRecap {
 	}
 
 	/** An input is about to be handed on. Returns where to say how it went. */
-	sending(input: LiveInputRequest): (status: LiveInputReply['status']) => void {
+	sending(input: LiveInputRequest): (status: LiveInputReply['status'], typed?: number) => void {
 		this.followClear()
 		// Letting go and showing the pointer over something leave nothing to take over.
-		if (input.kind === 'release' || (input.kind === 'move' && input.lease === undefined))
+		if (
+			input.kind === 'release' ||
+			input.kind === 'describe' ||
+			(input.kind === 'move' && input.lease === undefined)
+		)
 			return () => {}
 		const step: Step =
 			input.kind === 'text' ? { what: '', typed: input.text } : { what: describe(input) }
 		this.pending.add(step)
 		this.touch()
-		return (status) => {
+		return (status, typed) => {
 			// Already settled as unsure when the session was lost.
 			if (!this.pending.delete(step) || status === 'refused') return
+			// A text stopped partway: what did not go out is not of it, and may follow by itself.
+			if (input.kind === 'text' && typed !== undefined) step.typed = input.text.slice(0, typed)
 			// Delivered is not done: nobody looked whether the window took it.
 			this.keep(this.unsure, step)
 			// What was typed for them stays out of what is kept: it can be anything a field takes.

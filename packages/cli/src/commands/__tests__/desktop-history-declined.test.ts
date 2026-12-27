@@ -80,28 +80,42 @@ const edit = (run: () => void): ToolDefinition => ({
 	},
 })
 
+const grep = (run: () => void): ToolDefinition => ({
+	name: 'grep',
+	description: 'Search files.',
+	inputSchema: anyInput,
+	modelInputSchema: { type: 'object', properties: {} },
+	category: 'custom',
+	permissions: [],
+	isReadOnly: () => true,
+	isDestructive: () => false,
+	isConcurrencySafe: () => true,
+	presentCall: (input) => {
+		const call = input as { pattern: string; path: string }
+		return { kind: 'generic', label: `Search ${call.pattern} in ${call.path}` }
+	},
+	async execute() {
+		run()
+		return { success: true, output: 'found' }
+	},
+})
+
 /** A real turn through the kernel, answered at review the way the host answers it. */
 async function runTurn(
 	f: Awaited<ReturnType<typeof fixture>>,
 	resumeHandler: ResumeHandler,
 	ran: () => void,
+	call: { id: string; name: string; args: Record<string, unknown> } = {
+		id: 'call_edit',
+		name: 'edit',
+		args: { path: '/repo/src/app.css', old_string: 'a', new_string: 'b' },
+	},
 ) {
 	await drainQuery({
 		provider: new MockLLMProvider({
-			turns: [
-				{
-					toolCalls: [
-						{
-							id: 'call_edit',
-							name: 'edit',
-							args: { path: '/repo/src/app.css', old_string: 'a', new_string: 'b' },
-						},
-					],
-				},
-				{ text: 'Understood.' },
-			],
+			turns: [{ toolCalls: [call] }, { text: 'Understood.' }],
 		}),
-		toolsets: [toolset('fixture', [edit(ran)])],
+		toolsets: [toolset('fixture', [edit(ran), grep(ran)])],
 		resumeHandler,
 		sessionLog: f.log,
 		agentId: 'declined-agent',
@@ -151,7 +165,35 @@ it('replays a declined change with the person’s note after the conversation is
 	}
 })
 
-it('replays a refusal by policy exactly as before: failed, with no recorded presentation', async () => {
+it('gives a declined search no failure text: the model’s words are not the person’s', async () => {
+	const f = await fixture()
+	try {
+		const ran = vi.fn()
+		const note = 'Not that folder.'
+		const result = await runTurn(
+			f,
+			async () => ({
+				action: 'reject_tools',
+				feedback: `The user declined this search and said: ${note}`,
+				declined: { note },
+			}),
+			ran,
+			{ id: 'call_grep', name: 'grep', args: { pattern: 'TODO', path: '/etc' } },
+		)
+		expect(ran).not.toHaveBeenCalled()
+		const [tool] = result.work?.tools ?? []
+		expect(tool).toMatchObject({
+			toolUseId: 'call_grep',
+			status: 'failed',
+			presentation: { kind: 'generic', label: 'Search TODO in /etc', declined: { note } },
+		})
+		expect(tool).not.toHaveProperty('failureText')
+	} finally {
+		await f.close()
+	}
+})
+
+it('replays a refusal by policy as failed, with the file it was about and nothing missing', async () => {
 	const f = await fixture()
 	try {
 		const ran = vi.fn()
@@ -165,10 +207,11 @@ it('replays a refusal by policy exactly as before: failed, with no recorded pres
 		expect(tool).toMatchObject({
 			toolUseId: 'call_edit',
 			status: 'failed',
-			detailUnavailable: true,
+			presentation: { kind: 'generic', label: '/repo/src/app.css' },
+			facts: { kind: 'failure', reason: 'blocked' },
 		})
-		expect(tool?.presentation).toBeUndefined()
-		expect(result.work?.partial).toBe(true)
+		expect(tool?.detailUnavailable).toBeUndefined()
+		expect(result.work?.partial).toBe(false)
 	} finally {
 		await f.close()
 	}

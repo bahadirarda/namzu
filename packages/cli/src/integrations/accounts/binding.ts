@@ -57,13 +57,19 @@ export function accountOfPreferences(prefs: Preferences): string | undefined {
 }
 
 /**
- * The account a chain pins for one provider: the first member of that
- * provider that names an account other than the usual sign-in. Choosing a
- * model or naming the provider again keeps it, so a person whose provider
- * runs under a configured account is never sent back to an environment key.
+ * The account a chain runs one provider under: the head's own when the head is
+ * that provider (none for the usual sign-in), or else the first later member of
+ * it that names one. Choosing a model or naming the provider again keeps it, so
+ * a person whose provider runs under a configured account is never sent back to
+ * an environment key, and one on the usual sign-in is never moved to the account
+ * of a fallback.
  */
-export function accountForProvider(prefs: Preferences, provider: string): string | undefined {
-	for (const member of prefs.providers) {
+export function accountForProvider(
+	prefs: Pick<Preferences, 'providers'>,
+	provider: string,
+): string | undefined {
+	const head = prefs.providers[0]
+	for (const member of head?.id === provider ? [head] : prefs.providers) {
 		if (
 			member.id === provider &&
 			member.account !== undefined &&

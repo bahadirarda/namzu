@@ -155,6 +155,45 @@ describe('a call written after a question in the same reply', () => {
 		expect(results.get('look')).toContain('look done')
 	})
 
+	it('does not start while the reply arrives, though rules allow it and what came before did', async () => {
+		const host = runtime(async () => answered)
+		const provider = reply(
+			{ id: 'save', name: 'save', args: {} },
+			{ id: 'ask', name: 'ask_user_question', args: QUESTION },
+			{ id: 'look', name: 'look', args: {} },
+		)
+		const log = new InMemorySessionLog({ sessionId: SCOPE.sessionId })
+
+		await drainQuery({
+			...(await params(log)),
+			turnId: SCOPE.turnId,
+			provider,
+			toolsets: host.toolsets,
+			questionParks: host.questionParks,
+			pendingAnswers: host.pendingAnswers,
+			messages: [{ role: 'user', content: 'save it' }],
+			resumeHandler: async () => ({ action: 'continue' }) as HITLResumeDecision,
+			authorizationGate: {
+				enabled: true,
+				rules: [{ type: 'allow_by_name', toolNames: ['save', 'look', 'ask_user_question'] }],
+				allowReadOnlyTools: false,
+				denyDangerousPatterns: false,
+				logDecisions: false,
+			},
+		})
+
+		const early: string[] = []
+		for await (const { record } of log.read({ mode: 'tolerant' })) {
+			if (record.type === 'tool_executing' && record.beforeReply === true)
+				early.push(record.toolUseId)
+		}
+		expect(early).toEqual(['save'])
+		expect(host.ran).toEqual(['save'])
+		expect(toolResults(provider.requests[1]?.messages ?? []).get('look')).toContain(
+			NOT_RUN_BEHIND_QUESTION,
+		)
+	})
+
 	it('runs when the question before it could not be put at all', async () => {
 		const host = runtime(async () => answered)
 		const provider = reply(

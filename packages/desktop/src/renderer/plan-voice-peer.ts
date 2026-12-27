@@ -1779,11 +1779,14 @@ export class PlanVoicePeer {
 				JSON.stringify({
 					type: 'input.text.append',
 					event_id: request.eventId,
+					// An approval goes under an id of its own, which says what it is.
+					...(request.approval ? { submission_id: request.eventId } : {}),
 					source: 'typed',
 					text: request.text,
 				}),
 			)
-			this.typed.set(request.eventId, request.text)
+			// An approval that does not arrive is not words of theirs to hand back.
+			if (!request.approval) this.typed.set(request.eventId, request.text)
 			// Pending until the service takes it, so that an error about it is read as for speech.
 			this.remember(request.eventId, 'typedAsk', true)
 			return true

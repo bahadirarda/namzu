@@ -447,6 +447,13 @@ type CoreSessionEvent =
 			toolName: string
 			input: unknown
 			/**
+			 * The call started while the reply that wrote it was still arriving,
+			 * after a call of that reply that changes something. The reply is
+			 * saved when it ends; a call whose reply never was saved is told to
+			 * the model by the next turn.
+			 */
+			beforeReply?: true
+			/**
 			 * Present when another TOOL dispatched this call, rather than the
 			 * model.
 			 *

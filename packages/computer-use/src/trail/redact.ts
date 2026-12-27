@@ -82,9 +82,15 @@ export function plainTitle(title: string): string {
 	return clean.length > MAX_TEXT ? `${clean.slice(0, MAX_TEXT - 1)}…` : clean
 }
 
-/** A control's name for a row. A field that holds a secret is named only as a secret field. */
-export function plainControlName(name: string, role = ''): string {
-	return /password|secure|passcode|\bpin\b/i.test(`${role} ${name}`)
-		? 'a secret field'
+export const SECRET_FIELD_NAME = 'a secret field'
+
+/**
+ * A control's name for a row. A field that holds a secret is named only as a secret field: one the
+ * system marks, whatever it is called, or one whose role or name says so.
+ */
+export function plainControlName(name: string, role = '', states: readonly string[] = []): string {
+	return states.some((state) => /^(?:password|protected|secure)$/i.test(state)) ||
+		/password|secure|passcode|\bpin\b/i.test(`${role} ${name}`)
+		? SECRET_FIELD_NAME
 		: plainTitle(name)
 }

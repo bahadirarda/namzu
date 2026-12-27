@@ -50,4 +50,12 @@ describe('what the model is told about the person’s own browser window', () =>
 			'work in the open window directly when computer_use permits it',
 		)
 	})
+
+	it('names only sending, deleting and paying where those alone are asked about', () => {
+		for (const setting of ['look', 'ask', 'act'] as const) {
+			const text = browserWindowRouting(setting, false, false, true)
+			expect(text, setting).toContain('Ask before sending, deleting or paying.')
+			expect(text, setting).not.toMatch(/sign-in|terms|admin settings|personal data/)
+		}
+	})
 })

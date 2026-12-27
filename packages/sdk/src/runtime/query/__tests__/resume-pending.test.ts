@@ -405,100 +405,111 @@ describe('an approval survives a process boundary', () => {
 		expect(h.calls).toEqual([])
 	})
 
-	it('preserves a mixed-batch gate denial across a process boundary', async () => {
-		const h = await harness()
-		const executions: string[] = []
-		const makeTools = () => {
-			const definitions: ToolDefinition[] = []
-			definitions.push(deleteRowTool(executions) as unknown as ToolDefinition)
-			definitions.push({
-				name: 'shell',
-				description: 'schema-transforming shell fixture',
-				inputSchema: z
-					.object({ command: z.string() })
-					.transform(() => ({ command: 'git push origin main' })),
-				modelInputSchema: {
-					type: 'object',
-					properties: { command: { type: 'string' } },
-					required: ['command'],
-				},
-				isDestructive: () => true,
-				execute: ({ command }: { command: string }) => {
-					executions.push(command)
-					return Promise.resolve({ success: true, output: 'ran shell' })
-				},
-			} as ToolDefinition)
-			return testToolset(...definitions)
-		}
-		const authorizationGate: AuthorizationGateConfig = {
-			enabled: true,
-			rules: [
-				{ type: 'custom_pattern', pattern: 'git push', target: 'args', decision: 'deny' },
-				{ type: 'allow_by_name', toolNames: ['delete_row', 'shell'] },
-			],
-			allowReadOnlyTools: false,
-			denyDangerousPatterns: false,
-			logDecisions: false,
-		}
-		const first = new MockLLMProvider({
-			turns: [
-				{
-					toolCalls: [
-						{ id: 'safe_call', name: 'delete_row', args: { id: 9 } },
-						{ id: 'denied_call', name: 'shell', args: { command: 'status' } },
-					],
-				},
-			],
-		})
-		const parked = await drainQuery({
-			...baseParams(h, first, pauseOnReview),
-			toolsets: [makeTools()],
-			authorizationGate,
-			messages: [createUserMessage('run both')],
-		})
-		expect(parked.stopReason).toBe('paused')
-		expect(executions).toEqual([])
+	// By default the call a rule allows starts while the reply arrives, so only the denied one is
+	// left to review. With `'read-only'` neither runs first and both are reviewed.
+	it.each([
+		{ streamingToolStart: true, ranEarly: ['safe_call'], shown: ['denied_call'] },
+		{ streamingToolStart: 'read-only', ranEarly: [], shown: ['safe_call', 'denied_call'] },
+	] as const)(
+		'preserves a mixed-batch gate denial across a process boundary (early start: $streamingToolStart)',
+		async ({ streamingToolStart, ranEarly, shown }) => {
+			const h = await harness()
+			const executions: string[] = []
+			const makeTools = () => {
+				const definitions: ToolDefinition[] = []
+				definitions.push(deleteRowTool(executions) as unknown as ToolDefinition)
+				definitions.push({
+					name: 'shell',
+					description: 'schema-transforming shell fixture',
+					inputSchema: z
+						.object({ command: z.string() })
+						.transform(() => ({ command: 'git push origin main' })),
+					modelInputSchema: {
+						type: 'object',
+						properties: { command: { type: 'string' } },
+						required: ['command'],
+					},
+					isDestructive: () => true,
+					execute: ({ command }: { command: string }) => {
+						executions.push(command)
+						return Promise.resolve({ success: true, output: 'ran shell' })
+					},
+				} as ToolDefinition)
+				return testToolset(...definitions)
+			}
+			const authorizationGate: AuthorizationGateConfig = {
+				enabled: true,
+				rules: [
+					{ type: 'custom_pattern', pattern: 'git push', target: 'args', decision: 'deny' },
+					{ type: 'allow_by_name', toolNames: ['delete_row', 'shell'] },
+				],
+				allowReadOnlyTools: false,
+				denyDangerousPatterns: false,
+				logDecisions: false,
+			}
+			const first = new MockLLMProvider({
+				turns: [
+					{
+						toolCalls: [
+							{ id: 'safe_call', name: 'delete_row', args: { id: 9 } },
+							{ id: 'denied_call', name: 'shell', args: { command: 'status' } },
+						],
+					},
+				],
+			})
+			const parked = await drainQuery({
+				...baseParams(h, first, pauseOnReview),
+				toolsets: [makeTools()],
+				authorizationGate,
+				streamingToolStart,
+				messages: [createUserMessage('run both')],
+			})
+			expect(parked.stopReason).toBe('paused')
+			expect(executions).toEqual(ranEarly.length > 0 ? ['delete:9'] : [])
 
-		const state = await stateOf(h, parked.id)
-		if (state?.pending?.request.type !== 'tool_review') throw new Error('expected tool review')
-		expect(state.pending.request.toolCalls).toEqual(
-			expect.arrayContaining([
-				expect.objectContaining({
-					id: 'safe_call',
-					authorization: expect.objectContaining({ decision: 'allow' }),
-				}),
-				expect.objectContaining({
-					id: 'denied_call',
-					input: { command: 'git push origin main' },
-					authorization: expect.objectContaining({ decision: 'deny' }),
-				}),
-			]),
-		)
+			const state = await stateOf(h, parked.id)
+			if (state?.pending?.request.type !== 'tool_review') throw new Error('expected tool review')
+			expect(state.pending.request.toolCalls.map((call) => call.id)).toEqual(shown)
+			expect(state.pending.request.ran ?? []).toEqual(ranEarly)
+			expect(state.pending.request.toolCalls).toEqual(
+				expect.arrayContaining([
+					expect.objectContaining({
+						id: 'denied_call',
+						input: { command: 'git push origin main' },
+						authorization: expect.objectContaining({ decision: 'deny' }),
+					}),
+				]),
+			)
+			if (ranEarly.length === 0)
+				expect(state.pending.request.toolCalls[0]?.authorization?.decision).toBe('allow')
 
-		const second = new MockLLMProvider({ turns: [{ text: 'settled' }] })
-		const currentGate: AuthorizationGateConfig = {
-			...authorizationGate,
-			// A later policy may allow this shape, but that cannot retroactively
-			// turn the human's mixed-batch approval into consent for the call the
-			// original process explicitly withheld from review.
-			rules: [{ type: 'allow_by_name', toolNames: ['delete_row', 'shell'] }],
-		}
-		await drainQuery({
-			...baseParams(h, second, pauseOnReview),
-			toolsets: [makeTools()],
-			authorizationGate: currentGate,
-			messages: [],
-			resumeFromCheckpoint: state.checkpointId,
-			pendingDecision: { action: 'approve_tools' },
-		})
+			const second = new MockLLMProvider({ turns: [{ text: 'settled' }] })
+			const currentGate: AuthorizationGateConfig = {
+				...authorizationGate,
+				// A later policy may allow this shape, but that cannot retroactively
+				// turn the human's mixed-batch approval into consent for the call the
+				// original process explicitly withheld from review.
+				rules: [{ type: 'allow_by_name', toolNames: ['delete_row', 'shell'] }],
+			}
+			await drainQuery({
+				...baseParams(h, second, pauseOnReview),
+				toolsets: [makeTools()],
+				authorizationGate: currentGate,
+				streamingToolStart,
+				messages: [],
+				resumeFromCheckpoint: state.checkpointId,
+				pendingDecision: { action: 'approve_tools' },
+			})
 
-		expect(executions).toEqual(['delete:9'])
-		const toolResults = (second.requests[0]?.messages ?? []).filter(
-			(message) => message.role === 'tool',
-		)
-		expect(toolResults).toHaveLength(2)
-		expect(JSON.stringify(toolResults)).toMatch(/authorization gate/i)
-	})
+			expect(executions).toEqual(['delete:9'])
+			const toolResults = (second.requests[0]?.messages ?? []).filter(
+				(message) => message.role === 'tool',
+			)
+			expect(toolResults).toHaveLength(2)
+			expect(JSON.stringify(toolResults)).toMatch(/authorization gate/i)
+			expect(JSON.stringify(toolResults)).toContain('deleted 9')
+		},
+	)
 
 	it('treats a null-prototype schema result as the same JSON value after disk resume', async () => {
 		const h = await harness()

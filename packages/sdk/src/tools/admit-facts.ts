@@ -174,6 +174,7 @@ export function admitToolFacts(value: unknown): ToolFacts | undefined {
 				continued: flag(value.continued),
 				jobId: text(value.jobId),
 				timeLimitMs: count(value.timeLimitMs),
+				shell: value.shell === 'powershell' ? 'powershell' : undefined,
 			})
 		case 'read': {
 			const path = text(value.path)
@@ -360,6 +361,12 @@ export function admitToolFacts(value: unknown): ToolFacts | undefined {
 				reason,
 				subject: text(value.subject),
 				note: text(value.note),
+				refusedBy:
+					value.refusedBy === 'permissions' ||
+					value.refusedBy === 'auto_mode' ||
+					value.refusedBy === 'hook'
+						? value.refusedBy
+						: undefined,
 			})
 		}
 		default:

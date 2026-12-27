@@ -451,6 +451,11 @@ export interface UiSnapshotOptions {
 	 * a comma), with the elements above them. Combines with `query`.
 	 */
 	readonly role?: string
+	/**
+	 * Say of a switch or check box that is off that it is `unchecked`. A host that
+	 * cannot tell says neither `checked` nor `unchecked`.
+	 */
+	readonly offStates?: boolean
 }
 
 /** Why a ref could not be acted on, as a typed failure. */

@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
+import { NOT_ARCHIVED_ANSWER } from '../shared/expected-host-answer.js'
 import type { DesktopEvent } from '../shared/protocol.js'
 import {
 	DesktopConversationStore,
@@ -736,6 +737,92 @@ it('deletes many only from the archive: one restored meanwhile and a pinned one 
 		'no longer archived',
 	)
 	expect(await deletes()).toEqual([])
+})
+
+it('leaves one the engine says was restored from outside the app', async () => {
+	const rows = [{ id: 'old', title: 'Old chat', updatedAt: '2026-10-01T00:00:00.000Z' }]
+	const { owner, project, requests } = await setup({
+		FIXTURE_DELETE: 'yes',
+		FIXTURE_DELETE_ARCHIVED: 'restored',
+		FIXTURE_ARCHIVE: '1',
+		FIXTURE_ARCHIVED_ROWS: JSON.stringify(rows),
+	})
+	await owner.listConversations(project.id)
+	await owner.archivedConversations(project.id)
+	await expect(owner.deleteConversation('old', { archivedOnly: true })).rejects.toThrow(
+		NOT_ARCHIVED_ANSWER,
+	)
+	const methods = async () => (await requests()).map((call) => call.method)
+	expect(await methods()).toContain('namzu/conversations/delete_archived')
+	expect(await methods()).not.toContain('namzu/conversations/delete')
+})
+
+it.skipIf(process.platform === 'win32').each([
+	['restored', 0],
+	['yes', 1],
+] as const)(
+	'ends a worktree’s terminals only for a conversation that went (engine: %s)',
+	async (answer, ended) => {
+		const rows = [{ id: 'old', title: 'Old chat', updatedAt: '2026-10-01T00:00:00.000Z' }]
+		const { owner, project } = await setup({
+			FIXTURE_DELETE: 'yes',
+			FIXTURE_DELETE_ARCHIVED: answer,
+			FIXTURE_ARCHIVE: '1',
+			FIXTURE_ARCHIVED_ROWS: JSON.stringify(rows),
+		})
+		const closeTerminalsIn = vi.fn(async () => {})
+		Object.assign(owner['options'], { closeTerminalsIn })
+		owner['checkouts'].note('old', {
+			path: '/copies/old',
+			folder: '/copies/old',
+			label: 'old',
+			branch: 'work/old',
+		})
+		await owner.archivedConversations(project.id)
+		await owner.deleteConversation('old', { archivedOnly: true }).catch(() => undefined)
+		expect(closeTerminalsIn).toHaveBeenCalledTimes(ended)
+	},
+)
+
+it('lists again one archived here that the engine says was restored from outside', async () => {
+	const rows = [{ id: 'old', title: 'Old chat', updatedAt: '2026-10-01T00:00:00.000Z' }]
+	const { owner, project, events } = await setup({
+		FIXTURE_DELETE: 'yes',
+		FIXTURE_DELETE_ARCHIVED: 'restored',
+		FIXTURE_ARCHIVE: '1',
+		FIXTURE_LIST_ROWS: JSON.stringify(rows),
+		FIXTURE_ARCHIVED_ROWS: JSON.stringify(rows),
+	})
+	const listed = async () => (await owner.listConversations(project.id)).map((view) => view.id)
+	expect(await listed()).toContain('old')
+	await owner.removeConversation('old')
+	await owner.archivedConversations(project.id)
+	expect(await listed()).not.toContain('old')
+	events.length = 0
+	await expect(owner.deleteConversation('old', { archivedOnly: true })).rejects.toThrow(
+		NOT_ARCHIVED_ANSWER,
+	)
+	expect(events.filter((event) => event.kind.startsWith('conversation-'))).toMatchObject([
+		{ kind: 'conversation-restored', sessionId: 'old' },
+		{ kind: 'conversation-updated', sessionId: 'old', view: { title: 'Old chat' } },
+	])
+	expect(await listed()).toContain('old')
+})
+
+it('removes an archived one by the checked request where the engine has it', async () => {
+	const rows = [{ id: 'old', title: 'Old chat', updatedAt: '2026-10-01T00:00:00.000Z' }]
+	const { owner, project, requests } = await setup({
+		FIXTURE_DELETE: 'yes',
+		FIXTURE_DELETE_ARCHIVED: 'yes',
+		FIXTURE_ARCHIVE: '1',
+		FIXTURE_ARCHIVED_ROWS: JSON.stringify(rows),
+	})
+	await owner.listConversations(project.id)
+	await owner.archivedConversations(project.id)
+	await owner.deleteConversation('old', { archivedOnly: true })
+	const methods = (await requests()).map((call) => call.method)
+	expect(methods).toContain('namzu/conversations/delete_archived')
+	expect(methods).not.toContain('namzu/conversations/delete')
 })
 
 it('keeps a pinned conversation the archive also holds', async () => {

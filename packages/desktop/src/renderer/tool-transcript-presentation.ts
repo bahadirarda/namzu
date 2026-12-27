@@ -145,6 +145,8 @@ export interface ConnectorDetail {
 	output?: string
 	/** A saved call kept no answer: nothing is said about one. */
 	unsaved?: true
+	/** There is no answer a person reads: the card holds what was asked and nothing else. */
+	inputOnly?: true
 }
 
 /** The words a connected server's answer came to, when the call ended with any. */
@@ -221,6 +223,27 @@ function connectorDetail(
 		...(output === undefined ? {} : { output }),
 		...(unsaved ? { unsaved: true as const } : {}),
 	}
+}
+
+/**
+ * What a skill step opens to: the skill and the arguments it was asked with and, where it could not
+ * be used, what it said. The instructions a loaded skill returns are for the model.
+ */
+function skillDetail(
+	tool: ProjectedToolCall,
+	state: ToolTranscriptState,
+): ConnectorDetail | undefined {
+	const asked: Record<string, unknown> = {}
+	if (typeof tool.input === 'object' && tool.input !== null) {
+		for (const key of ['name', 'args'] as const) {
+			const value = (tool.input as Record<string, unknown>)[key]
+			if (typeof value === 'string' && value) asked[key] = value
+		}
+	}
+	const input = Object.keys(asked).length > 0 ? asked : undefined
+	const output = state === 'failed' ? connectorAnswer(tool, state) : undefined
+	if (output !== undefined) return { ...(input ? { input } : {}), output }
+	return input ? { input, inputOnly: true } : undefined
 }
 
 const statusLabels: Record<ToolTranscriptState, string> = {
@@ -869,11 +892,20 @@ function failureRow(
 				: `Blocked: ${what} isn’t allowed`
 		const typed = call?.kind === 'command' ? nonBlank(call.command) : undefined
 		const detail = nonBlank(facts.note)?.trim()
-		// Auto mode's refusal is named as its own, with why on the row. The rest get a fixed plain
-		// sentence per kind of refusal; the rule's own wording stays as detail.
+		// Auto mode's refusal is named as its own, with why on the row. A rule or a hook is named
+		// with its own words when the row is opened; a record that says neither gets a fixed plain
+		// sentence, and the wording stays as detail.
 		const auto = autoModeRefusal(detail, what)
+		const by =
+			facts.refusedBy === 'permissions'
+				? 'permissions'
+				: facts.refusedBy === 'hook'
+					? 'a hook'
+					: undefined
+		const said = by && !auto ? `Blocked by ${by}${detail ? `: ${detail}` : ''}` : undefined
 		const reason =
 			auto?.reason ??
+			said ??
 			(facts.reason === 'needs_administrator'
 				? 'It needs administrator rights, so it was stopped before it ran.'
 				: 'It was stopped before it ran, so nothing changed.')
@@ -892,18 +924,15 @@ function failureRow(
 						: undefined
 		const subject = facts.subject === tool.title ? undefined : facts.subject
 		const path = command ? undefined : (pathOfFacts(call) ?? asked ?? subject)
-		const said =
-			WEB_TOOLS.has(tool.title) || tool.title === 'computer_use'
-				? caption(tool.callView)
-				: undefined
+		const words = namedByWords(tool.title) ? caption(tool.callView) : undefined
 		const meta = typed
 			? shortCommand(typed)
 			: server
 				? `${server.server}: ${server.tool}${argument ? ` · ${argument.text}` : ''}`
 				: path && (/[\\/.]/.test(path) || (fileTool && !/\s/.test(path)))
 					? baseName(path)
-					: said
-						? clip(said, 80)
+					: words && words !== tool.title
+						? clip(words, 80)
 						: undefined
 		return {
 			label: auto?.main ?? main,
@@ -915,7 +944,7 @@ function failureRow(
 			...(typed ? { blockedCommand: typed.trim() } : {}),
 			reason,
 			...(auto ? { reasonOnRow: true as const } : {}),
-			...(detail ? { reasonDetail: detail } : {}),
+			...(detail && !said ? { reasonDetail: detail } : {}),
 		}
 	}
 	// A saved call keeps no call facts: the tool's own name still says what kind of step it was.
@@ -1305,6 +1334,18 @@ function pageRowLabel(
 	return labels[state]
 }
 
+/** A refused call of these has no file or command to be named by, only the words it was asked with. */
+function namedByWords(tool: string): boolean {
+	return (
+		WEB_TOOLS.has(tool) ||
+		tool === 'computer_use' ||
+		tool === 'web_search' ||
+		tool === 'grep' ||
+		tool === 'glob' ||
+		tool === MEMORY_SEARCH_TOOL
+	)
+}
+
 /**
  * A call the person said No to. The recorded view names its target (a path, a
  * command) and may carry their note; the row says what was declined and the note
@@ -1330,7 +1371,17 @@ function declinedPresentation(tool: ProjectedToolCall): ToolTranscriptPresentati
 	let lead: string | undefined
 	let file: ActionFile | undefined
 	let tooltip: string | undefined
-	if (FILE_TOOLS.has(name) && target) {
+	const sought = exploration(tool)
+	const skill = skillNameOf(tool)
+	if (skill) {
+		kind = 'skill'
+		label = skillLabel(skill, 'declined')
+	} else if (sought && sought.kind !== 'read') {
+		// The verb and what was looked for, as every other state of a search names them.
+		kind = 'search'
+		label = `${searchLead(sought.kind, 'declined', true)} ${clip(sought.pattern, 80)}`
+		tooltip = clip(target ?? sought.pattern, 200)
+	} else if (FILE_TOOLS.has(name) && target) {
 		kind = 'edit'
 		lead = name === 'write' ? 'Declined write to' : 'Declined edit to'
 		file = { name: baseName(target), path: target }
@@ -1351,13 +1402,15 @@ function declinedPresentation(tool: ProjectedToolCall): ToolTranscriptPresentati
 		// The line names the command; the whole of it opens below.
 		if (named) meta = shortCommand(named)
 		if (whole) blockedCommand = whole.trim()
-	} else if ((WEB_TOOLS.has(name) || name === 'computer_use') && target) {
-		// Which click or which page was refused.
+	} else if (namedByWords(tool.title) && target && target !== tool.title) {
+		// Which click, which page or which search was refused.
 		meta = clip(target, 80)
 	}
 	return {
 		label,
 		kind,
+		// Opening the row says who refused it, and why in the person's words when they gave any.
+		reason: note ? `Declined: ${note}` : 'Declined',
 		...(meta ? { main: label, meta } : {}),
 		...(blockedCommand ? { blockedCommand } : {}),
 		...(lead ? { lead } : {}),
@@ -1538,16 +1591,6 @@ export function toolTranscriptPresentation(
 			}
 		}
 	}
-	// Output a stopped command had already printed stays readable under its command.
-	if (
-		tool.stoppedWhileRunning === true &&
-		!tool.facts &&
-		tool.view.kind === 'terminal' &&
-		tool.view.output.trim()
-	) {
-		detailView = tool.view
-		blockedCommand = undefined
-	}
 	const threadStep = threadStepOf(tool.title)
 	if ((autoStopped || unknownTool) && typed) {
 		takeTyped(typed)
@@ -1611,6 +1654,7 @@ export function toolTranscriptPresentation(
 		label = skillLabel(skill, state)
 		kind = 'skill'
 		detailView = undefined
+		connector = skillDetail(tool, state)
 	} else if (asked) {
 		// The question is on the card; the row says it was asked, never the raw call.
 		label = questionRowLabel(state)
@@ -1767,6 +1811,26 @@ export function toolTranscriptPresentation(
 		)
 			detailView = undefined
 	}
+	// Output a stopped command had already printed stays readable under its command.
+	if (
+		tool.stoppedWhileRunning === true &&
+		!tool.facts &&
+		tool.view.kind === 'terminal' &&
+		tool.view.output.trim()
+	) {
+		detailView = tool.view
+		blockedCommand = undefined
+		shell = undefined
+	}
+	// A search that failed opens to what it said.
+	if (
+		state === 'failed' &&
+		kind === 'search' &&
+		!tool.facts &&
+		tool.view.kind === 'terminal' &&
+		tool.view.output.trim()
+	)
+		detailView = tool.view
 	// A command with nothing printed has no output to open, whether it finished or failed:
 	// a restored row's output is simply not kept, and an empty panel would claim otherwise.
 	if (

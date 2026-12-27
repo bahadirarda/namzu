@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { commandNotFoundHint, judgeExit } from '../exit-semantics.js'
+import { commandNotFoundHint, judgeExit, judgePowerShellExit } from '../exit-semantics.js'
 
 describe('judgeExit', () => {
 	it('never fails exit 0', () => {
@@ -78,4 +78,21 @@ describe('commandNotFoundHint', () => {
 		expect(commandNotFoundHint(127, 'bash: mynode: command not found')).toBeUndefined()
 		expect(commandNotFoundHint(undefined, 'node: command not found')).toBeUndefined()
 	})
+})
+
+describe('judgePowerShellExit', () => {
+	it.each(['rg x', 'grep x f', 'egrep x f', 'fgrep x f', 'git grep x', 'git diff --exit-code'])(
+		'reads 1 from %s as an answer',
+		(command) => {
+			expect(judgePowerShellExit(command, 1).isError).toBe(false)
+		},
+	)
+
+	// Windows' find returns 1 for no match, `diff` is Compare-Object and there is no `test`.
+	it.each(['dir | find "x"', 'diff a missing', 'test -f x', '[ -f x ]'])(
+		'keeps 1 from %s a failure',
+		(command) => {
+			expect(judgePowerShellExit(command, 1)).toEqual({ isError: true })
+		},
+	)
 })

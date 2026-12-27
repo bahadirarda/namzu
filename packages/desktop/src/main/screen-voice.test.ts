@@ -474,7 +474,7 @@ describe('screen voice presentation', () => {
 			})
 			const approval = voice.view?.approval
 			expect(approval).toMatchObject({
-				detail: 'Click "Search".',
+				detail: 'Click "Search".\nIt may send, delete or pay.',
 				once: false,
 			})
 			expect(dispatch).not.toHaveBeenCalled()
@@ -623,11 +623,14 @@ describe('screen voice presentation', () => {
 		}
 	})
 
-	it('clears a stale offer after an invalid intent and accepts the next utterance', () => {
+	it('keeps a standing offer past an invalid intent, and accepts the next utterance', () => {
 		const { voice, host, complete } = fixture()
 		complete('a', 'task', 'Open Calculator.')
 		const id = voice.view?.approval?.id ?? ''
 		complete('b', 'task', 'Open Mail.\nOpen Notes.')
+		// Nothing was said since the card went up: it stays, and it still offers only its own task.
+		expect(voice.view?.approval).toMatchObject({ id, detail: 'Open Calculator.' })
+		expect(voice.takeProposal(id, true)).toBe('Open Calculator.')
 		expect(voice.takeProposal(id, true)).toBeUndefined()
 		expect(voice.view).toBeUndefined()
 		expect(host.failed).not.toHaveBeenCalled()
@@ -653,30 +656,38 @@ describe('screen voice presentation', () => {
 		expect(host.completed).not.toHaveBeenCalled()
 	})
 
-	it.each([
-		'dismissal',
-		'expiry',
-		'unavailable',
-		'safety',
-		'next command',
-		'wire failure',
-		'close',
-	])('invalidates an outstanding proposal on %s', (reason) => {
+	it.each(['expiry', 'next command'])('keeps an offer on the bar past %s', (reason) => {
 		const { voice, host, begin, updates, complete } = fixture()
 		complete('first', 'task', 'Open TextEdit')
 		const id = voice.view?.approval?.id
 		if (!id) throw new Error('Expected the task proposal')
-		if (reason === 'dismissal') expect(voice.takeProposal(id, false)).toBeUndefined()
-		if (reason === 'expiry') vi.advanceTimersByTime(30_000)
-		if (reason === 'unavailable') host.available.mockReturnValue(false)
-		if (reason === 'safety') voice.receive({ type: 'computer.safety.started' })
+		if (reason === 'expiry') vi.advanceTimersByTime(10 * 60_000)
 		if (reason === 'next command') updates(begin('second'))
-		if (reason === 'wire failure') voice.receive({ type: 'error' })
-		if (reason === 'close') voice.close()
-		if (reason !== 'unavailable') expect(voice.view?.approval).toBeUndefined()
+		// No answer is not a yes: nothing ran, and it runs once when Run is pressed.
+		expect(host.dispatch).not.toHaveBeenCalled()
+		expect(voice.view?.approval?.id).toBe(id)
+		expect(voice.takeProposal(id, true)).toBe('Open TextEdit')
 		expect(voice.takeProposal(id, true)).toBeUndefined()
 		expect(host.completed).not.toHaveBeenCalled()
 	})
+
+	it.each(['dismissal', 'unavailable', 'safety', 'wire failure', 'close'])(
+		'invalidates an outstanding proposal on %s',
+		(reason) => {
+			const { voice, host, complete } = fixture()
+			complete('first', 'task', 'Open TextEdit')
+			const id = voice.view?.approval?.id
+			if (!id) throw new Error('Expected the task proposal')
+			if (reason === 'dismissal') expect(voice.takeProposal(id, false)).toBeUndefined()
+			if (reason === 'unavailable') host.available.mockReturnValue(false)
+			if (reason === 'safety') voice.receive({ type: 'computer.safety.started' })
+			if (reason === 'wire failure') voice.receive({ type: 'error' })
+			if (reason === 'close') voice.close()
+			if (reason !== 'unavailable') expect(voice.view?.approval).toBeUndefined()
+			expect(voice.takeProposal(id, true)).toBeUndefined()
+			expect(host.completed).not.toHaveBeenCalled()
+		},
+	)
 
 	it('says a safety check stopped an action and keeps listening', () => {
 		const { voice, host, complete } = fixture()
@@ -1782,7 +1793,7 @@ describe('ongoing live work', () => {
 			},
 		)
 
-		it('lets the button go, with no drop, when a spoken answer comes before the release', async () => {
+		it('keeps the button held through a spoken answer, and drops at the release after it', async () => {
 			const d = dragging()
 			const { voice, send, to, drag, release, kinds, settle } = d
 			send(to('start', 800, 450), drag())
@@ -1799,10 +1810,10 @@ describe('ongoing live work', () => {
 				},
 			)
 			await settle()
-			expect(kinds()).toEqual(['hold', 'release'])
+			expect(kinds()).toEqual(['hold'])
 			send(release())
 			await settle()
-			expect(kinds()).toEqual(['hold', 'release'])
+			expect(kinds()).toEqual(['hold', 'drop'])
 			voice.close()
 		})
 
@@ -2182,31 +2193,29 @@ describe('ongoing live work', () => {
 		it.each([
 			['with them', false],
 			['after the drag was already under way', true],
-		])(
-			'drops nothing, and runs nothing after it, when a spoken answer and the release come %s',
-			async (_, later) => {
-				const d = dragging()
-				const { voice, send, to, drag, release, statuses, kinds, settle } = d
-				const start = [to('start', 800, 450), drag(), to('end', 1200, 450)]
-				const rest = [...spoken, release(), key('delete', 'delete')]
-				if (later) {
-					send(...start)
-					await settle()
-					send(...rest)
-				} else send(...start, ...rest)
+		])('drops and goes on when a spoken answer and the release come %s', async (_, later) => {
+			const d = dragging()
+			const { voice, send, to, drag, release, statuses, kinds, settle } = d
+			const start = [to('start', 800, 450), drag(), to('end', 1200, 450)]
+			const rest = [...spoken, release(), key('delete', 'delete')]
+			if (later) {
+				send(...start)
 				await settle()
-				expect(statuses().filter(([id]) => id !== 'say')).toEqual([
-					['start', 'succeeded'],
-					['drag', 'succeeded'],
-					['end', 'succeeded'],
-					['release', 'succeeded'],
-					['delete', 'failed', 'execution_failed'],
-				])
-				expect(kinds()).toEqual(['hold', 'move', 'release'])
-				expect(voice.unfinished).toBe(false)
-				voice.close()
-			},
-		)
+				send(...rest)
+			} else send(...start, ...rest)
+			await settle()
+			expect(statuses().filter(([id]) => id !== 'say')).toEqual([
+				['start', 'succeeded'],
+				['drag', 'succeeded'],
+				['end', 'succeeded'],
+				['release', 'succeeded'],
+				['delete', 'succeeded'],
+			])
+			// The answer takes nothing back: one drop, then the key, neither of them twice.
+			expect(kinds()).toEqual(['hold', 'move', 'drop', 'key'])
+			expect(voice.unfinished).toBe(false)
+			voice.close()
+		})
 
 		it.each(['a typed question is being answered', 'there is no picture of the screen'])(
 			'lifts a held button with no drop at a release while %s',
@@ -2529,7 +2538,16 @@ describe('ongoing live work', () => {
 				voice.close()
 			},
 		)
-		it.each(['fresh', 'late', 'changed', 'expired'])(
+		it('names the place of a marked press for as long as its card stands, and no other', () => {
+			const { voice, send, command } = selectionSession()
+			send(1, picture, ...command('press', { ...select, confirm: true }))
+			expect(voice.asking).toHaveLength(1)
+			voice.takeProposal(voice.view?.approval?.id ?? '', false)
+			expect(voice.asking).toBeUndefined()
+			voice.close()
+		})
+
+		it.each(['fresh', 'late', 'changed', 'much later'] as const)(
 			'keeps a flagged press reviewable after its picture expires (%s)',
 			(when) => {
 				const { voice, host, send, command } = selectionSession()
@@ -2537,9 +2555,12 @@ describe('ongoing live work', () => {
 				const id = voice.view?.approval?.id ?? ''
 				expect(id).toMatch(/^voice-proposal:/)
 				expect(host.locate).toHaveBeenCalledOnce()
-				// The picture lasts five seconds and the card twenty.
-				if (when !== 'fresh') vi.advanceTimersByTime(when === 'expired' ? 20_000 : 9_000)
+				// The picture lasts five seconds; the card stays until it is answered.
+				const waited = { fresh: 0, late: 9_000, changed: 9_000, 'much later': 10 * 60_000 }[when]
+				if (waited) vi.advanceTimersByTime(waited)
 				if (when === 'changed') voice.effectObserved()
+				// What the model sent has changed the screen: the card about it goes.
+				expect(voice.view?.approval?.id).toBe(when === 'changed' ? undefined : id)
 				const task = voice.takeProposal(id, true)
 				if (when === 'fresh') {
 					expect(task).toMatchObject({
@@ -2547,15 +2568,16 @@ describe('ongoing live work', () => {
 						point: { screenId: session },
 					})
 					expect(task).not.toHaveProperty('point.named')
-				} else if (when === 'late') {
+				} else if (when === 'changed') expect(task).toBeUndefined()
+				else {
+					// Past its picture the spot is placed again, and the helper checks the name there.
 					expect(task).toMatchObject({
 						task: 'Click "Calendar".',
 						point: { named: true },
 					})
 					expect(host.locate).toHaveBeenCalledTimes(2)
-				} else expect(task).toBeUndefined()
-				// The card goes; the bar says nothing of it.
-				if (when === 'expired') expect(voice.view).toBeUndefined()
+				}
+				expect(voice.takeProposal(id, true)).toBeUndefined()
 				expect(host.dispatch).not.toHaveBeenCalled()
 				voice.close()
 			},
@@ -3274,10 +3296,12 @@ describe('ongoing live work', () => {
 			]
 			send(1, picture, ...command('steps', { kind: 'sequence', steps }))
 			const approval = voice.view?.approval
-			expect(approval?.detail).toBe('Click "Entwürfe".\nClick "Löschen".')
+			expect(approval?.detail).toBe(
+				'Click "Entwürfe". Click "Löschen".\nIt may send, delete or pay.',
+			)
 			expect(host.dispatch).not.toHaveBeenCalled()
 			expect(voice.takeProposal(approval?.id ?? '', true)).toMatchObject({
-				task: approval?.detail,
+				task: 'Click "Entwürfe".\nClick "Löschen".',
 				point: { x: 100, y: 100, following: [{ x: 200, y: 200 }] },
 			})
 			expect(host.dispatch).not.toHaveBeenCalled()
@@ -3782,6 +3806,7 @@ describe('ongoing live work', () => {
 		['a route in the open app', { ...route, start: 'foreground', steps: ['Taslaklar', 'Sil'] }],
 		['an unplaced click', { kind: 'select', text: 'Envoyer', confirm: true }],
 		['a click sent as a task', { kind: 'task', text: 'Click "Gönder" in "Mail".', confirm: true }],
+		['a task in words', { kind: 'task', text: 'Antworte Ada: bis morgen.', confirm: true }],
 	] as const
 	it.each(flagged)(
 		'asks before %s that the peer flagged, and runs nothing by itself',
@@ -3794,9 +3819,13 @@ describe('ongoing live work', () => {
 					title: 'Run this task?',
 					once: false,
 				})
+				const [line, why, ...more] = approval?.detail?.split('\n') ?? []
+				expect(why).toBe('It may send, delete or pay.')
+				expect(more).toEqual([])
 				expect(host.dispatch).not.toHaveBeenCalled()
 				const task = voice.takeProposal(approval?.id ?? '', choice)
-				expect(task).toBe(choice ? approval?.detail : undefined)
+				// What runs is what the card said, without the line that says why it asked.
+				expect(task).toBe(choice ? line : undefined)
 				expect(voice.takeProposal(approval?.id ?? '', true)).toBeUndefined()
 				push(1, value)
 				expect(voice.view?.approval).toBeUndefined()
@@ -3827,7 +3856,9 @@ describe('ongoing live work', () => {
 		push(1, flagged[0][1])
 		expect(voice.view).toBeUndefined()
 		push(2, flagged[1][1])
-		expect(voice.view?.approval?.detail).toBe('Launch Mail then click "送信".')
+		expect(voice.view?.approval?.detail).toBe(
+			'Launch Mail then click "送信".\nIt may send, delete or pay.',
+		)
 		expect(host.dispatch).not.toHaveBeenCalled()
 		voice.close()
 	})

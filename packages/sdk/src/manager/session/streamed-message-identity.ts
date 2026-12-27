@@ -13,6 +13,11 @@ export function withStreamedMessageIdentity(
 	return message
 }
 
+/** Whether `message` is the reply the runtime minted `messageId` for, recorded yet or not. */
+export function isStreamedMessage(message: Message, messageId: MessageId): boolean {
+	return message.id === messageId || identities.get(message) === messageId
+}
+
 /** Consume the trusted stream identity once, when this object is first recorded. */
 export function takeStreamedMessageIdentity(message: Message): MessageId | undefined {
 	const identity = identities.get(message)

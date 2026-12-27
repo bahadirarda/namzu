@@ -1240,7 +1240,11 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 			},
 		]
 		if (event.status !== 'delivered' || !prior) return { ...thread, liveInputs }
-		return placeDeliveredInput({ ...thread, liveInputs }, event.inputId, timelineIndex)
+		return placeDeliveredInput(
+			{ ...thread, liveInputs },
+			event.inputId,
+			event.atEnd ? thread.timeline.length : timelineIndex,
+		)
 	}
 	if (event.kind === 'undo-status') {
 		const undo = { ...thread.undo }

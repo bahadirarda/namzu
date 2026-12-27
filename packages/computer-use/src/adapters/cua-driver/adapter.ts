@@ -55,14 +55,7 @@ import {
 	McpToolError,
 	type McpToolResult,
 } from './client.js'
-import {
-	type AttemptSummary,
-	type EditStill,
-	canBeJudgedByStillness,
-	escalationDetail,
-	judgeStillness,
-	shouldRetryOnScreen,
-} from './escalation.js'
+import { type EditStill, canBeJudgedByStillness, judgeStillness } from './escalation.js'
 import { menuAcceleratorOf, translateKeyForCuaDriver } from './keys.js'
 import {
 	type Observation,
@@ -201,8 +194,18 @@ const PASTE_READ_WAITS_MS = [100, 250, 500, 1000] as const
 /** Why a typed fill is reported unverified where the driver does not say which control holds the focus. */
 const UNREAD_FOCUS =
 	'The driver does not report which control holds the focus, so it could not be confirmed that the box does.'
+/** Said of a toggle the control does not show: a repeat could turn it back. */
+const LATE_TOGGLE =
+	'It may show the change late, and a second toggle would undo it: look before pressing again.'
+/** Whether a switch already stands as a toggle's value says it should. */
+function standsAsWanted(stands: string | undefined, value: string | undefined): boolean {
+	const wanted = value?.trim().toLowerCase()
+	if (stands === 'on') return wanted === 'on' || wanted === 'checked'
+	return stands === 'off' && (wanted === 'off' || wanted === 'unchecked')
+}
+
 /** Pauses (ms) before each read of a toggled control's own state: at once, then after a settle. */
-const TOGGLE_WAITS_MS = [0, 150, 450] as const
+const TOGGLE_WAITS_MS = [0, 150, 450, 600] as const
 /**
  * How old (ms) the window list read just before an input may be and still
  * stand for the check that the window has not moved. A list takes over a
@@ -224,6 +227,8 @@ const HELPER_REFUSED_BEFORE_SENDING: ReadonlySet<string> = new Set([
 	'ambiguous',
 	'bad_request',
 	'chromium_not_activated',
+	// The request never left: the helper is off.
+	'unavailable',
 ])
 
 /** The window list as the driver gave it, and when it was read. */
@@ -232,20 +237,12 @@ interface WindowListing {
 	readonly at: number
 }
 
-/** How one attempt at a window input was routed, filled in as it runs. */
+/** How one window input was routed, filled in as it runs. */
 interface InputRoute {
-	/** Send it on the screen (through the foreground ladder) whatever the action asked. */
-	foreground: boolean
-	/** The attempt used the screen. */
-	onScreen: boolean
-	/** The ladder did not run the attempt: why (nothing was sent). */
-	blocked?: string
-	/** The person was working in the window, so nothing was sent; it is not retried on the screen. */
-	deferred?: boolean
+	/** The input used the screen (through the foreground ladder). */
+	onScreen?: boolean
 	/** A person used the keyboard or mouse during the burst: what the window shows proves nothing. */
 	interfered?: boolean
-	/** What reading the window showed when the driver could not confirm the input. */
-	outcome?: 'no_effect' | 'unexplained'
 }
 /** How many times a burst that a person's input stopped before anything was sent waits for the next pause and goes again. */
 const PAUSE_RETRIES = 3
@@ -1050,62 +1047,20 @@ export class CuaDriverAdapter implements Adapter {
 		}
 	}
 
+	/**
+	 * One window input, sent once, then a check of what the window shows. The
+	 * driver cannot confirm a background input, so one it left unconfirmed is
+	 * judged by reading the window before and after (see `observe.ts`). A window
+	 * that shows no change does not show that nothing was taken, so no input is
+	 * sent a second time (see `escalation.ts`).
+	 */
 	async executeWindow(
 		captureId: string,
 		action: WindowInputAction,
 	): Promise<WindowInputResult | undefined> {
 		return this.serializeWindowOperation(() =>
-			this.withInput(() => this.executeWindowInternal(captureId, action)),
+			this.withInput(() => this.attemptWindowInput(captureId, action)),
 		)
-	}
-
-	/**
-	 * One window input, then a check of what the window shows. The driver
-	 * cannot confirm a background input, so one it left unconfirmed is judged
-	 * by reading the window before and after (see `observe.ts`).
-	 *
-	 * An input that provably had no effect (the window did not change at all)
-	 * is sent once more, on the screen through the foreground ladder, and
-	 * judged again; one that changed the window in a way that cannot be tied to
-	 * it is never sent twice (see `escalation.ts`).
-	 */
-	private async executeWindowInternal(
-		captureId: string,
-		action: WindowInputAction,
-	): Promise<WindowInputResult | undefined> {
-		const first: InputRoute = { foreground: false, onScreen: false }
-		const result = await this.attemptWindowInput(captureId, action, first)
-		if (!result || first.deferred || !canBeJudgedByStillness(action)) return result
-		const summary: AttemptSummary = {
-			delivery: result.delivery,
-			retrySafety: result.retrySafety,
-			...(result.detail !== undefined ? { detail: result.detail } : {}),
-			...(first.outcome ? { outcome: first.outcome } : {}),
-			onScreen: first.onScreen,
-		}
-		const explicit = 'delivery_mode' in action ? action.delivery_mode : undefined
-		if (
-			!shouldRetryOnScreen(summary, {
-				hasScreen: this.foreground !== undefined,
-				explicitMode: explicit,
-			})
-		)
-			return result
-		// The retry is made once; its answer is final.
-		const second: InputRoute = { foreground: true, onScreen: false }
-		const again = await this.attemptWindowInput(captureId, action, second)
-		if (!again) return result
-		const finalDetail = escalationDetail({
-			delivery: again.delivery,
-			retrySafety: again.retrySafety,
-			...(again.detail !== undefined ? { detail: again.detail } : {}),
-			...(second.outcome ? { outcome: second.outcome } : {}),
-			onScreen: second.onScreen,
-			...(second.blocked !== undefined ? { blocked: second.blocked } : {}),
-		})
-		if (again.delivery === 'delivered_verified')
-			return { ...again, detail: [finalDetail, again.detail].filter(Boolean).join(' ') }
-		return { ...again, detail: finalDetail }
 	}
 
 	private async withInput<T>(run: () => Promise<T>): Promise<T> {
@@ -1122,8 +1077,8 @@ export class CuaDriverAdapter implements Adapter {
 	private async attemptWindowInput(
 		captureId: string,
 		action: WindowInputAction,
-		route: InputRoute,
 	): Promise<WindowInputResult | undefined> {
+		const route: InputRoute = {}
 		const inputGeneration = this.activeInputs === 1 ? this.inputGeneration : undefined
 		await this.carryFrameOver(captureId)
 		const frame = this.windowFrame
@@ -1132,12 +1087,9 @@ export class CuaDriverAdapter implements Adapter {
 		const hwnd = frame && frame.id === captureId ? parseWindowId(frame.window.id) : undefined
 		const target = hwnd !== undefined && frame ? { hwnd, pid: frame.window.pid } : undefined
 		// A background input never lands in the middle of what the person is doing in that window.
-		if (target && !route.foreground && !watchedOnScreen(action)) {
+		if (target && !watchedOnScreen(action)) {
 			const held = await this.holdForPerson(windowIdOf(target.hwnd))
-			if (held) {
-				route.deferred = true
-				return { delivery: 'not_delivered', retrySafety: 'safe', detail: held }
-			}
+			if (held) return { delivery: 'not_delivered', retrySafety: 'safe', detail: held }
 		}
 		const typed =
 			action.type === 'type_text'
@@ -1151,8 +1103,7 @@ export class CuaDriverAdapter implements Adapter {
 			action.text.length > 0 &&
 			frame &&
 			target &&
-			action.delivery_mode !== 'foreground' &&
-			!route.foreground
+			action.delivery_mode !== 'foreground'
 		) {
 			const byMessage = await this.typeByMessages(frame, action.text)
 			if (byMessage) return byMessage
@@ -1181,11 +1132,7 @@ export class CuaDriverAdapter implements Adapter {
 		// A shortcut that stands for a command of the window's classic menu is that command, sent as the message
 		// the menu item sends: no key is pressed and the screen is not used.
 		const byMenu =
-			action.type === 'key' &&
-			frame &&
-			target &&
-			action.delivery_mode !== 'foreground' &&
-			!route.foreground
+			action.type === 'key' && frame && target && action.delivery_mode !== 'foreground'
 				? await this.shortcutByMenu(frame, action.keys)
 				: undefined
 		// The list just read also answers the check that the window is where it was captured, for this input.
@@ -1193,14 +1140,17 @@ export class CuaDriverAdapter implements Adapter {
 		let edit: EditStill | undefined
 		if (
 			sent?.delivery === 'delivered_unverified' &&
+			// Two texts are compared only where both were read: a read that failed reads as empty.
 			editBefore?.found &&
+			!editBefore.reason &&
 			typed !== undefined &&
 			frame
 		) {
 			const editAfter = await timeStage('verify_reads', async () =>
 				this.foreground?.editText({ hwnd: frame.window.id, op: 'get', pick: 'focus' }),
 			)
-			const verdict = editAfter?.found ? judgeEditBetween(typed, editBefore, editAfter) : undefined
+			const read = editAfter?.found && !editAfter.reason && editAfter.hwnd === editBefore.hwnd
+			const verdict = read ? judgeEditBetween(typed, editBefore, editAfter) : undefined
 			if (verdict)
 				return {
 					delivery: verdict.delivery,
@@ -1208,13 +1158,15 @@ export class CuaDriverAdapter implements Adapter {
 					detail: verdict.detail,
 					...(verdict.observed !== undefined ? { readBack: { observed: verdict.observed } } : {}),
 				}
-			edit = !editAfter?.found
+			edit = !read
 				? 'unknown'
 				: editAfter.len === editBefore.len && editAfter.text === editBefore.text
 					? 'unchanged'
 					: 'changed'
 		}
-		if (!sent || sent.delivery !== 'delivered_unverified' || !target || !before) return sent
+		// A reply that was lost ends the batch as it stands: no later read says the rest may go on.
+		if (!sent || sent.interrupted || sent.delivery !== 'delivered_unverified' || !target || !before)
+			return sent
 		let verifiedTree: VerifiedTreeRead | undefined
 		const seen = await this.verifyByReading(target, {
 			typed,
@@ -1222,7 +1174,7 @@ export class CuaDriverAdapter implements Adapter {
 			earlier,
 			windows,
 			edit,
-			// A command the app was handed by message is delivered; a window that did not change shows no missing effect, so it is never sent again.
+			// A command the app was handed by message is delivered; a window that did not change shows no missing effect.
 			stillness: byMenu === undefined && canBeJudgedByStillness(action),
 			onRead: (read) => {
 				verifiedTree = read
@@ -1231,7 +1183,14 @@ export class CuaDriverAdapter implements Adapter {
 		if (!seen) return sent
 		// A person at the keyboard or mouse during a burst can change the window: it proves nothing.
 		if (seen.outcome && route.interfered) return sent
-		if (seen.outcome) route.outcome = seen.outcome
+		// An input that stayed in the background has a route left that the model may choose once it has looked.
+		const otherRoute =
+			seen.outcome === 'no_effect' &&
+			this.foreground !== undefined &&
+			!route.onScreen &&
+			(!('delivery_mode' in action) || action.delivery_mode === undefined)
+				? 'If a new look shows it was not taken, delivery_mode "foreground" sends it on the screen.'
+				: undefined
 		const reusable =
 			seen.delivery === 'delivered_verified' &&
 			!route.interfered &&
@@ -1252,7 +1211,9 @@ export class CuaDriverAdapter implements Adapter {
 				: {}),
 			delivery: seen.delivery,
 			retrySafety: seen.retrySafety,
-			detail: seen.outcome ? [seen.detail, sent.detail].filter(Boolean).join(' ') : seen.detail,
+			detail: seen.outcome
+				? [seen.detail, otherRoute, sent.detail].filter(Boolean).join(' ')
+				: seen.detail,
 			...(seen.observed !== undefined ? { readBack: { observed: seen.observed } } : {}),
 		}
 	}
@@ -1385,7 +1346,7 @@ export class CuaDriverAdapter implements Adapter {
 	private async deliverWindowInput(
 		captureId: string,
 		action: WindowInputAction,
-		route: InputRoute = { foreground: false, onScreen: false },
+		route: InputRoute,
 		listing?: WindowListing,
 	): Promise<WindowInputResult | undefined> {
 		await this.carryFrameOver(captureId)
@@ -1521,7 +1482,6 @@ export class CuaDriverAdapter implements Adapter {
 				)
 					return inForeground(why, tries + 1)
 				if (outcome instanceof BurstInterrupted) {
-					route.blocked = outcome.reason === 'person' ? 'user_active' : 'elevated_target'
 					return verdict(
 						'not_delivered',
 						'safe',
@@ -1530,10 +1490,8 @@ export class CuaDriverAdapter implements Adapter {
 							: 'an administrator window came to the front just before the input was sent, so nothing was sent. Namzu cannot type into it; try again once it is gone.',
 					)
 				}
-				if (outcome.kind === 'blocked') {
-					route.blocked = outcome.block.code
+				if (outcome.kind === 'blocked')
 					return verdict('not_delivered', 'safe', blockDetailWithRefAdvice(outcome.block))
-				}
 				route.onScreen = true
 				const dropped = droppedInputNote(outcome)
 				if (dropped) return verdict('not_delivered', 'safe', dropped)
@@ -1553,8 +1511,7 @@ export class CuaDriverAdapter implements Adapter {
 						.join(' '),
 				}
 			}
-			if ((args.delivery_mode === 'foreground' || route.foreground) && this.foreground)
-				return inForeground('')
+			if (args.delivery_mode === 'foreground' && this.foreground) return inForeground('')
 			try {
 				return inputDelivery(await dispatch(name, args))
 			} catch (error) {
@@ -2057,7 +2014,7 @@ export class CuaDriverAdapter implements Adapter {
 			// Toggle, expand and select go through the control's own pattern when the native helper is
 			// there and names this control; the helper reads the state before and after, which the driver
 			// cannot. Anything it cannot place or does not offer falls through to the driver's route.
-			const byHelper = await this.actByHelper(facts, ref, action)
+			const byHelper = await this.actByHelper(facts, ref, action, value)
 			if (byHelper) return byHelper
 			switch (action) {
 				case 'expand':
@@ -2080,7 +2037,7 @@ export class CuaDriverAdapter implements Adapter {
 					return judgeSelect(facts, await this.readBack(facts), signal)
 				}
 				case 'toggle':
-					return await this.toggleAndWatch(facts, uiRef)
+					return await this.toggleAndWatch(facts, uiRef, value)
 				case 'set_value': {
 					const text = value ?? ''
 					let sent: UiActResult
@@ -2183,6 +2140,12 @@ export class CuaDriverAdapter implements Adapter {
 					detail:
 						"another control in the box's window holds the focus after clicking the box, so nothing was typed. Click the box in a window screenshot and use type_text.",
 				}
+			// set_value was accepted and can show late. Typed again into a box that takes text, the option
+			// would then stand there twice, so the box is read once more first.
+			// A box that can no longer be read is not typed into either.
+			const since = judgeSetValue(stale, option, await this.readBack(at.facts))
+			if (since.delivery !== 'not_delivered') return since
+			at.writing()
 			await this.callTool('type_text', { ...at.scope, text: option })
 			await burst.checkpoint()
 			if (await this.focusLeftList(at.facts))
@@ -2223,6 +2186,8 @@ export class CuaDriverAdapter implements Adapter {
 				readonly facts: UiRefEntry
 				readonly uiRef: { readonly ref: string; readonly facts: UiRefEntry }
 				readonly scope: Record<string, unknown>
+				/** Said before the first key that writes: from there on a stop is not "nothing was sent". */
+				readonly writing: () => void
 			},
 		) => Promise<UiActResult | undefined>,
 	): Promise<
@@ -2254,12 +2219,23 @@ export class CuaDriverAdapter implements Adapter {
 			window_id: facts.hwnd,
 			delivery_mode: 'foreground',
 		}
+		let wrote = false
+		const writing = (): void => {
+			wrote = true
+		}
+		const partWay: UiActResult = {
+			ok: false,
+			delivery: 'delivered_unverified',
+			retrySafety: 'unsafe',
+			detail:
+				'typing stopped part-way, so some of the text may have been entered. Look at the window before trying again.',
+		}
 		const outcome = await ladder
 			.run(this.burstRequest(subject, true), async (burst) => {
 				try {
-					return await steps(burst, { pid, facts, uiRef, scope })
+					return await steps(burst, { pid, facts, uiRef, scope, writing })
 				} catch (error) {
-					if (error instanceof McpToolError) return failureResult(error)
+					if (error instanceof McpToolError) return wrote ? partWay : failureResult(error)
 					throw error
 				}
 			})
@@ -2267,6 +2243,7 @@ export class CuaDriverAdapter implements Adapter {
 				if (error instanceof BurstInterrupted) return error
 				throw error
 			})
+		if (outcome instanceof BurstInterrupted && wrote) return { failed: partWay }
 		if (outcome instanceof BurstInterrupted)
 			return notDelivered(
 				outcome.reason === 'person'
@@ -2346,6 +2323,16 @@ export class CuaDriverAdapter implements Adapter {
 			}
 			const stray = await away()
 			if (stray) return stray
+			if (focus !== 'box' && unchanged && text.length > 0) {
+				// set_value was accepted and may still show up: typing at a caret that cannot be
+				// read, with nothing selected to be replaced, could then enter the text twice.
+				return {
+					ok: false,
+					delivery: 'delivered_unverified',
+					retrySafety: 'unsafe',
+					detail: `The box took set_value and has not shown the text. ${UNREAD_FOCUS} It was not typed as well, because it could then be entered twice. Look at the window before trying again.`,
+				}
+			}
 			if (focus === 'box') {
 				// What is there is replaced, as set_value would.
 				await this.callTool('hotkey', { ...at.scope, keys: ['ctrl', 'a'] })
@@ -2360,6 +2347,7 @@ export class CuaDriverAdapter implements Adapter {
 			}
 			sent = true
 			await burst.checkpoint()
+			at.writing()
 			if (text.length === 0) {
 				const gone = await away()
 				if (gone) return gone
@@ -2388,17 +2376,20 @@ export class CuaDriverAdapter implements Adapter {
 				} finally {
 					if (pasted) restored = await this.putClipboardBack(kept.text)
 				}
-				if (pasted && landed) return undefined
 				if (pasted) {
+					if (landed) return undefined
+					// The paste went out and may still show up, so the text is not typed as well.
 					const now = await this.readBack(at.facts)
-					if (!now || !typedNothing(now.value, at.facts.value))
-						return {
-							ok: false,
-							delivery: 'delivered_unverified',
-							retrySafety: 'unsafe',
-							detail: `The text was pasted but the box did not show it, and it now holds something else, so it was not typed again.${restored ? '' : ' The clipboard could not be put back.'} Look at the window before trying again.`,
-						}
-					how = 'The paste did not show in the box, so the text was typed.'
+					const other =
+						now && !typedNothing(now.value, at.facts.value)
+							? ', and it now holds something else'
+							: ''
+					return {
+						ok: false,
+						delivery: 'delivered_unverified',
+						retrySafety: 'unsafe',
+						detail: `The text was pasted but the box did not show it${other}, so it was not typed again.${restored ? '' : ' The clipboard could not be put back.'} Look at the window before trying again.`,
+					}
 				}
 			}
 			const lines = linesOf(text)
@@ -2563,6 +2554,14 @@ export class CuaDriverAdapter implements Adapter {
 				readBack: { expected: 'selected', observed: 'selected' },
 				detail: 'The row is selected; it was not opened.',
 			}
+		if (result.reason === 'lost')
+			return {
+				ok: false,
+				delivery: 'delivered_unverified',
+				retrySafety: 'unsafe',
+				detail:
+					'the helper did not answer, so whether the row was selected is not known. Look at the window before repeating it.',
+			}
 		return {
 			ok: true,
 			delivery: 'delivered_unverified',
@@ -2596,7 +2595,11 @@ export class CuaDriverAdapter implements Adapter {
 				return { ...judgeEdit('set', text, result), ok: false }
 			return undefined
 		}
-		return judgeEdit('set', text, result)
+		// A write the program did not answer for may still land, so nothing that follows in a batch builds on it.
+		const judged = judgeEdit('set', text, result)
+		return result.reason === 'hung' || result.reason === 'refused'
+			? { ...judged, ok: false }
+			: judged
 	}
 
 	/**
@@ -2613,6 +2616,14 @@ export class CuaDriverAdapter implements Adapter {
 		if (accelerator === undefined) return undefined
 		const result = await ladder.menuCommand({ hwnd: frame.window.id, accelerator })
 		if (!result?.found) return undefined
+		if (result.reason === 'lost')
+			return {
+				delivery: 'delivered_unverified',
+				retrySafety: 'unsafe',
+				interrupted: true,
+				detail:
+					'the helper did not answer after it was asked for the shortcut’s menu command, so whether it ran is not known and the keys were not pressed as well. Look at the window before repeating it.',
+			}
 		this.showPresence(frame, frame.window.bounds, 'hotkey', {})
 		return {
 			delivery: 'delivered_unverified',
@@ -2641,7 +2652,10 @@ export class CuaDriverAdapter implements Adapter {
 		}
 		this.showPresence(frame, frame.window.bounds, 'type_text', {})
 		const { ok: _ok, ...verdict } = judgeEdit('type', text, result)
-		return verdict
+		// Nothing that follows may be typed where this may not have arrived.
+		return ['lost', 'hung', 'refused'].includes(result.reason)
+			? { ...verdict, interrupted: true }
+			: verdict
 	}
 
 	/**
@@ -2688,6 +2702,7 @@ export class CuaDriverAdapter implements Adapter {
 		facts: UiRefEntry,
 		ref: string,
 		action: UiElementAction,
+		value?: string,
 	): Promise<UiActResult | undefined> {
 		const route = helperRouteFor(action)
 		const helper = nativeActorOf(this.a11y)
@@ -2706,10 +2721,21 @@ export class CuaDriverAdapter implements Adapter {
 			return undefined
 		}
 		const what = describeEvidence(facts)
+		// A toggle that says how the switch should stand is not sent when it already does.
+		if (action === 'toggle' && standsAsWanted(node.toggle, value))
+			return {
+				ok: true,
+				delivery: 'not_delivered',
+				retrySafety: 'safe',
+				detail: `${what} already stands ${node.toggle}; nothing was sent.`,
+			}
+		let still: 'on' | 'off' | 'mixed' | undefined
+		let verdict: UiActResult
 		try {
 			const reply = await helper.act({ windowId, ref: node.ref, action: route.kind }, signal)
 			markSent()
-			return judgeHelperAct(action, what, reply)
+			verdict = judgeHelperAct(action, what, reply)
+			if (action === 'toggle' && reply.verified === false) still = reply.after?.toggle
 		} catch (error) {
 			if (error instanceof A11yError) {
 				if (error.code === 'disabled')
@@ -2719,16 +2745,64 @@ export class CuaDriverAdapter implements Adapter {
 						retrySafety: 'safe',
 						detail: `${ref} (${what}) is turned off, so nothing was sent.`,
 					}
+				// The system turned the call away: it did not run, and a click would be turned away too.
+				if (error.code === 'elevated_target')
+					return {
+						ok: false,
+						delivery: 'not_delivered',
+						retrySafety: 'safe',
+						detail: `${ref} (${what}) belongs to a program with more rights than this one, so nothing was sent.`,
+					}
 				if (HELPER_REFUSED_BEFORE_SENDING.has(error.code)) return undefined
 			}
 			markSent()
 			return {
-				ok: true,
+				ok: false,
 				delivery: 'delivered_unverified',
 				retrySafety: 'unsafe',
 				detail: `the helper did not answer after ${what} was pressed through its own pattern, so it may or may not have taken effect. Look at the window before repeating it.`,
 			}
 		}
+		if (still === undefined) return verdict
+		return (await this.lateToggle(helper, facts, what, still, signal)) ?? verdict
+	}
+
+	/**
+	 * A switch the helper still read as it stood: the helper reads it again, never pressing it again,
+	 * until it stands otherwise, for about a second. Undefined where it did not change or could not be
+	 * read.
+	 */
+	private async lateToggle(
+		helper: NonNullable<ReturnType<typeof nativeActorOf>>,
+		facts: UiRefEntry,
+		what: string,
+		still: 'on' | 'off' | 'mixed',
+		signal: AbortSignal | undefined,
+	): Promise<UiActResult | undefined> {
+		for (const wait of TOGGLE_WAITS_MS.slice(1)) {
+			await this.settle(wait)
+			let now: 'on' | 'off' | 'mixed' | undefined
+			try {
+				const read = await helper.snapshot(
+					{ windowId: windowIdOf(facts.hwnd), maxNodes: HELPER_JOIN_NODES },
+					signal,
+				)
+				const joined = joinHelperNode(facts, read.nodes as readonly NativeNode[])
+				now = joined.kind === 'found' ? joined.node.toggle : undefined
+			} catch {
+				return undefined
+			}
+			if (now === undefined) return undefined
+			if (now !== still)
+				return {
+					ok: true,
+					delivery: 'delivered_verified',
+					retrySafety: 'unsafe',
+					readBack: { observed: now },
+					detail: `${what}: the control's own state changed (${now}).`,
+				}
+		}
+		return undefined
 	}
 
 	/**
@@ -2740,6 +2814,7 @@ export class CuaDriverAdapter implements Adapter {
 	private async toggleAndWatch(
 		facts: UiRefEntry,
 		uiRef: { readonly ref: string; readonly facts: UiRefEntry },
+		value?: string,
 	): Promise<UiActResult> {
 		const target = { hwnd: facts.hwnd, pid: facts.pid }
 		const earlier = await timeStage('ui_snapshot', () => this.observe(target))
@@ -2757,6 +2832,17 @@ export class CuaDriverAdapter implements Adapter {
 			? locate(current, justBefore.read.tree, { actionable: true })
 			: undefined
 		const baseline = (foundBefore?.kind === 'found' ? foundBefore.node.facts : undefined) ?? facts
+		// A check box can say it is on by being selected; one not selected says nothing either way.
+		const stands =
+			baseline.toggled ??
+			(baseline.selected && /check ?box/i.test(baseline.role) ? 'on' : undefined)
+		if (standsAsWanted(stands, value))
+			return {
+				ok: true,
+				delivery: 'not_delivered',
+				retrySafety: 'safe',
+				detail: `${describeEvidence(current)} already stands ${stands}; nothing was sent.`,
+			}
 		let signal: DriverSignal | undefined
 		const sent = await this.clickRef(current, { ref: uiRef.ref, facts: current }, (read) => {
 			signal = read
@@ -3544,7 +3630,7 @@ export function judgeSetValue(
 				observed: trimText(after.value),
 			},
 			detail: isTextRole(before.role)
-				? `the driver reported success, but the box still reads ${JSON.stringify(trimText(after.value))}, not the text sent. Nothing changed. Click the box in a window screenshot and use type_text.`
+				? `the driver reported success, but the box still reads ${JSON.stringify(trimText(after.value))}, not the text sent. Look at the window first: only if the text is still not there, click the box in a window screenshot and use type_text.`
 				: `the driver reported success, but the control still holds ${JSON.stringify(trimText(after.value))}, not the value sent. Nothing changed. This control may need real focus: choose the option with the keyboard or the pointer in the foreground, or use the browser tool for a web page.`,
 		}
 	return {
@@ -3575,7 +3661,7 @@ function driverNote(signal: DriverSignal | undefined): string {
 
 /**
  * toggle, judged by what the control reports. Its own toggle state decides when the driver gives one
- * (flipped: verified; unchanged: no effect, safe to send again). Otherwise a flipped selected state or
+ * (flipped: verified; unchanged: sent and not confirmed, never safe to repeat). Otherwise a flipped selected state or
  * a changed name is read as the effect, and a control that reports nothing it could be judged by stays
  * unconfirmed. The driver's own verdict counts where the read-back cannot decide: a `confirmed` effect
  * stands in for a control that could not be read, `partial` and an escalation are said in words.
@@ -3612,9 +3698,9 @@ export function judgeToggle(
 		return {
 			ok: true,
 			delivery: 'delivered_unverified',
-			retrySafety: 'safe',
+			retrySafety: 'unsafe',
 			readBack: { observed: after.toggled },
-			detail: `pressed, nothing changed (state: ${after.toggled}).${driverNote(signal)}`,
+			detail: `pressed, nothing changed (state: ${after.toggled}). ${LATE_TOGGLE}${driverNote(signal)}`,
 		}
 	}
 	if (after.selected !== before.selected)
@@ -3669,9 +3755,9 @@ export function judgeExpandState(
 	return {
 		ok: true,
 		delivery: 'delivered_unverified',
-		retrySafety: 'safe',
+		retrySafety: 'unsafe',
 		readBack: { observed: after.expanded ? 'expanded' : 'collapsed' },
-		detail: `pressed, nothing changed (state: ${after.expanded ? 'expanded' : 'collapsed'}).`,
+		detail: `pressed, nothing changed (state: ${after.expanded ? 'expanded' : 'collapsed'}). It may show the change late, and a second press could undo it: look before pressing again.`,
 	}
 }
 

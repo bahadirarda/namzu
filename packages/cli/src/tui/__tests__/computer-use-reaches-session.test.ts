@@ -1082,13 +1082,22 @@ describe('computer use on the fast model', () => {
 				// A continuation must not go to a remote fallback or reclassify
 				// its literal row label as a new spoken instruction.
 				if (process.platform === 'darwin') {
-					for await (const _ of session.send([
-						{ role: 'user', content: 'Click "Ada Yılmaz (You)" in foreground "Work Chat".' },
-					])) {
+					const click = 'Click "Ada Yılmaz (You)" in foreground "Work Chat".'
+					// Spoken in a live voice session, it is pressed without the model.
+					for await (const _ of session.send([{ role: 'user', content: click }], {
+						voiceCommand: true,
+					})) {
 						// Drain the local continuation to the same query boundary.
 					}
 					expect(queriedModel).toBe('panel-actions')
 					expect(queriedCommandPrefix).toBeUndefined()
+					expect(queryToolNames).toEqual(['computer_use'])
+					// The same words typed are the model's to read, and it can say what the press does.
+					for await (const _ of session.send([{ role: 'user', content: click }])) {
+						// Drain the typed request to the same query boundary.
+					}
+					expect(queriedModel).toBe('large')
+					expect(queriedCommandPrefix).toMatch(/^@cu-[0-9a-f]{12}$/)
 					expect(queryToolNames).toEqual(['computer_use'])
 				}
 				// A failed effort lookup is asked again with a later message, once, and no request
@@ -1153,17 +1162,18 @@ describe('computer use on the fast model', () => {
 			})) {
 			}
 			expect(queryToolNames).toEqual(onlyTools.length ? ['computer_use'] : [])
-			if (onlyTools.length < 2) {
+			// No turn is narrowed to looking: what a request asks for is the model's to read.
+			expect(querySystemPrompt).not.toContain('inspection only')
+			if (!onlyTools.length) {
 				expect(queriedCommandPrefix).toBeUndefined()
 				expect(querySystemPrompt).not.toContain('@cu-')
-			}
-			if (!onlyTools.length) {
 				expect(querySystemPrompt).toContain(
 					'Do not use tools or make claims about missing permissions',
 				)
 				expect(querySystemPrompt).not.toContain('No device access')
 			}
-			if (onlyTools.length === 1) expect(querySystemPrompt).toContain('inspection only')
+			// Words that only ask to look get what any request gets, the acting commands too.
+			if (text === 'What is on screen?') expect(queriedCommandPrefix).toMatch(/^@cu-[0-9a-f]{12}$/)
 		}
 	})
 

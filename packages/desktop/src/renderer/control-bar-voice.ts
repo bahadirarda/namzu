@@ -3,6 +3,7 @@ import {
 	COMMAND_SETTLE_MS,
 	type ControlBarVoiceApi,
 	type MicrophoneTurn,
+	type ScreenInput,
 	type ScreenSet,
 	type ScreenViewRequest,
 	type ScreenVoiceHealthStage,
@@ -662,9 +663,22 @@ export class ControlBarVoiceController {
 	/** Typed words join the running live session, with the authority speech has. False when there
 	 * is no session that could take them, and the draft then stays. Rejects with the host's reason. */
 	type = async (draft: string): Promise<boolean> => {
+		const text = draft.trim()
+		if (!this.api.screenVoiceType || !text || text.length > REQUEST_LIMIT || text.includes('\0'))
+			return false
+		return this.join(() => this.api.screenVoiceType?.(text), text)
+	}
+
+	/** The person's approval of the blocked action on the card, sent once as their typed words are. */
+	approve = async (cardId: string): Promise<boolean> => {
+		if (!this.api.screenVoiceApprove) return false
+		return this.join(() => this.api.screenVoiceApprove?.(cardId))
+	}
+
+	/** Sends what the host asks to have sent into the running live session. `text`: what it must be. */
+	private async join(ask: () => Promise<ScreenInput> | undefined, text?: string): Promise<boolean> {
 		const run = this.current
 		const signal = run?.screenEvents?.signal
-		const text = draft.trim()
 		const active = () =>
 			run?.screenReady === true &&
 			run.shareScreen &&
@@ -672,23 +686,21 @@ export class ControlBarVoiceController {
 			this.callbacks.continuous === true &&
 			this.callbacks.screenShareAvailable === true &&
 			!document.hidden
-		if (
-			!run?.peer ||
-			!signal ||
-			signal.aborted ||
-			run.asking ||
-			!active() ||
-			!this.api.screenVoiceType ||
-			!text ||
-			text.length > REQUEST_LIMIT ||
-			text.includes('\0')
-		)
-			return false
+		if (!run?.peer || !signal || signal.aborted || run.asking || !active()) return false
 		const peer = run.peer
 		// The host first stops what was not sent yet, so that its answers go out before the words.
-		const request = await this.api.screenVoiceType(text)
-		if (!active() || signal.aborted || run.peer !== peer) return false
-		if (request.text !== text || !peer.type(request)) return false
+		const request = await ask()
+		if (!request) return false
+		if (
+			!active() ||
+			signal.aborted ||
+			run.peer !== peer ||
+			(text !== undefined && request.text !== text) ||
+			!peer.type(request)
+		) {
+			this.api.screenVoiceUnsent?.(request.eventId)
+			return false
+		}
 		run.feedback?.reset()
 		run.typedTurn?.()
 		// Typed words are answered too, also in a muted session.
@@ -1738,8 +1750,13 @@ export function useControlBarVoice(api: ControlBarVoiceApi, callbacks: VoiceCall
 	// biome-ignore lint/correctness/useExhaustiveDependencies: a changed choice is what asks again.
 	useEffect(() => voice.followMicrophone(), [voice, callbacks.microphone])
 	// Optional: a view that has no live session to type into has none of this.
-	const typing: { type?: (draft: string) => Promise<boolean>; cueLeft?: () => number } = {
+	const typing: {
+		type?: (draft: string) => Promise<boolean>
+		approve?: (cardId: string) => Promise<boolean>
+		cueLeft?: () => number
+	} = {
 		type: voice.type,
+		approve: voice.approve,
 		cueLeft: voice.cueLeft,
 	}
 	return {

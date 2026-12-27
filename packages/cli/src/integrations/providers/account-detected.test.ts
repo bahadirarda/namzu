@@ -6,7 +6,13 @@
 import { describe, expect, it } from 'vitest'
 
 import type { CliAccounts } from '../accounts/open.js'
-import { AccountUnavailableError, detectedForAccount, signInName } from './account-detected.js'
+import {
+	AccountUnavailableError,
+	accountOnlyProviders,
+	chainSignIns,
+	detectedForAccount,
+	signInName,
+} from './account-detected.js'
 import type { DetectedProvider } from './discover.js'
 import { PROVIDER_REGISTRY } from './registry.js'
 
@@ -78,4 +84,64 @@ describe('the name a saved model list is filed under', () => {
 	it('is not invented where there is nothing to tell apart', () => {
 		expect(name({ ...usual, apiKey: undefined })).toBeUndefined()
 	})
+})
+
+// A renewal that gets no answer holds its read for a long time. Read side by side, opening waits for
+// the slowest account and not for one after another.
+/** Accounts whose credentials are handed over only when the test says so. */
+function heldAccounts() {
+	const asked: string[] = []
+	const answers: Array<() => void> = []
+	const accounts = {
+		registry: {
+			get: (id: string) => ({
+				id,
+				provider: id.split(':')[0],
+				label: id.split(':')[1],
+				source: { kind: 'api-key' },
+			}),
+			resolve: (id: string) => {
+				asked.push(id)
+				return new Promise((resolve) => {
+					answers.push(() => resolve({ accessToken: `${id}-key` }))
+				})
+			},
+		},
+	} as unknown as CliAccounts
+	return {
+		accounts: () => accounts,
+		asked,
+		answerAll: () => {
+			for (const answer of answers) answer()
+		},
+	}
+}
+
+it('reads the accounts of a chain at once', async () => {
+	const held = heldAccounts()
+	const signing = chainSignIns(
+		[
+			{ id: 'openai' },
+			{ id: 'openai', account: 'openai:work' },
+			{ id: 'anthropic', account: 'anthropic:work' },
+		],
+		[],
+		{ accounts: held.accounts },
+	)
+	expect(held.asked).toEqual(['openai:work', 'anthropic:work'])
+	held.answerAll()
+	const signIns = await signing
+	expect(signIns.of({ id: 'anthropic', account: 'anthropic:work' })?.apiKey).toBe(
+		'anthropic:work-key',
+	)
+})
+
+it('reads the accounts a menu needs at once, one for each provider', async () => {
+	const held = heldAccounts()
+	const listing = accountOnlyProviders([], ['openai:work', 'anthropic:work', 'openai:spare'], {
+		accounts: held.accounts,
+	})
+	expect(held.asked).toEqual(['openai:work', 'anthropic:work'])
+	held.answerAll()
+	expect((await listing).map((item) => item.account)).toEqual(['openai:work', 'anthropic:work'])
 })

@@ -25,6 +25,7 @@ import { collectChatCompletion } from '../../../provider/collect-chat-completion
 import { isProviderRequestError } from '../../../provider/errors.js'
 import { fitStrictBudget } from '../../../provider/strict-schema.js'
 import { renderToolSchema } from '../../../registry/tool/schema.js'
+import { ToolResultHalted } from '../../../registry/tool/screen.js'
 import { formatCompletionNotification } from '../../../scheduler/completion-inbox.js'
 import {
 	GENAI,
@@ -42,6 +43,7 @@ import { type CostInfo, type TokenUsage, promptSizeOf } from '../../../types/com
 import { NamzuError } from '../../../types/errors/index.js'
 import type { MessageId, SessionId, TurnId } from '../../../types/ids/index.js'
 import {
+	type AssistantMessage,
 	type Message,
 	type ToolCall,
 	type UserMessage,
@@ -114,6 +116,7 @@ import {
 } from '../turn/stall-monitor.js'
 import { ComputerContinuation } from './computer-continuation.js'
 import { effortForModel } from './effort-clamp.js'
+import { type KeptStarts, keepStartedCalls } from './kept-starts.js'
 import { parseNativeCandidate } from './native-output.js'
 import {
 	drainArrivedTaskCompletions,
@@ -344,12 +347,56 @@ export class IterationOrchestrator {
 			discardStreamingStarts?: () => void
 		}
 		if (typeof executor.beginStreamingStarts !== 'function') return undefined
-		const admit = noCalls ? undefined : streamingAdmit(this.ctx)
+		const admit = noCalls
+			? undefined
+			: streamingAdmit(this.ctx, (name, input) =>
+					this.outcomeBefore({
+						message: {
+							role: 'assistant',
+							content: null,
+							toolCalls: [
+								{
+									id: '',
+									type: 'function',
+									function: { name, arguments: JSON.stringify(input ?? {}) },
+								},
+							],
+						},
+					} as unknown as ChatCompletionResponse),
+				)
 		if (admit === undefined) {
 			executor.discardStreamingStarts?.()
 			return undefined
 		}
 		return executor.beginStreamingStarts.call(this.ctx.toolExecutor, admit)
+	}
+
+	/**
+	 * Save calls that changed something before a reply that will not be saved
+	 * the ordinary way, and count what they did. Never throws: what ended the
+	 * reply is the news.
+	 */
+	private async keepStarts(
+		iteration: number,
+		messageId: MessageId | undefined,
+		model: string,
+	): Promise<KeptStarts | undefined> {
+		try {
+			const kept = await keepStartedCalls(this.ctx, { messageId, model })
+			if (!kept) return undefined
+			await this.outcomeObserve(iteration, kept.response, kept.results)
+			this.observeAudit(kept.response, kept.results)
+			// A turn that pauses from here resumes after what ran, not before it.
+			await this.ctx.checkpointMgr.mark?.(this.ctx.recorder)
+			return kept
+		} catch (error) {
+			// A result screen that stopped the turn still stops it.
+			if (error instanceof ToolResultHalted) throw error
+			this.ctx.log.warn('A call that had run could not be added to the conversation', {
+				'exception.message': toErrorMessage(error),
+			})
+			return undefined
+		}
 	}
 
 	/** What a request for `model` does when its model turns out to read text only. */
@@ -1712,8 +1759,21 @@ export class IterationOrchestrator {
 								hasToolCalls: false,
 							})
 						}
+						// Events are passed on meanwhile: a call still running may ask.
+						const kept = yield* yieldingPendingWhile(
+							this.ctx,
+							this.keepStarts(iterationNum, messageId, stepModel),
+						)
 						const outcome = yield* this.recoverFromRefusal({
-							response,
+							response: kept ? withoutCalls(response, kept.results) : response,
+							...(kept
+								? {
+										ran: {
+											reply: response,
+											results: stepResults(response, kept),
+										},
+									}
+								: {}),
 							messageId,
 							stepModel,
 							servedBy,
@@ -1724,8 +1784,14 @@ export class IterationOrchestrator {
 							usageBefore,
 							costBefore,
 						})
-						if (outcome === 'retry') continue
-						break
+						if (outcome === 'paused') return
+						if (outcome !== 'retry') break
+						// What ran counts as a step: a stop condition reads it.
+						if (kept && (await this.shouldStop())) {
+							recorder.setStopReason('stop_condition')
+							break
+						}
+						continue
 					}
 
 					// Durable reasoning and its adapter-private replay envelope ride
@@ -2727,13 +2793,22 @@ export class IterationOrchestrator {
 						hasToolCalls: true,
 					})
 					yield* this.ctx.drainPending()
-				} catch (err) {
+				} catch (caught) {
+					// First, so a request sent again from here already says what ran. A result
+					// screen that stopped the turn over such a call is what ends it.
+					const err: unknown = yield* yieldingPendingWhile(
+						this.ctx,
+						this.keepStarts(iterationNum, stepMessageId, stepModel).then(
+							(): unknown => caught,
+							(halted: unknown) => halted,
+						),
+					)
 					if (requestOpen && !continuedReply) {
 						requestOpen = false
 						await this.reportUnfinishedRequest(
 							iterationNum,
 							this.ctx.servingMember?.()?.model ?? stepModel,
-							err,
+							caught,
 						)
 					}
 					// Read after that report: a Stop may have come while its hooks ran.
@@ -2978,6 +3053,7 @@ export class IterationOrchestrator {
 					iterSpan.recordException(err instanceof Error ? err : new Error(String(err)))
 					throw err
 				} finally {
+					await this.keepStarts(iterationNum, stepMessageId, stepModel)
 					// A call the reply started that no batch claimed stops with the step.
 					;(
 						this.ctx.toolExecutor as { abandonStreamingStarts?: () => void }
@@ -3879,14 +3955,18 @@ export class IterationOrchestrator {
 		stepStartedAt: number
 		usageBefore: TokenUsage
 		costBefore: CostInfo
-	}): AsyncGenerator<SessionEvent, 'retry' | 'settled'> {
+		/** Calls of the reply ran and are already in the conversation, with their results. */
+		ran?: {
+			readonly reply: ChatCompletionResponse
+			readonly results: readonly ToolCallOutcome[]
+		}
+	}): AsyncGenerator<SessionEvent, 'retry' | 'settled' | 'paused'> {
 		const { recorder } = this.ctx
 		const { response, servedBy, iterationNum } = input
 		const refusal = response.refusal ?? {}
 		const toolCalls = response.message.toolCalls ?? []
-		const hasPartial =
-			(response.message.content !== null && response.message.content.length > 0) ||
-			toolCalls.length > 0
+		const hasText = response.message.content !== null && response.message.content.length > 0
+		const hasPartial = input.ran !== undefined || hasText || toolCalls.length > 0
 
 		this.ctx.log.warn('The model declined to answer', {
 			[NAMZU.TURN_ID]: recorder.turnId,
@@ -3915,8 +3995,8 @@ export class IterationOrchestrator {
 				model: input.stepModel,
 				servedBy,
 				messageId: input.messageId,
-				response,
-				toolResults: [],
+				response: input.ran?.reply ?? response,
+				toolResults: input.ran?.results ?? [],
 				toolExecutionMs: 0,
 				startedAt: input.stepStartedAt,
 				usageBefore: input.usageBefore,
@@ -3933,6 +4013,25 @@ export class IterationOrchestrator {
 		if (this.ctx.abortController.signal.aborted) {
 			recorder.setStopReason('cancelled')
 			recorder.markCancelled()
+			await closeIteration()
+			yield* this.ctx.drainPending()
+			return 'settled'
+		}
+
+		// A step that handed the screen to the person still does.
+		if (input.ran?.results.some((result) => result.handoff !== undefined)) {
+			await closeIteration()
+			if ((yield* runHandoffPause(this.ctx, iterationNum, input.ran.results)) === 'stop') {
+				return 'paused'
+			}
+		}
+
+		// What ran may have asked the turn to stop: no request is made after it.
+		const halt = input.ran ? this.ctx.toolExecutor.takeHalt?.() : undefined
+		if (halt !== undefined) {
+			recorder.setLastError(`Stopped by a hook: ${halt}`)
+			recorder.setStopReason('stop_condition')
+			await announce('declined')
 			await closeIteration()
 			yield* this.ctx.drainPending()
 			return 'settled'
@@ -3988,25 +4087,30 @@ export class IterationOrchestrator {
 
 		if (!input.forceFinalize && !this.refusalRetryUsed && hasPartial) {
 			this.refusalRetryUsed = true
-			recorder.pushMessage(
-				withStreamedMessageIdentity(
-					createAssistantMessage(
-						response.message.content,
-						toolCalls.length > 0 ? toolCalls : undefined,
-						response.message.reasoning,
-						response.message.citations,
-						{
-							type: 'model',
-							...servedBy,
-							...(response.message.replayState !== undefined
-								? { replayState: response.message.replayState }
-								: {}),
-						},
-						response.message.textParts,
+			// The calls that ran already stand under the reply's id; a second
+			// message with it would replace them in the record.
+			const identified = (message: AssistantMessage): AssistantMessage =>
+				input.ran ? message : withStreamedMessageIdentity(message, input.messageId)
+			// Nothing of the reply is left to add when the calls that ran were its all.
+			if (hasText || toolCalls.length > 0)
+				recorder.pushMessage(
+					identified(
+						createAssistantMessage(
+							response.message.content,
+							toolCalls.length > 0 ? toolCalls : undefined,
+							response.message.reasoning,
+							response.message.citations,
+							{
+								type: 'model',
+								...servedBy,
+								...(response.message.replayState !== undefined
+									? { replayState: response.message.replayState }
+									: {}),
+							},
+							response.message.textParts,
+						),
 					),
-					input.messageId,
-				),
-			)
+				)
 			for (const call of toolCalls) {
 				recorder.pushMessage(createToolMessage(REFUSED_REPLY_CALL_RESULT, call.id, true))
 			}
@@ -4560,6 +4664,39 @@ export class IterationOrchestrator {
 			})
 		}
 		return undefined
+	}
+}
+
+/** One result for each call of a declined reply: what ran, and that the rest did not. */
+function stepResults(response: ChatCompletionResponse, kept: KeptStarts): ToolCallOutcome[] {
+	return (response.message.toolCalls ?? []).map(
+		(call) =>
+			kept.results.find((result) => result.toolCallId === call.id) ?? {
+				toolCallId: call.id,
+				toolName: call.function.name,
+				output: REFUSED_REPLY_CALL_RESULT,
+				isError: true,
+			},
+	)
+}
+
+/**
+ * A reply with what is already in the conversation left out: its words, and the
+ * calls that ran.
+ */
+function withoutCalls(
+	response: ChatCompletionResponse,
+	results: readonly ToolCallOutcome[],
+): ChatCompletionResponse {
+	const ran = new Set(results.map((result) => result.toolCallId))
+	const toolCalls = response.message.toolCalls?.filter((call) => !ran.has(call.id))
+	return {
+		...response,
+		message: {
+			role: 'assistant',
+			content: null,
+			...(toolCalls?.length ? { toolCalls } : {}),
+		},
 	}
 }
 

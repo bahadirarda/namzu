@@ -94,6 +94,39 @@ it('delivers text to the active Namzu turn once without starting another prompt'
 	).toHaveLength(1)
 })
 
+it.each(['taken-after-ack', 'taken-before-ack'])(
+	'ends the waiting row as soon as the engine says the model has the message (%s)',
+	async (mode) => {
+		const { owner, recorded, wait, permission, directory } = harness()
+		const project = await owner.openProject(process.cwd())
+		const session = await owner.newConversation(project.id)
+		const review = permission()
+		owner.send(session.id, 'Original request')
+		const pending = await review
+		owner.saveDraft(session.id, 'Use the other file')
+		writeFileSync(join(directory, 'mode'), mode)
+		const told = wait((event) => event.kind === 'live-input' && event.status === 'delivered')
+		expect(await owner.sendCurrent(session.id, 'Use the other file')).toBe('accepted')
+		await told
+		// The reply is still held and has written nothing since: the message is in the transcript.
+		const thread = (await owner.openConversation(project.id, session.id)).thread
+		expect(thread?.running).toBe(true)
+		expect(thread?.liveInputs).toMatchObject([{ status: 'delivered' }])
+		expect(thread?.messages.map((message) => message.text)).toContain('Use the other file')
+		expect(owner.draft(session.id)).toBe('')
+		const settled = wait(
+			(event) => event.kind === 'state' && event.sessionId === session.id && !event.running,
+		)
+		owner.respondPermission(session.id, pending.id, { outcome: 'approve' })
+		await settled
+		expect(owner.draft(session.id)).toBe('')
+		expect((await owner.openConversation(project.id, session.id)).thread?.queued).toEqual([])
+		expect(
+			recorded.filter((event) => event.kind === 'prompt' && event.sessionId === session.id),
+		).toHaveLength(1)
+	},
+)
+
 it('returns accepted but undelivered text to the draft after stopping the turn', async () => {
 	const { owner, wait, permission } = harness()
 	const project = await owner.openProject(process.cwd())

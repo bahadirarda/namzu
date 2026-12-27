@@ -28,6 +28,8 @@ import {
 	prettySink,
 } from '@namzu/sdk'
 
+import { withoutAccountNames } from './integrations/accounts/log-names.js'
+
 export type LogFormat = 'pretty' | 'json'
 
 /** What every entry point installs as its process sink, resolved once per
@@ -144,7 +146,9 @@ let _cliLogger: Logger = NOOP_LOGGER
 export function installCliLogging(chosenSink: LogSink, chosenLevel: LevelFilter): Logger {
 	// With a debug file, every record down to debug goes to it; the sink the
 	// entry point chose still sees only what its own level lets through.
-	const sink = debugFileSink ? teeToDebugFile(chosenSink, chosenLevel, debugFileSink) : chosenSink
+	const sink = withoutAccountNames(
+		debugFileSink ? teeToDebugFile(chosenSink, chosenLevel, debugFileSink) : chosenSink,
+	)
 	const level: LevelFilter = debugFileSink ? 'debug' : chosenLevel
 	installProcessSink(sink, level, { replace: true })
 	_cliLogger = createLogger(

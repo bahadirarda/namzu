@@ -9,6 +9,9 @@
  */
 const MARK = '__namzuExpectedHostAnswer'
 
+/** A removal of an archived conversation found it restored; a list of removals names those. */
+export const NOT_ARCHIVED_ANSWER = 'This conversation is no longer archived.'
+
 export class ExpectedHostAnswer extends Error {
 	override readonly name = 'ExpectedHostAnswer'
 }

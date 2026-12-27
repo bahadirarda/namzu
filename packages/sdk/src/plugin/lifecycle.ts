@@ -675,6 +675,11 @@ export class PluginLifecycleManager {
 		return text
 	}
 
+	/** Whether anything is registered for `event` that would run: a hook turned off is passed over. */
+	hasHooks(event: PluginHookEvent): boolean {
+		return this.hookHandlers.get(event)?.some((hook) => hook.enabled?.() !== false) === true
+	}
+
 	/** Drop what a session kept, for a conversation that ended before its next turn. */
 	dropCompactionContext(sessionId: string): void {
 		this.compactionContext.delete(sessionId)

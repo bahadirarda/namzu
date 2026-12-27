@@ -368,6 +368,31 @@ describe('launching with a saved provider and no credential', () => {
 		expect(text(screen).split(banner)).toHaveLength(2)
 	})
 
+	it('starts on a typed key when the saved account has been removed', async () => {
+		world.prefs = {
+			...SAVED_PREFS,
+			providers: [
+				{ id: SAVED, model: 'a-pinned-model', account: `${SAVED}:gone` },
+				{ id: SAVED, model: 'a-spare-model', account: `${SAVED}:other` },
+			],
+		}
+		const screen = await launch()
+		try {
+			screen.press('k')
+			await until(screen, 'Paste an API key')
+			screen.press('sk-ant-api03-not-a-real-key')
+			await until(screen, '••••')
+			screen.press('\r')
+			await until(screen, 'Type a message')
+			expect(world.built?.providers).toEqual([
+				{ id: SAVED, model: 'a-pinned-model' },
+				{ id: SAVED, model: 'a-spare-model' },
+			])
+		} finally {
+			await screen.unmount()
+		}
+	})
+
 	it('reaches a screen that takes a credential, not a disabled composer', async () => {
 		const screen = await launch()
 		try {

@@ -1133,6 +1133,65 @@ describe('computer_use UI tree', () => {
 		expect(actions.map((action) => action.type)).toEqual(['screenshot', 'screenshot'])
 	})
 
+	it.each([
+		['a press by ref', { type: 'ui_act', ref: 'e2', action: 'invoke' }],
+		['ui_do', { type: 'ui_do', target: 'Beş', action: 'invoke', window_id: '0x261206' }],
+	])('shows the window %s worked in, not the one looked at last', async (_, step) => {
+		const target = '0x261206'
+		const { host, acts } = makeUiHost({ capabilities: { windowCapture: true } })
+		const captures: string[] = []
+		const reads: (string | undefined)[] = []
+		Object.assign(host, {
+			captureWindow: async (id: string) => {
+				captures.push(id)
+				return {
+					data: png,
+					mimeType: 'image/png',
+					width: 1280,
+					height: 800,
+					window: {
+						id,
+						title: id,
+						app: 'ApplicationFrameHost',
+						pid: 42,
+						bounds: { x: 100, y: 100, width: 1280, height: 800 },
+						focused: true,
+						minimized: false,
+					},
+					captureId: `window-${captures.length}`,
+				}
+			},
+			executeWindow: async () => undefined,
+		})
+		const answer = host.uiSnapshot as NonNullable<ComputerUseHost['uiSnapshot']>
+		host.uiSnapshot = async (windowId, options, signal) => {
+			reads.push(windowId === undefined ? undefined : String(windowId))
+			return {
+				...(await answer.call(host, windowId, options, signal)),
+				...(windowId ? { windowId } : {}),
+			}
+		}
+		// ui_do is offered only with an advisor that may act; a unique exact name never reaches it.
+		const tool = createComputerUseTool(host, {
+			settleMs: 0,
+			advisor: { acts: true, pick: async () => undefined },
+		})
+		await run(tool, { type: 'ui_snapshot', window_id: target })
+		await run(tool, { type: 'screenshot', window_id: '0x111' })
+		captures.length = 0
+		reads.length = 0
+		const result = await run(tool, step)
+		expect(result.error).toBeUndefined()
+		expect(acts).toHaveLength(1)
+		// What closes the call is of the window that was acted on, not the one read last.
+		const data = result.data as {
+			uiSnapshot?: { windowId?: string }
+			screenshot?: { window?: { id: string } }
+		}
+		expect(data.screenshot?.window?.id ?? data.uiSnapshot?.windowId).toBe(target)
+		expect([...captures, ...reads]).not.toContain('0x111')
+	})
+
 	it('wait follows a named UI snapshot until a newer window screenshot is taken', async () => {
 		const target = '0x261206'
 		const { host, actions } = makeUiHost({

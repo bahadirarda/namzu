@@ -542,7 +542,8 @@ function observeModelSchema(actions: readonly BrowserObserveActionName[], person
 			},
 			ref: {
 				type: 'string',
-				description: 'Element ref from the latest snapshot, like e12.',
+				description:
+					'Element ref from the latest snapshot, like e12. A snapshot of one ref reads a region of a page that was cut.',
 			},
 			cursor: {
 				type: 'string',
@@ -557,7 +558,7 @@ function observeModelSchema(actions: readonly BrowserObserveActionName[], person
 			},
 			query: {
 				type: 'string',
-				description: `snapshot: find elements whose name or text contains this (up to ${BROWSER_FIND_MAX_MATCHES}, each with its ref). Reaches things a long page or a closed menu keeps out of the way. read_console and read_network: only the lines containing this.`,
+				description: `snapshot: find elements whose name or text contains this (up to ${BROWSER_FIND_MAX_MATCHES}, each with its ref). Reaches things a long page or a closed menu keeps out of the way, and options a long select does not list (the value action reads the chosen one). read_console and read_network: only the lines containing this.`,
 			},
 			role: {
 				type: 'string',

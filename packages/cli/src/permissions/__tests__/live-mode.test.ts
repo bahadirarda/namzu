@@ -24,7 +24,7 @@ import {
 import { describe, expect, it } from 'vitest'
 
 import { createLiveModeControl, permissionChangeReason } from '../live-mode.js'
-import type { PermissionMode } from '../mode.js'
+import { PERMISSION_MODES, type PermissionMode } from '../mode.js'
 
 const SESSION_ID = generateSessionId()
 
@@ -103,6 +103,21 @@ function fakeBox(initial: string, onSet?: () => Promise<void>) {
 }
 
 const flush = () => new Promise((r) => setTimeout(r, 0))
+
+describe('a call started while its reply still streams', () => {
+	it('is one Full access runs unasked, never one a person is asked about', () => {
+		const { control, set } = setup('bypass')
+		const send = call('computer_use', { requiresApproval: true })
+		expect(control.approvesUnasked(WRITE)).toBe(true)
+		// The step that sends, deletes or pays is left to its card.
+		expect(control.approvesUnasked(send)).toBe(false)
+		for (const mode of PERMISSION_MODES.filter((each) => each !== 'bypass')) {
+			set(mode)
+			expect(control.approvesUnasked(WRITE), mode).toBe(false)
+			expect(control.approvesUnasked(send), mode).toBe(false)
+		}
+	})
+})
 
 describe('a mode changed while a turn runs', () => {
 	it('decides a dialog already on screen under the mode it was asked under', async () => {

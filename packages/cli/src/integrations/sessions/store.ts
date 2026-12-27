@@ -924,15 +924,27 @@ export async function unarchiveConversation(s: CliSessions, sessionId: SessionId
 	await setConversationArchived(s, sessionId, false)
 }
 
+/** A removal meant for an archived conversation found it restored. */
+export class ConversationNotArchivedError extends Error {
+	override readonly name = 'ConversationNotArchivedError'
+
+	constructor() {
+		super('This conversation is no longer archived.')
+	}
+}
+
 /**
  * Remove a root conversation's journal and its private session data under the writer lease. The
  * lease is what says nobody is writing: a turn the log still shows as open, because it was cut off
- * or is parked, is deleted with the rest.
+ * or is parked, is deleted with the rest. With `onlyArchived`, a conversation that is not archived
+ * when the lease is held is left: restoring one needs the same lease, so it cannot happen between
+ * this look and the removal.
  */
 export async function deleteIdleConversation(
 	s: CliSessions,
 	sessionId: SessionId,
 	assertJobsIdle: (id: SessionId) => void,
+	options: { readonly onlyArchived?: boolean } = {},
 ): Promise<void> {
 	const op = 'delete conversation'
 	const directory = conversationDir(s, sessionId)
@@ -951,6 +963,7 @@ export async function deleteIdleConversation(
 	try {
 		const facts = await requireConversationInScope(s, sessionId, op)
 		if (facts.started.parent) throw new Error('Only a conversation of its own can be deleted.')
+		if (options.onlyArchived === true && !facts.archived) throw new ConversationNotArchivedError()
 		const children = (await s.index.listSessions({ slug: s.slug })).filter(
 			(row) => row.rootId === sessionId && row.id !== sessionId,
 		)

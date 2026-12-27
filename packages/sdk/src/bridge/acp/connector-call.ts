@@ -3,11 +3,13 @@
  * of it, bounded and with secrets hidden, and what it answered, without the frame written around it
  * for the model.
  *
- * Only for those tools. The row of a built-in tool already says what it acted on.
+ * Only for those tools and for a skill load, whose row opens to what was asked. The row of any
+ * other built-in tool already says what it acted on.
  */
 
 import { redactSecrets } from '../../provider/errors.js'
 
+const SKILL_TOOL = 'skill'
 const MAX_CHARS = 16 * 1024
 // What the whole copy may weigh as it is sent and saved: escaped and non-Latin text is several
 // bytes a character.
@@ -117,15 +119,16 @@ function copyObject(value: object, depth: number, budget: Budget): Record<string
 }
 
 /**
- * The arguments of a connected server's tool, for a host to show; undefined for any other call.
- * `unknownTool` copies them the same way for a name no tool answers to.
+ * The arguments of a connected server's tool or a skill load, for a host to show; undefined for any
+ * other call. `unknownTool` copies them the same way for a name no tool answers to.
  */
 export function toolInputForDisplay(
 	toolName: string,
 	input: unknown,
 	options?: { unknownTool?: boolean },
 ): Readonly<Record<string, unknown>> | undefined {
-	if (!isConnectorToolName(toolName) && !options?.unknownTool) return undefined
+	if (!isConnectorToolName(toolName) && toolName !== SKILL_TOOL && !options?.unknownTool)
+		return undefined
 	if (typeof input !== 'object' || input === null || Array.isArray(input)) return undefined
 	// A copy that weighs too much is made again with half the room, so it is cut where it reads.
 	for (let chars = MAX_CHARS; chars > 0; chars = Math.floor(chars / 2)) {

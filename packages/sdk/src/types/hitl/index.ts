@@ -182,6 +182,12 @@ export type HITLDecisionRequest =
 			 * Absent, the request names every call of the batch.
 			 */
 			perCall?: true
+			/**
+			 * Set when some calls of the batch had already run when the question was
+			 * put, having started while the reply streamed: the calls `toolCalls`
+			 * leaves out.
+			 */
+			ran?: readonly string[]
 	  }
 	| {
 			type: 'iteration_checkpoint'

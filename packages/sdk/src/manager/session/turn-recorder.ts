@@ -26,6 +26,7 @@ import {
 } from '../../store/session-log/index.js'
 import type { SpillRef } from '../../store/session-log/spill.js'
 import { logHoldsSystemPrompt, systemPromptDigest } from '../../store/session-log/system-prompt.js'
+import { UnsavedCalls } from '../../store/session-log/unsaved-calls.js'
 import { getActiveSpanContext } from '../../telemetry/runtime-accessors.js'
 import {
 	type CostInfo,
@@ -2090,6 +2091,21 @@ export async function readFoldedHistory(
 		fold.apply(entry.record as SessionRecord)
 	}
 	return recordedMessages(log, fold)
+}
+
+/**
+ * What the model is told of calls that ran before a reply that was never saved,
+ * for a turn that takes over a log whose writing process is gone. The turn that
+ * takes over adds it to the conversation, which ends the telling.
+ */
+export async function readUnsavedCallsNote(log: SessionLog): Promise<Message | undefined> {
+	return foldSessionLog(log, {
+		name: 'unsaved-calls',
+		mode: 'strict',
+		create: () => new UnsavedCalls(),
+		apply: (calls, entry) => calls.apply(entry.record as SessionRecord),
+		result: async (calls) => calls.note(),
+	})
 }
 
 async function recordedMessages(

@@ -261,17 +261,123 @@ function unknownKey(mainKey: string): Error {
 	)
 }
 
+const PASSWORD_NOT_PRESSED =
+	'Nothing was pressed: this is a password field, and only the person types there. Ask them to do this step.'
+const PASSWORD_NOT_TYPED =
+	'Nothing was typed: a password field has the keyboard, and only the person types there. Ask them to do this step.'
+
+/** One key or run of text of a script, and whether it can move the keyboard. */
+interface TypedStep {
+	readonly statement: string
+	readonly moves?: 'tab' | 'line'
+}
+
+const PASSWORD_CUT_SHORT =
+	'Part of the text was typed and the rest was not: a password field took the keyboard, and only the person types there. Ask them to do this step.'
+
+/** A step the adapter did not send, with what it tells the model. */
+function notSent(detail: string) {
+	return { type: 'ok', delivery: 'not_delivered', retrySafety: 'safe', detail } as const
+}
+
+/** What the scripts below answer where the input would go to a password field. */
+function saysPassword(reply: { readonly stdout?: { toString(): string } } | undefined): boolean {
+	return reply?.stdout?.toString().trim() === 'password'
+}
+
+/**
+ * AppleScript for System Events that runs each of `statements`, keys and text, only while no
+ * password field has the keyboard; it answers `password` where one had it before anything was sent,
+ * and `partial` where it took the keyboard between two of them. The field with the keyboard says
+ * what it is. Where it cannot be read as a place for text, secure keyboard input held by the front
+ * app, or by a process that is no app, stands for a password field.
+ */
+function unlessPassword(statements: readonly TypedStep[]): string {
+	const check = String.raw`on passwordHasKeyboard()
+	tell application "System Events"
+		set isText to false
+		set frontID to ""
+		try
+			set frontApp to first application process whose frontmost is true
+			set frontID to (unix id of frontApp) as text
+			set focusedControl to value of attribute "AXFocusedUIElement" of frontApp
+		end try
+		try
+			set focusedRole to value of attribute "AXRole" of focusedControl
+			if focusedRole is "AXSecureTextField" then return true
+			if focusedRole is in {"AXTextField", "AXTextArea", "AXComboBox"} then set isText to true
+		end try
+		try
+			if value of attribute "AXSubrole" of focusedControl is "AXSecureTextField" then return true
+		end try
+		try
+			if value of attribute "AXProtectedContent" of focusedControl is true then return true
+		end try
+		if not isText then
+			set holder to do shell script "/usr/sbin/ioreg -l -d 1 -w 0 | /usr/bin/sed -n 's/.*\"kCGSSessionSecureInputPID\"=\\([0-9]*\\).*/\\1/p'"
+			if holder is not "" then
+				if holder is frontID or not (exists (first application process whose unix id is (holder as integer))) then return true
+			end if
+		end if
+		return false
+	end tell
+end passwordHasKeyboard`
+	const lines = statements.flatMap(({ moves }, index) => (moves === 'line' ? [index] : []))
+	// The line breaks a form is likeliest to move on: the first, and the last with text after it.
+	const settled = new Set([lines[0], lines.filter((index) => index < statements.length - 1).at(-1)])
+	const sends = statements.map(({ statement }, index) => {
+		const sent = `tell application "System Events" to ${statement}`
+		if (index === 0) return `if passwordHasKeyboard() then return "password"\n${sent}`
+		// A tab or a line break sent before may have moved the keyboard. A tab's move is given a
+		// moment to show, and so is that of the first and the last line break: a form can move on
+		// with either. The others are only looked after, since a text in its box can hold many.
+		const moved = statements[index - 1]?.moves
+		if (!moved) return sent
+		const wait = moved === 'tab' || settled.has(index - 1) ? 'delay 0.1\n' : ''
+		return `${wait}if passwordHasKeyboard() then return "partial"\n${sent}`
+	})
+	return [check, ...sends].join('\n')
+}
+
+/** JavaScript for `osascript` that answers `password` where the control at a point takes one. */
+function passwordAtScript({ x, y }: Point): string {
+	return `ObjC.import('ApplicationServices')
+function run() {
+	const read = (element, name) => {
+		const out = Ref()
+		return $.AXUIElementCopyAttributeValue(element, $(name), out) === 0 ? out[0] : undefined
+	}
+	const text = (value) => (value === undefined ? '' : ObjC.unwrap(ObjC.castRefToObject(value)))
+	const found = Ref()
+	const system = $.AXUIElementCreateSystemWide()
+	if ($.AXUIElementCopyElementAtPosition(system, ${x}, ${y}, found) !== 0) return 'other'
+	let element = found[0]
+	for (let level = 0; level < 3 && element !== undefined; level++) {
+		if (
+			[read(element, 'AXRole'), read(element, 'AXSubrole')].map(text).includes('AXSecureTextField') ||
+			text(read(element, 'AXProtectedContent')) == true
+		)
+			return 'password'
+		element = read(element, 'AXParent')
+	}
+	return 'other'
+}`
+}
+
 /** A program the adapter waits for, ended when its call is stopped. */
-function run(command: string, args: readonly string[]) {
+function run(command: string, args: readonly string[], timeoutMs?: number) {
 	const signal = currentCallSignal()
-	return signal ? runCommandOrThrow(command, args, { signal }) : runCommandOrThrow(command, args)
+	const limit = timeoutMs === undefined ? {} : { timeoutMs }
+	return signal || timeoutMs !== undefined
+		? runCommandOrThrow(command, args, { ...limit, ...(signal ? { signal } : {}) })
+		: runCommandOrThrow(command, args)
 }
 
 /** One that acts on the screen: counted as sent from when it starts, never started once stopped. */
-function act(command: string, args: readonly string[]) {
+function act(command: string, args: readonly string[], timeoutMs?: number) {
 	if (currentCallSignal()?.aborted) throw new CallAbortedError(command, false)
 	markSent()
-	return run(command, args)
+	return run(command, args, timeoutMs)
 }
 
 function modifiersClause(mods: readonly ('command' | 'control' | 'option' | 'shift')[]): string {
@@ -727,8 +833,9 @@ export class DarwinAdapter implements Adapter {
 				await this.mouseMove(placed(action.to))
 				return { type: 'ok' }
 			case 'mouse_click':
-				await this.mouseClick(placed(action.at), action.button)
-				return { type: 'ok' }
+				return (await this.mouseClick(placed(action.at), action.button))
+					? { type: 'ok' }
+					: notSent(PASSWORD_NOT_PRESSED)
 			case 'mouse_drag':
 				if (action.button !== 'left')
 					throw new ActionCapabilityError(
@@ -736,8 +843,9 @@ export class DarwinAdapter implements Adapter {
 						'mouse',
 						'macOS drag supports only the left button',
 					)
-				await this.mouseDrag(placed(action.from), placed(action.to))
-				return { type: 'ok' }
+				return (await this.mouseDrag(placed(action.from), placed(action.to)))
+					? { type: 'ok' }
+					: notSent(PASSWORD_NOT_PRESSED)
 			case 'scroll':
 				// A wheel step for no window goes out system-wide, at the person's pointer's expense.
 				// Where input must leave that pointer alone, only a captured window is scrolled.
@@ -759,12 +867,23 @@ export class DarwinAdapter implements Adapter {
 				)
 			case 'type_text':
 				if (this.ax) return { type: 'ok', ...(await this.ax.typeDisplay(action.text)) }
-				await this.typeText(action.text)
-				return { type: 'ok' }
+				switch (await this.typeText(action.text)) {
+					case 'password':
+						return notSent(PASSWORD_NOT_TYPED)
+					case 'partial':
+						return {
+							type: 'ok',
+							delivery: 'delivered_unverified',
+							retrySafety: 'unsafe',
+							detail: PASSWORD_CUT_SHORT,
+							interrupted: true,
+						}
+					default:
+						return { type: 'ok' }
+				}
 			case 'key':
 				if (this.ax) return { type: 'ok', ...(await this.pressKeyByHelper(this.ax, action.keys)) }
-				await this.pressKey(action.keys)
-				return { type: 'ok' }
+				return (await this.pressKey(action.keys)) ? { type: 'ok' } : notSent(PASSWORD_NOT_TYPED)
 		}
 	}
 
@@ -861,7 +980,19 @@ export class DarwinAdapter implements Adapter {
 		)
 	}
 
-	private async mouseClick(pixels: Point, button: 'left' | 'right' | 'middle') {
+	/** Whether the control at a point, in global points, takes a password; false where it cannot be told. */
+	private async onPasswordField(at: Point): Promise<boolean> {
+		if (this.ax) return this.ax.passwordAt(at)
+		try {
+			const reply = await run('osascript', ['-l', 'JavaScript', '-e', passwordAtScript(at)])
+			return saysPassword(reply)
+		} catch {
+			return false
+		}
+	}
+
+	/** False where the press would go to a password field, and nothing was pressed. */
+	private async mouseClick(pixels: Point, button: 'left' | 'right' | 'middle'): Promise<boolean> {
 		if (button === 'middle')
 			throw new ActionCapabilityError(
 				'mouse_click',
@@ -876,6 +1007,7 @@ export class DarwinAdapter implements Adapter {
 			)
 		}
 		const at = await this.toPoints(pixels)
+		if (await this.onPasswordField(at)) return false
 		if (this.hasCliclick) {
 			const prefix = button === 'right' ? 'rc' : 'c'
 			await act('cliclick', [`${prefix}:${cliclickPoint(at)}`])
@@ -884,9 +1016,11 @@ export class DarwinAdapter implements Adapter {
 			await act('osascript', ['-e', script])
 		}
 		reportPointer(this.onPointer, 'click', at)
+		return true
 	}
 
-	private async mouseDrag(fromPixels: Point, toPixels: Point) {
+	/** False where either end is a password field, and nothing was dragged. */
+	private async mouseDrag(fromPixels: Point, toPixels: Point): Promise<boolean> {
 		if (!this.hasCliclick) {
 			throw new ActionCapabilityError(
 				'mouse_drag',
@@ -896,8 +1030,10 @@ export class DarwinAdapter implements Adapter {
 		}
 		const from = await this.toPoints(fromPixels)
 		const to = await this.toPoints(toPixels)
+		if ((await this.onPasswordField(from)) || (await this.onPasswordField(to))) return false
 		await act('cliclick', [`dd:${cliclickPoint(from)}`, `du:${cliclickPoint(to)}`])
 		reportPointer(this.onPointer, 'drag', to)
+		return true
 	}
 
 	// --- keyboard -----------------------------------------------------------
@@ -912,25 +1048,36 @@ export class DarwinAdapter implements Adapter {
 		return ax.keyDisplay({ character: mainKey, flags: modifiers })
 	}
 
-	private async typeText(text: string) {
-		const escaped = escapeAppleScriptString(text)
-		const script = `tell application "System Events" to keystroke "${escaped}"`
-		await act('osascript', ['-e', script])
+	/** `password` where nothing was typed, `partial` where only the text before one was. */
+	private async typeText(text: string): Promise<'password' | 'partial' | undefined> {
+		// Each tab and line break can move the keyboard, so what follows one is checked again.
+		const parts = text.split(/([\t\r\n])/).filter(Boolean)
+		const script = unlessPassword(
+			(parts.length > 0 ? parts : [text]).map((part) => ({
+				statement: `keystroke "${escapeAppleScriptString(part)}"`,
+				...(part === '\t' ? { moves: 'tab' as const } : {}),
+				...(part === '\r' || part === '\n' ? { moves: 'line' as const } : {}),
+			})),
+		)
+		// Each of them also costs a look at the field and at times a pause, so a long table is given
+		// longer than the usual 15 s: the script must not be ended with part of it typed.
+		const moves = parts.filter((part) => /^[\t\r\n]$/.test(part)).length
+		const limit = moves > 0 ? 15_000 + moves * 300 : undefined
+		const reply = (await act('osascript', ['-e', script], limit))?.stdout?.toString().trim()
+		return reply === 'password' || reply === 'partial' ? reply : undefined
 	}
 
-	private async pressKey(combo: string) {
+	/** False where the key would write into a password field, and it was not sent. */
+	private async pressKey(combo: string): Promise<boolean> {
 		const { modifiers, mainKey } = parseKeyCombo(combo)
 		const modifierClause = modifiersClause(modifiers)
 		const code = KEY_CODES[mainKey.toLowerCase()]
-		if (code !== undefined) {
-			const script = `tell application "System Events" to key code ${code}${modifierClause}`
-			await act('osascript', ['-e', script])
-			return
-		}
-		if (mainKey.length !== 1) throw unknownKey(mainKey)
-		const escaped = escapeAppleScriptString(mainKey)
-		const script = `tell application "System Events" to keystroke "${escaped}"${modifierClause}`
-		await act('osascript', ['-e', script])
+		if (code === undefined && mainKey.length !== 1) throw unknownKey(mainKey)
+		const statement =
+			code !== undefined
+				? `key code ${code}${modifierClause}`
+				: `keystroke "${escapeAppleScriptString(mainKey)}"${modifierClause}`
+		return !saysPassword(await act('osascript', ['-e', unlessPassword([{ statement }])]))
 	}
 }
 

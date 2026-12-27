@@ -10,7 +10,13 @@ import type {
 	WindowInputAction,
 	WindowInputResult,
 } from '@namzu/sdk'
-import { describeAction, describeControlAction, plainControlName, plainTitle } from './redact.js'
+import {
+	SECRET_FIELD_NAME,
+	describeAction,
+	describeControlAction,
+	plainControlName,
+	plainTitle,
+} from './redact.js'
 import type { TrailMode, TrailRow, TrailSink, TrailVerdict } from './types.js'
 
 export interface TrailRecorderOptions {
@@ -73,12 +79,17 @@ export class TrailRecorder {
 			...(snapshot.title ? { window: plainTitle(snapshot.title) } : {}),
 		}
 		const walk = (el: UiElement): void => {
-			if (el.ref !== '' && el.name !== '' && !this.controls.has(el.ref)) {
-				if (this.controls.size >= MAX_KNOWN) {
+			const name = plainControlName(el.name, el.role, el.states)
+			// A field first seen as ordinary and marked as secret later must not keep its name.
+			if (
+				el.ref !== '' &&
+				(name === SECRET_FIELD_NAME || (el.name !== '' && !this.controls.has(el.ref)))
+			) {
+				if (this.controls.size >= MAX_KNOWN && !this.controls.has(el.ref)) {
 					const oldest = this.controls.keys().next().value
 					if (oldest !== undefined) this.controls.delete(oldest)
 				}
-				this.controls.set(el.ref, { name: plainControlName(el.name, el.role), role: el.role })
+				this.controls.set(el.ref, { name, role: el.role })
 			}
 			for (const child of el.children ?? []) walk(child)
 		}

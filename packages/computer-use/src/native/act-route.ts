@@ -57,9 +57,15 @@ export function judgeHelperAct(
 		return {
 			ok: true,
 			delivery: 'delivered_unverified',
-			retrySafety: 'safe',
+			// A control can show a change late: a second toggle would then undo the first, and so
+			// would the click that opens or closes it. A second select changes nothing more.
+			retrySafety: action === 'select' ? 'safe' : 'unsafe',
 			...readBack,
-			detail: `pressed ${what}, nothing changed${observed !== undefined ? ` (state: ${observed})` : ''}.`,
+			detail: `pressed ${what}, nothing changed${observed !== undefined ? ` (state: ${observed})` : ''}.${
+				action === 'select'
+					? ''
+					: ' It may show the change late, and a second press would undo it: look before pressing again.'
+			}`,
 		}
 	return {
 		ok: true,

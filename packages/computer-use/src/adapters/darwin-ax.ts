@@ -172,6 +172,7 @@ const PRE_DISPATCH_CODES: ReadonlySet<string> = new Set([
 	'pointer_target_unverified',
 	'window_gone',
 	'accessibility_denied',
+	'password_field',
 ])
 
 const UNCERTAIN_PRESS: WindowInputResult = {
@@ -180,6 +181,18 @@ const UNCERTAIN_PRESS: WindowInputResult = {
 	detail: 'Pointer delivery is uncertain. Check the result before any further action.',
 	// It may have gone out or not: what was planned after it does not run.
 	interrupted: true,
+}
+
+/** An input whose answer was lost after it was asked for may have gone out: it is never told as not sent. */
+function lostInput(error: unknown): WindowInputResult | undefined {
+	if (!(error instanceof A11yError) || error.code === 'aborted') return
+	if (!LOST_ANSWERS.has(error.code) && error.code !== 'bad_reply') return
+	return {
+		delivery: 'delivered_unverified',
+		retrySafety: 'unsafe',
+		detail: 'The input may have been sent; look at the window before repeating it.',
+		interrupted: true,
+	}
 }
 
 /** A single panel request. Coordinates are global backing pixels, like window bounds. */
@@ -494,14 +507,14 @@ function secureField(node: MacNode): boolean {
 	return node.role === 'AXSecureTextField' || node.className === 'AXSecureTextField'
 }
 
-function statesOf(node: MacNode, live: boolean): string[] {
+function statesOf(node: MacNode, sayOff: boolean): string[] {
 	const states: string[] = []
 	if (secureField(node)) states.push('secure')
 	if (!node.enabled) states.push('disabled')
 	if (node.focused) states.push('focused')
 	if (node.selected) states.push('selected')
 	if (node.toggle === 'on') states.push('checked')
-	else if (live && node.toggle === 'off') states.push('unchecked')
+	else if (sayOff && node.toggle === 'off') states.push('unchecked')
 	else if (node.toggle === 'mixed') states.push('mixed')
 	if (node.expand === 'expanded' || node.expand === 'collapsed') states.push(node.expand)
 	// A sheet or a dialog window takes all input until it is answered.
@@ -1138,14 +1151,18 @@ export class MacAxSurface {
 	private async clickWindow(
 		request: Parameters<MacA11yHost['click']>[0],
 	): Promise<WindowInputResult | undefined> {
-		if (!this.options.verifyPointerOwner) {
-			await this.host.click(request)
-			return undefined
-		}
+		const verified = this.options.verifyPointerOwner === true
 		try {
-			await this.host.click({ ...request, verifyPointOwner: true })
+			await this.host.click(verified ? { ...request, verifyPointOwner: true } : request)
 		} catch (error) {
 			if (!(error instanceof A11yError)) throw error
+			// The helper says this before anything is posted.
+			if (error.code === 'password_field')
+				return { delivery: 'not_delivered', retrySafety: 'safe', detail: error.message }
+			// A drag that did not go out whole is told as text is: not sent, or partway.
+			const told = unsentText(error) ?? lostInput(error)
+			if (told) return told
+			if (!verified) throw error
 			if (
 				error.code === 'pointer_target_obscured' ||
 				error.code === 'pointer_target_unverified' ||
@@ -1563,8 +1580,8 @@ export class MacAxSurface {
 						},
 					})
 				} catch (error) {
-					const unsent = unsentText(error)
-					if (unsent) return unsent
+					const told = unsentText(error) ?? lostInput(error)
+					if (told) return told
 					throw error
 				}
 				if (cut) return typingCut(cut)
@@ -1591,8 +1608,8 @@ export class MacAxSurface {
 					})
 					return stopped ? personCut() : unverified()
 				} catch (error) {
-					const unsent = unsentText(error)
-					if (unsent) return unsent
+					const told = unsentText(error) ?? lostInput(error)
+					if (told) return told
 					throw error
 				}
 			}
@@ -1614,6 +1631,15 @@ export class MacAxSurface {
 			)
 		} catch {
 			return undefined
+		}
+	}
+
+	/** Whether the control at a point, in global points, takes a password; false where it cannot be asked. */
+	async passwordAt(at: { readonly x: number; readonly y: number }): Promise<boolean> {
+		try {
+			return await this.host.passwordAt(at, currentCallSignal())
+		} catch {
+			return false
 		}
 	}
 
@@ -1640,8 +1666,8 @@ export class MacAxSurface {
 			})
 			return cut ? typingCut(cut) : typedOutcome(typed)
 		} catch (error) {
-			const unsent = unsentText(error)
-			if (unsent) return unsent
+			const told = unsentText(error) ?? lostInput(error)
+			if (told) return told
 			throw error
 		}
 	}
@@ -1658,8 +1684,8 @@ export class MacAxSurface {
 		} catch (error) {
 			if (error instanceof A11yError && error.code === 'key_unavailable')
 				return { delivery: 'not_delivered', retrySafety: 'safe', detail: error.message }
-			const unsent = unsentText(error)
-			if (unsent) return unsent
+			const told = unsentText(error) ?? lostInput(error)
+			if (told) return told
 			throw error
 		}
 	}
@@ -1715,7 +1741,7 @@ export class MacAxSurface {
 			allowChromium: true,
 			...(rootEntry ? { root: rootEntry.node.fingerprint } : {}),
 		})
-		const built = this.buildTree(tree)
+		const built = this.buildTree(tree, options.offStates === true)
 		const query = options.query?.trim().toLowerCase()
 		const roles = new Set(
 			(options.role ?? '')
@@ -1786,7 +1812,10 @@ export class MacAxSurface {
 	}
 
 	/** The tree as elements; each element's `ref` is its fingerprint's key until bound. */
-	private buildTree(tree: MacTree): { element: UiElement; nodes: Map<UiElement, MacNode> } {
+	private buildTree(
+		tree: MacTree,
+		offStates: boolean,
+	): { element: UiElement; nodes: Map<UiElement, MacNode> } {
 		const byIndex = new Map<number, MacNode[]>()
 		for (const node of tree.nodes) {
 			const list = byIndex.get(node.parent) ?? []
@@ -1813,7 +1842,7 @@ export class MacAxSurface {
 				node.index !== 0
 			)
 				return kids
-			const states = statesOf(node, this.options.verifyPointerOwner === true)
+			const states = statesOf(node, offStates || this.options.verifyPointerOwner === true)
 			const r = node.bounds
 			const bounds: Rect | undefined =
 				r.width > 0 && r.height > 0 && !node.offscreen
@@ -2377,7 +2406,7 @@ function entriesNamed(listed: readonly Located[], name: string): UiElement[] {
 			(e) =>
 				!e.inSidebar &&
 				isRole(e.element, 'textfield', 'statictext') &&
-				(e.element.value === name || e.element.name === name),
+				(e.element.value === name || ownName(e.element) === name),
 		)
 		.flatMap((h) => {
 			const e =
@@ -2502,6 +2531,9 @@ function findGoSheet(
 	return undefined
 }
 
+/** The name the application gave a control; text that only stands beside it names nothing here. */
+const ownName = (element: UiElement): string => (element.nameInferred ? '' : element.name)
+
 /**
  * A save panel's name field takes a full path. Never the search field (it holds a search button), and
  * never a name inside the file browser, where every file's name is a text field.
@@ -2512,11 +2544,11 @@ function findPathField(elements: readonly Located[]): UiElement | undefined {
 			e.element.ref &&
 			isRole(e.element, 'textfield', 'combobox') &&
 			!e.ancestors.some((a) => isRole(a, 'browser', 'outline', 'table', 'list', 'row')) &&
-			!/search/i.test(e.element.name) &&
-			!(e.element.children ?? []).some((c) => /search/i.test(c.name)),
+			!/search/i.test(ownName(e.element)) &&
+			!(e.element.children ?? []).some((c) => /search/i.test(ownName(c))),
 	)
 	return (
-		fields.find((f) => /save as|name|path|go to|folder|where/i.test(f.element.name)) ??
+		fields.find((f) => /save as|name|path|go to|folder|where/i.test(ownName(f.element))) ??
 		(fields.length === 1 ? fields[0] : undefined)
 	)?.element
 }

@@ -632,7 +632,20 @@ impl Inner {
         let plan = namzu_native_core::act::plan(r, &facts).map_err(refusal)?;
         let before = act::read_state(&element, &actions);
         let started = std::time::Instant::now();
-        act::perform(&element, &plan).map_err(|e| act_error(&e))?;
+        act::perform(&element, &plan).map_err(|failure| match failure {
+            act::Failure::Unsent(e) => act_error(&e),
+            act::Failure::Called(e) if namzu_native_core::act::call_refused(e.code().0) => {
+                act_error(&e)
+            }
+            // Never `NotFound` here: the caller takes that for nothing sent.
+            act::Failure::Called(e) => err(
+                ErrorCode::Internal,
+                format!(
+                    "UI Automation failed after the call was made (0x{:08x}); it may have taken effect",
+                    e.code().0 as u32
+                ),
+            ),
+        })?;
         let mut after = act::read_state(&element, &actions);
         let mut verified = namzu_native_core::act::verify(&plan, &before, &after);
         // The call can return before the application shows its own new state,

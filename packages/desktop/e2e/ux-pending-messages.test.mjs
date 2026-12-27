@@ -140,7 +140,8 @@ if (process.platform !== "win32") {
 		await expect(rows(w).first()).toContainText("Waiting for cat gate");
 		await hold(w, "ucuncu-mesaj");
 		await expect(rows(w)).toHaveCount(2);
-		await expect(rows(w).nth(1)).toContainText("Waiting for cat gate");
+		// It is for after the reply, not for the end of the command, and does not claim otherwise.
+		await expect(rows(w).nth(1)).not.toContainText("Waiting for cat gate");
 		// Behind a command that can be moved, sending now is offered as that. The message already going into
 		// the reply has nothing to press.
 		await expect(rows(w).nth(1).getByRole("button", { name: /^Run the command in the background and send now/ })).toBeVisible();

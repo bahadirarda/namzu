@@ -777,6 +777,7 @@ export async function createPalAgentSession(
 			approvalPolicyName: modeControl.initialName,
 			onApprovalPolicy: (box) => modeControl.attach(box),
 			reviewAllowedCalls: modeControl.reviewAllowedCalls,
+			approvesUnasked: modeControl.approvesUnasked,
 			backgroundJobs: jobs,
 			backgroundJobOwner: scope.sessionId,
 		}

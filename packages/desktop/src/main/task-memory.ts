@@ -64,6 +64,8 @@ export interface MemoryReceived {
 	readonly window?: number
 	/** What was committed now changed tasks. */
 	readonly tasks?: true
+	/** A task changed its state, or an active one is gone. */
+	readonly moved?: true
 }
 
 interface Verdict {
@@ -400,6 +402,12 @@ export class TaskMemory {
 		for (const file of files) nextFiles.set(file.id, file)
 		if (bytesOf([...nextTasks.values(), ...nextFiles.values()]) > MAX_STATE_BYTES)
 			return reject('storage_failure')
+		const moved =
+			tasks.some((task) => this.tasks.get(task.id)?.state !== task.state) ||
+			goneTasks.some((id) => {
+				const task = this.tasks.get(id as number)
+				return task !== undefined && underWay(task)
+			})
 		for (const task of tasks) this.takenUp(task)
 		for (const id of goneTasks) this.aside.delete(id)
 		this.tasks.clear()
@@ -431,6 +439,7 @@ export class TaskMemory {
 			answer: this.answer(updateId, verdict),
 			...(window === undefined ? {} : { window }),
 			...(tasks.length || goneTasks.length ? { tasks: true as const } : {}),
+			...(moved ? { moved: true as const } : {}),
 		}
 	}
 

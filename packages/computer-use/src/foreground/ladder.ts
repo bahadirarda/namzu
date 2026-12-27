@@ -1,5 +1,5 @@
 import { type PauseReason, notSentText, pausedLine } from '../presence/notice.js'
-import { CallAbortedError, abortable } from '../util/call-scope.js'
+import { CallAbortedError, abortable, markSent } from '../util/call-scope.js'
 import { timeStage } from '../util/stage-timing.js'
 import { HumanIntervention, type InterventionRules } from './intervention.js'
 import { type LeaseAttempt, ScreenLease } from './lease.js'
@@ -379,16 +379,21 @@ export class ForegroundLadder {
 	/**
 	 * Reads or changes a classic edit control by window message through the
 	 * monitor. It uses neither the screen nor the lease: nothing is raised and
-	 * no input is sent. Undefined where no monitor can reach controls.
+	 * no input is sent. Undefined where no monitor can reach controls, or a read
+	 * did not answer. A change that did not answer is reported with the reason
+	 * `lost`: the monitor was asked, so it may have been made.
 	 */
 	async editText(request: EditTextRequest): Promise<EditTextResult | undefined> {
 		const monitor = await this.ensureMonitor()
 		if (!monitor.ok || !monitor.monitor.editText) return undefined
+		// A change is with the monitor from here on, so a cancel cannot say that nothing was sent.
+		if (request.op !== 'get') markSent()
 		try {
 			return await abortable('edit_text', monitor.monitor.editText(request))
 		} catch (error) {
 			if (error instanceof CallAbortedError) throw error
-			return undefined
+			if (request.op === 'get') return undefined
+			return { found: true, reason: 'lost', done: false, len: 0, text: '', seen: '' }
 		}
 	}
 
@@ -400,11 +405,13 @@ export class ForegroundLadder {
 	async selectItem(request: SelectItemRequest): Promise<SelectItemResult | undefined> {
 		const monitor = await this.ensureMonitor()
 		if (!monitor.ok || !monitor.monitor.selectItem) return undefined
+		markSent()
 		try {
 			return await abortable('select_item', monitor.monitor.selectItem(request))
 		} catch (error) {
 			if (error instanceof CallAbortedError) throw error
-			return undefined
+			// Asked and not answered: the row may be selected.
+			return { found: true, reason: 'lost', selected: false }
 		}
 	}
 
@@ -415,11 +422,13 @@ export class ForegroundLadder {
 	async menuCommand(request: MenuCommandRequest): Promise<MenuCommandResult | undefined> {
 		const monitor = await this.ensureMonitor()
 		if (!monitor.ok || !monitor.monitor.menuCommand) return undefined
+		markSent()
 		try {
 			return await abortable('menu_command', monitor.monitor.menuCommand(request))
 		} catch (error) {
 			if (error instanceof CallAbortedError) throw error
-			return undefined
+			// The command may have reached the window: pressing its keys as well could run it twice.
+			return { found: true, reason: 'lost' }
 		}
 	}
 

@@ -178,10 +178,17 @@ export async function describeSpeedTiers(
 	provider: string,
 	model: string,
 	advertised?: readonly FastTier[],
+	otherHost?: string | null,
 ): Promise<readonly { tier: FastTier; cost: string }[]> {
 	const tiers: readonly FastTier[] = ['fast', 'ultrafast']
 	const verdicts = await Promise.all(
-		tiers.map((tier) => fastModeVerdict(provider, model, { tier, advertised })),
+		tiers.map((tier) =>
+			fastModeVerdict(provider, model, {
+				tier,
+				advertised,
+				...(otherHost !== undefined ? { otherHost } : {}),
+			}),
+		),
 	)
 	return verdicts.flatMap((verdict) => {
 		if (!verdict.ok) return []
@@ -211,6 +218,11 @@ export interface FastSessionView {
 	readonly providerId?: string
 	readonly modelSummary: string | null
 	readonly speedTiersFor?: (model: string) => readonly FastTier[] | undefined
+	/**
+	 * For a session on a named account: the host it sends to when that is not the vendor's own,
+	 * `null` when it is. Absent for the usual sign-in.
+	 */
+	readonly otherHost?: string | null
 	readonly reasoningSettled?: Promise<unknown>
 	/** Ask the model lists about `model` again; resolves once they have answered or failed. */
 	readonly readModelFacts?: (model: string) => Promise<void>
@@ -227,16 +239,18 @@ export async function fastModeOptionsFor(
 ): Promise<{
 	readonly tier: FastTier
 	readonly advertised?: readonly FastTier[]
+	readonly otherHost?: string | null
 }> {
 	const model = session.modelSummary
 	const { providerId } = session
+	const host = sessionHost(session)
 	if ((providerId !== 'codex' && providerId !== 'openai') || !model || !session.speedTiersFor) {
-		return { tier }
+		return { tier, ...host }
 	}
 	let advertised = session.speedTiersFor(model)
 	if (advertised === undefined) {
 		// The built-in table decides for a model this build knows: only an unknown answer is waited for.
-		const verdict = await fastModeVerdict(providerId, model, { tier })
+		const verdict = await fastModeVerdict(providerId, model, { tier, ...host })
 		if (!verdict.ok && verdict.unknown) {
 			await session.reasoningSettled
 			advertised = session.speedTiersFor(model)
@@ -246,7 +260,12 @@ export async function fastModeOptionsFor(
 			}
 		}
 	}
-	return { tier, ...(advertised !== undefined ? { advertised } : {}) }
+	return { tier, ...host, ...(advertised !== undefined ? { advertised } : {}) }
+}
+
+/** The host a session on a named account sends to; the environment answers for any other. */
+function sessionHost(session: FastSessionView): { readonly otherHost?: string | null } {
+	return session.otherHost === undefined ? {} : { otherHost: session.otherHost }
 }
 
 /**
@@ -268,6 +287,7 @@ export async function speedViewFor(session: FastSessionView): Promise<{
 	for (const tier of ['fast', 'ultrafast'] as const) {
 		const verdict = await fastModeVerdict(session.providerId, model, {
 			tier,
+			...sessionHost(session),
 			...(advertised !== undefined ? { advertised } : {}),
 		})
 		if (verdict.ok) tiers.push(tier)

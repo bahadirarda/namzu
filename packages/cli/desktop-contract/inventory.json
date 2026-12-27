@@ -100,6 +100,7 @@
       "namzu/conversations/unarchive"
     ],
     "archiveManagement": ["namzu/conversations/delete"],
+    "archivedOnlyDelete": ["namzu/conversations/delete_archived"],
     "attachmentImage": ["namzu/conversations/attachment"],
     "terminals": [
       "namzu/terminal/status",

@@ -421,36 +421,6 @@ async function* reviewToolBatch(
 		}
 	}
 
-	/** Tells the repeated-call guard what each call that ran came to. */
-	const noteOutcomes = (
-		observations: Awaited<ReturnType<typeof ctx.toolExecutor.executeBatch>>['observations'],
-	): void => {
-		const tracker = ctx.repeatCalls
-		if (!tracker) return
-		for (const observation of observations) {
-			if (observation.settled) continue
-			if (
-				observation.result.success &&
-				// A program changed only what its calls did, and each was counted.
-				!ctx.toolExecutor.ranAsProgram?.(observation.toolUseId, observation.toolName) &&
-				!isTrustedReadOnly(
-					ctx.tools.get(observation.toolName),
-					observation.input,
-					ctx.toolExecutor.toolSource(observation.toolName),
-				)
-			)
-				tracker.stateMayHaveChanged()
-			tracker.recordOutcome(observation.toolName, observation.input, {
-				failed: !observation.result.success,
-				result: {
-					output: observation.result.output,
-					error: observation.result.error,
-					content: observation.result.content,
-				},
-			})
-		}
-	}
-
 	/** Executes the batch, answering every call, and appends the results. */
 	const settleBatch = async (
 		denials?: ToolCallDenials,
@@ -481,14 +451,14 @@ async function* reviewToolBatch(
 		// tool runs in settles the rest once. The repeated-call guard cannot wait
 		// for that: the program's next call is checked against this one.
 		if (ctx.nested) {
-			noteOutcomes(batch.observations)
+			noteOutcomes(ctx, batch.observations)
 			return
 		}
 		await announceBatch(batch.results)
 		// Registry receipts are ordered by actual completion, include nested
 		// dispatches, and exclude denials/recovered results. A successful possible
 		// mutation permits another experiment; unrelated reads cannot do so.
-		noteOutcomes(batch.observations)
+		noteOutcomes(ctx, batch.observations)
 		// Recorded AFTER execution, with the real result: the notice advises
 		// on the call that already ran, and the failure count is what the
 		// refusal above reads on the NEXT identical call.
@@ -649,9 +619,12 @@ async function* reviewToolBatch(
 		return finish('executed')
 	}
 
+	/** A call that ran while the reply streamed is answered with what it came to. */
+	const ran = (id: string): boolean => ctx.toolExecutor.startedBeforeReply?.(id) === true
+
 	/** Every call denied for the same reason (human rejection, gate stop). */
 	const denyAll = (reason: string): ToolCallDenials =>
-		new Map(toolCalls.map((tc) => [tc.id, reason]))
+		new Map(toolCalls.filter((tc) => !ran(tc.id)).map((tc) => [tc.id, reason]))
 
 	/**
 	 * A crossing that was asked about and refused, on the record as a
@@ -994,6 +967,7 @@ async function* reviewToolBatch(
 	if (ctx.pluginManager) {
 		const questions = toolCallSummaries.filter(
 			(tc) =>
+				!ran(tc.id) &&
 				!gateDenied.has(tc.id) &&
 				tc.authorization?.decision !== 'deny' &&
 				tc.authorization?.decision !== 'allow' &&
@@ -1193,6 +1167,14 @@ async function* reviewToolBatch(
 		}
 	}
 
+	// What started while the reply streamed is let finish first: a turn that
+	// waits for an answer, and may be paused over it, has its results on record.
+	const early = toolCalls.filter((tc) => ran(tc.id)).map((tc) => tc.id)
+	const actedEarly = ctx.toolExecutor.unansweredStarts?.() !== undefined
+	if (early.length > 0) {
+		yield* yieldingPendingWhile(ctx, ctx.toolExecutor.settleStarts())
+	}
+
 	// Opt-in: ask about one call at a time while the batch runs. Everything
 	// above has already run on the batch as a whole, because those checks are
 	// about the calls and not about who answers.
@@ -1202,7 +1184,7 @@ async function* reviewToolBatch(
 			ctx,
 			iteration: iterationNum,
 			toolCalls,
-			summaries: () => toolCallSummaries,
+			summaries: () => toolCallSummaries.filter((tc) => !ran(tc.id)),
 			gateDenied,
 			reviewAllowed,
 			unreviewedIds: new Set(
@@ -1241,6 +1223,14 @@ async function* reviewToolBatch(
 		}
 	}
 
+	// Nobody is asked about a call that has already run.
+	const unrun = toolCallSummaries.filter((tc) => !ran(tc.id))
+	if (unrun.length === 0) {
+		yield* settle()
+		yield* ctx.drainPending()
+		return finish('executed')
+	}
+
 	const reviewCheckpoint = yield* yieldingPendingWhile(
 		ctx,
 		ctx.checkpointMgr.create(ctx.recorder, iterationNum),
@@ -1249,7 +1239,7 @@ async function* reviewToolBatch(
 	await ctx.emitEvent({
 		type: 'tool_review_requested',
 		turnId: ctx.recorder.turnId,
-		toolCalls: toolCallSummaries,
+		toolCalls: unrun,
 		iteration: iterationNum,
 	})
 	yield* ctx.drainPending()
@@ -1265,7 +1255,15 @@ async function* reviewToolBatch(
 				sessionId: ctx.recorder.sessionId,
 				turnId: ctx.recorder.turnId,
 				checkpointId: reviewCheckpoint.id,
-				toolCalls: toolCallSummaries,
+				toolCalls: unrun,
+				// What the question leaves out, so a resume matches it to the same calls.
+				...(early.length > 0
+					? {
+							ran: toolCalls
+								.filter((tc) => !unrun.some((shown) => shown.id === tc.id))
+								.map((tc) => tc.id),
+						}
+					: {}),
 			},
 			undefined,
 			leave.signal,
@@ -1300,7 +1298,9 @@ async function* reviewToolBatch(
 				ctx.recorder.markCancelled()
 				return finish('stop')
 			}
-			return finish('rejected')
+			// A step in which something ran is not a rejected step: what ran may
+			// be what a stop condition waits for.
+			return finish(actedEarly ? 'executed' : 'rejected')
 		}
 
 		case 'modify_tools': {
@@ -1530,6 +1530,39 @@ const NESTED_CALL_CANNOT_WAIT =
 
 const NESTED_CALL_CALLER_STOPPED =
 	'The tool that made this call stopped before it was answered, so it was not run.'
+
+/** Tells the repeated-call guard what each call that ran came to. */
+export function noteOutcomes(
+	ctx: IterationContext,
+	observations: Awaited<
+		ReturnType<IterationContext['toolExecutor']['executeBatch']>
+	>['observations'],
+): void {
+	const tracker = ctx.repeatCalls
+	if (!tracker) return
+	for (const observation of observations) {
+		if (observation.settled) continue
+		if (
+			observation.result.success &&
+			// A program changed only what its calls did, and each was counted.
+			!ctx.toolExecutor.ranAsProgram?.(observation.toolUseId, observation.toolName) &&
+			!isTrustedReadOnly(
+				ctx.tools.get(observation.toolName),
+				observation.input,
+				ctx.toolExecutor.toolSource(observation.toolName),
+			)
+		)
+			tracker.stateMayHaveChanged()
+		tracker.recordOutcome(observation.toolName, observation.input, {
+			failed: !observation.result.success,
+			result: {
+				output: observation.result.output,
+				error: observation.result.error,
+				content: observation.result.content,
+			},
+		})
+	}
+}
 
 /**
  * The turn's review, for a call a tool makes (`ToolDispatchOptions.review`):

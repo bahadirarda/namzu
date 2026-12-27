@@ -1296,7 +1296,7 @@ it('groups bar controls under a visible heading and keeps access and voice notic
 	expect(html).toContain('id="setting-screen-task-full-access"')
 	expect(html).not.toContain('aria-label="About Full access"')
 	expect(html).toContain(
-		'<p>Skip action prompts in the bar; screenshots may go to your provider, and a change ends the session.</p>',
+		'<p>Skip action prompts in the bar, but still ask before sending, deleting or paying; screenshots may go to your provider, and a change ends the session.</p>',
 	)
 	expect(html).toContain('id="setting-screen-task-continuous-voice"')
 	expect(html).toContain(

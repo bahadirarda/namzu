@@ -124,7 +124,9 @@ function turn(extra: Partial<ToolContext> = {}): ToolContext {
 function lastCall() {
 	const call = startSpawn.mock.calls.at(-1) as [string, string[], Record<string, unknown>]
 	const script = decodePowerShellArgs(call[1])
-	const cwdFile = /WriteAllText\('((?:[^']|'')*)'/u.exec(script)?.[1]?.replace(/''/gu, "'")
+	const cwdFile = /WriteAllText\('((?:[^']|'')*)', \(Get-Location\)/u
+		.exec(script)?.[1]
+		?.replace(/''/gu, "'")
 	return { file: call[0], args: call[1], options: call[2], script, cwdFile }
 }
 

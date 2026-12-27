@@ -5,9 +5,12 @@ export async function describeComputerCall(
 	tool: Pick<ComputerUseTool, 'appsOf' | 'consequence' | 'looksBeyondWindows'>,
 	input: unknown,
 ) {
-	const apps = await tool.appsOf(input)
+	// What the call does is told from the call itself, also when the applications cannot be read.
+	const apps = await tool.appsOf(input).catch((): string[] => [])
 	const app = apps[0]
-	const consequence = tool.consequence(input)
+	const said = tool.consequence(input)
+	// Kept to what a card carries: one too long to carry would be read as no consequence at all.
+	const consequence = said && said.length > 300 ? `${said.slice(0, 299)}…` : said
 	// Every step says which window it works on, so the application is not a guess from whatever
 	// is in front: not a list of windows, not a picture of the whole display.
 	const shape = input as { type?: unknown; actions?: unknown } | null

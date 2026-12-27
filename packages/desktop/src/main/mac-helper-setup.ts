@@ -1,5 +1,6 @@
 import { lstatSync } from 'node:fs'
 import { basename, isAbsolute } from 'node:path'
+import { macAccessibilityName } from '@namzu/computer-use'
 import type { NativeImage } from 'electron'
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
 import type { MacHelperStatus } from '../shared/protocol.js'
@@ -48,7 +49,13 @@ export class MacHelperSetup {
 					? this.prepared.icon
 					: await this.host.icon(bundle).catch(() => undefined)
 			this.prepared = { file: bundle, id, icon }
-			return { status: 'ready', accessibility, screenCapture }
+			const name = macAccessibilityName(process.getSystemVersion?.() ?? '')
+			return {
+				status: 'ready',
+				accessibility,
+				screenCapture,
+				...(name === 'Accessibility' ? {} : { accessibilityName: name }),
+			}
 		} catch (error) {
 			this.prepared = undefined
 			const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined

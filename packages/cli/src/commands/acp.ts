@@ -40,7 +40,6 @@ import {
 	genericLabel,
 	isEntityId,
 	isTurnInProgressError,
-	mustAskPerson,
 	newPasteNonce,
 	openSessionIndex,
 	resolveWorkflowLimits,
@@ -177,7 +176,10 @@ import { pluginIdentity } from '../integrations/plugins/settings.js'
 import { canSelectModel } from '../integrations/providers/access.js'
 import {
 	AccountUnavailableError,
+	accountOnlyProviders,
+	accountUsable,
 	detectedForAccount,
+	savedAccountHost,
 	signInName,
 } from '../integrations/providers/account-detected.js'
 import {
@@ -194,6 +196,7 @@ import {
 import { automaticKind, discoverProviders } from '../integrations/providers/discover.js'
 import { ownerSignInFileIsBlank } from '../integrations/providers/harness-credentials.js'
 import type { DetectedProvider, Preferences } from '../integrations/providers/index.js'
+import { PROVIDER_REGISTRY } from '../integrations/providers/registry.js'
 import { isOfferableModel } from '../integrations/providers/zen-catalogue.js'
 import { discoverContextLists, gatherContext } from '../integrations/sessions/context-gather.js'
 import { generatePromptSuggestion } from '../integrations/sessions/prompt-suggestion.js'
@@ -250,7 +253,7 @@ import {
 	withBrowserSiteRules,
 } from '../permissions/browser-sites.js'
 import { canonicalProjectPath } from '../permissions/canonical-project.js'
-import { unaskedUnderFullAccess } from '../permissions/full-access.js'
+import { markedToAsk, unaskedUnderFullAccess } from '../permissions/full-access.js'
 import { decideHeadlessTrust } from '../permissions/headless-trust.js'
 import { launchRefusal } from '../permissions/launch.js'
 import type { PermissionMode } from '../permissions/mode.js'
@@ -653,6 +656,7 @@ type AcpLiveSession = Pick<
 	// Absent on a session that keeps no history of its own to summarise.
 	Partial<Pick<AgentSession, 'compact'>> & {
 		readonly speedTiersFor?: AgentSession['speedTiersFor']
+		readonly otherHost?: AgentSession['otherHost']
 		readonly readModelFacts?: AgentSession['readModelFacts']
 		readonly reasoningSettled?: AgentSession['reasoningSettled']
 		readonly reasoningEffortUnknown?: AgentSession['reasoningEffortUnknown']
@@ -864,7 +868,7 @@ interface AcpRuntimeRecord {
 		settings: ReturnType<typeof validateComposerSendSettings>
 		computer?: { generation: number; environmentId: string }
 		/** What the host set for this reply beyond the composer's settings; a retry keeps it. */
-		asSent?: Pick<SendOptions, 'onlyTools' | 'smallModel' | 'typedInput'>
+		asSent?: Pick<SendOptions, 'onlyTools' | 'computerOnDemand' | 'smallModel' | 'typedInput'>
 		/** Where Auto sent this reply, for a retry after the engine was restarted. */
 		routed?: { provider: string; model: string }
 	}
@@ -1075,7 +1079,7 @@ export interface CliAcpRuntime {
 		cwd: string,
 	): Promise<
 		/** A click that went out names the window it went to and that window's process, when known. */
-		| { status: 'sent'; hwnd?: number; pid?: number; lost?: string }
+		| { status: 'sent'; hwnd?: number; pid?: number; lost?: string; about?: object }
 		| { status: 'refused'; cause: string; check?: string }
 		| { status: 'uncertain'; cause?: string }
 	>
@@ -1093,7 +1097,8 @@ export interface CliAcpRuntime {
 	computerLiveEnd?(sessionId: string, screenId: string): Promise<void>
 	/**
 	 * The person answered a card of this computer session by hand. It takes effect at once, so that an
-	 * answer read after this call finds it done. Nothing for a session in Full access, which never asks.
+	 * answer read after this call finds it done. A session in Full access draws one only before a step
+	 * that sends, deletes or pays.
 	 */
 	computerAnswered?(sessionId: string): void
 	/**
@@ -1540,11 +1545,13 @@ class LivePromptInbox {
 			inputId: input.inputId,
 		}
 	}
-	drain = (): Message[] => {
+	/** What the reply takes in now; `taken` is given the ids of those messages. */
+	drain = (taken?: string[]): Message[] => {
 		if (!this.available) return []
 		const messages: Message[] = []
-		for (const entry of this.entries.values()) {
+		for (const [id, entry] of this.entries) {
 			if (entry.status !== 'pending') continue
+			taken?.push(id)
 			const message = createUserMessage(entry.prompt)
 			// Framed as a sent message's pasted text is, each range with its own nonce.
 			messages.push(
@@ -2282,8 +2289,40 @@ export function createCliAcpRuntime(
 		saved: Preferences,
 	): string | undefined => {
 		const id = saved.providers[0]?.id
-		return id !== undefined && probe.detected.length > 0 && !hasProvider(probe, id) ? id : undefined
+		return id !== undefined &&
+			probe.detected.length > 0 &&
+			!hasProvider(probe, id) &&
+			// An account needs no usual sign-in: the conversation stays on it.
+			!accountUsable(accountPin(saved, id).account)
+			? id
+			: undefined
 	}
+	/**
+	 * The account `provider` is asked with: the one the conversation names, and where discovery has
+	 * no usual sign-in for it, the one the saved choice names.
+	 */
+	const pinFor = (
+		probe: Awaited<ReturnType<typeof probeAgentSession>>,
+		preferences: Preferences | null | undefined,
+		provider: string,
+	) => {
+		const named = accountPin(preferences, provider)
+		return named.account || hasProvider(probe, provider)
+			? named
+			: accountPin(probe.preferences, provider)
+	}
+	/** What discovery has for `provider`, or the account that serves it where there is no usual sign-in. */
+	const providerEntry = async (
+		probe: Awaited<ReturnType<typeof probeAgentSession>>,
+		preferences: Preferences | null | undefined,
+		provider: string,
+	): Promise<DetectedProvider | undefined> =>
+		probe.detected.find(({ entry }) => entry.id === provider) ??
+		(
+			await accountOnlyProviders(probe.detected, [pinFor(probe, preferences, provider).account], {
+				signal: catalogueController.signal,
+			})
+		)[0]
 	// A provider missing from a finished discovery is not taken as the answer at once: a
 	// credential file read at a bad moment (locked by another process, caught mid-rename) looks
 	// exactly like a sign-in that is not there. The discovery is made again, a bounded number of
@@ -2340,7 +2379,9 @@ export function createCliAcpRuntime(
 		)
 	const probeFor = async (provider: string) => {
 		let probe = await sharedProbe()
+		// A saved account needs no usual sign-in, so none is looked for again.
 		if (hasProvider(probe, provider)) return probe
+		if (accountUsable(accountPin(probe.preferences, provider).account)) return probe
 		const last = probeRechecked.get(provider)
 		if (last !== undefined && Date.now() - last < PROBE_RECHECK_COOLDOWN_MS) return probe
 		for (const wait of deps.probeRetryDelaysMs ?? [250, 750]) {
@@ -2897,11 +2938,7 @@ export function createCliAcpRuntime(
 												config: liveConfig,
 												model: () => ({
 													provider: primary.id,
-													model:
-														primary.model ??
-														probe.detected.find(({ entry }) => entry.id === primary.id)?.entry
-															.defaultModel ??
-														undefined,
+													model: primary.model ?? PROVIDER_REGISTRY[primary.id]?.defaultModel,
 												}),
 												sessions: () => conversationState,
 											})
@@ -3210,9 +3247,11 @@ export function createCliAcpRuntime(
 					...(hypermodeRefusal(projectCtx.config) ? { workflowsOff: true as const } : {}),
 					workflowLimits: resolveWorkflowLimits(projectCtx.config.workflow),
 					staleResults: new IdleCompactor(staleResultsDeps(sessionId)),
+					// The registry's default, so a conversation on an account alone still names its model.
 					model:
 						primary.model ??
 						probe.detected.find(({ entry }) => entry.id === primary.id)?.entry.defaultModel ??
+						PROVIDER_REGISTRY[primary.id]?.defaultModel ??
 						'',
 					...(keptRetry ? { retrySettings: keptRetry } : {}),
 					conversations: conversationState,
@@ -3745,7 +3784,7 @@ export function createCliAcpRuntime(
 					(call) =>
 						(call.name !== 'computer_use' && call.name !== 'computer_task') ||
 						call.authorization?.personOnly !== undefined ||
-						mustAskPerson(call, 'bypass'),
+						markedToAsk(call),
 				)
 			)
 				return {
@@ -3848,6 +3887,9 @@ export function createCliAcpRuntime(
 					providerId: record.provider,
 					modelSummary: record.model,
 					speedTiersFor: record.session.speedTiersFor,
+					...(record.session.otherHost !== undefined
+						? { otherHost: record.session.otherHost }
+						: {}),
 					reasoningSettled: record.session.reasoningSettled,
 					readModelFacts: record.session.readModelFacts,
 				},
@@ -3888,7 +3930,18 @@ export function createCliAcpRuntime(
 	const liveInputOptionsOf = (sessionId: string, inbox: LivePromptInbox) => ({
 		inboundMessages: () => {
 			assertLiveOwner(sessionId, inbox)
-			return inbox.drain()
+			const taken: string[] = []
+			const messages = inbox.drain(taken)
+			// Said as the model is about to be asked with them: the app's waiting rows leave then,
+			// not when the answer's first words come.
+			if (taken.length)
+				runtimeOptions.announce?.(TURN_NOTICE_NOTIFICATION, {
+					sessionId,
+					kind: 'input-delivered',
+					scopeId: inbox.scopeId,
+					inputIds: taken,
+				})
+			return messages
 		},
 		waitForInbound: inbox.wait,
 		// A message written while a question is open closes the question, as the person writing
@@ -4424,11 +4477,15 @@ export function createCliAcpRuntime(
 				// A live point carries its own validated request. The words of a label decide nothing.
 				// In a live voice session the voice model has already decided that the request is a task
 				// for this screen, so the engine does not look for a verb it knows in it.
+				// What a typed request means is the model's to decide, in any language: every request a
+				// person sends in a computer session is offered the computer, to look and to act. The
+				// words only say whether the helper is readied at once.
+				const liveScreen = liveScreens.has(sessionId)
 				let panelScope: readonly string[] | undefined = !standalone
 					? undefined
-					: livePoint || liveScreens.has(sessionId)
+					: livePoint || liveScreen || panelTools(prompt).length > 0
 						? ['computer_use', 'computer_task']
-						: panelTools(prompt)
+						: []
 				if (
 					panelScope?.length === 0 &&
 					!livePoint &&
@@ -4442,9 +4499,15 @@ export function createCliAcpRuntime(
 						throw new Error('The computer session ended.')
 					panelScope = ['computer_use', 'computer_task']
 				}
+				// A turn that only reports background work carries no request of the person's.
+				const computerOnDemand = panelScope?.length === 0 && woken === undefined
+				if (computerOnDemand) panelScope = ['computer_use', 'computer_task']
 				// What this host sets for the reply itself, kept for a retry of it.
 				const asSent = {
 					...(panelScope ? { onlyTools: panelScope } : {}),
+					...(computerOnDemand ? { computerOnDemand: true as const } : {}),
+					// While the live screen is shared, words come from its voice model, not the keyboard.
+					...(standalone && liveScreen && !repeatFailed ? { voiceCommand: true as const } : {}),
 					// The words the person sent: a target such as +500k is read from these only, never
 					// from what they pasted or quoted.
 					typedInput:
@@ -5369,7 +5432,7 @@ export function createCliAcpRuntime(
 			if (liveScreens.get(sessionId)?.id === screenId) clearLiveScreen(sessionId)
 		},
 		computerAnswered(sessionId) {
-			if (closed || computerSessions.get(sessionId) !== 'open') return
+			if (closed || !['open', 'full'].includes(computerSessions.get(sessionId) ?? '')) return
 			records.get(sessionId)?.session.noteComputerAnswer?.()
 		},
 		async computerLiveEscapes(sessionId, screenId, onPerson, renew) {
@@ -5945,9 +6008,10 @@ export function createCliAcpRuntime(
 			if (typeof model !== 'string' || !model.trim() || model.length > 400)
 				throw new Error('Invalid model.')
 			const probe = await probeFor(provider)
-			const detected = probe.detected.find(({ entry }) => entry.id === provider)
-			if (!detected) throw providerMissing(provider)
 			const preferences = await preferencesFor(sessionId, probe)
+			const detected = await providerEntry(probe, preferences, provider)
+			if (!detected) throw providerMissing(provider)
+			const pin = pinFor(probe, preferences, detected.entry.id)
 			const record = sessionId ? records.get(sessionId) : undefined
 			const workflowsOff = hypermodeRefusal(
 				record
@@ -5974,16 +6038,18 @@ export function createCliAcpRuntime(
 			let advertised = live?.session.speedTiersFor?.(model)
 			// Where no table says, a model list does: the subscription's own, or the vendor's
 			// catalogue for a model newer than this build.
-			const stated = advertised === undefined ? await fastModeVerdict(provider, model) : undefined
+			// A named account is asked at its own address, whatever the environment names.
+			const otherHost = live ? live.session.otherHost : savedAccountHost(pin.account)
+			const stated =
+				advertised === undefined
+					? await fastModeVerdict(provider, model, otherHost !== undefined ? { otherHost } : {})
+					: undefined
 			if (stated && !stated.ok && stated.unknown) {
-				const { listing } = await listModelsAs(
-					detected,
-					accountPin(preferences, detected.entry.id).account,
-				)
+				const { listing } = await listModelsAs(detected, pin.account)
 				if (listing.kind === 'ok')
 					advertised = listing.models.find(({ id }) => id === model)?.speedTiers
 			}
-			const speedTiers = await describeSpeedTiers(provider, model, advertised)
+			const speedTiers = await describeSpeedTiers(provider, model, advertised, otherHost)
 			// No table and no list has said: not the same as none, so the client asks again.
 			const speedUnknown =
 				advertised === undefined && stated && !stated.ok && stated.unknown
@@ -6016,7 +6082,7 @@ export function createCliAcpRuntime(
 						{
 							id: detected.entry.id,
 							model,
-							...accountPin(preferences, detected.entry.id),
+							...pin,
 						},
 						...(preferences?.providers.slice(1).filter((item) => item.id !== provider) ?? []),
 					],
@@ -6338,10 +6404,19 @@ export function createCliAcpRuntime(
 			return {
 				...(auto ? { auto } : {}),
 				...(runSignedOut ? { runSignedOut } : {}),
-				available: probe.detected.map((found) => {
+				available: [
+					...probe.detected,
+					...(await accountOnlyProviders(
+						probe.detected,
+						[...(opened?.providers ?? []), ...(probe.preferences?.providers ?? [])].map(
+							(member) => member.account,
+						),
+						{ signal: catalogueController.signal },
+					)),
+				].map((found) => {
 					// Which sign-in this conversation asks the provider with: a model list kept by the
 					// client is that account's, never another's.
-					const identity = signInName(found, accountPin(opened, found.entry.id).account)
+					const identity = signInName(found, pinFor(probe, opened, found.entry.id).account)
 					return {
 						id: found.entry.id,
 						label: found.entry.label,
@@ -6366,12 +6441,12 @@ export function createCliAcpRuntime(
 				throw new Error('Invalid conversation id.')
 			const probe = await probeFor(provider)
 			if (closed) throw new Error('The connection is closed.')
-			const detected = probe.detected.find(({ entry }) => entry.id === provider)
-			if (!detected) throw providerMissing(provider)
 			const preferences = await preferencesFor(sessionId, probe)
+			const detected = await providerEntry(probe, preferences, provider)
+			if (!detected) throw providerMissing(provider)
 			// The account this conversation is pinned to lists its own models; the usual sign-in is
 			// never asked in its place.
-			const { account } = accountPin(preferences, detected.entry.id)
+			const { account } = pinFor(probe, preferences, detected.entry.id)
 			const key = JSON.stringify([provider, account ?? null])
 			let request = catalogueRequests.get(key)
 			if (!request) {
@@ -6402,7 +6477,11 @@ export function createCliAcpRuntime(
 			try {
 				const probe = await probeFor(provider)
 				if (closed) throw new Error('The connection is closed.')
-				const detected = probe.detected.find(({ entry }) => entry.id === provider)
+				const detected = await providerEntry(
+					probe,
+					await preferencesFor(sessionId, probe),
+					provider,
+				)
 				if (!detected) throw providerMissing(provider)
 				const selectedModel = model ?? detected.entry.defaultModel
 				if (detected.customEndpoint && !detected.customEndpoint.models.includes(selectedModel))
@@ -6451,7 +6530,7 @@ export function createCliAcpRuntime(
 						{
 							id: detected.entry.id,
 							...(model ? { model } : {}),
-							...accountPin(preferences, detected.entry.id),
+							...pinFor(probe, preferences, detected.entry.id),
 						},
 						...(preferences?.providers.slice(1).filter((item) => item.id !== detected.entry.id) ??
 							[]),
@@ -7300,6 +7379,15 @@ function liveInputOf(value: unknown):
 					exclude: number[]
 			  }
 			| {
+					/** Only asks what is there, for a question to the person. */
+					kind: 'describe'
+					x?: number
+					y?: number
+					modifiers: []
+					expiresAt: number
+					exclude: number[]
+			  }
+			| {
 					kind: 'release'
 					lease: number
 					/** Asked for as such: a dragged button comes up where it is. */
@@ -7416,6 +7504,19 @@ function liveInputOf(value: unknown):
 					kind,
 					lease: input.lease,
 					...(drop ? { drop: true as const } : {}),
+					modifiers: [],
+					expiresAt,
+					exclude: exclude as number[],
+				}
+			: undefined
+	}
+	if (kind === 'describe') {
+		const { x, y } = input
+		const at = keys === 'exclude,expiresAt,kind,modifiers,x,y' && point(x, y)
+		return !modifiers.length && (at || keys === 'exclude,expiresAt,kind,modifiers')
+			? {
+					kind,
+					...(at ? { x: x as number, y: y as number } : {}),
 					modifiers: [],
 					expiresAt,
 					exclude: exclude as number[],

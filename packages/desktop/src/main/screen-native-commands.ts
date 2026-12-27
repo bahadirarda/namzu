@@ -20,17 +20,34 @@ export type NativeCommand =
 			readonly label: string
 			/** Added by the character itself, as shift for a capital letter. */
 			readonly modifiers: readonly NativeModifier[]
+			/** The voice model judged that this key would send, delete or pay: the person is asked first. */
+			readonly confirm?: true
 	  }
 	/** Types text where the keyboard is. A line break is the Return key. */
 	| { readonly type: 'type'; readonly text: string }
 	/** Puts a key down until `release`: a modifier, or any other key but Escape. */
 	| { readonly type: 'hold'; readonly modifier: NativeModifier; readonly label: string }
-	| { readonly type: 'hold'; readonly key: string; readonly label: string }
+	| {
+			readonly type: 'hold'
+			readonly key: string
+			readonly label: string
+			/** As for a key press: asked first. */
+			readonly confirm?: true
+			/** Set by the host: the keys that were held when the person was asked. */
+			readonly modifiers?: readonly NativeModifier[]
+	  }
 	| { readonly type: 'release' }
 	| { readonly type: 'scroll'; readonly dy: number; readonly dx: number }
 	/** A click where the last absolute move put the pointer. Repeated at the
 	 * same place it becomes a double or triple click, as the helper counts it. */
-	| { readonly type: 'click'; readonly button: NativeButton }
+	| {
+			readonly type: 'click'
+			readonly button: NativeButton
+			/** As for a key: asked first. */
+			readonly confirm?: true
+			/** Set by the host: the keys that were held when the person was asked. */
+			readonly modifiers?: readonly NativeModifier[]
+	  }
 	/** Places the live session's own pointer; the person's cursor does not move. The events layer
 	 * reads the position. While a button is held it is dragged there. */
 	| {
@@ -43,6 +60,8 @@ export type NativeCommand =
 	| { readonly type: 'drag'; readonly button: NativeButton }
 	/** The model ends the voice session. */
 	| { readonly type: 'hangup' }
+	/** The model's work is done; the session goes on. */
+	| { readonly type: 'stop' }
 	/** Turns the drawn pointer. Nothing here turns. */
 	| { readonly type: 'angle'; readonly degrees: number }
 	| { readonly type: 'hotkey'; readonly name: NativeHotkey }
@@ -215,6 +234,23 @@ export function aimsInput(command: Record<string, unknown>): boolean {
 	})
 }
 
+/** What the model is told of a question asked of something else than one key or one click. */
+export const UNASKABLE =
+	'Only computer.press, computer.click and a held key take "confirm", which is true or false.'
+
+/** Whether input asks for the person's question in a way that would be dropped unsaid, so that it went
+ * out without one. */
+function unaskable(command: Record<string, unknown>): boolean {
+	if (command.confirm === undefined || !SENDS_WHERE_IT_IS.has(command.type as string)) return false
+	return (
+		typeof command.confirm !== 'boolean' ||
+		(command.confirm &&
+			command.type !== 'computer.press' &&
+			command.type !== 'computer.click' &&
+			command.type !== 'computer.hold')
+	)
+}
+
 /** Whether input asks for something it would not get: leaving the field out would send another key, as
  * Return without its Shift sends a message, or send it to another place. */
 function misaimed(command: Record<string, unknown>): boolean {
@@ -266,6 +302,8 @@ export function parseNativeCommand(given: unknown): NativeParse | undefined {
 		Object.entries(given).filter(([, value]) => value !== null),
 	)
 	if (misaimed(command)) return { invalid: MISAIMED }
+	if (unaskable(command)) return { invalid: UNASKABLE }
+	const confirm = command.confirm === true ? { confirm: true as const } : {}
 	const drawing = parseLiveDrawing(command)
 	if (drawing) return 'invalid' in drawing ? drawing : { type: 'draw', drawing }
 	if (command.type === 'computer.ink') {
@@ -294,17 +332,20 @@ export function parseNativeCommand(given: unknown): NativeParse | undefined {
 					key: modifierKey(key.modifier, key.label),
 					label: key.label,
 					modifiers: [],
+					...confirm,
 				}
-			return { type: 'press', ...key }
+			return { type: 'press', ...key, ...confirm }
 		}
 		case 'computer.hold': {
 			const key = keyOf(command)
 			if ('invalid' in key) return key
-			if ('modifier' in key) return { type: 'hold', ...key }
+			if ('modifier' in key)
+				// A modifier alone sends nothing: a mark on it would be dropped unsaid.
+				return command.confirm === true ? { invalid: UNASKABLE } : { type: 'hold', ...key }
 			// Escape stops the session, so it is never held.
 			return key.key === 'escape'
 				? { invalid: 'Escape cannot be held. Use press escape.' }
-				: { type: 'hold', key: key.key, label: key.label }
+				: { type: 'hold', key: key.key, label: key.label, ...confirm }
 		}
 		case 'computer.release':
 			return { type: 'release' }
@@ -327,9 +368,11 @@ export function parseNativeCommand(given: unknown): NativeParse | undefined {
 		}
 		case 'computer.hangup':
 			return { type: 'hangup' }
+		case 'computer.stop':
+			return { type: 'stop' }
 		case 'computer.click':
 			return command.button === 'left' || command.button === 'right' || command.button === 'middle'
-				? { type: 'click', button: command.button }
+				? { type: 'click', button: command.button, ...confirm }
 				: { invalid: 'A click takes one button: left, right or middle.' }
 		case 'computer.scroll': {
 			// The horizontal distance may be left out and is then zero.

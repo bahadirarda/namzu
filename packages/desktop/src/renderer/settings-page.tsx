@@ -1313,7 +1313,7 @@ export function ScreenTaskRows({
 					copy={{
 						title: 'Turn on full access for the Computer Use bar?',
 						description:
-							'The bar can use your mouse and keyboard, including sending and deleting, without asking. Screenshots may be sent to the selected model. Operating system permissions still apply. Turning full access on or off ends the current bar session.',
+							'The bar can use your mouse and keyboard without asking, except before a step that sends, deletes or pays. Screenshots may be sent to the selected model. Operating system permissions still apply. Turning full access on or off ends the current bar session.',
 						confirm: 'Turn on full access',
 						cancel: 'Cancel',
 					}}

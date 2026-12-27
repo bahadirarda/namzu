@@ -861,7 +861,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		owner: 'desktop',
 		label: 'Full access',
 		description:
-			'Skip action prompts in the bar; screenshots may go to your provider, and a change ends the session.',
+			'Skip action prompts in the bar, but still ask before sending, deleting or paying; screenshots may go to your provider, and a change ends the session.',
 		control: toggle,
 		default: true,
 		appliesWhen: 'now',

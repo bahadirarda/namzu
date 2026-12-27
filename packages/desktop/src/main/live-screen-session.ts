@@ -717,7 +717,8 @@ export class LiveScreenSession {
 		const next = this.next
 		this.next = undefined
 		// One that was never handed over did nothing, unless the person stopped it.
-		const unstarted = holding && !byPerson
+		// A later step of a route: its first ones went out.
+		const unstarted = holding && !byPerson && (!this.path || this.path.first === true)
 		if (!silent) {
 			if (unstarted) {
 				const own = command ?? this.path?.command

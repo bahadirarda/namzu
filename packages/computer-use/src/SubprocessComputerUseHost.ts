@@ -319,7 +319,7 @@ function screenSignalEnabled(options: SubprocessComputerUseHostOptions): boolean
 }
 
 /** A live input that is checked and sent. A release is neither: see `releaseLiveHolds`. */
-type LiveSend = Exclude<LiveInput, { readonly kind: 'release' }>
+type LiveSend = Exclude<LiveInput, { readonly kind: 'release' | 'describe' }>
 
 /** See `SubprocessComputerUseHost.live`. */
 interface LiveMemory {
@@ -673,6 +673,10 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		const adapter = this.requireAdapter()
 		if (action.type === 'screenshot') this.stopWindowSampling()
 		const read = action.type === 'screenshot' || action.type === 'cursor_position'
+		// A picture taken for a check of the caller's own is no look: the list of what was done
+		// says nothing of it.
+		if (read && this.checking.getStore())
+			return this.executeUntrailed(adapter, action, read, signal)
 		return this.trailed(
 			(result, failed) =>
 				this.trailRecorder?.screen(
@@ -877,6 +881,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		cancel?: AbortSignal,
 	): Promise<LiveInputOutcome> {
 		if (input.kind === 'release') return this.releaseLiveHolds(input.lease, input.drop)
+		if (input.kind === 'describe') return this.describeLive(input, signal)
 		this.liveListening = true
 		if (this.liveDragging) return { status: 'refused', cause: 'busy' }
 		// An input the person's own keys or buttons held up is refused, never sent after them: it was
@@ -889,6 +894,50 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 			return await send()
 		} finally {
 			this.liveDragging = false
+		}
+	}
+
+	/** The window a key would be sent to now, chosen as `liveInput` chooses it: the one the last click
+	 * went to where what was in front has not changed since, otherwise the one in front. Nothing of
+	 * that memory is used up. */
+	private async keyWindow(
+		helper: MacA11yHandle['host'],
+		exclude: readonly number[],
+		signal: AbortSignal,
+	): Promise<{ pid: number; window?: number } | undefined> {
+		const seen = await helper.presence(signal)
+		const front = seen.keyboard && !exclude.includes(seen.keyboard.pid) ? seen.keyboard : seen.front
+		const had = front ? String(front.windowId) : undefined
+		const clicked = this.live.clicked
+		const behind =
+			clicked &&
+			clicked.actions === seen.actionRevision &&
+			had !== clicked.windowId &&
+			(had === clicked.front || (clicked.focused !== undefined && had === clicked.focused))
+		const pid = behind ? clicked.pid : front?.pid
+		if (pid === undefined || pid <= 0) return
+		const window = Number(behind ? clicked.windowId : had)
+		return { pid, ...(Number.isSafeInteger(window) && window > 0 ? { window } : {}) }
+	}
+
+	/** Reads what a press or a key would reach, for a question. Nothing is sent, so none of the checks
+	 * of an input are asked. */
+	private async describeLive(
+		input: Extract<LiveInput, { kind: 'describe' }>,
+		signal: AbortSignal,
+	): Promise<LiveInputOutcome> {
+		const helper = this.macHelper?.host
+		if (!helper || this._capabilities.displayServer !== 'darwin' || this.switchedOff())
+			return { status: 'refused', cause: 'unavailable' }
+		try {
+			const { x, y, exclude } = input
+			const target =
+				x === undefined || y === undefined
+					? await this.keyWindow(helper, exclude, signal)
+					: { x, y, scale: (await this.getDisplayGeometry()).scaleFactor }
+			return { status: 'sent', about: await helper.liveDescribe({ ...target, exclude }, signal) }
+		} catch {
+			return { status: 'refused', cause: 'read' }
 		}
 	}
 
@@ -1672,6 +1721,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 
 	private noteWindowCapture(shot: WindowScreenshotResult, record: false | undefined): void {
 		this.trailRecorder?.noteCapture(shot.captureId, shot.window)
+		if (this.checking.getStore()) return
 		this.trailRecorder?.capture(shot.window, record === false ? undefined : shot.data)
 	}
 

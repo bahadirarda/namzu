@@ -1088,6 +1088,8 @@ export interface JobView {
 	/** When the job ended (epoch milliseconds); absent while it runs, and from an older engine. */
 	completedAt?: number
 	exitCode?: number
+	/** A non-zero code that is an answer ("No matches found"), from an engine that says so. */
+	exitNote?: string
 	/** Termination is unconfirmed; the job remains owned and running. */
 	recoveryRequired?: boolean
 	/** Safe registry diagnostic; never the process provider's raw error. */
@@ -1663,6 +1665,8 @@ export type DesktopEvent = (
 			inputId: string
 			prompt: string
 			status: 'pending' | 'delivered' | 'unknown' | 'queued'
+			/** Delivered as the model was about to be asked: it follows everything shown so far. */
+			atEnd?: true
 	  }
 	| { kind: 'connection'; project: ProjectView }
 	/**
@@ -1739,6 +1743,8 @@ export type DesktopEvent = (
 			sessionIds: string[]
 	  }
 	| { kind: 'conversation-updated'; sessionId: string; view: ConversationView }
+	/** A conversation this window saw removed is one again: its rows may be shown. */
+	| { kind: 'conversation-restored'; sessionId: string }
 	/**
 	 * The conversations with a finished turn nobody has looked at, whole each time. Main owns the
 	 * set; `sequence` grows with every change, so a window keeps only the newest answer it saw.
@@ -1929,7 +1935,13 @@ export interface ViewStateBridge {
 /* The application path and the System Settings URLs stay in the main process. */
 export type MacHelperAction = 'drag' | 'reveal' | 'accessibility' | 'screenCapture'
 export type MacHelperStatus =
-	| { status: 'ready'; accessibility: boolean; screenCapture: boolean }
+	| {
+			status: 'ready'
+			accessibility: boolean
+			screenCapture: boolean
+			/** What this Mac calls the Accessibility switch, when it is not by that name. */
+			accessibilityName?: string
+	  }
 	| { status: 'unavailable'; reason: 'compiler' | 'disabled' | 'failed' }
 
 /** What the Quick Entry box hands to a window. */

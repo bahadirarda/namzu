@@ -52,6 +52,16 @@ export type LiveModifierName = 'command' | 'control' | 'option' | 'shift' | 'fn'
 
 export type LiveInputRequest =
 	| {
+			/** Only asks what a press or a key would reach, for the question to the person. Nothing is
+			 * sent. */
+			readonly kind: 'describe'
+			/** A point of the shared screen, like a click's; absent for the window that has the keyboard. */
+			readonly x?: number
+			readonly y?: number
+			readonly modifiers: readonly []
+			readonly expiresAt: number
+	  }
+	| {
 			/** A system shortcut by name. macOS takes it, whichever window has the keyboard. */
 			readonly kind: 'hotkey'
 			readonly name: 'spotlight' | 'space_left' | 'space_right'
@@ -219,6 +229,15 @@ export type LiveInputReply =
 			readonly desktop?: true
 			/** For a release: all is up, and something was let go before, or not where asked. Why. */
 			readonly lost?: string
+			/** For `describe`: what was read of the target. */
+			readonly about?: {
+				readonly app?: string
+				readonly window?: string
+				readonly hwnd?: number
+				readonly control?: string
+				readonly dialog?: string
+				readonly button?: string
+			}
 	  }
 	| {
 			readonly status: 'refused'
@@ -289,6 +308,8 @@ export interface ScreenInput {
 	readonly sessionId: string
 	readonly eventId: string
 	readonly text: string
+	/** The person's approval of a blocked action: the service is told so by the input's id. */
+	readonly approval?: true
 }
 
 /** The IPC receiver and diagnostic sink share this closed list. No IDs or sample values. */
@@ -426,6 +447,12 @@ export interface ControlBarVoiceApi {
 	screenVoiceAsk?(text: string): Promise<ScreenInput>
 	/** Words typed for the running live work. They act as speech does. */
 	screenVoiceType?(text: string): Promise<ScreenInput>
+	/** The person's approval of the blocked action on the card: the words to send for it. */
+	screenVoiceApprove?(cardId: string): Promise<ScreenInput>
+	/** The blocked action's card was dismissed, or whether its approval was sent. */
+	screenVoiceBlocked?(cardId: string, outcome: 'dismissed' | 'sent' | 'unsent'): void
+	/** Typed words the host handed out did not leave the bar. */
+	screenVoiceUnsent?(eventId: string): void
 	/** Local loss of picture continuity can only invalidate a pending selection. */
 	screenPictureGap?(sessionId: string): void
 	/** Local microphone evidence only. Never carry a remote event or any audio. */
@@ -478,6 +505,8 @@ const PLAN_LIMIT = 'Your ChatGPT usage limit was reached.'
 export const BAR_VOICE_MESSAGES = {
 	screenAccess: 'Allow Screen & System Audio Recording in macOS Settings.',
 	accessibility: 'Turn on Accessibility for Namzu Computer Use in macOS Settings.',
+	// The same switch, as macOS 27 names it.
+	deviceControl: 'Turn on Device Control and Data Access for Namzu Computer Use in macOS Settings.',
 	screenUnavailable: 'Could not start screen sharing. Focus the control bar and try again.',
 	plan: 'Couldn’t start subscription voice. Check your connection and try again.',
 	planCodex: 'Codex CLI was not found. Install Codex CLI to use subscription voice.',

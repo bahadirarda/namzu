@@ -8,6 +8,7 @@ import {
 	actionsOf,
 	buildTree,
 	roleName,
+	statesOf,
 	windowInfo,
 } from '../adapters/linux-atspi/parse.js'
 import { type AtspiRunner, AtspiSurface, atspiAvailable } from '../adapters/linux-atspi/surface.js'
@@ -70,6 +71,12 @@ describe('reading a window from AT-SPI', () => {
 			bounds: { width: 900 },
 		})
 		expect(terminal).toMatchObject({ minimized: true, bounds: { width: 0 } })
+	})
+
+	it('marks a password field by the role the system gives it, whatever it is named', () => {
+		const field = (role: string) => ({ role, name: 'Code', states: [] }) as never
+		expect(statesOf(field('password text'))).toContain('secure')
+		expect(statesOf(field('text'))).not.toContain('secure')
 	})
 
 	it('works out what each control can be asked to do', () => {

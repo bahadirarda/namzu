@@ -1,4 +1,10 @@
-import { type ToolDefinition, type ToolResult, type Toolset, wrapUntrusted } from '@namzu/sdk'
+import {
+	type ToolDefinition,
+	type ToolResult,
+	type Toolset,
+	toolImageAt,
+	wrapUntrusted,
+} from '@namzu/sdk'
 
 /** Character budget for one server result, including its truncation notice. */
 export const MCP_OUTPUT_CHARS = 30_000
@@ -48,6 +54,36 @@ function fits(value: unknown, budget: { left: number }, seen: Set<object>, depth
 	return budget.left >= 0
 }
 
+type ContentBlock = Exclude<NonNullable<ToolResult['content']>, string>[number]
+type PictureBlock = Extract<ContentBlock, { type: 'image' }>
+
+/** As many pictures as the engine attaches to one call. */
+const MAX_PICTURES = 4
+
+/** The pictures of a result that can be shown: the image kinds and sizes the engine attaches. */
+function pictures(content: ToolResult['content']): PictureBlock[] {
+	if (typeof content === 'string' || !content) return []
+	return content
+		.flatMap((block, index) =>
+			block.type === 'image' && !block.modelOmission && toolImageAt(content, index) ? [block] : [],
+		)
+		.slice(0, MAX_PICTURES)
+}
+
+/** `data` repeats what the server sent; the bytes of a picture already kept are not needed twice. */
+function withoutPictureBytes(data: unknown, bytes: ReadonlySet<unknown>): unknown {
+	const strip = (blocks: unknown[]) =>
+		blocks.map((block) => {
+			const picture = block as { type?: unknown; data?: unknown; mimeType?: unknown } | null
+			return picture?.type === 'image' && bytes.has(picture.data)
+				? { type: 'image', mimeType: picture.mimeType }
+				: block
+		})
+	if (Array.isArray(data)) return strip(data)
+	const content = (data as { content?: unknown } | null | undefined)?.content
+	return Array.isArray(content) ? { ...(data as object), content: strip(content) } : data
+}
+
 /**
  * A result over the budget keeps its full text in `output`. The turn's tool
  * budget (this tool's `maxOutputChars`) then does what it does for any other
@@ -56,6 +92,9 @@ function fits(value: unknown, budget: { left: number }, seen: Set<object>, depth
  * after the turn's result screens, so the saved copy is what the model would
  * have been shown, never the raw server text. The text is framed as untrusted
  * here, so the file and both ends of the preview carry the framing.
+ *
+ * Pictures are not text: their bytes are not charged against the text budget, and they stay with
+ * a result whose other fields are dropped.
  */
 export function boundedMcpResult(result: ToolResult): ToolResult {
 	// The text is judged by its length, as the model counts it. The conservative
@@ -63,18 +102,28 @@ export function boundedMcpResult(result: ToolResult): ToolResult {
 	// so a result whose text is under the budget is not rewrapped or stripped
 	// because its text is long enough to look large once escaped.
 	const { output, ...secondary } = result
-	if (
-		(result.error?.length ?? 0) <= 1_000 &&
-		output.length <= mcpOutputChars() &&
-		fits(secondary, { left: mcpOutputChars() }, new Set())
-	)
-		return result
+	const textFits = (result.error?.length ?? 0) <= 1_000 && output.length <= mcpOutputChars()
+	if (textFits && fits(secondary, { left: mcpOutputChars() }, new Set())) return result
+	const kept = pictures(result.content)
+	if (textFits && kept.length > 0 && Array.isArray(result.content)) {
+		const data = withoutPictureBytes(result.data, new Set(kept.map((picture) => picture.data)))
+		const rest = {
+			...secondary,
+			...(data === undefined ? {} : { data }),
+			content: result.content.filter((block) => !kept.includes(block as PictureBlock)),
+		}
+		if (fits(rest, { left: mcpOutputChars() }, new Set()))
+			return { ...result, ...(data === undefined ? {} : { data }) }
+	}
 	const dropped =
 		result.data !== undefined ||
 		(typeof result.content === 'string'
 			? result.content.length > 0
-			: (result.content?.length ?? 0) > 0)
-	const note = 'Structured data and rich content from this result were omitted.'
+			: (result.content?.length ?? 0) > kept.length)
+	const note =
+		kept.length > 0
+			? 'Structured data and other rich content from this result were omitted.'
+			: 'Structured data and rich content from this result were omitted.'
 	// The SDK connector already framed the server's text as untrusted. Framing it
 	// a second time would nest the envelope, so a framed text is kept as it is.
 	const framed = output.startsWith('<namzu-untrusted')
@@ -90,10 +139,12 @@ export function boundedMcpResult(result: ToolResult): ToolResult {
 				output,
 			)
 	// Keep no secondary channel through which the omitted payload can reach a
-	// provider (data, content, pins, etc.). The operation's success is unchanged.
+	// provider (data, content, pins, etc.) but the pictures. The operation's
+	// success is unchanged.
 	return {
 		success: result.success,
 		output: text,
+		...(kept.length > 0 ? { content: [{ type: 'text' as const, text }, ...kept] } : {}),
 		...(result.error ? { error: boundedMcpText(result.error, 1_000) } : {}),
 		...(result.retryable !== undefined ? { retryable: result.retryable } : {}),
 	}

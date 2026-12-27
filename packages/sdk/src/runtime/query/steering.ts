@@ -153,7 +153,13 @@ export function formatJobExitNotice(
 		Partial<
 			Pick<
 				BackgroundJob,
-				'exitedAt' | 'startedAt' | 'outputFile' | 'description' | 'stoppedBecause' | 'outputNotKept'
+				| 'exitedAt'
+				| 'startedAt'
+				| 'outputFile'
+				| 'description'
+				| 'stoppedBecause'
+				| 'outputNotKept'
+				| 'exitNote'
 			>
 		>,
 	_output?: unknown,
@@ -163,7 +169,7 @@ export function formatJobExitNotice(
 			? job.stoppedBecause
 				? `was stopped: ${job.stoppedBecause}`
 				: 'was stopped'
-			: `exited with code ${job.exitCode ?? 'unknown'}${job.signal ? ` (${job.signal})` : ''}`
+			: `exited with code ${job.exitCode ?? 'unknown'}${job.signal ? ` (${job.signal})` : ''}${job.exitNote ? ` (${job.exitNote})` : ''}`
 	const kept = job.outputNotKept ? `; ${job.outputNotKept}` : ''
 	const ran =
 		job.exitedAt !== undefined && job.startedAt !== undefined
@@ -175,7 +181,13 @@ export function formatJobExitNotice(
 	return formatSystemEvent({
 		kind: 'job',
 		id: job.id,
-		status: job.status === 'killed' ? 'cancelled' : job.exitCode === 0 ? 'completed' : 'failed',
+		// A status that is an answer ("No matches found") is not a failure, here as in the foreground.
+		status:
+			job.status === 'killed'
+				? 'cancelled'
+				: job.exitCode === 0 || job.exitNote
+					? 'completed'
+					: 'failed',
 		// One short line: the description the person sees when there is one, and
 		// only otherwise the command, bounded. The whole command stays in the
 		// job's own record.

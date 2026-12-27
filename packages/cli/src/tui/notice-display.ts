@@ -30,7 +30,8 @@ function withoutNoticeFrame(text: string): string {
 
 const WORKFLOW_HEAD = /^Workflow "(.+)" \([0-9a-z]+\) (completed|failed|was stopped)/
 const USAGE = /^<usage>(.*)<\/usage>$/m
-const JOB_HEAD = /^Background job \S+ \((.*)\) (exited with code (\d+)|was stopped)/
+const JOB_HEAD =
+	/^Background job \S+ \((.*)\) (exited with code (\d+)|was stopped)(?: \((?!SIG)([^)\n]+)\))?/
 
 function usageNumber(usage: string, key: string): number | undefined {
 	const found = new RegExp(`(?:^|, )${key}: (\\d+)`).exec(usage)?.[1]
@@ -63,6 +64,7 @@ function jobLines(text: string): string[] {
 				command: job[1] as string,
 				status: job[2] === 'was stopped' ? 'killed' : 'exited',
 				...(job[3] !== undefined ? { exitCode: Number(job[3]) } : {}),
+				...(job[4] !== undefined ? { exitNote: job[4] } : {}),
 			}).text,
 		)
 	}

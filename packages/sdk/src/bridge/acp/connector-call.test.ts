@@ -22,6 +22,11 @@ describe('the arguments of a connected server’s tool', () => {
 		expect(toolInputForDisplay('bash', { command: 'ls' })).toBeUndefined()
 		expect(toolInputForDisplay('mcp__docs__read', {})).toBeUndefined()
 		expect(toolInputForDisplay('mcp__docs__read', 'text')).toBeUndefined()
+		// A skill's row opens to what it was asked, so its arguments go with it.
+		expect(toolInputForDisplay('skill', { name: 'review', args: 'src/a.ts' })).toEqual({
+			name: 'review',
+			args: 'src/a.ts',
+		})
 		expect(toolInputForDisplay('mcp__docs__read', { page: 2, all: true })).toEqual({
 			page: 2,
 			all: true,

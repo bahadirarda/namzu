@@ -264,7 +264,8 @@ public static class NzG {
   // ES_PASSWORD: a password box takes nothing by message, whatever it is named.
   if (op != "get" && (style & 0x20) != 0) { res.Reason = "password"; return res; }
   string why; string before = TextOf(pickH, out why);
-  if (before == null) { res.Reason = why; return res; }
+  // Read before anything is written: a change that stops here has not gone out.
+  if (before == null) { res.Reason = op == "get" || why == "uipi" ? why : "unread"; return res; }
   if (op == "get") { res.Len = before.Length; res.Text = before.Length > 65536 ? before.Substring(0, 65536) : before; res.Done = true; return res; }
   string send = (style & 0x4) != 0 ? Norm(text).Replace("\n", "\r\n") : text;
   IntPtr rr;
@@ -431,7 +432,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
           if ($hits.Count -eq 0) { $r = @{ found = $false; reason = 'not_found'; selected = $false } }
           elseif ($hits.Count -gt 1) { $r = @{ found = $false; reason = 'ambiguous'; selected = $false } }
           else {
-            $o = $null; $how = ''
+            $o = $null; $how = ''; $asked = $false
             if ($root.Current.ClassName -eq 'CabinetWClass') {
               # Select and clear the others (1 and 4), without focus or scrolling.
               try {
@@ -439,17 +440,24 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
                 foreach ($w in (New-Object -ComObject Shell.Application).Windows()) { if ([int64]$w.HWND -eq $t) { $win = $w } }
                 if ($null -ne $win) {
                   $items = @($win.Document.Folder.Items() | Where-Object { $_.Name -eq [string]$c.name })
-                  if ($items.Count -eq 1) { $win.Document.SelectItem($items[0], 5); $how = 'shell' }
+                  if ($items.Count -eq 1) { $asked = $true; $win.Document.SelectItem($items[0], 5); $how = 'shell' }
                 }
               } catch { $how = '' }
             }
-            if ($how -eq '' -and -not $hits[0].TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$o)) { $r = @{ found = $false; reason = 'no_pattern'; selected = $false } }
+            # A row the shell was asked to select and did not answer for may be selected: it is not selected a second way.
+            if ($asked -and $how -eq '') { $r = @{ found = $true; reason = 'lost'; selected = $false } }
+            elseif ($how -eq '' -and -not $hits[0].TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$o)) { $r = @{ found = $false; reason = 'no_pattern'; selected = $false } }
             else {
               try {
                 if ($how -eq '') { $o.Select(); $how = 'pattern' }
                 $p = $null; $now = $hits[0].TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$p) -and $p.Current.IsSelected
                 $r = @{ found = $true; reason = ''; selected = [bool]$now; how = $how }
-              } catch { $r = @{ found = $false; reason = 'refused'; selected = $false } }
+              } catch {
+                # Only a selection that says it was not carried out is a refusal. Anything else may have happened.
+                $why = $_.Exception.GetBaseException()
+                if ($how -eq '' -and ($why -is [System.Windows.Automation.ElementNotEnabledException] -or $why -is [System.InvalidOperationException])) { $r = @{ found = $false; reason = 'refused'; selected = $false } }
+                else { $r = @{ found = $true; reason = 'lost'; selected = $false } }
+              }
             }
           }
         }

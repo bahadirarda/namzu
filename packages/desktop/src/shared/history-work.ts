@@ -65,6 +65,8 @@ export interface HistoryTool {
 	callFacts?: ToolFacts
 	/** Stop ended the call while it ran; an older engine does not say. */
 	stopped?: true
+	/** What a failed search or skill load said; an older engine sends none. */
+	failureText?: string
 	/** What a connected server's tool was asked; an older engine sends none. */
 	input?: Readonly<Record<string, unknown>>
 	/** What a question call asked, when it left no record of the answers. */
@@ -453,10 +455,15 @@ export function restoreHistoryWork(
 			else viewBytes += size
 		}
 		const unsaved = !view
+		// A skill load saved before labels were kept still says what it was asked for.
+		const skill =
+			tool.name === 'skill' && record(tool.input) && typeof tool.input.name === 'string'
+				? tool.input.name
+				: undefined
 		const facts = tool.status === 'skipped' ? undefined : publicFacts(tool.facts)
 		// What a connected server's tool, or a tool that does not exist, was asked.
 		let input =
-			facts?.kind === 'failure' && facts.reason === 'unknown_tool'
+			(facts?.kind === 'failure' && facts.reason === 'unknown_tool') || tool.name === 'skill'
 				? record(tool.input)
 					? tool.input
 					: undefined
@@ -469,8 +476,9 @@ export function restoreHistoryWork(
 		if (!view)
 			view = {
 				kind: 'generic',
-				label:
-					tool.hosted && (tool.name === 'Web search' || tool.name === 'Web fetch')
+				label: skill
+					? `Read skill ${skill}`
+					: tool.hosted && (tool.name === 'Web search' || tool.name === 'Web fetch')
 						? tool.name
 						: // The saved words are past ones: only a finished call may read them.
 							((tool.status === 'completed' ? savedActionLabel(tool.name) : undefined) ??
@@ -479,17 +487,40 @@ export function restoreHistoryWork(
 				...(tool.status === 'cancelled' ? { outcome: 'cancelled' } : {}),
 			}
 		const call = tool.status === 'skipped' ? undefined : publicFacts(tool.callFacts)
-		// Saved output is kept when no result fields are: the call's fields would replace it.
-		const callView: ToolCallView | undefined =
-			call?.kind === 'command' &&
-			call.command &&
-			(facts || !(view.kind === 'terminal' && view.output.trim()))
+		// Saved output is kept when no result fields are: the call's fields would replace it. A
+		// command Stop ended keeps them beside its output, so it is headed as it was.
+		const savedOutput = view.kind === 'terminal' && Boolean(view.output.trim())
+		const refused =
+			facts?.kind === 'failure' &&
+			(facts.reason === 'blocked' || facts.reason === 'needs_administrator')
+		// A failed search or skill load: its saved words name it, and what it said is what opens.
+		let failed: { said: string; named: ToolCallView } | undefined
+		if (
+			tool.status === 'failed' &&
+			typeof tool.failureText === 'string' &&
+			tool.failureText.length <= 4_000 &&
+			tool.failureText.trim() &&
+			view.kind === 'generic' &&
+			!view.declined &&
+			(!unsaved || skill)
+		) {
+			failed = { said: tool.failureText, named: view }
+			view = { kind: 'terminal', output: failed.said }
+		}
+		const callView: ToolCallView | undefined = failed
+			? failed.named
+			: call?.kind === 'command' &&
+					call.command &&
+					(facts || !savedOutput || (tool.stopped === true && tool.status === 'failed'))
 				? {
 						kind: 'generic',
 						label: call.command.split('\n')[0] ?? '',
 						facts: call,
 					}
-				: undefined
+				: // A refused call's saved words are what it was about: its row is named from them.
+					refused && !unsaved && view.kind === 'generic'
+					? view
+					: undefined
 		const questions = publicAsked(tool.asked)
 		if (questions) asked[key] = questions
 		// A question's or a plan's row is named from its tool and its fields, not from a saved label.
@@ -513,7 +544,7 @@ export function restoreHistoryWork(
 			...(tool.stopped === true && tool.status === 'failed'
 				? { stoppedWhileRunning: true as const }
 				: {}),
-			...(facts?.kind === 'command' || (callView && !facts)
+			...(facts?.kind === 'command' || (callView && !facts && !savedOutput && !failed)
 				? { outputNotKept: true as const }
 				: {}),
 			...(Array.isArray(tool.attachments) && tool.attachments.length

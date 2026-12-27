@@ -11,6 +11,7 @@ import type {
 	LiveHotkey,
 	LiveModifier,
 	LivePersonActivity,
+	LiveTargetAbout,
 } from '../live-input.js'
 import { currentCallSignal, markSent } from '../util/call-scope.js'
 import { runCommand } from '../util/spawn.js'
@@ -35,6 +36,7 @@ import {
 	ensureMacHelper,
 	socketProcess,
 } from './macos-helper.js'
+import { macAccessibilityName } from './macos-permission-name.js'
 import { a11yDisabledByEnv } from './windows.js'
 
 /**
@@ -827,6 +829,15 @@ export class MacA11yHost extends WindowsA11yHost {
 		return taken
 	}
 
+	/** Whether the control at a point, in global points, takes a password. */
+	async passwordAt(
+		at: { readonly x: number; readonly y: number },
+		signal?: AbortSignal,
+	): Promise<boolean> {
+		const { secret } = await this.request('password_at', { x: at.x, y: at.y }, 3_000, signal)
+		return secret === true
+	}
+
 	/** Whether the person presses, types or scrolls right now. */
 	async personActing(signal?: AbortSignal): Promise<boolean> {
 		const { acting } = await this.request('live_person', {}, 3_000, signal)
@@ -1311,6 +1322,37 @@ export class MacA11yHost extends WindowsA11yHost {
 			: { typed }
 	}
 
+	/** What a press at a point, or a key where the keyboard is, would reach: for a question to the
+	 * person. Nothing is sent. A helper from before this refuses it. */
+	async liveDescribe(
+		request: {
+			readonly x?: number
+			readonly y?: number
+			readonly scale?: number
+			/** Without a point: the window a key would be sent to. */
+			readonly pid?: number
+			readonly window?: number
+			readonly exclude: readonly number[]
+		},
+		signal?: AbortSignal,
+	): Promise<LiveTargetAbout> {
+		const reply = await this.request('live_describe', { version: 1, ...request }, 2_000, signal)
+		const said = (key: 'app' | 'window' | 'control' | 'dialog' | 'button') => {
+			const value = reply[key]
+			return typeof value === 'string' && value ? { [key]: value } : {}
+		}
+		return {
+			...said('app'),
+			...said('window'),
+			...said('control'),
+			...said('dialog'),
+			...said('button'),
+			...(typeof reply.hwnd === 'number' && Number.isSafeInteger(reply.hwnd) && reply.hwnd > 0
+				? { hwnd: reply.hwnd }
+				: {}),
+		}
+	}
+
 	/**
 	 * The window that a press at a point, in physical pixels of the window list, would go to, as macOS
 	 * itself answers it: at any layer, so a menu bar item, the Dock, an open menu, a panel or a
@@ -1730,7 +1772,10 @@ export class MacA11yHost extends WindowsA11yHost {
 		}
 		try {
 			if (!accessibility)
-				throw new A11yError('accessibility_denied', 'Drafts require Accessibility access.')
+				throw new A11yError(
+					'accessibility_denied',
+					`Drafts require ${macAccessibilityName()} access.`,
+				)
 			if (!screenCapture)
 				throw new A11yError('screen_capture_denied', 'Drafts require Screen Recording access.')
 			check()
@@ -1822,7 +1867,7 @@ export class MacA11yHost extends WindowsA11yHost {
 					// The window the check verified, so that the text goes to no other.
 					hwnd,
 					pid,
-					// The app draws this editor itself. Its text needs a person's approval.
+					// The app draws this editor itself. Only Full access writes into it.
 					...(receipt.review === true ? { review: true as const } : {}),
 					...point,
 				}
@@ -2066,7 +2111,10 @@ export class MacA11yHost extends WindowsA11yHost {
 		}
 		try {
 			if (!accessibility)
-				throw new A11yError('accessibility_denied', 'Drafts require Accessibility access.')
+				throw new A11yError(
+					'accessibility_denied',
+					`Drafts require ${macAccessibilityName()} access.`,
+				)
 			if (!screenCapture)
 				throw new A11yError('screen_capture_denied', 'Drafts require Screen Recording access.')
 			requireConnection()
@@ -2186,9 +2234,10 @@ export class MacA11yHost extends WindowsA11yHost {
 				...(request.actionRevision !== undefined ? { actionRevision: request.actionRevision } : {}),
 				...(request.onReadBack ? { readBack: true } : {}),
 			},
-			// The helper waits a moment after each tab or return before it goes on.
+			// Text goes key by key and the app is asked between keys, so a slow one gets the longer. The
+			// helper also waits a moment after each tab or return before it goes on.
 			10_000 +
-				request.text.length * 4 +
+				request.text.length * 8 +
 				(request.text.match(/[\t\n\v\f\r\u0085\u2028\u2029]/gu)?.length ?? 0) * 60,
 			signal,
 			beforeSend,

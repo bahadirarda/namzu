@@ -1,5 +1,6 @@
 import type { ThreadState } from '../shared/projection.js'
 import type { JobView, LiveAgentActivity } from '../shared/protocol.js'
+import { backgroundNote } from './background-tasks-model.js'
 import { isDelegateTool } from './tool-transcript-presentation.js'
 import { type RunAction, type TranscriptSegment, actionRunLabel } from './transcript-layout.js'
 
@@ -12,6 +13,8 @@ export interface FinishedWork {
 	/** When it ended, in epoch milliseconds. */
 	at: number
 	failed: boolean
+	/** It was stopped before it could end by itself: neither finished nor failed. */
+	stopped?: true
 	/** The agent's conversation, to open its panel. */
 	child?: string
 	/** The job's id, to open the Background tasks pane at it. */
@@ -92,6 +95,7 @@ export function finishedWorkBefore(
 					'Subagent',
 				at: agent.completedAt,
 				failed: agent.status === 'failed',
+				...(agent.status === 'cancelled' ? { stopped: true as const } : {}),
 				child,
 			}
 		} else if (tool.facts?.kind === 'command' && tool.facts.background && tool.facts.jobId) {
@@ -105,8 +109,9 @@ export function finishedWorkBefore(
 					tool.facts.command ?? job.command,
 				),
 				at: job.completedAt,
-				// A process that exited with no code was ended by a signal.
-				failed: job.exitCode === undefined ? job.status === 'exited' : job.exitCode !== 0,
+				// Judged as the step's own row judges it, so the two never disagree.
+				failed: backgroundNote(job).tone === 'err',
+				...(job.status === 'killed' ? { stopped: true as const } : {}),
 				jobId,
 			}
 		}
@@ -133,5 +138,11 @@ export function finishedWorkLabel(work: readonly FinishedWork[]): string {
 		state: item.failed ? 'failed' : 'completed',
 		finished: item.kind,
 	}))
-	return actionRunLabel(actions, false, false, work.filter((item) => item.failed).length)
+	const label = actionRunLabel(actions, false)
+	const failed = work.filter((item) => item.failed).length
+	const stopped = work.filter((item) => item.stopped).length
+	const outcome = [failed ? `${failed} failed` : '', stopped ? `${stopped} stopped` : '']
+		.filter(Boolean)
+		.join(', ')
+	return outcome ? `${label} (${outcome})` : label
 }

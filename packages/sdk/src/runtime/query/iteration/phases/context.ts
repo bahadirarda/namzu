@@ -224,6 +224,10 @@ export interface IterationContext {
 	readonly skillGrants?: SkillGrantSet
 	/** See `QueryParams.reviewAllowedCalls`. Absent: allowed and granted batches skip review. */
 	readonly reviewAllowedCalls?: () => boolean
+	/** See `QueryParams.approvesUnasked`. Absent: only calls a rule allows start early. */
+	readonly approvesUnasked?: (
+		call: import('../../../../types/hitl/index.js').ToolCallSummary,
+	) => boolean
 	/**
 	 * The review mode the turn is decided under right now (the approval policy's
 	 * name, which a host sets to the mode it implements). The authorization gate

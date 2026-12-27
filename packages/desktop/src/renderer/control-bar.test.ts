@@ -206,9 +206,10 @@ it('keeps the active task and separates a voice answer from approvals and errors
 	const html = render(state)
 	expect(html).toContain('data-working="true"')
 	expect(html).toContain('Four.')
-	expect(render({ ...state, approval: { id: 'one', title: 'Allow?', once: true } })).not.toContain(
-		'Four.',
-	)
+	// A question stays on the bar while the answer to speech shows under it.
+	const asking = render({ ...state, approval: { id: 'one', title: 'Allow?', once: true } })
+	expect(asking).toContain('Allow?')
+	expect(asking.indexOf('Four.')).toBeGreaterThan(asking.indexOf('Allow?'))
 	expect(render({ ...state, error: 'Stopped.' })).not.toContain('Four.')
 })
 

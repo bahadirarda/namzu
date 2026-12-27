@@ -310,6 +310,12 @@ export type ToolFacts =
 			 * recorded; a host shows nothing for it rather than a guess.
 			 */
 			readonly note?: string
+			/**
+			 * Who refused a call the engine did not run: a rule, mode or guard of the session's
+			 * permissions, the auto mode's review, or a hook. Absent when the engine did not write
+			 * the refusal, as for a person's own No.
+			 */
+			readonly refusedBy?: 'permissions' | 'auto_mode' | 'hook'
 	  }
 	| {
 			/**

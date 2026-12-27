@@ -475,6 +475,28 @@ export interface ComputerUseToolOptions {
 	readonly browserAttachedToWindow?: (window: WindowInfo, signal: AbortSignal) => Promise<boolean>
 	/** Refuse window-scoped input unless that exact, non-minimized window is reported focused. Default false. */
 	readonly requireFocusedWindow?: boolean
+	/**
+	 * A person can be asked. A call with a step {@link ComputerUseTool.consequence} names is then
+	 * put to them in every permission mode, bypass and classify included, and no allow rule waives
+	 * it (`ToolDefinition.requiresApproval`). A step that sends, deletes or pays is named; which
+	 * others are depends on `askOnlyCommits`. Off by default: with nobody to ask such a call would
+	 * be refused.
+	 */
+	readonly confirmCommits?: boolean
+	/**
+	 * Read at each judgement: true while the person chose a mode that asks nothing else about the
+	 * computer (full access, auto mode). A step without `commits` is then put to them only where
+	 * {@link ComputerUseTool.consequence} takes it for a send, a deletion or a payment: closing,
+	 * quitting, accepting, confirming and formatting are not asked about, nor is a delete key while
+	 * text is edited. Where the controls can be read, a delete key that was not asked about is
+	 * checked right before it goes and is not sent unless a text field has the keyboard. Absent:
+	 * false, and the whole judgement applies.
+	 *
+	 * A host that gives it has a mode that can change after the tool's description was built, so the
+	 * description names only sending, deleting and paying as things to ask about first in a browser
+	 * window. Anything more that the other modes want asked, the host says in its own prompt.
+	 */
+	readonly askOnlyCommits?: () => boolean
 	/** Allow a single visible control press through a host that can verify it without focus. Default false. */
 	readonly allowVisibleControlPress?: boolean
 	/** Return true to let this one click reach the window without focus, or after its title changed.
@@ -515,9 +537,14 @@ function browserKey(app: string): string {
 }
 
 /** What the tool says about browser windows, one paragraph, for its description. */
-export function browserWindowsGuidance(setting: BrowserWindowsSetting): string {
-	const care =
-		'Keep the same window when choosing a tool. Prefer the browser tool only when its connection is verified for that window. Ask before sign-in, payment, submitting personal data, sending, posting, deletion, accepting terms, or changing organisation-wide admin settings. The person types passwords themselves.'
+export function browserWindowsGuidance(
+	setting: BrowserWindowsSetting,
+	hostHasModes = false,
+): string {
+	const ask = hostHasModes
+		? 'Ask before sending, deleting or paying.'
+		: 'Ask before sign-in, payment, submitting personal data, sending, posting, deletion, accepting terms, or changing organisation-wide admin settings.'
+	const care = `Keep the same window when choosing a tool. Prefer the browser tool only when its connection is verified for that window. ${ask} The person types passwords themselves.`
 	if (setting === 'act')
 		return `The person's browser setting allows computer use in browser windows. ${care}`
 	if (setting === 'ask')
@@ -674,6 +701,11 @@ const mouseMoveSchema = z.object({
 	type: z.literal('mouse_move'),
 	to: pointSchema,
 })
+/**
+ * Whether a step sends, deletes or pays, as the model that takes it says. It decides whether the
+ * step is put to a person; see {@link ComputerUseTool.consequence}.
+ */
+const commitsSchema = z.boolean().optional()
 const mouseClickSchema = z.object({
 	type: z.literal('mouse_click'),
 	at: pointSchema,
@@ -681,6 +713,7 @@ const mouseClickSchema = z.object({
 	count: clickCountSchema,
 	/** Accepted only to return an explicit refusal; pointer foreground is unsafe. */
 	delivery_mode: z.enum(['background', 'foreground']).optional(),
+	commits: commitsSchema,
 })
 const mouseDragSchema = z.object({
 	type: z.literal('mouse_drag'),
@@ -688,6 +721,7 @@ const mouseDragSchema = z.object({
 	to: pointSchema,
 	button: mouseButtonSchema,
 	delivery_mode: z.enum(['background', 'foreground']).optional(),
+	commits: commitsSchema,
 })
 const scrollSchema = z.object({
 	type: z.literal('scroll'),
@@ -702,12 +736,14 @@ const typeTextSchema = z.object({
 	/** Accepted only to refuse an unsafe atomic foreground focus click. */
 	at: pointSchema.optional(),
 	delivery_mode: z.enum(['background', 'foreground']).optional(),
+	commits: commitsSchema,
 })
 const keySchema = z.object({
 	type: z.literal('key'),
 	keys: z.string(),
 	at: pointSchema.optional(),
 	delivery_mode: z.enum(['background', 'foreground']).optional(),
+	commits: commitsSchema,
 })
 const windowIdSchema = z.preprocess(coerceWindowId, z.string().min(1))
 const waitSchema = z.object({
@@ -770,6 +806,7 @@ const uiActSchema = z.object({
 	value: z.string().optional(),
 	/** What this is for, in a few words; only read when the tool has an advisor. */
 	intent: z.string().min(1).max(200).optional(),
+	commits: commitsSchema,
 })
 const uiDoSchema = z.object({
 	type: z.literal('ui_do'),
@@ -778,6 +815,7 @@ const uiDoSchema = z.object({
 	action: z.enum(UI_ACTIONS),
 	value: z.string().optional(),
 	window_id: windowIdSchema.optional(),
+	commits: commitsSchema,
 })
 
 /** A control named by what it is, looked up when the step runs; see `computer-use-named.ts`. */
@@ -790,8 +828,8 @@ const uiNamedSchema = z.object({
 	action: z.enum(UI_ACTIONS),
 	value: z.string().optional(),
 	window_id: windowIdSchema.optional(),
-	/** Whether this step sends, deletes or pays; required for invoke, toggle and select. */
-	commits: z.boolean().optional(),
+	/** Required for invoke, toggle and select. */
+	commits: commitsSchema,
 })
 /** A file chosen by its path in an Open or Save window. */
 const pickFileSchema = z.object({
@@ -799,7 +837,29 @@ const pickFileSchema = z.object({
 	path: z.string().trim().min(1).max(4_096),
 	window_id: windowIdSchema.optional(),
 	/** false enters the path and leaves the window open. */
+	commits: commitsSchema,
 })
+/** The steps that can carry out a send, a deletion or a payment, and may say so with `commits`. */
+const COMMITTING_ACTIONS: ReadonlySet<string> = new Set([
+	'mouse_click',
+	'mouse_drag',
+	'pick_file',
+	'type_text',
+	'key',
+	'ui_act',
+	'ui_named',
+	'ui_do',
+])
+
+/** `a`, `a or b`, `a, b or c`. */
+function anyOf(names: readonly string[]): string {
+	const last = names.at(-1) ?? ''
+	return names.length > 1 ? `${names.slice(0, -1).join(', ')} or ${last}` : last
+}
+
+/** The control actions that only move the view or the keyboard: none of them sends, deletes or pays. */
+const MOVES_ONLY_ACTIONS: ReadonlySet<string> = new Set(['focus', 'scroll_into_view'])
+
 /** The control actions that press something, which can send, delete or pay. */
 const PRESS_ACTIONS: ReadonlySet<string> = new Set(['invoke', 'toggle', 'select'])
 
@@ -1369,6 +1429,7 @@ function buildDescription(
 	browser: BrowserWindowsSetting = 'look',
 	requireFocusedWindow = false,
 	allowVisibleControlPress = false,
+	hostHasModes = false,
 ): string {
 	const available = availableActions(host, caps, advisor, requireFocusedWindow)
 	const visiblePress = requireFocusedWindow && allowVisibleControlPress && !!host.invokeVisible
@@ -1400,7 +1461,7 @@ function buildDescription(
 	}
 	if (available.includes('ui_act'))
 		lines.push(
-			`ui_act {ref, action, value} acts on one control: ${UI_ACTIONS.join(', ')}. Use invoke to press a button or open a menu item (on a control that only toggles, selects or expands, invoke runs that action), and set_value to replace a field's text with value. set_value on a drop-down list (a pop-up button or a combo box that takes no text) chooses its entry named value in one step: it opens the list, presses that entry and reads the choice back. For a message box, an editor or any rich or web text field, still use set_value: when the control ignores it, the text is typed into the box for you (the result says which path worked), line breaks as Shift+Enter, never sending; send with a separate key Enter or the Send button. A box marked (empty) shows only a hint.`,
+			`ui_act {ref, action, value} acts on one control: ${UI_ACTIONS.join(', ')}. Use invoke to press a button or open a menu item (on a control that only toggles, selects or expands, invoke runs that action), and set_value to replace a field's text with value. To turn a switch or check box on or off, use toggle with value "on" or "off": nothing is sent when it already stands so. set_value on a drop-down list (a pop-up button or a combo box that takes no text) chooses its entry named value in one step: it opens the list, presses that entry and reads the choice back. For a message box, an editor or any rich or web text field, still use set_value: when the control ignores it, the text is typed into the box for you (the result says which path worked), line breaks as Shift+Enter, never sending; send with a separate key Enter or the Send button. A box marked (empty) shows only a hint.`,
 		)
 	if (available.includes('ui_named'))
 		lines.push(
@@ -1414,6 +1475,19 @@ function buildDescription(
 		lines.push(
 			'ui_do {target, action, value, window_id} acts on a control named in words ("the Save button") among those the latest ui_snapshot showed. A unique exact name is chosen locally. When there is no unique match, a second model ranks the controls. The tool says which control it acted on. When it is not sure it acts on nothing and lists the closest controls: then use ui_act on one of their refs. Use ui_act with a ref whenever you already have one.',
 		)
+	if (available.some((action) => COMMITTING_ACTIONS.has(action))) {
+		// Only the actions offered here are named: `ui_do` exists only beside an advisor that acts.
+		const named = (
+			['ui_act', 'ui_do', 'ui_named', 'mouse_click', 'mouse_drag', 'pick_file', 'key'] as const
+		).filter((action) => available.includes(action))
+		const places = [
+			...(named.length > 0 ? [`on that ${anyOf(named)}`] : []),
+			...(available.includes('type_text') ? ['on a type_text that submits'] : []),
+		].join(', or ')
+		lines.push(
+			`Say which step sends, deletes or pays, so that the person is asked first: commits: true ${places}, whatever language the control is in; commits: false on a press that only sounds like it does.`,
+		)
+	}
 	if (!available.includes('screenshot')) return finish(lines, caps, available)
 	if (available.includes('ui_snapshot'))
 		lines.push(
@@ -1470,8 +1544,8 @@ function buildDescription(
 	if (windowCaptureAvailable(host, caps))
 		lines.push(
 			requireFocusedWindow
-				? `When the user names an application or window, ${available.includes('list_windows') ? 'use list_windows once to identify it' : 'use a host-provided window id'}. Use screenshot {window_id} only for missing visual evidence. Reuse current controls or the returned image when sufficient. ${visiblePress ? 'The only exception to focused window input is a single visibility-checked control press.' : 'Before every window-targeted input, the tool verifies the exact window is focused and not minimized; it refuses input otherwise.'} Do not rely on background delivery, switch to a display screenshot to reach another window, or retry with a different delivery mode. ${caps.windowScroll === false ? 'Window pixel scrolling is unavailable on this host. ' : ''}${host.beginTurn ? 'A result that says the user pressed Escape means stop: end your turn and say what is left undone. ' : ''}${browserWindowsGuidance(browser)} A stale or moved window is refused; take a fresh screenshot of the focused window. Reuse the focus image if present. ${available.includes('ui_snapshot') ? 'The controls tree is also scoped to the named window.' : ''}`
-				: `When the user names an application or window, ${available.includes('list_windows') ? 'use list_windows then screenshot {window_id}' : 'use screenshot {window_id} with a host-provided window id'} to capture pixels for that window. Its x/y are pixels of that window image; clicks, drags, typing and keys target that window. Window pointer input is sent in the background first. If a click or drag is refused, inspect a fresh image before any other action; where the host can use the screen it may repeat a refused click once on the screen, and the result says so. ${caps.windowScroll === false ? `Window pixel scrolling is unavailable on this host; ${hostActionAvailable(caps, 'screenshot') ? 'deliberately take a display screenshot for display scrolling' : 'scroll by another means'}. ` : ''}Foreground text may briefly bring the verified window to the front: the host waits until the user has been still for a moment, ${caps.displayServer === 'win32' || caps.displayServer === 'darwin' ? 'puts their window back afterwards, ' : ''}and reports it as not delivered (safe to try again later) when the screen stays busy. A result that starts "Not sent: the user is using" means they are working in that window: nothing was done there, so work in another window or read it again later and do not repeat the action blind. A result that starts "Not sent: the setting" means the person turned off use of their real keyboard and mouse: do not repeat it or add delivery_mode:"foreground"; use a control by ref or a background action, or tell them in one sentence what needs their hands. ${host.beginTurn ? 'A result that says the user pressed Escape means stop: end your turn and say what is left undone. ' : ''}${browserWindowsGuidance(browser)} A stale or moved window is refused; take a fresh window screenshot. ${hostActionAvailable(caps, 'screenshot') ? (available.includes('ui_snapshot') ? 'After you have read a window, a plain screenshot returns that window, not the whole screen the person is using; display_reason (why the whole screen is needed) asks for the display. ' : 'Plain screenshot still shows the display. ') : 'screenshot requires window_id on this host. '}Browser permission bubbles outside the window may be absent. If the window image is blank or shows another window, do not click it; focus the target and capture it again.`,
+				? `When the user names an application or window, ${available.includes('list_windows') ? 'use list_windows once to identify it' : 'use a host-provided window id'}. Use screenshot {window_id} only for missing visual evidence. Reuse current controls or the returned image when sufficient. ${visiblePress ? 'The only exception to focused window input is a single visibility-checked control press.' : 'Before every window-targeted input, the tool verifies the exact window is focused and not minimized; it refuses input otherwise.'} Do not rely on background delivery, switch to a display screenshot to reach another window, or retry with a different delivery mode. ${caps.windowScroll === false ? 'Window pixel scrolling is unavailable on this host. ' : ''}${host.beginTurn ? 'A result that says the user pressed Escape means stop: end your turn and say what is left undone. ' : ''}${browserWindowsGuidance(browser, hostHasModes)} A stale or moved window is refused; take a fresh screenshot of the focused window. Reuse the focus image if present. ${available.includes('ui_snapshot') ? 'The controls tree is also scoped to the named window.' : ''}`
+				: `When the user names an application or window, ${available.includes('list_windows') ? 'use list_windows then screenshot {window_id}' : 'use screenshot {window_id} with a host-provided window id'} to capture pixels for that window. Its x/y are pixels of that window image; clicks, drags, typing and keys target that window. Window pointer input is sent in the background first. If a click or drag is refused, inspect a fresh image before any other action; where the host can use the screen it may repeat a refused click once on the screen, and the result says so. ${caps.windowScroll === false ? `Window pixel scrolling is unavailable on this host; ${hostActionAvailable(caps, 'screenshot') ? 'deliberately take a display screenshot for display scrolling' : 'scroll by another means'}. ` : ''}Foreground text may briefly bring the verified window to the front: the host waits until the user has been still for a moment, ${caps.displayServer === 'win32' || caps.displayServer === 'darwin' ? 'puts their window back afterwards, ' : ''}and reports it as not delivered (safe to try again later) when the screen stays busy. A result that starts "Not sent: the user is using" means they are working in that window: nothing was done there, so work in another window or read it again later and do not repeat the action blind. A result that starts "Not sent: the setting" means the person turned off use of their real keyboard and mouse: do not repeat it or add delivery_mode:"foreground"; use a control by ref or a background action, or tell them in one sentence what needs their hands. ${host.beginTurn ? 'A result that says the user pressed Escape means stop: end your turn and say what is left undone. ' : ''}${browserWindowsGuidance(browser, hostHasModes)} A stale or moved window is refused; take a fresh window screenshot. ${hostActionAvailable(caps, 'screenshot') ? (available.includes('ui_snapshot') ? 'After you have read a window, a plain screenshot returns that window, not the whole screen the person is using; display_reason (why the whole screen is needed) asks for the display. ' : 'Plain screenshot still shows the display. ') : 'screenshot requires window_id on this host. '}Browser permission bubbles outside the window may be absent. If the window image is blank or shows another window, do not click it; focus the target and capture it again.`,
 		)
 	if (available.includes('ui_snapshot'))
 		lines.push(
@@ -1499,6 +1573,11 @@ function buildDescription(
 				: 'After a display screenshot, typing and keys go to whichever window has focus: confirm on that screenshot that the right window is in front before type_text or key. After a named-window screenshot, input targets the captured window.'
 			: 'Typing and keys go to whichever window has focus: confirm on a screenshot that the right window is in front before type_text or key.',
 	)
+	// Said here, not with the browser setting: a description can be built before that setting applies.
+	if (available.includes('key') && available.includes('type_text'))
+		lines.push(
+			"After you type a web address into a browser's address bar, look before you press Enter: if the browser added an ending of its own to what you typed and left it selected, press forward_delete first, or Enter opens that other address.",
+		)
 	if (available.includes('list_windows'))
 		lines.push(
 			'type_text and key are refused while a terminal window is in front — usually the one running this agent, or the user’s own; bring the window you mean to the front first (focus_window, or click it).',
@@ -1781,7 +1860,8 @@ function hostModelSchema(
 			}
 			fields.value = {
 				type: 'string',
-				description: 'The text set_value puts in the control.',
+				description:
+					'The text set_value puts in the control. With toggle on a switch or check box, "on" or "off": how it should stand.',
 			}
 			if (advisor)
 				fields.intent = {
@@ -1790,6 +1870,12 @@ function hostModelSchema(
 						'For ui_act: what this is for, in a few words ("save the file"). Optional; it only helps check the choice.',
 				}
 		}
+		if (present.some((action) => COMMITTING_ACTIONS.has(action)))
+			fields.commits = {
+				type: 'boolean',
+				description:
+					'For ui_act, ui_do, ui_named, mouse_click, mouse_drag, pick_file, key or type_text: true when the step sends, deletes or pays, false when it does not. Required for ui_named invoke, toggle and select.',
+			}
 		if (present.includes('ui_named')) {
 			fields.role ??= {
 				type: 'string',
@@ -1798,11 +1884,6 @@ function hostModelSchema(
 			fields.name = {
 				type: 'string',
 				description: "For ui_named: the control's whole name, as the application shows it.",
-			}
-			fields.commits = {
-				type: 'boolean',
-				description:
-					'For ui_named invoke, toggle or select: true when the step sends, deletes or pays.',
 			}
 			fields.window_id ??= {
 				type: 'string',
@@ -1833,7 +1914,8 @@ function hostModelSchema(
 				}
 				fields.value = {
 					type: 'string',
-					description: 'The text set_value puts in the control.',
+					description:
+						'The text set_value puts in the control. With toggle on a switch or check box, "on" or "off": how it should stand.',
 				}
 			}
 		}
@@ -1956,6 +2038,42 @@ function resolveOffered(
 	}
 	if (requested === 'toggle' && offered.includes('invoke')) return 'invoke'
 	return undefined
+}
+
+/** How a switch is to stand after a step, where the step's `value` says so. */
+function wantedStand(value: string | undefined): 'on' | 'off' | undefined {
+	const said = value?.trim().toLowerCase()
+	if (said === 'on' || said === 'checked') return 'on'
+	if (said === 'off' || said === 'unchecked') return 'off'
+	return undefined
+}
+
+/** How a switch stands as read, or undefined where the reading does not say. */
+function standsAt(element: UiElement): 'on' | 'off' | undefined {
+	if (element.states?.includes('checked')) return 'on'
+	return element.states?.includes('unchecked') ? 'off' : undefined
+}
+
+/**
+ * The control a tree holds under this ref. Where a host lists two under one ref, the last is the one
+ * it acts on.
+ */
+function lastUnder(root: UiElement, ref: string): UiElement | undefined {
+	let found = root.ref === ref ? root : undefined
+	for (const child of root.children ?? []) found = lastUnder(child, ref) ?? found
+	return found
+}
+
+/** The one control of a tree with this one's role and name, where no other has both. */
+function onlyControl(root: UiElement, like: UiElement): UiElement | undefined {
+	if (!like.name) return undefined
+	const found: UiElement[] = []
+	const visit = (element: UiElement): void => {
+		if (element.role === like.role && element.name === like.name) found.push(element)
+		for (const child of element.children ?? []) visit(child)
+	}
+	visit(root)
+	return found.length === 1 ? found[0] : undefined
 }
 
 /** What a ui_act does, as a verb phrase over the control's description. */
@@ -2489,8 +2607,18 @@ export interface ComputerUseTool extends ToolDefinition<ActionInput> {
 	looksBeyondWindows(input: unknown): boolean
 	/**
 	 * Why a call should be put to a person even where its application was
-	 * allowed: it closes, deletes, sends or submits. Undefined for an
-	 * ordinary action. A reading of the call's own words, not of the screen.
+	 * allowed: it sends, deletes or pays. Undefined for an ordinary action.
+	 *
+	 * A step's `commits` decides: true is put to a person whatever it presses and in
+	 * whatever language, false is not. A step without it is judged by its key
+	 * (closing, sending and deleting keys) or by English and Turkish words for closing,
+	 * accepting, deleting, sending and paying in the control's name or the step's intent.
+	 * While `askOnlyCommits` answers true, only the sending, deleting and paying keys and
+	 * words count, a value written into a field is not judged, nor is a step that only focuses
+	 * or scrolls to a control, and a delete key counts only where the last read showed the
+	 * keyboard outside a text field (or the controls cannot be read). Space or Enter counts where
+	 * the control that has the keyboard would be asked about if it were clicked; where only a
+	 * look right before the key can tell, the key is not sent and the step says to run it alone.
 	 */
 	consequence(input: unknown): string | undefined
 	/** The browsers a person allowed Namzu to click and type in during this conversation, as named. */
@@ -2511,10 +2639,134 @@ export interface ComputerUseTool extends ToolDefinition<ActionInput> {
 	browserAsk(input: unknown, apps: readonly string[]): string[]
 }
 
-const CONSEQUENTIAL_KEYS =
-	/(^|\+)(alt\+f4|ctrl\+q|cmd\+q|super\+q|ctrl\+w|ctrl\+shift\+delete|shift\+delete|ctrl\+enter|cmd\+enter|delete)$/i
-const CONSEQUENTIAL_WORDS =
-	/(?<!\p{L})(delete|remove|erase|discard|don'?t save|do not save|close|quit|exit|send|submit|pay|purchase|buy|order|sign out|log ?out|empty|format|uninstall|accept|agree|post|publish|confirm|password|passcode|card number|cvv|iban|kaydetme|sil|gönder|kapat|çık|çıkış|satın al|öde)(?!\p{L})/iu
+/** The keys that send or delete. */
+const SENDING_OR_DELETING_KEYS =
+	/(^|\+)(ctrl\+enter|cmd\+enter|ctrl\+shift\+delete|shift\+delete|delete)$/i
+/** The keys that close or quit: asked about only where the mode asks anyway. */
+const CLOSING_KEYS = /(^|\+)(alt\+f4|ctrl\+q|cmd\+q|super\+q|ctrl\+w)$/i
+/** The keys that press the control holding the keyboard, as they are sent. */
+const PRESSING_KEYS = /^(shift\+)?(enter|space)$/
+/** A character typed as a press of Return. */
+const LINE_BREAK = /[\n\v\f\r\u0085\u2028\u2029]/
+/**
+ * Typed text that presses the control already in focus: nothing but spaces, or a line break with no
+ * Tab before it to move the keyboard elsewhere. Letters do nothing on a button; the break does.
+ */
+const PRESSING_TEXT = /^(?: +$|[^\t]*[\n\v\f\r\u0085\u2028\u2029])/
+/** The delete keys that only remove text while it is edited. */
+const TEXT_DELETE_KEYS = /^((ctrl|alt|cmd|shift)\+)?delete$/
+/** The other names a key or a modifier is sent under. */
+const KEY_NAMES: Readonly<Record<string, string>> = {
+	control: 'ctrl',
+	command: 'cmd',
+	meta: 'cmd',
+	// Each is sent as Command on a Mac.
+	super: 'cmd',
+	win: 'cmd',
+	windows: 'cmd',
+	option: 'alt',
+	opt: 'alt',
+	return: 'enter',
+	del: 'delete',
+	forward_delete: 'delete',
+}
+
+/** A key combination as it is sent: without the spaces between its parts, each under one name. */
+function sentKeys(keys: string): string {
+	const sent = keys
+		// The marks a Windows key sender reads as Ctrl and Alt, and its braces round a key's name.
+		.replace(/\^(?=.)/g, 'ctrl+')
+		.replace(/%(?=\{)/g, 'alt+')
+		.split('+')
+		.map((part) =>
+			part
+				.trim()
+				.replace(/^\{(.+)\}$/, '$1')
+				.toLowerCase(),
+		)
+		.filter(Boolean)
+		.map((part) => KEY_NAMES[part] ?? part)
+		.join('+')
+	// On a Mac the Delete key is the one a keyboard elsewhere calls Backspace.
+	return sent.replace(/(^|\+)cmd\+backspace$/, '$1cmd+delete')
+}
+
+/** Words for a sending, a deleting (unsaved work included) or a paying. */
+const COMMIT_WORD_LIST =
+	"delete|remove|erase|discard|don'?t save|do not save|empty|uninstall|send|submit|post|publish|pay|purchase|buy|order|kaydetme|sil|gönder|satın al|öde"
+/** The other words of consequence: asked about only where the mode asks anyway. */
+const OTHER_WORD_LIST =
+	'close|quit|exit|sign out|log ?out|format|accept|agree|confirm|password|passcode|card number|cvv|iban|kapat|çık|çıkış'
+const wholeWords = (list: string): RegExp => new RegExp(`(?<!\\p{L})(${list})(?!\\p{L})`, 'iu')
+const COMMIT_WORDS = wholeWords(COMMIT_WORD_LIST)
+const CONSEQUENTIAL_WORDS = wholeWords(`${COMMIT_WORD_LIST}|${OTHER_WORD_LIST}`)
+
+/** The roles of a field text is edited in; it must take a value as well. */
+const TEXT_FIELD_ROLES: ReadonlySet<string> = new Set([
+	'textfield',
+	'textarea',
+	'searchfield',
+	'searchbox',
+	'combobox',
+	'edit',
+	'textbox',
+	'richedit',
+	'entry',
+	'text',
+	'paragraph',
+	'documenttext',
+	'documentframe',
+])
+
+/** A field whose text is edited: a text role that takes a value. */
+function isTextField(element: UiElement): boolean {
+	if (element.actions?.includes('set_value') !== true) return false
+	const role = roleKey(element.role)
+	// A plain document is a web page as often as an editor. A page's value is its address.
+	if (role === 'document')
+		return element.value !== undefined && !/^([a-z][\w+.-]*:\/\/|about:|data:)/i.test(element.value)
+	return TEXT_FIELD_ROLES.has(role)
+}
+
+/** Whether the innermost control holding the keyboard is a text field. */
+function focusInTextField(element: UiElement): boolean {
+	const inside = element.children?.filter(holdsFocus) ?? []
+	if (inside.length > 0) return inside.every(focusInTextField)
+	return element.states?.includes('focused') === true && isTextField(element)
+}
+
+/**
+ * What a step presses the control in focus with: Space or Enter as a key, or text that is
+ * {@link PRESSING_TEXT}. Undefined for any other step.
+ */
+function pressingKey(item: object): string | undefined {
+	const { type, keys, text } = item as { type?: unknown; keys?: unknown; text?: unknown }
+	if (type === 'key' && typeof keys === 'string')
+		return PRESSING_KEYS.test(sentKeys(keys)) ? keys : undefined
+	return type === 'type_text' && typeof text === 'string' && PRESSING_TEXT.test(text)
+		? text
+		: undefined
+}
+
+/**
+ * Whether pressing this control with a key is asked about where only sending, deleting and paying
+ * are: by the judgement a click on it gets. A key in a text field is not a press of it.
+ */
+function pressAsks(element: UiElement): boolean {
+	return (
+		!isTextField(element) &&
+		element.actions?.some((action) => PRESS_ACTIONS.has(action) || action === 'expand') === true &&
+		!element.nameInferred &&
+		consequentialWords(`${safeRole(element.role)} ${element.name}`, COMMIT_WORDS)
+	)
+}
+
+/** Whether the innermost control holding the keyboard is one {@link pressAsks} names. */
+function focusAsks(element: UiElement): boolean {
+	const inside = element.children?.filter(holdsFocus) ?? []
+	if (inside.length > 0) return inside.some(focusAsks)
+	return element.states?.includes('focused') === true && pressAsks(element)
+}
 
 /** Browsers whose process name is not how a person says it. */
 const KNOWN_BROWSER_NAMES: Record<string, string> = {
@@ -2604,9 +2856,23 @@ function writesIntoFocus(type: string, keys: unknown): boolean {
 	return !FIELD_NAVIGATION_KEYS.test(keys) && !CARET_KEYS.test(keys)
 }
 
-/** Words that make a control's name or an intent one a person should answer for. */
-function consequentialWords(text: string | undefined): boolean {
-	return text !== undefined && CONSEQUENTIAL_WORDS.test(text)
+/**
+ * Words that make a control's name or an intent one a person should answer for, in a step that does
+ * not say for itself whether it commits.
+ */
+function consequentialWords(text: string | undefined, words: RegExp): boolean {
+	return text !== undefined && words.test(spokenText(text))
+}
+
+/** A text as the words are looked for in it: a system writes "Don’t Save" with its own apostrophe. */
+function spokenText(text: string): string {
+	return comparableText(text).replace(/[\u2018\u2019\u02bc]/g, "'")
+}
+
+/** Whether a text is one of those words, with nothing beside it. */
+function isOneWordOfConsequence(text: string, words: RegExp): boolean {
+	const said = spokenText(text).trim()
+	return words.exec(said)?.[0] === said
 }
 
 /** Whether a call sends the screen to the provider (see `ToolDefinition.capturesScreen`). */
@@ -2764,6 +3030,15 @@ export function createComputerUseTool(
 	// 'current': nothing has happened since. 'looked': a newer picture or read does not say where the
 	// focus is. 'moved': something was sent, or a turn passed, so it may be elsewhere.
 	let focusSince: 'current' | 'looked' | 'moved' = 'moved'
+	// Whether a text field had the keyboard at the last read that showed where it was. A picture
+	// leaves it; anything sent, and a turn passed, forget it.
+	let keyboardInText: boolean | undefined
+	// The window a delete key was refused in because no text field was seen there, until something
+	// is sent. Its read may have named no focus, so `focusOf` can still be another window's.
+	let noTextIn: string | undefined
+	// The window a read showed the keyboard on a control whose press is asked about, until
+	// something is sent.
+	let pressFocusIn: string | undefined
 	const lookedAgain = (): void => {
 		if (focusSince === 'current') focusSince = 'looked'
 	}
@@ -3938,7 +4213,9 @@ export function createComputerUseTool(
 		}
 		const { element, dialog, windowId } = match
 		if (isSecretElement(element))
-			throw notDone(`${what} is a password field: nothing is typed or pressed there.`)
+			throw notDone(
+				`${what} is a password field: nothing is typed or pressed there. Ask the person to do this step.`,
+			)
 		// A step that sends, deletes or pays is not run on a screen the model was never shown: by
 		// what it declared, or because the control answers a dialog that only asks.
 		const question =
@@ -3981,6 +4258,8 @@ export function createComputerUseTool(
 			if (refused) throw new StepFailure(refused)
 		}
 		signal?.throwIfAborted()
+		const unreviewed = unreviewedPress(item, act)
+		if (unreviewed) throw notDone(unreviewed)
 		batchRun.window = found.base
 		batchRun.target = windowId
 		batchRun.rest = undefined
@@ -4451,6 +4730,22 @@ export function createComputerUseTool(
 					throw new StepFailure(
 						`${describeUiRef(item.ref)} is a region with ${entry.element.hiddenChildren} controls not shown, not a control. Open it with ui_snapshot {root: "${item.ref}"} and act on a control inside it.`,
 					)
+				if (
+					options.confirmCommits === true &&
+					item.commits === undefined &&
+					!ownSteps.has(item) &&
+					!askedSteps.has(stepKey(item)) &&
+					consequence(item) !== undefined
+				)
+					throw notDone(
+						`${describeUiRef(item.ref)} had not been read, or read otherwise, when this step was checked, and as it is now it sends, deletes or pays. Nothing was sent. Run the step again, and the person is asked first.`,
+					)
+				// A password field is not pressed. Focusing it, so that the person can type, presses
+				// nothing.
+				if (item.action !== 'set_value' && refusedAsSecret(entry, item.action))
+					throw new StepFailure(
+						`${describeUiRef(item.ref)} is a password field: nothing is pressed there. Ask the person to do this step.`,
+					)
 				const offered = entry.element.actions
 				const action = resolveOffered(item.action, offered)
 				// A drop-down takes no value: set_value there chooses the entry of that name.
@@ -4465,6 +4760,11 @@ export function createComputerUseTool(
 					item.action === 'invoke' && options.requireVisibleInvoke?.() === true
 				const guarded = requiresVisible()
 				const bounds = entry.element.bounds
+				const wanted =
+					PRESS_ACTIONS.has(item.action) &&
+					(item.action === 'toggle' || offered?.includes('toggle'))
+						? wantedStand(item.value)
+						: undefined
 				const visibleInvoke =
 					single &&
 					options.requireFocusedWindow === true &&
@@ -4472,7 +4772,7 @@ export function createComputerUseTool(
 					item.action === 'invoke' &&
 					action === 'invoke' &&
 					offered?.includes('invoke') &&
-					item.value === undefined &&
+					(item.value === undefined || wanted !== undefined) &&
 					!entry.element.states?.includes('disabled') &&
 					!entry.element.states?.includes('offscreen') &&
 					bounds &&
@@ -4522,6 +4822,35 @@ export function createComputerUseTool(
 					live?.throwIfAborted()
 					if (choose && item.value !== undefined && !guarded)
 						return await chooseEntry(entry, item.value, live)
+					// A switch that already stands as the step wants it is not pressed: a press would
+					// undo it. It is read again here, as it stands now.
+					if (wanted !== undefined) {
+						const now = await readControls(
+							entry.windowId,
+							{ role: entry.element.role, offStates: true },
+							live,
+						).catch((error: unknown) => {
+							throw new StepFailure(errorText(error))
+						})
+						let control =
+							lastUnder(now.root, entry.hostRef) ??
+							// A control that moved has another ref: the only one of its role and name is it.
+							onlyControl(now.root, entry.element)
+						// One deeper than a whole read goes is read on its own.
+						control ??= await readControls(
+							entry.windowId,
+							{ root: entry.hostRef, offStates: true },
+							live,
+						).then(
+							(own) => lastUnder(own.root, entry.hostRef) ?? onlyControl(own.root, entry.element),
+							() => undefined,
+						)
+						if (control && standsAt(control) === wanted)
+							return {
+								note: `${describeUiRef(item.ref)} already stands ${wanted}; nothing was sent`,
+							}
+						live?.throwIfAborted()
+					}
 					let outcome: UiActResult
 					try {
 						outcome =
@@ -4530,6 +4859,7 @@ export function createComputerUseTool(
 								: await (host.uiAct as NonNullable<ComputerUseHost['uiAct']>)(
 										entry.hostRef,
 										action ?? item.action,
+										// With a wanted stand, a host that reads the state itself skips on it too.
 										item.value,
 										live,
 									)
@@ -4631,6 +4961,19 @@ export function createComputerUseTool(
 								? await deniedAppRefusal(act, callContext, notSent)
 								: undefined) ?? (await appTierRefusal(act, callContext, notSent))
 						if (refused) throw new StepFailure(refused)
+					}
+					const unreviewed = unreviewedPress(item, act)
+					if (unreviewed) throw notDone(unreviewed)
+					// What the tool chose is where the steps work now, as with a press by ref: a later
+					// step that names its control looks there, and a dialog it brought up is read first.
+					const meant = uiRefs.get(ref)
+					if (meant) {
+						batchRun.window = meant.windowId
+						if (
+							batchRun.windows !== undefined &&
+							(PRESS_ACTIONS.has(item.action) || isChooser(meant.element))
+						)
+							batchRun.pressedByName = true
 					}
 					const ran = await plan(act, undefined).run(signal)
 					return typeof ran === 'string'
@@ -4862,6 +5205,8 @@ export function createComputerUseTool(
 		noteSecrets(snapshot.root, !part)
 		if (!part || holdsFocus(snapshot.root)) {
 			focusedSecret = focusInSecret(snapshot.root, coversSecret, knownSecret)
+			keyboardInText = focusInTextField(snapshot.root)
+			pressFocusIn = focusAsks(snapshot.root) ? windowKey(uiSnapshotWindowId) : undefined
 			focusOf = windowKey(uiSnapshotWindowId)
 			focusSince = 'current'
 		} else lookedAgain()
@@ -5809,6 +6154,8 @@ export function createComputerUseTool(
 						return undefined
 					})
 				: undefined
+		// A delete key the review let pass stays held to a text field, whatever the mode is by then.
+		const reviewedForCommits = options.askOnlyCommits?.() === true
 		const records: StepRecord[] = []
 		const starts: string[] = []
 		let changed = false
@@ -5917,13 +6264,47 @@ export function createComputerUseTool(
 				// may have moved the focus since the last read: the protected field is looked for again,
 				// right before the keys go.
 				const visual = keyboard && visualWindow && actionFrame?.window !== undefined
-				if (visual || writesIntoFocus(step.item.type, 'keys' in step.item && step.item.keys)) {
+				// A delete key nobody was asked about, in a mode that asks only about sending,
+				// deleting and paying: it goes only into a text field, looked at right before it does.
+				const onlyIntoText =
+					step.item.type === 'key' &&
+					step.item.commits === undefined &&
+					options.confirmCommits === true &&
+					(reviewedForCommits || options.askOnlyCommits?.() === true) &&
+					readsControls() &&
+					TEXT_DELETE_KEYS.test(sentKeys(step.item.keys)) &&
+					!askedKeys.has(keyStepKey(toPlan, index, step.item.keys))
+				// Space or Enter, as a key or in typed text, that says nothing and was not asked
+				// about, in that mode: the control that has the keyboard by now answers for it.
+				const press =
+					options.confirmCommits === true &&
+					(reviewedForCommits || options.askOnlyCommits?.() === true) &&
+					!('commits' in step.item && step.item.commits !== undefined)
+						? pressingKey(step.item)
+						: undefined
+				const unaskedPress = press !== undefined && !askedKeys.has(keyStepKey(toPlan, index, press))
+				// For that key only a read made now counts: a field can stop being edited on its own.
+				let inText: boolean | undefined
+				let keysWindow: string | undefined
+				if (
+					onlyIntoText ||
+					visual ||
+					writesIntoFocus(step.item.type, 'keys' in step.item && step.item.keys)
+				) {
 					const id = actionFrame?.window?.window.id
 					const target = windowKey(
 						id ?? knownWindows.find((window) => window.focused && !window.minimized)?.id,
 					)
+					keysWindow = target
 					const protectedField = 'The focused field is protected. Nothing was typed.'
-					if (!visual && focusSince === 'current' && focusOf === target) {
+					// An unasked press is judged by the focus as it is now, not as an earlier read had it.
+					if (
+						!visual &&
+						!onlyIntoText &&
+						!unaskedPress &&
+						focusSince === 'current' &&
+						focusOf === target
+					) {
 						if (focusedSecret) throw new StepFailure(protectedField)
 					} else if (available.has('ui_snapshot') && host.uiSnapshot) {
 						const tree = await readForCheck(
@@ -5937,6 +6318,12 @@ export function createComputerUseTool(
 							throw new StepFailure('The input target changed. Nothing was typed.')
 						if (tree)
 							noteSecrets(tree.root, !(tree.outline || tree.truncated || hidesControls(tree.root)))
+						inText =
+							tree !== undefined &&
+							(id === undefined ||
+								tree.windowId === undefined ||
+								windowKey(tree.windowId) === windowKey(id)) &&
+							focusInTextField(tree.root)
 						if (
 							tree &&
 							focusInSecret(tree.root, visual ? isSecretElement : coversSecret, knownSecret)
@@ -5957,8 +6344,22 @@ export function createComputerUseTool(
 						) {
 							focusedSecret = false
 							focusOf = target
+							pressFocusIn = focusAsks(tree.root) ? target : undefined
 						} else if (focusedSecret && (focusOf === target || !focusOf || !target))
 							throw new StepFailure(protectedField)
+					}
+				}
+				if (unaskedPress && pressFocusIn !== undefined && pressFocusIn === keysWindow)
+					throw notDone(
+						`The keyboard is on a control that sends, deletes or pays, so this ${step.item.type === 'key' ? 'key' : 'text'} would press it. Nothing was sent. Run this step as a call of its own, and the person is asked first.`,
+					)
+				if (onlyIntoText && step.item.type === 'key') {
+					keyboardInText = inText === true
+					if (!keyboardInText) {
+						noTextIn = keysWindow
+						throw notDone(
+							`No text field is seen to have the keyboard, so ${step.item.keys} may delete more than text. Nothing was sent. Run this key as a call of its own, and the person is asked first.`,
+						)
 					}
 				}
 				// An earlier step may have brought an application that is off limits under these points
@@ -5986,8 +6387,12 @@ export function createComputerUseTool(
 					windowCaptureAvailable(host, caps)
 				)
 					postWindowId = step.item.window_id ?? postWindowId ?? observedTarget()
-				if (step.mutating) focusSince = 'moved'
-				else lookedAgain()
+				if (step.mutating) {
+					focusSince = 'moved'
+					keyboardInText = undefined
+					noTextIn = undefined
+					pressFocusIn = undefined
+				} else lookedAgain()
 				const started = performance.now()
 				const ran = await step.run(signal, beforeLook?.rechecked)
 				if (step.mutating) lastInputAt = Date.now()
@@ -6036,7 +6441,8 @@ export function createComputerUseTool(
 					!explicitDisplayFrame &&
 					windowCaptureAvailable(host, caps)
 				)
-					postWindowId = uiSnapshotWindowId
+					// The window the step worked in, which a later read of another one does not change.
+					postWindowId = boundWindowId(step.item as Record<string, unknown>) ?? uiSnapshotWindowId
 				else if (
 					step.item.type === 'wait' &&
 					!visualWindow &&
@@ -6827,17 +7233,176 @@ export function createComputerUseTool(
 	const appOf = async (input: unknown): Promise<string | undefined> => (await appsOf(input))[0]
 
 	/** Why one call must be answered for even in an allowed application; see {@link ComputerUseTool.consequence}. */
+	// The steps by ref whose review saw that they send, delete or pay. A control can be read again,
+	// or for the first time, between a review and the step: what it then is was not asked about.
+	const askedSteps = new Set<string>()
+	// The key steps whose review put them to the person, by the kinds of the steps before them,
+	// which is what their judgement depends on.
+	const askedKeys = new Set<string>()
+	const keyStepKey = (items: readonly unknown[], index: number, keys: string): string =>
+		JSON.stringify([items.slice(0, index).map((item) => isRecord(item) && item.type), keys])
+	/** Steps the tool put together itself, for a control it found; they are judged where it does. */
+	const ownSteps = new WeakSet<object>()
+	const stepKey = (item: { ref?: unknown; action?: unknown; value?: unknown }): string =>
+		JSON.stringify([item.ref, item.action, item.value])
+	const noteReview = (input: unknown): void => {
+		const items = batchActions(input) ?? [input]
+		for (const [index, item] of items.entries()) {
+			if (!isRecord(item)) continue
+			if (item.type === 'ui_act') {
+				if (consequence(item) !== undefined) askedSteps.add(stepKey(item))
+				else askedSteps.delete(stepKey(item))
+				continue
+			}
+			const press = pressingKey(item)
+			const sends = item.type === 'key' && typeof item.keys === 'string' ? item.keys : press
+			if (sends === undefined) continue
+			const commitsOnly = options.askOnlyCommits?.() === true
+			const key = keyStepKey(items, index, sends)
+			if (
+				(press !== undefined && commitsOnly && pressesAskedControl(items, index)) ||
+				(item.type === 'key' && keyAsks(sends, followsInput(items, index), commitsOnly))
+			)
+				askedKeys.add(key)
+			else askedKeys.delete(key)
+		}
+	}
+
+	/** Whether the focus can be looked at right before a key goes. */
+	const readsControls = (): boolean => available.has('ui_snapshot') && host.uiSnapshot !== undefined
+
+	/** Whether a step before this one in the call sends something, so the focus may have moved. */
+	const followsInput = (items: readonly unknown[], index: number): boolean =>
+		items
+			.slice(0, index)
+			.some((item) => isRecord(item) && !READ_ONLY_ACTIONS.has(String(item.type)))
+
+	/** Whether a key step that says nothing of itself is one to ask about. */
+	const keyAsks = (keys: string, afterInput: boolean, commitsOnly: boolean): boolean => {
+		const sent = sentKeys(keys)
+		if (!commitsOnly) return SENDING_OR_DELETING_KEYS.test(sent) || CLOSING_KEYS.test(sent)
+		if (!SENDING_OR_DELETING_KEYS.test(sent)) return false
+		// A delete key removes text while text is edited. Where the focus can be looked at right
+		// before it goes, it is asked about only where the last read already showed it elsewhere.
+		if (!TEXT_DELETE_KEYS.test(sent) || !readsControls()) return true
+		if (afterInput || keyboardInText !== false) return false
+		// A read of another window says nothing of the one the key goes to.
+		const to = windowKey(
+			frames.latest()?.window?.window.id ??
+				knownWindows.find((window) => window.focused && !window.minimized)?.id,
+		)
+		return !to || !focusOf || to === focusOf || to === noTextIn
+	}
+
+	/**
+	 * Whether the control that will have the keyboard when step `index` runs is one whose press is
+	 * asked about, as far as this can be told before the call: the control the last step that sends
+	 * anything focuses, or with none the one the last read showed. Where it cannot be told, the
+	 * focus is looked at right before the key.
+	 */
+	const pressesAskedControl = (items: readonly unknown[], index: number): boolean => {
+		const to = windowKey(
+			frames.latest()?.window?.window.id ??
+				knownWindows.find((window) => window.focused && !window.minimized)?.id,
+		)
+		const last = items
+			.slice(0, index)
+			.filter((item) => isRecord(item) && !READ_ONLY_ACTIONS.has(String(item.type)))
+			.at(-1)
+		if (last === undefined)
+			return pressFocusIn !== undefined && (!to || !pressFocusIn || to === pressFocusIn)
+		if (!isRecord(last) || last.type !== 'ui_act' || last.action !== 'focus') return false
+		const focused = uiRefs.get(String(last.ref))
+		return (
+			focused !== undefined &&
+			pressAsks(focused.element) &&
+			(!to || !focused.windowId || to === windowKey(focused.windowId))
+		)
+	}
+
+	/** Whether a step on this control is refused as one on a password field. */
+	const refusedAsSecret = (entry: UiRef, action: string): boolean => {
+		if (MOVES_ONLY_ACTIONS.has(action)) return false
+		if (action === 'set_value')
+			return secretRefs.has(entry.hostRef) || isSecretElement(entry.element)
+		return coversSecret(entry.element) || secretRefs.get(entry.hostRef) === true
+	}
+
+	/**
+	 * A control the tool found itself is judged by what it turned out to be. Where only that shows
+	 * that the press sends, deletes or pays, it is not made: the step that names the control by its
+	 * ref is the one the person is asked about.
+	 */
+	const unreviewedPress = (
+		asked: { readonly commits?: boolean },
+		act: { readonly type: 'ui_act'; readonly ref: string; readonly action: string },
+	): string | undefined => {
+		ownSteps.add(act)
+		if (options.confirmCommits !== true || asked.commits !== undefined) return undefined
+		if (consequence(asked) !== undefined || consequence(act) === undefined) return undefined
+		return `${describeUiRef(act.ref)} was not pressed: by what it is, this sends, deletes or pays, and the person is asked first. Nothing was sent. Run ui_act {ref: "${act.ref}", action: "${act.action}"} on it.`
+	}
+
 	const consequence = (input: unknown): string | undefined => {
 		const items = batchActions(input) ?? [input]
-		for (const item of items) {
+		const commitsOnly = options.askOnlyCommits?.() === true
+		const words = commitsOnly ? COMMIT_WORDS : CONSEQUENTIAL_WORDS
+		for (const [index, item] of items.entries()) {
 			if (!isRecord(item)) continue
+			// What the step says of itself decides. A step that says nothing is judged by its key, or
+			// by the words of the control it names, as before there was anything to say.
+			const commits = typeof item.commits === 'boolean' ? item.commits : undefined
+			if (commits === false) continue
 			if (
 				item.type === 'key' &&
 				typeof item.keys === 'string' &&
-				CONSEQUENTIAL_KEYS.test(item.keys.trim())
+				(commits || keyAsks(item.keys, followsInput(items, index), commitsOnly))
 			)
 				return `presses ${item.keys}`
+			const press = commitsOnly && commits === undefined ? pressingKey(item) : undefined
+			if (press !== undefined && pressesAskedControl(items, index))
+				return item.type === 'key'
+					? `presses ${press}`
+					: `presses ${LINE_BREAK.test(press) ? 'Enter' : 'Space'}`
+			if (commits && (item.type === 'mouse_click' || item.type === 'mouse_drag'))
+				return 'acts on what is at that point'
+			if (commits && item.type === 'pick_file' && typeof item.path === 'string')
+				return `acts on ${quotedText(item.path)}`
+			// A line break in typed text is a press of Return. Without one, a field can still send
+			// as it fills, and the step says so.
+			if (commits && item.type === 'type_text' && typeof item.text === 'string')
+				return LINE_BREAK.test(item.text) ? 'presses Enter' : 'acts on what it types into'
 			if (item.type === 'ui_act' || item.type === 'ui_named' || item.type === 'ui_do') {
+				const action = String(item.action)
+				const held = typeof item.ref === 'string' ? uiRefs.get(item.ref) : undefined
+				// A step on a password field is refused, so there is nothing to ask about.
+				if (held && refusedAsSecret(held, action)) continue
+				if (item.type === 'ui_named' && commits === undefined) {
+					// Refused as it stands: a press by name says whether it sends, and a password field
+					// is not written into. A step that declares it does send is asked about all the same,
+					// since the name it was given may only stand beside a control that runs.
+					if (PRESS_ACTIONS.has(action)) continue
+					if (SECRET_WORDS.test(comparableText(`${String(item.role)} ${String(item.name)}`)))
+						continue
+				}
+				let meant: UiRef | undefined
+				if (item.type === 'ui_do' && commits === undefined && typeof item.target === 'string') {
+					const at = typeof item.window_id === 'string' ? item.window_id : uiSnapshotWindowId
+					const exact = exactControlRef(at, action as UiElementAction, item.target)
+					meant = exact === undefined ? undefined : uiRefs.get(exact)
+					if (meant && refusedAsSecret(meant, action)) continue
+				}
+				// A value set on a drop-down list is a press on its entry of that name. A combo box that
+				// takes text can be one too: there, only a value that is such a word and no more counts.
+				const chosen =
+					held &&
+					action === 'set_value' &&
+					typeof item.value === 'string' &&
+					(isChooser(held.element) ||
+						(roleKey(held.element.role) === 'combobox' &&
+							isOneWordOfConsequence(item.value, words)))
+						? item.value
+						: undefined
 				const named =
 					typeof item.ref === 'string'
 						? uiRefs.get(item.ref)?.element.nameInferred
@@ -6849,8 +7414,30 @@ export function createComputerUseTool(
 								? `${safeRole(String(item.role))} ${quotedText(item.name)}`
 								: undefined
 				const intent = typeof item.intent === 'string' ? item.intent : undefined
-				if (consequentialWords(named) || consequentialWords(intent))
-					return `acts on ${named ?? intent}`
+				// Where only sending, deleting and paying are asked about, a step that says nothing and
+				// only moves the view or the keyboard sends nothing. Nor does a value written into a
+				// field, whatever the field is called. The other modes ask about a focus too: a key
+				// after it can press the control.
+				const field = (held ?? meant)?.element
+				const writes =
+					commitsOnly &&
+					action === 'set_value' &&
+					chosen === undefined &&
+					(field
+						? !isChooser(field)
+						: item.type === 'ui_named' && TEXT_FIELD_ROLES.has(roleKey(String(item.role))))
+				const judged = !commitsOnly || !MOVES_ONLY_ACTIONS.has(action)
+				// The whole of the control's name is judged, not the shortened one that is shown.
+				const whole =
+					held && !held.element.nameInferred
+						? `${safeRole(held.element.role)} ${held.element.name}`
+						: named
+				const texts = !writes ? [whole, intent, chosen] : []
+				const worded = texts.some((text) => consequentialWords(text, words))
+				if (commits || (judged && worded))
+					return chosen !== undefined && consequentialWords(chosen, words)
+						? `chooses ${quotedText(chosen)} in ${named ?? 'a list'}`
+						: `acts on ${named ?? intent ?? 'a control'}`
 			}
 		}
 		return undefined
@@ -7072,7 +7659,10 @@ export function createComputerUseTool(
 			const setsValue =
 				type === 'pick_file' ||
 				((type === 'ui_act' || type === 'ui_named' || type === 'ui_do') &&
-					(item.action === 'set_value' || typeof item.value === 'string'))
+					(item.action === 'set_value' ||
+						// "on" or "off" beside a press says how a switch should stand, and writes nothing.
+						(typeof item.value === 'string' &&
+							!(PRESS_ACTIONS.has(String(item.action)) && wantedStand(item.value)))))
 			if (!TYPING_ACTIONS.has(type) && !POINTING_ACTIONS.has(type)) continue
 			if (choosesLater(item)) continue
 			const placed = windowsKnown(withShot(item))
@@ -7163,6 +7753,8 @@ export function createComputerUseTool(
 			lastInputAt = undefined
 			// Between turns the person may have moved the focus.
 			focusSince = 'moved'
+			keyboardInText = undefined
+			pressFocusIn = undefined
 		}
 		host.beginTurn?.(context.turnId)
 		callSignal = context.abortSignal
@@ -7284,6 +7876,7 @@ export function createComputerUseTool(
 			browserSetting,
 			options.requireFocusedWindow === true,
 			options.allowVisibleControlPress === true,
+			options.askOnlyCommits !== undefined,
 		),
 		inputSchema: aliasedActionSchema,
 		modelInputSchema: hostModelSchema(
@@ -7306,6 +7899,14 @@ export function createComputerUseTool(
 		destructive: (input: ActionInput) => isDestructiveInput(input),
 		capturesScreen,
 		concurrencySafe: false,
+		...(options.confirmCommits === true
+			? {
+					requiresApproval: (input: ActionInput) => {
+						noteReview(input)
+						return consequence(input) !== undefined
+					},
+				}
+			: {}),
 		presentCall: (input) => ({
 			kind: 'generic',
 			label: label(input),

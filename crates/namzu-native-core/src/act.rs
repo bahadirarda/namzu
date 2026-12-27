@@ -279,13 +279,31 @@ pub fn verify(plan: &Plan, before: &ActState, after: &ActState) -> Option<bool> 
     }
 }
 
+/// Whether an error the pattern call itself returned says that the control did
+/// not do the action: not supported, not enabled, an operation its state does
+/// not allow, or access denied. Any other leaves that open (a press can close
+/// its own window before the call comes back, or the application can answer too
+/// late), so it must never be answered as a control that was not found or
+/// reached: the caller would press it again another way.
+pub fn call_refused(hresult: i32) -> bool {
+    const NOT_ENABLED: i32 = 0x8004_0200_u32 as i32;
+    const NOT_SUPPORTED: i32 = 0x8004_0204_u32 as i32;
+    const INVALID_OPERATION: i32 = 0x8013_1509_u32 as i32;
+    const ACCESS_DENIED: i32 = 0x8007_0005_u32 as i32;
+    matches!(
+        hresult,
+        NOT_ENABLED | NOT_SUPPORTED | INVALID_OPERATION | ACCESS_DENIED
+    )
+}
+
 /// How long to wait between two read-backs of a control that does not yet show
 /// the effect. A pattern call can return a moment before the application
 /// repaints its own state, so the first read-back may still show the old one.
 pub const SETTLE_STEP_MS: u64 = 25;
 
 /// The most a read-back is delayed in all, however long the request's own
-/// timeout is. A control still unchanged after this has not taken the action.
+/// timeout is. A control still unchanged after this is reported as not showing
+/// the action; it may still show it later.
 pub const SETTLE_MAX_MS: u64 = 1_000;
 
 /// Whether to read the control again, and after how many milliseconds. `verdict`

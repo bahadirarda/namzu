@@ -33,7 +33,7 @@ import {
 	textForm,
 	typedText,
 } from './live-typing.js'
-import { MISAIMED, aimsInput } from './screen-native-commands.js'
+import { MISAIMED, UNASKABLE, aimsInput } from './screen-native-commands.js'
 import {
 	type LiveIntent,
 	nativeInText,
@@ -58,6 +58,13 @@ const DOUBT_MS = 2000
 /** How long a move and click wait for a name to begin before they run as a click of their own. */
 const COMMAND_TYPE = SCREEN_TEXT_COMMAND
 const INSPECT_TYPE = SCREEN_INSPECT_COMMAND
+/** The native commands a held drag goes on through. */
+const HELD_THROUGH: ReadonlySet<unknown> = new Set([
+	'computer.move',
+	'computer.release',
+	'computer.sleep',
+	'computer.wait',
+])
 const inertTypes = INERT_SCREEN_COMMANDS
 // An unfamiliar standalone ready body is opaque, never an intent.
 const canDropUnknownReady = droppableScreenCommand
@@ -268,6 +275,8 @@ export interface NativeReady {
 	readonly blind?: true
 	/** A text command refused at this place. It has its answer already; nothing planned after it runs. */
 	readonly refused?: TextSkip
+	/** A text command of the same packet came before it: what that one asks stands by its turn. */
+	readonly behind?: true
 	/** It was cut off: what cut it has ended what was planned, so its turn ends nothing more. */
 	readonly covered?: true
 }
@@ -281,11 +290,7 @@ export interface NativeRun {
 }
 
 /** How a safety check can end without allowing the action. `expired` is a check that never finished. */
-export type UnknownCommandName =
-	| 'voiceUnknownStop'
-	| 'voiceUnknownConfirm'
-	| 'voiceUnknownDraw'
-	| 'voiceUnknownOther'
+export type UnknownCommandName = 'voiceUnknownConfirm' | 'voiceUnknownDraw' | 'voiceUnknownOther'
 
 /** Never the type itself: a name from a closed list, so nothing the service sends is kept. */
 /** Drawing commands that are counted apart when they are dropped: windows of its own,
@@ -297,10 +302,15 @@ const UNDRAWN_COMMANDS: ReadonlySet<unknown> = new Set([
 ])
 
 export function unknownCommandName(type: unknown): UnknownCommandName {
-	if (type === 'computer.stop') return 'voiceUnknownStop'
 	if (typeof type === 'string' && type.startsWith('computer.confirm')) return 'voiceUnknownConfirm'
 	if (UNDRAWN_COMMANDS.has(type)) return 'voiceUnknownDraw'
 	return 'voiceUnknownOther'
+}
+
+/** What a command that does not run is told. The model's own end of its work, or of the session, is
+ * answered as overtaken, never as something that failed. */
+function unrun(type: unknown, otherwise: TextSkip): TextSkip {
+	return type === 'computer.stop' || type === 'computer.hangup' ? 'stale_context' : otherwise
 }
 
 export type SafetyEnd = 'blocked' | 'cancelled' | 'unavailable' | 'expired'
@@ -310,10 +320,10 @@ function checkName(value: unknown): string | undefined {
 	return typeof value === 'string' && value && value.length <= 256 ? value : undefined
 }
 
-/** What a blocked check says of itself, as plain untrusted text: at most 512 characters, one line for
+/** What a blocked check says of itself, as plain untrusted text: at most 4096 characters, one line for
  * each of its lines, without control or formatting characters. Nothing where it says more. */
 function checkExplanation(value: unknown): string | undefined {
-	if (typeof value !== 'string' || value.length > 1024 || [...value].length > 512) return
+	if (typeof value !== 'string' || value.length > 8192 || [...value].length > 4096) return
 	const lines = value
 		.split(/[\n\r\u2028\u2029]+/u)
 		.map((line) =>
@@ -386,6 +396,9 @@ interface ScreenVoiceEventsOptions {
 	readonly reviewEnded?: (outcome: SafetyEnd, explanation?: string) => void
 	/** A safety check began, or the last open one ended: see `checking`. */
 	readonly checking?: () => void
+	/** Asked as a check begins, before `checking`: true where the words going to the keyboard wait it
+	 * out instead of ending with it. `arriving`: a text command is still arriving that they may be. */
+	readonly holdTyping?: (arriving: boolean) => boolean
 	/** The service cancelled a command this host already took in full. False when it had already been
 	 * answered or never ran, so nothing else has to stop. */
 	readonly cancelled?: (commandId: string) => boolean
@@ -425,6 +438,11 @@ interface ActiveCommand {
 	oversized?: boolean
 	/** The words of a typing command that are already on their way to the keyboard. */
 	typing?: LiveTyping
+	/** A safety check began while it arrived: if it is words to type, they wait for the check to allow
+	 * them. As anything else it is refused. */
+	held?: boolean
+	/** How much of its time was left when the check began. */
+	left?: number
 	/** Where a label goes and how it looks, as its begin said, so that its words show as they come. */
 	preview?: {
 		readonly at: unknown
@@ -691,6 +709,8 @@ export class ScreenVoiceEvents {
 	/** The drag recording from its computer.drag to its release, 0 when none is. While one records,
 	 * every move is a point of its path, wherever it comes in a packet. */
 	private dragging = 0
+	/** The last detail asked for while a drag was held, and that drag. */
+	private lookedOnDrag?: { readonly id: string; readonly drag: number }
 	private drags = 0
 	private pictureFloor = 0
 	/** As `pictureFloor`, for native commands: a click of the model's own does not raise it. So
@@ -706,6 +726,8 @@ export class ScreenVoiceEvents {
 	private blind = false
 	/** Commands that began while there was no picture to plan them on. */
 	private readonly blindBegun = new Set<string>()
+	/** Native commands that came after a text command of their packet. */
+	private readonly followers = new Set<string>()
 	/** The picture time of each native command that says one: the earliest of its updates. */
 	private readonly captured = new Map<string, number>()
 	/** Whether any command of this session has said a picture time. */
@@ -763,6 +785,11 @@ export class ScreenVoiceEvents {
 		return !!this.review
 	}
 
+	/** The command that has begun and not ended. */
+	get arrivingId(): string | undefined {
+		return this.active?.id
+	}
+
 	/** Whether a safety check of the service is open. */
 	get checking() {
 		return this.reviewing
@@ -777,6 +804,7 @@ export class ScreenVoiceEvents {
 		if (review.checks.size) return
 		clearTimeout(review.timer)
 		this.review = undefined
+		if (this.active?.held) this.watchPartial()
 		this.options.checking?.()
 	}
 
@@ -798,7 +826,7 @@ export class ScreenVoiceEvents {
 	/** Native commands run only in a continuous session that can answer them and outside a review. While
 	 * a typed question, which is read-only, waits for its answer, only letting go runs: it is always
 	 * right. */
-	private runsNative(type: unknown): boolean {
+	private runsNative(type: unknown, held = false): boolean {
 		return (
 			typeof type === 'string' &&
 			(NATIVE_SCREEN_COMMANDS.has(type) ||
@@ -806,7 +834,8 @@ export class ScreenVoiceEvents {
 				(type === 'computer.move' && !!this.dragging)) &&
 			!!this.options.native &&
 			!!this.options.interrupted &&
-			!this.reviewing &&
+			// Words held for a check are taken in while it is open. Nothing of them goes out until it allows.
+			(!this.reviewing || (held && type === 'computer.type')) &&
 			(type === 'computer.release' || !this.options.questionPending?.())
 		)
 	}
@@ -817,6 +846,25 @@ export class ScreenVoiceEvents {
 			((update.op === 'ready' && record(update.command) && this.runsNative(update.command.type)) ||
 				(update.op === 'begin' && this.runsNative(update.command_type)))
 		)
+	}
+
+	/** Looking closer, speaking to the person and a piece of the command that streams now leave a held
+	 * button where it is. What a text command types or runs ends the drag when that is known. */
+	private keepsButton(update: unknown, id: string): boolean {
+		if (!record(update)) return false
+		if (update.op === 'begin')
+			return update.command_type === INSPECT_TYPE || update.command_type === COMMAND_TYPE
+		if (update.op === 'delta') return this.active?.id === id
+		if (update.op !== 'ready' || !record(update.command)) return false
+		const { type, text } = update.command
+		if (type === INSPECT_TYPE) return true
+		if (type !== COMMAND_TYPE || typeof text !== 'string') return false
+		if (isAnswer(text)) return true
+		const body = this.wrapped(text)
+		// A native command written as text is what it would be on its own.
+		if (body && !body.words) return HELD_THROUGH.has(body.command.type)
+		// Plain words are a written answer. With Full access they are typed, which ends the drag.
+		return !this.options.clicks && !/^[[{]/u.test(text)
 	}
 
 	/** A system shortcut went to another desktop, or did not open what it was to open, or a key closed the
@@ -864,6 +912,12 @@ export class ScreenVoiceEvents {
 		this.endDoubt()
 	}
 
+	/** When the request now known of began, on the machine's clock: typed words, or speech that a
+	 * message has carried. */
+	get requestedAt(): number {
+		return this.requestAt
+	}
+
 	/** When the person last began a request, by speech or typed words, on `performance`'s clock. */
 	get begunAt(): number {
 		return Math.max(this.heardOrder, this.requestOrder)
@@ -900,6 +954,7 @@ export class ScreenVoiceEvents {
 	 * say no picture time in doubt. */
 	endPlanned(at = Date.now()): void {
 		if (!(at > this.ended)) return
+		this.dropHeld()
 		this.ended = at
 		// Where the last move put the pointer is no place for what is planned from here on.
 		this.sceneChanged()
@@ -918,6 +973,16 @@ export class ScreenVoiceEvents {
 		this.endPlanned(at)
 		this.doubtUntil = Math.max(this.doubtUntil, at + DOUBT_MS)
 		this.doubtFrom = Math.max(this.doubtFrom, performance.now())
+	}
+
+	/** Words held for a safety check do not outlive what ends the rest: more of them, on a later
+	 * picture, would be typed where the person or the host has gone since. */
+	private dropHeld() {
+		const active = this.active
+		if (!active?.held) return
+		active.discard = true
+		active.interrupted = true
+		active.typing?.drop()
 	}
 
 	/** A command did not run. What was planned before now was planned on it having run, so it does not
@@ -1122,6 +1187,7 @@ export class ScreenVoiceEvents {
 		placedOn?: LivePictureSize,
 	) {
 		this.notePlanned(id, update.input_video_capture_ntp_ms)
+		if (batch.results.length) this.followers.add(id)
 		const type = command.type
 		// One that is not to run changes nothing on its way: not where the pointer is, not what was aimed
 		// at, and no drag that runs now.
@@ -1207,11 +1273,12 @@ export class ScreenVoiceEvents {
 			return
 		}
 		if (active.type !== COMMAND_TYPE || active.discard || this.pointer || refused) return
-		if (!this.options.clicks || !this.runsNative('computer.type')) return
+		if (!this.options.clicks || !this.runsNative('computer.type', active.held)) return
 		const text = streamedTyping(active.text) ?? plainWords(active.text, true)
 		if (!text) return
 		active.typing = new LiveTyping(text)
 		this.notePlanned(active.id, active.captureNtp)
+		if (batch.results.length) this.followers.add(active.id)
 		if (this.dragging) this.endDragging(batch)
 		batch.natives.push({
 			id: active.id,
@@ -1238,20 +1305,28 @@ export class ScreenVoiceEvents {
 			(active.text && active.text !== text)
 		)
 			return false
-		const body = this.wrapped(text)
-		if (!body || !this.runsNative(body.command.type)) return false
+		const body = this.wrapped(text, wrapper.confirm)
+		if (!body || !this.runsNative(body.command.type, active.held)) return false
 		this.queueWrapped(active.id, body, batch, update)
 		return true
 	}
 
 	/** What the body of a text command says to do: with Full access a body that is no object is words to
 	 * type, and otherwise it can be a native command. */
-	private wrapped(text: unknown): { command: Record<string, unknown>; words: boolean } | undefined {
+	private wrapped(
+		text: unknown,
+		confirm?: unknown,
+	): { command: Record<string, unknown>; words: boolean } | undefined {
 		if (typeof text !== 'string') return
 		const words = this.options.clicks ? plainWords(text) : undefined
-		if (words !== undefined) return { command: { type: 'computer.type', text: words }, words: true }
-		const command = nativeInText(text)
-		return command ? { command, words: false } : undefined
+		const command =
+			words === undefined ? nativeInText(text) : { type: 'computer.type', text: words }
+		if (!command) return
+		// A mark on the envelope is not dropped unsaid: what it is on is asked about, or refused.
+		return {
+			command: confirm === true ? { ...command, confirm } : command,
+			words: words !== undefined,
+		}
 	}
 
 	private queueWrapped(
@@ -1353,6 +1428,11 @@ export class ScreenVoiceEvents {
 		if (state === undefined || state === 'unknown' || state === 'task') {
 			this.seen.set(id, 'reserved')
 			return true
+		}
+		// A detail looked at between two legs of a drag was taken back: the button does not wait for it.
+		if (id === this.lookedOnDrag?.id) {
+			if (this.lookedOnDrag.drag === this.dragging) this.endDragging()
+			this.lookedOnDrag = undefined
 		}
 		if (
 			state === 'answered' ||
@@ -1525,7 +1605,26 @@ export class ScreenVoiceEvents {
 			}
 			this.pictureFloor = Math.max(this.pictureFloor, Date.now())
 			this.nativeFloor = this.pictureFloor
-			this.discardActive()
+			if (!reviewing) {
+				const active = this.active
+				const arriving =
+					active?.type === COMMAND_TYPE &&
+					!active.discard &&
+					!active.interrupted &&
+					!active.oversized &&
+					!this.pointer
+				const held = this.options.holdTyping?.(arriving) === true
+				if (active && arriving && held) {
+					active.held = true
+					// The time the check takes is not the command's own: see `settleCheck`.
+					if (active.deadline !== undefined)
+						active.left = Math.max(0, active.deadline - performance.now())
+					clearTimeout(active.timer)
+					active.timer = undefined
+					active.deadline = undefined
+				}
+			}
+			if (!this.active?.held) this.discardActive()
 			this.endDragging()
 			this.options.invalidate?.()
 			if (!reviewing) this.options.checking?.()
@@ -1667,6 +1766,7 @@ export class ScreenVoiceEvents {
 			}
 			this.pictureFloor = captured
 			this.seen.set(batch.inspect.id, 'inspect')
+			if (this.dragging) this.lookedOnDrag = { id: batch.inspect.id, drag: this.dragging }
 			this.options.inspect?.({
 				sessionId: this.options.id,
 				commandId: batch.inspect.id,
@@ -1761,11 +1861,11 @@ export class ScreenVoiceEvents {
 	private handOverNatives(natives: readonly NativeReady[], run: NativeRun) {
 		if (!natives.length || !this.isReady()) return
 		this.options.native?.(
-			natives.map((native) =>
-				this.blind || this.blindBegun.delete(native.id)
-					? { ...native, blind: true as const }
-					: native,
-			),
+			natives.map((native) => ({
+				...native,
+				...(this.blind || this.blindBegun.delete(native.id) ? { blind: true as const } : {}),
+				...(this.followers.delete(native.id) ? { behind: true as const } : {}),
+			})),
 			run,
 		)
 	}
@@ -1987,10 +2087,13 @@ export class ScreenVoiceEvents {
 	private watchPartial() {
 		const active = this.active
 		if (!active || !this.options.interrupted || active.timer !== undefined) return
-		active.deadline = performance.now() + PARTIAL_TIMEOUT_MS
+		if (this.review && active.held) return
+		const left = active.left ?? PARTIAL_TIMEOUT_MS
+		active.left = undefined
+		active.deadline = performance.now() + left
 		active.timer = setTimeout(() => {
 			if (this.active === active) this.expirePartial()
-		}, PARTIAL_TIMEOUT_MS)
+		}, left)
 	}
 
 	private expirePartial() {
@@ -2241,8 +2344,9 @@ export class ScreenVoiceEvents {
 			takeBack(batch, id)
 			return
 		}
-		// A drag records only moves, pauses and its release. Anything else ends it, unsent.
-		if (this.dragging && !this.nativeUpdate(update)) this.endDragging(batch)
+		// A drag records only moves, pauses and its release. Anything else that acts ends it, unsent.
+		if (this.dragging && !this.nativeUpdate(update) && !this.keepsButton(update, id))
+			this.endDragging(batch)
 		// A stop is heard whatever has become of its command: begun during a safety check, discarded,
 		// expired or never begun. It is read before anything that could drop it, and it approves nothing.
 		if (
@@ -2301,6 +2405,13 @@ export class ScreenVoiceEvents {
 		if (label && record(update.command)) {
 			if (this.active && !this.options.interrupted) return 'screenLabelOverlap'
 			if (this.seen.has(id)) return 'screenReplay'
+			// Words held for a check are not dropped for a label it keeps from showing.
+			if (this.reviewing && this.active?.held) {
+				this.seen.set(id, 'reserved')
+				batch.completed++
+				this.skipTexts([id], 'execution_failed')
+				return
+			}
 			batch.label = true
 			const { text, at } = update.command
 			if (
@@ -2456,7 +2567,8 @@ export class ScreenVoiceEvents {
 			}
 			// So can a text command whose body is itself something to do: words to type, or a native
 			// command. It runs as that command would have on its own. Any other body still needs a begin.
-			const body = command.type === COMMAND_TYPE ? this.wrapped(command.text) : undefined
+			const body =
+				command.type === COMMAND_TYPE ? this.wrapped(command.text, command.confirm) : undefined
 			if (body && this.runsNative(body.command.type)) {
 				if ('append' in update || 'field' in update || 'command_type' in update)
 					return 'screenEnvelope'
@@ -2501,7 +2613,7 @@ export class ScreenVoiceEvents {
 						? 'stale_context'
 						: TASK_SCREEN_COMMANDS.has(command.type)
 							? 'invalid_command'
-							: 'execution_failed',
+							: unrun(command.type, 'execution_failed'),
 				)
 			if (command.type === COMMAND_TYPE && !isAnswer(command.text))
 				holdBack(batch, id, expired ? 'stale_context' : 'execution_failed')
@@ -2578,8 +2690,12 @@ export class ScreenVoiceEvents {
 			// Its words are already on their way to the keyboard, so whoever types them answers it.
 			// The same rules as for a complete command decide, on the whole envelope.
 			const words = plainWords(active.text)
-			const text = words ?? nativeInText(active.text)?.text
-			if (typeof text === 'string') active.typing.complete(text)
+			const command = words === undefined ? nativeInText(active.text) : undefined
+			const text = words ?? command?.text
+			// Typing takes no question, as a whole command does not: what is held back stays untyped,
+			// a line break at its end with it.
+			if ((update.command.confirm ?? command?.confirm) === true) active.typing.drop(UNASKABLE)
+			else if (typeof text === 'string') active.typing.complete(text)
 			else {
 				this.diagnose(`screenTextForm.${textForm(active.text)}`)
 				active.typing.drop(typedText(active.text) === undefined ? DAMAGED : MISAIMED)
@@ -2588,6 +2704,9 @@ export class ScreenVoiceEvents {
 			if (words === undefined) this.diagnose('screenNativeInText')
 			return
 		}
+		// Only words are held: what ends as anything else is refused, also after the check.
+		if (active.held && this.wrapped(update.command.text)?.command.type !== 'computer.type')
+			active.discard = true
 		// Any other end of words that are on their way, as one that differs from them, fails them.
 		if (!active.discard) active.typing?.drop(DAMAGED)
 		const runs = !!active.native && !active.discard && this.runsNative(active.type)
@@ -2616,7 +2735,9 @@ export class ScreenVoiceEvents {
 			this.skipTexts(
 				[id],
 				cutOff(active) ??
-					(TASK_SCREEN_COMMANDS.has(active.type) ? 'invalid_command' : 'execution_failed'),
+					(TASK_SCREEN_COMMANDS.has(active.type)
+						? 'invalid_command'
+						: unrun(active.type, 'execution_failed')),
 			)
 			return
 		}
@@ -2664,9 +2785,14 @@ export class ScreenVoiceEvents {
 			batch.unrecognized ??= cause
 			return
 		}
-		const result = hint
+		const read = hint
 			? namedPointer(update.command.text, hint)
 			: parseLiveIntent(update.command.text)
+		// A mark on the envelope is one on what it says to do.
+		const result =
+			update.command.confirm === true && (read?.kind === 'task' || read?.kind === 'correct')
+				? { ...read, confirm: true as const }
+				: read
 		if (!result) {
 			const cause = hint ? 'voiceIntentLabel' : rejectedLiveIntent(update.command.text)
 			this.diagnose(`screenTextForm.${textForm(update.command.text)}`)

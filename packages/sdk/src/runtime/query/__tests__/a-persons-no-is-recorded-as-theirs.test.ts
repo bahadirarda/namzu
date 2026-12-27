@@ -3,7 +3,8 @@
  * of failed tool result. The record has to tell them apart, from a structured
  * field the review answer sets and never from the refusal text, so a
  * conversation reopened later can say "Declined" and show what the person
- * said. A refusal by policy keeps exactly the shape it always had.
+ * said. A refusal by policy shows no view of its own: it says who refused, and
+ * keeps what it was about for a saved conversation.
  */
 
 import { describe, expect, it, vi } from 'vitest'
@@ -17,6 +18,7 @@ import { defineTool } from '../../../tools/defineTool.js'
 import { ToolManager } from '../../../toolsets/manager.js'
 import type { HITLDecisionRequest, HITLResumeDecision } from '../../../types/hitl/index.js'
 import type { CheckpointId, TurnId } from '../../../types/ids/index.js'
+import { PLAN_MODE_REFUSAL } from '../../../types/permission/index.js'
 import type { ChatCompletionResponse } from '../../../types/provider/index.js'
 import type { SessionEvent } from '../../../types/session/index.js'
 import {
@@ -27,11 +29,13 @@ import {
 	generateTurnId,
 } from '../../../utils/id.js'
 import type { Logger } from '../../../utils/logger.js'
+import { autoReviewBlockedFeedback, autoReviewStoppedFeedback } from '../auto-review/feedback.js'
 import { DECLINED_TOOL_CALL_FEEDBACK } from '../declined.js'
 import type { SessionEventDraft } from '../events.js'
 import { ToolExecutor } from '../executor.js'
 import { drainQuery } from '../index.js'
-import { createReviewHandler } from '../review-policy.js'
+import { DEFAULT_REPEAT_THRESHOLDS, RepeatCallTracker } from '../repeat-call.js'
+import { SCREEN_CONSENT_DECLINED_FEEDBACK, createReviewHandler } from '../review-policy.js'
 
 const logger = (): Logger => {
 	const stub = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }
@@ -239,13 +243,15 @@ describe('a call a policy refused', () => {
 			toolName: 'edit',
 			result: 'Error: Tool "edit" was not executed. Refused: strict mode does not run edits.',
 			isError: true,
-			// The kind of refusal, as a field; the wording above is the model's.
+			// The kind of refusal and who made it, as fields; the wording above is the model's.
 			facts: {
 				kind: 'failure',
 				reason: 'blocked',
 				subject: 'edit',
-				note: 'Refused: strict mode does not run edits.',
+				note: 'Strict mode does not run edits.',
+				refusedBy: 'permissions',
 			},
+			savedPresentation: { kind: 'generic', label: '/repo/src/app.css' },
 		})
 		expect(event).not.toHaveProperty('presentation')
 	})
@@ -400,5 +406,57 @@ describe('through a whole turn', () => {
 		const [done] = await run({ action: 'reject_tools', feedback: 'Strict mode.' })
 		expect(done).toMatchObject({ isError: true })
 		expect(done).not.toHaveProperty('presentation')
+	})
+})
+
+describe('who a refusal is told as, and what the call was about', () => {
+	const refusedWith = async (reason: string) => {
+		const f = fixture()
+		await f.executor.executeBatch(editCall(), new Map([['call_1', reason]]))
+		const event = f.completed()[0] as { facts?: { refusedBy?: string; note?: string } }
+		return { by: event.facts?.refusedBy, note: event.facts?.note }
+	}
+
+	it.each([
+		['Blocked by the authorization gate: Matched rule: deny_edits', 'permissions'],
+		['Blocked by a permission_request hook: not on Fridays', 'hook'],
+		[autoReviewBlockedFeedback('it deletes history'), 'auto_mode'],
+		[autoReviewStoppedFeedback('the check could not be completed'), 'auto_mode'],
+	])('names who wrote %j', async (reason, by) => {
+		expect((await refusedWith(reason)).by).toBe(by)
+	})
+
+	it('names nobody for words the engine did not write as a refusal of its own', async () => {
+		for (const reason of ['Please do not do that.', SCREEN_CONSENT_DECLINED_FEEDBACK])
+			expect((await refusedWith(reason)).by).toBeUndefined()
+	})
+
+	it('names no permission for a repeated call the guard stopped running', async () => {
+		const tracker = new RepeatCallTracker()
+		const input = { command: 'ls /gone' }
+		for (let i = 0; i < DEFAULT_REPEAT_THRESHOLDS.refuseFailedAfter; i++)
+			tracker.record('bash', input, { failed: true, result: 'no such folder' })
+		const reason = tracker.refusal('bash', input)
+		expect(reason).toBeDefined()
+		expect((await refusedWith(reason as string)).by).toBeUndefined()
+	})
+
+	it('keeps the direction a mode gives the model out of the line a person reads', async () => {
+		expect((await refusedWith(PLAN_MODE_REFUSAL)).note).toBe('Plan mode is read-only.')
+	})
+
+	it('names the query of a search whose tool says nothing about its calls', async () => {
+		const f = fixture()
+		const search = response('web_search', { query: 'vite dev server port' })
+		await f.executor.executeBatch(
+			search,
+			new Map([['call_1', DECLINED_TOOL_CALL_FEEDBACK]]),
+			undefined,
+			undefined,
+			new Map([['call_1', {}]]),
+		)
+		expect(f.completed()[0]).toMatchObject({
+			presentation: { kind: 'generic', label: 'vite dev server port', declined: {} },
+		})
 	})
 })
