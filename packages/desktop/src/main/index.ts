@@ -73,6 +73,7 @@ import type {
 	PalSubscriptionCreate,
 	PalSubscriptionDisable,
 } from '../shared/pal-communication-protocol.js'
+import { type PaneMenuState, readPaneMenuState } from '../shared/pane-menu.js'
 import { parseArchiveProjectChatsOptions } from '../shared/project-archive-chats-protocol.js'
 import type { ProjectFilesAddRequest } from '../shared/project-files-protocol.js'
 import {
@@ -108,6 +109,7 @@ import { PLAN_APPROVAL_CAPABILITY } from '../shared/question-protocol.js'
 import { type ScheduleJobSummaryAnswer, waitsForAnswer } from '../shared/schedule-protocol.js'
 import type { DataFolderKind, DesktopInfo, DesktopSettings } from '../shared/settings-protocol.js'
 import { shortcutLabel } from '../shared/shortcuts.js'
+import { withConversationReplaced } from '../shared/sidebar-arrangement.js'
 import { defineOf } from '../shared/state-registry.js'
 import { SHELL_CHOICE_LABELS, availableShells, isTerminalTabId } from '../shared/terminal-tabs.js'
 import {
@@ -117,7 +119,7 @@ import {
 } from '../shared/terminal-view.js'
 import { readTranscriptSnapshot } from '../shared/transcript-snapshot.js'
 import { UNSAVED_WORK, type UnsavedItem } from '../shared/unsaved-work-protocol.js'
-import { updateMenuEntry } from '../shared/update-protocol.js'
+import { type UpdateBlocker, updateMenuEntry } from '../shared/update-protocol.js'
 import type { UsageGroupBy } from '../shared/usage-report-protocol.js'
 import { readVoiceChunk } from '../shared/voice-input-protocol.js'
 import {
@@ -165,6 +167,8 @@ import { buildContextMenuTemplate } from './context-menu.js'
 import { voiceSourceToStart } from './control-bar-voice.js'
 import { ControlBar } from './control-bar-window.js'
 import { bothDenied, ownDeniedApps, projectDeniedApps } from './control-screen-denied.js'
+import { ConversationMenus } from './conversation-menus.js'
+import { ConversationPullRequests, PULL_REQUEST_TICK_MS } from './conversation-pull-requests.js'
 import { CRASH_FOLDER, CRASH_LIMITS, CrashNotices, pruneCrashDumps } from './crash-capture.js'
 import {
 	DamagedFileError,
@@ -252,6 +256,7 @@ import { windowsNotificationsBlocked } from './notification-permission.js'
 import { NotificationSounds } from './notification-sound.js'
 import { OpenIn, systemOpenInHost } from './open-in.js'
 import { Operator } from './operator.js'
+import { pickOverlayPreferences } from './page-pick.js'
 import {
 	type ComputerCliCommand,
 	type ComputerCliLease,
@@ -269,6 +274,8 @@ import {
 import { IdleStopper } from './pal-computer-idle.js'
 import { PalComputerSetupService } from './pal-computer-setup.js'
 import { PalStreamProxy } from './pal-stream-proxy.js'
+import { paneMenuItems } from './pane-menu.js'
+import { pointerViewPreferences } from './pane-pointer.js'
 import { PendingQueue, readQuickEntry } from './pending-entries.js'
 import { LegacyAccessMirror, ProjectAccess, mirrorToOlderFiles } from './project-access.js'
 import { projectDraftOwner } from './project-draft-owner.js'
@@ -319,6 +326,7 @@ import { announceRecordingTheme } from './recording/windows.js'
 import { recoveryCardPage, recoveryCardUrl } from './recovery-card.js'
 import { selectRendererPage } from './renderer-page.js'
 import {
+	DESKTOP_APP_ACTIONS_CAPABILITY,
 	DESKTOP_BROWSER_PANE_CAPABILITY,
 	DESKTOP_BROWSER_PANE_NEW_TAB_CAPABILITY,
 	DESKTOP_BROWSER_PANE_PERSON_TABS_CAPABILITY,
@@ -326,9 +334,12 @@ import {
 	DESKTOP_COMPUTER_FRAME_JPEG_CAPABILITY,
 	DESKTOP_MICROSOFT_SIGN_IN_CAPABILITY,
 	DESKTOP_PROJECT_THREADS_CAPABILITY,
+	DESKTOP_QUESTION_ASIDE_CAPABILITY,
 	DESKTOP_RETRY_LIVE_INPUT_CAPABILITY,
 	DESKTOP_SCHEDULE_CARD_CAPABILITY,
+	DESKTOP_SECRET_PROMPT_CAPABILITY,
 	DESKTOP_SHELL_TAB_CAPABILITY,
+	DESKTOP_TASK_SUGGESTION_CAPABILITY,
 	DESKTOP_TOOL_SERVERS_CAPABILITY,
 	DESKTOP_WORKFLOWS_CAPABILITY,
 } from './required-extensions.js'
@@ -358,6 +369,7 @@ import { keepExtension, saveDialogFilters, saveImageCopy } from './session-outpu
 import { SettingsConfirmation } from './settings-confirmation.js'
 import { ShortcutController } from './shortcut-controller.js'
 import { runShutdown } from './shutdown-sequence.js'
+import { SidebarArrangementStore } from './sidebar-arrangement-store.js'
 import { SidebarSnapshotStore } from './sidebar-snapshot-store.js'
 import {
 	answeredSince,
@@ -1154,6 +1166,14 @@ const command: RuntimeCommand = {
 		DESKTOP_TOOL_SERVERS_CAPABILITY,
 		// This app can show the screen of a shell tab the person has open.
 		DESKTOP_SHELL_TAB_CAPABILITY,
+		// This app keeps a question that does not stop the work above the message box.
+		DESKTOP_QUESTION_ASIDE_CAPABILITY,
+		// This app offers a task the reply noticed, and starts it in a conversation of its own.
+		DESKTOP_TASK_SUGGESTION_CAPABILITY,
+		// This app renames, pins and archives conversations and opens panes when a reply asks.
+		DESKTOP_APP_ACTIONS_CAPABILITY,
+		// This app has a hidden box for the password a running command asks for.
+		DESKTOP_SECRET_PROMPT_CAPABILITY,
 		...(process.platform === 'darwin' ? [COMPUTER_ICON_PREVIEW] : []),
 		PLAN_APPROVAL_CAPABILITY,
 	],
@@ -1231,6 +1251,7 @@ function noteWaitingRuns(jobs: readonly ScheduleJobSummaryAnswer[] | null): void
 	)
 	if (next.join(' ') === waitingRuns.join(' ')) return
 	waitingRuns = next
+	menus.changed?.()
 	attention.update(countedForAttention())
 }
 /** The conversations the icon counts: a kind set to Off adds none; Badge only and Banner both do. */
@@ -1719,7 +1740,31 @@ function rememberChatFolders(): void {
 		diagnostics.record('ipc_failed', { operation: 'saveDraft', error })
 	}
 }
-const operator = new Operator(
+const sidebarArrangement = new SidebarArrangementStore(
+	join(app.getPath('userData'), 'sidebar-arrangement.json'),
+	(error) => diagnostics.record('ipc_failed', { operation: 'sidebarArrangement', error }),
+)
+/** Which pull request each conversation is linked to and how it stands, for the sidebar's rows. */
+const pullRequests: ConversationPullRequests = new ConversationPullRequests(
+	join(app.getPath('userData'), 'conversation-pull-requests.json'),
+	{
+		ask: (urls) => operator.pullRequestStatuses(urls),
+		changed: (marks) =>
+			sendToWindow(undefined, 'namzu:event', {
+				kind: 'pull-requests',
+				marks,
+			} satisfies DesktopEvent),
+		watched: () =>
+			windows.entries().some(([, window]) => !window.isDestroyed() && window.isVisible()),
+		onError: (error) => diagnostics.record('ipc_failed', { operation: 'pullRequestMarks', error }),
+	},
+)
+// The store decides what is due; these only give it the chance.
+setInterval(() => void pullRequests.refresh(), PULL_REQUEST_TICK_MS).unref()
+app.on('browser-window-focus', () => void pullRequests.refresh())
+/** Set once the menus exist; an event told before then has no menu to change. */
+const menus: { changed?: () => void } = {}
+const operator: Operator = new Operator(
 	command,
 	(event: DesktopEvent) => {
 		if (
@@ -1804,6 +1849,7 @@ const operator = new Operator(
 		// A page is told when its extension's state changes, so it can adapt; it cannot change it.
 		if (event.kind === 'extensions-state') extensionUi?.stateChanged(event.id, event.state)
 		windows.fanout(event, (error) => diagnostics.record('renderer_failed', { error }))
+		menus.changed?.()
 	},
 	app.getPath('userData'),
 	diagnostics,
@@ -1842,6 +1888,22 @@ const operator = new Operator(
 		terminalOpenIn: (folder: string): boolean => terminals.openIn(folder),
 		handTerminals: (from: string, to: string) => terminals.hand(from, to),
 		readShellTab: (input): Promise<ShellTabReading> => terminals.readShell(input),
+		windowOpen: () => windows.entries().some(([, window]) => !window.isDestroyed()),
+		// What the Archive menu does beside the operator's own removal.
+		conversationArchived: (sessionId) => {
+			releaseAwake((held) => held === sessionId)
+			for (const pane of browserPanes.values()) pane.forgetConversation(sessionId)
+			viewState.forgetConversation(sessionId, { archived: true })
+		},
+		conversationReplaced: (from, to) => {
+			const now = sidebarArrangement.get()
+			const next = withConversationReplaced(now, from, to)
+			if (next === now) return
+			const arrangement = sidebarArrangement.set(next)
+			windows.fanout({ kind: 'sidebar-arrangement', arrangement }, (error) =>
+				diagnostics.record('renderer_failed', { error }),
+			)
+		},
 		checkTerminalFolders: () => terminals.checkFolders(),
 		threadWorkChanged: () => sleepGuard.update(),
 		scheduledRunsWorking: () => scheduledRunsWorking,
@@ -1934,6 +1996,7 @@ const operator = new Operator(
 				: {}),
 		},
 		viewedConversations,
+		pullRequests,
 		conversationsOpen: () =>
 			new Set([...viewedTabs(workspace.snapshot(), () => true), ...conversationsShown.all()]),
 		openConversationTabs: () =>
@@ -2429,6 +2492,27 @@ const trayController = new TrayController({
 })
 // The tray follows the system's bar, not the app's own appearance choice.
 nativeTheme.on('updated', () => void trayController.refreshIcon())
+/** The conversation rows of the tray menu and the Mac's Dock menu. */
+const conversationMenus = new ConversationMenus({
+	platform: process.platform,
+	read: () => operator.menuConversations(waitingRuns),
+	open: (conversationId) => {
+		// A choice still waiting means a window is starting: the later one takes its place there.
+		if (
+			!pendingEntries.choiceWaits() &&
+			windows.entries().some(([, window]) => !window.isDestroyed())
+		)
+			return showConversationFromNotice(conversationId)
+		pendingEntries.addConversation(conversationId)
+		deliverPending()
+	},
+	apply: (items) => {
+		trayController.setConversations(items)
+		app.dock?.setMenu(Menu.buildFromTemplate(items))
+	},
+	onError: (error) => diagnostics.record('ipc_failed', { operation: 'conversationMenus', error }),
+})
+menus.changed = () => conversationMenus.changed()
 /** The app stays running with no window: always on macOS, and on the others while the tray icon is up. */
 const staysRunningWithoutWindows = () => process.platform === 'darwin' || trayController.shown()
 /**
@@ -2808,10 +2892,26 @@ function tabMenuState(): TabMenuState {
 	const id = open.find(([, window]) => window === target)?.[0] ?? ''
 	return tabMenuStates.get(id) ?? { several: false }
 }
+/** The panels each window last said it can show, for the View menu. */
+const paneMenuStates = new Map<string, PaneMenuState>()
+/** The panels the built menu's rows were made for. */
+let paneMenuBuilt = '{}'
+function paneMenuState(): PaneMenuState {
+	const open = windows.entries()
+	const target = pickWindowTarget(open, windowFocusOrder, workspace.pendingNativeWindows())
+	return paneMenuStates.get(open.find(([, window]) => window === target)?.[0] ?? '') ?? {}
+}
+/** What the built menu's rows depend on in the window a command would go to. */
+const commandMenuState = () => JSON.stringify([tabMenuState(), paneMenuState()])
 /** The Back and Forward rows answer for the window a command would go to. */
 function applyHistoryMenu(): void {
 	// Only a Mac shows the native File menu; its rows come and go with the tabs of that window.
-	if (process.platform === 'darwin' && JSON.stringify(tabMenuState()) !== tabMenuBuilt)
+	// Elsewhere the same menu is what the window's own draws, so its panel rows are kept current too.
+	if (
+		process.platform === 'darwin'
+			? commandMenuState() !== tabMenuBuilt
+			: JSON.stringify(paneMenuState()) !== paneMenuBuilt
+	)
 		refreshCommandMenu?.()
 	const menu = Menu.getApplicationMenu()
 	const back = menu?.getMenuItemById(HISTORY_BACK_MENU_ID)
@@ -3224,6 +3324,7 @@ function register(): void {
 	>()
 	type WindowContext = { id: string; window: BrowserWindow }
 	const readOwners = new Map<string, number>([
+		['secretPrompts', 0],
 		['palCommunication', 0],
 		['palInbox', 0],
 		['draft', 0],
@@ -3305,6 +3406,7 @@ function register(): void {
 		['respondPermission', 0],
 		['allowPermissionFolder', 0],
 		['answerQuestion', 0],
+		['answerSecret', 0],
 		['revokeComputerApp', 0],
 		['removeConversationAllow', 0],
 		['stopJob', 0],
@@ -3408,6 +3510,9 @@ function register(): void {
 		'archivedConversations',
 		'threadMarks',
 		'markThread',
+		'pullRequestMarks',
+		'sidebarArrangement',
+		'setSidebarArrangement',
 		'setConversationUnread',
 		'setPalUnread',
 		// Read from the app's own records; the Scheduled page asks it of every project at once.
@@ -3600,6 +3705,7 @@ function register(): void {
 				collapsedSections: operator.sidebarCollapsed(),
 				sidebarFilter: operator.sidebarFilter(),
 				sidebarView: operator.sidebarView(),
+				sidebarArrangement: sidebarArrangement.get(),
 				notice,
 				...(crashNotices.current() ? { crashNotice: crashNotices.current() } : {}),
 			} satisfies DesktopBoot
@@ -3845,6 +3951,12 @@ function register(): void {
 		const said = (state ?? {}) as Partial<TabMenuState>
 		const close = (['tab', 'conversation', 'terminal'] as const).find((kind) => kind === said.close)
 		tabMenuStates.set(id, { ...(close ? { close } : {}), several: said.several === true })
+		applyHistoryMenu()
+	})
+	handleWindow('setPaneMenuState', ({ id }, state: unknown) => {
+		const said = readPaneMenuState(state)
+		if (!said) return
+		paneMenuStates.set(id, said)
 		applyHistoryMenu()
 	})
 	handle('takeScheduledRunNotices', (handled: unknown) => {
@@ -4544,11 +4656,14 @@ function register(): void {
 	handleWindow('checkForUpdateByHand', ({ window }) => {
 		void askAboutUpdates(window)
 	})
-	handle('installUpdate', (options?: unknown) =>
-		updates.install({
-			closeCopies: (options as { closeCopies?: unknown } | undefined)?.closeCopies === true,
-		}),
-	)
+	handle('installUpdate', (options?: unknown) => {
+		const asked = options as { closeCopies?: unknown; stopWork?: unknown } | undefined
+		// Only the names the updater knows as work a restart can end are taken in.
+		return updates.install({
+			closeCopies: asked?.closeCopies === true,
+			...(Array.isArray(asked?.stopWork) ? { stopWork: asked.stopWork as UpdateBlocker[] } : {}),
+		})
+	})
 	handle('cancelUpdateInstall', () => updates.cancel())
 	handleWindow('reportUiBusy', ({ id }, busy: unknown) => updates.report(id, busy))
 	handle('engineDelivery', () => engineDelivery?.view() ?? UNAVAILABLE_ENGINE_VIEW)
@@ -4742,6 +4857,14 @@ function register(): void {
 	handle('pals', () => operator.listPals())
 	handle('setSidebarFilter', (value: unknown) => operator.setSidebarFilter(value))
 	handle('setSidebarView', (value: unknown) => operator.setSidebarView(value))
+	handle('sidebarArrangement', () => sidebarArrangement.get())
+	handle('setSidebarArrangement', (value: unknown) => {
+		const arrangement = sidebarArrangement.set(value)
+		windows.fanout({ kind: 'sidebar-arrangement', arrangement }, (error) =>
+			diagnostics.record('renderer_failed', { error }),
+		)
+		return arrangement
+	})
 	handle('sidebarCollapsed', () => operator.sidebarCollapsed())
 	handle('acknowledgeNotice', (id: unknown) => {
 		const damagedAcknowledged = damagedNotices.acknowledge(id)
@@ -4760,6 +4883,7 @@ function register(): void {
 	handle('palUnread', () => operator.palUnread())
 	handle('setPalUnread', (id: unknown, unread: unknown) => operator.setPalUnread(id, unread))
 	handle('conversationUnread', () => operator.conversationUnread())
+	handle('pullRequestMarks', () => pullRequests.marks())
 	handle('setConversationUnread', (id: unknown, unread: unknown) =>
 		operator.setConversationUnread(id, unread),
 	)
@@ -4843,7 +4967,7 @@ function register(): void {
 		// What the window kept about it (panel tabs, presentation) goes with it.
 		if (typeof id === 'string') {
 			for (const pane of browserPanes.values()) pane.forgetConversation(id)
-			viewState.forgetConversation(id)
+			viewState.forgetConversation(id, { archived: result.archived })
 		}
 		return result
 	})
@@ -5581,6 +5705,7 @@ function register(): void {
 	)
 	handle('conversations', async (id: string) => {
 		const listed = await operator.listConversations(id)
+		conversationMenus.changed()
 		recordOnce('conversations_listed')
 		return listed
 	})
@@ -5602,10 +5727,11 @@ function register(): void {
 		const groupId =
 			before.layout.windows.find((item) => item.id === windowId)?.focusedGroupId ??
 			before.homeGroupId
-		const conversation = await operator.newConversation(id, {
-			worktree: (options as { worktree?: unknown } | undefined)?.worktree,
+		const wanted = options as { worktree?: unknown; background?: unknown } | undefined
+		const conversation = await operator.newConversation(id, { worktree: wanted?.worktree })
+		workspace.open(windowId, conversation.id, groupId, {
+			keepFront: wanted?.background === true,
 		})
-		workspace.open(windowId, conversation.id, groupId)
 		return conversation
 	})
 	handle('openOverview', (id: string) => operator.openOverview(id))
@@ -5847,6 +5973,10 @@ function register(): void {
 	handle('answerQuestion', (id: string, request: string, response: unknown) =>
 		operator.answerQuestion(id, request, response),
 	)
+	handle('secretPrompts', (id: string) => operator.secretPrompts(id))
+	handle('answerSecret', (id: string, request: string, answer: unknown) =>
+		operator.answerSecret(id, request, answer),
+	)
 	handle('revokeComputerApp', (id: string, app: string) => operator.revokeComputerApp(id, app))
 	handle('computerAllowedApps', () => operator.alwaysAllowedApps())
 	handle('removeComputerAllowedApp', (app: unknown) => operator.removeAlwaysAllowedApp(app))
@@ -5977,6 +6107,12 @@ async function createWindow(
 	window.webContents.on('did-finish-load', () => applyAppZoom(window))
 	const paneHost = new BrowserPaneHost({
 		window,
+		pointing: {
+			overlay: () => new WebContentsView({ webPreferences: pickOverlayPreferences() }),
+			pointer: () => new WebContentsView({ webPreferences: pointerViewPreferences() }),
+			images: nativeImage,
+			reducedMotion: () => systemPreferences.getAnimationSettings().prefersReducedMotion,
+		},
 		createView: (partition, popup) =>
 			new WebContentsView(
 				popup ? { webContents: popup } : { webPreferences: pageViewPreferences(partition) },
@@ -6263,8 +6399,10 @@ async function createWindow(
 		releaseAwake((_sessionId, hold) => hold.windowId === windowId)
 		showsNothing()
 		windows.remove(windowId)
+		if (windows.entries().length === 0) operator.declineSecrets()
 		historyStates.delete(windowId)
 		tabMenuStates.delete(windowId)
+		paneMenuStates.delete(windowId)
 		quickDestinations.delete(windowId)
 		// What this window still had of Quick Entry shows in the one in front, or in the next opened.
 		if (pendingEntries.release(windowId)) {
@@ -6587,6 +6725,7 @@ const updates: UpdateController = new UpdateController({
 		if (removed > 0) diagnostics.record('update_cache_cleared', { count: removed })
 	},
 	refreshBlockers: lookBeforeRestart,
+	workUnderWay: () => operator.updateWork(),
 	mainBlockers: () => {
 		// A closed window can no longer be busy.
 		updates.retainWindows(windows.entries().map(([id]) => id))
@@ -7455,7 +7594,8 @@ void app
 		refreshCommandMenu = () => {
 			const shortcuts = settingsStore.get().commandShortcuts
 			const state = tabMenuState()
-			tabMenuBuilt = JSON.stringify(state)
+			tabMenuBuilt = commandMenuState()
+			paneMenuBuilt = JSON.stringify(paneMenuState())
 			// A row's key is the page's while a window is open; with none, the menu takes it.
 			const row = (id: CommandId, label: string, run: () => void) => ({
 				...commandMenuKeys(process.platform, id, label, shortcuts),
@@ -7517,6 +7657,11 @@ void app
 						},
 					]
 				: []
+			const paneRows = paneMenuItems(process.platform, paneMenuState(), shortcuts, runMenuCommand)
+			const menuKey = (item: typeof paneRows.search) => ({
+				...item,
+				click: unlessPageKey(item.click, () => windows.entries().length > 0),
+			})
 			const menu = Menu.buildFromTemplate([
 				...(process.platform === 'darwin'
 					? [
@@ -7553,6 +7698,8 @@ void app
 					// Namzu is an app, not a browser: no Reload / Force Reload, and the
 					// developer tools only in a development build.
 					submenu: [
+						menuKey(paneRows.search),
+						{ type: 'separator' as const },
 						// Elsewhere these are buttons at the top of the window.
 						...(process.platform === 'darwin'
 							? [
@@ -7574,6 +7721,8 @@ void app
 									{ type: 'separator' as const },
 								]
 							: []),
+						...paneRows.panes.map(menuKey),
+						{ type: 'separator' as const },
 						{
 							label: 'Actual Size',
 							accelerator: 'CommandOrControl+0',

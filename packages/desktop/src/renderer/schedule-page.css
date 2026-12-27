@@ -157,6 +157,17 @@
 }
 
 /* Cards */
+.schedule-group-heading {
+	margin: 0 0 4px;
+	padding: 0 12px;
+	color: var(--muted-foreground);
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+	font-weight: var(--weight-control);
+}
+section + section > .schedule-group-heading {
+	margin-top: 20px;
+}
 .schedule-cards {
 	display: flex;
 	flex-direction: column;
@@ -639,6 +650,12 @@
 .schedule-history li:last-child {
 	border-bottom: 0;
 }
+.schedule-history li.schedule-run-latest {
+	flex-direction: column;
+	align-items: stretch;
+	gap: 0;
+	padding: 6px 16px 10px;
+}
 .schedule-history-text {
 	flex: 1;
 	min-width: 0;
@@ -797,44 +814,6 @@
 	width: 100%;
 }
 
-/* The project choice beside search: the name of the project whose tasks the list shows. */
-.schedule-project-filter {
-	display: inline-flex;
-	flex: 0 1 auto;
-	align-items: center;
-	gap: 4px;
-	min-width: 0;
-	max-width: 200px;
-	height: 28px;
-	padding: 0 8px;
-	border: 0;
-	border-radius: var(--radius-control);
-	background: transparent;
-	color: var(--muted-foreground);
-	font: inherit;
-	font-size: var(--text-interface);
-	transition: background-color 150ms var(--motion-ease), color 150ms var(--motion-ease);
-}
-.schedule-project-filter svg {
-	flex: none;
-	width: 14px;
-	height: 14px;
-}
-.schedule-project-filter-name {
-	min-width: 0;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-.schedule-project-filter:hover,
-.schedule-project-filter[data-popup-open],
-.schedule-project-filter[data-active] {
-	background: var(--sidebar-row-hover);
-	color: var(--foreground);
-}
-.schedule-project-filter:focus-visible {
-	background-color: var(--focus-tint);
-}
 /* The folder of a task made from a project: shown, not chosen. */
 .schedule-locked-folder {
 	display: flex;

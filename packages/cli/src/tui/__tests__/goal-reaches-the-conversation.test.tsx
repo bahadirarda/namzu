@@ -289,7 +289,12 @@ it('shows effective settings without sending a turn or changing them on cancel',
 		() => harness.lastFrame()?.includes('Configuration') ?? false,
 		'settings menu did not open',
 	)
-	expect(harness.lastFrame()).toContain('goal-provider')
+	// Model, effort and permissions are on the last tab: left from the first wraps to it.
+	harness.stdin.write('\x1b[D')
+	await until(
+		() => harness.lastFrame()?.includes('goal-provider') ?? false,
+		'the conversation tab did not open',
+	)
 	expect(harness.lastFrame()).toContain('goal-model')
 	expect(harness.lastFrame()).toContain('Ask before changes')
 	expect(sends).toBe(0)

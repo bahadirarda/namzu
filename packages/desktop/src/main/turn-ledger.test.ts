@@ -272,3 +272,20 @@ describe('the turn ledger', () => {
 		expect(rebase(snapshot, waiting.held, [event]).turnLedger).toEqual(next.ledger)
 	})
 })
+
+describe('the replies of a conversation, counted', () => {
+	it('tells the running reply from the next one', () => {
+		const ledger = new TurnLedger()
+		expect(ledger.replies).toBe(0)
+		expect(ledger.submit()).toBe(true)
+		expect(ledger.replies).toBe(1)
+		// A second submit while one runs starts nothing.
+		expect(ledger.submit()).toBe(false)
+		expect(ledger.replies).toBe(1)
+		const settlement = Symbol()
+		ledger.endTurn(settlement, 'end_turn')
+		ledger.releaseAdmission(settlement)
+		expect(ledger.submit()).toBe(true)
+		expect(ledger.replies).toBe(2)
+	})
+})

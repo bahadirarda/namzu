@@ -286,6 +286,47 @@ describe('connector status', () => {
 	})
 })
 
+describe('the state word of a connector’s row', () => {
+	const connector = (
+		status: ConnectorRowModel['status'],
+		over: Partial<ConnectorRowModel> = {},
+	): ConnectorRowModel => ({
+		name: 'srv',
+		type: 'Remote',
+		source: 'Your own settings',
+		status,
+		title: 'srv',
+		...over,
+	})
+	const rowOf = (status: ConnectorRowModel['status'], over: Partial<ConnectorRowModel> = {}) =>
+		toRows({ plugins: [], live: false, connectors: [connector(status, over)] })[0]
+
+	it('says Connected only for one that is, and Not connected for one not yet tried', () => {
+		expect(rowOf({ kind: 'connected' })?.connection).toBe('Connected')
+		expect(rowOf({ kind: 'idle' })?.connection).toBe('Not connected')
+		expect(rowOf({ kind: 'unused' })?.connection).toBe('Not connected')
+		// A badge says these, so no second word does.
+		for (const status of [
+			{ kind: 'failed' },
+			{ kind: 'setup' },
+			{ kind: 'approve' },
+			{ kind: 'off' },
+		] as const)
+			expect(rowOf(status)?.connection, status.kind).toBeUndefined()
+	})
+
+	it('claims nothing while the project’s connectors could not be read', () => {
+		expect(rowOf({ kind: 'idle' }, { unread: true })?.connection).toBeUndefined()
+		expect(rowOf({ kind: 'unused' }, { unread: true })?.connection).toBeUndefined()
+	})
+
+	it('marks only a failure for want of a sign-in as one to connect', () => {
+		expect(rowOf({ kind: 'failed', signIn: true })?.signIn).toBe(true)
+		expect(rowOf({ kind: 'failed', reason: 'No answer.' })?.signIn).toBeUndefined()
+		expect(rowOf({ kind: 'idle' })?.signIn).toBeUndefined()
+	})
+})
+
 describe('order and names', () => {
 	it('leads with plugins, then programs, skills and connectors, each by name', () => {
 		const rows = [

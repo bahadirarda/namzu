@@ -225,7 +225,7 @@ it('flips hypermode with Tab without closing or writing, and Enter commits it wi
 	harness.stdin.write('\r')
 	await vi.waitFor(() =>
 		expect(screen(harness)).toContain(
-			'Effort level set to default (this conversation): Use the provider and model default · Hypermode off',
+			'Effort level set to default and saved: Use the provider and model default · Hypermode off',
 		),
 	)
 	expect(screen(harness)).not.toContain('effort high · hypermode')
@@ -255,7 +255,7 @@ it('a level pick alone leaves hypermode on and writes one row under the command'
 	harness.stdin.write('\r')
 	await vi.waitFor(() =>
 		expect(screen(harness)).toContain(
-			'Set effort level to low (this conversation): Fast responses with light reasoning',
+			'Set effort level to low and saved it as your default: Fast responses with light reasoning',
 		),
 	)
 	expect(screen(harness)).not.toContain('· Hypermode')

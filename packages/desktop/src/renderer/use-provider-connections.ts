@@ -4,6 +4,8 @@ import { plainErrorText } from './plain-error.js'
 
 export interface ProviderConnectionsControls {
 	rows: ProviderConnectionView[]
+	/** Counts the reads that followed a key or sign-in changing, in this window or elsewhere. */
+	changes?: number
 	loading: boolean
 	error?: string
 	/** The provider whose request is in flight. */
@@ -16,6 +18,8 @@ export interface ProviderConnectionsControls {
 	/** Resolves true when Namzu's own sign-in for the provider was removed. */
 	signOut: (provider: string) => Promise<boolean>
 	test: (provider: string) => Promise<ProviderTestResult | undefined>
+	/** A check nobody asked for: no row is held busy, and a failure to ask says nothing. */
+	probe?: (provider: string) => Promise<ProviderTestResult | undefined>
 }
 
 type Bridge = Pick<
@@ -44,6 +48,9 @@ export function useProviderConnections(
 	const live = useRef(true)
 	// Two reads can answer out of order: only the one asked last says what the rows are.
 	const asked = useRef(0)
+	const [changes, setChanges] = useState(0)
+	// A change was said and no read since has answered.
+	const changed = useRef(false)
 	const supported = Boolean(api?.providerConnections && api.saveProviderKey)
 	useEffect(() => {
 		live.current = true
@@ -61,6 +68,9 @@ export function useProviderConnections(
 				setRows(list)
 				setError(undefined)
 				setLoading(false)
+				if (!changed.current) return
+				changed.current = false
+				setChanges((count) => count + 1)
 			},
 			(failure) => {
 				if (!live.current || read !== asked.current) return
@@ -77,7 +87,9 @@ export function useProviderConnections(
 	useEffect(() => {
 		if (!enabled) return
 		return api?.onEvent?.((event) => {
-			if (event.kind === 'providers-changed') load()
+			if (event.kind !== 'providers-changed') return
+			changed.current = true
+			load()
 		})
 	}, [api, enabled, load])
 	const run = useCallback(
@@ -95,9 +107,20 @@ export function useProviderConnections(
 		},
 		[],
 	)
+	const probe = useCallback(
+		async (provider: string) => {
+			try {
+				return await api?.testProvider?.(provider)
+			} catch {
+				return undefined
+			}
+		},
+		[api],
+	)
 	const unavailable = () => Promise.reject(new Error('Update Namzu to connect providers here.'))
 	return {
 		rows,
+		changes,
 		loading,
 		error,
 		busy,
@@ -122,5 +145,6 @@ export function useProviderConnections(
 			return Boolean(left)
 		},
 		test: (provider) => run(provider, () => api?.testProvider?.(provider) ?? unavailable()),
+		probe,
 	}
 }

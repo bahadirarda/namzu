@@ -87,7 +87,13 @@ export const COMMANDS = {
 		...command('Transcript view', 'Window', ['Ctrl+O']),
 		otherDefaults: [],
 	},
-	'toggle-terminal': command('Toggle Terminal pane', 'Window', ["Primary+'"], true),
+	// Outside a Mac, Ctrl+J stays the terminal's own line feed.
+	'toggle-terminal': {
+		...command('Toggle Terminal pane', 'Window', ['Primary+J', "Primary+'"], true),
+		otherDefaults: ["Primary+'"],
+	},
+	'toggle-changes': command('Toggle Changes pane', 'Window', ['Primary+Shift+D'], true),
+	'close-pane': command('Close pane', 'Window', ['Primary+\\'], true),
 	'toggle-browser': command('Toggle Browser pane', 'Window', ['Primary+Shift+B'], true),
 	'toggle-files': command('Toggle Files pane', 'Window', ['Primary+Shift+F'], true),
 	// No key of its own until the person gives it one.
@@ -343,7 +349,12 @@ export function commandAria(
 }
 
 /** Native menus show the same first binding as the renderer and retain the platform token. */
-export function menuAccelerator(id: CommandId, overrides?: CommandShortcuts): string | undefined {
-	const binding = overrides?.[id] ?? COMMANDS[id].defaults[0]
+export function menuAccelerator(
+	id: CommandId,
+	overrides?: CommandShortcuts,
+	mac = true,
+): string | undefined {
+	const { defaults, otherDefaults }: Command = COMMANDS[id]
+	const binding = overrides?.[id] ?? ((!mac && otherDefaults) || defaults)[0]
 	return binding?.replace('Primary', 'CmdOrCtrl') || undefined
 }

@@ -360,26 +360,15 @@ flow("a search with nothing in the history says so and offers adding a folder", 
 	await expect(page(w).getByRole("button", { name: "Choose folder", exact: true })).toBeVisible();
 });
 
-flow("the extras switches write their own settings and computer use asks first", {}, async (w) => {
+flow("the page asks only for a model and projects: no extras, one sentence about privacy", {}, async (w) => {
 	await launch(w);
-	// The switch is named for what it does on this system (the Dock, the taskbar, or the app's icon).
-	const attention = { darwin: "Dock badge and bounce", win32: "Taskbar badge and flash" }[process.platform] ?? "Icon badge";
-	const notifications = page(w).getByRole("switch", { name: attention });
-	const computer = page(w).getByRole("switch", { name: "Computer use" });
-	await expect(notifications).toHaveAttribute("aria-checked", "true", { timeout: T });
-	await expect(computer).toHaveAttribute("aria-checked", "false");
-	await notifications.click();
-	await expect(notifications).toHaveAttribute("aria-checked", "false");
-	await expect.poll(() => readJson(join(w.userData, "desktop-settings.json")).attentionSignals).toBe(false);
-	await computer.click();
-	const dialog = page(w).getByRole("dialog");
-	await expect(dialog).toBeVisible({ timeout: T });
-	await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
-	await expect(computer).toHaveAttribute("aria-checked", "false");
-	// Choices made on the page are kept when the window closes before the end.
-	await relaunch(w);
-	await expect(heading(w)).toHaveText(`Welcome to ${DEFAULT_PRODUCT_NAME}`, { timeout: T });
-	await expect(page(w).getByRole("switch", { name: attention })).toHaveAttribute("aria-checked", "false", { timeout: T });
+	await expect(start(w)).toBeEnabled({ timeout: T });
+	await expect(page(w).getByRole("button", { name: "Find my projects", exact: true })).toBeVisible();
+	// The icon badge and computer use are not offered here: both are in Settings.
+	await expect(page(w).getByRole("switch")).toHaveCount(0);
+	await expect(page(w).getByRole("heading", { name: "Extras" })).toHaveCount(0);
+	await expect(page(w).getByText("Computer use", { exact: true })).toHaveCount(0);
+	await expect(page(w).getByText(/stay on this computer/)).toHaveCount(1);
 });
 
 flow("a profile already in use never sees the page and is marked finished", {}, async (w) => {

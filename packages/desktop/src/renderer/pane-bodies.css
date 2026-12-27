@@ -24,6 +24,8 @@
 .browser-bar {
 	display: flex;
 	flex: none;
+	/* In a narrow pane the last controls take a second line instead of being cut off. */
+	flex-wrap: wrap;
 	align-items: center;
 	gap: 4px;
 	padding: 6px 8px;
@@ -31,7 +33,7 @@
 }
 .browser-address {
 	flex: 1;
-	min-width: 0;
+	min-width: 80px;
 	height: 28px;
 	padding: 0 10px;
 	border: 1px solid var(--border);

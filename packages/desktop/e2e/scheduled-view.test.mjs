@@ -160,6 +160,19 @@ const open = async (w) => {
 	});
 };
 const cardOf = (w, name) => w.page.locator("li.schedule-card", { hasText: name });
+/** The group of cards under a state heading. */
+const group = (w, label) => w.page.getByRole("region", { name: label, exact: true });
+/** Picks one choice from the list's one filter and sort button. */
+const choose = async (w, label) => {
+	await w.page.getByRole("button", { name: "Filter and sort scheduled tasks" }).click();
+	await w.page.getByRole("menuitemradio", { name: label, exact: true }).click();
+	await expect(w.page.getByRole("menu")).toHaveCount(0);
+};
+/** Opens a row's "..." menu and picks Edit or Delete. */
+const rowMenu = async (w, name, item) => {
+	await w.page.getByRole("button", { name: `More options for ${name}`, exact: true }).click();
+	await w.page.getByRole("menuitem", { name: item, exact: true }).click();
+};
 /** The layout audit must come back clean: nothing outside the window, no cut-off text, no colliding controls. */
 async function clean(w, label) {
 	const found = await audit(w, "[data-schedule-page]");
@@ -191,6 +204,13 @@ test("the list: five tasks as cards, the sidebar mark, and a clean layout at 144
 		await expect(page.getByRole("button", { name: "Turn off", exact: true })).toHaveCount(0);
 		await shootAll(world, "list-no-background-row");
 		await size(world, 1440, 960);
+		// The cards stand under their state: a held task is with the paused ones, one that waits for an
+		// answer is still on.
+		await expect(page.locator(".schedule-group-heading")).toHaveText(["Active", "Paused"]);
+		for (const name of ["disk-watch", "morning-pr-digest", "release-notes-draft"])
+			await expect(group(world, "Active").locator("li.schedule-card", { hasText: name })).toBeVisible();
+		for (const name of ["nightly-export-check", "quarterly-invoice-sweep"])
+			await expect(group(world, "Paused").locator("li.schedule-card", { hasText: name })).toBeVisible();
 		// Next run is the default order: the 30-minute script is the soonest.
 		const names = await page.locator(".schedule-card-name").allTextContents();
 		assert.equal(names[0], "disk-watch");
@@ -238,15 +258,23 @@ test("search, filter, sort and the hidden completed line", { skip: PHASE === "be
 		await expect(page.locator("li.schedule-card")).toHaveCount(1);
 		await page.getByRole("button", { name: "Close search" }).click();
 		await expect(page.locator("li.schedule-card")).toHaveCount(5);
-		await page.getByRole("button", { name: "Filter scheduled tasks" }).click();
-		await page.getByRole("menuitem", { name: "Needs attention" }).click();
+		await choose(world, "Needs attention");
 		await expect(page.locator("li.schedule-card")).toHaveCount(3);
-		await page.getByRole("button", { name: "Filter scheduled tasks" }).click();
-		await page.getByRole("menuitem", { name: "All tasks" }).click();
-		await page.getByRole("button", { name: "Sort scheduled tasks" }).click();
-		await page.getByRole("menuitem", { name: "Name" }).click();
-		const names = await page.locator(".schedule-card-name").allTextContents();
-		assert.deepEqual(names, [...names].sort((a, b) => a.localeCompare(b)));
+		// A filtered list has no state headings.
+		await expect(page.locator(".schedule-group-heading")).toHaveCount(0);
+		await choose(world, "All tasks");
+		const pausedGroup = await group(world, "Paused").locator(".schedule-card-name").allTextContents();
+		await choose(world, "Paused");
+		await expect(page.locator("li.schedule-card")).toHaveCount(pausedGroup.length);
+		assert.deepEqual(await page.locator(".schedule-card-name").allTextContents(), pausedGroup);
+		await choose(world, "All tasks");
+		await choose(world, "Name");
+		// By name within each state group.
+		for (const label of ["Active", "Paused"]) {
+			const names = await group(world, label).locator(".schedule-card-name").allTextContents();
+			assert.ok(names.length > 0, label);
+			assert.deepEqual(names, [...names].sort((a, b) => a.localeCompare(b)), label);
+		}
 		failed = false;
 	} finally {
 		await dispose(world, { failed });
@@ -264,9 +292,13 @@ test("the detail page: runs, history, instructions and the details column", { sk
 		await page.getByRole("button", { name: "Open morning-pr-digest" }).click();
 		const detail = page.getByRole("region", { name: "morning-pr-digest details" });
 		await expect(detail.getByRole("heading", { name: "morning-pr-digest" })).toBeVisible();
-		await expect(detail.getByRole("heading", { name: "Runs" })).toBeVisible();
-		await expect(detail.getByText("Posted a digest of 6 open pull requests").first()).toBeVisible({ timeout: T });
-		await expect(detail.getByRole("button", { name: "Open conversation" })).toBeVisible();
+		// One list of what happened: the newest run is read in full at its head.
+		await expect(detail.getByRole("heading", { name: "History" })).toBeVisible();
+		await expect(detail.getByRole("heading", { name: "Runs" })).toHaveCount(0);
+		const latest = detail.locator(".schedule-run-latest");
+		await expect(latest).toContainText("Posted a digest of 6 open pull requests", { timeout: T });
+		await expect(latest.getByRole("button", { name: "Open conversation" })).toBeVisible();
+		await expect(detail.getByText("Posted a digest of 6 open pull requests")).toHaveCount(1);
 		await expect(detail.getByText("Gate was silent, no model call")).toBeVisible();
 		await expect(detail.getByText("Summarise the open pull requests")).toBeVisible();
 		for (const label of ["When", "Folder", "Permissions", "Gate", "Budget", "If it keeps failing", "Tell me when", "Model", "Made"])
@@ -306,6 +338,9 @@ test("pause, resume and delete go through the engine's own rules", { skip: PHASE
 		await digest.getByRole("switch").click();
 		await expect(digest.getByText("Paused by you")).toBeVisible({ timeout: T });
 		await expect(digest.getByRole("switch")).toHaveAttribute("aria-checked", "false");
+		// The card moved to the other group, and the focus went with it.
+		await expect(group(world, "Paused").locator("li.schedule-card", { hasText: "morning-pr-digest" })).toBeVisible();
+		await expect(digest.getByRole("switch")).toBeFocused();
 		// The paused task's page says nothing extra under the header, and Run now stays on: it runs a task that
 		// is off once, and the task stays off.
 		await page.getByRole("button", { name: "Open morning-pr-digest" }).click();
@@ -328,16 +363,19 @@ test("pause, resume and delete go through the engine's own rules", { skip: PHASE
 		await expect(page.getByText("Nothing is running scheduled tasks right now. Try again in a moment; if it stays like this, restart Namzu.")).toBeVisible({ timeout: T });
 		await expect(page.getByText(/namzu schedule run/)).toHaveCount(0);
 		// Delete asks first, and Cancel leaves the task.
-		const disk = cardOf(world, "disk-watch");
-		await disk.getByRole("button", { name: "Delete disk-watch" }).click();
+		const more = page.getByRole("button", { name: "More options for disk-watch", exact: true });
+		await rowMenu(world, "disk-watch", "Delete");
 		const dialog = page.getByRole("alertdialog");
 		await expect(dialog.getByText("Delete “disk-watch”?")).toBeVisible();
 		await dialog.getByRole("button", { name: "Cancel" }).click();
 		await expect(page.locator("li.schedule-card")).toHaveCount(5);
-		await disk.getByRole("button", { name: "Delete disk-watch" }).click();
+		await expect(more).toBeFocused();
+		await rowMenu(world, "disk-watch", "Delete");
 		await shoot(world, "delete-confirm", 1440, 960);
 		await page.getByRole("alertdialog").getByRole("button", { name: "Delete", exact: true }).click();
 		await expect(page.locator("li.schedule-card")).toHaveCount(4, { timeout: T });
+		// Its button went with it: "New task" takes the focus.
+		await expect(page.locator(".schedule-new")).toBeFocused();
 		failed = false;
 	} finally {
 		await dispose(world, { failed });
@@ -353,7 +391,7 @@ test("edit, New task and the templates open a conversation with Namzu and show n
 		await open(world);
 		const page = world.page;
 		await expect(page.locator("li.schedule-card")).toHaveCount(5, { timeout: T });
-		await cardOf(world, "morning-pr-digest").getByRole("button", { name: "Edit morning-pr-digest" }).click();
+		await rowMenu(world, "morning-pr-digest", "Edit");
 		await expect(page.getByRole("heading", { name: "Scheduled tasks" })).toBeHidden({ timeout: T });
 		await expect(page.getByText("namzu schedule edit")).toHaveCount(0);
 		failed = false;

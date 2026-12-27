@@ -203,7 +203,8 @@ export function parsePrView(stdout: string): PrInfo | null {
 type Failure = 'missing' | 'signed-out' | 'no-pr' | 'other'
 
 /** An older `gh`, or a sign-in that may not read a field, says so; a network failure does not. */
-const FIELDS_REFUSED = /unknown json field|graphql:|not accessible|permission|forbidden|scope/iu
+export const FIELDS_REFUSED =
+	/unknown json field|graphql:|not accessible|permission|forbidden|scope/iu
 
 export function classifyFailure(error: unknown): Failure {
 	const err = error as { code?: unknown; stderr?: unknown; message?: unknown }

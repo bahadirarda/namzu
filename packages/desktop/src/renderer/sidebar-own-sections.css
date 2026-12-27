@@ -1,0 +1,23 @@
+.sidebar-own-section[data-drop] {
+	position: relative;
+}
+.sidebar-own-section[data-drop]::after {
+	position: absolute;
+	inset-inline: 0;
+	height: 2px;
+	border-radius: 1px;
+	background: var(--primary);
+	content: "";
+	pointer-events: none;
+}
+.sidebar-own-section[data-drop="before"]::after {
+	top: 0;
+}
+.sidebar-own-section[data-drop="after"]::after {
+	bottom: 0;
+}
+/* Where a dragged conversation or project would go. */
+.sidebar-own-section[data-drop-into] {
+	border-radius: var(--radius-control);
+	box-shadow: inset 0 0 0 1px var(--primary);
+}

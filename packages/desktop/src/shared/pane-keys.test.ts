@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { isTerminalAppChord } from '../renderer/terminal-keys.js'
-import { browserChord, paneChord, paneFocusChord } from './pane-keys.js'
+import { menuAccelerator } from './commands.js'
+import { browserChord, pagePointChord, paneChord, paneFocusChord } from './pane-keys.js'
 
 const key = (over: Partial<Parameters<typeof paneChord>[0]>) => ({
 	key: '',
@@ -13,7 +14,7 @@ const key = (over: Partial<Parameters<typeof paneChord>[0]>) => ({
 })
 
 describe('the pane chords', () => {
-	it('maps the three keys and leaves Changes and Session without one', () => {
+	it('maps each panel key and leaves Session without one', () => {
 		expect(paneChord(key({ ctrlKey: true, key: "'", code: 'Quote' }), false)).toBe('terminal')
 		expect(paneChord(key({ ctrlKey: true, shiftKey: true, key: 'B', code: 'KeyB' }), false)).toBe(
 			'browser',
@@ -22,6 +23,30 @@ describe('the pane chords', () => {
 			'files',
 		)
 		expect(paneChord(key({ metaKey: true, key: "'", code: 'Quote' }), true)).toBe('terminal')
+		expect(paneChord(key({ ctrlKey: true, shiftKey: true, key: 'D', code: 'KeyD' }), false)).toBe(
+			'changes',
+		)
+		expect(paneChord(key({ metaKey: true, shiftKey: true, key: 'd', code: 'KeyD' }), true)).toBe(
+			'changes',
+		)
+	})
+
+	it('gives Cmd+J to the terminal panel on a Mac and leaves Ctrl+J a line feed elsewhere', () => {
+		const command = key({ metaKey: true, key: 'j', code: 'KeyJ' })
+		const control = key({ ctrlKey: true, key: 'j', code: 'KeyJ' })
+		expect(paneChord(command, true)).toBe('terminal')
+		expect(paneChord(control, false)).toBeUndefined()
+		expect(isTerminalAppChord(control, false)).toBe(false)
+		// The menu names the key that works there.
+		expect(menuAccelerator('toggle-terminal', undefined, true)).toBe('CmdOrCtrl+J')
+		expect(menuAccelerator('toggle-terminal', undefined, false)).toBe("CmdOrCtrl+'")
+	})
+
+	it('takes the close-panel key from a Mac terminal and leaves Ctrl+\\ to the program elsewhere', () => {
+		const command = key({ metaKey: true, key: '\\', code: 'Backslash' })
+		const control = key({ ctrlKey: true, key: '\\', code: 'Backslash' })
+		expect(isTerminalAppChord(command, true)).toBe(true)
+		expect(isTerminalAppChord(control, false)).toBe(false)
 	})
 
 	it('does not take the keys the window already has', () => {
@@ -112,5 +137,30 @@ describe('the keys of the Browser pane', () => {
 		expect(
 			browserChord(key({ metaKey: true, key: 'l', code: 'KeyL' }), true, chosen),
 		).toBeUndefined()
+	})
+})
+
+describe('the keys that point at a page', () => {
+	const chord = (code: string, mac: boolean, over: Partial<Parameters<typeof paneChord>[0]> = {}) =>
+		key({ code, ctrlKey: !mac, metaKey: mac, shiftKey: true, ...over })
+
+	it.each([false, true])('picks with S and draws with X (mac=%s)', (mac) => {
+		expect(pagePointChord(chord('KeyS', mac), mac)).toBe('pick')
+		expect(pagePointChord(chord('KeyX', mac), mac)).toBe('draw')
+		expect(pagePointChord(chord('KeyZ', mac), mac)).toBeUndefined()
+		expect(pagePointChord(chord('KeyS', mac, { shiftKey: false }), mac)).toBeUndefined()
+		expect(pagePointChord(chord('KeyS', mac, { altKey: true }), mac)).toBeUndefined()
+		// The other primary key is not this one.
+		expect(pagePointChord(chord('KeyS', !mac), mac)).toBeUndefined()
+		expect(
+			pagePointChord({ ...chord('KeyS', mac), getModifierState: () => true }, mac),
+		).toBeUndefined()
+	})
+
+	it('gives way to a key the person has put on a command of their own', () => {
+		const taken = { 'toggle-terminal': 'Ctrl+Shift+S' }
+		expect(pagePointChord(chord('KeyS', false, { key: 'S' }), false, taken)).toBeUndefined()
+		// The other one is untouched.
+		expect(pagePointChord(chord('KeyX', false, { key: 'X' }), false, taken)).toBe('draw')
 	})
 })

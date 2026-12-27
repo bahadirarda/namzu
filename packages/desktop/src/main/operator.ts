@@ -240,6 +240,7 @@ import {
 	readSavedMemoryOutcome,
 	readStandingInstructions,
 } from '../shared/memory-protocol.js'
+import type { MenuConversations } from '../shared/menu-conversations.js'
 import { modelIdentityKey } from '../shared/model-memory.js'
 import {
 	MOVE_RUNNING_REASON,
@@ -365,9 +366,15 @@ import type {
 	RepositoryInitOutcome,
 	SavedToolOutput,
 	ScheduledRunOpening,
+	SecretPromptView,
 	TakeBackResult,
 } from '../shared/protocol.js'
 import { readProviderConnections } from '../shared/provider-connections.js'
+import {
+	PULL_REQUEST_LINK_NOTIFICATION,
+	type PullRequestAnswer,
+	readPullRequestAnswer,
+} from '../shared/pull-request-marks.js'
 import {
 	ANSWER_QUESTION_METHOD,
 	QUESTION_CLOSED_NOTIFICATION,
@@ -448,8 +455,8 @@ import { readTaskUpdate, readTasks } from '../shared/task-protocol.js'
 import { MAX_THREAD_NEWS, type ThreadNews } from '../shared/thread-news.js'
 import {
 	THREAD_ONLY_PREFIX,
-	countThreadsAtWork,
 	countThreadsWorking,
+	threadsAtWorkNames,
 } from '../shared/thread-work.js'
 import { TITLE_NOTIFICATION, readTitleNotice } from '../shared/title-protocol.js'
 import {
@@ -494,6 +501,7 @@ import {
 	serveAgentPane,
 } from './agent-pane-acp.js'
 import type { RelayEvent } from './agent-pane-relay.js'
+import { type AppActionsHost, runAppAction } from './app-actions.js'
 import { AttachmentPreviewBudget } from './attachment-preview-budget.js'
 import {
 	type AdmittedAttachment,
@@ -592,7 +600,12 @@ import {
 	withoutProject,
 } from './project-removal.js'
 import { searchProjectText } from './project-text-search.js'
-import { DESKTOP_SHELL_TAB_READ_METHOD } from './required-extensions.js'
+import {
+	DESKTOP_APP_ACT_METHOD,
+	DESKTOP_SECRET_ASK_METHOD,
+	DESKTOP_SECRET_CANCEL_METHOD,
+	DESKTOP_SHELL_TAB_READ_METHOD,
+} from './required-extensions.js'
 import {
 	EngineNotAnsweringError,
 	EngineSlowError,
@@ -600,6 +613,7 @@ import {
 	type RuntimeCommand,
 } from './rpc-client.js'
 import { createScratchWorkspace, isScratchPath, isScratchWorkspace } from './scratch-workspace.js'
+import { SecretPrompts } from './secret-prompts.js'
 import { SendPreparation, StoppedBeforeSend } from './send-preparation.js'
 import {
 	type OutputAccess,
@@ -1695,6 +1709,14 @@ export class Operator {
 	/** Archived rows last shown per project, so a restore knows which project owns the id. */
 	private readonly archivedDrafts = new Map<string, SavedArchivedDraft>()
 	private readonly archivedOwners = new Map<string, string>()
+	/** Titles the person chose, and those a reply chose for them, which are not theirs. */
+	private readonly personNamed = new Set<string>()
+	/** By conversation, the title a reply gave it. */
+	private readonly assistantNamed = new Map<string, string>()
+	/** Conversations that asked to be archived themselves, once their reply has ended. */
+	private readonly selfArchive = new Set<string>()
+	/** Password boxes waiting for the person; see `secret-prompts.ts`. */
+	private readonly secrets = new SecretPrompts((event) => this.emit(event))
 	private readonly recentSearchRows = new Map<string, ConversationView>()
 	/**
 	 * Conversations a scheduled run made, as the engine marks them. Only what a window is handed
@@ -1802,6 +1824,12 @@ export class Operator {
 			terminalsWorking?: () => readonly { projectId: string; folder?: string }[]
 			/** A worktree is about to be put back: terminals still in the removed one hear of it first. */
 			checkTerminalFolders?: () => void
+			/** Whether any window is open to show a password box in. Absent means one is. */
+			windowOpen?: () => boolean
+			/** A conversation was archived at a reply's request: the host lets go of what it kept. */
+			conversationArchived?: (sessionId: string) => void
+			/** A conversation was archived under another id: the host moves what it keeps by id. */
+			conversationReplaced?: (from: string, to: string) => void
 			/** The screen of the shell tab the person last had in front, for the engine to read. */
 			readShellTab?: (input: {
 				projectId: string
@@ -1923,6 +1951,15 @@ export class Operator {
 				asked: () => boolean
 				remember: (on: boolean) => void
 			}
+			/** Keeps which pull request each conversation is linked to, for its sidebar row. */
+			pullRequests?: {
+				link(conversationId: string, url: string): void
+				listed(rows: { id: string; url: string }[]): void
+				/** Conversations that are gone for good, or left with their project. */
+				forget(ids: string[]): void
+				/** A conversation that got a new id keeps its link. */
+				move(from: string, to: string): void
+			}
 			notices?: {
 				/** Every conversation waiting on the person, Pals included, split by an approval or a question. */
 				needsYou(permission: string[], question: string[], threads: string[]): void
@@ -2021,6 +2058,23 @@ export class Operator {
 		if (this.threadsAtWorkTotal() > 0) found.add('thread-working')
 		if ((this.options.scheduledRunsWorking?.() ?? 0) > 0) found.add('scheduled-run-working')
 		return [...found]
+	}
+	/** Each running piece a restart would end: one that begins later has a name of its own. */
+	updateWork(): string[] {
+		const work: string[] = []
+		for (const [id, item] of this.conversations)
+			if (item.running || item.admitting || item.queue.some(willRun))
+				work.push(`turn:${id}:${item.turn.replies}`)
+		for (const job of this.backgroundWork.runningJobs()) work.push(`job:${job}`)
+		for (const [id, count] of this.threadWork) {
+			if (this.threadsAtWork(id) === 0) continue
+			const names = this.threadNames.get(id) ?? []
+			for (const name of names) work.push(`thread:${id}:${name}`)
+			// An engine that did not answer is taken to have one at work, without saying which.
+			if (names.length < count) work.push(`thread:${id}`)
+		}
+		for (const send of this.threadSends) work.push(`thread-send:${send}`)
+		return work
 	}
 	/**
 	 * What keeps a restart nobody asked for away, beside what every restart waits for: words or files
@@ -2237,10 +2291,8 @@ export class Operator {
 				const reply = (await client
 					.request('namzu/workflows/list', { sessionId: runtimeSessionId }, 8_000)
 					.catch(() => undefined)) as { runs?: unknown } | undefined
-				const going = (Array.isArray(reply?.runs) ? reply.runs : []).filter(
-					(run: { status?: unknown }) => run?.status === 'running',
-				)
-				return [...jobs, ...going.map(() => ({ status: 'running' }))]
+				const going = workflowJobRows(reply).filter((row) => row.status === 'running')
+				return [...jobs, ...going]
 			},
 			current,
 		)
@@ -2526,6 +2578,145 @@ export class Operator {
 		const said = paneNotification(event, session.runtimeSessionId)
 		if (said) session.client.notify(said.method, said.params)
 	}
+	/** A running command wants a password, or no longer does. */
+	private serveSecret(project: Project, frame: Record<string, unknown>): void {
+		const id = frame.id
+		if (typeof id !== 'string' && typeof id !== 'number') return
+		const params = (frame.params ?? {}) as Record<string, unknown>
+		const session =
+			typeof params.sessionId === 'string'
+				? this.runtimeSession(project, params.sessionId)
+				: undefined
+		if (frame.method === DESKTOP_SECRET_CANCEL_METHOD) {
+			if (session && typeof params.requestId === 'string') this.secrets.close(params.requestId)
+			project.client.answer(id, {})
+			return
+		}
+		// Nobody to show it to: the command is told so at once rather than left waiting.
+		if (!session || session.view.palId || this.options.windowOpen?.() === false) {
+			project.client.answer(id, {})
+			return
+		}
+		this.secrets.ask(project.client, id, session.view.id, params)
+	}
+
+	secretPrompts(sessionId: string): SecretPromptView[] {
+		return typeof sessionId === 'string' ? this.secrets.of(sessionId) : []
+	}
+
+	/** No window is left to type into: every command waiting for a password is told so. */
+	declineSecrets(): void {
+		this.secrets.declineAll()
+	}
+
+	answerSecret(sessionId: string, requestId: string, answer: unknown): void {
+		if (typeof sessionId !== 'string' || typeof requestId !== 'string')
+			throw new Error('Invalid answer.')
+		this.secrets.answer(sessionId, requestId, typeof answer === 'string' ? answer : null)
+	}
+
+	/** A reply asks the app to act on its conversation list or open something beside itself. */
+	private serveAppAction(project: Project, frame: Record<string, unknown>): void {
+		const id = frame.id
+		if (typeof id !== 'string' && typeof id !== 'number') return
+		const params = (frame.params ?? {}) as Record<string, unknown>
+		const session =
+			typeof params.sessionId === 'string'
+				? this.runtimeSession(project, params.sessionId)
+				: undefined
+		if (!session || session.view.palId) {
+			project.client.answerError(id, -32000, 'This conversation cannot do that.', 'unavailable')
+			return
+		}
+		void runAppAction(this.appActions(session.view.id), params).then(
+			(answer) => project.client.answer(id, answer),
+			(error: unknown) =>
+				project.client.answer(id, {
+					error: error instanceof ExpectedHostAnswer ? error.message : 'The app could not do that.',
+				}),
+		)
+	}
+
+	private appActions(self: string): AppActionsHost {
+		const folders = () =>
+			[...this.projects.values()].filter(
+				(item) => item.view.trusted && item.view.status === 'ready' && !item.view.palId,
+			)
+		return {
+			self,
+			projects: () => folders().map((item) => ({ id: item.view.id, name: item.view.name })),
+			// Past what the sidebar shows, so an older conversation is counted and can be named.
+			list: (projectId) => this.listConversations(projectId, true),
+			archived: async (projectId) => {
+				const rows: ConversationView[] = []
+				while (rows.length < CONVERSATION_DEPTH_MAX) {
+					const page = await this.archivedConversations(projectId, rows.length)
+					rows.push(...page)
+					if (page.length < CONVERSATION_PAGE) break
+				}
+				return rows
+			},
+			running: (sessionId) => this.conversations.get(sessionId)?.running === true,
+			// A title for another engine is kept by the app alone, so its listing never says it.
+			named: (sessionId) =>
+				(this.personNamed.has(sessionId) || this.conversationTitles.has(sessionId)) &&
+				!this.assistantNamed.has(sessionId),
+			title: (sessionId) =>
+				this.conversations.get(sessionId)?.view.title ??
+				[...this.projects.values()]
+					.map((item) => item.conversationCatalogue?.get(sessionId)?.title)
+					.find((title) => title !== undefined),
+			rename: async (sessionId, title) => {
+				const view = await this.renameConversation(sessionId, title)
+				this.assistantNamed.set(sessionId, view.title)
+			},
+			pin: async (sessionId, pinned) => {
+				await this.setConversationPinned(sessionId, pinned)
+			},
+			archive: (sessionId) => this.archiveForReply(sessionId),
+			archiveWhenDone: () => {
+				this.selfArchive.add(self)
+			},
+			unarchive: async (sessionId) => {
+				if (!this.archivedOwners.has(sessionId))
+					for (const item of folders()) await this.archivedConversations(item.view.id)
+				const view = await this.restoreConversation(sessionId)
+				// The window had put this row away; it is told before it is given the row again.
+				this.emit({ kind: 'conversation-restored', sessionId })
+				this.emit({ kind: 'conversation-updated', sessionId, view })
+			},
+			open: (target) => this.emit({ kind: 'open-beside', sessionId: self, target }),
+		}
+	}
+
+	private async archiveForReply(sessionId: string): Promise<void> {
+		const session = this.conversations.get(sessionId)
+		// One nothing was sent in has no log to come back from: archiving it would only drop it.
+		if (session && this.neverSent(session))
+			throw new ExpectedHostAnswer(
+				'Nothing was sent in that conversation, so there is nothing to archive.',
+			)
+		await this.removeConversation(sessionId)
+		this.options.conversationArchived?.(sessionId)
+	}
+
+	/** A conversation that asked to be archived goes once nothing of it runs or waits. */
+	private archiveWhenIdle(sessionId: string): void {
+		const session = this.conversations.get(sessionId)
+		if (!session || session.running || session.queue.length || session.permissions.size) return
+		this.selfArchive.delete(sessionId)
+		void this.archiveForReply(sessionId).catch((error: unknown) => {
+			const still = this.conversations.get(sessionId)
+			if (still)
+				this.state(
+					still,
+					error instanceof ExpectedHostAnswer
+						? error.message
+						: 'This conversation could not be archived.',
+				)
+		})
+	}
+
 	/**
 	 * The engine reads a shell tab of the person's for a conversation: the one of the folder that
 	 * conversation works in, its worktree when it has one. A Pal works on a computer of its own.
@@ -2799,6 +2990,47 @@ export class Operator {
 					}
 				}),
 		)
+	}
+	/** The conversations the tray and Dock menus list, each in the first list it belongs to. */
+	menuConversations(scheduledWaiting: readonly string[] = []): MenuConversations {
+		const views = new Map<string, ConversationView>()
+		for (const project of this.projects.values())
+			for (const view of project.conversationCatalogue?.values() ?? []) views.set(view.id, view)
+		for (const [id, session] of this.conversations)
+			if (!session.computerSession && !this.neverSent(session)) views.set(id, session.view)
+		const listed = [...views.values()]
+			.filter(
+				(view) =>
+					!view.palId &&
+					!this.removedConversations.has(view.id) &&
+					this.projects.has(view.projectId),
+			)
+			.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+		const lists: MenuConversations = {
+			waiting: [],
+			running: [],
+			unread: [],
+			pinned: [],
+			recent: [],
+		}
+		const waiting = new Set([...this.needsYou(), ...scheduledWaiting])
+		const unread = new Set(this.unreadConversations.ids())
+		for (const view of listed) {
+			const list = waiting.has(view.id)
+				? lists.waiting
+				: this.conversations.get(view.id)?.projection.running
+					? lists.running
+					: unread.has(view.id)
+						? lists.unread
+						: view.pinned
+							? lists.pinned
+							: // A project's own chat has its row in the app only while something happens in it.
+								view.overview || view.title === 'New conversation'
+								? undefined
+								: lists.recent
+			list?.push({ id: view.id, title: this.displayConversation(view).title })
+		}
+		return lists
 	}
 	/** The requests a conversation waits on the person for, the one its card shows first. */
 	noticeRequests(conversationId: string): PermissionView[] {
@@ -5165,6 +5397,13 @@ export class Operator {
 			event.kind !== 'decision-progress' &&
 			event.kind !== 'extensions-state' &&
 			event.kind !== 'extension-page' &&
+			event.kind !== 'pull-requests' &&
+			event.kind !== 'sidebar-arrangement' &&
+			// Not part of a conversation's transcript, and never held in one.
+			event.kind !== 'secret-prompt' &&
+			event.kind !== 'secret-closed' &&
+			event.kind !== 'open-beside' &&
+			event.kind !== 'conversation-restored' &&
 			event.kind !== 'unread'
 		) {
 			const id = event.kind === 'permission' ? event.request.sessionId : event.sessionId
@@ -5948,6 +6187,7 @@ export class Operator {
 		})
 		client.on('closed', (error: Error) => {
 			this.releasePanes(client, 'engine-closed')
+			this.secrets.drop((held) => held.client === client)
 			if (this.closing || this.projects.get(view.id) !== project) return
 			this.backgroundWork.invalidateProject(view.id)
 			// A connection that was working and dropped is not an unopenable folder: the
@@ -6574,6 +6814,7 @@ export class Operator {
 				: {
 						limit: depth,
 						moreRow: true,
+						namedRows: true,
 						idleArchivedRows: true,
 						protect: this.idleArchiveProtection(project),
 						archivedDraftIds: [...archivedDrafts.keys()],
@@ -6588,16 +6829,34 @@ export class Operator {
 			scheduled?: unknown
 			archivedDraftMissing?: true
 			more?: unknown
+			pr?: { url?: unknown }
 		}[]
 		assertCurrent()
 		if (!Array.isArray(answered)) throw new Error('Namzu returned an invalid conversation list.')
 		const rows = answered.filter((row) => row.more !== true)
-		project.listHasMore = rows.length < answered.length
-		project.listedDepth = depth
+		this.options.pullRequests?.listed(
+			rows.flatMap((row) =>
+				typeof row.pr?.url === 'string'
+					? [{ id: this.runtimeSession(project, row.id)?.view.id ?? row.id, url: row.pr.url }]
+					: [],
+			),
+		)
+		// A read of everything is not the sidebar's: what "show older" counts from stays.
+		if (!everything) {
+			project.listHasMore = rows.length < answered.length
+			project.listedDepth = depth
+		}
 		for (const row of rows) {
 			const listedId = this.runtimeSession(project, row.id)?.view.id ?? row.id
 			this.listedConversations.add(listedId)
 			if (row.scheduled === true) this.scheduledSessions.add(listedId)
+			if ((row as { named?: unknown }).named === true) {
+				this.personNamed.add(listedId)
+				// Another title than the reply gave: the person has named it since, outside this app.
+				const given = this.assistantNamed.get(listedId)
+				if (given !== undefined && given !== row.title && !this.conversationTitles.has(listedId))
+					this.assistantNamed.delete(listedId)
+			}
 		}
 		let forgotDraft = false
 		for (const row of rows)
@@ -7369,6 +7628,8 @@ export class Operator {
 			if (archivedId) {
 				// A listing already in flight can still return the runtime id after the tab goes.
 				if (archivedId !== sessionId) {
+					this.options.pullRequests?.move(sessionId, archivedId)
+					this.options.conversationReplaced?.(sessionId, archivedId)
 					this.removedConversations.set(archivedId, true)
 					const copy = this.checkouts.get(sessionId)
 					if (copy) this.checkouts.note(archivedId, copy)
@@ -7403,6 +7664,7 @@ export class Operator {
 			this.pendingConversationRemovals.delete(sessionId)
 			this.backgroundWork.invalidate(sessionId)
 			this.endPanes([sessionId])
+			this.secrets.drop((held) => held.sessionId === sessionId)
 			this.conversations.delete(sessionId)
 			this.conversationTitles.delete(sessionId)
 			this.undoRetries.forget(view.projectId, sessionId)
@@ -7731,6 +7993,7 @@ export class Operator {
 				const kept = this.projects.get(projectId)
 				if (kept) {
 					kept.view.name = trimmed
+					// The reopening told the windows the old name.
 					this.emit({ kind: 'connection', project: { ...kept.view } })
 				}
 				this.persistDesktop(true)
@@ -7880,6 +8143,10 @@ export class Operator {
 			if ((await this.threadsNow(project)) > 0)
 				await this.stopThreads(project, 'The project was removed, so this thread was stopped.')
 			assertIdle()
+			this.options.pullRequests?.forget([
+				...(project.conversationCatalogue?.keys() ?? []),
+				...ofProject().map((item) => item.view.id),
+			])
 			// Leave the map first so the connection's own close is not reported as a failure.
 			this.projects.delete(projectId)
 			this.removedProjects.add(projectId)
@@ -8099,6 +8366,9 @@ export class Operator {
 		if (this.conversations.get(sessionId) !== session)
 			throw new ExpectedHostAnswer('This conversation changed while renaming it.')
 		session.view.title = result.title
+		this.assistantNamed.delete(sessionId)
+		if (cleaned) this.personNamed.add(sessionId)
+		else this.personNamed.delete(sessionId)
 		return this.commitConversationView(session, project)
 	}
 	async setConversationPinned(sessionId: string, pinned: boolean): Promise<ConversationView> {
@@ -8473,6 +8743,7 @@ export class Operator {
 				: {}),
 			...(session.providerSelection ? { providerSelection: { ...session.providerSelection } } : {}),
 		})
+		this.options.pullRequests?.move(oldId, copy.id)
 		this.backgroundWork.invalidate(oldId)
 		this.endPanes([oldId])
 		this.conversations.delete(oldId)
@@ -8819,10 +9090,35 @@ export class Operator {
 			})
 		const read = readPrOutcome(result)
 		if (!read) throw new Error('Namzu returned an unreadable answer to the pull request.')
+		if (read.ok && read.url) this.options.pullRequests?.link(session.view.id, read.url)
 		// The branch row asks again, so the new number shows without a reload.
 		if (read.ok || read.pushed)
 			this.emit({ kind: 'project-committed', projectId: session.view.projectId })
 		return read
+	}
+	/** When a sleeping engine was last woken to look pull requests up. */
+	private pullRequestWake = 0
+	/**
+	 * How linked pull requests stand, asked of an engine that is already up. With all of them asleep
+	 * one is woken at most every ten minutes, so a merged request still shows on an idle app.
+	 */
+	async pullRequestStatuses(urls: string[]): Promise<PullRequestAnswer | undefined> {
+		const ready = [...this.projects.values()].filter((project) => project.view.status === 'ready')
+		let project = ready.find((item) => !item.client.isSleeping?.())
+		if (!project) {
+			if (Date.now() - this.pullRequestWake < 10 * 60_000) return undefined
+			project = ready[0]
+			if (!project) return undefined
+			this.pullRequestWake = Date.now()
+		}
+		try {
+			return readPullRequestAnswer(
+				await project.client.request('namzu/pull-requests/status', { urls }, 60_000),
+			)
+		} catch {
+			// An engine that cannot answer says nothing; the rows keep what they showed.
+			return undefined
+		}
 	}
 	async projectGit(projectId: string): Promise<ProjectGitView | null> {
 		const { project, params } = this.place(projectId)
@@ -10582,6 +10878,7 @@ export class Operator {
 			project.conversationCatalogue?.delete(logged)
 		}
 		this.removedConversations.set(sessionId, false)
+		this.options.pullRequests?.forget([sessionId, logged])
 		this.waitingMessages?.forget(sessionId)
 		this.options.conversationFolders?.forget?.(projectId, sessionId)
 		this.archivedOwners.delete(sessionId)
@@ -12272,6 +12569,8 @@ export class Operator {
 	}
 	/** Threads working or waiting in each project's engine, as it last said. */
 	private readonly threadWork = new Map<string, number>()
+	/** Those threads by name, for the projects whose engine has said. */
+	private readonly threadNames = new Map<string, readonly string[]>()
 	/** What the engine last said of one project, while that engine is still there to run them. */
 	threadsAtWork(id: string): number {
 		const admitted = this.threadAdmissions.get(id) ?? 0
@@ -12287,7 +12586,10 @@ export class Operator {
 		return total
 	}
 	private noteThreadWork(id: string, count: number): void {
-		if (count === 0) this.noteThreadsWorking(id, 0)
+		if (count === 0) {
+			this.noteThreadsWorking(id, 0)
+			this.threadNames.delete(id)
+		}
 		if ((this.threadWork.get(id) ?? 0) === count) return
 		if (count > 0) this.threadWork.set(id, count)
 		else this.threadWork.delete(id)
@@ -12366,8 +12668,10 @@ export class Operator {
 			return 0
 		}
 		const answer = await client.request('namzu/project/threads/list', { projectId: id }, 8_000)
-		const count = countThreadsAtWork(answer)
+		const names = threadsAtWorkNames(answer)
+		const count = names.length
 		if (this.projects.get(id) === project) {
+			this.threadNames.set(id, names)
 			this.noteThreadWork(id, count)
 			this.noteThreadsWorking(id, countThreadsWorking(answer))
 		}
@@ -13442,6 +13746,8 @@ export class Operator {
 				...admitted.view,
 				name: namedAs(before.view.name, admitted.view.mediaType),
 				...(notes ? { notes } : {}),
+				// The marked copy is still of the same place on the same page.
+				...(before.view.context ? { context: before.view.context } : {}),
 			},
 			ownerId,
 			draft: true,
@@ -13627,6 +13933,7 @@ export class Operator {
 	): Promise<'accepted' | 'queued'> {
 		let prompt = text
 		const session = this.session(sessionId)
+		this.selfArchive.delete(sessionId)
 		this.assertNotPaused(session.view.projectId)
 		this.assertFolderPresent(session.view.projectId)
 		this.assertCopyForMessage(session)
@@ -13880,6 +14187,8 @@ export class Operator {
 		const session = this.session(sessionId)
 		if (this.makingWorktree.has(sessionId))
 			throw new ExpectedHostAnswer('Wait for this conversation’s admission to finish.')
+		// A new message of the person's own: they go on here, so an archive left waiting is off.
+		this.selfArchive.delete(sessionId)
 		const setup = this.setupFailures.get(sessionId)
 		if (setup) {
 			// The message that found the setup failed stays in the box, once; the next one goes.
@@ -16202,9 +16511,13 @@ export class Operator {
 							return {
 								block: `Attached text file: ${JSON.stringify(file.view.name)}\n${file.text}`,
 							}
-						const block = `Attached image: ${JSON.stringify(file.view.name)}`
-						const notes = file.view.notes
-						return notes ? { block: `${block}\n${notes}`, notes } : { block }
+						const { notes, context } = file.view
+						// Under the name: the person's notes, then what was read from a page, which is
+						// not their words.
+						const block = [`Attached image: ${JSON.stringify(file.view.name)}`, notes, context]
+							.filter(Boolean)
+							.join('\n')
+						return notes ? { block, notes } : { block }
 					}),
 				),
 			)
@@ -16214,8 +16527,12 @@ export class Operator {
 			let after = prompt.length
 			for (const file of attached) {
 				if (!file.block) continue
-				const end = (after ? after + 2 : 0) + file.block.length
-				if (file.notes) noted.push({ start: end - file.notes.length, end })
+				const start = after ? after + 2 : 0
+				const end = start + file.block.length
+				if (file.notes) {
+					const from = start + file.block.indexOf(`\n${file.notes}`) + 1
+					noted.push({ start: from, end: from + file.notes.length })
+				}
 				after = end
 			}
 			const images = files.flatMap((file) =>
@@ -16713,6 +17030,9 @@ export class Operator {
 		},
 	): void {
 		const { completed, released, releaseTarget, halts, heldAtReply } = reply
+		// Looked at after this span, when anything waiting behind the reply has been taken up.
+		if (this.selfArchive.has(session.view.id))
+			queueMicrotask(() => this.archiveWhenIdle(session.view.id))
 		const goesOn = () =>
 			(completed && !session.turn.stopRequested) || (released && session.turn.halts === halts)
 		if (!goesOn()) session.turn.park()
@@ -16860,6 +17180,8 @@ export class Operator {
 		// A Stop pressed after "Send now" wins: the message it was to start stays waiting.
 		if (!options?.keepCommands) session.turn.setSendNowRelease(false)
 		session.turn.noteStopRequest()
+		// Stopped to step in: the conversation stays.
+		this.selfArchive.delete(sessionId)
 		session.networkReturned = false
 		// Fence admission and close approval cards before awaiting the engine.
 		this.withdrawPermissions(session)
@@ -17440,7 +17762,11 @@ export class Operator {
 					files.push({
 						...admitted,
 						// A picture comes back with the notes it was sent with.
-						view: { ...admitted.view, ...(view.notes && { notes: view.notes }) },
+						view: {
+							...admitted.view,
+							...(view.notes && { notes: view.notes }),
+							...(view.context && { context: view.context }),
+						},
 						ownerId: sessionId,
 						draft: true,
 					})
@@ -18103,6 +18429,12 @@ export class Operator {
 					this.startWorkWake(session)
 				else this.workEndedWhileBusy.add(session.view.id)
 			}
+		} else if (frame.method === PULL_REQUEST_LINK_NOTIFICATION) {
+			// A reply made or changed a pull request and its conversation's log now links it.
+			const { sessionId, url } = (frame.params ?? {}) as { sessionId?: unknown; url?: unknown }
+			const session =
+				typeof sessionId === 'string' ? this.runtimeSession(project, sessionId) : undefined
+			if (session && typeof url === 'string') this.options.pullRequests?.link(session.view.id, url)
 		} else if (frame.method === TITLE_NOTIFICATION) {
 			// The name the model gave a conversation. It replaces the words of the first message only
 			// while the title is still those words: a name the person typed is never overwritten.
@@ -18231,6 +18563,13 @@ export class Operator {
 			}
 		} else if (frame.method === DESKTOP_SHELL_TAB_READ_METHOD) {
 			this.serveShellTab(project, frame)
+		} else if (
+			frame.method === DESKTOP_SECRET_ASK_METHOD ||
+			frame.method === DESKTOP_SECRET_CANCEL_METHOD
+		) {
+			this.serveSecret(project, frame)
+		} else if (frame.method === DESKTOP_APP_ACT_METHOD) {
+			this.serveAppAction(project, frame)
 		} else if (isAgentPaneRequest(frame.method)) {
 			this.servePane(project, frame)
 		} else if (
@@ -18751,6 +19090,9 @@ export class Operator {
 	}
 	/** Messages and resumes on their way to a thread, by project. */
 	private readonly threadAdmissions = new Map<string, number>()
+	/** Each such message or resume still under way, numbered so a later one is told from it. */
+	private readonly threadSends = new Set<string>()
+	private threadSendCount = 0
 	/**
 	 * A message or a resume may put a thread to work before the next look at the engine. It counts as
 	 * one at work from here until the engine has been asked again, so quitting, updating and putting
@@ -18760,6 +19102,8 @@ export class Operator {
 		if (!session.view.overview) return run()
 		const id = session.view.projectId
 		let accepted = false
+		const send = `${id}:${++this.threadSendCount}`
+		this.threadSends.add(send)
 		return this.holdThreadWork(id, async () => {
 			try {
 				const result = await run()
@@ -18774,7 +19118,7 @@ export class Operator {
 						if (accepted) this.noteThreadWork(id, Math.max(1, this.threadWork.get(id) ?? 0))
 					})
 			}
-		})
+		}).finally(() => this.threadSends.delete(send))
 	}
 	/** One more thread counted as at work in this project while `run` is under way. */
 	private async holdThreadWork<T>(id: string, run: () => Promise<T>): Promise<T> {

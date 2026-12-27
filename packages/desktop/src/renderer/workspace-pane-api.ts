@@ -12,7 +12,7 @@ export interface WorkspacePaneApiOptions {
 	blocked: () => boolean
 	beforeNewConversation?: () => Promise<void>
 	/** The parent records the returned ID until its canonical layout event arrives. */
-	created?: (id: string) => void
+	created?: (id: string, background: boolean) => void
 	allowGlobalMutations?: () => boolean
 }
 
@@ -380,7 +380,7 @@ export function createWorkspacePaneApi(
 						? base.newConversation(projectId, request)
 						: base.newConversation(projectId))
 					assertCurrent()
-					options.created?.(conversation.id)
+					options.created?.(conversation.id, request?.background === true)
 					return conversation
 				},
 				[],
@@ -509,6 +509,18 @@ export function createWorkspacePaneApi(
 							() => base.answerQuestion?.(owner, request, response) ?? Promise.resolve(),
 							[owner],
 						),
+				}
+			: {}),
+		...(base.secretPrompts
+			? {
+					secretPrompts: (owner: string) =>
+						invoke(() => base.secretPrompts?.(owner) ?? Promise.resolve([]), [owner]),
+				}
+			: {}),
+		...(base.answerSecret
+			? {
+					answerSecret: (owner: string, request: string, answer: string | null) =>
+						invoke(() => base.answerSecret?.(owner, request, answer) ?? Promise.resolve(), [owner]),
 				}
 			: {}),
 		...(base.removeConversationAllow

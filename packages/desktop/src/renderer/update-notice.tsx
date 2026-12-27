@@ -66,6 +66,7 @@ export function UpdateNotice({
 		retry: () => press(controls.onRetry),
 		'close-copies': () => press(controls.onCloseCopies),
 		cancel: () => controls.onCancel?.(),
+		'restart-now': () => press(controls.onRestartNow),
 		check: () => controls.onCheck(),
 		dismiss: () => controls.onDismiss?.(),
 	}
@@ -107,26 +108,43 @@ export function UpdateNotice({
 					<p className="update-notice-title">{model.text}</p>
 					{model.detail && <p className="update-notice-detail">{model.detail}</p>}
 					<div className="update-notice-actions">
-						{model.actions.map((item, index) => (
-							<Button
-								key={item}
-								size="sm"
-								variant="outline"
-								data-update-primary={index === 0 ? '' : undefined}
-								data-frame-control={index === 0 ? 'update' : undefined}
-								aria-describedby={item === 'close-copies' ? noteId : undefined}
-								aria-disabled={pressed || undefined}
-								onClick={() => {
-									if (!pressed) run[item]()
-								}}
-							>
-								{pressed && index === 0 ? preparingRestart : actionLabel[item]}
-							</Button>
-						))}
+						{model.actions.map((item, index) => {
+							// A restart can be taken back while main is still deciding about it.
+							const held = pressed && item !== 'cancel'
+							const says = model.kind === 'waiting' ? item === 'restart-now' : index === 0
+							return (
+								<Button
+									key={item}
+									size="sm"
+									variant="outline"
+									data-update-primary={index === 0 ? '' : undefined}
+									data-frame-control={index === 0 ? 'update' : undefined}
+									aria-describedby={
+										item === 'close-copies' || item === 'restart-now' ? noteId : undefined
+									}
+									aria-disabled={held || undefined}
+									onClick={() => {
+										if (!held) run[item]()
+									}}
+								>
+									{pressed && says
+										? preparingRestart
+										: item === 'retry' && model.actions.length === 1
+											? // Where it stands alone there is room to say what else it does.
+												'Try again and restart'
+											: actionLabel[item]}
+								</Button>
+							)
+						})}
 					</div>
 					{model.actions.includes('close-copies') && (
 						<p id={noteId} className="update-notice-detail">
-							Closing it stops what it is doing.
+							Closing stops what is running there.
+						</p>
+					)}
+					{model.note && (
+						<p id={noteId} className="update-notice-detail">
+							{model.note}
 						</p>
 					)}
 				</div>
@@ -139,9 +157,12 @@ const actionLabel: Record<UpdateBannerAction, string> = {
 	restart: 'Restart to update',
 	download: 'Download update',
 	// Both restart once what they need is in hand, and say so.
-	retry: 'Try again and restart',
-	'close-copies': 'Close the other copy and update',
+	// Short: two of them stand in one row of the sidebar.
+	// Beside "Close and update": both restart, and two of them stand in one row of the sidebar.
+	retry: 'Restart',
+	'close-copies': 'Close and update',
 	cancel: 'Don’t restart',
+	'restart-now': 'Restart now',
 	check: 'Try again',
 	dismiss: 'Dismiss',
 }

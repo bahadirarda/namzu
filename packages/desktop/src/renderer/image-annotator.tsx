@@ -191,15 +191,22 @@ export function ImageAnnotator({
 	notes,
 	onSave,
 	onClose,
+	saveLabel = 'Save',
+	saveUnmarked = false,
 }: {
 	name: string
 	/** The whole picture as a data URL. */
 	url: string
 	/** The notes the picture already carries, from marks saved before. */
 	notes?: string
-	onSave: (file: File, notes: string) => Promise<void>
+	/** `marked` says whether anything was drawn or written on the copy. */
+	onSave: (file: File, notes: string, marked: boolean) => Promise<void>
 	/** The caller takes this off the screen and says where the keyboard goes. */
 	onClose: () => void
+	/** What the button that keeps the picture says. */
+	saveLabel?: string
+	/** The picture can be kept with nothing drawn on it. */
+	saveUnmarked?: boolean
 }) {
 	const [history, setHistory] = useState<History>(EMPTY_HISTORY)
 	const [tool, setTool] = useState<Tool>('pen')
@@ -377,7 +384,7 @@ export function ImageAnnotator({
 					: marks.map((mark, index) =>
 							index === entry.index && mark.kind === 'note' ? { ...mark, text } : mark,
 						)
-		if (!all.length) return
+		if (!all.length && !saveUnmarked) return
 		setEntry(undefined)
 		setSaving(true)
 		setError('')
@@ -397,6 +404,7 @@ export function ImageAnnotator({
 			await onSave(
 				new File([blob], name, { type: 'image/png' }),
 				[...(notes ? [notes] : []), ...lines].join('\n'),
+				all.length > 0,
 			)
 			onClose()
 		} catch (failure) {
@@ -570,11 +578,11 @@ export function ImageAnnotator({
 							<span className="annotator-rule" aria-hidden />
 							<Button
 								size="sm"
-								disabled={!dirty || saving}
-								title={dirty ? undefined : 'No marks to save yet'}
+								disabled={(!dirty && !saveUnmarked) || saving || !natural}
+								title={dirty || saveUnmarked ? undefined : 'No marks to save yet'}
 								onClick={() => void save()}
 							>
-								{saving ? 'Saving…' : 'Save'}
+								{saving ? 'Saving…' : saveLabel}
 							</Button>
 							<ToolButton label="Close" disabled={saving} onClick={close}>
 								<XIcon aria-hidden="true" />

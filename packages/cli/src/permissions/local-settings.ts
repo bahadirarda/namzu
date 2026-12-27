@@ -33,6 +33,7 @@
 import { execFile, spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import {
+	chmodSync,
 	closeSync,
 	fsyncSync,
 	linkSync,
@@ -487,8 +488,19 @@ export type LocalChangeResult =
 export interface LocalUpdateOptions {
 	/** How long to wait for another Namzu saving the same folder's file. */
 	readonly lockWaitMs?: number
-	/** `legacy` changes the earlier `namzu.config.local.json`, for taking a rule out of it. */
-	readonly target?: 'current' | 'legacy'
+	/**
+	 * `legacy` changes the earlier `namzu.config.local.json`, for taking a rule out of it;
+	 * `project` names one of the folder's shared files, relative to the folder.
+	 */
+	readonly target?: 'current' | 'legacy' | { readonly project: string }
+}
+
+function sharedMode(path: string): number {
+	try {
+		return statSync(path).mode & 0o777
+	} catch {
+		return 0o644
+	}
 }
 
 /**
@@ -502,9 +514,15 @@ export function updateLocalSettings(
 	options: LocalUpdateOptions = {},
 ): LocalWrite {
 	const legacy = options.target === 'legacy'
-	const path = legacy ? legacyLocalConfigPath(cwd) : localSettingsPath(cwd)
-	const name = legacy ? LEGACY_LOCAL_CONFIG_FILE : LOCAL_SETTINGS_FILE
-	const folder = namzuDirectory(personalFolderOf(cwd, name))
+	const project = typeof options.target === 'object' ? options.target.project : undefined
+	const path =
+		project !== undefined
+			? resolve(cwd, ...project.split('/'))
+			: legacy
+				? legacyLocalConfigPath(cwd)
+				: localSettingsPath(cwd)
+	const name = project ?? (legacy ? LEGACY_LOCAL_CONFIG_FILE : LOCAL_SETTINGS_FILE)
+	const folder = namzuDirectory(project !== undefined ? cwd : personalFolderOf(cwd, name))
 	if ('error' in folder) return { path, error: folder.error }
 	try {
 		const lock = takeLock(lockPath(cwd), options.lockWaitMs ?? LOCK_WAIT_MS)
@@ -523,12 +541,16 @@ export function updateLocalSettings(
 			if ('unchanged' in result) return { path }
 			const data = Buffer.from(`${JSON.stringify(result.document, null, '\t')}\n`, 'utf8')
 			const before = read.kind === 'read' ? read.bytes : undefined
-			const failed = writeThroughStaging(stagingPath(folder.dir, SETTINGS_NAME), path, data, () =>
+			const staging = stagingPath(folder.dir, SETTINGS_NAME)
+			// A shared file keeps the mode it had: only this computer's own file is private.
+			const mode = project !== undefined ? sharedMode(path) : undefined
+			const failed = writeThroughStaging(staging, path, data, () =>
 				stillHolds(path, before)
 					? undefined
 					: `${name} changed while this was being saved, so it was left as it is`,
 			)
 			if (failed !== undefined) return { path, error: failed }
+			if (mode !== undefined) chmodSync(path, mode)
 			const back = readBytes(path)
 			if (back === undefined) return { path, error: `${name} could not be read back` }
 			if (!back.equals(data)) return { path, error: `${name} did not read back as written` }

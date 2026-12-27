@@ -123,7 +123,10 @@ const BROKEN = STUB.replace(
 ).replace('import { createInterface }', 'import { existsSync } from "node:fs";\nimport { createInterface }');
 
 const WORLD = {
-	rules: [{ match: /greet me politely/, steps: [{ text: "Hi there." }] }],
+	rules: [
+		{ match: /greet me politely/, steps: [{ text: "Hi there." }] },
+		{ match: /take your time/, steps: [{ hold: "slow", text: "Done at last." }] },
+	],
 	files: {
 		"namzu.config.json": JSON.stringify({
 			sandbox: { enabled: false },
@@ -225,8 +228,8 @@ flow("Plugins: one list of plugins, skills and connectors, its chips and menus, 
 	await expect(acme.locator(".plugins-included-line")).toContainText("acme-api");
 	await acme.getByRole("button", { name: /what acme-tools includes/ }).click();
 	await expect(acme.getByRole("list", { name: "Included in acme-tools" })).toBeVisible();
-	// No marketplace yet: the section says how to get one.
-	await expect(page(w).locator('[data-section="marketplaces"]')).toContainText("Add a marketplace to find plugins.");
+	// No marketplace yet: a section with nothing in it is not drawn. Add marketplace is in the Add menu.
+	await expect(page(w).locator('[data-section="marketplaces"]')).toHaveCount(0);
 	// A fresh machine has used nothing: the page shows what is built in instead of an empty Most used.
 	await expect(page(w).getByRole("heading", { name: "Built in" })).toBeVisible({ timeout: T });
 	await expect(page(w).getByRole("heading", { name: "Yours", exact: true })).toBeVisible();
@@ -328,4 +331,16 @@ flow("Plugins: one list of plugins, skills and connectors, its chips and menus, 
 	// The same entry leads back to the full page.
 	await sections.getByRole("button", { name: "Plugins", exact: true }).click();
 	await expect(page(w).getByRole("heading", { level: 1, name: "Plugins" })).toBeVisible({ timeout: T });
+});
+
+flow("Plugins: the line about unfinished work goes when the reply ends, without leaving the page", async (w) => {
+	await openProject(w);
+	await send(w, "Please take your time");
+	await expect.poll(() => w.model.requests.length, { timeout: T }).toBeGreaterThan(0);
+	await w.page.getByRole("button", { name: "Plugins", exact: true }).click();
+	const busy = page(w).getByText("Finish the active work before changing plugins.", { exact: true });
+	await expect(busy).toBeVisible({ timeout: T });
+	w.model.release("slow");
+	await expect(busy).toHaveCount(0, { timeout: T });
+	await expect(page(w).getByRole("heading", { level: 1, name: "Plugins" })).toBeVisible();
 });

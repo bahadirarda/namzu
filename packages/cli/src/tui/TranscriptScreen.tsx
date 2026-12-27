@@ -1,6 +1,7 @@
-import { Box, Text, measureElement, useInput } from 'ink'
+import { Box, Text, measureElement } from 'ink'
 import type { DOMElement } from 'ink'
 import { useEffect, useRef, useState } from 'react'
+import { useInput } from './held-keys.js'
 
 import { ContentWidth } from './Markdown.js'
 import { ScreenMessageRow } from './Transcript.js'

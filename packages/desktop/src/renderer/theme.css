@@ -188,13 +188,18 @@
 	--frame-bar-inset: 8px;
 	--frame-title-inset: 24px;
 	/* The header's left cluster: a menu button (not on macOS, which keeps the system menu bar), the
-	   sidebar toggle, back and forward, each a control wide, 12 in from the sidebar's edge and 12 before
-	   the title or the strip of tabs. On macOS the traffic lights take the first 80 of the window. */
+	   sidebar toggle, back and forward, each a control wide, 12 in from the window's edge (the first
+	   button's icon then stands on the rows' icons' column, x 18), 2 apart (back and forward touch)
+	   and 12 before the title or the strip of tabs. On macOS the traffic lights
+	   take the first 88 of the window, and with the sidebar docked back and forward stand at its right
+	   end instead: 8 from its edge and 8 apart. */
 	--frame-cluster-inset: 12px;
-	--frame-cluster-gap: 4px;
+	--frame-cluster-gap: 2px;
 	--frame-cluster-after: 12px;
 	--frame-cluster-count: 4;
-	--frame-lights-inset: 80px;
+	--frame-lights-inset: 88px;
+	--frame-history-gap: 8px;
+	--frame-history-inset: 8px;
 	/* Where the window's own buttons begin when the system has not said: they end the header band. */
 	--frame-caption-fallback: 142px;
 	--frame-controls-inset: 0px;

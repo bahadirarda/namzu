@@ -66,6 +66,7 @@ export function ProviderSignIn({
 	onStart,
 	onConnected,
 	onEnded,
+	onState,
 }: {
 	/**
 	 * Called once with the reason when an attempt ends without signing in. Not after a browser attempt
@@ -84,6 +85,8 @@ export function ProviderSignIn({
 	onStart?: () => void
 	/** Called once when a sign-in finishes. */
 	onConnected?: () => void
+	/** Called as an attempt moves from one state to the next. */
+	onState?: (state: SignInStatus['state']) => void
 	api: Bridge
 	provider: string
 	label: string
@@ -119,7 +122,10 @@ export function ProviderSignIn({
 				}
 			} catch {
 				if (live)
-					setStatus({ state: 'failed', reason: 'Could not read sign-in progress. Try again.' })
+					setStatus({
+						state: 'failed',
+						reason: 'Could not read sign-in progress. Try again.',
+					})
 			}
 		}
 		timer = setTimeout(poll, 1_000)
@@ -150,7 +156,10 @@ export function ProviderSignIn({
 			setNow(Date.now())
 			setStatus({ state: 'pending' })
 		} catch {
-			setStatus({ state: 'failed', reason: 'Could not start sign-in. Try again.' })
+			setStatus({
+				state: 'failed',
+				reason: 'Could not start sign-in. Try again.',
+			})
 		} finally {
 			setBusy(false)
 		}
@@ -198,6 +207,13 @@ export function ProviderSignIn({
 		reported.current = true
 		onConnected?.()
 	}, [status?.state, onConnected])
+
+	const told = useRef(onState)
+	told.current = onState
+	const attemptState = status?.state
+	useEffect(() => {
+		if (attemptState) told.current?.(attemptState)
+	}, [attemptState])
 
 	const ended = useRef(false)
 	useEffect(() => {
@@ -270,10 +286,7 @@ export function ProviderSignIn({
 							? 'Finishing sign-in…'
 							: 'Finish signing in in the window that opened. Close it to cancel.'}
 					</output>
-					<div className="models-key-controls">
-						<span className="models-key-hint">Expires in {row.seconds}s</span>
-						{cancelButton(attempt.attemptId)}
-					</div>
+					<div className="models-key-controls">{cancelButton(attempt.attemptId)}</div>
 				</>
 			) : row.action === 'cancel' && attempt?.returns ? (
 				<>
@@ -320,17 +333,24 @@ export function ProviderSignIn({
 								? 'Enter this code in your browser.'
 								: 'Sign in in your browser, then paste the code or finished address here.'}
 					</output>
-					<div className="models-key-controls">
-						<code className="models-sign-in-value">{attempt.code ?? attempt.url}</code>
-						<CopyButton
-							text={attempt.code ?? attempt.url}
-							label={attempt.code ? 'Copy sign-in code' : 'Copy sign-in address'}
-						/>
-						{attempt.code && attempt.instead !== 'no-browser' && (
+					<div
+						className={
+							attempt.code ? 'models-key-controls' : 'models-key-controls models-sign-in-link'
+						}
+					>
+						{attempt.code ? (
+							<>
+								<code className="models-sign-in-value">{attempt.code}</code>
+								<CopyButton text={attempt.code} label="Copy sign-in code" />
+							</>
+						) : attempt.instead !== 'no-browser' ? (
+							<span className="models-key-hint">Browser didn’t open? Copy the sign-in link.</span>
+						) : null}
+						{attempt.instead !== 'no-browser' && (
 							<CopyButton text={attempt.url} label="Copy sign-in address" />
 						)}
 					</div>
-					{attempt.code && attempt.instead === 'no-browser' && (
+					{attempt.instead === 'no-browser' && (
 						// No browser opened, so the address has to be readable to be opened by hand.
 						<div className="models-key-controls">
 							<code className="models-sign-in-value">{attempt.url}</code>
@@ -347,10 +367,7 @@ export function ProviderSignIn({
 							'Code or address from the browser',
 							busy || row.seconds === 0,
 						)}
-					<div className="models-key-controls">
-						<span className="models-key-hint">Expires in {row.seconds}s</span>
-						{cancelButton(attempt.attemptId)}
-					</div>
+					<div className="models-key-controls">{cancelButton(attempt.attemptId)}</div>
 				</>
 			) : (
 				<div className="models-row-actions">

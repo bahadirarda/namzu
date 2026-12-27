@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest'
 
 import type { Message } from '@namzu/sdk'
-import { assistantAnswersNewestFirst, copyTargetsForResponse } from './copy-targets.js'
+import {
+	assistantAnswersNewestFirst,
+	copyPickerRows,
+	copyTargetsForResponse,
+} from './copy-targets.js'
 
 describe('copyTargetsForResponse', () => {
 	it('preserves fenced code language, CRLF, trailing whitespace and source order', () => {
@@ -92,5 +96,18 @@ describe('the answers /copy N counts back through', () => {
 	it('has nothing for a conversation with no answers', () => {
 		expect(assistantAnswersNewestFirst([say('user', 'hi')])).toEqual([])
 		expect(assistantAnswersNewestFirst([])).toEqual([])
+	})
+})
+
+describe('the rows of the copy picker', () => {
+	it('end with the one that stops it asking, holding the whole reply', () => {
+		const source = 'Run:\n\n```sh\nls\n```\n'
+		const rows = copyPickerRows(source)
+		expect(rows.slice(0, -1)).toEqual(copyTargetsForResponse(source))
+		expect(rows.at(-1)).toEqual({
+			kind: 'always',
+			label: 'Always copy the whole reply',
+			text: source,
+		})
 	})
 })

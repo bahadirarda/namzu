@@ -47,7 +47,7 @@ const records = (w) => JSON.parse(readFileSync(join(w.userData, "project-records
 
 async function createFolderless(w, name, brief) {
 	await w.page.getByRole("button", { name: "New project", exact: true }).first().click();
-	await expect(w.page.locator(".new-project-page")).toBeVisible({ timeout: T });
+	await expect(w.page.locator(".new-project-dialog")).toBeVisible({ timeout: T });
 	await w.page.getByLabel("Project name").fill(name);
 	if (brief) await w.page.getByLabel("Goal", { exact: true }).fill(brief);
 	await w.page.getByRole("button", { name: "Create project" }).click();

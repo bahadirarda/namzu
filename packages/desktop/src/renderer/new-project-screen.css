@@ -1,53 +1,14 @@
-/* The new-project screen: the form on the left, a picture on the right, centred in the main area. */
-.new-project-page {
-	flex: 1;
-	min-width: 0;
-	min-height: 0;
-	overflow-y: auto;
-	display: flex;
-	background: var(--background);
-	color: var(--foreground);
-	container: new-project / inline-size;
-	padding-top: var(--frame-header-height, 44px);
-}
-.new-project-layout {
-	margin: auto;
-	width: 100%;
-	max-width: 1040px;
-	box-sizing: border-box;
-	padding: 32px;
-	display: flex;
-	align-items: center;
-	gap: 48px;
+/* The new-project dialog: a name, a goal and one box for folders. */
+.dialog-popup.new-project-dialog {
+	width: min(480px, 100%);
 }
 .new-project-form {
-	flex: 1 1 0;
-	min-width: min(360px, 100%);
 	display: flex;
 	flex-direction: column;
-	gap: 18px;
+	gap: 14px;
 }
-.new-project-mark {
-	display: inline-grid;
-	place-items: center;
-	width: 40px;
-	height: 40px;
-	border: 1px solid var(--border);
-	border-radius: var(--radius-card);
-	background: var(--surface);
-}
-.new-project-heading {
-	margin: 0;
-	font-family: var(--font-document);
-	font-size: var(--text-display);
-	line-height: var(--leading-display);
-	font-weight: 400;
-	letter-spacing: -0.01em;
-}
-.new-project-lead {
-	margin: -10px 0 4px;
-	color: var(--muted-foreground);
-	font-size: 14px;
+.new-project-form .dialog-actions {
+	margin-top: 4px;
 }
 .new-project-field {
 	display: flex;
@@ -204,21 +165,6 @@
 .new-project-add {
 	flex: none;
 }
-.new-project-tip {
-	margin: 0;
-	display: flex;
-	align-items: flex-start;
-	gap: 8px;
-	color: var(--muted-foreground);
-	font-size: var(--text-small);
-	line-height: 1.45;
-}
-.new-project-tip svg {
-	flex: none;
-	width: 15px;
-	height: 15px;
-	margin-top: 1px;
-}
 .new-project-problem {
 	margin: 0;
 	color: var(--error);
@@ -226,42 +172,4 @@
 }
 .new-project-failure {
 	margin-top: -6px;
-}
-.new-project-actions {
-	display: flex;
-	align-items: center;
-	gap: 8px;
-	margin-top: 4px;
-}
-/* The card stays dark in both themes; its picture fills it. */
-.new-project-card {
-	flex: none;
-	width: 40%;
-	aspect-ratio: 576 / 907;
-	max-height: calc(100cqh - 120px);
-	border-radius: var(--radius-panel);
-	background: #1a1a1a;
-	box-shadow: inset 0 0 0 1px rgb(255 255 255 / 8%);
-	overflow: hidden;
-}
-.new-project-card img {
-	display: block;
-	width: 100%;
-	height: 100%;
-	object-fit: cover;
-	user-select: none;
-}
-@container new-project (max-width: 760px) {
-	.new-project-card {
-		display: none;
-	}
-	.new-project-layout {
-		padding: 24px 20px;
-	}
-}
-
-/* A button that cannot be pressed yet reads as such, whichever colour the primary button has. */
-.new-project-actions button:disabled {
-	opacity: 0.45;
-	filter: saturate(0.6);
 }

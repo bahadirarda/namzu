@@ -2246,11 +2246,18 @@ const DECLARED: readonly SettingDescriptor[] = [
 			default: true,
 		},
 	),
-	d('memory.recall', 'agent', 'Use saved memory', 'Bring saved memory into a conversation.', on, {
-		group: 'memory',
-		keywords: ['Recall memory', 'memory recall'],
-		default: true,
-	}),
+	d(
+		'memory.recall',
+		'agent',
+		'Use saved memory',
+		'Bring the stored memories that match into a conversation.',
+		on,
+		{
+			group: 'memory',
+			keywords: ['Recall memory', 'memory recall'],
+			default: true,
+		},
+	),
 	d(
 		'memory.identifierGrounding',
 		'agent',
@@ -3203,6 +3210,44 @@ const DECLARED: readonly SettingDescriptor[] = [
 		default: true,
 	}),
 	d(
+		'tui.copyFullResponse',
+		'terminal',
+		'Always copy the whole reply',
+		'Copy the whole reply on /copy, without asking which part.',
+		on,
+		{
+			group: 'terminal-mouse',
+			keywords: ['clipboard', '/copy', 'picker'],
+			default: false,
+			appliesWhen: 'now',
+		},
+	),
+	d(
+		'tui.rightClickPaste',
+		'terminal',
+		'Right-click paste',
+		'A right click in the full-screen view puts the clipboard into the message box.',
+		pick(
+			['auto', 'Auto', 'On for Windows, WSL and Linux; off on a Mac.'],
+			['on', 'On', 'On for every system where it can work.'],
+			['off', 'Off', 'A right click does nothing.'],
+		),
+		{ group: 'terminal-mouse', keywords: ['clipboard', 'mouse', 'paste'], default: 'auto' },
+	),
+	d(
+		'tui.continueAtUsageLimit',
+		'terminal',
+		'Go on after a usage limit',
+		'Where the end of a limit is known, wait for it and continue the reply. Off leaves it paused for you to continue.',
+		on,
+		{
+			appliesWhen: 'now',
+			group: 'terminal-look',
+			keywords: ['usage limit', 'rate limit', 'auto continue', 'resume', 'wait'],
+			default: true,
+		},
+	),
+	d(
 		'tui.recap',
 		'terminal',
 		'Recap when you return',
@@ -3299,16 +3344,36 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'Notification method',
 		'How the terminal tells you.',
 		pick(
+			['auto', 'Automatic', 'The notice this terminal understands; the bell where it shows none.'],
 			[
 				'osc9',
 				'Desktop notification',
-				'A system notice through the terminal. Most terminals support it.',
+				'A system notice through the terminal, for iTerm2, Warp, WezTerm and others that read it.',
 			],
 			['bel', 'Bell', 'The terminal bell.'],
 			['kitty', 'Kitty', 'A notice in the Kitty terminal.'],
 			['ghostty', 'Ghostty', 'A notice in the Ghostty terminal.'],
 		),
-		{ group: 'terminal-notifications', keywords: ['kitty', 'ghostty', 'bell'], default: 'osc9' },
+		{ group: 'terminal-notifications', keywords: ['kitty', 'ghostty', 'bell'], default: 'auto' },
+	),
+	d(
+		'tui.notifyWhen',
+		'terminal',
+		'When to notify',
+		'Whether a notice is sent while you are looking at the terminal.',
+		pick(
+			[
+				'unfocused',
+				'Only when you are elsewhere',
+				'Held back while the terminal says it has focus; a terminal that cannot say is notified.',
+			],
+			['always', 'Always', 'Sent whether or not the terminal has focus.'],
+		),
+		{
+			group: 'terminal-notifications',
+			keywords: ['focus', 'unfocused', 'away', 'notify when'],
+			default: 'unfocused',
+		},
 	),
 	d(
 		'tui.sound',

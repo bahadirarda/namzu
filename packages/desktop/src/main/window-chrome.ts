@@ -5,10 +5,12 @@ import type { WindowAppearance, WindowAppearanceSetting, WindowChrome } from '..
 // in theme.css; a test keeps the two equal).
 export const WINDOW_CHROME_HEIGHT = 36
 
-// The macOS buttons are 12 high and sit centred in the band.
-const TRAFFIC_LIGHT_HEIGHT = 12
+// The macOS buttons are 14 high, as the window itself reports them on macOS 26, and sit centred in the
+// band.
+const TRAFFIC_LIGHT_HEIGHT = 14
 export const TRAFFIC_LIGHT_POSITION = {
-	x: 12,
+	// The sidebar's own left column: the word and the rows' icons start at x 18 too.
+	x: 18,
 	y: (WINDOW_CHROME_HEIGHT - TRAFFIC_LIGHT_HEIGHT) / 2,
 } as const
 

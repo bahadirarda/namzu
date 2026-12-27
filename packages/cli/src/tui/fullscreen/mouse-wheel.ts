@@ -7,7 +7,8 @@
  * Ink reads it, because Ink does not know them and would type the bytes into
  * the composer. The wheel ones become calls to `onWheel`; with the full pointer
  * on, the left button's presses, drags and releases become calls to
- * `onPointer`, which is how text is selected. Reports arrive whole or split across two reads, so an unfinished
+ * `onPointer`, which is how text is selected. A right press with no modifier becomes a call to
+ * `onSecondary`. Reports arrive whole or split across two reads, so an unfinished
  * report at the end of a chunk waits for the next one. A lone ESC never waits:
  * that is the Escape key.
  */
@@ -47,6 +48,8 @@ export interface MouseFilter {
 		readonly text: string
 		readonly wheel: readonly WheelDirection[]
 		readonly pointer: readonly PointerReport[]
+		/** The right button was pressed with nothing held; absent when it was not. */
+		readonly secondary?: true
 	}
 }
 
@@ -82,7 +85,10 @@ export function createMouseFilter(): MouseFilter {
 			if (!input.includes('\u001b[<')) return { text: input, wheel: [], pointer: [] }
 			const wheel: WheelDirection[] = []
 			const pointer: PointerReport[] = []
+			let secondary = false
 			let text = input.replace(REPORT, (_all, code: string, x: string, y: string, kind: string) => {
+				// Button 2 alone: no motion, wheel or modifier bits.
+				if (kind === 'M' && Number(code) === 2) secondary = true
 				const direction = kind === 'M' ? wheelOf(Number(code)) : null
 				if (direction) wheel.push(direction)
 				else {
@@ -101,7 +107,7 @@ export function createMouseFilter(): MouseFilter {
 				held = tail[0]
 				text = text.slice(0, tail.index)
 			}
-			return { text, wheel, pointer }
+			return { text, wheel, pointer, ...(secondary ? { secondary } : {}) }
 		},
 	}
 }
@@ -129,6 +135,8 @@ export function installMouseWheel(
 	onPointer?: (report: PointerReport) => void,
 	options: {
 		readonly hover?: boolean
+		/** The right button was pressed. */
+		readonly onSecondary?: () => void
 		/** True while another screen owns the terminal (the workspaces screen): its pointer reports are not ours to take. */
 		readonly bypass?: () => boolean
 	} = {},
@@ -150,6 +158,7 @@ export function installMouseWheel(
 		const filtered = filter.feed(chunk)
 		for (const direction of filtered.wheel) onWheel(direction)
 		if (onPointer) for (const report of filtered.pointer) onPointer(report)
+		if (filtered.secondary) options.onSecondary?.()
 		return filtered.text
 	}
 	write(mouseOn(onPointer ? 'full' : 'scroll', onPointer !== undefined && options.hover === true))

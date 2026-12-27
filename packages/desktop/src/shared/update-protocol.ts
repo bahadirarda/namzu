@@ -25,6 +25,16 @@ export type UpdateBlocker =
 	| 'recording-open'
 
 /**
+ * The work a restart can end, by what a person calls it. Whatever else holds a restart back keeps
+ * something only the person can finish, so nothing restarts over it.
+ */
+export const stoppableWork: Partial<Record<UpdateBlocker, string>> = {
+	'turn-running': 'running replies',
+	'background-work': 'background work',
+	'thread-working': 'the threads at work',
+}
+
+/**
  * One state for every window. `ready` keeps the downloaded version; `waiting` is set only after
  * the person chose Restart while something blocked it, and it is cleared by Later.
  */
@@ -67,6 +77,8 @@ export type UpdateState =
 export interface UpdateInstallOptions {
 	/** Close another open copy of Namzu of this install and go on with the update. */
 	closeCopies?: boolean
+	/** "Restart now": the work the notice named. It does not hold the restart; anything else does. */
+	stopWork?: UpdateBlocker[]
 }
 
 export type UpdateInstallResult =

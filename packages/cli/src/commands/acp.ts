@@ -156,6 +156,8 @@ import {
 	refreshTrustedProjectContext,
 	resolveTrustedProjectContext,
 } from '../config/trusted-project-context.js'
+import { QUESTION_ASIDE_CAPABILITY } from '../context/aside-questions.js'
+import type { AskSecret, SecretRequest } from '../context/askpass.js'
 import { liveIdentity } from '../context/identity.js'
 import { messageTimeNote, previousSentAt } from '../context/message-time.js'
 import { applyPromptSettings, promptSettingsFromOptions } from '../context/prompt-settings.js'
@@ -205,6 +207,7 @@ import { askSideQuestion } from '../integrations/sessions/side-question.js'
 import {
 	type CliSessionScope,
 	closeSessions,
+	linkConversationToPullRequest,
 	loadConversation,
 	loadConversationSnapshot,
 	loadResumableConversation,
@@ -314,6 +317,12 @@ import {
 } from './acp-provider-retry.js'
 import { questionsOverPermission } from './acp-screen-question.js'
 import {
+	APP_ACTIONS_CAPABILITY,
+	APP_ACT_METHOD,
+	type AskApp,
+	buildAppActionTools,
+} from './desktop-app-tools.js'
+import {
 	type CompactOutcome,
 	type DesktopCommandRow,
 	commandRows,
@@ -364,7 +373,14 @@ import {
 	projectFoldersFor,
 	sentProjectFolders,
 } from './desktop-project-folders.js'
+import { createPullRequestLinks } from './desktop-pull-requests.js'
 import { PR_MESSAGE_INSTRUCTION, type PrMessageRequest, prMessageBody } from './desktop-push.js'
+import { SECRET_PROMPT_CAPABILITY, askSecretOfApp } from './desktop-secret.js'
+import {
+	SUGGEST_TASK_TOOL,
+	TASK_SUGGESTION_CAPABILITY,
+	buildTaskSuggestionTools,
+} from './desktop-task-suggestion.js'
 import {
 	type AskShellTab,
 	READ_TERMINAL_TOOL,
@@ -1672,6 +1688,14 @@ export interface CliAcpRuntimeOptions {
 	readonly desktopPreferences?: DesktopPreferences
 	/** Asks the desktop app for the screen of a shell tab the person has open. */
 	readonly readShellTab?: AskShellTab
+	/** Shows the desktop app's hidden box for a command's password prompt. */
+	readonly askSecret?: (
+		sessionId: string,
+		request: SecretRequest,
+		signal: AbortSignal,
+	) => Promise<string | undefined>
+	/** Asks the desktop app to act on its own list and panes. */
+	readonly askApp?: AskApp
 	/**
 	 * The desktop application's Browser pane, for the agent's browser. A conversation whose browser
 	 * is on and not set to run without a window drives a tab of the pane when the app offered it at
@@ -2003,7 +2027,22 @@ export function createCliAcpRuntime(
 				: undefined,
 			questionRelay?.forTurn(sessionId, signal),
 		)
-		return onQuestion ? { onQuestion } : {}
+		return {
+			...(onQuestion ? { onQuestion } : {}),
+			...(runtimeOptions.clientOffers?.(QUESTION_ASIDE_CAPABILITY)
+				? { onAsyncQuestions: () => {} }
+				: {}),
+			// A Pal's commands run on its own computer, which cannot reach a helper on this one.
+			...(runtimeOptions.askSecret &&
+			!records.get(sessionId)?.ownedPal &&
+			runtimeOptions.clientOffers?.(SECRET_PROMPT_CAPABILITY)
+				? {
+						onSecret: ((request, gone) =>
+							runtimeOptions.askSecret?.(sessionId, request, gone) ??
+							Promise.resolve(undefined)) satisfies AskSecret,
+					}
+				: {}),
+		}
 	}
 	/**
 	 * A thread's question for the person, on a client that runs threads apart from the reply. It is
@@ -2146,6 +2185,17 @@ export function createCliAcpRuntime(
 				},
 			})
 		: undefined
+	const pullRequestLinks = createPullRequestLinks({
+		...(runtimeOptions.announce ? { notify: runtimeOptions.announce } : {}),
+		save: async (id, link) => {
+			// Recorded for the app's sidebar; another client of this gateway is left as it was.
+			if (!runtimeOptions.announce) return
+			const record = records.get(id)
+			if (!record?.conversations) return
+			const target = await deps.resolveSession(id)
+			await linkConversationToPullRequest(record.conversations, target.sessionId, link)
+		},
+	})
 	// Names chosen while a reply was running, written when it ends (see `CliAcpRuntime.holdName`) and
 	// kept in the Namzu home until then, so a host that exits first does not lose one.
 	const heldNames = createHeldNames({
@@ -2730,6 +2780,14 @@ export function createCliAcpRuntime(
 					!palEnvironment && !computer && runtimeOptions.clientOffers?.(SHELL_TAB_CAPABILITY)
 						? runtimeOptions.readShellTab
 						: undefined
+				// A task noticed beside the one given, offered where the app can start it.
+				const suggestsTasks =
+					!palEnvironment && runtimeOptions.clientOffers?.(TASK_SUGGESTION_CAPABILITY) === true
+				// The app's conversation list and panes, asked for in words.
+				const askApp =
+					!palEnvironment && !computer && runtimeOptions.clientOffers?.(APP_ACTIONS_CAPABILITY)
+						? runtimeOptions.askApp
+						: undefined
 				// The browser tools, for the desktop only and never beside a Pal's own
 				// computer: the same host, profile and site rules the terminal uses,
 				// started on the first browser call and closed with the session.
@@ -2900,6 +2958,13 @@ export function createCliAcpRuntime(
 					// question tool, its guidance and a tool server's request for input: none of what the
 					// terminal's "somebody is typing" brings with it.
 					...(questionRelay && !palEnvironment ? { questions: true } : {}),
+					// The app keeps such a question in view from the call itself; its answer is a message.
+					...(!palEnvironment && runtimeOptions.clientOffers?.(QUESTION_ASIDE_CAPABILITY)
+						? { asideQuestions: true }
+						: {}),
+					...(!palEnvironment && runtimeOptions.clientOffers?.(SECRET_PROMPT_CAPABILITY)
+						? { secretPrompts: true }
+						: {}),
 					...(!palEnvironment && offersPlanApproval() ? { planApproval: true } : {}),
 					// The desktop can save a skill the model drafted: the same tool the terminal has, its
 					// confirmation drawn as a card by the app. Never answered by a permission mode. The
@@ -2910,13 +2975,17 @@ export function createCliAcpRuntime(
 						(!palEnvironment ||
 							(host.mountsScheduleTool &&
 								runtimeOptions.clientOffers?.(SCHEDULE_CARD_CAPABILITY)))) ||
-					readShellTab
+					readShellTab ||
+					suggestsTasks ||
+					askApp
 						? {
 								extraTools: [
 									// The end of the person's own shell tab, read only, where the app can show it.
 									...(readShellTab
 										? [buildReadTerminalTool({ sessionId, ask: readShellTab })]
 										: []),
+									...(suggestsTasks ? buildTaskSuggestionTools() : []),
+									...(askApp ? buildAppActionTools({ sessionId, ask: askApp }) : []),
 									...(questionRelay && !palEnvironment
 										? [
 												buildSaveSkillTool({
@@ -2947,7 +3016,15 @@ export function createCliAcpRuntime(
 							}
 						: {}),
 					// Loaded from the start: "fix that error" has to reach it without a search first.
-					...(readShellTab ? { eagerTools: [READ_TERMINAL_TOOL] } : {}),
+					// A model that has to search for the offer does not make it.
+					...(readShellTab || suggestsTasks
+						? {
+								eagerTools: [
+									...(readShellTab ? [READ_TERMINAL_TOOL] : []),
+									...(suggestsTasks ? [SUGGEST_TASK_TOOL] : []),
+								],
+							}
+						: {}),
 					// The model may read the safe settings and change one when the person says yes on
 					// the card; the desktop's own preferences join when the app said where they are.
 					...(runtimeOptions.announce &&
@@ -4580,6 +4657,7 @@ export function createCliAcpRuntime(
 						settledHistory = [...messages]
 					},
 				})) {
+					pullRequestLinks.observe(sessionId, event)
 					if (event.kind === 'usage') record.staleResults.recordCall(event.cache)
 					if (event.kind === 'done' || event.kind === 'error' || event.kind === 'paused')
 						liveInbox?.close()
@@ -4637,7 +4715,9 @@ export function createCliAcpRuntime(
 					record.turnPolicy?.end()
 				}
 				announceTailNews(sessionId, record, { settled: jobWakeSettled, signal })
-				void saveHeldName(sessionId).then(() => titleFeed?.flush(sessionId))
+				void saveHeldName(sessionId)
+					.then(() => titleFeed?.flush(sessionId))
+					.finally(() => pullRequestLinks.flush(sessionId))
 			}
 		},
 	}
@@ -4813,6 +4893,7 @@ export function createCliAcpRuntime(
 					...(news.notes.length > 0 ? { hostContext: () => news.notes } : {}),
 					...(liveInbox ? liveInputOptionsOf(sessionId, liveInbox) : {}),
 				})) {
+					pullRequestLinks.observe(sessionId, event)
 					if (event.kind === 'usage') record.staleResults.recordCall(event.cache)
 					if (event.kind === 'done' || event.kind === 'error' || event.kind === 'paused')
 						liveInbox?.close()
@@ -4848,7 +4929,9 @@ export function createCliAcpRuntime(
 				}
 				if (record.liveMode === turn) record.liveMode = undefined
 				announceTailNews(sessionId, record, { settled: stopReason === 'end_turn', signal })
-				void saveHeldName(sessionId).then(() => titleFeed?.flush(sessionId))
+				void saveHeldName(sessionId)
+					.then(() => titleFeed?.flush(sessionId))
+					.finally(() => pullRequestLinks.flush(sessionId))
 			}
 		},
 	}
@@ -7126,6 +7209,15 @@ export async function runAcpCommand(
 								{ sessionId, ...(tabId === undefined ? {} : { tabId }) },
 								signal,
 							),
+						askSecret: (sessionId, request, signal) =>
+							askSecretOfApp(
+								(method, params, stop) => server.askClient(method, params, stop),
+								sessionId,
+								request,
+								signal,
+							),
+						askApp: (sessionId, request, signal) =>
+							server.askClient(APP_ACT_METHOD, { sessionId, ...request }, signal),
 					}
 				: {}),
 			...(desktop
@@ -7155,6 +7247,8 @@ export async function runAcpCommand(
 				: {}),
 		}),
 		process.cwd(),
+		undefined,
+		desktop ? announce : undefined,
 	)
 	// The terminals this process hosts for the desktop. Their output travels as
 	// notifications on the same stream, written in the order it was produced; once

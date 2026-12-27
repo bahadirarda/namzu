@@ -16,8 +16,9 @@
  * It owns its keys while it is up, as the other overlays do.
  */
 
-import { Box, type Key, Text, useInput, useWindowSize } from 'ink'
+import { Box, type Key, Text, useWindowSize } from 'ink'
 import { useRef, useState } from 'react'
+import { useInput } from './held-keys.js'
 
 import {
 	CROSS_PROVIDER_QUESTION_ID,
@@ -388,7 +389,12 @@ export function QuestionDialog({
 				s.cursors[at] = Number(input) - 1
 				// On a card that arrived by itself a number only moves there: what the row
 				// would do is shown and Enter confirms it, so no remembered number answers it.
-				if (!consent) activate(item, row)
+				// Nor does it answer with a row that keeps the answer for later conversations.
+				const keeps =
+					row.kind === 'option' &&
+					item.options[row.index]?.id === 'remember' &&
+					question.questionId.startsWith('add-dir:')
+				if (!consent && !keeps) activate(item, row)
 			}
 		} else if (deliberate && !key.ctrl && !key.meta) {
 			// Any other printed key, on any row, starts the person's own answer. A digit picks a

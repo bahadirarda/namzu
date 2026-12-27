@@ -16,7 +16,12 @@ export function RenameConversationDialog({
 	description = 'Leave the name empty to use the automatic title.',
 	fieldLabel = 'Conversation name',
 	maxLength = MAX_TITLE_LENGTH,
+	submitLabel = 'Save',
+	required = false,
 }: {
+	submitLabel?: string
+	/** A name must be given; nothing under the heading explains an empty one. */
+	required?: boolean
 	/** Words for another kind of rename (a project); the defaults are the conversation's. */
 	heading?: string
 	description?: string
@@ -40,7 +45,7 @@ export function RenameConversationDialog({
 		}
 	}, [])
 	const save = async () => {
-		if (inFlight.current) return
+		if (inFlight.current || (required && !value.trim())) return
 		inFlight.current = true
 		setPending(true)
 		setError('')
@@ -76,7 +81,9 @@ export function RenameConversationDialog({
 							}}
 						>
 							<Dialog.Title className="dialog-title">{heading}</Dialog.Title>
-							<Dialog.Description className="dialog-body">{description}</Dialog.Description>
+							{!required && (
+								<Dialog.Description className="dialog-body">{description}</Dialog.Description>
+							)}
 							<input
 								ref={field}
 								type="text"
@@ -99,8 +106,8 @@ export function RenameConversationDialog({
 								<Button type="button" variant="outline" disabled={pending} onClick={onClose}>
 									Cancel
 								</Button>
-								<Button type="submit" disabled={pending}>
-									{pending ? 'Saving…' : 'Save'}
+								<Button type="submit" disabled={pending || (required && !value.trim())}>
+									{pending ? 'Saving…' : submitLabel}
 								</Button>
 							</div>
 						</form>

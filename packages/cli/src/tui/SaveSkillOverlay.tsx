@@ -7,9 +7,10 @@
  * "Cancel" is selected when it opens, so a stray Enter writes nothing.
  */
 
-import { Box, Text, useInput } from 'ink'
+import { Box, Text } from 'ink'
 import { useRef, useState } from 'react'
 import stringWidth from 'string-width'
+import { useInput } from './held-keys.js'
 
 import {
 	type SaveSkillAnswer,

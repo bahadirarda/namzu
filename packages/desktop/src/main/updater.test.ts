@@ -81,6 +81,8 @@ function build(
 		layout?: boolean
 		rolledBack?: string
 		revoke?: (version: string) => Promise<void>
+		workUnderWay?: () => readonly string[]
+		refreshBlockers?: () => Promise<void>
 	} = {},
 ) {
 	const updater = new FakeUpdater()
@@ -107,6 +109,8 @@ function build(
 		...(overrides.layout ? { layout: true } : {}),
 		...(overrides.rolledBack ? { rolledBack: overrides.rolledBack } : {}),
 		...(overrides.revoke ? { revoke: overrides.revoke } : {}),
+		...(overrides.workUnderWay ? { workUnderWay: overrides.workUnderWay } : {}),
+		...(overrides.refreshBlockers ? { refreshBlockers: overrides.refreshBlockers } : {}),
 		currentVersion: overrides.currentVersion ?? '1.2.3',
 		feed: { provider: 'generic', url: 'http://127.0.0.1:9/feed/' },
 		mainBlockers: overrides.blockers ?? (() => []),
@@ -684,6 +688,94 @@ describe('install gate', () => {
 			version: '2.0.0',
 			waiting: ['permission-pending'],
 		})
+	})
+})
+
+describe('Restart now', () => {
+	const restarted = ['shutdown:start', 'shutdown:end', 'quitAndInstall:false:true']
+
+	/** A downloaded update whose restart was asked for and waits for what is in the way. */
+	async function waiting(first: UpdateBlocker[], running: string[]) {
+		const now = { blockers: first, work: running, beforeLook: () => {} }
+		const made = build({
+			blockers: () => now.blockers,
+			workUnderWay: () => now.work,
+			refreshBlockers: async () => now.beforeLook(),
+		})
+		made.controller.start()
+		made.updater.emit('update-downloaded', { version: '2.0.0' })
+		await made.controller.install()
+		expect(made.log).toEqual([])
+		return { ...made, now }
+	}
+	const stillWaiting = (blockers: UpdateBlocker[]) => ({
+		status: 'ready',
+		staged: false,
+		version: '2.0.0',
+		waiting: blockers,
+	})
+
+	it('ends the work the notice named and restarts', async () => {
+		const { controller, log } = await waiting(
+			['turn-running', 'background-work'],
+			['turn:a:1', 'job:a:x:1'],
+		)
+		await expect(
+			controller.install({ stopWork: ['turn-running', 'background-work'] }),
+		).resolves.toEqual({ ok: true })
+		expect(log).toEqual(restarted)
+	})
+
+	it.each([
+		['a reply that began after the press', ['turn:a:1'], ['turn:a:1', 'turn:b:1']],
+		['the next reply of the same conversation', ['turn:a:1'], ['turn:a:2']],
+		['a job that took the place of one that ended', ['job:a:x:1'], ['job:a:y:2']],
+	])('stops nothing for %s, and names what is in the way again', async (_case, before, after) => {
+		const { controller, log, now } = await waiting(['turn-running'], before)
+		// The work changes between the press and the look at what is in the way.
+		now.beforeLook = () => {
+			now.work = after
+		}
+		await expect(controller.install({ stopWork: ['turn-running'] })).resolves.toEqual({
+			ok: false,
+			blockers: ['turn-running'],
+		})
+		expect(controller.state).toEqual(stillWaiting(['turn-running']))
+		// The agreement ended with that look: the idle checks after it stop nothing either.
+		now.beforeLook = () => {}
+		await vi.advanceTimersByTimeAsync(idleRetryMs * 3)
+		expect(log).toEqual([])
+	})
+
+	it('does not end work of a kind the notice had not named', async () => {
+		const { controller, log, now } = await waiting(['turn-running'], ['turn:a:1'])
+		now.blockers = ['turn-running', 'background-work']
+		await expect(controller.install({ stopWork: ['turn-running'] })).resolves.toEqual({
+			ok: false,
+			blockers: ['turn-running', 'background-work'],
+		})
+		expect(log).toEqual([])
+	})
+
+	it('never restarts over what only the person can finish, even when it is named', async () => {
+		const { controller, log } = await waiting(['turn-running', 'typing-unsaved'], ['turn:a:1'])
+		await expect(
+			controller.install({ stopWork: ['turn-running', 'typing-unsaved'] }),
+		).resolves.toEqual({ ok: false, blockers: ['turn-running', 'typing-unsaved'] })
+		await vi.advanceTimersByTimeAsync(idleRetryMs * 3)
+		expect(log).toEqual([])
+	})
+
+	it('asks for nothing new once the restart was taken back', async () => {
+		const { controller, log } = await waiting(['turn-running'], ['turn:a:1'])
+		controller.cancel()
+		await expect(controller.install({ stopWork: ['turn-running'] })).resolves.toEqual({
+			ok: false,
+			error: 'The restart was cancelled.',
+		})
+		await vi.advanceTimersByTimeAsync(idleRetryMs * 3)
+		expect(log).toEqual([])
+		expect(controller.state).toEqual({ status: 'ready', staged: false, version: '2.0.0' })
 	})
 })
 
@@ -1373,11 +1465,32 @@ describe('the versioned layout', () => {
 		const first = await controller.install()
 		expect(first.ok).toBe(false)
 		const last = states.at(-1) as { error?: string; closable?: boolean }
-		expect(last.error).toContain('Another copy of Namzu is open (process number 35008)')
+		expect(last.error).toContain('Another copy of Namzu is open.')
+		expect(last.error).toContain('Close and update')
+		expect(last.error).not.toContain('35008')
 		expect(last.closable).toBe(true)
 		await expect(controller.install({ closeCopies: true })).resolves.toEqual({ ok: true })
 		// The press is about the copies the person was shown, with what tells each from a later one.
 		expect(asked).toEqual([{ closeCopies: false }, { closeCopies: true, covered: [copy] }])
+	})
+
+	it('keeps the ask to close the other copy when Restart now ends the work in the way', async () => {
+		let blocked: UpdateBlocker[] = ['turn-running']
+		const asked: boolean[] = []
+		const { controller } = await ready({
+			blockers: () => blocked,
+			swap: async (): Promise<HandoverResult> => 'started',
+			quit: () => undefined,
+			quiesce: async (request) => {
+				asked.push(request.closeCopies)
+				return { holders: [] }
+			},
+		})
+		await controller.install({ closeCopies: true })
+		expect(asked).toEqual([])
+		await expect(controller.install({ stopWork: ['turn-running'] })).resolves.toEqual({ ok: true })
+		expect(asked).toEqual([true])
+		blocked = []
 	})
 
 	it('does not offer the button for a copy it was refused', async () => {

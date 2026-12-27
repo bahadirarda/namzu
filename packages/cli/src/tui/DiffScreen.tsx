@@ -1,6 +1,7 @@
-import { Box, Text, useInput } from 'ink'
+import { Box, Text } from 'ink'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import stringWidth from 'string-width'
+import { useInput } from './held-keys.js'
 
 import { grammarVersion, subscribeGrammars } from './code-highlight.js'
 import { PAGER_TOP, type PagerPosition, createPager, pagerBlocks } from './diff-pager.js'

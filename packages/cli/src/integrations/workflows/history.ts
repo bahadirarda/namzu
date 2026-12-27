@@ -8,6 +8,7 @@ import { join } from 'node:path'
 
 import type { WorkflowJournalRecord } from '@namzu/sdk'
 
+import { cutShortPass } from './orphans.js'
 import { type WorkflowRunView, viewFromJournal } from './view.js'
 
 const RUN_ID = /^w[0-9a-z]{8}$/
@@ -43,7 +44,12 @@ export async function readWorkflowRun(
 ): Promise<WorkflowRunView | undefined> {
 	if (!RUN_ID.test(runId)) return undefined
 	const records = await readWorkflowJournal(join(runsDirectory, runId, 'workflow', 'journal.jsonl'))
-	return viewFromJournal(records)
+	const view = viewFromJournal(records)
+	if (view?.status !== 'stopped') return view
+	// A closing program may or may not get the journal's last line written before it exits. The
+	// notice it kept before stopping the run says it was cut short in both cases.
+	const cut = await cutShortPass(runsDirectory, runId)
+	return cut === (view.pass ?? 1) ? { ...view, cutShort: true } : view
 }
 
 /** Every journaled run of the session, newest first. */

@@ -97,14 +97,17 @@ describe('the frame tokens', () => {
 			'--frame-bar-gap': '4px',
 			'--frame-bar-inset': '8px',
 			'--frame-title-inset': '24px',
-			// The header's left cluster: 12 in, 4 apart, 12 before the title; the traffic lights' inset on
-			// macOS; where the window's own buttons begin when the system has not said, and how wide
-			// the page keeps clear of them (0 until the platform says).
+			// The header's left cluster: 12 in, 2 apart, 12 before the title; the traffic lights' inset on
+			// macOS; how far apart back and forward stand at the docked sidebar's end and from its edge;
+			// where the window's own buttons begin when the system has not said, and how wide the page
+			// keeps clear of them (0 until the platform says).
 			'--frame-cluster-inset': '12px',
-			'--frame-cluster-gap': '4px',
+			'--frame-cluster-gap': '2px',
 			'--frame-cluster-after': '12px',
 			'--frame-cluster-count': '4',
-			'--frame-lights-inset': '80px',
+			'--frame-lights-inset': '88px',
+			'--frame-history-gap': '8px',
+			'--frame-history-inset': '8px',
 			'--frame-caption-fallback': '142px',
 			'--frame-controls-inset': '0px',
 			// The input box, the row under it and the column.
@@ -242,13 +245,13 @@ const READS: ReadonlyArray<readonly [string, string, string, string]> = [
 	// The row's end control: 24 by 24, 4 from the end of the row.
 	[
 		'sidebar-navigation.css',
-		'.sidebar-project-heading .sidebar-project-more, .sidebar-thread-item .sidebar-thread-action, .sidebar-section-head .sidebar-add-project, .sidebar-recents-head .sidebar-group-sort-trigger',
+		'.sidebar-project-heading .sidebar-project-more, .sidebar-thread-item .sidebar-thread-action, .sidebar-section-head .sidebar-add-project, .sidebar-section-head .sidebar-section-more, .sidebar-recents-head .sidebar-group-sort-trigger',
 		'width',
 		'--frame-row-action',
 	],
 	[
 		'sidebar-navigation.css',
-		'.sidebar-project-heading .sidebar-project-more, .sidebar-thread-item .sidebar-thread-action, .sidebar-section-head .sidebar-add-project, .sidebar-recents-head .sidebar-group-sort-trigger',
+		'.sidebar-project-heading .sidebar-project-more, .sidebar-thread-item .sidebar-thread-action, .sidebar-section-head .sidebar-add-project, .sidebar-section-head .sidebar-section-more, .sidebar-recents-head .sidebar-group-sort-trigger',
 		'height',
 		'--frame-row-action',
 	],
@@ -293,6 +296,22 @@ const READS: ReadonlyArray<readonly [string, string, string, string]> = [
 	['style.css', '.topbar', 'padding-left', '--frame-header-start'],
 	['pals-page.css', '.pal-onboarding-header', 'padding-left', '--frame-header-start'],
 	['style.css', '.topbar', 'padding-right', '--frame-controls-inset'],
+	// Back and forward at the docked sidebar's end.
+	[
+		'style.css',
+		':root[data-chrome-platform="darwin"] .app:not([data-sidebar-collapsed="true"]) .window-titlebar-history',
+		'gap',
+		'--frame-history-gap',
+	],
+	[
+		'style.css',
+		':root[data-chrome-platform="darwin"] .app:not([data-sidebar-collapsed="true"]) .window-titlebar-history',
+		'margin-inline-start',
+		'--frame-history-inset',
+	],
+	// The word's row is as high as the band, and the docked sidebar starts under the band.
+	['style.css', '.sidebar-chrome', 'height', '--frame-header-height'],
+	['style.css', '.app .sidebar', 'padding-top', '--frame-header-height'],
 	// The traffic lights' room is where the header's buttons start, on a Mac out of full screen.
 	[
 		'style.css',
@@ -374,9 +393,10 @@ describe('the rules that place the frame', () => {
 			get('style.css', '.workspace:has([data-composer-home]):not([data-panes-drawn]) > .topbar'),
 		).toBe('none')
 		// Settings, Customize, Scheduled and Pals have no top bar: the same line, at the same y, inside the same band.
-		// The new-project page is one of them since the batch that added that screen.
+		// New project is a dialog over whichever page is in front, not a page with a line of its own.
 		const page =
-			'.workspace:is( [data-page="customize"], [data-page="scheduled"], [data-page="projects"], [data-page="pals"], [data-page="new-project"] )::before'
+			'.workspace:is( [data-page="customize"], [data-page="scheduled"], [data-page="projects"], [data-page="pals"] )::before'
+		expect(all.filter((d) => d.selector.includes('[data-page="new-project"]'))).toEqual([])
 		expect(get('style.css', page)).toBe('inset 0 -1px 0 var(--border)')
 		expect(get('style.css', page, 'height')).toBe('var(--frame-header-height)')
 		expect(get('style.css', page, 'top') ?? get('style.css', page, 'inset')).toBeDefined()

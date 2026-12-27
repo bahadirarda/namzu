@@ -7,7 +7,14 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { Message, ReminderSource } from '@namzu/sdk'
+import {
+	type Message,
+	type ReminderSource,
+	generateProjectId,
+	generateSessionId,
+	generateTenantId,
+	generateTopicId,
+} from '@namzu/sdk'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { removeTempDir } from '../../__fixtures__/temp-dir.js'
@@ -96,4 +103,35 @@ it('sends the curated project memory as a reminder and keeps it out of the reque
 	expect(await remindersOf(call)).toContain('Releases go out on Thursdays.')
 	expect(await contextOf(call)).not.toContain('Releases go out on Thursdays.')
 	expect(String(call?.systemPrompt)).not.toContain('Releases go out on Thursdays.')
+})
+
+it('reads the memory switches when a conversation starts, and leaves an open one as it was', async () => {
+	const { createAgentSession } = await import('../agent.js')
+	const scope = {
+		sessionId: generateSessionId(),
+		topicId: generateTopicId(),
+		projectId: generateProjectId(),
+		tenantId: generateTenantId(),
+	}
+	let recall = true
+	const session = await createAgentSession(preferences, DETECTED, {
+		cwd,
+		scope,
+		readMemory: () => ({ recall }),
+	})
+	const turn = async () => {
+		for await (const _event of session.send([])) {
+			// drain the mocked turn
+		}
+	}
+	try {
+		await turn()
+		recall = false
+		await turn()
+		scope.sessionId = generateSessionId()
+		await turn()
+	} finally {
+		await session.close()
+	}
+	expect(queryCalls.map((call) => call.withheldKeys !== undefined)).toEqual([true, true, false])
 })

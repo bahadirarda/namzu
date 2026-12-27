@@ -82,6 +82,8 @@ const GROUP_OF: Readonly<Record<CommandId, ShortcutGroup>> = {
 	'browser-reload': 'Browser',
 	'browser-hard-reload': 'Browser',
 	'toggle-terminal': 'Panels',
+	'toggle-changes': 'Panels',
+	'close-pane': 'Panels',
 	'toggle-browser': 'Panels',
 	'toggle-files': 'Panels',
 	'toggle-git-blame': 'Panels',

@@ -5,6 +5,7 @@ import {
 	BackgroundWorkStatusTracker,
 	summarizeBackgroundWork,
 } from './background-work-status.js'
+import { workflowJobRows } from './workflow-rows.js'
 
 const trackers: BackgroundWorkStatusTracker[] = []
 afterEach(() => {
@@ -172,4 +173,33 @@ it('reads a job state from a newer engine as an unknown status instead of counti
 	expect(
 		summarizeBackgroundWork([{ id: 'a', status: 'suspended', startedAt: 1, future: true }], 1_000),
 	).toEqual({ state: 'unknown' })
+})
+
+it('counts a running workflow with the jobs, so the count stays known', () => {
+	const runs = workflowJobRows({
+		runs: [{ runId: 'w00000001', name: 'review', status: 'running', startedAt: 5 }],
+	})
+	expect(summarizeBackgroundWork([job('running'), ...runs], 1_000)).toMatchObject({
+		state: 'known',
+		runningCount: 2,
+	})
+})
+
+it('names each running job, so one that ends and one that begins are not the same count', async () => {
+	const { tracker } = setup()
+	const read = vi
+		.fn()
+		.mockResolvedValueOnce([job('running'), { ...job('exited', 0), id: 'job_2' }])
+		.mockResolvedValue([job('exited', 0), { ...job('running'), id: 'job_3', startedAt: 9 }])
+	tracker.observe(owner('a'), read, () => true)
+	await vi.advanceTimersByTimeAsync(0)
+	const before = tracker.runningJobs()
+	expect(before).toHaveLength(1)
+	expect(before[0]).toContain('job_1:1')
+	await vi.advanceTimersByTimeAsync(5_000)
+	tracker.observe(owner('a'), read, () => true)
+	await vi.advanceTimersByTimeAsync(5_000)
+	const after = tracker.runningJobs()
+	expect(after).toHaveLength(1)
+	expect(after[0]).toContain('job_3:9')
 })

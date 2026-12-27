@@ -338,7 +338,8 @@ flow(
 		await w.page
 			.getByRole("textbox", { name: "Conversation name" })
 			.fill("Renamed alpha");
-		await w.page.getByRole("button", { name: "Save", exact: true }).click();
+		// The name is edited in the row; Enter saves it.
+		await w.page.keyboard.press("Enter");
 		await expect(sidebarRow(w, "Renamed alpha")).toBeVisible({ timeout: T });
 		await openRowMenu(w, "Renamed alpha");
 		await w.page.getByRole("menuitem", { name: /^Pin\b/ }).click();

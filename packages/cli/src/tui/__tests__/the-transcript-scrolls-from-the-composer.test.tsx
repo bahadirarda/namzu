@@ -22,6 +22,8 @@ const sends: (SendOptions | undefined)[] = []
 let release: (() => void) | undefined
 /** When set, the held turn asks to run a tool as soon as it is released. */
 let askPermission = false
+/** When set, the next reply leaves a question beside its work. */
+let askBeside = false
 const decisions: string[] = []
 
 vi.mock('../../integrations/trust/store.js', () => ({ isTrusted: () => true, trustDir: () => {} }))
@@ -30,7 +32,8 @@ vi.mock('../../integrations/sessions/store.js', () => ({
 	// The /resume and /abandon paths ask for the parked turn first; none here.
 	activeConversationTurn: async () => undefined,
 	openSessions: async () => ({ tenantId: 't' }),
-	startConversation: async () => 'conv',
+	// The store keeps the id the app chose at open, as the real one does.
+	startConversation: async (_sessions: unknown, id?: string) => id ?? 'conv',
 	requireWritableConversation: async () => {},
 	appendMessages: async () => {},
 	listRecent: async () => [],
@@ -73,6 +76,8 @@ vi.mock('../agent.js', async (importOriginal) => {
 			promptExemptTools: () => [],
 			send: async function* (_messages, opts?: SendOptions): AsyncIterable<AgentEvent> {
 				sends.push(opts)
+				if (askBeside)
+					opts?.onAsyncQuestions?.([{ title: 'Which audience?', options: ['Board'] }], 'toolu_q1')
 				const body = Array.from({ length: 60 }, (_, i) => `reply row ${i}`).join('\n')
 				yield { kind: 'delta', text: body }
 				if (sends.length === 2) {
@@ -108,6 +113,7 @@ afterEach(async () => {
 	sends.length = 0
 	decisions.length = 0
 	askPermission = false
+	askBeside = false
 	vi.restoreAllMocks()
 })
 
@@ -211,4 +217,22 @@ it('closes for a permission request, so the request can be answered', async () =
 	screen.press('y')
 	await waitUntil(screen, () => decisions.length === 1)
 	expect(decisions).toEqual(['approve'])
+})
+
+it('leaves a waiting question shut while the earlier rows are read, so it takes none of their keys', async () => {
+	const screen = await renderToScreen(<App ctx={ctx} />, { cols: 80, rows: 30, scrollback: 400 })
+	mounted = screen
+	await waitUntil(screen, () => screen.scrollback().join('\n').includes('a-model'))
+	askBeside = true
+	await say(screen, 'first', 1)
+	await waitUntil(screen, () => shown(screen).includes('shift+← to answer'))
+
+	screen.press(PAGE_UP)
+	await waitUntil(screen, () => shown(screen).includes('↓ Back to bottom · esc'))
+	screen.press('\x1b[1;2D')
+	await screen.waitForRender()
+	screen.press(END)
+	await waitUntil(screen, () => !shown(screen).includes('Back to bottom'))
+	await waitUntil(screen, () => shown(screen).includes('shift+← to answer'))
+	expect(shown(screen)).not.toContain('ctrl+] skip')
 })

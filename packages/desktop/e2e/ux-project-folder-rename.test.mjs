@@ -135,10 +135,11 @@ flow(
 	},
 );
 
-flow("the new-project screen shows one card", {}, async (w) => {
+flow("the new-project dialog is the form alone, over the view that was open", {}, async (w) => {
 	await w.page.getByRole("button", { name: "New project", exact: true }).first().click();
-	await expect(w.page.locator(".new-project-page")).toBeVisible({ timeout: T });
-	await expect(w.page.locator(".new-project-card img")).toBeVisible({ timeout: T });
+	const dialog = w.page.getByRole("dialog", { name: "New project" });
+	await expect(dialog).toBeVisible({ timeout: T });
+	await expect(dialog.locator("img")).toHaveCount(0);
 	await w.page.getByLabel("Project name").fill("Copenhagen Trip");
 	await shot(w, "new-project-screen-2");
 });

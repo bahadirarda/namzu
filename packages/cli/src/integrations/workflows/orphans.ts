@@ -137,6 +137,18 @@ export function storeInterruptedNotice(input: {
 }
 
 /**
+ * The pass of a run that the program itself cut short, as the notice it kept
+ * says, whether or not the model has been told since. Absent for any other run.
+ */
+export async function cutShortPass(
+	runsDirectory: string,
+	runId: string,
+): Promise<number | undefined> {
+	const stored = await readStored(runsDirectory, runId)
+	return stored?.interrupted ? stored.pass : undefined
+}
+
+/**
  * Find the runs of this conversation that no process is running and that never
  * recorded an end. Each is marked stopped and returned once; later calls
  * return only notices that were stored and not yet delivered.

@@ -183,10 +183,12 @@ describe('/vim', () => {
 		await type(h, '/settings')
 		h.stdin.write('\r')
 		await frameShows(h.lastFrame, 'Configuration')
-		// The picker shows eight rows at a time; the filter brings the row up.
-		await type(h, 'editor')
+		// The row is on the Input tab; a search finds it from any tab.
+		await type(h, '/')
+		await frameShows(h.lastFrame, 'Type to search settings')
+		await type(h, 'editor mode')
 		await frameShows(h.lastFrame, 'Editor mode')
-		await frameShows(h.lastFrame, 'the message box uses the usual keys')
+		await frameShows(h.lastFrame, 'Normal ›')
 	})
 })
 

@@ -53,7 +53,7 @@ const records = (w) => JSON.parse(readFileSync(join(w.userData, "project-records
 
 async function createFolderless(w, name) {
 	await w.page.getByRole("button", { name: "New project", exact: true }).first().click();
-	await expect(w.page.locator(".new-project-page")).toBeVisible({ timeout: T });
+	await expect(w.page.locator(".new-project-dialog")).toBeVisible({ timeout: T });
 	await w.page.getByLabel("Project name").fill(name);
 	await w.page.getByRole("button", { name: "Create project" }).click();
 	await expect(w.page.locator("[data-project-group]").first()).toContainText(name, { timeout: T });
@@ -284,7 +284,7 @@ test("the welcome card shows the goal on one line, stays at the top after a mess
 		await launch(w);
 		await resize(w, 1280, 800);
 		await w.page.getByRole("button", { name: "New project", exact: true }).first().click();
-		await expect(w.page.locator(".new-project-page")).toBeVisible({ timeout: T });
+		await expect(w.page.locator(".new-project-dialog")).toBeVisible({ timeout: T });
 		await w.page.getByLabel("Project name").fill("API Performance");
 		await w.page.locator("#new-project-brief").fill(GOAL);
 		await w.page.getByRole("button", { name: "Create project" }).click();

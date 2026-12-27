@@ -121,7 +121,7 @@ export function consentLine(name: string): string {
 }
 
 export function projectsIntro(name: string): string {
-	return `${name} can look through the history of other coding tools on this computer to find the folders you worked in, and their git remotes. It reads folder paths and remotes only, never your messages or files, and it trusts nothing until you say so.`
+	return `${name} can find your folders in the history of other coding tools, reading only folder paths and git remotes, and it trusts none until you say so.`
 }
 
 export function computerLine(computer: string | undefined): string {

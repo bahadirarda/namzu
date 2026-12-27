@@ -132,7 +132,7 @@ it('fits search, selection markers and controls into a 40-column terminal', asyn
 	// The marks do not fit beside the name, so they sit on the line under it.
 	expect(selected(screen)).toContain('Catalogue Model 0')
 	expect(output).toContain('(current) (namzu default)')
-	expect(output).toContain('enter apply')
+	expect(output).toContain('enter default')
 	expect(output).toContain('1/500↓')
 
 	screen.press('\x1b[F')
@@ -147,7 +147,7 @@ it('fits search, selection markers and controls into a 40-column terminal', asyn
 	output = screen.viewport().join('\n')
 	expect(output).toContain('Search: Catalogue Model 499')
 	expect(selected(screen)).toContain('Catalogue Model 499')
-	expect(output).toContain('enter apply')
+	expect(output).toContain('enter default')
 	screen.press('\r')
 	await screen.waitForRender()
 	expect(onSubmit.mock.calls[0]?.[0]).toEqual({ provider: 'openai', model: 'vendor/model-499' })

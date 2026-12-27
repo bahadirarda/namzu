@@ -283,6 +283,21 @@ describe('the provider’s limit', () => {
 		expect(h.told[0]).toContain('wait for Continue')
 	})
 
+	it('sets the timer for a waiting thread once auto-continue is switched back on', async () => {
+		const h = harness()
+		h.autoContinue.value = false
+		await submitOk(h, spec('a'))
+		h.reset.at = h.clock.now + 60_000
+		await h.scheduler.settled('a', { state: 'failed', text: 'rate limit' })
+		await h.scheduler.tick()
+		expect(h.timers).toHaveLength(0)
+		h.autoContinue.value = true
+		await h.scheduler.tick()
+		h.reset.at = undefined
+		await h.advance(60_000)
+		expect(h.scheduler.get('a')?.status).toBe('running')
+	})
+
 	it('counts a failure that is not a limit as a failure', async () => {
 		const h = harness()
 		await submitOk(h, spec('a'))

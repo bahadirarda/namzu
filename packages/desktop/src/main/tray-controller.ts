@@ -31,7 +31,7 @@ export interface TrayHost {
 }
 
 /**
- * The tray icon and its menu (Open, New conversation, Quick Entry, Quit). While the icon is up the app keeps running when its last
+ * The tray icon and its menu (conversations, Open, New conversation, Quick Entry, Quit). While the icon is up the app keeps running when its last
  * window closes; when it could not be drawn, closing still quits, so the app never runs with nothing
  * on screen to bring it back.
  */
@@ -41,6 +41,7 @@ export class TrayController {
 	private chain: Promise<void> = Promise.resolve()
 	private icon: Promise<unknown | undefined> | undefined
 	private stops: StopMenuItem[] = []
+	private conversations: StopMenuItem[] = []
 	private menu: unknown
 
 	constructor(private readonly host: TrayHost) {}
@@ -87,6 +88,12 @@ export class TrayController {
 		if (this.tray) this.applyMenu(this.tray)
 	}
 
+	/** The conversation rows above the others; none hides them. Kept for an icon drawn later. */
+	setConversations(items: StopMenuItem[]): void {
+		this.conversations = items
+		if (this.tray) this.applyMenu(this.tray)
+	}
+
 	/** Resolves once every `sync` asked so far is done. */
 	settled(): Promise<void> {
 		return this.chain
@@ -100,6 +107,9 @@ export class TrayController {
 	private applyMenu(tray: TrayLike): void {
 		this.menu = this.host.menu([
 			...(this.stops.length > 0 ? [...this.stops, { type: 'separator' as const }] : []),
+			...(this.conversations.length > 0
+				? [...this.conversations, { type: 'separator' as const }]
+				: []),
 			{ label: `Open ${brandName()}`, click: () => this.host.open() },
 			...(this.host.newConversation
 				? [{ label: 'New conversation', click: () => this.host.newConversation?.() }]

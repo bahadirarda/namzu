@@ -19,6 +19,8 @@ export interface ConversationGlyph {
 
 /** The tool a model uses to put a question to the person; its request is not a permission. */
 export const QUESTION_TOOL = 'ask_user_question'
+/** The one that leaves its question with the person and lets the work go on. */
+export const ASIDE_QUESTION_TOOL = 'ask_user_question_async'
 
 const LABELS: Record<ConversationGlyphKind, string> = {
 	question: 'Question waiting',

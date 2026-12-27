@@ -174,7 +174,9 @@ import {
  */
 
 import {
+	ASK_USER_QUESTION_ASYNC_TOOL_NAME,
 	type AnswerClaimMismatch,
+	type AsyncUserQuestion,
 	AuthorizationGate,
 	type AuthorizationRule,
 	type AutoReviewClassifier,
@@ -289,6 +291,7 @@ import {
 	backgroundTasksDisabled,
 	batchNeedsReview,
 	bindOwner,
+	buildAskUserQuestionAsyncTool,
 	buildAskUserQuestionTool,
 	buildMemoryTools,
 	buildSessionGoalTools,
@@ -436,6 +439,11 @@ import {
 	resolveTurnGuards,
 	turnConfigFields,
 } from '../config/turn-guards.js'
+import {
+	offeringAsideQuestionsWhereTaken,
+	takesAsideQuestions,
+} from '../context/aside-questions.js'
+import { type AskSecret, type Askpass, openAskpass, withAskpass } from '../context/askpass.js'
 import { type CapabilityProbe, probeCapabilities } from '../context/capabilities.js'
 import { contextCutLines } from '../context/cut-notices.js'
 import {
@@ -468,12 +476,14 @@ import {
 	BROWSER_TOOL_NOTES,
 	BROWSER_WEB_TASK_GUIDANCE,
 	DEFERRED_TOOL_GUIDANCE,
+	SECRET_PROMPT_GUIDANCE,
 	SHELL_ESCAPE_GUIDANCE,
 	askUserQuestionDescription,
 	composeSessionSystemPrompt,
 	sessionPromptInput,
 } from '../context/system-prompt.js'
 import { createRepositorySnapshotStep, readTurnSnapshot } from '../context/turn-snapshot.js'
+import { UNASKED_CHANGES } from '../context/unasked-changes.js'
 import {
 	type CliAccounts,
 	openCliAccounts,
@@ -818,7 +828,11 @@ import {
 	createLiveModeControl,
 	permissionChangeReason,
 } from '../permissions/live-mode.js'
-import { settleLocalSettings } from '../permissions/local-settings.js'
+import {
+	LEGACY_LOCAL_CONFIG_FILE,
+	LOCAL_SETTINGS_FILE,
+	settleLocalSettings,
+} from '../permissions/local-settings.js'
 import type { PermissionMode } from '../permissions/mode.js'
 import { cliGate } from '../permissions/read-only-gate.js'
 import { tableHoldsRule } from '../permissions/rule-screen.js'
@@ -1535,6 +1549,14 @@ export interface SendOptions {
 	 */
 	readonly onQuestion?: QuestionFn
 	/**
+	 * Where `ask_user_question_async` puts its questions this turn. Absent means there is nowhere
+	 * to show them or nobody to answer, and the tool is not offered. Their answers are the person's
+	 * own later messages.
+	 */
+	readonly onAsyncQuestions?: (questions: readonly AsyncUserQuestion[], toolUseId: string) => void
+	/** Asks the person for what a command's password prompt wants; see `openAskpass`. */
+	readonly onSecret?: AskSecret
+	/**
 	 * Who approves a plan this turn (`exit_plan_mode`). Absent means nobody: the
 	 * tool tells the model so and the model ends its reply with the plan.
 	 */
@@ -1992,6 +2014,12 @@ export type LiveSessionInput = LiveInput extends infer T
 		? Omit<T, 'refuseApp' | 'mayHoldTerminal'>
 		: never
 	: never
+
+/** Whether this is one of the two local permission files, by either of its names. */
+function isLocalSettingsFile(path: string): boolean {
+	const written = path.replaceAll('\\', '/')
+	return written.endsWith(LOCAL_SETTINGS_FILE) || written.endsWith(LEGACY_LOCAL_CONFIG_FILE)
+}
 
 export interface AgentSession {
 	/**
@@ -2743,7 +2771,7 @@ export interface AgentSession {
 		restored?: boolean,
 	) => Promise<void>
 	/** Apply the operator's saved local rule edits to subsequent gate decisions. */
-	readonly reloadPermissionRules?: () => void
+	readonly reloadPermissionRules?: (changed?: readonly string[]) => void
 	/**
 	 * Tools this session will run without asking, by name.
 	 *
@@ -3808,7 +3836,7 @@ export interface AgentSessionOptions {
 	/** Whether Settings now refuses files outside the project; only ever tightens `permissionSettings`. */
 	readonly readOutsideRootRefused?: () => boolean
 	/** Host-owned local editor refresh; the rule predicates retain their identity. */
-	readonly reloadPermissionRules?: () => void
+	readonly reloadPermissionRules?: (changed?: readonly string[]) => void
 	/** How undecided calls resolve. Owned Pal guests default to auto; ordinary sessions use prompt/auto by TTY. */
 	readonly permissionMode?: PermissionMode
 	/** `permissions.disableAutoMode` and `permissions.autoMode`, as the loader combined them. */
@@ -3902,6 +3930,14 @@ export interface AgentSessionOptions {
 	 * `true`; `askUser` already includes it, so the terminal sets only that.
 	 */
 	readonly questions?: boolean
+	/**
+	 * Mount `ask_user_question_async`, for a host that can keep a question in view while the turn
+	 * goes on; `askUser` already includes it. Offered per turn, to the models that take it, when the
+	 * turn says where its questions go (`onAsyncQuestions`).
+	 */
+	readonly asideQuestions?: boolean
+	/** Somebody can be shown a hidden box for a command's password; `askUser` includes it. */
+	readonly secretPrompts?: boolean
 	/**
 	 * No person answers any turn of this session, even one handed a function
 	 * that answers reviews (a scheduled run declining what nobody answered).
@@ -4032,6 +4068,12 @@ export interface AgentSessionOptions {
 	 * default stands.
 	 */
 	readonly savedEffort?: ReasoningEffort
+	/** The saved level as it is now, for a host that can change it while the session runs. */
+	readonly readSavedEffort?: () => ReasoningEffort | undefined
+	/** The memory settings as they are now; a conversation keeps what it first ran with. */
+	readonly readMemory?: () => MemoryCliConfig | undefined
+	/** Where a conversation's switches are kept, for a host that rebuilds its session. */
+	readonly memorySwitches?: Map<string, { recall: boolean; generate: boolean }>
 	/**
 	 * See `NamzuCliConfig.closingSummary`: `false` leaves the closing rule (what changed, what was
 	 * verified, what is left) out of the working rules. Absent keeps them whole.
@@ -7678,6 +7720,22 @@ export async function createAgentSession(
 			]),
 		)
 	}
+	// The question that does not wait. The tool is per session and the place it shows per turn;
+	// a turn adds it to its own tools when its model takes it and there is such a place.
+	let currentAsideAsk: SendOptions['onAsyncQuestions']
+	// The box a command's password is typed into. One helper for the session: a command left in the
+	// background asks whoever the last attended turn could ask.
+	let currentSecretAsk: AskSecret | undefined
+	let askpass: Promise<Askpass | undefined> | undefined
+	const asideQuestionToolset =
+		options.askUser || options.asideQuestions
+			? toolset(ASK_USER_QUESTION_ASYNC_TOOL_NAME, [
+					buildAskUserQuestionAsyncTool({
+						answerable: () => currentAsideAsk !== undefined,
+						ask: (questions, toolUseId) => currentAsideAsk?.(questions, toolUseId),
+					}),
+				])
+			: undefined
 	// `exit_plan_mode`, where somebody can approve. The tool is per session; who
 	// approves, the live mode and the plan file are per turn, so it reads them
 	// through a holder the turn's prelude fills.
@@ -7948,6 +8006,21 @@ export async function createAgentSession(
 		createMemoryPromoter({ store: memoryStore }),
 		cliLogger(),
 	)
+	const savedEffortNow = (): ReasoningEffort | undefined =>
+		options.readSavedEffort ? options.readSavedEffort() : options.savedEffort
+	// The two memory switches, as each conversation first found them: a change on a screen
+	// reaches new conversations and leaves open ones as they were.
+	const memorySwitches =
+		options.memorySwitches ?? new Map<string, { recall: boolean; generate: boolean }>()
+	const memoryFor = (conversation: string): { recall: boolean; generate: boolean } => {
+		let held = memorySwitches.get(conversation)
+		if (!held) {
+			const now = options.readMemory ? options.readMemory() : options.memory
+			held = { recall: now?.recall !== false, generate: now?.fromConversations !== false }
+			memorySwitches.set(conversation, held)
+		}
+		return held
+	}
 	// By default a settling turn does not write: it appends its screened claims
 	// to a durable inbox, and the small model curates them off the turn
 	// (`memory.curation`). `off` writes them at settle, as before.
@@ -7959,10 +8032,14 @@ export async function createAgentSession(
 	const curation =
 		options.memory?.curation === 'off' ||
 		options.compaction?.consolidate ||
-		options.memory?.fromConversations === false
+		// A host that can switch generation on while it runs has its curator ready.
+		(options.memory?.fromConversations === false && !options.readMemory)
 			? undefined
 			: new CurationRuntime({
 					inbox: memoryInbox,
+					enabled: () =>
+						(options.readMemory ? options.readMemory() : options.memory)?.fromConversations !==
+						false,
 					curator: new MemoryCurator({
 						store: memoryStore,
 						sideModel: () => sideModel,
@@ -8311,6 +8388,10 @@ export async function createAgentSession(
 	// A `!` line only exists where a person types at the session, which is where
 	// `askUser` is on; a headless run is never told of a prefix it cannot be given.
 	const shellEscapeGuidance = options.askUser ? SHELL_ESCAPE_GUIDANCE : undefined
+	const secretPromptGuidance =
+		(options.askUser || options.secretPrompts) && process.platform !== 'win32'
+			? SECRET_PROMPT_GUIDANCE
+			: undefined
 	// Whether a turn has anybody to say yes: a question card, else its permission prompt.
 	const nobodyToAsk = (onPermission: PermissionFn | undefined): boolean =>
 		options.nobodyToAsk === true || !(options.askUser || options.questions || onPermission)
@@ -8648,6 +8729,7 @@ export async function createAgentSession(
 			computerUseHost?.dispose(),
 			browserControl?.dispose(),
 			codeAnalysis?.dispose(),
+			askpass?.then((helper) => helper?.close()),
 			semanticIndex?.close(),
 			// The second stops what started while closing; only the first waits for the others' exit.
 			stoppingJobs,
@@ -9081,12 +9163,13 @@ export async function createAgentSession(
 			// A saved default effort stands only where nothing chose one: the caller's
 			// pick (a flag or the picker) and `NAMZU_EFFORT_LEVEL` come first, and a
 			// level the current model does not offer leaves the model's own default.
+			const saved = savedEffortNow()
 			const savedEffort =
 				opts?.effort === undefined &&
 				modelEnvironment.effort === undefined &&
-				options.savedEffort !== undefined &&
-				sessionEffort.levels?.includes(options.savedEffort)
-					? options.savedEffort
+				saved !== undefined &&
+				sessionEffort.levels?.includes(saved)
+					? saved
 					: undefined
 			const { livePoint: resolvePoint, ...forwarded } = opts ?? {}
 			const turnOpts: SendOptions = {
@@ -9678,6 +9761,12 @@ export async function createAgentSession(
 						? questionClosedByMessage(opts.onQuestion, wakeOnMessage)
 						: opts?.onQuestion
 				currentOnQuestion = askOnMessage
+				currentAsideAsk = opts?.onAsyncQuestions
+				if (opts?.onSecret) {
+					currentSecretAsk = opts.onSecret
+					askpass ??= openAskpass({ ask: () => currentSecretAsk }).catch(() => undefined)
+				}
+				const commandEnv = opts?.onSecret ? (await askpass)?.env : undefined
 				elicitationHost.ask = askOnMessage
 				suggestionAsk = opts?.onHostQuestion ?? opts?.onQuestion
 				currentPlanHost = planPath
@@ -9792,6 +9881,27 @@ export async function createAgentSession(
 						messages: () => [],
 					})
 				}
+				// The question that does not wait, for a model that takes it on a turn with a place
+				// to show it.
+				let asideMounted = false
+				if (
+					asideQuestionToolset &&
+					opts?.onAsyncQuestions &&
+					takesAsideQuestions(turnModel) &&
+					!withheldTools.has(ASK_USER_QUESTION_ASYNC_TOOL_NAME) &&
+					!turnWithheld.has(ASK_USER_QUESTION_ASYNC_TOOL_NAME) &&
+					toolOnOffer(options.onlyTools, ASK_USER_QUESTION_ASYNC_TOOL_NAME) &&
+					toolOnOffer(turnOnlyTools, ASK_USER_QUESTION_ASYNC_TOOL_NAME)
+				) {
+					asideMounted = true
+					runToolsets = [...runToolsets, asideQuestionToolset]
+					if (runManager !== manager) runManager.dispose()
+					runManager = new ToolManager({
+						toolsets: runToolsets,
+						...(screensConfig !== undefined ? { resultGuardrails: screensConfig } : {}),
+						messages: () => [],
+					})
+				}
 				// A model whose listing says it works through programs also gets `run_code`,
 				// where the turn's own tool lists leave room for it. A turn whose questions
 				// are kept to be answered later does not: a program cannot wait for one.
@@ -9860,6 +9970,7 @@ export async function createAgentSession(
 							: options.replaceSystem,
 						memoryGuidance,
 						shellEscapeGuidance,
+						secretPromptGuidance,
 						filePlacementGuidance,
 						conversationSessions: options.conversationSessions,
 						toolLoading: resolveToolLoading(options.toolLoading),
@@ -10216,7 +10327,8 @@ export async function createAgentSession(
 					}).picked
 					const asTurnServes = (serving: LLMProvider): LLMProvider => {
 						const informed = textOnlyModels.informing(serving)
-						return programsMounted ? offeringProgramsWhereAsked(informed) : informed
+						const asking = asideMounted ? offeringAsideQuestionsWhereTaken(informed) : informed
+						return programsMounted ? offeringProgramsWhereAsked(asking) : asking
 					}
 					// A routed turn has no fallback chain, like a pinned resume.
 					const fallbacks = autoRoute
@@ -10233,6 +10345,7 @@ export async function createAgentSession(
 								}))
 					turnEfforts.set(turnScope.sessionId, pinned?.effort ?? turnOpts.effort)
 					for await (const event of runTurn({
+						commandEnv,
 						retry: retryFor(turnProviderId, {
 							...terminalProviderRetry(opts?.restartableOutput === true),
 							...(opts?.connectionWait ? { connectionWait: opts.connectionWait } : {}),
@@ -10257,7 +10370,7 @@ export async function createAgentSession(
 						retainedToolPreviewChars: options.conversationSessions
 							? (options.compaction?.retainedToolPreviewChars ?? 4_000)
 							: undefined,
-						...(options.compaction?.consolidate && options.memory?.fromConversations !== false
+						...(options.compaction?.consolidate && memoryFor(turnScope.sessionId).generate
 							? { consolidateInto: memoryStore, consolidationScreen }
 							: {}),
 						...(jobRegistry
@@ -10321,16 +10434,18 @@ export async function createAgentSession(
 						reviewAnswer: options.reviewAnswer,
 						maxAnswerReviews: options.maxAnswerReviews,
 						promoteMemory:
-							options.compaction?.consolidate || options.memory?.fromConversations === false
+							options.compaction?.consolidate || !memoryFor(turnScope.sessionId).generate
 								? undefined
 								: promoteMemory,
-						...(options.memory?.recall === false ? {} : { memoryLifecycle }),
+						...(memoryFor(turnScope.sessionId).recall
+							? { memoryLifecycle }
+							: { memoryTurnEnded: () => memoryLifecycle.turnEnded() }),
 						prepareStep: [
 							createTaskContextStep(turnTaskStore, turnScope.tenantId),
 							outstandingWorkStep,
 							createRepositorySnapshotStep(turnSnapshot),
 							...savedAgentsSteps(turnScope.sessionId),
-							...(options.memory?.recall === false
+							...(!memoryFor(turnScope.sessionId).recall
 								? []
 								: [
 										createMemoryRecallStep({
@@ -10660,9 +10775,7 @@ export async function createAgentSession(
 				const effort = turnEfforts.has(sessionId)
 					? turnEfforts.get(sessionId)
 					: (modelEnvironment.effort ??
-						(options.savedEffort && sessionEffort.levels?.includes(options.savedEffort)
-							? options.savedEffort
-							: undefined))
+						[savedEffortNow()].find((saved) => saved && sessionEffort.levels?.includes(saved)))
 				const withheldKeys = memoryLifecycle.withheldKeys()
 				const common = {
 					config: compactionFor(primary.id, model),
@@ -11684,12 +11797,12 @@ export async function createAgentSession(
 		commandArguments,
 		...(options.reloadPermissionRules
 			? {
-					reloadPermissionRules: () => {
-						options.reloadPermissionRules?.()
+					reloadPermissionRules: (changed?: readonly string[]) => {
+						options.reloadPermissionRules?.(changed)
 						// Saved rules now own the answers they carry. Do not let the old cache
 						// silently re-authorize a rule the operator just removed; an answer held
 						// for this conversation only is in no file, and stays.
-						sessionAllows.clear()
+						if (!changed?.length || changed.some(isLocalSettingsFile)) sessionAllows.clear()
 					},
 				}
 			: {}),
@@ -13090,6 +13203,8 @@ export function compactionConfigFor(
  * to each other with nothing but call order to keep them apart.
  */
 interface TurnParams {
+	/** Variables this turn's commands get beside what hooks set; see `openAskpass`. */
+	readonly commandEnv?: Readonly<Record<string, string>>
 	readonly retainedToolPreviewChars?: number
 	readonly provider: LLMProvider
 	/** The kernel's compaction configuration for this session, strategy included. */
@@ -13174,6 +13289,8 @@ interface TurnParams {
 	 * asks for that request to be retried without it. Absent when recall is off.
 	 */
 	readonly memoryLifecycle?: MemoryLifecycle
+	/** With recall off the lifecycle is not handed over, and is still told the turn ended. */
+	readonly memoryTurnEnded?: () => void
 	readonly prepareStep?: PrepareStepChain
 	/** Exact interactive authority shared with children launched by this turn. */
 	readonly resumeHandler: ResumeHandler
@@ -13270,6 +13387,7 @@ async function* runTurn({
 	maxAnswerReviews,
 	promoteMemory,
 	memoryLifecycle,
+	memoryTurnEnded,
 	prepareStep,
 
 	resumeHandler,
@@ -13297,6 +13415,7 @@ async function* runTurn({
 	sandboxTeardownTimeoutMs,
 	codeAnalysis,
 	onSessionEvent,
+	commandEnv,
 }: TurnParams): AsyncIterable<AgentEvent> {
 	const signal = opts?.signal
 	// One presenter for the whole stream, built from the registry this scope
@@ -13393,7 +13512,11 @@ async function* runTurn({
 				...(webSearch ? { webSearch } : {}),
 				// The variables hooks set for this session's commands: one live object,
 				// read at each command, so a hook that sets one mid-session is heard.
-				...(hookActivity ? { env: hookActivity.variables } : {}),
+				...(commandEnv
+					? { env: withAskpass(hookActivity?.variables, commandEnv) }
+					: hookActivity
+						? { env: hookActivity.variables }
+						: {}),
 				...turnConfigFields(resolveTurnGuards(limits), {
 					completionAudit: true,
 					detectChanges: changeDetectorFor(workingDirectory, {
@@ -13571,6 +13694,7 @@ async function* runTurn({
 	} finally {
 		// A turn that ended by a cancel or an error announced no completion.
 		memoryLifecycle?.turnEnded()
+		memoryTurnEnded?.()
 		turnManager.dispose()
 	}
 }
@@ -13753,6 +13877,11 @@ export const isPromptExempt: (
  */
 const MEMORY_WRITE_TOOLS: ReadonlySet<string> = new Set(['save_memory', 'update_memory'])
 
+function changesUnasked(manager: Pick<ToolManager, 'get'>, name: string, input: unknown): boolean {
+	const tool = manager.get(name)
+	return tool !== undefined && UNASKED_CHANGES.get(tool)?.(input) === true
+}
+
 /** The delegation tool whose read-only launches {@link reviewExemptionFor} lets through. */
 export { AGENT_LAUNCH_TOOL }
 
@@ -13860,6 +13989,7 @@ export function reviewExemptionFor(
 		((mode === 'prompt' || mode === 'accept-edits') &&
 			MEMORY_WRITE_TOOLS.has(name) &&
 			manager.has(name)) ||
+		((mode === 'prompt' || mode === 'accept-edits') && changesUnasked(manager, name, input)) ||
 		(mode !== 'strict' &&
 			mode !== 'plan' &&
 			name === SAVE_SKILL_TOOL_NAME &&

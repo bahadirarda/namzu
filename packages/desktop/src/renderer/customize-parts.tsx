@@ -65,6 +65,52 @@ export function MenuPopup({
 	)
 }
 
+/** One button's menu in named parts, for a button that holds more than one choice. */
+export function GroupedMenuPopup({
+	label,
+	groups,
+}: { label: string; groups: readonly { label: string; items: readonly MenuEntry[] }[] }) {
+	return (
+		<Menu.Portal>
+			<Menu.Positioner
+				collisionPadding={FLOATING_PADDING}
+				className="z-(--z-popover) outline-none"
+				align="end"
+				sideOffset={MENU_OFFSET}
+			>
+				<Menu.Popup aria-label={label} className="menu-popup">
+					{groups.map((group) => (
+						<Menu.Group key={group.label}>
+							<Menu.GroupLabel className="menu-caption">{group.label}</Menu.GroupLabel>
+							{/* One of each group is chosen, and is said to be. */}
+							{/* By place, not by name: two projects may share one. */}
+							<Menu.RadioGroup value={group.items.findIndex((item) => item.checked)}>
+								{group.items.map((item, at) => (
+									<Menu.RadioItem
+										// biome-ignore lint/suspicious/noArrayIndexKey: the choices do not move while the menu is open.
+										key={at}
+										value={at}
+										className="menu-item"
+										closeOnClick
+										onClick={item.onSelect}
+									>
+										<span>{item.label}</span>
+										{item.checked && (
+											<span className="menu-check" aria-hidden="true">
+												<CheckIcon />
+											</span>
+										)}
+									</Menu.RadioItem>
+								))}
+							</Menu.RadioGroup>
+						</Menu.Group>
+					))}
+				</Menu.Popup>
+			</Menu.Positioner>
+		</Menu.Portal>
+	)
+}
+
 /** The ⋯ button of a row or a header, with its menu. */
 export function MoreMenu({
 	label,

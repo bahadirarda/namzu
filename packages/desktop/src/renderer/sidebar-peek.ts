@@ -44,6 +44,21 @@ function inUse(): boolean {
 	)
 }
 
+/**
+ * Whether the sidebar over the page stays for a pointer at `x`: on it, at the edge, on its button, or
+ * anywhere within its width, so the title bar above it (the button, back and forward) counts as its
+ * own whichever way the pointer came.
+ */
+export function pointerKeepsPeek(at: {
+	onSidebar: boolean
+	onToggle: boolean
+	zone: ReturnType<typeof edgeZone>
+	x: number
+	sidebarRight: number
+}): boolean {
+	return at.onSidebar || at.onToggle || at.zone === 'open' || at.x < at.sidebarRight
+}
+
 export interface SidebarPeek {
 	/** The closed sidebar is over the page. */
 	peek: boolean
@@ -87,11 +102,16 @@ export function useSidebarPeek(closed: boolean): SidebarPeek {
 		if (!closed) return
 		let dwell: number | undefined
 		let leave: number | undefined
+		let onButton: number | undefined
 		let entered = false
 		let tabbing = false
 		const stopDwell = () => {
 			window.clearTimeout(dwell)
 			dwell = undefined
+		}
+		const stopButton = () => {
+			window.clearTimeout(onButton)
+			onButton = undefined
 		}
 		const stay = () => {
 			window.clearTimeout(leave)
@@ -99,6 +119,7 @@ export function useSidebarPeek(closed: boolean): SidebarPeek {
 		}
 		const open = () => {
 			stopDwell()
+			stopButton()
 			stay()
 			if (showing.current) return
 			showing.current = true
@@ -136,24 +157,36 @@ export function useSidebarPeek(closed: boolean): SidebarPeek {
 			}
 			const over = Boolean(target?.closest(SIDEBAR))
 			if (over) entered = true
-			if (over || zone === 'open' || target?.closest(TOGGLE)) stay()
+			const keeps = pointerKeepsPeek({
+				onSidebar: over,
+				onToggle: Boolean(target?.closest(TOGGLE)),
+				zone,
+				x: event.clientX,
+				sidebarRight: document.querySelector(SIDEBAR)?.getBoundingClientRect().right ?? 0,
+			})
+			if (keeps) stay()
 			// Opened from its button, it waits for the pointer to come over or to go on into the page.
 			else if (entered || target?.closest('.workspace')) leaveSoon()
 		}
 		const overToggle = (event: PointerEvent) => {
 			if (event.pointerType !== 'mouse' || event.buttons !== 0) return
 			const toggle = elementOf(event.target)?.closest(TOGGLE)
+			if (!toggle) return stopButton()
 			// Only coming onto the button counts: the one who just pressed it is still on it.
-			if (!toggle || toggle.contains(elementOf(event.relatedTarget))) return
-			open()
+			if (toggle.contains(elementOf(event.relatedTarget)) || showing.current) return
+			// Passing over it on the way elsewhere does not bring the sidebar out.
+			stopButton()
+			onButton = window.setTimeout(open, SIDEBAR_PEEK.dwellMs)
 		}
 		const gone = () => {
 			stopDwell()
+			stopButton()
 			setHint(false)
 			if (showing.current && entered) leaveSoon()
 		}
 		const press = (event: PointerEvent) => {
 			stopDwell()
+			stopButton()
 			// A finger or a pen has no hover to leave by: a tap elsewhere closes it.
 			if (event.pointerType === 'mouse' || !showing.current) return
 			if (elementOf(event.target)?.closest(`${SIDEBAR},${TOGGLE},[role="menu"],[role="dialog"]`))
@@ -214,6 +247,7 @@ export function useSidebarPeek(closed: boolean): SidebarPeek {
 		return () => {
 			listeners.abort()
 			stopDwell()
+			stopButton()
 			stay()
 			// Docked, or open as a drawer: nothing floats any more.
 			showing.current = false

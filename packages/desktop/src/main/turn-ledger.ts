@@ -137,6 +137,7 @@ export class TurnLedger {
 	/** Set while "Send now" stops a reply: the message it starts next. That stop parks nothing. */
 	private release?: { id?: string }
 	private haltCount = 0
+	private replyCount = 0
 	/** The waiting message a window has open in an editor, and that window. */
 	private edited?: { id: string; owner: string }
 	/** Rows whose edit was dropped: only a press made after that may send them. */
@@ -176,6 +177,11 @@ export class TurnLedger {
 
 	get releaseTarget(): string | undefined {
 		return this.release?.id
+	}
+
+	/** How many replies this conversation has started: it tells the running one from the next. */
+	get replies(): number {
+		return this.replyCount
 	}
 
 	/** How often a stop was asked for. A step that waited compares it before it hands a message over. */
@@ -247,6 +253,7 @@ export class TurnLedger {
 	submit(): boolean {
 		if (this.running || this.lifecycle === 'settling') return false
 		this.lifecycle = 'running'
+		this.replyCount++
 		this.stopAsked = false
 		this.lostRunUnsettled = false
 		this.changed()

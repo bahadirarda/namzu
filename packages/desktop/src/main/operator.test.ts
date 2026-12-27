@@ -1034,3 +1034,34 @@ it('adds the files that can be attached and leaves out the one that cannot', asy
 		'is an unsupported file type',
 	)
 })
+it('names each reply under way apart, so a restart ends only the work it was told of', async () => {
+	const { owner, permission, wait } = harness()
+	const project = await owner.openProject(process.cwd())
+	const a = await owner.newConversation(project.id)
+	const b = await owner.newConversation(project.id)
+	expect(owner.updateWork()).toEqual([])
+	const first = permission()
+	owner.send(a.id, 'First request')
+	await first
+	const told = owner.updateWork()
+	expect(told).toHaveLength(1)
+	expect(told[0]).toMatch(`turn:${a.id}:`)
+	// A reply begun after the person was asked is one the press did not name.
+	const second = permission()
+	owner.send(b.id, 'Another request')
+	await second
+	expect(owner.updateWork()).toHaveLength(2)
+	expect(owner.updateWork()).toContain(told[0])
+	const ended = wait(
+		(event) => event.kind === 'state' && event.sessionId === a.id && !event.running,
+	)
+	await owner.cancel(a.id)
+	await ended
+	expect(owner.updateWork()).not.toContain(told[0])
+	// The next reply of the same conversation is another piece of work.
+	const third = permission()
+	owner.send(a.id, 'First request again')
+	await third
+	expect(owner.updateWork()).toHaveLength(2)
+	expect(owner.updateWork()).not.toContain(told[0])
+})

@@ -48,6 +48,8 @@ function flag(value: unknown): true | undefined {
 
 /** The person's own words are kept whole well past an ordinary field's bound. */
 const MAX_ANSWER_TEXT = 20_000
+/** The most a suggested task's instruction may be. */
+const MAX_TASK_PROMPT = 32_000
 /** A plan is read whole again later; only one longer than this is cut, and says so. */
 const MAX_PLAN_TEXT = 60_000
 
@@ -338,6 +340,38 @@ export function admitToolFacts(value: unknown): ToolFacts | undefined {
 			const title = text(value.title)
 			if (!name || !title) return undefined
 			return { kind: 'thread', name: name.slice(0, 200), title: title.slice(0, 200) }
+		}
+		case 'async_questions': {
+			const asked = value.questions
+			if (!Array.isArray(asked) || asked.length === 0 || asked.length > 32) return undefined
+			const questions: { title: string; options?: string[] }[] = []
+			for (const entry of asked) {
+				const title = text((entry as { title?: unknown } | null)?.title)
+				if (!title) return undefined
+				const options = (entry as { options?: unknown }).options
+				if (options === undefined) {
+					questions.push({ title })
+					continue
+				}
+				if (!Array.isArray(options) || options.length > 32) return undefined
+				const kept = options.map(text)
+				if (kept.some((option) => !option)) return undefined
+				questions.push({ title, options: kept as string[] })
+			}
+			return { kind: 'async_questions', questions }
+		}
+		case 'task_suggestion': {
+			const taskId = text(value.taskId)
+			const title = text(value.title)
+			const tldr = text(value.tldr)
+			const prompt = value.prompt
+			if (!taskId || !title || !tldr) return undefined
+			if (typeof prompt !== 'string' || !prompt || prompt.length > MAX_TASK_PROMPT) return undefined
+			return { kind: 'task_suggestion', taskId, title, tldr, prompt }
+		}
+		case 'task_withdrawn': {
+			const taskId = text(value.taskId)
+			return taskId ? { kind: 'task_withdrawn', taskId } : undefined
 		}
 		case 'thread_suggestions': {
 			if (!Array.isArray(value.items) || value.items.length === 0) return undefined

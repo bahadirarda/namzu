@@ -20,7 +20,7 @@ export function commandMenuKeys(
 	label: string,
 	overrides?: CommandShortcuts,
 ): Pick<TabMenuItem, 'label' | 'accelerator' | 'registerAccelerator'> {
-	const accelerator = menuAccelerator(id, overrides)
+	const accelerator = menuAccelerator(id, overrides, platform === 'darwin')
 	// A Mac cannot show a key without taking it, and one with none of these held would be taken from
 	// typing (Quick Entry may be open with no window): such a key is named beside the label.
 	if (

@@ -131,3 +131,58 @@ test("authorizes a tool server from its page and offers its tool on the next sen
 		}
 	}
 });
+
+test("connects a tool server from its row: the row says its state, can be taken back and keeps the focus", { timeout: 120_000 }, async () => {
+	const server = await startToolServer();
+	let world;
+	let failed = true;
+	try {
+		world = await createWorld({
+			seed: (w) => writeFileSync(join(w.home, "config.yaml"), `network: { enabled: false }\nmcpServers:\n  calendar:\n    url: ${server.endpoint}\n    alwaysLoad: true\n`),
+			rules: [{ match: /check agenda/i, steps: [{ text: "Calendar is ready." }] }],
+		});
+		await launch(world);
+		await world.app.evaluate(({ shell }) => {
+			globalThis.toolSignInUrl = undefined;
+			shell.openExternal = async (url) => { globalThis.toolSignInUrl = url; };
+		});
+		await openProject(world);
+		const page = world.page;
+		// A reply tries the server, so the app knows that it wants a sign-in.
+		await send(world, "Check agenda before sign-in");
+		await expect(page.getByText("Calendar is ready.", { exact: true })).toBeVisible();
+		await page.locator("aside.sidebar").getByRole("button", { name: "Plugins", exact: true }).click();
+		const row = page.locator(".plugins-item", { has: page.getByRole("button", { name: "Open calendar", exact: true }) });
+		// The row says only its state; why is on the connector's page and read out with the row.
+		await expect(row.getByText("Needs sign-in", { exact: true })).toBeVisible({ timeout: 60_000 });
+		await expect(row.getByText("This server needs authorization.", { exact: true })).toHaveClass("sr-only");
+		await row.getByRole("button", { name: "Connect calendar", exact: true }).click();
+		const cancel = row.getByRole("button", { name: "Cancel sign-in to calendar", exact: true });
+		await expect(cancel).toBeEnabled({ timeout: 60_000 });
+		await expect(page.getByText("Complete the sign-in to “calendar” in your browser.", { exact: true })).toBeVisible();
+		// Taking it back leaves the row as it was, with Connect again.
+		await cancel.click();
+		await expect(row.getByRole("button", { name: "Connect calendar", exact: true })).toBeEnabled({ timeout: 60_000 });
+		await world.app.evaluate(() => { globalThis.toolSignInUrl = undefined; });
+		await row.getByRole("button", { name: "Connect calendar", exact: true }).click();
+		await expect(cancel).toBeEnabled({ timeout: 60_000 });
+		await expect.poll(() => world.app.evaluate(() => globalThis.toolSignInUrl ?? ""), { timeout: 60_000 }).not.toBe("");
+		const authorization = new URL(await world.app.evaluate(() => globalThis.toolSignInUrl));
+		const callback = new URL(authorization.searchParams.get("redirect_uri"));
+		callback.searchParams.set("code", "fixture-code");
+		callback.searchParams.set("state", authorization.searchParams.get("state"));
+		assert.equal((await fetch(callback)).status, 200);
+		await expect(row.getByText("Connected", { exact: true })).toBeVisible({ timeout: 60_000 });
+		await expect(row.getByRole("button", { name: /^(Connect|Cancel sign-in to) calendar$/ })).toHaveCount(0);
+		// The button that had the focus is gone: the focus stays with its row.
+		await expect(row.getByRole("button", { name: "Open calendar", exact: true })).toBeFocused();
+		assert.deepEqual(world.faults, []);
+		failed = false;
+	} finally {
+		try {
+			if (world) await dispose(world, { failed });
+		} finally {
+			await server.close();
+		}
+	}
+});

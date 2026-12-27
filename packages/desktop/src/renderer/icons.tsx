@@ -9,8 +9,10 @@ import {
 	CalendarDays,
 	ChevronLeft,
 	ChevronsDownUp,
+	CircleAlert,
 	CircleCheck,
 	Circle as CircleStroke,
+	CircleX,
 	Clock,
 	Code,
 	Copy,
@@ -26,7 +28,12 @@ import {
 	Folders,
 	GitBranch,
 	GitCommitHorizontal,
+	GitCompareArrows,
 	GitFork,
+	GitMerge,
+	GitPullRequest,
+	GitPullRequestClosed,
+	GitPullRequestDraft,
 	Globe,
 	Hand,
 	Hash,
@@ -46,6 +53,7 @@ import {
 	MessageSquarePlus,
 	MessagesSquare,
 	Minimize2,
+	MousePointer2,
 	PanelLeft,
 	Pencil,
 	Pin,
@@ -111,6 +119,9 @@ export const ArrowRightIcon = createIcon([
 ])
 export const ArrowUpIcon = createIcon([
 	'M13.0001 7.82843V20H11.0001V7.82843L5.63614 13.1924L4.22192 11.7782L12.0001 4L19.7783 11.7782L18.3641 13.1924L13.0001 7.82843Z',
+])
+export const ArrowDownIcon = createIcon([
+	'M13.0001 16.1716V4H11.0001V16.1716L5.63614 10.8076L4.22192 12.2218L12.0001 20L19.7783 12.2218L18.3641 10.8076L13.0001 16.1716Z',
 ])
 /** The send mark: a line that turns back on itself, the shape of the Return key. */
 export function ReturnArrowIcon(props: IconProps) {
@@ -188,6 +199,7 @@ export const Volume2Icon = createOutlineIcon(Volume2)
 export const VolumeXIcon = createOutlineIcon(VolumeX)
 export const SignInIcon = createOutlineIcon(LogIn)
 export const PencilIcon = createOutlineIcon(Pencil)
+export const MousePointerIcon = createOutlineIcon(MousePointer2)
 export const UploadIcon = createOutlineIcon(Upload)
 export const TrashIcon = createOutlineIcon(Trash2)
 export const FolderOpenIcon = createOutlineIcon(FolderOpen)
@@ -369,6 +381,13 @@ export const SplitDownIcon = createOutlineIcon(SquareSplitVertical)
 export const GlobeIcon = createOutlineIcon(Globe)
 export const ArrowUpRightIcon = createOutlineIcon(ArrowUpRight)
 export const CircleCheckIcon = createOutlineIcon(CircleCheck)
+export const CircleAlertIcon = createOutlineIcon(CircleAlert)
+export const CircleXIcon = createOutlineIcon(CircleX)
+export const PullRequestIcon = createOutlineIcon(GitPullRequest)
+export const PullRequestDraftIcon = createOutlineIcon(GitPullRequestDraft)
+export const PullRequestClosedIcon = createOutlineIcon(GitPullRequestClosed)
+export const PullRequestMergedIcon = createOutlineIcon(GitMerge)
+export const PullRequestConflictIcon = createOutlineIcon(GitCompareArrows)
 export const CircleOutlineIcon = createOutlineIcon(CircleStroke)
 export const ListTreeIcon = createOutlineIcon(ListTree)
 

@@ -1,6 +1,19 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { createTerminalFocus } from './terminal-focus.js'
+import { createTerminalFocus, heldWhileLooking } from './terminal-focus.js'
+
+describe('holding a notification back', () => {
+	it('holds it only while the terminal has said it has focus', () => {
+		const store = createTerminalFocus()
+		expect(heldWhileLooking(undefined, store)).toBe(false)
+		store.set(true)
+		expect(heldWhileLooking(undefined, store)).toBe(true)
+		expect(heldWhileLooking('unfocused', store)).toBe(true)
+		expect(heldWhileLooking('always', store)).toBe(false)
+		store.set(false)
+		expect(heldWhileLooking(undefined, store)).toBe(false)
+	})
+})
 
 describe('terminal focus', () => {
 	it('starts unknown, which counts as focused', () => {

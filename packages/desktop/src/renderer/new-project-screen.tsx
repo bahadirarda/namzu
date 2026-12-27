@@ -1,4 +1,12 @@
-import { type DragEvent, type KeyboardEvent, useEffect, useRef, useState } from 'react'
+import { Dialog } from '@base-ui/react/dialog'
+import {
+	type DragEvent,
+	type KeyboardEvent,
+	type RefObject,
+	useEffect,
+	useRef,
+	useState,
+} from 'react'
 import {
 	NEW_PROJECT_BRIEF_LIMIT,
 	NEW_PROJECT_FOLDER_LIMIT,
@@ -11,17 +19,13 @@ import {
 	newProjectNameProblem,
 } from '../shared/new-project-form.js'
 import type { ProjectIcon } from '../shared/project-settings-protocol.js'
-import cardArt from './assets/new-project-card.webp'
 import { GrantFolderDialog } from './give-folder-access.js'
-import { FolderIcon, FolderPlusIcon, InfoIcon, PlusIcon, XIcon } from './icons.js'
+import { FolderIcon, FolderPlusIcon, PlusIcon, XIcon } from './icons.js'
 import './new-project-screen.css'
 import { plainErrorText } from './plain-error.js'
-import { ProjectIconGlyph, ProjectIconPicker } from './project-icon-picker.js'
+import { ProjectIconPicker } from './project-icon-picker.js'
 import { Button } from './ui/button.js'
 import { useUnsavedWork } from './unsaved-work.js'
-
-export const NEW_PROJECT_TIP =
-	'A project keeps conversations, files and instructions for one piece of work in one place. Use it for ongoing work, or just to keep things tidy.'
 
 /** What the screen needs from the app: the two calls it makes and the way back. */
 export interface NewProjectScreenProps {
@@ -30,6 +34,11 @@ export interface NewProjectScreenProps {
 	onCancel: () => void
 	/** Opens the folder picker, or takes a dropped folder; null when the person cancels. */
 	pickFolder?: (dropped?: File) => Promise<ProjectFolderChoice | null>
+	/**
+	 * The form puts here what "Choose another folder" does in the trust question over it: the
+	 * picker opens, and the folder chosen takes the place of the one the project would work in.
+	 */
+	anotherFolder?: { current: (() => void) | undefined }
 }
 
 /** A name left blank shows nothing until the person has touched the field or tried to create. */
@@ -75,11 +84,58 @@ export function chooseFormFolder(
 	return { folders: { added: folders.added, asking: [...folders.asking, choice] } }
 }
 
+/** Another folder in place of the one the project works in; the further ones stay. */
+export function replaceMainFolder(folders: FormFolders, choice: ProjectFolderChoice): FormFolders {
+	const other = (item: ProjectFolderChoice) => item.path !== choice.path
+	return {
+		added: [choice, ...folders.added.slice(1).filter(other)],
+		asking: folders.asking.filter(other),
+	}
+}
+
 /**
- * The new-project screen: the form on the left, a picture on the right. It fills the main area;
- * Escape and Cancel give the previous view back unchanged.
+ * The new-project dialog, over whatever is in front: Escape and Cancel close it and leave that as
+ * it was. A press outside does nothing, so a stray click cannot drop what was typed.
  */
-export function NewProjectScreen({ onCreate, onCancel, pickFolder }: NewProjectScreenProps) {
+export function NewProjectScreen(props: NewProjectScreenProps) {
+	const field = useRef<HTMLInputElement>(null)
+	const busy = useRef(false)
+	return (
+		<Dialog.Root
+			open
+			onOpenChange={(open, details) => {
+				if (!open && details.reason !== 'outside-press' && !busy.current) props.onCancel()
+			}}
+		>
+			<Dialog.Portal>
+				<Dialog.Backdrop className="dialog-scrim" />
+				<Dialog.Viewport className="dialog-viewport">
+					<Dialog.Popup
+						className="dialog-popup new-project-dialog"
+						aria-labelledby="new-project-heading"
+						initialFocus={field}
+					>
+						<NewProjectForm {...props} nameField={field} inFlight={busy} />
+					</Dialog.Popup>
+				</Dialog.Viewport>
+			</Dialog.Portal>
+		</Dialog.Root>
+	)
+}
+
+/** What the dialog holds. */
+export function NewProjectForm({
+	onCreate,
+	onCancel,
+	pickFolder,
+	anotherFolder,
+	nameField,
+	inFlight,
+}: NewProjectScreenProps & {
+	nameField?: RefObject<HTMLInputElement | null>
+	/** True while the project is being made: the dialog stays open meanwhile. */
+	inFlight?: { current: boolean }
+}) {
 	const [name, setName] = useState('')
 	const [brief, setBrief] = useState('')
 	const [folders, setFolders] = useState<FormFolders>({ added: [], asking: [] })
@@ -103,35 +159,23 @@ export function NewProjectScreen({ onCreate, onCancel, pickFolder }: NewProjectS
 			icon !== undefined,
 		'A new project that hasn’t been created',
 	)
-	const field = useRef<HTMLInputElement>(null)
-	const inFlight = useRef(false)
+	const own = useRef(false)
+	const sending = inFlight ?? own
 	const mounted = useRef(true)
 	useEffect(() => {
 		mounted.current = true
-		field.current?.focus()
 		return () => {
 			mounted.current = false
 		}
 	}, [])
-	useEffect(() => {
-		const onKey = (event: globalThis.KeyboardEvent) => {
-			if (event.key !== 'Escape' || event.defaultPrevented || inFlight.current) return
-			// Escape on the consent answers the consent, not the form.
-			if (latestFolders.current.asking.length > 0) return
-			event.preventDefault()
-			onCancel()
-		}
-		document.addEventListener('keydown', onKey)
-		return () => document.removeEventListener('keydown', onKey)
-	}, [onCancel])
 
 	const nameProblem = nameMessage(name, touched)
 	const briefProblem = newProjectBriefProblem(brief)
 	const ready = canCreateProject(name, busy) && !briefProblem
 	const submit = async () => {
 		setTouched(true)
-		if (inFlight.current || !canCreateProject(name) || briefProblem) return
-		inFlight.current = true
+		if (sending.current || !canCreateProject(name) || briefProblem) return
+		sending.current = true
 		setBusy(true)
 		setFailure('')
 		try {
@@ -144,7 +188,7 @@ export function NewProjectScreen({ onCreate, onCancel, pickFolder }: NewProjectS
 		} catch (error) {
 			if (mounted.current) setFailure(plainErrorText(error, 'create the project'))
 		} finally {
-			inFlight.current = false
+			sending.current = false
 			if (mounted.current) setBusy(false)
 		}
 	}
@@ -161,6 +205,23 @@ export function NewProjectScreen({ onCreate, onCancel, pickFolder }: NewProjectS
 			if (mounted.current) setFolderFailure(plainErrorText(error, 'add the folder'))
 		}
 	}
+	const chooseAnother = async () => {
+		if (!pickFolder) return
+		setFolderFailure('')
+		try {
+			const chosen = await pickFolder()
+			if (chosen && mounted.current) putFolders(replaceMainFolder(latestFolders.current, chosen))
+		} catch (error) {
+			if (mounted.current) setFolderFailure(plainErrorText(error, 'add the folder'))
+		}
+	}
+	useEffect(() => {
+		if (!anotherFolder) return
+		anotherFolder.current = () => void chooseAnother()
+		return () => {
+			anotherFolder.current = undefined
+		}
+	})
 	const onDrop = (event: DragEvent<HTMLElement>) => {
 		event.preventDefault()
 		setDragging(false)
@@ -178,171 +239,152 @@ export function NewProjectScreen({ onCreate, onCancel, pickFolder }: NewProjectS
 	}
 
 	return (
-		<section className="new-project-page" aria-labelledby="new-project-heading">
-			<div className="new-project-layout">
-				<form
-					className="new-project-form"
-					noValidate
-					onSubmit={(event) => {
-						event.preventDefault()
-						void submit()
-					}}
-				>
-					<span className="new-project-mark" data-new-project-mark aria-hidden="true">
-						<ProjectIconGlyph
+		<>
+			<form
+				className="new-project-form"
+				noValidate
+				onSubmit={(event) => {
+					event.preventDefault()
+					void submit()
+				}}
+			>
+				<h2 id="new-project-heading" className="dialog-title">
+					New project
+				</h2>
+
+				<div className="new-project-field">
+					<label htmlFor="new-project-name">Project name</label>
+					<div className="new-project-input" data-invalid={nameProblem ? '' : undefined}>
+						<ProjectIconPicker
 							icon={icon}
 							kind={folders.added.length > 0 ? 'folder' : 'project'}
-							size={20}
+							onChange={setIcon}
 						/>
-					</span>
-					<h1 id="new-project-heading" className="new-project-heading">
-						New project
-					</h1>
-					<p className="new-project-lead">Give it a name. A folder is optional.</p>
-
-					<div className="new-project-field">
-						<label htmlFor="new-project-name">Project name</label>
-						<div className="new-project-input" data-invalid={nameProblem ? '' : undefined}>
-							<ProjectIconPicker
-								icon={icon}
-								kind={folders.added.length > 0 ? 'folder' : 'project'}
-								onChange={setIcon}
-							/>
-							<input
-								id="new-project-name"
-								ref={field}
-								value={name}
-								maxLength={NEW_PROJECT_NAME_LIMIT * 2}
-								placeholder={NEW_PROJECT_NAME_EXAMPLE}
-								autoComplete="off"
-								spellCheck={false}
-								aria-invalid={nameProblem ? true : undefined}
-								aria-describedby={nameProblem ? 'new-project-name-problem' : undefined}
-								onChange={(event) => setName(event.target.value)}
-								onBlur={() => setTouched(name.length > 0)}
-								onKeyDown={onNameKey}
-							/>
-						</div>
-						{nameProblem && (
-							<p id="new-project-name-problem" className="new-project-problem" role="alert">
-								{nameProblem}
-							</p>
-						)}
-					</div>
-
-					<div className="new-project-field">
-						<label htmlFor="new-project-brief">Goal</label>
-						<textarea
-							id="new-project-brief"
-							className="new-project-brief"
-							rows={4}
-							value={brief}
-							maxLength={NEW_PROJECT_BRIEF_LIMIT + 200}
-							placeholder="Describe the work, or how you want Namzu to help. Every conversation in the project reads it."
-							aria-invalid={briefProblem ? true : undefined}
-							onChange={(event) => setBrief(event.target.value)}
+						<input
+							id="new-project-name"
+							ref={nameField}
+							value={name}
+							maxLength={NEW_PROJECT_NAME_LIMIT * 2}
+							placeholder={NEW_PROJECT_NAME_EXAMPLE}
+							autoComplete="off"
+							spellCheck={false}
+							aria-invalid={nameProblem ? true : undefined}
+							aria-describedby={nameProblem ? 'new-project-name-problem' : undefined}
+							onChange={(event) => setName(event.target.value)}
+							onBlur={() => setTouched(name.length > 0)}
+							onKeyDown={onNameKey}
 						/>
-						{briefProblem && (
-							<p className="new-project-problem" role="alert">
-								{briefProblem}
-							</p>
-						)}
 					</div>
-
-					<div className="new-project-field">
-						<span className="new-project-label" id="new-project-folders-label">
-							Source folders
-						</span>
-						<section
-							className="new-project-folders"
-							aria-labelledby="new-project-folders-label"
-							data-dragging={dragging ? '' : undefined}
-							onDragOver={(event) => {
-								if (!pickFolder || !dragCarriesFiles(event.dataTransfer.types)) return
-								event.preventDefault()
-								setDragging(true)
-							}}
-							onDragLeave={() => setDragging(false)}
-							onDrop={onDrop}
-						>
-							{folders.added.length > 0 ? (
-								<ul className="new-project-chips" aria-label="Chosen folders">
-									{folders.added.map((folder, index) => (
-										<li key={folder.path} className="new-project-chip" title={folder.path}>
-											<FolderIcon aria-hidden="true" />
-											<span className="new-project-chip-name">{folder.name}</span>
-											<span className="new-project-chip-path">{folder.path}</span>
-											{index === 0 && folders.added.length > 1 && (
-												<span className="new-project-chip-main">Main folder</span>
-											)}
-											<button
-												type="button"
-												className="new-project-chip-remove"
-												aria-label={`Remove ${folder.name}`}
-												onClick={() =>
-													putFolders({
-														...folders,
-														added: folders.added.filter((item) => item.path !== folder.path),
-													})
-												}
-											>
-												<XIcon aria-hidden="true" />
-											</button>
-										</li>
-									))}
-								</ul>
-							) : (
-								<p className="new-project-folders-empty">
-									<FolderPlusIcon aria-hidden="true" />
-									<span data-testid="new-project-location">
-										No folder yet. The project keeps its own files in Namzu, and you can give it a
-										folder later. Or add one now, or drop it here.
-									</span>
-								</p>
-							)}
-							{pickFolder && (
-								<Button
-									type="button"
-									variant="outline"
-									size="sm"
-									className="new-project-add"
-									onClick={() => void choose()}
-								>
-									<PlusIcon aria-hidden="true" />
-									{folders.added.length > 0 ? 'Add another' : 'Add'}
-								</Button>
-							)}
-						</section>
-						{folderFailure && (
-							<p className="new-project-problem" role="alert">
-								{folderFailure}
-							</p>
-						)}
-					</div>
-
-					<p className="new-project-tip">
-						<InfoIcon aria-hidden="true" />
-						<span>{NEW_PROJECT_TIP}</span>
-					</p>
-
-					{failure && (
-						<p className="new-project-problem new-project-failure" role="alert">
-							{failure}
+					{nameProblem && (
+						<p id="new-project-name-problem" className="new-project-problem" role="alert">
+							{nameProblem}
 						</p>
 					)}
-					<div className="new-project-actions">
-						<Button type="submit" className="primary" disabled={!ready}>
-							{busy ? 'Creating…' : 'Create project'}
-						</Button>
-						<Button type="button" variant="ghost" disabled={busy} onClick={onCancel}>
-							Cancel
-						</Button>
-					</div>
-				</form>
-				<div className="new-project-card" aria-hidden="true">
-					<img src={cardArt} alt="" draggable={false} />
 				</div>
-			</div>
+
+				<div className="new-project-field">
+					<label htmlFor="new-project-brief">Goal</label>
+					<textarea
+						id="new-project-brief"
+						className="new-project-brief"
+						rows={4}
+						value={brief}
+						maxLength={NEW_PROJECT_BRIEF_LIMIT + 200}
+						placeholder="Describe the work, or how you want Namzu to help. Every conversation in the project reads it."
+						aria-invalid={briefProblem ? true : undefined}
+						onChange={(event) => setBrief(event.target.value)}
+					/>
+					{briefProblem && (
+						<p className="new-project-problem" role="alert">
+							{briefProblem}
+						</p>
+					)}
+				</div>
+
+				<div className="new-project-field">
+					<span className="new-project-label" id="new-project-folders-label">
+						Source folders
+					</span>
+					<section
+						className="new-project-folders"
+						aria-labelledby="new-project-folders-label"
+						data-dragging={dragging ? '' : undefined}
+						onDragOver={(event) => {
+							if (!pickFolder || !dragCarriesFiles(event.dataTransfer.types)) return
+							event.preventDefault()
+							setDragging(true)
+						}}
+						onDragLeave={() => setDragging(false)}
+						onDrop={onDrop}
+					>
+						{folders.added.length > 0 ? (
+							<ul className="new-project-chips" aria-label="Chosen folders">
+								{folders.added.map((folder, index) => (
+									<li key={folder.path} className="new-project-chip" title={folder.path}>
+										<FolderIcon aria-hidden="true" />
+										<span className="new-project-chip-name">{folder.name}</span>
+										<span className="new-project-chip-path">{folder.path}</span>
+										{index === 0 && folders.added.length > 1 && (
+											<span className="new-project-chip-main">Main folder</span>
+										)}
+										<button
+											type="button"
+											className="new-project-chip-remove"
+											aria-label={`Remove ${folder.name}`}
+											onClick={() =>
+												putFolders({
+													...folders,
+													added: folders.added.filter((item) => item.path !== folder.path),
+												})
+											}
+										>
+											<XIcon aria-hidden="true" />
+										</button>
+									</li>
+								))}
+							</ul>
+						) : (
+							<p className="new-project-folders-empty">
+								<FolderPlusIcon aria-hidden="true" />
+								<span data-testid="new-project-location">
+									Optional. Add a folder, or drop one here.
+								</span>
+							</p>
+						)}
+						{pickFolder && (
+							<Button
+								type="button"
+								variant="outline"
+								size="sm"
+								className="new-project-add"
+								onClick={() => void choose()}
+							>
+								<PlusIcon aria-hidden="true" />
+								{folders.added.length > 0 ? 'Add another' : 'Add'}
+							</Button>
+						)}
+					</section>
+					{folderFailure && (
+						<p className="new-project-problem" role="alert">
+							{folderFailure}
+						</p>
+					)}
+				</div>
+
+				{failure && (
+					<p className="new-project-problem new-project-failure" role="alert">
+						{failure}
+					</p>
+				)}
+				<div className="dialog-actions">
+					<Button type="button" variant="outline" disabled={busy} onClick={onCancel}>
+						Cancel
+					</Button>
+					<Button type="submit" disabled={!ready}>
+						{busy ? 'Creating…' : 'Create project'}
+					</Button>
+				</div>
+			</form>
 			{asked && (
 				<GrantFolderDialog
 					key={asked.path}
@@ -364,6 +406,6 @@ export function NewProjectScreen({ onCreate, onCancel, pickFolder }: NewProjectS
 					}}
 				/>
 			)}
-		</section>
+		</>
 	)
 }

@@ -148,6 +148,7 @@
 .sidebar-project-heading .sidebar-project-more,
 .sidebar-thread-item .sidebar-thread-action,
 .sidebar-section-head .sidebar-add-project,
+.sidebar-section-head .sidebar-section-more,
 .sidebar-recents-head .sidebar-group-sort-trigger {
 	width: var(--frame-row-action);
 	height: var(--frame-row-action);
@@ -643,6 +644,12 @@
 .sidebar-section-heading {
 	justify-content: space-between;
 }
+.sidebar-section-actions {
+	display: flex;
+	flex: none;
+	align-items: center;
+}
+.sidebar-section-head .sidebar-section-more,
 .sidebar-section-heading .sidebar-add-project {
 	flex: none;
 	color: var(--sidebar-muted-foreground);
@@ -655,7 +662,10 @@
  * there.
  */
 @media (hover: hover) {
-	.sidebar-section-heading:not(:hover, :has(:focus-visible)) .sidebar-add-project:not([data-keep]),
+	.sidebar-section-heading:not(:hover, :has(:focus-visible), :has([data-popup-open]))
+		.sidebar-add-project:not([data-keep]),
+	.sidebar-section-head:not(:hover, :has(:focus-visible), :has([data-popup-open]))
+		.sidebar-section-more,
 	.sidebar-recents-head:not(:hover, :has(:focus-visible), :has([data-popup-open]))
 		> button:not([data-keep], [data-changed]) {
 		opacity: 0;

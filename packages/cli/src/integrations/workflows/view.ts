@@ -72,6 +72,8 @@ export interface WorkflowRunView {
 	readonly pass?: number
 	/** Whether the run can be picked up again; only known for a run read from its journal. */
 	readonly resumable?: 'yes' | 'legacy'
+	/** The program itself cut this pass short; only known for a run read from its journal. */
+	readonly cutShort?: true
 	/** The script file the latest pass was started from, when it was read from one. */
 	readonly scriptPath?: string
 	/** The journal file holding every agent's saved result. */

@@ -1,10 +1,38 @@
-import { createElement } from 'react'
+import { Fragment, createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import type { ProviderConnectionView } from '../shared/protocol.js'
 import { ModelsSection } from './models-section.js'
-import { REJECTED_KEY_STATUS, testOutcome } from './provider-connections-model.js'
+import { REJECTED_KEY_STATUS, stateWord, testOutcome } from './provider-connections-model.js'
 import type { ProviderConnectionsControls } from './use-provider-connections.js'
+
+// A menu's entries are in its open popup, which a server render leaves out: they are listed here.
+vi.mock('./customize-parts.js', async (original) => {
+	const actual = await original<typeof import('./customize-parts.js')>()
+	const list = ({ label, items }: Parameters<typeof actual.MenuPopup>[0]) =>
+		createElement(
+			'ul',
+			{ 'data-menu': label },
+			items.map((item) =>
+				createElement(
+					'li',
+					{ key: item.label, 'data-danger': item.danger || undefined },
+					item.label,
+				),
+			),
+		)
+	return {
+		...actual,
+		MenuPopup: list,
+		MoreMenu: ({ label, items }: Parameters<typeof actual.MoreMenu>[0]) =>
+			createElement(
+				Fragment,
+				null,
+				createElement('button', { type: 'button', 'aria-label': label }),
+				list({ label, items }),
+			),
+	}
+})
 
 const row = (over: Partial<ProviderConnectionView>): ProviderConnectionView => ({
 	id: 'openai',
@@ -29,6 +57,18 @@ const controls = (
 })
 const render = (over?: Partial<ProviderConnectionsControls>) =>
 	renderToStaticMarkup(createElement(ModelsSection, { connections: controls(over) }))
+/** The entries of the menu of that name, in order; absent when there is no such menu. */
+const menu = (html: string, label: string) => {
+	const list = html.match(new RegExp(`<ul data-menu="${label}">(.*?)</ul>`))?.[1]
+	return list === undefined
+		? undefined
+		: [...list.matchAll(/<li[^>]*>(.*?)<\/li>/g)].map((entry) => entry[1])
+}
+/** The state words of the rows, in order. */
+const words = (html: string) =>
+	[...html.matchAll(/<p class="models-row-status"[^>]*>(.*?)<\/p>/g)].map((found) => found[1])
+const buttons = (html: string) =>
+	[...html.matchAll(/<button[^>]*aria-label="([^"]*)"/g)].map((found) => found[1])
 
 describe('Settings ▸ Models', () => {
 	it('offers account sign-in only on rows from a host that supports it', () => {
@@ -54,19 +94,29 @@ describe('Settings ▸ Models', () => {
 					}),
 				],
 			})
-			expect(html).toContain('aria-label="Sign in to Account provider"')
-			expect(html).toMatch(
-				/class="models-row-actions"><div class="models-key-form models-sign-in"><div class="models-row-actions"><button[^>]*aria-label="Sign in to Account provider"/,
-			)
-			expect(html).toContain('Connected via sign-in')
-			expect(html).not.toContain('Sign in to Older host')
-			expect(html).not.toContain('Sign in to Connected provider')
+			expect(words(html)).toEqual(['Not connected', 'Not connected', 'Connected'])
+			// One control a row: Connect, or the menu once something is kept.
+			expect(buttons(html).filter((name) => /^(Connect|More options)/.test(name ?? ''))).toEqual([
+				'Connect Account provider',
+				'Connect Older host',
+				'More options for Connected provider',
+			])
+			expect(menu(html, 'Connect Account provider')).toEqual(['Sign in', 'Add API key'])
+			// With one way in, Connect is that way and opens no menu.
+			expect(menu(html, 'Connect Older host')).toBeUndefined()
+			expect(menu(html, 'More options for Connected provider')).toEqual([
+				'Sign in again',
+				'Add API key',
+				'Check again',
+			])
+			// How it is connected is said on hover, not as the state word.
+			expect(html).toContain('title="Connected with your Namzu sign-in"')
 		} finally {
 			vi.unstubAllGlobals()
 		}
 	})
 
-	it('tells a first-timer what to do and offers Add key on each provider that takes one', () => {
+	it('tells a first-timer what to do and offers Connect on each provider that takes a key', () => {
 		const html = render({
 			rows: [
 				row({ id: 'anthropic', label: 'Anthropic (Claude)', help: 'Or sign in with Claude Code.' }),
@@ -74,22 +124,29 @@ describe('Settings ▸ Models', () => {
 			],
 		})
 		expect(html).toContain('Namzu needs one connected provider')
-		expect(html).toContain('aria-label="Add an API key for Anthropic (Claude)"')
+		// One name a service, the same as on the first-run page.
+		expect(html).toContain('<h3 class="models-row-name">ChatGPT</h3>')
+		expect(buttons(html)).toContain('Connect Anthropic')
 		expect(html).toContain('Or sign in with Claude Code.')
-		expect(html).toContain('Not connected')
-		// A subscription provider offers no key box.
-		expect(html).not.toContain('API key for OpenAI (Codex subscription)')
+		expect(words(html)).toEqual(['Not connected', 'Not connected'])
+		// A subscription provider offers no key, and with no way in here it has no control.
+		expect(buttons(html)).not.toContain('Connect ChatGPT')
+		expect(buttons(html)).not.toContain('More options for ChatGPT')
 		expect(html).toContain('Keys stay on this computer')
 	})
 
-	it('shows how a connected provider is connected, with Check, Replace and Remove for a saved key', () => {
+	it('shows a connected provider as one word, with Replace, Check and Remove behind its menu', () => {
 		const html = render({
 			rows: [row({ state: 'connected', how: 'saved-key', hasSavedKey: true })],
 		})
-		expect(html).toContain('Connected with the key you saved')
-		expect(html).toContain('aria-label="Check the connection to OpenAI"')
-		expect(html).toContain('aria-label="Replace the API key for OpenAI"')
-		expect(html).toContain('aria-label="Remove the saved API key for OpenAI"')
+		expect(words(html)).toEqual(['Connected'])
+		expect(html).toContain('title="Connected with the key you saved"')
+		expect(menu(html, 'More options for OpenAI')).toEqual([
+			'Replace key',
+			'Check again',
+			'Remove key',
+		])
+		expect(html).toContain('<li data-danger="true">Remove key</li>')
 		expect(html).toContain('Namzu answers with the providers marked connected.')
 	})
 
@@ -97,14 +154,31 @@ describe('Settings ▸ Models', () => {
 		const html = render({
 			rows: [row({ state: 'connected', how: 'environment', envName: 'OPENAI_API_KEY' })],
 		})
-		expect(html).toContain('Connected with a key from your computer’s settings')
+		expect(words(html)).toEqual(['Connected'])
 		// The variable name is for a tooltip, not the status line.
 		expect(html).toContain(
 			'title="The key comes from the OPENAI_API_KEY setting on this computer."',
 		)
 		expect(html).not.toContain('>Connected with the key in')
-		expect(html).not.toContain('Remove the saved API key')
+		expect(menu(html, 'More options for OpenAI')).toEqual(['Add API key', 'Check again'])
+		expect(html).not.toContain('Remove key')
 		expect(html).not.toContain('type="password"')
+	})
+
+	it('has no Check again where there is no key to check', () => {
+		const html = render({
+			rows: [
+				row({
+					id: 'ollama',
+					label: 'Ollama (local)',
+					canSaveKey: false,
+					state: 'connected',
+					how: 'local',
+				}),
+			],
+		})
+		expect(words(html)).toEqual(['Connected'])
+		expect(buttons(html).filter((name) => /^(Connect|More options)/.test(name ?? ''))).toEqual([])
 	})
 
 	it('says plainly when this build cannot connect providers, and shows a failure as an alert', () => {
@@ -121,8 +195,8 @@ describe('Settings ▸ Models', () => {
 				row({ id: 'openai', label: 'OpenAI' }),
 			],
 		})
-		expect(html).toContain('Start Ollama (local) on this computer and Namzu will find it.')
-		expect(html).toContain('aria-label="Add an API key for OpenAI"')
+		expect(html).toContain('Start Ollama on this computer and Namzu will find it.')
+		expect(buttons(html)).toContain('Connect OpenAI')
 		expect(html).not.toContain('Add an API key to use OpenAI.')
 	})
 
@@ -147,9 +221,19 @@ describe('Settings ▸ Models', () => {
 		expect(keyed).not.toMatch(/saved but not confirmed/)
 	})
 
-	it('explains the disabled Save key button next to it', () => {
-		// The key box is closed until Add key is pressed; the hint text comes with the open form.
+	it('has one state word a row, and a refused key outranks what the list says', () => {
+		const connected = row({ state: 'connected', how: 'saved-key' })
+		expect(stateWord(connected)).toBe('Connected')
+		expect(stateWord(connected, true)).toBe(REJECTED_KEY_STATUS)
 		expect(REJECTED_KEY_STATUS).toBe('Key not accepted')
+		expect(stateWord(row({}))).toBe('Not connected')
+		expect(stateWord(row({ state: 'unknown' }))).toBe('Status not known')
+		const proxy = (over: Partial<ProviderConnectionView>) =>
+			stateWord(row({ id: 'm365copilot', ...over }))
+		expect(proxy({ proxy: 'needs-key' })).toBe('Needs key')
+		expect(proxy({ proxy: 'needs-sign-in' })).toBe('Needs sign-in')
+		// Namzu's own Microsoft sign-in is connected, whatever a proxy on the side says.
+		expect(proxy({ proxy: 'needs-key', account: 'Ada' })).toBe('Connected')
 	})
 
 	it('lists nothing as free: with nothing connected it says a connection is needed', () => {
@@ -180,10 +264,15 @@ describe('Settings ▸ Models', () => {
 			vi.stubGlobal('window', { namzu: bridge })
 			try {
 				const html = render({ rows: [microsoft()] })
-				expect(html).toContain('Sign in with Microsoft')
-				expect(html).toContain('aria-label="Sign in to Microsoft 365 Copilot"')
+				expect(words(html)).toEqual(['Not connected'])
+				expect(buttons(html)).toContain('Connect Microsoft 365 Copilot')
+				expect(menu(html, 'Connect Microsoft 365 Copilot')).toEqual([
+					'Sign in with Microsoft',
+					'Add proxy key',
+					'Check again',
+				])
 				expect(html).toContain('Microsoft has not approved this route')
-				expect(html).not.toContain('Sign out of')
+				expect(html).not.toContain('Sign out')
 			} finally {
 				vi.unstubAllGlobals()
 			}
@@ -195,8 +284,13 @@ describe('Settings ▸ Models', () => {
 				const html = render({
 					rows: [microsoft({ account: 'Ada Lovelace (ada@contoso.example)' })],
 				})
+				expect(words(html)).toEqual(['Connected'])
 				expect(html).toContain('Signed in as Ada Lovelace (ada@contoso.example)')
-				expect(html).toContain('aria-label="Sign out of Microsoft 365 Copilot"')
+				expect(menu(html, 'More options for Microsoft 365 Copilot')).toEqual([
+					'Add proxy key',
+					'Check again',
+					'Sign out',
+				])
 				expect(html).not.toContain('Sign in with Microsoft')
 				expect(html).not.toContain('Microsoft has not approved this route')
 			} finally {

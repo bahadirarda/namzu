@@ -124,16 +124,25 @@ async function withWorld(mode, body) {
 	}
 }
 
+/** The row's one button lists the ways in; the Microsoft one is the first. */
+async function signIn(page, row) {
+	await row.getByRole("button", { name: `Connect ${NAME}`, exact: true }).click();
+	await page.getByRole("menuitem", { name: "Sign in with Microsoft", exact: true }).click();
+}
+
 test("signs in through the window with no paste, shows the account, and offers the models", { timeout: 300_000 }, async () => {
 	await withWorld("ok", async (world) => {
 		const { page } = world;
 		const row = await openRow(world);
-		await expect(row.locator(".models-row-status")).toHaveText("Not found");
+		await expect(row.locator(".models-row-status")).toHaveText("Not connected");
 		await expect(row).toContainText("work or school account");
 		await layout(world, row, "before");
-		await row.getByRole("button", { name: `Sign in to ${NAME}` }).click();
-		await expect(row.locator(".models-row-status")).toHaveText("Signed in as Test User (test@example.invalid)", { timeout: 60_000 });
-		await expect(row.getByRole("button", { name: `Sign out of ${NAME}` })).toBeVisible();
+		await signIn(page, row);
+		await expect(row.locator(".models-row-status")).toHaveText("Connected", { timeout: 60_000 });
+		await expect(row.getByText("Signed in as Test User (test@example.invalid)", { exact: true })).toBeVisible();
+		await row.getByRole("button", { name: `More options for ${NAME}`, exact: true }).click();
+		await expect(page.getByRole("menuitem", { name: "Sign out", exact: true })).toBeVisible();
+		await page.keyboard.press("Escape");
 		await expect(row).toContainText("over this sign-in");
 		assert.equal(await page.getByText("fixture-code").count(), 0, "the code never reaches the page");
 		await layout(world, row, "after");
@@ -157,9 +166,9 @@ test("signs in through the window with no paste, shows the account, and offers t
 test("says in plain words that the sign-in was refused, and stores nothing", { timeout: 240_000 }, async () => {
 	await withWorld("denied", async (world) => {
 		const row = await openRow(world);
-		await row.getByRole("button", { name: `Sign in to ${NAME}` }).click();
+		await signIn(world.page, row);
 		await expect(row).toContainText("Sign-in was cancelled", { timeout: 60_000 });
-		await expect(row.locator(".models-row-status")).toHaveText("Not found");
+		await expect(row.locator(".models-row-status")).toHaveText("Not connected");
 		await layout(world, row, "refused");
 	});
 });

@@ -181,3 +181,47 @@
 .sidebar-thread-item[data-status="unread"] .conversation-row-title {
 	font-weight: var(--weight-strong);
 }
+
+/* How the linked pull request stands: the colour says the same as the glyph and its words. */
+.conversation-row-pull-request {
+	--pr-open: #1a7f37;
+	--pr-blocked: #c4161c;
+	--pr-merged: #9333a8;
+	display: inline-flex;
+	flex: none;
+	color: var(--sidebar-icon-color);
+}
+.dark .conversation-row-pull-request {
+	--pr-open: #4ade80;
+	--pr-blocked: #ff6467;
+	--pr-merged: #d58cff;
+}
+.conversation-row-pull-request[data-pull-request="open"],
+.conversation-row-pull-request[data-pull-request="approved"],
+.conversation-row-pull-request[data-pull-request="conflicts"] {
+	color: var(--pr-open);
+}
+.conversation-row-pull-request[data-pull-request="changes-requested"],
+.conversation-row-pull-request[data-pull-request="closed"],
+.conversation-row-pull-request[data-pull-request="checks-failed"] {
+	color: var(--pr-blocked);
+}
+.conversation-row-pull-request[data-pull-request="merged"] {
+	color: var(--pr-merged);
+}
+
+/* The row's name while it is typed: the field takes the name's place and keeps the row's height. */
+.sidebar-row-rename {
+	flex: 1;
+	min-width: 0;
+	height: 20px;
+	padding: 0 4px;
+	border: 1px solid var(--input);
+	border-radius: var(--control-radius);
+	background: var(--background);
+	color: var(--foreground);
+	font: inherit;
+	font-size: var(--text-interface);
+	outline: none;
+	-webkit-app-region: no-drag;
+}

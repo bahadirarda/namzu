@@ -29,6 +29,9 @@ import { watchScrims } from './window-scrim.js'
 const SUBMENU_GAP = 4
 const POPUP_EDGE = 5
 type MenuGroup = 'file' | WindowMenu
+/** A button's words: its name, then its keys as the menus write them. */
+const titleWithKeys = (label: string, keys: string | undefined, mac: boolean) =>
+	keys ? `${label} · ${acceleratorLabel(keys, mac)}` : label
 const GROUPS: readonly { id: MenuGroup; label: string }[] = [
 	{ id: 'file', label: 'File' },
 	{ id: 'edit', label: 'Edit' },
@@ -50,6 +53,8 @@ export function WindowTitlebar({
 	canGoForward,
 	onToggleSidebar,
 	sidebarExpanded,
+	sidebarPeeking = false,
+	sidebarPeeks = false,
 	waitingUnseen = false,
 	sidebarNotice,
 	onOpenProject,
@@ -67,6 +72,10 @@ export function WindowTitlebar({
 	canGoForward: boolean
 	onToggleSidebar: () => void
 	sidebarExpanded: boolean
+	/** The closed sidebar is over the page. */
+	sidebarPeeking?: boolean
+	/** The sidebar is closed, so pointing at its button brings it over the page. */
+	sidebarPeeks?: boolean
 	/** A conversation in the hidden sidebar is waiting for the person. */
 	waitingUnseen?: boolean
 	/** What else in the hidden sidebar wants the person: its update, or a scheduled task. */
@@ -133,7 +142,7 @@ export function WindowTitlebar({
 			data-platform={chrome.platform}
 			aria-label="Application window"
 		>
-			<nav className="window-titlebar-cluster" aria-label="Window navigation">
+			<nav className="window-titlebar-cluster" aria-label="Window navigation" data-title-group>
 				{chrome.platform !== 'darwin' && (
 					<ApplicationMenu
 						mac={false}
@@ -151,37 +160,43 @@ export function WindowTitlebar({
 					size="icon-sm"
 					className="window-titlebar-button"
 					aria-label={sidebarLabel}
-					title={sidebarKeys ? `${sidebarLabel} · ${sidebarKeys}` : sidebarLabel}
+					title={titleWithKeys(sidebarLabel, sidebarKeys, mac)}
 					aria-controls="namzu-sidebar"
 					data-sidebar-toggle
 					aria-expanded={sidebarExpanded}
+					data-peeking={sidebarPeeking ? '' : undefined}
+					// Pointed at, the sidebar itself answers: the words are for the keyboard alone then.
+					data-title-on-focus={sidebarPeeks ? '' : undefined}
 					onClick={onToggleSidebar}
 				>
 					<PanelLeftIcon aria-hidden="true" />
 					{sidebarMark && <span className="window-titlebar-waiting" aria-hidden="true" />}
 				</Button>
-				<Button
-					variant="ghost-muted"
-					size="icon-sm"
-					className="window-titlebar-button"
-					aria-label="Go back"
-					title={backKeys ? `Go back (${backKeys})` : 'Go back'}
-					disabled={!canGoBack}
-					onClick={onBack}
-				>
-					<ArrowLeftIcon aria-hidden="true" />
-				</Button>
-				<Button
-					variant="ghost-muted"
-					size="icon-sm"
-					className="window-titlebar-button"
-					aria-label="Go forward"
-					title={forwardKeys ? `Go forward (${forwardKeys})` : 'Go forward'}
-					disabled={!canGoForward}
-					onClick={onForward}
-				>
-					<ArrowRightIcon aria-hidden="true" />
-				</Button>
+				<div className="window-titlebar-history">
+					<Button
+						variant="ghost-muted"
+						size="icon-sm"
+						className="window-titlebar-button"
+						aria-label="Go back"
+						// Nowhere to go: no words either, so it does not react.
+						title={canGoBack ? titleWithKeys('Go back', backKeys, mac) : undefined}
+						disabled={!canGoBack}
+						onClick={onBack}
+					>
+						<ArrowLeftIcon aria-hidden="true" />
+					</Button>
+					<Button
+						variant="ghost-muted"
+						size="icon-sm"
+						className="window-titlebar-button"
+						aria-label="Go forward"
+						title={canGoForward ? titleWithKeys('Go forward', forwardKeys, mac) : undefined}
+						disabled={!canGoForward}
+						onClick={onForward}
+					>
+						<ArrowRightIcon aria-hidden="true" />
+					</Button>
+				</div>
 			</nav>
 		</header>
 	)

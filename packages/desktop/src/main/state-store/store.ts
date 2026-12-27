@@ -205,12 +205,13 @@ export class StateStore {
 	}
 
 	/** Drops every key that belongs to a conversation, when the conversation is removed. */
-	forgetConversation(conversationId: string): number {
+	forgetConversation(conversationId: string, options?: { archived?: boolean }): number {
 		if (!conversationId || this.readOnly) return 0
 		let dropped = 0
 		for (const key of Object.keys(this.entries)) {
 			const def = defineOf(key)
 			if (def?.scope !== 'conversation' || def.ownerOf?.(key) !== conversationId) continue
+			if (options?.archived && def.keptArchived) continue
 			delete this.entries[key]
 			dropped += 1
 			this.emit({ key, value: null })

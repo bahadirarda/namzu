@@ -25,6 +25,22 @@ export function readSavedFolders(conversationDir: string): readonly string[] {
 	}
 }
 
+/**
+ * Take one out of what is kept, so that a resume does not bring it back. False when the file that
+ * holds it could not be written.
+ */
+export function forgetSavedFolder(conversationDir: string, folder: string): boolean {
+	const kept = readSavedFolders(conversationDir)
+	const next = kept.filter((entry) => entry !== folder)
+	if (next.length === kept.length) return true
+	try {
+		writeJsonAtomic(join(conversationDir, FILE), { folders: next })
+		return true
+	} catch {
+		return false
+	}
+}
+
 /** Keep these with what is already kept. A file that cannot be written loses nothing else. */
 export function saveFolders(conversationDir: string, folders: readonly string[]): void {
 	const kept = readSavedFolders(conversationDir)

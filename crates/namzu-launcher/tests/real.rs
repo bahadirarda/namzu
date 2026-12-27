@@ -2,8 +2,18 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 const LAUNCHER: &str = env!("CARGO_BIN_EXE_namzu-launcher");
+
+/// The tests of this file run one at a time. A process that one test starts holds, until it has become
+/// the new program, every file the others have open for writing; a launcher being copied at that moment
+/// would then be refused with "Text file busy" when its own test starts it.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+fn alone() -> MutexGuard<'static, ()> {
+    ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// A fresh install folder named for the test, with the launcher copied into it.
 fn install(test: &str) -> (PathBuf, PathBuf) {
@@ -16,6 +26,7 @@ fn install(test: &str) -> (PathBuf, PathBuf) {
 
 #[test]
 fn selftest_prints_the_protocol_line() {
+    let _alone = alone();
     let out = Command::new(LAUNCHER)
         .arg("--launcher-selftest")
         .output()
@@ -29,6 +40,7 @@ fn selftest_prints_the_protocol_line() {
 
 #[test]
 fn an_unknown_launcher_option_is_refused_without_starting_anything() {
+    let _alone = alone();
     let out = Command::new(LAUNCHER)
         .arg("--launcher-nope")
         .output()
@@ -38,6 +50,7 @@ fn an_unknown_launcher_option_is_refused_without_starting_anything() {
 
 #[test]
 fn mark_good_ends_a_trial_in_the_file_next_to_the_launcher() {
+    let _alone = alone();
     let (dir, launcher) = install("mark-good");
     std::fs::write(
         dir.join("current.json"),
@@ -64,6 +77,7 @@ fn mark_good_ends_a_trial_in_the_file_next_to_the_launcher() {
 fn the_app_is_started_in_the_install_folder_with_the_callers_arguments() {
     use std::os::unix::fs::PermissionsExt;
 
+    let _alone = alone();
     let (dir, launcher) = install("start");
     let app_dir = dir.join("app-1.0.0");
     std::fs::create_dir_all(&app_dir).unwrap();

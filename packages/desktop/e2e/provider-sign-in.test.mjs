@@ -72,32 +72,40 @@ test("signs in from a fresh home, cancels and retries, then gets the first answe
 		await page.getByRole("button", { name: "Settings", exact: true }).click();
 		await page.getByRole("navigation", { name: "Settings sections" })
 			.getByRole("button", { name: "Models", exact: true }).click();
-		const row = page.locator(".models-row").filter({ hasText: /subscription/i });
+		const row = page.locator(".models-row").filter({ has: page.getByRole("heading", { name: "ChatGPT", exact: true }) });
 		await expect(row.getByText("Not connected", { exact: true })).toBeVisible();
+		const connect = row.getByRole("button", { name: "Connect ChatGPT", exact: true });
 		// Signing in starts in the browser and finishes by itself; the code is the other way, one button away.
 		const links = () => world.app.evaluate(() => globalThis.signInLinks);
 		const waiting = row.getByText("Approve the sign-in in your browser. Namzu continues by itself when the browser comes back.");
-		await row.getByRole("button", { name: /^Sign in to / }).click();
+		await connect.click();
 		await expect(waiting).toBeVisible();
+		// The sign-in under way is the row's one control.
+		await expect(connect).toHaveCount(0);
 		await expect(row.getByRole("button", { name: "Copy sign-in link" })).toBeEnabled();
 		await expect.poll(async () => (await links()).length).toBe(1);
 		await row.getByRole("button", { name: "Use a code instead" }).click();
 		await expect(row.getByText("Enter this code in your browser.")).toBeVisible();
 		await expect(row.getByText("TEST-1", { exact: true })).toBeVisible();
 		await expect(row.getByRole("button", { name: "Copy sign-in code" })).toBeEnabled();
-		await expect(row.getByText(/^Expires in \d+s$/)).toBeVisible();
+		await expect(row.getByRole("button", { name: "Copy sign-in address" })).toBeEnabled();
+		await expect(row.getByText(/^Expires in/)).toHaveCount(0);
 		await expect.poll(async () => (await links()).length).toBe(2);
 		await row.getByRole("button", { name: "Cancel sign-in", exact: true }).click();
-		await expect(row.getByText("Sign-in was cancelled.")).toBeVisible();
+		// Cancelled: the row is as it was, with its Connect button and the focus on it.
+		await expect(connect).toBeEnabled();
+		await expect(connect).toBeFocused();
 		await expect(row.getByText("TEST-1", { exact: true })).toHaveCount(0);
 		assert.equal(existsSync(join(world.home, "credentials.json")), false);
 
-		await row.getByRole("button", { name: /^Retry sign-in for / }).click();
+		await connect.click();
 		await expect(waiting).toBeVisible();
 		await row.getByRole("button", { name: "Use a code instead" }).click();
 		await expect(row.getByText("TEST-2", { exact: true })).toBeVisible();
 		auth.approve("2");
-		await expect(row.getByText("Connected via sign-in", { exact: true })).toBeVisible();
+		await expect(row.locator(".models-row-status")).toHaveText("Connected");
+		await expect(row.getByText("Signed in.", { exact: true })).toBeVisible();
+		await expect(row.getByRole("button", { name: "More options for ChatGPT", exact: true })).toBeFocused();
 		assert.ok(readFileSync(join(world.home, "credentials.json"), "utf8").includes(auth.token));
 		assert.ok(!(await page.content()).includes(auth.token));
 		await page.getByRole("button", { name: "Close settings" }).click();

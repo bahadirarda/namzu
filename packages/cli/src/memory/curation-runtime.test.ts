@@ -66,7 +66,7 @@ const candidate = (...requirements: string[]): SessionMemoryCandidate => ({
 
 const quietLog = { info: () => {} } as never
 
-function setup(options: { side?: boolean; turn?: boolean } = {}) {
+function setup(options: { side?: boolean; turn?: boolean; enabled?: () => boolean } = {}) {
 	vi.useFakeTimers()
 	const root = mkdtempSync(join(tmpdir(), 'namzu-curation-'))
 	roots.push(root)
@@ -114,6 +114,7 @@ function setup(options: { side?: boolean; turn?: boolean } = {}) {
 		clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
 		turn: () => turn,
 		hasSideModel: () => options.side !== false,
+		...(options.enabled ? { enabled: options.enabled } : {}),
 		onChange: (lines) => changes.push(lines),
 	})
 	return {
@@ -182,6 +183,18 @@ describe('curation runtime', () => {
 		runtime.turnSettled()
 		await vi.advanceTimersByTimeAsync(CURATION_IDLE_MS)
 		await eventually(() => expect(asked).toHaveLength(1))
+	})
+
+	it('leaves what waits in the inbox while memories may not be written, the close included', async () => {
+		let generating = false
+		const { inbox, runtime, asked } = setup({ enabled: () => generating })
+		await inbox.append(candidate('Always use pnpm'))
+		await expect(runtime.drain('start')).resolves.toBeUndefined()
+		expect(asked).toEqual([])
+		expect(await inbox.pending()).toHaveLength(1)
+		generating = true
+		await runtime.dispose()
+		expect(asked).toHaveLength(1)
 	})
 
 	it('a drain asked for by name while a turn runs is skipped, and the closing drain is not', async () => {

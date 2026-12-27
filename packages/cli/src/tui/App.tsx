@@ -82,16 +82,7 @@ import {
 	turnsReplacedByEdits,
 	wakeBudgetFromEnv,
 } from '@namzu/sdk'
-import {
-	Box,
-	type DOMElement,
-	Text,
-	measureElement,
-	useApp,
-	useInput,
-	useStdout,
-	useWindowSize,
-} from 'ink'
+import { Box, type DOMElement, Text, measureElement, useApp, useStdout, useWindowSize } from 'ink'
 import {
 	useCallback,
 	useEffect,
@@ -141,6 +132,7 @@ import {
 } from './background-eviction.js'
 import { isRowRunning } from './background-view.js'
 import { DetailedScreen } from './fullscreen/DetailedScreen.js'
+import { useInput } from './held-keys.js'
 import { CLEAR_SCREEN, createResizeSettler } from './resize-settle.js'
 import { type SetupWatch, openSetupConversation, watchSetup } from './setup-chat-watch.js'
 import { transcriptPlainText } from './transcript-screen.js'
@@ -176,7 +168,6 @@ import {
 } from '../plan/handover.js'
 import { readPlan } from '../plan/plan-file.js'
 
-import { localView } from '../commands/desktop-host-decision.js'
 import { resolveComposerTriggers, withWorkflowKeywordSwitch } from '../config/composer-triggers.js'
 import type { DecisionConfig, SkillOverride } from '../config/schema.js'
 import {
@@ -186,6 +177,7 @@ import {
 	toolOptionsFromConfig,
 	waitOptionsFromHost,
 } from '../config/session-options.js'
+import { planSettingChange, readSettingRow } from '../config/setting-cli.js'
 import { deleteUserConfigValue, setUserConfigValue } from '../config/user-config.js'
 import { messageTimeNote, previousSentAt } from '../context/message-time.js'
 import {
@@ -385,7 +377,11 @@ import {
 } from '../integrations/sessions/pending-shell.js'
 import { generatePromptSuggestion } from '../integrations/sessions/prompt-suggestion.js'
 import { generateRecap } from '../integrations/sessions/recap.js'
-import { readSavedFolders, saveFolders } from '../integrations/sessions/saved-folders.js'
+import {
+	forgetSavedFolder,
+	readSavedFolders,
+	saveFolders,
+} from '../integrations/sessions/saved-folders.js'
 import { savedPermissionMode } from '../integrations/sessions/saved-mode.js'
 import {
 	SideChat,
@@ -497,6 +493,13 @@ import {
 	renderTypedNoteResult,
 	renderWaitingClaims,
 } from '../memory/presentation.js'
+import {
+	dropUnusedFile,
+	ensureMemoryFile,
+	memoryHeadRows,
+	memoryRow,
+	memorySwitch,
+} from '../memory/screen-rows.js'
 import { appendMemoryWithStatus, readMemory } from '../memory/store.js'
 import { type RecentBlock, autoTallyLine } from '../permissions/auto-classifier.js'
 import {
@@ -512,6 +515,8 @@ import {
 import { unaskedUnderFullAccess } from '../permissions/full-access.js'
 import { createImageReadPolicy, readRefusal } from '../permissions/image-read.js'
 import { defaultStartMode } from '../permissions/launch.js'
+import { forgetFolder, rememberFolder } from '../permissions/local-folders.js'
+import { LOCAL_SETTINGS_FILE } from '../permissions/local-settings.js'
 import {
 	type ModeAvailability,
 	type PermissionMode,
@@ -522,7 +527,13 @@ import {
 	permissionModeLabel,
 } from '../permissions/mode.js'
 import { sandboxRunsShellUnasked } from '../permissions/sandbox-shell.js'
-import { type SessionAllow, allowsFor, gateTakes, sameAllow } from '../permissions/session-allow.js'
+import {
+	type SessionAllow,
+	allowsFor,
+	gateTakes,
+	permissionsForAllows,
+	sameAllow,
+} from '../permissions/session-allow.js'
 import { TERMINAL_CONNECTION_WAIT } from '../provider-retry.js'
 import { resolveProgressNudge } from '../reminders/progress-nudge.js'
 import { type RoundGateFacts, admissionBlocked } from '../rounds/gates.js'
@@ -626,6 +637,7 @@ import {
 	suggestionWindowSize,
 } from './Composer.js'
 import { ComposerFrame } from './ComposerFrame.js'
+import { ConfigScreen } from './ConfigScreen.js'
 import { CopyPicker } from './CopyPicker.js'
 import { EffortSlider, effortSliderLayout } from './EffortSlider.js'
 import { EntryReview } from './EntryReview.js'
@@ -770,6 +782,14 @@ import {
 	runIsForeground,
 } from './computer-use-decision-offer.js'
 import { browserWindowQuestionApp, screenQuestionApp } from './computer-use-screen-approval.js'
+import {
+	CONFIG_START,
+	type ConfigHost,
+	type ConfigRow,
+	type ConfigScreenState,
+	configKey,
+	configRows,
+} from './config-flow.js'
 import { approvalIsDeliberate, consentPress } from './consent-timing.js'
 import { formatTokens, windowGuessLine } from './context-grid.js'
 import { CONTEXT_NOTICE_KEY, contextMeter, contextNotice } from './context-meter.js'
@@ -784,6 +804,7 @@ import { useConversationMoves } from './conversation-moves.js'
 import {
 	type CopyResponseTarget,
 	assistantAnswersNewestFirst,
+	copyPickerRows,
 	copyTargetsForResponse,
 } from './copy-targets.js'
 import {
@@ -846,10 +867,19 @@ import {
 	speedViewFor,
 } from './fast-mode.js'
 import type { FolderSwitch, SessionPick } from './folder-switch.js'
+import { openFolders } from './folders-panel.js'
 import { FullscreenTranscript } from './fullscreen/FullscreenTranscript.js'
 import type { FullscreenControl } from './fullscreen/FullscreenTranscript.js'
 import type { PointerReport, WheelDirection } from './fullscreen/mouse-wheel.js'
-import { type HooksHost, type HooksListState, changeHook, openHooksList } from './hooks-flow.js'
+import {
+	type HooksHost,
+	type HooksListState,
+	answerWaiting,
+	changeHook,
+	hookReviewKey,
+	openHooksList,
+	waitingEntry,
+} from './hooks-flow.js'
 import {
 	HYPERMODE,
 	HYPERMODE_ROW_LABEL,
@@ -873,6 +903,7 @@ import {
 import { type KeyEvent, isAction, isChordAction, isChordLead, setKeyOverrides } from './keymap.js'
 import { choosesModel, launchMessageOf, launchPreferences } from './launch-settings.js'
 import { activateLink, createLinkFinder, realFileWorld, realLinkHost } from './links.js'
+import { appliesAtOnce, liveContext } from './live-settings.js'
 import {
 	LIVE_WINDOW_SAFETY_ROWS,
 	checklistInView,
@@ -919,7 +950,7 @@ import {
 	createMonitorEventTracker,
 	monitorRunningNote,
 } from './monitor-event-rows.js'
-import { reducedMotion, useReducedMotion } from './motion.js'
+import { chooseReducedMotion, useReducedMotion } from './motion.js'
 import { nextTask, nextTaskLine } from './next-task.js'
 import { noticeDisplay } from './notice-display.js'
 import { isRepeatedNotice } from './notices.js'
@@ -930,6 +961,7 @@ import {
 	overviewThreadLines,
 	parseOverviewCommand,
 } from './overview-command.js'
+import type { Panel, PanelHost } from './panel.js'
 import {
 	LIMIT_CONTINUE_CAP,
 	LIMIT_FLOOR_MS,
@@ -1019,6 +1051,7 @@ import {
 	rewindKey,
 } from './rewind.js'
 import { type RuleDraft, editRuleDraft } from './rule-field.js'
+import { openRules } from './rules-panel.js'
 import { schedulerLine } from './schedule/host-commands.js'
 import { type ScheduleIntegration, createScheduleIntegration } from './schedule/integration.js'
 import { type ScheduledResumeParams, scheduledMode } from './schedule/resume.js'
@@ -1043,6 +1076,15 @@ import {
 	sourceDeliveryLine,
 	sourceDeliveryReadError,
 } from './schedule/source-deliveries.js'
+import {
+	EFFORT_LIST_HINTS,
+	SESSION_KEY,
+	effortPickedLine,
+	modelPickedLine,
+	saveDefaultEffort,
+	settingsReadOptions,
+	withSavedEffort,
+} from './scope-choice.js'
 import { SelfMendingPauseRow } from './self-mending-pause-row.js'
 import { SHELL_LIVE_LINES, type ShellOutput } from './shell-cell.js'
 import { createShellExpansionSlot } from './shell-expansion-slot.js'
@@ -1077,6 +1119,7 @@ import {
 	startupHandOff,
 	startupHint,
 } from './startup-input.js'
+import { statusAccount } from './status-account.js'
 import {
 	CLOSING_GLYPH,
 	CONTINUATION_GLYPH,
@@ -1185,6 +1228,7 @@ import { SideChatPanel } from './SideChatPanel.js'
 import { UpdateNoticeRow, noticeHoldsFooter } from './UpdateNoticeRow.js'
 import { wroteBy, wroteLineText, wroteOf } from './agent-tokens.js'
 import { agentViewCommandClass } from './agent-view-commands.js'
+import { AsideQuestionPanel, useAsideQuestions } from './aside-questions.js'
 import { type AttachmentRow, attachmentDirOf, attachmentRows } from './attachment-rows.js'
 import { AwayRecap } from './away-recap.js'
 import { browserSiteNotes, describeBrowserHandoff, runBrowserSlash } from './browser-notices.js'
@@ -1206,6 +1250,7 @@ import {
 } from './footer-items.js'
 import { GENERATE_IMAGE_TOOL } from './generated-image-rows.js'
 import { mergeGroupRows } from './group-rows.js'
+import { CONTINUE_BY_HAND, waitsOutLimits, withoutLimitWait } from './limit-wait.js'
 import { runMcpControl, toolServerStatus } from './mcp-control.js'
 import { type MentionSources, NO_MENTION_SOURCES, loadMentionSources } from './mention-sources.js'
 import {
@@ -1218,6 +1263,7 @@ import {
 	loadMentionedMedia,
 } from './mentions.js'
 import { describeModelRefusal, refusalDetail } from './model-refusal.js'
+import { turnedOff, useNotificationTest } from './notification-test.js'
 import { openInBrowser } from './open-browser.js'
 import {
 	claimMismatchLine,
@@ -1265,6 +1311,13 @@ import {
 	workflowClosingRow,
 } from './restored-rows.js'
 import { reviewRequest } from './review-request.js'
+import {
+	createPendingPaste,
+	rightClickPasteState,
+	usePasteTerminal,
+	useRightClickPaste,
+} from './right-click-paste.js'
+import { SecretPrompt, useSecretPrompt } from './secret-prompt.js'
 import { moveSelection } from './selection-window.js'
 import { colourLine, plainOf } from './sgr-colour.js'
 import {
@@ -1310,7 +1363,7 @@ import {
 	voidReply,
 } from './stream-flow.js'
 import { scriptText, terminalDisplayText } from './terminal-display.js'
-import { terminalFocus, useTerminalFocused } from './terminal-focus.js'
+import { heldWhileLooking, terminalFocus, useTerminalFocused } from './terminal-focus.js'
 import { terminalSupportsHyperlinks } from './terminal-hyperlinks.js'
 import { terminalProgressEnabled, terminalProgressSequence } from './terminal-progress.js'
 import {
@@ -1435,6 +1488,8 @@ export interface AppProps {
 		readonly subscribeWheel: (listener: (direction: WheelDirection) => void) => () => void
 		/** Left-button reports, present when the terminal was asked for drags (selecting text). */
 		readonly subscribePointer?: (listener: (report: PointerReport) => void) => () => void
+		/** Right-button presses, present while pointer reports are on. */
+		readonly subscribeSecondary?: (listener: () => void) => () => void
 		/** What answers a click or hover outside the transcript window; present with `subscribePointer`. */
 		readonly regions?: PointerRegions
 		/** Whether a selection is copied the moment the button is released; true when absent. */
@@ -1593,6 +1648,7 @@ type TextPromptState = {
 		| 'decision-step'
 		| 'schedule-edit'
 		| 'preset'
+		| 'panel-value'
 	/** Which slot a preset being written belongs to, and the label it keeps. */
 	readonly preset?: { readonly slot?: PresetSlot; readonly label?: string }
 	/** The job, field and timing a value typed for `/schedule` belongs to. */
@@ -1700,6 +1756,15 @@ type ChoicePickerState = {
 			readonly setup: FooterSetupState
 	  }
 	| {
+			/** `/config`: the settings screen (`config-flow.ts`), with its own keys. */
+			readonly kind: 'config-screen'
+			readonly title: string
+			readonly notice?: string
+			readonly values: readonly never[]
+			readonly options: readonly ChoicePickerOption[]
+			readonly screen: ConfigScreenState
+	  }
+	| {
 			/** `/hooks`: the list of hooks, with its own keys. */
 			readonly kind: 'hooks-list'
 			readonly title: string
@@ -1707,6 +1772,26 @@ type ChoicePickerState = {
 			readonly values: readonly never[]
 			readonly options: readonly ChoicePickerOption[]
 			readonly list: HooksListState
+	  }
+	| {
+			/** `t` in `/hooks`: the folder-entry review of one hook that waits for a yes. */
+			readonly kind: 'hook-review'
+			readonly title: string
+			readonly notice?: string
+			readonly values: readonly never[]
+			readonly options: readonly ChoicePickerOption[]
+			readonly list: HooksListState
+			readonly entry: JudgedProjectEntry
+			readonly shownAt: { current: number | null }
+	  }
+	| {
+			/** A list a flow in its own file owns (`panel.ts`); the flow reads what was chosen. */
+			readonly kind: 'panel'
+			readonly title: string
+			readonly notice?: string
+			readonly values: readonly string[]
+			readonly options: readonly ChoicePickerOption[]
+			readonly panel: Panel
 	  }
 	| {
 			/** `/warnings`: one warning at a time, with its own keys. */
@@ -1816,6 +1901,8 @@ type ChoicePickerState = {
 			readonly hypermodeTabbed?: boolean
 			/** Workflows are off in Settings, so the hypermode row cannot be turned on. */
 			readonly workflowsOff?: boolean
+			/** Enter saves the level as the default and `s` keeps it to this conversation. */
+			readonly saves?: boolean
 	  }
 	| {
 			/**
@@ -2517,6 +2604,12 @@ function writeControlSequence(sequence: string): void {
 	}
 }
 
+/** The model a set of preferences starts, whichever account runs it. */
+function modelOf(preferences: Preferences): string {
+	const { id, model } = primaryProvider(preferences)
+	return `${id}/${model ?? ''}`
+}
+
 export function App(props: AppProps) {
 	const epoch = useThemeSubscription()
 	return (
@@ -2606,6 +2699,20 @@ function AppBody({
 	const fullscreenControl = useRef<FullscreenControl | null>(null)
 	// The search line owns the keyboard while it is open: the composer stands aside.
 	const [fullscreenSearching, setFullscreenSearching] = useState(false)
+	const pasteTerminal = usePasteTerminal({
+		setting: ctx.tui?.rightClickPaste,
+		fullscreen: fullscreenOn,
+		reports: fullscreen?.subscribeSecondary !== undefined,
+	})
+	/** The message box's paste, set while it can take one. */
+	const clipboardPasteRef = useRef<(() => void) | null>(null)
+	const [rightPaste] = useState(createPendingPaste)
+	useRightClickPaste({
+		subscribe: fullscreen?.subscribeSecondary,
+		on: rightClickPasteState(ctx.tui?.rightClickPaste, pasteTerminal).on,
+		selected: () => fullscreenControl.current?.selected() === true,
+		target: clipboardPasteRef,
+	})
 	const copyFullscreenSelection = useCallback(
 		async (text: string, markdown?: string) => {
 			const outcome = await clipboard.copy(
@@ -2981,6 +3088,8 @@ function AppBody({
 	const keybindingDraftRef = useRef<Omit<ComposerDraft, 'token'> | null>(null)
 	/** The draft waiting for the chooser that took the screen to close. */
 	const chooserDraftRef = useRef<Omit<ComposerDraft, 'token'> | null>(null)
+	// How the next pick from the effort list is kept: `s` holds it to this conversation.
+	const effortScopeRef = useRef<'default' | 'conversation'>('default')
 	const setReasoningEffort = useCallback((next: ReasoningEffort | undefined) => {
 		reasoningEffortRef.current = next
 		setReasoningEffortState(next)
@@ -3865,8 +3974,16 @@ function AppBody({
 	const launchAwaitsChoiceRef = useRef(initialCtx.openResumePicker !== undefined)
 	const queuedBehindCommandRef = useRef<ReturnType<typeof roundQueue.items> | null>(null)
 	const retireAtTurnEndRef = useRef<ChoicePickerState | null>(null)
+	/** A text question was asked from a screen that closes with the running reply. */
+	const askedBesideReplyRef = useRef(false)
 	const setChoicePicker = useCallback((next: ChoicePickerState | null) => {
-		if (next !== null && slashWhileReplyRef.current) retireAtTurnEndRef.current = next
+		// A screen opened while a reply ran goes when the reply ends, however often it was redrawn.
+		const redraws =
+			choicePickerRef.current !== null && retireAtTurnEndRef.current === choicePickerRef.current
+		const answered = askedBesideReplyRef.current
+		if (next !== null) askedBesideReplyRef.current = false
+		if (next !== null && (slashWhileReplyRef.current || redraws || answered))
+			retireAtTurnEndRef.current = next
 		choicePickerRef.current = next
 		choiceQueryRef.current = ''
 		setChoiceQuery('')
@@ -3891,6 +4008,34 @@ function AppBody({
 	}, [])
 	/** What the `/presets` screens ask of the app; assigned where a message can be sent. */
 	const presetHostRef = useRef<PresetHost | null>(null)
+	const panelHostRef = useRef<PanelHost | null>(null)
+	const configHostRef = useRef<ConfigHost | null>(null)
+	const configRowsRef = useRef<readonly ConfigRow[]>([])
+	/** The list the settings screen was opened from, which its Esc goes back to. */
+	const configParentRef = useRef<ChoicePickerState | undefined>(undefined)
+	/** What picks held to this conversation replaced; a new conversation puts it back. */
+	const conversationPickRef = useRef<{
+		model?: { readonly prefs: Preferences; readonly auto: boolean }
+		effort?: { readonly was: ReasoningEffort | undefined }
+	}>({})
+	/** The default level was asked for by name, so the saved one is not sent in its place. */
+	const effortDefaultHeldRef = useRef(false)
+	/** What the two memory switches were when each conversation started, across sessions rebuilt. */
+	const memorySwitchesRef = useRef(new Map<string, { recall: boolean; generate: boolean }>())
+	/** The settings screen to come back to once what one of its rows opened is closed. */
+	const configReturnRef = useRef<{ readonly screen: ConfigScreenState; seen: boolean } | null>(null)
+	/** What the first rows of `/memory` ask of the app: flip a switch, open a file. */
+	const memoryHostRef = useRef<{
+		readonly toggle: (
+			key: string,
+			owner: AgentSession,
+			items: readonly ManagedMemory[],
+			row: number,
+		) => void
+		readonly edit: (path: string) => void
+	} | null>(null)
+	/** The question a panel's text prompt is asking. */
+	const panelQuestionRef = useRef<Parameters<PanelHost['ask']>[0] | null>(null)
 	const keymapHostRef = useRef<KeymapHost | null>(null)
 	const hooksHostRef = useRef<HooksHost | null>(null)
 	/** `/statusline <words>` was asked: the setting is read again when a reply ends. */
@@ -5208,6 +5353,8 @@ function AppBody({
 	} | null>(null)
 	const questionDialogRef = useRef<typeof questionDialog>(null)
 	const questionDialogTokenRef = useRef(0)
+	const aside = useAsideQuestions(scopeRef.current?.sessionId)
+	const secret = useSecretPrompt()
 	const setQuestionDialog = useCallback(
 		(next: typeof questionDialog) => {
 			if (next) setJobSurface(null)
@@ -7308,6 +7455,8 @@ function AppBody({
 	const terminalFoldersRef = useRef(new Set<string>())
 	/** What restoring added to the live session: it leaves with the conversation it came with. */
 	const restoredFoldersRef = useRef(new Set<string>())
+	/** Taken away in this conversation: a session built again for it does not bring them back. */
+	const removedFoldersRef = useRef(new Set<string>())
 	/** What the conversation being left brought back leaves with it: its mode and its folders. */
 	const leaveRestoredPermissions = (): void => {
 		const restored = restoredModeRef.current
@@ -7317,6 +7466,12 @@ function AppBody({
 		}
 		for (const folder of restoredFoldersRef.current) session?.directories?.remove?.(folder)
 		restoredFoldersRef.current.clear()
+		// One the person's settings or `--add-dir` still name comes back with the next conversation.
+		for (const folder of removedFoldersRef.current) {
+			if (ctxRef.current.additionalDirectories?.includes(folder))
+				void session?.directories?.add(folder, { approve: async () => true }).catch(() => undefined)
+		}
+		removedFoldersRef.current.clear()
 	}
 	const leaveRestoredPermissionsRef = useRef(leaveRestoredPermissions)
 	leaveRestoredPermissionsRef.current = leaveRestoredPermissions
@@ -7511,12 +7666,30 @@ function AppBody({
 	 * to keep the level, `null` is the provider default. A level shortcut has no
 	 * typed command, so it writes the row alone.
 	 */
+	/** The settings of the profile the launch named, for the screen that says what overrules. */
+	const settingsProfile = useCallback(() => {
+		const profile = ctxRef.current.configDebug?.selectedProfile?.name
+		if (!profile) return undefined
+		try {
+			return loadConfigWithProvenance({
+				...initialCtx.configOptions,
+				cwd: ctxRef.current.cwd,
+				profile,
+			})
+		} catch {
+			// A settings file that does not read is reported by whatever reads it next.
+			return undefined
+		}
+	}, [initialCtx])
+
 	const applyEffortChoice = useCallback(
 		(choice: {
 			readonly command?: string
 			readonly effort?: ReasoningEffort | null
 			readonly hypermode?: boolean
 			readonly selectedSession?: AgentSession
+			/** A pick from a list: saved as the default, or held to this conversation. */
+			readonly scope?: 'default' | 'conversation'
 		}): void => {
 			const { command, selectedSession } = choice
 			const say = (text: string): void => {
@@ -7569,15 +7742,33 @@ function AppBody({
 			let text = ''
 			if (changesLevel) {
 				const effort = choice.effort ?? undefined
+				const before = reasoningEffortRef.current
 				// A person's own choice ends the wait for a launch or saved level.
 				heldEffortRef.current = null
 				launchEffortPendingRef.current = undefined
 				savedEffortPendingRef.current = undefined
 				setReasoningEffort(effort)
+				effortDefaultHeldRef.current = effort === undefined
 				effortNow = effort
 				text = effort
 					? `Set effort level to ${effort} (this conversation): ${reasoningEffortDescription(effort)}`
 					: `Effort level set to default (this conversation): ${reasoningEffortDescription(undefined)}`
+				if (choice.scope !== undefined) {
+					const kept =
+						choice.scope === 'default'
+							? saveDefaultEffort(effort, settingsReadOptions(ctx.cwd, settingsProfile()))
+							: ('conversation' as const)
+					// A level that did not become the default is this conversation's, as with `s`.
+					if (kept === 'conversation' || !kept.saved || kept.note !== undefined)
+						conversationPickRef.current.effort ??= { was: before }
+					else conversationPickRef.current.effort = undefined
+					if (kept !== 'conversation' && kept.saved) {
+						const next = withSavedEffort(ctxRef.current, kept.effective)
+						ctxRef.current = next
+						setCtx(next)
+					}
+					text = effortPickedLine(effort, reasoningEffortDescription(effort), kept)
+				}
 				if (wantHypermode !== undefined) text += hypermodeTail(wantHypermode)
 			}
 			if (wantHypermode !== undefined) {
@@ -7601,6 +7792,7 @@ function AppBody({
 			session,
 			setHypermode,
 			setReasoningEffort,
+			settingsProfile,
 			state,
 		],
 	)
@@ -8430,6 +8622,10 @@ function AppBody({
 			const value = picker.values[index]
 			if (index < 0 || index >= picker.values.length) return
 			if (picker.options[index]?.disabledReason) return
+			if (picker.kind === 'panel') {
+				picker.panel.choose(value as string)
+				return
+			}
 			if (
 				picker.kind === 'keymap' ||
 				picker.kind === 'keymap-action' ||
@@ -8461,6 +8657,16 @@ function AppBody({
 						items,
 					)
 				if (picker.step === 'list') {
+					const row = memoryRow(value as string)
+					if (row?.kind === 'switch') {
+						memoryHostRef.current?.toggle(row.key, picker.owner, picker.items, index)
+						return
+					}
+					if (row?.kind === 'file') {
+						setChoicePicker(null)
+						memoryHostRef.current?.edit(row.path)
+						return
+					}
 					setSelectedChoice(0)
 					if (value === DELETE_ALL) {
 						setChoicePicker({
@@ -8826,13 +9032,18 @@ function AppBody({
 					return
 				}
 				void import('../config/setting-cli.js').then(({ planSettingChange }) => {
-					const plan = planSettingChange(picker.change.key, picker.change.text)
+					const plan = planSettingChange(
+						picker.change.key,
+						picker.change.text,
+						settingsReadOptions(ctx.cwd, settingsProfile()),
+					)
 					if (!plan.ok) {
 						pushMessage('system', plan.error)
 						return
 					}
 					try {
-						pushCommandResult('/config', plan.applyForScreen())
+						pushCommandResult('/config', plan.applyForScreen(appliesAtOnce(picker.change.key)))
+						applySettingLive(picker.change.key)
 					} catch (error) {
 						pushMessage('system', (error as Error).message)
 					}
@@ -8930,7 +9141,9 @@ function AppBody({
 			// The skills screen has its own keys and never reaches here.
 			if (
 				picker.kind === 'footer-setup' ||
+				picker.kind === 'config-screen' ||
 				picker.kind === 'hooks-list' ||
+				picker.kind === 'hook-review' ||
 				picker.kind === 'keymap-capture' ||
 				picker.kind === 'warnings' ||
 				picker.kind === 'presets' ||
@@ -8939,6 +9152,9 @@ function AppBody({
 				picker.kind === 'schedule-screen'
 			)
 				return
+			// Read once: a pick that ends here, the hypermode row included, leaves Enter as the next.
+			const scope = effortScopeRef.current
+			effortScopeRef.current = 'default'
 			if (picker.kind === 'reasoning-effort' && value === HYPERMODE_VALUE) {
 				// Choosing the row means on, and choosing it again keeps it on. When Tab
 				// flipped the row first, Enter applies what the row now shows.
@@ -8956,6 +9172,7 @@ function AppBody({
 			applyEffortChoice({
 				command: '/effort',
 				effort: (value as ReasoningEffort | undefined) ?? null,
+				...(picker.kind === 'reasoning-effort' && picker.saves ? { scope } : {}),
 				...(pending !== hypermodeRef.current ? { hypermode: pending } : {}),
 				...(picker.kind === 'reasoning-effort' && picker.selectedSession
 					? { selectedSession: picker.selectedSession }
@@ -8981,32 +9198,6 @@ function AppBody({
 			state,
 			permission,
 		],
-	)
-
-	const sendCopyRequest = useCallback(
-		(index: number) => {
-			const picker = copyPickerRef.current
-			const target = picker?.targets[index]
-			if (!picker || !target) return
-			// Release the overlay synchronously before its transcript notice lands.
-			// The queue pump still observes React state and can proceed only after
-			// this event has finished publishing the result.
-			setCopyPicker(null)
-			const origin =
-				picker.provenance === 'persisted'
-					? 'the latest saved reply'
-					: 'the latest normally completed answer'
-			const selection = target.kind === 'whole' ? origin : `${target.label} from ${origin}`
-			// The whole reply also goes as HTML, for documents; a block or a quote is its text.
-			const rich = target.kind === 'whole' ? { html: markdownHtml(target.text) } : undefined
-			void clipboard.copy(target.text, undefined, rich).then((outcome) => {
-				if (!outcome) return
-				const { text, ok } = describeCopy(outcome, bypassKey(process.env), selection)
-				if (ok) pushMessage('system', text)
-				else pushSystem('error', text)
-			})
-		},
-		[clipboard, pushMessage, setCopyPicker, pushSystem],
 	)
 
 	// The decision points the operator turned on; every point is off unless `decision.points`
@@ -9068,19 +9259,22 @@ function AppBody({
 					)
 					.then((p) => playMoment(notification, turnMs, { ...sound, verdict: verdictOf(p) }))
 			} else playMoment(notification, turnMs, sound)
-			if (!terminalNotificationEnabled(ctx.tui?.notifications, notification)) return
+			// Read now: a change made while a reply runs holds for its own notice.
+			const tui = ctxRef.current.tui
+			if (!terminalNotificationEnabled(tui?.notifications, notification)) return
+			if (heldWhileLooking(tui?.notifyWhen)) return
 			const conversation =
 				conversationNamesRef.current.named ?? conversationNamesRef.current.generated
 			const result = writeTerminalNotification(
 				conversation ? { ...notification, conversation } : notification,
-				ctx.tui?.notificationMethod ?? 'osc9',
+				tui?.notificationMethod ?? 'auto',
 				{ isTTY: stdout.isTTY, write: writeStdout },
 			)
 			// Unset is the default, not a request: a stream that cannot show a notice is no news.
 			if (
 				result.kind === 'request-sent' ||
 				notificationFailureShownRef.current ||
-				ctx.tui?.notifications === undefined
+				tui?.notifications === undefined
 			)
 				return
 
@@ -9098,10 +9292,14 @@ function AppBody({
 	// The model's own notification (`push_notification`): sent only when the setting names
 	// `agent-message`, and not while the person is at the keyboard, where the reply reaches them.
 	agentNotifyRef.current = (message) => {
-		if (!agentNotificationEnabled(ctx.tui?.notifications)) return { status: 'disabled' }
-		if (Date.now() - lastKeyAtRef.current < AGENT_NOTIFICATION_PRESENCE_MS)
+		const tui = ctxRef.current.tui
+		if (!agentNotificationEnabled(tui?.notifications)) return { status: 'disabled' }
+		if (
+			Date.now() - lastKeyAtRef.current < AGENT_NOTIFICATION_PRESENCE_MS ||
+			heldWhileLooking(tui?.notifyWhen)
+		)
 			return { status: 'user-present' }
-		const result = writeAgentTerminalNotification(message, ctx.tui?.notificationMethod ?? 'osc9', {
+		const result = writeAgentTerminalNotification(message, tui?.notificationMethod ?? 'auto', {
 			isTTY: stdout.isTTY,
 			write: writeStdout,
 		})
@@ -9523,6 +9721,8 @@ function AppBody({
 				readonly auto?: boolean
 				/** The same provider and model are rebuilt, so the chosen effort stays. */
 				readonly keepEffort?: boolean
+				/** The pick was held to this conversation, and the line after says so. */
+				readonly sessionOnly?: boolean
 			} = {},
 		) => {
 			const { signal, persistSelection = false, announce = false } = options
@@ -9815,6 +10015,13 @@ function AppBody({
 							...(activeCtx.agentSettings === false
 								? {}
 								: { settingsTools: { cwd: activeCtx.cwd } }),
+							// Read when a conversation first needs them, so a change on a screen reaches it.
+							readMemory: () => ctxRef.current.sessionOptions?.memory ?? ctxRef.current.memory,
+							readSavedEffort: () =>
+								effortDefaultHeldRef.current
+									? undefined
+									: ctxRef.current.sessionOptions?.savedEffort,
+							memorySwitches: memorySwitchesRef.current,
 							// The composer is ready at once; each server's tools join as it connects.
 							toolServers: 'background',
 							// Skill overrides change in an open conversation, so the live value wins.
@@ -9834,6 +10041,7 @@ function AppBody({
 											of: () =>
 												overviewRef.current ? overviewProjectOf(activeCtx.cwd) : undefined,
 											mountEverywhere: true,
+											threads: { autoContinue: () => waitsOutLimits(ctxRef.current.tui) },
 										},
 									}
 								: {}),
@@ -9872,6 +10080,7 @@ function AppBody({
 					return
 				}
 			}
+			for (const folder of removedFoldersRef.current) s.directories?.remove?.(folder)
 			let commands: ReturnType<typeof discoverUserCommands>
 			try {
 				options.beforePublish?.()
@@ -9911,6 +10120,16 @@ function AppBody({
 				throw error
 			}
 			const previousPalDefinition = palDefinitionRef.current
+			// What `s` replaces comes back in the next conversation; any other change stands.
+			const picked = conversationPickRef.current
+			if (options.sessionOnly && savedPrefsRef.current && !definition) {
+				picked.model ??= { prefs: savedPrefsRef.current, auto: autoActiveRef.current }
+				picked.effort ??= { was: reasoningEffortRef.current }
+			} else if (
+				persistSelection ||
+				(savedPrefsRef.current && modelOf(savedPrefsRef.current) !== modelOf(prefs))
+			)
+				picked.model = undefined
 			autoActiveRef.current = autoOn
 			setAutoActive(autoOn)
 			savedPrefsRef.current = prefs
@@ -9986,7 +10205,10 @@ function AppBody({
 			// above, so they leave the current session selection untouched. Hypermode
 			// does not depend on effort, so it survives the switch as it is, and the
 			// new model starts at its own default effort.
-			if (signal !== undefined && !options.keepEffort) setReasoningEffort(undefined)
+			if (signal !== undefined && !options.keepEffort) {
+				setReasoningEffort(undefined)
+				effortDefaultHeldRef.current = false
+			}
 			// Re-hydration (a provider switch via /model) builds a second session;
 			// without this the first one's tool-server child processes stay alive
 			// for the rest of the TUI's life.
@@ -10061,6 +10283,7 @@ function AppBody({
 							true,
 							hypermodeRef.current,
 							hypermodeRefusal(ctxRef.current) !== undefined,
+							persistSelection && !definition,
 						) ?? null,
 					)
 				}
@@ -10130,7 +10353,12 @@ function AppBody({
 					pushCommandResult(
 						'/model',
 						s.modelSummary
-							? `Set model to ${s.modelSummary} for this conversation`
+							? modelPickedLine(
+									s.modelSummary,
+									persistSelection && !definition,
+									options.sessionOnly === true,
+									ctxRef.current.autoDefault === true,
+								)
 							: `Connected to ${s.providerSummary}`,
 					)
 				}
@@ -10941,6 +11169,144 @@ function AppBody({
 	const entriesAskedRef = useRef(new Set<string>())
 	/** Set once an answer changed what the folder may run, so its files are read again. */
 	const entriesAnsweredRef = useRef(false)
+
+	/** Takes a setting just saved into the running terminal, as far as the runtime allows. */
+	/** The line under the settings screen's title, for a test notification. */
+	const [configNotice, setConfigNotice] = useState<string>()
+	const notificationTest = useNotificationTest({
+		method: () => ctxRef.current.tui?.notificationMethod ?? 'auto',
+		output: () => ({ isTTY: stdout.isTTY, write: writeStdout }),
+		focused: () => terminalFocus.state() === 'focused',
+		report: (line) => {
+			if (choicePickerRef.current?.kind === 'config-screen') setConfigNotice(line)
+			else pushMessage('system', line)
+		},
+	})
+
+	const applySettingLive = useCallback(
+		(key: string) => {
+			try {
+				// What this session holds over the files follows the value now in force.
+				const resolvedProfile = settingsProfile()
+				const row = readSettingRow(key, {
+					cwd: trustedCwdRef.current,
+					...(resolvedProfile ? { resolvedProfile } : {}),
+				})
+				const value = row.effective ?? row.value ?? row.default
+				// Turning notifications off takes back the test that is waiting.
+				if (key === 'tui.notifications' && turnedOff(value) && notificationTest.pending()) {
+					notificationTest.cancel()
+					setConfigNotice(undefined)
+				}
+				// Turning off the wait for limits takes the timer off the reply that has one.
+				if (key === 'tui.continueAtUsageLimit' && value === false) {
+					const park = handoffParkRef.current
+					const held = park ? withoutLimitWait(park) : null
+					if (held) {
+						setHandoffPark(held)
+						if (park?.autoResume) pushMessage('system', 'Automatic continue cancelled.')
+					}
+				}
+				if (key === 'tui.reducedMotion') chooseReducedMotion(value === true)
+				if (key === 'tui.spinnerTips') setSpinnerTipsOverride(value !== false)
+				if (key === 'tui.showTurnDuration') setTurnDurationOverride(value !== false)
+				if (key === 'tui.editorMode') setEditorMode(value === 'vim' ? 'vim' : 'normal')
+				if (key === 'tui.recap') setRecapOverride(value !== false)
+				if (key === 'composerTriggers.enabled') setComposerTriggersOverride(value !== false)
+				const fresh = refreshTrustedProjectContext(initialCtx, trustedCwdRef.current)
+				// A context with no way to be read again keeps what it was built with.
+				if (fresh === initialCtx) return
+				const next = liveContext(ctxRef.current, fresh, key)
+				ctxRef.current = next
+				setCtx(next)
+			} catch {
+				// The files do not load now; the reload that needs them says why.
+			}
+		},
+		[initialCtx, notificationTest, pushMessage, setHandoffPark, settingsProfile],
+	)
+
+	/** Put one part of a reply, or all of it, on the clipboard and say so. */
+	const copyFromReply = useCallback(
+		(target: CopyResponseTarget, provenance: CopyPickerState['provenance']) => {
+			const origin =
+				provenance === 'persisted'
+					? 'the latest saved reply'
+					: 'the latest normally completed answer'
+			const whole = target.kind === 'whole' || target.kind === 'always'
+			const selection = whole ? origin : `${target.label} from ${origin}`
+			// The whole reply also goes as HTML, for documents; a block or a quote is its text.
+			const rich = whole ? { html: markdownHtml(target.text) } : undefined
+			void clipboard.copy(target.text, undefined, rich).then((outcome) => {
+				if (!outcome) return
+				const { text, ok } = describeCopy(outcome, bypassKey(process.env), selection)
+				if (ok) pushMessage('system', text)
+				else pushSystem('error', text)
+			})
+		},
+		[clipboard, pushMessage, pushSystem],
+	)
+
+	const sendCopyRequest = useCallback(
+		(index: number) => {
+			const picker = copyPickerRef.current
+			const target = picker?.targets[index]
+			if (!picker || !target) return
+			// Release the overlay synchronously before its transcript notice lands.
+			// The queue pump still observes React state and can proceed only after
+			// this event has finished publishing the result.
+			setCopyPicker(null)
+			if (target.kind === 'always') {
+				const plan = planSettingChange(
+					'tui.copyFullResponse',
+					'on',
+					settingsReadOptions(ctx.cwd, settingsProfile()),
+				)
+				try {
+					if (!plan.ok) pushMessage('system', plan.error)
+					else {
+						pushCommandResult('/copy', plan.applyForScreen(appliesAtOnce('tui.copyFullResponse')))
+						applySettingLive('tui.copyFullResponse')
+					}
+				} catch (error) {
+					pushMessage('system', (error as Error).message)
+				}
+			}
+			copyFromReply(target, picker.provenance)
+		},
+		[
+			applySettingLive,
+			copyFromReply,
+			ctx.cwd,
+			pushCommandResult,
+			pushMessage,
+			setCopyPicker,
+			settingsProfile,
+		],
+	)
+
+	/** `/permissions dirs` takes a folder away: from the session, what is saved, and the project. */
+	const removeAddedFolder = (folder: string): string => {
+		session?.directories?.remove?.(folder)
+		removedFoldersRef.current.add(folder)
+		terminalFoldersRef.current.delete(folder)
+		restoredFoldersRef.current.delete(folder)
+		const current = conversationFoldersRef.current
+		current.folders = current.folders.filter((one) => one !== folder)
+		const record = shellRecordDir(scopeRef.current?.sessionId as SessionId)
+		const unsaved = record !== undefined && !forgetSavedFolder(record, folder)
+		const forgot = forgetFolder(ctx.cwd, folder, isTrusted(ctx.cwd))
+		if (forgot?.ok) applySettingLive('additionalDirectories')
+		const configured = ctxRef.current.additionalDirectories?.includes(folder)
+		return [
+			`From the next reply the file tools no longer reach ${folder}.`,
+			...(forgot ? [forgot.message] : []),
+			...(unsaved
+				? ['This conversation’s saved list could not be written, so a resume brings it back.']
+				: []),
+			...(configured ? ['Your settings or --add-dir still add it to new conversations.'] : []),
+		].join(' ')
+	}
 
 	const startTrustedProject = useCallback(() => {
 		setPhase('probing')
@@ -13126,13 +13492,20 @@ function AppBody({
 				: null
 			pendingGoalResumeRef.current = conv.id
 			const leftConversation = scope.sessionId
+			// Another conversation goes back to the defaults that `s` picks had stood in for.
+			const picked =
+				leftConversation === conv.id || palDefinitionRef.current ? {} : conversationPickRef.current
+			if (leftConversation !== conv.id) {
+				conversationPickRef.current = {}
+				effortDefaultHeldRef.current = false
+			}
 			scope.sessionId = conv.id // new turns now attribute to the resumed session
 			leavingConversationRef.current = undefined
 			// The account goes with the conversation, as it does for `--resume`. One the person
 			// saved in their preferences goes with every conversation; any other that the session
 			// runs on was the departing one's, and stays behind.
 			let accountPrefs: Preferences | undefined
-			const running = savedPrefsRef.current
+			const running = picked.model?.prefs ?? savedPrefsRef.current
 			if (!palDefinitionRef.current && running) {
 				const departing = sessionAccountRef.current?.id
 				const head = primaryProvider(running)
@@ -13155,6 +13528,8 @@ function AppBody({
 					resumeAccountRef.current = bound.accountId ?? null
 					accountPrefs = chain
 				}
+				// The default model is rebuilt even where the account is the same one.
+				if (picked.model) accountPrefs ??= chain
 				if (bound.fellBack) pushMessage('system', ACCOUNT_REMOVED_NOTICE)
 			}
 			// A session object that stays has its hooks told here; one rebuilt just below
@@ -13184,6 +13559,7 @@ function AppBody({
 					await hydrateSession(accountPrefs, detected, {
 						signal: appLifetime.signal,
 						keepEffort: true,
+						...(picked.model ? { auto: picked.model.auto } : {}),
 					})
 				} catch (error) {
 					// Left to the person, as a sign-in that will not start is: the departing
@@ -13198,6 +13574,7 @@ function AppBody({
 					setPhase('picker')
 				}
 			}
+			if (picked.effort) setReasoningEffort(picked.effort.was)
 			// The scope now names the resumed conversation, so its finished
 			// children are readable. Without this the first cockpit open after a resume
 			// would have nothing to find.
@@ -13249,6 +13626,7 @@ function AppBody({
 			announceUnfinishedRuns,
 			hasUnsettledTurn,
 			hydrateSession,
+			setReasoningEffort,
 			detected,
 			offerUnfinishedReply,
 			appLifetime.signal,
@@ -13530,6 +13908,20 @@ function AppBody({
 						'The reply that was running was stopped. What it had written so far is being saved to the conversation it started in; a tool call that had already started was not undone.',
 					)
 				}
+				// A plan handed over keeps what was picked to carry it out.
+				if (!handover && !palDefinitionRef.current) {
+					const picked = conversationPickRef.current
+					conversationPickRef.current = {}
+					effortDefaultHeldRef.current = false
+					if (picked.model) {
+						try {
+							await hydrateSession(picked.model.prefs, detected, { auto: picked.model.auto })
+						} catch (error) {
+							pushSystem('error', explainFailure(error, 'Could not go back to your default model.'))
+						}
+					}
+					if (picked.effort) setReasoningEffort(picked.effort.was)
+				}
 				return true
 			} catch (err) {
 				if (handover && !switched && sessions && targetSessionId)
@@ -13568,6 +13960,7 @@ function AppBody({
 			printLiveRowsBeforeClear,
 			wakeGoalDriver,
 			pushSystem,
+			setReasoningEffort,
 		],
 	)
 
@@ -13743,6 +14136,86 @@ function AppBody({
 		process.stdout.isTTY,
 		process.env,
 	)
+	const configRowsNow = useMemo((): {
+		readonly rows: readonly ConfigRow[]
+		readonly problem?: string
+	} => {
+		if (choicePicker?.kind !== 'config-screen') return { rows: [] }
+		try {
+			const resolvedProfile = settingsProfile()
+			return {
+				rows: configRows(
+					{
+						cwd: ctx.cwd,
+						theme:
+							THEME_CHOICES.find((choice) => choice.value === savedThemeSetting())?.label ??
+							'Dark mode',
+						model:
+							autoActive && ctx.routing && !palDefinitionRef.current
+								? AUTO_MODEL_LABEL
+								: (session?.modelSummary ?? 'No model'),
+						effort:
+							reasoningEffortRef.current ?? session?.reasoningEffortDefault ?? 'Model default',
+						...(session?.reasoningEffortLevels === undefined
+							? { effortUnavailable: effortUnknownProblem(session?.reasoningEffortUnknown) }
+							: {}),
+						permissionMode: permissionModeLabel(permissionMode),
+						provider: session?.providerSummary ?? 'No provider',
+						web: session?.webSearchSummary ?? 'Not resolved',
+						pasteTerminal,
+						statusLine: ctx.statusLine
+							? 'Your command'
+							: ctx.tui?.statusLineItems?.join(', ') || 'Default',
+						title: ctx.tui?.terminalTitleItems?.join(', ') || 'Default',
+						limits: turnLimitCommands(resolveTurnGuards(ctx.limits, turnLimitsOverrideRef.current))
+							.slice(0, 3)
+							.map((field) => `${field.label}: ${field.description}`)
+							.join(' · '),
+						live: {
+							'tui.reducedMotion': motionReduced,
+							'tui.spinnerTips': spinnerTipsOn,
+							'tui.showTurnDuration': showTurnDuration,
+							'tui.terminalProgressBar': progressBarOn,
+							'tui.editorMode': editorMode,
+							'tui.recap': recapOn,
+							'composerTriggers.enabled': composerTriggersOn,
+						},
+					},
+					resolvedProfile ? { resolvedProfile } : {},
+				),
+			}
+		} catch (error) {
+			return { rows: [], problem: explainFailure(error, 'The settings could not be read.') }
+		}
+	}, [
+		choicePicker,
+		ctx,
+		session,
+		autoActive,
+		permissionMode,
+		motionReduced,
+		spinnerTipsOn,
+		showTurnDuration,
+		progressBarOn,
+		editorMode,
+		recapOn,
+		composerTriggersOn,
+		settingsProfile,
+		pasteTerminal,
+	])
+	configRowsRef.current = configRowsNow.rows
+	// What a row of the settings screen opened has been closed: the screen is drawn again.
+	useEffect(() => {
+		const back = configReturnRef.current
+		if (!back) return
+		if (choicePicker !== null || textPrompt !== null || phase !== 'ready' || permission !== null) {
+			back.seen = true
+			return
+		}
+		if (!back.seen) return
+		configReturnRef.current = null
+		configHostRef.current?.draw(back.screen)
+	}, [choicePicker, textPrompt, phase, permission])
 	// Written straight to the terminal, like the window title: Ink's own writer
 	// prints its text as a line above the frame, which would push the frame down
 	// a row on every change. The sequence moves no cursor, so it can go out
@@ -14155,6 +14628,8 @@ function AppBody({
 			dataDir: machineDataDir(opts),
 			...decisionSetup?.local?.machine,
 		})
+		// Loaded here: the first screen has no use for it.
+		const { localView } = await import('../commands/desktop-host-decision.js')
 		return setupReadView(opts, localView(servers, facts))
 	}, [decisionSetup, decisionOptions])
 	/** One watch per window: the job's conversation, the model it waits for, and when it began. */
@@ -14625,6 +15100,16 @@ function AppBody({
 				})
 				return
 			}
+			if (prompt.kind === 'panel-value') {
+				const question = panelQuestionRef.current
+				// The list this opens must not read the same Enter.
+				queueMicrotask(() => {
+					if (textPromptRef.current !== prompt) return
+					setTextPrompt(null)
+					question?.answer(value)
+				})
+				return
+			}
 			setTextPrompt(null)
 
 			if (prompt.kind === 'preset') {
@@ -14687,17 +15172,22 @@ function AppBody({
 		},
 		[pushMessage, runConversationExport, setTextPrompt],
 	)
-	const cancelTextPrompt = useCallback(() => {
-		const prompt = textPromptRef.current
-		// TextPrompt and App both receive the same Ink input event. Keep the
-		// synchronous owner until every listener has seen this Esc/Ctrl+C, or App
-		// can read the same key as an interrupt/exit after the child clears the ref.
-		queueMicrotask(() => {
-			if (textPromptRef.current === prompt) setTextPrompt(null)
-			if (prompt?.kind === 'account-step') accountWizardRef.current = null
-			if (prompt?.kind === 'decision-step') decisionDraftRef.current = null
-		})
-	}, [setTextPrompt])
+	const cancelTextPrompt = useCallback(
+		(interrupted?: boolean) => {
+			if (interrupted) configReturnRef.current = null
+			const prompt = textPromptRef.current
+			// TextPrompt and App both receive the same Ink input event. Keep the
+			// synchronous owner until every listener has seen this Esc/Ctrl+C, or App
+			// can read the same key as an interrupt/exit after the child clears the ref.
+			queueMicrotask(() => {
+				if (textPromptRef.current === prompt) setTextPrompt(null)
+				if (prompt?.kind === 'panel-value' && !interrupted) panelQuestionRef.current?.cancel()
+				if (prompt?.kind === 'account-step') accountWizardRef.current = null
+				if (prompt?.kind === 'decision-step') decisionDraftRef.current = null
+			})
+		},
+		[setTextPrompt],
+	)
 
 	/**
 	 * `/fork`: continue in a copy, leaving this conversation where it is.
@@ -16780,7 +17270,9 @@ function AppBody({
 						const named = risk === 'hosted_tool' ? undefined : retryAfterMs(event)
 						const limited = named !== undefined && classifyInterruption(event) === 'rate_limit'
 						const attempt = autoResumeAttemptRef.current + 1
-						const gaveUp = limited && limitHitsRef.current >= LIMIT_CONTINUE_CAP
+						// Switched off, a limit is not waited for and the pause says to press Enter.
+						const waitsOut = limited && waitsOutLimits(ctxRef.current.tui)
+						const gaveUp = waitsOut && limitHitsRef.current >= LIMIT_CONTINUE_CAP
 						// A limit is waited until the time it names; a lost connection keeps its schedule.
 						const at =
 							Date.now() +
@@ -16788,7 +17280,7 @@ function AppBody({
 								? Math.max(named, LIMIT_FLOOR_MS)
 								: autoResumeDelayMs(attempt - limitTriesRef.current))
 						if (st.ownPrompt) ownPausedRef.current = { turnId: event.turnId, prompt: st.ownPrompt }
-						const goesOn = !gaveUp && (limited || isSelfMending(event))
+						const goesOn = !gaveUp && (limited ? waitsOut : isSelfMending(event))
 						const provider = savedPrefsRef.current
 							? primaryProvider(savedPrefsRef.current).id
 							: undefined
@@ -17859,6 +18351,8 @@ function AppBody({
 							currentPermissionMode: modeReader(),
 						},
 						onQuestion: askQuestion,
+						onAsyncQuestions: aside.ask,
+						onSecret: secret.ask,
 						onPlanExit: (request, signal) => askPlanApproval(turnId, request, signal),
 						onPlanEnter: enterPlanFromTool,
 						bypassAvailable: () => bypassAvailableRef.current,
@@ -19448,6 +19942,7 @@ function AppBody({
 				}
 			}
 			const offered = others.length > 0
+			const waits = waitsOutLimits(ctxRef.current.tui)
 			// Nothing to offer and nothing to wait with.
 			if (!offered && !waiting) return
 			const generation = conversationGenRef.current
@@ -19459,11 +19954,12 @@ function AppBody({
 					accountId: currentId,
 					...(offered ? {} : { others: false }),
 					...(waiting ? { waiting, generation } : {}),
+					...(waits ? {} : { manual: true as const }),
 				},
 			}
 			// Held also while the time is being asked for, so that Esc or a new message ends it.
 			setHandoffPark(park)
-			if (!waiting) return
+			if (!waiting || !waits) return
 			const waitFor = (opensAt: number | undefined) => {
 				if (handoffParkRef.current !== park || conversationGenRef.current !== generation) return
 				const attempt = limitHitsRef.current + 1
@@ -19749,6 +20245,9 @@ function AppBody({
 			mode: ComposerSubmitMode,
 			meta: SubmitMeta,
 		) => {
+			// Typing something else ends the way back to the settings screen. A row's own command,
+			// and the ones its list runs, come with another source.
+			if (meta.source === 'composer') configReturnRef.current = null
 			// The start is not finished: what was typed waits for the session instead of being
 			// sent into nothing, and the footer says so (`startup-input.ts`).
 			if (phaseRef.current === 'probing' && startupOpenRef.current && meta.source === 'composer') {
@@ -20236,8 +20735,17 @@ function AppBody({
 				noteCommandUse(dispatch, meta.source)
 				return
 			}
+			const accountRow = limitsProvider ? statusAccount(session, limitsKnown?.plan) : undefined
 			const slash = operatorText
-				? runSlash(dispatch, limitRows ? { ...slashCtx, limitRows } : slashCtx, hostCommands)
+				? runSlash(
+						dispatch,
+						{
+							...slashCtx,
+							...(limitRows ? { limitRows } : {}),
+							...(accountRow ? { accountRow } : {}),
+						},
+						hostCommands,
+					)
 				: null
 			if (slash) {
 				const commandName = /^\/([\w-]+)/u.exec(dispatch.trim())?.[1]
@@ -20859,129 +21367,9 @@ function AppBody({
 						return
 					}
 					case 'settings-picker': {
-						const commands: (CommandPickerEntry & { label: string })[] = [
-							{
-								name: 'model',
-								label: 'Model',
-								description: `${session?.providerSummary ?? 'No provider'} · ${autoActive && ctx.routing && !palDefinitionRef.current ? AUTO_MODEL_LABEL : (session?.modelSummary ?? 'No model')}. Change model or provider.`,
-							},
-							{
-								name: 'effort',
-								label: 'Reasoning effort',
-								description: `${reasoningEffortRef.current ?? session?.reasoningEffortDefault ?? 'Model default'} · applies to future replies in this conversation.`,
-								...(session?.reasoningEffortLevels === undefined
-									? { problem: effortUnknownProblem(session?.reasoningEffortUnknown) }
-									: {}),
-							},
-							{
-								name: 'permissions',
-								label: 'Permissions',
-								description: `${permissionModeLabel(permissionModeRef.current)} · this conversation.`,
-							},
-							{
-								name: 'config limits',
-								label: 'Reply limits',
-								description: turnLimitCommands(
-									resolveTurnGuards(ctxRef.current.limits, turnLimitsOverrideRef.current),
-								)
-									.slice(0, 3)
-									.map((field) => `${field.label}: ${field.description}`)
-									.join(' · '),
-							},
-							{
-								name: 'status',
-								label: 'Web & usage',
-								description: `${session?.webSearchSummary ?? 'Not resolved'} · view tools, workspace and usage.`,
-							},
-							{
-								name: 'setup',
-								label: 'Provider setup',
-								description:
-									'Check installed CLIs and access; connect or install without leaving Namzu.',
-							},
-							{
-								name: `config triggers ${composerTriggersOn ? 'off' : 'on'}`,
-								label: 'Composer triggers',
-								description: composerTriggersOn
-									? 'On · hypermode and save-as-skill words act for their message. Select to turn off.'
-									: 'Off · words in a message are only words. Select to turn on.',
-							},
-							{
-								name: 'theme',
-								label: 'Theme',
-								description: `${THEME_CHOICES.find((choice) => choice.value === savedThemeSetting())?.label ?? 'Dark mode'} · pick the colors, with a preview.`,
-							},
-							{
-								name: 'statusline',
-								label: 'Status line',
-								description: `${ctxRef.current.statusLine ? 'Your command' : ctxRef.current.tui?.statusLineItems?.join(', ') || 'Default'} · choose and reorder what shows above the footer.`,
-							},
-							{
-								name: 'title',
-								label: 'Terminal title',
-								description: `${ctxRef.current.tui?.terminalTitleItems?.join(', ') || 'Default'} · choose and reorder what the tab is called.`,
-							},
-							{
-								name: 'keybindings',
-								label: 'Keyboard shortcuts',
-								description: 'Browse actions and remap their keys.',
-							},
-							{
-								name: `config motion ${reducedMotion() ? 'off' : 'on'}`,
-								label: 'Reduce motion',
-								description: reducedMotion()
-									? 'On · the working line and the composer stay still. Select to turn off.'
-									: 'Off · the working line and the composer move. Select to turn on.',
-							},
-							{
-								name: 'vim',
-								label: 'Editor mode',
-								description:
-									editorMode === 'vim'
-										? 'Vim · the message box uses vim keys. Select to switch to normal.'
-										: 'Normal · the message box uses the usual keys. Select to switch to vim.',
-							},
-							{
-								name: `config recap ${recapOn ? 'off' : 'on'}`,
-								label: 'Session recap',
-								description: recapOn
-									? 'On · a one-line recap when you return after a few minutes away. Select to turn off.'
-									: 'Off · no recap on return. Select to turn on.',
-							},
-							{
-								name: `config tips ${spinnerTipsOn ? 'off' : 'on'}`,
-								label: 'Tips',
-								description: spinnerTipsOn
-									? 'On · one short tip shows under the working row. Select to turn off.'
-									: 'Off · no tip under the working row. Select to turn on.',
-							},
-							{
-								name: `config showTurnDuration ${showTurnDuration ? 'off' : 'on'}`,
-								label: 'Show turn duration',
-								description: showTurnDuration
-									? 'On · each reply ends with how long it took and when it finished. Select to turn off.'
-									: 'Off · no time line after a reply. Select to turn on.',
-							},
-							{
-								name: 'config sources',
-								label: 'Setting sources',
-								description: 'Show which configuration files and overrides are in use.',
-							},
-						]
-						setSelectedChoice(0)
-						setChoicePicker({
-							kind: 'command',
-							title: 'Configuration',
-							notice:
-								'Model, reasoning, permission and reply-limit changes apply to this conversation.',
-							values: commands,
-							options: commands.map((command) => ({
-								label: command.label,
-								description: command.description,
-								disabledReason: command.problem,
-							})),
-							windowSize: 8,
-						})
+						configParentRef.current = undefined
+						setConfigNotice(undefined)
+						configHostRef.current?.draw(CONFIG_START)
 						return
 					}
 					case 'goal-editor': {
@@ -21207,6 +21595,41 @@ function AppBody({
 					case 'side-question':
 						openSideChat(slash.question)
 						return
+					case 'permission-rules': {
+						const host = panelHostRef.current
+						if (!host) return
+						openRules(host, {
+							cwd: ctx.cwd,
+							trusted: () => isTrusted(ctx.cwd),
+							remembered: () => permissionsForAllows(session?.rememberedAllows?.() ?? []),
+							forget: (rule) => session?.forgetRememberedAllow?.(rule) === true,
+							...(session?.reloadPermissionRules ? { reload: session.reloadPermissionRules } : {}),
+						})
+						return
+					}
+					case 'permission-dirs': {
+						const host = panelHostRef.current
+						const dirs = session?.directories
+						// A command the model ran prints; so does a session with nothing to remove from.
+						if (!host || !dirs?.remove || commandCaptureRef.current !== null) {
+							pushMessage(
+								'system',
+								dispatch.trim(),
+								false,
+								'›',
+								undefined,
+								tokenColor('accent.user'),
+							)
+							pushMessage('system', slash.content, false, '⎿')
+							return
+						}
+						openFolders(host, {
+							cwd: ctx.cwd,
+							added: () => dirs.list(),
+							remove: (folder) => removeAddedFolder(folder),
+						})
+						return
+					}
 					case 'denied-calls': {
 						const blocks = session?.autoMode?.recentBlocks?.() ?? []
 						setSelectedChoice(0)
@@ -21276,6 +21699,7 @@ function AppBody({
 							false,
 							hypermodeRef.current,
 							hypermodeRefusal(ctx) !== undefined,
+							!palDefinitionRef.current,
 						)
 						if (effortChooser) chooserDraftRef.current = keybindingDraftRef.current
 						setChoicePicker(effortChooser ?? null)
@@ -21420,14 +21844,21 @@ function AppBody({
 									}
 									return
 								}
-								if (items.length === 0) {
+								let head: ReturnType<typeof memoryHeadRows> | undefined
+								try {
+									if (!palDefinitionRef.current) head = memoryHeadRows(ctx.cwd, settingsProfile())
+								} catch (error) {
+									pushSystem('error', explainFailure(error, 'The settings could not be read.'))
+								}
+								// With nothing stored and no files to open, the report is all there is to show.
+								if (items.length === 0 && !head) {
 									void memoryReport(owner, ctx.cwd).then((report) =>
 										pushMemoryReport(report, pushMessage, pushSystem),
 									)
 									return
 								}
 								setSelectedChoice(0)
-								setChoicePicker(memoryListPicker(owner, items))
+								setChoicePicker(memoryListPicker(owner, items, head))
 							},
 							(err: unknown) =>
 								pushSystem('error', explainFailure(err, 'Memory could not be listed.')),
@@ -21711,6 +22142,7 @@ function AppBody({
 						}
 						// The approval is for the conversation it was asked in, also if the screen moves on.
 						const owner = String(scopeRef.current?.sessionId)
+						let remember = false
 						void dirs
 							.add(slash.path, {
 								// Outside the working directory, adding it lets every file
@@ -21725,34 +22157,54 @@ function AppBody({
 									}
 									return askQuestion({
 										questionId: `add-dir:${absolute}`,
-										question: `Let the file tools read and write ${absolute} for this conversation?`,
+										question: `Let the file tools read and write ${absolute}?`,
 										header: 'Outside the working directory',
 										options: [
 											{
 												id: 'yes',
 												label: 'Yes, add it',
 												description:
-													'File tools reach it without asking again; a sandboxed reply binds it read-write.',
+													'For this conversation. File tools reach it without asking again; a sandboxed reply binds it read-write.',
+											},
+											{
+												id: 'remember',
+												label: 'Yes, and remember for this project',
+												description: `Saved in ${LOCAL_SETTINGS_FILE}, so later conversations here have it too.`,
 											},
 											{ id: 'no', label: 'No', description: 'Leave it out' },
 										],
 										multiSelect: false,
 										allowFreeText: false,
-									}).then(
-										(answer) =>
-											answer.kind === 'answer' && answer.selectedOptionIds.includes('yes'),
-									)
+									}).then((answer) => {
+										if (answer.kind !== 'answer') return false
+										remember = answer.selectedOptionIds.includes('remember')
+										return remember || answer.selectedOptionIds.includes('yes')
+									})
 								},
 							})
 							.then((result) => {
-								if (result.added) terminalFoldersRef.current.add(result.path)
+								// Taken away again while a hook about the addition ran: nothing is saved.
+								if (result.added && !dirs.list().includes(result.path)) return
+								if (result.added) {
+									terminalFoldersRef.current.add(result.path)
+									removedFoldersRef.current.delete(result.path)
+								}
+								// The project keeps it, whichever conversation is on screen by now.
+								let inProject = false
+								if (result.added && remember) {
+									const saved = rememberFolder(ctx.cwd, result.path, isTrusted(ctx.cwd))
+									pushMessage('system', saved.message)
+									if (saved.ok) applySettingLive('additionalDirectories')
+									inProject = saved.ok
+								}
 								if (result.added && owner !== String(scopeRef.current?.sessionId)) {
 									dirs.remove?.(result.path)
 									const dir = shellRecordDir(owner as SessionId)
-									if (dir) saveFolders(dir, [result.path])
+									// The project's list alone holds a remembered one, so taking it away there holds.
+									if (dir && !inProject) saveFolders(dir, [result.path])
 									return
 								}
-								if (result.added) {
+								if (result.added && !inProject) {
 									if (conversationFoldersRef.current.id !== owner)
 										conversationFoldersRef.current = { id: owner, folders: [], added: [] }
 									conversationFoldersRef.current.folders.push(result.path)
@@ -22391,9 +22843,18 @@ function AppBody({
 							)
 							return
 						}
+						// A command the model ran still asks: the clipboard is the person's.
+						const byModel = commandCaptureRef.current !== null || modelCommandRef.current
+						if (ctxRef.current.tui?.copyFullResponse === true && !byModel) {
+							copyFromReply(
+								{ kind: 'whole', label: 'Whole response', text: target.text },
+								target.provenance,
+							)
+							return
+						}
 						setSelectedCopy(0)
 						setCopyPicker({
-							targets: copyTargetsForResponse(target.text),
+							targets: byModel ? copyTargetsForResponse(target.text) : copyPickerRows(target.text),
 							provenance: target.provenance,
 						})
 						return
@@ -22522,13 +22983,20 @@ function AppBody({
 						void import('../config/setting-cli.js').then((cli) => {
 							if (slash.text === undefined && slash.clear !== true) {
 								try {
-									pushMessage('system', cli.describeSetting(slash.key))
+									pushMessage(
+										'system',
+										cli.describeSetting(slash.key, settingsReadOptions(ctx.cwd, settingsProfile())),
+									)
 								} catch (error) {
 									pushMessage('system', (error as Error).message)
 								}
 								return
 							}
-							const plan = cli.planSettingChange(slash.key, slash.clear ? undefined : slash.text)
+							const plan = cli.planSettingChange(
+								slash.key,
+								slash.clear ? undefined : slash.text,
+								settingsReadOptions(ctx.cwd, settingsProfile()),
+							)
 							if (!plan.ok) {
 								pushMessage('system', plan.error)
 								return
@@ -22560,7 +23028,8 @@ function AppBody({
 								return
 							}
 							try {
-								pushCommandResult(dispatch.trim(), plan.applyForScreen())
+								pushCommandResult(dispatch.trim(), plan.applyForScreen(appliesAtOnce(slash.key)))
+								applySettingLive(slash.key)
 							} catch (error) {
 								pushMessage('system', (error as Error).message)
 							}
@@ -22848,6 +23317,113 @@ function AppBody({
 		],
 	)
 	handleSubmitRef.current = handleSubmit
+	memoryHostRef.current = {
+		toggle: (key, owner, items, row) => {
+			const cwd = ctxRef.current.cwd
+			try {
+				const now = memorySwitch(key, cwd, settingsProfile())
+				// The row already says what decides it.
+				if (now.note !== undefined) return
+				const plan = planSettingChange(
+					key,
+					now.on ? 'off' : 'on',
+					settingsReadOptions(cwd, settingsProfile()),
+				)
+				if (!plan.ok) {
+					pushMessage('system', plan.error)
+					return
+				}
+				pushMessage('system', plan.apply())
+				applySettingLive(key)
+				// The screen stays, with the switch as it is now.
+				setSelectedChoice(row)
+				setChoicePicker(memoryListPicker(owner, items, memoryHeadRows(cwd, settingsProfile())))
+			} catch (error) {
+				pushSystem('error', explainFailure(error, 'The setting was not changed.'))
+			}
+		},
+		edit: (path) => {
+			void (async () => {
+				let made = false
+				try {
+					made = await ensureMemoryFile(path)
+					await requestExternalEditor('', 'Enter', path)
+					pushMessage('system', `Opened ${homePath(path)} in your editor.`)
+				} catch (error) {
+					if (made) await dropUnusedFile(path).catch(() => {})
+					pushSystem(
+						'error',
+						error instanceof ExternalEditorError
+							? `Cannot open your editor: ${error.message}.`
+							: explainFailure(error, 'The file could not be opened.'),
+					)
+				}
+			})()
+		},
+	}
+	panelHostRef.current = {
+		say: (text) => {
+			pushMessage('system', text)
+		},
+		show: (panel, selected = 0) => {
+			if (!panel) {
+				setChoicePicker(null)
+				return
+			}
+			setSelectedChoice(selected)
+			setChoicePicker({
+				kind: 'panel',
+				title: panel.title,
+				...(panel.notice ? { notice: panel.notice } : {}),
+				values: panel.values,
+				options: panel.options,
+				panel,
+			})
+		},
+		ask: (question) => {
+			panelQuestionRef.current = question
+			askedBesideReplyRef.current =
+				choicePickerRef.current !== null && retireAtTurnEndRef.current === choicePickerRef.current
+			textPromptTokenRef.current += 1
+			setChoicePicker(null)
+			setTextPrompt({
+				token: textPromptTokenRef.current,
+				kind: 'panel-value',
+				title: question.title,
+				placeholder: question.placeholder,
+				// An empty answer is one: the flow reads it as "leave it" or "the default".
+				emptyNotice: '',
+				initialValue: question.initial ?? '',
+				allowEmpty: true,
+				sessionId: scopeRef.current?.sessionId as SessionId,
+			})
+		},
+	}
+	configHostRef.current = {
+		...panelHostRef.current,
+		cwd: () => ctxRef.current.cwd,
+		draw: (screen) => {
+			setChoicePicker(
+				screen
+					? {
+							kind: 'config-screen',
+							title: 'Configuration',
+							values: [],
+							options: [],
+							screen,
+							...(configParentRef.current ? { back: configParentRef.current } : {}),
+						}
+					: null,
+			)
+		},
+		applied: applySettingLive,
+		testNotification: notificationTest.start,
+		profile: settingsProfile,
+		command: (command, back) => {
+			commandPickerSubmitRef.current(`/${command}`)
+			configReturnRef.current = back ? { screen: back, seen: false } : null
+		},
+	}
 	hooksHostRef.current = {
 		say: (text) => {
 			pushMessage('system', text)
@@ -22870,6 +23446,14 @@ function AppBody({
 			answerFolderEntries({ ...initialCtx.configOptions, cwd: ctxRef.current.cwd }, answer, [
 				entry,
 			]),
+		waiting: () => {
+			const profile = ctxRef.current.configDebug?.selectedProfile?.name
+			return readFolderEntries({
+				...initialCtx.configOptions,
+				cwd: ctxRef.current.cwd,
+				...(profile ? { profile } : {}),
+			})
+		},
 		apply: (key, off) => {
 			const profile = ctxRef.current.configDebug?.selectedProfile?.name
 			try {
@@ -23141,7 +23725,7 @@ function AppBody({
 			setPromptSuggestion(undefined)
 			return
 		}
-		if (was === 'idle' || initialCtx.promptSuggestions === false) return
+		if (was === 'idle' || ctx.promptSuggestions === false) return
 		if (composerHasDraftRef.current) return
 		// Only after a finished reply: a failure or a notice is not something to follow up.
 		const last = messagesLiveRef.current[messagesLiveRef.current.length - 1]
@@ -23172,7 +23756,7 @@ function AppBody({
 					return
 				setPromptSuggestion(text)
 			})
-	}, [state, initialCtx.promptSuggestions])
+	}, [state, ctx.promptSuggestions])
 	useEffect(() => () => suggestionControllerRef.current?.abort(), [])
 	// Compacting a large conversation nobody is using before its one-hour prompt
 	// cache lapses (`compaction.idleCompaction`). The decision lives in
@@ -23757,6 +24341,8 @@ function AppBody({
 		}
 		if (state !== 'idle' || abortRef.current !== null || hasUnsettledTurn()) return
 		retireAtTurnEndRef.current = null
+		// A screen waiting to be drawn again behind this one goes with it.
+		configReturnRef.current = null
 		setSelectedChoice(0)
 		setChoicePicker(null)
 	}, [
@@ -24166,6 +24752,7 @@ function AppBody({
 				readonly persistSelection?: boolean
 				readonly chooseReasoningEffort?: boolean
 				readonly auto?: boolean
+				readonly sessionOnly?: boolean
 			} = {},
 		): Promise<boolean> => {
 			try {
@@ -24175,6 +24762,7 @@ function AppBody({
 					announce: true,
 					chooseReasoningEffort: options.chooseReasoningEffort,
 					...(options.auto !== undefined ? { auto: options.auto } : {}),
+					...(options.sessionOnly ? { sessionOnly: true } : {}),
 				})
 				return !signal.aborted
 			} catch (err) {
@@ -24210,12 +24798,17 @@ function AppBody({
 			// Supplying a credential changes the primary's access, not unrelated
 			// fallbacks, model pins, delegation or capability preferences.
 			// A key typed now is what is meant, not an account the chain names for its provider.
-			const saved =
-				savedPrefsRef.current && withoutAccounts(savedPrefsRef.current, credential.entry.id)
-			const prefs: Preferences =
-				saved && primaryProvider(saved).id === credential.entry.id
-					? saved
-					: selectPrimaryProvider(saved, { id: credential.entry.id as ProviderId })
+			const onTypedKey = (base: Preferences | null): Preferences => {
+				const chain = base && withoutAccounts(base, credential.entry.id)
+				return chain && primaryProvider(chain).id === credential.entry.id
+					? chain
+					: selectPrimaryProvider(chain, { id: credential.entry.id as ProviderId })
+			}
+			const prefs = onTypedKey(savedPrefsRef.current)
+			// A model picked with `s` runs this conversation and was not chosen as the default: what is
+			// saved starts from the defaults it stood in for.
+			const stoodFor = conversationPickRef.current.model?.prefs
+			const toSave = stoodFor ? onTypedKey(stoodFor) : prefs
 			void (async () => {
 				const started = await hydrateFromPicker(prefs, next, signal)
 				if (!started) return
@@ -24250,7 +24843,7 @@ function AppBody({
 				)
 				const word = logoutWordFor(id)
 				try {
-					writePreferences(prefs)
+					writePreferences(toSave)
 				} catch (error) {
 					const couldNot = `Your ${label} API key was saved at ${homePath(path)}, but your provider choice could not be saved.`
 					pushMessage(
@@ -24269,11 +24862,20 @@ function AppBody({
 	)
 
 	const handlePickerSubmit = useCallback(
-		(selection: { provider: string; model?: string }, signal: AbortSignal) => {
+		(
+			selection: { provider: string; model?: string; sessionOnly?: boolean },
+			signal: AbortSignal,
+		) => {
+			const persistSelection =
+				!selection.sessionOnly &&
+				detected.find((provider) => provider.entry.id === selection.provider)?.source.kind !==
+					'session'
+			// A choice to be saved starts from the defaults that `s` picks stood in for, not from them.
+			const base =
+				(persistSelection ? conversationPickRef.current.model?.prefs : undefined) ??
+				savedPrefsRef.current
 			// An account that has since been removed is nothing for a pick to keep.
-			const previous =
-				savedPrefsRef.current &&
-				withoutAccounts(savedPrefsRef.current, selection.provider, accountRemoved)
+			const previous = base && withoutAccounts(base, selection.provider, accountRemoved)
 			const prefs = selectPrimaryProvider(
 				previous,
 				onItsAccount({
@@ -24289,9 +24891,8 @@ function AppBody({
 				auto: false,
 				revealAllOnFailure: true,
 				chooseReasoningEffort: selection.model !== undefined,
-				persistSelection:
-					detected.find((provider) => provider.entry.id === selection.provider)?.source.kind !==
-					'session',
+				persistSelection,
+				...(selection.sessionOnly ? { sessionOnly: true } : {}),
 			})
 		},
 		[detected, hydrateFromPicker, onItsAccount],
@@ -24316,13 +24917,18 @@ function AppBody({
 	 * what the empty picker's own footer has always claimed `esc` does.
 	 */
 	/** Auto picked from the model step: leave the picker, then rebuild so the next turn routes. */
-	const handlePickerAuto = useCallback(() => {
-		setPickerInitialView('providers')
-		setPickerDetected(null)
-		setPickerSelectionKind('provider-and-model')
-		setPhase('ready')
-		void selectModelIntent('auto', { fromPicker: true })
-	}, [selectModelIntent])
+	const handlePickerAuto = useCallback(
+		(_signal?: AbortSignal, sessionOnly?: boolean) => {
+			if (sessionOnly && savedPrefsRef.current && !autoActiveRef.current)
+				conversationPickRef.current.model ??= { prefs: savedPrefsRef.current, auto: false }
+			setPickerInitialView('providers')
+			setPickerDetected(null)
+			setPickerSelectionKind('provider-and-model')
+			setPhase('ready')
+			void selectModelIntent('auto', { fromPicker: true })
+		},
+		[selectModelIntent],
+	)
 
 	const handlePickerCancel = useCallback(() => {
 		setPickerInitialView('providers')
@@ -24414,6 +25020,7 @@ function AppBody({
 				permission === null
 			)
 				return
+			if (aside.expandedRef.current && !isAction('app:interrupt', input, key)) return
 			// Esc while a message waits for the start: it stays unsent and goes back in the box.
 			if (key.escape && startupInputRef.current.has()) {
 				const waiting = startupInputRef.current.take()
@@ -25503,6 +26110,8 @@ function AppBody({
 				// the synchronous ref is an ownership fence but not yet an actionable
 				// menu. Only the exact object React committed may consume a choice.
 				if (choicePickerCommittedRef.current !== picker) return
+				// The stop key leaves every screen: the settings screen is not drawn again after it.
+				if (isAction('app:interrupt', input, key)) configReturnRef.current = null
 				if (picker.kind === 'footer-setup') {
 					const step = footerSetupKey(picker.setup, input, key)
 					if (step.kind === 'show') setChoicePicker({ ...picker, setup: step.state })
@@ -25510,6 +26119,48 @@ function AppBody({
 						setChoicePicker(null)
 						if (step.kind === 'save') saveFooterItems(picker.setup.surface, step.items)
 					}
+					return
+				}
+				if (picker.kind === 'config-screen') {
+					const host = configHostRef.current
+					const interrupt = isAction('app:interrupt', input, key)
+					configParentRef.current = picker.back
+					if (interrupt || (key.escape && picker.screen.query === null)) {
+						setSelectedChoice(0)
+						setChoicePicker(key.escape ? (picker.back ?? null) : null)
+						return
+					}
+					if (host) configKey(host, configRowsRef.current, picker.screen, input, key)
+					return
+				}
+				if (picker.kind === 'hook-review') {
+					const host = hooksHostRef.current
+					if (!host) return
+					const interrupt = isAction('app:interrupt', input, key)
+					const answer = hookReviewKey(input, key, interrupt, picker.shownAt, Date.now())
+					if (answer === null) return
+					const { rows, selected } = picker.list
+					const row = rows[selected]
+					if (answer === 'back' || !row) {
+						host.show(picker.list)
+						return
+					}
+					try {
+						answerWaiting(host, rows, row, picker.entry, answer)
+					} catch (error) {
+						host.say(explainFailure(error, 'Your answer was not saved.'))
+						host.show(picker.list)
+						return
+					}
+					entriesAnsweredRef.current = true
+					host.show(picker.list)
+					void host.read().then(
+						(report) => {
+							if (choicePickerRef.current?.kind === 'hooks-list')
+								openHooksList(host, report, picker.list, selected)
+						},
+						(error: unknown) => host.say(explainFailure(error, 'The hooks could not be read.')),
+					)
 					return
 				}
 				if (picker.kind === 'hooks-list') {
@@ -25521,7 +26172,19 @@ function AppBody({
 					if (key.escape || isAction('app:interrupt', input, key)) host.show(null)
 					else if (key.upArrow || (key.ctrl && input === 'p')) move(selected - 1)
 					else if (key.downArrow || (key.ctrl && input === 'n')) move(selected + 1)
-					else if (input === ' ' || key.return) {
+					else if (input === 't' && !key.ctrl && !key.meta) {
+						const entry = waitingEntry(picker.list, rows[selected])
+						if (!entry) return
+						setChoicePicker({
+							kind: 'hook-review',
+							title: 'Hooks',
+							values: [],
+							options: [],
+							list: picker.list,
+							entry,
+							shownAt: { current: Date.now() },
+						})
+					} else if (input === ' ' || key.return) {
 						const row = rows[selected]
 						if (!row) return
 						try {
@@ -25719,6 +26382,10 @@ function AppBody({
 					const option = options[index]
 					if (option) applyChoiceSelection(picker.options.indexOf(option))
 				}
+				if (key.escape && picker.kind === 'panel' && picker.panel.back) {
+					picker.panel.back()
+					return
+				}
 				if (
 					key.escape &&
 					(picker.kind === 'keymap' ||
@@ -25816,6 +26483,17 @@ function AppBody({
 					return
 				}
 				if (key.return) {
+					applyVisibleChoice(selectedChoiceRef.current)
+					return
+				}
+				if (
+					picker.kind === 'reasoning-effort' &&
+					picker.saves &&
+					input === SESSION_KEY &&
+					!key.ctrl &&
+					!key.meta
+				) {
+					effortScopeRef.current = 'conversation'
 					applyVisibleChoice(selectedChoiceRef.current)
 					return
 				}
@@ -25928,7 +26606,8 @@ function AppBody({
 				}
 				if (/^[1-9]$/.test(input)) {
 					const index = Number(input) - 1
-					if (targets[index]) sendCopyRequest(index)
+					// The row that saves a setting is taken with Enter only, not by a typed digit.
+					if (targets[index] && targets[index].kind !== 'always') sendCopyRequest(index)
 				}
 				return
 			}
@@ -25969,6 +26648,8 @@ function AppBody({
 				accountLoginRef.current.abort()
 				return
 			}
+			// A right click's text is still on its way: the box is not empty by intent.
+			if (key.return && rightPaste.pending()) return
 			// A turn a tool paused for a person: Enter on an empty composer
 			// continues it, Esc stops it (the turn is abandoned, like /abandon).
 			// Typing a message continues it too, with that message as the answer
@@ -25986,7 +26667,13 @@ function AppBody({
 			) {
 				const parked = handoffParkRef.current
 				// Still asking when the limit opens, with nothing offered: Enter has nothing to do yet.
-				if (key.return && parked.spentAllowance?.others === false && !parked.autoResume) return
+				if (
+					key.return &&
+					parked.spentAllowance?.others === false &&
+					!parked.spentAllowance.manual &&
+					!parked.autoResume
+				)
+					return
 				setHandoffPark(null)
 				pausedTurnMayBeWaitingRef.current = false
 				signInAutoResumesRef.current = 0
@@ -26358,7 +27045,15 @@ function AppBody({
 											? handoffPark.autoResume
 												? `Continues at ${moment(handoffPark.autoResume.at, Date.now())} · enter ${handoffPark.spentAllowance.others === false ? 'try now' : 'continue with another account'} · esc stop`
 												: handoffPark.spentAllowance.others === false
-													? hintForPhase(phase, state, composerHasDraft, startStage, startupWaiting)
+													? handoffPark.spentAllowance.manual && handoffPark.spentAllowance.waiting
+														? CONTINUE_BY_HAND
+														: hintForPhase(
+																phase,
+																state,
+																composerHasDraft,
+																startStage,
+																startupWaiting,
+															)
 													: CONTINUE_WITH_ANOTHER_ACCOUNT
 											: handoffPark.autoResume
 												? handoffPark.autoResume.named
@@ -26786,6 +27481,34 @@ function AppBody({
 									held={queuePause}
 								/>
 							) : null}
+							<SecretPrompt secret={secret} columns={(terminal.columns ?? 80) - SCREEN_MARGIN} />
+							<AsideQuestionPanel
+								aside={aside}
+								hidden={
+									[permission, questionDialog, planPrompt, saveSkillPrompt, textPrompt].some(
+										Boolean,
+									) ||
+									childSurfaceOpen ||
+									sideChatActive ||
+									// The earlier rows and the search line read these keys themselves.
+									scrollOpen ||
+									fullscreenSearching ||
+									scheduleReviewPrompt !== null ||
+									choicePicker !== null ||
+									copyPicker !== null ||
+									conversationMutation !== null ||
+									externalEditorRequest !== null ||
+									// An agent's transcript takes what is sent to it.
+									viewingAgent !== undefined
+								}
+								columns={Math.max(2, (terminal.columns ?? 80) - SCREEN_MARGIN)}
+								submitRef={handleSubmitRef}
+								accepts={() =>
+									!goalCommandInFlightRef.current &&
+									!exportingRef.current &&
+									!conversationMutationRef.current
+								}
+							/>
 							{agentSurface === null &&
 							!readingScreen &&
 							!scrollOpen &&
@@ -27002,6 +27725,7 @@ function AppBody({
 									options={choicePicker.options}
 									selected={selectedChoice}
 									layout={effortSlider}
+									saves={choicePicker.saves === true}
 									columns={Math.max(1, (terminal.columns ?? 80) - SCREEN_MARGIN)}
 								/>
 							) : permission === null &&
@@ -27034,6 +27758,16 @@ function AppBody({
 										}
 										columns={Math.max(1, (terminal.columns ?? 80) - SCREEN_MARGIN)}
 									/>
+								) : choicePicker.kind === 'config-screen' ? (
+									<ConfigScreen
+										rows={configRowsNow.rows}
+										{...(configRowsNow.problem ? { problem: configRowsNow.problem } : {})}
+										notice={configNotice}
+										screen={choicePicker.screen}
+										columns={Math.max(1, (terminal.columns ?? 80) - SCREEN_MARGIN)}
+									/>
+								) : choicePicker.kind === 'hook-review' ? (
+									<EntryReview cwd={ctx.cwd} entry={choicePicker.entry} position={1} total={1} />
 								) : choicePicker.kind === 'hooks-list' ? (
 									<HooksPanel
 										state={choicePicker.list}
@@ -27086,9 +27820,15 @@ function AppBody({
 											? { body: choicePicker.body }
 											: {})}
 										{...(choicePicker.kind === 'keymap' ? { subtitle: choicePicker.subtitle } : {})}
+										{...(choicePicker.kind === 'panel' && choicePicker.panel.hints
+											? { hints: choicePicker.panel.hints }
+											: {})}
 										{...(choicePicker.kind === 'keymap-action' ||
 										choicePicker.kind === 'keymap-replace'
 											? { subtitle: choicePicker.subtitle, body: choicePicker.body }
+											: {})}
+										{...(choicePicker.kind === 'reasoning-effort' && choicePicker.saves
+											? { hints: EFFORT_LIST_HINTS }
 											: {})}
 										{...(choicePicker.kind === 'workflow-runs'
 											? {
@@ -27267,6 +28007,8 @@ function AppBody({
 										mayReadImage={imageReadPolicy}
 										reasoningEffortLevels={session?.reasoningEffortLevels}
 										onCycleMode={cyclePermissionMode}
+										clipboardPasteRef={clipboardPasteRef}
+										pendingPaste={rightPaste}
 										disabled={
 											readingScreen ||
 											fullscreenSearching ||
@@ -27281,6 +28023,8 @@ function AppBody({
 											childSurfaceOpen
 										}
 										hidden={
+											aside.expanded ||
+											!!secret.waiting ||
 											sideChatActive ||
 											permission !== null ||
 											saveSkillPrompt !== null ||
@@ -27368,7 +28112,7 @@ function AppBody({
 												? fullscreenControl.current.scroll('page-up')
 												: setScrollOpen(true)
 										}
-										onRecallQueued={recallQueuedPrompt}
+										onRecallQueued={aside.expandOr(recallQueuedPrompt)}
 										queuedHintCount={queuedHintCount}
 										queuedEdit={{
 											available:
@@ -27858,6 +28602,7 @@ function withAccountLabel(
 }
 
 function choicePickerSearchable(picker: ChoicePickerState): boolean {
+	if (picker.kind === 'panel') return picker.panel.searchable === true
 	return [
 		'keymap',
 		'command',
@@ -27913,15 +28658,21 @@ function pushMemoryReport(
 	else push('system', report.text)
 }
 
-function memoryListPicker(owner: AgentSession, items: readonly ManagedMemory[]): ChoicePickerState {
-	const { values, options } = memoryListChoices(items)
+function memoryListPicker(
+	owner: AgentSession,
+	items: readonly ManagedMemory[],
+	head?: ReturnType<typeof memoryHeadRows>,
+): ChoicePickerState {
+	const { values, options } = memoryListChoices(items, Date.now(), head)
 	return {
 		kind: 'memory',
 		step: 'list',
 		owner,
 		items,
 		title: 'Memory',
-		notice: 'Select one to read or delete it',
+		notice: head
+			? 'Select one to switch, edit, read or delete it'
+			: 'Select one to read or delete it',
 		values,
 		options,
 	}
@@ -28144,6 +28895,7 @@ function reasoningEffortPicker(
 	afterModelSelection = false,
 	hypermodeOn = false,
 	workflowsOff = false,
+	saves = false,
 ): Extract<ChoicePickerState, { kind: 'reasoning-effort' }> | undefined {
 	const levels = session.reasoningEffortLevels
 	if (!session.hasProvider || levels === undefined) return undefined
@@ -28156,6 +28908,7 @@ function reasoningEffortPicker(
 		kind: 'reasoning-effort',
 		hypermodePending: hypermodeOn,
 		workflowsOff,
+		saves,
 		title: `Select Reasoning Level for ${session.modelSummary ?? 'current model'}`,
 		...(afterModelSelection
 			? {

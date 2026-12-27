@@ -128,9 +128,11 @@ function TooltipPopup({
 	side = 'top',
 	variant = 'default',
 	anchor,
+	positionerClassName,
 	children,
 	...props
 }: TooltipPrimitive.Popup.Props & {
+	positionerClassName?: string
 	align?: TooltipPrimitive.Positioner.Props['align']
 	side?: TooltipPrimitive.Positioner.Props['side']
 	sideOffset?: TooltipPrimitive.Positioner.Props['sideOffset']
@@ -144,7 +146,10 @@ function TooltipPopup({
 				collisionPadding={FLOATING_PADDING}
 				align={align}
 				anchor={anchor}
-				className="pointer-events-none z-(--z-tooltip) h-(--positioner-height) w-(--positioner-width) max-w-(--available-width) transition-[top,left,right,bottom,transform] data-instant:transition-none"
+				className={cn(
+					'pointer-events-none z-(--z-tooltip) h-(--positioner-height) w-(--positioner-width) max-w-(--available-width) transition-[top,left,right,bottom,transform] data-instant:transition-none',
+					positionerClassName,
+				)}
 				data-slot="tooltip-positioner"
 				side={side}
 				sideOffset={sideOffset}

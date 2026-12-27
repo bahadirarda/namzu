@@ -37,7 +37,10 @@ describe('the Projects page', () => {
 	it('says so, with the one New project button, when there is nothing yet', () => {
 		const html = page()
 		expect(html).toContain('data-projects-empty')
-		expect(html).toContain('0 projects')
+		// No count, and nothing to search or sort.
+		expect(html).not.toContain('0 projects')
+		expect(html).not.toContain('Search projects')
+		expect(html).not.toContain('Sort projects')
 		expect(html.match(/data-projects-new/g)).toHaveLength(1)
 		expect(html).not.toContain('projects-grid')
 	})
@@ -50,7 +53,11 @@ describe('the Projects page', () => {
 				{ projectId: 'b', updatedAt: '2026-12-09T10:00:00Z' },
 			],
 		})
-		expect(html).toContain('3 projects')
+		expect(html).not.toContain('3 projects')
+		expect(html.match(/data-project-card="/g)).toHaveLength(3)
+		expect(html.match(/data-projects-new/g)).toHaveLength(1)
+		expect(html).toContain('>Pinned</h2>')
+		expect(html).toContain('>Other projects</h2>')
 		const order = ['c', 'a', 'b'].map((id) => html.indexOf(`data-project-card="${id}"`))
 		expect(order.every((i) => i >= 0)).toBe(true)
 		expect([...order].sort((x, y) => x - y)).toEqual(order)
@@ -64,10 +71,23 @@ describe('the Projects page', () => {
 		const html = page({
 			projects: [project('a', 'Alpha'), project('b', 'Beta')],
 			pinned: new Set(['/p/a']),
-			onPin: () => {},
 		})
-		expect(html).toContain('aria-label="Unpin Alpha"')
-		expect(html).toContain('aria-label="Pin Beta"')
+		// The state is said by the headings: Alpha is in the list named Pinned, Beta in the other.
+		expect(html).toContain('<ul class="projects-grid" aria-labelledby="projects-pinned-heading">')
+		expect(html.indexOf('data-project-card="a"')).toBeLessThan(html.indexOf('>Other projects</h2>'))
+		expect(html.indexOf('data-project-card="b"')).toBeGreaterThan(
+			html.indexOf('>Other projects</h2>'),
+		)
+	})
+	it('has no headings until something is pinned, and no “Other” heading when all are', () => {
+		const two = [project('a', 'Alpha'), project('b', 'Beta')]
+		const none = page({ projects: two })
+		expect(none).not.toContain('projects-heading')
+		expect(none).toContain('aria-label="Projects"')
+		const all = page({ projects: two, pinned: new Set(['/p/a', '/p/b']) })
+		expect(all).toContain('>Pinned</h2>')
+		expect(all).not.toContain('>Other projects</h2>')
+		expect(all.match(/<ul class="projects-grid"/g)).toHaveLength(1)
 	})
 	it('offers the card menu only when the host gives actions', () => {
 		const none = page({ projects: [project('a', 'Alpha')] })

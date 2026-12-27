@@ -75,6 +75,14 @@ describe('menu tokens', () => {
 		expect(/\.dark\s*\{[^}]*--dialog-scrim:[^;]*black 50%/.test(theme)).toBe(true)
 	})
 
+	// The window can be 460 high, and the header menu's View list is taller than that: a popup with no
+	// limit puts its last rows outside the window, where the keyboard lands on a row nobody can see.
+	it("keeps the header menu's lists inside the window and lets them scroll", () => {
+		const popup = rule(read('style.css'), '.window-titlebar-popup')
+		expect(popup).toContain('max-height: var(--available-height)')
+		expect(popup).toContain('overflow-y: auto')
+	})
+
 	it('has the menu rules read the tokens, with no number of their own', () => {
 		const popup = rule(menu, '.conversation-actions-popup')
 		expect(popup).toContain('padding: var(--menu-padding)')

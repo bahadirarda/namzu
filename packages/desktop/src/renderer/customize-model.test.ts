@@ -249,6 +249,23 @@ describe('connectors', () => {
 		expect(setup.status).toEqual({ kind: 'setup', reason: 'TOKEN is not set' })
 		expect(setup.title).toBe('ledger-two: TOKEN is not set')
 	})
+	it('marks a failure for want of a sign-in, and rows whose list could not be read', () => {
+		const server = {
+			name: 'd',
+			origin: 'this-project',
+			state: 'failed',
+			reason: 'No answer.',
+		} as const
+		expect(connectorRow({ ...server, needsAuthorization: true }).status).toEqual({
+			kind: 'failed',
+			reason: 'No answer.',
+			signIn: true,
+		})
+		const own = [{ name: 'x', kind: 'address' }] as const
+		expect(connectorRows(undefined, own)[0]?.unread).toBe(true)
+		expect(connectorRows({ servers: [], error: 'Not read.' }, own)[0]?.unread).toBe(true)
+		expect(connectorRows({ servers: [] }, own)[0]?.unread).toBeUndefined()
+	})
 	it('falls back to the person’s own servers when no project is open', () => {
 		expect(connectorRows(undefined, [{ name: 'x', kind: 'address' }])).toMatchObject([
 			{ name: 'x', type: 'Remote', source: 'Your own settings' },

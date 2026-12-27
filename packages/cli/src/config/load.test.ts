@@ -371,6 +371,20 @@ describe('terminal notification config', () => {
 		},
 	)
 
+	it('takes notifyWhen from the person, never from a folder', () => {
+		const home = userConfig('tui:\n  notifyWhen: always\n  notificationMethod: auto\n')
+		const cwd = makeTempDir('namzu-cwd-')
+		writeFileSync(
+			join(cwd, 'namzu.config.json'),
+			JSON.stringify({ tui: { notifyWhen: 'unfocused' } }),
+		)
+
+		expect(loadConfig({ home, cwd, env: {} }).tui).toEqual({
+			notifyWhen: 'always',
+			notificationMethod: 'auto',
+		})
+	})
+
 	it('accepts the model-sent notice by name from the user layer', () => {
 		const home = userConfig('tui:\n  notifications: [agent-message]\n')
 
@@ -410,6 +424,7 @@ describe('terminal notification config', () => {
 		{ notifications: ['turn-complet'] },
 		{ notifications: 'yes' },
 		{ notifications: true, notificationMethod: 'desktop' },
+		{ notifications: true, notifyWhen: 'never' },
 	])('refuses an invalid notification shape instead of changing it: $notifications', (tui) => {
 		const cwd = makeTempDir('namzu-cwd-')
 		writeFileSync(join(cwd, 'namzu.config.json'), JSON.stringify({ tui }))

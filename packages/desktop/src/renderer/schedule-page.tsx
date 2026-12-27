@@ -1,7 +1,7 @@
 import { Dialog } from '@base-ui/react/dialog'
 import { Menu } from '@base-ui/react/menu'
 import { Tabs } from '@base-ui/react/tabs'
-import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { DesktopApi, ScheduledRunOpening } from '../shared/protocol.js'
 import {
 	type ScheduleEditSource,
@@ -11,7 +11,7 @@ import {
 	waitsForAnswer,
 } from '../shared/schedule-protocol.js'
 import { ConfirmRemovalDialog } from './confirm-removal-dialog.js'
-import { MenuPopup } from './customize-parts.js'
+import { GroupedMenuPopup, MenuPopup, MoreMenu } from './customize-parts.js'
 import {
 	CalendarIcon,
 	ChevronDownIcon,
@@ -25,7 +25,6 @@ import {
 	PlayIcon,
 	RadarIcon,
 	SearchIcon,
-	SortIcon,
 	SunriseIcon,
 	TimerIcon,
 	TrashIcon,
@@ -61,7 +60,7 @@ import {
 	nextRunAt,
 	runButtonLabel,
 	runFacts,
-	runStatus,
+	scheduleGroups,
 	scheduleParts,
 	sentence,
 	slugName,
@@ -73,6 +72,7 @@ import {
 	NO_PROJECT_LABEL,
 	type ProjectScope,
 	RUN_RESTORED,
+	jobProjectId,
 	jobsInScope,
 	runOpeningNotice,
 	scopeLabel,
@@ -221,9 +221,26 @@ export function SchedulePage({
 	const [edited, setEdited] = useState(0)
 	const [busy, setBusy] = useState<ReadonlySet<string>>(new Set())
 	const returnTo = useRef<HTMLElement | null>(null)
+	// A card that changes group is drawn anew: the focus follows it to its switch.
+	const page = useRef<HTMLElement>(null)
+	const follow = useRef<{ id: string; was: string } | undefined>(undefined)
 	const now = new Date()
 
 	const jobs = schedule.jobs?.jobs ?? []
+	useEffect(() => {
+		const next = follow.current
+		if (!next || busy.has(next.id)) return
+		const job = schedule.jobs?.jobs.find((item) => item.id === next.id)
+		if (!job || job.state === next.was) return
+		follow.current = undefined
+		if (document.activeElement && document.activeElement !== document.body) return
+		// A card the filter no longer lists leaves the focus to "New task".
+		const card = page.current?.querySelector(`[data-job="${CSS.escape(next.id)}"]`)
+		const target = card
+			? card.querySelector<HTMLElement>('[role="switch"]')
+			: page.current?.querySelector<HTMLElement>('.schedule-new')
+		target?.focus()
+	}, [busy, schedule.jobs])
 	const open = jobs.find((job) => job.id === openId)
 	useEffect(() => {
 		if (!focusName || !schedule.loaded) return
@@ -251,6 +268,7 @@ export function SchedulePage({
 	) => {
 		setBusy((all) => new Set(all).add(job.id))
 		const result = await runScheduleAction(api, action, job.id)
+		if (!result.ok) follow.current = undefined
 		setBusy((all) => {
 			const next = new Set(all)
 			next.delete(job.id)
@@ -263,6 +281,11 @@ export function SchedulePage({
 	const rememberFocus = () => {
 		returnTo.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
 	}
+	// A row's button goes with its task, or moves away from under a filter: "New task" stands in.
+	const backTo = () =>
+		returnTo.current?.isConnected
+			? returnTo.current
+			: (page.current?.querySelector<HTMLElement>('.schedule-new') ?? null)
 	const useTemplate = (t: ScheduleTemplate) =>
 		onCreateWithNamzu(
 			`Set up a scheduled task from the “${t.title}” template. It should run ${t.when.charAt(0).toLowerCase()}${t.when.slice(1)} (${t.cron}) and do this: ${t.prompt} Ask me which folder it works in and anything else that is missing, then set it up so I can confirm it.`,
@@ -293,9 +316,40 @@ export function SchedulePage({
 
 	const scopedJobs = jobsInScope(jobs, projectRefs, activeScope)
 	const view = listView(scopedJobs, { query, filter, sort, showCompleted })
+	const card = (job: ScheduleJobSummaryAnswer) => {
+		const projectId = jobProjectId(job, projectRefs)
+		// Under one project's filter the task is named by that one, also when its folder is in two.
+		const project = scopedProject?.name ?? projectRefs.find((item) => item.id === projectId)?.name
+		return (
+			<Card
+				key={job.id}
+				job={job}
+				{...(project ? { project } : {})}
+				now={now}
+				busy={busy.has(job.id)}
+				onOpen={() => setOpenId(job.id)}
+				onToggle={() => {
+					const c = controlsFor(job)
+					follow.current = { id: job.id, was: job.state }
+					if (c.toggle.action)
+						void act(
+							job,
+							c.toggle.action,
+							c.toggle.action === 'pause' ? `${job.name} paused.` : `${job.name} resumed.`,
+						)
+				}}
+				onRun={() => void act(job, 'run', `${job.name} starts shortly.`)}
+				onEdit={() => edit(job)}
+				onDelete={() => {
+					rememberFocus()
+					setRemoving(job)
+				}}
+			/>
+		)
+	}
 
 	return (
-		<main className="schedule-page" aria-label="Scheduled tasks" data-schedule-page>
+		<main ref={page} className="schedule-page" aria-label="Scheduled tasks" data-schedule-page>
 			<div className="schedule-content" data-schedule-content>
 				{open ? (
 					<DetailPage
@@ -341,41 +395,6 @@ export function SchedulePage({
 								</Tabs.List>
 							</Tabs.Root>
 							<div className="schedule-tools" data-audit-row>
-								{projectRefs.length > 0 && (
-									<Menu.Root>
-										<Menu.Trigger
-											className="schedule-project-filter"
-											aria-label={`Project: ${scopeLabel(activeScope, projectRefs)}`}
-											data-active={activeScope !== 'all' || undefined}
-										>
-											<span className="schedule-project-filter-name">
-												{scopeLabel(activeScope, projectRefs)}
-											</span>
-											<ChevronDownIcon aria-hidden="true" />
-										</Menu.Trigger>
-										<MenuPopup
-											label="Project"
-											items={[
-												{
-													label: ALL_PROJECTS_LABEL,
-													checked: activeScope === 'all',
-													onSelect: () => setScope('all'),
-												},
-												...projectRefs.map((item) => ({
-													label: item.name,
-													checked:
-														typeof activeScope === 'object' && activeScope.projectId === item.id,
-													onSelect: () => setScope({ projectId: item.id }),
-												})),
-												{
-													label: NO_PROJECT_LABEL,
-													checked: activeScope === 'none',
-													onSelect: () => setScope('none'),
-												},
-											]}
-										/>
-									</Menu.Root>
-								)}
 								{searching ? (
 									<div className="customize-search schedule-search">
 										<SearchIcon aria-hidden="true" />
@@ -419,31 +438,58 @@ export function SchedulePage({
 								<Menu.Root>
 									<Menu.Trigger
 										className="schedule-icon-button"
-										aria-label="Filter scheduled tasks"
-										data-active={filter !== 'all' || undefined}
+										aria-label="Filter and sort scheduled tasks"
+										title={activeScope === 'all' ? undefined : scopeLabel(activeScope, projectRefs)}
+										data-active={filter !== 'all' || activeScope !== 'all' || undefined}
 									>
 										<FilterIcon />
 									</Menu.Trigger>
-									<MenuPopup
-										label="Filter"
-										items={SCHEDULE_FILTERS.map((item) => ({
-											label: item.label,
-											checked: filter === item.id,
-											onSelect: () => setFilter(item.id),
-										}))}
-									/>
-								</Menu.Root>
-								<Menu.Root>
-									<Menu.Trigger className="schedule-icon-button" aria-label="Sort scheduled tasks">
-										<SortIcon />
-									</Menu.Trigger>
-									<MenuPopup
-										label="Sort"
-										items={SCHEDULE_SORTS.map((item) => ({
-											label: item.label,
-											checked: sort === item.id,
-											onSelect: () => setSort(item.id),
-										}))}
+									<GroupedMenuPopup
+										label="Filter and sort"
+										groups={[
+											...(projectRefs.length > 0
+												? [
+														{
+															label: 'Project',
+															items: [
+																{
+																	label: ALL_PROJECTS_LABEL,
+																	checked: activeScope === 'all',
+																	onSelect: () => setScope('all'),
+																},
+																...projectRefs.map((item) => ({
+																	label: item.name,
+																	checked:
+																		typeof activeScope === 'object' &&
+																		activeScope.projectId === item.id,
+																	onSelect: () => setScope({ projectId: item.id }),
+																})),
+																{
+																	label: NO_PROJECT_LABEL,
+																	checked: activeScope === 'none',
+																	onSelect: () => setScope('none'),
+																},
+															],
+														},
+													]
+												: []),
+											{
+												label: 'Status',
+												items: SCHEDULE_FILTERS.map((item) => ({
+													label: item.label,
+													checked: filter === item.id,
+													onSelect: () => setFilter(item.id),
+												})),
+											},
+											{
+												label: 'Sort by',
+												items: SCHEDULE_SORTS.map((item) => ({
+													label: item.label,
+													checked: sort === item.id,
+													onSelect: () => setSort(item.id),
+												})),
+											},
+										]}
 									/>
 								</Menu.Root>
 								<Menu.Root>
@@ -507,37 +553,18 @@ export function SchedulePage({
 							<p className="schedule-quiet">No task matches.</p>
 						) : (
 							<>
-								<ul className="schedule-cards">
-									{view.rows.map((job) => (
-										<Card
-											key={job.id}
-											job={job}
-											now={now}
-											busy={busy.has(job.id)}
-											onOpen={() => setOpenId(job.id)}
-											onToggle={() => {
-												const c = controlsFor(job)
-												if (c.toggle.action)
-													void act(
-														job,
-														c.toggle.action,
-														c.toggle.action === 'pause'
-															? `${job.name} paused.`
-															: `${job.name} resumed.`,
-													)
-											}}
-											onRun={() => void act(job, 'run', `${job.name} starts shortly.`)}
-											onEdit={() => edit(job)}
-											onDelete={() => {
-												returnTo.current =
-													document.activeElement instanceof HTMLElement
-														? document.activeElement
-														: null
-												setRemoving(job)
-											}}
-										/>
-									))}
-								</ul>
+								{filter === 'all' ? (
+									scheduleGroups(view.rows).map((group) => (
+										<section key={group.id} aria-labelledby={`schedule-group-${group.id}`}>
+											<h2 id={`schedule-group-${group.id}`} className="schedule-group-heading">
+												{group.label}
+											</h2>
+											<ul className="schedule-cards">{group.rows.map(card)}</ul>
+										</section>
+									))
+								) : (
+									<ul className="schedule-cards">{view.rows.map(card)}</ul>
+								)}
 								{(view.hidden > 0 || showCompleted) && (
 									<p className="schedule-foot-note">
 										{showCompleted
@@ -577,7 +604,7 @@ export function SchedulePage({
 					api={api}
 					job={jobs.find((job) => job.id === confirming.id) ?? confirming}
 					discard={confirming.id === discardable}
-					returnFocus={() => returnTo.current}
+					returnFocus={backTo}
 					onClose={(kept) => {
 						setConfirming(undefined)
 						setDiscardable(undefined)
@@ -593,7 +620,7 @@ export function SchedulePage({
 					job={jobs.find((job) => job.id === editing.job.id) ?? editing.job}
 					{...(editing.source ? { source: editing.source } : {})}
 					folders={folders}
-					returnFocus={() => returnTo.current}
+					returnFocus={backTo}
 					onClose={() => {
 						setEditing(undefined)
 						setEdited((count) => count + 1)
@@ -610,11 +637,12 @@ export function SchedulePage({
 					description="The task stops running and is removed. The conversations its runs opened are kept."
 					actionLabel="Delete"
 					pendingLabel="Deleting…"
-					returnFocus={() => returnTo.current}
+					returnFocus={backTo}
 					onClose={() => setRemoving(undefined)}
 					onConfirm={async () => {
 						const result = await runScheduleAction(api, 'delete', removing.id)
 						if (!result.ok) throw new Error(result.message)
+						returnTo.current = null
 						if (openId === removing.id) setOpenId(undefined)
 						notify(`${removing.name} deleted.`, { tone: 'success' })
 					}}
@@ -681,6 +709,7 @@ export function Switch({
 function Controls({
 	job,
 	busy,
+	menu,
 	onToggle,
 	onRun,
 	onEdit,
@@ -688,14 +717,22 @@ function Controls({
 }: {
 	job: ScheduleJobSummaryAnswer
 	busy: boolean
+	/** Edit and Delete behind one "..." button, as a row of the list has them. */
+	menu?: boolean
 	onToggle: () => void
 	onRun: () => void
 	onEdit: () => void
 	onDelete: () => void
 }) {
 	const c = controlsFor(job)
+	const cell = useRef<HTMLDivElement>(null)
+	// The menu entry is gone by the time a dialog closes: the focus goes back to the button.
+	const fromMenu = (then: () => void) => () => {
+		cell.current?.querySelector<HTMLElement>('.customize-more')?.focus()
+		then()
+	}
 	return (
-		<div className="schedule-controls-cell" data-audit-row>
+		<div ref={cell} className="schedule-controls-cell" data-audit-row>
 			{c.runNow.shown && (
 				<button
 					type="button"
@@ -716,29 +753,48 @@ function Controls({
 				title={c.toggle.why}
 				onChange={onToggle}
 			/>
-			<button
-				type="button"
-				className="schedule-icon-button"
-				aria-label={`Edit ${job.name}`}
-				onClick={onEdit}
-			>
-				<PencilIcon />
-			</button>
-			<button
-				type="button"
-				className="schedule-icon-button"
-				aria-label={`Delete ${job.name}`}
-				disabled={busy}
-				onClick={onDelete}
-			>
-				<TrashIcon />
-			</button>
+			{menu ? (
+				<MoreMenu
+					label={`More options for ${job.name}`}
+					items={[
+						{ label: 'Edit', icon: PencilIcon, onSelect: fromMenu(onEdit) },
+						{
+							label: 'Delete',
+							icon: TrashIcon,
+							danger: true,
+							disabled: busy,
+							onSelect: fromMenu(onDelete),
+						},
+					]}
+				/>
+			) : (
+				<>
+					<button
+						type="button"
+						className="schedule-icon-button"
+						aria-label={`Edit ${job.name}`}
+						onClick={onEdit}
+					>
+						<PencilIcon />
+					</button>
+					<button
+						type="button"
+						className="schedule-icon-button"
+						aria-label={`Delete ${job.name}`}
+						disabled={busy}
+						onClick={onDelete}
+					>
+						<TrashIcon />
+					</button>
+				</>
+			)}
 		</div>
 	)
 }
 
 function Card({
 	job,
+	project,
 	now,
 	busy,
 	onOpen,
@@ -748,6 +804,8 @@ function Card({
 	onDelete,
 }: {
 	job: ScheduleJobSummaryAnswer
+	/** The name of the project the task works in, when it works in one. */
+	project?: string
 	now: Date
 	busy: boolean
 	onOpen: () => void
@@ -757,18 +815,30 @@ function Card({
 	onDelete: () => void
 }) {
 	const status = statusChip(job)
+	const about = useId()
+	const { when, where } = scheduleParts(job)
+	// A folder that is nobody's project goes by its own name; the whole path is said on hover.
+	const place =
+		project ??
+		(job.folder
+			? where
+					.replace(/[\\/]+$/, '')
+					.split(/[\\/]/)
+					.pop()
+			: where)
 	return (
-		<li className="schedule-card" data-state={job.state}>
+		<li className="schedule-card" data-state={job.state} data-job={job.id}>
 			<button
 				type="button"
 				className="schedule-card-main"
 				aria-label={`Open ${job.name}`}
+				aria-describedby={about}
 				onClick={onOpen}
 			>
 				<span className="schedule-tile" data-tone={tileTone(job)} aria-hidden="true">
 					{waitsForAnswer(job) || job.state === 'held' ? <TriangleAlertIcon /> : <ClockIcon />}
 				</span>
-				<span className="schedule-card-copy">
+				<span className="schedule-card-copy" id={about}>
 					<span className="schedule-card-title" data-audit-row>
 						<span className="schedule-card-name">{job.name}</span>
 						<ChipView chip={status} />
@@ -777,11 +847,13 @@ function Card({
 						))}
 					</span>
 					<span className="schedule-card-line">
-						<span className="schedule-card-when">{scheduleParts(job).when}</span>
-						{scheduleParts(job).where && (
+						<span className="schedule-card-when">{when}</span>
+						{place && (
 							<>
 								<span aria-hidden="true"> · </span>
-								<span className="schedule-card-where">{scheduleParts(job).where}</span>
+								<span className="schedule-card-where" title={job.folder ? where : undefined}>
+									{place}
+								</span>
 							</>
 						)}
 					</span>
@@ -797,6 +869,7 @@ function Card({
 			<Controls
 				job={job}
 				busy={busy}
+				menu
 				onToggle={onToggle}
 				onRun={onRun}
 				onEdit={onEdit}
@@ -1621,40 +1694,6 @@ function DetailPage({
 						onReview={(source) => onEdit(job, source)}
 						onChanged={() => setChanged((count) => count + 1)}
 					/>
-					<section aria-labelledby="schedule-runs">
-						<h3 id="schedule-runs">Runs</h3>
-						<div className="schedule-box">
-							{last ? (
-								<>
-									<div className="schedule-run-head" data-audit-row>
-										<ChipView chip={runStatus(last.status)} />
-										<span className="schedule-run-facts">{runFacts(last, now)}</span>
-										{last.sessionId && (
-											<button
-												type="button"
-												className="schedule-secondary"
-												onClick={() =>
-													last.sessionId && onOpenSession(last.sessionId, last.folder ?? job.folder)
-												}
-											>
-												Open conversation
-											</button>
-										)}
-									</div>
-									{(last.summary ?? last.reason) && (
-										<p className="schedule-run-summary">
-											{/* A finished run has a reason only when something was left undone. */}
-											{last.status === 'completed' && last.reason
-												? [last.reason, last.summary].filter(Boolean).join(' ')
-												: (last.summary ?? last.reason)}
-										</p>
-									)}
-								</>
-							) : (
-								<p className="schedule-quiet">{history ? 'No run yet.' : 'Reading…'}</p>
-							)}
-						</div>
-					</section>
 					<section aria-labelledby="schedule-history">
 						<h3 id="schedule-history">History</h3>
 						<div className="schedule-box schedule-history">
@@ -1662,23 +1701,48 @@ function DetailPage({
 								<p className="schedule-quiet">{history ? 'Nothing recorded yet.' : 'Reading…'}</p>
 							) : (
 								<ul>
-									{rows.map((row) => (
-										<li key={row.key} data-audit-row>
-											<ChipView chip={row.chip} />
-											<span className="schedule-history-text">{row.text}</span>
-											<span className="schedule-history-at">{row.at}</span>
-											{row.sessionId && (
-												<button
-													type="button"
-													className="schedule-link"
-													aria-label={`Open the run of ${row.at}`}
-													onClick={() => row.sessionId && onOpenSession(row.sessionId, row.folder)}
-												>
-													Open
-												</button>
-											)}
-										</li>
-									))}
+									{rows.map((row) =>
+										// The newest run is read here in full: how it ended, what it took and said.
+										last && row.key === `run:${last.runId}` ? (
+											<li key={row.key} className="schedule-run-latest">
+												<div className="schedule-run-head" data-audit-row>
+													<ChipView chip={row.chip} />
+													<span className="schedule-run-facts">{runFacts(last, now)}</span>
+													{last.sessionId && (
+														<button
+															type="button"
+															className="schedule-secondary"
+															onClick={() =>
+																last.sessionId &&
+																onOpenSession(last.sessionId, last.folder ?? job.folder)
+															}
+														>
+															Open conversation
+														</button>
+													)}
+												</div>
+												{row.text && <p className="schedule-run-summary">{row.text}</p>}
+											</li>
+										) : (
+											<li key={row.key} data-audit-row>
+												<ChipView chip={row.chip} />
+												<span className="schedule-history-text">{row.text}</span>
+												<span className="schedule-history-at">{row.at}</span>
+												{row.sessionId && (
+													<button
+														type="button"
+														className="schedule-link"
+														aria-label={`Open the run of ${row.at}`}
+														onClick={() =>
+															row.sessionId && onOpenSession(row.sessionId, row.folder)
+														}
+													>
+														Open
+													</button>
+												)}
+											</li>
+										),
+									)}
 								</ul>
 							)}
 						</div>

@@ -39,6 +39,8 @@ const allowing = (...patterns) => [
 	...patterns.map((pattern) => ({ source: "main", pattern })),
 ];
 const NOT_CONFIGURED = /Error occurred in handler for 'namzu:modelSettings': Error: This provider is not configured\./;
+// The model menu of the page behind Settings can ask for a removed key's list before it hears the key is gone.
+const REMOVED_KEY_LIST = /Error occurred in handler for 'namzu:models': Error: This provider is not configured\./;
 
 function flow(name, options, body) {
 	test(name, { timeout: 240000 }, async () => {
@@ -103,7 +105,7 @@ flow(
 		// Nothing is connected: a model server running on this computer would count as a ready model.
 		env: { NAMZU_E2E_NO_LOCAL_MODELS: "1" },
 		rules: [{ match: /hello/i, steps: [{ text: "Scripted hello back." }] }],
-		allow: allowing(NOT_CONFIGURED),
+		allow: allowing(NOT_CONFIGURED, REMOVED_KEY_LIST),
 	},
 	async (w) => {
 		await openProject(w);
@@ -125,7 +127,7 @@ flow(
 		await expect(w.page.getByText("Not connected").first()).toBeVisible({ timeout: T });
 		await shots(w, "02-models-section-before");
 
-		const add = w.page.getByRole("button", { name: "Add an API key for OpenAI", exact: true });
+		const add = w.page.getByRole("button", { name: "Connect OpenAI", exact: true });
 		await add.click();
 		const field = w.page.getByLabel("OpenAI API key");
 		await expect(field).toBeFocused();
@@ -135,7 +137,9 @@ flow(
 		await w.page.getByRole("button", { name: "Save key" }).click();
 		// Saved and checked with a cheap authenticated call, not a message.
 		await expect(w.page.getByText("OpenAI accepted the key.")).toBeVisible({ timeout: T });
-		await expect(w.page.getByText("Connected with the key you saved")).toBeVisible();
+		const saved = w.page.locator(".models-row").filter({ has: w.page.getByRole("heading", { name: "OpenAI", exact: true }) });
+		await expect(saved.locator(".models-row-status")).toHaveText("Connected");
+		await expect(saved.locator(".models-row-status")).toHaveAttribute("title", "Connected with the key you saved");
 		await expect(w.page.getByLabel("OpenAI API key")).toHaveCount(0);
 		await shots(w, "04-models-connected");
 
@@ -171,7 +175,8 @@ flow(
 
 		// Removing the key returns the empty state; nothing is left on disk.
 		await openModels(w);
-		await w.page.getByRole("button", { name: "Remove the saved API key for OpenAI" }).click();
+		await w.page.getByRole("button", { name: "More options for OpenAI", exact: true }).click();
+		await w.page.getByRole("menuitem", { name: "Remove key", exact: true }).click();
 		await expect(w.page.getByText("The saved key was removed.")).toBeVisible({ timeout: T });
 		assert.equal(existsSync(stored), false, "the last key leaves no file behind");
 		await closeSettings(w);
@@ -188,7 +193,7 @@ flow(
 	async (w) => {
 		await openProject(w);
 		await openModels(w);
-		await w.page.getByRole("button", { name: "Add an API key for OpenAI", exact: true }).click();
+		await w.page.getByRole("button", { name: "Connect OpenAI", exact: true }).click();
 		const field = w.page.getByLabel("OpenAI API key");
 		await field.fill("two words");
 		await w.page.getByRole("button", { name: "Save key" }).click();
@@ -199,7 +204,7 @@ flow(
 		await expect(discard).toBeVisible();
 		await discard.getByRole("button", { name: "Discard", exact: true }).click();
 		await expect(w.page.getByLabel("OpenAI API key")).toHaveCount(0);
-		await expect(w.page.getByRole("button", { name: "Add an API key for OpenAI", exact: true })).toBeFocused();
+		await expect(w.page.getByRole("button", { name: "Connect OpenAI", exact: true })).toBeFocused();
 		assert.equal(existsSync(join(w.home, "api-keys.json")), false);
 	},
 );

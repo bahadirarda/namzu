@@ -14,6 +14,7 @@ import {
 	wrapChoiceText,
 } from '../tui/terminal-choice-text.js'
 
+import { isTrusted } from '../integrations/trust/store.js'
 import {
 	type ReadSettingsOptions,
 	type SettingState,
@@ -382,6 +383,28 @@ export function renderSettingList(
 	return lines.join('\n')
 }
 
+/** What decides a row instead of the person's own file, by name; undefined when nothing does. */
+export function settingNote(row: SettingRow): string | undefined {
+	if (row.turnedOffBy) return turnedOffNote(row.turnedOffBy)
+	if (row.layer && row.layer !== 'user' && row.env?.value !== '')
+		return layerNote(row.layer, row.env, row.set)
+	if (row.env) return environmentNote(row.env)
+	return undefined
+}
+
+/**
+ * The note for the line that follows a change. A folder's files are read only once it is trusted,
+ * so in a folder that is not, what they hold overrules nothing and is not named.
+ */
+function noteAfterChange(row: SettingRow, opts: ReadSettingsOptions): string {
+	const fromFolder = [row.layer, row.turnedOffBy].some(
+		(layer) => layer === 'project' || layer === 'local',
+	)
+	if (fromFolder && !isTrusted(opts.cwd ?? process.cwd(), opts.home)) return ''
+	const note = settingNote(row)
+	return note === undefined ? '' : ` ${note}`
+}
+
 /** One setting in full: value, default, range or choices, when a change applies and where it lives. */
 export function renderSetting(row: SettingRow, file: string): string {
 	const lines = [`${row.label} (${row.key})`, row.description, '']
@@ -389,10 +412,8 @@ export function renderSetting(row: SettingRow, file: string): string {
 		`Value:    ${row.set ? row.valueText : `default (${row.defaultText})`}${row.set ? ' (set in the user file)' : ''}`,
 	)
 	if (row.effectiveText !== undefined) lines.push(`In force: ${row.effectiveText}`)
-	if (row.turnedOffBy) lines.push(`Note:     ${turnedOffNote(row.turnedOffBy)}`)
-	else if (row.layer && row.layer !== 'user' && row.env?.value !== '')
-		lines.push(`Note:     ${layerNote(row.layer, row.env, row.set)}`)
-	else if (row.env) lines.push(`Note:     ${environmentNote(row.env)}`)
+	const note = settingNote(row)
+	if (note !== undefined) lines.push(`Note:     ${note}`)
 	// When a change applies follows the default, as on the Desktop row.
 	lines.push(`Default:  ${row.defaultText.replace(/\.$/, '')}. ${row.appliesText}`)
 	const control = row.control
@@ -666,7 +687,8 @@ export type SettingPlan =
 			readonly confirm?: string
 			/** Writes the change and says what it did and when it applies. */
 			readonly apply: () => string
-			readonly applyForScreen: () => string
+			/** `live`: the running terminal takes this change at once, so no restart is spoken of. */
+			readonly applyForScreen: (live?: boolean) => string
 	  }
 
 function sameValue(a: unknown, b: unknown): boolean {
@@ -680,7 +702,7 @@ function sameValue(a: unknown, b: unknown): boolean {
 export function planSettingChange(
 	key: string,
 	text: string | undefined,
-	opts: UserConfigWriteOptions = {},
+	opts: ReadSettingsOptions = {},
 ): SettingPlan {
 	const entry = findSetting(key)
 	if (!entry) return { ok: false, error: unknownSettingMessage(key) }
@@ -736,24 +758,27 @@ export function planSettingChange(
 				text === undefined || !row.set
 					? `${row.label} is back to its default: ${row.defaultText.replace(/\.$/, '')}.`
 					: `${row.label} is now ${row.valueText}.`
-			return `${head} ${row.appliesText}`
+			return `${head} ${row.appliesText}${noteAfterChange(row, opts)}`
 		},
 		// The terminal screen's wording: what was set, and the apply time only when a
 		// restart is needed to see it.
-		applyForScreen: () => {
+		applyForScreen: (live = false) => {
 			writeSetting({ path: key, ...(value !== undefined ? { value } : {}) }, opts)
 			const row = readSettingRow(key, opts)
 			const head =
 				text === undefined || !row.set
 					? `Set ${row.label} to default (${row.defaultText.replace(/\.$/, '')})`
 					: `Set ${row.label} to ${row.valueText}`
-			const restart = entry.appliesWhen === 'next-start' || entry.appliesWhen === 'next-launch'
-			return restart ? `${head}. ${row.appliesText}` : head
+			const restart =
+				!live && (entry.appliesWhen === 'next-start' || entry.appliesWhen === 'next-launch')
+			const note = noteAfterChange(row, opts)
+			if (restart) return `${head}. ${row.appliesText}${note}`
+			return note === '' ? head : `${head}.${note}`
 		},
 	}
 }
 
 /** What `namzu config get <key>` prints, as text. */
-export function describeSetting(key: string, opts: UserConfigWriteOptions = {}): string {
+export function describeSetting(key: string, opts: ReadSettingsOptions = {}): string {
 	return renderSetting(readSettingRow(key, opts), userConfigPath(opts))
 }

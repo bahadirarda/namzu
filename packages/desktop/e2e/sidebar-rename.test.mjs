@@ -78,13 +78,15 @@ flow("a conversation only the sidebar lists after a restart is renamed, and keep
 	await expect(row(w, "Alpha renamed")).toBeVisible({ timeout: T });
 });
 
-flow("a name left in the field when the dialog loses focus to Save is kept", async (w) => {
+flow("a name left in the field when the keyboard leaves it is kept", async (w) => {
 	await twoChats(w);
 	await row(w, "alpha chat").click({ button: "right" });
 	await w.page.getByRole("menuitem", { name: /^Rename/ }).click();
-	await w.page.getByRole("textbox", { name: "Conversation name" }).fill("Alpha by button");
-	await w.page.getByRole("button", { name: "Save", exact: true }).click();
-	await expect(row(w, "Alpha by button")).toBeVisible({ timeout: T });
+	const field = w.page.getByRole("textbox", { name: "Conversation name" });
+	await field.fill("Alpha by leaving");
+	await w.page.keyboard.press("Tab");
+	await expect(field).toHaveCount(0, { timeout: T });
+	await expect(row(w, "Alpha by leaving")).toBeVisible({ timeout: T });
 });
 
 // The reply's turn owns the conversation's log until it ends, so the host keeps the name and writes it then.

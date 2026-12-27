@@ -6,9 +6,11 @@
  * setting the terminal has.
  */
 
+import { readFileSync } from 'node:fs'
 import { render } from 'ink-testing-library'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { deleteUserConfigValue, userConfigPath } from '../../config/user-config.js'
 import type { Preferences } from '../../integrations/providers/index.js'
 import { genericPresenter } from '../__fixtures__/generic-presenter.js'
 import type { AgentEvent, AgentSession } from '../agent.js'
@@ -172,22 +174,57 @@ describe('/config', () => {
 		const labels = [
 			'Theme',
 			'Reduce motion',
-			'Session recap',
+			'Recap when you return',
 			'Tips',
-			'Composer triggers',
+			'Trigger words',
 			'Setting sources',
 		]
-		const seenAll = () => labels.every((label) => harness.frames.join('\n').includes(label))
-		// Each Down moves the selection, so the screen changing is the settled
-		// signal; stop as soon as every row has been drawn.
-		for (let i = 0; i < 40 && !seenAll(); i += 1) {
-			const before = harness.lastFrame()
-			harness.stdin.write('\x1b[B')
-			await vi.waitFor(() => expect(harness.lastFrame()).not.toBe(before))
+		// Each of the four tabs, read to its end a page at a time.
+		for (let tab = 0; tab < 4; tab += 1) {
+			for (const key of ['\x1b[6~', '\x1b[6~', '\x1b[C']) {
+				harness.stdin.write(key)
+				await tick(30)
+			}
 		}
 		const seen = harness.frames.join('\n')
 		for (const label of labels) {
 			expect(seen, `no ${label} row`).toContain(label)
 		}
+	})
+
+	it('closes with the reply it was opened beside, however often it was drawn again', async () => {
+		let release!: () => void
+		hold = new Promise<void>((resolve) => {
+			release = resolve
+		})
+		const harness = await open()
+		await send(harness, 'go')
+		await vi.waitFor(() => expect(harness.lastFrame() ?? '').toContain('first words'))
+		await send(harness, '/config')
+		await vi.waitFor(() => expect(harness.lastFrame() ?? '').toContain('Configuration'))
+		harness.stdin.write('\x1b[B')
+		await tick(30)
+		harness.stdin.write('\x1b[C')
+		await vi.waitFor(() => expect(harness.lastFrame() ?? '').toContain('Notification'))
+		release()
+		await vi.waitFor(() => expect(harness.lastFrame() ?? '').not.toContain('Changes save'))
+	})
+
+	it('changes a switch where it stands, and the screen stays', async () => {
+		const harness = await open()
+		await send(harness, '/config')
+		await vi.waitFor(() => expect(harness.lastFrame() ?? '').toContain('Configuration'))
+		harness.stdin.write('/')
+		await tick(20)
+		harness.stdin.write('tips while')
+		await vi.waitFor(() => expect(harness.lastFrame() ?? '').toMatch(/Tips\s+\[x\] On/))
+		harness.stdin.write('\r')
+		await vi.waitFor(() => expect(harness.lastFrame() ?? '').toMatch(/Tips\s+\[ \] Off/))
+		expect(harness.lastFrame() ?? '').toContain('Configuration')
+		expect(readFileSync(userConfigPath(), 'utf8')).toContain('spinnerTips: false')
+		harness.stdin.write(' ')
+		await tick(20)
+		harness.stdin.write('\r')
+		deleteUserConfigValue(['tui', 'spinnerTips'])
 	})
 })

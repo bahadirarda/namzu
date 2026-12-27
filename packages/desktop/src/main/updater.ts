@@ -6,6 +6,7 @@ import {
 	type UpdateState,
 	type UpdateUiBusy,
 	isUpdateUiBusy,
+	stoppableWork,
 } from '../shared/update-protocol.js'
 import { releaseDerivedEnvironment } from './derived-environment.js'
 import { type AppCheckAnswer, appCheckAnswer } from './update-check-dialog.js'
@@ -300,6 +301,8 @@ export interface UpdateControllerOptions {
 	feedMayHoldNoRelease?: boolean
 	/** Facts the main process owns: turns, permissions, background work. */
 	mainBlockers: () => UpdateBlocker[]
+	/** Each piece of running work a restart would end, by a name of its own. */
+	workUnderWay?: () => readonly string[]
 	/** Brings the facts that are only read now and then up to date, before a restart is decided. */
 	refreshBlockers?: () => Promise<void>
 	/** Our own graceful shutdown. It runs completely before the installer starts. */
@@ -395,6 +398,8 @@ export class UpdateController {
 	private idleTimer?: ReturnType<typeof setTimeout>
 	/** The restart the person asked for, kept until it happens or they take it back. */
 	private request?: {
+		/** The person said Restart now: what was named and running then does not hold it back. */
+		stop?: { blockers: UpdateBlocker[]; work: ReadonlySet<string> }
 		closeCopies: boolean
 		covered?: Holder[]
 		/** For a restart nobody asked for by hand: looked at last, just before the app stops. */
@@ -752,15 +757,35 @@ export class UpdateController {
 		options: UpdateInstallOptions = {},
 		onlyIf?: () => Promise<boolean>,
 	): Promise<UpdateInstallResult> {
-		if (this.proceeding || this.installing) return { ok: true }
+		if (this.proceeding || this.installing) {
+			// Said while the restart is being looked at: the next look takes it in.
+			if (options.stopWork) this.allowStopping(options.stopWork)
+			return { ok: true }
+		}
 		if (this.current.status !== 'ready')
 			return { ok: false, error: 'No update is ready to install.' }
+		// "Restart now" adds to the request that waits: what else it asked for still holds.
+		if (options.stopWork) {
+			// Taken back meanwhile, perhaps in another window: a late press asks for nothing new.
+			if (!this.request) return this.takenBack()
+			this.allowStopping(options.stopWork)
+			return this.proceed()
+		}
 		this.request =
 			options.closeCopies === true
 				? { closeCopies: true, covered: [...this.copies] }
 				: { closeCopies: false }
 		if (onlyIf) this.request.onlyIf = onlyIf
 		return this.proceed()
+	}
+
+	/** The person agreed to end what the notice they saw named, and nothing that began since. */
+	private allowStopping(named: readonly UpdateBlocker[]): void {
+		if (!this.request) return
+		this.request.stop = {
+			blockers: named.filter((blocker) => stoppableWork[blocker]),
+			work: new Set(this.options.workUnderWay?.() ?? []),
+		}
 	}
 
 	/**
@@ -843,8 +868,16 @@ export class UpdateController {
 		}
 		const state = this.current
 		if (!this.request || state.status !== 'ready') return this.takenBack()
-		const blockers = this.blockers()
+		const all = this.blockers()
+		const agreed = this.request.stop
+		// Work that began since the person agreed was never named to them.
+		const more = agreed && this.options.workUnderWay?.().some((work) => !agreed.work.has(work))
+		let blockers = more ? all : all.filter((blocker) => !agreed?.blockers.includes(blocker))
 		if (blockers.length === 0) return undefined
+		// Something the person was not told about is in the way: the agreement ends, and the notice
+		// names everything again.
+		this.request.stop = undefined
+		blockers = all
 		if (!state.waiting || !sameBlockers(blockers, state.waiting))
 			this.set({
 				status: 'ready',

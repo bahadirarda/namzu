@@ -1,0 +1,23 @@
+/* Where a dragged row would land. */
+.sidebar-thread-item[data-drop]::after,
+.sidebar-project-group[data-drop]::after {
+	position: absolute;
+	inset-inline: 0;
+	height: 2px;
+	border-radius: 1px;
+	background: var(--primary);
+	content: "";
+	pointer-events: none;
+	z-index: 1;
+}
+.sidebar-project-group[data-drop] {
+	position: relative;
+}
+.sidebar-thread-item[data-drop="before"]::after,
+.sidebar-project-group[data-drop="before"]::after {
+	top: 0;
+}
+.sidebar-thread-item[data-drop="after"]::after,
+.sidebar-project-group[data-drop="after"]::after {
+	bottom: 0;
+}

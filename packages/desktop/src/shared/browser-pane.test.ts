@@ -74,3 +74,14 @@ describe('the requests of the tab keys, the menus and the files', () => {
 			expect(() => readBrowserRequest(request)).toThrow('Invalid browser request.')
 	})
 })
+
+it('reads the person’s pointing at a page, and nothing that came with it', () => {
+	expect(readBrowserRequest({ kind: 'pick', on: true, tabId: 'x' })).toEqual({
+		kind: 'pick',
+		on: true,
+	})
+	// Only a plain yes starts it.
+	for (const on of [false, 'true', 1, undefined])
+		expect(readBrowserRequest({ kind: 'pick', on })).toEqual({ kind: 'pick', on: false })
+	expect(readBrowserRequest({ kind: 'page-picture', bytes: [1] })).toEqual({ kind: 'page-picture' })
+})

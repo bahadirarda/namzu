@@ -43,6 +43,8 @@ export interface StateKeyDef {
 	 * the key is kept in a file beside it.
 	 */
 	readonly apart?: true
+	/** For a `conversation` key: what an archived conversation must still have when it comes back. */
+	readonly keptArchived?: true
 }
 
 const after = (prefix: string) => (key: string) => key.slice(prefix.length) || undefined
@@ -288,6 +290,30 @@ export const STATE_KEYS: readonly StateKeyDef[] = [
 		maxEntries: 500,
 		restore: 'soft',
 		ownerOf: after('namzu.background-tasks.1.'),
+	},
+	{
+		// Questions left beside a conversation that the person skipped, so they stay gone.
+		id: 'conv.asides',
+		apart: true,
+		keptArchived: true,
+		scope: 'conversation',
+		match: { prefix: 'namzu.asides.' },
+		maxBytes: 16 * KIB,
+		maxEntries: 500,
+		restore: 'always',
+		ownerOf: after('namzu.asides.'),
+	},
+	{
+		// Suggested tasks a person started or dismissed, so they are not offered again.
+		id: 'conv.tasks',
+		apart: true,
+		keptArchived: true,
+		scope: 'conversation',
+		match: { prefix: 'namzu.tasks.' },
+		maxBytes: 16 * KIB,
+		maxEntries: 500,
+		restore: 'always',
+		ownerOf: after('namzu.tasks.'),
 	},
 	{
 		id: 'ui.panelWidth',

@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { ACTIVITY_NOTIFICATION, COMPUTER_FRAME_NOTIFICATION } from '../shared/computer-protocol.js'
 import { LIMITS_NOTIFICATION } from '../shared/limits-protocol.js'
 import { OUTCOME_NOTIFICATION } from '../shared/outcome-protocol.js'
+import { PULL_REQUEST_LINK_NOTIFICATION } from '../shared/pull-request-marks.js'
 import { QUESTION_CLOSED_NOTIFICATION, QUESTION_NOTIFICATION } from '../shared/question-protocol.js'
 import { TERMINAL_NOTIFICATIONS, TERMINAL_SCREEN_METHOD } from '../shared/terminal-protocol.js'
 import { buildEngineLaunch, namzuPermissionArgument } from '../shared/terminal-tabs.js'
@@ -19,6 +20,8 @@ import { AGENT_PANE_REQUESTS } from './agent-pane-acp.js'
 import { OPTIONAL_EXTENSION_GROUPS } from './extension-groups.js'
 import { KERNEL_CONTRACT_RANGE } from './kernel/keys.js'
 import {
+	DESKTOP_APP_ACTIONS_CAPABILITY,
+	DESKTOP_APP_ACT_METHOD,
 	DESKTOP_BROWSER_PANE_CAPABILITY,
 	DESKTOP_BROWSER_PANE_NEW_TAB_CAPABILITY,
 	DESKTOP_BROWSER_PANE_PERSON_TABS_CAPABILITY,
@@ -28,10 +31,15 @@ import {
 	DESKTOP_COMPUTER_FRAME_JPEG_CAPABILITY,
 	DESKTOP_MICROSOFT_SIGN_IN_CAPABILITY,
 	DESKTOP_PROJECT_THREADS_CAPABILITY,
+	DESKTOP_QUESTION_ASIDE_CAPABILITY,
 	DESKTOP_RETRY_LIVE_INPUT_CAPABILITY,
 	DESKTOP_SCHEDULE_CARD_CAPABILITY,
+	DESKTOP_SECRET_ASK_METHOD,
+	DESKTOP_SECRET_CANCEL_METHOD,
+	DESKTOP_SECRET_PROMPT_CAPABILITY,
 	DESKTOP_SHELL_TAB_CAPABILITY,
 	DESKTOP_SHELL_TAB_READ_METHOD,
+	DESKTOP_TASK_SUGGESTION_CAPABILITY,
 	DESKTOP_TOOL_SERVERS_CAPABILITY,
 	DESKTOP_WORKFLOWS_CAPABILITY,
 	REQUIRED_EXTENSIONS,
@@ -130,6 +138,10 @@ describe('the app against the desktop contract inventory', () => {
 			DESKTOP_TOOL_SERVERS_CAPABILITY,
 			DESKTOP_RETRY_LIVE_INPUT_CAPABILITY,
 			DESKTOP_SHELL_TAB_CAPABILITY,
+			DESKTOP_QUESTION_ASIDE_CAPABILITY,
+			DESKTOP_TASK_SUGGESTION_CAPABILITY,
+			DESKTOP_APP_ACTIONS_CAPABILITY,
+			DESKTOP_SECRET_PROMPT_CAPABILITY,
 		]).toEqual(inventory.initialize.client.optionalCapabilities)
 		expect(
 			desktopInitializeParams('1.2.3', [
@@ -145,6 +157,10 @@ describe('the app against the desktop contract inventory', () => {
 				DESKTOP_TOOL_SERVERS_CAPABILITY,
 				DESKTOP_RETRY_LIVE_INPUT_CAPABILITY,
 				DESKTOP_SHELL_TAB_CAPABILITY,
+				DESKTOP_QUESTION_ASIDE_CAPABILITY,
+				DESKTOP_TASK_SUGGESTION_CAPABILITY,
+				DESKTOP_APP_ACTIONS_CAPABILITY,
+				DESKTOP_SECRET_PROMPT_CAPABILITY,
 			]).capabilities,
 		).toEqual([
 			...inventory.initialize.client.capabilities,
@@ -237,6 +253,11 @@ describe('the app against the desktop contract inventory', () => {
 			...Object.values(AGENT_PANE_REQUESTS),
 			// The request the engine sends to read the shell tab the person has open.
 			DESKTOP_SHELL_TAB_READ_METHOD,
+			// The requests for a password box and for something of the app's own.
+			DESKTOP_SECRET_ASK_METHOD,
+			DESKTOP_SECRET_CANCEL_METHOD,
+			DESKTOP_APP_ACT_METHOD,
+			PULL_REQUEST_LINK_NOTIFICATION,
 		])
 		for (const [file, text] of sources) {
 			if (file.startsWith('kernel/')) continue

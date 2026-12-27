@@ -1,7 +1,7 @@
 import type { ToolCallView, ToolFacts, ToolFailureReason } from '@namzu/sdk'
 import { connectorCall, connectorInput } from '../shared/connector-call.js'
 import { withScratchLabel } from '../shared/conversation-files.js'
-import { QUESTION_TOOL } from '../shared/conversation-status.js'
+import { ASIDE_QUESTION_TOOL, QUESTION_TOOL } from '../shared/conversation-status.js'
 import { type ProjectedToolCall, type ThreadState, threadPhase } from '../shared/projection.js'
 import { leadingMove, withFolderBeside } from '../shared/shell-folder-label.js'
 import { receiptCounts, receiptOf } from './changes-totals.js'
@@ -1220,6 +1220,22 @@ const PLAIN_TOOLS: Readonly<Record<string, PlainTool>> = {
 		'Stopped a background task',
 	],
 	present_file: ['showing a file', 'Showing a file', 'Showed a file'],
+	list_conversations: ['listing conversations', 'Listing conversations', 'Listed conversations'],
+	rename_conversation: ['renaming a conversation', 'Renaming conversation', 'Renamed conversation'],
+	pin_conversation: ['pinning a conversation', 'Pinning conversation', 'Pinned conversation'],
+	archive_conversation: [
+		'archiving a conversation',
+		'Archiving conversation',
+		'Archived conversation',
+	],
+	unarchive_conversation: [
+		'unarchiving a conversation',
+		'Unarchiving conversation',
+		'Unarchived conversation',
+	],
+	open_beside: ['opening a pane', 'Opening pane', 'Opened pane'],
+	suggest_task: ['suggesting a task', 'Suggesting a task', 'Suggested a task'],
+	dismiss_task: ['withdrawing a suggestion', 'Withdrawing a suggestion', 'Withdrew a suggestion'],
 	wait_for_job: [
 		'waiting for a background task',
 		'Waiting for a background task',
@@ -1242,6 +1258,42 @@ const PLAIN_TOOLS: Readonly<Record<string, PlainTool>> = {
 	browser: ['using the browser', 'Using the browser', 'Used the browser'],
 	computer_use: ['using the screen', 'Using the screen', 'Used the screen'],
 	browser_act: ['using the browser', 'Using the browser', 'Used the browser'],
+}
+
+/** Named by what they did, not by the label of the call: a card or the app itself shows what. */
+const PLAIN_ROW_TOOLS = new Set([
+	'suggest_task',
+	'dismiss_task',
+	'list_conversations',
+	'rename_conversation',
+	'pin_conversation',
+	'archive_conversation',
+	'unarchive_conversation',
+	'open_beside',
+])
+
+const UNDONE = {
+	failed: 'Couldn’t finish',
+	cancelled: 'Cancelled',
+	interrupted: 'Interrupted',
+	skipped: 'Skipped',
+	declined: 'Declined',
+} as const
+
+/** The row of such a call. A pane says which it opened, and pinning whether it unpinned. */
+function plainRowLabel(tool: ProjectedToolCall, title: string, state: ToolTranscriptState): string {
+	// A row read back from history has its label on the saved view.
+	const said = caption(tool.callView) ?? caption(tool.view) ?? ''
+	const live = state === 'running' || state === 'waiting'
+	// A call that did not go through must not read as done.
+	if (!live && state !== 'completed') return `${UNDONE[state]} ${plainToolNoun(title)}`
+	if (title === 'open_beside') {
+		const what = /^Open (file|changes|terminal)$/.exec(said)?.[1]
+		if (what) return `${live ? 'Opening' : 'Opened'} ${what}`
+	}
+	if (title === 'pin_conversation' && said.startsWith('Unpin '))
+		return live ? 'Unpinning conversation' : 'Unpinned conversation'
+	return plainToolLabel(title, state)
 }
 
 /** A title with a space or a capital is already words a person reads; only an id is replaced. */
@@ -1533,7 +1585,7 @@ export function toolTranscriptPresentation(
 	const palName = palMessageName(tool)
 	const skill = skillNameOf(tool)
 	const workflow = workflowOfTool(tool)
-	const asked = tool.title === QUESTION_TOOL
+	const asked = tool.title === QUESTION_TOOL || tool.title === ASIDE_QUESTION_TOOL
 	// What the tool reported as fields; before it finished, what the call was about. A call that
 	// failed without reporting anything never started, so it did not go to the background either.
 	const call = callFactsOf(tool)
@@ -1655,6 +1707,9 @@ export function toolTranscriptPresentation(
 		kind = 'skill'
 		detailView = undefined
 		connector = skillDetail(tool, state)
+	} else if (title !== undefined && PLAIN_ROW_TOOLS.has(title)) {
+		label = plainRowLabel(tool, title, state)
+		detailView = undefined
 	} else if (asked) {
 		// The question is on the card; the row says it was asked, never the raw call.
 		label = questionRowLabel(state)

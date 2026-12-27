@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ConversationView, WorkspaceAction, WorkspaceView } from '../shared/protocol.js'
 import { isTerminalTabId } from '../shared/terminal-tabs.js'
+import type { UpdateInstallOptions } from '../shared/update-protocol.js'
 import { workspaceGroups, workspaceSplitFits } from '../shared/workspace-layout.js'
 import type { WorkspaceWindowBounds } from '../shared/workspace-layout.js'
 import { App } from './app.js'
@@ -97,7 +98,7 @@ export function WorkspaceHost() {
 	const engineUpdates = useEngineUpdatesController(api, report)
 	const engineDelivery = useEngineDeliveryController(api)
 	useUpdateBusyReporter(api, updateState.status !== 'disabled')
-	const restart = (options?: { closeCopies: boolean }) => api.installUpdate?.(options).catch(report)
+	const restart = (options?: UpdateInstallOptions) => api.installUpdate?.(options).catch(report)
 	const cancelRestart = () => void api.cancelUpdateInstall?.().catch(report)
 	const update: UpdateControls | undefined =
 		api.updateState === undefined
@@ -109,6 +110,10 @@ export function WorkspaceHost() {
 					onRestart: () => restart(),
 					onRetry: () => restart(),
 					onCloseCopies: () => restart({ closeCopies: true }),
+					onRestartNow: () =>
+						restart({
+							stopWork: updateState.status === 'ready' ? (updateState.waiting ?? []) : [],
+						}),
 					onCancel: cancelRestart,
 					onDismiss: cancelRestart,
 					onCheck: () => void api.checkForUpdate?.().catch(report),

@@ -197,6 +197,9 @@ export function projectMenuKeyFor(event: {
 export interface ProjectMenuEntry {
 	id:
 		| 'pin'
+		| 'move-up'
+		| 'move-down'
+		| 'reset-order'
 		| 'edit'
 		| 'editor'
 		| 'open'
@@ -230,6 +233,9 @@ export function failedToStart(
 export function projectMenuEntries(can: {
 	onPin?: unknown
 	pinned?: boolean
+	onMoveUp?: unknown
+	onMoveDown?: unknown
+	onResetOrder?: unknown
 	onEdit?: unknown
 	onOpenEditor?: unknown
 	editorLabel?: string
@@ -244,6 +250,9 @@ export function projectMenuEntries(can: {
 	const entries: ProjectMenuEntry[] = []
 	if (can.onPin)
 		entries.push({ id: 'pin', label: can.pinned ? 'Unpin' : 'Pin', key: PROJECT_MENU_KEYS.pin })
+	if (can.onMoveUp) entries.push({ id: 'move-up', label: 'Move up' })
+	if (can.onMoveDown) entries.push({ id: 'move-down', label: 'Move down' })
+	if (can.onResetOrder) entries.push({ id: 'reset-order', label: 'Reset order' })
 	if (can.onEdit) entries.push({ id: 'edit', label: 'Edit', key: PROJECT_MENU_KEYS.edit })
 	if (can.onOpenEditor)
 		entries.push({ id: 'editor', label: `Open in ${can.editorLabel ?? 'editor'}` })

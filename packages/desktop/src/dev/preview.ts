@@ -864,7 +864,7 @@ const previewUpdates: Record<string, UpdateState> = {
 		status: 'ready',
 		version: previewVersion,
 		error:
-			'Another copy of Namzu is open (process number 4312). Close it and update, or close it yourself and press Try again.',
+			'Another copy of Namzu is open. Close and update, or close it yourself and press Restart.',
 		closable: true,
 	},
 	'download-failed': {

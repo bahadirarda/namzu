@@ -3,6 +3,7 @@ import { customisationLockNote, customisationLockSummary } from '../config/custo
 import {
 	type HookConfigProblem,
 	hookConfigProblems,
+	ignoredFolderSettings,
 	loadConfig,
 	readPermissionLayers,
 } from '../config/load.js'
@@ -27,14 +28,14 @@ import { DEFAULT_SPEND_DAYS, MAX_SPEND_DAYS } from '../integrations/spend/day.js
 import { namzuHomePath } from '../integrations/state/home.js'
 import type { AttachedAgentHook } from '../integrations/subagents/agent-hooks.js'
 import { isTrusted } from '../integrations/trust/store.js'
-import { LOCAL_SETTINGS_FILE } from '../permissions/local-settings.js'
 import {
 	type DenialRow,
 	addLocalRule,
+	appliedEdit,
+	listedRules,
 	removeLocalRule,
 	renderRecentDenials,
 	renderRules,
-	ruleEntries,
 } from '../permissions/rule-screen.js'
 import { type PermissionEffect, isPermissionEffect } from '../permissions/rules.js'
 import { type SessionAllow, permissionsForAllows } from '../permissions/session-allow.js'
@@ -318,6 +319,10 @@ export type SlashAction =
 	| { kind: 'rewind' }
 	/** The calls auto mode refused, to approve one retry of. */
 	| { kind: 'denied-calls' }
+	/** The searchable list of permission rules, with deleting and adding. */
+	| { kind: 'permission-rules' }
+	/** The list of folders the file tools can reach; `content` is what is printed without it. */
+	| { kind: 'permission-dirs'; content: string }
 	/** Let the file tools reach another directory for the rest of the session. */
 	| { kind: 'add-dir'; path: string }
 	/**
@@ -448,6 +453,8 @@ export interface SlashContext {
 	readonly columns?: number
 	/** What `/status` says of the usage limits of the subscription in use. */
 	readonly limitRows?: readonly [string, string][]
+	/** Which account the conversation runs under; set for a `/status` the person typed. */
+	readonly accountRow?: string
 	/** The `coordinator.enabled` setting, read now. `/overview` is listed and runs only while it is on. */
 	readonly coordinatorOn?: () => boolean
 	/**
@@ -479,7 +486,7 @@ export interface SlashContext {
 	/** Withdraw the held answers that `rule` names; whether any went. */
 	readonly forgetRememberedAllow?: (rule: string) => boolean
 	/** Refresh subsequent authorization decisions after a saved local rule edit. */
-	readonly reloadPermissionRules?: () => void
+	readonly reloadPermissionRules?: (changed?: readonly string[]) => void
 	/** The timers the model set that are still pending in this conversation. */
 	readonly timers?: () => readonly {
 		readonly id: string
@@ -1118,6 +1125,14 @@ function commandHelp(ctx: SlashContext, args: readonly string[]): SlashAction {
  * the kernel can answer, which now arrives through the registry instead of
  * being restated in this file.
  */
+/** `/config sources`: where each value comes from, and what the folder's files hold that is not read. */
+function configSources(ctx: SlashContext): string {
+	return renderConfigDebug(
+		ctx.configDebug,
+		isTrusted(ctx.cwd) ? ignoredFolderSettings({ cwd: ctx.cwd }) : [],
+	)
+}
+
 const CONFIG_USAGE =
 	'Usage: /config [sources|limits|triggers|theme|motion|recap|tips] or /config <setting> [value|unset]. List every setting with: namzu config list'
 
@@ -1274,7 +1289,7 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 				return { kind: 'message', role: 'system', content: 'Usage: /config recap [on|off|list]' }
 			}
 			if (args.join(' ') === 'sources') {
-				return { kind: 'message', role: 'system', content: renderConfigDebug(ctx.configDebug) }
+				return { kind: 'message', role: 'system', content: configSources(ctx) }
 			}
 			const key = args[0] as string
 			if (findSetting(key)) {
@@ -1773,7 +1788,9 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 		immediate: (args) => args.length > 0,
 		help: {
 			usage: ['/add dir [path]'],
-			details: ['Without a path, lists added directories. Paths may contain spaces.'],
+			details: [
+				'Without a path, lists added directories. Paths may contain spaces. The question it asks can also remember the folder for this project.',
+			],
 		},
 		description:
 			'Let the file tools reach another directory in this conversation: /add dir <path>. Alone, list them.',
@@ -1875,14 +1892,14 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 				'/memory import-notes',
 			],
 			details: [
-				'/memory opens every stored memory of this project: pick one to read or delete it, delete all those turns recorded on their own, or delete them all. /memory delete <name> asks before deleting one memory; /memory delete --recorded asks before deleting all that turns recorded; /memory delete --all asks before deleting every one. The curated MEMORY.md and USER.md are never deleted here.',
+				'/memory opens the memory screen: two switches (use saved memory, generate memory from conversations), then your instruction and memory files, which open in VISUAL or EDITOR, then every stored memory of this project: pick one to read or delete it; the last rows delete all those turns recorded on their own, or delete them all. /memory delete <name> asks before deleting one memory; /memory delete --recorded asks before deleting all that turns recorded; /memory delete --all asks before deleting every one. The curated MEMORY.md and USER.md are never deleted here.',
 				'A memory a turn recorded that Namzu has not recalled for 21 days (memory.retireAfterDays) is retired on its own when you are away; one a refused request carried is set aside. Both stay on disk, are marked in the list, and Restore in the memory brings them back. /memory tidy retires what is due now and says what it did; it never deletes. To save a note that reads tidy, use /memory add tidy.',
 				'Show and list print stored and curated memory, with what turns recorded on their own in a section of its own. Add saves a typed memory file for this project (type project unless --type says otherwise); --user appends a note to the curated file for all projects.',
 				'Direct /memory <text> also saves a project note. To save a reserved word as a note, use /memory add show.',
 				'import-notes copies every top-level bullet of the project’s curated MEMORY.md, where #note used to append, into typed memory files, skipping any already stored. The curated file is never changed; delete bullets from it yourself.',
 			],
 		},
-		description: 'See and delete memory, or save one: /memory add <text>.',
+		description: 'Memory switches, files and stored memory; save one: /memory add <text>.',
 		action: (_ctx, args) => {
 			const user = args[0] === '--user'
 			const memoryArgs = user ? args.slice(1) : args
@@ -2099,7 +2116,7 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 			usage: ['/model', '/model <model-or-provider/model>'],
 			details: [
 				'Pass a model ID to change only this conversation, without a model request. Without an ID, open the searchable picker; press / to search names starting with a reserved shortcut.',
-				'Press p in the model picker to change providers. Normal selections are saved for future launches; temporary credentials keep the selection in this conversation.',
+				'Press p in the model picker to change providers. Enter saves the picked model for future launches; s uses it in this conversation only, and temporary credentials always do.',
 			],
 		},
 		action: () => ({ kind: 'repick' }),
@@ -2636,7 +2653,7 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 				return {
 					kind: 'message',
 					role: 'system',
-					content: renderConfigDebug(ctx.configDebug),
+					content: configSources(ctx),
 				}
 			}
 			if (which === 'tools') {
@@ -2699,7 +2716,7 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 				'/permissions dirs',
 			],
 			details: [
-				'Rules are listed with the file they come from. Add and remove change the local project file and update later calls in this conversation. Other permission layers and sandbox restrictions still apply. denied lists calls auto mode refused in this conversation, to approve one retry of one (also /approve); dirs lists the folders the file tools can reach.',
+				'/permissions rules opens the list of rules with the file each comes from: type to search it, Enter on a rule deletes it after a question, and its first row adds one to this folder’s local file, its shared project file or your user settings. /permissions add and /permissions remove change the local project file and update later calls in this conversation. Other permission layers and sandbox restrictions still apply. denied lists calls auto mode refused in this conversation, to approve one retry of one (also /approve); dirs lists the folders the file tools can reach, and Enter on an added one removes it after a question.',
 				'Choose a preset in the menu, or use a typed mode:',
 				...PERMISSION_MODE_NAMES.map((name) => {
 					const mode = permissionModeFromName(name) as PermissionMode
@@ -2711,7 +2728,11 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 		action: (ctx, args) => {
 			if (args.length === 0) return { kind: 'permission-mode-picker' }
 			if (args[0]?.toLowerCase() === 'denied') return deniedCallsReply(ctx)
+			if (args.length === 1 && args[0]?.toLowerCase() === 'rules')
+				return { kind: 'permission-rules' }
 			const rulesReply = permissionRulesReply(ctx, args)
+			if (args.length === 1 && args[0]?.toLowerCase() === 'dirs')
+				return { kind: 'permission-dirs', content: rulesReply as string }
 			if (rulesReply !== undefined) return { kind: 'message', role: 'system', content: rulesReply }
 			const mode = args.length === 1 ? args[0]?.toLowerCase() : undefined
 			if (mode === 'details') {
@@ -2768,7 +2789,7 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 		help: {
 			usage: ['/effort [level|default] [hypermode on|off]'],
 			details: [
-				'Run /effort to see the levels supported by the selected model and usable fallbacks. A fallback whose levels are not known is sent no level. Changes affect future replies in this conversation.',
+				'Run /effort to see the levels supported by the selected model and usable fallbacks. A fallback whose levels are not known is sent no level. In that list, Enter saves the level as your default and s uses it in this conversation only; /effort <level> changes this conversation only. Changes affect future replies.',
 				'Hypermode is an option of the effort, for any level and for this conversation only: /effort high hypermode on, or /effort hypermode off to leave the level as it is. It is never saved by this command; the hypermode value in the config file is what starts new conversations in it. It needs dynamic workflows to be on in Settings.',
 			],
 		},
@@ -3779,6 +3800,7 @@ export function statusRows(ctx: SlashContext): [string, string][] {
 		['Model', ctx.modelSummary ?? 'Not selected'],
 		['Reasoning', ctx.reasoningEffort.current() ?? 'Model default'],
 		['Provider', ctx.providerSummary ?? 'None. Run /model to choose one.'],
+		...(ctx.accountRow ? [['Account', ctx.accountRow] as [string, string]] : []),
 		['Folder', displayPath(ctx.cwd, Math.max(16, Math.min(96, (ctx.columns ?? 80) - 6) - 20))],
 		['Permissions', permissionModeLabel(permissions)],
 		['Sandbox', sandboxInWords(ctx.sandbox)],
@@ -3835,6 +3857,7 @@ export function renderStatus(ctx: SlashContext, details = false): string {
 		return `${statusCard(statusRows(ctx), ctx.columns)}\n/config changes settings · /status details for the full report`
 	const lines = [
 		`Provider: ${ctx.providerSummary ?? 'none — run /model to choose one'}`,
+		...(ctx.accountRow ? [`Account: ${ctx.accountRow}`] : []),
 		`Model: ${ctx.modelSummary ?? 'not selected'}`,
 		`Working directory: ${homePath(ctx.cwd)}`,
 		...installationRows().map(
@@ -3882,20 +3905,6 @@ export function renderStatus(ctx: SlashContext, details = false): string {
 	return lines.join('\n')
 }
 
-function applyRuleEdit(
-	ctx: SlashContext,
-	edit: { readonly ok: boolean; readonly message: string },
-): string {
-	if (!edit.ok) return edit.message
-	if (!ctx.reloadPermissionRules) return `${edit.message} It applies when a new session starts.`
-	try {
-		ctx.reloadPermissionRules()
-		return `${edit.message} Applied to later calls. Other permission layers and sandbox restrictions still apply.`
-	} catch (cause) {
-		return `${edit.message} Not applied to this session: ${cause instanceof Error ? cause.message : String(cause)}. The previous policy remains active.`
-	}
-}
-
 /** `/approve` and `/permissions denied`: the picker, or that there is nothing to pick. */
 function deniedCallsReply(ctx: SlashContext): SlashAction {
 	const rows = ctx.recentDenials?.() ?? []
@@ -3914,26 +3923,14 @@ function permissionRulesReply(ctx: SlashContext, args: readonly string[]): strin
 		}
 		try {
 			// A folder that is not trusted has its own files left unread, so their rules decide nothing.
-			const entries = ruleEntries(
-				readPermissionLayers({
-					cwd: ctx.cwd,
-					...(isTrusted(ctx.cwd) ? {} : { includeProject: false }),
-				}),
+			const layers = readPermissionLayers({
+				cwd: ctx.cwd,
+				...(isTrusted(ctx.cwd) ? {} : { includeProject: false }),
+			})
+			return renderRules(
+				listedRules(layers, permissionsForAllows(ctx.rememberedAllows?.() ?? [])),
+				only as PermissionEffect | undefined,
 			)
-			// An answer given at a prompt is held in memory for this conversation
-			// and saved to the project's local file. One the file does not carry
-			// (it could not be written, or was edited out since) is listed too, so
-			// every rule that decides a call is on the screen.
-			const held = ruleEntries([
-				{
-					source: 'local-file',
-					path: LOCAL_SETTINGS_FILE,
-					permissions: permissionsForAllows(ctx.rememberedAllows?.() ?? []),
-				},
-			])
-				.filter((held) => !entries.some((e) => e.effect === held.effect && e.rule === held.rule))
-				.map((held) => ({ ...held, source: 'this conversation only' }))
-			return renderRules([...entries, ...held], only as PermissionEffect | undefined)
 		} catch (cause) {
 			return `Could not read the permission rules: ${cause instanceof Error ? cause.message : String(cause)}`
 		}
@@ -3944,7 +3941,7 @@ function permissionRulesReply(ctx: SlashContext, args: readonly string[]): strin
 		if (!isPermissionEffect(effect) || rule === '') {
 			return 'Usage: /permissions add <allow|ask|deny> <rule>, for example /permissions add allow Bash(git status *)'
 		}
-		return applyRuleEdit(ctx, addLocalRule(ctx.cwd, effect, rule))
+		return appliedEdit(ctx.reloadPermissionRules, addLocalRule(ctx.cwd, effect, rule))
 	}
 	if (word === 'remove') {
 		const rule = args.slice(1).join(' ').trim()
@@ -3952,9 +3949,13 @@ function permissionRulesReply(ctx: SlashContext, args: readonly string[]): strin
 		const edit = removeLocalRule(ctx.cwd, rule)
 		// An answer held for this conversation only is in no file; it goes here.
 		const forgot = ctx.forgetRememberedAllow?.(rule) === true
-		if (!forgot) return applyRuleEdit(ctx, edit)
+		if (!forgot) return appliedEdit(ctx.reloadPermissionRules, edit)
 		const held = 'It is no longer held for this conversation either.'
-		if (edit.ok) return applyRuleEdit(ctx, { ok: true, message: `${edit.message} ${held}` })
+		if (edit.ok)
+			return appliedEdit(ctx.reloadPermissionRules, {
+				ok: true,
+				message: `${edit.message} ${held}`,
+			})
 		const gone = `Removed ${rule} from the answers held for this conversation; that applies to later calls.`
 		return edit.missing === true ? gone : `${edit.message} ${gone}`
 	}

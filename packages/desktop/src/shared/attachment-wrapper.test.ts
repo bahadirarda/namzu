@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest'
-import { splitAttachmentWrapper } from './attachment-wrapper.js'
-import { emptyThread, restoreMessages } from './projection.js'
+import { splitAttachmentWrapper, withPictureNotes } from './attachment-wrapper.js'
+import { pagePictureContext } from './page-context.js'
+import { emptyThread, restoreMessages, restoreRows } from './projection.js'
 
 it('reads the wrapper back into the typed text and a chip, keeping Turkish names', () => {
 	const prompt = `Ekimi gör\n\nAttached text file: ${JSON.stringify('Sözleşme İmzalı.txt')}\nek içerik`
@@ -98,4 +99,52 @@ it('keeps name-only chips when the engine lists nothing, or a different number o
 		{ role: 'user', text, attachmentRefs: [{ index: 0, mediaType: 'image/png', bytes: 1 }] },
 	])
 	expect(unidentified.messages[0]?.attachments?.[0]).not.toHaveProperty('source')
+})
+
+it('reads a picture’s notes and where it came from apart, each under its own picture', () => {
+	const notes = '1. (x: 50.0%, y: 25.0%) This button'
+	const marked = pagePictureContext(true)
+	const plain = pagePictureContext(false)
+	const prompt = `Fix these\n\nAttached image: "a.png"\n${notes}\n${marked}\n\nAttached image: "b.png"\n${plain}\n\nAttached image: "c.png"`
+	const split = splitAttachmentWrapper(prompt, 'h')
+	expect(split.text).toBe('Fix these')
+	expect(split.attachments.map((file) => [file.name, file.notes, file.context])).toEqual([
+		['a.png', notes, marked],
+		['b.png', undefined, plain],
+		['c.png', undefined, undefined],
+	])
+})
+
+it('gives held pictures back what they carried, by their order among the pictures', () => {
+	const context = pagePictureContext(false)
+	const whole = splitAttachmentWrapper(
+		`\n\nAttached text file: "n.txt"\nbody\n\nAttached image: "a.png"\n\nAttached image: "b.png"\n${context}`,
+		'e',
+	).attachments
+	const held = [
+		{ id: '1', name: 'n.txt', kind: 'text' as const, size: 4, mediaType: 'text/plain' },
+		{ id: '2', name: 'a.png', kind: 'image' as const, size: 1, mediaType: 'image/png' },
+		{ id: '3', name: 'b.png', kind: 'image' as const, size: 1, mediaType: 'image/png' },
+	]
+	expect(withPictureNotes(held, whole)).toEqual([held[0], held[1], { ...held[2], context }])
+})
+
+it('keeps every picture openable when a very long message was cut before its last names', () => {
+	const refs = [0, 1, 2].map((index) => ({ index, mediaType: 'image/png', bytes: 10 + index }))
+	const text = 'Look\n\nAttached image: "page-element.png"'
+	const cut = restoreRows(emptyThread(), [
+		{ role: 'user', messageId: 'm', text, attachmentRefs: refs, clipped: true },
+	])
+	expect(cut.messages[0]?.attachments?.map((file) => [file.name, file.source?.index])).toEqual([
+		['page-element.png', 0],
+		['image', 1],
+		['image', 2],
+	])
+	expect(new Set(cut.messages[0]?.attachments?.map((file) => file.id)).size).toBe(3)
+	// A whole row that disagrees with the engine ties nothing and adds nothing.
+	const whole = restoreRows(emptyThread(), [
+		{ role: 'user', messageId: 'm', text, attachmentRefs: refs },
+	])
+	expect(whole.messages[0]?.attachments).toHaveLength(1)
+	expect(whole.messages[0]?.attachments?.[0]).not.toHaveProperty('source')
 })

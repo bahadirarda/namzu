@@ -421,10 +421,11 @@ export function restoreRows(thread: ThreadState, input: ChatMessage[]): ThreadSt
 		// two agree is each chip tied to its picture; otherwise the chips are name-only.
 		const pictures = split.attachments.filter((file) => file.kind === 'image')
 		const refs = message.attachmentRefs
+		// A cut row names only its first pictures; the rest are listed by the engine alone.
 		const tied =
 			message.messageId !== undefined &&
 			refs !== undefined &&
-			refs.length === pictures.length &&
+			(refs.length === pictures.length || (message.clipped && refs.length > pictures.length)) &&
 			pictures.length > 0
 		let next = 0
 		const attachments = tied
@@ -440,6 +441,15 @@ export function restoreRows(thread: ThreadState, input: ChatMessage[]): ThreadSt
 						: file
 				})
 			: split.attachments
+		for (const ref of tied ? refs.slice(next) : [])
+			attachments.push({
+				id: `history-${index}-${ref.index}`,
+				name: 'image',
+				kind: 'image',
+				size: ref.bytes,
+				mediaType: ref.mediaType,
+				source: { messageId: message.messageId as string, index: ref.index },
+			})
 		return { ...message, text: split.text, attachments }
 	})
 	let turn = 0

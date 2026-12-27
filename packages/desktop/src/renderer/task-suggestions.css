@@ -1,0 +1,132 @@
+/* A suggested task floats over the top right of the conversation and takes no room from it. */
+.task-suggestion {
+	position: absolute;
+	top: 12px;
+	right: 12px;
+	z-index: var(--z-sticky);
+	width: min(22rem, calc(100% - 24px));
+	animation: task-suggestion-in 180ms ease-out;
+}
+@keyframes task-suggestion-in {
+	from {
+		opacity: 0;
+		transform: translateX(8px);
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	:root:not([data-motion="full"]) .task-suggestion {
+		animation: none;
+	}
+}
+/* The find bar has the same corner: the card waits below it while it is open. */
+.conversation-lane:has(> .conversation-find) > .task-suggestion {
+	top: 52px;
+}
+.task-suggestion-card,
+.task-suggestion-peek {
+	border: 1px solid var(--border);
+	border-radius: var(--radius-card);
+	background: var(--popover);
+}
+.task-suggestion-card {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 10px 12px 12px;
+	box-shadow: var(--shadow-popover);
+}
+/* The edges of the ones that wait under it. */
+.task-suggestion-peek {
+	position: absolute;
+	inset: 0 8px -5px;
+}
+.task-suggestion-peek[data-depth="2"] {
+	inset: 0 16px -10px;
+}
+.task-suggestion-head {
+	display: flex;
+	align-items: flex-start;
+	gap: 6px;
+	min-width: 0;
+}
+.task-suggestion-words {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 0;
+}
+.task-suggestion-kind {
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	line-height: var(--leading-caption);
+}
+.task-suggestion-open {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	margin: 0 -4px;
+	padding: 2px 4px;
+	border: 0;
+	border-radius: var(--radius-chip);
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	text-align: start;
+	cursor: pointer;
+}
+.task-suggestion-open:hover,
+.task-suggestion-open:focus-visible {
+	background: var(--focus-tint);
+}
+.task-suggestion-title,
+.task-suggestion-summary {
+	display: -webkit-box;
+	overflow: hidden;
+	-webkit-box-orient: vertical;
+	overflow-wrap: anywhere;
+}
+.task-suggestion-title {
+	-webkit-line-clamp: 6;
+	color: var(--foreground);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
+}
+.task-suggestion-summary {
+	-webkit-line-clamp: 3;
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	line-height: var(--leading-caption);
+}
+.task-suggestion-prompt {
+	width: min(30rem, 80vw);
+	max-height: min(24rem, 60vh);
+	overflow: auto;
+	font-size: var(--text-caption);
+	line-height: var(--leading-caption);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.task-suggestion-actions {
+	display: flex;
+	justify-content: flex-end;
+	gap: 1px;
+}
+.task-suggestion-actions > .task-suggestion-start {
+	border-start-end-radius: 0;
+	border-end-end-radius: 0;
+}
+.task-suggestion-actions > .task-suggestion-more {
+	padding-inline: 6px;
+	border-start-start-radius: 0;
+	border-end-start-radius: 0;
+}
+/* The other half of the main button stays green while its menu is open. */
+.task-suggestion-actions > .task-suggestion-more[data-popup-open] {
+	background: color-mix(in srgb, var(--primary) 90%, transparent);
+}
+.task-suggestion-more svg {
+	width: 14px;
+	height: 14px;
+}

@@ -176,8 +176,12 @@ flow("an external conversation keeps its Desktop title after restart", false, as
 	const sidebar = () => w.page.locator("nav.conversations");
 	await sidebar().getByRole("button", { name: "external conversation", exact: true }).first().click({ button: "right" });
 	await w.page.getByRole("menuitem", { name: /^Rename/ }).click();
-	await w.page.getByRole("textbox", { name: "Conversation name" }).fill("Local conversation title");
-	await w.page.getByRole("button", { name: "Save", exact: true }).click();
+	// The name is typed into the sidebar's row, with no dialog; Enter saves it.
+	const field = sidebar().getByRole("textbox", { name: "Conversation name" });
+	await expect(field).toBeFocused({ timeout: T });
+	await field.fill("Local conversation title");
+	await field.press("Enter");
+	await expect(field).toHaveCount(0, { timeout: T });
 	const renamed = () => sidebar().getByRole("button", { name: "Local conversation title", exact: true }).first();
 	await expect(renamed()).toBeVisible({ timeout: T });
 	const requests = () => events(w).map((entry) => entry.event);

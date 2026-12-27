@@ -340,6 +340,22 @@ export type ToolFacts =
 				readonly summary?: string
 			}[]
 	  }
+	/** A task noticed beside the one given, offered to the person; the host starts it. */
+	| { kind: 'task_suggestion'; taskId: string; title: string; tldr: string; prompt: string }
+	/** The model took such an offer back. */
+	| { kind: 'task_withdrawn'; taskId: string }
+	| {
+			/**
+			 * Questions a call put to the person without waiting: a host keeps each one in view
+			 * until it is answered or dismissed, and the answer comes back as the person's own
+			 * message.
+			 */
+			readonly kind: 'async_questions'
+			readonly questions: readonly {
+				readonly title: string
+				readonly options?: readonly string[]
+			}[]
+	  }
 
 /** The same shapes, for what a call produced. */
 export type ToolResultView = ToolCallView
