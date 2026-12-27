@@ -1,9 +1,0 @@
----
-'@namzu/browser': minor
----
-
-A host driving a Browser pane can read and use the tabs the person opened there: it lists them, reads the one in front and takes its picture, and clicks, types and navigates on it once the page is allowed. It never presses or types into password or one-time code fields, never fills card fields on the person's page, refuses a press that sends a form unless the call says it sends, deletes or pays, refuses to act on a page the person used since it was read, and does not repeat a press whose outcome is unknown. A tab of the person's is closed only when a call names it. Page text of a frame from another site is left out of a reading. A `PaneChannel` offers this with the new optional `personTabs()` and `useTab(tabId)`; a channel without them behaves as before. New: `PlaywrightBrowserHost.mayActPage(tab, origin)`, and the types `PaneListedTab`, `PaneListing` and `PaneAccess`.
-
-When a named target is unclear, the listed candidates are named by their labels and no longer by what was typed into them, and a press the driver could not finish after sending is reported as outcome unknown rather than safe to retry.
-
-The host implements `describeAct` and `checkBeforeReview`. A field that was a password field in a document stays one for reads, pictures and typing, also after a page's own control shows it as text. Card number, security code and expiry fields are hidden on the driver's own tabs of a Browser pane as well. A tab of the person's with something typed in it is not reloaded, replaced or closed; an address asked for it opens in a new tab. A choice the person makes in a list in the meantime is left as they made it. New optional `pressed` on `PaneTabState`. A send, delete or payment is not made where what the form would send, or where to, is no longer what the person was asked about. What the person typed is kept on the driver's own tabs as well, after they used one.

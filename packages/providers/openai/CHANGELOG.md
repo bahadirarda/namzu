@@ -1,5 +1,50 @@
 # @namzu/openai
 
+## 7.0.0
+
+### Major Changes
+
+- c917475: **Changed default:** with a ChatGPT sign-in, a GPT model is now asked for the answer length the account's model list gives for it (`text.verbosity`), which for most listed models is `low`. Replies, including the summaries that shorten a long conversation, are shorter than before. There is no setting for the old length.
+
+  Nothing changes with an API key, on Chat Completions, or for a model whose list entry names no answer length or has not been read. A request that asks for a JSON answer keeps its format. If the service refuses the field, it is dropped for that account and model and the reply completes.
+
+- c917475: **Changed default:** on a GPT model of OpenAI, with an API key or a ChatGPT sign-in, a long conversation is now compacted by the service itself, automatically and when you ask with `/compact`, instead of being replaced by a summary written from it. What stays is the service's own compacted state, what you wrote (the newest 64,000 tokens), and the loaded skills and files that are put back after any compaction. The model's earlier replies and tool results are no longer kept word for word beside it, so `keepRecentMessages` and `keepRecentTokens` do not apply to such a pass. The full history stays in the session log.
+
+  - To keep the old behaviour, set `compaction.modelSummary: false`. Then no model is called to summarise, on OpenAI or elsewhere.
+  - A summary is still written the old way when you give `/compact` instructions, when a `pre_compact` hook asks for something to be kept, when part of the conversation is chosen to be summarised, or when the service refuses the request.
+  - The state can only be read by the sign-in that made it. Move the conversation to another provider or sign-in and it is sent a text summary of the working state instead.
+  - Rewinding or branching to a message from before such a compaction brings the conversation back as it was before it.
+  - Only models sent on the Responses API are compacted this way. A compatible endpoint and a model on Chat Completions behave as before.
+
+  For SDK hosts: a provider offers this with the new optional `LLMProvider.compactsHistoryFor(params)`. It is then sent `ChatCompletionParams.compactHistory`, answers with `StreamChunk.compaction`, and receives the state back on the summary message as `SystemMessage.source.compaction` (the new `ServerCompaction` type). A provider that does not implement it is unaffected.
+
+### Minor Changes
+
+- c917475: A message sent while the model is thinking or writing can now end the reply after a tool call has been finished. Before, the message waited for the whole reply on these drivers.
+
+  On the Responses route (a ChatGPT sign-in, and API-key models served through Responses) the chunk that closes a tool call now carries the reply's finished items (`replayState`), so the next request sends the call with the reasoning that led to it. A reply whose output limit or connection cut it after a finished call now keeps that reasoning too. Reasoning is also no longer left out of later requests when a model writes a call's arguments with its own spacing.
+
+  On Chat Completions (`OpenAIProvider`), the HTTP, Bedrock and Ollama drivers, and DeepSeek replies that did no reasoning before the call, the closing chunk says the call stands alone (`toolCallEnd.standsAlone`).
+
+- c917475: GPT replies start sooner on long conversations. With a ChatGPT sign-in or an OpenAI API key, the Responses route now keeps one WebSocket open per conversation and, when a request only adds to the last one, sends just what is new. Nothing has to be set.
+
+  - It applies only to requests to `https://chatgpt.com/backend-api/codex` or `https://api.openai.com/v1` that name a conversation (`cacheKey`). Other base URLs, compatible servers, Chat Completions calls and Node 20 (which has no WebSocket) use HTTPS as before.
+  - A provider's first such request goes over HTTPS. The socket is used only once an answer has come from that address itself, so a `fetch` that redirects or scripts requests keeps them all on HTTPS.
+  - If the connection cannot be opened, or fails before a response has begun, the same request is sent over HTTPS. A response that breaks off after it has begun ends as an HTTPS one does, and the next request uses HTTPS.
+  - A proxy or client certificate configured through Node's global dispatcher applies to the socket as it does to `fetch`. A network that cannot upgrade the connection costs one wait of up to 15 seconds, then HTTPS for five minutes.
+
+- c917475: The ChatGPT sign-in driver now reads each model's tool mode from the model list and reports it through `resolveToolMode`. A host can use it to offer a program tool only to the models that ask for one.
+
+### Patch Changes
+
+- c917475: A provider that answers that it is overloaded (status 529 or 503, or an `overloaded_error` inside a stream) is now classified as `overloaded` and not as a general server failure. A fallback chain therefore moves to the next model after the configured number of overloads in a row, where it used to wait out every retry first. `ProviderRequestError.kind` is still `server`; `providerCode` is `overloaded_error` for an overload reported inside a stream, also from the OpenAI and DeepSeek drivers and from the HTTP driver with error details turned off.
+- c917475: With a ChatGPT sign-in, picking Ultra now works. The service is sent the level the account's model list names for Ultra, or else the highest level the model lists below it (`max` where it has it), and Ultra is still what you see. Ultra does not turn hypermode on.
+
+  A model whose list entry has a level Namzu does not know now offers all the levels it does know, instead of no effort menu at all.
+
+- c917475: With an OpenAI API key, a general GPT model of generation 5.6 or later that this release does not list by name now offers reasoning levels (`low` to `max`). A level is only sent when you choose one. Variants such as `-pro`, `-chat` or `-audio`, compatible endpoints and models outside that name shape are unchanged.
+- c917475: With a ChatGPT sign-in, a model that the service leaves off its model menu, but that you have selected, keeps its reasoning levels.
+
 ## 6.0.0
 
 ### Major Changes
