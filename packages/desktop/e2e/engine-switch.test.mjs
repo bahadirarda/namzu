@@ -111,6 +111,17 @@ function processes() {
 	return found;
 }
 
+/** The folder a process works in; empty when it cannot be read (it has ended). */
+function folderOf(pid) {
+	try {
+		if (process.platform !== "darwin") return readlinkSync(`/proc/${pid}/cwd`);
+		const said = execFileSync("lsof", ["-a", "-p", pid, "-d", "cwd", "-Fn"], { encoding: "utf8" });
+		return said.split("\n").find((line) => line.startsWith("n"))?.slice(1) ?? "";
+	} catch {
+		return "";
+	}
+}
+
 /** Engine hosts running now, by the engine build they run on. */
 function hosts(world) {
 	const found = [];
@@ -118,16 +129,14 @@ function hosts(world) {
 		const entry = argv.find((arg) => /dist[\\/]bin\.js$/u.test(arg));
 		if (!entry || !argv.includes("acp")) continue;
 		const managed = /versions\/(\d+\.\d+\.\d+)\/dist\/bin\.js$/u.exec(entry);
-		let cwd = "";
-		try {
-			cwd = readlinkSync(`/proc/${pid}/cwd`);
-		} catch {}
-		if (managed && entry.startsWith(world.userData)) found.push({ pid, engine: managed[1], cwd });
-		else if (entry === join(release.A, "dist", "bin.js")) found.push({ pid, engine: release.v.A, cwd });
+		if (managed && entry.startsWith(world.userData)) found.push({ pid, engine: managed[1], cwd: folderOf(pid) });
+		else if (entry === join(release.A, "dist", "bin.js")) found.push({ pid, engine: release.v.A, cwd: folderOf(pid) });
 	}
 	return found;
 }
 const on = (world, version) => hosts(world).filter((h) => h.engine === version);
+/** Where the engines of one build work, one entry for each engine. */
+const folders = (world, version) => on(world, version).map((h) => h.cwd).sort();
 
 async function openSection(w, name, heading) {
 	const sections = w.page.getByRole("navigation", { name: "Settings sections" });
@@ -173,7 +182,11 @@ test("a newer engine installed during a reply is switched to once the reply ends
 		await send(w, "please write the file");
 		const accept = w.page.getByRole("button", { name: "Allow once", exact: true });
 		await expect(accept).toBeVisible({ timeout: T });
-		assert.ok(on(w, release.v.A).length > 0, "the project runs on the engine inside the installer");
+		// Two engines run: the project's, and the app-wide one that holds settings, Pals and the scheduler
+		// and starts once the first screen has been served. Each works in a folder of its own.
+		await expect.poll(() => on(w, release.v.A).length, { timeout: T }).toBe(2);
+		const running = folders(w, release.v.A);
+		assert.equal(new Set(running).size, 2, `one engine for each folder, not ${JSON.stringify(running)}`);
 
 		// The newer engine arrives now.
 		writeFileSync(flag, "");
@@ -202,7 +215,9 @@ test("a newer engine installed during a reply is switched to once the reply ends
 		// The reply ends; the engine is switched by itself.
 		await w.page.getByRole("button", { name: "Close settings", exact: true }).click();
 		await accept.click();
-		await expect.poll(() => on(w, release.v.B).length, { timeout: T }).toBeGreaterThan(0);
+		// The project's engine is restarted first and the app-wide one after it, so for a moment no old engine
+		// runs and only one new one does. The switch is over when both folders have their engine again.
+		await expect.poll(() => folders(w, release.v.B), { timeout: T }).toEqual(running);
 		await expect
 			.poll(() => on(w, release.v.A).length, { timeout: T })
 			.toBe(0)
