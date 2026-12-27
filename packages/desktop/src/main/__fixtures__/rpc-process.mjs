@@ -64,7 +64,7 @@ lines.on('line', (line) => {
 			send({ method: 'session/update', params: { sessionId: hostTurn.sessionId, update: { kind: 'turn_ended', stopReason: 'end_turn' } } })
 			reply(hostTurn.id, { stopReason: 'end_turn' })
 			hostTurn = undefined
-		}
+		} else hostTurn.next()
 		return
 	}
 	if (!method) {
@@ -267,10 +267,12 @@ lines.on('line', (line) => {
 		if (process.env.FIXTURE_HOST_REQUESTS) {
 			const requests = JSON.parse(process.env.FIXTURE_HOST_REQUESTS)
 			hostAnswers.clear()
-			hostTurn = { id, sessionId: params.sessionId, count: requests.length }
-			requests.forEach((request, index) => {
-				send({ id: `host_${index}`, method: request.method, params: { sessionId: params.sessionId, ...request.params } })
-			})
+			// One after the other, as a reply's own steps go: the next leaves once the last is answered.
+			hostTurn = { id, sessionId: params.sessionId, count: requests.length, next: () => {
+				const index = hostAnswers.size
+				send({ id: `host_${index}`, method: requests[index].method, params: { sessionId: params.sessionId, ...requests[index].params } })
+			} }
+			hostTurn.next()
 			return
 		}
 		if (process.env.FIXTURE_AGENT_PANE && params.prompt === 'Browse with fixture') {
