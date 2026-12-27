@@ -1,5 +1,172 @@
 # @namzu/desktop
 
+## 0.8.110
+
+### Patch Changes
+
+- 673c8c5: A background search that found nothing reads as finished, not as failed.
+- 673c8c5: A picture that computer use takes only to check the screen before or after an action is no longer listed as a look of its own in the record of what was done.
+- 673c8c5: With computer use, the model is now told to look at the address bar before pressing Enter and to remove an ending the browser added to the typed address, so an older page from the browser's history is not opened in its place.
+- 673c8c5: A web search or a notes search you declined, or a rule refused, still says what it was searching for.
+- 673c8c5: On a Mac without the helper app, typed text now pauses a tenth of a second after its first and its last line break before it looks for a password field, so that a form which moves to one on Return has time to do so. Nothing more of the text is typed there. A long run of text with many tabs or line breaks, such as a table, is also given more time, so that it is not cut off partway.
+- 673c8c5: While a command runs, a message waiting for the reply to end keeps saying "After this reply". Only a
+  message on its way into the reply says it is waiting for the command.
+- 673c8c5: Opening a refused or declined step says who refused it: your permissions, a hook, or you, with the
+  reason given. A declined change to a file opens to that line, and a refused file change or search is
+  still named after the conversation is reopened. A declined search or skill step
+  says what it was looking for or which skill it was, and one you declined still reads as declined,
+  with your note, after reopening.
+- 673c8c5: A skill step opens to what the skill was asked, and a failed skill or search opens to what went
+  wrong, while it runs and after the conversation is reopened.
+- 673c8c5: A call that never ran because the turn was stopped, or because its question got no answer, is no longer reported as blocked: the app no longer says the action is not allowed, or counts it as not allowed. In the SDK its `tool_completed` event carries no `blocked` failure facts.
+- 673c8c5: A command you stopped is headed by its description again when the conversation is reopened, with
+  what it had printed still under it.
+- 673c8c5: A message sent into a running reply leaves its waiting row and takes its place in the transcript as
+  soon as the model is asked with it, not when the next answer starts to arrive.
+- 673c8c5: **Changed default:** in the desktop control bar, a typed `Click "..."` or `In "App", click "..."` is no longer pressed without the model. It goes to the model like any other request, so the model can mark a press that sends, deletes or pays, in any language, and you are asked before it. Before, with Full access, only certain English or Turkish words on the control could raise that question.
+
+  This costs time: a typed click that ran on this computer alone now waits for the model to look, to press and to answer. Spoken commands of a live voice session are unchanged.
+
+- 673c8c5: **Changed default:** under Full access and in auto mode, what the model is told about a browser window you have open no longer lists signing in, accepting terms, submitting personal data or changing organisation-wide settings among the things to ask about in chat first. It names sending, deleting and paying only. The other modes keep the longer list in a session that has the browser tools; a session without them is told the three in every mode. The person still types passwords themselves.
+- 673c8c5: Deleting archived conversations in a batch leaves one that was restored after the question was asked, also when it was restored from a terminal, and says which ones it left; a restored one is back in the lists at once, and on macOS and Linux keeps the terminals open in its worktree. The engine checks this while it holds the conversation. A restart for an update or an engine switch now waits while a worktree is being made or restored and its setup command runs.
+- 673c8c5: On macOS, right-clicking the Dock icon now offers to show or hide the Computer Use bar (stopping
+  its work first when there is some), "Stop computer use" (enabled while something uses the computer
+  or the bar is busy) and "Settings…". Until the first-run page is finished the first row is
+  "Continue setup…" and Settings is greyed out.
+- 673c8c5: In live screen sharing, a button held for a drag now stays held while the model looks closer or
+  writes an answer, instead of being lifted with nothing dropped. When the engine has to lift it
+  because the drag turned into the system's drag-and-drop, or was cut short, the model is told so. A step of a drag that the voice service takes back also lifts the button.
+- 673c8c5: Picking a file in a Mac open or save panel no longer takes a field or an entry for the one it wants because of text that merely stands beside it: only the name the application itself gives counts.
+- 673c8c5: The row that reports finished background work says how much of it failed or was stopped, and marks
+  each such task. A stopped command is no longer counted as finished without a word.
+- 673c8c5: **Changed default:** Full access and auto mode now ask before a computer step that sends, deletes or pays. Until now such a step ran without a card there. This holds in the terminal, in the desktop app and in the control bar with Full access, for a single step, a step inside a batch and a computer task. The card is the one every other mode draws, answered once each time: no allow rule, hook or earlier yes waives it, and there is no setting that brings the old behaviour back. A spoken task that was marked to be asked about, and that you allowed on its card in the control bar, is still asked about at its step, where the card names the act. A rule that denies the step still denies it. A run with nobody to ask (`namzu exec`, a scheduled or drained run) does what it did before.
+
+  In these two modes a step is taken for one by what the model says of it (`commits`), or, where it says nothing, by a sending or deleting key (Ctrl or Cmd with Enter, Delete, Shift+Delete, Ctrl+Shift+Delete) or by words for sending, deleting and paying in the control's name or in the step's stated purpose. A step that says `commits: false` is not asked about. A key, or a click at a place on the screen, that a live voice session makes itself is judged otherwise: it is asked about where the voice model marks it as sending, deleting or paying, and the control's name is not read for it. Closing, quitting, signing out, accepting, confirming and formatting are not asked about there, and neither is writing a value into a field.
+
+  Space and Enter are judged by the control that has the keyboard, as a click on it would be: after focusing a Send or Delete button, pressing either one is asked about first, and so is typed text that would press it, with a line break or with nothing but spaces. In a text field they go as before. Where only a look right before the key shows what has the keyboard, as after a Tab in the same call, the key is not sent and the model is told to run it on its own, which is asked about.
+
+  A delete key also removes text while it is edited, and there it is not asked about. The focus is looked at right before the key goes: where no text field is seen to have the keyboard, the key is not sent, and the model is told to run it on its own, which is asked about. Where an application's controls cannot be read at all, that costs one refused attempt before the question.
+
+  The modes that ask anyway keep the wider reading: a step that closes, quits, accepts or confirms, and every delete key, is asked about as well, and a rule or an earlier yes does not waive that either.
+
+  A step whose control read otherwise, or had not been read, when it was checked is not sent. A shortcut counts however it is spelled, and so does choosing such an entry from a drop-down list. A step that asked for a control by a description, and turned out to mean one that has to be asked about, is not pressed: the result tells the model to name the control. `commits` can now also be said of a drag and of a file chosen in an Open or Save window.
+
+  SDK: `createComputerUseTool` takes `confirmCommits`, off by default, which makes the tool require approval for such a step in every mode (`ToolDefinition.requiresApproval`); a call from inside `run_code` is then refused, as other calls that require approval are. The new `askOnlyCommits` tells it, at each judgement, that the person chose a mode that asks only about sending, deleting and paying. While `askOnlyCommits` answers true, a step that says nothing and only focuses a control or scrolls to it is not reported by `consequence`. The description of a tool given `askOnlyCommits` names only sending, deleting and paying as things to ask about first in a browser window.
+
+- 673c8c5: Under Full access the first step of a reply now starts while the rest of the reply is still arriving.
+- 673c8c5: On Windows and Linux, text and presses that may already have been sent are no longer sent again, and an answer says what is known: sent, not sent, or not known.
+
+  On Windows:
+
+  - A background `type_text` or key after which the window did not change is no longer sent a second time on the screen. An application that shows input late got the text twice. The result is now `delivered_unverified` and unsafe to repeat; to use the screen, send it with `delivery_mode: "foreground"` after looking.
+  - Text that was pasted but not yet shown is no longer typed as well. A box that took `set_value` without showing it is not typed into at a caret whose control cannot be read.
+  - A helper that stops answering during a toggle, a row selection, a menu shortcut or a typed message no longer reads as done or as nothing sent, and nothing else is pressed or typed after it; a batch ends there.
+  - Typing into a box that is stopped part-way, by the person or a window in the way, is reported as possibly entered, not as nothing sent. A list is read once more before an option is typed into it. A text that could not be read before it was to be changed is reported as not sent. A row selection that fails after it was asked for is no longer called refused.
+  - A toggle, expand or collapse that shows no change is no longer called safe to repeat (a second toggle undoes the first).
+  - A classic text box that does not answer a write is no longer read as done: a batch ends there.
+  - A control press Windows turns away because the window has higher rights is reported as not sent, with that reason.
+
+  On Linux, a press or value an application answers late, or a helper that is stopped after it, is now reported as possibly done instead of "Nothing was sent".
+
+- 673c8c5: On Linux, a control the system reports as a password field is now marked as one in a control snapshot. Until now it was recognised only by its role reading like the word "password"; the refusal to press it or type into it now rests on what the system says about it.
+- 673c8c5: Local speech recognition no longer keeps a list of Turkish connecting words to decide whether a sentence is over. A spoken message now waits longer when the transcript ends on a comma, colon, semicolon, dash or trailing dots, in any language. A sentence that stops on a connecting word with no such mark is now handed on after the ordinary pause, so a pause of about a second or more there can split it into two messages. The ordinary pause is unchanged.
+- 673c8c5: On macOS 27 and later, the permission that was called "Accessibility" is named "Device Control and
+  Data Access" everywhere Namzu names it: the Mac permissions card, the Computer Use bar, voice and
+  draft refusals, and the terminal. Older systems read as before. `@namzu/computer-use` exports
+  `macAccessibilityName()` for the name this Mac uses.
+- 673c8c5: A computer sold with 16 GB of memory is no longer told that it has too little for a local decision model. The system keeps part of the memory for itself and reports the rest, which was rounded down to 15 GB.
+- 673c8c5: A password field is no longer pressed. On a Mac, a press by reference, a click or a drag that lands on one is not sent, and the model is told that it is a password field and that the person does this step. Where the Mac accessibility helper is not available, no key or text is sent while a password field has the keyboard, and a click on one is looked for first, which adds a short moment to each click there. A press on a control the application marks as a password field is refused on every system. Focusing such a field still works, so that the person can type into it.
+- 673c8c5: On a Mac, the screen helper now looks for a password field again at the moment it types, presses a key or sets a value, not only when the step was planned. A field that got the keyboard in between takes nothing: the answer says nothing was typed, or that only part of the text went out. Tab, Escape and the arrow, home, end and page keys still go.
+
+  A press of a control in a window behind that the app does not answer in time is now reported as possibly done, not as done.
+
+- 673c8c5: Narrowing the window while the keyboard is in the sidebar hands it to the sidebar button. Depending on the moment, it could be left on the page with nothing focused.
+- 673c8c5: A switch or check box is no longer pressed back by mistake. A step that toggles one can say how it should stand (`value` "on" or "off"): it is read right before the press, and nothing is sent when it already stands that way. A switch that changes slowly is now read for about a second after the press, without pressing again, so the result says how it ended up. `UiSnapshotOptions` gains `offStates`, which asks a host to mark a switch that is off as `unchecked`.
+- 673c8c5: **Changed default:** in the desktop control bar, a typed request is now offered the computer whatever words or language it uses. Before, only a request with certain English or Turkish words was; any other was answered without the computer, so "open the calculator" in another language could not be done.
+
+  The model now decides whether a request needs the screen. Such a request does not wait for the computer helper: it starts when the model first uses the computer. A screen model chosen in settings does the screen steps of these requests too; with no choice made, the conversation's model does them. Its request to the provider is larger, since it now describes the computer. What asks before sending, deleting or paying, and what keeps input out of password fields, is unchanged.
+
+  To keep the computer out of the control bar, turn computer use off in Settings.
+
+- 673c8c5: **Changed default:** in the desktop control bar, a typed request that reads like a question about the screen is no longer limited to looking. Before, certain English or Turkish words offered only a look-only computer tool, so a request such as "read my draft and send it" could not act. The model now reads every typed request itself, in any language, and has the same computer tool for all of them. What asks before sending, deleting or paying is unchanged.
+- 673c8c5: Whether a `computer_use` step is put to a person before it runs is now decided by what the model declares, in any language. `ui_act`, `ui_do`, `mouse_click`, `key` and `type_text` take the optional `commits` field that `ui_named` already had: true when the step sends, deletes or pays.
+
+  - `commits: true` asks: for a control by ref, name or description, for a click at a point, for any key, and for typed text. Before, a control named in another language, a click at a point and Enter never asked.
+  - `commits: false` does not ask, even where the control's name holds a word such as "Close" or "Delete", or the key is Delete or Ctrl+W.
+  - In the desktop bar's shorthand, which cannot carry the field, the model is told to make a committing click or key as an ordinary `computer_use` call.
+  - The CLI's approval screen reads a step with `commits` as it reads one without.
+  - A step without `commits` is judged as before, by its key or by English and Turkish words in the control's name or the step's intent.
+
+- 673c8c5: The record of what was done on the computer now names a password field only as "a secret field" when the system marks it as one, whatever the field is called. Until now that depended on its role or name containing an English word.
+- 673c8c5: Live voice with Full access now asks before a key or a click that would send,
+  delete or pay, not only before a named button. The card has one line for what
+  will be done and where, with secrets hidden, and one that says why it asks.
+
+  The card is answered with its buttons; nothing you say counts as a yes. A reply
+  the model gives meanwhile shows under the card, which stays until you answer it
+  or ask for something else.
+
+  A card no longer goes away by itself, after 30 seconds or otherwise. A card that
+  is not answered never counts as a yes. A yes presses only if you have not used the
+  computer for anything else since you were asked, and a named button or a key only
+  if what it was asked about is still there. While a card waits, no other click or
+  key of the model goes past it.
+
+  The command line's control bar host accepts a `describe` request from the app
+  that only reads what a press would reach.
+
+- 673c8c5: **Changed default:** in live voice with Full access, a press is asked about only when it would send (posting and sharing included), delete or pay. Signing a document, installing, granting access, signing out and changing credentials are no longer asked about there. The instructions the voice model gets name the three acts only, so they are shorter. There is no setting that brings the old list back. The safety check of the voice service and its card are unchanged.
+- 673c8c5: When the safety check of live voice blocks an action and says what it was, the
+  control bar now shows a card with the action and the reason. Approve sends one
+  typed request that allows that action, and Namzu itself repeats nothing;
+  Dismiss sends nothing. The card stays until you answer it, you ask for
+  something else, the work moves on to another task or voice ends. Before, there
+  was one line that went away and no way to say yes.
+- 673c8c5: With Full access, live screen voice now puts dictated text into an editor that an app draws itself without asking first. The card "Insert into … without sending?" no longer comes there: nothing is sent, deleted or paid. A Terminal draft is still shown before it is written.
+- 673c8c5: When live voice says its work is done, Namzu now accepts it: held keys and
+  buttons come up, the control bar drops the name of the work and the session keeps
+  listening. Before, it was told that the command does not exist.
+- 673c8c5: Live voice no longer ends the session over words you typed that it has not had
+  yet. Its request to hang up is turned down, the session goes on, and it can hang
+  up again once it has them.
+- 673c8c5: While live screen voice asks before a click that would send, delete or pay, or before clearing a whole field, a ring now marks the place on the shared screen that the question is about. It goes when the question goes, takes no clicks and is left out of the pictures the model sees.
+- 673c8c5: Live screen voice on a Mac presses nothing into a password field. A click, a double click, a held button, a drag and a press by name are refused where a password field is at the point, also where the control found there only stands inside one. A drag does not let go on a password field: its button comes up where it went down. Where macOS does not answer the question about the point, the press goes out as before.
+- 673c8c5: In live voice, a pause the model asks for is now shorter by the time that has
+  already passed since its last key, click or typing for the same request, so
+  steps follow each other sooner.
+- 673c8c5: In live voice, text that is being typed when a safety check starts now waits for
+  the check. If the check allows it, typing goes on where it stopped; if not, no
+  more of it is typed. Before, it was thrown away whatever the check said.
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+- Updated dependencies [673c8c5]
+  - @namzu/computer-use@5.2.0
+  - @namzu/sdk@92.0.0
+
 ## 0.8.109
 
 ### Patch Changes

@@ -1,5 +1,11 @@
 # @namzu/google
 
+## 2.1.0
+
+### Minor Changes
+
+- 673c8c5: `GoogleProvider` takes a `baseURL` for an API key that belongs to another address. An address with no path is read as that host's `/v1beta`. The Gemini CLI sign-in is not affected.
+
 ## 2.0.4
 
 ### Patch Changes

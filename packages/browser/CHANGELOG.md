@@ -1,5 +1,13 @@
 # @namzu/browser
 
+## 3.7.2
+
+### Patch Changes
+
+- 673c8c5: The notes a page snapshot adds about options not listed and about a cut page state the fact only, so
+  a person reading the step is no longer shown directions written for the model. The browser tool's
+  description tells the model how to reach the rest.
+
 ## 3.7.1
 
 ### Patch Changes
