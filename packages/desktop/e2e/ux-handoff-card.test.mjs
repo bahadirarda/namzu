@@ -98,6 +98,23 @@ async function size(w, width, height) {
 	await w.page.waitForFunction(([x]) => Math.abs(window.innerWidth - x) < 2, [width]);
 }
 
+/**
+ * The project's panel docks beside the conversation or floats over it, by the width. The app reads the new
+ * width after the window has it and then moves the conversation's column to what the panel leaves, so in
+ * between the column is narrower than it ever rests at. The layout is measured once it is there.
+ */
+async function rested(w, panel) {
+	await expect(w.page.locator(".pane-session")).toHaveAttribute("data-mode", panel, { timeout: T });
+	await w.page.evaluate(() =>
+		Promise.all(
+			document
+				.getAnimations()
+				.filter((a) => a.effect?.getComputedTiming().iterations !== Infinity)
+				.map((a) => a.finished.catch(() => {})),
+		),
+	);
+}
+
 /** The layout audit: inside the window, nothing sideways, buttons inside the card, the box not covered. */
 async function audit(w, label) {
 	const found = await w.page.evaluate(() => {
@@ -141,11 +158,12 @@ flow(
 		await expect(card(w).getByRole("button", { name: /^Continue/ })).toBeEnabled();
 		await expect(card(w).getByRole("button", { name: /^Stop/ })).toBeEnabled();
 		await shot(w, "handoff-card-dark");
-		for (const [width, height, name] of [
-			[1280, 833, "1280"],
-			[900, 700, "900"],
+		for (const [width, height, name, panel] of [
+			[1280, 833, "1280", "dock"],
+			[900, 700, "900", "card"],
 		]) {
 			await size(w, width, height);
+			await rested(w, panel);
 			for (const mode of ["dark", "light"]) {
 				await appearance(w, mode);
 				await audit(w, `${mode} ${width}`);

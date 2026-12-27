@@ -94,6 +94,79 @@ function replaceUnique(source, target, replacement) {
 	return source.replace(target, replacement)
 }
 
+/**
+ * A worker whose idle moment comes only when the test says so, so that no
+ * outcome depends on how long anything took. The copied source arms a handle
+ * instead of a timer: `fireIdleMoment` runs the shipped idle callback if the
+ * worker has the timer armed, and reports which it was. A `namzuTestHold()`
+ * that `transformSource` places in the source stays pending until `releaseHold`.
+ */
+async function spawnWorkerWithIdleMoment(transformSource = (source) => source) {
+	const worker = await spawnWorker(
+		// Any positive value turns the idle layer on; its length is never waited.
+		{ NAMZU_SANDBOX_IDLE_TIMEOUT_MS: '1' },
+		(source) =>
+			[
+				'let namzuTestRelease',
+				'function namzuTestHold() {',
+				"	console.log('test:held')",
+				'	return new Promise((resolve) => { namzuTestRelease = resolve })',
+				'}',
+				"process.on('SIGHUP', () => namzuTestRelease())",
+				"process.on('SIGUSR2', () => {",
+				'	const armed = idleTimer',
+				"	console.log(armed ? 'test:idle-armed' : 'test:idle-disarmed')",
+				'	armed?.fire()',
+				'})',
+				replaceUnique(
+					transformSource(source),
+					'idleTimer = setTimeout(() => {',
+					'idleTimer = ((fire) => ({ fire }))(() => {',
+				),
+			].join('\n'),
+	)
+	let output = ''
+	let closed = false
+	let notify = () => {}
+	worker.child.stdout.on('data', (chunk) => {
+		output += chunk.toString('utf8')
+		notify()
+	})
+	const exit = new Promise((resolve) => {
+		worker.child.once('close', (code) => {
+			closed = true
+			notify()
+			resolve(code)
+		})
+	})
+	/** Consume output through the line the pattern matches; the only deadline is the test's own. */
+	async function nextLine(pattern) {
+		for (;;) {
+			const match = pattern.exec(output)
+			if (match) {
+				output = output.slice(match.index + match[0].length)
+				return match[0].trim()
+			}
+			if (closed) throw new Error(`worker left before printing ${pattern}`)
+			await new Promise((resolve) => {
+				notify = resolve
+			})
+		}
+	}
+	return {
+		...worker,
+		exit,
+		nextLine,
+		async fireIdleMoment() {
+			worker.child.kill('SIGUSR2')
+			return (await nextLine(/test:idle-(?:dis)?armed\n/)).slice('test:idle-'.length)
+		},
+		releaseHold() {
+			worker.child.kill('SIGHUP')
+		},
+	}
+}
+
 function waitForExit(child, timeoutMs = 2_000) {
 	if (child.exitCode !== null) return Promise.resolve(child.exitCode)
 	return new Promise((resolve, reject) => {
@@ -679,28 +752,48 @@ describe('worker execution leases and cancellation', () => {
 		expect(await waitForExit(worker.child)).toBe(1)
 	}, 10_000)
 
+	// Each of the cases below ends by firing the idle moment on the finished
+	// worker: it must leave then, or "it stayed" above would prove nothing.
+	async function expectIdleExit() {
+		expect(await worker.fireIdleMoment()).toBe('armed')
+		expect(await worker.exit).toBe(0)
+	}
+
 	it('does not let the idle timer exit while a command is active', async () => {
-		worker = await spawnWorker({ NAMZU_SANDBOX_IDLE_TIMEOUT_MS: '40' })
+		worker = await spawnWorkerWithIdleMoment()
+		const release = path.join(worker.workspace, 'release-command')
 		const response = await fetch(`${worker.baseUrl}/execute`, {
 			method: 'POST',
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify({
 				command: process.execPath,
-				args: ['-e', 'setTimeout(() => console.log("done"), 150)'],
-				timeoutMs: 1_000,
+				args: [
+					'-e',
+					`console.log('ready'); setInterval(() => { if (require('node:fs').existsSync(${JSON.stringify(release)})) { console.log('done'); process.exit(0) } }, 10)`,
+				],
 			}),
 		})
 		expect(response.status).toBe(200)
-		expect(await response.text()).toContain('done')
-		expect(worker.child.exitCode).toBeNull()
+		const reader = response.body.getReader()
+		expect(new TextDecoder().decode((await reader.read()).value)).toContain('ready')
+		expect(await worker.fireIdleMoment()).toBe('disarmed')
+		await writeFile(release, '')
+		let tail = ''
+		for (;;) {
+			const chunk = await reader.read()
+			if (chunk.done) break
+			tail += new TextDecoder().decode(chunk.value)
+		}
+		expect(tail).toContain('done')
+		await expectIdleExit()
 	})
 
 	it('does not arm idle shutdown during awaited command preparation', async () => {
-		worker = await spawnWorker({ NAMZU_SANDBOX_IDLE_TIMEOUT_MS: '40' }, (source) =>
+		worker = await spawnWorkerWithIdleMoment((source) =>
 			replaceUnique(
 				source,
 				'await fs.mkdir(cwd, { recursive: true })',
-				'await new Promise((resolve) => setTimeout(resolve, 120))\n\t\tawait fs.mkdir(cwd, { recursive: true })',
+				'await namzuTestHold()\n\t\tawait fs.mkdir(cwd, { recursive: true })',
 			),
 		)
 		const execution = fetch(`${worker.baseUrl}/execute`, {
@@ -709,21 +802,32 @@ describe('worker execution leases and cancellation', () => {
 			body: JSON.stringify({
 				command: process.execPath,
 				args: ['-e', 'console.log("done")'],
-				timeoutMs: 1_000,
 			}),
 		})
-		await new Promise((resolve) => setTimeout(resolve, 20))
-		await fetch(`${worker.baseUrl}/read-file`, {
+		await worker.nextLine(/test:held\n/)
+		// Another request comes and goes: its release must not arm the timer
+		// under the one still being prepared.
+		const read = await fetch(`${worker.baseUrl}/read-file`, {
 			method: 'POST',
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify({ path: 'server.cjs' }),
 		})
+		expect(read.status).toBe(200)
+		await read.text()
+		expect(await worker.fireIdleMoment()).toBe('disarmed')
+		worker.releaseHold()
 		expect(await (await execution).text()).toContain('done')
-		expect(worker.child.exitCode).toBeNull()
+		await expectIdleExit()
 	})
 
 	it('does not arm idle shutdown while an execute request body is still arriving', async () => {
-		worker = await spawnWorker({ NAMZU_SANDBOX_IDLE_TIMEOUT_MS: '40' })
+		worker = await spawnWorkerWithIdleMoment((source) =>
+			replaceUnique(
+				source,
+				'function readBody(req) {',
+				'function readBody(req) {\n\tconsole.log(`test:reading ${req.url}`)',
+			),
+		)
 		let finishBody
 		const body = new ReadableStream({
 			start(controller) {
@@ -747,46 +851,53 @@ describe('worker execution leases and cancellation', () => {
 			async (response) => ({ ok: true, text: await response.text() }),
 			(error) => ({ ok: false, error }),
 		)
-		await new Promise((resolve) => setTimeout(resolve, 20))
+		// The worker is in the handler, waiting for the rest of the body.
+		await worker.nextLine(/test:reading \/execute\n/)
 		expect((await fetch(`${worker.baseUrl}/executions/reserve`, { method: 'POST' })).status).toBe(
 			201,
 		)
-		await new Promise((resolve) => setTimeout(resolve, 70))
+		expect(await worker.fireIdleMoment()).toBe('disarmed')
 		finishBody()
 		expect(await execution).toMatchObject({
 			ok: true,
 			text: expect.stringContaining('done'),
 		})
+		await expectIdleExit()
 	})
 
 	it.each([
 		[
 			'read',
 			'const buf = await fs.readFile(real)',
-			'await new Promise((resolve) => setTimeout(resolve, 120))\n\t\tconst buf = await fs.readFile(real)',
+			'await namzuTestHold()\n\t\tconst buf = await fs.readFile(real)',
 			'/read-file',
 			{ path: 'server.cjs' },
 		],
 		[
 			'write',
 			'await fs.writeFile(real, buf)',
-			'await new Promise((resolve) => setTimeout(resolve, 120))\n\t\tawait fs.writeFile(real, buf)',
+			'await namzuTestHold()\n\t\tawait fs.writeFile(real, buf)',
 			'/write-file',
 			{ path: 'held.txt', content: 'done' },
 		],
 	])(
 		'keeps the worker alive throughout an awaited %s request',
 		async (_label, anchor, replacement, endpoint, body) => {
-			worker = await spawnWorker({ NAMZU_SANDBOX_IDLE_TIMEOUT_MS: '40' }, (source) =>
+			worker = await spawnWorkerWithIdleMoment((source) =>
 				replaceUnique(source, anchor, replacement),
 			)
-			const response = await fetch(`${worker.baseUrl}${endpoint}`, {
+			const request = fetch(`${worker.baseUrl}${endpoint}`, {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
 				body: JSON.stringify(body),
 			})
+			await worker.nextLine(/test:held\n/)
+			expect(await worker.fireIdleMoment()).toBe('disarmed')
+			worker.releaseHold()
+			const response = await request
 			expect(response.status).toBe(200)
-			expect(worker.child.exitCode).toBeNull()
+			await response.text()
+			await expectIdleExit()
 		},
 	)
 })

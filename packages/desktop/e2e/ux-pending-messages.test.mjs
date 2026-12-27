@@ -91,10 +91,11 @@ async function steer(w, text) {
 	await box(w).press("Enter");
 }
 async function hold(w, text) {
-	// Tab queues only once the message before it has reached the app; until then it moves on to the next
-	// control, so it is pressed when nothing is still on its way.
-	await expect(w.page.locator('[data-pending-kind="sending"]')).toHaveCount(0, { timeout: T });
 	await box(w).fill(text);
+	// Tab queues only once the app has answered for the message before it; until then it moves on to the
+	// next control. The box empties before that answer, so what says it came is the send button, which is
+	// offered for these words only then.
+	await expect(w.page.getByRole("button", { name: "Send to current reply" })).toBeEnabled({ timeout: T });
 	await box(w).press("Tab");
 	await expect(box(w)).toHaveValue("", { timeout: T });
 }

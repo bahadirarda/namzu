@@ -1474,17 +1474,34 @@ export function App({
 	const [mobile, setMobile] = useState(() => window.matchMedia('(max-width: 767px)').matches)
 	useEffect(() => {
 		const media = window.matchMedia('(max-width: 767px)')
+		// The browser may take the keyboard off a control the narrow layout has hidden before the app
+		// hears of the new width, so leaving a hidden control does not forget where the keyboard was.
+		let held = document.activeElement
+		const arrived = (event: FocusEvent) => {
+			held = event.target as Element
+		}
+		const left = (event: FocusEvent) => {
+			if (getComputedStyle(event.target as Element).visibility !== 'hidden') held = null
+		}
 		const update = () => {
 			setMobile(media.matches)
+			const focused = document.activeElement
+			const from = focused && focused !== document.body ? focused : held
 			if (!media.matches) setSideOpen(false)
-			// The docked sidebar is about to hide with the keyboard in it: its button takes over.
-			else if (document.activeElement?.closest('#namzu-sidebar'))
+			// The docked sidebar hides with the keyboard in it: its button takes over.
+			else if (from?.closest('#namzu-sidebar'))
 				document
 					.querySelector<HTMLButtonElement>('[data-sidebar-toggle]')
 					?.focus({ preventScroll: true })
 		}
+		document.addEventListener('focusin', arrived)
+		document.addEventListener('focusout', left)
 		media.addEventListener('change', update)
-		return () => media.removeEventListener('change', update)
+		return () => {
+			document.removeEventListener('focusin', arrived)
+			document.removeEventListener('focusout', left)
+			media.removeEventListener('change', update)
+		}
 	}, [])
 	const previousSideOpen = useRef(sideOpen)
 	useEffect(() => {
