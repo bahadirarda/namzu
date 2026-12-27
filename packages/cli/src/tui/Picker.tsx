@@ -2086,7 +2086,8 @@ function ModelStepView({
 							{ text: '↑↓ select', rank: 5 },
 							{ text: 'PgUp/PgDn', rank: 1 },
 							{ text: 'Home/End', rank: 1 },
-							...(sessionOnly
+							// Auto is only ever this session's: Enter saves no default on its row.
+							...(sessionOnly || isAutoChoice(choices[cursor])
 								? [{ text: 'enter apply', rank: 5 }]
 								: [DEFAULT_HINT, ...(query === null ? [SESSION_HINT] : [])]),
 							// Ranked with the other keys that must stay, and said short

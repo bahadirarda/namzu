@@ -63,6 +63,27 @@ export function ownQueueKey(
 	return taken ? undefined : own
 }
 
+/**
+ * The key that, on the start screen, sends the message and keeps the person there. It is the queue
+ * key of their own where they have one (cleared, there is none), else Ctrl or Cmd with Enter; where
+ * that chord is already what sends, Alt and Shift are held too.
+ */
+export function stayChord(
+	mac: boolean,
+	overrides?: CommandShortcuts,
+	chosen?: ComposerEnterBehavior,
+	followUp: FollowUpBehavior = 'steer',
+): string | undefined {
+	const own = ownQueueKey(mac, overrides, chosen, followUp)
+	if (own !== undefined) return own || undefined
+	const send = overrides?.['send-message']
+	const taken =
+		enterBehaviorInUse(overrides, chosen) !== 'enter' ||
+		(send !== undefined && enterChords(mac).includes(send))
+	if (!taken) return enterChords(mac)[0]
+	return mac ? 'Alt+Shift+Super+Enter' : 'Ctrl+Alt+Shift+Enter'
+}
+
 /** A line of ours that says to press Enter, naming the sending chord where Enter may add a line. */
 export function withSendKey(
 	line: string,

@@ -90,19 +90,16 @@ export function SecretPromptCard({
 			className="approval-surface question-surface"
 			aria-label={`${prompt.program} asks for a password`}
 			data-secret-prompt
+			// On the card itself, where Escape pressed outside it is handed over too.
+			onKeyDown={(event) => {
+				if (event.key !== 'Escape') return
+				// Closes this box; the reply and its command go on to their own end.
+				event.preventDefault()
+				event.stopPropagation()
+				onAnswer(null)
+			}}
 		>
-			<form
-				className="approval-card question-card"
-				autoComplete="off"
-				onSubmit={send}
-				onKeyDown={(event) => {
-					if (event.key !== 'Escape') return
-					// Closes this box; the reply and its command go on to their own end.
-					event.preventDefault()
-					event.stopPropagation()
-					onAnswer(null)
-				}}
-			>
+			<form className="approval-card question-card" autoComplete="off" onSubmit={send}>
 				<p className="question-header" title={prompt.command}>
 					{prompt.command || prompt.program}
 				</p>

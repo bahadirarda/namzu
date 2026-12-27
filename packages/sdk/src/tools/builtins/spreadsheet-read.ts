@@ -1,13 +1,20 @@
 import type * as XlsxTypes from '@e965/xlsx'
 import type FormulaParserType from 'fast-formula-parser'
 
+import { ERROR_TEXT, NOT_WORKED_OUT } from './spreadsheet-cell-errors.js'
+import type * as FormulaTypes from './spreadsheet-formulas.js'
+
+type Computer = FormulaTypes.Computer
+
 /**
  * The three libraries below weigh about 70 ms and 15 MB to load, and most sessions never open a
- * spreadsheet, so they are loaded on the first read, not when the SDK is imported.
+ * spreadsheet, so they and the calculator built on them are loaded on the first read, not when the
+ * SDK is imported.
  */
 let XLSX: typeof XlsxTypes
 let FormulaParser: typeof FormulaParserType
 let formulajs: Record<string, unknown>
+let formulas: typeof FormulaTypes
 
 async function loadReader(): Promise<void> {
 	if (XLSX) return
@@ -16,10 +23,12 @@ async function loadReader(): Promise<void> {
 
 async function loadFormulas(): Promise<void> {
 	if (FormulaParser) return
-	const [parser, library] = await Promise.all([
+	const [parser, library, calculator] = await Promise.all([
 		import('fast-formula-parser'),
 		import('@formulajs/formulajs'),
+		import('./spreadsheet-formulas.js'),
 	])
+	formulas = calculator
 	FormulaParser = (parser as unknown as { default: typeof FormulaParserType }).default
 	formulajs = library as unknown as Record<string, unknown>
 }
@@ -27,7 +36,8 @@ async function loadFormulas(): Promise<void> {
 /**
  * One reader for every spreadsheet the product opens (Excel, OpenDocument, the old binary
  * format): the same cells whichever app wrote the file, with a value for a formula whose file
- * carries none. The sheet helper, the read tool and the Desktop viewer all read through this.
+ * carries none wherever one can be told. The sheet helper, the read tool and the Desktop viewer
+ * all read through this.
  *
  * Nothing in the file is executed: macros are never looked at, and the package is measured
  * before it is expanded, so a small file that unpacks to gigabytes is refused, not read.
@@ -39,8 +49,6 @@ const MAX_ENTRIES = 5_000
 const MAX_ENTRY_BYTES = 64 * 1024 * 1024
 /** Largest total of everything expanded during one read. */
 const MAX_TOTAL_BYTES = 160 * 1024 * 1024
-/** Formulas worked out in one read; past this the rest stay as the file has them. */
-const MAX_COMPUTED = 100_000
 
 export type SpreadsheetValue = string | number | boolean | null
 
@@ -58,6 +66,11 @@ export interface SpreadsheetCell {
 	readonly formula?: string
 	/** True when the file held no value for this formula and it was worked out here. */
 	readonly computed?: boolean
+	/**
+	 * True when the file held no value and none could be told here: the value is then `null`,
+	 * which does not mean the cell is empty.
+	 */
+	readonly notWorkedOut?: boolean
 	/** The error code when the cell holds an error. */
 	readonly error?: string
 	/** Number format code, when the cell has one besides General. */
@@ -164,185 +177,26 @@ function plainError(e: unknown): string {
  * (`dd.mm.yyyy`, common in Europe), so on failure the dots are written as literals and it is
  * tried again.
  */
-function formatNumber(format: string, value: unknown): string {
+function inNumberFormat(format: string, value: unknown): string {
 	try {
 		return XLSX.SSF.format(format, value)
 	} catch {
-		try {
-			return XLSX.SSF.format(format.replace(/(?<!\\)\./g, '\\.'), value)
-		} catch {
-			return String(value)
-		}
+		return XLSX.SSF.format(format.replace(/(?<!\\)\./g, '\\.'), value)
+	}
+}
+
+/** The same, with the plain value where the engine cannot read the format at all. */
+function formatNumber(format: string, value: unknown): string {
+	try {
+		return inNumberFormat(format, value)
+	} catch {
+		return String(value)
 	}
 }
 
 function isoDate(d: Date): string {
 	const iso = d.toISOString()
 	return iso.endsWith('T00:00:00.000Z') ? iso.slice(0, 10) : iso.slice(0, 19).replace('T', ' ')
-}
-
-const ERROR_TEXT: Record<number, string> = {
-	0: '#NULL!',
-	7: '#DIV/0!',
-	15: '#VALUE!',
-	23: '#REF!',
-	29: '#NAME?',
-	36: '#NUM!',
-	42: '#N/A',
-	43: '#GETTING_DATA',
-}
-
-function flatten(value: unknown): unknown[] {
-	if (Array.isArray(value)) return value.flatMap(flatten)
-	return [value]
-}
-
-function unwrap(arg: unknown): unknown {
-	if (arg && typeof arg === 'object' && !Array.isArray(arg) && 'value' in arg) {
-		return (arg as { value: unknown }).value
-	}
-	return arg
-}
-
-/** XLOOKUP over one-dimensional lookup and result ranges, exact match only. */
-function xlookup(...args: unknown[]): unknown {
-	const [needle, lookup, result, missing] = args.map(unwrap)
-	const keys = flatten(lookup)
-	const values = flatten(result)
-	const want = typeof needle === 'string' ? needle.toLowerCase() : needle
-	const at = keys.findIndex((k) => (typeof k === 'string' ? k.toLowerCase() : k) === want)
-	if (at >= 0) return values[at] ?? null
-	return missing === undefined || missing === null ? { _error: '#N/A' } : missing
-}
-
-class Computer {
-	private readonly cache = new Map<string, unknown>()
-	private readonly busy = new Set<string>()
-	private count = 0
-	private readonly parser: FormulaParserType
-	private readonly names = new Map<string, string>()
-
-	constructor(private readonly book: XlsxTypes.WorkBook) {
-		for (const name of book.Workbook?.Names ?? []) {
-			if (name.Name && name.Ref) this.names.set(name.Name.toLowerCase(), name.Ref)
-		}
-		const base = new FormulaParser({ onCell: () => null, onRange: () => [[]] })
-		const supported = new Set(base.supportedFunctions())
-		const functions: Record<string, (...args: unknown[]) => unknown> = {}
-		const library = formulajs
-		for (const key of Object.keys(library)) {
-			const fn = library[key]
-			if (typeof fn !== 'function' || supported.has(key) || !/^[A-Z][A-Z0-9.]*$/.test(key)) continue
-			functions[key] = (...args: unknown[]) => {
-				const result = (fn as (...a: unknown[]) => unknown)(...args.map(unwrap))
-				return result instanceof Error ? { _error: result.message } : result
-			}
-		}
-		functions.XLOOKUP = xlookup
-		// The number-format engine the reader already carries also gives TEXT its dotted dates.
-		functions.TEXT = (...args: unknown[]) => {
-			const [value, format] = args.map(unwrap)
-			return formatNumber(String(format), value)
-		}
-		this.parser = new FormulaParser({
-			functions,
-			onCell: (ref) => this.valueAt(ref.sheet, ref.row, ref.col),
-			onRange: (ref) => {
-				const rows: unknown[][] = []
-				for (let r = ref.from.row; r <= ref.to.row; r++) {
-					const row: unknown[] = []
-					for (let c = ref.from.col; c <= ref.to.col; c++) row.push(this.valueAt(ref.sheet, r, c))
-					rows.push(row)
-				}
-				return rows
-			},
-			onVariable: (name) => this.named(name),
-		})
-	}
-
-	private named(name: string): unknown {
-		const ref = this.names.get(name.toLowerCase())
-		if (!ref) return null
-		const match =
-			/^(?:'((?:[^']|'')+)'|([^!]+))!\$?([A-Z]+)\$?(\d+)(?::\$?([A-Z]+)\$?(\d+))?$/i.exec(ref)
-		if (!match) return null
-		const sheet = (match[1] ?? match[2] ?? '').replace(/''/g, "'")
-		const from = XLSX.utils.decode_cell(`${match[3]}${match[4]}`)
-		const cell = { sheet, row: from.r + 1, col: from.c + 1 }
-		if (!match[5]) return cell
-		const to = XLSX.utils.decode_cell(`${match[5]}${match[6]}`)
-		return { sheet, from: cell, to: { sheet, row: to.r + 1, col: to.c + 1 } }
-	}
-
-	private sheetNamed(name: string | undefined): XlsxTypes.WorkSheet | undefined {
-		if (name === undefined) return undefined
-		const lower = name.toLowerCase()
-		const at = this.book.SheetNames.findIndex((n) => n.toLowerCase() === lower)
-		const real = this.book.SheetNames[at]
-		return real === undefined ? undefined : this.book.Sheets[real]
-	}
-
-	/** The value of a cell, worked out when the file left it out. */
-	valueAt(sheet: string | undefined, row: number, col: number): unknown {
-		const ws = this.sheetNamed(sheet)
-		const cell = ws?.[XLSX.utils.encode_cell({ r: row - 1, c: col - 1 })] as RawCell | undefined
-		if (!cell) return null
-		return this.cellValue(`${sheet ?? ''}!${row}:${col}`, sheet, row, col, cell)
-	}
-
-	private cellValue(
-		key: string,
-		sheet: string | undefined,
-		row: number,
-		col: number,
-		cell: RawCell,
-	): unknown {
-		if (cell.t === 'e') return { _error: ERROR_TEXT[Number(cell.v)] ?? String(cell.w ?? cell.v) }
-		if (cell.t === 'd')
-			return cell.v instanceof Date ? cell.v.getTime() / 86_400_000 + 25_569 : cell.v
-		if (cell.t !== 'z' && cell.v !== undefined) return cell.v
-		if (!cell.f) return null
-		const result = this.compute(key, sheet, row, col, cell.f)
-		return result
-	}
-
-	/** Work out one formula; the outcome is a value or `{ _error }`. */
-	compute(
-		key: string,
-		sheet: string | undefined,
-		row: number,
-		col: number,
-		formula: string,
-	): unknown {
-		if (this.cache.has(key)) return this.cache.get(key)
-		if (this.busy.has(key)) return { _error: '#REF!' }
-		if (this.count >= MAX_COMPUTED) return null
-		this.count++
-		this.busy.add(key)
-		let out: unknown
-		try {
-			const text = formula.replace(/_xl(?:fn|ws|pm)\./gi, '')
-			let result = this.parser.parse(text, { sheet, row, col })
-			if (Array.isArray(result)) result = flatten(result)[0]
-			out = normalise(result)
-		} catch (e) {
-			const code = (e as { error?: string }).error
-			out = { _error: typeof code === 'string' ? code : '#NAME?' }
-		}
-		this.busy.delete(key)
-		this.cache.set(key, out)
-		return out
-	}
-}
-
-function normalise(result: unknown): unknown {
-	if (result === undefined || result === null) return 0
-	if (result instanceof Error) return { _error: (result as { error?: string }).error ?? '#VALUE!' }
-	if (typeof result === 'object' && '_error' in result) return result
-	if (typeof result === 'object' && 'error' in result)
-		return { _error: (result as { error: string }).error }
-	if (result instanceof Date) return result.getTime() / 86_400_000 + 25_569
-	return result
 }
 
 function toCell(
@@ -358,22 +212,26 @@ function toCell(
 	let value: SpreadsheetValue = null
 	let text = raw.w ?? ''
 	let computed = false
+	let notWorkedOut = false
 	let error: string | undefined
 	if (raw.t === 'e') {
 		error = ERROR_TEXT[Number(raw.v)] ?? String(raw.w ?? raw.v)
 		value = error
 		text = error
 	} else if (raw.t === 'z' || raw.v === undefined) {
-		if (!formula) return undefined
-		const got = computer.compute(`${sheetName}!${row}:${column}`, sheetName, row, column, formula)
-		computed = true
-		if (got && typeof got === 'object' && '_error' in got) {
+		// A cell an array formula fills has no formula of its own and is not empty.
+		if (!formula && !raw.F) return undefined
+		const got = formula ? computer.compute(sheetName, row, column, raw) : NOT_WORKED_OUT
+		if (got === NOT_WORKED_OUT) {
+			notWorkedOut = true
+			text = ''
+		} else if (got && typeof got === 'object' && '_error' in got) {
+			computed = true
 			error = String((got as { _error: unknown })._error)
 			value = error
 			text = error
-		} else if (got === null || got === undefined) {
-			value = null
 		} else {
+			computed = true
 			value = got as SpreadsheetValue
 			text = formatComputed(got, format)
 		}
@@ -390,7 +248,7 @@ function toCell(
 		value = String(raw.v)
 		text = raw.w ?? value
 	}
-	if (value === null && !formula) return undefined
+	if (value === null && !formula && !notWorkedOut) return undefined
 	if (value === '' && !formula) return undefined
 	return {
 		row,
@@ -400,6 +258,7 @@ function toCell(
 		text,
 		...(formula ? { formula } : {}),
 		...(computed ? { computed: true } : {}),
+		...(notWorkedOut ? { notWorkedOut: true } : {}),
 		...(error ? { error } : {}),
 		...(format ? { format } : {}),
 	}
@@ -454,7 +313,13 @@ export async function readSpreadsheet(
 	let engine: Computer | undefined
 	const computer = {
 		compute: (...args: Parameters<Computer['compute']>) => {
-			engine ??= new Computer(book)
+			engine ??= new formulas.Computer(book, {
+				XLSX,
+				FormulaParser,
+				formulajs,
+				// A formula's `TEXT` has no value where the format cannot be read.
+				format: inNumberFormat,
+			})
 			return engine.compute(...args)
 		},
 	}

@@ -60,6 +60,8 @@ export function displayState(job: ScheduleJob): string {
 	if (job.state === 'active' && !confirmationHolds(job)) return 'held (changed outside namzu)'
 	if (job.state === 'pending-confirmation') return 'awaiting confirmation'
 	if (job.state === 'paused' && job.pausedBy === 'auto-failure-streak') return 'paused (failing)'
+	if (job.state === 'paused' && job.pausedBy === 'conversation-archived')
+		return 'paused (conversation archived)'
 	if (job.state === 'paused' && job.pausedBy === 'auto-event-rate')
 		return 'paused (too many updates)'
 	return job.state
@@ -87,7 +89,11 @@ export function waitEndWords(
 ): string | undefined {
 	const run = state.activeRun
 	if (run?.status !== 'awaiting-approval' || run.answer) return undefined
-	const end = waitEnd(job, { waitingSince: run.waitingSince, nextFireAt: state.nextFireAt })
+	const end = waitEnd(job, {
+		waitingSince: run.waitingSince,
+		nextFireAt: state.nextFireAt,
+		run,
+	})
 	const what = run.handoff ? 'stopped' : 'declined'
 	return `${what} unanswered at ${when(new Date(end.at).toISOString(), tz)}`
 }
@@ -345,7 +351,7 @@ export function describeRecord(r: ScheduleHistoryRecord, tz: string, open?: Open
 			const again = r.retryAt ? `; trying again ${when(r.retryAt, tz)}` : ''
 			const how = open?.(r)
 			const session = how ?? (r.sessionId ? `session ${r.sessionId}` : '')
-			return `${when(r.startedAt, tz)}  run ${r.status}${r.retry ? ` (retry ${r.retry})` : ''}${again}${r.trigger !== 'scheduled' ? ` (${r.trigger})` : ''}${r.delayedMs ? `, waited ${Math.round(r.delayedMs / 1000)} s for ${r.delayReason === 'folder-busy' ? 'the folder' : 'a slot'}` : ''}${reason ? `: ${reason}` : ''}${summary ? ` — ${summary}` : ''}${callsLine(r) ? `\n      ${callsLine(r)}` : ''}${session ? `\n      ${session}` : ''}`
+			return `${when(r.startedAt, tz)}  run ${r.status}${r.retry ? ` (retry ${r.retry})` : ''}${again}${r.trigger !== 'scheduled' ? ` (${r.trigger})` : ''}${r.delayedMs ? `, waited ${Math.round(r.delayedMs / 1000)} s for ${r.delayReason === 'folder-busy' ? 'the folder' : r.delayReason === 'conversation-busy' ? 'the conversation' : 'a slot'}` : ''}${reason ? `: ${reason}` : ''}${summary ? ` — ${summary}` : ''}${callsLine(r) ? `\n      ${callsLine(r)}` : ''}${session ? `\n      ${session}` : ''}`
 		}
 		case 'skip':
 			return `${when(r.at, tz)}  skipped ${r.count > 1 ? `${r.count} occurrences` : when(r.scheduledFor, tz)}: ${r.reason}`
@@ -422,7 +428,7 @@ export function showText(paths: SchedulePaths, job: ScheduleJob, open?: OpenRunW
 					]
 				: []),
 			`Notify      ${job.notify.finished ? 'routine completion notices enabled (rate limited)' : 'no routine completed-run notice; failures still notify'}`,
-			...(job.delivery?.kind === 'source-conversation'
+			...(job.delivery?.kind === 'source-conversation' && job.delivery.continues !== false
 				? ['Results     post back to the source conversation']
 				: []),
 			...(job.delivery?.kind === 'session'

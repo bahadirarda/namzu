@@ -4,7 +4,7 @@ import { AGENT_MEMORY_SOURCE } from '../../store/memory/origin.js'
 import type { MemoryStore } from '../../types/memory/index.js'
 import type { ToolDefinition } from '../../types/tool/index.js'
 import { defineTool } from '../defineTool.js'
-import { memoryFieldsSchema } from './fields.js'
+import { memoryFieldsSchema, noteFacts } from './fields.js'
 import { refuseSecret } from './secret-guard.js'
 
 export function buildSaveMemoryTool(store: MemoryStore): ToolDefinition {
@@ -65,6 +65,7 @@ export function buildSaveMemoryTool(store: MemoryStore): ToolDefinition {
 
 				return {
 					success: true,
+					...noteFacts(content),
 					output: `Memory saved: ${entry.id} — "${title}"${entry.name ? ` as ${entry.name}` : ''}`,
 					data: {
 						id: entry.id,
@@ -84,9 +85,11 @@ export function buildSaveMemoryTool(store: MemoryStore): ToolDefinition {
 					}
 				}
 				if (!(error instanceof MemoryNameConflictError)) throw error
+				const output = `A memory named "${error.memoryName}" already exists (${error.existingId}). Read it with read_memory and correct it with update_memory instead of saving a duplicate.`
 				return {
 					success: false,
-					output: `A memory named "${error.memoryName}" already exists (${error.existingId}). Read it with read_memory and correct it with update_memory instead of saving a duplicate.`,
+					...noteFacts(content, 'A note with this name already exists.'),
+					output,
 					error: 'Memory name already exists',
 					data: { existingId: error.existingId, name: error.memoryName },
 				}

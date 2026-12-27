@@ -91,11 +91,16 @@ export function applyPreviewHome(api: DesktopApi, sample: Sample): void {
 	if (!HOME_STATE) return
 	// As the app does, a new conversation is a tab of the pane in focus.
 	const newConversation = api.newConversation
-	api.newConversation = async (id) => {
+	api.newConversation = async (id, options) => {
 		const view = await newConversation(id)
 		const groupId = workspace.layout.windows[0]?.focusedGroupId ?? undefined
+		const root = workspace.layout.windows[0]?.root
+		const front = root?.kind === 'group' && root.id === groupId ? root.activeTabId : ''
 		// Announced and answered at once: the app's host sends the tab just before its reply.
 		void api.workspaceAction?.({ kind: 'open', tabId: view.id, groupId })
+		// One made behind leaves the tab in front where it was; an empty pane takes it in front.
+		if (options?.background && front && groupId)
+			void api.workspaceAction?.({ kind: 'activate', groupId, tabId: front })
 		return view
 	}
 	// A sample send takes the words and answers nothing, so the way down can be looked at.

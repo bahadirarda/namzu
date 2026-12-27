@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import type { AttachmentInput, AttachmentView, DesktopApi } from '../shared/protocol.js'
-import { useAttachments } from './use-attachments.js'
+import { FilesRefused, useAttachments } from './use-attachments.js'
 
 // Exercise the actual hook's read and mutation handlers, choosing exactly when
 // the owner effect starts or cleans up. No DOM timing or live IPC is involved.
@@ -267,7 +267,7 @@ it('shares an initial owner read with explicit reload, reports its failure, and 
 	read.reject(failure)
 	await refused
 	expect(attachments).toHaveBeenCalledExactlyOnceWith('session')
-	expect(report).toHaveBeenCalledExactlyOnceWith(failure)
+	expect(report).toHaveBeenCalledExactlyOnceWith(failure, 'session')
 	expect(render().loaded).toBe(false)
 	await opening.reload('session')
 	expect(attachments).toHaveBeenCalledTimes(2)
@@ -564,6 +564,7 @@ it('names the 30 MB file limit before decoding or uploading an oversized file', 
 		await draft.add([image])
 		expect(f.report).toHaveBeenCalledWith(
 			new Error('“ekran-📷-画面.png” is over the 30 MB limit. Choose a smaller file.'),
+			'session',
 		)
 		expect(decode).not.toHaveBeenCalled()
 		expect(addAttachments).not.toHaveBeenCalled()
@@ -646,4 +647,29 @@ it('takes a second drop that arrives while the first is still being added, in or
 	await Promise.all([firstDrop, secondDrop])
 	expect(added).toEqual([['a.txt'], ['b.txt']])
 	expect(draft.isBusy('session')).toBe(false)
+})
+
+// The box says a refusal where the files were meant to go, so it is told whose they were.
+it('reports refused files as a refusal about the draft they were added to', async () => {
+	const f = fixture()
+	const attachments = vi.fn().mockResolvedValue([])
+	const draft = f.render('session', false, {
+		addAttachments: vi.fn(),
+		attachments,
+	} as unknown as DesktopApi)
+	await draft.addTo('elsewhere', [new File([], 'empty.txt') as never])
+	expect(f.report).toHaveBeenCalledExactlyOnceWith(expect.any(FilesRefused), 'elsewhere')
+})
+
+it('keeps in a box the files a move did not name', async () => {
+	const attachments = vi.fn<DesktopApi['attachments']>().mockResolvedValue([file('a'), file('b')])
+	const moveAttachments = vi.fn<DesktopApi['moveAttachments']>().mockResolvedValue([file('b')])
+	const api = { attachments, moveAttachments } as unknown as DesktopApi
+	const { render } = fixture()
+	await render('from', true, api).reload('from')
+	await render('from', true, api).promote('from', 'to', undefined, ['b'])
+	const after = render('from', true, api)
+	expect(moveAttachments).toHaveBeenCalledExactlyOnceWith('from', 'to', undefined, ['b'])
+	expect(after.get('from')).toEqual([file('a')])
+	expect(after.get('to')).toEqual([file('b')])
 })

@@ -190,6 +190,13 @@ function detailOf(request: AutoReviewRequest): string {
 	return `${line}${beside}`
 }
 
+/**
+ * The longest one check may take in all, both passes and every retry. A check
+ * that stops answering is given up after this, and the call is then refused or
+ * put to the person as any check with no verdict is.
+ */
+const CHECK_DEADLINE_MS = 90_000
+
 /** How many blocked calls are kept; the oldest drop first. */
 export const RECENT_BLOCKS_KEPT = 20
 
@@ -383,6 +390,7 @@ export function createSessionClassifier(deps: SessionClassifierDeps): AutoReview
 				const turn = scope.getStore()
 				if (turn) deps.charge?.({ ...turn, usage, stage })
 			},
+			deadlineMs: CHECK_DEADLINE_MS,
 			...deps.classifierOptions,
 			...(deps.classifierOptions?.limits ? { limits: innerLimits } : {}),
 		})

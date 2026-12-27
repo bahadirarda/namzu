@@ -1321,7 +1321,7 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 		help: {
 			usage: ['/btw [question]'],
 			details: [
-				'Opens a temporary side conversation with the small model while the main work goes on. Ask follow-up questions in the panel. Esc closes it and discards its messages.',
+				'Opens a temporary side conversation while the main work goes on. It answers from this conversation and may read, list and search files; it changes nothing. Ask follow-up questions in the panel. Esc closes it and discards its messages.',
 			],
 		},
 		description: 'Open a temporary side conversation.',
@@ -2428,7 +2428,7 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 		help: {
 			usage: ['/hooks'],
 			details: [
-				'Every hook of this folder, where it comes from and whether it is on. Space turns the chosen one off or on: a hook of your own or a plugin’s stays off after a restart, and a hook of the folder is answered as namzu hooks would. The managed file’s hooks are always on.',
+				'Every hook of this folder, where it comes from and whether it is on. Space turns the chosen one off or on: a hook of your own or a plugin’s stays off after a restart, and a hook of the folder is answered as namzu hooks would. t approves a folder’s new or changed one. The managed file’s hooks are always on.',
 			],
 		},
 		description: 'List every hook, and turn one off or on.',

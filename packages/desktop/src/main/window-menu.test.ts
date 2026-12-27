@@ -29,10 +29,11 @@ const app = fake({
 		sep,
 	],
 	window: [{ label: 'Minimize' }],
+	help: [{ label: 'What’s new' }],
 })
 
 describe('the window menu model', () => {
-	it('lists Edit, View and Window in the application menu order, with shortcuts and states', () => {
+	it('lists Edit, View, Window and Help in the application menu order, with shortcuts and states', () => {
 		const model = windowMenuModel(app)
 		expect(model.edit.map((e) => [e.id, e.kind, e.label, e.accelerator])).toEqual([
 			['edit/0', 'item', 'Undo', 'CmdOrCtrl+Z'],
@@ -49,9 +50,11 @@ describe('the window menu model', () => {
 		expect(model.view[2]).toMatchObject({ id: 'view/2', checked: true, enabled: true })
 		expect(model.view[4]).toMatchObject({ label: 'Greyed', enabled: false })
 		expect(model.window).toHaveLength(1)
+		expect(model.help.map((e) => e.id)).toEqual(['help/0'])
+		expect(readWindowMenuItemId('help/0')).toEqual({ menu: 'help', index: 0 })
 	})
 	it('is empty when there is no application menu', () => {
-		expect(windowMenuModel(null)).toEqual({ edit: [], view: [], window: [] })
+		expect(windowMenuModel(null)).toEqual({ edit: [], view: [], window: [], help: [] })
 	})
 	it('reads only ids the model writes, and refuses anything else', () => {
 		expect(readWindowMenuItemId('view/2')).toEqual({ menu: 'view', index: 2 })

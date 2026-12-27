@@ -24,8 +24,11 @@ const releaseDiscoveries = () => {
 	for (const { id, result } of delayedDiscoveries.splice(0)) reply(id, result)
 }
 let listCalls = 0
-const methods = ['namzu/harnesses/list', 'namzu/harnesses/select', 'namzu/project/status', 'namzu/project/trust', ...(process.env.FIXTURE_NO_UNTRUST ? [] : ['namzu/project/untrust']), 'namzu/conversations/list', 'namzu/conversations/history', ...(process.env.FIXTURE_ATTACHMENT_IMAGE ? ['namzu/conversations/attachment'] : []), 'namzu/providers/status', 'namzu/providers/models', 'namzu/providers/select', ...(process.env.FIXTURE_AUTO ? ['namzu/providers/select_auto'] : []), 'namzu/jobs/list', 'namzu/jobs/read', 'namzu/jobs/stop', ...(process.env.FIXTURE_LIVE_INPUT ? ['namzu/conversations/input/status', 'namzu/conversations/input'] : []), ...(process.env.FIXTURE_LIVE_MODE ? ['namzu/session/set-permission-mode'] : []), ...(process.env.FIXTURE_QUESTION ? ['namzu/session/answer-question'] : []), ...(process.env.FIXTURE_REVOKE_BROWSER ? ['namzu/session/revoke-browser'] : []), ...(process.env.FIXTURE_AGENT_PANE ? ['namzu/browser/pane/event', 'namzu/browser/pane/state'] : []), 'namzu/conversations/rename', 'namzu/conversations/fork', ...(process.env.FIXTURE_NO_MOVE ? [] : ['namzu/conversations/move']), 'namzu/conversations/markdown', 'namzu/project/git', ...(process.env.FIXTURE_SUGGESTION !== undefined ? ['namzu/prompt-suggestion/ask'] : []), ...(process.env.FIXTURE_PR ? ['namzu/project/pr'] : []), ...(process.env.FIXTURE_MCP ? ['namzu/mcp/servers', 'namzu/mcp/approve'] : []), ...(process.env.FIXTURE_HOOKS ? ['namzu/hooks/list'] : []), ...(process.env.FIXTURE_DECISION ? ['namzu/decision/read', 'namzu/decision/set', 'namzu/decision/test'] : []), ...(process.env.FIXTURE_DECISION_LOCAL ? ['namzu/decision/get', 'namzu/decision/get_cancel'] : []), ...(process.env.FIXTURE_DECISION_SUBSCRIPTION ? ['namzu/decision/subscriptions'] : []), ...(process.env.FIXTURE_DECISION_OFFER ? ['namzu/decision/offer', 'namzu/decision/offer_answer'] : []), ...(process.env.FIXTURE_DECISION_SETUP ? ['namzu/decision/setup', 'namzu/decision/setup_check'] : []), ...(process.env.FIXTURE_SCHEDULE ? ['jobs', 'job', 'history', 'service', 'pause', 'resume', 'run', 'delete', 'confirm/review', 'confirm'].map((name) => `namzu/schedule/${name}`) : []), ...(process.env.FIXTURE_EXTENSIONS ? ['list', 'add', 'license', 'notice', 'acknowledge', 'enable', 'disable', 'unlock', 'remove', 'grant', 'revoke', 'query', 'settings/get', 'settings/set', 'audit', 'background/get', 'background/set', 'ui', 'action', 'runner'].map((name) => `namzu/extensions/${name}`) : []), ...(process.env.FIXTURE_SEARCH ? ['namzu/conversations/search'] : []), ...(process.env.FIXTURE_NO_CHANGES ? [] : ['namzu/project/changes', 'namzu/project/diff']), 'namzu/conversations/archived', 'namzu/conversations/unarchive', ...(process.env.FIXTURE_ARCHIVE ? ['namzu/conversations/archive'] : []), ...(process.env.FIXTURE_PROVIDER_SETUP || process.env.FIXTURE_NOT_CONFIGURED_FILE ? ['connections', 'save_key', 'remove_key', 'test', 'refresh'].map((name) => `namzu/providers/${name}`) : []), ...(process.env.FIXTURE_TERMINALS ? ['status', 'create', 'list', 'attach', 'detach', 'write', 'resize', 'ack', 'kill', 'close'].map((name) => `namzu/terminal/${name}`) : [])]
+const methods = ['namzu/harnesses/list', 'namzu/harnesses/select', 'namzu/project/status', 'namzu/project/trust', ...(process.env.FIXTURE_NO_UNTRUST ? [] : ['namzu/project/untrust']), 'namzu/conversations/list', 'namzu/conversations/history', ...(process.env.FIXTURE_ATTACHMENT_IMAGE ? ['namzu/conversations/attachment'] : []), 'namzu/providers/status', 'namzu/providers/models', 'namzu/providers/select', ...(process.env.FIXTURE_AUTO ? ['namzu/providers/select_auto'] : []), 'namzu/jobs/list', 'namzu/jobs/read', 'namzu/jobs/stop', ...(process.env.FIXTURE_LIVE_INPUT ? ['namzu/conversations/input/status', 'namzu/conversations/input'] : []), ...(process.env.FIXTURE_LIVE_MODE ? ['namzu/session/set-permission-mode'] : []), ...(process.env.FIXTURE_QUESTION || process.env.FIXTURE_CARD_AFTER ? ['namzu/session/answer-question'] : []), ...(process.env.FIXTURE_REVOKE_BROWSER ? ['namzu/session/revoke-browser'] : []), ...(process.env.FIXTURE_AGENT_PANE ? ['namzu/browser/pane/event', 'namzu/browser/pane/state'] : []), 'namzu/conversations/rename', 'namzu/conversations/fork', ...(process.env.FIXTURE_NO_MOVE ? [] : ['namzu/conversations/move']), 'namzu/conversations/markdown', 'namzu/project/git', ...(process.env.FIXTURE_SUGGESTION !== undefined ? ['namzu/prompt-suggestion/ask'] : []), ...(process.env.FIXTURE_PR ? ['namzu/project/pr'] : []), ...(process.env.FIXTURE_MCP ? ['namzu/mcp/servers', 'namzu/mcp/approve'] : []), ...(process.env.FIXTURE_HOOKS ? ['namzu/hooks/list'] : []), ...(process.env.FIXTURE_DECISION ? ['namzu/decision/read', 'namzu/decision/set', 'namzu/decision/test'] : []), ...(process.env.FIXTURE_DECISION_LOCAL ? ['namzu/decision/get', 'namzu/decision/get_cancel'] : []), ...(process.env.FIXTURE_DECISION_SUBSCRIPTION ? ['namzu/decision/subscriptions'] : []), ...(process.env.FIXTURE_DECISION_OFFER ? ['namzu/decision/offer', 'namzu/decision/offer_answer'] : []), ...(process.env.FIXTURE_DECISION_SETUP ? ['namzu/decision/setup', 'namzu/decision/setup_check'] : []), ...(process.env.FIXTURE_SCHEDULE ? ['jobs', 'job', 'history', 'service', 'pause', 'resume', 'run', 'delete', 'confirm/review', 'confirm'].map((name) => `namzu/schedule/${name}`) : []), ...(process.env.FIXTURE_EXTENSIONS ? ['list', 'add', 'license', 'notice', 'acknowledge', 'enable', 'disable', 'unlock', 'remove', 'grant', 'revoke', 'query', 'settings/get', 'settings/set', 'audit', 'background/get', 'background/set', 'ui', 'action', 'runner'].map((name) => `namzu/extensions/${name}`) : []), ...(process.env.FIXTURE_SEARCH ? ['namzu/conversations/search'] : []), ...(process.env.FIXTURE_NO_CHANGES ? [] : ['namzu/project/changes', 'namzu/project/diff']), 'namzu/conversations/archived', 'namzu/conversations/unarchive', ...(process.env.FIXTURE_ARCHIVE ? ['namzu/conversations/archive'] : []), ...(process.env.FIXTURE_PROVIDER_SETUP || process.env.FIXTURE_NOT_CONFIGURED_FILE ? ['connections', 'save_key', 'remove_key', 'test', 'refresh'].map((name) => `namzu/providers/${name}`) : []), ...(process.env.FIXTURE_TERMINALS ? ['status', 'create', 'list', 'attach', 'detach', 'write', 'resize', 'ack', 'kill', 'close'].map((name) => `namzu/terminal/${name}`) : [])]
 if (process.env.FIXTURE_TAKE_BACK) methods.push('namzu/conversations/take-back')
+// Giving a live message back, and summarising by hand: offered only to a test that asks for them.
+if (process.env.FIXTURE_LIVE_INPUT_WITHDRAW) methods.push('namzu/conversations/input/withdraw')
+if (process.env.FIXTURE_COMPACT) methods.push('namzu/conversations/compact')
 if (process.env.FIXTURE_DELETE) methods.push('namzu/conversations/delete')
 if (process.env.FIXTURE_DELETE_ARCHIVED) methods.push('namzu/conversations/delete_archived')
 if (process.env.FIXTURE_COMPUTER_SESSION) methods.push('namzu/computer/session')
@@ -61,6 +64,12 @@ lines.on('line', (line) => {
 		if (hostAnswers.size === hostTurn.count) {
 			const text = JSON.stringify([...hostAnswers].sort(([a], [b]) => a.localeCompare(b)).map(([, answer]) => answer))
 			send({ method: 'session/update', params: { sessionId: hostTurn.sessionId, update: { kind: 'agent_message_chunk', text } } })
+			if (process.env.FIXTURE_CARD_AFTER) {
+				// A card asked while the reply still runs that the app shows once it is over.
+				const requestId = `after-${hostTurn.id}`
+				questions.set(requestId, { sessionId: hostTurn.sessionId })
+				send({ method: 'namzu/session/question', params: { sessionId: hostTurn.sessionId, requestId, question: JSON.parse(process.env.FIXTURE_CARD_AFTER) } })
+			}
 			send({ method: 'session/update', params: { sessionId: hostTurn.sessionId, update: { kind: 'turn_ended', stopReason: 'end_turn' } } })
 			reply(hostTurn.id, { stopReason: 'end_turn' })
 			hostTurn = undefined
@@ -100,7 +109,7 @@ lines.on('line', (line) => {
 		if (method.endsWith('/select')) { reply(id, result); releaseDiscoveries() }
 		else discovery(id, 'harness', result)
 	}
-	else if (method === 'namzu/project/status') reply(id, { cwd: process.cwd(), trusted: !(process.env.FIXTURE_UNTRUSTED_FILE && existsSync(process.env.FIXTURE_UNTRUSTED_FILE)), ...(process.env.FIXTURE_CHECKOUT ? { conversationWorktrees: true } : {}) })
+	else if (method === 'namzu/project/status') reply(id, { cwd: process.cwd(), trusted: !(process.env.FIXTURE_UNTRUSTED_FILE && existsSync(process.env.FIXTURE_UNTRUSTED_FILE)), ...(process.env.FIXTURE_CHECKOUT ? { conversationWorktrees: true } : {}), ...(process.env.FIXTURE_WORKTREE_MANAGEMENT ? { worktreeManagement: true } : {}) })
 	else if (method === 'namzu/project/untrust') {
 		if (process.env.FIXTURE_UNTRUST_FAILS) send({ id, error: { code: -32603, message: 'The isolated fixture could not update trust.' } })
 		else reply(id, process.env.FIXTURE_STILL_TRUSTED_BY ? { cwd: params.cwd, removed: true, trusted: true, stillTrustedBy: process.env.FIXTURE_STILL_TRUSTED_BY } : { cwd: params.cwd, removed: true, trusted: false })
@@ -264,6 +273,23 @@ lines.on('line', (line) => {
 			reply(id, { stopReason: 'cancelled', reason: 'paused' }); return
 		}
 		if (params.prompt === 'Break connection') { process.exit(0); return }
+		if (params.prompt.startsWith('Move into a worktree')) {
+			// The agent asked for a worktree; a reply that does not end well asks for nothing.
+			// It may ask for its own conversation to be archived in the same reply.
+			if (params.prompt.includes('and archive'))
+				send({ id: 'move_archive', method: 'namzu/app/act', params: { sessionId: params.sessionId, action: 'archive', conversationId: 'self' } })
+			send({ method: 'namzu/conversations/worktree-requested', params: { sessionId: params.sessionId } })
+			reply(id, { stopReason: params.prompt.endsWith('then fail') ? 'error' : 'end_turn' }); return
+		}
+		if (params.prompt === '\u0001worktree-moved') {
+			// The turn that goes on there is refused, ends in an error, or works until it is stopped.
+			if (process.env.FIXTURE_WORKTREE_WAKE === 'refuse') send({ id, error: { code: -32603, message: 'The isolated fixture rejected this prompt.' } })
+			else if (process.env.FIXTURE_WORKTREE_WAKE === 'hang') {
+				pending.set(`wake-${id}`, { id, sessionId: params.sessionId })
+				send({ method: 'session/update', params: { sessionId: params.sessionId, update: { kind: 'agent_message_chunk', text: 'Going on.' } } })
+			} else reply(id, { stopReason: process.env.FIXTURE_WORKTREE_WAKE === 'error' ? 'error' : 'end_turn' })
+			return
+		}
 		if (process.env.FIXTURE_HOST_REQUESTS) {
 			const requests = JSON.parse(process.env.FIXTURE_HOST_REQUESTS)
 			hostAnswers.clear()
@@ -380,6 +406,20 @@ lines.on('line', (line) => {
 		if (inputMode === 'taken-before-ack') taken()
 		reply(id, { accepted: true, scopeId: scope.scopeId, inputId: params.inputId })
 		if (inputMode === 'taken-after-ack') taken()
+	} else if (method === 'namzu/conversations/input/withdraw') {
+		const scope = liveScopes.get(params.sessionId)
+		if (!scope?.available || scope.scopeId !== params.scopeId) { send({ id, error: { code: -32602, message: 'Live input scope is closed.' } }); return }
+		const mode = process.env.FIXTURE_LIVE_INPUT_MODE_FILE && existsSync(process.env.FIXTURE_LIVE_INPUT_MODE_FILE) ? readFileSync(process.env.FIXTURE_LIVE_INPUT_MODE_FILE, 'utf8') : ''
+		if (mode === 'withdraw-fails') { send({ id, error: { code: -32603, message: 'Withdraw refused by the isolated fixture.' } }); return }
+		const entry = scope.inputs.get(params.inputId)
+		// The model took it in just before the request to have it back arrived.
+		if (mode === 'read-before-withdraw' && entry) entry.status = 'delivered'
+		if (!entry || entry.status !== 'pending') { reply(id, { withdrawn: false }); return }
+		scope.inputs.delete(params.inputId)
+		reply(id, { withdrawn: true })
+	} else if (method === 'namzu/conversations/compact') {
+		if (process.env.FIXTURE_COMPACT === 'fail') send({ id, error: { code: -32603, message: 'The isolated fixture could not summarise.' } })
+		else reply(id, JSON.parse(process.env.FIXTURE_COMPACT))
 	} else if (method === 'test/pid') {
 		reply(id, process.pid)
 	} else if (method === 'test/coded') {

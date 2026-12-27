@@ -3,8 +3,8 @@
 // platform has no menu bar), the sidebar toggle, back and forward, each 28 by 28 and 4 apart, 12 in from
 // the window's left edge (after a Mac's traffic lights) whether the sidebar is open or closed; the word
 // follows them in the open sidebar's band, and the title starts 12 after the sidebar, or after the cluster
-// when there is none. The menu button opens one menu: File, Edit, View and
-// Window as rows, each opening its commands to the side; its commands are the application menu's, and
+// when there is none. The menu button opens one menu: File, Edit, View,
+// Window and Help as rows, each opening its commands to the side; its commands are the application menu's, and
 // the keyboard reaches every one. Vertical positions are relative to the band, so they hold whatever
 // sits above it. Scripted model, no paid call, no owner data.
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test --test-concurrency=1 e2e/ux-one-band.test.mjs
@@ -315,7 +315,7 @@ test("nothing in the header sits under the window's own buttons, and the window'
 	}
 });
 
-test("the menu button opens one menu with File, Edit, View and Window, and runs a command", { timeout: 280000 }, async () => {
+test("the menu button opens one menu with File, Edit, View, Window and Help, and runs a command", { timeout: 280000 }, async () => {
 	const w = await createWorld({ rules: RULES, tabs: "hidden", mainPreload: DRAWS_MENU_BUTTON });
 	let failed = true;
 	try {
@@ -327,23 +327,23 @@ test("the menu button opens one menu with File, Edit, View and Window, and runs 
 		await menuButton(w).click();
 		const popup = w.page.getByRole("menu", { name: "Menu", exact: true });
 		await expect(popup).toBeVisible({ timeout: T });
-		await expect(rows(w)).toHaveText(["File", "Edit", "View", "Window"]);
+		await expect(rows(w)).toHaveText(["File", "Edit", "View", "Window", "Help"]);
 		// Each row has a chevron; the menu sits 4 under the button.
-		assert.equal(await popup.locator("svg.window-titlebar-chevron").count(), 4, "four rows with a chevron");
+		assert.equal(await popup.locator("svg.window-titlebar-chevron").count(), 5, "five rows with a chevron");
 		const open = await area(w, '[role=menu][aria-label="Menu"]');
 		const button = await box(w, "Menu");
 		assert.equal(open.y - button.bottom, 4, "the menu opens 4 under the button");
 		assert.equal(open.x, button.x, "and starts at the button's left edge");
 
-		// File is the app's own; Edit, View and Window are the application menu's, in its order.
-		const groups = { File: null, Edit: "edit", View: "view", Window: "window" };
+		// File is the app's own; Edit, View, Window and Help are the application menu's, in its order.
+		const groups = { File: null, Edit: "edit", View: "view", Window: "window", Help: "help" };
 		for (const [name, id] of Object.entries(groups)) {
 			const row = popup.getByRole("menuitem", { name, exact: true });
 			await pointAt(w, row);
 			await expect(w.page.getByRole("menu", { name, exact: true })).toBeVisible({ timeout: T });
 			const labels = await submenuLabels(w, name);
 			if (id) assert.deepEqual(labels, await nativeLabels(w, id), `${name} lists the application menu's commands in its order`);
-			else assert.deepEqual(labels, ["New conversation", "New window", "New project", "Use an existing folder", "Close window"], "File lists its five commands");
+			else assert.deepEqual(labels, ["New conversation", "New window", "New project", "Use an existing folder", "Close window", "Settings…"], "File lists its six commands");
 			const rowBox = await area(w, `[data-menu-group="${name.toLowerCase()}"]`);
 			const sub = await area(w, `[role=menu][aria-label="${name}"]`);
 			assert.equal(sub.y, rowBox.y, `${name}: the submenu is top aligned with its row`);
@@ -394,6 +394,7 @@ test("Escape closes the menu with focus back on its button; the keyboard reaches
 		await w.page.keyboard.press("ArrowRight");
 		const view = w.page.getByRole("menu", { name: "View", exact: true });
 		await expect(view).toBeVisible({ timeout: T });
+		await expect(view.locator("[role^=menuitem]").first()).toBeFocused({ timeout: T });
 		await w.page.keyboard.press("Escape");
 		await expect(view).toHaveCount(0, { timeout: T });
 		await expect(popup).toBeVisible();
@@ -410,7 +411,8 @@ test("Escape closes the menu with focus back on its button; the keyboard reaches
 		// Every row of every submenu takes the keyboard in turn, the switched-off ones too, and the last one
 		// hands it back to the first. Left goes back to the row the submenu came from.
 		const walked = {};
-		for (const name of ["File", "Edit", "View", "Window"]) {
+		const groups = ["File", "Edit", "View", "Window", "Help"];
+		for (const name of groups) {
 			await expect(popup.getByRole("menuitem", { name, exact: true })).toBeFocused();
 			await w.page.keyboard.press("ArrowRight");
 			const sub = w.page.getByRole("menu", { name, exact: true });
@@ -421,13 +423,18 @@ test("Escape closes the menu with focus back on its button; the keyboard reaches
 			await w.page.keyboard.press("ArrowDown");
 		}
 		assert.ok(walked.View.some((row) => row.off), "the walk went over a switched-off row");
-		// Past Window (and the update's row, where there is one) the menu comes round to File again.
-		for (let i = await rows(w).count(); i > 4; i--) await w.page.keyboard.press("ArrowDown");
+		assert.ok(walked.File.some((row) => row.label.startsWith("Settings…")), "the walk reached Settings in File");
+		assert.equal(walked.Help.length, (await nativeLabels(w, "help")).length, "the walk reached every command of Help");
+		// Past Help (and the update's row, where there is one) the menu comes round to File again.
+		for (let i = await rows(w).count(); i > groups.length; i--) await w.page.keyboard.press("ArrowDown");
 		await expect(rows(w).first()).toBeFocused();
 		await w.page.keyboard.press("ArrowDown");
 		await w.page.keyboard.press("ArrowDown");
 		await w.page.keyboard.press("ArrowRight");
 		await expect(view).toBeVisible({ timeout: T });
+		// The list is drawn a frame before it takes the keyboard. A key sent in between still belongs to the
+		// menu's own row, and moving on from that row shuts the list.
+		await expect(view.locator("[role^=menuitem]").first()).toBeFocused({ timeout: T });
 		const checkbox = view.getByRole("menuitemcheckbox", { name: /Show conversation tabs/ });
 		const at = walked.View.findIndex((row) => row.label.startsWith("Show conversation tabs"));
 		assert.ok(at >= 0, "View lists the tabs command");

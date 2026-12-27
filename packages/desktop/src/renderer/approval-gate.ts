@@ -56,3 +56,22 @@ export function createClickGuard(
 		},
 	}
 }
+
+/**
+ * A key held down answers once. Given to a card that says yes, on the way down, so neither a button
+ * nor the card's own shortcut hears the repeats: a card that arrives under a held Enter waits for a
+ * press of its own.
+ */
+export function ignoreHeldKey(event: {
+	repeat: boolean
+	key: string
+	target: unknown
+	preventDefault(): void
+	stopPropagation(): void
+}): void {
+	if (!event.repeat || (event.key !== 'Enter' && event.key !== ' ')) return
+	// A held space in a field is typing.
+	if (event.key === ' ' && !(event.target as Element).closest?.('button')) return
+	event.preventDefault()
+	event.stopPropagation()
+}

@@ -342,6 +342,7 @@ import {
 	DESKTOP_TASK_SUGGESTION_CAPABILITY,
 	DESKTOP_TOOL_SERVERS_CAPABILITY,
 	DESKTOP_WORKFLOWS_CAPABILITY,
+	DESKTOP_WORKTREE_MOVE_CAPABILITY,
 } from './required-extensions.js'
 import { restartHolds } from './restart-holds.js'
 import { restoreProjects } from './restore-projects.js'
@@ -865,6 +866,7 @@ const localSpeech = new LocalSpeechService({
 	directory: join(app.getPath('userData'), 'local-speech'),
 	// Chromium uses the native trust store and proxy policy; never disable TLS verification.
 	fetch: (input, init) => net.fetch(input instanceof URL ? input.href : input, init),
+	systemLanguages: () => app.whenReady().then(() => app.getPreferredSystemLanguages()),
 })
 /** The window is open, writable, not closing, and (when named) owns the conversation. */
 function assertWindowOwner(windowId: string, sessionId?: string): void {
@@ -1166,6 +1168,8 @@ const command: RuntimeCommand = {
 		DESKTOP_TOOL_SERVERS_CAPABILITY,
 		// This app can show the screen of a shell tab the person has open.
 		DESKTOP_SHELL_TAB_CAPABILITY,
+		// This app makes the move into a worktree that the model asks for.
+		DESKTOP_WORKTREE_MOVE_CAPABILITY,
 		// This app keeps a question that does not stop the work above the message box.
 		DESKTOP_QUESTION_ASIDE_CAPABILITY,
 		// This app offers a task the reply noticed, and starts it in a conversation of its own.
@@ -1509,7 +1513,7 @@ function startScheduledRunNotices(): void {
 			}
 		},
 		now: () => Date.now(),
-		ran: (sessionIds) => operator.markScheduledRunsUnread(sessionIds),
+		ran: (sessionIds, own) => operator.markScheduledRunsUnread(sessionIds, own),
 		deliver: (found, opening) => {
 			const settings = settingsStore.get()
 			// Settings > Notifications: a kind set to Off is neither a banner nor a notice here. Left out
@@ -2875,6 +2879,12 @@ function toggleQuickEntry(): void {
 		hideQuickEntry()
 	else openQuickEntry()
 }
+const DOCUMENTATION_URL = 'https://github.com/bahadirarda/namzu#readme'
+const REPORT_PROBLEM_URL = 'https://github.com/bahadirarda/namzu/issues/new/choose'
+/** A Help menu row that is a web page: nothing is sent by opening it. */
+function openHelpPage(url: string): void {
+	void shell.openExternal(url).catch(() => undefined)
+}
 /** A menu or tray row: done in a main window, opening one when there is none. Never in Quick Entry. */
 function runMenuCommand(command: MenuCommand): void {
 	pendingEntries.addCommand(command)
@@ -3324,6 +3334,7 @@ function register(): void {
 	>()
 	type WindowContext = { id: string; window: BrowserWindow }
 	const readOwners = new Map<string, number>([
+		['readGoal', 0],
 		['secretPrompts', 0],
 		['palCommunication', 0],
 		['palInbox', 0],
@@ -3397,7 +3408,9 @@ function register(): void {
 		['recordingSend', 0],
 		['cancel', 0],
 		['takeQueued', 0],
+		['withdrawLiveInput', 0],
 		['removeQueued', 0],
+		['moveQueued', 0],
 		['updateQueued', 0],
 		['sendNow', 0],
 		['resumeQueued', 0],
@@ -3412,14 +3425,18 @@ function register(): void {
 		['stopJob', 0],
 		['skipWorkflowAgent', 0],
 		['renameConversation', 0],
+		['suggestConversationTitle', 0],
 		['setConversationPinned', 0],
 		['forkConversation', 0],
 		['askSideChat', 0],
 		['cancelSideChat', 0],
+		['changeGoal', 0],
+		['dismissGoalResume', 0],
 		['writeTerminal', 0],
 	])
 	const catalogueActions = new Set([
 		'renameConversation',
+		'suggestConversationTitle',
 		'setConversationPinned',
 		'forkConversation',
 		'continueInWorktree',
@@ -5026,6 +5043,7 @@ function register(): void {
 	handle('renameConversation', (id: string, title: string) =>
 		operator.renameConversation(id, title),
 	)
+	handle('suggestConversationTitle', (id: string) => operator.suggestConversationTitle(id))
 	handle('setConversationPinned', (id: string, pinned: boolean) =>
 		operator.setConversationPinned(id, pinned),
 	)
@@ -5035,6 +5053,11 @@ function register(): void {
 	handle('cancelSideChat', (id: string, requestId: string) =>
 		operator.cancelSideChat(id, requestId),
 	)
+	handle('readGoal', (id: string) => operator.readGoal(id))
+	handle('changeGoal', (id: string, action: unknown, text?: unknown, worktree?: unknown) =>
+		operator.changeGoal(id, action, text, worktree),
+	)
+	handle('dismissGoalResume', (id: string) => operator.dismissGoalResume(id))
 	handle('moveConversations', (...args: Parameters<Operator['moveConversations']>) =>
 		operator.moveConversations(...args),
 	)
@@ -5300,6 +5323,9 @@ function register(): void {
 		operator.describeSessionOutputs(id, paths),
 	)
 	handle('madeSessionFiles', (id: string) => operator.madeSessionFiles(id))
+	handle('libraryFiles', () => operator.libraryFiles())
+	handle('libraryConversation', (id: unknown) => operator.libraryConversation(id))
+	handle('openLibraryFile', (path: unknown) => operator.openLibraryFile(path))
 	// The dialog is the only place a destination is chosen; the window never names a path to write.
 	handleWindow('saveSessionOutput', ({ window }, id: string, path: string) =>
 		operator.saveSessionOutput(id, path, async (defaultName) => {
@@ -5865,8 +5891,8 @@ function register(): void {
 	handle('replaceAttachment', (owner: string, id: string, file: AttachmentInput, notes?: string) =>
 		operator.replaceAttachment(owner, id, file, notes),
 	)
-	handle('moveAttachments', (owner: string, target: string, words?: string) =>
-		operator.moveAttachments(owner, target, words),
+	handle('moveAttachments', (owner: string, target: string, words?: string, only?: string[]) =>
+		operator.moveAttachments(owner, target, words, only),
 	)
 	handle('send', (id: string, prompt: string, options?: DesktopSendOptions) =>
 		operator.send(id, prompt, options),
@@ -5966,7 +5992,13 @@ function register(): void {
 	handle('dropReplacement', (id: string, messageId: string) =>
 		operator.dropReplacement(id, messageId),
 	)
+	handle('withdrawLiveInput', (id: string, inputId: string) =>
+		operator.withdrawLiveInput(id, inputId),
+	)
 	handle('removeQueued', (id: string, itemId: string) => operator.removeQueued(id, itemId))
+	handle('moveQueued', (id: string, itemId: string, beforeId: string | null) =>
+		operator.moveQueued(id, itemId, beforeId),
+	)
 	handle('respondPermission', (id: string, request: string, response: PermissionResponse) =>
 		operator.respondPermission(id, request, response),
 	)
@@ -7758,9 +7790,12 @@ void app
 					: []),
 				{ id: 'window', role: 'windowMenu' },
 				{
+					id: 'help',
 					label: 'Help',
 					submenu: [
+						{ label: 'Documentation', click: () => openHelpPage(DOCUMENTATION_URL) },
 						row('shortcuts-sheet', 'Keyboard shortcuts', () => runMenuCommand('open-shortcuts')),
+						{ label: 'What’s new', click: () => runMenuCommand('open-whats-new') },
 						row('open-support-logs', 'Open support logs', () => {
 							void observeDesktopIpc(
 								diagnostics,
@@ -7777,6 +7812,7 @@ void app
 								),
 							)
 						}),
+						{ label: 'Report a problem', click: () => openHelpPage(REPORT_PROBLEM_URL) },
 					],
 				},
 			])

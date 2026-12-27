@@ -1,3 +1,4 @@
+import { tmpdir } from 'node:os'
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -5,6 +6,7 @@ import {
 	describeShellEscape,
 	describeShellEscapeForModel,
 	parseShellRecord,
+	runShellEscape,
 	shellEscapeRecord,
 	shellEscapeStartsTurn,
 } from './shell-escape.js'
@@ -131,5 +133,24 @@ describe('a finished `!` command as a message', () => {
 		expect(shellEscapeStartsTurn({ ...base, timedOut: true, exitCode: null }, true)).toBe(true)
 		expect(shellEscapeStartsTurn(base, false)).toBe(false)
 		expect(shellEscapeStartsTurn({ ...base, exitCode: null, interrupted: true }, true)).toBe(false)
+	})
+})
+
+describe('a `!cd` line', () => {
+	const here = tmpdir()
+
+	it('says the folder did not change, to the person and in the record', async () => {
+		for (const command of ['cd /', 'cd "/"', 'pushd /']) {
+			const result = await runShellEscape(command, { cwd: here })
+			expect(result.output).toContain(`The folder is unchanged: each ! command starts in ${here}`)
+			expect(shellEscapeRecord(command, result)).toContain('The folder is unchanged')
+		}
+	})
+
+	it('says nothing of a command that did its work there, or that failed', async () => {
+		for (const command of ['cd / && echo done', 'cd /no-such-folder-here', 'echo cd /']) {
+			const result = await runShellEscape(command, { cwd: here })
+			expect(result.output).not.toContain('The folder is unchanged')
+		}
 	})
 })

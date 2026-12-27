@@ -458,6 +458,19 @@
 	line-height: var(--leading-caption);
 }
 
+/* A summary of the conversation is a row of the work, not a divider: it runs, is done, or says it
+   failed. */
+.normal-transcript .transcript-shortened[data-compaction] {
+	display: flex;
+	align-items: center;
+	min-height: var(--turn-row-height);
+	margin: calc(var(--turn-paragraph-gap) - 6px) 0;
+	padding-inline-start: var(--turn-prose-inset);
+	text-align: start;
+	font-size: var(--text-reading);
+	line-height: var(--leading-reading);
+}
+
 /* A finished turn away from the end is not drawn while it is off screen. The remembered size
    (`auto`) keeps the scrollbar steady once a turn has been seen; 400px stands in until then.
    Find-in-page, selection, focus and scrollIntoView still reach into it, because the contents

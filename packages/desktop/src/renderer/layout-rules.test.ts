@@ -174,14 +174,14 @@ describe('pages without a top bar of their own', () => {
 	it('start their scroller below the header band, so a scrolled title stops at the line', () => {
 		const scroller = rule(
 			css,
-			'.workspace:is([data-page="customize"], [data-page="scheduled"], [data-page="projects"]) > :is(.customize-page, .schedule-page, .projects-page)',
+			'.workspace:is( [data-page="customize"], [data-page="scheduled"], [data-page="projects"], [data-page="library"] ) > :is(.customize-page, .schedule-page, .projects-page, .made-files-page)',
 		)
 		expect(scroller['margin-top']).toBe('var(--frame-header-height)')
 	})
 	it('keep the title where it was: the gap is measured from the line, not the pane top', () => {
 		const vars = rule(
 			css,
-			'.workspace:is([data-page="customize"], [data-page="scheduled"], [data-page="projects"])',
+			'.workspace:is( [data-page="customize"], [data-page="scheduled"], [data-page="projects"], [data-page="library"] )',
 		)
 		expect(vars['--page-title-space']).toBe('calc(56px - var(--frame-header-height))')
 		expect(read('schedule-page.css')).toContain('padding: var(--page-title-space) 32px 64px')

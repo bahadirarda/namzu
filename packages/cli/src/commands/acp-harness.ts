@@ -588,6 +588,7 @@ export function withCliHarnesses(
 	}
 	const liveInputStatus = base.liveInputStatus?.bind(base)
 	const liveInput = base.liveInput?.bind(base)
+	const liveInputWithdraw = base.liveInputWithdraw?.bind(base)
 	return {
 		...base,
 		gateway,
@@ -619,6 +620,24 @@ export function withCliHarnesses(
 						)
 							throw new Error('Live input is unavailable in this engine.')
 						return liveInput(id, input, scope)
+					},
+				}
+			: {}),
+		...(liveInputWithdraw
+			? {
+					liveInputWithdraw: async (
+						id: string,
+						input: { scopeId: string; inputId: string },
+						scope?: CliSessionScope,
+					) => {
+						if (
+							closed ||
+							records.has(id) ||
+							selections.has(id) ||
+							(reserving.has(id) && !nativeTurns.has(id))
+						)
+							throw new Error('Live input is unavailable in this engine.')
+						return liveInputWithdraw(id, input, scope)
 					},
 				}
 			: {}),

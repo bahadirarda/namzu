@@ -297,7 +297,7 @@ const inputSchema = z.object({
 		.boolean()
 		.optional()
 		.describe(
-			'Start the command as a background job and return its id at once. You are told when it exits; do not poll. A command that waits for a person (it prints a sign-in URL) goes here too, with no `timeout` wrapper: tell them the step and end your turn. Use this parameter, not `cmd &`, which is not a registered job. Port in use: stop its listener first. An interactive application may belong to a dedicated computer only when that computer explicitly supports application lifetime; its launch result is not a registered job or proof the application has finished.',
+			'Start the command as a background job and return its id at once. You are told when it exits; do not poll. A command that waits for a person (it prints a sign-in URL) goes here too, with no `timeout` wrapper: tell them the step and end your turn. Use this parameter, not `cmd &`, which is not a registered job. Port in use: stop its listener only if it is yours, else use another. An interactive application may belong to a dedicated computer only when that computer explicitly supports application lifetime; its launch result is not a registered job or proof the application has finished.',
 		),
 	dangerously_disable_sandbox: z
 		.boolean()

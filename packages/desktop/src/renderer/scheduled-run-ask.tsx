@@ -207,13 +207,18 @@ export function ScheduledRunDock({
 	const schedule = useSchedule(api, close)
 	const jobs = schedule.jobs?.jobs
 	const active = jobs?.find((job) => job.activeRun?.sessionId === sessionId)
-	const last = active ? undefined : jobs?.find((job) => job.lastRun?.sessionId === sessionId)
+	// The newest of them: several tasks may go on in one conversation.
+	const last = active
+		? undefined
+		: jobs
+				?.filter((job) => job.lastRun?.sessionId === sessionId)
+				.sort((a, b) => (b.lastRun?.endedAt ?? '').localeCompare(a.lastRun?.endedAt ?? ''))[0]
 	const tied = Boolean(active)
 	useEffect(() => setClose(tied), [tied])
 	const stamp = active
 		? `${active.activeRun?.status} ${active.activeRun?.since ?? ''}`
 		: last
-			? `ended ${last.lastRun?.endedAt}`
+			? `ended ${last.lastRun?.runId} ${last.lastRun?.endedAt}`
 			: ''
 	const waiting = active?.activeRun?.status === 'awaiting-approval'
 	const moved = useRef(onMoved)

@@ -82,7 +82,12 @@ export function SideChatPanel({
 					</Text>
 					<SideChatTranscript lines={lines} rows={rows} offset={offset} />
 					{state.pending && (
-						<Text dimColor>{truncateChoiceText('Waiting for reply…', columns)}</Text>
+						<Text dimColor>
+							{truncateChoiceText(
+								state.activity ? `${state.activity}…` : 'Waiting for reply…',
+								columns,
+							)}
+						</Text>
 					)}
 					{state.failed && (
 						<Text color="yellow">

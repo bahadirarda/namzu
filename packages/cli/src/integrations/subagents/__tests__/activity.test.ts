@@ -921,6 +921,29 @@ describe('the CLI sub-agent activity monitor', () => {
 		expect(monitor.getSnapshot()[0]?.toolCalls).toBe(2)
 	})
 
+	it('names the tool the child started last, and keeps it when the agent is continued', () => {
+		const monitor = new SubagentActivityMonitor()
+		const tracker = monitor.begin({ agentId: 'worker', description: 'work', prompt: 'do it' })
+		expect(monitor.getSnapshot()[0]?.latestTool).toBeUndefined()
+		for (const toolName of ['read', 'grep']) {
+			tracker.onEvent({
+				type: 'tool_executing',
+				sessionId,
+				turnId,
+				iteration: 1,
+				toolUseId: `use-${toolName}` as never,
+				toolName,
+				input: { path: 'src' },
+				isDestructive: false,
+			} as SessionEvent)
+		}
+		// The bare name, not the call with its input, which is what the line of activity says.
+		expect(monitor.getSnapshot()[0]?.latestTool).toBe('grep')
+		tracker.fail(new Error('done for now'))
+		monitor.resume(tracker.viewId, { agentId: 'worker', description: 'work', prompt: 'again' })
+		expect(monitor.getSnapshot()[0]).toMatchObject({ latestTool: 'grep', toolCalls: 2 })
+	})
+
 	it('an agent that never reported usage has no token count', () => {
 		const monitor = new SubagentActivityMonitor()
 		monitor.begin({ agentId: 'worker', description: 'work', prompt: 'do it' })

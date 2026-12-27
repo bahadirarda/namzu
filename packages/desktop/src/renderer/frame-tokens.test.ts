@@ -395,7 +395,7 @@ describe('the rules that place the frame', () => {
 		// Settings, Customize, Scheduled and Pals have no top bar: the same line, at the same y, inside the same band.
 		// New project is a dialog over whichever page is in front, not a page with a line of its own.
 		const page =
-			'.workspace:is( [data-page="customize"], [data-page="scheduled"], [data-page="projects"], [data-page="pals"] )::before'
+			'.workspace:is( [data-page="customize"], [data-page="scheduled"], [data-page="projects"], [data-page="library"], [data-page="pals"] )::before'
 		expect(all.filter((d) => d.selector.includes('[data-page="new-project"]'))).toEqual([])
 		expect(get('style.css', page)).toBe('inset 0 -1px 0 var(--border)')
 		expect(get('style.css', page, 'height')).toBe('var(--frame-header-height)')

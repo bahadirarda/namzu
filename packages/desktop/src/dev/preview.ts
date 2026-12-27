@@ -1084,7 +1084,7 @@ const api: DesktopApi = {
 	},
 	setWindowAppearance: async () => {},
 	setWindowScrim: async () => {},
-	windowMenuModel: async () => ({ edit: [], view: [], window: [] }),
+	windowMenuModel: async () => ({ edit: [], view: [], window: [], help: [] }),
 	runWindowMenuItem: async () => nativeOnly('Native window menus'),
 	projects: async () => {
 		// ?slow=<ms> holds the first project read, so the loading placeholders can be looked at: under

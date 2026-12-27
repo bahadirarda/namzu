@@ -49,6 +49,8 @@ export interface ThreadRowActions {
 	archive?: (view: ConversationView, trigger: HTMLElement | null) => void
 	/** Saves a name typed into the row; absent when the host cannot rename. */
 	rename?: (view: ConversationView, title: string) => Promise<boolean> | undefined
+	/** A name to offer while a row's name field is empty; absent when the host offers none. */
+	suggestTitle?: (view: ConversationView) => Promise<string | null>
 	/** Absent when the host cannot pin. Used by the selection bar; a row pins from its menu. */
 	pin?: (view: ConversationView) => void
 	loadGit?: (projectId: string) => Promise<ProjectGitView | null>
@@ -181,6 +183,7 @@ export function ThreadCard({
 		if (open) intent.cancel()
 	}
 	const renames = actions?.rename
+	const suggests = actions?.suggestTitle
 	/** Double-click and F2 ask for what the menu's Rename asks for, where the menu offers it. */
 	const askRename = () => {
 		if (!actions || !renames) return
@@ -253,6 +256,7 @@ export function ThreadCard({
 				<SidebarRowRename
 					title={conversation.title}
 					typed={unsaved.current}
+					suggest={suggests ? () => suggests(conversation) : undefined}
 					onDone={(next, keyboard) => {
 						endRowRename(renameKey)
 						if (next !== undefined) saveName(next)

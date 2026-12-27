@@ -96,7 +96,8 @@ async function field(title: string, typed?: string) {
 	mounted.push(async () => {
 		await act(() => flushSync(() => root.unmount()))
 	})
-	const input = body.childNodes[0] as MemoryNode
+	// The field stands in a box that has room for a suggestion’s key beside it.
+	const input = body.childNodes[0]?.childNodes[0] as MemoryNode
 	const props = () =>
 		Object.entries(input).find(([key]) => key.startsWith('__reactProps'))?.[1] as Props
 	return {

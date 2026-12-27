@@ -91,6 +91,7 @@ export function contextRingModel(usage: ThreadUsage | undefined): ContextRingMod
 
 /** The working line while the conversation is being shortened, and the note that replaces it. */
 export const COMPACTING_TEXT = 'Shortening the conversation…'
+export const COMPACTION_FAILED_TEXT = 'Couldn’t shorten the conversation'
 export function compactedText(compaction: { tokensBefore?: number; tokensAfter?: number }): string {
 	return compaction.tokensBefore !== undefined && compaction.tokensAfter !== undefined
 		? `Conversation shortened · from ${formatTokens(compaction.tokensBefore)} to ${formatTokens(compaction.tokensAfter)}`

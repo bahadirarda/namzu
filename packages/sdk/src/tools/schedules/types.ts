@@ -56,6 +56,12 @@ export interface ScheduleJobDraft {
 	 * that is gone or in another folder is refused.
 	 */
 	readonly deliverTo?: string
+	/**
+	 * `false`: each run is a new turn in the conversation the job is made in, with its history.
+	 * Absent: a new conversation each time. Only a host with
+	 * {@link ScheduleToolHost.conversationRuns} takes it.
+	 */
+	readonly newConversationEachRun?: boolean
 	/** Enable routine completion notices. Absent: the host's usual setting. */
 	readonly notifyOnFinish?: boolean
 	readonly permissions: {
@@ -124,6 +130,8 @@ export interface ScheduleJobPreview {
 				readonly projectSlug: string
 				readonly projectId: string
 				readonly tenantId: string
+				/** Each run is a new turn in that conversation. */
+				readonly continues?: boolean
 		  }
 		| {
 				/** One live session in the job's folder that receives each run's result as a queued message. */
@@ -254,6 +262,8 @@ export interface ScheduleJobChanges {
 	 * scheduled-run floor and every `deny` rule, the same as a new job's.
 	 */
 	readonly script?: ScheduleJobDraft['script']
+	/** `false`: run in the conversation the job was made in; `true`: a new one each time. */
+	readonly newConversationEachRun?: boolean
 }
 
 /** A proposed change to a job, as the host computed it. */
@@ -296,6 +306,8 @@ export interface ScheduleToolHost {
 	 * can use the browser.
 	 */
 	readonly browserGrants?: boolean
+	/** A job made here can run as turns of this conversation. */
+	readonly conversationRuns?: boolean
 	/** Validate the draft and compute what the person will be shown. Throws with a message on a refusal. */
 	preview(draft: ScheduleJobDraft): Promise<ScheduleJobPreview>
 	/**

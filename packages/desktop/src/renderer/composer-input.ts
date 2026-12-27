@@ -124,7 +124,10 @@ export function composerPlaceholder(input: {
 	queueKey?: string | null
 	/** Set when sending queues: the keys that reach the running reply instead. */
 	sendNowKey?: string
+	/** Voice input is on and hears the person: what they say comes before any other hint. */
+	listening?: boolean
 }): string {
+	if (input.listening) return 'Listening…'
 	if (input.cliMode) return `Optional first message for ${input.cliLabel} in a terminal`
 	// While a card waits, its keys are the card's, so the queue key is not offered.
 	if (input.running && input.liveInputSupported && !input.waitingOnPerson) {

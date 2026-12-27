@@ -1,15 +1,14 @@
 /**
- * A temporary side chat (`/btw [question]`), answered by the small model from
- * what the conversation already says.
+ * A temporary side chat (`/btw [question]`).
  *
  * - It is a side job: its messages and answers live only in the open panel and
- *   never enter the conversation, its saved history or its cache.
- * - It sends a bounded excerpt, never the whole conversation: the most recent
- *   typed prompts and replies, each cut short, with tool output left out. The
- *   excerpt is data to answer from, not instructions to follow.
- * - It has no tools. A question that needs a file read or a command is
- *   pointed back to the conversation.
+ *   never enter the conversation or its saved history.
  * - Closing the panel aborts its pending request.
+ *
+ * A session that can fork its conversation answers from all of it
+ * (`side-conversation.ts`). Where it cannot, the small model answers from a
+ * bounded excerpt with no tools: the most recent typed prompts and replies,
+ * each cut short, as data to answer from and not instructions to follow.
  */
 
 import type { SessionId, TurnId } from '@namzu/sdk'
@@ -103,6 +102,8 @@ export interface SideChatState {
 	readonly messages: readonly RecapTurn[]
 	readonly pending: boolean
 	readonly failed: boolean
+	/** What the side chat is doing while its question is answered. */
+	readonly activity?: string
 }
 
 /** Owns the transcript and cancellation for one open panel. */
@@ -122,6 +123,12 @@ export class SideChat {
 	private update(state: SideChatState): void {
 		this.state = state
 		this.onChange(state)
+	}
+
+	/** Shows what the question being answered is doing. */
+	note(activity: string): void {
+		if (this.state.pending && !this.controller.signal.aborted)
+			this.update({ ...this.state, activity })
 	}
 
 	async send(text: string): Promise<void> {

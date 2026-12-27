@@ -115,6 +115,34 @@ describe('which model the classifier asks', () => {
 })
 
 describe('failing closed', () => {
+	it('gives up on a check that stops answering after 90 s in all', async () => {
+		vi.useFakeTimers()
+		try {
+			const silent = {
+				id: 'silent',
+				name: 'Silent',
+				chatStream: () => ({
+					[Symbol.asyncIterator]: () => ({ next: () => new Promise<never>(() => {}) }),
+				}),
+			} as unknown as LLMProvider
+			const { classifier } = build({ providerFor: async () => silent })
+			let decision: unknown
+			const pending = inTurn(() => classifier.review(request)).then((made) => {
+				decision = made
+			})
+
+			await vi.advanceTimersByTimeAsync(89_999)
+			expect(decision).toBeUndefined()
+			await vi.advanceTimersByTimeAsync(1)
+			await pending
+
+			expect(decision).toMatchObject({ verdict: 'block', cause: 'unavailable' })
+			expect((decision as { reason: string }).reason).toContain('timed out after 90 s')
+		} finally {
+			vi.useRealTimers()
+		}
+	})
+
 	it('blocks, without throwing, when the model cannot be reached', async () => {
 		const { classifier } = build({
 			providerFor: async () => {

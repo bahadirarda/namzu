@@ -278,6 +278,23 @@ describe('pane write admission', () => {
 		// The yes to stopping a reply goes through (.changeset/waiting-messages-survive-quit.md).
 		expect(removeConversation).toHaveBeenCalledExactlyOnceWith('owned', { stop: true })
 	})
+	it('changes a goal only after the settings still being saved, which its turn takes', async () => {
+		const saved = deferred<void>()
+		const saveDraftSettings = vi.fn(() => saved.promise)
+		const changeGoal = vi.fn(async () => ({ goal: null }))
+		const controller = createWorkspacePaneApi(bridge({ saveDraftSettings, changeGoal }), {
+			owns: (owner) => owner === 'mine',
+			blocked: () => false,
+		})
+		const settings = controller.api.saveDraftSettings('mine', {} as DraftSettings)
+		const goal = controller.api.changeGoal?.('mine', 'line', 'Make the tests pass')
+		await expect(controller.api.changeGoal?.('other', 'clear')).rejects.toThrow()
+		expect(changeGoal).not.toHaveBeenCalled()
+		saved.resolve()
+		await Promise.all([settings, goal])
+		expect(changeGoal).toHaveBeenCalledExactlyOnceWith('mine', 'line', 'Make the tests pass')
+	})
+
 	it('fences communication consent by its conversation owner and drains admitted metadata writes before transfer', async () => {
 		const started = deferred<void>()
 		const saved = deferred<Awaited<ReturnType<NonNullable<DesktopApi['updatePalPermission']>>>>()

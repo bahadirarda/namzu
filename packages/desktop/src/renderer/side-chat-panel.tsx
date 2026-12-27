@@ -20,7 +20,7 @@ import { useUnsavedWork } from './unsaved-work.js'
 type SideMessage = Pick<ChatMessage, 'role' | 'text'>
 
 function recentMessages(messages: readonly SideMessage[]): SideMessage[] {
-	return messages.slice(-16).map(({ role, text }) => ({ role, text: text.slice(0, 1200) }))
+	return messages.slice(-16).map(({ role, text }) => ({ role, text: text.slice(0, 2000) }))
 }
 
 export function SideChatPanel({
@@ -41,6 +41,8 @@ export function SideChatPanel({
 	const [draft, setDraft] = useState('')
 	const [pending, setPending] = useState(false)
 	const [failure, setFailure] = useState('')
+	// What the question being answered is doing, where the engine says: a file it reads, a search.
+	const [activity, setActivity] = useState('')
 	// Nothing here is saved: the whole exchange, its question and a reply on the way go with the app.
 	useUnsavedWork(
 		messages.length > 0 || pending || draft.trim() !== '',
@@ -64,6 +66,7 @@ export function SideChatPanel({
 		request.current = requestId
 		setDraft('')
 		setFailure('')
+		setActivity('')
 		setPending(true)
 		const next: SideMessage[] = [...messages, { role: 'user', text }]
 		setMessages(next)
@@ -84,6 +87,19 @@ export function SideChatPanel({
 	}
 
 	const sendOpeningQuestion = useEffectEvent(() => void send(question))
+
+	useEffect(
+		() =>
+			api.onEvent((event) => {
+				if (
+					event.kind === 'side-chat-activity' &&
+					event.sessionId === sessionId &&
+					event.requestId === request.current
+				)
+					setActivity(event.text)
+			}),
+		[api, sessionId],
+	)
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: React effect events are intentionally excluded.
 	useEffect(() => {
@@ -184,9 +200,9 @@ export function SideChatPanel({
 					{pending && (
 						<output className="working" aria-live="polite" data-words="">
 							<WorkMark state="running" />
-							<span className="sr-only">{slow ? SLOW_REPLY : 'Working'}</span>
+							<span className="sr-only">{activity || (slow ? SLOW_REPLY : 'Working')}</span>
 							<span className="working-label" aria-hidden="true">
-								{slow ? SLOW_REPLY : 'Working'}
+								{activity || (slow ? SLOW_REPLY : 'Working')}
 							</span>
 							{waited >= SHOWN_ELAPSED_MS && (
 								<span className="working-elapsed" aria-hidden="true">

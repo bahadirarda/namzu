@@ -6,11 +6,18 @@ import {
 	projectConnectingReason,
 } from '../main/project-removal.js'
 import {
+	ENGINE_CLOSED,
+	ENGINE_NOT_CONNECTED,
+	ENGINE_SILENT,
+	ENGINE_SLOW,
+} from '../shared/plain-error.js'
+import {
 	cleanErrorMessage,
 	ensurePlain,
 	isPlainMessage,
 	plainError,
 	plainErrorText,
+	refusalText,
 } from './plain-error.js'
 
 const RAW = [
@@ -241,5 +248,34 @@ describe('plainError on a validation error from the engine', () => {
 	it('rebuilds a sentence that arrives already built with the raw text in it', () => {
 		const out = ensurePlain(SHAPES[2] as string, 'load settings')
 		expect(out.text).not.toMatch(/received/)
+	})
+})
+
+describe('what the message box says itself', () => {
+	it('says a refused message or file at the box, in the sentence the card would use', () => {
+		for (const raw of [
+			'Wait for the reply to finish. Your message is kept.',
+			"ENOENT: no such file or directory, open '/x/y'",
+			"EACCES: permission denied, open '/x/y'",
+			'ENOSPC: no space left on device, write',
+		])
+			expect(refusalText(new Error(raw))).toBe(plainError(new Error(raw)).text)
+	})
+
+	it('leaves a lost connection, a sign-in, the network and an engine fault to their card', () => {
+		for (const raw of [
+			ENGINE_SLOW,
+			ENGINE_SILENT,
+			ENGINE_NOT_CONNECTED,
+			ENGINE_CLOSED,
+			`Error invoking remote method 'namzu:send': Error: ${ENGINE_SILENT}`,
+			'connect ECONNREFUSED 127.0.0.1:1',
+			'openai (HTTP 401) — the provider refused the key',
+			'Provider zen is not configured',
+			"TypeError: Cannot read properties of undefined (reading 'id')",
+			'',
+		])
+			expect(refusalText(new Error(raw)), raw).toBeUndefined()
+		expect(refusalText('not an error')).toBeUndefined()
 	})
 })

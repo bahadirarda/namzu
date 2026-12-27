@@ -19,6 +19,7 @@ import {
 	localSpeechPreview,
 	localSpeechRequestId,
 	localSpeechSettings,
+	localSpeechSystemVoice,
 	localSpeechText,
 } from '../shared/local-speech-protocol.js'
 import type { LocalLibraryModel } from '../shared/model-library.js'
@@ -57,6 +58,8 @@ export interface LocalSpeechOptions {
 	spawn?: typeof spawn
 	readInstallation?: typeof readLocalSpeechInstallation
 	install?: typeof installLocalSpeech
+	/** The system's languages, most preferred first; without it the first voice stays the default. */
+	systemLanguages?: () => Promise<readonly string[]>
 }
 interface ActiveSpeech {
 	id: string
@@ -134,6 +137,11 @@ export class LocalSpeechService {
 	private async readSettings(): Promise<void> {
 		const main = await this.storedSettings('settings.json')
 		if (main) this.current.settings = main
+		else if (this.options.systemLanguages)
+			Object.assign(
+				this.current.settings,
+				localSpeechSystemVoice(await this.options.systemLanguages()),
+			)
 		if (this.current.settings.engine !== 'ema-lightning') return
 		const voice = await this.storedSettings(VOICE_FILE, this.current.settings).catch(
 			() => undefined,

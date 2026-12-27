@@ -88,6 +88,11 @@ const CONSTANTS: Record<string, { version: number; onDisk: boolean }> = {
 	// A new file beside the other approval lists; an older command line never reads it, so it asks again.
 	'rounds/goal-gate-approval.ts#FILE_VERSION': { version: 1, onDisk: true },
 	'schedule/types.ts#SCHEDULE_FORMAT_VERSION': { version: 3, onDisk: true },
+	// A task that goes on in the conversation it was made in, and the results of such a run. An
+	// older command line refuses that one job file by name and skips the newer history lines, so
+	// DATA_EPOCH stays.
+	'schedule/types.ts#SCHEDULE_FORMAT_VERSION_CONTINUING': { version: 5, onDisk: true },
+	'schedule/types.ts#SCHEDULE_FORMAT_VERSION_CONVERSATION': { version: 4, onDisk: true },
 	'schedule/types.ts#SCHEDULE_FORMAT_VERSION_LEGACY': { version: 1, onDisk: true },
 	// A task that runs only when asked, and no other. An older command line refuses that one job
 	// file, names it, never writes it back and runs the other tasks, so DATA_EPOCH stays; the

@@ -4,6 +4,8 @@
  */
 
 import { resolve } from 'node:path'
+import { resendPictures, setPictureOutput } from './pictures/store.js'
+import { picturesSupported } from './pictures/support.js'
 
 import { render } from 'ink'
 import React from 'react'
@@ -205,6 +207,8 @@ export async function launchTui(
 		inputStream.isTTY === true
 			? createTerminalProxy(process.stdout, inputStream as NodeJS.ReadStream)
 			: null
+	// With pass-through streams between, pictures still go to the terminal itself.
+	if (proxy) setPictureOutput((sequence) => void process.stdout.write(sequence))
 	const terminationExit: { current: (() => Promise<void> | void) | null } = { current: null }
 	const repaint: { current: (() => void) | null } = { current: null }
 	const workspaces: {
@@ -416,6 +420,13 @@ export async function launchTui(
 			...(onConfirmExit ? { onConfirmExit } : {}),
 			...(beforeExit ? { beforeExit } : {}),
 			examplePrompts: true,
+			...(picturesSupported({
+				env: process.env,
+				isTTY: process.stdout.isTTY === true,
+				hosted,
+			})
+				? { pictures: true }
+				: {}),
 			decisionSetup: {},
 			queuedHintCount: fileQueuedHintCount(),
 			tipHistory,
@@ -552,6 +563,8 @@ export async function launchTui(
 								process.kill(process.pid, 'SIGWINCH')
 								takeScreenBack()
 								takeScreenBack = null
+								// The screen was left and entered again: the terminal dropped its pictures.
+								resendPictures()
 								return
 							}
 							toTerminal(

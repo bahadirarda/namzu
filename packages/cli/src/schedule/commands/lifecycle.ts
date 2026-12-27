@@ -849,7 +849,10 @@ export async function pruneCommand(ctx: CommandContext, argv: readonly string[])
 			doomed.push({
 				subject,
 				runId: r.runId,
-				...(r.sessionId ? { sessionId: r.sessionId } : {}),
+				// A run that was a turn in the person's conversation: that conversation stays.
+				...(r.sessionId && !r.inConversation && !result?.inConversation
+					? { sessionId: r.sessionId }
+					: {}),
 				...(result?.projectSlug ? { slug: result.projectSlug } : {}),
 			})
 		}
@@ -873,7 +876,7 @@ export async function pruneCommand(ctx: CommandContext, argv: readonly string[])
 				doomed.push({
 					subject,
 					runId,
-					...(result?.sessionId ? { sessionId: result.sessionId } : {}),
+					...(result?.sessionId && !result.inConversation ? { sessionId: result.sessionId } : {}),
 					...(result?.projectSlug ? { slug: result.projectSlug } : {}),
 				})
 			}
@@ -966,6 +969,7 @@ async function settleRemovedRun(
 			status: result?.status as RunRecord['status'],
 			endedAt: result?.endedAt ?? r.at,
 			...(result?.sessionId ? { sessionId: result.sessionId } : {}),
+			...(result?.inConversation ? { inConversation: true as const } : {}),
 		}
 	}
 	const sessionId = result?.sessionId ?? r.sessionId

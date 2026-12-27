@@ -35,11 +35,13 @@ import {
 	GitPullRequestClosed,
 	GitPullRequestDraft,
 	Globe,
+	GripVertical,
 	Hand,
 	Hash,
 	House,
 	Image,
 	Layers,
+	Library,
 	Lightbulb,
 	ListChecks,
 	ListFilter,
@@ -55,6 +57,7 @@ import {
 	Minimize2,
 	MousePointer2,
 	PanelLeft,
+	Pause,
 	Pencil,
 	Pin,
 	PinOff,
@@ -70,6 +73,7 @@ import {
 	SquareSplitHorizontal,
 	SquareSplitVertical,
 	Sunrise,
+	Target,
 	Timer,
 	Trash2,
 	TriangleAlert,
@@ -202,12 +206,14 @@ export const PencilIcon = createOutlineIcon(Pencil)
 export const MousePointerIcon = createOutlineIcon(MousePointer2)
 export const UploadIcon = createOutlineIcon(Upload)
 export const TrashIcon = createOutlineIcon(Trash2)
+export const GripVerticalIcon = createOutlineIcon(GripVertical)
 export const FolderOpenIcon = createOutlineIcon(FolderOpen)
 export const FolderPlusIcon = createIcon([
 	'M12.4142 5H21C21.5523 5 22 5.44772 22 6V20C22 20.5523 21.5523 21 21 21H3C2.44772 21 2 20.5523 2 20V4C2 3.44772 2.44772 3 3 3H10.4142L12.4142 5ZM4 5V19H20V7H11.5858L9.58579 5H4ZM11 12V9H13V12H16V14H13V17H11V14H8V12H11Z',
 ])
 export const FoldersIcon = createOutlineIcon(Folders)
 export const ProjectsIcon = createOutlineIcon(Layers)
+export const LibraryIcon = createOutlineIcon(Library)
 export const FoldersFilledIcon = createIcon(
 	[
 		'M6 7V4C6 3.44772 6.44772 3 7 3H13.4142L15.4142 5H21C21.5523 5 22 5.44772 22 6V16C22 16.5523 21.5523 17 21 17H18V20C18 20.5523 17.5523 21 17 21H3C2.44772 21 2 20.5523 2 20V8C2 7.44772 2.44772 7 3 7H6ZM6 9H4V19H16V17H6V9Z',
@@ -398,6 +404,8 @@ export const FileIcon = createOutlineIcon(FileStock)
 
 /** The Scheduled screen: the run-now arrow, the stopwatch of its empty state, and its six template tiles. */
 export const PlayIcon = createOutlineIcon(Play)
+export const PauseIcon = createOutlineIcon(Pause)
+export const TargetIcon = createOutlineIcon(Target)
 export const TimerIcon = createOutlineIcon(Timer)
 export const CalendarIcon = createOutlineIcon(CalendarDays)
 export const MailIcon = createOutlineIcon(Mail)

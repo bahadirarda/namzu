@@ -24,7 +24,7 @@ import { ToolManager } from '../../../toolsets/manager.js'
  * Deterministic: the schemas are rendered from the source, nothing here reads
  * a clock, a network or the host.
  */
-const CEILING_BYTES = 20_400
+const CEILING_BYTES = 20_600
 
 const REASONS: readonly string[] = [
 	'Initial ceiling: 16498 bytes measured when this gate landed (nine tools), plus about 3% headroom for wording fixes.',
@@ -38,6 +38,7 @@ const REASONS: readonly string[] = [
 	'Raised to 19900 at 19717 bytes. bash says its description is also the title of the step the person sees, not only the label of a background job (+17 on top of the insert-shape change). About 0.9% headroom kept.',
 	'Raised to 20000 at 19989 bytes. bash says to prefer absolute paths to cd and that a cd is reported in the result and followed by the file tools (+89 on main). About 0.05% headroom kept.',
 	'Raised to 20400 at 20196 bytes. The merge with main brought the block from 19989 to 20196 (+207 from other tool text, not from the working-directory change). About 1% headroom kept.',
+	"Raised to 20600 at 20438 bytes. bash says to stop the listener on a taken port only if it is the model's own, so nobody else's program is ended to free one (+34), and read says a sheet's formulas come worked out, so checking a total needs no other application (+27). About 0.8% headroom kept.",
 ]
 
 function defaultToolsBlock() {

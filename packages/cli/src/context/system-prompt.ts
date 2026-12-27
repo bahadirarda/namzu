@@ -133,13 +133,20 @@ export const BROWSER_WEB_TASK_GUIDANCE = [
 export const BROWSER_PANE_WEB_TASK_GUIDANCE = `${BROWSER_WEB_TASK_GUIDANCE}\n- A page the person wants opened or shown goes to the browser tool, unless they ask for their own browser; look at what loaded, then put that tab in front of them (tabs select with show) before reporting it.`
 
 /**
+ * Added to {@link BROWSER_WEB_TASK_GUIDANCE} where the browser is a window of Namzu's own: a page
+ * that was only read closes with the reply, so one the person asked for has to be shown.
+ */
+export const BROWSER_OWN_WINDOW_GUIDANCE =
+	"- In Namzu's own browser window a page you only read closes when your reply ends; one the person asked to open or should keep, put in front of them (tabs select with show) before reporting it."
+
+/**
  * Added to the pane's guidance where the browser can read the tabs the person opened there, so
  * "this page" is looked at rather than asked about.
  */
 export const BROWSER_PERSON_TABS_GUIDANCE = [
 	'- "This page" and "here" mean the tab in front in the Browser pane: look (tabs list, then snapshot) before asking for an address.',
 	'- The person sees the same pane and may be signed in there. Their sign-ins are theirs: do not sign them out or change their credentials, and they sign in themselves.',
-	'- Never close a tab the person opened unless they ask; close your own when you no longer need them.',
+	'- Never close a tab the person opened unless they ask. Your own that you only read close when your reply ends; one they should keep must be shown.',
 	'- Give a step that sends, deletes or pays its effect so they are asked, even when they asked for that step and the browser cannot tell from the press; that card is the confirmation, so do not also ask in chat.',
 ].join('\n')
 
@@ -166,7 +173,7 @@ export const BROWSER_TOOL_NOTES = {
 } as const
 
 export const DEFERRED_TOOL_GUIDANCE =
-	'A tool listed under deferred_tools has no schema until it is loaded: call search_tools with its exact name first, then call the tool. A tool whose schema you can already see needs no search. Loading does not change its permissions. When the step in front of you matches a catalogue line and that tool is not loaded, load it as your next step, even if another route would also work.'
+	'A tool listed under deferred_tools has no schema until it is loaded: call search_tools with its exact name first, then call the tool. A tool whose schema you can already see needs no search. Loading does not change its permissions. When the step in front of you matches a catalogue line and that tool is not loaded, load it as your next step.'
 
 // Said under a section that names tools a deferring session lists but does not send.
 const BROWSER_DEFERRED_NOTE = {

@@ -640,8 +640,9 @@
 	overflow-wrap: anywhere;
 }
 /* A card taller than what a short pane leaves it scrolls in that room, so its question and its Close
-   stay in reach. */
-[data-chat-composer-stack] > fieldset {
+   stay in reach. So do the question, the password box and the lines above them, as one block; only
+   one of the two is ever drawn. */
+[data-chat-composer-stack] > :is(fieldset, [data-composer-cards]) {
 	max-height: max(7rem, var(--card-room, 100vh));
 	overflow-y: auto;
 	overscroll-behavior-y: contain;

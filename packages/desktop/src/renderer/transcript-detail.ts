@@ -1,4 +1,4 @@
-import { createContext, useSyncExternalStore } from 'react'
+import { useSyncExternalStore } from 'react'
 import type { TranscriptDetail } from '../shared/settings-protocol.js'
 
 /**
@@ -24,12 +24,6 @@ const read = () => current
 export function useTranscriptDetail(): TranscriptDetail {
 	return useSyncExternalStore(subscribe, read, read)
 }
-
-/**
- * The rows a person opened or closed by hand, by call, for the life of one transcript: a row keeps
- * the choice when the view level changes and it is drawn again in another place.
- */
-export const RowChoicesContext = createContext<Map<string, boolean> | undefined>(undefined)
 
 const ORDER: readonly TranscriptDetail[] = ['answers', 'commands', 'everything']
 

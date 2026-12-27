@@ -1,4 +1,4 @@
-import { Box, type DOMElement, Text, measureElement, useBoxMetrics } from 'ink'
+import { Box, type DOMElement, Text, measureElement, useBoxMetrics, useStdout } from 'ink'
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useInput } from '../held-keys.js'
 
@@ -15,6 +15,8 @@ import {
 	promptAfter,
 	replyList,
 } from '../new-output.js'
+import { idColor, placeholderLine } from '../pictures/kitty.js'
+import { usePictures } from '../pictures/use-pictures.js'
 import { terminalLinkTo } from '../terminal-hyperlinks.js'
 import { useThemeEpoch } from '../theme-store.js'
 import { theme } from '../theme.js'
@@ -89,6 +91,8 @@ export interface CopyReport {
 }
 
 export interface FullscreenTranscriptProps {
+	/** The terminal draws pictures: pasted, read and generated ones are shown under their rows. */
+	readonly pictures?: boolean
 	/** Finalized messages, oldest first. */
 	readonly messages: readonly TranscriptMessage[]
 	/** The reply that is still streaming, drawn where it stands. */
@@ -250,7 +254,15 @@ function spanElement(span: StyledSpan, key: number) {
  * pointer is reported in full, a click on a folded row opens it in place and a
  * click on it again folds it.
  */
+/** Whether a click at this column of the row opens it: beside a picture there is nothing to click. */
+function opensAt(row: FsRow | undefined, col: number): boolean {
+	if (row?.opens !== true) return false
+	if (row.picture === undefined) return true
+	return col >= row.picture.indent && col < row.picture.indent + row.picture.cols
+}
+
 export function FullscreenTranscript({
+	pictures = false,
 	messages,
 	pending,
 	pendingAt,
@@ -286,6 +298,11 @@ export function FullscreenTranscript({
 	// Which rows are open belongs to this view: it is not saved, and a resume starts folded.
 	const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set())
 	const openRef = useRef(open)
+	// The pictures a click made large; like the open rows, this view's own.
+	const [enlarged, setEnlarged] = useState<ReadonlySet<string>>(() => new Set())
+	const enlargedRef = useRef(enlarged)
+	const { stdout } = useStdout()
+	const gallery = usePictures(pictures, stdout)
 	const [view, setView] = useState<ViewState>(FOLLOWING)
 
 	// ---- what is new below a reader who scrolled up
@@ -324,11 +341,25 @@ export function FullscreenTranscript({
 				pendingAt,
 				columns,
 				cache,
-				{ click, open, detailed },
+				{ click, open, detailed, pictures, enlarged },
 				mark,
 				tail,
 			),
-		[messages, pending, pendingAt, columns, cache, epoch, click, open, detailed, mark, tail],
+		[
+			messages,
+			pending,
+			pendingAt,
+			columns,
+			cache,
+			epoch,
+			click,
+			open,
+			detailed,
+			mark,
+			tail,
+			pictures,
+			enlarged,
+		],
 	)
 	// A row that left the conversation (a compaction, a new session) is not open any more.
 	useEffect(() => {
@@ -418,7 +449,7 @@ export function FullscreenTranscript({
 			now.pendingAt,
 			now.columns,
 			cache,
-			{ click, open: openRef.current, detailed },
+			{ click, open: openRef.current, detailed, pictures, enlarged: enlargedRef.current },
 			markRef.current,
 		)
 		const added = all.index.total - now.index.total
@@ -427,7 +458,7 @@ export function FullscreenTranscript({
 		latest.current = { ...now, rows: all.rows, index: all.index, whole: true }
 		hoverClear.current()
 		widened((n) => n + 1)
-	}, [cache, click, detailed])
+	}, [cache, click, detailed, pictures])
 
 	// ---- the wheel: notches add to a distance, frames spend it
 	const wheelState = useRef<WheelState>(WHEEL_IDLE)
@@ -608,29 +639,50 @@ export function FullscreenTranscript({
 	const toggleAt = useCallback(
 		(line: number) => {
 			const now = latest.current
-			const { id, offset } = anchorAt(now.index, line)
+			// A click on a picture makes it large or small; any other opens its message or folds it.
+			const picture = now.rows[line]?.picture?.toggle
+			// A picture is held by its first row: a place inside it may be gone once it is small.
+			const top =
+				picture === undefined ? line : now.rows.findIndex((row) => row.picture?.toggle === picture)
+			const { id, offset } = anchorAt(now.index, top)
 			const next = new Set(openRef.current)
-			if (!next.delete(id)) next.add(id)
+			const large = new Set(enlargedRef.current)
+			if (picture === undefined) {
+				if (!next.delete(id)) next.add(id)
+			} else if (!large.delete(picture)) large.add(picture)
 			const after = layoutTranscript(now.messages, now.pending, now.pendingAt, now.columns, cache, {
 				click,
 				open: next,
 				detailed,
+				pictures,
+				enlarged: large,
 			})
-			// A conversation that sits at the top of the window has nothing to hold in place: it
-			// keeps following, and grows downward.
+			// A picture made large, or one made small from below its top, is brought whole into the
+			// window, as far as it fits: holding its first row would leave it off screen. A
+			// conversation that sits at the top of the window has nothing to hold in place
+			// otherwise: it keeps following, and grows downward.
+			let whole = -1
+			const above = top < bottomRow(viewNow.current, now.index) - room() + 1
+			if (picture !== undefined && (large.has(picture) || above))
+				for (const [at, row] of after.rows.entries())
+					if (row.picture?.toggle === picture) whole = at
 			place(
-				viewNow.current.follow && geometryRef.current.packed !== undefined
-					? FOLLOWING
-					: holdRow(viewNow.current, now.index, after.index, id, offset, {
-							height: room(),
-							footer: geometryRef.current.footer,
-							searching: searchRef.current !== null,
-						}),
+				whole >= 0
+					? stateAt(after.index, whole, room())
+					: viewNow.current.follow && geometryRef.current.packed !== undefined
+						? FOLLOWING
+						: holdRow(viewNow.current, now.index, after.index, id, offset, {
+								height: room(),
+								footer: geometryRef.current.footer,
+								searching: searchRef.current !== null,
+							}),
 			)
 			openRef.current = next
 			setOpen(next)
+			enlargedRef.current = large
+			setEnlarged(large)
 		},
-		[cache, click, detailed, room, place],
+		[cache, click, detailed, room, place, pictures],
 	)
 
 	// Whether the footer row is the jump hint now, and whether a press began on it.
@@ -683,7 +735,7 @@ export function FullscreenTranscript({
 						? linkAt(now, landing.point.line, landing.point.col, links.find)
 						: null
 					if (found) next = { key: `l:${found.id}`, link: found }
-					else if (now[landing.point.line]?.opens === true)
+					else if (opensAt(now[landing.point.line], landing.point.col))
 						next = { key: `r:${landing.point.line}`, row: landing.point.line }
 				}
 				updateHover(next)
@@ -800,8 +852,8 @@ export function FullscreenTranscript({
 					click &&
 					!current.moved &&
 					!current.replaced &&
-					row?.opens === true &&
 					landing.kind === 'on' &&
+					opensAt(row, landing.point.col) &&
 					report.x === current.at.x &&
 					report.y === current.at.y
 				)
@@ -1039,7 +1091,7 @@ export function FullscreenTranscript({
 				now.messages,
 				now.columns,
 				cache,
-				{ click, open: openRef.current, detailed },
+				{ click, open: openRef.current, detailed, pictures, enlarged: enlargedRef.current },
 				() => performance.now() >= until,
 			)
 			if (!done) {
@@ -1050,9 +1102,16 @@ export function FullscreenTranscript({
 		timer = setTimeout(slice, WARM_AFTER_MS)
 		timer.unref?.()
 		return () => clearTimeout(timer)
-	}, [cut, firstId, columns, epoch, grammar, click, detailed, cache])
+	}, [cut, firstId, columns, epoch, grammar, click, detailed, cache, pictures])
 
 	const { from, to } = visibleRange(synced, index, maxRows)
+	// The pictures on screen are sent to the terminal once the rows naming them are drawn.
+	useEffect(() => {
+		if (!gallery) return
+		const visible = hidden || yielded ? [] : rows.slice(from, to)
+		// None is told too: after the screen was left, only what is on it is sent again at once.
+		gallery.show(visible.flatMap((row) => (row.picture ? [row.picture] : [])))
+	})
 	const packedRows =
 		header && !hidden && !yielded && synced.follow && from === 0 && !search
 			? headerHeight.current + index.total
@@ -1235,6 +1294,18 @@ export function FullscreenTranscript({
 										<Box width={2} flexShrink={0} />
 										<Text color={theme.text.muted} dimColor wrap="truncate-end">
 											{row.mark}
+										</Text>
+									</Box>
+								)
+							}
+							if (row.picture !== undefined && gallery) {
+								const { picture } = row
+								return (
+									// biome-ignore lint/suspicious/noArrayIndexKey: a window of rows has no identity beyond its position.
+									<Box key={from + i} flexDirection="row">
+										<Box width={2 + picture.indent} flexShrink={0} />
+										<Text color={idColor(gallery.idOf(picture))} wrap="truncate-end">
+											{placeholderLine(picture.line, picture.cols)}
 										</Text>
 									</Box>
 								)

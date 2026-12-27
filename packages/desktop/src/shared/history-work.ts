@@ -200,7 +200,7 @@ function savedActionLabel(name: string): string | undefined {
 }
 
 /** `engine:Name`, `server.tool` and camelCase all read as plain words in a row. */
-function humanToolName(name: string): string {
+export function humanToolName(name: string): string {
 	const last =
 		name
 			.split(/[:.]|__/)
@@ -425,6 +425,8 @@ export function restoreHistoryWork(
 	let viewBytes = 0
 	// Counted apart, so the arguments of a call never cost another row its result.
 	let inputBytes = 0
+	// And the changed rows of its edits, so a large change never costs another row its view.
+	let changeBytes = 0
 	const asked: NonNullable<ThreadState['asked']> = {}
 	/** Whether a saved call has the shape of one. */
 	const readable = (tool: HistoryTool) =>
@@ -460,7 +462,21 @@ export function restoreHistoryWork(
 			tool.name === 'skill' && record(tool.input) && typeof tool.input.name === 'string'
 				? tool.input.name
 				: undefined
-		const facts = tool.status === 'skipped' ? undefined : publicFacts(tool.facts)
+		let facts = tool.status === 'skipped' ? undefined : publicFacts(tool.facts)
+		if (facts?.kind === 'edit' || facts?.kind === 'write') {
+			const size = bytes(
+				JSON.stringify([facts.hunks ?? [], facts.kind === 'edit' ? (facts.cell ?? null) : null]),
+			)
+			if (changeBytes + size > 512 * 1024) {
+				const { hunks: _, ...rest } = facts
+				facts = rest.kind === 'edit' ? { ...rest, cell: undefined } : rest
+			} else changeBytes += size
+		}
+		if (facts?.kind === 'memory') {
+			const size = bytes(facts.note)
+			if (changeBytes + size > 512 * 1024) facts = undefined
+			else changeBytes += size
+		}
 		// What a connected server's tool, or a tool that does not exist, was asked.
 		let input =
 			(facts?.kind === 'failure' && facts.reason === 'unknown_tool') || tool.name === 'skill'

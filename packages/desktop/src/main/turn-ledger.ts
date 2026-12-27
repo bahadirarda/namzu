@@ -171,6 +171,11 @@ export class TurnLedger {
 		return this.admission ?? this.withdrawal
 	}
 
+	/** The reply has ended and is still being closed. What is written now waits behind it. */
+	get settling(): boolean {
+		return this.lifecycle === 'settling' && !this.withdrawal
+	}
+
 	get sendNowRelease(): boolean {
 		return this.release !== undefined
 	}
@@ -416,6 +421,23 @@ export class TurnLedger {
 			changed = true
 		}
 		if (changed) this.changed()
+	}
+
+	/**
+	 * Puts a waiting message before another, or last with `null`: the order they are used in.
+	 * False when either has left the queue or nothing would change.
+	 */
+	moveQueued(id: string, before: string | null): boolean {
+		const from = this.waiting.findIndex((row) => row.id === id)
+		if (from < 0 || before === id) return false
+		if (before !== null && !this.waiting.some((row) => row.id === before)) return false
+		if (this.waiting[from + 1]?.id === (before ?? undefined)) return false
+		const [row] = this.waiting.splice(from, 1) as [QueueRow]
+		const to =
+			before === null ? this.waiting.length : this.waiting.findIndex((other) => other.id === before)
+		this.waiting.splice(to, 0, row)
+		this.changed()
+		return true
 	}
 
 	removeQueued(index: number): PendingMessage | undefined {

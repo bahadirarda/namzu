@@ -432,6 +432,9 @@ test("Recents filters three projects and a guarded archive batch uses one Undo",
 		// The keyboard alone reaches the other choices, and closing the menu gives its button the focus back.
 		for (const name of ["Running", "All"]) {
 			await groupSort().press("Enter");
+			// The menu takes the keyboard to its first row a frame after it opens; a key pressed before that
+			// lands there instead.
+			await expect(choice("All")).toBeFocused();
 			await choice(name).press("Enter");
 			await closeMenu();
 			await expect(groupSort()).toBeFocused();

@@ -201,8 +201,10 @@ export function scheduleBoundSessions(home: string): Set<string> {
 			throw error
 		}
 		try {
-			const job = JSON.parse(text) as { delivery?: { sessionId?: unknown } }
-			if (typeof job.delivery?.sessionId === 'string') bound.add(job.delivery.sessionId)
+			const job = JSON.parse(text) as { delivery?: { sessionId?: unknown; continues?: unknown } }
+			// One switched to a conversation per run no longer writes to it.
+			if (typeof job.delivery?.sessionId === 'string' && job.delivery.continues !== false)
+				bound.add(job.delivery.sessionId)
 		} catch {
 			for (const match of text.matchAll(SESSION_ID_IN_TEXT)) bound.add(match[0])
 		}

@@ -6,6 +6,7 @@ import type {
 	ChatCompletionResponse,
 	Citation,
 	LLMProvider,
+	Logger,
 	ModelInfo,
 	ProviderCapabilities,
 	ProviderLimits,
@@ -19,6 +20,7 @@ import type {
 	ToolResultContent,
 } from '@namzu/sdk'
 import {
+	NOOP_LOGGER,
 	ProviderRequestError,
 	assertStrictSchema,
 	isProviderRequestError,
@@ -32,7 +34,13 @@ import { eventStreamResponse } from './event-stream-check.js'
 import { assertFastModeAccepted, fastModeBeta } from './fast-mode.js'
 import { parseUnifiedLimits } from './limits.js'
 import { refusalFallbackFromList } from './refusal-fallback.js'
-import { SearchBlocks, restoreSearch } from './search-replay.js'
+import {
+	SearchBlocks,
+	carriesWaitingSearch,
+	pairServerSearches,
+	restoreSearch,
+	unansweredSearches,
+} from './search-replay.js'
 import { TextSeams } from './text-seam.js'
 import {
 	COMPATIBLE_ENDPOINT,
@@ -460,13 +468,25 @@ function toolResultContent(
  */
 const TOOLS_LOADED_LINE = 'The tools referred to above are loaded.'
 
+/** Runtime messages that hold a person's or a peer's own words; these never go inside a tool result. */
+const SOMEONES_WORDS: ReadonlySet<string> = new Set([
+	'channel-message',
+	'peer-message',
+	'person-message',
+	'steering',
+])
+
 function toAnthropicMessages(
 	messages: ChatCompletionParams['messages'],
 	targetRoute: ProviderRoute,
 	sendReferences: boolean,
+	canSearch: boolean,
 ): { messages: AnthropicMessageParam[]; cacheEnd: number } {
 	const out: AnthropicMessageParam[] = []
-	let cacheEnd: number | undefined
+	// Where the request-only messages are, and what each message of ours says,
+	// for the search that waits for its tool results.
+	const stepContextAt: number[] = []
+	const notes = new Map<AnthropicMessageParam, string>()
 	let pendingToolResults: AnthropicToolResultBlock[] = []
 	// What the results that became references had to say besides them. A tool
 	// result of references takes nothing else, so it follows as plain text.
@@ -483,6 +503,7 @@ function toAnthropicMessages(
 						]
 					: pendingToolResults,
 			})
+			if (pendingNotes) notes.set(out.at(-1) as AnthropicMessageParam, pendingNotes.join('\n\n'))
 			pendingToolResults = []
 			pendingNotes = undefined
 		}
@@ -496,7 +517,7 @@ function toAnthropicMessages(
 			msg.source.kind === 'step-context'
 		) {
 			flushToolResults()
-			cacheEnd ??= out.length
+			stepContextAt.push(out.length)
 		}
 
 		if (msg.role === 'assistant') {
@@ -628,10 +649,19 @@ function toAnthropicMessages(
 			role: msg.role === 'assistant' ? 'assistant' : 'user',
 			content,
 		})
+		if (
+			msg.role === 'user' &&
+			msg.source?.type === 'runtime-context' &&
+			!SOMEONES_WORDS.has(msg.source.kind)
+		)
+			notes.set(out.at(-1) as AnthropicMessageParam, content)
 	}
 
 	flushToolResults()
-	return { messages: out, cacheEnd: cacheEnd ?? out.length }
+	const volatile = new Set(stepContextAt.map((at) => out[at] as AnthropicMessageParam))
+	const paired = pairServerSearches(out, notes, volatile, canSearch)
+	const firstVolatile = paired.findIndex((message) => volatile.has(message))
+	return { messages: paired, cacheEnd: firstVolatile < 0 ? paired.length : firstVolatile }
 }
 
 /** The declarations of a request that loads tools on request. */
@@ -1355,6 +1385,25 @@ function refusesDeferredLoading(err: unknown, body: Record<string, unknown>): bo
 	return named !== undefined && tools[Number(named)]?.defer_loading === true
 }
 
+/**
+ * Conversations in which the service refused a waiting search call sent back: the call is left
+ * out of their requests from then on. Kept for the process, the oldest dropped.
+ */
+const refusedWaitingSearch = new Set<string>()
+
+function rememberRefusedSearch(conversation: string): void {
+	refusedWaitingSearch.add(conversation)
+	if (refusedWaitingSearch.size > 256) {
+		const oldest = refusedWaitingSearch.values().next().value
+		if (oldest !== undefined) refusedWaitingSearch.delete(oldest)
+	}
+}
+
+/** The service would not take the request as it was written; too long a prompt is another kind. */
+function refusedAsInvalid(err: unknown): boolean {
+	return isProviderRequestError(err) && err.status === 400 && err.kind === 'bad_request'
+}
+
 /** The same request without the field, or `undefined` when no tool carried it. */
 function withoutEagerInput(body: Record<string, unknown>): Record<string, unknown> | undefined {
 	const tools = body.tools as Record<string, unknown>[] | undefined
@@ -1369,6 +1418,7 @@ export class AnthropicProvider implements LLMProvider {
 
 	private client: Anthropic
 	private config: AnthropicConfig
+	private readonly logger: Logger
 	/** The newest usage windows a response carried. Account data: kept in memory, never logged. */
 	private lastLimits: ProviderLimits | undefined
 	/** The service answered 400 naming tool loading: not asked for again. */
@@ -1388,6 +1438,7 @@ export class AnthropicProvider implements LLMProvider {
 		)
 			throw new Error('maxRetries must be a nonnegative integer.')
 		this.config = config
+		this.logger = config.logger ?? NOOP_LOGGER
 		this.capabilities = capabilitiesFor(config)
 
 		const clientOpts: Record<string, unknown> = {
@@ -1509,9 +1560,11 @@ export class AnthropicProvider implements LLMProvider {
 		)
 	}
 
+	/** @param leaveWaiting keep a search call that still waits out of the request. */
 	private buildCreateParams(
 		params: ChatCompletionParams,
 		stream: boolean,
+		leaveWaiting = false,
 	): Record<string, unknown> {
 		// The runtime requests caching via `params.cacheControl` on every
 		// iteration. Honoring it costs three of the four allowed breakpoints:
@@ -1551,6 +1604,7 @@ export class AnthropicProvider implements LLMProvider {
 			params.messages,
 			providerRoute,
 			onRequest !== undefined,
+			params.webSearch !== undefined && !leaveWaiting,
 		)
 		if (cachingEnabled) applyMessageCacheBreakpoint(messages, cacheEnd, cacheTtl)
 		const toolChoice = toAnthropicToolChoice(params.toolChoice, params.parallelToolCalls)
@@ -1752,6 +1806,17 @@ export class AnthropicProvider implements LLMProvider {
 		params.signal?.throwIfAborted()
 		const providerRoute = resolveAnthropicRoute(this.resolveModel(params), params.providerRoute)
 		let createParams = this.buildCreateParams(params, true)
+		const conversation = params.cacheKey ?? this.conversationKey(createParams.messages as unknown[])
+		let leaveWaiting = false
+		const withoutWaitingSearch = () => {
+			leaveWaiting = true
+			createParams = this.buildCreateParams(params, true, leaveWaiting)
+		}
+		if (
+			refusedWaitingSearch.has(conversation) &&
+			carriesWaitingSearch(createParams.messages as unknown[])
+		)
+			withoutWaitingSearch()
 		const requestedSpeed = createParams.speed === 'fast' ? ('fast' as const) : undefined
 		const signal = params.signal
 
@@ -1773,7 +1838,7 @@ export class AnthropicProvider implements LLMProvider {
 				}
 				if (refusesDeferredLoading(err, body) && !signal?.aborted) {
 					this.deferredLoadingRefused = true
-					createParams = this.buildCreateParams(params, true)
+					createParams = this.buildCreateParams(params, true, leaveWaiting)
 					return open(createParams)
 				}
 				// The vendor SDK builds its error message FROM the response body, so a
@@ -1786,7 +1851,37 @@ export class AnthropicProvider implements LLMProvider {
 				throw providerVendorError({ providerId: 'anthropic', error: err })
 			}
 		}
-		let stream = await open(createParams)
+		/**
+		 * The first request. A service that refuses a search call still waiting for its result
+		 * is asked once more without it, so the turn goes on and the model may search again.
+		 * Refused before any output, so nothing is shown or run twice. A later request of this
+		 * response, after a pause, is not asked again: its reply has already begun.
+		 */
+		const openFirst = async (): Promise<MessageStream> => {
+			try {
+				return await open(createParams)
+			} catch (err) {
+				if (!refusedAsInvalid(err) || !carriesWaitingSearch(createParams.messages as unknown[]))
+					throw err
+				signal?.throwIfAborted()
+				this.logger.warn(
+					'anthropic: a waiting web search was refused, sending once more without it',
+					{ 'namzu.model': String(createParams.model) },
+				)
+				withoutWaitingSearch()
+				try {
+					const answered = await open(createParams)
+					rememberRefusedSearch(conversation)
+					return answered
+				} catch (again) {
+					// Refused again, the search call was not what the service refused; a stop shows
+					// nothing either way.
+					if (!signal?.aborted && !refusedAsInvalid(again)) rememberRefusedSearch(conversation)
+					throw again
+				}
+			}
+		}
+		let stream = await openFirst()
 
 		// A server tool (hosted search) can stop a response with `pause_turn`
 		// before the answer exists. The documented way on is to send what came
@@ -1826,7 +1921,9 @@ export class AnthropicProvider implements LLMProvider {
 		// A hosted search's input arrives as JSON fragments on its own block;
 		// the query is read once the block closes and named on its result.
 		const serverToolInput = new Map<number, string>()
-		const serverQueries = new Map<string, string>()
+		// A search this request carries unanswered gets its result in this reply,
+		// without the block that named its query.
+		const serverQueries = unansweredSearches(createParams.messages as unknown[])
 		const activeReasoning = new Set<number>()
 		const nativeReasoning = new Map<number, AnthropicReplayBlock>()
 		let replayStateEmitted = false

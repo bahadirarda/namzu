@@ -41,6 +41,7 @@ import { DiffWriter } from '../terminal/host/writer.js'
 import type { HostPtyModule } from '../terminal/pty.js'
 import type { HeadlessScreen } from '../terminal/screen.js'
 import { motionAllowed } from '../tui/motion.js'
+import { withoutPictures } from '../tui/pictures/kitty.js'
 import { createSuspend, stripSuspendKeys } from '../tui/suspend.js'
 import {
 	RESET_TERMINAL_TITLE_SEQUENCE,
@@ -3340,7 +3341,7 @@ export class WorkspacesHost {
 	}
 
 	private copySelection(sel: PaneSelection): void {
-		const text = extractText(sel.screen, orderRange(sel.anchor, sel.focus))
+		const text = withoutPictures(extractText(sel.screen, orderRange(sel.anchor, sel.focus)))
 		const auto = this.options.copyOnSelect !== false
 		if (text.trim() === '') {
 			if (auto) this.clearSelect()

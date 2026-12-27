@@ -34,11 +34,13 @@ import {
 	type CommandShell,
 	DECLINED_TOOL_CALL_FEEDBACK,
 	type HandBack,
+	type Message,
 	POWERSHELL_MAX_SCRIPT_CHARS,
 	SCHEDULE_SELF_TOOL_NAME,
 	asSessionId,
 	buildScheduleSelfTool,
 	describeSchedule,
+	generateTurnId,
 	handBackReason,
 	hostTimeZone,
 	installedScriptShell,
@@ -65,6 +67,7 @@ import type { Preferences, ProviderId } from '../../integrations/providers/index
 import { wslDistroOfPath } from '../../integrations/providers/wsl-credentials.js'
 import {
 	closeSessions,
+	loadResumableConversation,
 	openSessions,
 	setTitle,
 	startConversation,
@@ -83,6 +86,7 @@ import {
 } from '../../tui/turn-interruption.js'
 import { CLI_VERSION } from '../../version.js'
 import { DEFAULT_WAKE_GATE_CONTEXT_CHARS } from '../build.js'
+import { conversationProblem, conversationTaken } from '../conversation.js'
 import { abandonParkedTurn } from '../daemon/sessions.js'
 import { readDaemonEnv } from '../env.js'
 import {
@@ -111,11 +115,13 @@ import { readScriptState } from '../store/script-state.js'
 import { pastEndDate, readState, startableByHand } from '../store/state.js'
 import {
 	type GateSkipKind,
+	SCHEDULE_FORMAT_VERSION_CONVERSATION,
 	type ScheduleJob,
 	type ScheduleRunResult,
 	type ScheduleRunStatus,
 	type ScheduleRunTrigger,
 	type ScheduleTransientFailure,
+	continuedConversation,
 	runResultVersion,
 } from '../types.js'
 import { readWatchEvent, watchEventNote } from '../watch/event.js'
@@ -357,6 +363,8 @@ async function fireRun(
 	try {
 		before = resuming ? readRunResult(paths, args.jobId, args.runId) : undefined
 	} catch {}
+	// The run is a turn in the conversation the task was made in; kept through a continued run.
+	let inConversation = before?.inConversation === true
 	const warnings: string[] = [...(before?.warnings ?? [])]
 	const found: { credential?: string } = {}
 	let calls = new CallTally()
@@ -370,7 +378,7 @@ async function fireRun(
 	// trying the run again would run it again.
 	let gateRan = false
 	const base = (): Omit<ScheduleRunResult, 'status' | 'exitCode'> => ({
-		v: 1,
+		v: inConversation ? SCHEDULE_FORMAT_VERSION_CONVERSATION : 1,
 		kind: 'schedule-run-result',
 		runId: args.runId,
 		jobId: args.jobId,
@@ -378,6 +386,7 @@ async function fireRun(
 		...(sessionId ? { sessionId } : {}),
 		...(projectSlug ? { projectSlug } : {}),
 		...(turnId ? { turnId } : {}),
+		...(inConversation ? { inConversation: true as const } : {}),
 		...(found.credential ? { credentialSource: found.credential } : {}),
 		...(warnings.length > 0 ? { warnings: [...warnings] } : {}),
 		...(gateResult ? { gateResult } : {}),
@@ -643,7 +652,47 @@ async function fireRun(
 	// Another try is marked in the scheduler's record of this run, which names the run first tried.
 	const recorded = readState(paths, job.id).activeRun
 	const retrying = recorded?.runId === args.runId && recorded.retry ? recorded : undefined
-	const occurrence = retrying?.retryOf ?? args.key
+	// A run queued again because its conversation was taken is still the occurrence it was.
+	const occurrence = (recorded?.runId === args.runId ? recorded.retryOf : undefined) ?? args.key
+
+	// The task goes on in the conversation it was made in: this run is a turn there, under the
+	// job's own permissions and model, and nothing that conversation had allowed. Whether it can
+	// take the turn is asked before anything of the run starts.
+	const goesOn = resuming ? undefined : continuedConversation(job)
+	const held = async (): Promise<number | undefined> => {
+		if (!goesOn) return undefined
+		let by = await conversationTaken(paths.home, goesOn)
+		// A gate or script that already ran is not run again: this run waits where it is.
+		const ran = gateRan || scriptOutput !== undefined
+		const until = Date.now() + job.budget.timeoutMs
+		while (by && ran && Date.now() < until) {
+			await new Promise((resolve) => setTimeout(resolve, 1_000))
+			by = await conversationTaken(paths.home, goesOn)
+		}
+		if (!by) return undefined
+		// Queued again, a gate included: after that long its answer is old.
+		return finish('cancelled', 1, {
+			reason: `its conversation was ${by === 'waiting' ? 'waiting for you' : 'still replying'}, so the run waits for it`,
+			transient: 'conversation-busy',
+		})
+	}
+	if (goesOn) {
+		inConversation = true
+		let problem: string | undefined
+		try {
+			const there = await openSessions(folder.canonical, { stateRoot: paths.home })
+			try {
+				problem = await conversationProblem(there, goesOn)
+			} finally {
+				closeSessions(there)
+			}
+		} catch (error) {
+			problem = `the run’s conversation could not be opened: ${error instanceof Error ? error.message : String(error)}`
+		}
+		if (problem) return blocked(problem)
+		const busy = await held()
+		if (busy !== undefined) return busy
+	}
 
 	// ── a watch's run: the update it was started for, read from the file the
 	// daemon wrote, never from anything the run is handed on its command line. ──
@@ -841,7 +890,9 @@ async function fireRun(
 			return blocked('the run’s conversation belongs to another folder')
 		}
 		projectSlug = sessions.slug
-		if (!resuming) {
+		if (goesOn) {
+			sessionId = goesOn.sessionId
+		} else if (!resuming) {
 			sessionId = await startConversation(sessions, {
 				origin: { protocol: 'cli', kind: 'prompt' } as never,
 			})
@@ -1020,6 +1071,34 @@ async function fireRun(
 	}
 
 	// ── the turn ──────────────────────────────────────────────────────────
+	// A turn in the person's conversation starts from what it holds. A reply running there is never
+	// cut into.
+	let prior: Message[] = []
+	if (goesOn) {
+		try {
+			const busy = await held()
+			if (busy !== undefined) {
+				await closeAll()
+				return busy
+			}
+			prior = await loadResumableConversation(sessions, conversation)
+		} catch (error) {
+			await closeAll()
+			return finish('failed', 1, {
+				reason: `its conversation could not be read: ${error instanceof Error ? error.message : String(error)}`,
+			})
+		}
+	}
+	// In a person's conversation a run that gives up closes its own turn: left open it would hold
+	// the conversation, and going on from there would run under the conversation's permissions.
+	const closeOwnTurn = async (): Promise<void> => {
+		if (!inConversation || !sessionId || !projectSlug || !turnId) return
+		await abandonParkedTurn(
+			{ home: paths.home, projectSlug, sessionId },
+			turnId,
+			'Scheduled run: it could not go on',
+		).catch(() => undefined)
+	}
 	const abort = new AbortController()
 	const exit = deps.exit ?? ((code: number) => process.exit(code))
 	const watchdog = setTimeout(
@@ -1188,10 +1267,23 @@ async function fireRun(
 	}
 	const first = (): AsyncIterable<AgentEvent> => {
 		if (!resuming || !park) {
-			return session.send([{ role: 'user', content: job.prompt, timestamp: Date.now() }], {
+			// Named before it starts, so a run that dies can be told from a reply of the person's.
+			const reserved = goesOn ? generateTurnId() : undefined
+			const said: Message = { role: 'user', content: job.prompt, timestamp: Date.now() }
+			return session.send([...prior, said], {
 				...runOptions,
 				reviewHold: { reason: HOLD_REASON },
 				systemNote: note,
+				...(reserved
+					? {
+							turnId: reserved,
+							onTurnRecord: (recorded: boolean) => {
+								if (!recorded) return
+								turnId = reserved
+								writeRunResult(paths, { ...base(), status: 'running', exitCode: 0 })
+							},
+						}
+					: {}),
 			})
 		}
 		// `feedback` is the person's own words with a decline; the model is told they are theirs.
@@ -1235,6 +1327,7 @@ async function fireRun(
 			if (!current || !(current.providerError || current.failure)) break
 			if (current.providerError?.replayRisk === 'hosted_tool') {
 				await closeAll()
+				await closeOwnTurn()
 				clearTimeout(watchdog)
 				return finish('failed', 75, {
 					reason: `${failed ?? 'the provider paused the turn'}; ${NOT_ASKED_AGAIN}`,
@@ -1249,6 +1342,7 @@ async function fireRun(
 			})
 			if (decision.kind === 'stop') {
 				await closeAll()
+				await closeOwnTurn()
 				clearTimeout(watchdog)
 				return finish('failed', 75, {
 					reason: `${failed ?? 'the provider paused the turn'}; not resumed: ${decision.reason}`,
@@ -1306,6 +1400,20 @@ async function fireRun(
 		if (open && open.turnId === park.turnId && open.checkpointId === park.checkpointId)
 			return stillWaits(failed)
 	}
+	// Another reply took the conversation between the last look and the turn's start.
+	if (failed && goesOn && !turnId) {
+		const busy = await held()
+		if (busy !== undefined) {
+			// Nothing of the run happened: the notes it took are there for the next look.
+			try {
+				restoreNotes(paths, job.id, notes)
+			} catch {
+				// Kept in the job's history either way.
+			}
+			return busy
+		}
+	}
+	await closeOwnTurn()
 	if (failed)
 		return finish('failed', 1, {
 			reason: failed,

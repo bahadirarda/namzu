@@ -115,9 +115,12 @@ flow("a file that cannot be attached names the file and the limit in plain words
 	};
 	await pickNext(w, big);
 	await attach();
-	const tooBig = w.page.getByRole("alert").filter({ hasText: "big_notes.txt" });
+	// A file the box turns down is said by the box in a short notice, not as an error card.
+	const tooBig = w.page.locator(".toast-root").filter({ hasText: "big_notes.txt" });
 	await expect(tooBig).toBeVisible({ timeout: T });
 	await expect(tooBig).toContainText("is over the 30 MB limit. Choose a smaller file.");
+	await expect(w.page.getByRole("alert").filter({ hasText: "big_notes.txt" })).toHaveCount(0);
+	await expect(w.page.getByRole("button", { name: /^Remove .*big_notes/ })).toHaveCount(0);
 	assert.doesNotMatch(await bodyText(w), RAW);
 	await shots(w, "attach-too-big");
 }, REFUSED_ATTACHMENTS);

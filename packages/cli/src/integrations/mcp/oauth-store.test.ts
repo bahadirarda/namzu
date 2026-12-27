@@ -6,9 +6,10 @@ import {
 	rmSync,
 	statSync,
 	symlinkSync,
+	utimesSync,
 	writeFileSync,
 } from 'node:fs'
-import { platform, tmpdir } from 'node:os'
+import { hostname, platform, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -322,6 +323,27 @@ describe('MCP OAuth private storage', () => {
 		).toThrow(McpOAuthStoreError)
 		expect(readFileSync(file, 'utf8')).toBe(original)
 		expect(existsSync(`${file}.lock`)).toBe(true)
+	})
+
+	it('takes over a lock its owner left behind, and leaves a held one alone', () => {
+		authorize()
+		const lock = `${mcpOAuthPath(ENDPOINT, home)}.lock`
+		// Signing out takes the same lock every sign-in step takes.
+		const save = () => clearMcpOAuthCredentials(ENDPOINT, home)
+		// The process that started this test run is alive.
+		writeFileSync(lock, JSON.stringify({ pid: process.ppid, host: hostname() }), { mode: 0o600 })
+		expect(save).toThrow(McpOAuthStoreError)
+		expect(existsSync(lock)).toBe(true)
+		// No process has this id: the writer crashed.
+		writeFileSync(lock, JSON.stringify({ pid: 2 ** 22 + 1, host: hostname() }), { mode: 0o600 })
+		save()
+		expect(existsSync(lock)).toBe(false)
+		// A lock that names nobody, as an earlier version wrote it, goes once it is old.
+		writeFileSync(lock, 'ab'.repeat(32), { mode: 0o600 })
+		const old = new Date(Date.now() - 60_000)
+		utimesSync(lock, old, old)
+		save()
+		expect(existsSync(lock)).toBe(false)
 	})
 
 	it('logout removes a malformed credential file without reading its contents', () => {

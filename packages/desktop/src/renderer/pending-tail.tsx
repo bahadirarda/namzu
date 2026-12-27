@@ -1,8 +1,26 @@
-import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import {
+	type ComponentProps,
+	type KeyboardEvent as ReactKeyboardEvent,
+	type ReactNode,
+	type PointerEvent as ReactPointerEvent,
+	useEffect,
+	useLayoutEffect,
+	useRef,
+	useState,
+} from 'react'
 import { authoredText } from '../shared/composed-message.js'
 import { AttachmentList } from './attachment-list.js'
 import { keepsCommand, useDraftEdits } from './command-intent.js'
-import { ArrowUpIcon, LoaderCircleIcon, PencilIcon, TrashIcon } from './icons.js'
+import { ConfirmRemovalDialog } from './confirm-removal-dialog.js'
+import {
+	ArrowUpIcon,
+	ChevronDownIcon,
+	ChevronUpIcon,
+	GripVerticalIcon,
+	LoaderCircleIcon,
+	PencilIcon,
+	TrashIcon,
+} from './icons.js'
 import type { PendingMessages, PendingRow } from './pending-messages.js'
 import { NOT_SENT_NOTE, UNCONFIRMED_NOTE } from './pending-messages.js'
 import { Button } from './ui/button.js'
@@ -21,6 +39,7 @@ export interface PendingActions {
 	onSendNow: (id: string) => void
 	/** Resolves once the new text is kept, or the attempt failed and said so. */
 	/** Resolves to false when the new words could not be kept. */
+	/** A failure, or `false`, means the words were not kept: the editor stays open with them. */
 	onSave: (id: string, text: string, command: boolean) => Promise<unknown>
 	/** A row's editor opened or closed. Absent in an older shell. */
 	/** What was typed for a message, kept while its editor is away; `undefined` forgets it. */
@@ -38,6 +57,10 @@ export interface PendingActions {
 	onResume?: () => void
 	/** For a message that cannot be sent as it is: take its words back into the box. */
 	onRecover?: (id: string) => void
+	/** Remove every one of these waiting messages, once the person has said so. */
+	onClearAll?: (ids: string[]) => Promise<unknown>
+	/** Put a waiting message before another, or last with `null`. Absent in an older shell. */
+	onMove?: (id: string, before: string | null) => Promise<unknown>
 	/** The shell cannot take a waiting message in now from here. */
 	canSendNow: boolean
 	disabled?: boolean
@@ -49,7 +72,10 @@ function Editor({
 	onCancel,
 	draft,
 	onDraft,
+	saving,
 }: {
+	/** The words are on their way to being kept: nothing more is typed into them. */
+	saving: boolean
 	row: PendingRow
 	onSave: (text: string, command: boolean) => void
 	onCancel: () => void
@@ -80,6 +106,7 @@ function Editor({
 				className="pending-editor"
 				aria-label="Edit waiting message"
 				value={text}
+				readOnly={saving}
 				maxLength={50000 - (attached ? attached.length + 2 : 0)}
 				rows={Math.min(6, Math.max(1, text.split('\n').length))}
 				onChange={(event) => {
@@ -100,7 +127,7 @@ function Editor({
 						onCancel()
 					} else if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
 						event.preventDefault()
-						if (text.trim() || attached)
+						if (!saving && (text.trim() || attached))
 							onSave([text, attached].filter(Boolean).join('\n\n'), command.current)
 					}
 				}}
@@ -131,12 +158,15 @@ function IconAction({
 	disabled,
 	onClick,
 	children,
+	button,
 }: {
 	tip: string
 	name: string
 	disabled: boolean | undefined
-	onClick: () => void
+	onClick?: () => void
 	children: ReactNode
+	/** What else the button takes: the keys and the pointer of a row being moved. */
+	button?: Omit<ComponentProps<typeof Button>, 'onClick' | 'disabled'>
 }) {
 	return (
 		<Tooltip
@@ -148,6 +178,8 @@ function IconAction({
 			<TooltipTrigger
 				render={
 					<Button
+						{...button}
+						className={button?.className ?? 'pending-icon'}
 						variant="ghost-muted"
 						size="icon-xs"
 						aria-label={name}
@@ -177,10 +209,56 @@ function previewText(text: string): string {
 	return (authoredText(text).trim() || text).replace(/\s+/g, ' ').trim()
 }
 
+/** A row that asks something of the person: the list starts open and its actions stay in sight. */
+function needsPerson(row: PendingRow): boolean {
+	return (
+		row.paused === true ||
+		row.recover === true ||
+		row.movable === true ||
+		row.kind === 'not-sent' ||
+		row.note === UNCONFIRMED_NOTE
+	)
+}
+
+/** What "Send now" does, for its tooltip: when Namzu reads the message. */
+const SEND_NOW_WHEN = {
+	step: 'Send now: Namzu reads it at its next step',
+	stops: 'Send now: stops this reply first',
+	starts: 'Send now: starts a new reply',
+} as const
+
+/** The ids of `order` with `id` at place `to`. */
+function moved(order: readonly string[], id: string, to: number): string[] {
+	const next = order.filter((item) => item !== id)
+	next.splice(Math.max(0, Math.min(next.length, to)), 0, id)
+	return next
+}
+
+/** A waiting message on its way to another place: picked up by key or held by the pointer. */
+interface Move {
+	id: string
+	by: 'key' | 'pointer'
+	/** The waiting messages in the order shown while it moves. */
+	order: string[]
+}
+
 /**
- * Messages typed while a reply runs, as compact rows on top of the message box, in the order they
- * will be used. One stands alone with the count beside it; several stand under a line that counts
- * them. A message the model already received is no longer here; it is in the conversation.
+ * The message the folded bar names as next: the first that is not held back, by its words or, with
+ * none, its files. Nothing when every one of them is held.
+ */
+function nextPreview(rows: readonly PendingRow[]): string | undefined {
+	const next = rows.find((row) => !row.paused && row.kind !== 'not-sent' && !row.recover)
+	if (!next) return undefined
+	return (
+		previewText(next.text) || next.attachments?.map((file) => file.name).join(', ') || undefined
+	)
+}
+
+/**
+ * Messages typed while a reply runs, above the message box, in the order they will be used. One is
+ * a row of its own with the count beside it; two or more fold into one bar that counts them, names
+ * the next and opens them as a list. A message the model already received is no longer here; it is
+ * in the conversation.
  */
 export function PendingTail({
 	pending,
@@ -198,6 +276,10 @@ export function PendingTail({
 	const saved = useRef<Promise<unknown>>(Promise.resolve())
 	// The open editor holds words that are neither saved nor discarded.
 	const unkept = useRef(false)
+	// The row whose new words are being kept, and the editor open now: it closes only once they are.
+	const [saving, setSaving] = useState<string>()
+	const current = useRef(editing)
+	current.current = editing
 	const editorHold = useRef(actions.onHold)
 	editorHold.current = actions.onHold
 	const draftOf = useRef(actions.draftOf)
@@ -223,6 +305,125 @@ export function PendingTail({
 		if (editing !== null && !rows.some((row) => row.id === editing && row.editable))
 			onEditingChange(null)
 	}, [rows, editing, onEditingChange])
+	// Folded or open, as the person left it; a list that asks something of them starts open.
+	const [opened, setOpened] = useState<boolean>()
+	useEffect(() => {
+		if (editing !== null) setOpened(true)
+	}, [editing])
+	const [hovered, setHovered] = useState(false)
+	const [focused, setFocused] = useState(false)
+	// Down to one while the person is using the list, it stays a list until they leave it.
+	const wasFolded = useRef(false)
+	const folded = rows.length > 1 || (rows.length === 1 && wasFolded.current && (hovered || focused))
+	wasFolded.current = folded
+	// The messages the open "Remove all" question is about, as they were when it was asked.
+	const [asking, setAsking] = useState<string[]>()
+	const clearButton = useRef<HTMLButtonElement>(null)
+	// Only what waits behind the reply has an order of the person's own.
+	const movable = rows.filter((row) => row.kind === 'queued').map((row) => row.id)
+	const upNext = nextPreview(rows)
+	const canMove = folded && movable.length > 1 && actions.onMove !== undefined
+	const [move, setMove] = useState<Move>()
+	const [said, setSaid] = useState('')
+	// The message being moved started or left: the move ends with it, and takes no Escape after it.
+	if (move && (!canMove || !movable.includes(move.id))) setMove(undefined)
+	/** Where the dragged message would go: after every other row whose middle the pointer is past. */
+	const placeAt = (y: number, id: string) =>
+		[...(list.current?.children ?? [])].filter((node) => {
+			const other = node.getAttribute('data-pending-message-id')
+			if (node.getAttribute('data-pending-kind') !== 'queued' || other === id) return false
+			const box = node.getBoundingClientRect()
+			return y > box.top + box.height / 2
+		}).length
+	const drop = (held: Move) => {
+		const at = held.order.indexOf(held.id)
+		const before = held.order[at + 1] ?? null
+		if (held.order.join() === movable.join()) return setMove(undefined)
+		// Shown where it was put until the app's own list says so.
+		void actions.onMove?.(held.id, before).finally(() => {
+			setMove(undefined)
+			// The row moved in the page and dropped the keyboard with it: it goes back to its handle.
+			if (held.by === 'key')
+				requestAnimationFrame(() => {
+					if (document.activeElement !== document.body) return
+					list.current
+						?.querySelector<HTMLElement>(
+							`[data-pending-message-id="${CSS.escape(held.id)}"] .pending-handle`,
+						)
+						?.focus()
+				})
+		})
+	}
+	// Escape while the pointer holds a row puts it back and stops nothing.
+	const dragging = move?.by === 'pointer'
+	useEffect(() => {
+		if (!dragging) return
+		const cancel = (event: KeyboardEvent) => {
+			if (event.key !== 'Escape') return
+			event.preventDefault()
+			event.stopPropagation()
+			setMove(undefined)
+			setSaid('Move cancelled.')
+		}
+		window.addEventListener('keydown', cancel, true)
+		return () => window.removeEventListener('keydown', cancel, true)
+	}, [dragging])
+	const handle = (row: PendingRow) => ({
+		className: 'pending-icon pending-handle',
+		'aria-pressed': move?.id === row.id,
+		onPointerDown: (event: ReactPointerEvent<HTMLButtonElement>) => {
+			if (event.button !== 0) return
+			event.preventDefault()
+			event.currentTarget.focus()
+			event.currentTarget.setPointerCapture(event.pointerId)
+			setMove({ id: row.id, by: 'pointer', order: movable })
+		},
+		onPointerMove: (event: ReactPointerEvent) => {
+			if (move?.id !== row.id || move.by !== 'pointer') return
+			const order = moved(move.order, row.id, placeAt(event.clientY, row.id))
+			if (order.join() !== move.order.join()) setMove({ ...move, order })
+		},
+		onPointerUp: () => {
+			if (move?.id === row.id && move.by === 'pointer') drop(move)
+		},
+		onPointerCancel: () => setMove(undefined),
+		onKeyDown: (event: ReactKeyboardEvent) => {
+			const picked = move?.id === row.id && move.by === 'key' ? move : undefined
+			if (event.key === ' ' || event.key === 'Enter') {
+				event.preventDefault()
+				event.stopPropagation()
+				if (picked) {
+					setSaid(`Dropped at ${picked.order.indexOf(row.id) + 1} of ${picked.order.length}.`)
+					drop(picked)
+				} else {
+					setSaid('Picked up. Arrows move it, Space drops it, Escape puts it back.')
+					setMove({ id: row.id, by: 'key', order: movable })
+				}
+			} else if (picked && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+				event.preventDefault()
+				event.stopPropagation()
+				const to = picked.order.indexOf(row.id) + (event.key === 'ArrowUp' ? -1 : 1)
+				const order = moved(picked.order, row.id, to)
+				setMove({ ...picked, order })
+				setSaid(`Moved to ${order.indexOf(row.id) + 1} of ${order.length}.`)
+			} else if (picked && event.key === 'Escape') {
+				event.preventDefault()
+				event.stopPropagation()
+				setMove(undefined)
+				setSaid('Move cancelled.')
+			}
+		},
+		onBlur: () => {
+			// Left without a drop, by Tab or a press elsewhere: it stays where it was.
+			if (move?.id === row.id && move.by === 'key') setMove(undefined)
+		},
+	})
+	// The place each waiting message is drawn at; the list's own order in the page stays.
+	const shownAt = (row: PendingRow, at: number) => {
+		if (!move || row.kind !== 'queued') return at
+		const slots = rows.flatMap((other, index) => (other.kind === 'queued' ? [index] : []))
+		return slots[move.order.indexOf(row.id)] ?? at
+	}
 	// A list too long for its room scrolls on its own, so a message that joins it is brought into view.
 	const list = useRef<HTMLUListElement>(null)
 	const seen = useRef(new Set<string>())
@@ -230,7 +431,11 @@ export function PendingTail({
 		const before = seen.current
 		seen.current = new Set(rows.map((row) => row.id))
 		// Rows that are all new are a list just shown, or another conversation's.
-		if (!rows.some((row) => before.has(row.id))) return
+		if (!rows.some((row) => before.has(row.id))) {
+			setOpened(undefined)
+			setAsking(undefined)
+			return
+		}
 		let at = rows.length - 1
 		while (at >= 0 && before.has(rows[at]?.id ?? '')) at--
 		const node = list.current
@@ -242,33 +447,67 @@ export function PendingTail({
 		else if (row.top < room.top) node.scrollTop -= room.top - row.top
 	}, [rows])
 	if (rows.length === 0) return null
-	const header = rows.length > 1 || Boolean(hold)
 	// An open editor holds words that are not kept yet. Resume would send the message as it was, and
 	// another row's Edit would close this one, so both wait until it is saved or cancelled.
 	const editorOpen = editing !== null
+	const open = !folded || editorOpen || (opened ?? rows.some(needsPerson))
 	// With every row held back the line above says so once; a row repeats it only when others differ.
 	const allHeld = Boolean(hold) && rows.every((row) => row.paused)
-	return (
-		<section className="pending-tail" aria-label="Messages waiting to be read" data-pending-tail>
-			{header && (
-				<div className="pending-head">
-					<span className="pending-count">{countText(rows)}</span>
-					{hold && <span className="pending-hold">{hold}</span>}
-					{hold && resumable && actions.onResume && (
-						<Button
-							className="pending-resume"
-							variant="ghost-muted"
-							size="xs"
-							disabled={actions.disabled || editorOpen}
-							onClick={actions.onResume}
-						>
-							Resume
-						</Button>
-					)}
-				</div>
+	const removable = rows.filter((row) => row.editable || row.recover).map((row) => row.id)
+	// The question is about what still waits: a message that started meanwhile drops out of it.
+	const askingNow = asking?.filter((id) => removable.includes(id))
+	if (asking && !askingNow?.length) setAsking(undefined)
+	const count = <span className="pending-count">{countText(rows)}</span>
+	const holdLine = hold && (
+		<div className="pending-hold-line">
+			{!folded && count}
+			<span className="pending-hold">{hold}</span>
+			{resumable && actions.onResume && (
+				<Button
+					className="pending-resume"
+					variant="ghost-muted"
+					size="xs"
+					disabled={actions.disabled || editorOpen}
+					onClick={actions.onResume}
+				>
+					Resume
+				</Button>
 			)}
-			<ul ref={list} className="pending-list">
-				{rows.map((row) => {
+		</div>
+	)
+	return (
+		<section
+			className="pending-tail"
+			aria-label="Messages waiting to be read"
+			data-pending-tail
+			data-folded={folded || undefined}
+			onPointerEnter={() => setHovered(true)}
+			onPointerLeave={() => setHovered(false)}
+			onFocus={() => setFocused(true)}
+			onBlur={(event) => {
+				if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false)
+			}}
+		>
+			{folded && (
+				<button
+					type="button"
+					className="pending-toggle"
+					aria-expanded={open}
+					disabled={editorOpen}
+					onClick={() => setOpened(!open)}
+				>
+					{count}
+					{!open && upNext && <span className="pending-next">Up next: {upNext}</span>}
+					{open ? (
+						<ChevronUpIcon className="pending-caret" aria-hidden="true" />
+					) : (
+						<ChevronDownIcon className="pending-caret" aria-hidden="true" />
+					)}
+				</button>
+			)}
+			{holdLine}
+			<ul ref={list} className="pending-list" hidden={!open}>
+				{rows.map((row, index) => {
 					const editingRow = editing === row.id && row.editable
 					const background = row.movable === true && actions.onRunInBackground !== undefined
 					// The one button does both when a command is in the way.
@@ -291,11 +530,15 @@ export function PendingTail({
 							data-pending-message-id={row.id}
 							data-pending-kind={row.kind}
 							data-editing={editingRow || undefined}
+							data-attention={needsPerson(row) || undefined}
+							data-moving={move?.id === row.id || undefined}
+							style={move ? { order: shownAt(row, index) } : undefined}
 						>
 							{editingRow ? (
 								<>
 									<Editor
 										row={row}
+										saving={saving === row.id}
 										draft={actions.draftOf?.(row.id)}
 										onDraft={(draft) => {
 											unkept.current = draft !== undefined
@@ -303,18 +546,31 @@ export function PendingTail({
 										}}
 										onCancel={() => {
 											unkept.current = false
+											// Given up: a save that had failed says nothing any more.
+											saved.current = Promise.resolve()
 											actions.onDraft?.(row.id, undefined)
 											onEditingChange(null)
 										}}
 										onSave={(text, command) => {
 											unkept.current = false
-											if (text === row.text) actions.onDraft?.(row.id, undefined)
-											else {
-												// Held until it is kept: the editor closes before that.
-												const release = registerUnsavedWork()
-												saved.current = actions.onSave(row.id, text, command).finally(release)
+											if (text === row.text) {
+												actions.onDraft?.(row.id, undefined)
+												onEditingChange(null)
+												return
 											}
-											onEditingChange(null)
+											// Held until it is kept, also where the editor is closed under it.
+											const release = registerUnsavedWork()
+											const save = actions.onSave(row.id, text, command).finally(release)
+											saved.current = save
+											setSaving(row.id)
+											const settle = (kept: unknown) => {
+												setSaving((id) => (id === row.id ? undefined : id))
+												if (current.current !== row.id) return
+												// Not kept: the editor stays open with the words.
+												if (kept !== false) onEditingChange(null)
+												else unkept.current = true
+											}
+											void save.then(settle, () => settle(false))
 										}}
 									/>
 									{row.attachments && <AttachmentList attachments={row.attachments} delivering />}
@@ -323,7 +579,7 @@ export function PendingTail({
 								<>
 									{/* The words, files and note wrap among themselves; the actions stay beside them. */}
 									<div className="pending-body">
-										{!header && <span className="pending-count">{countText(rows)}</span>}
+										{!folded && !hold && count}
 										{preview && (
 											<span className="pending-preview" title={row.text}>
 												{preview}
@@ -343,6 +599,16 @@ export function PendingTail({
 												className="composer-send-spinner pending-spinner size-3.5"
 												aria-hidden="true"
 											/>
+										)}
+										{canMove && row.kind === 'queued' && (
+											<IconAction
+												tip="Drag to reorder"
+												name={`Move: ${about}`}
+												disabled={actions.disabled || editorOpen}
+												button={handle(row)}
+											>
+												<GripVerticalIcon aria-hidden="true" />
+											</IconAction>
 										)}
 										{background && (
 											<Button
@@ -368,7 +634,7 @@ export function PendingTail({
 												</Button>
 											) : (
 												<IconAction
-													tip="Send now"
+													tip={row.sends ? SEND_NOW_WHEN[row.sends] : 'Send now'}
 													name={`Send now: ${about}`}
 													disabled={actions.disabled}
 													onClick={() => actions.onSendNow(row.id)}
@@ -434,6 +700,41 @@ export function PendingTail({
 					)
 				})}
 			</ul>
+			{canMove && (
+				<span className="sr-only" aria-live="assertive">
+					{said}
+				</span>
+			)}
+			{folded && open && removable.length > 0 && actions.onClearAll && (
+				<div className="pending-foot">
+					<Button
+						ref={clearButton}
+						variant="ghost-muted"
+						size="xs"
+						disabled={actions.disabled || editorOpen}
+						onClick={(event) => {
+							// Shift skips the question.
+							if (event.shiftKey) void actions.onClearAll?.(removable)
+							else setAsking(removable)
+						}}
+					>
+						Remove all
+					</Button>
+				</div>
+			)}
+			{askingNow && askingNow.length > 0 && (
+				<ConfirmRemovalDialog
+					title={`Remove ${askingNow.length} waiting ${askingNow.length === 1 ? 'message' : 'messages'}?`}
+					description="None of them will be sent."
+					actionLabel="Remove all"
+					failureAction="remove them"
+					onConfirm={async () => {
+						await actions.onClearAll?.(askingNow)
+					}}
+					onClose={() => setAsking(undefined)}
+					returnFocus={() => clearButton.current}
+				/>
+			)}
 		</section>
 	)
 }

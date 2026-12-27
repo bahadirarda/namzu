@@ -136,6 +136,10 @@ export const COMMANDS = {
 	'attach-files': { ...command('Attach files', 'Composer', ['Primary+U']), logicalDefault: true },
 	'composer-older': command('Recall older message or edit queued message', 'Composer', ['Up']),
 	'composer-newer': command('Recall newer message', 'Composer', ['Down']),
+	'search-history': {
+		...command('Search earlier messages', 'Composer', ['Ctrl+R']),
+		logicalDefault: true,
+	},
 	'queue-message': command('Queue message', 'Composer', [
 		'Tab',
 		'Ctrl+Enter',
@@ -192,6 +196,13 @@ export function commandBindings(
 ): readonly string[] {
 	const override = overrides?.[id]
 	if (override !== undefined) return override ? [override] : []
+	// Search took Ctrl+R after a person could give it to another command: where one did, theirs
+	// stays, and search has no key until they give it one.
+	const given = Object.entries(overrides ?? {}).some(
+		([other, binding]) =>
+			binding === 'Ctrl+R' && COMMANDS[other as CommandId]?.scope !== 'Terminal',
+	)
+	if (id === 'search-history' && given) return []
 	const { windowAlternates, ...command }: Command = COMMANDS[id]
 	const defaults = (!mac && command.otherDefaults) || command.defaults
 	const bindings =

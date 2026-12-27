@@ -155,7 +155,40 @@ interface Tab {
 	refused?: BrowserRefusedMedia
 	/** Opened by a page for an address that has not shown a page yet, as a link to a file does. */
 	awaitsPage?: boolean
+	/**
+	 * An agent's tab that is not closed with the reply that opened it: the person worked it from the
+	 * pane, or Namzu acted on it or asked to show it.
+	 */
+	stays?: boolean
 }
+
+/**
+ * What the person asks of the pane that is a hand on a tab: the one it names, else the one in front.
+ */
+const USES_A_TAB: ReadonlySet<BrowserPaneRequest['kind']> = new Set([
+	'go',
+	'select',
+	'switch',
+	'takeover',
+	'handback',
+	'close-others',
+	'duplicate',
+	'mute',
+	'move',
+	'open-outside',
+	'copy-link',
+	'screenshot',
+	'print',
+	'stop',
+	'back',
+	'forward',
+	'reload',
+	'zoom',
+	'find',
+	'device',
+	'pick',
+	'page-picture',
+])
 /** The origin a tab is listed by: a web page's, `file://` for a local one, empty for none. */
 function listedOrigin(url: string): string {
 	if (url.startsWith('file:')) return 'file://'
@@ -489,6 +522,8 @@ interface Browser {
 	notice?: string
 	/** The picture standing in for the page while something lies over it. */
 	still?: string
+	/** Something lies over the laid-out pane: its page is off the screen until the next placing. */
+	covered?: boolean
 	/** The same picture as it was taken, for a screenshot asked for from a menu over the page. */
 	frozen?: { tabId: string; image: NativeImage }
 	/** The addresses of the person's closed tabs, newest last. */
@@ -708,6 +743,7 @@ export class BrowserPaneHost {
 	private startPick(sessionId: string): void {
 		const tab = this.activeTab(sessionId)
 		if (!tab || tab.error || this.attached?.tab !== tab) return
+		tab.stays = true
 		this.pointer?.hide()
 		this.pick?.start({
 			sessionId,
@@ -725,6 +761,7 @@ export class BrowserPaneHost {
 		// Only a page on the screen: what must not show is found on the page as it is now, which is
 		// not the page of a picture taken earlier.
 		if (!pointing || !tab || tab.error || this.attached?.tab !== tab) return
+		tab.stays = true
 		this.pick?.end()
 		try {
 			const bytes = await pagePicture(
@@ -1484,7 +1521,9 @@ export class BrowserPaneHost {
 				break
 			case 'reload':
 			case 'hard-reload':
-				if (active) this.reload(sessionId, active, chord.do === 'hard-reload')
+				if (!active) break
+				active.stays = true
+				this.reload(sessionId, active, chord.do === 'hard-reload')
 				break
 			case 'next':
 			case 'previous': {
@@ -1504,6 +1543,7 @@ export class BrowserPaneHost {
 	private choose(sessionId: string, tab: Tab): void {
 		const browser = this.browser(sessionId)
 		browser.active = tab.id
+		tab.stays = true
 		this.activateRestored(sessionId, tab)
 		if (tab.owner === 'person') this.saveTabs(sessionId, browser)
 	}
@@ -1846,6 +1886,8 @@ export class BrowserPaneHost {
 		const browser = this.browser(sessionId)
 		const tab = this.activeTab(sessionId)
 		if (!tab || this.attached?.tab !== tab) return
+		// The pane is still the person's to see: a menu lies over it.
+		browser.covered = true
 		const token = ++this.stillToken
 		let still: string | undefined
 		let picture: NativeImage | undefined
@@ -1875,6 +1917,7 @@ export class BrowserPaneHost {
 		const stale = browser.still !== undefined
 		browser.still = undefined
 		browser.frozen = undefined
+		browser.covered = false
 		this.placed = bounds ? { sessionId, bounds } : undefined
 		const tab = this.activeTab(sessionId)
 		if (
@@ -1952,6 +1995,7 @@ export class BrowserPaneHost {
 		const browser = this.browsers.get(sessionId)
 		const tab = browser?.tabs.find((tab) => tab.id === tabId)
 		if (this.disposed || !browser || !tab) return false
+		tab.stays = true
 		if (this.onScreen(tab)) return true
 		// A pane that is not laid out is set to the tab for when they look, unless they took its own.
 		if (this.placed?.sessionId !== sessionId && this.activeTab(sessionId)?.control !== 'person')
@@ -2411,6 +2455,7 @@ export class BrowserPaneHost {
 	beginAct(sessionId: string, tabId: string, sites?: SiteRules): void {
 		const tab = this.tabOfSession(sessionId, tabId)
 		if (!tab) return
+		tab.stays = true
 		tab.acting = {
 			popups: [],
 			downloads: [],
@@ -2443,6 +2488,21 @@ export class BrowserPaneHost {
 		if (this.agentTab(sessionId, tabId)) this.closeTab(sessionId, tabId)
 	}
 
+	/**
+	 * Whether a tab of the agent's may be closed for having only been read: the person holds nothing
+	 * of it. It stays where they took it over, pressed, typed or scrolled on it, or worked it from the
+	 * pane (pointing and drawing included), where Namzu acted on it or asked to show it, and where
+	 * it is the one in front in a pane laid out for this conversation.
+	 */
+	readTabMayClose(sessionId: string, tabId: string): boolean {
+		const browser = this.browsers.get(sessionId)
+		const tab = this.tabOfSession(sessionId, tabId)
+		if (!browser || !tab || tab.owner !== 'agent') return false
+		if (tab.stays || tab.control === 'person' || tab.used || tab.usedAt !== undefined) return false
+		const laid = this.placed?.sessionId === sessionId || browser.covered === true
+		return !(laid && browser.active === tab.id)
+	}
+
 	/** The engine let go, or the conversation ended, or a setting that changes the agent's tabs did: its site rules start again. */
 	forgetAgentSites(sessionId: string): void {
 		const browser = this.browsers.get(sessionId)
@@ -2468,6 +2528,7 @@ export class BrowserPaneHost {
 		if (!tab || tab.owner !== 'agent') return false
 		if (tab.control !== control) {
 			tab.control = control
+			tab.stays = true
 			// The arrow says Namzu is pressing; a tab the person took has none of that.
 			if (control === 'person' && this.attached?.tab === tab) this.pointer?.hide()
 			// Namzu drives its page at its own size again before it is told it may.
@@ -2509,6 +2570,14 @@ export class BrowserPaneHost {
 	handle(sessionId: string, request: BrowserPaneRequest): BrowserPaneState {
 		if (this.disposed) return { sessionId, tabs: [] }
 		const browser = this.browser(sessionId)
+		// An empty search or a pick called off is the pane tidying up, not a use of the page.
+		const idle =
+			(request.kind === 'find' && !request.text) || (request.kind === 'pick' && !request.on)
+		if (USES_A_TAB.has(request.kind) && !idle) {
+			const used =
+				'tabId' in request ? this.tabOfSession(sessionId, request.tabId) : this.activeTab(sessionId)
+			if (used) used.stays = true
+		}
 		switch (request.kind) {
 			case 'state':
 				break

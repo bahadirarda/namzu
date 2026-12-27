@@ -1,7 +1,8 @@
 import { readFile } from 'node:fs/promises'
 import { z } from 'zod'
 import type { ToolContext, ToolResult } from '../../types/tool/index.js'
-import type { ToolFacts } from '../../types/tool/presentation.js'
+import type { ToolFacts, ToolNotebookCell } from '../../types/tool/presentation.js'
+import { MAX_CELL_SOURCE_CHARS } from '../admit-facts.js'
 import { defineTool } from '../defineTool.js'
 import { resolveWithinAnyReal, toolRoots } from '../paths.js'
 import { refuseSandboxHomePath } from '../posix-path.js'
@@ -46,6 +47,24 @@ const inputSchema = z
 	.strict()
 
 type NotebookEditInput = z.infer<typeof inputSchema>
+
+const CELL_CHANGE = { replace: 'replaced', insert: 'inserted', delete: 'deleted' } as const
+
+/** The changed cell as a host shows it, cut to what a record carries. */
+function touchedCell(
+	mode: keyof typeof CELL_CHANGE,
+	type: string,
+	source: string | undefined,
+): ToolNotebookCell {
+	const text = source ?? ''
+	const cut = text.length > MAX_CELL_SOURCE_CHARS
+	return {
+		change: CELL_CHANGE[mode],
+		type: type === 'code' || type === 'markdown' ? type : 'raw',
+		source: cut ? text.slice(0, MAX_CELL_SOURCE_CHARS).replace(/[\uD800-\uDBFF]$/, '') : text,
+		...(cut ? { truncated: true as const } : {}),
+	}
+}
 
 const modelInputSchema: Record<string, unknown> = {
 	type: 'object',
@@ -283,6 +302,11 @@ export const NotebookEditTool = defineTool({
 					removed: diff.removed,
 					...(diff.hunks.length > 0 ? { hunks: diff.hunks } : {}),
 					...(diff.truncated ? { hunksTruncated: true as const } : {}),
+					cell: touchedCell(
+						outcome.editMode,
+						outcome.cellType,
+						outcome.editMode === 'delete' ? outcome.oldSource : valid.new_source,
+					),
 				},
 			}
 		})

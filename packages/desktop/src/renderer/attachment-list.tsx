@@ -53,7 +53,7 @@ function AttachmentItem({
 	disabled: boolean
 	/** A sent image shows as a thumbnail card rather than a chip. */
 	card: boolean
-	/** A picture in the composer shows as a large square thumbnail. */
+	/** A picture in the composer shows as a square thumbnail. */
 	tile: boolean
 	/** The preview is still on its way; its box is held so nothing moves when it lands. */
 	delivering: boolean
@@ -96,6 +96,14 @@ function AttachmentItem({
 							: undefined
 			}
 			tabIndex={unavailable || waiting || loading || withoutPreview ? -1 : undefined}
+			// With the focus anywhere on it, Delete or Backspace takes it off, as its button does.
+			onKeyDown={(event) => {
+				if (!onRemove || disabled || event.repeat) return
+				if (event.key !== 'Delete' && event.key !== 'Backspace') return
+				if (event.ctrlKey || event.metaKey || event.altKey) return
+				event.preventDefault()
+				onRemove(attachment.id)
+			}}
 			aria-label={
 				waiting || loading
 					? `${attachment.name}: Loading preview`
@@ -207,6 +215,21 @@ export function attachmentTypeLine(attachment: {
 	)
 }
 
+/**
+ * The items in the order each was first shown, so that a file added after a picture stays after it.
+ * The order is this window's, kept apart for each conversation.
+ */
+export function useOrderAdded<T extends { id: string }>(items: readonly T[], scope: string): T[] {
+	const places = useRef(new Map<string, Map<string, number>>())
+	const next = useRef(0)
+	const scoped = places.current.get(scope) ?? new Map<string, number>()
+	places.current.set(scope, scoped)
+	const present = new Set(items.map((item) => item.id))
+	for (const id of scoped.keys()) if (!present.has(id)) scoped.delete(id)
+	for (const item of items) if (!scoped.has(item.id)) scoped.set(item.id, next.current++)
+	return [...items].sort((a, b) => (scoped.get(a.id) ?? 0) - (scoped.get(b.id) ?? 0))
+}
+
 /** The name, cut in the middle when it is long so the extension stays readable. */
 function AttachmentFileName({ name }: { name: string }) {
 	const { stem, ending } = splitFileName(name)
@@ -224,6 +247,7 @@ export function AttachmentList({
 	describe,
 	label: name,
 	onOpen,
+	opens,
 	onRemove,
 	onReplace,
 	disabled = false,
@@ -237,28 +261,30 @@ export function AttachmentList({
 	/** The list's name for a screen reader, where the usual one would not fit. */
 	label?: string
 	onOpen?: (id: string) => void
+	/** Which of them `onOpen` opens; without it, those `describe` does not mark as closed. */
+	opens?: (id: string) => boolean
 	onRemove?: (id: string) => void
 	/** Saves a marked copy over a picture; given only for pictures not sent yet. */
 	onReplace?: (id: string, file: File, notes: string) => Promise<void>
-	disabled?: boolean
+	/** All of them, or each by name. */
+	disabled?: boolean | ((id: string) => boolean)
 	/** Where focus goes when the last chip is removed. */
 	fallbackFocus?: RefObject<HTMLElement | null>
-	/** `cards` is the sent-message layout: image thumbnails above the bubble. `tray` is the composer's: one row that scrolls sideways. */
+	/** `cards` is the sent-message layout: image thumbnails above the bubble. `tray` is the composer's: one strip that wraps, in the order given. */
 	layout?: 'chips' | 'cards' | 'tray'
 	/** The message is still being delivered, so missing previews are loading, not lost. */
 	delivering?: boolean
 }) {
 	const list = useRef<HTMLUListElement | null>(null)
-	const scroller = useRef<HTMLUListElement | null>(null)
-	const [lightbox, setLightbox] = useState<{ id: string; opener: HTMLElement } | null>(null)
+	const [lightbox, setLightbox] = useState<{
+		id: string
+		opener: HTMLElement
+	} | null>(null)
 	const [annotating, setAnnotating] = useState<{
 		attachment: AttachmentView
 		url: string
 		opener: HTMLElement
 	} | null>(null)
-	// The row fades at the edge that still has more to show.
-	const [fade, setFade] = useState(false)
-	const [fadeStart, setFadeStart] = useState(false)
 	const pending = useRef<{
 		removed: string
 		target?: string
@@ -267,10 +293,11 @@ export function AttachmentList({
 	}>(null)
 	// Removal may disable every chip while it runs, which also drops focus; so the
 	// handoff is asserted again once the list settles.
+	const locked = (id: string) => (typeof disabled === 'function' ? disabled(id) : disabled)
 	useEffect(() => {
 		const current = pending.current
 		if (!current) return
-		if (disabled) {
+		if (attachments.some((item) => locked(item.id))) {
 			current.sawDisabled = true
 			return
 		}
@@ -289,58 +316,47 @@ export function AttachmentList({
 			: undefined
 		;(next ?? fallbackFocus?.current)?.focus()
 	})
-	// biome-ignore lint/correctness/useExhaustiveDependencies: re-measured whenever the files change
-	useEffect(() => {
-		const node = scroller.current
-		if (!node || layout !== 'tray') return
-		const measure = () => {
-			setFade(node.scrollLeft + node.clientWidth < node.scrollWidth - 1)
-			setFadeStart(node.scrollLeft > 1)
-		}
-		measure()
-		node.addEventListener('scroll', measure, { passive: true })
-		const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measure)
-		observer?.observe(node)
-		return () => {
-			node.removeEventListener('scroll', measure)
-			observer?.disconnect()
-		}
-	}, [layout, attachments.length])
 	if (attachments.length === 0) return null
-	const renderItem = (attachment: AttachmentView) => (
-		<AttachmentItem
-			key={attachment.id}
-			attachment={attachment}
-			detail={describe?.(attachment.id)}
-			// The box's own chips are the ones the person can still take off.
-			copy={Boolean(onRemove) && !onOpen}
-			onOpen={
-				onOpen && describe?.(attachment.id)?.openable !== false
-					? () => onOpen(attachment.id)
-					: undefined
-			}
-			onRemove={
-				onRemove &&
-				((id) => {
-					const target = neighbourAfterRemoval(attachments, id)
-					pending.current = { removed: id, target, sawDisabled: false, waited: false }
-					// Before removal, so focus never falls to the page while the chip unmounts.
-					;(target
-						? list.current?.querySelector<HTMLElement>(
-								`[data-attachment-id="${CSS.escape(target)}"] .attachment-remove`,
-							)
-						: fallbackFocus?.current
-					)?.focus()
-					onRemove(id)
-				})
-			}
-			disabled={disabled}
-			card={layout === 'cards'}
-			tile={layout === 'tray'}
-			delivering={delivering}
-			onOpenPicture={(id, opener) => setLightbox({ id, opener })}
-		/>
-	)
+	const renderItem = (attachment: AttachmentView) => {
+		const openable =
+			Boolean(onOpen) &&
+			(opens ? opens(attachment.id) : describe?.(attachment.id)?.openable !== false)
+		return (
+			<AttachmentItem
+				key={attachment.id}
+				attachment={attachment}
+				detail={describe?.(attachment.id)}
+				// The box's own chips are the ones the person can still take off.
+				copy={Boolean(onRemove) && !openable}
+				onOpen={openable ? () => onOpen?.(attachment.id) : undefined}
+				onRemove={
+					onRemove &&
+					((id) => {
+						const target = neighbourAfterRemoval(attachments, id)
+						pending.current = {
+							removed: id,
+							target,
+							sawDisabled: false,
+							waited: false,
+						}
+						// Before removal, so focus never falls to the page while the chip unmounts.
+						;(target
+							? list.current?.querySelector<HTMLElement>(
+									`[data-attachment-id="${CSS.escape(target)}"] .attachment-remove`,
+								)
+							: fallbackFocus?.current
+						)?.focus()
+						onRemove(id)
+					})
+				}
+				disabled={locked(attachment.id)}
+				card={layout === 'cards'}
+				tile={layout === 'tray'}
+				delivering={delivering}
+				onOpenPicture={(id, opener) => setLightbox({ id, opener })}
+			/>
+		)
+	}
 	const pictures = attachments.filter((a) => a.kind === 'image' && (a.preview || a.source))
 	const viewer = annotating ? (
 		<ImageAnnotator
@@ -364,7 +380,7 @@ export function AttachmentList({
 			opener={lightbox.opener}
 			onClose={() => setLightbox(null)}
 			onAnnotate={
-				onReplace && !disabled
+				onReplace && !pictures.some((picture) => locked(picture.id))
 					? (attachment, url) => {
 							setAnnotating({ attachment, url, opener: lightbox.opener })
 							setLightbox(null)
@@ -375,30 +391,14 @@ export function AttachmentList({
 	) : null
 	const label =
 		name ?? (onOpen ? 'Line references' : onRemove ? 'Attached files' : 'Message attachments')
-	if (layout === 'tray')
-		return (
-			<div
-				className="attachment-tray"
-				data-fade-end={fade ? '' : undefined}
-				data-fade-start={fadeStart ? '' : undefined}
-			>
-				<ul
-					ref={(node) => {
-						list.current = node
-						scroller.current = node
-					}}
-					className="attachment-list attachment-tray-row"
-					aria-label={label}
-				>
-					{attachments.map(renderItem)}
-				</ul>
-				{viewer}
-			</div>
-		)
 	if (layout !== 'cards')
 		return (
 			<>
-				<ul ref={list} className="attachment-list" aria-label={label}>
+				<ul
+					ref={list}
+					className={layout === 'tray' ? 'attachment-list attachment-strip' : 'attachment-list'}
+					aria-label={label}
+				>
 					{attachments.map(renderItem)}
 				</ul>
 				{viewer}

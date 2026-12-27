@@ -7,6 +7,7 @@ import {
 	type GroupState,
 	foldOp,
 	isOneCommand,
+	withPicture,
 } from './read-search-group.js'
 import { shellCollapses } from './shell-cell.js'
 import { EXPAND_HINT } from './truncation.js'
@@ -34,8 +35,15 @@ export interface ReadSearchGroupControls {
 	 * detailed transcript, since it joins only once it is done.
 	 */
 	readonly start: (memberKey: string, op: FoldOp, section?: readonly string[]) => void
-	/** A member ended, whether it worked or failed: keep its text in the group. False when it is not a member of an open group. */
-	readonly finish: (memberKey: string, section: readonly string[]) => boolean
+	/**
+	 * A member ended, whether it worked or failed: keep its text in the group, and the pictures it
+	 * did look at. False when it is not a member of an open group.
+	 */
+	readonly finish: (
+		memberKey: string,
+		section: readonly string[],
+		pictures?: readonly string[],
+	) => boolean
 	/** A member turned out not to be work (a call to a tool that does not exist): take it back out. */
 	readonly retract: (memberKey: string) => void
 	/** Settle the open group into its past-tense line. Does nothing when none is open. */
@@ -101,7 +109,9 @@ export function useReadSearchGroup(
 	const openRef = useRef<OpenGroup | null>(null)
 
 	const start = useCallback(
-		(memberKey: string, op: FoldOp, section?: readonly string[]) => {
+		(memberKey: string, asked: FoldOp, section?: readonly string[]) => {
+			// A picture is shown only once the look ended well: its end brings it (`finish`).
+			const { picture: _unseen, ...op } = asked
 			const open = openRef.current
 			if (open) {
 				open.state = foldOp(open.state, op)
@@ -159,9 +169,16 @@ export function useReadSearchGroup(
 	)
 
 	const finish = useCallback(
-		(memberKey: string, section: readonly string[]) => {
+		(memberKey: string, section: readonly string[], pictures?: readonly string[]) => {
 			const open = openRef.current
 			if (!open?.members.has(memberKey)) return false
+			const seen = pictures?.[0]
+			if (seen !== undefined) {
+				open.ops = open.ops.map((entry) =>
+					entry.key === memberKey ? { key: entry.key, op: { ...entry.op, picture: seen } } : entry,
+				)
+				open.state = withPicture(open.state, seen)
+			}
 			open.detail = joinSections(open.detail, section)
 			open.running.delete(memberKey)
 			// The detailed transcript shows an open group whole, so what each call

@@ -79,6 +79,20 @@
 	width: 14px;
 	height: 14px;
 }
+.tool-delegate-step {
+	display: inline-flex;
+	flex: 0 1 auto;
+	align-items: baseline;
+	gap: 0.4ch;
+	min-width: 0;
+	color: var(--muted-foreground);
+	white-space: nowrap;
+}
+.tool-delegate-step-name {
+	max-width: 24ch;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
 .row-action-word {
 	margin-left: auto;
 	color: var(--foreground);

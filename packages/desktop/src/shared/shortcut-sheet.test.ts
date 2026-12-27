@@ -21,7 +21,9 @@ describe('the shortcuts sheet', () => {
 		for (const action of PANE_FOCUS_ACTIONS) expect(ids).toContain(action.id)
 		// The two clicks on a sidebar row that split or open a window have no command.
 		for (const id of ['split-click', 'window-click']) expect(ids).toContain(id)
-		expect(ids).toHaveLength(COMMAND_IDS.length + PANE_FOCUS_ACTIONS.length + 2)
+		// Sending from the start screen and staying follows the queue key, so it has no command either.
+		expect(ids).toContain('send-and-stay')
+		expect(ids).toHaveLength(COMMAND_IDS.length + PANE_FOCUS_ACTIONS.length + 3)
 	})
 
 	it('shows the same bindings the keys use, with the person’s own changes', () => {
@@ -40,6 +42,19 @@ describe('the shortcuts sheet', () => {
 				)
 			}
 		}
+	})
+
+	it('names the key that sends and stays as the message box reads it', () => {
+		const chords = (...args: Parameters<typeof shortcutSheet>) =>
+			shortcutSheet(...args)
+				.flatMap(({ rows }) => rows)
+				.find((item) => item.id === 'send-and-stay')?.chords
+		expect(chords('darwin')).toEqual([chordKeys('Super+Enter', 'darwin')])
+		expect(chords('win32')).toEqual([chordKeys('Ctrl+Enter', 'win32')])
+		expect(chords('linux', undefined, { enter: 'always' })).toEqual([
+			chordKeys('Ctrl+Alt+Shift+Enter', 'linux'),
+		])
+		expect(chords('linux', { 'queue-message': '' })).toEqual([])
 	})
 
 	it('shows an unbound command as having no chord', () => {

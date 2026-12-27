@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { ACTIVITY_NOTIFICATION, COMPUTER_FRAME_NOTIFICATION } from '../shared/computer-protocol.js'
 import { LIMITS_NOTIFICATION } from '../shared/limits-protocol.js'
 import { OUTCOME_NOTIFICATION } from '../shared/outcome-protocol.js'
+import { SIDE_CHAT_ACTIVITY_NOTIFICATION } from '../shared/protocol.js'
 import { PULL_REQUEST_LINK_NOTIFICATION } from '../shared/pull-request-marks.js'
 import { QUESTION_CLOSED_NOTIFICATION, QUESTION_NOTIFICATION } from '../shared/question-protocol.js'
 import { TERMINAL_NOTIFICATIONS, TERMINAL_SCREEN_METHOD } from '../shared/terminal-protocol.js'
@@ -16,6 +17,7 @@ import {
 	WORKFLOW_ENDED_NOTIFICATION,
 	WORK_ENDED_NOTIFICATION,
 } from '../shared/workflow-protocol.js'
+import { WORKTREE_REQUESTED_NOTIFICATION } from '../shared/worktree-protocol.js'
 import { AGENT_PANE_REQUESTS } from './agent-pane-acp.js'
 import { OPTIONAL_EXTENSION_GROUPS } from './extension-groups.js'
 import { KERNEL_CONTRACT_RANGE } from './kernel/keys.js'
@@ -42,6 +44,7 @@ import {
 	DESKTOP_TASK_SUGGESTION_CAPABILITY,
 	DESKTOP_TOOL_SERVERS_CAPABILITY,
 	DESKTOP_WORKFLOWS_CAPABILITY,
+	DESKTOP_WORKTREE_MOVE_CAPABILITY,
 	REQUIRED_EXTENSIONS,
 	desktopInitializeParams,
 } from './required-extensions.js'
@@ -138,6 +141,7 @@ describe('the app against the desktop contract inventory', () => {
 			DESKTOP_TOOL_SERVERS_CAPABILITY,
 			DESKTOP_RETRY_LIVE_INPUT_CAPABILITY,
 			DESKTOP_SHELL_TAB_CAPABILITY,
+			DESKTOP_WORKTREE_MOVE_CAPABILITY,
 			DESKTOP_QUESTION_ASIDE_CAPABILITY,
 			DESKTOP_TASK_SUGGESTION_CAPABILITY,
 			DESKTOP_APP_ACTIONS_CAPABILITY,
@@ -157,6 +161,7 @@ describe('the app against the desktop contract inventory', () => {
 				DESKTOP_TOOL_SERVERS_CAPABILITY,
 				DESKTOP_RETRY_LIVE_INPUT_CAPABILITY,
 				DESKTOP_SHELL_TAB_CAPABILITY,
+				DESKTOP_WORKTREE_MOVE_CAPABILITY,
 				DESKTOP_QUESTION_ASIDE_CAPABILITY,
 				DESKTOP_TASK_SUGGESTION_CAPABILITY,
 				DESKTOP_APP_ACTIONS_CAPABILITY,
@@ -247,6 +252,8 @@ describe('the app against the desktop contract inventory', () => {
 			QUESTION_CLOSED_NOTIFICATION,
 			WORKFLOW_ENDED_NOTIFICATION,
 			WORK_ENDED_NOTIFICATION,
+			SIDE_CHAT_ACTIVITY_NOTIFICATION,
+			WORKTREE_REQUESTED_NOTIFICATION,
 			TERMINAL_NOTIFICATIONS.data,
 			TERMINAL_NOTIFICATIONS.exit,
 			// The requests the engine sends for the agent's tab in the Browser pane.

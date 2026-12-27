@@ -18,6 +18,7 @@ import {
 	type ComputerUseObservation,
 	DiskSessionLog,
 	type ExternalRefTarget,
+	type GoalRoundAuthority,
 	HostCommandRegistry,
 	type Message,
 	type MessageAttachment,
@@ -30,6 +31,7 @@ import {
 	type SessionId,
 	type ToolPresenter,
 	type TurnId,
+	type TurnOutcome,
 	type UserMessage,
 	abandonTurn,
 	asSessionId,
@@ -200,9 +202,11 @@ import { ownerSignInFileIsBlank } from '../integrations/providers/harness-creden
 import type { DetectedProvider, Preferences } from '../integrations/providers/index.js'
 import { PROVIDER_REGISTRY } from '../integrations/providers/registry.js'
 import { isOfferableModel } from '../integrations/providers/zen-catalogue.js'
+import { generateTitle } from '../integrations/sessions/ai-title.js'
 import { discoverContextLists, gatherContext } from '../integrations/sessions/context-gather.js'
 import { generatePromptSuggestion } from '../integrations/sessions/prompt-suggestion.js'
 import type { RecapTurn } from '../integrations/sessions/recap.js'
+import { sideActivityText } from '../integrations/sessions/side-conversation.js'
 import { askSideQuestion } from '../integrations/sessions/side-question.js'
 import {
 	type CliSessionScope,
@@ -217,6 +221,7 @@ import {
 	recordGeneratedTitle,
 	requireWritableConversation,
 	setTitle,
+	startConversation,
 	takeBackLastMessage,
 	titlesOf,
 } from '../integrations/sessions/store.js'
@@ -237,10 +242,17 @@ import { completionNotice } from '../integrations/workflows/notice.js'
 import type { OrphanNotice } from '../integrations/workflows/orphans.js'
 import {
 	ConversationCheckoutError,
+	canMoveIntoWorktree,
 	conversationCopy,
 	holdConversationCheckout,
 } from '../integrations/worktrees/conversation-checkout.js'
 import { projectFolderOf } from '../integrations/worktrees/copy-registry.js'
+import {
+	WORKTREE_MOVE_CAPABILITY,
+	WORKTREE_REQUESTED_NOTIFICATION,
+	WORKTREE_WAKE_PREFIX,
+	WORKTREE_WAKE_TEXT,
+} from '../integrations/worktrees/desktop.js'
 import { cliLogger } from '../logging.js'
 import { palSessionEnvironment } from '../pals/agent-session.js'
 import { palConversationBinding } from '../pals/conversations.js'
@@ -358,6 +370,12 @@ import {
 	startDesktopExtensions,
 	stopDesktopExtensions,
 } from './desktop-extensions.js'
+import {
+	type DesktopGoalAction,
+	type DesktopGoalAnswer,
+	DesktopGoals,
+	GOAL_WAKE_PREFIX,
+} from './desktop-goals.js'
 import { createDesktopHostExtensions } from './desktop-host.js'
 import { desktopModelCatalogue } from './desktop-model-catalogue.js'
 import { isOlderDesktop } from './desktop-older-app.js'
@@ -617,7 +635,9 @@ async function lookupInIndex(
 
 type AcpLiveSession = Pick<
 	AgentSession,
+	| 'askBeside'
 	| 'autoCompactReading'
+	| 'outstandingWork'
 	| 'hasProvider'
 	| 'errorHint'
 	| 'mcpFailed'
@@ -791,6 +811,8 @@ function askerRootsOf(
 interface AcpRuntimeRecord {
 	/** Where the project's own files are read: the conversation's worktree when it has one, else `cwd`. */
 	readonly folder: string
+	/** The model may ask for this conversation to be moved into a worktree of its own. */
+	readonly worktreeMove?: true
 	/** Takes back this process's hold on that worktree. */
 	readonly releaseCopy?: () => Promise<void>
 	/** The command and skill folders read again after the person turned a plugin on. */
@@ -801,6 +823,8 @@ interface AcpRuntimeRecord {
 	/** The app has been told what of the instructions and memory was left out. */
 	contextCutsTold?: true
 	readonly conversations?: Awaited<ReturnType<typeof openSessions>>
+	/** The `goal` settings, read at the moment of a goal command. Absent where goals are not offered. */
+	readonly goalConfig?: () => NamzuCliConfig['goal']
 	readonly cwd: string
 	readonly workspace: string
 	readonly session: AcpLiveSession
@@ -1154,13 +1178,39 @@ export interface CliAcpRuntime {
 		turns: readonly RecapTurn[],
 		signal: AbortSignal,
 	): Promise<string | undefined>
+	/**
+	 * A name the small model offers for a conversation open here, made from what the person typed in
+	 * it; undefined when there is no small model or nothing to name. Nothing is saved.
+	 */
+	suggestTitle?(
+		sessionId: string,
+		message: string,
+		signal: AbortSignal,
+	): Promise<string | undefined>
 	askSideChat?(
 		sessionId: string,
 		question: string,
 		turns: readonly RecapTurn[],
 		history: readonly RecapTurn[],
 		signal: AbortSignal,
+		/** What the side chat is doing, for the working line. */
+		onActivity?: (text: string) => void,
+		/** The conversation's folder, for one that is saved but not yet opened in this process. */
+		folder?: string,
 	): Promise<string | undefined>
+	/** The conversation's goal, read from `state`; whether the next automatic turn has to wait. */
+	goalState?(
+		sessionId: string,
+		state: Awaited<ReturnType<typeof openSessions>>,
+	): Promise<DesktopGoalAnswer>
+	/** One of the person's goal commands, by the rules of `/goal`. */
+	changeGoal?(
+		sessionId: string,
+		cwd: string,
+		action: DesktopGoalAction,
+		text: string,
+		signal: AbortSignal,
+	): Promise<DesktopGoalAnswer>
 	/**
 	 * Keeps a name a person chose for a conversation whose log cannot take it now: a reply is running
 	 * and the log belongs to it, or, with `unwrittenIn` (the project folder), nothing of the
@@ -1216,6 +1266,12 @@ export interface CliAcpRuntime {
 		},
 		scope?: CliSessionScope,
 	): Promise<{ accepted: true; scopeId: string; inputId: string }>
+	/** Takes back a live message the reply has not read; `withdrawn` is false once it has. */
+	liveInputWithdraw?(
+		sessionId: string,
+		input: { scopeId: string; inputId: string },
+		scope?: CliSessionScope,
+	): Promise<{ withdrawn: boolean }>
 	providerStatus(sessionId?: string): Promise<unknown>
 	/** Every provider this build can use, and whether this machine has one connected. */
 	providerConnections(): Promise<{ providers: ProviderConnection[] }>
@@ -1404,6 +1460,7 @@ export interface CliAcpRuntime {
 		runStartedAt?: number
 		activeBeforeMs?: number
 		latestActivity?: string
+		latestTool?: string
 		toolUseId?: string
 		description?: string
 		model?: string
@@ -1560,6 +1617,16 @@ class LivePromptInbox {
 			scopeId: this.scopeId,
 			inputId: input.inputId,
 		}
+	}
+	/** Removes a message the reply has not taken in. One it has, or never accepted, is not touched. */
+	withdraw(input: { scopeId: string; inputId: string }): { withdrawn: boolean } {
+		if (!this.available || input.scopeId !== this.scopeId)
+			throw new Error('This live prompt scope is no longer available.')
+		const entry = this.entries.get(input.inputId)
+		if (!entry || entry.status !== 'pending') return { withdrawn: false }
+		this.entries.delete(input.inputId)
+		this.chars -= entry.prompt.length
+		return { withdrawn: true }
 	}
 	/** What the reply takes in now; `taken` is given the ids of those messages. */
 	drain = (taken?: string[]): Message[] => {
@@ -1723,6 +1790,8 @@ export function createCliAcpRuntime(
 	runtimeOptions: CliAcpRuntimeOptions = {},
 ): CliAcpRuntime {
 	const records = new Map<string, AcpRuntimeRecord>()
+	// The goals of these conversations: which may go on is held here, for as long as the process.
+	const goals = new DesktopGoals()
 	// ACP slots last until disconnect. A closed slot must never reopen as a saved conversation.
 	const computerSessions = new Map<string, 'open' | 'full' | 'closed'>()
 	/** The mode the person chose since a conversation's last request arrived. A reply still being
@@ -2758,6 +2827,8 @@ export function createCliAcpRuntime(
 						'Namzu lost its connection while this conversation was opening. Try again.',
 					)
 				if (!computer) conversationState = await deps.openSessions?.(cwd)
+				// What a tool made here still names after the record takes the handle over.
+				const openedState = conversationState
 				const palRuntime = palBinding ? await deps.palRuntime?.() : undefined
 				if (palBinding && !palRuntime) throw new Error('This Pal runtime is unavailable.')
 				signal.throwIfAborted()
@@ -2905,7 +2976,23 @@ export function createCliAcpRuntime(
 				// zone the person cleared stops being asked for. A session keeps what it is given only
 				// when that names something.
 				applyPromptSettings(promptSettingsFromOptions(projectCtx.config))
+				// The person can move a project's own conversation into a worktree; so can the model,
+				// when they ask it to, with an app that makes the move after the reply.
+				const worktreeMove =
+					host === HOSTS.acpDesktop &&
+					!computer &&
+					!palBinding &&
+					!copy &&
+					!chatScope &&
+					!isDesktopChatFolder(cwd) &&
+					!overviewProjectOf() &&
+					conversationState !== undefined &&
+					runtimeOptions.announce !== undefined &&
+					runtimeOptions.clientOffers?.(WORKTREE_MOVE_CAPABILITY) === true &&
+					isTrustedAtStateRoot(cwd, conversationState.root) &&
+					(await canMoveIntoWorktree(cwd))
 				candidate = await deps.createSession(prefs, probe.detected, {
+					...(worktreeMove ? { allowWorktreeMove: true } : {}),
 					...(chatScope ? { memoryDirectory: chatScope.memoryDirectory } : {}),
 					// Said as a chat: what to suggest for reaching another folder has no project page.
 					...(!palBinding && (chatScope || isDesktopChatFolder(cwd)) ? { desktopChat: true } : {}),
@@ -3010,6 +3097,8 @@ export function createCliAcpRuntime(
 													model: primary.model ?? PROVIDER_REGISTRY[primary.id]?.defaultModel,
 												}),
 												sessions: () => conversationState,
+												// A run works in the project folder, not in a copy.
+												opened: () => (copy ? undefined : openedState),
 											})
 										: []),
 								],
@@ -3034,6 +3123,19 @@ export function createCliAcpRuntime(
 						: {}),
 					cwd: workspace,
 					sessionId: target.sessionId,
+					// Goals: the goal tools are listed only on a goal's own turn. Not for a Pal, nor for a
+					// conversation that works a computer.
+					...(conversationState && !palEnvironment && !computer
+						? {
+								sessionGoals: conversationState.goals,
+								...(projectCtx.config.goal?.confirmedBy
+									? { goalConfirmedBy: projectCtx.config.goal.confirmedBy }
+									: {}),
+								...(projectCtx.config.goal?.judgeModel
+									? { goalJudgeModel: projectCtx.config.goal.judgeModel }
+									: {}),
+							}
+						: {}),
 					...(conversationState
 						? {
 								conversationSessions: conversationState,
@@ -3270,6 +3372,7 @@ export function createCliAcpRuntime(
 					cwd,
 					workspace,
 					folder,
+					...(worktreeMove ? { worktreeMove: true as const } : {}),
 					...(releaseCopy ? { releaseCopy } : {}),
 					session: candidate,
 					ownedPal: !!palBinding,
@@ -3332,6 +3435,9 @@ export function createCliAcpRuntime(
 						'',
 					...(keptRetry ? { retrySettings: keptRetry } : {}),
 					conversations: conversationState,
+					...(conversationState && !palEnvironment && !computer
+						? { goalConfig: () => liveConfig().goal }
+						: {}),
 					route: undefined,
 				}
 				routeOwner.current = record
@@ -3565,6 +3671,31 @@ export function createCliAcpRuntime(
 			(record.session.workflows?.runs().some((run) => run.status === 'running') ?? false) ||
 			workingAgentsOf(record.session)
 		)
+	}
+
+	/** Takes one reply's request to move its conversation; the app is told once the reply has ended. */
+	const worktreeMoveOf = (record: AcpRuntimeRecord) => {
+		let asked = false
+		return {
+			options: record.worktreeMove
+				? {
+						onWorktreeMove: async () => {
+							// The move closes the conversation, which running work does not allow.
+							if (hasRunningWork(record))
+								return {
+									kind: 'rejected' as const,
+									reason: 'Stop this conversation’s background work before moving it.',
+								}
+							asked = true
+							return { kind: 'queued' as const }
+						},
+					}
+				: {},
+			announce: (sessionId: string, ended: boolean) => {
+				if (asked && ended)
+					runtimeOptions.announce?.(WORKTREE_REQUESTED_NOTIFICATION, { sessionId })
+			},
+		}
 	}
 
 	/** What closing the conversation now would cut short or forget before it was said. */
@@ -4358,9 +4489,16 @@ export function createCliAcpRuntime(
 				prompt.trim().length > 0 &&
 				wakeRunOf(prompt) === undefined &&
 				prompt !== WORK_WAKE_PREFIX &&
+				prompt !== GOAL_WAKE_PREFIX &&
+				prompt !== WORKTREE_WAKE_PREFIX &&
 				!overviewFirst
 			)
 				titleFeed?.expect(sessionId, prompt)
+			// The goal's turn this prompt runs, once one is admitted below.
+			let goalRound: GoalRoundAuthority | undefined
+			let goalTurnRecord: TurnOutcome | undefined
+			let goalSpent: { tokens: number; costUsd: number | undefined } | undefined
+			let goalCompleted = false
 			const routedEvent = (event: SessionEvent): void => {
 				if (event.type === 'turn_started') {
 					record.lastTurnId = event.turnId
@@ -4416,14 +4554,40 @@ export function createCliAcpRuntime(
 				if (jobWake && !jobWoken) throw new Error('Nothing new to report.')
 				const woken =
 					jobWoken ??
+					// The turn that goes on after a move the model asked for: nothing the person typed.
+					(prompt === WORKTREE_WAKE_PREFIX ? WORKTREE_WAKE_TEXT : undefined) ??
 					(waking !== undefined && record.workflowNews?.has(waking)
 						? (record.workflowNews.get(waking) as string)
 						: undefined)
 				if (waking !== undefined && woken === undefined)
 					throw new Error('That workflow has nothing new to report.')
 				if (waking !== undefined) record.workflowNews?.delete(waking)
-				const typed =
-					overviewFirstText !== undefined
+				// A turn the app starts for the goal: admitted by the same rules as the terminal's.
+				const goalWake = prompt === GOAL_WAKE_PREFIX
+				let goalMessage: ReturnType<typeof createUserMessage> | undefined
+				if (goalWake) {
+					const conversations = record.goalConfig ? record.conversations : undefined
+					const admission = conversations
+						? await goals.admit({ sessionId: asSessionId(sessionId), conversations })
+						: undefined
+					// A limit, a check-in or a failure is on the goal itself, which the app reads next.
+					if (admission?.kind !== 'admitted' || admission.round.kind !== 'goal')
+						throw new Error('Nothing new to report.')
+					goalRound = admission.round.goalRound
+					// A conversation a goal opened is named after the goal, not after nothing.
+					titleFeed?.expect(sessionId, goalRound.objective)
+					goalMessage = createUserMessage(admission.round.text, undefined, {
+						type: 'goal-round',
+						goalId: goalRound.id,
+						objective: goalRound.objective,
+						goalRevision: goalRound.revision,
+						round: goalRound.round,
+						maxGoalRounds: goalRound.maxGoalRounds,
+					})
+				}
+				const typed = goalMessage
+					? goalMessage
+					: overviewFirstText !== undefined
 						? createUserMessage(overviewFirstText, undefined, {
 								type: 'runtime-context',
 								kind: 'turn-context',
@@ -4452,7 +4616,14 @@ export function createCliAcpRuntime(
 				const replaced = replaces as ReplacedUserMessage | undefined
 				let replaceFrom: ReplacedUserMessage | undefined
 				if (replaced) {
-					if (record.ownedPal || standalone || repeatFailed || woken !== undefined || overviewFirst)
+					if (
+						record.ownedPal ||
+						standalone ||
+						repeatFailed ||
+						woken !== undefined ||
+						goalWake ||
+						overviewFirst
+					)
 						throw new Error('This message can’t be replaced here.')
 					if (!record.conversations) throw new Error('This conversation can’t be changed here.')
 					const saved = await loadConversationSnapshot(record.conversations, asSessionId(sessionId))
@@ -4499,6 +4670,7 @@ export function createCliAcpRuntime(
 					!livePoint &&
 					!repeatFailed &&
 					woken === undefined &&
+					!goalWake &&
 					overviewFirstText === undefined &&
 					!record.ownedPal &&
 					!standalone
@@ -4588,7 +4760,7 @@ export function createCliAcpRuntime(
 					// The words the person sent: a target such as +500k is read from these only, never
 					// from what they pasted or quoted.
 					typedInput:
-						woken !== undefined || overviewFirst
+						woken !== undefined || goalWake || overviewFirst
 							? ''
 							: typedTextOf({
 									...(userMessage as UserMessage),
@@ -4605,8 +4777,10 @@ export function createCliAcpRuntime(
 							}
 						: {}),
 				}
+				const move = worktreeMoveOf(record)
 				for await (const event of record.session.send(messages, {
 					...settings,
+					...move.options,
 					permissionMode: turn.mode,
 					// The configuration's per-turn choices: hypermode, refusal fallback.
 					...record.turnOptions,
@@ -4625,6 +4799,7 @@ export function createCliAcpRuntime(
 					...(repeatedMessageId
 						? { origin: { protocol: 'desktop', externalTurnId: `retry:${repeatedMessageId}` } }
 						: {}),
+					...(goalRound ? { goalRound, origin: { protocol: 'desktop', kind: 'goal-round' } } : {}),
 					// A thread outlives this reply and keeps this asker: it reads the person's latest mode.
 					currentPermissionMode: () => record.liveMode?.mode ?? record.lastMode ?? turn.mode,
 					onAutoModeLimit: onAutoModeLimitOf(record, turn),
@@ -4658,7 +4833,14 @@ export function createCliAcpRuntime(
 					},
 				})) {
 					pullRequestLinks.observe(sessionId, event)
-					if (event.kind === 'usage') record.staleResults.recordCall(event.cache)
+					if (event.kind === 'usage') {
+						record.staleResults.recordCall(event.cache)
+						goalSpent = { tokens: event.totalTokens, costUsd: event.cost?.totalCost }
+					}
+					if (event.kind === 'done') {
+						goalTurnRecord = event.outcome
+						goalCompleted = event.stopReason === undefined || event.stopReason === 'end_turn'
+					}
 					if (event.kind === 'done' || event.kind === 'error' || event.kind === 'paused')
 						liveInbox?.close()
 					if (event.kind === 'done') stopReason = event.stopReason
@@ -4687,6 +4869,7 @@ export function createCliAcpRuntime(
 					}
 				}
 				if (signal.aborted) stopReason = 'cancelled'
+				move.announce(sessionId, stopReason === 'end_turn')
 				if (stopReason === 'end_turn') jobWakeSettled = true
 				if (stopReason === 'end_turn') news.told()
 				// A paused wake's notices are in the conversation, as its message: they are told, and
@@ -4709,6 +4892,20 @@ export function createCliAcpRuntime(
 			} finally {
 				liveInbox?.close()
 				if (!began.turn) commandHooks?.remove()
+				// What a goal's turn used is written before the app asks what comes next.
+				if (goalRound && record.conversations)
+					await goals.ended(
+						{ sessionId: asSessionId(sessionId), conversations: record.conversations },
+						goalRound,
+						{
+							completed: goalCompleted && !signal.aborted,
+							record: goalTurnRecord,
+							tokens: goalSpent?.tokens,
+							costUsd: goalSpent?.costUsd,
+						},
+					)
+				// The person stopped: no automatic turn follows until they resume the goal.
+				if (signal.aborted) goals.stop(asSessionId(sessionId))
 				if (liveTurn && record.liveMode === liveTurn) record.liveMode = undefined
 				if (record.route === routedEvent) {
 					record.route = undefined
@@ -4847,9 +5044,11 @@ export function createCliAcpRuntime(
 				const staleResults = record.session.clearStaleResultsAfterIdle
 					? record.staleResults.staleResultsRequest()
 					: undefined
+				const move = worktreeMoveOf(record)
 				for await (const event of record.session.resumePaused({
 					turnId,
 					checkpointId,
+					...move.options,
 					// What a new message carries from the composer and the configuration.
 					...settings,
 					...record.turnOptions,
@@ -4914,6 +5113,7 @@ export function createCliAcpRuntime(
 					}
 				}
 				if (signal.aborted) stopReason = 'cancelled'
+				move.announce(sessionId, stopReason === 'end_turn')
 				if (stopReason === 'end_turn') news.told()
 				if (failureMessage && !signal.aborted)
 					throw Object.assign(new Error(failureMessage), failureClass)
@@ -5844,15 +6044,79 @@ export function createCliAcpRuntime(
 				return undefined
 			}
 		},
-		askSideChat: async (sessionId, question, turns, history, signal) => {
+		goalState: (sessionId, state) => {
+			const running = records.get(sessionId)?.session.outstandingWork
+			return goals.read({ sessionId: asSessionId(sessionId), conversations: state }, running)
+		},
+		changeGoal: async (sessionId, cwd, action, text, signal) => {
+			if (action === 'halt') {
+				goals.stop(asSessionId(sessionId))
+				return { goal: null }
+			}
+			const record = await ensureSession(sessionId, records.get(sessionId)?.cwd ?? cwd, signal)
+			const { conversations, goalConfig } = record
+			if (!conversations || !goalConfig)
+				return { goal: null, refused: 'Goals are not available in this conversation.' }
+			// A goal can be the first thing said in a conversation: it is written first, as the
+			// terminal writes it.
+			if (
+				(action === 'line' || action === 'replace') &&
+				!(await conversations.store.getSession(asSessionId(sessionId), conversations.tenantId))
+			)
+				await startConversation(conversations, asSessionId(sessionId))
+			return goals.change(
+				{
+					sessionId: asSessionId(sessionId),
+					conversations,
+					config: goalConfig(),
+					folder: record.folder,
+				},
+				action,
+				text,
+			)
+		},
+		suggestTitle: async (sessionId, message, signal) => {
+			const record = records.get(sessionId)
+			const sideModel = record?.session.sideModel
+			if (!record || !sideModel || (await signInBehind(record))) return undefined
+			return generateTitle({
+				sideModel,
+				sessionId: sessionId as SessionId,
+				turnId: generateTurnId(),
+				message,
+				signal,
+			})
+		},
+		askSideChat: async (sessionId, question, turns, history, signal, onActivity, folder) => {
 			let record = records.get(sessionId)
+			// A conversation reopened and only read so far is opened, as its next message would.
+			if (!record && folder) record = await ensureSession(sessionId, folder, signal)
 			// The question and what comes with it never go out on a sign-in that was replaced.
 			if (record && (await signInBehind(record))) {
 				if (record.route) throw signInRefusal()
 				record = await ensureSession(sessionId, record.cwd, signal)
 			}
-			const sideModel = record?.session.sideModel
-			if (!record || !sideModel || signal.aborted) return undefined
+			if (!record || signal.aborted) return undefined
+			const conversations = record.conversations
+			if (record.session.askBeside && conversations) {
+				const beside = await record.session.askBeside({
+					question,
+					earlier: history,
+					// A conversation nothing was sent in has no journal yet, and nothing to read back.
+					history: async () =>
+						(await conversations.store.getSession(asSessionId(sessionId), conversations.tenantId))
+							? (await loadConversationSnapshot(conversations, asSessionId(sessionId))).messages
+							: [],
+					signal,
+					...(onActivity
+						? { onActivity: (activity) => onActivity(sideActivityText(activity)) }
+						: {}),
+				})
+				if (beside !== null) return beside
+			}
+			// A session that cannot fork answers from the excerpt the app sent.
+			const sideModel = record.session.sideModel
+			if (!sideModel) return undefined
 			record.lastTurnId ??= generateTurnId()
 			return askSideQuestion({
 				sideModel,
@@ -5916,6 +6180,12 @@ export function createCliAcpRuntime(
 			if (!inbox) throw new Error('This conversation has no active live prompt.')
 			assertLiveOwner(sessionId, inbox, scope)
 			return inbox.accept(input)
+		},
+		liveInputWithdraw: async (sessionId, input, scope) => {
+			const inbox = liveInputs.get(sessionId)
+			if (!inbox) throw new Error('This conversation has no active live prompt.')
+			assertLiveOwner(sessionId, inbox, scope)
+			return inbox.withdraw(input)
 		},
 		claimOutageRetry: (sessionId, turnId) =>
 			awaitingNetwork.get(sessionId) === turnId && awaitingNetwork.delete(sessionId),
@@ -6225,7 +6495,12 @@ export function createCliAcpRuntime(
 			await heldNames.settled(sessionId)
 			try {
 				if (!record.session.compact) throw new Error('This conversation cannot be summarised.')
-				const result = await record.session.compact(history as Message[], instructions)
+				const result = await record.session.compact(
+					history as Message[],
+					instructions,
+					undefined,
+					signal,
+				)
 				if (!result) return { outcome: { outcome: 'nothing' } }
 				const tokensBefore = estimateHistoryTokens(history as Message[])
 				const tokensAfter = estimateHistoryTokens(result.messages)
@@ -7073,6 +7348,10 @@ async function mountScheduleTool(input: {
 				readonly tenantId: string
 		  }
 		| undefined
+	/** What the conversation was opened on; still named after the record took the handle over. */
+	opened: () =>
+		| { readonly slug: string; readonly projectId: string; readonly tenantId: string }
+		| undefined
 }) {
 	const [{ buildDesktopScheduleTools }, { sourceConversationBinding: bind }] = await Promise.all([
 		import('./desktop-host-schedule-tool.js'),
@@ -7100,6 +7379,14 @@ async function mountScheduleTool(input: {
 							tenantId: sessions.tenantId,
 						}
 					: null,
+				true,
+			)
+		},
+		ownConversation: () => {
+			const at = input.opened()
+			return bind(
+				at ?? null,
+				at ? { sessionId: input.sessionId, projectId: at.projectId, tenantId: at.tenantId } : null,
 				true,
 			)
 		},

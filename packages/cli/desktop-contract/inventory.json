@@ -30,6 +30,7 @@
         "namzu/tool-servers",
         "namzu/retry-live-input",
         "namzu/shell-tab",
+        "namzu/worktree-move",
         "namzu/question-aside",
         "namzu/task-suggestion",
         "namzu/app-actions",
@@ -81,6 +82,7 @@
       "namzu/pals/communication/subscriptions/disable"
     ],
     "sideChat": ["namzu/side-chat/ask", "namzu/side-chat/cancel"],
+    "goals": ["namzu/goal/get", "namzu/goal/change"],
     "computerSession": ["namzu/computer/session"],
     "deniedApps": ["namzu/computer/denied-apps"],
     "promptSuggestion": ["namzu/prompt-suggestion/ask"],
@@ -98,6 +100,7 @@
       "namzu/conversations/fork",
       "namzu/conversations/markdown"
     ],
+    "titleSuggestion": ["namzu/conversations/title/suggest"],
     "conversationMove": ["namzu/conversations/move"],
     "archivedConversations": [
       "namzu/conversations/archived",
@@ -306,6 +309,7 @@
       "namzu/conversations/search"
     ],
     "folderDates": ["namzu/folders/dates"],
+    "libraryFiles": ["namzu/folders/files"],
     "savedFolders": [
       "namzu/folders/search",
       "namzu/folders/markdown"
@@ -368,6 +372,9 @@
     "liveInput": [
       "namzu/conversations/input/status",
       "namzu/conversations/input"
+    ],
+    "liveInputWithdraw": [
+      "namzu/conversations/input/withdraw"
     ],
     "livePermissionMode": [
       "namzu/session/set-permission-mode"
@@ -605,8 +612,16 @@
         "from": "cli WORK_ENDED_NOTIFICATION"
       },
       {
+        "name": "namzu/conversations/worktree-requested",
+        "from": "cli WORKTREE_REQUESTED_NOTIFICATION"
+      },
+      {
         "name": "namzu/session/turn-notice",
         "from": "cli TURN_NOTICE_NOTIFICATION"
+      },
+      {
+        "name": "namzu/side-chat/activity",
+        "from": "cli SIDE_CHAT_ACTIVITY_NOTIFICATION"
       },
       {
         "name": "namzu/conversations/pull-request",
@@ -943,12 +958,12 @@
           "SCHEDULE_JOBS_MAX": "31dd869e65f3d8c0",
           "SCHEDULE_HISTORY_MAX": "5465099b6c20502b",
           "ScheduleStateCode": "104a87f028d00b77",
-          "ScheduleLastRunAnswer": "a83594dc4bd5cb39",
+          "ScheduleLastRunAnswer": "6e57db61342422c3",
           "ScheduleBlockedAnswer": "0ebcc8c626c4faac",
-          "ScheduleJobSummaryAnswer": "456ed24ba6ea834f",
+          "ScheduleJobSummaryAnswer": "b7d44d05346317f2",
           "ScheduleProblemAnswer": "d8ea9f18a81eeb7c",
           "ScheduleJobsAnswer": "ff121f5486a1b1f6",
-          "ScheduleJobDetailAnswer": "0e12a48e5f84ba6d",
+          "ScheduleJobDetailAnswer": "e959c1e6d632d95e",
           "ScheduleJobAnswer": "e85950029de50528",
           "ScheduleHistoryEntryAnswer": "b6cca61ab484856f",
           "ScheduleHistoryAnswer": "78476d665b5a4321",
@@ -1013,7 +1028,7 @@
           "SCHEDULE_EDIT_REVIEW_METHOD": "c952dcb6f6ba7600",
           "SCHEDULE_EDIT_SAVE_METHOD": "63b942588426e6e4",
           "SCHEDULE_EDIT_DROP_METHOD": "f212efcc13971653",
-          "ScheduleEditChanges": "76e354453976fe57",
+          "ScheduleEditChanges": "9f16436d1cd1cf04",
           "ScheduleEditReviewAnswer": "51703ba8e9ae8d0e"
         },
         "names": [
@@ -1321,6 +1336,7 @@
           "operator",
           "auto-failure-streak",
           "auto-event-rate",
+          "conversation-archived",
           "tool",
           "run"
         ]

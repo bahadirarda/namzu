@@ -79,10 +79,36 @@
 .pal-chat-message > .message-footer {
 	padding-inline: 14px;
 }
+/* The newest reply, and a message nothing answered, keep their buttons in view. The time beside
+   them still waits for the pointer or the keyboard. */
+.message-footer[data-at-rest] {
+	opacity: 1;
+	pointer-events: auto;
+}
+.normal-transcript .message-footer[data-at-rest] .message-time {
+	opacity: 0;
+	transition: opacity var(--dur-instant) var(--ease-out);
+}
+.normal-transcript .message:hover > .message-footer[data-at-rest] .message-time,
+.normal-transcript
+	.transcript-turn:hover
+	> .message.reply-footer-below
+	> .message-footer[data-at-rest]
+	.message-time {
+	opacity: 1;
+	transition: opacity var(--dur-quick) var(--ease-out) var(--message-actions-delay);
+}
+.normal-transcript .message:focus-within > .message-footer[data-at-rest] .message-time,
+.normal-transcript .message-footer[data-at-rest] .message-time[aria-pressed="true"] {
+	opacity: 1;
+}
 @media (hover: none) {
 	.message-footer {
 		opacity: 1;
 		pointer-events: auto;
+	}
+	.normal-transcript .message-footer[data-at-rest] .message-time {
+		opacity: 1;
 	}
 }
 @media (prefers-reduced-motion: reduce) {
@@ -99,7 +125,13 @@
 			[data-copy-state="pending"],
 			[data-copy-state="copied"],
 			[data-copy-state="error"]
-		) {
+		),
+	:root:not([data-motion="full"]) .normal-transcript .message-footer[data-at-rest] .message-time,
+	:root:not([data-motion="full"])
+		.normal-transcript
+		.message:hover
+		> .message-footer[data-at-rest]
+		.message-time {
 		transition: none;
 	}
 }

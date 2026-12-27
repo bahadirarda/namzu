@@ -32,6 +32,7 @@ import {
 	confirmationView,
 	describeChanges,
 } from '../changes.js'
+import { folderOwnsConversation } from '../conversation.js'
 import { isPrivacyProtectedFolder } from '../folder.js'
 import { gateRefusal } from '../gate.js'
 import type { SchedulePaths } from '../paths.js'
@@ -54,7 +55,12 @@ import { appendHistory, readHistory } from '../store/history.js'
 import { createJob, findJob, updateJob } from '../store/jobs.js'
 import { TIME_OVER_NOTE, readState, restartFailureStreak } from '../store/state.js'
 import { storedScheduleTimeZone } from '../time-zone.js'
-import type { ScheduleJob, ScheduleRunKind, SessionDelivery } from '../types.js'
+import {
+	type ScheduleJob,
+	type ScheduleRunKind,
+	type SessionDelivery,
+	continuedConversation,
+} from '../types.js'
 import { visibleScheduleMessage } from '../visible-source.js'
 import { folderMcpServers, movedWatchPin } from '../watch/connector.js'
 import { describeServer, serverSpecDigest } from '../watch/server.js'
@@ -495,6 +501,34 @@ function watchFrom(
 	}
 }
 
+/**
+ * The job's delivery as `--runs-in` leaves it: `same`, each run a turn in the conversation the task
+ * was made in; `new`, a conversation of its own each time. Only the app's edit form sends it.
+ */
+function runsIn(base: ScheduleJob, args: ParsedArgs): NonNullable<ScheduleJob['delivery']> {
+	const delivery = base.delivery as NonNullable<ScheduleJob['delivery']>
+	const given = flag(args, 'runs-in')
+	if (given === undefined) {
+		// Its conversation belongs to the folder it was made in.
+		if (continuedConversation(base) && has(args, 'folder')) {
+			if (resolve(flag(args, 'folder') as string) !== base.folder.path)
+				throw new JobRequestError(
+					'a task that goes on in its conversation stays in that folder; start each run in a new conversation to move it',
+				)
+		}
+		return delivery
+	}
+	if ((given !== 'same' && given !== 'new') || delivery.kind !== 'source-conversation')
+		throw new JobRequestError('this task has no conversation to go on in')
+	const { continues: _, ...source } = delivery
+	if (given === 'new')
+		return delivery.continues === undefined ? delivery : { ...source, continues: false }
+	const folder = has(args, 'folder') ? resolve(flag(args, 'folder') as string) : base.folder.path
+	if (!folderOwnsConversation(folder, source))
+		throw new JobRequestError('a task that goes on in its conversation stays in that folder')
+	return { ...source, continues: true }
+}
+
 function requestFrom(
 	args: ParsedArgs,
 	name: string,
@@ -705,7 +739,7 @@ function requestFrom(
 		...(session
 			? { delivery: session }
 			: base?.delivery && deliveryFlag !== 'none'
-				? { delivery: base.delivery }
+				? { delivery: runsIn(base, args) }
 				: {}),
 		...(base?.deliveryWaiverRunIds?.length || waiverRunIds.length
 			? {

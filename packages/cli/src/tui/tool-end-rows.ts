@@ -60,6 +60,7 @@ export type ToolRow = Pick<TranscriptMessage, 'role' | 'content'> &
 			| 'contentColor'
 			| 'spans'
 			| 'box'
+			| 'picture'
 			| 'meta'
 			| 'detail'
 			| 'activity'
@@ -336,7 +337,7 @@ export function toolEndRows(
 		// A look that failed stays in its counted line with the others; the line
 		// shows no error, and the detailed transcript shows the call with its error.
 		const said = event.output ?? (event.summary.length > 0 ? event.summary : undefined)
-		const state = foldOp(EMPTY_GROUP, { ...fold, hint: undefined })
+		const state = foldOp(EMPTY_GROUP, { ...fold, hint: undefined, picture: undefined })
 		return rows([
 			{
 				role: 'tool',

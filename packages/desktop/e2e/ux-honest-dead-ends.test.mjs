@@ -202,6 +202,17 @@ flow(
 				} catch {}
 			}
 		if (app.exitCode === null && app.signalCode === null) await once(app, "exit");
+		// A kill has only been asked for when it returns: the host can still be ending, or not yet reaped,
+		// when the app's own exit is seen, and a process that is still there holds its reply.
+		const there = (pid) => {
+			try {
+				process.kill(pid, 0);
+				return true;
+			} catch (error) {
+				return error.code !== "ESRCH";
+			}
+		};
+		await expect.poll(() => pids.filter(there), { timeout: T, message: "every stopped process is gone" }).toEqual([]);
 		assert.equal((await log.activeTurn())?.state, "interrupted", "nothing settled the turn, and no process holds it any more");
 		await relaunch(w);
 		await w.page.getByRole("button", { name: /hello first/ }).first().click();

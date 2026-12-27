@@ -44,6 +44,8 @@ export interface ScheduleReviewCard {
 	readonly model?: string
 	/** Where the results go: back into the conversation the job was made in, or nowhere in particular. */
 	readonly delivery: 'source-conversation' | 'none'
+	/** Each run is a new turn in that conversation. */
+	readonly continues?: true
 	/** False when the job's generic success notices are off (failures still notify). */
 	readonly notifyOnFinish: boolean
 	/** Which credential the agent phase will use, as the host found it; absent for a pure script. */
@@ -116,7 +118,13 @@ export function scheduleReviewCard(request: ScheduleReviewRequest): ScheduleRevi
 		folder: p.workspace === 'none' ? 'Private scheduler workspace (no project)' : v(p.folder),
 		kind: p.runKind ?? 'agent',
 		...(p.model ? { model: v(p.model) } : {}),
-		delivery: p.delivery?.kind === 'source-conversation' ? 'source-conversation' : 'none',
+		delivery:
+			p.delivery?.kind === 'source-conversation' && p.delivery.continues !== false
+				? 'source-conversation'
+				: 'none',
+		...(p.delivery?.kind === 'source-conversation' && p.delivery.continues
+			? { continues: true as const }
+			: {}),
 		notifyOnFinish: p.notifyOnFinish !== false,
 		...(p.runKind !== 'script' && p.credentialSource
 			? { credentialSource: v(p.credentialSource) }

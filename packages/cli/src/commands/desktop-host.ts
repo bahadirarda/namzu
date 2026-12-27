@@ -71,7 +71,11 @@ import {
 	readArchiveInactive,
 } from '../integrations/sessions/archive-inactive.js'
 import { deleteConversationForGood } from '../integrations/sessions/delete.js'
-import { titleFromMessages } from '../integrations/sessions/display-title.js'
+import {
+	ownWordsOfConversation,
+	titleFromMessages,
+} from '../integrations/sessions/display-title.js'
+import { libraryFiles } from '../integrations/sessions/library-files.js'
 import { readPersonWords } from '../integrations/sessions/person-words.js'
 import type { RecapTurn } from '../integrations/sessions/recap.js'
 import {
@@ -98,8 +102,10 @@ import {
 	forkConversationBeforeUser,
 	forkConversationInto,
 	hasReply,
+	isListedConversation,
 	linkConversationToPullRequest,
 	listArchived,
+	listConversationStamps,
 	listRecent,
 	listRecentUpTo,
 	loadConversation,
@@ -188,6 +194,7 @@ import { createPal, deletePal, getPal, listPals, palAtWorkspace, updatePal } fro
 import { canonicalProjectPath } from '../permissions/canonical-project.js'
 import { isPermissionMode } from '../permissions/mode.js'
 import { readHeldAllows } from '../permissions/session-allow.js'
+import { continuedConversationIds, pauseTasksContinuing } from '../schedule/conversation.js'
 import { schedulePaths } from '../schedule/paths.js'
 import { readRunModel } from '../schedule/store/run-model.js'
 import {
@@ -283,7 +290,6 @@ const DESKTOP_NEW_TRUST_LIST =
 	'To start a new list, open Settings, Trusted folders, and choose Start a new list; the old one stays where it is kept.'
 
 /** How many conversations the idle-archive sweep looks at; the list shown stays at 100. */
-const IDLE_SWEEP_POOL = 2000
 /** Conversations the sweep was refused, and when, so a listing does not retry them each time. */
 const refusedIdleArchives = new Map<string, number>()
 const SEARCH_QUERY_MIN = 2
@@ -1645,6 +1651,11 @@ function livePastedRanges(value: unknown, prompt: string) {
 	return ranges.length ? ranges : undefined
 }
 
+const GOAL_ACTIONS = ['line', 'replace', 'edit', 'pause', 'resume', 'clear', 'halt'] as const
+
+/** What a side chat is doing while its question is answered. The app's half is `SIDE_CHAT_ACTIVITY_NOTIFICATION`. */
+export const SIDE_CHAT_ACTIVITY_NOTIFICATION = 'namzu/side-chat/activity'
+
 export function createDesktopHostExtensions(
 	runtime: CliAcpRuntime,
 	directory: string,
@@ -1825,7 +1836,7 @@ export function createDesktopHostExtensions(
 	 */
 	const inFolders = async <T>(
 		folders: readonly string[],
-		run: (state: Awaited<ReturnType<typeof openSessions>>) => Promise<T>,
+		run: (state: Awaited<ReturnType<typeof openSessions>>, folder: string) => Promise<T>,
 	): Promise<{ read: { folder: string; value: T }[]; failed: string[] }> => {
 		const answers: ({ value: T } | undefined)[] = []
 		let next = 0
@@ -1836,7 +1847,7 @@ export function createDesktopHostExtensions(
 			try {
 				const state = await openFolder(folders[at] as string, shared?.index)
 				shared ??= state
-				answers[at] = { value: await run(state) }
+				answers[at] = { value: await run(state, folders[at] as string) }
 			} catch {
 				answers[at] = undefined
 			}
@@ -2123,8 +2134,11 @@ export function createDesktopHostExtensions(
 				!ownedPal &&
 				message.role === 'user' &&
 				message.id &&
-				message.source?.type === 'runtime-context' &&
-				(message.source.kind === 'turn-context' || message.source.kind === 'task-completion') &&
+				// A turn the app opened itself: an Overview's first, a report, or a goal's own.
+				(message.source?.type === 'goal-round' ||
+					(message.source?.type === 'runtime-context' &&
+						(message.source.kind === 'turn-context' ||
+							message.source.kind === 'task-completion'))) &&
 				startedByMessage.has(message.id)
 			)
 				return [
@@ -2314,6 +2328,7 @@ export function createDesktopHostExtensions(
 	const claimOutageRetry = runtime.claimOutageRetry?.bind(runtime)
 	const liveInputStatus = runtime.liveInputStatus?.bind(runtime)
 	const liveInput = runtime.liveInput?.bind(runtime)
+	const liveInputWithdraw = runtime.liveInputWithdraw?.bind(runtime)
 	const computerSession = runtime.computerSession?.bind(runtime)
 	const computerScreenVoice = runtime.computerScreenVoice?.bind(runtime)
 	const computerLiveSelect = runtime.computerLiveSelect?.bind(runtime)
@@ -2553,6 +2568,14 @@ export function createDesktopHostExtensions(
 						throw error
 					const current = await readConversationFacts(state, id)
 					if (!current?.archived || current.activeTurn) throw error
+				}
+				// A task that went on here has nowhere to go on: it is switched off until turned on.
+				try {
+					pauseTasksContinuing(schedulePaths(home), id, new Date())
+				} catch (error) {
+					cliLogger().warn('A scheduled task of an archived conversation was not paused', {
+						'exception.message': error instanceof Error ? error.message : String(error),
+					})
 				}
 				return { sessionId: id, archived: true as const }
 			}
@@ -2866,6 +2889,20 @@ export function createDesktopHostExtensions(
 						}
 						return withReadScope(async (state) =>
 							liveInput(await liveOwner(params, state), input, state),
+						)
+					},
+				}
+			: {}),
+		...(liveInputWithdraw && publishedSessionCwd
+			? {
+					'namzu/conversations/input/withdraw': async (params: Record<string, unknown>) => {
+						if (
+							Object.keys(params).some((key) => !['sessionId', 'scopeId', 'inputId'].includes(key))
+						)
+							throw new Error('Withdrawing accepts only sessionId, scopeId and inputId.')
+						const input = { scopeId: text(params, 'scopeId'), inputId: text(params, 'inputId') }
+						return withReadScope(async (state) =>
+							liveInputWithdraw(await liveOwner(params, state), input, state),
 						)
 					},
 				}
@@ -3302,17 +3339,23 @@ export function createDesktopHostExtensions(
 					asked && Number.isSafeInteger(params.limit)
 						? Math.min(Math.max(params.limit as number, 100), LISTING_DEPTH_MAX)
 						: 100
-				// The sweep looks past the 100 shown rows: the longest idle are the oldest.
-				const pool = asked
-					? await listRecentUpTo(state, wanted + 1)
-					: await listRecent(state, afterMs === undefined ? 100 : IDLE_SWEEP_POOL)
+				const pool = asked ? await listRecentUpTo(state, wanted + 1) : await listRecent(state, 100)
 				const archived = await archiveIdleConversations({
-					candidates: asked ? pool.slice(0, 100) : pool,
+					// Every conversation, not only the rows shown: the longest idle are the oldest.
+					candidates: afterMs === undefined ? [] : await listConversationStamps(state, false),
 					afterMs,
 					now: Date.now(),
-					archive: archiveConversationById,
+					// One no list shows is left alone, or it would turn up among the archived ones.
+					archive: async (id) =>
+						(await isListedConversation(state, asSessionId(id)))
+							? archiveConversationById(id)
+							: undefined,
 					refused: refusedIdleArchives,
-					protect: new Set(Array.isArray(params?.protect) ? params.protect : []),
+					protect: new Set([
+						...(Array.isArray(params?.protect) ? params.protect : []),
+						// A task still goes on in these, however long between its runs.
+						...continuedConversationIds(schedulePaths(namzuHomePath())),
+					]),
 				})
 				let kept = archived.length === 0 ? pool : pool.filter((row) => !archived.includes(row.id))
 				// Rows the sweep took are made up from the older ones, or "no more" would be wrong.
@@ -3397,6 +3440,26 @@ export function createDesktopHostExtensions(
 					.map((row) => ({ id: row.id, updatedAt: row.updatedAt })),
 			)
 			return { folders: read.map(({ folder, value }) => ({ folder, rows: value })) }
+		},
+		/** The files the saved chats of these folders produced, from the receipts their logs keep. */
+		'namzu/folders/files': async (params: Record<string, unknown> = {}) => {
+			const folders = params?.folders
+			if (
+				Object.keys(params ?? {}).some((key) => key !== 'folders') ||
+				!Array.isArray(folders) ||
+				folders.length > 16_384 ||
+				folders.some((folder) => typeof folder !== 'string' || !folder || folder.length > 8_192)
+			)
+				throw new Error('Name the folders to read.')
+			const { read, failed } = await inFolders(folders as string[], (state, folder) =>
+				libraryFiles(state, canonicalProjectPath(folder)),
+			)
+			return {
+				folders: read.flatMap(({ folder, value }) =>
+					value.length ? [{ folder, files: value }] : [],
+				),
+				failed,
+			}
 		},
 		'namzu/folders/markdown': async (params: Record<string, unknown>) => {
 			if (
@@ -3982,6 +4045,29 @@ export function createDesktopHostExtensions(
 				return { title: facts ? displayTitleOf(facts) : title.trim() }
 			})
 		},
+		...(runtime.goalState && runtime.changeGoal
+			? {
+					'namzu/goal/get': async (params: Record<string, unknown>) =>
+						withState(async (state) => {
+							const id = await ownedSessionIn(params, state)
+							return (await runtime.goalState?.(id, state)) ?? { goal: null }
+						}),
+					'namzu/goal/change': async (params: Record<string, unknown>) => {
+						const action = GOAL_ACTIONS.find((known) => known === params.action)
+						if (!action) throw new Error('Invalid goal request.')
+						const words =
+							action === 'line' || action === 'replace' || action === 'edit'
+								? text(params, 'text', 8_000)
+								: ''
+						const id = await withReadScope((state) => ownedSessionIn(params, state))
+						return (
+							(await runtime.changeGoal?.(id, cwd, action, words, AbortSignal.timeout(60_000))) ?? {
+								goal: null,
+							}
+						)
+					},
+				}
+			: {}),
 		...(runtime.askSideChat
 			? {
 					'namzu/side-chat/ask': async (params: Record<string, unknown>) => {
@@ -3997,8 +4083,22 @@ export function createDesktopHostExtensions(
 						try {
 							await withReadScope((state) => liveOwner(params, state))
 							return (
-								(await runtime.askSideChat?.(id, question, turns, history, controller.signal)) ??
-								null
+								(await runtime.askSideChat?.(
+									id,
+									question,
+									turns,
+									history,
+									controller.signal,
+									notify
+										? (activity) =>
+												notify(SIDE_CHAT_ACTIVITY_NOTIFICATION, {
+													sessionId: id,
+													requestId,
+													text: activity,
+												})
+										: undefined,
+									publishedSessionCwd?.(id) ?? cwd,
+								)) ?? null
 							)
 						} finally {
 							sideChats.delete(key)
@@ -4035,6 +4135,26 @@ export function createDesktopHostExtensions(
 					},
 				}
 			: {}),
+		/** A name offered while the rename field stands empty; it is saved only if the person saves it. */
+		'namzu/conversations/title/suggest': async (params: Record<string, unknown>) => {
+			if (
+				!params ||
+				typeof params !== 'object' ||
+				Array.isArray(params) ||
+				Object.keys(params).some((key) => key !== 'sessionId')
+			)
+				throw new Error('Invalid title suggestion request.')
+			const id = session(params)
+			if (pal() || !isTrusted(cwd) || !runtime.suggestTitle) return { title: null }
+			const words = await withState(async (state) => {
+				const owned = asSessionId(await ownedSessionIn(params, state))
+				return ownWordsOfConversation(await loadConversation(state, owned))
+			})
+			const title = words
+				? await runtime.suggestTitle(id, words, AbortSignal.timeout(25_000))
+				: undefined
+			return { title: title ?? null }
+		},
 		'namzu/conversations/fork': async (params: Record<string, unknown>) => {
 			if (
 				!params ||
@@ -5033,6 +5153,7 @@ export function createDesktopHostExtensions(
 										status: child.status,
 										running: child.completedAt === undefined,
 										activity: child.latestActivity?.slice(0, 240),
+										...(child.latestTool ? { latestTool: child.latestTool.slice(0, 120) } : {}),
 										...(child.description ? { title: child.description.slice(0, 200) } : {}),
 										...(child.model ? { model: child.model } : {}),
 										...(child.tokens !== undefined ? { tokens: child.tokens } : {}),

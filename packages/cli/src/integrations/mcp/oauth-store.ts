@@ -15,9 +15,11 @@ import {
 	readFileSync,
 	readdirSync,
 	rmSync,
+	statSync,
 	writeSync,
 } from 'node:fs'
 import type { Stats } from 'node:fs'
+import { hostname } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 
 import type {
@@ -30,6 +32,7 @@ import type {
 } from '@modelcontextprotocol/client'
 
 import { renameResilientSync } from '@namzu/sdk'
+import { lockIsStale } from '../../permissions/local-settings.js'
 import { STORAGE_OFF_NOTE, credentialBackendId } from '../credentials/mode.js'
 import { restrictToOwner } from '../providers/credential-store.js'
 import { namzuHomePath } from '../state/home.js'
@@ -320,10 +323,15 @@ function withRecordLock<T>(
 	const file = mcpOAuthPath(exact, home)
 	ensurePrivateDirectory(file, home)
 	const lock = `${file}.lock`
-	const token = randomBytes(32).toString('hex')
+	// Names its owner, so a lock left by a process that is gone can be told from a held one.
+	const token = JSON.stringify({
+		pid: process.pid,
+		host: hostname(),
+		token: randomBytes(32).toString('hex'),
+	})
 	let descriptor: number | undefined
 	try {
-		descriptor = openSync(lock, 'wx', FILE_MODE)
+		descriptor = createLock(lock)
 		restrictToOwner(lock)
 		const bytes = Buffer.from(token, 'utf8')
 		for (let offset = 0; offset < bytes.length; ) {
@@ -359,6 +367,22 @@ function withRecordLock<T>(
 		} catch {
 			// A missing or replaced lock does not undo the credential write.
 		}
+	}
+}
+
+/** Makes the lock file, taking over one that was left behind. A held one is not touched. */
+function createLock(lock: string): number {
+	try {
+		return openSync(lock, 'wx', FILE_MODE)
+	} catch (error) {
+		const left = lockIsStale(lock)
+		if (!left.gone) {
+			if (!left.stale) throw error
+			// Removed only while it is still the file that was judged, never a fresh one.
+			if (left.mtimeMs === undefined || statSync(lock).mtimeMs === left.mtimeMs)
+				rmSync(lock, { force: true })
+		}
+		return openSync(lock, 'wx', FILE_MODE)
 	}
 }
 

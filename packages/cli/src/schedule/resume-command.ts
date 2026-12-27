@@ -17,7 +17,7 @@ import { schedulePaths } from './paths.js'
 import { foldHistory, readHistory } from './store/history.js'
 import { listJobs } from './store/jobs.js'
 import { readState } from './store/state.js'
-import type { ScheduleJob } from './types.js'
+import { type ScheduleJob, continuedConversation } from './types.js'
 
 /** A word as a POSIX shell reads it back: bare when safe, else single-quoted. */
 export function shellQuote(value: string): string {
@@ -68,12 +68,17 @@ export function scheduledSessionElsewhere(
 		const here = canonical(cwd)
 		for (const job of listJobs(paths).jobs) {
 			if (job.folder.canonical === here) continue
+			// The conversation a task goes on in is the person's, not the job's.
+			if (continuedConversation(job)?.sessionId === sessionId) continue
 			const state = readState(paths, job.id)
 			const owns =
-				state.activeRun?.sessionId === sessionId ||
-				state.lastRun?.sessionId === sessionId ||
+				(state.activeRun?.sessionId === sessionId &&
+					continuedConversation(state.activeRun)?.sessionId !== sessionId) ||
+				(state.lastRun?.sessionId === sessionId && !state.lastRun.inConversation) ||
 				foldHistory(readHistory(paths, job.id)).some(
-					(record) => record.kind === 'run' && record.sessionId === sessionId,
+					// A run that was a turn in a person's conversation does not make it the job's.
+					(record) =>
+						record.kind === 'run' && record.sessionId === sessionId && !record.inConversation,
 				)
 			if (owns) return { job, command: resumeCommand(job, sessionId) }
 		}

@@ -8,6 +8,7 @@ import {
 import { useHighlightedCode } from './chat-code.js'
 import { CopyButton } from './copy-button.js'
 import { SavedToolOutputPane } from './saved-tool-output.js'
+import { useScrollEdges } from './scroll-edges.js'
 import {
 	type ShellCellData,
 	type ShellOutputWindow,
@@ -65,6 +66,7 @@ export function ShellCell({
 	turnId,
 	callId,
 	structured = false,
+	running = false,
 }: {
 	cell: ShellCellData
 	output?: ShellOutputWindow
@@ -73,6 +75,8 @@ export function ShellCell({
 	callId?: string
 	/** A step opened as input and output: the command box, the exit code line, then everything it printed. */
 	structured?: boolean
+	/** The command has not ended: the box says so above what it has printed. */
+	running?: boolean
 }) {
 	// The person's own Show more or Show less; untouched, the most detailed view level shows it all.
 	const [chosen, setExpanded] = useState<boolean>()
@@ -80,7 +84,11 @@ export function ShellCell({
 	const expanded = chosen ?? (initiallyExpanded || everything)
 	const [saved, setSaved] = useState(false)
 	const read = useContext(ActivityActionsContext)?.readSavedOutput
-	const scroll = useOutputFollow(output?.sequence, output !== undefined)
+	// A failed command opens at its end, where the reason is; a live one follows what it prints.
+	const scroll = useOutputFollow(
+		output?.sequence,
+		output !== undefined || (structured && cell.failed),
+	)
 
 	const id = useId()
 	const openBackground = useContext(BackgroundWorkContext)
@@ -102,8 +110,9 @@ export function ShellCell({
 	const canFold = !output && !structured && shellCellRows(cell, false, job).hidden > 0
 	// With a code of its own the output stays one colour: the code says it failed, a traceback is just text.
 	const exitLine = structured && cell.exitCode !== undefined
+	// A command still running has not ended with no output.
 	const note =
-		(exitLine && rows.note === cell.status) || (elsewhere && rows.note === '(No output)')
+		running || (exitLine && rows.note === cell.status) || (elsewhere && rows.note === '(No output)')
 			? undefined
 			: rows.note
 	const clipped = shellOutputClipped(cell)
@@ -132,6 +141,7 @@ export function ShellCell({
 		</>
 	)
 	const canRead = readable
+	const edges = useScrollEdges(scroll.ref, visible)
 	return (
 		<div
 			className="shell-cell"
@@ -162,6 +172,8 @@ export function ShellCell({
 						className="shell-cell-output"
 						id={id}
 						{...scroll}
+						data-more-above={edges.above || undefined}
+						data-more-below={edges.below || undefined}
 						aria-label="Command output"
 						// biome-ignore lint/a11y/noNoninteractiveTabindex: the output can be scrolled by keyboard
 						tabIndex={0}

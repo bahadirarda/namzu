@@ -1,0 +1,132 @@
+/* An opened read or edit: the path over its rows, in the box the permission card draws a change in. */
+.step-box {
+	margin: 4px 0 8px var(--tool-indent, 20px);
+	overflow: hidden;
+	border: 1px solid var(--border);
+	border-radius: var(--ask-preview-radius);
+	background: var(--code-background);
+	color: var(--code-foreground);
+	font-family: var(--font-mono);
+	font-size: var(--font-size-code);
+	line-height: var(--leading-code);
+	/* Room for a line number of four digits. */
+	--ask-line-end: 36px;
+	--ask-code-start: 58px;
+}
+.normal-transcript .activity-block .step-box {
+	margin-inline: var(--turn-block-inset);
+}
+.step-box-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	min-height: 28px;
+	padding: 2px 4px 2px 12px;
+	border-bottom: 1px solid var(--border);
+}
+.step-box-path {
+	min-width: 0;
+	overflow: hidden;
+	padding: 0;
+	border: 0;
+	background: none;
+	color: var(--muted-foreground);
+	font: inherit;
+	text-align: left;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+button.step-box-path {
+	cursor: pointer;
+}
+button.step-box-path:hover {
+	color: var(--foreground);
+	text-decoration: underline;
+	text-underline-offset: 3px;
+}
+button.step-box-path:focus-visible {
+	background-color: var(--focus-tint);
+}
+.step-scroll {
+	max-height: 400px;
+	overflow-y: auto;
+}
+.step-scroll:focus-visible {
+	background-color: var(--focus-tint);
+}
+.step-hunk + .step-hunk {
+	border-top: 1px solid var(--border);
+}
+.step-box-note {
+	margin: 0;
+	padding: 4px 12px;
+	color: var(--muted-foreground);
+	font-family: var(--font-sans);
+	font-size: var(--text-caption);
+	line-height: var(--leading-caption);
+}
+.step-cell-source {
+	margin: 0;
+	padding: 8px 12px;
+	font: inherit;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.step-cell[data-change="deleted"] .step-cell-source {
+	background: color-mix(in srgb, var(--diff-deletion) var(--ask-tint), var(--background));
+}
+
+/* A row that opens and whose file name is a way of its own: one button covers the line, under the
+   words, and the name stands above it. */
+.tool-code-line {
+	position: relative;
+}
+.tool-code-line > .tool-trigger.tool-code-cover {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	min-height: 0;
+	padding: 0;
+}
+.tool-code-line > .tool-code-words {
+	position: relative;
+	pointer-events: none;
+}
+.tool-code-line > .tool-code-words:hover {
+	background: none;
+}
+.tool-code-cover[data-panel-open] + .tool-code-words > .disclosure-chevron {
+	transform: rotate(90deg);
+}
+.tool-file-open {
+	padding: 0;
+	border: 0;
+	background: none;
+	color: inherit;
+	font: inherit;
+	text-decoration: inherit;
+	cursor: pointer;
+	pointer-events: auto;
+}
+.tool-file-open:focus-visible {
+	background-color: var(--focus-tint);
+}
+.normal-transcript .tool-code-line .tool-file:hover {
+	color: var(--foreground);
+}
+/* A note's words, in the same box a step's content opens in, read as prose. */
+.step-box.tool-note {
+	background: var(--background);
+	color: var(--foreground);
+	font-family: var(--font-sans);
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+}
+.tool-note .step-scroll {
+	padding: 8px 12px;
+}
+.tool-note .step-box-note {
+	padding-inline: 0;
+}

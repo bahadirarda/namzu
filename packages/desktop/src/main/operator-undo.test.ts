@@ -137,7 +137,9 @@ it('holds the prompt queue while an undo is in flight and releases it afterwards
 	const setup = harness()
 	const { session } = await settledSession(setup)
 	const undoing = setup.owner.undoTurn(session.id, 'turn-1', 'plan-1')
-	await vi.waitFor(() => expect(() => setup.owner.send(session.id, 'Another')).toThrow('admission'))
+	await vi.waitFor(() =>
+		expect(() => setup.owner.send(session.id, 'Another')).toThrow('still busy'),
+	)
 	await expect(setup.owner.undoTurn(session.id, 'turn-1', 'plan-1')).rejects.toThrow('active work')
 	gate.resolve({ turnId: 'turn-1', status: 'undone', files: {} })
 	await undoing

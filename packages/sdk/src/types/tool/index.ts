@@ -1792,6 +1792,7 @@ export type {
 	ToolDiffHunk,
 	ToolFacts,
 	ToolFailureReason,
+	ToolNotebookCell,
 	ToolPresentation,
 	ToolResultView,
 	ToolTextWindow,

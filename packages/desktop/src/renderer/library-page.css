@@ -1,0 +1,125 @@
+/* The Library page: the Projects page's column, with the files as a table. */
+.made-files-page {
+	flex: 1;
+	min-width: 0;
+	min-height: 0;
+	overflow-y: auto;
+	scrollbar-gutter: stable;
+	outline: none;
+	background: var(--background);
+	color: var(--foreground);
+	container: made-files / inline-size;
+}
+.made-files-content {
+	width: 100%;
+	max-width: 960px;
+	margin: 0 auto;
+	padding: var(--page-title-space) 32px 64px;
+	box-sizing: border-box;
+}
+.made-files-title {
+	margin: 0 0 24px;
+	font-family: var(--font-document);
+	font-size: var(--text-display);
+	line-height: var(--leading-display);
+	font-weight: 400;
+	letter-spacing: -0.01em;
+}
+.made-files-search {
+	margin-bottom: 20px;
+}
+.made-files-note {
+	display: block;
+	margin: 0 0 12px;
+	color: var(--muted-foreground);
+	font-size: var(--text-small);
+}
+.made-files-table {
+	width: 100%;
+	border-collapse: collapse;
+	table-layout: fixed;
+	font-size: var(--text-small);
+}
+.made-files-table th {
+	padding: 0 12px 8px 0;
+	border-bottom: 1px solid var(--border);
+	color: var(--muted-foreground);
+	font-weight: 500;
+	text-align: left;
+}
+.made-files-table th:first-child {
+	width: 55%;
+}
+.made-files-table td {
+	padding: 8px 12px 8px 0;
+	border-bottom: 1px solid var(--border);
+	color: var(--muted-foreground);
+	vertical-align: top;
+}
+.made-files-table tr > .made-files-size {
+	text-align: right;
+}
+.made-files-name {
+	min-width: 0;
+}
+.made-files-open,
+.made-files-conversation {
+	max-width: 100%;
+	overflow: hidden;
+	padding: 0;
+	border: 0;
+	border-radius: var(--radius-control);
+	background: transparent;
+	font: inherit;
+	text-align: left;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.made-files-open {
+	display: block;
+	color: var(--foreground);
+	font-size: var(--text-interface);
+}
+.made-files-open:hover:not(:disabled),
+.made-files-conversation:hover {
+	text-decoration: underline;
+}
+.made-files-open:disabled {
+	color: var(--muted-foreground);
+	cursor: default;
+}
+.made-files-open:focus-visible,
+.made-files-conversation:focus-visible {
+	background-color: var(--focus-tint);
+}
+.made-files-from {
+	display: flex;
+	gap: 8px;
+	min-width: 0;
+}
+.made-files-from > span {
+	flex: none;
+	max-width: 40%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.made-files-conversation {
+	min-width: 0;
+	color: var(--muted-foreground);
+}
+.made-files-missing {
+	display: block;
+}
+@container made-files (max-width: 560px) {
+	.made-files-content {
+		padding-inline: 16px;
+	}
+	.made-files-table th:first-child {
+		width: 68%;
+	}
+	.made-files-table .made-files-size,
+	.made-files-table .made-files-kind {
+		display: none;
+	}
+}

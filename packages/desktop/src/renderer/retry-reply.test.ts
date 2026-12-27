@@ -43,3 +43,18 @@ it('offers the last question after a failed turn, and only then', () => {
 	expect(retryableAsk(thread([user('hello')]))).toBeUndefined()
 	expect(retryableAsk({ ...failed, running: true })).toBeUndefined()
 })
+
+it('offers no retry on a reply the app started itself, whose message is an earlier one’s', () => {
+	const messages = [user('one'), reply('A'), reply('Goal step done')]
+	const timeline = messages.map((_, index) => ({
+		kind: 'message' as const,
+		index,
+		turn: index < 2 ? 1 : 2,
+	}))
+	const turns = { 2: { wake: true as const } } as unknown as ThreadState['turns']
+	expect(retryableReply(thread(messages, { timeline, turns }))).toBeUndefined()
+	expect(retryableReply(thread(messages, { timeline }))?.prompt).toBe('one')
+	const failed = { error: 'The model could not be reached.', turn: 2 }
+	expect(retryableAsk(thread(messages, { ...failed, turns }))).toBeUndefined()
+	expect(retryableAsk(thread(messages, failed))).toBe('one')
+})

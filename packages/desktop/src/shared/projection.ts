@@ -45,6 +45,8 @@ export interface ShortenedEntry {
 	turn: number
 	tokensBefore: number
 	tokensAfter: number
+	/** The pass failed and the conversation is as it was; it has no figures. Not kept on reopening. */
+	failed?: true
 }
 export interface ReasoningSegment {
 	text: string
@@ -119,6 +121,10 @@ export type ProjectedToolCall = Extract<AcpSessionUpdate, { kind: 'tool_call' }>
 	readonly detailUnavailable?: true
 	/** The person had asked to stop when this call ended badly: it was stopped while running and may have finished. */
 	readonly stoppedWhileRunning?: true
+	/** What a stopped call had printed last; the answer that ended it carries none of it. */
+	readonly stoppedOutput?: NonNullable<
+		Extract<AcpSessionUpdate, { kind: 'tool_call' }>['progress']
+	>['output']
 	/** A saved command's output was never kept, which is not the same as having printed nothing. */
 	readonly outputNotKept?: true
 	readonly startedTime?: TranscriptTime
@@ -158,6 +164,8 @@ export interface ThreadState {
 		id: string
 		prompt: string
 		status: 'pending' | 'delivered' | 'unknown'
+		/** Delivered only as far as a later reply shows: the engine can still say otherwise. */
+		assumed?: true
 		/** Keep a delayed delivery confirmation at its original submission position. */
 		timelineIndex: number
 		time?: TranscriptTime
@@ -534,7 +542,9 @@ function removeTurns(thread: ThreadState, from: number, to: number): ThreadState
 	const inside = (turn: number) => turn >= from && turn < to
 	const renumbered = (turn: number) => (turn >= to ? turn - (to - from) : turn)
 	// A shortening happened whatever became of the message: its line stays with the turn before.
-	const stays = (entry: TimelineEntry) => !inside(entry.turn) || entry.kind === 'shortened'
+	// A shortening happened whatever becomes of the turn; a failed one changed nothing and goes.
+	const stays = (entry: TimelineEntry) =>
+		!inside(entry.turn) || (entry.kind === 'shortened' && !entry.failed)
 	const dropped = thread.timeline.filter((entry) => !stays(entry))
 	const droppedMessages = new Set(
 		dropped.flatMap((entry) => (entry.kind === 'message' ? [entry.index] : [])),
@@ -603,6 +613,8 @@ export function replyUnbegun(thread: ThreadState): boolean {
 	let asked = 0
 	for (const entry of thread.timeline) {
 		if (entry.turn !== thread.turn || entry.kind === 'reasoning') continue
+		// A summary that failed says nothing of the reply.
+		if (entry.kind === 'shortened' && entry.failed) continue
 		if (entry.kind !== 'message') return false
 		const message = thread.messages[entry.index]
 		if (message?.role === 'user') asked += 1
@@ -652,7 +664,13 @@ export function replaceExchange(
  * Puts a steer's own bubble into the transcript at `insertion` and marks it delivered.
  * Shared by the engine's delivery receipt and by the proof that a later reply gives.
  */
-function placeDeliveredInput(thread: ThreadState, inputId: string, insertion: number): ThreadState {
+function placeDeliveredInput(
+	thread: ThreadState,
+	inputId: string,
+	insertion: number,
+	/** A later reply is the only sign so far; the engine has not said it was read. */
+	assumed = false,
+): ThreadState {
 	const input = thread.liveInputs.find((item) => item.id === inputId)
 	if (!input) return thread
 	const at = Math.min(insertion, thread.timeline.length)
@@ -674,7 +692,12 @@ function placeDeliveredInput(thread: ThreadState, inputId: string, insertion: nu
 		],
 		liveInputs: thread.liveInputs.map((item) =>
 			item.id === inputId
-				? { ...item, status: 'delivered' as const, timelineIndex: at }
+				? {
+						...item,
+						status: 'delivered' as const,
+						timelineIndex: at,
+						...(assumed ? { assumed: true as const } : {}),
+					}
 				: item.id !== inputId && item.timelineIndex >= at
 					? { ...item, timelineIndex: item.timelineIndex + 1 }
 					: item,
@@ -703,7 +726,7 @@ function appendMessage(base: ThreadState, turn: number, message: ChatMessage): T
 		// Only an input the engine acknowledged ('pending'). 'unknown' may be a send that failed;
 		// it must never turn into a delivered message on the strength of a later reply.
 		for (const item of base.liveInputs.filter((input) => input.status === 'pending')) {
-			thread = placeDeliveredInput(thread, item.id, thread.timeline.length)
+			thread = placeDeliveredInput(thread, item.id, thread.timeline.length, true)
 		}
 	}
 	return {
@@ -1111,6 +1134,30 @@ function applyUsage(
 					tokensAfter: event.tokensAfter,
 				} satisfies ShortenedEntry)
 			: undefined
+	// A pass that failed leaves its line too, once a turn: an engine may try again at every step.
+	if (
+		event.compaction === 'failed' &&
+		thread.compaction?.state === 'running' &&
+		!thread.timeline.some(
+			(entry) => entry.kind === 'shortened' && entry.failed && entry.turn === thread.turn,
+		)
+	)
+		return {
+			...thread,
+			...(usage ? { usage } : {}),
+			compaction: undefined,
+			timeline: [
+				...thread.timeline,
+				{
+					kind: 'shortened',
+					id: `${thread.turn}:${thread.timeline.length}`,
+					turn: thread.turn,
+					tokensBefore: 0,
+					tokensAfter: 0,
+					failed: true,
+				},
+			],
+		}
 	if (shortened)
 		return {
 			...thread,
@@ -1226,12 +1273,31 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 		}
 	}
 	if (event.kind === 'live-input') {
-		if (event.status === 'queued')
-			return {
+		if (event.status === 'queued') {
+			const left = {
 				...thread,
 				liveInputs: thread.liveInputs.filter((item) => item.id !== event.inputId),
 			}
+			// A bubble placed only on the strength of a later reply goes back with its message.
+			const assumed = thread.liveInputs.some((item) => item.id === event.inputId && item.assumed)
+			if (!event.withdrawn && !assumed) return left
+			return removeMessages(
+				left,
+				left.messages.flatMap((message, index) =>
+					message.messageId === `live:${event.inputId}` ? [index] : [],
+				),
+			)
+		}
 		const prior = thread.liveInputs.find((item) => item.id === event.inputId)
+		if (event.status === 'delivered' && prior?.assumed)
+			return {
+				...thread,
+				liveInputs: thread.liveInputs.map((item) => {
+					if (item.id !== event.inputId) return item
+					const { assumed: _, ...confirmed } = item
+					return confirmed
+				}),
+			}
 		if (
 			prior?.status === 'delivered' ||
 			(prior?.status === event.status && prior.prompt === event.prompt)
@@ -1394,10 +1460,10 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 					? { ...thread.turns, [thread.turn]: { ...thread.turns[thread.turn], error: event.error } }
 					: thread.turns,
 			retryLastTurnUnavailable: event.retryLastTurnUnavailable,
-			// A settled turn has nothing left to confirm; pending/unknown stay visible.
+			// A settled turn has nothing left to confirm; pending/unknown and assumed ones stay.
 			liveInputs: event.running
 				? thread.liveInputs
-				: thread.liveInputs.filter((item) => item.status !== 'delivered'),
+				: thread.liveInputs.filter((item) => item.status !== 'delivered' || item.assumed),
 			liveInputSupported: event.liveInputSupported === true,
 			replyModel: event.replyModel,
 			commandsMovable: event.commandsMovable,
@@ -1695,8 +1761,11 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 			!liveTool.progress
 				? true
 				: undefined)
+		const stoppedOutput =
+			prior?.stoppedOutput ?? (stoppedWhileRunning ? prior?.progress?.output : undefined)
 		const tool: ProjectedToolCall = {
 			...withEditDiff(liveTool, callView),
+			...(stoppedOutput ? { stoppedOutput } : {}),
 			...(liveTool.skipped ? { historicalStatus: 'skipped' as const } : {}),
 			...(stoppedWhileRunning ? { stoppedWhileRunning } : {}),
 			...(prior?.childSessionId && !liveTool.childSessionId

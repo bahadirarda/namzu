@@ -24,7 +24,13 @@ const browser = vi.hoisted(() => ({
 	built: [] as Record<string, unknown>[],
 	disposed: [] as string[],
 	observed: [] as unknown[],
+	/** The turns whose end the host was told of. */
+	ended: [] as string[],
 }))
+
+/** What the stand-in kernel says of the turn it was asked to run, and the turns it was asked. */
+let queryEnding: ((turnId: string) => Record<string, unknown> | undefined) | undefined
+const queried: string[] = []
 
 vi.mock('@namzu/browser', () => ({
 	// The session asks the package for a pane provider only where a pane channel is offered.
@@ -62,6 +68,9 @@ vi.mock('@namzu/browser', () => ({
 		session() {
 			return { profile: this.profile }
 		}
+		async endTurn(turnId: string) {
+			browser.ended.push(turnId)
+		}
 		async dispose() {
 			browser.disposed.push(this.profile)
 		}
@@ -77,7 +86,11 @@ vi.mock('@namzu/sdk', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('@namzu/sdk')>()
 	return {
 		...actual,
-		query: (params: { toolsets: readonly Toolset[]; systemPrompt?: string }) => {
+		query: (params: {
+			toolsets: readonly Toolset[]
+			systemPrompt?: string
+			turnId?: string
+		}) => {
 			const manager = new ToolManager({ toolsets: params.toolsets, messages: () => [] })
 			querySystemPrompt = params.systemPrompt ?? ''
 			queryHints = Object.fromEntries(
@@ -90,7 +103,12 @@ vi.mock('@namzu/sdk', async (importOriginal) => {
 				.map((name) => manager.get(name))
 				.filter((tool): tool is NonNullable<typeof tool> => tool?.enforceModelInput === true)
 				.map((tool) => tool.name)
-			return (async function* () {})()
+			const turnId = String(params.turnId)
+			queried.push(turnId)
+			const ending = queryEnding?.(turnId)
+			return (async function* () {
+				if (ending) yield ending
+			})()
 		},
 	}
 })
@@ -131,6 +149,9 @@ beforeEach(() => {
 	browser.built.length = 0
 	browser.disposed.length = 0
 	browser.observed.length = 0
+	browser.ended.length = 0
+	queried.length = 0
+	queryEnding = undefined
 })
 
 afterEach(async () => {
@@ -287,9 +308,105 @@ describe('the first request of a browser run', () => {
 	})
 })
 
+describe('the browser tabs a reply opened and only read', () => {
+	const completed = (stopReason: string) => (turnId: string) => ({
+		type: 'turn_completed',
+		turnId,
+		result: '',
+		stopReason,
+	})
+	const paused = (extra: Record<string, unknown>) => (turnId: string) => ({
+		type: 'turn_paused',
+		turnId,
+		checkpointId: 'c1',
+		reason: 'waiting',
+		...extra,
+	})
+
+	async function reply(ending: typeof queryEnding, signal?: AbortSignal) {
+		const { createAgentSession } = await import('../agent.js')
+		const session = await createAgentSession(prefs, detected, {
+			cwd: workDir,
+			browser: { sites: { '*': 'ask' } as const },
+		})
+		open.push(session)
+		queryEnding = ending
+		for await (const _ of session.send(
+			[{ role: 'user', content: 'read it' } as never],
+			signal ? { signal } : undefined,
+		)) {
+			// drain
+		}
+	}
+
+	it.each([
+		['finished', completed('end_turn')],
+		['stopped by a limit', completed('max_tokens')],
+		['failed', (turnId: string) => ({ type: 'turn_failed', turnId, error: 'no' })],
+		[
+			'paused by a failure',
+			paused({ failure: { code: 'provider_error', message: 'no', retryable: true } }),
+		],
+	])('are given up when the reply %s', async (_how, ending) => {
+		await reply(ending)
+		expect(browser.ended).toEqual(queried)
+		expect(queried).toHaveLength(1)
+	})
+
+	it('are given up when the person stops the reply', async () => {
+		const stop = new AbortController()
+		await reply((turnId) => {
+			stop.abort()
+			return completed('cancelled')(turnId)
+		}, stop.signal)
+		expect(browser.ended).toEqual(queried)
+		expect(queried).toHaveLength(1)
+	})
+
+	it('are given up when the person stops a reply that then says nothing more', async () => {
+		const stop = new AbortController()
+		await reply(() => {
+			stop.abort()
+			return undefined
+		}, stop.signal).catch(() => undefined)
+		expect(browser.ended).toEqual(queried)
+		expect(queried).toHaveLength(1)
+	})
+
+	it('are given up when an error is thrown into the reply while it waits', async () => {
+		const { createAgentSession } = await import('../agent.js')
+		const session = await createAgentSession(prefs, detected, {
+			cwd: workDir,
+			browser: { sites: { '*': 'ask' } as const },
+		})
+		open.push(session)
+		// A pause with no failure leaves the turn open; what is thrown in here ends it.
+		queryEnding = paused({})
+		const events = session
+			.send([{ role: 'user', content: 'read it' } as never])
+			[Symbol.asyncIterator]()
+		for (let next = await events.next(); !next.done; next = await events.next()) {
+			if (next.value.kind === 'paused') break
+		}
+		expect(browser.ended).toEqual([])
+
+		await expect(events.throw?.(new Error('the screen broke'))).rejects.toThrow('the screen broke')
+
+		expect(browser.ended).toEqual(queried)
+		expect(queried).toHaveLength(1)
+	})
+
+	it('are kept by a turn that waits for an answer', async () => {
+		await reply(paused({}))
+		expect(queried).toHaveLength(1)
+		expect(browser.ended).toEqual([])
+	})
+})
+
 describe('where a page the person asks for is sent', () => {
 	const paneSentence = 'A page the person wants opened or shown goes to the browser tool'
 	const ownBrowserOnly = 'when they ask for that one; cannot read the page'
+	const closeSentence = 'a page you only read closes when your reply ends'
 
 	const showSentence = 'put that tab in front of them (tabs select with show) before reporting it'
 
@@ -322,6 +439,7 @@ describe('where a page the person asks for is sent', () => {
 		expect(prompt).toContain(paneSentence)
 		expect(prompt).toContain('look at what loaded')
 		expect(prompt).toContain(showSentence)
+		expect(prompt).not.toContain(closeSentence)
 		expect(openUrl).toContain(ownBrowserOnly)
 	})
 
@@ -342,9 +460,26 @@ describe('where a page the person asks for is sent', () => {
 		expect(prompt).toContain('Working on a website with the browser tools')
 		expect(prompt).not.toContain(paneSentence)
 		expect(prompt).not.toContain(showSentence)
+		// Its own window closes what was only read, so a page asked for is shown first.
+		expect(prompt).toContain(closeSentence)
+		expect(prompt).toContain('put in front of them (tabs select with show) before reporting it')
 		expect(openUrl).toContain('use instead of xdg-open')
 		// The shell is for what no tool covers, a link among what a tool does.
 		expect(prompt).toContain('for what no other tool covers')
+	})
+
+	it('warns of no closing where the person keeps the browser open', async () => {
+		const { createAgentSession } = await import('../agent.js')
+		const session = await createAgentSession(prefs, detected, {
+			cwd: workDir,
+			browser: { sites: { '*': 'ask' } as const, keepOpen: true },
+		})
+		open.push(session)
+		for await (const _ of session.send([{ role: 'user', content: 'open it' } as never])) {
+			// drain into the mocked kernel boundary
+		}
+		expect(querySystemPrompt).toContain('Working on a website with the browser tools')
+		expect(querySystemPrompt).not.toContain(closeSentence)
 	})
 
 	it('has the browser notes try one address before the site’s own search', async () => {

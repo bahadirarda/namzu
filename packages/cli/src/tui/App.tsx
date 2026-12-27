@@ -18,6 +18,7 @@ import {
 	ranMs,
 	resolveTurnGuards,
 } from '../config/turn-guards.js'
+import { resendPictures } from './pictures/store.js'
 import { TURN_LIMIT_FIELDS, turnLimitCommands } from './turn-limits-settings.js'
 /**
  * TUI root. Composes the banner, transcript, composer, status bar, and
@@ -383,6 +384,7 @@ import {
 	saveFolders,
 } from '../integrations/sessions/saved-folders.js'
 import { savedPermissionMode } from '../integrations/sessions/saved-mode.js'
+import { sideActivityText } from '../integrations/sessions/side-conversation.js'
 import {
 	SideChat,
 	type SideChatState,
@@ -1522,6 +1524,8 @@ export interface AppProps {
 	 * for the plain placeholder keep waiting for it.
 	 */
 	readonly examplePrompts?: boolean
+	/** The terminal draws pictures (see `pictures/support.ts`); the launcher says so. */
+	readonly pictures?: boolean
 	/** Where the queued-messages hint's count is kept; the launcher gives the user-level file. */
 	readonly queuedHintCount?: QueuedHintCount
 	/** Where spinner tips are remembered between launches; absent shows no tips (tests, embeds). */
@@ -2639,6 +2643,7 @@ function AppBody({
 	onConfirmExit,
 	beforeExit,
 	examplePrompts = false,
+	pictures = false,
 	queuedHintCount,
 	tipHistory,
 	commandUsage,
@@ -5999,7 +6004,10 @@ function AppBody({
 	// way, the screen is rebuilt from the messages, whether or not the width changed.
 	useEffect(() => {
 		if (!repaint) return
-		repaint.current = () => resetTranscript({ preserveTranscriptScreen: true })
+		repaint.current = () => {
+			resetTranscript({ preserveTranscriptScreen: true })
+			resendPictures()
+		}
 		return () => {
 			repaint.current = null
 		}
@@ -6007,7 +6015,10 @@ function AppBody({
 	useEffect(() => {
 		if (!redraw) return
 		// Ink draws its whole last frame again after anything written through it.
-		redraw.current = () => writeStdout('')
+		redraw.current = () => {
+			writeStdout('')
+			resendPictures()
+		}
 		return () => {
 			redraw.current = null
 		}
@@ -6125,7 +6136,11 @@ function AppBody({
 			} catch (error) {
 				failure = error
 			}
-			if (stdout.isTTY && fullscreenOn) writeStdout('\x1b[?1049h\x1b[?25l')
+			if (stdout.isTTY && fullscreenOn) {
+				writeStdout('\x1b[?1049h\x1b[?25l')
+				// Entering the screen anew drops the pictures that were on it.
+				resendPictures()
+			}
 			if (request.controller.signal.aborted) return
 			if (externalEditorRequestRef.current === request) {
 				externalEditorRequestRef.current = null
@@ -6191,6 +6206,7 @@ function AppBody({
 			attachments?: readonly AttachmentRow[],
 			spans?: TranscriptMessage['spans'],
 			box?: TranscriptMessage['box'],
+			picture?: string,
 		) => {
 			// A command the model ran for the person tells the model what it printed.
 			if (role === 'system') commandCaptureRef.current?.push(content)
@@ -6249,6 +6265,7 @@ function AppBody({
 										}
 									: {}),
 								...(thinkingText !== undefined ? { thinking: thinkingText } : {}),
+								...(picture !== undefined ? { picture } : {}),
 								...(shell ? { shell } : {}),
 								...(diff ? { diff } : {}),
 								...(contentColor ? { contentColor } : {}),
@@ -6433,6 +6450,8 @@ function AppBody({
 				undefined,
 				row.spans,
 				row.box,
+				// The picture a row names, or the one a read on its own line looked at.
+				row.picture ?? row.group?.pictures?.[0],
 			),
 		[pushMessage],
 	)
@@ -7742,11 +7761,11 @@ function AppBody({
 			let text = ''
 			if (changesLevel) {
 				const effort = choice.effort ?? undefined
-				const before = reasoningEffortRef.current
 				// A person's own choice ends the wait for a launch or saved level.
 				heldEffortRef.current = null
 				launchEffortPendingRef.current = undefined
 				savedEffortPendingRef.current = undefined
+				const before = reasoningEffortRef.current
 				setReasoningEffort(effort)
 				effortDefaultHeldRef.current = effort === undefined
 				effortNow = effort
@@ -16746,7 +16765,7 @@ function AppBody({
 								)
 								kept = true
 							} else {
-								kept = readSearchGroup.finish(memberKey, only.detail ?? [])
+								kept = readSearchGroup.finish(memberKey, only.detail ?? [], only.group.pictures)
 							}
 						}
 						// A generated image is turn output: it lands after the answer text, not before it.
@@ -20187,9 +20206,11 @@ function AppBody({
 	)
 	const openSideChat = useCallback(
 		(question: string) => {
-			const sideModel = idleStateRef.current.session?.sideModel
+			const session = idleStateRef.current.session
+			const sideModel = session?.sideModel
+			const askBeside = session?.askBeside
 			const sessionId = scopeRef.current?.sessionId
-			if (!sideModel || !sessionId) {
+			if (!(sideModel || askBeside) || !sessionId) {
 				pushSystem('warning', "Couldn't open a side conversation: no model is connected yet.")
 				return
 			}
@@ -20204,11 +20225,18 @@ function AppBody({
 						? earlier.turnId
 						: generateTurnId()
 			sideChatSpendRef.current = { sessionId, turnId }
-			const chat = new SideChat(
-				(question, history, signal) =>
-					askSideQuestion({ sideModel, sessionId, turnId, question, turns, history, signal }),
-				setSideChat,
-			)
+			const chat: SideChat = new SideChat(async (question, history, signal) => {
+				const beside = await askBeside?.({
+					question,
+					earlier: history,
+					history: () => modelHistoryRef.current,
+					signal,
+					onActivity: (activity) => chat.note(sideActivityText(activity)),
+				})
+				if (askBeside && beside !== null) return beside
+				if (!sideModel) return undefined
+				return askSideQuestion({ sideModel, sessionId, turnId, question, turns, history, signal })
+			}, setSideChat)
 			sideChatRef.current = chat
 			setSideChat({ messages: [], pending: false, failed: false })
 			void chat.send(question)
@@ -27255,6 +27283,7 @@ function AppBody({
 				    ancestor frees Yoga memory that Ink still references during its final flush. */}
 					{fullscreen ? (
 						<FullscreenTranscript
+							pictures={pictures}
 							messages={finalized}
 							pending={messages.find((m) => m.pending) ?? null}
 							pendingAt={pendingAt}
@@ -27980,6 +28009,7 @@ function AppBody({
 									}
 								>
 									<Composer
+										pictures={pictures}
 										attachmentFloor={attachmentFloor}
 										{...(viewingAgent
 											? teamRail?.members.has(viewingAgent.viewId)
@@ -28007,6 +28037,7 @@ function AppBody({
 										mayReadImage={imageReadPolicy}
 										reasoningEffortLevels={session?.reasoningEffortLevels}
 										onCycleMode={cyclePermissionMode}
+										emoji={ctx.tui?.emojiCompletion !== false}
 										clipboardPasteRef={clipboardPasteRef}
 										pendingPaste={rightPaste}
 										disabled={
@@ -28023,7 +28054,8 @@ function AppBody({
 											childSurfaceOpen
 										}
 										hidden={
-											aside.expanded ||
+											// The panel is not drawn over an agent's view, which keeps its box.
+											(aside.expanded && viewingAgent === undefined) ||
 											!!secret.waiting ||
 											sideChatActive ||
 											permission !== null ||
@@ -28312,6 +28344,7 @@ function AppBody({
 					) : null}
 					{transcriptScreen && fullscreen ? (
 						<DetailedScreen
+							pictures={pictures}
 							messages={finalized}
 							pending={messages.find((m) => m.pending) ?? null}
 							pendingAt={pendingAt}

@@ -21,6 +21,7 @@ const AT_ONCE: ReadonlySet<string> = new Set([
 	'tui.reducedMotion',
 	'tui.resumeFolder',
 	'tui.rightClickPaste',
+	'tui.emojiCompletion',
 	'tui.showTurnDuration',
 	'tui.spinnerTips',
 	'tui.terminalProgressBar',

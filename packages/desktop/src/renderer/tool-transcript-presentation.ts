@@ -14,6 +14,7 @@ import {
 } from './command-title.js'
 import { type Decision, decisionReading, isDecisionTool } from './decision-model.js'
 import type { ShellCellData } from './shell-cell.js'
+import { type StepCode, stepCode } from './step-code.js'
 import { type ThreadStep, threadRowLabel, threadStepOf } from './thread-tool-words.js'
 import { humanBytes } from './tool-output.js'
 import { baseName } from './turn-changes.js'
@@ -68,11 +69,18 @@ export interface StreamText {
 
 /** What the row opens to. Built from typed fields; the model's wording is never read. */
 export type ToolBody =
+	/**
+	 * A fetched page's answer under its address: `address` is where a page was read from and is a
+	 * link; `asked` is the address of an answer that is only a notice.
+	 */
+	| { kind: 'page'; text: string; address?: string; asked?: string }
 	| { kind: 'notice'; text: string }
 	| { kind: 'text'; text: string }
 	| {
 			kind: 'matches'
 			entries: NonNullable<Extract<ToolFacts, { kind: 'search' }>['sample']>
+			/** How many the search found, where `entries` holds only the first of them. */
+			total?: number
 	  }
 	| {
 			kind: 'streams'
@@ -106,6 +114,10 @@ export interface ToolTranscriptPresentation {
 	stats?: { added: number; removed: number }
 	/** What the row opens to, instead of `detailView`, when the tool reported typed facts. */
 	body?: ToolBody
+	/** What a finished read or edit opens to; its file name then opens the file. */
+	code?: StepCode
+	/** What a kept (or not kept) note's row opens to. */
+	kept?: MemoryNote
 	/** A finished command's preview, drawn under its headline instead of behind a disclosure. */
 	shell?: ShellCellData
 	operation?: 'created' | 'edited' | 'deleted'
@@ -471,6 +483,30 @@ export function memoryRowLabel(
 	return noteTitle ? `${lead}: ${clip(noteTitle, 80)}` : lead
 }
 
+/** What a note's row opens to: the note as it was given and, where it was not kept, why. */
+export interface MemoryNote {
+	text?: string
+	cut?: true
+	error?: string
+	/** It was to be saved and was not: the row starts open. */
+	unsaved?: true
+}
+
+function memoryNote(tool: ProjectedToolCall, state: ToolTranscriptState): MemoryNote | undefined {
+	if (state !== 'completed' && state !== 'failed') return undefined
+	const facts = tool.facts?.kind === 'memory' ? tool.facts : undefined
+	// Saved with the note, so a reopened conversation still says why.
+	const error =
+		state === 'failed' ? (facts?.error ?? connectorAnswer(tool, state))?.trim() : undefined
+	if (!facts && !error) return undefined
+	return {
+		...(facts ? { text: facts.note } : {}),
+		...(facts?.truncated ? { cut: true as const } : {}),
+		...(error ? { error } : {}),
+		...(state === 'failed' && tool.title !== 'delete_memory' ? { unsaved: true as const } : {}),
+	}
+}
+
 /** The title a memory call carries, in the receipt's quotes (`Memory saved: id — "Title"`) or the call's own title. */
 function memoryNoteTitle(tool: ProjectedToolCall): string | undefined {
 	for (const view of [tool.view, tool.callView]) {
@@ -803,6 +839,19 @@ function commandRow(
 /** Said under a command the person stopped while it ran; it is not counted as a failure. */
 export const STOPPED_WHILE_RUNNING = 'Stopped while running. It may have finished.'
 
+/** The hits a search carried, and how many it found where that is more. */
+function matchesBody(
+	facts: Extract<ToolFacts, { kind: 'search' | 'list' }>,
+	entries: NonNullable<Extract<ToolFacts, { kind: 'search' }>['sample']>,
+): ToolBody {
+	const total = facts.kind === 'search' ? facts.matches : facts.count
+	return {
+		kind: 'matches',
+		entries,
+		...(total !== undefined && total > entries.length ? { total } : {}),
+	}
+}
+
 function searchRow(
 	state: ToolTranscriptState,
 	facts: Extract<ToolFacts, { kind: 'search' | 'list' }>,
@@ -835,7 +884,7 @@ function searchRow(
 		kind: 'search',
 		...(tail ? { tail } : {}),
 		...(state === 'completed' && facts.sample?.length
-			? { body: { kind: 'matches', entries: facts.sample } }
+			? { body: matchesBody(facts, facts.sample) }
 			: {}),
 		tooltip: clip(
 			`${grep ? 'Searched for' : 'Listed'} ${facts.pattern} in ${folder ?? 'this folder'}`,
@@ -1023,7 +1072,8 @@ function factsRow(
 		case 'edit': {
 			const path = facts.path ?? pathOfFacts(call)
 			if (!path) return undefined
-			const lead = diffLead('edited', state)
+			const cell = state === 'completed' ? facts.cell : undefined
+			const lead = cell ? CELL_LEADS[cell.change] : diffLead('edited', state)
 			const file = { name: baseName(path), path }
 			return {
 				label: `${lead} ${file.name}`,
@@ -1054,6 +1104,13 @@ function factsRow(
 			return failureRow(tool, facts, call)
 	}
 }
+
+/** A notebook change says what happened to a cell, not that the file was edited. */
+const CELL_LEADS = {
+	replaced: 'Edited a cell in',
+	inserted: 'Added a cell to',
+	deleted: 'Deleted a cell from',
+} as const
 
 function writeLead(
 	operation: Extract<ToolFacts, { kind: 'write' }>['operation'],
@@ -1776,6 +1833,18 @@ export function toolTranscriptPresentation(
 			(view.kind === 'terminal' && !view.output.trim())
 		)
 			detailView = undefined
+		// A page that was fetched: its answer read as Markdown, under an address that can be followed.
+		if (web === 'fetch' && state === 'completed' && view.kind === 'terminal' && detailView) {
+			// An answer that is a notice (an HTTP error, a redirect) has no page to link.
+			const address = tool.facts?.kind === 'page' ? tool.facts.url : undefined
+			const asked = said && /^https?:\/\/\S+$/i.test(said) && !said.endsWith('…') ? said : undefined
+			body = {
+				kind: 'page',
+				text: view.output,
+				...(address ? { address } : asked ? { asked } : {}),
+			}
+			detailView = undefined
+		}
 	} else if (ACTION_TOOLS.has(tool.title)) {
 		// The tool's own caption, in the tense of how the call stands. A saved call keeps that caption
 		// as its view's command.
@@ -1915,6 +1984,15 @@ export function toolTranscriptPresentation(
 					? 'Stopped'
 					: statusLabels[shownState]
 	if (asked && (state === 'cancelled' || state === 'interrupted')) outcomeSaid = true
+	// Only a call that did what it says has something to show: a refused or failed one changed nothing.
+	const kept = MEMORY_WRITES.has(tool.title) ? memoryNote(tool, state) : undefined
+	// A reopened edit keeps its changed lines even where the rest of its record was not saved.
+	const code =
+		shownState === 'completed' && file && (kind === 'edit' || !tool.detailUnavailable)
+			? kind === 'edit' || kind === 'read'
+				? stepCode(tool, kind, file.path)
+				: undefined
+			: undefined
 	return {
 		label,
 		kind,
@@ -1928,6 +2006,8 @@ export function toolTranscriptPresentation(
 		...(tail ? { tail } : {}),
 		...(stats ? { stats } : {}),
 		...(body ? { body } : {}),
+		...(code ? { code } : {}),
+		...(kept ? { kept } : {}),
 		// A command read back from saved history kept no output: its cell says so, not "(No output)".
 		// One saved without its call has no call view either.
 		...(shell

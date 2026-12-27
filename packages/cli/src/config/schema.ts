@@ -218,6 +218,8 @@ export interface TuiConfig {
 	 * plan's next task) is not a tip and shows either way.
 	 */
 	readonly spinnerTips?: boolean
+	/** `:word` in the message box offers emoji and a whole `:name:` becomes one (default on). */
+	readonly emojiCompletion?: boolean
 	/**
 	 * Close a reply with the `Worked for 24s · done 10:47 PM` line. Default
 	 * `true`; only an explicit `false` leaves the line out, for live and

@@ -1,35 +1,79 @@
-/* Waiting messages are compact rows on top of the message box, apart from what was sent: a card
-   attached to the box, one line a message, its actions at the line's end and always there. A line
-   wraps only where the pane is too narrow for its words and its actions side by side. */
+/* Waiting messages stand above the message box, apart from what was sent: a card of its own, 8 from
+   the box and as wide as it. One message is a 44 row with its actions at the end. Two or more fold
+   into one 44 bar that counts them and names the next; opened, they are a list with two lines of
+   each, whose actions show on the row the pointer or the keyboard is on. */
 .pending-tail {
+	--pending-surface: color-mix(in srgb, var(--foreground) 5%, var(--background));
+	--pending-radius: var(--radius);
 	display: flex;
 	flex-direction: column;
 	min-width: 0;
-	margin: 0 12px -1px;
-	border: 1px solid var(--border);
-	border-bottom: 0;
-	border-radius: var(--radius-card) var(--radius-card) 0 0;
-	background: var(--card);
+	margin: 0 0 8px;
+	border-radius: var(--pending-radius);
+	background: var(--pending-surface);
 	color: var(--foreground);
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 }
-/* A Pal's box is a pill: the rows stand further in, clear of its curve. */
-.pending-tail:has(+ .pal-composer-shell) {
-	margin-inline: 22px;
+.pending-tail[data-folded] {
+	--pending-radius: var(--radius-card);
 }
-.pending-head,
+.pending-toggle {
+	display: flex;
+	align-items: center;
+	gap: 5px;
+	min-width: 0;
+	min-height: 44px;
+	margin: 0;
+	padding: 8px 16px;
+	border: 0;
+	border-radius: var(--pending-radius);
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	text-align: start;
+	cursor: pointer;
+}
+.pending-toggle:hover:not(:disabled) {
+	background: color-mix(in srgb, var(--foreground) 4%, transparent);
+}
+.pending-toggle:focus-visible {
+	background: var(--focus-tint);
+}
+.pending-toggle:disabled {
+	cursor: default;
+}
+.pending-next {
+	flex: 1 1 0;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--muted-foreground);
+}
+.pending-caret {
+	flex: none;
+	width: 16px;
+	height: 16px;
+	margin-inline-start: auto;
+	color: var(--muted-foreground);
+}
+.pending-hold-line,
 .pending-row {
 	display: flex;
 	flex-wrap: wrap;
 	align-items: center;
-	gap: 2px 8px;
+	gap: 2px 5px;
 	min-width: 0;
-	min-height: 32px;
-	padding: 2px 6px 2px 12px;
 }
-.pending-head {
-	border-bottom: 1px solid var(--border);
+.pending-hold-line {
+	min-height: 36px;
+	padding: 4px 8px 4px 16px;
+}
+.pending-row {
+	position: relative;
+	min-height: 44px;
+	padding: 8px 16px;
 }
 /* Many messages scroll in their own room, a share of the pane's height and never less than a row, so
    they do not push the box's cards or Resume out of a short pane. */
@@ -37,20 +81,38 @@
 	/* `--pending-room` is what the rest of the dock leaves of a short pane. */
 	max-height: max(
 		2.75rem,
-		min(15rem, calc(var(--pane-height, 100vh) * 0.3), var(--pending-room, 100vh))
+		min(22rem, calc(var(--pane-height, 100vh) * 0.4), var(--pending-room, 100vh))
 	);
 	margin: 0;
-	padding: 2px 0;
+	padding: 0;
 	overflow: hidden auto;
 	overscroll-behavior-y: contain;
 	list-style: none;
+	display: flex;
+	flex-direction: column;
+}
+.pending-list[hidden] {
+	display: none;
+}
+.pending-list > li {
+	flex: none;
+}
+.pending-handle {
+	cursor: grab;
+	touch-action: none;
+}
+.pending-row[data-moving] {
+	background: color-mix(in srgb, var(--foreground) 6%, transparent);
+}
+.pending-row[data-moving] .pending-handle {
+	cursor: grabbing;
 }
 .pending-body {
 	display: flex;
 	flex: 1 1 10rem;
 	flex-wrap: wrap;
 	align-items: center;
-	gap: 2px 8px;
+	gap: 2px 5px;
 	min-width: 0;
 }
 .pending-count {
@@ -72,10 +134,17 @@
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
-/* Beside the count the words are quieter than it; in a list they are the row. */
+/* Beside the count the words are quieter than it; in a list they are the row, on two lines. */
 .pending-count + .pending-preview,
 .pending-row[data-pending-kind="sending"] .pending-preview {
 	color: var(--muted-foreground);
+}
+.pending-tail[data-folded] .pending-preview {
+	display: -webkit-box;
+	white-space: normal;
+	overflow-wrap: anywhere;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
 }
 .pending-note {
 	flex: 0 1 auto;
@@ -97,6 +166,34 @@
 	gap: 2px;
 	max-width: 100%;
 	margin-left: auto;
+}
+.pending-actions .pending-icon {
+	width: 28px;
+	height: 28px;
+}
+/* In a list a row's actions come with the pointer or the keyboard, over the end of its words, which
+   fade under them. A row that asks something of the person keeps them in sight. */
+@media (hover: hover) and (pointer: fine) {
+	.pending-tail[data-folded]
+		.pending-row:not([data-attention], [data-editing])
+		.pending-actions:not(:has(.pending-spinner)) {
+		position: absolute;
+		inset-block: 0;
+		inset-inline-end: 8px;
+		padding-inline-start: 24px;
+		background: linear-gradient(to right, transparent, var(--pending-surface) 24px);
+		opacity: 0;
+	}
+	.pending-tail[data-folded]
+		.pending-row:not([data-attention], [data-editing]):is(:hover, :focus-within)
+		.pending-actions {
+		opacity: 1;
+	}
+}
+.pending-foot {
+	display: flex;
+	justify-content: flex-end;
+	padding: 0 8px 8px;
 }
 .pending-spinner {
 	flex: none;
@@ -164,10 +261,9 @@
 	font: inherit;
 	outline: none;
 }
-/* A finger's targets are 44px around each button: the rows are as tall and the buttons that far apart. */
+/* A finger's targets are 44px around each button: the buttons stand that far apart. */
 @media (pointer: coarse) {
 	.pending-row {
-		min-height: 44px;
 		padding-inline-end: 10px;
 	}
 	.pending-actions {

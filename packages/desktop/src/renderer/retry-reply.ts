@@ -48,6 +48,10 @@ export function retryableReply(thread: ThreadState): RetryableReply | undefined 
 	const replyAt = lastIndexOf(messages, 'assistant', messages.length)
 	const reply = messages[replyAt]
 	if (!reply || reply.phase === 'commentary' || !reply.text.trim()) return undefined
+	// A reply the app started itself (a goal's, a report) answers no message: the last one before it
+	// belongs to an earlier reply.
+	const turn = thread.timeline.find((entry) => entry.kind === 'message' && entry.index === replyAt)
+	if (turn?.kind === 'message' && thread.turns[turn.turn]?.wake) return undefined
 	const asked = messages[lastIndexOf(messages, 'user', replyAt)]
 	const prompt = askedText(asked)
 	if (!asked || prompt === undefined) return undefined
@@ -63,6 +67,7 @@ export function retryableReply(thread: ThreadState): RetryableReply | undefined 
 /** What the person last asked, when no reply arrived because the turn failed. */
 export function retryableAsk(thread: ThreadState): string | undefined {
 	if (thread.running || thread.retry || thread.retryNotice || !thread.error) return undefined
+	if (thread.turns[thread.turn]?.wake) return undefined
 	const messages = thread.messages
 	return askedText(messages[lastIndexOf(messages, 'user', messages.length)])
 }

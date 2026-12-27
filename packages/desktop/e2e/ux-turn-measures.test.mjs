@@ -104,7 +104,10 @@ const measure = (w) =>
 			labelPaint: paint(trigger?.querySelector(".transcript-phase-text")),
 			block: rect(block),
 			blockStyle: block && { radius: st(block, "border-top-left-radius"), width: st(block, "border-top-width"), edge },
-			rows: qa(".activity-block .tool-trigger").map(rect),
+			// One row per step. A step that opens in place to what it read is drawn by its words, over one button
+			// that covers the line, so that button is counted apart.
+			rows: qa(".activity-block .tool-trigger:not(.tool-code-cover)").map(rect),
+			covers: qa(".activity-block .tool-code-cover").map(rect),
 			cards: qa(".activity-block .tool-group-entries[data-card]").map((e) => ({ ...rect(e), radius: st(e, "border-top-left-radius"), ring: st(e, "box-shadow"), lines: [...e.children].map((c) => st(c, "border-top-width")) })),
 			rowText: qa(".activity-block .tool-main").map((e) => ({ x: rect(e).x, verb: st(e.querySelector(".tool-verb"), "color"), object: st(e, "color") })),
 			reply: rect(reply),
@@ -334,6 +337,7 @@ flow(
 		assert.match(card.ring, / 0px 0px 0px 1px inset$/, "a hairline ring inside its edge");
 		assert.equal(m.rows.length, 2);
 		for (const row of m.rows) near(row.h, 36, "a row is 36 high");
+		assert.deepEqual(m.covers, m.rows, "each read's button lies exactly over its row: one row is drawn, and all of it opens");
 		assert.deepEqual(card.lines, ["0px", "1px"], "a line between the two steps and none above the first");
 		near(m.rows[1].y - m.rows[0].bottom, 1, "the line is all that is between the rows");
 		near(m.rowText[0].x - card.x, 12, "the text starts 12 in");

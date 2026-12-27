@@ -1,0 +1,80 @@
+/* The goal line above the message box, the chip that says the box takes a goal, and its dialogs. */
+.goal-banner {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	min-width: 0;
+	padding: 0 4px 6px 12px;
+	color: var(--muted-foreground);
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+}
+.goal-banner-text {
+	display: flex;
+	flex: 1;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+	min-height: 24px;
+	overflow: hidden;
+	padding: 0;
+	border: 0;
+	background: none;
+	color: inherit;
+	font: inherit;
+	text-align: start;
+}
+.goal-banner-label {
+	overflow: hidden;
+	min-width: 0;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--foreground);
+	font-weight: var(--weight-control);
+}
+.goal-banner-objective {
+	flex: 1 100 0;
+	overflow: hidden;
+	min-width: 0;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.goal-banner-budget {
+	flex: none;
+	font-variant-numeric: tabular-nums;
+}
+.goal-chip {
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+	gap: 4px;
+	height: 26px;
+	padding: 0 8px;
+	border: 0;
+	border-radius: var(--control-radius);
+	background: var(--accent);
+	color: var(--foreground);
+}
+.goal-dialog-objective {
+	display: -webkit-box;
+	overflow: hidden;
+	margin-top: var(--dialog-gap);
+	padding: 8px 12px;
+	border-radius: var(--control-radius);
+	background: var(--accent);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
+	overflow-wrap: anywhere;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 4;
+}
+.dialog-popup.goal-edit-dialog {
+	width: min(600px, 100%);
+}
+.goal-edit-dialog form {
+	margin-top: var(--dialog-gap);
+}
+/* Twelve lines to write in, however short the goal is. */
+.goal-edit-dialog textarea {
+	min-height: calc(12lh + 12px);
+}

@@ -171,6 +171,12 @@ describe('the empty box hint', () => {
 		).toBe('Ctrl+Enter to queue')
 	})
 
+	it('says that voice input is listening before any other hint', () => {
+		for (const state of [{}, { running: true, liveInputSupported: true }, { cliMode: true }])
+			expect(composerPlaceholder({ ...base, ...state, listening: true })).toBe('Listening…')
+		expect(composerPlaceholder({ ...base, listening: false })).toBe('Ask Namzu anything')
+	})
+
 	it('keeps the plain prompts while nothing runs', () => {
 		expect(composerPlaceholder(base)).toBe('Ask Namzu anything')
 		expect(composerPlaceholder({ ...base, compact: true })).toBe('Send a message')

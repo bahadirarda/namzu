@@ -119,7 +119,7 @@ export function createComputerUseEnableTool(deps: ComputerUseEnableToolDeps): To
 	return defineTool({
 		name: COMPUTER_USE_ENABLE_TOOL_NAME,
 		description:
-			'Ask the person to turn on computer use (seeing the screen, the mouse and the keyboard in apps on this computer), which is off. They see one question and decide; only their yes turns it on, and the computer_use tool appears from their next message. Call it when the task needs an app on their screen and computer_use is not in your tool list. If they say no, do not ask again; carry on another way.',
+			'Ask the person to turn on computer use, which is off. They see one question and decide; only their yes turns it on, and the computer_use tool appears from their next message. Call it when they ask for something on their screen, or when no command, file, browser or connected tool can do the step, and computer_use is not in your tool list. If they say no, do not ask again; carry on another way.',
 		inputSchema: mcpJsonSchemaToZod(inputSchema),
 		category: 'custom',
 		permissions: [],

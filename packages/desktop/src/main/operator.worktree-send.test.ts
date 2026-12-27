@@ -70,7 +70,7 @@ it('sends nothing and keeps the written words when the worktree cannot be made',
 it('refuses a second send while the worktree is made, and sends the first once', async () => {
 	const { owner, id, asked, review } = await setup('ok')
 	const first = owner.send(id, 'Do this on a branch', { worktree: {} })
-	expect(() => owner.send(id, 'Do this on a branch', { worktree: {} })).toThrow('admission')
+	expect(() => owner.send(id, 'Do this on a branch', { worktree: {} })).toThrow('still busy')
 	await first
 	await review
 	expect(asked('namzu/conversations/checkout')).toHaveLength(1)

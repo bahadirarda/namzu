@@ -152,7 +152,7 @@ export function TurnRecovery({
 	repeatsWork?: boolean
 	/** The model runs on this computer, so there is no network for its reply to wait for. */
 	local?: boolean
-	/** A later message followed this reply: its way out is gone, so no action is drawn in words. */
+	/** A later message followed this reply: its way out is gone, so it offers no action on it again. */
 	past?: boolean
 	onAction?: (action: OtherAction) => void
 }) {
@@ -224,46 +224,52 @@ export function TurnRecovery({
 			failure.kind !== 'busy' &&
 			!(failure.kind === 'lost-connection' && failure.actions.length === 0),
 	)
-	const retryIcon = main !== 'try-again' && (canRetry || retrySavedMessage)
+	// Only the latest failed reply can be tried again, so an earlier one draws no button for it.
+	const retryIcon = !past && main !== 'try-again' && (canRetry || retrySavedMessage)
 	return (
 		<div
 			className="turn-recovery"
 			// A failure that can be tried again stands as one card; any other stays plain words.
 			data-card={canRetry || retrySavedMessage ? '' : undefined}
 			data-failed={failed ? '' : undefined}
-			role={failures.length ? 'alert' : undefined}
-			aria-live="polite"
 		>
 			{failed && <TriangleAlertIcon aria-hidden="true" className="turn-recovery-mark" />}
-			{failures.map((failure, index) => (
-				<p
-					key={failure.text}
-					className="turn-recovery-text"
-					data-headline={index === 0 ? '' : undefined}
-				>
-					{failure.kind === 'timeout' ? failure.text.replace(/ Try again\.$/, '') : failure.text}
-				</p>
-			))}
-			{canRetry && retry?.awaitsNetwork && !local && (
-				<p className="turn-recovery-text" data-awaits-network>
-					Waiting for the network. If this computer was offline, Namzu continues this reply when it
-					reconnects or wakes. Otherwise press {retryText}.
-				</p>
-			)}
-			{networkFailure && !canRetry && !(retrySavedMessage && !retryUnavailable) && (
-				<p className="turn-recovery-text">
-					{retry
-						? 'This window can’t retry the saved reply.'
-						: 'The engine has no saved retry point for this reply.'}{' '}
-					When your connection is back, review any work already done before you send your message
-					again.
-				</p>
-			)}
-			{repeatsWork && actions.includes('try-again') && (
-				<p className="turn-recovery-text">
-					Trying again sends your message again, so steps already taken may run a second time.
-				</p>
-			)}
+			{/* The alert is the words alone: the time and the buttons beside them are not news. */}
+			<div
+				className="turn-recovery-words"
+				role={failures.length ? 'alert' : undefined}
+				aria-live="polite"
+			>
+				{failures.map((failure, index) => (
+					<p
+						key={failure.text}
+						className="turn-recovery-text"
+						data-headline={index === 0 ? '' : undefined}
+					>
+						{failure.kind === 'timeout' ? failure.text.replace(/ Try again\.$/, '') : failure.text}
+					</p>
+				))}
+				{canRetry && retry?.awaitsNetwork && !local && (
+					<p className="turn-recovery-text" data-awaits-network>
+						Waiting for the network. If this computer was offline, Namzu continues this reply when
+						it reconnects or wakes. Otherwise press {retryText}.
+					</p>
+				)}
+				{networkFailure && !canRetry && !(retrySavedMessage && !retryUnavailable) && (
+					<p className="turn-recovery-text">
+						{retry
+							? 'This window can’t retry the saved reply.'
+							: 'The engine has no saved retry point for this reply.'}{' '}
+						When your connection is back, review any work already done before you send your message
+						again.
+					</p>
+				)}
+				{repeatsWork && actions.includes('try-again') && (
+					<p className="turn-recovery-text">
+						Trying again sends your message again, so steps already taken may run a second time.
+					</p>
+				)}
+			</div>
 			<MessageActions
 				className="message-actions-wrap"
 				// The worded action follows Copy, ahead of any icon.

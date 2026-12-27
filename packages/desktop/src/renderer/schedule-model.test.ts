@@ -58,6 +58,12 @@ describe('chips', () => {
 		expect(statusChip(job({ state: 'expired' })).label).toBe('Expired')
 	})
 
+	it('says a task paused because its conversation was archived or deleted', () => {
+		expect(statusChip(job({ state: 'paused', pausedBy: 'conversation-archived' }))).toMatchObject({
+			label: 'Paused: conversation gone',
+			tone: 'warn',
+		})
+	})
 	it('adds the Namzu chips: a run waiting for you, a script, a gate', () => {
 		const labels = (j: ScheduleJobSummaryAnswer) => extraChips(j).map((c) => c.label)
 		expect(labels(job())).toEqual([])

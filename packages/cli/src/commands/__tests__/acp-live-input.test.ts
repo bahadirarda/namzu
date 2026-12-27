@@ -335,6 +335,55 @@ it('keeps pending receipts after cancellation, drains once, and refuses idle, fo
 	}
 })
 
+it('takes back only a message the reply has not read, and frees the room it held', async () => {
+	const start = deferred<SendOptions>()
+	const release = deferred<void>()
+	const owner = fixture(async function* (_messages, options) {
+		start.resolve(options as SendOptions)
+		await release.promise
+		yield { kind: 'done', stopReason: 'end_turn' }
+	})
+	const id = generateSessionId()
+	const run = owner.run(id)
+	try {
+		const options = await start.promise
+		const status = await owner.runtime.liveInputStatus?.(id)
+		if (!status?.scopeId) throw new Error('No scope')
+		const scopeId = status.scopeId
+		const send = (inputId: string, prompt = inputId) =>
+			owner.runtime.liveInput?.(id, { scopeId, inputId, prompt })
+		const take = (inputId: string, scope = scopeId) =>
+			owner.runtime.liveInputWithdraw?.(id, { scopeId: scope, inputId })
+		await send('read')
+		expect(options.inboundMessages?.()).toHaveLength(1)
+		await send('kept')
+		await send('taken back')
+		await expect(take('taken back')).resolves.toEqual({ withdrawn: true })
+		await expect(take('taken back')).resolves.toEqual({ withdrawn: false })
+		await expect(take('read')).resolves.toEqual({ withdrawn: false })
+		await expect(take('never sent')).resolves.toEqual({ withdrawn: false })
+		await expect(take('kept', 'another-scope')).rejects.toThrow('no longer available')
+		await expect(
+			owner.runtime.liveInputWithdraw?.(generateSessionId(), { scopeId, inputId: 'kept' }),
+		).rejects.toThrow('no active')
+		// The reply reads what was left and never what was taken back.
+		expect(options.inboundMessages?.()).toMatchObject([{ content: 'kept' }])
+		expect((await owner.runtime.liveInputStatus?.(id))?.inputs.map((input) => input.id)).toEqual([
+			'read',
+			'kept',
+		])
+		// The room of a message taken back is free for another.
+		for (let index = 0; index < 18; index++) await send(`fill ${index}`)
+		await expect(send('one too many')).rejects.toThrow('too many messages')
+		await take('fill 0')
+		await expect(send('one too many')).resolves.toMatchObject({ accepted: true })
+	} finally {
+		release.resolve()
+		await run
+		await owner.runtime.close()
+	}
+})
+
 it('bounds all accepted entries and characters, and removes cancelled wake listeners', async () => {
 	const start = deferred<SendOptions>()
 	const release = deferred<void>()

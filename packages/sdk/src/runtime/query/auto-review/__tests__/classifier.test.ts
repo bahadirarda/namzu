@@ -783,6 +783,75 @@ describe('failing closed', () => {
 	})
 })
 
+describe('a limit on the whole review', () => {
+	it('ends a check that never answers, retries included, and logs the attempt it retried', async () => {
+		vi.useFakeTimers()
+		const deaf: Step = () => new Promise<string>(() => {})
+		const warnings: { message: string; data?: Record<string, unknown> }[] = []
+		const { log } = logger()
+		const capturing: Logger = {
+			...log,
+			warn: (message, data) => warnings.push({ message, data }),
+			child: () => capturing,
+		}
+		const { classifier, requests } = make([deaf], { deadlineMs: 90_000, log: capturing })
+		let decision: unknown
+		const pending = review(classifier).then((made) => {
+			decision = made
+		})
+
+		await vi.advanceTimersByTimeAsync(89_999)
+		expect(decision).toBeUndefined()
+		await vi.advanceTimersByTimeAsync(1)
+		await pending
+
+		expect(decision).toMatchObject({ verdict: 'block', cause: 'unavailable' })
+		expect((decision as { reason: string }).reason).toContain('timed out after 90 s')
+		// The first attempt had its pass's 60 s, the second what was left.
+		expect(requests).toHaveLength(2)
+		expect(warnings.map((w) => w.message)).toEqual([
+			'auto review attempt failed, trying again',
+			'auto review could not complete',
+		])
+		expect(warnings[0]?.data).toMatchObject({
+			'namzu.auto_review.attempt': 1,
+			'namzu.auto_review.failure': 'timed out after 60 s',
+		})
+	})
+
+	it('gives the closer look only what the first look left', async () => {
+		vi.useFakeTimers()
+		const slowBlock: Step = () =>
+			new Promise<string>((resolve) => setTimeout(() => resolve('<verdict>block'), 50_000))
+		const deaf: Step = () => new Promise<string>(() => {})
+		const { classifier, requests } = make([slowBlock, deaf], { deadlineMs: 90_000 })
+		let decision: unknown
+		const pending = review(classifier).then((made) => {
+			decision = made
+		})
+
+		await vi.advanceTimersByTimeAsync(90_000)
+		await pending
+
+		expect(decision).toMatchObject({ verdict: 'block', cause: 'unavailable', stage: 1 })
+		expect((decision as { reason: string }).reason).toContain('timed out after 90 s')
+		expect(requests).toHaveLength(2)
+	})
+
+	it('does not wait out a retry delay that would end past the limit', async () => {
+		vi.useFakeTimers()
+		const failing: Step = new ProviderError({
+			code: 'server_error',
+			retryable: true,
+			message: 'busy',
+		})
+		const { classifier, sleeps, requests } = make([failing], { deadlineMs: 1 })
+		await review(classifier)
+		expect(sleeps).toEqual([])
+		expect(requests).toHaveLength(1)
+	})
+})
+
 describe('counting blocks', () => {
 	const blocking = ['<verdict>block', '<verdict>block</verdict><reason>No.</reason>']
 

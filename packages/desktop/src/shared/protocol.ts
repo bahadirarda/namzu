@@ -116,7 +116,9 @@ import type {
 import type { ExtensionPageEvent, PageBounds } from './extension-ui.js'
 import type { ExtensionStateEvent } from './extensions-view.js'
 import type { FirstRunState, ScanResult, TrustScannedResult } from './first-run-protocol.js'
+import type { GoalAction, GoalAnswer, GoalState } from './goal-protocol.js'
 import type { HooksReport } from './hooks-report.js'
+import type { LibraryOpenedConversation, LibraryView } from './library-protocol.js'
 import type { LimitsNotification } from './limits-protocol.js'
 import type {
 	SavedMemoriesView,
@@ -404,7 +406,7 @@ export interface DesktopCommands {
 	compact: boolean
 }
 export interface DesktopCompaction {
-	outcome: 'done' | 'nothing' | 'refused'
+	outcome: 'done' | 'nothing' | 'refused' | 'stopped'
 	reason?: string
 }
 /** What saving message settings answers: set only when the engine refused a mode change. */
@@ -840,6 +842,8 @@ export interface EngineTimingReport {
 		reused?: boolean
 	}
 }
+/** The engine's notice of what a side chat is doing. The host's half is in `desktop-host.ts`. */
+export const SIDE_CHAT_ACTIVITY_NOTIFICATION = 'namzu/side-chat/activity'
 export interface SideChatRequest {
 	requestId: string
 	question: string
@@ -1408,7 +1412,7 @@ export type PermissionResponse =
 			feedback?: string
 			note?: string
 	  }
-export type WindowMenu = 'edit' | 'view' | 'window'
+export type WindowMenu = 'edit' | 'view' | 'window' | 'help'
 /** One entry of a window menu as the main process's application menu holds it, in its order. */
 export interface WindowMenuEntry {
 	/** `<menu>/<index>`: what `runWindowMenuItem` takes. Empty for a separator. */
@@ -1595,6 +1599,10 @@ export type DesktopEvent = (
 	| ({ kind: 'op-progress' } & OpProgressView)
 	/** How far a decision model download is, by the model's id. */
 	| ({ kind: 'decision-progress' } & DecisionProgressView)
+	/** A conversation's goal changed, or a turn of it ended. */
+	| { kind: 'goal'; sessionId: string; state: GoalState }
+	/** What a side chat is doing while its question is answered. */
+	| { kind: 'side-chat-activity'; sessionId: string; requestId: string; text: string }
 	/** What a finished turn changed and what checked it; see `OutcomeNotice`. */
 	| ({ kind: 'outcome' } & OutcomeNotice)
 	| ({ kind: 'turn-choice' } & TurnChoiceNotice)
@@ -1694,6 +1702,8 @@ export type DesktopEvent = (
 			status: 'pending' | 'delivered' | 'unknown' | 'queued'
 			/** Delivered as the model was about to be asked: it follows everything shown so far. */
 			atEnd?: true
+			/** The person took it back: any bubble drawn for it goes too. */
+			withdrawn?: true
 	  }
 	| { kind: 'connection'; project: ProjectView }
 	/**
@@ -2023,6 +2033,7 @@ export type MenuCommand =
 	| 'open-settings'
 	| 'open-updates'
 	| 'open-shortcuts'
+	| 'open-whats-new'
 	| 'search'
 	| `toggle-pane-${MenuPane}`
 	| 'close-pane'
@@ -2034,6 +2045,16 @@ export interface TabMenuState {
 	/** There is another tab to step to. */
 	several: boolean
 }
+
+/**
+ * `read`: the model has it already. `gone`: it is no longer in the reply for another reason.
+ * `unsupported`: this engine cannot give one back.
+ */
+export type LiveWithdrawResult =
+	| { outcome: 'withdrawn'; prompt: string; pasted?: { start: number; end: number }[] }
+	| { outcome: 'read' }
+	| { outcome: 'gone' }
+	| { outcome: 'unsupported' }
 
 export interface DesktopApi {
 	/** Opens the screen control panel without sending a chat message. */
@@ -2126,6 +2147,12 @@ export interface DesktopApi {
 	 * false when they closed the dialog.
 	 */
 	saveSessionOutput?(sessionId: string, path: string): Promise<{ saved: boolean }>
+	/** The files conversations of every project produced, newest first. */
+	libraryFiles?(): Promise<LibraryView>
+	/** The conversation a file of that list came from, ready to open. */
+	libraryConversation?(sessionId: string): Promise<LibraryOpenedConversation>
+	/** Opens a file of that list; `missing` when nothing is at its path any more. */
+	openLibraryFile?(path: string): Promise<{ missing: boolean }>
 	/**
 	 * Saves a picture the window shows (a `data:` address of a raster image) where the person
 	 * chooses, in the system's save dialog. `saved` is false when they closed the dialog.
@@ -2787,11 +2814,25 @@ export interface DesktopApi {
 	readyConversation?(projectId: string, sessionId: string): Promise<void>
 	/** Durable title for a Namzu conversation; an empty title restores the automatic one. */
 	renameConversation?(sessionId: string, title: string): Promise<ConversationView>
+	/** A name to offer while the rename field is empty; null where there is none. */
+	suggestConversationTitle?(sessionId: string): Promise<string | null>
 	/** Desktop-local pin; pinned conversations lead their project list and Recents. */
 	setConversationPinned?(sessionId: string, pinned: boolean): Promise<ConversationView>
 	/** Copies a Namzu conversation's history into a new conversation in the same project. */
 	askSideChat?(sessionId: string, request: SideChatRequest): Promise<string | null>
 	cancelSideChat?(sessionId: string, requestId: string): Promise<void>
+	/** The conversation's goal, and whether it can have one. */
+	readGoal?(sessionId: string): Promise<GoalState>
+	/** One of the person's goal commands, by the rules of the terminal's "/goal". */
+	changeGoal?(
+		sessionId: string,
+		action: GoalAction,
+		text?: string,
+		/** For a conversation nothing was sent in yet: the worktree to make before the goal. */
+		worktree?: WorktreeRequest,
+	): Promise<GoalAnswer>
+	/** "Not now" to resuming the goal of a conversation just opened. */
+	dismissGoalResume?(sessionId: string): Promise<void>
 	forkConversation?(sessionId: string, before?: ForkPrompt): Promise<ForkedConversation>
 	/**
 	 * Moves conversations that are not running to another project's folder (the chat workspace is
@@ -2992,7 +3033,13 @@ export interface DesktopApi {
 	): Promise<AttachmentView[]>
 	/** `toOwner` is a conversation, or the box of a pane that has none yet. */
 	/** Given `words`, the text moves with the files: the destination keeps it, the source is emptied. */
-	moveAttachments(fromOwner: string, toOwner: string, words?: string): Promise<AttachmentView[]>
+	moveAttachments(
+		fromOwner: string,
+		toOwner: string,
+		words?: string,
+		/** The files that go; all of the box's when absent. */
+		only?: string[],
+	): Promise<AttachmentView[]>
 	send(sessionId: string, prompt: string, options?: DesktopSendOptions): Promise<void>
 	/** Text-only current-turn input when supported; otherwise uses the normal next-turn queue. */
 	sendCurrent?(
@@ -3080,7 +3127,14 @@ export interface DesktopApi {
 	saveDraftSettings(ownerId: string, value: DraftSettings): Promise<DraftSaveAnswer>
 	cancel(sessionId: string): Promise<void>
 	takeQueued(sessionId: string, itemId?: string): Promise<string | null>
+	/**
+	 * Takes back a message sent into the running reply that the model has not read: its words go
+	 * back to the box and the reply goes on. Absent in an older shell.
+	 */
+	withdrawLiveInput?(sessionId: string, inputId: string): Promise<LiveWithdrawResult>
 	removeQueued(sessionId: string, itemId: string): Promise<void>
+	/** Puts a waiting message before `beforeId`, or last with `null`. Absent in an older shell. */
+	moveQueued?(sessionId: string, itemId: string, beforeId: string | null): Promise<void>
 	/** Run a waiting message now: stop the reply and start it in its place. Absent in an older shell. */
 	sendNow?(sessionId: string, itemId?: string): Promise<void>
 	/** Release the parked messages: they run in order. Absent in an older shell. */
@@ -3423,6 +3477,8 @@ export interface LiveAgentActivity {
 	status: string
 	running: boolean
 	activity?: string
+	/** The name of the tool it started last. */
+	latestTool?: string
 	title?: string
 	model?: string
 	tokens?: number

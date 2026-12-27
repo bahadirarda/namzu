@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import * as XLSX from '@e965/xlsx'
 import { describe, expect, it } from 'vitest'
 import { SpreadsheetError, readSpreadsheet } from '../spreadsheet-read.js'
 import type { Spreadsheet } from '../spreadsheet-read.js'
@@ -79,6 +80,110 @@ describe('reading any spreadsheet', () => {
 		expect(sheet?.cells.every((c) => c.row <= 2 && c.column <= 2)).toBe(true)
 		expect(sheet?.rowCount).toBe(5)
 		expect(sheet?.columnCount).toBe(5)
+	})
+})
+
+/** A workbook as a script writes it: formulas with no value stored for them. */
+function unvalued(sheets: Record<string, Record<string, number | string>>): Buffer {
+	const book = XLSX.utils.book_new()
+	for (const [name, cells] of Object.entries(sheets)) {
+		const sheet: XLSX.WorkSheet = {}
+		let rows = 0
+		let columns = 0
+		for (const [address, content] of Object.entries(cells)) {
+			sheet[address] =
+				typeof content === 'number' ? { t: 'n', v: content } : { t: 'z', f: content.slice(1) }
+			const at = XLSX.utils.decode_cell(address)
+			rows = Math.max(rows, at.r)
+			columns = Math.max(columns, at.c)
+		}
+		sheet['!ref'] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: rows, c: columns } })
+		XLSX.utils.book_append_sheet(book, sheet, name)
+	}
+	return XLSX.write(book, { type: 'buffer', bookType: 'xlsx' })
+}
+
+describe('a formula the file holds no value for', () => {
+	it('reads INDEX from the sheet its range names, not the sheet of the formula', async () => {
+		const book = await readSpreadsheet(
+			unvalued({
+				Summary: { A1: '=INDEX(Data!B1:B3,2)', A2: '=INDEX(Data!A1:B3,3,2)', B2: 999, B3: 888 },
+				Data: { A3: 1, B1: 10, B2: 20, B3: 30 },
+			}),
+		)
+		expect(cell(book, 'Summary', 'A1')?.value).toBe(20)
+		expect(cell(book, 'Summary', 'A2')?.value).toBe(30)
+	})
+
+	// Read as a million empty cells, a whole column never finished.
+	it('works out a whole column or row to where the cells end', async () => {
+		const book = await readSpreadsheet(
+			unvalued({
+				Data: { A1: 2, B1: 10, B2: 20, B3: 30, C1: '=SUM(1:1)-SUM(C2:C3)' },
+				Summary: {
+					A1: '=SUM(Data!B:B)',
+					A2: '=SUMPRODUCT(Data!B:B,Data!B:B)',
+					A3: '=ROWS(Data!B:B)',
+					A4: '=COUNTBLANK(Data!B:B)',
+					A5: '=COUNTBLANK(Data!B1:B5)',
+				},
+			}),
+		)
+		expect(cell(book, 'Summary', 'A1')?.value).toBe(60)
+		expect(cell(book, 'Summary', 'A2')?.value).toBe(1400)
+		expect(cell(book, 'Summary', 'A3')?.value).toBe(1_048_576)
+		expect(cell(book, 'Summary', 'A4')?.value).toBe(1_048_573)
+		expect(cell(book, 'Summary', 'A5')?.value).toBe(2)
+	})
+
+	// Another sheet that runs further down than the column must not change any of these.
+	it('counts empty cells to the end of the sheet, and only for a criterion they meet', async () => {
+		const expected: [formula: string, value: number][] = [
+			['=COUNTBLANK(Data!B1:B1048576)', 1_048_573],
+			['=COUNTBLANK(Data!1:1)', 16_383],
+			['=COUNTIF(Data!B:B,"<>10")', 1_048_575],
+			['=COUNTIF(Data!B:B,"=")', 1_048_573],
+			['=COUNTIF(Data!B:B,"")', 1_048_573],
+			['=COUNTIF(Data!B:B,"<>")', 3],
+			['=COUNTIF(Data!B:B,">5")', 3],
+			['=COUNTIF(Data!B:B,"<5")', 0],
+			['=COUNTIF(Data!B1:B40,0)', 0],
+			['=COUNTIFS(Data!B:B,"<>10")', 1_048_575],
+			['=COUNTIFS(Data!B:B,"<>10",Data!B:B,"<>20")', 1_048_574],
+			['=COUNTIFS(Data!B:B,"<25",Data!B:B,"<>10")', 1],
+		]
+		const book = await readSpreadsheet(
+			unvalued({
+				Data: { B1: 10, B2: 20, B3: 30 },
+				Other: { A60: 1 },
+				Summary: Object.fromEntries(expected.map(([formula], i) => [`A${i + 1}`, formula])),
+			}),
+		)
+		expect(
+			expected.map(([formula], i) => [formula, cell(book, 'Summary', `A${i + 1}`)?.value]),
+		).toEqual(expected)
+	})
+
+	it('leaves empty cells out of a middle value, a lowest and a conditional average', async () => {
+		const expected: [formula: string, value: number | string][] = [
+			['=MEDIAN(Data!B:B)', 20],
+			['=MEDIAN(Data!B1:B40)', 20],
+			['=SMALL(Data!B:B,1)', 10],
+			['=AVERAGEIFS(Data!B:B,Data!B:B,"<25")', 15],
+			['=MINIFS(Data!B:B,Data!B:B,"<25")', 10],
+			['=MAXIFS(Data!B:B,Data!B:B,"<25")', 20],
+			['=AVERAGEIFS(Data!C1:C40,Data!B1:B40,">5")', '#DIV/0!'],
+			['=MINIFS(Data!C1:C40,Data!B1:B40,">5")', 0],
+		]
+		const book = await readSpreadsheet(
+			unvalued({
+				Data: { B1: 10, B2: 20, B3: 30 },
+				Summary: Object.fromEntries(expected.map(([formula], i) => [`A${i + 1}`, formula])),
+			}),
+		)
+		expect(
+			expected.map(([formula], i) => [formula, cell(book, 'Summary', `A${i + 1}`)?.value]),
+		).toEqual(expected)
 	})
 })
 

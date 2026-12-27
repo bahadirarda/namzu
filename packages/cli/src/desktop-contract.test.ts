@@ -50,6 +50,7 @@ import {
 	BROWSER_SIGN_IN_CAPABILITY,
 	MICROSOFT_SIGN_IN_CAPABILITY,
 } from './commands/desktop-host-signin.js'
+import { SIDE_CHAT_ACTIVITY_NOTIFICATION } from './commands/desktop-host.js'
 import { LIMITS_NOTIFICATION } from './commands/desktop-limits-feed.js'
 import { OUTCOME_NOTIFICATION } from './commands/desktop-outcome-feed.js'
 import { THREADS_APART_CAPABILITY } from './commands/desktop-project-context.js'
@@ -77,6 +78,11 @@ import {
 	WORKFLOW_ENDED_NOTIFICATION,
 	WORK_ENDED_NOTIFICATION,
 } from './integrations/workflows/desktop.js'
+import {
+	WORKTREE_MOVE_CAPABILITY,
+	WORKTREE_REQUESTED_NOTIFICATION,
+	WORKTREE_WAKE_PREFIX,
+} from './integrations/worktrees/desktop.js'
 import { createPalInboxStarter } from './pals/inbox-start.js'
 import { PERMISSION_MODE_NAMES } from './permissions/mode-names.js'
 import { SCHEDULE_CARD_CAPABILITY } from './schedule/review-card.js'
@@ -334,6 +340,7 @@ describe('every recorded name still exists in what the host offers', () => {
 			'cli QUESTION_CLOSED_NOTIFICATION': QUESTION_CLOSED_NOTIFICATION,
 			'cli WORKFLOW_ENDED_NOTIFICATION': WORKFLOW_ENDED_NOTIFICATION,
 			'cli WORK_ENDED_NOTIFICATION': WORK_ENDED_NOTIFICATION,
+			'cli WORKTREE_REQUESTED_NOTIFICATION': WORKTREE_REQUESTED_NOTIFICATION,
 			'cli LIMITS_NOTIFICATION': LIMITS_NOTIFICATION,
 			'cli TOOL_SERVERS_NOTIFICATION': TOOL_SERVERS_NOTIFICATION,
 			'cli TURN_NOTICE_NOTIFICATION': TURN_NOTICE_NOTIFICATION,
@@ -348,6 +355,7 @@ describe('every recorded name still exists in what the host offers', () => {
 			'cli BROWSER_PANE_METHODS.tabs': BROWSER_PANE_METHODS.tabs,
 			'cli BROWSER_PANE_METHODS.useTab': BROWSER_PANE_METHODS.useTab,
 			'cli SHELL_TAB_READ_METHOD': SHELL_TAB_READ_METHOD,
+			'cli SIDE_CHAT_ACTIVITY_NOTIFICATION': SIDE_CHAT_ACTIVITY_NOTIFICATION,
 			'cli SECRET_ASK_METHOD': SECRET_ASK_METHOD,
 			'cli SECRET_CANCEL_METHOD': SECRET_CANCEL_METHOD,
 			'cli APP_ACT_METHOD': APP_ACT_METHOD,
@@ -361,6 +369,15 @@ describe('every recorded name still exists in what the host offers', () => {
 			.filter((entry) => sources[entry.from] !== entry.name)
 			.map((entry) => `${entry.name} (${entry.from} is ${sources[entry.from] ?? 'unknown'})`)
 		expect(wrong, `Notification names changed: ${wrong.join(', ')}\n${RULE}`).toEqual([])
+	})
+
+	it('starts the turn after a move with the words the app sends', () => {
+		const app = readFileSync(
+			join(ROOT, '..', 'desktop', 'src', 'shared', 'worktree-protocol.ts'),
+			'utf8',
+		)
+		expect(app).toContain(`WORKTREE_WAKE_PREFIX = '\\u0001${WORKTREE_WAKE_PREFIX.slice(1)}'`)
+		expect(app).toContain(`WORKTREE_REQUESTED_NOTIFICATION = '${WORKTREE_REQUESTED_NOTIFICATION}'`)
 	})
 
 	it('serves the Browser pane group whole, and names the capability the app announces for it', () => {
@@ -377,6 +394,7 @@ describe('every recorded name still exists in what the host offers', () => {
 			TOOL_SERVERS_CAPABILITY,
 			RETRY_LIVE_INPUT_CAPABILITY,
 			SHELL_TAB_CAPABILITY,
+			WORKTREE_MOVE_CAPABILITY,
 			QUESTION_ASIDE_CAPABILITY,
 			TASK_SUGGESTION_CAPABILITY,
 			APP_ACTIONS_CAPABILITY,

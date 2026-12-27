@@ -39,6 +39,8 @@ export type Decision =
 	| {
 			kind: 'plan'
 			plan?: string
+			/** The plan's own first heading: what its line calls it. */
+			title?: string
 			clipped?: true
 			/** The permission mode they picked, in the words of the mode menu. */
 			mode?: string
@@ -137,6 +139,39 @@ function questionReading(
 	}
 }
 
+/** The first heading of a plan, as plain words; a line inside a code block is not one. */
+export function planHeading(plan: string): string | undefined {
+	let fence: string | undefined
+	// The line before, while it could still be a heading underlined by the next one.
+	let above: string | undefined
+	for (const line of plan.split('\n')) {
+		const under = above !== undefined && /^ {0,3}(=+|-+)[ \t]*$/.test(line.trimEnd())
+		const heading = under ? above : /^ {0,3}#{1,6}[ \t]+(.+)$/.exec(line.trimEnd())?.[1]
+		above =
+			!fence &&
+			line.trim() &&
+			!/^\s*([-*+]\s|>|#|\||\d+[.)]\s|`{3}|~{3}|([-=*_])\2{2,}\s*$)/.test(line)
+				? line.trim()
+				: undefined
+		const mark = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1]
+		if (mark) {
+			if (!fence) fence = mark
+			else if (mark.startsWith(fence)) fence = undefined
+			continue
+		}
+		if (fence || !heading) continue
+		const words = heading
+			.replace(/[ \t]+#+$/, '')
+			.replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+			.replace(/(\*\*|__|~~)(.+?)\1/g, '$2')
+			.replace(/`([^`]*)`/g, '$1')
+			.replace(/\*([^*\s][^*]*)\*/g, '$1')
+			.trim()
+		if (words) return words
+	}
+	return undefined
+}
+
 function planReading(
 	tool: ProjectedToolCall,
 	state: ToolTranscriptState,
@@ -144,6 +179,7 @@ function planReading(
 	const facts = tool.facts?.kind === 'plan' ? tool.facts : undefined
 	if (facts) {
 		const mode = facts.mode ? MODE_NAMES[facts.mode] : undefined
+		const title = facts.plan ? planHeading(facts.plan) : undefined
 		return {
 			label:
 				facts.decision === 'approved'
@@ -157,6 +193,7 @@ function planReading(
 			decision: {
 				kind: 'plan',
 				plan: facts.plan,
+				...(title ? { title } : {}),
 				...(facts.clipped ? { clipped: true as const } : {}),
 				...(mode ? { mode } : {}),
 				...(facts.feedback ? { feedback: facts.feedback } : {}),

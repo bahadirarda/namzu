@@ -25,6 +25,10 @@
 .plan-steps li[data-status="completed"] {
 	color: var(--muted-foreground);
 }
+.plan-steps li[data-status="completed"] .plan-subject,
+.plan-box-steps > li[data-status="completed"] .plan-subject {
+	text-decoration: line-through;
+}
 .plan-steps li[data-status="failed"] .plan-mark {
 	color: var(--error-foreground);
 }

@@ -24,6 +24,20 @@ export function useOutputFollow(revision: unknown, enabled = true) {
 		const node = box.current
 		if (enabled && node && follow.current) node.scrollTop = node.scrollHeight
 	}, [revision, enabled])
+	// A box that was inside something shut has no end to move to until it is shown.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the box may first appear with the output.
+	useEffect(() => {
+		const node = box.current
+		if (!enabled || !node || typeof ResizeObserver === 'undefined') return
+		let hidden = node.clientHeight === 0
+		const observer = new ResizeObserver(() => {
+			const gone = node.clientHeight === 0
+			if (hidden && !gone && follow.current) node.scrollTop = node.scrollHeight
+			hidden = gone
+		})
+		observer.observe(node)
+		return () => observer.disconnect()
+	}, [revision, enabled])
 	return {
 		ref: box,
 		onScroll: ({ currentTarget: node }: UIEvent<HTMLPreElement>) => {

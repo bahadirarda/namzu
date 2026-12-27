@@ -23,6 +23,7 @@ import {
 	enterChords,
 	followUpChords,
 	ownQueueKey,
+	stayChord,
 } from '../shared/composer-sending.js'
 import { starterDraft } from '../shared/project-threads.js'
 import type {
@@ -41,7 +42,7 @@ import type { ProjectBranchView } from '../shared/protocol.js'
 import type { DesktopTurnHandoff } from '../shared/protocol.js'
 import { usableProviders } from '../shared/provider-connections.js'
 import type { QuestionResponse } from '../shared/question-protocol.js'
-import { AttachmentList } from './attachment-list.js'
+import { AttachmentList, useOrderAdded } from './attachment-list.js'
 import { AttachmentSessionContext } from './attachment-picture.js'
 import { type DraftEdit, REPLACED, useDraftEdits } from './command-intent.js'
 import { useCommandShortcuts } from './command-shortcuts-context.js'
@@ -51,6 +52,11 @@ import { useBoxFocus } from './composer-box-focus.js'
 import type { BranchControl } from './composer-branch-menu.js'
 import { caretAfterWords, caretPoint, copyBoxText } from './composer-caret.js'
 import { ComposerHandoff } from './composer-handoff.js'
+import {
+	type EarlierMessageSearch,
+	MessageSearchLine,
+	useMessageSearch,
+} from './composer-history-search-line.js'
 import {
 	type HistoryWalk,
 	activeWalk,
@@ -71,6 +77,7 @@ import {
 	pasteOverflow,
 	pasteOverflowNotice,
 	queueKeyName,
+	queueModifierName,
 	stopTooltip,
 } from './composer-input.js'
 import { decideComposerKey, isComposing } from './composer-keys.js'
@@ -115,6 +122,7 @@ import { useTwoPartDock } from './composer-two-part.js'
 import { heldListing, listingAge } from './file-listing.js'
 import { prepareIndex } from './file-panel/file-search.js'
 import { automaticChoiceNote } from './first-open-note.js'
+import { type ComposerGoal, GoalChip } from './goal.js'
 import { type EngineSurfaceControl, engineLabel } from './harness-picker.js'
 import { HomeBelow, HomeHeading, useHomeTravel } from './home-screen.js'
 import {
@@ -253,6 +261,7 @@ export function Composer({
 	running,
 	stopping = false,
 	history = [],
+	earlier,
 	liveInputSupported = false,
 	enterBehavior,
 	followUp,
@@ -266,9 +275,12 @@ export function Composer({
 	contextPanel,
 	pullRequest,
 	onSend,
+	onSendStay,
 	onQueue,
 	onStop,
 	stoppable = false,
+	holding = false,
+	summarising = false,
 	projectName,
 	noProject,
 	starters = DEFAULT_STARTERS,
@@ -318,6 +330,7 @@ export function Composer({
 	attachmentsBusy,
 	onAttach,
 	onAddFiles,
+	onFilesWaiting,
 	onRemoveAttachment,
 	settings,
 	capabilities,
@@ -329,9 +342,11 @@ export function Composer({
 	onOpenPlugins,
 	onSetPluginEnabled,
 	speechControl,
+	listening,
 	speechStatus,
 	surface,
 	slashHandlers,
+	goal,
 	userCommands = NO_COMMANDS,
 	onAttachCopy,
 	onCommandsWanted,
@@ -345,6 +360,8 @@ export function Composer({
 	modelMenuRequest?: number
 	/** What the "/" list can run here; a command without a handler is not listed. */
 	slashHandlers?: SlashHandlers
+	/** Present where this conversation can have a goal. */
+	goal?: ComposerGoal
 	/** The person's own commands and skills, listed after the window's rows; picking one writes it. */
 	userCommands?: readonly DesktopCommand[]
 	/** The "/" menu opened: the list of the person's commands is read again. */
@@ -352,9 +369,12 @@ export function Composer({
 	/** Attaches a copy of a file the draft names by path, in place of the name. */
 	onAttachCopy?: (path: string) => void
 	/** Reads a folder's file list for the "@" list; absent where files cannot be named. */
-	loadProjectFiles?: (
-		filesId: string,
-	) => Promise<{ root?: string; paths: string[]; folders?: string[]; truncated: boolean }>
+	loadProjectFiles?: (filesId: string) => Promise<{
+		root?: string
+		paths: string[]
+		folders?: string[]
+		truncated: boolean
+	}>
 	/** What the "@" list reads when that is not the project: a conversation's own folder. */
 	filesId?: string
 	/** Filled with the way to name a file from outside the box, while "@" is offered here. */
@@ -362,6 +382,8 @@ export function Composer({
 	/** The plus menu's tool server list; absent where the project has none to show. */
 	toolServers?: AddMenuToolServers
 	speechControl?: ReactNode
+	/** Voice input is on and hears the person. */
+	listening?: boolean
 	/** Voice lines (the one-time agreement, "Listening…", what just happened), drawn right above the box. */
 	speechStatus?: ReactNode
 	/** "Desktop | CLI": CLI sends open the engine's own command line in a terminal tab. */
@@ -419,8 +441,12 @@ export function Composer({
 	stopping?: boolean
 	/** What the person sent in this conversation, oldest first, for the up arrow. */
 	history?: readonly string[]
+	/** Everything the person sent in this conversation, newest first, read when a search begins. */
+	earlier?: EarlierMessageSearch
 	liveInputSupported?: boolean
 	sending: boolean
+	/** Enter was pressed and the message waits for files or for the one before it: it goes by itself. */
+	holding?: boolean
 	/** When Enter sends, as the settings have it. */
 	enterBehavior?: ComposerEnterBehavior
 	/** What sending does while a reply runs, as the settings have it. */
@@ -447,10 +473,14 @@ export function Composer({
 		review?: PrPanelControl
 	}
 	onSend: () => void
+	/** Set on the start screen: sends without opening the conversation it starts. */
+	onSendStay?: () => void
 	onQueue?: () => void
 	onStop: () => void
 	/** A message is on its way: Stop is offered before its reply starts. */
 	stoppable?: boolean
+	/** The conversation is being summarised, which is what Stop then stops. */
+	summarising?: boolean
 	projectName: string
 	/** The conversation belongs to no project: its name is not one to show as a project's. */
 	noProject?: boolean | undefined
@@ -527,7 +557,10 @@ export function Composer({
 	draftDisabled?: boolean
 	attachmentsBusy: boolean
 	onAttach: () => void
-	onAddFiles: (files: File[]) => void
+	/** `waited`: these were dropped earlier and held until the box could take them. */
+	onAddFiles: (files: File[], waited?: boolean) => void
+	/** Files were dropped that the box holds for now. */
+	onFilesWaiting?: () => void
 	onRemoveAttachment: (id: string) => void
 	settings: DesktopSendOptions
 	capabilities: ComposerModelSettings | null
@@ -556,6 +589,8 @@ export function Composer({
 	const dropBlocked = !attachmentsSupported ? UNSUPPORTED_ATTACHMENTS_HINT : undefined
 	const addFilesRef = useRef(onAddFiles)
 	addFilesRef.current = onAddFiles
+	const filesWaitingRef = useRef(onFilesWaiting)
+	filesWaitingRef.current = onFilesWaiting
 	const waitingDrops = useRef<{ sessionId: string | undefined; files: File[] }>({
 		sessionId,
 		files: [],
@@ -571,6 +606,7 @@ export function Composer({
 			area: () => inputRef.current?.closest<HTMLElement>('.chat-stage') ?? null,
 			onFiles: (files) => {
 				if (!importDisabledRef.current) return addFilesRef.current(files)
+				filesWaitingRef.current?.()
 				waitingDrops.current = {
 					sessionId,
 					files: [...waitingDropsFor(waitingDrops.current, sessionId), ...files],
@@ -597,15 +633,94 @@ export function Composer({
 		clearTimeout(waitingTimer.current)
 		const files = waitingDropsFor(waitingDrops.current, sessionId)
 		waitingDrops.current = { sessionId, files: [] }
-		if (files.length) addFilesRef.current(files)
+		if (files.length) addFilesRef.current(files, true)
 	}, [importDisabled, sessionId])
 	// Removal stays possible on engines that cannot take attachments, so a draft is never stranded.
 	const removeDisabled = sending || attachmentsBusy || draftDisabled || !connected
 	const attachmentsStranded = attachments.length > 0 && !attachmentsSupported
 	const { text: draft, references } = useMemo(() => readReferenceDraft(storedDraft), [storedDraft])
+	// Files named by reference and attached files share one strip, in the order each was added.
+	const referenceChips: AttachmentView[] = onOpenReference
+		? references.map((reference) => ({
+				id: referenceKey(reference),
+				name: referenceLabel(reference),
+				kind: 'text',
+				mediaType: 'text/plain',
+				size: 0,
+			}))
+		: []
+	const referenceIds = new Set(referenceChips.map((chip) => chip.id))
+	const strip = useOrderAdded([...referenceChips, ...attachments], sessionId ?? '')
 	const onDraftChange = (text: string, edit?: DraftEdit) =>
 		saveDraft(formatReferenceDraft(text, references), edit)
+	/** What a chip that is not a copy of a file says under its name; nothing for a file. */
+	const describeReference = (id: string) => {
+		const reference = references.find((item) => referenceKey(item) === id)
+		// Numbered as their marks on the replies are.
+		if (reference?.quote && reference.note !== undefined) {
+			const number =
+				references.filter((item) => item.quote && item.note !== undefined).indexOf(reference) + 1
+			const short = reference.excerpt.endsWith(QUOTE_SHORTENED)
+				? `, quote shortened to ${QUOTE_LIMIT.toLocaleString('en-US')} characters`
+				: ''
+			return {
+				note: reference.note
+					? `Comment ${number}${short}: ${reference.note}`
+					: `Comment ${number}${short}`,
+				title: reference.excerpt,
+				words: true,
+				openable: true,
+			}
+		}
+		if (reference?.quote)
+			return {
+				note: reference.excerpt.endsWith(QUOTE_SHORTENED)
+					? `Quote, shortened to ${QUOTE_LIMIT.toLocaleString('en-US')} characters`
+					: 'Quote',
+				title: reference.excerpt,
+				words: true,
+				openable: false,
+			}
+		if (reference?.terminal !== undefined)
+			return {
+				note: 'Excerpt',
+				title: reference.excerpt,
+				words: true,
+				openable: false,
+			}
+		if (reference?.pr)
+			return {
+				note: 'From the pull request, not your words',
+				title: reference.excerpt,
+				words: true,
+				openable: false,
+			}
+		if (reference?.note !== undefined)
+			return {
+				note: `Comment: ${reference.note}`,
+				title: reference.note,
+				openable: true,
+			}
+		if (!reference?.live) return undefined
+		const { live, path } = reference
+		return {
+			note: live === 'folder' ? 'This folder, not a copy' : 'This file, not a copy',
+			title: path,
+			openable: live === 'file' && relativeToProject(path, workFolder ?? projectPath) !== undefined,
+			...(live === 'file' && onAttachCopy
+				? {
+						action: {
+							label: 'Attach a copy',
+							onClick: () => onAttachCopy(path),
+						},
+					}
+				: {}),
+		}
+	}
 	const draftEdits = useDraftEdits()
+	// What the box holds now, for an answer that arrives after more was written.
+	const boxNow = useRef({ words: draft, sessionId })
+	boxNow.current = { words: draft, sessionId }
 	const cliMode = !compact && surface?.value === 'cli'
 	// A terminal takes only words of the person's own: with a file or another's words in the box the
 	// button sends here, and says so.
@@ -632,6 +747,29 @@ export function Composer({
 		inputRef.current?.setSelectionRange(caret, caret)
 	}, [draft, inputRef])
 	const mac = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform)
+	const messageSearch = useMessageSearch({
+		owner: `${projectId}\0${sessionId ?? ''}`,
+		draft,
+		input: inputRef,
+		earlier:
+			sessionId && earlier
+				? {
+						entries: earlier.entries,
+						// The draft keeps what it quotes while other words stand over its own.
+						hold: () => {
+							const held = earlier.hold()
+							const whole = (words: string) => formatReferenceDraft(words, references)
+							return {
+								show: (words) => held.show(whole(words)),
+								end: (words) => held.end(typeof words === 'string' ? whole(words) : words),
+							}
+						},
+					}
+				: undefined,
+		mac,
+		shortcuts: commandShortcuts,
+	})
+	const searching = messageSearch.search !== null
 	const [caret, setCaret] = useState(0)
 	useLayoutEffect(() => {
 		if (inputRef.current) caretAfterWords(inputRef.current)
@@ -791,7 +929,7 @@ export function Composer({
 		() => [...rows, ...ownRows(userCommands, rows)],
 		[rows, userCommands],
 	)
-	const query = commandsEnabled && focused ? slashQuery(draft, caret) : null
+	const query = commandsEnabled && focused && !searching ? slashQuery(draft, caret) : null
 	const matches = useMemo(() => (query === null ? [] : filterSlash(listed, query)), [listed, query])
 	const slashAsked = query !== null
 	// biome-ignore lint/correctness/useExhaustiveDependencies: read once each time the menu is asked for, not on every render.
@@ -802,7 +940,7 @@ export function Composer({
 	const slashOpen = query !== null && matches.length > 0 && dismissed !== slashKey
 	const slashIndex = Math.min(highlight.key === slashKey ? highlight.index : 0, matches.length - 1)
 	const mention =
-		commandsEnabled && focused && loadProjectFiles && !slashOpen && query === null
+		commandsEnabled && focused && loadProjectFiles && !searching && !slashOpen && query === null
 			? activeMention(draft, caret)
 			: null
 	const mentionKey = mention ? `m:${mention.start}:${mention.query}` : ''
@@ -849,7 +987,11 @@ export function Composer({
 						of: mentionOf,
 						age,
 						root: found.root,
-						value: { state: 'ready', index: prepareIndex(paths), truncated: found.truncated },
+						value: {
+							state: 'ready',
+							index: prepareIndex(paths),
+							truncated: found.truncated,
+						},
 					}
 				})
 			},
@@ -879,8 +1021,10 @@ export function Composer({
 	const menuOpen = slashOpen ? 'slash' : mentionOpen ? 'mention' : null
 	// A list that was closed with Esc opens again once what it was asked about is something else.
 	useEffect(() => {
+		// A search of earlier messages hides the lists without changing what they were asked about.
+		if (searching) return
 		if (dismissed !== null && dismissed !== slashKey && dismissed !== mentionKey) setDismissed(null)
-	}, [dismissed, slashKey, mentionKey])
+	}, [dismissed, slashKey, mentionKey, searching])
 	// Files picked from the "@" list stay coloured in the box, as a picked "/name" does.
 	const [pickedMentions, setPickedMentions] = useState<readonly string[]>([])
 	const livePicked = pickedMentions.filter((token) => draft.includes(token))
@@ -890,7 +1034,9 @@ export function Composer({
 	const suggestionShown =
 		suggestion !== undefined &&
 		suggestion !== spentSuggestion &&
+		!listening &&
 		draft === '' &&
+		!searching &&
 		attachments.length === 0 &&
 		!running &&
 		!draftDisabled &&
@@ -898,11 +1044,11 @@ export function Composer({
 			? suggestion
 			: undefined
 	useEffect(() => {
-		// Typing anything drops it.
-		if (suggestion !== undefined && draft !== '') setSpentSuggestion(suggestion)
+		// Typing anything drops it; a match a search only shows is not typing.
+		if (suggestion !== undefined && draft !== '' && !searching) setSpentSuggestion(suggestion)
 		// The next message the person sends clears it; whatever comes after is new, even in the same words.
 		if (suggestion === undefined) setSpentSuggestion(undefined)
-	}, [suggestion, draft])
+	}, [suggestion, draft, searching])
 	// The first suggestion of a run says how to take it; later ones do not repeat it.
 	const [hintFor, setHintFor] = useState<string | undefined>(undefined)
 	useEffect(() => {
@@ -913,7 +1059,11 @@ export function Composer({
 	// "/compact" and the person's own commands run only from a "/name" they wrote; one that would be
 	// sent as text is not marked as a command.
 	const onlyText = (name: string | undefined) =>
-		!commandTyped && (name === 'compact' || listed.some((row) => 'own' in row && row.name === name))
+		!commandTyped &&
+		(name === 'compact' ||
+			// "/goal clear" deletes, and "/goal approve gates" lets commands run: pasted, they are words.
+			name === 'goal' ||
+			listed.some((row) => 'own' in row && row.name === name))
 	const marked = commandsEnabled ? mirrorParts(listed, draft, slashOpen) : null
 	const mirror =
 		(marked && !onlyText(marked.command.slice(1)) ? marked : null) ??
@@ -1017,7 +1167,13 @@ export function Composer({
 	}
 	const pickRow = (row: SlashRow | OwnSlashRow) => {
 		// The person's own command never runs from the list: sending the written line does.
-		const pick = 'own' in row ? { text: `/${row.name} `, run: false } : pickSlash(row)
+		// Picking "/goal" turns the box into the goal's: the objective is written next, with no name.
+		const pick =
+			'own' in row
+				? { text: `/${row.name} `, run: false }
+				: row.id === 'goal'
+					? { text: '', run: true }
+					: pickSlash(row)
 		setWalk(null)
 		setDismissed(null)
 		if (pick.run && !('own' in row)) {
@@ -1120,6 +1276,8 @@ export function Composer({
 		return true
 	}
 	const queueDraft = () => {
+		// What goes out is what the box shows: a match shown by a search is taken first.
+		messageSearch.keep()
 		takeCommandName()
 		onQueue?.()
 	}
@@ -1128,8 +1286,28 @@ export function Composer({
 		if (followUp === 'queue' && holdOffered) onQueue?.()
 		else onSend()
 	}
+	// A goal is taken from a "/goal ..." line, or from anything written while the box takes a goal.
+	// The box keeps the words until the goal has them.
+	const takeGoal = (): boolean => {
+		if (!goal || !commandsEnabled) return false
+		const line = slashLine(rows, draft)
+		const named = line?.entry.name === 'goal' && !onlyText('goal') ? line.argument : undefined
+		const words = named || (goal.writing && !line ? draft.trim() : undefined)
+		if (!words) return false
+		const sent = { words: draft, sessionId }
+		goal.onSubmit(words, () => {
+			// What was written since, in the same conversation, stays in the box.
+			if (boxNow.current.sessionId === sent.sessionId && boxNow.current.words !== sent.words) return
+			setWalk(null)
+			onDraftChange('')
+			setCaret(0)
+		})
+		return true
+	}
 	// Enter and the send button first ask whether the box holds a command; one runs and sends no reply.
 	const submit = (deliver: () => void = sendDraft) => {
+		messageSearch.keep()
+		if (takeGoal()) return
 		if (commandsEnabled) {
 			const renamed = renamedSlash(draft)
 			if (renamed) {
@@ -1264,12 +1442,26 @@ export function Composer({
 	const [stopTipOpen, setStopTipOpen] = useState(false)
 	const editableRows = pending.rows.filter((row) => row.editable)
 	const editingPending = pendingEditing !== null
+	/** The waiting message an empty box's Cmd or Ctrl with Enter sends now. */
+	const firstWaiting =
+		// A file on its way into the box makes it not empty.
+		running &&
+		!attachmentsBusy &&
+		!editingPending &&
+		pendingActions?.canSendNow &&
+		!pendingActions.disabled
+			? pending.rows.find((row) => row.kind === 'queued' && !row.recover && !row.paused)
+			: undefined
 	const touch = useTouchPointer()
+	// Something is on its way out, or waits to be: the arrow spins and takes no press.
+	const busyWith =
+		sending || holding ? 'Sending' : attachmentsBusy && hasContent ? 'Adding files' : ''
 	const sendDisabled = terminalSend
-		? !choice.provider || sending || !connected
+		? !choice.provider || sending || holding || !connected
 		: !hasContent ||
 			!choice.provider ||
 			sending ||
+			holding ||
 			attachmentsBusy ||
 			attachmentsStranded ||
 			!connected
@@ -1277,10 +1469,20 @@ export function Composer({
 	// is something that can be sent; Esc still stops then. Both are kept where Esc cannot do that: a
 	// finger has none, and while a card is above the box Esc answers the card.
 	const stopOffered = running || stoppable
-	const sendTakesPlace = hasContent && !sendDisabled
+	// A kept press keeps the place too: its spinner is what shows that the message will go. A send is
+	// refused while the conversation is being summarised, so Stop keeps the place then.
+	const sendTakesPlace = !summarising && (holding || (hasContent && !sendDisabled))
 	const bothKept = touch || permissions.length > 0
 	const stopShown = stopOffered && (bothKept || !sendTakesPlace)
 	const sendShown = !stopOffered || bothKept || sendTakesPlace
+	// Send that takes Stop's place fades in after it; a change of conversation is not that.
+	const [slot, setSlot] = useState({ owner: sessionId, stop: stopShown, swapped: false })
+	if (slot.owner !== sessionId || slot.stop !== stopShown)
+		setSlot({
+			owner: sessionId,
+			stop: stopShown,
+			swapped: slot.owner === sessionId && slot.stop && !stopShown && sendShown,
+		})
 	// A Stop that leaves takes its tooltip with it.
 	useEffect(() => {
 		if (!stopShown) setStopTipOpen(false)
@@ -1315,6 +1517,13 @@ export function Composer({
 				? undefined
 				: otherKey
 	const holdKey = queueKeyName(mac, queueChanged)
+	// A goal being written is set here and opens no fresh screen, so staying is not offered for it.
+	const canStay = Boolean(onSendStay) && !running && !terminalSend && !goal?.writing
+	// Named only where Enter alone sends: elsewhere the chord beside it is what a person needs.
+	const stayBinding =
+		canStay && enterInUse === 'enter'
+			? stayChord(mac, commandShortcuts, enterBehavior, followUp)
+			: undefined
 	const recallKey = commandHint('composer-older', mac, commandShortcuts) ?? null
 	const boxInput = {
 		cliMode,
@@ -1456,7 +1665,9 @@ export function Composer({
 			// What the pane has left for the card and the waiting rows once everything else in the dock
 			// has its height. The card is what the person reads, so it has its room first and the rows
 			// keep at least one. Their full heights are read, so neither room depends on the other's cap.
-			const card = bottom.querySelector('[data-chat-composer-stack] > fieldset')
+			const card = bottom.querySelector(
+				'[data-chat-composer-stack] > :is(fieldset, [data-composer-cards])',
+			)
 			const list = bottom.querySelector('.pending-list')
 			const left =
 				stage.clientHeight -
@@ -1617,7 +1828,11 @@ export function Composer({
 											reviewModes ??
 											defaultPermissionModes(permissionEngine ?? harnessView?.selected ?? 'namzu')
 										).includes('accept-edits')
-											? () => onSettingsChange({ ...settings, permissionMode: 'accept-edits' })
+											? () =>
+													onSettingsChange({
+														...settings,
+														permissionMode: 'accept-edits',
+													})
 											: undefined
 									}
 									ruleSaving={
@@ -1688,130 +1903,51 @@ export function Composer({
 									data-approval={permissions.length > 0}
 									className="relative"
 								>
-									{references.length > 0 && onOpenReference && (
-										<div className="pb-3">
-											<AttachmentList
-												attachments={references.map((reference) => ({
-													id: referenceKey(reference),
-													name: referenceLabel(reference),
-													kind: 'text',
-													mediaType: 'text/plain',
-													size: 0,
-												}))}
-												disabled={sending || draftDisabled}
-												fallbackFocus={inputRef}
-												label={
-													references.some(
-														(reference) =>
-															reference.live ||
-															reference.quote ||
-															reference.pr ||
-															reference.terminal !== undefined,
-													)
+									{strip.length > 0 && (
+										<AttachmentList
+											attachments={strip}
+											layout="tray"
+											label={
+												attachments.length > 0
+													? 'Attached files'
+													: references.some(
+																(reference) =>
+																	reference.live ||
+																	reference.quote ||
+																	reference.pr ||
+																	reference.terminal !== undefined,
+															)
 														? 'Referenced files and quotes'
-														: undefined
-												}
-												describe={(id) => {
-													const reference = references.find((item) => referenceKey(item) === id)
-													// Numbered as their marks on the replies are.
-													if (reference?.quote && reference.note !== undefined) {
-														const number =
-															references
-																.filter((item) => item.quote && item.note !== undefined)
-																.indexOf(reference) + 1
-														const short = reference.excerpt.endsWith(QUOTE_SHORTENED)
-															? `, quote shortened to ${QUOTE_LIMIT.toLocaleString('en-US')} characters`
-															: ''
-														return {
-															note: reference.note
-																? `Comment ${number}${short}: ${reference.note}`
-																: `Comment ${number}${short}`,
-															title: reference.excerpt,
-															words: true,
-															openable: true,
-														}
-													}
-													if (reference?.quote)
-														return {
-															note: reference.excerpt.endsWith(QUOTE_SHORTENED)
-																? `Quote, shortened to ${QUOTE_LIMIT.toLocaleString('en-US')} characters`
-																: 'Quote',
-															title: reference.excerpt,
-															words: true,
-															openable: false,
-														}
-													if (reference?.terminal !== undefined)
-														return {
-															note: 'Excerpt',
-															title: reference.excerpt,
-															words: true,
-															openable: false,
-														}
-													if (reference?.pr)
-														return {
-															note: 'From the pull request, not your words',
-															title: reference.excerpt,
-															words: true,
-															openable: false,
-														}
-													if (reference?.note !== undefined)
-														return {
-															note: `Comment: ${reference.note}`,
-															title: reference.note,
-															openable: true,
-														}
-													if (!reference?.live) return undefined
-													const { live, path } = reference
-													return {
-														note:
-															live === 'folder'
-																? 'This folder, not a copy'
-																: 'This file, not a copy',
-														title: path,
-														openable:
-															live === 'file' &&
-															relativeToProject(path, workFolder ?? projectPath) !== undefined,
-														...(live === 'file' && onAttachCopy
-															? {
-																	action: {
-																		label: 'Attach a copy',
-																		onClick: () => onAttachCopy(path),
-																	},
-																}
-															: {}),
-													}
-												}}
-												onOpen={(id) => {
-													const reference = references.find((item) => referenceKey(item) === id)
-													if (reference) onOpenReference(reference)
-												}}
-												onRemove={(id) => {
-													// A comment on a passage is removed by what keeps track of its place.
-													const going = references.find((item) => referenceKey(item) === id)
-													if (going?.quote && going.note !== undefined && onRemoveComment)
-														onRemoveComment(going)
-													else
-														saveDraft(
-															formatReferenceDraft(
-																draft,
-																references.filter((reference) => referenceKey(reference) !== id),
-															),
-														)
-												}}
-											/>
-										</div>
-									)}
-									{attachments.length > 0 && (
-										<div className="pb-3">
-											<AttachmentList
-												attachments={attachments}
-												layout="tray"
-												disabled={removeDisabled}
-												fallbackFocus={inputRef}
-												onRemove={onRemoveAttachment}
-												onReplace={onReplaceAttachment}
-											/>
-										</div>
+														: 'Line references'
+											}
+											disabled={(id) =>
+												referenceIds.has(id) ? sending || draftDisabled : removeDisabled
+											}
+											fallbackFocus={inputRef}
+											onReplace={onReplaceAttachment}
+											describe={describeReference}
+											opens={(id) =>
+												referenceIds.has(id) && describeReference(id)?.openable !== false
+											}
+											onOpen={(id) => {
+												const reference = references.find((item) => referenceKey(item) === id)
+												if (reference) onOpenReference?.(reference)
+											}}
+											onRemove={(id) => {
+												if (!referenceIds.has(id)) return onRemoveAttachment(id)
+												// A comment on a passage is removed by what keeps track of its place.
+												const going = references.find((item) => referenceKey(item) === id)
+												if (going?.quote && going.note !== undefined && onRemoveComment)
+													onRemoveComment(going)
+												else
+													saveDraft(
+														formatReferenceDraft(
+															draft,
+															references.filter((reference) => referenceKey(reference) !== id),
+														),
+													)
+											}}
+										/>
 									)}
 									{attachmentsStranded && (
 										<output className="block pb-2 text-xs text-muted-foreground">
@@ -1832,6 +1968,7 @@ export function Composer({
 											{walking.stash ? '↓ brings back what you were typing' : '↓ goes forward'}
 										</output>
 									)}
+									{messageSearch.search && <MessageSearchLine search={messageSearch.search} />}
 									{attachmentsBusy && (
 										<output className="pb-2 text-xs text-muted-foreground">Adding files…</output>
 									)}
@@ -1871,6 +2008,7 @@ export function Composer({
 											aria-autocomplete={menuOpen ? 'list' : undefined}
 											onFocus={() => setFocused(true)}
 											onBlur={() => setFocused(false)}
+											onPointerDown={messageSearch.keep}
 											onSelect={(event) => {
 												draftEdits.mark(event.currentTarget)
 												setCaret(event.currentTarget.selectionStart)
@@ -1890,7 +2028,7 @@ export function Composer({
 											disabled={draftDisabled}
 											// An open menu owns Enter and Tab, so their hint would be wrong.
 											title={
-												menuOpen
+												menuOpen || listening
 													? undefined
 													: composerPlaceholderTitle({
 															...boxInput,
@@ -1900,21 +2038,30 @@ export function Composer({
 														})
 											}
 											placeholder={
-												suggestionShown
-													? ''
-													: composerPlaceholder({
-															...boxInput,
-															compact,
-															cliLabel,
-															slashMenu: commandsEnabled && !centered,
-															queueKey: queueChanged,
-															sendNowKey: queuesFirst ? otherKey : undefined,
-														})
+												goal?.writing
+													? 'Describe the goal and how you will know it is reached'
+													: suggestionShown
+														? ''
+														: composerPlaceholder({
+																...boxInput,
+																compact,
+																cliLabel,
+																slashMenu: commandsEnabled && !centered,
+																queueKey: queueChanged,
+																// With a message waiting, the chord on an empty box sends that one.
+																sendNowKey: firstWaiting
+																	? `${queueModifierName(mac)}+Enter`
+																	: queuesFirst
+																		? otherKey
+																		: undefined,
+																listening,
+															})
 											}
 											onChange={(event) => {
 												if (keepPasteNotice.current) keepPasteNotice.current = false
 												else setPasteNotice(undefined)
 												setWalk(null)
+												messageSearch.keep()
 												setCaret(event.target.selectionStart)
 												onDraftChange(
 													event.target.value,
@@ -1934,6 +2081,7 @@ export function Composer({
 												takeLongText(text)
 											}}
 											onPaste={(event) => {
+												messageSearch.keep()
 												draftEdits.mark(event.currentTarget)
 												const files = Array.from(event.clipboardData.files)
 												const text = event.clipboardData.getData('text/plain')
@@ -1946,7 +2094,10 @@ export function Composer({
 												if (decision.action === 'default') {
 													const target = event.currentTarget
 													if (isMaterialPaste(text))
-														onMaterialPaste?.({ start: target.selectionStart, text })
+														onMaterialPaste?.({
+															start: target.selectionStart,
+															text,
+														})
 													const left = pasteOverflow({
 														current: target.value,
 														selectionStart: target.selectionStart,
@@ -1975,6 +2126,10 @@ export function Composer({
 												keepPasteNotice.current = false
 												const target = event.currentTarget
 												draftEdits.mark(target)
+												// A search of earlier messages takes its keys before anything else.
+												// The arrows' own walk stays: a cancelled search gives back the draft it
+												// stood on, and any other words end it by themselves.
+												if (messageSearch.onKeyDown(event)) return
 												const key = decideComposerKey({
 													overrides: commandShortcuts,
 													code: event.code,
@@ -1990,6 +2145,7 @@ export function Composer({
 													selectionEnd: target.selectionEnd,
 													hasDraft,
 													editableQueued: editableRows.length > 0,
+													sendNowReady: firstWaiting !== undefined,
 													editingPending,
 													hasHistory: history.length > 0,
 													walking: walking !== null,
@@ -1999,10 +2155,10 @@ export function Composer({
 														Boolean(onQueue) &&
 														hasPrompt &&
 														attachments.length === 0 &&
-														!sending &&
 														!attachmentsStranded,
 													enterBehavior,
 													followUp,
+													canStay,
 													menu: menuOpen,
 													canAttach: !importDisabled,
 													mac,
@@ -2067,6 +2223,14 @@ export function Composer({
 														inputRef.current?.focus()
 														onAttach()
 														return
+													case 'send-now': {
+														event.preventDefault()
+														if (event.repeat || !firstWaiting) return
+														if (firstWaiting.movable && pendingActions?.onRunInBackground)
+															pendingActions.onRunInBackground(firstWaiting)
+														else pendingActions?.onSendNow(firstWaiting.id)
+														return
+													}
 													case 'edit-queued': {
 														event.preventDefault()
 														const newest = editableRows[editableRows.length - 1]
@@ -2084,13 +2248,22 @@ export function Composer({
 													}
 													case 'queue':
 														event.preventDefault()
-														queueDraft()
+														if (!takeGoal()) queueDraft()
 														return
 													case 'send':
+													case 'send-and-stay':
 													case 'steer': {
 														event.preventDefault()
-														const deliver = key.action === 'steer' ? onSend : sendDraft
-														if (commandsEnabled && (renamedSlash(draft) || slashLine(rows, draft)))
+														const deliver =
+															key.action === 'steer'
+																? onSend
+																: key.action === 'send-and-stay' && onSendStay
+																	? onSendStay
+																	: sendDraft
+														if (
+															goal?.writing ||
+															(commandsEnabled && (renamedSlash(draft) || slashLine(rows, draft)))
+														)
 															submit(deliver)
 														else if (noProvider) focusConnectCard()
 														else if (!attachmentsStranded) deliver()
@@ -2134,7 +2307,12 @@ export function Composer({
 									data-chat-composer-footer
 									className="flex min-w-0 flex-nowrap items-center justify-between gap-2 overflow-visible"
 								>
-									{!compact && <div className="composer-footer-options">{plusControl}</div>}
+									{!compact && (
+										<div className="composer-footer-options">
+											{plusControl}
+											{goal?.writing && <GoalChip onLeave={goal.onLeave} />}
+										</div>
+									)}
 									<div className="pal-composer-send-actions flex shrink-0 flex-nowrap items-center justify-end gap-2">
 										{compact &&
 											!waiting &&
@@ -2166,7 +2344,9 @@ export function Composer({
 																	? 'Stopping reply'
 																	: running
 																		? 'Stop reply'
-																		: 'Stop sending'
+																		: summarising
+																			? 'Stop summarising'
+																			: 'Stop sending'
 															}
 															aria-busy={stopping}
 															data-stopping={stopping ? 'true' : undefined}
@@ -2189,9 +2369,17 @@ export function Composer({
 														? 'Stopping this reply…'
 														: !running
 															? 'Stop · Esc'
-															: stopTooltip({ waitingOnPerson, liveInputSupported })}
+															: stopTooltip({
+																	waitingOnPerson,
+																	liveInputSupported,
+																})}
 												</TooltipPopup>
 											</Tooltip>
+										)}
+										{slot.swapped && !stopShown && (
+											<span className="composer-stop-leaving" aria-hidden="true">
+												<span className="composer-stop-square" />
+											</span>
 										)}
 										{sendShown && (
 											<Tooltip>
@@ -2200,19 +2388,20 @@ export function Composer({
 														<button
 															type="button"
 															className="composer-send"
+															data-swapped={slot.swapped || undefined}
 															aria-disabled={noProvider && !terminalSend ? true : undefined}
 															aria-label={
-																terminalSend
-																	? `Open ${cliLabel} in a terminal`
-																	: sending
-																		? 'Sending'
+																busyWith
+																	? busyWith
+																	: terminalSend
+																		? `Open ${cliLabel} in a terminal`
 																		: running && sendsNow
 																			? 'Send to current reply'
 																			: running
 																				? 'Queue message'
 																				: 'Send message'
 															}
-															aria-busy={sending}
+															aria-busy={busyWith !== ''}
 															disabled={sendDisabled}
 															onClick={(event) => {
 																if (noProvider) {
@@ -2227,24 +2416,24 @@ export function Composer({
 														/>
 													}
 												>
-													{sending ? (
+													{busyWith ? (
 														<LoaderCircleIcon
 															className="composer-send-spinner size-3.5"
 															aria-hidden="true"
 														/>
 													) : terminalSend ? (
-														<TerminalIcon className="size-3.5" />
+														<TerminalIcon className="size-(--box-glyph)" />
 													) : (
-														<ArrowUpIcon className="size-4" />
+														<ArrowUpIcon className="size-(--box-glyph)" />
 													)}
 												</TooltipTrigger>
 												<TooltipPopup>
-													{terminalSend
-														? `Open ${cliLabel} in a terminal${sendHint}`
-														: noProvider
-															? 'Connect a model to send'
-															: sending
-																? 'Sending'
+													{busyWith
+														? busyWith
+														: terminalSend
+															? `Open ${cliLabel} in a terminal${sendHint}`
+															: noProvider
+																? 'Connect a model to send'
 																: running
 																	? sendsNow
 																		? waiting
@@ -2254,11 +2443,16 @@ export function Composer({
 																			? `Queue for the next reply${sendHint}. The request stays open.`
 																			: `Queue for the next reply${sendHint}`
 																	: `Send message${sendHint}`}
+													{stayBinding && !menuOpen && !sending && !noProvider && (
+														<span className="composer-send-also">
+															Send and stay here · {bindingHint(stayBinding, mac)}
+														</span>
+													)}
 													{/* An open list of suggestions takes the key for itself. */}
 													{holdOffered &&
 														(queuesFirst || holdKey) &&
 														!menuOpen &&
-														!sending &&
+														!busyWith &&
 														!noProvider && (
 															<span className="composer-send-also">
 																{queuesFirst
@@ -2298,7 +2492,13 @@ export function Composer({
 														>
 															<Menu.Item
 																className="conversation-actions-item"
-																onClick={queuesFirst ? () => submit(onSend) : queueDraft}
+																onClick={
+																	queuesFirst
+																		? () => submit(onSend)
+																		: () => {
+																				if (!takeGoal()) queueDraft()
+																			}
+																}
 															>
 																{queuesFirst ? 'Add to this reply' : 'Send after this reply'}
 															</Menu.Item>

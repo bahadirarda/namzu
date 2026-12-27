@@ -70,6 +70,11 @@ import { admitNotification } from '../../integrations/notifications/desktop/thro
 import { jobLayers, laterOffer, saveAllowed } from '../allow-later.js'
 import { approvalWaitMs, nextTimeEndsWait, waitEnd } from '../approval.js'
 import { settingsChanges, settingsRefusal } from '../blocked.js'
+import {
+	CONVERSATION_GONE,
+	conversationLogExists,
+	pauseForGoneConversation,
+} from '../conversation.js'
 import { deliverRunToSource } from '../delivery.js'
 import { childEnvironment } from '../env.js'
 import { isFinal, readRunResult, writeRunResult } from '../fire/result.js'
@@ -100,6 +105,8 @@ import {
 } from '../store/state.js'
 import {
 	type ActiveRun,
+	SCHEDULE_FORMAT_VERSION_CONVERSATION,
+	type ScheduleDelayReason,
 	type ScheduleJob,
 	type ScheduleJobState,
 	type ScheduleQueuedOccurrence,
@@ -108,6 +115,8 @@ import {
 	type ScheduleRunResult,
 	type ScheduleRunStatus,
 	type ScheduleRunTrigger,
+	type SourceConversationDelivery,
+	continuedConversation,
 	runResultVersion,
 } from '../types.js'
 import { pruneWatchEvents } from '../watch/event.js'
@@ -133,6 +142,12 @@ import {
 } from './watch.js'
 
 export { EXIT_STOP_REQUESTED }
+
+/** The person's conversation a run is a turn in, as its tracked entry names it. */
+function conversationOf(run: Pick<ActiveRun, 'delivery'>): { conversation?: string } {
+	const source = continuedConversation(run)
+	return source ? { conversation: source.sessionId } : {}
+}
 
 export const LEASE_TTL_MS = 90_000
 export const LEASE_RENEW_MS = 30_000
@@ -253,6 +268,8 @@ interface Tracked {
 	readonly runId: string
 	readonly folder: string
 	readonly writes: boolean
+	/** The conversation this run is a turn in, when it is one of the person's. */
+	readonly conversation?: string
 	readonly run?: SpawnedRun
 }
 
@@ -324,7 +341,7 @@ export class ScheduleDaemon {
 	#startFingerprint = ''
 	#lastHousekeeping = 0
 	/** Why a queued run is waiting, for its run record once it starts. */
-	readonly #delayReasons = new Map<string, 'concurrency-cap' | 'folder-busy'>()
+	readonly #delayReasons = new Map<string, ScheduleDelayReason>()
 	#finalizing: Promise<void>[] = []
 	/** Keep exit finalization behind a tick that still holds an older state snapshot. */
 	#stateTail: Promise<void> = Promise.resolve()
@@ -1046,11 +1063,11 @@ export class ScheduleDaemon {
 			waiting?.status === 'awaiting-approval' &&
 			!waiting.answer &&
 			session !== undefined &&
-			nextTimeEndsWait(job) &&
+			nextTimeEndsWait(job, waiting) &&
 			!(await sessionLeaseLive(session, now))
 		// The ask was already declined for want of an answer, the computer having slept past both
 		// times or the folder being busy: the time due now waits for that run instead of being skipped.
-		const declined = waiting?.answer?.kind === 'unanswered' && nextTimeEndsWait(job)
+		const declined = waiting?.answer?.kind === 'unanswered' && nextTimeEndsWait(job, waiting)
 		const evaluationState: ScheduleEvaluationState = {
 			...(state.lastEvaluatedAt ? { lastEvaluatedAt: state.lastEvaluatedAt } : {}),
 			...(state.jobRevision !== undefined ? { jobRevision: state.jobRevision } : {}),
@@ -1461,6 +1478,7 @@ export class ScheduleDaemon {
 					runId: run.runId,
 					folder: job.folder.canonical,
 					writes: allowsWrites(job.permissions),
+					...conversationOf(run),
 				})
 				return state
 			}
@@ -1469,7 +1487,8 @@ export class ScheduleDaemon {
 			const resumedFor = run.resumedAt ? now - Date.parse(run.resumedAt) : Number.NaN
 			if (
 				(resumedFor >= 0 && resumedFor < START_GRACE_MS) ||
-				(!ref &&
+				// A run in a person's conversation names it before it takes that conversation's lease.
+				((!ref || (result?.inConversation === true && !result.turnId)) &&
 					now - Date.parse(run.startedAt) < (run.noSessionGraceMs ?? noSessionStartGraceMs(job)))
 			) {
 				this.#running.set(run.runId, {
@@ -1477,6 +1496,7 @@ export class ScheduleDaemon {
 					runId: run.runId,
 					folder: job.folder.canonical,
 					writes: allowsWrites(job.permissions),
+					...conversationOf(run),
 				})
 				return state
 			}
@@ -1484,7 +1504,11 @@ export class ScheduleDaemon {
 			// The process is gone. The session log says how far the turn got.
 			const facts = ref ? await sessionFacts(ref) : null
 			await this.#ensureOwner()
-			if (facts?.activeTurn?.paused) {
+			// In a person's own conversation only the run's turn speaks for the run.
+			const turn = run.turnId ?? result?.turnId
+			const theirs =
+				result?.inConversation === true && (!turn || facts?.activeTurn?.turnId !== turn)
+			if (facts?.activeTurn?.paused && !theirs) {
 				return this.#finalize(
 					job,
 					run,
@@ -1499,7 +1523,9 @@ export class ScheduleDaemon {
 				)
 			}
 			const outcome =
-				facts && !facts.activeTurn ? turnOutcome(facts, run.turnId ?? result?.turnId) : undefined
+				facts && (result?.inConversation ? turn !== undefined : !facts.activeTurn)
+					? turnOutcome(facts, turn)
+					: undefined
 			return this.#finalize(
 				job,
 				run,
@@ -1692,7 +1718,7 @@ export class ScheduleDaemon {
 			paths,
 			withoutUndefined({
 				...(first ?? this.#emptyResult(job, run)),
-				v: 1,
+				v: first?.inConversation ? SCHEDULE_FORMAT_VERSION_CONVERSATION : 1,
 				status: 'running',
 				exitCode: 0,
 				// The run has not ended: what delivery reads as its end time is the next one.
@@ -1830,7 +1856,10 @@ export class ScheduleDaemon {
 		return {
 			...(earlier?.refusedCalls ? { refusedCalls: earlier.refusedCalls } : {}),
 			...(earlier?.failedCalls ? { failedCalls: earlier.failedCalls } : {}),
-			v: 1,
+			...(earlier?.inConversation
+				? { inConversation: true as const, sessionId: earlier.sessionId }
+				: {}),
+			v: earlier?.inConversation ? 4 : 1,
 			kind: 'schedule-run-result',
 			runId: run.runId,
 			jobId: job.id,
@@ -1926,7 +1955,54 @@ export class ScheduleDaemon {
 		// answered it in a terminal.
 		if (run.status === 'awaiting-approval' && !run.waitingSince) this.#setEarlierWordApart(job, run)
 		this.#running.delete(run.runId)
+		// A turn left open in a person's conversation is closed whatever ended the run: gone on with
+		// from there, it would run under that conversation's permissions.
+		const turn = result.turnId ?? run.turnId
+		const slug = result.projectSlug ?? run.projectSlug
+		const sessionId = result.sessionId ?? run.sessionId
+		if (
+			result.inConversation === true &&
+			status !== 'awaiting-approval' &&
+			status !== 'completed' &&
+			turn &&
+			slug &&
+			sessionId
+		)
+			this.#finalizing.push(
+				abandonParkedTurn(
+					{ home: paths.home, projectSlug: slug, sessionId },
+					turn,
+					RUN_STOPPED_WORKING,
+				).catch(() => undefined),
+			)
 		const current = readState(paths, job.id)
+		// It found its conversation taken, so nothing ran: the same occurrence waits in the queue,
+		// as one that found it so before it started does. A newer one already there replaces it.
+		if (result.transient === 'conversation-busy') {
+			const waits = withoutUndefined({
+				...current,
+				activeRun: undefined,
+				queuedNext:
+					current.queued || current.queuedNext
+						? current.queuedNext
+						: withoutUndefined({
+								// An instant, the only kind of key besides a manual run an older Namzu accepts.
+								key: String(now),
+								scheduledFor: run.scheduledFor ?? run.startedAt,
+								trigger: run.trigger,
+								queuedAt: at,
+								retry: run.retry,
+								// The occurrence it is: a watched update is read by this name.
+								retryOf: run.retryOf ?? run.key,
+								retryRevision: run.retry === undefined ? undefined : run.revision,
+								digest: run.digest,
+							}),
+			})
+			appendRunRecord(paths, job.id, run, result, at, undefined)
+			writeState(paths, waits)
+			this.#delayReasons.set(job.id, 'conversation-busy')
+			return waits
+		}
 		const failed =
 			status === 'failed' ||
 			status === 'blocked-config' ||
@@ -2005,6 +2081,7 @@ export class ScheduleDaemon {
 					status,
 					endedAt: result.endedAt ?? at,
 					sessionId: result.sessionId,
+					inConversation: result.inConversation,
 					refusedCalls: result.refusedCalls?.count,
 					failedCalls: result.failedCalls?.count,
 					// A completed run has a reason only when a step was left out for want of an answer.
@@ -2016,8 +2093,15 @@ export class ScheduleDaemon {
 		}
 		// A skipped run has nothing to deliver to a source conversation.
 		// Nor a run that only failed to be continued: it waits as it did, and that was delivered.
+		// Nor a run whose turn is in that conversation: what it did is there to read.
+		// Nor one whose conversation is gone: there is nowhere to tell it.
+		const said =
+			(result.inConversation === true &&
+				(result.turnId !== undefined || result.reason === CONVERSATION_GONE)) ||
+			// Nor one switched away from its conversation: that posts nothing into it.
+			(run.delivery?.kind === 'source-conversation' && run.delivery.continues === false)
 		if (
-			(run.delivery && !skipped && !repeated && !result.resumeBlocked) ||
+			(run.delivery && !skipped && !repeated && !result.resumeBlocked && !said) ||
 			result.scriptReport?.nextState !== undefined
 		) {
 			const snapshot: ScheduleRunResult = {
@@ -2139,6 +2223,7 @@ export class ScheduleDaemon {
 										{
 											waitingSince: next.activeRun.waitingSince,
 											nextFireAt: next.nextFireAt,
+											run: next.activeRun,
 										},
 										now,
 									).at,
@@ -2188,6 +2273,35 @@ export class ScheduleDaemon {
 			'namzu.schedule.status': status,
 		})
 		return next
+	}
+
+	/**
+	 * Whether a task's run can be a turn of its conversation now. A reply running there, or a turn
+	 * waiting for the person, is never cut into.
+	 */
+	async #conversationState(
+		source: SourceConversationDelivery,
+		jobId: string,
+		now: number,
+	): Promise<'free' | 'busy' | 'gone'> {
+		const home = this.#o.paths.home
+		if (!conversationLogExists(home, source)) return 'gone'
+		if ([...this.#running.values()].some((t) => t.conversation === source.sessionId)) return 'busy'
+		const ref = { home, projectSlug: source.projectSlug, sessionId: source.sessionId }
+		if (await sessionLeaseLive(ref, now)) return 'busy'
+		const facts = await sessionFacts(ref)
+		// A log that cannot be read just now is looked at again, not taken for gone.
+		if (!facts) return 'busy'
+		if (facts.archived) return 'gone'
+		if (!facts.activeTurn) return 'free'
+		// A run of this task that died leaves its turn open: closed, or nothing would run here again.
+		const last = readState(this.#o.paths, jobId).lastRun
+		const turn = facts.activeTurn.turnId
+		if (last?.inConversation && readRunResult(this.#o.paths, jobId, last.runId)?.turnId === turn) {
+			await abandonParkedTurn(ref, turn, RUN_STOPPED_WORKING).catch(() => undefined)
+			await this.#ensureOwner()
+		}
+		return 'busy'
 	}
 
 	/** Start queued runs, oldest first, within the cap and the folder lanes. */
@@ -2273,6 +2387,20 @@ export class ScheduleDaemon {
 			if (this.#running.size >= this.#o.maxConcurrentRuns || busyLane) {
 				this.#delayReasons.set(job.id, busyLane ? 'folder-busy' : 'concurrency-cap')
 				continue
+			}
+			const source = continuedConversation(latest)
+			if (source) {
+				const state = await this.#conversationState(source, job.id, now)
+				// A run a person asked for still starts, and says why it cannot go on there.
+				if (state === 'gone' && !byHand) {
+					pauseForGoneConversation(paths, job.id, new Date(now))
+					drop()
+					continue
+				}
+				if (state === 'busy') {
+					this.#delayReasons.set(job.id, 'conversation-busy')
+					continue
+				}
 			}
 			const delayReason = this.#delayReasons.get(job.id)
 			this.#delayReasons.delete(job.id)
@@ -2382,6 +2510,7 @@ export class ScheduleDaemon {
 			runId,
 			folder: job.folder.canonical,
 			writes,
+			...conversationOf(run),
 			run: spawned,
 		})
 		void spawned.exited
@@ -2429,6 +2558,17 @@ export class ScheduleDaemon {
 						// `prune` finds it.
 						if (!readJob(paths, job.id)) {
 							const result = readRunResult(paths, job.id, runId)
+							// Nobody can answer a question of a task that is gone.
+							if (result?.inConversation && result.turnId && result.sessionId && result.projectSlug)
+								await abandonParkedTurn(
+									{
+										home: paths.home,
+										projectSlug: result.projectSlug,
+										sessionId: result.sessionId,
+									},
+									result.turnId,
+									RUN_STOPPED_WORKING,
+								).catch(() => undefined)
 							appendRunRecord(
 								paths,
 								job.id,
@@ -2513,11 +2653,18 @@ export function appendRunRecord(
 	retryAt?: string,
 ): void {
 	const status: ScheduleRunStatus = result.status === 'running' ? 'interrupted' : result.status
+	// Whatever wrote the result: a session that is the person's conversation is never a run's.
+	const inConversation: true | undefined =
+		result.inConversation ||
+		(result.sessionId !== undefined &&
+			continuedConversation(run)?.sessionId === result.sessionId) ||
+		undefined
 	appendHistory(paths, jobId, {
 		v: runResultVersion({
 			status,
 			gateResult: result.gateResult,
 			scriptOutput: result.scriptOutput,
+			inConversation,
 		}),
 		kind: 'run',
 		at,
@@ -2534,6 +2681,7 @@ export function appendRunRecord(
 			? { delayedMs: run.delayedMs, delayReason: run.delayReason ?? 'concurrency-cap' }
 			: {}),
 		...(result.sessionId ? { sessionId: result.sessionId } : {}),
+		...(inConversation ? { inConversation } : {}),
 		status,
 		...(result.reason ? { reason: result.reason } : {}),
 		exitCode: result.exitCode,

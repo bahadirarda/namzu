@@ -268,6 +268,7 @@ it('reads no task list, and reports nothing, for a conversation that is being re
 it('answers the reads of a restored row whose journal is gone as expected, not as faults', async () => {
 	vi.stubEnv('FIXTURE_HISTORY_MODE', 'unjournaled')
 	vi.spyOn(RuntimeClient.prototype, 'supportsContextPanel').mockReturnValue(true)
+	vi.spyOn(RuntimeClient.prototype, 'supportsGoals').mockReturnValue(true)
 	const root = await directory()
 	const log = join(root, 'requests.ndjson')
 	const projectId = 'unread-project'
@@ -287,11 +288,12 @@ it('answers the reads of a restored row whose journal is gone as expected, not a
 	})
 	const owner = operator(root, log)
 	await owner.openProject(process.cwd())
-	await expect(owner.contextUsage(view.id)).rejects.toSatisfy(
-		(error: unknown) =>
-			error instanceof ExpectedHostAnswer &&
-			error.message.includes('does not belong to this project'),
-	)
+	for (const read of [() => owner.contextUsage(view.id), () => owner.readGoal(view.id)])
+		await expect(read()).rejects.toSatisfy(
+			(error: unknown) =>
+				error instanceof ExpectedHostAnswer &&
+				error.message.includes('does not belong to this project'),
+		)
 })
 
 it('restores two independent blank pane drafts and their attachment identities under the same stable project', async () => {

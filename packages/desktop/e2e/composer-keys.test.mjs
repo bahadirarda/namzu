@@ -233,6 +233,9 @@ flow("Stop says Stopping until the reply ends, then the box is free again", {}, 
 	assert.equal(seen.label, "Stopping reply");
 	// The reply ended: no stopping state remains, and the next message goes out normally.
 	await expect(w.page.locator("button[data-stopping=true]")).toHaveCount(0);
+	// Nothing of the reply had come, so the message goes back to the box. Typing before it is there
+	// would leave it in the conversation, and Enter would wait for the take-back to finish.
+	await expect(box(w)).toHaveValue("ilk-mesaj", { timeout: T });
 	await box(w).fill("ikinci-mesaj");
 	await w.page.getByRole("button", { name: "Send message" }).click();
 	await expect(w.page.locator("[data-message-role=assistant]", { hasText: "Ikinci cevap." })).toHaveCount(1, { timeout: T });

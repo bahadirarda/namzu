@@ -1,4 +1,4 @@
-import type { ToolFacts, ToolFailureReason } from '@namzu/sdk'
+import type { ToolDiffHunk, ToolFacts, ToolFailureReason, ToolNotebookCell } from '@namzu/sdk'
 
 /**
  * The closed shape of what a tool reported about a call, read back from a saved conversation.
@@ -62,6 +62,53 @@ export function publicAsked(value: unknown): AskedQuestion[] | undefined {
 		asked.push({ question, ...(header ? { header } : {}) })
 	}
 	return asked
+}
+
+const MAX_HUNKS = 100
+const MAX_HUNK_ROWS = 400
+const MAX_ROW_CHARS = 600
+
+/** The rows a change is drawn from: bounded, every row marked, or dropped as a whole. */
+function hunks(value: unknown): readonly ToolDiffHunk[] | undefined {
+	if (!Array.isArray(value) || value.length > MAX_HUNKS) return undefined
+	const out: ToolDiffHunk[] = []
+	let rows = 0
+	for (const entry of value) {
+		if (!record(entry) || !Array.isArray(entry.lines)) return undefined
+		const oldStart = count(entry.oldStart)
+		const oldLines = count(entry.oldLines)
+		const newStart = count(entry.newStart)
+		const newLines = count(entry.newLines)
+		if (
+			oldStart === undefined ||
+			oldLines === undefined ||
+			newStart === undefined ||
+			newLines === undefined
+		)
+			return undefined
+		rows += entry.lines.length
+		if (rows > MAX_HUNK_ROWS) return undefined
+		const lines: string[] = []
+		for (const row of entry.lines) {
+			if (typeof row !== 'string' || row.length > MAX_ROW_CHARS || !/^[ +-]/.test(row))
+				return undefined
+			lines.push(row)
+		}
+		out.push({ oldStart, oldLines, newStart, newLines, lines })
+	}
+	return out.length > 0 ? out : undefined
+}
+
+const MAX_CELL_SOURCE_CHARS = 20_000
+
+function cell(value: unknown): ToolNotebookCell | undefined {
+	if (!record(value)) return undefined
+	const change = (['replaced', 'inserted', 'deleted'] as const).find((it) => it === value.change)
+	const type = (['code', 'markdown', 'raw'] as const).find((it) => it === value.type)
+	const source = value.source
+	if (!change || !type || typeof source !== 'string' || source.length > MAX_CELL_SOURCE_CHARS)
+		return undefined
+	return compact<ToolNotebookCell>({ change, type, source, truncated: flag(value.truncated) })
 }
 
 function compact<T extends object>(entries: Record<string, unknown>): T {
@@ -165,7 +212,9 @@ export function publicFacts(value: unknown): ToolFacts | undefined {
 				replacements: count(value.replacements),
 				added: count(value.added),
 				removed: count(value.removed),
+				hunks: hunks(value.hunks),
 				hunksTruncated: flag(value.hunksTruncated),
+				cell: cell(value.cell),
 			})
 		case 'write': {
 			const path = text(value.path)
@@ -178,6 +227,7 @@ export function publicFacts(value: unknown): ToolFacts | undefined {
 				bytes: count(value.bytes),
 				added: count(value.added),
 				removed: count(value.removed),
+				hunks: hunks(value.hunks),
 				hunksTruncated: flag(value.hunksTruncated),
 			})
 		}
@@ -306,6 +356,25 @@ export function publicFacts(value: unknown): ToolFacts | undefined {
 				})
 			}
 			return { kind: 'thread_suggestions', items }
+		}
+		case 'page': {
+			const url = typeof value.url === 'string' ? value.url : ''
+			return url.length <= 2_000 && /^https?:\/\/\S+$/i.test(url)
+				? { kind: 'page', url }
+				: undefined
+		}
+		case 'memory': {
+			const note = typeof value.note === 'string' ? value.note : undefined
+			if (!note) return undefined
+			const cut = note.length > 20_000 || value.truncated === true
+			return {
+				kind: 'memory',
+				note: note.slice(0, 20_000),
+				...(cut ? { truncated: true as const } : {}),
+				...(typeof value.error === 'string' && value.error
+					? { error: value.error.slice(0, 2_000) }
+					: {}),
+			}
 		}
 		case 'failure': {
 			const reason = FAILURE_REASONS.find((candidate) => candidate === value.reason)

@@ -18,7 +18,7 @@ import { namzuHomePath } from '../integrations/state/home.js'
 import { allowedRules } from '../schedule/allow-later.js'
 import { type DigestReader, settingsChanges, stopOf } from '../schedule/blocked.js'
 import { type SourceDelivery, readSessionDeliveries } from '../schedule/delivery.js'
-import { storedRunFolder } from '../schedule/fire/result.js'
+import { readRunResult, storedRunFolder } from '../schedule/fire/result.js'
 import { type SchedulePaths, schedulePaths } from '../schedule/paths.js'
 import { readManifest } from '../schedule/service/manifest.js'
 import { computeProjectDigest } from '../schedule/store/digest.js'
@@ -34,7 +34,12 @@ import {
 	readState,
 	startableByHand,
 } from '../schedule/store/state.js'
-import type { ScheduleHistoryRecord, ScheduleJob, ScheduleJobState } from '../schedule/types.js'
+import {
+	type ScheduleHistoryRecord,
+	type ScheduleJob,
+	type ScheduleJobState,
+	continuedConversation,
+} from '../schedule/types.js'
 import { serviceReason } from './desktop-host-schedule-service.js'
 import { withoutCommands } from './desktop-host-schedule-words.js'
 
@@ -72,6 +77,8 @@ export interface ScheduleLastRunAnswer {
 	status: string
 	endedAt: string
 	sessionId?: string
+	/** `sessionId` is the person's own conversation: the run was a turn there. */
+	inConversation?: true
 	refusedCalls?: number
 	failedCalls?: number
 	reason?: string
@@ -85,7 +92,15 @@ export interface ScheduleJobSummaryAnswer {
 	id: string
 	name: string
 	state: ScheduleStateCode
-	pausedBy?: 'operator' | 'auto-failure-streak' | 'auto-event-rate' | 'tool' | 'run'
+	pausedBy?:
+		| 'operator'
+		| 'auto-failure-streak'
+		| 'auto-event-rate'
+		| 'conversation-archived'
+		| 'tool'
+		| 'run'
+	/** The conversation each run is a turn in, when the task goes on in one. */
+	conversation?: string
 	schedule: string
 	tz: string
 	folder?: string
@@ -141,6 +156,11 @@ export interface ScheduleJobsAnswer {
 }
 
 export interface ScheduleJobDetailAnswer extends ScheduleJobSummaryAnswer {
+	/**
+	 * Where its runs happen, for a task made in a conversation that can choose: `same`, that
+	 * conversation; `new`, one of their own.
+	 */
+	runsIn?: 'same' | 'new'
 	createdAt: string
 	updatedAt: string
 	createdBy: 'cli' | 'tui' | 'tool'
@@ -349,6 +369,7 @@ function lastRunOf(state: ScheduleJobState): ScheduleLastRunAnswer | undefined {
 		status: run.status,
 		endedAt: run.endedAt,
 		...(run.sessionId ? { sessionId: run.sessionId } : {}),
+		...(run.inConversation ? { inConversation: true as const } : {}),
 		...(run.refusedCalls ? { refusedCalls: run.refusedCalls } : {}),
 		...(run.failedCalls ? { failedCalls: run.failedCalls } : {}),
 		...(run.reason ? { reason: line(withoutCommands(run.reason), 500) } : {}),
@@ -386,6 +407,17 @@ function summaryOf(
 	const active = state.activeRun
 	const blocked = blockedOf(job, state, digest)
 	const form = job.state === 'pending-confirmation' && madeWith(paths, job).made === 'form'
+	const conversation = continuedConversation(job)?.sessionId
+	// A run in the person's conversation is there from its start, before the state has heard of it.
+	const runningIn =
+		active?.sessionId ??
+		(active?.status === 'running' ? continuedConversation(active)?.sessionId : undefined)
+	// Its conversation is the person's: what the run says, or the task it was claimed as.
+	const inTheirs =
+		active !== undefined &&
+		runningIn !== undefined &&
+		(continuedConversation(active)?.sessionId === runningIn ||
+			readRunResult(paths, job.id, active.runId)?.inConversation === true)
 	return {
 		id: job.id,
 		name: line(job.name, 64),
@@ -407,6 +439,7 @@ function summaryOf(
 			? { runsByHand: true as const }
 			: {}),
 		...(job.schedule.kind === 'manual' ? { manual: true as const } : {}),
+		...(conversation ? { conversation } : {}),
 		notify: {
 			finished: job.notify.finished,
 			failed: job.notify.failed,
@@ -419,7 +452,8 @@ function summaryOf(
 			? {
 					activeRun: {
 						status: active.status,
-						...(active.sessionId ? { sessionId: active.sessionId } : {}),
+						...(runningIn ? { sessionId: runningIn } : {}),
+						...(inTheirs ? { inConversation: true as const } : {}),
 						...(active.status === 'awaiting-approval' && active.handoff
 							? { handoff: line(active.handoff.reason, 300) }
 							: {}),
@@ -526,6 +560,11 @@ function detailOf(
 		: undefined
 	return {
 		...summaryOf(job, state, now, paths, digest),
+		...(job.delivery?.kind === 'source-conversation' &&
+		job.runKind !== 'script' &&
+		job.workspace !== 'none'
+			? { runsIn: job.delivery.continues ? ('same' as const) : ('new' as const) }
+			: {}),
 		createdAt: job.createdAt,
 		updatedAt: job.updatedAt,
 		createdBy: job.createdBy.surface,
@@ -643,6 +682,7 @@ function entryOf(
 				startedAt: record.startedAt,
 				...(record.endedAt ? { endedAt: record.endedAt } : {}),
 				...(record.sessionId ? { sessionId: record.sessionId } : {}),
+				...(record.inConversation ? { inConversation: true as const } : {}),
 				...(folder ? { folder: line(folder, 1_024) } : {}),
 				...(record.reason ? { reason: line(withoutCommands(record.reason), 500) } : {}),
 				...(record.summary ? { summary: line(record.summary, 500) } : {}),

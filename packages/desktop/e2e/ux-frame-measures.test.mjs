@@ -99,6 +99,7 @@ const MEASURE = () => {
 		newConversation: row(q(".sidebar-new-conversation"), q(".sidebar-new-conversation")),
 		scheduled: q('.sidebar-scheduled-row[data-control="scheduled"]') ? row(q('.sidebar-scheduled-row[data-control="scheduled"]'), q(".sidebar-scheduled-name")) : null,
 		plugins: q('.sidebar-scheduled-row[data-control="customize"]') ? row(q('.sidebar-scheduled-row[data-control="customize"]'), q('.sidebar-scheduled-row[data-control="customize"] .sidebar-scheduled-name')) : null,
+		library: q('.sidebar-scheduled-row[data-control="library"]') ? row(q('.sidebar-scheduled-row[data-control="library"]'), q('.sidebar-scheduled-row[data-control="library"] .sidebar-scheduled-name')) : null,
 		projects: q('.sidebar-scheduled-row[data-control="projects"]') ? row(q('.sidebar-scheduled-row[data-control="projects"]'), q('.sidebar-scheduled-row[data-control="projects"] .sidebar-scheduled-name')) : null,
 		pal: pal ? row(pal, pal.querySelector("span:not(.pal-character):not(.pal-avatar)")) : null,
 		project: heading ? { ...row(heading, heading.querySelector(".sidebar-project-name")), icon: rect(heading.querySelector(".sidebar-project-folder")) } : null,
@@ -204,14 +205,17 @@ for (const tabs of ["shown", "hidden"]) {
 			assert.equal(m.projects.y - m.search.y, 34, `${tag}: the navigation rows' tops are 34 apart`);
 			assert.equal(m.scheduled.y - m.projects.y, 34, `${tag}: Scheduled is 34 under Projects`);
 			assert.equal(m.search.y - m.newConversation.y, 34, `${tag}: Search is the second row, 34 under New conversation`);
-			// Plugins is the fifth row of the group, in the same look.
+			// Plugins is the fifth row of the group, in the same look, and Library the sixth and last.
 			assert.ok(m.plugins, `${tag}: the Plugins row is under Scheduled`);
 			assert.equal(m.plugins.y - m.scheduled.y, 34, `${tag}: Plugins is 34 under Scheduled`);
+			assert.ok(m.library, `${tag}: the Library row is under Plugins`);
+			assert.equal(m.library.y - m.plugins.y, 34, `${tag}: Library is 34 under Plugins`);
+			assert.deepEqual([m.library.x, m.library.right, m.library.h, m.library.label, m.library.radius], [8, 277, 32, 44, "10px"], `${tag}: the Library row has the box of the other rows`);
 			// The highlight boxes of two neighbouring rows leave a visible gap between them.
-			for (const [above, below, name] of [[m.newConversation, m.search, "New conversation and Search"], [m.search, m.projects, "Search and Projects"], [m.projects, m.scheduled, "Projects and Scheduled"], [m.scheduled, m.plugins, "Scheduled and Plugins"], [m.project, m.conversation, "a project and its first conversation"]]) {
+			for (const [above, below, name] of [[m.newConversation, m.search, "New conversation and Search"], [m.search, m.projects, "Search and Projects"], [m.projects, m.scheduled, "Projects and Scheduled"], [m.scheduled, m.plugins, "Scheduled and Plugins"], [m.plugins, m.library, "Plugins and Library"], [m.project, m.conversation, "a project and its first conversation"]]) {
 				assert.ok(below.y - (above.y + above.h) >= 2, `${tag}: ${name} leave a gap of at least 2px between their highlights`);
 			}
-			assert.equal(m.pal.y - m.plugins.y, 34, `${tag}: the first Pal row is 34 under Plugins`);
+			assert.equal(m.pal.y - m.library.y, 34, `${tag}: the first Pal row is 34 under Library`);
 			// A folder's Overview row sits between the project and its first conversation; with none, the first conversation is 34 under it.
 			const first = m.overview ?? m.conversation;
 			assert.equal(first.y - m.project.y, 34, `${tag}: the first row is 34 under its project's top (32 high and 2 apart): ${JSON.stringify([m.project.y, m.overview?.y, m.conversation.y])}`);

@@ -373,15 +373,21 @@
 	overflow-wrap: anywhere;
 }
 .tool-card-input[data-more-above],
-.tool-card-output[data-more-above] {
+.tool-card-output[data-more-above],
+.step-scroll[data-more-above],
+.shell-cell-output[data-more-above] {
 	mask-image: linear-gradient(to bottom, transparent, #000 40px);
 }
 .tool-card-input[data-more-below],
-.tool-card-output[data-more-below] {
+.tool-card-output[data-more-below],
+.step-scroll[data-more-below],
+.shell-cell-output[data-more-below] {
 	mask-image: linear-gradient(to bottom, #000 calc(100% - 40px), transparent);
 }
 .tool-card-input[data-more-above][data-more-below],
-.tool-card-output[data-more-above][data-more-below] {
+.tool-card-output[data-more-above][data-more-below],
+.step-scroll[data-more-above][data-more-below],
+.shell-cell-output[data-more-above][data-more-below] {
 	mask-image: linear-gradient(
 		to bottom,
 		transparent,
@@ -433,4 +439,39 @@
 	border: 0;
 	border-radius: 0;
 	padding: 4px 40px 12px 12px;
+}
+
+/* A fetched page: its address over its answer, which reads as text rather than as output. */
+.tool-content.tool-page {
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
+}
+.tool-page-address {
+	margin: 0 0 6px;
+	overflow-wrap: anywhere;
+}
+
+/* Search hits under the file they are in. */
+.tool-matches button {
+	padding: 0;
+	cursor: pointer;
+	text-align: left;
+}
+.tool-matches button:hover {
+	color: var(--foreground);
+	text-decoration: underline;
+	text-underline-offset: 2px;
+}
+.tool-matches > li + li {
+	margin-top: 4px;
+}
+.tool-match-file {
+	color: var(--foreground);
+}
+.tool-match-count {
+	margin-left: 8px;
+	font-variant-numeric: tabular-nums;
+}
+.tool-matches ul {
+	padding-left: 16px;
 }

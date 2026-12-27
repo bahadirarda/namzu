@@ -891,7 +891,7 @@ it('keeps search counts in the headline and puts locations in the disclosure', (
 	const detail = toolTranscriptPresentation(call('grep', view, view, { ...facts, sample }), '1:c')
 	expect(baseline?.label).toContain('3 matches in 2 files')
 	expect(detail?.label).toBe(baseline?.label)
-	expect(detail?.body).toEqual({ kind: 'matches', entries: sample })
+	expect(detail?.body).toEqual({ kind: 'matches', entries: sample, total: 3 })
 	if (!detail?.body) throw new Error('Expected match list')
 	const html = renderToStaticMarkup(
 		createElement(
@@ -907,6 +907,7 @@ it('keeps search counts in the headline and puts locations in the disclosure', (
 			}),
 		),
 	)
-	expect(html).toContain('>nested/hit.txt:7</button>')
+	expect(html).toContain('>nested/hit.txt</button>')
+	expect(html).toContain('aria-label="nested/hit.txt, line 7: needle here"')
 	expect(html).toContain('<span>../outside.txt</span>')
 })

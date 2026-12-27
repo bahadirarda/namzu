@@ -165,8 +165,10 @@ flow("the File menu lists what can be made and closed, and the tab steps run fro
 			"New project",
 			"Use an existing folder",
 			"Close window",
+			"Settings…",
 		]);
 		await expect(file.getByRole("menuitem", { name: /^Close window/ }).locator("kbd")).toHaveText("Ctrl+Shift+W");
+		await expect(file.getByRole("menuitem", { name: /^Settings/ }).locator("kbd")).toHaveText("Ctrl+,");
 		await shot(w, "file-menu");
 		await expect(async () => {
 			await w.page.keyboard.press("Escape");

@@ -129,8 +129,10 @@ export function scheduleReviewView(card: ScheduleReviewCard): ScheduleReviewView
 		{ label: 'Folder', value: tidyPath(card.folder) },
 		{
 			label: 'Results',
-			value:
-				card.delivery === 'source-conversation'
+			value: card.continues
+				? // A change may be asked from another conversation than the one the task goes on in.
+					`Each run continues ${change ? 'the conversation it was made in' : 'this conversation'}`
+				: card.delivery === 'source-conversation'
 					? 'Posted back into this conversation'
 					: 'Not posted back into a conversation',
 			note: card.notifyOnFinish

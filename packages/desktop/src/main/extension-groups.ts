@@ -1,4 +1,5 @@
 import { CONTEXT_REQUEST, SET_AUTO_COMPACT_REQUEST } from '../shared/context-protocol.js'
+import { GOAL_METHODS } from '../shared/goal-protocol.js'
 import { SCHEDULE_ACTION_METHODS, SCHEDULE_METHODS } from '../shared/schedule-protocol.js'
 import { TERMINAL_METHODS } from '../shared/terminal-protocol.js'
 import { PAL_COMMUNICATION_METHODS } from './pal-communication.js'
@@ -17,6 +18,7 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 	workflows: ['namzu/workflows/list', 'namzu/workflows/stop', 'namzu/workflows/skip'],
 	palCommunication: PAL_COMMUNICATION_METHODS,
 	sideChat: ['namzu/side-chat/ask', 'namzu/side-chat/cancel'],
+	goals: Object.values(GOAL_METHODS),
 	computerSession: ['namzu/computer/session'],
 	deniedApps: ['namzu/computer/denied-apps'],
 	promptSuggestion: ['namzu/prompt-suggestion/ask'],
@@ -25,6 +27,8 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 		'namzu/conversations/fork',
 		'namzu/conversations/markdown',
 	],
+	/** A name offered while a rename field stands empty. */
+	titleSuggestion: ['namzu/conversations/title/suggest'],
 	conversationMove: ['namzu/conversations/move'],
 	archivedConversations: ['namzu/conversations/archived', 'namzu/conversations/unarchive'],
 	archiveManagement: ['namzu/conversations/delete'],
@@ -164,6 +168,8 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 	conversationSearch: ['namzu/conversations/search'],
 	savedFolders: ['namzu/folders/search', 'namzu/folders/markdown'],
 	folderDates: ['namzu/folders/dates'],
+	/** The files conversations produced, read from their receipts, for the Library page. */
+	libraryFiles: ['namzu/folders/files'],
 	projectUntrust: ['namzu/project/untrust'],
 	projectChanges: ['namzu/project/changes', 'namzu/project/diff'],
 	projectBlame: ['namzu/project/blame'],
@@ -182,6 +188,8 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 	turnTakeBack: ['namzu/conversations/take-back'],
 	turnUndo: ['namzu/turns/undo-status', 'namzu/turns/undo-preview', 'namzu/turns/undo'],
 	liveInput: ['namzu/conversations/input/status', 'namzu/conversations/input'],
+	// Its own group: an engine without it still takes live messages.
+	liveInputWithdraw: ['namzu/conversations/input/withdraw'],
 	livePermissionMode: ['namzu/session/set-permission-mode'],
 	questionAnswer: ['namzu/session/answer-question'],
 	backgroundCommands: ['namzu/jobs/background'],

@@ -30,7 +30,9 @@ import { activeZenCatalogue } from '../../integrations/providers/zen-catalogue.j
 const queryCalls: QueryParams[] = []
 const resumeCalls: ResumeSessionParams[] = []
 const compactionCalls: Parameters<typeof import('@namzu/sdk')['compactNow']>[0][] = []
-const providerConfigurations = new WeakMap<LLMProvider, unknown>()
+/** What a provider was built from, read through the wrappers a turn puts around it. */
+const configOf = (provider: LLMProvider | undefined): unknown =>
+	(provider as { builtFrom?: unknown } | undefined)?.builtFrom
 
 vi.mock('@namzu/sdk', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('@namzu/sdk')>()
@@ -70,10 +72,7 @@ beforeEach(() => {
 	resumeCalls.length = 0
 	compactionCalls.length = 0
 	vi.spyOn(ProviderRegistry, 'create').mockImplementation((config) => {
-		// Read through a wrapper too: a fallback whose effort levels are not known is handed over
-		// inside one that leaves out a level its driver does not name.
 		const provider = Object.assign(new MockLLMProvider(), { builtFrom: config })
-		providerConfigurations.set(provider, config)
 		return { provider, capabilities: {} } as never
 	})
 })
@@ -122,7 +121,7 @@ it.each(['zen', 'zen-go'] as const)(
 			expect(queryCalls).toHaveLength(1)
 			const request = queryCalls[0]
 			expect(request?.turnConfig?.model).toBe('kimi-k2.6')
-			expect(request?.provider && providerConfigurations.get(request.provider)).toEqual({
+			expect(configOf(request?.provider)).toEqual({
 				type: id,
 				apiKey: `${id}-test-credential`,
 				baseURL: PROVIDER_REGISTRY[id].defaultBaseUrl,
@@ -222,13 +221,13 @@ it('binds primary, fallback, compaction and durable resume to their conversation
 		expect(queryCalls).toHaveLength(3)
 		for (const [index, request] of queryCalls.entries()) {
 			const sessionId = index < 2 ? originalSessionId : currentScope.sessionId
-			expect(providerConfigurations.get(request.provider)).toMatchObject({
+			expect(configOf(request.provider)).toMatchObject({
 				type: 'zen-go',
 				sessionId,
 			})
 			expect(request.fallbackProviders).toHaveLength(1)
 			const fallback = request.fallbackProviders?.[0]
-			expect((fallback?.provider as { builtFrom?: unknown }).builtFrom).toMatchObject({
+			expect(configOf(fallback?.provider)).toMatchObject({
 				type: 'zen',
 				sessionId,
 			})
@@ -236,7 +235,7 @@ it('binds primary, fallback, compaction and durable resume to their conversation
 		await session.compact([createUserMessage('summarize')])
 		expect(compactionCalls).toHaveLength(1)
 		const compact = compactionCalls[0]
-		expect(compact && providerConfigurations.get(compact.provider)).toMatchObject({
+		expect(configOf(compact?.provider)).toMatchObject({
 			type: 'zen-go',
 			sessionId: currentScope.sessionId,
 		})
@@ -251,12 +250,12 @@ it('binds primary, fallback, compaction and durable resume to their conversation
 		})
 		expect(resumeCalls).toHaveLength(1)
 		const resumed = resumeCalls[0]
-		expect(resumed && providerConfigurations.get(resumed.provider)).toMatchObject({
+		expect(configOf(resumed?.provider)).toMatchObject({
 			type: 'zen-go',
 			sessionId: originalSessionId,
 		})
 		const fallback = resumed?.fallbackProviders?.[0]
-		expect((fallback?.provider as { builtFrom?: unknown }).builtFrom).toMatchObject({
+		expect(configOf(fallback?.provider)).toMatchObject({
 			type: 'zen',
 			sessionId: originalSessionId,
 		})

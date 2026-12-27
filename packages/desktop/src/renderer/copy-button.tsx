@@ -58,6 +58,42 @@ export class CopyAction {
 	}
 }
 
+let copyRegion: HTMLElement | undefined
+
+/**
+ * The one polite region every copy button speaks through. A region of its own under each button
+ * filled a long conversation with empty ones. It is made before anything has to be said, since a
+ * screen reader may pass over a region that arrives already holding its words.
+ */
+function copyAnnouncer(): HTMLElement | undefined {
+	if (typeof document === 'undefined') return undefined
+	if (copyRegion?.isConnected) return copyRegion
+	copyRegion = document.createElement('output')
+	copyRegion.className = 'sr-only'
+	copyRegion.setAttribute('aria-live', 'polite')
+	copyRegion.setAttribute('aria-atomic', 'true')
+	copyRegion.dataset.copyAnnouncement = ''
+	document.body.append(copyRegion)
+	return copyRegion
+}
+
+let copyWords: ReturnType<typeof setTimeout> | undefined
+
+/**
+ * Says how a clicked copy went, or takes back what was said so that it can be said again. The
+ * words leave after a while by the newest copy's clock, so an earlier one cannot cut them short.
+ */
+function announceCopy(words: string): void {
+	const region = copyAnnouncer()
+	if (!region) return
+	clearTimeout(copyWords)
+	region.textContent = words
+	if (!words) return
+	copyWords = setTimeout(() => {
+		region.textContent = ''
+	}, 2000)
+}
+
 export function CopyButton({
 	text,
 	label = 'Copy reply',
@@ -101,6 +137,9 @@ export function CopyButton({
 		const timer = setTimeout(() => action.reset(), feedbackMs)
 		return () => clearTimeout(timer)
 	}, [action, state, feedbackMs])
+	useEffect(() => {
+		copyAnnouncer()
+	}, [])
 	const feedback =
 		state === 'copied'
 			? 'Copied to clipboard.'
@@ -108,6 +147,10 @@ export function CopyButton({
 				? 'Could not copy. Try again.'
 				: ''
 	const tooltip = state === 'pending' ? 'Copying…' : feedback || description || label
+	useEffect(() => {
+		if (state === 'pending') announceCopy('')
+		else if (feedback) announceCopy(feedback)
+	}, [state, feedback])
 	return (
 		<span className={cn('message-copy-action relative inline-flex size-6 shrink-0', className)}>
 			<Tooltip>
@@ -139,9 +182,6 @@ export function CopyButton({
 				</TooltipTrigger>
 				<TooltipPopup>{tooltip}</TooltipPopup>
 			</Tooltip>
-			<output className="sr-only" aria-live="polite" aria-atomic="true">
-				{feedback}
-			</output>
 		</span>
 	)
 }
