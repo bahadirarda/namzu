@@ -297,14 +297,17 @@ export function useAttachments(
 				return write(target, id, upload, notes)
 			})
 		},
-		/** The files of one box go to another; given `words`, its text goes with them or nothing does. */
-		promote: async (from: string, to: string, ...words: [string?]) => {
+		/**
+		 * The files of one box go to another; given `words`, its text goes with them or nothing does.
+		 * `only` names the files that go, where some stay behind.
+		 */
+		promote: async (from: string, to: string, words?: string, only?: string[]) => {
 			scope.revisions[from] = (scope.revisions[from] ?? 0) + 1
 			scope.revisions[to] = (scope.revisions[to] ?? 0) + 1
-			const files = await api.moveAttachments(from, to, ...words)
+			const files = await api.moveAttachments(from, to, words, only)
 			scope.revisions[from] = (scope.revisions[from] ?? 0) + 1
 			scope.revisions[to] = (scope.revisions[to] ?? 0) + 1
-			put(from, [])
+			put(from, only ? (scope.values[from] ?? []).filter((file) => !only.includes(file.id)) : [])
 			put(to, files)
 		},
 		/** Files a message took leave the box at once; what main then holds has the last word. */

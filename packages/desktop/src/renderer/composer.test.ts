@@ -930,6 +930,10 @@ it('names the send-and-stay chord on the send button of the start screen only', 
 	const ready = { connected: true, draft: 'a task', onSendStay: () => {} }
 	expect(render(ready)).toContain(stay)
 	expect(render({ ...ready, onSendStay: undefined })).not.toContain(stay)
+	// A goal being written is set where it is, so staying is not promised for it.
+	const goal = { writing: true, onSubmit: () => {}, onLeave: () => {} }
+	expect(render({ ...ready, goal })).not.toContain(stay)
+	expect(render({ ...ready, goal: { ...goal, writing: false } })).toContain(stay)
 	// Where Enter only adds a line, the send button names the sending chord and nothing else.
 	expect(render({ ...ready, enterBehavior: 'always' })).not.toContain(stay)
 })

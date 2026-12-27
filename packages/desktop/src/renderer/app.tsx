@@ -573,7 +573,16 @@ import { ScheduledRunDock } from './scheduled-run-ask.js'
 import { scheduledRunNoticeFor } from './scheduled-run-notice.js'
 import { readingEvent, readsHere } from './scroll-follow.js'
 import { useSecretPrompts } from './secret-prompt.js'
-import { chatTaken, settingsForNextTask, tabHomeHolds } from './send-and-stay.js'
+import {
+	type HeldPress,
+	chatTaken,
+	failureDropsPress,
+	filesToMove,
+	pressOnceMade,
+	sendHeld,
+	settingsForNextTask,
+	tabHomeHolds,
+} from './send-and-stay.js'
 import {
 	overviewPanelStep,
 	readSessionPanelOpen,
@@ -777,19 +786,6 @@ function conversationOfProject(
 	const known = rows.find((item) => item.id === conversationId)
 	return !known || known.projectId === projectId
 }
-/** A press on Enter that waits for the box: the words it was pressed on, and how they were to go. */
-interface HeldPress {
-	owner: string
-	words: string
-	delivery: 'current' | 'queue'
-	/** The model, mode and place as they were, for a press that waits for files. */
-	choices?: string
-	/** A reply was running: a Stop or a failure of it drops the press. */
-	running?: boolean
-	/** On the start screen: the person stays there. */
-	stay?: boolean
-}
-
 export function App({
 	group,
 	terminals: terminalGroup,
@@ -5841,7 +5837,7 @@ export function App({
 						draftsRef.current[sourceOwner] = ''
 						setDrafts((all) => ({ ...all, [sourceOwner]: '' }))
 						await Promise.all([api.saveDraft(target, text), api.saveDraft(sourceOwner, '')])
-						await attached.promote(sourceOwner, target)
+						await attached.promote(sourceOwner, target, undefined, movingFiles(sourceOwner))
 					} else await api.saveDraft(target, text)
 				}
 				if (generation === navigation.current) setSessionId(target)
@@ -6017,7 +6013,8 @@ export function App({
 		try {
 			// A file still being added to either box lands there before the boxes move.
 			if (adding || attached.isBusy(to)) await attached.settled(from, to)
-			const files = attached.get(from).length > 0
+			const only = movingFiles(from)
+			const files = (only ?? attached.get(from)).length > 0
 			// Both are read before anything moves.
 			const first = await boxWords(from)
 			const second = first ? await boxWords(to) : ''
@@ -6026,7 +6023,7 @@ export function App({
 			held = draftsRef.current[to] ?? second
 			words = first ? joinBoxWords(held, moved) : undefined
 			// The host checks text and files before it changes either, and saves both at once.
-			if (files || words !== undefined) await attached.promote(from, to, words)
+			if (files || words !== undefined) await attached.promote(from, to, words, only)
 		} catch (failure) {
 			movedBox.current = undefined
 			setPlaceDropped((at) => (at === to ? from : at))
@@ -10162,7 +10159,7 @@ export function App({
 						? `A hook refused the summary: ${result.reason}`
 						: 'A hook refused the summary.',
 				)
-			else if (result && !inView()) announce('Conversation summarised.')
+			else if (result?.outcome === 'done' && !inView()) announce('Conversation summarised.')
 		} finally {
 			if (working) dismissNotice(working)
 			// One entry for one request: a second press is turned down while the first still runs.
@@ -10241,6 +10238,11 @@ export function App({
 			autoRouting.active,
 			worktreeOption.worktree ?? null,
 		])
+	/** `filesToMove` of a box as it stands now. */
+	const movingFiles = (box: string, message?: readonly string[]) => {
+		const files = attached.get(box)
+		return filesToMove(files, filesInBox(files, outgoingRef.current, box), message)
+	}
 	const latestSend = useRef<
 		(
 			delivery?: 'current' | 'queue',
@@ -10617,8 +10619,8 @@ export function App({
 						all.map((item) => (item.id === echo.id ? { ...item, owner: created } : item)),
 					)
 				moveCommandDraft(owner, target, latest || prompt)
-				const pressed = heldPressRef.current
-				if (pressed?.owner === owner) keepPress({ ...pressed, owner: created })
+				const pressed = pressOnceMade(heldPressRef.current, owner, created, staying)
+				if (pressed !== heldPressRef.current) keepPress(pressed)
 				draftsRef.current[target] = latest
 				setDrafts((all) => ({ ...all, [target]: latest }))
 				const promotedSettings = savedSettings.save(
@@ -10656,7 +10658,8 @@ export function App({
 				// With the first message drawn, what the old box holds now was typed after it.
 				if (pastedBefore && (!ownWords || echo)) pasteRanges.current.set(created, pastedBefore)
 				await Promise.all(draftWrites)
-				await attached.promote(owner, target)
+				const moving = movingFiles(owner, staying ? attachmentIds : undefined)
+				await attached.promote(owner, target, undefined, moving)
 				await promotedSettings
 				// The start screen keeps its choices for the next message, Full access aside.
 				if (staying) {
@@ -10775,8 +10778,13 @@ export function App({
 			})
 		} catch (failure) {
 			// Also when the box has moved to the conversation just made: nothing follows one that failed.
-			const pressed = heldPressRef.current
-			if (pressed && (pressed.owner === owner || pressed.owner === target)) keepPress(undefined)
+			if (failureDropsPress(heldPressRef.current, owner, target, boxFreed)) keepPress(undefined)
+			// With the start screen's box already freed, this is said of the conversation the message
+			// went to, and what waits in that box is left alone.
+			const report = () => {
+				if (!boxFreed) throw failure
+				sayAtBox(failure, 'finish that', target)
+			}
 			if (left && target) {
 				// Not taken: back into the box, ahead of anything typed since.
 				const box = target
@@ -10793,7 +10801,7 @@ export function App({
 				// The conversation has it: its own copy stands, and nothing is still on its way.
 				attached.consume(target, attachmentIds)
 				dropOutgoing(echo.id)
-				throw failure
+				return report()
 			}
 			// The card has these words again: in the box too they would be sent twice.
 			if (keptByCard && !stopped()) {
@@ -10801,7 +10809,7 @@ export function App({
 				throw failure
 			}
 			giveBack(echo.id)
-			if (!stopped()) throw failure
+			if (!stopped()) return report()
 			notify('Stopped. Your message wasn’t sent.')
 		} finally {
 			if (!submitted) draftAdmissions.current.delete(target)
@@ -11204,9 +11212,7 @@ export function App({
 		)
 			return
 		keepPress(undefined)
-		void atBox(() =>
-			latestSend.current(heldPress.delivery, undefined, false, undefined, false, heldPress.stay),
-		)
+		void atBox(() => sendHeld(heldPress, latestSend.current))
 	}, [
 		heldPress,
 		draftOwner,

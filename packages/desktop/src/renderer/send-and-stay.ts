@@ -47,3 +47,71 @@ export function chatTaken(
 				here.outgoing.some((message) => message.owner === row.id)),
 	)
 }
+
+/** A press on Enter that waits for the box: the words it was pressed on, and how they were to go. */
+export interface HeldPress {
+	owner: string
+	words: string
+	delivery: 'current' | 'queue'
+	/** The model, mode and place as they were, for a press that waits for files. */
+	choices?: string
+	/** A reply was running: a Stop or a failure of it drops the press. */
+	running?: boolean
+	/** On the start screen: the person stays there. */
+	stay?: boolean
+}
+
+/** A kept press goes out as it was pressed: a person who chose to stay stays. */
+export function sendHeld(
+	press: Pick<HeldPress, 'delivery' | 'stay'>,
+	send: (
+		delivery: HeldPress['delivery'],
+		given: undefined,
+		inFolder: false,
+		accepted: undefined,
+		keptByCard: false,
+		stay: boolean | undefined,
+	) => Promise<void>,
+): Promise<void> {
+	return send(press.delivery, undefined, false, undefined, false, press.stay)
+}
+
+/**
+ * The kept press once a conversation was made for the message sent before it: it goes there with a
+ * box that does, and stays with the start screen's box when the person stays on it.
+ */
+export function pressOnceMade(
+	press: HeldPress | undefined,
+	box: string,
+	made: string,
+	staying: boolean,
+): HeldPress | undefined {
+	return !staying && press?.owner === box ? { ...press, owner: made } : press
+}
+
+/**
+ * Whether a send that failed takes the kept press with it. A box that was freed holds the next
+ * message by now, so a press kept there is not this failure's.
+ */
+export function failureDropsPress(
+	press: HeldPress | undefined,
+	box: string,
+	made: string,
+	freed: boolean,
+): boolean {
+	return press !== undefined && ((!freed && press.owner === box) || press.owner === made)
+}
+
+/**
+ * Which files of a box go with it to another conversation; `undefined` is all of them. Those of a
+ * message kept there as not sent stay with it, and from a box the person stays in only the files of
+ * the message being sent go (`message`): what was added since is the next one's.
+ */
+export function filesToMove(
+	box: readonly { id: string }[],
+	unheld: readonly { id: string }[],
+	message?: readonly string[],
+): string[] | undefined {
+	if (message) return [...message]
+	return unheld.length < box.length ? unheld.map((file) => file.id) : undefined
+}

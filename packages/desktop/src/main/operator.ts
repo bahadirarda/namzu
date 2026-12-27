@@ -985,6 +985,8 @@ interface ConversationRecord {
 	replyRoute?: MessageRoute
 	/** The settings of the last message the person sent: a turn started for a finished workflow keeps them. */
 	lastSendOptions?: NonNullable<PendingMessage['options']>
+	/** The settings the latest reply was started with, also one the app started itself. */
+	replyOptions?: NonNullable<PendingMessage['options']>
 	/** Waits for an in-flight Send now handoff before reconciling receipts. */
 	takingInCall?: Promise<boolean>
 	liveInputCalls?: Set<Promise<unknown>>
@@ -1609,8 +1611,6 @@ function goneRowRead(session: Conversation | undefined, error: unknown): unknown
 		? new ExpectedHostAnswer(error.message)
 		: error
 }
-
-const SUMMARY_STOPPED = 'The summary was stopped.'
 
 export class Operator {
 	private readonly communication: PalCommunicationManager
@@ -7081,18 +7081,19 @@ export class Operator {
 					)
 					// The project chat is working while its threads are, with or without a reply.
 					const threads = await this.threadsNow(project)
-					return rows.map((row) => ({
-						id: row.id,
-						running:
-							Boolean(this.conversations.get(row.id)?.running) ||
-							(threads > 0 && this.isProjectChat(row.id)),
-					}))
+					return rows.map((row) => {
+						const open = this.conversations.get(row.id)
+						return {
+							id: row.id,
+							// One being moved into a worktree by its own reply is still in that reply.
+							running:
+								Boolean(open?.running || open?.carriesIntoWorktree) ||
+								(threads > 0 && this.isProjectChat(row.id)),
+						}
+					})
 				},
 				stop: async (id) => {
-					if (this.conversations.get(id)?.running) {
-						await this.cancel(id)
-						await this.conversations.get(id)?.runSettled
-					}
+					await this.stopAndSettle(id)
 					if (this.isProjectChat(id))
 						await this.stopThreads(
 							project,
@@ -8577,6 +8578,13 @@ export class Operator {
 		const { id } = project.view
 		this.askingSide.set(id, (this.askingSide.get(id) ?? 0) + 1)
 		try {
+			if (session.carriesIntoWorktree) {
+				// The engine takes nothing while this reply's own move holds the conversation.
+				this.heldSideQuestions.add(request.requestId)
+				await session.carried
+				// Closed meanwhile: nothing is asked.
+				if (!this.heldSideQuestions.delete(request.requestId)) return null
+			}
 			const result = await project.client.request(
 				'namzu/side-chat/ask',
 				{ ...request, sessionId: session.runtimeSessionId },
@@ -8592,6 +8600,8 @@ export class Operator {
 	}
 	/** Side chat questions waiting for their answer, by project. */
 	private readonly askingSide = new Map<string, number>()
+	/** Those not asked yet, because their conversation is being moved into a worktree. */
+	private readonly heldSideQuestions = new Set<string>()
 
 	/** Conversation goals: read, changed, and carried on once a reply ends. */
 	private readonly goalDriver = new GoalDriver({
@@ -8696,6 +8706,8 @@ export class Operator {
 		if (text !== undefined && (typeof text !== 'string' || text.length > 8_000))
 			throw new ExpectedHostAnswer('A goal can be at most 4,000 characters.')
 		const session = this.namzuConversation(sessionId, 'set a goal')
+		// The engine takes no change while this reply's own move holds the conversation.
+		if (session.carriesIntoWorktree) await session.carried
 		// The switch for a worktree is on and nothing was sent yet: it is made first, as for a
 		// first message, so the goal never works in the project's own checkout.
 		if (
@@ -8734,6 +8746,8 @@ export class Operator {
 	}
 
 	async cancelSideChat(sessionId: string, requestId: string): Promise<void> {
+		// One the engine was never asked is only not asked.
+		if (this.heldSideQuestions.delete(requestId)) return
 		const session = this.conversations.get(sessionId)
 		if (!session) return
 		const { client } = this.project(session.view.projectId)
@@ -14208,14 +14222,21 @@ export class Operator {
 	}
 	/**
 	 * Moves the files of one box to another and, given `words`, its text too: the destination keeps
-	 * `words` and the source is left empty. Every check comes before the first change, so a refusal
-	 * leaves both boxes as they were, and one write holds both.
+	 * `words` and the source's text is left empty. `only` names the files that go; all of them when
+	 * absent. Every check comes before the first change, so a refusal leaves both boxes as they were,
+	 * and one write holds both.
 	 */
-	moveAttachments(fromOwner: string, toOwner: string, words?: string): AttachmentView[] {
+	moveAttachments(
+		fromOwner: string,
+		toOwner: string,
+		words?: string,
+		only?: readonly string[],
+	): AttachmentView[] {
 		const projectId = this.attachmentProject(fromOwner)
 		const targetProject = this.attachmentProject(toOwner)
+		if (only !== undefined && !Array.isArray(only)) throw new Error('Invalid attachments.')
 		const files = [...this.attachmentFiles.values()].filter(
-			(file) => file.ownerId === fromOwner && file.draft,
+			(file) => file.ownerId === fromOwner && file.draft && (!only || only.includes(file.view.id)),
 		)
 		// The rules of a place are about files: words alone go wherever a draft can be saved.
 		if (targetProject !== projectId && (words === undefined || files.length))
@@ -14428,8 +14449,10 @@ export class Operator {
 		this.assertFolderPresent(session.view.projectId)
 		this.assertCopyForMessage(session)
 		this.assertNotSummarising(sessionId)
-		// A reply that has ended and is still being closed takes no words; `send` keeps them waiting.
-		if (session.admitting && !session.turn.settling) throw new ExpectedHostAnswer(STILL_BUSY_KEPT)
+		// A reply that has ended and is still being closed takes no words, nor does one whose worktree
+		// is being made; `send` keeps them waiting.
+		if (session.admitting && !session.turn.settling && !session.carriesIntoWorktree)
+			throw new ExpectedHostAnswer(STILL_BUSY_KEPT)
 		if (this.changingPlugins.has(sessionId))
 			throw new ExpectedHostAnswer('Wait for this conversation’s settings change to finish.')
 		if (
@@ -15752,7 +15775,7 @@ export class Operator {
 		try {
 			await this.reattach(session)
 			// A Stop while the conversation was being opened again found no summary to stop.
-			if (summary.stopped) throw new ExpectedHostAnswer(SUMMARY_STOPPED)
+			if (summary.stopped) return { outcome: 'stopped' }
 			summary.asked = true
 			// The engine tells of no events for a summary asked for by hand, so its start and its
 			// end are told here, as an automatic one tells them.
@@ -15800,11 +15823,17 @@ export class Operator {
 				else told('finished')
 				return { outcome: 'done' }
 			} finally {
-				// A refusal and an error both leave the conversation as it was.
-				if (!ended) told('failed')
+				// A refusal and an error both leave the conversation as it was, with a line that says so.
+				// The person's own Stop leaves no line: only the note that it is being made goes.
+				if (!ended) {
+					if (summary.stopped) this.state(session)
+					else told('failed')
+				}
 			}
 		} catch (error) {
-			throw summary.stopped ? new ExpectedHostAnswer(SUMMARY_STOPPED) : error
+			// What the person stopped did not fail, so nothing is put over the conversation for it.
+			if (summary.stopped) return { outcome: 'stopped' }
+			throw error
 		} finally {
 			this.summarising.delete(sessionId)
 			session.turn.releaseAdmission(admission)
@@ -16769,7 +16798,11 @@ export class Operator {
 	/** A turn the app starts itself, under the mode and options of the conversation. */
 	private startOwnTurn(session: Conversation, prompt: string): void {
 		const mode = session.draftSettings?.options?.permissionMode
-		const options = session.lastSendOptions
+		// The request that goes on after its move keeps what it was started with, which for a turn of
+		// the goal's is noted nowhere else.
+		const options =
+			(prompt === WORKTREE_WAKE_PREFIX ? session.replyOptions : undefined) ??
+			session.lastSendOptions
 		this.startRun(session, {
 			id: randomUUID(),
 			createdAt: Date.now(),
@@ -16915,6 +16948,7 @@ export class Operator {
 	): Promise<void> {
 		const { prompt, files, options, pasted, repeatFailed, wake, command } = item
 		if (!wake && options) session.lastSendOptions = options
+		session.replyOptions = options
 		session.replyRoute = wake || point ? undefined : (item.route ?? this.chosenRoute(session))
 		// Kept until the engine is asked: a quit while the reply is being made ready loses nothing.
 		if (!wake && !repeatFailed && !point && !session.computerSession) {
@@ -17691,7 +17725,9 @@ export class Operator {
 		const saved = this.draftSettings(sessionId)
 		const pending = session.draftSettings
 		const halts = session.turn.halts
-		if (!session.running) {
+		// A reply still being closed or moved into its worktree takes no change of model; the message
+		// waits behind it and keeps the choice for its own start.
+		if (!session.running && !session.turn.settling && !session.carriesIntoWorktree) {
 			// The composer's rule: Auto is on only where the CLI offers it, never for a Pal or an
 			// external engine, and the person's saved choice wins over what the conversation started
 			// with. Selecting the saved model instead would be a hand pick, which turns Auto off.

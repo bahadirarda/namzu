@@ -5891,8 +5891,8 @@ function register(): void {
 	handle('replaceAttachment', (owner: string, id: string, file: AttachmentInput, notes?: string) =>
 		operator.replaceAttachment(owner, id, file, notes),
 	)
-	handle('moveAttachments', (owner: string, target: string, words?: string) =>
-		operator.moveAttachments(owner, target, words),
+	handle('moveAttachments', (owner: string, target: string, words?: string, only?: string[]) =>
+		operator.moveAttachments(owner, target, words, only),
 	)
 	handle('send', (id: string, prompt: string, options?: DesktopSendOptions) =>
 		operator.send(id, prompt, options),

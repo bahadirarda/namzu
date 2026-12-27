@@ -541,7 +541,8 @@ const api: DesktopApi = {
 	removeAttachment: (owner, id) => invoke('removeAttachment', owner, id),
 	replaceAttachment: (owner, id, file, notes) =>
 		invoke('replaceAttachment', owner, id, file, notes),
-	moveAttachments: (owner, target, words) => invoke('moveAttachments', owner, target, words),
+	moveAttachments: (owner, target, words, only) =>
+		invoke('moveAttachments', owner, target, words, only),
 	send: (id, prompt, options) => invoke('send', id, prompt, options),
 	sendCurrent: (id, prompt, options) => invoke('sendCurrent', id, prompt, options),
 	retryLastTurn: (id) => invoke('retryLastTurn', id),

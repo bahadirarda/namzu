@@ -1517,9 +1517,11 @@ export function Composer({
 				? undefined
 				: otherKey
 	const holdKey = queueKeyName(mac, queueChanged)
+	// A goal being written is set here and opens no fresh screen, so staying is not offered for it.
+	const canStay = Boolean(onSendStay) && !running && !terminalSend && !goal?.writing
 	// Named only where Enter alone sends: elsewhere the chord beside it is what a person needs.
 	const stayBinding =
-		onSendStay && !running && !terminalSend && enterInUse === 'enter'
+		canStay && enterInUse === 'enter'
 			? stayChord(mac, commandShortcuts, enterBehavior, followUp)
 			: undefined
 	const recallKey = commandHint('composer-older', mac, commandShortcuts) ?? null
@@ -2156,7 +2158,7 @@ export function Composer({
 														!attachmentsStranded,
 													enterBehavior,
 													followUp,
-													canStay: Boolean(onSendStay) && !running && !terminalSend,
+													canStay,
 													menu: menuOpen,
 													canAttach: !importDisabled,
 													mac,

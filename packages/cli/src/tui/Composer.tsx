@@ -1340,7 +1340,9 @@ export function Composer({
 			? word
 			: null
 	}
-	const colonWord = emoji && !shellMode ? typedEmojiWord(value, cursor) : null
+	// A plain text box has no list of its own: Escape there closes what the box belongs to.
+	const offersEmoji = emoji && !plainText
+	const colonWord = offersEmoji && !shellMode ? typedEmojiWord(value, cursor) : null
 	const [names, setNames] = useState(emojiNames)
 	// Read on the first `:` word, so a session that types none never loads them.
 	const wantsNames = colonWord !== null && names === undefined
@@ -2345,7 +2347,9 @@ export function Composer({
 						? pathRows(livePathWord)
 						: []
 			const liveColonWord =
-				emoji && !shellRef.current ? typedEmojiWord(valueRef.current, cursorRef.current) : null
+				offersEmoji && !shellRef.current
+					? typedEmojiWord(valueRef.current, cursorRef.current)
+					: null
 			const liveNames = emojiNames()
 			const liveEmojiSuggestions =
 				liveColonWord && liveNames && !liveMenuClosed
@@ -3215,7 +3219,7 @@ export function Composer({
 				graphemes > 1 ? 'burst' : 'typed',
 			)
 			// The closing colon of a whole name puts the emoji there; undo brings the text back.
-			const closing = emoji && !shellRef.current && input === ':' ? emojiNames() : undefined
+			const closing = offersEmoji && !shellRef.current && input === ':' ? emojiNames() : undefined
 			const before = valueRef.current.slice(0, position)
 			const closed =
 				closing && typedEmojiWord(before, position) && closeEmojiName(before, position, closing)

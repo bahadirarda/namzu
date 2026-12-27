@@ -1,6 +1,15 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { paneAtHome } from './history-place.js'
-import { chatTaken, settingsForNextTask, tabHomeHolds } from './send-and-stay.js'
+import {
+	type HeldPress,
+	chatTaken,
+	failureDropsPress,
+	filesToMove,
+	pressOnceMade,
+	sendHeld,
+	settingsForNextTask,
+	tabHomeHolds,
+} from './send-and-stay.js'
 
 describe('the pane of a person who sends and stays', () => {
 	const atHome = (front: string, activeTabId: string) =>
@@ -48,5 +57,53 @@ describe('a chat folder another message took', () => {
 		expect(chatTaken('chat', rows, { ...empty, words: () => true })).toBe(true)
 		expect(chatTaken('chat', [{ ...rows[0]!, title: 'A task' }], empty)).toBe(true)
 		expect(chatTaken('other', rows, { ...empty, words: () => true })).toBe(false)
+	})
+})
+
+const HOME = 'project:one'
+const press: HeldPress = { owner: HOME, words: 'the second task', delivery: 'current' }
+
+describe('a press of Enter kept until the box is free', () => {
+	it.each([true, undefined])('goes out as it was pressed (stay: %s)', async (stay) => {
+		const send = vi.fn(async () => undefined)
+		await sendHeld({ delivery: 'queue', stay }, send)
+		expect(send).toHaveBeenCalledWith('queue', undefined, false, undefined, false, stay)
+	})
+
+	it('stays with the start screen while the message before it gets its conversation', () => {
+		expect(pressOnceMade(press, HOME, 'made', true)).toBe(press)
+	})
+
+	it('goes with a box that moves to the conversation made', () => {
+		expect(pressOnceMade(press, HOME, 'made', false)).toEqual({ ...press, owner: 'made' })
+		// One kept in another box is left where it is.
+		expect(pressOnceMade(press, 'project:two', 'made', false)).toBe(press)
+		expect(pressOnceMade(undefined, HOME, 'made', false)).toBeUndefined()
+	})
+
+	it('is dropped by a failure of the message before it only while the box is still that one’s', () => {
+		expect(failureDropsPress(press, HOME, 'made', false)).toBe(true)
+		// Sent and stayed: the freed box holds the next message.
+		expect(failureDropsPress(press, HOME, 'made', true)).toBe(false)
+		expect(failureDropsPress({ ...press, owner: 'made' }, HOME, 'made', true)).toBe(true)
+		expect(failureDropsPress({ ...press, owner: 'other' }, HOME, 'made', false)).toBe(false)
+		expect(failureDropsPress(undefined, HOME, 'made', false)).toBe(false)
+	})
+})
+
+describe('the files that go with a first message', () => {
+	const box = [{ id: 'unsent' }, { id: 'sent' }, { id: 'later' }]
+
+	it('are all of them where the box goes along and nothing kept holds one', () => {
+		expect(filesToMove(box, box)).toBeUndefined()
+	})
+
+	it('are not those of a message kept there as not sent', () => {
+		expect(filesToMove(box, box.slice(1))).toEqual(['sent', 'later'])
+	})
+
+	it('are its own alone from a box the person stays in', () => {
+		expect(filesToMove(box, box, ['sent'])).toEqual(['sent'])
+		expect(filesToMove(box, box.slice(1), [])).toEqual([])
 	})
 })

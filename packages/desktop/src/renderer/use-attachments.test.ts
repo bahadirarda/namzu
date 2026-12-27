@@ -660,3 +660,16 @@ it('reports refused files as a refusal about the draft they were added to', asyn
 	await draft.addTo('elsewhere', [new File([], 'empty.txt') as never])
 	expect(f.report).toHaveBeenCalledExactlyOnceWith(expect.any(FilesRefused), 'elsewhere')
 })
+
+it('keeps in a box the files a move did not name', async () => {
+	const attachments = vi.fn<DesktopApi['attachments']>().mockResolvedValue([file('a'), file('b')])
+	const moveAttachments = vi.fn<DesktopApi['moveAttachments']>().mockResolvedValue([file('b')])
+	const api = { attachments, moveAttachments } as unknown as DesktopApi
+	const { render } = fixture()
+	await render('from', true, api).reload('from')
+	await render('from', true, api).promote('from', 'to', undefined, ['b'])
+	const after = render('from', true, api)
+	expect(moveAttachments).toHaveBeenCalledExactlyOnceWith('from', 'to', undefined, ['b'])
+	expect(after.get('from')).toEqual([file('a')])
+	expect(after.get('to')).toEqual([file('b')])
+})

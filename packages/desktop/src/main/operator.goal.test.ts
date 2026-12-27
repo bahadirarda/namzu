@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -457,4 +457,131 @@ it('does not take approving completion gates with their key as going on', async 
 	await owner.changeGoal(id, 'line', 'approve gates 1a2b3c')
 	await vi.advanceTimersByTimeAsync(5_000)
 	expect(prompts()).toEqual([GOAL_WAKE_PREFIX, 'Fail turn with fixture'])
+})
+
+/** The fixture as an engine that can move a conversation into a worktree, or fails to. */
+function worktreeEnv(checkout: 'ok' | 'fail'): Record<string, string> {
+	const root = mkdtempSync(join(tmpdir(), 'namzu-operator-goal-copy-'))
+	roots.push(root)
+	// A linked worktree as far as the app looks: its `.git` file and the entry that points back.
+	const path = join(root, 'copy')
+	mkdirSync(path)
+	mkdirSync(join(root, 'admin'))
+	writeFileSync(join(path, '.git'), 'gitdir: ../admin\n')
+	writeFileSync(join(root, 'admin', 'gitdir'), join(path, '.git'))
+	return {
+		FIXTURE_WORKTREE_MANAGEMENT: '1',
+		FIXTURE_CHECKOUT:
+			checkout === 'fail'
+				? 'fail'
+				: JSON.stringify({ path, folder: path, label: 'copy', branch: 'namzu/copy' }),
+	}
+}
+
+type Moving = {
+	conversations: Map<string, { carriesIntoWorktree?: true }>
+	idleForGoal(session: unknown): boolean
+}
+
+/** Every request to the engine passes `seen` first, which may answer it with other words. */
+function watchRequests(
+	seen: (method: string, params: Record<string, unknown>) => Record<string, unknown> | undefined,
+) {
+	const mocked = vi.mocked(RuntimeClient.prototype.request)
+	const base = mocked.getMockImplementation() as typeof RuntimeClient.prototype.request
+	mocked.mockImplementation(function (this: RuntimeClient, method, params, timeout) {
+		const given = params as Record<string, unknown>
+		return base.call(this, method, seen(method, given) ?? given, timeout)
+	})
+}
+
+it('takes no turn while its conversation is moved into a worktree, and goes on after the reply there', async () => {
+	const { owner, id, review, approve, next, prompts } = await goalConversation({
+		env: worktreeEnv('ok'),
+	})
+	const inside = owner as unknown as Moving
+	const first = review()
+	await owner.changeGoal(id, 'line', OBJECTIVE)
+	const goalTurn = await first
+	await owner.send(id, 'Move into a worktree')
+	let idle: boolean | undefined
+	// Said when the move has let the conversation go, before the request has gone on in it.
+	void next((event) => {
+		const session = inside.conversations.get(id)
+		if (event.kind !== 'project-committed' || !session?.carriesIntoWorktree) return undefined
+		idle = inside.idleForGoal(session)
+		return true
+	})
+	const after = review()
+	approve(goalTurn)
+	await after
+	expect(idle).toBe(false)
+	expect(prompts()).toEqual([
+		GOAL_WAKE_PREFIX,
+		'Move into a worktree',
+		'\u0001worktree-moved',
+		GOAL_WAKE_PREFIX,
+	])
+})
+
+it('is halted, to be resumed, when its conversation’s move cannot be made', async () => {
+	const { owner, id, actions, review, approve, next, prompts } = await goalConversation({
+		env: worktreeEnv('fail'),
+	})
+	const first = review()
+	await owner.changeGoal(id, 'line', OBJECTIVE)
+	const goalTurn = await first
+	await owner.send(id, 'Move into a worktree')
+	const halted = next((event) =>
+		event.kind === 'goal' && event.state.goal?.continuing === false ? event.state.goal : undefined,
+	)
+	approve(goalTurn)
+	expect(await halted).toMatchObject({ phase: 'active', objective: OBJECTIVE })
+	expect(actions).toEqual(['line', 'halt'])
+	expect(prompts()).toEqual([GOAL_WAKE_PREFIX, 'Move into a worktree'])
+})
+
+it('makes a change asked for during the move once the move is done', async () => {
+	const { owner, id, actions, next } = await goalConversation({
+		env: worktreeEnv('ok'),
+		held: true,
+	})
+	const inside = owner as unknown as Moving
+	await owner.changeGoal(id, 'line', OBJECTIVE)
+	const movingAtChange: boolean[] = []
+	watchRequests((method) => {
+		if (method === GOAL_METHODS.change)
+			movingAtChange.push(inside.conversations.get(id)?.carriesIntoWorktree === true)
+		return undefined
+	})
+	let paused: Promise<unknown> | undefined
+	const moving = next((event) => {
+		if (event.kind !== 'conversation-updated' || !event.view.makingWorktree) return undefined
+		paused = owner.changeGoal(id, 'pause')
+		return true
+	})
+	await owner.send(id, 'Move into a worktree')
+	await moving
+	await paused
+	expect(actions).toEqual(['line', 'pause'])
+	expect(movingAtChange).toEqual([false])
+})
+
+it('keeps the effort of a goal’s turn that asked, when the request goes on in the worktree', async () => {
+	const { owner, id, review, sent } = await goalConversation({ env: worktreeEnv('ok') })
+	let asked = false
+	// The goal's own turn is the one that asks: no message of the person's was ever sent here.
+	watchRequests((method, params) => {
+		if (method !== 'session/prompt' || params.prompt !== GOAL_WAKE_PREFIX || asked) return undefined
+		asked = true
+		return { ...params, prompt: 'Move into a worktree' }
+	})
+	await owner.saveDraftSettings(id, { options: { effort: 'high', permissionMode: 'prompt' } })
+	const after = review()
+	await owner.changeGoal(id, 'line', OBJECTIVE)
+	await after
+	expect(sent()[1]).toMatchObject({
+		prompt: '\u0001worktree-moved',
+		options: { effort: 'high', permissionMode: 'prompt' },
+	})
 })

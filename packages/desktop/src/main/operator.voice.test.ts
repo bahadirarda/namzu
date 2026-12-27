@@ -142,3 +142,26 @@ it('refuses a conversation it does not have', () => {
 	const { owner } = harness()
 	expect(() => owner.voiceActivity('missing')).toThrow()
 })
+
+it('keeps what is spoken while a reply is being closed, with the model chosen by hand', async () => {
+	const { owner, wait, permission } = harness()
+	const project = await owner.openProject(process.cwd())
+	const session = await owner.newConversation(project.id)
+	owner.saveDraftSettings(session.id, {
+		choice: { provider: 'namzu', model: 'fixture-model' },
+		options: { permissionMode: 'prompt' },
+	})
+	const review = permission()
+	await owner.sendSpoken(session.id, 'First')
+	const request = await review
+	let spoken: Promise<string> | undefined
+	// Said when the reply has ended, before it is let go of.
+	const closing = wait((event) => {
+		if (event.kind !== 'permission-cleared' || event.requestId !== undefined) return false
+		spoken ??= owner.sendSpoken(session.id, 'Second')
+		return true
+	})
+	owner.respondPermission(session.id, request.id, { outcome: 'approve' })
+	await closing
+	await expect(spoken).resolves.toBe('queued')
+})

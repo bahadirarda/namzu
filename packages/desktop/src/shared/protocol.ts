@@ -406,7 +406,7 @@ export interface DesktopCommands {
 	compact: boolean
 }
 export interface DesktopCompaction {
-	outcome: 'done' | 'nothing' | 'refused'
+	outcome: 'done' | 'nothing' | 'refused' | 'stopped'
 	reason?: string
 }
 /** What saving message settings answers: set only when the engine refused a mode change. */
@@ -3033,7 +3033,13 @@ export interface DesktopApi {
 	): Promise<AttachmentView[]>
 	/** `toOwner` is a conversation, or the box of a pane that has none yet. */
 	/** Given `words`, the text moves with the files: the destination keeps it, the source is emptied. */
-	moveAttachments(fromOwner: string, toOwner: string, words?: string): Promise<AttachmentView[]>
+	moveAttachments(
+		fromOwner: string,
+		toOwner: string,
+		words?: string,
+		/** The files that go; all of the box's when absent. */
+		only?: string[],
+	): Promise<AttachmentView[]>
 	send(sessionId: string, prompt: string, options?: DesktopSendOptions): Promise<void>
 	/** Text-only current-turn input when supported; otherwise uses the normal next-turn queue. */
 	sendCurrent?(

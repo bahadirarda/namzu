@@ -62,6 +62,14 @@ describe('emoji names', () => {
 })
 
 describe('emoji names in the message box', () => {
+	it('are not offered in a plain text box, where Escape closes what it belongs to', async () => {
+		const { app, sent, type } = await mount({ plainText: true })
+		await type('hi :sm')
+		expect(app.lastFrame()).not.toContain(':smile:')
+		await type(' :tada:\r')
+		expect(sent).toEqual(['hi :sm :tada:'])
+	})
+
 	it('lists matching emoji and takes the marked one with Enter', async () => {
 		const { app, sent, type } = await mount()
 		await type('hi :sm')

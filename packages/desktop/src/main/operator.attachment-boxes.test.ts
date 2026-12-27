@@ -82,6 +82,16 @@ it('moves words and files to the other box in one write', async () => {
 	expect(kept?.attachments.map((item) => item.ownerId)).toEqual([to])
 })
 
+it('moves only the files named, and leaves the rest of the box where it is', async () => {
+	const { owner, from, to, onDisk } = await setup()
+	const [kept, sent] = owner.addAttachments(from, [text('kept.txt'), text('sent.txt')])
+	expect(owner.moveAttachments(from, to, undefined, [sent?.id as string])).toEqual([sent])
+	expect(owner.attachments(from)).toEqual([kept])
+	expect(owner.moveAttachments(from, to, undefined, [])).toEqual([sent])
+	expect(owner.attachments(from)).toEqual([kept])
+	expect(onDisk()?.attachments.map((item) => item.ownerId)).toEqual([from, to])
+})
+
 it('leaves both boxes as they were when the words do not fit', async () => {
 	const { owner, from, to } = await setup()
 	const files = owner.addAttachments(from, [text('plan.txt')])

@@ -6,10 +6,12 @@ import { afterEach, expect, it, vi } from 'vitest'
 import type { DesktopEvent } from '../shared/protocol.js'
 import { WORKTREE_SETUP_FAILED } from '../shared/worktrees.js'
 import { Operator } from './operator.js'
+import { RuntimeClient } from './rpc-client.js'
 
 const operators: Operator[] = []
 const directories: string[] = []
 afterEach(async () => {
+	vi.restoreAllMocks()
 	await Promise.all(operators.splice(0).map((owner) => owner.close()))
 	for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true })
 })
@@ -78,7 +80,17 @@ async function setup(
 		selfArchive: Set<string>
 		restartingProjects: Map<string, Promise<unknown>>
 		archiveForReply(sessionId: string): Promise<void>
+		archiveWhenIdle(sessionId: string): void
 		appActions(self: string): { running(sessionId: string): boolean }
+	}
+	/** Calls `then` once, while the copy is being made. */
+	const duringMove = (then: () => void) => {
+		let done = false
+		onEvent((event) => {
+			if (done || event.kind !== 'conversation-updated' || !event.view.makingWorktree) return
+			done = true
+			then()
+		})
 	}
 	return {
 		owner,
@@ -90,6 +102,7 @@ async function setup(
 		asked,
 		failure,
 		onEvent,
+		duringMove,
 	}
 }
 
@@ -296,3 +309,88 @@ it.each([
 		expect(asked('session/prompt')).toHaveLength(1)
 	},
 )
+
+it('waits for the reply that goes on even once the copy is made and nothing else holds it', async () => {
+	const { owner, id, inside, until, onEvent } = await setup('ok')
+	const archive = vi.spyOn(inside, 'archiveForReply')
+	let askedEarly: number | undefined
+	onEvent((event) => {
+		// Said when the move has let the conversation go, before the request has gone on in it.
+		if (event.kind !== 'project-committed' || askedEarly !== undefined) return
+		if (!inside.selfArchive.has(id)) return
+		inside.archiveWhenIdle(id)
+		askedEarly = archive.mock.calls.length
+	})
+	await owner.send(id, 'Move into a worktree and archive')
+	await until((event) => event.kind === 'conversation-removed')
+	expect(askedEarly).toBe(0)
+	expect(archive).toHaveBeenCalledTimes(1)
+})
+
+it('keeps what is spoken during the move behind the request', async () => {
+	const { owner, id, until, asked, duringMove } = await setup('ok')
+	owner.saveDraftSettings(id, { choice: { provider: 'namzu', model: 'fixture-model' } })
+	let spoken: Promise<string[]> | undefined
+	// Looked at once the move holds the conversation, as anything that arrives during it finds it.
+	duringMove(() =>
+		queueMicrotask(() => {
+			// The words of a live voice go the way of a typed message.
+			spoken = Promise.all([owner.sendCurrent(id, 'Typed'), owner.sendSpoken(id, 'Spoken')])
+		}),
+	)
+	await owner.send(id, 'Move into a worktree')
+	await until((event) => event.kind === 'permission' && asked('session/prompt').length === 3)
+	await expect(spoken).resolves.toEqual(['queued', 'queued'])
+	expect(asked('session/prompt').map((params) => params.prompt)).toEqual([
+		'Move into a worktree',
+		'\u0001worktree-moved',
+		'Typed',
+	])
+})
+
+it('stops the move first when all of the project’s conversations are archived, stopping them', async () => {
+	const { owner, id, projectId, asked, duringMove, until } = await setup('ok')
+	let result: Promise<unknown> | undefined
+	duringMove(() => {
+		result = owner.archiveProjectChats(projectId, { stopRunning: true })
+	})
+	await owner.send(id, 'Move into a worktree')
+	await until((event) => event.kind === 'conversation-updated' && !!event.view.makingWorktree)
+	await expect(result).resolves.toEqual({ archived: 1, skipped: 0 })
+	expect(asked('session/cancel')).toHaveLength(1)
+	expect(asked('session/prompt')).toHaveLength(1)
+})
+
+it.each([
+	['asks a side question once the move is done', false],
+	['asks nothing for a side conversation closed during the move', true],
+])('%s', async (_, closed) => {
+	vi.spyOn(RuntimeClient.prototype, 'supportsSideChat').mockReturnValue(true)
+	const asks: number[] = []
+	const request = RuntimeClient.prototype.request
+	vi.spyOn(RuntimeClient.prototype, 'request').mockImplementation(function (
+		this: RuntimeClient,
+		method,
+		params,
+		timeout,
+	) {
+		if (method === 'namzu/side-chat/ask') {
+			asks.push(asked('namzu/conversations/checkout').length)
+			return Promise.resolve('Aside')
+		}
+		return request.call(this, method, params, timeout)
+	})
+	const { owner, id, asked, duringMove, until } = await setup('ok')
+	let answer: Promise<string | null> | undefined
+	duringMove(() => {
+		answer = owner.askSideChat(id, { requestId: 'q', question: 'Why?', turns: [], history: [] })
+		if (closed) void owner.cancelSideChat(id, 'q')
+	})
+	await owner.send(id, 'Move into a worktree')
+	await until(
+		(event) => event.kind === 'state' && !event.running && asked('session/prompt').length === 2,
+	)
+	await expect(answer).resolves.toBe(closed ? null : 'Aside')
+	// Asked only after the copy was made.
+	expect(asks).toEqual(closed ? [] : [1])
+})
