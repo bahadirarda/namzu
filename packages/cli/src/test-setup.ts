@@ -338,6 +338,10 @@ delete process.env.NAMZU_DEBUG
 	const ownedUserHome = mkdtempSync(join(inject('namzuTestHomeRoot'), 'u-'))
 	process.env.HOME = ownedUserHome
 	process.env.USERPROFILE = ownedUserHome
+	// Where this is set (GitHub's machines set it), git's own ignore file and the
+	// like are looked up there and not under HOME: every suite would share one.
+	// biome-ignore lint/performance/noDelete: assigning undefined creates the string "undefined" in process.env.
+	delete process.env.XDG_CONFIG_HOME
 	afterAll(() => {
 		removeTempDir(ownedUserHome)
 	})
