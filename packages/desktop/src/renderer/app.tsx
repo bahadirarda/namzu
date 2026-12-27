@@ -14581,6 +14581,8 @@ export function App({
 							canGoForward={canGoForward}
 							onToggleSidebar={toggleSidebar}
 							sidebarExpanded={sidebarShown || sidebarPeek.peek}
+							sidebarPeeking={sidebarPeek.peek}
+							sidebarPeeks={!sidebarShown}
 							waitingUnseen={waitingUnseen}
 							sidebarNotice={sidebarNotice}
 							onOpenProject={() => void act(openProject)}

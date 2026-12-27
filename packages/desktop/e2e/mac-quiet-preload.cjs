@@ -187,6 +187,12 @@ try {
 			},
 		});
 		patch(BrowserWindow, { getFocusedWindow: () => (alive(focused) ? focused : null) });
+		// The zoom keys ask which page has them. An unseen window's page never does, so it is the focused one's.
+		const { getFocusedWebContents } = electron.webContents;
+		patch(electron.webContents, {
+			getFocusedWebContents: () =>
+				getFocusedWebContents.call(electron.webContents) ?? (alive(focused) ? focused.webContents : null),
+		});
 		// A window made to be shown is shown by the engine, not through show(): give it the focus it would get.
 		app.on("browser-window-created", (_event, window) => {
 			window.once("closed", () => {

@@ -51,7 +51,7 @@ describe('native window chrome', () => {
 		expect(windowChrome('linux').height).toBe(36)
 	})
 	it('centres the macOS traffic lights in the band', () => {
-		expect(TRAFFIC_LIGHT_POSITION).toEqual({ x: 12, y: 12 })
+		expect(TRAFFIC_LIGHT_POSITION).toEqual({ x: 18, y: 11 })
 		expect(windowChromeOptions('win32').trafficLightPosition).toBeUndefined()
 	})
 	it('draws the header menu button everywhere but on macOS, which keeps the system menu bar', () => {

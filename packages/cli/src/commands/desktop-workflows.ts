@@ -126,8 +126,9 @@ export function projectWorkflowRun(
 		agentCount: view.agents.length,
 		...(view.error ? { error: view.error.slice(0, 300) } : {}),
 		...(view.pass !== undefined ? { pass: view.pass } : {}),
-		// A saved journal that stops before it finished is a run that died with its app.
-		...(input.interrupted || view.error === INTERRUPTED_ERROR
+		// A saved journal that stops before it finished is a run that died with its app, and so is
+		// one the app cut short on its way out and still got the last line of.
+		...(input.interrupted || view.cutShort || view.error === INTERRUPTED_ERROR
 			? { interrupted: true as const }
 			: {}),
 		resumable:

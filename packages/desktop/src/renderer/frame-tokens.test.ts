@@ -97,14 +97,17 @@ describe('the frame tokens', () => {
 			'--frame-bar-gap': '4px',
 			'--frame-bar-inset': '8px',
 			'--frame-title-inset': '24px',
-			// The header's left cluster: 12 in, 4 apart, 12 before the title; the traffic lights' inset on
-			// macOS; where the window's own buttons begin when the system has not said, and how wide
-			// the page keeps clear of them (0 until the platform says).
+			// The header's left cluster: 12 in, 2 apart, 12 before the title; the traffic lights' inset on
+			// macOS; how far apart back and forward stand at the docked sidebar's end and from its edge;
+			// where the window's own buttons begin when the system has not said, and how wide the page
+			// keeps clear of them (0 until the platform says).
 			'--frame-cluster-inset': '12px',
-			'--frame-cluster-gap': '4px',
+			'--frame-cluster-gap': '2px',
 			'--frame-cluster-after': '12px',
 			'--frame-cluster-count': '4',
-			'--frame-lights-inset': '80px',
+			'--frame-lights-inset': '88px',
+			'--frame-history-gap': '8px',
+			'--frame-history-inset': '8px',
 			'--frame-caption-fallback': '142px',
 			'--frame-controls-inset': '0px',
 			// The input box, the row under it and the column.
@@ -293,6 +296,22 @@ const READS: ReadonlyArray<readonly [string, string, string, string]> = [
 	['style.css', '.topbar', 'padding-left', '--frame-header-start'],
 	['pals-page.css', '.pal-onboarding-header', 'padding-left', '--frame-header-start'],
 	['style.css', '.topbar', 'padding-right', '--frame-controls-inset'],
+	// Back and forward at the docked sidebar's end.
+	[
+		'style.css',
+		':root[data-chrome-platform="darwin"] .app:not([data-sidebar-collapsed="true"]) .window-titlebar-history',
+		'gap',
+		'--frame-history-gap',
+	],
+	[
+		'style.css',
+		':root[data-chrome-platform="darwin"] .app:not([data-sidebar-collapsed="true"]) .window-titlebar-history',
+		'margin-inline-start',
+		'--frame-history-inset',
+	],
+	// The word's row is as high as the band, and the docked sidebar starts under the band.
+	['style.css', '.sidebar-chrome', 'height', '--frame-header-height'],
+	['style.css', '.app .sidebar', 'padding-top', '--frame-header-height'],
 	// The traffic lights' room is where the header's buttons start, on a Mac out of full screen.
 	[
 		'style.css',

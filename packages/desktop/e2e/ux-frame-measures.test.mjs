@@ -1,12 +1,12 @@
-// The frame obeys one rhythm, measured in the real app at 1280 by 820: both header bands are 36 high and
-// end on one y (with the strip of tabs and with the conversation bar, and after Settings), a tab is 28 high and 4 from the top, every sidebar row is 32 high with 2 between rows (a
+// The frame obeys one rhythm, measured in the real app at 1280 by 820: the header band is 36 high, the word's
+// row under it in the sidebar is 36 too (with the strip of tabs and with the conversation bar, and after Settings), a tab is 28 high and 4 from the top, every sidebar row is 32 high with 2 between rows (a
 // conversation row in the lists is 28 high with 2 between rows) and its box from x 8 to x 277, every label starts at x 44 (navigation, project, conversation and Settings
 // section rows), an idle conversation row keeps no place for a state mark, a section title's text starts at x 18 in a
 // 28 band with 22 above and 4 below, the end controls of a row are 24 by 24 and 4 from its end, the foot
 // is 45 high with 28 buttons (the Computer Use button 32), and the selected row is 16 percent of the text colour in both themes. The
 // main header draws its line on every screen but the home screen, Settings included. The header's buttons
-// start the title bar at the window's left; the word Namzu follows them in the sidebar's band. A closed
-// sidebar takes no room, and over the page it keeps the same numbers.
+// start the title bar at the window's left; the word Namzu has its own row under them, on the rows' left
+// edge. A closed sidebar takes no room, and over the page it keeps the same numbers.
 // Scripted model, no paid call, no owner data.
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test --test-concurrency=1 e2e/ux-frame-measures.test.mjs
 import assert from "node:assert/strict";
@@ -15,11 +15,12 @@ import { createWorld, dispose, expect, launch, openProjectHome, peekSidebar, sen
 
 const T = 60000;
 const RULES = [{ match: /hello/, steps: [{ text: "Hello there." }] }];
-// The header's buttons: 28 wide and 4 apart, 12 in from the window's left edge, with 12 after them. A Mac has
-// three, after its traffic lights' 80; elsewhere the application menu's button is a fourth.
+// The header's buttons: 28 wide and 2 apart (back and forward touch), 12 in from the window's left edge, with
+// 12 after them. A Mac has three, after its traffic lights' 88; elsewhere the application menu's button is a
+// fourth.
 const MAC = process.platform === "darwin";
 const BUTTONS = MAC ? 3 : 4;
-const CLUSTER_END = (MAC ? 80 : 12) + BUTTONS * 28 + (BUTTONS - 1) * 4 + 12;
+const CLUSTER_END = (MAC ? 88 : 12) + BUTTONS * 28 + (BUTTONS - 2) * 2 + 12;
 
 async function size(w, width, height) {
 	await w.app.evaluate(
@@ -157,9 +158,11 @@ for (const tabs of ["shown", "hidden"]) {
 			const m = await w.page.evaluate(MEASURE);
 			const tag = `${tabs} conversation`;
 
-			// A. Both header bands are 36 and end on one y; B. the main one draws its line, the sidebar's does not.
+			// A. The band is 36 and the word's row starts where it ends, as high; B. the main header draws its line,
+			// the sidebar's does not.
 			assert.equal(m.topbar.h, 36, `${tag}: the top bar is 36 high`);
-			assert.equal(m.chrome.bottom, m.topbar.bottom, `${tag}: the two headers end on one y`);
+			assert.equal(m.chrome.y, m.topbar.bottom, `${tag}: the word's row starts under the header band`);
+			assert.equal(m.chrome.h, 36, `${tag}: and is as high`);
 			assert.match(m.topbarShadow, /^rgba?\(.*\) 0px -1px 0px 0px inset$/, `${tag}: the main header draws its 1px line inside the band`);
 			if (tabs === "shown") {
 				assert.equal(m.tab.h, 28, `${tag}: a tab is 28 high`);
@@ -169,14 +172,14 @@ for (const tabs of ["shown", "hidden"]) {
 				assert.equal(control.h, 28, `${tag}: a control in the band is 28 high`);
 				assert.equal(control.y - m.topbar.y, 4, `${tag}: and 4 from the top of the band`);
 			}
-			// The word Namzu is in the 36 band uncut, the pill, dither band and menu are gone. It follows the header's
-			// buttons, 12 after them.
-			assert.ok(m.brand.y >= m.chrome.y && m.brand.bottom <= m.chrome.bottom, `${tag}: the word Namzu is inside the header band`);
-			assert.equal(m.brandInk, CLUSTER_END, `${tag}: where the word starts`);
+			// The word Namzu is in its row uncut, the pill, dither band and menu are gone. It starts on the left edge
+			// of the rows' icons.
+			assert.ok(m.brand.y >= m.chrome.y && m.brand.bottom <= m.chrome.bottom, `${tag}: the word Namzu is inside its row`);
+			assert.equal(m.brandInk, 18, `${tag}: where the word starts`);
 			assert.equal(m.search.x, m.newConversation.x, `${tag}: Search lines up with New conversation`);
 			assert.equal(m.search.y, m.newConversation.y + m.newConversation.h + 2, `${tag}: Search is one row space under New conversation`);
 			assert.equal(m.gone, 0, `${tag}: no Beta pill, dither band, workspace menu or pixel wordmark in the sidebar`);
-			// C. The header's buttons lie over the open sidebar's band, so the title (the bar's own; the strip has
+			// C. The header's buttons lie over the open sidebar, so the title (the bar's own; the strip has
 			// its tabs) starts 12 after the sidebar's edge.
 			if (tabs === "hidden") assert.equal(m.titleX - m.workspace.x, 12, `${tag}: the title starts 12 after the sidebar`);
 			else assert.equal(m.tab.x - m.workspace.x, 12, `${tag}: the first tab starts 12 after the sidebar`);
@@ -193,7 +196,7 @@ for (const tabs of ["shown", "hidden"]) {
 				assert.equal(r.label, 44, `${tag}: ${name} label starts at x 44`);
 				assert.equal(r.radius, "10px", `${tag}: ${name} row's corners are 10`);
 			}
-			assert.equal(m.newConversation.y - m.chrome.bottom, 8, `${tag}: the first row starts 8 under the header band`);
+			assert.equal(m.newConversation.y - m.chrome.bottom, 8, `${tag}: the first row starts 8 under the word's row`);
 			// Search is the second row of the top group and Scheduled the third: each row is 32 high and the next starts 2 below it (34 apart), so two highlights never touch,
 			// and the list under them starts 2 further down.
 			assert.ok(m.scheduled, `${tag}: the Scheduled row is under New conversation`);
@@ -318,6 +321,7 @@ test("a closed sidebar takes no room, and over the page it keeps the header band
 		assert.equal(over.sidebar.x, 0);
 		assert.equal(over.sidebar.y, over.topbar.bottom, "it starts where the main header ends");
 		assert.equal(over.newConversation.y - over.chrome.bottom, 8, "the first row starts 8 under its own band");
+		assert.equal(over.newConversation.y, open.newConversation.y, "and every row is where the docked sidebar's is");
 		assert.equal(over.foot.y, open.foot.y, "and its foot line is where the docked sidebar's is");
 		checkSidebar(over, "closed, over the page");
 		failed = false;

@@ -80,11 +80,11 @@ test("open: two flat regions, one hairline, no rail, a foot, and the header ends
 		// The sidebar and the conversation sit side by side from the top of the frame to the bottom of the window.
 		assert.equal(Math.round(frame.sidebarRect.left), 0);
 		assert.equal(Math.round(frame.sidebarRect.right), Math.round(frame.workspaceRect.left));
-		// One seam: the header of the sidebar and the hairline under the top bar are the same line, and the word Namzu sits inside it.
-		assert.equal(Math.round(frame.header), Math.round(frame.topbar), "header and top bar end on one line");
+		// The word Namzu has its own row under the band, as high as the band.
+		assert.equal(Math.round(frame.header), Math.round(frame.topbar) * 2, "the word's row ends one band under the top bar");
 		assert.equal(frame.headerHeight, 36);
 		assert.equal(frame.wordmarkFont, "20px", "the word Namzu is set at the title size");
-		assert.ok(frame.wordmark.height <= 36, `the word Namzu fits the header band: ${frame.wordmark.height}`);
+		assert.ok(frame.wordmark.height <= 36, `the word Namzu fits its row: ${frame.wordmark.height}`);
 		// The brand face really loaded: a broken /fonts path would fall back to the document serif and pass the size checks.
 		const brandFace = await w.page.evaluate(async () => {
 			await document.fonts.ready;

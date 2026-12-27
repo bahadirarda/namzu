@@ -159,13 +159,14 @@ pre {
 	/* The menu, sidebar, back and forward buttons start the title bar at the window's left edge (after the
 	   traffic lights on a Mac) and stay there whether the sidebar is open or hidden. */
 	--frame-cluster-start: var(--frame-cluster-inset);
+	/* Back and forward touch, so there is one gap fewer than there are places between the buttons. */
 	--frame-cluster-width: calc(
 		var(--frame-cluster-count) *
 		var(--frame-control-size) +
-		(var(--frame-cluster-count) - 1) *
+		(var(--frame-cluster-count) - 2) *
 		var(--frame-cluster-gap)
 	);
-	/* The first place after those buttons, from the window's left edge: the sidebar's word starts here. */
+	/* The first place after those buttons, from the window's left edge. */
 	--frame-cluster-end: calc(
 		var(--frame-cluster-start) +
 		var(--frame-cluster-width) +
@@ -193,9 +194,9 @@ pre {
 }
 /* In full screen a Mac draws no traffic lights, so the buttons start at the window's edge as elsewhere.
    The lights keep their size when the page is zoomed out: the system then reports their room as more of
-   the page's pixels, 4 of them past the inset at normal size. */
+   the page's pixels, 8 of them past the inset at normal size. */
 :root[data-chrome-platform="darwin"]:not([data-window-full-screen]) .app {
-	--frame-cluster-start: max(var(--frame-lights-inset), env(titlebar-area-x, 0px) - 4px);
+	--frame-cluster-start: max(var(--frame-lights-inset), env(titlebar-area-x, 0px) - 8px);
 }
 .sidebar {
 	grid-column: 2;
@@ -214,23 +215,20 @@ pre {
 	opacity: 0;
 	visibility: hidden;
 }
-/* Closed, it is out of the grid and under the title bar, ready to come over the page. */
+/* Closed, it is out of the grid and under the title bar, ready to come over the page. Docked, what it
+   holds starts under the title bar too, so no row moves when it is hidden, peeked and shown again. */
 @media not all and (max-width: 767px) {
+	.app .sidebar {
+		padding-top: var(--frame-header-height);
+	}
 	.app[data-sidebar-collapsed="true"] .sidebar:not(.open) {
+		padding-top: 0;
 		grid-column: 1 / -1;
 		position: absolute;
 		inset: var(--frame-header-height) auto 0 0;
 		z-index: var(--z-nav);
 		transform: translateX(-4px);
 		transition: none;
-	}
-	/* Its band starts at the window's edge there, not after the title bar's buttons. */
-	.app[data-sidebar-collapsed="true"] .sidebar:not(.open) .sidebar-chrome {
-		padding-inline-start: 0;
-		transition: none;
-	}
-	.app[data-sidebar-collapsed="true"] .sidebar:not(.open) .sidebar-wordmark {
-		padding-inline-start: calc(var(--frame-row-inset) + var(--frame-row-padding));
 	}
 }
 .app .sidebar[data-floated]:not(.open) {
@@ -274,7 +272,8 @@ pre {
 	display: none;
 }
 /* The header's left cluster sits at the left end of the band, over the sidebar, or over the rail and the
-   main header's start, and is only as wide as its controls: the rest of the band is the header's own. */
+   main header's start. The rest of the band is the header's own, the room between the sidebar button
+   and back included: only the buttons, and the back and forward pair, are kept out of the drag region. */
 .window-titlebar {
 	grid-column: 1 / -1;
 	grid-row: 1;
@@ -294,20 +293,65 @@ pre {
 	align-items: center;
 	gap: var(--frame-cluster-gap);
 	height: 100%;
+}
+.window-titlebar-history {
+	display: flex;
+	align-items: center;
 	-webkit-app-region: no-drag;
+	transition: margin-inline-start var(--dur-base) var(--ease-out), gap var(--dur-base)
+		var(--ease-out);
+}
+/* A Mac with the sidebar docked: back and forward stand at its right end, apart from the sidebar button.
+   Hidden, narrow, and on Windows and Linux, they follow that button. */
+@media not all and (max-width: 767px) {
+	:root[data-chrome-platform="darwin"]
+		.app:not([data-sidebar-collapsed="true"])
+		.window-titlebar-history {
+		gap: var(--frame-history-gap);
+		margin-inline-start: max(
+			0px,
+			calc(
+				var(--frame-main-start) -
+				var(--frame-history-inset) -
+				var(--frame-history-gap) -
+				2 *
+				var(--frame-control-size) -
+				var(--frame-cluster-start) -
+				var(--frame-control-size) -
+				var(--frame-cluster-gap)
+			)
+		);
+	}
 }
 .window-titlebar-button {
+	/* Round, so its hover is a disc. */
+	--control-radius: 999px;
 	width: var(--frame-control-size);
 	height: var(--frame-control-size);
 	padding: 6px;
 	color: var(--muted-foreground);
+	transition: color var(--dur-quick) ease, background-color var(--dur-quick) ease, opacity
+		var(--dur-quick) ease, scale var(--dur-quick) ease;
 }
-.window-titlebar-button:disabled {
-	/* Nowhere to go: half strength. */
-	opacity: 0.5;
-}
-.window-titlebar-button[aria-expanded="true"] {
+.window-titlebar-button:hover:not(:disabled) {
 	color: var(--foreground);
+}
+/* The sidebar is over the page from this button: it keeps the look it has under the pointer. */
+.window-titlebar-button[data-peeking] {
+	color: var(--foreground);
+	background: var(--accent);
+}
+.window-titlebar-button:active:not(:disabled) {
+	background: color-mix(in srgb, var(--foreground) 12%, transparent);
+}
+.dark .window-titlebar-button:active:not(:disabled) {
+	background: color-mix(in srgb, var(--foreground) 16%, transparent);
+}
+/* Nowhere to go: faint, no fill and no press; the pointer says so. */
+.window-titlebar-button:disabled {
+	opacity: 0.4;
+	cursor: not-allowed;
+	pointer-events: auto;
 }
 /* The sidebar's own dot for a row that needs the person, on the button that brings it back. */
 .window-titlebar-waiting {
@@ -318,6 +362,11 @@ pre {
 	height: 7px;
 	border-radius: 50%;
 	background: var(--warning-foreground, currentColor);
+}
+/* The header menu and each list beside it stop at the window's edge and scroll from there. */
+.window-titlebar-popup {
+	max-height: var(--available-height);
+	overflow-y: auto;
 }
 .window-titlebar-item {
 	display: flex;
@@ -396,22 +445,14 @@ pre {
 .sidebar-chrome {
 	position: relative;
 	isolation: isolate;
-	/* The sidebar's header draws no line under it: the rows start 8 below the band. It holds the word Namzu. */
+	/* The word Namzu's own row, under the title bar and above the first row. It draws no line. */
 	background: var(--sidebar);
-	/* The band is the header's height, so its bottom edge and the hairline under the top bar are one line.
-	   The word's line is centred in it: the same room above as below. */
+	/* As high as the band over it, the word centred in it; the rows start 8 below it. */
 	box-sizing: border-box;
-	padding-top: calc((var(--frame-header-height) - var(--leading-title)) / 2);
 	height: var(--frame-header-height);
 }
-:root[data-chrome-platform="darwin"] .sidebar-chrome {
-	/* The traffic lights fix the band's height and line there: nothing is added above the word. */
-	padding-top: 0;
-	height: var(--frame-header-height);
-}
-/* The word Namzu: plain text on the band's left, in the serif cut of the interface family, in the text
-   colour, on the left edge of the rows' icon slot below it (x 18). It is text, not a control.
-   is at the band's right end. */
+/* The word Namzu: plain text in the serif cut of the interface family, in the text colour, on the left
+   edge of the rows' icon slot below it (x 18). It is text, not a control. */
 .sidebar-wordmark {
 	flex: none;
 	display: block;
@@ -426,24 +467,12 @@ pre {
 	user-select: none;
 }
 @media (max-width: 767.98px) {
-	/* In the overlay the band has its own 12 px side padding: the word still starts on the rows' edge. */
+	/* In the overlay the row has its own 12 px side padding: the word still starts on the rows' edge. */
 	.sidebar-wordmark {
 		margin-inline-start: -12px;
 	}
-}
-@media not all and (max-width: 767px) {
-	/* The docked sidebar's band begins with the header's buttons: the word, or a pack's picture, follows them. */
-	.app .sidebar-chrome {
-		padding-inline-start: var(--frame-cluster-end);
-		/* With the buttons, when full screen moves them. */
-		transition: padding-inline-start var(--dur-base) var(--ease-out);
-	}
-	.app .sidebar-wordmark {
-		padding-inline-start: 0;
-	}
 	.app .sidebar-wordmark-image {
-		max-width: min(160px, 100%);
-		margin-inline-start: 0;
+		margin-inline-start: calc(var(--frame-row-inset) + var(--frame-row-padding) - 12px);
 	}
 }
 .sidebar-section-title {
@@ -1506,6 +1535,10 @@ pre {
 	.sidebar-close,
 	.sidebar-open-control {
 		display: inline-flex;
+	}
+	/* At the end of the word's row, apart from the word: beside it the two read as one removable chip. */
+	.sidebar-close {
+		margin-inline-start: auto;
 	}
 	.sidebar-toggle {
 		display: none;

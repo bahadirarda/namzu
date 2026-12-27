@@ -22,9 +22,7 @@ const MENU_BUTTON = process.platform !== "darwin";
 /** The cluster's controls on this platform, in order. */
 const CLUSTER = [...(MENU_BUTTON ? ["Menu"] : []), "Toggle sidebar", "Go back", "Go forward"];
 /** Where the cluster starts, from the window's left edge. */
-const CLUSTER_START = MENU_BUTTON ? 12 : 80;
-/** The first place after the cluster: its controls of 28, 4 apart, and 12. */
-const CLUSTER_END = CLUSTER_START + CLUSTER.length * 28 + (CLUSTER.length - 1) * 4 + 12;
+const CLUSTER_START = MENU_BUTTON ? 12 : 88;
 const RULES = [{ match: /hello/, steps: [{ text: "Hello there." }] }];
 
 async function size(w, width, height) {
@@ -80,6 +78,23 @@ async function pointAt(w, locator) {
 }
 const menuButton = (w) => w.page.getByRole("button", { name: "Menu", exact: true });
 const rows = (w) => w.page.getByRole("menu", { name: "Menu", exact: true }).getByRole("menuitem");
+/**
+ * Walks an open submenu with the keyboard, from its first row down and round to it again, and returns
+ * its rows in order. Every row has to take the focus on its turn.
+ */
+async function walk(w, menu) {
+	const items = menu.locator("[role^=menuitem]");
+	await expect(items.first()).toBeFocused({ timeout: T });
+	const seen = await items.evaluateAll((all) => all.map((el) => ({ label: el.textContent, off: el.getAttribute("aria-disabled") === "true" })));
+	for (let i = 1; i < seen.length; i++) {
+		await w.page.keyboard.press("ArrowDown");
+		await expect(items.nth(i), `the keyboard reaches ${seen[i].label}`).toBeFocused();
+		await expect(items.nth(i), `${seen[i].label} is in sight`).toBeInViewport({ ratio: 1 });
+	}
+	await w.page.keyboard.press("ArrowDown");
+	await expect(items.first()).toBeFocused();
+	return seen;
+}
 /** The labels of the open submenu's commands, without their shortcuts. */
 const submenuLabels = (w, name) =>
 	w.page.evaluate((label) => {
@@ -107,9 +122,9 @@ test("one band: both headers start at the top and are 36 high, with the left clu
 			const sidebar = await area(w, ".sidebar-chrome");
 			const main = await area(w, ".topbar");
 			const workspace = await area(w, ".workspace");
-			assert.equal(sidebar.y, 0, `${screen}: the sidebar's header is the top of the window`);
 			assert.equal(main.y, 0, `${screen}: the main header is the top of the window`);
-			assert.equal(sidebar.h, 36, `${screen}: the sidebar's header is 36 high`);
+			assert.equal(sidebar.y, main.bottom, `${screen}: the word's row starts under the band`);
+			assert.equal(sidebar.h, 36, `${screen}: the word's row is as high as the band`);
 			assert.equal(main.h, 36, `${screen}: the main header is 36 high`);
 			assert.equal(workspace.y, 0, `${screen}: the main area starts at the top`);
 			assert.equal(await w.page.locator(".window-titlebar-caption").count(), 0, `${screen}: the window's title is not drawn as text`);
@@ -119,7 +134,7 @@ test("one band: both headers start at the top and are 36 high, with the left clu
 				`${screen}: no text in the band names the window`,
 			);
 
-			// The controls: 28 by 28, 4 apart, the first at the window's left, centred in the band.
+			// The controls: 28 by 28, centred in the band, the first at the window's left.
 			const [toggle, back, forward] = await Promise.all(["Toggle sidebar", "Go back", "Go forward"].map((n) => box(w, n)));
 			const menu = await box(w, "Menu");
 			if (!MENU_BUTTON) assert.equal(menu, null, `${screen}: no menu button beside the system's menu bar`);
@@ -133,28 +148,30 @@ test("one band: both headers start at the top and are 36 high, with the left clu
 			}
 			if (MENU_BUTTON) {
 				assert.equal(menu.x, CLUSTER_START, `${screen}: the menu button is 12 in from the window's left edge`);
-				assert.equal(toggle.x - menu.right, 4, `${screen}: the toggle is 4 after the menu button`);
+				assert.equal(toggle.x - menu.right, 2, `${screen}: the toggle is 2 after the menu button`);
+				assert.equal(back.x - toggle.right, 2, `${screen}: back is 2 after the toggle`);
+				assert.equal(forward.x - back.right, 0, `${screen}: forward touches back`);
 			} else {
 				assert.equal(toggle.x, CLUSTER_START, `${screen}: the toggle starts after the traffic lights`);
+				assert.equal(forward.right, edge - 8, `${screen}: forward ends 8 inside the docked sidebar`);
+				assert.equal(forward.x - back.right, 8, `${screen}: back is 8 before forward`);
 			}
-			assert.equal(back.x - toggle.right, 4, `${screen}: back is 4 after the toggle`);
-			assert.equal(forward.x - back.right, 4, `${screen}: forward is 4 after back`);
 			if (screen === "conversation") {
 				const title = await area(w, ".conversation-bar-title-text");
 				assert.equal(title.x - edge, 12, "the title starts 12 after the sidebar's edge");
 				assert.equal(title.h <= 36, true);
 			}
-			// The sidebar's band holds the plain word Namzu (Geist Serif, text colour, not a control); Search is the row under New conversation.
+			// The row under the band holds the plain word Namzu (Geist Serif, text colour, not a control); Search is the row under New conversation.
 			const search = await area(w, ".sidebar-search-row");
 			const newRow = await area(w, ".sidebar-new-conversation");
 			const brand = await area(w, ".sidebar-wordmark");
-			assert.equal(await w.page.locator(".sidebar-chrome .sidebar-search").count(), 0, `${screen}: the band holds no search button`);
+			assert.equal(await w.page.locator(".sidebar-chrome .sidebar-search").count(), 0, `${screen}: the word's row holds no search button`);
 			assert.equal(search.x, newRow.x, `${screen}: Search lines up with New conversation`);
 			// The sidebar's rows are one row-gap apart (2px, the frame's row space), so Search sits that far under New conversation, with nothing between.
 			const rowSpace = await w.page.evaluate(() => Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--frame-row-space")));
 			assert.equal(rowSpace, 2, `${screen}: the frame's row space is 2px`);
 			assert.equal(search.y, newRow.bottom + rowSpace, `${screen}: Search sits directly under New conversation, one row space below`);
-			assert.ok(brand.y >= sidebar.y && brand.bottom <= sidebar.bottom, `${screen}: the word is inside the sidebar's band`);
+			assert.ok(brand.y >= sidebar.y && brand.bottom <= sidebar.bottom, `${screen}: the word is inside its row`);
 			const word = await w.page.evaluate(() => {
 				const el = document.querySelector(".sidebar-wordmark");
 				const s = getComputedStyle(el);
@@ -166,7 +183,8 @@ test("one band: both headers start at the top and are 36 high, with the left clu
 			assert.match(word.font, /^"Geist Serif"/, `${screen}: set in Geist Serif`);
 			assert.deepEqual([word.size, word.weight], ["20px", "400"], `${screen}: at 20 pixels, regular`);
 			assert.equal(word.color, word.fg, `${screen}: in the text colour, not green`);
-			assert.equal(word.ink, CLUSTER_END, `${screen}: it follows the band's buttons, 12 after them`);
+			const rowIcon = await area(w, ".sidebar-new-conversation svg");
+			assert.equal(word.ink, rowIcon.x, `${screen}: it starts on the left edge of the rows' icons`);
 			assert.equal(word.controls, 0, `${screen}: and it is not a control`);
 			assert.equal(word.face, true, `${screen}: the face is loaded`);
 			assert.equal(await w.page.locator(".beta-badge, .brand-dither, .sidebar-workspace-menu, .sidebar-brand").count(), 0, `${screen}: no pill, dither band or workspace menu`);
@@ -176,7 +194,7 @@ test("one band: both headers start at the top and are 36 high, with the left clu
 				forward: getComputedStyle(document.querySelector('[aria-label="Go forward"]')).opacity,
 				toggle: getComputedStyle(document.querySelector('[aria-label="Toggle sidebar"]')).opacity,
 			}));
-			assert.equal(opacity.forward, "0.5", `${screen}: forward is at half strength with nowhere to go`);
+			assert.equal(opacity.forward, "0.4", `${screen}: forward is faint with nowhere to go`);
 			assert.equal(opacity.toggle, "1", `${screen}: the toggle is at full strength`);
 			// The band is the drag region except over its controls.
 			const regions = await w.page.evaluate((first) => {
@@ -222,10 +240,10 @@ test("the cluster stays at the window's left when the sidebar is closed, and the
 		if (MENU_BUTTON) {
 			const menu = await box(w, "Menu");
 			assert.equal(menu.x, CLUSTER_START, "the cluster is 12 in from the window's left edge");
-			assert.equal(toggle.x - menu.right, 4);
+			assert.equal(toggle.x - menu.right, 2);
 			assert.equal(menu.y - main.y, 4);
 		} else {
-			assert.equal(toggle.x, CLUSTER_START, "the cluster starts after the traffic lights, at x 80 of the window");
+			assert.equal(toggle.x, CLUSTER_START, "the cluster starts after the traffic lights, at x 88 of the window");
 		}
 		const forward = await box(w, "Go forward");
 		const bar = await area(w, ".conversation-bar");
@@ -271,20 +289,24 @@ test("nothing in the header sits under the window's own buttons, and the window'
 				const b = probe.getBoundingClientRect();
 				probe.remove();
 				const buttons = [...document.querySelectorAll(".topbar button, .topbar [role=button]")].map((el) => el.getBoundingClientRect()).filter((r) => r.width > 0);
-				// The word's box begins at the lights' inset and is empty up to its letters, so the letters are what is read.
-				const word = document.createRange();
-				word.selectNodeContents(document.querySelector(".sidebar-wordmark"));
-				const header = [...[...document.querySelectorAll(".window-titlebar button, .topbar button")].map((el) => el.getBoundingClientRect()), word.getBoundingClientRect()].filter((r) => r.width > 0);
-				return { areaLeft: b.left, areaRight: b.right, areaHeight: b.height, innerWidth: window.innerWidth, rightmost: Math.max(...buttons.map((r) => r.right)), leftmost: Math.min(...header.map((r) => r.left)) };
+				const header = [...document.querySelectorAll(".window-titlebar button, .topbar button")].map((el) => el.getBoundingClientRect()).filter((r) => r.width > 0);
+				// The word has its own row under the band, so no window button is ever over it.
+				const word = document.querySelector(".sidebar-wordmark").getBoundingClientRect();
+				return { areaLeft: b.left, areaRight: b.right, areaHeight: b.height, wordTop: word.top, innerWidth: window.innerWidth, rightmost: Math.max(...buttons.map((r) => r.right)), leftmost: Math.min(...header.map((r) => r.left)) };
 			});
 			assert.equal(read.areaHeight, 36, `${width}: the window's own buttons are as high as the band`);
+			assert.ok(read.wordTop >= read.areaHeight, `${width}: the word is under the band (${read.wordTop})`);
 			if (MENU_BUTTON) {
 				assert.ok(read.innerWidth - read.areaRight > 0, `${width}: the system reserves a width at the right end`);
 				assert.ok(read.rightmost <= read.areaRight, `${width}: no header control is under the reserved width (${read.rightmost} > ${read.areaRight})`);
 			} else {
 				assert.ok(read.areaLeft > 0, `${width}: the system reserves a width at the left end for the traffic lights`);
 				assert.equal(read.areaRight, read.innerWidth, `${width}: nothing is reserved at the right end`);
-				assert.ok(read.leftmost >= read.areaLeft, `${width}: nothing in the header is under the traffic lights (${read.leftmost} < ${read.areaLeft})`);
+				// The room the system reports ends with a margin after the last light as wide as the one before
+				// the first; the header may stand in that margin, never on a light.
+				const lights = await w.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getWindowButtonPosition());
+				const lightsEnd = read.areaLeft - lights.x;
+				assert.ok(read.leftmost >= lightsEnd, `${width}: nothing in the header is under the traffic lights (${read.leftmost} < ${lightsEnd})`);
 			}
 		}
 		failed = false;
@@ -299,7 +321,9 @@ test("the menu button opens one menu with File, Edit, View and Window, and runs 
 	try {
 		await launch(w);
 		await openProject(w);
-		await size(w, 1280, 820);
+		// The stand-in on a Mac lists that menu bar's own View rows too, and needs the height to open the list
+		// beside its row rather than moved up to fit.
+		await size(w, 1280, MENU_BUTTON ? 820 : 900);
 		await menuButton(w).click();
 		const popup = w.page.getByRole("menu", { name: "Menu", exact: true });
 		await expect(popup).toBeVisible({ timeout: T });
@@ -382,11 +406,32 @@ test("Escape closes the menu with focus back on its button; the keyboard reaches
 		await w.page.keyboard.down("Alt");
 		await w.page.keyboard.up("Alt");
 		await expect(popup).toBeVisible({ timeout: T });
-		for (let i = 0; i < 3; i++) await w.page.keyboard.press("ArrowDown");
+		await w.page.keyboard.press("ArrowDown");
+		// Every row of every submenu takes the keyboard in turn, the switched-off ones too, and the last one
+		// hands it back to the first. Left goes back to the row the submenu came from.
+		const walked = {};
+		for (const name of ["File", "Edit", "View", "Window"]) {
+			await expect(popup.getByRole("menuitem", { name, exact: true })).toBeFocused();
+			await w.page.keyboard.press("ArrowRight");
+			const sub = w.page.getByRole("menu", { name, exact: true });
+			await expect(sub).toBeVisible({ timeout: T });
+			walked[name] = await walk(w, sub);
+			await w.page.keyboard.press("ArrowLeft");
+			await expect(sub).toHaveCount(0, { timeout: T });
+			await w.page.keyboard.press("ArrowDown");
+		}
+		assert.ok(walked.View.some((row) => row.off), "the walk went over a switched-off row");
+		// Past Window (and the update's row, where there is one) the menu comes round to File again.
+		for (let i = await rows(w).count(); i > 4; i--) await w.page.keyboard.press("ArrowDown");
+		await expect(rows(w).first()).toBeFocused();
+		await w.page.keyboard.press("ArrowDown");
+		await w.page.keyboard.press("ArrowDown");
 		await w.page.keyboard.press("ArrowRight");
 		await expect(view).toBeVisible({ timeout: T });
 		const checkbox = view.getByRole("menuitemcheckbox", { name: /Show conversation tabs/ });
-		for (let i = 0; i < 8 && !(await checkbox.evaluate((el) => document.activeElement === el)); i++) await w.page.keyboard.press("ArrowDown");
+		const at = walked.View.findIndex((row) => row.label.startsWith("Show conversation tabs"));
+		assert.ok(at >= 0, "View lists the tabs command");
+		for (let i = 0; i < at; i++) await w.page.keyboard.press("ArrowDown");
 		await expect(checkbox).toBeFocused();
 		await w.page.keyboard.press("Enter");
 		await expect(popup).toHaveCount(0, { timeout: T });
@@ -416,6 +461,16 @@ test("Escape closes the menu with focus back on its button; the keyboard reaches
 				for (const type of ["keyDown", "char", "keyUp"]) contents.sendInputEvent({ type, keyCode: "0", modifiers: ["control"] });
 			});
 		await expect.poll(zoom, { timeout: T }).toBe(1);
+
+		// The window at its smallest is shorter than View's list: the list scrolls, and the row in hand stays in sight.
+		await size(w, 560, 460);
+		await w.page.keyboard.down("Alt");
+		await w.page.keyboard.up("Alt");
+		await expect(popup).toBeVisible({ timeout: T });
+		for (let i = 0; i < 3; i++) await w.page.keyboard.press("ArrowDown");
+		await w.page.keyboard.press("ArrowRight");
+		await expect(view).toBeVisible({ timeout: T });
+		await walk(w, view);
 		failed = false;
 	} finally {
 		await dispose(w, { failed });
@@ -437,28 +492,22 @@ test("on macOS the header keeps the system menu bar and the traffic lights' inse
 		});
 		// The band's inset travels to its new place.
 		await settled(w);
-		const side = await w.page.evaluate(() => {
-			const chrome = document.querySelector(".sidebar-chrome");
-			const brand = document.querySelector(".sidebar-wordmark").getBoundingClientRect();
-			return { pad: getComputedStyle(chrome).paddingInlineStart, brand: brand.left };
-		});
-		// The traffic lights' 80, three controls of 28 with 4 between them, and 12.
-		assert.equal(side.pad, "184px", "the sidebar's header leaves room for the traffic lights and the cluster");
-		assert.equal(side.brand, 184, "the wordmark begins after them");
+		// The word has its own row under the band, clear of the lights and the buttons.
+		assert.equal((await area(w, ".sidebar-chrome")).y, 36, "the word's row is under the band");
 		const cluster = await w.page.evaluate(() => getComputedStyle(document.querySelector(".app")).getPropertyValue("--frame-cluster-width").trim());
 		assert.ok(cluster.includes("calc"), "the cluster's width is computed from the control count");
 		const count = await w.page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--frame-cluster-count").trim());
 		assert.equal(count, "3", "three controls without the menu button");
 		// Changing the CSS platform doesn't remove the app menu button rendered by non-Mac hosts.
-		const menuSlot = process.platform === "darwin" ? 0 : 28 + 4;
+		const menuSlot = process.platform === "darwin" ? 0 : 28 + 2;
 		const toggleLeft = async () => (await box(w, "Toggle sidebar")).x;
-		assert.equal(await toggleLeft(), 80 + menuSlot, "the cluster starts at x 80 of the window");
+		assert.equal(await toggleLeft(), 88 + menuSlot, "the cluster starts at x 88 of the window");
 		// Closed, the cluster stays there, and the sidebar brought back over the page starts under the band the
 		// lights cover, so nothing of it is beneath them.
 		await w.page.getByRole("button", { name: "Toggle sidebar" }).click();
 		await expect(w.page.locator(".app")).toHaveAttribute("data-sidebar-collapsed", "true");
 		await settled(w);
-		assert.equal(await toggleLeft(), 80 + menuSlot, "the cluster has not moved");
+		assert.equal(await toggleLeft(), 88 + menuSlot, "the cluster has not moved");
 		await size(w, 820, 740);
 		await settled(w);
 		let sidebar = await peekSidebar(w);

@@ -5,10 +5,13 @@ import { FileWorkflowJournal } from '@namzu/sdk'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { removeTempDir } from '../../../__fixtures__/temp-dir.js'
+import { projectWorkflowRun } from '../../../commands/desktop-workflows.js'
+import { listWorkflowRuns } from '../history.js'
 import {
 	MAX_ORPHAN_NOTICES,
 	markOrphanNoticesDelivered,
 	recoverUnfinishedWorkflows,
+	storeInterruptedNotice,
 } from '../orphans.js'
 import { editableCopyPath } from '../resume.js'
 
@@ -323,5 +326,61 @@ describe('finding workflows a previous session left unfinished', () => {
 			liveRunIds: new Set(),
 		})
 		expect(next.flatMap((n) => n.runIds)).toHaveLength(total - MAX_ORPHAN_NOTICES)
+	})
+})
+
+describe('a saved run the closing program cut short', () => {
+	/** A run stopped on the way out whose journal still got its last line. */
+	async function stoppedRun(runs: string, runId: string, cut: boolean) {
+		const journal = await unfinishedRun(runs, runId)
+		if (cut)
+			storeInterruptedNotice({
+				journalPath: join(runs, runId, 'workflow', 'journal.jsonl'),
+				runId,
+				name: 'audit',
+				pass: 1,
+				text: 'cut short',
+				line: 'cut short',
+				at: 3,
+			})
+		await journal.append({ type: 'run_finished', at: 4, status: 'stopped', usage })
+		return journal
+	}
+	const listed = async (runs: string) => {
+		const [view] = await listWorkflowRuns(runs)
+		if (!view) throw new Error('no run listed')
+		return projectWorkflowRun(view)
+	}
+
+	it('is listed as interrupted, before and after the model has been told', async () => {
+		const runs = runsDir()
+		await stoppedRun(runs, 'wabcdefgh', true)
+		expect(await listed(runs)).toMatchObject({ status: 'stopped', interrupted: true })
+		await markOrphanNoticesDelivered(runs, ['wabcdefgh'])
+		expect(await listed(runs)).toMatchObject({ status: 'stopped', interrupted: true })
+	})
+
+	it('is not confused with a run somebody stopped', async () => {
+		const runs = runsDir()
+		await stoppedRun(runs, 'wabcdefgh', false)
+		expect(await listed(runs)).not.toHaveProperty('interrupted')
+	})
+
+	it('says nothing of a later pass that ended on its own', async () => {
+		const runs = runsDir()
+		const journal = await stoppedRun(runs, 'wabcdefgh', true)
+		await journal.append({
+			type: 'run_started',
+			at: 5,
+			runId: 'wabcdefgh',
+			scriptSha256: 's',
+			scriptBytes: 1,
+			meta,
+			args: {},
+			limits: {} as never,
+			resume: { pass: 2 } as never,
+		})
+		await journal.append({ type: 'run_finished', at: 6, status: 'stopped', usage })
+		expect(await listed(runs)).not.toHaveProperty('interrupted')
 	})
 })

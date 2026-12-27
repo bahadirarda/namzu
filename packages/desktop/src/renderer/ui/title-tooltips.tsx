@@ -7,6 +7,27 @@ import { Tooltip, TooltipPopup } from './tooltip.js'
 /** The same wait as the app's own tooltips (the provider's delay in index.tsx). */
 export const TITLE_TOOLTIP_DELAY_MS = 250
 
+/** A control that answers the pointer by itself: its `title` is drawn for the keyboard only. */
+const ON_FOCUS_ONLY = '[data-title-on-focus]'
+
+/**
+ * The buttons of one group, such as the title bar's: their words come sooner, and once one is up the
+ * next button's come at once, so running along them does not blink.
+ */
+const GROUP = '[data-title-group]'
+export const TITLE_GROUP_DELAY_MS = 150
+/** How long after leaving one button of a group the next one still answers at once. */
+export const TITLE_GROUP_SKIP_MS = 300
+
+/**
+ * Where a title's bubble stands against its element. A group's bubble starts at its button's left edge
+ * and runs rightwards, so it does not reach back over what stands to the left under the buttons, the
+ * sidebar's own name. Any other is centred on its element.
+ */
+export function titleAlign(element: Element): 'start' | 'center' {
+	return element.closest(GROUP) ? 'start' : 'center'
+}
+
 /**
  * Their `title` stays with the system: a hint about typing, a frame's name, the terminal, which
  * writes and clears its own as the pointer crosses the links a program drew, and the strip over an
@@ -39,6 +60,9 @@ export function watchTitles(doc: Document, show: (shown: ShownTitle | null) => v
 	let waiting: number | undefined
 	let shown: string | undefined
 	let putAway = false
+	/** The group whose words were up a moment ago. */
+	let warm: Element | null = null
+	let cooling: number | undefined
 
 	const restore = () => {
 		restoring = undefined
@@ -84,32 +108,46 @@ export function watchTitles(doc: Document, show: (shown: ShownTitle | null) => v
 		shown = undefined
 		show(null)
 	}
+	const cool = () => {
+		view.clearTimeout(cooling)
+		warm = null
+	}
 	const drop = () => {
+		const group = shown === undefined ? null : current?.closest(GROUP)
+		if (group) {
+			cool()
+			warm = group
+			cooling = view.setTimeout(cool, TITLE_GROUP_SKIP_MS)
+		}
 		hide()
 		current = null
 		putAway = false
 	}
 	const putItAway = () => {
+		cool()
 		if (!current) return
 		hide()
 		putAway = true
 	}
+	const put = () => {
+		waiting = undefined
+		if (!current?.isConnected) return
+		const text = textOf(current)
+		if (!text) return
+		shown = text
+		changes.observe(doc.body, {
+			subtree: true,
+			childList: true,
+			attributes: true,
+			attributeFilter: ['title'],
+		})
+		show({ element: current, text })
+	}
 	const arm = () => {
 		if (putAway || shown !== undefined || waiting !== undefined) return
-		waiting = view.setTimeout(() => {
-			waiting = undefined
-			if (!current?.isConnected) return
-			const text = textOf(current)
-			if (!text) return
-			shown = text
-			changes.observe(doc.body, {
-				subtree: true,
-				childList: true,
-				attributes: true,
-				attributeFilter: ['title'],
-			})
-			show({ element: current, text })
-		}, TITLE_TOOLTIP_DELAY_MS)
+		const group = current?.closest(GROUP)
+		if (group && group === warm) return put()
+		waiting = view.setTimeout(put, group ? TITLE_GROUP_DELAY_MS : TITLE_TOOLTIP_DELAY_MS)
 	}
 	const point = (element: Element | null) => {
 		if (element === current) return
@@ -126,6 +164,8 @@ export function watchTitles(doc: Document, show: (shown: ShownTitle | null) => v
 		if (!element) return point(null)
 		empty(element)
 		if (hasOwnTooltip(event.target, element)) return point(null)
+		// Pointing at it does something else; its words are for the keyboard.
+		if (element.matches(ON_FOCUS_ONLY)) return point(null)
 		point(element)
 		if (event.movementX !== 0 || event.movementY !== 0) arm()
 	}
@@ -162,6 +202,7 @@ export function watchTitles(doc: Document, show: (shown: ShownTitle | null) => v
 		view.removeEventListener('blur', drop)
 		drop()
 		view.clearTimeout(restoring)
+		cool()
 		restore()
 	}
 }
@@ -181,7 +222,14 @@ export function TitleTooltips() {
 			}}
 		>
 			{/* A whole queued message can be a title: the bubble stays inside the window. */}
-			<TooltipPopup anchor={title.element} className="max-h-(--available-height) overflow-hidden">
+			{/* Made anew for each title, the bubble has no last place to travel from: it would fly in from the
+			    window's top left corner. */}
+			<TooltipPopup
+				anchor={title.element}
+				align={titleAlign(title.element)}
+				className="max-h-(--available-height) overflow-hidden"
+				positionerClassName="transition-none"
+			>
 				<span className="whitespace-pre-wrap">{title.text}</span>
 			</TooltipPopup>
 		</Tooltip>
