@@ -1,5 +1,102 @@
 # @namzu/cli
 
+## 75.0.0
+
+### Major Changes
+
+- 7e97c0e: A side chat (`/btw`, and the side conversation in the app) now answers from the whole conversation, tool results included, and may read, list and search files to do it. It runs on the conversation's own model, not on the small model, so that the service's prompt cache is reused; a side question therefore costs what a message of that model costs for the part not in the cache. No setting brings back the small model for it.
+
+  It still writes, runs and changes nothing: every other tool call is refused, the service's own web search is left out, reads stay inside the conversation's sandbox where it has one, a call that would ask you is refused rather than asked, and nothing of it enters the conversation or its saved history. Closing it discards it. While it looks something up, the working line says which file or search. It also answers in a conversation you have just reopened, before your next message. With Microsoft 365 Copilot, which keeps each conversation on its service, a side question is answered from a short excerpt as before.
+
+### Minor Changes
+
+- 7e97c0e: In kitty and Ghostty, pictures are now seen in the terminal. An attached picture has a small preview above the message box until its chip is deleted, the message is sent or a list opens over the box. In the fullscreen view a small picture stands under a pasted attachment, under a generated image and under the line of a read that looked at one; a click makes it large and a second click small again. Set `NAMZU_IMAGE_THUMBNAILS=0` to turn this off. Other terminals, tmux, screen, zellij and sessions opened from the agents screen show the same text as before. Without the optional image library only PNG pictures are previewed.
+- 7e97c0e: When a reply ends, finished, failed or stopped, the browser tabs it opened and only read are now closed, in the Browser pane and in Namzu's own browser window. Tabs it filled in or clicked in, tabs shown to you, pages waiting for a sign-in and tabs you used stay open, and the next address Namzu opens is not loaded over a tab that was kept. A reply that waits for your answer keeps its tabs until it ends. With `browser.keepOpen` on, Namzu's own browser window keeps every tab. A page you ask Namzu to open is meant to be shown to you, so it stays; to keep any other page, ask Namzu to show it.
+- 7e97c0e: While a reply runs, a message you sent into it can be taken back as long as the model has not read it: press Escape with the box empty and its words return to the box while the reply goes on. Press Escape again to stop the reply. The command line's engine gains `namzu/conversations/input/withdraw` for this; an app running an older engine stops the reply as before.
+- 7e97c0e: The app can set and follow a conversation goal. Type `/goal` in the message box, or `/goal <objective>`, and Namzu keeps working toward it, one turn after another, until it is reached, stalls, or you pause, stop or clear it. A line above the box shows the goal with Pause or Resume, Edit and Clear. It is the same goal the terminal's `/goal` reads and writes, run by the same rules: a goal turn asks for the same permissions as any reply, and reopening a conversation does not restart its goal; the app asks whether to resume it.
+
+  A reply the app started itself (a goal's turn, or a report on work that finished) no longer offers to send your earlier message again: it was not the question that reply answered. A goal waits while a failed message of yours can still be tried again, and for a new conversation it follows the worktree switch.
+
+  Also in the terminal: stopping a goal's turn now ends the completion command it is running, instead of letting it run on.
+
+  For hosts of the desktop bridge: two new methods, `namzu/goal/get` and `namzu/goal/change`.
+
+- 7e97c0e: The app has a Library page: the files conversations wrote or handed over, from every project, newest first, searchable by name. A name opens the file, and the conversation under it opens the conversation that wrote it. A file that has since been moved or deleted says so. The list is read from the receipts each conversation keeps; files that only a shell command made are not in it.
+
+  The engine adds `namzu/folders/files`.
+
+- 7e97c0e: Empty the name field while renaming a conversation in its sidebar row or header and a name is suggested in its place; Tab writes it in, and nothing is saved until you save it. The engine answers a new `namzu/conversations/title/suggest` request for this, from the words you typed in the conversation, on the model that conversation uses.
+- 7e97c0e: A running subagent's row now names the tool it started last and how many it has used. The live agent list (`namzu/agents/list`) carries a new optional `latestTool` field with that tool's name.
+- 7e97c0e: A scheduled task made in a conversation of the app can go on there. Ask for it when the task is made, or turn off "Start each run in a new conversation" in its edit form: each run is then a new turn in that conversation, with its history, under the task's own permissions. A new conversation for each run stays the default.
+
+  A run waits while the conversation is replying or waiting for you. Archiving the conversation pauses the task. The conversation's details list the task with its next run.
+
+  Such a task is saved in a newer job format: an older background scheduler on the same machine leaves it alone instead of running it somewhere else. Update it to run the task.
+
+  For SDK hosts: `ScheduleToolHost.conversationRuns` offers the choice to the schedule tool, and the job draft and changes carry `newConversationEachRun`. A host without it sees the tool unchanged.
+
+- 7e97c0e: The terminal message box now knows emoji names. Type `:sm` to get a list of matching emoji, and finishing a name such as `:smile:` puts the emoji in its place (undo brings the text back). Only what you type counts: recalled or pasted text is left as it is. Turn it off with `tui.emojiCompletion: false` or in `/config`.
+- 7e97c0e: Asking for a worktree in a Desktop conversation now moves that conversation into one. In a trusted Git project's conversation that is not already in a worktree, the model has a `continue_in_worktree` tool for when you ask for a worktree or the project's instructions do. The reply ends, the app makes the same move as "Continue in a worktree", and the same request goes on there without a second message. When the move cannot be made, or the new copy's setup command fails, the reason is shown and nothing goes on by itself.
+
+### Patch Changes
+
+- 7e97c0e: If the service refuses a request as invalid while it carries a web search call that still waits to run, the turn no longer fails. That one request is sent again without the call, and the call is left out for the rest of that conversation; the model may then search again. A warning goes to the log. Any other error is reported as before.
+
+  `AnthropicConfig` takes an optional `logger` for the driver's warnings, and the CLI passes its own.
+
+- 7e97c0e: A server or other background command that Namzu started only to check something now counts as work to stop once the check is done. One you asked for, or are using, keeps running. Stopping one that was only its own check is no longer announced. The note about running work no longer tells the model to leave a background command alone; it still tells it not to poll it.
+- 7e97c0e: Asked to check a formula in a sheet, Namzu is told to calculate it rather than to drive a spreadsheet application, unless you ask for the application. The `read` tool says that it works out formulas the file holds no value for.
+
+  Two faults in that calculation are fixed: `INDEX` over another sheet read the cell from the formula's own sheet, and a formula over a whole column or row, such as `=SUM(B:B)`, did not finish.
+
+  A worked-out value also treats empty cells as a spreadsheet does in more places. `COUNTBLANK`, `COUNTIF` and `COUNTIFS` count the empty cells of a whole column or row to the end of the sheet, and `COUNTIF` and `COUNTIFS` count one only when the criterion takes an empty cell. `MEDIAN`, `SMALL`, `AVERAGEIFS`, `MINIFS`, `MAXIFS` and some other statistical functions no longer read an empty cell as 0.
+
+- 7e97c0e: A formula the file holds no value for could be worked out wrongly without any error. The faults listed here are fixed, and where this reader cannot tell what a spreadsheet would show, the formula is now left without a value.
+
+  What was wrong: a formula that needed another such formula could read a cell from the wrong sheet; a range beside an operator, as in `SUMPRODUCT((A1:A3="y")*B1:B3)`, used only its first cell; `SUM` and `AVERAGE` added up past an error; text was compared with regard to case, the dotted and dotless `i` then counted as one letter, and an empty cell did not equal `""`; `SUMIF` with a list of criteria added up nothing; `ROW` and `COLUMN` over a range gave the first row or column only; a date written as `05.03.2024` was read month first; text functions saw the binary number, so `LEN(0.1+0.2)` was 19; `TEXT` rounded halves wrongly; `0^0` was 1; `COUNTIF` with `"*"` counted numbers; a criterion with many `*` could take minutes; and several functions (among them `EDATE`, `WORKDAY`, `ISOWEEKNUM`, `FLOOR`, `CEILING`, `ROUND` and names of up to three letters) gave a wrong result.
+
+  What you will see instead: `(not worked out)` for a formula this reader cannot answer, and for every formula that reads it. That includes:
+
+  - functions it no longer offers because it could not vouch for them, `SUBTOTAL`, `AGGREGATE`, `OFFSET`, `INDIRECT`, `SWITCH`, `MODE` and `PERCENTILE` among them;
+  - a name that stands for a constant or a formula, and a range used where one value is expected outside `SUMPRODUCT` or an array formula;
+  - what depends on the locale or the computer: a date in text that is not written year first, a `TEXT` format with a locale tag or letters of another language, the order of accented letters, and `CHAR` or `CODE` past 127.
+
+  Opening the file in a spreadsheet application still works them out. `SUMIFS`, `COUNTIFS` and their kin now show `#VALUE!`, as a spreadsheet does, for ranges of different shapes.
+
+  For SDK hosts: `SpreadsheetCell` has a new optional `notWorkedOut`. Such a cell has the value `null`, which does not mean it is empty.
+
+- 7e97c0e: Auto mode gives one safety check 90 seconds in all. A check that stopped answering could hold a step for over three minutes before it was refused, and twice that before you were asked. A check that is slow but still answering is stopped at 90 seconds too, and counts as one with no verdict. Each attempt that is tried again is now written to the log.
+
+  For SDK hosts: `createAutoReviewClassifier` takes a new optional `deadlineMs`, the longest one review may take across both passes and every retry. Without it only the per-pass limits apply, as before.
+
+- 7e97c0e: While computer use is off, the model is told to offer it when you ask for something on your screen, or when no command, file, browser or connected tool can do the step, not for any task that involves an app.
+- 7e97c0e: The system prompt still asks the model to load a listed tool that matches its step, but no longer says to do so even when another route would work.
+- 7e97c0e: The screen tools now say before they are loaded that they are not for what a command, a file, a test or a browser can do. `computer_use` reads the order "a connected tool or a command line before the screen" ahead of the sentence that sends screen work to the screen, and `computer_task` carries the same order, with a native app as its example. The control bar's wording is unchanged.
+- 7e97c0e: In the terminal, with the browser and computer use both on, an open desktop browser window is the target only when you mean it, as on Desktop. Before, every request carried an instruction to keep that window as the target.
+- 7e97c0e: In the model picker, the Auto row no longer says that Enter makes it your default: Auto only ever applies to the conversation you are in.
+- 7e97c0e: Namzu is now told to close what it opened only for its own work, such as an app, a window, a tab, a server or a simulator, when that work ends, also when it failed. After a stop it is told to do so in its next reply, unless it goes on with that work. What was already open, what you asked it to open or start, what you are using or should see and anything with unsaved changes that are not its own stay, and it says what it could not close. When a port is in use, it is now told to stop the program holding it only if it started that program, and otherwise to use another port.
+
+  This is an instruction to the model, not a step the program carries out, so it is not a guarantee. It is part of the working rules of `@namzu/sdk` (`CODING_AGENT_WORKING_SECTIONS.finishing`) and reaches sub-agents too.
+
+- 7e97c0e: Nine small fixes around things getting lost or stuck. An unsent message from the new conversation screen survives a reload, and an edit of a waiting message stays open when it could not be saved. Stop now ends a summary you started with `/compact` in the app. Read-aloud starts in your system's language with a matching voice instead of Turkish; a voice you chose is kept. A connector sign-in lock left behind by a crash is taken over, a `!cd` line now says the folder is unchanged, and "Archive inactive" reaches conversations older than the ones the list shows.
+- Updated dependencies [7e97c0e]
+- Updated dependencies [7e97c0e]
+- Updated dependencies [7e97c0e]
+- Updated dependencies [7e97c0e]
+- Updated dependencies [7e97c0e]
+- Updated dependencies [7e97c0e]
+- Updated dependencies [7e97c0e]
+- Updated dependencies [7e97c0e]
+- Updated dependencies [7e97c0e]
+- Updated dependencies [7e97c0e]
+- Updated dependencies [7e97c0e]
+- Updated dependencies [7e97c0e]
+- Updated dependencies [7e97c0e]
+- Updated dependencies [7e97c0e]
+  - @namzu/anthropic@7.8.0
+  - @namzu/sdk@92.2.0
+  - @namzu/browser@3.8.0
+
 ## 74.0.0
 
 ### Major Changes

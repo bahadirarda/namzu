@@ -1,5 +1,0 @@
----
-'@namzu/browser': minor
----
-
-`PlaywrightBrowserHost` has a new method, `endTurn(turnId)`, for a host to call when a turn has ended, finished, failed or stopped. It closes the tabs that turn opened and only read. A tab stays when an act reached its page (one refused because the tab is at another address does not count), it was asked to be shown, it waits for a sign-in or a check, a dialog is open on it, or the person used it or has it in front of them, also where an address the host loaded later replaced the page they used. A tab that cannot be told about stays too, and so does every tab a page or the person opened. A later call that names a closed tab is told there is no such tab, in a browser of the host's own too, where a name it did not hold was taken for the tab in use before. A call that names none, after every page was closed, is told so. Where the close leaves calls on a tab that was kept, the next address opens in a new tab rather than over it. With `keepOpen`, a browser of the host's own closes none. Nothing changes for a host that does not call it.

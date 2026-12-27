@@ -1,5 +1,17 @@
 # @namzu/anthropic
 
+## 7.8.0
+
+### Minor Changes
+
+- 7e97c0e: If the service refuses a request as invalid while it carries a web search call that still waits to run, the turn no longer fails. That one request is sent again without the call, and the call is left out for the rest of that conversation; the model may then search again. A warning goes to the log. Any other error is reported as before.
+
+  `AnthropicConfig` takes an optional `logger` for the driver's warnings, and the CLI passes its own.
+
+### Patch Changes
+
+- 7e97c0e: A web search asked for in the same reply as another tool call now runs. The service runs such a search on the next request, and it was left out of that request, so the search never ran and the model asked for it again. Finished searches also stay in later requests when the reply's thinking text was left out or the reply wrote no text. The search's activity is reported once, under the step that asked for it. It is still left out, and the model may ask again, when you write during that step, when new project instructions arrive with its results, or when the turn is at its last step.
+
 ## 7.7.1
 
 ### Patch Changes
