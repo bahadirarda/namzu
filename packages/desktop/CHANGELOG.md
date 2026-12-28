@@ -1,5 +1,19 @@
 # @namzu/desktop
 
+## 0.8.116
+
+### Patch Changes
+
+- ccecea6: Opening a conversation for the first time since the app started is quicker: its words no longer wait to hear what can be undone, which arrives a moment later, and its history is read once instead of twice.
+- ccecea6: Switching to a long conversation is quicker, and so is the conversation list: the engine no longer reads a conversation's whole log to answer whether it belongs to the project, and a list reads each log once. A conversation whose log is damaged is now listed as far as it can be read instead of making the whole list fail; opening it still refuses.
+- ccecea6: Leaving or coming to a long conversation is quicker: keeping the place you were reading no longer measures every message above it.
+- ccecea6: A long conversation appears sooner: its last turns are drawn first and the earlier ones join above them a few at a time, so the window keeps answering meanwhile and what you are reading does not move. Searching, jumping to a message or going to the start still reaches every turn at once.
+- ccecea6: A project's chat that nothing was sent in yet still leads the project after its engine has slept or was started again. Before, its first message could be answered as in an ordinary conversation, without the project's threads.
+- ccecea6: Pressing a project shows its chat at once. Before, a project whose engine had gone to sleep showed nothing new until the engine had started again; the chat is now drawn while it starts, also one that still takes its project's name. A message sent meanwhile goes to the engine as soon as it is ready.
+- ccecea6: Switching to a conversation shows its words at once, where you left them, and they can be scrolled while the rest is read. Before, a grey placeholder stood over the whole conversation until the models, settings, attachments and the rest had all answered; it is now shown only while the app, or a pane you split off, starts. Sending stays closed until the conversation is ready, as before.
+- ccecea6: Adding a folder is quicker: Trust is offered as soon as the folder has been looked at. Before, the look was started again every time the window drew itself, so Trust could stay off for many seconds while one helper process after another was started.
+- ccecea6: A running reply asks less of the computer: when a piece of it arrives, the app works out the look of that piece and what stands around it, no longer of everything in the window.
+
 ## 0.8.115
 
 ### Patch Changes
