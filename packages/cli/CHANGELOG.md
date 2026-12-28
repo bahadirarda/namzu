@@ -1,5 +1,20 @@
 # @namzu/cli
 
+## 75.2.1
+
+### Patch Changes
+
+- a3c7fb4: A file written over now has a copy button for its new content in the opened step, live and after reopening. The SDK adds `writtenContent` and a `written` field on the first `tool_call` update of a `write` call, holding the whole content up to 64 KiB; longer content is left out rather than cut. A reopened conversation gives back up to 256 KiB of such content, the latest writes first.
+- a3c7fb4: After the app is reopened, a background command's row says how it ended (finished, failed or stopped) instead of only that it was started. A command whose end was never recorded still reads as started.
+- a3c7fb4: A finished web search opens to its sources as links, live and after reopening, when the provider says where they are, and so does a search by Namzu's own `web_search` tool, which reports them as `ToolFacts` of a new kind, `search_sources` (a host that switches over every facts kind meets one more). A hosted search chunk may now carry `sources` (`HostedSearchSource`: `url`, `title`), which the drivers fill from what the service reports; the session event, the ACP `tool_call` update and saved history carry them as web addresses only, at most 20. The SDK adds `admitSearchSources`. A search whose provider reports no addresses keeps its count.
+- Updated dependencies [a3c7fb4]
+- Updated dependencies [a3c7fb4]
+- Updated dependencies [a3c7fb4]
+  - @namzu/sdk@93.2.0
+  - @namzu/anthropic@7.9.0
+  - @namzu/google@2.2.0
+  - @namzu/openai@7.2.0
+
 ## 75.2.0
 
 ### Minor Changes

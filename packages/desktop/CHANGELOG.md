@@ -1,5 +1,24 @@
 # @namzu/desktop
 
+## 0.8.115
+
+### Patch Changes
+
+- a3c7fb4: While a reply is still working, the steps you open under its line now start past the working mark, and move back to the edge once the work is done. In a window narrower than 640 pixels they stay at the edge.
+- a3c7fb4: Four more drawings for the background of a new conversation: Stone viaduct (a tram crosses a town, two sparrows watch from a wire), Balloons (hot air balloons over a sea of cloud), Paper fish (a mobile turning above a workbench) and Whales (a humpback and its calf off a rocky shore). Choose one in Settings, Appearance, "New conversation background". Open dome stays the default.
+- a3c7fb4: The text a tool returned is now shown whole in an opened step, scrolling with a fade where there is more, instead of being cut to its first and last lines behind "Show more".
+- a3c7fb4: A file written over now has a copy button for its new content in the opened step, live and after reopening. The SDK adds `writtenContent` and a `written` field on the first `tool_call` update of a `write` call, holding the whole content up to 64 KiB; longer content is left out rather than cut. A reopened conversation gives back up to 256 KiB of such content, the latest writes first.
+- a3c7fb4: After the app is reopened, a background command's row says how it ended (finished, failed or stopped) instead of only that it was started. A command whose end was never recorded still reads as started.
+- a3c7fb4: A finished web search opens to its sources as links, live and after reopening, when the provider says where they are, and so does a search by Namzu's own `web_search` tool, which reports them as `ToolFacts` of a new kind, `search_sources` (a host that switches over every facts kind meets one more). A hosted search chunk may now carry `sources` (`HostedSearchSource`: `url`, `title`), which the drivers fill from what the service reports; the session event, the ACP `tool_call` update and saved history carry them as web addresses only, at most 20. The SDK adds `admitSearchSources`. A search whose provider reports no addresses keeps its count.
+- a3c7fb4: `task_create` and `task_update` now report what they did as `ToolFacts` of a new kind, `task_change` (the change and the task's subject); `todo_write` reports it when the list is written empty. A host that switches over every facts kind meets one more.
+
+  In the desktop conversation the line for an earlier reply's task changes says what changed, such as "Completed task · Write the parser", and opens to one line for each change when there are several. A list written whole still reads "Updated tasks", and so does a conversation saved before this.
+
+- Updated dependencies [a3c7fb4]
+- Updated dependencies [a3c7fb4]
+- Updated dependencies [a3c7fb4]
+  - @namzu/sdk@93.2.0
+
 ## 0.8.114
 
 ### Patch Changes
