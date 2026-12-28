@@ -126,6 +126,8 @@ flow("a window that keeps crashing is reloaded three times, then shows the card"
 	await crashUntilCard(w);
 	// Three reloads happened (the fourth crash got the card instead of a fifth load).
 	assert.deepEqual((await seen(w)).loads.filter((u) => u === "app").length, 3);
+	// The browser gives the card's link its focus when it first draws the page, a moment after the words are there.
+	await until(w, "document.activeElement?.textContent === 'Reload'");
 	const card = await cardFacts(w);
 	assert.equal(card.heading, "Namzu stopped working");
 	assert.match(card.alert, /reloading it did not help/);
