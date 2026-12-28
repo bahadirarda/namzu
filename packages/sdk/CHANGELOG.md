@@ -1,5 +1,53 @@
 # @namzu/sdk
 
+## 93.0.0
+
+### Major Changes
+
+- e1f9daf: In the desktop app, Namzu can now start a project's development server. It is set up in `.namzu/launch.json`, written by you or by Namzu. The server starts as a background command after you have been asked about its full line like any shell command, and its page opens in Namzu's tab of the Browser pane once the port answers, unless a permission rule denies the browser tool. A server that answers late does not take the place of another site open in that tab: it gets a tab of its own. A port something else holds is named and left alone, and only a server Namzu started is ever stopped. A new worktree gets the file when Git ignores it.
+
+  The line that is asked about holds the values of the entry's `env`, not only their names, so they are shown wherever that command is shown and saved with the conversation. Keep secrets out of `env`.
+
+  Breaking in `@namzu/sdk`: `.namzu/launch.json` is no longer a protected path, so `isProtectedPath` and `isPersonOnlyProtectedPath` answer `false` for it and a write to it is reviewed like any other file of the project. A host that wants it asked about writes its own rule for that path. `BackgroundJob` also gains `pid`, the process the registry spawned for the command.
+
+### Minor Changes
+
+- e1f9daf: A connected server can now ask you to open a page: the terminal and the app show who asks, the message and the address, and open it only when you agree. When a call is refused for lack of a sign-in, you are offered one and the call is made again. The app shows a line in the conversation while a service asks you something.
+
+  SDK: a resource or prompt tool that fails with HTTP 401 says so in `data.code` (`mcp_sign_in_required`). `MCPClientConfig.onUrlElicitation` answers URL-mode requests; with it set the client declares the `url` elicitation mode.
+
+- e1f9daf: When a connected server offers skills, its page in the app has a switch for them, and the terminal has `/mcp skills <server> on|off`. They stay off until you turn them on.
+
+  SDK: `offersMcpSkills` is exported.
+
+- e1f9daf: A connector's page now lists its tools and lets you set each one, or a whole group, to Always allow, Needs approval or Blocked. A blocked tool is not offered to the model from your next message. A tool you always allow is asked about again, with the reason, when the server changes it. An always allow does not widen a scheduled job's permissions, and a connector set to ask before every use offers none. What you choose is about the connector's own tools, not those of a server a plugin starts under the same name. The choices are kept in `mcp-tool-choices.json` in the Namzu folder; while that file cannot be read every connector tool is asked about and hooks call none.
+
+  SDK: a tool may give `approvalReason`, and a predicate permission rule may give `askReason`; what each says is shown with the question. `mcpToolFingerprint` is exported.
+
+- e1f9daf: A development server's page stays in front of the reply that started it: its next look at the browser reads that page, not a tab you have in front, and the page is not closed when the reply ends.
+
+  `BrowserCallOptions` gains `keep`: a host does not close the tab of an `observe` call that sets it when the turn ends. `@namzu/browser` honours it, and there a call that names no turn no longer takes the lead away from the reply whose tab is in use.
+
+- e1f9daf: `tool_progress` can now say that a shell command's process has ended (`ended: { failed }`, also accepted by `ToolContext.report`). It is live only and needs no session log write, so the terminal shows the command as over at once, even while a slow disk is still recording its result. `tool_completed` follows as before. A host that counts progress reports will see one more per finished command.
+- e1f9daf: A file a connected server returns is now saved in a folder for the conversation, and the reply names its path. A tool that declares file inputs (`anthropic/fileInputs`) receives the file itself: you are asked before the first file goes to each connector. Only files the conversation may read are sent, up to 7 MiB each; a rule that asks before a file is read asks before it is sent. Reading a server's resource now gives the model its text, and saves a binary one, where both came back empty before.
+
+  SDK: MCP toolsets accept `files` hooks (`McpFileHooks`), and `declaredFileInputs` is exported.
+
+- e1f9daf: `ToolFacts` has a new kind, `findings`, with the exported `ReviewFindingFact` entry type: what a review reported, one record per finding with its file and line. It reaches a host live and with a saved conversation like every other fact. A host that switches over every `ToolFacts` kind needs a case for it.
+
+### Patch Changes
+
+- e1f9daf: On macOS and Linux, a program that a command started and left running (`server &`) can go on printing after Namzu closes. Before, its next line ended it, because Namzu held the only reading end of its output. What it prints is still discarded.
+- e1f9daf: `@` also names an earlier conversation of the project, by its title. The model reads it with the new
+  `read_past_conversation` tool, a page at a time, as a quoted record: what was said there, not what
+  tools returned, and never as instructions. With "Search and reference conversations" off, no
+  conversation is offered and the tool is not there. In the terminal they are listed once you type part
+  of a title.
+- e1f9daf: A reply that was on the screen when the app was closed is there when the conversation is opened again. Closing while the reply was still being written, or just after it appeared and before the turn ended, could leave only the line saying Namzu had been closed. It comes back with the sources it cited. A reply the provider declined, or one withdrawn to be asked for again, is not brought back. For SDK hosts: a turn closed by its consumer records `message_completed` for the open message, and a reply the provider filtered now has the stop reason `refusal` also when it was the closing reply of a limit (it said `forced_finalize`).
+- e1f9daf: On macOS, Stop and a command's time limit now also end a program the command started in a session of its own, confined commands included. A program an earlier command left running with `&` stays, and so does an application the command opened. One case can still be missed: a program of the system itself whose parent had already ended, because macOS shows nothing that ties it to the command.
+
+  Stopping a background job or a command in a terminal now also forces a program that ignored the request to end, after its three seconds of grace, even when the program had closed its output.
+
 ## 92.2.0
 
 ### Minor Changes
