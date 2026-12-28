@@ -1,5 +1,94 @@
 # @namzu/desktop
 
+## 0.8.113
+
+### Patch Changes
+
+- e1f9daf: A connected server can now ask you to open a page: the terminal and the app show who asks, the message and the address, and open it only when you agree. When a call is refused for lack of a sign-in, you are offered one and the call is made again. The app shows a line in the conversation while a service asks you something.
+
+  SDK: a resource or prompt tool that fails with HTTP 401 says so in `data.code` (`mcp_sign_in_required`). `MCPClientConfig.onUrlElicitation` answers URL-mode requests; with it set the client declares the `url` elicitation mode.
+
+- e1f9daf: When a connected server offers skills, its page in the app has a switch for them, and the terminal has `/mcp skills <server> on|off`. They stay off until you turn them on.
+
+  SDK: `offersMcpSkills` is exported.
+
+- e1f9daf: A connector's page now lists its tools and lets you set each one, or a whole group, to Always allow, Needs approval or Blocked. A blocked tool is not offered to the model from your next message. A tool you always allow is asked about again, with the reason, when the server changes it. An always allow does not widen a scheduled job's permissions, and a connector set to ask before every use offers none. What you choose is about the connector's own tools, not those of a server a plugin starts under the same name. The choices are kept in `mcp-tool-choices.json` in the Namzu folder; while that file cannot be read every connector tool is asked about and hooks call none.
+
+  SDK: a tool may give `approvalReason`, and a predicate permission rule may give `askReason`; what each says is shown with the question. `mcpToolFingerprint` is exported.
+
+- e1f9daf: A project or a conversation that finishes opening no longer takes the cursor out of a dialog or a menu you have open. Before, what you were typing there, such as a new project name, could land in the message box instead.
+- e1f9daf: A development server's page stays in front of the reply that started it: its next look at the browser reads that page, not a tab you have in front, and the page is not closed when the reply ends.
+
+  `BrowserCallOptions` gains `keep`: a host does not close the tab of an `observe` call that sets it when the turn ends. `@namzu/browser` honours it, and there a call that names no turn no longer takes the lead away from the reply whose tab is in use.
+
+- e1f9daf: When you name a skill whose `agents/openai.yaml` lists a connector you have not set up, Namzu offers once per session to add it to your settings, and to sign in if it needs that, or to go on without it.
+- e1f9daf: When a development server's port is taken, Namzu starts it on a free one, gives it `PORT`, rewrites a `--port` or `-p` argument to match and says so, so two conversations on one project each get a working page. An entry with `"autoPort": false` is not moved. Neither is one the new port might not reach: its port written in an argument, an `env` value or a package script other than after `--port` or `-p`, a script that only runs another one, or a package manager given an option before the script. Set `"autoPort": true` where such a server does read `PORT`. For an entry that is not moved, Namzu names who holds the port and leaves that process alone.
+- e1f9daf: In a project with a `.namzu/launch.json`, Namzu now checks a change to its web files in the Browser pane before it says it works: the page's errors, the server's log, failed requests and the control it changed. Turn it off per project with "Auto-verify changes" in the Browser pane's page menu, which writes `autoVerify` into that file and keeps the rest of it.
+- e1f9daf: A background command or monitor that was still running when Namzu closed, or when its process died, is now named in one line when the conversation is opened again, and the model is told about it with your next message so it checks before assuming the command finished. Nothing is started again. After a crash, its row no longer reads as still running. For hosts that speak to the engine: an app that offers the workflows capability is sent `namzu/jobs/cut` with the names.
+- e1f9daf: In the built-in browser, hold the Back or Forward button (or right-click it, or drag down from it) to see the pages in that direction and go straight to one. A tab's Back and Forward list is now still there after you restart the app. Only addresses without their query or fragment, and page titles, are kept on your computer for this.
+- e1f9daf: The built-in browser no longer keeps every page running. When more than 32 pages are alive off the screen, the ones you have not looked at longest are put to sleep and load again at the same address, with their Back and Forward list, when you show them. A page that is playing sound, loading, downloading, tied to a window it opened, used by the agent, or holding something you typed and have not sent is left running.
+- e1f9daf: On a Mac, a two-finger swipe over a page in the Browser pane now goes back or forward in that tab. It
+  needs the trackpad setting for swiping between pages to use two or three fingers, and it also covers
+  mice whose driver sends the side buttons as such a swipe.
+- e1f9daf: The built-in browser remembers the pages you visit. Typing in the address bar offers them, completes the address, and lets you remove one for good. A searchable history list, grouped by day, opens from the page options menu or from Settings > Browsing history, where you can open or remove pages. "Delete browsing data" in Settings can delete all of it. The history stays in a file on your computer and is not given to the model. Pages the agent opens are not recorded, and neither are links that sign you in, such as a password reset link.
+- e1f9daf: Links to a server on your computer (localhost and other loopback addresses) have their own setting, "Open local addresses in built-in browser", apart from the one for web links. It is on by default. If you had turned off "Open links in built-in browser", local links keep opening in your default browser until you change it.
+- e1f9daf: A local page that Namzu opens by itself (a file it just wrote, or one its own browsing goes to) now has no web access: its requests, links and pop-ups to the web are not followed, and a notice offers "Allow web access". In your own tabs such a page is shown apart from your web browsing, where no connection leaves the computer; the name of a server such a page asks for can still be looked up. "Allow web access" holds for the file as it reads then and until the app is closed: a changed file, and the same file after a restart, asks again. Pages you open yourself load as before.
+- e1f9daf: In the desktop app, Namzu can now start a project's development server. It is set up in `.namzu/launch.json`, written by you or by Namzu. The server starts as a background command after you have been asked about its full line like any shell command, and its page opens in Namzu's tab of the Browser pane once the port answers, unless a permission rule denies the browser tool. A server that answers late does not take the place of another site open in that tab: it gets a tab of its own. A port something else holds is named and left alone, and only a server Namzu started is ever stopped. A new worktree gets the file when Git ignores it.
+
+  The line that is asked about holds the values of the entry's `env`, not only their names, so they are shown wherever that command is shown and saved with the conversation. Keep secrets out of `env`.
+
+  Breaking in `@namzu/sdk`: `.namzu/launch.json` is no longer a protected path, so `isProtectedPath` and `isPersonOnlyProtectedPath` answer `false` for it and a write to it is reviewed like any other file of the project. A host that wants it asked about writes its own rule for that path. `BackgroundJob` also gains `pid`, the process the registry spawned for the command.
+
+- e1f9daf: A file a connected server returns is now saved in a folder for the conversation, and the reply names its path. A tool that declares file inputs (`anthropic/fileInputs`) receives the file itself: you are asked before the first file goes to each connector. Only files the conversation may read are sent, up to 7 MiB each; a rule that asks before a file is read asks before it is sent. Reading a server's resource now gives the model its text, and saves a binary one, where both came back empty before.
+
+  SDK: MCP toolsets accept `files` hooks (`McpFileHooks`), and `declaredFileInputs` is exported.
+
+- e1f9daf: `/init` in the app writes AGENTS.md. Choosing it in the message box sends `/init` and the reply reads
+  the project and writes the file. In a project that already has an AGENTS.md nothing is sent and the
+  app says so.
+  With no connection it waits, as a message does, and goes out when the connection is back.
+- e1f9daf: Type `@` in the middle of a message to name a skill, a plugin or a sub-agent, in the terminal and in
+  the app. The message stays as you typed it, and the model is told to load that skill, use that plugin
+  or hand the work to that agent. A skill only you can run is not offered there; it stays in the `/`
+  list.
+- e1f9daf: `@` also names an earlier conversation of the project, by its title. The model reads it with the new
+  `read_past_conversation` tool, a page at a time, as a quoted record: what was said there, not what
+  tools returned, and never as instructions. With "Search and reference conversations" off, no
+  conversation is offered and the tool is not there. In the terminal they are listed once you type part
+  of a title.
+- e1f9daf: Namzu can read a development server's log by itself: the last lines, only the lines that look like errors with their stack traces, or the lines holding a word, with colour codes removed. For a server that has stopped it is told how, when and by whom, and it leaves one you stopped yourself alone unless you ask for it again.
+- e1f9daf: When a port is taken, the built-in `run` skill now has Namzu look who holds it and stop it only if Namzu started it in that conversation; otherwise it uses another port or asks you. The command that ended whatever listened on a port is gone, and the way to look is given for macOS, Linux and Windows.
+- e1f9daf: When the app-wide engine is replaced (an engine update, or one that stopped answering), the new one now starts only after the old process has ended, so two never run at the same time. The same holds when a fetched engine fails its first start and the built-in one is tried. Closing the app during that second try starts no further engine, and an engine that answers and breaks at once counts as a failed start. Quitting while a sleeping project's engine is waking starts none.
+- e1f9daf: The pull request panel can now act on the pull request: mark it ready or back to draft, merge it after a second press (squash, or the repository's way where squash is off), use its merge queue, turn "Merge when ready" on and off, and submit a review. "Merge when ready" is off where GitHub would merge the pull request at once, and a review or a reply you are writing is kept when you close its panel or go elsewhere. Unresolved review comments also show under their lines in Changes, with Reply, Resolve and Unresolve. Everything that goes to GitHub happens only on your press, through your own `gh` sign-in, and only in a trusted folder. The Desktop host gains `namzu/project/pr-action`, and its pull request reading now says where the request stands and names each review thread.
+- e1f9daf: The pull request panel has two switches, both off until you turn them on. With **Auto-fix**, the app looks at the pull request in the background and sends the conversation each new failed check, merge conflict and review comment once, to fix and push under that conversation's own permission mode. Only comments from the repository's owners, members, collaborators and bots are sent, and they are quoted as other people's words. Stop, wherever you press or say it, pauses it until your next message there. It holds while the conversation works in another folder than the one it was turned on for, as after a move into a worktree, and turning it on in one conversation turns it off in another that had it on for the same pull request. With **Auto-archive on merge or close**, the conversation is archived once its pull request is merged or closed; the development servers it started are stopped first, unless other background work of it is still running. The Desktop host's pull request reading now marks who each review comment is from.
+- e1f9daf: The button to the newest messages now shows only when the end is well out of sight, takes you there at once, and is easier to see in the dark theme.
+- e1f9daf: The card of opened steps now sits right under its line.
+- e1f9daf: The conversation's scroll bar is no longer painted over behind the message box. Text fades under the top edge once you have scrolled away from the top, and there is more room under the last line.
+- e1f9daf: After you press Enter the new message now appears at its place at once instead of jumping there, and the scroll bar no longer leaps. At the end of a reply, its pictures and formulas no longer blink out and push the text up and down.
+- e1f9daf: Find in conversation shows one close cross.
+- e1f9daf: A work summary, a group or a step you open or close now slides open and shut, with a quick turn of its arrow. What opens or closes by itself still does so at once.
+- e1f9daf: One-line notes and the words under a question or plan line now start where the reply's words do, and the date of a later day has the room above it that it was meant to have.
+- e1f9daf: The first words of a reply being written now rise a little into place. Nothing moves for a reply you open later, or when you have asked for less motion.
+- e1f9daf: Hover tips now wait the same short moment before they open, stay a moment after the pointer leaves, and are narrower. While one is up, the next control shows its tip at once.
+- e1f9daf: While a reply is being written, a small scroll up now stays where you put it. The view follows again when you scroll back to the very end, press End or Cmd+Down, or use the button. Opening a step or a group keeps the view where it is; closing it again with the end in sight takes up following again.
+- e1f9daf: A reply that was on the screen when the app was closed is there when the conversation is opened again. Closing while the reply was still being written, or just after it appeared and before the turn ended, could leave only the line saying Namzu had been closed. It comes back with the sources it cited. A reply the provider declined, or one withdrawn to be asked for again, is not brought back. For SDK hosts: a turn closed by its consumer records `message_completed` for the open message, and a reply the provider filtered now has the stop reason `refusal` also when it was the closing reply of a limit (it said `forced_finalize`).
+- e1f9daf: `/review` now tries to refute each finding before it reports it, hands the findings over with `report_findings`, and takes a level (`low`, `medium`, `high`, `xhigh`, `max`), `--fix` to apply what it found, and `--comment` to post it on the branch's pull request with `gh`. In a trusted folder it follows the repository's `REVIEW.md`, at the root and in the folders above each changed file, as they are on the default branch, and says when one could not be followed. `namzu review` with a target sends the same. Instructions of your own are still sent first, as you wrote them, and are now followed by the same checking method, which changes and posts nothing unless a flag or your typed instructions ask for it. A level or a flag counts only when you typed it, not when it arrives in pasted text.
+- e1f9daf: A review now hands its findings over one by one, with a new `report_findings` tool that Desktop conversations are offered. They show as a card in the conversation and as notes under their lines in Changes, with "Fix this one", "Apply fixes", "Dismiss" and "Re-run review", and after a fix each says whether it was fixed, skipped or needed no change. A dismissed finding stays dismissed on this computer.
+- Updated dependencies [e1f9daf]
+- Updated dependencies [e1f9daf]
+- Updated dependencies [e1f9daf]
+- Updated dependencies [e1f9daf]
+- Updated dependencies [e1f9daf]
+- Updated dependencies [e1f9daf]
+- Updated dependencies [e1f9daf]
+- Updated dependencies [e1f9daf]
+- Updated dependencies [e1f9daf]
+- Updated dependencies [e1f9daf]
+- Updated dependencies [e1f9daf]
+- Updated dependencies [e1f9daf]
+  - @namzu/sdk@93.0.0
+  - @namzu/computer-use@5.2.0
+
 ## 0.8.112
 
 ### Patch Changes
