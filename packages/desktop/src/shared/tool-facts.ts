@@ -25,10 +25,33 @@ const FAILURE_REASONS: readonly ToolFailureReason[] = [
 	'invalid_arguments',
 ]
 const WRITE_OPERATIONS = ['created', 'updated', 'unchanged', 'wrote'] as const
+const TASK_CHANGES = [
+	'added',
+	'started',
+	'completed',
+	'failed',
+	'reset',
+	'removed',
+	'renamed',
+	'updated',
+	'cleared',
+] as const
 const MAX_TEXT = 2_000
 /** The engine's own bounds for a person's answer and for a plan kept with its decision. */
 const MAX_ANSWER_TEXT = 20_000
 const MAX_PLAN_TEXT = 60_000
+
+/** A saved search's sources as the row keeps them: web addresses only. */
+export function publicSources(value: unknown): { url: string; title?: string }[] | undefined {
+	if (!Array.isArray(value)) return undefined
+	const sources = value.slice(0, 20).flatMap((entry) => {
+		if (!record(entry)) return []
+		const { url, title } = entry
+		if (typeof url !== 'string' || url.length > 2048 || !/^https?:\/\//i.test(url)) return []
+		return [{ url, ...(typeof title === 'string' && title.length <= 300 ? { title } : {}) }]
+	})
+	return sources.length ? sources : undefined
+}
 
 /** What a question call asked, kept when there is no record of what was answered. */
 export interface AskedQuestion {
@@ -368,6 +391,15 @@ export function publicFacts(value: unknown): ToolFacts | undefined {
 		case 'task_withdrawn': {
 			const taskId = text(value.taskId)
 			return taskId ? { kind: 'task_withdrawn', taskId } : undefined
+		}
+		case 'task_change': {
+			const change = TASK_CHANGES.find((candidate) => candidate === value.change)
+			const subject = text(value.subject)
+			return change ? compact<ToolFacts>({ kind: 'task_change', change, subject }) : undefined
+		}
+		case 'search_sources': {
+			const sources = publicSources(value.sources)
+			return sources ? { kind: 'search_sources', sources } : undefined
 		}
 		case 'thread_suggestions': {
 			if (!Array.isArray(value.items) || value.items.length === 0) return undefined

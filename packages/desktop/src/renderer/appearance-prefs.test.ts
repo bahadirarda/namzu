@@ -141,7 +141,18 @@ describe('the first paint (public/theme-boot.js)', () => {
 	})
 
 	it('keeps the chosen background for the first paint, and draws the default for one it does not know', () => {
-		for (const homeScene of ['snow', 'moon', 'sprout', 'frost', 'exposure', 'off'] as const) {
+		for (const homeScene of [
+			'snow',
+			'moon',
+			'sprout',
+			'frost',
+			'exposure',
+			'viaduct',
+			'balloons',
+			'paper-fish',
+			'whales',
+			'off',
+		] as const) {
 			const first = boot({
 				[APPEARANCE_PREFS_KEY]: JSON.stringify(mirrorOf({ ...defaults, homeScene })),
 			})

@@ -1,3 +1,4 @@
+import type { JobEnd } from '../shared/projection.js'
 import type { JobView } from '../shared/protocol.js'
 import { elapsedLabel } from './transcript-layout.js'
 
@@ -252,6 +253,26 @@ export function writeChoices(
 }
 
 // ------------------------------------------------------------------------------------ transcript
+
+/**
+ * The job a restored row speaks of when the engine no longer holds it: the end the history
+ * recorded, in a job's shape. A row with no recorded end has none.
+ */
+export function endedJob(
+	id: string,
+	end: JobEnd | undefined,
+	/** The tool that started it: a monitor is worded as one. */
+	tool: string,
+): JobView | undefined {
+	if (!end) return undefined
+	return {
+		id,
+		command: '',
+		startedAt: 0,
+		...end,
+		...(tool === 'monitor' ? { kind: 'monitor' as const } : {}),
+	}
+}
 
 /** What a background command's row says about its job, in the row's words. */
 export function backgroundNote(job: JobView | undefined): { text: string; tone: 'dim' | 'err' } {

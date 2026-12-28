@@ -105,6 +105,7 @@ const EXPECTED: Record<string, string> = {
 	'--turn-block-row': '36px',
 	'--turn-block-inset': '12px',
 	'--turn-block-after': '20px',
+	'--turn-card-indent': '36px',
 	// The working row's mark.
 	'--turn-mark-size': '14px',
 	'--turn-mark-dot': '4px',
@@ -218,6 +219,13 @@ const READS: [string, string, string, string][] = [
 	['transcript-rhythm.css', PROSE, 'margin-inline-start', '--turn-prose-inset'],
 	['transcript-rhythm.css', PROSE, 'padding-inline-end', '--turn-prose-stop'],
 	['transcript-motion.css', ROWS, 'padding-inline-start', '--turn-prose-inset'],
+	// The card under a line that carries the working mark.
+	[
+		'transcript-motion.css',
+		'.normal-transcript .turn-activity:has(> .activity-trigger .live-mark) .tool-group-entries[data-card]:not(.tool-repeat *)',
+		'margin-inline-start',
+		'--turn-card-indent',
+	],
 	[
 		'markdown-table.css',
 		'.normal-transcript .message.assistant .message-body:not(.activity-block *) > .chat-markdown > .chat-markdown-table',

@@ -119,6 +119,14 @@ export interface TurnState {
 	/** The model and effort this turn was asked with, when the engine said. */
 	choice?: TurnChoice
 }
+/** How a background command's job ended, as the saved history tells it. */
+export interface JobEnd {
+	status: 'exited' | 'killed'
+	exitCode?: number
+	exitNote?: string
+	stopReason?: 'expired' | 'too_much_output' | 'stopped'
+}
+
 /**
  * A finished edit reports a sentence for the model; the change itself is what the call carried.
  * Once the tool says it edited the file, the call's before and after are its receipt, so the
@@ -152,6 +160,8 @@ export type ProjectedToolCall = Extract<AcpSessionUpdate, { kind: 'tool_call' }>
 	>['output']
 	/** A saved command's output was never kept, which is not the same as having printed nothing. */
 	readonly outputNotKept?: true
+	/** How this background command's job ended, for a row restored from history. */
+	readonly jobEnd?: JobEnd
 	readonly startedTime?: TranscriptTime
 	readonly endedTime?: TranscriptTime
 }
@@ -1886,6 +1896,7 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 			prior?.callView ?? (!update.progress && update.status === 'pending' ? update.view : undefined)
 		// Sent with the first update only.
 		const input = prior?.input ?? update.input
+		const written = prior?.written ?? update.written
 		const currentTool =
 			update.progress && prior
 				? { ...prior, ...update, status: prior.status, view: prior.view }
@@ -1914,6 +1925,7 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 				: {}),
 			callView,
 			...(input ? { input } : {}),
+			...(written === undefined ? {} : { written }),
 			...(startedTime ? { startedTime } : {}),
 			...(endedTime ? { endedTime } : {}),
 		}

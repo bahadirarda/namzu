@@ -348,6 +348,23 @@
 	min-height: var(--turn-block-row);
 	padding: 8px 12px;
 }
+/* While the line carries the working mark, leaving or not, the card under it starts past the mark, and
+   closes back once the mark has gone. A narrow window has no room to give. */
+.normal-transcript .tool-group-entries[data-card] {
+	transition: margin-inline-start 400ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+@media (min-width: 640px) {
+	.normal-transcript
+		.turn-activity:has(> .activity-trigger .live-mark)
+		.tool-group-entries[data-card]:not(.tool-repeat *) {
+		margin-inline-start: var(--turn-card-indent);
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	:root:not([data-motion="full"]) .normal-transcript .tool-group-entries[data-card] {
+		transition: none;
+	}
+}
 /* A thought among the steps of a card is a cell of it, and the calls of one repeated row are listed in
    the card that holds it, not in a card of their own. */
 .normal-transcript .tool-group-entries[data-card] > .reasoning {

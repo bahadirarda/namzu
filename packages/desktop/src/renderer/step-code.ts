@@ -83,9 +83,14 @@ function changeOf(tool: ProjectedToolCall, path: string): StepCode | undefined {
 		}
 	const view = tool.view.kind === 'diff' ? tool.view : undefined
 	// A single edit's view is the very text it was asked to put in, so that is what copy gives. A
-	// write over an existing file records only the changed places: no copy can give the file.
+	// write records only the changed places of a file it wrote over: copy gives the whole content
+	// the call asked to write, when that came with the call.
 	const asked =
-		view && tool.title === 'edit' ? copyOf(view.after ?? '', view.before ?? '') : undefined
+		view && tool.title === 'edit'
+			? copyOf(view.after ?? '', view.before ?? '')
+			: facts?.kind === 'write' && tool.written
+				? copyOf(tool.written, '')
+				: undefined
 	if (facts?.hunks?.length) {
 		const drawn = hunkRows(facts.hunks)
 		// A new file is all added lines, so its one hunk is the whole of it.

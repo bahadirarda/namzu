@@ -66,6 +66,56 @@ export function latestPlanTurn(thread: Tools & Pick<ThreadState, 'timeline'>): n
 	return undefined
 }
 
+const CHANGE_WORDS = {
+	added: 'Added task',
+	started: 'Started task',
+	completed: 'Completed task',
+	failed: 'Marked task as failed',
+	reset: 'Set task back to pending',
+	removed: 'Removed task',
+	renamed: 'Renamed task',
+	updated: 'Updated task',
+	cleared: 'Cleared tasks',
+} as const
+
+export interface PlanChange {
+	id: string
+	text: string
+	/** The call was refused: the list is as it was. */
+	failed?: true
+}
+
+/**
+ * What a turn's task calls did, one line each, from what each call itself reported. A call that
+ * wrote the whole list says nothing of which step changed, except that it emptied it.
+ */
+export function planChanges(
+	thread: Tools & Pick<ThreadState, 'timeline'>,
+	turn: number,
+): PlanChange[] {
+	let changes: PlanChange[] = []
+	for (const entry of thread.timeline) {
+		if (entry.kind !== 'tool' || entry.turn !== turn || !isTaskEntry(thread, entry)) continue
+		const tool = thread.tools[entry.id]
+		if (!tool || tool.status === 'pending') continue
+		const facts = tool.facts
+		if (facts?.kind !== 'task_change') {
+			// A list written again after it was emptied is no longer empty.
+			if (tool.status === 'completed' && tool.title === 'todo_write')
+				changes = changes.filter((change) => change.text !== CHANGE_WORDS.cleared)
+			continue
+		}
+		const failed = tool.status === 'failed'
+		const words = failed ? 'Couldn’t update task' : CHANGE_WORDS[facts.change]
+		changes.push({
+			id: entry.id,
+			text: facts.subject ? `${words} · ${facts.subject}` : words,
+			...(failed ? { failed: true as const } : {}),
+		})
+	}
+	return changes
+}
+
 export interface PlanSummary {
 	total: number
 	done: number

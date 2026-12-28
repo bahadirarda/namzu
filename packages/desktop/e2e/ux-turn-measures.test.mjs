@@ -420,12 +420,22 @@ flow(
 		assert.equal(m.triggerStyle.lh, "22px");
 		near(m.trigger.y - m.bubble.bottom, 34, "34 under the message");
 		near(m.liveMark.w, 14, "the live mark is 14 wide");
+		// Opened while the work runs, the card starts past the mark; it closes back when the mark goes.
+		await w.page.locator(".activity-trigger").click();
+		await settled(w);
+		let open = await measure(w);
+		assert.equal(open.cards.length, 1, "the live steps are one card");
+		near(open.cards[0].x - open.column.x, 36, "indented 36 while the line carries the mark");
 		assert.equal(m.chevronColor, m.muted, "the chevron is muted");
 		assert.equal(m.elapsedColor, m.muted, "the time is muted");
 		shimmers(m.labelColor, m.labelPaint, m.muted, "the line's words");
 		assert.equal(m.planBox, null, "no plan, no box");
 		w.model.release("noplan");
 		await expect(w.page.getByText("Done without a plan.", { exact: true })).toBeVisible({ timeout: T });
+		await expect(w.page.locator(".live-mark")).toHaveCount(0);
+		await settled(w);
+		open = await measure(w);
+		near(open.cards[0].x, open.column.x, "back on the column's edge once the mark has gone");
 
 		// A plan: one box under the message, outside the fold; the row sits 20 under it.
 		await newConversation(w);

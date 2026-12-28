@@ -2,7 +2,7 @@ import type { AcpTask } from '@namzu/sdk'
 import { useContext, useState } from 'react'
 import { DisclosureContext } from './activity-actions.js'
 import { CheckIcon, ChevronRightIcon, ListTodoIcon, LoaderCircleIcon, XIcon } from './icons.js'
-import { planLabel, planSummary, planVisibleTasks } from './plan-row.js'
+import { type PlanChange, planLabel, planSummary, planVisibleTasks } from './plan-row.js'
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from './ui/collapsible.js'
 import './plan-row.css'
 
@@ -125,6 +125,7 @@ export function PlanRow({
 	open,
 	onOpenChange,
 	moreKey,
+	changes,
 }: {
 	tasks: readonly AcpTask[]
 	turnLive: boolean
@@ -133,12 +134,17 @@ export function PlanRow({
 	onOpenChange?: (open: boolean) => void
 	/** Where the "+N more" press is kept. */
 	moreKey?: string
+	/** What the turn's calls did, said where no list is left to draw. */
+	changes?: readonly PlanChange[]
 }) {
 	const [chosen, setChosen] = useState<boolean>()
 	const { shown, more, showAll } = useAllTasks(tasks, moreKey)
 	const summary = planSummary(tasks)
 	// The tool call can land a moment before the first task does.
-	if (!summary.total) return turnLive ? null : <PlanTouched />
+	if (!summary.total)
+		return turnLive ? null : (
+			<PlanTouched changes={changes} open={open} onOpenChange={onOpenChange} />
+		)
 	const label = planLabel(summary, turnLive)
 	const live = label.tone === 'live'
 	return (
@@ -182,14 +188,55 @@ export function PlanRow({
 	)
 }
 
-/** An earlier turn that changed the plan: a single quiet line, nothing to open. */
-export function PlanTouched() {
+/**
+ * An earlier turn that changed the plan: a quiet line that says what changed. One change is the
+ * line itself; several open from it, one line each.
+ */
+export function PlanTouched({
+	changes = [],
+	open,
+	onOpenChange,
+}: {
+	changes?: readonly PlanChange[]
+	/** The person's saved choice; without one the line is closed. */
+	open?: boolean
+	onOpenChange?: (open: boolean) => void
+}) {
+	const [chosen, setChosen] = useState<boolean>()
+	const only = changes.length === 1 ? changes[0] : undefined
+	if (changes.length < 2)
+		return (
+			<div className="tool plan-row plan-touched" data-tone="muted">
+				<div className="tool-trigger tool-summary">
+					<ListTodoIcon className="tool-icon" aria-hidden="true" />
+					<span className="tool-label plan-label">{only?.text ?? 'Updated tasks'}</span>
+				</div>
+			</div>
+		)
 	return (
-		<div className="tool plan-row plan-touched" data-tone="muted">
-			<div className="tool-trigger tool-summary">
+		<Collapsible
+			className="tool plan-row plan-touched"
+			data-tone="muted"
+			open={open ?? chosen ?? false}
+			onOpenChange={(next) => {
+				if (onOpenChange) onOpenChange(next)
+				else setChosen(next)
+			}}
+		>
+			<CollapsibleTrigger className="tool-trigger tool-run-trigger plan-trigger">
 				<ListTodoIcon className="tool-icon" aria-hidden="true" />
 				<span className="tool-label plan-label">Updated tasks</span>
-			</div>
-		</div>
+				<ChevronRightIcon className="disclosure-chevron" aria-hidden="true" />
+			</CollapsibleTrigger>
+			<CollapsiblePanel>
+				<ul className="plan-steps plan-changes" aria-label="Task changes">
+					{changes.map((change) => (
+						<li key={change.id} data-status={change.failed ? 'failed' : undefined}>
+							<span className="plan-subject">{change.text}</span>
+						</li>
+					))}
+				</ul>
+			</CollapsiblePanel>
+		</Collapsible>
 	)
 }

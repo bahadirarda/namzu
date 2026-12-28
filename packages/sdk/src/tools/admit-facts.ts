@@ -6,6 +6,7 @@ import type {
 	ToolNotebookCell,
 } from '../types/tool/presentation.js'
 import { isEntityId } from '../utils/id.js'
+import { admitSearchSources } from '../utils/search-sources.js'
 import { admitSearchSample } from './search-sample.js'
 
 const FAILURE_REASONS: readonly ToolFailureReason[] = [
@@ -26,6 +27,18 @@ const FAILURE_REASONS: readonly ToolFailureReason[] = [
 ]
 
 const WRITE_OPERATIONS = ['created', 'updated', 'unchanged', 'wrote'] as const
+
+const TASK_CHANGES = [
+	'added',
+	'started',
+	'completed',
+	'failed',
+	'reset',
+	'removed',
+	'renamed',
+	'updated',
+	'cleared',
+] as const
 
 /** Bounds on what a saved record is allowed to hold. */
 const MAX_TEXT = 2_000
@@ -397,6 +410,15 @@ export function admitToolFacts(value: unknown): ToolFacts | undefined {
 		case 'task_withdrawn': {
 			const taskId = text(value.taskId)
 			return taskId ? { kind: 'task_withdrawn', taskId } : undefined
+		}
+		case 'task_change': {
+			const change = TASK_CHANGES.find((candidate) => candidate === value.change)
+			const subject = text(value.subject)
+			return change ? { kind: 'task_change', change, ...(subject ? { subject } : {}) } : undefined
+		}
+		case 'search_sources': {
+			const sources = admitSearchSources(value.sources)
+			return sources ? { kind: 'search_sources', sources } : undefined
 		}
 		case 'thread_suggestions': {
 			if (!Array.isArray(value.items) || value.items.length === 0) return undefined

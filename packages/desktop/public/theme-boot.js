@@ -53,8 +53,9 @@ try {
 	if (prefs.motion === 'reduce' || prefs.motion === 'full')
 		html.setAttribute('data-motion', prefs.motion)
 	if (prefs.contrast === 'more') html.setAttribute('data-contrast', 'more')
-	if (['snow', 'moon', 'sprout', 'frost', 'exposure', 'off'].indexOf(prefs.homeScene) !== -1)
-		html.setAttribute('data-home-scene', prefs.homeScene)
+	var scenes = ['snow', 'moon', 'sprout', 'frost', 'exposure', 'viaduct', 'balloons']
+	scenes.push('paper-fish', 'whales', 'off')
+	if (scenes.indexOf(prefs.homeScene) !== -1) html.setAttribute('data-home-scene', prefs.homeScene)
 	if (prefs.virtualizeConversations === false) html.setAttribute('data-virtualize', 'off')
 	var response = prefs.responseFont
 	var stack

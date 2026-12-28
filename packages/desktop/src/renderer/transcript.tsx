@@ -53,7 +53,7 @@ import { TurnOutputs, useTurnOutputCards } from './output-card.js'
 import { PalMessageReceipts, palMessageSends } from './pal-message-receipts.js'
 import { PersonText } from './person-text.js'
 import { PlanBox, PlanRow, PlanTouched } from './plan-row-view.js'
-import { isTaskEntry, isToolLoadEntry, latestPlanTurn } from './plan-row.js'
+import { isTaskEntry, isToolLoadEntry, latestPlanTurn, planChanges } from './plan-row.js'
 import { ProviderNameContext } from './provider-name-context.js'
 import { RenderBoundary } from './render-boundary.js'
 import { renderedEqual } from './rendered-equal.js'
@@ -814,6 +814,7 @@ function TurnActivity({
 	// The task tools' rows fold into one plan row, drawn where the first of them was.
 	const planAt = drawsPlan ? entries.findIndex((entry) => isTaskEntry(thread, entry)) : -1
 	const planKey = workDisclosureKey(turn, 'plan')
+	const changes = planAt >= 0 ? planChanges(thread, turn) : undefined
 	// Only the newest run is the live line, and only until the model writes again.
 	const liveLine = live && ownsTurnSummary && !answered
 	// The plan stands in the flow, outside the fold, so a plan with steps left is not folded away.
@@ -986,21 +987,24 @@ function TurnActivity({
 		onWorkDisclosureChange,
 		sole: hasOneGroup(thread, entries),
 	}
+	const planChoice = {
+		open: planKey ? workDisclosures?.[planKey] : undefined,
+		onOpenChange:
+			planKey && onWorkDisclosureChange
+				? (open: boolean) => onWorkDisclosureChange(planKey, open)
+				: undefined,
+	}
 	const plan =
 		planTurn === turn ? (
 			<PlanRow
 				tasks={thread.tasks}
 				turnLive={live}
-				open={planKey ? workDisclosures?.[planKey] : undefined}
-				onOpenChange={
-					planKey && onWorkDisclosureChange
-						? (open) => onWorkDisclosureChange(planKey, open)
-						: undefined
-				}
+				{...planChoice}
 				moreKey={workDisclosureKey(turn, 'plan-more')}
+				changes={changes}
 			/>
 		) : (
-			<PlanTouched />
+			<PlanTouched changes={changes} {...planChoice} />
 		)
 	const planBox = planOutside && (
 		<PlanBox tasks={thread.tasks} turnLive={live} moreKey={workDisclosureKey(turn, 'plan-more')} />

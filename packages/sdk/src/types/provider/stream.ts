@@ -1,5 +1,12 @@
 import type { TokenUsage } from '../common/index.js'
 
+/** One source a search says it used. */
+export interface HostedSearchSource {
+	readonly url: string
+	/** The page's title, when the provider gives one. */
+	readonly title?: string
+}
+
 export interface StreamChunk {
 	id: string
 	/**
@@ -31,6 +38,8 @@ export interface StreamChunk {
 			url?: string
 			/** How many sources the provider reported for this call. Absent means unknown, not zero. */
 			results?: number
+			/** Where those sources are, when the provider says. Absent means unknown, not none. */
+			sources?: readonly HostedSearchSource[]
 			/** How many queries one hosted call ran, when it ran several. Absent means one or unknown. */
 			searches?: number
 		}

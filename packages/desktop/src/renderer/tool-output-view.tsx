@@ -156,20 +156,16 @@ export function OutputBlock({ stream, label }: { stream: StreamText; label?: str
 	)
 }
 
-/** Plain output text, folded the same way. At the most detailed view level nothing is left out. */
+/** Plain output text, whole, in a box that scrolls and fades where there is more. */
 export function TextBlock({ text }: { text: string }) {
-	const everything = useTranscriptDetail() === 'everything'
-	const all = lines(text.endsWith('\n') ? text.slice(0, -1) : text)
-	const stream: StreamText =
-		everything || all.length <= 300
-			? { head: all.join('\n'), omitted: 0, total: all.length }
-			: {
-					head: all.slice(0, 200).join('\n'),
-					tail: all.slice(-60).join('\n'),
-					omitted: all.length - 260,
-					total: all.length,
-				}
-	return <OutputBlock stream={stream} />
+	const whole = text.endsWith('\n') ? text.slice(0, -1) : text
+	return (
+		<ScrollBox label="Tool output" className="tool-output step-scroll" content={whole}>
+			<div>
+				<OutputText text={whole} />
+			</div>
+		</ScrollBox>
+	)
 }
 
 /** What a row opens to when the tool reported typed facts. */
@@ -268,6 +264,15 @@ function Matches({
 	)
 }
 
+/** The host of an address, as the caption beside a source's title. */
+function sourceDomain(address: string): string | undefined {
+	try {
+		return new URL(address).hostname.replace(/^www\./, '')
+	} catch {
+		return undefined
+	}
+}
+
 export function ToolBodyView({ body }: { body: ToolBody }) {
 	const openFile = useContext(ActivityActionsContext)?.onOpenChangedFile
 	if (body.kind === 'page')
@@ -281,6 +286,23 @@ export function ToolBodyView({ body }: { body: ToolBody }) {
 				{body.asked && <p className="tool-page-address">{body.asked}</p>}
 				<ScrollBox label="Page answer" className="step-scroll" content={body.text}>
 					<MarkdownContent text={plainTerminalText(body.text)} settled literalHtml />
+				</ScrollBox>
+			</div>
+		)
+	if (body.kind === 'sources')
+		return (
+			<div className="tool-content tool-page">
+				<ScrollBox label="Search sources" className="step-scroll" content={body.sources}>
+					<ul className="tool-sources">
+						{body.sources.map((source) => (
+							<li key={source.url}>
+								<MessageLink href={source.url}>{source.title ?? source.url}</MessageLink>
+								{source.title && (
+									<span className="tool-source-domain">{sourceDomain(source.url)}</span>
+								)}
+							</li>
+						))}
+					</ul>
 				</ScrollBox>
 			</div>
 		)

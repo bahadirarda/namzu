@@ -164,6 +164,15 @@ export function buildTodoWriteTool(
 				success: true,
 				output: `Checklist saved: ${done} of ${kept.length} done. Keep it current: mark a step completed as soon as it is finished, and start the next one.\n${listing}`,
 				data: { total: kept.length, done, created, changed, dropped },
+				// A whole list says nothing of which step changed; only that it was emptied.
+				...(kept.length === 0
+					? {
+							facts: {
+								kind: 'task_change' as const,
+								change: 'cleared' as const,
+							},
+						}
+					: {}),
 			}
 		},
 	})

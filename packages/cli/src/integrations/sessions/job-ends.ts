@@ -54,6 +54,8 @@ interface JobLine {
 	readonly exitNote?: string
 	readonly signal?: string
 	readonly events?: number
+	/** Why a monitor ended by itself; its row is worded by it. */
+	readonly stopReason?: BackgroundJob['stopReason']
 	/** It was still running when the session closed, which is what ended it. */
 	readonly cut?: true
 	readonly told?: true
@@ -192,6 +194,7 @@ export function recordJobEnds(params: {
 			...(job.exitNote ? { exitNote: job.exitNote } : {}),
 			...(job.signal ? { signal: job.signal } : {}),
 			...(events !== undefined ? { events } : {}),
+			...(job.stopReason ? { stopReason: job.stopReason } : {}),
 			// One that ran to its own end while the session closed did finish.
 			...(job.status === 'killed' && cut.has(job.id) ? { cut: true as const } : {}),
 		}
@@ -256,6 +259,47 @@ export function withJobEnds(
 		...records,
 		...ends.map((end) => ({ ...end, type: 'background_job_exited' }) as unknown as SessionRecord),
 	]
+}
+
+/** How a job ended, as far as a row's words need it. */
+export interface JobEnd {
+	readonly status: 'exited' | 'killed'
+	readonly exitCode?: number
+	readonly exitNote?: string
+	readonly stopReason?: NonNullable<BackgroundJob['stopReason']>
+}
+
+/**
+ * The ends that were seen and written down, by job. A job nothing was written for has none here,
+ * however surely its process is gone: how it ended is not known.
+ */
+export function recordedJobEnds(
+	records: readonly SessionRecord[],
+	/** Where the ends kept beside the log are, for a conversation that has that file. */
+	beside?: { readonly paths: SessionPaths; readonly sessionId: SessionId },
+): ReadonlyMap<string, JobEnd> {
+	const ends = new Map<string, JobEnd>()
+	const take = (
+		jobId: string,
+		{ status, exitCode, exitNote, stopReason }: Partial<JobEnd>,
+	): void => {
+		if (status !== 'exited' && status !== 'killed') return
+		// A line written before lines kept why a monitor ended leaves the log's own reason standing.
+		const why = stopReason ?? ends.get(jobId)?.stopReason
+		ends.set(jobId, {
+			status,
+			...(typeof exitCode === 'number' ? { exitCode } : {}),
+			...(typeof exitNote === 'string' ? { exitNote } : {}),
+			...(why ? { stopReason: why } : {}),
+		})
+	}
+	for (const record of records) {
+		if (record.type === 'background_job_exited')
+			take(record.jobId, { ...record, stopReason: record.monitor?.stopReason })
+	}
+	// Read after the log: a line here says more, as that a non-zero code was an answer.
+	for (const line of beside ? readLines(beside.paths, beside.sessionId) : []) take(line.jobId, line)
+	return ends
 }
 
 /** A job's name in the line the person reads: its label, else the start of its command. */
@@ -350,11 +394,13 @@ export function copyJobEnds(
 	for (const copied of copyListeners) copied(sourceId, targetId)
 	const lines = withJobEnds(source, sourceId, records).flatMap((record) => {
 		if (record.type !== 'background_job_exited') return []
-		const { jobId, status, exitCode, exitNote, signal, events } = record as unknown as Record<
-			string,
-			unknown
-		>
-		return [JSON.stringify({ jobId, status, exitCode, exitNote, signal, events })]
+		const { jobId, status, exitCode, exitNote, signal, events, stopReason, monitor } =
+			record as unknown as Record<string, unknown> & {
+				monitor?: { stopReason?: BackgroundJob['stopReason'] }
+			}
+		// The log's own record says why under its monitor; the copy has only these lines.
+		const why = stopReason ?? monitor?.stopReason
+		return [JSON.stringify({ jobId, status, exitCode, exitNote, signal, events, stopReason: why })]
 	})
 	// A cut-off job the model has not heard of is still to be named there: a conversation
 	// that moved is opened only as its copy. One still running is not copied as cut off.

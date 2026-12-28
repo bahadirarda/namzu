@@ -1718,6 +1718,16 @@ function socketScope(
 	return { address, key }
 }
 
+/** The addresses and titles of a search's results, for a host to link to. */
+function searchSources(results: readonly unknown[]): { url: string; title?: string }[] {
+	return results.flatMap((entry) => {
+		const { url, title } = (entry ?? {}) as { url?: unknown; title?: unknown }
+		return typeof url === 'string' && url
+			? [{ url, ...(typeof title === 'string' && title ? { title } : {}) }]
+			: []
+	})
+}
+
 /**
  * What a hosted search call says about itself: its query, or the page it
  * opened, and how many sources it listed. Read defensively — the item on
@@ -1726,7 +1736,13 @@ function socketScope(
  */
 export function webSearchDetail(item: {
 	readonly action?: unknown
-}): { query?: string; url?: string; results?: number; searches?: number } {
+}): {
+	query?: string
+	url?: string
+	results?: number
+	sources?: { url: string; title?: string }[]
+	searches?: number
+} {
 	const action = item.action as
 		| {
 				readonly type?: unknown
@@ -1749,7 +1765,9 @@ export function webSearchDetail(item: {
 	return {
 		...(query ? { query } : {}),
 		...(url && !query ? { url } : {}),
-		...(Array.isArray(action.sources) ? { results: action.sources.length } : {}),
+		...(Array.isArray(action.sources)
+			? { results: action.sources.length, sources: searchSources(action.sources) }
+			: {}),
 		// One hosted item may run several queries; the count says so, the label names the first.
 		...(queries.length > 1 ? { searches: queries.length } : {}),
 	}

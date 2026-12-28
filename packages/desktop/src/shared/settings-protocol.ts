@@ -33,7 +33,18 @@ export type MotionChoice = 'system' | 'reduce' | 'full'
 /** `system` follows the device's contrast setting; `more` draws stronger lines and text. */
 export type ContrastChoice = 'system' | 'more'
 /** The drawing behind a new conversation; `off` leaves it empty. */
-export type HomeScene = 'observatory' | 'snow' | 'moon' | 'sprout' | 'frost' | 'exposure' | 'off'
+export type HomeScene =
+	| 'observatory'
+	| 'snow'
+	| 'moon'
+	| 'sprout'
+	| 'frost'
+	| 'exposure'
+	| 'viaduct'
+	| 'balloons'
+	| 'paper-fish'
+	| 'whales'
+	| 'off'
 /** `badge` is the count on the app icon only; `banner` is a system notification (and the count, while the icon count is on). */
 export type NoticeLevel = 'off' | 'badge' | 'banner'
 export type BannerLevel = 'off' | 'banner'

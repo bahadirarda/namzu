@@ -51,6 +51,51 @@ const large = {
 } as const
 
 describe('a reopened conversation', () => {
+	it('copies the whole content of a file that was written over', () => {
+		const [row] = reopened([
+			{
+				toolUseId: 'w',
+				name: 'write',
+				presentation: receipt,
+				written: 'keep\nnew\n',
+				facts: {
+					kind: 'write',
+					path: 'held.txt',
+					operation: 'updated',
+					added: 1,
+					removed: 1,
+					hunks: [{ oldStart: 2, oldLines: 1, newStart: 2, newLines: 1, lines: ['-old', '+new'] }],
+				},
+			},
+		] as never)
+		expect(row?.code).toMatchObject({
+			copy: { label: 'Copy new text', text: 'keep\nnew\n' },
+		})
+	})
+
+	it('keeps the latest writes whole when there is not room for every one', () => {
+		const rows = reopened(
+			['1', '2', '3', '4', '5'].map((name) => ({
+				toolUseId: name,
+				name: 'write',
+				presentation: receipt,
+				written: name.repeat(64 * 1024),
+				facts: {
+					kind: 'write',
+					path: `${name}.txt`,
+					operation: 'updated',
+					added: 1,
+					removed: 1,
+					hunks: [{ oldStart: 2, oldLines: 1, newStart: 2, newLines: 1, lines: ['-old', '+new'] }],
+				},
+			})) as never,
+		)
+		const offered = rows.map((row) =>
+			row?.code && 'copy' in row.code ? row.code.copy?.text[0] : undefined,
+		)
+		expect(offered).toEqual([undefined, '2', '3', '4', '5'])
+	})
+
 	it('still opens an edit to its changed lines, without offering a copy it cannot give', () => {
 		const [row] = reopened([
 			{

@@ -1411,6 +1411,16 @@ function withoutEagerInput(body: Record<string, unknown>): Record<string, unknow
 	return { ...body, tools: tools.map(({ eager_input_streaming: _, ...tool }) => tool) }
 }
 
+/** The addresses and titles of a search's results, for a host to link to. */
+function searchSources(results: readonly unknown[]): { url: string; title?: string }[] {
+	return results.flatMap((entry) => {
+		const { url, title } = (entry ?? {}) as { url?: unknown; title?: unknown }
+		return typeof url === 'string' && url
+			? [{ url, ...(typeof title === 'string' && title ? { title } : {}) }]
+			: []
+	})
+}
+
 export class AnthropicProvider implements LLMProvider {
 	readonly id = 'anthropic'
 	readonly name = 'Anthropic'
@@ -2060,7 +2070,12 @@ export class AnthropicProvider implements LLMProvider {
 											name: 'web_search',
 											status: failed ? 'failed' : 'completed',
 											...(query ? { query } : {}),
-											...(Array.isArray(result.content) ? { results: result.content.length } : {}),
+											...(Array.isArray(result.content)
+												? {
+														results: result.content.length,
+														sources: searchSources(result.content),
+													}
+												: {}),
 										},
 									},
 								}

@@ -86,6 +86,8 @@ class FakeElement {
 		if (noSurface && this.tagName === 'canvas' && this.width > 1) return null
 		this.pen ??= new Proxy(
 			{
+				// A scene that moves a whole layer reaches its canvas through the pen.
+				canvas: this,
 				getImageData: () => ({ data: [24, 24, 24, 255] }),
 				createLinearGradient: () => ({ addColorStop() {} }),
 				createRadialGradient: () => ({ addColorStop() {} }),

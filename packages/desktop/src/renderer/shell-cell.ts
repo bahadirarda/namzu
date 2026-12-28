@@ -25,6 +25,8 @@ export interface ShellCellData {
 	background?: true
 	/** That job, so the row can say what it is doing now. */
 	jobId?: string
+	/** How it ended as the saved history recorded it, for when the engine no longer holds the job. */
+	ended?: JobView
 	/** The time limit that sent the command to the background, in milliseconds. */
 	timeLimitMs?: number
 	/** Output that is not text, in a sentence. */
@@ -112,7 +114,7 @@ export function shellCellRows(
 	const hidden = out.hidden + err.hidden
 	if (cell.notice) return { lines: [], hidden: 0, note: cell.notice, noteTone: 'dim' }
 	if (cell.background) {
-		const state = backgroundNote(job)
+		const state = backgroundNote(job ?? cell.ended)
 		return {
 			lines,
 			hidden,

@@ -107,6 +107,7 @@ it('uses hosted search, emits activity without local calls, and preserves encryp
 		status: 'completed',
 		query: 'test',
 		results: 1,
+		sources: [expect.objectContaining({ url: expect.stringContaining('https://example.com') })],
 	})
 	const text = chunks.map((c) => c.delta.content ?? '').join('')
 	expect(text).toContain('https://example.com')
@@ -449,7 +450,14 @@ describe('a search asked for beside another step', () => {
 			messages: [...request.messages, first, result, context],
 		})
 		expect(chunks.flatMap((c) => c.delta.hostedTool ?? [])).toEqual([
-			{ id: 'search-1', name: 'web_search', status: 'completed', query: 'tide tables', results: 1 },
+			{
+				id: 'search-1',
+				name: 'web_search',
+				status: 'completed',
+				query: 'tide tables',
+				results: 1,
+				sources: [{ url: 'https://example.com', title: 'Source' }],
+			},
 		])
 		expect(create).toHaveBeenCalledTimes(1)
 

@@ -754,6 +754,20 @@ describe('what the row opens to', () => {
 		expect(html).not.toContain('<b>')
 	})
 
+	it('draws a long text output whole, in the box that scrolls and fades', () => {
+		const text = Array.from({ length: 600 }, (_, i) => String(i + 1)).join('\n')
+		const html = renderToStaticMarkup(
+			createElement(ToolBodyView, { body: { kind: 'text', text: `${text}\n` } }),
+		)
+		expect(html).toContain('class="tool-output step-scroll"')
+		expect(html).toContain('aria-label="Tool output"')
+		// Nothing is left out of the middle, and nothing is left to press for it.
+		expect(html).toContain('\n299\n300\n301\n')
+		expect(html).toContain('\n599\n600')
+		expect(html).not.toContain('not shown')
+		expect(html).not.toContain('Show more')
+	})
+
 	it('folds a long output to its head and tail with Show more', () => {
 		const lines = Array.from({ length: 600 }, (_, i) => String(i + 1))
 		const html = renderToStaticMarkup(
