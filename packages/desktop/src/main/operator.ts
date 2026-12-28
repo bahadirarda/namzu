@@ -7638,7 +7638,16 @@ export class Operator {
 	}
 	async removeConversation(
 		sessionId: string,
-		options?: { stop?: boolean; projectArchive?: true; swept?: true },
+		options?: {
+			stop?: boolean
+			projectArchive?: true
+			swept?: true
+			/**
+			 * Set by the pull request watch alone: the conversation's development servers are ended
+			 * first, and nothing is archived once this answers no.
+			 */
+			stillWanted?: () => boolean
+		},
 	): Promise<{ sessionId: string; removed: true; archived: boolean; restoreId?: string }> {
 		if (typeof sessionId !== 'string' || !sessionId.trim() || sessionId.length > 400)
 			throw new Error('Invalid conversation.')
@@ -7713,9 +7722,32 @@ export class Operator {
 				'Threads of this project are still working. Stop or pause them, then archive the project conversation.',
 			)
 		assertIdle()
+		const assertWanted = () => {
+			if (options?.stillWanted?.() === false)
+				throw new ExpectedHostAnswer('This conversation changed while removing it.')
+		}
+		// Ended only past the refusals above, and before the removal holds the conversation: the
+		// person may open or use it while the servers end, and it then stays.
+		if (options?.stillWanted && session) {
+			assertWanted()
+			await this.endServers(session)
+			assertIdle()
+			if (this.archivingConversations.has(sessionId))
+				throw new ExpectedHostAnswer('Wait for this conversation’s removal to finish.')
+		}
 		this.archivingConversations.add(sessionId)
 		try {
 			let archivedId: string | undefined
+			// Until one name of it is archived, the conversation can still stay as it is.
+			const assertStillWanted = () => {
+				if (archivedId !== undefined) return
+				try {
+					assertWanted()
+				} catch (error) {
+					this.pendingConversationRemovals.delete(sessionId)
+					throw error
+				}
+			}
 			for (const alias of aliases) {
 				// A proven never-prompted local owner can have no log at all. The
 				// archive endpoint validates absence/ownership and existing jobs without
@@ -7750,9 +7782,11 @@ export class Operator {
 						)
 				}
 				assertIdle()
+				assertStillWanted()
 				// The engine archiving an idle one on its own ends nothing in its worktree.
 				if (!options?.swept) await this.closeWorktreeTerminals(sessionId)
 				assertIdle()
+				assertStillWanted()
 				this.pendingConversationRemovals.add(sessionId)
 				let result: {
 					sessionId?: unknown
@@ -10433,11 +10467,10 @@ export class Operator {
 		return Boolean((await this.refreshRetry(session)).closable)
 	}
 	/**
-	 * Ends the development servers of a conversation the watch is about to archive, and nothing else
-	 * of it. An engine that cannot leaves them running, and the archive is then refused.
+	 * Ends the development servers of a conversation the watch is archiving, and nothing else of it.
+	 * An engine that cannot leaves them running, and the archive is then refused.
 	 */
-	async endServers(sessionId: string): Promise<void> {
-		const session = this.session(sessionId)
+	private async endServers(session: Conversation): Promise<void> {
 		try {
 			await session.client.request(
 				'namzu/jobs/stop-servers',

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { focusArrivedBox } from './use-home.js'
+import { focusArrivedBox, focusOwedBox } from './use-home.js'
 
 /** A page with these matches of what counts as open over it; a match with no rectangle is not drawn. */
 function page(...drawn: boolean[]) {
@@ -37,5 +37,39 @@ describe('the cursor when the app arrives somewhere by itself', () => {
 		const focus = vi.fn()
 		expect(focusArrivedBox({ focus }, page(false).doc)).toBe(true)
 		expect(focus).toHaveBeenCalledTimes(1)
+	})
+})
+
+/** A page with the cursor in `held`: a field, or not, and in a dialog on its way out, or not. */
+function cursorIn(held: { writes: boolean; closing?: boolean }, ...drawn: boolean[]) {
+	return {
+		...page(...drawn).doc,
+		activeElement: {
+			matches: () => held.writes,
+			closest: () => (held.closing ? {} : null),
+		},
+	} as unknown as Document
+}
+
+describe('a cursor the box is still owed', () => {
+	it('stays in another field the person has moved to, and is not asked for again', () => {
+		const focus = vi.fn()
+		expect(focusOwedBox({ focus }, cursorIn({ writes: true }))).toBe(true)
+		expect(focus).not.toHaveBeenCalled()
+	})
+
+	it.each([
+		['a button', { writes: false }],
+		['a field of a dialog that is closing', { writes: true, closing: true }],
+	])('goes to the box from %s', (_, held) => {
+		const focus = vi.fn()
+		expect(focusOwedBox({ focus }, cursorIn(held))).toBe(true)
+		expect(focus).toHaveBeenCalledTimes(1)
+	})
+
+	it('waits while a dialog or a menu is open', () => {
+		const focus = vi.fn()
+		expect(focusOwedBox({ focus }, cursorIn({ writes: true }, true))).toBe(false)
+		expect(focus).not.toHaveBeenCalled()
 	})
 })

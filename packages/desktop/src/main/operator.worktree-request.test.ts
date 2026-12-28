@@ -414,16 +414,6 @@ it('says a moved conversation works in its own copy, and keeps the engine up for
 	expect(inside.awakeReason(inside.projects.get(projectId))).toBe('watch')
 })
 
-it('asks the engine to end a conversation’s servers for the watch, and goes on where it cannot', async () => {
-	const { owner, id } = await setup('ok')
-	const request = vi.spyOn(RuntimeClient.prototype, 'request')
-
-	// The fixture's engine has no such method: the archive that follows gives its own answer.
-	await expect(owner.endServers(id)).resolves.toBeUndefined()
-
-	expect(request).toHaveBeenCalledWith('namzu/jobs/stop-servers', { sessionId: id }, 8_000)
-})
-
 it('does not take a message of the pull request watch for one of the person’s', async () => {
 	const { owner, id, inside, until } = await setup('ok')
 	const personWrote = (owner as unknown as { personWrote: Set<string> }).personWrote

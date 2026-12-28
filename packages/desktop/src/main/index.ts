@@ -5008,9 +5008,12 @@ function register(): void {
 		operator.updatePal(id, revision, changes),
 	)
 	handle('deletePal', (id: string, revision: number) => operator.deletePal(id, revision))
-	const removeConversation = async (id: string, options?: unknown) => {
+	const removeConversation = async (
+		id: string,
+		options?: Parameters<typeof operator.removeConversation>[1],
+	) => {
 		releaseAwake((sessionId) => sessionId === id)
-		const result = await operator.removeConversation(id, stopFirst(options))
+		const result = await operator.removeConversation(id, options)
 		// What the window kept about it (panel tabs, presentation) goes with it.
 		if (typeof id === 'string') {
 			for (const pane of browserPanes.values()) pane.forgetConversation(id)
@@ -5019,7 +5022,9 @@ function register(): void {
 		}
 		return result
 	}
-	handle('removeConversation', removeConversation)
+	handle('removeConversation', (id: string, options: unknown) =>
+		removeConversation(id, stopFirst(options)),
+	)
 	prWatch = new PrWatch({
 		file: join(app.getPath('userData'), 'pr-watch.json'),
 		read: (projectId, number) => operator.projectPrReview(projectId, number),
@@ -5029,8 +5034,7 @@ function register(): void {
 		focused: () =>
 			windows.entries().some(([, window]) => !window.isDestroyed() && window.isFocused()),
 		send: (id, message, pasted) => operator.sendWatched(id, message, pasted),
-		endServers: (id) => operator.endServers(id),
-		archive: (id) => removeConversation(id),
+		archive: (id, stillWanted) => removeConversation(id, { stillWanted }),
 	})
 	// Project row: archive every chat of a project, and keep a project at the top of the list.
 	handle('archiveProjectChats', (projectId: string, options: unknown) =>

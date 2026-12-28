@@ -38,6 +38,28 @@ export function focusArrivedBox(
 	return true
 }
 
+/** Whether the cursor is in another field than the box. One of a dialog that is closing is not. */
+function writingElsewhere(
+	field: Pick<HTMLTextAreaElement, 'focus'> | null,
+	doc: Pick<Document, 'activeElement'>,
+): boolean {
+	const held = doc.activeElement
+	return held !== field && Boolean(held?.matches(WRITING) && !held.closest('[data-closed]'))
+}
+
+/**
+ * The same for a cursor the box is still owed some time after arriving: by then the person may be
+ * writing in another field, as in a terminal or an address, and it stays there. False: ask again.
+ */
+export function focusOwedBox(
+	field: Pick<HTMLTextAreaElement, 'focus'> | null,
+	doc: Pick<Document, 'querySelectorAll' | 'activeElement'> = document,
+): boolean {
+	if (somethingOpenOver(doc)) return false
+	if (!writingElsewhere(field, doc)) field?.focus()
+	return true
+}
+
 /**
  * Puts the cursor in the box each time a new conversation comes to the pane, as soon as the box
  * can take it. It is never taken from a dialog, a menu, another field or an unfocused pane.
@@ -58,9 +80,7 @@ export function useArrivalFocus(
 		if (!pending.current || !field || field.disabled || !allowed()) return
 		if (document.querySelector(ABOVE)) return
 		pending.current = false
-		const held = document.activeElement
-		if (held !== field && held?.matches(WRITING)) return
-		field.focus()
+		if (!writingElsewhere(field, document)) field.focus()
 	})
 }
 

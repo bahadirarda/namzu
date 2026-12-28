@@ -242,7 +242,10 @@ export interface ComposerProps {
 	readonly loadModelArguments?: (signal: AbortSignal) => Promise<readonly string[]>
 	/** The project's files and folders, for `@` completion. */
 	readonly mentionCandidates?: readonly string[]
-	/** Called when an `@` mention opens, so the list above can be read again. */
+	/**
+	 * Called when an `@` mention opens, so the list above can be read again, and when the box comes
+	 * to hold the name of an earlier conversation (recalled or restored), which needs that list.
+	 */
 	readonly onMentionOpen?: () => void
 	/** Completes a typed path from the disk: after `@`, and with Tab. */
 	readonly listPaths?: PathLister
@@ -1330,6 +1333,10 @@ export function Composer({
 	useEffect(() => {
 		if (mentionOpen) onMentionOpen?.()
 	}, [mentionOpen, onMentionOpen])
+	const namesConversation = value.includes(' (conversation')
+	useEffect(() => {
+		if (namesConversation) onMentionOpen?.()
+	}, [namesConversation, onMentionOpen])
 	// The path was finished, left or erased: Tab's menu does not come back by itself.
 	const pathMenuGone = pathMenuAt !== null && pathWord?.start !== pathMenuAt
 	useEffect(() => {

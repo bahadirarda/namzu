@@ -703,6 +703,7 @@ import { useDraftSettings } from './use-draft-settings.js'
 import { useEngineUpdates } from './use-engine-updates.js'
 import {
 	focusArrivedBox,
+	focusOwedBox,
 	opensHomeMenu,
 	useArrivalFocus,
 	useGreeting,
@@ -5823,7 +5824,7 @@ export function App({
 				setPalsPage(false)
 				setSideOpen(false)
 				setJobsOpen(false)
-				requestAnimationFrame(() => input.current?.focus())
+				requestAnimationFrame(() => focusArrivedBox(input.current))
 			} finally {
 				if (generation === navigation.current) setLoading(false)
 			}
@@ -6156,7 +6157,7 @@ export function App({
 		const field = input.current
 		if (composerFocusFor.current !== navigation.current || !field || field.disabled) return
 		if (!context.current.focused || context.current.frozen) return
-		if (focusArrivedBox(field)) composerFocusFor.current = -1
+		if (focusOwedBox(field)) composerFocusFor.current = -1
 	})
 	// A folder this app trusted whose automatic settings changed asks again, once per change,
 	// as soon as it is known: until the person answers it behaves as untrusted.
@@ -6467,7 +6468,7 @@ export function App({
 			setPalsPage(false)
 			setSideOpen(false)
 			setJobsOpen(false)
-			requestAnimationFrame(() => input.current?.focus())
+			requestAnimationFrame(() => focusArrivedBox(input.current))
 		} finally {
 			if (generation === navigation.current) setLoading(false)
 		}

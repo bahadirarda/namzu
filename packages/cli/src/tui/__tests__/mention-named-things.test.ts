@@ -5,7 +5,12 @@ import type { SessionId } from '@namzu/sdk'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { removeTempDir } from '../../__fixtures__/temp-dir.js'
-import { labelledConversations, loadNamedThings, mentionSourcesFrom } from '../mention-sources.js'
+import {
+	labelledConversations,
+	loadMentionSources,
+	loadNamedThings,
+	mentionSourcesFrom,
+} from '../mention-sources.js'
 import {
 	type KnownMentions,
 	expandFileMentions,
@@ -166,5 +171,27 @@ describe('what the model is told of a message that names them', () => {
 		const text = [...many.keys()].map((label) => `@"${label}"`).join(' ')
 		const notes = namedMentionNotes(text, undefined, { conversations: many }) ?? ''
 		expect(notes.match(/- conversation_id /g)).toHaveLength(16)
+	})
+})
+
+describe('the earlier conversations of a project whose logs are still unread', () => {
+	async function listed(syncPending: boolean, asked: boolean) {
+		const listSessions = vi.fn(async () => [])
+		const sessions = { root, slug: 's', projectId: 'p', index: { syncPending, listSessions } }
+		await loadMentionSources({
+			cwd: root,
+			asked,
+			history: () => [sessions as never, undefined],
+		})
+		return listSessions.mock.calls.length
+	}
+
+	it('are not listed at a start, which would read every log', async () => {
+		expect(await listed(true, false)).toBe(0)
+	})
+
+	it('are listed once something is named, or where the logs are read already', async () => {
+		expect(await listed(true, true)).toBe(1)
+		expect(await listed(false, false)).toBe(1)
 	})
 })

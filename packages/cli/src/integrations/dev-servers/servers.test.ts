@@ -487,7 +487,7 @@ ${SERVER}`,
 		const port = await freePort()
 		const root = await project([{ name: 'web', program: 'server.js', port }])
 		const here = conversation(root)
-		const running = () => DevServers.runningFor(root, here.servers)
+		const running = () => DevServers.runningFor(root, ['web'], here.servers)
 		await here.servers.start('web', here.run)
 		expect(running()).toEqual({ mine: true, others: false, stopped: false })
 
@@ -524,6 +524,42 @@ ${SERVER}`,
 		expect(running()).toEqual({ mine: false, others: false, stopped: false })
 	})
 
+	it('forgets the person’s stop once the launch file has no server of that name', async () => {
+		const port = await freePort()
+		const root = await project([{ name: 'web', program: 'server.js', port }])
+		const here = conversation(root)
+		await here.servers.start('web', here.run)
+		here.servers.stoppedByPerson(here.job().id)
+		await here.jobs.kill(here.job().id)
+		const reminder = async () =>
+			(
+				await webCheckReminders({
+					messages: [
+						{ role: 'user', content: 'one more colour' },
+						{
+							role: 'assistant',
+							content: '',
+							toolCalls: [
+								{
+									id: 'c',
+									type: 'function',
+									function: { name: 'edit', arguments: '{"path":"a.css"}' },
+								},
+							],
+						},
+						{ role: 'tool', toolCallId: 'c', content: 'ok' },
+					] as never,
+					standingOnly: false,
+					root,
+					running: (named) => DevServers.runningFor(root, named, here.servers),
+				})
+			).at(-1)
+
+		expect(await reminder()).toContain('the person stopped the development server')
+		await write(root, [{ name: 'app', program: 'server.js', port }])
+		expect(await reminder()).toContain('start one with dev_server')
+	})
+
 	it('holds the person’s stop when the conversation’s servers are built again', async () => {
 		const port = await freePort()
 		const root = await project([{ name: 'web', program: 'server.js', port }])
@@ -534,10 +570,10 @@ ${SERVER}`,
 		before.servers.dispose()
 
 		// Not loaded yet: the conversation's id is what says it.
-		expect(DevServers.runningFor(root, undefined, before.id).stopped).toBe(true)
-		expect(DevServers.runningFor(root, undefined, 'somebody-else').stopped).toBe(false)
+		expect(DevServers.runningFor(root, ['web'], undefined, before.id).stopped).toBe(true)
+		expect(DevServers.runningFor(root, ['web'], undefined, 'somebody-else').stopped).toBe(false)
 		const after = conversation(root, { id: before.id })
-		expect(DevServers.runningFor(root, after.servers).stopped).toBe(true)
+		expect(DevServers.runningFor(root, ['web'], after.servers).stopped).toBe(true)
 		expect((await after.servers.list()).text).toBe(
 			'web: ended: the person stopped it. Do not start it again unless they ask.',
 		)
@@ -546,7 +582,7 @@ ${SERVER}`,
 		await after.servers.start('web', after.run)
 		await after.servers.stop('web')
 		after.servers.dispose()
-		expect(DevServers.runningFor(root, undefined, before.id).stopped).toBe(false)
+		expect(DevServers.runningFor(root, ['web'], undefined, before.id).stopped).toBe(false)
 		expect((await conversation(root, { id: before.id }).servers.list()).text).toBe(
 			`web: not running (port ${port})`,
 		)

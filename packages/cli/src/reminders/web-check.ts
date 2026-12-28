@@ -68,8 +68,8 @@ export interface WebCheckInput {
 	readonly standingOnly: boolean
 	/** The conversation's project folder. */
 	readonly root: string
-	/** Which development servers run for that folder. */
-	readonly running: () => Running
+	/** Which development servers run for that folder, told the names its launch file has. */
+	readonly running: (named: readonly string[]) => Running
 }
 
 /** `stopped`: none of this conversation's runs because the person stopped it. */
@@ -80,11 +80,14 @@ export interface Running {
 }
 
 /** `on` and `off` for a project whose file names a server; undefined for any other. */
-async function stateOf(root: string): Promise<'on' | 'off' | undefined> {
+async function stateOf(
+	root: string,
+): Promise<{ readonly is: 'on' | 'off'; readonly named: readonly string[] } | undefined> {
 	try {
 		const file = await readLaunchFile(root)
 		if (!file || file.entries.length === 0) return undefined
-		return (await autoVerifyOf(root)) ? 'on' : 'off'
+		const named = file.entries.map((entry) => entry.name)
+		return { is: (await autoVerifyOf(root)) ? 'on' : 'off', named }
 	} catch {
 		return undefined
 	}
@@ -112,12 +115,17 @@ export async function webCheckReminders(input: WebCheckInput): Promise<string[]>
 		changed:
 			'How your changes are checked changed. This replaces what you were told before; it needs no announcement.',
 		sections: [
-			{ key: 'rules', text: state === 'on' ? RULES : state === 'off' ? OFF : null, gone: GONE },
+			{
+				key: 'rules',
+				text: state?.is === 'on' ? RULES : state?.is === 'off' ? OFF : null,
+				gone: GONE,
+			},
 		],
 	})
-	if (input.standingOnly || state !== 'on') return out
+	if (input.standingOnly || state?.is !== 'on') return out
 	const reply = thisReply(input.messages)
 	if (reply.some((message) => reminderKindOf(message) === 'web-check')) return out
-	if (changedAWebFile(reply)) out.push(frameReminder('web-check', wording(input.running())))
+	if (changedAWebFile(reply))
+		out.push(frameReminder('web-check', wording(input.running(state.named))))
 	return out
 }

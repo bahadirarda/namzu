@@ -3196,6 +3196,8 @@ function AppBody({
 	const mentionSourcesRef = useRef<MentionSources>(NO_MENTION_SOURCES)
 	mentionSourcesRef.current = mentionSources
 	const readMentions = useRef(() => {})
+	/** `@` has been used, or the box holds a name it wrote: earlier conversations are listed from here on. */
+	const namingAskedRef = useRef(false)
 	useEffect(() => {
 		if (!session || palDefinitionRef.current) {
 			setMentionSources(NO_MENTION_SOURCES)
@@ -3210,6 +3212,7 @@ function AppBody({
 						...ctx,
 						session,
 						history: () => [sessionsRef.current, scopeRef.current?.sessionId],
+						asked: namingAskedRef.current,
 						signal: controller.signal,
 					}),
 				)
@@ -4885,6 +4888,14 @@ function AppBody({
 				setMentionCandidates(files)
 		})
 	}, [appLifetime])
+	const openMention = useCallback(() => {
+		// The first time, the list read at the start is not current: it holds no conversations.
+		if (!namingAskedRef.current) {
+			namingAskedRef.current = true
+			mentionLoadRef.current = null
+		}
+		loadMentionFiles()
+	}, [loadMentionFiles])
 	const listPaths = useCallback((typed: string) => listPathEntries(ctx.cwd, typed), [ctx.cwd])
 	const cancelPendingLogin = useCallback(() => {
 		loginAbortCleanupRef.current?.()
@@ -28240,7 +28251,7 @@ function AppBody({
 											description: command.unavailable?.(slashCtx) ?? command.description,
 										}))}
 										mentionCandidates={mentionCandidates}
-										onMentionOpen={loadMentionFiles}
+										onMentionOpen={openMention}
 										{...(palDefinitionRef.current ? {} : { listPaths })}
 										mentionExtras={mentionSources.extras}
 										history={composerHistory}

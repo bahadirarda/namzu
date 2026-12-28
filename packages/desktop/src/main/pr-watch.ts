@@ -50,9 +50,11 @@ export interface PrWatchHost {
 		message: string,
 		pasted: { start: number; end: number }[],
 	) => Promise<unknown>
-	/** Ends the development servers the conversation started, which would refuse the archive. */
-	endServers: (sessionId: string) => Promise<unknown>
-	archive: (sessionId: string) => Promise<unknown>
+	/**
+	 * Ends the development servers the conversation started, which would refuse the archive, and
+	 * archives it. Nothing is archived once `stillWanted` answers no.
+	 */
+	archive: (sessionId: string, stillWanted: () => boolean) => Promise<unknown>
 	now?: () => number
 }
 
@@ -298,10 +300,9 @@ export class PrWatch {
 			// Nothing is left to fix.
 			if (!watch.autoArchive) return this.forget(sessionId)
 			// Not from under a reply, and not from under the person's eyes.
-			if ((await this.host.busy(sessionId)) || this.host.shown(sessionId)) return
-			if (this.watches.get(sessionId) !== watch) return
-			await this.host.endServers(sessionId)
-			await this.host.archive(sessionId)
+			const stillWanted = () => this.watches.get(sessionId) === watch && !this.host.shown(sessionId)
+			if ((await this.host.busy(sessionId)) || !stillWanted()) return
+			await this.host.archive(sessionId, stillWanted)
 			this.forget(sessionId)
 			return
 		}

@@ -10341,8 +10341,8 @@ export async function createAgentSession(
 										messages,
 										standingOnly,
 										root: cwd,
-										running: () =>
-											checking.servers.DevServers.runningFor(cwd, devServers, jobOwner),
+										running: (named) =>
+											checking.servers.DevServers.runningFor(cwd, named, devServers, jobOwner),
 									}),
 							}
 						: {}),

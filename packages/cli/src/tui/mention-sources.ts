@@ -269,6 +269,11 @@ export async function loadMentionSources(input: {
 	readonly plugins?: PluginConfig
 	/** The project's saved conversations and the one on screen. */
 	readonly history?: () => readonly [ConversationContext | null, SessionId | undefined]
+	/**
+	 * The person is naming something, so conversations are listed though no session log has been
+	 * read yet. Without it they wait: listing them reads every log, which a start does not do.
+	 */
+	readonly asked?: boolean
 	readonly signal?: AbortSignal
 }): Promise<MentionSources> {
 	const { session } = input
@@ -294,7 +299,13 @@ export async function loadMentionSources(input: {
 			...(session?.pluginSkillDirs ? { pluginSkillDirs: session.pluginSkillDirs } : {}),
 			...(session?.mcpSkillMenu ? { serverSkills: session.mcpSkillMenu.list() } : {}),
 			...(sessions && input.memory?.searchPastConversations !== false
-				? { conversations: () => listNameableConversations(sessions, current) }
+				? {
+						// A list that cannot be read costs these rows only, so it is asked for in here.
+						conversations: async () =>
+							input.asked || !sessions.index.syncPending
+								? listNameableConversations(sessions, current)
+								: [],
+					}
 				: {}),
 		}).catch(() => NOTHING_NAMED),
 	])

@@ -333,11 +333,13 @@ export class DevServers {
 
 	/**
 	 * Which servers run for the project folder `root`: one of the conversation `mine` is, and one of
-	 * another. `stopped`: none of its own runs, and the person stopped one that has not run since.
-	 * `conversation` names it where its servers are not loaded yet.
+	 * another. `stopped`: none of its own runs, and the person stopped one that has not run since
+	 * and that the launch file still `named`. `conversation` names it where its servers are not
+	 * loaded yet.
 	 */
 	static runningFor(
 		root: string,
+		named: readonly string[],
 		mine: DevServers | undefined,
 		conversation = mine?.host.conversationId,
 	): { readonly mine: boolean; readonly others: boolean; readonly stopped: boolean } {
@@ -350,10 +352,8 @@ export class DevServers {
 			else if (server.stoppedBy !== 'person') found.mine = true
 		}
 		const held =
-			conversation === undefined
-				? undefined
-				: personStopped.get(stoppedKey(conversation, root))?.size
-		return { ...found, stopped: !found.mine && Boolean(held) }
+			conversation === undefined ? undefined : personStopped.get(stoppedKey(conversation, root))
+		return { ...found, stopped: !found.mine && named.some((name) => held?.has(name)) }
 	}
 
 	/** The person stopped a background job: a server among them is theirs to ask for again. */
