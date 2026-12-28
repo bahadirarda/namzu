@@ -382,6 +382,8 @@ export interface PluginSessionServer {
 export interface PluginRemoteHost {
 	/** One pair of live entries per remote server; they carry tools only while connected. */
 	readonly toolsets: readonly Toolset[]
+	/** A running server's tools as it listed them, which the person's tool choices are held to. */
+	listedTools: NonNullable<McpConnection['listedTools']>
 	/** The servers of the plugins on in this conversation, running or not. */
 	definitions(): readonly PluginSessionServer[]
 	/**
@@ -520,7 +522,11 @@ export function createPluginRemoteHost(options: {
 				else if (!pluginServerApproved(options.home, slot.server)) waiting.push(name)
 				continue
 			}
-			for (const item of state.connected) connected.push({ ...item, name })
+			// A plugin's server has no skills switch, so none is said to be off.
+			for (const item of state.connected) {
+				const { skills: _skills, ...rest } = item
+				connected.push({ ...rest, name })
+			}
 			for (const item of state.failed) failed.push({ name, reason: item.reason })
 			if (state.pending.length > 0) pending.push(name)
 		}
@@ -529,6 +535,8 @@ export function createPluginRemoteHost(options: {
 	return {
 		toolsets,
 		current,
+		listedTools: (name) =>
+			slots.find(({ server }) => server.runtimeName === name)?.connection?.listedTools?.(name),
 		async restart(name) {
 			const slot = slots.find(({ server }) => server.runtimeName === name)
 			if (!slot || !wanted(slot)) return

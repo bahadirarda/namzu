@@ -87,8 +87,11 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 		'namzu/mcp/remove-user-server',
 	],
 	mcpSwitch: ['namzu/mcp/set-enabled'],
+	/** A connector's page lists its tools and takes a choice for each, and its skills switch. */
+	connectorTools: ['namzu/mcp/tools', 'namzu/mcp/tool-choice', 'namzu/mcp/skills'],
 	skillsList: ['namzu/skills/list'],
 	commandList: ['namzu/commands/list'],
+	mentionList: ['namzu/mentions/list'],
 	conversationCompaction: ['namzu/conversations/compact'],
 	skillsCatalog: ['namzu/skills/catalog', 'namzu/skills/files', 'namzu/skills/read_file'],
 	/** Read, edit and copy a custom skill. */
@@ -175,8 +178,11 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 	projectBlame: ['namzu/project/blame'],
 	projectStage: ['namzu/project/index-changes', 'namzu/project/index-diff', 'namzu/project/change'],
 	projectPrReview: ['namzu/project/pr-review'],
+	projectPrAction: ['namzu/project/pr-action'],
 	projectBranches: ['namzu/project/branches', 'namzu/project/switch-branch'],
 	projectReview: ['namzu/project/review'],
+	/** Whether changes are checked in the browser, as the project's server file says. */
+	projectAutoVerify: ['namzu/project/auto-verify'],
 	retryLastTurn: ['namzu/sessions/retry-last-turn'],
 	turnRetry: ['namzu/sessions/retry-status', 'namzu/sessions/retry'],
 	abandonPaused: ['namzu/sessions/abandon-paused'],

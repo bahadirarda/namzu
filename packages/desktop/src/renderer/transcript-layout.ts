@@ -2,6 +2,7 @@ import type { ThreadState, TimelineEntry } from '../shared/projection.js'
 import type { ChatMessage } from '../shared/protocol.js'
 import { isDecisionTool } from './decision-model.js'
 import { isTaskEntry, isToolLoadEntry } from './plan-row.js'
+import { findingsOfTool } from './review-findings-model.js'
 import { scheduleCreatedOfTool } from './schedule-review-card-model.js'
 import { savedSkillOfTool } from './skill-save-card-model.js'
 import { type ThreadStep, threadPhrase } from './thread-tool-words.js'
@@ -457,6 +458,7 @@ function isCardTool(tool: ThreadState['tools'][string]): boolean {
 	return Boolean(
 		isDecisionTool(tool) ||
 			savedSkillOfTool(tool) ||
+			findingsOfTool(tool) ||
 			scheduleCreatedOfTool(tool) ||
 			isWorkflowTool(tool),
 	)

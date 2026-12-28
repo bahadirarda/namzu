@@ -474,7 +474,7 @@ chain(
 			}
 		}, `${fixture.base}/`);
 		const browser = w.page.locator("[data-browser-pane]");
-		const address = browser.getByRole("textbox", { name: "Address" });
+		const address = browser.getByRole("combobox", { name: "Address" });
 		await expect(address).toHaveValue(`${fixture.base}/welcome`);
 		await expect(w.page.locator(".pane-tabs")).toContainText("Welcome back");
 		await bar.getByRole("button", { name: "Hand back" }).click();

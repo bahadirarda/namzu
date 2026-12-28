@@ -22,6 +22,7 @@
 	min-width: 0;
 }
 .browser-bar {
+	position: relative;
 	display: flex;
 	flex: none;
 	/* In a narrow pane the last controls take a second line instead of being cut off. */
@@ -30,6 +31,11 @@
 	gap: 4px;
 	padding: 6px 8px;
 	border-bottom: 1px solid var(--border);
+}
+.browser-address-field {
+	display: flex;
+	flex: 1;
+	min-width: 0;
 }
 .browser-address {
 	flex: 1;
@@ -42,6 +48,94 @@
 	color: var(--foreground);
 	font-size: var(--text-small);
 	line-height: var(--leading-small);
+}
+/* As wide as the whole bar: in a narrow pane the field alone leaves no room for an address. */
+.browser-suggestions {
+	position: absolute;
+	inset-inline: 8px;
+	top: calc(100% - 2px);
+	z-index: var(--z-popover);
+	max-height: min(20rem, 60vh);
+	overflow-y: auto;
+	padding: var(--menu-padding);
+	border: 1px solid var(--border);
+	border-radius: var(--menu-radius);
+	background: var(--popover);
+	color: var(--popover-foreground);
+	box-shadow: var(--shadow-popover);
+}
+.browser-suggestion {
+	display: flex;
+	align-items: center;
+	border-radius: var(--menu-row-radius);
+}
+.browser-suggestion:hover,
+.browser-suggestion[aria-selected="true"] {
+	background: var(--menu-highlight);
+}
+.browser-suggestion-open {
+	display: flex;
+	flex: 1;
+	align-items: center;
+	gap: var(--menu-icon-gap);
+	min-width: 0;
+	min-height: var(--menu-row-height);
+	padding: var(--menu-row-padding-block) var(--menu-text-inset);
+	border: 0;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	font-size: var(--text-interface);
+	text-align: start;
+	cursor: default;
+}
+.browser-suggestion-open > svg {
+	flex: none;
+	width: var(--menu-icon-size);
+	height: var(--menu-icon-size);
+}
+.browser-suggestion-title,
+.browser-suggestion-address {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.browser-suggestion-title {
+	flex: 0 1 auto;
+	min-width: 0;
+}
+.browser-suggestion-address {
+	flex: 1 1 0;
+	min-width: 0;
+	color: var(--muted-foreground);
+	font-size: var(--text-small);
+}
+.browser-suggestion-remove {
+	display: grid;
+	flex: none;
+	place-items: center;
+	width: 24px;
+	height: 24px;
+	margin-inline-end: 4px;
+	padding: 0;
+	border: 0;
+	border-radius: var(--radius-control);
+	background: transparent;
+	color: var(--muted-foreground);
+	cursor: default;
+}
+.browser-suggestion-remove:hover {
+	color: var(--foreground);
+}
+.browser-suggestion-remove > svg {
+	width: 14px;
+	height: 14px;
+}
+@media (forced-colors: active) {
+	.browser-suggestion[aria-selected="true"] {
+		outline: 2px solid Highlight;
+		outline-offset: -2px;
+	}
 }
 .browser-page {
 	container-type: size;
@@ -165,6 +259,15 @@
 	border-bottom: 1px solid var(--border);
 	color: var(--muted-foreground);
 	font-size: var(--text-small);
+}
+.browser-web-notice {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px 8px;
+}
+.browser-web-notice > span {
+	flex: 1 1 16rem;
 }
 .browser-empty {
 	display: flex;

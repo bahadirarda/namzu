@@ -21,7 +21,9 @@ const PointerMovedContext = createContext<{
 } | null>(null)
 
 /** The provider's delay (index.tsx), for the triggers it cannot time itself. */
-const DISABLED_DELAY_MS = 250
+const DISABLED_DELAY_MS = 300
+/** The provider's linger, for the same triggers. */
+const DISABLED_CLOSE_MS = 200
 
 /**
  * A tooltip opens when the person points at it (the pointer moved over the trigger) or when the
@@ -36,17 +38,36 @@ function Tooltip(props: TooltipPrimitive.Root.Props) {
 	const { onOpenChange, open: controlled, defaultOpen } = props
 	const [inner, setInner] = useState(defaultOpen ?? false)
 	const open = controlled ?? inner
-	const waiting = useRef<{ timer: number } | null>(null)
+	const waiting = useRef<{ timer: number; shown: boolean; leaving: boolean } | null>(null)
 	const disabledHover = useMemo(
 		() => ({
 			open: () => {
-				waiting.current ??= { timer: window.setTimeout(() => setInner(true), DISABLED_DELAY_MS) }
+				const held = waiting.current
+				if (held && !held.leaving) return
+				// Back over it before the tip went: it stays.
+				if (held) {
+					window.clearTimeout(held.timer)
+					held.leaving = false
+					return
+				}
+				const next = { timer: 0, shown: false, leaving: false }
+				next.timer = window.setTimeout(() => {
+					next.shown = true
+					setInner(true)
+				}, DISABLED_DELAY_MS)
+				waiting.current = next
 			},
 			close: () => {
-				if (!waiting.current) return
-				window.clearTimeout(waiting.current.timer)
-				waiting.current = null
-				setInner(false)
+				const held = waiting.current
+				if (!held || held.leaving) return
+				window.clearTimeout(held.timer)
+				const drop = () => {
+					waiting.current = null
+					setInner(false)
+				}
+				if (!held.shown) return drop()
+				held.leaving = true
+				held.timer = window.setTimeout(drop, DISABLED_CLOSE_MS)
 			},
 		}),
 		[],
@@ -161,8 +182,8 @@ function TooltipPopup({
 						'relative flex h-(--popup-height,auto) w-(--popup-width,auto) origin-(--transform-origin) text-balance rounded-(--radius-chip) bg-(--tooltip-background) text-(--tooltip-foreground) text-sm shadow-[var(--shadow-popover)] transition-[width,height,scale,opacity] [--foreground:var(--tooltip-foreground)] [--muted-foreground:var(--tooltip-muted-foreground)] data-ending-style:scale-98 data-starting-style:scale-98 data-ending-style:opacity-0 data-starting-style:opacity-0 data-instant:duration-0',
 						// One wrap width for prose; code dumps get more room and break anywhere.
 						variant === 'code'
-							? 'max-w-120 wrap-anywhere text-left font-mono'
-							: 'max-w-80 wrap-anywhere whitespace-normal',
+							? 'max-w-60 wrap-anywhere text-left font-mono'
+							: 'max-w-60 wrap-anywhere whitespace-normal',
 						className,
 					)}
 					data-slot="tooltip-popup"

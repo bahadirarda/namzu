@@ -17,8 +17,8 @@ const REVIEW_WORDS: Record<ProjectPrView['review'], string> = {
 
 /**
  * The project's branch under the box, which opens the branch menu, and its pull request, which opens
- * what GitHub says about it. Fix only writes a request into the box: nothing is sent, changed or
- * merged from here.
+ * what GitHub says about it. Fix only writes a request into the box: the pull request itself changes
+ * only by the actions in that panel, each on the person's own press.
  */
 export function ComposerPullRequest({
 	found,

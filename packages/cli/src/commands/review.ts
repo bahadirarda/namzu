@@ -4,7 +4,9 @@
  * `namzu exec`'s, so its options, its output and its exit codes are exec's.
  */
 
+import { sep } from 'node:path'
 import { EXIT_FAIL, EXIT_OK, EXIT_UNTRUSTED, EXIT_USAGE } from '../exit-codes.js'
+import { isTrusted } from '../integrations/trust/store.js'
 import { decideHeadlessTrust } from '../permissions/headless-trust.js'
 import { NOTHING_TO_REVIEW, type ReviewTarget, reviewRequest } from '../tui/review-request.js'
 import { reviewCommitSha } from '../tui/workspace-review.js'
@@ -153,7 +155,12 @@ export const reviewCommand: CommandDef = {
 				target = { kind: 'commit', sha }
 			} else target = { kind: 'uncommitted' }
 
-			const request = await reviewRequest(trust.cwd, target)
+			const request = await reviewRequest(trust.cwd, target, {
+				// `--trust` is for this folder and what is in it, for this run.
+				trusted: (dir) =>
+					isTrusted(dir) ||
+					(flags.trust && (dir === trust.cwd || dir.startsWith(`${trust.cwd}${sep}`))),
+			})
 			if ('reason' in request) {
 				if (request.reason !== NOTHING_TO_REVIEW)
 					return stop(request.reason, parsed.base !== null ? EXIT_USAGE : EXIT_FAIL)

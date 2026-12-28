@@ -20,6 +20,7 @@ import {
 	type BrowserChord,
 	type BrowserDevice,
 	type BrowserDownload,
+	type BrowserHistoryItem,
 	type BrowserPageError,
 	type BrowserPaneRequest,
 	type BrowserPaneState,
@@ -50,11 +51,16 @@ import {
 	type SiteRules,
 	addressText,
 	fileAllowed,
+	historyAddress,
 	isThisComputer,
 	resolveAddress,
 	restorableAddress,
 	siteAllowed,
 } from './browser-address.js'
+import type { BrowsingHistory } from './browser-history.js'
+import { LocalPages, fileKey, reachesWeb, worthSaying } from './browser-offline.js'
+import { CHOSEN_TAB_KEPT_MS, pagesToSleep } from './browser-tab-budget.js'
+import { type TabHistory, historyItems, readHistory, savedHistory } from './browser-tab-history.js'
 import { type PageMenuItem, buildPageMenu, localPage } from './context-menu.js'
 import { PagePick } from './page-pick.js'
 import { type ImageMaker, PANE_WORLD, pagePicture } from './page-read.js'
@@ -78,6 +84,11 @@ import type { StateStore } from './state-store/store.js'
  * fetched by a page as a script, style or image, is allowed only inside the conversation's work
  * folder (see `browser-address.ts`).
  *
+ * A local file that has no web access (see `browser-offline.ts`) is shown, in a tab of the person's,
+ * from a view in a space of its own: every request to a server is refused there, and every
+ * connection goes through a proxy that is not there, which also stops what no request rule sees. A
+ * view's space cannot be changed, so a tab that goes into or out of it takes a new view.
+ *
  * Tabs the agent opens obey every rule above. They differ in four ways: each has an owner, the agent's
  * tabs count against a cap of their own (`MAX_AGENT_BROWSER_TABS`) and never use up the person's;
  * they live in a partition of their own, so the person's sign-ins are out of the agent's reach;
@@ -93,6 +104,10 @@ const MAX_TABS = MAX_BROWSER_TABS
 const MAX_CLOSED_TABS = 10
 /** How many files' lines the pane keeps; the oldest finished one goes first. */
 const MAX_DOWNLOADS = 5
+/** How many sites' pictures are remembered for the lists that name them. */
+const MAX_REMEMBERED_ICONS = 100
+/** The most bytes a conversation's saved tabs may take with their Back and Forward lists. */
+const MAX_SAVED_BYTES = 120 * 1024
 /** The largest page picture that is kept, in bytes. */
 const MAX_ICON_BYTES = 128 * 1024
 const CANNOT_SAVE_PICTURE = 'Couldn’t save the screenshot. Try again.'
@@ -108,7 +123,42 @@ interface Tab {
 	view: View
 	title: string
 	loading: boolean
-	restored?: { url: string; dormant: boolean }
+	/** `whole`: put to sleep in this run, so its addresses and page states are as they were. */
+	restored?: {
+		url: string
+		dormant: boolean
+		history?: TabHistory
+		whole?: boolean
+		/** Its last load did not work: showing it does not try again by itself. */
+		failed?: boolean
+	}
+	/** The session its view was made in; a view made again keeps the sign-ins it had. */
+	partition?: string
+	/** The session of its view while that is one without web access. */
+	shut?: string
+	/** The view a move to another space is under way from. */
+	moving?: WebContents
+	/** A page asked to close so that the tab can move to the other space, and the move that waits. */
+	leaving?: { contents: WebContents; move: () => void }
+	/** The zoom the next page of a new view takes. */
+	zoomNext?: number
+	/** When it was last on screen, or made. */
+	seenAt?: number
+	/** Whether the navigation now under way is Namzu's, noted when it started. */
+	headingByNamzu?: boolean
+	/**
+	 * `used` when Namzu last sent the page somewhere. While the person has done nothing since, where
+	 * the page goes by itself is still Namzu's doing.
+	 */
+	namzuSent?: number
+	/** Downloads from this tab that have not finished. */
+	saving?: number
+	/** The page it shows and the one it is on the way to, for what has no web access. */
+	doc?: string
+	heading?: string
+	/** The shown page has no web access and asked for something from it. */
+	webRefused?: boolean
+	webNoticeHidden?: boolean
 	owner: BrowserTabOwner
 	control: BrowserTabControl
 	agentSiteRules?: boolean
@@ -182,6 +232,9 @@ const USES_A_TAB: ReadonlySet<BrowserPaneRequest['kind']> = new Set([
 	'stop',
 	'back',
 	'forward',
+	'jump',
+	'allow-web',
+	'hide-web-notice',
 	'reload',
 	'zoom',
 	'find',
@@ -225,11 +278,16 @@ export function siteRulesTighten(current: SiteRules, next: SiteRules): boolean {
 interface SavedTab {
 	url: string
 	title: string
+	/** The tab's Back and Forward list, when it has more than the shown page. */
+	history?: TabHistory['entries']
+	at?: number
 }
 
 interface SavedTabs {
 	tabs: SavedTab[]
 	active: number
+	/** Local files that have no web access. */
+	closed?: string[]
 }
 
 function readSavedTabs(raw: string | undefined): SavedTabs | undefined {
@@ -240,7 +298,7 @@ function readSavedTabs(raw: string | undefined): SavedTabs | undefined {
 		const tabs = record.tabs.slice(0, MAX_TABS) as SavedTab[]
 		if (!tabs.every((tab) => typeof tab?.url === 'string' && typeof tab.title === 'string'))
 			return undefined
-		return { tabs, active: record.active }
+		return { tabs, active: record.active, closed: record.closed }
 	} catch {
 		return undefined
 	}
@@ -295,6 +353,20 @@ function namzuOpens(tab: Tab): boolean {
 }
 
 const WORDS_AGENT_TABS_FULL = 'Close one of the tabs Namzu opened before it opens another.'
+
+/**
+ * Whether where a tab goes now is Namzu's doing: a tab it holds, or a call of its own on the
+ * person's tab that they have not taken over since.
+ */
+function agentDrives(tab: Tab): boolean {
+	if (agentHolds(tab)) return true
+	return tab.acting !== undefined && (tab.used ?? 0) === tab.acting.used
+}
+
+/** Whether the page is still where Namzu sent it, or going on from there by itself. */
+function sentByNamzu(tab: Tab): boolean {
+	return agentDrives(tab) || (tab.namzuSent !== undefined && tab.namzuSent === (tab.used ?? 0))
+}
 
 /** A tab Namzu holds now: its keys, its clicks and its downloads are Namzu's, not the person's. */
 function agentHolds(tab: Tab): boolean {
@@ -373,6 +445,19 @@ function pointsPerPagePixel(tab: Tab): number {
 /** A page laid out at a set size wider than its view is drawn smaller, to fit. */
 function drawnScale(tab: Tab): number {
 	return tab.device ? Math.min(1, tab.view.getBounds().width / tab.device.width) : 1
+}
+
+/** A view's page as it is left behind, with what the next view takes from it. */
+interface PageLeft {
+	contents: WebContents
+	zoom: number | undefined
+	muted: boolean
+}
+
+/** Read while the page is there: once it has closed, it says nothing. */
+function pageLeft(tab: Tab): PageLeft {
+	const contents = tab.view.webContents
+	return { contents, zoom: contents.getZoomFactor?.(), muted: contents.isAudioMuted() }
 }
 
 function tabUrl(tab: Tab): string {
@@ -529,6 +614,8 @@ interface Browser {
 	/** The addresses of the person's closed tabs, newest last. */
 	closed?: string[]
 	downloads?: Download[]
+	/** Which local files have no web access. */
+	localPages: LocalPages
 }
 
 interface Download {
@@ -599,6 +686,8 @@ export interface BrowserPaneDeps {
 	/** How long sign-ins last, read each time a tab is made so a change reaches new tabs. */
 	cookieScope: () => BrowserCookieScope
 	tabState?: Pick<StateStore, 'get' | 'set' | 'remove'>
+	/** Where the person's visits are written down; absent, nothing is. */
+	history?: Pick<BrowsingHistory, 'record' | 'retitle'>
 	/**
 	 * Asks the person whether to leave a page that says it has unsaved changes; true to leave. The
 	 * engine needs the answer before it goes on, so this one is not a promise.
@@ -643,6 +732,24 @@ export function agentPartitionOf(scope: BrowserCookieScope, sessionId: string): 
 	return `namzu-agent-${createHash('sha256').update(sessionId).digest('hex').slice(0, 24)}`
 }
 
+/** The space without web access that goes with a partition; held in memory only. */
+function shutPartitionOf(partition: string): string {
+	return `namzu-shut-${partition.replace(/^persist:/, '')}`
+}
+
+/**
+ * A proxy nothing listens on, for loopback addresses too: what a page sends around the request rules,
+ * a peer connection or a connection made ahead of a request, arrives nowhere.
+ */
+const NO_WAY_OUT = {
+	mode: 'fixed_servers',
+	proxyRules: 'http://127.0.0.1:1',
+	proxyBypassRules: '<-loopback>',
+} as const
+
+/** The spaces without web access whose proxy is not yet in place; nothing loads in one before it is. */
+const settingUp = new Map<string, Promise<void>>()
+
 /** The agent's `persist:` partition, which clearing sign-ins must clear with the person's. */
 export const AGENT_PERSISTENT_PARTITION = 'persist:namzu-agent'
 
@@ -682,10 +789,17 @@ export class BrowserPaneHost {
 	private placed: { sessionId: string; bounds: BrowserBounds } | undefined
 	private disposed = false
 	private readonly agentListeners = new Set<(event: AgentTabEvent) => void | Promise<void>>()
+	/** Sites' pictures by origin, for the lists that name pages not on screen. */
+	private readonly icons = new Map<string, string>()
 	/** Counts every placing and every freezing, so a picture that arrives late can tell it is stale. */
 	private stillToken = 0
 	/** Each request to show a tab that waits for the window to put it on screen. */
 	private readonly showing = new Set<{ tab: Tab; look: () => void }>()
+
+	/** Every window's pane: the pages they keep alive are counted together. */
+	private static readonly panes = new Set<BrowserPaneHost>()
+	private static sleeping = false
+	private static askedAgain = false
 
 	/** Picking an element of the page on screen; made when the host can. */
 	private readonly pick: PagePick | undefined
@@ -694,6 +808,7 @@ export class BrowserPaneHost {
 	private readonly pointer: PanePointer | undefined
 
 	constructor(private readonly deps: BrowserPaneDeps) {
+		BrowserPaneHost.panes.add(this)
 		const { pointing } = deps
 		this.pointer =
 			pointing &&
@@ -791,7 +906,7 @@ export class BrowserPaneHost {
 	private browser(sessionId: string): Browser {
 		let browser = this.browsers.get(sessionId)
 		if (!browser) {
-			browser = { tabs: [] }
+			browser = { tabs: [], localPages: new LocalPages() }
 			this.browsers.set(sessionId, browser)
 			this.restoreTabs(sessionId, browser)
 		}
@@ -800,12 +915,14 @@ export class BrowserPaneHost {
 
 	private restoreTabs(sessionId: string, browser: Browser): void {
 		const saved = readSavedTabs(this.deps.tabState?.get(browserTabsKey(sessionId)))
+		browser.localPages.restore(saved?.closed)
 		saved?.tabs.forEach((entry, index) => {
 			const url = restorableAddress(entry.url, this.rules(sessionId))
 			if (!url) return
-			const tab = this.personTab(sessionId)
+			const tab = this.personTab(sessionId, false, undefined, browser.localPages.offline(url))
 			tab.title = entry.title.slice(0, 512)
-			tab.restored = { url, dormant: true }
+			const history = readHistory(entry.history, entry.at, this.rules(sessionId))
+			tab.restored = { url, dormant: true, ...(history ? { history } : {}) }
 			browser.tabs.push(tab)
 			if (index === saved.active) browser.active = tab.id
 		})
@@ -825,9 +942,47 @@ export class BrowserPaneHost {
 			if (!url) continue
 			if (tab.id === browser.active) browser.personActive = tab.id
 			if (tab.id === browser.personActive) active = tabs.length
-			tabs.push({ url, title: tab.title.slice(0, 512) })
+			const history = this.historyOf(sessionId, tab)
+			tabs.push({
+				url,
+				title: tab.title.slice(0, 512),
+				...(history ? { history: history.entries, at: history.index } : {}),
+			})
 		}
-		const saved = tabs.length ? JSON.stringify({ tabs, active: Math.max(0, active) }) : ''
+		// Only the files a tab still leads to need remembering across a restart.
+		const referred = new Set(
+			tabs
+				.flatMap((tab) => [tab.url, ...(tab.history ?? []).map((entry) => entry.url)])
+				.map(fileKey),
+		)
+		const closed = browser.localPages.saved().filter((url) => referred.has(url))
+		const written = (kept: SavedTab[]) =>
+			JSON.stringify({
+				tabs: kept,
+				active: Math.max(0, active),
+				...(closed.length ? { closed } : {}),
+			})
+		let saved = tabs.length ? written(tabs) : ''
+		// The store refuses a value past its size whole: the far ends of the lists go first, then the
+		// lists, and only then anything of the tabs.
+		for (const side of [24, 12, 6, 3]) {
+			if (Buffer.byteLength(saved) <= MAX_SAVED_BYTES) break
+			for (const tab of tabs) {
+				if (!tab.history || tab.at === undefined) continue
+				const from = Math.max(0, tab.at - side)
+				tab.history = tab.history.slice(from, tab.at + side + 1)
+				tab.at -= from
+			}
+			saved = written(tabs)
+		}
+		for (let at = 0; at < tabs.length && Buffer.byteLength(saved) > MAX_SAVED_BYTES; at++) {
+			if (at === active) continue
+			delete tabs[at]?.history
+			delete tabs[at]?.at
+			saved = written(tabs)
+		}
+		if (Buffer.byteLength(saved) > MAX_SAVED_BYTES)
+			saved = written(tabs.map(({ url, title }) => ({ url, title })))
 		if (saved === browser.saved) return
 		browser.saved = saved
 		const key = browserTabsKey(sessionId)
@@ -835,18 +990,437 @@ export class BrowserPaneHost {
 		else store.remove(key)
 	}
 
-	private activateRestored(sessionId: string, tab: Tab): boolean {
+	/**
+	 * Writes a page down as visited: one the person's own tab went to. The caller knows that Namzu
+	 * did not send it there.
+	 */
+	private visited(tab: Tab, url: string): void {
+		if (!personsSpace(tab)) return
+		const address = historyAddress(url)
+		if (address) this.deps.history?.record(address, tab.title)
+	}
+
+	/** The person's pages this window keeps alive off the screen. */
+	private hiddenPages(): { seenAt: number; free: boolean; sleep: () => Promise<boolean> }[] {
+		const now = Date.now()
+		const pages: { seenAt: number; free: boolean; sleep: () => Promise<boolean> }[] = []
+		for (const [sessionId, browser] of this.browsers)
+			for (const tab of browser.tabs) {
+				if (tab.restored || this.attached?.tab === tab) continue
+				// Under a menu its picture stands where it was: it is still the page on screen.
+				if (browser.frozen?.tabId === tab.id) continue
+				const url = tab.view.webContents.getURL()
+				if (!url || url === 'about:blank') continue
+				pages.push({
+					seenAt: tab.seenAt ?? 0,
+					free: this.maySleep(sessionId, browser, tab, now),
+					sleep: () => this.sleep(sessionId, tab),
+				})
+			}
+		return pages
+	}
+
+	/**
+	 * A page is left alive while anything would be lost or interrupted by closing it: it is chosen
+	 * and was on screen lately, Namzu uses it, it plays, loads or downloads, or another page is
+	 * tied to it.
+	 */
+	private maySleep(sessionId: string, browser: Browser, tab: Tab, now: number): boolean {
+		if (tab.owner !== 'person' || tab.agentSiteRules || tab.restored) return false
+		if (browser.frozen?.tabId === tab.id) return false
+		if (browser.active === tab.id) {
+			if (this.placed?.sessionId === sessionId) return false
+			if (now - (tab.seenAt ?? 0) < CHOSEN_TAB_KEPT_MS) return false
+		}
+		if (tab.acting || tab.working || tab.shared) return false
+		// Read once and let go is not in use: in use while something is attached to it.
+		if (tab.read && tab.view.webContents.debugger?.isAttached?.()) return false
+		if (tab.loading || tab.audible || tab.saving || tab.error) return false
+		// A window and the one it opened are tied while both are there.
+		if (browser.tabs.some((other) => other.id === tab.opener || other.opener === tab.id))
+			return false
+		// One whose address could not be typed again would be closed instead of woken.
+		if (!resolveAddress(tab.view.webContents.getURL(), this.rules(sessionId)).ok) return false
+		return tab.view.webContents.isDevToolsOpened?.() !== true
+	}
+
+	/** Whether somebody typed or chose something in the page that it has not sent. */
+	private async holdsInput(tab: Tab): Promise<boolean> {
+		// A field inside a component's open shadow tree is looked for there too.
+		// A frame is marked only once it has loaded: there, a value that is no longer the one the page
+		// gave may have been typed before that.
+		const marked = `(() => {
+			const changed = (node) =>
+				window !== window.top &&
+				(node.tagName === 'TEXTAREA' ||
+					(node.tagName === 'INPUT' && /^(text|email|url|tel|number|password)$/.test(node.type))) &&
+				node.value !== '' &&
+				node.value !== node.defaultValue
+			const seek = (root) =>
+				root.querySelector('[data-namzu-edited]') !== null ||
+				[...root.querySelectorAll('*')].some(
+					(node) => changed(node) || (node.shadowRoot && seek(node.shadowRoot)),
+				)
+			return seek(document)
+		})()`
+		const contents = tab.view.webContents
+		try {
+			if (await contents.executeJavaScriptInIsolatedWorld(PANE_WORLD, [{ code: marked }]))
+				return true
+			for (const frame of contents.mainFrame?.framesInSubtree ?? [])
+				if (frame !== contents.mainFrame && (await frame.executeJavaScript(marked))) return true
+			return false
+		} catch {
+			// A page that cannot be asked keeps what it has.
+			return true
+		}
+	}
+
+	private async sleep(sessionId: string, tab: Tab): Promise<boolean> {
+		if (await this.holdsInput(tab)) return false
+		const browser = this.browsers.get(sessionId)
+		// Asked again: the person may have gone to it while the page was answering.
+		if (this.disposed || !browser?.tabs.includes(tab) || this.attached?.tab === tab) return false
+		if (!this.maySleep(sessionId, browser, tab, Date.now())) return false
+		const old = tab.view.webContents
+		const list = old.navigationHistory
+		const entries = list.getAllEntries?.()
+		const index = list.getActiveIndex?.()
+		const current = index === undefined ? undefined : entries?.[index]
+		if (!entries || index === undefined || !current) return false
+		tab.restored = { url: current.url, dormant: true, whole: true, history: { entries, index } }
+		tab.view = this.deps.createView(tab.shut ?? tab.partition ?? this.guard(sessionId, 'person'))
+		tab.doc = undefined
+		tab.heading = undefined
+		tab.find = undefined
+		tab.ready = undefined
+		if (old.isAudioMuted()) tab.view.webContents.setAudioMuted(true)
+		old.close()
+		this.watch(sessionId, tab)
+		this.emit(sessionId)
+		return true
+	}
+
+	/** Whether this file, as it reads now, has no web access. */
+	private shutFor(sessionId: string, url: string): boolean {
+		const pages = this.browser(sessionId).localPages
+		pages.recheck(url)
+		return pages.offline(url)
+	}
+
+	/** Whether `url` belongs in another space than the tab's view is in. Only the person's tabs move. */
+	private moves(sessionId: string, tab: Tab, url: string): boolean {
+		return tab.owner === 'person' && this.shutFor(sessionId, url) !== (tab.shut !== undefined)
+	}
+
+	/**
+	 * Gives a tab a view in the space `url` belongs in. The new view has no page yet, and whoever
+	 * calls this loads one. What the page left behind sends goes where the old view was: refused, when
+	 * that had no web access.
+	 */
+	private rehouse(sessionId: string, tab: Tab, url: string, left = pageLeft(tab)): void {
+		const old = left.contents
+		if (this.attached?.tab === tab) this.detach()
+		// Whoever read the page is told it is gone, as when the tab closes.
+		if (tab.read) {
+			tab.read = false
+			void this.tell({ kind: 'closed', sessionId, tabId: tab.id })
+		}
+		tab.shut = this.shutFor(sessionId, url)
+			? this.guard(sessionId, tab.agentSiteRules ? 'agent' : 'person', true)
+			: undefined
+		tab.view = this.deps.createView(tab.shut ?? tab.partition ?? this.guard(sessionId, 'person'))
+		tab.zoomNext = left.zoom
+		tab.doc = undefined
+		tab.heading = undefined
+		tab.find = undefined
+		tab.ready = undefined
+		tab.error = undefined
+		tab.audible = undefined
+		tab.loading = false
+		if (left.muted) tab.view.webContents.setAudioMuted(true)
+		if (!old.isDestroyed()) old.close()
+		this.watch(sessionId, tab)
+		this.fenceWeb(sessionId, tab)
+		this.refreshPlacement(sessionId)
+		this.emit(sessionId)
+	}
+
+	/**
+	 * A move to the other space that replaces a page on show. That page is asked first, as before any
+	 * other move away from it, so the move is made only once it has really closed; a page that stays
+	 * keeps its tab as it was.
+	 */
+	private leave(sessionId: string, tab: Tab, move: (left: PageLeft) => void): void {
+		const view = tab.view
+		const left = pageLeft(tab)
+		const old = left.contents
+		// Nothing loaded, nothing to ask about.
+		if (!old.getURL()) {
+			move(left)
+			return
+		}
+		const waiting = tab.leaving?.contents === old
+		tab.leaving = { contents: old, move: () => move(left) }
+		if (!waiting)
+			old.once('destroyed', () => {
+				const leaving = tab.leaving
+				if (leaving?.contents !== old) return
+				tab.leaving = undefined
+				if (this.disposed || tab.view !== view) return
+				if (this.browsers.get(sessionId)?.tabs.includes(tab)) leaving.move()
+			})
+		old.close({ waitForBeforeUnload: true })
+	}
+
+	/** Loads in a tab's view, once a space without web access has its proxy. */
+	private load(tab: Tab, run: (contents: WebContents) => Promise<unknown>): Promise<unknown> {
+		const contents = tab.view.webContents
+		const waiting = tab.shut ? settingUp.get(tab.shut) : undefined
+		if (!waiting) return run(contents)
+		return waiting.then(() =>
+			tab.view.webContents === contents && !contents.isDestroyed() ? run(contents) : undefined,
+		)
+	}
+
+	/** The page a tab is at with its Back and Forward list, to be shown again in another view. */
+	private standing(tab: Tab): Tab['restored'] {
+		if (tab.restored?.dormant) return tab.restored
+		const history = tab.view.webContents.navigationHistory
+		const entries = history.getAllEntries?.()
+		const index = history.getActiveIndex?.()
+		const url = tabUrl(tab)
+		if (!url) return undefined
+		return {
+			url,
+			dormant: true,
+			whole: true,
+			...(entries && index !== undefined && entries[index] ? { history: { entries, index } } : {}),
+		}
+	}
+
+	/** Reads the page a tab is at again, in the space it now belongs in. */
+	private reshow(sessionId: string, tab: Tab): void {
+		const standing = this.standing(tab)
+		if (!standing) return
+		this.leave(sessionId, tab, (left) => {
+			tab.restored = standing
+			this.activateRestored(sessionId, tab, left)
+		})
+	}
+
+	/**
+	 * A view with web access was sent to a file that has none, and the request was refused: the tab
+	 * takes a view without it and goes there.
+	 */
+	private moveShut(sessionId: string, tab: Tab, requested: string): void {
+		const contents = tab.view.webContents
+		if (tab.moving === contents) return
+		tab.moving = contents
+		// The request drops what stands after `#`.
+		const url = tab.heading && fileKey(tab.heading) === fileKey(requested) ? tab.heading : requested
+		// Not from inside the request's own answer.
+		setImmediate(() => {
+			if (this.disposed || tab.view.webContents !== contents) return
+			if (!this.browsers.get(sessionId)?.tabs.includes(tab)) return
+			tab.moving = undefined
+			const history = contents.navigationHistory
+			const entries = history.getAllEntries?.()
+			const index = history.getActiveIndex?.()
+			const current = index === undefined ? undefined : entries?.[index]
+			const kept =
+				entries && index !== undefined && current
+					? { url: current.url, dormant: true, whole: true, history: { entries, index } }
+					: undefined
+			tab.restored = undefined
+			// The page read again, as one that changed since it was allowed does to itself.
+			if (kept && kept.url === url) {
+				tab.restored = kept
+				this.activateRestored(sessionId, tab)
+				return
+			}
+			this.rehouse(sessionId, tab, url)
+			void this.load(tab, () => this.goOn(tab, url, kept, this.rules(sessionId))).catch(
+				() => undefined,
+			)
+		})
+	}
+
+	/** Puts the pages looked at longest ago to sleep while too many are alive off the screen. */
+	async restPages(): Promise<void> {
+		// Asked while a pass is waiting for a page to answer: one more pass follows it.
+		BrowserPaneHost.askedAgain = BrowserPaneHost.sleeping
+		if (BrowserPaneHost.sleeping) return
+		BrowserPaneHost.sleeping = true
+		try {
+			do {
+				BrowserPaneHost.askedAgain = false
+				const hidden = [...BrowserPaneHost.panes].flatMap((pane) => pane.hiddenPages())
+				let { over, candidates } = pagesToSleep(hidden)
+				for (const page of candidates) {
+					if (over <= 0) break
+					if (await page.sleep()) over--
+				}
+			} while (BrowserPaneHost.askedAgain)
+		} finally {
+			BrowserPaneHost.sleeping = false
+		}
+	}
+
+	/** A tab's Back and Forward list as it is written down. */
+	private historyOf(sessionId: string, tab: Tab): TabHistory | undefined {
+		const restored = tab.restored
+		if (restored) {
+			const kept = restored.history
+			// What a sleeping tab holds in memory is cleaned before it is written.
+			return restored.whole && kept
+				? savedHistory(kept.entries, kept.index, this.rules(sessionId))
+				: kept
+		}
+		const history = tab.view.webContents.navigationHistory
+		const entries = history.getAllEntries?.()
+		if (!entries) return undefined
+		return savedHistory(entries, history.getActiveIndex(), this.rules(sessionId))
+	}
+
+	/** What a held Back or Forward button lists. */
+	private entries(tab: Tab, direction: 'back' | 'forward'): BrowserHistoryItem[] {
+		const history = tab.view.webContents.navigationHistory
+		const saved = tab.restored?.history
+		const list = saved ?? (tab.restored ? undefined : history)
+		if (!list) return []
+		const all = 'entries' in list ? list.entries : list.getAllEntries?.()
+		const at = 'entries' in list ? list.index : list.getActiveIndex?.()
+		if (!all || at === undefined) return []
+		return historyItems(all, at, direction).map(({ index, title, url }) => {
+			const favicon = this.icons.get(originOf(url))
+			return { index, title, address: addressText(url), ...(favicon ? { favicon } : {}) }
+		})
+	}
+
+	/** Goes to one entry of a tab's list; one waiting since a restart loads at that entry. */
+	private jump(sessionId: string, tab: Tab, index: number): void {
+		const restored = tab.restored
+		if (restored?.dormant && restored.history) {
+			const entry = restored.history.entries[index]
+			if (!entry) return
+			// After a wake that did not work the view has the list already: it moves within it.
+			if (
+				restored.failed &&
+				tab.view.webContents.getURL() &&
+				!this.moves(sessionId, tab, entry.url)
+			) {
+				restored.history = { ...restored.history, index }
+				restored.url = entry.url
+				restored.dormant = false
+				restored.failed = false
+				tab.view.webContents.navigationHistory.goToIndex(index)
+				return
+			}
+			restored.history = { ...restored.history, index }
+			restored.url = entry.url
+			tab.title = entry.title
+			this.activateRestored(sessionId, tab)
+			this.saveTabs(sessionId, this.browser(sessionId))
+			return
+		}
+		const history = tab.view.webContents.navigationHistory
+		const entries = history.getAllEntries?.()
+		const entry = entries?.[index]
+		if (entries && entry && this.moves(sessionId, tab, entry.url)) {
+			this.leave(sessionId, tab, (left) => {
+				tab.restored = {
+					url: entry.url,
+					dormant: true,
+					whole: true,
+					history: { entries, index },
+				}
+				tab.title = entry.title
+				this.activateRestored(sessionId, tab, left)
+			})
+			return
+		}
+		if (index < (history.length?.() ?? 0)) history.goToIndex(index)
+	}
+
+	/**
+	 * Loads an address in a tab. One whose page is not loaded has its list only here: the address
+	 * goes on top of the entries up to the shown one, so that Back still leads to them.
+	 */
+	private goOn(
+		tab: Tab,
+		url: string,
+		unloaded: Tab['restored'],
+		rules: AddressRules,
+	): Promise<void> {
+		const contents = tab.view.webContents
+		// One saved with its shown page only has a list of that one.
+		const list =
+			unloaded?.history ??
+			(unloaded && restorableAddress(unloaded.url, rules)
+				? { entries: [{ url: unloaded.url, title: '' }], index: 0 }
+				: undefined)
+		if (!list || contents.getURL() || !contents.navigationHistory.restore)
+			return contents.loadURL(url)
+		const behind = list.entries.slice(0, list.index + 1)
+		return contents.navigationHistory.restore({
+			entries: [
+				...(unloaded?.whole ? behind : behind.map(({ url, title }) => ({ url, title }))),
+				{ url, title: '' },
+			],
+			index: behind.length,
+		})
+	}
+
+	/** One step back or ahead, also in a tab not loaded since a restart. */
+	private step(sessionId: string, tab: Tab, by: 1 | -1): void {
+		const saved = tab.restored?.dormant ? tab.restored.history : undefined
+		if (saved) {
+			this.jump(sessionId, tab, saved.index + by)
+			return
+		}
+		const history = tab.view.webContents.navigationHistory
+		const index = history.getActiveIndex?.()
+		const entry = index === undefined ? undefined : history.getAllEntries?.()[index + by]
+		if (index !== undefined && entry && this.moves(sessionId, tab, entry.url))
+			this.jump(sessionId, tab, index + by)
+		else if (by < 0) history.goBack()
+		else history.goForward()
+	}
+
+	private activateRestored(sessionId: string, tab: Tab, left?: PageLeft): boolean {
 		const restored = tab.restored
 		if (!restored?.dormant) return false
-		const url = restorableAddress(restored.url, this.rules(sessionId))
+		const url = restored.whole
+			? resolveAddress(restored.url, this.rules(sessionId)).ok
+				? restored.url
+				: undefined
+			: restorableAddress(restored.url, this.rules(sessionId))
 		if (!url) {
 			this.closeTab(sessionId, tab.id)
 			return true
 		}
 		restored.dormant = false
-		void tab.view.webContents.loadURL(url).catch(() => {
+		restored.failed = false
+		const history = restored.history
+		if (this.moves(sessionId, tab, url)) this.rehouse(sessionId, tab, url, left)
+		// A list is put back only into a view that has loaded nothing; one whose wake did not work
+		// has the list already, and loads the address again.
+		const loaded = this.load(tab, (contents) =>
+			history && !contents.getURL() && contents.navigationHistory.restore
+				? contents.navigationHistory.restore({
+						// A sleeping tab's entries carry each page's state, such as where it was scrolled to.
+						entries: restored.whole
+							? history.entries
+							: history.entries.map(({ url, title }) => ({ url, title })),
+						index: history.index,
+					})
+				: contents.loadURL(url),
+		)
+		void loaded.catch(() => {
 			if (tab.restored !== restored || !this.browsers.get(sessionId)?.tabs.includes(tab)) return
 			restored.dormant = true
+			restored.failed = true
 			this.refreshPlacement(sessionId)
 			this.emit(sessionId)
 		})
@@ -885,7 +1459,54 @@ export class BrowserPaneHost {
 			(details.resourceType === 'mainFrame' || details.resourceType === 'subFrame') &&
 			!siteAllowed(details.url, this.browser(asked.sessionId).agentSites)
 		const taken = details.resourceType === 'mainFrame' && this.keptFrom(asked.tab, details.url)
-		return blocked || shut || taken
+		if (blocked || shut || taken) return true
+		if (
+			details.resourceType === 'mainFrame' &&
+			asked.tab.owner === 'person' &&
+			asked.tab.shut === undefined &&
+			this.shutFor(asked.sessionId, details.url)
+		) {
+			this.moveShut(asked.sessionId, asked.tab, details.url)
+			return true
+		}
+		// Going somewhere else is judged where it is asked (will-navigate); this is what a page loads.
+		if (details.resourceType === 'mainFrame' || !reachesWeb(details.url)) return false
+		if (!this.offline(asked.sessionId, asked.tab)) return false
+		if (worthSaying(details.url, details.resourceType))
+			this.webWasRefused(asked.sessionId, asked.tab)
+		return true
+	}
+
+	/** Whether the page a tab shows, or is on the way to, has no web access. */
+	private offline(sessionId: string, tab: Tab): boolean {
+		const pages = this.browser(sessionId).localPages
+		return (
+			tab.shut !== undefined || pages.offline(tab.doc ?? '') || pages.offline(tab.heading ?? '')
+		)
+	}
+
+	private webWasRefused(sessionId: string, tab: Tab): void {
+		if (tab.webRefused) return
+		tab.webRefused = true
+		this.emit(sessionId)
+	}
+
+	/** Without web access a page may not reach a server around the request rules either. */
+	private fenceWeb(sessionId: string, tab: Tab): void {
+		tab.view.webContents.setWebRTCIPHandlingPolicy?.(
+			this.offline(sessionId, tab) ? 'disable_non_proxied_udp' : 'default',
+		)
+	}
+
+	private allowWeb(sessionId: string, tab: Tab): void {
+		const pages = this.browser(sessionId).localPages
+		pages.allow(tab.doc ?? '')
+		pages.allow(tab.heading ?? '')
+		tab.webRefused = false
+		this.fenceWeb(sessionId, tab)
+		this.saveTabs(sessionId, this.browser(sessionId))
+		this.reload(sessionId, tab, false)
+		this.emit(sessionId)
 	}
 
 	/**
@@ -925,10 +1546,11 @@ export class BrowserPaneHost {
 	}
 
 	/** Shuts a partition's doors once: permissions, downloads and files outside the work folder. */
-	private guard(sessionId: string, owner: BrowserTabOwner = 'person'): string {
+	private guard(sessionId: string, owner: BrowserTabOwner = 'person', shut = false): string {
 		const scope = this.deps.cookieScope()
-		const partition =
+		const usual =
 			owner === 'agent' ? agentPartitionOf(scope, sessionId) : partitionOf(scope, sessionId)
+		const partition = shut ? shutPartitionOf(usual) : usual
 		if (this.guarded.has(partition)) return partition
 		this.guarded.add(partition)
 		openedPartitions.add(partition)
@@ -946,6 +1568,15 @@ export class BrowserPaneHost {
 		hostsOfSession.set(ses, peers)
 		knownSessions.add(new WeakRef(ses))
 		const hosts = peers
+		if (shut) {
+			const set = ses.setProxy(NO_WAY_OUT)
+			if (set) {
+				const done = () => {
+					settingUp.delete(partition)
+				}
+				settingUp.set(partition, set.then(done, done))
+			}
+		}
 		// Nothing is ever granted. A camera or microphone asked for is noted, so the person is told.
 		ses.setPermissionRequestHandler((contents, permission, callback, details) => {
 			callback(false)
@@ -967,8 +1598,11 @@ export class BrowserPaneHost {
 				verdict = host.judgeRequest(details)
 				if (verdict !== undefined) break
 			}
-			// A request from no known tab may load no file.
-			callback({ cancel: verdict ?? details.url.startsWith('file:') })
+			// A request from no known tab may load no file. A space without web access reaches no server,
+			// whoever asks: a shared worker is no tab, and a page that was left has none any more.
+			callback({
+				cancel: (shut && reachesWeb(details.url)) || (verdict ?? details.url.startsWith('file:')),
+			})
 		})
 		return partition
 	}
@@ -1019,6 +1653,11 @@ export class BrowserPaneHost {
 		}
 		const folder = saving.folder()
 		saving.ask(item, join(folder, name))
+		tab.saving = (tab.saving ?? 0) + 1
+		item.once?.('done', () => {
+			tab.saving = Math.max(0, (tab.saving ?? 0) - 1)
+			void this.restPages().catch(() => undefined)
+		})
 		const download = this.addDownload(sessionId, {
 			view: {
 				id: randomUUID(),
@@ -1119,9 +1758,19 @@ export class BrowserPaneHost {
 					title: tab.title || addressText(url) || 'New tab',
 					address: addressText(url),
 					loading: tab.loading,
-					...(tab.restored?.dormant ? { dormant: true } : {}),
-					canGoBack: contents.navigationHistory.canGoBack(),
-					canGoForward: contents.navigationHistory.canGoForward(),
+					// A tab put to sleep is not offered to be loaded: showing it loads it.
+					...(tab.restored?.dormant && (!tab.restored.whole || tab.restored.failed)
+						? { dormant: true }
+						: {}),
+					...(tab.restored?.dormant && tab.restored.history
+						? {
+								canGoBack: tab.restored.history.index > 0,
+								canGoForward: tab.restored.history.index < tab.restored.history.entries.length - 1,
+							}
+						: {
+								canGoBack: contents.navigationHistory.canGoBack(),
+								canGoForward: contents.navigationHistory.canGoForward(),
+							}),
 					owner: tab.owner,
 					...(tab.agentSiteRules ? { agentRules: true } : {}),
 					...zoomOf(contents),
@@ -1132,6 +1781,9 @@ export class BrowserPaneHost {
 					...(tab.audible ? { audible: true } : {}),
 					...(contents.isAudioMuted() ? { muted: true } : {}),
 					...(tab.refused ? { refused: tab.refused } : {}),
+					...(tab.webRefused && !tab.webNoticeHidden && this.offline(sessionId, tab)
+						? { webRefused: true }
+						: {}),
 					...(tab.owner === 'agent' ? { control: tab.control } : {}),
 					...(tab.working ? { working: true } : {}),
 				}
@@ -1164,13 +1816,25 @@ export class BrowserPaneHost {
 
 	private watch(sessionId: string, tab: Tab): void {
 		const contents: WebContents = tab.view.webContents
+		// A view the tab has left, or is leaving, says nothing about it any more.
+		const left = () => tab.view.webContents !== contents || tab.moving === contents
 		contents.on('before-input-event', (event, input) => this.pressed(sessionId, tab, event, input))
 		const changed = () => this.emit(sessionId)
+		// Asked by the page's own script before anything in a local file runs.
+		contents.ipc?.on('namzu:page-offline', (event, url: unknown) => {
+			event.returnValue =
+				tab.shut !== undefined ||
+				(typeof url === 'string' && this.browser(sessionId).localPages.offline(url))
+		})
+		contents.ipc?.on('namzu:page-refused', (_event, url: unknown) => {
+			if (typeof url !== 'string' || !isWeb(url) || !this.offline(sessionId, tab)) return
+			if (worthSaying(url, undefined)) this.webWasRefused(sessionId, tab)
+		})
 		contents.ipc?.on('namzu:page-mouse-navigation', (_event, direction: unknown) => {
 			// Not while Namzu is on the page: what it drives is moved by its own calls.
-			if (agentHolds(tab)) return
-			if (direction === 'back') contents.navigationHistory.goBack()
-			else if (direction === 'forward') contents.navigationHistory.goForward()
+			if (agentHolds(tab) || left()) return
+			if (direction === 'back') this.step(sessionId, tab, -1)
+			else if (direction === 'forward') this.step(sessionId, tab, 1)
 		})
 		contents.on('context-menu', (_event, params) => {
 			// A click Namzu makes opens no menu in front of the person.
@@ -1187,17 +1851,29 @@ export class BrowserPaneHost {
 		contents.on('page-favicon-updated', (_event, urls) => {
 			const asked = ++icons
 			const origin = originOf(contents.getURL())
-			void pageIcon(contents, urls).then((data) => {
+			// The picture is asked for by the app, past the page's rules: a page without web access
+			// shows only one it carries.
+			const offered = this.offline(sessionId, tab)
+				? urls.filter((url) => url.startsWith('data:'))
+				: urls
+			void pageIcon(contents, offered).then((data) => {
 				if (asked !== icons || !data || contents.isDestroyed()) return
 				// The page has moved to another site while the picture was fetched.
 				if (originOf(contents.getURL()) !== origin) return
 				tab.icon = { data, origin }
+				this.icons.delete(origin)
+				this.icons.set(origin, data)
+				for (const oldest of this.icons.keys()) {
+					if (this.icons.size <= MAX_REMEMBERED_ICONS) break
+					this.icons.delete(oldest)
+				}
 				changed()
 			})
 		})
 		contents.on('audio-state-changed', (event) => {
 			tab.audible = event.audible
 			changed()
+			if (!event.audible) void this.restPages().catch(() => undefined)
 		})
 		const save = () => {
 			const browser = this.browsers.get(sessionId)
@@ -1205,14 +1881,20 @@ export class BrowserPaneHost {
 			changed()
 		}
 		contents.on('page-title-updated', (_event, title) => {
+			if (left()) return
 			tab.title = title
+			const address = historyAddress(contents.getURL())
+			if (address && personsSpace(tab) && !sentByNamzu(tab))
+				this.deps.history?.retitle(address, title)
 			save()
 		})
 		contents.on('did-start-loading', () => {
+			if (left()) return
 			tab.loading = true
 			changed()
 		})
 		contents.on('did-stop-loading', () => {
+			if (left()) return
 			tab.loading = false
 			changed()
 		})
@@ -1222,6 +1904,8 @@ export class BrowserPaneHost {
 		})
 		// A new document starts at the pane's own size; the chosen one is put back on it.
 		contents.on('dom-ready', () => {
+			if (tab.zoomNext) contents.setZoomFactor(tab.zoomNext)
+			tab.zoomNext = undefined
 			this.emulate(tab)
 			markSecretFields(contents)
 		})
@@ -1248,11 +1932,19 @@ export class BrowserPaneHost {
 		// The address last shown: reading it again keeps its title, which the engine does not repeat.
 		let committed = ''
 		contents.on('did-navigate', (_event, _url, code) => {
+			if (left()) return
 			commits++
 			status = code
 			const url = contents.getURL()
+			tab.doc = url
+			tab.heading = undefined
+			this.fenceWeb(sessionId, tab)
 			if (url !== committed && tab.restored?.url !== url) tab.title = ''
+			// A page read again, or read back after a restart, is not a visit.
+			const visit = url !== committed && !tab.restored && !(code >= 400)
 			committed = url
+			if (visit && !tab.headingByNamzu) this.visited(tab, url)
+			tab.headingByNamzu = undefined
 			tab.restored = undefined
 			tab.refused = undefined
 			tab.awaitsPage = false
@@ -1268,13 +1960,19 @@ export class BrowserPaneHost {
 			}
 			save()
 		})
-		contents.on('did-navigate-in-page', () => {
-			committed = contents.getURL()
+		contents.on('did-navigate-in-page', (_event, _url, isMainFrame) => {
+			const url = contents.getURL()
+			// A part of the page named after `#` is the same address in the history.
+			const visit =
+				isMainFrame !== false && !tab.restored && historyAddress(url) !== historyAddress(committed)
+			committed = url
+			if (agentDrives(tab)) tab.namzuSent = tab.used ?? 0
+			if (visit && !sentByNamzu(tab)) this.visited(tab, url)
 			save()
 		})
 		contents.on('did-fail-load', (_event, code, description, url, isMainFrame) => {
 			// -3 is a load that was called off: another address, a download, staying on the page.
-			if (!isMainFrame || code === -3) return
+			if (!isMainFrame || code === -3 || left()) return
 			commits++
 			status = 0
 			// The title and picture are still the previous page's: the address says what this tab is now.
@@ -1310,6 +2008,28 @@ export class BrowserPaneHost {
 		// preventDefault here means leave: the page's own wish to stay is set aside.
 		contents.on('will-prevent-unload', (event) => {
 			if (this.mayLeave(sessionId, tab)) event.preventDefault()
+			// It stays: a move that waited for it to close is off.
+			else if (tab.leaving?.contents === contents) tab.leaving = undefined
+		})
+		contents.on('did-start-navigation', (event) => {
+			if (!event?.isMainFrame || event.isSameDocument || left()) return
+			const pages = this.browser(sessionId).localPages
+			// A file Namzu goes to by itself, as one it opens for the person.
+			tab.headingByNamzu = sentByNamzu(tab)
+			tab.namzuSent = tab.headingByNamzu ? (tab.used ?? 0) : undefined
+			if (agentDrives(tab)) pages.follow(event.url)
+			else pages.recheck(event.url)
+			tab.heading = event.url
+			// A new document, the same address read again too, has been refused nothing yet.
+			tab.webRefused = false
+			tab.webNoticeHidden = false
+			this.fenceWeb(sessionId, tab)
+		})
+		contents.on('did-stop-loading', () => {
+			if (left()) return
+			tab.heading = undefined
+			// A page that finished off the screen may be one too many.
+			void this.restPages().catch(() => undefined)
 		})
 		const guardNavigation = (event: { preventDefault: () => void }, url: string) => {
 			if (url === 'about:blank') return
@@ -1326,11 +2046,31 @@ export class BrowserPaneHost {
 			} else if (this.keptFrom(tab, found.url)) event.preventDefault()
 		}
 		contents.on('input-event', (_event, input) => this.noteInput(tab, input.type))
-		contents.on('will-navigate', (event, url) => guardNavigation(event, url))
+		contents.on('will-navigate', (event, url) => {
+			// A page without web access leads nowhere but to other local files, which have none either.
+			const pages = this.browser(sessionId).localPages
+			if (tab.shut !== undefined || pages.offline(tab.doc ?? '')) {
+				if (!/^file:/i.test(url)) {
+					event.preventDefault()
+					this.webWasRefused(sessionId, tab)
+					return
+				}
+				pages.follow(url)
+			}
+			guardNavigation(event, url)
+		})
 		contents.on('will-redirect', (event, url) => guardNavigation(event, url))
 		// A page that asks for a window gets a tab in this pane, never a window.
 		// A popup follows whoever controls its opener when it is created.
 		contents.setWindowOpenHandler(({ url }) => {
+			// A window of its own would be a way out: only another local file, which has no web either.
+			if (tab.shut !== undefined || this.browser(sessionId).localPages.offline(tab.doc ?? '')) {
+				if (!/^file:/i.test(url)) {
+					this.webWasRefused(sessionId, tab)
+					return { action: 'deny' }
+				}
+				this.browser(sessionId).localPages.follow(url)
+			}
 			if (tab.owner === 'agent' && tab.control === 'agent') {
 				const opened = this.createAgent(sessionId, url, tab.id, tab.shared)
 				if (opened) tab.acting?.popups.push(opened.id)
@@ -1382,6 +2122,10 @@ export class BrowserPaneHost {
 							: this.create(sessionId, undefined, space, made)
 					) as Tab
 					popup.awaitsPage = !blank
+					// Electron made it in its opener's space.
+					popup.shut = tab.shut
+					this.fenceWeb(sessionId, popup)
+					if (fileKey(url)) popup.heading = url
 					popup.opener = tab.id
 					tab.acting?.popups.push(popup.id)
 					// The popup is in front now: it takes the opener's place on screen.
@@ -1389,6 +2133,10 @@ export class BrowserPaneHost {
 					const shown = popup.view.webContents
 					// A page that closes its own window takes its tab with it.
 					shown.once('destroyed', () => {
+						// A view replaced while its tab sleeps is not the page closing its window.
+						if (popup.view.webContents !== shown) return
+						// Nor is one closing so that its tab can move to the other space.
+						if (popup.leaving?.contents === shown) return
 						if (this.browsers.get(sessionId)?.tabs.includes(popup))
 							this.closeTab(sessionId, popup.id)
 					})
@@ -1583,6 +2331,11 @@ export class BrowserPaneHost {
 
 	private reload(sessionId: string, tab: Tab, hard: boolean): void {
 		if (this.activateRestored(sessionId, tab)) return
+		const url = tabUrl(tab)
+		if (url && this.moves(sessionId, tab, url)) {
+			this.reshow(sessionId, tab)
+			return
+		}
 		if (hard) tab.view.webContents.reloadIgnoringCache()
 		else tab.view.webContents.reload()
 	}
@@ -1637,6 +2390,7 @@ export class BrowserPaneHost {
 	/** Reads a picture of the page as the page's own session does, and sends it to the message. */
 	private async addImage(sessionId: string, contents: WebContents, url: string): Promise<void> {
 		const page = contents.getURL()
+		if (this.browser(sessionId).localPages.offline(page) && reachesWeb(url)) return
 		const answer = await contents.session.fetch(url, {
 			credentials: 'include',
 			...(/^https?:/i.test(page) ? { referrer: page } : {}),
@@ -1741,27 +2495,41 @@ export class BrowserPaneHost {
 			this.refuse(sessionId, 'Close a tab before opening another.')
 			return undefined
 		}
-		const tab = this.personTab(sessionId, agentSiteRules, popup)
+		const shut = !popup && found?.ok === true && this.shutFor(sessionId, found.url)
+		const tab = this.personTab(sessionId, agentSiteRules, popup, shut)
 		browser.tabs.push(tab)
 		browser.active = tab.id
 		browser.notice = undefined
-		if (found?.ok) void tab.view.webContents.loadURL(found.url + tail).catch(() => undefined)
+		if (found?.ok)
+			void this.load(tab, (contents) => contents.loadURL(found.url + tail)).catch(() => undefined)
 		this.saveTabs(sessionId, browser)
 		this.emit(sessionId)
 		return tab
 	}
 
-	private personTab(sessionId: string, agentSiteRules = false, popup?: WebContents): Tab {
+	private personTab(
+		sessionId: string,
+		agentSiteRules = false,
+		popup?: WebContents,
+		withoutWeb = false,
+	): Tab {
+		const space = agentSiteRules ? 'agent' : 'person'
+		const partition = this.guard(sessionId, space)
+		const shut = withoutWeb ? this.guard(sessionId, space, true) : undefined
 		const tab: Tab = {
 			id: randomUUID(),
-			view: this.deps.createView(this.guard(sessionId, agentSiteRules ? 'agent' : 'person'), popup),
+			view: this.deps.createView(shut ?? partition, popup),
+			partition,
+			...(shut ? { shut } : {}),
 			title: '',
 			loading: false,
 			owner: 'person',
 			control: 'agent',
+			seenAt: Date.now(),
 			...(agentSiteRules ? { agentSiteRules } : {}),
 		}
 		this.watch(sessionId, tab)
+		if (shut) this.fenceWeb(sessionId, tab)
 		return tab
 	}
 
@@ -1869,6 +2637,7 @@ export class BrowserPaneHost {
 		if (!this.attached) return
 		const { tab } = this.attached
 		this.attached = undefined
+		tab.seenAt = Date.now()
 		// An agent's tab only hides: taking its view out of the window would stop it being captured.
 		if (tab.owner === 'agent') {
 			tab.view.setVisible(false)
@@ -1920,6 +2689,15 @@ export class BrowserPaneHost {
 		browser.covered = false
 		this.placed = bounds ? { sessionId, bounds } : undefined
 		const tab = this.activeTab(sessionId)
+		if (bounds && tab) {
+			tab.seenAt = Date.now()
+			// A tab put to sleep reads its page again by being shown.
+			if (tab.restored?.whole && !tab.restored.failed) {
+				this.activateRestored(sessionId, tab)
+				// The rules of addresses may have closed it instead; closing placed the next one.
+				if (!browser.tabs.includes(tab)) return
+			}
+		}
 		if (
 			!bounds ||
 			!tab ||
@@ -1931,6 +2709,8 @@ export class BrowserPaneHost {
 			this.detach()
 			// The window drops the picture only when it is told: a place request gets no answer.
 			if (stale) this.emit(sessionId)
+			// A page taken off the screen may be one too many.
+			if (!bounds) void this.restPages().catch(() => undefined)
 			return
 		}
 		if (this.attached?.tab !== tab) {
@@ -1967,6 +2747,27 @@ export class BrowserPaneHost {
 				(tab.control === 'person' ||
 					(this.attached?.tab === tab && tab.view.webContents.isFocused())),
 		)
+	}
+
+	/**
+	 * A two-finger swipe the window was told of (macOS only; some mouse drivers send their side
+	 * buttons this way). Over the page on screen it moves that tab back or ahead, as the person's own
+	 * doing; anywhere else it moves nothing. `cursor` is the pointer on the screen.
+	 */
+	swipe(direction: string, cursor: { x: number; y: number }): void {
+		if (direction !== 'left' && direction !== 'right') return
+		if (!this.attached || !this.onScreen(this.attached.tab)) return
+		const { sessionId, tab } = this.attached
+		const content = this.deps.window.getContentBounds()
+		const bounds = tab.view.getBounds()
+		const x = cursor.x - content.x - bounds.x
+		const y = cursor.y - content.y - bounds.y
+		if (x < 0 || y < 0 || x >= bounds.width || y >= bounds.height) return
+		// As a press of theirs would: where it leads is theirs, and what Namzu sent is over.
+		tab.namzuSent = undefined
+		tab.used = (tab.used ?? 0) + 1
+		tab.usedAt = Date.now()
+		this.step(sessionId, tab, direction === 'left' ? -1 : 1)
 	}
 
 	/** Whether the person can see this tab's page: it is laid in a window that is up. */
@@ -2468,6 +3269,8 @@ export class BrowserPaneHost {
 	endAct(sessionId: string, tabId: string): ActEvents {
 		const tab = this.tabOfSession(sessionId, tabId)
 		const { popups = [], downloads = [], blocked = [] } = tab?.acting ?? {}
+		// The site may still be on its way somewhere because of the act: that is not a visit either.
+		if (tab?.acting && (tab.used ?? 0) === tab.acting.used) tab.namzuSent = tab.used ?? 0
 		if (tab) tab.acting = undefined
 		return { popups, downloads, blocked }
 	}
@@ -2578,6 +3381,15 @@ export class BrowserPaneHost {
 				'tabId' in request ? this.tabOfSession(sessionId, request.tabId) : this.activeTab(sessionId)
 			if (used) used.stays = true
 		}
+		let entries: BrowserHistoryItem[] | undefined
+		// The bar's own controls are the person's doing on the tab they work, as a press in it is.
+		const worked =
+			request.kind === 'jump'
+				? this.tabOfSession(sessionId, request.tabId)
+				: ['go', 'back', 'forward', 'reload'].includes(request.kind)
+					? this.activeTab(sessionId)
+					: undefined
+		if (worked) worked.namzuSent = undefined
 		switch (request.kind) {
 			case 'state':
 				break
@@ -2594,19 +3406,33 @@ export class BrowserPaneHost {
 				const active = this.activeTab(sessionId)
 				const blank = active && active.owner === 'person' && !tabUrl(active) ? active : undefined
 				const target = same ?? blank
+				browser.localPages.opened(found.url, request.byNamzu === true)
+				if (target && !request.byNamzu) target.namzuSent = undefined
 				if (same) {
 					browser.active = same.id
-					if (!this.activateRestored(sessionId, same)) same.view.webContents.reloadIgnoringCache()
+					this.reload(sessionId, same, true)
 					this.saveTabs(sessionId, browser)
 				} else if (target) {
-					void target.view.webContents.loadURL(found.url).catch(() => undefined)
+					if (this.moves(sessionId, target, found.url)) this.rehouse(sessionId, target, found.url)
+					void this.load(target, (contents) => contents.loadURL(found.url)).catch(() => undefined)
 				} else this.create(sessionId, found.url)
 				browser.notice = undefined
 				break
 			}
 			case 'new':
+				if (request.address) browser.localPages.opened(request.address, false)
 				this.create(sessionId, request.address)
 				break
+			case 'allow-web': {
+				const tab = this.tabOfSession(sessionId, request.tabId)
+				if (tab) this.allowWeb(sessionId, tab)
+				break
+			}
+			case 'hide-web-notice': {
+				const tab = this.tabOfSession(sessionId, request.tabId)
+				if (tab) tab.webNoticeHidden = true
+				break
+			}
 			case 'go': {
 				// Only what is typed into the bar is ever searched for.
 				const found = resolveAddress(request.address, this.rules(sessionId), {
@@ -2618,12 +3444,27 @@ export class BrowserPaneHost {
 				}
 				const tab = this.activeTab(sessionId) ?? this.create(sessionId)
 				if (tab) {
+					// Typed by the person: a file they name is opened as their own.
+					browser.localPages.opened(found.url, false)
 					browser.notice = undefined
-					if (tab.restored) {
-						tab.restored = undefined
-						tab.title = ''
+					const moving = this.moves(sessionId, tab, found.url)
+					const unloaded = moving
+						? this.standing(tab)
+						: tab.restored?.dormant
+							? tab.restored
+							: undefined
+					const go = (left?: PageLeft) => {
+						if (tab.restored) {
+							tab.restored = undefined
+							tab.title = ''
+						}
+						if (left) this.rehouse(sessionId, tab, found.url, left)
+						void this.load(tab, () =>
+							this.goOn(tab, found.url, unloaded, this.rules(sessionId)),
+						).catch(() => undefined)
 					}
-					void tab.view.webContents.loadURL(found.url).catch(() => undefined)
+					if (moving) this.leave(sessionId, tab, go)
+					else go()
 				}
 				break
 			}
@@ -2711,11 +3552,21 @@ export class BrowserPaneHost {
 				this.activeTab(sessionId)?.view.webContents.stop()
 				break
 			case 'back':
-				this.activeTab(sessionId)?.view.webContents.navigationHistory.goBack()
+			case 'forward': {
+				const tab = this.activeTab(sessionId)
+				if (tab) this.step(sessionId, tab, request.kind === 'back' ? -1 : 1)
 				break
-			case 'forward':
-				this.activeTab(sessionId)?.view.webContents.navigationHistory.goForward()
+			}
+			case 'entries': {
+				const tab = this.tabOfSession(sessionId, request.tabId)
+				entries = tab ? this.entries(tab, request.direction) : []
 				break
+			}
+			case 'jump': {
+				const tab = this.tabOfSession(sessionId, request.tabId)
+				if (tab) this.jump(sessionId, tab, request.index)
+				break
+			}
 			case 'reload': {
 				const tab = this.activeTab(sessionId)
 				if (tab) this.reload(sessionId, tab, request.hard === true)
@@ -2756,13 +3607,17 @@ export class BrowserPaneHost {
 				break
 		}
 		// A change of tab changes which page is on screen: put the new one where the old one was.
+		// Asking for a list changes nothing, and the menu it is for lies over the page.
 		if (
 			request.kind !== 'place' &&
 			request.kind !== 'freeze' &&
+			request.kind !== 'entries' &&
 			this.placed?.sessionId === sessionId
 		)
 			this.place(sessionId, this.placed.bounds)
-		return this.view(sessionId)
+		if (request.kind !== 'place' && request.kind !== 'freeze' && request.kind !== 'entries')
+			void this.restPages().catch(() => undefined)
+		return entries ? { ...this.view(sessionId), entries } : this.view(sessionId)
 	}
 
 	/** Takes every page off the screen, such as while the app's own page reloads. */
@@ -2788,6 +3643,7 @@ export class BrowserPaneHost {
 		if (this.disposed) return
 		this.detach()
 		this.disposed = true
+		BrowserPaneHost.panes.delete(this)
 		this.pick?.dispose()
 		this.pointer?.dispose()
 		for (const peers of hostsOfSessions()) peers.delete(this)

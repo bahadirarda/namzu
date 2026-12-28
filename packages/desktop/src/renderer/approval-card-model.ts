@@ -542,9 +542,20 @@ export function buildApprovalCard(
 		}
 	}
 
+	// One yes answers the whole batch: what each connector call is asked for is said with it.
+	const reasons = [
+		...new Set(
+			calls.flatMap((call) =>
+				call.askReason && (call === first || call.name.startsWith('mcp__')) ? [call.askReason] : [],
+			),
+		),
+	].join(' ')
 	return {
 		kind: 'other',
 		title: `Allow Namzu to ${plainName(first.name)}?`,
+		// Why this one is asked, when the engine said: a file leaving for a connector, a tool that
+		// changed since it was always allowed.
+		...(reasons ? { askReason: reasons } : {}),
 		previewMissing: false,
 		entries: summarizeInput(namingConversation(first.input, palNames)),
 		destructive,
@@ -1084,7 +1095,16 @@ export function approvalFlags(
 	const flags: string[] = []
 	if (model.unread) flags.push(UNREAD_COMMAND_NOTE)
 	// Not said of a site: that card offers to stop asking.
-	if (permission.calls.some((call) => call.alwaysAsk === true && call.site === undefined))
+	// Nor of a connector's call that says why it is asked: its reason is its own, and not "every
+	// time" (a file is asked about until the first one has gone).
+	if (
+		permission.calls.some(
+			(call) =>
+				call.alwaysAsk === true &&
+				call.site === undefined &&
+				!(call.askReason && call.name.startsWith('mcp__')),
+		)
+	)
 		flags.push('Namzu asks about this every time, whatever you allowed before.')
 	const paths = permission.calls.flatMap((call) => {
 		const path = pathOf(call)

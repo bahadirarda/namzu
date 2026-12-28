@@ -18,6 +18,7 @@ import {
 	tabTakesViewSize,
 } from '../shared/browser-pane.js'
 import { BROWSER_PANE_FIND_EVENT, type BrowserFindCommand } from '../shared/pane-keys.js'
+import type { AutoVerifyView } from '../shared/protocol.js'
 import { CheckIcon, MoreHorizontalIcon } from './icons.js'
 import { Button } from './ui/button.js'
 import { Popover, PopoverPopup, PopoverTrigger } from './ui/popover.js'
@@ -205,14 +206,37 @@ function walk(event: KeyboardEvent<HTMLElement>) {
 	items[next]?.focus()
 }
 
+/** Reads and writes a conversation's "Auto-verify changes". */
+export interface AutoVerifyControl {
+	read(): Promise<AutoVerifyView | undefined>
+	write(on: boolean): Promise<AutoVerifyView | undefined>
+}
+
+/** The tick turns at once, and goes back with the reason where the choice was not saved. */
+export async function turnAutoVerify(
+	control: AutoVerifyControl,
+	was: AutoVerifyView,
+	show: (view: AutoVerifyView) => void,
+): Promise<void> {
+	show({ on: !was.on })
+	try {
+		show((await control.write(!was.on)) ?? { on: was.on })
+	} catch {
+		show({ on: was.on, reason: 'Not saved.' })
+	}
+}
+
 function Row({
 	checked,
+	box,
 	disabled,
 	onSelect,
 	children,
 }: {
 	/** Present on a row that is one of a set. */
 	checked?: boolean
+	/** The row is a tick of its own, not one of a set. */
+	box?: boolean
 	disabled?: boolean
 	onSelect: () => void
 	children: ReactNode
@@ -220,7 +244,7 @@ function Row({
 	return (
 		<button
 			type="button"
-			role={checked === undefined ? 'menuitem' : 'menuitemradio'}
+			role={checked === undefined ? 'menuitem' : box ? 'menuitemcheckbox' : 'menuitemradio'}
 			aria-checked={checked}
 			disabled={disabled}
 			className="menu-item browser-options-row"
@@ -245,13 +269,35 @@ export function BrowserPageOptions({
 	act,
 	onFind,
 	onCustom,
+	autoVerify,
+	onHistory,
 }: {
 	tab: BrowserTabView | undefined
 	act: Act | undefined
 	onFind: () => void
 	onCustom: () => void
+	/** Absent where the conversation has no such choice. */
+	autoVerify?: AutoVerifyControl | undefined
+	/** Shows the pages visited before; absent where the app keeps none. */
+	onHistory?: () => void
 }) {
 	const [open, setOpen] = useState(false)
+	// Kept with the conversation it was read for: another one never shows it.
+	const [read, setRead] = useState<{ of: AutoVerifyControl; view: AutoVerifyView }>()
+	const verify = read && read.of === autoVerify ? read.view : undefined
+	// The file may have changed since: it is read again each time the menu opens.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: opening the menu is the trigger.
+	useEffect(() => {
+		if (!autoVerify) return
+		let current = true
+		void autoVerify
+			.read()
+			.then((view) => current && setRead(view ? { of: autoVerify, view } : undefined))
+			.catch(() => undefined)
+		return () => {
+			current = false
+		}
+	}, [autoVerify, open])
 	const usable = Boolean(tab && act && !tab.dormant)
 	const zoomable = usable && tab !== undefined && tabTakesViewSize(tab)
 	const sized = usable && tab !== undefined && tabTakesPageSize(tab)
@@ -278,7 +324,9 @@ export function BrowserPageOptions({
 						aria-label="Page options"
 						title="Page options"
 						data-page-options
-						disabled={!usable}
+						// The tick is the project’s and the history is the app’s, not the page’s, so the menu
+						// opens for either alone.
+						disabled={!usable && !onHistory && !verify}
 					/>
 				}
 			>
@@ -292,7 +340,10 @@ export function BrowserPageOptions({
 				data-browser-keys
 			>
 				<div role="menu" aria-label="Page options" className="browser-options" onKeyDown={walk}>
-					<Row onSelect={then(onFind)}>Find in page</Row>
+					<Row disabled={!usable} onSelect={then(onFind)}>
+						Find in page
+					</Row>
+					{onHistory && <Row onSelect={then(onHistory)}>History</Row>}
 					<div className="menu-separator" aria-hidden="true" />
 					<Row disabled={!addressed} onSelect={then(() => act?.({ kind: 'copy-link' }))}>
 						Copy link
@@ -345,6 +396,27 @@ export function BrowserPageOptions({
 					<Row disabled={!sized} checked={custom} onSelect={then(onCustom)}>
 						Custom size…
 					</Row>
+					{verify && autoVerify && (
+						<>
+							<div className="menu-separator" aria-hidden="true" />
+							<Row
+								box
+								checked={verify.on}
+								onSelect={() =>
+									void turnAutoVerify(autoVerify, verify, (view) =>
+										setRead({ of: autoVerify, view }),
+									)
+								}
+							>
+								Auto-verify changes
+							</Row>
+							{verify.reason && (
+								<p className="browser-options-note" role="alert">
+									{verify.reason}
+								</p>
+							)}
+						</>
+					)}
 					{usable && !zoomable && (
 						<p className="browser-options-note">
 							{sized

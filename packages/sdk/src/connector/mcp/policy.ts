@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { MCPToolDefinition } from '../../types/connector/index.js'
+import { declaredFileInputs } from './files.js'
 
 /**
  * What a host will accept from an MCP server.
@@ -105,6 +106,24 @@ export function toolsHash(tools: readonly MCPToolDefinition[]): string {
 		}))
 
 	return createHash('sha256').update(JSON.stringify(canonical)).digest('hex')
+}
+
+/**
+ * Everything of one tool that a person's yes is said about: what {@link toolsHash} covers, its
+ * title, its output schema and which of its inputs take a file.
+ */
+export function mcpToolFingerprint(tool: MCPToolDefinition): string {
+	const { title, outputSchema } = tool as { title?: unknown; outputSchema?: unknown }
+	return createHash('sha256')
+		.update(
+			JSON.stringify([
+				toolsHash([tool]),
+				stableStringify(title),
+				stableStringify(outputSchema),
+				[...declaredFileInputs(tool)].sort(),
+			]),
+		)
+		.digest('hex')
 }
 
 /** What changed between two discoveries of the same server. */

@@ -1,27 +1,50 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react'
-import { reducedMotion } from './motion-setting.js'
+import { messageRows } from './message-rows.js'
 import {
 	createAutoScrollMark,
 	createReaderInput,
-	disclosureSettleMs,
-	followAfterDisclosure,
+	farFromLatest,
 	latestThreshold,
-	panelPausesFollow,
 	readScroll,
 	readingEvent,
+	readingRoom,
 	readsHere,
+	returnsToLatest,
+	risesInside,
+	topFadeDistance,
+	wheelGoesUp,
 } from './scroll-follow.js'
 
-/** Keep reading position independent of streaming; follow only after reaching the end. */
 /** How long a fling keeps scrolling after the finger lifts and still reads as the reader's. */
 const touchCoastMs = 1_500
+/** How long after End or Cmd+Down a move down is the reader asking for the newest words. */
+const endKeyMs = 1_000
+const upKeys = ['ArrowUp', 'PageUp', 'Home']
+const scrollKeys = [...upKeys, 'ArrowDown', 'PageDown', 'End', ' ']
+/** Keys pressed in one of these move a caret, not the conversation. */
+const textFields = 'input, textarea, select, [contenteditable]:not([contenteditable="false"])'
+const topFade = '--transcript-top-fade'
 
+/** Whether End on `target` moves a box of its own inside the conversation, not the conversation. */
+function scrollsItself(target: Element, scroller: Element): boolean {
+	for (let at: Element | null = target; at && at !== scroller; at = at.parentElement)
+		if (at.scrollHeight - at.clientHeight > 1 && /auto|scroll/.test(getComputedStyle(at).overflowY))
+			return true
+	return false
+}
+
+/**
+ * Keep reading position independent of streaming: follow the newest words until the person moves
+ * away from them, and again only when they come back to the end.
+ */
 export function useTranscriptScroll(
 	owner: string,
 	transcript: { current: HTMLDivElement | null },
 	follow: { current: boolean },
 	/** The reader stopped scrolling, or the window is closing: a moment to keep the position. */
 	onRest?: () => void,
+	/** A reply is being worked on. */
+	working = false,
 ) {
 	const rest = useRef(onRest)
 	rest.current = onRest
@@ -29,6 +52,10 @@ export function useTranscriptScroll(
 	const [away, setAway] = useState(false)
 	const jump = useRef<(() => void) | undefined>(undefined)
 	const pinNowRef = useRef<(() => void) | undefined>(undefined)
+	const refresh = useRef<(() => void) | undefined>(undefined)
+	/** A reply finished while the reader was above it: the button to it shows sooner. */
+	const finishedAway = useRef(false)
+	const worked = useRef({ owner, working })
 	const ref = useCallback(
 		(value: HTMLDivElement | null) => {
 			transcript.current = value
@@ -43,15 +70,21 @@ export function useTranscriptScroll(
 		}
 		let current = true
 		let frame: number | undefined
-		let explicitJump = false
-		let disclosure: ReturnType<typeof setTimeout> | undefined
-		let disclosureWasFollowing = false
-		let disclosureMoved = false
-		let disclosureTrigger: Element | null = null
 		const auto = createAutoScrollMark()
 		const reader = createReaderInput()
 		let lastTop = node.scrollTop
+		let askedForEndUntil = 0
+		let lastKey: 'tab' | 'shift-tab' | undefined
+		let leftByTab = false
+		// The end was let go only by opening a fold, and nothing has moved since: closing one with
+		// the newest words above the box takes following up again.
+		let heldByFold = false
+		let closingFold = false
+		// Taken up again as a fold shut: the view rests until something is added under it, so the
+		// line that was pressed does not move.
+		let restingHeight: number | undefined
 		const bottom = () => Math.max(0, node.scrollHeight - node.clientHeight)
+		let paintedEnd = bottom()
 		// Every scroll the code makes is marked, so its event is not read as the reader leaving the end.
 		const pin = () => {
 			const top = bottom()
@@ -60,74 +93,129 @@ export function useTranscriptScroll(
 		}
 		const update = () => {
 			if (!current) return
-			setAway(bottom() - node.scrollTop > latestThreshold)
+			// How much of the conversation is still under the box's top edge.
+			const under = bottom() - node.scrollTop - readingRoom
+			if (follow.current || under <= latestThreshold) finishedAway.current = false
+			setAway(!follow.current && under > (finishedAway.current ? latestThreshold : farFromLatest))
+			node.parentElement?.style.setProperty(
+				topFade,
+				String(Math.min(1, Math.max(0, node.scrollTop) / topFadeDistance)),
+			)
 		}
+		refresh.current = update
 		const onScroll = () => {
 			if (!current) return
 			const top = node.scrollTop
-			const movedUp = top < lastTop
+			const from = lastTop
 			lastTop = top
 			if (auto.consume(top)) {
 				update()
 				return
 			}
-			const atLatest = bottom() - top <= latestThreshold
-			if (atLatest) explicitJump = false
-			// A smooth jump to the end scrolls on its own and keeps following until it arrives.
-			if (explicitJump) {
-				follow.current = true
-				update()
-				return
-			}
+			const end = bottom()
+			const wasFollowing = follow.current
 			const read = readScroll({
-				following: follow.current,
-				atLatest,
-				movedUp,
+				following: wasFollowing,
+				atLatest: returnsToLatest({
+					from,
+					top,
+					end,
+					paintedEnd,
+					askedForEnd: Date.now() <= askedForEndUntil,
+				}),
+				movedUp: top < from && end - top > 2,
 				fromReader: reader.recent(),
 			})
 			follow.current = read.follow
+			if (top < from && end - top > 2 && reader.recent()) {
+				askedForEndUntil = 0
+				heldByFold = false
+				closingFold = false
+			}
+			if (wasFollowing && !read.follow) leftByTab = lastKey === 'shift-tab'
 			if (read.repin) {
 				pin()
 				lastTop = node.scrollTop
 			}
 			update()
 		}
-		const cancelJump = () => {
-			if (disclosure !== undefined) disclosureMoved = true
-			// A smooth scroll still under way would carry on to the end; it stops where it is.
-			if (explicitJump) node.scrollTo({ top: node.scrollTop, behavior: 'instant' })
-			explicitJump = false
+		const letGo = () => {
 			follow.current = false
+			leftByTab = false
+			heldByFold = false
+			closingFold = false
+			restingHeight = undefined
+			askedForEndUntil = 0
+			update()
 		}
 		const onWheel = (event: WheelEvent) => {
 			reader.touch()
-			if (explicitJump || event.deltaY < 0) cancelJump()
+			// A wheel after End or Cmd+Down is a newer wish than the key.
+			askedForEndUntil = 0
+			const target = event.target instanceof Element ? event.target : null
+			// Let go here, not at the scroll event: words landing in between would pin the view again.
+			if (wheelGoesUp(event, node.scrollTop) && !risesInside(target, node)) letGo()
 		}
 		// A drag keeps the reader's mark fresh, and a lifted finger leaves a fling that scrolls on.
-		const onTouchMove = () => reader.touch()
+		const onTouch = () => reader.touch()
 		const onTouchEnd = () => reader.touch(touchCoastMs)
-		const onTouch = () => {
-			reader.touch()
-			if (disclosure !== undefined) disclosureMoved = true
-			if (explicitJump) cancelJump()
-		}
 		const onKey = (event: KeyboardEvent) => {
 			reader.touch()
-			if (event.defaultPrevented) return
-			if (['ArrowUp', 'PageUp', 'Home'].includes(event.key)) cancelJump()
-			else if (event.target instanceof Element && readsHere(event.target, event.key)) cancelJump()
+			const target = event.target
+			if (event.defaultPrevented || !(target instanceof Element)) return
+			const up =
+				upKeys.includes(event.key) || (event.key === ' ' && event.shiftKey && target === node)
+			if (up) {
+				if (!target.closest(textFields) && node.scrollTop > 0 && !risesInside(target, node)) letGo()
+			} else if (readsHere(target, event.key)) letGo()
+		}
+		// A key pressed with the focus on no element scrolls the conversation last pressed on, and Tab
+		// moves the view to what it focuses, wherever it is pressed from.
+		const onWindowKey = (event: KeyboardEvent) => {
+			lastKey = event.key !== 'Tab' ? undefined : event.shiftKey ? 'shift-tab' : 'tab'
+			if (lastKey === 'shift-tab') reader.touch()
+			const target = event.target
+			if (!(target instanceof Element)) return
+			if (target !== document.body && !node.contains(target)) return
+			if (target === document.body && scrollKeys.includes(event.key)) reader.touch()
+			if (event.key !== 'End' && !(event.key === 'ArrowDown' && event.metaKey)) return
+			if (target.closest(textFields) || scrollsItself(target, node)) return
+			askedForEndUntil = Date.now() + endKeyMs
+			// Already at the end there is no move to wait for.
+			if (bottom() - node.scrollTop <= 1) {
+				follow.current = true
+				update()
+			}
+		}
+		// Having gone back up with Shift+Tab, Tab down to the newest message takes following up again.
+		const onFocus = (event: FocusEvent) => {
+			if (!leftByTab || lastKey !== 'tab' || !(event.target instanceof Element)) return
+			const rows = node.querySelectorAll(messageRows)
+			if (!rows[rows.length - 1]?.contains(event.target)) return
+			// Following must not carry what was just focused out of sight.
+			const view = node.getBoundingClientRect()
+			const room =
+				event.target.getBoundingClientRect().top - view.top - Math.min(32, view.height / 20)
+			if (room < bottom() - node.scrollTop) return
+			leftByTab = false
+			follow.current = true
+			schedule()
 		}
 		// Only a press on the scrollbar moves the scroller: a click on a card or a button inside the
 		// transcript does not, and a card that closes under it must not read as the reader scrolling.
-		// A press on the words of a row moves nothing either, but says they are being read.
+		// A press on the words of a row moves nothing either, but says they are being read, and a
+		// middle press starts the browser's own scrolling.
 		const onPointerDown = (event: PointerEvent) => {
+			const target = event.target instanceof Element ? event.target : null
 			if (
-				event.target === node &&
+				target === node &&
 				event.clientX >= node.getBoundingClientRect().left + node.clientLeft + node.clientWidth
 			)
 				reader.hold()
-			else if (event.button === 0 && event.target instanceof Element && readsHere(event.target))
-				cancelJump()
+			else if (event.button === 1 && !target?.closest('a[href]')) {
+				reader.touch()
+				letGo()
+			} else if (event.button === 0 && target && readsHere(target)) letGo()
 		}
 		const onPointerUp = () => reader.release()
 		// A release on the scrollbar, or outside the window, may send no pointerup: a move with no
@@ -136,54 +224,40 @@ export function useTranscriptScroll(
 			if (event.buttons === 0) reader.release()
 		}
 		const onScrollEnd = () => {
-			if (!current) return
-			rest.current?.()
-			if (!explicitJump) return
-			explicitJump = false
-			if (follow.current) pin()
-			update()
+			if (current) rest.current?.()
 		}
-		// Opening a disclosure grows the page under the reader. A reader at the end keeps following
-		// while a small panel grows, so nothing jumps; a panel taller than a third of the view is
-		// being read, so following pauses for it and resumes only if the reader is back at the end.
-		const panelOf = () =>
-			document.getElementById(disclosureTrigger?.getAttribute('aria-controls') ?? '')
-		const tallPanel = () =>
-			panelPausesFollow(panelOf()?.getBoundingClientRect().height, node.clientHeight)
+		// Opening a fold is a wish to read it: the view stays where it is, whatever lands meanwhile,
+		// and the line that was pressed does not move away from the pointer.
 		const onDisclosure = (event: Event) => {
 			const trigger =
 				event.target instanceof Element ? event.target.closest('[aria-expanded]') : null
-			if (!trigger || !node.contains(trigger) || trigger.getAttribute('aria-expanded') !== 'false')
-				return
+			// A menu's button opens something over the conversation, not in it.
+			if (!trigger || !node.contains(trigger) || trigger.hasAttribute('aria-haspopup')) return
 			if (event instanceof KeyboardEvent && event.key !== 'Enter' && event.key !== ' ') return
-			// A second click inside the window keeps the first one's answer.
-			if (disclosure === undefined) {
-				disclosureWasFollowing = follow.current
-				disclosureMoved = false
+			if (trigger.getAttribute('aria-expanded') !== 'false') {
+				closingFold = heldByFold
+				return
 			}
-			disclosureTrigger = trigger
-			if (!disclosureWasFollowing) follow.current = false
-			if (disclosure !== undefined) clearTimeout(disclosure)
-			disclosure = setTimeout(() => {
-				disclosure = undefined
-				if (!current) return
-				if (
-					followAfterDisclosure(bottom() - node.scrollTop, {
-						wasFollowing: disclosureWasFollowing,
-						moved: disclosureMoved,
-						// The trigger names its panel only once open, so look it up when the panel has grown.
-						panelHeight: panelOf()?.getBoundingClientRect().height,
-						viewportHeight: node.clientHeight,
-					})
-				)
-					follow.current = true
-				schedule()
-			}, disclosureSettleMs)
+			const held = follow.current || heldByFold
+			letGo()
+			heldByFold = held
 		}
 		const settle = () => {
 			if (!current) return
-			if (disclosure !== undefined && tallPanel()) follow.current = false
-			if (follow.current && !explicitJump && Math.abs(node.scrollTop - bottom()) > 0.5) pin()
+			// What is left under the view is only the room kept below the newest words.
+			if (closingFold && bottom() - node.scrollTop <= readingRoom) {
+				follow.current = true
+				heldByFold = false
+				closingFold = false
+				restingHeight = node.scrollHeight
+			}
+			if (restingHeight !== undefined && node.scrollHeight <= restingHeight)
+				restingHeight = node.scrollHeight
+			else {
+				restingHeight = undefined
+				if (follow.current && Math.abs(node.scrollTop - bottom()) > 0.5) pin()
+			}
+			paintedEnd = bottom()
 			update()
 		}
 		const schedule = () => {
@@ -205,10 +279,12 @@ export function useTranscriptScroll(
 		window.addEventListener('pagehide', onPageHide)
 		node.addEventListener('wheel', onWheel, { passive: true })
 		node.addEventListener('touchstart', onTouch, { passive: true })
-		node.addEventListener('touchmove', onTouchMove, { passive: true })
+		node.addEventListener('touchmove', onTouch, { passive: true })
 		node.addEventListener('touchend', onTouchEnd, { passive: true })
 		node.addEventListener('keydown', onKey)
-		node.addEventListener(readingEvent, cancelJump)
+		window.addEventListener('keydown', onWindowKey, true)
+		node.addEventListener('focusin', onFocus)
+		node.addEventListener(readingEvent, letGo)
 		node.addEventListener('pointerdown', onPointerDown, { passive: true })
 		window.addEventListener('pointerup', onPointerUp, true)
 		window.addEventListener('pointermove', onPointerMove, true)
@@ -217,10 +293,9 @@ export function useTranscriptScroll(
 		node.addEventListener('keydown', onDisclosure, true)
 		const toLatest = () => {
 			if (!current) return
-			const reduced = reducedMotion(window)?.matches === true
-			explicitJump = !reduced
 			follow.current = true
-			node.scrollTo({ top: bottom(), behavior: reduced ? 'instant' : 'smooth' })
+			pin()
+			lastTop = node.scrollTop
 			update()
 		}
 		jump.current = toLatest
@@ -237,26 +312,36 @@ export function useTranscriptScroll(
 			current = false
 			observer.disconnect()
 			if (frame !== undefined) cancelAnimationFrame(frame)
+			node.parentElement?.style.removeProperty(topFade)
 			node.removeEventListener('scroll', onScroll)
 			node.removeEventListener('scrollend', onScrollEnd)
 			window.removeEventListener('pagehide', onPageHide)
 			node.removeEventListener('wheel', onWheel)
 			node.removeEventListener('touchstart', onTouch)
-			node.removeEventListener('touchmove', onTouchMove)
+			node.removeEventListener('touchmove', onTouch)
 			node.removeEventListener('touchend', onTouchEnd)
 			node.removeEventListener('keydown', onKey)
-			node.removeEventListener(readingEvent, cancelJump)
+			window.removeEventListener('keydown', onWindowKey, true)
+			node.removeEventListener('focusin', onFocus)
+			node.removeEventListener(readingEvent, letGo)
 			node.removeEventListener('pointerdown', onPointerDown)
 			window.removeEventListener('pointerup', onPointerUp, true)
 			window.removeEventListener('pointermove', onPointerMove, true)
 			window.removeEventListener('pointercancel', onPointerUp, true)
 			node.removeEventListener('click', onDisclosure, true)
 			node.removeEventListener('keydown', onDisclosure, true)
-			if (disclosure !== undefined) clearTimeout(disclosure)
 			if (jump.current === toLatest) jump.current = undefined
 			if (pinNowRef.current === pinNow) pinNowRef.current = undefined
+			if (refresh.current === update) refresh.current = undefined
 		}
 	}, [node, owner, follow])
+	useLayoutEffect(() => {
+		const before = worked.current
+		worked.current = { owner, working }
+		if (before.owner !== owner) finishedAway.current = false
+		else if (before.working && !working && !follow.current) finishedAway.current = true
+		refresh.current?.()
+	}, [owner, working, follow])
 	const jumpToLatest = useCallback(() => jump.current?.(), [])
 	/** Follow from now on and bring the view to the end: the person just sent a message. */
 	const pinNow = useCallback(() => pinNowRef.current?.(), [])

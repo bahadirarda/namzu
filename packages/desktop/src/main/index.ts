@@ -47,6 +47,7 @@ import type { MenuItemConstructorOptions } from 'electron'
 import { inWindowPoints, zoomedByKey } from '../shared/app-zoom.js'
 import { ATTACHMENT_PICKER_FILTERS, ATTACHMENT_PICKER_HINT } from '../shared/attachment-limits.js'
 import { readBrowserDataKinds } from '../shared/browser-data.js'
+import { readBrowserHistoryRequest } from '../shared/browser-history.js'
 import { type BrowserPaneRequest, readBrowserRequest } from '../shared/browser-pane.js'
 import type { ChangeScope } from '../shared/change-protocol.js'
 import type { CommandId } from '../shared/commands.js'
@@ -74,6 +75,7 @@ import type {
 	PalSubscriptionDisable,
 } from '../shared/pal-communication-protocol.js'
 import { type PaneMenuState, readPaneMenuState } from '../shared/pane-menu.js'
+import { PR_WATCH_OFF, readPrWatchChange } from '../shared/pr-watch-protocol.js'
 import { parseArchiveProjectChatsOptions } from '../shared/project-archive-chats-protocol.js'
 import type { ProjectFilesAddRequest } from '../shared/project-files-protocol.js'
 import {
@@ -146,6 +148,7 @@ import {
 import { BringBack } from './bring-back.js'
 import { BrowserAllowedSites } from './browser-allowed-sites.js'
 import { browserDataSummary, clearBrowserData } from './browser-data.js'
+import { BrowsingHistory } from './browser-history.js'
 import {
 	AGENT_PERSISTENT_PARTITION,
 	BrowserPaneHost,
@@ -277,6 +280,7 @@ import { PalStreamProxy } from './pal-stream-proxy.js'
 import { paneMenuItems } from './pane-menu.js'
 import { pointerViewPreferences } from './pane-pointer.js'
 import { PendingQueue, readQuickEntry } from './pending-entries.js'
+import { PrWatch } from './pr-watch.js'
 import { LegacyAccessMirror, ProjectAccess, mirrorToOlderFiles } from './project-access.js'
 import { projectDraftOwner } from './project-draft-owner.js'
 import {
@@ -1768,6 +1772,15 @@ setInterval(() => void pullRequests.refresh(), PULL_REQUEST_TICK_MS).unref()
 app.on('browser-window-focus', () => void pullRequests.refresh())
 /** Set once the menus exist; an event told before then has no menu to change. */
 const menus: { changed?: () => void } = {}
+// Made after the operator, which asks it which engines to keep up.
+let prWatch: PrWatch | undefined
+// Every Stop the person presses goes through these, wherever it is, so that the watch hears of each.
+const stopReply = (sessionId: string) => {
+	prWatch?.stopped(sessionId)
+	return operator.cancel(sessionId)
+}
+/** And every message of theirs through this one: a watch they stopped goes on. */
+const personWrote = (sessionId: string) => prWatch?.wrote(sessionId)
 const operator: Operator = new Operator(
 	command,
 	(event: DesktopEvent) => {
@@ -1776,6 +1789,9 @@ const operator: Operator = new Operator(
 			event.kind === 'conversation-removed' ||
 			event.kind === 'project-removed'
 		) {
+			// Archived one at a time or all at once, a conversation that is gone is watched no more.
+			for (const id of event.kind === 'conversation-removed' ? [event.sessionId] : event.sessionIds)
+				prWatch?.forget(id)
 			try {
 				workspace.retireTabs(
 					event.kind === 'conversation-removed' ? [event.sessionId] : event.sessionIds,
@@ -1883,6 +1899,7 @@ const operator: Operator = new Operator(
 		},
 		autoReconnect: true,
 		terminalsOpen: (projectId: string): boolean => terminalTabsOpen(projectId),
+		prWatched: (projectId: string): boolean => prWatch?.watching(projectId) ?? false,
 		terminalsInUse: (projectId?: string): boolean => terminalTabsInUse(projectId),
 		terminalsWorking: () => terminalProjectsWorking(),
 		closeTerminalsIn: async (folder: string, conversationId: string) => {
@@ -2094,7 +2111,7 @@ working.pill = new WorkingPill({
 			diagnostics,
 			() => process.platform === 'darwin' && settingsStore.get().screenTaskNotch,
 		),
-	stop: (sessionId) => operator.cancel(sessionId),
+	stop: stopReply,
 	haltQueue: (sessionId) => operator.haltQueue(sessionId),
 	answer: (sessionId, requestId, response) =>
 		operator.respondPermission(sessionId, requestId, response),
@@ -2326,6 +2343,11 @@ const viewState = new StateStore({
 		return () => clearTimeout(timer)
 	},
 	onError: (error) => diagnostics.record('ipc_failed', { operation: 'viewState', error }),
+})
+/** The pages visited in the built-in browser, in a file of their own. */
+const browsingHistory = new BrowsingHistory({
+	file: join(app.getPath('userData'), 'browser-history.json'),
+	onError: (error) => diagnostics.record('browsing_history_failed', { error }),
 })
 /** The window whose write is being applied, so its change is not sent back to it. */
 let viewStateOrigin: string | undefined
@@ -3130,9 +3152,10 @@ async function osState(): Promise<OsState> {
 const voiceInput = new VoiceInputManager({
 	conversation: {
 		activity: (sessionId) => operator.voiceActivity(sessionId),
-		cancel: (sessionId) => operator.cancel(sessionId),
+		cancel: stopReply,
 		dropSpoken: (sessionId) => operator.dropSpoken(sessionId),
 		sendSpoken: async (sessionId, text) => {
+			personWrote(sessionId)
 			await operator.sendSpoken(sessionId, text)
 		},
 	},
@@ -3343,6 +3366,7 @@ function register(): void {
 		['attachments', 0],
 		['jobs', 0],
 		['browserPane', 0],
+		['autoVerify', 0],
 		['readJob', 0],
 		['agentSupport', 0],
 		['listAgents', 0],
@@ -3361,6 +3385,7 @@ function register(): void {
 		['undoPreview', 0],
 		['turnRestoreSupport', 0],
 		['listCommands', 1],
+		['listMentions', 1],
 		['locateFiles', 0],
 		['toolOutput', 0],
 		['earlierHistory', 0],
@@ -3423,6 +3448,7 @@ function register(): void {
 		['revokeComputerApp', 0],
 		['removeConversationAllow', 0],
 		['stopJob', 0],
+		['setAutoVerify', 0],
 		['skipWorkflowAgent', 0],
 		['renameConversation', 0],
 		['suggestConversationTitle', 0],
@@ -3937,13 +3963,14 @@ function register(): void {
 	const heldAtAsking = new Map<string, Set<Electron.Session>>()
 	handleWindow('browserData', ({ id }) => {
 		heldAtAsking.set(id, browsedNow())
-		return browserDataSummary(browserData())
+		return browserDataSummary(browserData(), browsingHistory)
 	})
 	handleWindow('clearBrowserData', ({ id }, kinds: unknown) =>
 		clearBrowserData(
 			browserData(),
 			readBrowserDataKinds(kinds),
 			(owned) => !heldAtAsking.get(id)?.has(owned) && !browsedNow().has(owned),
+			browsingHistory,
 		),
 	)
 	handle('openNotificationSettings', async () => {
@@ -4281,7 +4308,10 @@ function register(): void {
 		return projectSettingsStore.patch(id as string, change)
 	})
 	handle('archivedProjects', () => projectSettingsStore.idsWith('archived'))
-	handle('projectInstructions', (id: unknown) => readProjectInstructions(projectFolder(id)))
+	// A conversation in a worktree asks about its own folder.
+	handle('projectInstructions', async (id: unknown) =>
+		readProjectInstructions((await operator.ownFolder(id)) ?? projectFolder(id)),
+	)
 	handle('saveProjectInstructions', (id: unknown, text: unknown, revision: unknown) => {
 		if (typeof text !== 'string' || typeof revision !== 'string')
 			throw new ExpectedHostAnswer('The instructions are not text.')
@@ -4978,15 +5008,28 @@ function register(): void {
 		operator.updatePal(id, revision, changes),
 	)
 	handle('deletePal', (id: string, revision: number) => operator.deletePal(id, revision))
-	handle('removeConversation', async (id: string, options?: unknown) => {
+	const removeConversation = async (id: string, options?: unknown) => {
 		releaseAwake((sessionId) => sessionId === id)
 		const result = await operator.removeConversation(id, stopFirst(options))
 		// What the window kept about it (panel tabs, presentation) goes with it.
 		if (typeof id === 'string') {
 			for (const pane of browserPanes.values()) pane.forgetConversation(id)
 			viewState.forgetConversation(id, { archived: result.archived })
+			prWatch?.forget(id)
 		}
 		return result
+	}
+	handle('removeConversation', removeConversation)
+	prWatch = new PrWatch({
+		file: join(app.getPath('userData'), 'pr-watch.json'),
+		read: (projectId, number) => operator.projectPrReview(projectId, number),
+		worksAt: (id) => operator.workPlaceId(id),
+		busy: (id) => operator.watchBusy(id),
+		shown: (id) => conversationsShown.all().includes(id),
+		focused: () =>
+			windows.entries().some(([, window]) => !window.isDestroyed() && window.isFocused()),
+		send: (id, message, pasted) => operator.sendWatched(id, message, pasted),
+		archive: (id) => removeConversation(id),
 	})
 	// Project row: archive every chat of a project, and keep a project at the top of the list.
 	handle('archiveProjectChats', (projectId: string, options: unknown) =>
@@ -5088,6 +5131,13 @@ function register(): void {
 		operator.mcpServerAction(projectId, name, action),
 	)
 	handle('mcpServers', (id: string) => operator.mcpServers(id))
+	handle('connectorTools', (id: string, name: unknown) => operator.connectorTools(id, name))
+	handle('setConnectorToolChoice', (id: string, name: unknown, effect: unknown, tools: unknown) =>
+		operator.setConnectorToolChoice(id, name, effect, tools),
+	)
+	handle('setConnectorSkills', (id: string, name: unknown, on: unknown) =>
+		operator.setConnectorSkills(id, name, on),
+	)
 	handle('hooksView', (id?: string) => operator.hooksView(id))
 	handle('hooksAnswer', (id: unknown, answer: unknown, entry: unknown) =>
 		operator.hooksAnswer(id, answer, entry),
@@ -5227,6 +5277,14 @@ function register(): void {
 	)
 	handle('projectPr', (id: string) => operator.projectPr(id))
 	handle('projectPrReview', (id: string) => operator.projectPrReview(id))
+	handle('projectPrAction', (id: string, request: unknown) => operator.projectPrAction(id, request))
+	handle('prWatch', (id: string, number: number) => prWatch?.view(id, number) ?? PR_WATCH_OFF)
+	handle('setPrWatch', (id: string, asked: unknown) => {
+		const change = readPrWatchChange(asked)
+		if (!change || typeof id !== 'string' || !id || !prWatch)
+			throw new Error('Invalid pull request watch.')
+		return prWatch.set(id, change)
+	})
 	handle('projectBranches', (id: string) => operator.projectBranches(id))
 	handle('projectSwitchBranch', (id: string, request: unknown) =>
 		operator.projectSwitchBranch(id, request),
@@ -5894,12 +5952,15 @@ function register(): void {
 	handle('moveAttachments', (owner: string, target: string, words?: string, only?: string[]) =>
 		operator.moveAttachments(owner, target, words, only),
 	)
-	handle('send', (id: string, prompt: string, options?: DesktopSendOptions) =>
-		operator.send(id, prompt, options),
-	)
-	handle('sendCurrent', (id: string, prompt: string, options?: DesktopSendOptions) =>
-		operator.sendCurrent(id, prompt, options),
-	)
+	// The person's own message lets a watch they stopped go on.
+	handle('send', (id: string, prompt: string, options?: DesktopSendOptions) => {
+		personWrote(id)
+		return operator.send(id, prompt, options)
+	})
+	handle('sendCurrent', (id: string, prompt: string, options?: DesktopSendOptions) => {
+		personWrote(id)
+		return operator.sendCurrent(id, prompt, options)
+	})
 	handle(
 		'retryTurn',
 		(
@@ -5910,9 +5971,16 @@ function register(): void {
 		) => operator.retryTurn(id, turnId, checkpointId, options),
 	)
 	handle('retryLastTurn', (id: string) => operator.retryLastTurn(id))
-	handle('stopHandoff', (id: string) => operator.stopHandoff(id))
+	handle('stopHandoff', (id: string) => {
+		prWatch?.stopped(id)
+		return operator.stopHandoff(id)
+	})
 	handle('continueWithoutReply', (id: string) => operator.continueWithoutReply(id))
-	handle('takeBackMessage', (id: string) => operator.takeBack(id))
+	// Stop pressed before anything of the reply was shown.
+	handle('takeBackMessage', (id: string) => {
+		prWatch?.stopped(id)
+		return operator.takeBack(id)
+	})
 	handle('reopenLastMessage', (id: string, messageId: string) =>
 		operator.reopenLastMessage(id, messageId),
 	)
@@ -5936,6 +6004,7 @@ function register(): void {
 		operator.rewindCode(id, before),
 	)
 	handle('listCommands', (projectId: string, id?: string) => operator.listCommands(projectId, id))
+	handle('listMentions', (projectId: string, id?: string) => operator.listMentions(projectId, id))
 	handle('compactConversation', (id: string, instructions?: string) =>
 		operator.compactConversation(id, instructions),
 	)
@@ -5972,7 +6041,7 @@ function register(): void {
 	handle('saveDraftSettings', (owner: string, value: DraftSettings) =>
 		operator.saveDraftSettings(owner, value),
 	)
-	handle('cancel', (id: string) => operator.cancel(id))
+	handle('cancel', stopReply)
 	handle('takeQueued', (id: string, itemId?: string) => operator.takeQueued(id, itemId))
 	handle('updateQueued', (id: string, itemId: string, prompt: string, command?: boolean) =>
 		operator.updateQueued(id, itemId, prompt, command),
@@ -6012,6 +6081,9 @@ function register(): void {
 	handle('revokeComputerApp', (id: string, app: string) => operator.revokeComputerApp(id, app))
 	handle('computerAllowedApps', () => operator.alwaysAllowedApps())
 	handle('removeComputerAllowedApp', (app: unknown) => operator.removeAlwaysAllowedApp(app))
+	handle('browserHistory', (request: unknown) =>
+		browsingHistory.handle(readBrowserHistoryRequest(request)),
+	)
 	handle('browserAllowedSites', () => operator.alwaysAllowedSites())
 	handle('removeBrowserAllowedSite', (origin: unknown) => operator.removeAlwaysAllowedSite(origin))
 	handle('removeConversationAllow', (id: string, key: string) =>
@@ -6045,6 +6117,8 @@ function register(): void {
 		operator.setAutoCompact(id, provider, model, value),
 	)
 	handle('stopJob', (id: string, job: string) => operator.stopJob(id, job))
+	handle('autoVerify', (id: string) => operator.autoVerify(id))
+	handle('setAutoVerify', (id: string, on: unknown) => operator.autoVerify(id, on === true))
 	handle('skipWorkflowAgent', (id: string, runId: string, index: number) =>
 		operator.skipWorkflowAgent(id, runId, index),
 	)
@@ -6197,12 +6271,17 @@ async function createWindow(
 		caseless: process.platform === 'win32',
 		cookieScope: () => settingsStore.get().browserCookies,
 		tabState: viewState,
+		history: browsingHistory,
 		send: (state) => {
 			if (!window.isDestroyed()) window.webContents.send('namzu:browser-event', state)
 		},
 	})
 	browserPanes.set(windowId, paneHost)
 	paneWindows.set(windowId, window)
+	// Told only on macOS; the pane decides by where the pointer is.
+	window.on('swipe', (_event, direction) =>
+		paneHost.swipe(direction, screen.getCursorScreenPoint()),
+	)
 	agentPaneRelay.addHost(paneHost)
 	// The header's menu button stands in for the menu bar; keep the native accelerators without
 	// adding the operating system's menu row on Windows and Linux.
@@ -7364,6 +7443,7 @@ const flushForSessionEnd = createSessionEndFlush({
 	},
 	flushViewState: () => {
 		viewState.flush(true)
+		browsingHistory.flush()
 		// Typed words still waiting for a pause are written before Windows ends the session.
 		operator.flushDrafts()
 	},
@@ -7398,6 +7478,7 @@ function shutdown(forUpdate = false): Promise<void> {
 	computerGlow.close()
 	sidebarSnapshot.flush()
 	viewState.flush()
+	browsingHistory.flush()
 	operator.flushDrafts()
 	// A check that runs is stopped and the engine log reaches its file; a stuck one is not waited for.
 	const engineStop = engineDelivery
@@ -7411,6 +7492,7 @@ function shutdown(forUpdate = false): Promise<void> {
 		stopListening: () => voiceInput.stopAll('quit'),
 		shutdownTerminals: () => terminals.shutdown(),
 		closeRuntimes: async () => {
+			prWatch?.dispose()
 			await operator.close()
 			await engineStop
 			await historySaved

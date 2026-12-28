@@ -17,7 +17,7 @@ export function BrowserDataDialog({
 	returnFocus: () => HTMLElement | null
 }) {
 	const [summary, setSummary] = useState<BrowserDataSummary>()
-	const [kinds, setKinds] = useState({ siteData: true, cache: true })
+	const [kinds, setKinds] = useState({ history: true, siteData: true, cache: true })
 	const [pending, setPending] = useState(false)
 	const [error, setError] = useState('')
 	const cancel = useRef<HTMLButtonElement>(null)
@@ -42,7 +42,19 @@ export function BrowserDataDialog({
 			setPending(false)
 		}
 	}
+	const visited = summary?.history
 	const choices = [
+		{
+			key: 'history' as const,
+			label: 'Browsing history',
+			detail: !visited
+				? ''
+				: visited.sites === 0
+					? 'No sites visited.'
+					: visited.sites === 1
+						? `From ${visited.last}.`
+						: `From ${visited.last} + ${visited.sites - 1} ${visited.sites === 2 ? 'site' : 'sites'}.`,
+		},
 		{
 			key: 'siteData' as const,
 			label: 'Cookies and site data',
@@ -112,7 +124,7 @@ export function BrowserDataDialog({
 							</Button>
 							<Button
 								variant="destructive"
-								disabled={pending || !summary || !(kinds.siteData || kinds.cache)}
+								disabled={pending || !summary || !(kinds.history || kinds.siteData || kinds.cache)}
 								onClick={() => void remove()}
 							>
 								Delete data

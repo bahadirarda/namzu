@@ -535,7 +535,9 @@ it('returns the custom review choice to the composer and sends exact instruction
 	await screen.waitForRender()
 	screen.press('\r')
 	await promptsSent(1)
-	expect(reviewPrompts).toEqual(['focus on cancellation races'])
+	expect(reviewPrompts).toHaveLength(1)
+	// The words as written, then how a review is done.
+	expect(reviewPrompts[0]).toMatch(/^focus on cancellation races\n\nLevel: medium\./)
 })
 
 it('routes uncommitted and commit presets through the same model-input FIFO', async () => {

@@ -4,6 +4,7 @@ import { wrapUntrusted } from '../../tools/untrusted-envelope.js'
 import type { MCPPromptDefinition, MCPPromptMessage } from '../../types/connector/index.js'
 import type { ToolContext, ToolDefinition, ToolResult } from '../../types/tool/index.js'
 import type { MCPClient } from './client.js'
+import { signInRefusal } from './sign-in-refusal.js'
 
 /**
  * A server's prompt, as something the model can ask for.
@@ -154,6 +155,7 @@ export function mcpPromptToToolDefinition(
 					error: `Could not fetch prompt "${prompt.name}" from ${serverName}: ${
 						err instanceof Error ? err.message : String(err)
 					}`,
+					...signInRefusal(err),
 				}
 			}
 		},

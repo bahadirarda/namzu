@@ -4,7 +4,7 @@
  * same files, precedence, reserved names, and rules for the shell lines a command holds.
  */
 
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 
 import { InlineShellError, expandPluginRootText } from '@namzu/sdk'
@@ -178,6 +178,17 @@ export interface TypedCommandRun {
 	readonly commandText: string
 	/** The skill's own hooks, attached for it; take them off if the message is never sent. */
 	readonly hooks?: { readonly remove: () => void }
+}
+
+/**
+ * `/init`, the one of the terminal's own commands the app offers: the line stays what was sent and
+ * the model reads the terminal's words for writing AGENTS.md. The app sends it where there is none;
+ * sent again, or delivered after the file came to be, the words say not to write over it.
+ */
+export async function initCommand(folder: string): Promise<TypedCommandRun> {
+	const { initPrompt } = await import('../tui/slashCommands.js')
+	const file = join(folder, 'AGENTS.md')
+	return { commandText: initPrompt(existsSync(file) ? [file] : []) }
 }
 
 /**

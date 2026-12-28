@@ -17,6 +17,7 @@ import { type ThreadState, type TimelineEntry, threadPhase } from '../shared/pro
 import type { ChatMessage } from '../shared/protocol.js'
 import { replyTextOf } from '../shared/reply.js'
 import type { ScheduleResultAnswer } from '../shared/schedule-protocol.js'
+import { serviceAskText } from '../shared/service-asks.js'
 import type { TranscriptDetail } from '../shared/settings-protocol.js'
 import { THREAD_NEWS_HINT, type ThreadNews, threadNewsLine } from '../shared/thread-news.js'
 import {
@@ -53,6 +54,7 @@ import { renderedEqual } from './rendered-equal.js'
 import { RepeatRow, repeatGroups } from './repeat-run.js'
 import { ReplyAnnouncement } from './reply-announcement.js'
 import { promptRowRests, stoppedPrompt } from './reply-end.js'
+import { findingsOfTool } from './review-findings-model.js'
 import { useSavedToolOutput } from './saved-tool-output.js'
 import { scheduleCreatedOfTool } from './schedule-review-card-model.js'
 import { ScheduledResultRow } from './scheduled-results.js'
@@ -686,7 +688,13 @@ function drawnEntries(thread: ThreadState, entries: TimelineEntry[]): TimelineEn
  */
 function isOrdinaryAction(thread: ThreadState, id: string): boolean {
 	const tool = thread.tools[id]
-	if (!tool || isDecisionTool(tool) || savedSkillOfTool(tool) || scheduleCreatedOfTool(tool))
+	if (
+		!tool ||
+		isDecisionTool(tool) ||
+		savedSkillOfTool(tool) ||
+		scheduleCreatedOfTool(tool) ||
+		findingsOfTool(tool)
+	)
 		return false
 	const presentation = toolTranscriptPresentation(thread, id)
 	return Boolean(
@@ -2401,6 +2409,11 @@ export function Transcript({
 									{savingNote(thread.saving)}
 								</output>
 							)}
+							{thread.serviceAsks?.map((line) => (
+								<output key={line.id} className="notice" data-service-ask-notice>
+									{serviceAskText(line)}
+								</output>
+							))}
 							{thread.contextCuts && (
 								<output className="notice" data-context-cut-notice>
 									{thread.contextCuts.map((line) => (

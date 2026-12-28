@@ -1054,7 +1054,7 @@ import {
 } from './rewind.js'
 import { type RuleDraft, editRuleDraft } from './rule-field.js'
 import { openRules } from './rules-panel.js'
-import { schedulerLine } from './schedule/host-commands.js'
+import { withProgress } from './running-tool-progress.js'
 import { type ScheduleIntegration, createScheduleIntegration } from './schedule/integration.js'
 import { type ScheduledResumeParams, scheduledMode } from './schedule/resume.js'
 import {
@@ -1088,7 +1088,7 @@ import {
 	withSavedEffort,
 } from './scope-choice.js'
 import { SelfMendingPauseRow } from './self-mending-pause-row.js'
-import { SHELL_LIVE_LINES, type ShellOutput } from './shell-cell.js'
+import type { ShellOutput } from './shell-cell.js'
 import { createShellExpansionSlot } from './shell-expansion-slot.js'
 import {
 	type ManagerKey,
@@ -1216,6 +1216,7 @@ import { runAutoCompactCommand } from '../integrations/compaction/auto-compact-s
 import { IDLE_COMPACTION_NOTICE } from '../integrations/compaction/idle-compaction.js'
 import { ApprovalNotifier } from '../integrations/notifications/approval.js'
 import { IdleNotifier } from '../integrations/notifications/idle.js'
+import { buildReportFindingsTool } from '../integrations/review/findings-tool.js'
 import { joinText } from '../reply-text.js'
 import { startupMark, startupNow, startupReady, startupSpan } from '../startup-record.js'
 import { type AgentsFocus, hostSlot } from '../workspaces/signal.js'
@@ -1254,10 +1255,11 @@ import { GENERATE_IMAGE_TOOL } from './generated-image-rows.js'
 import { mergeGroupRows } from './group-rows.js'
 import { CONTINUE_BY_HAND, waitsOutLimits, withoutLimitWait } from './limit-wait.js'
 import { runMcpControl, toolServerStatus } from './mcp-control.js'
-import { type MentionSources, NO_MENTION_SOURCES, loadMentionSources } from './mention-sources.js'
 import {
 	type ExpandedMessage,
 	type MentionAccess,
+	type MentionSources,
+	NO_MENTION_SOURCES,
 	attachMentionedResources,
 	expandFileMentions,
 	listMentionableFiles,
@@ -1299,6 +1301,7 @@ import {
 	setRecapSetting,
 } from './recap-setting.js'
 import { recapRows, recapTurns } from './recap-turns.js'
+import { relativeStart } from './relative-start.js'
 import { requireSessionOptions } from './require-session-options.js'
 import {
 	type RestoreOptions,
@@ -1312,7 +1315,8 @@ import {
 	withSavedAgentRows,
 	workflowClosingRow,
 } from './restored-rows.js'
-import { reviewRequest } from './review-request.js'
+import { type ReviewOptions, typedReviewFlags } from './review-args.js'
+import { reviewRequest, withReviewMethod } from './review-request.js'
 import {
 	createPendingPaste,
 	rightClickPasteState,
@@ -1321,7 +1325,6 @@ import {
 } from './right-click-paste.js'
 import { SecretPrompt, useSecretPrompt } from './secret-prompt.js'
 import { moveSelection } from './selection-window.js'
-import { colourLine, plainOf } from './sgr-colour.js'
 import {
 	SHELL_BUSY_NOTICE,
 	describeShellEscape,
@@ -1406,6 +1409,7 @@ import {
 import { useIdleCompaction } from './use-idle-compaction.js'
 import { usePrStatus } from './use-pr-status.js'
 import { useSelectionIndex } from './use-selection-index.js'
+import { useSkillConnectors } from './use-skill-connectors.js'
 import { useFooterReadings } from './useFooterReadings.js'
 import { useNotifications } from './useNotifications.js'
 import { useReadSearchGroup } from './useReadSearchGroup.js'
@@ -3191,6 +3195,7 @@ function AppBody({
 	const [mentionSources, setMentionSources] = useState<MentionSources>(NO_MENTION_SOURCES)
 	const mentionSourcesRef = useRef<MentionSources>(NO_MENTION_SOURCES)
 	mentionSourcesRef.current = mentionSources
+	const readMentions = useRef(() => {})
 	useEffect(() => {
 		if (!session || palDefinitionRef.current) {
 			setMentionSources(NO_MENTION_SOURCES)
@@ -3198,21 +3203,28 @@ function AppBody({
 		}
 		const controller = new AbortController()
 		const refresh = () => {
-			void loadMentionSources({
-				cwd: ctx.cwd,
-				...(session.mcpResources ? { resources: session.mcpResources } : {}),
-				signal: controller.signal,
-			}).then((next) => {
-				if (!controller.signal.aborted) setMentionSources(next)
-			})
+			// What reads the names is large, and the first screen needs none of them.
+			void import('./mention-sources.js')
+				.then(({ loadMentionSources }) =>
+					loadMentionSources({
+						...ctx,
+						session,
+						history: () => [sessionsRef.current, scopeRef.current?.sessionId],
+						signal: controller.signal,
+					}),
+				)
+				.then((next) => {
+					if (!controller.signal.aborted) setMentionSources(next)
+				})
 		}
+		readMentions.current = refresh
 		refresh()
 		const stop = session.onMcpSettled?.(refresh)
 		return () => {
 			controller.abort()
 			stop?.()
 		}
-	}, [session, ctx.cwd])
+	}, [session, ctx])
 	// The skills tool servers offer join the `/` menu as they arrive and when a
 	// server changes its list. The commands read from files are not touched.
 	useEffect(() => {
@@ -4781,6 +4793,14 @@ function AppBody({
 		},
 		[setRailFocus, setAgentSurface, openBackgroundTasks, openWorkflowFromRail, openAgentCockpit],
 	)
+	// What `/review` was typed with, for the target chosen after it.
+	const reviewOptionsRef = useRef<ReviewOptions>({})
+	// What was not typed in the command now being run from the queue.
+	const queuedUntypedRef = useRef<readonly { start: number; end: number }[]>([])
+	const reviewAsk = () => ({
+		...reviewOptionsRef.current,
+		trusted: (folder: string) => isTrusted(folder),
+	})
 	/** One git-backed review choice may be resolving while its visible picker remains authoritative. */
 	const reviewChoiceInFlightRef = useRef<object | null>(null)
 	const exitArmedRef = useRef<'Ctrl-C' | 'Ctrl-D' | null>(null)
@@ -4855,6 +4875,7 @@ function AppBody({
 		if (!root || (last && (!last.done || Date.now() - last.at < MENTION_LIST_FRESH_MS))) return
 		const load = { at: Date.now(), done: false }
 		mentionLoadRef.current = load
+		readMentions.current()
 		void listMentionableFiles(root.cwd, appLifetime.signal, {
 			respectGitignore: root.respectGitignore,
 		}).then((files) => {
@@ -8778,9 +8799,15 @@ function AppBody({
 				if (value === 'custom') {
 					setChoicePicker(null)
 					composerDraftTokenRef.current += 1
+					const { level, fix, comment } = reviewOptionsRef.current
 					setComposerDraft({
 						token: composerDraftTokenRef.current,
-						text: '/review ',
+						// What was typed with the command stands in front of the instructions.
+						typed: true,
+						text: `/review ${[level, fix && '--fix', comment && '--comment']
+							.filter(Boolean)
+							.map((word) => `${word} `)
+							.join('')}`,
 					})
 					return
 				}
@@ -8846,7 +8873,7 @@ function AppBody({
 							return
 						}
 
-						const review = await reviewRequest(ctx.cwd, { kind: 'uncommitted' })
+						const review = await reviewRequest(ctx.cwd, { kind: 'uncommitted' }, reviewAsk())
 						if (
 							appLifetime.signal.aborted ||
 							reviewChoiceInFlightRef.current !== operation ||
@@ -8876,7 +8903,7 @@ function AppBody({
 				reviewChoiceInFlightRef.current = operation
 				void (async () => {
 					try {
-						const review = await reviewRequest(ctx.cwd, { kind: 'branch', branch })
+						const review = await reviewRequest(ctx.cwd, { kind: 'branch', branch }, reviewAsk())
 						if (
 							appLifetime.signal.aborted ||
 							reviewChoiceInFlightRef.current !== operation ||
@@ -8900,12 +8927,18 @@ function AppBody({
 				return
 			}
 			if (picker.kind === 'review-commit') {
-				advanceQueueContinuation()
-				enqueueQueued({
-					kind: 'human',
-					text: commitReviewPrompt((value as ReviewCommit).sha),
-				})
+				const { sha } = value as ReviewCommit
 				setChoicePicker(null)
+				void withReviewMethod(
+					ctx.cwd,
+					commitReviewPrompt(sha),
+					{ kind: 'commit', sha },
+					reviewAsk(),
+				).then((text) => {
+					if (appLifetime.signal.aborted) return
+					advanceQueueContinuation()
+					enqueueQueued({ kind: 'human', text })
+				})
 				return
 			}
 			setChoicePicker(null)
@@ -9872,6 +9905,8 @@ function AppBody({
 							...resolvedOptions,
 							...(toolServersNow ? { mcpServers: toolServersNow.servers } : {}),
 							extraTools: [
+								// What `/review` hands its findings over with.
+								buildReportFindingsTool(),
 								...peerTools,
 								...(scheduleRef.current?.tools() ?? []),
 								...(saveSkillToolRef.current ? [saveSkillToolRef.current] : []),
@@ -12412,13 +12447,15 @@ function AppBody({
 		let live = true
 		const home = () => sessionsRef.current?.root ?? resolveNamzuHome()
 		const askScheduler = () =>
-			void schedulerLine(home()).then(
-				(scheduler) => {
-					const open = scheduleScreenRef.current
-					if (live && open) setScheduleScreen({ ...open, scheduler })
-				},
-				() => undefined,
-			)
+			void import('./schedule/host-commands.js')
+				.then(({ schedulerLine }) => schedulerLine(home()))
+				.then(
+					(scheduler) => {
+						const open = scheduleScreenRef.current
+						if (live && open) setScheduleScreen({ ...open, scheduler })
+					},
+					() => undefined,
+				)
 		askScheduler()
 		let ticks = 0
 		const timer = setInterval(() => {
@@ -16610,22 +16647,9 @@ function AppBody({
 					// A terminal event may already have removed this call. Never recreate
 					// a live row from late diagnostic state.
 					if (index < 0) break
-					const current = running[index] as RunningTool
-					const { fraction: _fraction, ...withoutFraction } = current
-					const updated: RunningTool = {
-						...withoutFraction,
-						// The one-line status is plain; the tail keeps the colour the command printed.
-						progress: plainOf(colourLine(event.message)),
-						...(current.command !== undefined
-							? {
-									tail: [...(current.tail ?? []), colourLine(event.message)].slice(
-										-SHELL_LIVE_LINES,
-									),
-								}
-							: {}),
-						...(event.fraction !== undefined ? { fraction: event.fraction } : {}),
-						...(event.outputLines !== undefined ? { outputLines: event.outputLines } : {}),
-					}
+					const updated = withProgress(running[index] as RunningTool, event)
+					// A call counted in the group's line stops counting as running there too.
+					if (event.ended) readSearchGroup.finish(`${event.turnId ?? ''}:${event.toolUseId}`, [])
 					activeToolsRef.current = [
 						...running.slice(0, index),
 						updated,
@@ -20186,6 +20210,15 @@ function AppBody({
 		  ) => void)
 		| undefined
 	>(undefined)
+	const offerConnectors = useSkillConnectors({
+		session,
+		ctx,
+		hostCommands,
+		userCommands,
+		asks: turnAsksRef,
+		conversation: conversationGenRef,
+		say: pushMessage,
+	})
 	/**
 	 * Inside a workspaces host, `/tasks`, `/workflows` and `/team` open the agents screen on the matching
 	 * row instead of their own dialogs. False (and nothing happens) outside a host, with the earlier
@@ -20715,6 +20748,9 @@ function AppBody({
 						text: dispatch.trim(),
 						command: true,
 						...(meta.source === 'composer' ? { recallable: true as const } : {}),
+						...(meta.source === 'composer' && (meta.notTyped || meta.pasted)
+							? { notTyped: [...(meta.notTyped ?? []), ...(meta.pasted ?? [])] }
+							: {}),
 					}),
 				)
 				return
@@ -21988,6 +22024,7 @@ function AppBody({
 					}
 					case 'load-skill': {
 						activateSkill(slash.name)
+						offerConnectors({ name: slash.name })
 						return
 					}
 					case 'new-skill':
@@ -22312,6 +22349,8 @@ function AppBody({
 						// that second pass finds them in `expansionAnsweredRef` and
 						// `shellExpandedSlot`. A command that fails, or is refused, is said and
 						// nothing is sent.
+						const again = () => handleSubmitRef.current?.(value, attachments, mode, meta)
+						if (offerConnectors({ line: dispatch }, again)) return
 						let promptText = slash.text
 						const lifecycleHooks = session?.lifecycleHooks
 						const skillShell = slash.shell ? session?.skillShell : undefined
@@ -22548,11 +22587,35 @@ function AppBody({
 						return
 					}
 					case 'review': {
+						const { comment, fix, ...options } = slash.options ?? {}
+						// Words pasted into the line turn nothing on: a flag is the person's to type.
+						const untyped =
+							meta.source === 'composer'
+								? [...(meta.notTyped ?? []), ...(meta.pasted ?? [])]
+								: queuedUntypedRef.current
+						const typed = typedReviewFlags(value, untyped)
+						// Words of the person's own may ask for a change or a post; a model's or a paste may not.
+						const instructed = !modelCommandRef.current && untyped.length === 0
+						// Posting is for the person to ask for: a review the model started reports only.
+						reviewOptionsRef.current = {
+							...options,
+							...(fix && typed.fix ? { fix } : {}),
+							...(comment && typed.comment && !modelCommandRef.current ? { comment } : {}),
+						}
 						if (slash.instructions) {
-							// Custom instructions are already operator-authored model input.
-							// They take the ordinary FIFO below rather than a second send path.
-							outgoing = slash.instructions
-							break
+							// The words go first as written; how a review is done goes with them.
+							const held = attachments?.length ? { attachments: [...attachments] } : {}
+							void withReviewMethod(
+								ctx.cwd,
+								slash.instructions,
+								{ kind: 'uncommitted' },
+								{ ...reviewAsk(), instructed },
+							).then((text) => {
+								if (appLifetime.signal.aborted) return
+								advanceQueueContinuation()
+								enqueueQueued({ kind: 'human', text, ...held })
+							})
+							return
 						}
 						const values: readonly ReviewPreset[] = [
 							'base-branch',
@@ -23266,7 +23329,14 @@ function AppBody({
 						!expanded.media &&
 						inbox.accept({
 							prompt,
-							message: createUserMessage(expanded.sendText, prompt.attachments),
+							message:
+								expanded.inlined && expanded.attached.length === 0
+									? {
+											// What was said about things named with `@` is not the person's words.
+											...createUserMessage(outgoing, prompt.attachments),
+											commandText: expanded.inlined,
+										}
+									: createUserMessage(expanded.sendText, prompt.attachments),
 							attachedFiles: expanded.attached.length,
 							queuedBefore: [...roundQueueRef.current.items()],
 						})
@@ -23342,6 +23412,7 @@ function AppBody({
 			terminal.rows,
 			userCommands,
 			attachSkillHooks,
+			offerConnectors,
 		],
 	)
 	handleSubmitRef.current = handleSubmit
@@ -24440,12 +24511,14 @@ function AppBody({
 			roundQueueRef.current.replace([])
 			queuedBehindCommandRef.current = behind
 			modelCommandRef.current = next.byModel === true
+			queuedUntypedRef.current = next.notTyped ?? []
 			try {
 				handleSubmit(next.text, undefined, 'submit', {
 					source: 'queued-command',
 				})
 			} finally {
 				modelCommandRef.current = false
+				queuedUntypedRef.current = []
 				roundQueueRef.current.replace([...roundQueueRef.current.items(), ...behind])
 				queuedBehindCommandRef.current = null
 			}
@@ -28612,16 +28685,6 @@ export function workflowRunOption(
 		relativeStart(run.startedAt),
 	]
 	return { label: scriptText(run.name, { maxCells: 48 }), description: columns.join(' · ') }
-}
-
-/** `just now` / `12m ago` / `3h ago` / `2d ago` — the same buckets a conversation's own resume picker shows. */
-function relativeStart(startedAt: number): string {
-	const minutes = Math.round((Date.now() - startedAt) / 60_000)
-	if (minutes < 1) return 'just now'
-	if (minutes < 60) return `${minutes}m ago`
-	const hours = Math.round(minutes / 60)
-	if (hours < 24) return `${hours}h ago`
-	return `${Math.round(hours / 24)}d ago`
 }
 
 /** The model identity, with the account after it when the conversation has one worth naming. */

@@ -509,6 +509,12 @@ type CoreSessionEvent =
 			readonly childSessionId?: string
 			readonly childStatus?: import('../agent/task.js').AgentTaskState
 			output?: import('../tool/index.js').ToolOutputWindow
+			/**
+			 * A command's own process has ended; its `tool_completed` follows. That one
+			 * waits for the session log, this does not: a host can show the command as
+			 * over while a slow log is still being written.
+			 */
+			readonly ended?: { readonly failed: boolean }
 	  }
 	/** Provider-executed activity, retained as evidence rather than a local tool request. */
 	| {

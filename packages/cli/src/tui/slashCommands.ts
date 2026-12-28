@@ -15,7 +15,7 @@ import { TURNED_OFF_WORDS } from '../integrations/mcp/switch.js'
 import type { PluginHookProblem } from '../integrations/plugins/hook-entries.js'
 import { sourcePolicyOf } from '../integrations/plugins/installed-source.js'
 import { readKnownMarketplaces } from '../integrations/plugins/records.js'
-import { marketplaceRefreshSkip } from '../integrations/plugins/remote-marketplace.js'
+import { marketplaceRefreshSkip } from '../integrations/plugins/refresh-skip.js'
 import type { PluginHookEntryView } from '../integrations/plugins/runtime.js'
 import {
 	type ApiKeyLogoutTarget,
@@ -43,6 +43,7 @@ import type { AttachedSkillHook } from '../skills/skill-hooks.js'
 import { CLI_VERSION } from '../version.js'
 import { widthOf } from './fullscreen/cells.js'
 import { displayPath, homePath, plural } from './person-terms.js'
+import { type ReviewOptions, readReviewArgs } from './review-args.js'
 import { statusCard } from './status-card.js'
 import { scriptText, terminalDisplayText } from './terminal-display.js'
 import { isToolServerTimeout } from './tool-server-rows.js'
@@ -365,7 +366,7 @@ export type SlashAction =
 	 * a PROMPT rather than a message, so the answer arrives the way every other
 	 * answer does and lands in the transcript that gets saved.
 	 */
-	| { kind: 'review'; instructions?: string }
+	| { kind: 'review'; instructions?: string; options?: ReviewOptions }
 	/**
 	 * A command the KERNEL registered, to be dispatched and rendered.
 	 *
@@ -537,6 +538,7 @@ export interface SlashContext {
 			readonly name: string
 			readonly tools: readonly string[]
 			readonly instructions?: string
+			readonly skills?: 'on' | 'off'
 			readonly drift?: {
 				readonly added: readonly string[]
 				readonly removed: readonly string[]
@@ -2458,15 +2460,20 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 		argumentSpec: {},
 		modelRun: 'confirm',
 		help: {
-			usage: ['/review [instructions]'],
+			usage: ['/review [low|medium|high|xhigh|max] [--fix] [--comment] [instructions]'],
 			details: [
 				'Without instructions, opens the review target menu. Starting a review uses the selected model.',
+				'A level says how widely to look. --fix applies the findings to the working tree; --comment posts them on the branch’s pull request.',
 			],
 		},
 		description: 'Choose a review target, or provide custom instructions: /review [instructions].',
 		action: (_ctx, args) => {
-			const instructions = args.join(' ').trim()
-			return instructions ? { kind: 'review', instructions } : { kind: 'review' }
+			const { instructions, options } = readReviewArgs(args)
+			return {
+				kind: 'review',
+				...(instructions ? { instructions } : {}),
+				...(Object.keys(options).length ? { options } : {}),
+			}
 		},
 	},
 	{
@@ -2479,6 +2486,7 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 				'login',
 				'enable',
 				'disable',
+				'skills',
 				'prompts',
 				'prompt',
 				'resources',
@@ -2489,6 +2497,7 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 				login: mcpAnyServerOrAll,
 				enable: mcpAnyServerOrAll,
 				disable: mcpAnyServerOrAll,
+				skills: mcpServerArguments,
 				prompts: mcpServerArguments,
 				prompt: mcpServerArguments,
 				resources: mcpServerArguments,
@@ -2505,15 +2514,23 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 		),
 		// Switching and reconnecting change the tools a reply holds, so they wait for it to end.
 		immediate: (args) =>
-			!['reconnect', 'enable', 'disable', 'prompts', 'prompt', 'resources', 'resource'].includes(
-				args[0] ?? '',
-			),
+			![
+				'reconnect',
+				'enable',
+				'disable',
+				'skills',
+				'prompts',
+				'prompt',
+				'resources',
+				'resource',
+			].includes(args[0] ?? ''),
 		help: {
 			usage: [
 				'/mcp [tools|details]',
 				'/mcp reconnect <server|all>',
 				'/mcp login <server|all>',
 				'/mcp enable|disable <server|all>',
+				'/mcp skills <server> on|off',
 				'/mcp prompts [server]',
 				'/mcp prompt <server> <name> [argument=value ...]',
 				'/mcp resources [server]',
@@ -3734,6 +3751,10 @@ export function renderMcp(
 				`connected, ${server.tools.length} ${server.tools.length === 1 ? 'tool' : 'tools'}`,
 			),
 		)
+		if (server.skills)
+			lines.push(
+				`  skills: ${server.skills} (/mcp skills ${terminalDisplayText(server.name)} ${server.skills === 'on' ? 'off' : 'on'})`,
+			)
 		const drift = server.drift
 		if (drift) {
 			for (const name of drift.added) lines.push(`  added: ${terminalDisplayText(name)}`)

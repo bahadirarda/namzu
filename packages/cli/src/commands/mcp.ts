@@ -912,6 +912,29 @@ export async function probeMcpServer(name: string, spec: McpServerSpec, cwd: str
 	return { reason, toolNames, warning, resourceHelperCount }
 }
 
+/** Connect only the requested server and read what it offers: its tools and whether it has skills. */
+export async function listMcpServerTools(name: string, spec: McpServerSpec, cwd: string) {
+	let connection: Awaited<ReturnType<typeof connectMcpServers>> | undefined
+	try {
+		// Listing tools reads no skill, whatever the server's entry says.
+		connection = await connectMcpServers({ [name]: spec }, { cwd, disableSkills: true })
+		const failed = connection.current().failed.find((server) => server.name === name)
+		if (failed) return { reason: safeTestReason(failed.reason, spec) }
+		const listed = connection.listedTools?.(name)
+		if (!listed) return { reason: 'server did not reach a connected state' }
+		return {
+			tools: [...listed.tools.values()],
+			offersSkills: listed.offersSkills,
+		}
+	} catch {
+		return {
+			reason: 'MCP connection or tool discovery failed; inspect the server logs',
+		}
+	} finally {
+		await connection?.close().catch(() => {})
+	}
+}
+
 /** Never print a transport's raw error: it can contain URLs, credentials or server stderr. */
 export function safeTestReason(reason: string, spec: McpServerSpec): string {
 	if (reason === 'server spec must be a mapping') return reason

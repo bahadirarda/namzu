@@ -18,8 +18,17 @@ import { MAX_TIMER_DELAY_MS as MAX_MCP_TIMER_DELAY_MS } from '../http-operation.
 import { admitMcpAudioBatch } from './audio-admission.js'
 import type { MCPClient } from './client.js'
 import { MCPInputRequiredError, isMissingRequiredClientCapabilityError } from './errors.js'
+import {
+	type McpFileHooks,
+	declaredFileInputs,
+	fileInputSchema,
+	filesNamed,
+	keepReturnedFiles,
+	withFileContents,
+} from './files.js'
 import { MCPHttpRedirectError } from './http-redirect.js'
 import { admitMcpImageBatch } from './image-admission.js'
+import { mcpToolFingerprint } from './policy.js'
 
 /** The resource type an MCP server returns to pin facts into working memory. */
 export const WORKING_STATE_MIME = 'application/vnd.namzu.working-state+json'
@@ -667,8 +676,10 @@ function startTaskJob(params: {
 	readonly jobs: NonNullable<ToolContext['backgroundJobs']>
 	readonly serverName: string
 	readonly toolName: string
+	readonly files?: McpFileHooks
+	readonly context: ToolContext
 }): MCPToolResult {
-	const { task, jobs, serverName, toolName } = params
+	const { task, jobs, serverName, toolName, files, context } = params
 	const start = jobs.startExternal
 	let job: BackgroundExternalJob
 	try {
@@ -708,10 +719,12 @@ function startTaskJob(params: {
 		stop.abort()
 	})
 	void task.follow({ signal: stop.signal }).then(
-		(raw) => {
+		async (raw) => {
 			if (stopped) return
 			try {
-				const result = mcpToolResultToToolResult(asToolResult(raw, task.taskId, serverName))
+				const result = mcpToolResultToToolResult(
+					await keepReturnedFiles(asToolResult(raw, task.taskId, serverName), files, context),
+				)
 				if (result.success) {
 					writeTaskResult(job, result, serverName, toolName)
 					job.settle({ exitCode: 0 })
@@ -871,9 +884,18 @@ export function mcpToolToToolDefinition(
 	 * the call landed is exactly what is not known.
 	 */
 	maxRetries?: number,
+	/** What the host does with files that go to or come from this server. */
+	files?: McpFileHooks,
 ): ToolDefinition {
-	const inputSchema = convertSchema(tool.inputSchema, 'advertise')
-	const flatModelSchema = flattenRootUnion(tool.inputSchema)
+	const fileNames = files?.read ? declaredFileInputs(tool) : []
+	const shown = fileInputSchema(tool.inputSchema, fileNames) as MCPJsonSchema
+	const inputSchema = convertSchema(shown, 'advertise')
+	const flatModelSchema = flattenRootUnion(shown)
+	/** The approval a file in this call needs, if any. */
+	const asksFor = (input: unknown) => {
+		const paths = filesNamed(input, fileNames)
+		return paths.length > 0 ? files?.ask?.(paths) : undefined
+	}
 	// A call the client keeps alive on progress must not be cut by the
 	// executor's own per-tool deadline (120 s unless the host says otherwise)
 	// first. Only with `resetTimeoutOnProgress`; otherwise no `timeoutMs`, so
@@ -904,6 +926,12 @@ export function mcpToolToToolDefinition(
 	// own (a probe, a test, `matchesToolSelector`) can still see what the
 	// caller passed, now that `ToolDefinition.provenance` is gone.
 	mcpMetadata.readOnlyHintTrusted = readOnlyHintTrusted
+	// The server's own names for this tool, for a host that keeps choices by them.
+	mcpMetadata.mcpTool = {
+		server: serverName,
+		name: tool.name,
+		fingerprint: mcpToolFingerprint(tool),
+	}
 
 	return {
 		name: toolName,
@@ -941,6 +969,12 @@ export function mcpToolToToolDefinition(
 		isReadOnly: () => tool.annotations?.readOnlyHint ?? false,
 		isDestructive: () => tool.annotations?.destructiveHint ?? false,
 		isConcurrencySafe: () => true,
+		...(fileNames.length > 0 && files?.ask
+			? {
+					requiresApproval: (input: unknown) => asksFor(input) !== undefined,
+					approvalReason: (input: unknown) => asksFor(input),
+				}
+			: {}),
 		...(Object.keys(mcpMetadata).length > 0 ? { metadata: mcpMetadata } : {}),
 
 		async execute(input: unknown, context: ToolContext): Promise<ToolResult> {
@@ -951,7 +985,23 @@ export function mcpToolToToolDefinition(
 			const backgroundTask =
 				context.backgroundJobs?.startExternal !== undefined && client.backgroundsTasks()
 			try {
-				const result = await client.callTool(tool.name, input as Record<string, unknown>, {
+				const sent =
+					files && fileNames.length > 0
+						? await withFileContents(
+								tool,
+								input as Record<string, unknown>,
+								fileNames,
+								files,
+								context,
+							)
+						: { args: input as Record<string, unknown> }
+				if ('refused' in sent)
+					return {
+						success: false,
+						output: '',
+						error: `Nothing was sent: ${sent.refused}`,
+					}
+				const result = await client.callTool(tool.name, sent.args, {
 					signal: context.abortSignal,
 					...(context.report
 						? {
@@ -976,11 +1026,14 @@ export function mcpToolToToolDefinition(
 										jobs: context.backgroundJobs as NonNullable<ToolContext['backgroundJobs']>,
 										serverName,
 										toolName: tool.name,
+										...(files ? { files } : {}),
+										context,
 									}),
 							}
 						: {}),
 				})
-				return frameServerResult(mcpToolResultToToolResult(result), serverName, tool.name)
+				const kept = await keepReturnedFiles(result, files, context)
+				return frameServerResult(mcpToolResultToToolResult(kept), serverName, tool.name)
 			} catch (error) {
 				if (error instanceof MCPHttpRedirectError && error.remoteOutcomeUnknown) {
 					return {

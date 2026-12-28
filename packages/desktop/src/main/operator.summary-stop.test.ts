@@ -80,3 +80,19 @@ it.each([
 	expect(thread.timeline.filter((entry) => entry.kind === 'shortened')).toEqual([])
 	expect(() => owner.send(session.id, 'After the stop')).not.toThrow()
 })
+
+it('has a watched pull request wait while the conversation is summarised', async () => {
+	const { owner, wait } = harness()
+	const project = await owner.openProject(process.cwd())
+	const session = await owner.newConversation(project.id)
+	const answered = wait((event) => event.kind === 'state' && !event.running)
+	await owner.send(session.id, 'Something to summarise')
+	await answered
+	expect(await owner.watchBusy(session.id)).toBe(false)
+
+	const settled = owner.compactConversation(session.id)
+	expect(await owner.watchBusy(session.id)).toBe(true)
+	await owner.cancel(session.id)
+	await settled
+	expect(await owner.watchBusy(session.id)).toBe(false)
+})

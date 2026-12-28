@@ -1280,6 +1280,11 @@ function projectEvent(record: MutableActivity, event: SessionEvent): void {
 			if (index < 0) return
 			const row = record.rows[index]
 			if (!row || row.kind !== 'tool') return
+			// The command's process is over: its row does not wait for `tool_completed`.
+			if (event.ended) {
+				record.rows[index] = { ...row, status: event.ended.failed ? 'failed' : 'completed' }
+				return
+			}
 			record.rows[index] = {
 				...row,
 				detail: bounded(event.message, MAX_ROW_CODE_UNITS),

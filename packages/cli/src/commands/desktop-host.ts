@@ -244,6 +244,7 @@ import { type ProjectGitState, capMarkdown, createProjectGit } from './desktop-h
 import { createDesktopMcpActions } from './desktop-host-mcp.js'
 import { createMemoryHost } from './desktop-host-memory.js'
 import { createDesktopPluginActions } from './desktop-host-plugins.js'
+import { PR_ACTION_METHOD, projectPrAction, readPrAction } from './desktop-host-pr-actions.js'
 import { PR_REVIEW_METHOD, projectBranchPr, projectPrReview } from './desktop-host-pr.js'
 import { createDesktopScheduleActions } from './desktop-host-schedule-actions.js'
 import { createDesktopScheduleAsk } from './desktop-host-schedule-ask.js'
@@ -521,6 +522,8 @@ interface CancelledReply {
 	content: string
 	phase?: 'commentary' | 'final_answer'
 	textParts?: AssistantTextPart[]
+	/** The sources a whole reply carried, when its `message` was never recorded. */
+	citations?: Citation[]
 	time?: { at: number; source: 'journal' }
 	/** The connection cut it, rather than the person stopping it. */
 	cutOff?: true
@@ -533,8 +536,9 @@ interface CancelledReply {
  * `message_completed` record (the SDK commits no `message` for it). Same guards as
  * `cancelledPalReplies`: one start in the same turn before the completion, no committed
  * message, no later replacement. A cut one completed as refused and its turn then paused,
- * or failed, saying what sending again would repeat. `turnOf`/`seqOf` locate committed rows
- * by turn and seq.
+ * or failed, saying what sending again would repeat. A whole reply is in the same place when
+ * its turn was closed or its process ended before the `message` record: it was shown, so it
+ * stands unless the turn completed. `turnOf`/`seqOf` locate committed rows by turn and seq.
  */
 function unfinishedAssistantReplies(records: readonly SessionRecord[]) {
 	const committed = new Map<string, { turnId: string; seq: number; ambiguous: boolean }>()
@@ -548,6 +552,7 @@ function unfinishedAssistantReplies(records: readonly SessionRecord[]) {
 			content?: string
 			phase?: 'commentary' | 'final_answer'
 			textParts?: AssistantTextPart[]
+			citations?: readonly Citation[]
 			ambiguous: boolean
 		}
 	>()
@@ -558,7 +563,10 @@ function unfinishedAssistantReplies(records: readonly SessionRecord[]) {
 	// Per turn, the reply that just completed as refused; and those its turn showed were cut.
 	const refused = new Map<string, string>()
 	const cut = new Set<string>()
+	const completedTurns = new Set<string>()
 	for (const record of records) {
+		if (record.type === 'turn_completed' && record.settlement.status === 'completed')
+			completedTurns.add(record.turnId)
 		if (record.type === 'turn_paused' || record.type === 'turn_failed') {
 			const id = refused.get(record.turnId)
 			if (id && record.providerError?.replayRisk) cut.add(id)
@@ -598,6 +606,7 @@ function unfinishedAssistantReplies(records: readonly SessionRecord[]) {
 				...(record.content === undefined ? {} : { content: record.content }),
 				...(phase === 'commentary' || phase === 'final_answer' ? { phase } : {}),
 				...(textParts ? { textParts } : {}),
+				...(record.citations ? { citations: record.citations } : {}),
 				ambiguous: Boolean(previous && (previous.ambiguous || previous.turnId !== record.turnId)),
 			})
 		} else if (record.type === 'message_replaced') {
@@ -607,8 +616,11 @@ function unfinishedAssistantReplies(records: readonly SessionRecord[]) {
 	const replies: CancelledReply[] = []
 	for (const [id, completion] of completions) {
 		const start = starts.get(id)
+		// Shown, and its turn ended (or never did) before the message was recorded. A refused
+		// one is not kept: its words were declined, or the request was sent again.
+		const unrecorded = completion.stopReason !== 'refusal' && !completedTurns.has(completion.turnId)
 		if (
-			(completion.stopReason !== 'cancelled' && !cut.has(id)) ||
+			(completion.stopReason !== 'cancelled' && !cut.has(id) && !unrecorded) ||
 			completion.ambiguous ||
 			typeof completion.content !== 'string' ||
 			!completion.content.trim() ||
@@ -622,6 +634,11 @@ function unfinishedAssistantReplies(records: readonly SessionRecord[]) {
 		)
 			continue
 		const at = Date.parse(start.ts)
+		const citations = historyCitations({
+			role: 'assistant',
+			content: completion.content,
+			...(completion.citations ? { citations: [...completion.citations] } : {}),
+		})
 		replies.push({
 			messageId: id,
 			turnId: completion.turnId,
@@ -630,6 +647,7 @@ function unfinishedAssistantReplies(records: readonly SessionRecord[]) {
 			content: completion.content,
 			...(completion.phase ? { phase: completion.phase } : {}),
 			...(completion.textParts ? { textParts: completion.textParts } : {}),
+			...(citations ? { citations } : {}),
 			...(Number.isFinite(at) && at >= 0 ? { time: { at, source: 'journal' as const } } : {}),
 			...(cut.has(id) ? { cutOff: true as const } : {}),
 			...((lastStart.get(completion.turnId) ?? 0) > completion.seq
@@ -2174,7 +2192,10 @@ export function createDesktopHostExtensions(
 							...(position === undefined ? { shortened: true as const } : {}),
 							...(!message.source ? { starts: true as const } : {}),
 							...(attachmentRefs.length ? { attachmentRefs } : {}),
-							...(message.commandText ? { command: true as const } : {}),
+							// A message that only names things with `@` also carries text for the model.
+							...(message.commandText && !message.commandText.startsWith('<mentioned-')
+								? { command: true as const }
+								: {}),
 							...(message.pasted?.length
 								? { pasted: message.pasted.map(({ start, end }) => ({ start, end })) }
 								: {}),
@@ -2212,6 +2233,7 @@ export function createDesktopHostExtensions(
 					content: reply.content,
 					...(reply.phase ? { phase: reply.phase } : {}),
 					...(reply.textParts ? { textParts: reply.textParts } : {}),
+					...(reply.citations ? { citations: reply.citations } : {}),
 					...(reply.time ? { time: reply.time } : {}),
 					...(reply.cutOff ? { cutOff: true as const } : { stopReason: 'cancelled' as const }),
 					turnId: reply.turnId,
@@ -4492,7 +4514,17 @@ export function createDesktopHostExtensions(
 				throw new Error('Invalid commands request.')
 			const id = params.sessionId === undefined ? undefined : await ownedReadSession(params)
 			if (pal() || !runtime.listCommands) return { commands: [] }
-			return { commands: await runtime.listCommands(cwd, id) }
+			// `init`: a submitted `/init` is expanded here into what writes the project's AGENTS.md.
+			return { commands: await runtime.listCommands(cwd, id), init: true }
+		},
+		/** What `@` offers besides files. */
+		'namzu/mentions/list': async (params: Record<string, unknown>) => {
+			if (Object.keys(params).some((key) => key !== 'sessionId'))
+				throw new Error('Invalid mentions request.')
+			const id = params.sessionId === undefined ? undefined : await ownedReadSession(params)
+			const read = runtime.listNamed?.bind(runtime)
+			if (pal() || !read) return { agents: [], skills: [], plugins: [], conversations: [] }
+			return await withState((state) => read(cwd, id, state))
 		},
 		/** `/compact`: summarise the conversation now, holding it as a turn does. */
 		...(runHostPrompt && runtime.compactConversation
@@ -4762,11 +4794,53 @@ export function createDesktopHostExtensions(
 				!params ||
 				typeof params !== 'object' ||
 				Array.isArray(params) ||
-				Object.keys(params).some((key) => key !== 'sessionId')
+				Object.keys(params).some((key) => key !== 'sessionId' && key !== 'number') ||
+				(params.number !== undefined &&
+					(!Number.isSafeInteger(params.number) || (params.number as number) <= 0))
 			)
 				throw new Error('Invalid pull request review request.')
 			if (!isTrusted(cwd)) return { ok: false, reason: 'Trust this folder first.' }
-			return projectPrReview(await workFolderOf(params.sessionId))
+			return projectPrReview(
+				await workFolderOf(params.sessionId),
+				undefined,
+				params.number as number | undefined,
+			)
+		},
+		/** One press of the person's on their pull request: ready, merge, reply, resolve, review. */
+		[PR_ACTION_METHOD]: async (params: Record<string, unknown> = {}) => {
+			const request = params && typeof params === 'object' ? readPrAction(params) : undefined
+			if (!request) throw new Error('Invalid pull request action.')
+			if (!isTrusted(cwd)) return { ok: false, reason: 'Trust this folder first.' }
+			return projectPrAction(await workFolderOf(params.sessionId), request)
+		},
+		/**
+		 * The Browser pane's "Auto-verify changes", kept in the project's own server file. Without
+		 * `on` it is read; a file it cannot be written to answers why.
+		 */
+		'namzu/project/auto-verify': async (params: Record<string, unknown> = {}) => {
+			if (
+				!params ||
+				typeof params !== 'object' ||
+				Array.isArray(params) ||
+				Object.keys(params).some((key) => key !== 'sessionId' && key !== 'on') ||
+				(params.on !== undefined && typeof params.on !== 'boolean')
+			)
+				throw new Error('Invalid auto-verify request.')
+			if (pal() || !isTrusted(cwd)) return null
+			const folder = await workFolderOf(params.sessionId)
+			const { LAUNCH_FILE, autoVerifyOf, setAutoVerify } = await import(
+				'../integrations/dev-servers/launch-file.js'
+			)
+			if (params.on === undefined) return { on: await autoVerifyOf(folder) }
+			try {
+				await setAutoVerify(folder, params.on)
+			} catch {
+				return {
+					on: await autoVerifyOf(folder),
+					reason: `Not saved. Check that ${LAUNCH_FILE} exists and is not a link.`,
+				}
+			}
+			return { on: params.on }
 		},
 		/** What a review of the chosen target sends: the terminal's `/review`, asked from Desktop. */
 		'namzu/project/review': async (params: Record<string, unknown> = {}) => {
@@ -4786,7 +4860,13 @@ export function createDesktopHostExtensions(
 				throw new Error('Invalid review request.')
 			if (!isTrusted(cwd)) return { reason: 'Trust this folder first.' }
 			const { reviewRequest } = await import('../tui/review-request.js')
-			return reviewRequest(await workFolderOf(params.sessionId), target as unknown as ReviewTarget)
+			return reviewRequest(
+				await workFolderOf(params.sessionId),
+				target as unknown as ReviewTarget,
+				{
+					trusted: (folder) => isTrusted(folder),
+				},
+			)
 		},
 		'namzu/project/changes': async (params: Record<string, unknown> = {}) => {
 			if (

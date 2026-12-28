@@ -270,6 +270,16 @@ export const STATE_KEYS: readonly StateKeyDef[] = [
 		restore: 'always',
 	},
 	{
+		// The review findings the person put aside in a conversation.
+		id: 'review.dismissed',
+		scope: 'conversation',
+		match: { prefix: 'namzu.findings.dismissed.' },
+		maxBytes: 64 * KIB,
+		maxEntries: 500,
+		restore: 'always',
+		ownerOf: after('namzu.findings.dismissed.'),
+	},
+	{
 		id: 'browser.tabs',
 		scope: 'conversation',
 		match: { prefix: BROWSER_TABS_PREFIX },

@@ -23,6 +23,7 @@ export type SlashId =
 	| 'export'
 	| 'diff'
 	| 'review'
+	| 'init'
 	| 'terminal'
 	| 'browser'
 	| 'files'
@@ -82,6 +83,7 @@ export const SLASH_DEFINITIONS: readonly SlashDefinition[] = [
 		...def('review', 'Ask for a review of your changes', false, { argHint: '[instructions]' }),
 		sends: true,
 	},
+	def('init', 'Write an AGENTS.md describing this project to future agents.', false),
 	def('terminal', 'Show or hide a terminal in this folder', true),
 	def('browser', 'Show or hide the browser', true),
 	def('files', "Show or hide the project's files", true),

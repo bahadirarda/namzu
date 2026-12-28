@@ -39,7 +39,7 @@ test('person Browser tabs restore without requesting their pages until activated
 		await relaunch(world)
 		await expect(tab('First fixture')).toBeVisible()
 		await expect(tab('Second fixture')).toHaveAttribute('aria-selected', 'true')
-		await expect(world.page.getByRole('textbox', { name: 'Address' })).toHaveValue(`${origin}/second`)
+		await expect(world.page.getByRole('combobox', { name: 'Address' })).toHaveValue(`${origin}/second`)
 		const load = world.page.getByRole('button', { name: 'Load page' })
 		await expect(load).toBeVisible()
 		expect(requests).toEqual({ '/first': 1, '/second': 1 })

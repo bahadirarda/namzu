@@ -31,6 +31,8 @@ import {
 } from './icons.js'
 import { ActionTip } from './message-actions.js'
 import { MarkdownContent, MessageTime, timeDescription } from './message.js'
+import { findingsOfTool } from './review-findings-model.js'
+import { ReviewFindingsCard } from './review-findings.js'
 import { ScheduleCreatedCard } from './schedule-created-card.js'
 import { scheduleCreatedOfTool } from './schedule-review-card-model.js'
 import { ScrollBox } from './scroll-box.js'
@@ -238,6 +240,9 @@ export function ToolTranscriptRow({
 	// A skill that was saved reads as a card, not as one more action line.
 	const saved = savedSkillOfTool(tool)
 	if (saved) return <SkillSavedCard name={saved.name} path={saved.path} />
+	// What a review reported reads as a card of its findings.
+	const findings = findingsOfTool(tool)
+	if (findings) return <ReviewFindingsCard id={id} findings={findings} />
 	// A task the person confirmed reads as a card with a link to its page.
 	const created = scheduleCreatedOfTool(tool)
 	if (created) return <ScheduleCreatedCard name={created.name} paused={created.paused} />
@@ -661,7 +666,7 @@ export function ToolTranscriptRow({
 					</div>
 				</div>
 				{thumb}
-				<CollapsiblePanel instant>
+				<CollapsiblePanel>
 					<StepBox code={code} onOpen={openPath} />
 				</CollapsiblePanel>
 			</Collapsible>
@@ -694,7 +699,7 @@ export function ToolTranscriptRow({
 					{clock}
 				</CollapsibleTrigger>
 				{thumb}
-				<CollapsiblePanel instant>
+				<CollapsiblePanel>
 					<ShellCell
 						structured
 						cell={{ ...shell, clipped: shell.clipped || clipped }}
@@ -785,7 +790,7 @@ export function ToolTranscriptRow({
 						<RowAction label="Open" onClick={openMemory} />
 					)}
 				</div>
-				<CollapsiblePanel instant>
+				<CollapsiblePanel>
 					{kept.text !== undefined && (
 						<div className="step-box tool-note">
 							<ScrollBox label="Note" className="step-scroll" content={kept.text}>
@@ -830,7 +835,7 @@ export function ToolTranscriptRow({
 						<CopyButton className="tool-copy-action" label="Copy command" text={command} />
 					)}
 				</div>
-				<CollapsiblePanel instant>
+				<CollapsiblePanel>
 					<ShellCell
 						structured
 						cell={{ failed: false, command, ...powershell }}
@@ -861,7 +866,7 @@ export function ToolTranscriptRow({
 					</CollapsibleTrigger>
 					<CopyButton className="tool-copy-action" label="Copy command" text={blockedCommand} />
 				</div>
-				<CollapsiblePanel instant>
+				<CollapsiblePanel>
 					<div className="command-input" data-command-input data-blocked-command>
 						<pre
 							className="command-input-text"
@@ -933,7 +938,7 @@ export function ToolTranscriptRow({
 				{clock}
 			</CollapsibleTrigger>
 			{thumb}
-			<CollapsiblePanel instant>
+			<CollapsiblePanel>
 				{/* A stopped command's answer can bring the printed lines and no command: it keeps its box. */}
 				{tool.stoppedWhileRunning &&
 					kind === 'command' &&

@@ -31,6 +31,14 @@ export const WORKFLOW_WAKE_PREFIX = '\u0001workflow-ended:'
  */
 export const WORK_ENDED_NOTIFICATION = 'namzu/work/ended'
 
+/**
+ * Told to the app when a conversation is opened whose background commands were cut off,
+ * `{ sessionId, commands }`: the names, for the line the app writes in the chat. It starts no
+ * turn; the model is told with the next message. Sent only to an app that offers the workflows
+ * capability, and an app that does not know the method ignores it.
+ */
+export const JOBS_CUT_NOTIFICATION = 'namzu/jobs/cut'
+
 /** What a thread or agent did: it ended well, it ended badly, or it wrote while still at work. */
 export type WorkNewsEvent = 'finished' | 'failed' | 'note'
 

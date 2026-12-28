@@ -41,6 +41,12 @@ export const WORKTREE_INCLUDE_FILE = '.worktreeinclude'
 /** Untracked files at the top of the main checkout a new worktree gets without being named. */
 const ALWAYS_COPIED = ['.mcp.json', 'AGENTS.md', 'AGENTS.local.md', 'CLAUDE.md', 'CLAUDE.local.md']
 
+/**
+ * How the project's development servers are started. A project that keeps it out of Git still
+ * expects a worktree to run them, a sparse one included.
+ */
+const LAUNCH_FILE = '.namzu/launch.json'
+
 /** The record's name inside the worktree's own Git folder: it never shows in the worktree. */
 const RECORD_FILE = 'namzu-copied.json'
 
@@ -353,7 +359,22 @@ async function localFiles(main: string, skipped: Skipped): Promise<string[]> {
 		if (!(await kindOf(join(main, name)))) continue
 		if ((await git(main, 'ls-files', '-z', '--', name)) === '') names.add(name)
 	}
+	if ((await kindOf(join(main, LAUNCH_FILE))) && (await isIgnored(main, LAUNCH_FILE)))
+		names.add(LAUNCH_FILE)
 	return [...names]
+}
+
+/**
+ * Whether Git ignores the file: a tracked one never counts, and `check-ignore` says so itself. Where
+ * Git cannot say (a folder of the path is a link), the file is not copied, and the others still are.
+ */
+async function isIgnored(cwd: string, name: string): Promise<boolean> {
+	try {
+		await git(cwd, 'check-ignore', '-q', '--', name)
+		return true
+	} catch {
+		return false
+	}
 }
 
 async function copyLocal(
@@ -367,7 +388,7 @@ async function copyLocal(
 	const mainReal = await realpath(main)
 	let copied = 0
 	for (const name of await localFiles(main, skipped)) {
-		if (!inCone(name, folders)) continue
+		if (!inCone(name, folders) && name !== LAUNCH_FILE) continue
 		try {
 			// Followed only where it stays inside the project: a link out of it is never read.
 			const real = await realpath(join(mainReal, name)).catch(() => undefined)

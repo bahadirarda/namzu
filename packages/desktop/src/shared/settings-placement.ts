@@ -121,6 +121,8 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 				'browser-cookies',
 				'agent-browser',
 				'open-links-in-browser',
+				'open-local-links-in-browser',
+				'browsing-history',
 				'browser-data',
 				'browser-allowed-sites',
 				'connected-browsers',

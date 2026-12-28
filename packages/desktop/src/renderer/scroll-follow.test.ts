@@ -3,14 +3,13 @@ import {
 	createAutoScrollMark,
 	createReaderInput,
 	earlierThreshold,
-	followAfterDisclosure,
-	latestThreshold,
-	panelPausesFollow,
 	readScroll,
 	readsHere,
+	returnsToLatest,
 	risesInside,
 	transcriptRows,
 	wantsEarlier,
+	wheelGoesUp,
 } from './scroll-follow.js'
 
 describe('createAutoScrollMark', () => {
@@ -54,33 +53,6 @@ describe('createAutoScrollMark', () => {
 		mark.mark(500)
 		mark.mark(560)
 		expect(mark.consume(560)).toBe(true)
-	})
-})
-
-describe('followAfterDisclosure', () => {
-	it('keeps following only when the opened panel left the reader at the end', () => {
-		expect(followAfterDisclosure(0)).toBe(true)
-		expect(followAfterDisclosure(latestThreshold)).toBe(true)
-		expect(followAfterDisclosure(latestThreshold + 1)).toBe(false)
-		expect(followAfterDisclosure(900)).toBe(false)
-	})
-
-	it('keeps following past a small panel when a fast stream moved the end, but not past a tall one or a reader who scrolled', () => {
-		const base = { wasFollowing: true, panelHeight: 120, viewportHeight: 900 }
-		expect(followAfterDisclosure(300, base)).toBe(true)
-		expect(followAfterDisclosure(300, { ...base, panelHeight: 600 })).toBe(false)
-		expect(followAfterDisclosure(300, { ...base, moved: true })).toBe(false)
-		expect(followAfterDisclosure(300, { ...base, wasFollowing: false })).toBe(false)
-		expect(followAfterDisclosure(300, { ...base, panelHeight: undefined })).toBe(false)
-	})
-})
-
-describe('panelPausesFollow', () => {
-	it('lets a small panel grow under a following reader and pauses for a tall one', () => {
-		expect(panelPausesFollow(34, 900)).toBe(false)
-		expect(panelPausesFollow(300, 900)).toBe(false)
-		expect(panelPausesFollow(301, 900)).toBe(true)
-		expect(panelPausesFollow(undefined, 900)).toBe(false)
 	})
 })
 
@@ -217,5 +189,42 @@ describe('a wheel or an Up key inside the conversation', () => {
 		expect(risesInside(box(0, output), scroller)).toBe(true)
 		expect(risesInside(box(0, box(0, scroller)), scroller)).toBe(false)
 		expect(risesInside(scroller, scroller)).toBe(false)
+	})
+})
+
+describe('whether a scroll brought the reader back to the newest words', () => {
+	const move = { from: 400, top: 450, end: 1_000, paintedEnd: 1_000, askedForEnd: false }
+
+	it('did when it went down to the end, or to where the end was last painted', () => {
+		expect(returnsToLatest({ ...move, top: 999.5 })).toBe(true)
+		expect(returnsToLatest({ ...move, top: 800, end: 1_200, paintedEnd: 800 })).toBe(true)
+	})
+
+	it('did not by coming near it', () => {
+		expect(returnsToLatest({ ...move, top: 970 })).toBe(false)
+	})
+
+	it('never did while going up, at the end or not', () => {
+		expect(returnsToLatest({ ...move, from: 1_000, top: 999.5 })).toBe(false)
+		expect(returnsToLatest({ ...move, from: 500, top: 450, askedForEnd: true })).toBe(false)
+	})
+
+	it('did on the way down after the reader asked for the end with a key', () => {
+		expect(returnsToLatest({ ...move, askedForEnd: true })).toBe(true)
+	})
+})
+
+describe('whether a wheel move says the reader is going up', () => {
+	const up = { deltaX: 0, deltaY: -30, ctrlKey: false }
+
+	it('does for an upward wheel in a view with something above it', () => {
+		expect(wheelGoesUp(up, 200)).toBe(true)
+		expect(wheelGoesUp(up, 0)).toBe(false)
+	})
+
+	it('does not for a move down, a mostly sideways one or a zoom', () => {
+		expect(wheelGoesUp({ ...up, deltaY: 30 }, 200)).toBe(false)
+		expect(wheelGoesUp({ ...up, deltaX: 80 }, 200)).toBe(false)
+		expect(wheelGoesUp({ ...up, ctrlKey: true }, 200)).toBe(false)
 	})
 })

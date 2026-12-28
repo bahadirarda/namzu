@@ -7,6 +7,7 @@ import { pointerKeepsPeek } from './sidebar-peek.js'
 import {
 	type ShownTitle,
 	TITLE_GROUP_DELAY_MS,
+	TITLE_GROUP_SKIP_MS,
 	TITLE_TOOLTIP_DELAY_MS,
 	titleAlign,
 	watchTitles,
@@ -269,6 +270,41 @@ describe('the words of the title bar buttons', () => {
 		expect(words()).toBeUndefined()
 		vi.advanceTimersByTime(1)
 		expect(words()).toBe('Elsewhere')
+		stop()
+	})
+
+	it('stay a moment after the pointer leaves, and hand on at once to the next title', () => {
+		const { Element, words, point, stop } = world()
+		const plain = new Element({})
+		const one = new Element({ title: 'One' })
+		point(one)
+		vi.advanceTimersByTime(TITLE_TOOLTIP_DELAY_MS)
+		point(plain)
+		vi.advanceTimersByTime(199)
+		expect(words()).toBe('One')
+		point(new Element({ title: 'Two' }))
+		vi.advanceTimersByTime(0)
+		expect(words()).toBe('Two')
+		point(plain)
+		vi.advanceTimersByTime(200)
+		expect(words()).toBeUndefined()
+		stop()
+	})
+
+	it('still answer at once in a group for a while after they stayed and went', () => {
+		const { Element, group, words, point, stop } = world()
+		const plain = new Element({})
+		point(new Element({ title: 'Go back' }, group))
+		vi.advanceTimersByTime(TITLE_GROUP_DELAY_MS)
+		point(plain)
+		vi.advanceTimersByTime(TITLE_GROUP_SKIP_MS - 1)
+		expect(words()).toBeUndefined()
+		point(new Element({ title: 'Go forward' }, group))
+		expect(words()).toBe('Go forward')
+		point(plain)
+		vi.advanceTimersByTime(TITLE_GROUP_SKIP_MS)
+		point(new Element({ title: 'Go back' }, group))
+		expect(words()).toBeUndefined()
 		stop()
 	})
 

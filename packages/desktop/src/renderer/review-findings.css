@@ -1,0 +1,65 @@
+/* The findings of a review, listed where the review reported them. */
+.review-findings-card {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	margin: 6px 0;
+	padding: 10px 12px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-control);
+	background: var(--card);
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+	overflow-wrap: anywhere;
+}
+.review-findings-card p {
+	margin: 0;
+}
+.review-findings-card ul {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+.review-findings-title {
+	font-weight: var(--weight-strong);
+}
+.review-findings-file {
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	line-height: var(--leading-caption);
+}
+.review-findings-row {
+	display: flex;
+	width: 100%;
+	align-items: baseline;
+	gap: 8px;
+	padding: 3px 0;
+	border: 0;
+	background: none;
+	color: inherit;
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+.review-findings-row .diff-note-status {
+	flex: none;
+	color: var(--muted-foreground);
+}
+.review-findings-detail {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 4px;
+	padding: 2px 0 6px 8px;
+	white-space: pre-wrap;
+}
+/* The place is a link that stands in line with the words under it. */
+.review-findings-detail > [data-slot="button"] {
+	padding-inline: 0;
+}
+.review-findings-actions {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+	gap: 6px;
+}

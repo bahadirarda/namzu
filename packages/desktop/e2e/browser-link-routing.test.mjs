@@ -36,7 +36,7 @@ test("reply links reuse person tabs and resolved HTML opens from Files or its li
 		await send(world, "show my links");
 		const page = world.page;
 		const browser = page.locator("[data-browser-pane]");
-		const address = browser.getByRole("textbox", { name: "Address" });
+		const address = browser.getByRole("combobox", { name: "Address" });
 		const tabs = page.getByRole("tablist", { name: "Browser" }).getByRole("tab");
 		await page.getByRole("link", { name: "First page" }).click();
 		await expect(address).toHaveValue(first);

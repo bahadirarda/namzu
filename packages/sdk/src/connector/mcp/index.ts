@@ -105,6 +105,9 @@ export {
 export { MCPToolDiscovery } from './discovery.js'
 export { mcpPromptToToolDefinition, renderPromptMessages } from './prompt-adapter.js'
 
+export { offersMcpSkills } from './client.js'
+export { declaredFileInputs } from './files.js'
+export type { McpFileHooks, McpReturnedFile, McpSentFile } from './files.js'
 export { mcpToolset, mcpToolsetName } from './mcp-toolset.js'
 export type { MCPToolsetOptions, MCPToolsets } from './mcp-toolset.js'
 
@@ -122,5 +125,12 @@ export type {
 } from './server/index.js'
 
 export type { MCPToolDiscoveryOptions } from './discovery.js'
-export { applyNamePolicy, applyToolPolicy, diffTools, hasDrift, toolsHash } from './policy.js'
+export {
+	applyNamePolicy,
+	applyToolPolicy,
+	diffTools,
+	hasDrift,
+	mcpToolFingerprint,
+	toolsHash,
+} from './policy.js'
 export type { MCPToolDrift, MCPToolPolicy, MCPToolPolicyDecision } from './policy.js'

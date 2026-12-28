@@ -4,8 +4,9 @@ import { useEffect, useState } from 'react'
 
 import { Tooltip, TooltipPopup } from './tooltip.js'
 
-/** The same wait as the app's own tooltips (the provider's delay in index.tsx). */
-export const TITLE_TOOLTIP_DELAY_MS = 250
+/** The same waits as the app's own tooltips (the provider's delays in index.tsx). */
+export const TITLE_TOOLTIP_DELAY_MS = 300
+const TITLE_TOOLTIP_CLOSE_MS = 200
 
 /** A control that answers the pointer by itself: its `title` is drawn for the keyboard only. */
 const ON_FOCUS_ONLY = '[data-title-on-focus]'
@@ -58,6 +59,8 @@ export function watchTitles(doc: Document, show: (shown: ShownTitle | null) => v
 	let restoring: number | undefined
 	let current: Element | null = null
 	let waiting: number | undefined
+	/** The pointer has left a title that is up: it stays for a moment. */
+	let leaving: number | undefined
 	let shown: string | undefined
 	let putAway = false
 	/** The group whose words were up a moment ago. */
@@ -100,7 +103,12 @@ export function watchTitles(doc: Document, show: (shown: ShownTitle | null) => v
 			show({ element: current, text })
 		}
 	})
+	const stay = () => {
+		view.clearTimeout(leaving)
+		leaving = undefined
+	}
 	const hide = () => {
+		stay()
 		view.clearTimeout(waiting)
 		waiting = undefined
 		changes.disconnect()
@@ -112,12 +120,12 @@ export function watchTitles(doc: Document, show: (shown: ShownTitle | null) => v
 		view.clearTimeout(cooling)
 		warm = null
 	}
-	const drop = () => {
+	const drop = (since = 0) => {
 		const group = shown === undefined ? null : current?.closest(GROUP)
 		if (group) {
 			cool()
 			warm = group
-			cooling = view.setTimeout(cool, TITLE_GROUP_SKIP_MS)
+			cooling = view.setTimeout(cool, TITLE_GROUP_SKIP_MS - since)
 		}
 		hide()
 		current = null
@@ -143,16 +151,28 @@ export function watchTitles(doc: Document, show: (shown: ShownTitle | null) => v
 		})
 		show({ element: current, text })
 	}
+	// One tip was up as the pointer came to the next title: that one opens at once, as neighbouring
+	// tooltips do.
+	let handedOn = false
 	const arm = () => {
 		if (putAway || shown !== undefined || waiting !== undefined) return
 		const group = current?.closest(GROUP)
 		if (group && group === warm) return put()
-		waiting = view.setTimeout(put, group ? TITLE_GROUP_DELAY_MS : TITLE_TOOLTIP_DELAY_MS)
+		waiting = view.setTimeout(
+			put,
+			handedOn ? 0 : group ? TITLE_GROUP_DELAY_MS : TITLE_TOOLTIP_DELAY_MS,
+		)
 	}
 	const point = (element: Element | null) => {
-		if (element === current) return
+		if (element === current) return stay()
+		handedOn = element !== null && shown !== undefined
 		drop()
 		current = element
+	}
+	/** The pointer is off every title: one that is up lingers, one still waited for is let go. */
+	const leave = () => {
+		if (shown === undefined) return drop()
+		leaving ??= view.setTimeout(() => drop(TITLE_TOOLTIP_CLOSE_MS), TITLE_TOOLTIP_CLOSE_MS)
 	}
 
 	const onOver = (event: PointerEvent) => {
@@ -161,7 +181,7 @@ export function watchTitles(doc: Document, show: (shown: ShownTitle | null) => v
 	}
 	const onMove = (event: PointerEvent) => {
 		const element = titled(event.target)
-		if (!element) return point(null)
+		if (!element) return leave()
 		empty(element)
 		if (hasOwnTooltip(event.target, element)) return point(null)
 		// Pointing at it does something else; its words are for the keyboard.
@@ -171,7 +191,7 @@ export function watchTitles(doc: Document, show: (shown: ShownTitle | null) => v
 	}
 	const onOut = (event: PointerEvent) => {
 		const next = event.relatedTarget
-		if (current && !(next instanceof view.Node && current.contains(next))) drop()
+		if (current && !(next instanceof view.Node && current.contains(next))) leave()
 	}
 	const onFocus = (event: FocusEvent) => {
 		const element = titled(event.target)
@@ -196,10 +216,11 @@ export function watchTitles(doc: Document, show: (shown: ShownTitle | null) => v
 		['dragstart', putItAway],
 	] as [string, EventListener][]
 	for (const [type, listener] of listeners) doc.addEventListener(type, listener, true)
-	view.addEventListener('blur', drop)
+	const onWindowBlur = () => drop()
+	view.addEventListener('blur', onWindowBlur)
 	return () => {
 		for (const [type, listener] of listeners) doc.removeEventListener(type, listener, true)
-		view.removeEventListener('blur', drop)
+		view.removeEventListener('blur', onWindowBlur)
 		drop()
 		view.clearTimeout(restoring)
 		cool()

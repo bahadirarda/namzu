@@ -147,6 +147,33 @@ function remove(text: string, member: Member): string {
 }
 
 /**
+ * The text with the top-level member `name` set to `value`. Throws when the text is not an object,
+ * or when the change cannot be made without touching anything else.
+ */
+export function editJsoncTopMember(source: string, name: string, value: unknown): string {
+	const before = parseJsonc(source)
+	const root = skip(source, 0)
+	if (source[root] !== '{') throw new SyntaxError('The file does not hold an object')
+	// The last of two members with one name is the one that counts.
+	const last = members(source, root)
+		.filter((member) => member.key === name)
+		.at(-1)
+	let next: string
+	if (last) {
+		// Comments inside the old value move above its line: the new one is written fresh.
+		const indent = indentOfLine(source, last.start)
+		const kept = commentsIn(source, last.valueStart, last.valueEnd)
+			.map((comment) => `${comment}\n${indent}`)
+			.join('')
+		next = `${source.slice(0, last.start)}${kept}${source.slice(last.start, last.valueStart)}${written(value)}${source.slice(last.valueEnd)}`
+	} else next = insert(source, root, name, written(value))
+	const expected = { ...(before as Record<string, unknown>), [name]: value }
+	if (!isDeepStrictEqual(parseJsonc(next), expected))
+		throw new SyntaxError('The change could not be written without altering the rest of the file')
+	return next
+}
+
+/**
  * The text with `document[group][name]` set to `value`, or removed when `value`
  * is undefined. Throws when the text is not an object of objects, or when the
  * change cannot be made without touching anything else.

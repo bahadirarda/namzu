@@ -1,4 +1,5 @@
 import { useEffect } from 'react'
+import { ConnectorTools } from './connector-tools.js'
 import type { ConnectorRowModel } from './customize-model.js'
 import { DetailFrame, Tile } from './customize-parts.js'
 import { PlugIcon } from './icons.js'
@@ -39,6 +40,10 @@ export function ConnectorDetail({
 	// A refusal about another connector does not follow the person here.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: once for each connector opened.
 	useEffect(() => clearError?.(), [connector.name])
+	// Listing tools starts the server, so only for one that is in use and would start.
+	const entry = servers.view?.servers.find((server) => server.name === connector.name)
+	const listable =
+		on && entry && (entry.state === 'connected' || entry.state === 'idle') && !entry.off
 	return (
 		<DetailFrame
 			backLabel="Plugins"
@@ -68,6 +73,9 @@ export function ConnectorDetail({
 		>
 			<div className="customize-panel">
 				<McpServersRows servers={servers} own={own} only={connector.name} />
+				{listable && servers.rowActions?.tools && (
+					<ConnectorTools key={connector.name} name={connector.name} actions={servers.rowActions} />
+				)}
 			</div>
 		</DetailFrame>
 	)

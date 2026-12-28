@@ -26,9 +26,17 @@ export const transcriptMotion = {
 	/** The clock beside them slides to its new place a little after. */
 	clock: { duration: 180, easing: 'cubic-bezier(0.2, 0, 0, 1)' },
 	frame: { duration: 260, easing: 'cubic-bezier(0.42, 0, 0.58, 1)' },
-	/** A message the person has just sent settles in with a small overshoot; nothing else does. */
+	/** A message the person has just sent settles in with a small overshoot. */
 	pop: { duration: 450, easing: 'cubic-bezier(0.34, 1.3, 0.64, 1)' },
+	/** A reply being written comes up into place, once, with a little more of one. */
+	rise: { duration: 1_100, easing: 'cubic-bezier(0.34, 1.56, 0.64, 1)' },
 } as const
+
+/** Where a reply's first words come from. Only the place moves: the words bring their own fade. */
+export const replyRiseFrames: Keyframe[] = [
+	{ transform: 'translateY(10px)' },
+	{ transform: 'none' },
+]
 
 /**
  * Where a sent message starts from: a little smaller and lower, anchored to its own edge. It is
@@ -957,6 +965,20 @@ export function createTranscriptEntryMotion(node: HTMLElement, record: SendRecor
 				settled.add(id)
 				const effect = run(row, sentMessageFrames, pop(), 'namzu-transcript-sent')
 				effect.currentTime = elapsed
+			}
+			// The first thing this turn's reply draws takes the whole reply up with it, so it happens
+			// once: everything after it arrives where it stands.
+			const opening = entries.find(
+				(entry) =>
+					entry.kind !== 'shortened' &&
+					entry.turn === thread.turn &&
+					!(entry.kind === 'message' && thread.messages[entry.index]?.role === 'user') &&
+					rows.has(transcriptEntryKey(entry)),
+			)
+			if (opening && thread.running && added.has(transcriptEntryKey(opening))) {
+				const reply = rows.get(transcriptEntryKey(opening))?.closest?.<HTMLElement>('.reply-column')
+				if (reply?.animate)
+					run(reply, replyRiseFrames, motionOptions(node, 'rise'), 'namzu-transcript-rise')
 			}
 			for (const key of added) {
 				const row = rows.get(key)

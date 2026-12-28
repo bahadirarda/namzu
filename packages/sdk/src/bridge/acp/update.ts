@@ -203,6 +203,8 @@ export function toAcpSessionUpdate(
 		}
 
 		case 'tool_progress':
+			// A command that printed nothing has no line to say when its process ends.
+			if (event.ended && !event.message && !event.output) return null
 			return {
 				kind: 'tool_call',
 				toolCallId: event.toolUseId,

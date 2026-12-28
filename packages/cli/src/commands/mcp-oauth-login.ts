@@ -7,6 +7,7 @@ import {
 	Client,
 	StreamableHTTPClientTransport,
 	UnauthorizedError,
+	auth,
 } from '@modelcontextprotocol/client'
 
 import {
@@ -31,6 +32,11 @@ export interface McpOAuthLoginOptions {
 	readonly beforeExchange?: () => Promise<void>
 	readonly onConnected?: () => void
 	readonly noBrowser: boolean
+	/**
+	 * The server already refused a call for lack of a sign-in: authorize even when it lets this
+	 * connect without one, as a server does that asks only for some of its tools.
+	 */
+	readonly challenged?: boolean
 	readonly timeoutMs: number
 	readonly print: (value: { readonly text: string; readonly [key: string]: unknown }) => void
 }
@@ -176,6 +182,35 @@ export async function loginMcpServer(options: McpOAuthLoginOptions): Promise<voi
 			{ name: 'namzu-cli', version: '1.0.0' },
 			{ versionNegotiation: { mode: 'auto' } },
 		)
+		const guardedFetch = (input: string | URL, init?: RequestInit): Promise<Response> => {
+			const targetUrl = new URL(String(input))
+			if (!isSecureMcpOAuthUrl(targetUrl)) {
+				throw new Error('MCP OAuth network requests require HTTPS or loopback HTTP.')
+			}
+			const isResource = targetUrl.href === new URL(options.endpoint).href
+			const headers = new Headers(init?.headers)
+			if (isResource) {
+				for (const [name, value] of Object.entries(options.headers ?? {})) headers.set(name, value)
+			}
+			const signal =
+				options.signal && init?.signal
+					? AbortSignal.any([options.signal, init.signal])
+					: (options.signal ?? init?.signal)
+			return fetch(input, {
+				...init,
+				headers,
+				...(signal ? { signal } : {}),
+				redirect: 'manual',
+			}).then((response) => {
+				if (response.status >= 300 && response.status < 400) {
+					void response.body?.cancel().catch(() => undefined)
+					throw new Error(
+						'MCP OAuth refused to follow a redirect; configure the final MCP endpoint directly.',
+					)
+				}
+				return response
+			})
+		}
 		const transport = () =>
 			new StreamableHTTPClientTransport(new URL(options.endpoint), {
 				authProvider: provider,
@@ -188,50 +223,39 @@ export async function loginMcpServer(options: McpOAuthLoginOptions): Promise<voi
 				// transport (2.3 and later) follows a same-origin redirect itself by
 				// calling this fetch again with the same headers, so a redirect is
 				// refused here instead of being left for it to replay.
-				fetch: (input, init) => {
-					const targetUrl = new URL(String(input))
-					if (!isSecureMcpOAuthUrl(targetUrl)) {
-						throw new Error('MCP OAuth network requests require HTTPS or loopback HTTP.')
-					}
-					const isResource = targetUrl.href === new URL(options.endpoint).href
-					const headers = new Headers(init?.headers)
-					if (isResource) {
-						for (const [name, value] of Object.entries(options.headers ?? {}))
-							headers.set(name, value)
-					}
-					const signal =
-						options.signal && init?.signal
-							? AbortSignal.any([options.signal, init.signal])
-							: (options.signal ?? init?.signal)
-					return fetch(input, {
-						...init,
-						headers,
-						...(signal ? { signal } : {}),
-						redirect: 'manual',
-					}).then((response) => {
-						if (response.status >= 300 && response.status < 400) {
-							void response.body?.cancel().catch(() => undefined)
-							throw new Error(
-								'MCP OAuth refused to follow a redirect; configure the final MCP endpoint directly.',
-							)
-						}
-						return response
-					})
-				},
+				fetch: guardedFetch,
 			})
 		firstTransport = transport()
+		let connected = false
 		try {
 			await beforeDeadline(client.connect(firstTransport), deadline, options.signal)
-			options.onConnected?.()
-			options.print({
-				name: options.name,
-				text: `MCP server ${options.name} is already signed in.`,
-			})
-			return
+			connected = true
 		} catch (error) {
 			if (!(error instanceof UnauthorizedError) || !authorizationUrl) throw error
 		}
-		const url = authorizationUrl.href
+		if (connected) {
+			// A server that refused a call though it lets this connect: ask for the grant itself.
+			const granted =
+				!options.challenged ||
+				(await beforeDeadline(
+					auth(provider, {
+						serverUrl: options.endpoint,
+						fetchFn: guardedFetch,
+					}),
+					deadline,
+					options.signal,
+				)) === 'AUTHORIZED'
+			if (granted) {
+				options.onConnected?.()
+				options.print({
+					name: options.name,
+					text: `MCP server ${options.name} is already signed in.`,
+				})
+				return
+			}
+		}
+		if (!authorizationUrl) throw new Error('The server asked for no authorization.')
+		const url = (authorizationUrl as URL).href
 		let answer = callback
 		if (options.openAuthorization) {
 			options.openAuthorization(url)
@@ -267,7 +291,8 @@ export async function loginMcpServer(options: McpOAuthLoginOptions): Promise<voi
 		// Pass the complete query. The official SDK checks the RFC 9207 `iss`
 		// value before it redeems the code; the host checked `state` above.
 		await beforeDeadline(firstTransport.finishAuth(result.params), deadline, options.signal)
-		await beforeDeadline(client.connect(transport()), deadline, options.signal)
+		// One that connected without the grant is connected already.
+		if (!connected) await beforeDeadline(client.connect(transport()), deadline, options.signal)
 		options.onConnected?.()
 		if (browserResponse)
 			callbackPage(browserResponse, 200, 'MCP sign-in complete. You may close this tab.\n')

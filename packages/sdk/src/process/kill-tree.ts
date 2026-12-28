@@ -2,6 +2,13 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync, readdirSync } from 'node:fs'
 
 import { withoutBashStartup } from '../tools/bash-startup-env.js'
+import {
+	PROCESS_ENVIRONMENT_ARGS,
+	PROCESS_TABLE_ARGS,
+	commandPrograms,
+	parseProcessRows,
+	pidsWithEnvironment,
+} from './mac-processes.js'
 
 /**
  * Git Bash children that the Windows process tree cannot reach.
@@ -29,6 +36,25 @@ export function isSignalablePid(pid: unknown): pid is number {
 	return typeof pid === 'number' && Number.isInteger(pid) && pid > 1 && pid !== process.pid
 }
 
+/**
+ * Whether any process of the group led by `pid` is still there, for a status
+ * read: a group that exists but is not ours to signal (EPERM) is there.
+ *
+ * Not proof the group is still the job's: between the command's exit and the
+ * record closing, a recycled pid that leads a new group would read as alive.
+ * The record closes a short wait after that exit (`process/exit-drain.ts`), so
+ * the window is that small.
+ */
+export function groupPresent(pid: number): boolean {
+	if (!isSignalablePid(pid)) return false
+	try {
+		process.kill(-pid, 0)
+		return true
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === 'EPERM'
+	}
+}
+
 /** Remember how to find every process a Git Bash child started. Called by the spawn. */
 export function registerMsysShell(child: object, shell: { bash: string; tag: string }): void {
 	MSYS_SHELLS.set(child, shell)
@@ -38,7 +64,8 @@ export function registerMsysShell(child: object, shell: { bash: string; tag: str
  * Remember the tag a POSIX child's environment carries, so a kill can also find
  * a descendant that left the child's process group (`setsid`, a double fork
  * that starts its own session). Such a process has no group to signal, but it
- * inherited the environment, and the tag is how it is found again.
+ * inherited the environment, and the tag is how it is found again (on Linux and
+ * macOS; see `mac-processes.ts` for what macOS can read).
  *
  * The limit is the same as the group's own: a process that clears its
  * environment before it forks escapes this too.
@@ -49,8 +76,8 @@ export function registerProcessTag(child: object, tag: string): void {
 
 /**
  * Signal every process of this user whose environment carries one of the tags,
- * by reading `/proc/<pid>/environ`. Linux only: other POSIX systems have no
- * `/proc`, and there the process group is all a kill can reach. A process whose
+ * by reading `/proc/<pid>/environ`. Linux only: macOS has no `/proc` and is
+ * searched with `ps` instead (see `signalOutsideGroups`). A process whose
  * environment cannot be read (another user's, or one that has just ended) is
  * skipped without further work.
  *
@@ -142,9 +169,10 @@ function taskkillPath(): string {
  * Node process's own. A negative pid signals that whole group in one call.
  * Group membership is a host-kernel fact that an ordinary forked descendant
  * inherits from its parent, including under the namespaced isolation tiers.
- * A process which deliberately starts a new session/process group can escape
- * this boundary; this helper is process-group signalling, not a portable
- * arbitrary-descendant ownership primitive.
+ * A process which deliberately starts a new session/process group leaves this
+ * boundary. It is then looked for by the environment tag on Linux, and by its
+ * parents and the tag on macOS (`mac-processes.ts`). Neither is ownership: a
+ * process that clears its environment and whose parent has ended is not found.
  *
  * Windows has no process-group id to sign a kill with — `process.kill` with
  * a negative pid there either throws or silently does nothing, depending on
@@ -173,11 +201,97 @@ export function killTrees(
 	signal: NodeJS.Signals,
 ): void {
 	const tags: string[] = []
+	// Looked for before the groups are signalled: once a parent has ended, its
+	// children are no longer named as its own.
+	// An interrupt is not a stop: from a keyboard it reaches the group and no further.
+	const outside =
+		process.platform === 'darwin' && signal !== 'SIGINT' ? findOutsideGroups(children) : []
 	for (const child of children) {
 		if (!isSignalablePid(child.pid)) continue
 		killOne(child, signal, tags)
 	}
+	for (const pid of outside) {
+		try {
+			process.kill(pid, signal)
+		} catch {
+			// Gone since the listing.
+		}
+	}
 	if (tags.length > 0 && process.platform === 'linux') signalTagged(tags, signal)
+}
+
+/** The longest a stop waits for the process table; without it the group is still signalled. */
+const PS_TIMEOUT_MS = 5_000
+/** The table with every environment in it, on a machine running thousands of processes. */
+const PS_MAX_BYTES = 64 * 1024 * 1024
+
+/**
+ * What an earlier signal to a child found outside its group: a stop sends a
+ * second one after the parents that named them are gone.
+ */
+const FOUND_OUTSIDE = new WeakMap<object, ReadonlyMap<number, string>>()
+
+function processList(args: readonly string[]): string {
+	return execFileSync('/bin/ps', [...args], {
+		encoding: 'latin1',
+		env: { LC_ALL: 'C' },
+		stdio: ['ignore', 'pipe', 'ignore'],
+		timeout: PS_TIMEOUT_MS,
+		maxBuffer: PS_MAX_BYTES,
+	})
+}
+
+/** Every environment, or nothing: the parents and what was found before still name the rest. */
+function environmentList(): string {
+	try {
+		return processList(PROCESS_ENVIRONMENT_ARGS)
+	} catch {
+		return ''
+	}
+}
+
+/** The processes of these children that no group signal reaches, on macOS. One listing for all. */
+function findOutsideGroups(
+	children: readonly {
+		readonly pid?: number | undefined
+		readonly exitCode?: number | null
+		readonly signalCode?: NodeJS.Signals | null
+		readonly ending?: unknown
+	}[],
+): number[] {
+	const named = children.filter((child) => isSignalablePid(child.pid))
+	if (named.length === 0) return []
+	try {
+		const rows = parseProcessRows(processList(PROCESS_TABLE_ARGS))
+		const environments = named.some((child) => MSYS_SHELLS.has(child)) ? environmentList() : ''
+		const outside = new Set<number>()
+		for (const child of named) {
+			const pid = child.pid as number
+			const tag = MSYS_SHELLS.get(child)?.tag
+			// A process that has ended and been collected no longer owns its pid.
+			const over = child.exitCode != null || child.signalCode != null || child.ending !== undefined
+			const known = FOUND_OUTSIDE.get(child)
+			const programs = commandPrograms({
+				rows,
+				...(over ? {} : { root: pid }),
+				group: pid,
+				runtime: process.execPath,
+				...(known ? { known } : {}),
+				...(tag === undefined
+					? {}
+					: {
+							tagged: pidsWithEnvironment(environments, `${MSYS_TAG_VARIABLE}=${tag}`),
+						}),
+				self: process.pid,
+			})
+			FOUND_OUTSIDE.set(child, programs.found)
+			for (const id of programs.outside) if (isSignalablePid(id)) outside.add(id)
+		}
+		return [...outside]
+	} catch {
+		// No `ps`: the group is what is left to signal.
+		return []
+	}
 }
 
 /** The longest the engine waits for Windows to end one process tree. */

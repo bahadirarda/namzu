@@ -204,12 +204,15 @@ export function SelectControl({
 	value,
 	disabled,
 	onChange,
+	repeats,
 	children,
 }: {
 	label: string
 	value: string
 	disabled?: boolean
 	onChange: (value: string) => void
+	/** See {@link FieldSelect}. */
+	repeats?: boolean
 	children: ReactNode
 }) {
 	return (
@@ -218,6 +221,7 @@ export function SelectControl({
 			value={value}
 			disabled={disabled}
 			onChange={onChange}
+			repeats={repeats}
 			className="settings-select"
 		>
 			{children}

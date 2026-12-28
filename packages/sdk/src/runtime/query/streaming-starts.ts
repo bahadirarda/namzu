@@ -94,6 +94,7 @@ const NEVER_EARLY: ReadonlySet<string> = new Set([
 	'session_cost',
 	'search_conversation',
 	'search_past_conversations',
+	'read_past_conversation',
 	'read_conversation',
 	'list_sessions',
 	'list_threads',

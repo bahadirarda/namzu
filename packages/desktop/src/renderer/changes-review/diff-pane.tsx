@@ -5,6 +5,7 @@ import type { ChangeHunkView } from '../../shared/change-protocol.js'
 import { type PictureDiffView, isPicturePath } from '../../shared/picture.js'
 import { CUT_NOTE, formatLineCount } from '../changes-totals.js'
 import { useCodePrefs } from '../code-prefs.js'
+import { useFileNotes } from '../diff-notes.js'
 import { DIFF_VIEW_UNSAFE_CSS } from '../diff-theme.js'
 import { LineComment, shownComments } from '../line-comments.js'
 import { LineFeedback, revealLine, useLineFeedback } from '../line-feedback.js'
@@ -127,6 +128,7 @@ function SelectableDiff({
 			item.edit === edit,
 	)
 	const commentLines = comments.map((item) => `${item.side}:${item.end}`).join()
+	const notes = useFileNotes(path, comparison, edit)
 	// Each annotation says what it is; the viewer types it as unknown.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: the comments matter by their lines alone.
 	const annotations: DiffLineAnnotation<unknown>[] = useMemo(
@@ -143,14 +145,20 @@ function SelectableDiff({
 				lineNumber: item.end,
 				metadata: { comment: index },
 			})),
+			...notes.notes.map((note) => ({
+				side: note.side === 'old' ? ('deletions' as const) : ('additions' as const),
+				lineNumber: note.line,
+				metadata: { note: note.key },
+			})),
 		],
-		[blocks, hunks, commentLines],
+		[blocks, hunks, commentLines, notes.lines],
 	)
 	const annotation = (metadata: unknown) => {
 		if (typeof metadata === 'number')
 			return blocks ? (
 				<BlockButtons index={metadata} count={hunks?.length ?? 0} blocks={blocks} />
 			) : null
+		if ('note' in (metadata as object)) return notes.render((metadata as { note: string }).note)
 		const comment: LineReference | undefined = comments[(metadata as { comment: number }).comment]
 		if (!comment) return null
 		const text = comment.side === 'old' ? before : after

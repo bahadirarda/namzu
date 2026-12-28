@@ -11,6 +11,7 @@ import {
 } from 'react'
 import type {
 	BrowserDownload,
+	BrowserHistoryItem,
 	BrowserPageError,
 	BrowserPaneRequest,
 	BrowserPaneState,
@@ -19,7 +20,15 @@ import type {
 } from '../shared/browser-pane.js'
 import { formatSize } from '../shared/format-size.js'
 import type { AttachmentInput, DesktopApi } from '../shared/protocol.js'
-import { BrowserPageOptions, CustomSizeBar, useBrowserFind } from './browser-view-tools.js'
+import { AddressField, type AskHistory } from './browser-address-field.js'
+import { HistoryButton } from './browser-history-buttons.js'
+import {
+	type AutoVerifyControl,
+	BrowserPageOptions,
+	CustomSizeBar,
+	useBrowserFind,
+} from './browser-view-tools.js'
+import { BrowsingHistoryDialog } from './browsing-history-dialog.js'
 import { FileTypeIcon } from './file-panel/file-icons.js'
 import { syncOverflow } from './file-panel/panel-tabs.js'
 import {
@@ -232,6 +241,10 @@ export const fileTabItem = (path: string): PaneTabItem => ({
 export interface BrowserPane {
 	state: BrowserPaneState | undefined
 	act: (request: BrowserPaneRequest) => void
+	/** The pages behind or ahead of a tab's. */
+	history?: (tabId: string, direction: 'back' | 'forward') => Promise<BrowserHistoryItem[]>
+	/** The pages visited before, for the address bar. */
+	browsing?: AskHistory
 	/** A picture of the page that waits to be drawn on. */
 	drawing?: PageDrawing
 	endDrawing?: () => void
@@ -241,7 +254,7 @@ export interface BrowserPane {
 
 /** The conversation's browser pages, as the host keeps them, and a way to ask for a change. */
 export function useBrowserPane(
-	api: Pick<DesktopApi, 'browserPane' | 'onBrowserEvent'>,
+	api: Pick<DesktopApi, 'browserPane' | 'onBrowserEvent' | 'browserHistory'>,
 	sessionId: string,
 	/** The agent asks for one of its tabs to be seen. */
 	onShow?: (tabId: string) => void,
@@ -292,6 +305,13 @@ export function useBrowserPane(
 		},
 		[ask, sessionId],
 	)
+	const history = useCallback(
+		(tabId: string, direction: 'back' | 'forward') =>
+			ask && sessionId
+				? ask(sessionId, { kind: 'entries', tabId, direction }).then((next) => next.entries ?? [])
+				: Promise.resolve([]),
+		[ask, sessionId],
+	)
 	const endDrawing = useCallback(() => setDrawing(undefined), [])
 	const add = useCallback(async (from: string, image: AttachmentInput) => {
 		await picture.current?.(from, image)
@@ -300,6 +320,8 @@ export function useBrowserPane(
 		? {
 				state: state?.sessionId === sessionId ? state : undefined,
 				act,
+				history,
+				browsing: api.browserHistory,
 				...(drawing?.sessionId === sessionId ? { drawing } : {}),
 				endDrawing,
 				add,
@@ -547,19 +569,20 @@ function covered(page: DOMRect): boolean {
  * the rectangle the host lays the page into. The page is not drawn here: it is a view of its own
  * in the window, kept apart from the app (see main/browser-pane.ts).
  */
-export function BrowserBody({ browser }: { browser: BrowserPane | undefined }) {
+export function BrowserBody({
+	browser,
+	autoVerify,
+}: {
+	browser: BrowserPane | undefined
+	autoVerify?: AutoVerifyControl | undefined
+}) {
 	const state = browser?.state
 	const tab = state?.tabs.find((candidate) => candidate.id === state.active)
 	const page = useRef<HTMLDivElement>(null)
-	const input = useRef<HTMLInputElement>(null)
-	// What is being typed belongs to the tab it was typed for: another tab shows its own address.
-	const [typed, setTyped] = useState<{ tabId: string | undefined; text: string }>()
-	const draft = typed && typed.tabId === tab?.id ? typed.text : undefined
-	const setDraft = (text: string | undefined) =>
-		setTyped(text === undefined ? undefined : { tabId: tab?.id, text })
 	const act = browser?.act
 	const find = useBrowserFind(tab, act)
 	const [sizing, setSizing] = useState<string>()
+	const [historyOpen, setHistoryOpen] = useState(false)
 	const device = tab && !tab.dormant ? tab.device : undefined
 	// Place the page where this rectangle is, and keep doing it: a pane moves without being resized.
 	const hasPage = Boolean(tab && !tab.dormant)
@@ -588,7 +611,6 @@ export function BrowserBody({ browser }: { browser: BrowserPane | undefined }) {
 			act({ kind: 'place', bounds: null })
 		}
 	}, [act, hasPage])
-	const shown = draft ?? tab?.address ?? ''
 	const notice =
 		state?.notice ??
 		(tab && !tab.address && !tab.loading
@@ -597,28 +619,24 @@ export function BrowserBody({ browser }: { browser: BrowserPane | undefined }) {
 	return (
 		<div className="browser-pane" data-browser-pane>
 			<div className="browser-bar">
-				<Button
-					type="button"
-					size="icon-xs"
-					variant="ghost-muted"
-					aria-label="Back"
-					title="Back"
-					disabled={!tab?.canGoBack}
-					onClick={() => act?.({ kind: 'back' })}
+				<HistoryButton
+					direction="back"
+					tab={tab}
+					onStep={() => act?.({ kind: 'back' })}
+					list={browser?.history}
+					onJump={(tabId, index) => act?.({ kind: 'jump', tabId, index })}
 				>
 					<ArrowLeftIcon aria-hidden="true" />
-				</Button>
-				<Button
-					type="button"
-					size="icon-xs"
-					variant="ghost-muted"
-					aria-label="Forward"
-					title="Forward"
-					disabled={!tab?.canGoForward}
-					onClick={() => act?.({ kind: 'forward' })}
+				</HistoryButton>
+				<HistoryButton
+					direction="forward"
+					tab={tab}
+					onStep={() => act?.({ kind: 'forward' })}
+					list={browser?.history}
+					onJump={(tabId, index) => act?.({ kind: 'jump', tabId, index })}
 				>
 					<ArrowRightIcon aria-hidden="true" />
-				</Button>
+				</HistoryButton>
 				<Button
 					type="button"
 					size="icon-xs"
@@ -630,34 +648,7 @@ export function BrowserBody({ browser }: { browser: BrowserPane | undefined }) {
 				>
 					{tab?.loading ? <XIcon aria-hidden="true" /> : <RefreshIcon aria-hidden="true" />}
 				</Button>
-				<input
-					ref={input}
-					className="browser-address"
-					type="text"
-					spellCheck={false}
-					aria-label="Address"
-					placeholder="Type a web address"
-					value={shown}
-					title={tab?.address}
-					disabled={!act}
-					onChange={(event) => setDraft(event.target.value)}
-					onFocus={(event) => event.currentTarget.select()}
-					onBlur={() => setDraft(undefined)}
-					onKeyDown={(event) => {
-						if (event.key === 'Escape') {
-							// The window's own Escape would answer a waiting question or stop the reply.
-							event.preventDefault()
-							event.stopPropagation()
-							setDraft(undefined)
-							event.currentTarget.blur()
-						} else if (event.key === 'Enter' && draft !== undefined) {
-							event.preventDefault()
-							if (draft.trim()) act?.({ kind: 'go', address: draft })
-							setDraft(undefined)
-							event.currentTarget.blur()
-						}
-					}}
-				/>
+				<AddressField tab={tab} act={act} history={browser?.browsing} />
 				{tab?.zoom !== undefined && (
 					<Button
 						type="button"
@@ -684,12 +675,21 @@ export function BrowserBody({ browser }: { browser: BrowserPane | undefined }) {
 				)}
 				<PagePointButtons tab={tab} picking={Boolean(state?.picking)} act={act} within={page} />
 				<BrowserPageOptions
+					autoVerify={autoVerify}
 					tab={tab}
 					act={act}
 					onFind={find.open}
 					onCustom={() => setSizing(tab?.id)}
+					onHistory={browser?.browsing ? () => setHistoryOpen(true) : undefined}
 				/>
 			</div>
+			{historyOpen && browser?.browsing && (
+				<BrowsingHistoryDialog
+					ask={browser.browsing}
+					onOpen={(address) => act?.({ kind: 'new', address })}
+					onClose={() => setHistoryOpen(false)}
+				/>
+			)}
 			{sizing !== undefined && sizing === tab?.id && (
 				<CustomSizeBar
 					start={device}
@@ -741,6 +741,31 @@ export function BrowserBody({ browser }: { browser: BrowserPane | undefined }) {
 			)}
 			{notice && <output className="browser-notice">{notice}</output>}
 			{tab?.refused && <output className="browser-notice">{refusedMediaWords(tab.refused)}</output>}
+			{tab?.webRefused && (
+				<output className="browser-notice browser-web-notice">
+					<span>
+						This page has no web access because Namzu opened it. Links and some parts may not work.
+					</span>
+					<Button
+						type="button"
+						size="xs"
+						variant="secondary"
+						onClick={() => act?.({ kind: 'allow-web', tabId: tab.id })}
+					>
+						Allow web access
+					</Button>
+					<Button
+						type="button"
+						size="icon-xs"
+						variant="ghost-muted"
+						aria-label="Dismiss"
+						title="Dismiss"
+						onClick={() => act?.({ kind: 'hide-web-notice', tabId: tab.id })}
+					>
+						<XIcon aria-hidden="true" />
+					</Button>
+				</output>
+			)}
 			{state?.downloads && <Downloads downloads={state.downloads} act={act} />}
 			<div className="browser-page" data-loading={tab?.loading || undefined}>
 				<div

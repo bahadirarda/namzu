@@ -954,6 +954,7 @@ async function fireRun(
 		rules: HOSTS.scheduled.mountsScheduleSelfTool
 			? [...policy.rules, { type: 'allow_by_name', toolNames: [SCHEDULE_SELF_TOOL_NAME] }]
 			: policy.rules,
+		ownPermissionSet: true,
 		permissionMode: policy.mode,
 		withheldTools: withheld,
 		...(HOSTS.scheduled.mountsScheduleSelfTool

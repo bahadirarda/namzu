@@ -9,7 +9,8 @@
  * browser at all.
  */
 
-import { mkdtempSync, readFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -26,6 +27,8 @@ const browser = vi.hoisted(() => ({
 	observed: [] as unknown[],
 	/** The turns whose end the host was told of. */
 	ended: [] as string[],
+	/** The site the stand-in's tab shows, where a test puts one there. */
+	origin: undefined as string | undefined,
 }))
 
 /** What the stand-in kernel says of the turn it was asked to run, and the turns it was asked. */
@@ -66,7 +69,7 @@ vi.mock('@namzu/browser', () => ({
 			return undefined
 		}
 		session() {
-			return { profile: this.profile }
+			return { profile: this.profile, ...(browser.origin ? { origin: browser.origin } : {}) }
 		}
 		async endTurn(turnId: string) {
 			browser.ended.push(turnId)
@@ -78,6 +81,8 @@ vi.mock('@namzu/browser', () => ({
 }))
 
 let queryToolNames: readonly string[] = []
+let queryManager: ToolManager | undefined
+let queryReminders: ((context: never) => unknown) | undefined
 let querySystemPrompt = ''
 let queryHints: Readonly<Record<string, string | undefined>> = {}
 let queryTools: readonly LLMToolSchema[] = []
@@ -90,9 +95,12 @@ vi.mock('@namzu/sdk', async (importOriginal) => {
 			toolsets: readonly Toolset[]
 			systemPrompt?: string
 			turnId?: string
+			reminders?: (context: never) => unknown
 		}) => {
+			queryReminders = params.reminders
 			const manager = new ToolManager({ toolsets: params.toolsets, messages: () => [] })
 			querySystemPrompt = params.systemPrompt ?? ''
+			queryManager = manager
 			queryHints = Object.fromEntries(
 				manager.listNames().map((name) => [name, manager.get(name)?.discoveryHint]),
 			)
@@ -143,6 +151,7 @@ const open: Array<{ close(): Promise<void> }> = []
 beforeEach(() => {
 	workDir = mkdtempSync(join(tmpdir(), 'namzu-browser-session-'))
 	queryToolNames = []
+	queryReminders = undefined
 	queryTools = []
 	enforcedToolNames = []
 	querySystemPrompt = ''
@@ -152,6 +161,8 @@ beforeEach(() => {
 	browser.ended.length = 0
 	queried.length = 0
 	queryEnding = undefined
+	browser.origin = undefined
+	queryManager = undefined
 })
 
 afterEach(async () => {
@@ -486,6 +497,100 @@ describe('where a page the person asks for is sent', () => {
 		const { BROWSER_TOOL_NOTES } = await import('../../context/system-prompt.js')
 		expect(BROWSER_TOOL_NOTES.browser).toContain('Try an address directly only once')
 		expect(BROWSER_TOOL_NOTES.browser).toContain('report that with the error')
+	})
+})
+
+describe('the dev_server tool in a session', () => {
+	const pane = () => ({}) as never
+
+	async function offered(options: Record<string, unknown>) {
+		const { createAgentSession } = await import('../agent.js')
+		const session = await createAgentSession(prefs, detected, {
+			cwd: workDir,
+			hostName: 'Namzu Desktop',
+			browser: { sites: { '*': 'ask' } as const, pane },
+			devServers: true,
+			...options,
+		})
+		open.push(session)
+		for await (const _ of session.send([{ role: 'user', content: 'show me' } as never])) {
+			// drain into the mocked kernel boundary
+		}
+		return queryToolNames.includes('dev_server')
+	}
+
+	it('is offered, loaded, to the desktop app with its Browser pane', async () => {
+		expect(await offered({ toolLoading: 'deferred' })).toBe(true)
+	})
+
+	it.each([
+		['a host that does not ask for it', { devServers: false }],
+		['a session without the pane', { browser: { sites: { '*': 'ask' } as const } }],
+		['a session without a browser', { browser: undefined }],
+		['a session nobody can answer', { nobodyToAsk: true }],
+		['a session whose commands run in a sandbox', { sandbox: { enabled: true } }],
+	])('is not offered to %s', async (_what, options) => {
+		expect(await offered(options)).toBe(false)
+	})
+
+	it('tells the model to check web changes where the folder names a server', async () => {
+		mkdirSync(join(workDir, '.namzu'))
+		writeFileSync(
+			join(workDir, '.namzu', 'launch.json'),
+			'{"configurations":[{"name":"web","runtimeExecutable":"npm","runtimeArgs":["run","dev"]}]}',
+		)
+		const told = async (options: Record<string, unknown>) => {
+			await offered(options)
+			const out = await queryReminders?.({
+				sessionId: 's',
+				turnId: 't',
+				iteration: 1,
+				messages: [{ role: 'user', content: 'show me' }],
+			} as never)
+			return (out as string[]).some((text) => text.includes('kind="web-check-rules"'))
+		}
+		expect(await told({ folderTrusted: true })).toBe(true)
+		expect(await told({ folderTrusted: true, browser: undefined })).toBe(false)
+		expect(await told({ folderTrusted: true, devServers: false })).toBe(false)
+	})
+
+	it('opens a server’s page unless a rule denies the browser, or its site is open already', async () => {
+		const listener = createServer((_request, response) => response.end('theirs'))
+		await new Promise<void>((done) => listener.listen(0, '127.0.0.1', done))
+		const { port } = listener.address() as { port: number }
+		const url = `http://localhost:${port}`
+		mkdirSync(join(workDir, '.namzu'))
+		writeFileSync(
+			join(workDir, '.namzu', 'launch.json'),
+			JSON.stringify({ configurations: [{ name: 'api', url }] }),
+		)
+		const { compilePermissions } = await import('../../permissions/rules.js')
+		/** What `dev_server` answers when asked to start the server the person runs. */
+		const start = async (options: Record<string, unknown>) => {
+			expect(await offered({ folderTrusted: true, ...options })).toBe(true)
+			const result = await queryManager?.get('dev_server')?.execute({ action: 'start' }, {
+				abortSignal: new AbortController().signal,
+				dispatchTool: async () => {
+					throw new Error('Nothing is run for a server the person runs.')
+				},
+			} as never)
+			return result?.output
+		}
+		try {
+			const denied = await start({ rules: compilePermissions({ browser: 'deny' }).rules })
+			expect(denied).toContain('Its page could not be opened: denied by name (browser)')
+			expect(browser.observed).toEqual([])
+
+			expect(await start({})).toContain('Its page is open in the Browser pane.')
+			expect(browser.observed).toEqual([{ action: 'navigate', url }])
+
+			browser.observed.length = 0
+			browser.origin = url
+			expect(await start({})).toContain('Its page is open in the Browser pane.')
+			expect(browser.observed).toEqual([])
+		} finally {
+			await new Promise((done) => listener.close(done))
+		}
 	})
 })
 

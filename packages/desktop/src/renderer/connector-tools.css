@@ -1,0 +1,95 @@
+/* A connector's own page: its tools and what each may do. */
+
+.connector-skills {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 16px;
+	margin-top: 24px;
+	padding: 12px 0;
+	border-bottom: 1px solid var(--border);
+}
+.connector-skills p {
+	margin: 0;
+}
+
+.connector-tools {
+	margin-top: 28px;
+}
+.connector-tools h3 {
+	margin: 0 0 4px;
+	font-size: 15px;
+	font-weight: var(--weight-control);
+}
+.connector-tools > .settings-note {
+	margin: 0 0 12px;
+}
+
+.connector-tool-heading {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 8px 0;
+}
+.connector-tool-fold {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	padding: 4px 0;
+	border: 0;
+	background: none;
+	color: var(--foreground);
+	font: inherit;
+	font-weight: var(--weight-control);
+}
+.connector-tool-fold svg {
+	width: 14px;
+	height: 14px;
+}
+.connector-tool-fold[aria-expanded="false"] svg {
+	transform: rotate(-90deg);
+}
+
+.connector-tool-group ul {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+.connector-tool {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	padding: 8px 0 8px 22px;
+	border-bottom: 1px solid var(--border);
+}
+.connector-tool[data-effect="deny"] .connector-tool-name {
+	opacity: 0.55;
+}
+.connector-tool-name {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.connector-tool-why {
+	display: block;
+	padding: 0;
+	border: 0;
+	background: none;
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	text-decoration: underline;
+}
+.connector-tool-reason {
+	display: block;
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+}
+.connector-tool-choice {
+	flex: none;
+}
+.connector-tool-choice .settings-segment svg {
+	width: 16px;
+	height: 16px;
+}

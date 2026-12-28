@@ -230,6 +230,18 @@ describe('the built-in skills', () => {
 		}
 	})
 
+	it('the run skill never has the model stop a listener it did not start', async () => {
+		const { skill } = await loadSkill(join(SKILLS, 'run'), 'full')
+		const body = (skill.body ?? '').replace(/\s+/gu, ' ')
+		// No command that ends whatever holds a port.
+		expect(body).not.toMatch(/fuser|kill-port|kill \$\(lsof|lsof -ti[^`]*\| *xargs kill/u)
+		// Who holds it can be looked up on all three systems.
+		expect(body).toContain('lsof -nP -iTCP:PORT -sTCP:LISTEN')
+		expect(body).toContain("ss -ltnp 'sport = :PORT'")
+		expect(body).toContain('netstat -ano')
+		expect(body).toMatch(/Stop it only if it is a job you started in this conversation/u)
+	})
+
 	it('run and review-changes trigger on what the model is about to do, with quoted examples', async () => {
 		const meta = async (dir: string) =>
 			(await loadSkill(join(SKILLS, dir), 'metadata')).skill.metadata

@@ -677,6 +677,8 @@ const MAPPING: {
 export function mapSessionEventToStreamEvent(event: SessionEvent): MappedStreamEvent | null {
 	const mapping = MAPPING[event.type]
 	if (!mapping) return null
+	// A command that printed nothing has no line to say when its process ends.
+	if (event.type === 'tool_progress' && event.ended && !event.message) return null
 
 	const data: Record<string, unknown> = {
 		session_id: event.sessionId,

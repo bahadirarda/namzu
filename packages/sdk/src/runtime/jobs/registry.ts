@@ -4,7 +4,7 @@ import { join as joinPath } from 'node:path'
 
 import { SANDBOX_KILL_GRACE_MS } from '../../constants/sandbox/index.js'
 import { afterExitDrain, ignoreError, keepDraining } from '../../process/exit-drain.js'
-import { isSignalablePid, killTree } from '../../process/kill-tree.js'
+import { groupPresent, killTree } from '../../process/kill-tree.js'
 import {
 	PTY_SPECIFIER,
 	type PtyLoader,
@@ -78,6 +78,13 @@ export interface BackgroundJob {
 	readonly command: string
 	readonly status: BackgroundJobStatus
 	readonly startedAt: number
+	/**
+	 * The process the registry spawned for the command: the shell that runs it,
+	 * which off Windows also leads the process group of everything it starts.
+	 * Absent for a process a host's own spawner started, and for work that is
+	 * no process of this host.
+	 */
+	readonly pid?: number
 	/** When the job last wrote output (epoch ms). Absent until it has written anything. */
 	readonly lastOutputAt?: number
 	/** The last non-empty output line, flattened and clipped to {@link LAST_OUTPUT_LINE_MAX}. */
@@ -621,24 +628,8 @@ interface MonitorState {
 	sealed?: boolean
 }
 
-/**
- * Whether any process of the group led by `pid` is still there, for a status
- * read: a group that exists but is not ours to signal (EPERM) is there.
- *
- * Not proof the group is still the job's: between the command's exit and the
- * record closing, a recycled pid that leads a new group would read as alive.
- * The record closes a short wait after that exit (`process/exit-drain.ts`), so
- * the window is that small.
- */
-function groupPresent(pid: number): boolean {
-	if (!isSignalablePid(pid)) return false
-	try {
-		process.kill(-pid, 0)
-		return true
-	} catch (error) {
-		return (error as NodeJS.ErrnoException).code === 'EPERM'
-	}
-}
+/** How often a stop looks whether the rest of a job's group has finished. */
+const GROUP_WAIT_POLL_MS = 25
 
 /** Longest `lastOutputLine` kept on a job record. */
 export const LAST_OUTPUT_LINE_MAX = 160
@@ -1110,6 +1101,7 @@ export class BackgroundJobRegistry {
 				command: params.command,
 				status: 'running',
 				startedAt,
+				...(params.spawn === undefined && child.pid !== undefined ? { pid: child.pid } : {}),
 				...(outputFile !== undefined ? { outputFile } : {}),
 				...(!monitor && params.description !== undefined
 					? { description: params.description }
@@ -1974,7 +1966,12 @@ export class BackgroundJobRegistry {
 		const signal = (sig: NodeJS.Signals) =>
 			entry.killProcess ? entry.killProcess(sig) : killTree(entry.child, sig)
 		signal('SIGTERM')
-		const grace = setTimeout(() => signal('SIGKILL'), SANDBOX_KILL_GRACE_MS)
+		const forceAt = Date.now() + SANDBOX_KILL_GRACE_MS
+		let forced = false
+		const grace = setTimeout(() => {
+			forced = true
+			signal('SIGKILL')
+		}, SANDBOX_KILL_GRACE_MS)
 		// Unreffed: a job that exits on SIGTERM must not hold the process open
 		// for the remaining grace period doing nothing.
 		grace.unref?.()
@@ -1982,6 +1979,14 @@ export class BackgroundJobRegistry {
 			await entry.exit
 		} finally {
 			clearTimeout(grace)
+		}
+		// Gone pipes do not say that a program which closed its copies has stopped. What is left
+		// of the group has the rest of the grace period to finish, then everything is forced.
+		if (!forced && !entry.killProcess && process.platform !== 'win32') {
+			const pid = entry.child.pid
+			while (pid !== undefined && groupPresent(pid) && Date.now() < forceAt)
+				await new Promise((resolve) => setTimeout(resolve, GROUP_WAIT_POLL_MS))
+			killTree(entry.child, 'SIGKILL')
 		}
 		return entry.record
 	}

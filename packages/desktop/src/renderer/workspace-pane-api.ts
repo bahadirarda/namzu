@@ -81,6 +81,9 @@ export function createWorkspacePaneApi(
 		cancelMcpSignIn,
 		mcpServerAction,
 		mcpServers,
+		connectorTools,
+		setConnectorToolChoice,
+		setConnectorSkills,
 		hooksView,
 		hooksAnswer,
 		approveMcpServers,
@@ -696,6 +699,22 @@ export function createWorkspacePaneApi(
 				}
 			: {}),
 		...(mcpServers ? { mcpServers: (id) => invoke(() => mcpServers(id), []) } : {}),
+		...(connectorTools
+			? {
+					connectorTools: (id, name) => invoke(() => connectorTools(id, name), []),
+				}
+			: {}),
+		...(setConnectorToolChoice
+			? {
+					setConnectorToolChoice: (id, name, effect, tools) =>
+						invoke(() => setConnectorToolChoice(id, name, effect, tools), []),
+				}
+			: {}),
+		...(setConnectorSkills
+			? {
+					setConnectorSkills: (id, name, on) => invoke(() => setConnectorSkills(id, name, on), []),
+				}
+			: {}),
 		...(hooksView ? { hooksView: (id) => invoke(() => hooksView(id), []) } : {}),
 		...(hooksAnswer
 			? {

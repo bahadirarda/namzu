@@ -11,16 +11,13 @@ import { confirmationHolds, readJob } from '../../schedule/store/jobs.js'
 import { readState } from '../../schedule/store/state.js'
 import { storedScheduleTimeZone } from '../../schedule/time-zone.js'
 import { visibleScheduleMessage } from '../../schedule/visible-source.js'
-import {
-	type ScheduleCommandContext,
-	editScheduledJob,
-	runScheduleCommand,
-} from './host-commands.js'
+import type { ScheduleCommandContext } from './host-commands.js'
 import { openRunWords, serviceHomeNote } from './open-run.js'
 import type { EditField, ScreenEffect, ScreenJob } from './screen.js'
 
 /** The scheduler's own steps, loaded when one is taken: no first screen needs them. */
 const lifecycle = () => import('../../schedule/commands/lifecycle.js')
+const commands = () => import('./host-commands.js')
 
 export interface ScreenActionResult {
 	/** Shown on the screen. */
@@ -118,6 +115,7 @@ async function changeValue(
 	flags: readonly string[],
 	hold: boolean,
 ): Promise<ScreenActionResult> {
+	const { editScheduledJob } = await commands()
 	return collected(ctx, (quiet) =>
 		editScheduledJob(
 			quiet,
@@ -147,10 +145,12 @@ export async function runScreenEffect(
 	const { paths } = entry.at
 	const job = readJob(paths, entry.job.id)
 	if (!job) return { notice: `${entry.job.name} is gone.` }
-	const confirm = () =>
-		collected(ctx, (quiet) =>
+	const confirm = async () => {
+		const { runScheduleCommand } = await commands()
+		return collected(ctx, (quiet) =>
 			runScheduleCommand(['confirm', job.id, ...homeFlags(ctx, entry)], quiet),
 		)
+	}
 	switch (effect.kind) {
 		case 'toggle': {
 			if (job.state === 'completed' || job.state === 'expired')
@@ -169,10 +169,12 @@ export async function runScreenEffect(
 		case 'confirm':
 			return confirm()
 		case 'apply':
-		case 'drop':
+		case 'drop': {
+			const { runScheduleCommand } = await commands()
 			return collected(ctx, (quiet) =>
 				runScheduleCommand(['pending', effect.kind, job.id, ...homeFlags(ctx, entry)], quiet),
 			)
+		}
 		case 'remove': {
 			const state = readState(paths, job.id)
 			const busy = Boolean(state.activeRun || state.deliveryPending?.length)

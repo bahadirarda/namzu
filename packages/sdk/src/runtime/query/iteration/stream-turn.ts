@@ -131,7 +131,8 @@ function synthesizeMessageStopReason(
 	finishReason: 'stop' | 'tool_calls' | 'length' | 'content_filter',
 	forceFinalize: boolean,
 ): MessageStopReason {
-	if (forceFinalize) return 'forced_finalize'
+	// A declined reply stays declined, also when it was the closing one of a limit.
+	if (forceFinalize && finishReason !== 'content_filter') return 'forced_finalize'
 	switch (finishReason) {
 		case 'tool_calls':
 			return 'tool_use'
@@ -222,9 +223,13 @@ async function settleCancelledTurn(args: {
 	usage: ChatCompletionResponse['usage']
 	text: string
 	textParts?: readonly AssistantTextPart[]
+	/** The sources that had arrived, kept with the part of the reply that cites them. */
+	citations?: readonly Citation[]
 	model: string
 	startedAt: number
 	span: Span
+	/** How the message is recorded; a reply cut short unless said otherwise. */
+	stopReason?: MessageStopReason
 }): Promise<void> {
 	try {
 		recordTokenUsage(args.model, args.usage)
@@ -244,10 +249,11 @@ async function settleCancelledTurn(args: {
 			turnId: args.turnId,
 			iteration: args.iteration,
 			messageId: args.messageId,
-			stopReason: 'cancelled',
+			stopReason: args.stopReason ?? 'cancelled',
 			usage: args.usage,
 			content: args.text || undefined,
 			...(args.textParts ? { textParts: args.textParts } : {}),
+			...(args.citations?.length ? { citations: [...args.citations] } : {}),
 		})
 	} catch {
 		// Best effort. The cancellation is the news.
@@ -263,7 +269,35 @@ const RESTART_AFTER_ACTION = 'The reply was restarted after one of its calls had
 /** What the wait for the next piece of a reply resolves with when the person wrote first. */
 const WRITTEN = Symbol('person wrote')
 
+/** The message a stream has announced and not yet closed. */
+interface OpenMessage {
+	/** Puts it on record as cut short, with what it holds. Absent once it is closed. */
+	settle?: () => Promise<void>
+}
+
+type StreamArgs = Parameters<typeof streamMessage> extends [OpenMessage, ...infer Rest]
+	? Rest
+	: never
+
 export async function* streamProviderTurn(
+	...args: StreamArgs
+): AsyncGenerator<SessionEvent, StreamingTurnResult> {
+	const open: OpenMessage = {}
+	try {
+		return yield* streamMessage(open, ...args)
+	} catch (error) {
+		// A failure settles its own message.
+		open.settle = undefined
+		throw error
+	} finally {
+		// Reached with the message open only when the consumer stopped reading (a host closing
+		// the turn): what was shown of the reply is put on record, as a stop does.
+		await open.settle?.()
+	}
+}
+
+async function* streamMessage(
+	open: OpenMessage,
 	provider: LLMProvider,
 	params: import('../../../types/provider/index.js').ChatCompletionParams,
 	emitEvent: EmitEvent,
@@ -346,7 +380,6 @@ export async function* streamProviderTurn(
 
 	const messageId = announceAs ?? generateMessageId()
 	await emitEvent({ type: 'message_started', turnId, iteration, messageId })
-	yield* drainPending()
 
 	let id = ''
 	const model = ''
@@ -367,6 +400,26 @@ export async function* streamProviderTurn(
 		cachedTokens: 0,
 		cacheWriteTokens: 0,
 	}
+	const citations: Citation[] = []
+	/** The provider declined this reply; known as its frame arrives, before any of it is handed out. */
+	let declined = false
+	open.settle = () =>
+		settleCancelledTurn({
+			...(declined ? { stopReason: 'refusal' as const } : {}),
+			emitEvent,
+			turnId,
+			iteration,
+			messageId,
+			usage,
+			text: text.text,
+			textParts: text.textParts,
+			citations,
+			model: params.model,
+			startedAt: callStartedAt,
+			span: chatSpan,
+		})
+	// Handed out only now: a turn closed there still closes the message.
+	yield* drainPending()
 	// Characters the model streamed so far: text, reasoning and every tool
 	// call's arguments. Each call records it as it begins, so a cut-off call's
 	// share of the response says whether the call itself or what came before
@@ -425,7 +478,6 @@ export async function* streamProviderTurn(
 	// Citations arrive as their own deltas, in the order the model made
 	// them, and are collected verbatim: they are evidence, so reordering or
 	// de-duplicating them would edit the record the reader checks against.
-	const citations: Citation[] = []
 	let replayState: unknown
 
 	let streamError: string | undefined
@@ -609,6 +661,7 @@ export async function* streamProviderTurn(
 		reportedFinishReason = undefined
 		finishDetail = undefined
 		refusal = undefined
+		declined = false
 		streamedLength = 0
 		heldLength = 0
 		reasoningStreamed = 0
@@ -699,13 +752,14 @@ export async function* streamProviderTurn(
 					...(chunk.retry.stalled ? { stalled: true } : {}),
 					...(chunk.retry.waiting ? { waiting: chunk.retry.waiting } : {}),
 				})
+				// Dropped before the notice is handed out: a turn closed there has withdrawn it. A call
+				// that changed something keeps the attempt, and ends it once the notice is out.
+				const acted = chunk.retry.restart === true && starts?.acted() === true
+				if (chunk.retry.restart && !acted) discardAttempt()
 				yield* drainPending()
-				if (chunk.retry.restart) {
-					if (starts?.acted()) {
-						streamError = RESTART_AFTER_ACTION
-						break
-					}
-					discardAttempt()
+				if (acted) {
+					streamError = RESTART_AFTER_ACTION
+					break
 				}
 				waitingUntil = Date.now() + chunk.retry.delayMs
 				continue
@@ -735,13 +789,14 @@ export async function* streamProviderTurn(
 					reason: chunk.fallback.reason,
 					...(chunk.fallback.restart ? { restart: true } : {}),
 				})
+				// Dropped before the notice is handed out: a turn closed there has withdrawn it. A call
+				// that changed something keeps the attempt, and ends it once the notice is out.
+				const acted = chunk.fallback.restart === true && starts?.acted() === true
+				if (chunk.fallback.restart && !acted) discardAttempt()
 				yield* drainPending()
-				if (chunk.fallback.restart) {
-					if (starts?.acted()) {
-						streamError = RESTART_AFTER_ACTION
-						break
-					}
-					discardAttempt()
+				if (acted) {
+					streamError = RESTART_AFTER_ACTION
+					break
 				}
 				continue
 			}
@@ -771,6 +826,11 @@ export async function* streamProviderTurn(
 				chunk = decoded.chunk
 				heldLength = 0
 			}
+			if (chunk.finishReason === 'content_filter') declined = true
+			// Merge (per-field max), not last-write-wins: a late usage frame that
+			// omits input/cache tokens must not zero the counts seen earlier in the
+			// stream. Before the frame is handed out, so a turn closed there has them.
+			if (chunk.usage) usage = mergeTokenUsage(usage, chunk.usage)
 			if (!id && chunk.id) id = chunk.id
 			// A declined reply starts nothing more, and neither does what waits.
 			if (chunk.refusal || chunk.finishReason === 'content_filter') starts?.close()
@@ -1114,12 +1174,7 @@ export async function* streamProviderTurn(
 						// The block is closed and its input read: the one point where a
 						// call that needs no question may start while the reply goes on.
 						// Nothing starts from a reply already known to be declined.
-						const declined =
-							!!refusal ||
-							!!chunk.refusal ||
-							chunk.finishReason === 'content_filter' ||
-							reportedFinishReason === 'content_filter'
-						if (starts && !declined) {
+						if (starts && !declined && !refusal && !chunk.refusal) {
 							// Its place among the calls, in the order they opened.
 							starts.offer({
 								index: [...toolBuckets.values()].indexOf(bucket),
@@ -1153,10 +1208,6 @@ export async function* streamProviderTurn(
 				finishDetail = chunk.finishReason === 'length' ? chunk.finishDetail : undefined
 			}
 			if (chunk.refusal) refusal = chunk.refusal
-			// Merge (per-field max), not last-write-wins: a late usage frame that
-			// omits input/cache tokens must not zero the counts seen earlier in the
-			// stream, which would under-report this turn's accumulated usage.
-			if (chunk.usage) usage = mergeTokenUsage(usage, chunk.usage)
 			if (committedChars !== undefined) {
 				signal?.throwIfAborted()
 				// End just this generation. The normal executor owns the call,
@@ -1202,18 +1253,7 @@ export async function* streamProviderTurn(
 			// The stream-ERROR path a few lines down already does exactly
 			// this. Cancel was the one exit that skipped it, which is the
 			// opposite of what its frequency deserves.
-			await settleCancelledTurn({
-				emitEvent,
-				turnId,
-				iteration,
-				messageId,
-				usage,
-				text: text.text,
-				textParts: text.textParts,
-				model: params.model,
-				startedAt: callStartedAt,
-				span: chatSpan,
-			})
+			await open.settle?.()
 			throw err
 		}
 		streamError = err instanceof Error ? err.message : String(err)
@@ -1454,6 +1494,7 @@ export async function* streamProviderTurn(
 			? 'cancelled'
 			: synthesizeMessageStopReason(effectiveFinishReason, forceFinalize)
 
+	open.settle = undefined
 	await emitEvent({
 		type: 'message_completed',
 		turnId,

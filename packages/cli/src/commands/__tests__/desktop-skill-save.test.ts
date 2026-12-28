@@ -393,7 +393,10 @@ describe('which sessions are offered save_skill', () => {
 
 	it('gives the desktop host the tool, with the question relay behind it', async () => {
 		const options = await sessionOptions(true)
-		expect((options.extraTools ?? []).map((tool) => tool.name)).toEqual(['save_skill'])
+		expect((options.extraTools ?? []).map((tool) => tool.name)).toEqual([
+			'report_findings',
+			'save_skill',
+		])
 	})
 
 	it('leaves it out of a host with no app to confirm in', async () => {

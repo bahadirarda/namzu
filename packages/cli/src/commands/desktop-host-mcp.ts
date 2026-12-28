@@ -8,6 +8,7 @@ import type { McpServerRow } from '../integrations/mcp/server-listing.js'
 import type { McpServerSpec } from '../integrations/mcp/servers.js'
 import { resolveNamzuHome } from '../integrations/state/home.js'
 import { isTrusted } from '../integrations/trust/store.js'
+import { connectorToolMethods } from './desktop-host-mcp-tools.js'
 import { loginMcpServer } from './mcp-oauth-login.js'
 import {
 	mcpApprovalReason,
@@ -211,6 +212,7 @@ export function createDesktopMcpActions(
 
 	return {
 		methods: {
+			...connectorToolMethods(select),
 			'namzu/mcp/login': signIn,
 			'namzu/mcp/login/status': (params: Record<string, unknown>) => owned(params).status,
 			'namzu/mcp/login/cancel': async (params: Record<string, unknown>) => {

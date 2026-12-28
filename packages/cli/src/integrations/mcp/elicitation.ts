@@ -8,9 +8,16 @@
  * again with the reason, so the server only ever receives what its schema
  * allows. Declining or closing the card answers the server with that choice,
  * never with partial values.
+ *
+ * A request to open a page is a card of its own: the server's name, its message and the address,
+ * and nothing opens until the person says so.
  */
 
-import type { MCPElicitationRequest, MCPElicitationResult } from '@namzu/sdk'
+import type {
+	MCPElicitationRequest,
+	MCPElicitationResult,
+	MCPUrlElicitationRequest,
+} from '@namzu/sdk'
 
 import type { QuestionAnswer, QuestionFn, UserQuestion } from '../../tui/agent.js'
 import type { ElicitationHooks } from '../plugins/lifecycle-events.js'
@@ -279,6 +286,10 @@ function askThePerson(
 			const answer = await answerer(
 				{
 					questionId: `elicitation-${counter}`,
+					elicitation: {
+						server: plain(request.serverName),
+						message: plain(request.message),
+					},
 					question: first.question,
 					options: first.options,
 					multiSelect: first.multiSelect,
@@ -302,6 +313,92 @@ function askThePerson(
 				if (result.value !== undefined) content[field.key] = result.value
 			}
 			if (problem === undefined) return { action: 'accept', content }
+		}
+	}
+}
+
+/** The message and address a card can hold; a longer one is cut and marked. */
+const MAX_URL_SHOWN = 1_300
+const MAX_MESSAGE_SHOWN = 500
+
+function cut(text: string, max: number): string {
+	return text.length > max ? `${text.slice(0, max - 1)}…` : text
+}
+
+/**
+ * The handler a client takes as `onUrlElicitation`: the person sees who asks, why and where to,
+ * and the page opens only on Continue. With nobody to ask, the server is told "decline".
+ */
+export function openThroughQuestion(
+	ask: () => QuestionFn | undefined,
+	open: (url: string) => unknown,
+): (
+	request: MCPUrlElicitationRequest,
+	context: { readonly signal: AbortSignal },
+) => Promise<{ readonly action: 'accept' | 'decline' | 'cancel' }> {
+	let counter = 0
+	const choose = async (
+		answerer: QuestionFn,
+		question: Omit<UserQuestion, 'questionId' | 'multiSelect' | 'allowFreeText'>,
+		signal: AbortSignal,
+	): Promise<'accept' | 'decline' | 'cancel'> => {
+		counter += 1
+		const answer = await answerer(
+			{
+				...question,
+				questionId: `elicitation-url-${counter}`,
+				multiSelect: false,
+				allowFreeText: false,
+			},
+			signal,
+		)
+		if (signal.aborted || answer.kind === 'abort') return 'cancel'
+		if (answer.kind !== 'answer') return 'decline'
+		return answer.selectedOptionIds[0] === 'yes' ? 'accept' : 'decline'
+	}
+	return async (request, { signal }) => {
+		const answerer = ask()
+		if (!answerer) return { action: 'decline' }
+		const server = plain(request.serverName)
+		const elicitation = { server, message: plain(request.message) }
+		const lead = [
+			`${server} wants to open a URL`,
+			cut(plain(request.message), MAX_MESSAGE_SHOWN),
+			cut(request.url, MAX_URL_SHOWN),
+			'This opens a site outside Namzu.',
+		].join('\n\n')
+		const action = await choose(
+			answerer,
+			{
+				question: lead,
+				elicitation,
+				options: [
+					{ id: 'yes', label: 'Continue' },
+					{ id: 'no', label: 'Decline' },
+				],
+			},
+			signal,
+		)
+		if (action !== 'accept') return { action }
+		const unopened = open(request.url) === false
+		// The call was refused until the page is used: it is made again once they are done there.
+		// Where no page could be opened, the whole address is theirs to copy first.
+		if (!request.retry && !unopened) return { action }
+		return {
+			action: await choose(
+				answerer,
+				{
+					question: unopened
+						? `Open this address in a browser, then continue.\n\n${request.url}`
+						: `Finish in your browser, then continue.\n\n${cut(request.url, MAX_URL_SHOWN)}`,
+					elicitation,
+					options: [
+						{ id: 'yes', label: 'I finished' },
+						{ id: 'no', label: 'Cancel' },
+					],
+				},
+				signal,
+			),
 		}
 	}
 }

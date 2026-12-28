@@ -30,6 +30,7 @@ import type {
 	AttachmentView,
 	ComposerModelSettings,
 	DesktopCommand,
+	DesktopMentions,
 	DesktopSendOptions,
 	HarnessView,
 	ModelCatalogueView,
@@ -84,6 +85,7 @@ import { decideComposerKey, isComposing } from './composer-keys.js'
 import { placeListMenu } from './composer-list-menu.js'
 import { type MentionIndex, mentionList, mentionPaths } from './composer-mention-list.js'
 import { ComposerMentionMenu, MENTION_MENU_ID } from './composer-mention-menu.js'
+import { useNamedMentions, withNamed } from './composer-mention-sources.js'
 import {
 	type ActiveMention,
 	activeMention,
@@ -351,6 +353,7 @@ export function Composer({
 	onAttachCopy,
 	onCommandsWanted,
 	loadProjectFiles,
+	loadMentions,
 	filesId,
 	nameRef,
 	toolServers,
@@ -377,6 +380,8 @@ export function Composer({
 	}>
 	/** What the "@" list reads when that is not the project: a conversation's own folder. */
 	filesId?: string
+	/** Reads the agents, skills, plugins and earlier conversations "@" can name besides files. */
+	loadMentions?: () => Promise<DesktopMentions>
 	/** Filled with the way to name a file from outside the box, while "@" is offered here. */
 	nameRef?: RefObject<NameInBox | null>
 	/** The plus menu's tool server list; absent where the project has none to show. */
@@ -1001,12 +1006,13 @@ export function Composer({
 			},
 		)
 	}, [mentionStart, mentionOf])
+	const named = useNamedMentions(loadMentions, mentionOf, mentionStart)
 	const mentionView = useMemo(
 		() =>
 			mention && files?.of === mentionOf
-				? mentionList(files.value, mention.query)
+				? withNamed(mentionList(files.value, mention.query), named, mention.query)
 				: ({ kind: 'closed' } as const),
-		[mention, files, mentionOf],
+		[mention, files, mentionOf, named],
 	)
 	const shownMention =
 		mention !== null && mentionView.kind !== 'closed' && dismissed !== mentionKey
@@ -1063,6 +1069,7 @@ export function Composer({
 		(name === 'compact' ||
 			// "/goal clear" deletes, and "/goal approve gates" lets commands run: pasted, they are words.
 			name === 'goal' ||
+			name === 'init' ||
 			listed.some((row) => 'own' in row && row.name === name))
 	const marked = commandsEnabled ? mirrorParts(listed, draft, slashOpen) : null
 	const mirror =
@@ -1648,6 +1655,7 @@ export function Composer({
 	)
 	const overlay = useRef<HTMLDivElement>(null)
 	const dock = useRef<HTMLDivElement>(null)
+	const measureDock = useRef<() => void>(undefined)
 	useLayoutEffect(() => {
 		const node = overlay.current
 		const stage = node?.parentElement
@@ -1699,13 +1707,22 @@ export function Composer({
 		observer.observe(bottom)
 		observer.observe(stage)
 		update()
+		measureDock.current = update
 		return () => {
+			measureDock.current = undefined
 			observer.disconnect()
 			if (resizeFrame !== undefined) cancelAnimationFrame(resizeFrame)
 		}
 	}, [])
 	const headingId = useId()
 	useHomeTravel(centered, sending || running, overlay, dock)
+	// A sent or cleared draft makes the box shorter in this frame. Waiting for the observer would
+	// leave the conversation room for the old box, and the new message would be painted off its place
+	// and then jump to it.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: each of these changes the box's height.
+	useLayoutEffect(() => {
+		measureDock.current?.()
+	}, [draft, attachments.length, twoParts])
 	// A quick open shows nothing; a slow one says it is opening where the model will be.
 	const [openingSaid, setOpeningSaid] = useState(false)
 	useEffect(() => {

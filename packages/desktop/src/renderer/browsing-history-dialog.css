@@ -1,0 +1,105 @@
+.dialog-popup.history-dialog {
+	display: flex;
+	flex-direction: column;
+	width: min(40rem, 100%);
+	max-height: min(36rem, calc(100vh - 2 * var(--dialog-padding)));
+}
+.history-search {
+	flex: none;
+	height: 32px;
+	margin-top: var(--dialog-gap);
+	padding: 0 10px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-control);
+	background: transparent;
+	color: var(--foreground);
+	font-size: var(--text-interface);
+}
+.history-list {
+	flex: 1;
+	min-height: 8rem;
+	margin-top: var(--dialog-gap);
+	overflow-y: auto;
+}
+.history-list ul {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+.history-note {
+	margin: 0;
+	padding: 24px 0;
+	color: var(--muted-foreground);
+	font-size: var(--text-interface);
+	text-align: center;
+}
+.history-day {
+	margin: 0;
+	padding: 10px 4px 4px;
+	color: var(--muted-foreground);
+	font-size: var(--text-small);
+	font-weight: 600;
+}
+.history-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-height: 32px;
+	padding: 0 4px;
+	border-radius: var(--radius-control);
+}
+.history-row:hover {
+	background: var(--menu-highlight);
+}
+.history-row input[type="checkbox"] {
+	flex: none;
+	margin: 0;
+	accent-color: var(--primary);
+}
+.history-open {
+	display: flex;
+	flex: 1;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+	padding: 6px 0;
+	border: 0;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	font-size: var(--text-interface);
+	text-align: start;
+	cursor: default;
+}
+.history-open > svg {
+	flex: none;
+	width: 14px;
+	height: 14px;
+	color: var(--muted-foreground);
+}
+.history-title,
+.history-host {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.history-title {
+	flex: 0 1 auto;
+	min-width: 0;
+}
+.history-host {
+	flex: 1 1 0;
+	min-width: 0;
+	color: var(--muted-foreground);
+	font-size: var(--text-small);
+}
+.history-time {
+	flex: none;
+	color: var(--muted-foreground);
+	font-size: var(--text-small);
+	font-variant-numeric: tabular-nums;
+}
+/* The row's menu lies over the dialog it belongs to. */
+.history-actions {
+	z-index: var(--z-popover-dialog);
+}

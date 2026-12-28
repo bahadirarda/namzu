@@ -1289,10 +1289,17 @@ const NAMING_CHARS = 600
 /** A body saved apart is read and parsed in one go, so a larger one is left unsearched. */
 const SAID_BODY_MAX_BYTES = 8 * 1024 * 1024
 
+export interface SaidLine {
+	readonly from: 'person' | 'assistant'
+	readonly text: string
+}
+
 export interface SaidInConversation {
 	readonly row: RecentConversation
 	/** What either side said, a message after another, up to the search bound. */
 	readonly said: string
+	/** The same words, each with who said them. */
+	readonly lines: readonly SaidLine[]
 	/** Not all of it: longer than is searched, or a part saved apart could not be read. */
 	readonly partial: boolean
 }
@@ -1305,7 +1312,7 @@ export interface SaidInConversation {
  * folder's, that was read whole and holds no message, or when the search was dropped.
  */
 export async function readSaidInConversation(
-	s: CliSessions,
+	s: ConversationReadContext,
 	id: SessionId,
 	archived: boolean,
 	signal?: AbortSignal,
@@ -1314,7 +1321,7 @@ export async function readSaidInConversation(
 	const facts = new ConversationFactsFold()
 	// What names the conversation and tells which turns were taken back.
 	const kept: SessionRecord[] = []
-	const spoken: { turnId?: TurnId; messageId?: string; text: string }[] = []
+	const spoken: (SaidLine & { turnId?: TurnId; messageId?: string })[] = []
 	const replaced = new Map<string, Message['content']>()
 	let left = SAID_MAX_CHARS
 	let partial = false
@@ -1349,7 +1356,8 @@ export async function readSaidInConversation(
 			const text = words.slice(0, Math.max(0, left))
 			if (text.length < words.length) partial = true
 			left -= text.length
-			if (text) spoken.push({ turnId, messageId, text })
+			const from = message.role === 'assistant' ? 'assistant' : 'person'
+			if (text) spoken.push({ turnId, messageId, from, text })
 		}
 		return past ? ({ ...message, content: content.slice(0, NAMING_CHARS) } as Message) : message
 	}
@@ -1398,17 +1406,16 @@ export async function readSaidInConversation(
 	)
 		return null
 	const gone = withdrawnTurns(kept)
-	const said = spoken
-		.flatMap(({ turnId, messageId, text }) => {
-			if (turnId && gone.has(turnId)) return []
-			const now = messageId ? replaced.get(messageId) : undefined
-			return [typeof now === 'string' ? now : text]
-		})
-		.join('\n')
+	const lines = spoken.flatMap(({ turnId, messageId, from, text }): SaidLine[] => {
+		if (turnId && gone.has(turnId)) return []
+		const now = messageId ? replaced.get(messageId) : undefined
+		return [{ from, text: typeof now === 'string' ? now : text }]
+	})
+	const said = lines.map((line) => line.text).join('\n')
 	// Nothing to search is not the same as nothing read: the second is counted, and its title found.
 	if (!said && !partial) return null
 	const row = recentRow(id, { ...found, records: kept }, recordedMessages(kept))
-	return { row, said, partial }
+	return { row, said, lines, partial }
 }
 
 /** A conversation that holds only commands goes by the first one, unless a person named it. */
@@ -2002,7 +2009,15 @@ async function writeFork(
 	const id = await startConversation(targetStore)
 	await options.created?.(id)
 	await seedConversationHistory(targetStore, id, copiedMessages)
-	copyJobEnds(sourceStore.paths, sourceId, sourceFacts?.records ?? [], targetStore.paths, id)
+	const records = sourceFacts?.records ?? []
+	copyJobEnds(
+		sourceStore.paths,
+		sourceId,
+		records,
+		targetStore.paths,
+		id,
+		copiedMessages === sourceMessages ? undefined : copiedMessages,
+	)
 	await carrySkillHooks(
 		targetStore,
 		id,

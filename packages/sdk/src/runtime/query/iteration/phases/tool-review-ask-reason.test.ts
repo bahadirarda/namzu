@@ -218,6 +218,33 @@ describe('a call that is asked about says why', () => {
 		expect(call?.authorization?.askReason).toMatch(expected)
 	})
 
+	it('says both what the call itself needs a yes for and what a rule asks it for', async () => {
+		DEFINITIONS.upload = fakeTool('upload', {
+			requiresApproval: () => true,
+			approvalReason: () => 'This sends a file to the server.',
+		})
+		const c = capture()
+		const t = turn({
+			resumeHandler: c.resumeHandler,
+			gate: gateConfig({
+				rules: [
+					{
+						type: 'predicate',
+						description: 'a choice about this tool',
+						decide: () => 'review',
+						askReason: () => 'This tool has changed.',
+					},
+				],
+			}),
+		})
+
+		await run(t, response('upload', {}))
+
+		expect(c.seen[0]?.authorization?.askReason).toBe(
+			'This sends a file to the server. This tool has changed.',
+		)
+	})
+
 	it('says nothing when no cause is known', async () => {
 		const call = await shown('npm test')
 		expect(call?.authorization?.decision).toBe('review')

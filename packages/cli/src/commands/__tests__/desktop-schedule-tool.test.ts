@@ -486,12 +486,19 @@ describe('which hosts have the schedule tool', () => {
 
 	it('gives the desktop app the schedule tool beside save_skill', async () => {
 		const options = await sessionOptions({ announce: true, computerUse: true })
-		expect((options.extraTools ?? []).map((tool) => tool.name)).toEqual(['save_skill', 'schedule'])
+		expect((options.extraTools ?? []).map((tool) => tool.name)).toEqual([
+			'report_findings',
+			'save_skill',
+			'schedule',
+		])
 	})
 
 	it('leaves it out when the app did not say it can draw the card, even a desktop one', async () => {
 		const old = await sessionOptions({ announce: true, computerUse: true, card: false })
-		expect((old.extraTools ?? []).map((tool) => tool.name)).toEqual(['save_skill'])
+		expect((old.extraTools ?? []).map((tool) => tool.name)).toEqual([
+			'report_findings',
+			'save_skill',
+		])
 	})
 
 	it('leaves it out of a Pal conversation even when the app offers the card', async () => {

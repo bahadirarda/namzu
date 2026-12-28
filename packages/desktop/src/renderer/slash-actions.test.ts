@@ -39,6 +39,13 @@ describe('slashRows', () => {
 		expect(slashRows(handlers, { newConversation: true })).toEqual([])
 	})
 
+	it('runs /init before a conversation is there too, and only on its own', () => {
+		const rows = slashRows({ init: noop }, { newConversation: true })
+		expect(rows.map((row) => row.name)).toEqual(['init'])
+		expect(slashLine(rows, '/init')?.entry.name).toBe('init')
+		expect(slashLine(rows, '/init the parser only')).toBeNull()
+	})
+
 	it('has one row per name and a tooltip for each', () => {
 		const names = SLASH_DEFINITIONS.map((row) => row.name)
 		expect(new Set(names).size).toBe(names.length)

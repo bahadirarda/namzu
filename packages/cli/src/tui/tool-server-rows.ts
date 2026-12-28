@@ -13,7 +13,7 @@ import { plural } from './person-terms.js'
 import { terminalDisplayText } from './terminal-display.js'
 
 /** What `/mcp` does to a server, besides showing it. */
-const CONTROL_VERBS = ['reconnect', 'login', 'enable', 'disable'] as const
+const CONTROL_VERBS = ['reconnect', 'login', 'enable', 'disable', 'skills'] as const
 export type McpControlVerb = (typeof CONTROL_VERBS)[number]
 
 export function mcpControlVerb(word: string | undefined): McpControlVerb | undefined {
@@ -21,7 +21,9 @@ export function mcpControlVerb(word: string | undefined): McpControlVerb | undef
 }
 
 export function mcpControlUsage(verb: McpControlVerb): string {
-	return `Usage: /mcp ${verb} <server|all>`
+	return verb === 'skills'
+		? 'Usage: /mcp skills <server> on|off'
+		: `Usage: /mcp ${verb} <server|all>`
 }
 
 /** What to do about one failed server, in one sentence. */

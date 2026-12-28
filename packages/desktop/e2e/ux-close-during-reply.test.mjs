@@ -74,3 +74,52 @@ flow(
 		await shot(w, "stopped-because-closed-1280");
 	},
 );
+
+const PART = "The park opens at nine, and on Sundays";
+const SEEDED = (w) =>
+	writeFileSync(
+		join(w.userData, "desktop-settings.json"),
+		JSON.stringify({ version: 1, showConversationTabs: true, systemTray: false }),
+	);
+
+flow(
+	"a reply closed on while it is being written is there once on reopening, with its sources",
+	{
+		seed: SEEDED,
+		providers: [{ id: "anthropic", model: "claude-sonnet-5-5" }],
+		messagesModels: ["claude-sonnet-5-5"],
+		messagesRules: [
+			{
+				match: /when does the park open/,
+				steps: [
+					{
+						text: PART,
+						citations: [
+							{ type: "web_search_result_location", url: "https://example.org/park", title: "Park hours", cited_text: "Nine.", encrypted_index: "e" },
+						],
+						unfinished: true,
+					},
+				],
+			},
+		],
+	},
+	async (w) => {
+		await openProjectHome(w);
+		await send(w, "when does the park open");
+				// The newest word of a reply being written is held back, so the wait is for its beginning.
+		await expect(w.page.locator(".transcript")).toContainText("The park opens at nine", { timeout: T });
+		await expect(w.page.getByRole("button", { name: "Stop reply" })).toBeVisible({ timeout: T });
+		await answerDialogs(w, 1);
+		await closeNamzu(w);
+		const child = w.app.process();
+		if (child.exitCode === null && child.signalCode === null) await new Promise((done) => child.once("exit", done));
+		await relaunch(w);
+		const row = w.page.getByRole("button", { name: /when does the park open/ }).first();
+		await expect(row).toBeVisible({ timeout: T });
+		await row.click();
+		await expect(w.page.getByText("Stopped because Namzu was closed.")).toBeVisible({ timeout: T });
+		// The window is a new one, so the reply is looked for in it.
+		await expect(w.page.locator(".transcript .message.assistant").filter({ hasText: PART })).toHaveCount(1);
+		await expect(w.page.locator("[data-reply-sources] .citation-pill")).toHaveText(["example.org"]);
+	},
+);

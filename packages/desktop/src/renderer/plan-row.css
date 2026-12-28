@@ -191,3 +191,6 @@
 .normal-transcript .plan-touched {
 	margin-block: var(--turn-paragraph-gap);
 }
+.normal-transcript [data-turn-heading] + .plan-touched {
+	margin-top: 0;
+}

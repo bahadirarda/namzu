@@ -249,7 +249,7 @@
 	width: var(--turn-chevron-width);
 	height: var(--turn-chevron-height);
 	margin-left: var(--turn-chevron-gap);
-	transition: transform var(--transcript-fold-duration) var(--transcript-fold-ease);
+	transition: transform 60ms ease-out;
 }
 .normal-transcript [data-panel-open] > .fold-chevron {
 	transform: rotate(90deg);

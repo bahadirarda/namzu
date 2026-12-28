@@ -39,6 +39,8 @@ export interface OrphanNotice {
 	readonly line: string
 	/** `line` beside an offer to go on with the reply, which then names the one way on. */
 	readonly lineBesideReply?: string
+	/** The background commands this notice names, for a host that words its own line. */
+	readonly commands?: readonly string[]
 }
 
 interface StoredNotice {

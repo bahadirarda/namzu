@@ -28,6 +28,7 @@ import type {
 import { primaryShortcutModifier } from '../../shared/shortcuts.js'
 import { receiptOf } from '../changes-totals.js'
 import { ConfirmRemovalDialog } from '../confirm-removal-dialog.js'
+import { DiffNotesBars, NotesDefaultBranch } from '../diff-notes.js'
 import { ListTreeIcon } from '../icons.js'
 import { LineFeedback, comparisonOf, comparisonTarget } from '../line-feedback.js'
 import { plainErrorText } from '../plain-error.js'
@@ -986,220 +987,229 @@ export function ChangesReview({
 	const offerRepository =
 		!loading && probe.state === 'ready' && !probe.repository && Boolean(source?.createRepository)
 	return (
-		<ShownInFull.Provider value={shownInFull}>
-			<div
-				ref={root}
-				className="changes-review"
-				data-list={listShown ? side : undefined}
-				style={
-					{ '--changes-list-width': `min(${display.listWidth}px, 38%)` } as React.CSSProperties
-				}
-				onKeyDown={onKeyDown}
-			>
-				{find.bar}
-				{top}
-				{notice && (
-					<p className="changes-write-bar" role={notice.error ? 'alert' : 'status'}>
-						<span>{notice.text}</span>
-						<button
-							type="button"
-							className="changes-gate-button"
-							onClick={() => setNotice(undefined)}
-						>
-							Dismiss
-						</button>
-					</p>
-				)}
-				{lastUndo && (
-					<output className="changes-write-bar">
-						<span>Reverted a change to {lastUndo.path}.</span>
-						<button
-							type="button"
-							className="changes-gate-button"
-							disabled={writing}
-							onClick={() => void change({ action: 'undo', undo: lastUndo }, lastUndo.path)}
-						>
-							Undo
-						</button>
-						<button
-							type="button"
-							className="changes-gate-button"
-							aria-label={`Keep ${lastUndo.path} reverted`}
-							onClick={() => storeUndos(writeUndos(undos.slice(0, -1)))}
-						>
-							Keep
-						</button>
-					</output>
-				)}
-				{scope === 'staged' && onCommit && !empty && (
-					<p className="changes-write-bar">
-						<span>
-							{ordered.length === 1 ? '1 file is staged.' : `${ordered.length} files are staged.`}
-						</span>
-						<button type="button" className="changes-gate-button" onClick={onCommit}>
-							Commit staged…
-						</button>
-					</p>
-				)}
-				{reverting && (
-					<ConfirmRemovalDialog
-						{...revertWords(reverting)}
-						failureAction="revert it"
-						onConfirm={() => change(reverting.request, reverting.path)}
-						onClose={() => setReverting(undefined)}
-						returnFocus={() => revertFocus.current}
+		<NotesDefaultBranch.Provider value={context.defaultBranch}>
+			<ShownInFull.Provider value={shownInFull}>
+				<div
+					ref={root}
+					className="changes-review"
+					data-list={listShown ? side : undefined}
+					style={
+						{ '--changes-list-width': `min(${display.listWidth}px, 38%)` } as React.CSSProperties
+					}
+					onKeyDown={onKeyDown}
+				>
+					{find.bar}
+					{top}
+					<DiffNotesBars
+						paths={ordered.map((file) => file.path)}
+						comparisonFor={() => (lastOnly ? 'conversation' : comparisonOf(used))}
+						open={jumpTo}
+						root={() => stack.current}
 					/>
-				)}
-				{empty && offerRepository ? (
-					<div className="changes-state">
-						<p className="changes-state-title">Create a Git repository</p>
-						<p className="changes-state-body">
-							With Git, this folder’s changes can be tracked, reviewed and undone.
+					{notice && (
+						<p className="changes-write-bar" role={notice.error ? 'alert' : 'status'}>
+							<span>{notice.text}</span>
+							<button
+								type="button"
+								className="changes-gate-button"
+								onClick={() => setNotice(undefined)}
+							>
+								Dismiss
+							</button>
 						</p>
-						{createError && (
-							<p className="changes-state-body changes-state-error" role="alert">
-								{createError}
+					)}
+					{lastUndo && (
+						<output className="changes-write-bar">
+							<span>Reverted a change to {lastUndo.path}.</span>
+							<button
+								type="button"
+								className="changes-gate-button"
+								disabled={writing}
+								onClick={() => void change({ action: 'undo', undo: lastUndo }, lastUndo.path)}
+							>
+								Undo
+							</button>
+							<button
+								type="button"
+								className="changes-gate-button"
+								aria-label={`Keep ${lastUndo.path} reverted`}
+								onClick={() => storeUndos(writeUndos(undos.slice(0, -1)))}
+							>
+								Keep
+							</button>
+						</output>
+					)}
+					{scope === 'staged' && onCommit && !empty && (
+						<p className="changes-write-bar">
+							<span>
+								{ordered.length === 1 ? '1 file is staged.' : `${ordered.length} files are staged.`}
+							</span>
+							<button type="button" className="changes-gate-button" onClick={onCommit}>
+								Commit staged…
+							</button>
+						</p>
+					)}
+					{reverting && (
+						<ConfirmRemovalDialog
+							{...revertWords(reverting)}
+							failureAction="revert it"
+							onConfirm={() => change(reverting.request, reverting.path)}
+							onClose={() => setReverting(undefined)}
+							returnFocus={() => revertFocus.current}
+						/>
+					)}
+					{empty && offerRepository ? (
+						<div className="changes-state">
+							<p className="changes-state-title">Create a Git repository</p>
+							<p className="changes-state-body">
+								With Git, this folder’s changes can be tracked, reviewed and undone.
 							</p>
-						)}
-						<button
-							type="button"
-							className="changes-gate-button"
-							disabled={creating}
-							onClick={() => void createRepository()}
-						>
-							{creating ? 'Creating…' : 'Create git repository'}
-						</button>
-					</div>
-				) : empty ? (
-					<div className="changes-state" role={failed ? 'alert' : 'status'}>
-						<p className="changes-state-title">{emptyText}</p>
-						{failed && (
-							<>
-								<p className="changes-state-body">{failed}</p>
-								<button
-									type="button"
-									className="changes-gate-button"
-									onClick={() => setVersion((value) => value + 1)}
-								>
-									Try again
-								</button>
-							</>
-						)}
-					</div>
-				) : (
-					<>
-						{remoteNow?.state === 'ready' && remoteNow.view?.truncated && (
-							<p className="changes-note changes-cut-note">
-								Only the first changed files are shown.
-							</p>
-						)}
-						<div className="changes-body">
-							<div className="changes-stack" ref={stack}>
-								{groups.map((group) => (
-									<div key={group.kind} className="changes-group">
-										{group.heading && <h3 className="changes-group-heading">{group.heading}</h3>}
-										{group.files.map((file) => {
-											const index = ordered.indexOf(file)
-											const open = isOpen(file, index)
-											// Comments made in the file view are of this file too.
-											const commented = comments?.list.filter((item) => item.path === file.path)
-											// A comment on the last reply is kept as that reply's, so it stays with it when
-											// another follows.
-											const comparison = lastOnly
-												? comparisonOf(
-														CONVERSATION_BASE,
-														editedLater.has(file.path) ? undefined : lastReply,
-													)
-												: comparisonOf(used, target?.path === file.path ? target.turn : undefined)
-											// A comment made on another comparison is not on screen: go to it first.
-											const elsewhere = commented?.find(
-												(item) => item.comparison !== (lastOnly ? comparison : comparisonOf(used)),
-											)
-											return (
-												<FileSection
-													key={file.path}
-													file={file}
-													body={open ? bodyOf(file) : undefined}
-													writes={writesFor(file, open)}
-													comments={commented?.length}
-													onShowComments={() => {
-														const first = elsewhere ?? commented?.[0]
-														if (first) comments?.open(first)
-													}}
-													open={open}
-													viewed={viewedOf(file)}
-													display={{
-														split: display.sideBySide && splitFits,
-														wrap: display.wordWrap,
-														highlight: display.highlightWords,
-													}}
-													dark={dark}
-													fullContext={via.via !== 'receipts'}
-													unfolded={find.expanded.has(file.path)}
-													comparison={comparison}
-													actions={actions}
-													onToggle={() => setOpen(file.path, !open)}
-													onToggleViewed={
-														via.via === 'receipts' ? undefined : () => toggleViewed(file)
-													}
-													readVersion={seq}
-													onRead={() => request(file)}
-												/>
-											)
-										})}
-									</div>
-								))}
-							</div>
-							{listShown && (
+							{createError && (
+								<p className="changes-state-body changes-state-error" role="alert">
+									{createError}
+								</p>
+							)}
+							<button
+								type="button"
+								className="changes-gate-button"
+								disabled={creating}
+								onClick={() => void createRepository()}
+							>
+								{creating ? 'Creating…' : 'Create git repository'}
+							</button>
+						</div>
+					) : empty ? (
+						<div className="changes-state" role={failed ? 'alert' : 'status'}>
+							<p className="changes-state-title">{emptyText}</p>
+							{failed && (
 								<>
-									<div
-										className="changes-list-handle"
-										role="separator"
-										aria-orientation="vertical"
-										aria-label="Resize file list"
-										tabIndex={0}
-										onPointerDown={dragList}
-										onKeyDown={(event) => {
-											const step =
-												event.key === 'ArrowLeft' ? -16 : event.key === 'ArrowRight' ? 16 : 0
-											if (!step) return
-											event.preventDefault()
-											setDisplay({
-												listWidth: clampListWidth(
-													display.listWidth + (side === 'right' ? -step : step),
-												),
-											})
-										}}
-									/>
-									<aside className="changes-files" aria-label="Changed files">
-										{display.groupByFolder ? (
-											<ReviewTreeView
-												tree={tree}
-												expanded={expandedFolders}
-												onExpandedChange={(next) =>
-													setCollapsedFolders(
-														new Set(tree.folders.filter((id) => !next.includes(id))),
-													)
-												}
-												selected={selected}
-												onSelect={jumpTo}
-											/>
-										) : (
-											<FlatFileList files={ordered} selected={selected} onSelect={jumpTo} />
-										)}
-									</aside>
+									<p className="changes-state-body">{failed}</p>
+									<button
+										type="button"
+										className="changes-gate-button"
+										onClick={() => setVersion((value) => value + 1)}
+									>
+										Try again
+									</button>
 								</>
 							)}
 						</div>
-					</>
-				)}
-				{shellNote && (
-					<p className="changes-note">
-						File changes made by shell commands may be missing from this list.
-					</p>
-				)}
-			</div>
-		</ShownInFull.Provider>
+					) : (
+						<>
+							{remoteNow?.state === 'ready' && remoteNow.view?.truncated && (
+								<p className="changes-note changes-cut-note">
+									Only the first changed files are shown.
+								</p>
+							)}
+							<div className="changes-body">
+								<div className="changes-stack" ref={stack}>
+									{groups.map((group) => (
+										<div key={group.kind} className="changes-group">
+											{group.heading && <h3 className="changes-group-heading">{group.heading}</h3>}
+											{group.files.map((file) => {
+												const index = ordered.indexOf(file)
+												const open = isOpen(file, index)
+												// Comments made in the file view are of this file too.
+												const commented = comments?.list.filter((item) => item.path === file.path)
+												// A comment on the last reply is kept as that reply's, so it stays with it when
+												// another follows.
+												const comparison = lastOnly
+													? comparisonOf(
+															CONVERSATION_BASE,
+															editedLater.has(file.path) ? undefined : lastReply,
+														)
+													: comparisonOf(used, target?.path === file.path ? target.turn : undefined)
+												// A comment made on another comparison is not on screen: go to it first.
+												const elsewhere = commented?.find(
+													(item) =>
+														item.comparison !== (lastOnly ? comparison : comparisonOf(used)),
+												)
+												return (
+													<FileSection
+														key={file.path}
+														file={file}
+														body={open ? bodyOf(file) : undefined}
+														writes={writesFor(file, open)}
+														comments={commented?.length}
+														onShowComments={() => {
+															const first = elsewhere ?? commented?.[0]
+															if (first) comments?.open(first)
+														}}
+														open={open}
+														viewed={viewedOf(file)}
+														display={{
+															split: display.sideBySide && splitFits,
+															wrap: display.wordWrap,
+															highlight: display.highlightWords,
+														}}
+														dark={dark}
+														fullContext={via.via !== 'receipts'}
+														unfolded={find.expanded.has(file.path)}
+														comparison={comparison}
+														actions={actions}
+														onToggle={() => setOpen(file.path, !open)}
+														onToggleViewed={
+															via.via === 'receipts' ? undefined : () => toggleViewed(file)
+														}
+														readVersion={seq}
+														onRead={() => request(file)}
+													/>
+												)
+											})}
+										</div>
+									))}
+								</div>
+								{listShown && (
+									<>
+										<div
+											className="changes-list-handle"
+											role="separator"
+											aria-orientation="vertical"
+											aria-label="Resize file list"
+											tabIndex={0}
+											onPointerDown={dragList}
+											onKeyDown={(event) => {
+												const step =
+													event.key === 'ArrowLeft' ? -16 : event.key === 'ArrowRight' ? 16 : 0
+												if (!step) return
+												event.preventDefault()
+												setDisplay({
+													listWidth: clampListWidth(
+														display.listWidth + (side === 'right' ? -step : step),
+													),
+												})
+											}}
+										/>
+										<aside className="changes-files" aria-label="Changed files">
+											{display.groupByFolder ? (
+												<ReviewTreeView
+													tree={tree}
+													expanded={expandedFolders}
+													onExpandedChange={(next) =>
+														setCollapsedFolders(
+															new Set(tree.folders.filter((id) => !next.includes(id))),
+														)
+													}
+													selected={selected}
+													onSelect={jumpTo}
+												/>
+											) : (
+												<FlatFileList files={ordered} selected={selected} onSelect={jumpTo} />
+											)}
+										</aside>
+									</>
+								)}
+							</div>
+						</>
+					)}
+					{shellNote && (
+						<p className="changes-note">
+							File changes made by shell commands may be missing from this list.
+						</p>
+					)}
+				</div>
+			</ShownInFull.Provider>
+		</NotesDefaultBranch.Provider>
 	)
 }
 

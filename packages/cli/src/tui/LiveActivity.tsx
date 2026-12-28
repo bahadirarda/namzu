@@ -51,6 +51,8 @@ export interface ActiveTool {
 	readonly timeoutMs?: number
 	/** Lines of output a shell call has produced so far, as the tool counted them. */
 	readonly outputLines?: number
+	/** A shell call whose process has ended, its result not yet recorded: drawn still, with its mark. */
+	readonly ended?: { readonly failed: boolean; readonly at: number }
 	/** Asked about or waiting behind another question: drawn quiet, with a static dim dot. */
 	readonly queued?: true
 }
@@ -237,7 +239,10 @@ export function LiveActivity({
 	}
 	const now = Date.now()
 	const elapsedMs = now - (startedAtRef.current ?? now) - pausedRef.current.total
-	const running = Math.max(runningCount ?? 0, activeTools.length)
+	// A command whose process is over is not work going on, though its row still stands.
+	const unfinished = activeTools.filter((tool) => !tool.ended)
+	const over = activeTools.length - unfinished.length
+	const running = Math.max((runningCount ?? 0) - over, unfinished.length)
 	// Offline while the countdown runs; once the try is under way, only retrying.
 	const offline = waitNotice?.offline === true && now < (waitNotice.retryAt ?? 0)
 	const said = waitNotice?.offline && !offline ? waitNotice.trying : waitNotice?.what
@@ -246,7 +251,7 @@ export function LiveActivity({
 		waitingFor,
 		offline,
 		retrying: waitNotice?.retryAt !== undefined,
-		tools: activeTools.map((tool) => ({
+		tools: unfinished.map((tool) => ({
 			toolName: tool.toolName,
 			shell: tool.command !== undefined,
 			waitsOnAgent: tool.waitingOn !== undefined,
@@ -339,7 +344,7 @@ export function LiveActivity({
 		)
 
 	if (compact) {
-		const current = activeTools[0]
+		const current = unfinished[0] ?? activeTools[0]
 		return (
 			<Box flexDirection="column" marginTop={1}>
 				<Box>
@@ -347,8 +352,8 @@ export function LiveActivity({
 					{(() => {
 						const parts = [
 							...(hasFigures ? [figures.slice(1, -1)] : []),
-							...(activeTools.length > 0
-								? [`${activeTools.length} tool${activeTools.length === 1 ? '' : 's'}`]
+							...(unfinished.length > 0
+								? [`${unfinished.length} tool${unfinished.length === 1 ? '' : 's'}`]
 								: []),
 						]
 						return parts.length > 0 ? (
@@ -362,6 +367,11 @@ export function LiveActivity({
 					) : current ? (
 						<Box paddingLeft={2}>
 							<Text color={theme.text.secondary} wrap="truncate-end">
+								{current.ended ? (
+									<Text color={current.ended.failed ? theme.status.error : theme.status.ok}>
+										●{' '}
+									</Text>
+								) : null}
 								{terminalDisplayText(current.label)}
 								{current.progress ? (
 									<Text color={theme.text.muted}> · {terminalDisplayText(current.progress)}</Text>
@@ -401,15 +411,20 @@ export function LiveActivity({
 					// it runs, the last few lines it printed, and one dim footer under
 					// them that is there from the start (clock, limit, line counts and
 					// the background hint), so no row appears later and nothing moves.
-					const blink = motion ? Math.floor(tick / 5) % 2 === 0 : true
+					const blink = t.ended !== undefined || !motion || Math.floor(tick / 5) % 2 === 0
+					const mark = !t.ended
+						? theme.text.muted
+						: t.ended.failed
+							? theme.status.error
+							: theme.status.ok
 					const tailRows = (t.tail ?? []).slice(-SHELL_LIVE_LINES)
 					const footer = shellFooter({
-						elapsed: formatElapsed(now - t.startedAt),
+						elapsed: formatElapsed((t.ended?.at ?? now) - t.startedAt),
 						timeoutMs: t.timeoutMs,
 						outputLines: t.outputLines,
 						shownRows: tailRows.length,
-						backgroundHint: t.canBackground ? backgroundHintText() : undefined,
-						leadRunning: tailRows.length === 0,
+						backgroundHint: t.canBackground && !t.ended ? backgroundHintText() : undefined,
+						leadRunning: tailRows.length === 0 && !t.ended,
 					})
 					const rows = [
 						...tailRows.map((text) => ({ text, tone: 'dim' as const })),
@@ -419,7 +434,7 @@ export function LiveActivity({
 						<Box key={t.id} flexDirection="column">
 							<Box flexDirection="row">
 								<Box width={2} flexShrink={0}>
-									<Text color={theme.text.muted}>{blink ? '●' : ' '}</Text>
+									<Text color={mark}>{blink ? '●' : ' '}</Text>
 								</Box>
 								<Text color={theme.text.secondary} wrap="truncate-end">
 									{terminalDisplayText(t.label)}

@@ -154,6 +154,9 @@
     "projectPrReview": [
       "namzu/project/pr-review"
     ],
+    "projectPrAction": [
+      "namzu/project/pr-action"
+    ],
     "projectBlame": [
       "namzu/project/blame"
     ],
@@ -163,6 +166,9 @@
     ],
     "projectReview": [
       "namzu/project/review"
+    ],
+    "projectAutoVerify": [
+      "namzu/project/auto-verify"
     ],
     "mcpActions": [
       "namzu/mcp/login",
@@ -183,11 +189,19 @@
     "mcpSwitch": [
       "namzu/mcp/set-enabled"
     ],
+    "connectorTools": [
+      "namzu/mcp/tools",
+      "namzu/mcp/tool-choice",
+      "namzu/mcp/skills"
+    ],
     "skillsList": [
       "namzu/skills/list"
     ],
     "commandList": [
       "namzu/commands/list"
+    ],
+    "mentionList": [
+      "namzu/mentions/list"
     ],
     "conversationCompaction": [
       "namzu/conversations/compact"

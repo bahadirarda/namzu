@@ -13,6 +13,8 @@ export interface PendingMessage {
 	repeatFailed?: true
 	/** A turn the app starts for a workflow run that ended: no message of the person's is drawn for it. */
 	wake?: true
+	/** Sent by the pull request watch the person turned on: drawn as a message, but not written by them. */
+	watched?: true
 	createdAt: number
 	id: string
 	prompt: string

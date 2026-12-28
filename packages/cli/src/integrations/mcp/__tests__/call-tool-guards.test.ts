@@ -81,9 +81,13 @@ const spec = (extra: Record<string, unknown> = {}) => ({
 	...extra,
 })
 
-const start = async (servers: Record<string, unknown>): Promise<McpConnection> => {
+const start = async (
+	servers: Record<string, unknown>,
+	options: Partial<Parameters<typeof startMcpServers>[1]> = {},
+): Promise<McpConnection> => {
 	const connection = startMcpServers(servers as Parameters<typeof startMcpServers>[0], {
 		cwd: dir,
+		...options,
 	})
 	open.push(connection)
 	await connection.ready
@@ -159,5 +163,30 @@ describe('McpConnection.callTool', () => {
 		const connection = await start({ tickets: spec({ requireApproval: true }) })
 		expect(await connection.callTool('tickets', 'open', { title: 'x' })).toBeUndefined()
 		expect(calls()).toEqual([])
+	}, 30_000)
+
+	it('neither offers nor calls a tool the person blocked, from the next listing on', async () => {
+		const blocked = new Set<string>()
+		const connection = await start(
+			{ tickets: spec() },
+			{ blocked: (server, tool) => server === 'tickets' && blocked.has(tool) },
+		)
+		const offered = () => connection.tools.map((tool) => tool.name)
+		expect(offered()).toContain('mcp__tickets__purge')
+		blocked.add('purge')
+		expect(offered()).not.toContain('mcp__tickets__purge')
+		expect(offered()).toContain('mcp__tickets__open')
+		expect(await connection.callTool('tickets', 'purge', {})).toBeUndefined()
+		expect(calls()).toEqual([])
+		expect(await connection.callTool('tickets', 'open', {})).toMatchObject({ ok: true })
+	}, 30_000)
+
+	it('makes no call while what the person blocked cannot be read', async () => {
+		let unknown = true
+		const connection = await start({ tickets: spec() }, { choicesUnknown: () => unknown })
+		expect(await connection.callTool('tickets', 'open', {})).toBeUndefined()
+		expect(calls()).toEqual([])
+		unknown = false
+		expect(await connection.callTool('tickets', 'open', {})).toMatchObject({ ok: true })
 	}, 30_000)
 })

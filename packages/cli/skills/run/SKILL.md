@@ -98,11 +98,16 @@ global install of an older version.
   fixed sleep: `for i in $(seq 1 60); do curl -fsS localhost:PORT/health && break; sleep 0.5; done`.
 - Hit the route the change touches with `curl` and read the body.
 - Record the pid when you start it (`$!` of the real server command, or of the
-  node child, not of an `npm run dev` wrapper) and kill that pid. If you only
-  have the port, find the listener with `ss -ltnp 'sport = :PORT'` (`lsof` is
-  often not installed) or stop it with `fuser -k PORT/tcp`. Then confirm the
-  port is closed. Never `pkill -f` with a broad pattern: it can match your own
+  node child, not of an `npm run dev` wrapper), and stop only that: kill the
+  recorded pid, or stop the background job you started. Then confirm the port
+  is closed. Never `pkill -f` with a broad pattern: it can match your own
   command line.
+- If the port is already taken, look who holds it first:
+  `lsof -nP -iTCP:PORT -sTCP:LISTEN` (macOS, and Linux where installed),
+  `ss -ltnp 'sport = :PORT'` (Linux), or on Windows the `LISTENING` line for
+  `:PORT` in `netstat -ano`, whose last column is the process id. Stop it only
+  if it is a job you started in this conversation; otherwise use another port
+  or ask the person. If you cannot tell who holds it, say so.
 - If launch, poll and request take more than a few lines, put them in a small
   script in the scratch folder.
 

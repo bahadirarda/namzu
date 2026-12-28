@@ -85,6 +85,10 @@
 	direction: rtl;
 	text-align: left;
 }
+/* A description is cut at its end. */
+.composer-list-folder[data-detail] {
+	direction: ltr;
+}
 .composer-list-note {
 	margin: 0;
 	padding: 6px var(--menu-text-inset);

@@ -26,6 +26,10 @@
 	font: inherit;
 	font-size: var(--text-caption);
 }
+/* The bar has its own close button; the field draws no second cross. */
+.conversation-find input::-webkit-search-cancel-button {
+	appearance: none;
+}
 .conversation-find-count {
 	flex: none;
 	min-width: 4.5rem;

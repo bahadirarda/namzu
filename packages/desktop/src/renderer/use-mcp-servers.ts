@@ -1,4 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type {
+	ConnectorToolChoice,
+	ConnectorToolEffect,
+	ConnectorToolsView,
+} from '../shared/connector-tools-protocol.js'
 import type { DesktopApi, McpServersView } from '../shared/protocol.js'
 import { waitingServers } from './mcp-servers-model.js'
 import { plainErrorText } from './plain-error.js'
@@ -12,6 +17,9 @@ type Bridge = Pick<
 	| 'mcpSignInStatus'
 	| 'cancelMcpSignIn'
 	| 'mcpServerAction'
+	| 'connectorTools'
+	| 'setConnectorToolChoice'
+	| 'setConnectorSkills'
 	| 'revealToolServerLog'
 	| 'revealToolServerConfig'
 >
@@ -22,6 +30,14 @@ export interface McpRowActions {
 	status: NonNullable<DesktopApi['mcpSignInStatus']>
 	cancel: NonNullable<DesktopApi['cancelMcpSignIn']>
 	run(name: string, action: 'test' | 'logout'): Promise<McpServersView | null>
+	/** Absent where the engine cannot list a connector's tools. */
+	tools?(name: string): Promise<ConnectorToolsView>
+	toolChoice?(
+		name: string,
+		effect: ConnectorToolEffect,
+		tools: ConnectorToolChoice[],
+	): Promise<void>
+	skills?(name: string, on: boolean): Promise<void>
 }
 
 export interface McpServersControls {
@@ -166,6 +182,7 @@ export function useMcpServers(
 		[api, projectId, reader, view],
 	)
 	const { startMcpSignIn, mcpSignInStatus, cancelMcpSignIn, mcpServerAction } = api ?? {}
+	const { connectorTools, setConnectorToolChoice, setConnectorSkills } = api ?? {}
 	const rowActions =
 		view?.actionsSupported &&
 		projectId &&
@@ -180,6 +197,17 @@ export function useMcpServers(
 					cancel: cancelMcpSignIn,
 					run: (name: string, action: 'test' | 'logout') =>
 						mcpServerAction(projectId, name, action),
+					...(view.toolsSupported && connectorTools && setConnectorToolChoice && setConnectorSkills
+						? {
+								tools: (name: string) => connectorTools(projectId, name),
+								toolChoice: (
+									name: string,
+									effect: ConnectorToolEffect,
+									tools: ConnectorToolChoice[],
+								) => setConnectorToolChoice(projectId, name, effect, tools),
+								skills: (name: string, on: boolean) => setConnectorSkills(projectId, name, on),
+							}
+						: {}),
 				}
 			: undefined
 	return {

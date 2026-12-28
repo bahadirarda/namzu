@@ -537,6 +537,8 @@ export interface ComposerDraft {
 	readonly pasted?: readonly { readonly start: number; readonly end: number }[]
 	/** `text` came with the launch, not from the box: it starts no `!` or `/` command. */
 	readonly words?: boolean
+	/** `text` is what the person typed, written back for them to go on with. */
+	readonly typed?: true
 }
 
 /** The first word of a message, by which a launch message is known again. */
@@ -1715,7 +1717,7 @@ export function Composer({
 				vimUndoBaseRef.current = null
 				publishVim()
 			}
-			setBuffer(boxText, boxText.length, 'restored')
+			setBuffer(boxText, boxText.length, draft.typed ? 'typed' : 'restored')
 			if (triggers && draft.triggers?.length) {
 				const selected = new Set(draft.triggers)
 				const hits = detectTriggers(restoredText, triggers.registry, triggers.context, {
