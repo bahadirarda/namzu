@@ -4,6 +4,7 @@ import {
 	ArrowLeftRight,
 	ArrowUpDown,
 	ArrowUpRight,
+	Ban,
 	Blocks,
 	BriefcaseBusiness,
 	CalendarDays,
@@ -361,6 +362,7 @@ export const ConversationIcon = createOutlineIcon(MessageSquare)
 export const UserRoundIcon = createOutlineIcon(UserRound)
 export const DownloadIcon = createOutlineIcon(Download)
 export const HandIcon = createOutlineIcon(Hand)
+export const BanIcon = createOutlineIcon(Ban)
 export const FilePenIcon = createOutlineIcon(FilePen)
 export const ListChecksIcon = createOutlineIcon(ListChecks)
 export const EyeIcon = createOutlineIcon(Eye)

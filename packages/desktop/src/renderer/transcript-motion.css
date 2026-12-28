@@ -66,16 +66,12 @@
 	white-space: nowrap;
 	border: 0;
 }
-/* A row that opens always says so: a small chevron that turns at once. */
+/* A row or a group that opens always says so: a small chevron that turns at once. */
 .normal-transcript .tool-trigger > .disclosure-chevron {
 	margin-left: 0;
 	width: 12px;
 	height: 12px;
 	transition: transform 60ms ease-out;
-}
-/* A group of steps opens with a movement of its own, and its chevron turns with it. */
-.normal-transcript .tool-group > .tool-trigger > .disclosure-chevron {
-	transition: transform var(--transcript-fold-duration) var(--transcript-fold-ease);
 }
 /* The next hidden-until-hover chip pushes the rest to the right edge. */
 .normal-transcript .tool-trigger > .message-time {
@@ -205,6 +201,24 @@
 .normal-transcript .reply-column > .tool-list > .tool > .tool-trigger {
 	padding-inline-start: var(--turn-prose-inset);
 }
+/* A turn that only planned has its task line outside any list. */
+.normal-transcript .reply-column > .tool.plan-row > .tool-trigger {
+	padding-inline-start: var(--turn-prose-inset);
+}
+/* Notes of one line, and what stands under a decision's line, start where the reply's words do. The
+   notes under a whole turn are set in turn-recovery.css. */
+.normal-transcript .reply-column p.notice,
+.normal-transcript .stopped-continue > .notice,
+.normal-transcript .thread-news > .notice {
+	margin-inline-start: var(--turn-prose-inset);
+}
+.normal-transcript
+	.reply-column
+	> .tool-list
+	> .tool.decision-row
+	:is(.decision-body, .decision-answers) {
+	margin-inline-start: calc(var(--tool-indent, 20px) + var(--turn-prose-inset));
+}
 /* On a screen with no pointer there is no hover to show the time, so it is always drawn. */
 @media (hover: none) {
 	.normal-transcript .message-time {
@@ -257,6 +271,16 @@
 	margin-left: 0;
 	padding: var(--turn-block-gap) 0;
 	border-left: 0;
+}
+/* A card that stands first under its line keeps only its own 8px above it. */
+.normal-transcript
+	.activity-entries:has(
+		> .activity-block:first-child
+			> .contents:first-child
+			> .contents
+			> .tool-group-entries[data-card]:first-child
+	) {
+	padding-top: 0;
 }
 /* The open steps: lines under their work line; a group of them is one card (below). A row is
    --turn-block-row high and its text starts --turn-block-inset in. The verb is muted and what it acted on
@@ -427,9 +451,11 @@
 	transition-duration: var(--transcript-fold-duration);
 	transition-timing-function: var(--transcript-fold-ease);
 }
-/* An automatic fold must not animate: the answer lands in the same frame, and a slow shrink would make a reader at the end bounce. */
+/* An automatic fold must not animate: the answer lands in the same frame, and a slow shrink would make a
+   reader at the end bounce. Only what moves is turned off, not the duration: the panel reads once, as
+   it mounts, whether it has one, and a zero there would leave the person's own press without movement. */
 .normal-transcript .turn-activity[data-automatic] > [data-slot="collapsible-panel"] {
-	transition: none;
+	transition-property: none;
 }
 @media (prefers-reduced-motion: reduce) {
 	:root:not([data-motion="full"]) .normal-transcript [data-slot="collapsible-panel"],
@@ -445,8 +471,13 @@
 	font-size: var(--text-caption);
 	line-height: var(--leading-caption);
 }
-.transcript-date-separator:first-child,
-[data-turn-heading] + .transcript-date-separator:nth-child(2) {
+/* The conversation's first line of all stands closer to the top than the days after it. */
+.normal-transcript:not(.normal-transcript ~ .normal-transcript)
+	> .transcript-turn:not(.transcript-turn ~ .transcript-turn)
+	> :is(
+		.transcript-date-separator:first-child,
+		[data-turn-heading] + .transcript-date-separator:nth-child(2)
+	) {
 	margin-top: 24px;
 }
 /* Where the conversation was shortened: a quiet line that stays where it happened. */
@@ -475,9 +506,13 @@
    (`auto`) keeps the scrollbar steady once a turn has been seen; 400px stands in until then.
    Find-in-page, selection, focus and scrollIntoView still reach into it, because the contents
    stay in the document. Turns near the end are never deferred, so following the end is exact. */
+/* Asked of every turn so its size is known from the first time it is drawn: one set aside as a
+   message is sent keeps that height instead of shrinking to the stand-in. */
+.normal-transcript .transcript-turn {
+	contain-intrinsic-block-size: auto 400px;
+}
 .normal-transcript .transcript-turn[data-transcript-deferred] {
 	content-visibility: auto;
-	contain-intrinsic-block-size: auto 400px;
 	/* Painting is contained too: let a focus ring at the turn's edge show. */
 	overflow-clip-margin: 8px;
 }

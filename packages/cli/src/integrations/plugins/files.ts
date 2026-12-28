@@ -41,6 +41,8 @@ export interface PluginFileSources {
 	readonly skills: readonly PluginFileDir[]
 	/** Declared folders that were refused or missing, in words for the log. */
 	readonly problems: readonly string[]
+	/** The plugins that are on, also one that brings no file. */
+	readonly plugins?: readonly { readonly name: string; readonly description: string }[]
 }
 
 export const EMPTY_PLUGIN_FILE_SOURCES: PluginFileSources = Object.freeze({
@@ -183,8 +185,10 @@ export async function readPluginFileSources(options: {
 	const skills: PluginFileDir[] = []
 	const problems: string[] = []
 	const names = new Set<string>()
+	const on: { name: string; description: string }[] = []
 	const take = (manifest: PluginManifest, rootDir: string): void => {
 		names.add(manifest.name)
+		on.push({ name: manifest.name, description: manifest.description ?? '' })
 		const c = resolvePluginFileDirs(manifest.name, rootDir, manifest.commands, manifest.layout)
 		const a = resolvePluginFileDirs(manifest.name, rootDir, manifest.agents, manifest.layout)
 		commands.push(...c.dirs)
@@ -261,7 +265,7 @@ export async function readPluginFileSources(options: {
 		}
 	}
 	for (const dir of launched) await fromFolder(dir, dir, 'user')
-	return { commands, agents, skills, problems }
+	return { commands, agents, skills, problems, plugins: on }
 }
 
 function isTrustedFolder(cwd: string): boolean {

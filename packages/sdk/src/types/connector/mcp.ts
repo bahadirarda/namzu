@@ -445,10 +445,11 @@ export interface MCPClientCapabilities {
 	sampling?: Record<string, never>
 	/**
 	 * Declared on a legacy-era `initialize` when the client was built with
-	 * {@link MCPClientConfig.onElicitation}; an empty object means form mode
-	 * only. The client sets it, a caller passing it by hand gets no handler.
+	 * {@link MCPClientConfig.onElicitation} (an empty object means form mode
+	 * only) or {@link MCPClientConfig.onUrlElicitation} (`url`). The client sets
+	 * it, a caller passing it by hand gets no handler.
 	 */
-	elicitation?: Record<string, never>
+	elicitation?: { form?: Record<string, never>; url?: Record<string, never> }
 	/**
 	 * Extensions beyond the core protocol, by identifier (2026-07-28). The
 	 * client adds `io.modelcontextprotocol/tasks` itself when the server
@@ -515,6 +516,24 @@ export interface MCPElicitationRequest {
 }
 
 /**
+ * A server's request that the person open a page (URL-mode elicitation): a
+ * page to authorize, pay or confirm on, which never passes through the client.
+ * `url` is `https`, or `http` on this computer, and carries no user name.
+ */
+export interface MCPUrlElicitationRequest {
+	readonly serverName: string
+	readonly message: string
+	readonly url: string
+	readonly elicitationId?: string
+	/**
+	 * Set when a call was refused until this page has been used (error
+	 * `-32042`): an `accept` means the person is done there, and the call is made
+	 * once more.
+	 */
+	readonly retry?: boolean
+}
+
+/**
  * What the person did: `accept` carries the form values, `decline` is an
  * explicit no, `cancel` is a dismissal (closed without choosing).
  */
@@ -574,12 +593,22 @@ export interface MCPClientConfig {
 	 * elicitation request is refused as an unknown method, exactly as before.
 	 * `signal` fires when the server withdraws the request or the connection
 	 * ends; a handler that throws answers `cancel`. URL-mode requests are
-	 * never passed here: they are refused as invalid params.
+	 * never passed here: {@link onUrlElicitation} answers them.
 	 */
 	onElicitation?: (
 		request: MCPElicitationRequest,
 		context: { readonly signal: AbortSignal },
 	) => Promise<MCPElicitationResult>
+	/**
+	 * Answers a server's request that the person open a page. Given, the client
+	 * declares URL-mode elicitation; left out, such a request is refused.
+	 * `accept` says the person agreed to open the page. The client never opens
+	 * anything itself.
+	 */
+	onUrlElicitation?: (
+		request: MCPUrlElicitationRequest,
+		context: { readonly signal: AbortSignal },
+	) => Promise<{ readonly action: 'accept' | 'decline' | 'cancel' }>
 	/**
 	 * Deadline for a single JSON-RPC round trip. Defaults to
 	 * `DEFAULT_MCP_REQUEST_TIMEOUT_MS`.

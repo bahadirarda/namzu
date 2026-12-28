@@ -225,6 +225,7 @@ describe('mcpToolToToolDefinition', () => {
 			openWorldHint: false,
 			_meta: { 'vendor.example/rateLimit': 5 },
 			readOnlyHintTrusted: false,
+			mcpTool: { server: 's', name: 't', fingerprint: expect.any(String) },
 		})
 		// readOnlyHint/destructiveHint already have a typed home; not duplicated.
 		expect(tool.metadata).not.toHaveProperty('readOnlyHint')
@@ -236,7 +237,10 @@ describe('mcpToolToToolDefinition', () => {
 			mockClient({ content: [], isError: false }),
 			's',
 		)
-		expect(tool.metadata).toEqual({ readOnlyHintTrusted: false })
+		expect(tool.metadata).toEqual({
+			readOnlyHintTrusted: false,
+			mcpTool: { server: 's', name: 't', fingerprint: expect.any(String) },
+		})
 	})
 
 	it('never populates requiresApproval: a connected server cannot demand its own review', () => {

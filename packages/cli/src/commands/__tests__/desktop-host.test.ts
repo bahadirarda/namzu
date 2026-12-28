@@ -98,6 +98,25 @@ afterEach(() => {
 	removeTempDir(root)
 })
 
+it('ends the development servers of an owned conversation when the app asks', async () => {
+	const owner = runtime()
+	const stop = vi.spyOn(owner, 'stopServers').mockResolvedValue()
+	const host = createDesktopHostExtensions(owner, cwd)
+	host['namzu/project/trust']({ confirmed: true, cwd })
+	const { state, sessionId } = await seeded()
+	try {
+		expect(await host['namzu/jobs/stop-servers']({ sessionId })).toEqual({})
+		expect(stop).toHaveBeenCalledExactlyOnceWith(sessionId)
+		await expect(
+			host['namzu/jobs/stop-servers']({ sessionId: generateSessionId() }),
+		).rejects.toThrow()
+		expect(stop).toHaveBeenCalledOnce()
+	} finally {
+		closeSessions(state)
+		await owner.close()
+	}
+})
+
 it('does not treat an unreadable task as a deletion or expose its parse error', async () => {
 	const owner = runtime()
 	const host = createDesktopHostExtensions(owner, cwd)

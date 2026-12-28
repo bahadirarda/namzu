@@ -80,6 +80,7 @@ export function FieldSelect({
 	name,
 	className,
 	onChange,
+	repeats,
 	children,
 }: {
 	label: string
@@ -89,6 +90,8 @@ export function FieldSelect({
 	name?: string
 	className?: string
 	onChange?: (value: string) => void
+	/** Picking the value already shown says it again, where saying it is itself a choice. */
+	repeats?: boolean
 	children: ReactNode
 }) {
 	const groups = groupsOf(children)
@@ -123,7 +126,7 @@ export function FieldSelect({
 				if (typeof next !== 'string') return
 				// Typing on the closed field can land on a disabled choice, and the chosen one can be
 				// picked again. Neither is a change.
-				if (next === chosen?.value) return
+				if (next === chosen?.value && !repeats) return
 				if (choices.find((choice) => choice.value === next)?.disabled) return details.cancel()
 				setHeld(next)
 				onChange?.(next)

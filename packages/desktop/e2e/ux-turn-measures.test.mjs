@@ -7,7 +7,7 @@
 // 13 in from the prose's edge with its text 37 in and 4 between items, inline code is a chip 18 high; the
 // folded row is 28 high in the reading size, starts on the prose's edge, has its chevron 7 after the last
 // letter and is 12 above the answer; two opened steps are one card of the column's width with 12 corners, a
-// hairline ring and a line between them, rows 36 high, 16 under the folded row and 26 above the answer; the working row is 28 high with a mark of four
+// hairline ring and a line between them, rows 36 high, 8 under the folded row and 26 above the answer; the working row is 28 high with a mark of four
 // dots; the plan is one box in the flow under the message; a reply that changed files draws no result line; the jump
 // button is a 36 px circle 20 above the dock. Every vertical position is relative to a neighbour (the
 // message's bottom, the row above), never to the window's top. Scripted model, no paid call.
@@ -287,7 +287,7 @@ flow(
 );
 
 flow(
-	"the folded row is 28 high with its chevron 7 after the text and the answer 12 under it; opened, the two steps are one card 16 under it, rows 36 high with a line between them and the answer 26 under it",
+	"the folded row is 28 high with its chevron 7 after the text and the answer 12 under it; opened, the two steps are one card 8 under it, rows 36 high with a line between them and the answer 26 under it",
 	{ tabs: "hidden", files: { "notes.txt": "some notes\n", "src/a.ts": "x\n" }, rules: RULES },
 	async (w) => {
 		await openChat(w);
@@ -330,7 +330,7 @@ flow(
 		// The two steps are one group, and the group is the card: the only ring, with a line between its steps.
 		assert.equal(m.cards.length, 1, "one card");
 		const card = m.cards[0];
-		near(card.y - m.trigger.bottom, 16, "the card is 16 under the row");
+		near(card.y - m.trigger.bottom, 8, "the card is 8 under the row");
 		near(card.x, m.column.x, "it starts on the column's edge");
 		near(card.w, m.column.w, "and is as wide as the column");
 		assert.equal(card.radius, "12px", "its corners");

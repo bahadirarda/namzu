@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, expect, it, vi } from 'vitest'
+import { conversationFilesId } from '../shared/conversation-files.js'
 import type { DesktopEvent } from '../shared/protocol.js'
 import { WORKTREE_SETUP_FAILED } from '../shared/worktrees.js'
 import { Operator } from './operator.js'
@@ -393,4 +394,36 @@ it.each([
 	await expect(answer).resolves.toBe(closed ? null : 'Aside')
 	// Asked only after the copy was made.
 	expect(asks).toEqual(closed ? [] : [1])
+})
+
+it('says a moved conversation works in its own copy, and keeps the engine up for its watch', async () => {
+	const { owner, id, projectId, until, asked } = await setup('ok')
+	expect(owner.workPlaceId(id)).toBe(projectId)
+	await owner.send(id, 'Move into a worktree')
+	await until(
+		(event) => event.kind === 'state' && !event.running && asked('session/prompt').length === 2,
+	)
+	expect(owner.workPlaceId(id)).toBe(conversationFilesId(id))
+
+	const inside = owner as unknown as {
+		options: { prWatched?: (of: string) => boolean }
+		projects: Map<string, unknown>
+		awakeReason: (project: unknown) => string | undefined
+	}
+	inside.options = { ...inside.options, prWatched: (of) => of === conversationFilesId(id) }
+	expect(inside.awakeReason(inside.projects.get(projectId))).toBe('watch')
+})
+
+it('does not take a message of the pull request watch for one of the person’s', async () => {
+	const { owner, id, inside, until } = await setup('ok')
+	const personWrote = (owner as unknown as { personWrote: Set<string> }).personWrote
+	// The conversation asked to be archived once it is done with its work.
+	inside.selfArchive.add(id)
+	await owner.sendWatched(id, 'Auto-fix: a check failed.', [])
+	// The fixture's reply stands at an approval, so it is still under way here.
+	await until((event) => event.kind === 'permission')
+	expect(inside.selfArchive.has(id)).toBe(true)
+	expect(personWrote.has(id)).toBe(false)
+	await owner.send(id, 'Mine')
+	expect(inside.selfArchive.has(id)).toBe(false)
 })

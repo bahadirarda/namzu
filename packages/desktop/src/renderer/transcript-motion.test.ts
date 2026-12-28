@@ -72,7 +72,8 @@ function fixture() {
 		setAttribute(name: string, value: string) {
 			this.attributes[name] = value
 		}
-		closest() {
+		closest(selector?: string): unknown {
+			if (selector === '.reply-column') return column
 			return {
 				dataset: { historyState: history },
 				querySelectorAll: () => (footer ? [{ querySelectorAll: () => [footer] }] : []),
@@ -110,9 +111,15 @@ function fixture() {
 	const root = new Node()
 	const text = new Node()
 	root.append(text)
+	/** The whole of one reply, which its rows stand in; drawn only for a test that asks. */
+	let column: Node | undefined
 	return {
 		root: root as unknown as HTMLElement,
 		text,
+		reply() {
+			column = new Node()
+			return column
+		},
 		effects,
 		media,
 		row(key: string) {
@@ -493,5 +500,53 @@ describe('a sent message', () => {
 		vi.advanceTimersByTime(450)
 		again.controller.dispose()
 		expect(second?.cancel).not.toHaveBeenCalled()
+	})
+})
+
+describe('a reply being written', () => {
+	/** A conversation on screen, then a message and what the reply draws for it, one at a time. */
+	function replying(running = true) {
+		const f = fixture()
+		const controller = createTranscriptEntryMotion(f.root, new Map())
+		const thread = historyThread()
+		f.row('message-0')
+		f.row('message-1')
+		controller.update(thread)
+		thread.turn = 2
+		thread.running = running
+		const column = f.reply()
+		const draw = (role: 'user' | 'assistant', text: string) => {
+			const index = thread.messages.push({ role, text }) - 1
+			thread.timeline.push({ kind: 'message', index, turn: 2 })
+			f.row(`message-${index}`)
+			controller.update(thread)
+		}
+		const rises = () =>
+			f.effects
+				.filter(({ effect }) => effect.id === 'namzu-transcript-rise')
+				.map(({ node }) => node)
+		return { f, column, draw, rises }
+	}
+
+	it('comes up into place with the first thing it draws, once', () => {
+		const { column, draw, rises } = replying()
+		draw('user', 'Next')
+		expect(rises()).toEqual([])
+		draw('assistant', 'First words')
+		draw('assistant', 'More words')
+		expect(rises()).toEqual([column])
+	})
+
+	it('stands where it is in a history read back and under reduced motion', () => {
+		const read = replying(false)
+		read.draw('user', 'Next')
+		read.draw('assistant', 'Saved words')
+		expect(read.rises()).toEqual([])
+
+		const quiet = replying()
+		quiet.f.reduce()
+		quiet.draw('user', 'Next')
+		quiet.draw('assistant', 'First words')
+		expect(quiet.rises()).toEqual([])
 	})
 })

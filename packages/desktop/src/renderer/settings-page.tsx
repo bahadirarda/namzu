@@ -72,6 +72,7 @@ import { AppearanceReset } from './appearance-reset.js'
 import { BrandAbout } from './brand-about.js'
 import { readBrand } from './brand.js'
 import { BrowserDataDialog } from './browser-data-dialog.js'
+import { BrowsingHistoryDialog } from './browsing-history-dialog.js'
 import { CodePreview } from './code-preview.js'
 import {
 	CONFIG_GROUP_SECTIONS,
@@ -372,6 +373,8 @@ export function SettingsSidebar({
 }
 
 export interface SettingsPageProps {
+	/** Opens a page in the conversation's browser; absent where there is none. */
+	onOpenAddress?: (address: string) => void
 	section: SettingsSection
 	onSection: (section: SettingsSection, focusId?: string) => void
 	/** A setting the page should scroll to and focus after it renders, from a search result. */
@@ -671,6 +674,7 @@ export function SettingsDialog({ onClose, returnFocus, stacked, ...props }: Sett
 	const pendingSave = useRef<ConfigSettingsControls['pendingSave']>(undefined)
 	const { popup, guard, question } = useDiscardGuard(() => pendingSave.current?.())
 	const openPlugins = props.onOpenPlugins
+	const openAddress = props.onOpenAddress
 	const [query, setQuery] = useState('')
 	// Only a narrow dialog shows the field behind an icon; this is whether that icon was pressed.
 	const [searchOpen, setSearchOpen] = useState(false)
@@ -749,6 +753,10 @@ export function SettingsDialog({ onClose, returnFocus, stacked, ...props }: Sett
 							// The Plugins page takes this one's place, so it is a way of closing too.
 							{...(openPlugins
 								? { onOpenPlugins: (chip, item) => void guard(() => openPlugins(chip, item)) }
+								: {})}
+							// Opening a visited page closes this one too.
+							{...(openAddress
+								? { onOpenAddress: (address) => void guard(() => openAddress(address)) }
 								: {})}
 							query={query}
 							onQuery={setQuery}
@@ -1177,7 +1185,7 @@ function PluginsPage(props: SectionProps) {
  * Browser rows, because they are about the same thing from the app's side; the engine's Site
  * permissions do not govern this pane, which opens any web address a person or a link gives it.
  */
-function BuiltInBrowserRows({ settings }: SectionProps) {
+function BuiltInBrowserRows({ settings, onOpenAddress }: SectionProps) {
 	const saved = settings.settings
 	const cookies = catalogueEntry('browser-cookies').control as {
 		options: readonly CatalogueOption[]
@@ -1246,6 +1254,17 @@ function BuiltInBrowserRows({ settings }: SectionProps) {
 					onChange={(value) => void settings.change({ openLinksInBrowser: value })}
 				/>
 			</CatalogueRow>
+			<CatalogueRow id="open-local-links-in-browser">
+				<AppSwitch
+					settings={settings}
+					settingKey="openLocalLinksInBrowser"
+					label={labelOf('open-local-links-in-browser')}
+					checked={saved?.openLocalLinksInBrowser ?? true}
+					disabled={!saved}
+					onChange={(value) => void settings.change({ openLocalLinksInBrowser: value })}
+				/>
+			</CatalogueRow>
+			<BrowsingHistoryRow onOpen={onOpenAddress} />
 			<BrowsingDataRow />
 			<AllowedSitesRow />
 			<ConnectedBrowsersRow bridge={bridge} />
@@ -2206,6 +2225,33 @@ function AllowedAppsRow() {
 				</>
 			}
 		/>
+	)
+}
+
+function BrowsingHistoryRow({ onOpen }: { onOpen: SettingsPageProps['onOpenAddress'] }) {
+	const ask = typeof window === 'undefined' ? undefined : window.namzu?.browserHistory
+	const [open, setOpen] = useState(false)
+	const opener = useRef<HTMLButtonElement>(null)
+	return (
+		<CatalogueRow id="browsing-history">
+			<Button
+				ref={opener}
+				variant="outline"
+				size="sm"
+				disabled={!ask}
+				onClick={() => setOpen(true)}
+			>
+				Manage
+			</Button>
+			{open && ask && (
+				<BrowsingHistoryDialog
+					ask={ask}
+					onOpen={onOpen}
+					onClose={() => setOpen(false)}
+					returnFocus={() => opener.current}
+				/>
+			)}
+		</CatalogueRow>
 	)
 }
 

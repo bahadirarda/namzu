@@ -19,7 +19,7 @@ createRoot(document.getElementById('root') as HTMLElement, {
 	onCaughtError: (error) => console.error(renderFailureLine(error)),
 }).render(
 	<React.StrictMode>
-		<TooltipProvider delay={250}>
+		<TooltipProvider delay={300} closeDelay={200}>
 			<FirstRunGate>
 				<WorkspaceHost />
 			</FirstRunGate>

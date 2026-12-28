@@ -134,6 +134,18 @@ export type ToolFailureReason =
 	/** The call's arguments did not fit the tool's input schema, so the tool never ran. */
 	| 'invalid_arguments'
 
+/** One finding of a review, as `ToolFacts` of kind `findings` carry it. */
+export interface ReviewFindingFact {
+	readonly file: string
+	readonly line?: number
+	readonly title: string
+	readonly summary: string
+	/** The input or state that gives the wrong result. */
+	readonly failure?: string
+	/** What a fix did with it; only when the finding is reported again after one. */
+	readonly outcome?: 'fixed' | 'skipped' | 'no_change_needed'
+}
+
 /**
  * What a call was about and what came of it, as typed fields.
  *
@@ -371,6 +383,14 @@ export type ToolFacts =
 				/** A line about the work, when there is more to say than the title. */
 				readonly summary?: string
 			}[]
+	  }
+	| {
+			/**
+			 * What a review reported, one entry per finding, so a host can draw each at its file and
+			 * line and keep it with a saved conversation.
+			 */
+			readonly kind: 'findings'
+			readonly findings: readonly ReviewFindingFact[]
 	  }
 	/** A task noticed beside the one given, offered to the person; the host starts it. */
 	| { kind: 'task_suggestion'; taskId: string; title: string; tldr: string; prompt: string }

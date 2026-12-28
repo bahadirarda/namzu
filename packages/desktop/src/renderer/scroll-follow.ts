@@ -1,12 +1,54 @@
 // Small pieces of the transcript's follow logic that are decided without a DOM, so they can be
-// tested without a clock race. markAuto follows OpenCode's session scroll handling and the
-// disclosure pause follows assistant-ui's thread viewport auto-scroll (both MIT).
+// tested without a clock race. markAuto follows OpenCode's session scroll handling (MIT).
 
-/** How close to the end counts as being at the end. */
+/**
+ * The transcript's own room under its content, above the box (style.css has the same number). With
+ * the room a turn keeps under its last row, 48px stay free between that row and the box.
+ */
+export const readingRoom = 32
+
+/**
+ * How far under the box's top edge the newest words are before the button to them shows. After a
+ * reply finished while the reader was above it, `latestThreshold` is enough.
+ */
+export const farFromLatest = 200
+
+/** How close to the newest words still counts as having seen the end of a finished reply. */
 export const latestThreshold = 48
 
-/** A disclosure's panel animates for 200 ms (ui/collapsible.tsx); this leaves a frame of slack. */
-export const disclosureSettleMs = 260
+/** How far from the top the fade under the top edge reaches its full strength. */
+export const topFadeDistance = 32
+
+/**
+ * Whether a scroll that went from `from` to `top` brought the reader back to the newest words: it
+ * went down and arrived within a pixel of the end, or of where the end was when the view was last
+ * laid out (words that landed meanwhile are not the reader's to chase), or the reader asked for the
+ * end with a key. Being near the end is not enough: a small move up stays where the person put it.
+ */
+export function returnsToLatest(options: {
+	from: number
+	top: number
+	end: number
+	paintedEnd: number
+	askedForEnd: boolean
+}): boolean {
+	const { from, top, end, paintedEnd, askedForEnd } = options
+	if (top <= from) return false
+	return askedForEnd || end - top <= 1 || Math.abs(paintedEnd - top) <= 1
+}
+
+/** Whether a wheel move says the reader is going up, in a view that has somewhere to go. */
+export function wheelGoesUp(
+	wheel: { deltaX: number; deltaY: number; ctrlKey: boolean },
+	scrollTop: number,
+): boolean {
+	return (
+		wheel.deltaY < 0 &&
+		!wheel.ctrlKey &&
+		Math.abs(wheel.deltaY) > Math.abs(wheel.deltaX) &&
+		scrollTop > 0
+	)
+}
 
 export interface AutoScrollMark {
 	/** Record that the code is about to set the scroll position to `top`. */
@@ -82,8 +124,9 @@ export function createReaderInput(ttl = 300, now: () => number = Date.now): Read
 
 /**
  * What a scroll event that the code did not make means for following. Only the reader scrolling up
- * leaves the end; a browser-made shift keeps following (and the view is pinned again), and one that
- * lands at the end follows. `following` is whether the transcript was following before the event.
+ * leaves the end; a browser-made shift keeps following (and the view is pinned again), and a return
+ * to the end (`atLatest`, see `returnsToLatest`) follows. `following` is whether the transcript was
+ * following before the event.
  */
 export function readScroll(options: {
 	following: boolean
@@ -95,40 +138,6 @@ export function readScroll(options: {
 	if (atLatest) return { follow: true, repin: false }
 	if (fromReader) return { follow: movedUp ? false : following, repin: false }
 	return { follow: following, repin: following }
-}
-
-/** A panel taller than a third of the view is being read, so following pauses while it is open. */
-export function panelPausesFollow(
-	panelHeight: number | undefined,
-	viewportHeight: number,
-): boolean {
-	return panelHeight !== undefined && panelHeight > viewportHeight / 3
-}
-
-/**
- * After a disclosure the reader opened has finished growing: whether to follow again. A reader who
- * was following and has not scrolled keeps following when the panel is a small one, because the
- * distance from the end then comes from the reply still streaming, not from the panel (a fast
- * stream outgrows `latestThreshold` in the 260 ms the panel takes). A tall panel is being read, so
- * following resumes only if the reader is back at the end.
- */
-export function followAfterDisclosure(
-	distanceFromEnd: number,
-	options: {
-		wasFollowing?: boolean
-		moved?: boolean
-		panelHeight?: number
-		viewportHeight?: number
-	} = {},
-): boolean {
-	if (distanceFromEnd <= latestThreshold) return true
-	const {
-		wasFollowing = false,
-		moved = false,
-		panelHeight = Number.POSITIVE_INFINITY,
-		viewportHeight = 0,
-	} = options
-	return wasFollowing && !moved && !panelPausesFollow(panelHeight, viewportHeight)
 }
 
 /**

@@ -1,0 +1,204 @@
+/**
+ * What can be learned about a local port: whether it is taken, who listens on it, whether that
+ * process belongs to a command we started, and whether it answers. Everything here only reads.
+ * What cannot be read is reported as unknown, never guessed.
+ */
+
+import { execFile } from 'node:child_process'
+import { connect, createServer } from 'node:net'
+
+const PROBE_TIMEOUT_MS = 2_000
+const COMMAND_TIMEOUT_MS = 8_000
+const LOOPBACK = ['127.0.0.1', '::1'] as const
+/** How far up a process's parents are followed. */
+const MAX_PARENTS = 32
+
+export interface Listener {
+	readonly pid: number
+	readonly name?: string
+}
+
+/** `ours`: started by the command. `foreign`: certainly not. `unknown`: it could not be read. */
+export type Ownership = 'ours' | 'foreign' | 'unknown'
+
+/** Runs a system program that only reads; undefined when there is no such program or it failed. */
+export type ReadCommand = (program: string, args: readonly string[]) => Promise<string | undefined>
+
+const read: ReadCommand = (program, args) =>
+	new Promise((resolve) => {
+		execFile(
+			program,
+			[...args],
+			{ timeout: COMMAND_TIMEOUT_MS, windowsHide: true, maxBuffer: 8 * 1024 * 1024 },
+			(error, stdout) => resolve(error ? undefined : stdout),
+		)
+	})
+
+function connects(host: string, port: number): Promise<boolean> {
+	return new Promise((resolve) => {
+		const socket = connect({ host, port })
+		const done = (answer: boolean) => {
+			socket.destroy()
+			resolve(answer)
+		}
+		socket.setTimeout(PROBE_TIMEOUT_MS, () => done(false))
+		socket.once('connect', () => done(true))
+		socket.once('error', () => done(false))
+	})
+}
+
+/** Whether something listens on the port on this machine's own addresses. */
+export async function portTaken(port: number): Promise<boolean> {
+	const answers = await Promise.all(LOOPBACK.map((host) => connects(host, port)))
+	return answers.includes(true)
+}
+
+/** A port nothing listens on, chosen by the system. */
+export function freePort(): Promise<number> {
+	return new Promise((resolve, reject) => {
+		const server = createServer()
+		server.once('error', reject)
+		server.listen(0, '127.0.0.1', () => {
+			const address = server.address()
+			const port = typeof address === 'object' && address ? address.port : 0
+			server.close(() => (port ? resolve(port) : reject(new Error('No free port.'))))
+		})
+	})
+}
+
+/** Whether a web server answers on the port: any response counts, whatever its status. */
+export async function httpAnswers(port: number, secure: boolean): Promise<boolean> {
+	const { request } = secure ? await import('node:https') : await import('node:http')
+	for (const host of LOOPBACK) {
+		const answered = await new Promise<boolean>((resolve) => {
+			const call = request(
+				{
+					host,
+					port,
+					method: 'HEAD',
+					path: '/',
+					timeout: PROBE_TIMEOUT_MS,
+					// A development server's own certificate; nothing is sent but the request line.
+					...(secure ? { rejectUnauthorized: false } : {}),
+				},
+				(response) => {
+					response.resume()
+					resolve(true)
+				},
+			)
+			call.once('timeout', () => call.destroy())
+			call.once('error', () => resolve(false))
+			call.once('close', () => resolve(false))
+			call.end()
+		})
+		if (answered) return true
+	}
+	return false
+}
+
+/** `lsof -Fpc`: a `p<pid>` line, then the `c<name>` of that process. */
+export function parseLsof(output: string): Listener[] {
+	const found = new Map<number, Listener>()
+	let pid: number | undefined
+	for (const line of output.split('\n')) {
+		if (line.startsWith('p')) {
+			pid = Number(line.slice(1))
+			if (Number.isInteger(pid) && pid > 0) found.set(pid, { pid })
+			else pid = undefined
+		} else if (line.startsWith('c') && pid !== undefined) {
+			found.set(pid, { pid, name: line.slice(1).trim() })
+		}
+	}
+	return [...found.values()]
+}
+
+/** `ss -ltnpH`: `users:(("node",pid=12,fd=19),...)`, absent for a process that may not be read. */
+export function parseSs(output: string): Listener[] {
+	const found = new Map<number, Listener>()
+	for (const match of output.matchAll(/\("([^"]*)",pid=(\d+)/gu)) {
+		const pid = Number(match[2])
+		found.set(pid, { pid, name: match[1] as string })
+	}
+	return [...found.values()]
+}
+
+/**
+ * `netstat -ano`: the lines that listen on the port. A listening line is told by its empty remote
+ * address, so the language Windows writes the state in does not matter.
+ */
+export function parseNetstat(output: string, port: number): number[] {
+	const found = new Set<number>()
+	for (const line of output.split(/\r?\n/u)) {
+		const [protocol, local, remote, ...rest] = line.trim().split(/\s+/u)
+		if (protocol !== 'TCP' || local === undefined || !local.endsWith(`:${port}`)) continue
+		if (remote !== '0.0.0.0:0' && remote !== '[::]:0') continue
+		const pid = Number(rest.at(-1))
+		if (Number.isInteger(pid) && pid > 0) found.add(pid)
+	}
+	return [...found]
+}
+
+/** `tasklist /FO CSV /NH`: the image name is the first field. */
+export function parseTasklist(output: string): string | undefined {
+	return /^"([^"]+)"/u.exec(output.trim())?.[1]
+}
+
+/** Who listens on the port; empty when it could not be read. */
+export async function listenersOf(
+	port: number,
+	platform: NodeJS.Platform = process.platform,
+	command: ReadCommand = read,
+): Promise<readonly Listener[]> {
+	if (platform === 'win32') {
+		const table = await command('netstat', ['-ano'])
+		if (table === undefined) return []
+		return Promise.all(
+			parseNetstat(table, port).map(async (pid) => {
+				const listed = await command('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'])
+				const name = listed === undefined ? undefined : parseTasklist(listed)
+				return { pid, ...(name === undefined ? {} : { name }) }
+			}),
+		)
+	}
+	const open = await command('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-Fpc'])
+	if (open !== undefined) return parseLsof(open)
+	if (platform !== 'linux') return []
+	const sockets = await command('ss', ['-ltnpH', `sport = :${port}`])
+	return sockets === undefined ? [] : parseSs(sockets)
+}
+
+/**
+ * Whether process `pid` came from the command whose process is `root`: it, one of its parents, or
+ * its process group (off Windows the command leads a group of its own). On Windows a parent may
+ * be gone and the chain broken, so there a process is never called foreign.
+ */
+export async function ownershipOf(
+	pid: number,
+	root: number,
+	platform: NodeJS.Platform = process.platform,
+	command: ReadCommand = read,
+): Promise<Ownership> {
+	let at = pid
+	for (let step = 0; step < MAX_PARENTS; step += 1) {
+		if (at === root) return 'ours'
+		if (platform === 'win32') {
+			const answer = await command('powershell.exe', [
+				'-NoProfile',
+				'-NonInteractive',
+				'-Command',
+				`(Get-CimInstance Win32_Process -Filter 'ProcessId=${at}').ParentProcessId`,
+			])
+			const parent = Number(answer?.trim())
+			if (!Number.isInteger(parent) || parent <= 4) return 'unknown'
+			at = parent
+			continue
+		}
+		const answer = await command('ps', ['-o', 'ppid=,pgid=', '-p', String(at)])
+		const [parent, group] = (answer ?? '').trim().split(/\s+/u).map(Number)
+		if (!Number.isInteger(parent) || !Number.isInteger(group)) return 'unknown'
+		if (group === root) return 'ours'
+		if ((parent as number) <= 1) return 'foreign'
+		at = parent as number
+	}
+	return 'unknown'
+}

@@ -16,11 +16,15 @@ import {
 const pkgRoot = join(dirname(fileURLToPath(import.meta.url)), '../..')
 const desktop = JSON.parse(readFileSync(join(pkgRoot, 'package.json'), 'utf8'))
 
+// Test folders are not the program, and `__fixtures__` is left out of the packed app
+// (electron-builder.yml, held there by packed-files.test.mjs).
+const NOT_PACKED = new Set(['__tests__', '__fixtures__', 'fixtures'])
+
 function* sourceFiles(dir) {
 	for (const entry of readdirSync(dir, { withFileTypes: true })) {
 		const path = join(dir, entry.name)
 		if (entry.isDirectory()) {
-			if (entry.name !== '__tests__' && entry.name !== 'fixtures') yield* sourceFiles(path)
+			if (!NOT_PACKED.has(entry.name)) yield* sourceFiles(path)
 		} else if (/\.tsx?$/.test(entry.name) && !/\.(test|d)\.ts$/.test(entry.name)) yield path
 	}
 }

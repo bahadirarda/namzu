@@ -312,6 +312,32 @@ export function publicFacts(value: unknown): ToolFacts | undefined {
 			if (!name || !title) return undefined
 			return { kind: 'thread', name: name.slice(0, 200), title: title.slice(0, 200) }
 		}
+		case 'findings': {
+			if (!Array.isArray(value.findings)) return undefined
+			const findings = value.findings.slice(0, 32).flatMap((item) => {
+				if (!record(item)) return []
+				const file = text(item.file)?.slice(0, 1_024)
+				const title = text(item.title)?.slice(0, 120)
+				const summary = text(item.summary)?.slice(0, 1_000)
+				if (!file || !title || !summary) return []
+				const failure = text(item.failure)?.slice(0, 1_000)
+				const line = item.line
+				const outcome = item.outcome
+				return [
+					{
+						file,
+						...(Number.isSafeInteger(line) && (line as number) > 0 ? { line: line as number } : {}),
+						title,
+						summary,
+						...(failure ? { failure } : {}),
+						...(outcome === 'fixed' || outcome === 'skipped' || outcome === 'no_change_needed'
+							? { outcome }
+							: {}),
+					},
+				]
+			})
+			return { kind: 'findings', findings } as ToolFacts
+		}
 		case 'async_questions': {
 			const asked = value.questions
 			if (!Array.isArray(asked) || asked.length === 0 || asked.length > 32) return undefined

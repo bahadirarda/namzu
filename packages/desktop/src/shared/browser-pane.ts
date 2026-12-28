@@ -119,6 +119,8 @@ export interface BrowserTabView {
 	device?: BrowserDevice
 	/** While something is looked for: the words, how many places hold them and which one is shown. */
 	found?: { text: string; count: number; at: number }
+	/** A local page without web access asked for something from the web. */
+	webRefused?: boolean
 	/** Set while the tab has no page to show; gone as soon as one loads. */
 	error?: BrowserPageError
 	/** The page's own picture, as a `data:` address. */
@@ -128,6 +130,15 @@ export interface BrowserTabView {
 	muted?: boolean
 	/** The page asked for this and did not get it; gone with the next page. */
 	refused?: BrowserRefusedMedia
+}
+
+/** A line of the list a held Back or Forward button shows. */
+export interface BrowserHistoryItem {
+	/** Where the entry stands in the tab's own list. */
+	index: number
+	title: string
+	address: string
+	favicon?: string
 }
 
 export interface BrowserPaneState {
@@ -149,6 +160,8 @@ export interface BrowserPaneState {
 	picking?: boolean
 	/** A picture of the whole page, for the person to draw on. Sent once, like `image`. */
 	drawOn?: { name: string; bytes: Uint8Array }
+	/** The answer to `entries`; sent once, with that answer only. */
+	entries?: BrowserHistoryItem[]
 	/** Plain words when the last address was refused; cleared by the next one that works. */
 	notice?: string
 	/** The files saved, or being saved, from the person's tabs here, oldest first. */
@@ -169,7 +182,11 @@ export interface BrowserBounds {
 
 export type BrowserPaneRequest =
 	/** A page the conversation wrote: a path as the receipts name it, relative or absolute. */
-	| { kind: 'open'; path: string }
+	| { kind: 'open'; path: string; byNamzu?: true }
+	/** Let a local page Namzu opened reach the web, and read it again. */
+	| { kind: 'allow-web'; tabId: string }
+	/** Close the notice that says something was not loaded. */
+	| { kind: 'hide-web-notice'; tabId: string }
 	| { kind: 'new'; address?: string }
 	/** An address typed into the bar. */
 	| { kind: 'go'; address: string }
@@ -182,6 +199,10 @@ export type BrowserPaneRequest =
 	| { kind: 'close'; tabId: string }
 	| { kind: 'back' }
 	| { kind: 'forward' }
+	/** The pages behind or ahead of the one a tab shows. */
+	| { kind: 'entries'; tabId: string; direction: 'back' | 'forward' }
+	/** Go to one of them. */
+	| { kind: 'jump'; tabId: string; index: number }
 	| { kind: 'reload'; hard?: boolean }
 	| { kind: 'stop' }
 	/** A key pressed while the pane, not its page, had the keyboard. */
@@ -251,7 +272,14 @@ export function readBrowserRequest(value: unknown): BrowserPaneRequest {
 	const request = value as Record<string, unknown>
 	switch (request.kind) {
 		case 'open':
-			return { kind: 'open', path: text(request.path, 4096) }
+			return {
+				kind: 'open',
+				path: text(request.path, 4096),
+				...(request.byNamzu === true ? { byNamzu: true as const } : {}),
+			}
+		case 'allow-web':
+		case 'hide-web-notice':
+			return { kind: request.kind, tabId: text(request.tabId, 100) }
 		case 'new':
 			return request.address === undefined
 				? { kind: 'new' }
@@ -283,6 +311,18 @@ export function readBrowserRequest(value: unknown): BrowserPaneRequest {
 			if (action !== 'stop' && action !== 'show' && action !== 'remove')
 				throw new Error('Invalid browser request.')
 			return { kind: 'download', id: text(request.id, 100), action }
+		}
+		case 'entries': {
+			const { direction } = request
+			if (direction !== 'back' && direction !== 'forward')
+				throw new Error('Invalid browser request.')
+			return { kind: 'entries', tabId: text(request.tabId, 100), direction }
+		}
+		case 'jump': {
+			const { index } = request
+			if (typeof index !== 'number' || !Number.isInteger(index) || index < 0 || index > 10000)
+				throw new Error('Invalid browser request.')
+			return { kind: 'jump', tabId: text(request.tabId, 100), index }
 		}
 		case 'back':
 		case 'forward':

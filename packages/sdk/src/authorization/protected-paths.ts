@@ -148,6 +148,11 @@ export const PROJECT_DIRECTORY_AUTHORED_FOLDERS: readonly string[] = [
 
 const PROJECT_DIRECTORY = '.namzu'
 const SKILL_FILE = 'skill.md'
+/**
+ * The one file of the project directory written like any project file: how the project's
+ * development servers are started. Nothing in it runs without the command being reviewed.
+ */
+const LAUNCH_FILE = 'launch.json'
 
 /** Lower case, with the two letters that fold into ASCII on some file systems. */
 function lower(name: string): string {
@@ -201,6 +206,15 @@ export interface ProtectedPathOptions {
 	readonly remoteSession?: boolean
 }
 
+/** Whether the segments from `at` are exactly the project directory's launch file, at the end. */
+function isLaunchFile(segments: readonly string[], at: number): boolean {
+	return (
+		segments[at] === PROJECT_DIRECTORY &&
+		segments.length === at + 2 &&
+		segments[at + 1] === LAUNCH_FILE
+	)
+}
+
 /**
  * Whether a write to `path` is one of the protected kinds. Pure: it reads the
  * spelling it is given, so a caller that wants a symlink's target covered
@@ -213,7 +227,7 @@ export function isProtectedPath(path: string, options: ProtectedPathOptions = {}
 	let excused = false
 	for (let index = 0; index < segments.length; index += 1) {
 		const segment = segments[index] as string
-		if (!DIRECTORIES.has(segment)) continue
+		if (!DIRECTORIES.has(segment) || isLaunchFile(segments, index)) continue
 		if (segment === PROJECT_DIRECTORY && !excused && options.remoteSession === true) {
 			const next = segments[index + 1]
 			if (next !== undefined && AUTHORED.has(next)) {
@@ -312,7 +326,12 @@ export function isPersonOnlyProtectedPath(
 	options: PersonOnlyPathOptions = {},
 ): boolean {
 	const segments = path.split(/[\\/]+/).map(fold)
-	if (segments.some((segment) => PERSON_ONLY_DIRECTORIES.has(segment))) return true
+	if (
+		segments.some(
+			(segment, at) => PERSON_ONLY_DIRECTORIES.has(segment) && !isLaunchFile(segments, at),
+		)
+	)
+		return true
 	for (const sequence of PERSON_ONLY_NESTED) {
 		for (let start = 0; start + sequence.length <= segments.length; start += 1) {
 			if (sequence.every((name, offset) => segments[start + offset] === name)) return true

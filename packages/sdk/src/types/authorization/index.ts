@@ -170,6 +170,14 @@ export type AuthorizationRule =
 			 * hands a default to the judge; every mode but bypass still asks it.
 			 */
 			defaultAsk?: (call: AuthorizationPredicateCall) => boolean
+			/**
+			 * For a `review` this rule returned: why this call is asked about, as one
+			 * short sentence a person reads on the approval. Returning `null` leaves
+			 * the kernel's own reason, if it knows one.
+			 */
+			askReason?: (
+				call: Pick<AuthorizationPredicateCall, 'toolName' | 'toolInput'>,
+			) => string | null
 	  }
 
 /** The call an `AuthorizationRule` of type `predicate` is asked about. */
@@ -273,6 +281,14 @@ const PredicateSchema = z.object({
 		.custom<(call: AuthorizationPredicateCall) => boolean>((value) => typeof value === 'function', {
 			message: 'defaultAsk must be a function',
 		})
+		.optional(),
+	askReason: z
+		.custom<(call: Pick<AuthorizationPredicateCall, 'toolName' | 'toolInput'>) => string | null>(
+			(value) => typeof value === 'function',
+			{
+				message: 'askReason must be a function',
+			},
+		)
 		.optional(),
 })
 

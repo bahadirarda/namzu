@@ -27,7 +27,7 @@ import { listJobs } from '../../schedule/store/jobs.js'
 import { readState } from '../../schedule/store/state.js'
 import type { ScheduleReviewAnswer, ScheduleReviewRequest } from '../ScheduleReviewOverlay.js'
 import type { QuestionFn, ScreenPermissionFn } from '../agent.js'
-import { type ScheduleCommandContext, runLoopCommand, runScheduleCommand } from './host-commands.js'
+import type { ScheduleCommandContext } from './host-commands.js'
 import { SessionLoopScheduler, pacedLoopWasQuiet, pacedTickPrompt } from './loop-host.js'
 import {
 	type ResumeEnvironment,
@@ -38,6 +38,9 @@ import {
 import { scheduleStartupLine } from './startup.js'
 import { SessionTimerScheduler } from './timer-host.js'
 import { createScheduleToolHost } from './tool-host.js'
+
+/** `/schedule` and `/loop` themselves, loaded when one is used: no first screen needs them. */
+const commands = () => import('./host-commands.js')
 
 export interface ScheduleIntegrationDeps {
 	/** `NAMZU_HOME` of the conversations on screen, once known. */
@@ -214,7 +217,8 @@ export function createScheduleIntegration(deps: ScheduleIntegrationDeps): Schedu
 		],
 		handleSlash(name, args, text) {
 			if (name === 'loop') {
-				return runLoopCommand(args, loops, deps.say)
+				return commands()
+					.then(({ runLoopCommand }) => runLoopCommand(args, loops, deps.say))
 					.then(() => {
 						try {
 							tick()
@@ -227,12 +231,11 @@ export function createScheduleIntegration(deps: ScheduleIntegrationDeps): Schedu
 			if (name !== 'schedule') return false
 			const context = commandContext()
 			if (!context) return Promise.resolve()
-			return runScheduleCommand(args, context, text).then(
-				() => undefined,
-				(error) => {
+			return commands()
+				.then(({ runScheduleCommand }) => runScheduleCommand(args, context, text))
+				.catch((error) => {
 					deps.say(explainFailure(error, 'The schedule command failed.'))
-				},
-			)
+				})
 		},
 		commandContext,
 		jobNames() {

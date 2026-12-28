@@ -179,12 +179,18 @@ test("a file handed over from a scratch folder is a card at the end of the reply
 		await w.page.getByRole("button", { name: "Close Files" }).click();
 		await w.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach((win) => win.setSize(720, 820)));
 		await expect(cards.first()).toBeVisible();
-		const narrow = await w.page.evaluate(() => ({
-			pageScroll: document.documentElement.scrollWidth > window.innerWidth,
-			cardOver: [...document.querySelectorAll("[data-output-chip]")].some((el) => el.getBoundingClientRect().right > window.innerWidth + 1),
-		}));
-		assert.equal(narrow.pageScroll, false);
-		assert.equal(narrow.cardOver, false);
+		// Judged where the page comes to rest: the window narrows a moment before the column does.
+		await expect
+			.poll(
+				() =>
+					w.page.evaluate(() => ({
+						width: window.innerWidth <= 720,
+						pageScroll: document.documentElement.scrollWidth > window.innerWidth,
+						cardOver: [...document.querySelectorAll("[data-output-chip]")].some((el) => el.getBoundingClientRect().right > window.innerWidth + 1),
+					})),
+				{ timeout: T },
+			)
+			.toEqual({ width: true, pageScroll: false, cardOver: false });
 		await cards.first().scrollIntoViewIfNeeded();
 		await cards.first().hover();
 		await w.page.waitForTimeout(600);

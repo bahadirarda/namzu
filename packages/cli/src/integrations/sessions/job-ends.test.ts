@@ -43,12 +43,13 @@ function fixture() {
 	const exits: ((job: BackgroundJob) => void)[] = []
 	let monitor: (event: { kind: string; jobId: string }) => void = () => {}
 	let next = 0
-	const registry = {
+	const registry: BackgroundJobRegistry = {
 		start: () => {
 			const job = { id: `job_${++next}`, status: 'running' }
 			jobs.set(job.id, job)
 			return job
 		},
+		registerExternal: () => registry.start({ owner: 'me' } as never),
 		kill: (id: string) => {
 			Object.assign(jobs.get(id) as object, { status: 'killed' })
 			return true

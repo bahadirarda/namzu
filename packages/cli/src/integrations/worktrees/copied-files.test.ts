@@ -118,6 +118,55 @@ describe('what a new worktree is given', () => {
 	})
 })
 
+describe('how the project’s servers are started', () => {
+	const LAUNCH = '{ "configurations": [] }\n'
+
+	it('goes to a new worktree when Git ignores it', async () => {
+		const { repo, make } = fixture()
+		writeFileSync(join(repo, '.gitignore'), '.namzu/\n')
+		commitAll(repo, 'ignore')
+		mkdirSync(join(repo, '.namzu'))
+		writeFileSync(join(repo, '.namzu', 'launch.json'), LAUNCH)
+		writeFileSync(join(repo, '.namzu', 'other.json'), '{}\n')
+
+		const { path, remove } = await make()
+
+		expect(readFileSync(join(path, '.namzu', 'launch.json'), 'utf8')).toBe(LAUNCH)
+		expect(existsSync(join(path, '.namzu', 'other.json'))).toBe(false)
+		await expect(remove()).resolves.toBeUndefined()
+	})
+
+	it('keeps the other local files coming where Git cannot say, as through a linked folder', async () => {
+		const { repo, outside, make } = fixture()
+		writeFileSync(join(repo, '.worktreeinclude'), 'app.local\n')
+		writeFileSync(join(repo, 'app.local'), 'mine\n')
+		writeFileSync(join(outside, 'launch.json'), LAUNCH)
+		symlinkSync(outside, join(repo, '.namzu'))
+
+		const { path } = await make()
+
+		expect(readFileSync(join(path, 'app.local'), 'utf8')).toBe('mine\n')
+	})
+
+	it('goes to a worktree that holds only some folders', async () => {
+		const { repo, stateRoot } = fixture()
+		writeFileSync(join(repo, '.gitignore'), '.namzu/\n')
+		mkdirSync(join(repo, 'app'))
+		writeFileSync(join(repo, 'app', 'main.js'), '\n')
+		commitAll(repo, 'ignore')
+		mkdirSync(join(repo, '.namzu'))
+		writeFileSync(join(repo, '.namzu', 'launch.json'), LAUNCH)
+
+		const manager = await openManagedWorktrees(repo, {
+			stateRoot,
+			settings: { sparseFolders: ['app'] },
+		})
+		const made = await manager.create('task')
+
+		expect(readFileSync(join(made.path, '.namzu', 'launch.json'), 'utf8')).toBe(LAUNCH)
+	})
+})
+
 describe('removing a worktree that only holds copies', () => {
 	it('goes through while every copy is as it was copied, and leaves the source alone', async () => {
 		const { repo, make } = dirty()

@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs'
 
-import type { ReminderSource, Task } from '@namzu/sdk'
+import type { Message, ReminderSource, Task } from '@namzu/sdk'
 
 import type { EnvironmentReminderFacts } from '../context/environment.js'
 import type { PermissionMode } from '../permissions/mode.js'
@@ -105,6 +105,11 @@ export interface CliReminderOptions {
 	 * non-interactive run).
 	 */
 	readonly quietStretch?: QuietStretch
+	/**
+	 * How and when to check a change in the browser, for a session that can; absent says nothing.
+	 * With `standingOnly`, only the part that stands.
+	 */
+	readonly webCheck?: (messages: readonly Message[], standingOnly: boolean) => Promise<string[]>
 	/** Whether a person answers permission prompts; absent means no mode announcements. */
 	readonly interactive?: boolean
 	/** Whether the plan file exists; defaults to the filesystem. */
@@ -185,6 +190,7 @@ export function createCliReminderSource(options: CliReminderOptions): ReminderSo
 			const hypermode = options.hypermode()
 			out.push(...hypermodeReminders({ messages, ...hypermode }))
 		}
+		if (options.webCheck) out.push(...(await options.webCheck(messages, standingOnly)))
 		if (standingOnly) return out
 		if (options.tasks) {
 			// Counted before the read: no list is fetched on the many requests that owe no nudge.

@@ -276,3 +276,57 @@ export function siteAllowed(url: string, sites: SiteRules | undefined): boolean 
 	if (!sites.allow || sites.allow.length === 0) return true
 	return sites.allow.some((pattern) => hostMatches(host, pattern))
 }
+
+/** The names a query gives to what signs a person in; such a query is not written down. */
+const SIGNS_IN = /token|secret|pass|pwd|key|sig|auth|code|session|sid|ticket|nonce|state|jwt|cred/i
+
+/** The words of a path after which a random run is a way in: a reset, an invitation, a sign-in. */
+const WAY_IN_PATH = new Set(
+	'activate activation auth confirm confirmation invitation invite login magic magiclink otp password passwd recover recovery reset secret session signin sign token unsubscribe verification verify'.split(
+		' ',
+	),
+)
+
+/**
+ * Whether a path leads to a way in: a word such as `reset-password` or `magic` with one random run
+ * somewhere after it. A random run alone is kept, since a commit or a shared document is named by
+ * one, and so is a title of several words.
+ */
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
+
+function pathSignsIn(pathname: string): boolean {
+	let named = false
+	for (const segment of pathname.split('/')) {
+		const words = segment.toLowerCase().split(/[-_.]/)
+		const random =
+			UUID.test(segment) ||
+			(looksLikeSecretToken(segment) && words.filter((word) => /^[a-z]+$/.test(word)).length < 3)
+		if (named && random) return true
+		if (words.some((word) => WAY_IN_PATH.has(word))) named = true
+	}
+	return false
+}
+
+/**
+ * An address as the browsing history keeps it: a web page without user name, password or fragment,
+ * and with its query only when nothing in it looks like a way in. Undefined when it is not kept.
+ */
+export function historyAddress(input: string): string | undefined {
+	let url: URL
+	try {
+		url = new URL(input)
+	} catch {
+		return undefined
+	}
+	if (url.protocol !== 'http:' && url.protocol !== 'https:') return undefined
+	url.username = ''
+	url.password = ''
+	url.hash = ''
+	const unsafe = [...url.searchParams].some(
+		([name, value]) => SIGNS_IN.test(name) || looksLikeSecretToken(value),
+	)
+	if (unsafe || findSecretShape(url.search)) url.search = ''
+	// A known key or token written into the path itself, or a link that signs somebody in.
+	if (findSecretShape(url.pathname) || pathSignsIn(url.pathname)) return undefined
+	return url.href
+}

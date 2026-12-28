@@ -1,5 +1,6 @@
 import type { Session } from 'electron'
 import type { BrowserDataKinds, BrowserDataSummary } from '../shared/browser-data.js'
+import type { BrowsingHistory } from './browser-history.js'
 
 /** The kinds of storage that hold what a site keeps about a person, apart from its cached files. */
 const SITE_STORAGE = [
@@ -17,10 +18,11 @@ export interface BrowserDataSessions {
 	held: number
 }
 
-export async function browserDataSummary({
-	free,
-	held,
-}: BrowserDataSessions): Promise<BrowserDataSummary> {
+export async function browserDataSummary(
+	{ free, held }: BrowserDataSessions,
+	visited: Pick<BrowsingHistory, 'sites'>,
+): Promise<BrowserDataSummary> {
+	const history = visited.sites()
 	const sites = new Set<string>()
 	let cacheBytes = 0
 	for (const session of free) {
@@ -28,7 +30,7 @@ export async function browserDataSummary({
 			if (cookie.domain) sites.add(cookie.domain.replace(/^\./, ''))
 		cacheBytes += await session.getCacheSize()
 	}
-	return { sites: sites.size, cacheBytes, inUse: held > 0 }
+	return { ...(history ? { history } : {}), sites: sites.size, cacheBytes, inUse: held > 0 }
 }
 
 export async function clearBrowserData(
@@ -36,7 +38,10 @@ export async function clearBrowserData(
 	kinds: BrowserDataKinds,
 	/** Asked again at each one: the dialog promised that what is in use stays. */
 	stillFree: (session: Session) => boolean,
+	visited: Pick<BrowsingHistory, 'clear'>,
 ): Promise<void> {
+	// It is one file for every browser here. One that cannot be written is said, not passed over.
+	if (kinds.history) visited.clear()
 	for (const session of free) {
 		const steps = [
 			...(kinds.siteData

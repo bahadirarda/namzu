@@ -202,8 +202,10 @@ export interface DesktopSettings {
 	 * is used whatever this says.
 	 */
 	alwaysUseBundledNode: boolean
-	/** A link in a reply opens in the built-in browser; off, in the system's default browser. */
+	/** A web link in a reply opens in the built-in browser; off, in the system's default browser. */
 	openLinksInBrowser: boolean
+	/** The same choice for a link to a server on this computer (`localhost` and its like). */
+	openLocalLinksInBrowser: boolean
 	/** Where a new project's folder is made when none is chosen; empty is Documents/Namzu. A full folder path. */
 	projectsFolder: string
 	/** Moving a conversation to another project first lists what stays behind; off, it moves at once. */
@@ -266,11 +268,23 @@ export type SettingsChangeResult =
 export function storedDesktopSettings(value: unknown): DesktopSettings {
 	const settings: DesktopSettings = { ...DEFAULT_DESKTOP_SETTINGS }
 	if (!value || typeof value !== 'object' || Array.isArray(value)) return settings
-	const record = withLegacySection(withLegacyNotices(value as Record<string, unknown>))
+	const record = withLegacyLinks(
+		withLegacySection(withLegacyNotices(value as Record<string, unknown>)),
+	)
 	settings.commandShortcuts = readCommandShortcuts(record.commandShortcuts)
 	for (const key of KEYS)
 		if (valid(key, record[key])) (settings as unknown as Record<string, unknown>)[key] = record[key]
 	return settings
+}
+
+/**
+ * A file saved while one switch covered every link: a person who turned it off keeps local
+ * addresses outside too, until they say otherwise.
+ */
+function withLegacyLinks(record: Record<string, unknown>): Record<string, unknown> {
+	if (record.openLinksInBrowser !== false || record.openLocalLinksInBrowser !== undefined)
+		return record
+	return { ...record, openLocalLinksInBrowser: false }
 }
 
 /**

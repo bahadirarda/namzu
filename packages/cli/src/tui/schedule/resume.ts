@@ -49,7 +49,6 @@ import {
 import { schedulePaths } from '../../schedule/paths.js'
 import { allowsCommands, compileJobPolicy, withheldTools } from '../../schedule/policy.js'
 import { resumeCommand } from '../../schedule/resume-command.js'
-import { createScheduleSelfHost } from '../../schedule/self-host.js'
 import { claimAnswer } from '../../schedule/store/claims.js'
 import { readJob } from '../../schedule/store/jobs.js'
 import { readState } from '../../schedule/store/state.js'
@@ -340,6 +339,8 @@ export async function prepareScheduledResume(input: {
 			? undefined
 			: `${park.job.name} was just answered elsewhere, so your answer was not used.`
 	}
+	// Loaded for a parked run only: no first screen needs it.
+	const { createScheduleSelfHost } = await import('../../schedule/self-host.js')
 	const resumeWith = (pendingDecision?: HITLResumeDecision): ScheduledResumeParams => ({
 		jobMode: policy.mode,
 		// The answer goes to this decision, never to one the turn opened since.

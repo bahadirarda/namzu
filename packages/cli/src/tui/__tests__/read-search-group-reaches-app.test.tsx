@@ -21,6 +21,8 @@ import { type Screen, renderToScreen } from './support/screen.js'
 
 type Step =
 	| { readonly gate: string }
+	/** A command whose process is over while its result is not yet recorded. */
+	| { readonly over: string }
 	| { readonly text: string }
 	| {
 			readonly toolName: string
@@ -119,6 +121,17 @@ vi.mock('../agent.js', async (importOriginal) => {
 						continue
 					}
 					index += 1
+					if ('over' in step) {
+						const call = { turnId, toolUseId: `call-${index}`, toolName: 'bash' }
+						for (const event of [
+							{ type: 'tool_executing', ...call, input: { command: step.over } },
+							{ type: 'tool_progress', ...call, message: '', ended: { failed: false } },
+						]) {
+							const mapped = actual.toAgentEvent(event as unknown as SessionEvent, presenter)
+							if (mapped) yield mapped
+						}
+						continue
+					}
 					for (const event of [
 						{
 							type: 'tool_executing',
@@ -178,6 +191,14 @@ async function send(prompt: string): Promise<Screen> {
 }
 
 const everything = (screen: Screen) => [...screen.scrollback(), ...screen.viewport()].join('\n')
+
+it('stops counting a look as running when its command’s process is over', async () => {
+	script = [{ over: 'cat two.ts | head' }, { gate: 'recorded' }]
+	const screen = await send('look once')
+	await waitUntil(screen, () => everything(screen).includes('Read 1 file'))
+	expect(everything(screen)).not.toContain('Reading 1 file')
+	gate('recorded').open()
+})
 
 it('counts a run of looks live, settles it on the reply text, and starts a new line after it', async () => {
 	script = [

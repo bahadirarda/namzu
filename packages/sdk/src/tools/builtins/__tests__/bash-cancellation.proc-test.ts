@@ -41,6 +41,8 @@ describe.skipIf(process.platform === 'win32')('host bash owns its shell descenda
 		{ stop: 'timeout', stubborn: true, escaped: false },
 		{ stop: 'abort', stubborn: false, escaped: true },
 		{ stop: 'timeout', stubborn: false, escaped: true },
+		// The second signal of a stop, after the parents that named the program are gone.
+		{ stop: 'abort', stubborn: true, escaped: true },
 		{ stop: 'maxBuffer', stubborn: true, escaped: false },
 	])(
 		'settles after $stop (ignores TERM: $stubborn, escaped session: $escaped)',
@@ -104,6 +106,8 @@ describe.skipIf(process.platform === 'win32')('host bash owns its shell descenda
 				if (stop === 'maxBuffer') writeFileSync(join(dir, 'overflow'), 'go')
 				const result = await running
 				expect(result.success).toBe(false)
+				// Stopped by the caller, not by the command's own limit running out.
+				if (stop === 'abort') expect(result.data).not.toMatchObject({ timedOut: true })
 				if (stop === 'timeout') {
 					expect(result.data).toMatchObject({ timedOut: true })
 					expect(result.output).toContain('descendant ready')
@@ -113,8 +117,8 @@ describe.skipIf(process.platform === 'win32')('host bash owns its shell descenda
 					expect(result.data).toMatchObject({ timedOut: false })
 					expect(result.output).toContain('descendant ready')
 				}
-				// A deliberately separate session leaves the process group, but the
-				// environment tag every spawned tree carries lets the sweep find it.
+				// A deliberately separate session leaves the process group. Linux finds
+				// it by the environment tag the tree carries, macOS by its parents too.
 				expect(survivors(token), 'a descendant survived after bash settled').toEqual([])
 			} finally {
 				vi.unstubAllEnvs()

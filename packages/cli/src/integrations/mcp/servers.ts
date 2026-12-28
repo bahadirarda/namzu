@@ -41,10 +41,12 @@ import {
 	type MCPFetchLike,
 	MCPHttpStatusError,
 	type MCPRoot,
+	type MCPToolDefinition,
 	MCPToolDiscovery,
 	type MCPToolDrift,
 	type MCPToolsetOptions,
 	type MCPTransportUnion,
+	type McpFileHooks,
 	type McpListedSkill,
 	McpSkillSource,
 	type ToolDefinition,
@@ -53,11 +55,13 @@ import {
 	deferred,
 	mcpToolResultToToolResult,
 	mcpToolset,
+	offersMcpSkills,
 	requireApproval,
 } from '@namzu/sdk'
 
 import { cliLogger } from '../../logging.js'
 import { terminalDisplayText } from '../../tui/terminal-display.js'
+import { type McpCallSignIn, signingInOnRefusal } from './call-sign-in.js'
 import {
 	MCP_TRUNCATION_NOTICE,
 	boundedMcpText,
@@ -75,6 +79,7 @@ import {
 	isSecureMcpOAuthUrl,
 	mcpOAuthPath,
 } from './oauth-store.js'
+import { connectorToolOf, serverIdentity } from './tool-choices.js'
 
 /**
  * How long a single server gets to connect, hand shake and list its tools.
@@ -286,6 +291,11 @@ export interface ConnectedMcpServer {
 	readonly tools: readonly string[]
 	/** The server's current initialize instructions, if it supplied any. */
 	readonly instructions?: string
+	/**
+	 * Present when the server offers skills that could be used: `on` when this session offers them.
+	 * A server that asks for approval before use offers none.
+	 */
+	readonly skills?: 'on' | 'off'
 	/** Provider-facing name changes made while mounting this server. */
 	readonly nameWarnings?: readonly string[]
 	/** Names changed since this connection's first listing; changed definitions remain held. */
@@ -349,6 +359,17 @@ export interface McpConnection {
 	 * held, for the caller to take out, or undefined when there is no server of that name.
 	 */
 	removeServer?(name: string): readonly Toolset[] | undefined
+	/**
+	 * A connected server as the person's tool choices see it: the program or address it is, the
+	 * tools it lists now (blocked ones too) and whether it offers skills.
+	 */
+	listedTools?(server: string):
+		| {
+				readonly at: string
+				readonly tools: ReadonlyMap<string, MCPToolDefinition>
+				readonly offersSkills: boolean
+		  }
+		| undefined
 	/** Current definitions from every connected server, read from its live toolsets. */
 	readonly tools: readonly ToolDefinition[]
 	/**
@@ -591,6 +612,15 @@ function mcpOAuthUnauthorized(): MCPHttpStatusError {
 	)
 }
 
+/** Whether a sign-in can be made for this address: the ones a saved grant is kept for. */
+function canSignIn(url: string): boolean {
+	try {
+		return isSecureMcpOAuthUrl(new URL(url))
+	} catch {
+		return false
+	}
+}
+
 /**
  * A running agent may reuse a saved OAuth grant, including its refresh token,
  * but only an explicit `mcp login` may begin browser authorization. The store
@@ -599,6 +629,8 @@ function mcpOAuthUnauthorized(): MCPHttpStatusError {
  */
 function withSavedMcpOAuth(
 	transport: Extract<MCPTransportUnion, { url: string }>,
+	/** A sign-in may be made while the session runs: look for one again at each request. */
+	late = false,
 ): MCPTransportUnion {
 	if (transport.type !== 'streamable-http') return transport
 	// A configured Authorization header is the operator's chosen credential.
@@ -616,7 +648,18 @@ function withSavedMcpOAuth(
 	// behavior for other URLs instead of turning their lack of OAuth into an
 	// unrelated startup error.
 	if (!isSecureMcpOAuthUrl(endpoint)) return transport
-	if (!hasMcpOAuthTokens(transport.url)) return transport
+	if (!hasMcpOAuthTokens(transport.url)) {
+		if (!late) return transport
+		let signedIn: MCPFetchLike | undefined
+		const anonymous: MCPFetchLike = async (input, init) => {
+			if (!signedIn && hasMcpOAuthTokens(transport.url)) {
+				const found = withSavedMcpOAuth(transport) as { fetch?: MCPFetchLike }
+				signedIn = found.fetch
+			}
+			return signedIn ? signedIn(input, init) : fetch(input, init)
+		}
+		return { ...transport, fetch: anonymous }
+	}
 
 	const provider = createMcpOAuthProvider({ endpoint: transport.url })
 	const rawFetch = fetch
@@ -1011,12 +1054,30 @@ export interface McpStartOptions {
 	 */
 	readonly disableSkills?: boolean
 	/**
+	 * The person's own switch for one server's skills, which outranks the server's `skills` entry;
+	 * `undefined` when they never set it.
+	 */
+	readonly skillsChoice?: (server: string, at: string) => boolean | undefined
+	/**
 	 * The folders the session works in (absolute paths), offered to a server
 	 * that asks with `roots/list`. Given, every server is built to declare the
 	 * `roots` capability; `McpConnection.rootsChanged()` tells them when the
 	 * list changes. Left out, none is declared.
 	 */
 	readonly roots?: () => readonly string[]
+	/** Answers a server's request that the person open a page; left out, none is offered. */
+	readonly elicitUrl?: NonNullable<MCPClientConfig['onUrlElicitation']>
+	/** What is done with files that go to or come from each server. */
+	readonly files?: (server: string) => McpFileHooks
+	/** Asks the person to sign in when a call is refused for lack of it. */
+	readonly signIn?: McpCallSignIn
+	/** Read at every listing: a tool the person blocked is not offered to the model or a hook. */
+	readonly blocked?: (server: string, tool: string) => boolean
+	/**
+	 * True while what the person blocked cannot be read. A hook then calls no connector tool: its
+	 * call is not one anybody is asked about.
+	 */
+	readonly choicesUnknown?: () => boolean
 }
 
 /** Folder paths as the `file://` roots a server is offered. */
@@ -1102,6 +1163,11 @@ type LiveServer = {
 		): Promise<string | null>
 	}
 	readonly admittedTools: ReadonlySet<string>
+	readonly listed: ReadonlyMap<string, MCPToolDefinition>
+	/** What the person's tool choices bind a yes to. */
+	readonly at: string
+	/** {@link toolsets} without the blocked tools. */
+	readonly offeredToModel: readonly Toolset[]
 	readonly nameWarnings: readonly string[]
 	readonly discovery: {
 		readonly added: Set<string>
@@ -1334,7 +1400,9 @@ export function startMcpServers(
 		// when this server is named for it. A server that asks for approval
 		// before use contributes none, as with its prompts and resources: nothing
 		// here could ask the question before the text reaches the model.
-		const wantsSkills = spec.skills === true && options.disableSkills !== true
+		const wantsSkills =
+			(options.skillsChoice?.(name, serverIdentity(spec, options.cwd)) ?? spec.skills === true) &&
+			options.disableSkills !== true
 		if (wantsSkills && spec.requireApproval === true) {
 			cliLogger().warn(
 				'MCP skills are not offered from a server that requires approval before use',
@@ -1342,10 +1410,21 @@ export function startMcpServers(
 			)
 		}
 		const offersSkills = wantsSkills && spec.requireApproval !== true
+		// Only a server reached at an address, without a credential of the person's own, can be
+		// signed in to.
+		const signIn =
+			options.signIn &&
+			transport.type === 'streamable-http' &&
+			!Object.keys(transport.headers ?? {}).some((key) => key.toLowerCase() === 'authorization') &&
+			canSignIn(transport.url)
+				? options.signIn
+				: undefined
 		let connectedTransport: MCPTransportUnion
 		try {
 			connectedTransport =
-				transport.type === 'streamable-http' ? withSavedMcpOAuth(transport) : transport
+				transport.type === 'streamable-http'
+					? withSavedMcpOAuth(transport, signIn !== undefined)
+					: transport
 		} catch (error) {
 			startupFailure(reasonOf(error))
 			return
@@ -1367,6 +1446,7 @@ export function startMcpServers(
 					: {}),
 				...progressDeadline,
 				...(options.elicit ? { onElicitation: options.elicit } : {}),
+				...(options.elicitUrl ? { onUrlElicitation: options.elicitUrl } : {}),
 				...(offersSkills ? { skills: true } : {}),
 				...(tasksFor(spec, process.env) !== undefined
 					? { tasks: tasksFor(spec, process.env) }
@@ -1378,6 +1458,7 @@ export function startMcpServers(
 			return
 		}
 		const admittedTools = new Set<string>()
+		const listed = new Map<string, MCPToolDefinition>()
 		const nameWarnings: string[] = []
 		const discovery: LiveServer['discovery'] = {
 			added: new Set<string>(),
@@ -1429,6 +1510,7 @@ export function startMcpServers(
 				const discovered = await withDeadline(
 					mcpToolset(client, {
 						...toolsetOptions,
+						...(options.files ? { files: options.files(name) } : {}),
 						onDrift: ({ drift }) => {
 							for (const item of drift.added) discovery.added.add(item)
 							for (const item of drift.removed) discovery.removed.add(item)
@@ -1437,7 +1519,11 @@ export function startMcpServers(
 						onRefused: ({ kind, refused }) => discovery.refused.set(kind, refused),
 						onToolsAdmitted: (tools) => {
 							admittedTools.clear()
-							for (const tool of tools) admittedTools.add(tool.name)
+							listed.clear()
+							for (const tool of tools) {
+								admittedTools.add(tool.name)
+								listed.set(tool.name, tool)
+							}
 						},
 					}),
 					remaining,
@@ -1476,7 +1562,19 @@ export function startMcpServers(
 					await closeClient().catch(() => {})
 					return
 				}
-				const bounded = providerNamedToolsets(discovered, name, reservedToolNames, (warning) => {
+				const callable =
+					signIn && transport.type === 'streamable-http'
+						? signingInOnRefusal(
+								discovered,
+								{
+									server: name,
+									url: transport.url,
+									...(transport.headers ? { headers: transport.headers } : {}),
+								},
+								signIn,
+							)
+						: discovered
+				const bounded = providerNamedToolsets(callable, name, reservedToolNames, (warning) => {
 					nameWarnings.push(warning)
 					cliLogger().warn(warning)
 				}).map(boundedMcpToolset)
@@ -1499,7 +1597,19 @@ export function startMcpServers(
 						for (const listener of [...changeListeners]) listener()
 					})
 				}
-				mounted = ready
+				// A blocked tool is left out at every listing, so a choice made now holds from the next
+				// message.
+				const blocked = options.blocked
+				mounted = blocked
+					? ready.map((entry) => ({
+							...entry,
+							tools: () =>
+								entry.tools().filter((tool) => {
+									const own = connectorToolOf(tool)
+									return !own || !blocked(own.server, own.name)
+								}),
+						}))
+					: ready
 				let skills: McpSkillSource | undefined
 				if (offersSkills) {
 					skills = new McpSkillSource(client, {
@@ -1536,6 +1646,9 @@ export function startMcpServers(
 					...(skills ? { skills } : {}),
 					discovery,
 					admittedTools,
+					listed,
+					at: serverIdentity(spec, options.cwd),
+					offeredToModel: mounted,
 					nameWarnings,
 					...(spec.requireApproval
 						? {}
@@ -1545,6 +1658,16 @@ export function startMcpServers(
 							}),
 				}
 				for (const listener of [...changeListeners]) listener()
+				// Listed above, before the server was entered: whoever reads the menu is told it is there now.
+				if (skills) {
+					for (const listener of [...skillListeners]) {
+						try {
+							listener()
+						} catch {
+							// As above.
+						}
+					}
+				}
 			} catch (err) {
 				if (!removed.has(index)) {
 					serverLog?.append('error', `MCP server failed: ${reasonOf(err)}`)
@@ -1632,6 +1755,9 @@ export function startMcpServers(
 					...(state.serverInstructions !== undefined
 						? { instructions: state.serverInstructions }
 						: {}),
+					...(!server.requireApproval && offersMcpSkills(client)
+						? { skills: server.skills ? ('on' as const) : ('off' as const) }
+						: {}),
 				})
 				continue
 			}
@@ -1650,7 +1776,9 @@ export function startMcpServers(
 	// Once every server has answered, the roster is the servers' own toolsets, as
 	// it was when sessions waited for them; until then, the slots they will fill.
 	const roster = (): readonly Toolset[] =>
-		pending.size === 0 ? live.flatMap((server) => (server ? [...server.toolsets] : [])) : slots
+		pending.size === 0
+			? live.flatMap((server) => (server ? [...server.offeredToModel] : []))
+			: slots
 
 	const skillsView: McpSkillsView = {
 		list: () =>
@@ -1724,7 +1852,11 @@ export function startMcpServers(
 			removed.add(own.index)
 			const server = live[own.index]
 			live[own.index] = undefined
-			const mine = [...(own.slots ?? []), ...(server?.toolsets ?? [])]
+			const mine = [
+				...(own.slots ?? []),
+				...(server?.toolsets ?? []),
+				...(server?.offeredToModel ?? []),
+			]
 			// Its tool names are free again, so it gets the same ones if it is added back.
 			for (const entry of server?.toolsets ?? [])
 				for (const tool of entry.tools()) reservedToolNames.delete(tool.name)
@@ -1740,7 +1872,8 @@ export function startMcpServers(
 			}
 			// Its toolsets are closed first: that stops the watch that reconnects a dropped server,
 			// which would otherwise take the disconnect below for a drop and start this one again.
-			for (const entry of mine) void Promise.resolve(entry.close?.()).catch(() => {})
+			for (const entry of [...(own.slots ?? []), ...(server?.toolsets ?? [])])
+				void Promise.resolve(entry.close?.()).catch(() => {})
 			const { client } = own
 			if (client) {
 				const at = clients.indexOf(client)
@@ -1760,13 +1893,23 @@ export function startMcpServers(
 			return roster()
 		},
 		current,
+		listedTools: (name) => {
+			const server = live.find((entry) => entry?.name === name)
+			if (!server || server.client.getState().status !== 'connected') return undefined
+			return {
+				at: server.at,
+				tools: server.listed,
+				offersSkills: offersMcpSkills(server.client),
+			}
+		},
 		callTool: async (server, tool, args, signal) => {
 			const record = live.find((entry) => entry?.name === server)
 			// A server still being reached, one that failed, and one that asks for
 			// approval before use are all not there to call.
 			if (!record || record.requireApproval) return undefined
 			if (record.client.getState().status !== 'connected') return undefined
-			if (!record.admittedTools.has(tool)) return undefined
+			if (!record.admittedTools.has(tool) || options.blocked?.(server, tool)) return undefined
+			if (options.choicesUnknown?.()) return undefined
 			try {
 				const result = await record.client.callTool(tool, args, signal ? { signal } : undefined)
 				const read = mcpToolResultToToolResult(result)

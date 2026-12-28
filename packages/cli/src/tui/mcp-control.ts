@@ -1,5 +1,5 @@
 /**
- * `/mcp reconnect | login | enable | disable`: fixing a tool server without leaving the
+ * `/mcp reconnect | login | enable | disable | skills`: fixing a tool server without leaving the
  * conversation. The switch is the one the app and `namzu mcp` write; the connection is the one this
  * conversation holds. Nothing here approves a server: one waiting for approval stays waiting.
  */
@@ -14,6 +14,7 @@ import type { McpServerRow } from '../integrations/mcp/server-listing.js'
 import type { McpServerSpec } from '../integrations/mcp/servers.js'
 import { mcpNeedsSignIn } from '../integrations/mcp/sign-in-need.js'
 import { pluginSwitchOf, readMcpSwitches, setMcpServerSwitch } from '../integrations/mcp/switch.js'
+import { serverIdentity, setSkillsChoice } from '../integrations/mcp/tool-choices.js'
 import { shellWord } from '../integrations/shell-word.js'
 import { resolveNamzuHome } from '../integrations/state/home.js'
 import type { AgentSession } from './agent.js'
@@ -448,6 +449,37 @@ async function signInTo(host: McpControlHost, name: string): Promise<void> {
 	else await reconnectServers(host, name)
 }
 
+/** Turns one server's skills on or off, and takes the server up again as the choice says. */
+async function switchSkills(host: McpControlHost, target: string): Promise<void> {
+	const [, name, word] = /^(.+?)\s+(on|off)$/.exec(target) ?? []
+	if (!name || !word) {
+		host.say(mcpControlUsage('skills'))
+		return
+	}
+	const spec = host.session.toolServerDefinitions?.()[name]
+	const server = toolServerStatus(host.session).connected.find((entry) => entry.name === name)
+	if (!spec || !server) {
+		host.say(`${name} is not connected in this conversation. /mcp lists the servers.`)
+		return
+	}
+	if (!server.skills) {
+		host.say(`${name} offers no skills.`)
+		return
+	}
+	try {
+		setSkillsChoice(resolveNamzuHome(), name, serverIdentity(spec, host.cwd), word === 'on')
+	} catch (error) {
+		host.say(error instanceof Error ? error.message : String(error))
+		return
+	}
+	host.say(
+		word === 'on'
+			? `Skills from ${name} are on. They are instructions the server wrote.`
+			: `Skills from ${name} are off.`,
+	)
+	await host.session.retryMcpServer?.(name, spec, true)
+}
+
 /** Runs one of the verbs. Says every outcome through the host and throws nothing expected. */
 export async function runMcpControl(
 	host: McpControlHost,
@@ -460,5 +492,6 @@ export async function runMcpControl(
 		return
 	}
 	if (verb === 'reconnect') return reconnectServers(host, target)
+	if (verb === 'skills') return switchSkills(host, target)
 	return switchServers(host, target, verb === 'enable')
 }

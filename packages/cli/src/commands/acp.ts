@@ -76,7 +76,9 @@ import { usesChatGPTService } from '../integrations/decision/subscription.js'
 import { limitsSources } from '../integrations/limits/sources.js'
 import { probeAccounts } from '../integrations/limits/usage-probe.js'
 import type { McpServerSpec } from '../integrations/mcp/servers.js'
+import { missingSkillServers, offerSkillServers } from '../integrations/mcp/skill-servers.js'
 import { closeToolServersTurnedOff, readMcpSwitches } from '../integrations/mcp/switch.js'
+import { readToolChoices } from '../integrations/mcp/tool-choices.js'
 import { runsInsideSession } from '../integrations/peers/process-ancestry.js'
 import {
 	CodexSignInExpiredError,
@@ -87,6 +89,7 @@ import {
 	CredentialRefreshRejectedError,
 	CredentialWithdrawnError,
 } from '../integrations/providers/oauth.js'
+import { buildReportFindingsTool } from '../integrations/review/findings-tool.js'
 import {
 	THREAD_ONLY_PREFIX,
 	type ThreadRowFields,
@@ -109,6 +112,11 @@ import { coordinatorOn } from '../integrations/threads/overview.js'
 import type { ThreadQuestioner } from '../integrations/threads/question.js'
 import { CUT_OFF_RESULT } from '../integrations/threads/scheduler.js'
 import { fileThreadStore, threadsFileFor } from '../integrations/threads/store.js'
+import {
+	MCP_SKILL_COMMAND_PATH_PREFIX,
+	withMcpSkillCommands,
+} from '../user-commands/mcp-skill-commands.js'
+import { type UserCommand, findUserCommand } from '../user-commands/store.js'
 import { runWithAutoResume } from './acp-auto-resume.js'
 import { historyBeforeReplaced } from './acp-replace.js'
 import { readRetrySettings, retrySettingsFile, writeRetrySettings } from './acp-retry-settings.js'
@@ -204,6 +212,7 @@ import { PROVIDER_REGISTRY } from '../integrations/providers/registry.js'
 import { isOfferableModel } from '../integrations/providers/zen-catalogue.js'
 import { generateTitle } from '../integrations/sessions/ai-title.js'
 import { discoverContextLists, gatherContext } from '../integrations/sessions/context-gather.js'
+import { cutJobNotices } from '../integrations/sessions/job-ends.js'
 import { generatePromptSuggestion } from '../integrations/sessions/prompt-suggestion.js'
 import type { RecapTurn } from '../integrations/sessions/recap.js'
 import { sideActivityText } from '../integrations/sessions/side-conversation.js'
@@ -231,6 +240,7 @@ import { localUserActor } from '../integrations/state/local-user.js'
 import { cliProjectRoot } from '../integrations/state/project.js'
 import { isTrustedAtStateRoot } from '../integrations/trust/store.js'
 import {
+	JOBS_CUT_NOTIFICATION,
 	WORKFLOW_CAPABILITY,
 	WORKFLOW_ENDED_NOTIFICATION,
 	WORKFLOW_WAKE_PREFIX,
@@ -337,8 +347,10 @@ import {
 import {
 	type CompactOutcome,
 	type DesktopCommandRow,
+	type TypedCommandRun,
 	commandRows,
 	conversationCommands,
+	initCommand,
 	runTypedCommand,
 } from './desktop-commands.js'
 import {
@@ -377,6 +389,13 @@ import {
 	GOAL_WAKE_PREFIX,
 } from './desktop-goals.js'
 import { createDesktopHostExtensions } from './desktop-host.js'
+import {
+	type DesktopMentionList,
+	type MentionPlace,
+	desktopMentionList,
+	desktopMentionNotes,
+	mightName,
+} from './desktop-mentions.js'
 import { desktopModelCatalogue } from './desktop-model-catalogue.js'
 import { isOlderDesktop } from './desktop-older-app.js'
 import { announceOutcome } from './desktop-outcome-feed.js'
@@ -647,6 +666,7 @@ type AcpLiveSession = Pick<
 	| 'retryPluginMcpServer'
 	| 'autoRouteOf'
 	| 'retryMcpServer'
+	| 'mcpSkillMenu'
 	| 'toolServerDefinitions'
 	| 'applyToolServerSwitches'
 	| 'pluginRemoteStatus'
@@ -662,6 +682,7 @@ type AcpLiveSession = Pick<
 	| 'jobs'
 	| 'readJob'
 	| 'stopJob'
+	| 'stopServers'
 	| 'foreground'
 	| 'stopSubagent'
 	| 'threadFields'
@@ -1317,6 +1338,12 @@ export interface CliAcpRuntime {
 	modelSettings(provider: string, model: string, sessionId?: string): Promise<ComposerModelSettings>
 	/** The person's own commands and skills in `cwd`, as `/` lists them. */
 	listCommands?(cwd: string, sessionId?: string): Promise<DesktopCommandRow[]>
+	/** What `@` offers besides files, in `cwd` or in one of its conversations. */
+	listNamed?(
+		cwd: string,
+		sessionId: string | undefined,
+		sessions: NonNullable<MentionPlace['sessions']>,
+	): Promise<DesktopMentionList>
 	/** `/compact` for one conversation; `history` is what the next message goes after. */
 	compactConversation?(
 		request: Parameters<AcpAgentGateway['prompt']>[0],
@@ -1504,6 +1531,8 @@ export interface CliAcpRuntime {
 	jobs(sessionId: string): readonly BackgroundJob[]
 	readJob(sessionId: string, jobId: string): unknown
 	stopJob(sessionId: string, jobId: string): Promise<unknown>
+	/** Ends the development servers a conversation started, while nothing else of it runs. */
+	stopServers?(sessionId: string): Promise<void>
 	/** Moves the commands a conversation is waiting on to the background; how many moved. */
 	backgroundForeground?(sessionId: string): number
 	/**
@@ -1543,6 +1572,8 @@ class LivePromptInbox {
 		{
 			prompt: string
 			pasted?: readonly { start: number; end: number }[]
+			/** What the model reads after it, for what it names with `@`. */
+			note?: string
 			status: 'pending' | 'delivered'
 		}
 	>()
@@ -1578,12 +1609,15 @@ class LivePromptInbox {
 			pasted: true,
 		}
 	}
-	accept(input: {
-		scopeId: string
-		inputId: string
-		prompt: string
-		pasted?: readonly { start: number; end: number }[]
-	}) {
+	accept(
+		input: {
+			scopeId: string
+			inputId: string
+			prompt: string
+			pasted?: readonly { start: number; end: number }[]
+		},
+		note?: string,
+	) {
 		if (!this.available || input.scopeId !== this.scopeId)
 			throw engineFailure('message-not-sent', 'Your message wasn’t sent. Send it again.')
 		if (
@@ -1607,6 +1641,7 @@ class LivePromptInbox {
 			this.entries.set(input.inputId, {
 				prompt: input.prompt,
 				...(input.pasted?.length ? { pasted: input.pasted } : {}),
+				...(note ? { note } : {}),
 				status: 'pending',
 			})
 			this.chars += input.prompt.length
@@ -1635,7 +1670,8 @@ class LivePromptInbox {
 		for (const [id, entry] of this.entries) {
 			if (entry.status !== 'pending') continue
 			taken?.push(id)
-			const message = createUserMessage(entry.prompt)
+			const sent = createUserMessage(entry.prompt)
+			const message = entry.note ? { ...sent, commandText: entry.note } : sent
 			// Framed as a sent message's pasted text is, each range with its own nonce.
 			messages.push(
 				entry.pasted
@@ -3067,6 +3103,8 @@ export function createCliAcpRuntime(
 					askApp
 						? {
 								extraTools: [
+									// A review hands over its findings with this; the app draws them at their lines.
+									...(questionRelay && !palEnvironment ? [buildReportFindingsTool()] : []),
 									// The end of the person's own shell tab, read only, where the app can show it.
 									...(readShellTab
 										? [buildReadTerminalTool({ sessionId, ask: readShellTab })]
@@ -3278,6 +3316,9 @@ export function createCliAcpRuntime(
 								onlyTools: COMPUTER_SESSION_TOOLS,
 							}
 						: {}),
+					// The desktop app's own conversations on this machine; a Pal and a conversation that
+					// works a computer run their commands elsewhere. Mounted only with the Browser pane.
+					...(host === HOSTS.acpDesktop && !computer ? { devServers: true } : {}),
 					...(host === HOSTS.acpDesktop && runtimeOptions.announce
 						? {
 								onComputerStartup: (sessionId, starting) =>
@@ -3579,12 +3620,46 @@ export function createCliAcpRuntime(
 		return waitForOperation(construction, signal)
 	}
 
+	/** Connectors a skill asked for that the person passed over, by conversation. */
+	const passedSkillServers = new Map<string, Set<string>>()
+	const offerSkillConnectors = async (
+		sessionId: string,
+		record: AcpRuntimeRecord,
+		line: string,
+		commands: readonly UserCommand[],
+		signal: AbortSignal,
+	): Promise<void> => {
+		const ask = questionRelay?.forTurn(sessionId, signal)
+		const named = findUserCommand(commands, /^\/(\S*)/.exec(line)?.[1] ?? '')
+		if (!ask || named?.source !== 'skill' || named.path.startsWith(MCP_SKILL_COMMAND_PATH_PREFIX))
+			return
+		// A Pal keeps the connectors it was given.
+		if (record.palId) return
+		const passed = passedSkillServers.get(sessionId) ?? new Set<string>()
+		passedSkillServers.set(sessionId, passed)
+		const missing = missingSkillServers({
+			skillPath: named.path,
+			cwd: record.folder,
+			held: record.session.toolServerDefinitions?.() ?? {},
+			passed,
+		})
+		if (missing.length === 0) return
+		await offerSkillServers({
+			missing,
+			cwd: record.folder,
+			passed,
+			ask,
+			session: record.session,
+			signal,
+		})
+	}
+
 	/**
 	 * What a conversation is built from: its settings, and the switches of plugins' tool servers,
 	 * which no setting carries (a switched-off server of the files is already left out of them).
 	 */
 	const builtFrom = (config: CommandContext['config']): string =>
-		`${conversationStamp(config)}\n${readMcpSwitches(resolveNamzuHome()).pluginStamp}`
+		`${conversationStamp(config)}\n${readMcpSwitches(resolveNamzuHome()).pluginStamp}\n${readToolChoices(resolveNamzuHome()).skillsStamp}`
 
 	/**
 	 * Whether a conversation holds a tool server that is no longer set up, or is now switched off.
@@ -3813,6 +3888,41 @@ export function createCliAcpRuntime(
 		return {
 			pluginCommandDirs: once(session.pluginCommandDirs, later?.pluginCommandDirs).filter(on),
 			pluginSkillDirs: once(session.pluginSkillDirs, later?.pluginSkillDirs).filter(on),
+		}
+	}
+
+	/** The settings as the files hold them now: the one about past conversations counts at once. */
+	function configNow(folder: string) {
+		return (deps.refreshProjectContext ?? deps.resolveProjectContext)(bootstrapCtx, folder).config
+	}
+
+	/**
+	 * The skills of the connectors a conversation has started, but for one switched off since: the
+	 * conversation takes the switch up at its next message.
+	 */
+	function connectorSkillsOf(record: AcpRuntimeRecord) {
+		return (record.session.mcpSkillMenu?.list() ?? []).filter(
+			(item) => !readToolChoices(resolveNamzuHome()).skillsOff(item.name.split(':', 1)[0] ?? ''),
+		)
+	}
+
+	/** Where what a conversation's messages name with `@` is read from. */
+	async function mentionPlace(record: AcpRuntimeRecord, sessionId: string): Promise<MentionPlace> {
+		const config = configNow(record.folder)
+		const files = await readPluginFileSources({ config: config.plugins, cwd: record.folder })
+		const off = new Set<string>()
+		for (const plugin of record.session.plugins?.list() ?? [])
+			if (plugin.status !== 'enabled') off.add(plugin.name)
+		return {
+			folder: record.folder,
+			skills: record.skillsConfig ?? config.skills,
+			memory: config.memory,
+			plugins: record.session.plugins,
+			pluginSkillDirs: pluginSourcesOn(record.session, record.pluginFolders).pluginSkillDirs,
+			pluginAgentDirs: files.agents.filter((source) => !off.has(source.plugin)),
+			serverSkills: { list: () => connectorSkillsOf(record) },
+			...(record.conversations ? { sessions: record.conversations } : {}),
+			sessionId: asSessionId(sessionId),
 		}
 	}
 
@@ -4303,7 +4413,18 @@ export function createCliAcpRuntime(
 			try {
 				assertReadTrust(trust.cwd, reading.state)
 				await deps.palBinding?.(trust.cwd, target.sessionId, reading.state)
-				return await loadResumableConversation(reading.state, target.sessionId)
+				const history = await loadResumableConversation(reading.state, target.sessionId)
+				// Commands cut off when it was last closed are named as it opens. The model is told
+				// with the first message, when the session is made ready and looks again.
+				if (runtimeOptions.clientOffers?.(WORKFLOW_CAPABILITY) && !records.has(sessionId)) {
+					const paths = reading.state.paths
+					const commands = cutJobNotices(paths, target.sessionId, () => false).flatMap(
+						(notice) => notice.commands ?? [],
+					)
+					if (commands.length > 0)
+						runtimeOptions.announce?.(JOBS_CUT_NOTIFICATION, { sessionId, commands })
+				}
+				return history
 			} finally {
 				reading.close()
 			}
@@ -4675,20 +4796,51 @@ export function createCliAcpRuntime(
 					!record.ownedPal &&
 					!standalone
 				) {
-					const run = await runTypedCommand({
-						line: command,
-						commands: await conversationCommands({
-							cwd: record.folder,
-							skills: record.skillsConfig,
-							...pluginSourcesOn(record.session, record.pluginFolders),
-						}),
-						session: record.session,
-						mode: () => turn.mode,
-						signal,
-					})
+					let run: TypedCommandRun
+					if (command.trim() === '/init') run = await initCommand(record.folder)
+					else {
+						const commands = withMcpSkillCommands(
+							await conversationCommands({
+								cwd: record.folder,
+								skills: record.skillsConfig,
+								...pluginSourcesOn(record.session, record.pluginFolders),
+							}),
+							record.session.mcpSkillMenu?.list() ?? [],
+						)
+						// A skill may list connectors nothing has: asked before it runs.
+						await offerSkillConnectors(sessionId, record, command, commands, signal)
+						run = await runTypedCommand({
+							line: command,
+							commands,
+							session: record.session,
+							mode: () => turn.mode,
+							signal,
+						})
+					}
 					commandHooks = run.hooks
 					signal.throwIfAborted()
 					messages[messages.length - 1] = { ...userMessage, commandText: run.commandText }
+				}
+				// What the message names with `@` is told the model beside it; the message stays as typed.
+				if (
+					userMessage.role === 'user' &&
+					!livePoint &&
+					!repeatFailed &&
+					woken === undefined &&
+					overviewFirstText === undefined &&
+					!record.ownedPal &&
+					!standalone
+				) {
+					const note = await desktopMentionNotes(prompt, pasted, () =>
+						mentionPlace(record, sessionId),
+					)
+					signal.throwIfAborted()
+					const last = messages[messages.length - 1] as UserMessage
+					if (note)
+						messages[messages.length - 1] = {
+							...last,
+							commandText: last.commandText ? `${last.commandText}\n\n${note}` : note,
+						}
 				}
 				if (!record.ownedPal && !standalone)
 					liveInbox = openLiveInbox(sessionId, record, routedEvent, signal)
@@ -6179,7 +6331,13 @@ export function createCliAcpRuntime(
 			const inbox = liveInputs.get(sessionId)
 			if (!inbox) throw new Error('This conversation has no active live prompt.')
 			assertLiveOwner(sessionId, inbox, scope)
-			return inbox.accept(input)
+			if (typeof input.prompt !== 'string' || !mightName(input.prompt)) return inbox.accept(input)
+			const note = await desktopMentionNotes(input.prompt, input.pasted, () =>
+				mentionPlace(inbox.record, sessionId),
+			)
+			// The reply may have ended while the names were read.
+			assertLiveOwner(sessionId, inbox, scope)
+			return inbox.accept(input, note)
 		},
 		liveInputWithdraw: async (sessionId, input, scope) => {
 			const inbox = liveInputs.get(sessionId)
@@ -6475,18 +6633,51 @@ export function createCliAcpRuntime(
 				? undefined
 				: await readPluginFileSources({ config: config.plugins, cwd: folder })
 			return commandRows(
-				await conversationCommands({
-					cwd: folder,
-					skills: record?.skillsConfig ?? config.skills,
-					...pluginSourcesOn(
-						record?.session ?? {
-							pluginCommandDirs: files?.commands ?? [],
-							pluginSkillDirs: files?.skills ?? [],
-						},
-						record?.pluginFolders,
-					),
-				}),
+				withMcpSkillCommands(
+					await conversationCommands({
+						cwd: folder,
+						skills: record?.skillsConfig ?? config.skills,
+						...pluginSourcesOn(
+							record?.session ?? {
+								pluginCommandDirs: files?.commands ?? [],
+								pluginSkillDirs: files?.skills ?? [],
+							},
+							record?.pluginFolders,
+						),
+					}),
+					record ? connectorSkillsOf(record) : [],
+				),
 			)
+		},
+		listNamed: async (requestedCwd, sessionId, sessions) => {
+			if (closed) throw new Error('The connection is closed.')
+			const trust = deps.decideTrust({ cwd: requestedCwd, trustFlag: false })
+			if (!trust.allowed) throw new Error(trust.message ?? 'Trust this folder first.')
+			// A private computer task reaches no conversation, so it is offered none.
+			if (
+				sessionId &&
+				(computerSessions.has(sessionId) || (await deps.palBinding?.(trust.cwd, sessionId)))
+			)
+				return { agents: [], skills: [], plugins: [], conversations: [] }
+			const record = sessionId ? records.get(sessionId) : undefined
+			if (record && record.cwd !== trust.cwd)
+				throw new Error('This conversation belongs to another project.')
+			if (record && sessionId)
+				return await desktopMentionList({ ...(await mentionPlace(record, sessionId)), sessions })
+			const folder =
+				(sessionId ? (await copyOf(trust.cwd, sessionId))?.folder : undefined) ?? trust.cwd
+			const config = configNow(folder)
+			const files = await readPluginFileSources({ config: config.plugins, cwd: folder })
+			return await desktopMentionList({
+				folder,
+				skills: config.skills,
+				memory: config.memory,
+				pluginSkillDirs: files.skills,
+				pluginAgentDirs: files.agents,
+				pluginNames: files.plugins,
+				sessions,
+				...(sessionId ? { sessionId: asSessionId(sessionId) } : {}),
+			})
 		},
 		compactConversation: async ({ sessionId, cwd, signal, history }, instructions) => {
 			const record = await ensureSession(sessionId, cwd, signal)
@@ -7191,6 +7382,7 @@ export function createCliAcpRuntime(
 			if (!session?.stopJob) throw new Error('This conversation has no background shell.')
 			return await session.stopJob(jobId)
 		},
+		stopServers: async (sessionId) => records.get(sessionId)?.session.stopServers?.(),
 		backgroundForeground: (sessionId) =>
 			records.get(sessionId)?.session.foreground?.background('message') ?? 0,
 		close: async () => {

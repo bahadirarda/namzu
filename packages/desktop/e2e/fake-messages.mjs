@@ -8,7 +8,7 @@
 import { createServer } from "node:http";
 import { failureHeaders } from "./fake-failure.mjs";
 
-/** @typedef {{ text?: string, citations?: object[], thinking?: string, tool?: string, args?: object } | { status: number, body?: string, headers?: object, contentType?: string }} Step */
+/** @typedef {{ text?: string, citations?: object[], thinking?: string, tool?: string, args?: object, unfinished?: boolean } | { status: number, body?: string, headers?: object, contentType?: string }} Step */
 
 export async function startFakeMessages(rules = [], options = {}) {
 	const requests = [];
@@ -204,6 +204,9 @@ function respond(res, request, step) {
 		}
 		ev("content_block_stop", { index });
 	});
+	// A step with `unfinished` sends its blocks and never the end: the reply stays running until the
+	// caller gives up.
+	if (step.unfinished) return;
 	ev("message_delta", { delta: { stop_reason: stop, stop_sequence: null }, usage: { output_tokens: 5 } });
 	ev("message_stop", {});
 	res.end();

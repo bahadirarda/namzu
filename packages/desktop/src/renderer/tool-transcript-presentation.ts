@@ -1312,6 +1312,11 @@ const PLAIN_TOOLS: Readonly<Record<string, PlainTool>> = {
 		'Reading earlier messages',
 		'Read earlier messages',
 	],
+	read_past_conversation: [
+		'reading an earlier conversation',
+		'Reading an earlier conversation',
+		'Read an earlier conversation',
+	],
 	browser: ['using the browser', 'Using the browser', 'Used the browser'],
 	computer_use: ['using the screen', 'Using the screen', 'Used the screen'],
 	browser_act: ['using the browser', 'Using the browser', 'Used the browser'],
@@ -1614,6 +1619,9 @@ export function toolTranscriptPresentation(
 						? caption(view)
 						: undefined) || 'Loaded tools'
 				: 'Tool lookup'
+	// The row's words are the call's, which would stay "Reading" once the read is over.
+	if (title === 'read_past_conversation')
+		label = state === 'failed' ? 'Could not read that conversation' : plainToolLabel(title, state)
 	let detailView: ToolCallView | undefined = view
 	let kind: ActionKind = 'other'
 	let lead: string | undefined

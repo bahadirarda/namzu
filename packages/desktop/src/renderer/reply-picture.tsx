@@ -1,9 +1,16 @@
-import { useContext, useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { AttachmentView } from '../shared/protocol.js'
 import { ImageLightbox } from './image-lightbox.js'
 import { OutputCardsContext } from './output-card.js'
 import { classifyReplyImage, dataUrlMediaType } from './reply-image.js'
 import './reply-picture.css'
+
+/**
+ * Pictures just taken off the page, held for one task: a reply's blocks are drawn again when its
+ * text reads differently as a whole, and the one drawn in its place takes the picture over. Any other
+ * picture is read anew, as its file may have changed.
+ */
+const handedOver = new Map<string, string>()
 
 /** The picture of a reply, read through the host when it is a file; undefined while it loads or when it cannot be shown. */
 function useReplyPicture(src: string | undefined): { url?: string; failed: boolean } {
@@ -13,12 +20,32 @@ function useReplyPicture(src: string | undefined): { url?: string; failed: boole
 	const sessionId = ctx?.sessionId
 	const path = source.kind === 'file' ? source.path : undefined
 	const [loaded, setLoaded] = useState<{ path: string; url?: string; failed: boolean }>()
+	const drawn = useRef<string>(undefined)
+	drawn.current = loaded && loaded.path === path ? loaded.url : undefined
+	// Before the paint, and after the block this one replaces has let its picture go.
+	useLayoutEffect(() => {
+		if (path === undefined || !sessionId) return
+		const key = `${sessionId}\n${path}`
+		const url = handedOver.get(key)
+		if (url) setLoaded({ path, url, failed: false })
+		return () => {
+			if (!drawn.current) return
+			handedOver.set(key, drawn.current)
+			setTimeout(() => handedOver.delete(key), 0)
+		}
+	}, [path, sessionId])
 	useEffect(() => {
 		if (path === undefined || !read || !sessionId) return
 		let current = true
 		read(sessionId, path).then(
-			(content) => current && setLoaded({ path, url: content.image, failed: !content.image }),
-			() => current && setLoaded({ path, failed: true }),
+			(content) => {
+				if (!current) return
+				setLoaded({ path, url: content.image, failed: !content.image })
+			},
+			() => {
+				if (!current) return
+				setLoaded({ path, failed: true })
+			},
 		)
 		return () => {
 			current = false

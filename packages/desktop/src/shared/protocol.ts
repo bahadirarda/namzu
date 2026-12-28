@@ -15,6 +15,7 @@ import type {
 	BranchSwitchRequestView,
 	ProjectBranchesView,
 } from './branch-protocol.js'
+import type { BrowserHistoryAnswer, BrowserHistoryRequest } from './browser-history.js'
 import type { BrowserPaneRequest, BrowserPaneState } from './browser-pane.js'
 import type { BundledProgramsStatus } from './bundled-programs-protocol.js'
 import type {
@@ -55,6 +56,11 @@ import type {
 	ConfigSettingResult,
 	ConfigSettingsView,
 } from './config-settings-protocol.js'
+import type {
+	ConnectorToolChoice,
+	ConnectorToolEffect,
+	ConnectorToolsView,
+} from './connector-tools-protocol.js'
 import type { ContextReport } from './context-protocol.js'
 import type { CardAllow, ConversationAllow } from './conversation-allows.js'
 import type {
@@ -140,7 +146,8 @@ import type {
 import type { PalComputerSetupState } from './pal-computer-setup.js'
 import type { MenuPane, PaneMenuState } from './pane-menu.js'
 import type { PictureDiffView } from './picture.js'
-import type { PrReviewView } from './pr-review-protocol.js'
+import type { PrActionRequest, PrActionResult, PrReviewView } from './pr-review-protocol.js'
+import type { PrWatchChange, PrWatchView } from './pr-watch-protocol.js'
 import type {
 	ArchiveProjectChatsOptions,
 	ArchiveProjectChatsResult,
@@ -187,6 +194,7 @@ import type {
 	ScheduleResultsAnswer,
 	ScheduleServiceAnswer,
 } from './schedule-protocol.js'
+import type { ServiceAsk } from './service-asks.js'
 import type {
 	DataFolderKind,
 	DesktopInfo,
@@ -404,6 +412,26 @@ export interface DesktopCommands {
 	commands: DesktopCommand[]
 	/** The engine summarises a conversation on request (`/compact`). */
 	compact: boolean
+	/** The engine expands a submitted `/init` into what writes the project's AGENTS.md. */
+	init?: boolean
+}
+/** A sub-agent, skill or plugin the `@` list can name. */
+export interface DesktopNamed {
+	name: string
+	description: string
+}
+/** What `@` offers besides files. */
+export interface DesktopMentions {
+	agents: DesktopNamed[]
+	skills: DesktopNamed[]
+	plugins: DesktopNamed[]
+	/** Earlier conversations, newest first; none while the setting about them is off. */
+	conversations: {
+		/** What is written after the `@`. */
+		label: string
+		title: string
+		updatedAt: string
+	}[]
 }
 export interface DesktopCompaction {
 	outcome: 'done' | 'nothing' | 'refused' | 'stopped'
@@ -674,6 +702,12 @@ export type OpenBesideTarget =
 	| { changes: true }
 	| { terminal: true }
 
+/** Whether changes are checked in the browser on their own, as the project's server file says. */
+export interface AutoVerifyView {
+	on: boolean
+	reason?: string
+}
+
 export interface ConversationView {
 	canDeleteArchived?: boolean
 	id: string
@@ -781,6 +815,8 @@ export interface McpServersView {
 	actionsSupported?: boolean
 	/** The engine can turn a server off and on again. */
 	switchSupported?: boolean
+	/** The engine lists a connector's tools and takes the person's choice for each. */
+	toolsSupported?: boolean
 	servers: McpServerView[]
 	/** Set when the project's settings could not be read. */
 	error?: string
@@ -1383,7 +1419,7 @@ export interface PermissionView {
 	 * card offers the choices and answers with `answerQuestion`, never with `respondPermission`.
 	 * Its one call is named for the question tool, so the status mark reads it as "Question waiting".
 	 */
-	question?: { questions: QuestionItem[]; title?: string }
+	question?: { questions: QuestionItem[]; title?: string; elicitation?: ServiceAsk }
 	/**
 	 * Set with `question` on the request that asks whether to save a skill the agent drafted: the
 	 * card shows the file and answers with `answerQuestion` (`user`, `project` or `cancel`).
@@ -2127,7 +2163,13 @@ export interface DesktopApi {
 	 * answers with the pages as they now are.
 	 */
 	browserPane?(sessionId: string, request: BrowserPaneRequest): Promise<BrowserPaneState>
+	/** A conversation's "Auto-verify changes"; undefined where it has no such choice. */
+	autoVerify?(sessionId: string): Promise<AutoVerifyView | undefined>
+	/** Writes the choice into the project's server file; `reason` says why it was not. */
+	setAutoVerify?(sessionId: string, on: boolean): Promise<AutoVerifyView | undefined>
 	onBrowserEvent?(listener: (state: BrowserPaneState) => void): () => void
+	/** The pages visited in the built-in browser: what matches, and removing them. */
+	browserHistory?(request: BrowserHistoryRequest): Promise<BrowserHistoryAnswer>
 	/** Holds the computer awake for one conversation while on; with no `on`, only reads. */
 	keepAwake?(sessionId: string, on?: boolean): Promise<boolean>
 	/** Opens such a file in the default browser (a web page only) or shows it in its folder. */
@@ -2882,6 +2924,15 @@ export interface DesktopApi {
 		action: 'test' | 'logout',
 	): Promise<McpServersView | null>
 	mcpServers?(projectId: string): Promise<McpServersView | null>
+	/** One connector's tools; asking starts the server to list them. */
+	connectorTools?(projectId: string, name: string): Promise<ConnectorToolsView>
+	setConnectorToolChoice?(
+		projectId: string,
+		name: string,
+		effect: ConnectorToolEffect,
+		tools: ConnectorToolChoice[],
+	): Promise<void>
+	setConnectorSkills?(projectId: string, name: string, on: boolean): Promise<void>
 	/**
 	 * What runs by itself in the project's folder (or, with no project, in the person's own settings);
 	 * null where the engine cannot say.
@@ -2979,6 +3030,12 @@ export interface DesktopApi {
 	projectPr?(projectId: string): Promise<ProjectBranchView | null>
 	/** The failing checks and review comments of the branch's pull request, read when asked. */
 	projectPrReview?(projectId: string): Promise<PrReviewView>
+	/** Does what the person just pressed on the pull request; a refusal is an answer with its reason. */
+	projectPrAction?(projectId: string, request: PrActionRequest): Promise<PrActionResult>
+	/** What is watched on this pull request for this conversation. */
+	prWatch?(sessionId: string, number: number): Promise<PrWatchView>
+	/** Turns watching on or off for this conversation, by the person's own switch. */
+	setPrWatch?(sessionId: string, change: PrWatchChange): Promise<PrWatchView>
 	/** What a review of the target sends; a refusal is an answer with its reason. */
 	projectReview?(projectId: string, target: ReviewTargetView): Promise<ReviewReplyView>
 	/** The local branches; null where the folder is not a repository. */
@@ -3101,6 +3158,8 @@ export interface DesktopApi {
 	attachFileCopy?(owner: string, path: string): Promise<AttachmentView[]>
 	/** The person's own commands and skills for a project's conversation; empty where they cannot run. */
 	listCommands?(projectId: string, sessionId?: string): Promise<DesktopCommands>
+	/** The agents, skills, plugins and earlier conversations `@` can name; empty where it cannot. */
+	listMentions?(projectId: string, sessionId?: string): Promise<DesktopMentions>
 	compactConversation?(sessionId: string, instructions?: string): Promise<DesktopCompaction>
 	rewindCode?(
 		sessionId: string,

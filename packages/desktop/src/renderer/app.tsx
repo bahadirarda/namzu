@@ -1,6 +1,15 @@
 import { Dialog } from '@base-ui/react/dialog'
 import { MessageSquare, Minus } from 'lucide-react'
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import {
+	Fragment,
+	type ReactNode,
+	useCallback,
+	useEffect,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+} from 'react'
 import { createPortal, flushSync } from 'react-dom'
 import {
 	type BackgroundWorkStatus,
@@ -154,7 +163,12 @@ import {
 	type TasksFocus,
 	useTaskChoices,
 } from './background-tasks-pane.js'
-import { type LinkClick, decideBrowserLink, matchingPersonTab } from './browser-link-routing.js'
+import {
+	type LinkClick,
+	decideBrowserLink,
+	linkOpensInBrowser,
+	matchingPersonTab,
+} from './browser-link-routing.js'
 import { cursorHeldInPane } from './browser-show.js'
 import { forgetCardDrafts } from './card-drafts.js'
 import { escapeAnswersCard, forwardedEscape } from './card-escape.js'
@@ -502,6 +516,7 @@ import type { PendingActions, PendingDraft } from './pending-tail.js'
 import { plainError, plainErrorText, refusalText } from './plain-error.js'
 import { NEW_PLUGIN_EVENT, NEW_PLUGIN_PROMPT, PLUGINS_CHANGED_EVENT } from './plugin-create.js'
 import type { AddedItem, PluginFilter } from './plugins-view-model.js'
+import { PrThreadsProvider, prPanelControl } from './pr-threads.js'
 import { overviewPanelFits } from './project-chat-layout.js'
 import {
 	EMPTY_CONVERSATION_TITLE,
@@ -558,6 +573,12 @@ import { RestoreSkeleton } from './restore-skeleton.js'
 import { RestoreTranscript } from './restore-transcript.js'
 import { pastedWithin, retryableReply } from './retry-reply.js'
 import { ReviewDialog } from './review-dialog.js'
+import {
+	type FindingsAsk,
+	ReviewFindingsNotes,
+	ReviewFindingsProvider,
+	useReviewFindings,
+} from './review-findings.js'
 import { messageKey, readReviews, writeReviews } from './review-records.js'
 import { currentRowButton, keepRowFocus, nextRowButton } from './row-focus.js'
 import { startRowRename } from './row-rename.js'
@@ -680,7 +701,14 @@ import { useConversationSearch } from './use-conversation-search.js'
 import { useDesktopInfo, useDesktopSettings, useUpdateInfo } from './use-desktop-settings.js'
 import { useDraftSettings } from './use-draft-settings.js'
 import { useEngineUpdates } from './use-engine-updates.js'
-import { opensHomeMenu, useArrivalFocus, useGreeting, useReadyChat } from './use-home.js'
+import {
+	focusArrivedBox,
+	focusOwedBox,
+	opensHomeMenu,
+	useArrivalFocus,
+	useGreeting,
+	useReadyChat,
+} from './use-home.js'
 import { useLocalListening } from './use-local-listening.js'
 import { useLocalSpeech } from './use-local-speech.js'
 import { useMcpServers } from './use-mcp-servers.js'
@@ -1902,7 +1930,13 @@ export function App({
 			showError(failure, 'save your view settings')
 		}
 	}, [showError])
-	const transcriptScroll = useTranscriptScroll(sessionId, transcript, follow, keepScrollPosition)
+	const transcriptScroll = useTranscriptScroll(
+		sessionId,
+		transcript,
+		follow,
+		keepScrollPosition,
+		threads[sessionId]?.running === true && threads[sessionId]?.stopReason === undefined,
+	)
 	const project = projects.find((item) => item.id === projectId)
 	// A folder that failed to open gets its own stage, which already carries the error text.
 	const stage = project ? projectStage(project) : undefined
@@ -2486,6 +2520,20 @@ export function App({
 		(tabId) => showTabRef.current(tabId),
 		(conversation, image) => addImageRef.current(conversation, image),
 	)
+	// "Auto-verify changes" is a choice of a conversation on this computer: the main process says
+	// which have it.
+	const autoVerifyOf =
+		conversation && !conversation.palId && api.autoVerify && api.setAutoVerify ? sessionId : ''
+	const autoVerify = useMemo(
+		() =>
+			autoVerifyOf
+				? {
+						read: async () => api.autoVerify?.(autoVerifyOf),
+						write: async (on: boolean) => api.setAutoVerify?.(autoVerifyOf, on),
+					}
+				: undefined,
+		[api, autoVerifyOf],
+	)
 	const browserActRef = useRef(browserPane?.act)
 	browserActRef.current = browserPane?.act
 	// The first time Namzu opens a tab of its own in a conversation, the Browser pane shows (as the Files
@@ -2525,6 +2573,7 @@ export function App({
 	autoOpenRef.current = desktopSettings.settings?.autoOpenFiles ?? true
 	// A link in a reply opens in the Browser pane while the setting is on and the pane can take it.
 	const openLinksInBrowser = desktopSettings.settings?.openLinksInBrowser ?? true
+	const openLocalLinksInBrowser = desktopSettings.settings?.openLocalLinksInBrowser ?? true
 	const routeLink = useCallback(
 		(url: string, click?: LinkClick): boolean => {
 			const act = browserActRef.current
@@ -2532,19 +2581,21 @@ export function App({
 			const tabs = browserStateRef.current?.tabs ?? []
 			const match = matchingPersonTab(tabs, url)
 			const atCap = tabs.filter((tab) => tab.owner === 'person').length >= MAX_BROWSER_TABS
-			const decision = decideBrowserLink(click, openLinksInBrowser, atCap, !!match)
+			const inside = linkOpensInBrowser(url, openLinksInBrowser, openLocalLinksInBrowser)
+			const decision = decideBrowserLink(click, inside, atCap, !!match)
 			if (decision === 'external') return false
 			if (decision === 'switchTab' && match) act({ kind: 'switch', tabId: match.id })
 			else act({ kind: 'new', address: url })
 			openPaneRef.current('browser')
 			return true
 		},
-		[openLinksInBrowser],
+		[openLinksInBrowser, openLocalLinksInBrowser],
 	)
-	const openFileInBrowser = useCallback((path: string) => {
+	/** `byNamzu`: nobody asked for this page, so it opens without web access. */
+	const openFileInBrowser = useCallback((path: string, byNamzu?: boolean) => {
 		const act = browserActRef.current
 		if (!act) return
-		act({ kind: 'open', path })
+		act(byNamzu === true ? { kind: 'open', path, byNamzu } : { kind: 'open', path })
 		showAskedRef.current('browser')
 	}, [])
 	const canOpenFileInBrowser = !!browserPane
@@ -2590,8 +2641,8 @@ export function App({
 		!conversationFiles &&
 		!isAbsoluteOutputPath(keyOfOutput(file.path))
 	// A page or a picture opens in the Browser pane; a document, code or a file elsewhere in Files.
-	const openOutput = (file: OutputFile) => {
-		if (browserShows(file)) openFileInBrowser(file.path)
+	const openOutput = (file: OutputFile, byNamzu?: boolean) => {
+		if (browserShows(file)) openFileInBrowser(file.path, byNamzu === true)
 		else openOutputBeside(file.path)
 	}
 	// Read through a ref, so that opening one file does not redraw every reply's cards.
@@ -2709,7 +2760,7 @@ export function App({
 			fileEdits.drafts.has(fileDraftKey(filesProjectId, activePath))
 		)
 			return false
-		openOutput(file)
+		openOutput(file, true)
 		return true
 	}
 	// A tab the agent asks the person to see is put in front, beside the conversation or, in a window
@@ -3152,6 +3203,12 @@ export function App({
 	useEffect(() => loadCommands(), [loadCommands])
 	const listedCommands =
 		commandsWanted && ownCommands?.key === commandsKey ? ownCommands.value : undefined
+	const listMentions = api.listMentions?.bind(api)
+	// What "@" names besides files, where "/" lists commands.
+	const mentionNames =
+		commandsWanted && projectIdForCommands && listMentions
+			? () => listMentions(projectIdForCommands, sessionId || undefined)
+			: undefined
 	const sessionWork = externalHarness
 		? ({ state: 'unavailable' } as const)
 		: freshBackgroundWorkStatus(backgroundWork[sessionId])
@@ -3162,6 +3219,23 @@ export function App({
 		enabled: Boolean(project?.trusted) && project?.status === 'ready',
 		running: thread.running,
 	})
+	// What the pull request panel and the threads in Changes read and change.
+	const prControl = prPanelControl(
+		api,
+		branchProject,
+		(url) => void act(() => api.openExternal?.(url) ?? Promise.resolve()),
+		externalHarness ? undefined : sessionId,
+	)
+	// The pull request's review threads stand in the diffs of Changes.
+	const withThreads = (changes: ReactNode) => (
+		<PrThreadsProvider
+			projectId={branchProject}
+			number={pullRequest?.pr?.number}
+			control={prControl}
+		>
+			<ReviewFindingsNotes>{changes}</ReviewFindingsNotes>
+		</PrThreadsProvider>
+	)
 	// The conversations a summary was asked for by hand, until it has been answered.
 	const [summarisingByHand, setSummarisingByHand] = useState<readonly string[]>([])
 	const contextPanelSource: ContextPanelSource | undefined =
@@ -3640,6 +3714,14 @@ export function App({
 	}>()
 	const [storedReviews, storeReviews] = useStateKey(`namzu.review.${project?.id ?? ''}`)
 	const reviews = useMemo(() => readReviews(storedReviews), [storedReviews])
+	// What a review reported, with what "Fix" and "Re-run" do; they are written further down.
+	const findingsAsk = useRef<FindingsAsk>({})
+	const reviewFindings = useReviewFindings({
+		sessionId,
+		thread: { ...work, running: thread.running },
+		reviews,
+		ask: findingsAsk,
+	})
 	const lineComments = useLineComments({
 		owner: draftOwner,
 		draft,
@@ -5742,7 +5824,7 @@ export function App({
 				setPalsPage(false)
 				setSideOpen(false)
 				setJobsOpen(false)
-				requestAnimationFrame(() => input.current?.focus())
+				requestAnimationFrame(() => focusArrivedBox(input.current))
 			} finally {
 				if (generation === navigation.current) setLoading(false)
 			}
@@ -6075,8 +6157,7 @@ export function App({
 		const field = input.current
 		if (composerFocusFor.current !== navigation.current || !field || field.disabled) return
 		if (!context.current.focused || context.current.frozen) return
-		composerFocusFor.current = -1
-		field.focus()
+		if (focusOwedBox(field)) composerFocusFor.current = -1
 	})
 	// A folder this app trusted whose automatic settings changed asks again, once per change,
 	// as soon as it is known: until the person answers it behaves as untrusted.
@@ -6231,7 +6312,7 @@ export function App({
 			// render; a menu that started the add hands focus back to its button as it closes.
 			// The effect below focuses it once it can take focus, for this navigation only.
 			composerFocusFor.current = generation
-			if (context.current.focused && !context.current.frozen) input.current?.focus()
+			if (context.current.focused && !context.current.frozen) focusArrivedBox(input.current)
 		},
 		[updateProject, landingTarget, arriveOverview, carryPendingDraft, rememberPlace],
 	)
@@ -6387,7 +6468,7 @@ export function App({
 			setPalsPage(false)
 			setSideOpen(false)
 			setJobsOpen(false)
-			requestAnimationFrame(() => input.current?.focus())
+			requestAnimationFrame(() => focusArrivedBox(input.current))
 		} finally {
 			if (generation === navigation.current) setLoading(false)
 		}
@@ -6678,7 +6759,7 @@ export function App({
 					if (along && generation === navigation.current) carryPendingDraft(along, view.id)
 					setTabsRestored(true)
 					setRestoringTabs(false)
-					if (context.current.focused && !context.current.frozen) input.current?.focus()
+					if (context.current.focused && !context.current.frozen) focusArrivedBox(input.current)
 				} catch (failure) {
 					if (generation === navigation.current) {
 						if (homeStays) showConversation()
@@ -10178,6 +10259,8 @@ export function App({
 		/** A reply was running at Enter. That it ends meanwhile changes nothing of the message. */
 		running: boolean
 		stay: boolean
+		/** A command that was not in the box (`/init`), so it is sent as itself. */
+		command?: string
 	}>()
 	// The conversation whose held send was dropped, until it is sent or held again.
 	const [droppedHold, setDroppedHold] = useState<string>()
@@ -10251,6 +10334,7 @@ export function App({
 			accepted?: () => void,
 			keptByCard?: boolean,
 			stay?: boolean,
+			asCommand?: boolean,
 		) => Promise<void>
 	>(async () => undefined)
 	/** Sends what is in the box, or `given` words, which leave the box and its files as they are. */
@@ -10265,6 +10349,8 @@ export function App({
 		keptByCard = false,
 		/** On the start screen: the conversation starts without being opened, and the box stays. */
 		stay = false,
+		/** The words are a command the engine expands (`/init`). */
+		asCommand = false,
 	) => {
 		if (context.current.frozen) return
 		const worktree = inFolder ? {} : worktreeOption
@@ -10449,16 +10535,20 @@ export function App({
 				providerVia: activeProviders.available.find((item) => item.id === choice.provider)?.via,
 			})
 		) {
-			// Only the box's own words can wait there: a card keeps its answer and is pressed again.
-			if (!ownWords) return
+			// The box's own words can wait, and a command typed there: a card keeps its answer and is
+			// pressed again.
+			if (!ownWords && !asCommand) return
 			setDroppedHold(undefined)
 			setHeldSend({
 				owner: draftOwner,
 				// The words this press read, which the box of this render may not show yet.
-				signature: heldSignature(ownWords ? words : draft),
+				signature: heldSignature(
+					ownWords ? words : asCommand ? (draftsRef.current[draftOwner] ?? '') : draft,
+				),
 				delivery,
 				running: thread.running,
 				stay,
+				...(asCommand ? { command: given } : {}),
 			})
 			return
 		}
@@ -10690,7 +10780,7 @@ export function App({
 			)
 			const row = await namedCommand(prompt, target)
 			const named = row !== undefined
-			const command = runsCommand(row, typed)
+			const command = asCommand || runsCommand(row, typed)
 			const sent = command ? { ...options, command: true } : options
 			// Kept with the drawn message, so sending or keeping it later runs what this press would.
 			if (command && echo)
@@ -11365,7 +11455,9 @@ export function App({
 	)
 	useUnsavedWork(
 		heldSend !== undefined &&
-			(Boolean(drafts[heldSend.owner]?.trim()) || attached.get(heldSend.owner).length > 0),
+			(Boolean(heldSend.command) ||
+				Boolean(drafts[heldSend.owner]?.trim()) ||
+				attached.get(heldSend.owner).length > 0),
 		'A message set to send after the reply, which won’t be sent by itself',
 	)
 	// A message held behind a reply outlives that reply only when it ends well: after a Stop or a
@@ -11393,7 +11485,10 @@ export function App({
 		else {
 			const delivery = heldSend?.delivery
 			const stay = heldSend?.stay
-			void atBox(() => latestSend.current(delivery, undefined, false, undefined, false, stay))
+			const command = heldSend?.command
+			void atBox(() =>
+				latestSend.current(delivery, command, false, undefined, false, stay, command !== undefined),
+			)
 		}
 	}, [online, heldSend, draftOwner, changedSinceHeld, attached.loaded, searchedDraft])
 
@@ -11838,10 +11933,15 @@ export function App({
 						? 'There is no connection. Try again when it is back.'
 						: undefined
 	/** Sends words the box does not hold: at once, or as a waiting message while a reply runs. */
-	const sendWords = async (words: string, inFolder?: boolean) => {
-		if (!thread.running) return retryReply(words, { again: true, inFolder })
+	const sendWords = async (
+		words: string,
+		inFolder?: boolean,
+		pasted?: { start: number; end: number }[],
+	) => {
+		if (!thread.running) return retryReply(words, { again: true, inFolder, pasted })
 		await api.send(sessionId, words, {
 			...settings,
+			...(pasted ? { pasted } : {}),
 			effort: effortToSend(capabilities, settings.effort),
 			attachmentIds: [],
 		})
@@ -11892,6 +11992,22 @@ export function App({
 	}
 	const reviewRef = useRef({ openFinding, reviewedFiles })
 	reviewRef.current = { openFinding, reviewedFiles }
+	findingsAsk.current = {
+		...(sessionId && !externalHarness
+			? {
+					send: async (words: string, pasted: { start: number; end: number }[]) => {
+						// A send that cannot start says so, or the finding would stay marked as being fixed.
+						const refused = sendRefusal()
+						if (refused) throw new Error(refused)
+						await sendWords(words, true, pasted)
+					},
+				}
+			: {}),
+		...(canReview ? { review: startReview } : {}),
+		open: (comparison, path, line) =>
+			void openFinding(comparison, path, line).catch(() => openLinkedFile(path, line)),
+		failed: (message) => notify(message, { tone: 'error' }),
+	}
 	const reviewLinks = useCallback(
 		(asked: string, files: ProjectFiles): ProjectFiles | undefined => {
 			const record = reviews.find((item) => item.message === messageKey(asked))
@@ -13582,6 +13698,18 @@ export function App({
 		if (conversation && conversationGoal.command) slashHandlers.goal = conversationGoal.command
 		// Instructions after the name are sent by the box itself, as any message is.
 		if (canReview) slashHandlers.review = () => openReview()
+		if (listedCommands?.init && project && !project.isChat && api.projectInstructions) {
+			// The folder the conversation works in: its worktree, or else the project's.
+			const place = workAt.worktree && workAt.id ? workAt.id : project.id
+			slashHandlers.init = () =>
+				void atBox(async () => {
+					// The one AGENTS.md is never written over from here: it is edited by hand or asked for.
+					const held = await api.projectInstructions?.(place)
+					if (held?.revision !== 'missing')
+						announce('This project already has an AGENTS.md, so nothing was sent.')
+					else await send('current', '/init', false, undefined, false, false, true)
+				})
+		}
 		if (listedCommands?.compact && conversation && api.compactConversation) {
 			const target = conversation.id
 			slashHandlers.compact = (argument) => {
@@ -13956,7 +14084,7 @@ export function App({
 				title: <ChangesHeaderSlot part="title" />,
 				actions: <ChangesHeaderSlot part="actions" />,
 				ownMenu: true,
-				body: (
+				body: withThreads(
 					<LineFeedback.Provider value={lineFeedback}>
 						<ChangesPanel
 							key={sessionId}
@@ -14024,13 +14152,13 @@ export function App({
 								/>
 							}
 						/>
-					</LineFeedback.Provider>
+					</LineFeedback.Provider>,
 				),
 			}
 		if (kind === 'browser')
 			return {
 				title: <BrowserTabs browser={browserPane} />,
-				body: <BrowserBody browser={browserPane} />,
+				body: <BrowserBody browser={browserPane} autoVerify={autoVerify} />,
 			}
 		const homeId = 'files:home'
 		return {
@@ -15542,6 +15670,16 @@ export function App({
 						info={desktopInfo.info}
 						infoError={desktopInfo.error}
 						onOpenPlugins={(chip, item) => openCustomize(chip ?? 'all', item)}
+						// A page from the browsing history opens in this conversation's browser.
+						onOpenAddress={
+							browserPane
+								? (address) => {
+										closeSettings()
+										browserPane.act({ kind: 'new', address })
+										showAskedRef.current('browser')
+									}
+								: undefined
+						}
 						installedAt={{
 							...(sessionId ? { sessionId } : {}),
 							...(workAt.worktree && connectorProjectId
@@ -16363,6 +16501,7 @@ export function App({
 								goal={conversationGoal.composer}
 								userCommands={listedCommands?.commands}
 								onCommandsWanted={loadCommands}
+								loadMentions={mentionNames}
 								loadProjectFiles={
 									filesEnabled && !makingHere && api.projectFileIndex
 										? (id) =>
@@ -16827,17 +16966,7 @@ export function App({
 																	: {}),
 															}
 														: undefined,
-												review:
-													branchProject && api.projectPrReview
-														? {
-																read: () =>
-																	api.projectPrReview?.(branchProject) ??
-																	Promise.reject(new Error('Namzu cannot read it here.')),
-																openLink: (url) =>
-																	void act(() => api.openExternal?.(url) ?? Promise.resolve()),
-																stale: () => noteProjectCommit(branchProject),
-															}
-														: undefined,
+												review: prControl,
 												onOpen: () => {
 													const url = pullRequest.pr?.url
 													if (url) void act(() => api.openExternal?.(url) ?? Promise.resolve())
@@ -17207,7 +17336,11 @@ export function App({
 	)
 	return (
 		<CommandShortcutsContext.Provider value={commandShortcuts}>
-			{content}
+			<ReviewFindingsProvider
+				value={canReview ? reviewFindings : { ...reviewFindings, rerun: undefined }}
+			>
+				{content}
+			</ReviewFindingsProvider>
 			<BackgroundRunsQuestion api={api} />
 			<WindowDropOverlay />
 		</CommandShortcutsContext.Provider>

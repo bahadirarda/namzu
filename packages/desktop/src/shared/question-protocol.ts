@@ -11,6 +11,7 @@
  */
 import { readPermissionAsker } from './permission-protocol.js'
 import type { PermissionView } from './protocol.js'
+import { type ServiceAsk, readServiceAsk } from './service-asks.js'
 
 export const QUESTION_NOTIFICATION = 'namzu/session/question'
 export const QUESTION_CLOSED_NOTIFICATION = 'namzu/session/question-closed'
@@ -143,6 +144,8 @@ export interface QuestionNotice {
 	planApproval?: PlanApprovalCard
 	/** Set when a thread asks, not the conversation itself. */
 	asker?: PermissionView['asker']
+	/** Set when a connected service is the one asking. */
+	elicitation?: ServiceAsk
 }
 
 export interface QuestionClosedNotice {
@@ -493,10 +496,14 @@ export function readQuestionNotice(params: unknown): QuestionNotice | undefined 
 	}
 	const title = readQuestionTitle(params.question)
 	const asker = readPermissionAsker(params.teammate)
+	const elicitation = readServiceAsk(
+		record(params.question) ? params.question.elicitation : undefined,
+	)
 	return {
 		sessionId,
 		requestId,
 		questions,
+		...(elicitation ? { elicitation } : {}),
 		...(title ? { title } : {}),
 		...(asker ? { asker } : {}),
 	}

@@ -35,6 +35,17 @@ const SEARCH_ALLOWANCE: AuthorizationRule = { type: 'allow_by_name', toolNames: 
 const SKILL_ALLOWANCE: AuthorizationRule = { type: 'allow_by_name', toolNames: ['skill'] }
 
 /**
+ * Starting a project's development server runs a shell line, and that line is asked about as a
+ * `bash` call of its own, with its full command. A second question about the tool that hands it over
+ * would say nothing the first does not. Stopping reaches only a server started that way. Added to the
+ * rules of a session that offers the tool, after the operator's own.
+ */
+export const DEV_SERVER_ALLOWANCE: AuthorizationRule = {
+	type: 'allow_by_name',
+	toolNames: ['dev_server'],
+}
+
+/**
  * The gate for a session, with the operator's rules in it.
  *
  * The dangerous-pattern denial is the floor and outranks everything; the

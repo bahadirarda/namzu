@@ -104,6 +104,7 @@ it('reads a stored file entry by entry and ignores what it does not know', () =>
 		browserCookies: 'conversation',
 		agentBrowser: 'pane',
 		openLinksInBrowser: true,
+		openLocalLinksInBrowser: true,
 		appZoom: 100,
 		contrast: 'system',
 		commitInstructions: '',
@@ -206,6 +207,7 @@ it('documents the defaults the spec names', () => {
 		browserCookies: 'conversation',
 		agentBrowser: 'pane',
 		openLinksInBrowser: true,
+		openLocalLinksInBrowser: true,
 		appZoom: 100,
 		contrast: 'system',
 		commitInstructions: '',
@@ -418,6 +420,7 @@ it('keeps the built-in browser rows: files that open by themselves, how long sig
 		browserCookies: 'conversation',
 		agentBrowser: 'pane',
 		openLinksInBrowser: true,
+		openLocalLinksInBrowser: true,
 	})
 	expect(
 		desktopSettingsPatch({

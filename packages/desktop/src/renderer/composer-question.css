@@ -76,6 +76,8 @@
 	font-weight: var(--weight-strong);
 	line-height: var(--leading-interface);
 	overflow-wrap: anywhere;
+	/* A service's request says who, what and where to, one to a line. */
+	white-space: pre-line;
 }
 .approval-card > .question-options {
 	display: flex;

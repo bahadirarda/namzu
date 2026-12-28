@@ -59,6 +59,10 @@ const CONSTANTS: Record<string, { version: number; onDisk: boolean }> = {
 	// the file and never reads or rewrites it, so it still starts those servers; its settings files are as
 	// before. A version this one does not know starts no server.
 	'integrations/mcp/switch.ts#FILE_VERSION': { version: 1, onDisk: true },
+	// <home>/mcp-tool-choices.json: what the person chose for a connector's tools and skills. An older
+	// command line does not know the file and never reads or rewrites it, so it goes by its own rules and
+	// settings files as before. A version this one does not know allows no connector tool unasked.
+	'integrations/mcp/tool-choices.ts#FILE_VERSION': { version: 1, onDisk: true },
 	// <home>/plugins/.install-manifests/<id>.json: new with plugin installs. An older command line
 	// does not know the file and never reads it; a version it does not know stops only that plugin.
 	'integrations/plugins/install-manifest.ts#INSTALL_MANIFEST_VERSION': { version: 1, onDisk: true },

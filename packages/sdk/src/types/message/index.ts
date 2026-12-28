@@ -389,7 +389,8 @@ export interface UserMessage extends BaseMessage {
 	timeNote?: string
 	/**
 	 * The instructions of the command `content` names, written by the host when the
-	 * person ran one of their own commands. `content` stays the line they sent; the
+	 * person ran one of their own commands, or what it says about the things the
+	 * message names (a skill, an earlier conversation). `content` stays the line they sent; the
 	 * model request puts these after it, so every view of the conversation shows the
 	 * line and not the command file. Written once, with the message.
 	 */

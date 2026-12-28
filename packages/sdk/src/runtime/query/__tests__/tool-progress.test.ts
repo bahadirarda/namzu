@@ -106,6 +106,19 @@ describe('a long-running tool can say how far along it is', () => {
 		expect(progress?.toolUseId).toBeTruthy()
 	})
 
+	it('carries to the host that the command a call ran has ended', async () => {
+		const { events } = await run(
+			reportingTool((ctx) => {
+				ctx.report?.('', undefined, { ended: { failed: true } })
+			}),
+		)
+
+		const progress = events.find(
+			(e): e is Extract<SessionEvent, { type: 'tool_progress' }> => e.type === 'tool_progress',
+		)
+		expect(progress?.ended).toEqual({ failed: true })
+	})
+
 	it('clamps a fraction a tool gets wrong rather than passing it on', async () => {
 		const { events } = await run(
 			reportingTool((ctx) => {

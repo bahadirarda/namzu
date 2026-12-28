@@ -24,6 +24,16 @@ afterEach(async () => {
 	dirs.length = 0
 })
 
+describe('a background command', () => {
+	it('carries the process the registry spawned for it', async () => {
+		const registry = new BackgroundJobRegistry()
+		const job = registry.start({ owner: 'o', command: 'echo $$', workingDirectory: base })
+		await registry.waitForExit(job.id)
+		if (process.platform === 'win32') expect(job.pid).toBeGreaterThan(0)
+		else expect(registry.read(job.id).chunk.trim()).toBe(String(job.pid))
+	})
+})
+
 describe('a background command with a label', () => {
 	it('carries it on the record, and is not a monitor', async () => {
 		const registry = new BackgroundJobRegistry()

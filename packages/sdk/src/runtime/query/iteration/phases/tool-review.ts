@@ -10,6 +10,7 @@ import {
 } from '../../../../tools/hand-back/index.js'
 import { isTrustedReadOnly } from '../../../../tools/trusted-read-only.js'
 import type { ToolSourceRef } from '../../../../toolsets/types.js'
+import type { AuthorizationRule } from '../../../../types/authorization/index.js'
 import type {
 	HITLResumeDecision,
 	ResumeHandler,
@@ -57,6 +58,19 @@ export const PERMISSION_DENIED_RETRY_NOTE =
 
 interface VerificationAwareContext extends IterationContext {
 	readonly verificationGate?: AuthorizationGate
+}
+
+/** A predicate rule's own reason for asking about this call, if it gives one. */
+function ruleAskReason(
+	rule: AuthorizationRule | null,
+	call: Pick<ToolCallSummary, 'name' | 'input'>,
+): string | undefined {
+	if (rule?.type !== 'predicate' || !rule.askReason) return undefined
+	try {
+		return rule.askReason({ toolName: call.name, toolInput: call.input }) ?? undefined
+	} catch {
+		return undefined
+	}
 }
 
 /** Why an escalated call cannot be waved through by the rule that would otherwise allow it. */
@@ -800,9 +814,22 @@ async function* reviewToolBatch(
 				}
 			}
 			const { toolCall, gateResult } = gr
+			// What the call itself needs a yes for, and what a rule asks it for: both are said.
+			const stated =
+				gateResult.decision === 'review'
+					? [
+							toolCall.requiresApproval
+								? ctx.tools.get(toolCall.name)?.approvalReason?.(toolCall.input)
+								: undefined,
+							ruleAskReason(gateResult.matchedRule, toolCall),
+						]
+							.filter(Boolean)
+							.join(' ')
+					: ''
 			const askWhy =
 				gateResult.decision === 'review'
-					? askReasonFor({
+					? stated ||
+						askReasonFor({
 							toolDef: ctx.tools.get(toolCall.name),
 							toolInput: toolCall.input,
 							escalation: toolCall.escalation,

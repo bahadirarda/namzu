@@ -79,6 +79,7 @@ it('starts on the documented defaults without writing anything', () => {
 		browserCookies: 'conversation',
 		agentBrowser: 'pane',
 		openLinksInBrowser: true,
+		openLocalLinksInBrowser: true,
 		appZoom: 100,
 		contrast: 'system',
 		commitInstructions: '',
@@ -164,6 +165,7 @@ it('validates a change, saves it atomically, and survives a restart', () => {
 		browserCookies: 'conversation',
 		agentBrowser: 'pane',
 		openLinksInBrowser: true,
+		openLocalLinksInBrowser: true,
 		appZoom: 100,
 		contrast: 'system',
 		commitInstructions: '',
@@ -244,6 +246,7 @@ it('validates a change, saves it atomically, and survives a restart', () => {
 	// What the released app does not know it would drop on its next save, so it is beside.
 	expect(JSON.parse(readFileSync(join(directory, 'desktop-settings-more.json'), 'utf8'))).toEqual({
 		version: 1,
+		openLocalLinksInBrowser: true,
 		screenTaskReplies: false,
 		screenTaskNotch: false,
 		screenTaskFullAccess: true,

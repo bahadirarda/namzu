@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { BrowserWindow, Input, Session, WebContentsView } from 'electron'
 import { describe, expect, it, vi } from 'vitest'
@@ -23,7 +24,9 @@ type OpenHandler = (details: { url: string }) => {
 	createWindow?: (options: object) => unknown
 }
 const openHandlers = new Map<number, OpenHandler>()
-const destroyedListeners = new Map<number, () => void>()
+const destroyedListeners = new Map<number, (() => void)[]>()
+/** Pages that say they have unsaved changes. */
+const stayingPages = new Set<number>()
 
 type BeforeInput = (event: { preventDefault(): void }, input: Input) => void
 
@@ -62,7 +65,8 @@ function fakeView(
 		},
 		setWindowOpenHandler: (handler: OpenHandler) => openHandlers.set(id, handler),
 		once: (event: string, listener: () => void) => {
-			if (event === 'destroyed') destroyedListeners.set(id, listener)
+			if (event === 'destroyed')
+				destroyedListeners.set(id, [...(destroyedListeners.get(id) ?? []), listener])
 		},
 		isDestroyed: () => false,
 		setBackgroundThrottling: () => undefined,
@@ -70,7 +74,20 @@ function fakeView(
 			url = address
 			return Promise.resolve()
 		}),
-		close: () => undefined,
+		// Asked first, a page closes unless it says it stays, as the engine does it.
+		close: vi.fn((options?: { waitForBeforeUnload?: boolean }) => {
+			if (!options?.waitForBeforeUnload) return
+			if (stayingPages.has(id)) {
+				let left = false
+				pageDoes(id, 'will-prevent-unload', {
+					preventDefault: () => {
+						left = true
+					},
+				})
+				if (!left) return
+			}
+			for (const listener of destroyedListeners.get(id)?.splice(0) ?? []) listener()
+		}),
 		navigationHistory: { canGoBack: () => false, canGoForward: () => false },
 	}
 	return {
@@ -116,6 +133,7 @@ function setup(
 		sessionOf: (partition) =>
 			({
 				setPermissionRequestHandler: (handler: never) => permissions.set(partition, handler),
+				setProxy: () => undefined,
 				setPermissionCheckHandler: () => undefined,
 				setDevicePermissionHandler: () => undefined,
 				on: (_event: string, handler: never) => downloads.set(partition, handler),
@@ -291,6 +309,7 @@ describe('the agent site rules when two windows share a partition', () => {
 					if (!sessions.has(partition))
 						sessions.set(partition, {
 							setPermissionRequestHandler: () => undefined,
+							setProxy: () => undefined,
 							setPermissionCheckHandler: () => undefined,
 							setDevicePermissionHandler: () => undefined,
 							on: () => undefined,
@@ -397,7 +416,7 @@ describe('a page that opens a window', () => {
 		const { pane, opener } = opened()
 		opener({ url: '' }).createWindow?.({})
 		expect(pane.host.handle('a', { kind: 'state' }).tabs).toHaveLength(2)
-		destroyedListeners.get(2)?.()
+		for (const listener of destroyedListeners.get(2) ?? []) listener()
 		expect(pane.host.handle('a', { kind: 'state' }).tabs).toHaveLength(1)
 	})
 })
@@ -526,6 +545,34 @@ describe('a page that did not load or has crashed', () => {
 })
 
 describe('a page with unsaved changes', () => {
+	it('is asked before the tab moves to the space with web access, and stays if it is kept', () => {
+		const folder = mkdtempSync(join(tmpdir(), 'namzu-pane-leave-'))
+		writeFileSync(join(folder, 'page.html'), '<form><input></form>')
+		let answer = false
+		const askToLeave = vi.fn(() => answer)
+		const pane = setup({ a: folder }, undefined, askToLeave)
+		pane.host.handle('a', { kind: 'place', bounds: { x: 0, y: 0, width: 400, height: 300 } })
+		pane.host.handle('a', { kind: 'open', path: join(folder, 'page.html'), byNamzu: true })
+		const made = pane.views.length
+		stayingPages.add(made)
+		const go = () =>
+			pane.host.handle('a', { kind: 'go', address: 'https://example.test/' }).tabs[0]?.address
+		try {
+			expect(go()).toBe(join(folder, 'page.html'))
+			expect(askToLeave).toHaveBeenCalledOnce()
+			expect(pane.views).toHaveLength(made)
+
+			answer = true
+			go()
+			expect(askToLeave).toHaveBeenCalledTimes(2)
+			expect(pane.views).toHaveLength(made + 1)
+			expect(pane.views[made]?.webContents.loadURL).toHaveBeenCalledWith('https://example.test/')
+		} finally {
+			stayingPages.clear()
+			rmSync(folder, { recursive: true, force: true })
+		}
+	})
+
 	const bounds = { x: 0, y: 0, width: 400, height: 300 }
 	/** Whether the page was let go, when it asked to stay. */
 	function leaving(id: number): boolean {
@@ -1009,7 +1056,7 @@ describe('a tab a page opens or closes by itself', () => {
 		pane.host.handle('a', { kind: 'place', bounds })
 		openHandlers.get(1)?.({ url: 'http://localhost:4/' }).createWindow?.({})
 		expect([...shown]).toEqual([pane.views[3]])
-		destroyedListeners.get(4)?.()
+		for (const listener of destroyedListeners.get(4) ?? []) listener()
 		expect([...shown]).toEqual([pane.views[0]])
 		expect(pane.host.handle('a', { kind: 'state' }).active).toBe(first)
 	})
@@ -1127,6 +1174,16 @@ describe('a tab of Namzu’s it only read, when the reply ends', () => {
 		pane.host.handle('a', { kind: 'select', tabId: first })
 		pane.host.handle('a', { kind: 'select', tabId: second })
 		expect(pane.open()).toEqual([false, false, false])
+	})
+
+	it('keeps a tab the person moved from the Back list or let onto the web', () => {
+		const pane = read()
+		const [, second, third] = pane.ids as [string, string, string]
+		pane.host.handle('a', { kind: 'entries', tabId: second, direction: 'back' })
+		expect(pane.open()).toEqual([true, true, true])
+		pane.host.handle('a', { kind: 'jump', tabId: second, index: 0 })
+		pane.host.handle('a', { kind: 'allow-web', tabId: third })
+		expect(pane.open()).toEqual([true, false, false])
 	})
 
 	it('keeps a tab Namzu acted on or asked to show', async () => {

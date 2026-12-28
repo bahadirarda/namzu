@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
 
-import { PROTECTED_DIRECTORIES, PROTECTED_FILE_NAMES, isProtectedPath } from '../protected-paths.js'
+import {
+	PROTECTED_DIRECTORIES,
+	PROTECTED_FILE_NAMES,
+	isPersonOnlyProtectedPath,
+	isProtectedPath,
+} from '../protected-paths.js'
 
 describe('isProtectedPath', () => {
 	// The person's approval of a project's completion gates: a model that could
@@ -140,6 +145,23 @@ describe('isProtectedPath', () => {
 		expect(isProtectedPath('/repo/.namzu/settings.json')).toBe(true)
 		expect(isProtectedPath('/repo/.namzu/settings.local.json')).toBe(true)
 		expect(isProtectedPath('/repo/sub/.namzu/settings.local.json')).toBe(true)
+	})
+
+	// How a project's development servers are started: written like any project file.
+	it('leaves the launch file alone, and only that file', () => {
+		expect(isProtectedPath('/repo/.namzu/launch.json')).toBe(false)
+		expect(isProtectedPath('.namzu/LAUNCH.JSON')).toBe(false)
+		expect(isPersonOnlyProtectedPath('/repo/.namzu/launch.json')).toBe(false)
+		for (const path of [
+			'/repo/.namzu/launch.json/hooks.json',
+			'/repo/.namzu/sub/launch.json',
+			'/repo/.namzu/launch.json.bak',
+			'/repo/.namzu',
+			'/home/u/.ssh/.namzu/launch.json',
+		]) {
+			expect(isProtectedPath(path), path).toBe(true)
+			expect(isPersonOnlyProtectedPath(path), path).toBe(true)
+		}
 	})
 
 	it('sees the Windows spellings of .git', () => {

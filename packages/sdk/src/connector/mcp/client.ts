@@ -27,6 +27,7 @@ import type {
 	MCPToolResult,
 	MCPTransport,
 	MCPTransportUnion,
+	MCPUrlElicitationRequest,
 	McpEra,
 	McpLegacyVersion,
 	McpModernVersion,
@@ -55,6 +56,7 @@ import {
 import {
 	MCPHttpStatusError,
 	MCPInputRequiredError,
+	MCPProtocolError,
 	isHeaderMismatchError,
 	protocolErrorFromReply,
 } from './errors.js'
@@ -305,6 +307,42 @@ const CANONICAL_MCP_REQUEST_HEADERS = new Set(
  * the second would leave the recovery dead on exactly the path the spec
  * describes.
  */
+/** A refused call that needs a page used first (URL elicitation). */
+const URL_ELICITATION_REQUIRED_CODE = -32042
+
+/** One URL-mode request as the server wrote it, or undefined when it cannot be offered. */
+function urlElicitationOf(
+	serverName: string,
+	params: Record<string, unknown> | undefined,
+): MCPUrlElicitationRequest | undefined {
+	if (typeof params?.message !== 'string' || typeof params.url !== 'string') return undefined
+	if (params.mode !== 'url' || params.url.length > 8_192) return undefined
+	let url: URL
+	try {
+		url = new URL(params.url)
+	} catch {
+		return undefined
+	}
+	const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
+	if (url.protocol !== 'https:' && !(url.protocol === 'http:' && local)) return undefined
+	if (!url.hostname || url.username || url.password) return undefined
+	return {
+		serverName,
+		message: params.message,
+		url: url.href,
+		...(typeof params.elicitationId === 'string' ? { elicitationId: params.elicitationId } : {}),
+	}
+}
+
+/**
+ * Whether this server offers skills: it advertised the extension on a connection that has it,
+ * whether or not this client asked for them.
+ */
+export function offersMcpSkills(client: MCPClient): boolean {
+	const state = client.getState()
+	return state.serverCapabilities?.extensions?.[MCP_SKILLS_EXTENSION] !== undefined
+}
+
 function isHeaderMismatch(error: unknown): boolean {
 	if (isHeaderMismatchError(error)) return true
 	if (!(error instanceof MCPHttpStatusError)) return false
@@ -555,7 +593,7 @@ export class MCPClient {
 			protocolVersion: offered,
 			capabilities: {
 				...(this.config.capabilities ?? {}),
-				...(this.config.onElicitation ? { elicitation: {} } : {}),
+				...this.elicitationCapability(),
 				...(this.config.roots ? { roots: { listChanged: true } } : {}),
 			},
 			clientInfo: this.config.clientInfo ?? NAMZU_CLIENT_INFO,
@@ -1083,6 +1121,22 @@ export class MCPClient {
 	): Promise<MCPToolResult> {
 		this.requireConnected()
 		try {
+			return await this.callToolMirrored(name, args, options)
+		} catch (err) {
+			// The server ran nothing: it asked for a page to be used first. Once the person
+			// says they are done there, the call is made once more.
+			if (!(await this.acceptedRequiredPages(err, options?.signal))) throw err
+			return await this.callToolMirrored(name, args, options)
+		}
+	}
+
+	/** `tools/call`, listing the tools again once when the mirrored headers were stale. */
+	private async callToolMirrored(
+		name: string,
+		args: Record<string, unknown> | undefined,
+		options: MCPRequestOptions | undefined,
+	): Promise<MCPToolResult> {
+		try {
 			return (await this.callToolDecoded(name, args ?? {}, options)) as MCPToolResult
 		} catch (err) {
 			if (!this.mirrorsParamHeaders() || !isHeaderMismatch(err)) throw err
@@ -1303,7 +1357,19 @@ export class MCPClient {
 				cancel: () => this.cancelTask(created.taskId, options),
 			})
 		}
-		return await this.awaitTask(created, options)
+		try {
+			return await this.awaitTask(created, options)
+		} catch (error) {
+			// The call was accepted: a 401 or a page asked for now must not read as "nothing ran",
+			// which is what both mean for the call itself.
+			const unsigned = error instanceof MCPHttpStatusError && error.status === 401
+			const page = error instanceof MCPProtocolError && error.code === URL_ELICITATION_REQUIRED_CODE
+			if (!unsigned && !page) throw error
+			throw new Error(
+				`MCP server "${this.config.serverName}" accepted the call as task "${created.taskId}" and then refused to give its result: ${(error as Error).message}`,
+				{ cause: error },
+			)
+		}
 	}
 
 	/**
@@ -2342,7 +2408,7 @@ export class MCPClient {
 		if (
 			message.method === 'elicitation/create' &&
 			message.id !== undefined &&
-			this.config.onElicitation &&
+			(this.config.onElicitation || this.config.onUrlElicitation) &&
 			this.era?.kind === 'legacy'
 		) {
 			void this.answerElicitation(message.id, message.params)
@@ -2400,6 +2466,89 @@ export class MCPClient {
 		}
 	}
 
+	/** What `initialize` says of elicitation: only the modes a handler was given for. */
+	private elicitationCapability(): {
+		elicitation?: MCPClientCapabilities['elicitation']
+	} {
+		if (this.config.onUrlElicitation)
+			return {
+				elicitation: {
+					...(this.config.onElicitation ? { form: {} } : {}),
+					url: {},
+				},
+			}
+		return this.config.onElicitation ? { elicitation: {} } : {}
+	}
+
+	/**
+	 * The pages a refused call says it needs first (`-32042`), each put to the
+	 * person. True when there was at least one and every one was accepted.
+	 */
+	private async acceptedRequiredPages(error: unknown, signal?: AbortSignal): Promise<boolean> {
+		const handler = this.config.onUrlElicitation
+		if (!handler || !(error instanceof MCPProtocolError)) return false
+		if (error.code !== URL_ELICITATION_REQUIRED_CODE) return false
+		const listed = (error.data as { elicitations?: unknown } | undefined)?.elicitations
+		if (!Array.isArray(listed) || listed.length === 0) return false
+		const requests = listed.map((entry) =>
+			urlElicitationOf(this.config.serverName, entry as Record<string, unknown>),
+		)
+		if (requests.some((request) => request === undefined)) return false
+		for (const request of requests as MCPUrlElicitationRequest[]) {
+			const answer = await handler(
+				{ ...request, retry: true },
+				{ signal: signal ?? new AbortController().signal },
+			)
+			if (answer.action !== 'accept' || signal?.aborted) return false
+		}
+		return true
+	}
+
+	/** Answer one URL-mode `elicitation/create`; only the action goes back. */
+	private async answerUrlElicitation(
+		id: string | number,
+		params: Record<string, unknown> | undefined,
+	): Promise<void> {
+		const handler = this.config.onUrlElicitation
+		const reply = (body: { result: unknown } | { error: { code: number; message: string } }) =>
+			this.transport.send({ jsonrpc: '2.0', id, ...body }).catch((err) => {
+				this.log.debug('Failed to send elicitation reply', {
+					'exception.message': toErrorMessage(err),
+				})
+			})
+		const request = urlElicitationOf(this.config.serverName, params)
+		if (!handler || !request) {
+			await reply({
+				error: {
+					code: JSON_RPC_INVALID_PARAMS,
+					message: handler ? 'Invalid elicitation request' : 'Only form elicitation is supported',
+				},
+			})
+			return
+		}
+		const controller = new AbortController()
+		this.elicitationControllers.set(id, controller)
+		this.cancellationControllers.add(controller)
+		let action: 'accept' | 'decline' | 'cancel'
+		try {
+			action = (await handler(request, { signal: controller.signal })).action
+		} catch (err) {
+			this.log.warn('Elicitation handler failed', {
+				'exception.message': toErrorMessage(err),
+			})
+			action = 'cancel'
+		} finally {
+			this.elicitationControllers.delete(id)
+			this.cancellationControllers.delete(controller)
+		}
+		if (controller.signal.aborted) return
+		this.log.info('Elicitation answered', {
+			'namzu.connector.server': this.config.serverName,
+			'namzu.connector.elicitation.action': action,
+		})
+		await reply({ result: { action } })
+	}
+
 	/**
 	 * Answer one `elicitation/create`: form mode goes to the host's handler,
 	 * anything else is refused as invalid params so the server is never left
@@ -2416,6 +2565,7 @@ export class MCPClient {
 					'exception.message': toErrorMessage(err),
 				})
 			})
+		if (params?.mode === 'url') return await this.answerUrlElicitation(id, params)
 		const schema = params?.requestedSchema
 		const isForm = params?.mode === undefined || params.mode === 'form'
 		if (

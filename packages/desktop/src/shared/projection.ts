@@ -23,6 +23,7 @@ import type {
 	ReplyModel,
 	TurnLedgerView,
 } from './protocol.js'
+import { type ServiceAskLine, serviceAnswered, serviceAsked } from './service-asks.js'
 import type { AskedQuestion } from './tool-facts.js'
 import type { TurnChoice } from './turn-choice-protocol.js'
 import { type TurnFailure, readTurnFailure } from './turn-failure.js'
@@ -208,6 +209,8 @@ export interface ThreadState {
 	 * conversation starts. Stays until the next message is sent.
 	 */
 	contextCuts?: string[]
+	/** What connected services asked since the last message. */
+	serviceAsks?: ServiceAskLine[]
 	/** Set while the conversation is not reaching the disk, and after, until the next message. */
 	saving?: SavingState
 	/**
@@ -1022,13 +1025,18 @@ export function applyEvent(previous: ThreadState, event: DesktopEvent): ThreadSt
 	const core = applyEventCore(previous, event)
 	const settled =
 		event.kind === 'prompt' &&
-		(core.mediaNotice || core.settingsWaiting || core.saving || core.contextCuts)
+		(core.mediaNotice ||
+			core.settingsWaiting ||
+			core.saving ||
+			core.contextCuts ||
+			core.serviceAsks)
 			? {
 					...core,
 					mediaNotice: undefined,
 					settingsWaiting: undefined,
 					saving: undefined,
 					contextCuts: undefined,
+					serviceAsks: undefined,
 				}
 			: core
 	// A check still open when its turn is over will not be heard of again.
@@ -1535,6 +1543,15 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 		return {
 			...thread,
 			...askedBy(thread, event.request),
+			...(event.request.question?.elicitation
+				? {
+						serviceAsks: serviceAsked(
+							thread.serviceAsks,
+							event.request.id,
+							event.request.question.elicitation,
+						),
+					}
+				: {}),
 			permissions,
 			...(!outlivesTurn(event.request) &&
 			thread.permissions.every(outlivesTurn) &&
@@ -1579,9 +1596,11 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 						}
 					})()
 				: undefined
+		const serviceAsks = serviceAnswered(thread.serviceAsks, event.requestId)
 		return {
 			...thread,
 			permissions,
+			...(serviceAsks ? { serviceAsks } : {}),
 			...(settledPermissions ? { settledPermissions } : {}),
 			...(ended ? { turns: { ...thread.turns, [thread.turn]: ended } } : {}),
 			...(calls.length ? { unanswered: { turn: thread.turn, calls } } : {}),

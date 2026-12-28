@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { constants, accessSync, existsSync, lstatSync, realpathSync } from 'node:fs'
 import { readFile as fsReadFile, open, readdir, realpath, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -19,7 +20,12 @@ import {
 // registry needs the same one, and a near-copy would reproduce in the copy
 // every bug the original's comment was written to record.
 import { afterExitDrain, ignoreError, keepDraining } from '../../process/exit-drain.js'
-import { killTree } from '../../process/kill-tree.js'
+import {
+	MSYS_TAG_VARIABLE,
+	groupPresent,
+	killTree,
+	registerProcessTag,
+} from '../../process/kill-tree.js'
 import { SESSION_CHILD_ENV } from '../../process/session-child.js'
 import { atomicWriteResolvedFile } from '../../tools/builtins/atomic-write-file.js'
 import { withSafeGitConfig } from '../../tools/git-config-env.js'
@@ -799,6 +805,23 @@ function killBwrapChild(pid: number | undefined, signal: NodeJS.Signals): void {
 // LocalSandbox
 // ---------------------------------------------------------------------------
 
+/**
+ * On macOS a program that left the command's group and lost its parent is named
+ * only by its environment, so each command carries a mark that a stop can find.
+ * Linux confines a command in a process namespace and needs none.
+ */
+function tagForStop(env: Record<string, string>): {
+	readonly env: Record<string, string>
+	register(child: object): void
+} {
+	if (process.platform !== 'darwin') return { env, register: () => {} }
+	const tag = randomUUID()
+	return {
+		env: { ...env, [MSYS_TAG_VARIABLE]: tag },
+		register: (child) => registerProcessTag(child, tag),
+	}
+}
+
 class LocalSandbox implements Sandbox {
 	readonly id: SandboxId
 	readonly rootDir: string
@@ -1061,18 +1084,33 @@ class LocalSandbox implements Sandbox {
 		const { spawnCommand, spawnArgs, bwrapInfoFd, bwrapBlockFd } = this.buildSpawnArgs(command, [
 			...args,
 		])
-		const env = this.buildSpawnEnv(opts?.env)
+		const tagged = tagForStop(this.buildSpawnEnv(opts?.env))
 		const child = spawn(spawnCommand, spawnArgs, {
 			cwd,
-			env,
+			env: tagged.env,
 			stdio:
 				bwrapInfoFd === undefined
 					? ['ignore', 'pipe', 'pipe']
 					: ['ignore', 'pipe', 'pipe', 'pipe', 'pipe'],
 			detached: process.platform !== 'win32',
 		})
+		tagged.register(child)
 		let bwrapChildPid: number | undefined
 		let requested: NodeJS.Signals | undefined
+		// The pipes closing does not say that a program which closed its copies has stopped:
+		// after a request to end, what is left of the group has the rest of the grace period,
+		// then everything is forced. bwrap's namespace takes its programs with it.
+		let forceAt = 0
+		const force = (): void => {
+			const pid = child.pid
+			if (pid !== undefined && groupPresent(pid) && Date.now() < forceAt)
+				setTimeout(force, 25).unref()
+			else killTree(child, 'SIGKILL')
+		}
+		child.once('close', () => {
+			if (requested === 'SIGTERM' && bwrapBlockFd === undefined && process.platform !== 'win32')
+				force()
+		})
 		// Same dance as `exec`: bwrap's inner reaper is in its own session, so
 		// a kill has to reach it by the pid the info fd reports, and a kill
 		// asked for before that pid is known is delivered when it arrives.
@@ -1101,6 +1139,7 @@ class LocalSandbox implements Sandbox {
 			child,
 			kill: (signal) => {
 				requested = signal
+				if (signal === 'SIGTERM') forceAt = Date.now() + SANDBOX_KILL_GRACE_MS
 				if (bwrapBlockFd !== undefined && bwrapChildPid === undefined) return
 				killTree(child, signal)
 				killBwrapChild(bwrapChildPid, signal)
@@ -1210,10 +1249,11 @@ class LocalSandbox implements Sandbox {
 	): Promise<Omit<SandboxExecResult, 'durationMs'>> {
 		return new Promise((resolvePromise, rejectPromise) => {
 			let child: ReturnType<typeof spawn>
+			const tagged = tagForStop(env)
 			try {
 				child = spawn(command, args, {
 					cwd,
-					env,
+					env: tagged.env,
 					stdio:
 						bwrapInfoFd === undefined
 							? ['pipe', 'pipe', 'pipe']
@@ -1229,6 +1269,7 @@ class LocalSandbox implements Sandbox {
 				rejectPromise(err)
 				return
 			}
+			tagged.register(child)
 			// Nothing is ever written to it (`stdin` is refused above): close it, so a
 			// command that reads gets end of file instead of waiting for the deadline.
 			child.stdin?.destroy()

@@ -38,7 +38,7 @@ test("pane focus cycles in grid order and leaves a focused Browser page", async 
 		await expect(tile("browser")).toBeFocused();
 
 		const url = pathToFileURL(join(w.project, "focus.html")).href;
-		const address = tile("browser").getByRole("textbox", { name: "Address" });
+		const address = tile("browser").getByRole("combobox", { name: "Address" });
 		await address.fill(url);
 		await address.press("Enter");
 		await expect.poll(() => w.app.evaluate(({ webContents }, url) =>

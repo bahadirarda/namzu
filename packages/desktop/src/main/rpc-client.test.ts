@@ -10,6 +10,7 @@ import { ENGINE_CODE_SENTENCES, engineFailureText } from '../shared/plain-error.
 import { type DesktopDiagnosticSink, DesktopDiagnostics, observeDesktopIpc } from './diagnostics.js'
 import { ExpectedRuntimeCloseError } from './expected-close.js'
 import type { HostLauncher, SpawnSpec } from './host-launcher.js'
+import { REQUIRED_EXTENSIONS } from './required-extensions.js'
 import { EngineNotAnsweringError, EngineSlowError, RuntimeClient } from './rpc-client.js'
 vi.mock('node:child_process', async (importOriginal) => {
 	const original = await importOriginal<typeof import('node:child_process')>()
@@ -167,6 +168,35 @@ it('records an actual successful RPC carrying an error turn outcome without reta
 	expect(text).not.toContain('PRIVATE_TURN_HISTORY_FIXTURE')
 	expect(text).not.toContain('Fail turn with fixture')
 })
+
+/** The next process: it answers the start and writes what breaks the connection, read together. */
+function answersAndBreaks(): void {
+	const child = Object.assign(new EventEmitter(), {
+		pid: 7346,
+		exitCode: null as number | null,
+		signalCode: null as NodeJS.Signals | null,
+		stdin: new PassThrough(),
+		stdout: new PassThrough(),
+		stderr: new PassThrough(),
+		kill: vi.fn(() => {
+			child.exitCode = 0
+			child.emit('exit', 0)
+			child.emit('close', 0)
+			return true
+		}),
+	})
+	child.stdin.once('data', (chunk: Buffer) => {
+		const { id } = JSON.parse(chunk.toString())
+		const answer = {
+			jsonrpc: '2.0',
+			id,
+			result: { agentInfo: { name: 'namzu' }, extensions: REQUIRED_EXTENSIONS },
+		}
+		child.stdout.write(`${JSON.stringify(answer)}\nnot a frame\n`)
+	})
+	child.stdin.once('finish', () => child.kill())
+	vi.mocked(spawn).mockReturnValueOnce(child as unknown as ReturnType<typeof spawn>)
+}
 
 function windowsFixture(diagnostics?: DesktopDiagnosticSink) {
 	Object.defineProperty(process, 'platform', { value: 'win32' })
@@ -508,6 +538,67 @@ describe('starting through a launcher that chooses the engine', () => {
 		expect(await runtime.request('test/echo')).toBe('Türkçe 🧪')
 	})
 
+	it('starts the second attempt only once the first one’s process has ended', async () => {
+		const { spawn: real } =
+			await vi.importActual<typeof import('node:child_process')>('node:child_process')
+		const children: ReturnType<typeof spawn>[] = []
+		const othersOver: boolean[] = []
+		const watching = ((...args: Parameters<typeof spawn>) => {
+			othersOver.push(children.every((c) => c.exitCode !== null || c.signalCode !== null))
+			const child = real(...args)
+			children.push(child)
+			return child
+		}) as typeof spawn
+		vi.mocked(spawn).mockImplementationOnce(watching).mockImplementationOnce(watching)
+		const { runtime } = launched([incompatible, good])
+
+		await runtime.start()
+
+		expect(othersOver).toEqual([true, true])
+	})
+
+	it('tries once more when the engine answers and breaks in the same read', async () => {
+		answersAndBreaks()
+		const { runtime, record, closed } = launched([good, good])
+
+		await runtime.start()
+
+		expect(record.attempts).toEqual([true, false])
+		expect(closed).toEqual([])
+		expect(await runtime.request('test/echo')).toBe('Türkçe 🧪')
+	})
+
+	it('starts nothing more once closed between two attempts, and the close waits for the first', async () => {
+		const { spawn: real } =
+			await vi.importActual<typeof import('node:child_process')>('node:child_process')
+		const children: ReturnType<typeof spawn>[] = []
+		vi.mocked(spawn).mockImplementationOnce(((...args: Parameters<typeof spawn>) => {
+			const child = real(...args)
+			children.push(child)
+			return child
+		}) as typeof spawn)
+		let closedWhenOver: Promise<boolean> | undefined
+		const launcher: HostLauncher = {
+			async start(attempt) {
+				await attempt(incompatible, { retryable: true }).catch(() => undefined)
+				const second = attempt(good, { retryable: false })
+				// The first process has been told to end and this call is waiting for it.
+				closedWhenOver = runtime
+					.close()
+					.then(() => children.every((c) => c.exitCode !== null || c.signalCode !== null))
+				await second
+				return { exited: () => {} }
+			},
+		}
+		const runtime = new RuntimeClient(process.cwd(), { program: 'unused', args: [], launcher })
+		clients.push(runtime)
+
+		await expect(runtime.start()).rejects.toBeInstanceOf(ExpectedRuntimeCloseError)
+
+		expect(await closedWhenOver).toBe(true)
+		expect(spawn).toHaveBeenCalledTimes(1)
+	})
+
 	it('ignores everything a discarded attempt’s process still does', async () => {
 		const { runtime, record } = launched([incompatible, good])
 		await runtime.start()
@@ -723,6 +814,32 @@ describe('an engine put to sleep', () => {
 		expect(runtime.pendingCount()).toBe(1)
 		await runtime.close()
 		await open
+	})
+	it('starts nothing when closed while a wake waits for the old process', async () => {
+		const runtime = client()
+		await runtime.start()
+		const asleep = runtime.sleep()
+		const woken = runtime.request('test/pid').then(
+			() => 'answered',
+			() => 'refused',
+		)
+
+		await Promise.all([asleep, runtime.close()])
+
+		expect(await woken).toBe('refused')
+		expect(spawn).toHaveBeenCalledTimes(1)
+	})
+	it('says once that a woken engine which answers and breaks at once is gone', async () => {
+		const runtime = client()
+		const closed = vi.fn()
+		runtime.on('closed', closed)
+		await runtime.start()
+		await runtime.sleep()
+		answersAndBreaks()
+
+		await expect(runtime.request('test/pid')).rejects.toThrow('connection closed')
+
+		expect(closed).toHaveBeenCalledTimes(1)
 	})
 	it('stays down when it is closed while asleep', async () => {
 		const runtime = client()

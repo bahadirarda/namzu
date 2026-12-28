@@ -17,7 +17,7 @@ let installed = false
  * an uncaught exception, the event loop emptying. It is synchronous on purpose.
  * An `exit` listener cannot await, so it starts no promise and no timer, signals
  * each live job with SIGKILL (its own kill when it gave one, then its process
- * group and any descendant found by the environment tag), and does not wait for any of them
+ * group and any program of it that left the group and can still be found), and does not wait for any of them
  * to stop or claim that they have. A job that was already stopped has been
  * untracked and is not touched.
  *

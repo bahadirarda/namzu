@@ -12,6 +12,34 @@ export const WORKFLOW_WAKE_PREFIX = '\u0001workflow-ended:'
 export const WORK_ENDED_NOTIFICATION = 'namzu/work/ended'
 export const WORK_WAKE_PREFIX = '\u0001work-ended'
 
+/** Background commands that were cut off, named when their conversation is opened again. */
+export const JOBS_CUT_NOTIFICATION = 'namzu/jobs/cut'
+
+/** Under the length a line's title is cut at, with room for the count of the rest. */
+const MAX_CUT_TITLE_CHARS = 180
+
+/** A notice that reads: the conversation and the line that names its cut-off commands. */
+export function readJobsCut(value: unknown): { sessionId: string; news: ThreadNews } | undefined {
+	if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+	const { sessionId, commands } = value as Record<string, unknown>
+	if (typeof sessionId !== 'string' || sessionId.length === 0 || !Array.isArray(commands))
+		return undefined
+	const names = commands.filter((name): name is string => typeof name === 'string' && name !== '')
+	// As many whole names as the line has room for; the rest are counted.
+	const listed: string[] = []
+	for (const name of names) {
+		const quoted = `“${name}”`
+		if (listed.length > 0 && [...listed, quoted].join(', ').length > MAX_CUT_TITLE_CHARS) break
+		listed.push(quoted)
+	}
+	const more = names.length - listed.length
+	const news = readThreadNews({
+		event: 'cut',
+		title: `${listed.join(', ')}${more > 0 ? ` and ${more} more` : ''}`,
+	})
+	return news?.title ? { sessionId, news } : undefined
+}
+
 /**
  * A new Overview's first turn: the app starts it with this as the prompt, the engine writes the words the
  * model reads, and no message of the person's is drawn for it. Pinned equal to the engine's own constant.

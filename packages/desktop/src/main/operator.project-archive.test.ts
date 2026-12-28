@@ -246,3 +246,67 @@ it.each([
 		expect(archivableChats([rows.at(-1) ?? chat], project.id)).toHaveLength(archivable)
 	},
 )
+
+/** The requests a removal makes of the engine, in order; `ending` runs while the servers end. */
+function removalRequests(ending: () => void = () => {}) {
+	const order: string[] = []
+	const request = RuntimeClient.prototype.request
+	const spy = vi.spyOn(RuntimeClient.prototype, 'request').mockImplementation(function (
+		this: RuntimeClient,
+		method,
+		params,
+		timeout,
+	) {
+		const name = /^namzu\/(?:jobs\/(stop-servers|list)|conversations\/(archive))$/.exec(method)
+		if (name) order.push(name[1] ?? name[2] ?? '')
+		if (name?.[1] === 'stop-servers') ending()
+		return request.call(this, method, params, timeout)
+	})
+	return { order, spy }
+}
+
+it('ends the servers of a conversation the watch archives, and goes on where the engine cannot', async () => {
+	const { owner } = await setup({ FIXTURE_ARCHIVE: '1' })
+	const { order, spy } = removalRequests()
+
+	// The fixture's engine has no method to end them.
+	await expect(
+		owner.removeConversation('saved', { stillWanted: () => true }),
+	).resolves.toMatchObject({ archived: true })
+
+	expect(spy).toHaveBeenCalledWith('namzu/jobs/stop-servers', { sessionId: 'runtime-saved' }, 8_000)
+	// The jobs are listed, and the conversation archived, only once the servers have ended.
+	expect(order[0]).toBe('stop-servers')
+	expect(order).toContain('archive')
+})
+
+it('ends no server for a removal the person asked for', async () => {
+	const { owner } = await setup({ FIXTURE_ARCHIVE: '1' })
+	const { order } = removalRequests()
+	await owner.removeConversation('saved')
+	expect(order).not.toContain('stop-servers')
+})
+
+it('ends no server of a project conversation whose threads are still working', async () => {
+	const { owner } = await setup({ FIXTURE_ARCHIVE: '1' }, { overview: true, replied: true })
+	vi.spyOn(owner as unknown as { threadsNow(): Promise<number> }, 'threadsNow').mockResolvedValue(1)
+	const { order } = removalRequests()
+	await expect(owner.removeConversation('saved', { stillWanted: () => true })).rejects.toThrow(
+		'Threads of this project are still working.',
+	)
+	expect(order).toEqual([])
+})
+
+it('archives nothing that stopped being wanted while its servers ended', async () => {
+	const { owner } = await setup({ FIXTURE_ARCHIVE: '1' })
+	let wanted = true
+	const { order } = removalRequests(() => {
+		wanted = false
+	})
+	await expect(owner.removeConversation('saved', { stillWanted: () => wanted })).rejects.toThrow(
+		'This conversation changed while removing it.',
+	)
+	expect(order).not.toContain('archive')
+	// The conversation is left whole: the person can still remove it.
+	await expect(owner.removeConversation('saved')).resolves.toMatchObject({ archived: true })
+})

@@ -242,7 +242,10 @@ export interface ComposerProps {
 	readonly loadModelArguments?: (signal: AbortSignal) => Promise<readonly string[]>
 	/** The project's files and folders, for `@` completion. */
 	readonly mentionCandidates?: readonly string[]
-	/** Called when an `@` mention opens, so the list above can be read again. */
+	/**
+	 * Called when an `@` mention opens, so the list above can be read again, and when the box comes
+	 * to hold the name of an earlier conversation (recalled or restored), which needs that list.
+	 */
 	readonly onMentionOpen?: () => void
 	/** Completes a typed path from the disk: after `@`, and with Tab. */
 	readonly listPaths?: PathLister
@@ -537,6 +540,8 @@ export interface ComposerDraft {
 	readonly pasted?: readonly { readonly start: number; readonly end: number }[]
 	/** `text` came with the launch, not from the box: it starts no `!` or `/` command. */
 	readonly words?: boolean
+	/** `text` is what the person typed, written back for them to go on with. */
+	readonly typed?: true
 }
 
 /** The first word of a message, by which a launch message is known again. */
@@ -1328,6 +1333,10 @@ export function Composer({
 	useEffect(() => {
 		if (mentionOpen) onMentionOpen?.()
 	}, [mentionOpen, onMentionOpen])
+	const namesConversation = value.includes(' (conversation')
+	useEffect(() => {
+		if (namesConversation) onMentionOpen?.()
+	}, [namesConversation, onMentionOpen])
 	// The path was finished, left or erased: Tab's menu does not come back by itself.
 	const pathMenuGone = pathMenuAt !== null && pathWord?.start !== pathMenuAt
 	useEffect(() => {
@@ -1715,7 +1724,7 @@ export function Composer({
 				vimUndoBaseRef.current = null
 				publishVim()
 			}
-			setBuffer(boxText, boxText.length, 'restored')
+			setBuffer(boxText, boxText.length, draft.typed ? 'typed' : 'restored')
 			if (triggers && draft.triggers?.length) {
 				const selected = new Set(draft.triggers)
 				const hits = detectTriggers(restoredText, triggers.registry, triggers.context, {

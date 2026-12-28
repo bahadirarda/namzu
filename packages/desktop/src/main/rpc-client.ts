@@ -132,6 +132,7 @@ export class RuntimeClient extends EventEmitter {
 	/** The engine cannot read this computer's files, so a file goes to it as a copy. */
 	noHostFiles = false
 	commandList = false
+	mentionList = false
 	conversationCompaction = false
 	private promptReplaces = false
 	private retryLastTurn = false
@@ -318,6 +319,10 @@ export class RuntimeClient extends EventEmitter {
 	supportsUserMcpServers(): boolean {
 		return this.userMcpServers
 	}
+	private connectorTools = false
+	supportsConnectorTools(): boolean {
+		return this.connectorTools
+	}
 	private mcpSwitch = false
 	/** A host that predates the tool server switch does not list `namzu/mcp/set-enabled`. */
 	supportsMcpSwitch(): boolean {
@@ -492,6 +497,11 @@ export class RuntimeClient extends EventEmitter {
 	supportsProjectPrReview(): boolean {
 		return this.projectPrReview
 	}
+	private projectPrAction = false
+	/** A host that predates it marks ready, merges and answers nothing. */
+	supportsProjectPrAction(): boolean {
+		return this.projectPrAction
+	}
 	private projectBranches = false
 	/** A host that predates branch switching lists no branches and switches none. */
 	supportsProjectBranches(): boolean {
@@ -501,6 +511,10 @@ export class RuntimeClient extends EventEmitter {
 	/** A host that predates reviews from the app composes none. */
 	supportsProjectReview(): boolean {
 		return this.projectReview
+	}
+	private projectAutoVerify = false
+	supportsProjectAutoVerify(): boolean {
+		return this.projectAutoVerify
 	}
 	private customEndpoints = false
 	supportsCustomEndpoints(): boolean {
@@ -667,6 +681,10 @@ export class RuntimeClient extends EventEmitter {
 	/** True while a start on a fetched engine may be answered by another try: failures are held back. */
 	private quiet = false
 	private suppressed?: Error
+	/** A close was asked for from outside: no further attempt is started, whatever it resets. */
+	private retired = false
+	/** A failed attempt's process on its way out; a close waits for it too. */
+	private discarding?: Promise<unknown>
 	/** Which spawned process the handlers still speak for; a discarded attempt's are ignored. */
 	private generation = 0
 	private run?: HostRun
@@ -681,6 +699,7 @@ export class RuntimeClient extends EventEmitter {
 			const run = await launcher.start(
 				async (spec, info) => {
 					await this.discardAttempt()
+					if (this.retired) throw new ExpectedRuntimeCloseError()
 					this.quiet = info.retryable
 					await this.startOn({ ...this.command, ...spec })
 					this.quiet = false
@@ -711,11 +730,15 @@ export class RuntimeClient extends EventEmitter {
 	private async discardAttempt(): Promise<void> {
 		const child = this.child
 		if (!child) return
+		// One that never started, or is already over, has nothing to wait for.
+		const over =
+			!child.pid || this.processClosed || child.exitCode !== null || child.signalCode !== null
+		const exited = over ? undefined : new Promise((resolve) => child.once('exit', resolve))
 		this.generation++
 		for (const entry of this.pending.values()) clearTimeout(entry.timer)
 		this.pending.clear()
 		this.child = undefined
-		this.closed = false
+		this.closed = this.retired
 		this.expectedClose = false
 		this.processClosed = false
 		this.shutdown = undefined
@@ -731,6 +754,13 @@ export class RuntimeClient extends EventEmitter {
 		} catch {
 			// already gone
 		}
+		if (!exited) return
+		// The next engine starts only after this one is gone: two would share the person's home.
+		const force = setTimeout(() => child.kill('SIGKILL'), 1_000)
+		this.discarding = exited
+		await exited
+		this.discarding = undefined
+		clearTimeout(force)
 	}
 
 	private async startOn(command: RuntimeCommand): Promise<void> {
@@ -792,6 +822,8 @@ export class RuntimeClient extends EventEmitter {
 			desktopInitializeParams(command.clientVersion, command.capabilities?.()),
 			30_000,
 		)) as AcpInitializeResult
+		// It answered and broke in the same breath: this start failed, whoever asked for it.
+		if (this.closed) throw new Error('The Namzu connection closed.')
 		this.promptAttachments = result.promptAttachments === true
 		this.promptOptions = result.promptOptions === true
 		this.permissionModes = Array.isArray(result.promptPermissionModes)
@@ -836,6 +868,7 @@ export class RuntimeClient extends EventEmitter {
 		this.mcpServers = offers('mcpServers')
 		this.userMcpServers = offers('userMcpServers')
 		this.mcpSwitch = offers('mcpSwitch')
+		this.connectorTools = offers('connectorTools')
 		this.skillsList = offers('skillsList')
 		this.skillsCatalog = offers('skillsCatalog')
 		this.skillsManage = offers('skillsManage')
@@ -874,7 +907,9 @@ export class RuntimeClient extends EventEmitter {
 		this.projectStage = offers('projectStage')
 		this.projectBranches = offers('projectBranches')
 		this.projectReview = offers('projectReview')
+		this.projectAutoVerify = offers('projectAutoVerify')
 		this.projectPrReview = offers('projectPrReview')
+		this.projectPrAction = offers('projectPrAction')
 		this.turnRetry = offers('turnRetry')
 		this.retryLastTurn = offers('retryLastTurn')
 		this.abandonPaused = offers('abandonPaused')
@@ -883,6 +918,7 @@ export class RuntimeClient extends EventEmitter {
 		this.turnRewind = offers('turnRewind')
 		this.turnTakeBack = offers('turnTakeBack')
 		this.commandList = offers('commandList')
+		this.mentionList = offers('mentionList')
 		this.conversationCompaction = offers('conversationCompaction')
 		this.agents = offers('agents')
 		this.agentMessage = offers('agentMessage')
@@ -906,7 +942,7 @@ export class RuntimeClient extends EventEmitter {
 			result.agentInfo?.name !== 'namzu' ||
 			!REQUIRED_EXTENSIONS.every((method) => result.extensions?.includes(method))
 		) {
-			this.close()
+			this.shut()
 			throw new ExpectedHostAnswer(
 				'Update Namzu to a version that supports the desktop application.',
 			)
@@ -963,7 +999,7 @@ export class RuntimeClient extends EventEmitter {
 		this.sleeping = true
 		this.report('engine_stopped', { reason })
 		try {
-			await this.close()
+			await this.shut()
 		} catch (error) {
 			// A process that would not stop is not asleep: it is closed the ordinary way, loudly.
 			this.sleeping = false
@@ -976,7 +1012,8 @@ export class RuntimeClient extends EventEmitter {
 		this.wakeRun ??= waking.run(true, async () => {
 			try {
 				await this.shutdown?.catch(() => undefined)
-				if (!this.sleeping) throw new ExpectedRuntimeCloseError()
+				// Closed for good while the old process was ending: nothing is started.
+				if (!this.sleeping || this.retired) throw new ExpectedRuntimeCloseError()
 				this.child = undefined
 				this.closed = false
 				this.expectedClose = false
@@ -998,9 +1035,9 @@ export class RuntimeClient extends EventEmitter {
 				this.unstarted = false
 			} catch (error) {
 				const failure = error instanceof Error ? error : new Error(String(error))
-				const retired = !this.sleeping
+				const over = !this.sleeping || this.retired
 				this.sleeping = false
-				if (!retired) {
+				if (!over) {
 					// A start that failed said nothing while it was asleep: everyone hears of it now, once.
 					this.closed = false
 					this.fail(failure)
@@ -1100,7 +1137,7 @@ export class RuntimeClient extends EventEmitter {
 					'Namzu received more data than it could handle, so the connection was reset. Try again.',
 				),
 			)
-			this.close()
+			this.shut()
 			return
 		}
 		let rest = text
@@ -1190,7 +1227,7 @@ export class RuntimeClient extends EventEmitter {
 				}
 			} catch (error) {
 				this.fail(error instanceof Error ? error : new Error(String(error)))
-				this.close()
+				this.shut()
 				return
 			}
 			newline = rest.indexOf('\n')
@@ -1226,7 +1263,13 @@ export class RuntimeClient extends EventEmitter {
 			else if (!this.sleeping) this.emit('closed', error)
 		}
 	}
+	/** Ends the connection for good. */
 	close(): Promise<void> {
+		this.retired = true
+		return this.shut()
+	}
+	/** Ends the process; a start under way may still try another, and a sleeping one can wake. */
+	private shut(): Promise<void> {
 		if (this.sleeping && !this.wakeRun && (this.shutdown || !this.child)) {
 			// Closed for good while asleep: it stays down, and nothing wakes it again.
 			this.sleeping = false
@@ -1238,7 +1281,8 @@ export class RuntimeClient extends EventEmitter {
 		if (!this.closed) this.expectedClose = true
 		this.fail(new ExpectedRuntimeCloseError(), true)
 		const child = this.child
-		if (!child?.pid || this.processClosed) return Promise.resolve()
+		if (!child?.pid || this.processClosed)
+			return this.discarding ? this.discarding.then(() => undefined) : Promise.resolve()
 		const shutdown = new Promise<void>((resolve, reject) => {
 			let kill: ReturnType<typeof setTimeout> | undefined
 			const finish = () => {

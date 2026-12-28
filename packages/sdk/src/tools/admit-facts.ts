@@ -1,4 +1,5 @@
 import type {
+	ReviewFindingFact,
 	ToolDiffHunk,
 	ToolFacts,
 	ToolFailureReason,
@@ -429,6 +430,31 @@ export function admitToolFacts(value: unknown): ToolFacts | undefined {
 					? { error: value.error.slice(0, MAX_PAGE_ADDRESS_CHARS) }
 					: {}),
 			}
+		}
+		case 'findings': {
+			if (!Array.isArray(value.findings)) return undefined
+			const findings: ReviewFindingFact[] = []
+			for (const item of value.findings.slice(0, 32)) {
+				if (!isRecord(item)) return undefined
+				const file = text(item.file)
+				const title = text(item.title)
+				const summary = text(item.summary)
+				if (!file || !title || !summary) return undefined
+				const line = count(item.line)
+				const failure = text(item.failure)
+				const outcome = item.outcome
+				findings.push({
+					file: file.slice(0, 1_024),
+					...(line ? { line } : {}),
+					title: title.slice(0, 120),
+					summary: summary.slice(0, 1_000),
+					...(failure ? { failure: failure.slice(0, 1_000) } : {}),
+					...(outcome === 'fixed' || outcome === 'skipped' || outcome === 'no_change_needed'
+						? { outcome }
+						: {}),
+				})
+			}
+			return { kind: 'findings', findings }
 		}
 		case 'failure': {
 			const reason = FAILURE_REASONS.find((candidate) => candidate === value.reason)

@@ -414,7 +414,7 @@ export function shellProgress(
 	let printed: ToolOutputWindow | undefined
 	if (signal) offerPrintedOutput(signal, () => printed)
 
-	return ({ stream, data }: { stream: 'stdout' | 'stderr'; data: string }): void => {
+	const output = ({ stream, data }: { stream: 'stdout' | 'stderr'; data: string }): void => {
 		let line = partial[stream]
 		let latest = ''
 		let start = 0
@@ -430,15 +430,29 @@ export function shellProgress(
 		partial[stream] = line
 		const message = progressLine(line) || latest
 		if (message) lastMessage = message
-		const output = window.append(stream, data)
-		printed = output
+		const latestOutput = window.append(stream, data)
+		printed = latestOutput
 		if (!lastMessage) return
 		try {
-			report(lastMessage, undefined, { outputLines, output })
+			report(lastMessage, undefined, { outputLines, output: latestOutput })
 		} catch {
 			// A diagnostic observer cannot break the process output reader.
 		}
 	}
+	return Object.assign(output, {
+		/** The command's process is over; what it printed last is said again with that. */
+		ended(failed: boolean): void {
+			try {
+				report(lastMessage, undefined, {
+					outputLines,
+					...(printed ? { output: printed } : {}),
+					ended: { failed },
+				})
+			} catch {
+				// As above.
+			}
+		},
+	})
 }
 
 /** A progress callback for {@link execHostShell}: one line, per stream, coalesced. */
@@ -1179,6 +1193,7 @@ async function runTerminalCommand(
 		const { exitCode, signal } = ending
 		const judged = exitCode === undefined ? undefined : judgeExit(input.command, exitCode)
 		const answered = judged !== undefined && !judged.isError
+		progress?.ended(!answered)
 		return {
 			success: answered,
 			output: [
@@ -1574,6 +1589,12 @@ const BashToolBase = defineTool({
 				.filter(Boolean)
 				.join('\n\n')
 
+			onOutput?.ended(
+				result.timedOut ||
+					judgeExit(input.command, result.exitCode).isError ||
+					result.attribution?.kind === 'runner-failure',
+			)
+
 			if (
 				result.exitCode === 0 &&
 				!result.timedOut &&
@@ -1816,6 +1837,7 @@ const BashToolBase = defineTool({
 					},
 				}
 			}
+			onOutput?.ended(false)
 			const reset = await settle()
 			await creditShellReads(input.command, context, startDirectory)
 			// A command whose whole output is one data:image block gave a picture.
@@ -1911,6 +1933,7 @@ const BashToolBase = defineTool({
 			const judged =
 				!timedOut && exitCode !== undefined ? judgeExit(input.command, exitCode) : undefined
 			const answered = judged !== undefined && !judged.isError
+			onOutput?.ended(!answered)
 			const reset = await settle()
 			const output = [
 				formatShellOutput(failure.stdout, failure.stderr, failure.stdoutBytes, failure.stderrBytes),

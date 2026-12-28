@@ -10,7 +10,10 @@ import {
 	PROVIDER_REGISTRY,
 	type Preferences,
 } from '../../integrations/providers/index.js'
-import { PAST_CONVERSATION_SEARCH_TOOL } from '../../integrations/sessions/past-conversations.js'
+import {
+	PAST_CONVERSATION_READ_TOOL,
+	PAST_CONVERSATION_SEARCH_TOOL,
+} from '../../integrations/sessions/past-conversations.js'
 import {
 	type CliSessions,
 	closeSessions,
@@ -104,21 +107,23 @@ describe('past-conversation search in the session', () => {
 		expect(deferred.system).toContain(PAST_CONVERSATION_SEARCH_TOOL)
 	})
 
-	it('off leaves the tool list and the prompt exactly as they were without the tool', async () => {
+	it('off leaves the tool list and the prompt exactly as they were without the tools', async () => {
+		const tools = [PAST_CONVERSATION_SEARCH_TOOL, PAST_CONVERSATION_READ_TOOL]
 		for (const toolLoading of ['eager', 'deferred'] as const) {
 			const on = await run({ toolLoading })
 			const off = await run({ toolLoading, memory: { searchPastConversations: false } })
-			expect(off.session.toolNames()).not.toContain(PAST_CONVERSATION_SEARCH_TOOL)
-			expect(off.offered).not.toContain(PAST_CONVERSATION_SEARCH_TOOL)
-			expect(off.system).not.toContain(PAST_CONVERSATION_SEARCH_TOOL)
-			// On differs from off by that one tool and nothing else in the tool list.
-			expect(on.offered.filter((name) => name !== PAST_CONVERSATION_SEARCH_TOOL)).toEqual(
-				off.offered,
-			)
-			// The prompt differs only by the one deferred-tool line, and only when tools are deferred.
+			for (const tool of tools) {
+				expect(on.session.toolNames()).toContain(tool)
+				expect(off.session.toolNames()).not.toContain(tool)
+				expect(off.offered).not.toContain(tool)
+				expect(off.system).not.toContain(tool)
+			}
+			// On differs from off by those two tools and nothing else in the tool list.
+			expect(on.offered.filter((name) => !tools.includes(name))).toEqual(off.offered)
+			// The prompt differs only by their deferred-tool lines, and only when tools are deferred.
 			const stripped = on.system
 				.split('\n')
-				.filter((line) => !line.includes(PAST_CONVERSATION_SEARCH_TOOL))
+				.filter((line) => !tools.some((tool) => line.includes(tool)))
 				.join('\n')
 			expect(stripped).toBe(off.system)
 		}

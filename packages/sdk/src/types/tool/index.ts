@@ -1193,6 +1193,11 @@ export interface ToolProgressDetails {
 	/** Lines of output the call has produced so far, counted by the tool itself (never by a renderer from what it was shown). */
 	readonly outputLines?: number
 	readonly output?: ToolOutputWindow
+	/**
+	 * A command's own process has ended. The call is still open: its result is
+	 * yet to be recorded, and `tool_completed` follows.
+	 */
+	readonly ended?: { readonly failed: boolean }
 }
 
 export interface ToolResult {
@@ -1626,6 +1631,13 @@ export interface ToolDefinition<TInput = unknown> extends ToolPresentation<TInpu
 	requiresApproval?(input: TInput): boolean
 
 	/**
+	 * Why {@link requiresApproval} asks about this call, as one short sentence in
+	 * a person's words, shown on the approval. Absent or `undefined`, the
+	 * approval shows no reason of the tool's own.
+	 */
+	approvalReason?(input: TInput): string | undefined
+
+	/**
 	 * What the auto-mode safety classifier is shown of this call.
 	 *
 	 * The classifier (`createAutoReviewClassifier`, review mode `classify`)
@@ -1789,6 +1801,7 @@ export * from './repair.js'
 
 export type {
 	ToolCallView,
+	ReviewFindingFact,
 	ToolDiffHunk,
 	ToolFacts,
 	ToolFailureReason,

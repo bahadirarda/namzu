@@ -282,6 +282,12 @@ flow(
 		// The stop can be tried again, so it is one card: its ring 12 under the work row, its sentence 16
 		// inside the ring, and the sentence and the row of actions both held by it.
 		await expect(region).toHaveAttribute("data-card", "");
+		// A reply's first words rise into place once: the whole reply column, from 10 px under, a little past its
+		// place and back. One that fails this soon is still on its way, and the gap asked about is the one it
+		// comes to rest with.
+		await work.evaluate((node) =>
+			Promise.all(node.closest(".reply-column").getAnimations().map((a) => a.finished.catch(() => undefined))),
+		);
 		const workBottom = await work.evaluate((node) => node.getBoundingClientRect().bottom);
 		const card = await region.evaluate((node) => {
 			const rect = node.getBoundingClientRect();

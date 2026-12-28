@@ -478,6 +478,7 @@ const PowerShellToolBase = defineTool({
 					},
 				}
 			}
+			onOutput?.ended(false)
 			const reset = await settle()
 			return {
 				success: true,
@@ -519,7 +520,6 @@ const PowerShellToolBase = defineTool({
 				failure.stdoutTruncated ? 'stdout' : '',
 				failure.stderrTruncated ? 'stderr' : '',
 			].filter(Boolean)
-			const reset = await settle()
 			// A search that found nothing answered the question, as it does under bash. A 1 that is
 			// PowerShell's own (a program that is not installed) stays a failure.
 			const judged =
@@ -527,6 +527,8 @@ const PowerShellToolBase = defineTool({
 					? undefined
 					: judgePowerShellExit(input.command, exitCode)
 			const answered = judged !== undefined && !judged.isError
+			onOutput?.ended(!answered)
+			const reset = await settle()
 			const output = [
 				formatShellOutput(failure.stdout, failure.stderr),
 				clipped.length > 0

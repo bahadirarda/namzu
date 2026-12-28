@@ -811,6 +811,10 @@ export function takeHeldHostOutput(child: object): HeldHostOutput | undefined {
 	return held
 }
 
+/** Where a POSIX command's environment can be read back, to find what left its group. */
+const carriesTag = (platform: NodeJS.Platform): boolean =>
+	platform === 'linux' || platform === 'darwin'
+
 /**
  * Start one command on the host, in the shell {@link hostCommandShell} chose.
  *
@@ -849,12 +853,13 @@ export function spawnHostShell(
 	const spawned = hostShellSpawn(command, options.env, shell, options.mergeStderr === true)
 	// Tag the shell so a kill can find what a forked command left: under Git
 	// Bash, the processes its runtime forked out of the Windows tree's reach; on
-	// Linux, the ones that started their own session and so left the process
-	// group. Other platforms have neither a bash runtime nor `/proc` to look in.
+	// Linux and macOS, the ones that started their own session and so left the
+	// process group. Other platforms have neither a bash runtime nor a way to
+	// read another process's environment.
 	const platform = options.platform ?? process.platform
 	const windowsBash = shell.windows === true && shell.path !== undefined
 	const tag =
-		windowsBash || (shell.windows !== true && platform === 'linux') ? randomUUID() : undefined
+		windowsBash || (shell.windows !== true && carriesTag(platform)) ? randomUUID() : undefined
 	// Every command the kernel runs on a session's behalf says so in its environment, and a program
 	// that must not be run by a model (`namzu send`) reads it. See `process/session-child.ts`.
 	const marked = withUtf8Python(withSessionChildMarker(spawned.env, platform), platform)
@@ -932,7 +937,7 @@ export function hostTerminalSpawn(
 } {
 	const spawned = hostShellSpawn(command, env, shell)
 	if (spawned.file === undefined) throw new Error('This host has no shell a terminal can run.')
-	const tag = process.platform === 'linux' ? randomUUID() : undefined
+	const tag = carriesTag(process.platform) ? randomUUID() : undefined
 	const marked = withUtf8Python(withSessionChildMarker(spawned.env))
 	const full: NodeJS.ProcessEnv = {
 		...marked,

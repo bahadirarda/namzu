@@ -91,6 +91,7 @@ import {
 } from '../integrations/providers/m365-proxy.js'
 import { M365Provider } from '../integrations/providers/m365/provider.js'
 import { promptCacheTtl, setPromptCacheTtl } from '../integrations/providers/prompt-cache-ttl.js'
+import { REPORT_FINDINGS_TOOL } from '../integrations/review/findings-tool.js'
 import { createOpenUrlTool } from '../integrations/web/open-url.js'
 import {
 	createWebSearchTool,
@@ -126,6 +127,7 @@ import type { DiffInfo } from './diff-view.js'
 import { displayPath } from './display-path.js'
 import { withoutJobFooter } from './job-result-footer.js'
 import { createLiveModelStep } from './live-model-step.js'
+import { openInBrowser } from './open-browser.js'
 import { homePath, localEndpoint } from './person-terms.js'
 import { explainFailure, workingDirectoryProblem } from './plain-failure.js'
 import { type ResumeEnd, type ResumedTurnParams, resumedEvents } from './resumed-events.js'
@@ -312,6 +314,7 @@ import {
 	createWebFetchTool,
 	deferred,
 	describeToolCatalogTokens,
+	effectiveBashWorkingDirectory,
 	ensureProject,
 	filtered,
 	findPendingCheckpoint,
@@ -325,6 +328,7 @@ import {
 	getMonitorTools,
 	getNotebookTools,
 	getPowerShellTools,
+	hostCommandShell,
 	isClaimableTaskStore,
 	isNamzuError,
 	isReviewExempt,
@@ -524,7 +528,13 @@ import {
 	withSessionLearningFeed,
 } from '../integrations/learning/session-feed.js'
 import { openLearningTarget } from '../integrations/learning/session-store.js'
-import { elicitThroughQuestions } from '../integrations/mcp/elicitation.js'
+import { signInThroughQuestions } from '../integrations/mcp/call-sign-in.js'
+import { elicitThroughQuestions, openThroughQuestion } from '../integrations/mcp/elicitation.js'
+import {
+	connectorFilesDirectory,
+	createConnectorFiles,
+	prepareConnectorFilesDirectory,
+} from '../integrations/mcp/files.js'
 import type { McpPersonActions } from '../integrations/mcp/person-commands.js'
 import {
 	listedMcpResources,
@@ -539,6 +549,7 @@ import {
 import {
 	type ConnectedMcpServer,
 	type FailedMcpServer,
+	type McpConnection,
 	type McpResourceListing,
 	type McpServerSpec,
 	type McpServersConfig,
@@ -546,6 +557,11 @@ import {
 	startMcpServers,
 } from '../integrations/mcp/servers.js'
 import { pluginSwitchOf, readMcpSwitches } from '../integrations/mcp/switch.js'
+import {
+	connectorChoiceRules,
+	readToolChoices,
+	toolHash,
+} from '../integrations/mcp/tool-choices.js'
 import { type MonitorInbox, createMonitorInbox } from '../integrations/monitors/inbox.js'
 import { MONITOR_WEB_ACCESS_HINT } from '../integrations/monitors/web-access-hint.js'
 import { collectOutstanding } from '../integrations/outstanding/collect.js'
@@ -670,8 +686,16 @@ import {
 	releaseConversationEvidence,
 } from '../integrations/sessions/conversation-search.js'
 import { createConversationEvidenceRecall } from '../integrations/sessions/evidence-recall.js'
-import { recordJobEnds } from '../integrations/sessions/job-ends.js'
-import { buildPastConversationSearchTool } from '../integrations/sessions/past-conversations.js'
+import {
+	CUT_JOB_PREFIX,
+	cutJobNotices,
+	markCutJobsTold,
+	recordJobEnds,
+} from '../integrations/sessions/job-ends.js'
+import {
+	buildPastConversationReadTool,
+	buildPastConversationSearchTool,
+} from '../integrations/sessions/past-conversations.js'
 import { wordsOf } from '../integrations/sessions/person-words.js'
 import {
 	SideConversationSource,
@@ -840,7 +864,7 @@ import {
 	settleLocalSettings,
 } from '../permissions/local-settings.js'
 import type { PermissionMode } from '../permissions/mode.js'
-import { cliGate } from '../permissions/read-only-gate.js'
+import { DEV_SERVER_ALLOWANCE, cliGate } from '../permissions/read-only-gate.js'
 import { tableHoldsRule } from '../permissions/rule-screen.js'
 import { withSandboxShell } from '../permissions/sandbox-shell.js'
 import { type SessionAllow, createSessionAllows } from '../permissions/session-allow.js'
@@ -1055,6 +1079,8 @@ export type AgentEvent =
 			readonly fraction?: number
 			/** Lines of output the call has produced so far, counted by the tool (a shell command). */
 			readonly outputLines?: number
+			/** A shell command's process has ended; `tool-end` follows once it is recorded. */
+			readonly ended?: { readonly failed: boolean }
 	  }
 	| {
 			readonly kind: 'tool-end'
@@ -1464,6 +1490,8 @@ export type UserQuestion = Extract<
 	 * over instead of answering. Absent on the host's own yes/no screens.
 	 */
 	readonly discussable?: true
+	/** Set when a connected service asks: who, and what it says. */
+	readonly elicitation?: { readonly server: string; readonly message: string }
 }
 
 /**
@@ -2108,8 +2136,13 @@ export interface AgentSession {
 	 * only records. The terminal calls it on a timer and when a run changes.
 	 */
 	readonly progressNotices?: () => readonly ProgressNotice[]
-	/** The agents, workflows, jobs and monitors of this session that are still going, read just now. */
+	/**
+	 * The agents, workflows, jobs and monitors of this session that are still going and can end,
+	 * read just now: its running development servers are left out.
+	 */
 	readonly outstandingWork?: () => readonly Liveness[]
+	/** Ends the development servers this session started, while nothing else of it runs. */
+	readonly stopServers?: () => Promise<void>
 	/**
 	 * Told when a job or a workflow run of this session ends, so a waiter can look
 	 * at once. Running agents offer no end event: a waiter keeps a slow look for them.
@@ -3371,6 +3404,8 @@ export const EAGER_TOOLS_WHEN_DEFERRED = [
 	'web_fetch',
 	// The delegation tool.
 	AGENT_LAUNCH_TOOL,
+	// A review hands its findings over by name: behind a search they would arrive as prose.
+	REPORT_FINDINGS_TOOL,
 	'ask_user_question',
 	// The self-paced loop's pacing call: a tick has to be able to end by calling it,
 	// without a search first. Idle sessions pay for one short schema.
@@ -3851,6 +3886,11 @@ export interface AgentSessionOptions {
 	 * That stays the behaviour for anyone who writes no config.
 	 */
 	readonly rules?: readonly AuthorizationRule[]
+	/**
+	 * The rules are a permission set of their own (a scheduled job's): what the person always
+	 * allowed on a connector's page does not widen it. Their blocks and asks still hold.
+	 */
+	readonly ownPermissionSet?: boolean
 	/** The same rules as saved now, for a host whose person changes them while this session runs. */
 	readonly readCurrentRules?: () => readonly AuthorizationRule[] | undefined
 	/** Whether Settings now refuses files outside the project; only ever tightens `permissionSettings`. */
@@ -4330,6 +4370,13 @@ export interface AgentSessionOptions {
 	 */
 	readonly openUrl?: boolean
 	/**
+	 * Offer `dev_server`, which starts the servers of `.namzu/launch.json`: a
+	 * conversation of the desktop app that runs commands on this machine. It is
+	 * mounted only where the Browser pane can show the page and the session can
+	 * keep a background job.
+	 */
+	readonly devServers?: boolean
+	/**
 	 * A real session of a person or a headless run: when this computer has no Python, fetch it in
 	 * the background. Left off by tests, evals, scheduled runs and other unattended work.
 	 */
@@ -4390,6 +4437,42 @@ export async function createAgentSession(
 		// An untrusted folder's local file is not read, so an answer there is not written to it.
 		trusted: () => options.folderTrusted === true || isTrusted(cwd),
 	})
+	// Files a server returns or is sent: kept per conversation, and asked about before the first one.
+	const connectorFiles = createConnectorFiles({
+		home: () => paths.home,
+		session: () => String(scope.sessionId),
+		identity: (server) => connectorListing.of?.(server)?.at,
+		// An `ask` rule of theirs on reading holds for a file that is sent, too.
+		asksBeforeReading: (path) => {
+			// A relative path starts where the shell now is, as it does for the file tools.
+			const here = effectiveBashWorkingDirectory(String(scope.sessionId), cwd)
+			return [path, resolve(here, path)].some((spelling) =>
+				askedByRule(sessionRules, {
+					toolName: 'read',
+					toolInput: { path: spelling },
+					toolDef: undefined,
+				}),
+			)
+		},
+	})
+	// Set once the servers are declared, further down; the rules read it at each call.
+	const connectorListing: { of?: McpConnection['listedTools'] } = {}
+	// A block or an ask chosen on a connector's page, read beside the rules a turn is gated by.
+	const choiceRules = (own: readonly AuthorizationRule[] | undefined) =>
+		connectorChoiceRules({
+			namzuHome: resolveNamzuHome,
+			seen: (server, tool) => {
+				const found = connectorListing.of?.(server)
+				const definition = found?.tools.get(tool)
+				return found && definition ? { at: found.at, hash: toolHash(definition) } : undefined
+			},
+			elsewhere: (call) => {
+				if (new AuthorizationGate(gateFor(own), cliLogger()).evaluate(call).decision === 'deny')
+					return 'deny'
+				return askedByRule(own, call) ? 'ask' : undefined
+			},
+		})
+	const connectorRules = choiceRules(options.rules)
 	// The operator's rules and the remembered answers; the in-sandbox shell
 	// allowance is added behind them once the sandbox below is resolved.
 	let sessionRules: readonly AuthorizationRule[] = [
@@ -4403,7 +4486,12 @@ export async function createAgentSession(
 					}),
 				]
 			: []),
+		// What the person chose on a connector's page: a block or an ask before their other rules,
+		// an always allow after them.
+		connectorRules.tighter,
 		...(options.rules ?? []),
+		// A permission set of its own (a scheduled job's) is not widened by an always allow.
+		...(options.ownPermissionSet ? [] : [connectorRules.allow]),
 		sessionAllows.rule,
 	]
 	const fileObservations = new Map<
@@ -5303,18 +5391,20 @@ export async function createAgentSession(
 	// Another Namzu learns from this that a conversation is still in use here.
 	if (jobRegistry) holdWhileJobsRun(jobRegistry, resolveNamzuHome(), () => String(scope.sessionId))
 	// How each job ends is kept with its conversation, for when that is opened again.
-	if (jobRegistry && !options.ephemeral)
-		recordJobEnds({
-			registry: jobRegistry,
-			owner: scope.sessionId,
-			paths,
-			conversation: () => scope.sessionId,
-			onError: (error) =>
-				cliLogger().warn(
-					'A background job’s end was not written beside its conversation',
-					exceptionAttributes(error),
-				),
-		})
+	const jobRecord =
+		jobRegistry && !options.ephemeral
+			? recordJobEnds({
+					registry: jobRegistry,
+					owner: scope.sessionId,
+					paths,
+					conversation: () => scope.sessionId,
+					onError: (error) =>
+						cliLogger().warn(
+							'A background job was not written beside its conversation',
+							exceptionAttributes(error),
+						),
+				})
+			: undefined
 	/** Told when a job of this session or a workflow run ends; agents offer no such event. */
 	const workEndListeners = new Set<() => void>()
 	const notifyWorkEnd = () => {
@@ -6501,6 +6591,14 @@ export async function createAgentSession(
 					? undefined
 					: elicitationHooks(hookManager, () => String(scope.sessionId)),
 		),
+		elicitUrl: openThroughQuestion(() => elicitationHost.ask, openInBrowser),
+		signIn: signInThroughQuestions(() => elicitationHost.ask),
+		files: connectorFiles.hooks,
+		blocked: (server: string, tool: string) =>
+			readToolChoices(resolveNamzuHome()).blocked(server, tool),
+		choicesUnknown: () => readToolChoices(resolveNamzuHome()).problem !== undefined,
+		skillsChoice: (server: string, at: string) =>
+			readToolChoices(resolveNamzuHome()).skills(server, at),
 	}
 	const mcp =
 		options.toolServers === 'background'
@@ -6709,18 +6807,16 @@ export async function createAgentSession(
 		options.memory?.searchPastConversations !== false
 	) {
 		const sessions = options.conversationSessions
+		const pastScope = (context: ToolContext) => {
+			const owner = delegationScopes.get(context.turnId)
+			if (!owner || owner.projectId !== sessions.projectId || owner.tenantId !== sessions.tenantId)
+				throw new Error('The requesting turn does not own this conversation.')
+			return { sessions, sessionId: owner.sessionId }
+		}
 		toolsets.push(
 			toolset('past-conversations', [
-				buildPastConversationSearchTool((context) => {
-					const owner = delegationScopes.get(context.turnId)
-					if (
-						!owner ||
-						owner.projectId !== sessions.projectId ||
-						owner.tenantId !== sessions.tenantId
-					)
-						throw new Error('The requesting turn does not own this conversation.')
-					return { sessions, sessionId: owner.sessionId }
-				}),
+				buildPastConversationSearchTool(pastScope),
+				buildPastConversationReadTool(pastScope),
 			]),
 		)
 	}
@@ -7834,6 +7930,56 @@ export async function createAgentSession(
 		toolsets.push(
 			toolset('open-url', [createOpenUrlTool(undefined, { browserPane: browserInPane })]),
 		)
+	// The development servers of this conversation, loaded on the first call. `start` hands its
+	// line to `bash`, so it needs the background jobs that keep a server running between turns.
+	let devServers: import('../integrations/dev-servers/servers.js').DevServers | undefined
+	const devServerTool =
+		options.devServers === true &&
+		browserInPane &&
+		!sandbox.provider &&
+		ownedJobs !== undefined &&
+		!backgroundTasksDisabled() &&
+		options.nobodyToAsk !== true
+			? (await import('../commands/desktop-dev-server-tool.js')).createDevServerTool({
+					trusted: () => options.folderTrusted === true || isTrusted(cwd),
+					servers: async () => {
+						const { DevServers } = await import('../integrations/dev-servers/servers.js')
+						const { createPageOpener } = await import('../integrations/dev-servers/open-page.js')
+						devServers ??= new DevServers({
+							conversationId: jobOwner,
+							root: cwd,
+							dialect: () => hostCommandShell().dialect,
+							jobs: ownedJobs,
+							openPage: createPageOpener({
+								host: () => browserControl?.host,
+								// A written `deny` for the browser holds here as it does for its tool.
+								refusal: (input) => {
+									const verdict = new AuthorizationGate(
+										gateFor(sessionRules),
+										cliLogger(),
+									).evaluate({
+										toolName: BROWSER_TOOL_NAME,
+										toolInput: input,
+										toolDef: manager.get(BROWSER_TOOL_NAME),
+									})
+									return verdict.decision === 'deny' ? verdict.reason : undefined
+								},
+								describe: describeError,
+							}),
+							conversation: async () => {
+								const facts = await readConversationRecords({ paths }, scope.sessionId, 'tolerant')
+								return facts ? displayTitleOf(facts) : undefined
+							},
+						})
+						return devServers
+					},
+				})
+			: undefined
+	if (devServerTool) {
+		toolsets.push(toolset('dev-server', [devServerTool]))
+		// Behind the operator's own rules, so a `deny` or `ask` written for the tool still decides.
+		sessionRules = [...sessionRules, DEV_SERVER_ALLOWANCE]
+	}
 	// Optional System-1 decision model. Always ready once configured: a model
 	// failure is absorbed inside the tool (fail-open), never a thrown error.
 	const decisionTool = maybeCreateDecisionTool(options.decision, process.env, {
@@ -8341,6 +8487,7 @@ export async function createAgentSession(
 		pluginRemote.sync()
 		pluginRuntime.onEnabledChange(() => pluginRemote.sync())
 	}
+	connectorListing.of = (server) => mcp.listedTools?.(server) ?? pluginRemote?.listedTools(server)
 	// Everything is composed by now but the deferred task tools, which no
 	// caller withholds.
 	const withheldTools = new Set(options.withheldTools ?? [])
@@ -8396,6 +8543,7 @@ export async function createAgentSession(
 			desktop: options.desktop === true,
 		}),
 		...(monitorListed ? ['monitor'] : []),
+		...(devServerTool ? [devServerTool.name] : []),
 		...overviewToolNames,
 		...(options.eagerTools ?? []),
 	]
@@ -9476,6 +9624,10 @@ export async function createAgentSession(
 			// authority. A caller may reserve it itself (a host that has to name
 			// the turn before it starts).
 			const turnId = continuation?.entry.turnId ?? opts?.turnId ?? generateTurnId()
+			// A turn resumed under another policy keeps the blocks and asks of a connector's page.
+			const continuationRules = continuation?.rules
+				? [choiceRules(continuation.rules).tighter, ...continuation.rules]
+				: undefined
 			const claimed = new Set<TurnId>()
 			// Whether the turn is over, rather than left waiting for an answer it can go on from.
 			let over = false
@@ -9493,7 +9645,7 @@ export async function createAgentSession(
 				if (opts?.onWorktreeMove) worktreeMoveHandlers.set(turnId, opts.onWorktreeMove)
 				if (opts?.waitForInbound) delegatedInputWaiters.set(turnId, opts.waitForInbound)
 				delegationScopes.set(turnId, turnScope)
-				if (continuation?.rules) delegationRules.set(turnId, continuation.rules)
+				if (continuationRules) delegationRules.set(turnId, continuationRules)
 				latestTurn = { sessionId: turnScope.sessionId, turnId }
 				curation?.turnStarted()
 				memoryLifecycle.turnStarted()
@@ -10167,8 +10319,33 @@ export async function createAgentSession(
 				// Set once the turn's own folder list exists; until then the session's.
 				const turnFolders: { list?: readonly string[] } = {}
 				const turnFailure = computerUseStartFailure()
+				// Only where this turn has the browser and the server tool, and the folder's file may be
+				// run.
+				const checking =
+					devServerTool &&
+					[devServerTool.name, 'browser'].every(
+						(name) => toolOnOffer(opts?.onlyTools, name) && !turnWithheld.has(name),
+					) &&
+					(options.folderTrusted === true || isTrusted(cwd))
+						? {
+								notes: await import('../reminders/web-check.js'),
+								servers: await import('../integrations/dev-servers/servers.js'),
+							}
+						: undefined
 				const reminderSource = createCliReminderSource({
 					mode: () => modeControl.current(),
+					...(checking
+						? {
+								webCheck: (messages, standingOnly) =>
+									checking.notes.webCheckReminders({
+										messages,
+										standingOnly,
+										root: cwd,
+										running: (named) =>
+											checking.servers.DevServers.runningFor(cwd, named, devServers, jobOwner),
+									}),
+							}
+						: {}),
 					memoryTools: memoryGuidance !== undefined,
 					...(!panel && options.replaceSystem === undefined
 						? { historyRules: promptInput.conversationEvidence }
@@ -10359,6 +10536,15 @@ export async function createAgentSession(
 								: generatedImagesDirectory(paths.home, sessionId)
 						roots.push(directory)
 					}
+					// Where a connected server's files are kept, so that the session can read them.
+					if (heldToolServers.size > 0 || pluginRemote) {
+						const sessionId = String(turnScope.sessionId)
+						roots.push(
+							sandbox.provider && sandboxWorkspace === 'working-directory'
+								? await prepareConnectorFilesDirectory(paths.home, sessionId)
+								: connectorFilesDirectory(paths.home, sessionId),
+						)
+					}
 					let finished = true
 					const turnProviderId =
 						(smallTurn ? undefined : continuation?.model?.provider) ??
@@ -10484,7 +10670,7 @@ export async function createAgentSession(
 						escalation,
 						limits: turnLimits,
 						sandboxWorkspace,
-						rules: continuation?.rules ?? sessionRules,
+						rules: continuationRules ?? sessionRules,
 						structuredOutput: options.structuredOutput,
 						reviewAnswer: options.reviewAnswer,
 						maxAnswerReviews: options.maxAnswerReviews,
@@ -11088,7 +11274,10 @@ export async function createAgentSession(
 			? {
 					readJob: (id: string, fromOffset?: number) =>
 						ownedJobs.read(id, fromOffset === undefined ? {} : { fromOffset }),
-					stopJob: (id: string) => ownedJobs.kill(id),
+					stopJob: (id: string) => {
+						devServers?.stoppedByPerson(id)
+						return ownedJobs.kill(id)
+					},
 				}
 			: {}),
 		get hooks() {
@@ -11216,6 +11405,11 @@ export async function createAgentSession(
 							if (options.ephemeral) return []
 							// Read once: the screen may move to another conversation while this looks.
 							const sessionId = scope.sessionId
+							const commands = cutJobNotices(paths, sessionId, (jobId) =>
+								(jobRegistry?.list(jobOwner) ?? []).some(
+									(job) => job.id === jobId && job.status === 'running',
+								),
+							)
 							const runs = await recoverUnfinishedWorkflows({
 								runsDirectory: join(paths.sessionDir({ sessionId }), 'runs'),
 								liveRunIds: new Set(host.registry.list().map((view) => view.runId)),
@@ -11223,9 +11417,10 @@ export async function createAgentSession(
 									? { key: workflowJournalKey(paths.home) as string }
 									: {}),
 							})
-							if (!conversationIndex) return runs
+							if (!conversationIndex) return [...commands, ...runs]
 							const { findCutAgents } = await import('../integrations/subagents/cut-agents.js')
 							return [
+								...commands,
 								...runs,
 								...(await findCutAgents({
 									index: conversationIndex,
@@ -11238,9 +11433,10 @@ export async function createAgentSession(
 						noticesDelivered: async (ids) => {
 							// Read once: these are the notices of the conversation on screen now.
 							const sessionId = scope.sessionId
+							markCutJobsTold(paths, sessionId, ids)
 							await markOrphanNoticesDelivered(
 								join(paths.sessionDir({ sessionId }), 'runs'),
-								ids.filter((id) => !id.startsWith('agents:')),
+								ids.filter((id) => !id.startsWith('agents:') && !id.startsWith(CUT_JOB_PREFIX)),
 							)
 							const agents = ids.filter((id) => id.startsWith('agents:'))
 							if (!conversationIndex || agents.length === 0) return
@@ -11267,8 +11463,20 @@ export async function createAgentSession(
 				workEndListeners.delete(listener)
 			}
 		},
-		outstandingWork: () =>
-			collectOutstanding({ ...outstandingFacts(scope.sessionId), now: Date.now() }),
+		outstandingWork: () => {
+			// A development server never ends by itself, so nothing waits for it.
+			const served = new Set(devServers?.runningJobIds())
+			return collectOutstanding({
+				...outstandingFacts(scope.sessionId),
+				now: Date.now(),
+			}).filter((item) => !served.has(item.id))
+		},
+		stopServers: async () => {
+			const served = new Set(devServers?.runningJobIds())
+			// Other running work refuses the archive this is for, so nothing is ended for it.
+			if (ownedJobs?.list().some((job) => job.status === 'running' && !served.has(job.id))) return
+			await devServers?.stopAll()
+		},
 		progressNotices: () =>
 			progressNotices.look({ ...outstandingFacts(scope.sessionId), now: Date.now() }),
 		...(sideModel ? { sideModel } : {}),
@@ -11842,6 +12050,8 @@ export async function createAgentSession(
 				if (reason !== undefined) sessionEndReason = reason
 				// Stopped first, so each end is recorded even if a later step of closing outlasts its
 				// allowance. The close waits for this before it is over.
+				jobRecord?.closing()
+				devServers?.dispose()
 				stoppingJobs = jobRegistry?.killOwner(jobOwner)
 				stoppingJobs?.catch(() => undefined)
 			}
@@ -13171,6 +13381,18 @@ function mintScope(projectId: ProjectId, sessionId?: SessionId): SessionScope {
 // about, see permissions/read-only-gate.ts), and everything else goes to the
 // permission prompt (`review` → our resumeHandler).
 
+/** Whether a rule a person wrote asks about this call, rather than a default or no rule at all. */
+function askedByRule(
+	rules: readonly AuthorizationRule[] | undefined,
+	call: Parameters<AuthorizationGate['evaluate']>[0],
+): boolean {
+	const { decision, matchedRule } = new AuthorizationGate(gateFor(rules), cliLogger()).evaluate(
+		call,
+	)
+	if (decision !== 'review' || matchedRule === null) return false
+	return !(matchedRule.type === 'argument_pattern' && matchedRule.fallback === true)
+}
+
 /**
  * The gate for this session, with the operator's rules in it.
  *
@@ -14391,6 +14613,7 @@ export function toAgentEvent(
 				message: event.message,
 				...(event.fraction !== undefined ? { fraction: event.fraction } : {}),
 				...(event.outputLines !== undefined ? { outputLines: event.outputLines } : {}),
+				...(event.ended ? { ended: event.ended } : {}),
 			}
 		case 'tool_completed': {
 			// A connector's answer reaches the model inside a frame that marks where it

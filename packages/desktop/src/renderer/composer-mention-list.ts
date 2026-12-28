@@ -20,6 +20,10 @@ export interface MentionRow {
 	folder: boolean
 	/** The path's runs, with the matched letters marked, so the name can draw them strong. */
 	segments: FileHit['segments']
+	/** Set on a row that is not a file; its `path` is what is written after the "@". */
+	kind?: 'agent' | 'plugin' | 'skill' | 'conversation'
+	/** The line drawn after the name of such a row. */
+	detail?: string
 }
 
 export type MentionList =

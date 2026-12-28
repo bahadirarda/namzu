@@ -361,6 +361,7 @@ function computerFixture(
 	config: Record<string, unknown> = {},
 	onSend?: (review: PermissionFn) => Promise<void>,
 	subscription = false,
+	extra: Record<string, unknown> = {},
 ) {
 	let seen: Record<string, unknown> = {}
 	const sent: { messages: unknown; options: SendOptions }[] = []
@@ -414,6 +415,7 @@ function computerFixture(
 				liveEscapes,
 			}
 		},
+		...extra,
 	} as unknown as AcpRuntimeDependencies
 	const runtime = createCliAcpRuntime(
 		{ config, formatter: { name: 'text', print() {}, info() {}, error() {} } },
@@ -1154,6 +1156,30 @@ async function optionsSeen(
 	}
 }
 
+it('asks for the server tool for the desktop’s own conversations, never for another client’s', async () => {
+	expect((await optionsSeen({ computerUse: true })).devServers).toBe(true)
+	expect(await optionsSeen()).not.toHaveProperty('devServers')
+
+	// A Pal runs its commands on a computer of its own.
+	const fixture = computerFixture({ computerUse: true }, {}, undefined, false, {
+		palBinding: async () => ({
+			pal: { id: 'pal-1', paused: false },
+			definition: { id: 'pal-1', revision: 1 },
+		}),
+		palRuntime: async () => ({
+			computer: () => undefined,
+			computerControl: () => ({ supported: false }),
+		}),
+	})
+	try {
+		await fixture.prompt('session-pal')
+		expect(fixture.seen()).toHaveProperty('palEnvironment')
+		expect(fixture.seen()).not.toHaveProperty('devServers')
+	} finally {
+		await fixture.runtime.close()
+	}
+})
+
 it('mounts the host computer for the desktop once computer use is turned on', async () => {
 	const seen = await optionsSeen({ computerUse: true }, { computerUse: { enabled: true } })
 	expect(seen.enableComputerUse).toBe(true)
@@ -1272,6 +1298,7 @@ it.each([false, true])(
 			})
 			expect(built).not.toHaveProperty('conversationSessions')
 			expect(built).not.toHaveProperty('browser')
+			expect(built).not.toHaveProperty('devServers')
 			expect(built).not.toHaveProperty('deferEffortCatalogue')
 			const point = { x: -14, y: 101, kind: 'click' }
 			;(built as { onComputerPointer(point: unknown): void }).onComputerPointer({

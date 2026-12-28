@@ -131,7 +131,7 @@ export class TerminalCommandChild {
 			readonly args: readonly string[]
 			readonly env: Record<string, string>
 			readonly cwd: string
-			/** The environment tag a Linux kill finds detached processes by. */
+			/** The environment tag a kill finds detached processes by. */
 			readonly tag?: string
 		},
 	) {
@@ -194,6 +194,9 @@ export class TerminalCommandChild {
 		const check = (): void => {
 			const left = (this.attached ?? []).filter((id) => alive(id))
 			if ((!alive(-pid) && left.length === 0) || Date.now() >= killAt + GROUP_GIVE_UP_MS) {
+				// What left both the group and the terminal is on neither list, and may ignore
+				// the signals it was found by.
+				killTree(this, 'SIGKILL')
 				done()
 				return
 			}

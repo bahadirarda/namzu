@@ -1,6 +1,15 @@
 import { useId, useRef, useState } from 'react'
 import { plainErrorText } from '../shared/plain-error.js'
-import type { PrReviewView } from '../shared/pr-review-protocol.js'
+import type { PrActionRequest, PrActionResult, PrReviewView } from '../shared/pr-review-protocol.js'
+import type { PrWatchView } from '../shared/pr-watch-protocol.js'
+import {
+	PrActions,
+	PrReviewForm,
+	PrSwitch,
+	PrWatchSwitches,
+	reviewDrafts,
+	usePrAct,
+} from './pr-actions.js'
 import {
 	CONFLICTS_ID,
 	type PrReview,
@@ -17,6 +26,19 @@ export interface PrPanelControl {
 	openLink: (url: string) => void
 	/** The pull request read is not the one the chip names: the chip is looked up again. */
 	stale?: () => void
+	/** Does what the person pressed; absent where nothing can be changed from here. */
+	act?: (request: PrActionRequest) => Promise<PrActionResult>
+	/** Something was changed on the pull request: what shows it is read again. */
+	changed?: () => void
+	/** What is watched for this conversation; absent outside a conversation. */
+	watch?: {
+		read: (number: number) => Promise<PrWatchView>
+		set: (change: {
+			number: number
+			autoFix?: boolean
+			autoArchive?: boolean
+		}) => Promise<PrWatchView>
+	}
 }
 
 export type PrRead =
@@ -30,10 +52,11 @@ export function usePrReview(control: PrPanelControl | undefined, number: number 
 	const [read, setRead] = useState<PrRead>({ state: 'loading' })
 	// An answer for a panel that was closed and opened again is dropped.
 	const asked = useRef(0)
-	const load = () => {
+	const load = (quietly?: boolean) => {
 		if (!control) return
 		const id = ++asked.current
-		setRead({ state: 'loading' })
+		// After an action the panel keeps what it shows until the new answer is here.
+		if (!quietly) setRead({ state: 'loading' })
 		control.read().then(
 			(review) => {
 				if (id !== asked.current) return
@@ -114,7 +137,8 @@ function Item({
 
 /**
  * What the pull request still needs: its failing checks by name and the review comments not yet
- * resolved. Fix writes the chosen ones into the message box; nothing is sent from here.
+ * resolved. Fix writes the chosen ones into the message box; nothing is sent by it. The actions above
+ * the list change the pull request, each on the person's own press.
  */
 export function ComposerPrPanel({
 	number,
@@ -142,11 +166,26 @@ export function ComposerPrPanel({
 }) {
 	const { read, load, choose } = panel
 	const [full, setFull] = useState(false)
+	// The address names the repository too: the number alone would fit another one's pull request.
+	const shownUrl = read.state === 'ready' ? read.review.url : undefined
+	// Held outside the panel, so that closing it does not take the words.
+	const drafts = reviewDrafts.use()
+	const draft = shownUrl ? drafts.get(shownUrl) : undefined
+	const send = control.act
+	const act = usePrAct(
+		send ? (request) => send({ ...request, ...(shownUrl ? { url: shownUrl } : {}) }) : null,
+		() => {
+			control.changed?.()
+			load(true)
+		},
+	)
 	const fix = (own: string, material?: string) => setFull(!onFix(own, material))
 	const review = read.state === 'ready' ? read.review : undefined
 	const chosen = read.state === 'ready' ? read.chosen : undefined
 	const request = review && chosen ? prFixRequest(review, chosen, branch) : null
 	const nothing = review && !review.failing.length && !review.threads.length && !review.conflicting
+	const standing = control.act ? review?.standing : undefined
+	const open = standing?.state === 'open' ? standing : undefined
 	return (
 		<>
 			<div className="composer-pr-head">
@@ -158,13 +197,59 @@ export function ComposerPrPanel({
 					Open in browser
 				</Button>
 			</div>
+			{open && (
+				<PrActions
+					number={number}
+					standing={open}
+					act={act}
+					read={control.read}
+					reload={() => load(true)}
+					reviewing={Boolean(draft)}
+					onReview={() => {
+						if (shownUrl) reviewDrafts.set(shownUrl, { verdict: 'comment', body: '' })
+					}}
+				/>
+			)}
 			<div className="composer-pr-body">
+				{open && shownUrl && draft && (
+					<PrReviewForm
+						number={number}
+						standing={open}
+						act={act}
+						draft={draft}
+						onChange={(next) => reviewDrafts.set(shownUrl, next)}
+					/>
+				)}
+				{open && (
+					<div className="composer-pr-switches">
+						{control.watch && (
+							<PrWatchSwitches number={number} url={shownUrl} watch={control.watch} />
+						)}
+						{!open.queue && (open.canMerge || open.autoMerge) && (
+							<PrSwitch
+								label="Merge when ready"
+								note={open.autoMerge ? undefined : open.autoMergeRefused}
+								checked={Boolean(open.autoMerge)}
+								disabled={
+									act.pending !== undefined || (!open.autoMerge && Boolean(open.autoMergeRefused))
+								}
+								onChange={(on) =>
+									void act.run(
+										on
+											? { number, action: 'auto-merge', head: open.head, base: open.base }
+											: { number, action: 'auto-merge-off' },
+									)
+								}
+							/>
+						)}
+					</div>
+				)}
 				{read.state === 'loading' && <output>Reading the pull request…</output>}
 				{read.state === 'failed' && (
 					<div className="composer-branch-refusal" role="alert">
 						<p>{read.reason}</p>
 						<div>
-							<Button variant="outline" size="xs" onClick={load}>
+							<Button variant="outline" size="xs" onClick={() => load()}>
 								Try again
 							</Button>
 						</div>

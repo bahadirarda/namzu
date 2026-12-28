@@ -1,4 +1,4 @@
-import { memo, useEffect } from 'react'
+import { memo, useCallback, useEffect } from 'react'
 import { lazyEngine } from './lazy-engine.js'
 import { watchSelectionSource } from './selection-source.js'
 import './formula.css'
@@ -19,6 +19,31 @@ function displayHeight(tex: string): string {
 	const rows = (tex.match(/\\\\/g)?.length ?? 0) + 1
 	const tall = /\\(?:[dt]?frac|sum|prod|i?i?int|oint|sqrt|binom|begin|lim)\b/.test(tex)
 	return `${Math.min(30, rows * (tall ? 2.6 : 1.5))}em`
+}
+
+/** How tall each formula on its own was last laid out, in pixels; the oldest give way. */
+const drawnHeights = new Map<string, number>()
+const KEPT_HEIGHTS = 300
+const texOf = new WeakMap<Element, string>()
+let heightWatch: ResizeObserver | undefined
+
+/** Keeps the height `node` is laid out at, for the next time the same formula is drawn. */
+function watchHeight(node: Element, tex: string): () => void {
+	if (typeof ResizeObserver === 'undefined') return () => {}
+	heightWatch ??= new ResizeObserver((entries) => {
+		for (const entry of entries) {
+			const name = texOf.get(entry.target)
+			const height = entry.contentBoxSize[0]?.blockSize
+			if (name === undefined || !height) continue
+			drawnHeights.delete(name)
+			drawnHeights.set(name, height)
+			const oldest = drawnHeights.keys().next().value
+			if (drawnHeights.size > KEPT_HEIGHTS && oldest !== undefined) drawnHeights.delete(oldest)
+		}
+	})
+	texOf.set(node, tex)
+	heightWatch.observe(node)
+	return () => heightWatch?.unobserve(node)
 }
 
 /** The room a formula is likely to take, so the page does not move when it is drawn. */
@@ -83,6 +108,10 @@ function Typeset({
 }: { tex: string; source: string; display: boolean; shown?: string }) {
 	const { engine, failed } = typesetter.use()
 	useEffect(watchSelectionSource, [])
+	const measured = useCallback(
+		(node: HTMLSpanElement | null) => (node && display ? watchHeight(node, tex) : undefined),
+		[tex, display],
+	)
 	if (!engine) {
 		if (failed) return <Source source={source} display={display} shown={shown} />
 		return (
@@ -99,15 +128,23 @@ function Typeset({
 	const result = engine.typeset(tex, display)
 	if (!result || 'error' in result)
 		return <Source source={source} display={display} reason={result?.error} shown={shown} />
+	// A formula drawn again, as when its reply's blocks are made anew, is not laid out in its first
+	// frame: it holds the height it had, so the words under it do not move and move back.
+	const kept = drawnHeights.get(tex)
 	return (
 		<span
+			ref={measured}
 			className={display ? 'math-display' : 'math-inline'}
 			role="math"
 			// A wide formula on its own scrolls, so the keyboard can reach it.
 			tabIndex={display ? 0 : undefined}
 			dir="ltr"
 			data-math-source={source}
-			style={display ? { containIntrinsicBlockSize: `auto ${displayHeight(tex)}` } : undefined}
+			style={
+				display
+					? { containIntrinsicBlockSize: `auto ${kept ? `${kept}px` : displayHeight(tex)}` }
+					: undefined
+			}
 			// Its letters are laid out as a picture of the formula, not as words to search.
 			data-find-skip=""
 			// biome-ignore lint/security/noDangerouslySetInnerHtml: KaTeX's own markup, with `trust` off.

@@ -184,9 +184,9 @@ describe('save_skill belongs to the TUI alone', () => {
 		}
 		// The desktop host offers it only to a conversation with an app to confirm in (the question
 		// relay exists only when the app said how to reach it), never to a Pal's. The same block may
-		// also mount the schedule tool and the shell tab's read, each under its own guard.
+		// also mount the findings tool, the schedule tool and the shell tab's read, each under its own guard.
 		expect(readFileSync(join(SRC, 'commands/acp.ts'), 'utf8')).toMatch(
-			/extraTools: \[[\s\S]{0,400}?\.\.\.\(questionRelay && !palEnvironment\s*\?\s*\[\s*buildSaveSkillTool\(/,
+			/extraTools: \[[\s\S]{0,600}?\.\.\.\(questionRelay && !palEnvironment\s*\?\s*\[\s*buildSaveSkillTool\(/,
 		)
 	})
 

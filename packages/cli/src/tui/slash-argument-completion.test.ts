@@ -39,6 +39,7 @@ describe('registered slash argument specs', () => {
 			'login',
 			'enable',
 			'disable',
+			'skills',
 			'prompts',
 			'prompt',
 			'resources',

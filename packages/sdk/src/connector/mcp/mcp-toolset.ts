@@ -6,6 +6,7 @@ import { ToolsetConflictError } from '../../toolsets/combine.js'
 import type { Toolset, ToolsetAvailability } from '../../toolsets/types.js'
 import { deferred } from '../../toolsets/wrappers.js'
 import type {
+	MCPContentBlock,
 	MCPResource,
 	MCPServerCapabilities,
 	MCPToolDefinition,
@@ -18,6 +19,7 @@ import { type Logger, resolveLogger } from '../../utils/logger.js'
 import { frameServerResult, mcpToolResultToToolResult, mcpToolToToolDefinition } from './adapter.js'
 import type { MCPClient } from './client.js'
 import { MCPToolDiscovery } from './discovery.js'
+import { type McpFileHooks, keepReturnedFiles } from './files.js'
 import type { MCPToolDrift } from './policy.js'
 import { mcpPromptToToolDefinition } from './prompt-adapter.js'
 import {
@@ -25,6 +27,7 @@ import {
 	type MCPReconnectPolicySource,
 	MCPReconnectSupervisor,
 } from './reconnect.js'
+import { signInRefusal } from './sign-in-refusal.js'
 
 /**
  * `mcp__<server>__<rest>`, the one MCP naming convention (plan.md §4,
@@ -99,6 +102,8 @@ export interface MCPToolsetOptions {
 	 * "resource tools are always deferred" note on {@link mcpToolset}.
 	 */
 	readonly availability?: ToolsetAvailability
+	/** What is done with files that go to or come from this server; see {@link McpFileHooks}. */
+	readonly files?: McpFileHooks
 	/**
 	 * Called when a re-discovery (a `list_changed` notification, or a
 	 * reconnect) finds a tool set that differs from the previous one — the
@@ -133,6 +138,7 @@ export type MCPToolsets = readonly [main: Toolset, resources: Toolset]
 interface ResourceToolsState {
 	readonly client: MCPClient
 	readonly serverName: string
+	readonly files?: McpFileHooks
 	admittedUris: ReadonlySet<string>
 }
 
@@ -155,6 +161,22 @@ async function refreshAdmittedResources(
 	const resources = await discovery.discoverResourcesFrom(state.client, options)
 	state.admittedUris = new Set(resources.map((r) => r.uri))
 	return resources
+}
+
+/**
+ * `resources/read` answers with bare resource contents (`{ uri, text | blob }`), not content blocks.
+ * Text is read as it is; a binary one becomes the block a file is kept from.
+ */
+function asContentBlocks(contents: readonly MCPContentBlock[]): MCPContentBlock[] {
+	return contents.map((entry) => {
+		const bare = entry as { type?: unknown; uri?: unknown; text?: unknown }
+		if (bare.type !== undefined || typeof bare.uri !== 'string') return entry
+		if (typeof bare.text === 'string') return { type: 'text', text: bare.text }
+		return {
+			type: 'resource',
+			resource: entry as unknown as Extract<MCPContentBlock, { type: 'resource' }>['resource'],
+		}
+	})
 }
 
 function buildResourceTools(
@@ -193,6 +215,7 @@ function buildResourceTools(
 					success: false,
 					output: '',
 					error: `Could not list resources on "${serverName}": ${toErrorMessage(err)}`,
+					...signInRefusal(err),
 				}
 			}
 		},
@@ -225,13 +248,20 @@ function buildResourceTools(
 			}
 			try {
 				const contents = await client.readResource(uri, { signal: context.abortSignal })
-				const result = mcpToolResultToToolResult({ content: contents, isError: false })
+				const result = mcpToolResultToToolResult(
+					await keepReturnedFiles(
+						{ content: asContentBlocks(contents), isError: false },
+						state.files,
+						context,
+					),
+				)
 				return frameServerResult(result, serverName, 'read_resource')
 			} catch (err) {
 				return {
 					success: false,
 					output: '',
 					error: `Could not read resource "${uri}" from "${serverName}": ${toErrorMessage(err)}`,
+					...signInRefusal(err),
 				}
 			}
 		},
@@ -351,6 +381,7 @@ export async function mcpToolset(
 				serverName,
 				readOnlyHintTrusted,
 				options.maxRetries,
+				options.files,
 			)
 			return { ...base, name }
 		})
@@ -379,6 +410,7 @@ export async function mcpToolset(
 	const resourceState: ResourceToolsState = {
 		client,
 		serverName,
+		...(options.files ? { files: options.files } : {}),
 		admittedUris: new Set(),
 	}
 

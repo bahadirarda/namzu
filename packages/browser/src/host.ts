@@ -753,6 +753,8 @@ export class PlaywrightBrowserHost implements BrowserHost {
 	private readonly inFlight = new Map<Promise<unknown>, string>()
 	/** The turn of the latest call that named one. */
 	private lastTurn: string | undefined
+	/** The turns that are over: a page opened for one that late leads for no reply of its own. */
+	private readonly endedTurns = new Set<string>()
 	/**
 	 * The tab calls are on because the end of a turn closed the one they were on. It was kept for a
 	 * reason, so no address is loaded over it until a call goes to it.
@@ -1544,7 +1546,8 @@ export class PlaywrightBrowserHost implements BrowserHost {
 		if (!this.pane) return
 		const listing = await this.pane.list().catch(() => undefined)
 		this.ownLead = {
-			turn,
+			// A call that names no turn moves the tab, and the reply that leads stays the one it was.
+			turn: turn ?? this.ownLead?.turn,
 			front: listing?.tabs.find((tab) => tab.front)?.tabId,
 		}
 	}
@@ -2013,7 +2016,10 @@ export class PlaywrightBrowserHost implements BrowserHost {
 		action: BrowserObserveAction,
 		options?: BrowserCallOptions,
 	): Promise<BrowserResult> {
-		const run = () => this.runObserve(action, options?.turnId, options?.signal)
+		const keep = options?.keep === true
+		const named = options?.turnId
+		const turn = keep && named !== undefined && this.endedTurns.has(named) ? undefined : named
+		const run = () => this.runObserve(action, turn, options?.signal, keep)
 		const attempt = async (): Promise<BrowserResult> => {
 			try {
 				return await run()
@@ -2026,9 +2032,7 @@ export class PlaywrightBrowserHost implements BrowserHost {
 				return run()
 			}
 		}
-		return this.guarded(options?.signal, () =>
-			this.counted(options?.turnId, options?.signal, attempt),
-		)
+		return this.guarded(options?.signal, () => this.counted(turn, options?.signal, attempt))
 	}
 
 	/** Runs a call once no tab is being closed, and keeps it in view until it has settled. */
@@ -2059,6 +2063,7 @@ export class PlaywrightBrowserHost implements BrowserHost {
 	 * person opened. With `keepOpen`, a browser of the host's own closes none. Call it only for a turn that has ended, not one waiting for an answer.
 	 */
 	endTurn(turnId: string): Promise<void> {
+		this.endedTurns.add(turnId)
 		this.ending = this.ending.then(() => this.closeOnlyRead(turnId)).catch(() => undefined)
 		// A call the turn was stopped in the middle of may still open a tab: it is looked at again.
 		const late = [...this.inFlight].filter(([, turn]) => turn === turnId).map(([call]) => call)
@@ -2207,8 +2212,14 @@ export class PlaywrightBrowserHost implements BrowserHost {
 		action: BrowserObserveAction,
 		turn: string | undefined,
 		signal: AbortSignal | undefined,
+		keep: boolean,
 	): Promise<BrowserResult> {
 		if ('tab' in action && action.tab !== undefined) this.chose(action.tab)
+		// Marked before anything loads in it, so a turn that ends meanwhile leaves it too.
+		const kept = (tab: Tab): Tab => {
+			if (keep) tab.openedIn = undefined
+			return tab
+		}
 		switch (action.action) {
 			case 'navigate': {
 				if (this.pane && action.tab !== undefined) {
@@ -2216,22 +2227,24 @@ export class PlaywrightBrowserHost implements BrowserHost {
 					if (named.person) {
 						// What is typed there stays: the address opens in a tab of the agent's own.
 						if (await this.holdsTyped(named)) {
-							return this.openBeside(named, action.url, turn)
+							return this.openBeside(named, action.url, turn, kept)
 						}
 						return this.movePerson(named, signal, () => this.open(named, action.url))
 					}
-					if (await this.holdsTyped(named)) return this.openBeside(named, action.url, turn)
+					if (await this.holdsTyped(named)) {
+						return this.openBeside(named, action.url, turn, kept)
+					}
 					this.selectTab(named.id)
-					const moved = await this.open(named, action.url)
+					const moved = await this.open(kept(named), action.url)
 					await this.leadWithOwnTab(turn)
 					return moved
 				}
-				const opened = await this.open(await this.tabToOpenIn(turn), action.url)
+				const opened = await this.open(kept(await this.tabToOpenIn(turn)), action.url)
 				await this.leadWithOwnTab(turn)
 				return opened
 			}
 			case 'tabs':
-				return this.tabsCall(action, turn, signal)
+				return this.tabsCall(action, turn, signal, kept)
 			case 'resize': {
 				const theirs = (id: string): never => {
 					throw new Error(
@@ -2389,14 +2402,15 @@ export class PlaywrightBrowserHost implements BrowserHost {
 
 	/** Opens `url` in a new tab of the agent's own, leaving `kept` as it is. */
 	private async openBeside(
-		kept: Tab,
+		left: Tab,
 		url: string,
 		turn: string | undefined,
+		kept: (tab: Tab) => Tab,
 	): Promise<BrowserResult> {
-		const fresh = await this.openForTurn(await this.ensureContext(), turn)
+		const fresh = kept(await this.openForTurn(await this.ensureContext(), turn))
 		this.selectTab(fresh.id)
 		this.notes.push(
-			`Tab ${kept.id} has something typed into it, which loading another page would lose, so it is left as it is and the address is opened in tab ${fresh.id}.`,
+			`Tab ${left.id} has something typed into it, which loading another page would lose, so it is left as it is and the address is opened in tab ${fresh.id}.`,
 		)
 		const opened = await this.open(fresh, url)
 		await this.leadWithOwnTab(turn)
@@ -3276,6 +3290,7 @@ export class PlaywrightBrowserHost implements BrowserHost {
 		action: Extract<BrowserObserveAction, { action: 'tabs' }>,
 		turn: string | undefined,
 		signal: AbortSignal | undefined,
+		kept: (tab: Tab) => Tab,
 	): Promise<BrowserResult> {
 		const context = await this.ensureContext()
 		if (this.pane) {
@@ -3294,7 +3309,7 @@ export class PlaywrightBrowserHost implements BrowserHost {
 			case 'select': {
 				const tab = this.tabs.get(action.tab ?? '')
 				if (!tab) throw new Error(`There is no tab ${action.tab}. List the tabs to see their ids.`)
-				this.selectTab(tab.id)
+				this.selectTab(kept(tab).id)
 				if (action.show) tab.shown = true
 				if (action.show && this.where === 'pane') await this.showInPane(tab)
 				else await tab.page.bringToFront().catch(() => undefined)
@@ -3312,11 +3327,11 @@ export class PlaywrightBrowserHost implements BrowserHost {
 			}
 			case 'new': {
 				if (action.url !== undefined && paneReusesTabs(context)) {
-					const opened = await this.open(await this.activeTab(turn), action.url)
+					const opened = await this.open(kept(await this.activeTab(turn)), action.url)
 					await this.leadWithOwnTab(turn)
 					return opened
 				}
-				const tab = await this.openForTurn(context, turn)
+				const tab = kept(await this.openForTurn(context, turn))
 				this.selectTab(tab.id)
 				if (action.url === undefined || action.url === 'about:blank') {
 					await this.leadWithOwnTab(turn)

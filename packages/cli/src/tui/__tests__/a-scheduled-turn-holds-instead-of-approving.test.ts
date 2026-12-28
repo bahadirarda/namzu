@@ -178,9 +178,10 @@ describe('answering a parked scheduled turn', () => {
 		}
 		const call = resumeCalls[0] as Call
 		expect(call.pendingDecision).toBeUndefined()
-		// The send floor first, then the session rules, then the one rule that consults the session's remembered allows.
+		// The send floor first, then what was chosen on a connector's page, then the session rules, then the one rule that consults the session's remembered allows.
 		expect(call.authorizationGate.rules[0]).toMatchObject({ type: 'predicate' })
-		expect(call.authorizationGate.rules.slice(1, 1 + sessionRules.length)).toEqual(sessionRules)
+		expect(call.authorizationGate.rules[1]).toMatchObject({ type: 'predicate' })
+		expect(call.authorizationGate.rules.slice(2, 2 + sessionRules.length)).toEqual(sessionRules)
 		expect(call.authorizationGate.rules.at(-3)).toMatchObject({ type: 'predicate' })
 		// Last of all, search and loading a skill keep running unasked; a page fetch is not covered.
 		expect(call.authorizationGate.rules.at(-2)).toEqual({
@@ -227,6 +228,10 @@ describe('answering a parked scheduled turn', () => {
 			expect.objectContaining({
 				type: 'predicate',
 				description: expect.stringContaining('namzu send'),
+			}),
+			expect.objectContaining({
+				type: 'predicate',
+				description: expect.stringContaining('connector'),
 			}),
 			...jobRules,
 			{ type: 'allow_by_name', toolNames: ['web_search'] },
