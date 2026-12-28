@@ -63,9 +63,12 @@ function ComboboxInput({
 				className={cn(
 					startAddon &&
 						'data-[size=sm]:*:data-[slot=combobox-input]:ps-[calc(--spacing(7.5)-1px)] *:data-[slot=combobox-input]:ps-[calc(--spacing(8.5)-1px)] sm:data-[size=sm]:*:data-[slot=combobox-input]:ps-[calc(--spacing(7)-1px)] sm:*:data-[slot=combobox-input]:ps-[calc(--spacing(8)-1px)]',
-					sizeValue === 'sm'
-						? 'has-[+[data-slot=combobox-trigger],+[data-slot=combobox-clear]]:*:data-[slot=combobox-input]:pe-6.5'
-						: 'has-[+[data-slot=combobox-trigger],+[data-slot=combobox-clear]]:*:data-[slot=combobox-input]:pe-7',
+					// Said by what is drawn beside it, not by looking for it in the style: such a rule makes
+					// the browser style the whole window again for every element that arrives anywhere.
+					(showTrigger || showClear) &&
+						(sizeValue === 'sm'
+							? '*:data-[slot=combobox-input]:pe-6.5'
+							: '*:data-[slot=combobox-input]:pe-7'),
 					className,
 				)}
 				data-slot="combobox-input"

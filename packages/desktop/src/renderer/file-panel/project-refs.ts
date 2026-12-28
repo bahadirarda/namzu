@@ -1,6 +1,7 @@
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { ProjectLinkResolution } from '../../shared/protocol.js'
+import { remembered } from '../remembered.js'
 
 /** The host accepts at most this many references per call. */
 export const MAX_REFS = 200
@@ -17,9 +18,10 @@ interface MarkupNode {
 /**
  * The link targets and the code spans of a reply, in order. Read with the parser the reply is drawn
  * with, so a link written as an example in code or an embedded picture is not one, a link by
- * reference is, and a bracket in a name does not cut its target short.
+ * reference is, and a bracket in a name does not cut its target short. A reply is asked about more
+ * than once each time it is drawn, so the last replies read are kept.
  */
-function markdownRefs(markdown: string): { links: string[]; code: string[] } {
+const markdownRefs = remembered((markdown: string): { links: string[]; code: string[] } => {
 	const targets: ({ url: string } | { identifier: string })[] = []
 	const definitions = new Map<string, string>()
 	const code: string[] = []
@@ -45,7 +47,7 @@ function markdownRefs(markdown: string): { links: string[]; code: string[] } {
 		),
 		code,
 	}
-}
+}, 400)
 
 function hasControl(value: string): boolean {
 	for (let index = 0; index < value.length; index++) {

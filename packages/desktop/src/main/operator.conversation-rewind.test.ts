@@ -106,9 +106,9 @@ async function opened(env: NodeJS.ProcessEnv = { FIXTURE_REWIND: '1' }, rows: ob
 
 it('offers rewinding in place only where the engine can undo it', async () => {
 	const can = await opened()
-	expect(can.owner.turnRestoreSupport(can.id)).toMatchObject({ inPlace: true })
+	expect(await can.owner.turnRestoreSupport(can.id)).toMatchObject({ inPlace: true })
 	const cannot = await opened({})
-	expect(cannot.owner.turnRestoreSupport(cannot.id)).not.toHaveProperty('inPlace')
+	expect(await cannot.owner.turnRestoreSupport(cannot.id)).not.toHaveProperty('inPlace')
 	await expect(cannot.owner.prepareRewind(cannot.id, SECOND)).rejects.toThrow(
 		'This conversation can’t be rewound here.',
 	)

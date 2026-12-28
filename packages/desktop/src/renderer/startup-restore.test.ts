@@ -34,6 +34,17 @@ describe('restoreDecision', () => {
 		expect(restoreDecision({ ...base, activeTabId: '' })).toBe('home')
 		expect(restoreDecision({ ...base, restoring: false })).toBe('home')
 	})
+	it('draws the conversation itself for every read after the first restore', () => {
+		expect(restoreDecision({ ...base, restored: true })).toBe('home')
+		expect(
+			restoreDecision({
+				...base,
+				restored: true,
+				tabProject: { status: 'ready', trusted: true },
+			}),
+		).toBe('home')
+		expect(restoreDecision({ ...base, restored: false })).toBe('restore')
+	})
 	it('leaves a box that is in use on screen while its tab is read', () => {
 		expect(restoreDecision({ ...base, boxInUse: true })).toBe('home')
 	})

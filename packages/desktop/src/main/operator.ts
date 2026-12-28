@@ -9040,6 +9040,9 @@ export class Operator {
 		})
 	}
 	async readGoal(sessionId: string): Promise<GoalState> {
+		// Taking on here one that is being read would ask for its whole history a second time. A read
+		// that failed leaves it to be registered below.
+		await this.firstRead(sessionId)
 		// A conversation from the list that was not opened here yet has its goal too.
 		if (!this.conversations.has(sessionId)) this.adoptCatalogued(sessionId)
 		const session = this.conversations.get(sessionId)
@@ -12232,6 +12235,10 @@ export class Operator {
 	 * The project's Overview: the one conversation that coordinates it. Made the first time it is asked
 	 * for and found again after that, so a project never has two. The engine is told which conversation
 	 * it is, before the conversation takes a message.
+	 *
+	 * A chat that exists is answered without waiting for that: it can be drawn from what is here,
+	 * while the telling may first have to start a sleeping engine. The request still goes ahead of
+	 * anything sent later on the connection, and a woken engine hears the context during its wake.
 	 */
 	async openOverview(projectId: string): Promise<ConversationView> {
 		const existing = [...this.conversations.values()].find(
@@ -12239,15 +12246,12 @@ export class Operator {
 		)
 		if (existing) {
 			const project = this.project(projectId)
-			if (!project.view.palId) await this.sendProjectContext(project.client, projectId)
-			// A project's chat that still carries the old fixed title takes the project's name, once.
-			if (projectChatNeedsName(project.view, existing.view)) {
-				try {
-					return await this.renameConversation(existing.view.id, project.view.name)
-				} catch {
-					// The chat opens with its old title; the name is tried again the next time.
-				}
-			}
+			if (!project.view.palId)
+				void this.sendProjectContext(project.client, projectId).catch(() => undefined)
+			// A project's chat that still carries the old fixed title takes the project's name, once. It
+			// is shown with the old one until the engine has it; refused, the next opening tries again.
+			if (projectChatNeedsName(project.view, existing.view))
+				void this.renameConversation(existing.view.id, project.view.name).catch(() => undefined)
 			return this.displayConversation(existing.view)
 		}
 		return this.newConversation(projectId, { overview: true })
@@ -12791,6 +12795,16 @@ export class Operator {
 		session.providerSetupFailure = undefined
 		this.persistDesktop()
 	}
+	/** The conversations being read for the window right now, by conversation. */
+	private readonly openings = new Map<string, Promise<unknown>>()
+	/**
+	 * Waits for the first read of a conversation, which registers it. The window asks several things
+	 * once, as it opens a conversation: none may be refused because that read is not over yet.
+	 */
+	private async firstRead(sessionId: string): Promise<void> {
+		if (!this.conversations.has(sessionId))
+			await this.openings.get(sessionId)?.catch(() => undefined)
+	}
 	async openConversation(
 		projectId: string,
 		sessionId: string,
@@ -12799,7 +12813,11 @@ export class Operator {
 		partial: boolean
 		thread?: ThreadState
 	}> {
-		const opened = await this.readConversation(projectId, sessionId)
+		const reading = this.readConversation(projectId, sessionId)
+		this.openings.set(sessionId, reading)
+		const opened = await reading.finally(() => {
+			if (this.openings.get(sessionId) === reading) this.openings.delete(sessionId)
+		})
 		const session = this.conversations.get(sessionId)
 		if (session) this.usedAt.set(session, Date.now())
 		this.releaseIdleHistory()
@@ -12908,7 +12926,8 @@ export class Operator {
 			this.persistDesktop()
 			if (!listed || found) this.emit({ kind: 'conversation-updated', sessionId, view })
 			this.trackBackgroundWork(sessionId)
-			await this.refreshUndoQuietly(record)
+			// The words are not kept back for what can be undone: it arrives as an event of its own.
+			void this.refreshUndoQuietly(record)
 			return {
 				...history,
 				messages: record.projection.messages,
@@ -13187,7 +13206,8 @@ export class Operator {
 				historyStart: history.start,
 			}
 			session.needsHistory = false
-			await this.refreshUndoQuietly(session)
+			// The words are not kept back for what can be undone: it arrives as an event of its own.
+			void this.refreshUndoQuietly(session)
 		})()
 		const reading = {
 			client,
@@ -13378,6 +13398,9 @@ export class Operator {
 					session.runtimeSessionId = result.sessionId
 					this.backgroundWork.invalidate(session.view.id)
 					session.replacement = { client, id: result.sessionId }
+					// The engine knows the project's chat by its id, which is another one from here on.
+					if (session.view.overview && !session.view.palId)
+						await this.sendProjectContext(client, project.view.id, result.sessionId)
 				}
 				if (session.view.palId)
 					await client.request('namzu/pals/conversations/claim', {
@@ -16341,7 +16364,8 @@ export class Operator {
 			throw new ExpectedHostAnswer('This tool image is unavailable.')
 		return `data:${image.mediaType};base64,${image.data}`
 	}
-	toolOutputSupported(sessionId: string): boolean {
+	async toolOutputSupported(sessionId: string): Promise<boolean> {
+		await this.firstRead(sessionId)
 		return this.session(sessionId).client.toolOutput
 	}
 	async toolOutput(
@@ -16390,12 +16414,13 @@ export class Operator {
 			completeness: page.completeness,
 		}
 	}
-	turnRestoreSupport(sessionId: string): {
+	async turnRestoreSupport(sessionId: string): Promise<{
 		redo: boolean
 		rewind: boolean
 		replace?: boolean
 		inPlace?: boolean
-	} {
+	}> {
+		await this.firstRead(sessionId)
 		const session = this.session(sessionId)
 		const { client } = session
 		return {
@@ -20567,6 +20592,7 @@ export class Operator {
 	 * not counted yet or cannot say; the ring still shows the total from the usage notices.
 	 */
 	async contextUsage(sessionId: string, detail?: unknown): Promise<ContextReport | null> {
+		await this.firstRead(sessionId)
 		const session = this.session(sessionId)
 		if (!session.client.supportsContextPanel()) return null
 		if (session.view.palId || (session.view.harness && session.view.harness !== 'namzu'))
@@ -20676,7 +20702,11 @@ export class Operator {
 			})
 		}
 	}
-	agentSupport(sessionId: string): boolean {
+	async agentSupport(sessionId: string): Promise<boolean> {
+		await this.firstRead(sessionId)
+		return this.offersAgents(sessionId)
+	}
+	private offersAgents(sessionId: string): boolean {
 		const session = this.session(sessionId)
 		return (
 			!session.view.palId &&
@@ -20694,7 +20724,7 @@ export class Operator {
 		// The window polls this: a poll that outlives the quit, or a conversation on an engine that
 		// has no agents, is an answer to give and not a fault to log each time.
 		if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
-		if (!this.agentSupport(sessionId))
+		if (!this.offersAgents(sessionId))
 			throw new ExpectedHostAnswer('Delegated work is unavailable.')
 		const session = this.session(sessionId)
 		if (session.client.isSleeping?.())
@@ -20723,7 +20753,7 @@ export class Operator {
 		}
 	}
 	async readAgent(sessionId: string, childSessionId: string, cursor?: number) {
-		if (!this.agentSupport(sessionId)) throw new Error('Delegated work is unavailable.')
+		if (!this.offersAgents(sessionId)) throw new Error('Delegated work is unavailable.')
 		const session = this.session(sessionId)
 		return await session.client.request('namzu/agents/read', {
 			sessionId: session.runtimeSessionId,
@@ -20732,7 +20762,7 @@ export class Operator {
 		})
 	}
 	async stopAgent(sessionId: string, childSessionId: string) {
-		if (!this.agentSupport(sessionId)) throw new Error('Delegated work is unavailable.')
+		if (!this.offersAgents(sessionId)) throw new Error('Delegated work is unavailable.')
 		const session = this.session(sessionId)
 		// A thread from before a restart has no conversation until the chat is opened in the engine.
 		if (childSessionId.startsWith(THREAD_ONLY_PREFIX)) await this.openThreads(session)
@@ -20764,7 +20794,7 @@ export class Operator {
 	}
 	/** Pauses or resumes one thread of a project's Overview; the answer says where the thread stands now. */
 	async setThreadPaused(sessionId: string, childSessionId: string, paused: boolean) {
-		if (!this.agentSupport(sessionId) || !this.session(sessionId).client.agentPause)
+		if (!this.offersAgents(sessionId) || !this.session(sessionId).client.agentPause)
 			throw new Error('Pausing a thread is unavailable.')
 		const session = this.session(sessionId)
 		const ask = async () => {
@@ -20785,11 +20815,12 @@ export class Operator {
 			)
 		return { paused: answer.paused === true }
 	}
-	agentMessageSupport(sessionId: string): boolean {
-		return this.agentSupport(sessionId) && this.session(sessionId).client.agentMessage
+	async agentMessageSupport(sessionId: string): Promise<boolean> {
+		return (await this.agentSupport(sessionId)) && this.session(sessionId).client.agentMessage
 	}
 	async sendAgent(sessionId: string, childSessionId: string, message: string) {
-		if (!this.agentMessageSupport(sessionId)) throw new Error('Messaging an agent is unavailable.')
+		if (!(await this.agentMessageSupport(sessionId)))
+			throw new Error('Messaging an agent is unavailable.')
 		const session = this.session(sessionId)
 		return this.admitThreadWork(session, async () => {
 			// A thread may have to start again for this message, and its questions come to this chat.

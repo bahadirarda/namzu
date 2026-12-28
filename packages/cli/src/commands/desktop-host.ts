@@ -2119,24 +2119,17 @@ export function createDesktopHostExtensions(
 	const isScheduledRun = (id: string, title: string | undefined): boolean =>
 		readRunModel(schedulePaths(namzuHomePath()), id) !== undefined ||
 		/^(?:Scheduled: |⏲ ).+ · .+$/u.test(title ?? '')
-	const conversationRows = (
-		state: Awaited<ReturnType<typeof openSessions>>,
-		rows: Awaited<ReturnType<typeof listRecent>>,
-		sayNamed = false,
-	) =>
-		Promise.all(
-			rows.map(async (row) => {
-				const facts = await readConversationFacts(state, row.id)
-				const harness = savedHarness(facts?.started.harness?.engineId)
-				return {
-					...row,
-					...(harness ? { harness } : {}),
-					// Asked for by an app that leaves a title the person chose to them.
-					...(sayNamed && facts?.named ? { named: true as const } : {}),
-					...(isScheduledRun(row.id, row.title) ? { scheduled: true as const } : {}),
-				}
-			}),
-		)
+	// Everything said of a row comes with it from the list: its log is not read a second time. A
+	// damaged log shows what precedes the damage, as the list reads it; opening it still refuses.
+	const conversationRows = (rows: Awaited<ReturnType<typeof listRecent>>) =>
+		rows.map(({ engine, ...row }) => {
+			const harness = savedHarness(engine)
+			return {
+				...row,
+				...(harness ? { harness } : {}),
+				...(isScheduledRun(row.id, row.title) ? { scheduled: true as const } : {}),
+			}
+		})
 	const DIFFERENT_IDENTITY_MESSAGE = 'This conversation was saved by a different Namzu identity.'
 	const withReadScope = async <T>(run: (state: CliSessionScope) => Promise<T>): Promise<T> => {
 		const root = resolveNamzuHome()
@@ -2149,7 +2142,8 @@ export function createDesktopHostExtensions(
 	}
 	const ownedSessionIn = async (params: Record<string, unknown>, state: CliSessionScope) => {
 		const id = session(params)
-		const durable = Boolean(await state.store.getSession(asSessionId(id), state.tenantId))
+		// Every request that names a conversation asks this: the log's first record answers it.
+		const durable = await state.store.ownsSession(asSessionId(id), state.tenantId)
 		const currentPal = palAtWorkspace(cwd, state.root)
 		if (!durable) {
 			// New ordinary ACP sessions have no journal until their first turn.
@@ -3567,11 +3561,7 @@ export function createDesktopHostExtensions(
 				// Rows the sweep took are made up from the older ones, or "no more" would be wrong.
 				if (asked && archived.length > 0 && pool.length > wanted)
 					kept = await listRecentUpTo(state, wanted + 1)
-				const rows = await conversationRows(
-					state,
-					kept.slice(0, wanted),
-					params?.namedRows === true,
-				)
+				const rows = conversationRows(kept.slice(0, wanted))
 				// The app may still hold a row it drew earlier for a conversation just archived: naming it
 				// lets the app drop that row the way it drops one the person archived. Only an app that asks
 				// for these names gets them; an older one would draw each as an empty row.
@@ -3696,7 +3686,7 @@ export function createDesktopHostExtensions(
 				throw new Error('An archive page contains between 1 and 100 conversations.')
 			return withState(async (state) => {
 				if (pal()) return []
-				return conversationRows(state, await listArchived(state, limit, offset))
+				return conversationRows(await listArchived(state, limit, offset))
 			})
 		},
 		'namzu/conversations/delete': (params: Record<string, unknown>) => deleteForGood(params, false),
@@ -3719,7 +3709,7 @@ export function createDesktopHostExtensions(
 				if (!facts.archived) throw new Error('This conversation is not archived.')
 				if (!isTrusted(cwd)) throw new Error('Trust this folder before opening its conversations.')
 				await unarchiveConversation(state, id)
-				return (await conversationRows(state, [await readRecentConversation(state, id)]))[0]
+				return conversationRows([await readRecentConversation(state, id)])[0]
 			})
 		},
 		'namzu/tools/image': async (params: Record<string, unknown>) => {

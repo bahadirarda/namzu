@@ -641,7 +641,7 @@ import { useScheduledResults } from './scheduled-results.js'
 import { withWaitingRuns } from './scheduled-run-ask-model.js'
 import { ScheduledRunDock } from './scheduled-run-ask.js'
 import { scheduledRunNoticeFor } from './scheduled-run-notice.js'
-import { readingEvent, readsHere } from './scroll-follow.js'
+import { readingEvent, readsHere, transcriptRows } from './scroll-follow.js'
 import { useSecretPrompts } from './secret-prompt.js'
 import {
 	type HeldPress,
@@ -720,6 +720,7 @@ import { ToolServersNotice } from './tool-servers-notice.js'
 import { isWorkflowTool } from './tool-transcript-presentation.js'
 import { nextTranscriptDetail } from './transcript-detail.js'
 import { CONTINUE_STOPPED_PROMPT, turnEndTime } from './transcript-layout.js'
+import { drawEveryTurn } from './transcript-tail.js'
 import { Transcript } from './transcript.js'
 import { joinedWork, undoneEdits } from './turn-changes.js'
 import { turnProgress } from './turn-progress.js'
@@ -1361,6 +1362,9 @@ export function App({
 	const [loading, setLoading] = useState(false)
 	const [, setTabsRestored] = useState(false)
 	const [restoringTabs, setRestoringTabs] = useState(true)
+	/** The restore the pane starts with is over: a later read is of a conversation switched to. */
+	const [firstRestoreOver, setFirstRestoreOver] = useState(false)
+	if (!restoringTabs && !firstRestoreOver) setFirstRestoreOver(true)
 	/** The chat a new project is about to show, and the conversation last read to its end. */
 	const [arrivingChat, setArrivingChat] = useState('')
 	const [readConversation, setReadConversation] = useState('')
@@ -1483,7 +1487,10 @@ export function App({
 	}, [threads])
 	// Display provenance is separate from write admission. A closed tab may show
 	// its last loaded history while main refreshes it; it cannot reuse metadata.
-	const loadedHistory = useRef(new Map<string, { projectId: string; connection: number }>())
+	// One whose reply ended while its tab was closed is `behind`: that reply is not among its messages.
+	const loadedHistory = useRef(
+		new Map<string, { projectId: string; connection: number; behind?: true }>(),
+	)
 	const [historyDisplay, setHistoryDisplay] = useState<{
 		sessionId: string
 		saved: boolean
@@ -2066,6 +2073,7 @@ export function App({
 			startupHome: restoresNoTab,
 			activeTabId: group.activeTabId,
 			restoring: restoringTabs,
+			restored: firstRestoreOver,
 			failed: Boolean(error),
 			boxInUse,
 			tabProject: activeTabProject,
@@ -3082,6 +3090,20 @@ export function App({
 				: undefined,
 		[filesEnabled, filesProjectId, api, project?.isChat, project?.palId],
 	)
+	/**
+	 * Where this conversation is about to be read, for what it draws first: the end of a long one,
+	 * or the message the reader was on. Nothing when the place is only a distance down the whole
+	 * conversation: then all of it is drawn at once.
+	 */
+	const transcriptTail = (): { from?: string } | undefined => {
+		// A message being read back to is not among the turns yet, so this draws all of them.
+		const sought = soughtAnchor.current
+		if (sought?.sessionId === sessionId) return { from: sought.anchor.message }
+		const kept = pendingPresentationScroll.current
+		const here = kept?.sessionId === sessionId ? kept : undefined
+		if (here ? here.follow : follow.current) return {}
+		return here?.anchor ? { from: here.anchor.message } : undefined
+	}
 	useLayoutEffect(() => {
 		const pending = pendingPresentationScroll.current
 		if (
@@ -3091,10 +3113,11 @@ export function App({
 			historyPending ||
 			// The transcript is not drawn yet; the frames below would run out waiting for it.
 			restoreHold ||
-			(historyDisplay?.sessionId === sessionId && historyDisplay.saved) ||
 			workDisclosureView.sessionId !== sessionId
 		)
 			return
+		// Saved words are put where they were left too, and the place is kept for main's history.
+		const saved = historyDisplay?.sessionId === sessionId && historyDisplay.saved
 		let second: number | undefined
 		const apply = (complete: boolean) => {
 			if (
@@ -3129,9 +3152,11 @@ export function App({
 			first = requestAnimationFrame(() => {
 				if (!transcript.current && left > 0) return attempt(left - 1)
 				apply(false)
-				second = requestAnimationFrame(() => apply(true))
+				if (!saved) second = requestAnimationFrame(() => apply(true))
 			})
 		}
+		// Now, before anything is painted: the words must not be seen anywhere else first.
+		apply(false)
 		attempt(60)
 		return () => {
 			cancelAnimationFrame(first)
@@ -3173,6 +3198,8 @@ export function App({
 		const node = transcript.current
 		if (!node || !sessionId) return
 		const retire = () => {
+			// Nothing to read is drawn yet: there is nowhere they could have moved to.
+			if (!node.querySelector(transcriptRows)) return
 			// The reader moved: a saved place no longer says where they want to be.
 			if (soughtAnchor.current?.sessionId === sessionId) soughtAnchor.current = null
 			const pending = pendingPresentationScroll.current
@@ -5587,6 +5614,9 @@ export function App({
 				read?.sessionId !== id &&
 				activeSession.current !== id
 			) {
+				const kept = loadedHistory.current.get(id)
+				if (kept && event.kind === 'state' && !event.running && threadsRef.current[id]?.running)
+					loadedHistory.current.set(id, { ...kept, behind: true })
 				// Only whether it runs and how full it is; a finished turn clears its compaction note.
 				if (
 					event.kind === 'state' ||
@@ -5920,10 +5950,25 @@ export function App({
 	// Every flow that closes the tabs a conversation replaces goes through here: the box and the keys
 	// stay held until those closes have settled (never awaited, since a flow may be inside an operation
 	// that the close itself waits for).
+	// A close holds the whole pane still until every operation in it is over, a conversation being
+	// opened included: it starts once none is, so the words on screen can be scrolled meanwhile.
 	const retireTabsHeld = useCallback(
 		(stale: readonly string[], groupId: string) => {
 			if (stale.length === 0) return
-			replaceHold.current.run(retireTabs(stale, groupId, true))
+			const hold = replaceHold.current
+			const close = async () => {
+				let replaced = stale
+				while (openFlights.current.size > 0) {
+					await Promise.allSettled([...openFlights.current.values()].map((open) => open.promise))
+					// One gone back to meanwhile is in front again and stays.
+					replaced = stale.filter((id) => id !== context.current.group.activeTabId)
+				}
+				const closing = retireTabs(replaced, groupId, true)
+				// Held on its own as well: a long opening may have used up the time the first hold has.
+				hold.run(closing)
+				await closing
+			}
+			hold.run(close())
 		},
 		[retireTabs],
 	)
@@ -6929,6 +6974,8 @@ export function App({
 								const retained =
 									previousHistory?.projectId === view.projectId &&
 									previousHistory.connection === ticket.connection
+								/** What is drawn meanwhile; not a question whose answer is missing. */
+								const saved = retained && !previousHistory.behind
 								const arriving = {
 									generation,
 									sessionId: view.id,
@@ -6949,9 +6996,9 @@ export function App({
 										? { ...current, refreshing: true }
 										: {
 												sessionId: view.id,
-												saved: retained,
+												saved,
 												refreshing: true,
-												pending: !retained,
+												pending: !saved,
 											},
 								)
 								if (!homeStays) showConversation()
@@ -7815,7 +7862,8 @@ export function App({
 		// A thread read from the journal (or the one on screen) is this window's own record. For any
 		// other row this window holds at most the events it happened to see, so what main says about
 		// the row stands in: a conversation can have a reply this window never loaded.
-		const loaded = view.id === sessionId ? !historyPending : loadedHistory.current.has(view.id)
+		const kept = loadedHistory.current.get(view.id)
+		const loaded = view.id === sessionId ? !historyPending : kept !== undefined && !kept.behind
 		const threadReply = lastReplyText(state.messages)
 		const hasReply = loaded
 			? threadReply !== undefined
@@ -16973,11 +17021,14 @@ export function App({
 										</output>
 									)
 								))}
-							{historyDisplay?.sessionId === sessionId && historyDisplay.saved && (
-								<output className="sr-only">
-									{historyDisplay.refreshing ? 'Updating conversation…' : 'Saved messages'}
-								</output>
-							)}
+							{/* Not said for a switch: the saved messages are there for a moment only. */}
+							{historyDisplay?.sessionId === sessionId &&
+								historyDisplay.saved &&
+								!(historyDisplay.refreshing && readConversation !== sessionId) && (
+									<output className="sr-only">
+										{historyDisplay.refreshing ? 'Updating conversation…' : 'Saved messages'}
+									</output>
+								)}
 							<output className="sr-only" aria-live="polite">
 								{viewSaid}
 							</output>
@@ -17147,6 +17198,8 @@ export function App({
 																									>
 																										<Transcript
 																											key={sessionId || 'blank'}
+																											tail={transcriptTail()}
+																											every={find?.sessionId === sessionId}
 																											thread={drawnThread}
 																											unread={unreadLine.line}
 																											onPastEnd={focusBox}
@@ -17546,9 +17599,12 @@ export function App({
 								}}
 								empty={emptyStage}
 								draft={draft}
-								onOpenReference={(reference) =>
-									reference.quote ? passageComments.open(reference) : openReference(reference)
-								}
+								onOpenReference={(reference) => {
+									if (!reference.quote) return openReference(reference)
+									// The passage may stand in a turn that is still to be drawn.
+									drawEveryTurn(transcript.current)
+									passageComments.open(reference)
+								}}
 								onRemoveComment={passageComments.remove}
 								onDraftChange={(value, edit) => changeDraft(draftOwner, value, edit)}
 								commandTyped={commandDrafts.current.get(draftOwner)?.draft === draft}

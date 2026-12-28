@@ -12,6 +12,7 @@ import {
 	useRef,
 	useState,
 } from 'react'
+import { flushSync } from 'react-dom'
 import { unfinishedReply } from '../shared/history-work.js'
 import {
 	type ThreadState,
@@ -49,6 +50,7 @@ import { describeFailure, withoutSavedClaim } from './friendly-errors.js'
 import { ChevronRightIcon } from './icons.js'
 import { useMessageRows } from './message-rows.js'
 import { Message, MessageContent, MessageFooter, timeDescription, timeRoleOf } from './message.js'
+import { OutOfSightContext } from './out-of-sight.js'
 import { TurnOutputs, useTurnOutputCards } from './output-card.js'
 import { PalMessageReceipts, palMessageSends } from './pal-message-receipts.js'
 import { PersonText } from './person-text.js'
@@ -74,6 +76,7 @@ import { toolTranscriptPresentation } from './tool-transcript-presentation.js'
 import { ToolTranscriptRow, actionIcon, countedLines } from './tool-transcript-row.js'
 import { useTranscriptDetail } from './transcript-detail.js'
 import {
+	type TranscriptTurn,
 	actionRunKind,
 	actionRunLabel,
 	cutOffNote,
@@ -114,6 +117,7 @@ import {
 	writingMessage,
 	writtenLabel,
 } from './transcript-motion.js'
+import { firstPiece, holdsTurnsBack, nextPiece, turnsHeldBack } from './transcript-tail.js'
 import { attentionFlags, turnAttention } from './turn-attention.js'
 import { turnChanges } from './turn-changes.js'
 import { type ModelFacts, turnChoiceLines } from './turn-choice-lines.js'
@@ -2054,6 +2058,111 @@ function ReplyColumn({
 	)
 }
 
+/** The box a transcript scrolls in. */
+function scrollerOf(node: HTMLElement): HTMLElement | undefined {
+	for (let at = node.parentElement; at; at = at.parentElement)
+		if (/auto|scroll/.test(getComputedStyle(at).overflowY)) return at
+	return undefined
+}
+
+/** A key that goes to the first turn, or to what stands above the first one drawn. */
+function leadsAbove(event: KeyboardEvent, first: Element | null): boolean {
+	if (event.key === 'Home') return true
+	if (event.key !== 'ArrowUp') return false
+	return event.metaKey || (event.target instanceof Node && !!first?.contains(event.target))
+}
+
+/**
+ * How many turns at the start are not drawn yet. It is decided once, when turns first appear. The
+ * others join from the nearest up, a few at a time with a painted frame between, so the window
+ * answers meanwhile; the words the reader is looking at stay where they are. Whatever looks for a
+ * turn that may still be missing has them all drawn first: a search (`every`), a jump
+ * (`drawEveryTurn`), a key that leads above.
+ */
+function useTurnsHeldBack(
+	ref: { current: HTMLDivElement | null },
+	thread: ThreadState,
+	turns: TranscriptTurn[],
+	tail: { from?: string } | undefined,
+	unread: TranscriptTurn | undefined,
+	every: boolean,
+): { held: number; first: number } {
+	const [joined, setJoined] = useState(0)
+	const decided = useRef<number | undefined>(undefined)
+	if (decided.current === undefined && turns.length > 0) {
+		// A running reply's new rows are animated in; rows that only come late must not look new.
+		let count =
+			tail && !thread.running ? turnsHeldBack(thread, turns, window.innerHeight, tail.from) : 0
+		// The line of what is new is above what is read: it is drawn from the start.
+		if (unread) count = Math.min(count, Math.max(0, turns.indexOf(unread) - 1))
+		decided.current = count
+	}
+	if (every && decided.current) decided.current = 0
+	const first = decided.current ?? 0
+	const held = Math.max(0, first - joined)
+	const shown = useRef(held)
+	const place = useRef<{ turn: HTMLElement; top: number } | undefined>(undefined)
+	// Read while the turns that join are not in the document yet.
+	if (held < shown.current) {
+		const turn = ref.current?.querySelector<HTMLElement>('.transcript-turn')
+		if (turn) place.current = { turn, top: turn.getBoundingClientRect().top }
+	}
+	useLayoutEffect(() => {
+		shown.current = held
+		const kept = place.current
+		place.current = undefined
+		if (!kept?.turn.isConnected) return
+		const moved = kept.turn.getBoundingClientRect().top - kept.top
+		const scroller = moved ? scrollerOf(kept.turn) : undefined
+		if (scroller) scroller.scrollTop += moved
+	}, [held])
+	const holding = held > 0
+	useLayoutEffect(() => {
+		// Heights are guessed from the length of the words, and a long link or a cut line takes less.
+		// Turns that leave nothing to scroll cannot stay put as others join above: all are drawn now.
+		const scroller = holding && ref.current ? scrollerOf(ref.current) : undefined
+		if (scroller && scroller.scrollHeight <= scroller.clientHeight)
+			setJoined(Number.POSITIVE_INFINITY)
+	}, [holding, ref])
+	useEffect(() => {
+		const node = ref.current
+		if (!holding || !node) return
+		let over = false
+		let frame = 0
+		let timer: number | undefined
+		let count = firstPiece
+		const join = (more: number) => flushSync(() => setJoined((before) => before + more))
+		const drawAll = () => join(Number.POSITIVE_INFINITY)
+		const next = () => {
+			// A frame, then a task after it: what was drawn last has been painted by then.
+			frame = requestAnimationFrame(() => {
+				timer = window.setTimeout(() => {
+					const began = performance.now()
+					join(count)
+					count = nextPiece(count, performance.now() - began)
+					if (!over) next()
+				})
+			})
+		}
+		next()
+		const release = holdsTurnsBack(node, drawAll)
+		const onKey = (event: KeyboardEvent) => {
+			const { target } = event
+			const here = target === document.body || scrollerOf(node)?.contains(target as Node)
+			if (here && leadsAbove(event, node.querySelector('.transcript-turn'))) drawAll()
+		}
+		window.addEventListener('keydown', onKey, true)
+		return () => {
+			over = true
+			release()
+			cancelAnimationFrame(frame)
+			window.clearTimeout(timer)
+			window.removeEventListener('keydown', onKey, true)
+		}
+	}, [holding, ref])
+	return { held, first }
+}
+
 function turnGroupPropsEqual(previous: TurnGroupProps, next: TurnGroupProps): boolean {
 	if (
 		previous.live !== next.live ||
@@ -2131,6 +2240,8 @@ export function Transcript({
 	modelFacts,
 	unread,
 	onPastEnd,
+	tail,
+	every = false,
 }: {
 	/** Where the replies the reader has not seen begin. */
 	unread?: UnreadAt
@@ -2144,6 +2255,14 @@ export function Transcript({
 	 * a longer one leaves them alone: the pages share a scroller and each would number all of them.
 	 */
 	messageNavigation?: boolean
+	/**
+	 * Draw the end of a long conversation first and the rest right after: the reader is at the end,
+	 * or on the message `from`, which is then drawn first with what follows it. Absent, the whole
+	 * conversation is drawn at once.
+	 */
+	tail?: { from?: string }
+	/** Something looks through the whole conversation: no turn of it is held back. */
+	every?: boolean
 	/** Earlier messages loaded above the conversation: nothing of what is happening now is drawn. */
 	past?: boolean
 	/** False where the reply's request cannot be watched: no line then says it is still awaited. */
@@ -2298,6 +2417,7 @@ export function Transcript({
 		groups.find((group) =>
 			group.answer.some((entry) => entry.kind === 'message' && entry.index >= unreadMessage.at),
 		)
+	const { held, first } = useTurnsHeldBack(ref, thread, groups, tail, unreadGroup, every)
 	// The status line below is the one place the live step is said, unless a work line already says it.
 	const threadCards = useContext(ThreadCardsContext) !== null
 	const working = thread.running && thread.stopReason === undefined
@@ -2400,6 +2520,7 @@ export function Transcript({
 								<p className="notice">Some saved work details are unavailable.</p>
 							)}
 							{groups.map((group, position) => {
+								if (position < held) return null
 								const live =
 									thread.running &&
 									thread.stopReason === undefined &&
@@ -2449,46 +2570,54 @@ export function Transcript({
 											</p>
 										))}
 										<RenderBoundary title="This turn couldn’t be shown." resetKey={sessionId}>
-											<TurnGroupView
-												within={placed[position]?.within}
-												unreadAt={group === unreadGroup ? unreadMessage : undefined}
-												readSavedOutput={readSavedOutput}
-												sessionId={sessionId}
-												thread={thread}
-												delegation={delegation}
-												group={group}
-												separators={groupSeparators}
-												actions={actions}
-												changes={changes.get(group.turn)}
-												live={live}
-												left={leftNote(thread, group.turn)}
-												refusal={refusalNote(
-													thread.turns[group.lastTurn]?.refusal
-														? (thread.turns[group.lastTurn] ?? {})
-														: (thread.turns[group.turn] ?? {}),
-													thread.running && group.lastTurn === thread.turn,
-												)}
-												deferred={position < groups.length - 2}
-												animate={animate}
-												// Only the turn being written shows an elapsed clock; a turn started for background
-												// work is drawn in the group of the reply it follows.
-												now={live || (working && group.lastTurn === thread.turn) ? now : 0}
-												workDisclosures={choices}
-												undoKept={undoKept}
-												projectRoot={projectRoot}
-												onWorkDisclosureChange={stable.onWorkDisclosureChange}
-												onOpenTurnChanges={onOpenTurnChanges ? stable.onOpenTurnChanges : undefined}
-												onOpenChangedFile={onOpenChangedFile ? stable.onOpenChangedFile : undefined}
-												onOpenPalInbox={onOpenPalInbox ? stable.onOpenPalInbox : undefined}
-												onUndoTurn={onUndoTurn ? stable.onUndoTurn : undefined}
-												onRedoTurn={onRedoTurn ? stable.onRedoTurn : undefined}
-												onCopySummary={onCopySummary ? stable.onCopySummary : undefined}
-												planTurn={planTurn}
-												clockShownBelow={stopShownBelow && !live && group.lastTurn === thread.turn}
-												newest={
-													!past && !thread.running && !sending && position === groups.length - 1
-												}
-											/>
+											<OutOfSightContext.Provider value={position < first}>
+												<TurnGroupView
+													within={placed[position]?.within}
+													unreadAt={group === unreadGroup ? unreadMessage : undefined}
+													readSavedOutput={readSavedOutput}
+													sessionId={sessionId}
+													thread={thread}
+													delegation={delegation}
+													group={group}
+													separators={groupSeparators}
+													actions={actions}
+													changes={changes.get(group.turn)}
+													live={live}
+													left={leftNote(thread, group.turn)}
+													refusal={refusalNote(
+														thread.turns[group.lastTurn]?.refusal
+															? (thread.turns[group.lastTurn] ?? {})
+															: (thread.turns[group.turn] ?? {}),
+														thread.running && group.lastTurn === thread.turn,
+													)}
+													deferred={position < groups.length - 2}
+													animate={animate}
+													// Only the turn being written shows an elapsed clock; a turn started for background
+													// work is drawn in the group of the reply it follows.
+													now={live || (working && group.lastTurn === thread.turn) ? now : 0}
+													workDisclosures={choices}
+													undoKept={undoKept}
+													projectRoot={projectRoot}
+													onWorkDisclosureChange={stable.onWorkDisclosureChange}
+													onOpenTurnChanges={
+														onOpenTurnChanges ? stable.onOpenTurnChanges : undefined
+													}
+													onOpenChangedFile={
+														onOpenChangedFile ? stable.onOpenChangedFile : undefined
+													}
+													onOpenPalInbox={onOpenPalInbox ? stable.onOpenPalInbox : undefined}
+													onUndoTurn={onUndoTurn ? stable.onUndoTurn : undefined}
+													onRedoTurn={onRedoTurn ? stable.onRedoTurn : undefined}
+													onCopySummary={onCopySummary ? stable.onCopySummary : undefined}
+													planTurn={planTurn}
+													clockShownBelow={
+														stopShownBelow && !live && group.lastTurn === thread.turn
+													}
+													newest={
+														!past && !thread.running && !sending && position === groups.length - 1
+													}
+												/>
+											</OutOfSightContext.Provider>
 										</RenderBoundary>
 									</Fragment>
 								)

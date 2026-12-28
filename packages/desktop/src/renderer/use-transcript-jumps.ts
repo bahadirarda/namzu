@@ -11,6 +11,7 @@ import {
 	stepFrom,
 	underRest,
 } from './transcript-jump.js'
+import { drawEveryTurn } from './transcript-tail.js'
 
 /** How long a place jumped to stays tinted; transcript-motion.css has the same number. */
 const flashMs = 1_200
@@ -135,6 +136,14 @@ export function useTranscriptJumps({
 		}
 		latest.current(want.wanted, want.left)
 	}, [asked, earlier.pages.length, earlier.loading, owner])
+	/** A jump the person asks for: any turn may be the one it goes to, or the one it counts from. */
+	const begin = useCallback(
+		(wanted: Wanted) => {
+			drawEveryTurn(scroller.current)
+			latest.current(wanted, Number.POSITIVE_INFINITY)
+		},
+		[scroller],
+	)
 	const cancel = useCallback(() => {
 		sought.current = undefined
 		owed.current?.()
@@ -167,18 +176,11 @@ export function useTranscriptJumps({
 
 	return {
 		cancel,
-		stepOwnMessage: useCallback(
-			(kind: 'previous' | 'next') => latest.current({ kind }, Number.POSITIVE_INFINITY),
-			[],
-		),
+		stepOwnMessage: useCallback((kind: 'previous' | 'next') => begin({ kind }), [begin]),
 		jumpToMessage: useCallback(
-			(id: string, part?: string) =>
-				latest.current(
-					{ kind: 'message', id, ...(part ? { part } : {}) },
-					Number.POSITIVE_INFINITY,
-				),
-			[],
+			(id: string, part?: string) => begin({ kind: 'message', id, ...(part ? { part } : {}) }),
+			[begin],
 		),
-		jumpToStart: useCallback(() => latest.current({ kind: 'start' }, Number.POSITIVE_INFINITY), []),
+		jumpToStart: useCallback(() => begin({ kind: 'start' }), [begin]),
 	}
 }

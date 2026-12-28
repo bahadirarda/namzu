@@ -48,9 +48,20 @@ export function watchScrims(
 	view: Pick<Window, 'getComputedStyle'> = window,
 ): () => void {
 	let last = 0
-	const measure = () => {
+	const scrims = new Set<Element>(root.querySelectorAll(SCRIM_SELECTOR))
+	const measure = (records: Pick<MutationRecord, 'addedNodes'>[]) => {
+		// Only what arrived is looked through: a running reply adds to the page all the time.
+		for (const { addedNodes } of records)
+			for (const node of addedNodes) {
+				if (node.nodeType !== 1) continue
+				const element = node as Element
+				if (element.matches(SCRIM_SELECTOR)) scrims.add(element)
+				if (element.firstElementChild)
+					for (const inside of element.querySelectorAll(SCRIM_SELECTOR)) scrims.add(inside)
+			}
+		for (const scrim of scrims) if (!scrim.isConnected) scrims.delete(scrim)
 		const strength = combinedStrength(
-			Array.from(root.querySelectorAll(SCRIM_SELECTOR), (element) => {
+			Array.from(scrims, (element) => {
 				const alpha = colorAlpha(view.getComputedStyle(element).backgroundColor)
 				return alpha > 0 && alpha < 1 ? alpha : alpha === 1 ? 1 : FALLBACK_STRENGTH
 			}),

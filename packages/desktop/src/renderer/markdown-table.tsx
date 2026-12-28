@@ -57,8 +57,9 @@ export function MarkdownTable({
 		const measure = () => setOverflowing(element.scrollWidth > element.clientWidth + 1)
 		const observer = new ResizeObserver(measure)
 		observer.observe(element)
+		// The first answer comes once the table is laid out. Asking for its width here would lay out a
+		// turn the browser has set aside, for a table nobody sees yet.
 		if (element.firstElementChild) observer.observe(element.firstElementChild)
-		measure()
 		return () => observer.disconnect()
 	}, [writing])
 	return (

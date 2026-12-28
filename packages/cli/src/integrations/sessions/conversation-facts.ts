@@ -1,6 +1,10 @@
+import { open } from 'node:fs/promises'
 import {
 	type DiskSessionLog,
+	SESSION_RECORD_MAX_BYTES,
 	type SessionId,
+	SessionLogChain,
+	SessionLogIntegrityError,
 	type SessionRecord,
 	type SessionStartedRecord,
 	foldSessionLog,
@@ -241,6 +245,55 @@ export async function foldConversationFacts(
 		fold.apply(step.value.record)
 	}
 	return fold.facts(sessionId)
+}
+
+/** What one read of a log's beginning asks for; a `session_started` record is far shorter. */
+const START_CHUNK_BYTES = 16 * 1024
+
+/**
+ * The record a log opens with, or `null` when there is no log or it does not open with
+ * `session_started` for this conversation. Reads up to the first line break and no further, and
+ * holds that line to the same rules a walk of the whole log holds it to.
+ */
+export async function readSessionStart(
+	file: string,
+	sessionId: SessionId,
+): Promise<SessionStartedRecord | null> {
+	const handle = await open(file, 'r').catch((error: NodeJS.ErrnoException) => {
+		if (error.code === 'ENOENT') return undefined
+		throw error
+	})
+	if (!handle) return null
+	try {
+		const parts: Buffer[] = []
+		let length = 0
+		for (;;) {
+			const chunk = Buffer.allocUnsafe(START_CHUNK_BYTES)
+			const { bytesRead } = await handle.read(chunk, 0, chunk.length, length)
+			// The file ends before a line does: the first record was never written whole.
+			if (bytesRead === 0) return null
+			const read = chunk.subarray(0, bytesRead)
+			const newline = read.indexOf(0x0a)
+			parts.push(newline === -1 ? read : read.subarray(0, newline + 1))
+			length += bytesRead
+			if (newline !== -1) break
+			// Longer than any record can be.
+			if (length > SESSION_RECORD_MAX_BYTES) return null
+		}
+		try {
+			const { record } = new SessionLogChain({ head: null, sessionId }).accept(
+				Buffer.concat(parts),
+				0,
+			)
+			// The chain accepts nothing else first; this says so to the compiler.
+			return record.type === 'session_started' ? record : null
+		} catch (error) {
+			if (error instanceof SessionLogIntegrityError) return null
+			throw error
+		}
+	} finally {
+		await handle.close()
+	}
 }
 
 /** Facts over records already in hand. */

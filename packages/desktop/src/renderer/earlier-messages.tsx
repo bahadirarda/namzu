@@ -13,6 +13,7 @@ import {
 import { type ThreadState, beforeMessage, withWholeText } from '../shared/projection.js'
 import type { AttachmentView, DesktopApi } from '../shared/protocol.js'
 import { createReaderInput, risesInside, wantsEarlier } from './scroll-follow.js'
+import { turnsAreHeldBack } from './transcript-tail.js'
 import { Button } from './ui/button.js'
 import './conversation-find.css'
 
@@ -240,6 +241,8 @@ function useLoadOnTheWayUp(end: { current: HTMLDivElement | null }, earlier: Ear
 		const reader = createReaderInput()
 		let lastTop = scroller.scrollTop
 		const near = () => {
+			// Turns already here are still on their way above: nothing more is read for them.
+			if (turnsAreHeldBack(scroller)) return
 			if (wantsEarlier(latest.current, scroller)) void latest.current.load()
 		}
 		const onScroll = () => {

@@ -21,8 +21,18 @@ afterEach(async () => {
 	await Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true, force: true })))
 })
 
+interface Request {
+	method: string
+	params?: { sessionId?: string; overview?: { sessionId: string } }
+}
+
 async function setup(
-	options: { terminals?: Set<string>; policy?: Record<string, number>; pressure?: boolean } = {},
+	options: {
+		terminals?: Set<string>
+		policy?: Record<string, number>
+		pressure?: boolean
+		brief?: string
+	} = {},
 ) {
 	const root = await mkdtemp(join(tmpdir(), 'namzu-engine-sleep-'))
 	const folders = await Promise.all(
@@ -56,6 +66,7 @@ async function setup(
 		undefined,
 		{
 			terminalsOpen: (id) => options.terminals?.has(id) === true,
+			...(options.brief ? { projectContext: () => ({ brief: options.brief }) } : {}),
 			engineSleep: {
 				idleMs: SLEEP_IDLE_MS,
 				minIdleMs: 1_000,
@@ -73,7 +84,7 @@ async function setup(
 		(await readFile(log, 'utf8'))
 			.trim()
 			.split('\n')
-			.map((line) => JSON.parse(line) as { method: string })
+			.map((line) => JSON.parse(line) as Request)
 	const next = (match: (event: DesktopEvent) => boolean) =>
 		new Promise<DesktopEvent>((resolve) => waiting.push({ match, resolve }))
 	const later = (ms: number) => vi.setSystemTime(Date.now() + ms)
@@ -125,6 +136,81 @@ it('wakes a sleeping engine for the next request without an error, and loads the
 	expect(afterWake).toContain('session/load')
 	expect(afterWake).toContain('session/prompt')
 	expect(afterWake.indexOf('session/load')).toBeLessThan(afterWake.indexOf('session/prompt'))
+})
+
+it('answers a sleeping project’s chat while its engine is still starting, and tells it the context before the first message', async () => {
+	vi.spyOn(RuntimeClient.prototype, 'supportsProjectContext').mockReturnValue(true)
+	const { owner, projects, later, requests, next } = await setup({ brief: 'A made-up brief.' })
+	const project = projects[0]
+	if (!project) throw new Error('missing project')
+	const chat = await owner.openOverview(project.id)
+	later(SLEEP_IDLE_MS + 1_000)
+	expect(await owner.sleepIdleEngines()).toBe(3)
+	// The next engine start waits until the test lets it go.
+	let release = () => {}
+	const held = new Promise<void>((resolve) => {
+		release = resolve
+	})
+	const start = RuntimeClient.prototype.start
+	vi.spyOn(RuntimeClient.prototype, 'start').mockImplementation(async function (
+		this: RuntimeClient,
+	) {
+		await held
+		return await start.call(this)
+	})
+	const before = await initializes(requests)
+	// Waiting for the engine here would never end: the start is held.
+	expect((await owner.openOverview(project.id)).id).toBe(chat.id)
+	expect(await initializes(requests)).toBe(before)
+	const answered = next(
+		(event) => event.kind === 'state' && event.sessionId === chat.id && !event.running,
+	)
+	owner.send(chat.id, 'Max tokens turn with fixture')
+	release()
+	await answered
+	const all = await requests()
+	const at = all.map((request) => request.method).lastIndexOf('session/prompt')
+	const prompt = all[at]
+	const context = all
+		.slice(0, at)
+		.filter((request) => request.method === 'namzu/project/context')
+		.at(-1)
+	// The woken engine gave the unsent chat another id: it is told that one, not the one it had.
+	expect(context?.params?.overview?.sessionId).toBe(prompt?.params?.sessionId)
+	expect(prompt?.params?.sessionId).not.toBe(chat.id)
+})
+
+it('answers a sleeping project’s chat that still has the old fixed title at once, and names it later', async () => {
+	const { owner, projects, later, requests, next } = await setup()
+	const project = projects[0]
+	if (!project) throw new Error('missing project')
+	const chat = await owner.openOverview(project.id)
+	await owner.renameConversation(chat.id, 'Overview')
+	later(SLEEP_IDLE_MS + 1_000)
+	expect(await owner.sleepIdleEngines()).toBe(3)
+	let release = () => {}
+	const held = new Promise<void>((resolve) => {
+		release = resolve
+	})
+	const start = RuntimeClient.prototype.start
+	vi.spyOn(RuntimeClient.prototype, 'start').mockImplementation(async function (
+		this: RuntimeClient,
+	) {
+		await held
+		return await start.call(this)
+	})
+	const before = await initializes(requests)
+	// Waiting for the engine here would never end: the start is held.
+	expect((await owner.openOverview(project.id)).title).toBe('Overview')
+	expect(await initializes(requests)).toBe(before)
+	const named = next(
+		(event) =>
+			event.kind === 'conversation-updated' &&
+			event.sessionId === chat.id &&
+			event.view.title === project.name,
+	)
+	release()
+	await named
 })
 
 it('draws the sidebar of a sleeping project from what it listed last, without waking it', async () => {

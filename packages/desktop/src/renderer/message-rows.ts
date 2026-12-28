@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useRef } from 'react'
+import { type RefObject, useEffect, useLayoutEffect, useRef } from 'react'
 import { readingEvent } from './scroll-follow.js'
 
 /** The rows of a conversation that are messages: what the person sent and what was answered. A note
@@ -106,7 +106,8 @@ export function useMessageRows(
 	}
 	const latest = useRef({ rows, number })
 	latest.current = { rows, number }
-	useEffect(() => {
+	// Before the transcript is measured for what joined it, so the page is laid out once for both.
+	useLayoutEffect(() => {
 		if (enabled) latest.current.number()
 	})
 	useEffect(() => {

@@ -59,6 +59,9 @@ export type RestoreDecision = 'restore' | 'home'
 /**
  * What the pane shows while its saved tab is being brought back.
  *
+ * Only the restore the pane starts with counts. A conversation opened after it draws what is
+ * known of it at once: its saved messages, or the transcript's own wait for one never read.
+ *
  * - `restore`: a skeleton of the conversation. Never the home composer, the welcome or an
  *   empty project home: those say "nothing here" about a tab that is coming back.
  * - `home`: the person asked to start on the home screen, there is no tab to restore, the
@@ -71,6 +74,8 @@ export function restoreDecision(input: {
 	startupHome: boolean
 	activeTabId: string
 	restoring: boolean
+	/** The pane's first restore is over: what is read now is a conversation being switched to. */
+	restored?: boolean
 	/** The load of the active tab already failed. */
 	failed: boolean
 	/** The box on screen goes on with this tab, see `boxGoesOn`. */
@@ -78,8 +83,8 @@ export function restoreDecision(input: {
 	/** The active tab's folder, when known. */
 	tabProject?: { status: 'connecting' | 'ready' | 'error'; trusted: boolean }
 }): RestoreDecision {
-	if (input.startupHome || !input.activeTabId || !input.restoring || input.failed || input.boxInUse)
-		return 'home'
+	if (input.startupHome || !input.activeTabId || !input.restoring || input.restored) return 'home'
+	if (input.failed || input.boxInUse) return 'home'
 	const folder = input.tabProject
 	// A folder that failed to open, or that is not trusted here, will not restore: its own
 	// screen (the error, or the trust dialog) says why.
