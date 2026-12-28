@@ -88,6 +88,7 @@ import {
 	type SkillHooksFact,
 	conversationFactsOf,
 	foldConversationFacts,
+	readSessionStart,
 } from './conversation-facts.js'
 import { titleFromMessages } from './display-title.js'
 import { copyJobEnds, withJobEnds } from './job-ends.js'
@@ -105,6 +106,11 @@ import { savedPermissionMode } from './saved-mode.js'
  */
 export interface CliSessionCatalog {
 	getSession(sessionId: SessionId, tenantId: TenantId): Promise<Session | null>
+	/**
+	 * Whether {@link getSession} would find one. Reads the log's first record only, so it costs the
+	 * same however long the conversation is.
+	 */
+	ownsSession(sessionId: SessionId, tenantId: TenantId): Promise<boolean>
 }
 
 /** Fresh project and tenant ownership for direct journal reads; no installation index is opened. */
@@ -169,6 +175,8 @@ export interface RecentConversation {
 	readonly pr?: PullRequestLink
 	/** The log holds at least one reply from the assistant that a person could read. */
 	readonly replied?: true
+	/** The engine its `session_started` names, when it names one. */
+	readonly engine?: string
 }
 
 export interface OpenSessionsOptions {
@@ -289,6 +297,7 @@ export async function openSessionScope(
 	}
 	const store: CliSessionCatalog = {
 		getSession: (sessionId, tenant) => readSessionEntity(partial, sessionId, tenant),
+		ownsSession: (sessionId, tenant) => hasSessionLog(partial, sessionId, tenant),
 	}
 	return { ...partial, store }
 }
@@ -644,6 +653,18 @@ async function readSessionEntity(
 		createdAt: new Date(facts.createdAt),
 		updatedAt: new Date(facts.updatedAt),
 	}
+}
+
+/** The same refusals as {@link readSessionEntity}, from the log's first record. */
+async function hasSessionLog(
+	s: Pick<CliSessions, 'paths'>,
+	sessionId: SessionId,
+	tenantId: TenantId,
+): Promise<boolean> {
+	if (!isEntityId(sessionId, 'session')) return false
+	const started = await readSessionStart(conversationLogPath(s, sessionId), sessionId)
+	if (!started) return false
+	return started.tenantId === undefined || started.tenantId === tenantId
 }
 
 // ─── conversations ────────────────────────────────────────────────────────
@@ -1554,8 +1575,10 @@ function recentRow(
 	)
 	const first = typed[0]?.content.trim().slice(0, 600)
 	const pr = facts.pullRequest
+	const engine = facts.started.harness?.engineId
 	return {
 		id,
+		...(engine ? { engine } : {}),
 		...(pr ? { pr } : {}),
 		...(hasReply(messages) ? { replied: true as const } : {}),
 		title: displayTitleOf(facts),

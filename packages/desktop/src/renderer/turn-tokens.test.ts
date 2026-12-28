@@ -430,7 +430,16 @@ describe('the rules that place the turn', () => {
 			)?.value
 		expect(rule(`${HEADING} h1`, 'font-size')).toBe('var(--text-heading)')
 		expect(rule(`${HEADING} h1`, 'line-height')).toBe('var(--leading-heading)')
-		expect(rule(`${HEADING} :is(h1, h2, h3, h4, h5, h6) + *`, 'margin-top')).toBe('0')
+		// The blocks a reply is written in are named after the heading (style-reach.test.ts).
+		const after = all.find(
+			(d) =>
+				d.file === 'transcript-rhythm.css' &&
+				d.selector
+					.replace(/\s+/g, ' ')
+					.includes(':is(h1, h2, h3, h4, h5, h6) + :where( p, ul, ol,') &&
+				d.prop === 'margin-top',
+		)
+		expect(after?.value).toBe('0')
 	})
 
 	it('draws a reply’s table flat, and leaves every other table framed', () => {

@@ -8,6 +8,7 @@ import {
 	useRef,
 	useState,
 } from 'react'
+import { flushSync } from 'react-dom'
 import { type LiveKind, liveParts } from '../shared/live-file-reference.js'
 import { AttachmentSessionContext } from './attachment-picture.js'
 import { useHighlightedCode } from './chat-code.js'
@@ -16,6 +17,7 @@ import { ProjectFilesContext } from './file-panel/project-files.js'
 import type { ResolvedRefs } from './file-panel/project-refs.js'
 import { FolderIcon } from './icons.js'
 import { MessageLink } from './message.js'
+import { OutOfSightContext } from './out-of-sight.js'
 import { type PersonList, personBlocks, personSpans } from './person-format.js'
 import './person-text.css'
 
@@ -299,6 +301,7 @@ export function PersonText({
 	const body = useRef<HTMLDivElement>(null)
 	const id = useId()
 	const [long, setLong] = useState(false)
+	const unmeasured = useRef(useContext(OutOfSightContext))
 	const [open, setOpenHere] = useState(
 		() => key !== undefined && (wasOpened(key) || wasOpened(words as string)),
 	)
@@ -322,10 +325,16 @@ export function PersonText({
 			setLong(element.scrollHeight > PERSON_TEXT_FOLD_AT)
 			if (folded !== null) element.setAttribute('data-folded', folded)
 		}
-		measure()
-		if (typeof ResizeObserver === 'undefined') return
+		if (typeof ResizeObserver === 'undefined') return measure()
+		if (!unmeasured.current) measure()
 		// The row too: a fitted text keeps its own width when the column grows, the row does not.
-		const observer = new ResizeObserver(measure)
+		const observer = new ResizeObserver(() => {
+			// It says nothing of a turn set aside, so this is the turn's first layout: folded before
+			// it is painted, as a text measured from the start is.
+			if (unmeasured.current) flushSync(measure)
+			else measure()
+			unmeasured.current = false
+		})
 		observer.observe(element)
 		const row = element.closest('[data-message-role]')
 		if (row) observer.observe(row)

@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import type { CodePrefs } from './code-prefs.js'
+import { recentTexts } from './remembered.js'
 
 /**
  * Colours for the code blocks of a reply. The caller hands in a loader for the highlighter, so the
@@ -79,15 +80,25 @@ function isUnknownLanguage(error: unknown): boolean {
 export interface BlockHighlighter {
 	/** Lines of coloured tokens, or undefined when the block stays plain. */
 	highlight(text: string, fence: string, theme: string): Promise<HighlightToken[][] | undefined>
+	/** The same for a block coloured not long ago, at once; undefined when it has to be asked for. */
+	known(text: string, fence: string, theme: string): HighlightToken[][] | undefined
 }
 
 export function createBlockHighlighter(load: EngineLoader): BlockHighlighter {
 	// One load per theme and language: a failure is remembered too, so a bad name is asked once.
 	const engines = new Map<string, Promise<HighlightEngine | undefined>>()
+	// Colouring a block costs more than drawing it, and a conversation come back to draws them all.
+	const recent = recentTexts<HighlightToken[][]>(400)
+	const nameOf = (text: string, fence: string, theme: string) =>
+		`${theme}\u0000${fence.trim().toLowerCase()}\u0000${text}`
 	return {
+		known: (text, fence, theme) => recent.get(nameOf(text, fence, theme)),
 		async highlight(text, fence, theme) {
 			const lang = highlightLanguage(text, fence)
 			if (!lang) return undefined
+			const name = nameOf(text, fence, theme)
+			const known = recent.get(name)
+			if (known) return known
 			const key = `${theme}\u0000${lang}`
 			let engine = engines.get(key)
 			if (!engine) {
@@ -107,7 +118,9 @@ export function createBlockHighlighter(load: EngineLoader): BlockHighlighter {
 				const { tokens } = ready.codeToTokens(text, { lang, theme })
 				// The tokens must spell the original text, or the block stays as written.
 				const spelled = tokens.map((line) => line.map((token) => token.content).join('')).join('\n')
-				return spelled === text ? tokens : undefined
+				if (spelled !== text) return undefined
+				recent.set(name, tokens)
+				return tokens
 			} catch {
 				return undefined
 			}

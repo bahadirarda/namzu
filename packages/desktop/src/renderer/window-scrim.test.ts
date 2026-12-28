@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
-import { describe, expect, it } from 'vitest'
-import { SCRIM_SELECTOR, colorAlpha, combinedStrength } from './window-scrim.js'
+import { describe, expect, it, vi } from 'vitest'
+import { SCRIM_SELECTOR, colorAlpha, combinedStrength, watchScrims } from './window-scrim.js'
 
 describe('window scrim', () => {
 	it('reads the opacity of a computed colour', () => {
@@ -15,6 +15,45 @@ describe('window scrim', () => {
 		expect(combinedStrength([0.4])).toBe(0.4)
 		expect(combinedStrength([0.4, 0.5])).toBe(0.7)
 		expect(combinedStrength([0.4, 0.5].slice(0, 1))).toBe(0.4)
+	})
+
+	it('looks through what arrives, never through the whole page again', () => {
+		let tell: (records: { addedNodes: unknown[] }[]) => void = () => undefined
+		vi.stubGlobal(
+			'MutationObserver',
+			class {
+				constructor(heard: typeof tell) {
+					tell = heard
+				}
+				observe() {}
+				disconnect() {}
+			},
+		)
+		/** Only what the watcher asks of an element. */
+		const element = (scrim: boolean, inside: object[] = []) => ({
+			nodeType: 1,
+			isConnected: true,
+			matches: () => scrim,
+			firstElementChild: inside[0] ?? null,
+			querySelectorAll: () => inside,
+		})
+		const root = { body: {}, querySelectorAll: vi.fn(() => []) }
+		const report = vi.fn()
+		const stop = watchScrims(root as unknown as Document, report, {
+			getComputedStyle: () => ({ backgroundColor: 'rgba(0, 0, 0, 0.4)' }) as CSSStyleDeclaration,
+		})
+		tell([{ addedNodes: [{ nodeType: 3 }, element(false)] }])
+		expect(report).not.toHaveBeenCalled()
+		const [outer, inner] = [element(true), element(true)]
+		tell([{ addedNodes: [outer, element(false, [inner])] }])
+		inner.isConnected = false
+		tell([{ addedNodes: [] }])
+		outer.isConnected = false
+		tell([{ addedNodes: [] }])
+		expect(report.mock.calls).toEqual([[0.64], [0.4], [0]])
+		expect(root.querySelectorAll).toHaveBeenCalledTimes(1)
+		stop()
+		vi.unstubAllGlobals()
 	})
 
 	it('knows every scrim class the renderer draws', () => {

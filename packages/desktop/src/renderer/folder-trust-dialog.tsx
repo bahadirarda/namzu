@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { FolderCheckView } from '../shared/protocol.js'
 import { FOLDER_TRUST_GUIDE_URL, FolderAccessDialog } from './folder-access-dialog.js'
 
@@ -23,6 +23,38 @@ export function folderCheckResult(
 	return { state: view.failed ? 'failed' : 'done', view }
 }
 
+/**
+ * What main has answered about the folder `token` names, asked once for each token. `check` may be a
+ * new function at every redraw of the window: asking again for that would start a new check each
+ * time and drop the one on its way.
+ */
+export function useFolderCheck(
+	token: string,
+	check: (token: string) => Promise<FolderCheckView>,
+): FolderCheckResult {
+	const latest = useRef(check)
+	latest.current = check
+	const [answer, setAnswer] = useState<{
+		token?: string
+		view?: FolderCheckView
+		rejected: boolean
+	}>({ rejected: false })
+	useEffect(() => {
+		let current = true
+		latest.current(token).then(
+			(view) => current && setAnswer({ token, view, rejected: false }),
+			() => current && setAnswer({ token, rejected: true }),
+		)
+		return () => {
+			current = false
+		}
+	}, [token])
+	// An answer about another folder is no answer about this one.
+	return answer.token === token
+		? folderCheckResult(answer.view, answer.rejected)
+		: { state: 'checking' }
+}
+
 export function FolderTrustDialog({
 	name,
 	path,
@@ -43,20 +75,7 @@ export function FolderTrustDialog({
 	openGuide?: (url: string) => void
 	returnFocus: () => HTMLElement | null
 }) {
-	const [answer, setAnswer] = useState<{ view?: FolderCheckView; rejected: boolean }>({
-		rejected: false,
-	})
-	useEffect(() => {
-		let current = true
-		check(token).then(
-			(view) => current && setAnswer({ view, rejected: false }),
-			() => current && setAnswer({ rejected: true }),
-		)
-		return () => {
-			current = false
-		}
-	}, [check, token])
-	const result = folderCheckResult(answer.view, answer.rejected)
+	const result = useFolderCheck(token, check)
 	const view = result.state === 'checking' ? undefined : result.view
 	return (
 		<FolderAccessDialog

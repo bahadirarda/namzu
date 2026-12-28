@@ -341,7 +341,7 @@
 	border-radius: var(--radius-card);
 	box-shadow: inset 0 0 0 1px var(--turn-edge);
 }
-.normal-transcript .tool-group-entries[data-card] > * + * {
+.normal-transcript .tool-group-entries[data-card] > :where(:not(:first-child)) {
 	border-top: 1px solid var(--turn-edge);
 }
 .normal-transcript .tool-group-entries[data-card] .tool-trigger {

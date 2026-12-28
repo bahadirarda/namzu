@@ -36,12 +36,23 @@ export function useHighlightedCode(
 	const prefs = useCodePrefs()
 	const dark = useWindowDark()
 	const theme = themeForMode(prefs, dark)
-	const [drawn, setDrawn] = useState<Drawn | undefined>()
+	// A block coloured before is drawn in its colours from the start, not plain and then again.
+	const [drawn, setDrawn] = useState<Drawn | undefined>(() => {
+		const lines =
+			enabled && text !== undefined ? blockHighlighter.known(text, fence, theme) : undefined
+		return lines && text !== undefined ? { text, fence, lines } : undefined
+	})
 	useEffect(() => {
 		if (!enabled || text === undefined) return
 		let current = true
 		void blockHighlighter.highlight(text, fence, theme).then((lines) => {
-			if (current) setDrawn(lines ? { text, fence, lines } : undefined)
+			if (!current) return
+			setDrawn((now) => {
+				if (!lines) return undefined
+				return now?.lines === lines && now.text === text && now.fence === fence
+					? now
+					: { text, fence, lines }
+			})
 		})
 		return () => {
 			current = false

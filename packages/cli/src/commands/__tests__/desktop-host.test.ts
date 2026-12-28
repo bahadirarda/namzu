@@ -18,6 +18,7 @@ import { dirname, join } from 'node:path'
 import * as sdk from '@namzu/sdk'
 import {
 	ACPServer,
+	DiskLogMedium,
 	DiskSessionLog,
 	DiskTaskStore,
 	FileTaskStore,
@@ -163,8 +164,8 @@ it('authorizes and reads tasks through the same state if the application home ch
 			.spyOn(sessionStorage, 'openSessionScope')
 			.mockImplementation(async (...args) => {
 				const selected = await actualOpen(...args)
-				const get = selected.store.getSession.bind(selected.store)
-				selected.store.getSession = async (...lookup) => {
+				const get = selected.store.ownsSession.bind(selected.store)
+				selected.store.ownsSession = async (...lookup) => {
 					const result = await get(...lookup)
 					vi.stubEnv('NAMZU_HOME', replacementHome)
 					return result
@@ -621,8 +622,8 @@ it.each(['slot', 'home'] as const)(
 		const actual = sessionStorage.openSessionScope
 		vi.spyOn(sessionStorage, 'openSessionScope').mockImplementation(async (...args) => {
 			const scope = await actual(...args)
-			const read = scope.store.getSession.bind(scope.store)
-			scope.store.getSession = async (...lookup) => {
+			const read = scope.store.ownsSession.bind(scope.store)
+			scope.store.ownsSession = async (...lookup) => {
 				const result = await read(...lookup)
 				if (change === 'slot') published = undefined
 				else {
@@ -676,6 +677,80 @@ async function seeded(
 	})
 	return { state, sessionId }
 }
+/** Every whole read of a log from here on, by the file read. */
+function watchLogReads(): string[] {
+	const read: string[] = []
+	const stream = DiskLogMedium.prototype.stream
+	vi.spyOn(DiskLogMedium.prototype, 'stream').mockImplementation(function (
+		this: DiskLogMedium,
+		offset,
+	) {
+		read.push(this.file)
+		return stream.call(this, offset)
+	})
+	const scan = DiskLogMedium.prototype.scan
+	vi.spyOn(DiskLogMedium.prototype, 'scan').mockImplementation(function (
+		this: DiskLogMedium,
+		offset,
+		visit,
+	) {
+		read.push(this.file)
+		return scan.call(this, offset, visit)
+	})
+	return read
+}
+
+it('lists many conversations reading each log once', async () => {
+	const owner = runtime()
+	const host = createDesktopHostExtensions(owner, cwd)
+	host['namzu/project/trust']({ confirmed: true, cwd })
+	const state = await openSessions(cwd)
+	try {
+		const ids: string[] = []
+		for (let n = 0; n < 60; n++) {
+			const id = await startConversation(state)
+			await recordTurn(state, id, [createUserMessage(`Made-up request ${n}`)])
+			ids.push(id)
+		}
+		// The first list catches the index up with the logs; what is counted is a list after it.
+		await host['namzu/conversations/list']()
+		const read = watchLogReads()
+		expect(await host['namzu/conversations/list']()).toHaveLength(60)
+		expect(ids.map((id) => read.filter((file) => file.endsWith(`${id}.jsonl`)).length)).toEqual(
+			ids.map(() => 1),
+		)
+	} finally {
+		closeSessions(state)
+		await owner.close()
+	}
+})
+
+it('lists a damaged conversation as far as it reads, and still refuses to open it', async () => {
+	const owner = runtime()
+	const host = createDesktopHostExtensions(owner, cwd)
+	host['namzu/project/trust']({ confirmed: true, cwd })
+	const state = await openSessions(cwd)
+	try {
+		const sound = await startConversation(state)
+		await recordTurn(state, sound, [createUserMessage('A sound conversation')])
+		const damaged = await startConversation(state)
+		await recordTurn(state, damaged, [createUserMessage('Words before the damage')])
+		appendFileSync(state.paths.sessionLog({ sessionId: damaged }), '{"not":"a record"}\n')
+
+		const rows = await host['namzu/conversations/list']()
+		expect(rows).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ id: sound }),
+				expect.objectContaining({ id: damaged, title: 'Words before the damage' }),
+			]),
+		)
+		await expect(host['namzu/conversations/history']({ sessionId: damaged })).rejects.toThrow()
+	} finally {
+		closeSessions(state)
+		await owner.close()
+	}
+})
+
 it('requires exact affirmative folder trust before reading conversations', async () => {
 	const owner = runtime()
 	const host = createDesktopHostExtensions(owner, cwd)
@@ -1613,8 +1688,8 @@ it('refuses history if the captured folder trust is revoked while preparing its 
 	vi.spyOn(sessionStorage, 'openSessionScope').mockImplementation(async (...args) => {
 		const scope = await actualOpen(...args)
 		writeFileSync(join(scope.root, 'trust.json'), JSON.stringify({ version: 1, trusted: [] }))
-		const get = scope.store.getSession.bind(scope.store)
-		scope.store.getSession = (...lookup) => {
+		const get = scope.store.ownsSession.bind(scope.store)
+		scope.store.ownsSession = (...lookup) => {
 			catalogRead()
 			return get(...lookup)
 		}
@@ -1647,8 +1722,8 @@ it('authorizes and reads history through one state if the application home chang
 		.spyOn(sessionStorage, 'openSessionScope')
 		.mockImplementation(async (...args) => {
 			const selected = await actualOpen(...args)
-			const get = selected.store.getSession.bind(selected.store)
-			selected.store.getSession = async (...lookup) => {
+			const get = selected.store.ownsSession.bind(selected.store)
+			selected.store.ownsSession = async (...lookup) => {
 				const result = await get(...lookup)
 				vi.stubEnv('NAMZU_HOME', replacementHome)
 				return result
@@ -1901,8 +1976,8 @@ it('keeps retry authorization, trust and status in the captured application home
 		.spyOn(sessionStorage, 'openSessionScope')
 		.mockImplementation(async (...args) => {
 			const scope = await actualOpen(...args)
-			const get = scope.store.getSession.bind(scope.store)
-			scope.store.getSession = async (...lookup) => {
+			const get = scope.store.ownsSession.bind(scope.store)
+			scope.store.ownsSession = async (...lookup) => {
 				const result = await get(...lookup)
 				vi.stubEnv('NAMZU_HOME', replacementHome)
 				return result
@@ -2107,8 +2182,8 @@ it('restores Pal delivered replies from the admitted home while retaining privat
 			.spyOn(sessionStorage, 'openSessionScope')
 			.mockImplementation(async (...args) => {
 				const selected = await actualOpen(...args)
-				const get = selected.store.getSession.bind(selected.store)
-				selected.store.getSession = async (...lookup) => {
+				const get = selected.store.ownsSession.bind(selected.store)
+				selected.store.ownsSession = async (...lookup) => {
 					const result = await get(...lookup)
 					vi.stubEnv('NAMZU_HOME', replacementHome)
 					return result

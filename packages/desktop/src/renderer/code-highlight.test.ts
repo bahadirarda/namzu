@@ -133,6 +133,20 @@ describe('the block highlighter', () => {
 		expect(dark?.[0]?.[0]?.color).toBe('color-of-pierre-dark')
 	})
 
+	it('knows a block it coloured before, so one drawn again has its colours from the start', async () => {
+		const { load, engine } = fake()
+		const highlighter = createBlockHighlighter(load)
+		expect(highlighter.known('a', 'ts', 'light')).toBeUndefined()
+		const lines = await highlighter.highlight('a', 'ts', 'light')
+		expect(highlighter.known('a', 'TS', 'light')).toBe(lines)
+		expect(await highlighter.highlight('a', 'ts', 'light')).toBe(lines)
+		expect(engine.codeToTokens).toHaveBeenCalledTimes(1)
+		// Another theme, language or text is another block.
+		expect(highlighter.known('a', 'ts', 'dark')).toBeUndefined()
+		expect(highlighter.known('a', 'sh', 'light')).toBeUndefined()
+		expect(highlighter.known('b', 'ts', 'light')).toBeUndefined()
+	})
+
 	it('does not call the loader for a block over the cap', async () => {
 		const { load } = fake()
 		await createBlockHighlighter(load).highlight('a'.repeat(MAX_HIGHLIGHT_CHARS + 1), 'ts', 't')

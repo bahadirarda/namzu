@@ -667,7 +667,7 @@
 	.sidebar-section-head:not(:hover, :has(:focus-visible), :has([data-popup-open]))
 		.sidebar-section-more,
 	.sidebar-recents-head:not(:hover, :has(:focus-visible), :has([data-popup-open]))
-		> button:not([data-keep], [data-changed]) {
+		> .sidebar-group-sort-trigger:not([data-changed]) {
 		opacity: 0;
 	}
 }

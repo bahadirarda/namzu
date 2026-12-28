@@ -121,7 +121,31 @@
 .normal-transcript :where(.message.assistant) .chat-markdown :is(h4, h5, h6) {
 	margin-block: var(--turn-heading-4-before) var(--turn-heading-after);
 }
-.normal-transcript :where(.message.assistant) .chat-markdown :is(h1, h2, h3, h4, h5, h6) + * {
+/* What may follow is named, not `*`: with that every turn that arrives makes the browser style the whole
+   conversation again (style-reach.test.ts). */
+.normal-transcript
+	:where(.message.assistant)
+	.chat-markdown
+	:is(h1, h2, h3, h4, h5, h6)
+	+ :where(
+		p,
+		ul,
+		ol,
+		dl,
+		pre,
+		blockquote,
+		table,
+		hr,
+		div,
+		section,
+		figure,
+		h1,
+		h2,
+		h3,
+		h4,
+		h5,
+		h6
+	) {
 	margin-top: 0;
 }
 .normal-transcript
