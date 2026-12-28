@@ -1,5 +1,130 @@
 # @namzu/desktop
 
+## 0.8.114
+
+### Patch Changes
+
+- f0c3d3b: Choosing a file in an Open or Save window on a Mac is now kept as a step, "chose a file", with neither its path nor the window's words. It was missing from the step trail and from "What I did", and in the computer bar a task that had done only that could be taken for one that had done nothing yet, and be run again.
+
+  `TrailRecorder` has a new method, `filePick`, which the host calls for this.
+
+- f0c3d3b: The Browser pane's start page now works the project's development servers. Where `.namzu/launch.json` lists some, they stand there as rows to run, stop and open. Where it lists none, the `dev`, `start`, `serve` and `develop` scripts of `package.json` are read, which runs nothing and asks no model: each is shown with its command and a guessed port, and Run writes it into `.namzu/launch.json` (creating the file, and keeping the comments of one that is there) and starts it after the usual permission question. The port is a guess by the kind of project; correct it in the file where the server listens elsewhere. The engine answers two new requests, `namzu/dev-servers/detect` and `namzu/dev-servers/add`.
+- f0c3d3b: In the computer bar's on-device voice, a sentence you finish after a pause now runs as one request. While the task it started has done nothing but look at the screen, the task is stopped and sent again with the rest of your sentence, instead of the bar asking you to repeat it. A task that has clicked, typed or used another tool is never started again, and nothing is added while a question waits for your answer.
+- f0c3d3b: Folders added to a project now appear in Files, "@", Changes and Commit.
+
+  In Desktop, each added folder is listed at the top of the Files tree under its own path, and its files can be opened, edited, added to a message and named with "@". When a project has more than one repository, the Changes scope menu gets a "Repository" choice; the chosen one can be staged, compared and committed, one commit per repository. A project whose own folder is not a repository now shows the changes of an added folder that is.
+
+  For hosts that embed the CLI engine: the `namzu/project/changes`, `diff`, `index-changes`, `index-diff`, `change`, `blame`, `commit-preview`, `commit` and `push` methods take an optional `folder`, which must be one of the folders sent with `namzu/project/folders`, and `namzu/project/repositories` lists the repositories among them. A folder given to a trusted project this way can be committed in, and its Git hooks run as they would for the project's own folder.
+
+- f0c3d3b: An edit of your last message that was still waiting when Namzu closed is now sent in that message's place after the restart. Before, it was added after it as a new message. Editing a message that carries several documents with the same name now brings all of them back, not only the first.
+- f0c3d3b: A development server started from `.namzu/launch.json` no longer runs on after its conversation is left. When the conversation has been off screen for half an hour, is not replying and waits for nothing, and no other conversation on the same folder was in use in that time, Namzu stops it, which also lets the project's engine sleep. Looking at its page again starts it on the same port without a new question, provided the entry still reads the same, the folder is trusted and the permission settings do not now deny it, ask about it by a rule of yours or stand at plan mode, and either you said yes to it when it started or the current mode asks about nothing; otherwise it shows as stopped, with Restart. The model is told with its next message. Other background commands are not touched, and they keep the servers beside them running.
+
+  The CLI's host gains `namzu/dev-servers/rest` and `namzu/dev-servers/wake` for this.
+
+- f0c3d3b: A key chosen for Computer Use is no longer registered for another Namzu shortcut (Quick Entry, voice, dictate anywhere or the mini window) on the same keys, so that pressing it to stop a task cannot start something else. Settings says so beside the other shortcut; choose other keys for it.
+- f0c3d3b: A reply can be pinned as a chapter with the pin in the row under it. A conversation with a pinned
+  reply gets a slim column of marks at its left edge: pointing at it lists the chapters, pressing one
+  goes there, and a chapter can be renamed or deleted. Pins are kept when the app restarts.
+- f0c3d3b: Messages loaded with "Show earlier messages" offer the same actions as newer ones: Branch and Rewind on your own messages, and "Branch from here" under a reply. Where one of them could not work, such as before the conversation was shortened, it is left out.
+- f0c3d3b: With the keyboard on a message, Home and End now go to the first and the last message, and Down on
+  the last one moves to the message box.
+- f0c3d3b: A small window for the conversations that are running or need you. Press Option+Space on a Mac or Super+Alt+P on Windows and Linux (changeable or removable in Settings, under Global shortcuts), or choose Toggle mini window in the View menu. It stays above other apps, lists what waits for you, what failed, what has an unread reply and what is running, answers a permission request with the same card as the conversation, takes a short follow-up and opens a conversation on a click. It is closed until you ask for it.
+- f0c3d3b: Quick Entry can attach a screenshot, on Windows and Mac: of the window in front, or of what you then click or drag over (a window, an area, or the whole screen where no window is). The picture is attached as a file you can remove, and is sent only when you press Enter. Namzu's own windows are left out, and apps on the Denied apps list are not offered and are painted over. On a Mac, Screen Recording access is asked for only when you first choose a screenshot, and Quick Entry now opens over the app you are in, also over a full-screen one, without switching to Namzu.
+- f0c3d3b: New keyboard shortcuts, all of which you can change in Settings. A key you had already given to
+  another command stays with it:
+
+  - Cmd+Option+Up and Down (Ctrl+Alt elsewhere) go to the previous or next message you sent, reading
+    earlier messages in when needed.
+  - Cmd+Option+A goes to the next conversation waiting for your answer, then those with unread replies.
+  - Cmd+Shift+I opens the model menu, Cmd+Option+M the permissions menu and Cmd+Shift+E the effort
+    control.
+
+  What you have typed stays in the message box.
+
+- f0c3d3b: Coming back to a conversation with replies you have not seen now shows where they start, with a
+  "New messages" line. If new replies came since you left, the conversation opens at its end; while
+  you are reading above the line, the button back to the end says how many replies are new and goes
+  to the line first. Where the last message you saw lies further back than what is
+  loaded, the line and the number appear once those earlier messages are read in.
+- f0c3d3b: The Browser pane can show a development server's log under the page, from its page options menu: the server's name and address, its output in colour with errors and warnings tinted, its last 1,000 lines, followed to the end until you scroll up, and kept after the server ends. The area can be resized, and whether it is shown and how high are remembered. Servers are now started with `FORCE_COLOR=1` so that the log has colours; an entry that sets `FORCE_COLOR` or `NO_COLOR` in its `env` keeps its own choice.
+- f0c3d3b: The Browser pane lists the development servers of the project's `.namzu/launch.json`: run one, stop one, open its page, or ask in the conversation for the file to be written. Running one from the pane goes through the same rules, hooks and permission mode as a command the agent runs, and asks where they say so. A server you run this way starts no reply of the agent's when it ends; the agent hears of it with your next message. In Background tasks a server carries its name and address and opens its page.
+
+  `@namzu/sdk` adds `shellLineToolEscalation`, and an `outsideTurn` field on an ACP permission request for a question that belongs to no reply. `@namzu/cli` serves `namzu/dev-servers/list`, `run`, `stop` and `log` to the desktop application.
+
+- f0c3d3b: The Browser pane says why a development server did not start, in place of the page: a command that was not found, a folder that is not there, a command that may not run, a port held by a named program or by another server, a port the computer reserves, or a folder that is not trusted, with the telling line of the output and a button that copies it where the cause does not say it all. From there a start can be tried again or handed to the conversation. A server that has ended shows as stopped, with Restart, unless another server or program now answers on its port: then the page is left as it is. Asking to run a server whose port another program answers ends it and starts it anew. Where a server never answers on its port and listens on another one, its log and the agent are told which.
+- f0c3d3b: Dictation can be cleaned up before it is written. Turn on "Clean up dictation" under Voice in Settings, and what you dictate, into other apps or into the message box, is tidied by a small model of your model service: slips, repeats and punctuation are put right, in the language you spoke, and only the words are sent. It is off until you turn it on, because the words then leave your computer and use your plan. If it fails, is cut off before it ends, takes longer than a few seconds or comes back much longer than what you said, your words are written as you said them, and Escape does the same while you wait.
+
+  The desktop host of the command line gains the `namzu/dictation/clean` method.
+
+- f0c3d3b: Edit now changes your last message where it stands: the bubble becomes an editor with Cancel and Send, and what you have in the message box stays as it is, so a draft no longer blocks Edit. Enter saves as it sends from the box, Ctrl or Cmd with Enter always saves, and Escape leaves the message as it was. Where a message cannot be replaced, Edit still puts it back in the box as a new one. If another message goes out before you send the edit, the words you changed go to the message box. An edit that cannot be sent stays in the editor, marked Not sent; Cancel then puts the changed words in the message box, to be sent as a new message. Words you changed and did not send are kept when the app closes.
+- f0c3d3b: Code blocks, lists, "> " quotes, inline code, web links and "@" files you type now show as such in your sent message. Headings, bold and tables stay as you typed them, and Copy and the model still get your words exactly.
+- f0c3d3b: On a Mac you can also hold a key to speak into any application. Choose it under Settings, Voice, "Hold to dictate" (off until you choose): Right Command, Right Option, Right Control, Right Shift or Fn. Hold it, talk and let go. Tap it twice to keep talking, then press it once to end. Another key pressed while you hold it cancels, so shortcuts that use that key keep working. The keyboard is watched only while a key is chosen, with the Accessibility permission of Namzu Computer Use; no Input Monitoring is asked for, and of other keys it is read only that one went down, never which. While a password field holds the keyboard, macOS hides keys and nothing starts.
+
+  `@namzu/computer-use` adds `watchMacHoldKey`, `MAC_HOLD_KEYS` and the type `MacHoldKey`. The Mac helper is rebuilt on its next use.
+
+- f0c3d3b: The microphone in the message box now writes into the box. Each finished piece of what you say goes in at the caret and nothing is sent. Press the microphone (or the dictation keys) again to end it, or Escape to cancel and take out what it wrote. It also works before the first message of a new conversation, and nothing you say is taken as a command: a "stop" is written like any other word. If you talked hands-free, where each message is sent at a pause, choose "Hands-free" from the small arrow beside the microphone. The choice is remembered.
+- f0c3d3b: A project file or folder you name in a message now shows in the sent message as a small chip with its name, not as a heading and its full path. Pointing at the chip shows the path, and a file opens when pressed. What the model reads and what Copy gives are unchanged.
+- f0c3d3b: Archiving or deleting a conversation now stops its development servers and goes on; before, a running server made Namzu refuse. Any other background command still refuses it, with the servers left running, and the automatic archive of idle conversations stops nothing. Choosing a worktree before the first message likewise stops a server you ran in the project's folder, instead of refusing the worktree.
+
+  On macOS and Linux each running server is also written down in Namzu's own folder (`~/.namzu/dev-servers`, the process numbers and start times of its process group). When a later Namzu starts and the one that wrote a note is gone (killed or crashed), it ends that group, so no server is left holding its port. It does so only where a noted process is still in the noted group with the same start time, and where the system cannot say, nothing is ended. Nothing is noted on Windows.
+
+- f0c3d3b: A long message you opened now stays open while the app runs, also after you leave the conversation and come back. Copying a message of which only the start is shown now copies all of it.
+- f0c3d3b: The computer is muted while you speak into the app you are in, and its sound comes back when you stop, cancel or quit, also where the app or its helper is killed. Sound you change meanwhile stays as you set it, and an output that offers no control is left alone. "Mute other sound while dictating", on by default and shown once a key for speaking into other apps is chosen, turns it off. With "Voice sounds" on, such a take now also starts and ends with a short sound.
+
+  `DictationHelper` of `@namzu/computer-use` has two new optional calls, `quietSound` and `restoreSound`. The Mac helper is rebuilt for them on its next start, and the native Windows helper reports `sound` among its capabilities.
+
+- f0c3d3b: The model's search of earlier conversations no longer quotes words that a rewind or an edit of the last message took out of a conversation. It quotes what still stands there, or leaves that conversation out.
+- f0c3d3b: Your own message now has a Copy button in every conversation, including a Pal's chat, the side chat, an agent's or thread's panel, archived conversations and conversations that cannot be branched. A message that is only attachments has no Copy button.
+- f0c3d3b: The time under a message now reads how long ago it was in minutes, hours and days, and becomes a date after one week. Before, it said "Past hour" or "Today" and stopped moving after an hour and a half.
+- f0c3d3b: Rewind a conversation in place, and undo it.
+
+  In the desktop app, "Restore conversation" now puts the message and its files back in the box and shows the conversation as it will stand. Nothing changes until you send: sending leaves the earlier message and everything after it out of the conversation, and a line marks the place with "Undo rewind" and "Redo rewind", also after a restart. Files are not touched unless you choose to restore them. It was a new conversation before; "Branch" still starts one. With an engine that cannot undo it, "Restore conversation" keeps opening a new conversation.
+
+  For code that uses the packages: a `replaces` prompt may set `rewind: true`, and the session log then records a `conversation_rewind` record beside the edit, marked ignorable so that older readers still read the log. The command line host offers `namzu/conversations/rewind-switch`. Its history rows say why a message cannot be rewound to (`rewindRefusal`), and the SDK exports `turnsLeftByRewinds` and `followCopiedHistory` for readers that work from records.
+
+- f0c3d3b: A picture you sent is still shown after the conversation is shortened and opened again, instead of reading "Preview unavailable".
+- f0c3d3b: You can take over a Claude Code or Codex setup by ticking what you want.
+
+  Desktop offers it on the first run, when you add a project that has a `CLAUDE.md` and no `AGENTS.md`, and in Settings under General, Import. Everything is listed before anything is written, and nothing you already have is replaced. It can bring over:
+
+  - instructions, as a line in an `AGENTS.md` that reads the other file (in a project, `AGENTS.md` containing `@CLAUDE.md`);
+  - skills, connectors (MCP servers), hooks and saved prompts.
+
+  Sign-ins and conversations are never read. A value written into a connector or hook setting is not copied: the setting is named and left out, and only references to environment variables are kept. Hooks brought into a project do not run until you approve them.
+
+  The terminal now says when a folder has a `CLAUDE.md` that is not being read because there is no `AGENTS.md`, and what to add.
+
+  For hosts that embed the CLI engine: two new methods, `namzu/import/detect` and `namzu/import/apply`.
+
+- f0c3d3b: While you write, fenced code, list marks and web links now stand out in the message box. Inside a fenced block, Enter adds a line; Ctrl or Cmd with Enter sends.
+- f0c3d3b: The bubble of a two or three line message you sent is now as wide as its longest line, with no empty strip on the right.
+- f0c3d3b: On a Mac you can now speak into any application. Set a key under Settings, Voice, "Dictate anywhere" (none is set), press it, talk, and press it again: what you said is typed at the caret of the app you are in, and into Namzu's own fields. A small pill at the bottom of the screen shows that it listens; it never takes the keyboard. Escape cancels. Return and Tab are never pressed and nothing is sent. Nothing is listened for in a password field. In a terminal, a remote desktop or an app that computer use may not work in, where you moved elsewhere meanwhile, or without Accessibility for Namzu Computer Use, the words go to the clipboard instead and the pill says so. Speech is recognised on the computer with the local voice model; a take ends by itself after two minutes.
+
+  `@namzu/computer-use` adds `createMacDictationHelper` with the types `MacDictationHelper`, `MacDictationTarget` and `MacDictationPlace`, and the Mac helper's `liveText` accepts a `dictation` token that types only into the field it names. The Mac helper is rebuilt on its next use.
+
+- f0c3d3b: Speaking into any application now works on Windows too. Under Settings, Voice, set a key for "Dictate anywhere" (press it, talk, press it again), or choose a key for "Hold to dictate": Right Ctrl or Right Shift (both off until you choose). Hold it, talk and let go; tap it twice to keep talking, then press it once to end. Another key pressed while you hold it cancels; a mouse click does not. The words are typed at the caret of the app you are in, never with Return or Tab, and nothing is sent. Nothing is listened for in a password field, in a field Windows will not describe, or in one that takes writing and does not say whether it is a password field. In a terminal or console window, in a code editor where Windows does not name the control that has the keyboard, in a remote desktop or in an app that computer use may not work in, where you moved elsewhere meanwhile, or in a program that runs as administrator, the words go to the clipboard instead and the pill says so. Windows may ask about Filter Keys when Right Shift is held for eight seconds.
+
+  What is watched, and when: while a held key is chosen, the native helper reads the state of that one key many times a second, with no keyboard hook. Only while that key is down it also reads whether another key is down, so that a shortcut such as Right Ctrl+C is left alone; which key it was is neither kept nor sent. Before typing it asks whether any key or mouse button is still down (yes or no, nothing more). While your words are being typed it counts your keyboard events (never which keys) and looks at the mouse buttons and modifier keys, and stops as soon as you use them. Before you speak and while it types, it asks Windows which window and control have the keyboard, whether it is a password field, and reads at most the two characters before the caret. Asking a browser or an Electron app this turns on its accessibility support.
+
+  `@namzu/computer-use` adds `createWindowsDictationHelper`, `watchWindowsHoldKey`, `WINDOWS_HOLD_KEYS` with the type `WindowsHoldKey`, and the types `DictationHelper`, `DictationTarget`, `DictationPlace` and `DictationTypeRequest`, which the Mac helper satisfies as well. The native Windows helper gains the `dictation.*` and `hold.*` operations and the `dictation` and `hold` capabilities; an older helper does not offer them.
+
+- f0c3d3b: A message that did not go now says "Not sent" in red inside its bubble, with "Send again" beside it while it can be sent, in a Pal's chat too. A message that carried files no longer shows a Send again button it could never use.
+- f0c3d3b: Voice input on this computer no longer starts in Turkish for everybody. On a profile with no voice model downloaded and no language saved, it starts in the computer's first language where the model has it, and lets the model detect the language where it does not. The choice is saved with the first download. A profile that already has a voice model or a saved choice is left as it is. If you speak Turkish on a computer set to another language, pick Turkish once in the model library before or after you download. The screen recorder now names the language voice narration is set to.
+- f0c3d3b: Names and words can be listed to be spelled your way in dictation. With "Clean up dictation" on, "Words to spell right" appears under it: add one word, several with commas between, or paste lines, up to 200 words of 60 characters. They are sent along with everything that is cleaned up, and only then.
+
+  `namzu/dictation/clean` takes them as `words`.
+
+- Updated dependencies [f0c3d3b]
+- Updated dependencies [f0c3d3b]
+- Updated dependencies [f0c3d3b]
+- Updated dependencies [f0c3d3b]
+- Updated dependencies [f0c3d3b]
+- Updated dependencies [f0c3d3b]
+- Updated dependencies [f0c3d3b]
+- Updated dependencies [f0c3d3b]
+  - @namzu/computer-use@5.3.0
+  - @namzu/sdk@93.1.0
+
 ## 0.8.113
 
 ### Patch Changes
