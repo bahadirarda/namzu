@@ -24,7 +24,7 @@ function deferred<T>() {
 	return { promise, resolve }
 }
 
-function setup(options: { microphone?: 'ok' | 'denied' } = {}) {
+function setup(options: { microphone?: 'ok' | 'denied'; way?: 'dictate' | 'hands-free' } = {}) {
 	const listeners = new Set<(event: VoiceInputEvent) => void>()
 	const settingsListeners = new Set<(event: never) => void>()
 	const track: CaptureTrack = { stop: vi.fn(), onended: null }
@@ -58,14 +58,20 @@ function setup(options: { microphone?: 'ok' | 'denied' } = {}) {
 		workletUrl: 'file:///voice-capture-worklet.js',
 	}
 	const api = {
-		voiceInputStart: vi.fn(async (_sessionId: string) => undefined),
+		voiceInputStart: vi.fn(async (_sessionId: string, _way?: string, _take?: number) => undefined),
+		voiceInputFinish: vi.fn(async () => undefined),
+		setSettings: vi.fn(async (_patch: object) => undefined),
 		voiceInputAudio: vi.fn(async (_sessionId: string, _samples: Float32Array) => undefined),
 		voiceInputStop: vi.fn(async () => undefined),
 		onVoiceInputEvent: vi.fn((listener: (event: VoiceInputEvent) => void) => {
 			listeners.add(listener)
 			return () => listeners.delete(listener)
 		}),
-		settings: vi.fn(async () => DEFAULT_DESKTOP_SETTINGS),
+		// What is said here is about hands-free unless a test asks for dictation.
+		settings: vi.fn(async () => ({
+			...DEFAULT_DESKTOP_SETTINGS,
+			voiceInputWay: options.way ?? ('hands-free' as const),
+		})),
 		openMicrophoneSettings: vi.fn(async () => undefined),
 		onEvent: vi.fn((listener: (event: never) => void) => {
 			settingsListeners.add(listener)
@@ -74,9 +80,18 @@ function setup(options: { microphone?: 'ok' | 'denied' } = {}) {
 	} satisfies VoiceInputRendererApi
 	const sent: string[] = []
 	const stopped: string[] = []
+	/** What a dictation told its box, in order. */
+	const box: string[] = []
 	const controller = new VoiceInputController(
 		api as unknown as VoiceInputRendererApi,
-		{ sent: (id) => sent.push(id), replyStopped: (id) => stopped.push(id) },
+		{
+			sent: (id) => sent.push(id),
+			replyStopped: (id) => stopped.push(id),
+			dictating: (owner) => box.push(`began ${owner}`),
+			words: (owner, text) => box.push(`${owner}: ${text}`),
+			cancelled: (owner) => box.push(`cancelled ${owner}`),
+			cleaned: (owner, text) => box.push(`${owner} tidied: ${text}`),
+		},
 		() => environment,
 	)
 	const disconnect = controller.connect()
@@ -94,6 +109,7 @@ function setup(options: { microphone?: 'ok' | 'denied' } = {}) {
 		context,
 		sent,
 		stopped,
+		box,
 		disconnect,
 		settle,
 		environment,
@@ -118,7 +134,7 @@ describe('pressing the microphone', () => {
 		controller.toggle()
 		await settle()
 		expect(controller.getSnapshot().phase).toBe('listening')
-		expect(api.voiceInputStart).toHaveBeenCalledWith('s1')
+		expect(api.voiceInputStart).toHaveBeenCalledWith('s1', 'hands-free', expect.any(Number))
 		expect(environment.getUserMedia).toHaveBeenCalledOnce()
 		// Main's side is opened before the microphone, so the first words are never lost.
 		expect(api.voiceInputStart.mock.invocationCallOrder[0]).toBeLessThan(
@@ -168,6 +184,207 @@ describe('pressing the microphone', () => {
 		expect(api.voiceInputStop).toHaveBeenCalled()
 		expect(track.stop).not.toHaveBeenCalled()
 		expect(vi.mocked(api.voiceInputAudio)).not.toHaveBeenCalled()
+	})
+})
+
+describe('dictating into the message box', () => {
+	const box = 'project:p:workspace:w:g'
+
+	async function dictating() {
+		const parts = setup({ way: 'dictate' })
+		parts.controller.setOwner(box, false)
+		await parts.settle()
+		parts.controller.toggle()
+		await parts.settle()
+		return parts
+	}
+
+	it('starts in a box that has no conversation yet, and tells the box first', async () => {
+		const { controller, api, box: told } = await dictating()
+		expect(controller.getSnapshot()).toMatchObject({ phase: 'listening', way: 'dictate' })
+		expect(api.voiceInputStart).toHaveBeenCalledWith(box, 'dictate', expect.any(Number))
+		expect(told).toEqual([`began ${box}`])
+	})
+
+	it('hands-free asks for a conversation, and dictation is the way nobody has to choose', async () => {
+		const parts = setup()
+		parts.controller.setOwner(box, false)
+		await parts.settle()
+		parts.controller.toggle()
+		await parts.settle()
+		expect(parts.controller.getSnapshot().phase).toBe('off')
+		expect(parts.api.voiceInputStart).not.toHaveBeenCalled()
+		expect(DEFAULT_DESKTOP_SETTINGS.voiceInputWay).toBe('dictate')
+	})
+
+	it('sends the end of the last word before it asks for the words', async () => {
+		const { controller, api, settle, worklet } = setup({ way: 'dictate' })
+		controller.setOwner('s1')
+		await settle()
+		controller.toggle()
+		await settle()
+		// Less than the 100 ms a piece takes.
+		worklet.port.onmessage?.({ data: new Float32Array(640) })
+		expect(api.voiceInputAudio).not.toHaveBeenCalled()
+		controller.toggle()
+		expect(api.voiceInputAudio).toHaveBeenCalledOnce()
+		expect(api.voiceInputAudio.mock.invocationCallOrder[0]).toBeLessThan(
+			api.voiceInputFinish.mock.invocationCallOrder[0] as number,
+		)
+	})
+
+	it('keeps naming the running take’s way when another is chosen meanwhile', async () => {
+		const { controller, api, settle } = setup({ way: 'dictate' })
+		controller.setOwner('s1')
+		await settle()
+		controller.toggle()
+		await settle()
+		// Picked in another window; this take goes on as it began.
+		const tell = api.onEvent.mock.calls[0]?.[0] as (event: object) => void
+		tell({
+			kind: 'settings',
+			settings: { ...DEFAULT_DESKTOP_SETTINGS, voiceInputWay: 'hands-free' },
+		})
+		expect(controller.getSnapshot()).toMatchObject({ way: 'hands-free', taking: 'dictate' })
+		controller.cancel()
+		expect(controller.getSnapshot()).toMatchObject({ phase: 'off', taking: undefined })
+	})
+
+	it('leaves a new take alone when main still speaks of the one before', async () => {
+		const { controller, api, emit, box, settle } = setup({ way: 'dictate' })
+		controller.setOwner('s1')
+		await settle()
+		controller.toggle()
+		await settle()
+		const earlier = api.voiceInputStart.mock.calls[0]?.[2]
+		controller.cancel()
+		controller.toggle()
+		await settle()
+		emit({ type: 'words', sessionId: 's1', text: 'old', take: earlier })
+		emit({ type: 'ended', sessionId: 's1', reason: 'stopped', take: earlier })
+		expect(controller.getSnapshot().phase).toBe('listening')
+		const take = api.voiceInputStart.mock.calls[1]?.[2]
+		emit({ type: 'words', sessionId: 's1', text: 'new', take })
+		emit({ type: 'ended', sessionId: 's1', reason: 'stopped', take })
+		expect(controller.getSnapshot().phase).toBe('off')
+		expect(box).toEqual(['began s1', 'cancelled s1', 'began s1', 's1: new'])
+	})
+
+	it('a second press closes the microphone and still takes the last words', async () => {
+		const { controller, api, box: told, emit, settle, track } = await dictating()
+		emit({ type: 'words', sessionId: box, text: 'one' })
+		controller.toggle()
+		expect(track.stop).toHaveBeenCalled()
+		expect(api.voiceInputFinish).toHaveBeenCalledOnce()
+		expect(api.voiceInputStop).not.toHaveBeenCalled()
+		expect(controller.getSnapshot().phase).toBe('transcribing')
+		// Pressing again while they are on their way drops nothing.
+		controller.toggle()
+		emit({ type: 'phase', sessionId: box, phase: 'listening' })
+		emit({ type: 'words', sessionId: box, text: 'two' })
+		expect(controller.getSnapshot().phase).toBe('transcribing')
+		emit({ type: 'ended', sessionId: box, reason: 'stopped' })
+		await settle()
+		expect(controller.getSnapshot()).toMatchObject({ phase: 'off', notice: undefined })
+		expect(told).toEqual([`began ${box}`, `${box}: one`, `${box}: two`])
+		expect(api.voiceInputStop).not.toHaveBeenCalled()
+		expect(api.voiceInputStart).toHaveBeenCalledOnce()
+	})
+
+	it('cancel closes the microphone, takes the words back out and lets no more in', async () => {
+		const { controller, api, box: told, emit, track } = await dictating()
+		emit({ type: 'words', sessionId: box, text: 'one' })
+		controller.cancel()
+		emit({ type: 'words', sessionId: box, text: 'late' })
+		expect(controller.getSnapshot().phase).toBe('off')
+		expect(track.stop).toHaveBeenCalled()
+		expect(api.voiceInputStop).toHaveBeenCalledOnce()
+		expect(api.voiceInputFinish).not.toHaveBeenCalled()
+		expect(told).toEqual([`began ${box}`, `${box}: one`, `cancelled ${box}`])
+	})
+
+	it('cancel also works while the last words are still being written', async () => {
+		const { controller, box: told } = await dictating()
+		controller.toggle()
+		controller.cancel()
+		expect(controller.getSnapshot().phase).toBe('off')
+		expect(told.at(-1)).toBe(`cancelled ${box}`)
+	})
+
+	it('hands the tidied text to the box it was said into', async () => {
+		const { controller, box: told, emit } = await dictating()
+		controller.toggle()
+		emit({ type: 'words', sessionId: box, text: 'um one' })
+		emit({ type: 'tidying', sessionId: box })
+		expect(controller.getSnapshot().phase).toBe('transcribing')
+		emit({ type: 'cleaned', sessionId: box, text: 'One.' })
+		emit({ type: 'ended', sessionId: box, reason: 'stopped' })
+		expect(told).toEqual([`began ${box}`, `${box}: um one`, `${box} tidied: One.`])
+		expect(controller.getSnapshot().phase).toBe('off')
+	})
+
+	it('cancel while it is being tidied keeps the words and gives the tidying up', async () => {
+		const { controller, api, box: told, emit } = await dictating()
+		controller.toggle()
+		emit({ type: 'words', sessionId: box, text: 'um one' })
+		emit({ type: 'tidying', sessionId: box })
+		controller.cancel()
+		emit({ type: 'cleaned', sessionId: box, text: 'One.' })
+		expect(controller.getSnapshot().phase).toBe('off')
+		expect(api.voiceInputStop).toHaveBeenCalledOnce()
+		expect(told).toEqual([`began ${box}`, `${box}: um one`])
+	})
+
+	it('cancel leaves a finished dictation and a hands-free session alone', async () => {
+		const first = await dictating()
+		first.emit({ type: 'ended', sessionId: box, reason: 'stopped' })
+		first.controller.cancel()
+		expect(first.box).toEqual([`began ${box}`])
+
+		const free = setup()
+		free.controller.setOwner('s1')
+		await free.settle()
+		free.controller.toggle()
+		await free.settle()
+		free.controller.cancel()
+		expect(free.controller.getSnapshot().phase).toBe('listening')
+		expect(free.box).toEqual([])
+	})
+
+	it('stops when the box changes, and words for the other box are not taken', async () => {
+		const { controller, api, box: told, emit } = await dictating()
+		controller.setOwner('s2')
+		emit({ type: 'words', sessionId: box, text: 'one' })
+		expect(controller.getSnapshot().phase).toBe('off')
+		expect(api.voiceInputStop).toHaveBeenCalledOnce()
+		expect(told).toEqual([`began ${box}`])
+	})
+
+	it('the other way, picked beside the microphone, is remembered and used', async () => {
+		const { controller, api, settle } = setup({ way: 'dictate' })
+		controller.setOwner('s1')
+		await settle()
+		controller.choose('hands-free')
+		expect(controller.getSnapshot().way).toBe('hands-free')
+		expect(api.setSettings).toHaveBeenCalledWith({ voiceInputWay: 'hands-free' })
+		controller.toggle()
+		await settle()
+		expect(api.voiceInputStart).toHaveBeenCalledWith('s1', 'hands-free', expect.any(Number))
+	})
+
+	it('choosing the other way ends the take and keeps what it wrote', async () => {
+		const { controller, api, box: told } = await dictating()
+		controller.choose('hands-free')
+		expect(api.voiceInputFinish).toHaveBeenCalledOnce()
+		expect(told).toEqual([`began ${box}`])
+	})
+
+	it('a press before the saved choice is read follows the saved choice', async () => {
+		const parts = setup({ way: 'dictate' })
+		parts.controller.setOwner(box, false)
+		parts.controller.toggle()
+		await parts.settle()
+		expect(parts.api.voiceInputStart).toHaveBeenCalledWith(box, 'dictate', expect.any(Number))
 	})
 })
 

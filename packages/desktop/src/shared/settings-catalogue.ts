@@ -19,6 +19,7 @@ import {
 	CODE_FONT_SIZE_MIN,
 	CODE_THEMES,
 } from './code-themes.js'
+import { isDictationWords } from './dictation-words.js'
 import { readRememberedModel } from './model-memory.js'
 import { MAC_NOTICE_SOUNDS, customNoticeSound } from './notification-sound.js'
 import { placementOfId } from './settings-placement.js'
@@ -88,6 +89,8 @@ export type CatalogueControl =
 	| { kind: 'text'; maxLength: number; placeholder?: string }
 	/** A whole number from `min` to `max`, drawn as a list of the sizes. */
 	| { kind: 'number'; min: number; max: number; unit: string }
+	/** A list of names and words a person adds to and takes from. */
+	| { kind: 'words' }
 	/** A key combination pressed into a box, stored as `Ctrl+Alt+Space`; empty is off. */
 	| { kind: 'shortcut'; placeholder?: string }
 	/** A page of its own or a list: there is no single value to validate. */
@@ -113,7 +116,7 @@ export interface CatalogueEntry {
 	description: string
 	control: CatalogueControl
 	/** The value with nothing saved: a switch's on or off, or the chosen option. */
-	default?: boolean | string | number | Readonly<Record<string, string>> | null
+	default?: boolean | string | number | Readonly<Record<string, string>> | readonly string[] | null
 	appliesWhen: CatalogueAppliesWhen
 	/** Replaces the sentence for `appliesWhen` when the plain one would say too much. */
 	appliesNote?: string
@@ -133,6 +136,13 @@ const BANNER_LEVEL_OPTIONS: readonly CatalogueOption[] = [
 	{ value: 'banner', label: 'Banner' },
 ]
 
+/** This file runs in main and in the window, which has no `process`. */
+const MAC =
+	typeof process !== 'undefined'
+		? process.platform === 'darwin'
+		: /Mac/.test(globalThis.navigator?.platform ?? '')
+/** The keys that show and hide the mini window: Option+Space on a Mac, Win+Alt+P elsewhere. */
+export const MINI_WINDOW_SHORTCUT = MAC ? 'Alt+Space' : 'Super+Alt+P'
 const toggle: CatalogueControl = { kind: 'toggle' }
 const panel: CatalogueControl = { kind: 'panel' }
 
@@ -150,6 +160,15 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 	},
 
 	// General
+	{
+		id: 'import-setup',
+		owner: 'view',
+		label: 'Import your setup',
+		description: 'Bring over instructions, skills, connectors and hooks from Claude Code or Codex.',
+		control: panel,
+		appliesWhen: 'now',
+		keywords: ['claude', 'codex', 'migrate', 'setup', 'mcp', 'prompts'],
+	},
 	{
 		id: 'startup',
 		key: 'startup',
@@ -661,6 +680,27 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		],
 	},
 	{
+		id: 'mini-window-shortcut',
+		key: 'miniWindowShortcut',
+		owner: 'desktop',
+		label: 'Mini window shortcut',
+		description:
+			'Show or hide, from anywhere, a small window of conversations that are running or need you.',
+		control: { kind: 'shortcut', placeholder: MINI_WINDOW_SHORTCUT },
+		default: MINI_WINDOW_SHORTCUT,
+		appliesWhen: 'now',
+		keywords: [
+			'mini window',
+			'floating',
+			'status',
+			'approve',
+			'hotkey',
+			'global',
+			'shortcut',
+			'keys',
+		],
+	},
+	{
 		id: 'dictation-shortcut',
 		key: 'dictationShortcut',
 		owner: 'desktop',
@@ -684,6 +724,25 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 			'shortcut',
 			'keys',
 		],
+	},
+	{
+		id: 'voice-input-way',
+		key: 'voiceInputWay',
+		owner: 'desktop',
+		label: 'Message box microphone',
+		description: 'Whether the microphone writes into the message box or sends at each pause.',
+		control: {
+			kind: 'select',
+			options: [
+				{ value: 'dictate', label: 'Dictation' },
+				{ value: 'hands-free', label: 'Hands-free' },
+			],
+		},
+		default: 'dictate',
+		appliesWhen: 'now',
+		// Chosen at the microphone itself.
+		hidden: true,
+		keywords: ['voice', 'microphone', 'dictate', 'hands-free'],
 	},
 	{
 		id: 'voice-shortcut',
@@ -774,6 +833,85 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		default: '',
 		appliesWhen: 'now',
 		keywords: ['voice', 'sound', 'headphones', 'headset', 'output device', 'audio', 'read aloud'],
+	},
+	{
+		id: 'dictate-anywhere-shortcut',
+		key: 'dictateAnywhereShortcut',
+		owner: 'desktop',
+		label: 'Dictate anywhere',
+		description:
+			'Keys that start and end speaking into the app you are in. Your words are typed there.',
+		control: { kind: 'shortcut', placeholder: 'Off' },
+		default: '',
+		appliesWhen: 'now',
+		keywords: ['dictation', 'voice', 'speak', 'microphone', 'type', 'hotkey', 'global', 'shortcut'],
+	},
+	{
+		id: 'dictate-anywhere-hold',
+		key: 'dictateAnywhereHoldKey',
+		owner: 'desktop',
+		label: 'Hold to dictate',
+		description:
+			'Hold this key to speak into the app you are in, and let go to end. Tap it twice to keep talking, then press it once to end.',
+		control: {
+			kind: 'select',
+			options: [
+				{ value: 'off', label: 'Off' },
+				{ value: 'right-command', label: 'Right Command' },
+				{ value: 'right-option', label: 'Right Option' },
+				{ value: 'right-control', label: 'Right Control' },
+				{ value: 'right-shift', label: 'Right Shift' },
+				{ value: 'fn', label: 'Fn' },
+			],
+		},
+		default: 'off',
+		appliesWhen: 'now',
+		keywords: [
+			'dictation',
+			'voice',
+			'speak',
+			'microphone',
+			'push to talk',
+			'hold',
+			'hotkey',
+			'key',
+		],
+	},
+	{
+		id: 'dictate-anywhere-mute',
+		key: 'dictationMutesSound',
+		owner: 'desktop',
+		label: 'Mute other sound while dictating',
+		description:
+			'The computer is muted while you speak into the app you are in, and its sound comes back when you stop.',
+		control: toggle,
+		default: true,
+		appliesWhen: 'now',
+		keywords: ['dictation', 'voice', 'speak', 'mute', 'music', 'audio', 'sound', 'volume'],
+	},
+	{
+		id: 'dictation-cleanup',
+		key: 'dictationCleanup',
+		owner: 'desktop',
+		label: 'Clean up dictation',
+		description:
+			'Slips, repeats and punctuation are put right before dictated words are written. The words then leave this computer for your model service and use your plan.',
+		control: toggle,
+		default: false,
+		appliesWhen: 'now',
+		keywords: ['dictation', 'voice', 'speak', 'microphone', 'punctuation', 'tidy', 'transcript'],
+	},
+	{
+		id: 'dictation-words',
+		key: 'dictationWords',
+		owner: 'desktop',
+		label: 'Words to spell right',
+		description:
+			'Names and words to write your way when you say them. They are sent along with everything that is cleaned up.',
+		control: { kind: 'words' },
+		default: Object.freeze([]),
+		appliesWhen: 'now',
+		keywords: ['dictation', 'spelling', 'names', 'vocabulary', 'dictionary', 'voice'],
 	},
 	{
 		id: 'voice-history-recall',
@@ -892,7 +1030,8 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		key: 'screenTaskVoiceSounds',
 		owner: 'desktop',
 		label: 'Voice sounds',
-		description: 'A short sound tells when the bar starts and stops listening.',
+		description:
+			'A short sound tells when the bar, or speaking into the app you are in, starts and stops listening.',
 		control: toggle,
 		default: true,
 		appliesWhen: 'now',
@@ -2077,6 +2216,7 @@ export function catalogueAccepts(entry: CatalogueEntry, value: unknown): boolean
 			value <= entry.control.max
 		)
 	if (entry.control.kind === 'shortcut') return isShortcutSetting(value)
+	if (entry.control.kind === 'words') return isDictationWords(value)
 	if (entry.control.kind === 'command-shortcuts')
 		return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 	if (entry.control.kind === 'text') {

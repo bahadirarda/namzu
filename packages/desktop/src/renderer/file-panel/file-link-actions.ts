@@ -34,6 +34,9 @@ export function pathOnComputer(root: string, path: string): string {
 	return `${root.replace(/[\\/]+$/, '')}${separator}${path.split('/').join(separator)}`
 }
 
+/** A whole path, as a file of an added folder or one made outside the folder is named. */
+const WHOLE = /^(?:\/|[A-Za-z]:[\\/])/
+
 /** What a right-click on a file link offers; only what this file and this computer can do. */
 export function fileLinkActions(
 	target: FileLinkTarget,
@@ -78,7 +81,17 @@ export function fileLinkActions(
 			actions.push({ id: entry.target, label: entry.label, run: attempt('open the file', open) })
 	}
 	if (!api.copyText) return actions
-	const full = absolute ? path : root ? pathOnComputer(root, path) : undefined
+	// A file of an added folder is the project's own, named the whole way: it has no shorter name.
+	const whole = !absolute && WHOLE.test(path)
+	const full = absolute
+		? path
+		: whole
+			? /^[A-Za-z]:/.test(path)
+				? path.replaceAll('/', '\\')
+				: path
+			: root
+				? pathOnComputer(root, path)
+				: undefined
 	if (full || (!absolute && rootLater))
 		actions.push({
 			id: 'copy-path',
@@ -90,7 +103,7 @@ export function fileLinkActions(
 				return copy(pathOnComputer(found, path))
 			}),
 		})
-	if (!absolute)
+	if (!absolute && !whole)
 		actions.push({
 			id: 'copy-relative-path',
 			label: 'Copy relative path',

@@ -18,7 +18,8 @@ interface ControlBarVoiceOptions {
 	}
 	failed(message: string): void
 	stopTask?(): void
-	transcript?(text: string, review: boolean): void
+	/** `overCard`: some of it was said while a card waited, so it may be an answer to that card. */
+	transcript?(text: string, review: boolean, overCard: boolean): void
 }
 
 interface Dictation {
@@ -26,6 +27,8 @@ interface Dictation {
 	session?: VoiceSession
 	samples: number
 	busyThrough: number
+	/** How far into the audio a card was waiting for the person's answer. */
+	cardThrough: number
 	taskStart: number
 	/** Where the sentence collected and not yet reported began. Goes with its words. */
 	firstSample: number
@@ -53,6 +56,7 @@ export function voiceSourceToStart(
 export class ControlBarVoice {
 	private current: Dictation | undefined
 	private taskRunning = false
+	private cardOpen = false
 
 	constructor(private readonly options: ControlBarVoiceOptions) {}
 
@@ -72,10 +76,12 @@ export class ControlBarVoice {
 
 	// Both a running task and an open approval block automatic dispatch. Record the
 	// edge on the audio timeline, even when VAD or decoding is still catching up.
-	noteTask(running: boolean): void {
+	noteTask(running: boolean, card = false): void {
 		if (running && !this.taskRunning && this.current) this.current.taskStart = this.current.samples
 		this.taskRunning = running
 		if (running && this.current) this.current.busyThrough = this.current.samples
+		this.cardOpen = card
+		if (card && this.current) this.current.cardThrough = this.current.samples
 	}
 
 	async start(continuous = false): Promise<void> {
@@ -83,6 +89,7 @@ export class ControlBarVoice {
 		const run: Dictation = {
 			samples: 0,
 			busyThrough: 0,
+			cardThrough: 0,
 			taskStart: 0,
 			firstSample: Number.POSITIVE_INFINITY,
 			rate: new VoiceChunkRateLimit(),
@@ -171,13 +178,14 @@ export class ControlBarVoice {
 				if (text.length > MAX_SPOKEN_MESSAGE_CHARS) return this.fail(run, messages.limit)
 				const first = run.firstSample
 				const review = this.taskRunning || first < run.busyThrough
+				const overCard = first < run.cardThrough
 				const duringThisTask = this.taskRunning && Number.isFinite(first) && first >= run.taskStart
 				run.firstSample = Number.POSITIVE_INFINITY
 				if (this.options.stopTask && isControlStop(text)) {
 					if (duringThisTask) this.options.stopTask()
 					return
 				}
-				this.options.transcript?.(text, review)
+				this.options.transcript?.(text, review, overCard)
 			},
 		})
 	}
@@ -191,6 +199,7 @@ export class ControlBarVoice {
 			if (run.rate.take(chunk.length)) {
 				run.samples += chunk.length
 				if (this.taskRunning) run.busyThrough = run.samples
+				if (this.cardOpen) run.cardThrough = run.samples
 				receiver.push(chunk)
 				return
 			}

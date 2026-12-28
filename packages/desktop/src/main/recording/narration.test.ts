@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { RecordingNarration } from './narration.js'
+import { RecordingNarration, narrationLanguageName } from './narration.js'
 
 /** A fake voice-activity stream: a segment is reported once enough samples came in. */
 function service(options: { text?: string; failing?: boolean } = {}) {
@@ -93,5 +93,13 @@ describe('narration', () => {
 		narration.start()
 		await narration.stop()
 		expect(() => narration.push(new Float32Array(10))).not.toThrow()
+	})
+})
+
+describe('the language the chooser names', () => {
+	it('is the one the recognizer is set to, and none where it detects it', () => {
+		expect(narrationLanguageName('tr')).toBe('Turkish')
+		expect(narrationLanguageName('de')).toBe('German')
+		expect(narrationLanguageName('auto')).toBeUndefined()
 	})
 })

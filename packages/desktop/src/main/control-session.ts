@@ -1,4 +1,4 @@
-import { panelActionWarning } from '@namzu/sdk'
+import { COMPUTER_USE_TOOL_NAME, panelActionWarning } from '@namzu/sdk'
 import { type ControlBarState, TASK_STOPPED } from '../shared/control-bar.js'
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
 import type { DesktopEvent } from '../shared/protocol.js'
@@ -189,6 +189,9 @@ const activitySteps = {
 	'attempt-dropped': 'Working…',
 } satisfies Record<Extract<DesktopEvent, { kind: 'activity' }>['phase'], string>
 
+/** How taking a task back ended: sent again, left to go on, or given up with the task. */
+export type RestartOutcome = 'sent' | 'refused' | 'dropped'
+
 /** One panel owns a single private session. Opening the panel does not start a model. */
 export class ControlSession {
 	readonly answers = new PanelRecall((answer) => this.host.kept?.('answer', answer))
@@ -202,6 +205,20 @@ export class ControlSession {
 	/** One exact press, and whether the helper reported that it went out. */
 	private press?: 'asked' | 'sent'
 	private fieldDraft = false
+	/** The task under way has done more than look, so asking for it again could do something twice. */
+	private acted = false
+	/** Calls of the computer tool still running. What one did is known once it ends. */
+	private readonly calls = new Set<string>()
+	/** The request has not reached the engine yet. */
+	private sending = false
+	/** The task is being taken back, to be sent again with what was added to it. */
+	private restarting?: {
+		request(): string | undefined
+		done(outcome: RestartOutcome): void
+		/** Both are needed before the next request: the turn's receipt, and an idle host. */
+		ended: boolean
+		idle: boolean
+	}
 	private live = false
 	private readonly endedTurns = new Set<string>()
 	private current: ControlBarState = { running: false }
@@ -319,6 +336,8 @@ export class ControlSession {
 		this.phase = 'host'
 		this.awaitingTurn = true
 		this.hostIdle = false
+		this.acted = false
+		this.calls.clear()
 		this.live = source === 'live'
 		this.selection = point ? 'pending' : undefined
 		this.press =
@@ -327,6 +346,7 @@ export class ControlSession {
 				: undefined
 		this.fieldDraft = !!point?.draft && !point.clickId && !point.following
 		this.paint({ running: true })
+		this.sending = true
 		try {
 			if (!this.session) {
 				const opening = this.reserved ?? this.host.create()
@@ -343,8 +363,13 @@ export class ControlSession {
 					throw new ExpectedHostAnswer('The display changed. Please repeat the request.')
 				await this.host.send(this.session, input.trim(), point)
 			} else await this.host.send(this.session, input.trim())
+			if (epoch !== this.epoch) return
+			this.sending = false
+			this.takeBack()
 		} catch (error) {
 			if (epoch !== this.epoch) return
+			this.sending = false
+			this.giveUp('dropped')
 			this.awaitingTurn = false
 			const message =
 				error instanceof ExpectedHostAnswer
@@ -357,9 +382,102 @@ export class ControlSession {
 		}
 	}
 
+	/**
+	 * Takes back a task that has done nothing yet: it is stopped, and once it is really over
+	 * `request()` is sent in its place. Undefined where that cannot be: something was done, a card
+	 * waits for the person, or no typed or dictated task is under way.
+	 */
+	restart(request: () => string | undefined): Promise<RestartOutcome> | undefined {
+		if (
+			this.closed ||
+			this.restarting ||
+			this.acted ||
+			!this.current.running ||
+			this.current.approval ||
+			this.current.error ||
+			this.phase !== 'host' ||
+			!this.awaitingTurn ||
+			this.live ||
+			this.selection ||
+			this.fieldDraft
+		)
+			return
+		return new Promise((done) => {
+			this.restarting = { request, done, ended: false, idle: this.hostIdle }
+			this.takeBack()
+		})
+	}
+
+	// Cancels the turn being taken back, once the engine has it and no call of it is still running.
+	// The bar keeps showing work throughout: nothing is painted, so no queued request goes in between.
+	private takeBack() {
+		if (!this.restarting || this.phase !== 'host' || this.sending || this.calls.size) return
+		if (!this.session) return
+		const epoch = this.epoch
+		this.phase = 'stopping'
+		void this.host.cancel(this.session).catch(() => {
+			if (epoch !== this.epoch || !this.current.running) return
+			this.phase = 'host'
+			this.giveUp('dropped')
+			this.paint({ running: true, error: 'Could not stop the task. Try again.' })
+		})
+	}
+
+	private sendAgain() {
+		const restart = this.restarting
+		if (!restart) return
+		// The host says it is idle from inside the step that lets the turn go, and takes a request
+		// only once that step is over. Whatever gives the task up in between still does.
+		queueMicrotask(() => {
+			if (this.restarting !== restart) return
+			this.restarting = undefined
+			this.phase = 'host'
+			this.awaitingTurn = false
+			this.host.settled?.()
+			const request = restart.request()
+			if (request === undefined) {
+				this.paint({ running: false })
+				restart.done('dropped')
+				return
+			}
+			this.current = { running: false }
+			// A failure to start it is shown by `send` itself.
+			void this.send(request).catch(() => undefined)
+			restart.done('sent')
+		})
+	}
+
+	private giveUp(outcome: RestartOutcome) {
+		const restart = this.restarting
+		this.restarting = undefined
+		restart?.done(outcome)
+	}
+
+	// What the task has done: a look changes nothing, everything else might.
+	private noteWork(event: DesktopEvent, id: string) {
+		if (event.kind === 'permission') {
+			if (event.request.sessionId === id) this.giveUp('refused')
+			return
+		}
+		if (!('sessionId' in event) || event.sessionId !== id) return
+		let done = false
+		if (event.kind === 'computer-step') done = event.step.verdict !== 'looked'
+		else if (event.kind === 'computer-pointer') done = event.point.kind !== 'move'
+		else if (event.kind === 'update' && event.update.kind === 'tool_call') {
+			const { title, toolCallId, status } = event.update
+			if (title !== COMPUTER_USE_TOOL_NAME) done = true
+			else if (status === 'pending') this.calls.add(toolCallId)
+			else if (this.calls.delete(toolCallId)) this.takeBack()
+		}
+		if (!done) return
+		this.acted = true
+		this.giveUp('refused')
+	}
+
 	observe(event: DesktopEvent) {
 		const id = this.session
 		if (!id || this.closed) return
+		this.noteWork(event, id)
 		if (event.kind === 'computer-step') {
 			const { action, app, control, verdict } = event.step
 			// A look changes nothing and is no step of the work.
@@ -371,6 +489,7 @@ export class ControlSession {
 			return
 		}
 		if (event.kind === 'conversation-removed' && event.sessionId === id) {
+			this.giveUp('dropped')
 			this.session = undefined
 			this.endedTurns.clear()
 			this.awaitingTurn = false
@@ -392,6 +511,14 @@ export class ControlSession {
 		// The private session is reused. A late permission or answer must not
 		// revive a stopped turn or overwrite a local reply.
 		if (this.phase === 'local') return
+		// A turn that ends by itself while it is being taken back is over too: it is sent again.
+		if (
+			this.restarting &&
+			event.kind === 'update' &&
+			event.sessionId === id &&
+			event.update.kind === 'turn_ended'
+		)
+			this.phase = 'stopping'
 		if (this.continuation) {
 			if (event.kind !== 'state' || event.sessionId !== id) return
 			if (event.error || event.queued.length) {
@@ -404,6 +531,14 @@ export class ControlSession {
 			return
 		}
 		if (this.phase === 'stopping') {
+			const restart = this.restarting
+			if (restart) {
+				if (!('sessionId' in event) || event.sessionId !== id) return
+				if (event.kind === 'state' && !event.running && !event.queued.length) restart.idle = true
+				else if (event.kind === 'update' && event.update.kind === 'turn_ended') restart.ended = true
+				if (restart.ended && restart.idle) this.sendAgain()
+				return
+			}
 			if (
 				this.current.running &&
 				'sessionId' in event &&
@@ -733,6 +868,15 @@ export class ControlSession {
 	}
 
 	stop(reason = TASK_STOPPED) {
+		if (this.restarting) {
+			// A stop while the task is being taken back keeps it stopped: nothing is sent again.
+			this.giveUp('dropped')
+			if (this.phase === 'stopping') {
+				this.awaitingTurn = false
+				this.paint({ running: true, error: reason })
+				return
+			}
+		}
 		if (!this.closed && this.continuation) return this.finish('failed')
 		if (this.closed || !this.current.running || this.phase === 'stopping') return
 		const epoch = ++this.epoch
@@ -753,6 +897,7 @@ export class ControlSession {
 
 	close() {
 		if (this.closed) return
+		this.giveUp('dropped')
 		this.closed = true
 		this.continuation = undefined
 		this.endedTurns.clear()

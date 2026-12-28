@@ -1,6 +1,4 @@
-/** The microphone is held back this long from the moment the start sound begins, so that the sound
- * is not sent. Both sounds are over within it. */
-export const VOICE_CUE_MS = 250
+export { VOICE_CUE_MS } from '../shared/voice-cue.js'
 
 /** Two soft tones, made here: rising when listening starts, falling when it ends. */
 const NOTES = { start: [523.25, 783.99], end: [783.99, 523.25] } as const

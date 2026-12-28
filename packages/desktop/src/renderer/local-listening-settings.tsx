@@ -30,9 +30,12 @@ export function listeningDownloadStatus(state: LocalListeningState): string {
 export function LocalListeningSettingsContent({
 	listening,
 	embedded = false,
+	cleanup = false,
 }: {
 	listening: LocalListeningControls
 	embedded?: boolean
+	/** Dictated words are sent to the model service to be tidied. */
+	cleanup?: boolean
 }) {
 	const [confirmingRemoval, setConfirmingRemoval] = useState(false)
 	const Heading = embedded ? 'h3' : 'h2'
@@ -41,6 +44,7 @@ export function LocalListeningSettingsContent({
 	const downloading = state?.installation === 'installing'
 	const disabled = !listening.supported || listening.loading || listening.busy || !state
 	const error = listening.error ?? state?.error
+	const language = state?.language ?? 'tr'
 	return (
 		<div className="local-speech-settings" id="setting-voice-input">
 			<header className="local-speech-heading">
@@ -48,8 +52,9 @@ export function LocalListeningSettingsContent({
 				<span className="local-speech-badge">On this device</span>
 			</header>
 			<p className="local-speech-help">
-				Talk to Namzu instead of typing. Audio stays on this computer. Choose a model and language
-				in the local model library.
+				{cleanup
+					? 'Talk to Namzu instead of typing. Audio stays on this computer; dictated words are sent to your model service to be cleaned up. Choose a model and language in the local model library.'
+					: 'Talk to Namzu instead of typing. Audio stays on this computer. Choose a model and language in the local model library.'}
 			</p>
 			{!listening.supported ? (
 				<p className="local-speech-notice">Voice input is unavailable in this app.</p>
@@ -59,7 +64,9 @@ export function LocalListeningSettingsContent({
 			{state && !installed && (
 				<section className="local-speech-engine" aria-label="Download voice input">
 					<div>
-						<strong>{languageLabel(state.language ?? 'tr')} voice input</strong>
+						<strong>
+							{language === 'auto' ? 'Automatic' : languageLabel(language)} voice input
+						</strong>
 						<span>
 							{downloading
 								? listeningDownloadStatus(state)
@@ -82,7 +89,7 @@ export function LocalListeningSettingsContent({
 			)}
 			{installed && (
 				<p className="local-speech-help local-speech-location">
-					Downloaded and ready. {languageLabel(state.language ?? 'tr')} · Stored on this device
+					Downloaded and ready. {languageLabel(language)} · Stored on this device
 					{state.diskBytes ? `, ${formatSize(state.diskBytes)}` : ''}.
 				</p>
 			)}

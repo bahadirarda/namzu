@@ -86,6 +86,7 @@
     "computerSession": ["namzu/computer/session"],
     "deniedApps": ["namzu/computer/denied-apps"],
     "promptSuggestion": ["namzu/prompt-suggestion/ask"],
+    "dictationCleanup": ["namzu/dictation/clean"],
     "projectFolders": ["namzu/project/folders"],
     "projectContext": ["namzu/project/context"],
     "projectThreads": [
@@ -102,6 +103,7 @@
     ],
     "titleSuggestion": ["namzu/conversations/title/suggest"],
     "conversationMove": ["namzu/conversations/move"],
+    "conversationRewind": ["namzu/conversations/rewind-switch"],
     "archivedConversations": [
       "namzu/conversations/archived",
       "namzu/conversations/unarchive"
@@ -160,6 +162,13 @@
     "projectBlame": [
       "namzu/project/blame"
     ],
+    "projectRepositories": [
+      "namzu/project/repositories"
+    ],
+    "setupImport": [
+      "namzu/import/detect",
+      "namzu/import/apply"
+    ],
     "projectBranches": [
       "namzu/project/branches",
       "namzu/project/switch-branch"
@@ -169,6 +178,20 @@
     ],
     "projectAutoVerify": [
       "namzu/project/auto-verify"
+    ],
+    "devServers": [
+      "namzu/dev-servers/list",
+      "namzu/dev-servers/run",
+      "namzu/dev-servers/stop",
+      "namzu/dev-servers/log"
+    ],
+    "devServerFind": [
+      "namzu/dev-servers/detect",
+      "namzu/dev-servers/add"
+    ],
+    "devServerRest": [
+      "namzu/dev-servers/rest",
+      "namzu/dev-servers/wake"
     ],
     "mcpActions": [
       "namzu/mcp/login",
@@ -467,9 +490,10 @@
   "requestFields": {
     "session/prompt": {
       "optional": [
-        "command"
+        "command",
+        "replaces.rewind"
       ],
-      "reason": "The line the person submitted to run one of their own commands, which the prompt starts with. Sent only to a host that announces promptCommands; without it a prompt that starts with / is ordinary text."
+      "reason": "command is the line the person submitted to run one of their own commands, which the prompt starts with, sent only to a host that announces promptCommands; without it a prompt that starts with / is ordinary text. replaces.rewind asks to leave out an earlier message and everything after it, kept for an undo, sent only to a host that serves namzu/conversations/rewind-switch."
     },
     "about": "Optional fields the application adds to a request's parameters. A host that does not know one ignores it.",
     "namzu/computer/screen_voice": {
@@ -540,7 +564,6 @@
       "namzu/config/get",
       "namzu/config/set",
       "namzu/conversations/archive",
-      "namzu/jobs/stop-servers",
       "namzu/conversations/message",
       "namzu/harnesses/list",
       "namzu/harnesses/select",
@@ -1070,6 +1093,7 @@
     "namzu/conversations/history.work": [
       "shortenings",
       "shortenings[].decisions",
+      "rewinds",
       "decisions",
       "tools[].asked",
       "tools[].facts.paused",
@@ -1083,7 +1107,8 @@
       "whole",
       "clipped",
       "shortened",
-      "cutOff"
+      "cutOff",
+      "rewindRefusal"
     ],
     "session/update.tool_call": ["skipped"],
     "namzu/work/ended.news": ["paused"],
@@ -1133,6 +1158,34 @@
   "enums": {
     "about": "Closed sets of string values that an engine reply or notification carries and a Desktop reader compares against a fixed list. `engine` names the source the members are read from (see src/__fixtures__/enum-members.ts for the notation); `members` is what that source holds now. Guarded by src/desktop-contract.test.ts (the engine list must equal `members`) and by packages/desktop/src/main/desktop-contract-enums.test.ts (the reader must handle every member, or it is listed under `tolerated` with the reason).",
     "fields": {
+      "namzu/dev-servers/list.servers[].state": {
+        "engine": "src/integrations/dev-servers/servers.ts#ServerState",
+        "members": [
+          "stopped",
+          "starting",
+          "running",
+          "failed",
+          "declined",
+          "refused"
+        ]
+      },
+      "namzu/dev-servers/list.servers[].failure.cause": {
+        "engine": "src/integrations/dev-servers/servers.ts#FailureCause",
+        "members": [
+          "command_not_found",
+          "folder_missing",
+          "permission_denied",
+          "port_held",
+          "port_reserved",
+          "untrusted",
+          "exited",
+          "not_started"
+        ]
+      },
+      "namzu/dev-servers/add.reason": {
+        "engine": "src/integrations/dev-servers/launch-file.ts#AddEntryRefusal",
+        "members": ["name-exists", "refused", "write-failed"]
+      },
       "namzu/tasks/list.tasks[].status": {
         "engine": "../sdk/src/types/task/index.ts#TaskStatus",
         "members": [

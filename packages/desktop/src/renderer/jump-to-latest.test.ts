@@ -18,6 +18,16 @@ describe('the way back to the newest words', () => {
 		expect(draw(true, false)).not.toContain('working-mark')
 	})
 
+	it('names the unseen replies beside the arrow while they wait below', () => {
+		const counted = (replies: number) =>
+			renderToStaticMarkup(
+				createElement(JumpToLatest, { shown: true, working: false, replies, onJump: () => {} }),
+			)
+		expect(counted(1)).toContain('aria-label="1 new reply"')
+		expect(counted(3)).toContain('>3 new replies</span>')
+		expect(counted(0)).not.toContain('transcript-latest-replies')
+	})
+
 	it('knows when it stands over the focused element', () => {
 		const button = { left: 0, top: 0, right: 36, bottom: 36 }
 		expect(boxesMeet(button, { left: 30, top: 30, right: 80, bottom: 60 })).toBe(true)

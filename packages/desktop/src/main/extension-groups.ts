@@ -22,6 +22,8 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 	computerSession: ['namzu/computer/session'],
 	deniedApps: ['namzu/computer/denied-apps'],
 	promptSuggestion: ['namzu/prompt-suggestion/ask'],
+	/** Dictated text, tidied by the small model. */
+	dictationCleanup: ['namzu/dictation/clean'],
 	conversationActions: [
 		'namzu/conversations/rename',
 		'namzu/conversations/fork',
@@ -176,6 +178,8 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 	projectUntrust: ['namzu/project/untrust'],
 	projectChanges: ['namzu/project/changes', 'namzu/project/diff'],
 	projectBlame: ['namzu/project/blame'],
+	projectRepositories: ['namzu/project/repositories'],
+	setupImport: ['namzu/import/detect', 'namzu/import/apply'],
 	projectStage: ['namzu/project/index-changes', 'namzu/project/index-diff', 'namzu/project/change'],
 	projectPrReview: ['namzu/project/pr-review'],
 	projectPrAction: ['namzu/project/pr-action'],
@@ -183,6 +187,17 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 	projectReview: ['namzu/project/review'],
 	/** Whether changes are checked in the browser, as the project's server file says. */
 	projectAutoVerify: ['namzu/project/auto-verify'],
+	/** The project's development servers: the Browser pane's menu, cards and log. */
+	devServers: [
+		'namzu/dev-servers/list',
+		'namzu/dev-servers/run',
+		'namzu/dev-servers/stop',
+		'namzu/dev-servers/log',
+	],
+	/** Finding the project's server from its files, and writing it into the project's file. */
+	devServerFind: ['namzu/dev-servers/detect', 'namzu/dev-servers/add'],
+	/** Stopping the servers of a conversation nobody looks at, and starting them again. */
+	devServerRest: ['namzu/dev-servers/rest', 'namzu/dev-servers/wake'],
 	retryLastTurn: ['namzu/sessions/retry-last-turn'],
 	turnRetry: ['namzu/sessions/retry-status', 'namzu/sessions/retry'],
 	abandonPaused: ['namzu/sessions/abandon-paused'],
@@ -191,6 +206,7 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 	attachmentImage: ['namzu/conversations/attachment'],
 	turnRedo: ['namzu/turns/redo-preview', 'namzu/turns/redo'],
 	turnRewind: ['namzu/turns/rewind'],
+	conversationRewind: ['namzu/conversations/rewind-switch'],
 	turnTakeBack: ['namzu/conversations/take-back'],
 	turnUndo: ['namzu/turns/undo-status', 'namzu/turns/undo-preview', 'namzu/turns/undo'],
 	liveInput: ['namzu/conversations/input/status', 'namzu/conversations/input'],

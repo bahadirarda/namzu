@@ -6,7 +6,8 @@
  * - **It never blocks or fails a turn.** `ask` resolves `undefined` on any
  *   failure: no credential for the small model's provider, a listing that
  *   does not answer, a request that errors or is cancelled, a reply that is
- *   empty. The caller then does what it did before the job existed.
+ *   empty, or one cut short where the caller asked for a whole one. The caller
+ *   then does what it did before the job existed.
  * - **Its tokens are counted.** A side request is spend of the turn it
  *   belongs to, so it is charged to that turn's ledger through the
  *   {@link SideLedger} the host gives, the way a live label already is.
@@ -96,6 +97,12 @@ export interface SideRequest {
 	 * provider the conversation runs on. For a job whose model the person chose.
 	 */
 	readonly model?: string
+	/**
+	 * Only a reply the model finished by itself: one cut short, at the token
+	 * limit or by a content filter, is no reply. For a job whose reply stands in
+	 * for text that would otherwise be lost. The tokens are counted either way.
+	 */
+	readonly whole?: boolean
 	/**
 	 * `in-turn` runs the request on the turn's ledger and is declined when the
 	 * ledger has no room. `beside-turn` runs now, in parallel with the turn's
@@ -251,7 +258,8 @@ export function createSideModel(deps: SideModelDeps): SideModel {
 						signal: request.signal,
 					}),
 				)
-				return { value: response.message.content ?? '', usage: response.usage }
+				const cut = request.whole === true && response.finishReason !== 'stop'
+				return { value: cut ? '' : (response.message.content ?? ''), usage: response.usage }
 			}
 			if (request.timing === 'in-turn') {
 				const text = await deps.ledger.chargeNow({

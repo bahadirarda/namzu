@@ -28,7 +28,10 @@ function spanClass(span: OutputSpan): string | undefined {
 
 /** Terminal text with its colours drawn, as text nodes: nothing here is ever parsed as markup. */
 export function OutputText({ text }: { text: string }) {
-	const spans = outputSpans(text)
+	return <OutputSpans spans={outputSpans(text)} />
+}
+
+export function OutputSpans({ spans }: { spans: readonly OutputSpan[] }) {
 	return (
 		<>
 			{spans.map((span, index) => {

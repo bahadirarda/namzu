@@ -9,7 +9,7 @@ import {
 } from 'react'
 import { restoreHistoryWork } from '../shared/history-work.js'
 import { emptyThread } from '../shared/projection.js'
-import type { AgentTranscriptPage } from '../shared/protocol.js'
+import type { AgentTranscriptPage, ChatMessage } from '../shared/protocol.js'
 import { CompactComposer } from './compact-composer.js'
 import {
 	ChevronDownIcon,
@@ -18,7 +18,8 @@ import {
 	Maximize2Icon,
 	XIcon,
 } from './icons.js'
-import { Message, MessageContent } from './message.js'
+import { PromptCopy } from './message-actions.js'
+import { Message, MessageContent, MessageFooter } from './message.js'
 import type { PendingMessages } from './pending-messages.js'
 import { type PendingActions, PendingTail } from './pending-tail.js'
 import {
@@ -227,6 +228,13 @@ function pendingRows(
 	}
 }
 
+/** A saved page holds no more of a message than this, so Copy could give only its start. */
+const PAGE_MESSAGE_CUT = 4_000
+
+/** The person's own message here offers Copy, as it does in the conversation. */
+const copyOwn = (message: ChatMessage) =>
+	message.text.length < PAGE_MESSAGE_CUT ? <PromptCopy text={message.text} /> : null
+
 const PageTranscript = memo(function PageTranscript({ page, offset, working }: PageReading) {
 	const saved = restoreHistoryWork(emptyThread(), withoutTaskText(page, offset), page.work)
 	return (
@@ -237,6 +245,7 @@ const PageTranscript = memo(function PageTranscript({ page, offset, working }: P
 			requestObserved={false}
 			// The keyboard's way between messages is the conversation's own, not a side panel's.
 			messageNavigation={false}
+			renderPromptAction={copyOwn}
 		/>
 	)
 }, samePageReading)
@@ -500,8 +509,13 @@ export function SubagentPaneView({
 						/>
 					)}
 					{first?.threadWords && (
-						<Message from="user">
+						<Message from="user" className="message user">
 							<MessageContent text={first.threadWords} />
+							<MessageFooter direction="sent" focusable>
+								{first.threadWords.length < PAGE_MESSAGE_CUT && (
+									<PromptCopy text={first.threadWords} />
+								)}
+							</MessageFooter>
 						</Message>
 					)}
 					{first?.model && (

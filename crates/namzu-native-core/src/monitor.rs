@@ -231,6 +231,8 @@ pub struct MonitorLog {
     injected: u64,
     foreground: u64,
     escapes: u64,
+    /// A person's keyboard events, counted apart from the mouse.
+    keys: u64,
     last_person_ms: Option<u64>,
     /// Device, origin and time of the last input event that was kept.
     last_kept_input: Option<(Device, bool, u64)>,
@@ -256,6 +258,9 @@ impl MonitorLog {
             self.injected += 1;
         } else {
             self.inputs += 1;
+            if device == Device::Keyboard {
+                self.keys += 1;
+            }
             self.last_person_ms = Some(t_ms);
         }
         if let Some((d, i, at)) = self.last_kept_input {
@@ -307,6 +312,12 @@ impl MonitorLog {
     /// A person's input events so far.
     pub fn inputs(&self) -> u64 {
         self.inputs
+    }
+
+    /// A person's keyboard events so far; the helper's own and other synthesised
+    /// ones are not among them.
+    pub fn keys(&self) -> u64 {
+        self.keys
     }
 
     pub fn poll(&self, since: Option<u64>, now_ms: u64) -> MonitorPollReply {

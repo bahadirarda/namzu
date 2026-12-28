@@ -187,7 +187,7 @@ function FindBar({
 }
 
 /** Arrow keys walk the rows; Enter, Space or a click commits. */
-function walk(event: KeyboardEvent<HTMLElement>) {
+export function walk(event: KeyboardEvent<HTMLElement>) {
 	if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
 	const items = [
 		...event.currentTarget.querySelectorAll<HTMLButtonElement>('button.browser-options-row'),
@@ -271,6 +271,7 @@ export function BrowserPageOptions({
 	onCustom,
 	autoVerify,
 	onHistory,
+	log,
 }: {
 	tab: BrowserTabView | undefined
 	act: Act | undefined
@@ -280,6 +281,8 @@ export function BrowserPageOptions({
 	autoVerify?: AutoVerifyControl | undefined
 	/** Shows the pages visited before; absent where the app keeps none. */
 	onHistory?: () => void
+	/** The server's log under the page; absent where no server has one. */
+	log?: { shown: boolean; toggle: () => void } | undefined
 }) {
 	const [open, setOpen] = useState(false)
 	// Kept with the conversation it was read for: another one never shows it.
@@ -324,9 +327,9 @@ export function BrowserPageOptions({
 						aria-label="Page options"
 						title="Page options"
 						data-page-options
-						// The tick is the project’s and the history is the app’s, not the page’s, so the menu
-						// opens for either alone.
-						disabled={!usable && !onHistory && !verify}
+						// The tick is the project’s, the history the app’s and the log the server’s, not the
+						// page’s, so the menu opens for any of them alone.
+						disabled={!usable && !onHistory && !verify && !log}
 					/>
 				}
 			>
@@ -396,6 +399,14 @@ export function BrowserPageOptions({
 					<Row disabled={!sized} checked={custom} onSelect={then(onCustom)}>
 						Custom size…
 					</Row>
+					{log && (
+						<>
+							<div className="menu-separator" aria-hidden="true" />
+							<Row onSelect={then(log.toggle)}>
+								{log.shown ? 'Hide server log' : 'Show server log'}
+							</Row>
+						</>
+					)}
 					{verify && autoVerify && (
 						<>
 							<div className="menu-separator" aria-hidden="true" />

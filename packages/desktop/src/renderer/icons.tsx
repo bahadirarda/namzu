@@ -66,6 +66,7 @@ import {
 	Plug,
 	Radar,
 	RefreshCw,
+	Reply,
 	RotateCcw,
 	Settings,
 	ShieldCheck,
@@ -384,6 +385,7 @@ export const HashIcon = createOutlineIcon(Hash)
 export const ImageIcon = createOutlineIcon(Image)
 export const AppWindowIcon = createOutlineIcon(AppWindow)
 export const SideChatIcon = createOutlineIcon(MessageSquarePlus)
+export const ReplyIcon = createOutlineIcon(Reply)
 export const SplitRightIcon = createOutlineIcon(SquareSplitHorizontal)
 export const SplitDownIcon = createOutlineIcon(SquareSplitVertical)
 export const GlobeIcon = createOutlineIcon(Globe)

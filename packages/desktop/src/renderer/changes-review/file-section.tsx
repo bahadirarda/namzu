@@ -47,7 +47,8 @@ export function fileNote(
 }
 
 const joinRoot = (root: string | undefined, path: string) => {
-	if (!root) return path
+	// A conversation's edit outside the folder is already named the whole way.
+	if (!root || /^(?:\/|[A-Za-z]:[\\/])/.test(path)) return path
 	const sep = root.includes('\\') && !root.includes('/') ? '\\' : '/'
 	return `${root.replace(/[\\/]+$/, '')}${sep}${path.split('/').join(sep)}`
 }

@@ -10,6 +10,7 @@ import {
 	TITLE_GROUP_SKIP_MS,
 	TITLE_TOOLTIP_DELAY_MS,
 	titleAlign,
+	titleSide,
 	watchTitles,
 } from './ui/title-tooltips.js'
 import { WindowTitlebar } from './window-titlebar.js'
@@ -260,6 +261,14 @@ describe('the words of the title bar buttons', () => {
 		const { Element, group, stop } = world()
 		expect(titleAlign(new Element({ title: 'Go back' }, group) as never)).toBe('start')
 		expect(titleAlign(new Element({ title: 'Elsewhere' }) as never)).toBe('center')
+		stop()
+	})
+
+	it('stand above their element, or beside it where the element names that side', () => {
+		const { Element, stop } = world()
+		const row = new Element({ title: ':4173', 'data-title-side': 'inline-start' })
+		expect(titleSide(row as never)).toBe('inline-start')
+		expect(titleSide(new Element({ title: 'Go back' }) as never)).toBe('top')
 		stop()
 	})
 

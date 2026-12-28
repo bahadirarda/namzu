@@ -14,11 +14,38 @@ export function tabStop(count: number, last: number): number {
 	return last >= 0 && last < count ? last : count - 1
 }
 
-/** The row an arrow key goes to from row `from`; none past either end, where the view scrolls. */
+/** The row a key goes to from row `from`: a neighbour for an arrow, an end for Home and End. None
+ * past either end, or where the row is already there, and the view scrolls. */
 export function rowBeside(from: number, key: string, count: number): number | undefined {
-	const step = key === 'ArrowUp' ? -1 : key === 'ArrowDown' ? 1 : 0
-	const to = from + step
-	return step && from >= 0 && to >= 0 && to < count ? to : undefined
+	if (from < 0) return undefined
+	const to =
+		key === 'ArrowUp'
+			? from - 1
+			: key === 'ArrowDown'
+				? from + 1
+				: key === 'Home'
+					? 0
+					: key === 'End'
+						? count - 1
+						: from
+	return to !== from && to >= 0 && to < count ? to : undefined
+}
+
+/** What inside a message has its own use for Home and End. */
+const ownsEnds =
+	'input, textarea, select, [contenteditable]:not([contenteditable="false"]), pre, table, ' +
+	'[role="menu"], [role="listbox"], [role="slider"], [role="grid"], [role="tablist"]'
+
+/** Whether Home and End on `target` mean something where it is, rather than the conversation. */
+function keepsEnds(target: Element, row: Element): boolean {
+	if (target.closest(ownsEnds)) return true
+	for (let at: Element | null = target; at && at !== row; at = at.parentElement)
+		if (
+			(at.scrollHeight - at.clientHeight > 1 || at.scrollWidth - at.clientWidth > 1) &&
+			/auto|scroll/.test(`${getComputedStyle(at).overflowY} ${getComputedStyle(at).overflowX}`)
+		)
+			return true
+	return false
 }
 
 /** The rows as they were last numbered, and the one Tab stopped at. */
@@ -46,20 +73,29 @@ export function numberRows(all: Element[], stop: number, before: NumberedRows): 
 }
 
 /** Takes the keyboard from message `row` to `next`, and the reading with it. */
-export function moveToRow(row: Element, next: HTMLElement) {
-	// Said first, so neither the following nor a saved place moves the row away again.
-	row.dispatchEvent(new CustomEvent(readingEvent, { bubbles: true }))
+export function moveToRow(row: Element, next: HTMLElement, towardEnd = false) {
+	// Said first, so neither the following nor a saved place moves the row away again. A move to the
+	// end lets go of nothing: with the newest words already in view no scroll would take it up again.
+	if (!towardEnd) row.dispatchEvent(new CustomEvent(readingEvent, { bubbles: true }))
 	next.focus({ preventScroll: true })
 	next.scrollIntoView({ block: 'nearest' })
 }
 
 /**
  * Makes each message of a conversation a numbered article the keyboard can move between: Tab stops
- * at one of them, and Up and Down go to its neighbour while a message itself has the focus. Keys
- * pressed inside one (code, a table, a field) keep their own meaning. `ref` is the conversation; the
- * earlier messages loaded above it stand beside it and are numbered with it.
+ * at one of them, and Up and Down go to its neighbour while a message itself has the focus. Home and
+ * End go to the first and the last, from inside a message too, and Down on the last goes on to the
+ * message box (`onPastEnd`, false where there is none). Other keys pressed inside one (code, a table,
+ * a field) keep their own meaning. `ref` is the conversation; the earlier messages loaded above it
+ * stand beside it and are numbered with it.
  */
-export function useMessageRows(ref: RefObject<HTMLElement | null>, enabled: boolean) {
+export function useMessageRows(
+	ref: RefObject<HTMLElement | null>,
+	enabled: boolean,
+	onPastEnd?: () => boolean,
+) {
+	const pastEnd = useRef(onPastEnd)
+	pastEnd.current = onPastEnd
 	const held = useRef<Element | null>(null)
 	const rows = () => [...(ref.current?.parentElement?.querySelectorAll(messageRows) ?? [])]
 	const numbered = useRef<NumberedRows>({ rows: [], stop: -1 })
@@ -90,16 +126,29 @@ export function useMessageRows(ref: RefObject<HTMLElement | null>, enabled: bool
 				event.target.closest(messageRows)?.removeAttribute(keyboardOn)
 		}
 		const onKey = (event: KeyboardEvent) => {
-			const row = event.target
-			if (!(row instanceof Element) || !row.matches(messageRows)) return
+			const target = event.target
+			if (!(target instanceof Element)) return
+			const row = target.closest(messageRows)
+			if (!row) return
 			if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return
-			if (event.shiftKey || !row.hasAttribute(keyboardOn)) return
+			if (event.shiftKey) return
+			if (target === row) {
+				if (!row.hasAttribute(keyboardOn)) return
+			} else if (
+				(event.key !== 'Home' && event.key !== 'End') ||
+				!target.matches(':focus-visible') ||
+				keepsEnds(target, row)
+			)
+				return
 			const all = latest.current.rows()
-			const to = rowBeside(all.indexOf(row), event.key, all.length)
+			const from = all.indexOf(row)
+			const to = rowBeside(from, event.key, all.length)
 			const next = to === undefined ? undefined : all[to]
-			if (!(next instanceof HTMLElement)) return
-			event.preventDefault()
-			moveToRow(row, next)
+			if (next instanceof HTMLElement) {
+				event.preventDefault()
+				moveToRow(row, next, event.key === 'End')
+			} else if (event.key === 'ArrowDown' && from === all.length - 1 && pastEnd.current?.())
+				event.preventDefault()
 		}
 		node.addEventListener('focusin', onFocus)
 		node.addEventListener('focusout', leave)

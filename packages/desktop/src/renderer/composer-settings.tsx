@@ -16,6 +16,7 @@ export function ComposerSettings({
 	reviewModes,
 	engine,
 	permissionScope,
+	openRequest,
 }: {
 	permissionMode: ComposerPermissionMode
 	disabled: boolean
@@ -23,6 +24,8 @@ export function ComposerSettings({
 	reviewModes?: readonly ComposerPermissionMode[]
 	engine?: ComposerPermissionEngine
 	permissionScope?: string
+	/** A counter: each rise opens the list. */
+	openRequest?: number
 }) {
 	return (
 		<ComposerPermissions
@@ -32,6 +35,7 @@ export function ComposerSettings({
 			permissionMode={permissionMode}
 			disabled={disabled}
 			onChange={onPermissionModeChange}
+			{...(openRequest === undefined ? {} : { openRequest })}
 		/>
 	)
 }

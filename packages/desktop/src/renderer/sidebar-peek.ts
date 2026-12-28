@@ -26,10 +26,21 @@ export function edgeZone(x: number): 'open' | 'hint' | 'far' {
 
 const SIDEBAR = '#namzu-sidebar'
 const TOGGLE = '[data-sidebar-toggle]'
+/** A control that stands at the window's left edge itself: resting on it is not asking for the sidebar. */
+const AT_EDGE = '[data-keeps-edge]'
 /** The edge starts under the title bar, whose buttons sit in the same corner. */
 const headerBottom = () =>
 	document.querySelector('.window-titlebar')?.getBoundingClientRect().bottom ?? 0
 const elementOf = (target: EventTarget | null) => (target instanceof Element ? target : null)
+
+/** The zone the pointer is in, where it is free to ask for the sidebar at all. */
+export function peekZone(
+	point: { x: number; y: number },
+	below: number,
+	target: Pick<Element, 'closest'> | null,
+): 'open' | 'hint' | 'far' {
+	return point.y >= below && !target?.closest(AT_EDGE) ? edgeZone(point.x) : 'far'
+}
 
 /** A menu, a dialog or a text box of the sidebar's own keeps it on screen. */
 function inUse(): boolean {
@@ -140,7 +151,7 @@ export function useSidebarPeek(closed: boolean): SidebarPeek {
 		const move = (event: PointerEvent) => {
 			if (event.pointerType !== 'mouse') return
 			const target = elementOf(event.target)
-			const zone = event.clientY >= headerBottom() ? edgeZone(event.clientX) : 'far'
+			const zone = peekZone({ x: event.clientX, y: event.clientY }, headerBottom(), target)
 			atEdge.current = zone === 'open'
 			if (zone !== 'open') {
 				stopDwell()

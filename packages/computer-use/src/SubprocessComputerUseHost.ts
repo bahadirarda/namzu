@@ -2026,6 +2026,20 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	): Promise<UiPickFileResult> {
 		const adapter = this.requireAdapter()
 		if (!adapter.uiPickFile) throw unsupported('uiPickFile', this._capabilities.displayServer)
+		// A choice presses Open or Save, so it is told as a step like any other act: what follows the
+		// steps must not take a task that chose a file for one that only looked.
+		return this.trailed(
+			(result, failed) => this.trailRecorder?.filePick(failed ? undefined : result),
+			() => this.uiPickFileUntrailed(adapter, path, options, signal),
+		)
+	}
+
+	private uiPickFileUntrailed(
+		adapter: Adapter,
+		path: string,
+		options: { readonly windowId?: string } | undefined,
+		signal: AbortSignal | undefined,
+	): Promise<UiPickFileResult> {
 		return this.scoped(
 			signal,
 			async () => {

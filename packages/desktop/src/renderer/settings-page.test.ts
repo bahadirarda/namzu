@@ -27,6 +27,9 @@ import {
 } from './settings-model.js'
 import {
 	AgentSleepRows,
+	DictateAnywhereRows,
+	DictationCleanupRows,
+	DictationWordsRows,
 	ENGINE_ROW_SECTIONS,
 	GlobalShortcutRows,
 	KeepAwakeRows,
@@ -1330,4 +1333,128 @@ it('offers the camera notch only when the host reports macOS', () => {
 	}
 	expect(supportsCameraNotch(mac)).toBe(true)
 	expect(entryIsDrawn('screen-task-notch', { ...facts, os: mac })).toBe(true)
+})
+
+it('offers speaking into another app on Windows with the keys Windows can watch', () => {
+	const settings = {
+		settings: { ...DEFAULT_DESKTOP_SETTINGS },
+		error: '',
+		change: vi.fn(),
+		confirmation: undefined,
+		confirm: vi.fn(),
+		dismiss: vi.fn(),
+	}
+	/** The list draws the chosen key; the others are in its popup. */
+	const draw = (platform: string, dictateAnywhereHoldKey: string) =>
+		renderToStaticMarkup(
+			createElement(DictateAnywhereRows, {
+				settings: {
+					...settings,
+					settings: { ...DEFAULT_DESKTOP_SETTINGS, dictateAnywhereHoldKey },
+				},
+				os: { platform, tray: { shown: true } } as OsState,
+			}),
+		)
+	const windows = draw('win32', 'right-control')
+	expect(windows).toContain('id="setting-dictate-anywhere-shortcut"')
+	expect(windows).toContain('id="setting-dictate-anywhere-hold"')
+	expect(windows).toContain('id="setting-dictate-anywhere-mute"')
+	expect(windows).toContain('Mute other sound while dictating')
+	expect(windows).toContain('>Right Ctrl<')
+	// Windows asks no permission for it.
+	expect(windows).not.toContain('Accessibility')
+	// A key only the Mac has reads as off.
+	expect(draw('win32', 'right-command')).toContain('>Off</span><span')
+	expect(draw('darwin', 'right-command')).toContain('>Right Command<')
+	expect(draw('linux', 'right-control')).toBe('')
+})
+
+it('offers muting other sound only while a key speaks into another app, on the page and in search', () => {
+	const draw = (platform: string, patch: Partial<typeof DEFAULT_DESKTOP_SETTINGS>) =>
+		renderToStaticMarkup(
+			createElement(DictateAnywhereRows, {
+				settings: {
+					settings: { ...DEFAULT_DESKTOP_SETTINGS, ...patch },
+					error: '',
+					change: vi.fn(),
+					confirmation: undefined,
+					confirm: vi.fn(),
+					dismiss: vi.fn(),
+				},
+				os: { platform, tray: { shown: true } } as OsState,
+			}),
+		)
+	const mute = 'id="setting-dictate-anywhere-mute"'
+	for (const platform of ['darwin', 'win32']) {
+		expect(draw(platform, {})).not.toContain(mute)
+		expect(draw(platform, { dictateAnywhereShortcut: 'CommandOrControl+Shift+D' })).toContain(mute)
+		expect(draw(platform, { dictateAnywhereHoldKey: 'right-control' })).toContain(mute)
+	}
+	// A held key only another system offers is not watched here, so nothing could be muted for it.
+	expect(draw('win32', { dictateAnywhereHoldKey: 'right-command' })).not.toContain(mute)
+
+	const facts = { shells: null, hasAppUpdater: true, canFetchEngines: false }
+	const os = (platform: string): OsState => ({ platform, tray: { shown: true } }) as OsState
+	for (const platform of ['darwin', 'win32']) {
+		const here = { ...facts, os: os(platform) }
+		expect(entryIsDrawn('dictate-anywhere-mute', here)).toBe(false)
+		expect(entryIsDrawn('dictate-anywhere-mute', { ...here, dictationKey: true })).toBe(true)
+		expect(entryIsDrawn('dictate-anywhere-shortcut', here)).toBe(true)
+		expect(entryIsDrawn('dictate-anywhere-hold', here)).toBe(true)
+	}
+	for (const id of ['dictate-anywhere-shortcut', 'dictate-anywhere-hold', 'dictate-anywhere-mute'])
+		expect(entryIsDrawn(id, { ...facts, os: os('linux'), dictationKey: true })).toBe(false)
+})
+
+it('offers the clean-up of dictated words on every system, off until turned on', () => {
+	const settings = {
+		settings: { ...DEFAULT_DESKTOP_SETTINGS },
+		error: '',
+		change: vi.fn(),
+		confirmation: undefined,
+		confirm: vi.fn(),
+		dismiss: vi.fn(),
+	}
+	const draw = (saved: typeof DEFAULT_DESKTOP_SETTINGS) =>
+		renderToStaticMarkup(
+			createElement(DictationCleanupRows, {
+				settings: { ...settings, settings: saved },
+			}),
+		)
+	expect(DEFAULT_DESKTOP_SETTINGS.dictationCleanup).toBe(false)
+	const off = draw(DEFAULT_DESKTOP_SETTINGS)
+	expect(off).toContain('id="setting-dictation-cleanup"')
+	expect(off).toContain('leave this computer for your model service and use your plan')
+	expect(off).toContain('aria-checked="false"')
+	expect(draw({ ...DEFAULT_DESKTOP_SETTINGS, dictationCleanup: true })).toContain(
+		'aria-checked="true"',
+	)
+})
+
+it('lists the words to spell right only while the clean-up is on', () => {
+	const change = vi.fn()
+	const draw = (patch: Partial<typeof DEFAULT_DESKTOP_SETTINGS>) =>
+		renderToStaticMarkup(
+			createElement(DictationWordsRows, {
+				settings: {
+					settings: { ...DEFAULT_DESKTOP_SETTINGS, ...patch },
+					error: '',
+					change,
+					confirmation: undefined,
+					confirm: vi.fn(),
+					dismiss: vi.fn(),
+				},
+			}),
+		)
+	expect(draw({ dictationWords: ['Lumitree'] })).toBe('')
+	const on = draw({ dictationCleanup: true, dictationWords: ['Lumitree', 'Namzu'] })
+	expect(on).toContain('id="setting-dictation-words"')
+	expect(on).toContain('sent along with everything that is cleaned up')
+	expect(on).toContain('aria-label="Remove Lumitree"')
+	expect(on).toContain('aria-label="Remove Namzu"')
+	expect(on).toContain('placeholder="Add a name or a word"')
+	expect(draw({ dictationCleanup: true })).not.toContain('<ul')
+	const facts = { shells: null, hasAppUpdater: true, canFetchEngines: false }
+	expect(entryIsDrawn('dictation-words', facts)).toBe(false)
+	expect(entryIsDrawn('dictation-words', { ...facts, cleanup: true })).toBe(true)
 })

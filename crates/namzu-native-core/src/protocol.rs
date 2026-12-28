@@ -8,6 +8,10 @@
 
 use crate::act::{ActReply, ActRequest};
 use crate::capture::{CaptureReply, CaptureRequest};
+use crate::dictation::{
+    DictationPersonReply, DictationPlaceReply, DictationPlaceRequest, DictationTargetReply,
+    DictationTypeReply, DictationTypeRequest, HoldStartRequest, HoldWaitReply, HoldWaitRequest,
+};
 use crate::dpapi::{DataReply, ProtectRequest, UnprotectRequest};
 use crate::foreground::{
     ForegroundGetRequest, ForegroundSetReply, ForegroundSetRequest, ForegroundState,
@@ -39,7 +43,7 @@ pub const LEGACY_PROTOCOL: &str = "namzu-win/1";
 pub const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 
 /// Every `op` a request may carry, in the order the design lists them.
-pub const OPS: [&str; 31] = [
+pub const OPS: [&str; 40] = [
     "hello",
     "windows",
     "displays",
@@ -69,6 +73,15 @@ pub const OPS: [&str; 31] = [
     "presence.heartbeat",
     "protect",
     "unprotect",
+    "dictation.target",
+    "dictation.place",
+    "dictation.person",
+    "dictation.type",
+    "hold.start",
+    "hold.wait",
+    "hold.stop",
+    "sound.quiet",
+    "sound.restore",
     "cancel",
     "quit",
 ];
@@ -519,6 +532,24 @@ pub enum Request {
     PresenceHeartbeat,
     Protect(ProtectRequest),
     Unprotect(UnprotectRequest),
+    #[serde(rename = "dictation.target")]
+    DictationTarget,
+    #[serde(rename = "dictation.place")]
+    DictationPlace(DictationPlaceRequest),
+    #[serde(rename = "dictation.person")]
+    DictationPerson,
+    #[serde(rename = "dictation.type")]
+    DictationType(DictationTypeRequest),
+    #[serde(rename = "hold.start")]
+    HoldStart(HoldStartRequest),
+    #[serde(rename = "hold.wait")]
+    HoldWait(HoldWaitRequest),
+    #[serde(rename = "hold.stop")]
+    HoldStop,
+    #[serde(rename = "sound.quiet")]
+    SoundQuiet,
+    #[serde(rename = "sound.restore")]
+    SoundRestore,
     Cancel(CancelRequest),
     Quit,
 }
@@ -555,6 +586,15 @@ pub enum Op {
     PresenceHeartbeat,
     Protect,
     Unprotect,
+    DictationTarget,
+    DictationPlace,
+    DictationPerson,
+    DictationType,
+    HoldStart,
+    HoldWait,
+    HoldStop,
+    SoundQuiet,
+    SoundRestore,
     Cancel,
     Quit,
 }
@@ -591,6 +631,15 @@ impl Op {
             Op::PresenceHeartbeat => "presence.heartbeat",
             Op::Protect => "protect",
             Op::Unprotect => "unprotect",
+            Op::DictationTarget => "dictation.target",
+            Op::DictationPlace => "dictation.place",
+            Op::DictationPerson => "dictation.person",
+            Op::DictationType => "dictation.type",
+            Op::HoldStart => "hold.start",
+            Op::HoldWait => "hold.wait",
+            Op::HoldStop => "hold.stop",
+            Op::SoundQuiet => "sound.quiet",
+            Op::SoundRestore => "sound.restore",
             Op::Cancel => "cancel",
             Op::Quit => "quit",
         }
@@ -627,6 +676,15 @@ impl Op {
             "presence.heartbeat" => Op::PresenceHeartbeat,
             "protect" => Op::Protect,
             "unprotect" => Op::Unprotect,
+            "dictation.target" => Op::DictationTarget,
+            "dictation.place" => Op::DictationPlace,
+            "dictation.person" => Op::DictationPerson,
+            "dictation.type" => Op::DictationType,
+            "hold.start" => Op::HoldStart,
+            "hold.wait" => Op::HoldWait,
+            "hold.stop" => Op::HoldStop,
+            "sound.quiet" => Op::SoundQuiet,
+            "sound.restore" => Op::SoundRestore,
             "cancel" => Op::Cancel,
             "quit" => Op::Quit,
             _ => return None,
@@ -666,6 +724,15 @@ impl Request {
             Request::PresenceHeartbeat => Op::PresenceHeartbeat,
             Request::Protect(_) => Op::Protect,
             Request::Unprotect(_) => Op::Unprotect,
+            Request::DictationTarget => Op::DictationTarget,
+            Request::DictationPlace(_) => Op::DictationPlace,
+            Request::DictationPerson => Op::DictationPerson,
+            Request::DictationType(_) => Op::DictationType,
+            Request::HoldStart(_) => Op::HoldStart,
+            Request::HoldWait(_) => Op::HoldWait,
+            Request::HoldStop => Op::HoldStop,
+            Request::SoundQuiet => Op::SoundQuiet,
+            Request::SoundRestore => Op::SoundRestore,
             Request::Cancel(_) => Op::Cancel,
             Request::Quit => Op::Quit,
         }
@@ -968,7 +1035,12 @@ pub enum ReplyBody {
     PresenceGlowOn(PresenceGlowReply),
     Protect(DataReply),
     Unprotect(DataReply),
-    /// `monitor.stop`, `watch.stop`, `presence.hide`, `presence.glow_off`, `presence.heartbeat`, `cancel` and `quit`: nothing but `ok`.
+    DictationTarget(DictationTargetReply),
+    DictationPlace(DictationPlaceReply),
+    DictationPerson(DictationPersonReply),
+    DictationType(DictationTypeReply),
+    HoldWait(HoldWaitReply),
+    /// `hold.start`, `hold.stop`, `sound.quiet`, `sound.restore`, `monitor.stop`, `watch.stop`, `presence.hide`, `presence.glow_off`, `presence.heartbeat`, `cancel` and `quit`: nothing but `ok`.
     Ack,
 }
 
@@ -1089,6 +1161,11 @@ pub fn encode_reply(id: u64, reply: &Result<ReplyBody, WireError>) -> String {
                 ReplyBody::PresenceGlowOn(b) => serde_json::to_value(b),
                 ReplyBody::Protect(b) => serde_json::to_value(b),
                 ReplyBody::Unprotect(b) => serde_json::to_value(b),
+                ReplyBody::DictationTarget(b) => serde_json::to_value(b),
+                ReplyBody::DictationPlace(b) => serde_json::to_value(b),
+                ReplyBody::DictationPerson(b) => serde_json::to_value(b),
+                ReplyBody::DictationType(b) => serde_json::to_value(b),
+                ReplyBody::HoldWait(b) => serde_json::to_value(b),
                 ReplyBody::Ack => Ok(Value::Object(Map::new())),
             };
             if let Ok(Value::Object(fields)) = payload {
@@ -1147,7 +1224,16 @@ pub fn decode_reply(
         Op::PresenceGlowOn => serde_json::from_value(payload).map(ReplyBody::PresenceGlowOn),
         Op::Protect => serde_json::from_value(payload).map(ReplyBody::Protect),
         Op::Unprotect => serde_json::from_value(payload).map(ReplyBody::Unprotect),
-        Op::MonitorStop
+        Op::DictationTarget => serde_json::from_value(payload).map(ReplyBody::DictationTarget),
+        Op::DictationPlace => serde_json::from_value(payload).map(ReplyBody::DictationPlace),
+        Op::DictationPerson => serde_json::from_value(payload).map(ReplyBody::DictationPerson),
+        Op::DictationType => serde_json::from_value(payload).map(ReplyBody::DictationType),
+        Op::HoldWait => serde_json::from_value(payload).map(ReplyBody::HoldWait),
+        Op::HoldStart
+        | Op::HoldStop
+        | Op::SoundQuiet
+        | Op::SoundRestore
+        | Op::MonitorStop
         | Op::WatchStop
         | Op::PresenceHide
         | Op::PresenceGlowOff

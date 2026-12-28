@@ -107,6 +107,12 @@ export function primaryShortcutModifier(
 	return mac ? press.metaKey && !press.ctrlKey : press.ctrlKey && !press.metaKey
 }
 
+/** Whether two stored accelerators are the same keys, in whatever order they were written. */
+export function sameShortcut(one: string, two: string): boolean {
+	const keys = (value: string) => value.toLowerCase().split('+').sort().join('+')
+	return keys(one) === keys(two)
+}
+
 /** Display names for a stored accelerator. */
 export function shortcutLabel(value: string, mac: boolean): string {
 	if (!mac) return value

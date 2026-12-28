@@ -5,9 +5,132 @@
 	overflow: clip;
 	mask-image: linear-gradient(to bottom, black calc(100% - 48px), transparent);
 }
+/* The parts of a sent message drawn as what they are: code, lists and quotes, 5px apart. */
+.person-text > :is(div, pre, ul, ol, blockquote) + :is(div, pre, ul, ol, blockquote),
+.person-text > div > :is(div, pre, ul, ol, blockquote) + :is(div, pre, ul, ol, blockquote) {
+	margin-top: 5px;
+}
+.person-list {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding-inline-start: 20px;
+	list-style: outside disc;
+}
+ol.person-list {
+	list-style-type: decimal;
+}
+.person-list .person-list {
+	margin-top: 8px;
+}
+.person-list ul.person-list {
+	list-style-type: circle;
+}
+.person-list ol.person-list {
+	list-style-type: lower-alpha;
+}
+.person-list .person-list ol.person-list {
+	list-style-type: lower-roman;
+}
+/* A quoted line keeps its ">" for copying; the bar says it instead. */
+.person-text blockquote {
+	margin-inline-start: 8px;
+	border-inline-start: 4px solid var(--reply-line);
+	padding-inline-start: 16px;
+	color: var(--contrast-muted-foreground);
+}
+.person-quote-mark {
+	margin-inline-start: -0.85em;
+	-webkit-text-fill-color: transparent;
+}
+.person-text[data-folded] blockquote {
+	max-height: 4lh;
+	overflow: clip;
+}
+.person-code {
+	max-height: 256px;
+	overflow: auto;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-card);
+	background: var(--background);
+	padding: 8px 12px;
+	white-space: pre-wrap;
+	font-size: var(--font-size-code);
+	line-height: var(--leading-code);
+}
+/* The bottom 48px fade while there is more to scroll to. */
+.person-code[data-more] {
+	mask-image: linear-gradient(to bottom, black calc(100% - 48px), transparent);
+}
+.person-text code {
+	font-family: var(--font-mono);
+}
+.person-text :not(pre) > code {
+	border-radius: var(--radius-code);
+	background: color-mix(in srgb, var(--foreground) 7%, transparent);
+	padding: 1px 4px;
+	font-size: 0.9em;
+}
+.person-text a.message-link {
+	color: var(--primary);
+	text-decoration: underline;
+	text-underline-offset: 3px;
+	text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
+}
+.person-text a.message-link:is(:hover, :focus-visible) {
+	text-decoration-color: currentColor;
+}
+.person-mention {
+	color: var(--primary);
+}
+button.person-mention:hover {
+	text-decoration: underline;
+	text-underline-offset: 3px;
+}
+button.person-mention:focus-visible {
+	background-color: var(--focus-tint);
+}
 /* A sent text of two or three lines shares its words between them. */
 .message-bubble .person-text[data-balanced] {
 	text-wrap: balance;
+}
+/* A file or folder the message names: a small chip with its mark and name, its path on hover. */
+.person-files {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+.person-text > div + div {
+	margin-top: 8px;
+}
+.person-file {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	max-width: 100%;
+	padding: 2px 8px 2px 6px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-chip);
+	background: var(--background);
+	font-size: var(--text-caption);
+	line-height: var(--leading-caption);
+	white-space: nowrap;
+}
+.person-file > svg {
+	flex: none;
+	width: 14px;
+	height: 14px;
+}
+.person-file > span {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+button.person-file:hover {
+	background: color-mix(in srgb, var(--accent) 40%, var(--background));
+}
+button.person-file:focus-visible {
+	background-color: var(--focus-tint);
 }
 .person-text-more {
 	margin-top: 6px;

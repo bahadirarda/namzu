@@ -605,6 +605,26 @@
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
+/* An added folder's whole path: the head gives way, the folder's own name stays. */
+.file-tree-added-name {
+	display: flex;
+}
+.file-tree-added-name > span:first-child {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.file-tree-added-name > span:last-child {
+	flex: none;
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+/* Where the project's own entries begin below the added folders. */
+.file-tree-row[data-starts-root] {
+	border-top: 1px solid var(--border);
+	border-radius: 0;
+}
 .file-tree-name mark {
 	background: transparent;
 	color: var(--primary);

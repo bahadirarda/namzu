@@ -25,6 +25,9 @@ export interface OsState {
 		controlBar?: ShortcutState
 		controlStop?: ShortcutState
 		controlVoice?: ShortcutState
+		/** Speaking into any app. macOS only. */
+		dictateAnywhere?: ShortcutState
+		miniWindow?: ShortcutState
 	}
 	/** Present only where the system says it shows none of Namzu's notifications (Windows). */
 	notificationsBlocked?: true

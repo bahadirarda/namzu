@@ -59,7 +59,20 @@
 {"name":"presence.glow_on","wire":{"id":80,"op":"presence.glow_on"}},
 {"name":"presence.glow_on, waiting for the model","wire":{"id":81,"op":"presence.glow_on","dim":true}},
 {"name":"presence.glow_off","wire":{"id":85,"op":"presence.glow_off"}},
-{"name":"presence.heartbeat","wire":{"id":86,"op":"presence.heartbeat"}}
+{"name":"presence.heartbeat","wire":{"id":86,"op":"presence.heartbeat"}},
+{"name":"dictation.target","wire":{"id":101,"op":"dictation.target"}},
+{"name":"dictation.place","wire":{"id":102,"op":"dictation.place","token":3}},
+{"name":"dictation.person","wire":{"id":103,"op":"dictation.person"}},
+{"name":"dictation.type, the first part","wire":{"id":104,"op":"dictation.type","token":3,"text":" Selam dostum","revision":12}},
+{"name":"dictation.type, a further part","wire":{"id":105,"op":"dictation.type","token":3,"text":"and more"}},
+{"name":"dictation.type, into an editor that can hold a terminal","wire":{"id":120,"op":"dictation.type","token":3,"text":"and more","editor":true}},
+{"name":"hold.start","wire":{"id":106,"op":"hold.start","key":"right-control"}},
+{"name":"hold.start, the other key","wire":{"id":107,"op":"hold.start","key":"right-shift"}},
+{"name":"hold.wait","wire":{"id":108,"op":"hold.wait"}},
+{"name":"hold.wait, after an event","wire":{"id":109,"op":"hold.wait","after":4,"timeoutMs":30000}},
+{"name":"hold.stop","wire":{"id":110,"op":"hold.stop"}},
+{"name":"sound.quiet","wire":{"id":111,"op":"sound.quiet"}},
+{"name":"sound.restore","wire":{"id":112,"op":"sound.restore"}}
 ],
 "badRequests": [
 {"name":"not JSON","line":"hello","id":null,"code":"bad_request"},
@@ -106,7 +119,11 @@
 {"name":"watch.start, a keyboard kind","line":"{\"id\":95,\"op\":\"watch.start\",\"kinds\":[\"keyboard\"]}","id":95,"code":"bad_request"},
 {"name":"watch.start, a window that is text","line":"{\"id\":96,\"op\":\"watch.start\",\"coalesceMs\":\"250\"}","id":96,"code":"bad_request"},
 {"name":"watch.start, a negative cap","line":"{\"id\":97,\"op\":\"watch.start\",\"maxQueue\":-1}","id":97,"code":"bad_request"},
-{"name":"the old spelling of a watch op","line":"{\"id\":98,\"op\":\"watch_poll\"}","id":98,"code":"unknown_op"}
+{"name":"the old spelling of a watch op","line":"{\"id\":98,\"op\":\"watch_poll\"}","id":98,"code":"unknown_op"},
+{"name":"hold.start, a key that cannot be held","line":"{\"id\":111,\"op\":\"hold.start\",\"key\":\"left-control\"}","id":111,"code":"bad_request"},
+{"name":"hold.start, no key","line":"{\"id\":112,\"op\":\"hold.start\"}","id":112,"code":"bad_request"},
+{"name":"dictation.place, no token","line":"{\"id\":113,\"op\":\"dictation.place\"}","id":113,"code":"bad_request"},
+{"name":"dictation.type, a text that is a number","line":"{\"id\":114,\"op\":\"dictation.type\",\"token\":1,\"text\":5}","id":114,"code":"bad_request"}
 ],
 "replies": [
 {"name":"hello","op":"hello","wire":{"id":1,"ok":true,"version":"0.1.0","buildHash":"a1b2c3d4","arch":"x86_64","osBuild":"26100","caps":["uia","hooks"],"dpiAwareness":"perMonitorV2"}},
@@ -172,7 +189,24 @@
 {"name":"presence.glow_off","op":"presence.glow_off","wire":{"id":85,"ok":true}},
 {"name":"presence.heartbeat","op":"presence.heartbeat","wire":{"id":86,"ok":true}},
 {"name":"lease.end, with the count of a person's input","op":"lease.end","wire":{"id":42,"ok":true,"restoredForeground":true,"restoredCursor":false,"inputMoved":true,"frontElevated":false,"released":false,"inputsDuring":3,"personInputDuringBurst":true,"escapesDuring":0}},
-{"name":"lease.end, a burst stopped by Escape","op":"lease.end","wire":{"id":43,"ok":true,"restoredForeground":true,"restoredCursor":true,"inputMoved":true,"frontElevated":false,"released":true,"inputsDuring":0,"personInputDuringBurst":false,"escapesDuring":1}}
+{"name":"lease.end, a burst stopped by Escape","op":"lease.end","wire":{"id":43,"ok":true,"restoredForeground":true,"restoredCursor":true,"inputMoved":true,"frontElevated":false,"released":true,"inputsDuring":0,"personInputDuringBurst":false,"escapesDuring":1}},
+{"name":"dictation.target, a text field","op":"dictation.target","wire":{"id":101,"ok":true,"token":1,"field":"text","terminal":false,"windowId":"w:0000000000010a2c:4120","processId":4120,"processName":"notepad.exe"}},
+{"name":"dictation.target, a password field","op":"dictation.target","wire":{"id":102,"ok":true,"token":2,"field":"password","terminal":false,"windowId":"w:0000000000010a2c:4120","processId":4120,"processName":"host.exe","controlProcessName":"app.exe"}},
+{"name":"dictation.target, nothing has the keyboard","op":"dictation.target","wire":{"id":103,"ok":true,"token":3,"field":"none","terminal":false}},
+{"name":"dictation.target, the system would not say","op":"dictation.target","wire":{"id":104,"ok":true,"token":4,"field":"unknown","terminal":true,"windowId":"w:0000000000010a2c:4120","processId":4120}},
+{"name":"dictation.place, the same field","op":"dictation.place","wire":{"id":105,"ok":true,"same":true,"field":"text","before":"m.","revision":12}},
+{"name":"dictation.place, another control","op":"dictation.place","wire":{"id":106,"ok":true,"same":false,"field":"none","revision":12}},
+{"name":"dictation.person","op":"dictation.person","wire":{"id":107,"ok":true,"acting":false}},
+{"name":"dictation.type, all of it","op":"dictation.type","wire":{"id":108,"ok":true,"typed":13}},
+{"name":"dictation.type, stopped by the person","op":"dictation.type","wire":{"id":109,"ok":true,"typed":16,"stopped":"input"}},
+{"name":"dictation.type, an elevated program","op":"dictation.type","wire":{"id":110,"ok":true,"typed":0,"stopped":"elevated"}},
+{"name":"hold.start","op":"hold.start","wire":{"id":111,"ok":true}},
+{"name":"hold.wait, held and let go","op":"hold.wait","wire":{"id":112,"ok":true,"events":[{"seq":1,"state":"down"},{"seq":2,"state":"up"}],"seq":2,"watching":true}},
+{"name":"hold.wait, another key","op":"hold.wait","wire":{"id":113,"ok":true,"events":[{"seq":3,"state":"other"}],"seq":3,"watching":true}},
+{"name":"hold.wait, the watch over","op":"hold.wait","wire":{"id":114,"ok":true,"events":[],"seq":3,"watching":false}},
+{"name":"hold.stop","op":"hold.stop","wire":{"id":115,"ok":true}},
+{"name":"sound.quiet","op":"sound.quiet","wire":{"id":116,"ok":true}},
+{"name":"sound.restore","op":"sound.restore","wire":{"id":117,"ok":true}}
 ],
 "badReplies": [
 {"name":"not JSON","op":"displays","line":"ok"},
@@ -210,6 +244,12 @@
 {"name":"a watch event with a phase that does not exist","op":"watch.poll","line":"{\"id\":1,\"ok\":true,\"events\":[{\"kind\":\"menu\",\"tMs\":1,\"phase\":\"toggle\"}],\"dropped\":0}"},
 {"name":"a watch start with no controls flag","op":"watch.start","line":"{\"id\":1,\"ok\":true,\"foreground\":true,\"kinds\":[]}"},
 {"name":"a presence act with no frame window","op":"presence.act","line":"{\"id\":1,\"ok\":true,\"cursorWindow\":1}"},
-{"name":"a glow reply with no capture flag","op":"presence.glow_on","line":"{\"id\":1,\"ok\":true,\"monitors\":1}"}
+{"name":"a glow reply with no capture flag","op":"presence.glow_on","line":"{\"id\":1,\"ok\":true,\"monitors\":1}"},
+{"name":"a dictation target of a field that does not exist","op":"dictation.target","line":"{\"id\":1,\"ok\":true,\"token\":1,\"field\":\"secret\",\"terminal\":false}"},
+{"name":"a dictation target with no terminal flag","op":"dictation.target","line":"{\"id\":1,\"ok\":true,\"token\":1,\"field\":\"text\"}"},
+{"name":"a dictation place with no revision","op":"dictation.place","line":"{\"id\":1,\"ok\":true,\"same\":true,\"field\":\"text\"}"},
+{"name":"a dictation type stopped for no known reason","op":"dictation.type","line":"{\"id\":1,\"ok\":true,\"typed\":0,\"stopped\":\"mood\"}"},
+{"name":"a hold event that does not exist","op":"hold.wait","line":"{\"id\":1,\"ok\":true,\"events\":[{\"seq\":1,\"state\":\"twice\"}],\"seq\":1,\"watching\":true}"},
+{"name":"a hold wait with no watching flag","op":"hold.wait","line":"{\"id\":1,\"ok\":true,\"events\":[],\"seq\":0}"}
 ]
 }

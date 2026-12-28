@@ -30,7 +30,11 @@ import {
 	readLocalListeningInstallation,
 	uninstallLocalListening,
 } from './local-listening-install.js'
-import { readListeningSelection, saveListeningSelection } from './local-listening-selection.js'
+import {
+	computerListeningLanguage,
+	readListeningSelection,
+	saveListeningSelection,
+} from './local-listening-selection.js'
 import {
 	AsyncChannel,
 	FEED_SAMPLES,
@@ -49,6 +53,11 @@ export interface LocalListeningOptions {
 	directory: string
 	/** Native Electron net.fetch uses the host certificate store; never supplied by a renderer. */
 	fetch?: typeof fetch
+	/**
+	 * The computer's languages, most preferred first. A profile with no saved choice and nothing
+	 * downloaded starts in the first; without this it starts in Turkish.
+	 */
+	systemLanguages?: () => Promise<readonly string[]>
 	onEvent?(event: LocalListeningEvent): void
 	/** Zero keeps a loaded model in memory. */
 	idleUnloadMs?: number
@@ -81,6 +90,8 @@ export class LocalListeningService {
 	private readonly entries: Entry[]
 	private modelId: string = DEFAULT_LISTENING_MODEL
 	private languageCode: string = LISTENING_LANGUAGE
+	/** The language was taken from the computer and is not saved yet. */
+	private unsaved = false
 	private changing?: 'active' | 'other'
 	private readonly listeners = new Set<(event: LocalListeningEvent) => void>()
 	private readonly initialized: Promise<void>
@@ -125,9 +136,11 @@ export class LocalListeningService {
 
 	private async initialize(): Promise<void> {
 		const read = this.options.readInstallation ?? readLocalListeningInstallation
-		const { modelId, language } = await readListeningSelection(this.options.directory)
-		this.modelId = modelId
-		this.languageCode = language
+		const saved = await readListeningSelection(this.options.directory)
+		if (saved) {
+			this.modelId = saved.modelId
+			this.languageCode = saved.language
+		}
 		await Promise.all(
 			this.entries.map(async (entry) => {
 				try {
@@ -139,6 +152,12 @@ export class LocalListeningService {
 				}
 			}),
 		)
+		// Only a profile with nothing saved and nothing downloaded: a setup that works is left as it is.
+		if (saved || !this.options.systemLanguages) return
+		if (this.entries.some(({ state }) => state.installation !== 'missing')) return
+		const tags = await this.options.systemLanguages().catch(() => [])
+		this.languageCode = computerListeningLanguage(tags, this.entry().model.languages)
+		this.unsaved = true
 	}
 	subscribe(listener: (event: LocalListeningEvent) => void): () => void {
 		this.listeners.add(listener)
@@ -245,6 +264,14 @@ export class LocalListeningService {
 
 	private async download(entry: Entry, signal: AbortSignal): Promise<LocalListeningState> {
 		try {
+			// Saved with the first download, so it stays when the computer's language changes.
+			if (this.unsaved) {
+				await saveListeningSelection(this.options.directory, {
+					modelId: this.modelId,
+					language: this.languageCode,
+				})
+				this.unsaved = false
+			}
 			const installation = await (this.options.install ?? installLocalListening)({
 				directory: entry.directory,
 				assets: entry.model.assets,
@@ -293,6 +320,7 @@ export class LocalListeningService {
 		this.changing = 'active'
 		try {
 			await saveListeningSelection(this.options.directory, { modelId: model.id, language: code })
+			this.unsaved = false
 			await this.stopEngine()
 			this.modelId = model.id
 			this.languageCode = code

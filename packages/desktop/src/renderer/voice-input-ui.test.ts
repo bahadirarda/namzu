@@ -26,10 +26,14 @@ const engine = (
 	loading: installation === null,
 	supported: true,
 })
+/** As hands-free, whose wording and needs most of these are about. */
 const voice = (over: Partial<VoiceInputControls> = {}): VoiceInputControls => ({
 	supported: true,
 	phase: 'off',
+	way: 'hands-free',
 	toggle: vi.fn(),
+	cancel: vi.fn(),
+	choose: vi.fn(),
 	openMicrophoneSettings: vi.fn(),
 	dismissNotice: vi.fn(),
 	...over,
@@ -137,6 +141,27 @@ describe('the microphone button', () => {
 			),
 		].join(' ')
 		expect(everything).not.toMatch(/session|turn id|runtime|IPC|error|exception/i)
+	})
+})
+
+describe('dictation', () => {
+	it('is offered before there is a conversation, unlike hands-free', () => {
+		const dictate = mic(voice({ way: 'dictate' }), engine(), false)
+		expect(dictate).toContain('aria-label="Turn on voice input"')
+		expect(dictate).toContain('aria-disabled="false"')
+		expect(mic(voice(), engine(), false)).toContain(MIC_NEEDS_CONVERSATION)
+	})
+
+	it('has the small arrow that picks the other way, only beside a microphone', () => {
+		expect(mic(voice({ way: 'dictate' }))).toContain('aria-label="Voice input mode"')
+		expect(mic(voice({ way: 'dictate' }), engine('missing'))).toBe('')
+	})
+
+	it('offers no spoken command in its status line', () => {
+		const dictate = status(voice({ way: 'dictate', phase: 'listening' }))
+		expect(dictate).toContain('Listening…')
+		expect(dictate).not.toContain('dur')
+		expect(status(voice({ phase: 'listening' }))).toContain('dur')
 	})
 })
 

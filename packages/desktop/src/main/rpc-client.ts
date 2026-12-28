@@ -62,6 +62,9 @@ const PASSIVE_METHODS: ReadonlySet<string> = new Set([
 	'namzu/project/pr',
 	// Linked pull requests, looked up again while a window is merely open.
 	'namzu/pull-requests/status',
+	// The Browser pane's servers and the log under its page, read every second or two while it is up.
+	'namzu/dev-servers/list',
+	'namzu/dev-servers/log',
 ])
 
 /** The engine answered other things but not this one in time. Nothing was lost; asking again is safe. */
@@ -143,6 +146,8 @@ export class RuntimeClient extends EventEmitter {
 	private turnUndo = false
 	turnRedo = false
 	turnRewind = false
+	/** The engine can rewind a conversation in place, and undo and redo it. */
+	conversationRewind = false
 	turnTakeBack = false
 	private agents = false
 	/** The engine takes a message the person writes to one of its agents. */
@@ -204,6 +209,11 @@ export class RuntimeClient extends EventEmitter {
 	/** The host answers a suggested next message after a reply. */
 	supportsPromptSuggestion(): boolean {
 		return this.promptSuggestion
+	}
+	private dictationCleanup = false
+	/** The host tidies dictated text. */
+	supportsDictationCleanup(): boolean {
+		return this.dictationCleanup
 	}
 	private titleSuggestion = false
 	/** The host offers a name for a conversation on request. */
@@ -483,6 +493,14 @@ export class RuntimeClient extends EventEmitter {
 	}
 	private projectChanges = false
 	private projectBlame = false
+	private setupImport = false
+	supportsSetupImport(): boolean {
+		return this.setupImport
+	}
+	private projectRepositories = false
+	supportsProjectRepositories(): boolean {
+		return this.projectRepositories
+	}
 	/** A host that predates line history names no commit for any line. */
 	supportsProjectBlame(): boolean {
 		return this.projectBlame
@@ -515,6 +533,20 @@ export class RuntimeClient extends EventEmitter {
 	private projectAutoVerify = false
 	supportsProjectAutoVerify(): boolean {
 		return this.projectAutoVerify
+	}
+	private devServers = false
+	supportsDevServers(): boolean {
+		return this.devServers
+	}
+	private devServerFind = false
+	/** A host that predates it finds no server from the project's files. */
+	supportsDevServerFind(): boolean {
+		return this.devServerFind
+	}
+	private devServerRest = false
+	/** A host that predates it leaves a server running however long nobody looks. */
+	supportsDevServerRest(): boolean {
+		return this.devServerRest
 	}
 	private customEndpoints = false
 	supportsCustomEndpoints(): boolean {
@@ -842,6 +874,7 @@ export class RuntimeClient extends EventEmitter {
 		this.computerSession = offers('computerSession')
 		this.deniedApps = offers('deniedApps')
 		this.promptSuggestion = offers('promptSuggestion')
+		this.dictationCleanup = offers('dictationCleanup')
 		this.conversationActions = offers('conversationActions')
 		this.titleSuggestion = offers('titleSuggestion')
 		this.conversationMove = offers('conversationMove')
@@ -904,10 +937,15 @@ export class RuntimeClient extends EventEmitter {
 		this.projectUntrust = offers('projectUntrust')
 		this.projectChanges = offers('projectChanges')
 		this.projectBlame = offers('projectBlame')
+		this.projectRepositories = offers('projectRepositories')
+		this.setupImport = offers('setupImport')
 		this.projectStage = offers('projectStage')
 		this.projectBranches = offers('projectBranches')
 		this.projectReview = offers('projectReview')
 		this.projectAutoVerify = offers('projectAutoVerify')
+		this.devServers = offers('devServers')
+		this.devServerFind = offers('devServerFind')
+		this.devServerRest = offers('devServerRest')
 		this.projectPrReview = offers('projectPrReview')
 		this.projectPrAction = offers('projectPrAction')
 		this.turnRetry = offers('turnRetry')
@@ -916,6 +954,7 @@ export class RuntimeClient extends EventEmitter {
 		this.turnUndo = offers('turnUndo')
 		this.turnRedo = offers('turnRedo')
 		this.turnRewind = offers('turnRewind')
+		this.conversationRewind = offers('conversationRewind')
 		this.turnTakeBack = offers('turnTakeBack')
 		this.commandList = offers('commandList')
 		this.mentionList = offers('mentionList')

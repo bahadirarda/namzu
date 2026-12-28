@@ -108,6 +108,12 @@ import type {
 	DecisionSetupCheck,
 	DecisionSetupStart,
 } from './decision-model-protocol.js'
+import type {
+	DevServerAddView,
+	DevServerCandidateView,
+	DevServerOutputView,
+	DevServersView,
+} from './dev-server-protocol.js'
 import type { PrintPage, ProjectDocument } from './document-preview-protocol.js'
 import type { DocumentRuntimeRequest, DocumentRuntimeStatus } from './document-runtime-protocol.js'
 import type { EngineDeliveryView, EngineSwitchAnswer } from './engine-delivery-protocol.js'
@@ -202,6 +208,11 @@ import type {
 	SettingsChangeResult,
 	SettingsSection,
 } from './settings-protocol.js'
+import type {
+	SetupImportChoice,
+	SetupImportItem,
+	SetupImportOutcome,
+} from './setup-import-protocol.js'
 import type { SidebarArrangement } from './sidebar-arrangement.js'
 import type { SidebarFilter, SidebarSectionId, SidebarView } from './sidebar-sections.js'
 import type { SidebarSnapshot } from './sidebar-snapshot.js'
@@ -338,6 +349,20 @@ export interface ReopenedMessage {
 	missing?: string[]
 }
 
+/** The message box as a rewind left it: the message's words after what was there. */
+export interface PreparedRewind {
+	draft: string
+	/** What the box held before, to put back if the rewind is taken back unsent. */
+	before: string
+	/** The box's files now, and which of them the message brought. */
+	attachments: AttachmentView[]
+	added: string[]
+	/** Stretches of `draft` that were pasted, `[start, end)`. */
+	pasted?: { start: number; end: number }[]
+	/** Files of the message that could not be brought back, by name. */
+	missing?: string[]
+}
+
 /** What a Stop with an empty box did with the message the reply had not begun to answer. */
 export type TakeBackResult =
 	| {
@@ -378,6 +403,11 @@ export interface DesktopSendOptions {
 	 * engine leaves that message and its reply out of the conversation before the new turn starts.
 	 */
 	replaces?: string
+	/**
+	 * The person rewound to before this message and this one is sent from there: the engine leaves
+	 * it and everything after it out, and keeps them for an undo. Files stay as they are.
+	 */
+	rewind?: ForkPrompt
 	/**
 	 * Which stretches of the message were pasted, `[start, end)` in the text. The engine sets
 	 * them apart from what the person typed; what the person sees does not change.
@@ -890,6 +920,11 @@ export interface ForkPrompt {
 	/** Position among displayed user messages. */
 	userOrdinal: number
 	messageId: string
+	/**
+	 * Set for a message loaded from before what the conversation was opened with: where its page
+	 * ends, the position `earlierHistory` was asked from. `userOrdinal` is not read then.
+	 */
+	earlier?: number
 }
 
 export type ForkedConversation = ConversationView & { composerText?: string }
@@ -935,6 +970,8 @@ export interface ChatMessage {
 	clipped?: true
 	/** From before the conversation was shortened: it can be read, not forked or rewound from. */
 	shortened?: true
+	/** Why the engine will not rewind the conversation to this message, when it will not. */
+	rewindRefusal?: string
 	/**
 	 * Set only by the window, on the copy it draws: the message was sent and its reply has not
 	 * begun. The app's main process never sends it and nothing stores it.
@@ -1167,6 +1204,8 @@ export interface JobView {
 	description?: string
 	/** A workflow run: its phases and agents, for the row that draws it. Only on `kind: 'workflow'`. */
 	workflow?: WorkflowRunView
+	/** Set by the window: the job is a development server of the project's file. */
+	server?: { name: string; url: string; starting?: true; failed?: true }
 	/** Why a monitor ended without being stopped by the person. */
 	stopReason?: 'expired' | 'too_much_output' | 'stopped'
 }
@@ -1407,6 +1446,11 @@ export interface PermissionView {
 	 * thread" covers that thread only. `sessionId` opens it.
 	 */
 	asker?: { name: string; sessionId?: string; detached?: true }
+	/**
+	 * The question belongs to no reply: the person asked for the thing themselves, such as running
+	 * a development server from the Browser pane. It stays when a reply ends or is stopped.
+	 */
+	outsideTurn?: true
 	/** The project's folders besides its own, so a path in one is not called outside the project. */
 	folders?: readonly string[]
 	/**
@@ -1710,7 +1754,24 @@ export type DesktopEvent = (
 	 * The engine took an edited message in place of the one before it: the message `messageId`
 	 * and everything after it, up to `byMessageId`, leave the transcript.
 	 */
-	| { kind: 'exchange-replaced'; sessionId: string; messageId: string; byMessageId: string }
+	| {
+			kind: 'exchange-replaced'
+			sessionId: string
+			messageId: string
+			byMessageId: string
+			/** A rewind: draw its line, and take out everything from the message on. */
+			rewound?: true
+	  }
+	/** The rewind just sent has its name, which its undo asks for. */
+	| {
+			kind: 'rewind-marked'
+			sessionId: string
+			rewindId: string
+			restoresSeq: number
+			markedAt: number
+	  }
+	/** The conversation was read again from its log: what was loaded of it is replaced. */
+	| { kind: 'history-replaced'; sessionId: string; thread: import('./projection.js').ThreadState }
 	| { kind: 'undo-status'; sessionId: string; turns: DesktopTurnUndo[] }
 	| {
 			kind: 'state'
@@ -1907,7 +1968,35 @@ export type ProjectCompareReply =
 export type RepositoryInitOutcome = { ok: true } | { ok: false; reason: string }
 
 /** One entry of a project directory listing. */
+/** An added folder's files beside the project's own, each named inside that folder. */
+export interface AddedFolderFiles {
+	/** The folder's whole path; a file of it is named by this, "/", and its path inside. */
+	path: string
+	/** What the person knows the folder by. */
+	label: string
+	paths: string[]
+	folders: string[]
+}
+/** The names "@" and the Files filter search. */
+export interface ProjectFileList {
+	root?: string
+	paths: string[]
+	folders?: string[]
+	truncated: boolean
+	/** The added folders' names; absent for a project that has none. */
+	added?: AddedFolderFiles[]
+}
+/** One repository of a project that has added folders, for Changes to choose between. */
+export interface ProjectRepositoryView {
+	/** The added folder's whole path; absent for the folder the work is in. */
+	folder?: string
+	name: string
+	/** Null on a detached HEAD. */
+	branch: string | null
+}
 export interface ProjectFileEntry {
+	/** An added folder, listed beside the project's own entries under its whole path. */
+	added?: true
 	name: string
 	/** Project-relative, '/' separated. */
 	path: string
@@ -2119,6 +2208,13 @@ export interface DesktopApi {
 	copyText?(text: string): Promise<void>
 	/** Copy a reply in two formats at once: rendered HTML and plain text without Markdown marks. */
 	copyRich?(payload: { text: string; html: string }): Promise<void>
+	/** The whole paths of the folders added to the project, for the files of the Files pane. */
+	projectAddedFolders?(projectId: string): Promise<string[]>
+	/** The repositories among the project's own folder and the added ones; empty with none added. */
+	projectRepositories?(projectId: string): Promise<ProjectRepositoryView[]>
+	/** What another agent program's setup holds that can be taken over; one project's, or all of it. */
+	setupImport?(projectId?: string): Promise<SetupImportItem[]>
+	applySetupImport?(choices: SetupImportChoice[]): Promise<SetupImportOutcome>
 	/** The visible project's folders to watch in this window. An absent project clears the watch. */
 	watchProjectFiles?(projectId?: string, folders?: readonly string[]): Promise<void>
 	pasteTerminal?(): Promise<void>
@@ -2128,9 +2224,7 @@ export interface DesktopApi {
 	 * Every file path for quick open, and every folder; `truncated` when a cap was hit. `root` is
 	 * the folder that was read, which the paths are relative to.
 	 */
-	projectFileIndex?(
-		projectId: string,
-	): Promise<{ root?: string; paths: string[]; folders?: string[]; truncated: boolean }>
+	projectFileIndex?(projectId: string): Promise<ProjectFileList>
 	/**
 	 * Lines of the project's files that hold `query`, ignored files left out. A newer call ends the
 	 * one before it, which answers with nothing; an empty `query` only ends it.
@@ -2167,6 +2261,19 @@ export interface DesktopApi {
 	autoVerify?(sessionId: string): Promise<AutoVerifyView | undefined>
 	/** Writes the choice into the project's server file; `reason` says why it was not. */
 	setAutoVerify?(sessionId: string, on: boolean): Promise<AutoVerifyView | undefined>
+	/** A conversation's development servers; undefined where it has none to show. */
+	devServers?(sessionId: string): Promise<DevServersView | undefined>
+	/** The servers the project's files tell of; undefined where none can be looked for. */
+	devServerDetect?(sessionId: string): Promise<DevServerCandidateView[] | undefined>
+	/** Writes one of those into the project's server file. It starts nothing. */
+	devServerAdd?(sessionId: string, name: string): Promise<DevServerAddView>
+	/** Starts again what was stopped unwatched, for the person back at a server's page. */
+	devServerWake?(sessionId: string): Promise<void>
+	/** Starts a server of the project's file. Resolves once its start is under way. */
+	devServerRun?(sessionId: string, name: string): Promise<void>
+	devServerStop?(sessionId: string, name: string): Promise<void>
+	/** The end of a server's output; undefined where there is none to show. */
+	devServerLog?(sessionId: string, name: string): Promise<DevServerOutputView | undefined>
 	onBrowserEvent?(listener: (state: BrowserPaneState) => void): () => void
 	/** The pages visited in the built-in browser: what matches, and removing them. */
 	browserHistory?(request: BrowserHistoryRequest): Promise<BrowserHistoryAnswer>
@@ -2201,19 +2308,33 @@ export interface DesktopApi {
 	 */
 	saveImageCopy?(name: string, dataUrl: string): Promise<{ saved: boolean }>
 	/** Working-tree changes; null when not a git repository, untrusted or unavailable. */
-	projectChanges?(projectId: string): Promise<ProjectChangesView | null>
+	projectChanges?(projectId: string, folder?: string): Promise<ProjectChangesView | null>
 	/** Before and after text of one changed file. */
-	projectDiff?(projectId: string, path: string): Promise<ProjectDiffView>
+	projectDiff?(projectId: string, path: string, folder?: string): Promise<ProjectDiffView>
 	/** Branches, commits and changes against a branch's fork point or a commit; null without a repository. */
 	projectCompare?(
 		projectId: string,
 		request: ProjectCompareRequest,
+		folder?: string,
 	): Promise<ProjectCompareReply | null>
 	/** The staged or unstaged changes apart; null when the folder or engine cannot tell them apart. */
-	projectIndexChanges?(projectId: string, scope: ChangeScope): Promise<IndexChangesView | null>
-	projectIndexDiff?(projectId: string, scope: ChangeScope, path: string): Promise<IndexDiffView>
+	projectIndexChanges?(
+		projectId: string,
+		scope: ChangeScope,
+		folder?: string,
+	): Promise<IndexChangesView | null>
+	projectIndexDiff?(
+		projectId: string,
+		scope: ChangeScope,
+		path: string,
+		folder?: string,
+	): Promise<IndexDiffView>
 	/** Stage, unstage, revert or take a revert back; a refusal is an answer with its reason. */
-	projectChange?(projectId: string, request: ChangeRequestView): Promise<ChangeOutcomeView>
+	projectChange?(
+		projectId: string,
+		request: ChangeRequestView,
+		folder?: string,
+	): Promise<ChangeOutcomeView>
 	/** Runs `git init` in a project folder that has no repository. */
 	projectInitRepository?(projectId: string): Promise<RepositoryInitOutcome>
 	/** Which reply references name real project files, and at which line. */
@@ -2305,10 +2426,21 @@ export interface DesktopApi {
 	onLocalListeningEvent?(
 		listener: (event: import('./local-listening-protocol.js').LocalListeningEvent) => void,
 	): () => void
-	/** Start listening for this window's conversation. Rejects with a plain sentence. */
-	voiceInputStart?(sessionId: string): Promise<void>
+	/**
+	 * Start listening for this window's conversation, or for a dictation its message box. Rejects
+	 * with a plain sentence.
+	 */
+	voiceInputStart?(
+		sessionId: string,
+		way?: import('./voice-input-protocol.js').VoiceInputWay,
+		/** Named back in the events of this opening, so that a late one of an earlier is told apart. */
+		take?: number,
+	): Promise<void>
 	/** About 100 ms of 16 kHz mono audio. Rejects once main has stopped listening. */
 	voiceInputAudio?(sessionId: string, samples: Float32Array): Promise<void>
+	/** Ends a dictation: the last words still arrive, then the `ended` event. */
+	voiceInputFinish?(): Promise<void>
+	/** Closes the microphone at once; nothing more arrives. */
 	voiceInputStop?(): Promise<void>
 	onVoiceInputEvent?(
 		listener: (event: import('./voice-input-protocol.js').VoiceInputEvent) => void,
@@ -2899,14 +3031,22 @@ export interface DesktopApi {
 	 * The folder's changed files, the conversation's own told apart; null when this engine or folder
 	 * cannot commit.
 	 */
-	commitPreview?(sessionId: string, paths: string[]): Promise<CommitPreviewView | null>
+	commitPreview?(
+		sessionId: string,
+		paths: string[],
+		folder?: string,
+	): Promise<CommitPreviewView | null>
 	/** Commits the confirmed files of one conversation. Never pushes; a refusal carries git's own words. */
-	commit?(sessionId: string, request: CommitRequestView): Promise<CommitOutcomeView>
+	commit?(
+		sessionId: string,
+		request: CommitRequestView,
+		folder?: string,
+	): Promise<CommitOutcomeView>
 	/**
 	 * Pushes the conversation's branch to where the window showed it goes; never forced, hooks never
 	 * skipped. A refusal carries git's own words.
 	 */
-	pushBranch?(sessionId: string, target: PushTargetView): Promise<PushOutcomeView>
+	pushBranch?(sessionId: string, target: PushTargetView, folder?: string): Promise<PushOutcomeView>
 	/** Where a pull request of the conversation's branch would go; null when this engine cannot say. */
 	pullRequestPreview?(sessionId: string): Promise<PrPreviewView | null>
 	/** Pushes what is left and opens the pull request; a refusal carries git's or gh's own words. */
@@ -3122,8 +3262,22 @@ export interface DesktopApi {
 	 */
 	continueWithoutReply?(sessionId: string): Promise<{ text: string; attachments: AttachmentView[] }>
 	/** Put the last message back in this conversation's composer without closing anything. */
-	/** Puts the last message and its files back in the message box, to change and send again. */
-	reopenLastMessage?(sessionId: string, messageId: string): Promise<ReopenedMessage>
+	/**
+	 * Reads the last message back to change it and send it again. Its words and files go into the
+	 * message box, or stay out of it when it is edited `inPlace`.
+	 */
+	reopenLastMessage?(
+		sessionId: string,
+		messageId: string,
+		options?: { inPlace?: boolean },
+	): Promise<ReopenedMessage>
+	/** Sends new words in place of the last message, with its files; the message box is not read. */
+	editLastMessage?(
+		sessionId: string,
+		messageId: string,
+		prompt: string,
+		options?: DesktopSendOptions,
+	): Promise<void>
 	/** Stops a reply; one that has shown nothing gives its message back to the box. */
 	takeBackMessage?(sessionId: string): Promise<TakeBackResult>
 	/** Per-reply file undo; absent when the CLI keeps no file history. State arrives as `undo-status` events. */
@@ -3148,7 +3302,11 @@ export interface DesktopApi {
 	): Promise<SavedToolOutput>
 	turnRestoreSupport?(
 		sessionId: string,
-	): Promise<{ redo: boolean; rewind: boolean; replace?: boolean }>
+	): Promise<{ redo: boolean; rewind: boolean; replace?: boolean; inPlace?: boolean }>
+	/** Puts a message's words and files in the box, to be rewound to when it is sent. */
+	prepareRewind?(sessionId: string, before: ForkPrompt): Promise<PreparedRewind>
+	/** Undoes or redoes a rewind; the conversation arrives read again as a `history-replaced`. */
+	switchRewind?(sessionId: string, rewind: { rewindId: string; restoresSeq: number }): Promise<void>
 	/**
 	 * Which of these dropped files the draft's conversation can already reach, in their order.
 	 * A file another app handed over without a path answers `other`.

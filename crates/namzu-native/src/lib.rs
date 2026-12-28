@@ -71,6 +71,15 @@ pub fn native_backend() -> Arc<dyn Backend> {
     }
 }
 
+/// The argument that runs this program as the guard of a quieted sound instead of the helper.
+pub const SOUND_GUARD_ARGUMENT: &str = "--sound-guard";
+
+/// The guard's run: the sound stays quiet until stdin ends. Nothing on other systems.
+pub fn sound_guard() {
+    #[cfg(windows)]
+    platform::win32::sound::run_guard();
+}
+
 pub struct Session {
     info: BuildInfo,
     backend: Arc<dyn Backend>,

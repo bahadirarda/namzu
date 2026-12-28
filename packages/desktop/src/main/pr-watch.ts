@@ -51,8 +51,8 @@ export interface PrWatchHost {
 		pasted: { start: number; end: number }[],
 	) => Promise<unknown>
 	/**
-	 * Ends the development servers the conversation started, which would refuse the archive, and
-	 * archives it. Nothing is archived once `stillWanted` answers no.
+	 * Archives the conversation; the engine ends its development servers with that. Nothing is
+	 * archived once `stillWanted` answers no.
 	 */
 	archive: (sessionId: string, stillWanted: () => boolean) => Promise<unknown>
 	now?: () => number

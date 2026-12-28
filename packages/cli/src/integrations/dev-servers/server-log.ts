@@ -82,13 +82,34 @@ export function viewLog(text: string, query: LogQuery): LogView {
 	}
 }
 
+/** The words a line that says why a program ended is likely to hold. */
+const TELLING =
+	/error|exception|fatal|panic|traceback|ERR!|EADDRINUSE|already in use|not found|not recognized|missing script|permission denied/iu
+const MAX_TELLING_CHARS = 300
+
+/**
+ * The line of a server's output that most likely says why it ended: the last one holding one of
+ * the words above, else the last one with anything on it. A guess, which is why the whole output
+ * stays one press away.
+ */
+export function tellingLine(text: string): string | undefined {
+	const lines = viewLog(text, { lines: MAX_LOG_LINES })
+		.lines.map((line) => line.trim())
+		.filter(Boolean)
+	const line = lines.filter((each) => TELLING.test(each)).at(-1) ?? lines.at(-1)
+	return line?.slice(0, MAX_TELLING_CHARS)
+}
+
 /** The end of the file a job's output is written to; undefined when it cannot be read. */
-export async function readLogFile(path: string): Promise<string | undefined> {
+export async function readLogFile(
+	path: string,
+	bytes: number = MAX_READ_BYTES,
+): Promise<string | undefined> {
 	try {
 		const file = await open(path, 'r')
 		try {
 			const { size } = await file.stat()
-			const length = Math.min(size, MAX_READ_BYTES)
+			const length = Math.min(size, bytes)
 			const buffer = Buffer.alloc(length)
 			const { bytesRead } = await file.read(buffer, 0, length, size - length)
 			return buffer.subarray(0, bytesRead).toString('utf8')

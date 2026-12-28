@@ -11,7 +11,9 @@
 //! tells about a person's input and the window in front ([`monitor`]) and the
 //! presence overlay's motion and drawing ([`presence`]) and the controls a person
 //! uses, watched without an input hook ([`watch`]) and the Windows data protection a
-//! stored secret goes through ([`dpapi`]).
+//! stored secret goes through ([`dpapi`]), and words a person spoke typed where
+//! their caret is, with the key they hold to speak ([`dictation`]) and the computer's sound quieted while
+//! they do ([`sound`]).
 //! The Windows calls themselves live in the `namzu-native` crate and use these.
 //!
 //! The TypeScript side implements the same codec; `conformance/namzu-native/`
@@ -20,6 +22,7 @@
 pub mod act;
 pub mod bytes;
 pub mod capture;
+pub mod dictation;
 pub mod dpapi;
 pub mod dpi;
 pub mod events;
@@ -32,6 +35,7 @@ pub mod ocr;
 pub mod presence;
 pub mod protocol;
 pub mod refs;
+pub mod sound;
 pub mod tree;
 pub mod watch;
 pub mod window_id;

@@ -114,6 +114,12 @@ async function withPage(page, run, name = "report.html") {
 	const reached = { requests: [], connections: 0, udp: 0, turn: 0 };
 	const server = createServer((request, response) => {
 		reached.requests.push(request.url);
+		// Asked for only once the page is allowed the web, and then answered as what it asked for.
+		if (request.url === "/events") {
+			response.setHeader("Content-Type", "text/event-stream");
+			response.end(": nothing to tell\n\n");
+			return;
+		}
 		response.setHeader("Content-Type", "text/html");
 		// A page of the web says when it has stood a while, after whatever was sent on the way to it.
 		response.end(

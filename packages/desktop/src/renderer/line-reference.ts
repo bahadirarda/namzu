@@ -89,6 +89,9 @@ export function liveReference(path: string, live: LiveKind): LineReference {
 /** The full path of a folder named from the project's root, in the separators the root is written in. */
 export function inProjectPath(project: string, relative: string): string {
 	const separator = project.includes('\\') ? '\\' : '/'
+	// A file of an added folder is named the whole way and stands nowhere in the project's.
+	if (/^(?:\/|[A-Za-z]:\/)/.test(relative))
+		return relative.replace(/\/+$/, '').split('/').join(separator)
 	return [project.replace(/[\\/]+$/, ''), ...relative.split('/').filter(Boolean)].join(separator)
 }
 

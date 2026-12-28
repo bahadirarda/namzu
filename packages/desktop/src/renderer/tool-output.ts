@@ -89,6 +89,20 @@ export function outputSpans(text: string): OutputSpan[] {
 	})
 }
 
+/** Terminal text line by line, a colour carried over a line's end as the terminal would carry it. */
+export function outputLines(text: string): OutputSpan[][] {
+	const lines: OutputSpan[][] = [[]]
+	for (const span of outputSpans(text)) {
+		for (const [index, part] of span.text.split('\n').entries()) {
+			if (index > 0) lines.push([])
+			if (part) lines.at(-1)?.push({ ...span, text: part })
+		}
+	}
+	// Text that ends its last line has no line after it.
+	if (lines.length > 1 && lines.at(-1)?.length === 0) lines.pop()
+	return lines
+}
+
 /** A NUL, or a noticeable share of characters no terminal prints, means these are bytes and not text. */
 export function looksBinaryText(text: string): boolean {
 	const sample = text.length > 8000 ? text.slice(0, 8000) : text

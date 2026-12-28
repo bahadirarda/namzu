@@ -145,6 +145,20 @@ describe('the system’s word on the microphone', () => {
 		return answer
 	}
 
+	it('tells that the microphone is being given, and of nothing else', async () => {
+		const granted = vi.fn()
+		const answer = vi.fn()
+		answerMediaRequest(policy({ granted }), own, 'media', audio, answer)
+		expect(granted).toHaveBeenCalledOnce()
+		answerMediaRequest(policy({ granted }), other, 'media', audio, answer)
+		answerMediaRequest(policy({ granted }), own, 'geolocation', frame, answer)
+		answerMediaRequest(policy({ granted, system: async () => false }), own, 'media', audio, answer)
+		await Promise.resolve()
+		await Promise.resolve()
+		expect(granted).toHaveBeenCalledOnce()
+		expect(answer.mock.calls).toEqual([[true], [false], [true], [false]])
+	})
+
 	it('grants at once where the system already said yes', () => {
 		const answer = vi.fn()
 		answerMediaRequest(policy({ system: () => true }), own, 'media', audio, answer)

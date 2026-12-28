@@ -85,7 +85,10 @@ export function ComposerEffortPanel({
 	onUnavailable,
 	engine,
 	hypermode,
+	takeFocus = false,
 }: {
+	/** The person asked for effort by name: the slider takes the keyboard even under the model list. */
+	takeFocus?: boolean
 	/**
 	 * `inline` is the control under the model list: a name, the level in force and the slider, with
 	 * no way into the model list or the engine of its own, and it never takes the keyboard.
@@ -130,14 +133,14 @@ export function ComposerEffortPanel({
 	// while the levels are still being read. The popup reclaims focus when the control that was
 	// clicked to get here unmounts, so focus is placed again once that has settled.
 	useEffect(() => {
-		if (loading || inline) return
+		if (loading || (inline && !takeFocus)) return
 		const input = slider.current?.querySelector<HTMLElement>('input[type="range"]')
 		input?.focus({ preventScroll: true })
 		const frame = requestAnimationFrame(() => {
 			if (document.activeElement !== input) input?.focus({ preventScroll: true })
 		})
 		return () => cancelAnimationFrame(frame)
-	}, [loading, inline])
+	}, [loading, inline, takeFocus])
 	const index = value ? Math.max(0, levels.indexOf(value)) : 0
 	const label = value ? effortLabel(value) : 'Model default'
 	const defaultIndex = defaultStop(levels, defaultValue)

@@ -3,9 +3,10 @@ import type { WindowAppearance } from '../shared/protocol.js'
 import { brandName } from './brand.js'
 import { QUICK_ENTRY_MAX_LENGTH } from './pending-entries.js'
 
-/** Where the Quick Entry box's script talks to main: the preload exposes these two calls. */
+/** Where the Quick Entry box's script talks to main: the preload exposes these calls. */
 export const QUICK_ENTRY_SUBMIT = 'namzu:quick-entry-submit'
 export const QUICK_ENTRY_CANCEL = 'namzu:quick-entry-cancel'
+export const QUICK_ENTRY_CAPTURE = 'namzu:quick-entry-capture'
 
 /** The size of the box as it opens, and how tall its words and files may make it. */
 export const QUICK_ENTRY_SIZE = { width: 560, height: 84 } as const
@@ -42,6 +43,9 @@ const LIMIT=${QUICK_ENTRY_MAX_LENGTH},FILE_LIMIT=${MAX_FILE_BYTES}
 const line=document.getElementById('line'),list=document.getElementById('files')
 const problem=document.getElementById('problem'),where=document.getElementById('where')
 let files=[],destination,current,sending=false,generation=0
+const offers=document.getElementById('offers'),front=document.getElementById('front'),shot=document.getElementById('shot')
+const permission=document.getElementById('permission')
+let taking=false
 // Whether the "/name" the words start with was typed here, which is what lets it run as a command
 // (the message box's rule), and which stretches were pasted or dropped instead of typed.
 let own=false,before='',from=0,pasted=[]
@@ -58,6 +62,7 @@ const say=(text)=>{problem.textContent=text||'';problem.hidden=!text}
 const grow=()=>{line.style.height='auto';line.style.height=Math.min(line.scrollHeight,176)+'px'}
 const empty=()=>!line.value.trim()&&!files.length
 window.holdsNothing=empty
+window.destinationId=()=>destination&&destination.id
 const showWhere=()=>{where.textContent=destination?destination.label:''}
 window.showDestination=(next)=>{
  current=next
@@ -104,9 +109,34 @@ const takeText=(event,text)=>{
  event.preventDefault()
  add([new File([text],'pasted-text.txt',{type:'text/plain'})])
 }
-const reset=()=>{generation++;files=[];line.value='';own=false;before='';pasted=[];sending=false;say('');draw();grow();destination=current;showWhere()}
+const reset=()=>{generation++;files=[];line.value='';own=false;before='';pasted=[];sending=false;permission.hidden=true;say('');draw();grow();destination=current;showWhere()}
+// What can be pictured: an area or a screen, and the window in front where it has a name.
+let offered
+window.showCapture=(what)=>{
+ offered=what&&what.window
+ offers.hidden=!what
+ front.hidden=!(what&&what.window)
+ if(what&&what.window){front.textContent='Screenshot of '+what.window;front.title=front.textContent}
+}
+const take=async(kind,app)=>{
+ if(taking||sending)return
+ taking=true;permission.hidden=true;say('')
+ const at=generation
+ try{
+  const answer=await window.quickEntry.capture(kind,app)
+  if(at!==generation)return
+  if(answer.permission){permission.hidden=false;return}
+  if(answer.problem){say(answer.problem);return}
+  if(answer.bytes){files.push({name:answer.name,bytes:answer.bytes});draw()}
+ }catch{say('The screenshot couldn\u2019t be taken.')}
+ finally{taking=false;line.focus()}
+}
+front.onclick=()=>take('window',offered)
+shot.onclick=()=>take('area')
+document.getElementById('allow').onclick=()=>{permission.hidden=true;window.quickEntry.capture('settings');line.focus()}
+document.getElementById('later').onclick=()=>{permission.hidden=true;line.focus()}
 const submit=async()=>{
- if(sending||empty())return
+ if(sending||taking||empty())return
  sending=true
  const at=generation
  try{
@@ -186,6 +216,10 @@ li span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:220p
 button{border:0;background:transparent;color:inherit;font:inherit;cursor:pointer;border-radius:6px;padding:0 6px}
 button:focus-visible{outline:2px solid var(--hint)}
 p{margin:0;font-size:13px;line-height:18px;color:var(--problem)}
+#offers,#permission{display:flex;flex-wrap:wrap;align-items:center;gap:6px;flex:none;font-size:13px}
+#offers[hidden],#permission[hidden],#front[hidden]{display:none}
+#offers button,#permission button{border:1px solid var(--line);border-radius:8px;padding:2px 10px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#permission span{flex:1 1 220px}
 footer{display:flex;justify-content:space-between;gap:12px;font-size:12px;line-height:16px;color:var(--hint);margin-top:auto;flex:none}
 #where{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 footer>span:last-child{flex:none}
@@ -194,6 +228,8 @@ footer>span:last-child{flex:none}
  aria-label="Start a conversation" aria-describedby="where" placeholder="Ask ${htmlText(brandName())} something, then press Enter"></textarea>
 <ul id="files" aria-label="Files to send" hidden></ul>
 <p id="problem" role="alert" hidden></p>
+<div id="offers" role="group" aria-label="Screenshot" hidden><button type="button" id="front" hidden></button><button type="button" id="shot">Screenshot…</button></div>
+<div id="permission" role="group" aria-label="Screen Recording" hidden><span>To take a screenshot, ${htmlText(brandName())} needs Screen Recording access.</span><button type="button" id="allow">Continue</button><button type="button" id="later">Cancel</button></div>
 <footer><span id="where" aria-live="polite"></span><span>Shift+Enter for a new line · Esc discards</span></footer>
 <script>${SCRIPT}</script></body></html>`
 }

@@ -37,7 +37,7 @@ it('marks the bubble unsent without disturbing its place', () => {
 	expect(thread.timeline.filter((entry) => entry.kind === 'message')).toHaveLength(1)
 })
 
-it('draws an unsent message muted with a Not sent mark, Send again, and no Try again', () => {
+it('says inside the bubble that it was not sent, with Send again, and no Try again', () => {
 	const thread = unsentThread()
 	const html = renderToStaticMarkup(
 		createElement(Transcript, {
@@ -48,6 +48,9 @@ it('draws an unsent message muted with a Not sent mark, Send again, and no Try a
 	expect(html).toContain('message user unsent')
 	expect(html).toContain('Not sent')
 	expect(html).toContain('aria-label="Send again"')
+	// The row is the bubble's last child: its own closing, then the bubble's.
+	expect(html.indexOf('unsent-row')).toBeGreaterThan(html.indexOf('message-bubble'))
+	expect(html).toContain('Not sent</span><span aria-label="Send again"></span></div></div>')
 	expect(html).toContain(NOT_SENT)
 	expect(html).not.toMatch(/Try again|Your message is saved|aria-label="Retry"/)
 })

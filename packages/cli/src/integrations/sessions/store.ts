@@ -55,12 +55,17 @@ import {
 	blockerOfReplacement,
 	ensureProject,
 	foldSessionMessages,
+	followCopiedHistory,
+	followRewinds,
 	generateSessionId,
 	hashedSlugForCwd,
 	indexOfReplacedMessage,
 	isEntityId,
 	openSessionIndex,
+	readRewindMarks,
 	readSessionLog,
+	recordsLeftByRewinds,
+	rewindSwitchDrafts,
 	selectAssistantText,
 	slugForCwd,
 	streamSessionLog,
@@ -497,6 +502,63 @@ export async function takeBackLastMessage(
 	}
 	// The index is rebuilt from the log, so failing to update it does not undo what was done.
 	await refreshIndex(s, sessionId).catch(() => {})
+}
+
+/**
+ * Undo or redo a rewind: the conversation returns to what it held just before
+ * the rewind, undo or redo that `restoresSeq` names. Nothing is removed from the
+ * log, so the next switch can return again.
+ */
+export async function switchRewind(
+	s: ConversationReadContext & Pick<CliSessions, 'paths' | 'slug' | 'index'>,
+	sessionId: SessionId,
+	wanted: { readonly rewindId: string; readonly restoresSeq: number },
+): Promise<void> {
+	const log = openConversationLog(s, sessionId)
+	const lease = await claimLease(log, 'undo or redo a rewind')
+	try {
+		const saved = await loadConversationSnapshot(s, sessionId)
+		if (saved.facts.activeTurn) throw new Error('The reply has not ended yet.')
+		const mark = readRewindMarks(saved.records).find(
+			(item) => item.rewindId === wanted.rewindId && item.restoresSeq === wanted.restoresSeq,
+		)
+		// Already switched, or gone back past since the button was drawn.
+		if (!mark) throw new Error('The conversation has changed. Open it again.')
+		const drafts = await rewindSwitchDrafts(saved.records, mark, {
+			readSpill: (ref) => log.readSpill(ref),
+		})
+		for (const draft of drafts) await log.append(lease, draft)
+	} finally {
+		// A lease that cannot be released runs out by itself; what was written stays written.
+		await log.release(lease).catch(() => {})
+	}
+	// The index is rebuilt from the log, so failing to update it does not undo what was done.
+	await refreshIndex(s, sessionId).catch(() => {})
+}
+
+/**
+ * The records a reader of records shows: without what an undo or redo of a
+ * rewind left behind. A log with no rewind is returned as it is.
+ */
+export function standingRecords(records: readonly SessionRecord[]): readonly SessionRecord[] {
+	if (!records.some((record) => record.type === 'conversation_rewind')) return records
+	const left = recordsLeftByRewinds(records)
+	const replaced = turnsReplacedByEdits(records)
+	const copy = records.map(followCopiedHistory()).at(-1)
+	return records
+		.filter((record) => !left.has(record.seq) && !(record.turnId && replaced.has(record.turnId)))
+		.map((record) => copyStanding(record, copy))
+}
+
+/** A fork's opening record, without the copied messages a rewind took out. */
+export function copyStanding(record: SessionRecord, standing: number | undefined): SessionRecord {
+	return record.type === 'compaction' &&
+		record.strategy === 'fork' &&
+		Array.isArray(record.summary) &&
+		standing !== undefined &&
+		standing < record.summary.length
+		? { ...record, summary: record.summary.slice(0, standing) }
+		: record
 }
 
 /** Bring the index's row for one conversation up to date with its log. */
@@ -1233,7 +1295,14 @@ async function listConversations(
 		// A `!` command run before anything was sent: its output waits for the first message.
 		if (messages.length === 0)
 			unsent = sortShellRecords(conversationDir(s, row.id), messages, { move: false }).waiting
-		if (!includeEmpty && messages.length === 0 && unsent.length === 0) continue
+		// A rewind that left nothing behind is still a conversation: its undo brings it all back.
+		if (
+			!includeEmpty &&
+			messages.length === 0 &&
+			unsent.length === 0 &&
+			readRewindMarks(facts.records).length === 0
+		)
+			continue
 		if (skipped < boundedOffset) {
 			skipped++
 			continue
@@ -1321,8 +1390,11 @@ export async function readSaidInConversation(
 	const facts = new ConversationFactsFold()
 	// What names the conversation and tells which turns were taken back.
 	const kept: SessionRecord[] = []
-	const spoken: (SaidLine & { turnId?: TurnId; messageId?: string })[] = []
+	const spoken: (SaidLine & { turnId?: TurnId; messageId?: string; copied?: number })[] = []
 	const replaced = new Map<string, Message['content']>()
+	// What a shortening cut, which an undo or redo of a rewind takes back with its branch.
+	let edited = new Map<string, Message['content']>()
+	const rewoundEdits = followRewinds<ReadonlyMap<string, Message['content']>>()
 	let left = SAID_MAX_CHARS
 	let partial = false
 
@@ -1341,7 +1413,8 @@ export async function readSaidInConversation(
 			return preview
 		}
 	}
-	const say = (message: Message, turnId?: TurnId, messageId?: string): Message => {
+	/** `copied` is a message's place in the copy a fork opened with. */
+	const say = (message: Message, turnId?: TurnId, messageId?: string, copied?: number): Message => {
 		const { content } = message
 		if (message.role === 'tool' || typeof content !== 'string')
 			return { ...message, content: '' } as Message
@@ -1357,17 +1430,23 @@ export async function readSaidInConversation(
 			if (text.length < words.length) partial = true
 			left -= text.length
 			const from = message.role === 'assistant' ? 'assistant' : 'person'
-			if (text) spoken.push({ turnId, messageId, from, text })
+			if (text) spoken.push({ turnId, messageId, copied, from, text })
 		}
 		return past ? ({ ...message, content: content.slice(0, NAMING_CHARS) } as Message) : message
 	}
 
 	let read = 0
+	const copiedHistory = followCopiedHistory()
+	let copy: number | undefined
 	for await (const { record } of streamSessionLog(conversationLogPath(s, id), {
 		mode: 'tolerant',
 		sessionId: id,
 	})) {
 		facts.apply(record)
+		if (record.type === 'conversation_rewind') {
+			copiedHistory(record)
+			rewoundEdits(record, () => edited)
+		}
 		if (record.type === 'message') {
 			const message =
 				record.spill && record.content.role !== 'tool'
@@ -1375,17 +1454,30 @@ export async function readSaidInConversation(
 					: record.content
 			kept.push({ ...record, content: say(message, record.turnId, record.messageId) })
 		} else if (record.type === 'compaction') {
-			// A fork's history is in no message record of its own.
-			const summary =
-				record.strategy !== 'fork'
-					? []
+			// A fork's history is in no message record of its own, and an edit says how much of it stays.
+			const read =
+				record.strategy !== 'fork' && record.strategy !== EDIT_COMPACTION_STRATEGY
+					? undefined
 					: Array.isArray(record.summary)
 						? record.summary
-						: await saved<Message[]>(record.summary, [])
-			kept.push({ ...record, summary: summary.map((message) => say(message)) })
-		} else if (record.type === 'message_replaced' || record.type === 'message_edited') {
+						: await saved<Message[] | undefined>(record.summary, undefined)
+			copy = copiedHistory(read ? { ...record, summary: read } : record)
+			const returned = rewoundEdits(record, () => new Map(edited))
+			if (returned) edited = new Map(returned.restores)
+			const summary = record.strategy === 'fork' ? (read ?? []) : []
+			kept.push({
+				...record,
+				summary: summary.map((message, at) => say(message, undefined, undefined, at)),
+			})
+		} else if (record.type === 'message_replaced') {
 			replaced.set(record.targetMessageId, record.content.content)
-		} else if (record.type === 'turn_started' || record.type === 'turn_failed') {
+		} else if (record.type === 'message_edited') {
+			edited.set(record.targetMessageId, record.content.content)
+		} else if (
+			record.type === 'turn_started' ||
+			record.type === 'turn_failed' ||
+			record.type === 'conversation_rewind'
+		) {
 			kept.push(record)
 		}
 		read += 1
@@ -1406,15 +1498,18 @@ export async function readSaidInConversation(
 	)
 		return null
 	const gone = withdrawnTurns(kept)
-	const lines = spoken.flatMap(({ turnId, messageId, from, text }): SaidLine[] => {
+	const lines = spoken.flatMap(({ turnId, messageId, copied, from, text }): SaidLine[] => {
 		if (turnId && gone.has(turnId)) return []
-		const now = messageId ? replaced.get(messageId) : undefined
+		// A rewind to a copied message took the rest of the copy out.
+		if (copied !== undefined && copy !== undefined && copied >= copy) return []
+		const now = messageId ? (replaced.get(messageId) ?? edited.get(messageId)) : undefined
 		return [{ from, text: typeof now === 'string' ? now : text }]
 	})
 	const said = lines.map((line) => line.text).join('\n')
 	// Nothing to search is not the same as nothing read: the second is counted, and its title found.
 	if (!said && !partial) return null
-	const row = recentRow(id, { ...found, records: kept }, recordedMessages(kept))
+	const standing = kept.map((record) => copyStanding(record, copy))
+	const row = recentRow(id, { ...found, records: standing }, recordedMessages(standing))
 	return { row, said, lines, partial }
 }
 
@@ -2184,11 +2279,13 @@ function recordedMessages(records: readonly SessionRecord[]): Message[] {
 	const out: Message[] = []
 	// A message the person replaced or took back no longer names the conversation.
 	const gone = withdrawnTurns(records)
+	// Nor does a copied message a rewind took out.
+	const copy = records.map(followCopiedHistory()).at(-1)
 	for (const record of records) {
 		if (record.type === 'message') {
 			if (!record.turnId || !gone.has(record.turnId)) out.push(record.content)
 		} else if (record.type === 'compaction' && Array.isArray(record.summary)) {
-			if (record.strategy === 'fork') out.push(...record.summary)
+			if (record.strategy === 'fork') out.push(...record.summary.slice(0, copy))
 		}
 	}
 	return out

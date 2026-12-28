@@ -8,11 +8,14 @@ import {
 } from '@namzu/sdk'
 import { displayConversationTitle } from './display-title.js'
 import { searchHitExcerpt } from './search-excerpt.js'
+import { standingEvidence } from './standing-evidence.js'
 import {
 	type ConversationContext,
+	type ConversationRecords,
 	displayTitleOf,
 	readConversationRecords,
 	readSaidInConversation,
+	withdrawnTurns,
 } from './store.js'
 
 export const PAST_CONVERSATION_SEARCH_TOOL = 'search_past_conversations'
@@ -41,18 +44,9 @@ export interface PastConversationMatch {
  * The title the sidebar shows: a conversation nobody named has no stored title, so it is taken from
  * its first message, the same way the list does. Falls back to the indexed title, then a plain label.
  */
-async function titleOf(
-	sessions: ConversationContext,
-	row: { readonly id: SessionId; readonly title?: string },
-): Promise<string> {
-	try {
-		const records = await readConversationRecords(sessions, row.id, 'tolerant')
-		const derived = records ? displayTitleOf(records).trim() : ''
-		if (derived) return derived
-	} catch {
-		// A log that cannot be read leaves the indexed title.
-	}
-	return row.title?.trim() || 'Untitled conversation'
+function titleOf(found: ConversationRecords | null, row: { readonly title?: string }): string {
+	const derived = found ? displayTitleOf(found).trim() : ''
+	return derived || row.title?.trim() || 'Untitled conversation'
 }
 
 /**
@@ -285,7 +279,7 @@ export function buildPastConversationReadTool(
  * One excerpt per earlier conversation of this project that mentions `query`, newest first.
  *
  * Scope is {@link earlierRows}. What a tool returned is never quoted: only that the match was found
- * there.
+ * there. Nothing a rewind or an edit took out of a conversation is matched.
  */
 export async function searchPastConversations(
 	sessions: ConversationContext,
@@ -306,15 +300,19 @@ export async function searchPastConversations(
 	const candidates = allowed.slice(0, MAX_SCANNED)
 	for (const row of candidates) {
 		signal?.throwIfAborted()
-		const [hit] = await sessions.index.searchEvidence({
-			query,
-			caseSensitive: false,
-			sessionId: row.id,
-			limit: 1,
-		})
+		const sought = { query, caseSensitive: false, sessionId: row.id }
+		// The log is read only for a conversation the index matches.
+		if ((await sessions.index.searchEvidence({ ...sought, limit: 1 })).length === 0) continue
+		// A log that cannot be read leaves the matches as they are, and the indexed title.
+		const found = await readConversationRecords(sessions, row.id, 'tolerant').catch(() => null)
+		const [hit] = await standingEvidence(
+			sessions.index,
+			sought,
+			found ? withdrawnTurns(found.records) : undefined,
+		)
 		if (!hit) continue
 		out.push({
-			title: await titleOf(sessions, row),
+			title: titleOf(found, row),
 			updatedAt: row.updatedAt,
 			excerpt: searchHitExcerpt(hit, query),
 		})

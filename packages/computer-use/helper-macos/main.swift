@@ -7,6 +7,7 @@
 //
 //   permissions, windows, displays, presence, snapshot, seq, wait_change, identity, resolve, act,
 //   focus, capture_window, scroll, selfcheck, dock (a place in the Dock while this connection lasts),
+//   sound_quiet, sound_restore (the computer's sound, at the latest until this connection ends),
 //   quit (ends the connection), shutdown (ends the app)
 //
 // Every request is {"id": n, "cmd": "...", ...}; every reply is {"id": n, "ok": true, ...} or
@@ -27,6 +28,7 @@ import func Carbon.TISGetInputSourceProperty
 import var Carbon.kTISPropertyInputSourceType
 import var Carbon.kTISPropertyUnicodeKeyLayoutData
 import var Carbon.kTISTypeKeyboardLayout
+import CoreAudio
 import CoreGraphics
 import CryptoKit
 import Foundation
@@ -743,6 +745,93 @@ private let keyCount = KeyCount(
     total: { UInt64(CGEventSource.counterForEventType(.hidSystemState, eventType: $0)) },
     age: { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) })
 
+// BEGIN hold key rules
+/// A key that can be held to talk: its code and its bits among a modifier change's flags.
+struct HoldKey {
+    let name: String
+    let code: Int64
+    /// The modifier it is, of `holdModifiers`.
+    let generic: UInt64
+    /// The bit of this key of the two that are that modifier, and of its twin on the other side.
+    let own: UInt64
+    let twin: UInt64
+}
+
+let holdKeys = [
+    HoldKey(name: "right-command", code: 54, generic: 0x100000, own: 0x10, twin: 0x8),
+    HoldKey(name: "right-option", code: 61, generic: 0x80000, own: 0x40, twin: 0x20),
+    HoldKey(name: "right-control", code: 62, generic: 0x40000, own: 0x2000, twin: 0x1),
+    HoldKey(name: "right-shift", code: 60, generic: 0x20000, own: 0x4, twin: 0x2),
+    HoldKey(name: "fn", code: 63, generic: 0x800000, own: 0x800000, twin: 0),
+]
+
+/// Shift, Control, Option, Command and Fn. Caps Lock is a state the keyboard is in, not a key being held.
+let holdModifiers: UInt64 = 0x20000 | 0x40000 | 0x80000 | 0x100000 | 0x800000
+
+/// What the person's events say of the one watched key: "down", "up", "other" where another key came while it was
+/// held, or nil for nothing.
+struct HoldKeyState {
+    let key: HoldKey
+    private(set) var held = false
+    private var missed = 0
+
+    init(key: HoldKey) { self.key = key }
+
+    /// `code` and `flags` are read of a modifier change only; of a key-down no more than that it happened.
+    mutating func saw(keyDown: Bool, code: Int64, flags: UInt64, secure: Bool) -> String? {
+        if !keyDown, code == key.code {
+            guard flags & key.own != 0 else { return end("up") }
+            // Pressed beside another modifier, or its twin, it is part of something else.
+            guard !held, !secure, flags & holdModifiers == key.generic, flags & key.twin == 0 else { return nil }
+            held = true
+            missed = 0
+            return "down"
+        }
+        return end("other")
+    }
+
+    /// The key's state as the system reads it, for a release that no event told: two readings in a row. Where macOS
+    /// began to hide keys, as at a password field, what comes next cannot be seen, and the hold is off.
+    mutating func polled(pressed: Bool, secure: Bool) -> String? {
+        guard held else { return nil }
+        if secure { return end("other") }
+        missed = pressed ? 0 : missed + 1
+        return missed < 2 ? nil : end("up")
+    }
+
+    private mutating func end(_ said: String) -> String? {
+        guard held else { return nil }
+        held = false
+        return said
+    }
+}
+
+/// Who asked to watch a key, the newest last: that one is told, and once it has gone the one before it again.
+struct HoldClients {
+    private struct Entry {
+        weak var client: AnyObject?
+        let key: HoldKey
+    }
+    private var entries: [Entry] = []
+
+    mutating func join(_ client: AnyObject, _ key: HoldKey) {
+        leave(client)
+        entries.append(Entry(client: client, key: key))
+    }
+
+    mutating func leave(_ client: AnyObject) {
+        entries.removeAll { $0.client == nil || $0.client === client }
+    }
+
+    var newest: (client: AnyObject, key: HoldKey)? {
+        for entry in entries.reversed() {
+            if let client = entry.client { return (client, entry.key) }
+        }
+        return nil
+    }
+}
+// END hold key rules
+
 /// How long after the last live voice request the listener is taken away, for a client that never said the end.
 private let liveListenSeconds = 10.0
 private let liveVoiceCommands: Set<String> = [
@@ -750,11 +839,18 @@ private let liveVoiceCommands: Set<String> = [
     "live_move",
 ]
 
-/// Of one of the helper's own events its mark is read too; of any other only who posted it.
+/// Of one of the helper's own events its mark is read too; of any other only who posted it, and, while a key is
+/// watched, which modifier changed.
 private func keySeen(_ type: CGEventType, _ event: CGEvent) {
     let pid = event.getIntegerValueField(.eventSourceUnixProcessID)
     let mark = pid == Int64(getpid()) ? event.getIntegerValueField(.eventSourceUserData) : 0
     keyCount.saw(type, from: pid, mark: mark)
+    guard pid != Int64(getpid()), holdWatch.watching else { return }
+    // Of a key-down only that there was one: which key is never read.
+    let down = type == .keyDown
+    let code = down ? 0 : event.getIntegerValueField(.keyboardEventKeycode)
+    let flags = event.flags.rawValue
+    DispatchQueue.main.async { holdWatch.saw(keyDown: down, code: code, flags: flags) }
 }
 
 private func liveKeyTapped(_: CGEventTapProxy, type: CGEventType, event: CGEvent,
@@ -767,14 +863,17 @@ private func liveKeyTapped(_: CGEventTapProxy, type: CGEventType, event: CGEvent
     return Unmanaged.passUnretained(event)
 }
 
-/// Sees each key-down and modifier change while a live voice session runs, and reads of it only its kind and the
-/// process that posted it, and the mark of one the helper posted itself, never the key or a character. A listen-only event tap where macOS lets the helper have one
-/// without asking for anything, as it also sees the keys that macOS takes for itself; otherwise AppKit's global
-/// monitor. Never both, and neither delays, changes or swallows an event.
+/// Sees each key-down and modifier change while a live voice session runs or a client watches a key to hold, and
+/// reads of it only its kind and the process that posted it, and the mark of one the helper posted itself, never a
+/// character. While a key is watched it also reads which modifier changed, never which other key went down. A
+/// listen-only event tap where macOS lets the helper have one without asking for anything, as it also sees the keys
+/// that macOS takes for itself; otherwise AppKit's global monitor. Never both, and neither delays, changes or
+/// swallows an event.
 private final class KeyListener {
     private let lock = NSLock()
     private var kind = "none"
     private var lastLive = 0.0
+    private var watched = false
     // Set up and taken down on the main thread only.
     private var port: CFMachPort?
     private var loop: CFRunLoop?
@@ -794,6 +893,14 @@ private final class KeyListener {
         let listening = kind != "none"
         lock.unlock()
         if !listening { onMain { start() } }
+    }
+
+    /// A client watches a key to hold, or none does any more.
+    func watch(_ on: Bool) {
+        lock.lock()
+        watched = on
+        lock.unlock()
+        onMain { if on { start() } else { stopIfIdle() } }
     }
 
     /// The live voice session is over: nothing listens from now on, or from when what it holds has come up.
@@ -863,7 +970,7 @@ private final class KeyListener {
     private func stopIfIdle() {
         guard !inputOwner.holding, !inputOwner.buttonDown else { return }
         lock.lock()
-        let idle = ProcessInfo.processInfo.systemUptime - lastLive > liveListenSeconds
+        let idle = !watched && ProcessInfo.processInfo.systemUptime - lastLive > liveListenSeconds
         if idle { kind = "none" }
         lock.unlock()
         guard idle else { return }
@@ -880,6 +987,113 @@ private final class KeyListener {
 }
 
 private let keyListener = KeyListener()
+
+/// The one key a client asked to be told of, for as long as its connection is held. All of it on the main thread,
+/// but for `watching`.
+private final class HoldWatch {
+    private let lock = NSLock()
+    private var on = false
+    private var clients = HoldClients()
+    private weak var owner: Connection?
+    private var state: HoldKeyState?
+    private var poll: DispatchSourceTimer?
+    private var retry: DispatchSourceTimer?
+    /// A client that reads no more must not hold up the main thread.
+    private let queue = DispatchQueue(label: "namzu.holdkey")
+
+    var watching: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return on
+    }
+
+    private func set(_ value: Bool) {
+        lock.lock()
+        on = value
+        lock.unlock()
+        keyListener.watch(value)
+    }
+
+    /// The latest client to ask is the one told. False for a key that cannot be held; no key ends this client's watch.
+    func watch(_ connection: Connection, _ name: String?) -> Bool {
+        guard let name else {
+            ended(connection)
+            return true
+        }
+        guard let key = holdKeys.first(where: { $0.name == name }) else { return false }
+        clients.join(connection, key)
+        follow()
+        return true
+    }
+
+    func ended(_ connection: Connection) {
+        let told = owner === connection
+        clients.leave(connection)
+        if told { follow() }
+    }
+
+    /// The newest client still there is told of its key; with none left nothing is watched.
+    private func follow() {
+        stopPolling()
+        guard let next = clients.newest, let connection = next.client as? Connection else {
+            owner = nil
+            state = nil
+            retry?.cancel()
+            retry = nil
+            set(false)
+            return
+        }
+        owner = connection
+        state = HoldKeyState(key: next.key)
+        set(true)
+        // Without Accessibility nothing can listen yet: it is tried again, and nothing is asked of the person.
+        if retry == nil {
+            retry = every(2) { if keyListener.name == "none" { keyListener.watch(true) } }
+        }
+    }
+
+    func saw(keyDown: Bool, code: Int64, flags: UInt64) {
+        guard var current = state else { return }
+        let said = current.saw(keyDown: keyDown, code: code, flags: flags, secure: IsSecureEventInputEnabled())
+        state = current
+        tell(said)
+    }
+
+    /// A release can go unseen, as under another user's session: the key's own state is read while it is held.
+    private func read() {
+        guard var current = state, current.held else { return stopPolling() }
+        let key = current.key
+        let pressed = CGEventSource.keyState(.hidSystemState, key: CGKeyCode(key.code))
+            || CGEventSource.flagsState(.hidSystemState).rawValue & key.generic != 0
+        let said = current.polled(pressed: pressed, secure: IsSecureEventInputEnabled())
+        state = current
+        tell(said)
+    }
+
+    private func tell(_ said: String?) {
+        guard let said, let owner else { return }
+        if said == "down" {
+            poll = every(0.1) { [weak self] in self?.read() }
+        } else {
+            stopPolling()
+        }
+        queue.async { owner.send(["event": "hold_key", "state": said]) }
+    }
+
+    private func stopPolling() {
+        poll?.cancel()
+        poll = nil
+    }
+
+    private func every(_ seconds: Double, _ run: @escaping () -> Void) -> DispatchSourceTimer {
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + seconds, repeating: seconds)
+        timer.setEventHandler(handler: run)
+        timer.resume()
+        return timer
+    }
+}
+
+private let holdWatch = HoldWatch()
 
 /// The system's total of one kind of the person's input, and the seconds since the last. While a live voice session
 /// listens, the keys and modifiers this helper posted are in neither.
@@ -4355,11 +4569,19 @@ private func liveTextReply(_ req: Json) throws -> Json {
     if editor { readEditor(pid) }
     // The rest of a text is held to what its first part was held to.
     let continues = (req["continues"] as? NSNumber)?.boolValue == true
+    // Words that were spoken for a control start only while it still has the keyboard.
+    var spoken: TypingTarget?
+    if let raw = req["dictation"] {
+        guard let token = integer(raw), let kept = dictationPlaces.find(token), kept.target.pid == pid else {
+            throw visualFailure("visual_owner")
+        }
+        spoken = kept.target
+    }
     // Text that takes the place of a selection goes only where it was made.
-    let chosen = continues ? nil : liveSelection.target()
+    let chosen = continues || spoken != nil ? nil : liveSelection.target()
     if let chosen, chosen.pid != pid { throw visualFailure("visual_owner") }
-    replaces = chosen != nil
-    held = (continues ? liveTypingMemory.target(for: pid) : chosen) ?? TypingTarget(pid)
+    replaces = chosen != nil || (spoken != nil && !continues)
+    held = spoken ?? (continues ? liveTypingMemory.target(for: pid) : chosen) ?? TypingTarget(pid)
     let aim = try check()
     // A window's app never changes, so once before the first character is enough.
     if let app = app as? String {
@@ -4439,6 +4661,130 @@ private func liveTextReply(_ req: Json) throws -> Json {
     liveSelection.keep(nil)
     var reply: Json = ["done": sent == text.utf16.count, "typed": sent, "hwnd": id]
     if let stopped { reply["stopped"] = stopped }
+    return reply
+}
+
+// MARK: - Words spoken into another app
+
+/// What had the keyboard when a person began to speak: their words go back there and nowhere else.
+private struct DictationPlace {
+    let front: pid_t
+    let keyboard: pid_t
+    let target: TypingTarget
+    let field: AXUIElement?
+}
+
+/// The place of the latest dictation, under the number it was given. Requests run side by side.
+private final class DictationPlaces {
+    private let lock = NSLock()
+    private var number = 0
+    private var last: DictationPlace?
+
+    func keep(_ place: DictationPlace) -> Int {
+        lock.lock(); defer { lock.unlock() }
+        number += 1
+        last = place
+        return number
+    }
+
+    func find(_ token: Int) -> DictationPlace? {
+        lock.lock(); defer { lock.unlock() }
+        return token == number ? last : nil
+    }
+}
+
+private let dictationPlaces = DictationPlaces()
+
+/// Chromium and Electron name the field that has their keyboard only once they are asked to, which takes a moment.
+private func nameFocus(_ pid: pid_t) {
+    guard procInfo.isChromium(pid) else { return }
+    procInfo.activateChromium(pid, app: appElement(pid))
+    func named() -> Bool {
+        guard let focused = TypingTarget.focused(pid) else { return false }
+        return editableRoles.contains(cfString(attr(focused, "AXRole")) ?? "") || attr(focused, "AXDOMClassList") != nil
+    }
+    let until = ProcessInfo.processInfo.systemUptime + 0.4
+    while !named(), ProcessInfo.processInfo.systemUptime < until { usleep(10_000) }
+}
+
+/// The kind of a focused field. Secure input that keeps keys from this process stands for a password field.
+private func dictationKind(_ field: AXUIElement?, keyboard: pid_t) -> String {
+    var kind = "none"
+    if let field {
+        var ax = AXRead()
+        let v = ax.attributes(field, ["AXRole", "AXSubrole", "AXProtectedContent"], fallback: true)
+        kind = dictationField(role: cfString(v[0]), subrole: cfString(v[1]), protected: cfBool(v[2]))
+    }
+    if onMain({ IsSecureEventInputEnabled() }) {
+        let isApp = { (other: pid_t) in onMain { NSRunningApplication(processIdentifier: other) != nil } }
+        if secureInputBlocks(keyboard, enabled: true, holder: secureInputHolder, isApp: isApp) { kind = "password" }
+    }
+    return kind
+}
+
+/// Which app, window and field have the keyboard as a person begins to speak. Nothing is typed, pressed or read
+/// of what a field holds. Without Accessibility only the app and macOS's secure input are known.
+private func dictationTargetReply() -> Json {
+    let trusted = AXIsProcessTrusted()
+    var reply: Json = ["accessibility": trusted, "field": "none", "terminal": false, "token": 0]
+    guard let front = frontmostPid() else { return reply }
+    let keyboard = keyboardPid() ?? front
+    // The app whose rules count: the one in front where another process only runs a part of its window.
+    let pid = keyboard == front || runsPart(of: front, keyboard) ? front : keyboard
+    var field: AXUIElement?
+    if trusted {
+        nameFocus(keyboard)
+        field = TypingTarget.focused(keyboard)
+        reply["terminal"] = editorTerminalFocused(keyboard) == true
+        if let window = focusedWindowId(pid: pid) ?? (pid != front ? panelWindowIds(pid).first : nil) {
+            reply["hwnd"] = window
+        }
+    }
+    reply["field"] = dictationKind(field, keyboard: keyboard)
+    reply["pid"] = Int(pid)
+    let names = appNames(of: pid)
+    reply["app"] = names.shown
+    if let file = fileName(of: pid, besides: names.shown) { reply["file"] = file }
+    reply["token"] = dictationPlaces.keep(DictationPlace(front: front, keyboard: keyboard, target: TypingTarget(pid),
+                                                         field: field))
+    return reply
+}
+
+/// The two characters before the caret of a text field. Nil when the field does not say.
+private func charactersBeforeCaret(_ field: AXUIElement) -> String? {
+    guard let raw = attr(field, "AXSelectedTextRange"), CFGetTypeID(raw) == AXValueGetTypeID() else { return nil }
+    var selected = CFRange()
+    guard AXValueGetValue(raw as! AXValue, .cfRange, &selected), selected.location >= 0 else { return nil }
+    if selected.location == 0 { return "" }
+    var wanted = CFRange(location: max(0, selected.location - 2), length: min(2, selected.location))
+    if let asked = AXValueCreate(.cfRange, &wanted) {
+        var found: CFTypeRef?
+        if AXUIElementCopyParameterizedAttributeValue(field, "AXStringForRange" as CFString, asked, &found) == .success,
+           let text = found as? String { return text }
+    }
+    // A very long value is not copied out for two characters.
+    guard let count = attr(field, "AXNumberOfCharacters") as? NSNumber, count.intValue <= readBackLimit,
+          let value = cfString(attr(field, kAXValueAttribute as String)) else { return nil }
+    return textBeforeCaret(value, caret: selected.location)
+}
+
+/// Whether the place a dictation began in still has the keyboard, asked as the person has finished speaking, with
+/// what stands before the caret and the person's actions as of now.
+private func dictationPlaceReply(_ req: Json) -> Json {
+    let trusted = AXIsProcessTrusted()
+    var reply: Json = ["accessibility": trusted, "same": false, "field": "none",
+                       "actionRevision": personActionRevision()]
+    guard trusted, let token = (req["token"] as? NSNumber)?.intValue, let kept = dictationPlaces.find(token),
+          let front = frontmostPid(), front == kept.front, (keyboardPid() ?? front) == kept.keyboard,
+          kept.target.stands() else { return reply }
+    let field = TypingTarget.focused(kept.keyboard)
+    // The same control, where the app names one both times.
+    if let was = kept.field, let field, !CFEqual(was, field) { return reply }
+    let kind = dictationKind(field, keyboard: kept.keyboard)
+    reply["same"] = true
+    reply["field"] = kind
+    // Password fields are never read.
+    if kind == "text", let field, let before = charactersBeforeCaret(field) { reply["before"] = before }
     return reply
 }
 
@@ -5638,6 +5984,25 @@ func passwordControl(role: String?, subrole: String?, protected: Bool?) -> Bool 
     protected == true || [role, subrole].contains("AXSecureTextField")
 }
 
+/// The roles of a field that takes text. A field of any other kind, or of a kind its app does not say, is none:
+/// a letter there can be a shortcut.
+let editableRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox"]
+
+// BEGIN dictation rules
+/// What kind of field has the keyboard, for words a person spoke for it: `password`, `text` or `none`.
+func dictationField(role: String?, subrole: String?, protected: Bool?) -> String {
+    if passwordControl(role: role, subrole: subrole, protected: protected) { return "password" }
+    return editableRoles.contains(role ?? "") ? "text" : "none"
+}
+
+/// The two UTF-16 units before the caret, from what a field holds. Nil for a caret outside it.
+func textBeforeCaret(_ value: String, caret: Int) -> String? {
+    let units = Array(value.utf16)
+    guard caret >= 0, caret <= units.count else { return nil }
+    return String(decoding: units[max(0, caret - 2)..<caret], as: UTF16.self)
+}
+// END dictation rules
+
 /// What is said of a press that would go to a password field. Nothing was posted when it is.
 private let passwordPressRefusal = HelperError(code: "password_field", message:
     "Nothing was pressed: this is a password field, and only the person types there. Ask them to do this step.")
@@ -5817,7 +6182,7 @@ struct TypedRead {
         let v = ax.attributes(element, [
             kAXRoleAttribute, kAXSubroleAttribute, "AXProtectedContent", "AXNumberOfCharacters", kAXSizeAttribute,
         ], fallback: true)
-        guard ["AXTextField", "AXTextArea", "AXComboBox"].contains(cfString(v[0]) ?? ""),
+        guard editableRoles.contains(cfString(v[0]) ?? ""),
               cfString(v[1]) != "AXSecureTextField", cfBool(v[2]) != true,
               (v[3] as? NSNumber)?.intValue ?? 0 <= readBackLimit,
               let value = cfString(attr(element, kAXValueAttribute as String)), value.utf16.count <= readBackLimit
@@ -6512,6 +6877,181 @@ final class ReleaseGuard {
 }
 
 private let releaseGuard = ReleaseGuard()
+
+/// The computer's default output, as far as it can be quieted. Closures, so that its rules run without a
+/// sound device.
+struct SoundOutput {
+    /// Nil where it has no mute that can be set.
+    var muted: () -> Bool?
+    var mute: (Bool) -> Void
+    /// Nil where it has no volume that can be set.
+    var volume: () -> [Float32]?
+    var setVolume: ([Float32]) -> Void
+    /// Lets a moment pass: a device makes a change after the call that asks for it has returned.
+    var pause: () -> Void
+}
+
+/// Whether `arrived` comes to hold on `output` within a short while: 30 of its moments at most.
+private func arrives(_ output: SoundOutput, _ arrived: () -> Bool) -> Bool {
+    for _ in 0..<30 {
+        if arrived() { return true }
+        output.pause()
+    }
+    return arrived()
+}
+
+/// Quiets `output` and returns what puts it back, nil where nothing was changed. What the person changes
+/// meanwhile stays as they set it. Each change is waited for, so that what is read next, and what puts the
+/// sound back, finds it made.
+func quieted(_ output: SoundOutput) -> (() -> Void)? {
+    var lateMute: (() -> Void)?
+    if let muted = output.muted() {
+        if muted { return nil }
+        let unmute = {
+            guard output.muted() == true else { return }
+            output.mute(false)
+            _ = arrives(output) { output.muted() != true }
+        }
+        output.mute(true)
+        if arrives(output, { output.muted() == true }) { return unmute }
+        // It has not shown: it is taken back before the volume is turned down, and lifted again at the
+        // end where it arrives after all.
+        output.mute(false)
+        lateMute = unmute
+    }
+    guard let before = output.volume(), before.contains(where: { $0 > 0 }) else { return nil }
+    let silent = { output.volume()?.allSatisfy { $0 == 0 } == true }
+    output.setVolume(before.map { _ in 0 })
+    let shown = arrives(output, silent)
+    return {
+        // A zero that never showed may still be on its way: what is asked now arrives after it.
+        if silent() || (!shown && output.volume() == before) {
+            output.setVolume(before)
+            _ = arrives(output) { !silent() }
+        }
+        lateMute?()
+    }
+}
+
+/// The default output now; nil where the system names none.
+func defaultSoundOutput() -> SoundOutput? {
+    var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+                                             mScope: kAudioObjectPropertyScopeGlobal, mElement: 0)
+    var device = AudioObjectID(kAudioObjectUnknown)
+    var size = UInt32(MemoryLayout<AudioObjectID>.size)
+    guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &device) == noErr,
+          device != kAudioObjectUnknown else { return nil }
+    func property(_ selector: AudioObjectPropertySelector, _ element: UInt32) -> AudioObjectPropertyAddress {
+        AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioDevicePropertyScopeOutput, mElement: element)
+    }
+    func settable(_ selector: AudioObjectPropertySelector, _ element: UInt32) -> Bool {
+        var at = property(selector, element), yes = DarwinBoolean(false)
+        return AudioObjectHasProperty(device, &at)
+            && AudioObjectIsPropertySettable(device, &at, &yes) == noErr && yes.boolValue
+    }
+    func read<T>(_ selector: AudioObjectPropertySelector, _ element: UInt32, _ value: inout T) -> Bool {
+        var at = property(selector, element), size = UInt32(MemoryLayout<T>.size)
+        return withUnsafeMutablePointer(to: &value) {
+            AudioObjectGetPropertyData(device, &at, 0, nil, &size, $0)
+        } == noErr
+    }
+    func write<T>(_ selector: AudioObjectPropertySelector, _ element: UInt32, _ value: T) {
+        var at = property(selector, element), value = value
+        _ = withUnsafePointer(to: &value) {
+            AudioObjectSetPropertyData(device, &at, 0, nil, UInt32(MemoryLayout<T>.size), $0)
+        }
+    }
+    // One volume for the whole device where it has one, else the two sides'.
+    let elements: [UInt32] = settable(kAudioDevicePropertyVolumeScalar, 0)
+        ? [0] : [1, 2].filter { settable(kAudioDevicePropertyVolumeScalar, $0) }
+    return SoundOutput(
+        muted: {
+            var value: UInt32 = 0
+            guard settable(kAudioDevicePropertyMute, 0), read(kAudioDevicePropertyMute, 0, &value) else { return nil }
+            return value != 0
+        },
+        mute: { write(kAudioDevicePropertyMute, 0, UInt32($0 ? 1 : 0)) },
+        volume: {
+            var all: [Float32] = []
+            for element in elements {
+                var value: Float32 = 0
+                guard read(kAudioDevicePropertyVolumeScalar, element, &value) else { return nil }
+                all.append(value)
+            }
+            return all.isEmpty ? nil : all
+        },
+        setVolume: { values in
+            for (element, value) in zip(elements, values) { write(kAudioDevicePropertyVolumeScalar, element, value) }
+        },
+        pause: { usleep(10_000) })
+}
+
+/// A second run of this program that keeps the computer quiet until its input ends, then puts the sound back.
+/// The sound so comes back also where the helper that started it is killed or crashes.
+enum SoundGuard {
+    static let argument = "--sound-guard"
+
+    static func run(_ output: SoundOutput?, input: Int32) {
+        let restore = output.flatMap(quieted)
+        var chunk = [UInt8](repeating: 0, count: 64)
+        while true {
+            let count = chunk.withUnsafeMutableBytes { read(input, $0.baseAddress, $0.count) }
+            if count < 0, errno == EINTR { continue }
+            if count <= 0 { break }
+        }
+        restore?()
+    }
+
+    /// Starts one, and returns what ends it: the sound is back when that returns. Nil where none started.
+    static func start() -> (() -> Void)? {
+        guard let executable = Bundle.main.executableURL else { return nil }
+        let process = Process(), pipe = Pipe(), over = DispatchSemaphore(value: 0)
+        process.executableURL = executable
+        process.arguments = [argument]
+        process.standardInput = pipe
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        process.terminationHandler = { _ in over.signal() }
+        guard (try? process.run()) != nil else { return nil }
+        // A copy that no other child of the helper gets: the pipe ends when this is closed or the helper is gone.
+        let end = dup(pipe.fileHandleForWriting.fileDescriptor)
+        try? pipe.fileHandleForWriting.close()
+        try? pipe.fileHandleForReading.close()
+        guard end >= 0 else { return nil }
+        _ = fcntl(end, F_SETFD, FD_CLOEXEC)
+        return {
+            close(end)
+            _ = over.wait(timeout: .now() + 2)
+            _ = process
+        }
+    }
+}
+
+/// The connections that asked for quiet. One guard holds it for all of them, and the last to let go ends it.
+final class SoundQuiet {
+    private let lock = NSLock()
+    private var holders: Set<Int> = []
+    private var end: (() -> Void)?
+    private let start: () -> (() -> Void)?
+    init(start: @escaping () -> (() -> Void)?) { self.start = start }
+
+    func quiet(_ holder: Int) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if end == nil { end = start() }
+        guard end != nil else { return false }
+        holders.insert(holder)
+        return true
+    }
+
+    func restore(_ holder: Int) {
+        lock.lock(); defer { lock.unlock() }
+        guard holders.remove(holder) != nil, holders.isEmpty else { return }
+        end?()
+        end = nil
+    }
+}
+
+private let soundQuiet = SoundQuiet(start: SoundGuard.start)
 
 /// What the owner reads of the Mac, and where its events go: closures, so that its rules run without them.
 struct InputProbes {
@@ -9574,6 +10114,8 @@ func dispatchNow(_ cmd: String, _ req: Json) throws -> Json {
     case "live_describe": return try liveDescribeReply(req)
     case "password_at": return try passwordAtReply(req)
     case "live_person": return livePersonReply()
+    case "dictation_target": return dictationTargetReply()
+    case "dictation_place": return dictationPlaceReply(req)
     case "shortcuts_taken": return try shortcutsTakenReply(req)
     case "live_click": return try liveClickReply(req)
     case "live_drag": return try liveDragReply(req)
@@ -9689,6 +10231,29 @@ final class Connection {
                     send(["id": id, "ok": true])
                     stopHelper()
                 }
+                if cmd == "hold_key" {
+                    // For as long as this connection is held, like the place in the Dock.
+                    if onMain({ holdWatch.watch(self, obj["key"] as? String) }) {
+                        send(["id": id, "ok": true])
+                    } else {
+                        send(["id": id, "ok": false, "code": "bad_key", "message": "this key cannot be held"])
+                    }
+                    continue
+                }
+                // In the order they were sent. What is quiet for a connection is restored when it ends.
+                if cmd == "sound_quiet" {
+                    if soundQuiet.quiet(number) {
+                        send(["id": id, "ok": true])
+                    } else {
+                        send(["id": id, "ok": false, "code": "unavailable", "message": "the sound could not be quieted"])
+                    }
+                    continue
+                }
+                if cmd == "sound_restore" {
+                    soundQuiet.restore(number)
+                    send(["id": id, "ok": true])
+                    continue
+                }
                 if cmd == "dock" {
                     if onMain({ dockPresence.claim(self) }) {
                         send(["id": id, "ok": true])
@@ -9739,7 +10304,11 @@ final class Connection {
         // The engine ended, its process died or it closed the connection.
         displayListeners.remove(self)
         inputOwner.connectionEnded(number)
-        onMain { dockPresence.ended(self) }
+        soundQuiet.restore(number)
+        onMain {
+            dockPresence.ended(self)
+            holdWatch.ended(self)
+        }
         // Ends a write that waits for a client that reads no more.
         shutdown(fd, SHUT_RDWR)
         writeLock.lock(); defer { writeLock.unlock() }
@@ -9956,6 +10525,235 @@ func startServer() {
 // MARK: - Main
 
 #if AX_HELPER_TEST
+// BEGIN dictation rule tests
+func testDictationRules() {
+    for role in ["AXTextField", "AXTextArea", "AXComboBox"] {
+        precondition(dictationField(role: role, subrole: nil, protected: nil) == "text")
+        precondition(dictationField(role: role, subrole: "AXSecureTextField", protected: nil) == "password")
+        precondition(dictationField(role: role, subrole: nil, protected: true) == "password")
+    }
+    precondition(dictationField(role: "AXSecureTextField", subrole: nil, protected: false) == "password")
+    // A page, a button and a field whose app names no kind are no place for text.
+    for role: String? in ["AXWebArea", "AXButton", "AXGroup", nil] {
+        precondition(dictationField(role: role, subrole: nil, protected: nil) == "none")
+    }
+    precondition(textBeforeCaret("Selam dostum", caret: 6) == "m ")
+    precondition(textBeforeCaret("Selam", caret: 0) == "")
+    precondition(textBeforeCaret("a", caret: 1) == "a")
+    precondition(textBeforeCaret("ok 🍊", caret: 5) == "🍊")
+    precondition(textBeforeCaret("ok", caret: 3) == nil && textBeforeCaret("ok", caret: -1) == nil)
+    print("Dictation rule tests passed")
+}
+// END dictation rule tests
+
+// BEGIN sound rule tests
+func testSoundRules() {
+    final class Device {
+        var muted: Bool?
+        var volume: [Float32]?
+        var said: [String] = []
+        init(_ muted: Bool?, _ volume: [Float32]?) { self.muted = muted; self.volume = volume }
+        /// How many moments a change takes to arrive; with none it is there as the call returns.
+        var muteTakes = 0, volumeTakes = 0
+        private var onTheWay: [(left: Int, arrive: () -> Void)] = []
+        var output: SoundOutput {
+            SoundOutput(muted: { self.muted },
+                        mute: { value in
+                            self.said.append("mute \(value)")
+                            // Asked for what it reads already, a device has nothing to change.
+                            if self.muted != value { self.ask(self.muteTakes) { self.muted = value } }
+                        },
+                        volume: { self.volume },
+                        setVolume: { value in
+                            self.said.append("volume \(value)")
+                            self.ask(self.volumeTakes) { self.volume = value }
+                        },
+                        pause: { self.pass() })
+        }
+        private func ask(_ moments: Int, _ arrive: @escaping () -> Void) {
+            if moments == 0 { arrive() } else { onTheWay.append((moments, arrive)) }
+        }
+        private func pass() {
+            onTheWay = onTheWay.map { ($0.left - 1, $0.arrive) }
+            for change in onTheWay where change.left <= 0 { change.arrive() }
+            onTheWay.removeAll { $0.left <= 0 }
+        }
+        /// Whatever is still on its way arrives.
+        func later() { while !onTheWay.isEmpty { pass() } }
+    }
+    // Muted and back; the volume is never touched, so a change of it meanwhile stays.
+    let plain = Device(false, [0.5])
+    let restore = quieted(plain.output)!
+    precondition(plain.muted == true)
+    plain.volume = [0.8]
+    restore()
+    precondition(plain.muted == false && plain.volume == [0.8] && plain.said == ["mute true", "mute false"])
+    // Unmuted by the person meanwhile: nothing more is done.
+    let touched = Device(false, [0.5])
+    let back = quieted(touched.output)!
+    touched.muted = false
+    back()
+    precondition(touched.said == ["mute true"])
+    // Already muted: nothing is changed, then or later.
+    let silent = Device(true, [0.5])
+    precondition(quieted(silent.output) == nil && silent.said.isEmpty)
+    // Without a mute, the volume goes down and comes back exactly, unless the person moved it.
+    let sides = Device(nil, [0.25, 0.75])
+    let up = quieted(sides.output)!
+    precondition(sides.volume == [0, 0])
+    up()
+    precondition(sides.volume == [0.25, 0.75])
+    let moved = Device(nil, [0.25])
+    let none = quieted(moved.output)!
+    moved.volume = [0.4]
+    none()
+    precondition(moved.volume == [0.4])
+    // Nothing that can be set, and nothing audible: left alone.
+    precondition(quieted(Device(nil, nil).output) == nil && quieted(Device(nil, [0, 0]).output) == nil)
+
+    // A device makes its change after the call has returned. The mute is waited for, so the volume is not
+    // taken for the way, and a take that ends at once finds what there is to put back.
+    let late = Device(false, [0.5])
+    (late.muteTakes, late.volumeTakes) = (1, 1)
+    let after = quieted(late.output)!
+    after()
+    late.later()
+    precondition(late.muted == false && late.volume == [0.5] && late.said == ["mute true", "mute false"])
+    // So is the zero of an output without a mute.
+    let slow = Device(nil, [0.25, 0.75])
+    slow.volumeTakes = 1
+    let again = quieted(slow.output)!
+    precondition(slow.volume == [0, 0])
+    again()
+    slow.later()
+    precondition(slow.volume == [0.25, 0.75])
+    // One that has not arrived by the end of the take is put back all the same, behind it.
+    let slower = Device(nil, [0.5])
+    slower.volumeTakes = 1_000
+    let behind = quieted(slower.output)!
+    behind()
+    slower.later()
+    precondition(slower.volume == [0.5])
+    // A mute that has not shown in time is taken back and the volume goes down instead. Where it arrives
+    // after all, the end of the take lifts it too.
+    let stuck = Device(false, [0.5])
+    stuck.muteTakes = 1_000
+    let end = quieted(stuck.output)!
+    precondition(stuck.said == ["mute true", "mute false", "volume [0.0]"] && stuck.volume == [0])
+    stuck.later()
+    precondition(stuck.muted == true)
+    end()
+    stuck.later()
+    precondition(stuck.muted == false && stuck.volume == [0.5])
+
+    // The guard holds the quiet until its input ends.
+    var ends = [Int32](repeating: 0, count: 2)
+    precondition(pipe(&ends) == 0)
+    let held = Device(false, [0.5])
+    let over = DispatchSemaphore(value: 0)
+    let input = ends[0]
+    Thread.detachNewThread { SoundGuard.run(held.output, input: input); over.signal() }
+    precondition(over.wait(timeout: .now() + 0.2) == .timedOut)
+    close(ends[1])
+    precondition(over.wait(timeout: .now() + 30) == .success)
+    precondition(held.said == ["mute true", "mute false"])
+    close(input)
+
+    // One guard for whoever asks; the last to let go ends it.
+    var starts = 0, stops = 0
+    let quiet = SoundQuiet(start: { starts += 1; return { stops += 1 } })
+    precondition(quiet.quiet(1) && quiet.quiet(2) && quiet.quiet(1) && starts == 1)
+    quiet.restore(1)
+    quiet.restore(3)
+    precondition(stops == 0)
+    quiet.restore(2)
+    quiet.restore(2)
+    precondition(stops == 1)
+    precondition(quiet.quiet(4) && starts == 2)
+    // Where no guard starts, it says so and holds nothing.
+    let unable = SoundQuiet(start: { nil })
+    precondition(!unable.quiet(1))
+    unable.restore(1)
+    print("Sound rule tests passed")
+}
+// END sound rule tests
+
+// BEGIN hold key rule tests
+func testHoldKeyRules() {
+    func watched(_ name: String) -> HoldKeyState { HoldKeyState(key: holdKeys.first { $0.name == name }!) }
+    let command: UInt64 = 0x100000
+    let shift: UInt64 = 0x20000
+    let right = command | 0x10
+    func change(_ state: inout HoldKeyState, _ code: Int64, _ flags: UInt64, secure: Bool = false) -> String? {
+        state.saw(keyDown: false, code: code, flags: flags, secure: secure)
+    }
+    func keyDown(_ state: inout HoldKeyState, _ flags: UInt64) -> String? {
+        state.saw(keyDown: true, code: 0, flags: flags, secure: false)
+    }
+    // Held and let go, with Caps Lock on or not.
+    var key = watched("right-command")
+    precondition(change(&key, 54, right) == "down")
+    precondition(change(&key, 54, 0) == "up")
+    precondition(change(&key, 54, right | 0x10000) == "down")
+    precondition(change(&key, 54, 0x10000) == "up")
+    precondition(change(&key, 54, 0) == nil)
+    // Command and C on the right still copies and starts nothing: the hold is off, and its release says nothing.
+    precondition(change(&key, 54, right) == "down")
+    precondition(keyDown(&key, right) == "other")
+    precondition(keyDown(&key, right) == nil)
+    precondition(change(&key, 54, 0) == nil)
+    // Another modifier while it is held, and it pressed beside one or beside its twin.
+    precondition(change(&key, 54, right) == "down")
+    precondition(change(&key, 56, right | shift | 0x2) == "other")
+    precondition(change(&key, 54, shift | 0x2) == nil)
+    precondition(change(&key, 54, right | shift | 0x2) == nil)
+    precondition(change(&key, 54, right | 0x8) == nil)
+    precondition(change(&key, 55, command | 0x8) == nil)
+    precondition(keyDown(&key, 0) == nil)
+    // Keys macOS hides start nothing.
+    precondition(change(&key, 54, right, secure: true) == nil)
+    // A release that no event told is read from the key itself, twice in a row.
+    precondition(key.polled(pressed: false, secure: false) == nil)
+    precondition(change(&key, 54, right) == "down")
+    precondition(key.polled(pressed: false, secure: false) == nil)
+    precondition(key.polled(pressed: true, secure: false) == nil)
+    precondition(key.polled(pressed: false, secure: false) == nil)
+    precondition(key.polled(pressed: false, secure: false) == "up")
+    precondition(key.polled(pressed: false, secure: false) == nil)
+    precondition(change(&key, 54, right) == "down")
+    precondition(key.polled(pressed: true, secure: true) == "other")
+    // Every key that is offered, and only it.
+    precondition(holdKeys.map { $0.name } == ["right-command", "right-option", "right-control", "right-shift", "fn"])
+    for offered in holdKeys {
+        var one = watched(offered.name)
+        precondition(change(&one, offered.code, offered.generic | offered.own) == "down")
+        precondition(change(&one, offered.code, 0) == "up")
+        // Its left one, which has the same modifier.
+        if offered.twin != 0 { precondition(change(&one, offered.code - 1, offered.generic | offered.twin) == nil) }
+    }
+    // An arrow key carries the Fn flag by itself; alone it is no hold.
+    var function = watched("fn")
+    precondition(keyDown(&function, 0x800000) == nil)
+    // The newest to ask is told, and the one before it again once that one has gone.
+    final class Client {}
+    let first = Client(), second = Client()
+    var clients = HoldClients()
+    precondition(clients.newest == nil)
+    clients.join(first, holdKeys[0])
+    clients.join(second, holdKeys[4])
+    precondition(clients.newest?.client === second && clients.newest?.key.name == "fn")
+    clients.leave(second)
+    precondition(clients.newest?.client === first && clients.newest?.key.name == "right-command")
+    clients.join(second, holdKeys[1])
+    clients.join(first, holdKeys[2])
+    precondition(clients.newest?.client === first && clients.newest?.key.name == "right-control")
+    clients.leave(first)
+    precondition(clients.newest?.client === second)
+    clients.leave(second)
+    precondition(clients.newest == nil)
+    print("Hold key rule tests passed")
+}
+// END hold key rule tests
 func testClearDraft() {
     let draft = "Selam 🍊"
     let count = draft.utf16.count
@@ -11085,6 +11883,9 @@ func testExactPointMode() {
     }
     print("Exact point mode tests passed")
 }
+testDictationRules()
+testSoundRules()
+testHoldKeyRules()
 testLiveInputParts()
 testSurfacePress()
 testLiveDragParts()
@@ -11115,6 +11916,13 @@ if CommandLine.arguments.contains(ReleaseGuard.argument) {
         release.timestamp = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         inputProbes.post(release, pid)
     }
+    exit(0)
+}
+
+if CommandLine.arguments.contains(SoundGuard.argument) {
+    // As for the release guard: it ends when the helper lets go of it or is gone.
+    for number in [SIGTERM, SIGINT, SIGHUP, SIGQUIT] { signal(number, SIG_IGN) }
+    SoundGuard.run(defaultSoundOutput(), input: STDIN_FILENO)
     exit(0)
 }
 

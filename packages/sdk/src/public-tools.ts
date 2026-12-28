@@ -158,6 +158,7 @@ export {
 export {
 	type ShellLineEscalationContext,
 	shellLineEscalation,
+	shellLineToolEscalation,
 } from './runtime/query/shell-line-escalation.js'
 export {
 	CODE_ANALYSIS_TOOL_NAME,

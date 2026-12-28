@@ -125,11 +125,6 @@ export function settleSent(event: DesktopEvent, record: SendRecord = sentMessage
 	}
 }
 
-/** The edit was cancelled: what was written as its replacement now only follows the message. */
-export function keepEarlier(messageId: string, record: SendRecord = sentMessages): void {
-	for (const sent of record.values()) if (sent.replaces === messageId) sent.replaces = undefined
-}
-
 /** One object per turn and time, so a redraw of an unchanged turn stays unchanged. */
 const counted = new WeakMap<TurnState, TurnState>()
 

@@ -28,7 +28,14 @@ export function BaseMenu({
 	commits,
 	onChoose,
 	onOpenCompare,
+	repository,
 }: {
+	/** Which repository is shown, where the project has more than one. */
+	repository?: {
+		value: string
+		items: readonly { value: string; label: string; hint?: string }[]
+		onChoose: (value: string) => void
+	}
 	base: ChangesBase
 	parent?: string | null
 	context: BaseContext
@@ -114,6 +121,53 @@ export function BaseMenu({
 								</Fragment>
 							))}
 						</Menu.RadioGroup>
+						{repository && (
+							<>
+								<Menu.Separator className="conversation-actions-separator" />
+								<Menu.SubmenuRoot>
+									<Menu.SubmenuTrigger className="conversation-actions-item">
+										<MenuLabel
+											hint={repository.items.find((item) => item.value === repository.value)?.label}
+										>
+											Repository
+										</MenuLabel>
+										<ChevronRightIcon className="conversation-actions-chevron" aria-hidden="true" />
+									</Menu.SubmenuTrigger>
+									<Menu.Portal>
+										<Menu.Positioner
+											collisionPadding={FLOATING_PADDING}
+											className="conversation-actions-positioner"
+											sideOffset={6}
+											alignOffset={-6}
+										>
+											<Menu.Popup
+												className="conversation-actions-popup changes-compare-popup"
+												aria-label="Repository"
+											>
+												<Menu.RadioGroup
+													value={repository.value}
+													onValueChange={repository.onChoose}
+												>
+													{repository.items.map((item) => (
+														<Menu.RadioItem
+															key={item.value}
+															value={item.value}
+															className="conversation-actions-item"
+															closeOnClick
+														>
+															<MenuLabel hint={item.hint}>{item.label}</MenuLabel>
+															<Menu.RadioItemIndicator>
+																<CheckIcon aria-hidden="true" />
+															</Menu.RadioItemIndicator>
+														</Menu.RadioItem>
+													))}
+												</Menu.RadioGroup>
+											</Menu.Popup>
+										</Menu.Positioner>
+									</Menu.Portal>
+								</Menu.SubmenuRoot>
+							</>
+						)}
 						{compare && (
 							<>
 								<Menu.Separator className="conversation-actions-separator" />

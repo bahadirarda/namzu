@@ -40,3 +40,14 @@ it('shows the turn’s own permission before a project server approval card, whi
 	thread = applyEvent(thread, { kind: 'permission-cleared', sessionId: 's', requestId: 'ask' })
 	expect(thread.permissions.map(({ id }) => id)).toEqual(['host'])
 })
+
+it('keeps a question of no reply when the turn ends, as a thread’s is kept', () => {
+	let thread = applyEvent(emptyThread(), {
+		kind: 'permission',
+		request: { ...card('server'), outsideTurn: true },
+	})
+	thread = applyEvent(thread, { kind: 'permission', request: card('turn') })
+	// Clearing everything at once is the turn ending.
+	thread = applyEvent(thread, { kind: 'permission-cleared', sessionId: 's' })
+	expect(thread.permissions.map(({ id }) => id)).toEqual(['server'])
+})

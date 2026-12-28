@@ -29,6 +29,10 @@ import {
 	useBrowserFind,
 } from './browser-view-tools.js'
 import { BrowsingHistoryDialog } from './browsing-history-dialog.js'
+import { useDevServerCard } from './dev-server-cards.js'
+import { useServerLog } from './dev-server-log.js'
+import { DevServerStart } from './dev-server-start.js'
+import { DevServersMenu } from './dev-servers-menu.js'
 import { FileTypeIcon } from './file-panel/file-icons.js'
 import { syncOverflow } from './file-panel/panel-tabs.js'
 import {
@@ -45,6 +49,7 @@ import { type PageDrawing, PageDrawingSurface, PagePointButtons } from './page-p
 import { EDGE_KEEP_PX } from './sidebar-peek.js'
 import { Button } from './ui/button.js'
 import { FLOATING_PADDING } from './ui/floating.js'
+import type { PaneServers } from './use-dev-servers.js'
 import './file-panel/file-panel.css'
 import './conversation-actions-menu.css'
 import './pane-bodies.css'
@@ -572,9 +577,12 @@ function covered(page: DOMRect): boolean {
 export function BrowserBody({
 	browser,
 	autoVerify,
+	servers,
 }: {
 	browser: BrowserPane | undefined
 	autoVerify?: AutoVerifyControl | undefined
+	/** The conversation's development servers; absent where the app has none. */
+	servers?: PaneServers | undefined
 }) {
 	const state = browser?.state
 	const tab = state?.tabs.find((candidate) => candidate.id === state.active)
@@ -584,8 +592,18 @@ export function BrowserBody({
 	const [sizing, setSizing] = useState<string>()
 	const [historyOpen, setHistoryOpen] = useState(false)
 	const device = tab && !tab.dormant ? tab.device : undefined
+	const serverCard = useDevServerCard(servers, tab, act)
+	const serverLog = useServerLog(servers, tab)
 	// Place the page where this rectangle is, and keep doing it: a pane moves without being resized.
-	const hasPage = Boolean(tab && !tab.dormant)
+	// A server's card stands in the page's place, so the page steps aside for it.
+	// The start page: no tab at all, or an empty one of the person's own.
+	const blank =
+		!tab || (tab.owner !== 'agent' && !tab.address && !tab.loading && !tab.dormant && !tab.error)
+	const listed =
+		browser && !serverCard && blank && typeof servers?.view === 'object'
+			? servers.view.servers
+			: undefined
+	const hasPage = Boolean(tab && !tab.dormant && !serverCard && !listed)
 	useEffect(() => {
 		const node = page.current
 		if (!act || !node || !hasPage) return
@@ -611,9 +629,10 @@ export function BrowserBody({
 			act({ kind: 'place', bounds: null })
 		}
 	}, [act, hasPage])
+	// The start page says where the address goes itself.
 	const notice =
 		state?.notice ??
-		(tab && !tab.address && !tab.loading
+		(tab && !tab.address && !tab.loading && !listed
 			? 'No page is open yet. Enter an address above.'
 			: undefined)
 	return (
@@ -674,6 +693,17 @@ export function BrowserBody({
 					</Button>
 				)}
 				<PagePointButtons tab={tab} picking={Boolean(state?.picking)} act={act} within={page} />
+				{servers?.view !== undefined && (
+					<DevServersMenu
+						servers={typeof servers.view === 'object' ? servers.view.servers : undefined}
+						shown={tab?.address}
+						onRun={(name) => servers.run(name, { tab: tab?.id, address: tab?.address })}
+						onStop={servers.stop}
+						onStopAll={servers.stopAll}
+						onOpen={servers.open}
+						onAddServer={servers.addServer}
+					/>
+				)}
 				<BrowserPageOptions
 					autoVerify={autoVerify}
 					tab={tab}
@@ -681,6 +711,7 @@ export function BrowserBody({
 					onFind={find.open}
 					onCustom={() => setSizing(tab?.id)}
 					onHistory={browser?.browsing ? () => setHistoryOpen(true) : undefined}
+					log={serverLog.entry}
 				/>
 			</div>
 			{historyOpen && browser?.browsing && (
@@ -781,25 +812,34 @@ export function BrowserBody({
 							: undefined
 					}
 				>
-					{state?.still && (
+					{state?.still && !serverCard && !listed && (
 						<img className="browser-still" src={state.still} alt="" draggable={false} />
 					)}
 				</div>
-				{tab?.error && (
+				{serverCard}
+				{tab?.error && !serverCard && (
 					<PageError
 						error={tab.error}
 						loading={tab.loading}
 						onReload={() => act?.({ kind: 'reload' })}
 					/>
 				)}
-				{tab?.dormant && !tab.error && (
+				{tab?.dormant && !tab.error && !serverCard && (
 					<div className="browser-empty">
 						<Button type="button" onClick={() => act?.({ kind: 'select', tabId: tab.id })}>
 							Load page
 						</Button>
 					</div>
 				)}
-				{!tab && (
+				{servers && listed && (
+					<DevServerStart
+						key={state?.sessionId}
+						servers={servers}
+						list={listed}
+						from={{ tab: tab?.id, address: tab?.address }}
+					/>
+				)}
+				{!tab && !serverCard && !listed && (
 					<div className="browser-empty">
 						<GlobeIcon className="size-5" aria-hidden="true" />
 						<p>
@@ -810,6 +850,7 @@ export function BrowserBody({
 					</div>
 				)}
 			</div>
+			{serverLog.drawer}
 			{browser?.drawing && browser.add && browser.endDrawing && (
 				<PageDrawingSurface
 					drawing={browser.drawing}

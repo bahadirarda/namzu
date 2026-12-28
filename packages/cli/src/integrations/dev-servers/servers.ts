@@ -4,8 +4,13 @@
  *
  * Only what was started here is ever stopped. A port somebody else holds is named and left alone.
  * Every conversation of this process knows the others' servers, so it can say whose port it is.
+ *
+ * This is the one place that knows where a server stands. The model's tool reads it in words; the
+ * application reads {@link DevServers.snapshot} and {@link DevServers.output}.
  */
 
+import { createHash } from 'node:crypto'
+import { stat } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
 import type { BackgroundJob, ShellDialect } from '@namzu/sdk'
@@ -19,6 +24,7 @@ import {
 	pageAddress,
 	readLaunchFile,
 } from './launch-file.js'
+import type { ServerNotes } from './leftovers.js'
 import {
 	type Listener,
 	type Ownership,
@@ -26,9 +32,11 @@ import {
 	httpAnswers,
 	listenersOf,
 	ownershipOf,
+	portReserved,
 	portTaken,
+	portsOf,
 } from './ports.js'
-import { ERROR_WORDS, type LogQuery, readLogFile, viewLog } from './server-log.js'
+import { ERROR_WORDS, type LogQuery, readLogFile, tellingLine, viewLog } from './server-log.js'
 
 /** `start` waits this long for the server before it answers. */
 const START_MS = 3_000
@@ -42,6 +50,26 @@ const WATCH_STEP_MS = 1_000
 const TAIL_CHARS = 2_000
 /** How many ended servers a conversation still knows about. */
 const KEPT_ENDED = 5
+/** How many of its jobs a conversation can still name as the server they were. */
+const KEPT_JOBS = 20
+/** How much of a server's output the application is handed to show. */
+const SHOWN_BYTES = 200_000
+/**
+ * How long a port is tried when it is only asked whether a stopped server's page is somebody
+ * else's now. A listener on this machine accepts at once; some systems take seconds to refuse.
+ */
+const BUSY_MS = 500
+
+/** The number of the last attempt, of any conversation. */
+let lastAttempt = 0
+/**
+ * A number no attempt had before, also in an engine started anew: what the person put away is
+ * remembered by it for longer than one engine lives.
+ */
+const nextAttempt = (): number => {
+	lastAttempt = Math.max(lastAttempt + 1, Date.now())
+	return lastAttempt
+}
 
 export interface ServerJobs {
 	get(
@@ -55,8 +83,13 @@ export interface ServerJobs {
 }
 
 export interface ServerProbes {
-	taken(port: number): Promise<boolean>
+	/** Whether something listens there; `withinMs` gives up sooner, as not listening. */
+	taken(port: number, withinMs?: number): Promise<boolean>
+	/** The system refuses the port to this machine's own programs. */
+	reserved(port: number): Promise<boolean>
 	listeners(port: number): Promise<readonly Listener[]>
+	/** The ports the command led by `root` listens on; empty where that could not be read. */
+	ports(root: number): Promise<readonly number[]>
 	ownership(pid: number, root: number): Promise<Ownership>
 	answers(port: number, secure: boolean): Promise<boolean>
 	/** A port nothing listens on. */
@@ -85,7 +118,9 @@ const wait = (ms: number, signal?: AbortSignal): Promise<void> =>
 
 export const hostProbes: ServerProbes = {
 	taken: portTaken,
+	reserved: portReserved,
 	listeners: (port) => listenersOf(port),
+	ports: (root) => portsOf(root),
 	ownership: (pid, root) => ownershipOf(pid, root),
 	answers: httpAnswers,
 	freePort,
@@ -110,15 +145,134 @@ export interface DevServersHost {
 	/** What this conversation is called, for another one to name it. */
 	readonly conversation: () => Promise<string | undefined>
 	readonly probes?: ServerProbes
+	/** Where running servers are written down, to be ended if this Namzu is killed. */
+	readonly notes?: Pick<ServerNotes, 'running' | 'ended'>
 }
 
-/** Runs the line as a background shell command, through the ordinary review. */
-export type RunCommand = (call: {
-	readonly command: string
-	/** The entry's name, which the job goes by. */
+/**
+ * Runs the line as a background shell command, through the ordinary review. `refusal` says why it
+ * did not run, where the runner knows: the person said no, the permission settings did, or the
+ * command could not be started. `beforeLaunch` is awaited once the line is allowed, right before it
+ * runs.
+ */
+export type RunCommand = (
+	call: {
+		readonly command: string
+		/** The entry's name, which the job goes by. */
+		readonly name: string
+		readonly workdir?: string
+	},
+	hooks?: { readonly beforeLaunch?: () => Promise<void> },
+) => Promise<
+	| { readonly jobId: string }
+	| { readonly error: string; readonly refusal?: 'declined' | 'refused' | 'failed' }
+>
+
+export interface StartOptions {
+	/** The entry is the server's own now: told as soon as no other start can take its place. */
+	readonly claimed?: () => void
+	/**
+	 * A server of this conversation that holds the entry's fixed port is stopped to make room. Set
+	 * where the person asked for this one.
+	 */
+	readonly replaceOwn?: boolean
+	/** The caller shows the server's page itself, once it answers: none is opened here. */
+	readonly showsPage?: boolean
+	/** Start on this port and no other: a server stopped unwatched, coming back to its page. */
+	readonly port?: number
+	/** The person said yes to this line when it last started. */
+	readonly approved?: boolean
+	/** The reply that asks for it: its page is opened for that one. */
+	readonly turnId?: string
+}
+
+/** A server stopped because nobody was looking at its conversation, as it can be started again. */
+export interface RestedServer {
 	readonly name: string
-	readonly workdir?: string
-}) => Promise<{ readonly jobId: string } | { readonly error: string }>
+	readonly port: number
+	/** Of the line it ran and the folder it ran in: the same start again has the same one. */
+	readonly digest: string
+	/** The person said yes to that line; without it, only a mode that asks nothing runs it again. */
+	readonly approved?: true
+}
+
+/** Why a server nobody looked at was stopped, as the model is told it. */
+export const UNWATCHED = 'nobody had looked at this conversation for half an hour'
+
+const startDigest = (command: string, cwd: string): string =>
+	createHash('sha256').update(`${cwd}\0${command}`).digest('hex')
+
+export type ServerState = 'stopped' | 'starting' | 'running' | 'failed' | 'declined' | 'refused'
+
+export type FailureCause =
+	| 'command_not_found'
+	| 'folder_missing'
+	| 'permission_denied'
+	| 'port_held'
+	| 'port_reserved'
+	| 'untrusted'
+	| 'exited'
+	| 'not_started'
+
+/** Why the last attempt to run a server did not leave it running. */
+export interface ServerFailure {
+	readonly cause: FailureCause
+	readonly port?: number
+	/** Who has the port, in words. */
+	readonly holder?: string
+	/** The holder is a server Namzu runs, so stopping it is what frees the port. */
+	readonly heldByServer?: true
+	/** The port is another conversation's server, which this one can do nothing about. */
+	readonly heldElsewhere?: true
+	readonly folder?: string
+	/** `exit code 1`, `SIGSEGV`. */
+	readonly exit?: string
+	/** What the runner answered when the command was not started. */
+	readonly message?: string
+	/** The line of the output that most likely says why. */
+	readonly line?: string
+}
+
+/** One server as the application shows it. */
+export interface ServerRow {
+	readonly name: string
+	readonly port: number
+	readonly url: string
+	readonly state: ServerState
+	/** Which attempt the state is of: a new one replaces what the person put away. */
+	readonly attempt: number
+	/** Its job is running, so it can be stopped. */
+	readonly live?: true
+	readonly jobId?: string
+	/** An address with no command: the person's own server, neither started nor stopped here. */
+	readonly external?: true
+	/** It was started here and is not running any more. */
+	readonly ended?: true
+	readonly failure?: ServerFailure
+	/** There is output to show. */
+	readonly log?: true
+	/** It does not run, yet something answers on its port: that page is not this server's. */
+	readonly busy?: true
+}
+
+export interface ServersSnapshot {
+	readonly servers: readonly ServerRow[]
+	/** The jobs that were servers, so a row of the task list can carry the name. */
+	readonly jobs: readonly {
+		readonly jobId: string
+		readonly name: string
+		readonly url: string
+	}[]
+}
+
+/** The end of a server's output, colour codes and all. */
+export interface ServerOutput {
+	readonly name: string
+	readonly url: string
+	readonly port: number
+	readonly running: boolean
+	readonly text: string
+}
 
 export interface Outcome {
 	readonly ok: boolean
@@ -131,21 +285,35 @@ interface Server {
 	readonly port: number
 	readonly url: string
 	readonly command: string
+	readonly cwd: string
+	readonly attempt: number
 	/** Empty while the command is still being reviewed. */
 	jobId: string
 	state: 'starting' | 'up' | 'silent' | 'foreign'
 	note?: string
+	/** Who has the port instead, where it is `foreign`. */
+	holder?: string
+	/** Whoever started it shows its page, so none is opened here until it is asked for again. */
+	pageShown?: boolean
 	/** Its page on the way into the tab. */
 	opening?: Promise<void>
 	/** The reply that asked for it last: its page is opened for that one. */
 	turnId?: string
 	/** Who asked for it to stop, where somebody did. */
 	stoppedBy?: 'person' | 'namzu'
+	/** Why Namzu did, where there is something to say. */
+	because?: string
+	/** The process group its command leads, where the system said one. */
+	group?: number
+	/** The person was asked about its line and said yes. */
+	approved?: boolean
+	/** Said with its output: it listens somewhere else than the port it was given. */
+	advisory?: string
 }
 
 /** What one look at a server's port found, once it answers. */
 type Sight =
-	| { readonly state: 'up' | 'foreign'; readonly note?: string }
+	| { readonly state: 'up' | 'foreign'; readonly note?: string; readonly holder?: string }
 	| { readonly state: 'gone' }
 
 /** A server that is no longer running, and how that came about. */
@@ -158,6 +326,24 @@ interface Ended {
 	/** `the person stopped it`, `it ended by itself (exit code 1)`, with the time. */
 	readonly how: string
 	readonly byPerson: boolean
+	/** Somebody stopped it: nothing failed. */
+	readonly stopped: boolean
+	readonly url: string
+	readonly cwd: string
+	readonly attempt: number
+	readonly code?: number
+	readonly exit?: string
+	/** Why it failed, worked out on the first read that asks. */
+	failure?: Promise<ServerFailure>
+}
+
+/** An attempt that never became a running job. */
+interface Unstarted {
+	readonly state: 'failed' | 'declined' | 'refused'
+	readonly port: number
+	readonly url: string
+	readonly attempt: number
+	readonly failure: ServerFailure
 }
 
 /** Every server started by any conversation of this process. */
@@ -184,6 +370,10 @@ export class DevServers {
 	private readonly closing = new AbortController()
 	/** The newest last, one for a name. */
 	private ended: Ended[] = []
+	private readonly unstarted = new Map<string, Unstarted>()
+	/** Names whose start is under way and not yet a server. */
+	private readonly pending = new Set<string>()
+	private readonly jobNames = new Map<string, { readonly name: string; readonly url: string }>()
 
 	constructor(private readonly host: DevServersHost) {
 		this.probes = host.probes ?? hostProbes
@@ -195,51 +385,118 @@ export class DevServers {
 		run: RunCommand,
 		signal?: AbortSignal,
 		collected?: (jobId: string) => void,
-		turnId?: string,
+		options: StartOptions = {},
 	): Promise<Outcome> {
 		const file = await readLaunchFile(this.host.root)
 		if (!file) return failed(NO_FILE)
 		const picked = pick(file, name)
-		if (typeof picked === 'string') return failed(picked)
+		if (typeof picked === 'string') {
+			const absent = file.skipped.find((each) => each.name === name)?.absent
+			if (absent) this.notStarted(absent, 'failed', { cause: 'folder_missing', folder: absent.cwd })
+			return failed(picked)
+		}
 		const entry = picked
 		this.prune()
-		const running = this.mine().find((server) => server.name === entry.name)
+		let running = this.mine().find((server) => server.name === entry.name)
+		// One whose port another program answers serves nobody: asked for again by the person, it is
+		// looked at once more and, where that is still so, ended and run anew.
+		if (options.replaceOwn && running?.state === 'foreign') {
+			if (this.pending.has(entry.name)) return failed(`"${entry.name}" is already being started.`)
+			this.pending.add(entry.name)
+			try {
+				if (await this.stillForeign(running, signal)) {
+					await this.end(running)
+					running = undefined
+				}
+			} finally {
+				this.pending.delete(entry.name)
+			}
+		}
 		if (running) {
-			running.turnId = turnId
+			options.claimed?.()
+			if (!options.showsPage) {
+				running.pageShown = false
+				running.turnId = options.turnId
+			}
 			return this.again(running, entry, signal)
 		}
-		if (entry.argv.length === 0) return this.attach(entry, turnId)
+		if (this.pending.has(entry.name)) return failed(`"${entry.name}" is already being started.`)
+		if (entry.argv.length === 0) return this.attach(entry, options.turnId)
 
-		let choice: PortChoice
-		// Another conversation may claim the port while this one is being checked.
-		do choice = await this.choosePort(entry, file)
-		while (!('refusal' in choice) && this.claimant(choice.port))
-		if ('refusal' in choice) return failed(choice.refusal)
-		const { port, moved } = choice
-
-		const root = resolve(this.host.root)
-		const server: Server = {
-			owner: this,
-			name: entry.name,
-			port,
-			url: pageAddress(entry, port),
-			command: commandLine(entry, port, this.host.dialect(), root),
-			jobId: '',
-			state: 'starting',
-			turnId,
-		}
-		// The port is this server's from here on, while the person is still being asked.
-		servers.add(server)
+		let server: Server
+		let moved: string | undefined
+		let replaced: Server | undefined
+		this.pending.add(entry.name)
 		try {
-			const started = await run({
-				command: server.command,
+			let choice: PortChoice
+			// Another conversation may claim the port while this one is being checked.
+			do
+				choice =
+					options.port === undefined
+						? await this.choosePort(entry, file, options.replaceOwn === true)
+						: await this.heldPort(entry, options.port)
+			while (!('refusal' in choice) && this.claimant(choice.port, choice.replaces))
+			if ('refusal' in choice) {
+				this.notStarted(entry, 'failed', {
+					cause: 'port_held',
+					port: entry.port,
+					holder: choice.holder,
+					...(choice.byServer ? { heldByServer: true as const } : {}),
+					...(choice.elsewhere ? { heldElsewhere: true as const } : {}),
+				})
+				return failed(choice.refusal)
+			}
+			moved = choice.moved
+			replaced = choice.replaces
+			const root = resolve(this.host.root)
+			server = {
+				owner: this,
 				name: entry.name,
-				// A line that moves to another folder says so itself, where the person reads it.
-				...(entry.cwd === root ? { workdir: root } : {}),
-			})
-			if ('error' in started) return failed(started.error)
+				port: choice.port,
+				url: pageAddress(entry, choice.port),
+				command: commandLine(entry, choice.port, this.host.dialect(), root),
+				cwd: entry.cwd,
+				attempt: nextAttempt(),
+				jobId: '',
+				state: 'starting',
+				turnId: options.turnId,
+				...(options.showsPage ? { pageShown: true } : {}),
+				...(options.approved ? { approved: true } : {}),
+			}
+			// The port is this server's from here on, while the person is still being asked.
+			servers.add(server)
+		} finally {
+			this.pending.delete(entry.name)
+		}
+		this.unstarted.delete(entry.name)
+		this.ended = this.ended.filter((each) => each.name !== entry.name)
+		options.claimed?.()
+		try {
+			const started = await run(
+				{
+					command: server.command,
+					name: entry.name,
+					// A line that moves to another folder says so itself, where the person reads it.
+					...(entry.cwd === resolve(this.host.root) ? { workdir: entry.cwd } : {}),
+				},
+				replaced ? { beforeLaunch: () => this.replace(replaced as Server) } : {},
+			)
+			if ('error' in started) {
+				if (started.refusal)
+					this.notStarted(entry, started.refusal, {
+						cause: 'not_started',
+						message: started.error,
+					})
+				return failed(started.error)
+			}
 			server.jobId = started.jobId
 			this.stoppedNames()?.delete(server.name)
+			this.note(server)
+			this.jobNames.set(server.jobId, { name: server.name, url: server.url })
+			for (const jobId of this.jobNames.keys()) {
+				if (this.jobNames.size <= KEPT_JOBS) break
+				this.jobNames.delete(jobId)
+			}
 		} finally {
 			if (server.jobId === '') servers.delete(server)
 		}
@@ -249,7 +506,11 @@ export class DevServers {
 		return moved === undefined ? report : { ok: report.ok, text: `${moved} ${report.text}` }
 	}
 
-	async stop(name: string | undefined, collected?: (jobId: string) => void): Promise<Outcome> {
+	async stop(
+		name: string | undefined,
+		collected?: (jobId: string) => void,
+		by: 'person' | 'namzu' = 'namzu',
+	): Promise<Outcome> {
 		this.prune()
 		const mine = this.mine().filter((server) => server.jobId !== '')
 		const server =
@@ -269,7 +530,8 @@ export class DevServers {
 					: `Several servers are running: ${mine.map((each) => each.name).join(', ')}. Name one.`,
 			)
 		}
-		server.stoppedBy = 'namzu'
+		if (by === 'person') this.heldByPerson(server)
+		else server.stoppedBy = by
 		await this.host.jobs.kill(server.jobId)
 		collected?.(server.jobId)
 		this.retire(server)
@@ -285,21 +547,58 @@ export class DevServers {
 	 * running, for whoever asked to find.
 	 */
 	async stopAll(): Promise<void> {
-		this.prune()
-		for (const server of this.mine()) {
-			if (server.jobId === '') continue
-			try {
-				await this.stop(server.name)
-			} catch {
-				server.stoppedBy = undefined
-			}
-		}
+		await this.stopEach()
 	}
 
 	/** The background jobs that are this conversation's running servers. */
 	runningJobIds(): string[] {
 		this.prune()
 		return this.mine().flatMap((server) => (server.jobId ? [server.jobId] : []))
+	}
+
+	/** Stops them as ones nobody is looking at, and says what each was, to be started again. */
+	async rest(): Promise<RestedServer[]> {
+		return (await this.stopEach(UNWATCHED)).map((server) => ({
+			name: server.name,
+			port: server.port,
+			digest: startDigest(server.command, server.cwd),
+			...(server.approved ? { approved: true as const } : {}),
+		}))
+	}
+
+	/**
+	 * The line a rested server starts again with: undefined where its entry is gone or no longer
+	 * reads as it did, or something has its port.
+	 */
+	async sameStart(
+		rested: RestedServer,
+	): Promise<{ readonly command: string; readonly workdir?: string } | undefined> {
+		const file = await readLaunchFile(this.host.root)
+		const entry = file?.entries.find((each) => each.name === rested.name)
+		if (!entry || entry.argv.length === 0) return undefined
+		const root = resolve(this.host.root)
+		const command = commandLine(entry, rested.port, this.host.dialect(), root)
+		if (startDigest(command, entry.cwd) !== rested.digest) return undefined
+		this.prune()
+		if ((await this.holderOf(rested.port)) !== undefined) return undefined
+		return { command, ...(entry.cwd === root ? { workdir: entry.cwd } : {}) }
+	}
+
+	private async stopEach(because?: string): Promise<Server[]> {
+		this.prune()
+		const stopped: Server[] = []
+		for (const server of this.mine()) {
+			if (server.jobId === '') continue
+			server.because = because
+			try {
+				await this.stop(server.name)
+				stopped.push(server)
+			} catch {
+				server.stoppedBy = undefined
+				server.because = undefined
+			}
+		}
+		return stopped
 	}
 
 	async list(): Promise<Outcome> {
@@ -332,6 +631,89 @@ export class DevServers {
 	}
 
 	/**
+	 * Where every server of the launch file and of this conversation stands, for the application.
+	 * Another conversation's are not listed.
+	 */
+	async snapshot(): Promise<ServersSnapshot> {
+		const file = await readLaunchFile(this.host.root).catch(() => undefined)
+		this.prune()
+		const mine = this.mine()
+		const entries = listed(file)
+		const names = [
+			...new Set([...entries.map((entry) => entry.name), ...mine.map((server) => server.name)]),
+		]
+		const rows: ServerRow[] = []
+		for (const name of names) {
+			const entry = entries.find((each) => each.name === name)
+			const live = mine.find((server) => server.name === name)
+			if (live) {
+				rows.push(liveRow(live))
+				continue
+			}
+			if (!entry) continue
+			const address = { name, port: entry.port, url: pageAddress(entry, entry.port) }
+			const unstarted = this.unstarted.get(name)
+			const past = this.ended.find((each) => each.name === name)
+			if (this.pending.has(name)) rows.push({ ...address, state: 'starting', attempt: 0 })
+			else if (unstarted)
+				rows.push({
+					...address,
+					port: unstarted.port,
+					url: unstarted.url,
+					state: unstarted.state,
+					attempt: unstarted.attempt,
+					failure: unstarted.failure,
+				})
+			else if (past) {
+				const failure = await this.failureOf(past)
+				rows.push({
+					name,
+					port: past.port,
+					url: past.url,
+					state: failure ? 'failed' : 'stopped',
+					attempt: past.attempt,
+					jobId: past.jobId,
+					ended: true,
+					log: true,
+					...(failure ? { failure } : {}),
+				})
+			} else rows.push(stoppedRow(entry))
+		}
+		return {
+			servers: await marked(rows, this.probes),
+			jobs: [...this.jobNames].map(([jobId, server]) => ({ jobId, ...server })),
+		}
+	}
+
+	/** The end of the output of a server of this conversation, running or ended. */
+	async output(name: string): Promise<ServerOutput | undefined> {
+		this.prune()
+		const live = this.mine().find((server) => server.name === name && server.jobId !== '')
+		const server = live ?? this.ended.find((each) => each.name === name)
+		if (!server) return undefined
+		const text = await this.textOf(server.jobId, SHOWN_BYTES)
+		if (text === undefined) return undefined
+		// Where it listens instead stands under its own output, for as long as it runs so.
+		const said = live?.advisory
+		return {
+			name,
+			url: server.url,
+			port: server.port,
+			running: live !== undefined,
+			text: said
+				? `${text.slice(-SHOWN_BYTES)}${text.endsWith('\n') ? '' : '\n'}${said}\n`
+				: text.slice(-SHOWN_BYTES),
+		}
+	}
+
+	/** The folder of the project is not trusted, so the entry is not run for the person either. */
+	async refuseUntrusted(name: string): Promise<void> {
+		const file = await readLaunchFile(this.host.root).catch(() => undefined)
+		const entry = file?.entries.find((each) => each.name === name)
+		if (entry) this.notStarted(entry, 'failed', { cause: 'untrusted' })
+	}
+
+	/**
 	 * Which servers run for the project folder `root`: one of the conversation `mine` is, and one of
 	 * another. `stopped`: none of its own runs, and the person stopped one that has not run since
 	 * and that the launch file still `named`. `conversation` names it where its servers are not
@@ -356,14 +738,16 @@ export class DevServers {
 		return { ...found, stopped: !found.mine && named.some((name) => held?.has(name)) }
 	}
 
+	/** The person was asked about this line and said yes: a start waiting on it remembers that. */
+	approvedByPerson(command: string): void {
+		for (const server of this.mine())
+			if (server.jobId === '' && server.command === command) server.approved = true
+	}
+
 	/** The person stopped a background job: a server among them is theirs to ask for again. */
 	stoppedByPerson(jobId: string): void {
 		for (const server of this.mine())
-			if (server.jobId === jobId && this.alive(server)) {
-				server.stoppedBy = 'person'
-				const key = stoppedKey(this.host.conversationId, this.host.root)
-				personStopped.set(key, (personStopped.get(key) ?? new Set()).add(server.name))
-			}
+			if (server.jobId === jobId && this.alive(server)) this.heldByPerson(server)
 	}
 
 	/** The output of a server of this conversation, running or ended. */
@@ -428,6 +812,102 @@ export class DevServers {
 		return personStopped.get(stoppedKey(this.host.conversationId, this.host.root))
 	}
 
+	/** A stop of the person's holds past this session, until the server runs again. */
+	private heldByPerson(server: Server): void {
+		server.stoppedBy = 'person'
+		const key = stoppedKey(this.host.conversationId, this.host.root)
+		personStopped.set(key, (personStopped.get(key) ?? new Set()).add(server.name))
+	}
+
+	private notStarted(
+		entry: DevServerEntry,
+		state: Unstarted['state'],
+		failure: ServerFailure,
+	): void {
+		this.ended = this.ended.filter((each) => each.name !== entry.name)
+		this.unstarted.set(entry.name, {
+			state,
+			port: entry.port,
+			url: pageAddress(entry, entry.port),
+			attempt: nextAttempt(),
+			failure,
+		})
+	}
+
+	/** Whether its port is answered by another program, as a look at it now still finds. */
+	private async stillForeign(server: Server, signal?: AbortSignal): Promise<boolean> {
+		if (server.jobId === '' || server.state !== 'foreign') return false
+		const stop = signal ? AbortSignal.any([signal, this.closing.signal]) : this.closing.signal
+		await this.settle(server, this.probes.now() + START_MS, stop, false)
+		return server.state === 'foreign' && this.alive(server)
+	}
+
+	/** Ends one of this conversation's own that is to be run anew. */
+	private async end(server: Server): Promise<void> {
+		server.stoppedBy = 'namzu'
+		await this.host.jobs.kill(server.jobId)
+		this.retire(server)
+	}
+
+	/** Stops the server of this conversation whose port the one being started is to have. */
+	private async replace(server: Server): Promise<void> {
+		if (!servers.has(server) || server.jobId === '') return
+		this.heldByPerson(server)
+		await this.host.jobs.kill(server.jobId)
+		this.retire(server)
+	}
+
+	private async textOf(jobId: string, bytes?: number): Promise<string | undefined> {
+		try {
+			const file = this.host.jobs.get(jobId).outputFile
+			return (
+				(file === undefined ? undefined : await readLogFile(file, bytes)) ??
+				this.host.jobs.read(jobId).chunk
+			)
+		} catch {
+			return undefined
+		}
+	}
+
+	/** Why an ended server failed; undefined where it ran, or somebody stopped it. */
+	private failureOf(server: Ended): Promise<ServerFailure> | undefined {
+		if (server.answered || server.stopped) return undefined
+		server.failure ??= this.causeOf(server)
+		return server.failure
+	}
+
+	/** By the folder, the exit code and the port, in that order; the output only gives its line. */
+	private async causeOf(server: Ended): Promise<ServerFailure> {
+		const text = await this.textOf(server.jobId)
+		const line = text === undefined ? undefined : tellingLine(text)
+		const told = {
+			port: server.port,
+			...(line ? { line } : {}),
+			...(server.exit ? { exit: server.exit } : {}),
+		}
+		const folder = await stat(server.cwd).then(
+			(found) => found.isDirectory(),
+			() => false,
+		)
+		if (!folder) return { ...told, cause: 'folder_missing', folder: server.cwd }
+		// 9009 is what `cmd` answers for a command it does not have.
+		if (server.code === 127 || server.code === 9009) return { ...told, cause: 'command_not_found' }
+		if (server.code === 126) return { ...told, cause: 'permission_denied' }
+		if (await this.probes.reserved(server.port).catch(() => false))
+			return { ...told, cause: 'port_reserved' }
+		const known = this.claimant(server.port)
+		const holder = await this.holderOf(server.port).catch(() => undefined)
+		if (holder !== undefined)
+			return {
+				...told,
+				cause: 'port_held',
+				holder,
+				...(known ? { heldByServer: true as const } : {}),
+				...(known && known.owner !== this ? { heldElsewhere: true as const } : {}),
+			}
+		return { ...told, cause: 'exited' }
+	}
+
 	private mine(): Server[] {
 		return [...servers].filter((server) => server.owner === this)
 	}
@@ -445,18 +925,36 @@ export class DevServers {
 		for (const server of servers) if (!this.alive(server)) server.owner.retire(server)
 	}
 
+	/** Writes down what a running server is, so that a later Namzu can tell it from another's. */
+	private note(server: Server): void {
+		try {
+			server.group ??= this.host.jobs.get(server.jobId).pid
+		} catch {
+			return
+		}
+		if (server.group !== undefined) this.host.notes?.running(server.group)
+	}
+
 	/** Takes a server that has stopped off the running ones and keeps how it ended. */
 	private retire(server: Server): void {
 		if (!servers.delete(server) || server.jobId === '') return
+		if (server.group !== undefined) this.host.notes?.ended(server.group)
 		let how = 'ended'
+		let stopped = server.stoppedBy !== undefined
+		let code: number | undefined
+		let exit: string | undefined
 		try {
 			const job = this.host.jobs.get(server.jobId)
+			stopped ||= job.status === 'killed'
+			code = job.exitCode
+			exit = code === undefined ? job.signal : `exit code ${code}`
 			const at =
 				job.exitedAt === undefined ? '' : ` at ${new Date(job.exitedAt).toTimeString().slice(0, 8)}`
 			if (server.stoppedBy === 'person') how = `the person stopped it${at}`
-			else if (server.stoppedBy === 'namzu' || job.status === 'killed')
-				how = `Namzu stopped it${at}${job.stoppedBecause ? ` because ${job.stoppedBecause}` : ''}`
-			else {
+			else if (server.stoppedBy === 'namzu' || job.status === 'killed') {
+				const because = server.because ?? job.stoppedBecause
+				how = `Namzu stopped it${at}${because ? ` because ${because}` : ''}`
+			} else {
 				const code = job.exitCode === undefined ? (job.signal ?? '') : `exit code ${job.exitCode}`
 				how = `it ended by itself${at}${code ? ` (${code})` : ''}`
 			}
@@ -472,21 +970,42 @@ export class DevServers {
 				answered: server.state === 'up',
 				how,
 				byPerson: server.stoppedBy === 'person',
+				stopped,
+				url: server.url,
+				cwd: server.cwd,
+				attempt: server.attempt,
+				...(code !== undefined ? { code } : {}),
+				...(exit !== undefined ? { exit } : {}),
 			},
 		].slice(-KEPT_ENDED)
 	}
 
 	/** The running server of any conversation that has the port, or is about to. */
-	private claimant(port: number): Server | undefined {
-		return [...servers].find((server) => server.port === port && this.alive(server))
+	private claimant(port: number, except?: Server): Server | undefined {
+		return [...servers].find(
+			(server) => server !== except && server.port === port && this.alive(server),
+		)
 	}
 
 	/**
 	 * The port the entry starts on: its own when that is free, another one when the entry may be
 	 * moved, else the reason it is not started.
 	 */
-	private async choosePort(entry: DevServerEntry, file: LaunchFile): Promise<PortChoice> {
-		const holder = await this.holderOf(entry.port)
+	private async choosePort(
+		entry: DevServerEntry,
+		file: LaunchFile,
+		replaceOwn: boolean,
+	): Promise<PortChoice> {
+		const known = this.claimant(entry.port)
+		/** Who else has asked for the port, where this one would otherwise have taken `known`'s place. */
+		let spoken: Server | undefined
+		if (replaceOwn && known?.owner === this && known.jobId !== '')
+			if (!(await mayUseAnotherPort(entry))) {
+				// Only one start can take its place: a second one is told who has the port.
+				spoken = this.claimant(entry.port, known)
+				if (!spoken) return { port: entry.port, replaces: known }
+			}
+		const holder = await this.holderOf(entry.port, spoken ? known : undefined)
 		if (holder === undefined) return { port: entry.port }
 		const taken = `Port ${entry.port} is already taken by ${holder}`
 		if (!(await mayUseAnotherPort(entry)))
@@ -496,6 +1015,9 @@ export class DevServers {
 						? 'it asks for exactly that port'
 						: 'its command or script names a port of its own, or cannot be read'
 				}. Do not stop that process: tell the person, or open ${pageAddress(entry, entry.port)} if it is this project's server.`,
+				holder,
+				byServer: (spoken ?? known) !== undefined,
+				elsewhere: (spoken ?? known) !== undefined && (spoken ?? known)?.owner !== this,
 			}
 		const port = await this.otherPort(entry, file)
 		return {
@@ -515,9 +1037,22 @@ export class DevServers {
 		return this.probes.freePort()
 	}
 
-	/** Who has the port, in words; undefined when it is free. */
-	private async holderOf(port: number): Promise<string | undefined> {
+	/** The one port asked for, where it is free. */
+	private async heldPort(entry: DevServerEntry, port: number): Promise<PortChoice> {
 		const known = this.claimant(port)
+		const holder = await this.holderOf(port)
+		if (holder === undefined) return { port }
+		return {
+			refusal: `Port ${port} is already taken by ${holder}, so "${entry.name}" was not started.`,
+			holder,
+			byServer: known !== undefined,
+			elsewhere: known !== undefined && known.owner !== this,
+		}
+	}
+
+	/** Who has the port, in words; undefined when it is free. `except` is passed over. */
+	private async holderOf(port: number, except?: Server): Promise<string | undefined> {
+		const known = this.claimant(port, except)
 		if (known) {
 			if (known.owner === this) return `the server "${known.name}" of this conversation`
 			const conversation = await known.owner.host.conversation().catch(() => undefined)
@@ -548,6 +1083,7 @@ export class DevServers {
 		if (owner === 'foreign')
 			return {
 				state: 'foreign',
+				holder: describe(listeners[0] as Listener),
 				note: `Port ${server.port} answers, but what listens there is ${describe(listeners[0] as Listener)}, which "${server.name}" did not start, so its page was not opened.`,
 			}
 		return {
@@ -593,6 +1129,10 @@ export class DevServers {
 		if (sight.state === 'gone' || server.state === 'up') return true
 		server.state = sight.state
 		server.note = sight.note
+		server.holder = sight.holder
+		server.advisory = undefined
+		// Said again now that all it starts is there.
+		this.note(server)
 		if (sight.state === 'up') await this.before(until, this.show(server, late), signal)
 		return true
 	}
@@ -606,6 +1146,7 @@ export class DevServers {
 	}
 
 	private async open(server: Server, late: boolean): Promise<void> {
+		if (server.pageShown) return
 		if (!isLocalAddress(server.url)) {
 			server.note = `Its address is not on this machine, so open ${server.url} with the browser tool.`
 			return
@@ -636,12 +1177,29 @@ export class DevServers {
 	private async watch(server: Server): Promise<void> {
 		try {
 			const decided = await this.follow(server, WATCH_MS, WATCH_STEP_MS, undefined, true)
-			if (!decided && !this.closing.signal.aborted && server.state === 'starting')
+			if (!decided && !this.closing.signal.aborted && server.state === 'starting') {
+				// Said as silent at once; where it listens instead takes a look of its own.
 				server.state = 'silent'
+				server.advisory = await this.elsewhere(server)
+				this.note(server)
+			}
 		} catch (error) {
 			server.state = 'silent'
 			server.note = `Watching its port failed: ${error instanceof Error ? error.message : String(error)}`
 		}
+	}
+
+	/**
+	 * Where a server that never answered on its port listens instead, in words: the port in the
+	 * launch file may only have been a guess. Undefined where it listens nowhere else.
+	 */
+	private async elsewhere(server: Server): Promise<string | undefined> {
+		const root = this.alive(server) ? this.host.jobs.get(server.jobId).pid : undefined
+		if (root === undefined) return undefined
+		const ports = await this.probes.ports(root).catch((): readonly number[] => [])
+		if (ports.length === 0 || ports.includes(server.port)) return undefined
+		const named = `${ports.length === 1 ? 'port' : 'ports'} ${ports.join(', ')}`
+		return `"${server.name}" listens on ${named}, not on port ${server.port}, which it was given. Set "port" in ${LAUNCH_FILE} to the one it listens on, or have it use PORT.`
 	}
 
 	private standing(server: Server): string {
@@ -651,7 +1209,7 @@ export class DevServers {
 		if (server.state === 'up') return `running at ${server.url} (${job}).${note}`
 		if (server.state === 'foreign') return `running (${job}). ${server.note}`
 		if (server.state === 'silent')
-			return `running (${job}), but port ${server.port} has not answered. Read its output, and set "port" in ${LAUNCH_FILE} to the port it prints.`
+			return `running (${job}), but port ${server.port} has not answered. ${server.advisory ?? `Read its output, and set "port" in ${LAUNCH_FILE} to the port it prints.`}`
 		return `starting (${job}); port ${server.port} does not answer yet.${note}`
 	}
 
@@ -732,7 +1290,77 @@ export class DevServers {
 	}
 }
 
-type PortChoice = { readonly port: number; readonly moved?: string } | { readonly refusal: string }
+/** The launch file's servers where no conversation holds any of them: all stopped. */
+export async function stoppedServers(
+	root: string,
+	probes: Pick<ServerProbes, 'taken'> = hostProbes,
+): Promise<ServersSnapshot> {
+	const file = await readLaunchFile(root).catch(() => undefined)
+	return { servers: await marked(listed(file).map(stoppedRow), probes), jobs: [] }
+}
+
+/** The rows, those that do not run marked where something answers on their port all the same. */
+function marked(rows: readonly ServerRow[], probes: Pick<ServerProbes, 'taken'>) {
+	return Promise.all(
+		rows.map(async (row) => {
+			if (row.live || row.external || (row.state !== 'stopped' && row.state !== 'failed'))
+				return row
+			const taken = await probes.taken(row.port, BUSY_MS).catch(() => false)
+			return taken ? { ...row, busy: true as const } : row
+		}),
+	)
+}
+
+/** The entries the application shows: the usable ones, then those whose folder is not there. */
+function listed(file: LaunchFile | undefined): DevServerEntry[] {
+	return [
+		...(file?.entries ?? []),
+		...(file?.skipped.flatMap((each) => (each.absent ? [each.absent] : [])) ?? []),
+	]
+}
+
+function stoppedRow(entry: DevServerEntry): ServerRow {
+	return {
+		name: entry.name,
+		port: entry.port,
+		url: pageAddress(entry, entry.port),
+		state: 'stopped',
+		attempt: 0,
+		...(entry.argv.length === 0 ? { external: true as const } : {}),
+	}
+}
+
+type PortChoice =
+	| { readonly port: number; readonly moved?: string; readonly replaces?: Server }
+	| {
+			readonly refusal: string
+			readonly holder: string
+			readonly byServer: boolean
+			readonly elsewhere: boolean
+	  }
+
+/** A server that is being started or runs, as the application shows it. */
+function liveRow(server: Server): ServerRow {
+	const base = {
+		name: server.name,
+		port: server.port,
+		url: server.url,
+		attempt: server.attempt,
+	}
+	if (server.jobId === '') return { ...base, state: 'starting' }
+	const job = { ...base, live: true as const, jobId: server.jobId, log: true as const }
+	if (server.state === 'foreign')
+		return {
+			...job,
+			state: 'failed',
+			failure: {
+				cause: 'port_held',
+				port: server.port,
+				...(server.holder ? { holder: server.holder } : {}),
+			},
+		}
+	return { ...job, state: server.state === 'starting' ? 'starting' : 'running' }
+}
 
 /** How an ended server is told, and what follows from who ended it. */
 function endedLine(server: Ended): string {

@@ -80,6 +80,7 @@ import {
 	resolveTriggerThreshold,
 	resolveWorkflowLimits,
 	turnContextEntries,
+	turnsLeftByRewinds,
 	turnsReplacedByEdits,
 	wakeBudgetFromEnv,
 } from '@namzu/sdk'
@@ -15402,9 +15403,13 @@ function AppBody({
 					? (await readConversationRecords(sessions, scope.sessionId, 'tolerant').catch(() => null))
 							?.records
 					: undefined
+			const left: ReadonlySet<string> = turnsLeftByRewinds(records ?? [])
 			const rows = buildRewindRows(
 				candidates,
-				store?.list({ includeSkipped: true }),
+				// A turn a rewind took out stands at no prompt.
+				store
+					?.list({ includeSkipped: true })
+					.filter((turn) => !left.has(turn.turnId)),
 				history,
 				turnsReplacedByEdits(records ?? []),
 			)

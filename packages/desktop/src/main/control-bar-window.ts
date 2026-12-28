@@ -226,6 +226,8 @@ interface ControlOptions {
 	askMicrophone?(): boolean | Promise<boolean>
 	/** Opens the system's page where microphone access is given. */
 	openMicrophoneSettings?(): void
+	/** Told as the bar's page is about to be given the microphone. */
+	microphoneGranted?(): void
 	computerAllowed(projectId: string): boolean
 	continuous(): boolean
 	/** Whether the bar makes a sound when it starts and stops listening. On when absent. */
@@ -512,6 +514,8 @@ interface Panel {
 	reply?: { result: string; dismiss?: () => void }
 	drawing?: object
 	dictation: DictationGate
+	/** The last task sent from the bar's local voice, and what was said after it began. */
+	said?: { request: string; more: string[] }
 	/** The live model's name for its work, and the one still waiting to be shown. */
 	title?: string
 	naming?: { title: string; timer: ReturnType<typeof setTimeout> }
@@ -928,7 +932,10 @@ export class ControlBar {
 				throw new ExpectedHostAnswer('Voice input stopped.')
 			p.dictation.clear()
 			if (continuous === true) options.history?.voice('local')
-			p.voice.noteTask(p.session.state.running || !!p.session.state.approval)
+			p.voice.noteTask(
+				p.session.state.running || !!p.session.state.approval,
+				!!p.session.state.approval,
+			)
 			return p.voice.start(continuous === true).then(() => {
 				if (p.voice.active && this.panel === p && p.visible) p.session.prepare()
 			})
@@ -1510,10 +1517,50 @@ export class ControlBar {
 				return
 			}
 		}
-		return p.session.send(text)
+		const sent = p.session.send(text)
+		// Only a task from the bar's own local voice can be added to by speaking.
+		p.said =
+			dictation !== undefined && p.voice.continuous && !p.plan
+				? { request: (text as string).trim(), more: [] }
+				: undefined
+		return sent
 	}
 
-	private transcript(p: Panel, text: string, review: boolean) {
+	/**
+	 * What is said before the task from local voice has done anything is the rest of its sentence:
+	 * the task is taken back and both go as one request. Nothing is asked, and the words are not
+	 * judged. A task that has done something is never started again.
+	 */
+	private goOn(p: Panel, text: string): boolean {
+		const said = p.said
+		if (!said || !p.voice.continuous || p.plan) return false
+		if ([said.request, ...said.more, text].join(' ').length > 4000) return false
+		// Already being taken back: this goes with the rest.
+		if (said.more.length) {
+			said.more.push(text.trim())
+			return true
+		}
+		const restarting = p.session.restart(() => {
+			if (this.panel !== p || !p.visible || p.window.isDestroyed() || !p.window.isVisible())
+				return undefined
+			said.request = [said.request, ...said.more.splice(0)].join(' ')
+			this.clearPresentation(p)
+			this.ink.clear()
+			return said.request
+		})
+		if (!restarting) return false
+		said.more.push(text.trim())
+		void restarting.then((outcome) => {
+			if (outcome === 'sent') return
+			said.more.length = 0
+			// The task went on after all: these words were not taken, which the bar says as before.
+			if (outcome === 'refused' && this.panel === p && !p.window.isDestroyed())
+				p.window.webContents.send('control-bar:voice-transcript', { text, dictation: 0 })
+		})
+		return true
+	}
+
+	private transcript(p: Panel, text: string, review: boolean, overCard = false) {
 		if (
 			this.panel !== p ||
 			!p.visible ||
@@ -1526,6 +1573,7 @@ export class ControlBar {
 		// A correction is put in the person's box, to be sent once the work has stopped.
 		this.options.history?.add('said', text, correction)
 		if (correction) p.session.stop()
+		else if (!overCard && this.goOn(p, text)) return
 		const dictation = correction
 			? -1
 			: p.dictation.offer(text, review || p.session.state.running || !!p.session.state.approval)
@@ -2786,7 +2834,7 @@ export class ControlBar {
 			const result = p.session.state.result
 			if (result && !p.reply && !p.session.state.running) p.reply = { result }
 		}
-		p.voice.noteTask(state.running || !!state.approval)
+		p.voice.noteTask(state.running || !!state.approval, !!state.approval)
 		p.plan?.input.noteTask(state.running || !!state.approval || !!p.plan.replies.view?.running)
 		if (state.running || state.approval) p.dictation.clear()
 		if (this.panel !== p || !p.ready || p.window.isDestroyed()) return
@@ -3303,7 +3351,7 @@ export class ControlBar {
 		})
 		const voice = new ControlBarVoice({
 			service: listening,
-			transcript: (text, review) => this.transcript(panel, text, review),
+			transcript: (text, review, overCard) => this.transcript(panel, text, review, overCard),
 			stopTask: () => this.spokenStop(panel),
 			failed: (message) => {
 				if (!win.isDestroyed()) win.webContents.send('control-bar:voice-failed', message)
@@ -3333,6 +3381,7 @@ export class ControlBar {
 			page: () => this.url,
 			isOwnWindow: (contents: unknown) => !win.isDestroyed() && contents === win.webContents,
 			system: () => this.options.askMicrophone?.() ?? true,
+			granted: () => this.options.microphoneGranted?.(),
 			listening: () =>
 				this.panel === panel &&
 				panel.visible &&
@@ -3504,6 +3553,12 @@ export class ControlBar {
 	/** Speech being taken in that is not text yet. */
 	get listening(): boolean {
 		return this.panel?.voice?.active === true
+	}
+
+	/** A voice of the bar has the microphone, or is opening it. */
+	get holdsMicrophone(): boolean {
+		const p = this.panel
+		return !!p && (p.voice.active || !!p.plan || !!p.shared || !!p.reconnect)
 	}
 
 	/** Words or queued requests that would be gone after a restart. */

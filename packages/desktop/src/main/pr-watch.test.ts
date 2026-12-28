@@ -1,6 +1,6 @@
 // The watch of a pull request: what it sends to the conversation and when, and when it says nothing.
 // GitHub and the conversation are stand-ins and the clock is Vitest's.
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -311,4 +311,11 @@ describe('a pull request that is merged or closed', () => {
 		await wait(FIRST + EVERY)
 		expect(host.archive).not.toHaveBeenCalled()
 	})
+})
+
+it('hears of every message the person sends, an edit and one from the mini window too', () => {
+	// The handlers live in the app's entry, which no test starts: they are held by reading.
+	const app = readFileSync(new URL('./index.ts', import.meta.url), 'utf8')
+	for (const call of ['send', 'sendCurrent', 'sendFollowUp', 'editLastMessage'])
+		expect(app).toMatch(new RegExp(`personWrote\\(id\\)\\s+return operator\\.${call}\\(id, `))
 })

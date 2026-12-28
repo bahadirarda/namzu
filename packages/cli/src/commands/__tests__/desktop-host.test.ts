@@ -98,25 +98,6 @@ afterEach(() => {
 	removeTempDir(root)
 })
 
-it('ends the development servers of an owned conversation when the app asks', async () => {
-	const owner = runtime()
-	const stop = vi.spyOn(owner, 'stopServers').mockResolvedValue()
-	const host = createDesktopHostExtensions(owner, cwd)
-	host['namzu/project/trust']({ confirmed: true, cwd })
-	const { state, sessionId } = await seeded()
-	try {
-		expect(await host['namzu/jobs/stop-servers']({ sessionId })).toEqual({})
-		expect(stop).toHaveBeenCalledExactlyOnceWith(sessionId)
-		await expect(
-			host['namzu/jobs/stop-servers']({ sessionId: generateSessionId() }),
-		).rejects.toThrow()
-		expect(stop).toHaveBeenCalledOnce()
-	} finally {
-		closeSessions(state)
-		await owner.close()
-	}
-})
-
 it('does not treat an unreadable task as a deletion or expose its parse error', async () => {
 	const owner = runtime()
 	const host = createDesktopHostExtensions(owner, cwd)
@@ -3130,6 +3111,76 @@ it('refuses corrupt archive history and open parked turns without mutating eithe
 		}
 		expect((await sessionStorage.readConversationRecords(state, parkedId))?.archived).toBe(false)
 	} finally {
+		closeSessions(state)
+		await owner.close()
+	}
+})
+
+it('stops a conversation’s development servers when it is put away, and nothing while other work runs', async () => {
+	const owner = runtime()
+	const host = createDesktopHostExtensions(owner, cwd)
+	host['namzu/project/trust']({ confirmed: true, cwd })
+	const { state, sessionId } = await seeded()
+	const second = await seeded()
+	const missingId = generateSessionId()
+	const running = new Set<string>()
+	vi.spyOn(owner, 'jobs').mockImplementation(
+		() =>
+			['job-web', 'job-other'].map((id) => ({
+				id,
+				status: running.has(id) ? 'running' : 'killed',
+			})) as unknown as readonly sdk.BackgroundJob[],
+	)
+	const servers = owner.devServers
+	if (!servers) throw new Error('This runtime has no development servers.')
+	vi.spyOn(servers, 'list').mockImplementation(async () => ({
+		servers: running.has('job-web')
+			? [
+					{
+						name: 'web',
+						port: 4173,
+						url: 'http://localhost:4173',
+						state: 'running' as const,
+						attempt: 1,
+						live: true as const,
+						jobId: 'job-web',
+					},
+				]
+			: [],
+		jobs: [],
+	}))
+	let stops = true
+	const stopAll = vi.spyOn(servers, 'stopAll').mockImplementation(async () => {
+		if (stops) running.delete('job-web')
+	})
+	const archive = (id: string) => host['namzu/conversations/archive']({ sessionId: id })
+	const remove = (id: string) =>
+		host['namzu/conversations/delete']({ sessionId: id, confirmed: true })
+	try {
+		// Something else runs too: refused as ever, with the server left running.
+		running.add('job-web').add('job-other')
+		await expect(archive(sessionId)).rejects.toThrow('background work')
+		await expect(remove(sessionId)).rejects.toThrow('background work')
+		expect(stopAll).not.toHaveBeenCalled()
+
+		// A server that could not be stopped keeps the conversation.
+		running.delete('job-other')
+		stops = false
+		await expect(archive(sessionId)).rejects.toThrow('background work')
+		await expect(remove(sessionId)).rejects.toThrow('background work')
+		expect((await sessionStorage.readConversationRecords(state, sessionId))?.archived).toBe(false)
+
+		stops = true
+		expect(await archive(sessionId)).toMatchObject({ archived: true })
+		expect(running.size).toBe(0)
+		running.add('job-web')
+		expect(await archive(missingId)).toMatchObject({ missing: true })
+		expect(running.size).toBe(0)
+		running.add('job-web')
+		expect(await remove(second.sessionId)).toMatchObject({ deleted: true })
+		expect(running.size).toBe(0)
+	} finally {
+		closeSessions(second.state)
 		closeSessions(state)
 		await owner.close()
 	}

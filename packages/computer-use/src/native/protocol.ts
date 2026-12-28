@@ -32,6 +32,57 @@ export const LEGACY_NATIVE_PROTOCOL = 'namzu-win/1'
 /** The largest id or revision either side writes: a JavaScript number holds it exactly. */
 export const MAX_SAFE_ID = Number.MAX_SAFE_INTEGER
 
+/** The keys the helper can watch being held. */
+export type NativeHoldKey = 'right-control' | 'right-shift'
+
+/** What kind of field has the keyboard; `unknown` where the system would not say. */
+export type NativeFieldKind = 'text' | 'password' | 'none' | 'unknown'
+
+/** Why the helper stopped typing. */
+export type NativeTypeStop =
+	| 'window'
+	| 'control'
+	| 'input'
+	| 'secure'
+	| 'terminal'
+	| 'elevated'
+	| 'blocked'
+
+export interface NativeDictationTargetReply {
+	readonly token: number
+	readonly field: NativeFieldKind
+	/** A terminal that the application's name does not tell. */
+	readonly terminal: boolean
+	readonly windowId?: string
+	readonly processId?: number
+	readonly processName?: string
+	/** The program the control belongs to, where it is another than the window's. */
+	readonly controlProcessName?: string
+}
+
+export interface NativeDictationPlaceReply {
+	readonly same: boolean
+	readonly field: NativeFieldKind
+	readonly before?: string
+	readonly revision: number
+}
+
+export interface NativeDictationTypeReply {
+	/** UTF-16 units the system took. */
+	readonly typed: number
+	readonly stopped?: NativeTypeStop
+}
+
+export interface NativeHoldWaitReply {
+	readonly events: readonly {
+		readonly seq: number
+		readonly state: 'down' | 'up' | 'other'
+	}[]
+	readonly seq: number
+	/** False once the watch has ended. */
+	readonly watching: boolean
+}
+
 export type NativeOp =
 	| 'hello'
 	| 'windows'
@@ -60,6 +111,15 @@ export type NativeOp =
 	| 'presence.glow_on'
 	| 'presence.glow_off'
 	| 'presence.heartbeat'
+	| 'dictation.target'
+	| 'dictation.place'
+	| 'dictation.person'
+	| 'dictation.type'
+	| 'hold.start'
+	| 'hold.wait'
+	| 'hold.stop'
+	| 'sound.quiet'
+	| 'sound.restore'
 	| 'cancel'
 	| 'quit'
 
@@ -123,6 +183,31 @@ export type NativeRequest =
 	| NativePresenceGlowOnRequest
 	| { readonly op: 'presence.glow_off' }
 	| { readonly op: 'presence.heartbeat' }
+	/** Which window and control have the keyboard, and what kind of field that is. */
+	| { readonly op: 'dictation.target' }
+	| { readonly op: 'dictation.place'; readonly token: number }
+	| { readonly op: 'dictation.person' }
+	/** Types at the caret, never a control character; needs `monitor.start` with `input`. */
+	| {
+			readonly op: 'dictation.type'
+			readonly token: number
+			readonly text: string
+			/** From `dictation.place`, for the first part. */
+			readonly revision?: number
+			/** Into an editor that can hold a terminal: an unnamed control there may be that terminal. */
+			readonly editor?: boolean
+	  }
+	| { readonly op: 'hold.start'; readonly key: NativeHoldKey }
+	/** Answered when the held key did something after `after`, or when the wait is over. */
+	| {
+			readonly op: 'hold.wait'
+			readonly after?: number
+			readonly timeoutMs?: number
+	  }
+	| { readonly op: 'hold.stop' }
+	/** Mutes the default output until `sound.restore`, at the latest until the helper ends. */
+	| { readonly op: 'sound.quiet' }
+	| { readonly op: 'sound.restore' }
 	| { readonly op: 'cancel'; readonly target: number }
 	| { readonly op: 'quit' }
 
@@ -589,6 +674,15 @@ export interface NativeReplyBodies {
 	readonly 'presence.glow_on': NativePresenceGlowReply
 	readonly 'presence.glow_off': Record<string, never>
 	readonly 'presence.heartbeat': Record<string, never>
+	readonly 'dictation.target': NativeDictationTargetReply
+	readonly 'dictation.place': NativeDictationPlaceReply
+	readonly 'dictation.person': { readonly acting: boolean }
+	readonly 'dictation.type': NativeDictationTypeReply
+	readonly 'hold.start': Record<string, never>
+	readonly 'hold.wait': NativeHoldWaitReply
+	readonly 'hold.stop': Record<string, never>
+	readonly 'sound.quiet': Record<string, never>
+	readonly 'sound.restore': Record<string, never>
 	readonly cancel: Record<string, never>
 	readonly quit: Record<string, never>
 }
@@ -1094,6 +1188,62 @@ function watchEvent(v: unknown, path: string): NativeWatchEvent {
 	return out
 }
 
+const FIELD_KINDS: readonly NativeFieldKind[] = ['text', 'password', 'none', 'unknown']
+const TYPE_STOPS: readonly NativeTypeStop[] = [
+	'window',
+	'control',
+	'input',
+	'secure',
+	'terminal',
+	'elevated',
+	'blocked',
+]
+
+function dictationTarget(o: Obj): NativeDictationTargetReply {
+	const path = 'dictation.target'
+	const out: {
+		-readonly [K in keyof NativeDictationTargetReply]: NativeDictationTargetReply[K]
+	} = {
+		token: int(o, 'token', path),
+		field: oneOf(o.field, FIELD_KINDS, `${path}.field`),
+		terminal: bool(o, 'terminal', path),
+	}
+	for (const key of ['windowId', 'processName', 'controlProcessName'] as const) {
+		const text = optStr(o, key, path)
+		if (text !== undefined) out[key] = text
+	}
+	const processId = optInt(o, 'processId', path)
+	if (processId !== undefined) out.processId = processId
+	return out
+}
+
+function dictationPlace(o: Obj): NativeDictationPlaceReply {
+	const path = 'dictation.place'
+	const before = optStr(o, 'before', path)
+	return {
+		same: bool(o, 'same', path),
+		field: oneOf(o.field, FIELD_KINDS, `${path}.field`),
+		...(before !== undefined ? { before } : {}),
+		revision: int(o, 'revision', path),
+	}
+}
+
+function holdWait(o: Obj): NativeHoldWaitReply {
+	const path = 'hold.wait'
+	return {
+		events: arr(o, 'events', path).map((v, i) => {
+			const at = `${path}.events[${i}]`
+			const e = obj(v, at)
+			return {
+				seq: int(e, 'seq', at),
+				state: oneOf(e.state, ['down', 'up', 'other'] as const, `${at}.state`),
+			}
+		}),
+		seq: int(o, 'seq', path),
+		watching: bool(o, 'watching', path),
+	}
+}
+
 function body(op: NativeOp, o: Obj): NativeReplyBodies[NativeOp] {
 	switch (op) {
 		case 'hello':
@@ -1172,6 +1322,27 @@ function body(op: NativeOp, o: Obj): NativeReplyBodies[NativeOp] {
 				monitors: int(o, 'monitors', 'presence.glow_on'),
 				excluded: bool(o, 'excluded', 'presence.glow_on'),
 			}
+		case 'dictation.target':
+			return dictationTarget(o)
+		case 'dictation.place':
+			return dictationPlace(o)
+		case 'dictation.person':
+			return { acting: bool(o, 'acting', 'dictation.person') }
+		case 'dictation.type': {
+			const typed = int(o, 'typed', 'dictation.type')
+			return o.stopped === undefined
+				? { typed }
+				: {
+						typed,
+						stopped: oneOf(o.stopped, TYPE_STOPS, 'dictation.type.stopped'),
+					}
+		}
+		case 'hold.wait':
+			return holdWait(o)
+		case 'hold.start':
+		case 'hold.stop':
+		case 'sound.quiet':
+		case 'sound.restore':
 		case 'monitor.stop':
 		case 'watch.stop':
 		case 'presence.hide':

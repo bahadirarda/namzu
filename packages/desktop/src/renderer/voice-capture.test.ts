@@ -120,6 +120,30 @@ describe('VoiceCapture', () => {
 		capture.stop()
 	})
 
+	it('sends what had not filled a piece when it is finished, and nothing when stopped', async () => {
+		for (const [end, whole] of [
+			// One whole piece, then what was left of the next.
+			['finish', [true, false]],
+			['stop', [true]],
+		] as const) {
+			const { environment, worklet, track } = fakeEnvironment({ rate: 16_000 })
+			const chunks: Float32Array[] = []
+			const capture = new VoiceCapture(
+				environment,
+				(samples) => chunks.push(samples),
+				() => {},
+			)
+			await capture.start()
+			// 120 ms: more than one piece, less than two.
+			for (let index = 0; index < 6; index++)
+				worklet.port.onmessage?.({ data: sineBlock(16_000, 320) })
+			capture[end]()
+			capture[end]()
+			expect(chunks.map((chunk) => chunk.length === 1600)).toEqual(whole)
+			expect(track.stop).toHaveBeenCalledOnce()
+		}
+	})
+
 	it('stops the tracks, closes the context and goes quiet when stopped', async () => {
 		const { environment, context, track, worklet } = fakeEnvironment()
 		const chunks: Float32Array[] = []

@@ -127,6 +127,15 @@ export const MODEL_POPUP_PLACEMENT = {
 	fallbackAxisSide: 'none',
 } as const
 
+/** Moves the keyboard within the open popup it stands in; a popup only now opening places it itself. */
+function focusInPopup(selector: string) {
+	if (typeof document === 'undefined') return
+	document.activeElement
+		?.closest('[role="dialog"]')
+		?.querySelector<HTMLElement>(selector)
+		?.focus({ preventScroll: true })
+}
+
 /**
  * The speed control: a lightning bolt before the model name. It opens three plain rows (Standard,
  * Fast, Ultrafast), a check on the one in use; the choice applies to the next message. The bolt is
@@ -237,11 +246,14 @@ export function ModelPicker({
 	startFailed,
 	unconnected = false,
 	openRequest = 0,
+	effortRequest = 0,
 	personalModels = false,
 	triggerText,
 }: {
 	/** A counter: each rise opens the list, so "/model" can ask for it from outside. */
 	openRequest?: number
+	/** Counts the presses that ask for effort: the popup opens with the slider in hand. */
+	effortRequest?: number
 	personalModels?: boolean
 	triggerText?: string
 	providers: ProviderView
@@ -303,9 +315,15 @@ export function ModelPicker({
 		seenRequest.current = openRequest
 		if (!pickerDisabled) {
 			setView('models')
+			// As the button does: not on the list of another service last looked through.
+			setBrowseProvider(choice.provider)
 			setOpen(true)
+			// Already open with the keyboard on effort: it goes back to the list.
+			setAskedForEffort(false)
+			focusInPopup('[role="radio"][aria-checked="true"]')
 		}
-	}, [openRequest, pickerDisabled])
+	}, [openRequest, pickerDisabled, choice.provider])
+	const [askedForEffort, setAskedForEffort] = useState(false)
 	const [view, setView] = useState<View>('models')
 	// Set when the person steps back from More, so focus lands on the "More" row they came from.
 	const returnToMore = useRef(false)
@@ -391,6 +409,24 @@ export function ModelPicker({
 		: undefined
 	const shownEffort = onEffortChange ? resolveEffort(settings, effort) : undefined
 	const effortChoices = shownEffort?.levels.length ?? 0
+	const seenEffortRequest = useRef(effortRequest)
+	useEffect(() => {
+		if (seenEffortRequest.current === effortRequest) return
+		// The model's levels are still being read: the press waits for them.
+		if (settings === null && !pickerDisabled && !running) return
+		seenEffortRequest.current = effortRequest
+		// A model with no choice of effort, or a reply in progress, has nothing to open.
+		if (pickerDisabled || running || effortChoices < 2) return
+		setAskedForEffort(true)
+		setView('models')
+		setBrowseProvider(choice.provider)
+		setOpen(true)
+		// Already open with the keyboard on a model: it goes to effort.
+		focusInPopup('input[type="range"]')
+	}, [effortRequest, pickerDisabled, running, effortChoices, settings, choice.provider])
+	useEffect(() => {
+		if (!open) setAskedForEffort(false)
+	}, [open])
 	useEffect(() => {
 		if (pickerDisabled) setOpen(false)
 	}, [pickerDisabled])
@@ -660,6 +696,7 @@ export function ModelPicker({
 										(settings === null || effortChoices >= 2 || hypermode) && (
 											<ComposerEffortPanel
 												variant="inline"
+												takeFocus={askedForEffort}
 												scope={JSON.stringify([projectId, sessionId, choice.provider, modelId])}
 												modelLabel={label}
 												levels={shownEffort?.levels ?? []}

@@ -6,6 +6,7 @@ import {
 	VOICE_BARGE_IN_MS,
 	type VoiceInputEvent,
 	type VoiceInputPhase,
+	type VoiceInputWay,
 } from '../shared/voice-input-protocol.js'
 import { plainErrorText } from './plain-error.js'
 import type { LocalSpeechControls, LocalSpeechSnapshot } from './use-local-speech.js'
@@ -17,11 +18,13 @@ import {
 } from './voice-capture.js'
 
 export interface VoiceInputRendererApi {
-	voiceInputStart?(sessionId: string): Promise<void>
+	voiceInputStart?(sessionId: string, way?: VoiceInputWay, take?: number): Promise<void>
 	voiceInputAudio?(sessionId: string, samples: Float32Array): Promise<void>
+	voiceInputFinish?(): Promise<void>
 	voiceInputStop?(): Promise<void>
 	onVoiceInputEvent?(listener: (event: VoiceInputEvent) => void): () => void
 	settings?(): Promise<DesktopSettings>
+	setSettings?(patch: Partial<DesktopSettings>): Promise<unknown>
 	openMicrophoneSettings?(): Promise<void>
 	onEvent?(listener: (event: DesktopEvent) => void): () => void
 }
@@ -40,6 +43,10 @@ export interface VoiceNotice {
 export interface VoiceInputSnapshot {
 	supported: boolean
 	phase: VoiceMicPhase
+	/** What the microphone does, as last chosen; absent until that is read. */
+	way?: VoiceInputWay
+	/** What the take under way does, which another choice made meanwhile does not change. */
+	taking?: VoiceInputWay
 	notice?: VoiceNotice
 }
 
@@ -63,6 +70,29 @@ export interface VoiceInputCallbacks {
 	sent?(sessionId: string): void
 	/** A stop word ended the reply, so it must not be read aloud. */
 	replyStopped?(sessionId: string): void
+	/** A dictation began in the box of this place. */
+	dictating?(owner: string): void
+	/** One finished piece of it, to be written into that box. */
+	words?(owner: string, text: string): void
+	/** The whole of it, tidied, to take the place of what was written. */
+	cleaned?(owner: string, text: string): void
+	/** It was cancelled: what it wrote is taken out again. */
+	cancelled?(owner: string): void
+}
+
+/** One opening of the microphone, for one place. */
+interface Take {
+	/** Tells this opening's events from those of an earlier one that arrive late. */
+	id: number
+	sessionId: string
+	way: VoiceInputWay
+	capture?: VoiceCapture
+	/** A dictation has been announced to its box, so cancelling it has something to undo. */
+	dictating?: boolean
+	/** The microphone is closed and the last words are still on their way. */
+	finishing?: boolean
+	/** What it wrote is being tidied; all of it has arrived. */
+	tidying?: boolean
 }
 
 /** One per window. Owns the microphone while listening and mirrors what main reports. */
@@ -73,10 +103,13 @@ export class VoiceInputController {
 	private connected = false
 	private lifetime = 0
 	private sessionId: string | undefined
-	private active: { sessionId: string; capture?: VoiceCapture } | undefined
+	/** Whether that place is a conversation, so a message can be sent to it. */
+	private conversation = false
+	private active: Take | undefined
 	private reported: VoiceInputPhase = 'listening'
 	/** The name of the chosen microphone; empty or absent is the system default. */
 	private microphone: string | undefined
+	private settingsRead: Promise<void> = Promise.resolve()
 	private generation = 0
 	private starting = false
 
@@ -114,15 +147,17 @@ export class VoiceInputController {
 		const events = this.api.onVoiceInputEvent?.((event) => live() && this.event(event))
 		if (events) stops.push(events)
 		const settings = this.api.onEvent?.((event) => {
-			if (live() && event.kind === 'settings') this.microphone = event.settings.microphone
+			if (live() && event.kind === 'settings') this.saved(event.settings)
 		})
 		if (settings) stops.push(settings)
-		void this.api
-			.settings?.()
-			.then((value) => {
-				if (live()) this.microphone = value.microphone
-			})
-			.catch(() => undefined)
+		this.settingsRead = Promise.resolve(this.api.settings?.()).then(
+			(value) => {
+				if (live()) this.saved(value)
+			},
+			() => {
+				if (live()) this.saved(undefined)
+			},
+		)
 		this.unsubscribe = stops
 		return () => {
 			if (this.lifetime !== lifetime) return
@@ -133,8 +168,17 @@ export class VoiceInputController {
 		}
 	}
 
-	/** The conversation this window shows. Listening belongs to one and stops when it changes. */
-	setOwner(sessionId: string | undefined): void {
+	private saved(settings: DesktopSettings | undefined): void {
+		this.microphone = settings?.microphone
+		this.update({ way: settings?.voiceInputWay ?? 'dictate' })
+	}
+
+	/**
+	 * The place this window's box belongs to, and whether it is a conversation yet. Listening belongs
+	 * to one place and stops when it changes.
+	 */
+	setOwner(sessionId: string | undefined, conversation = Boolean(sessionId)): void {
+		this.conversation = conversation
 		if (sessionId === this.sessionId) return
 		this.sessionId = sessionId
 		if (this.snapshot.phase !== 'off' || this.snapshot.notice) {
@@ -146,12 +190,35 @@ export class VoiceInputController {
 	toggle = (): void => {
 		if (!this.snapshot.supported) return
 		if (this.snapshot.phase !== 'off') {
-			this.teardown(true)
-			this.update({ phase: 'off', notice: undefined })
+			const active = this.active
+			// The last words are on their way; only a cancel drops them now.
+			if (active?.finishing) return
+			if (active?.way === 'dictate' && this.snapshot.phase !== 'starting') this.finish(active)
+			else this.turnOff()
 			return
 		}
 		if (!this.sessionId) return
 		void this.start()
+	}
+
+	/**
+	 * Ends a dictation and takes out what it wrote. While it is only being tidied, the words are
+	 * all there: they stay as they are, and the tidying is given up.
+	 */
+	cancel = (): void => {
+		const active = this.active
+		if (!active || active.way !== 'dictate') return
+		this.turnOff()
+		if (active.dictating && !active.tidying) this.callbacks.cancelled?.(active.sessionId)
+	}
+
+	/** The other way was picked beside the microphone; it is remembered. */
+	choose = (way: VoiceInputWay): void => {
+		if (way === this.snapshot.way) return
+		// A take under the other way ends first; what a dictation wrote stays.
+		if (this.snapshot.phase !== 'off') this.toggle()
+		this.update({ way, notice: undefined })
+		void this.api.setSettings?.({ voiceInputWay: way }).catch(() => undefined)
 	}
 
 	openMicrophoneSettings = (): void => {
@@ -166,11 +233,22 @@ export class VoiceInputController {
 		const generation = ++this.generation
 		const stale = () => this.generation !== generation || !this.connected
 		this.reported = 'listening'
-		this.update({ phase: 'starting', notice: undefined })
-		const active: { sessionId: string; capture?: VoiceCapture } = { sessionId }
+		this.update({ phase: 'starting', notice: undefined, taking: this.snapshot.way })
+		const active: Take = { id: generation, sessionId, way: 'dictate' }
 		this.active = active
 		try {
-			await this.api.voiceInputStart?.(sessionId)
+			// The saved choice decides what this press does.
+			await this.settingsRead
+			if (stale()) return
+			active.way = this.snapshot.way ?? 'dictate'
+			this.update({ taking: active.way })
+			// Hands-free sends into a conversation, and before the first message there is none.
+			if (active.way === 'hands-free' && !this.conversation) return this.teardown(false)
+			if (active.way === 'dictate') {
+				active.dictating = true
+				this.callbacks.dictating?.(sessionId)
+			}
+			await this.api.voiceInputStart?.(sessionId, active.way, active.id)
 			if (stale()) {
 				// Main opened its side after the person already turned this off.
 				void this.api.voiceInputStop?.().catch(() => undefined)
@@ -181,10 +259,12 @@ export class VoiceInputController {
 				(samples) => {
 					if (this.active !== active) return
 					// Main rejects once it has stopped; its own `ended` event says why.
-					void this.api.voiceInputAudio?.(sessionId, samples).catch(() => this.teardown(false))
+					void this.api.voiceInputAudio?.(sessionId, samples).catch(() => {
+						if (this.active === active && !active.finishing) this.teardown(false)
+					})
 				},
 				(error) => {
-					if (this.active !== active) return
+					if (this.active !== active || active.finishing) return
 					this.fail(error)
 				},
 			)
@@ -215,6 +295,25 @@ export class VoiceInputController {
 		})
 	}
 
+	/** The microphone closes; what was said is still written, then main says the take ended. */
+	private finish(active: Take): void {
+		if (!this.api.voiceInputFinish) {
+			this.turnOff()
+			return
+		}
+		active.finishing = true
+		active.capture?.finish()
+		this.update({ phase: 'transcribing', notice: undefined })
+		void this.api.voiceInputFinish().catch(() => {
+			if (this.active === active) this.turnOff()
+		})
+	}
+
+	private turnOff(): void {
+		this.teardown(true)
+		this.update({ phase: 'off', notice: undefined })
+	}
+
 	/** Closes the microphone; `tellMain` also ends the listening session there. */
 	private teardown(tellMain: boolean): void {
 		this.generation += 1
@@ -236,8 +335,20 @@ export class VoiceInputController {
 			return
 		}
 		if (event.sessionId !== this.active?.sessionId) return
+		// Stopping takes main a moment: what it still says of an earlier take is not about this one.
+		if ('take' in event && event.take !== undefined && event.take !== this.active.id) return
 		switch (event.type) {
+			case 'words':
+				this.callbacks.words?.(event.sessionId, event.text)
+				return
+			case 'tidying':
+				this.active.tidying = true
+				return
+			case 'cleaned':
+				this.callbacks.cleaned?.(event.sessionId, event.text)
+				return
 			case 'phase':
+				if (this.active.finishing) return
 				this.reported = event.phase
 				if (this.snapshot.phase !== 'off' && this.snapshot.phase !== 'starting')
 					this.update({
@@ -273,19 +384,23 @@ export class VoiceInputController {
 
 	private update(patch: Partial<VoiceInputSnapshot>): void {
 		this.snapshot = { ...this.snapshot, ...patch }
+		if (patch.phase === 'off') this.snapshot.taking = undefined
 		for (const listener of this.listeners) listener()
 	}
 }
 
 export interface VoiceInputControls extends VoiceInputSnapshot {
 	toggle(): void
+	cancel(): void
+	choose(way: VoiceInputWay): void
 	openMicrophoneSettings(): void
 	dismissNotice(): void
 }
 
 export function useVoiceInput(
 	api: VoiceInputRendererApi,
-	sessionId: string | undefined,
+	owner: string | undefined,
+	conversation: boolean,
 	callbacks: VoiceInputCallbacks,
 ): VoiceInputControls {
 	const latest = useRef(callbacks)
@@ -295,6 +410,10 @@ export function useVoiceInput(
 			new VoiceInputController(api, {
 				sent: (id) => latest.current.sent?.(id),
 				replyStopped: (id) => latest.current.replyStopped?.(id),
+				dictating: (place) => latest.current.dictating?.(place),
+				words: (place, text) => latest.current.words?.(place, text),
+				cleaned: (place, text) => latest.current.cleaned?.(place, text),
+				cancelled: (place) => latest.current.cancelled?.(place),
 			}),
 		[api],
 	)
@@ -304,10 +423,12 @@ export function useVoiceInput(
 		controller.getSnapshot,
 	)
 	useEffect(() => controller.connect(), [controller])
-	useEffect(() => controller.setOwner(sessionId), [controller, sessionId])
+	useEffect(() => controller.setOwner(owner, conversation), [controller, owner, conversation])
 	return {
 		...snapshot,
 		toggle: controller.toggle,
+		cancel: controller.cancel,
+		choose: controller.choose,
 		openMicrophoneSettings: controller.openMicrophoneSettings,
 		dismissNotice: controller.dismissNotice,
 	}

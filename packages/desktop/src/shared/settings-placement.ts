@@ -67,6 +67,7 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 			heading: 'Conversations',
 			ids: ['follow-up-behavior', 'confirm-move-conversation', 'open-files-in'],
 		},
+		{ heading: 'Import', ids: ['import-setup'] },
 		{ heading: 'Region', paths: ['language', 'timeZone', 'timeFormat'] },
 	],
 	appearance: [
@@ -372,7 +373,9 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 			heading: 'Global shortcuts',
 			ids: [
 				'quick-entry-shortcut',
+				'mini-window-shortcut',
 				'dictation-shortcut',
+				'voice-input-way',
 				'voice-shortcut',
 				'control-bar-shortcut',
 				'control-voice-shortcut',
@@ -387,7 +390,20 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 		},
 		{ heading: 'Startup', ids: ['run-on-startup'] },
 		{ heading: 'Keep awake', ids: ['keep-awake', 'keep-awake-working', 'keep-awake-battery'] },
-		{ heading: 'Voice', ids: ['microphone', 'speaker', 'voice', 'voice-input'] },
+		{
+			heading: 'Voice',
+			ids: [
+				'microphone',
+				'speaker',
+				'dictate-anywhere-shortcut',
+				'dictate-anywhere-hold',
+				'dictate-anywhere-mute',
+				'dictation-cleanup',
+				'dictation-words',
+				'voice',
+				'voice-input',
+			],
+		},
 		{
 			heading: 'System',
 			ids: [
@@ -547,7 +563,9 @@ export const LEGACY_ID_WORDS: Readonly<Record<string, readonly string[]>> = {
 	'plugins-extensions': ['Extensions'],
 	'trusted-folders': ['Desktop app'],
 	'quick-entry-shortcut': ['Desktop app'],
+	'mini-window-shortcut': ['Desktop app'],
 	'dictation-shortcut': ['Desktop app'],
+	'voice-input-way': ['Desktop app'],
 	'voice-shortcut': ['Desktop app'],
 	'control-bar-shortcut': ['Desktop app'],
 	'control-voice-shortcut': ['Desktop app'],

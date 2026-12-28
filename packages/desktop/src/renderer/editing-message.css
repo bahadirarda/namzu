@@ -1,0 +1,42 @@
+/* The message being edited takes the bubble's full room, on the surface colour. */
+.message.user > .message-bubble.editing {
+	width: 100%;
+	border: 1px solid var(--border);
+	background: var(--background);
+}
+.message-editor {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+.message-editor > textarea {
+	field-sizing: content;
+	width: 100%;
+	max-height: min(40vh, 384px);
+	overflow-y: auto;
+	resize: none;
+	background: transparent;
+	outline: none;
+	font: inherit;
+}
+.message-editor-note {
+	color: var(--muted-foreground);
+	font-size: 12px;
+	line-height: 17px;
+}
+.message-editor-actions {
+	display: flex;
+	justify-content: flex-end;
+	gap: 8px;
+}
+.message-editor-actions > .unsent-mark {
+	align-self: center;
+	margin-inline-end: auto;
+	color: var(--error-foreground);
+}
+/* What a message or an edit that did not go says, in the same small words. */
+.unsent-row,
+.message-editor-actions > .unsent-mark {
+	font-size: 12px;
+	line-height: 17px;
+}

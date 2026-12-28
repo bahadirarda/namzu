@@ -63,6 +63,20 @@ export function useWindowCover(api: Reporter, covered: boolean): void {
 	}, [api, covered])
 }
 
+/** Whether something over the whole window hides this conversation and every other in it. */
+export function useWindowCovered(): boolean {
+	return useSyncExternalStore(
+		(listener) => {
+			listeners.add(listener)
+			return () => {
+				listeners.delete(listener)
+			}
+		},
+		() => covers > 0,
+		() => false,
+	)
+}
+
 /** The same, asked once: for an event that is not drawing anything. */
 export function conversationsInViewNow(): ReadonlySet<string> {
 	return new Set(said.values())

@@ -152,3 +152,17 @@ it('draws an ordinary agent’s task as it is, with no label or control', () => 
 	expect(html).not.toContain('from the project chat')
 	expect(html).not.toContain('data-thread-task')
 })
+
+it('offers Copy under a message of the person’s only where the saved page holds all of it', () => {
+	const copies = (text: string) =>
+		render(
+			page({
+				task: 'Another task',
+				messages: [{ role: 'user', text, messageId: 'u1' }],
+			}),
+		).includes('aria-label="Copy message"')
+	expect(copies('And the hidden files?')).toBe(true)
+	expect(copies('x'.repeat(3_999))).toBe(true)
+	// A page keeps the first 4,000 characters of a message: this one may be only its start.
+	expect(copies('x'.repeat(4_000))).toBe(false)
+})

@@ -218,7 +218,12 @@ export async function readLatestTurnId(
 	const kept: SessionRecord[] = []
 	let read = 0
 	for await (const { record } of streamSessionLog(file, { mode: 'tolerant', sessionId })) {
-		if (record.type === 'turn_started' || record.type === 'turn_failed') kept.push(record)
+		if (
+			record.type === 'turn_started' ||
+			record.type === 'turn_failed' ||
+			record.type === 'conversation_rewind'
+		)
+			kept.push(record)
 		else if (record.type === 'message')
 			kept.push({ ...record, content: { role: record.content.role, content: '' } as Message })
 		else if (record.type === 'compaction') kept.push({ ...record, summary: [] })

@@ -655,6 +655,7 @@ const OPERATIONS = new Set([
 	'stopHandoff',
 	'continueWithoutReply',
 	'reopenLastMessage',
+	'editLastMessage',
 	'takeBackMessage',
 	'undoStatus',
 	'undoPreview',

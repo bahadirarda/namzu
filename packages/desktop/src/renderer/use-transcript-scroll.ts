@@ -21,6 +21,14 @@ const touchCoastMs = 1_500
 const endKeyMs = 1_000
 const upKeys = ['ArrowUp', 'PageUp', 'Home']
 const scrollKeys = [...upKeys, 'ArrowDown', 'PageDown', 'End', ' ']
+/** A line of unseen replies lower than this under the top edge is still ahead of the reader. */
+const lineAheadDistance = 48
+/** With replies unseen below, the button shows as soon as the end is this far under. */
+const unseenBelow = 8
+/** Where the line rests under the top edge once the button has gone to it. */
+const lineRest = 8
+/** Marks the line before the first unseen reply. */
+export const unreadLine = '[data-unread-line]'
 /** Keys pressed in one of these move a caret, not the conversation. */
 const textFields = 'input, textarea, select, [contenteditable]:not([contenteditable="false"])'
 const topFade = '--transcript-top-fade'
@@ -45,11 +53,19 @@ export function useTranscriptScroll(
 	onRest?: () => void,
 	/** A reply is being worked on. */
 	working = false,
+	/** Replies the reader has not seen wait below their line. */
+	unread = false,
 ) {
 	const rest = useRef(onRest)
 	rest.current = onRest
 	const [node, setNode] = useState<HTMLDivElement | null>(null)
 	const [away, setAway] = useState(false)
+	const [following, setFollowing] = useState(() => follow.current)
+	/** The line of unseen replies is under what the reader is looking at. */
+	const [lineAhead, setLineAhead] = useState(false)
+	const unseen = useRef(unread)
+	unseen.current = unread
+	const toLine = useRef<(() => boolean) | undefined>(undefined)
 	const jump = useRef<(() => void) | undefined>(undefined)
 	const pinNowRef = useRef<(() => void) | undefined>(undefined)
 	const refresh = useRef<(() => void) | undefined>(undefined)
@@ -91,12 +107,27 @@ export function useTranscriptScroll(
 			auto.mark(top)
 			node.scrollTop = top
 		}
+		/** How far the unread line is under the top edge, while it is still ahead. */
+		const lineBelow = () => {
+			const line = node.querySelector(unreadLine)
+			if (!line) return undefined
+			const below = line.getBoundingClientRect().top - node.getBoundingClientRect().top
+			return below > lineAheadDistance ? below : undefined
+		}
 		const update = () => {
 			if (!current) return
 			// How much of the conversation is still under the box's top edge.
 			const under = bottom() - node.scrollTop - readingRoom
 			if (follow.current || under <= latestThreshold) finishedAway.current = false
-			setAway(!follow.current && under > (finishedAway.current ? latestThreshold : farFromLatest))
+			const ahead = !follow.current && unseen.current && lineBelow() !== undefined
+			setLineAhead(ahead)
+			setFollowing(follow.current)
+			setAway(
+				!follow.current &&
+					under >
+						// Kept while replies are unread, the line passed or not: the end is still to be read.
+						(unseen.current ? unseenBelow : finishedAway.current ? latestThreshold : farFromLatest),
+			)
 			node.parentElement?.style.setProperty(
 				topFade,
 				String(Math.min(1, Math.max(0, node.scrollTop) / topFadeDistance)),
@@ -299,6 +330,21 @@ export function useTranscriptScroll(
 			update()
 		}
 		jump.current = toLatest
+		// The first press goes to where the unseen replies begin, when the end would pass them by.
+		const goToLine = () => {
+			const below = current && unseen.current ? lineBelow() : undefined
+			if (below === undefined) return false
+			const top = node.scrollTop + below - lineRest
+			// With less than that left, the reader is as good as at the end: the press goes there.
+			if (bottom() - top <= latestThreshold) return false
+			letGo()
+			auto.mark(top)
+			node.scrollTop = top
+			lastTop = node.scrollTop
+			update()
+			return true
+		}
+		toLine.current = goToLine
 		const pinNow = () => {
 			if (!current) return
 			pin()
@@ -331,19 +377,31 @@ export function useTranscriptScroll(
 			node.removeEventListener('click', onDisclosure, true)
 			node.removeEventListener('keydown', onDisclosure, true)
 			if (jump.current === toLatest) jump.current = undefined
+			if (toLine.current === goToLine) toLine.current = undefined
 			if (pinNowRef.current === pinNow) pinNowRef.current = undefined
 			if (refresh.current === update) refresh.current = undefined
 		}
 	}, [node, owner, follow])
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a change in what is unread is a moment to look again.
 	useLayoutEffect(() => {
 		const before = worked.current
 		worked.current = { owner, working }
 		if (before.owner !== owner) finishedAway.current = false
 		else if (before.working && !working && !follow.current) finishedAway.current = true
 		refresh.current?.()
-	}, [owner, working, follow])
+	}, [owner, working, unread, follow])
 	const jumpToLatest = useCallback(() => jump.current?.(), [])
+	/** True when the view went to the unread line. */
+	const jumpToUnread = useCallback(() => toLine.current?.() === true, [])
 	/** Follow from now on and bring the view to the end: the person just sent a message. */
 	const pinNow = useCallback(() => pinNowRef.current?.(), [])
-	return { ref, showLatest: Boolean(owner && node && away), jumpToLatest, pinNow }
+	return {
+		ref,
+		showLatest: Boolean(owner && node && away),
+		following,
+		lineAhead,
+		jumpToUnread,
+		jumpToLatest,
+		pinNow,
+	}
 }

@@ -10,6 +10,7 @@ const readConversationRecords = vi.fn()
 vi.mock('./store.js', () => ({
 	readConversationRecords: (...args: unknown[]) => readConversationRecords(...args),
 	displayTitleOf: (facts: { shown: string }) => facts.shown,
+	withdrawnTurns: () => new Set<string>(),
 }))
 
 function sessionsOf(title: string | undefined): ConversationContext {

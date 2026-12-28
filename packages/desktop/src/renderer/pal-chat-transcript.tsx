@@ -4,6 +4,7 @@ import type { ChatMessage } from '../shared/protocol.js'
 import { AttachmentList } from './attachment-list.js'
 import { WholeMessage } from './earlier-messages.js'
 import { providerWaitText } from './friendly-errors.js'
+import { PromptCopy } from './message-actions.js'
 import { Message, MessageContent, MessageFooter, MessageTime, timeRoleOf } from './message.js'
 import { messageStatus } from './pal-communication-dialog.js'
 import { type PalOperatorMessage, interleavePalChat } from './pal-operator-messages.js'
@@ -95,6 +96,7 @@ export function PalChatTranscript({
 	name,
 	intro,
 	renderMessageAction,
+	renderUnsentAction,
 	received = [],
 	providerName = 'the provider',
 	past = false,
@@ -112,6 +114,8 @@ export function PalChatTranscript({
 	/** What the person sent this Pal from their own conversations, with where each one stands. */
 	received?: readonly PalOperatorMessage[]
 	renderMessageAction?: (message: ChatMessage, key: string) => ReactNode
+	/** Sends a message the engine never received once more, where that can be done. */
+	renderUnsentAction?: (message: ChatMessage) => ReactNode
 }) {
 	const sentAt = past ? undefined : sendingSince(thread)
 	const sending = sentAt !== undefined
@@ -187,7 +191,7 @@ export function PalChatTranscript({
 								text={item.message.text}
 							/>
 							<blockquote className="pal-chat-bubble pal-chat-quote">
-								<PersonText text={item.message.text} />
+								<PersonText text={item.message.text} messageId={item.message.id} />
 							</blockquote>
 							<p className="pal-chat-delivery">
 								<MessageTime
@@ -197,9 +201,15 @@ export function PalChatTranscript({
 											: { at: item.message.at, source: 'host' }
 									}
 									direction="sent"
+									relative
 								/>
 								<span>{messageStatus(item.message.status, name)}</span>
 							</p>
+							{item.message.text.trim() && (
+								<MessageFooter direction="sent">
+									<PromptCopy text={item.message.text} />
+								</MessageFooter>
+							)}
 						</Message>
 					)
 				const { message, index } = item.row
@@ -208,7 +218,7 @@ export function PalChatTranscript({
 					<Message
 						key={`${index}:${message.messageId ?? ''}:${message.textPartId ?? ''}`}
 						from={message.role}
-						className={`pal-chat-message ${message.role}${message.sending ? ' sending' : ''}`}
+						className={`pal-chat-message ${message.role}${message.unsent ? ' unsent' : ''}${message.sending ? ' sending' : ''}`}
 						data-transcript-entry-key={transcriptEntryKey({ kind: 'message', index, turn: 0 })}
 						data-message-phase={message.phase}
 					>
@@ -219,7 +229,13 @@ export function PalChatTranscript({
 						/>
 						{message.role === 'user' ? (
 							<MessageContent className="pal-chat-bubble">
-								<PersonText text={message.text} />
+								<PersonText text={message.text} messageId={message.messageId} />
+								{message.unsent && (
+									<div className="unsent-row">
+										<span className="unsent-mark">Not sent</span>
+										{renderUnsentAction?.(message)}
+									</div>
+								)}
 							</MessageContent>
 						) : (
 							<RenderBoundary title="This turn couldn’t be shown." resetKey={message.messageId}>
@@ -245,7 +261,17 @@ export function PalChatTranscript({
 							</div>
 						)}
 						<TurnHeadingContext.Provider value={headingId}>
-							<MessageFooter time={message.time} direction={timeRoleOf(message.role)} focusable>
+							<MessageFooter
+								time={message.unsent ? undefined : message.time}
+								direction={timeRoleOf(message.role)}
+								focusable
+							>
+								{message.role === 'user' && !message.sending && !message.unsent && (
+									<PromptCopy
+										text={message.text}
+										cut={message.clipped ? message.messageId : undefined}
+									/>
+								)}
 								{message.role === 'assistant' &&
 									(!thread.running ||
 										thread.timeline.some(

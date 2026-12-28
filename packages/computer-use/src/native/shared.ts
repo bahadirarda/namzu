@@ -8,7 +8,7 @@ import { NativeWinProcess, type NativeWinProcessOptions } from './process.js'
  */
 export type NativeHelper = Pick<
 	NativeWinProcess,
-	'isUp' | 'epoch' | 'hello' | 'warm' | 'release' | 'ready' | 'close' | 'request'
+	'isUp' | 'isSpent' | 'epoch' | 'hello' | 'warm' | 'release' | 'ready' | 'close' | 'request'
 >
 
 interface Entry {
@@ -20,26 +20,30 @@ const entries = new Map<string, Entry>()
 const spawners = new WeakMap<object, number>()
 let spawnerIds = 0
 
-function keyOf(options: NativeWinProcessOptions): string {
+function keyOf(options: NativeWinProcessOptions, purpose: string): string {
 	let spawner = 0
 	if (options.spawnHelper) {
 		const known = spawners.get(options.spawnHelper)
 		spawner = known ?? ++spawnerIds
 		if (known === undefined) spawners.set(options.spawnHelper, spawner)
 	}
-	return `${options.executable}\0${spawner}`
+	return `${options.executable}\0${spawner}\0${purpose}`
 }
 
 /**
  * One helper process for every holder that names the same executable. The
  * process ends when the last holder closes; `release` (ending an idle helper)
  * only takes effect for a sole holder, since the others may hold a lease or a
- * watch in it.
+ * watch in it. Holders that name a `purpose` share a process of their own: the
+ * helper has one monitor, and stopping it stops it for everyone in that
+ * process. One of those that can no longer start is not given out again, so the
+ * next holder gets a new one. Screen control's is kept, so that its lease and
+ * its input never meet in two processes.
  */
-export function shareNativeProcess(options: NativeWinProcessOptions): NativeHelper {
-	const key = keyOf(options)
+export function shareNativeProcess(options: NativeWinProcessOptions, purpose = ''): NativeHelper {
+	const key = keyOf(options, purpose)
 	let entry = entries.get(key)
-	if (!entry) {
+	if (!entry || (purpose && entry.process.isSpent)) {
 		entry = { process: new NativeWinProcess(options), holders: 0 }
 		entries.set(key, entry)
 	}
@@ -50,6 +54,9 @@ export function shareNativeProcess(options: NativeWinProcessOptions): NativeHelp
 	return {
 		get isUp() {
 			return inner.isUp
+		},
+		get isSpent() {
+			return inner.isSpent
 		},
 		get epoch() {
 			return inner.epoch

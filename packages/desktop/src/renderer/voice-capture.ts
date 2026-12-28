@@ -159,6 +159,7 @@ export class VoiceCapture {
 	private worklet: CaptureNode | undefined
 	private mute: ReturnType<CaptureContext['createGain']> | undefined
 	private stopped = false
+	private chunker: Chunker | undefined
 	constructor(
 		private readonly environment: CaptureEnvironment,
 		private readonly onChunk: (samples: Float32Array) => void,
@@ -176,6 +177,7 @@ export class VoiceCapture {
 			this.context = context
 			const resampler = new Resampler(context.sampleRate)
 			const chunker = new Chunker()
+			this.chunker = chunker
 			await context.audioWorklet.addModule(this.environment.workletUrl)
 			if (this.stopped) return this.release()
 			const worklet = this.environment.createWorkletNode(context)
@@ -215,6 +217,13 @@ export class VoiceCapture {
 	stop(): void {
 		this.stopped = true
 		this.release()
+	}
+
+	/** Stops after sending what had not yet filled a piece: the end of the last word. */
+	finish(): void {
+		const rest = this.stopped ? undefined : this.chunker?.flush()
+		if (rest?.length) this.onChunk(clampSamples(rest))
+		this.stop()
 	}
 
 	private fail(error: CaptureError): void {

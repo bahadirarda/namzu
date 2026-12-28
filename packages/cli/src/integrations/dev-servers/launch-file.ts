@@ -6,10 +6,10 @@
  * one shell line, which is reviewed like any other before it runs.
  */
 
-import { lstat, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { ShellDialect } from '@namzu/sdk'
-import { editJsoncTopMember } from '../../tui/jsonc-edit.js'
+import { appendJsoncArrayItem, editJsoncTopMember } from '../../tui/jsonc-edit.js'
 import { parseJsonc } from '../../tui/jsonc.js'
 
 export const LAUNCH_FILE = '.namzu/launch.json'
@@ -34,6 +34,11 @@ export interface DevServerEntry {
 export interface SkippedEntry {
 	readonly name: string
 	readonly reason: string
+	/**
+	 * The entry as it would be, where all that is wrong with it is that its folder is not there:
+	 * the application lists it and can say so. It is never run.
+	 */
+	readonly absent?: DevServerEntry
 }
 
 export interface LaunchFile {
@@ -43,6 +48,13 @@ export interface LaunchFile {
 }
 
 export class LaunchFileError extends Error {}
+
+/** An entry that is sound but for its folder. */
+class FolderMissing extends Error {
+	constructor(readonly entry: DevServerEntry) {
+		super('its "cwd" folder does not exist')
+	}
+}
 
 /** The file of the project at `root`, or undefined where there is none. */
 export async function readLaunchFile(root: string): Promise<LaunchFile | undefined> {
@@ -89,6 +101,90 @@ export async function setAutoVerify(root: string, on: boolean): Promise<void> {
 	}
 }
 
+/** How an entry could not be added to the project's file. */
+export type AddEntryRefusal = 'name-exists' | 'refused' | 'write-failed'
+
+/** A file past this is not one a person writes, and is left alone. */
+const MAX_FILE_BYTES = 256 * 1024
+
+/**
+ * Adds an entry to the project's file, making the file where there is none and keeping what is in
+ * it as it is where there is one. A link, a folder or file outside the project, a name an entry
+ * already has, and a file that cannot be changed without rewriting it, are each left as they are.
+ */
+export async function addLaunchEntry(
+	root: string,
+	entry: {
+		readonly name: string
+		readonly argv: readonly string[]
+		readonly port: number
+	},
+): Promise<AddEntryRefusal | undefined> {
+	const path = join(root, LAUNCH_FILE)
+	const [executable, ...args] = entry.argv
+	const written = {
+		name: entry.name,
+		runtimeExecutable: executable,
+		runtimeArgs: args,
+		port: entry.port,
+	}
+	try {
+		const real = await realpath(root)
+		const folder = join(path, '..')
+		await mkdir(folder).catch((error: NodeJS.ErrnoException) => {
+			if (error.code !== 'EEXIST') throw error
+		})
+		if ((await realpath(folder)) !== join(real, LAUNCH_FILE, '..')) return 'refused'
+		let found: Awaited<ReturnType<typeof lstat>> | undefined
+		try {
+			found = await lstat(path)
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+		}
+		if (!found) {
+			const document = { version: '0.0.1', configurations: [written] }
+			// Exclusive: a file that appeared meanwhile is not written over.
+			await writeFile(path, `${JSON.stringify(document, null, '\t')}\n`, {
+				flag: 'wx',
+			})
+			return undefined
+		}
+		if (!found.isFile() || found.size > MAX_FILE_BYTES) return 'refused'
+		if ((await realpath(path)) !== join(real, LAUNCH_FILE)) return 'refused'
+		const text = await readFile(path, 'utf8')
+		let next: string
+		try {
+			const document = parseJsonc(text)
+			const list = isRecord(document) ? document.configurations : undefined
+			if (!Array.isArray(list)) return 'refused'
+			const wanted = entry.name.toLowerCase()
+			const taken = list.some(
+				(item) =>
+					isRecord(item) &&
+					typeof item.name === 'string' &&
+					item.name.trim().toLowerCase() === wanted,
+			)
+			if (taken) return 'name-exists'
+			next = appendJsoncArrayItem(text, 'configurations', written)
+		} catch {
+			return 'refused'
+		}
+		const half = `${path}.${process.pid}.tmp`
+		try {
+			await writeFile(half, next, {
+				flag: 'wx',
+				mode: Number(found.mode) & 0o777,
+			})
+			await rename(half, path)
+		} finally {
+			await rm(half, { force: true })
+		}
+		return undefined
+	} catch {
+		return 'write-failed'
+	}
+}
+
 export async function parseLaunchFile(text: string, root: string): Promise<LaunchFile> {
 	let document: unknown
 	try {
@@ -113,7 +209,11 @@ export async function parseLaunchFile(text: string, root: string): Promise<Launc
 			entries.push(await entryOf(given, item, root))
 			names.add(given)
 		} catch (error) {
-			skipped.push({ name, reason: (error as Error).message })
+			skipped.push({
+				name,
+				reason: (error as Error).message,
+				...(error instanceof FolderMissing ? { absent: error.entry } : {}),
+			})
 		}
 	}
 	for (const item of list.slice(MAX_ENTRIES))
@@ -208,7 +308,7 @@ async function entryOf(
 	if (runner === undefined && url === undefined && declared === undefined)
 		throw new Error('it names no command and no address')
 
-	const cwd = await insideRoot(root, text('cwd'))
+	const { folder: cwd, missing } = await insideRoot(root, text('cwd'))
 	const port =
 		declared ??
 		(address ? urlPort(address) : undefined) ??
@@ -216,7 +316,7 @@ async function entryOf(
 		portInArgs(argv) ??
 		DEFAULT_PORT
 
-	return {
+	const entry: DevServerEntry = {
 		name,
 		argv,
 		port,
@@ -225,12 +325,17 @@ async function entryOf(
 		...(url === undefined ? {} : { url }),
 		...(typeof item.autoPort === 'boolean' ? { autoPort: item.autoPort } : {}),
 	}
+	if (missing) throw new FolderMissing(entry)
+	return entry
 }
 
 /** `cwd` as an absolute folder of the project: a path or a link that leads out of it is refused. */
-async function insideRoot(root: string, cwd: string | undefined): Promise<string> {
+async function insideRoot(
+	root: string,
+	cwd: string | undefined,
+): Promise<{ readonly folder: string; readonly missing?: true }> {
 	const base = resolve(root)
-	if (cwd === undefined) return base
+	if (cwd === undefined) return { folder: base }
 	const folder = resolve(base, cwd)
 	const within = (from: string, to: string) => {
 		const below = relative(from, to)
@@ -241,9 +346,9 @@ async function insideRoot(root: string, cwd: string | undefined): Promise<string
 		realpath(base),
 		realpath(folder).catch(() => undefined),
 	])
-	if (real === undefined) throw new Error('its "cwd" folder does not exist')
+	if (real === undefined) return { folder, missing: true }
 	if (!within(realBase, real)) throw new Error('"cwd" is outside the project')
-	return folder
+	return { folder }
 }
 
 /** The address a server's page is opened at, once it is known which port it really uses. */
@@ -283,8 +388,13 @@ export function commandLine(
 	root: string,
 ): string {
 	const argv = withPort(entry.argv, port)
+	// A server's output is read by a person, in colour: it writes to a file, where a program would
+	// leave its colours out. The entry's own wish for them stands.
+	const colour: [string, string][] =
+		'FORCE_COLOR' in entry.env || 'NO_COLOR' in entry.env ? [] : [['FORCE_COLOR', '1']]
 	const variables: [string, string][] = [
 		['PORT', String(port)],
+		...colour,
 		...Object.entries(entry.env).filter(([name]) => name !== 'PORT'),
 	]
 	const elsewhere = entry.cwd !== resolve(root)

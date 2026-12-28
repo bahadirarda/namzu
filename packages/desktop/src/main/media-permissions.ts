@@ -14,6 +14,8 @@ export interface MediaPermissionPolicy {
 	listening?(): boolean
 	/** What the system says of the app, asking the person where it has not. Absent is yes. */
 	system?(): boolean | Promise<boolean>
+	/** Told as a page is about to be given the microphone. */
+	granted?(): void
 }
 
 interface RequestDetails {
@@ -94,8 +96,12 @@ export function answerMediaRequest(
 	webContents: unknown,
 	permission: string,
 	details: RequestDetails,
-	answer: (granted: boolean) => void,
+	reply: (granted: boolean) => void,
 ): void {
+	const answer = (granted: boolean) => {
+		if (granted && permission === 'media') policy.granted?.()
+		reply(granted)
+	}
 	const allowed = decideMediaRequest(policy, webContents, permission, details)
 	if (!allowed || permission !== 'media' || !policy.system) {
 		answer(allowed)

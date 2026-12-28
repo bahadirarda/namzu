@@ -12,9 +12,11 @@ import type { JobView } from '../shared/protocol.js'
 import { finishedLinkText, runningText } from './background-tasks-model.js'
 import { ContextInline, type ContextPanelSource, useContextPanel } from './context-panel.js'
 import type { ConversationSource } from './conversation-actions.js'
+import { serverAddress } from './dev-server-model.js'
 import { FileTypeIcon } from './file-panel/file-icons.js'
 import {
 	ArchiveIcon,
+	ArrowUpRightIcon,
 	ChevronRightIcon,
 	EyeIcon,
 	FileDiffIcon,
@@ -57,6 +59,8 @@ export interface SessionPanelProps {
 	/** Opens the Background tasks pane on its Finished section. */
 	onOpenFinishedTasks: () => void
 	onStopJob?: (job: JobView) => Promise<unknown>
+	/** Shows the page of a development server's row. */
+	onOpenPage?: ((url: string) => void) | undefined
 	/** The commit action, drawn beside the totals. */
 	commit?: ReactNode
 	/** Files attached to the conversation so far; the section is drawn only when this is given. */
@@ -236,6 +240,7 @@ export function SessionPanel({
 	onOpenTask,
 	onOpenFinishedTasks,
 	onStopJob,
+	onOpenPage,
 	commit,
 	detached,
 	sources,
@@ -607,11 +612,31 @@ export function SessionPanel({
 											)}
 											<span className="session-label" title={jobLabel(job)}>
 												{jobLabel(job)}
+												{job.server && (
+													<span className="task-address">{serverAddress(job.server.url)}</span>
+												)}
 											</span>
 											<span className="session-value" data-testid="session-job-time">
-												{jobElapsed(job.startedAt, now)}
+												{job.server?.starting
+													? 'Starting…'
+													: job.server?.failed
+														? 'Failed to start'
+														: jobElapsed(job.startedAt, now)}
 											</span>
 										</button>
+										{job.server && onOpenPage && (
+											<Button
+												variant="ghost-muted"
+												size="icon-xs"
+												className="session-job-stop"
+												disabled={job.server.starting}
+												aria-label={`Open the page of ${jobLabel(job)}`}
+												title="Open page"
+												onClick={() => job.server && onOpenPage(job.server.url)}
+											>
+												<ArrowUpRightIcon aria-hidden="true" />
+											</Button>
+										)}
 										{onStopJob && <StopButton job={job} onStop={() => onStopJob(job)} />}
 									</li>
 								))}

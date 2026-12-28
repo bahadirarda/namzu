@@ -25,6 +25,7 @@ import {
 	builtinCommandArguments,
 	createSessionTextEvidenceSource,
 	isEntityId,
+	readRewindMarks,
 	selectAssistantText,
 	toAcpTurnFailure,
 	toolImageAt,
@@ -70,7 +71,7 @@ import {
 	archiveIdleConversations,
 	readArchiveInactive,
 } from '../integrations/sessions/archive-inactive.js'
-import { deleteConversationForGood } from '../integrations/sessions/delete.js'
+import { assertDeletable, deleteConversationForGood } from '../integrations/sessions/delete.js'
 import {
 	ownWordsOfConversation,
 	titleFromMessages,
@@ -87,6 +88,7 @@ import {
 	SIDE_QUESTION_MAX_CHARS,
 	SIDE_QUESTION_TURNS,
 } from '../integrations/sessions/side-question.js'
+import { standingEvidence } from '../integrations/sessions/standing-evidence.js'
 import {
 	type CliSessionScope,
 	ConversationNotArchivedError,
@@ -116,6 +118,7 @@ import {
 	readConversationRecords,
 	readRecentConversation,
 	setTitle,
+	standingRecords,
 	storedAssistantPhase,
 	unarchiveConversation,
 	withdrawnTurns,
@@ -127,7 +130,10 @@ import {
 	storedContext,
 } from '../integrations/sessions/stored-context.js'
 import { conversationMarkdown } from '../integrations/sessions/transcript-export.js'
-import { loadWholeConversation } from '../integrations/sessions/whole-conversation.js'
+import {
+	loadWholeConversation,
+	withSpilledCopies,
+} from '../integrations/sessions/whole-conversation.js'
 import { systemClock } from '../integrations/spend/day.js'
 import { resolveNamzuHome } from '../integrations/state/home.js'
 import { namzuHomePath } from '../integrations/state/home.js'
@@ -207,6 +213,7 @@ import type { ReviewTarget } from '../tui/review-request.js'
 import { pausedWords } from './acp-auto-resume.js'
 import { ANSWER_QUESTION_METHOD } from './acp-desktop-question.js'
 import type { CliHarnessRuntime } from './acp-harness.js'
+import { rewindRefusal } from './acp-replace.js'
 import type { CliAcpRuntime } from './acp.js'
 import { historyAttachmentRefs, readHistoryAttachment } from './desktop-attachment-read.js'
 import { isDesktopChatFolder } from './desktop-chat-workspace.js'
@@ -241,11 +248,17 @@ import { createProjectChanges } from './desktop-host-changes.js'
 import { createCustomEndpointMethods } from './desktop-host-custom-endpoints.js'
 import { createDecisionMethods } from './desktop-host-decision.js'
 import { type ProjectGitState, capMarkdown, createProjectGit } from './desktop-host-header.js'
+import { createDesktopImportMethods } from './desktop-host-import.js'
 import { createDesktopMcpActions } from './desktop-host-mcp.js'
 import { createMemoryHost } from './desktop-host-memory.js'
 import { createDesktopPluginActions } from './desktop-host-plugins.js'
 import { PR_ACTION_METHOD, projectPrAction, readPrAction } from './desktop-host-pr-actions.js'
 import { PR_REVIEW_METHOD, projectBranchPr, projectPrReview } from './desktop-host-pr.js'
+import {
+	REPOSITORIES_METHOD,
+	addedFolderOf,
+	projectRepositories,
+} from './desktop-host-repositories.js'
 import { createDesktopScheduleActions } from './desktop-host-schedule-actions.js'
 import { createDesktopScheduleAsk } from './desktop-host-schedule-ask.js'
 import { createDesktopScheduleEdit } from './desktop-host-schedule-edit.js'
@@ -356,6 +369,11 @@ function text(params: Record<string, unknown>, key: string, max = 400): string {
 		throw new Error(`Invalid ${key}.`)
 	return value
 }
+/** A development server request names its conversation and only the fields it takes. */
+function devServerRequest(params: Record<string, unknown>, fields: readonly string[]): void {
+	if (Object.keys(params).some((key) => key !== 'sessionId' && !fields.includes(key)))
+		throw new Error('Invalid development server request.')
+}
 function pageOffset(params: Record<string, unknown>): number {
 	const offset = params.offset === undefined ? 0 : params.offset
 	if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0)
@@ -365,6 +383,16 @@ function pageOffset(params: Record<string, unknown>): number {
 
 /** The method the app asks for a suggested next message with; see `promptSuggestionsOn`. */
 export const PROMPT_SUGGESTION_METHOD = 'namzu/prompt-suggestion/ask'
+export const DICTATION_CLEANUP_METHOD = 'namzu/dictation/clean'
+/** The longest dictated text taken; the application does not ask about a longer one. */
+const DICTATION_CLEANUP_MAX_BYTES = 5_120
+/** A request still unanswered by then is given up; the application has typed the plain words. */
+const DICTATION_CLEANUP_DEADLINE_MS = 10_000
+/** The words to spell right: as many, and as long, as the application keeps. */
+const spellingWords = (value: unknown): value is string[] =>
+	Array.isArray(value) &&
+	value.length <= 200 &&
+	value.every((word) => typeof word === 'string' && word.length > 0 && word.length <= 60)
 
 /**
  * Suggestions are on unless the person turned them off or an administrator did: the machine-wide
@@ -1075,6 +1103,61 @@ function historyShortenings(
 	return placed.filter((item, at) => item.index > 0 || placed[at + 1]?.index !== 0).slice(-20)
 }
 
+/**
+ * The rewinds the conversation stands on, each placed by how many of `rows` stand before it, the
+ * way a shortening is: before the first row written after the last message the rewind kept.
+ */
+function historyRewinds(
+	records: readonly SessionRecord[],
+	rows: readonly { messageId?: string }[],
+	page: { all: readonly { messageId?: string; role?: string }[]; start: number },
+) {
+	const marks = readRewindMarks(records)
+	if (marks.length === 0) return []
+	const orders = new Map<string, number>()
+	for (const record of records)
+		if (
+			(record.type === 'message' || record.type === 'message_started') &&
+			!orders.has(record.messageId)
+		)
+			orders.set(record.messageId, record.seq)
+	const { all, start } = page
+	const last = start + rows.length >= all.length
+	return marks
+		.flatMap((mark) => {
+			const after = mark.afterMessageId === undefined ? undefined : orders.get(mark.afterMessageId)
+			// Before the first row written since what the rewind took out: a shortening may have
+			// left the model fewer messages than the person reads. A cut with no record to go by,
+			// inside a copy, is counted instead.
+			let users = 0
+			const next = all.findIndex((row) => {
+				const order = orders.get(row.messageId ?? '') ?? 0
+				if (mark.cutSeq !== undefined) return order >= mark.cutSeq
+				return after === undefined
+					? row.role === 'user' && users++ === mark.userMessagesBefore
+					: order > after
+			})
+			const index = (next < 0 ? all.length : next) - start
+			if (index < 0 || index > rows.length || (index === rows.length && !last)) return []
+			return [
+				{
+					index,
+					rewindId: mark.rewindId,
+					restoresSeq: mark.restoresSeq,
+					undone: mark.undone,
+					at: Date.parse(mark.at),
+				},
+			]
+		})
+		.slice(-100)
+}
+
+/** The rewinds part of a page's work, left out where there is none. */
+function rewindWork(...args: Parameters<typeof historyRewinds>) {
+	const rewinds = historyRewinds(...args)
+	return rewinds.length ? { rewinds } : {}
+}
+
 function historyWork(
 	records: readonly SessionRecord[],
 	rows: readonly { messageId?: string; role: 'user' | 'assistant' }[],
@@ -1689,7 +1772,12 @@ export function createDesktopHostExtensions(
 	palInboxStart?: CliPalInboxStarter,
 	limits?: Pick<LimitsFeed, 'refresh'>,
 	commit: ProjectCommit = createProjectCommit({
-		isTrusted,
+		// A folder added to the project was given by the person, and is committed in like the
+		// project's own once that is trusted.
+		isTrusted: (folder) =>
+			isTrusted(folder) ||
+			(isTrusted(canonicalProjectPath(directory)) &&
+				addedFolderOf(canonicalProjectPath(directory), folder) !== undefined),
 		suggest: (request, signal, sessionId) =>
 			sessionId
 				? (runtime.suggestCommitMessage?.(sessionId, request, signal) ?? Promise.resolve(undefined))
@@ -1937,10 +2025,8 @@ export function createDesktopHostExtensions(
 			// A match in a message is preferred to one in a tool's output, which find cannot show.
 			// The index keeps what the conversation no longer shows, so those turns are dropped.
 			type Sought = Omit<Parameters<typeof state.index.searchEvidence>[0], 'sessionId' | 'limit'>
-			const search = async (options: Sought) =>
-				(await state.index.searchEvidence({ ...options, sessionId: row.id, limit: 8 })).filter(
-					(hit) => !hit.turnId || !said.gone?.has(hit.turnId),
-				)
+			const search = (options: Sought) =>
+				standingEvidence(state.index, { ...options, sessionId: row.id }, said.gone)
 			const indexed = own ? [] : await search({ query, caseSensitive: false })
 			let drawn = indexed.find((hit) => DRAWN_EVIDENCE.has(hit.source))
 			// What the conversation draws is matched as find matches it, accents and all. The index
@@ -2410,6 +2496,13 @@ export function createDesktopHostExtensions(
 			async (state) => (await conversationCopy(cwd, sessionDirOf(state, sessionId)))?.folder ?? cwd,
 		)
 	}
+	/** The folder a Changes or Commit request is about: an added one it names, else the work folder. */
+	const repositoryFolderOf = async (params: Record<string, unknown>): Promise<string> => {
+		if (params.folder === undefined) return workFolderOf(params.sessionId)
+		const added = addedFolderOf(cwd, params.folder)
+		if (!added) throw new Error('That folder is not one of the folders of this project.')
+		return added
+	}
 	/** Whether a conversation that is not archived works in the same worktree. */
 	const sharedWithAnother = async (
 		state: Awaited<ReturnType<typeof openSessions>>,
@@ -2528,8 +2621,30 @@ export function createDesktopHostExtensions(
 			deciding.delete(id)
 		}
 	}
+	/**
+	 * Stops the conversation's development servers before it is put away. Nothing is stopped while
+	 * anything else of it runs: the refusal that follows names that, with the servers left as they
+	 * were. One that could not be stopped is still running, and refuses too.
+	 */
+	const stopNamedServers = async (id: string): Promise<void> => {
+		const jobs = runtime.jobs(id)
+		if (!Array.isArray(jobs)) return
+		const running = jobs.filter((job) => job.status === 'running' || job.recoveryRequired)
+		if (running.length === 0) return
+		const listed = await runtime.devServers?.list(id)
+		const served = new Set(
+			listed?.servers.flatMap((server) => (server.live && server.jobId ? [server.jobId] : [])),
+		)
+		if (running.some((job) => job.recoveryRequired || !served.has(job.id))) return
+		await runtime.devServers?.stopAll(id)
+	}
 	/** The archive every route shares: the sweep for idle conversations goes through the same gates. */
-	const archiveConversationById = async (requestedId: string, home = resolveNamzuHome()) => {
+	const archiveConversationById = async (
+		requestedId: string,
+		home = resolveNamzuHome(),
+		/** Asked for by a person: its development servers are stopped rather than refusing it. */
+		stopServers = false,
+	) => {
 		const assertTrust = () => {
 			if (!isTrustedAtStateRoot(cwd, home))
 				throw new Error('Trust this folder before archiving its conversations.')
@@ -2560,6 +2675,7 @@ export function createDesktopHostExtensions(
 				const publishedCwd = publishedSessionCwd?.(id)
 				if (publishedCwd !== undefined && canonicalProjectPath(publishedCwd) !== cwd)
 					throw new Error('This conversation does not belong to this project.')
+				if (stopServers) await stopNamedServers(id)
 				assertJobsIdle()
 				assertTrust()
 				// Absence is an observation, never an archive or execution admission.
@@ -2574,6 +2690,7 @@ export function createDesktopHostExtensions(
 			await ownedSessionIn({ sessionId: requestedId }, state)
 			if (facts.activeTurn)
 				throw new Error('Resolve this conversation’s open turn before archiving it.')
+			if (stopServers) await stopNamedServers(id)
 			assertJobsIdle()
 			assertTrust()
 			const archive = async () => {
@@ -2631,6 +2748,12 @@ export function createDesktopHostExtensions(
 					throw new Error('Stop this conversation’s background work first, then delete it.')
 			}
 			const harness = runtime as Partial<CliHarnessRuntime>
+			// An archived one has none running; before the others, its servers are stopped, once
+			// nothing else would refuse the delete.
+			if (!onlyArchived && isTrustedAtStateRoot(cwd, state.root)) {
+				await assertDeletable(state, id)
+				if (!(await readConversationFacts(state, id))?.activeTurn) await stopNamedServers(id)
+			}
 			// Read now: the record goes with the conversation's folder.
 			const checkout = readCheckoutRecord(sessionDirOf(state, id))
 			const remove = () =>
@@ -3029,6 +3152,33 @@ export function createDesktopHostExtensions(
 						return withReadScope(async (state) =>
 							rewind?.(await ownedSessionIn(params, state), cwd, state, userOrdinal, expectedText),
 						)
+					},
+				}
+			: {}),
+		...(turnUndo?.switchRewind
+			? {
+					'namzu/conversations/rewind-switch': async (params: Record<string, unknown>) => {
+						const { rewindId, restoresSeq } = params
+						if (
+							Object.keys(params).some(
+								(key) => !['sessionId', 'rewindId', 'restoresSeq'].includes(key),
+							) ||
+							typeof rewindId !== 'string' ||
+							!rewindId ||
+							rewindId.length > 200 ||
+							typeof restoresSeq !== 'number' ||
+							!Number.isSafeInteger(restoresSeq) ||
+							restoresSeq < 1
+						)
+							throw new Error('Invalid rewind request.')
+						const switchRewind = turnUndo.switchRewind
+						return withReadScope(async (state) => {
+							await switchRewind?.(await ownedSessionIn(params, state), cwd, state, {
+								rewindId,
+								restoresSeq,
+							})
+							return {}
+						})
 					},
 				}
 			: {}),
@@ -3586,11 +3736,17 @@ export function createDesktopHostExtensions(
 				throw new Error('Invalid attachment.')
 			return withReadScope(async (state) => {
 				const id = asSessionId(await ownedSessionIn(params, state))
-				const { messages } = await loadConversationSnapshot(state, id)
-				const found = messages.filter(
-					(message) => message.role === 'user' && message.id === messageId,
-				)
-				const image = readHistoryAttachment(found.length === 1 ? found[0] : undefined, index)
+				const snapshot = await loadConversationSnapshot(state, id)
+				const read = (messages: typeof snapshot.messages) => {
+					const found = messages.filter(
+						(message) => message.role === 'user' && message.id === messageId,
+					)
+					return readHistoryAttachment(found.length === 1 ? found[0] : undefined, index)
+				}
+				// After a shortening the model no longer holds the message, but the person still sees it.
+				const image =
+					read(snapshot.messages) ??
+					read((await loadWholeConversation(state, id, snapshot.records))?.messages ?? [])
 				if (!image) throw new Error('This attachment is unavailable.')
 				return image
 			})
@@ -3731,17 +3887,41 @@ export function createDesktopHostExtensions(
 					messageId: row.messageId,
 					role: row.wire.role,
 				}))
-				const rows = page.map((row) => row.wire)
+				// Asked for when a message is gone back to: why one of these cannot be rewound to.
+				const held = snapshot.messages.flatMap((message, at) =>
+					message.role === 'user' ? [at] : [],
+				)
+				const byId = new Map(
+					held.flatMap((at) => {
+						const id = snapshot.messages[at]?.id
+						return id ? [[id as string, at] as const] : []
+					}),
+				)
+				const rows = page.map((row) => {
+					// The app reads its pages without positions; a saved message is found by its id.
+					const position = row.wire.userOrdinal
+					const at =
+						position === undefined
+							? row.wire.role === 'user' && !row.wire.shortened
+								? byId.get(row.wire.messageId ?? '')
+								: undefined
+							: held[position]
+					const refusal =
+						at === undefined ? undefined : rewindRefusal(snapshot.messages, snapshot.records, at)
+					return refusal ? { ...row.wire, rewindRefusal: refusal } : row.wire
+				})
 				const partial = start > 0 || page.some((row) => row.wire.clipped)
 				// What holds for the conversation now goes with its newest page only.
 				const latest = before === undefined
-				const stored = ownedPal || !latest ? null : storedContext(snapshot.records, messages)
+				// What an undo or redo of a rewind left behind says nothing of the conversation now.
+				const standing = standingRecords(snapshot.records)
+				const stored = ownedPal || !latest ? null : storedContext(standing, messages)
 				const cost = stored
 					? await readDesktopSavedCost(
 							state.paths.sessionLog({ sessionId: asSessionId(id) }),
 						).catch(() => undefined)
 					: undefined
-				const lastTurn = latest ? lastTurnStatus(snapshot.records) : undefined
+				const lastTurn = latest ? lastTurnStatus(standing) : undefined
 				const started = latest
 					? snapshot.records.find((record) => record.type === 'session_started')
 					: undefined
@@ -3781,18 +3961,28 @@ export function createDesktopHostExtensions(
 					start,
 					...(!ownedPal
 						? {
-								work: historyWork(
-									snapshot.records,
-									retained,
-									{ all: shown, start },
-									snapshot.records.some(
-										(record) =>
-											(record.type === 'compaction' &&
-												record.strategy !== 'fork' &&
-												record.strategy !== EDIT_COMPACTION_STRATEGY) ||
-											record.type === 'message_edited',
+								work: {
+									...historyWork(
+										standing,
+										retained,
+										{ all: shown, start },
+										standing.some(
+											(record) =>
+												(record.type === 'compaction' &&
+													record.strategy !== 'fork' &&
+													record.strategy !== EDIT_COMPACTION_STRATEGY) ||
+												record.type === 'message_edited',
+										),
 									),
-								),
+									...rewindWork(
+										// A rewind inside a large copy is placed by what the copy holds.
+										snapshot.records.some((record) => record.type === 'conversation_rewind')
+											? await withSpilledCopies(state, asSessionId(id), snapshot.records)
+											: snapshot.records,
+										retained,
+										{ all: shown, start },
+									),
+								},
 							}
 						: {}),
 					// Display reads from the log: no engine is started to answer them.
@@ -3865,7 +4055,7 @@ export function createDesktopHostExtensions(
 					(await readConversationFacts(state, asSessionId(requested)))?.archived === true,
 				home,
 			).catch(() => false)
-			const answer = await archiveConversationById(requested, home)
+			const answer = await archiveConversationById(requested, home, true)
 			// The conversation is archived by now, so nothing here may fail the answer.
 			try {
 				await withState(async (state) => {
@@ -3933,6 +4123,14 @@ export function createDesktopHostExtensions(
 						return { label: checkout.label, path: checkout.path, branch: checkout.branch }
 					})
 				if (!(await ownEngine(id))) throw new Error('Only the Namzu engine can work in a worktree.')
+				// A server the person ran before the first message runs in the project's folder, which
+				// the conversation now leaves: it is stopped, not a reason to refuse the worktree.
+				const unsent = await withState(
+					async (state) =>
+						!(await state.store.getSession(asSessionId(id), state.tenantId)) &&
+						!(await conversationCopy(cwd, sessionDirOf(state, id))),
+				)
+				if (unsent) await stopNamedServers(id)
 				return closedConversation(id, () =>
 					withState(async (state) => {
 						const dir = sessionDirOf(state, id)
@@ -4157,6 +4355,30 @@ export function createDesktopHostExtensions(
 					},
 				}
 			: {}),
+		...(runtime.cleanDictation
+			? {
+					/** Dictated text, tidied; it belongs to no conversation and no folder. */
+					[DICTATION_CLEANUP_METHOD]: async (params: Record<string, unknown>) => {
+						if (
+							!params ||
+							typeof params !== 'object' ||
+							Array.isArray(params) ||
+							Object.keys(params).some((key) => key !== 'text' && key !== 'words') ||
+							typeof params.text !== 'string' ||
+							!params.text.trim() ||
+							Buffer.byteLength(params.text, 'utf8') > DICTATION_CLEANUP_MAX_BYTES ||
+							!(params.words === undefined || spellingWords(params.words))
+						)
+							throw new Error('Invalid dictation clean-up request.')
+						const text = await runtime.cleanDictation?.(
+							params.text,
+							spellingWords(params.words) ? params.words : [],
+							AbortSignal.timeout(DICTATION_CLEANUP_DEADLINE_MS),
+						)
+						return { text: text ?? null }
+					},
+				}
+			: {}),
 		/** A name offered while the rename field stands empty; it is saved only if the person saves it. */
 		'namzu/conversations/title/suggest': async (params: Record<string, unknown>) => {
 			if (
@@ -4327,7 +4549,7 @@ export function createDesktopHostExtensions(
 				params.paths.length > 5000
 			)
 				throw new Error('Invalid commit preview request.')
-			const folder = await workFolderOf(sessionId)
+			const folder = await repositoryFolderOf(params)
 			const preview = await commit.preview(folder, params.paths, sessionId, {
 				others: params.others === true,
 				// Only the older Desktop depends on the message here; any other client asks at commit.
@@ -4355,7 +4577,7 @@ export function createDesktopHostExtensions(
 			const target = readPushTarget(params)
 			if (!target) throw new Error('Invalid push request.')
 			if (!isTrusted(cwd)) return { ok: false, reason: 'Trust this folder first.' }
-			return push.push(await workFolderOf(params.sessionId), target)
+			return push.push(await repositoryFolderOf(params), target)
 		},
 		/** Pushes what is left and opens the pull request the person asked for. */
 		[PR_CREATE_METHOD]: async (params: Record<string, unknown> = {}) => {
@@ -4390,7 +4612,7 @@ export function createDesktopHostExtensions(
 			try {
 				return {
 					ok: true,
-					...(await commit.commit(await workFolderOf(params.sessionId), {
+					...(await commit.commit(await repositoryFolderOf(params), {
 						paths: Array.isArray(params.paths) ? params.paths : [],
 						message: params.message,
 						fingerprints: params.fingerprints,
@@ -4600,6 +4822,7 @@ export function createDesktopHostExtensions(
 				await catalogOptions(),
 			)
 		},
+		...createDesktopImportMethods({ pal, isTrusted }),
 		/** The tool servers in the user's own config file, as the Settings form edits them. */
 		'namzu/mcp/user-servers': async (params: Record<string, unknown> = {}) => {
 			if (
@@ -4868,41 +5091,60 @@ export function createDesktopHostExtensions(
 				},
 			)
 		},
-		'namzu/project/changes': async (params: Record<string, unknown> = {}) => {
+		/** The repositories among the work folder and the added ones, for Changes to choose between. */
+		[REPOSITORIES_METHOD]: async (params: Record<string, unknown> = {}) => {
 			if (
 				!params ||
 				typeof params !== 'object' ||
 				Array.isArray(params) ||
 				Object.keys(params).some((key) => key !== 'sessionId')
 			)
+				throw new Error('Invalid project repositories request.')
+			if (!isTrusted(cwd)) return { repositories: [] }
+			await projectFoldersSettled(cwd).catch(() => undefined)
+			return {
+				repositories: await projectRepositories(
+					cwd,
+					await workFolderOf(params.sessionId),
+					projectGit,
+				),
+			}
+		},
+		'namzu/project/changes': async (params: Record<string, unknown> = {}) => {
+			if (
+				!params ||
+				typeof params !== 'object' ||
+				Array.isArray(params) ||
+				Object.keys(params).some((key) => key !== 'sessionId' && key !== 'folder')
+			)
 				throw new Error('Invalid project changes request.')
 			// Same rule as project/git: repository config can execute code in an untrusted folder.
 			if (!isTrusted(cwd)) return null
-			return projectChanges.changes(await workFolderOf(params.sessionId))
+			return projectChanges.changes(await repositoryFolderOf(params))
 		},
 		'namzu/project/diff': async (params: Record<string, unknown>) => {
 			if (
 				!params ||
 				typeof params !== 'object' ||
 				Array.isArray(params) ||
-				Object.keys(params).some((key) => key !== 'path' && key !== 'sessionId') ||
+				Object.keys(params).some((key) => !['path', 'sessionId', 'folder'].includes(key)) ||
 				typeof params.path !== 'string'
 			)
 				throw new Error('Invalid project diff request.')
 			if (!isTrusted(cwd)) throw new Error('Trust this folder before reading its changes.')
-			return projectChanges.diff(await workFolderOf(params.sessionId), params.path)
+			return projectChanges.diff(await repositoryFolderOf(params), params.path)
 		},
 		[BLAME_METHOD]: async (params: Record<string, unknown>) => {
 			if (
 				!params ||
 				typeof params !== 'object' ||
 				Array.isArray(params) ||
-				Object.keys(params).some((key) => key !== 'path' && key !== 'sessionId') ||
+				Object.keys(params).some((key) => !['path', 'sessionId', 'folder'].includes(key)) ||
 				typeof params.path !== 'string'
 			)
 				throw new Error('Invalid project blame request.')
 			if (!isTrusted(cwd)) throw new Error('Trust this folder before reading its history.')
-			return projectBlame(await workFolderOf(params.sessionId), params.path)
+			return projectBlame(await repositoryFolderOf(params), params.path)
 		},
 		/** The staged and the unstaged changes apart, each file with what a write would check. */
 		[INDEX_CHANGES_METHOD]: async (params: Record<string, unknown> = {}) => {
@@ -4910,24 +5152,26 @@ export function createDesktopHostExtensions(
 				!params ||
 				typeof params !== 'object' ||
 				Array.isArray(params) ||
-				Object.keys(params).some((key) => key !== 'scope' && key !== 'sessionId') ||
+				Object.keys(params).some((key) => !['scope', 'sessionId', 'folder'].includes(key)) ||
 				(params.scope !== 'staged' && params.scope !== 'unstaged')
 			)
 				throw new Error('Invalid staged changes request.')
 			if (!isTrusted(cwd)) return null
-			return indexChanges(await workFolderOf(params.sessionId), params.scope)
+			return indexChanges(await repositoryFolderOf(params), params.scope)
 		},
 		[INDEX_DIFF_METHOD]: async (params: Record<string, unknown> = {}) => {
 			if (
 				!params ||
 				typeof params !== 'object' ||
 				Array.isArray(params) ||
-				Object.keys(params).some((key) => !['scope', 'path', 'sessionId'].includes(key)) ||
+				Object.keys(params).some(
+					(key) => !['scope', 'path', 'sessionId', 'folder'].includes(key),
+				) ||
 				(params.scope !== 'staged' && params.scope !== 'unstaged')
 			)
 				throw new Error('Invalid staged diff request.')
 			if (!isTrusted(cwd)) throw new Error('Trust this folder before reading its changes.')
-			return indexDiff(await workFolderOf(params.sessionId), params.scope, params.path)
+			return indexDiff(await repositoryFolderOf(params), params.scope, params.path)
 		},
 		/** Stage, unstage, revert or take a revert back: one file or one block, as the person saw it. */
 		[CHANGE_METHOD]: async (params: Record<string, unknown> = {}) => {
@@ -4937,16 +5181,17 @@ export function createDesktopHostExtensions(
 				typeof params !== 'object' ||
 				Array.isArray(params) ||
 				Object.keys(params).some(
-					(key) => !['action', 'path', 'fingerprint', 'hunk', 'undo', 'sessionId'].includes(key),
+					(key) =>
+						!['action', 'path', 'fingerprint', 'hunk', 'undo', 'sessionId', 'folder'].includes(key),
 				) ||
 				(action !== 'stage' && action !== 'unstage' && action !== 'revert' && action !== 'undo') ||
 				(params.hunk !== undefined && !Number.isSafeInteger(params.hunk))
 			)
 				throw new Error('Invalid change request.')
 			if (!isTrusted(cwd)) return { ok: false, reason: 'Trust this folder first.' }
-			const { sessionId, ...change } = params
+			const { sessionId: _session, folder: _folder, ...change } = params
 			return changeProjectFile(
-				await workFolderOf(sessionId),
+				await repositoryFolderOf(params),
 				change as unknown as Parameters<typeof changeProjectFile>[1],
 			)
 		},
@@ -5482,17 +5727,103 @@ export function createDesktopHostExtensions(
 					false,
 			}
 		},
+		/**
+		 * The project's development servers, as the Browser pane works them: where each stands, run
+		 * one, stop one, read its output. Null where the project runs none from here.
+		 */
+		'namzu/dev-servers/list': async (params: Record<string, unknown>) => {
+			devServerRequest(params, [])
+			if (pal() || !isTrusted(cwd)) return null
+			const id = await ownedReadSession(params)
+			const listed = await runtime.devServers?.list(id)
+			if (listed !== undefined) return listed
+			// Nothing has opened the conversation yet, so none of its servers runs.
+			const { stoppedServers } = await import('../integrations/dev-servers/servers.js')
+			return stoppedServers(await workFolderOf(id))
+		},
+		'namzu/dev-servers/run': async (params: Record<string, unknown>) => {
+			devServerRequest(params, ['name', 'permissionMode'])
+			const mode = params.permissionMode === undefined ? undefined : text(params, 'permissionMode')
+			if (mode !== undefined && !isPermissionMode(mode)) throw new Error('Invalid permission mode.')
+			if (pal() || !runtime.devServers) throw new Error('No development server can run here.')
+			await runtime.devServers.run(await ownedSession(params), cwd, text(params, 'name'), mode)
+			return {}
+		},
+		'namzu/dev-servers/stop': async (params: Record<string, unknown>) => {
+			devServerRequest(params, ['name'])
+			await runtime.devServers?.stop(await ownedSession(params), text(params, 'name'))
+			return {}
+		},
+		/** Stops the servers of a conversation nobody has looked at for a while; what each was. */
+		'namzu/dev-servers/rest': async (params: Record<string, unknown>) => {
+			devServerRequest(params, [])
+			return { servers: (await runtime.devServers?.rest(await ownedSession(params))) ?? [] }
+		},
+		/** Starts one of those again, asking nobody, for the person who came back to its page. */
+		'namzu/dev-servers/wake': async (params: Record<string, unknown>) => {
+			devServerRequest(params, ['name', 'port', 'digest', 'approved', 'permissionMode'])
+			const mode = params.permissionMode === undefined ? undefined : text(params, 'permissionMode')
+			if (mode !== undefined && !isPermissionMode(mode)) throw new Error('Invalid permission mode.')
+			const { port } = params
+			if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65_535)
+				throw new Error('Invalid development server request.')
+			const rested = {
+				name: text(params, 'name'),
+				port,
+				digest: text(params, 'digest'),
+				...(params.approved === true ? { approved: true as const } : {}),
+			}
+			if (pal() || !runtime.devServers) return { started: false }
+			return {
+				started: await runtime.devServers.wake(await ownedSession(params), cwd, rested, mode),
+			}
+		},
+		'namzu/dev-servers/log': async (params: Record<string, unknown>) => {
+			devServerRequest(params, ['name'])
+			if (pal()) return null
+			return (
+				(await runtime.devServers?.output(await ownedReadSession(params), text(params, 'name'))) ??
+				null
+			)
+		},
+		/**
+		 * The servers the project's own files tell of, found without asking a model. Nothing is run.
+		 */
+		'namzu/dev-servers/detect': async (params: Record<string, unknown>) => {
+			devServerRequest(params, [])
+			if (pal() || !runtime.devServers || !isTrusted(cwd)) return null
+			const folder = await workFolderOf(await ownedReadSession(params))
+			const { findDevServers } = await import('../integrations/dev-servers/detect.js')
+			return {
+				candidates: (await findDevServers(folder)).map((found) => ({
+					name: found.name,
+					command: found.argv.join(' '),
+					port: found.port,
+					...(found.framework ? { framework: found.framework } : {}),
+				})),
+			}
+		},
+		/** Writes one of those into the project's server file; starting it is a request of its own. */
+		'namzu/dev-servers/add': async (params: Record<string, unknown>) => {
+			devServerRequest(params, ['name'])
+			const name = text(params, 'name')
+			if (pal() || !runtime.devServers || !isTrusted(cwd))
+				throw new Error('No development server can run here.')
+			const folder = await workFolderOf(await ownedSession(params))
+			const { findDevServers } = await import('../integrations/dev-servers/detect.js')
+			// What is written is what the files say now, not what the application was last told.
+			const found = (await findDevServers(folder)).find((each) => each.name === name)
+			if (!found) return { ok: false, reason: 'write-failed' }
+			const { addLaunchEntry } = await import('../integrations/dev-servers/launch-file.js')
+			const reason = await addLaunchEntry(folder, found)
+			return reason ? { ok: false, reason } : { ok: true }
+		},
 		'namzu/jobs/list': async (params: Record<string, unknown>) =>
 			runtime.jobs(await ownedReadSession(params)),
 		'namzu/jobs/read': async (params: Record<string, unknown>) =>
 			runtime.readJob(await ownedReadSession(params), text(params, 'jobId')),
 		'namzu/jobs/stop': async (params: Record<string, unknown>) =>
 			runtime.stopJob(await ownedSession(params), text(params, 'jobId')),
-		// By Namzu, so none of them counts as one the person stopped.
-		'namzu/jobs/stop-servers': async (params: Record<string, unknown>) => {
-			await runtime.stopServers?.(await ownedSession(params))
-			return {}
-		},
 		'namzu/jobs/background': async (params: Record<string, unknown>) => ({
 			moved: runtime.backgroundForeground?.(await ownedSession(params)) ?? 0,
 		}),

@@ -10,13 +10,25 @@ import {
 	useRef,
 	useState,
 } from 'react'
-import { type ThreadState, withWholeText } from '../shared/projection.js'
+import { type ThreadState, beforeMessage, withWholeText } from '../shared/projection.js'
 import type { AttachmentView, DesktopApi } from '../shared/protocol.js'
 import { createReaderInput, risesInside, wantsEarlier } from './scroll-follow.js'
 import { Button } from './ui/button.js'
 import './conversation-find.css'
 
 type Bridge = Pick<DesktopApi, 'earlierHistory' | 'wholeMessage'>
+
+/** `pages`, oldest first, as they stood before a message; undefined when none of them holds it. */
+export function cutPages(
+	pages: readonly ThreadState[],
+	messageId: string,
+): ThreadState[] | undefined {
+	const at = pages.findIndex((page) =>
+		page.messages.some((message) => message.messageId === messageId),
+	)
+	const page = pages[at]
+	return page ? [...pages.slice(0, at), beforeMessage(page, messageId)] : undefined
+}
 
 /** The pages loaded before what a conversation was opened with. */
 interface Held {
@@ -38,6 +50,12 @@ export interface EarlierMessagesState {
 	/** Messages, loaded or not, of which only the start is shown. */
 	clipped: () => string[]
 	showWhole: (messageId: string) => Promise<void>
+	/** The whole text of a message cut short, for copying; what is shown stays as it is. */
+	readWhole: (messageId: string) => Promise<string>
+	/** Drops the pages held of a conversation that was read again from its log. */
+	forget: (sessionId: string) => void
+	/** Cuts the pages held before a message: a rewind took it and what followed it out. */
+	cut: (sessionId: string, messageId: string) => void
 }
 
 /**
@@ -83,6 +101,21 @@ export function useEarlierMessages({
 		held.current = { ...held.current, [id]: next }
 		setAll(held.current)
 	}, [])
+
+	const forget = useCallback((id: string) => {
+		const { [id]: _gone, ...rest } = held.current
+		held.current = rest
+		setAll(rest)
+	}, [])
+
+	const cut = useCallback(
+		(id: string, messageId: string) => {
+			const saved = held.current[id]
+			const pages = saved && cutPages(saved.pages, messageId)
+			if (saved && pages) keep(id, { ...saved, pages })
+		},
+		[keep],
+	)
 
 	const load = useCallback((): Promise<boolean> => {
 		const id = latest.current.sessionId
@@ -152,6 +185,14 @@ export function useEarlierMessages({
 		[api, keep],
 	)
 
+	const readWhole = useCallback(
+		async (messageId: string) => {
+			if (!api?.wholeMessage) throw new Error('This message cannot be read here.')
+			return (await api.wholeMessage(latest.current.sessionId, messageId)).text
+		},
+		[api],
+	)
+
 	const anchor = thread?.historyStart
 	const saved = all[sessionId]
 	const shown = saved && saved.anchor === anchor ? saved : undefined
@@ -167,8 +208,11 @@ export function useEarlierMessages({
 			load,
 			clipped,
 			showWhole,
+			readWhole,
+			forget,
+			cut,
 		}),
-		[shown, remaining, busy, problem, load, clipped, showWhole],
+		[shown, remaining, busy, problem, load, clipped, showWhole, readWhole, forget, cut],
 	)
 }
 
@@ -321,6 +365,9 @@ export function EarlierMessages({
 export const WholeMessageContext = createContext<((messageId: string) => Promise<void>) | null>(
 	null,
 )
+
+/** The text of the whole of a cut message; null where it cannot be read. */
+export const WholeTextContext = createContext<((messageId: string) => Promise<string>) | null>(null)
 
 export function WholeMessage({ messageId }: { messageId: string }) {
 	const show = useContext(WholeMessageContext)

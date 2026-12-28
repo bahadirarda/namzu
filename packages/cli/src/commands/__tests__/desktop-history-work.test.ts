@@ -196,7 +196,13 @@ it('returns only recorded public views and anchored durable work from one strict
 		const result = await f.history()
 		expect(withoutJournalMetadata(result.messages)).toEqual([
 			{ role: 'user', text: 'Review file.' },
-			{ role: 'user', text: 'Also check.' },
+			// Steered into a running reply: no rewind can start there.
+			{
+				role: 'user',
+				text: 'Also check.',
+				rewindRefusal:
+					'That message was added while a reply was running, so the conversation can’t be rewound to it.',
+			},
 			{ role: 'assistant', text: 'Ready.' },
 		])
 		expect(result.work?.messages).toMatchObject([
@@ -488,6 +494,70 @@ it('gives a search Stop ended no failure text to open to', async () => {
 	}
 })
 
+it('still reads a sent picture after a shortening took its message from the model', async () => {
+	const runtime = createCliAcpRuntime(
+		{ config: {}, formatter: { name: 'text', print() {}, info() {}, error() {} } },
+		{ decideTrust: decideHeadlessTrust } as unknown as AcpRuntimeDependencies,
+	)
+	const host = createDesktopHostExtensions(runtime, cwd)
+	host['namzu/project/trust']({ confirmed: true, cwd })
+	const state = await openSessions(cwd)
+	const sessionId = await startConversation(state)
+	const log = DiskSessionLog.at(state.paths, { sessionId })
+	const lease = await log.claim({ holder: 'test:history-picture', ttlMs: 30_000 })
+	if (!lease) throw new Error('Expected fixture writer')
+	const png =
+		'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC'
+	try {
+		const turnId = generateTurnId()
+		const userMessageId = generateMessageId()
+		await log.beginTurn(lease, {
+			turnId,
+			userMessageId,
+			config: { model: 'fixture', timeoutMs: 0, tokenBudget: 0 },
+		})
+		const sent = await log.append(lease, {
+			type: 'message',
+			turnId,
+			messageId: userMessageId,
+			role: 'user',
+			content: createUserMessage('Look.', [{ type: 'image', data: png, mediaType: 'image/png' }]),
+		})
+		const answerId = generateMessageId()
+		const answered = await log.append(lease, {
+			type: 'message',
+			turnId,
+			messageId: answerId,
+			role: 'assistant',
+			content: createAssistantMessage('A dot.'),
+		})
+		await finish(log, lease, turnId)
+		await log.append(lease, {
+			type: 'compaction',
+			compactionId: 'fixture-compaction',
+			strategy: 'test',
+			trigger: 'manual',
+			replacesSeqRange: [sent.record.seq, answered.record.seq],
+			summary: [createAssistantMessage('Saved summary.')],
+			keptMessageIds: [],
+			tokensBefore: 100,
+			tokensAfter: 50,
+		})
+		const { messages } = await host['namzu/conversations/history']({ sessionId })
+		const user = messages.find((row: { role: string }) => row.role === 'user')
+		const read = host['namzu/conversations/attachment']
+		if (!read) throw new Error('Expected attachment handler')
+		await expect(read({ sessionId, messageId: user?.messageId, index: 0 })).resolves.toMatchObject({
+			mediaType: 'image/png',
+			data: png,
+		})
+	} finally {
+		await log.release(lease)
+		closeSessions(state)
+		await runtime.close()
+	}
+})
+
 it('keeps folded replacements, and shows what a shortening took from the model as it happened', async () => {
 	const f = await fixture()
 	try {
@@ -533,7 +603,12 @@ it('keeps folded replacements, and shows what a shortening took from the model a
 		// The history is the conversation as the person saw it: the summary is what the model reads
 		// in place of what was shortened, and is no message of theirs.
 		expect(withoutJournalMetadata(result.messages)).toEqual([
-			{ role: 'user', text: 'Review file.' },
+			{
+				role: 'user',
+				text: 'Review file.',
+				rewindRefusal:
+					'This conversation was shortened after that message, so it can’t be rewound to it.',
+			},
 			{ role: 'assistant', text: 'Corrected answer.' },
 		])
 		// The call in the shortened range is still part of what the person saw.

@@ -55,10 +55,13 @@ export function createWorkspacePaneApi(
 		continueWithoutReply,
 		stopHandoff,
 		reopenLastMessage,
+		editLastMessage,
 		undoStatus,
 		undoPreview,
 		turnRestoreSupport,
 		rewindCode,
+		prepareRewind,
+		switchRewind,
 		undoTurn,
 		deletePal,
 		removeConversation,
@@ -91,6 +94,8 @@ export function createWorkspacePaneApi(
 		projectPr,
 		projectSwitchBranch,
 		projectReview,
+		projectAddedFolders,
+		projectRepositories,
 		projectChanges,
 		projectDiff,
 		projectCompare,
@@ -740,10 +745,31 @@ export function createWorkspacePaneApi(
 		...(projectReview
 			? { projectReview: (id, target) => invoke(() => projectReview(id, target), []) }
 			: {}),
-		...(projectChanges ? { projectChanges: (id) => invoke(() => projectChanges(id), []) } : {}),
-		...(projectDiff ? { projectDiff: (id, path) => invoke(() => projectDiff(id, path), []) } : {}),
+		...(projectAddedFolders
+			? {
+					projectAddedFolders: (id) => invoke(() => projectAddedFolders(id), []),
+				}
+			: {}),
+		...(projectRepositories
+			? {
+					projectRepositories: (id) => invoke(() => projectRepositories(id), []),
+				}
+			: {}),
+		...(projectChanges
+			? {
+					projectChanges: (id, folder) => invoke(() => projectChanges(id, folder), []),
+				}
+			: {}),
+		...(projectDiff
+			? {
+					projectDiff: (id, path, folder) => invoke(() => projectDiff(id, path, folder), []),
+				}
+			: {}),
 		...(projectCompare
-			? { projectCompare: (id, request) => invoke(() => projectCompare(id, request), []) }
+			? {
+					projectCompare: (id, request, folder) =>
+						invoke(() => projectCompare(id, request, folder), []),
+				}
 			: {}),
 		...(projectInitRepository
 			? {
@@ -881,8 +907,14 @@ export function createWorkspacePaneApi(
 			: {}),
 		...(reopenLastMessage
 			? {
-					reopenLastMessage: (owner, messageId) =>
-						invoke(() => reopenLastMessage(owner, messageId), [owner]),
+					reopenLastMessage: (owner, messageId, options) =>
+						invoke(() => reopenLastMessage(owner, messageId, options), [owner]),
+				}
+			: {}),
+		...(editLastMessage
+			? {
+					editLastMessage: (owner, messageId, prompt, options) =>
+						invoke(() => editLastMessage(owner, messageId, prompt, options), [owner]),
 				}
 			: {}),
 		...(undoStatus
@@ -893,6 +925,12 @@ export function createWorkspacePaneApi(
 			: {}),
 		...(rewindCode
 			? { rewindCode: (owner, before) => invoke(() => rewindCode(owner, before), [owner]) }
+			: {}),
+		...(prepareRewind
+			? { prepareRewind: (owner, before) => invoke(() => prepareRewind(owner, before), [owner]) }
+			: {}),
+		...(switchRewind
+			? { switchRewind: (owner, rewind) => invoke(() => switchRewind(owner, rewind), [owner]) }
 			: {}),
 		...(undoPreview
 			? {

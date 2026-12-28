@@ -7,10 +7,13 @@ import type {
 	TurnLedgerView,
 	TurnPromptKind,
 } from '../shared/protocol.js'
+import type { ForkPrompt } from '../shared/protocol.js'
 import type { AdmittedAttachment } from './attachments.js'
 
 export interface PendingMessage {
 	repeatFailed?: true
+	/** Edited where the message stands: the message box is not its, also when it is refused. */
+	inPlace?: true
 	/** A turn the app starts for a workflow run that ended: no message of the person's is drawn for it. */
 	wake?: true
 	/** Sent by the pull request watch the person turned on: drawn as a message, but not written by them. */
@@ -30,6 +33,8 @@ export interface PendingMessage {
 	command?: true
 	/** The person's last message, which this one takes the place of. */
 	replaces?: string
+	/** The message the person rewound to, which this one is sent from. */
+	rewind?: ForkPrompt
 	/** The model this message was written for, applied when it starts. */
 	route?: MessageRoute
 	/** Attached files a restart could not keep, by name. Such a message never starts as it is. */

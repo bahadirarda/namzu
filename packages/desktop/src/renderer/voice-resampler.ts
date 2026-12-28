@@ -109,6 +109,12 @@ export class Chunker {
 		this.held = merged.slice(at)
 		return pieces
 	}
+	/** What waits for a piece to fill, handed over once: the end of the stream. */
+	flush(): Float32Array {
+		const rest = this.held
+		this.held = new Float32Array(0)
+		return rest
+	}
 }
 
 /** Keeps every sample inside what the speech models and the window's limits accept. */

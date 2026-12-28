@@ -147,12 +147,14 @@ export interface TurnBeginDraft {
 	/** Close an interrupted active turn first (`beginTurn({ abandonInterrupted })`). */
 	readonly abandonInterrupted?: boolean
 	/**
-	 * This turn replaces the last message sent: the conversation before it,
+	 * This turn replaces a message sent earlier: the conversation before it,
 	 * which is all of it that stays (see {@link EDIT_COMPACTION_STRATEGY}).
+	 * `rewind` records it as one that can be undone.
 	 */
 	readonly replacing?: {
 		readonly summary: readonly Message[]
 		readonly keptMessageIds: readonly MessageId[]
+		readonly rewind?: boolean
 	}
 	/**
 	 * What the turn's hooks added, recorded ahead of the prompt: a reply cut off
@@ -1023,10 +1025,19 @@ export class TurnRecorder {
 			// Before any message of this turn, so the fold holds the earlier conversation and then this
 			// turn. A failure fails the turn: the model is being shown the shortened conversation.
 			if (draft.replacing) {
+				const compactionId = randomUUID()
+				if (draft.replacing.rewind)
+					await this.#append({
+						type: 'conversation_rewind',
+						turnId: this.turnId,
+						ignorable: true,
+						compactionId,
+						rewindId: compactionId,
+					})
 				await this.#append({
 					type: 'compaction',
 					turnId: this.turnId,
-					compactionId: randomUUID(),
+					compactionId,
 					strategy: EDIT_COMPACTION_STRATEGY,
 					trigger: 'manual',
 					replacesSeqRange: [1, begun.record.seq],

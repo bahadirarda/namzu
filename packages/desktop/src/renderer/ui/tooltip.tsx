@@ -26,6 +26,45 @@ const DISABLED_DELAY_MS = 300
 const DISABLED_CLOSE_MS = 200
 
 /**
+ * The same wait and linger for a disabled trigger's tip, timed here: React drops the mouse events
+ * that would tell the tooltip itself.
+ */
+export function disabledTip(show: (open: boolean) => void) {
+	let held: { timer: ReturnType<typeof setTimeout>; shown: boolean; leaving: boolean } | undefined
+	return {
+		open: () => {
+			if (held) {
+				// Back over it before the tip went: it stays.
+				if (held.leaving) clearTimeout(held.timer)
+				held.leaving = false
+				return
+			}
+			const next = {
+				timer: setTimeout(() => {
+					next.shown = true
+					show(true)
+				}, DISABLED_DELAY_MS),
+				shown: false,
+				leaving: false,
+			}
+			held = next
+		},
+		close: () => {
+			if (!held || held.leaving) return
+			clearTimeout(held.timer)
+			const drop = () => {
+				held = undefined
+				show(false)
+			}
+			if (!held.shown) return drop()
+			held.leaving = true
+			held.timer = setTimeout(drop, DISABLED_CLOSE_MS)
+		},
+		dispose: () => clearTimeout(held?.timer),
+	}
+}
+
+/**
  * A tooltip opens when the person points at it (the pointer moved over the trigger) or when the
  * trigger takes keyboard focus. A trigger that appears under a resting pointer, a layout that moves
  * under it, and focus put there by code are not asking for one: the browser still reports them as
@@ -38,41 +77,8 @@ function Tooltip(props: TooltipPrimitive.Root.Props) {
 	const { onOpenChange, open: controlled, defaultOpen } = props
 	const [inner, setInner] = useState(defaultOpen ?? false)
 	const open = controlled ?? inner
-	const waiting = useRef<{ timer: number; shown: boolean; leaving: boolean } | null>(null)
-	const disabledHover = useMemo(
-		() => ({
-			open: () => {
-				const held = waiting.current
-				if (held && !held.leaving) return
-				// Back over it before the tip went: it stays.
-				if (held) {
-					window.clearTimeout(held.timer)
-					held.leaving = false
-					return
-				}
-				const next = { timer: 0, shown: false, leaving: false }
-				next.timer = window.setTimeout(() => {
-					next.shown = true
-					setInner(true)
-				}, DISABLED_DELAY_MS)
-				waiting.current = next
-			},
-			close: () => {
-				const held = waiting.current
-				if (!held || held.leaving) return
-				window.clearTimeout(held.timer)
-				const drop = () => {
-					waiting.current = null
-					setInner(false)
-				}
-				if (!held.shown) return drop()
-				held.leaving = true
-				held.timer = window.setTimeout(drop, DISABLED_CLOSE_MS)
-			},
-		}),
-		[],
-	)
-	useEffect(() => () => window.clearTimeout(waiting.current?.timer), [])
+	const [disabledHover] = useState(() => disabledTip(setInner))
+	useEffect(() => disabledHover.dispose, [disabledHover])
 	const shared = useMemo(() => ({ state, disabledHover }), [disabledHover])
 	const guarded = useCallback(
 		(next: boolean, details: TooltipPrimitive.Root.ChangeEventDetails) => {

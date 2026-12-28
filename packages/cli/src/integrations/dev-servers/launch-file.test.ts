@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { removeTempDir } from '../../__fixtures__/temp-dir.js'
 import {
 	LaunchFileError,
+	addLaunchEntry,
 	commandLine,
 	mayUseAnotherPort,
 	pageAddress,
@@ -136,15 +137,18 @@ describe('the launch file', () => {
 		const [web, sub] = entries
 		if (!web || !sub) throw new Error('both entries are usable')
 		expect(commandLine(web, 3005, 'sh', root)).toBe(
-			`PORT=3005 TITLE='it'\\''s $here' npm run dev -- --port 3005`,
+			`PORT=3005 FORCE_COLOR=1 TITLE='it'\\''s $here' npm run dev -- --port 3005`,
 		)
 		expect(commandLine(sub, 3000, 'sh', root)).toBe(
-			`cd -- '${join(root, 'app one')}' && PORT=3000 node server.js 'a;b'`,
+			`cd -- '${join(root, 'app one')}' && PORT=3000 FORCE_COLOR=1 node server.js 'a;b'`,
 		)
 		expect(commandLine(sub, 3000, 'cmd', root)).toBe(
-			`cd /d "${join(root, 'app one')}"&& set "PORT=3000"&& node server.js "a;b"`,
+			`cd /d "${join(root, 'app one')}"&& set "PORT=3000"&& set "FORCE_COLOR=1"&& node server.js "a;b"`,
 		)
 		expect(() => commandLine(web, 3000, 'cmd', root)).not.toThrow()
+		// An entry that says how it wants its colours is taken at its word.
+		for (const wish of [{ NO_COLOR: '1' }, { FORCE_COLOR: '0' }] as Record<string, string>[])
+			expect(commandLine({ ...web, env: wish }, 3000, 'sh', root)).not.toContain('FORCE_COLOR=1')
 		expect(() => commandLine({ ...web, env: { A: '%PATH%' } }, 3000, 'cmd', root)).toThrow(
 			LaunchFileError,
 		)
@@ -251,4 +255,84 @@ describe('the launch file', () => {
 			'https://example.test',
 		)
 	})
+})
+
+describe('adding an entry to the launch file', () => {
+	const entry = { name: 'dev', argv: ['pnpm', 'run', 'dev'], port: 5173 }
+	const read = async (root: string) => readFile(join(root, '.namzu', 'launch.json'), 'utf8')
+	const made = async (text?: string) => {
+		const root = await project()
+		await mkdir(join(root, '.namzu'))
+		if (text !== undefined) await writeFile(join(root, '.namzu', 'launch.json'), text)
+		return root
+	}
+
+	it('makes the file where there is none', async () => {
+		const root = await project()
+		expect(await addLaunchEntry(root, entry)).toBeUndefined()
+		expect((await readLaunchFile(root))?.entries).toEqual([
+			{
+				name: 'dev',
+				argv: ['pnpm', 'run', 'dev'],
+				port: 5173,
+				cwd: root,
+				env: {},
+			},
+		])
+	})
+
+	it('adds after the last entry and keeps every comment where it was', async () => {
+		for (const [before, comma] of [
+			['{ "name": "api", "program": "api.js" } // the api', ','],
+			['{ "name": "api", "program": "api.js" }, // the api', ''],
+		] as const) {
+			const root = await made(`{
+	// how this project is run
+	"configurations": [
+		${before}
+	],
+	"autoVerify": false /* by choice */
+}
+`)
+			expect(await addLaunchEntry(root, entry)).toBeUndefined()
+			const text = await read(root)
+			expect(text).toContain('// how this project is run')
+			expect(text).toContain(`{ "name": "api", "program": "api.js" }${comma || ','} // the api\n`)
+			expect(text).toContain('"autoVerify": false /* by choice */')
+			expect((await readLaunchFile(root))?.entries.map((each) => each.name)).toEqual(['api', 'dev'])
+		}
+		const empty = await made('{ "configurations": [] }')
+		expect(await addLaunchEntry(empty, entry)).toBeUndefined()
+		expect((await readLaunchFile(empty))?.entries.map((each) => each.name)).toEqual(['dev'])
+	})
+
+	it('writes no second entry of a name, whatever its letters’ case', async () => {
+		const text = '{ "configurations": [ { "name": "Dev", "program": "a.js" } ] }'
+		const root = await made(text)
+		expect(await addLaunchEntry(root, entry)).toBe('name-exists')
+		expect(await read(root)).toBe(text)
+	})
+
+	it('leaves a file it cannot change without rewriting it', async () => {
+		for (const text of ['not json', '{ "configurations": {} }', '[]']) {
+			const root = await made(text)
+			expect(await addLaunchEntry(root, entry)).toBe('refused')
+			expect(await read(root)).toBe(text)
+		}
+	})
+
+	it.skipIf(process.platform === 'win32')(
+		'follows no link, for the file or for its folder',
+		async () => {
+			const outside = await project()
+			await writeFile(join(outside, 'launch.json'), '{ "configurations": [] }')
+			const linkedFile = await made()
+			await symlink(join(outside, 'launch.json'), join(linkedFile, '.namzu', 'launch.json'))
+			expect(await addLaunchEntry(linkedFile, entry)).toBe('refused')
+			const linkedFolder = await project()
+			await symlink(outside, join(linkedFolder, '.namzu'))
+			expect(await addLaunchEntry(linkedFolder, entry)).toBe('refused')
+			expect(await readFile(join(outside, 'launch.json'), 'utf8')).toBe('{ "configurations": [] }')
+		},
+	)
 })

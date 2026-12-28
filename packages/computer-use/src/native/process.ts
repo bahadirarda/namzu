@@ -109,6 +109,11 @@ export class NativeWinProcess {
 		return this.up && !this.dead && !this.closed
 	}
 
+	/** True once it can no longer be started: every later question is answered "off". */
+	get isSpent(): boolean {
+		return this.dead
+	}
+
 	/** Counts the helper's starts: a marker taken before a restart is stale. */
 	get epoch(): number {
 		return this.runs

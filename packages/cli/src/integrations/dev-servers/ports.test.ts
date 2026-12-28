@@ -1,3 +1,4 @@
+import { createServer } from 'node:net'
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -8,6 +9,8 @@ import {
 	parseNetstat,
 	parseSs,
 	parseTasklist,
+	portReserved,
+	portsOf,
 } from './ports.js'
 
 /** Answers by the program and its last argument; anything else is a program that failed. */
@@ -64,5 +67,46 @@ describe('who holds a port', () => {
 				: ''
 		expect(await ownershipOf(50, 40, 'win32', parents)).toBe('ours')
 		expect(await ownershipOf(50, 30, 'win32', parents)).toBe('unknown')
+	})
+
+	it('lists the ports of a command’s own processes, and none where it cannot read', async () => {
+		const lsof = answering({
+			'lsof -Fn': 'p41\nf23\nn*:5173\np42\nn127.0.0.1:24678\nn[::1]:5173\n',
+		})
+		expect(await portsOf(30, 'darwin', lsof)).toEqual([5173, 24678])
+		expect(await portsOf(30, 'darwin', answering({}))).toEqual([])
+
+		const ss = answering({
+			'ss -ltnpH': [
+				'LISTEN 0 511 *:5173 *:* users:(("node",pid=41,fd=19))',
+				'LISTEN 0 511 0.0.0.0:80 0.0.0.0:* users:(("other",pid=60,fd=3))',
+			].join('\n'),
+			'ps 41': ' 30\n',
+			'ps 60': ' 60\n',
+		})
+		expect(await portsOf(30, 'linux', ss)).toEqual([5173])
+
+		const windows: ReadCommand = async (program) =>
+			program === 'netstat'
+				? [
+						'  TCP    0.0.0.0:5173           0.0.0.0:0              LISTENING       50',
+						'  TCP    [::]:80                [::]:0                 LISTENING       9000',
+					].join('\r\n')
+				: '30 8\r\n40 30\r\n50 40\r\n9000 8\r\n'
+		expect(await portsOf(30, 'win32', windows)).toEqual([5173])
+	})
+
+	it('does not call a port reserved that is free, or only taken', async () => {
+		const server = createServer()
+		await new Promise<void>((listening) => server.listen(0, '127.0.0.1', listening))
+		const address = server.address()
+		const port = typeof address === 'object' && address ? address.port : 0
+		try {
+			expect(await portReserved(port)).toBe(false)
+		} finally {
+			await new Promise((closed) => server.close(closed))
+		}
+		expect(await portReserved(port)).toBe(false)
+		expect(await portReserved(80, 'darwin')).toBe(false)
 	})
 })

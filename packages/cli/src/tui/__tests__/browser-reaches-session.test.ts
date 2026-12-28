@@ -89,6 +89,7 @@ vi.mock('@namzu/browser', () => ({
 let queryToolNames: readonly string[] = []
 let queryManager: ToolManager | undefined
 let queryReminders: ((context: never) => unknown) | undefined
+let queryReview: ((request: unknown) => Promise<unknown>) | undefined
 let querySystemPrompt = ''
 let queryHints: Readonly<Record<string, string | undefined>> = {}
 let queryTools: readonly LLMToolSchema[] = []
@@ -104,10 +105,12 @@ vi.mock('@namzu/sdk', async (importOriginal) => {
 			systemPrompt?: string
 			turnId?: string
 			reminders?: (context: never) => unknown
+			resumeHandler?: (request: unknown) => Promise<unknown>
 			backgroundJobs?: BackgroundJobRegistry
 			backgroundJobOwner?: string
 		}) => {
 			queryReminders = params.reminders
+			queryReview = params.resumeHandler
 			queryJobs = params.backgroundJobs
 				? { registry: params.backgroundJobs, owner: String(params.backgroundJobOwner) }
 				: undefined
@@ -618,10 +621,8 @@ describe('the dev_server tool in a session', () => {
 
 		expect(session.outstandingWork?.().map((item) => item.id)).toEqual([other?.id])
 
-		await session.stopServers?.()
-		expect(status(server?.id)).toBe('running')
 		await session.stopJob?.(String(other?.id))
-		await session.stopServers?.()
+		await (await session.devServers?.())?.stopAll()
 		expect(status(server?.id)).toBe('killed')
 		// Namzu stopped that one, so it may be started again.
 		expect((await devServer('list'))?.output).toContain('web: ended: Namzu stopped it')
@@ -635,6 +636,56 @@ describe('the dev_server tool in a session', () => {
 		expect((await devServer('list'))?.output).toBe(
 			'web: ended: the person stopped it. Do not start it again unless they ask.',
 		)
+	})
+
+	it('tells the servers of a turn’s yes to the line one is started with', async () => {
+		mkdirSync(join(workDir, '.namzu'))
+		writeFileSync(
+			join(workDir, '.namzu', 'launch.json'),
+			'{"configurations":[{"name":"web","runtimeExecutable":"node","runtimeArgs":["server.js"]}]}',
+		)
+		const { DevServers } = await import('../../integrations/dev-servers/servers.js')
+		const yes = vi.spyOn(DevServers.prototype, 'approvedByPerson')
+		const { createAgentSession } = await import('../agent.js')
+		const session = await createAgentSession(prefs, detected, {
+			cwd: workDir,
+			hostName: 'Namzu Desktop',
+			browser: { sites: { '*': 'ask' } as const, pane },
+			devServers: true,
+			folderTrusted: true,
+		})
+		open.push(session)
+		for await (const _ of session.send([{ role: 'user', content: 'show me' } as never], {
+			onPermission: async () => ({ kind: 'approve' }),
+		})) {
+			// drain into the mocked kernel boundary
+		}
+
+		await queryManager?.get('dev_server')?.execute({ action: 'start' }, {
+			abortSignal: new AbortController().signal,
+			backgroundJobs: { list: () => [] },
+			// The line goes by the turn's own review, as the kernel would send it.
+			dispatchTool: async (name: string, input: unknown) => {
+				await queryReview?.({
+					type: 'tool_review',
+					sessionId: 's',
+					turnId: 't',
+					toolCalls: [
+						{
+							id: 'call',
+							name,
+							input,
+							isDestructive: false,
+							authorization: { decision: 'review', reason: '' },
+						},
+					],
+				})
+				return { success: false, output: '', error: 'Not run in this test.' }
+			},
+		} as never)
+
+		expect(yes).toHaveBeenCalledWith(expect.stringContaining('node server.js'))
+		yes.mockRestore()
 	})
 
 	it('opens a server’s page unless a rule denies the browser, or its site is open already', async () => {

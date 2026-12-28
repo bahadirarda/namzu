@@ -3,6 +3,7 @@ import {
 	clockLabel,
 	daySeparatorLabel,
 	fullTimeLabel,
+	messageAgeLabel,
 	messageDateLabel,
 	relativeTimeLabel,
 } from './time-format.js'
@@ -52,5 +53,38 @@ describe('a message time read as how long ago', () => {
 		expect(messageDateLabel(new Date(2026, 11, 6, 1, 53).getTime(), 'en-US')).toBe(
 			'Dec 6, 2026, 1:53 AM',
 		)
+	})
+})
+
+describe('the time under a message', () => {
+	const now = new Date(2026, 11, 6, 15, 0, 0).getTime()
+	const ago = (ms: number) => messageAgeLabel(now - ms, now, 'en-US')
+	const minute = 60_000
+	const hour = 60 * minute
+	const day = 24 * hour
+
+	it('says just now for the first minute only', () => {
+		expect(ago(0)).toBe('Just now')
+		expect(ago(59_000)).toBe('Just now')
+		expect(ago(minute)).toBe('1 minute ago')
+		expect(ago(-5_000)).toBe('Just now')
+	})
+
+	it('counts minutes, hours and days', () => {
+		expect(ago(4 * minute)).toBe('4 minutes ago')
+		expect(ago(hour)).toBe('1 hour ago')
+		expect(ago(5 * hour)).toBe('5 hours ago')
+		expect(relativeTimeLabel(now - 30 * hour, now, 'en-US')).toBe('Yesterday')
+		expect(ago(30 * hour)).toBe('Yesterday')
+		expect(ago(3 * day)).toBe('3 days ago')
+		expect(ago(6 * day + 23 * hour)).toBe('7 days ago')
+	})
+
+	it('reads as a date from one week on, with the year only when it is another one', () => {
+		expect(ago(7 * day)).toBe('Nov 29')
+		expect(ago(100 * day)).toBe('Aug 28')
+		expect(ago(500 * day)).toBe('Jul 24, 2025')
+		// A time in the future has no "ago" either.
+		expect(ago(-2 * day)).toBe('Dec 8')
 	})
 })

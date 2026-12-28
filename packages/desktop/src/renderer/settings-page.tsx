@@ -23,6 +23,8 @@ import {
 	ownQueueKey,
 } from '../shared/composer-sending.js'
 import type { ComputerAllowedApp } from '../shared/computer-protocol.js'
+import { dictatesAnywhere, dictationKeyChosen, holdKeyChoices } from '../shared/dictate-anywhere.js'
+import { addedWords, pastedLines } from '../shared/dictation-words.js'
 import {
 	NOTICE_SOUND_FILES,
 	NOTICE_SOUND_MAX_BYTES,
@@ -34,7 +36,7 @@ import {
 	wavOf,
 } from '../shared/notification-sound.js'
 import { type OsState, meteredLine, trayName } from '../shared/os-state.js'
-import type { DesktopApi, ProjectView } from '../shared/protocol.js'
+import type { DesktopApi, MacHelperStatus, ProjectView } from '../shared/protocol.js'
 import {
 	type CatalogueEntry,
 	type CatalogueOption,
@@ -123,7 +125,7 @@ import {
 } from './interface-font.js'
 import { LocalListeningSettingsContent } from './local-listening-settings.js'
 import { LocalSpeechSettingsContent } from './local-speech-settings.js'
-import { MacHelperCard } from './mac-helper-card.js'
+import { MacHelperCard, watchMacHelper } from './mac-helper-card.js'
 import { MemoryRows } from './memory-section.js'
 import { ModelLibrary } from './model-library.js'
 import { ModelsSection } from './models-section.js'
@@ -171,9 +173,11 @@ import {
 import { CommandShortcutsSection } from './settings-shortcut.js'
 import { ShortcutBox } from './settings-shortcut.js'
 import { StoragePanel, TrustedFoldersPanel } from './settings-storage.js'
+import { SetupImportControl } from './setup-import.js'
 import type { Appearance } from './sidebar.js'
 import { useSpeakerNames } from './speakers.js'
 import { Button } from './ui/button.js'
+import { Input } from './ui/input.js'
 import { useUnsavedWork } from './unsaved-work.js'
 import { type UpdateControls, restartNowNote } from './update-model.js'
 import { UpdateNotice, preparingRestart, usePressedRestart } from './update-notice.js'
@@ -471,6 +475,8 @@ function useSettingsSearch(query: string, props: SettingsPageProps): SettingsSea
 		editors: editors.length,
 		speakers: speakers.length,
 		speakerChosen: Boolean(props.settings.settings?.speaker),
+		cleanup: props.settings.settings?.dictationCleanup === true,
+		dictationKey: chosenKey(os?.platform, props.settings.settings),
 		os,
 	}
 	// What a person added is found too, where the Plugins page can be opened at it.
@@ -927,6 +933,7 @@ function SectionRows(props: SectionProps) {
 			return rows([
 				{ heading: 'When Namzu starts', hideHeading: true, before: <GeneralSection {...props} /> },
 				{ heading: 'Conversations', before: <ConversationRows {...props} /> },
+				{ heading: 'Import', before: <ImportRow /> },
 			])
 		case 'appearance':
 			return rows([
@@ -1892,6 +1899,22 @@ export function GlobalShortcutRows({ settings, os }: Pick<SectionProps, 'setting
 					onChange={(value) => void settings.change({ quickEntryShortcut: value })}
 				/>
 			</CatalogueRow>
+			<CatalogueRow
+				id="mini-window-shortcut"
+				below={
+					saved?.miniWindowShortcut && os?.shortcuts?.miniWindow?.problem ? (
+						<RowLine>{os.shortcuts.miniWindow.problem}</RowLine>
+					) : undefined
+				}
+			>
+				<ShortcutBox
+					label={labelOf('mini-window-shortcut')}
+					value={saved?.miniWindowShortcut ?? ''}
+					emptyText="Off"
+					disabled={off}
+					onChange={(value) => void settings.change({ miniWindowShortcut: value })}
+				/>
+			</CatalogueRow>
 			<CatalogueRow id="dictation-shortcut">
 				<SelectControl
 					label={labelOf('dictation-shortcut')}
@@ -2148,6 +2171,16 @@ function ManageRow({
 			>
 				{open ? 'Hide' : 'Manage'}
 			</Button>
+		</CatalogueRow>
+	)
+}
+
+/** Another agent program's setup, listed before any of it is written. */
+function ImportRow() {
+	const bridge = typeof window === 'undefined' ? undefined : window.namzu
+	return (
+		<CatalogueRow id="import-setup">
+			{bridge?.setupImport && <SetupImportControl api={bridge} />}
 		</CatalogueRow>
 	)
 }
@@ -3427,7 +3460,215 @@ function MicrophoneRow({ settings }: Pick<SectionProps, 'settings'>) {
 	)
 }
 
-function SpeechSection({ speech, listening, settings, onSection }: SettingsPageProps) {
+/** What the system's Accessibility switch is called here, while it is off for the Mac helper. */
+function useAccessibilityOff(wanted: boolean): string | undefined {
+	const [status, setStatus] = useState<MacHelperStatus>()
+	useEffect(() => {
+		const read = typeof window === 'undefined' ? undefined : window.namzu?.macHelperPermissions
+		if (!wanted || !read) return
+		return watchMacHelper(read, () => {}, setStatus)
+	}, [wanted])
+	return wanted && status?.status === 'ready' && !status.accessibility
+		? (status.accessibilityName ?? 'Accessibility')
+		: undefined
+}
+
+/** Whether a saved key speaks into another app on this system. */
+function chosenKey(platform: string | undefined, saved: SectionProps['settings']['settings']) {
+	return dictationKeyChosen(platform, choicesOf('dictate-anywhere-hold'), {
+		shortcut: saved?.dictateAnywhereShortcut,
+		holdKey: saved?.dictateAnywhereHoldKey,
+	})
+}
+
+/**
+ * Speaking into any app (macOS and Windows): its keys, why they are not held and, while the Mac
+ * helper may not type, what that changes.
+ */
+export function DictateAnywhereRows({ settings, os }: Pick<SectionProps, 'settings' | 'os'>) {
+	const saved = settings.settings
+	const chosen = saved?.dictateAnywhereShortcut ?? ''
+	const hold = saved?.dictateAnywhereHoldKey ?? 'off'
+	const mac = !os || os.platform === 'darwin'
+	const off = useAccessibilityOff(mac && (!!chosen || hold !== 'off'))
+	if (!dictatesAnywhere(os?.platform)) return null
+	const keys = holdKeyChoices(os?.platform, choicesOf('dictate-anywhere-hold'))
+	const problem = chosen ? os?.shortcuts?.dictateAnywhere?.problem : undefined
+	/** Under the row it concerns: the held key, where one is chosen, is not even seen. */
+	const permission = off && (
+		<RowLine>
+			{off} is off for Namzu Computer Use, so{' '}
+			{hold === 'off'
+				? 'your words are copied instead of typed.'
+				: 'the held key is not seen and your words are copied instead of typed.'}{' '}
+			<Button
+				type="button"
+				variant="outline"
+				size="sm"
+				onClick={() => void window.namzu?.macHelperAction?.('accessibility').catch(() => {})}
+			>
+				Open System Settings
+			</Button>
+		</RowLine>
+	)
+	return (
+		<>
+			<CatalogueRow
+				id="dictate-anywhere-shortcut"
+				below={
+					problem || (hold === 'off' && permission) ? (
+						<>
+							{problem && <RowLine>{problem}</RowLine>}
+							{hold === 'off' && permission}
+						</>
+					) : undefined
+				}
+			>
+				<ShortcutBox
+					label={labelOf('dictate-anywhere-shortcut')}
+					value={chosen}
+					emptyText="Off"
+					disabled={!saved}
+					onChange={(value) => void settings.change({ dictateAnywhereShortcut: value })}
+				/>
+			</CatalogueRow>
+			<CatalogueRow
+				id="dictate-anywhere-hold"
+				below={hold !== 'off' && permission ? permission : undefined}
+			>
+				<SelectControl
+					label={labelOf('dictate-anywhere-hold')}
+					// A key another system offers is not watched here, so it reads as off.
+					value={keys.some((option) => option.value === hold) ? hold : 'off'}
+					disabled={!saved}
+					onChange={(value) => void settings.change({ dictateAnywhereHoldKey: value })}
+				>
+					{keys.map((option) => (
+						<option
+							key={option.value}
+							value={option.value}
+							data-default={defaultMarked('dictate-anywhere-hold', option.value, option.label)}
+						>
+							{option.label}
+						</option>
+					))}
+				</SelectControl>
+			</CatalogueRow>
+			{/* Only a take into another app mutes, and without a key none can begin. */}
+			{chosenKey(os?.platform, saved) && (
+				<CatalogueRow id="dictate-anywhere-mute">
+					<AppSwitch
+						settings={settings}
+						settingKey="dictationMutesSound"
+						label={labelOf('dictate-anywhere-mute')}
+						checked={saved?.dictationMutesSound ?? true}
+						disabled={!saved}
+						onChange={(value) => void settings.change({ dictationMutesSound: value })}
+					/>
+				</CatalogueRow>
+			)}
+		</>
+	)
+}
+
+/** The clean-up of dictated words, for other apps and the message box alike. */
+export function DictationCleanupRows({ settings }: Pick<SectionProps, 'settings'>) {
+	const saved = settings.settings
+	const on = saved?.dictationCleanup ?? false
+	return (
+		<CatalogueRow id="dictation-cleanup">
+			<AppSwitch
+				settings={settings}
+				settingKey="dictationCleanup"
+				label={labelOf('dictation-cleanup')}
+				checked={on}
+				disabled={!saved}
+				onChange={(value) => void settings.change({ dictationCleanup: value })}
+			/>
+		</CatalogueRow>
+	)
+}
+
+/**
+ * The names and words the clean-up spells the person's way, shown only while the clean-up is on:
+ * without it the list would do nothing. Several go in at once with commas between, or pasted as
+ * lines.
+ */
+export function DictationWordsRows({ settings }: Pick<SectionProps, 'settings'>) {
+	const saved = settings.settings
+	const [entry, setEntry] = useState('')
+	if (!saved?.dictationCleanup) return null
+	const words = saved.dictationWords ?? []
+	const label = labelOf('dictation-words')
+	return (
+		<CatalogueRow
+			id="dictation-words"
+			stacked
+			below={
+				words.length > 0 && (
+					<ul className="flex flex-wrap gap-1.5" aria-label={label}>
+						{words.map((word) => (
+							<li
+								key={word}
+								className="inline-flex min-w-0 items-center gap-1 rounded-md border border-border py-0.5 ps-2 pe-0.5 text-sm"
+							>
+								<span className="min-w-0 break-all">{word}</span>
+								<Button
+									type="button"
+									variant="ghost-muted"
+									size="icon-micro"
+									aria-label={`Remove ${word}`}
+									onClick={() =>
+										void settings.change({
+											dictationWords: words.filter((item) => item !== word),
+										})
+									}
+								>
+									<XIcon aria-hidden="true" />
+								</Button>
+							</li>
+						))}
+					</ul>
+				)
+			}
+		>
+			<form
+				className="flex w-full gap-2"
+				onSubmit={(event) => {
+					event.preventDefault()
+					const next = addedWords(entry, words)
+					if (next.words.length > words.length) void settings.change({ dictationWords: next.words })
+					setEntry(next.rest)
+				}}
+			>
+				<Input
+					size="sm"
+					aria-label={label}
+					placeholder="Add a name or a word"
+					value={entry}
+					onChange={(event) => setEntry(event.target.value)}
+					onPaste={(event) => {
+						const box = event.currentTarget
+						const lines = pastedLines(
+							event.clipboardData.getData('text/plain'),
+							box.value,
+							box.selectionStart ?? box.value.length,
+							box.selectionEnd ?? box.value.length,
+						)
+						if (lines === undefined) return
+						event.preventDefault()
+						setEntry(lines)
+					}}
+				/>
+				<Button type="submit" variant="outline" size="sm">
+					Add
+				</Button>
+			</form>
+		</CatalogueRow>
+	)
+}
+
+function SpeechSection({ speech, listening, settings, onSection, os }: SectionProps) {
 	return (
 		<>
 			<SettingsSectionHeader
@@ -3450,13 +3691,20 @@ function SpeechSection({ speech, listening, settings, onSection }: SettingsPageP
 				<SettingsCard>
 					<MicrophoneRow settings={settings} />
 					<SpeakerRow settings={settings} />
+					<DictateAnywhereRows settings={settings} os={os} />
+					<DictationCleanupRows settings={settings} />
+					<DictationWordsRows settings={settings} />
 				</SettingsCard>
 			</div>
 			<div className="settings-speech">
 				<div id="setting-voice">
 					<LocalSpeechSettingsContent speech={speech} embedded />
 				</div>
-				<LocalListeningSettingsContent listening={listening} embedded />
+				<LocalListeningSettingsContent
+					listening={listening}
+					cleanup={settings.settings?.dictationCleanup === true}
+					embedded
+				/>
 			</div>
 		</>
 	)

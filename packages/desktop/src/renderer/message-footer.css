@@ -34,7 +34,8 @@
 .pal-chat-message:focus-within > .message-footer,
 :is(.message, .pal-chat-message)
 	.message-footer:has(
-		[aria-pressed="true"],
+		/* A pinned chapter has its mark at the side; its row does not stay open for it. */
+			[aria-pressed="true"]:not(.message-pin-action),
 		[data-copy-state="pending"],
 		[data-copy-state="copied"],
 		[data-copy-state="error"]

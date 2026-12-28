@@ -34,23 +34,40 @@ const read: ReadCommand = (program, args) =>
 		)
 	})
 
-function connects(host: string, port: number): Promise<boolean> {
+function connects(host: string, port: number, withinMs: number): Promise<boolean> {
 	return new Promise((resolve) => {
 		const socket = connect({ host, port })
 		const done = (answer: boolean) => {
 			socket.destroy()
 			resolve(answer)
 		}
-		socket.setTimeout(PROBE_TIMEOUT_MS, () => done(false))
+		socket.setTimeout(withinMs, () => done(false))
 		socket.once('connect', () => done(true))
 		socket.once('error', () => done(false))
 	})
 }
 
 /** Whether something listens on the port on this machine's own addresses. */
-export async function portTaken(port: number): Promise<boolean> {
-	const answers = await Promise.all(LOOPBACK.map((host) => connects(host, port)))
+export async function portTaken(port: number, withinMs = PROBE_TIMEOUT_MS): Promise<boolean> {
+	const answers = await Promise.all(LOOPBACK.map((host) => connects(host, port, withinMs)))
 	return answers.includes(true)
+}
+
+/**
+ * Whether the system refuses this machine's own programs the port: binding it is not permitted,
+ * which is what a reserved port answers. A port that is merely taken answers differently.
+ */
+export function portReserved(
+	port: number,
+	platform: NodeJS.Platform = process.platform,
+): Promise<boolean> {
+	// macOS refuses a low port on one address and grants it on all of them: that proves nothing.
+	if (platform === 'darwin' && port < 1024) return Promise.resolve(false)
+	return new Promise((resolve) => {
+		const server = createServer()
+		server.once('error', (error: NodeJS.ErrnoException) => resolve(error.code === 'EACCES'))
+		server.listen(port, '127.0.0.1', () => server.close(() => resolve(false)))
+	})
 }
 
 /** A port nothing listens on, chosen by the system. */
@@ -201,4 +218,87 @@ export async function ownershipOf(
 		at = parent as number
 	}
 	return 'unknown'
+}
+
+/** The port at the end of a written address: `*:5173`, `127.0.0.1:5173`, `[::1]:5173`. */
+const portIn = (address: string): number | undefined => {
+	const port = Number(address.slice(address.lastIndexOf(':') + 1))
+	return Number.isInteger(port) && port > 0 && port < 65_536 ? port : undefined
+}
+
+const sorted = (ports: Iterable<number | undefined>): number[] =>
+	[...new Set([...ports].filter((port): port is number => port !== undefined))].sort(
+		(a, b) => a - b,
+	)
+
+/**
+ * The ports the command whose process is `root` listens on: those of its process group, and on
+ * Windows of it and what it started. Empty where that could not be read.
+ */
+export async function portsOf(
+	root: number,
+	platform: NodeJS.Platform = process.platform,
+	command: ReadCommand = read,
+): Promise<readonly number[]> {
+	if (platform === 'win32') return windowsPortsOf(root, command)
+	const open = await command('lsof', [
+		'-nP',
+		'-a',
+		'-g',
+		String(root),
+		'-iTCP',
+		'-sTCP:LISTEN',
+		'-Fn',
+	])
+	if (open !== undefined)
+		return sorted(
+			open.split('\n').flatMap((line) => (line.startsWith('n') ? [portIn(line.trim())] : [])),
+		)
+	if (platform !== 'linux') return []
+	const sockets = await command('ss', ['-ltnpH'])
+	const listening = (sockets ?? '').split('\n').flatMap((line) => {
+		const port = portIn(line.trim().split(/\s+/u)[3] ?? '')
+		return parseSs(line).map(({ pid }) => ({ pid, port }))
+	})
+	const ours = await Promise.all(
+		listening.map(async ({ pid, port }) => {
+			const group = await command('ps', ['-o', 'pgid=', '-p', String(pid)])
+			return Number(group?.trim()) === root ? port : undefined
+		}),
+	)
+	return sorted(ours)
+}
+
+async function windowsPortsOf(root: number, command: ReadCommand): Promise<readonly number[]> {
+	const [table, processes] = await Promise.all([
+		command('netstat', ['-ano']),
+		command('powershell.exe', [
+			'-NoProfile',
+			'-NonInteractive',
+			'-Command',
+			'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId)" }',
+		]),
+	])
+	if (table === undefined) return []
+	const parents = new Map(
+		(processes ?? '').split(/\r?\n/u).map((line) => {
+			const [pid, parent] = line.trim().split(/\s+/u).map(Number)
+			return [pid as number, parent as number]
+		}),
+	)
+	const started = (pid: number): boolean => {
+		let at: number | undefined = pid
+		for (let step = 0; step < MAX_PARENTS && at !== undefined && at > 4; step += 1) {
+			if (at === root) return true
+			at = parents.get(at)
+		}
+		return false
+	}
+	return sorted(
+		table.split(/\r?\n/u).map((line) => {
+			const [protocol, local, remote, ...rest] = line.trim().split(/\s+/u)
+			if (protocol !== 'TCP' || (remote !== '0.0.0.0:0' && remote !== '[::]:0')) return undefined
+			return started(Number(rest.at(-1))) ? portIn(local ?? '') : undefined
+		}),
+	)
 }

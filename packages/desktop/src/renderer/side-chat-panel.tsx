@@ -3,7 +3,7 @@ import { useEffect, useEffectEvent, useId, useRef, useState } from 'react'
 import type { ChatMessage, DesktopApi, SideChatRequest } from '../shared/protocol.js'
 import { ComposerSurface } from './composer-surface.js'
 import { ReturnArrowIcon, XIcon } from './icons.js'
-import { MessageActions } from './message-actions.js'
+import { MessageActions, PromptCopy } from './message-actions.js'
 import { Message, MessageContent, MessageFooter } from './message.js'
 import { PersonText } from './person-text.js'
 import { RenderBoundary } from './render-boundary.js'
@@ -188,13 +188,11 @@ export function SideChatPanel({
 									<MessageContent className="message-body" text={text} markdown settled diagrams />
 								</RenderBoundary>
 							)}
-							{role === 'assistant' && (
-								<TurnHeadingContext.Provider value={`${headings}${index}`}>
-									<MessageFooter direction="received" focusable>
-										<MessageActions text={text} />
-									</MessageFooter>
-								</TurnHeadingContext.Provider>
-							)}
+							<TurnHeadingContext.Provider value={`${headings}${index}`}>
+								<MessageFooter direction={role === 'user' ? 'sent' : 'received'} focusable>
+									{role === 'user' ? <PromptCopy text={text} /> : <MessageActions text={text} />}
+								</MessageFooter>
+							</TurnHeadingContext.Provider>
 						</Message>
 					))}
 					{pending && (

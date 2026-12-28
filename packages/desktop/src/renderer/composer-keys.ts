@@ -17,6 +17,7 @@ import {
 import { commandAccelerator } from '../shared/shortcuts.js'
 import { caretAtEdge } from './composer-history.js'
 import { menuKeyStep } from './composer-menu-model.js'
+import { caretInCode } from './composer-shape.js'
 
 /** What a key press in the message box means. */
 export type ComposerKey =
@@ -171,6 +172,9 @@ export function decideComposerKey(input: ComposerKeyInput): ComposerKey {
 			return { action: 'steer' }
 		if (bound('queue-message')) return { action: 'queue' }
 	}
+	// In a fenced block Enter is the block's own new line; the chord still sends.
+	if (accelerator === 'Enter' && caretInCode(input.value, input.selectionStart))
+		return { action: 'none' }
 	// Enter on a message of several lines adds one more; the chord sends it.
 	if (sends)
 		return behavior === 'multiline' && accelerator === 'Enter' && input.value.includes('\n')

@@ -8,6 +8,7 @@ import {
 	type ThreadUsage,
 	type TimelineEntry,
 	type TurnState,
+	isDivider,
 	restoreRows,
 	withTextParts,
 } from './projection.js'
@@ -88,6 +89,15 @@ export interface HistoryShortening {
 	/** Questions and plans it took out of view with their turns; only what the person decided. */
 	decisions?: HistoryTool[]
 }
+/** One place the stored conversation was rewound; an engine that cannot rewind sends none. */
+export interface HistoryRewind {
+	/** How many of the sent messages stand before it. */
+	index: number
+	rewindId: string
+	restoresSeq: number
+	undone: boolean
+	at: number
+}
 export interface HistoryWorkSnapshot {
 	v: 1
 	partial: boolean
@@ -97,6 +107,7 @@ export interface HistoryWorkSnapshot {
 	/** Question and plan calls older than the ones in `tools`; an older engine sends none. */
 	decisions?: HistoryTool[]
 	shortenings?: HistoryShortening[]
+	rewinds?: HistoryRewind[]
 	/** What the person's last message before these rows was asked with. */
 	choiceBefore?: TurnChoice
 }
@@ -263,6 +274,21 @@ function publicView(value: unknown): ToolCallView | undefined {
 }
 
 export const unfinishedReply = 'This reply could not finish.'
+
+function readRewinds(value: unknown, rows: number): HistoryRewind[] {
+	if (!Array.isArray(value) || value.length > 100) return []
+	return value.filter(
+		(item): item is HistoryRewind =>
+			record(item) &&
+			count(item.index) &&
+			item.index <= rows &&
+			typeof item.rewindId === 'string' &&
+			item.rewindId.length > 0 &&
+			count(item.restoresSeq) &&
+			typeof item.undone === 'boolean' &&
+			count(item.at),
+	)
+}
 
 /** The shortenings that read; a damaged one is left out rather than put somewhere. */
 function readShortenings(value: unknown, rows: number): HistoryShortening[] {
@@ -645,19 +671,30 @@ export function restoreHistoryWork(
 		})
 		toolEntries.set(saved.index, entries)
 	}
+	for (const saved of readRewinds(work.rewinds, messages.length)) {
+		const entries = toolEntries.get(saved.index) ?? []
+		entries.push({
+			kind: 'rewind',
+			id: `rewound:${saved.rewindId}`,
+			turn: 0,
+			state: saved.undone ? 'forward' : 'back',
+			rewindId: saved.rewindId,
+			restoresSeq: saved.restoresSeq,
+			at: saved.at,
+		})
+		toolEntries.set(saved.index, entries)
+	}
 	const ordered: TimelineEntry[] = []
 	for (let index = 0; index <= timeline.length; index++) {
 		ordered.push(...(toolEntries.get(index) ?? []))
 		const entry = timeline[index]
 		if (entry) ordered.push(entry)
 	}
-	// A shortening belongs to the turn it follows, or to the first one when nothing is before it.
+	// A line belongs to the turn it follows, or to the first one when nothing is before it.
 	for (const [index, entry] of ordered.entries())
-		if (entry.kind === 'shortened')
+		if (isDivider(entry))
 			entry.turn =
-				ordered[index - 1]?.turn ??
-				ordered.find((other) => other.kind !== 'shortened')?.turn ??
-				currentTurn
+				ordered[index - 1]?.turn ?? ordered.find((other) => !isDivider(other))?.turn ?? currentTurn
 	const turnStates: Record<number, TurnState> = {}
 	for (const [turnId, turn] of numbered) {
 		const saved = turns.get(turnId)

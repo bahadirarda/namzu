@@ -10,6 +10,13 @@ describe('moving between messages', () => {
 		expect(tabStop(0, -1)).toBe(-1)
 	})
 
+	it('goes to the first and the last with Home and End, and nowhere when already there', () => {
+		expect(rowBeside(2, 'Home', 5)).toBe(0)
+		expect(rowBeside(2, 'End', 5)).toBe(4)
+		expect(rowBeside(0, 'Home', 5)).toBeUndefined()
+		expect(rowBeside(4, 'End', 5)).toBeUndefined()
+	})
+
 	it('goes to the neighbour with Up and Down and nowhere past either end', () => {
 		expect(rowBeside(2, 'ArrowUp', 5)).toBe(1)
 		expect(rowBeside(2, 'ArrowDown', 5)).toBe(3)

@@ -3,7 +3,8 @@
 //! `foreground.get`, `foreground.set`, `lease.begin`, `lease.end`,
 //! `monitor.start`, `monitor.stop`, `monitor.poll`, `watch.start`, `watch.stop`,
 //! `watch.poll`, `presence.act`, `presence.hide`, `presence.glow_on`,
-//! `presence.glow_off` and `presence.heartbeat`.
+//! `presence.glow_off`, `presence.heartbeat`, the `dictation.*` ops, the
+//! `hold.*` ops and the `sound.*` ops.
 //!
 //! Three kinds of thread cooperate. The reader (the loop in `lib.rs`) answers
 //! the cheap ops inline. Two worker threads, in the multithreaded apartment,
@@ -17,10 +18,12 @@
 
 mod act;
 mod capture;
+mod dictation;
 mod dpapi;
 mod enumerate;
 mod foreground;
 mod glow;
+mod hold;
 mod hooks;
 mod hub;
 mod monitor;
@@ -28,6 +31,7 @@ mod ocr;
 mod presence;
 mod proc;
 mod sendinput;
+pub mod sound;
 mod uia;
 mod watch;
 
@@ -39,6 +43,7 @@ use namzu_native_core::bytes::{base64, sha256_hex};
 use namzu_native_core::capture::{
     CaptureReply, CaptureRequest, CaptureTarget, Delivery, INLINE_LIMIT,
 };
+use namzu_native_core::dictation::{DictationPersonReply, HoldWaitReply};
 use namzu_native_core::dpi;
 use namzu_native_core::events::WaitSpec;
 use namzu_native_core::fingerprint::{self, Candidate, Match};
@@ -126,6 +131,12 @@ struct Inner {
     glow: Mutex<Option<glow::Glow>>,
     /// The helper's own sending, so its input is not taken for a person's.
     own: Mutex<Option<OwnTicks>>,
+    /// Where dictations began.
+    places: dictation::Places,
+    /// The held key's watcher, from `hold.start` to `hold.stop`.
+    hold: Mutex<Option<hold::Hold>>,
+    /// The guard that keeps the sound quiet, from `sound.quiet` to `sound.restore`.
+    sound: Mutex<Option<sound::Quiet>>,
     captures: AtomicU64,
     ui: Mutex<Ui>,
     uia: Mutex<Option<Arc<Uia>>>,
@@ -239,6 +250,9 @@ impl WinBackend {
                 presence: Mutex::new(None),
                 glow: Mutex::new(None),
                 own: Mutex::new(None),
+                places: dictation::Places::default(),
+                hold: Mutex::new(None),
+                sound: Mutex::new(None),
                 captures: AtomicU64::new(0),
                 ui: Mutex::new(Ui::default()),
                 uia: Mutex::new(None),
@@ -1268,6 +1282,9 @@ impl Backend for WinBackend {
             "wgc",
             "printwindow",
             "dpapi",
+            "dictation",
+            "hold",
+            "sound",
         ]
         .iter()
         .map(|c| (*c).to_owned())
@@ -1550,6 +1567,108 @@ impl Backend for WinBackend {
                     &dpapi::CurrentUser,
                 ));
             }
+            Request::DictationTarget => {
+                submit(
+                    inner,
+                    id,
+                    DEFAULT_TASK_MS,
+                    SharedResponder::new(responder),
+                    |i| {
+                        let uia = i.uia()?;
+                        Ok(ReplyBody::DictationTarget(dictation::target(
+                            &uia, &i.places,
+                        )))
+                    },
+                );
+            }
+            Request::DictationPlace(r) => {
+                submit(
+                    inner,
+                    id,
+                    DEFAULT_TASK_MS,
+                    SharedResponder::new(responder),
+                    move |i| {
+                        let uia = i.uia()?;
+                        dictation::place(&uia, &i.places, r.token).map(ReplyBody::DictationPlace)
+                    },
+                );
+            }
+            Request::DictationPerson => {
+                responder.ok(ReplyBody::DictationPerson(DictationPersonReply {
+                    acting: foreground::any_held(),
+                }));
+            }
+            Request::DictationType(r) => {
+                // A look at the field goes with every few characters.
+                let timeout = 10_000 + 20 * r.text.chars().count() as u64;
+                submit_io(
+                    inner,
+                    id,
+                    timeout,
+                    SharedResponder::new(responder),
+                    move |i| {
+                        let uia = i.uia()?;
+                        let watched = locked(&i.monitor).as_ref().is_some_and(|m| m.input);
+                        dictation::type_text(&uia, &i.places, &r, watched)
+                            .map(ReplyBody::DictationType)
+                    },
+                );
+            }
+            Request::HoldStart(r) => {
+                let mut slot = locked(&inner.hold);
+                // The watch before it is stopped, and what waited on it answered, first.
+                slot.take();
+                *slot = hold::Hold::start(r.key);
+                if slot.is_some() {
+                    responder.ok(ReplyBody::Ack);
+                } else {
+                    responder.fail(ErrorCode::Internal, "the key watcher did not start");
+                }
+            }
+            Request::HoldWait(r) => match locked(&inner.hold).as_ref() {
+                Some(hold) => hold.wait(id, &r, SharedResponder::new(responder)),
+                None => responder.ok(ReplyBody::HoldWait(HoldWaitReply {
+                    events: Vec::new(),
+                    seq: 0,
+                    watching: false,
+                })),
+            },
+            Request::HoldStop => {
+                locked(&inner.hold).take();
+                responder.ok(ReplyBody::Ack);
+            }
+            // Both on the one worker, so a restore never overtakes the quiet before it.
+            Request::SoundQuiet => {
+                submit_io(
+                    inner,
+                    id,
+                    DEFAULT_TASK_MS,
+                    SharedResponder::new(responder),
+                    |i| {
+                        let mut slot = locked(&i.sound);
+                        if slot.is_none() {
+                            *slot = sound::Quiet::start();
+                        }
+                        if slot.is_some() {
+                            Ok(ReplyBody::Ack)
+                        } else {
+                            Err(err(ErrorCode::Internal, "the sound could not be quieted"))
+                        }
+                    },
+                );
+            }
+            Request::SoundRestore => {
+                submit_io(
+                    inner,
+                    id,
+                    DEFAULT_TASK_MS,
+                    SharedResponder::new(responder),
+                    |i| {
+                        locked(&i.sound).take();
+                        Ok(ReplyBody::Ack)
+                    },
+                );
+            }
             // Answered by the loop before they get here.
             Request::Hello(_) | Request::Cancel(_) | Request::Quit => {
                 responder.fail(ErrorCode::Internal, "this op is answered by the loop");
@@ -1567,6 +1686,8 @@ impl Backend for WinBackend {
         }
         self.inner.monitor_stop();
         self.inner.watch_stop();
+        locked(&self.inner.hold).take();
+        locked(&self.inner.sound).take();
         let overlay = locked(&self.inner.presence).take();
         if let Some(overlay) = overlay {
             overlay.stop();
@@ -1580,6 +1701,9 @@ impl Backend for WinBackend {
     fn cancel(&self, target: u64) {
         self.inner.exec.cancel(target);
         self.inner.io.cancel(target);
+        if let Some(hold) = locked(&self.inner.hold).as_ref() {
+            hold.cancel(target);
+        }
         self.inner
             .hub
             .end_wait(target, err(ErrorCode::Cancelled, "cancelled"));

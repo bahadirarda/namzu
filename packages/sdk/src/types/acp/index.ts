@@ -195,6 +195,12 @@ export interface AcpRequestPermissionParams {
 	 * question ("<name> wants to run ..."). Absent on the session's own calls and from an older agent.
 	 */
 	readonly teammate?: AcpPermissionTeammate
+	/**
+	 * True when the question belongs to no reply: the person asked for the call themselves outside
+	 * a prompt. A client keeps it on screen while no reply runs, and past the end of one. Absent on
+	 * every call of a reply and from an older agent.
+	 */
+	readonly outsideTurn?: true
 	readonly toolCalls: readonly {
 		readonly id: string
 		readonly name: string
@@ -315,6 +321,8 @@ export interface AcpPromptReplaces {
 	readonly ordinal: number
 	readonly messageId?: string
 	readonly content: string
+	/** The person rewound to before this message; it need not be the last one. */
+	readonly rewind?: boolean
 }
 
 /** One pasted stretch of a prompt. */

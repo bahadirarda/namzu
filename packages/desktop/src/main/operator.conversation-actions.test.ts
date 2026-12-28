@@ -177,6 +177,30 @@ it('forks at the owned journal position and saves the selected prompt as the new
 	).toEqual({ sessionId: 'runtime-saved', userOrdinal: 2, expectedText: 'Selected prompt' })
 })
 
+it('forks from a message on an earlier page, which the conversation does not hold', async () => {
+	const { owner, project, requests } = await setup({ FIXTURE_FORK_PROMPT: '1' })
+	await owner.openConversation(project.id, 'saved')
+	await expect(
+		owner.forkConversation('saved', { userOrdinal: 0, messageId: 'gone', earlier: 5 }),
+	).rejects.toThrow('The selected prompt has changed.')
+
+	const fork = await owner.forkConversation('saved', {
+		userOrdinal: 0,
+		messageId: 'old-prompt',
+		earlier: 5,
+	})
+	expect(fork.composerText).toBe('Old prompt')
+	const calls = await requests()
+	expect(
+		calls.filter((call) => call.method === 'namzu/conversations/history').at(-1)?.params,
+	).toEqual({ sessionId: 'runtime-saved', includeForkPositions: true, before: 5 })
+	expect(calls.find((call) => call.method === 'namzu/conversations/fork')?.params).toEqual({
+		sessionId: 'runtime-saved',
+		userOrdinal: 1,
+		expectedText: 'Old prompt',
+	})
+})
+
 it('refuses a prompt fork while the source is waiting for approval', async () => {
 	let approveRequested = () => {}
 	const approval = new Promise<void>((resolve) => {

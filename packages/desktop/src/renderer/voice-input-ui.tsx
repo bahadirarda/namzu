@@ -1,8 +1,13 @@
-import { MicrophoneIcon, XIcon } from './icons.js'
+import { Menu } from '@base-ui/react/menu'
+import type { VoiceInputWay } from '../shared/voice-input-protocol.js'
+import { CheckIcon, ChevronDownIcon, MicrophoneIcon, XIcon } from './icons.js'
+import { MENU_OFFSET } from './menu-metrics.js'
 import { Button } from './ui/button.js'
+import { floatingPadding } from './ui/floating.js'
 import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
 import type { LocalListeningSnapshot } from './use-local-listening.js'
 import type { VoiceInputControls, VoiceMicPhase } from './use-voice-input.js'
+import './menu.css'
 import './voice-input.css'
 
 /** Why the microphone button cannot be used right now, in a sentence that says what to do. */
@@ -26,8 +31,18 @@ const PHASE_STATUS: Record<Exclude<VoiceMicPhase, 'off'>, string> = {
 	transcribing: 'Writing down what you said…',
 }
 
+/** A dictation sends nothing and takes no spoken command, so its line offers none. */
+function phaseStatus(phase: Exclude<VoiceMicPhase, 'off'>, way: VoiceInputWay | undefined): string {
+	return phase === 'listening' && way !== 'hands-free' ? 'Listening…' : PHASE_STATUS[phase]
+}
+
+const WAYS: readonly { value: VoiceInputWay; label: string }[] = [
+	{ value: 'dictate', label: 'Dictation' },
+	{ value: 'hands-free', label: 'Hands-free' },
+]
+
 export function micPresentation(input: {
-	voice: Pick<VoiceInputControls, 'phase'>
+	voice: Pick<VoiceInputControls, 'phase' | 'way'>
 	engine: Pick<LocalListeningSnapshot, 'state' | 'loading'>
 	hasConversation: boolean
 }): MicPresentation {
@@ -55,7 +70,8 @@ export function micPresentation(input: {
 			pressed: false,
 			opensSettings: true,
 		}
-	if (!input.hasConversation)
+	// A dictation writes into the box, which is there before the first message.
+	if (input.voice.way === 'hands-free' && !input.hasConversation)
 		return {
 			label: 'Voice input',
 			reason: MIC_NEEDS_CONVERSATION,
@@ -68,7 +84,7 @@ export function micPresentation(input: {
 
 /** Whether pressing the microphone would start listening right now (a shortcut asks the same). */
 export function micAvailable(input: {
-	voice: Pick<VoiceInputControls, 'phase' | 'supported'>
+	voice: Pick<VoiceInputControls, 'phase' | 'supported' | 'way'>
 	engine: Pick<LocalListeningSnapshot, 'state' | 'loading' | 'supported'>
 	hasConversation: boolean
 }): boolean {
@@ -94,35 +110,91 @@ export function VoiceMicButton({
 	if (voice.phase === 'off' && engine.state?.installation !== 'ready') return null
 	const view = micPresentation({ voice, engine, hasConversation })
 	const unavailable = view.reason !== undefined
-	const tip = view.reason ?? (view.phase === 'off' ? view.label : PHASE_STATUS[view.phase])
+	const tip =
+		view.reason ?? (view.phase === 'off' ? view.label : phaseStatus(view.phase, voice.way))
 	return (
-		<Tooltip>
-			<TooltipTrigger
+		<>
+			<Tooltip>
+				<TooltipTrigger
+					render={
+						<Button
+							type="button"
+							size="icon-xs"
+							variant="ghost-muted"
+							className="voice-mic"
+							data-phase={view.phase}
+							aria-label={unavailable ? `${view.label}. ${view.reason}` : view.label}
+							aria-pressed={view.pressed}
+							aria-disabled={unavailable}
+							onClick={() => {
+								if (unavailable) {
+									if (view.opensSettings) onOpenSettings()
+									return
+								}
+								voice.toggle()
+							}}
+						/>
+					}
+				>
+					<MicrophoneIcon aria-hidden="true" />
+					{view.phase !== 'off' && <span className="voice-mic-dot" aria-hidden="true" />}
+				</TooltipTrigger>
+				<TooltipPopup>{tip}</TooltipPopup>
+			</Tooltip>
+			<VoiceWayMenu voice={voice} />
+		</>
+	)
+}
+
+/** The small arrow beside the microphone: whether it writes into the box or sends at each pause. */
+function VoiceWayMenu({ voice }: { voice: VoiceInputControls }) {
+	return (
+		<Menu.Root>
+			<Menu.Trigger
 				render={
 					<Button
 						type="button"
 						size="icon-xs"
 						variant="ghost-muted"
-						className="voice-mic"
-						data-phase={view.phase}
-						aria-label={unavailable ? `${view.label}. ${view.reason}` : view.label}
-						aria-pressed={view.pressed}
-						aria-disabled={unavailable}
-						onClick={() => {
-							if (unavailable) {
-								if (view.opensSettings) onOpenSettings()
-								return
-							}
-							voice.toggle()
-						}}
+						className="voice-way"
+						aria-label="Voice input mode"
 					/>
 				}
 			>
-				<MicrophoneIcon aria-hidden="true" />
-				{view.phase !== 'off' && <span className="voice-mic-dot" aria-hidden="true" />}
-			</TooltipTrigger>
-			<TooltipPopup>{tip}</TooltipPopup>
-		</Tooltip>
+				<ChevronDownIcon aria-hidden="true" />
+			</Menu.Trigger>
+			<Menu.Portal>
+				<Menu.Positioner
+					className="conversation-actions-positioner"
+					side="top"
+					align="end"
+					sideOffset={MENU_OFFSET}
+					collisionPadding={floatingPadding(8)}
+				>
+					<Menu.Popup className="conversation-actions-popup" aria-label="Voice input mode">
+						<Menu.RadioGroup
+							value={voice.way ?? 'dictate'}
+							onValueChange={(way) => voice.choose(way as VoiceInputWay)}
+						>
+							{WAYS.map((way) => (
+								<Menu.RadioItem
+									key={way.value}
+									value={way.value}
+									className="conversation-actions-item"
+									closeOnClick
+								>
+									<span className="menu-label">{way.label}</span>
+									{/* Kept on every row: a row's last span is where its check stands. */}
+									<Menu.RadioItemIndicator keepMounted className="voice-way-check">
+										<CheckIcon aria-hidden="true" />
+									</Menu.RadioItemIndicator>
+								</Menu.RadioItem>
+							))}
+						</Menu.RadioGroup>
+					</Menu.Popup>
+				</Menu.Positioner>
+			</Menu.Portal>
+		</Menu.Root>
 	)
 }
 
@@ -134,7 +206,7 @@ export function VoiceInputStatus({ voice }: { voice: VoiceInputControls }) {
 	return (
 		<div className="voice-input-status">
 			{listening && voice.phase !== 'off' && (
-				<output className="voice-listening">{PHASE_STATUS[voice.phase]}</output>
+				<output className="voice-listening">{phaseStatus(voice.phase, voice.way)}</output>
 			)}
 			{voice.notice && (
 				<output className="voice-notice" data-kind={voice.notice.kind}>
