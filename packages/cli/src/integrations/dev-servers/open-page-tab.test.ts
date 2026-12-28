@@ -177,6 +177,7 @@ async function started(configuration: Record<string, unknown>, up = true) {
 		describe: String,
 	})
 	const servers = new DevServers({
+		conversationId: 'open-page-tab',
 		root,
 		dialect: () => 'sh',
 		jobs: {
