@@ -2136,8 +2136,13 @@ export interface AgentSession {
 	 * only records. The terminal calls it on a timer and when a run changes.
 	 */
 	readonly progressNotices?: () => readonly ProgressNotice[]
-	/** The agents, workflows, jobs and monitors of this session that are still going, read just now. */
+	/**
+	 * The agents, workflows, jobs and monitors of this session that are still going and can end,
+	 * read just now: its running development servers are left out.
+	 */
 	readonly outstandingWork?: () => readonly Liveness[]
+	/** Ends the development servers this session started, while nothing else of it runs. */
+	readonly stopServers?: () => Promise<void>
 	/**
 	 * Told when a job or a workflow run of this session ends, so a waiter can look
 	 * at once. Running agents offer no end event: a waiter keeps a slow look for them.
@@ -7941,6 +7946,7 @@ export async function createAgentSession(
 						const { DevServers } = await import('../integrations/dev-servers/servers.js')
 						const { createPageOpener } = await import('../integrations/dev-servers/open-page.js')
 						devServers ??= new DevServers({
+							conversationId: jobOwner,
 							root: cwd,
 							dialect: () => hostCommandShell().dialect,
 							jobs: ownedJobs,
@@ -10335,7 +10341,8 @@ export async function createAgentSession(
 										messages,
 										standingOnly,
 										root: cwd,
-										running: () => checking.servers.DevServers.runningFor(cwd, devServers),
+										running: () =>
+											checking.servers.DevServers.runningFor(cwd, devServers, jobOwner),
 									}),
 							}
 						: {}),
@@ -11456,8 +11463,20 @@ export async function createAgentSession(
 				workEndListeners.delete(listener)
 			}
 		},
-		outstandingWork: () =>
-			collectOutstanding({ ...outstandingFacts(scope.sessionId), now: Date.now() }),
+		outstandingWork: () => {
+			// A development server never ends by itself, so nothing waits for it.
+			const served = new Set(devServers?.runningJobIds())
+			return collectOutstanding({
+				...outstandingFacts(scope.sessionId),
+				now: Date.now(),
+			}).filter((item) => !served.has(item.id))
+		},
+		stopServers: async () => {
+			const served = new Set(devServers?.runningJobIds())
+			// Other running work refuses the archive this is for, so nothing is ended for it.
+			if (ownedJobs?.list().some((job) => job.status === 'running' && !served.has(job.id))) return
+			await devServers?.stopAll()
+		},
 		progressNotices: () =>
 			progressNotices.look({ ...outstandingFacts(scope.sessionId), now: Date.now() }),
 		...(sideModel ? { sideModel } : {}),

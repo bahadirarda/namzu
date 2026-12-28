@@ -5488,6 +5488,11 @@ export function createDesktopHostExtensions(
 			runtime.readJob(await ownedReadSession(params), text(params, 'jobId')),
 		'namzu/jobs/stop': async (params: Record<string, unknown>) =>
 			runtime.stopJob(await ownedSession(params), text(params, 'jobId')),
+		// By Namzu, so none of them counts as one the person stopped.
+		'namzu/jobs/stop-servers': async (params: Record<string, unknown>) => {
+			await runtime.stopServers?.(await ownedSession(params))
+			return {}
+		},
 		'namzu/jobs/background': async (params: Record<string, unknown>) => ({
 			moved: runtime.backgroundForeground?.(await ownedSession(params)) ?? 0,
 		}),

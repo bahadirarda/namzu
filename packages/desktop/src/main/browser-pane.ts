@@ -87,7 +87,9 @@ import type { StateStore } from './state-store/store.js'
  * A local file that has no web access (see `browser-offline.ts`) is shown, in a tab of the person's,
  * from a view in a space of its own: every request to a server is refused there, and every
  * connection goes through a proxy that is not there, which also stops what no request rule sees. A
- * view's space cannot be changed, so a tab that goes into or out of it takes a new view.
+ * name lookup is not a connection and is not stopped: a `dns-prefetch` link or a peer connection's
+ * TURN server has its host name looked up all the same. A view's space cannot be changed, so a tab
+ * that goes into or out of it takes a new view.
  *
  * Tabs the agent opens obey every rule above. They differ in four ways: each has an owner, the agent's
  * tabs count against a cap of their own (`MAX_AGENT_BROWSER_TABS`) and never use up the person's;
@@ -1097,6 +1099,7 @@ export class BrowserPaneHost {
 		if (old.isAudioMuted()) tab.view.webContents.setAudioMuted(true)
 		old.close()
 		this.watch(sessionId, tab)
+		this.fenceWeb(sessionId, tab)
 		this.emit(sessionId)
 		return true
 	}

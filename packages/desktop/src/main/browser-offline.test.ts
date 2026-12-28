@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { Session } from 'electron'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { browserTabsKey } from '../shared/state-registry.js'
 import { fakePane, tabStore } from './__fixtures__/fake-pane.js'
 import { LocalPages, worthSaying } from './browser-offline.js'
@@ -100,6 +100,23 @@ describe('the space without web access', () => {
 		own.host.handle('a', { kind: 'open', path: '/work/page.html' })
 		expect(own.proxies.size).toBe(0)
 		expect(own.spaceOf(own.pageNamed(PAGE))).not.toBe(spaceOf(page))
+	})
+
+	it('holds a peer connection to the proxy from before the page loads until it is allowed', () => {
+		const { host, pageNamed } = setup()
+		host.handle('a', { kind: 'open', path: '/work/page.html', byNamzu: true })
+		const set = (page: ReturnType<typeof pageNamed>) =>
+			vi.mocked(page.view.webContents.setWebRTCIPHandlingPolicy)
+		const shut = pageNamed(PAGE)
+		expect(set(shut).mock.calls[0]).toEqual(['disable_non_proxied_udp'])
+		expect(set(shut).mock.invocationCallOrder[0]).toBeLessThan(
+			shut.loadURL.mock.invocationCallOrder[0] ?? 0,
+		)
+		expect(new Set(set(shut).mock.calls.flat())).toEqual(new Set(['disable_non_proxied_udp']))
+
+		const [tab] = host.handle('a', { kind: 'state' }).tabs
+		host.handle('a', { kind: 'allow-web', tabId: tab?.id ?? '' })
+		expect(set(pageNamed(PAGE)).mock.lastCall).toEqual(['default'])
 	})
 
 	it('is left when the person goes to the web, and come back to with Back', () => {

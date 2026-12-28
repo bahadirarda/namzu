@@ -10432,6 +10432,24 @@ export class Operator {
 			return true
 		return Boolean((await this.refreshRetry(session)).closable)
 	}
+	/**
+	 * Ends the development servers of a conversation the watch is about to archive, and nothing else
+	 * of it. An engine that cannot leaves them running, and the archive is then refused.
+	 */
+	async endServers(sessionId: string): Promise<void> {
+		const session = this.session(sessionId)
+		try {
+			await session.client.request(
+				'namzu/jobs/stop-servers',
+				{ sessionId: session.runtimeSessionId },
+				8_000,
+			)
+		} catch (error) {
+			this.diagnostics?.record('ipc_failed', { operation: 'namzu/jobs/stop-servers', error })
+		}
+		this.backgroundWork.invalidate(session.view.id)
+		this.trackBackgroundWork(session.view.id)
+	}
 	/** The folder a conversation works in now, by the id the window names it with. */
 	workPlaceId(sessionId: string): string {
 		const session = this.session(sessionId)

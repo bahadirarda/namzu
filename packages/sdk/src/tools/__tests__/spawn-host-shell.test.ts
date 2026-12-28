@@ -177,13 +177,30 @@ describe('spawnHostShell', () => {
 		})
 	})
 
-	it('does not tag a shell where there is no /proc to search', () => {
+	it('tags a shell on macOS too, where the tag is read back with ps', () => {
+		const spawnImpl = fakeSpawn()
+		spawnHostShell('ls', {
+			cwd: '/w',
+			env: {},
+			shell: BASH,
+			platform: 'darwin',
+			spawnImpl: spawnImpl as never,
+		})
+		const [, , options] = spawnImpl.mock.calls[0] as unknown as [
+			string,
+			string[],
+			{ env: NodeJS.ProcessEnv },
+		]
+		expect(options.env.NAMZU_SHELL_TAG).toMatch(/^[0-9a-f-]{36}$/)
+	})
+
+	it('does not tag a shell where no process environment can be read back', () => {
 		const spawnImpl = fakeSpawn()
 		spawnHostShell('ls', {
 			cwd: '/w',
 			env: { KEEP: '1' },
 			shell: BASH,
-			platform: 'darwin',
+			platform: 'freebsd',
 			spawnImpl: spawnImpl as never,
 		})
 		expect(spawnImpl).toHaveBeenCalledWith('/usr/bin/bash', ['-c', 'ls'], {

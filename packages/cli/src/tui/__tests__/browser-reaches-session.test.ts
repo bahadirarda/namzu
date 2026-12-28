@@ -15,11 +15,17 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { type LLMToolSchema, ToolManager, type Toolset } from '@namzu/sdk'
+import {
+	type BackgroundJobRegistry,
+	type LLMToolSchema,
+	ToolManager,
+	type Toolset,
+} from '@namzu/sdk'
 
 import { removeTempDir } from '../../__fixtures__/temp-dir.js'
 import { BROWSER_TOOL_NOTES } from '../../context/system-prompt.js'
 import type { DetectedProvider, Preferences } from '../../integrations/providers/index.js'
+import type { AgentSession } from '../agent.js'
 
 const browser = vi.hoisted(() => ({
 	built: [] as Record<string, unknown>[],
@@ -87,6 +93,8 @@ let querySystemPrompt = ''
 let queryHints: Readonly<Record<string, string | undefined>> = {}
 let queryTools: readonly LLMToolSchema[] = []
 let enforcedToolNames: readonly string[] = []
+/** The job registry the turn was given, and whose jobs they are. */
+let queryJobs: { registry: BackgroundJobRegistry; owner: string } | undefined
 vi.mock('@namzu/sdk', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('@namzu/sdk')>()
 	return {
@@ -96,8 +104,13 @@ vi.mock('@namzu/sdk', async (importOriginal) => {
 			systemPrompt?: string
 			turnId?: string
 			reminders?: (context: never) => unknown
+			backgroundJobs?: BackgroundJobRegistry
+			backgroundJobOwner?: string
 		}) => {
 			queryReminders = params.reminders
+			queryJobs = params.backgroundJobs
+				? { registry: params.backgroundJobs, owner: String(params.backgroundJobOwner) }
+				: undefined
 			const manager = new ToolManager({ toolsets: params.toolsets, messages: () => [] })
 			querySystemPrompt = params.systemPrompt ?? ''
 			queryManager = manager
@@ -554,6 +567,76 @@ describe('the dev_server tool in a session', () => {
 		expect(await told({ folderTrusted: true, devServers: false })).toBe(false)
 	})
 
+	it('keeps a server apart from other background work, and a person’s stop past a rebuild', async () => {
+		const free = createServer()
+		await new Promise<void>((done) => free.listen(0, '127.0.0.1', done))
+		const { port } = free.address() as { port: number }
+		await new Promise((done) => free.close(done))
+		mkdirSync(join(workDir, '.namzu'))
+		writeFileSync(
+			join(workDir, 'server.js'),
+			"require('node:http').createServer((q, r) => r.end('ok')).listen(Number(process.env.PORT), '127.0.0.1')\n",
+		)
+		writeFileSync(
+			join(workDir, '.namzu', 'launch.json'),
+			JSON.stringify({ configurations: [{ name: 'web', program: 'server.js', port }] }),
+		)
+		const sessionId = '6a1f0c52-8f1e-4a2b-9d0c-3b7e5a9c1d24'
+		const conversation = async () => {
+			expect(await offered({ folderTrusted: true, sessionId })).toBe(true)
+			return open.at(-1) as unknown as AgentSession
+		}
+		/** What the bash call was asked, the job started as the shell would have. */
+		const asked: Record<string, unknown>[] = []
+		const devServer = async (action: string) =>
+			await queryManager?.get('dev_server')?.execute({ action }, {
+				abortSignal: new AbortController().signal,
+				dispatchTool: async (_name: string, input: Record<string, unknown>) => {
+					asked.push(input)
+					const job = queryJobs?.registry.start({
+						owner: queryJobs.owner,
+						command: String(input.command),
+						description: String(input.description),
+						workingDirectory: workDir,
+					})
+					return { success: true, output: '', data: { jobId: job?.id } }
+				},
+			} as never)
+
+		const session = await conversation()
+		expect((await devServer('start'))?.success).toBe(true)
+		// The job goes by the entry's name, which a notice of its end uses.
+		expect(asked).toEqual([expect.objectContaining({ description: 'web' })])
+		const server = session.jobs?.()[0]
+		expect(server).toMatchObject({ status: 'running', description: 'web' })
+		const other = queryJobs?.registry.start({
+			owner: queryJobs.owner,
+			command: 'node -e "setInterval(() => {}, 1000)"',
+			workingDirectory: workDir,
+		})
+		const status = (id: string | undefined) => session.jobs?.().find((job) => job.id === id)?.status
+
+		expect(session.outstandingWork?.().map((item) => item.id)).toEqual([other?.id])
+
+		await session.stopServers?.()
+		expect(status(server?.id)).toBe('running')
+		await session.stopJob?.(String(other?.id))
+		await session.stopServers?.()
+		expect(status(server?.id)).toBe('killed')
+		// Namzu stopped that one, so it may be started again.
+		expect((await devServer('list'))?.output).toContain('web: ended: Namzu stopped it')
+
+		expect((await devServer('start'))?.success).toBe(true)
+		const again = session.jobs?.().find((job) => job.status === 'running')
+		await session.stopJob?.(String(again?.id))
+		await session.close()
+
+		await conversation()
+		expect((await devServer('list'))?.output).toBe(
+			'web: ended: the person stopped it. Do not start it again unless they ask.',
+		)
+	})
+
 	it('opens a server’s page unless a rule denies the browser, or its site is open already', async () => {
 		const listener = createServer((_request, response) => response.end('theirs'))
 		await new Promise<void>((done) => listener.listen(0, '127.0.0.1', done))
@@ -587,7 +670,8 @@ describe('the dev_server tool in a session', () => {
 			browser.observed.length = 0
 			browser.origin = url
 			expect(await start({})).toContain('Its page is open in the Browser pane.')
-			expect(browser.observed).toEqual([])
+			// The tabs are looked up, to take the one that shows it; nothing is loaded.
+			expect(browser.observed).toEqual([{ action: 'tabs', op: 'list' }])
 		} finally {
 			await new Promise((done) => listener.close(done))
 		}

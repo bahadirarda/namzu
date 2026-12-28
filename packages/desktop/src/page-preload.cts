@@ -8,13 +8,15 @@ import { contextBridge, ipcRenderer } from 'electron'
  */
 
 /**
- * What the request rules cannot refuse: a peer connection, a worker that belongs to no tab, and a
- * local frame, which would not be shut off itself. Frames made from this document inherit it.
- * The engine here does not know `webrtc`: the constructors are taken from this window below, and a
- * window the page makes for itself still has them.
+ * What the request rules cannot refuse: a worker that belongs to no tab, and a local frame, which
+ * would not be shut off itself. Frames made from this document inherit it. No rule here can name a
+ * peer connection, which this engine has no directive for: the constructors are taken from this
+ * window below, and a window the page makes for itself still has them. What that one connects is
+ * held by the app (UDP only through a proxy, and in the person's tabs a proxy that is not there).
+ * A host name handed to the engine to look up is still looked up, by a peer connection or by a
+ * `dns-prefetch` link: neither a policy nor a proxy stands before that.
  */
-const SHUT =
-	"webrtc 'block'; worker-src 'none'; frame-src blob: data: http: https:; object-src 'none'"
+const SHUT = "worker-src 'none'; frame-src blob: data: http: https:; object-src 'none'"
 
 function fence(): boolean {
 	const head = document.head

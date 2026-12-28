@@ -2,6 +2,7 @@
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ProjectView } from '../shared/protocol.js'
 import { homeGreeting } from './project-home.js'
+import { somethingOpenOver } from './type-to-write.js'
 
 /**
  * The greeting of the new conversation on screen (`shown` names it). Picked when it is shown and
@@ -22,6 +23,20 @@ export function useGreeting(shown: string | undefined): string {
 
 const WRITING = 'input, textarea, select, [contenteditable="true"]'
 const ABOVE = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]'
+
+/**
+ * Puts the cursor in the box when the app arrives somewhere by itself, as when a project that was
+ * connecting is ready and its chat opens. A dialog or a menu opened meanwhile keeps it: what the
+ * person is typing there must not go into the box behind. False: something is open over the page.
+ */
+export function focusArrivedBox(
+	field: Pick<HTMLTextAreaElement, 'focus'> | null,
+	doc?: Pick<Document, 'querySelectorAll'>,
+): boolean {
+	if (somethingOpenOver(doc)) return false
+	field?.focus()
+	return true
+}
 
 /**
  * Puts the cursor in the box each time a new conversation comes to the pane, as soon as the box

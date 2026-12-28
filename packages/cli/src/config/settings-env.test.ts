@@ -207,6 +207,9 @@ const READ_BUT_HARMLESS = new Set([
 	'LC_MESSAGES',
 	'MODEL',
 	'NO_COLOR',
+	// The port of a development server: read only from a launch entry's own `env`, never from this
+	// process, and the line that starts the server sets it itself, over anything inherited.
+	'PORT',
 	'PROCESSOR_ARCHITECTURE',
 	'PROCESSOR_ARCHITEW6432',
 	'STY',

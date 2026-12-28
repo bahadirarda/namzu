@@ -40,7 +40,7 @@ afterEach(() => {
 /** A generous limit: the outcome is whether the command ran, never how fast. */
 const entry = (name: string): HookEntry => ({ command: `echo ${name} >> ran`, timeoutMs: 60_000 })
 
-/** One session: started, told to run its `session_end` hooks, closed. Returns which ran. */
+/** One session: started, told to run its `session_end` hooks, closed. Returns which ran, by name: they run side by side. */
 async function session(
 	hooks: HooksConfig,
 	held: readonly string[] = [],
@@ -56,7 +56,7 @@ async function session(
 		endReason: 'exit',
 	})
 	await runtime.close()
-	return readFileSync(join(project, 'ran'), 'utf8').split('\n').filter(Boolean)
+	return readFileSync(join(project, 'ran'), 'utf8').split('\n').filter(Boolean).sort()
 }
 
 const key = (name: string) => hookOffKey('config', 'session_end', entry(name))

@@ -87,6 +87,9 @@ async function replyOnScreen(w) {
 	await send(w, "Give me a rich reply");
 	await expect(w.page.getByText(/Done, 0123456789/)).toBeVisible({ timeout: T });
 	await expect(w.page.getByRole("button", { name: "Stop reply" })).toHaveCount(0, { timeout: T });
+	// Words that are fading in stand in spans of their own, and the block is drawn again without them once
+	// they are full: a text node marked before that is gone when it is asked for.
+	await expect(w.page.locator(".chat-markdown [data-run-at]")).toHaveCount(0, { timeout: T });
 }
 
 async function openAppearance(w) {

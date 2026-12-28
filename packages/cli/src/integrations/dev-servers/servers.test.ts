@@ -89,10 +89,14 @@ async function project(configurations: unknown[]): Promise<string> {
 const write = (root: string, configurations: unknown[]) =>
 	writeFile(join(root, '.namzu', 'launch.json'), JSON.stringify({ configurations }))
 
+let conversations = 0
+
 function conversation(
 	root: string,
 	options: {
 		name?: string
+		/** The conversation's id; each is its own unless a test builds one again. */
+		id?: string
 		probes?: Partial<ServerProbes>
 		openPage?: (url: string, late: boolean) => Promise<string | undefined>
 	} = {},
@@ -110,7 +114,9 @@ function conversation(
 		if (started === undefined) return
 		await jobs.waitForOutput(started, { literal: 'listening', timeoutMs: 120_000 })
 	}
+	const id = options.id ?? `conversation-${++conversations}`
 	const servers = new DevServers({
+		conversationId: id,
 		root,
 		dialect: () => hostCommandShell().dialect,
 		jobs,
@@ -129,7 +135,7 @@ function conversation(
 		started = jobs.start({ command, workingDirectory: root }).id
 		return { jobId: started }
 	}
-	return { servers, jobs, opened, late, commands, run, job: () => jobs.get(started as string) }
+	return { id, servers, jobs, opened, late, commands, run, job: () => jobs.get(started as string) }
 }
 
 describe('the development servers of a conversation', () => {
@@ -516,6 +522,34 @@ ${SERVER}`,
 		await here.servers.start('web', here.run)
 		await here.servers.stop('web')
 		expect(running()).toEqual({ mine: false, others: false, stopped: false })
+	})
+
+	it('holds the person’s stop when the conversation’s servers are built again', async () => {
+		const port = await freePort()
+		const root = await project([{ name: 'web', program: 'server.js', port }])
+		const before = conversation(root)
+		await before.servers.start('web', before.run)
+		before.servers.stoppedByPerson(before.job().id)
+		await before.jobs.kill(before.job().id)
+		before.servers.dispose()
+
+		// Not loaded yet: the conversation's id is what says it.
+		expect(DevServers.runningFor(root, undefined, before.id).stopped).toBe(true)
+		expect(DevServers.runningFor(root, undefined, 'somebody-else').stopped).toBe(false)
+		const after = conversation(root, { id: before.id })
+		expect(DevServers.runningFor(root, after.servers).stopped).toBe(true)
+		expect((await after.servers.list()).text).toBe(
+			'web: ended: the person stopped it. Do not start it again unless they ask.',
+		)
+		expect((await conversation(root).servers.list()).text).toBe(`web: not running (port ${port})`)
+
+		await after.servers.start('web', after.run)
+		await after.servers.stop('web')
+		after.servers.dispose()
+		expect(DevServers.runningFor(root, undefined, before.id).stopped).toBe(false)
+		expect((await conversation(root, { id: before.id }).servers.list()).text).toBe(
+			`web: not running (port ${port})`,
+		)
 	})
 
 	it('keeps nothing when the command is not allowed to run', async () => {

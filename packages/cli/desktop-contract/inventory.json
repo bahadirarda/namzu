@@ -540,6 +540,7 @@
       "namzu/config/get",
       "namzu/config/set",
       "namzu/conversations/archive",
+      "namzu/jobs/stop-servers",
       "namzu/conversations/message",
       "namzu/harnesses/list",
       "namzu/harnesses/select",

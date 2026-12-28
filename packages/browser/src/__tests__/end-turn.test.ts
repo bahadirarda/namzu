@@ -113,10 +113,10 @@ function quiet(host: PlaywrightBrowserHost) {
 }
 
 /** Over an app's pane that says what its tabs are. */
-function overPane() {
+function overPane(tabs: Awaited<ReturnType<PaneAccess['list']>>['tabs'] = []) {
 	const made = browser()
 	const pane: PaneAccess = {
-		list: async () => ({ showing: false, tabs: [] }),
+		list: async () => ({ showing: false, tabs }),
 		open: async () => {
 			throw new Error('no tab of the person’s here')
 		},
@@ -296,6 +296,64 @@ describe('the pages a turn only read, over an app’s pane', () => {
 
 		expect(pane.sent).toHaveLength(2)
 		expect(pane.pages).toHaveLength(0)
+	})
+})
+
+describe('a page a reply is told is open, over an app’s pane with the person’s tab in front', () => {
+	/** The person's tab stays in front; taking it up fails, so a call that means it is told apart. */
+	function besidePerson() {
+		const pane = overPane([
+			{ tabId: 'theirs', owner: 'person', origin: 'file://', front: true, loaded: true },
+		])
+		const inner = pane.host as unknown as {
+			read(tab: { page: { url(): string } }): Promise<unknown>
+		}
+		vi.spyOn(inner, 'read').mockImplementation(async (tab) => ({ message: tab.page.url() }))
+		const snapshot = async (turnId: string) =>
+			(await pane.host.observe({ action: 'snapshot' }, turn(turnId))).message
+		return { ...pane, snapshot }
+	}
+	const keptFor = (turnId: string) => ({ turnId, keep: true })
+
+	it('stays, in a tab the same turn had opened before it', async () => {
+		const pane = overPane()
+		await pane.host.observe({ action: 'navigate', url: 'https://look.test/' }, turn('a'))
+		await pane.host.observe({ action: 'navigate', url: 'https://told.test/' }, keptFor('a'))
+
+		await pane.host.endTurn('a')
+
+		expect(pane.pages.map((page) => page.url())).toEqual(['https://told.test/'])
+	})
+
+	it('stays where it got a new tab, and where its tab was only selected', async () => {
+		const pane = overPane()
+		await openTab(pane.host, 'a')
+		await pane.host.observe({ action: 'tabs', op: 'select', tab: 't1' }, keptFor('a'))
+		await pane.host.observe({ action: 'tabs', op: 'new', url: 'https://told.test/' }, keptFor('a'))
+
+		await pane.host.endTurn('a')
+
+		expect(pane.pages).toHaveLength(2)
+	})
+
+	it('is still the reply’s own after a call that names no turn', async () => {
+		const pane = besidePerson()
+		await pane.host.observe({ action: 'navigate', url: 'https://mine.test/' }, turn('a'))
+
+		await pane.host.observe({ action: 'navigate', url: 'https://next.test/' })
+
+		expect(await pane.snapshot('a')).toBe('https://next.test/')
+	})
+
+	it('takes no lead from the reply at work when it is opened for one that is over', async () => {
+		const pane = besidePerson()
+		await openTab(pane.host, 'a')
+		await pane.host.endTurn('a')
+		await pane.host.observe({ action: 'navigate', url: 'https://mine.test/' }, turn('b'))
+
+		await pane.host.observe({ action: 'tabs', op: 'new', url: 'https://told.test/' }, keptFor('a'))
+
+		expect(await pane.snapshot('b')).toBe('https://told.test/')
 	})
 })
 

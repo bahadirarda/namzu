@@ -701,7 +701,13 @@ import { useConversationSearch } from './use-conversation-search.js'
 import { useDesktopInfo, useDesktopSettings, useUpdateInfo } from './use-desktop-settings.js'
 import { useDraftSettings } from './use-draft-settings.js'
 import { useEngineUpdates } from './use-engine-updates.js'
-import { opensHomeMenu, useArrivalFocus, useGreeting, useReadyChat } from './use-home.js'
+import {
+	focusArrivedBox,
+	opensHomeMenu,
+	useArrivalFocus,
+	useGreeting,
+	useReadyChat,
+} from './use-home.js'
 import { useLocalListening } from './use-local-listening.js'
 import { useLocalSpeech } from './use-local-speech.js'
 import { useMcpServers } from './use-mcp-servers.js'
@@ -6150,8 +6156,7 @@ export function App({
 		const field = input.current
 		if (composerFocusFor.current !== navigation.current || !field || field.disabled) return
 		if (!context.current.focused || context.current.frozen) return
-		composerFocusFor.current = -1
-		field.focus()
+		if (focusArrivedBox(field)) composerFocusFor.current = -1
 	})
 	// A folder this app trusted whose automatic settings changed asks again, once per change,
 	// as soon as it is known: until the person answers it behaves as untrusted.
@@ -6306,7 +6311,7 @@ export function App({
 			// render; a menu that started the add hands focus back to its button as it closes.
 			// The effect below focuses it once it can take focus, for this navigation only.
 			composerFocusFor.current = generation
-			if (context.current.focused && !context.current.frozen) input.current?.focus()
+			if (context.current.focused && !context.current.frozen) focusArrivedBox(input.current)
 		},
 		[updateProject, landingTarget, arriveOverview, carryPendingDraft, rememberPlace],
 	)
@@ -6753,7 +6758,7 @@ export function App({
 					if (along && generation === navigation.current) carryPendingDraft(along, view.id)
 					setTabsRestored(true)
 					setRestoringTabs(false)
-					if (context.current.focused && !context.current.frozen) input.current?.focus()
+					if (context.current.focused && !context.current.frozen) focusArrivedBox(input.current)
 				} catch (failure) {
 					if (generation === navigation.current) {
 						if (homeStays) showConversation()

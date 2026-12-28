@@ -94,11 +94,16 @@ export function createDevServerTool(host: DevServerToolHost): ToolDefinition {
 				const dispatch = context.dispatchTool
 				if (!dispatch)
 					return resultOf({ ok: false, text: 'This turn cannot run a command for the server.' })
-				const run: RunCommand = async ({ command, workdir }) => {
+				const run: RunCommand = async ({ command, name, workdir }) => {
 					const before = new Set(context.backgroundJobs?.list().map((job) => job.id))
 					const result = await dispatch(
 						'bash',
-						{ command, run_in_background: true, ...(workdir ? { workdir } : {}) },
+						{
+							command,
+							description: name,
+							run_in_background: true,
+							...(workdir ? { workdir } : {}),
+						},
 						{ review: true, signal: context.abortSignal },
 					)
 					if (!result.success) return { error: result.error ?? result.output }
@@ -110,7 +115,9 @@ export function createDevServerTool(host: DevServerToolHost): ToolDefinition {
 						.find((job) => !before.has(job.id) && job.command === command)
 					return made ? { jobId: made.id } : { error: result.output }
 				}
-				return resultOf(await servers.start(name, run, context.abortSignal, collected))
+				return resultOf(
+					await servers.start(name, run, context.abortSignal, collected, context.turnId),
+				)
 			} catch (error) {
 				return resultOf({ ok: false, text: error instanceof Error ? error.message : String(error) })
 			}

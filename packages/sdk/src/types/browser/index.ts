@@ -598,6 +598,11 @@ export interface BrowserCallOptions {
 	readonly signal?: AbortSignal
 	/** The turn the call belongs to; calls of one reply share it. */
 	readonly turnId?: string
+	/**
+	 * For `observe`: the reply tells the person this page is open, so the tab the call opens or goes
+	 * to is not one a host closes when the turn ends.
+	 */
+	readonly keep?: boolean
 }
 
 /** One field of what an act writes, or of the form a press sends: the page's name for it. */

@@ -78,6 +78,7 @@ async function turn(options: {
 	const jobs = bindOwner(registry, SESSION, { workingDirectory: root })
 	const opened: string[] = []
 	const servers = new DevServers({
+		conversationId: SESSION,
 		root,
 		dialect: () => hostCommandShell().dialect,
 		jobs,

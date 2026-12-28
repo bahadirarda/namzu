@@ -61,6 +61,7 @@ const stubShell = (w) =>
 	});
 
 // An address nothing listens on: the server fails at once with a reason, and carries a header value that must never be shown.
+// The second one is turned off (the switch file below), so nothing ever starts it.
 const brokenConfig = `network: { enabled: false }
 mcpServers:
   broken:
@@ -68,13 +69,19 @@ mcpServers:
     connectTimeoutMs: 3000
     headers:
       X-Fixture-Key: ${SECRET}
+  asleep:
+    url: http://127.0.0.1:9/mcp
 `;
+const switchedOff = JSON.stringify({ version: 1, off: { "your-config": ["asleep"] } });
 
 test("a connector's page opens its log and the settings file", { timeout: 240000 }, async () => {
 	if (SHOTS) mkdirSync(SHOTS, { recursive: true });
 	const world = await createWorld({
 		answerHistory: true,
-		seed: (w) => writeFileSync(join(w.home, "config.yaml"), brokenConfig),
+		seed: (w) => {
+			writeFileSync(join(w.home, "config.yaml"), brokenConfig);
+			writeFileSync(join(w.home, "mcp-switches.json"), switchedOff);
+		},
 		rules: [{ match: /hello/i, steps: [{ text: "Hi." }] }],
 	});
 	let failed = true;
@@ -85,6 +92,16 @@ test("a connector's page opens its log and the settings file", { timeout: 240000
 		await openTools(world);
 		const pluginsPage = world.page.locator(".customize-page");
 		const openBroken = () => pluginsPage.getByRole("button", { name: "Open broken", exact: true }).click();
+
+		// Never started, as it is off: there is no log, and its page says so in plain words.
+		await pluginsPage.getByRole("button", { name: "Open asleep", exact: true }).click();
+		const asleep = pluginsPage.getByRole("region", { name: "asleep", exact: true });
+		await asleep.getByRole("button", { name: "View logs for asleep" }).click();
+		await expect(asleep.getByText("No log yet. Start the server once, then try again.")).toBeVisible({ timeout: T });
+		assert.deepEqual(await world.app.evaluate(() => globalThis.__opened), []);
+		await shot(world, "1-no-log-yet");
+		await pluginsPage.getByRole("button", { name: "Plugins", exact: true }).click();
+
 		await openBroken();
 		const row = pluginsPage.getByRole("region", { name: "broken", exact: true });
 		await expect(row).toBeVisible({ timeout: T });
@@ -92,13 +109,10 @@ test("a connector's page opens its log and the settings file", { timeout: 240000
 		await expect(row.locator("dt", { hasText: "Variables" }).locator("+ dd")).toHaveText("X-Fixture-Key");
 		assert.ok(!(await pluginsPage.textContent()).includes(SECRET));
 
-		// Not started yet: there is no log, and the row says so in plain words.
-		await row.getByRole("button", { name: "View logs for broken" }).click();
-		await expect(row.getByText("No log yet. Start the server once, then try again.")).toBeVisible({ timeout: T });
-		assert.deepEqual(await world.app.evaluate(() => globalThis.__opened), []);
-		await shot(world, "1-no-log-yet");
+		// The page of one that is on asks it for its tools, which starts it: the page says that it failed.
+		await expect(pluginsPage.getByText("MCP connection or tool discovery failed; inspect the server logs", { exact: true })).toBeVisible({ timeout: T });
 
-		// Let the server start (and fail) with the first message, then come back to its page.
+		// Let the project's own servers start (and fail) with the first message, then come back to its page.
 		await world.page.locator("aside.sidebar").getByRole("button", { name: "New conversation", exact: true }).first().click();
 		await send(world, "hello");
 		// The message starts the project's servers, and the reply comes once this one has been given up

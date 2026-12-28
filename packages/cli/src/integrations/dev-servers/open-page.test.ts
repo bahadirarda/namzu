@@ -1,4 +1,4 @@
-import type { BrowserObserveAction, BrowserResult } from '@namzu/sdk'
+import type { BrowserCallOptions, BrowserObserveAction, BrowserResult } from '@namzu/sdk'
 import { describe, expect, it } from 'vitest'
 
 import { createPageOpener } from './open-page.js'
@@ -6,18 +6,28 @@ import { createPageOpener } from './open-page.js'
 /** A browser that shows `origin`, or a blank tab, and keeps what it is asked. */
 function opener(origin?: string, refused?: string) {
 	const asked: BrowserObserveAction[] = []
+	const told: (BrowserCallOptions | undefined)[] = []
 	const open = createPageOpener({
 		host: () => ({
-			observe: async (action) => {
+			observe: async (action, options) => {
 				asked.push(action)
-				return {} as BrowserResult
+				told.push(options)
+				const listed = action.action === 'tabs' && action.op === 'list'
+				const tab = {
+					tab: 't2',
+					active: true,
+					origin: origin ?? '',
+					url: '',
+					title: '',
+				}
+				return (listed ? { tabs: [tab] } : {}) as BrowserResult
 			},
 			session: () => ({ profile: 'work', ...(origin ? { origin } : {}) }),
 		}),
 		refusal: () => refused,
 		describe: String,
 	})
-	return { open, asked }
+	return { open, asked, told }
 }
 
 const url = 'http://localhost:3000'
@@ -43,11 +53,27 @@ describe('opening a server’s page', () => {
 		expect(asked).toEqual([{ action: 'tabs', op: 'new', url }])
 	})
 
-	it('leaves the site alone where it is open already', async () => {
+	it('does not load the site again where it is open already, and selects its tab', async () => {
 		for (const late of [false, true]) {
 			const { open, asked } = opener(url)
 			expect(await open(`${url}/app`, late)).toBeUndefined()
-			expect(asked).toEqual([])
+			expect(asked).toEqual([
+				{ action: 'tabs', op: 'list' },
+				{ action: 'tabs', op: 'select', tab: 't2' },
+			])
+		}
+	})
+
+	it('opens it for the reply that asked, to be kept', async () => {
+		for (const [origin, late] of [
+			[undefined, false],
+			['https://example.test', true],
+			[url, false],
+		] as const) {
+			const { open, told } = opener(origin)
+			await open(url, late, 'turn-1')
+			expect(told.length).toBeGreaterThan(0)
+			for (const options of told) expect(options).toEqual({ turnId: 'turn-1', keep: true })
 		}
 	})
 

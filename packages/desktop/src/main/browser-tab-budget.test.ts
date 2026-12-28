@@ -75,6 +75,33 @@ describe('pages off the screen past the budget', () => {
 		expect(host.handle('c0', { kind: 'state' }).tabs).toHaveLength(8)
 	})
 
+	it('holds a sleeping page without web access to the proxy before it loads again', async () => {
+		const pane = fakePane()
+		owners.push(pane.host)
+		pane.host.handle('shut', { kind: 'open', path: '/work/page.html', byNamzu: true })
+		const [shut] = pane.pages
+		for (let tab = 0; tab < 40; tab++) {
+			vi.advanceTimersByTime(1000)
+			pane.host.handle(`c${Math.floor(tab / 8)}`, {
+				kind: 'new',
+				address: `https://example.test/${tab}`,
+			})
+		}
+		vi.advanceTimersByTime(CHOSEN_TAB_KEPT_MS)
+		await pane.host.restPages()
+		await vi.advanceTimersByTimeAsync(0)
+		expect(shut?.closed).toBe(true)
+
+		const space = (page: FakePage) =>
+			(page.view.webContents as unknown as { partition: string }).partition
+		const asleep = pane.pages.filter((page) => shut && space(page) === space(shut)).at(-1)
+		expect(asleep).not.toBe(shut)
+		expect(asleep?.loadURL).not.toHaveBeenCalled()
+		expect(
+			vi.mocked(asleep?.view.webContents.setWebRTCIPHandlingPolicy as () => void).mock.lastCall,
+		).toEqual(['disable_non_proxied_udp'])
+	})
+
 	it('wakes with its list where it was when the tab is shown', async () => {
 		const { host, pages, made } = await fortyPages()
 		const [first] = host.handle('c0', { kind: 'state' }).tabs

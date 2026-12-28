@@ -95,6 +95,8 @@ export const hostProbes: ServerProbes = {
 }
 
 export interface DevServersHost {
+	/** The conversation these are the servers of, by its id. */
+	readonly conversationId: string
 	/** The project folder the launch file is read from. */
 	readonly root: string
 	/** The shell the command line is written for. */
@@ -102,9 +104,9 @@ export interface DevServersHost {
 	readonly jobs: ServerJobs
 	/**
 	 * Show a page in Namzu's own tab; the reason when it could not. `late` marks an open no call is
-	 * waiting for.
+	 * waiting for; `turnId` is the reply that asked for the page.
 	 */
-	readonly openPage: (url: string, late: boolean) => Promise<string | undefined>
+	readonly openPage: (url: string, late: boolean, turnId?: string) => Promise<string | undefined>
 	/** What this conversation is called, for another one to name it. */
 	readonly conversation: () => Promise<string | undefined>
 	readonly probes?: ServerProbes
@@ -113,6 +115,8 @@ export interface DevServersHost {
 /** Runs the line as a background shell command, through the ordinary review. */
 export type RunCommand = (call: {
 	readonly command: string
+	/** The entry's name, which the job goes by. */
+	readonly name: string
 	readonly workdir?: string
 }) => Promise<{ readonly jobId: string } | { readonly error: string }>
 
@@ -133,6 +137,8 @@ interface Server {
 	note?: string
 	/** Its page on the way into the tab. */
 	opening?: Promise<void>
+	/** The reply that asked for it last: its page is opened for that one. */
+	turnId?: string
 	/** Who asked for it to stop, where somebody did. */
 	stoppedBy?: 'person' | 'namzu'
 }
@@ -157,6 +163,16 @@ interface Ended {
 /** Every server started by any conversation of this process. */
 const servers = new Set<Server>()
 
+/**
+ * The names the person stopped, by conversation and project folder. A conversation's session is
+ * built again between replies (another model, a saved setting), and a stop holds through that.
+ */
+const personStopped = new Map<string, Set<string>>()
+
+const stoppedKey = (conversation: string, root: string) => `${conversation}\n${resolve(root)}`
+
+const DO_NOT_START = ' Do not start it again unless they ask.'
+
 const done = (text: string): Outcome => ({ ok: true, text })
 const failed = (text: string): Outcome => ({ ok: false, text })
 
@@ -179,6 +195,7 @@ export class DevServers {
 		run: RunCommand,
 		signal?: AbortSignal,
 		collected?: (jobId: string) => void,
+		turnId?: string,
 	): Promise<Outcome> {
 		const file = await readLaunchFile(this.host.root)
 		if (!file) return failed(NO_FILE)
@@ -187,8 +204,11 @@ export class DevServers {
 		const entry = picked
 		this.prune()
 		const running = this.mine().find((server) => server.name === entry.name)
-		if (running) return this.again(running, entry, signal)
-		if (entry.argv.length === 0) return this.attach(entry)
+		if (running) {
+			running.turnId = turnId
+			return this.again(running, entry, signal)
+		}
+		if (entry.argv.length === 0) return this.attach(entry, turnId)
 
 		let choice: PortChoice
 		// Another conversation may claim the port while this one is being checked.
@@ -206,17 +226,20 @@ export class DevServers {
 			command: commandLine(entry, port, this.host.dialect(), root),
 			jobId: '',
 			state: 'starting',
+			turnId,
 		}
 		// The port is this server's from here on, while the person is still being asked.
 		servers.add(server)
 		try {
 			const started = await run({
 				command: server.command,
+				name: entry.name,
 				// A line that moves to another folder says so itself, where the person reads it.
 				...(entry.cwd === root ? { workdir: root } : {}),
 			})
 			if ('error' in started) return failed(started.error)
 			server.jobId = started.jobId
+			this.stoppedNames()?.delete(server.name)
 		} finally {
 			if (server.jobId === '') servers.delete(server)
 		}
@@ -257,6 +280,28 @@ export class DevServers {
 		)
 	}
 
+	/**
+	 * Stops every server of this conversation that runs. One that cannot be stopped is left
+	 * running, for whoever asked to find.
+	 */
+	async stopAll(): Promise<void> {
+		this.prune()
+		for (const server of this.mine()) {
+			if (server.jobId === '') continue
+			try {
+				await this.stop(server.name)
+			} catch {
+				server.stoppedBy = undefined
+			}
+		}
+	}
+
+	/** The background jobs that are this conversation's running servers. */
+	runningJobIds(): string[] {
+		this.prune()
+		return this.mine().flatMap((server) => (server.jobId ? [server.jobId] : []))
+	}
+
 	async list(): Promise<Outcome> {
 		const file = await readLaunchFile(this.host.root)
 		this.prune()
@@ -265,6 +310,11 @@ export class DevServers {
 		for (const entry of file?.entries ?? []) {
 			if (running.some((server) => server.name === entry.name)) continue
 			if (this.ended.some((server) => server.name === entry.name)) continue
+			// Stopped before the conversation's session was built again.
+			if (this.stoppedNames()?.has(entry.name)) {
+				lines.push(`${entry.name}: ended: the person stopped it.${DO_NOT_START}`)
+				continue
+			}
 			lines.push(
 				entry.argv.length === 0
 					? `${entry.name}: started by the person, at ${pageAddress(entry, entry.port)}`
@@ -284,29 +334,36 @@ export class DevServers {
 	/**
 	 * Which servers run for the project folder `root`: one of the conversation `mine` is, and one of
 	 * another. `stopped`: none of its own runs, and the person stopped one that has not run since.
+	 * `conversation` names it where its servers are not loaded yet.
 	 */
 	static runningFor(
 		root: string,
 		mine: DevServers | undefined,
+		conversation = mine?.host.conversationId,
 	): { readonly mine: boolean; readonly others: boolean; readonly stopped: boolean } {
 		mine?.prune()
 		const found = { mine: false, others: false }
-		let stopping = false
 		for (const server of servers) {
 			if (server.jobId === '' || !server.owner.alive(server)) continue
 			if (resolve(server.owner.host.root) !== resolve(root)) continue
 			if (server.owner !== mine) found.others = true
-			else if (server.stoppedBy === 'person') stopping = true
-			else found.mine = true
+			else if (server.stoppedBy !== 'person') found.mine = true
 		}
-		const stopped = !found.mine && (stopping || mine?.ended.some((each) => each.byPerson) === true)
-		return { ...found, stopped }
+		const held =
+			conversation === undefined
+				? undefined
+				: personStopped.get(stoppedKey(conversation, root))?.size
+		return { ...found, stopped: !found.mine && Boolean(held) }
 	}
 
 	/** The person stopped a background job: a server among them is theirs to ask for again. */
 	stoppedByPerson(jobId: string): void {
 		for (const server of this.mine())
-			if (server.jobId === jobId && this.alive(server)) server.stoppedBy = 'person'
+			if (server.jobId === jobId && this.alive(server)) {
+				server.stoppedBy = 'person'
+				const key = stoppedKey(this.host.conversationId, this.host.root)
+				personStopped.set(key, (personStopped.get(key) ?? new Set()).add(server.name))
+			}
 	}
 
 	/** The output of a server of this conversation, running or ended. */
@@ -365,6 +422,10 @@ export class DevServers {
 	dispose(): void {
 		this.closing.abort()
 		for (const server of this.mine()) servers.delete(server)
+	}
+
+	private stoppedNames(): Set<string> | undefined {
+		return personStopped.get(stoppedKey(this.host.conversationId, this.host.root))
 	}
 
 	private mine(): Server[] {
@@ -549,7 +610,7 @@ export class DevServers {
 			server.note = `Its address is not on this machine, so open ${server.url} with the browser tool.`
 			return
 		}
-		const reason = await this.host.openPage(server.url, late)
+		const reason = await this.host.openPage(server.url, late, server.turnId)
 		if (reason !== undefined) server.note = `Its page could not be opened: ${reason}`
 	}
 
@@ -657,14 +718,14 @@ export class DevServers {
 	}
 
 	/** An entry with an address and no command names a server the person runs. */
-	private async attach(entry: DevServerEntry): Promise<Outcome> {
+	private async attach(entry: DevServerEntry, turnId?: string): Promise<Outcome> {
 		const url = pageAddress(entry, entry.port)
 		const theirs = 'It is the person’s own: it was not started here and is not stopped here.'
 		if (!isLocalAddress(url))
 			return done(`"${entry.name}" is at ${url}. ${theirs} Open it with the browser tool.`)
 		if (!(await this.probes.answers(entry.port, url.startsWith('https:'))))
 			return failed(`"${entry.name}" does not answer at ${url}. ${theirs} Ask them to start it.`)
-		const reason = await this.host.openPage(url, false)
+		const reason = await this.host.openPage(url, false, turnId)
 		return done(
 			`"${entry.name}" answers at ${url}. ${theirs}${reason === undefined ? ' Its page is open in the Browser pane.' : ` Its page could not be opened: ${reason}`}`,
 		)
@@ -678,7 +739,7 @@ function endedLine(server: Ended): string {
 	const answered = server.answered
 		? `It had answered on port ${server.port}.`
 		: `It never answered on port ${server.port}.`
-	const asked = server.byPerson ? ' Do not start it again unless they ask.' : ''
+	const asked = server.byPerson ? DO_NOT_START : ''
 	return `ended: ${server.how}. ${answered}${asked}`
 }
 

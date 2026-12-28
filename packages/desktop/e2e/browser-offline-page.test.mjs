@@ -17,10 +17,11 @@ import { ALLOWED } from "./log-allowlist.mjs";
 
 /** A page the engine refuses things logs each refusal; that is what these flows are about. */
 const REFUSALS = [
+	// A refusal is one of these; a directive the engine does not know refuses nothing.
 	{
 		source: "renderer",
 		pattern:
-			/ERR_BLOCKED_BY_CLIENT|Content.Security.Policy|WebSocket connection/,
+			/^(?!Unrecognized Content-Security-Policy).*(ERR_BLOCKED_BY_CLIENT|Content.Security.Policy|WebSocket connection|\/webtransport)/s,
 	},
 	{ source: "main", pattern: /ERR_BLOCKED_BY_(CLIENT|CSP)|socket_tcp\.cc/ },
 	// Allow and leaving replace the page's view while its last frame may still be on the way to the
@@ -63,6 +64,7 @@ const fetched = "fetch('${web}/worker', { mode: 'no-cors' })"
 fetch('${web}/fetch', { mode: 'no-cors' }).catch(() => {})
 navigator.sendBeacon('${web}/beacon', 'x')
 try { new WebSocket('ws://127.0.0.1:${port}/socket') } catch {}
+try { const transport = new WebTransport('https://127.0.0.1:${ice.stun}/webtransport'); transport.ready.catch(() => {}); transport.closed.catch(() => {}) } catch {}
 try { new EventSource('${web}/events') } catch {}
 call(window.RTCPeerConnection)
 try { new Worker(blob(fetched, 'text/javascript')) } catch {}
@@ -201,11 +203,16 @@ ${body}`;
 		failed = true;
 		throw error;
 	} finally {
-		// Closed whatever the log check says: a server left listening keeps the run from ending.
-		server.close();
-		stun.close();
-		turn.close();
-		await dispose(world, { failed, allow: [...ALLOWED, ...REFUSALS] });
+		// The servers answer until the app has closed: a page that was allowed the web may still be
+		// loading from them. They are closed whatever the log check says, since a server left
+		// listening keeps the run from ending.
+		try {
+			await dispose(world, { failed, allow: [...ALLOWED, ...REFUSALS] });
+		} finally {
+			server.close();
+			stun.close();
+			turn.close();
+		}
 	}
 }
 
@@ -217,6 +224,15 @@ test(
 	() =>
 		withPage(hostile, async (world, reached) => {
 			expect(reached).toEqual(NOTHING);
+			// UDP from any window of the page goes through the proxy or nowhere.
+			expect(
+				await world.app.evaluate(({ webContents }) =>
+					webContents
+						.getAllWebContents()
+						.find((c) => c.getURL().endsWith("/report.html"))
+						?.getWebRTCIPHandlingPolicy(),
+				),
+			).toBe("disable_non_proxied_udp");
 			await world.page
 				.getByRole("button", { name: "Allow web access" })
 				.click();

@@ -5029,6 +5029,7 @@ function register(): void {
 		focused: () =>
 			windows.entries().some(([, window]) => !window.isDestroyed() && window.isFocused()),
 		send: (id, message, pasted) => operator.sendWatched(id, message, pasted),
+		endServers: (id) => operator.endServers(id),
 		archive: (id) => removeConversation(id),
 	})
 	// Project row: archive every chat of a project, and keep a project at the top of the list.

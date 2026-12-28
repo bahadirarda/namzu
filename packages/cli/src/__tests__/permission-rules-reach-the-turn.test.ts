@@ -120,15 +120,27 @@ describe('a permissions rule written in a config file', () => {
 
 		expect(queryCalls.length, 'the turn must have reached query()').toBe(1)
 		const gate = queryCalls[0]?.authorizationGate as { rules?: unknown[] } | undefined
-		// The send floor before everything (a session's agent may not run `namzu send`, whatever a rule says),
-		// then the operator's rule, behind it the session's own remembered-allows rule.
+		// The send floor before everything (a session's agent may not run `namzu send`, whatever a rule says);
+		// then a block or an ask chosen on a connector's page, the operator's rule, an always allow chosen
+		// there (behind their rules, so a deny still wins) and the session's own remembered-allows rule.
 		expect(gate?.rules).toEqual([
 			expect.objectContaining({
 				type: 'predicate',
 				description: expect.stringContaining('namzu send'),
 			}),
+			expect.objectContaining({
+				type: 'predicate',
+				description: 'your choice on this connector’s page',
+			}),
 			{ type: 'deny_by_name', toolNames: ['bash'] },
-			expect.objectContaining({ type: 'predicate' }),
+			expect.objectContaining({
+				type: 'predicate',
+				description: 'you chose to always allow this connector tool',
+			}),
+			expect.objectContaining({
+				type: 'predicate',
+				description: 'allowed by an answer at a prompt',
+			}),
 			// Last of the rules: search runs unasked unless a rule above says otherwise.
 			{ type: 'allow_by_name', toolNames: ['web_search'] },
 			// Loading a skill (written instructions only) runs unasked too, after every operator rule.
@@ -162,15 +174,27 @@ describe('a permissions rule written in a config file', () => {
 		}
 
 		const gate = queryCalls[0]?.authorizationGate as { rules?: unknown[] } | undefined
-		// The send floor before everything (a session's agent may not run `namzu send`, whatever a rule says),
-		// then the operator's rule, behind it the session's own remembered-allows rule.
+		// The send floor before everything (a session's agent may not run `namzu send`, whatever a rule says);
+		// then a block or an ask chosen on a connector's page, the operator's rule, an always allow chosen
+		// there (behind their rules, so a deny still wins) and the session's own remembered-allows rule.
 		expect(gate?.rules).toEqual([
 			expect.objectContaining({
 				type: 'predicate',
 				description: expect.stringContaining('namzu send'),
 			}),
+			expect.objectContaining({
+				type: 'predicate',
+				description: 'your choice on this connector’s page',
+			}),
 			{ type: 'deny_by_name', toolNames: ['bash'] },
-			expect.objectContaining({ type: 'predicate' }),
+			expect.objectContaining({
+				type: 'predicate',
+				description: 'you chose to always allow this connector tool',
+			}),
+			expect.objectContaining({
+				type: 'predicate',
+				description: 'allowed by an answer at a prompt',
+			}),
 			// Last of the rules: search runs unasked unless a rule above says otherwise.
 			{ type: 'allow_by_name', toolNames: ['web_search'] },
 			// Loading a skill (written instructions only) runs unasked too, after every operator rule.

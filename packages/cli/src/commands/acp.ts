@@ -682,6 +682,7 @@ type AcpLiveSession = Pick<
 	| 'jobs'
 	| 'readJob'
 	| 'stopJob'
+	| 'stopServers'
 	| 'foreground'
 	| 'stopSubagent'
 	| 'threadFields'
@@ -1530,6 +1531,8 @@ export interface CliAcpRuntime {
 	jobs(sessionId: string): readonly BackgroundJob[]
 	readJob(sessionId: string, jobId: string): unknown
 	stopJob(sessionId: string, jobId: string): Promise<unknown>
+	/** Ends the development servers a conversation started, while nothing else of it runs. */
+	stopServers?(sessionId: string): Promise<void>
 	/** Moves the commands a conversation is waiting on to the background; how many moved. */
 	backgroundForeground?(sessionId: string): number
 	/**
@@ -7379,6 +7382,7 @@ export function createCliAcpRuntime(
 			if (!session?.stopJob) throw new Error('This conversation has no background shell.')
 			return await session.stopJob(jobId)
 		},
+		stopServers: async (sessionId) => records.get(sessionId)?.session.stopServers?.(),
 		backgroundForeground: (sessionId) =>
 			records.get(sessionId)?.session.foreground?.background('message') ?? 0,
 		close: async () => {

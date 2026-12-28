@@ -74,6 +74,7 @@ function setup(first: Partial<Review> = {}) {
 		shown: () => world.shown,
 		focused: () => world.focused,
 		send: vi.fn(async (_id: string, _message: string, _pasted: unknown) => {}),
+		endServers: vi.fn(async (_id: string) => {}),
 		archive: vi.fn(async (_id: string) => {}),
 	} satisfies PrWatchHost
 	watch = new PrWatch(host)
@@ -279,6 +280,20 @@ describe('a pull request that is merged or closed', () => {
 		expect(host.archive).toHaveBeenCalledExactlyOnceWith('chat')
 		expect(sent()).toEqual([])
 		expect(watch?.watching('shop')).toBe(false)
+	})
+
+	it('ends the conversation’s servers before it archives, and only then', async () => {
+		const { world, host, on, wait } = setup({ standing: standing({ state: 'merged' }) })
+		const order: string[] = []
+		host.endServers.mockImplementation(async (id) => void order.push(`servers ${id}`))
+		host.archive.mockImplementation(async (id) => void order.push(`archive ${id}`))
+		on({ autoArchive: true })
+		world.shown = true
+		await wait(FIRST)
+		expect(order).toEqual([])
+		world.shown = false
+		await wait(EVERY)
+		expect(order).toEqual(['servers chat', 'archive chat'])
 	})
 
 	it('ends the watch where no archive was asked for, as a gone conversation does', async () => {
