@@ -14,6 +14,7 @@ import {
 	type ToolFacts,
 	type ToolResult,
 	WriteFileTool,
+	writtenContent,
 } from '@namzu/sdk'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -61,7 +62,7 @@ async function ran(
 		kind: 'terminal',
 		output: result.output,
 	}) as ToolCallView
-	return row(name, asked, 'completed', answered, result.facts)
+	return row(name, asked, 'completed', answered, result.facts, writtenContent(name, input))
 }
 
 function row(
@@ -70,6 +71,8 @@ function row(
 	status: 'completed' | 'failed',
 	answered: ToolCallView,
 	facts?: ToolFacts,
+	/** What the engine hands over of a write, on the call's first update. */
+	written?: string,
 ): ThreadState {
 	let thread = applyEvent(emptyThread(), { kind: 'prompt', sessionId: 's', prompt: 'Go' })
 	thread = applyEvent(thread, { kind: 'state', sessionId: 's', running: true, queued: [] })
@@ -81,9 +84,15 @@ function row(
 			update: { kind: 'tool_call', toolCallId: 'c', title: name, ...update },
 		} as never)
 	}
-	send({ status: 'pending', view: asked })
+	send({ status: 'pending', view: asked, ...(written === undefined ? {} : { written }) })
 	send({ status, view: answered, ...(facts ? { facts } : {}) })
 	return thread
+}
+
+/** The same row as an older engine leaves it: the record, without the content the call asked. */
+function recordOnly(thread: ThreadState): ThreadState {
+	const { written: _written, ...tool } = thread.tools['1:c'] as ThreadState['tools'][string]
+	return { ...thread, tools: { ...thread.tools, '1:c': tool } }
 }
 
 const opened = (thread: ThreadState) => toolTranscriptPresentation(thread, '1:c')?.code
@@ -116,10 +125,10 @@ describe('copy on a newly written file hands over the file as it is', () => {
 		['a line cut for length', `short\n${'x'.repeat(900)}\nlast\n`],
 		['a line cut in the middle of a two part letter', `${'a'.repeat(497)}😀bbbb\n`],
 		['more lines than a record carries', `${'line\n'.repeat(450)}`],
-	])('offers none where the record holds only a part: %s', async (_, content) => {
+	])('copies what was asked, and nothing where only the record is left: %s', async (_, content) => {
 		const thread = await ran('write', WriteFileTool, { path: 'new.txt', content })
-		const code = diff(thread)
-		expect(code.copy).toBeUndefined()
+		expect(diff(thread).copy).toEqual({ label: 'Copy new text', text: content })
+		expect(diff(recordOnly(thread)).copy).toBeUndefined()
 	})
 
 	it('says that not all of a long new file is shown', async () => {
@@ -134,18 +143,26 @@ describe('copy on a newly written file hands over the file as it is', () => {
 		)
 	})
 
-	it('offers none for a file written over, where only the changed places are known', async () => {
+	it('hands over the whole new content of a file written over', async () => {
 		put('held.txt', 'keep\nold\nkeep too\n')
 		const thread = await ran('write', WriteFileTool, {
 			path: 'held.txt',
 			content: 'keep\nnew\nkeep too\n',
 		})
 		const code = diff(thread)
-		expect(code.copy).toBeUndefined()
+		expect(code.copy).toEqual({ label: 'Copy new text', text: 'keep\nnew\nkeep too\n' })
 		expect(code.hunks.flat().filter((line) => line.kind !== 'context')).toEqual([
 			{ kind: 'remove', line: 2, text: 'old' },
 			{ kind: 'add', line: 2, text: 'new' },
 		])
+		expect(renderToStaticMarkup(createElement(StepBox, { code }))).toContain('Copy new text')
+	})
+
+	it('offers none for a file written over when the content did not come with the call', async () => {
+		put('held.txt', 'keep\nold\n')
+		const long = `keep\n${'n'.repeat(70_000)}\n`
+		const code = diff(await ran('write', WriteFileTool, { path: 'held.txt', content: long }))
+		expect(code.copy).toBeUndefined()
 		expect(renderToStaticMarkup(createElement(StepBox, { code }))).not.toContain('Copy')
 	})
 })

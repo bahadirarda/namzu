@@ -540,6 +540,7 @@ export class GoogleProvider implements LLMProvider {
 							status: 'completed',
 							...(searchQuery ? { query: searchQuery } : {}),
 							results: sources.size,
+							sources: [...sources].map(([url, title]) => ({ url, title })),
 						},
 					},
 				}

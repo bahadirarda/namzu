@@ -409,9 +409,10 @@ export function ToolTranscriptRow({
 	// before it are cut with an ellipsis when the row is narrow.
 	const split = `${tailText || changed || meta || runningTime ? ' tool-label-split' : ''}${meta ? ' tool-label-meta' : ''}`
 	// A command handed to the background is worded for its job: running, or finished.
+	// A job the engine no longer holds, as after a restart, is worded from its recorded end.
 	const job =
 		shell?.background && shell.jobId
-			? backgroundJobs?.jobs.find((row) => row.id === shell.jobId)
+			? (backgroundJobs?.jobs.find((row) => row.id === shell.jobId) ?? shell.ended)
 			: undefined
 	const jobNote = shell?.background ? backgroundNote(job) : undefined
 	const jobTitle =

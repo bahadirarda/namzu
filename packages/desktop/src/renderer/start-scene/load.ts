@@ -12,6 +12,10 @@ export const SCENES: Record<SceneName, () => Promise<{ default: Scene }>> = {
 	sprout: () => import('./sprout.js'),
 	frost: () => import('./frost.js'),
 	exposure: () => import('./exposure.js'),
+	viaduct: () => import('./viaduct.js'),
+	balloons: () => import('./balloons.js'),
+	'paper-fish': () => import('./paper-fish.js'),
+	whales: () => import('./whales.js'),
 }
 
 export type MountLoaded = (

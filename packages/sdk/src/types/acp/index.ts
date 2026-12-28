@@ -4,6 +4,7 @@ import type { AssistantTextPart, DocumentAttachment, ImageAttachment } from '../
 import type { ReasoningEffort } from '../provider/chat.js'
 import type { ProviderErrorKind } from '../provider/error.js'
 import type { ProviderErrorCode } from '../provider/errors.js'
+import type { HostedSearchSource } from '../provider/stream.js'
 import type { MessageStopReason } from '../session/stop-reason.js'
 import type { TaskStatus } from '../task/index.js'
 import type { ToolCallView, ToolFacts } from '../tool/presentation.js'
@@ -444,6 +445,17 @@ export type AcpSessionUpdate =
 			 * from an older engine.
 			 */
 			readonly input?: Readonly<Record<string, unknown>>
+			/**
+			 * The whole content a `write` call asked to put in its file, on its first, pending update.
+			 * Absent for every other tool, for content too long to carry whole, and from an older
+			 * engine.
+			 */
+			readonly written?: string
+			/**
+			 * Where the sources of a finished hosted web search are. Absent when the provider does not
+			 * say, for every other call, and from an older engine.
+			 */
+			readonly sources?: readonly HostedSearchSource[]
 			/**
 			 * The call did not run: a pre-tool hook skipped it, or it came after a question in the
 			 * same reply. `status` is still `completed`, and nothing the call would have done happened.

@@ -12,7 +12,7 @@ import {
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { removeTempDir } from '../../__fixtures__/temp-dir.js'
-import { copyJobEnds, recordJobEnds, withJobEnds } from './job-ends.js'
+import { copyJobEnds, recordJobEnds, recordedJobEnds, withJobEnds } from './job-ends.js'
 
 /**
  * How a background job ended is kept beside the conversation's log, so a
@@ -166,5 +166,48 @@ describe('the ends of background jobs', () => {
 		const logged = { type: 'user' } as unknown as SessionRecord
 		const all = withJobEnds(f.paths, id, [logged]) as unknown as Record<string, unknown>[]
 		expect(all.map((record) => record.jobId ?? record.type)).toEqual(['user', 'job_a', job])
+	})
+
+	it('keep why a monitor ended, through a copy, and answer only for ends that were seen', () => {
+		const f = fixture()
+		const id = f.written()
+		recordJobEnds({
+			registry: f.registry,
+			owner: 'me',
+			paths: f.paths,
+			conversation: () => id,
+			onError: () => {},
+		})
+		const unseen = f.start()
+		const job = f.start()
+		Object.assign(f.registry.get(job as never) as object, { stopReason: 'expired' })
+		f.registry.kill(job as never)
+		const copy = f.written()
+		copyJobEnds(f.paths, id, [], f.paths, copy)
+		for (const sessionId of [id, copy]) {
+			const ends = recordedJobEnds([], { paths: f.paths, sessionId })
+			expect(ends.get(job)).toEqual({ status: 'killed', stopReason: 'expired' })
+			expect(ends.has(unseen)).toBe(false)
+		}
+	})
+
+	it('keep the log’s reason under an older line that has none, here and in a copy', () => {
+		const f = fixture()
+		const id = f.written()
+		// What an earlier version left: the reason in the log only, and the line beside it without one.
+		const logged = {
+			type: 'background_job_exited',
+			jobId: 'job_a',
+			status: 'killed',
+			monitor: { description: 'watch', stopReason: 'expired' },
+		} as unknown as SessionRecord
+		appendFileSync(join(f.root, id, 'job-ends.jsonl'), '{"jobId":"job_a","status":"killed"}\n')
+		const copy = f.written()
+		copyJobEnds(f.paths, id, [logged], f.paths, copy)
+		const expired = { status: 'killed', stopReason: 'expired' }
+		expect(recordedJobEnds([logged], { paths: f.paths, sessionId: id }).get('job_a')).toEqual(
+			expired,
+		)
+		expect(recordedJobEnds([], { paths: f.paths, sessionId: copy }).get('job_a')).toEqual(expired)
 	})
 })

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as sdk from '@namzu/sdk'
@@ -1276,6 +1276,173 @@ it('keeps an older question and suggestion that may still wait, past the calls i
 		expect(facts(suggestion)).toEqual(offered)
 		expect(facts(withdrawn)).toEqual({ kind: 'task_withdrawn', taskId: 'task_99999999' })
 		expect(kept.some((row) => row.toolUseId === old)).toBe(false)
+	} finally {
+		await f.close()
+	}
+})
+
+it('hands back the recorded end of a background command, and none where nothing was recorded', async () => {
+	const f = await fixture()
+	try {
+		const { turnId } = await begin(f.log, f.lease)
+		const run = async (jobId: string) => {
+			const toolUseId = generateMessageId()
+			const input = { command: 'sleep 1', run_in_background: true }
+			await f.log.append(f.lease, {
+				type: 'tool_executing',
+				turnId,
+				toolUseId,
+				toolName: 'bash',
+				input,
+			})
+			await f.log.append(f.lease, {
+				type: 'tool_completed',
+				turnId,
+				toolUseId,
+				toolName: 'bash',
+				result: 'PRIVATE_RAW_OUTPUT',
+				isError: false,
+				facts: { kind: 'command', command: 'sleep 1', background: true, jobId },
+				savedPresentation: { kind: 'terminal', command: 'sleep 1', output: '' },
+			})
+		}
+		await run('bheard')
+		await run('bbetween')
+		await run('blost')
+		// Heard by the reply while it ran: the log itself has it.
+		await f.log.append(f.lease, {
+			type: 'background_job_exited',
+			turnId,
+			jobId: 'bheard',
+			command: 'sleep 1',
+			status: 'exited',
+			exitCode: 2,
+		})
+		await answer(f.log, f.lease, turnId)
+		await finish(f.log, f.lease, turnId)
+		// One ended between replies; the other started and was never seen to end.
+		appendFileSync(
+			join(f.state.paths.sessionDir({ sessionId: f.sessionId }), 'job-ends.jsonl'),
+			`${[
+				{ jobId: 'bbetween', status: 'exited', exitCode: 1, exitNote: 'No matches found' },
+				{ jobId: 'blost', started: { command: 'sleep 1', pid: 2 ** 30, at: 1 } },
+			]
+				.map((line) => JSON.stringify(line))
+				.join('\n')}\n`,
+		)
+		const result = await f.history()
+		expect(result.work?.tools.map((tool) => (tool as { jobEnd?: unknown }).jobEnd)).toEqual([
+			{ status: 'exited', exitCode: 2 },
+			{ status: 'exited', exitCode: 1, exitNote: 'No matches found' },
+			undefined,
+		])
+	} finally {
+		await f.close()
+	}
+})
+
+it('hands back the whole content a finished write asked for, and none for a failed one', async () => {
+	const f = await fixture()
+	try {
+		const { turnId } = await begin(f.log, f.lease)
+		for (const isError of [false, true]) {
+			const toolUseId = generateMessageId()
+			const input = { path: 'a.txt', content: isError ? 'refused\n' : 'kept\n' }
+			await f.log.append(f.lease, {
+				type: 'tool_executing',
+				turnId,
+				toolUseId,
+				toolName: 'write',
+				input,
+			})
+			await f.log.append(f.lease, {
+				type: 'tool_completed',
+				turnId,
+				toolUseId,
+				toolName: 'write',
+				result: 'PRIVATE_RAW_OUTPUT',
+				isError,
+				savedPresentation: { kind: 'generic', label: 'a.txt' },
+			})
+		}
+		await answer(f.log, f.lease, turnId)
+		await finish(f.log, f.lease, turnId)
+		const result = await f.history()
+		expect(result.work?.tools.map((tool) => (tool as { written?: string }).written)).toEqual([
+			'kept\n',
+			undefined,
+		])
+	} finally {
+		await f.close()
+	}
+})
+
+it('keeps the latest writes whole when there is not room for every one', async () => {
+	const f = await fixture()
+	try {
+		const { turnId } = await begin(f.log, f.lease)
+		// Each is the longest a write hands back; four fill the room.
+		for (const name of ['1', '2', '3', '4', '5']) {
+			const toolUseId = generateMessageId()
+			await f.log.append(f.lease, {
+				type: 'tool_executing',
+				turnId,
+				toolUseId,
+				toolName: 'write',
+				input: { path: `${name}.txt`, content: name.repeat(64 * 1024) },
+			})
+			await f.log.append(f.lease, {
+				type: 'tool_completed',
+				turnId,
+				toolUseId,
+				toolName: 'write',
+				result: 'ok',
+				isError: false,
+				savedPresentation: { kind: 'generic', label: `${name}.txt` },
+			})
+		}
+		await answer(f.log, f.lease, turnId)
+		await finish(f.log, f.lease, turnId)
+		const result = await f.history()
+		expect(result.work?.tools.map((tool) => (tool as { written?: string }).written?.[0])).toEqual([
+			undefined,
+			'2',
+			'3',
+			'4',
+			'5',
+		])
+	} finally {
+		await f.close()
+	}
+})
+
+it('hands back where a finished web search found its sources, as web addresses only', async () => {
+	const f = await fixture()
+	try {
+		const { turnId } = await begin(f.log, f.lease)
+		await f.log.append(f.lease, {
+			type: 'hosted_tool',
+			turnId,
+			iteration: 0,
+			tool: {
+				id: 'search',
+				name: 'web_search',
+				status: 'completed',
+				query: 'tides',
+				results: 3,
+				sources: [
+					{ url: 'https://example.org/tides', title: 'Tide\ntables' },
+					{ url: 'javascript:alert(1)', title: 'No' },
+					{ url: 'https://name:pass@example.org/private' },
+				],
+			},
+		})
+		await answer(f.log, f.lease, turnId)
+		await finish(f.log, f.lease, turnId)
+		const result = await f.history()
+		expect((result.work?.tools[0] as { sources?: unknown }).sources).toEqual([
+			{ url: 'https://example.org/tides', title: 'Tide tables' },
+		])
 	} finally {
 		await f.close()
 	}

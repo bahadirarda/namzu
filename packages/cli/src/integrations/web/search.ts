@@ -1,5 +1,6 @@
 import {
 	type ToolDefinition,
+	admitToolFacts,
 	defineTool,
 	mcpJsonSchemaToZod,
 	untrustedEnvelopeBody,
@@ -45,6 +46,21 @@ const inputSchema = {
 	additionalProperties: false,
 }
 
+/** The pages a result listing names: each `URL:` line that follows a `Title:` line of its own. */
+function listedSources(listing: string): { url: string; title: string }[] {
+	const sources: { url: string; title: string }[] = []
+	let title: string | undefined
+	for (const line of listing.split('\n')) {
+		const [, field, value = ''] = /^(Title|URL):(.*)$/.exec(line) ?? []
+		if (field === 'Title') title = value.trim()
+		else if (field === 'URL' && title !== undefined) {
+			sources.push({ url: value.trim(), title })
+			title = undefined
+		}
+	}
+	return sources
+}
+
 /** Independent search with bounded retries and shared parent/child admission. */
 export function createWebSearchTool(): ToolDefinition {
 	return defineTool({
@@ -73,7 +89,13 @@ export function createWebSearchTool(): ToolDefinition {
 			}
 		},
 		async execute(input, context) {
-			return searchExa(String(input.query), Number(input.limit ?? 5), context)
+			const result = await searchExa(String(input.query), Number(input.limit ?? 5), context)
+			if (!result.success) return result
+			const facts = admitToolFacts({
+				kind: 'search_sources',
+				sources: listedSources(untrustedEnvelopeBody(result.output) ?? result.output),
+			})
+			return facts ? { ...result, facts } : result
 		},
 	})
 }

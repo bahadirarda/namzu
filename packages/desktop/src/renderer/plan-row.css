@@ -32,6 +32,9 @@
 .plan-steps li[data-status="failed"] .plan-mark {
 	color: var(--error-foreground);
 }
+.plan-steps li[data-status="failed"] {
+	color: var(--error-foreground);
+}
 .plan-mark {
 	display: inline-flex;
 	flex: none;

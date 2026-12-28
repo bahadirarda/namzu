@@ -1,8 +1,9 @@
-import type { ToolCallView, ToolFacts } from '@namzu/sdk'
+import type { HostedSearchSource, ToolCallView, ToolFacts } from '@namzu/sdk'
 import { connectorInput } from './connector-call.js'
 import { QUESTION_TOOL } from './conversation-status.js'
 import { type TurnOutcomeSummary, readOutcomeSummary } from './outcome-protocol.js'
 import {
+	type JobEnd,
 	type ProjectedToolCall,
 	type ThreadState,
 	type ThreadUsage,
@@ -13,7 +14,7 @@ import {
 	withTextParts,
 } from './projection.js'
 import type { ChatMessage } from './protocol.js'
-import { type AskedQuestion, publicAsked, publicFacts } from './tool-facts.js'
+import { type AskedQuestion, publicAsked, publicFacts, publicSources } from './tool-facts.js'
 import { type TurnChoice, readTurnChoice } from './turn-choice-protocol.js'
 import { type TurnFailure, readTurnFailure } from './turn-failure.js'
 import { type RefusalStep, type TurnRefusal, foldRefusal, readRefusalStep } from './turn-notices.js'
@@ -64,6 +65,12 @@ export interface HistoryTool {
 	facts?: ToolFacts
 	/** A shell call's line and description; an older engine sends none. */
 	callFacts?: ToolFacts
+	/** How a background command ended; an older engine does not say. */
+	jobEnd?: JobEnd
+	/** The whole content a write asked to put in its file; an older engine sends none. */
+	written?: string
+	/** Where the sources of a provider's own search are; an older history has none. */
+	sources?: readonly HostedSearchSource[]
 	/** Stop ended the call while it ran; an older engine does not say. */
 	stopped?: true
 	/** What a failed search or skill load said; an older engine sends none. */
@@ -146,6 +153,8 @@ const journalTime = (value: unknown) =>
 		: undefined
 const record = (value: unknown): value is Record<string, unknown> =>
 	Boolean(value && typeof value === 'object' && !Array.isArray(value))
+
+const TASK_WRITES: ReadonlySet<string> = new Set(['task_create', 'task_update', 'todo_write'])
 
 // UTF-16 units: the kernel cuts at 4,000 code points, which can be twice that.
 const DECLINED_NOTE_MAX = 4_000
@@ -310,6 +319,22 @@ function readShortenings(value: unknown, rows: number): HistoryShortening[] {
  * Restore display receipts only. Live projections win; no permission, retry,
  * reasoning body or execution authority is recovered from this snapshot.
  */
+/** A saved job end as the row keeps it; anything else says nothing. */
+function readJobEnd(value: unknown): { jobEnd?: JobEnd } {
+	if (!record(value) || (value.status !== 'exited' && value.status !== 'killed')) return {}
+	const { status, exitCode, exitNote, stopReason } = value
+	return {
+		jobEnd: {
+			status,
+			...(typeof exitCode === 'number' && Number.isSafeInteger(exitCode) ? { exitCode } : {}),
+			...(typeof exitNote === 'string' && exitNote.length <= 512 ? { exitNote } : {}),
+			...(stopReason === 'expired' || stopReason === 'too_much_output' || stopReason === 'stopped'
+				? { stopReason }
+				: {}),
+		},
+	}
+}
+
 export function restoreHistoryWork(
 	thread: ThreadState,
 	rows: ChatMessage[],
@@ -454,6 +479,18 @@ export function restoreHistoryWork(
 	// And the changed rows of its edits, so a large change never costs another row its view.
 	let changeBytes = 0
 	const asked: NonNullable<ThreadState['asked']> = {}
+	// And the files its writes can give back whole. The latest come first, so it is the oldest of a
+	// long conversation that go without.
+	const writable = new Set<HistoryTool>()
+	let writtenBytes = 0
+	for (const tool of work.tools
+		.filter((tool) => record(tool) && typeof tool.written === 'string' && count(tool.order))
+		.sort((a, b) => b.order - a.order)) {
+		const size = bytes(tool.written as string)
+		if (writtenBytes + size > 256 * 1024) continue
+		writtenBytes += size
+		writable.add(tool)
+	}
 	/** Whether a saved call has the shape of one. */
 	const readable = (tool: HistoryTool) =>
 		record(tool) &&
@@ -515,6 +552,7 @@ export function restoreHistoryWork(
 			if (size > 64 * 1024 || inputBytes + size > 128 * 1024) input = undefined
 			else inputBytes += size
 		}
+		const written = writable.has(tool) ? tool.written : undefined
 		if (!view)
 			view = {
 				kind: 'generic',
@@ -570,7 +608,12 @@ export function restoreHistoryWork(
 		tools[key] = {
 			kind: 'tool_call',
 			toolCallId: tool.toolUseId,
-			title: !named && view.kind === 'generic' && !view.label.trim() ? 'Saved action' : tool.name,
+			// A task write keeps its name: its receipt is empty on purpose, and the name is what folds
+			// it into the plan.
+			title:
+				!named && !TASK_WRITES.has(tool.name) && view.kind === 'generic' && !view.label.trim()
+					? 'Saved action'
+					: tool.name,
 			...(tool.status === 'skipped' ? { historicalStatus: 'skipped' as const } : {}),
 			status:
 				tool.status === 'interrupted'
@@ -581,7 +624,12 @@ export function restoreHistoryWork(
 			view,
 			...(callView ? { callView } : {}),
 			...(facts ? { facts } : {}),
+			...(facts?.kind === 'command' && facts.background ? readJobEnd(tool.jobEnd) : {}),
 			...(input ? { input } : {}),
+			...(written === undefined ? {} : { written }),
+			...(tool.hosted && tool.status === 'completed' && publicSources(tool.sources)
+				? { sources: publicSources(tool.sources) }
+				: {}),
 			// Stop ended it while it ran: the row reads as it did live, not as a failure.
 			...(tool.stopped === true && tool.status === 'failed'
 				? { stoppedWhileRunning: true as const }

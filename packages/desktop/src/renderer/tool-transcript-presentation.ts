@@ -4,6 +4,7 @@ import { withScratchLabel } from '../shared/conversation-files.js'
 import { ASIDE_QUESTION_TOOL, QUESTION_TOOL } from '../shared/conversation-status.js'
 import { type ProjectedToolCall, type ThreadState, threadPhase } from '../shared/projection.js'
 import { leadingMove, withFolderBeside } from '../shared/shell-folder-label.js'
+import { endedJob } from './background-tasks-model.js'
 import { receiptCounts, receiptOf } from './changes-totals.js'
 import {
 	type CommandTense,
@@ -74,6 +75,8 @@ export type ToolBody =
 	 * link; `asked` is the address of an answer that is only a notice.
 	 */
 	| { kind: 'page'; text: string; address?: string; asked?: string }
+	/** Where a web search's sources are. */
+	| { kind: 'sources'; sources: NonNullable<ProjectedToolCall['sources']> }
 	| { kind: 'notice'; text: string }
 	| { kind: 'text'; text: string }
 	| {
@@ -1042,7 +1045,7 @@ function factsRow(
 				nonBlank(facts.command) ||
 				(call?.kind === 'command' ? nonBlank(call.command) : undefined) ||
 				(view.kind === 'terminal' ? nonBlank(view.command) : undefined)
-			return commandRow(
+			const row = commandRow(
 				state,
 				command,
 				facts,
@@ -1050,6 +1053,10 @@ function factsRow(
 					(call?.kind === 'command' ? nonBlank(call.description) : undefined),
 				tool.stoppedWhileRunning === true && tool.status === 'failed',
 			)
+			const ended = row.shell?.jobId
+				? endedJob(row.shell.jobId, tool.jobEnd, tool.title)
+				: undefined
+			return ended && row.shell ? { ...row, shell: { ...row.shell, ended } } : row
 		}
 		case 'read': {
 			const lead = readLead(state)
@@ -1789,6 +1796,11 @@ export function toolTranscriptPresentation(
 		if (target && target.length > 120) tooltip = clip(target, 200)
 		if (view.kind === 'generic' && (!view.label.trim() || (hosted && state !== 'completed')))
 			detailView = undefined
+		// A finished search that says where its sources are opens to them, each a link.
+		if (hosted && state === 'completed' && tool.sources?.length) {
+			body = { kind: 'sources', sources: tool.sources }
+			detailView = undefined
+		}
 	} else if (view.kind === 'diff') {
 		// The Before/After block is not drawn in the transcript; the Changes panel shows the diff.
 		kind = 'edit'
@@ -1908,6 +1920,11 @@ export function toolTranscriptPresentation(
 		label = query
 			? `${state === 'completed' ? 'Searched' : 'Searching'} the web for ${clip(firstLine(query), 80)}`
 			: plainToolLabel(tool.title, state)
+		// One that says where its sources are opens to them, each a link, as a provider's own does.
+		if (state === 'completed' && tool.facts?.kind === 'search_sources') {
+			body = { kind: 'sources', sources: tool.facts.sources }
+			detailView = undefined
+		}
 	} else if (view.kind === 'terminal') {
 		const command =
 			nonBlank(view.command) ||

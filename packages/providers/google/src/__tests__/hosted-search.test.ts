@@ -55,6 +55,7 @@ it('combines native search and functions and retains grounded links', async () =
 		status: 'completed',
 		query: 'test',
 		results: 1,
+		sources: [expect.objectContaining({ url: 'https://example.com/source' })],
 	})
 	const content = chunks.map((c) => c.delta.content ?? '').join('')
 	const replayState = chunks.find((c) => c.replayState)?.replayState

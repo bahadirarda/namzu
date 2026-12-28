@@ -10,8 +10,10 @@ import type { ProviderErrorCode } from '../../types/provider/errors.js'
 import type { SessionEvent } from '../../types/session/events.js'
 import type { StopReason } from '../../types/session/stop-reason.js'
 import type { ToolResultView } from '../../types/tool/presentation.js'
+import { admitSearchSources } from '../../utils/search-sources.js'
 import { isConnectorToolName, toolInputForDisplay, unframedResult } from './connector-call.js'
 import { isNotLoadedAnswer, personResultText, writesForTheModel } from './person-text.js'
+import { writtenContent } from './written-content.js'
 
 // Leave room for the notification envelope and its session routing fields.
 const MAX_SEARCH_UPDATE_BYTES = 3800
@@ -191,6 +193,7 @@ export function toAcpSessionUpdate(
 			const input = toolInputForDisplay(event.toolName, event.input, {
 				unknownTool: presenter.holds?.(event.toolName) === false,
 			})
+			const written = writtenContent(event.toolName, event.input)
 			return {
 				kind: 'tool_call',
 				toolCallId: event.toolUseId,
@@ -199,6 +202,7 @@ export function toAcpSessionUpdate(
 				// The label is made from the same copy, so what the arguments hide it does not show.
 				view: presenter.presentCall(event.toolName, input ?? event.input),
 				...(input ? { input } : {}),
+				...(written === undefined ? {} : { written }),
 			}
 		}
 
@@ -227,7 +231,9 @@ export function toAcpSessionUpdate(
 				facts?.kind === 'thread_suggestions' ||
 				facts?.kind === 'async_questions' ||
 				facts?.kind === 'task_suggestion' ||
-				facts?.kind === 'task_withdrawn'
+				facts?.kind === 'task_withdrawn' ||
+				facts?.kind === 'task_change' ||
+				facts?.kind === 'search_sources'
 			)
 				facts = admitToolFacts(facts)
 			else if (facts?.kind === 'search' || facts?.kind === 'list') {
@@ -313,10 +319,13 @@ export function toAcpSessionUpdate(
 									? ` · ${event.tool.results} ${event.tool.results === 1 ? 'source' : 'sources'}`
 									: ''
 						}`
+			const sources =
+				event.tool.status === 'completed' ? admitSearchSources(event.tool.sources) : undefined
 			return {
 				kind: 'tool_call',
 				toolCallId: `provider-hosted-web-search:${event.iteration}:${event.tool.id}`,
 				title,
+				...(sources ? { sources } : {}),
 				status:
 					event.tool.status === 'running'
 						? 'pending'
@@ -463,7 +472,11 @@ export function toAcpTurnFailure(source: {
 	/** The driver's classification; a saved record holds the same fields, unchecked. */
 	readonly providerError?:
 		| ProviderErrorInfo
-		| { readonly kind: string; readonly providerId: string; readonly [field: string]: unknown }
+		| {
+				readonly kind: string
+				readonly providerId: string
+				readonly [field: string]: unknown
+		  }
 }): AcpTurnFailure | undefined {
 	const provider = source.providerError
 	const details =

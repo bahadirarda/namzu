@@ -267,6 +267,8 @@
 	--turn-block-gap: 8px;
 	--turn-block-row: 36px;
 	--turn-block-inset: 12px;
+	/* Where an opened card starts while its line carries the working mark: past the mark. */
+	--turn-card-indent: 36px;
 	--turn-block-after: 20px;
 	--turn-edge: color-mix(in srgb, var(--foreground) 6%, transparent);
 	/* The working row's mark: four square dots in two rows of two. */

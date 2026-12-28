@@ -11,6 +11,7 @@ import {
 	type AssistantTextPart,
 	type Citation,
 	EDIT_COMPACTION_STRATEGY,
+	type HostedSearchSource,
 	type MessageId,
 	type PalComputerInput,
 	type ReplacedUserMessage,
@@ -19,6 +20,7 @@ import {
 	type SessionRecord,
 	type ToolCallView,
 	type ToolFacts,
+	admitSearchSources,
 	admitToolFacts,
 	admitToolImageReferences,
 	asSessionId,
@@ -30,6 +32,7 @@ import {
 	toAcpTurnFailure,
 	toolImageAt,
 	toolInputForDisplay,
+	writtenContent,
 } from '@namzu/sdk'
 import { asTheDesktopReads } from '../config/conversation-stamp.js'
 import { checkSetting, readSettings, writeSetting } from '../config/desktop-settings.js'
@@ -76,6 +79,7 @@ import {
 	ownWordsOfConversation,
 	titleFromMessages,
 } from '../integrations/sessions/display-title.js'
+import { type JobEnd, recordedJobEnds } from '../integrations/sessions/job-ends.js'
 import { libraryFiles } from '../integrations/sessions/library-files.js'
 import { readPersonWords } from '../integrations/sessions/person-words.js'
 import type { RecapTurn } from '../integrations/sessions/recap.js'
@@ -733,6 +737,12 @@ interface HistoryTurnView {
 	effort?: string
 }
 interface HistoryToolView {
+	/** The whole content a write asked to put in its file. */
+	written?: string
+	/** Where the sources of a provider's own web search are. */
+	sources?: HostedSearchSource[]
+	/** How a background command's job ended, when that was written down. */
+	jobEnd?: JobEnd
 	outputClipped?: true
 	turnId: string
 	toolUseId: string
@@ -830,6 +840,7 @@ interface HostedHistoryActivity {
 	query?: string
 	url?: string
 	results?: number
+	sources?: HostedSearchSource[]
 }
 
 function hostedHistoryActivity(value: unknown): HostedHistoryActivity | undefined {
@@ -847,9 +858,11 @@ function hostedHistoryActivity(value: unknown): HostedHistoryActivity | undefine
 		(data.results !== undefined && !historyCount(data.results))
 	)
 		return undefined
+	const sources = admitSearchSources(data.sources)
 	return {
 		id: data.id,
 		status: data.status as HostedHistoryActivity['status'],
+		...(sources ? { sources } : {}),
 		...(typeof data.query === 'string' ? { query: data.query } : {}),
 		...(typeof data.url === 'string' ? { url: data.url } : {}),
 		...(typeof data.results === 'number' ? { results: data.results } : {}),
@@ -1167,6 +1180,8 @@ function historyWork(
 	},
 	/** The rows hold every message, shortenings included, so nothing they took is missing. */
 	whole = false,
+	/** How this conversation's background jobs ended, by job. */
+	jobEnds?: ReadonlyMap<string, JobEnd>,
 ) {
 	const retainedIds = new Set(rows.flatMap((row) => (row.messageId ? [row.messageId] : [])))
 	const owners = new Map<
@@ -1467,6 +1482,8 @@ function historyWork(
 	let presentationBytes = 0
 	// What a connected server's tools were asked, given room after every row has its own.
 	const inputs: { view: HistoryToolView; input: Readonly<Record<string, unknown>> }[] = []
+	// And what writes asked to put in their files, after those.
+	const writes: { view: HistoryToolView; written: string }[] = []
 	const tools: HistoryToolView[] = []
 	const decisions: HistoryToolView[] = []
 	const receipts: HistoryToolView[] = []
@@ -1585,7 +1602,12 @@ function historyWork(
 			call.name === 'ask_user_question' && facts?.kind !== 'questions'
 				? askedQuestions(call.input)
 				: undefined
+		const jobEnd =
+			facts?.kind === 'command' && facts.background && facts.jobId
+				? jobEnds?.get(facts.jobId)
+				: undefined
 		const view: HistoryToolView = {
+			...(jobEnd ? { jobEnd } : {}),
 			turnId: latest.turnId,
 			toolUseId: latest.toolUseId,
 			name: call.name,
@@ -1621,6 +1643,8 @@ function historyWork(
 		}
 		;(removed ? receipts : olderDecisions.has(key) ? decisions : tools).push(view)
 		if (input) inputs.push({ view, input })
+		const written = status === 'completed' ? writtenContent(call.name, call.input) : undefined
+		if (written !== undefined) writes.push({ view, written })
 	}
 	// The same room as the presentations, so the arguments never cost a row its result.
 	for (const { view, input } of inputs) {
@@ -1628,6 +1652,15 @@ function historyWork(
 		if (presentationBytes + size > 128 * 1024) continue
 		presentationBytes += size
 		view.input = input
+	}
+	// Room of their own: a whole file never costs a row what it shows. The latest writes come first,
+	// so it is the oldest of a long conversation that go without.
+	let writtenBytes = 0
+	for (const { view, written } of writes.reverse()) {
+		const size = Buffer.byteLength(written)
+		if (writtenBytes + size > 256 * 1024) continue
+		writtenBytes += size
+		view.written = written
 	}
 	const hostedCalls = new Map<
 		string,
@@ -1693,6 +1726,7 @@ function historyWork(
 			hosted: true,
 			// A search cut off mid-way still says what it was looking for.
 			presentation: hostedHistoryView(activity),
+			...(status === 'completed' && activity.sources ? { sources: activity.sources } : {}),
 			...(call.startedAt === undefined ? {} : { startedAt: call.startedAt }),
 			...(call.endedAt === undefined ? {} : { endedAt: call.endedAt }),
 		})
@@ -3973,6 +4007,10 @@ export function createDesktopHostExtensions(
 													record.strategy !== EDIT_COMPACTION_STRATEGY) ||
 												record.type === 'message_edited',
 										),
+										recordedJobEnds(snapshot.records, {
+											paths: state.paths,
+											sessionId: asSessionId(id),
+										}),
 									),
 									...rewindWork(
 										// A rewind inside a large copy is placed by what the copy holds.
@@ -5628,7 +5666,13 @@ export function createDesktopHostExtensions(
 				const end = start + rows.length
 				return {
 					messages: rows,
-					work: historyWork(records, rows, { all: display, start }),
+					work: historyWork(
+						records,
+						rows,
+						{ all: display, start },
+						false,
+						recordedJobEnds(records),
+					),
 					running: live !== undefined && live.completedAt === undefined,
 					...(end < display.length ? { nextCursor: end } : {}),
 					...(start === 0 && task ? { task } : {}),

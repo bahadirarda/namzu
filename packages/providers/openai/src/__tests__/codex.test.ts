@@ -882,9 +882,17 @@ describe('webSearchDetail', () => {
 		})
 		expect(
 			webSearchDetail({
-				action: { type: 'search', query: 'OpenClaw runtime', sources: [{ type: 'url', url: 'a' }] },
+				action: {
+					type: 'search',
+					query: 'OpenClaw runtime',
+					sources: [{ type: 'url', url: 'https://docs.example.com/a' }],
+				},
 			}),
-		).toEqual({ query: 'OpenClaw runtime', results: 1 })
+		).toEqual({
+			query: 'OpenClaw runtime',
+			results: 1,
+			sources: [{ url: 'https://docs.example.com/a' }],
+		})
 		expect(
 			webSearchDetail({ action: { type: 'open_page', url: 'https://docs.example.com/a' } }),
 		).toEqual({ url: 'https://docs.example.com/a' })

@@ -117,6 +117,69 @@ describe('what this protocol has a word for', () => {
 		})
 	})
 
+	it('hands a write its whole content on the first update, and no other call', () => {
+		const written = (toolName: string, input: unknown) =>
+			(
+				toAcpSessionUpdate(
+					{
+						type: 'tool_executing',
+						sessionId: SID,
+						turnId: TID,
+						toolUseId: 'toolu_8',
+						toolName,
+						input,
+					} as SessionEvent,
+					presenter,
+				) as { written?: string }
+			).written
+		expect(written('write', { path: 'a.txt', content: 'one\ntwo\n' })).toBe('one\ntwo\n')
+		expect(written('write', { path: 'a.txt', newStr: 'alias' })).toBe('alias')
+		expect(written('edit', { path: 'a.txt', content: 'x' })).toBeUndefined()
+		// Too long to carry whole: left out, never cut.
+		expect(written('write', { path: 'a.txt', content: 'x'.repeat(64 * 1024 + 1) })).toBeUndefined()
+	})
+
+	it('carries the addresses of a finished web search, and none before it finished', () => {
+		const sources = [{ url: 'https://example.org/a', title: 'A' }, { url: 'not an address' }]
+		const update = (status: 'running' | 'completed' | 'failed') =>
+			toAcpSessionUpdate(
+				{
+					type: 'hosted_tool',
+					sessionId: SID,
+					turnId: TID,
+					iteration: 0,
+					tool: { id: 's1', name: 'web_search', status, query: 'q', results: 2, sources },
+				} as SessionEvent,
+				presenter,
+			) as { sources?: unknown }
+		expect(update('completed').sources).toEqual([{ url: 'https://example.org/a', title: 'A' }])
+		expect(update('running').sources).toBeUndefined()
+		expect(update('failed').sources).toBeUndefined()
+	})
+
+	it('bounds the addresses a search tool reports about itself', () => {
+		const update = toAcpSessionUpdate(
+			{
+				type: 'tool_completed',
+				sessionId: SID,
+				turnId: TID,
+				toolUseId: 'toolu_9',
+				toolName: 'web_search',
+				result: 'x',
+				isError: false,
+				facts: {
+					kind: 'search_sources',
+					sources: [{ url: 'https://example.org/a', title: 'A' }, { url: 'file:///etc/hosts' }],
+				},
+			} as SessionEvent,
+			presenter,
+		) as { facts?: unknown }
+		expect(update.facts).toEqual({
+			kind: 'search_sources',
+			sources: [{ url: 'https://example.org/a', title: 'A' }],
+		})
+	})
+
 	it('maps a completed tool call by isError, the field the event carries', () => {
 		const ok = toAcpSessionUpdate(
 			{

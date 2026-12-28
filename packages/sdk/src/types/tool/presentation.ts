@@ -1,3 +1,4 @@
+import type { HostedSearchSource } from '../provider/stream.js'
 import type { ToolResult } from './index.js'
 
 /**
@@ -396,6 +397,27 @@ export type ToolFacts =
 	| { kind: 'task_suggestion'; taskId: string; title: string; tldr: string; prompt: string }
 	/** The model took such an offer back. */
 	| { kind: 'task_withdrawn'; taskId: string }
+	/** Where the sources of a search the call ran are, for a host that lists them as links. */
+	| { kind: 'search_sources'; sources: readonly HostedSearchSource[] }
+	/**
+	 * What one call did to the task list, for a host to name it. `cleared` is a whole list written
+	 * empty; `updated` is any other edit, and the only change a refused call reports.
+	 */
+	| {
+			kind: 'task_change'
+			change:
+				| 'added'
+				| 'started'
+				| 'completed'
+				| 'failed'
+				| 'reset'
+				| 'removed'
+				| 'renamed'
+				| 'updated'
+				| 'cleared'
+			/** The task it was done to; absent where the list holds none by the id asked for. */
+			subject?: string
+	  }
 	| {
 			/**
 			 * Questions a call put to the person without waiting: a host keeps each one in view

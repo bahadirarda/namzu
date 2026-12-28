@@ -3,6 +3,7 @@ import type { TaskStore } from '../../types/task/index.js'
 import type { ToolDefinition } from '../../types/tool/index.js'
 import { asTaskId } from '../../utils/id.js'
 import { defineTool } from '../defineTool.js'
+import { factSubject } from './change.js'
 import type { TaskToolScope } from './index.js'
 import { taskNumbers } from './number.js'
 import { presentTaskCreateCall, presentTaskCreateResult } from './present.js'
@@ -57,6 +58,11 @@ export function buildTaskCreateTool(
 			const named = number === undefined ? `${task.id}` : `#${number} (id ${task.id})`
 			return {
 				success: true,
+				facts: {
+					kind: 'task_change',
+					change: 'added',
+					subject: factSubject(task.subject),
+				},
 				output: `Task created: ${named} — "${subject}"${owner ? ` [owner: ${owner}]` : ''}`,
 				data: {
 					id: task.id,

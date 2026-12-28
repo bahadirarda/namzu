@@ -52,6 +52,10 @@
 	line-height: var(--leading-code);
 	color: var(--foreground);
 }
+/* Text shown whole scrolls in the height every opened step has. */
+.tool-content .tool-output.step-scroll {
+	max-height: 400px;
+}
 .tool-output-block + .tool-output-block {
 	margin-top: 8px;
 }
@@ -449,6 +453,23 @@
 .tool-page-address {
 	margin: 0 0 6px;
 	overflow-wrap: anywhere;
+}
+
+/* A web search's sources: the title as a link, its domain beside it, wrapping when narrow. */
+.tool-sources li {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	column-gap: 12px;
+	overflow-wrap: anywhere;
+}
+.tool-sources li + li {
+	margin-top: 8px;
+}
+.tool-source-domain {
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	line-height: var(--leading-caption);
 }
 
 /* Search hits under the file they are in. */

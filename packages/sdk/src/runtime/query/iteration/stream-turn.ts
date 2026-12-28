@@ -53,6 +53,7 @@ import type { SessionEvent } from '../../../types/session/index.js'
 import type { MessageStopReason } from '../../../types/session/stop-reason.js'
 import { generateMessageId, generateToolCallId } from '../../../utils/id.js'
 import type { Logger } from '../../../utils/logger.js'
+import { admitSearchSources } from '../../../utils/search-sources.js'
 import type { EmitEvent } from '../events.js'
 import type { RequestImageIdentity } from '../request-rich-content.js'
 import type { StreamingStarts } from '../streaming-starts.js'
@@ -869,11 +870,14 @@ async function* streamMessage(
 					lastOutputCall = undefined
 					markTextWhole()
 				}
+				// What goes into the log and to a host is the bounded list of followable addresses.
+				const { sources, ...hosted } = chunk.delta.hostedTool
+				const admitted = admitSearchSources(sources)
 				await emitEvent({
 					type: 'hosted_tool',
 					turnId,
 					iteration,
-					tool: chunk.delta.hostedTool,
+					tool: { ...hosted, ...(admitted ? { sources: admitted } : {}) },
 				})
 				yield* drainPending()
 			}

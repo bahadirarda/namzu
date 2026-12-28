@@ -54,6 +54,36 @@ describe('model-independent web search', () => {
 		})
 		expect(() => resolveWebSearch({ backend: 'exa', search: 'cached' })).toThrow(/cached|Cached/)
 	})
+	it('says where the listed pages are, as facts, and only for lines the listing titles', async () => {
+		const listing = [
+			'Title: Docs',
+			'URL: https://example.com/docs',
+			'Text: see',
+			'URL: https://example.com/quoted-by-a-page',
+			'',
+			'Title: Notes',
+			'Published Date: 2026-01-01',
+			'URL: https://example.net/notes',
+			'Title: Not a page',
+			'URL: file:///etc/hosts',
+		].join('\n')
+		vi.stubGlobal(
+			'fetch',
+			vi.fn((_input, init) => {
+				const id = JSON.parse(String(init?.body)).id
+				const content = [{ type: 'text', text: listing }]
+				return new Response(JSON.stringify({ jsonrpc: '2.0', id, result: { content } }))
+			}),
+		)
+		const result = await createWebSearchTool().execute({ query: 'docs' }, context())
+		expect(result.facts).toEqual({
+			kind: 'search_sources',
+			sources: [
+				{ url: 'https://example.com/docs', title: 'Docs' },
+				{ url: 'https://example.net/notes', title: 'Notes' },
+			],
+		})
+	})
 	it.each([false, true])('uses one stateless call and preserves sources (SSE=%s)', async (sse) => {
 		const fetcher = vi.fn((input, init) => reply(input, init, sse))
 		vi.stubGlobal('fetch', fetcher)
