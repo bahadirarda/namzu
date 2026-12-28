@@ -1,5 +1,77 @@
 # @namzu/cli
 
+## 75.2.0
+
+### Minor Changes
+
+- f0c3d3b: The Browser pane's start page now works the project's development servers. Where `.namzu/launch.json` lists some, they stand there as rows to run, stop and open. Where it lists none, the `dev`, `start`, `serve` and `develop` scripts of `package.json` are read, which runs nothing and asks no model: each is shown with its command and a guessed port, and Run writes it into `.namzu/launch.json` (creating the file, and keeping the comments of one that is there) and starts it after the usual permission question. The port is a guess by the kind of project; correct it in the file where the server listens elsewhere. The engine answers two new requests, `namzu/dev-servers/detect` and `namzu/dev-servers/add`.
+- f0c3d3b: Folders added to a project now appear in Files, "@", Changes and Commit.
+
+  In Desktop, each added folder is listed at the top of the Files tree under its own path, and its files can be opened, edited, added to a message and named with "@". When a project has more than one repository, the Changes scope menu gets a "Repository" choice; the chosen one can be staged, compared and committed, one commit per repository. A project whose own folder is not a repository now shows the changes of an added folder that is.
+
+  For hosts that embed the CLI engine: the `namzu/project/changes`, `diff`, `index-changes`, `index-diff`, `change`, `blame`, `commit-preview`, `commit` and `push` methods take an optional `folder`, which must be one of the folders sent with `namzu/project/folders`, and `namzu/project/repositories` lists the repositories among them. A folder given to a trusted project this way can be committed in, and its Git hooks run as they would for the project's own folder.
+
+- f0c3d3b: A development server started from `.namzu/launch.json` no longer runs on after its conversation is left. When the conversation has been off screen for half an hour, is not replying and waits for nothing, and no other conversation on the same folder was in use in that time, Namzu stops it, which also lets the project's engine sleep. Looking at its page again starts it on the same port without a new question, provided the entry still reads the same, the folder is trusted and the permission settings do not now deny it, ask about it by a rule of yours or stand at plan mode, and either you said yes to it when it started or the current mode asks about nothing; otherwise it shows as stopped, with Restart. The model is told with its next message. Other background commands are not touched, and they keep the servers beside them running.
+
+  The CLI's host gains `namzu/dev-servers/rest` and `namzu/dev-servers/wake` for this.
+
+- f0c3d3b: The Browser pane lists the development servers of the project's `.namzu/launch.json`: run one, stop one, open its page, or ask in the conversation for the file to be written. Running one from the pane goes through the same rules, hooks and permission mode as a command the agent runs, and asks where they say so. A server you run this way starts no reply of the agent's when it ends; the agent hears of it with your next message. In Background tasks a server carries its name and address and opens its page.
+
+  `@namzu/sdk` adds `shellLineToolEscalation`, and an `outsideTurn` field on an ACP permission request for a question that belongs to no reply. `@namzu/cli` serves `namzu/dev-servers/list`, `run`, `stop` and `log` to the desktop application.
+
+- f0c3d3b: Dictation can be cleaned up before it is written. Turn on "Clean up dictation" under Voice in Settings, and what you dictate, into other apps or into the message box, is tidied by a small model of your model service: slips, repeats and punctuation are put right, in the language you spoke, and only the words are sent. It is off until you turn it on, because the words then leave your computer and use your plan. If it fails, is cut off before it ends, takes longer than a few seconds or comes back much longer than what you said, your words are written as you said them, and Escape does the same while you wait.
+
+  The desktop host of the command line gains the `namzu/dictation/clean` method.
+
+- f0c3d3b: Archiving or deleting a conversation now stops its development servers and goes on; before, a running server made Namzu refuse. Any other background command still refuses it, with the servers left running, and the automatic archive of idle conversations stops nothing. Choosing a worktree before the first message likewise stops a server you ran in the project's folder, instead of refusing the worktree.
+
+  On macOS and Linux each running server is also written down in Namzu's own folder (`~/.namzu/dev-servers`, the process numbers and start times of its process group). When a later Namzu starts and the one that wrote a note is gone (killed or crashed), it ends that group, so no server is left holding its port. It does so only where a noted process is still in the noted group with the same start time, and where the system cannot say, nothing is ended. Nothing is noted on Windows.
+
+- f0c3d3b: Rewind a conversation in place, and undo it.
+
+  In the desktop app, "Restore conversation" now puts the message and its files back in the box and shows the conversation as it will stand. Nothing changes until you send: sending leaves the earlier message and everything after it out of the conversation, and a line marks the place with "Undo rewind" and "Redo rewind", also after a restart. Files are not touched unless you choose to restore them. It was a new conversation before; "Branch" still starts one. With an engine that cannot undo it, "Restore conversation" keeps opening a new conversation.
+
+  For code that uses the packages: a `replaces` prompt may set `rewind: true`, and the session log then records a `conversation_rewind` record beside the edit, marked ignorable so that older readers still read the log. The command line host offers `namzu/conversations/rewind-switch`. Its history rows say why a message cannot be rewound to (`rewindRefusal`), and the SDK exports `turnsLeftByRewinds` and `followCopiedHistory` for readers that work from records.
+
+- f0c3d3b: You can take over a Claude Code or Codex setup by ticking what you want.
+
+  Desktop offers it on the first run, when you add a project that has a `CLAUDE.md` and no `AGENTS.md`, and in Settings under General, Import. Everything is listed before anything is written, and nothing you already have is replaced. It can bring over:
+
+  - instructions, as a line in an `AGENTS.md` that reads the other file (in a project, `AGENTS.md` containing `@CLAUDE.md`);
+  - skills, connectors (MCP servers), hooks and saved prompts.
+
+  Sign-ins and conversations are never read. A value written into a connector or hook setting is not copied: the setting is named and left out, and only references to environment variables are kept. Hooks brought into a project do not run until you approve them.
+
+  The terminal now says when a folder has a `CLAUDE.md` that is not being read because there is no `AGENTS.md`, and what to add.
+
+  For hosts that embed the CLI engine: two new methods, `namzu/import/detect` and `namzu/import/apply`.
+
+- f0c3d3b: Names and words can be listed to be spelled your way in dictation. With "Clean up dictation" on, "Words to spell right" appears under it: add one word, several with commas between, or paste lines, up to 200 words of 60 characters. They are sent along with everything that is cleaned up, and only then.
+
+  `namzu/dictation/clean` takes them as `words`.
+
+### Patch Changes
+
+- f0c3d3b: Choosing a file in an Open or Save window on a Mac is now kept as a step, "chose a file", with neither its path nor the window's words. It was missing from the step trail and from "What I did", and in the computer bar a task that had done only that could be taken for one that had done nothing yet, and be run again.
+
+  `TrailRecorder` has a new method, `filePick`, which the host calls for this.
+
+- f0c3d3b: On Linux and WSL, a development server that is still in use is no longer ended when the next Namzu starts after the system clock was stepped, as after a sleep under WSL or a late time sync. The notes in `~/.namzu/dev-servers` now tell processes apart by the start ticks in `/proc`, which the clock does not move.
+- f0c3d3b: The Browser pane can show a development server's log under the page, from its page options menu: the server's name and address, its output in colour with errors and warnings tinted, its last 1,000 lines, followed to the end until you scroll up, and kept after the server ends. The area can be resized, and whether it is shown and how high are remembered. Servers are now started with `FORCE_COLOR=1` so that the log has colours; an entry that sets `FORCE_COLOR` or `NO_COLOR` in its `env` keeps its own choice.
+- f0c3d3b: The Browser pane says why a development server did not start, in place of the page: a command that was not found, a folder that is not there, a command that may not run, a port held by a named program or by another server, a port the computer reserves, or a folder that is not trusted, with the telling line of the output and a button that copies it where the cause does not say it all. From there a start can be tried again or handed to the conversation. A server that has ended shows as stopped, with Restart, unless another server or program now answers on its port: then the page is left as it is. Asking to run a server whose port another program answers ends it and starts it anew. Where a server never answers on its port and listens on another one, its log and the agent are told which.
+- f0c3d3b: The model's search of earlier conversations no longer quotes words that a rewind or an edit of the last message took out of a conversation. It quotes what still stands there, or leaves that conversation out.
+- f0c3d3b: A picture you sent is still shown after the conversation is shortened and opened again, instead of reading "Preview unavailable".
+- Updated dependencies [f0c3d3b]
+- Updated dependencies [f0c3d3b]
+- Updated dependencies [f0c3d3b]
+- Updated dependencies [f0c3d3b]
+- Updated dependencies [f0c3d3b]
+- Updated dependencies [f0c3d3b]
+- Updated dependencies [f0c3d3b]
+- Updated dependencies [f0c3d3b]
+  - @namzu/computer-use@5.3.0
+  - @namzu/sdk@93.1.0
+
 ## 75.1.0
 
 ### Minor Changes

@@ -1,5 +1,32 @@
 # @namzu/computer-use
 
+## 5.3.0
+
+### Minor Changes
+
+- f0c3d3b: Choosing a file in an Open or Save window on a Mac is now kept as a step, "chose a file", with neither its path nor the window's words. It was missing from the step trail and from "What I did", and in the computer bar a task that had done only that could be taken for one that had done nothing yet, and be run again.
+
+  `TrailRecorder` has a new method, `filePick`, which the host calls for this.
+
+- f0c3d3b: `createMacScreenAreaReader` takes `builtOnly: true`: it then returns a reader only where the Mac helper is already built, and never starts a build.
+- f0c3d3b: On a Mac you can also hold a key to speak into any application. Choose it under Settings, Voice, "Hold to dictate" (off until you choose): Right Command, Right Option, Right Control, Right Shift or Fn. Hold it, talk and let go. Tap it twice to keep talking, then press it once to end. Another key pressed while you hold it cancels, so shortcuts that use that key keep working. The keyboard is watched only while a key is chosen, with the Accessibility permission of Namzu Computer Use; no Input Monitoring is asked for, and of other keys it is read only that one went down, never which. While a password field holds the keyboard, macOS hides keys and nothing starts.
+
+  `@namzu/computer-use` adds `watchMacHoldKey`, `MAC_HOLD_KEYS` and the type `MacHoldKey`. The Mac helper is rebuilt on its next use.
+
+- f0c3d3b: The computer is muted while you speak into the app you are in, and its sound comes back when you stop, cancel or quit, also where the app or its helper is killed. Sound you change meanwhile stays as you set it, and an output that offers no control is left alone. "Mute other sound while dictating", on by default and shown once a key for speaking into other apps is chosen, turns it off. With "Voice sounds" on, such a take now also starts and ends with a short sound.
+
+  `DictationHelper` of `@namzu/computer-use` has two new optional calls, `quietSound` and `restoreSound`. The Mac helper is rebuilt for them on its next start, and the native Windows helper reports `sound` among its capabilities.
+
+- f0c3d3b: On a Mac you can now speak into any application. Set a key under Settings, Voice, "Dictate anywhere" (none is set), press it, talk, and press it again: what you said is typed at the caret of the app you are in, and into Namzu's own fields. A small pill at the bottom of the screen shows that it listens; it never takes the keyboard. Escape cancels. Return and Tab are never pressed and nothing is sent. Nothing is listened for in a password field. In a terminal, a remote desktop or an app that computer use may not work in, where you moved elsewhere meanwhile, or without Accessibility for Namzu Computer Use, the words go to the clipboard instead and the pill says so. Speech is recognised on the computer with the local voice model; a take ends by itself after two minutes.
+
+  `@namzu/computer-use` adds `createMacDictationHelper` with the types `MacDictationHelper`, `MacDictationTarget` and `MacDictationPlace`, and the Mac helper's `liveText` accepts a `dictation` token that types only into the field it names. The Mac helper is rebuilt on its next use.
+
+- f0c3d3b: Speaking into any application now works on Windows too. Under Settings, Voice, set a key for "Dictate anywhere" (press it, talk, press it again), or choose a key for "Hold to dictate": Right Ctrl or Right Shift (both off until you choose). Hold it, talk and let go; tap it twice to keep talking, then press it once to end. Another key pressed while you hold it cancels; a mouse click does not. The words are typed at the caret of the app you are in, never with Return or Tab, and nothing is sent. Nothing is listened for in a password field, in a field Windows will not describe, or in one that takes writing and does not say whether it is a password field. In a terminal or console window, in a code editor where Windows does not name the control that has the keyboard, in a remote desktop or in an app that computer use may not work in, where you moved elsewhere meanwhile, or in a program that runs as administrator, the words go to the clipboard instead and the pill says so. Windows may ask about Filter Keys when Right Shift is held for eight seconds.
+
+  What is watched, and when: while a held key is chosen, the native helper reads the state of that one key many times a second, with no keyboard hook. Only while that key is down it also reads whether another key is down, so that a shortcut such as Right Ctrl+C is left alone; which key it was is neither kept nor sent. Before typing it asks whether any key or mouse button is still down (yes or no, nothing more). While your words are being typed it counts your keyboard events (never which keys) and looks at the mouse buttons and modifier keys, and stops as soon as you use them. Before you speak and while it types, it asks Windows which window and control have the keyboard, whether it is a password field, and reads at most the two characters before the caret. Asking a browser or an Electron app this turns on its accessibility support.
+
+  `@namzu/computer-use` adds `createWindowsDictationHelper`, `watchWindowsHoldKey`, `WINDOWS_HOLD_KEYS` with the type `WindowsHoldKey`, and the types `DictationHelper`, `DictationTarget`, `DictationPlace` and `DictationTypeRequest`, which the Mac helper satisfies as well. The native Windows helper gains the `dictation.*` and `hold.*` operations and the `dictation` and `hold` capabilities; an older helper does not offer them.
+
 ## 5.2.0
 
 ### Minor Changes
