@@ -26,7 +26,7 @@ import {
 } from '../shared/commands.js'
 import { commandHead, joinComposed } from '../shared/composed-message.js'
 import { resolveComposerSendOptions } from '../shared/composer-send-options.js'
-import { withSendKey } from '../shared/composer-sending.js'
+import { composerBindings, enterBehaviorInUse, withSendKey } from '../shared/composer-sending.js'
 import {
 	CONVERSATION_FILES_HEADING,
 	SCRATCH_LABEL,
@@ -80,14 +80,17 @@ import {
 import {
 	type ThreadState,
 	applyEvent,
+	beforeMessage,
 	emptyThread,
 	outlivesTurn,
 	replyUnbegun,
 	restoreMessages,
 	withWholeText,
+	withoutUnsent,
 } from '../shared/projection.js'
 import type {
 	AttachmentInput,
+	AttachmentView,
 	ChatMessage,
 	ComposerModelSettings,
 	PalComputerView as ComputerState,
@@ -145,6 +148,12 @@ import {
 	ThreadCardsContext,
 } from './activity-actions.js'
 import { NEW_PROJECT_LABEL, USE_EXISTING_FOLDER_LABEL } from './add-project-menu.js'
+import {
+	addedFolderHolding,
+	repositorySource,
+	useAddedFolders,
+	useRepositoryChoice,
+} from './added-folders.js'
 import { scriptFilePath } from './approval-card-model.js'
 import {
 	type ArchiveBatch,
@@ -155,6 +164,7 @@ import {
 import { deleteEach, deleteManyBody, deleteManyResult, deleteManyTitle } from './archived-delete.js'
 import { useAsideQuestionCard } from './aside-questions.js'
 import { applyCachedAttachmentPreviewEviction } from './attachment-preview-events.js'
+import { nextNeedingAttention } from './attention-order.js'
 import { BackgroundRunsQuestion } from './background-runs-question.js'
 import { showTasksButton } from './background-tasks-model.js'
 import {
@@ -177,6 +187,8 @@ import { ChangesPanel } from './changes-panel.js'
 import { ChangesHeaderSlot } from './changes-review/header-store.js'
 import { conversationFiles as reviewFiles, totalsOf } from './changes-review/model.js'
 import { type ChangeTotals, receiptOf } from './changes-totals.js'
+import { ChapterRail } from './chapter-rail.js'
+import { orderedChapters, pinnable, repliesOf, useChapters, withoutLeftOut } from './chapters.js'
 import { ChatErrorBanner } from './chat-error-banner.js'
 import { applyClosedTabEvent } from './closed-tab.js'
 import { type DraftEdit, REPLACED, keepsCommand } from './command-intent.js'
@@ -195,6 +207,7 @@ import { commandNamed } from './composer-menu-model.js'
 import { closedModeFallback, offeredPermissionModes } from './composer-permissions.js'
 import type { ComposerPluginInventory } from './composer-plugins.js'
 import { Composer, type NameInBox } from './composer.js'
+import type { ComposerKeyPress } from './composer.js'
 import { type ComputerChatLayout, useComputerChatMotion } from './computer-chat-motion.js'
 import { ComputerInputRetiredError, computerSurfaceOwnsFocus } from './computer-input-focus.js'
 import { ComputerInputQueue, computerInputOwnerMatches } from './computer-input-queue.js'
@@ -243,14 +256,27 @@ import {
 	ConversationTabs,
 } from './conversation-tabs.js'
 import { useConversationUnread } from './conversation-unread-store.js'
-import { CopyButton, copyPlainText } from './copy-button.js'
+import { copyPlainText } from './copy-button.js'
 import { CreatePrDialog } from './create-pr-dialog.js'
 import { CustomizePage } from './customize-page.js'
 import { recordScope, switchLayer } from './customize-plugins-model.js'
+import { serverTab, startPrompt, withServers } from './dev-server-model.js'
+import { DictationTake } from './dictation-take.js'
 import { holdsDiscardableDraft } from './discard-draft.js'
 import { DOCUMENT_FIND_EVENT } from './document-preview/document-preview.js'
-import { EarlierMessages, WholeMessageContext, useEarlierMessages } from './earlier-messages.js'
-import { type EditingMessage, EditingMessageBar } from './editing-message.js'
+import {
+	EarlierMessages,
+	WholeMessageContext,
+	WholeTextContext,
+	useEarlierMessages,
+} from './earlier-messages.js'
+import {
+	type EditingMessage,
+	EditingMessageContext,
+	MessageEditor,
+	leftEdit,
+	refusedTry,
+} from './editing-message.js'
 import { type ExternalEngine, signInHelpForConversation } from './engine-setup.js'
 import { setEngineSignedOut } from './engine-sign-in.js'
 import { ExtensionsLayer } from './extensions-layer.js'
@@ -331,8 +357,9 @@ import {
 	FolderIcon,
 	LoaderCircleIcon,
 	PanelLeftIcon,
+	PinIcon,
+	PinOffIcon,
 	PlusIcon,
-	RefreshIcon,
 	SearchIcon,
 	SettingsIcon,
 	SplitDownIcon,
@@ -347,9 +374,11 @@ import {
 	useConversationsInView,
 	useReportInView,
 	useWindowCover,
+	useWindowCovered,
 } from './in-view.js'
 import { JumpToLatest } from './jump-to-latest.js'
 import { KeepAwakeItem } from './keep-awake.js'
+import { dropKeptEdit, keepEdit, keptEdit, keptEditPlace, keptEditWaits } from './kept-edit.js'
 import { LibraryPage } from './library-page.js'
 import { useLineComments } from './line-comments.js'
 import { LineFeedback, type ReferenceJump, comparisonOf } from './line-feedback.js'
@@ -371,6 +400,7 @@ import {
 	ForkMessageAction,
 	MessageActionButton,
 	MessageActions,
+	PromptCopy,
 	RewindMessageAction,
 	StoppedEditLink,
 } from './message-actions.js'
@@ -427,10 +457,10 @@ import {
 	arrived,
 	delivered,
 	filesInBox,
-	keepEarlier,
 	leftBehind,
 	recordSent,
 	rejoinsNewerWords,
+	sentMessages,
 	settleSent,
 	withOutgoing,
 	withSent,
@@ -512,6 +542,17 @@ import {
 	trackEdit,
 } from './paste-ranges.js'
 import { pendingMessages } from './pending-messages.js'
+import {
+	pendingRewind,
+	rewindMade,
+	rewindOutcome,
+	rewindToSend,
+	rewindView,
+	setPendingRewind,
+	shortenings,
+	standingMessages,
+	usePendingRewind,
+} from './pending-rewind.js'
 import type { PendingActions, PendingDraft } from './pending-tail.js'
 import { plainError, plainErrorText, refusalText } from './plain-error.js'
 import { NEW_PLUGIN_EVENT, NEW_PLUGIN_PROMPT, PLUGINS_CHANGED_EVENT } from './plugin-create.js'
@@ -549,6 +590,13 @@ import { ProjectThreadsPanel } from './project-threads-panel.js'
 import { ProjectConnecting, ProjectFolderMissing, ProjectOpenError } from './project-views.js'
 import { ProjectWelcomeCard } from './project-welcome-card.js'
 import { ProjectsPage } from './projects-page.js'
+import {
+	type LoadedPart,
+	loadedParts,
+	promptAfter,
+	promptBefore,
+	promptPosition,
+} from './prompt-positions.js'
 import { wslStoppedHint } from './provider-connections-model.js'
 import { ProviderNameContext } from './provider-name-context.js'
 import { quickEntryReadyToSend } from './quick-entry-ready.js'
@@ -580,6 +628,7 @@ import {
 	useReviewFindings,
 } from './review-findings.js'
 import { messageKey, readReviews, writeReviews } from './review-records.js'
+import { RewindControlsContext } from './rewind-line.js'
 import { currentRowButton, keepRowFocus, nextRowButton } from './row-focus.js'
 import { startRowRename } from './row-rename.js'
 import { NEW_SCHEDULE_PROMPT } from './schedule-model.js'
@@ -617,6 +666,7 @@ import { SettingsConfirmDialog } from './settings-confirm-dialog.js'
 import { projectRemovalCopy, removalNotice, settingsRoute } from './settings-model.js'
 import { SettingsDialog } from './settings-page.js'
 import { setupFailureOf, startSetupConversation } from './setup-chat-controller.js'
+import { ProjectSetupOffer } from './setup-import.js'
 import { ShortcutsSheet, sheetPlatform } from './shortcuts-sheet.js'
 import { SideChatPanel } from './side-chat-panel.js'
 import type { ArchiveView } from './sidebar-archive.js'
@@ -630,6 +680,7 @@ import {
 	withRememberedRows,
 } from './sidebar-catalogue.js'
 import { useSidebarPeek } from './sidebar-peek.js'
+import { conversationWaits } from './sidebar-section-attention.js'
 import { useSidebarSections } from './sidebar-section.js'
 import { type ConversationCollection, Sidebar } from './sidebar.js'
 import { NEW_SKILL_EVENT, OPEN_SKILLS_EVENT, newSkillPrompt } from './skill-create.js'
@@ -674,10 +725,11 @@ import { joinedWork, undoneEdits } from './turn-changes.js'
 import { turnProgress } from './turn-progress.js'
 import { TurnRecovery, recoveryKey } from './turn-recovery.js'
 import { useTypeToWrite } from './type-to-write.js'
-import { Button } from './ui/button.js'
+import { Button, InlineButton } from './ui/button.js'
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from './ui/empty.js'
 import { UndoDialog } from './undo-dialog.js'
 import { undoNotice } from './undo-model.js'
+import { lastReplyId, useUnreadLine } from './unread-line.js'
 import { useUnsavedWork } from './unsaved-work.js'
 import { onlyInThisWindow, readUnsentHome, writeUnsentHome } from './unsent-home.js'
 import { updateBadge, updateBannerModel } from './update-model.js'
@@ -699,6 +751,7 @@ import { useClock } from './use-clock.js'
 import { useComputerUseDecisionOffer } from './use-computer-use-decision-offer.js'
 import { useConversationSearch } from './use-conversation-search.js'
 import { useDesktopInfo, useDesktopSettings, useUpdateInfo } from './use-desktop-settings.js'
+import { ADD_SERVER_PROMPT, useDevServers } from './use-dev-servers.js'
 import { useDraftSettings } from './use-draft-settings.js'
 import { useEngineUpdates } from './use-engine-updates.js'
 import {
@@ -726,6 +779,7 @@ import {
 } from './use-pull-request.js'
 import { useRecording } from './use-recording.js'
 import { useSetupChat } from './use-setup-chat.js'
+import { useTranscriptJumps } from './use-transcript-jumps.js'
 import { useTranscriptScroll } from './use-transcript-scroll.js'
 import { useUndoKept } from './use-undo-kept.js'
 import { useBargeIn, useSpokenReplies, useVoiceInput } from './use-voice-input.js'
@@ -796,6 +850,16 @@ const placeOfTerminal = (tab: { conversationId?: string; projectId: string }) =>
 	tab.conversationId ? conversationFilesId(tab.conversationId) : tab.projectId
 /** The panes that show a folder, by the name their tile keeps while there is none yet. */
 const WAITING_PANES = { terminal: 'Terminals', changes: 'Changes', files: 'Files' } as const
+/** The keys that move between conversations and messages, or reach a composer control. */
+const READING_KEYS = [
+	'next-attention',
+	'previous-own-message',
+	'next-own-message',
+	'open-model-menu',
+	'open-mode-menu',
+	'open-effort-menu',
+] as const satisfies readonly CommandId[]
+type ReadingKey = (typeof READING_KEYS)[number]
 const VOICE_REQUEST_WAIT_MS = 10_000
 /** How long a Quick Entry line waits for a new conversation to be ready to send before it stays in the message box. */
 const QUICK_ENTRY_WAIT_MS = 10_000
@@ -1008,6 +1072,8 @@ export function App({
 		scrollTop: number
 		follow: boolean
 		anchor?: ReadingAnchor
+		/** The last reply when the reader left: a newer one opens the conversation at its end. */
+		latest?: string
 	} | null>(null)
 	/** A saved place in messages that are not loaded yet; earlier pages are read until it is found. */
 	const soughtAnchor = useRef<{
@@ -1036,6 +1102,9 @@ export function App({
 	const [palsPage, setPalsPage] = useState(false)
 	// The new-project screen is a page over the main area; the view under it is left as it was.
 	const [newProjectOpen, setNewProjectOpen] = useState(false)
+	// A project just added, asked once whether its folder's setup should be brought over.
+	const [setupOffer, setSetupOffer] = useState<string>()
+	const closeSetupOffer = useCallback(() => setSetupOffer(undefined), [])
 	const [paneHidesChat, setPaneHidesChat] = useState(false)
 	const [creatingPal, setCreatingPal] = useState(false)
 	const [editingPal, setEditingPal] = useState<PalView>()
@@ -1745,6 +1814,8 @@ export function App({
 		sessionId: string
 		paths: string[]
 		staged?: true
+		/** The added folder the commit is made in; absent for the project's own. */
+		folder?: string
 	}>()
 	const [prFor, setPrFor] = useState<{ sessionId: string; paths: string[] }>()
 	const commitTrigger = useRef<HTMLElement | null>(null)
@@ -1773,6 +1844,7 @@ export function App({
 	const [editing, setEditing] = useState<Record<string, EditingMessage>>({})
 	const [restoreSupport, setRestoreSupport] = useState<{
 		replace?: boolean
+		inPlace?: boolean
 		owner: string
 		redo: boolean
 		rewind: boolean
@@ -1930,12 +2002,17 @@ export function App({
 			showError(failure, 'save your view settings')
 		}
 	}, [showError])
+	/** Unseen replies wait below their line, as the line's own look at the thread last said. */
+	const [unreadWaiting, setUnreadWaiting] = useState(false)
+	/** Said to a screen reader when a key or the button moves the reading. */
+	const [readingSaid, setReadingSaid] = useState('')
 	const transcriptScroll = useTranscriptScroll(
 		sessionId,
 		transcript,
 		follow,
 		keepScrollPosition,
 		threads[sessionId]?.running === true && threads[sessionId]?.stopReason === undefined,
+		unreadWaiting,
 	)
 	const project = projects.find((item) => item.id === projectId)
 	// A folder that failed to open gets its own stage, which already carries the error text.
@@ -2094,6 +2171,40 @@ export function App({
 	const stopFollowing = useCallback(() => {
 		follow.current = false
 	}, [])
+	/** The keyboard leaves the last message for the message box, where there is one to type in. */
+	const focusBox = useCallback(() => {
+		const box = input.current
+		if (!box || box.disabled) return false
+		box.focus()
+		return true
+	}, [])
+	const jumps = useTranscriptJumps({
+		owner: sessionId,
+		scroller: transcript,
+		earlier,
+		stopFollowing,
+		follow,
+		following: transcriptScroll.following,
+		say: setReadingSaid,
+	})
+	const chapters = useChapters(sessionId)
+	/** Pins a reply to the rail at the side, or takes the pin off. */
+	const pinAction = (message: ChatMessage, text: string) => {
+		if (!sessionId || !pinnable(message)) return null
+		const pinned = chapters.pinned(message)
+		return (
+			<MessageActionButton
+				label={pinned ? 'Unpin chapter' : 'Pin as chapter'}
+				pressed={pinned}
+				onClick={() => chapters.toggle(message, text)}
+				className="message-pin-action size-6"
+			>
+				{pinned ? <PinOffIcon aria-hidden="true" /> : <PinIcon aria-hidden="true" />}
+			</MessageActionButton>
+		)
+	}
+	/** The keys that move the reading or reach the composer; the newest closure of each render. */
+	const keyCommandRef = useRef<(id: ReadingKey) => void>(() => {})
 	useEffect(() => {
 		setFind((value) => (value && value.sessionId !== sessionId ? undefined : value))
 	}, [sessionId])
@@ -2259,18 +2370,6 @@ export function App({
 		[agentPane, agentMessaging, sessionId, api],
 	)
 	const listening = useLocalListening(api)
-	// Conversations whose running reply was started by voice: its answer is read aloud when it ends.
-	const voiceStarted = useRef(new Set<string>())
-	const voice = useVoiceInput(api, sessionId || undefined, {
-		sent: (id) => voiceStarted.current.add(id),
-		replyStopped: (id) => voiceStarted.current.delete(id),
-	})
-	useSpokenReplies({ sessionId, thread, speech, started: voiceStarted })
-	useBargeIn(
-		voice.phase,
-		speech.playingMessageId !== undefined && speech.playingMessageId !== 'preview',
-		speech.stop,
-	)
 	const pal = pals.find((item) => item.id === project?.palId)
 	// A Pal row shows a marker from the moment the person messages it until they open it.
 	const {
@@ -2410,6 +2509,12 @@ export function App({
 	const filesEnabled = projectFilesEnabled || conversationFiles
 	// What the Files calls, the editor's drafts and their guard name the files by.
 	const filesProjectId = conversationFiles ? conversationFilesId(sessionId) : workAt.id
+	// The folders added beside the project's own: a whole path in one is a file of the project.
+	const addedFolders = useAddedFolders(
+		api,
+		filesEnabled && !project?.isChat ? filesProjectId : undefined,
+		`${settingsOpen} ${thread.running} ${jobsOpen} ${project?.status} ${thread.permissions.length}`,
+	)
 	const [panelTabsState, setPanelTabsState] = useState<{
 		sessionId: string
 		tabs: PanelTabsState
@@ -2819,10 +2924,20 @@ export function App({
 					})
 				return
 			}
-			if (absolute) openOutputBeside(path)
-			else openProjectFile(path, line)
+			if (!absolute) openProjectFile(path, line)
+			else if (addedFolderHolding(addedFolders, path)) openProjectFile(path, line)
+			else openOutputBeside(path)
 		},
-		[api, sessionId, workAt.folder, conversationFiles, announce, openOutputBeside, openProjectFile],
+		[
+			api,
+			sessionId,
+			workAt.folder,
+			conversationFiles,
+			announce,
+			openOutputBeside,
+			openProjectFile,
+			addedFolders,
+		],
 	)
 	openBesideRef.current = (target) => {
 		if ('file' in target) openLinkedFile(target.file, target.line)
@@ -2854,7 +2969,9 @@ export function App({
 	const nameInBox = useRef<NameInBox | null>(null)
 	fileMenu.current = (path, line, root, folder) => {
 		if (!filesProjectId) return []
-		const absolute = isAbsoluteOutputPath(tidyOutputPath(path, 'posix'))
+		// A file of an added folder is named the whole way and is still the project's own.
+		const absolute =
+			isAbsoluteOutputPath(tidyOutputPath(path, 'posix')) && !addedFolderHolding(addedFolders, path)
 		const name = nameInBox.current
 		return fileLinkActions(
 			{
@@ -2988,7 +3105,12 @@ export function App({
 				return
 			const node = transcript.current
 			if (!node) return
-			node.scrollTop = pending.scrollTop
+			// Replies that came since the reader left open the conversation at its end.
+			const latest = lastReplyId(threadsRef.current[pending.sessionId]?.messages)
+			if (!pending.follow && pending.latest && latest && latest !== pending.latest) {
+				pending.follow = true
+				transcriptScroll.pinNow()
+			} else node.scrollTop = pending.scrollTop
 			follow.current = pending.follow
 			const { anchor } = pending
 			const found = !anchor || pending.follow || showReadingAnchor(node, anchor)
@@ -3022,6 +3144,7 @@ export function App({
 		historyDisplay?.saved,
 		restoreHold,
 		workDisclosureView,
+		transcriptScroll.pinNow,
 	])
 	// Reads back one page at a time until the message a reader was on is drawn.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `anchorSearches` starts a search and the page count moves it on.
@@ -3398,7 +3521,29 @@ export function App({
 						: { state: 'checking' }
 	const jobsRunning = visibleJobs.some((job) => job.status === 'running')
 	const tasksPaneOpen = detailsOpen && hasPane(paneLayout, 'tasks') && Boolean(sessionId)
-	const taskChoices = useTaskChoices(sessionId, visibleJobs)
+	// A server's page, in a tab that shows it already or in a new one.
+	const openServerPage = useCallback((url: string, afresh?: boolean) => {
+		const act = browserActRef.current
+		if (!act) return
+		const tab = serverTab(browserStateRef.current?.tabs ?? [], url)
+		act(tab ? { kind: 'select', tabId: tab.id } : { kind: 'new', address: url })
+		// A tab left from before the server was run holds what it showed then.
+		if (tab && afresh) act({ kind: 'reload' })
+		openPaneRef.current('browser')
+	}, [])
+	// Read while something shows them: the pane's menu and cards, and the rows of the task lists.
+	const devServers = useDevServers(
+		api,
+		conversation && !conversation.palId ? sessionId : '',
+		(detailsOpen && hasPane(paneLayout, 'browser')) ||
+			tasksPaneOpen ||
+			(sessionPanelActive && jobsRunning),
+		openServerPage,
+		(failure) => sayAtBox(failure, 'run the server', draftOwnerRef.current),
+	)
+	const serverList = typeof devServers.view === 'object' ? devServers.view : undefined
+	const listedJobs = useMemo(() => withServers(visibleJobs, serverList), [visibleJobs, serverList])
+	const taskChoices = useTaskChoices(sessionId, listedJobs)
 	// Cleared finished tasks stay out of the short list too, so it agrees with the pane.
 	const panelJobs = useMemo(
 		() => [...taskChoices.sections.running, ...taskChoices.sections.finished],
@@ -3529,15 +3674,17 @@ export function App({
 					},
 		[palConversation, usageSettings],
 	)
+	// Changes commits too, so what the conversation changed is also needed while that is open.
+	const changesShown = detailsOpen && hasPane(paneLayout, 'changes')
 	const commitPaths = useMemo(() => {
-		if (!sessionPanelActive) return []
+		if (!sessionPanelActive && !changesShown) return []
 		const receipts = []
 		for (const [id, tool] of Object.entries(work.tools)) {
 			const receipt = !undone.has(id) && tool.status === 'completed' ? receiptOf(tool) : undefined
 			if (receipt) receipts.push(receipt)
 		}
 		return changedPaths(receipts)
-	}, [sessionPanelActive, work.tools, undone])
+	}, [sessionPanelActive, changesShown, work.tools, undone])
 	const commitState = commitButtonState({
 		trusted: Boolean(project?.trusted),
 		repository: Boolean(git && git.projectId === gitProjectId && git.value),
@@ -3573,9 +3720,8 @@ export function App({
 	// seen yet, M for one it has. Read when that pane is open, and again after each turn settles.
 	const [fileMarks, setFileMarks] = useState<{ projectId: string; marks: Map<string, FileMark> }>()
 	const filesPaneOpen = detailsOpen && hasPane(paneLayout, 'files')
-	const changesPaneOpen = detailsOpen && hasPane(paneLayout, 'changes')
 	const watchedProject =
-		filesEnabled && (filesPaneOpen || changesPaneOpen) ? filesProjectId : undefined
+		filesEnabled && (filesPaneOpen || changesShown) ? filesProjectId : undefined
 	const [expandedFileTree, setExpandedFileTree] = useState<{
 		sessionId: string
 		folders: readonly string[]
@@ -3585,7 +3731,10 @@ export function App({
 		[sessionId],
 	)
 	const watchFolders = useMemo(() => {
-		const fileFolders = filesPaneOpen ? filesTabs.map(parentOf) : []
+		// Only the project's own folder is watched; an added folder is read again when a reply ends.
+		const fileFolders = filesPaneOpen
+			? filesTabs.filter((tab) => !isAbsoluteOutputPath(tab)).map(parentOf)
+			: []
 		const treeFolders =
 			filesPaneOpen && expandedFileTree?.sessionId === sessionId ? expandedFileTree.folders : []
 		return [...new Set([...fileFolders, ...treeFolders])]
@@ -3634,6 +3783,26 @@ export function App({
 			current = false
 		}
 	}, [filesPaneOpen, workingTree, filesRefresh])
+	// Folders given or taken away change what the tree lists.
+	const addedKey = addedFolders.join('\n')
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the folders changing is what reads again.
+	useEffect(() => {
+		setFilesRefresh(refreshAllFiles)
+	}, [addedKey])
+	const repository = useRepositoryChoice(
+		api,
+		changesShown && workingTree ? filesProjectId : undefined,
+		sessionId,
+		`${settingsOpen} ${filesRefresh} ${addedKey}`,
+	)
+	const addedRepository = repository?.selected.folder
+	const changesSource = useMemo(
+		() =>
+			addedRepository && filesProjectId
+				? repositorySource(api, filesProjectId, addedRepository)
+				: workingTree,
+		[api, filesProjectId, addedRepository, workingTree],
+	)
 	const wasRunning = useRef(false)
 	useEffect(() => {
 		if (wasRunning.current && !turnRunning) setFilesRefresh(refreshAllFiles)
@@ -3692,6 +3861,82 @@ export function App({
 		[thread, outgoing, draftOwner],
 	)
 	const draft = drafts[draftOwner] ?? ''
+	// An edit the engine refused stays in its editor, so the copy that did not go is not drawn too.
+	const editedId = editing[sessionId]?.messageId
+	const droppedEdits = useRef(new Set<string>())
+	const refusedEdits = editedId
+		? sentThread.messages.flatMap((message) =>
+				message.unsent &&
+				message.messageId &&
+				sentMessages.get(message.messageId)?.replaces === editedId
+					? // One that was cancelled says nothing about a later edit.
+						droppedEdits.current.has(message.messageId)
+						? []
+						: [message.messageId]
+					: [],
+			)
+		: []
+	// A rewind not yet made: the conversation is drawn as it will stand once the box is sent.
+	const awaited = usePendingRewind(sessionId)
+	const drawnThread = rewindView(
+		[...droppedEdits.current, ...refusedEdits].reduce(
+			(view, id) => withoutUnsent(view, undefined, id),
+			sentThread,
+		),
+		awaited,
+	)
+	const shownEarlier = useMemo(() => {
+		if (!awaited?.before.earlier) return earlier
+		const { messageId } = awaited.before
+		const at = earlier.pages.findIndex((page) =>
+			page.messages.some((message) => message.messageId === messageId),
+		)
+		const page = earlier.pages[at]
+		return page
+			? { ...earlier, pages: [...earlier.pages.slice(0, at), beforeMessage(page, messageId)] }
+			: earlier
+	}, [awaited, earlier])
+	const loadedReplies = repliesOf([...shownEarlier.pages, drawnThread])
+	// A chapter in what a waiting rewind or an edit leaves out has nowhere to go just now.
+	const shownChapters = withoutLeftOut(
+		chapters.chapters,
+		repliesOf([...earlier.pages, thread]),
+		loadedReplies,
+	)
+	// Conversations whose running reply was started by voice: its answer is read aloud when it ends.
+	const voiceStarted = useRef(new Set<string>())
+	// A dictation writes into the box the way typing does; this is filled in where that is.
+	const dictationRef = useRef<{
+		begin(owner: string): void
+		write(owner: string, words: string): void
+		tidy(owner: string, words: string): void
+		remove(owner: string): void
+	}>(undefined)
+	const voice = useVoiceInput(api, draftOwner, Boolean(sessionId), {
+		sent: (id) => voiceStarted.current.add(id),
+		replyStopped: (id) => voiceStarted.current.delete(id),
+		dictating: (owner) => dictationRef.current?.begin(owner),
+		words: (owner, words) => dictationRef.current?.write(owner, words),
+		cleaned: (owner, words) => dictationRef.current?.tidy(owner, words),
+		cancelled: (owner) => dictationRef.current?.remove(owner),
+	})
+	useSpokenReplies({ sessionId, thread, speech, started: voiceStarted })
+	useBargeIn(
+		voice.phase,
+		speech.playingMessageId !== undefined && speech.playingMessageId !== 'preview',
+		speech.stop,
+	)
+	// The running dictation: what it wrote, and where the caret was left last.
+	const dictation = useRef<{ owner: string; take: DictationTake; caret?: number }>(undefined)
+	// Where the caret goes once words the app wrote or took out are in the box.
+	const dictationCaret = useRef<number | undefined>(undefined)
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the new text is what the caret waits for.
+	useLayoutEffect(() => {
+		const at = dictationCaret.current
+		if (at === undefined) return
+		dictationCaret.current = undefined
+		input.current?.setSelectionRange(at, at)
+	}, [draft])
 	const [lineSelection, setLineSelection] = useState<{ id: string; reference: LineReference }>()
 	const selectLine = useCallback((id: string, reference?: LineReference) => {
 		setLineSelection((current) =>
@@ -3701,9 +3946,22 @@ export function App({
 	const openReference = (reference: LineReference) => {
 		if (reference.live) {
 			const inProject = relativeToProject(reference.path, workAt.folder)
-			if (inProject && reference.live === 'file') openProjectFile(inProject)
+			if (reference.live !== 'file') return
+			if (inProject) openProjectFile(inProject)
+			else if (addedFolderHolding(addedFolders, reference.path))
+				openProjectFile(reference.path.replaceAll('\\', '/'))
 		} else if (reference.side) {
-			setReferenceJump({ reference, owner: sessionId, sequence: ++referenceJumpSequence.current })
+			// The comparison is read in the repository that holds the file.
+			if (addedFolders.length > 0)
+				viewState.setItem(
+					`namzu.changes.repository.${sessionId}`,
+					addedFolderHolding(addedFolders, reference.path) ?? '',
+				)
+			setReferenceJump({
+				reference,
+				owner: sessionId,
+				sequence: ++referenceJumpSequence.current,
+			})
 			openPane('changes')
 		} else openProjectFile(reference.path, reference.start, reference)
 	}
@@ -4841,6 +5099,15 @@ export function App({
 			)
 		return api.onEvent((event: DesktopEvent) => {
 			if (event.kind === 'workspace' || event.kind === 'project-files-changed') return
+			// The pages above were read before the conversation changed under them.
+			if (event.kind === 'history-replaced') earlier.forget(event.sessionId)
+			// A conversation not on screen has nobody to watch for its rewind being made.
+			if (
+				event.kind === 'exchange-replaced' &&
+				event.rewound &&
+				event.sessionId !== activeSession.current
+			)
+				rewindMade(event.sessionId, event.byMessageId)
 			if (event.kind === 'project-committed') {
 				noteProjectCommit(event.projectId)
 				for (const view of catalogueRows.current.conversations)
@@ -5218,6 +5485,14 @@ export function App({
 			}
 			const id = event.kind === 'permission' ? event.request.sessionId : event.sessionId
 			if (removedConversations.current.has(id)) return
+			// A plan answered in the mini window changes the mode this window's message box shows.
+			if (
+				event.kind === 'permission-cleared' &&
+				threadsRef.current[id]?.permissions.some(
+					(request) => request.id === event.requestId && request.planApproval,
+				)
+			)
+				void savedSettings.refresh(id)
 			if (event.kind === 'conversation-released') {
 				// One in front here keeps its copy; any other is read again when it is shown.
 				if (
@@ -5368,11 +5643,13 @@ export function App({
 		updateProject,
 		upsertConversation,
 		attached.reload,
+		earlier.forget,
 		api,
 		invalidateComputerInput,
 		showError,
 		setLimitsView,
 		savedViews,
+		savedSettings.refresh,
 	])
 	useEffect(() => {
 		// Choice settlement resumes metadata admission even for the same active ID.
@@ -6340,6 +6617,7 @@ export function App({
 				})
 			} else if (item) {
 				const { alreadyAdded, ...project } = item
+				if (!alreadyAdded) setSetupOffer(project.id)
 				await landOnProject(project, generation, source)
 				// Said once, so a pick that adds nothing does not look like a silent failure.
 				if (alreadyAdded) notify(`“${item.name}” is already in your projects, so it was opened.`)
@@ -6426,6 +6704,7 @@ export function App({
 				createBox.current = undefined
 				setNewProjectOpen(false)
 				const { createNote, alreadyAdded, ...project } = item
+				if (!alreadyAdded) setSetupOffer(project.id)
 				await landOnProject(project, generation, source)
 				if (createNote) notify(createNote, { tone: 'warning' })
 				if (alreadyAdded) notify(alreadyAddedText(item.name, input), { tone: 'warning' })
@@ -6615,6 +6894,8 @@ export function App({
 							scrollTop: presentation.scrollTop,
 							follow: presentation.follow,
 							...(presentation.anchor ? { anchor: presentation.anchor } : {}),
+							// A Pal's chat draws no line for what is new, so it comes back where it was.
+							...(presentation.latest && !view.palId ? { latest: presentation.latest } : {}),
 						}
 					} else {
 						setJobsOpen(false)
@@ -8559,6 +8840,38 @@ export function App({
 	chatCoveredRef.current = chatCovered
 	useReportInView(api, group.id, !chatCovered && sessionId ? sessionId : null)
 	useWindowCover(api, settingsOpen || newProjectOpen)
+	const windowCovered = useWindowCovered()
+	// What a message on its way takes the place of is not counted as seen: its reply is new.
+	const rewindOnItsWay = awaited?.sentId !== undefined
+	const seenThread = useMemo(
+		() => (rewindOnItsWay ? rewindView(sentThread, pendingRewind(sessionId)) : sentThread),
+		[sentThread, rewindOnItsWay, sessionId],
+	)
+	const unreadLine = useUnreadLine({
+		owner: sessionId,
+		thread: seenThread,
+		pages: rewindOnItsWay ? shownEarlier.pages : earlier.pages,
+		// Saved messages shown while the engine's own are read are not yet what there is to count.
+		ready:
+			!historyPending && !(historyDisplay?.sessionId === sessionId && historyDisplay.refreshing),
+		follow,
+		following: transcriptScroll.following,
+		// Not while another screen, a terminal, a maximised pane or an archived conversation stands
+		// where the words are.
+		// Settings opened from another pane covers this one too.
+		shown:
+			!chatCovered &&
+			!pageOpen &&
+			!settingsOpen &&
+			!newProjectOpen &&
+			!windowCovered &&
+			!archivedPreview,
+		endInView: () => {
+			const node = transcript.current
+			return !!node && node.scrollHeight - node.scrollTop - node.clientHeight < 2
+		},
+	})
+	useEffect(() => setUnreadWaiting(unreadLine.replies > 0), [unreadLine.replies])
 	const conversationsInView = useConversationsInView()
 	const sidebarShown = mobile ? sideOpen : !sideCollapsed
 	// With the sidebar away no row can show its mark, so the button that brings it back does.
@@ -8646,6 +8959,12 @@ export function App({
 			scrollTop:
 				position?.scrollTop ?? (measured ? (node?.scrollTop ?? 0) : (kept?.scrollTop ?? 0)),
 			anchor: position ? position.anchor : measured && node ? readingAnchor(node) : kept?.anchor,
+			latest: position
+				? 'latest' in position
+					? position.latest
+					: undefined
+				: ((measured ? lastReplyId(threadsRef.current[sessionId]?.messages) : undefined) ??
+					kept?.latest),
 			workDisclosures,
 		})
 	}, [
@@ -9556,6 +9875,11 @@ export function App({
 		if (pending?.owner === target) tracked = addPaste(tracked, value, pending.start, pending.text)
 		if (tracked.length) pasteRanges.current.set(target, tracked)
 		else pasteRanges.current.delete(target)
+		if (dictation.current?.owner === target)
+			dictation.current.take.follow(
+				readReferenceDraft(value).text,
+				typeof edit === 'object' && edit !== REPLACED && !edit.unplaced ? edit.start : undefined,
+			)
 		draftEditRevisions.current.set(target, (draftEditRevisions.current.get(target) ?? 0) + 1)
 		draftsRef.current[target] = value
 		setDrafts((all) => ({ ...all, [target]: value }))
@@ -9582,6 +9906,60 @@ export function App({
 				if (words !== undefined) changeDraft(target, words, REPLACED)
 			},
 		}
+	}
+	dictationRef.current = {
+		begin: (owner) => {
+			const { text } = readReferenceDraft(draftsRef.current[owner] ?? '')
+			dictation.current = { owner, take: new DictationTake(text) }
+			if (owner === draftOwner) input.current?.focus()
+		},
+		write: (owner, words) => {
+			const running = dictation.current
+			if (running?.owner !== owner) return
+			const { text, references } = readReferenceDraft(draftsRef.current[owner] ?? '')
+			// The box on screen says where the caret is, once it shows what was written last.
+			const box = owner === draftOwner && input.current?.value === text ? input.current : null
+			const start = box ? box.selectionStart : (running.caret ?? text.length)
+			const written = running.take.write(text, start, box ? box.selectionEnd : start, words)
+			const next = formatReferenceDraft(written.text, references)
+			if (next.length > DRAFT_LIMIT) {
+				dictation.current = undefined
+				voice.toggle()
+				notify('The box is too full for this message. Make room, then try again.', {
+					tone: 'warning',
+				})
+				return
+			}
+			running.caret = written.caret
+			if (owner === draftOwner) dictationCaret.current = written.caret
+			changeDraft(owner, next, { kind: 'other', start })
+		},
+		tidy: (owner, words) => {
+			const running = dictation.current
+			if (running?.owner !== owner) return
+			const { text, references } = readReferenceDraft(draftsRef.current[owner] ?? '')
+			const written = running.take.replace(text, words)
+			if (!written) return
+			const next = formatReferenceDraft(written.text, references)
+			// Words that no longer fit stay as they were said, which did.
+			if (next.length > DRAFT_LIMIT) return
+			running.caret = written.caret
+			if (owner === draftOwner) dictationCaret.current = written.caret
+			changeDraft(owner, next, { kind: 'other', start: written.start })
+		},
+		remove: (owner) => {
+			const running = dictation.current
+			dictation.current = undefined
+			if (running?.owner !== owner) return
+			const { text, references } = readReferenceDraft(draftsRef.current[owner] ?? '')
+			const cleared = running.take.remove(text)
+			if (cleared.caret === undefined) return
+			if (owner === draftOwner) dictationCaret.current = cleared.caret
+			changeDraft(owner, formatReferenceDraft(cleared.text, references), {
+				kind: 'removed',
+				start: cleared.caret,
+			})
+		},
 	}
 	/** What an add found that is not a copy: files are named in the draft, outside folders said. */
 	const takeFound = async (owner: string, adding: Promise<FoundFiles>) => {
@@ -9892,6 +10270,7 @@ export function App({
 		signInAccount !== undefined
 	const [stillSignedOut, setStillSignedOut] = useState<string>()
 	const [modelMenuRequest, setModelMenuRequest] = useState(0)
+	const [composerKeyPress, setComposerKeyPress] = useState<ComposerKeyPress>()
 	const [wslHint, setWslHint] = useState<string>()
 	// biome-ignore lint/correctness/useExhaustiveDependencies: the card showing is the whole input.
 	useEffect(() => {
@@ -10005,20 +10384,233 @@ export function App({
 		.filter((message) => message.role === 'user' && !message.unsent && !message.hidden)
 		.at(-1)
 	const editingHere = sessionId ? editing[sessionId] : undefined
+	const inPlace = restoreSupport?.owner === sessionId && restoreSupport.inPlace === true
+	// biome-ignore lint/correctness/useExhaustiveDependencies: only what the conversation holds decides.
+	useEffect(() => {
+		if (!awaited || !sessionId || historyPending || !threads[sessionId]) return
+		const outcome = rewindOutcome(awaited, thread)
+		if (outcome === 'holds') return
+		if (outcome === 'refused') {
+			setPendingRewind(sessionId, { ...awaited, sentId: undefined })
+			return
+		}
+		setPendingRewind(sessionId, undefined)
+		if (outcome === 'changed')
+			notify('Your rewind was undone because the conversation changed. Sending now won’t rewind.', {
+				tone: 'warning',
+			})
+		// The pages above held what the rewind takes out.
+		else if (awaited.before.earlier !== undefined) earlier.cut(sessionId, awaited.before.messageId)
+	}, [awaited, thread, sessionId, historyPending])
+	/** Takes back a rewind not sent: the box returns to what it was, if nobody has typed in it since. */
+	const cancelRewind = async (owner: string) => {
+		const waiting = pendingRewind(owner)
+		if (!waiting || waiting.sentId) return
+		setPendingRewind(owner, undefined)
+		if ((draftsRef.current[owner] ?? '') !== waiting.draftWritten) return
+		changeDraft(owner, waiting.draftBefore, REPLACED)
+		for (const id of waiting.added) await api.removeAttachment(owner, id)
+		await attached.reload(owner)
+	}
+	/** Puts the message in the box; the conversation is rewound to before it when that is sent. */
+	const rewindTo = async (before: ForkPrompt) => {
+		const owner = sessionId
+		if (!owner || !api.prepareRewind) return
+		await cancelRewind(owner)
+		const prepared = await api.prepareRewind(owner, before)
+		if (prepared.pasted?.length)
+			pasteRanges.current.set(
+				owner,
+				prepared.pasted.map((range) => ({
+					...range,
+					text: prepared.draft.slice(range.start, range.end),
+				})),
+			)
+		draftsRef.current[owner] = prepared.draft
+		setDrafts((all) => ({ ...all, [owner]: prepared.draft }))
+		attached.given(owner, prepared.attachments)
+		setPendingRewind(owner, {
+			before,
+			standing: standingMessages(threadsRef.current[owner] ?? emptyThread()),
+			shortenings: shortenings(threadsRef.current[owner] ?? emptyThread()),
+			draftBefore: prepared.before,
+			draftWritten: prepared.draft,
+			added: prepared.added,
+		})
+		missingFiles(prepared.missing, 'Attach it again if you still need it.')
+		if (activeSession.current === owner) requestAnimationFrame(() => input.current?.focus())
+	}
+	const [switchingRewind, setSwitchingRewind] = useState<string>()
+	const rewindControls =
+		canForkHere && inPlace && api.switchRewind
+			? {
+					...(thread.running
+						? { reason: 'Wait for the reply to finish.' }
+						: thread.queued.length
+							? { reason: 'Clear the queued messages first.' }
+							: readyToRestore
+								? {}
+								: { reason: 'Not available right now.' }),
+					...(switchingRewind ? { busy: switchingRewind } : {}),
+					...(awaited?.filesRestored ? { filesRestored: true } : {}),
+					onSwitch: (rewind: { rewindId: string; restoresSeq: number }) => {
+						const owner = sessionId
+						if (!owner) return
+						setSwitchingRewind(rewind.rewindId)
+						void act(async () => {
+							try {
+								await api.switchRewind?.(owner, rewind)
+							} finally {
+								setSwitchingRewind(undefined)
+							}
+							if (activeSession.current === owner) input.current?.focus()
+						})
+					},
+					onCancel: () => {
+						const owner = sessionId
+						if (!owner) return
+						void act(() => cancelRewind(owner))
+						input.current?.focus()
+					},
+				}
+			: null
 	// The edit ends by itself once another message is the last one.
 	const editActive =
 		editingHere && editingHere.messageId === lastPrompt?.messageId ? editingHere : undefined
-	// Editing puts the message back in the message box; it never replaces a draft the person has typed.
+	// Where a message cannot be replaced, Edit puts it back in the message box instead, which never
+	// writes over a draft the person has typed.
+	const replaceable = restoreSupport?.owner === sessionId && restoreSupport.replace
 	const promptEditReason = thread.running
 		? 'Editing is unavailable while Namzu is working.'
 		: !thread.retryClosable && (thread.retry || thread.retryNotice || thread.reason === 'paused')
 			? 'The last reply stopped early. Try it again or continue without it first.'
 			: editActive
 				? 'You are already editing this message.'
-				: draft.trim() && draft !== lastPrompt?.text
+				: !replaceable && draft.trim() && draft !== lastPrompt?.text
 					? 'Send or clear the message box first.'
 					: undefined
-	const stopEditing = (owner: string) => setEditing(({ [owner]: _ended, ...rest }) => rest)
+	const stopEditing = (owner: string) => {
+		dropKeptEdit(owner)
+		setEditing(({ [owner]: _ended, ...rest }) => rest)
+	}
+	/**
+	 * The words of an edit that leaves its editor go to the message box, ahead of what is in it.
+	 * False where the box cannot take them.
+	 */
+	const wordsToBox = (
+		owner: string,
+		words: string,
+		edit: Pick<EditingMessage, 'pasted' | 'references'>,
+	) => {
+		const composed = formatReferenceDraft(words, edit.references)
+		const since = draftsRef.current[owner] ?? ''
+		const back = since.trim() ? joinComposed(composed, since) : composed
+		if (back.length > DRAFT_LIMIT) return false
+		changeDraft(owner, back)
+		// A box may take no words just now.
+		if (draftsRef.current[owner] !== back) return false
+		if (back === composed) pasteRanges.current.set(owner, [...edit.pasted])
+		return true
+	}
+	/** Said of edited words put in the box; the earlier message is named only while it is there. */
+	const sayWordsMoved = (owner: string, messageId: string) =>
+		notify(
+			threadsRef.current[owner]?.messages.some((message) => message.messageId === messageId)
+				? 'Sending this adds a new message. The earlier one stays.'
+				: 'Sending this adds a new message.',
+		)
+	// Another message went out while one was being edited: the words changed there are not lost, they
+	// go to the message box, ahead of what is in it.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: only the edits and what the conversations hold decide.
+	useEffect(() => {
+		for (const [owner, edit] of Object.entries(editing)) {
+			const held = threads[owner]
+			if (!held || (owner === sessionId && historyPending)) continue
+			const replacedBy = (id: string) => sentMessages.get(id)?.replaces
+			if (refusedTry(edit, held.messages, replacedBy)) {
+				changeEdit(owner, { sent: undefined, refused: true })
+				continue
+			}
+			const left = leftEdit(edit, held.messages, replacedBy)
+			if (!left) continue
+			if (left.words.trim()) {
+				// A box that takes no words now is asked again when something moves.
+				if (!wordsToBox(owner, left.words, edit)) continue
+				if (owner === sessionId) sayWordsMoved(owner, edit.messageId)
+			}
+			stopEditing(owner)
+		}
+	}, [editing, threads, sessionId, historyPending])
+	useEffect(() => {
+		for (const [owner, edit] of Object.entries(editing)) keepEdit(owner, edit)
+	}, [editing])
+	// An edit the app was closed on comes back: in its editor while its message is still the last
+	// one, else its words go to the box.
+	const restoringEdits = useRef(new Set<string>())
+	const historyRefreshing = historyDisplay?.sessionId === sessionId && !!historyDisplay.refreshing
+	// biome-ignore lint/correctness/useExhaustiveDependencies: what the conversation holds decides.
+	useEffect(() => {
+		const owner = sessionId
+		if (!owner || editing[owner] || restoringEdits.current.has(owner)) return
+		if (!threads[owner]?.messages.length || historyPending || historyRefreshing) return
+		if (thread.running || restoreSupport?.owner !== owner) return
+		const kept = keptEdit(owner)
+		if (!kept) return
+		if (keptEditWaits(kept, thread.queued)) {
+			dropKeptEdit(owner)
+			return
+		}
+		const last = lastPrompt
+		restoringEdits.current.add(owner)
+		const restore = async () => {
+			const messageId = last?.messageId
+			const read =
+				messageId && replaceable && api.editLastMessage
+					? await api
+							.reopenLastMessage?.(owner, messageId, { inPlace: true })
+							.catch(() => undefined)
+					: undefined
+			const words = read?.replaces
+				? readReferenceDraft(read.text).text
+				: last
+					? readReferenceDraft(last.text).text
+					: undefined
+			const place = keptEditPlace(kept, words)
+			if (place === 'editor' && messageId && read?.replaces) {
+				setEditing((all) =>
+					all[owner]
+						? all
+						: {
+								...all,
+								[owner]: {
+									...kept,
+									messageId,
+									files: read.attachments,
+									...(read.missing?.length ? { missing: read.missing } : {}),
+									restored: true,
+								},
+							},
+				)
+			} else if (place !== 'sent') {
+				await boxWords(owner)
+				// A box that takes no words now is asked again when something moves.
+				if (!wordsToBox(owner, kept.value, kept)) return
+				dropKeptEdit(owner)
+				if (activeSession.current === owner && messageId) sayWordsMoved(owner, messageId)
+			} else dropKeptEdit(owner)
+		}
+		void restore()
+			.catch((failure) => showError(failure, 'restore your edit'))
+			.finally(() => restoringEdits.current.delete(owner))
+	}, [sessionId, threads, historyPending, historyRefreshing, restoreSupport, editing])
+	const changeEdit = (owner: string, change: Partial<EditingMessage>) =>
+		setEditing((all) =>
+			all[owner] ? { ...all, [owner]: { ...all[owner], ...change } as EditingMessage } : all,
+		)
+	const missingFiles = (missing: readonly string[] | undefined, then: string) => {
+		if (missing?.length)
+			notify(`Couldn’t bring back ${missing.join(', ')}. ${then}`, { tone: 'warning' })
+	}
 	const editMessage = async (message: ChatMessage) => {
 		const owner = sessionId
 		const { messageId } = message
@@ -10028,6 +10620,32 @@ export function App({
 		if (!reopen || !messageId) {
 			putMessageBack(message.text)
 			return
+		}
+		if (api.editLastMessage) {
+			const read = await reopen(owner, messageId, { inPlace: true })
+			if (read.replaces) {
+				// The files and passages named after the words stay as they are; only the words are edited.
+				const { text: words, references } = readReferenceDraft(read.text)
+				setEditing((all) => ({
+					...all,
+					[owner]: {
+						messageId,
+						original: words,
+						value: words,
+						references,
+						pasted: (read.pasted ?? message.pasted ?? [])
+							.filter((range) => range.end <= words.length)
+							.map((range) => ({
+								start: range.start,
+								end: range.end,
+								text: words.slice(range.start, range.end),
+							})),
+						files: read.attachments,
+						...(read.missing?.length ? { missing: read.missing } : {}),
+					},
+				}))
+				return
+			}
 		}
 		const back = await reopen(owner, messageId)
 		if (back.pasted?.length)
@@ -10039,85 +10657,106 @@ export function App({
 		draftsRef.current[owner] = back.text
 		setDrafts((all) => ({ ...all, [owner]: back.text }))
 		await attached.reload(owner)
-		if (back.replaces)
-			setEditing((all) => ({
-				...all,
-				[owner]: {
-					messageId,
-					text: back.text,
-					files: back.attachments.map((file) => file.id),
-				},
-			}))
-		else notify('Sending this adds a new message. The earlier one stays.')
-		if (back.missing?.length)
-			notify(
-				`Couldn’t bring back ${back.missing.join(', ')}. Attach again if you still need ${back.missing.length === 1 ? 'it' : 'them'}.`,
-				{ tone: 'warning' },
-			)
+		notify('Sending this adds a new message. The earlier one stays.')
+		missingFiles(back.missing, 'Attach it again if you still need it.')
 		if (activeSession.current === owner) requestAnimationFrame(() => input.current?.focus())
 	}
-	/** Whether the box still holds exactly what Edit put there. */
-	const editUntouched = (edit: EditingMessage) => {
-		const files = filesInBox(attached.get(draftOwner), outgoingRef.current, draftOwner)
-		return (
-			(draftsRef.current[draftOwner] ?? '') === edit.text &&
-			files.length === edit.files.length &&
-			files.every((file) => edit.files.includes(file.id))
-		)
-	}
-	// Cancelling takes back what Edit brought and nothing the person has since typed or attached.
+	// Cancelling leaves the message as it was, and the message box too unless the edit was refused:
+	// then it is left to be sent as a new message, so its changed words go to the box.
 	const cancelEdit = () => {
-		const edit = editActive
-		if (!edit || !sessionId) return
-		const untouched = editUntouched(edit)
-		stopEditing(sessionId)
-		// What was already written as the replacement, and is still waiting, no longer replaces.
-		keepEarlier(edit.messageId)
-		changeOutgoing((all) =>
-			all.map((item) =>
-				item.owner === sessionId && item.replaces === edit.messageId
-					? { ...item, replaces: undefined }
-					: item,
-			),
+		if (!editActive || editActive.sending || !sessionId) return
+		const { value, original, references } = editActive
+		if (
+			(editActive.refused || refusedEdits.length > 0) &&
+			value !== original &&
+			value.trim() &&
+			// Words too long to be a message have nowhere to go.
+			formatReferenceDraft(value, references).length <= DRAFT_LIMIT &&
+			// A full box keeps them in the editor.
+			!wordsToBox(sessionId, value, editActive)
 		)
-		void act(() => api.dropReplacement?.(sessionId, edit.messageId) ?? Promise.resolve())
-		if (untouched) {
-			changeDraft(sessionId, '')
-			void act(async () => {
-				for (const id of edit.files) await attached.remove(id)
-			})
-		} else notify('What is in the box stays. Sending it adds a new message.')
+			return
+		// A copy that did not go leaves with the edit that made it.
+		for (const id of refusedEdits) droppedEdits.current.add(id)
+		stopEditing(sessionId)
 		requestAnimationFrame(() => input.current?.focus())
 	}
-	const renderUnsentAction = (message: ChatMessage) => (
-		<MessageActionButton
-			label="Send again"
-			description="Sends this message again."
-			reason={
-				message.attachments?.length
-					? 'Attach the files again from the message box, then send.'
-					: thread.running || loading || restoringTabs || frozen || project?.status !== 'ready'
-						? 'Wait for this conversation’s active work to finish.'
-						: undefined
+	/** Sends the changed message in the place of the one being edited. */
+	const saveEdit = () => {
+		const edit = editActive
+		const owner = sessionId
+		const message = lastPrompt
+		if (!edit || edit.sending || !owner || !message) return
+		const refused = thread.running ? 'Wait for the reply to finish.' : sendRefusal()
+		if (refused) {
+			notify(refused, { tone: 'warning' })
+			return
+		}
+		const words = (value: string) => value.split(/\s/, 1)[0]
+		void act(async () => {
+			changeEdit(owner, { sending: true, sent: edit.value, refused: false })
+			try {
+				const went = await retryReply(formatReferenceDraft(edit.value, edit.references), {
+					// The command it ran may run again; another one typed here is only words.
+					command: message.command && words(edit.value) === words(edit.original),
+					pasted: confirmedRanges(edit.pasted, edit.value),
+					again: true,
+					replaces: edit.messageId,
+					files: edit.files,
+				})
+				// Stopped, or not sent at all: nothing was put in the message's place.
+				if (!went) changeEdit(owner, { sent: undefined })
+			} catch (failure) {
+				changeEdit(owner, { sent: undefined, refused: true })
+				throw failure
+			} finally {
+				// The editor is kept until the new message stands in this one's place, so a send that
+				// is stopped or refused leaves the words where they were written.
+				changeEdit(owner, { sending: false })
 			}
-			onClick={() =>
-				void act(() =>
-					retryReply(message.text, {
-						command: message.command,
-						pasted: pastedWithin(message),
-						again: true,
-						// The failed words are back in the box of an edit: they still replace.
-						replaces:
-							sessionId && draftsRef.current[sessionId] === message.text
-								? editActive?.messageId
-								: undefined,
-					}),
-				)
-			}
-		>
-			<RefreshIcon aria-hidden="true" />
-		</MessageActionButton>
-	)
+		})
+	}
+	// Send again, in words at the end of the bubble's own "Not sent" row. A message that carried
+	// files cannot be sent again from here, so it offers nothing.
+	const renderUnsentAction = (message: ChatMessage) => {
+		if (message.attachments?.length) return null
+		// Offered only while it can be sent: nothing running, no stopped reply to settle first.
+		if (
+			thread.running ||
+			loading ||
+			restoringTabs ||
+			frozen ||
+			!project?.trusted ||
+			project.status !== 'ready' ||
+			(!thread.retryClosable &&
+				(thread.retry || thread.retryNotice || thread.reason === 'paused')) ||
+			sendRefusal() !== undefined
+		)
+			return null
+		return (
+			<InlineButton
+				className="unsent-retry"
+				title="Sends this message again."
+				onClick={() =>
+					void act(() =>
+						retryReply(message.text, {
+							command: message.command,
+							pasted: pastedWithin(message),
+							again: true,
+							// An edit that did not go still takes the place of the message it was made from.
+							replaces:
+								message.messageId &&
+								sentMessages.get(message.messageId)?.replaces === lastPrompt?.messageId
+									? lastPrompt?.messageId
+									: undefined,
+						}),
+					)
+				}
+			>
+				Send again
+			</InlineButton>
+		)
+	}
 	// A message stopped before anything answered it offers the edit in words beside that stop, so its
 	// row's pencil stands down meanwhile.
 	const stoppedMessage = stoppedPrompt(sentThread, conversation?.closedWhileRunning === true)
@@ -10130,65 +10769,89 @@ export function App({
 					/>
 				) : null
 		: undefined
-	const renderPromptAction = canForkHere
-		? (message: ChatMessage, userOrdinal: number) => {
-				const { messageId } = message
-				return (
-					<Fragment key={`${userOrdinal}:${messageId}`}>
-						{message === lastPrompt && message !== stoppedMessage && (
-							<EditMessageAction
-								reason={promptEditReason}
-								replaces={restoreSupport?.owner === sessionId && restoreSupport.replace}
-								onEdit={() => void act(() => editMessage(message))}
-							/>
-						)}
-						<CopyButton text={message.text} label="Copy message" />
-						{!message.shortened && (
-							<ForkMessageAction
-								reason={
-									promptForkReason ?? (!messageId ? 'Open the conversation again.' : undefined)
-								}
-								description="Starts a new conversation from before this message, with its text ready to send. This one stays as it is."
-								onFork={() => {
-									if (messageId) void act(() => openFork(conversation, { userOrdinal, messageId }))
-								}}
-							/>
-						)}
-						{canRewind && !message.shortened && (
-							<RewindMessageAction
-								disabled={Boolean(promptForkReason || !messageId)}
-								reason={promptForkReason}
-								onRestore={(choice) => {
-									if (!messageId) return
-									const before = { userOrdinal, messageId }
-									if (choice === 'conversation') void act(() => openFork(conversation, before))
-									else setRewinding({ view: conversation, before, both: choice === 'both' })
-								}}
-							/>
-						)}
-					</Fragment>
-				)
-			}
-		: undefined
+	// Copy is under every message of the person's; editing, branching and going back only where this
+	// conversation can be branched.
+	// An archived conversation can only be read, so its messages offer Copy and nothing else.
+	const copyPreviewed = (message: ChatMessage) => (
+		<WholeTextContext.Provider value={api.wholeMessage ? previewEarlier.readWhole : null}>
+			<PromptCopy text={message.text} cut={message.clipped ? message.messageId : undefined} />
+		</WholeTextContext.Provider>
+	)
+	// The same actions on every loaded message; an earlier page's names its page to the host.
+	const promptActions = (part: LoadedPart, message: ChatMessage, userOrdinal: number) => {
+		const { messageId } = message
+		// On an earlier page an action that could not work is left out, not shown off.
+		const reachable = !message.shortened && (part.earlier === undefined || messageId !== undefined)
+		return (
+			<Fragment key={`${userOrdinal}:${messageId}`}>
+				{canForkHere && message === lastPrompt && message !== stoppedMessage && (
+					<EditMessageAction
+						reason={promptEditReason}
+						replaces={restoreSupport?.owner === sessionId && restoreSupport.replace}
+						onEdit={() => void act(() => editMessage(message))}
+					/>
+				)}
+				<PromptCopy text={message.text} cut={message.clipped ? message.messageId : undefined} />
+				{canForkHere && reachable && (
+					<ForkMessageAction
+						reason={promptForkReason ?? (!messageId ? 'Open the conversation again.' : undefined)}
+						description="Starts a new conversation from before this message, with its text ready to send. This one stays as it is."
+						onFork={() => {
+							if (messageId)
+								void act(() => openFork(conversation, promptPosition(part, messageId, userOrdinal)))
+						}}
+					/>
+				)}
+				{/* Where rewinding is in place, a message before a shortening says why it cannot be. */}
+				{canForkHere && canRewind && (reachable || (inPlace && message.shortened)) && (
+					<RewindMessageAction
+						disabled={Boolean(message.shortened || promptForkReason || !messageId)}
+						reason={
+							message.shortened
+								? 'The conversation was shortened after this message, so it can’t be rewound to it.'
+								: promptForkReason
+						}
+						conversationReason={inPlace ? message.rewindRefusal : undefined}
+						onRestore={(choice) => {
+							if (!messageId) return
+							const before = promptPosition(part, messageId, userOrdinal)
+							if (choice === 'conversation')
+								void act(() => (inPlace ? rewindTo(before) : openFork(conversation, before)))
+							else setRewinding({ view: conversation, before, both: choice === 'both' })
+						}}
+					/>
+				)}
+			</Fragment>
+		)
+	}
+	const renderPromptAction = (message: ChatMessage, userOrdinal: number) =>
+		promptActions({ thread }, message, userOrdinal)
 	// A reply's Branch starts a new conversation that ends at this reply: before the next message the
 	// person sent, or a whole copy when this is the last reply.
+	const loaded = loadedParts(earlier.pages, thread)
+	/** The page as it was read, for one drawn cut at a rewind. */
+	const readPage = (page: ThreadState) => earlier.pages[shownEarlier.pages.indexOf(page)] ?? page
 	const renderReplyBranch = canForkHere
 		? (message: ChatMessage) => {
-				const at = thread.messages.indexOf(message)
-				if (at < 0) return null
-				const userOrdinal = thread.messages
-					.slice(0, at)
-					.filter((item) => item.role === 'user' && !item.unsent).length
-				const next = thread.messages
-					.slice(at + 1)
-					.find((item) => item.role === 'user' && !item.unsent)
-				const before = next?.messageId ? { userOrdinal, messageId: next.messageId } : undefined
+				const next = promptAfter(loaded, message)
+				if (!next) return null
+				const following = next === 'end' ? undefined : next
+				// Before a shortening there is nothing a copy could end at, and the model may no
+				// longer hold a reply to a message from before one.
+				if (following?.message.shortened || promptBefore(loaded, message)?.shortened) return null
+				const messageId = following?.message.messageId
+				const before =
+					following && messageId
+						? promptPosition(following.part, messageId, following.userOrdinal)
+						: undefined
+				if (following && !before && following.part.earlier !== undefined) return null
 				return (
 					<ForkMessageAction
 						label="Branch from here"
 						description="Starts a new conversation from this reply. This one stays as it is."
 						reason={
-							promptForkReason ?? (next && !before ? 'Open the conversation again.' : undefined)
+							promptForkReason ??
+							(following && !before ? 'Open the conversation again.' : undefined)
 						}
 						onFork={() => void act(() => openFork(conversation, before, { draft: false }))}
 					/>
@@ -10307,9 +10970,10 @@ export function App({
 			choice.model,
 			settings,
 			autoRouting.active,
-			editActive?.messageId,
 			// A message held for a worktree is not sent into the folder, nor from another base.
 			worktreeOption.worktree ?? null,
+			// Nor one held to rewind the conversation sent without rewinding it, nor the reverse.
+			pendingRewind(draftOwner)?.before ?? null,
 		])
 	/** Where and how a send would go: a press kept for files does not outlive a change of these. */
 	const pressChoices = () =>
@@ -10320,6 +10984,7 @@ export function App({
 			settings,
 			autoRouting.active,
 			worktreeOption.worktree ?? null,
+			pendingRewind(draftOwner)?.before ?? null,
 		])
 	/** `filesToMove` of a box as it stands now. */
 	const movingFiles = (box: string, message?: readonly string[]) => {
@@ -10357,6 +11022,8 @@ export function App({
 		const ownWords = given === undefined
 		// The latest words, also when they were put in the box by the press that sends them.
 		const words = given ?? draftsRef.current[draftOwner] ?? draft
+		// A rewind waiting in this box is made by whatever is sent from here.
+		const rewound = rewindToSend(draftOwner)
 		// A terminal takes only words: a message with files goes from here, so none is left behind.
 		const quoted = readReferenceDraft(words).references
 		const othersText = quoted.some((reference) => reference.pr)
@@ -10391,7 +11058,7 @@ export function App({
 				})
 			return busy
 		}
-		if (ownWords && cliSurface && !insteadOfTerminal) {
+		if (ownWords && cliSurface && !insteadOfTerminal && !rewound) {
 			// A terminal already on its way takes no second one, also from an empty box.
 			if (keptForLater() || sendingRef.current.has(draftOwner)) return
 			// The hold above and this lock: a second Enter starts no second terminal, and a file still
@@ -10422,7 +11089,12 @@ export function App({
 			}
 			return
 		}
-		if (!thread.retryClosable && (thread.retry || thread.retryNotice || thread.reason === 'paused'))
+		// A rewind leaves the stopped reply out, so there is nothing to settle first.
+		if (
+			!rewound &&
+			!thread.retryClosable &&
+			(thread.retry || thread.retryNotice || thread.reason === 'paused')
+		)
 			throw new Error(
 				thread.retryNotice
 					? describeBlockedRetry(thread.retryNotice).text
@@ -10552,16 +11224,9 @@ export function App({
 			})
 			return
 		}
-		if (editActive && thread.running) {
-			notify('Wait for the reply to finish, or cancel the edit.', {
-				tone: 'warning',
-			})
-			return
-		}
 		if (!pal) rememberPlace(project.id)
 		const owner = draftOwner
 		const prompt = words
-		const replaces = ownWords ? editActive?.messageId : undefined
 		const attachmentIds = boxFiles.map((file) => file.id)
 		const intent = commandDrafts.current.get(owner)
 		const typed = intent?.draft === prompt ? intent : undefined
@@ -10587,7 +11252,7 @@ export function App({
 			effort: effortToSend(capabilities, settings.effort),
 			attachmentIds,
 			...(pastedRanges.length ? { pasted: pastedRanges } : {}),
-			...(replaces ? { replaces } : {}),
+			...(rewound ? { rewind: rewound.before } : {}),
 		}
 		accepted?.()
 		const originalSettings = savedSettings.get(owner)
@@ -10620,7 +11285,6 @@ export function App({
 						? { pasted: pasteRanges.current.get(owner) }
 						: {}),
 					...(typed ? { typed } : {}),
-					...(replaces ? { replaces } : {}),
 					...(worktree.worktree ? { worktree: true as const } : {}),
 					...(staying ? { away: true as const } : {}),
 					state: 'sending',
@@ -10636,8 +11300,9 @@ export function App({
 		if (!echo) joiningReply.current.add(owner)
 		setSending((all) => ({ ...all, [owner]: true }))
 		if (echo) {
-			recordSent(echo.id, echo.at, { replaces: echo.replaces })
+			recordSent(echo.id, echo.at)
 			changeOutgoing((all) => [...all, echo])
+			if (rewound) setPendingRewind(owner, { ...rewound, sentId: echo.id, sentWords: prompt })
 		}
 		if (echo && ownWords) {
 			pasteRanges.current.delete(owner)
@@ -10904,6 +11569,9 @@ export function App({
 		} finally {
 			if (!submitted) draftAdmissions.current.delete(target)
 			joiningReply.current.delete(owner)
+			// A send that did not go leaves the rewind waiting for the next one.
+			const waiting = !submitted && rewound ? pendingRewind(owner) : undefined
+			if (waiting) setPendingRewind(owner, { ...waiting, sentId: undefined })
 			// A freed box may hold the lock of the next message by now.
 			if (!boxFreed) sendingRef.current.delete(owner)
 			sendingRef.current.delete(target)
@@ -11262,12 +11930,14 @@ export function App({
 				stopReply(draftOwner)
 		} else if (sendingHere || summarisingByHand.includes(draftOwner)) stopReply(draftOwner)
 		// Only an edit that changed nothing yet leaves at a key press.
-		else if (editActive && editUntouched(editActive)) cancelEdit()
+		else if (editActive && editActive.value === editActive.original) cancelEdit()
 	}
 
-	// Hidden while the edited message is on its way: the transcript is about to change.
-	const editBar = editActive && !thread.running && !sendingHere && (
-		<EditingMessageBar
+	// Hidden while a reply runs or a message is on its way: the transcript is about to change.
+	const editorShown = editActive && !thread.running && !sendingHere && (
+		<MessageEditor
+			key={editActive.messageId}
+			editing={editActive}
 			ran={thread.timeline
 				.slice(
 					thread.timeline.findIndex(
@@ -11275,9 +11945,27 @@ export function App({
 					) + 1,
 				)
 				.some((entry) => entry.kind === 'tool')}
+			refused={refusedEdits.length > 0}
+			// Bare Enter saves only where it sends from the box, a key of the person's own for
+			// sending among what decides that.
+			enterBehavior={
+				composerBindings(
+					'send-message',
+					sheetPlatform(navigator.platform) === 'darwin',
+					commandShortcuts,
+					composerEnter,
+				).includes('Enter')
+					? enterBehaviorInUse(commandShortcuts, composerEnter)
+					: 'always'
+			}
+			onChange={(value, pasted) => changeEdit(sessionId, { value, pasted })}
+			onSave={saveEdit}
 			onCancel={cancelEdit}
 		/>
 	)
+	const editorInPlace = editorShown
+		? { messageId: editActive.messageId, files: editActive.files, editor: editorShown }
+		: null
 	latestSend.current = send
 	// A kept press sends once nothing is in its way. Words changed since, or another box in front,
 	// drop it; so do Escape, Stop, a change to the files or to where they would go, and a failure.
@@ -11438,10 +12126,10 @@ export function App({
 		) : !online ? (
 			<output className="composer-offline">{OFFLINE_LINE}</output>
 		) : undefined
-	// Only this window knows that a box holds the last message being edited: after a restart its
-	// words would come back as an ordinary draft, and sending it would add a second message.
+	// Only this window holds the changed words of a message being edited: a restart would lose them.
 	const editUnderWay = Object.entries(editing).some(
 		([owner, edit]) =>
+			edit.value !== edit.original &&
 			threads[owner]?.messages
 				.filter((message) => message.role === 'user' && !message.unsent && !message.hidden)
 				.at(-1)?.messageId === edit.messageId,
@@ -11534,7 +12222,8 @@ export function App({
 		// Not ready yet (window still opening, engine loading): keep the request for the retry below.
 		if (controls.phase !== 'off') {
 			voiceRequested.current = false
-		} else if (micAvailable({ voice: controls, engine, hasConversation })) {
+			// The saved choice says whether a first message is needed, so it is read first.
+		} else if (controls.way && micAvailable({ voice: controls, engine, hasConversation })) {
 			voiceRequested.current = false
 			controls.toggle()
 		}
@@ -11745,10 +12434,10 @@ export function App({
 		if (focused && projectsLoaded)
 			void api?.setQuickEntryDestination?.(quickEntryPlace ?? null).catch(() => undefined)
 	}, [api, focused, projectsLoaded, quickEntryPlace])
-	// biome-ignore lint/correctness/useExhaustiveDependencies: a waiting voice request tries again when the conversation or the voice engine changes.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a waiting voice request tries again when the conversation, the voice engine or the saved choice changes.
 	useEffect(() => {
 		if (voiceRequested.current) startVoiceRequest()
-	}, [startVoiceRequest, sessionId, listening.state])
+	}, [startVoiceRequest, sessionId, listening.state, voice.way])
 	// With nothing selected, what is typed goes into this pane's message box.
 	useTypeToWrite({
 		enabled: desktopSettings.settings?.typeToWrite === true && focused && !frozen && !settingsOpen,
@@ -11778,6 +12467,25 @@ export function App({
 		return () => window.removeEventListener('keydown', onKey)
 	}, [dictationChoice, macPlatform])
 
+	// Escape cancels a dictation before it does anything else, so it never stops a reply instead.
+	const dictating = voice.taking === 'dictate' && voice.phase !== 'off'
+	useEffect(() => {
+		if (!dictating) return
+		const onKey = (event: KeyboardEvent) => {
+			if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
+			if (!context.current.focused) return
+			// A dialog, a menu or the box's own list is closed first.
+			const over =
+				'[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [aria-autocomplete]'
+			if (event.target instanceof Element && event.target.closest(over)) return
+			event.preventDefault()
+			event.stopImmediatePropagation()
+			voiceRef.current.voice.cancel()
+		}
+		window.addEventListener('keydown', onKey, true)
+		return () => window.removeEventListener('keydown', onKey, true)
+	}, [dictating])
+
 	/** Asks the newest reply's question again, exactly as it was typed. */
 	const retryable = retryableReply(thread)
 	/**
@@ -11793,14 +12501,18 @@ export function App({
 			replaces,
 			again,
 			inFolder,
+			files,
 		}: {
 			command?: boolean
 			pasted?: { start: number; end: number }[]
 			replaces?: string
 			again?: boolean
 			inFolder?: boolean
+			/** Present for an edit sent from the message itself: the files that message carried. */
+			files?: AttachmentView[]
 		} = {},
 	) => {
+		const edit = files !== undefined && replaces !== undefined
 		if (
 			context.current.frozen ||
 			thread.running ||
@@ -11835,7 +12547,7 @@ export function App({
 					owner: target,
 					text: prompt,
 					at: Date.now(),
-					attachments: [],
+					attachments: files ?? [],
 					...(pasted?.length
 						? {
 								pasted: pasted.map((range) => ({
@@ -11847,7 +12559,8 @@ export function App({
 					...(command ? { command: true as const } : {}),
 					...(replaces ? { replaces } : {}),
 					state: 'sending',
-					again: { box: draftsRef.current[target] === prompt },
+					// An edit is written in the message itself, so the box is not its to empty.
+					again: { box: !edit && draftsRef.current[target] === prompt },
 				}
 			: undefined
 		if (echo) {
@@ -11870,21 +12583,27 @@ export function App({
 					all.map((item) => (item.id === echo.id ? { ...item, handedOver: true } : item)),
 				)
 			const worktree = inFolder ? {} : worktreeOption
-			await whileMaking(target, Boolean(worktree.worktree), async () =>
-				api.send(target, prompt, {
+			const options = {
+				...settings,
+				effort: effortToSend(capabilities, settings.effort),
+				// An edit names the files it showed, so one that lost any is not sent.
+				attachmentIds: edit ? files.map((file) => file.id) : [],
+				...(command ? { command: true } : {}),
+				...(pasted?.length ? { pasted } : {}),
+				...(echo ? { submissionId: echo.id } : {}),
+			}
+			await whileMaking(target, Boolean(worktree.worktree), async () => {
+				if (edit) return api.editLastMessage?.(target, replaces, prompt, options)
+				return api.send(target, prompt, {
 					...worktree,
-					...settings,
-					effort: effortToSend(capabilities, settings.effort),
-					attachmentIds: [],
-					...(command ? { command: true } : {}),
-					...(pasted?.length ? { pasted } : {}),
+					...options,
 					...(replaces ? { replaces } : {}),
-					...(echo ? { submissionId: echo.id } : {}),
-				}),
-			)
+				})
+			})
 			submitted = true
 			if (echo) window.setTimeout(() => dropOutgoing(echo.id), 5_000)
 			if (
+				!edit &&
 				draftsRef.current[target] === prompt &&
 				!admission.restored &&
 				admission.editRevision === (draftEditRevisions.current.get(target) ?? 0)
@@ -11901,6 +12620,7 @@ export function App({
 			sendingRef.current.delete(target)
 			setSending((all) => ({ ...all, [target]: false }))
 		}
+		return submitted
 	}
 
 	/** Reviews run where the project's repository is read. */
@@ -12818,6 +13538,16 @@ export function App({
 				void act(() => navigateHistoryRef.current(historyStep))
 				return
 			}
+			const readingKey = READING_KEYS.find(pressed)
+			if (readingKey) {
+				if (renamingConversation || removingConversation || deletingConversation) return
+				// An archived conversation shown over this one has the keyboard: nothing behind it moves.
+				if (archivedPreview) return
+				event.preventDefault()
+				// Holding a key walks the messages; anything else answers one press once.
+				if (!event.repeat || readingKey.endsWith('own-message')) keyCommandRef.current(readingKey)
+				return
+			}
 			if (pressed('dismiss-or-cancel')) {
 				if (computerPage) {
 					showPalChat()
@@ -12918,6 +13648,7 @@ export function App({
 		toggleSidebar,
 		dictationChoice,
 		pendingEditing,
+		archivedPreview,
 	])
 	const paletteKeys = (id: CommandId) => commandHint(id, macPlatform, commandShortcuts)?.split('+')
 	// Conversations that were never written in are left out, and each one is listed once: the
@@ -14000,6 +14731,7 @@ export function App({
 						focus={tasksFocus}
 						onRead={(job) => api.readJob(sessionId, job.id)}
 						onStop={stopJob}
+						onOpenPage={openServerPage}
 						workflow={{
 							stop: workflowActions.stop,
 							skipAgent: workflowActions.skipAgent,
@@ -14079,7 +14811,23 @@ export function App({
 						</div>
 					),
 			}
-		if (kind === 'changes')
+		if (kind === 'changes') {
+			// The working tree names files from the repository shown; an added one is named whole.
+			const whole = (path: string) => (addedRepository ? `${addedRepository}/${path}` : path)
+			const canCommit = sessionId && api.commitPreview && api.commit && !externalHarness
+			const openCommit = (staged: boolean) => {
+				if (!sessionId) return
+				commitTrigger.current = document.activeElement as HTMLButtonElement | null
+				setCommitFor({
+					sessionId,
+					// A path of the project's own folder names no file of an added one.
+					paths: addedRepository
+						? commitPaths.filter((path) => isAbsoluteOutputPath(path.replaceAll('\\', '/')))
+						: commitPaths,
+					...(staged ? { staged: true as const } : {}),
+					...(addedRepository ? { folder: addedRepository } : {}),
+				})
+			}
 			return {
 				title: <ChangesHeaderSlot part="title" />,
 				actions: <ChangesHeaderSlot part="actions" />,
@@ -14087,7 +14835,7 @@ export function App({
 				body: withThreads(
 					<LineFeedback.Provider value={lineFeedback}>
 						<ChangesPanel
-							key={sessionId}
+							key={`${sessionId} ${addedRepository ?? ''}`}
 							tools={work.tools}
 							timeline={work.timeline}
 							turns={work.turns}
@@ -14095,20 +14843,32 @@ export function App({
 							undone={undone}
 							focus={changesFocus}
 							onFocusHandled={clearChangesFocus}
-							scopeKey={sessionId}
+							scopeKey={addedRepository ? `${sessionId}|${addedRepository}` : sessionId}
 							projectRoot={workAt.folder}
-							source={workingTree}
+							source={changesSource}
+							repository={
+								repository && {
+									...repository,
+									commit: canCommit ? () => openCommit(false) : undefined,
+								}
+							}
 							refreshToken={filesRefresh}
 							onOpenFile={projectFiles ? openChangedFile : undefined}
 							onOpenInEditor={
 								projectFiles && api.openProjectPath ? openChangedFileInEditor : undefined
 							}
-							onOpenWorkingFile={projectFiles ? openWorkingTreeFile : undefined}
+							onOpenWorkingFile={
+								projectFiles ? (path) => openWorkingTreeFile(whole(path)) : undefined
+							}
 							onOpenWorkingInEditor={
-								projectFiles && api.openProjectPath ? openWorkingTreeFileInEditor : undefined
+								projectFiles && api.openProjectPath
+									? (path) => openWorkingTreeFileInEditor(whole(path))
+									: undefined
 							}
 							onShowInFolder={
-								filesProjectId && api.openProjectPath ? showWorkingTreeFileInFolder : undefined
+								filesProjectId && api.openProjectPath
+									? (path) => showWorkingTreeFileInFolder(whole(path))
+									: undefined
 							}
 							onCopy={(text, done) =>
 								void copyToClipboard(text, done).catch(() =>
@@ -14116,7 +14876,8 @@ export function App({
 								)
 							}
 							onReview={
-								canReview
+								// A review is asked about the project's own folder.
+								canReview && !addedRepository
 									? (base) =>
 											openReview(
 												base.kind === 'branch'
@@ -14127,15 +14888,8 @@ export function App({
 											)
 									: undefined
 							}
-							onCommit={
-								sessionId && api.commitPreview && api.commit && !externalHarness
-									? () => {
-											commitTrigger.current = document.activeElement as HTMLButtonElement | null
-											// Changes offers this beside what is staged.
-											setCommitFor({ sessionId, paths: commitPaths, staged: true })
-										}
-									: undefined
-							}
+							// Changes offers this beside what is staged.
+							onCommit={canCommit ? () => openCommit(true) : undefined}
 							dark={darkTheme}
 							top={
 								<ReplyUndo
@@ -14155,10 +14909,32 @@ export function App({
 					</LineFeedback.Provider>,
 				),
 			}
+		}
 		if (kind === 'browser')
 			return {
 				title: <BrowserTabs browser={browserPane} />,
-				body: <BrowserBody browser={browserPane} autoVerify={autoVerify} />,
+				body: (
+					<BrowserBody
+						browser={browserPane}
+						autoVerify={autoVerify}
+						servers={{
+							...devServers,
+							open: openServerPage,
+							addServer:
+								loading || harnessBusy || frozen || cliSurface
+									? undefined
+									: () =>
+											void atBox(() => send('current', ADD_SERVER_PROMPT, false, undefined, true)),
+							ask:
+								loading || harnessBusy || frozen || cliSurface
+									? undefined
+									: (server) =>
+											void atBox(() =>
+												send('current', startPrompt(server.name), false, undefined, true),
+											),
+						}}
+					/>
+				),
 			}
 		const homeId = 'files:home'
 		return {
@@ -14412,6 +15188,34 @@ export function App({
 		shownRows.current = sidebarRows
 		quietSidebarMotion.current = false
 	})
+	keyCommandRef.current = (id) => {
+		if (id === 'next-attention') {
+			const next = nextNeedingAttention(
+				sidebarRows,
+				(row) => {
+					const held = row === sessionId ? thread : threads[row]
+					if (conversationWaits(held)) return 'waiting'
+					return unreadConversations.has(row) ? 'unread' : undefined
+				},
+				chatCovered || pageOpen || settingsOpen ? '' : sessionId,
+			)
+			const view = sidebarRows.find((row) => row.id === next)
+			if (!view) return
+			// As for a notification pressed: what covers the conversation steps back.
+			setSettingsOpen(false)
+			showInPaneRef.current(view)
+			return
+		}
+		if (pageOpen || chatCovered) return
+		if (id === 'previous-own-message') jumps.stepOwnMessage('previous')
+		else if (id === 'next-own-message') jumps.stepOwnMessage('next')
+		else if (id === 'open-model-menu') setModelMenuRequest((count) => count + 1)
+		else
+			setComposerKeyPress((last) => ({
+				action: id === 'open-mode-menu' ? 'mode' : 'effort',
+				count: (last?.count ?? 0) + 1,
+			}))
+	}
 	// Pals the same way: the remembered ones stand in until the live list answers.
 	const rememberedPals = sidebarStart?.snapshot?.pals
 	const sidebarPals = useMemo<PalView[]>(
@@ -14680,6 +15484,7 @@ export function App({
 										const { createNote, alreadyAdded, ...added } = await api.trustFolder(proof)
 										setFolderAccess(undefined)
 										if (createNote) notify(createNote, { tone: 'warning' })
+										if (!alreadyAdded) setSetupOffer(added.id)
 										const asked = newProjectWaiting.current
 										if (alreadyAdded && asked?.token === proof)
 											notify(alreadyAddedText(added.name, asked.input), { tone: 'warning' })
@@ -14809,7 +15614,9 @@ export function App({
 								}
 								description={
 									rewinding.both
-										? 'Restore covered file changes from this prompt onward and open a new conversation from before it. Files changed outside those replies are left alone.'
+										? inPlace
+											? 'Restore covered file changes from this prompt onward and rewind the conversation to before it when you send. Files changed outside those replies are left alone.'
+											: 'Restore covered file changes from this prompt onward and open a new conversation from before it. Files changed outside those replies are left alone.'
 										: 'Restore covered file changes from this prompt onward. Files changed outside those replies are left alone.'
 								}
 								actionLabel={rewinding.both ? 'Restore both' : 'Restore code'}
@@ -14820,8 +15627,19 @@ export function App({
 								onConfirm={async () => {
 									if (!api.rewindCode || context.current.frozen)
 										throw new Error('Wait for this conversation to finish moving.')
-									const report = await api.rewindCode(rewinding.view.id, rewinding.before)
+									const rewindHere = rewinding.both && inPlace && rewinding.view.id === sessionId
+									// First, so that a message that cannot be rewound to changes no file.
+									if (rewindHere) await rewindTo(rewinding.before)
+									const report = await api
+										.rewindCode(rewinding.view.id, rewinding.before)
+										.catch(async (failure) => {
+											if (rewindHere) await cancelRewind(rewinding.view.id)
+											throw failure
+										})
 									setFilesRefresh(refreshAllFiles)
+									const waiting = rewindHere ? pendingRewind(rewinding.view.id) : undefined
+									if (waiting && report.changed > 0)
+										setPendingRewind(rewinding.view.id, { ...waiting, filesRestored: true })
 									const incomplete = report.kept > 0 || report.uncovered
 									const files = `${report.changed} ${report.changed === 1 ? 'file' : 'files'}`
 									notify(
@@ -14830,7 +15648,8 @@ export function App({
 											: `Restored ${files}.`,
 										{ tone: incomplete ? 'warning' : 'success' },
 									)
-									if (rewinding.both) await openFork(rewinding.view, rewinding.before)
+									if (rewinding.both && !rewindHere)
+										await openFork(rewinding.view, rewinding.before)
 								}}
 							/>
 						)}
@@ -15089,10 +15908,19 @@ export function App({
 															key={archivedPreview.view.id}
 															earlier={previewEarlier}
 															page={(past) => (
-																<Transcript past thread={past} modelFacts={modelFacts} />
+																<Transcript
+																	past
+																	thread={past}
+																	modelFacts={modelFacts}
+																	renderPromptAction={copyPreviewed}
+																/>
 															)}
 														/>
-														<Transcript thread={archivedPreview.thread} modelFacts={modelFacts} />
+														<Transcript
+															thread={archivedPreview.thread}
+															modelFacts={modelFacts}
+															renderPromptAction={copyPreviewed}
+														/>
 													</WholeMessageContext.Provider>
 												</div>
 											</div>
@@ -15795,6 +16623,11 @@ export function App({
 						onOpenConversation={(id) => void act(() => openLibraryConversation(id))}
 					/>
 				)}
+				{setupOffer &&
+					// The folder is read once it is connected and its trust is recorded.
+					projects.some(
+						(item) => item.id === setupOffer && item.status === 'ready' && item.trusted,
+					) && <ProjectSetupOffer api={api} projectId={setupOffer} onDone={closeSetupOffer} />}
 				{newProjectOpen && (
 					<NewProjectScreen
 						onCreate={submitNewProject}
@@ -16148,6 +16981,9 @@ export function App({
 							<output className="sr-only" aria-live="polite">
 								{viewSaid}
 							</output>
+							<output className="sr-only" aria-live="polite" data-reading-said="">
+								{readingSaid}
+							</output>
 							{find && find.sessionId === sessionId && (
 								<ConversationFind
 									key={sessionId}
@@ -16155,7 +16991,11 @@ export function App({
 									root={() => transcript.current}
 									ready={!historyPending}
 									earlier={earlier}
-									onJump={stopFollowing}
+									onJump={() => {
+										// A jump still being read for would take the view away from the match.
+										jumps.cancel()
+										stopFollowing()
+									}}
 									onClose={() => setFind(undefined)}
 								/>
 							)}
@@ -16181,239 +17021,276 @@ export function App({
 											device.
 										</p>
 									)}
-									{pal ? (
-										<WholeMessageContext.Provider
-											value={api.wholeMessage ? earlier.showWhole : null}
-										>
-											<EarlierMessages
-												key={`earlier:${sessionId}`}
-												earlier={earlier}
-												onMove={stopFollowing}
-												page={(past) => (
-													<PalChatTranscript
-														past
-														thread={past}
-														name={pal.name}
-														intro={past.historyStart === 0 ? conversation?.palGreeting : undefined}
-														renderMessageAction={(message) => (
-															<MessageActions text={message.text} />
-														)}
-													/>
-												)}
-											/>
-											<PalChatTranscript
-												key={sessionId}
-												thread={sentThread}
-												stopping={isStopping(stopRequests, sessionId, thread)}
-												name={pal.name}
-												providerName={providerName(choice.provider, chosenProviderLabel)}
-												intro={
-													earlier.remaining || earlier.pages.length
-														? undefined
-														: conversation?.palGreeting
-												}
-												received={palOperatorMessages}
-												renderMessageAction={(message, key) => (
-													<MessageActions text={message.text}>
-														<LocalSpeechReadAloud
-															speech={speech}
-															messageId={key}
-															text={message.text}
-														/>
-													</MessageActions>
-												)}
-											/>
-										</WholeMessageContext.Provider>
-									) : (
-										<>
-											{welcomeCard && project && <ProjectWelcomeCard project={project} />}
-											<ProviderNameContext.Provider
-												value={providerName(choice.provider, chosenProviderLabel)}
+									<WholeTextContext.Provider value={api.wholeMessage ? earlier.readWhole : null}>
+										{pal ? (
+											<WholeMessageContext.Provider
+												value={api.wholeMessage ? earlier.showWhole : null}
 											>
-												<ReviewLinksContext.Provider value={reviewLinks}>
-													<ProjectFilesContext.Provider value={projectFiles}>
-														<RunCommandContext.Provider value={runCommand}>
-															<ThreadCardsContext.Provider value={threadCards}>
-																<OpenMemoryContext.Provider
-																	value={
-																		projectIdForEdits
-																			? () => openProjectSettings(projectIdForEdits, 'memory')
-																			: null
-																	}
-																>
-																	<BackgroundWorkContext.Provider value={openBackgroundWork}>
-																		<BackgroundJobsContext.Provider value={backgroundJobs}>
-																			<WorkflowActionsContext.Provider value={workflowActions}>
-																				<PalStartContext.Provider value={palStartControls}>
-																					<OutputCardsContext.Provider value={outputCardsValue}>
-																						<WholeMessageContext.Provider
-																							value={api.wholeMessage ? earlier.showWhole : null}
-																						>
-																							<EarlierMessages
-																								key={`earlier:${sessionId}`}
-																								earlier={earlier}
-																								onMove={stopFollowing}
-																								page={(past) => (
-																									<Transcript
-																										past
-																										thread={past}
-																										modelFacts={modelFacts}
-																										sessionId={sessionId || undefined}
-																										projectRoot={workAt.folder}
-																										renderPromptAction={(message) => (
-																											<CopyButton
-																												text={message.text}
-																												label="Copy message"
+												<EarlierMessages
+													key={`earlier:${sessionId}`}
+													earlier={earlier}
+													onMove={stopFollowing}
+													page={(past) => (
+														<PalChatTranscript
+															past
+															thread={past}
+															name={pal.name}
+															intro={
+																past.historyStart === 0 ? conversation?.palGreeting : undefined
+															}
+															renderMessageAction={(message) => (
+																<MessageActions text={message.text} />
+															)}
+														/>
+													)}
+												/>
+												<PalChatTranscript
+													key={sessionId}
+													renderUnsentAction={renderUnsentAction}
+													thread={drawnThread}
+													stopping={isStopping(stopRequests, sessionId, thread)}
+													name={pal.name}
+													providerName={providerName(choice.provider, chosenProviderLabel)}
+													intro={
+														earlier.remaining || earlier.pages.length
+															? undefined
+															: conversation?.palGreeting
+													}
+													received={palOperatorMessages}
+													renderMessageAction={(message, key) => (
+														<MessageActions text={message.text}>
+															<LocalSpeechReadAloud
+																speech={speech}
+																messageId={key}
+																text={message.text}
+															/>
+														</MessageActions>
+													)}
+												/>
+											</WholeMessageContext.Provider>
+										) : (
+											<>
+												{welcomeCard && project && <ProjectWelcomeCard project={project} />}
+												<ProviderNameContext.Provider
+													value={providerName(choice.provider, chosenProviderLabel)}
+												>
+													<ReviewLinksContext.Provider value={reviewLinks}>
+														<ProjectFilesContext.Provider value={projectFiles}>
+															<RunCommandContext.Provider value={runCommand}>
+																<ThreadCardsContext.Provider value={threadCards}>
+																	<OpenMemoryContext.Provider
+																		value={
+																			projectIdForEdits
+																				? () => openProjectSettings(projectIdForEdits, 'memory')
+																				: null
+																		}
+																	>
+																		<BackgroundWorkContext.Provider value={openBackgroundWork}>
+																			<BackgroundJobsContext.Provider value={backgroundJobs}>
+																				<WorkflowActionsContext.Provider value={workflowActions}>
+																					<PalStartContext.Provider value={palStartControls}>
+																						<OutputCardsContext.Provider value={outputCardsValue}>
+																							<WholeMessageContext.Provider
+																								value={api.wholeMessage ? earlier.showWhole : null}
+																							>
+																								<RewindControlsContext.Provider
+																									value={rewindControls}
+																								>
+																									<EarlierMessages
+																										key={`earlier:${sessionId}`}
+																										earlier={shownEarlier}
+																										onMove={stopFollowing}
+																										page={(past) => (
+																											<Transcript
+																												past
+																												thread={past}
+																												unread={unreadLine.line}
+																												modelFacts={modelFacts}
+																												sessionId={sessionId || undefined}
+																												projectRoot={workAt.folder}
+																												renderPromptAction={(
+																													message,
+																													userOrdinal,
+																												) =>
+																													promptActions(
+																														loaded.find(
+																															(part) =>
+																																part.thread === readPage(past),
+																														) ?? { thread: past },
+																														message,
+																														userOrdinal,
+																													)
+																												}
+																												renderMessageAction={(
+																													message,
+																													key,
+																													text,
+																												) => (
+																													<MessageActions
+																														text={text}
+																														citations={message.citations}
+																													>
+																														{renderReplyBranch?.(message)}
+																														{pinAction(message, text)}
+																														<LocalSpeechReadAloud
+																															speech={speech}
+																															messageId={key}
+																															text={text}
+																														/>
+																													</MessageActions>
+																												)}
 																											/>
 																										)}
-																										renderMessageAction={(message, key, text) => (
-																											<MessageActions
-																												text={text}
-																												citations={message.citations}
-																											>
-																												<LocalSpeechReadAloud
-																													speech={speech}
-																													messageId={key}
-																													text={text}
-																												/>
-																											</MessageActions>
-																										)}
 																									/>
-																								)}
-																							/>
-																							<Transcript
-																								key={sessionId || 'blank'}
-																								thread={sentThread}
-																								modelFacts={modelFacts}
-																								stopping={isStopping(
-																									stopRequests,
-																									sessionId,
-																									thread,
-																								)}
-																								summarising={summarisingByHand.includes(sessionId)}
-																								scheduledResults={scheduledRows}
-																								scheduledResultsProblem={postedResults?.problem}
-																								onOpenScheduledRun={
-																									api.openScheduledRun
-																										? (result) => void openResultRun(result)
-																										: undefined
-																								}
-																								delegation={delegationActions}
-																								sessionId={sessionId || undefined}
-																								animate={!historyPending && !restoringTabs}
-																								workDisclosures={
-																									workDisclosureView.sessionId === sessionId
-																										? workDisclosureView.choices
-																										: undefined
-																								}
-																								onWorkDisclosureChange={(key, open) =>
-																									onWorkDisclosureChange(sessionId, key, open)
-																								}
-																								onOpenTurnChanges={(path, turn) => {
-																									focusChangesFile(path, turn)
-																									openPane('changes')
-																								}}
-																								onOpenChangedFile={
-																									projectFiles ? openChangedFile : undefined
-																								}
-																								onOpenPalInbox={openPalInbox}
-																								onCopySummary={(text) =>
-																									void copyToClipboard(
-																										text,
-																										'Summary copied.',
-																									).catch(() =>
-																										notify('Copy is unavailable.', {
-																											tone: 'error',
-																										}),
-																									)
-																								}
-																								onUndoTurn={
-																									api.undoPreview && api.undoTurn
-																										? (turnId) =>
-																												setUndoingTurn({ sessionId, turnId })
-																										: undefined
-																								}
-																								onRedoTurn={
-																									canRedo && api.undoPreview && api.undoTurn
-																										? (turnId) =>
-																												setUndoingTurn({
-																													sessionId,
-																													turnId,
-																													redo: true,
-																												})
-																										: undefined
-																								}
-																								undoKept={undoKept}
-																								projectRoot={workAt.folder}
-																								closedWhileRunning={
-																									conversation?.closedWhileRunning === true
-																								}
-																								threadNews={conversation?.threadNews}
-																								threadNewsNoun={
-																									conversation?.overview ? 'Thread' : 'Agent'
-																								}
-																								onContinueStopped={
-																									conversation?.closedWhileRunning === true &&
-																									!thread.running &&
-																									!loading &&
-																									!restoringTabs &&
-																									!frozen &&
-																									project?.trusted &&
-																									project.status === 'ready' &&
-																									choice.provider &&
-																									providerReady
-																										? () =>
-																												void act(() =>
-																													retryReply(CONTINUE_STOPPED_PROMPT),
-																												)
-																										: undefined
-																								}
-																								stopShownBelow={stopShownBelow && !sendingHere}
-																								renderPromptAction={renderPromptAction}
-																								renderStoppedEdit={renderStoppedEdit}
-																								renderUnsentAction={renderUnsentAction}
-																								renderMessageAction={(message, key, text) => (
-																									<MessageActions
-																										text={text}
-																										citations={message.citations}
-																										onRetry={
-																											retryable && retryable.reply === message
-																												? () =>
-																														void act(() =>
-																															retryReply(
-																																retryable.prompt,
-																																retryable,
-																															),
-																														)
-																												: undefined
-																										}
+																									<EditingMessageContext.Provider
+																										value={editorInPlace}
 																									>
-																										{renderReplyBranch?.(message)}
-																										<LocalSpeechReadAloud
-																											speech={speech}
-																											messageId={key}
-																											text={text}
+																										<Transcript
+																											key={sessionId || 'blank'}
+																											thread={drawnThread}
+																											unread={unreadLine.line}
+																											onPastEnd={focusBox}
+																											modelFacts={modelFacts}
+																											stopping={isStopping(
+																												stopRequests,
+																												sessionId,
+																												thread,
+																											)}
+																											summarising={summarisingByHand.includes(
+																												sessionId,
+																											)}
+																											scheduledResults={scheduledRows}
+																											scheduledResultsProblem={
+																												postedResults?.problem
+																											}
+																											onOpenScheduledRun={
+																												api.openScheduledRun
+																													? (result) => void openResultRun(result)
+																													: undefined
+																											}
+																											delegation={delegationActions}
+																											sessionId={sessionId || undefined}
+																											animate={!historyPending && !restoringTabs}
+																											workDisclosures={
+																												workDisclosureView.sessionId === sessionId
+																													? workDisclosureView.choices
+																													: undefined
+																											}
+																											onWorkDisclosureChange={(key, open) =>
+																												onWorkDisclosureChange(sessionId, key, open)
+																											}
+																											onOpenTurnChanges={(path, turn) => {
+																												focusChangesFile(path, turn)
+																												openPane('changes')
+																											}}
+																											onOpenChangedFile={
+																												projectFiles ? openChangedFile : undefined
+																											}
+																											onOpenPalInbox={openPalInbox}
+																											onCopySummary={(text) =>
+																												void copyToClipboard(
+																													text,
+																													'Summary copied.',
+																												).catch(() =>
+																													notify('Copy is unavailable.', {
+																														tone: 'error',
+																													}),
+																												)
+																											}
+																											onUndoTurn={
+																												api.undoPreview && api.undoTurn
+																													? (turnId) =>
+																															setUndoingTurn({ sessionId, turnId })
+																													: undefined
+																											}
+																											onRedoTurn={
+																												canRedo && api.undoPreview && api.undoTurn
+																													? (turnId) =>
+																															setUndoingTurn({
+																																sessionId,
+																																turnId,
+																																redo: true,
+																															})
+																													: undefined
+																											}
+																											undoKept={undoKept}
+																											projectRoot={workAt.folder}
+																											closedWhileRunning={
+																												conversation?.closedWhileRunning === true
+																											}
+																											threadNews={conversation?.threadNews}
+																											threadNewsNoun={
+																												conversation?.overview ? 'Thread' : 'Agent'
+																											}
+																											onContinueStopped={
+																												conversation?.closedWhileRunning === true &&
+																												!thread.running &&
+																												!loading &&
+																												!restoringTabs &&
+																												!frozen &&
+																												project?.trusted &&
+																												project.status === 'ready' &&
+																												choice.provider &&
+																												providerReady
+																													? () =>
+																															void act(() =>
+																																retryReply(CONTINUE_STOPPED_PROMPT),
+																															)
+																													: undefined
+																											}
+																											stopShownBelow={
+																												stopShownBelow && !sendingHere
+																											}
+																											renderPromptAction={renderPromptAction}
+																											renderStoppedEdit={renderStoppedEdit}
+																											renderUnsentAction={renderUnsentAction}
+																											renderMessageAction={(message, key, text) => (
+																												<MessageActions
+																													text={text}
+																													citations={message.citations}
+																													onRetry={
+																														retryable && retryable.reply === message
+																															? () =>
+																																	void act(() =>
+																																		retryReply(
+																																			retryable.prompt,
+																																			retryable,
+																																		),
+																																	)
+																															: undefined
+																													}
+																												>
+																													{renderReplyBranch?.(message)}
+																													{pinAction(message, text)}
+																													<LocalSpeechReadAloud
+																														speech={speech}
+																														messageId={key}
+																														text={text}
+																													/>
+																												</MessageActions>
+																											)}
 																										/>
-																									</MessageActions>
-																								)}
-																							/>
-																						</WholeMessageContext.Provider>
-																					</OutputCardsContext.Provider>
-																				</PalStartContext.Provider>
-																			</WorkflowActionsContext.Provider>
-																		</BackgroundJobsContext.Provider>
-																	</BackgroundWorkContext.Provider>
-																</OpenMemoryContext.Provider>
-															</ThreadCardsContext.Provider>
-														</RunCommandContext.Provider>
-													</ProjectFilesContext.Provider>
-												</ReviewLinksContext.Provider>
-											</ProviderNameContext.Provider>
-										</>
-									)}
+																									</EditingMessageContext.Provider>
+																								</RewindControlsContext.Provider>
+																							</WholeMessageContext.Provider>
+																						</OutputCardsContext.Provider>
+																					</PalStartContext.Provider>
+																				</WorkflowActionsContext.Provider>
+																			</BackgroundJobsContext.Provider>
+																		</BackgroundWorkContext.Provider>
+																	</OpenMemoryContext.Provider>
+																</ThreadCardsContext.Provider>
+															</RunCommandContext.Provider>
+														</ProjectFilesContext.Provider>
+													</ReviewLinksContext.Provider>
+												</ProviderNameContext.Provider>
+											</>
+										)}
+									</WholeTextContext.Provider>
 									{/* While a message is on its way the stop before it stands in its own turn,
 									    above the message, not under it. */}
-									{!sendingHere && (
+									{/* Nor under a waiting rewind, which takes the reply it speaks of out of view. */}
+									{!sendingHere && !awaited && (
 										<TurnRecovery
 											key={recoveryKey(sessionId, replyFailures)}
 											retry={thread.retry}
@@ -16464,11 +17341,26 @@ export function App({
 									)}
 								</div>
 							</div>
+							{sessionId && !historyPending && !pageOpen && !palConversation && (
+								<ChapterRail
+									key={`chapters:${sessionId}`}
+									chapters={orderedChapters(shownChapters, loadedReplies, earlier.remaining > 0)}
+									scroller={transcript}
+									onJump={(chapter) => jumps.jumpToMessage(chapter.id, chapter.part)}
+									onStart={jumps.jumpToStart}
+									onRename={chapters.rename}
+									onRemove={chapters.remove}
+								/>
+							)}
 							<JumpToLatest
 								key={`latest:${sessionId}`}
 								shown={transcriptScroll.showLatest && !historyPending}
 								working={thread.running && thread.stopReason === undefined}
-								onJump={transcriptScroll.jumpToLatest}
+								replies={transcriptScroll.lineAhead ? unreadLine.replies : 0}
+								onJump={() => {
+									if (transcriptScroll.jumpToUnread()) setReadingSaid('New messages')
+									else transcriptScroll.jumpToLatest()
+								}}
 							/>
 							{!emptyStage && offlineLine}
 							{sessionId &&
@@ -16497,6 +17389,7 @@ export function App({
 							<Composer
 								nameRef={nameInBox}
 								modelMenuRequest={modelMenuRequest}
+								keyPress={composerKeyPress}
 								slashHandlers={slashHandlers}
 								goal={conversationGoal.composer}
 								userCommands={listedCommands?.commands}
@@ -16511,7 +17404,9 @@ export function App({
 												).then((found) =>
 													// A folder is named by its place on this computer, which a sandbox
 													// with no host files does not have.
-													project?.noHostFiles ? { ...found, folders: [] } : found,
+													project?.noHostFiles
+														? { ...found, folders: [], added: undefined }
+														: found,
 												)
 										: undefined
 								}
@@ -16634,6 +17529,7 @@ export function App({
 								attachmentsSupported={!externalHarness}
 								reviewModes={offeredPermissionModes(permissionEngine, place.permissionModes)}
 								permissionScope={draftOwner}
+								draftOwner={draftOwner}
 								onLeaveProject={() => (sessionId ? void act(leaveProject) : chooseHomePlace(''))}
 								projects={projects.filter((item) => !item.palId)}
 								onSelectProject={(item) =>
@@ -16777,7 +17673,6 @@ export function App({
 									recording.review ||
 									computerSetup ||
 									scheduledDock ||
-									editBar ||
 									asideCard ||
 									secrets.card ? (
 										<>
@@ -16809,7 +17704,6 @@ export function App({
 												)}
 												{homeNotice}
 												{emptyStage && offlineLine}
-												{editBar}
 												{scheduledDock}
 												{computerSetup}
 												{asideCard}
@@ -17047,16 +17941,17 @@ export function App({
 					<CommitDialog
 						staged={commitFor.staged}
 						load={() =>
-							api.commitPreview?.(commitFor.sessionId, commitFor.paths) ?? Promise.resolve(null)
+							api.commitPreview?.(commitFor.sessionId, commitFor.paths, commitFor.folder) ??
+							Promise.resolve(null)
 						}
 						run={(request) =>
-							api.commit?.(commitFor.sessionId, request) ??
+							api.commit?.(commitFor.sessionId, request, commitFor.folder) ??
 							Promise.reject(new Error('This engine cannot commit from here.'))
 						}
 						push={
 							api.pushBranch
 								? (target) =>
-										api.pushBranch?.(commitFor.sessionId, target) ??
+										api.pushBranch?.(commitFor.sessionId, target, commitFor.folder) ??
 										Promise.reject(new Error('This engine cannot push from here.'))
 								: undefined
 						}
@@ -17311,6 +18206,7 @@ export function App({
 										) : undefined
 									}
 									onStopJob={stopJob}
+									onOpenPage={openServerPage}
 									onOpenTask={(job) => openBackgroundWork({ id: job.id })}
 									onOpenFinishedTasks={() => openBackgroundWork({ finished: true })}
 								/>

@@ -67,6 +67,7 @@ import {
 	type CommitOutcomeView,
 	type CommitPreviewView,
 	type CommitRequestView,
+	PROJECT_REPOSITORIES_METHOD,
 	PR_BODY_MAX,
 	PR_CREATE_METHOD,
 	PR_PREVIEW_METHOD,
@@ -213,6 +214,17 @@ import {
 	readDecisionSetupStart,
 	readDecisionTest,
 } from '../shared/decision-model-protocol.js'
+import {
+	type DevServerAddView,
+	type DevServerCandidateView,
+	type DevServerOutputView,
+	type DevServersView,
+	readDevServerAdd,
+	readDevServerCandidates,
+	readDevServerOutput,
+	readDevServers,
+	readDevServersRested,
+} from '../shared/dev-server-protocol.js'
 import type { ProjectDocument } from '../shared/document-preview-protocol.js'
 import { isInRow } from '../shared/event-order.js'
 import {
@@ -253,6 +265,7 @@ import {
 	readStandingInstructions,
 } from '../shared/memory-protocol.js'
 import type { MenuConversations } from '../shared/menu-conversations.js'
+import type { MiniSource } from '../shared/mini-window.js'
 import { modelIdentityKey } from '../shared/model-memory.js'
 import {
 	MOVE_RUNNING_REASON,
@@ -364,6 +377,7 @@ import type {
 	PermissionResponse,
 	PermissionView,
 	PluginInventoryView,
+	PreparedRewind,
 	ProjectBranchView,
 	ProjectChangeFile,
 	ProjectChangesView,
@@ -371,11 +385,13 @@ import type {
 	ProjectDiffView,
 	ProjectFileContent,
 	ProjectFileEntry,
+	ProjectFileList,
 	ProjectFileWriteResult,
 	ProjectGitView,
 	ProjectLinkResolution,
 	ProjectPrView,
 	ProjectRemovalResult,
+	ProjectRepositoryView,
 	ProjectTextSearch,
 	ProjectUntrust,
 	ProjectView,
@@ -464,6 +480,15 @@ import {
 } from '../shared/schedule-protocol.js'
 import type { DesktopSettings } from '../shared/settings-protocol.js'
 import {
+	SETUP_APPLY_METHOD,
+	SETUP_DETECT_METHOD,
+	type SetupImportChoice,
+	type SetupImportItem,
+	type SetupImportOutcome,
+	readSetupItems,
+	readSetupOutcome,
+} from '../shared/setup-import-protocol.js'
+import {
 	DEFAULT_SIDEBAR_VIEW,
 	type SidebarFilter,
 	type SidebarSectionId,
@@ -523,6 +548,7 @@ import {
 	readListedWorktree,
 	readWorktreeSetup,
 } from '../shared/worktrees.js'
+import { type AddedFolder, addedFolders, addedPath, inAddedFolder } from './added-folders.js'
 import {
 	type AgentPaneRelayLike,
 	isAgentPaneRequest,
@@ -572,6 +598,7 @@ import {
 	type SavedStateProblem,
 } from './desktop-conversation-store.js'
 import type { DesktopDiagnosticSink } from './diagnostics.js'
+import { DICTATION_CLEANUP_METHOD } from './dictation-cleanup.js'
 import {
 	readArchiveAt,
 	readDocumentAt,
@@ -611,6 +638,7 @@ import { archiveProjectChats } from './project-archive-chats.js'
 import { createProjectCompare, runGitBytes } from './project-compare.js'
 import { projectDraftOwner } from './project-draft-owner.js'
 import {
+	INDEX_MAX_PATHS,
 	ProjectFiles,
 	ProjectPathError,
 	confineProjectPath,
@@ -649,6 +677,7 @@ import {
 import { createScratchWorkspace, isScratchPath, isScratchWorkspace } from './scratch-workspace.js'
 import { SecretPrompts } from './secret-prompts.js'
 import { SendPreparation, StoppedBeforeSend } from './send-preparation.js'
+import { ServerRest } from './server-rest.js'
 import {
 	type OutputAccess,
 	type OutputDetail,
@@ -997,6 +1026,10 @@ interface ConversationRecord {
 	starting?: PendingMessage
 	/** An edited message whose turn the engine has not been seen to start yet. */
 	replacing?: Replacing
+	/** The message last read back to be edited, and the id of its saved row. */
+	editedRow?: { messageId: string; saved: string }
+	/** A rewind shown and not yet named: its turn has to end first. */
+	rewound?: Replacing
 	/** The model the reply that runs now was started on, when this window chose it. */
 	replyRoute?: MessageRoute
 	/** The settings of the last message the person sent: a turn started for a finished workflow keeps them. */
@@ -1047,6 +1080,10 @@ interface Replacing {
 	userOrdinal: number
 	/** The old message's id in the engine's log; one copied from another conversation has none. */
 	durableId?: string
+	/** A rewind: what followed the old message goes with it, and can be brought back. */
+	rewound?: true
+	/** The rewind went back to a message on an earlier page. */
+	earlier?: true
 }
 /** Sent messages whose files are kept, so that editing one can bring them back. */
 const KEPT_SENT_MESSAGES = 8
@@ -1628,6 +1665,22 @@ function goneRowRead(session: Conversation | undefined, error: unknown): unknown
 		: error
 }
 
+/** What a sleeping engine last told, with nothing running: its jobs went with it. */
+function atRest(view: DevServersView): DevServersView {
+	return {
+		servers: view.servers.map(({ name, port, url, external, attempt }) => ({
+			name,
+			port,
+			url,
+			state: 'stopped',
+			// Still the attempt it was: what the person put away is known by it.
+			attempt,
+			...(external ? { external } : {}),
+		})),
+		jobs: [],
+	}
+}
+
 export class Operator {
 	private readonly communication: PalCommunicationManager
 	private communicationScope(sessionId: string, palId: string) {
@@ -1721,6 +1774,10 @@ export class Operator {
 		string,
 		{ palId: string; client: RuntimeClient; onClosed: () => void }
 	>()
+	/** The files a conversation still holds for the last edit it ran, so a later one can drop them. */
+	private readonly editFiles = new Map<string, string[]>()
+	/** Conversations handing over an edit made where the message stands. */
+	private readonly editingInPlace = new Set<string>()
 	private readonly changingPals = new Set<string>()
 	private readonly changingPalCommunication = new Set<string>()
 	private readonly deletedPals = new Map<string, number>()
@@ -1959,6 +2016,8 @@ export class Operator {
 			}
 			/** The conversations some open window is showing right now. */
 			viewedConversations?: () => ReadonlySet<string>
+			/** A reply of a conversation has ended. */
+			turnEnded?: (sessionId: string) => void
 			/** The conversations some window has in front, hidden and minimized windows included. */
 			conversationsOpen?: () => ReadonlySet<string>
 			openConversationTabs?: () => ReadonlySet<string>
@@ -2302,10 +2361,14 @@ export class Operator {
 		}
 		return statuses
 	}
+	/** A conversation that can have background work: one sent in, or one with a server. */
+	private mayHaveJobs(session: Conversation): boolean {
+		return session.hasPrompted || this.devServerConversations.has(session.view.id)
+	}
 	/** Observe only an exact connected ordinary Namzu owner. */
 	trackBackgroundWork(sessionId: string): void {
 		const session = this.conversations.get(sessionId)
-		if (!session || session.computerSession || session.view.palId || !session.hasPrompted) {
+		if (!session || session.computerSession || session.view.palId || !this.mayHaveJobs(session)) {
 			this.backgroundWork.invalidate(sessionId)
 			return
 		}
@@ -3137,6 +3200,35 @@ export class Operator {
 			? [...permissions]
 			: permissions.filter(outlivesTurn)
 	}
+	/** A message from outside the message box, on the settings that box shows for the conversation. */
+	sendFollowUp(sessionId: string, prompt: string): void | Promise<void> {
+		const send = () => {
+			const session = this.session(sessionId)
+			const shown = this.draftSettings(sessionId)
+			return this.send(
+				sessionId,
+				prompt,
+				resolveComposerSendOptions(shown.options ?? session.lastSendOptions, session.view.palId),
+			)
+		}
+		// A saved chat's engine is started first, as for a message from the box.
+		const asleep = this.dormantAmong([sessionId])
+		return asleep.length ? this.awaken(asleep).then(send) : send()
+	}
+	/** What the mini window lists from: each conversation with what it holds now. Read only. */
+	miniSources(): MiniSource[] {
+		return [...this.conversations.entries()]
+			.filter(([, session]) => !session.computerSession)
+			.map(([id, session]) => ({
+				// As the main window is told of it, so a request names the folder it really works in.
+				view: this.displayConversation(session.view),
+				thread: session.projection,
+				// Every request its own card shows, one the host raised while no reply runs included.
+				waiting: [...session.projection.permissions],
+				unread: this.unreadConversations.has(id),
+				project: this.projects.get(session.view.projectId)?.view,
+			}))
+	}
 	/** The folder a conversation works in. */
 	folderOf(conversationId: string): string | undefined {
 		const projectId = this.conversations.get(conversationId)?.view.projectId
@@ -3443,6 +3535,7 @@ export class Operator {
 	 */
 	reconcileViewedConversations(): void {
 		const viewed = this.options.viewedConversations?.()
+		for (const id of viewed ?? []) this.serverRest.use(id, this.clock())
 		if (viewed && this.unreadConversations.reconcile(viewed).length > 0) this.unreadChanged()
 		this.releaseIdleHistory()
 	}
@@ -4471,6 +4564,98 @@ export class Operator {
 			}),
 		)
 	}
+	/** A project whose own folder a setup can be read from and written to. */
+	private importable(view: ProjectView): boolean {
+		return (
+			view.status === 'ready' &&
+			view.trusted &&
+			!view.palId &&
+			!view.isChat &&
+			!view.folderless &&
+			existsSync(view.path)
+		)
+	}
+	private async importHost(): Promise<RuntimeClient> {
+		const client = await this.registry(false)
+		if (!client.supportsSetupImport())
+			throw new ExpectedHostAnswer('Update Namzu to a version that can import a setup here.')
+		return client
+	}
+	/**
+	 * What another agent program's setup holds that Namzu does not: the folder of one project, or,
+	 * with none named, the person's own and every project's.
+	 */
+	async setupImport(projectId?: string): Promise<SetupImportItem[]> {
+		const client = await this.importHost()
+		const views = this.listProjects().filter((view) => this.importable(view))
+		const projects = projectId === undefined ? views : views.filter((view) => view.id === projectId)
+		const items =
+			projectId === undefined ? readSetupItems(await client.request(SETUP_DETECT_METHOD, {})) : []
+		// Two projects of one name are told apart by where they are.
+		const label = (view: ProjectView) =>
+			views.filter((other) => other.name === view.name).length > 1
+				? `${view.name} (${basename(dirname(view.path))}/${basename(view.path)})`
+				: view.name
+		for (const view of projects) {
+			const found = await client
+				.request(SETUP_DETECT_METHOD, { project: view.path, projectOnly: true })
+				// One folder that cannot be read does not hide what the others hold.
+				.catch(() => ({ items: [] }))
+			for (const item of readSetupItems(found))
+				items.push({ ...item, projectId: view.id, projectName: label(view) })
+		}
+		return items
+	}
+	/** Writes what was ticked; each project's part is written into that project's folder. */
+	async applySetupImport(value: unknown): Promise<SetupImportOutcome> {
+		if (!Array.isArray(value) || value.length > 500) throw new Error('Invalid import choice.')
+		const groups = new Map<string | undefined, SetupImportChoice[]>()
+		for (const one of value as SetupImportChoice[]) {
+			if (
+				typeof one?.id !== 'string' ||
+				!Array.isArray(one.names) ||
+				(one.projectId !== undefined && typeof one.projectId !== 'string')
+			)
+				throw new Error('Invalid import choice.')
+			groups.set(one.projectId, [...(groups.get(one.projectId) ?? []), one])
+		}
+		const client = await this.importHost()
+		const outcome: SetupImportOutcome = { imported: [], failed: [] }
+		let stopped: { error: unknown } | undefined
+		for (const [projectId, choices] of groups) {
+			try {
+				const view = this.listProjects().find((project) => project.id === projectId)
+				if (projectId !== undefined && (!view || !this.importable(view)))
+					throw new ExpectedHostAnswer('That project is not open any more.')
+				const written = readSetupOutcome(
+					await client.request(
+						SETUP_APPLY_METHOD,
+						{
+							choices: choices.map(({ id, names }) => ({ id, names })),
+							...(view ? { project: view.path, projectOnly: true } : {}),
+						},
+						0,
+					),
+				)
+				outcome.imported.push(
+					...written.imported.map((done) => ({
+						...done,
+						...(projectId !== undefined ? { projectId } : {}),
+					})),
+				)
+				outcome.failed.push(...written.failed)
+			} catch (error) {
+				stopped ??= { error }
+				const reason = error instanceof Error ? error.message : 'it could not be written'
+				outcome.failed.push(
+					...choices.flatMap((choice) => choice.names.map((name) => ({ name, reason }))),
+				)
+			}
+		}
+		// Only with nothing written does the whole import fail: otherwise what was written is told.
+		if (stopped && outcome.imported.length === 0) throw stopped.error
+		return outcome
+	}
 	async removeUserMcpServer(name: string): Promise<UserMcpServersView> {
 		const client = await this.userServersHost()
 		return userServersView(client, await client.request('namzu/mcp/remove-user-server', { name }))
@@ -5369,8 +5554,8 @@ export class Operator {
 	 */
 	private keepWaiting(session: Conversation): Promise<boolean> {
 		if (!this.waitingMessages || session.computerSession) return Promise.resolve(true)
-		const { starting, turn, unkeptWords } = session
-		const written = this.waitingMessages.keep(session.view.id, [
+		const { starting, turn, unkeptWords, editedRow } = session
+		const rows: PendingMessage[] = [
 			// Once asked of the engine it may already be there, so after a quit it is never sent again
 			// by itself.
 			...(starting && !turn.queue.some((row) => row.id === starting.id)
@@ -5391,7 +5576,16 @@ export class Operator {
 					...(receipt.pasted?.length ? { pasted: receipt.pasted } : {}),
 					uncertainLiveInput: true,
 				})),
-		])
+		]
+		const written = this.waitingMessages.keep(
+			session.view.id,
+			// After a restart the message an edit takes the place of has only the id of its saved row.
+			rows.map((row) =>
+				editedRow && row.replaces === editedRow.messageId
+					? { ...row, replaces: editedRow.saved }
+					: row,
+			),
+		)
 		void written.then((saved) => {
 			// Only a write asked for since the words were held has them.
 			if (!saved || unkeptWords === undefined || session.unkeptWords !== unkeptWords) return
@@ -5547,10 +5741,13 @@ export class Operator {
 					lastReplyText(session.projection.messages) !== undefined
 				)
 					this.markReplied(session)
+				// A reply that ended between two looks still counts as use.
+				if (wasRunning !== session.projection.running) this.serverRest.use(id, this.clock())
 				if (wasRunning && !session.projection.running && !session.view.palId) {
 					const viewed = this.options.viewedConversations?.() ?? new Set<string>()
 					if (this.unreadConversations.turnEnded(id, viewed)) this.unreadChanged()
 				}
+				if (wasRunning && !session.projection.running) this.options.turnEnded?.(id)
 				if (
 					versioned.kind === 'prompt' ||
 					versioned.kind === 'permission' ||
@@ -6615,6 +6812,89 @@ export class Operator {
 			throw new ExpectedHostAnswer('Wait for this conversation’s removal to finish.')
 	}
 	/**
+	 * The folders added to the project a Files id names, as the Files pane, "@" and Changes read
+	 * them. A conversation's own folder of files, a chat and a Pal have none.
+	 */
+	private async addedFoldersOf(target: unknown): Promise<AddedFolder[]> {
+		const owner = conversationOfFilesId(target)
+		const checkout = owner === undefined ? undefined : this.checkouts.get(owner)
+		if (owner !== undefined && !checkout) return []
+		const { view } = this.project(owner === undefined ? target : this.session(owner).view.projectId)
+		if (!view.trusted || view.isChat || view.palId) return []
+		return addedFolders(
+			[view.path, ...(checkout ? [checkout.folder] : [])],
+			[
+				...(this.options.extraFolders?.(view.path) ?? []),
+				...(this.options.environment?.directories(view.id) ?? []),
+			],
+		)
+	}
+	/** The added folders' own names, for the window to tell their files from any other whole path. */
+	async projectAddedFolders(projectId: string): Promise<string[]> {
+		return (await this.addedFoldersOf(projectId)).map((folder) => folder.path)
+	}
+	/**
+	 * `place` pointed at an added folder a Changes or Commit call names. The window's word is only
+	 * ever matched against the folders the person gave the project.
+	 */
+	private async addedPlace(target: unknown, folder: unknown) {
+		const at = this.place(target)
+		if (!at.project.client.supportsProjectRepositories())
+			throw new ExpectedHostAnswer('Update Namzu to a version that can work in an added folder.')
+		const found = inAddedFolder(await this.addedFoldersOf(target), folder)
+		if (!found || found.rel)
+			throw new ExpectedHostAnswer('That folder is not one of the folders of this project.')
+		return {
+			project: at.project,
+			folder: found.folder.real,
+			params: { ...at.params, folder: found.folder.path },
+		}
+	}
+	/**
+	 * The repositories Changes can choose between: the folder the work is in and each added one
+	 * that is a repository. Empty for a project with no added folder, which has no choice to make.
+	 */
+	async projectRepositories(projectId: string): Promise<ProjectRepositoryView[]> {
+		const { project, params } = this.place(projectId)
+		const { view } = project
+		if (!view.trusted || view.isChat || view.palId || !project.client.supportsProjectRepositories())
+			return []
+		const added = await this.addedFoldersOf(projectId)
+		if (added.length === 0) return []
+		const client = project.client
+		// The engine learns the folders again first, so one just given is among them.
+		await this.sendProjectFolders(client, view.path)
+		const result = (await client.request(PROJECT_REPOSITORIES_METHOD, params)) as {
+			repositories?: unknown
+		} | null
+		if (this.projects.get(view.id) !== project || project.client !== client) return []
+		if (!result || !Array.isArray(result.repositories)) return []
+		const own = basename(view.path)
+		const rows: ProjectRepositoryView[] = []
+		for (const row of result.repositories.slice(0, 17)) {
+			const { folder, branch } = (row ?? {}) as {
+				folder?: unknown
+				branch?: unknown
+			}
+			const found = folder === undefined ? undefined : inAddedFolder(added, folder)
+			if (folder !== undefined && (!found || found.rel)) continue
+			const clashes = added.some((item) => basename(item.real) === own)
+			const name = found
+				? clashes && basename(found.folder.real) === own
+					? `${basename(dirname(found.folder.real))}/${own}`
+					: found.folder.label
+				: clashes
+					? `${basename(dirname(view.path))}/${own}`
+					: own
+			rows.push({
+				...(found ? { folder: found.folder.path } : {}),
+				name: withoutControls(name).slice(0, 255),
+				branch: typeof branch === 'string' ? withoutControls(branch).slice(0, 255) : null,
+			})
+		}
+		return rows
+	}
+	/**
 	 * Tells the engine which folders the project carries besides its own. An engine that does not
 	 * know the call keeps working in the project folder alone; a refusal is recorded, never shown,
 	 * because the project itself is fine.
@@ -6727,7 +7007,7 @@ export class Operator {
 		if (!session) return false
 		const running = session.running
 		if (running) await this.cancel(sessionId)
-		if (!session.needsLoad && session.hasPrompted) await this.stopJobsOf(session)
+		if (!session.needsLoad && this.mayHaveJobs(session)) await this.stopJobsOf(session)
 		if (session.folderSent?.folder !== undefined) {
 			const { client } = session
 			session.folderSent = undefined
@@ -6755,7 +7035,7 @@ export class Operator {
 					this.diagnostics?.record('ipc_failed', { operation: 'session/cancel', error }),
 				)
 			}
-			if (!session.needsLoad && session.hasPrompted) await this.stopJobsOf(session)
+			if (!session.needsLoad && this.mayHaveJobs(session)) await this.stopJobsOf(session)
 		}
 		return stopped
 	}
@@ -7642,10 +7922,7 @@ export class Operator {
 			stop?: boolean
 			projectArchive?: true
 			swept?: true
-			/**
-			 * Set by the pull request watch alone: the conversation's development servers are ended
-			 * first, and nothing is archived once this answers no.
-			 */
+			/** Set by the pull request watch alone: nothing is archived once this answers no. */
 			stillWanted?: () => boolean
 		},
 	): Promise<{ sessionId: string; removed: true; archived: boolean; restoreId?: string }> {
@@ -7726,15 +8003,7 @@ export class Operator {
 			if (options?.stillWanted?.() === false)
 				throw new ExpectedHostAnswer('This conversation changed while removing it.')
 		}
-		// Ended only past the refusals above, and before the removal holds the conversation: the
-		// person may open or use it while the servers end, and it then stays.
-		if (options?.stillWanted && session) {
-			assertWanted()
-			await this.endServers(session)
-			assertIdle()
-			if (this.archivingConversations.has(sessionId))
-				throw new ExpectedHostAnswer('Wait for this conversation’s removal to finish.')
-		}
+		assertWanted()
 		this.archivingConversations.add(sessionId)
 		try {
 			let archivedId: string | undefined
@@ -7752,7 +8021,7 @@ export class Operator {
 				// A proven never-prompted local owner can have no log at all. The
 				// archive endpoint validates absence/ownership and existing jobs without
 				// creating a provider context. Ordinary durable rows still preflight jobs.
-				if (!unsent) {
+				if (!unsent || this.devServerConversations.has(sessionId)) {
 					// A row whose journal this home or identity can no longer open is refused
 					// by the jobs route with the ownership error. The archive endpoint below
 					// re-derives ownership and idleness itself, so it adjudicates those rows.
@@ -7766,6 +8035,13 @@ export class Operator {
 							throw error
 						jobs = null
 					}
+					// The engine's archive stops the conversation's development servers, so a person's
+					// removal, or the pull request watch's, is not refused for them. A sweep's is: it ends
+					// nothing.
+					const served =
+						!options?.swept && Array.isArray(jobs) && jobs.some((job) => job?.status === 'running')
+							? await this.serverJobs(project.client, alias)
+							: new Set<string>()
 					if (
 						jobs !== null &&
 						(!Array.isArray(jobs) ||
@@ -7773,7 +8049,7 @@ export class Operator {
 								(job) =>
 									!job ||
 									typeof job.status !== 'string' ||
-									job.status === 'running' ||
+									(job.status === 'running' && !served.has(job.id)) ||
 									job.recoveryRequired,
 							))
 					)
@@ -8858,31 +9134,48 @@ export class Operator {
 		session: Conversation,
 		client: RuntimeClient,
 		before: ForkPrompt,
-	): Promise<{ userOrdinal: number; expectedText: string; composerText: string }> {
+		/**
+		 * Set for a rewind being sent: its own message, already drawn, is not one to go back to,
+		 * and the send holds the conversation, so it need not be idle.
+		 */
+		sending?: { messageId: string },
+	): Promise<{
+		userOrdinal: number
+		expectedText: string
+		composerText: string
+		/** The saved row and the message as it is drawn. */
+		row: ChatMessage
+		selected: ChatMessage
+	}> {
 		if (
 			!before ||
 			!Number.isSafeInteger(before.userOrdinal) ||
 			before.userOrdinal < 0 ||
 			typeof before.messageId !== 'string' ||
-			!before.messageId
+			!before.messageId ||
+			(before.earlier !== undefined &&
+				(!Number.isSafeInteger(before.earlier) || before.earlier <= 0))
 		)
 			throw new ExpectedHostAnswer('Invalid conversation fork request.')
 		const prompts = session.projection.messages.filter(
-			(message) => message.role === 'user' && !message.unsent,
+			(message) =>
+				message.role === 'user' && !message.unsent && message.messageId !== sending?.messageId,
 		)
-		const selected = prompts[before.userOrdinal]
+		// A message on an earlier page is not in what the conversation holds; its page is read again.
+		let selected = before.earlier === undefined ? prompts[before.userOrdinal] : undefined
 		const changed = () =>
 			new ExpectedHostAnswer('The selected prompt has changed. Open the conversation again.')
-		if (!selected || selected.messageId !== before.messageId) throw changed()
+		if (before.earlier === undefined && selected?.messageId !== before.messageId) throw changed()
 
 		const revision = session.executionRevision
 		const runtimeId = session.runtimeSessionId
 		const history = (await client.request('namzu/conversations/history', {
 			sessionId: runtimeId,
 			includeForkPositions: true,
-		})) as { messages: (ChatMessage & { userOrdinal?: number })[] }
+			...(before.earlier === undefined ? {} : { before: before.earlier }),
+		})) as { messages: (ChatMessage & { userOrdinal?: number })[]; start?: number }
 		this.assertConversationAvailable(session.view.id)
-		this.assertForkIdle(session)
+		if (!sending) this.assertForkIdle(session)
 		if (
 			this.conversations.get(session.view.id) !== session ||
 			session.executionRevision !== revision ||
@@ -8891,15 +9184,34 @@ export class Operator {
 		)
 			throw changed()
 
-		const durable = history.messages.filter(
-			(message) => message.role === 'user' && message.hidden !== true,
-		)
-		let row = durable.find((message) => message.messageId === selected.messageId)
-		if (selected.messageId.startsWith('live:')) {
+		const asked = (message: ChatMessage) => message.role === 'user' && message.hidden !== true
+		let durable = history.messages.filter(asked)
+		// A conversation that grew while open holds more than the newest page of its log does.
+		const short = () =>
+			before.messageId.startsWith('live:')
+				? durable.length < prompts.length
+				: !durable.some((message) => message.messageId === before.messageId)
+		for (
+			let start = before.earlier === undefined ? history.start : undefined;
+			start !== undefined && start > 0 && short();
+		) {
+			const page = (await client.request('namzu/conversations/history', {
+				sessionId: runtimeId,
+				includeForkPositions: true,
+				before: start,
+			})) as typeof history
+			durable = [...page.messages.filter(asked), ...durable]
+			start = page.start !== undefined && page.start < start ? page.start : undefined
+		}
+		let row = durable.find((message) => message.messageId === before.messageId)
+		if (before.earlier !== undefined) {
+			if (row) selected = restoreRows(emptyThread(), [row]).messages[0]
+		} else if (before.messageId.startsWith('live:')) {
 			// Live prompts have local ids until their journal rows are read. Match the
 			// visible sequence in order, using durable ids wherever we already have them.
 			const offset = durable.length - prompts.length
 			if (
+				!selected ||
 				offset < 0 ||
 				(offset > 0 && !session.projection.partial) ||
 				!prompts.every((prompt, index) => {
@@ -8920,7 +9232,8 @@ export class Operator {
 			throw new ExpectedHostAnswer(
 				'This message is from before the conversation was shortened, so it cannot be forked or rewound from.',
 			)
-		if (!row || row.userOrdinal === undefined || !matchesSavedPrompt(selected, row)) throw changed()
+		if (!selected || !row || row.userOrdinal === undefined) throw changed()
+		if (before.earlier === undefined && !matchesSavedPrompt(selected, row)) throw changed()
 		let expectedText = row.text
 		let composerText = selected.text
 		if (row.clipped) {
@@ -8936,8 +9249,157 @@ export class Operator {
 				? splitAttachmentWrapper(whole.text, 'fork').text
 				: whole.text
 		}
-		this.assertDraftSpace(composerText)
-		return { userOrdinal: row.userOrdinal, expectedText, composerText }
+		if (!sending) this.assertDraftSpace(composerText)
+		return { userOrdinal: row.userOrdinal, expectedText, composerText, row, selected }
+	}
+	/**
+	 * Puts a message's words and files in the box, after whatever is there, so that sending them
+	 * rewinds to before that message. Nothing of the conversation changes until then.
+	 */
+	async prepareRewind(sessionId: string, before: ForkPrompt): Promise<PreparedRewind> {
+		const session = this.namzuConversation(sessionId, 'be rewound')
+		this.assertForkIdle(session)
+		if (!this.canReplace(session) || !session.client.conversationRewind)
+			throw new ExpectedHostAnswer('This conversation can’t be rewound here.')
+		const client = session.client
+		const target = await this.forkPrompt(session, client, before)
+		// Said before the box is written, not when it is sent.
+		if (target.row.rewindRefusal) throw new ExpectedHostAnswer(target.row.rewindRefusal)
+		const restored = await this.savedFiles(
+			session,
+			target.selected,
+			{ ...target.row, text: target.expectedText },
+			true,
+		)
+		this.assertForkIdle(session)
+		// Read after the waits: what was typed or attached meanwhile stays.
+		const typed = session.draft
+		const draft = typed.trim() ? `${typed.trimEnd()}\n\n${restored.text}` : restored.text
+		this.assertDraftSpace(draft)
+		const held = [...this.attachmentFiles.values()].filter(
+			(file) => file.ownerId === sessionId && file.draft,
+		)
+		const added = restored.files.filter((file) => !held.includes(file))
+		// Copies: the old message keeps its own, whatever becomes of this box.
+		const copies = added.map((file) => ({
+			...file,
+			view: { ...file.view, id: randomUUID() },
+			ownerId: sessionId,
+			draft: true,
+		}))
+		validateAttachmentBatch([...held, ...copies])
+		this.saveDraft(sessionId, draft)
+		for (const file of copies) this.attachmentFiles.set(file.view.id, file)
+		this.persistDesktop()
+		const shift = draft.length - restored.text.length
+		const pasted = (target.row.pasted ?? [])
+			.filter((range) => range.end <= restored.text.length)
+			.map((range) => ({ start: range.start + shift, end: range.end + shift }))
+		return {
+			draft,
+			before: typed,
+			attachments: this.attachments(sessionId),
+			added: copies.map((file) => file.view.id),
+			...(pasted.length ? { pasted } : {}),
+			...(restored.missing.length ? { missing: restored.missing } : {}),
+		}
+	}
+	/** Undoes or redoes a rewind, then draws the conversation as it now is. */
+	async switchRewind(
+		sessionId: string,
+		rewind: { rewindId: string; restoresSeq: number },
+	): Promise<void> {
+		const session = this.namzuConversation(sessionId, 'be rewound')
+		if (
+			typeof rewind?.rewindId !== 'string' ||
+			!rewind.rewindId ||
+			!Number.isSafeInteger(rewind.restoresSeq)
+		)
+			throw new ExpectedHostAnswer('Invalid rewind request.')
+		if (
+			session.running ||
+			session.admitting ||
+			session.queue.length ||
+			session.permissions.size ||
+			session.reattaching ||
+			session.selectionPending
+		)
+			throw new ExpectedHostAnswer('Wait for this conversation’s active work to finish.')
+		const client = session.client
+		if (!client.conversationRewind)
+			throw new ExpectedHostAnswer('Update Namzu to undo or redo a rewind.')
+		const admission = Symbol('rewind admission')
+		session.turn.holdAdmission(admission)
+		try {
+			await client.request('namzu/conversations/rewind-switch', {
+				sessionId: session.runtimeSessionId,
+				rewindId: rewind.rewindId,
+				restoresSeq: rewind.restoresSeq,
+			})
+			// The engine's copy of the conversation is the one from before this.
+			session.needsLoad = true
+			// The files of the last message sent belong to a message no longer at the end.
+			this.lastSent.delete(sessionId)
+			// A message offered next was written for the conversation that was there.
+			if (session.view.promptSuggestion) {
+				delete session.view.promptSuggestion
+				this.emitConversationView(session)
+			}
+			await this.showFromLog(session)
+			await this.readTasksSnapshot(session, true).catch(() => undefined)
+			await this.refreshRetry(session).catch(() => undefined)
+			await this.refreshUndoQuietly(session)
+		} finally {
+			session.turn.releaseAdmission(admission)
+			this.state(session)
+		}
+	}
+	/** Reads the conversation from its log again and puts that in place of what is drawn. */
+	private async showFromLog(session: Conversation): Promise<void> {
+		const { client, runtimeSessionId } = session
+		const history = (await client.request('namzu/conversations/history', {
+			sessionId: runtimeSessionId,
+		})) as {
+			messages: ChatMessage[]
+			partial: boolean
+			start?: number
+			work?: HistoryWorkSnapshot
+			usage?: unknown
+		}
+		if (this.conversations.get(session.view.id) !== session || session.running) return
+		this.emit({
+			kind: 'history-replaced',
+			sessionId: session.view.id,
+			thread: {
+				...seedStoredUsage(
+					restoreHistoryWork(emptyThread(), history.messages, history.work),
+					history.usage,
+				),
+				partial: history.partial,
+				historyStart: history.start,
+			},
+		})
+	}
+	/**
+	 * Names the line of a rewind just sent, now that its turn is in the log. One that went back to
+	 * an earlier page is read again whole: what is held no longer joins up with the pages before it.
+	 */
+	private async nameRewind(session: Conversation, replacing: Replacing): Promise<void> {
+		if (replacing.earlier) return this.showFromLog(session)
+		const history = (await session.client.request('namzu/conversations/history', {
+			sessionId: session.runtimeSessionId,
+		})) as { work?: HistoryWorkSnapshot }
+		const newest = [...(history.work?.rewinds ?? [])]
+			.filter((item) => !item.undone)
+			.sort((a, b) => b.at - a.at)[0]
+		if (!newest || this.conversations.get(session.view.id) !== session) return
+		this.emit({
+			kind: 'rewind-marked',
+			sessionId: session.view.id,
+			rewindId: newest.rewindId,
+			restoresSeq: newest.restoresSeq,
+			markedAt: newest.at,
+		})
 	}
 
 	/**
@@ -9275,6 +9737,19 @@ export class Operator {
 		return { markdown: result.markdown, truncated: result.truncated }
 	}
 	/**
+	 * Dictated text tidied by the engine that holds the app-wide settings and sign-ins; undefined
+	 * where it cannot. It belongs to no project and no conversation.
+	 */
+	async tidyDictatedText(text: string, words: readonly string[]): Promise<string | undefined> {
+		const client = await this.registry(false)
+		if (!client.supportsDictationCleanup()) return undefined
+		const params = { text, ...(words.length ? { words } : {}) }
+		const answer = (await client.request(DICTATION_CLEANUP_METHOD, params, 12_000)) as {
+			text?: unknown
+		} | null
+		return typeof answer?.text === 'string' ? answer.text : undefined
+	}
+	/**
 	 * What each provider in use says about its account. The host makes any request itself and at most
 	 * once a minute per vendor; the answer is read strictly, kept nowhere and logged never.
 	 */
@@ -9328,7 +9803,11 @@ export class Operator {
 		}
 	}
 	/** What could be committed here, with this conversation's changes told apart. Reads only. */
-	async commitPreview(sessionId: string, paths: string[]): Promise<CommitPreviewView | null> {
+	async commitPreview(
+		sessionId: string,
+		paths: string[],
+		added?: string,
+	): Promise<CommitPreviewView | null> {
 		this.assertWorktreeMade(sessionId)
 		const session = this.namzuConversation(sessionId, 'be committed')
 		const project = this.project(session.view.projectId)
@@ -9336,11 +9815,14 @@ export class Operator {
 			return null
 		if (!Array.isArray(paths) || paths.length > 5000) throw new Error('Invalid commit request.')
 		this.assertCopy(session)
+		const at =
+			added === undefined ? undefined : await this.addedPlace(session.view.projectId, added)
 		const client = project.client
 		const result = await client.request(COMMIT_PREVIEW_METHOD, {
 			sessionId: session.runtimeSessionId,
 			paths: paths.filter((path) => typeof path === 'string'),
 			others: true,
+			...(at ? { folder: at.params.folder } : {}),
 		})
 		this.assertConversationAvailable(sessionId)
 		if (project.client !== client) return null
@@ -9357,7 +9839,11 @@ export class Operator {
 		return this.commits > 0
 	}
 	/** Commits the files the person confirmed. This never pushes and never skips a hook. */
-	async commit(sessionId: string, request: CommitRequestView): Promise<CommitOutcomeView> {
+	async commit(
+		sessionId: string,
+		request: CommitRequestView,
+		added?: string,
+	): Promise<CommitOutcomeView> {
 		this.assertWorktreeMade(sessionId)
 		const session = this.namzuConversation(sessionId, 'be committed')
 		const project = this.project(session.view.projectId)
@@ -9377,7 +9863,9 @@ export class Operator {
 		)
 			throw new Error('Invalid commit request.')
 		const folder = this.assertCopy(session)?.folder ?? project.view.path
-		if (await this.replyRunningIn(folder))
+		const at =
+			added === undefined ? undefined : await this.addedPlace(session.view.projectId, added)
+		if ((await this.replyRunningIn(folder)) || (at && (await this.replyRunningIn(at.folder))))
 			return {
 				ok: false,
 				reason: BUSY_FOLDER,
@@ -9395,6 +9883,7 @@ export class Operator {
 					...(request.staged === undefined ? {} : { staged: request.staged }),
 					...(instructions ? { instructions } : {}),
 					sessionId: session.runtimeSessionId,
+					...(at ? { folder: at.params.folder } : {}),
 				},
 				120_000,
 			)
@@ -9421,7 +9910,11 @@ export class Operator {
 		return { session, project, client: project.client }
 	}
 	/** Pushes the branch to where the window showed it goes, because the person pressed to. */
-	async pushBranch(sessionId: string, target: PushTargetView): Promise<PushOutcomeView> {
+	async pushBranch(
+		sessionId: string,
+		target: PushTargetView,
+		added?: string,
+	): Promise<PushOutcomeView> {
 		const { session, client } = this.pushing(sessionId)
 		if (
 			!target ||
@@ -9430,6 +9923,8 @@ export class Operator {
 			typeof target.branch !== 'string'
 		)
 			throw new Error('Invalid push request.')
+		const at =
+			added === undefined ? undefined : await this.addedPlace(session.view.projectId, added)
 		this.commits += 1
 		const result = await client
 			.request(
@@ -9439,6 +9934,7 @@ export class Operator {
 					remote: target.remote,
 					branch: target.branch,
 					sessionId: session.runtimeSessionId,
+					...(at ? { folder: at.params.folder } : {}),
 				},
 				PUSH_TIMEOUT_MS,
 			)
@@ -10466,23 +10962,6 @@ export class Operator {
 			return true
 		return Boolean((await this.refreshRetry(session)).closable)
 	}
-	/**
-	 * Ends the development servers of a conversation the watch is archiving, and nothing else of it.
-	 * An engine that cannot leaves them running, and the archive is then refused.
-	 */
-	private async endServers(session: Conversation): Promise<void> {
-		try {
-			await session.client.request(
-				'namzu/jobs/stop-servers',
-				{ sessionId: session.runtimeSessionId },
-				8_000,
-			)
-		} catch (error) {
-			this.diagnostics?.record('ipc_failed', { operation: 'namzu/jobs/stop-servers', error })
-		}
-		this.backgroundWork.invalidate(session.view.id)
-		this.trackBackgroundWork(session.view.id)
-	}
 	/** The folder a conversation works in now, by the id the window names it with. */
 	workPlaceId(sessionId: string): string {
 		const session = this.session(sessionId)
@@ -10598,8 +11077,9 @@ export class Operator {
 		return reply
 	}
 	/** Working-tree changes from the host's git reader; null when there is nothing to review. */
-	async projectChanges(projectId: string): Promise<ProjectChangesView | null> {
-		const { project, folder, params } = this.place(projectId)
+	async projectChanges(projectId: string, added?: string): Promise<ProjectChangesView | null> {
+		const { project, folder, params } =
+			added === undefined ? this.place(projectId) : await this.addedPlace(projectId, added)
 		if (
 			!project.view.trusted ||
 			project.view.isChat ||
@@ -10619,12 +11099,16 @@ export class Operator {
 	}
 	/** Line history from the host's git reader; null when the host cannot read it. */
 	async projectBlame(projectId: string, path: string): Promise<ProjectBlameView | null> {
-		const { project, folder, params } = this.place(projectId)
+		const inside = inAddedFolder(await this.addedFoldersOf(projectId), path)
+		if (inside && !this.place(projectId).project.client.supportsProjectRepositories()) return null
+		const { project, folder, params } = inside
+			? await this.addedPlace(projectId, inside.folder.path)
+			: this.place(projectId)
 		if (project.view.isChat || project.view.palId) return { type: 'error', error: 'not-found' }
 		if (!project.view.trusted || !project.client.supportsProjectBlame()) return null
 		const client = project.client
 		const result = await client
-			.request(PROJECT_BLAME_METHOD, { ...params, path }, 30_000)
+			.request(PROJECT_BLAME_METHOD, { ...params, path: inside ? inside.rel : path }, 30_000)
 			.catch((error: unknown) => this.answerWithoutCopy(params, folder, error))
 		if (this.projects.get(project.view.id) !== project || project.client !== client) return null
 		if (result === null) return null
@@ -10636,16 +11120,22 @@ export class Operator {
 	 * Branches, commits and changes against a base other than HEAD, read by Desktop's own git calls.
 	 * The folder is the operator's record of a trusted project, never the renderer's word.
 	 */
-	async projectCompare(projectId: string, request: unknown): Promise<ProjectCompareReply | null> {
-		const { project, folder } = this.place(projectId)
+	async projectCompare(
+		projectId: string,
+		request: unknown,
+		added?: string,
+	): Promise<ProjectCompareReply | null> {
+		const { project, folder } =
+			added === undefined ? this.place(projectId) : await this.addedPlace(projectId, added)
 		if (!project.view.trusted || project.view.isChat || project.view.palId) return null
 		return this.compareProject(folder, request)
 	}
 	private compareProject = createProjectCompare()
-	async projectDiff(projectId: string, path: string): Promise<ProjectDiffView> {
+	async projectDiff(projectId: string, path: string, added?: string): Promise<ProjectDiffView> {
 		if (typeof path !== 'string' || path.length === 0 || path.length > 1_024)
 			throw new Error('That path is not inside this project.')
-		const { project, folder, params } = this.place(projectId)
+		const { project, folder, params } =
+			added === undefined ? this.place(projectId) : await this.addedPlace(projectId, added)
 		if (!project.view.trusted) throw new ExpectedHostAnswer('Trust this folder first.')
 		if (project.view.isChat || project.view.palId)
 			throw new ExpectedHostAnswer('Changes are only available in a project folder.')
@@ -10747,8 +11237,8 @@ export class Operator {
 		this.emit({ kind: 'project-committed', projectId: project.view.id })
 		return { ok: true }
 	}
-	private stagingProject(projectId: string) {
-		const at = this.place(projectId)
+	private async stagingProject(projectId: string, added?: string) {
+		const at = added === undefined ? this.place(projectId) : await this.addedPlace(projectId, added)
 		const { project } = at
 		if (!project.view.trusted) throw new ExpectedHostAnswer('Trust this folder first.')
 		if (project.view.isChat || project.view.palId)
@@ -10764,9 +11254,10 @@ export class Operator {
 	async projectIndexChanges(
 		projectId: string,
 		scope: ChangeScope,
+		added?: string,
 	): Promise<IndexChangesView | null> {
 		if (scope !== 'staged' && scope !== 'unstaged') throw new Error('Invalid changes request.')
-		const { project, params } = this.stagingProject(projectId)
+		const { project, params } = await this.stagingProject(projectId, added)
 		const client = project.client
 		const result = await client.request(INDEX_CHANGES_METHOD, { scope, ...params })
 		if (this.projects.get(project.view.id) !== project || project.client !== client) return null
@@ -10779,11 +11270,12 @@ export class Operator {
 		projectId: string,
 		scope: ChangeScope,
 		path: string,
+		added?: string,
 	): Promise<IndexDiffView> {
 		if (scope !== 'staged' && scope !== 'unstaged') throw new Error('Invalid changes request.')
 		if (typeof path !== 'string' || path.length === 0 || path.length > 1_024)
 			throw new Error('That path is not inside this project.')
-		const { project, params } = this.stagingProject(projectId)
+		const { project, params } = await this.stagingProject(projectId, added)
 		const view = readIndexDiff(
 			await project.client.request(INDEX_DIFF_METHOD, { scope, path, ...params }),
 		)
@@ -10798,8 +11290,9 @@ export class Operator {
 		projectId: string,
 		request: unknown,
 		trash: (path: string) => Promise<void>,
+		added?: string,
 	): Promise<ChangeOutcomeView> {
-		const { project, folder, params } = this.stagingProject(projectId)
+		const { project, folder, params } = await this.stagingProject(projectId, added)
 		const { action, path, fingerprint, hunk, undo } = (request ?? {}) as Record<string, unknown>
 		if (action !== 'stage' && action !== 'unstage' && action !== 'revert' && action !== 'undo')
 			throw new Error('Invalid change request.')
@@ -10814,7 +11307,11 @@ export class Operator {
 					(hunk !== undefined && !Number.isSafeInteger(hunk))
 		)
 			throw new Error('Invalid change request.')
-		if (await this.replyRunningIn(folder))
+		// A reply in the project can write an added folder too, so it holds both back.
+		if (
+			(await this.replyRunningIn(folder)) ||
+			(added !== undefined && (await this.replyRunningIn(this.place(projectId).folder)))
+		)
 			return {
 				ok: false,
 				reason: BUSY_FOLDER,
@@ -10925,10 +11422,58 @@ export class Operator {
 		this.projectFiles.invalidate(root)
 	}
 	async listProjectDirectory(projectId: string, dir: string): Promise<ProjectFileEntry[]> {
-		return this.projectFiles.list((await this.projectRoots(projectId))[0] as string, dir)
+		const root = (await this.projectRoots(projectId))[0] as string
+		const added = await this.addedFoldersOf(projectId)
+		const inside = inAddedFolder(added, dir)
+		if (inside)
+			return (await this.projectFiles.list(inside.folder.real, inside.rel)).map((entry) => ({
+				...entry,
+				path: addedPath(inside.folder, entry.path),
+			}))
+		const own = await this.projectFiles.list(root, dir)
+		if (dir !== '' || added.length === 0) return own
+		// The added folders lead the tree, each under its whole path.
+		return [
+			...[...added]
+				.sort((a, b) => a.shown.localeCompare(b.shown))
+				.map(
+					(folder): ProjectFileEntry => ({
+						name: folder.shown,
+						path: folder.path,
+						kind: 'directory',
+						added: true,
+					}),
+				),
+			...own,
+		]
 	}
-	async projectFileIndex(projectId: string): Promise<{ paths: string[]; truncated: boolean }> {
-		return this.projectFiles.index((await this.projectRoots(projectId))[0] as string)
+	async projectFileIndex(projectId: string): Promise<ProjectFileList> {
+		const own = await this.projectFiles.index((await this.projectRoots(projectId))[0] as string)
+		const folders = await this.addedFoldersOf(projectId)
+		if (folders.length === 0) return own
+		const walks = await Promise.all(
+			folders.map(async (folder) => ({
+				folder,
+				index: await this.projectFiles.index(folder.real).catch(() => undefined),
+			})),
+		)
+		// One limit over all of them, the project's own first; a large one still leaves each added
+		// folder some to be found by.
+		const least = Math.floor(INDEX_MAX_PATHS / 20)
+		let room = INDEX_MAX_PATHS - own.paths.length
+		let truncated = own.truncated
+		const added = walks.map(({ folder, index }) => {
+			const paths = (index?.paths ?? []).slice(0, Math.max(least, room))
+			room -= paths.length
+			if (!index || index.truncated || paths.length < index.paths.length) truncated = true
+			return {
+				path: folder.path,
+				label: folder.label,
+				paths,
+				folders: index?.folders ?? [],
+			}
+		})
+		return { ...own, truncated, added }
 	}
 	async searchProjectText(
 		projectId: string,
@@ -10941,6 +11486,11 @@ export class Operator {
 		return searchProjectText(root, paths, query, { signal, truncated })
 	}
 	async readProjectFile(projectId: string, path: string): Promise<ProjectFileContent> {
+		const added = inAddedFolder(await this.addedFoldersOf(projectId), path)
+		if (added) {
+			const content = await this.projectFiles.read(added.folder.real, added.rel)
+			return { ...content, path: addedPath(added.folder, content.path) }
+		}
 		return readProjectOrOutput(
 			(await this.projectRoots(projectId))[0] as string,
 			path,
@@ -10972,6 +11522,8 @@ export class Operator {
 	/** One document of the project as bytes, for the page that draws it; nothing outside the folder. */
 	async readProjectDocument(projectId: string, path: string): Promise<ProjectDocument> {
 		try {
+			const added = inAddedFolder(await this.addedFoldersOf(projectId), path)
+			if (added) return await readProjectDocument(added.folder.real, added.rel)
 			const root = (await this.projectRoots(projectId))[0] as string
 			const outside = await outputDocumentPath(root, path, () =>
 				this.projectOutputAccesses(projectId),
@@ -10986,6 +11538,8 @@ export class Operator {
 	/** A ZIP of the project as bytes; the same reach as a document. */
 	async readProjectArchive(projectId: string, path: string): Promise<ProjectArchive> {
 		try {
+			const added = inAddedFolder(await this.addedFoldersOf(projectId), path)
+			if (added) return await readProjectArchive(added.folder.real, added.rel)
 			const root = (await this.projectRoots(projectId))[0] as string
 			const outside = await outputDocumentPath(root, path, () =>
 				this.projectOutputAccesses(projectId),
@@ -11004,8 +11558,14 @@ export class Operator {
 		expectedRevision: string,
 	): Promise<ProjectFileWriteResult> {
 		const [root] = await this.projectRoots(projectId)
+		const added = inAddedFolder(await this.addedFoldersOf(projectId), path)
 		try {
-			return await this.projectFiles.write(root as string, path, contents, expectedRevision)
+			return await this.projectFiles.write(
+				added ? added.folder.real : (root as string),
+				added ? added.rel : path,
+				contents,
+				expectedRevision,
+			)
 		} catch (error) {
 			if (error instanceof ProjectPathError) throw new ExpectedHostAnswer(error.message)
 			throw error
@@ -11178,6 +11738,18 @@ export class Operator {
 		path: string,
 		choose: (defaultName: string) => Promise<string | undefined>,
 	): Promise<{ saved: boolean }> {
+		// A file of an added folder is a file of the project, though no turn wrote it.
+		const added = inAddedFolder(
+			await this.addedFoldersOf(this.session(sessionId).view.projectId),
+			path,
+		)
+		if (added) {
+			const confined = await confineProjectPath(added.folder.real, added.rel)
+			const target = await choose(basename(confined.absolute))
+			if (!target) return { saved: false }
+			await copyFile(confined.absolute, target)
+			return { saved: true }
+		}
 		return saveOutputCopy(this.outputAccess(sessionId), path, {
 			choose,
 			copy: (from, to) => copyFile(from, to),
@@ -11201,7 +11773,25 @@ export class Operator {
 		await this.openIn.open(found.absolute, 'file', target)
 	}
 	async resolveProjectLinks(projectId: string, refs: string[]): Promise<ProjectLinkResolution[]> {
-		return resolveProjectLinks(await this.projectRoots(projectId), refs)
+		const results = await resolveProjectLinks(await this.projectRoots(projectId), refs)
+		// A whole path or a file: link that is not the project's own may sit in an added folder.
+		for (const folder of await this.addedFoldersOf(projectId)) {
+			const open = results.flatMap((result, at) =>
+				!result.path && /^(?:[\\/]|[A-Za-z]:[\\/]|file:)/.test(result.ref) ? [{ result, at }] : [],
+			)
+			if (open.length === 0) break
+			const found = await resolveProjectLinks(
+				[folder.real, ...folder.spellings],
+				open.map((item) => item.result.ref),
+			)
+			found.forEach((link, index) => {
+				const at = open[index]?.at
+				if (at === undefined || !link.path) return
+				const { root: _root, ...rest } = link
+				results[at] = { ...rest, path: addedPath(folder, link.path) }
+			})
+		}
+		return results
 	}
 	async openProjectPath(
 		projectId: string,
@@ -11217,9 +11807,11 @@ export class Operator {
 			target !== 'system'
 		)
 			throw new Error('That way of opening is not supported.')
+		const root = (await this.projectRoots(projectId))[0] as string
+		const added = inAddedFolder(await this.addedFoldersOf(projectId), path)
 		const confined = await confineProjectPath(
-			(await this.projectRoots(projectId))[0] as string,
-			path,
+			added ? added.folder.real : root,
+			added ? added.rel : path,
 		)
 		const kind = (await stat(confined.absolute)).isDirectory() ? 'directory' : 'file'
 		// The kind is read from the file the path really leads to, so a link named like a document
@@ -13134,7 +13726,7 @@ export class Operator {
 		// Background jobs and workflow runs belong to a loaded conversation; any that runs, or
 		// cannot be told, keeps the engine awake.
 		for (const session of sessions) {
-			if (session.needsLoad || !session.hasPrompted) continue
+			if (session.needsLoad || !this.mayHaveJobs(session)) continue
 			try {
 				const jobs = await client.request(
 					'namzu/jobs/list',
@@ -13222,7 +13814,10 @@ export class Operator {
 	}
 	/** Looks for engines to put to sleep now and then; the returned function stops the looking. */
 	startEngineSleeper(everyMs = 30_000): () => void {
-		const timer = setInterval(() => void this.sleepIdleEngines(), everyMs)
+		const timer = setInterval(() => {
+			void this.restUnwatchedServers()
+			void this.sleepIdleEngines()
+		}, everyMs)
 		timer.unref?.()
 		return () => clearInterval(timer)
 	}
@@ -15041,8 +15636,16 @@ export class Operator {
 				throw new ExpectedHostAnswer('Wait for the reply to finish. Your message is kept.')
 			if (!this.canReplace(session))
 				throw new ExpectedHostAnswer(
-					'This message can’t be replaced here. Cancel the edit to send it as a new one.',
+					'This message can’t be replaced here. Send your words from the message box instead.',
 				)
+		}
+		if (options?.rewind !== undefined) {
+			if (options.rewind === null || typeof options.rewind !== 'object' || replaces !== undefined)
+				throw new Error('Invalid message to rewind to.')
+			if (session.running || settling || carrying)
+				throw new ExpectedHostAnswer('Wait for the reply to finish. Your message is kept.')
+			if (!this.canReplace(session) || !session.client.conversationRewind)
+				throw new ExpectedHostAnswer('This conversation can’t be rewound here.')
 		}
 		const captured = this.capturedMessage(session, prompt, files, pasted, options)
 		if (watched) captured.watched = true
@@ -15187,6 +15790,8 @@ export class Operator {
 			...(pasted.length ? { pasted } : {}),
 			...(options?.command && prompt.startsWith('/') ? { command: true as const } : {}),
 			...(replaces ? { replaces } : {}),
+			...(replaces && this.editingInPlace.has(session.view.id) ? { inPlace: true as const } : {}),
+			...(options?.rewind ? { rewind: { ...options.rewind } } : {}),
 			...(route ? { route } : {}),
 			...(options || session.view.palId
 				? { options: resolveComposerSendOptions(options, session.view.palId) }
@@ -15243,7 +15848,7 @@ export class Operator {
 			file.draft = false
 			file.ownerId = session.view.id
 		}
-		if (session.draft === prompt) session.draft = ''
+		if (session.draft === prompt && !captured.inPlace) session.draft = ''
 		this.startRun(session, captured, point)
 	}
 	private async refreshRetry(session: Conversation): Promise<DesktopRetryStatus> {
@@ -15785,13 +16390,19 @@ export class Operator {
 			completeness: page.completeness,
 		}
 	}
-	turnRestoreSupport(sessionId: string): { redo: boolean; rewind: boolean; replace?: boolean } {
+	turnRestoreSupport(sessionId: string): {
+		redo: boolean
+		rewind: boolean
+		replace?: boolean
+		inPlace?: boolean
+	} {
 		const session = this.session(sessionId)
 		const { client } = session
 		return {
 			redo: client.turnRedo,
 			rewind: client.turnRewind,
 			...(this.canReplace(session) ? { replace: true } : {}),
+			...(this.canReplace(session) && client.conversationRewind ? { inPlace: true } : {}),
 		}
 	}
 	/** Editing the last message replaces it: Namzu's own ordinary conversations, on a current engine. */
@@ -15871,12 +16482,14 @@ export class Operator {
 	/** The engine took the edited message: the exchange it replaced leaves the transcript. */
 	private showReplaced(session: Conversation, replacing: Replacing): void {
 		if (session.replacing === replacing) session.replacing = undefined
+		if (replacing.rewound) session.rewound = replacing
 		this.lastSent.delete(session.view.id)
 		this.emit({
 			kind: 'exchange-replaced',
 			sessionId: session.view.id,
 			messageId: replacing.old,
 			byMessageId: replacing.by,
+			...(replacing.rewound ? { rewound: true as const } : {}),
 		})
 	}
 	/** Whether the log no longer holds the old message, for a turn that did not end normally. */
@@ -17382,15 +17995,17 @@ export class Operator {
 					'The shared screen changed before the click. Please repeat the request.',
 				)
 			let replacing: Replacing | undefined
-			let replaced: { ordinal: number; content: string; messageId?: string } | undefined
+			let replaced:
+				| { ordinal: number; content: string; messageId?: string; rewind?: true }
+				| undefined
 			if (item.replaces) {
 				const exchange = await preparing.step(this.lastExchange(session, item.replaces, messageId))
 				if (!exchange || exchange.followed)
 					throw Object.assign(
 						new ExpectedHostAnswer(
 							exchange
-								? 'Namzu went on by itself after that reply. Cancel the edit to send this as a new message.'
-								: 'The message you were editing has changed. Cancel the edit to send this as a new one.',
+								? 'Namzu went on by itself after that reply. Send your words from the message box instead.'
+								: 'The message you were editing has changed. Send your words from the message box instead.',
 						),
 						{ notSent: true },
 					)
@@ -17406,6 +18021,29 @@ export class Operator {
 					by: messageId,
 					userOrdinal: row.userOrdinal,
 					...(id ? { durableId: id } : {}),
+				}
+			}
+			if (item.rewind) {
+				const before = item.rewind
+				const target = await preparing
+					.step(this.forkPrompt(session, session.client, before, { messageId }))
+					.catch((error) => {
+						throw error instanceof Error ? Object.assign(error, { notSent: true }) : error
+					})
+				const id = loggedId(target.row)
+				replaced = {
+					ordinal: target.userOrdinal,
+					content: target.expectedText,
+					...(id ? { messageId: id } : {}),
+					rewind: true,
+				}
+				replacing = {
+					old: before.messageId,
+					by: messageId,
+					userOrdinal: target.userOrdinal,
+					...(id ? { durableId: id } : {}),
+					rewound: true,
+					...(before.earlier === undefined ? {} : { earlier: true as const }),
 				}
 			}
 			// Before the engine is asked, the disk says the message may have reached it, so a kill from
@@ -17582,7 +18220,10 @@ export class Operator {
 			} else if (wake || stoppedUnsent) {
 				// A turn nobody asked for says nothing when it did not start: the news was told already.
 				// A Stop the person asked for needs no explanation.
-			} else if (!repeatFailed && (wasNotSent(error) || (item.replaces && !dispatched))) {
+			} else if (
+				!repeatFailed &&
+				(wasNotSent(error) || ((item.replaces || item.rewind) && !dispatched))
+			) {
 				notSent = true
 				this.emit({ kind: 'prompt-unsent', sessionId: session.view.id, messageId })
 				this.state(session, refusal ?? notSentText(error))
@@ -17604,7 +18245,13 @@ export class Operator {
 				item.sent === true &&
 				session.starting === item &&
 				session.turn.phase === 'lost'
-			if (unconfirmed) session.turn.holdBack({ ...item, sent: undefined, uncertainLiveInput: true })
+			if (unconfirmed)
+				session.turn.holdBack({
+					...item,
+					sent: undefined,
+					rewind: undefined,
+					uncertainLiveInput: true,
+				})
 			let unsent = notSent
 			if (
 				!repeatFailed &&
@@ -17665,6 +18312,7 @@ export class Operator {
 			// other words there, waits in the list instead, with its files.
 			if (
 				unsent &&
+				!item.inPlace &&
 				!this.closing &&
 				!(holdable && item.waited) &&
 				((!session.draft && (session.draftRevision ?? 0) === item.draftRevision) ||
@@ -17677,8 +18325,11 @@ export class Operator {
 				this.persistDesktop(true)
 			}
 			const heldAgain =
-				unconfirmed || (unsent && holdable && !this.closing && restoredDraft === undefined)
-			if (heldAgain && !unconfirmed) session.turn.holdBack({ ...item, sent: undefined })
+				unconfirmed ||
+				(unsent && holdable && !item.inPlace && !this.closing && restoredDraft === undefined)
+			// Held for later it is a message of its own: a rewind is only ever made by a send of now.
+			if (heldAgain && !unconfirmed)
+				session.turn.holdBack({ ...item, sent: undefined, rewind: undefined })
 			// While the app closes it stays kept; otherwise it is in the transcript or back with the person.
 			if (!this.closing) this.started(session, item)
 			const replacing = session.replacing
@@ -17699,11 +18350,23 @@ export class Operator {
 				if (this.lastSent.size > KEPT_SENT_MESSAGES && oldest !== undefined)
 					this.lastSent.delete(oldest)
 			}
+			// A newer edit took the place of the one these were kept for.
+			if (item.inPlace && !notSent) {
+				for (const id of this.editFiles.get(session.view.id) ?? [])
+					if (this.attachmentFiles.get(id)?.draft === false) this.attachmentFiles.delete(id)
+				this.editFiles.set(
+					session.view.id,
+					files.map((file) => file.view.id),
+				)
+			}
 			for (const file of files) {
-				if (completed || admitted) this.attachmentFiles.delete(file.view.id)
+				// A refused edit's files are still its old message's, in the editor.
+				if (completed || admitted || (item.inPlace && notSent))
+					this.attachmentFiles.delete(file.view.id)
 				// A message still kept at a quit keeps its files with it, not in the box as well.
 				else if (session.starting !== item && !heldAgain) {
-					file.draft = true
+					// An edit's files are kept for its reply without appearing in the message box.
+					file.draft = !item.inPlace
 					file.ownerId = session.view.id
 				}
 			}
@@ -17745,10 +18408,15 @@ export class Operator {
 					session.client.supportsTurnRetry() ? this.refreshRetry(session) : undefined,
 					this.refreshUndoQuietly(session),
 					this.readTasksSnapshot(session, true),
+					// A message being taken back is named by the id it has now; the line waits.
+					session.rewound && !this.takingBack.has(session.view.id)
+						? this.nameRewind(session, session.rewound)
+						: undefined,
 				])
 			// The request did not go on in the worktree, so an archive it asked for is not made either.
 			if (prompt === WORKTREE_WAKE_PREFIX && (!completed || session.turn.stopRequested))
 				this.selfArchive.delete(session.view.id)
+			session.rewound = undefined
 			this.settleReply(session, settlement, {
 				completed,
 				released,
@@ -18367,12 +19035,16 @@ export class Operator {
 		session.turn.holdWithdrawal(withdrawal)
 		try {
 			const sending = session.starting
+			const rewound = session.replacing?.rewound ? session.replacing : session.rewound
 			// A stop that fails is the window's to hear, so that Stop can be pressed again.
 			await this.cancel(sessionId)
 			await settling
-			return await this.withdrawStopped(session, messageId, sending).catch(
+			const result = await this.withdrawStopped(session, messageId, sending).catch(
 				(): TakeBackResult => ({ outcome: 'failed' }),
 			)
+			// The message may be gone; the rewind it made stands, and its line is named now.
+			if (rewound) await this.nameRewind(session, rewound).catch(() => undefined)
+			return result
 		} finally {
 			this.takingBack.delete(sessionId)
 			session.turn.releaseWithdrawal(withdrawal)
@@ -18483,10 +19155,10 @@ export class Operator {
 		if (project) this.commitConversationView(session, project)
 	}
 	/**
-	 * Puts the person's last message and its files back in the box to be changed. Nothing is sent
-	 * and nothing is replaced until they send it.
+	 * The person's last message with its files, read back to be changed. It touches neither the
+	 * message box nor what is attached there.
 	 */
-	async reopenLastMessage(sessionId: string, messageId: string): Promise<ReopenedMessage> {
+	private async readLastMessage(sessionId: string, messageId: string) {
 		const session = this.session(sessionId)
 		const busy = () => {
 			if (session.running || session.admitting || this.changingPlugins.has(sessionId))
@@ -18501,6 +19173,8 @@ export class Operator {
 		// The saved history says whether the message can be replaced, and holds the files of one
 		// sent before the app last started. Without it the words still come back.
 		const exchange = await this.lastExchange(session, messageId).catch(() => undefined)
+		const saved = exchange && loggedId(exchange.row)
+		if (saved) session.editedRow = { messageId, saved }
 		const kept = this.lastSent.get(sessionId)
 		const sent = kept?.messageId === messageId ? kept : undefined
 		const whole = exchange?.row.whole === true
@@ -18515,6 +19189,36 @@ export class Operator {
 		busy()
 		if (this.lastUserMessage(session).messageId !== messageId)
 			throw new ExpectedHostAnswer('Only your last message can be edited.')
+		return {
+			session,
+			restored,
+			back: {
+				text: restored.text,
+				...(sent?.pasted?.length ? { pasted: sent.pasted } : {}),
+				replaces: Boolean(
+					this.canReplace(session) &&
+						exchange &&
+						!exchange.shortened &&
+						!exchange.steered &&
+						!exchange.followed,
+				),
+				...(restored.missing.length ? { missing: restored.missing } : {}),
+			},
+		}
+	}
+	/**
+	 * Reads the person's last message back to be changed. Nothing is sent and nothing is replaced
+	 * until they send it. Its words and files go into the message box, unless it is edited
+	 * `inPlace`: then the box keeps what the person has in it.
+	 */
+	async reopenLastMessage(
+		sessionId: string,
+		messageId: string,
+		options?: { inPlace?: boolean },
+	): Promise<ReopenedMessage> {
+		const { session, restored, back } = await this.readLastMessage(sessionId, messageId)
+		if (options?.inPlace === true)
+			return { ...back, attachments: restored.files.map((file) => ({ ...file.view })) }
 		// Read after the waits: what was typed or attached meanwhile is never written over.
 		const drafts = [...this.attachmentFiles.values()].filter(
 			(file) => file.ownerId === sessionId && file.draft,
@@ -18532,18 +19236,55 @@ export class Operator {
 				Object.assign(file, { ownerId: sessionId, draft: true }),
 			)
 		this.persistDesktop()
-		return {
-			text: restored.text,
-			attachments: this.attachments(sessionId),
-			...(sent?.pasted?.length ? { pasted: sent.pasted } : {}),
-			replaces: Boolean(
-				this.canReplace(session) &&
-					exchange &&
-					!exchange.shortened &&
-					!exchange.steered &&
-					!exchange.followed,
-			),
-			...(restored.missing.length ? { missing: restored.missing } : {}),
+		return { ...back, attachments: this.attachments(sessionId) }
+	}
+	/**
+	 * Sends new words in place of the person's last message, with the files it carried. The message
+	 * box and what is attached there stay as they are.
+	 */
+	async editLastMessage(
+		sessionId: string,
+		messageId: string,
+		prompt: string,
+		options?: DesktopSendOptions,
+	): Promise<void> {
+		const session = this.session(sessionId)
+		const halts = session.turn.halts
+		const { restored } = await this.readLastMessage(sessionId, messageId)
+		// A Stop pressed while the message was read back ends this send before it starts.
+		if (session.turn.halts !== halts)
+			throw Object.assign(new StoppedBeforeSend(), { notSent: true })
+		// What the editor showed goes with the message, or nothing does.
+		if (restored.files.length < (options?.attachmentIds?.length ?? 0))
+			throw new ExpectedHostAnswer(
+				'A file of this message can’t be read any more, so it wasn’t sent.',
+			)
+		// A send takes drafts only. The new message gets copies of its own: a file of the old one may
+		// also be waiting in the message box, and stays there whatever becomes of this send.
+		const copies = restored.files.map((file) => ({
+			...file,
+			view: { ...file.view, id: randomUUID() },
+			ownerId: sessionId,
+			draft: true,
+		}))
+		for (const file of copies) this.attachmentFiles.set(file.view.id, file)
+		try {
+			// `send` captures the message before it first waits, so the mark is this message's alone.
+			let sending: void | Promise<void>
+			this.editingInPlace.add(sessionId)
+			try {
+				sending = this.send(sessionId, prompt, {
+					...options,
+					replaces: messageId,
+					attachmentIds: copies.map((file) => file.view.id),
+				})
+			} finally {
+				this.editingInPlace.delete(sessionId)
+			}
+			await sending
+		} catch (error) {
+			for (const file of copies) this.attachmentFiles.delete(file.view.id)
+			throw error
 		}
 	}
 	/**
@@ -18579,22 +19320,29 @@ export class Operator {
 		const typed =
 			whole && content ? splitAttachmentWrapper(content, 'edit') : { text: message.text }
 		const text = attachedDocuments(typed.text).text.trim()
+		/** The text files and documents the saved prompt names. */
+		const carried: AttachmentView[] = []
 		if ('attachments' in typed) {
-			for (const view of typed.attachments)
-				if (view.kind === 'text' && !views.some((item) => item.name === view.name)) views.push(view)
+			for (const view of typed.attachments) if (view.kind === 'text') carried.push(view)
 			// A held message that was cut may lack the notes under a picture's name.
 			const noted = withPictureNotes(views, typed.attachments)
 			views.splice(0, views.length, ...noted)
 		}
 		for (const document of named)
-			if (!views.some((view) => view.name === document.name))
-				views.push({
-					id: document.path,
-					name: document.name,
-					kind: 'text',
-					size: 0,
-					mediaType: '',
-				})
+			carried.push({
+				id: document.path,
+				name: document.name,
+				kind: 'text',
+				size: 0,
+				mediaType: '',
+			})
+		// Each file of a name is one of its own: only as many are left out as the message shows already.
+		const shown = views.filter((view) => view.kind === 'text').map((view) => view.name)
+		for (const view of carried) {
+			const at = shown.indexOf(view.name)
+			if (at < 0) views.push(view)
+			else shown.splice(at, 1)
+		}
 		// The history cuts a very long prompt, and a cut file is not the file.
 		const bodies =
 			content && (whole || content.length < HISTORY_TEXT_LIMIT)
@@ -18607,14 +19355,17 @@ export class Operator {
 		)
 		for (const view of views) {
 			const held = this.attachmentFiles.get(view.id)
+			const document = named.findIndex((item) => item.name === view.name)
+			const body = bodies.findIndex((item) => item.name === view.name)
 			if (held?.ownerId === sessionId) {
 				files.push(held)
+				// Its saved copy is not another file of that name.
+				if (held.document && document >= 0) named.splice(document, 1)
+				else if (held.text !== undefined && body >= 0) bodies.splice(body, 1)
 				continue
 			}
 			try {
 				let bytes: Uint8Array | undefined
-				const document = named.findIndex((item) => item.name === view.name)
-				const body = bodies.findIndex((item) => item.name === view.name)
 				if (view.kind === 'image' && view.source) {
 					const url = await this.readAttachmentImage(
 						sessionId,
@@ -19525,7 +20276,8 @@ export class Operator {
 				!session ||
 				session.view.projectId !== project.view.id ||
 				// A thread asks whenever it needs to, whether or not the chat is replying.
-				(!session.running && !(asker?.detached && !this.closing)) ||
+				(!session.running &&
+					!((asker?.detached || params.outsideTurn === true) && !this.closing)) ||
 				(session.view.palId &&
 					(this.changingPals.has(session.view.palId) ||
 						this.operatorComputers.has(session.view.palId))) ||
@@ -19675,6 +20427,7 @@ export class Operator {
 				projectId: project.view.id,
 				calls,
 				...(asker ? { asker } : {}),
+				...(params.outsideTurn === true ? { outsideTurn: true as const } : {}),
 				...(folders.length > 0 ? { folders } : {}),
 				...(offered ? { folderOffer: { path: offered } } : {}),
 				...(decision.kind !== 'ask-app' && this.grantsFor(session.view.id).sharesScreen(calls)
@@ -19769,11 +20522,29 @@ export class Operator {
 		if (session.running || session.admitting || this.changingPlugins.has(sessionId)) return
 		await this.readTasksSnapshot(session, true)
 	}
+	/**
+	 * Conversations the person started a development server in from the Browser pane. One nothing
+	 * was ever sent in then has a job of its own, which is watched, listed and stopped like any.
+	 */
+	private readonly devServerConversations = new Set<string>()
+	/**
+	 * Each conversation's servers as last told, null where it had none to show: what a sleeping
+	 * engine's are shown from.
+	 */
+	private readonly devServerViews = new Map<string, DevServersView | null>()
+	/** Which servers were stopped because nobody looked, and since when each conversation has not. */
+	private readonly serverRest = new ServerRest()
+	private restingServers = false
 	/** The workflow runs of each conversation at its last read, for while its engine sleeps. */
 	private readonly workflowReadings = new WeakMap<Conversation, unknown[]>()
 	async jobs(sessionId: string): Promise<unknown> {
 		const session = this.session(sessionId)
-		if (session.projection.messages.length === 0 && !session.running) return []
+		if (
+			session.projection.messages.length === 0 &&
+			!session.running &&
+			!this.devServerConversations.has(session.view.id)
+		)
+			return []
 		// Read every few seconds while the list is on screen: no reason to start a sleeping engine.
 		// Only workflow runs are saved: a command and its output go with the engine that ran it.
 		if (session.client.isSleeping?.()) return this.workflowReadings.get(session) ?? []
@@ -20117,6 +20888,267 @@ export class Operator {
 		})) as { on?: unknown; reason?: unknown } | null
 		if (typeof reply?.on !== 'boolean') return undefined
 		return { on: reply.on, ...(typeof reply.reason === 'string' ? { reason: reply.reason } : {}) }
+	}
+	/** The background jobs of a conversation that are its development servers, running. */
+	private async serverJobs(client: RuntimeClient, sessionId: string): Promise<Set<string>> {
+		if (!client.supportsDevServers()) return new Set()
+		const view = readDevServers(
+			await client.request('namzu/dev-servers/list', { sessionId }).catch(() => null),
+		)
+		return new Set(
+			view?.servers.flatMap((server) => (server.live && server.jobId ? [server.jobId] : [])),
+		)
+	}
+	/** A conversation whose servers the Browser pane works: an ordinary one, on an engine that can. */
+	private devServerSession(sessionId: string): Conversation | undefined {
+		const session = this.session(sessionId)
+		const { palId, harness } = session.view
+		if (palId || (harness && harness !== 'namzu') || session.computerSession) return undefined
+		return session.client.supportsDevServers() ? session : undefined
+	}
+	private assertServerName(name: unknown): asserts name is string {
+		if (typeof name !== 'string' || !name || name.length > 200) throw new Error('Invalid server.')
+	}
+	/**
+	 * The conversation's development servers, or undefined where it has none to show. Read every few
+	 * seconds while they are on screen, so a sleeping engine is not started for it again: none of
+	 * its servers runs, and what it last told is shown so.
+	 */
+	async devServers(sessionId: string): Promise<DevServersView | undefined> {
+		const session = this.devServerSession(sessionId)
+		if (!session) return undefined
+		const last = this.devServerViews.get(session.view.id)
+		if (last !== undefined && session.client.isSleeping?.())
+			return last === null ? undefined : this.serverRest.show(session.view.id, atRest(last), false)
+		const view = readDevServers(
+			await session.client.request('namzu/dev-servers/list', {
+				sessionId: session.runtimeSessionId,
+			}),
+		)
+		if (!view) {
+			this.devServerViews.set(session.view.id, null)
+			return undefined
+		}
+		this.devServerViews.set(session.view.id, view)
+		return this.serverRest.show(session.view.id, view, true)
+	}
+	/**
+	 * Starts a server of the project's file for the person, under the conversation's permission
+	 * mode. The engine asks them where that mode and its rules say so.
+	 */
+	async devServerRun(sessionId: string, name: unknown): Promise<void> {
+		this.assertServerName(name)
+		const session = this.devServerSession(sessionId)
+		if (!session) throw new Error('This conversation has no development servers.')
+		if (session.needsLoad) await this.reattach(session)
+		this.devServerConversations.add(session.view.id)
+		this.serverRest.drop(session.view.id, name)
+		await session.client.request('namzu/dev-servers/run', {
+			sessionId: session.runtimeSessionId,
+			name,
+			permissionMode: this.chosenMode(session),
+		})
+		this.backgroundWork.invalidate(session.view.id)
+		this.trackBackgroundWork(session.view.id)
+	}
+	/**
+	 * The servers the project's files tell of, or undefined where the conversation can look for
+	 * none. Reading them runs nothing and asks no model.
+	 */
+	async devServerDetect(sessionId: string): Promise<DevServerCandidateView[] | undefined> {
+		const session = this.devServerSession(sessionId)
+		if (!session?.client.supportsDevServerFind()) return undefined
+		return (
+			readDevServerCandidates(
+				await session.client.request('namzu/dev-servers/detect', {
+					sessionId: session.runtimeSessionId,
+				}),
+			) ?? undefined
+		)
+	}
+	/** Writes a found server into the project's file. Running it is `devServerRun`. */
+	async devServerAdd(sessionId: string, name: unknown): Promise<DevServerAddView> {
+		this.assertServerName(name)
+		const session = this.devServerSession(sessionId)
+		if (!session?.client.supportsDevServerFind())
+			throw new Error('This conversation has no development servers.')
+		if (session.needsLoad) await this.reattach(session)
+		return readDevServerAdd(
+			await session.client.request('namzu/dev-servers/add', {
+				sessionId: session.runtimeSessionId,
+				name,
+			}),
+		)
+	}
+	async devServerStop(sessionId: string, name: unknown): Promise<void> {
+		this.assertServerName(name)
+		const session = this.devServerSession(sessionId)
+		if (session) this.serverRest.drop(session.view.id, name)
+		if (!session || session.client.isSleeping?.()) return
+		await session.client.request('namzu/dev-servers/stop', {
+			sessionId: session.runtimeSessionId,
+			name,
+		})
+		this.backgroundWork.invalidate(session.view.id)
+		this.trackBackgroundWork(session.view.id)
+	}
+	/** Whether a conversation is replying or waits for something. */
+	private atWork(session: Conversation): boolean {
+		return Boolean(
+			session.running ||
+				session.admitting ||
+				session.reattaching ||
+				session.selectionPending ||
+				session.permissions.size > 0 ||
+				session.queue.some(willRun) ||
+				session.projection.retry?.awaitsNetwork,
+		)
+	}
+	/** The folder its servers run for: its own copy of the project, else the project's. */
+	private servedFolder(session: Conversation): string | undefined {
+		return (
+			this.checkouts.get(session.view.id)?.folder ??
+			this.projects.get(session.view.projectId)?.view.path
+		)
+	}
+	private onView(sessionId: string): boolean {
+		return this.options.viewedConversations?.().has(sessionId) === true
+	}
+	private clock(): number {
+		return (this.options.engineSleep?.now ?? Date.now)()
+	}
+	/**
+	 * Stops the development servers of a conversation that has been off screen and idle for half
+	 * an hour, unless another conversation on its folder was in use lately. Nothing else it runs is
+	 * touched; anything else still running keeps its servers, as something it waits for.
+	 */
+	async restUnwatchedServers(): Promise<void> {
+		if (this.restingServers || this.closing) return
+		this.restingServers = true
+		try {
+			const now = this.clock()
+			this.serverRest.prune(this.conversations)
+			const sessions = [...this.conversations.values()]
+			for (const session of sessions)
+				if (this.onView(session.view.id) || this.atWork(session))
+					this.serverRest.use(session.view.id, now)
+			for (const session of sessions)
+				if (this.serverRest.due(session.view.id, now))
+					await this.restServers(session, now).catch((error: unknown) =>
+						this.diagnostics?.record('ipc_failed', { operation: 'devServerRest', error }),
+					)
+		} finally {
+			this.restingServers = false
+		}
+	}
+	private async restServers(session: Conversation, now: number): Promise<void> {
+		const { id, projectId, palId } = session.view
+		const { client } = session
+		if (
+			palId ||
+			session.needsLoad ||
+			!this.mayHaveJobs(session) ||
+			client.isSleeping?.() ||
+			!client.supportsDevServerRest()
+		)
+			return this.serverRest.settle(id)
+		// The servers of a folder serve whoever works on it.
+		const folder = this.servedFolder(session)
+		const shared = [...this.conversations.values()].some(
+			(other) =>
+				other !== session &&
+				this.servedFolder(other) === folder &&
+				this.serverRest.recent(other.view.id, now),
+		)
+		if (shared || this.threadsAtWork(projectId) > 0) return
+		const sessionId = session.runtimeSessionId
+		const view = readDevServers(
+			await client.request('namzu/dev-servers/list', { sessionId }, 8_000),
+		)
+		const served = view?.servers.filter((server) => server.live && server.jobId) ?? []
+		if (served.length === 0) return this.serverRest.settle(id)
+		const jobs = await client.request('namzu/jobs/list', { sessionId }, 8_000)
+		const theirs = new Set(served.map((server) => server.jobId))
+		if (
+			!Array.isArray(jobs) ||
+			jobs.some(
+				(job) => job?.recoveryRequired || (job?.status === 'running' && !theirs.has(job.id)),
+			)
+		)
+			return
+		if (client.supportsWorkflows()) {
+			const reply = (await client.request('namzu/workflows/list', { sessionId }, 8_000)) as
+				| { runs?: unknown }
+				| undefined
+			if (
+				!Array.isArray(reply?.runs) ||
+				reply.runs.some((run: { status?: unknown }) => run?.status === 'running')
+			)
+				return
+		}
+		// The look took time: the person may be back, or a reply under way.
+		if (this.onView(id) || this.atWork(session)) return this.serverRest.use(id, this.clock())
+		const rested = readDevServersRested(
+			await client.request('namzu/dev-servers/rest', { sessionId }),
+		)
+		this.serverRest.keep(
+			id,
+			rested.map((each) => ({
+				...each,
+				url: served.find((server) => server.name === each.name)?.url,
+			})),
+		)
+		this.serverRest.settle(id)
+		this.backgroundWork.invalidate(id)
+		this.trackBackgroundWork(id)
+	}
+	/**
+	 * The person is back at the page of a server that was stopped unwatched: what was stopped then
+	 * starts again on its port, with nobody asked. One whose entry changed, or that may no longer
+	 * run unasked, stays stopped.
+	 */
+	async devServerWake(sessionId: string): Promise<void> {
+		const session = this.devServerSession(sessionId)
+		if (!session?.client.supportsDevServerRest()) return
+		const id = session.view.id
+		// A window that is not up still draws its pane: nobody is back at it.
+		if (this.options.viewedConversations && !this.onView(id)) return
+		const resting = this.serverRest.wake(id)
+		if (resting.length === 0) return
+		this.serverRest.use(id, this.clock())
+		try {
+			if (session.needsLoad) await this.reattach(session)
+			for (const { name, port, digest, approved } of resting) {
+				const reply = (await session.client.request('namzu/dev-servers/wake', {
+					sessionId: session.runtimeSessionId,
+					name,
+					port,
+					digest,
+					...(approved ? { approved } : {}),
+					permissionMode: this.chosenMode(session),
+				})) as { started?: unknown } | null
+				this.serverRest.woke(id, name, reply?.started === true)
+			}
+		} finally {
+			// Whatever was not answered for stands stopped.
+			for (const { name } of resting) this.serverRest.woke(id, name, false)
+		}
+		this.backgroundWork.invalidate(id)
+		this.trackBackgroundWork(id)
+	}
+	/** The end of a server's output, or undefined where there is none to show. */
+	async devServerLog(sessionId: string, name: unknown): Promise<DevServerOutputView | undefined> {
+		this.assertServerName(name)
+		const session = this.devServerSession(sessionId)
+		if (!session || session.client.isSleeping?.()) return undefined
+		return (
+			readDevServerOutput(
+				await session.client.request('namzu/dev-servers/log', {
+					sessionId: session.runtimeSessionId,
+					name,
+				}),
+			) ?? undefined
+		)
 	}
 	async stopJob(sessionId: string, jobId: string): Promise<void> {
 		const session = this.session(sessionId)

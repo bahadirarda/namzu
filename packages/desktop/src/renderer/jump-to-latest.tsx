@@ -24,11 +24,19 @@ export function boxesMeet(a: Box, b: Box): boolean {
  * under the pointer or the keyboard. It steps aside, unseen, from whatever the keyboard has focused
  * under it.
  */
+/** What the button says beside its arrow while replies wait below. */
+export function newRepliesLabel(count: number): string {
+	return count === 1 ? '1 new reply' : `${count} new replies`
+}
+
 export function JumpToLatest({
 	shown,
 	working,
+	replies = 0,
 	onJump,
 }: {
+	/** Unseen replies below the reader, counted on the button. */
+	replies?: number
 	/** The reader is away from the end. */
 	shown: boolean
 	/** The conversation's turn is running. */
@@ -82,8 +90,9 @@ export function JumpToLatest({
 			className="transcript-latest"
 			variant="glass"
 			size="icon"
-			aria-label="Jump to latest messages"
+			aria-label={replies ? newRepliesLabel(replies) : 'Jump to latest messages'}
 			title="Jump to latest messages"
+			data-replies={replies ? '' : undefined}
 			data-leaving={shown ? undefined : ''}
 			data-working={working ? '' : undefined}
 			data-yields={yields ? '' : undefined}
@@ -94,6 +103,7 @@ export function JumpToLatest({
 		>
 			{working && <WorkMark />}
 			<ArrowDown aria-hidden="true" />
+			{replies > 0 && <span className="transcript-latest-replies">{newRepliesLabel(replies)}</span>}
 		</Button>
 	)
 }

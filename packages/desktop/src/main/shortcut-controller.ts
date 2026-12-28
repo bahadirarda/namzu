@@ -1,8 +1,15 @@
 import type { ShortcutState } from '../shared/os-state.js'
-import { isAccelerator } from '../shared/shortcuts.js'
+import { isAccelerator, sameShortcut } from '../shared/shortcuts.js'
 
 /** The global shortcuts Namzu can hold. */
-export type ShortcutSlot = 'quickEntry' | 'voice' | 'controlBar' | 'controlStop' | 'controlVoice'
+export type ShortcutSlot =
+	| 'quickEntry'
+	| 'voice'
+	| 'controlBar'
+	| 'controlStop'
+	| 'controlVoice'
+	| 'dictateAnywhere'
+	| 'miniWindow'
 
 /** One value for each slot; the Computer Use bar's own may be left out. */
 type PerSlot<T> = Record<'quickEntry' | 'voice', T> & Partial<Record<ShortcutSlot, T>>
@@ -22,7 +29,36 @@ const SLOTS: readonly ShortcutSlot[] = [
 	'controlBar',
 	'controlStop',
 	'controlVoice',
+	'dictateAnywhere',
+	'miniWindow',
 ]
+
+const COMPUTER_USE: readonly ShortcutSlot[] = ['controlBar', 'controlStop', 'controlVoice']
+
+/**
+ * Why another Namzu shortcut must not take these keys: Computer Use holds its own only while it
+ * runs, so they are kept free for it all along. `settings` holds the keys chosen for it.
+ */
+export function keptForComputerUse(
+	slot: ShortcutSlot,
+	accelerator: string,
+	settings: {
+		controlBarShortcut?: string
+		controlStopShortcut?: string
+		controlVoiceShortcut?: string
+	},
+	platform: NodeJS.Platform,
+): string | undefined {
+	if (COMPUTER_USE.includes(slot)) return undefined
+	const mac = platform === 'darwin'
+	const kept = [
+		...(mac ? [settings.controlBarShortcut, settings.controlStopShortcut] : []),
+		...(mac || platform === 'win32' ? [settings.controlVoiceShortcut] : []),
+	]
+	return kept.some((keys) => keys && sameShortcut(keys, accelerator))
+		? `${accelerator} is a Computer Use shortcut, so this one is not registered. Choose other keys.`
+		: undefined
+}
 
 /**
  * Holds the global shortcuts the person chose and says, for each, whether the system really gave
@@ -41,7 +77,11 @@ export class ShortcutController {
 	sync(wanted: PerSlot<string>): void {
 		// Release every slot that changes first, so keys one slot gives up can be claimed by the other.
 		const changing = SLOTS.filter(
-			(slot) => this.held.get(slot) !== wanted[slot] || !this.states.get(slot)?.registered,
+			(slot) =>
+				this.held.get(slot) !== wanted[slot] ||
+				!this.states.get(slot)?.registered ||
+				// Computer Use may since have been given the keys another shortcut holds.
+				(!COMPUTER_USE.includes(slot) && !!this.system.reserved?.(slot, wanted[slot] ?? '')),
 		)
 		for (const slot of changing) {
 			const current = this.held.get(slot)

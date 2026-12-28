@@ -24,6 +24,26 @@ export function liveFilesIn(prompt: string): { kind: LiveKind; path: string }[] 
 	}))
 }
 
+/** A message as it is drawn: the words of it, and each file or folder it names. */
+export type LivePart = { words: string } | { kind: LiveKind; path: string }
+
+/** The message cut at the files and folders it names, in the order it holds them. */
+export function liveParts(prompt: string): LivePart[] {
+	const parts: LivePart[] = []
+	let from = 0
+	for (const match of prompt.matchAll(LIVE_BLOCK)) {
+		const words = prompt.slice(from, match.index)
+		if (words.trim()) parts.push({ words: words.replace(/^\n+|\n+$/g, '') })
+		parts.push({ kind: match[1] === 'Folder' ? 'folder' : 'file', path: match[2] ?? '' })
+		from = match.index + match[0].length
+	}
+	// A message that names nothing is its words exactly as they are.
+	if (!parts.length) return [{ words: prompt }]
+	const rest = prompt.slice(from)
+	if (rest.trim()) parts.push({ words: rest.replace(/^\n+|\n+$/g, '') })
+	return parts
+}
+
 /**
  * The message with each named path that `move` answers for written as that answer, and where a
  * place in the message as it was is now.

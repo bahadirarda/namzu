@@ -9,8 +9,9 @@ const initial = lettering
 	.join('\n')
 
 /** The first letter of the canonical wordmark, for compact identity slots. A pack's small logo takes its place. */
-export function WordmarkInitial() {
-	const brand = readBrand()
+export function WordmarkInitial({
+	brand = readBrand(),
+}: { brand?: ReturnType<typeof readBrand> } = {}) {
 	if (brand?.logo)
 		return <img className="brand-mark-image" src={brand.logo.dataUrl} alt={brand.productName} />
 	if (brand)

@@ -381,3 +381,9 @@
 		opacity: 1;
 	}
 }
+/* A development server's address, beside its name. */
+.session-label .task-address {
+	margin-inline-start: 6px;
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+}

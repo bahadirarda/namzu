@@ -1440,3 +1440,183 @@ describe('floating computer task', () => {
 		expect(host.send).toHaveBeenCalledTimes(1)
 	})
 })
+
+describe('taking back a task to send it again with what was added', () => {
+	const whole = 'open the notes and write tomorrow’s list'
+	const call = (status: 'pending' | 'completed', title = 'computer_use'): DesktopEvent => ({
+		kind: 'update',
+		sessionId: 'own',
+		projectId: 'project',
+		update: {
+			kind: 'tool_call',
+			toolCallId: 'c1',
+			title,
+			status,
+			view: { kind: 'generic', label: title },
+		},
+	})
+	const step = (verdict: 'looked' | 'sent' | 'confirmed' | 'not_sent'): DesktopEvent => ({
+		kind: 'computer-step',
+		sessionId: 'own',
+		step: { sessionId: 'own', at: '2026-01-01T00:00:00.000Z', action: 'clicked', verdict },
+	})
+	const pointer = (kind: 'move' | 'click' | 'control'): DesktopEvent => ({
+		kind: 'computer-pointer',
+		sessionId: 'own',
+		point: { kind, x: 1, y: 1 },
+	})
+	const cancelled = {
+		...done,
+		update: { kind: 'turn_ended', stopReason: 'cancelled', turnId: 'first' },
+	} as const satisfies DesktopEvent
+
+	async function working() {
+		const parts = fixture()
+		await parts.task.send('open the notes')
+		parts.host.paint.mockClear()
+		return parts
+	}
+	/** The bar shows one task at work from the first request to the second. */
+	const painted = (host: ReturnType<typeof fixture>['host']) =>
+		host.paint.mock.calls.map(([state]) => (state as ControlBarState).running)
+
+	it.each([
+		['the receipt first', [cancelled, idle]],
+		['idle first', [idle, cancelled]],
+	])('sends the whole request once the first is really over, %s', async (_name, events) => {
+		const { task, host } = await working()
+		const outcome = task.restart(() => whole)
+		expect(host.cancel).toHaveBeenCalledExactlyOnceWith('own')
+		task.observe(events[0] as DesktopEvent)
+		expect(host.send).toHaveBeenCalledOnce()
+		task.observe(events[1] as DesktopEvent)
+		await expect(outcome).resolves.toBe('sent')
+		expect(host.send).toHaveBeenLastCalledWith('own', whole)
+		expect(host.create).toHaveBeenCalledOnce()
+		expect(painted(host)).toEqual([true])
+		expect(task.state.error).toBeUndefined()
+		expect(host.finished).not.toHaveBeenCalled()
+	})
+
+	it('waits for a call still running, and goes on when it only looked', async () => {
+		const { task, host } = await working()
+		task.observe(call('pending'))
+		const outcome = task.restart(() => whole)
+		expect(host.cancel).not.toHaveBeenCalled()
+		task.observe(step('looked'))
+		task.observe(call('completed'))
+		expect(host.cancel).toHaveBeenCalledOnce()
+		task.observe(cancelled)
+		task.observe(idle)
+		await expect(outcome).resolves.toBe('sent')
+	})
+
+	it.each([
+		['a click', step('sent')],
+		['a confirmed step', step('confirmed')],
+		['a step that did not arrive', step('not_sent')],
+		['a pointer press', pointer('control')],
+		['another tool', call('pending', 'computer_task')],
+	])('never starts again a task that has done something: %s', async (_name, event) => {
+		const { task, host } = await working()
+		task.observe(event)
+		expect(task.restart(() => whole)).toBeUndefined()
+		expect(host.cancel).not.toHaveBeenCalled()
+	})
+
+	it('a look and a moving pointer are not something done', async () => {
+		const { task } = await working()
+		task.observe(step('looked'))
+		task.observe(pointer('move'))
+		task.observe(call('pending'))
+		task.observe(call('completed'))
+		expect(task.restart(() => whole)).toBeDefined()
+	})
+
+	it('leaves the task as it is when the call it waited for acted', async () => {
+		const { task, host } = await working()
+		task.observe(call('pending'))
+		const outcome = task.restart(() => whole)
+		task.observe(step('sent'))
+		task.observe(call('completed'))
+		await expect(outcome).resolves.toBe('refused')
+		expect(host.cancel).not.toHaveBeenCalled()
+		expect(task.state.running).toBe(true)
+	})
+
+	it('sends nothing again where something was done while it was being stopped', async () => {
+		const { task, host } = await working()
+		const outcome = task.restart(() => whole)
+		task.observe(step('sent'))
+		await expect(outcome).resolves.toBe('refused')
+		task.observe(cancelled)
+		task.observe(idle)
+		expect(host.send).toHaveBeenCalledOnce()
+		expect(task.state.running).toBe(false)
+	})
+
+	it('adds nothing while a card waits for the person', async () => {
+		const first = await working()
+		first.host.approval.mockReturnValue({ id: 'p1', title: 'Allow?', detail: '', once: true })
+		first.task.observe(ask)
+		expect(first.task.restart(() => whole)).toBeUndefined()
+
+		const second = await working()
+		second.task.observe(call('pending'))
+		const outcome = second.task.restart(() => whole)
+		second.host.approval.mockReturnValue({ id: 'p1', title: 'Allow?', detail: '', once: true })
+		second.task.observe(ask)
+		await expect(outcome).resolves.toBe('refused')
+		expect(second.host.cancel).not.toHaveBeenCalled()
+	})
+
+	it('a stop while it is being taken back keeps it stopped', async () => {
+		const { task, host } = await working()
+		const outcome = task.restart(() => whole)
+		task.stop()
+		await expect(outcome).resolves.toBe('dropped')
+		task.observe(cancelled)
+		task.observe(idle)
+		expect(host.send).toHaveBeenCalledOnce()
+		expect(task.state).toMatchObject({ running: false, error: 'Task stopped.' })
+	})
+
+	it('waits for the request to reach the engine before stopping it', async () => {
+		const { task, host } = fixture()
+		let arrived = () => {}
+		host.send.mockImplementationOnce(
+			() =>
+				new Promise<void>((resolve) => {
+					arrived = resolve
+				}),
+		)
+		const sending = task.send('open the notes')
+		await vi.waitFor(() => expect(host.send).toHaveBeenCalled())
+		expect(task.restart(() => whole)).toBeDefined()
+		expect(host.cancel).not.toHaveBeenCalled()
+		arrived()
+		await sending
+		expect(host.cancel).toHaveBeenCalledOnce()
+	})
+
+	it('a turn that ends by itself meanwhile is sent again, its answer not shown', async () => {
+		const { task, host } = await working()
+		task.observe(call('pending'))
+		const outcome = task.restart(() => whole)
+		task.observe(done)
+		task.observe(idle)
+		await expect(outcome).resolves.toBe('sent')
+		expect(host.send).toHaveBeenLastCalledWith('own', whole)
+		expect(task.state.result).toBeUndefined()
+	})
+
+	it('goes idle where there is nothing to send any more', async () => {
+		const { task, host } = await working()
+		const outcome = task.restart(() => undefined)
+		task.observe(cancelled)
+		task.observe(idle)
+		await expect(outcome).resolves.toBe('dropped')
+		expect(task.state).toEqual({ running: false })
+		expect(host.send).toHaveBeenCalledOnce()
+	})
+})

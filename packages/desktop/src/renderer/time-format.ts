@@ -61,3 +61,37 @@ export function relativeTimeLabel(at: number, now: number = Date.now(), locale?:
 	if (days < 366) return 'Past year'
 	return new Intl.DateTimeFormat(locale, { dateStyle: 'medium' }).format(new Date(at))
 }
+
+const MINUTE = 60_000
+const HOUR = 60 * MINUTE
+const DAY = 24 * HOUR
+
+/** From this age on a message's time reads as its date and no longer changes. */
+export const MESSAGE_DATE_AFTER = 7 * DAY
+
+/**
+ * The time under a message: "Just now" for its first minute, then how many minutes, hours or days
+ * ago, and from one week on its date (the year only when it is not this one). The words are in
+ * English, as the rest of the app; the date is written in the system's locale.
+ */
+export function messageAgeLabel(at: number, now: number = Date.now(), locale?: Locale): string {
+	const age = now - at
+	// A clock that is a little ahead of this one is not a time in the future.
+	if (age > -MINUTE && age < MINUTE) return 'Just now'
+	if (age > 0 && age < MESSAGE_DATE_AFTER) {
+		const words = new Intl.RelativeTimeFormat('en', { numeric: 'auto' })
+		const label =
+			age < HOUR
+				? words.format(-Math.round(age / MINUTE), 'minute')
+				: age < DAY
+					? words.format(-Math.round(age / HOUR), 'hour')
+					: // Days are counted by the calendar, so "yesterday" is the day before this one.
+						words.format(-Math.round((dayStart(now) - dayStart(at)) / DAY), 'day')
+		return label.charAt(0).toUpperCase() + label.slice(1)
+	}
+	return new Intl.DateTimeFormat(locale, {
+		month: 'short',
+		day: 'numeric',
+		...(new Date(at).getFullYear() === new Date(now).getFullYear() ? {} : { year: 'numeric' }),
+	}).format(new Date(at))
+}

@@ -7,6 +7,7 @@ import {
 	appLabel,
 } from '../shared/computer-protocol.js'
 import { ChoiceNotSaved } from '../shared/expected-host-answer.js'
+import { outlivesTurn } from '../shared/projection.js'
 import type { DesktopEvent, PermissionResponse, PermissionView } from '../shared/protocol.js'
 import type { GlowRun } from './computer-glow.js'
 import { BROWSER_WINDOW_TOOL, COMPUTER_TOOL, SCREEN_MOMENT_TOOL } from './computer-grants.js'
@@ -351,10 +352,10 @@ export class WorkingPill {
 					const entry = this.entry(event.request.sessionId)
 					entry.computing = true
 					entry.order = ++this.counter
-				} else if (!event.request.asker?.detached) {
+				} else if (!outlivesTurn(event.request)) {
 					// A command or a file change is asked about in the main window: the agent has gone on to
-					// other work, so there is no application being used while it waits. A thread's own
-					// question, under this conversation's id, says nothing about what the conversation does.
+					// other work, so there is no application being used while it waits. A question that
+					// belongs to no reply, a thread's or a server the person runs, says nothing about that.
 					const entry = this.active.get(event.request.sessionId)
 					if (entry) entry.computing = false
 				}

@@ -7,6 +7,7 @@ import { homedir, tmpdir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
+	type DictationHelper,
 	focusMacDraftAtPoint,
 	holdMacDock,
 	prepareMacClearDraft,
@@ -67,6 +68,7 @@ import { readBounds, readExtensionId, readPageId, readTheme } from '../shared/ex
 import { EXTENSION_BRIDGE_METHODS } from '../shared/extensions-view.js'
 import type { TrustScannedResult } from '../shared/first-run-protocol.js'
 import type { LocalListeningState } from '../shared/local-listening-protocol.js'
+import { MiniMemory, miniItems } from '../shared/mini-window.js'
 import type { ProjectFolderChoice } from '../shared/new-project-form.js'
 import { type OsState, trayName } from '../shared/os-state.js'
 import type {
@@ -123,7 +125,7 @@ import { readTranscriptSnapshot } from '../shared/transcript-snapshot.js'
 import { UNSAVED_WORK, type UnsavedItem } from '../shared/unsaved-work-protocol.js'
 import { type UpdateBlocker, updateMenuEntry } from '../shared/update-protocol.js'
 import type { UsageGroupBy } from '../shared/usage-report-protocol.js'
-import { readVoiceChunk } from '../shared/voice-input-protocol.js'
+import { type VoiceInputWay, readVoiceChunk } from '../shared/voice-input-protocol.js'
 import {
 	type WorkspaceWindowBounds,
 	locateWorkspaceTab,
@@ -169,7 +171,13 @@ import { ConfigSettings } from './config-settings.js'
 import { buildContextMenuTemplate } from './context-menu.js'
 import { voiceSourceToStart } from './control-bar-voice.js'
 import { ControlBar } from './control-bar-window.js'
-import { bothDenied, ownDeniedApps, projectDeniedApps } from './control-screen-denied.js'
+import {
+	type DeniedList,
+	bothDenied,
+	deniedAppsIn,
+	ownDeniedApps,
+	projectDeniedApps,
+} from './control-screen-denied.js'
 import { ConversationMenus } from './conversation-menus.js'
 import { ConversationPullRequests, PULL_REQUEST_TICK_MS } from './conversation-pull-requests.js'
 import { CRASH_FOLDER, CRASH_LIMITS, CrashNotices, pruneCrashDumps } from './crash-capture.js'
@@ -190,6 +198,19 @@ import {
 	observeRendererConsole,
 	watchEventLoop,
 } from './diagnostics.js'
+import { ownDictationField } from './dictate-anywhere-field.js'
+import { HoldKey } from './dictate-anywhere-hold.js'
+import {
+	type DictationHoldKey,
+	type DictationSystem,
+	createDictationHelper,
+	dictates,
+	holdKeyOf,
+	watchDictationKey,
+} from './dictate-anywhere-platform.js'
+import { DictatePill } from './dictate-anywhere-window.js'
+import { DictateAnywhere } from './dictate-anywhere.js'
+import { type DictationTidy, tidyDictation } from './dictation-cleanup.js'
 import { dockMenuItems } from './dock-menu.js'
 import { printDocumentPages } from './document-print.js'
 import { DocumentRuntimeKeeper, withDocumentRuntime } from './document-runtime.js'
@@ -241,12 +262,13 @@ import {
 import { LocalSpeechRouting } from './local-speech-routing.js'
 import { LocalSpeechService } from './local-speech.js'
 import { applyLoginItem, loginItemAvailable, readLoginItem } from './login-item.js'
-import { MacHelperSetup } from './mac-helper-setup.js'
+import { ACCESSIBILITY_SETTINGS, MacHelperSetup } from './mac-helper-setup.js'
 import { MacSystemShortcuts } from './mac-system-shortcuts.js'
 import { openMainWindow, secondInstance } from './main-window-open.js'
 import { installMediaPermissions } from './media-permissions.js'
 import { MeteredWatch, windowsCostQuery } from './metered-network.js'
 import { openMicrosoftSignInWindow } from './microsoft-sign-in-electron.js'
+import { MiniWindow } from './mini-window.js'
 import { ModelLibrary } from './model-library.js'
 import { nativeFailureBody } from './native-failure.js'
 import { withPackedNativeHelper } from './native-helper.js'
@@ -279,7 +301,7 @@ import { PalComputerSetupService } from './pal-computer-setup.js'
 import { PalStreamProxy } from './pal-stream-proxy.js'
 import { paneMenuItems } from './pane-menu.js'
 import { pointerViewPreferences } from './pane-pointer.js'
-import { PendingQueue, readQuickEntry } from './pending-entries.js'
+import { PendingQueue, type PendingSettings, readQuickEntry } from './pending-entries.js'
 import { PrWatch } from './pr-watch.js'
 import { LegacyAccessMirror, ProjectAccess, mirrorToOlderFiles } from './project-access.js'
 import { projectDraftOwner } from './project-draft-owner.js'
@@ -319,12 +341,14 @@ import { ProjectWatch } from './project-watch.js'
 import { type ProjectsFolder, resolveProjectsFolder } from './projects-folder.js'
 import {
 	QUICK_ENTRY_CANCEL,
+	QUICK_ENTRY_CAPTURE,
 	QUICK_ENTRY_MAX_HEIGHT,
 	QUICK_ENTRY_SIZE,
 	QUICK_ENTRY_SUBMIT,
 	quickEntryUrl,
 } from './quick-entry-page.js'
 import { RecordingHost } from './recording/host.js'
+import { helperPath } from './recording/sources.js'
 import { readRecordingStart } from './recording/start-options.js'
 import { announceRecordingTheme } from './recording/windows.js'
 import { recoveryCardPage, recoveryCardUrl } from './recovery-card.js'
@@ -367,12 +391,13 @@ import {
 import { PendingRunNotices, ScheduledRunNotices, groupNotices } from './scheduled-run-notices.js'
 import { folderIn, sweepScratchFolders } from './scratch-cleanup.js'
 import { remakeScratchWorkspace } from './scratch-workspace.js'
+import { askForScreenRecording, createScreenPicture } from './screen-picture-host.js'
 import { ScreenReplies } from './screen-replies.js'
 import { showScreenReply } from './screen-reply-window.js'
 import { createSessionEndFlush } from './session-end.js'
 import { keepExtension, saveDialogFilters, saveImageCopy } from './session-output.js'
 import { SettingsConfirmation } from './settings-confirmation.js'
-import { ShortcutController } from './shortcut-controller.js'
+import { ShortcutController, keptForComputerUse } from './shortcut-controller.js'
 import { runShutdown } from './shutdown-sequence.js'
 import { SidebarArrangementStore } from './sidebar-arrangement-store.js'
 import { SidebarSnapshotStore } from './sidebar-snapshot-store.js'
@@ -479,7 +504,7 @@ import { viewedTabs, windowsHoldingTab } from './viewed-conversations.js'
 import { answerViewerRequest } from './viewer-scheme.js'
 import { VoiceHistoryWindow } from './voice-history-window.js'
 import { VoiceHistory } from './voice-history.js'
-import { VoiceInputManager } from './voice-input.js'
+import { VoiceInputManager, VoiceSession } from './voice-input.js'
 import { createWakeRecheck } from './wake.js'
 import {
 	WINDOW_CAPTION_FILL,
@@ -854,6 +879,8 @@ function reconcileViewed(): void {
 	try {
 		// `operator` is created after the workspace; a change before then has nothing to clear.
 		if (operatorReady) operator.reconcileViewedConversations()
+		// A tab chosen in the window the person is in is seen by them.
+		if (operatorReady && lookingAtApp()) miniMemory.seen(viewedConversations())
 	} catch (error) {
 		diagnostics.record('ipc_failed', { operation: 'conversationUnread', error })
 	}
@@ -881,6 +908,14 @@ function assertWindowOwner(windowId: string, sessionId?: string): void {
 	if (workspace.view(windowId).closingWindow)
 		throw new ExpectedHostAnswer('This speech window is closing.')
 	if (sessionId !== undefined) workspace.assertOwner(windowId, sessionId)
+}
+/** A dictation only writes into a box, and a box with no conversation yet belongs to its pane. */
+function assertVoiceOwner(windowId: string, owner: string, way: VoiceInputWay): void {
+	const box = way === 'dictate' ? projectDraftOwner(owner) : null
+	if (box?.workspace?.windowId === windowId) {
+		assertWindowOwner(windowId)
+		workspace.assertProjectDraft(windowId, box.workspace.groupId, true)
+	} else assertWindowOwner(windowId, owner)
 }
 const localSpeechRouting = new LocalSpeechRouting(localSpeech, {
 	assertOwner: assertWindowOwner,
@@ -913,6 +948,7 @@ const localListening = new LocalListeningService({
 	directory: join(app.getPath('userData'), 'local-listening'),
 	// Chromium uses the native trust store and proxy policy; never disable TLS verification.
 	fetch: (input, init) => net.fetch(input instanceof URL ? input.href : input, init),
+	systemLanguages: () => app.whenReady().then(() => app.getPreferredSystemLanguages()),
 })
 let observedListeningFailure: string | undefined
 function observeListeningFailure(message: string | undefined, operation: string): void {
@@ -1320,6 +1356,47 @@ const bringBack = new BringBack(() =>
 	})),
 )
 // The pill is made when operator exists; events that arrive before then have nothing to show.
+/** The small window of conversations that need the person, made once the app's pages can load. */
+let miniWindow: MiniWindow | undefined
+const miniMemory = new MiniMemory()
+/** Whether a window of the app is the one the person is in. */
+function lookingAtApp(): boolean {
+	const front = BrowserWindow.getFocusedWindow()
+	return windows.entries().some(([, window]) => window === front)
+}
+/** The Pals a waiting message may name. Read beside the list, so no card waits for them. */
+const miniPals: { asked?: string; at: number; names: [string, string][]; running: string[] } = {
+	at: 0,
+	names: [],
+	running: [],
+}
+/** How old an answer about a Pal may be while its message still waits. */
+const MINI_PALS_STALE_MS = 5_000
+async function readMiniPals(asked: string): Promise<void> {
+	if (miniPals.asked === asked && Date.now() - miniPals.at < MINI_PALS_STALE_MS) return
+	miniPals.asked = asked
+	miniPals.at = Date.now()
+	const pals = await operator.listPals().catch(() => [])
+	const running = await Promise.all(
+		pals.map(async (pal) => {
+			const start = await operator.palInboxStart(pal.id).catch(() => undefined)
+			return start?.state === 'reading' ? [pal.name] : []
+		}),
+	)
+	const names = pals.map((pal): [string, string] => [pal.id, pal.name])
+	if (
+		JSON.stringify([names, running.flat()]) === JSON.stringify([miniPals.names, miniPals.running])
+	)
+		return
+	miniPals.names = names
+	miniPals.running = running.flat()
+	miniWindow?.changed()
+}
+// Back in the app: what finished meanwhile is no longer news.
+app.on('browser-window-focus', () => {
+	if (lookingAtApp()) miniMemory.seen(viewedConversations())
+	miniWindow?.changed()
+})
 const working: {
 	pill?: WorkingPill
 	replies?: ScreenReplies
@@ -1334,9 +1411,11 @@ function showConversationFromNotice(sessionId: string, task?: string): void {
 	const holder = (sessionId ? windowsHoldingTab(workspace.snapshot(), sessionId) : [])
 		.map((windowId) => open.get(windowId))
 		.find((window) => window && !window.isDestroyed())
+	// Only a window of the app: the mini window or Quick Entry may be the focused one.
+	const focused = BrowserWindow.getFocusedWindow()
 	const target =
 		holder ??
-		BrowserWindow.getFocusedWindow() ??
+		[...open.values()].find((window) => window === focused) ??
 		windows
 			.entries()
 			.map(([, window]) => window)
@@ -1855,6 +1934,7 @@ const operator: Operator = new Operator(
 				: 'sessionId' in event
 					? event.sessionId
 					: undefined
+		miniWindow?.changed()
 		const standalone =
 			operatorReady && typeof taskId === 'string' && operator.isComputerSession(taskId)
 		try {
@@ -2018,6 +2098,7 @@ const operator: Operator = new Operator(
 		},
 		viewedConversations,
 		pullRequests,
+		turnEnded: (id) => miniMemory.ended(id, lookingAtApp(), Date.now()),
 		conversationsOpen: () =>
 			new Set([...viewedTabs(workspace.snapshot(), () => true), ...conversationsShown.all()]),
 		openConversationTabs: () =>
@@ -2613,6 +2694,8 @@ async function closeEmptyQuickEntry(): Promise<void> {
 	const window = quickEntryWindow
 	if (!window || window.isDestroyed() || window.isVisible() || window.webContents.isLoading())
 		return
+	// Out of sight only while a picture for it is being taken.
+	if (takingPicture) return
 	const empty = await askPage(window, 'window.holdsNothing()', false)
 	if (empty === true && quickEntryWindow === window && !window.isVisible()) closeQuickEntry()
 }
@@ -2758,10 +2841,13 @@ function osRowsChanged(settings: DesktopSettings, previous: DesktopSettings): vo
 		void trayController.sync(settings.systemTray, trayName(process.platform))
 	if (
 		settings.quickEntryShortcut !== previous.quickEntryShortcut ||
+		settings.miniWindowShortcut !== previous.miniWindowShortcut ||
 		settings.voiceShortcut !== previous.voiceShortcut ||
 		settings.controlBarShortcut !== previous.controlBarShortcut ||
 		settings.controlStopShortcut !== previous.controlStopShortcut ||
-		settings.controlVoiceShortcut !== previous.controlVoiceShortcut
+		settings.controlVoiceShortcut !== previous.controlVoiceShortcut ||
+		settings.dictateAnywhereShortcut !== previous.dictateAnywhereShortcut ||
+		settings.dictateAnywhereHoldKey !== previous.dictateAnywhereHoldKey
 	)
 		syncShortcuts()
 	sleepGuard.update()
@@ -2814,6 +2900,58 @@ function quickEntryDestination(): { id?: string | null; label: string } {
 		? { id: project.id, label: `New conversation in ${project.name}` }
 		: { label: 'New conversation' }
 }
+/** A picture for Quick Entry is being taken. */
+let takingPicture = false
+/** The box was put out of sight for the sheet, not by the person. */
+let boxSteppedAside = false
+/**
+ * The applications a picture for Quick Entry leaves out: those of the project its words will go
+ * to, which it keeps while it holds words, and of the one a new conversation would be in now.
+ */
+async function quickEntryDeniedApps(): Promise<readonly string[]> {
+	const box = quickEntryWindow
+	let held: unknown
+	if (box && !box.isDestroyed()) {
+		const unanswered = Symbol()
+		held = await askPage(box, 'window.destinationId()??null', unanswered, 5_000)
+		// Not knowing where the words go is not knowing whose list applies.
+		if (held === unanswered) throw new Error('Quick Entry did not say where its words go.')
+	}
+	const ids = new Set(
+		[held, quickEntryDestination().id].filter((id): id is string => typeof id === 'string'),
+	)
+	if (ids.size === 0) return deniedAppsIn(await operator.configSettings())
+	const lists = await Promise.all([...ids].map((id) => projectDeniedApps(operator, id).read()))
+	return [...new Set(lists.flat())]
+}
+const screenPicture = createScreenPicture({
+	denied: quickEntryDeniedApps,
+	own: ownAppNames,
+	// Not for a box that was closed or left while the windows were being read.
+	beforeSelect: () => {
+		if (!quickEntryWindow || quickEntryWindow.isDestroyed() || !quickEntryWindow.isVisible())
+			return false
+		hideQuickEntry()
+		boxSteppedAside = true
+		return true
+	},
+	preload: join(here, '../capture-overlay-preload.cjs'),
+	scripted: () =>
+		testProfile === undefined || app.isPackaged ? undefined : process.env.NAMZU_CAPTURE_WINDOWS,
+	onError: (error) => diagnostics.record('ipc_failed', { operation: 'screenPicture', error }),
+})
+/** Offers the screenshots, and names the window in front once it is known. */
+function offerScreenPictures(window: BrowserWindow): void {
+	if (process.platform !== 'darwin' && process.platform !== 'win32') return
+	const offer = (what: { window?: string }) =>
+		window.isDestroyed()
+			? undefined
+			: window.webContents.executeJavaScript(`window.showCapture(${JSON.stringify(what)})`)
+	void Promise.resolve(offer({}))
+		.then(() => screenPicture.front())
+		.then((front) => offer(front ? { window: front } : {}))
+		.catch((error) => diagnostics.record('renderer_failed', { error }))
+}
 function showQuickEntry(window: BrowserWindow): void {
 	const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
 	window.setPosition(
@@ -2826,12 +2964,15 @@ function showQuickEntry(window: BrowserWindow): void {
 	void window.webContents
 		.executeJavaScript(`window.showDestination(${JSON.stringify(quickEntryDestination())})`)
 		.catch((error) => diagnostics.record('renderer_failed', { error }))
+	offerScreenPictures(window)
 }
 /**
  * The small box a global shortcut or the tray opens. Losing focus only hides it; Escape discards
  * what it holds, and sending it closes it.
  */
 function openQuickEntry(): void {
+	// The box comes back by itself once the picture is taken.
+	if (takingPicture) return
 	if (quickEntryWindow && !quickEntryWindow.isDestroyed()) {
 		// Still loading: it shows itself when it is ready.
 		if (quickEntryWindow.webContents.isLoading()) return
@@ -2852,6 +2993,10 @@ function openQuickEntry(): void {
 		alwaysOnTop: true,
 		transparent: false,
 		show: false,
+		// On a Mac a panel comes up over whatever is open, and the app it covers stays the active one.
+		...(process.platform === 'darwin'
+			? { type: 'panel' as const, hiddenInMissionControl: true }
+			: {}),
 		title: brandWords('Namzu Quick Entry'),
 		webPreferences: {
 			preload: join(here, '../quick-entry-preload.cjs'),
@@ -2866,7 +3011,8 @@ function openQuickEntry(): void {
 	quickEntryWindow = window
 	window.setMenuBarVisibility(false)
 	// Brought back where the person is now, not where it was left.
-	if (process.platform !== 'win32') showOnEveryDesktop(window, { overFullScreen: false })
+	if (process.platform === 'darwin') window.setAlwaysOnTop(true, 'pop-up-menu')
+	if (process.platform !== 'win32') showOnEveryDesktop(window)
 	window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
 	window.webContents.on('will-navigate', (event) => event.preventDefault())
 	window.webContents.on('preferred-size-changed', (_event, size) => {
@@ -2972,13 +3118,18 @@ const shortcuts = new ShortcutController(
 		register: (accelerator, run) => globalShortcut.register(accelerator, run),
 		unregister: (accelerator) => globalShortcut.unregister(accelerator),
 		reserved: (slot, accelerator) =>
-			process.platform === 'darwin' &&
-			(slot === 'controlBar' || slot === 'controlStop' || slot === 'controlVoice')
+			keptForComputerUse(slot, accelerator, settingsStore.get(), process.platform) ??
+			(process.platform === 'darwin' &&
+			(slot === 'controlBar' ||
+				slot === 'controlStop' ||
+				slot === 'controlVoice' ||
+				slot === 'dictateAnywhere')
 				? macSystemShortcuts.reserved(accelerator)
-				: undefined,
+				: undefined),
 	},
 	{
 		quickEntry: toggleQuickEntry,
+		miniWindow: () => miniWindow?.toggle(),
 		voice: () => {
 			pendingEntries.addVoice()
 			deliverPending()
@@ -2996,8 +3147,23 @@ const shortcuts = new ShortcutController(
 			pendingEntries.addComputerUse()
 			deliverPending()
 		},
+		dictateAnywhere: () => dictateAnywhere().press(),
 	},
 )
+/** Brings the app forward on one setting. */
+function showSettingsAt(wanted: PendingSettings): void {
+	const target = showMainWindow()
+	if (target && !target.webContents.isLoading()) {
+		target.webContents.send('namzu:event', {
+			kind: 'open-settings',
+			...wanted,
+		} satisfies DesktopEvent)
+		return
+	}
+	// A window still opening hears no event: it asks for this once it is up.
+	pendingEntries.addSettings(wanted)
+	pendingEntries.aim(windows.entries().find(([, window]) => window === target)?.[0])
+}
 /** With no bar yet, the app window opens one for the project it shows. */
 function openNewBar(): void {
 	pendingEntries.addComputerUse()
@@ -3057,26 +3223,36 @@ function syncShortcuts(): void {
 	// The bar's voice, without a shared screen, is on Windows too.
 	const controlVoice =
 		((mac || process.platform === 'win32') && settings.controlVoiceShortcut) || ''
+	// Speaking into another app is on Windows too.
+	const dictate = (dictates(process.platform) && settings.dictateAnywhereShortcut) || ''
+	const hold = holdKeyOf(process.platform, settings.dictateAnywhereHoldKey)
+	if (dictate || hold) prepareDictation()
+	else dictation?.cancel()
+	syncHoldKey(hold)
 	const apply = () =>
 		shortcuts.sync({
 			quickEntry: settings.quickEntryShortcut,
+			miniWindow: settings.miniWindowShortcut ?? '',
 			voice: settings.voiceShortcut,
 			controlBar,
 			controlStop: controlBarRunning || computerRuns.length > 0 ? controlStop : '',
 			controlVoice,
+			dictateAnywhere: dictate,
 		})
 	apply()
 	// What macOS uses itself is read once for each choice, and the keys are taken after that.
 	if (!mac) return
-	void macSystemShortcuts.check([controlBar, controlStop, controlVoice]).then((learned) => {
-		if (!learned) return
-		syncShortcuts()
-		working.bar?.refresh()
-		// A page that says whether the keys are held reads that again.
-		windows.fanout({ kind: 'settings', settings: settingsStore.get() }, (error) =>
-			diagnostics.record('renderer_failed', { error }),
-		)
-	})
+	void macSystemShortcuts
+		.check([controlBar, controlStop, controlVoice, dictate])
+		.then((learned) => {
+			if (!learned) return
+			syncShortcuts()
+			working.bar?.refresh()
+			// A page that says whether the keys are held reads that again.
+			windows.fanout({ kind: 'settings', settings: settingsStore.get() }, (error) =>
+				diagnostics.record('renderer_failed', { error }),
+			)
+		})
 }
 function controlStopKeys(): string | undefined {
 	return shortcuts.state('controlStop').registered
@@ -3132,6 +3308,7 @@ async function osState(): Promise<OsState> {
 		tray: { shown: trayController.shown(), ...(tray ? { problem: tray } : {}) },
 		shortcuts: {
 			quickEntry: shortcuts.state('quickEntry'),
+			miniWindow: shortcuts.state('miniWindow'),
 			voice: shortcuts.state('voice'),
 			...(process.platform === 'darwin'
 				? {
@@ -3140,7 +3317,10 @@ async function osState(): Promise<OsState> {
 					}
 				: {}),
 			...(process.platform === 'darwin' || process.platform === 'win32'
-				? { controlVoice: shortcuts.state('controlVoice') }
+				? {
+						controlVoice: shortcuts.state('controlVoice'),
+						dictateAnywhere: shortcuts.state('dictateAnywhere'),
+					}
 				: {}),
 		},
 		...(meteredWatch.available() ? { metered: { state: meteredWatch.state() } } : {}),
@@ -3148,6 +3328,125 @@ async function osState(): Promise<OsState> {
 			? { notificationsBlocked: true as const }
 			: {}),
 	}
+}
+/**
+ * Speaking into any app (macOS and Windows). Its pill and its take are made at the first press; the
+ * helper is built as soon as a key is chosen, so that the first press does not wait for it.
+ */
+let dictation: DictateAnywhere | undefined
+let dictationPill: DictatePill | undefined
+let dictationHelper: DictationHelper | undefined
+let dictationPreparing: Promise<void> | undefined
+const dictationSystem: DictationSystem = {
+	platform: process.platform,
+	env: () => ({ ...process.env, NAMZU_HOME: namzuHome() }),
+	executable: () => helperPath(),
+	version: app.getVersion(),
+}
+function otherAppHelper(): DictationHelper | undefined {
+	dictationHelper ??= createDictationHelper(dictationSystem)
+	return dictationHelper
+}
+function prepareDictation(): void {
+	const helper = otherAppHelper()
+	if (!helper || dictationPreparing) return
+	dictationPreparing = helper.prepare().then((ready) => {
+		// A key that waited for the helper to say what macOS uses is taken now.
+		if (ready) syncShortcuts()
+		else dictationPreparing = undefined
+	})
+}
+/** The clean-up of what was said, while it is on: for other apps and the message box alike. */
+function dictationCleanup(): DictationTidy | undefined {
+	if (!settingsStore.get().dictationCleanup) return
+	return (text, signal) =>
+		tidyDictation(
+			text,
+			signal,
+			(said) => operator.tidyDictatedText(said, settingsStore.get().dictationWords ?? []),
+			(error) =>
+				diagnostics.record('ipc_failed', {
+					operation: 'dictationCleanup',
+					error,
+				}),
+		)
+}
+/** The key held to speak; it is watched only while one is chosen. */
+let dictationHold: HoldKey | undefined
+function syncHoldKey(key: DictationHoldKey | undefined): void {
+	if (key)
+		dictationHold ??= new HoldKey({
+			watch: (chosen, said) => watchDictationKey(dictationSystem, chosen, said),
+			dictation: dictateAnywhere(),
+		})
+	dictationHold?.sync(key)
+}
+function dictateAnywhere(): DictateAnywhere {
+	if (dictation) return dictation
+	const pill = new DictatePill({
+		page,
+		listening: () => dictation?.listening === true,
+		askMicrophone,
+		opened: (take) => dictation?.captureOpened(take),
+		audio: (take, samples) => dictation?.audio(take, samples),
+		ended: (take) => dictation?.captureEnded(take),
+		failed: (take, kind) => dictation?.captureFailed(take, kind),
+		gone: () => dictation?.pageGone(),
+		settings: () => dictation?.openSettings(),
+	})
+	dictationPill = pill
+	const record = (operation: string, error: unknown) =>
+		diagnostics.record('ipc_failed', { operation, error })
+	dictation = new DictateAnywhere({
+		helper: otherAppHelper(),
+		ownPid: process.pid,
+		async own() {
+			const window = BrowserWindow.getFocusedWindow()
+			if (!window || window.isDestroyed()) return
+			const focused = () => allWebContents.getFocusedWebContents() ?? window.webContents
+			const page = focused()
+			return ownDictationField(
+				page,
+				() => BrowserWindow.getFocusedWindow() === window && focused() === page,
+			)
+		},
+		engineReady: async () => (await localListening.state()).installation === 'ready',
+		microphoneBusy: () =>
+			voiceInput.holdsMicrophone || working.bar?.holdsMicrophone === true || recording.narrating,
+		openSession({ words, failed }) {
+			const session = new VoiceSession({
+				detector: new LocalVoiceActivityDetector(localListening),
+				recognizer: new LocalSpeechRecognizer(localListening),
+				onPhase: () => {},
+				onUtterance: () => {},
+				onWords: words,
+				onFailure: failed,
+			})
+			session.start()
+			return session
+		},
+		deniedApps: () => {
+			// The list of the project the person last worked in, with the computer's and their own.
+			const target = pickWindowTarget(windows.entries(), windowFocusOrder, [])
+			return deniedListFor(windows.entries().find(([, window]) => window === target)?.[0]).read()
+		},
+		copy: async (text) => clipboard.writeText(text),
+		show: (view) => pill.show(view),
+		holdEscape(pressed) {
+			if (!globalShortcut.register('Escape', pressed)) return () => {}
+			return () => globalShortcut.unregister('Escape')
+		},
+		openVoiceSettings: () => showSettingsAt({ section: 'desktop', focusId: 'voice-input' }),
+		openAccessibilitySettings: () =>
+			void shell.openExternal(ACCESSIBILITY_SETTINGS).catch((error) => record('dictate', error)),
+		microphone: () => settingsStore.get().microphone || undefined,
+		cleanup: dictationCleanup,
+		muteSound: () => settingsStore.get().dictationMutesSound !== false,
+		sounds: () => settingsStore.get().screenTaskVoiceSounds !== false,
+		endSound: () => pill.endSound(),
+		record,
+	})
+	return dictation
 }
 const voiceInput = new VoiceInputManager({
 	conversation: {
@@ -3163,13 +3462,14 @@ const voiceInput = new VoiceInputManager({
 		detector: new LocalVoiceActivityDetector(localListening),
 		recognizer: new LocalSpeechRecognizer(localListening),
 	}),
-	assertOwner: assertWindowOwner,
+	assertOwner: assertVoiceOwner,
 	deliver: (windowId, event) => {
 		const window = windows.entries().find(([id]) => id === windowId)?.[1]
 		if (window && !window.isDestroyed() && !window.webContents.isDestroyed())
 			window.webContents.send('namzu:voice-input-event', event)
 	},
 	engineState: () => localListening.state(),
+	cleanup: dictationCleanup,
 	record: (operation, error) => diagnostics.record('ipc_failed', { operation, error }),
 })
 localListening.subscribe((event) => {
@@ -3182,6 +3482,7 @@ localListening.subscribe((event) => {
 	voiceInput.noteEngine(event.state)
 	noteListeningInstallation(event.state.installation)
 	if (event.state.installation !== 'ready') working.bar?.interruptVoice(true)
+	if (event.state.installation !== 'ready') dictation?.cancel()
 })
 // Changes are told above. This is what is there at the start; a failure leaves the choice as saved.
 void localListening.state().then(
@@ -3209,33 +3510,34 @@ const recording = new RecordingHost({
 	fake: testProfile !== undefined && process.env.NAMZU_RECORDING_FAKE === '1',
 	// The list the project of the window's conversation reads; without one, any project's engine
 	// still reads the person's own and the computer's.
-	deniedList: (contents) => {
-		const [windowId] =
-			windows.entries().find(([, window]) => window.webContents.id === contents) ?? []
-		const shown = workspace.snapshot().windows.find((window) => window.id === windowId)
-		const projects = operator.listProjects().filter((project) => project.trusted && !project.palId)
-		// The pane the recording was started from: what its window says a new conversation there
-		// would be in, a draft included, or else its focused group. Another group's project only
-		// where neither names one that can be read.
-		const groups = workspaceGroups(shown?.root ?? null)
-		const focused = groups.find((group) => group.id === shown?.focusedGroupId)
-		const projectId =
-			[
-				quickDestinations.get(windowId ?? ''),
-				...[...(focused ? [focused] : []), ...groups].map((group) =>
-					operator.projectOfConversation(group.activeTabId),
-				),
-			].find((id) => projects.some((project) => project.id === id)) ?? projects[0]?.id
-		if (!projectId) return ownDeniedApps(join(namzuHome(), 'config.yaml'))
-		const list = projectDeniedApps(operator, projectId)
-		// The conversation in front can be another project's than where a new one would start, as when
-		// its engine is unavailable: its list holds too.
-		const front = focused && operator.projectOfConversation(focused.activeTabId)
-		return front !== projectId && projects.some((project) => project.id === front)
-			? bothDenied(list, projectDeniedApps(operator, front as string))
-			: list
-	},
+	deniedList: (contents) =>
+		deniedListFor(windows.entries().find(([, window]) => window.webContents.id === contents)?.[0]),
 })
+/** The Denied apps that hold for what was asked in this window. */
+function deniedListFor(windowId: string | undefined): DeniedList {
+	const shown = workspace.snapshot().windows.find((window) => window.id === windowId)
+	const projects = operator.listProjects().filter((project) => project.trusted && !project.palId)
+	// The pane it was asked from: what its window says a new conversation there would be in, a
+	// draft included, or else its focused group. Another group's project only where neither names
+	// one that can be read.
+	const groups = workspaceGroups(shown?.root ?? null)
+	const focused = groups.find((group) => group.id === shown?.focusedGroupId)
+	const projectId =
+		[
+			quickDestinations.get(windowId ?? ''),
+			...[...(focused ? [focused] : []), ...groups].map((group) =>
+				operator.projectOfConversation(group.activeTabId),
+			),
+		].find((id) => projects.some((project) => project.id === id)) ?? projects[0]?.id
+	if (!projectId) return ownDeniedApps(join(namzuHome(), 'config.yaml'))
+	const list = projectDeniedApps(operator, projectId)
+	// The conversation in front can be another project's than where a new one would start, as when
+	// its engine is unavailable: its list holds too.
+	const front = focused && operator.projectOfConversation(focused.activeTabId)
+	return front !== projectId && projects.some((project) => project.id === front)
+		? bothDenied(list, projectDeniedApps(operator, front as string))
+		: list
+}
 app.on('browser-window-created', (_event, window) => recording.watchWindow(window))
 /** `NAMZU_HOME`, default `~/.namzu`: where the command line keeps conversations and its trust list. */
 function namzuHome(): string {
@@ -3367,6 +3669,9 @@ function register(): void {
 		['jobs', 0],
 		['browserPane', 0],
 		['autoVerify', 0],
+		['devServers', 0],
+		['devServerDetect', 0],
+		['devServerLog', 0],
 		['readJob', 0],
 		['agentSupport', 0],
 		['listAgents', 0],
@@ -3421,9 +3726,12 @@ function register(): void {
 		['stopHandoff', 0],
 		['continueWithoutReply', 0],
 		['reopenLastMessage', 0],
+		['editLastMessage', 0],
 		['takeBackMessage', 0],
 		['undoTurn', 0],
 		['rewindCode', 0],
+		['prepareRewind', 0],
+		['switchRewind', 0],
 		['compactConversation', 0],
 		['attachFileCopy', 0],
 		['saveDraft', 0],
@@ -3449,6 +3757,10 @@ function register(): void {
 		['removeConversationAllow', 0],
 		['stopJob', 0],
 		['setAutoVerify', 0],
+		['devServerRun', 0],
+		['devServerStop', 0],
+		['devServerAdd', 0],
+		['devServerWake', 0],
 		['skipWorkflowAgent', 0],
 		['renameConversation', 0],
 		['suggestConversationTitle', 0],
@@ -4038,6 +4350,30 @@ function register(): void {
 		deliverPending()
 		return {}
 	})
+	ipcMain.handle(QUICK_ENTRY_CAPTURE, async (event, kind: unknown, app: unknown) => {
+		const window = quickEntryWindow
+		if (!window || event.sender !== window.webContents || takingPicture) return {}
+		if (kind === 'settings') {
+			await askForScreenRecording()
+			return {}
+		}
+		if (kind !== 'window' && kind !== 'area') return {}
+		takingPicture = true
+		boxSteppedAside = false
+		let left = false
+		try {
+			const answer = await screenPicture.take(kind, typeof app === 'string' ? app : undefined)
+			left = 'left' in answer
+			// Put away or left meanwhile: nothing is added to a box the person is no longer at.
+			if (kind === 'window' && (quickEntryWindow !== window || !window.isVisible())) return {}
+			return answer
+		} finally {
+			takingPicture = false
+			// Someone who went to something else, or put the box away, is not pulled back.
+			if (boxSteppedAside && !left && quickEntryWindow === window && !window.isDestroyed())
+				showQuickEntry(window)
+		}
+	})
 	// Escape: the page has let go of what it held.
 	ipcMain.on(QUICK_ENTRY_CANCEL, (event) => {
 		if (quickEntryWindow && event.sender === quickEntryWindow.webContents) closeQuickEntry()
@@ -4129,22 +4465,56 @@ function register(): void {
 		page,
 		history: voiceHistory,
 		recall: historyRecall,
-		settings: () => {
-			const wanted = { section: 'computer-use', focusId: 'voice-history-recall' } as const
-			const target = showMainWindow()
-			if (target && !target.webContents.isLoading()) {
-				target.webContents.send('namzu:event', {
-					kind: 'open-settings',
-					...wanted,
-				} satisfies DesktopEvent)
-				return
-			}
-			// A window still opening hears no event: it asks for this once it is up.
-			pendingEntries.addSettings(wanted)
-			pendingEntries.aim(windows.entries().find(([, window]) => window === target)?.[0])
-		},
+		settings: () => showSettingsAt({ section: 'computer-use', focusId: 'voice-history-recall' }),
 	})
 	working.history = { store: voiceHistory, window: historyWindow }
+	miniWindow = new MiniWindow({
+		page,
+		stateFile: join(app.getPath('userData'), 'mini-window.json'),
+		title: brandWords('Namzu mini window'),
+		view: (dismissed) => {
+			const sources = operator.miniSources()
+			if (lookingAtApp()) miniMemory.seen(viewedConversations())
+			const now = Date.now()
+			const items = miniItems(miniMemory.apply(sources, now), dismissed, now)
+			// Only a card about a message to a Pal names one, and says whether that Pal is at work.
+			const requests = items.flatMap((item) =>
+				item.request?.calls.some((call) => call.name.toLowerCase() === 'send_pal_message')
+					? [item.request.id]
+					: [],
+			)
+			if (requests.length > 0) void readMiniPals(requests.join()).catch(() => undefined)
+			return {
+				items,
+				palNames: miniPals.names,
+				palRunning: miniPals.running,
+				known: sources.map((source) => source.view.id),
+				brand: activeBrand(),
+			}
+		},
+		respond: (id, request, response) => operator.respondPermission(id, request, response),
+		answer: (id, request, response) => operator.answerQuestion(id, request, response),
+		send: (id, text) => {
+			personWrote(id)
+			return operator.sendFollowUp(id, text)
+		},
+		open: (id) => {
+			if (windows.entries().some(([, window]) => !window.isDestroyed()))
+				return showConversationFromNotice(id)
+			// No window is up: the one that opens takes the conversation as its tab.
+			showMainWindow()
+			const [windowId] = windows.entries()[0] ?? []
+			if (!windowId) return
+			try {
+				workspace.open(windowId, id)
+			} catch (error) {
+				diagnostics.record('ipc_failed', { operation: 'miniWindow', error })
+			}
+		},
+		refusal: (error) => (error instanceof ExpectedHostAnswer ? error.message : undefined),
+		onError: (error) => diagnostics.record('ipc_failed', { operation: 'miniWindow', error }),
+		quitting: () => quitting,
+	})
 	const control = new ControlBar({
 		history: voiceHistory,
 		historyRecall,
@@ -4167,6 +4537,7 @@ function register(): void {
 		voiceSource: () =>
 			voiceSourceToStart(settingsStore.get().screenTaskVoiceSource, listeningInstallation),
 		askMicrophone,
+		microphoneGranted: () => dictation?.yieldMicrophone(),
 		openMicrophoneSettings: () => void openMicrophoneSettings(),
 		rememberVoiceSource: (source) => {
 			if (settingsStore.get().screenTaskVoiceSource === source) return
@@ -4797,8 +5168,11 @@ function register(): void {
 	handle('localListeningInstall', () => localListening.install())
 	handle('localListeningCancelInstall', () => localListening.cancelInstall())
 	handle('localListeningUninstall', () => localListening.uninstall())
-	registerHandler('voiceInputStart', ({ id }, args) => voiceInput.start(id, args[0]))
+	registerHandler('voiceInputStart', ({ id }, args) =>
+		voiceInput.start(id, args[0], args[1], args[2]),
+	)
 	registerHandler('voiceInputAudio', ({ id }, args) => voiceInput.audio(id, args[0], args[1]))
+	registerHandler('voiceInputFinish', ({ id }) => voiceInput.finish(id))
 	registerHandler('voiceInputStop', ({ id }) => voiceInput.stop(id))
 	handle('recordingAvailability', () => recording.availability())
 	handleWindow('recordingStart', ({ window }, options: unknown) =>
@@ -5120,13 +5494,19 @@ function register(): void {
 	handle('usageReport', (id: string, days: number, groupBy: UsageGroupBy) =>
 		operator.usageReport(id, days, groupBy),
 	)
-	handle('commitPreview', (id: string, paths: string[]) => operator.commitPreview(id, paths))
-	handle('pushBranch', (id: string, target: PushTargetView) => operator.pushBranch(id, target))
+	handle('commitPreview', (id: string, paths: string[], folder?: string) =>
+		operator.commitPreview(id, paths, folder),
+	)
+	handle('pushBranch', (id: string, target: PushTargetView, folder?: string) =>
+		operator.pushBranch(id, target, folder),
+	)
 	handle('pullRequestPreview', (id: string) => operator.pullRequestPreview(id))
 	handle('createPullRequest', (id: string, request: PrRequestView) =>
 		operator.createPullRequest(id, request),
 	)
-	handle('commit', (id: string, request: CommitRequestView) => operator.commit(id, request))
+	handle('commit', (id: string, request: CommitRequestView, folder?: string) =>
+		operator.commit(id, request, folder),
+	)
 	handle('startMcpSignIn', (projectId: string, name: unknown) =>
 		operator.startMcpSignIn(projectId, name, openExternal),
 	)
@@ -5295,18 +5675,26 @@ function register(): void {
 		operator.projectSwitchBranch(id, request),
 	)
 	handle('projectReview', (id: string, target: unknown) => operator.projectReview(id, target))
-	handle('projectChanges', (id: string) => operator.projectChanges(id))
+	handle('projectAddedFolders', (id: string) => operator.projectAddedFolders(id))
+	handle('projectRepositories', (id: string) => operator.projectRepositories(id))
+	handle('setupImport', (id?: string) => operator.setupImport(id ?? undefined))
+	handle('applySetupImport', (choices: unknown) => operator.applySetupImport(choices))
+	handle('projectChanges', (id: string, folder?: string) => operator.projectChanges(id, folder))
 	handle('projectBlame', (id: string, path: string) => operator.projectBlame(id, path))
-	handle('projectDiff', (id: string, path: string) => operator.projectDiff(id, path))
-	handle('projectCompare', (id: string, request: unknown) => operator.projectCompare(id, request))
-	handle('projectIndexChanges', (id: string, scope: ChangeScope) =>
-		operator.projectIndexChanges(id, scope),
+	handle('projectDiff', (id: string, path: string, folder?: string) =>
+		operator.projectDiff(id, path, folder),
 	)
-	handle('projectIndexDiff', (id: string, scope: ChangeScope, path: string) =>
-		operator.projectIndexDiff(id, scope, path),
+	handle('projectCompare', (id: string, request: unknown, folder?: string) =>
+		operator.projectCompare(id, request, folder),
 	)
-	handle('projectChange', (id: string, request: unknown) =>
-		operator.projectChange(id, request, (file) => shell.trashItem(file)),
+	handle('projectIndexChanges', (id: string, scope: ChangeScope, folder?: string) =>
+		operator.projectIndexChanges(id, scope, folder),
+	)
+	handle('projectIndexDiff', (id: string, scope: ChangeScope, path: string, folder?: string) =>
+		operator.projectIndexDiff(id, scope, path, folder),
+	)
+	handle('projectChange', (id: string, request: unknown, folder?: string) =>
+		operator.projectChange(id, request, (file) => shell.trashItem(file), folder),
 	)
 	handle('projectInitRepository', (id: string) => operator.projectInitRepository(id))
 	handleWindow('watchProjectFiles', ({ id, window }, projectId?: unknown, folders?: unknown) => {
@@ -5986,8 +6374,15 @@ function register(): void {
 		prWatch?.stopped(id)
 		return operator.takeBack(id)
 	})
-	handle('reopenLastMessage', (id: string, messageId: string) =>
-		operator.reopenLastMessage(id, messageId),
+	handle('reopenLastMessage', (id: string, messageId: string, options?: { inPlace?: boolean }) =>
+		operator.reopenLastMessage(id, messageId, options),
+	)
+	handle(
+		'editLastMessage',
+		(id: string, messageId: string, prompt: string, options?: DesktopSendOptions) => {
+			personWrote(id)
+			return operator.editLastMessage(id, messageId, prompt, options)
+		},
 	)
 	handle('undoStatus', (id: string, turnIds?: string[]) =>
 		operator.rereadCurrent(id, () => operator.undoStatus(id, turnIds)),
@@ -6007,6 +6402,12 @@ function register(): void {
 	handle('turnRestoreSupport', (id: string) => operator.turnRestoreSupport(id))
 	handle('rewindCode', (id: string, before: Parameters<typeof operator.rewindCode>[1]) =>
 		operator.rewindCode(id, before),
+	)
+	handle('prepareRewind', (id: string, before: Parameters<typeof operator.prepareRewind>[1]) =>
+		operator.prepareRewind(id, before),
+	)
+	handle('switchRewind', (id: string, rewind: Parameters<typeof operator.switchRewind>[1]) =>
+		operator.switchRewind(id, rewind),
 	)
 	handle('listCommands', (projectId: string, id?: string) => operator.listCommands(projectId, id))
 	handle('listMentions', (projectId: string, id?: string) => operator.listMentions(projectId, id))
@@ -6124,6 +6525,13 @@ function register(): void {
 	handle('stopJob', (id: string, job: string) => operator.stopJob(id, job))
 	handle('autoVerify', (id: string) => operator.autoVerify(id))
 	handle('setAutoVerify', (id: string, on: unknown) => operator.autoVerify(id, on === true))
+	handle('devServers', (id: string) => operator.devServers(id))
+	handle('devServerDetect', (id: string) => operator.devServerDetect(id))
+	handle('devServerAdd', (id: string, name: unknown) => operator.devServerAdd(id, name))
+	handle('devServerWake', (id: string) => operator.devServerWake(id))
+	handle('devServerRun', (id: string, name: unknown) => operator.devServerRun(id, name))
+	handle('devServerStop', (id: string, name: unknown) => operator.devServerStop(id, name))
+	handle('devServerLog', (id: string, name: unknown) => operator.devServerLog(id, name))
 	handle('skipWorkflowAgent', (id: string, runId: string, index: number) =>
 		operator.skipWorkflowAgent(id, runId, index),
 	)
@@ -6535,7 +6943,11 @@ async function createWindow(
 			}
 		}
 		// A box kept out of sight is not a reason to stay running.
-		if (!staysRunningWithoutWindows() && windows.entries().length === 0) closeQuickEntry()
+		if (!staysRunningWithoutWindows() && windows.entries().length === 0) {
+			closeQuickEntry()
+			// Nor is the mini window: it comes back with the app, as it was.
+			miniWindow?.close()
+		}
 		if (process.platform === 'darwin' && windows.entries().length === 0 && !quitting)
 			refreshCommandMenu?.()
 		else applyHistoryMenu()
@@ -6854,7 +7266,10 @@ const updates: UpdateController = new UpdateController({
 			terminalInUse: terminals.inUse(),
 			programUpdating: engineUpdates.busy,
 			scheduledRunWaiting: waitingRuns.length > 0,
-			voiceUnderWay: controlBarRunning || windows.entries().some(([id]) => voiceInput.has(id)),
+			voiceUnderWay:
+				controlBarRunning ||
+				dictation?.active === true ||
+				windows.entries().some(([id]) => voiceInput.has(id)),
 			controlBarUnsent: working.bar?.unsent === true,
 			recordingHeld: recording.holdsRecording,
 			waitingInMemory: operator.waitingOnlyInMemory,
@@ -6985,6 +7400,7 @@ const updates: UpdateController = new UpdateController({
 			[
 				join(updateAttemptDir, 'desktop-settings.json'),
 				join(updateAttemptDir, 'desktop-settings-more.json'),
+				join(updateAttemptDir, 'desktop-settings-words.json'),
 				join(updateAttemptDir, 'trusted-folders.json'),
 				join(updateAttemptDir, 'terminal-tabs.json'),
 			],
@@ -7388,7 +7804,10 @@ async function whatQuittingLoses(): Promise<ShutdownWork> {
 		unanswered: pages.includes(undefined),
 		files,
 		drafts,
-		voice: windows.entries().some(([id]) => voiceInput.has(id)) || working.bar?.listening === true,
+		voice:
+			windows.entries().some(([id]) => voiceInput.has(id)) ||
+			working.bar?.listening === true ||
+			dictation?.listening === true,
 		waitingUnsaved,
 		waitingWithoutFiles,
 		quickEntry: boxHolds || pendingEntries.holdsQuickEntry,
@@ -7473,7 +7892,13 @@ function shutdown(forUpdate = false): Promise<void> {
 	meteredWatch.close()
 	trayController.dispose()
 	closeQuickEntry()
+	miniWindow?.close()
+	screenPicture.close()
 	shortcuts.dispose()
+	dictation?.dispose()
+	dictationHold?.dispose()
+	dictationPill?.destroy()
+	void dictationHelper?.close()
 	working.replies?.close()
 	working.bar?.close()
 	// Ending the bar's voice asked for a save too: this one is queued behind it and waited for below.
@@ -7658,6 +8083,7 @@ void app
 					.some(([, window]) => !window.isDestroyed() && window.webContents === webContents),
 			page: () => page,
 			system: askMicrophone,
+			granted: () => dictation?.yieldMicrophone(),
 		})
 		// What the system says wins over what was saved: a startup entry removed in the system's own
 		// list is not turned back on, and the saved wish follows it.
@@ -7680,6 +8106,8 @@ void app
 		powerMonitor.on('lock-screen', () => notices.screenLocked())
 		powerMonitor.on('suspend', () => void voiceInput.stopAll('sleep'))
 		powerMonitor.on('lock-screen', () => void voiceInput.stopAll('sleep'))
+		powerMonitor.on('suspend', () => dictation?.interrupt())
+		powerMonitor.on('lock-screen', () => dictation?.interrupt())
 		// A recording stops on lock or sleep and can be taken up again within the hour.
 		powerMonitor.on('suspend', () => recording.away('sleep'))
 		powerMonitor.on('lock-screen', () => recording.away('lock'))
@@ -7850,6 +8278,7 @@ void app
 						{ label: 'Zoom In', accelerator: 'CommandOrControl+Plus', click: () => zoomKey('in') },
 						{ label: 'Zoom Out', accelerator: 'CommandOrControl+-', click: () => zoomKey('out') },
 						{ type: 'separator' as const },
+						{ label: 'Toggle mini window', click: () => miniWindow?.toggle() },
 						showTabsMenuItem(settingsStore.get().showConversationTabs, (show) => {
 							try {
 								settingsStore.set({ showConversationTabs: show })
@@ -8195,6 +8624,7 @@ void app
 		if (saved.length)
 			await Promise.all(saved.map((layout) => createWindow(layout.id, layout.bounds)))
 		else await createWindow()
+		miniWindow?.restore()
 		if (process.argv.includes(CONTINUE_SETUP_FLAG)) void palComputerSetup.continueAfterRestart()
 		windowsUp()
 	})

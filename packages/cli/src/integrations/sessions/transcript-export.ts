@@ -12,6 +12,8 @@ import {
 	type SessionRecord,
 	type ToolMessage,
 	type UserMessage,
+	followCopiedHistory,
+	recordsLeftByRewinds,
 	turnsReplacedByEdits,
 } from '@namzu/sdk'
 import { visibleProjectInstructionPath } from '../../context/project-path.js'
@@ -28,6 +30,7 @@ import {
 import {
 	type ConversationContext,
 	type ConversationRecords,
+	copyStanding,
 	openConversationLog,
 	readConversationRecords,
 } from './store.js'
@@ -91,7 +94,9 @@ export async function conversationMarkdown(
 	const replacements = new Map<string, Message>()
 	// What each compaction measured beyond its sizes; an earlier engine wrote none.
 	const measured = new Map<string, MeasuredCompaction>()
+	const rewinds = new Set<string>()
 	for (const record of facts.records) {
+		if (record.type === 'conversation_rewind') rewinds.add(record.compactionId)
 		if (record.type === 'message_replaced') {
 			replacements.set(record.targetMessageId, await content(record))
 		}
@@ -101,6 +106,10 @@ export async function conversationMarkdown(
 	const lines = ['# Namzu conversation', '', `Conversation: \`${sessionId}\``, '']
 	// An edit of the last message leaves what it replaced in the log, not in the conversation.
 	const replaced = turnsReplacedByEdits(facts.records)
+	// An undo or redo of a rewind leaves a whole branch behind, the shortenings on it included.
+	const left = recordsLeftByRewinds(facts.records)
+	// A rewind to a copied message takes the rest of the copy out.
+	const copy = facts.records.map(followCopiedHistory()).at(-1)
 	let turns = 0
 	let current: string | undefined
 	let produced: Message[] = []
@@ -108,8 +117,9 @@ export async function conversationMarkdown(
 		if (produced.length > 0) lines.push(...renderProducedMessages(produced))
 		produced = []
 	}
-	for (const record of facts.records) {
-		if (record.turnId && replaced.has(record.turnId)) continue
+	for (const whole of facts.records) {
+		const record = copyStanding(whole, copy)
+		if (left.has(record.seq) || (record.turnId && replaced.has(record.turnId))) continue
 		switch (record.type) {
 			case 'compaction':
 				flush()
@@ -119,7 +129,9 @@ export async function conversationMarkdown(
 						lines.push(
 							'## Activity',
 							'',
-							'The message after this was edited: the version it replaced, and its reply, are left out here and stay in the conversation log.',
+							rewinds.has(record.compactionId)
+								? 'The conversation was rewound here: what followed is left out here and stays in the conversation log.'
+								: 'The message after this was edited: the version it replaced, and its reply, are left out here and stay in the conversation log.',
 							'',
 						)
 				} else if (record.strategy === 'fork' && Array.isArray(record.summary)) {

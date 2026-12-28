@@ -7,6 +7,7 @@ import {
 	type VoiceConversation,
 	type VoiceDetectorLike,
 	VoiceInputManager,
+	type VoiceInputManagerOptions,
 	type VoiceRecognizerLike,
 } from './voice-input.js'
 
@@ -36,6 +37,8 @@ class FakeAdapters {
 				this.drained++
 				if (this.drained % 2 === 1) this.frames.push(frame)
 			}
+			// The detector ends when the audio does; the recognizer may still be working.
+			if ((out as unknown) === this.vad) this.vad.close()
 		})()
 		yield* out
 	}
@@ -55,7 +58,12 @@ const readyState: LocalListeningState = {
 	diskBytes: 1,
 }
 
-function setup(options: { installation?: LocalListeningState['installation'] } = {}) {
+function setup(
+	options: {
+		installation?: LocalListeningState['installation']
+		cleanup?: VoiceInputManagerOptions['cleanup']
+	} = {},
+) {
 	const adapters = new FakeAdapters()
 	const events: { windowId: string; event: VoiceInputEvent }[] = []
 	const calls: string[] = []
@@ -78,6 +86,7 @@ function setup(options: { installation?: LocalListeningState['installation'] } =
 		},
 		deliver: (windowId, event) => events.push({ windowId, event }),
 		engineState: async () => ({ ...readyState, installation: options.installation ?? 'ready' }),
+		...(options.cleanup ? { cleanup: options.cleanup } : {}),
 	})
 	return { adapters, manager, events, calls, activity, conversation, owners }
 }
@@ -95,6 +104,15 @@ describe('starting', () => {
 		await manager.start('w1', 's1')
 		expect(manager.has('w1')).toBe(true)
 		await manager.stop('w1')
+	})
+	it('names the opening it was asked for in what it says of it', async () => {
+		const { manager, events } = setup()
+		await manager.start('w1', 's1', 'dictate', 7)
+		await manager.stop('w1')
+		expect(events.map((item) => item.event)).toEqual([
+			{ type: 'phase', sessionId: 's1', phase: 'listening', take: 7 },
+			{ type: 'ended', sessionId: 's1', reason: 'stopped', take: 7 },
+		])
 	})
 	it('needs the downloaded engine', async () => {
 		const { manager } = setup({ installation: 'missing' })
@@ -310,6 +328,165 @@ describe('a finished spoken message', () => {
 		release?.()
 		await vi.advanceTimersByTimeAsync(0)
 		expect(calls).toEqual(['send:s1:birinci', 'send:s1:ikinci'])
+		await manager.stop('w1')
+	})
+})
+
+describe('a dictation', () => {
+	const box = 'project:p:workspace:w1:g'
+	const words = (events: { event: VoiceInputEvent }[]) =>
+		ofType(events, 'words').map((event) => (event.type === 'words' ? event.text : ''))
+
+	async function dictating(owner = box) {
+		const parts = setup()
+		parts.owners.get('w1')?.add(owner)
+		await parts.manager.start('w1', owner, 'dictate')
+		return parts
+	}
+
+	it('writes each finished piece at once, whole, and never puts a message together', async () => {
+		const { manager, adapters, events, calls, activity } = await dictating()
+		activity.running = true
+		activity.waitingOnPerson = true
+		adapters.say(' Dur. ', 0, 1000)
+		await vi.advanceTimersByTimeAsync(0)
+		expect(words(events)).toEqual(['Dur.'])
+		adapters.say('İzlediğiniz için teşekkürler!', 4000, 5000)
+		adapters.say('  ', 8000, 9000)
+		await vi.advanceTimersByTimeAsync(10_000)
+		expect(ofType(events, 'words')).toEqual([
+			{ type: 'words', sessionId: box, text: 'Dur.' },
+			{ type: 'words', sessionId: box, text: 'İzlediğiniz için teşekkürler!' },
+		])
+		// No stop word, no dropped line, no held message and nothing sent.
+		expect(calls).toEqual([])
+		expect(ofType(events, 'held')).toEqual([])
+		expect(ofType(events, 'not-sent')).toEqual([])
+		expect(ofType(events, 'phase').at(-1)).toMatchObject({ phase: 'listening' })
+		await manager.stop('w1')
+	})
+
+	it('ending it still writes what was being worked out, then says it ended', async () => {
+		const { manager, adapters, events } = await dictating()
+		adapters.vad.push({ type: 'speech_start', timestampMs: 0 })
+		const finished = manager.finish('w1')
+		adapters.asr.push({ type: 'final_transcript', text: 'last words', timestampMs: 500 })
+		await vi.advanceTimersByTimeAsync(0)
+		expect(ofType(events, 'ended')).toEqual([])
+		adapters.asr.close()
+		await finished
+		expect(words(events)).toEqual(['last words'])
+		expect(events.at(-1)?.event).toEqual({ type: 'ended', sessionId: box, reason: 'stopped' })
+		expect(manager.has('w1')).toBe(false)
+	})
+
+	/** A dictation of two pieces, ended, with a clean-up the test answers. */
+	async function tidying() {
+		const asked: {
+			said: string
+			signal: AbortSignal
+			reply(text: string): void
+		}[] = []
+		const parts = setup({
+			cleanup: () => (said, signal) =>
+				new Promise<string>((reply) => {
+					asked.push({ said, signal, reply })
+					signal.addEventListener('abort', () => reply(said))
+				}),
+		})
+		parts.owners.get('w1')?.add(box)
+		await parts.manager.start('w1', box, 'dictate')
+		parts.adapters.say('salı yok', 0, 1000)
+		parts.adapters.say('perşembe', 2000, 3000)
+		await vi.advanceTimersByTimeAsync(0)
+		const finished = parts.manager.finish('w1')
+		parts.adapters.asr.close()
+		await vi.advanceTimersByTimeAsync(0)
+		return { ...parts, asked, finished }
+	}
+
+	it('has the whole of it tidied once it ended, then says it ended', async () => {
+		const { manager, events, asked, finished } = await tidying()
+		expect(asked.map((item) => item.said)).toEqual(['salı yok perşembe'])
+		expect(events.at(-1)?.event).toEqual({ type: 'tidying', sessionId: box })
+		// The microphone is closed: another voice may have it.
+		expect(manager.holdsMicrophone).toBe(false)
+		asked[0]?.reply('Perşembe.')
+		await finished
+		expect(events.slice(-2).map((item) => item.event)).toEqual([
+			{ type: 'cleaned', sessionId: box, text: 'Perşembe.' },
+			{ type: 'ended', sessionId: box, reason: 'stopped' },
+		])
+		expect(manager.has('w1')).toBe(false)
+	})
+
+	it('says nothing tidied where the words stayed as they were', async () => {
+		const { events, asked, finished } = await tidying()
+		asked[0]?.reply('salı yok perşembe')
+		await finished
+		expect(ofType(events, 'cleaned')).toEqual([])
+	})
+
+	it('gives the clean-up up where the box is stopped meanwhile', async () => {
+		const { manager, events, asked, finished } = await tidying()
+		await manager.stop('w1')
+		await finished
+		expect(asked[0]?.signal.aborted).toBe(true)
+		expect(ofType(events, 'cleaned')).toEqual([])
+		expect(ofType(events, 'ended')).toHaveLength(1)
+	})
+
+	it('cancelling while the last words are worked out writes none of them', async () => {
+		const { manager, adapters, events } = await dictating()
+		const finished = manager.finish('w1')
+		await manager.stop('w1')
+		adapters.asr.push({ type: 'final_transcript', text: 'too late', timestampMs: 500 })
+		await finished
+		expect(words(events)).toEqual([])
+		expect(ofType(events, 'ended')).toHaveLength(1)
+	})
+
+	it('another box waits for the last words of the one before', async () => {
+		const { manager, adapters, events, owners } = await dictating('s1')
+		owners.get('w1')?.add(box)
+		const finished = manager.finish('w1')
+		const next = manager.start('w1', box, 'dictate')
+		adapters.asr.push({ type: 'final_transcript', text: 'for the first', timestampMs: 500 })
+		await vi.advanceTimersByTimeAsync(0)
+		adapters.asr.close()
+		await Promise.all([finished, next])
+		expect(events.map((item) => item.event).filter((event) => event.type !== 'phase')).toEqual([
+			{ type: 'words', sessionId: 's1', text: 'for the first' },
+			{ type: 'ended', sessionId: 's1', reason: 'stopped' },
+		])
+		expect(manager.has('w1')).toBe(true)
+		await manager.stop('w1')
+	})
+
+	it('ending a hands-free session is what stopping it is', async () => {
+		const { manager, events, calls, adapters } = setup()
+		await manager.start('w1', 's1')
+		adapters.say('yarım kaldı', 0, 1000)
+		await vi.advanceTimersByTimeAsync(300)
+		await manager.finish('w1')
+		await vi.advanceTimersByTimeAsync(5000)
+		expect(calls).toEqual([])
+		expect(ofType(events, 'ended')).toEqual([{ type: 'ended', sessionId: 's1', reason: 'stopped' }])
+	})
+
+	it('is asked for by name: anything else is hands-free', async () => {
+		const asked: string[] = []
+		const adapters = new FakeAdapters()
+		const manager = new VoiceInputManager({
+			conversation: setup().conversation,
+			createAdapters: () => ({ detector: adapters.detector, recognizer: adapters.recognizer }),
+			assertOwner: (_windowId, _owner, way) => asked.push(way),
+			deliver: () => {},
+			engineState: async () => readyState,
+		})
+		await manager.start('w1', 's1', 'send-everything')
+		await manager.start('w1', 's1', 'dictate')
+		expect([...new Set(asked)]).toEqual(['hands-free', 'dictate'])
 		await manager.stop('w1')
 	})
 })

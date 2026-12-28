@@ -2444,6 +2444,31 @@ describe('a question asked outside a prompt', () => {
 	})
 })
 
+describe('a question that belongs to no reply', () => {
+	const sessionId = '7532c215-cbb2-46ec-9aaf-02bc9c60d6af'
+	const toolCalls = [{ id: 'c', name: 'bash', input: { command: 'ls' }, isDestructive: false }]
+
+	it('says so to the client, and only when it is marked so', async () => {
+		const fixture = build()
+		await handshake(fixture)
+		for (const request of [
+			{ sessionId, toolCalls, outsideTurn: true as const },
+			{ sessionId, toolCalls },
+		]) {
+			const answered = fixture.server.askSessionPermission(request)
+			await settle()
+			const ask = fixture.sent
+				.filter((frame) => frame.method === 'session/request_permission')
+				.at(-1)
+			expect((ask?.params as { outsideTurn?: boolean }).outsideTurn).toBe(
+				'outsideTurn' in request ? true : undefined,
+			)
+			fixture.deliver({ jsonrpc: '2.0', id: ask?.id, result: { outcome: 'approve' } })
+			await answered
+		}
+	})
+})
+
 describe('why a reply failed, for a log', () => {
 	const sessionId = '7532c215-cbb2-46ec-9aaf-02bc9c60d6af'
 	const ids = { sessionId: fixtureId.session('failed'), turnId: fixtureId.turn('failed') }
@@ -2515,11 +2540,19 @@ describe('a command line and a replaced message on a prompt', () => {
 		expect(sent.reply?.result).toMatchObject({ notSent: true })
 	})
 
+	it('carry to the gateway that the person is rewinding, which no other message says', async () => {
+		const back = await send({ replaces: { ...replaces, rewind: true } }, both)
+		expect(back.prompt.mock.calls[0]?.[0]?.replaces).toEqual({ ...replaces, rewind: true })
+		const edit = await send({ replaces: { ...replaces, rewind: false } }, both)
+		expect(edit.prompt.mock.calls[0]?.[0]?.replaces).toEqual(replaces)
+	})
+
 	it.each([
 		['a command for a host that runs none', { command: '/review' }, {}],
 		['a replacement for a host that replaces none', { replaces }, {}],
 		['a command the prompt does not start with', { command: '/other' }, both],
 		['a replacement with no text', { replaces: { ordinal: 0 } }, both],
+		['a rewind that is not a yes or no', { replaces: { ...replaces, rewind: 'yes' } }, both],
 	])('refuses %s without starting a turn', async (_name, params, over) => {
 		const sent = await send(params, over)
 		expect(sent.reply?.error).toBeDefined()

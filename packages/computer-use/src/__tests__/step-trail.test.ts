@@ -101,6 +101,23 @@ describe('step trail rows', () => {
 		expect(plain).not.toContain('pw')
 	})
 
+	it('records a chosen file as a step, with neither its path nor the window’s words', async () => {
+		const mem = memorySink()
+		const host = new SubprocessComputerUseHost({
+			adapter: adapter({
+				async uiPickFile(path) {
+					return { ok: true, delivery: 'delivered_unverified', detail: `Chose ${path}.` }
+				},
+			}),
+			trail: { sink: mem.sink, mode: () => 'text', now: FIXED },
+		})
+		await host.initialize()
+		await host.uiPickFile('/Users/someone/private/letter.txt')
+		expect(mem.rows.map(({ row }) => row)).toEqual([
+			{ at: '2026-12-06T10:20:30.000Z', action: 'chose a file', verdict: 'sent' },
+		])
+	})
+
 	it('records a field value as a count and never the value, and names the control from the snapshot', async () => {
 		const mem = memorySink()
 		const host = new SubprocessComputerUseHost({

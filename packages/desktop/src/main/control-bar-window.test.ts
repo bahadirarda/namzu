@@ -309,6 +309,145 @@ function planVoiceBar() {
 	return { create, send, session, dictation, replies, submit }
 }
 
+describe('a sentence finished after a pause, in the bar’s local voice', () => {
+	/** The words arrive as the recognizer's sentence does; the page sends the ones it is offered. */
+	function speaking() {
+		const control = new ControlBar({
+			page: 'file:///app/index.html',
+			continuous: () => true,
+		} as ConstructorParameters<typeof ControlBar>[0])
+		const senderFrame = { url: 'file:///app/control-bar.html' }
+		const webContents = { mainFrame: senderFrame, send: vi.fn() }
+		const host = {
+			create: vi.fn(async () => ({ id: 'own' })),
+			send: vi.fn(async (_id: string, _text: string) => {}),
+			cancel: vi.fn(async (_id: string) => {}),
+			release: vi.fn(async () => {}),
+			paint: vi.fn(),
+			approval: vi.fn(),
+			provider: vi.fn(),
+			answer: vi.fn(),
+		}
+		const session = new ControlSession(host)
+		const panel = {
+			window: { isDestroyed: () => false, isVisible: () => true, webContents },
+			session,
+			dictation: new DictationGate(),
+			visible: true,
+			voice: { active: true, continuous: true },
+		}
+		Object.assign(control, { panel })
+		const event = { sender: webContents, senderFrame }
+		const hear = (text: string, overCard = false) =>
+			(
+				control as unknown as {
+					transcript(p: object, text: string, review: boolean, overCard: boolean): void
+				}
+			).transcript(panel, text, session.state.running, overCard)
+		/** The tokens the page was offered for what was heard. */
+		const offered = () =>
+			webContents.send.mock.calls
+				.filter(([channel]) => channel === 'control-bar:voice-transcript')
+				.map(([, value]) => value as { text: string; dictation: number })
+		const submit = (text: string, token?: number) =>
+			handlers.get('control-bar:send')!(event, text, token)
+		async function begin(text = 'open the notes') {
+			hear(text)
+			await submit(text, offered().at(-1)?.dictation)
+			webContents.send.mockClear()
+		}
+		/** The engine says the cancelled turn is over, and what follows from that has run. */
+		async function over() {
+			session.observe({
+				kind: 'update',
+				sessionId: 'own',
+				projectId: 'project',
+				update: {
+					kind: 'turn_ended',
+					stopReason: 'cancelled',
+					turnId: String(host.cancel.mock.calls.length),
+				},
+			})
+			session.observe({ kind: 'state', sessionId: 'own', running: false, queued: [] })
+			await Promise.resolve()
+		}
+		return { control, host, session, hear, offered, submit, begin, over, panel }
+	}
+
+	const requests = (host: ReturnType<typeof speaking>['host']) =>
+		host.send.mock.calls.map(([, text]) => text)
+
+	it('runs as one request while nothing has been done, with nothing asked', async () => {
+		const bar = speaking()
+		await bar.begin()
+		bar.hear('and write tomorrow’s list')
+		expect(bar.host.cancel).toHaveBeenCalledExactlyOnceWith('own')
+		// Nothing new goes out before the first is really over.
+		expect(requests(bar.host)).toEqual(['open the notes'])
+		await bar.over()
+		expect(requests(bar.host)).toEqual([
+			'open the notes',
+			'open the notes and write tomorrow’s list',
+		])
+		expect(bar.offered()).toEqual([])
+	})
+
+	it('takes more that is said while it is being stopped, and more after it went again', async () => {
+		const bar = speaking()
+		await bar.begin()
+		bar.hear('and write')
+		bar.hear('tomorrow’s list')
+		expect(bar.host.cancel).toHaveBeenCalledOnce()
+		await bar.over()
+		expect(requests(bar.host).at(-1)).toBe('open the notes and write tomorrow’s list')
+		await vi.waitFor(() => expect(bar.session.state.running).toBe(true))
+		bar.hear('in bold')
+		await bar.over()
+		expect(requests(bar.host).at(-1)).toBe('open the notes and write tomorrow’s list in bold')
+		expect(requests(bar.host)).toHaveLength(3)
+	})
+
+	it('asks to say it again, as before, once the task has done something', async () => {
+		const bar = speaking()
+		await bar.begin()
+		bar.session.observe({
+			kind: 'computer-pointer',
+			sessionId: 'own',
+			point: { kind: 'control', x: 1, y: 1 },
+		})
+		bar.hear('and write tomorrow’s list')
+		expect(bar.host.cancel).not.toHaveBeenCalled()
+		expect(bar.offered()).toEqual([{ text: 'and write tomorrow’s list', dictation: 0 }])
+	})
+
+	it('changes nothing with what was said while a card waited', async () => {
+		const bar = speaking()
+		await bar.begin()
+		bar.hear('yes', true)
+		expect(bar.host.cancel).not.toHaveBeenCalled()
+		expect(bar.offered()).toEqual([{ text: 'yes', dictation: 0 }])
+	})
+
+	it('leaves a typed task alone', async () => {
+		const bar = speaking()
+		await bar.submit('open the notes')
+		bar.hear('and write tomorrow’s list')
+		expect(bar.host.cancel).not.toHaveBeenCalled()
+		expect(bar.offered()).toEqual([{ text: 'and write tomorrow’s list', dictation: 0 }])
+	})
+
+	it('a press of Stop meanwhile keeps it stopped, and nothing is asked', async () => {
+		const bar = speaking()
+		await bar.begin()
+		bar.hear('and write tomorrow’s list')
+		bar.session.stop()
+		await bar.over()
+		await vi.waitFor(() => expect(bar.session.state.running).toBe(false))
+		expect(requests(bar.host)).toEqual(['open the notes'])
+		expect(bar.offered()).toEqual([])
+	})
+})
+
 it('resolves a typed or authenticated spoken search locally even when the term is a device instruction', async () => {
 	const { create, send, session, dictation, replies, submit } = planVoiceBar()
 	await session.showReply(async () => 'Ekranı aç yazıyor.')

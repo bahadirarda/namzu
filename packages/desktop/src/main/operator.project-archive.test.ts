@@ -247,47 +247,25 @@ it.each([
 	},
 )
 
-/** The requests a removal makes of the engine, in order; `ending` runs while the servers end. */
-function removalRequests(ending: () => void = () => {}) {
+/** The requests a removal makes of the engine, in order; `listed` runs while the jobs are read. */
+function removalRequests(listed: () => void = () => {}) {
 	const order: string[] = []
 	const request = RuntimeClient.prototype.request
-	const spy = vi.spyOn(RuntimeClient.prototype, 'request').mockImplementation(function (
+	vi.spyOn(RuntimeClient.prototype, 'request').mockImplementation(function (
 		this: RuntimeClient,
 		method,
 		params,
 		timeout,
 	) {
-		const name = /^namzu\/(?:jobs\/(stop-servers|list)|conversations\/(archive))$/.exec(method)
+		const name = /^namzu\/(?:jobs\/(list)|conversations\/(archive))$/.exec(method)
 		if (name) order.push(name[1] ?? name[2] ?? '')
-		if (name?.[1] === 'stop-servers') ending()
+		if (name?.[1]) listed()
 		return request.call(this, method, params, timeout)
 	})
-	return { order, spy }
+	return { order }
 }
 
-it('ends the servers of a conversation the watch archives, and goes on where the engine cannot', async () => {
-	const { owner } = await setup({ FIXTURE_ARCHIVE: '1' })
-	const { order, spy } = removalRequests()
-
-	// The fixture's engine has no method to end them.
-	await expect(
-		owner.removeConversation('saved', { stillWanted: () => true }),
-	).resolves.toMatchObject({ archived: true })
-
-	expect(spy).toHaveBeenCalledWith('namzu/jobs/stop-servers', { sessionId: 'runtime-saved' }, 8_000)
-	// The jobs are listed, and the conversation archived, only once the servers have ended.
-	expect(order[0]).toBe('stop-servers')
-	expect(order).toContain('archive')
-})
-
-it('ends no server for a removal the person asked for', async () => {
-	const { owner } = await setup({ FIXTURE_ARCHIVE: '1' })
-	const { order } = removalRequests()
-	await owner.removeConversation('saved')
-	expect(order).not.toContain('stop-servers')
-})
-
-it('ends no server of a project conversation whose threads are still working', async () => {
+it('asks nothing of the engine for a project conversation whose threads are still working', async () => {
 	const { owner } = await setup({ FIXTURE_ARCHIVE: '1' }, { overview: true, replied: true })
 	vi.spyOn(owner as unknown as { threadsNow(): Promise<number> }, 'threadsNow').mockResolvedValue(1)
 	const { order } = removalRequests()
@@ -297,7 +275,7 @@ it('ends no server of a project conversation whose threads are still working', a
 	expect(order).toEqual([])
 })
 
-it('archives nothing that stopped being wanted while its servers ended', async () => {
+it('archives nothing that stopped being wanted while its jobs were read', async () => {
 	const { owner } = await setup({ FIXTURE_ARCHIVE: '1' })
 	let wanted = true
 	const { order } = removalRequests(() => {

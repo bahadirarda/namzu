@@ -160,6 +160,8 @@ interface SavedMessage {
 	pasted?: { start: number; end: number }[]
 	/** It was submitted to run one of the person's commands. */
 	command?: true
+	/** The saved message it is sent in place of. */
+	replaces?: string
 	/** It may already have reached the engine. */
 	uncertain?: true
 	files?: SavedFile[]
@@ -249,6 +251,9 @@ function message(value: unknown, spoiled: () => void): SavedMessage | undefined 
 		...(input.route === undefined ? {} : { route: route(input.route) }),
 		...(pasted.length ? { pasted } : {}),
 		...(input.command === true && input.prompt.startsWith('/') ? { command: true as const } : {}),
+		...(typeof input.replaces === 'string' && input.replaces && input.replaces.length <= 200
+			? { replaces: input.replaces }
+			: {}),
 		...(input.uncertain === true ? { uncertain: true as const } : {}),
 		...(files.length ? { files } : {}),
 		...(strings.length ? { lost: strings } : {}),
@@ -462,6 +467,7 @@ export class WaitingMessageStore {
 				...(item.route ? { route: item.route } : {}),
 				...(item.pasted ? { pasted: item.pasted } : {}),
 				...(item.command ? { command: true as const } : {}),
+				...(item.replaces ? { replaces: item.replaces } : {}),
 				...(item.uncertain ? { uncertainLiveInput: true } : {}),
 				...(lost.length ? { lost } : {}),
 			}
@@ -574,6 +580,7 @@ export class WaitingMessageStore {
 				item.options,
 				item.route,
 				item.command,
+				item.replaces,
 				item.files.map((file) => file.view.id),
 				item.lost,
 			]),
@@ -626,6 +633,7 @@ export class WaitingMessageStore {
 					...(item.route ? { route: item.route } : {}),
 					...(item.pasted ? { pasted: item.pasted } : {}),
 					...(item.command ? { command: true as const } : {}),
+					...(item.replaces ? { replaces: item.replaces } : {}),
 					...(item.uncertainLiveInput ? { uncertain: true as const } : {}),
 					...(files.length ? { files } : {}),
 					...(lost.length ? { lost } : {}),

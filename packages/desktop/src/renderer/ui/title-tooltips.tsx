@@ -37,6 +37,14 @@ export function titleAlign(element: Element): 'start' | 'center' {
 const LEFT_TO_THE_SYSTEM =
 	'input, textarea, select, iframe, webview, .xterm, .extension-page-strip *'
 
+/**
+ * Above its element, unless the element names a side: a row of a menu puts its words beside the
+ * menu, where they cover neither its caption nor another row.
+ */
+export function titleSide(element: Element): 'top' | 'inline-start' {
+	return element.getAttribute('data-title-side') === 'inline-start' ? 'inline-start' : 'top'
+}
+
 export interface ShownTitle {
 	element: Element
 	text: string
@@ -158,10 +166,8 @@ export function watchTitles(doc: Document, show: (shown: ShownTitle | null) => v
 		if (putAway || shown !== undefined || waiting !== undefined) return
 		const group = current?.closest(GROUP)
 		if (group && group === warm) return put()
-		waiting = view.setTimeout(
-			put,
-			handedOn ? 0 : group ? TITLE_GROUP_DELAY_MS : TITLE_TOOLTIP_DELAY_MS,
-		)
+		const wait = group ? TITLE_GROUP_DELAY_MS : TITLE_TOOLTIP_DELAY_MS
+		waiting = view.setTimeout(put, handedOn ? 0 : wait)
 	}
 	const point = (element: Element | null) => {
 		if (element === current) return stay()
@@ -248,6 +254,7 @@ export function TitleTooltips() {
 			<TooltipPopup
 				anchor={title.element}
 				align={titleAlign(title.element)}
+				side={titleSide(title.element)}
 				className="max-h-(--available-height) overflow-hidden"
 				positionerClassName="transition-none"
 			>

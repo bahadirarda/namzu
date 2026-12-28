@@ -160,6 +160,15 @@ export class TrailRecorder {
 		})
 	}
 
+	/** A file chosen in an Open or Save window. Neither its path nor the window's words are kept. */
+	filePick(result: UiActResult | undefined): void {
+		if (!this.enabled) return
+		this.write({
+			action: 'chose a file',
+			verdict: result === undefined ? 'failed' : verdictOf(result.delivery, result.ok),
+		})
+	}
+
 	private noteOf(
 		detail: string | undefined,
 		delivery: ActionDelivery | undefined,

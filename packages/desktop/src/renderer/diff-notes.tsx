@@ -30,7 +30,8 @@ export interface DiffNoteGroup {
 	actions?: ReactNode
 }
 
-const DiffNotes = createContext<readonly DiffNoteGroup[]>([])
+const NO_NOTES: readonly DiffNoteGroup[] = []
+const DiffNotes = createContext<readonly DiffNoteGroup[]>(NO_NOTES)
 
 /** The branch "All" compares with, for the notes that are only about some comparisons. */
 export const NotesDefaultBranch = createContext<string | null>(null)
@@ -46,6 +47,12 @@ export function DiffNotesProvider({
 	const outer = useContext(DiffNotes)
 	const groups = useMemo(() => (group ? [...outer, group] : outer), [outer, group])
 	return <DiffNotes.Provider value={groups}>{children}</DiffNotes.Provider>
+}
+
+/** `shown` false: the diffs below are of another repository, whose files only share names. */
+export function DiffNotesShown({ shown, children }: { shown: boolean; children: ReactNode }) {
+	const outer = useContext(DiffNotes)
+	return <DiffNotes.Provider value={shown ? outer : NO_NOTES}>{children}</DiffNotes.Provider>
 }
 
 /** The notes of one file's diff, as the viewer takes them. */

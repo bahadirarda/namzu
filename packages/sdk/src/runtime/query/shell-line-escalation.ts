@@ -8,6 +8,7 @@
 
 import { unknownProgramInLine } from '../../authorization/program.js'
 import type { ShellDialect } from '../../authorization/shell-lexer.js'
+import type { ToolCallEscalation } from '../../types/hitl/index.js'
 import { shellEscalations } from './path-escalation.js'
 
 export interface ShellLineEscalationContext {
@@ -45,5 +46,35 @@ export async function shellLineEscalation(
 		return undefined
 	} catch {
 		return 'the safety checks did not finish'
+	}
+}
+
+/**
+ * The same finding as {@link shellLineEscalation}, in the shape a review is handed
+ * (`ToolCallSummary.escalation`), for a host that puts such a line to a person itself: the
+ * permission mode then answers it as it answers a call of the model's.
+ */
+export async function shellLineToolEscalation(
+	line: string,
+	context: ShellLineEscalationContext,
+): Promise<ToolCallEscalation | undefined> {
+	const dialect = context.dialect ?? 'sh'
+	try {
+		const found = await shellEscalations(line, dialect, {
+			roots: context.roots,
+			...(context.cwd !== undefined ? { cwd: context.cwd } : {}),
+			reviewOutside: !context.sandboxed,
+			topLevel: !context.sandboxed,
+		})
+		const unknownProgram = unknownProgramInLine(line, dialect)
+		const escalation: ToolCallEscalation = {
+			...(found.outsidePaths.length > 0 ? { outsidePaths: found.outsidePaths } : {}),
+			...(unknownProgram !== undefined ? { unknownProgram } : {}),
+			...(found.protectedPaths.length > 0 ? { protectedPaths: found.protectedPaths } : {}),
+			...(found.dangerousRemoval !== undefined ? { dangerousRemoval: found.dangerousRemoval } : {}),
+		}
+		return Object.keys(escalation).length > 0 ? escalation : undefined
+	} catch {
+		return { unfinishedCheck: 'the safety checks did not finish' }
 	}
 }

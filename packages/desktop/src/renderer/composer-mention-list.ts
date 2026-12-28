@@ -10,7 +10,13 @@ import { baseNameOf } from './file-panel/project-refs.js'
 export type MentionIndex =
 	| { state: 'loading' }
 	| { state: 'failed' }
-	| { state: 'ready'; index: PreparedIndex; truncated: boolean }
+	| {
+			state: 'ready'
+			index: PreparedIndex
+			truncated: boolean
+			/** For a name from an added folder: the whole path that is written into the box. */
+			whole?: ReadonlyMap<string, string>
+	  }
 
 export interface MentionRow {
 	/** A folder's path ends in "/". */
@@ -60,6 +66,39 @@ export function mentionPaths(files: readonly string[], folders: readonly string[
 }
 
 /**
+ * The list with the added folders in it. A file of one is searched and shown under the folder's
+ * name, and written into the box by its whole path. The project's own come first; a name both
+ * have is the project's, and the added one is then searched by its whole path.
+ */
+export function mentionNames(found: {
+	paths: readonly string[]
+	folders?: readonly string[]
+	added?: readonly {
+		path: string
+		label: string
+		paths: readonly string[]
+		folders: readonly string[]
+	}[]
+}): { paths: string[]; whole?: Map<string, string> } {
+	const paths = mentionPaths(found.paths, found.folders)
+	if (!found.added?.length) return { paths }
+	const taken = new Set(paths)
+	const whole = new Map<string, string>()
+	for (const folder of found.added) {
+		const names = mentionPaths(folder.paths, folder.folders)
+		for (const name of ['', ...names]) {
+			const real = `${folder.path}/${name}`
+			const short = `${folder.label}/${name}`
+			const shown = taken.has(short) ? real : short
+			if (shown !== real) whole.set(shown, real)
+			taken.add(shown)
+			paths.push(shown)
+		}
+	}
+	return { paths, whole }
+}
+
+/**
  * What stands before anything is typed: the nearest folders and files, half the rows each, and one
  * kind takes the rows the other leaves empty.
  */
@@ -96,7 +135,7 @@ export function mentionList(index: MentionIndex, query: string): MentionList {
 			const folder = hit.path.endsWith('/')
 			const path = folder ? hit.path.slice(0, -1) : hit.path
 			return {
-				path: hit.path,
+				path: index.whole?.get(hit.path) ?? hit.path,
 				name: folder ? `${baseNameOf(path)}/` : baseNameOf(path),
 				directory: directoryOf(path),
 				folder,

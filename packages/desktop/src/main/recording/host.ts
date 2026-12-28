@@ -8,7 +8,6 @@ import {
 	type RecordingNotice,
 } from '../../shared/recording-protocol.js'
 import { ControlScreenDenied, type DeniedList } from '../control-screen-denied.js'
-import { LISTENING_LANGUAGE } from '../local-listening-assets.js'
 import type { LocalListeningService } from '../local-listening.js'
 import {
 	type BeginResult,
@@ -17,6 +16,7 @@ import {
 	RecordingController,
 } from './controller.js'
 import type { RecordingDenied } from './denied.js'
+import { narrationLanguageName } from './narration.js'
 import { redDot } from './pixels.js'
 import { ContentProtection } from './protection.js'
 import {
@@ -73,12 +73,6 @@ function onDisplay(
 	)
 }
 
-/** The language narration understands: the recognizer is configured for one, and says so. */
-export function narrationLanguageName(code: string): string {
-	const names: Record<string, string> = { tr: 'Turkish', en: 'English' }
-	return names[code] ?? code
-}
-
 export class RecordingHost {
 	readonly controller: RecordingController
 	readonly protection = new ContentProtection()
@@ -86,6 +80,8 @@ export class RecordingHost {
 	private parent: BrowserWindow | undefined
 	/** The window that started the recording: the only one that opens the microphone. */
 	private narrator: number | undefined
+	/** A recording is taking in voice narration. */
+	private narrationOn = false
 	/** The Denied apps list of where the recording was asked from. */
 	private list: DeniedList | undefined
 	private tray: Tray | undefined
@@ -188,7 +184,7 @@ export class RecordingHost {
 			return { ready: false, missing: RECORDING_WORDS.listeningMissing }
 		return {
 			ready: true,
-			language: narrationLanguageName(LISTENING_LANGUAGE),
+			language: narrationLanguageName(this.deps.listening.language),
 			service: this.deps.listening,
 		}
 	}
@@ -221,6 +217,7 @@ export class RecordingHost {
 	private notify(notice: RecordingNotice): void {
 		if (notice.type === 'state') this.onState(notice.recording)
 		if (notice.type === 'narration') {
+			this.narrationOn = notice.on
 			// One window opens the microphone; a notice with no such window is dropped.
 			if (this.narrator !== undefined) this.deps.broadcast(notice, this.narrator)
 			return
@@ -308,6 +305,11 @@ export class RecordingHost {
 	/** A display was unplugged. */
 	displayRemoved(): void {
 		this.controller.displayLost()
+	}
+
+	/** Voice narration has the microphone. */
+	get narrating(): boolean {
+		return this.narrationOn
 	}
 
 	/** A recording that waits would be lost by quitting. */

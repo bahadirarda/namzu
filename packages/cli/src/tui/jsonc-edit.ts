@@ -146,6 +146,61 @@ function remove(text: string, member: Member): string {
 	return text.slice(0, start) + kept + text.slice(end)
 }
 
+/** The values of the array that opens at `open`, and where each ends. */
+function itemEnds(text: string, open: number): number[] {
+	const ends: number[] = []
+	let i = skip(text, open + 1)
+	while (i < text.length && text[i] !== ']') {
+		const end = valueEnd(text, i)
+		if (end <= i) throw new SyntaxError('The list could not be read')
+		ends.push(end)
+		i = skip(text, end)
+	}
+	return ends
+}
+
+/**
+ * The text with `item` added at the end of the top-level list `name`, on lines of its own. Throws
+ * when there is no such list, or when it cannot be added without touching anything else.
+ */
+export function appendJsoncArrayItem(source: string, name: string, item: object): string {
+	const before = parseJsonc(source) as Record<string, unknown> | null
+	const root = skip(source, 0)
+	if (source[root] !== '{') throw new SyntaxError('The file does not hold an object')
+	// The last of two members with one name is the one that counts.
+	const list = members(source, root)
+		.filter((member) => member.key === name)
+		.at(-1)
+	if (!list || source[list.valueStart] !== '[') throw new SyntaxError(`"${name}" is not a list`)
+	const ends = itemEnds(source, list.valueStart)
+	const outer = indentOfLine(source, list.start)
+	const last = ends.at(-1)
+	// Items are indented as the first one is, where it stands on a line of its own.
+	const first = skip(source, list.valueStart + 1)
+	const unit = outer.includes('\t') ? '\t' : '  '
+	const indent =
+		ends.length > 0 && source.lastIndexOf('\n', first) > list.valueStart
+			? indentOfLine(source, first)
+			: `${outer}${unit}`
+	const written = JSON.stringify(item, null, unit).replaceAll('\n', `\n${indent}`)
+	// The new item goes before the closing bracket, so a comment after the last one stays with it.
+	const close = list.valueEnd - 1
+	let head = source.slice(0, close).trimEnd()
+	if (last !== undefined) {
+		const after = source.slice(last, close)
+		const comma = /^(?:\s|\/\/[^\n]*\n|\/\*[\s\S]*?\*\/)*,/u.test(after)
+		if (!comma) head = `${head.slice(0, last)},${head.slice(last)}`
+	}
+	const next = `${head}\n${indent}${written}\n${outer}${source.slice(close)}`
+	const expected = {
+		...before,
+		[name]: [...((before?.[name] as unknown[]) ?? []), item],
+	}
+	if (!isDeepStrictEqual(parseJsonc(next), expected))
+		throw new SyntaxError('The change could not be written without altering the rest of the file')
+	return next
+}
+
 /**
  * The text with the top-level member `name` set to `value`. Throws when the text is not an object,
  * or when the change cannot be made without touching anything else.

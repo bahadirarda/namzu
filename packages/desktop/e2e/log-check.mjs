@@ -48,6 +48,9 @@ export function collectLogs(world) {
 	// Settled when the pipe has closed, so a trailing line without a newline and the last writes of a
 	// shutdown are in world.logs before the flow is judged.
 	world.logsSettled ??= [];
+	// Kept so that a pipe something else holds open can be let go (see dispose).
+	world.logStreams ??= [];
+	if (stderr) world.logStreams.push(stderr);
 	world.logsSettled.push(
 		new Promise((resolve) => {
 			if (!stderr || stderr.destroyed) return resolve();

@@ -1,6 +1,7 @@
 import type { AcpSessionUpdate } from '@namzu/sdk'
 import type { ReactNode } from 'react'
 import type { ThreadState } from '../shared/projection.js'
+import type { RepositoryChoice } from './added-folders.js'
 import type { ChangesBase } from './changes-review/base.js'
 import { ChangesReview, type WorkingTreeSource } from './changes-review/review.js'
 
@@ -32,7 +33,10 @@ export function ChangesPanel({
 	onReview,
 	top,
 	undone,
+	repository,
 }: {
+	/** The repository shown, where the project has more than its own folder. */
+	repository?: RepositoryChoice
 	tools: Record<string, Tool>
 	timeline?: ThreadState['timeline']
 	turns?: ThreadState['turns']
@@ -81,6 +85,7 @@ export function ChangesPanel({
 			onCommit={onCommit}
 			onReview={onReview}
 			top={top}
+			repository={repository}
 		/>
 	)
 }

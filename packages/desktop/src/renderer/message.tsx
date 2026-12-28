@@ -55,7 +55,13 @@ import { ReplyImage } from './reply-picture.js'
 import { runnableCommand } from './run-command.js'
 import { readingEvent } from './scroll-follow.js'
 import { useReplyText } from './throttled-text.js'
-import { clockLabel, fullTimeLabel, messageDateLabel, relativeTimeLabel } from './time-format.js'
+import {
+	MESSAGE_DATE_AFTER,
+	clockLabel,
+	fullTimeLabel,
+	messageAgeLabel,
+	messageDateLabel,
+} from './time-format.js'
 import { Button } from './ui/button.js'
 import './message-footer.css'
 import { TurnHeadingContext } from './turn-heading.js'
@@ -477,15 +483,36 @@ export function timeRoleOf(from: 'user' | 'assistant'): MessageTimeRole {
 	return from === 'user' ? 'sent' : 'received'
 }
 
-/** Re-reads the clock each half minute while a time is young enough for its words to change. */
+/**
+ * One clock for every time in view, ticking once a minute while any of them can still change its
+ * words. A timer of its own under each message would be hundreds in a long conversation.
+ */
+const minuteClock = (() => {
+	const listeners = new Set<() => void>()
+	let timer: number | undefined
+	return (listener: () => void) => {
+		listeners.add(listener)
+		timer ??= window.setInterval(() => {
+			for (const each of listeners) each()
+		}, 60_000)
+		return () => {
+			listeners.delete(listener)
+			if (listeners.size) return
+			window.clearInterval(timer)
+			timer = undefined
+		}
+	}
+})()
+
+/** Re-reads the clock each minute while a time is young enough for its words to change. */
 function useRelativeNow(at: number | undefined, on: boolean): number {
 	const [now, setNow] = useState(() => Date.now())
-	const young = on && at !== undefined && Date.now() - at < 90 * 60_000
+	const young = on && at !== undefined && now - at < MESSAGE_DATE_AFTER
 	useEffect(() => {
 		if (!young) return
-		setNow(Date.now())
-		const timer = window.setInterval(() => setNow(Date.now()), 30_000)
-		return () => window.clearInterval(timer)
+		const read = () => setNow(Date.now())
+		read()
+		return minuteClock(read)
 	}, [young])
 	return now
 }
@@ -499,14 +526,14 @@ export function MessageTime({
 	time?: ChatMessage['time']
 	focusable?: boolean
 	direction?: MessageTimeRole
-	/** Reads "Just now" or "Today" and shows the date and clock in a tooltip, as a message footer does. */
+	/** Reads "Just now" or "2 hours ago" and shows the date and clock in a tooltip, as a message footer does. */
 	relative?: boolean
 }) {
 	const [expanded, setExpanded] = useState(false)
 	const now = useRelativeNow(time?.at, relative)
 	if (!time || !knownMessageTime(time)) return null
 	const date = new Date(time.at)
-	const label = relative ? relativeTimeLabel(date.getTime(), now) : clockLabel(date.getTime())
+	const label = relative ? messageAgeLabel(date.getTime(), now) : clockLabel(date.getTime())
 	const full = fullTimeLabel(date.getTime())
 	const description = timeDescription(time, direction) ?? full
 	const hover = messageDateLabel(date.getTime())

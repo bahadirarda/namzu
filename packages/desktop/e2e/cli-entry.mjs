@@ -158,5 +158,27 @@ if (withdrawRoute) {
 		return emit(event, ...args);
 	};
 }
+// A flow about a message the engine takes nothing of: while the named file exists, a prompt is
+// answered as the engine answers one that failed before its turn started (`data.notSent`, acp.ts),
+// and never reaches it.
+const refusePrompt = process.env.NAMZU_E2E_REFUSE_PROMPT_FILE;
+if (refusePrompt) {
+	const emit = process.stdin.emit.bind(process.stdin);
+	process.stdin.emit = (event, ...args) => {
+		if (event !== "data" || !existsSync(refusePrompt)) return emit(event, ...args);
+		const kept = [];
+		for (const line of String(args[0]).split("\n")) {
+			const id = /"method":"session\/prompt"/.test(line) ? JSON.parse(line).id : undefined;
+			if (id === undefined) kept.push(line);
+			else
+				process.stdout.write(
+					`${JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32603, message: "The message could not be taken.", data: { notSent: true } } })}\n`,
+				);
+		}
+		const rest = kept.join("\n");
+		if (!rest.trim()) return true;
+		return emit(event, Buffer.isBuffer(args[0]) ? Buffer.from(rest) : rest);
+	};
+}
 const bin = join(here, "../../cli/dist/bin.js");
 await import(pathToFileURL(bin).href);

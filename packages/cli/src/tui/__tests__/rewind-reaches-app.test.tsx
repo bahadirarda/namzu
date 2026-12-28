@@ -38,6 +38,8 @@ const sent: Message[][] = []
 const forkCalls: Array<{ sourceId: string; userOrdinal: number; expected: Message }> = []
 const rangeCalls: Array<{ from?: Message; until?: Message; instructions?: string }> = []
 let fileAtFork: string | undefined
+/** What the source's log says happened to it. */
+let logged: readonly Record<string, unknown>[] | undefined
 let rangeFails = false
 /** The fork hands back the source's own messages (ids and all) instead of its own fold. */
 let forkKeepsSourceIds = false
@@ -51,8 +53,8 @@ vi.mock('../../integrations/sessions/store.js', async (importOriginal) => ({
 	// The resume list asks which time a row is ordered by and shows; the real answer.
 	orderedAt: (await importOriginal<typeof import('../../integrations/sessions/store.js')>())
 		.orderedAt,
-	// The log the list of prompts reads for messages replaced by an edit; none here.
-	readConversationRecords: async () => null,
+	// The log the list of prompts reads for messages replaced by an edit; none unless a test has one.
+	readConversationRecords: async () => (logged ? { records: logged } : null),
 	// The /resume and /abandon paths ask for the parked turn first; none here.
 	activeConversationTurn: async () => undefined,
 	openSessions: async () => ({
@@ -229,6 +231,7 @@ beforeEach(async () => {
 	fileAtFork = undefined
 	rangeFails = false
 	forkKeepsSourceIds = false
+	logged = undefined
 })
 
 afterEach(async () => {
@@ -376,6 +379,61 @@ it('Restore code puts the files back and leaves the conversation alone', async (
 	expect(await readFile(target, 'utf8')).toBe('one\n')
 	expect(forkCalls).toEqual([])
 	expect(durable.get(SOURCE)).toEqual(sourceBefore)
+})
+
+it('Restore code does not go back to what a reply that was rewound away had found', async () => {
+	// Before 'selected prompt' there was another reply to another second prompt, which edited the
+	// same file and was then rewound away: its files stayed, and it stands at no prompt any more.
+	store = new FileCheckpointStore(join(dir, '.ck', 'b2b0e1a4-52c4-4c1e-9d55-0b0d3f7f9a10'), dir)
+	await writeFile(target, 'zero\n')
+	for (const [turnId, prompt, content] of [
+		['left', 'rewound prompt', 'one\n'],
+		['selected', 'selected prompt', 'two\nthree\n'],
+	] as const) {
+		store.beginTurn(prompt, turnId, { promptOrdinal: 1 })
+		await store.snapshot(target)
+		await writeFile(target, content)
+		await store.settle(target, { ok: true, first: true })
+	}
+	const turn = (seq: number, turnId: string, userMessageId: string) => ({
+		type: 'turn_started',
+		seq,
+		turnId,
+		userMessageId,
+	})
+	const message = (seq: number, turnId: string, messageId: string) => ({
+		type: 'message',
+		seq,
+		turnId,
+		messageId,
+	})
+	logged = [
+		turn(1, 'first', 'src-0'),
+		message(2, 'first', 'src-0'),
+		message(3, 'first', 'src-1'),
+		turn(4, 'left', 'gone'),
+		message(5, 'left', 'gone'),
+		turn(6, 'selected', 'src-2'),
+		{ type: 'conversation_rewind', seq: 7, turnId: 'selected', compactionId: 'c', rewindId: 'c' },
+		{
+			type: 'compaction',
+			seq: 8,
+			turnId: 'selected',
+			compactionId: 'c',
+			strategy: 'edit',
+			keptMessageIds: ['src-0', 'src-1'],
+		},
+		message(9, 'selected', 'src-2'),
+	]
+	const harness = await mountSource()
+	await openRewind(harness)
+	await openOptions(harness, 1)
+	harness.stdin.write(DOWN)
+	harness.stdin.write(DOWN)
+	await tick()
+	harness.stdin.write('\r')
+	await frameShows(harness, 'Restored the tree to before that prompt')
+	expect(await readFile(target, 'utf8')).toBe('one\n')
 })
 
 it('Restore code and conversation restores the files first, then forks', async () => {

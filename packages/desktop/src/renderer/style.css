@@ -923,6 +923,15 @@ pre {
 .transcript-latest[data-leaving] {
 	pointer-events: none;
 }
+/* With replies unseen it names how many, in a pill of the same height. */
+.transcript-latest[data-replies] {
+	width: auto;
+	gap: 8px;
+	padding: 0 12px 0 8px;
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+	white-space: nowrap;
+}
 /* While the reply is worked on the button holds the working mark; the arrow is back under the pointer
    and the keyboard. */
 .transcript-latest[data-working]:not(:hover, :focus-visible) > svg,

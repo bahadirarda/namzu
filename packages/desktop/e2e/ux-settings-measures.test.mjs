@@ -213,7 +213,7 @@ test("Settings dialog at 1280 by 820: size and centre, title band, close button,
 			near(m.page.y, m.nav.y, label("the section starts at the list's top"));
 			near(m.page.right, m.dialog.right - 1, label("and runs to the dialog's right edge"));
 			near(m.content.w, Math.min(768, m.pageClient - 32), label("the content column"));
-			near(m.content.x - m.page.x, (m.page.right - m.page.x - m.content.w) / 2, label("the column is centred in the usable width"), 1);
+			near(m.content.x - m.page.x, (m.pageClient - m.content.w) / 2, label("the column is centred in the usable width"), 1);
 			near(m.header.y - m.page.y, 16, label("the title block is 16 under the band"));
 			await w.page.keyboard.press("Escape");
 			await expect(w.page.getByRole("navigation", { name: "Settings sections" })).toHaveCount(0, { timeout: T });

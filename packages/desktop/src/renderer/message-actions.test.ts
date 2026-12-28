@@ -1,11 +1,12 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import {
 	EditMessageAction,
 	ForkMessageAction,
 	MessageActions,
 	RewindMessageAction,
+	wholeWriter,
 } from './message-actions.js'
 import { MessageFooter } from './message.js'
 
@@ -94,4 +95,16 @@ it('keeps a disabled Rewind reachable, so its reason can show on hover and focus
 	expect(html).toContain('aria-label="Rewind to here"')
 	expect(html).toContain('aria-disabled="true"')
 	expect(html).not.toMatch(/ disabled(=|>)/)
+})
+
+it('copies the whole of a message of which only the start is held, not the start', async () => {
+	const written: string[] = []
+	vi.stubGlobal('window', {
+		namzu: { copyText: async (value: string) => void written.push(value) },
+	})
+	const read = vi.fn(async (id: string) => `all of ${id}`)
+	await wholeWriter(read, 'message-1')()
+	expect(written).toEqual(['all of message-1'])
+	expect(read).toHaveBeenCalledWith('message-1')
+	vi.unstubAllGlobals()
 })

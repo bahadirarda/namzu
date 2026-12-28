@@ -147,6 +147,22 @@
 .composer-mirror-ghost {
 	color: var(--muted-foreground);
 }
+/* Shaping only paints: a change of font or room would move the letters off the caret. */
+.composer-mirror-code {
+	background: color-mix(in srgb, var(--foreground) 7%, transparent);
+	box-shadow: 0 0 0 2px color-mix(in srgb, var(--foreground) 7%, transparent);
+	border-radius: 2px;
+	-webkit-box-decoration-break: clone;
+	box-decoration-break: clone;
+}
+.composer-mirror-marker {
+	color: var(--muted-foreground);
+}
+.composer-mirror-link {
+	color: var(--primary);
+	text-decoration: underline;
+	text-underline-offset: 3px;
+}
 
 /* The plus menu: a row's shortcut or state word, and a switch. */
 .composer-add-popup {

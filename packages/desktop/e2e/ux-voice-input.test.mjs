@@ -50,6 +50,12 @@ async function setAppearance(w, value) {
 	await expect(w.page.locator("html")).toHaveClass(value === "dark" ? /dark/ : /^(?!.*dark)/);
 }
 
+/** These flows speak messages, so they pick that way beside the microphone first. */
+async function chooseHandsFree(w) {
+	await w.page.getByRole("button", { name: "Voice input mode", exact: true }).click();
+	await w.page.getByRole("menuitemradio", { name: "Hands-free", exact: true }).click();
+}
+
 async function shot(w, name) {
 	mkdirSync(SHOTS, { recursive: true });
 	await picture(w.page, { path: join(SHOTS, `${name}.png`) });
@@ -82,6 +88,7 @@ test(
 			const mic = w.page.getByRole("button", { name: "Turn on voice input", exact: true });
 			await expect(mic).toBeVisible({ timeout: T });
 			await shot(w, "1-mic-off");
+			await chooseHandsFree(w);
 			// The first press listens: there is no agreement of the app's own to give.
 			await mic.click();
 
@@ -149,6 +156,7 @@ test(
 			const stop = w.page.getByRole("button", { name: "Stop" }).first();
 			await expect(stop).toBeVisible({ timeout: T });
 
+			await chooseHandsFree(w);
 			await w.page.getByRole("button", { name: "Turn on voice input", exact: true }).click();
 
 			// The spoken stop ends the reply the way the Stop button does, and is not a message.
@@ -201,6 +209,7 @@ test(
 			const card = w.page.getByRole("region", { name: "Permission to act" });
 			await expect(card).toBeVisible({ timeout: T });
 
+			await chooseHandsFree(w);
 			await w.page.getByRole("button", { name: "Turn on voice input", exact: true }).click();
 
 			// What was heard is shown back with the reason it was not sent; the question still waits.

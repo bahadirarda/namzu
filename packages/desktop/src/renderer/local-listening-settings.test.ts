@@ -42,7 +42,7 @@ describe('the Voice input card', () => {
 		expect(approximateDownload(0)).toBe('a large file')
 	})
 
-	it('not downloaded: says it is Turkish, on this device, about 1 GB, with one Download action', () => {
+	it('not downloaded: on this device, about 1 GB, with one Download action', () => {
 		const markup = render(controls())
 		expect(markup).toContain('<h3>Voice input</h3>')
 		expect(markup).toContain('On this device')
@@ -51,6 +51,13 @@ describe('the Voice input card', () => {
 		expect(markup).toContain('Download voice input')
 		expect(markup).not.toContain('Remove voice input')
 		expect(markup).not.toContain('Cancel download')
+	})
+
+	it('names the language it starts in, and says when the model finds it itself', () => {
+		expect(render(controls({ state: state({ language: 'en' }) }))).toContain('English voice input')
+		const detected = render(controls({ state: state({ language: 'auto' }) }))
+		expect(detected).toContain('Automatic voice input')
+		expect(detected).not.toContain('Detect automatically voice input')
 	})
 
 	it('downloading: shows progress and a Cancel', () => {

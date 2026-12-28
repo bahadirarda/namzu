@@ -4,6 +4,7 @@ import { productName as readProductName } from './brand.js'
 import { computerLine, startEnabled } from './first-run-model.js'
 import { ModelsBand } from './first-run-models.js'
 import { ProjectsBand } from './first-run-projects.js'
+import { FirstRunImportBand } from './setup-import.js'
 import { Button } from './ui/button.js'
 import { useDecisionModel } from './use-decision-model.js'
 import { useProviderConnections } from './use-provider-connections.js'
@@ -21,6 +22,8 @@ export function FirstRunPage({ api, onDone }: { api: DesktopApi; onDone: () => v
 	const [computer, setComputer] = useState<string>()
 	const [saving, setSaving] = useState(false)
 	const [problem, setProblem] = useState<string>()
+	// Folders added on this page may hold a setup of their own, which the import row then lists.
+	const [added, setAdded] = useState(0)
 	useEffect(() => {
 		let live = true
 		void api
@@ -59,7 +62,12 @@ export function FirstRunPage({ api, onDone }: { api: DesktopApi; onDone: () => v
 						)}
 					</p>
 					<ModelsBand connections={connections} productName={name} decision={decision.view} />
-					<ProjectsBand api={api} productName={name} onAdded={() => undefined} />
+					<ProjectsBand
+						api={api}
+						productName={name}
+						onAdded={(count) => setAdded((before) => before + count)}
+					/>
+					<FirstRunImportBand api={api} moved={String(added)} />
 				</main>
 			</div>
 			<footer className="first-run-footer">

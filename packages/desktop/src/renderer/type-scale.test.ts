@@ -77,6 +77,11 @@ const SIZE_ALLOW: { file: string; selector: RegExp; reason: string }[] = [
 		reason: 'The wordmark inside a 16 px mark is sized to the mark, not to text.',
 	},
 	{
+		file: 'mini.css',
+		selector: /namzu-wordmark/,
+		reason: 'The wordmark inside the mini window’s round mark is sized to the mark, not to text.',
+	},
+	{
 		file: 'conversation-tabs.css',
 		selector: /namzu-wordmark/,
 		reason: 'The wordmark inside a tab mark is sized to the mark, not to text.',

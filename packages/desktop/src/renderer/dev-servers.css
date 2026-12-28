@@ -1,0 +1,245 @@
+/* A server's row in the pane's menu: the row itself, and the button that runs or stops it. */
+.dev-server-row {
+	display: flex;
+	align-items: center;
+	min-width: 0;
+}
+.dev-server-row > .browser-options-row {
+	flex: 1;
+	min-width: 0;
+}
+.dev-server-action {
+	flex: none;
+	width: 24px;
+	height: 24px;
+}
+
+/* What stands in the page's place while a server is not there. Positioned, or the empty page
+   rectangle under it in the markup takes its clicks and its scrolling. */
+.dev-server-card {
+	position: relative;
+	justify-content: safe center;
+	overflow-y: auto;
+}
+.dev-server-card p {
+	max-width: min(100%, 440px);
+	overflow-wrap: anywhere;
+}
+.dev-server-line {
+	display: flex;
+	align-items: flex-start;
+	gap: 4px;
+	width: 100%;
+	max-width: 440px;
+	padding: 4px 4px 4px 8px;
+	border-radius: var(--control-radius);
+	background: var(--muted);
+	text-align: start;
+}
+.dev-server-line > code {
+	display: -webkit-box;
+	flex: 1;
+	min-width: 0;
+	margin-block: 4px;
+	overflow: hidden;
+	overflow-wrap: anywhere;
+	font-family: var(--font-mono);
+	font-size: var(--text-caption);
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 3;
+	user-select: text;
+}
+.dev-server-actions {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: center;
+	gap: 8px;
+}
+.dev-server-stopped {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	width: 100%;
+	max-width: 400px;
+	padding: 8px 8px 8px 10px;
+	border-radius: var(--control-radius);
+	background: var(--muted);
+}
+.dev-server-stopped-name {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	color: var(--foreground);
+	text-align: start;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* The start page: the project's servers, or what its files tell of. */
+.dev-server-start {
+	position: relative;
+	justify-content: safe center;
+	min-height: 0;
+	overflow-y: auto;
+}
+.dev-server-start p {
+	max-width: min(100%, 440px);
+	overflow-wrap: anywhere;
+}
+.dev-server-list-box {
+	display: flex;
+	flex: none;
+	flex-direction: column;
+	gap: 4px;
+	width: 100%;
+	max-width: 400px;
+}
+.dev-server-list {
+	margin: 0;
+	padding: 0;
+	border: 1px solid var(--border);
+	border-radius: var(--control-radius);
+	list-style: none;
+	text-align: start;
+}
+.dev-server-item {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 6px 8px 6px 10px;
+}
+.dev-server-item + .dev-server-item {
+	border-top: 1px solid var(--border);
+}
+.dev-server-item-words,
+.dev-server-item-open {
+	display: flex;
+	flex: 1;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+	padding: 2px 0;
+}
+.dev-server-item-words > svg,
+.dev-server-item-open > svg {
+	flex: none;
+}
+.dev-server-item-open {
+	border: 0;
+	border-radius: var(--control-radius);
+	background: none;
+	color: inherit;
+	font: inherit;
+	text-align: start;
+	cursor: default;
+}
+.dev-server-item-open:hover,
+.dev-server-item-open:focus-visible {
+	background: var(--muted);
+}
+.dev-server-item-name {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	color: var(--foreground);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.dev-server-item-detail {
+	display: flex;
+	flex: none;
+	gap: 8px;
+	font-size: var(--text-caption);
+	font-variant-numeric: tabular-nums;
+}
+.dev-server-candidate {
+	display: flex;
+	flex: 1;
+	flex-wrap: wrap;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 2px 8px;
+	min-width: 0;
+}
+.dev-server-candidate > code {
+	overflow-wrap: anywhere;
+	color: var(--foreground);
+	font-family: var(--font-mono);
+	font-size: var(--text-caption);
+	user-select: text;
+}
+.dev-server-offer {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: center;
+	gap: 8px;
+}
+.dev-server-start .dev-server-refusal {
+	color: var(--error-foreground);
+}
+
+/* The server's log, under the page it serves. */
+.dev-server-log {
+	position: relative;
+	display: flex;
+	flex: none;
+	flex-direction: column;
+	min-height: 80px;
+	max-height: 60%;
+	border-top: 1px solid var(--border);
+}
+/* The whole grab zone lies in the log: what is above it is the page's own view. */
+.dev-server-log > .pane-divider[data-orientation="horizontal"] {
+	inset: 0 0 auto;
+	margin: 0;
+}
+.dev-server-log > .pane-divider[data-orientation="horizontal"]::after {
+	inset: 0 0 auto;
+}
+.dev-server-log-bar {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 4px 4px 4px 12px;
+}
+.dev-server-log-name {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+/* Above the grab zone, which would otherwise lie over the button's top. */
+.dev-server-log-bar > button {
+	position: relative;
+	z-index: 3;
+}
+.dev-server-log-lines {
+	flex: 1;
+	min-height: 0;
+	overflow: auto;
+	padding: 0 12px 8px;
+	font-family: var(--font-mono);
+	font-size: var(--text-caption);
+	overflow-wrap: anywhere;
+	white-space: pre-wrap;
+	user-select: text;
+}
+.dev-server-log-lines > div {
+	min-height: 1lh;
+}
+.dev-server-log-lines > div[data-tone="error"] {
+	color: var(--error-foreground);
+}
+.dev-server-log-lines > div[data-tone="warning"] {
+	color: var(--warning-foreground);
+}
+.dev-server-log-lines > p {
+	margin: 0;
+	color: var(--muted-foreground);
+	font-family: var(--font-sans);
+	text-align: center;
+}

@@ -207,6 +207,11 @@ export class ProjectInstructionTracker {
 		}
 	}
 
+	/** Every file that was read, the ones another file pulls in among them. */
+	get readFiles(): readonly string[] {
+		return this.view().files.map((file) => file.path)
+	}
+
 	/** The files the person can edit; an included file is part of its includer. */
 	get instructionFiles(): readonly string[] {
 		return this.view()

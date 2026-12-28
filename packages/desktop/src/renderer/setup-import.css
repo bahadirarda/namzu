@@ -1,0 +1,61 @@
+/* The list of what can be brought over from another agent program. The dialog's own look is
+   dialog.css; here the list scrolls and each row keeps its switch beside its words. */
+.setup-import-dialog {
+	display: flex;
+	flex-direction: column;
+	width: min(520px, 100%);
+	max-height: calc(100vh - 2 * var(--dialog-padding));
+}
+.setup-import-list {
+	min-height: 0;
+	margin-top: var(--dialog-gap);
+	overflow-y: auto;
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
+}
+.setup-import-group {
+	margin: var(--dialog-gap) 0 0;
+	color: var(--muted-foreground);
+	font-size: var(--text-interface);
+	font-weight: var(--weight-strong);
+}
+.setup-import-row {
+	display: flex;
+	align-items: flex-start;
+	gap: var(--dialog-gap);
+	padding-block: var(--dialog-gap);
+	border-bottom: 1px solid var(--border);
+}
+.setup-import-row > .settings-switch {
+	flex: none;
+}
+.setup-import-copy {
+	flex: 1;
+	min-width: 0;
+}
+.setup-import-list p,
+.setup-import-list ul {
+	margin: 0;
+}
+.setup-import-list ul {
+	padding-left: 1.25em;
+	list-style: disc;
+	overflow-wrap: anywhere;
+}
+.setup-import-name {
+	font-weight: var(--weight-strong);
+}
+.setup-import-detail,
+.setup-import-left,
+.setup-import-state {
+	color: var(--muted-foreground);
+}
+.setup-import-state {
+	margin-right: 8px;
+	font-size: var(--text-interface);
+}
+.setup-import-problem {
+	margin: var(--dialog-gap) 0 0;
+	color: var(--destructive-foreground);
+	font-size: var(--text-interface);
+}

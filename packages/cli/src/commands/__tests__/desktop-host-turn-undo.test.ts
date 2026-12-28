@@ -556,6 +556,31 @@ describe('undo beside a live conversation', () => {
 		}
 	})
 
+	it('does not move a rewind under a running reply, or take a request that is not one', async () => {
+		const f = await live()
+		const switchTo = (params: Record<string, unknown>) =>
+			f.host['namzu/conversations/rewind-switch']!({ sessionId: f.sessionId, ...params })
+		try {
+			const running = f.prompt()
+			await f.sent
+			await expect(switchTo({ rewindId: 'r', restoresSeq: 1 })).rejects.toThrow(
+				'Wait for the current reply',
+			)
+			for (const params of [
+				{ rewindId: '', restoresSeq: 1 },
+				{ rewindId: 'r', restoresSeq: 0 },
+				{ rewindId: 'r', restoresSeq: 1, cwd },
+			])
+				await expect(switchTo(params)).rejects.toThrow('Invalid rewind request')
+			f.finish()
+			await running
+		} finally {
+			f.finish()
+			closeSessions(f.state)
+			await f.owner.close()
+		}
+	})
+
 	it('refuses while a background command is running', async () => {
 		const f = await live(() => [{ id: 'job', status: 'running' }])
 		try {

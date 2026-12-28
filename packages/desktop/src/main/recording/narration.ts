@@ -16,6 +16,16 @@ import { isInventedTranscript } from '../voice-endpointing.js'
  * written anywhere, and nothing here feeds a conversation.
  */
 
+const languageNames = new Intl.DisplayNames(['en'], { type: 'language' })
+
+/**
+ * The language narration understands: the recognizer is configured for one, and says so. Nothing
+ * where it detects the language itself.
+ */
+export function narrationLanguageName(code: string): string | undefined {
+	return code === 'auto' ? undefined : (languageNames.of(code) ?? code)
+}
+
 /** What narration needs of the listening service; the real one and a test's fake both fit. */
 export type NarrationService = Pick<LocalListeningService, 'openVad' | 'transcribe'>
 

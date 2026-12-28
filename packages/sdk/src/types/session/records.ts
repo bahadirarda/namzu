@@ -565,6 +565,25 @@ export const CompactionMeasuredRecordSchema = recordSchema('compaction_measured'
 	precomputed: z.boolean().optional(),
 })
 
+/**
+ * The `compaction` record that follows this one, named by `compactionId`, takes
+ * the conversation back: it is a rewind, or the undo or redo of one. That
+ * record alone already says what the conversation holds now, the way an edit's
+ * does, so a release that does not know this type skips it and reads the same
+ * messages. A release that does know it keeps what the record takes out, so it
+ * can be brought back.
+ *
+ * `rewindId` names the rewind and stays the same through every undo and redo of
+ * it. `restoresSeq` is set on an undo or redo: the conversation returns to what
+ * it was just before the record at that seq.
+ */
+export const ConversationRewindRecordSchema = recordSchema('conversation_rewind', {
+	ignorable: z.literal(true),
+	compactionId: text.min(1),
+	rewindId: text.min(1),
+	restoresSeq: positive.optional(),
+})
+
 // Children (the live child_session_* events, plus one record-only type)
 //
 // A child can outlive the parent turn that spawned it (`Turn.abandonedTaskIds`
@@ -795,6 +814,7 @@ const RECORD_ONLY_SCHEMAS = {
 	decision_expired: DecisionExpiredRecordSchema,
 	compaction: CompactionRecordSchema,
 	compaction_measured: CompactionMeasuredRecordSchema,
+	conversation_rewind: ConversationRewindRecordSchema,
 	child_session_ended: ChildSessionEndedRecordSchema,
 	audit: AuditRecordSchema,
 	budget_bound: BudgetBoundRecordSchema,
@@ -1237,6 +1257,7 @@ export type DecisionResolvedRecord = z.infer<typeof DecisionResolvedRecordSchema
 export type DecisionExpiredRecord = z.infer<typeof DecisionExpiredRecordSchema>
 export type CompactionRecord = z.infer<typeof CompactionRecordSchema>
 export type CompactionMeasuredRecord = z.infer<typeof CompactionMeasuredRecordSchema>
+export type ConversationRewindRecord = z.infer<typeof ConversationRewindRecordSchema>
 export type ChildSessionEndedRecord = z.infer<typeof ChildSessionEndedRecordSchema>
 export type AuditRecord = z.infer<typeof AuditRecordSchema>
 export type BudgetBoundRecord = z.infer<typeof BudgetBoundRecordSchema>
@@ -1268,6 +1289,7 @@ export type SessionRecordOnly =
 	| DecisionExpiredRecord
 	| CompactionRecord
 	| CompactionMeasuredRecord
+	| ConversationRewindRecord
 	| ChildSessionEndedRecord
 	| AuditRecord
 	| BudgetBoundRecord

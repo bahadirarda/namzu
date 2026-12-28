@@ -139,6 +139,8 @@ export interface BackgroundTasksPaneProps {
 	focus?: TasksFocus | undefined
 	onRead: (job: JobView) => Promise<JobOutput | undefined>
 	onStop: (job: JobView) => Promise<unknown>
+	/** Shows the page of a development server's row. */
+	onOpenPage?: ((url: string) => void) | undefined
 	/** What a workflow run's row may do; without it a run is not drawn as one. */
 	workflow?: WorkflowRowActions | undefined
 }
@@ -151,6 +153,7 @@ export function BackgroundTasksPane({
 	focus,
 	onRead,
 	onStop,
+	onOpenPage,
 	workflow,
 }: BackgroundTasksPaneProps) {
 	const { running, finished } = choices.sections
@@ -208,6 +211,7 @@ export function BackgroundTasksPane({
 					}
 					onRead={() => onRead(job)}
 					onStop={() => onStop(job)}
+					onOpenPage={onOpenPage}
 				/>
 			</li>
 		)

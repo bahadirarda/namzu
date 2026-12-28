@@ -156,10 +156,10 @@ export const ALLOWED = [
 	},
 	{
 		source: "main",
-		files: ["ux-agent-pane.test.mjs", "browser-offline-page.test.mjs"],
+		files: ["ux-agent-pane.test.mjs", "browser-offline-page.test.mjs", "ux-agent-pane-chain.test.mjs"],
 		pattern: /ERROR:mojo\/public\/cpp\/bindings\/lib\/interface_endpoint_client\.cc:\d+\] Message 2 rejected by interface blink\.mojom\.Widget$/,
 		reason:
-			"Message 2 of this interface is Chromium's UpdateScreenRects: it tells a page's widget where it stands on the screen, and refuses an answer that arrives after it has given up on that widget, as while a new tab (Namzu's, or one a page opens) is made, laid in the pane and sent to its first page. No call of ours sends that message or orders it, and the widget that takes over is told its own place. Seen early in the sign-in flow, not as it closed, and among the pop-ups of the page allowed onto the web; the sign-in file run again did not log it, and every check of its flow passed.",
+			"Message 2 of this interface is Chromium's UpdateScreenRects: it tells a page's widget where it stands on the screen, and refuses an answer that arrives after it has given up on that widget, as while a new tab (Namzu's, or one a page opens) is made, laid in the pane and sent to its first page. No call of ours sends that message or orders it, and the widget that takes over is told its own place. Seen early in the sign-in flow, not as it closed, and among the pop-ups of the page allowed onto the web; the sign-in file run again did not log it, and every check of its flow passed. The flow of the chain of pages logged it once, while Namzu's new tab was made and sent to its first page; every check of that flow passed, and four runs of it again on GitHub did not log it.",
 	},
 	{
 		source: "main",

@@ -214,6 +214,11 @@ pub fn person_inputs() -> u64 {
     log().inputs()
 }
 
+/// A person's keyboard events counted so far.
+pub fn person_keys() -> u64 {
+    log().keys()
+}
+
 /// The log as `monitor.poll` reports it.
 pub fn poll(since: Option<u64>) -> MonitorPollReply {
     // The system is not guaranteed to deliver every foreground event to an

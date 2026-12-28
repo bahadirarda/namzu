@@ -724,18 +724,23 @@ export async function prepareTurn(params: QueryParams): Promise<PreparedTurn> {
 				if (
 					record.type === 'turn_started' ||
 					record.type === 'message' ||
-					record.type === 'compaction'
+					record.type === 'compaction' ||
+					record.type === 'conversation_rewind'
 				)
 					records.push(record as SessionRecord)
-			if (blockerOfReplacement(messages, records, from))
+			const rewind = params.replaceFrom.rewind === true
+			const blocker = blockerOfReplacement(messages, records, from, { rewind })
+			if (blocker)
 				throw new NamzuError({
 					code: 'invalid_config',
 					message:
-						'The conversation went on while you were editing, so the message can’t be replaced. Open the conversation again.',
+						rewind && blocker === 'shortened'
+							? 'The conversation was shortened after that message, so it can’t be rewound to it.'
+							: 'The conversation went on while you were editing, so the message can’t be replaced. Open the conversation again.',
 					details: { sessionId: params.sessionId },
 				})
 			history = history.slice(0, from)
-			replacing = replacingPrefix(history)
+			replacing = { ...replacingPrefix(history), ...(rewind ? { rewind } : {}) }
 		}
 		const input = params.resumeFromCheckpoint
 			? []

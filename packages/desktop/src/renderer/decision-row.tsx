@@ -13,7 +13,7 @@ import './decision-row.css'
 function OwnAnswer({ item }: { item: DecisionQuestion }) {
 	return item.own ? (
 		<dd>
-			<PersonText text={item.unit ? `${item.own} ${item.unit}` : item.own} />
+			<PersonText plain text={item.unit ? `${item.own} ${item.unit}` : item.own} />
 		</dd>
 	) : null
 }
@@ -130,7 +130,7 @@ export function DecisionRow({
 			{decision.feedback && (
 				<div className="decision-body">
 					<p className="decision-note">You wrote:</p>
-					<PersonText text={decision.feedback} />
+					<PersonText plain text={decision.feedback} />
 				</div>
 			)}
 			{decision.missing && <p className="decision-body decision-note">{decision.missing}</p>}

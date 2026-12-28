@@ -84,21 +84,40 @@ export type {
 } from './presence/index.js'
 export { A11Y_ENV, A11yError } from './a11y/index.js'
 export {
+	createMacDictationHelper,
 	createMacScreenAreaReader,
 	DRAFT_CHECKS,
 	DRAFT_OWNER_MISMATCH,
 	DRAFT_PRESS_UNCONFIRMED,
 	focusMacDraftAtPoint,
 	holdMacDock,
+	MAC_HOLD_KEYS,
 	prepareMacClearDraft,
 	prepareMacTerminalDraft,
 	readMacDraftBoundary,
 	readMacHelperPermissions,
 	readMacSystemShortcuts,
+	watchMacHoldKey,
 	type MacA11yFactoryOptions,
+	type MacDictationHelper,
+	type MacDictationPlace,
+	type MacDictationTarget,
+	type MacHoldKey,
 	type MacShortcut,
 } from './a11y/macos.js'
 export { macAccessibilityName } from './a11y/macos-permission-name.js'
+export type {
+	DictationHelper,
+	DictationPlace,
+	DictationTarget,
+	DictationTypeRequest,
+} from './dictation.js'
+export {
+	createWindowsDictationHelper,
+	watchWindowsHoldKey,
+	WINDOWS_HOLD_KEYS,
+	type WindowsHoldKey,
+} from './native/dictation.js'
 export type {
 	A11yAction,
 	A11yChangeKind,

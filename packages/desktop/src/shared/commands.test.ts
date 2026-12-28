@@ -16,6 +16,14 @@ const pairs = COMMAND_IDS.flatMap((left, index) =>
 )
 
 describe('command shortcut registry', () => {
+	it('leaves a key with the command the person had given it to before a new default took it', () => {
+		expect(commandBindings('open-effort-menu', false)).toEqual(['Ctrl+Shift+E'])
+		const mine = { 'open-support-logs': 'Ctrl+Shift+E' }
+		expect(commandBindings('open-effort-menu', false, mine)).toEqual([])
+		expect(commandBindings('open-support-logs', false, mine)).toEqual(['Ctrl+Shift+E'])
+		expect(commandBindings('open-model-menu', false, mine)).toEqual(['Ctrl+Shift+I'])
+	})
+
 	it('reads fields that live on the prototype, as a real KeyboardEvent keeps them', () => {
 		class FakeKeyboardEvent {
 			get key() {

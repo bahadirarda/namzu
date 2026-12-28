@@ -36,6 +36,30 @@ export type TimelineEntry =
 	| { kind: 'tool'; id: string; turn: number }
 	| { kind: 'reasoning'; id: string; turn: number }
 	| ShortenedEntry
+	| RewindEntry
+/**
+ * Where the conversation was rewound: what followed the line was taken out, and can be brought
+ * back. It stays at that place, live and after reopening.
+ */
+export interface RewindEntry {
+	kind: 'rewind'
+	id: string
+	turn: number
+	/**
+	 * `pending` while the message that rewinds is still in the box, `back` once it was sent and
+	 * `forward` after an undo.
+	 */
+	state: 'pending' | 'back' | 'forward'
+	/** Absent until the engine's log has been read back; an undo or redo names both. */
+	rewindId?: string
+	restoresSeq?: number
+	/** When it was last rewound, undone or redone. */
+	at?: number
+}
+/** A line across the conversation rather than something said or done in it. */
+export function isDivider(entry: TimelineEntry): entry is ShortenedEntry | RewindEntry {
+	return entry.kind === 'shortened' || entry.kind === 'rewind'
+}
 /**
  * Where the engine shortened the conversation: from this line on, the model no longer had the full
  * earlier text. It stays where it happened, live and after reopening.
@@ -360,7 +384,7 @@ export function withTextParts(thread: ThreadState): ThreadState {
 		held = []
 	}
 	for (const [at, entry] of thread.timeline.entries()) {
-		if (held.length && (entry.turn !== heldTurn || entry.kind === 'shortened')) release()
+		if (held.length && (entry.turn !== heldTurn || isDivider(entry))) release()
 		if (entry.kind !== 'message') {
 			timeline.push(entry)
 			continue
@@ -498,9 +522,12 @@ export function restoreRows(thread: ThreadState, input: ChatMessage[]): ThreadSt
 	}
 }
 /** Explicit waiting and real tools take precedence over model streaming. */
-/** A thread's question: it belongs to no reply, so the end of one neither closes it nor answers it. */
+/**
+ * A question that belongs to no reply, a thread's or one about what the person asked for
+ * themselves: the end of a reply neither closes it nor answers it.
+ */
 export function outlivesTurn(request: PermissionView): boolean {
-	return request.asker?.detached === true
+	return request.asker?.detached === true || request.outsideTurn === true
 }
 export function threadPhase(
 	thread: ThreadState,
@@ -546,8 +573,13 @@ function removeTurns(thread: ThreadState, from: number, to: number): ThreadState
 	const renumbered = (turn: number) => (turn >= to ? turn - (to - from) : turn)
 	// A shortening happened whatever became of the message: its line stays with the turn before.
 	// A shortening happened whatever becomes of the turn; a failed one changed nothing and goes.
+	// A rewind's line standing before everything taken out is about what came before it.
+	const first = thread.timeline.findIndex((entry) => inside(entry.turn) && !isDivider(entry))
+	const before = new Set<TimelineEntry>(first < 0 ? [] : thread.timeline.slice(0, first))
 	const stays = (entry: TimelineEntry) =>
-		!inside(entry.turn) || (entry.kind === 'shortened' && !entry.failed)
+		!inside(entry.turn) ||
+		(entry.kind === 'shortened' && !entry.failed) ||
+		(entry.kind === 'rewind' && before.has(entry))
 	const dropped = thread.timeline.filter((entry) => !stays(entry))
 	const droppedMessages = new Set(
 		dropped.flatMap((entry) => (entry.kind === 'message' ? [entry.index] : [])),
@@ -616,8 +648,8 @@ export function replyUnbegun(thread: ThreadState): boolean {
 	let asked = 0
 	for (const entry of thread.timeline) {
 		if (entry.turn !== thread.turn || entry.kind === 'reasoning') continue
-		// A summary that failed says nothing of the reply.
-		if (entry.kind === 'shortened' && entry.failed) continue
+		// A summary that failed says nothing of the reply, and a rewind's line stands before it.
+		if (entry.kind === 'rewind' || (entry.kind === 'shortened' && entry.failed)) continue
 		if (entry.kind !== 'message') return false
 		const message = thread.messages[entry.index]
 		if (message?.role === 'user') asked += 1
@@ -643,25 +675,86 @@ function withdrawTurn(thread: ThreadState, turn: number): ThreadState {
 		running: false,
 	}
 }
-/** An edited message took the place of the one before it: that exchange leaves the transcript. */
+/**
+ * A new message took the place of an earlier one: that exchange and what followed it leave the
+ * transcript. A rewind draws its line where they stood, and may go back past everything held.
+ */
 export function replaceExchange(
 	thread: ThreadState,
 	messageId: string,
 	byMessageId: string,
+	{ rewound = false }: { rewound?: boolean } = {},
 ): ThreadState {
-	const turnOf = (id: string) => {
-		const index = thread.messages.findIndex(
-			(message) => message.role === 'user' && message.messageId === id,
-		)
-		return index < 0
-			? undefined
-			: thread.timeline.find((entry) => entry.kind === 'message' && entry.index === index)?.turn
+	const to = turnOfMessage(thread, byMessageId)
+	// A message on an earlier page is not held here: everything held came after it.
+	const from =
+		turnOfMessage(thread, messageId) ??
+		(rewound ? Math.min(...thread.timeline.map((entry) => entry.turn)) : undefined)
+	if (from === undefined || to === undefined || to < from || (!rewound && to === from))
+		return thread
+	const replaced = to === from ? thread : removeTurns(thread, from, to)
+	return rewound ? drawRewind(replaced, byMessageId) : replaced
+}
+/** The conversation as it stood before a message: that message and what followed are left out. */
+export function beforeMessage(thread: ThreadState, messageId: string): ThreadState {
+	const from = turnOfMessage(thread, messageId)
+	return from === undefined ? thread : removeTurns(thread, from, Number.POSITIVE_INFINITY)
+}
+/**
+ * What is drawn while a message rewound to waits to be sent: the conversation as it will stand,
+ * and the line that says so. A message on an earlier page takes everything held with it.
+ */
+export function awaitingRewind(
+	thread: ThreadState,
+	messageId: string,
+	earlier: boolean,
+): ThreadState {
+	const from =
+		turnOfMessage(thread, messageId) ??
+		(earlier ? Math.min(...thread.timeline.map((entry) => entry.turn)) : undefined)
+	if (from === undefined || (!earlier && !Number.isFinite(from))) return thread
+	const cut = Number.isFinite(from) ? removeTurns(thread, from, Number.POSITIVE_INFINITY) : thread
+	const line: RewindEntry = {
+		kind: 'rewind',
+		id: 'rewound:pending',
+		turn: cut.timeline.at(-1)?.turn ?? cut.turn,
+		state: 'pending',
 	}
-	const from = turnOf(messageId)
-	const to = turnOf(byMessageId)
-	return from === undefined || to === undefined || to <= from
-		? thread
-		: removeTurns(thread, from, to)
+	// What was said of the replies left out goes with them.
+	return {
+		...cut,
+		timeline: [...cut.timeline, line],
+		error: undefined,
+		reason: undefined,
+		stopReason: undefined,
+		retry: undefined,
+		retryNotice: undefined,
+		serviceAsks: undefined,
+	}
+}
+function turnOfMessage(thread: ThreadState, messageId: string): number | undefined {
+	const index = thread.messages.findIndex((message) => message.messageId === messageId)
+	return thread.timeline.find((entry) => entry.kind === 'message' && entry.index === index)?.turn
+}
+/** The line of a rewind just sent, before the message that made it. */
+function drawRewind(thread: ThreadState, messageId: string): ThreadState {
+	const index = thread.messages.findIndex((message) => message.messageId === messageId)
+	const at = thread.timeline.findIndex((entry) => entry.kind === 'message' && entry.index === index)
+	const following = thread.timeline[at]
+	if (!following) return thread
+	const line: RewindEntry = {
+		kind: 'rewind',
+		id: `rewound:${messageId}`,
+		turn: thread.timeline[at - 1]?.turn ?? following.turn,
+		state: 'back',
+	}
+	return {
+		...thread,
+		timeline: [...thread.timeline.slice(0, at), line, ...thread.timeline.slice(at)],
+		liveInputs: thread.liveInputs.map((input) =>
+			input.timelineIndex >= at ? { ...input, timelineIndex: input.timelineIndex + 1 } : input,
+		),
+	}
 }
 /**
  * Puts a steer's own bubble into the transcript at `insertion` and marks it delivered.
@@ -1395,7 +1488,36 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 		}
 	if (event.kind === 'turn-closed' && event.withdrawn) return withdrawTurn(thread, thread.turn)
 	if (event.kind === 'exchange-replaced')
-		return replaceExchange(thread, event.messageId, event.byMessageId)
+		return replaceExchange(thread, event.messageId, event.byMessageId, {
+			rewound: event.rewound,
+		})
+	if (event.kind === 'rewind-marked') {
+		// The newest line with no name yet is the rewind just sent.
+		let at = thread.timeline.length - 1
+		for (; at >= 0; at--) {
+			const entry = thread.timeline[at]
+			if (entry?.kind === 'rewind' && entry.rewindId === undefined) break
+		}
+		const line = thread.timeline[at]
+		if (line?.kind !== 'rewind') return thread
+		const { rewindId, restoresSeq, markedAt } = event
+		const timeline = [...thread.timeline]
+		timeline[at] = { ...line, rewindId, restoresSeq, at: markedAt }
+		return { ...thread, timeline }
+	}
+	if (event.kind === 'history-replaced')
+		return {
+			...event.thread,
+			// What the log does not say of the conversation as it is held.
+			liveInputSupported: thread.liveInputSupported,
+			tasks: thread.tasks,
+			...(thread.commandsMovable ? { commandsMovable: true as const } : {}),
+			...(thread.undo ? { undo: thread.undo } : {}),
+			revision: thread.revision,
+			queued: thread.queued,
+			queuedItems: thread.queuedItems,
+			...(thread.conversationAllows ? { conversationAllows: thread.conversationAllows } : {}),
+		}
 	if (event.kind === 'turn-closed')
 		return {
 			...thread,

@@ -147,6 +147,23 @@ export const STATE_KEYS: readonly StateKeyDef[] = [
 		restore: 'always',
 	},
 	{
+		// Whether the Browser pane shows its development server's log, and how high.
+		id: 'ui.serverLog.open',
+		apart: true,
+		scope: 'app',
+		match: { exact: 'namzu.server-log.open' },
+		maxBytes: 8,
+		restore: 'always',
+	},
+	{
+		id: 'ui.serverLog.height',
+		apart: true,
+		scope: 'app',
+		match: { exact: 'namzu.server-log.height' },
+		maxBytes: 8,
+		restore: 'always',
+	},
+	{
 		id: 'ui.surface',
 		scope: 'app',
 		match: { exact: 'namzu.surface' },
@@ -296,6 +313,43 @@ export const STATE_KEYS: readonly StateKeyDef[] = [
 		maxEntries: 500,
 		restore: 'soft',
 		ownerOf: after('namzu.workspace.presentation:'),
+	},
+	{
+		// The last message the reader has seen, which says where the unseen replies begin.
+		id: 'conv.seen',
+		apart: true,
+		scope: 'conversation',
+		match: { prefix: 'namzu.conversation.seen:' },
+		maxBytes: 512,
+		maxEntries: 500,
+		restore: 'always',
+		ownerOf: after('namzu.conversation.seen:'),
+	},
+	{
+		// The replies the person pinned as chapters, with the names they go by.
+		id: 'conv.chapters',
+		apart: true,
+		keptArchived: true,
+		scope: 'conversation',
+		match: { prefix: 'namzu.conversation.chapters:' },
+		// Sixty chapters with the longest names a person can type, in any script.
+		maxBytes: 64 * KIB,
+		maxEntries: 500,
+		restore: 'always',
+		ownerOf: after('namzu.conversation.chapters:'),
+	},
+	{
+		// Words changed in the editor of the person's last message and not sent yet.
+		id: 'conv.edit',
+		apart: true,
+		keptArchived: true,
+		scope: 'conversation',
+		match: { prefix: 'namzu.conversation.edit:' },
+		// A message as long as one can be sent, in any script, and what was named after it.
+		maxBytes: 256 * KIB,
+		maxEntries: 200,
+		restore: 'always',
+		ownerOf: after('namzu.conversation.edit:'),
 	},
 	{
 		id: 'conv.panelTabs',

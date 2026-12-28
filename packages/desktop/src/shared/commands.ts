@@ -72,6 +72,15 @@ export const COMMANDS = {
 	// Through the conversations as the sidebar lists them.
 	'next-conversation': command('Next conversation', 'Window', ['Primary+Shift+]'], true),
 	'previous-conversation': command('Previous conversation', 'Window', ['Primary+Shift+['], true),
+	// The conversations that wait for an answer, then those with a reply not yet read.
+	'next-attention': command('Next conversation that needs you', 'Window', ['Primary+Alt+A']),
+	// Alt with an arrow is the waiting message's; these step through what the person sent.
+	'previous-own-message': command('Previous message you sent', 'Window', ['Primary+Alt+Up']),
+	'next-own-message': command('Next message you sent', 'Window', ['Primary+Alt+Down']),
+	// Cmd+Shift+M focuses the conversation, so the permissions menu takes Cmd+Alt+M.
+	'open-model-menu': command('Open model menu', 'Window', ['Primary+Shift+I']),
+	'open-mode-menu': command('Open permissions menu', 'Window', ['Primary+Alt+M']),
+	'open-effort-menu': command('Open effort menu', 'Window', ['Primary+Shift+E']),
 	// Cmd with a bracket on a Mac; elsewhere Alt with an arrow, which a terminal keeps for itself.
 	'history-back': { ...command('Go back', 'Window', ['Primary+[']), otherDefaults: ['Alt+Left'] },
 	'history-forward': {
@@ -188,6 +197,16 @@ export type CommandId = keyof typeof COMMANDS
 export type CommandShortcuts = Readonly<Partial<Record<CommandId, string>>>
 export const COMMAND_IDS = Object.keys(COMMANDS) as CommandId[]
 
+/** Keys that came after a person could give theirs to another command: where one did, theirs stays. */
+const givenLater: ReadonlySet<string> = new Set([
+	'next-attention',
+	'previous-own-message',
+	'next-own-message',
+	'open-model-menu',
+	'open-mode-menu',
+	'open-effort-menu',
+])
+
 export function commandBindings(
 	id: CommandId,
 	mac: boolean,
@@ -213,6 +232,14 @@ export function commandBindings(
 		const key = parts.pop()
 		return mac ? [...parts, 'Super', key].join('+') : ['Ctrl', ...parts, key].join('+')
 	})
+	if (givenLater.has(id)) {
+		const held = new Set(
+			Object.entries(overrides ?? {}).flatMap(([other, binding]) =>
+				COMMANDS[other as CommandId]?.scope !== 'Terminal' ? [binding] : [],
+			),
+		)
+		return resolved.filter((binding) => !held.has(binding))
+	}
 	if (terminal || !windowAlternates) return resolved
 	// On a Mac, Control belongs to text editing (Control+N, K, B, O move and edit in a text box), so
 	// no extra binding may hold it. The Command ones stay: some layouts type the slash with Shift.

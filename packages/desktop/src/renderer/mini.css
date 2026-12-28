@@ -1,0 +1,201 @@
+/*
+ * The mini window: cards over whatever is open, on a window that is otherwise clear. It is exactly
+ * as big as what it shows, so nothing around it is covered.
+ */
+html.mini-page,
+html.mini-page body,
+html.mini-page #root {
+	height: auto;
+	min-height: 0;
+	margin: 0;
+	overflow: hidden;
+	background: transparent;
+}
+
+.mini-window {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-end;
+	gap: 8px;
+	box-sizing: border-box;
+	width: max-content;
+	/* MINI_MAX_HEIGHT */
+	max-height: 400px;
+	padding: 8px;
+}
+
+.mini-list {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	/* MINI_WIDTH less the padding */
+	width: 368px;
+	min-height: 0;
+	overflow-y: auto;
+}
+
+.mini-card {
+	flex: none;
+	box-sizing: border-box;
+	padding: 10px 12px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-panel);
+	background: var(--popover);
+	color: var(--popover-foreground);
+}
+
+.mini-head {
+	display: flex;
+	align-items: flex-start;
+	gap: 6px;
+}
+
+.mini-open {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 0;
+	padding: 0;
+	border: 0;
+	background: none;
+	color: inherit;
+	text-align: left;
+}
+
+.mini-line {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+}
+
+.mini-mark-slot {
+	display: inline-flex;
+	flex: none;
+	justify-content: center;
+	align-items: center;
+	width: 14px;
+}
+
+.mini-title,
+.mini-subtitle {
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+.mini-title {
+	font-size: var(--text-small);
+	font-weight: var(--weight-control);
+	line-height: var(--leading-small);
+}
+
+.mini-subtitle {
+	padding-left: 20px;
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	line-height: var(--leading-caption);
+}
+
+.mini-open:focus-visible,
+.mini-tools button:hover,
+.mini-tools button:focus-visible,
+.mini-tools button[aria-pressed="true"] {
+	background: var(--focus-tint);
+}
+
+.mini-tools {
+	display: flex;
+	flex: none;
+	gap: 2px;
+	/* Kept in the row's width, so nothing moves when they appear. */
+	opacity: 0;
+}
+
+.mini-card:hover .mini-tools,
+.mini-card:focus-within .mini-tools {
+	opacity: 1;
+}
+
+.mini-tools button {
+	display: inline-flex;
+	justify-content: center;
+	align-items: center;
+	width: 24px;
+	height: 24px;
+	padding: 0;
+	border: 0;
+	border-radius: var(--radius-chip);
+	background: none;
+	color: var(--muted-foreground);
+}
+
+.mini-tools svg {
+	width: 14px;
+	height: 14px;
+}
+
+.mini-request {
+	margin-top: 8px;
+}
+
+/* The card of the request sits in this one, not as a second box inside it. */
+.mini-request .approval-surface {
+	margin: 0;
+}
+
+.mini-request .approval-card {
+	padding: 10px 0 2px;
+	border: 0;
+	border-top: 1px solid var(--border);
+	border-radius: 0;
+	background: transparent;
+}
+
+.mini-reply {
+	margin-top: 8px;
+}
+
+.mini-reply textarea {
+	display: block;
+	box-sizing: border-box;
+	width: 100%;
+	max-height: 96px;
+	padding: 6px 10px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-lg);
+	background: var(--background);
+	color: var(--foreground);
+	font: inherit;
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+	resize: none;
+	field-sizing: content;
+}
+
+.mini-problem {
+	margin: 6px 0 0;
+	color: var(--destructive);
+	font-size: var(--text-caption);
+	line-height: var(--leading-caption);
+}
+
+/* Where the window is dragged from, and all there is when nothing is listed. */
+.mini-puck {
+	display: grid;
+	flex: none;
+	place-items: center;
+	width: 40px;
+	height: 40px;
+	border: 1px solid var(--border);
+	border-radius: 50%;
+	background: var(--popover);
+	-webkit-app-region: drag;
+}
+
+.mini-puck .namzu-wordmark {
+	margin: 0;
+	font-size: 8px;
+	text-shadow: none;
+}

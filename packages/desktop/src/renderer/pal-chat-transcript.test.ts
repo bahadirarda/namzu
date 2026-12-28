@@ -50,6 +50,20 @@ function freeze<T>(value: T): T {
 }
 
 describe('delivered Pal chat rows', () => {
+	it('offers Copy under each message of the person’s that has words, and under no other', () => {
+		expect(render(started('Where is the limit?'))).toContain('aria-label="Copy message"')
+		// Attachments alone have nothing to copy.
+		expect(render(started('', [file]))).not.toContain('Copy message')
+		// A Pal's words are not the person's: their copy is the reply's own action.
+		const delivered = update(started(''), {
+			kind: 'agent_message',
+			status: 'completed',
+			content: 'Delivered answer',
+			messageId: 'answer',
+			stopReason: 'end_turn',
+		})
+		expect(render(delivered)).not.toContain('Copy message')
+	})
 	it('offers the message action only after the current turn settles', () => {
 		const delivered = update(started(), {
 			kind: 'agent_message',

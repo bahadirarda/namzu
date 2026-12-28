@@ -56,6 +56,51 @@ describe('createAutoScrollMark', () => {
 	})
 })
 
+describe('coming back to the newest words', () => {
+	const at = (
+		from: number,
+		top: number,
+		more: Partial<Parameters<typeof returnsToLatest>[0]> = {},
+	) => returnsToLatest({ from, top, end: 1_000, paintedEnd: 1_000, askedForEnd: false, ...more })
+
+	it('takes a move down that reaches the end, not one that only comes near it', () => {
+		expect(at(400, 1_000)).toBe(true)
+		expect(at(400, 999)).toBe(true)
+		expect(at(400, 980)).toBe(false)
+		expect(at(400, 952)).toBe(false)
+	})
+
+	it('takes the end as it was painted, with words landed under it since', () => {
+		expect(at(400, 1_000, { end: 1_300 })).toBe(true)
+		expect(at(400, 900, { end: 1_300 })).toBe(false)
+	})
+
+	it('takes any move down after the end was asked for by key', () => {
+		expect(at(400, 500, { askedForEnd: true })).toBe(true)
+	})
+
+	it('never takes a move up, or none', () => {
+		expect(at(1_000, 999)).toBe(false)
+		expect(at(1_000, 1_000)).toBe(false)
+		expect(at(1_000, 500, { askedForEnd: true })).toBe(false)
+	})
+})
+
+describe('a wheel that says the reader is going up', () => {
+	const wheel = (deltaY: number, deltaX = 0, ctrlKey = false) => ({ deltaX, deltaY, ctrlKey })
+
+	it('is one that turns up, however little, where there is somewhere to go', () => {
+		expect(wheelGoesUp(wheel(-3), 200)).toBe(true)
+		expect(wheelGoesUp(wheel(-3), 0)).toBe(false)
+		expect(wheelGoesUp(wheel(40), 200)).toBe(false)
+	})
+
+	it('is not a sideways swipe or a pinch', () => {
+		expect(wheelGoesUp(wheel(-10, 30), 200)).toBe(false)
+		expect(wheelGoesUp(wheel(-10, 0, true), 200)).toBe(false)
+	})
+})
+
 describe('whose scroll it is', () => {
 	beforeEach(() => {
 		vi.useFakeTimers()
@@ -189,42 +234,5 @@ describe('a wheel or an Up key inside the conversation', () => {
 		expect(risesInside(box(0, output), scroller)).toBe(true)
 		expect(risesInside(box(0, box(0, scroller)), scroller)).toBe(false)
 		expect(risesInside(scroller, scroller)).toBe(false)
-	})
-})
-
-describe('whether a scroll brought the reader back to the newest words', () => {
-	const move = { from: 400, top: 450, end: 1_000, paintedEnd: 1_000, askedForEnd: false }
-
-	it('did when it went down to the end, or to where the end was last painted', () => {
-		expect(returnsToLatest({ ...move, top: 999.5 })).toBe(true)
-		expect(returnsToLatest({ ...move, top: 800, end: 1_200, paintedEnd: 800 })).toBe(true)
-	})
-
-	it('did not by coming near it', () => {
-		expect(returnsToLatest({ ...move, top: 970 })).toBe(false)
-	})
-
-	it('never did while going up, at the end or not', () => {
-		expect(returnsToLatest({ ...move, from: 1_000, top: 999.5 })).toBe(false)
-		expect(returnsToLatest({ ...move, from: 500, top: 450, askedForEnd: true })).toBe(false)
-	})
-
-	it('did on the way down after the reader asked for the end with a key', () => {
-		expect(returnsToLatest({ ...move, askedForEnd: true })).toBe(true)
-	})
-})
-
-describe('whether a wheel move says the reader is going up', () => {
-	const up = { deltaX: 0, deltaY: -30, ctrlKey: false }
-
-	it('does for an upward wheel in a view with something above it', () => {
-		expect(wheelGoesUp(up, 200)).toBe(true)
-		expect(wheelGoesUp(up, 0)).toBe(false)
-	})
-
-	it('does not for a move down, a mostly sideways one or a zoom', () => {
-		expect(wheelGoesUp({ ...up, deltaY: 30 }, 200)).toBe(false)
-		expect(wheelGoesUp({ ...up, deltaX: 80 }, 200)).toBe(false)
-		expect(wheelGoesUp({ ...up, ctrlKey: true }, 200)).toBe(false)
 	})
 })

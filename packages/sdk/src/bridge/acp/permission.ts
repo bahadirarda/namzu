@@ -25,6 +25,11 @@ export interface AcpPermissionRequest {
 	 */
 	readonly teammate?: AcpPermissionTeammate
 	/**
+	 * Set for a question that belongs to no reply, put with `askSessionPermission`: the person asked
+	 * for the call themselves. The client keeps it on screen while no reply runs.
+	 */
+	readonly outsideTurn?: true
+	/**
 	 * Aborts when the question stops being open on the agent's side: the person wrote a message
 	 * instead of answering, or the turn was stopped. The client is told to take the question off
 	 * screen (`$/cancel_request`) and any answer that still arrives is ignored.

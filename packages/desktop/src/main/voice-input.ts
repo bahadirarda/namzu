@@ -9,8 +9,11 @@ import {
 	type VoiceInputEndReason,
 	type VoiceInputEvent,
 	type VoiceInputPhase,
+	type VoiceInputWay,
 	readVoiceChunk,
 } from '../shared/voice-input-protocol.js'
+import { dictatedText } from './dictate-anywhere.js'
+import type { DictationTidy } from './dictation-cleanup.js'
 import { AsyncChannel, type ListeningFrame } from './local-listening-stream.js'
 import { StoppedBeforeSend } from './send-preparation.js'
 import {
@@ -41,6 +44,11 @@ export interface VoiceSessionOptions extends EndpointOptions {
 	recognizer: VoiceRecognizerLike
 	onPhase(phase: VoiceInputPhase): void
 	onUtterance(text: string): void
+	/**
+	 * Given, the session is a dictation: each finished piece is reported at once, whole, and no
+	 * message is ever put together.
+	 */
+	onWords?(text: string): void
 	/** The models stopped answering; the session is already closed. */
 	onFailure(error: unknown): void
 }
@@ -62,6 +70,7 @@ export class VoiceSession {
 	private speechStartedAt = 0
 	private loops: Promise<void>[] = []
 	private closed = false
+	private finishing = false
 	constructor(private readonly options: VoiceSessionOptions) {
 		this.endpointer = new UtteranceEndpointer({
 			...options,
@@ -89,20 +98,29 @@ export class VoiceSession {
 				}
 			}),
 			this.consume(async () => {
-				// An invented line is dropped like a silent segment: it never becomes a message.
 				for await (const event of this.options.recognizer.transcribe(
 					this.counted(this.speech, 'speech'),
 					context,
-				))
-					if (!isInventedTranscript(event.text))
+				)) {
+					const { onWords } = this.options
+					if (onWords) {
+						// Dictated words are written as heard: nothing is dropped from what goes into a box
+						// the person reads before sending.
+						const text = event.text.trim()
+						if (text) onWords(text)
+						// The segment is answered, so the phase moves on; nothing is kept for a message.
+						this.endpointer.transcript('', event.timestampMs)
+					} else if (!isInventedTranscript(event.text))
+						// An invented line is dropped like a silent segment: it never becomes a message.
 						this.endpointer.transcript(event.text, event.timestampMs)
+				}
 			}),
 		]
 	}
 
 	/** Takes ownership of `samples` (already checked and copied). */
 	push(samples: Float32Array): void {
-		if (this.closed) return
+		if (this.closed || this.finishing) return
 		if (this.pushed - Math.min(this.consumedActivity, this.consumedSpeech) > MAX_BACKLOG_FRAMES) {
 			this.fail(new Error('Voice input fell behind.'))
 			return
@@ -130,6 +148,16 @@ export class VoiceSession {
 	/** The shared recognizer is working or idle. */
 	recognition(active: boolean): void {
 		this.endpointer.recognition(active)
+	}
+
+	/** No more audio: what was already heard is still worked out, then the session closes. */
+	async finish(): Promise<void> {
+		if (this.closed) return
+		this.finishing = true
+		this.activity.close()
+		this.speech.close()
+		await Promise.allSettled(this.loops)
+		await this.stop()
 	}
 
 	async stop(): Promise<void> {
@@ -193,16 +221,29 @@ export interface VoiceConversation {
 export interface VoiceInputManagerOptions extends EndpointOptions {
 	conversation: VoiceConversation
 	createAdapters(): { detector: VoiceDetectorLike; recognizer: VoiceRecognizerLike }
-	/** Throws unless the window still owns the conversation. */
-	assertOwner(windowId: string, sessionId: string): void
+	/** Throws unless the window still owns the conversation, or for a dictation its box. */
+	assertOwner(windowId: string, sessionId: string, way: VoiceInputWay): void
 	deliver(windowId: string, event: VoiceInputEvent): void
 	engineState(): Promise<LocalListeningState>
+	/** Tidies a finished dictation; undefined while the clean-up is off. */
+	cleanup?(): DictationTidy | undefined
 	record?(operation: string, error: unknown): void
 }
 
 interface Open {
 	windowId: string
 	sessionId: string
+	/** The window's name for this opening, if it gave one; its events carry it. */
+	named: { take?: number }
+	way: VoiceInputWay
+	/** Set while a dictation that was ended is still working out its last words. */
+	finishing?: Promise<void>
+	/** A dictation's pieces, for the clean-up. */
+	words: string[]
+	/** The microphone is closed and only the clean-up is left. */
+	tidying?: boolean
+	/** Gives up a clean-up whose take ended meanwhile. */
+	abort: AbortController
 	session: VoiceSession
 	limit: VoiceChunkRateLimit
 	/** Commits run one after another so two spoken messages never overtake each other. */
@@ -223,18 +264,36 @@ export class VoiceInputManager {
 		return this.open.has(windowId)
 	}
 
-	async start(windowId: string, sessionId: unknown): Promise<void> {
+	/** A message box of some window is listening. */
+	get holdsMicrophone(): boolean {
+		return [...this.open.values()].some((entry) => !entry.tidying)
+	}
+
+	async start(
+		windowId: string,
+		sessionId: unknown,
+		asked?: unknown,
+		take?: unknown,
+	): Promise<void> {
 		if (typeof sessionId !== 'string' || !sessionId) throw new Error('Invalid voice conversation.')
-		this.options.assertOwner(windowId, sessionId)
+		const way: VoiceInputWay = asked === 'dictate' ? 'dictate' : 'hands-free'
+		this.options.assertOwner(windowId, sessionId, way)
 		const state = await this.options.engineState()
 		if (state.installation !== 'ready') throw new ExpectedHostAnswer(NOT_READY)
-		// The wait above is the only gap in which the window could have moved on.
-		this.options.assertOwner(windowId, sessionId)
+		// Another box's last words are written before its take is closed.
+		await this.open.get(windowId)?.finishing
+		// The waits above are the only gap in which the window could have moved on.
+		this.options.assertOwner(windowId, sessionId, way)
 		await this.end(windowId, 'conversation')
 		const { detector, recognizer } = this.options.createAdapters()
+		const named = typeof take === 'number' && Number.isSafeInteger(take) ? { take } : {}
 		const entry: Open = {
 			windowId,
 			sessionId,
+			named,
+			way,
+			words: [],
+			abort: new AbortController(),
 			limit: new VoiceChunkRateLimit(this.options.now),
 			chain: Promise.resolve(),
 			stops: 0,
@@ -242,7 +301,15 @@ export class VoiceInputManager {
 				...this.options,
 				detector,
 				recognizer,
-				onPhase: (phase) => this.send(windowId, { type: 'phase', sessionId, phase }),
+				onPhase: (phase) => this.send(windowId, { type: 'phase', sessionId, phase, ...named }),
+				...(way === 'dictate'
+					? {
+							onWords: (text: string) => {
+								entry.words.push(text)
+								this.send(windowId, { type: 'words', sessionId, text, ...named })
+							},
+						}
+					: {}),
 				onUtterance: (text) => {
 					// A stop does not wait in line: the message it is for may still be on its way.
 					if (isStopCommand(text)) {
@@ -256,14 +323,14 @@ export class VoiceInputManager {
 				onFailure: (error) => {
 					this.options.record?.('voiceInput', error)
 					if (this.open.get(windowId) === entry) this.open.delete(windowId)
-					this.send(windowId, { type: 'ended', sessionId, reason: 'error' })
+					this.send(windowId, { type: 'ended', sessionId, reason: 'error', ...named })
 				},
 			}),
 		}
 		this.open.set(windowId, entry)
 		entry.session.recognition(this.recognizing)
 		entry.session.start()
-		this.send(windowId, { type: 'phase', sessionId, phase: 'listening' })
+		this.send(windowId, { type: 'phase', sessionId, phase: 'listening', ...named })
 	}
 
 	/** One chunk from a window. Throws (so the window stops sending) on anything wrong. */
@@ -272,7 +339,7 @@ export class VoiceInputManager {
 		if (!entry || typeof sessionId !== 'string' || entry.sessionId !== sessionId)
 			throw new ExpectedHostAnswer('Voice input isn’t listening.')
 		try {
-			this.options.assertOwner(windowId, entry.sessionId)
+			this.options.assertOwner(windowId, entry.sessionId, entry.way)
 		} catch (error) {
 			void this.end(windowId, 'conversation')
 			throw error
@@ -287,6 +354,22 @@ export class VoiceInputManager {
 
 	async stop(windowId: string): Promise<void> {
 		await this.end(windowId, 'stopped')
+	}
+	/** The person is done dictating: the microphone closes and what was said is still written. */
+	finish(windowId: string): Promise<void> {
+		const entry = this.open.get(windowId)
+		if (!entry) return Promise.resolve()
+		if (entry.way !== 'dictate') return this.end(windowId, 'stopped')
+		entry.finishing ??= entry.session.finish().then(async () => {
+			// Cancelled, or gone with its window, while the last words were worked out.
+			if (this.open.get(windowId) !== entry) return
+			await this.tidy(entry)
+			if (this.open.get(windowId) !== entry) return
+			this.open.delete(windowId)
+			const { sessionId, named } = entry
+			this.send(windowId, { type: 'ended', sessionId, reason: 'stopped', ...named })
+		})
+		return entry.finishing
 	}
 	stopWindow(windowId: string, reason: VoiceInputEndReason = 'window'): void {
 		void this.end(windowId, reason)
@@ -310,8 +393,22 @@ export class VoiceInputManager {
 		const entry = this.open.get(windowId)
 		if (!entry) return
 		this.open.delete(windowId)
+		entry.abort.abort()
 		await entry.session.stop()
-		this.send(windowId, { type: 'ended', sessionId: entry.sessionId, reason })
+		this.send(windowId, { type: 'ended', sessionId: entry.sessionId, reason, ...entry.named })
+	}
+
+	/** Asks for a finished dictation tidied, and says so to its box while it waits. */
+	private async tidy(entry: Open): Promise<void> {
+		const said = dictatedText(entry.words)
+		const tidy = said ? this.options.cleanup?.() : undefined
+		if (!tidy) return
+		const { windowId, sessionId, named } = entry
+		entry.tidying = true
+		this.send(windowId, { type: 'tidying', sessionId, ...named })
+		const text = await tidy(said, entry.abort.signal)
+		if (this.open.get(windowId) === entry && text !== said)
+			this.send(windowId, { type: 'cleaned', sessionId, text, ...named })
 	}
 
 	private send(windowId: string, event: VoiceInputEvent): void {
@@ -327,7 +424,7 @@ export class VoiceInputManager {
 		const { windowId, sessionId } = entry
 		if (this.open.get(windowId) !== entry) return false
 		try {
-			this.options.assertOwner(windowId, sessionId)
+			this.options.assertOwner(windowId, sessionId, entry.way)
 			return true
 		} catch {
 			await this.end(windowId, 'conversation')

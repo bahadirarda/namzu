@@ -196,6 +196,13 @@ describe('the inbox and a background command that ended', () => {
 		expect(inbox.peek().text).toContain('was stopped')
 	})
 
+	it('keeps the end of a job the person started for the next turn and starts none for it', () => {
+		const inbox = createMonitorInbox()
+		inbox.addExit(command({ exitCode: 1, status: 'exited' }), undefined, true)
+		expect(inbox.wakes()).toBe(false)
+		expect(inbox.peek().ids).toHaveLength(1)
+	})
+
 	it('names each kind of news with its jobs, and merges repeats', () => {
 		const inbox = createMonitorInbox()
 		inbox.addEvent(event(1))

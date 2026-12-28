@@ -133,6 +133,11 @@
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
+.task-address {
+	margin-inline-start: 6px;
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+}
 .task-chevron {
 	width: 12px;
 	height: 12px;
@@ -163,7 +168,8 @@
 	font-variant-numeric: tabular-nums;
 }
 .task-stop,
-.task-stop-slot {
+.task-stop-slot,
+.task-open-page {
 	flex: none;
 }
 /* A finished row keeps the room of the Stop button, so every time ends at the same edge. */

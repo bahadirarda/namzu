@@ -27,6 +27,18 @@ export function heldListing(of: string): FileListing | undefined {
 const sameList = (a: readonly string[] = [], b: readonly string[] = []) =>
 	a.length === b.length && a.every((item, at) => item === b[at])
 
+const sameAdded = (a: FileListing['added'] = [], b: FileListing['added'] = []) =>
+	a.length === b.length &&
+	a.every((folder, at) => {
+		const other = b[at]
+		return (
+			folder.path === other?.path &&
+			folder.label === other.label &&
+			sameList(folder.paths, other.paths) &&
+			sameList(folder.folders, other.folders)
+		)
+	})
+
 /** Keeps what `read` finds; an unchanged folder is answered with the listing already held. */
 export async function readListing(of: string, read: Promise<FileListing>): Promise<FileListing> {
 	const age = forgotten
@@ -37,7 +49,8 @@ export async function readListing(of: string, read: Promise<FileListing>): Promi
 		last.root === found.root &&
 		last.truncated === found.truncated &&
 		sameList(last.paths, found.paths) &&
-		sameList(last.folders, found.folders)
+		sameList(last.folders, found.folders) &&
+		sameAdded(last.added, found.added)
 			? last
 			: found
 	if (age === forgotten) held = { of, listing }

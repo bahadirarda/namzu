@@ -1021,6 +1021,7 @@ export class ACPServer {
 				sessionId,
 				toolCalls: request.toolCalls,
 				...(request.teammate ? { teammate: request.teammate } : {}),
+				...(request.outsideTurn ? { outsideTurn: true } : {}),
 			},
 			asking,
 			signal,
@@ -1091,7 +1092,12 @@ export class ACPServer {
 		if (value === undefined) return undefined
 		if (this.options.supportsPromptReplaces !== true)
 			throw new AcpError(ACP_ERROR_CODES.INVALID_REQUEST, 'This agent cannot replace a message.')
-		const replaces = value as { ordinal?: unknown; messageId?: unknown; content?: unknown } | null
+		const replaces = value as {
+			ordinal?: unknown
+			messageId?: unknown
+			content?: unknown
+			rewind?: unknown
+		} | null
 		if (
 			!replaces ||
 			typeof replaces !== 'object' ||
@@ -1099,13 +1105,15 @@ export class ACPServer {
 			(replaces.ordinal as number) < 0 ||
 			typeof replaces.content !== 'string' ||
 			(replaces.messageId !== undefined &&
-				(typeof replaces.messageId !== 'string' || !replaces.messageId))
+				(typeof replaces.messageId !== 'string' || !replaces.messageId)) ||
+			(replaces.rewind !== undefined && typeof replaces.rewind !== 'boolean')
 		)
 			throw new AcpError(ACP_ERROR_CODES.INVALID_PARAMS, 'Invalid message to replace.')
 		return {
 			ordinal: replaces.ordinal as number,
 			content: replaces.content,
 			...(replaces.messageId === undefined ? {} : { messageId: replaces.messageId as string }),
+			...(replaces.rewind === true ? { rewind: true } : {}),
 		}
 	}
 

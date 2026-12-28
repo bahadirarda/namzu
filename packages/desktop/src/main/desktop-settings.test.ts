@@ -2,6 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { MINI_WINDOW_SHORTCUT } from '../shared/settings-catalogue.js'
 import { DEFAULT_DESKTOP_SETTINGS } from '../shared/settings-protocol.js'
 import { DesktopSettingsStore } from './desktop-settings.js'
 
@@ -55,6 +56,7 @@ it('starts on the documented defaults without writing anything', () => {
 		responseFont: 'match',
 		transcriptTextSize: 'medium',
 		transcriptWidth: 'narrow',
+		miniWindowShortcut: MINI_WINDOW_SHORTCUT,
 		motion: 'system',
 		homeScene: 'observatory',
 		autoDismissPopups: true,
@@ -74,6 +76,12 @@ it('starts on the documented defaults without writing anything', () => {
 		alwaysUseBundledNode: false,
 		quickEntryShortcut: 'Ctrl+Alt+N',
 		dictationShortcut: 'ctrl-d',
+		dictateAnywhereShortcut: '',
+		dictateAnywhereHoldKey: 'off',
+		dictationCleanup: false,
+		dictationMutesSound: true,
+		dictationWords: [],
+		voiceInputWay: 'dictate',
 		voiceShortcut: '',
 		autoOpenFiles: true,
 		browserCookies: 'conversation',
@@ -141,6 +149,7 @@ it('validates a change, saves it atomically, and survives a restart', () => {
 		responseFont: 'match',
 		transcriptTextSize: 'medium',
 		transcriptWidth: 'narrow',
+		miniWindowShortcut: MINI_WINDOW_SHORTCUT,
 		motion: 'system',
 		homeScene: 'observatory',
 		autoDismissPopups: true,
@@ -160,6 +169,12 @@ it('validates a change, saves it atomically, and survives a restart', () => {
 		alwaysUseBundledNode: false,
 		quickEntryShortcut: 'Ctrl+Alt+N',
 		dictationShortcut: 'ctrl-d',
+		dictateAnywhereShortcut: '',
+		dictateAnywhereHoldKey: 'off',
+		dictationCleanup: false,
+		dictationMutesSound: true,
+		dictationWords: [],
+		voiceInputWay: 'dictate',
 		voiceShortcut: '',
 		autoOpenFiles: true,
 		browserCookies: 'conversation',
@@ -258,7 +273,13 @@ it('validates a change, saves it atomically, and survives a restart', () => {
 		controlBarShortcut: 'Ctrl+Alt+B',
 		controlStopShortcut: 'Super+Shift+.',
 		controlVoiceShortcut: '',
+		miniWindowShortcut: MINI_WINDOW_SHORTCUT,
 		microphone: '',
+		voiceInputWay: 'dictate',
+		dictateAnywhereShortcut: '',
+		dictateAnywhereHoldKey: 'off',
+		dictationCleanup: false,
+		dictationMutesSound: true,
 		voiceHistoryRecall: false,
 		homeScene: 'observatory',
 	})
@@ -458,4 +479,21 @@ it('reads an older file that still holds the voice agreement, and drops it at th
 	expect(onDamaged).not.toHaveBeenCalled()
 	store.set({ startup: 'continue' })
 	expect(readFileSync(file, 'utf8')).not.toContain('voiceInputAccepted')
+})
+
+it('keeps the words to spell right in a file of their own, whatever their length', () => {
+	const words = Array.from({ length: 200 }, (_, at) => `${'ş'.repeat(56)}${at}`)
+	const store = new DesktopSettingsStore({ file })
+	store.set({ dictationWords: words, dictationCleanup: true })
+	const beside = file.replace(/\.json$/, '-words.json')
+	expect(JSON.parse(readFileSync(beside, 'utf8')).dictationWords).toEqual(words)
+	expect(readFileSync(file, 'utf8')).not.toContain('dictationWords')
+	expect(readFileSync(file.replace(/\.json$/, '-more.json'), 'utf8')).not.toContain(
+		'dictationWords',
+	)
+	const damaged = vi.fn()
+	const again = new DesktopSettingsStore({ file, onDamaged: damaged })
+	expect(again.get().dictationWords).toEqual(words)
+	expect(again.get().dictationCleanup).toBe(true)
+	expect(damaged).not.toHaveBeenCalled()
 })

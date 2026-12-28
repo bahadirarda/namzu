@@ -4,6 +4,20 @@
 	min-width: 24px;
 	min-height: 24px;
 }
+/* The arrow that picks what the microphone does, a narrow button joined to it. */
+.normal-composer-shell .pal-composer-send-actions > button.voice-way,
+.pal-composer-shell .pal-composer-send-actions button.voice-way {
+	width: 16px;
+	margin-inline-start: -6px;
+}
+/* Its finger target stays off the microphone, which it sits against. */
+.pal-composer-send-actions button.voice-way::after {
+	min-width: 16px;
+}
+/* A check only on the chosen row. */
+.voice-way-check[data-unchecked] {
+	visibility: hidden;
+}
 .voice-mic[aria-disabled="true"] {
 	cursor: default;
 	opacity: 0.55;

@@ -1,79 +1,49 @@
-// The tip of a disabled control, which gets no mouse events of its own: it waits as every tip does
-// and lingers a moment after the pointer leaves. The wrapper runs with React's calls stood in for and
-// the clock is Vitest's.
-import type { ReactElement } from 'react'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { Tooltip } from './tooltip.js'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { disabledTip } from './tooltip.js'
 
-const hooks = vi.hoisted(() => ({ index: 0, kept: [] as unknown[] }))
-vi.mock('react', async (original) => ({
-	...(await original<typeof import('react')>()),
-	useRef(initial: unknown) {
-		const at = hooks.index++
-		hooks.kept[at] ??= { current: initial }
-		return hooks.kept[at]
-	},
-	useState(initial: unknown) {
-		const at = hooks.index++
-		if (!(at in hooks.kept)) hooks.kept[at] = initial
-		return [
-			hooks.kept[at],
-			(value: unknown) => {
-				hooks.kept[at] = value
-			},
-		]
-	},
-	useMemo: (create: () => unknown) => {
-		const at = hooks.index++
-		hooks.kept[at] ??= create()
-		return hooks.kept[at]
-	},
-	useCallback: (value: unknown) => value,
-	useEffect: () => {},
-}))
+describe('the tip of a button that cannot be pressed', () => {
+	beforeEach(() => vi.useFakeTimers())
+	afterEach(() => vi.useRealTimers())
 
-beforeEach(() => {
-	hooks.kept = []
-	vi.useFakeTimers()
-	vi.stubGlobal('window', { setTimeout, clearTimeout })
-})
-afterEach(() => {
-	vi.useRealTimers()
-	vi.unstubAllGlobals()
-})
-
-interface Hover {
-	open: () => void
-	close: () => void
-}
-function disabledControl() {
-	const draw = () => {
-		hooks.index = 0
-		return Tooltip({}) as ReactElement<{
-			value: { disabledHover: Hover }
-			children: ReactElement<{ open: boolean }>
-		}>
+	const tip = () => {
+		const said: boolean[] = []
+		return { said, ...disabledTip((open) => said.push(open)) }
 	}
-	const pointer = draw().props.value.disabledHover
-	return { pointer, shown: () => draw().props.children.props.open }
-}
 
-it('comes after the shared wait and stays a moment after the pointer leaves', () => {
-	const { pointer, shown } = disabledControl()
-	pointer.open()
-	vi.advanceTimersByTime(299)
-	expect(shown()).toBe(false)
-	vi.advanceTimersByTime(1)
-	expect(shown()).toBe(true)
+	it('comes after a wait and stays a moment once the pointer has left', () => {
+		const { said, open, close } = tip()
+		open()
+		vi.advanceTimersByTime(299)
+		expect(said).toEqual([])
+		vi.advanceTimersByTime(1)
+		expect(said).toEqual([true])
+		close()
+		vi.advanceTimersByTime(199)
+		expect(said).toEqual([true])
+		vi.advanceTimersByTime(1)
+		expect(said).toEqual([true, false])
+	})
 
-	pointer.close()
-	vi.advanceTimersByTime(199)
-	expect(shown()).toBe(true)
-	// Back before it went: it stays.
-	pointer.open()
-	vi.advanceTimersByTime(1_000)
-	expect(shown()).toBe(true)
-	pointer.close()
-	vi.advanceTimersByTime(200)
-	expect(shown()).toBe(false)
+	it('stays when the pointer is back before it has gone', () => {
+		const { said, open, close } = tip()
+		open()
+		vi.advanceTimersByTime(300)
+		close()
+		vi.advanceTimersByTime(100)
+		open()
+		vi.advanceTimersByTime(1_000)
+		expect(said).toEqual([true])
+		close()
+		vi.advanceTimersByTime(200)
+		expect(said).toEqual([true, false])
+	})
+
+	it('never comes for a pointer that only passes over', () => {
+		const { said, open, close } = tip()
+		open()
+		vi.advanceTimersByTime(100)
+		close()
+		vi.advanceTimersByTime(1_000)
+		expect(said).not.toContain(true)
+	})
 })

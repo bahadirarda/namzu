@@ -36,6 +36,7 @@ import type {
 	ModelCatalogueView,
 	PermissionResponse,
 	PermissionView,
+	ProjectFileList,
 	ProjectView,
 	ProviderView,
 } from '../shared/protocol.js'
@@ -83,7 +84,7 @@ import {
 } from './composer-input.js'
 import { decideComposerKey, isComposing } from './composer-keys.js'
 import { placeListMenu } from './composer-list-menu.js'
-import { type MentionIndex, mentionList, mentionPaths } from './composer-mention-list.js'
+import { type MentionIndex, mentionList, mentionNames } from './composer-mention-list.js'
 import { ComposerMentionMenu, MENTION_MENU_ID } from './composer-mention-menu.js'
 import { useNamedMentions, withNamed } from './composer-mention-sources.js'
 import {
@@ -152,7 +153,7 @@ import {
 	relativeToProject,
 } from './line-reference.js'
 import { MENU_OFFSET } from './menu-metrics.js'
-import { effortLabel } from './model-choice.js'
+import { effortLabel, resolveEffort } from './model-choice.js'
 import { HYPERMODE_BLOCKED, type ModelChoice, ModelPicker } from './model-picker.js'
 import { isMaterialPaste } from './paste-ranges.js'
 import type { PendingMessages } from './pending-messages.js'
@@ -178,6 +179,7 @@ import { refuseDrops, waitingDropsFor, windowDrop } from './window-drop.js'
 import './composer.css'
 import './menu.css'
 import { type ThreadUsage, outlivesTurn } from '../shared/projection.js'
+import { caretInCode, draftShape } from './composer-shape.js'
 import type { ContextPanelSource } from './context-panel.js'
 import { ContextReadout, ContextRing } from './context-ring-view.js'
 import { UsageIndicator, type UsageLimitsControl } from './usage-limits-popover.js'
@@ -224,6 +226,12 @@ function commandProblems(commands: readonly DesktopCommand[]): string {
 	const named = names.slice(0, 3).join(', ')
 	const more = names.length > 3 ? ` and ${names.length - 3} more` : ''
 	return `Could not load ${named}${more}. Send one to see why.`
+}
+
+/** A press of the key for a composer control: which, and a count that rises with each. */
+export interface ComposerKeyPress {
+	action: 'mode' | 'effort'
+	count: number
 }
 
 /** Names a file of the "@" list in the message box, a folder with "/" after its name. */
@@ -307,6 +315,7 @@ export function Composer({
 	progress,
 	permissionEngine,
 	permissionScope,
+	draftOwner,
 	onLeaveProject,
 	onOpenProject,
 	onCreateProject,
@@ -358,9 +367,12 @@ export function Composer({
 	nameRef,
 	toolServers,
 	modelMenuRequest = 0,
+	keyPress,
 }: {
 	/** Raised by one each time something outside the composer asks for the model menu to open. */
 	modelMenuRequest?: number
+	/** The last key that asked for one of the composer's controls. */
+	keyPress?: ComposerKeyPress
 	/** What the "/" list can run here; a command without a handler is not listed. */
 	slashHandlers?: SlashHandlers
 	/** Present where this conversation can have a goal. */
@@ -372,12 +384,7 @@ export function Composer({
 	/** Attaches a copy of a file the draft names by path, in place of the name. */
 	onAttachCopy?: (path: string) => void
 	/** Reads a folder's file list for the "@" list; absent where files cannot be named. */
-	loadProjectFiles?: (filesId: string) => Promise<{
-		root?: string
-		paths: string[]
-		folders?: string[]
-		truncated: boolean
-	}>
+	loadProjectFiles?: (filesId: string) => Promise<ProjectFileList>
 	/** What the "@" list reads when that is not the project: a conversation's own folder. */
 	filesId?: string
 	/** Reads the agents, skills, plugins and earlier conversations "@" can name besides files. */
@@ -517,6 +524,8 @@ export function Composer({
 	notice?: string
 	permissionEngine?: HarnessView['selected']
 	permissionScope?: string
+	/** Whose words the box holds: a conversation, or a new one's place. One box serves them all. */
+	draftOwner?: string
 	onLeaveProject?: () => void
 	onOpenProject: () => void
 	onCreateProject?: () => void
@@ -793,6 +802,7 @@ export function Composer({
 	const [highlight, setHighlight] = useState({ key: '', index: 0 })
 	const [modelRequest, setModelRequest] = useState(0)
 	const [permissionRequest, setPermissionRequest] = useState(0)
+	const [effortRequest, setEffortRequest] = useState(0)
 	const [, setViewport] = useState(0)
 	const hostRef = useRef<HTMLElement | null>(null)
 	const stackRef = useRef<HTMLDivElement>(null)
@@ -945,7 +955,14 @@ export function Composer({
 	const slashOpen = query !== null && matches.length > 0 && dismissed !== slashKey
 	const slashIndex = Math.min(highlight.key === slashKey ? highlight.index : 0, matches.length - 1)
 	const mention =
-		commandsEnabled && focused && loadProjectFiles && !searching && !slashOpen && query === null
+		commandsEnabled &&
+		focused &&
+		loadProjectFiles &&
+		!searching &&
+		!slashOpen &&
+		query === null &&
+		// In a fenced block an "@" is part of the code, and Enter there adds a line.
+		!caretInCode(draft, caret)
 			? activeMention(draft, caret)
 			: null
 	const mentionKey = mention ? `m:${mention.start}:${mention.query}` : ''
@@ -978,14 +995,16 @@ export function Composer({
 					// An older read only fills a list that has nothing yet; the newer one still replaces it.
 					if (fileReads.current !== read && !(mine(current) && current?.value.state === 'loading'))
 						return current
-					const paths = mentionPaths(found.paths, found.folders)
+					const { paths, whole } = mentionNames(found)
 					const before = held(current)?.value
 					// Preparing a large list again costs a pause, so an unchanged one is kept.
 					if (
 						before?.state === 'ready' &&
 						before.truncated === found.truncated &&
 						before.index.paths.length === paths.length &&
-						before.index.paths.every((path, at) => path === paths[at])
+						before.index.paths.every(
+							(path, at) => path === paths[at] && before.whole?.get(path) === whole?.get(path),
+						)
 					)
 						return current
 					return {
@@ -996,6 +1015,7 @@ export function Composer({
 							state: 'ready',
 							index: prepareIndex(paths),
 							truncated: found.truncated,
+							...(whole ? { whole } : {}),
 						},
 					}
 				})
@@ -1074,7 +1094,9 @@ export function Composer({
 	const marked = commandsEnabled ? mirrorParts(listed, draft, slashOpen) : null
 	const mirror =
 		(marked && !onlyText(marked.command.slice(1)) ? marked : null) ??
-		(livePicked.length > 0 ? { command: '', rest: draft } : null) ??
+		(livePicked.length > 0 || draftShape(draft).some((piece) => piece.kind)
+			? { command: '', rest: draft }
+			: null) ??
 		(suggestionShown ? { command: '', rest: '', ghost: suggestionShown } : null)
 	// A window that changes size moves where a list belongs.
 	useEffect(() => {
@@ -1374,6 +1396,7 @@ export function Composer({
 			}
 			settings={capabilities}
 			onMenuOpen={onModelMenuOpen}
+			effortRequest={effortRequest}
 			effort={settings.effort}
 			onEffortChange={(effort) => onSettingsChange({ ...settings, effort })}
 			{...(hypermodeOffered
@@ -1411,6 +1434,7 @@ export function Composer({
 			permissionMode={composerPermissionMode(settings.permissionMode)}
 			disabled={sending || !connected || !toolsAvailable}
 			onPermissionModeChange={(permissionMode) => onSettingsChange({ ...settings, permissionMode })}
+			openRequest={permissionRequest}
 		/>
 	)
 	const pluginControl = (
@@ -1444,6 +1468,33 @@ export function Composer({
 		setPlusOpen(true)
 		requestAnimationFrame(() => setModelRequest((count) => count + 1))
 	}, [modelMenuRequest, compact])
+	const seenKeyPress = useRef(keyPress?.count ?? 0)
+	// biome-ignore lint/correctness/useExhaustiveDependencies: one run for each press, with the controls as they stand then.
+	useEffect(() => {
+		if (!keyPress || seenKeyPress.current === keyPress.count) return
+		seenKeyPress.current = keyPress.count
+		// Each answers only while the control it stands for would: a Pal's menu is not opened for one
+		// that has nothing to show.
+		const effortOffered =
+			!sending &&
+			modelSelectionReady &&
+			!harnessBusy &&
+			!running &&
+			(!capabilities || resolveEffort(capabilities, settings.effort).levels.length >= 2)
+		const ask =
+			keyPress.action === 'effort'
+				? !compact || effortOffered
+					? () => setEffortRequest((count) => count + 1)
+					: undefined
+				: !sending && connected && toolsAvailable
+					? () => setPermissionRequest((count) => count + 1)
+					: undefined
+		if (!ask) return
+		if (!compact) return ask()
+		// A Pal's controls are inside the plus menu, as its model list is.
+		setPlusOpen(true)
+		requestAnimationFrame(ask)
+	}, [keyPress])
 	// Send and Stop share one slot, so Stop can appear under a pointer that is already resting there. No
 	// pointer-enter reaches a button that was not there, so Stop's tooltip also opens on the first move.
 	const [stopTipOpen, setStopTipOpen] = useState(false)
@@ -2036,6 +2087,7 @@ export function Composer({
 													mirrorRef.current.scrollTop = event.currentTarget.scrollTop
 											}}
 											className="composer-input"
+											data-draft-owner={draftOwner}
 											aria-label="Message Namzu"
 											aria-describedby={centered ? headingId : undefined}
 											aria-description={boxDescription}
@@ -2303,13 +2355,28 @@ export function Composer({
 													{mirror.command && (
 														<span className="composer-mirror-command">{mirror.command}</span>
 													)}
-													{mentionPieces(mirror.rest, livePicked).map((piece, at) =>
-														piece.mention ? (
-															<span key={`${at}:${piece.text}`} className="composer-mirror-command">
-																{piece.text}
+													{draftShape(mirror.rest).map((shape, index) =>
+														shape.kind ? (
+															<span
+																key={`${index}:${shape.kind}`}
+																className={`composer-mirror-${shape.kind}`}
+															>
+																{shape.text}
 															</span>
 														) : (
-															piece.text
+															mentionPieces(shape.text, livePicked).map((piece, at) =>
+																piece.mention ? (
+																	<span
+																		// biome-ignore lint/suspicious/noArrayIndexKey: the pieces are redrawn whole.
+																		key={`${index}:${at}`}
+																		className="composer-mirror-command"
+																	>
+																		{piece.text}
+																	</span>
+																) : (
+																	piece.text
+																),
+															)
 														),
 													)}
 													{mirror.ghost && (

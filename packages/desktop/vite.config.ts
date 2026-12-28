@@ -96,7 +96,15 @@ export default defineConfig({
 		// A formula typeface small enough to be written into the style sheet as data would be refused by
 		// the page's content policy, which loads fonts from the app's own files only.
 		assetsInlineLimit: (file) => (file.includes('KaTeX_') ? false : undefined),
-		rolldownOptions: { input: ['index.html', 'control-bar.html', 'voice-history.html'] },
+		rolldownOptions: {
+			input: [
+				'index.html',
+				'control-bar.html',
+				'voice-history.html',
+				'dictate-anywhere.html',
+				'mini.html',
+			],
+		},
 	},
 	server: { host: '127.0.0.1', port: 5173, strictPort: true },
 })

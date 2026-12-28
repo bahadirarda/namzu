@@ -1,5 +1,10 @@
 import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { type ThreadState, type TimelineEntry, threadPhase } from '../shared/projection.js'
+import {
+	type ThreadState,
+	type TimelineEntry,
+	isDivider,
+	threadPhase,
+} from '../shared/projection.js'
 import { COMPACTING_TEXT, compactedText } from './context-ring.js'
 import { isDecisionTool } from './decision-model.js'
 import { providerWaitAnnouncement, providerWaitText } from './friendly-errors.js'
@@ -415,14 +420,18 @@ export function statedStage(text: string, finished: boolean): string | undefined
 }
 
 /** What the person can see of the model's work and words in this turn, in order. */
-function drawnEntries(thread: ThreadState): Exclude<TimelineEntry, { kind: 'shortened' }>[] {
-	return thread.timeline.filter((entry): entry is Exclude<TimelineEntry, { kind: 'shortened' }> => {
-		if (entry.turn !== thread.turn || entry.kind === 'shortened') return false
-		if (entry.kind === 'tool') return Boolean(thread.tools[entry.id])
-		if (entry.kind === 'reasoning') return Boolean(thread.reasoning[entry.id]?.text.trim())
-		const message = thread.messages[entry.index]
-		return message?.role === 'assistant' && Boolean(message.text.trim())
-	})
+function drawnEntries(
+	thread: ThreadState,
+): Exclude<TimelineEntry, { kind: 'shortened' | 'rewind' }>[] {
+	return thread.timeline.filter(
+		(entry): entry is Exclude<TimelineEntry, { kind: 'shortened' | 'rewind' }> => {
+			if (entry.turn !== thread.turn || isDivider(entry)) return false
+			if (entry.kind === 'tool') return Boolean(thread.tools[entry.id])
+			if (entry.kind === 'reasoning') return Boolean(thread.reasoning[entry.id]?.text.trim())
+			const message = thread.messages[entry.index]
+			return message?.role === 'assistant' && Boolean(message.text.trim())
+		},
+	)
 }
 
 /**
@@ -868,7 +877,7 @@ export function createTranscriptEntryMotion(node: HTMLElement, record: SendRecor
 	return {
 		update(thread: ThreadState, enabled = true) {
 			const entries = thread.timeline.filter((entry) =>
-				entry.kind === 'shortened'
+				isDivider(entry)
 					? true
 					: entry.kind === 'message'
 						? Boolean(
@@ -970,7 +979,7 @@ export function createTranscriptEntryMotion(node: HTMLElement, record: SendRecor
 			// once: everything after it arrives where it stands.
 			const opening = entries.find(
 				(entry) =>
-					entry.kind !== 'shortened' &&
+					!isDivider(entry) &&
 					entry.turn === thread.turn &&
 					!(entry.kind === 'message' && thread.messages[entry.index]?.role === 'user') &&
 					rows.has(transcriptEntryKey(entry)),

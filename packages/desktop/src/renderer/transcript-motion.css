@@ -480,6 +480,47 @@
 	) {
 	margin-top: 24px;
 }
+/* The place a jump went to, tinted and fading (use-transcript-jumps.ts has the same time). */
+.normal-transcript [data-jumped] {
+	border-radius: var(--radius-control);
+	animation: jumped-tint 1.2s ease-out;
+}
+@keyframes jumped-tint {
+	from {
+		background-color: color-mix(in srgb, var(--foreground) 8%, transparent);
+	}
+	to {
+		background-color: transparent;
+	}
+}
+/* With motion reduced the tint stands still until it is taken off. */
+@media (prefers-reduced-motion: reduce) {
+	:root:not([data-motion="full"]) .normal-transcript [data-jumped] {
+		animation: none;
+		background-color: color-mix(in srgb, var(--foreground) 8%, transparent);
+	}
+}
+:root[data-motion="reduce"] .normal-transcript [data-jumped] {
+	animation: none;
+	background-color: color-mix(in srgb, var(--foreground) 8%, transparent);
+}
+/* Where the replies the reader has not seen begin: hairlines to both sides of the words. */
+.transcript-unread {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin: var(--turn-paragraph-gap) 0;
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	line-height: var(--leading-caption);
+}
+.transcript-unread::before,
+.transcript-unread::after {
+	content: "";
+	flex: 1;
+	min-width: 12px;
+	border-top: 1px solid var(--border);
+}
 /* Where the conversation was shortened: a quiet line that stays where it happened. */
 .normal-transcript .transcript-shortened {
 	margin: var(--turn-paragraph-gap) 0;
@@ -500,6 +541,29 @@
 	text-align: start;
 	font-size: var(--text-reading);
 	line-height: var(--leading-reading);
+}
+
+/* A rewind's line: words like a row of the work, and the button that undoes or redoes it. */
+.normal-transcript .transcript-rewind {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-height: var(--turn-row-height);
+	margin: calc(var(--turn-paragraph-gap) - 6px) 0;
+	padding-inline-start: var(--turn-prose-inset);
+	color: var(--muted-foreground);
+	font-size: var(--text-reading);
+	line-height: var(--leading-reading);
+}
+
+.normal-transcript .transcript-rewind p {
+	min-width: 0;
+	margin: 0;
+}
+
+/* The words wrap; the button stays whole beside them. */
+.normal-transcript .transcript-rewind button {
+	flex: none;
 }
 
 /* A finished turn away from the end is not drawn while it is off screen. The remembered size

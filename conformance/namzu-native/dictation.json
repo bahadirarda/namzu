@@ -1,0 +1,87 @@
+{
+"about": "The rules of dictation into another program, which the Windows helper applies. holds: the virtual keys down at each reading, and what the watched key said of each (null for nothing). fields: what the system answered about the control that has the keyboard (null: nothing could be asked) and the kind it is. terminals and pages: by window class and the control's class name; editor (absent: no) says the program is an editor that can hold a terminal. controls: whether two identities the system gave name one control. chunks: text as the UTF-16 units typed between two looks; refused: texts that are not typed at all.",
+"holds": [
+{"name":"held and let go","key":"right-control","samples":[[],[163,17],[163,17],[]],"said":[null,"down",null,"up"]},
+{"name":"Right Control and C copies and starts nothing more","key":"right-control","samples":[[],[163,17],[163,17,67],[163,17,67],[163,17],[]],"said":[null,"down","other",null,null,null]},
+{"name":"after that it counts again","key":"right-control","samples":[[],[163],[163,67],[],[163]],"said":[null,"down","other",null,"down"]},
+{"name":"held already as the watch begins","key":"right-control","samples":[[163],[163],[],[163]],"said":[null,null,null,"down"]},
+{"name":"pressed beside another modifier","key":"right-control","samples":[[],[163,17,164],[163,17],[]],"said":[null,null,null,null]},
+{"name":"pressed beside its twin","key":"right-control","samples":[[],[162,163,17],[]],"said":[null,null,null]},
+{"name":"pressed beside the Windows key","key":"right-shift","samples":[[],[91,161,16]],"said":[null,null]},
+{"name":"another modifier while it is held","key":"right-shift","samples":[[],[161,16],[161,16,164,18]],"said":[null,"down","other"]},
+{"name":"a key that was down before does not count","key":"right-control","samples":[[],[67,163],[67,163],[67,163],[163],[]],"said":[null,"down",null,null,null,"up"]},
+{"name":"but pressed again it does","key":"right-control","samples":[[],[67,163],[163],[67,163]],"said":[null,"down",null,"other"]},
+{"name":"a mouse button is no key","key":"right-control","samples":[[],[163],[1,163],[2,4,5,6,163],[]],"said":[null,"down",null,null,"up"]},
+{"name":"the left key is not it","key":"right-control","samples":[[],[162,17],[]],"said":[null,null,null]},
+{"name":"let go as another key goes down","key":"right-control","samples":[[],[163],[67]],"said":[null,"down","up"]}
+],
+"fields": [
+{"name":"nothing could be asked","facts":null,"field":"unknown"},
+{"name":"the password question had no answer","facts":{"role":"Edit","className":"","valueWritable":true,"textWritable":true},"field":"unknown"},
+{"name":"an editable group of a page that does not say about passwords","facts":{"role":"Group","className":"","valueWritable":true,"textWritable":true},"field":"unknown"},
+{"name":"a pane that takes no writing and does not say about passwords","facts":{"role":"Pane","className":""},"field":"none"},
+{"name":"a read-only field that does not say about passwords","facts":{"role":"Edit","className":"","valueWritable":false},"field":"none"},
+{"name":"a password field","facts":{"role":"Edit","className":"","password":true},"field":"password"},
+{"name":"a password field that is no edit control","facts":{"role":"Custom","className":"","password":true},"field":"password"},
+{"name":"an edit control","facts":{"role":"Edit","className":"","password":false,"valueWritable":true,"textWritable":true},"field":"text"},
+{"name":"an edit control with the Value pattern alone","facts":{"role":"Edit","className":"","password":false,"valueWritable":true},"field":"text"},
+{"name":"a document with the Text pattern alone","facts":{"role":"Document","className":"","password":false,"textWritable":true},"field":"text"},
+{"name":"an editable combo box","facts":{"role":"ComboBox","className":"","password":false,"valueWritable":true},"field":"text"},
+{"name":"a read-only edit control","facts":{"role":"Edit","className":"","password":false,"valueWritable":false,"textWritable":false},"field":"none"},
+{"name":"a page that is only read","facts":{"role":"Document","className":"","password":false,"valueWritable":false,"textWritable":false},"field":"none"},
+{"name":"a document whose text says it is read-only","facts":{"role":"Document","className":"","password":false,"valueWritable":true,"textWritable":false},"field":"none"},
+{"name":"an edit control that says nothing of writing","facts":{"role":"Edit","className":"","password":false},"field":"none"},
+{"name":"an editable group of a page","facts":{"role":"Group","className":"","password":false,"valueWritable":true,"textWritable":true},"field":"text"},
+{"name":"a group with a value and no text","facts":{"role":"Group","className":"","password":false,"valueWritable":true},"field":"none"},
+{"name":"a button","facts":{"role":"Button","className":"","password":false},"field":"none"},
+{"name":"a list item that holds a value","facts":{"role":"ListItem","className":"","password":false,"valueWritable":true},"field":"none"},
+{"name":"a cell of a grid","facts":{"role":"DataItem","className":"","password":false,"valueWritable":true,"textWritable":true},"field":"none"}
+],
+"terminals": [
+{"windowClass":"ConsoleWindowClass","className":"","terminal":true},
+{"windowClass":"Chrome_WidgetWin_1","className":"xterm-helper-textarea","terminal":true},
+{"windowClass":"Chrome_WidgetWin_1","className":"input xterm-helper-textarea focused","terminal":true},
+{"windowClass":"Chrome_WidgetWin_1","className":"inputarea monaco-mouse-cursor-text","terminal":false},
+{"windowClass":"Notepad","className":"RichEditD2DPT","terminal":false},
+{"windowClass":"Chrome_WidgetWin_1","className":"not-xterm","terminal":false},
+{"windowClass":"Chrome_WidgetWin_1","className":"","editor":true,"terminal":true},
+{"windowClass":"Chrome_WidgetWin_1","className":"  ","editor":true,"terminal":true},
+{"windowClass":"Chrome_WidgetWin_1","className":"","editor":false,"terminal":false},
+{"windowClass":"Chrome_WidgetWin_1","className":"inputarea monaco-mouse-cursor-text","editor":true,"terminal":false},
+{"windowClass":"Chrome_WidgetWin_1","className":"xterm-helper-textarea","editor":true,"terminal":true}
+],
+"controls": [
+{"was":[42,7,1],"now":[42,7,1],"same":true},
+{"was":[42,7,1],"now":[42,7,2],"same":false},
+{"was":[],"now":[],"same":false},
+{"was":[42,7,1],"now":[],"same":false},
+{"was":[],"now":[42,7,1],"same":false}
+],
+"pages": [
+{"windowClass":"Chrome_WidgetWin_1","className":"Chrome_RenderWidgetHostHWND","pending":true},
+{"windowClass":"Chrome_WidgetWin_1","className":"Chrome_WidgetWin_1","pending":true},
+{"windowClass":"MozillaWindowClass","className":"MozillaWindowClass","pending":true},
+{"windowClass":"Chrome_WidgetWin_1","className":"ProseMirror","pending":false},
+{"windowClass":"Chrome_WidgetWin_1","className":"","pending":false},
+{"windowClass":"Notepad","className":"Chrome_RenderWidgetHostHWND","pending":false}
+],
+"chunks": [
+{"name":"a short text","text":"Selam","chunks":[[83,101,108,97,109]]},
+{"name":"letters of another alphabet","text":"\u015eimdi \u00e7al\u0131\u015f\u0131yor","chunks":[[350,105,109,100,105,32,231,97,108,305,351,305,121,111,114]]},
+{"name":"a long text in chunks of sixteen","text":"abcdefghijklmnopqrstuvwxyz0123456789","chunks":[[97,98,99,100,101,102,103,104,105,106,107,108,109,110,111,112],[113,114,115,116,117,118,119,120,121,122,48,49,50,51,52,53],[54,55,56,57]]},
+{"name":"a character of two units is not cut","text":"abcdefghijklmno\ud83d\ude00p","chunks":[[97,98,99,100,101,102,103,104,105,106,107,108,109,110,111],[55357,56832,112]]}
+],
+"refused": [
+"",
+"a\nb",
+"a\rb",
+"a\tb",
+"a\u0000",
+"\u001b",
+"a\u007f",
+"a\u0085",
+"a\u2028b",
+"a\u2029",
+"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+]
+}

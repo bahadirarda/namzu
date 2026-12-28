@@ -5,6 +5,8 @@ import {
 	type SessionId,
 	type SessionRecord,
 	foldSessionMessages,
+	followRewinds,
+	recordsLeftByRewinds,
 } from '@namzu/sdk'
 
 import { type ConversationReadContext, openConversationLog } from './store.js'
@@ -32,7 +34,12 @@ export async function loadWholeConversation(
 			record.strategy !== 'fork' &&
 			record.strategy !== EDIT_COMPACTION_STRATEGY) ||
 		record.type === 'message_edited'
-	if (!records.some(shortens)) return null
+	// A shortening on a branch an undo or redo left says nothing of this conversation.
+	const left = recordsLeftByRewinds(records)
+	if (!records.some((record) => !left.has(record.seq) && shortens(record))) return null
+	const log = openConversationLog(s, sessionId)
+	// What is left out of a copy is counted message by message.
+	const inline = await withSpilledCopies(s, sessionId, records)
 	const keyOf = (message: Message) =>
 		JSON.stringify([
 			message.role,
@@ -40,17 +47,52 @@ export async function loadWholeConversation(
 			message.role === 'tool' ? message.toolCallId : null,
 			message.role === 'assistant' ? (message.toolCalls?.map((call) => call.id) ?? null) : null,
 		])
-	const held: { id?: string; current?: string; key: string; shed: boolean; replaced?: true }[] = []
+	const held: {
+		id?: string
+		current?: string
+		key: string
+		/** Its place in the copy a fork opened with. */
+		at?: number
+		shed: boolean
+		replaced?: true
+	}[] = []
 	const aliases = new Map<string, string>()
 	const kept: SessionRecord[] = []
 	/** Messages of an exchange an edit replaced: their records leave the view. */
 	const replaced = new Set<string>()
 	// The copies are appended right behind the shortening that made them, before anything else.
 	let copying = false
-	for (const record of records) {
+	// What was shown before each rewind, so that an undo of it shows the same again.
+	const rewound = followRewinds<{
+		held: typeof held
+		replaced: ReadonlySet<string>
+		aliases: ReadonlyMap<string, string>
+	}>()
+	/** Every message record so far, so that an undo can take out what was said since. */
+	const said: { seq: number; id: string }[] = []
+	for (const record of inline) {
+		const returned = rewound(record, () => ({
+			held: held.map((entry) => ({ ...entry })),
+			replaced: new Set(replaced),
+			aliases: new Map(aliases),
+		}))
+		if (returned) {
+			held.splice(0, held.length, ...returned.restores.held.map((entry) => ({ ...entry })))
+			replaced.clear()
+			for (const id of returned.restores.replaced) replaced.add(id)
+			for (const message of said) if (message.seq > returned.seq) replaced.add(message.id)
+			// A copy made on the branch left behind stands for nothing on this one.
+			aliases.clear()
+			for (const [id, copy] of returned.restores.aliases) aliases.set(id, copy)
+			copying = false
+			continue
+		}
+		if (record.type === 'message') said.push({ seq: record.seq, id: record.messageId })
+		if (record.type === 'conversation_rewind') continue
 		if (record.type === 'compaction' && record.strategy === 'fork') {
 			if (Array.isArray(record.summary))
-				for (const message of record.summary) held.push({ key: keyOf(message), shed: false })
+				for (const [at, message] of record.summary.entries())
+					held.push({ key: keyOf(message), at, shed: false })
 		} else if (record.type === 'compaction' && record.strategy === EDIT_COMPACTION_STRATEGY) {
 			// Not a shortening: what the model held and no longer does is gone for the person too.
 			// What an earlier shortening took out stays. The new message is not a copy of the old.
@@ -98,25 +140,39 @@ export async function loadWholeConversation(
 		kept.push(record)
 	}
 	// A message copied from another conversation has no id: it is taken out of that opening summary.
-	const copied = held.filter((entry) => entry.replaced && !entry.current).map((entry) => entry.key)
+	const copied = new Set(
+		held.filter((entry) => entry.replaced && !entry.current).map((entry) => entry.at),
+	)
 	const shown = kept.flatMap<SessionRecord>((record) => {
 		if (record.type === 'message') return replaced.has(record.messageId) ? [] : [record]
 		if (
 			record.type !== 'compaction' ||
 			record.strategy !== 'fork' ||
 			!Array.isArray(record.summary) ||
-			copied.length === 0
+			copied.size === 0
 		)
 			return [record]
-		const summary = record.summary.filter((message) => {
-			const at = copied.indexOf(keyOf(message))
-			if (at < 0) return true
-			copied.splice(at, 1)
-			return false
-		})
-		return [{ ...record, summary }]
+		// By place, so that words said twice leave from where they were said.
+		return [{ ...record, summary: record.summary.filter((_, at) => !copied.has(at)) }]
 	})
-	const log = openConversationLog(s, sessionId)
 	const messages = await foldSessionMessages(shown, { readSpill: (ref) => log.readSpill(ref) })
 	return { messages, aliases }
+}
+
+/** The records with every large copy, kept apart from its record, read back into it. */
+export async function withSpilledCopies(
+	s: Parameters<typeof openConversationLog>[0],
+	sessionId: SessionId,
+	records: readonly SessionRecord[],
+): Promise<readonly SessionRecord[]> {
+	const log = openConversationLog(s, sessionId)
+	return Promise.all(
+		records.map(async (record) =>
+			record.type === 'compaction' &&
+			(record.strategy === 'fork' || record.strategy === EDIT_COMPACTION_STRATEGY) &&
+			!Array.isArray(record.summary)
+				? { ...record, summary: JSON.parse(await log.readSpill(record.summary)) as Message[] }
+				: record,
+		),
+	)
 }

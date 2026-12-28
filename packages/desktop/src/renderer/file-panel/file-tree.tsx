@@ -3,7 +3,7 @@ import { useTree } from '@headless-tree/react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { DesktopApi, ProjectFileEntry } from '../../shared/protocol.js'
-import { heldListing, readListing } from '../file-listing.js'
+import { type FileListing, heldListing, readListing } from '../file-listing.js'
 import { ChevronRightIcon, SearchIcon } from '../icons.js'
 import { plainErrorText } from '../plain-error.js'
 import { FileTypeIcon } from './file-icons.js'
@@ -20,6 +20,25 @@ export function ancestorsOf(path: string): string[] {
 	const parts = path.split('/')
 	parts.pop()
 	return parts.map((_, index) => parts.slice(0, index + 1).join('/'))
+}
+
+/** The folders to open for `path`, where an added folder is one step from the top of the tree. */
+export function foldersAbove(path: string, added: readonly string[]): string[] {
+	const root = added.find((folder) => path === folder || path.startsWith(`${folder}/`))
+	if (!root) return ancestorsOf(path)
+	if (path === root) return []
+	return [root, ...ancestorsOf(path.slice(root.length + 1)).map((rest) => `${root}/${rest}`)]
+}
+
+/** An added folder by its whole path: the middle is what gets cut, never the folder's own name. */
+function AddedFolderName({ name }: { name: string }) {
+	const cut = name.lastIndexOf('/')
+	return (
+		<span className="file-tree-name file-tree-added-name">
+			<span>{name.slice(0, Math.max(0, cut))}</span>
+			<span>{name.slice(Math.max(0, cut))}</span>
+		</span>
+	)
 }
 
 function FileBadge({ path }: { path: string }) {
@@ -52,6 +71,33 @@ function Highlighted({ hit }: { hit: FileHit }) {
 /** What a right-click on a row offers, asked when its menu opens. */
 export type TreeActions = (path: string, folder: boolean) => FileLinkAction[]
 
+/**
+ * What the filter looks through: the project's own files, and those of its added folders under the
+ * folder's name. `whole` answers the path such a name stands for.
+ */
+export function filterNames(found: Pick<FileListing, 'paths' | 'added'>): {
+	paths: string[]
+	whole: Map<string, string>
+} {
+	const whole = new Map<string, string>()
+	if (!found.added?.length) return { paths: found.paths, whole }
+	const paths = [...found.paths]
+	const taken = new Set(paths)
+	for (const folder of found.added)
+		for (const path of folder.paths) {
+			const real = `${folder.path}/${path}`
+			const short = `${folder.label}/${path}`
+			const shown = taken.has(short) ? real : short
+			whole.set(shown, real)
+			taken.add(shown)
+			paths.push(shown)
+		}
+	return { paths, whole }
+}
+
+/** A result, and the path it is opened by where its shown name is not that. */
+type FilterHit = FileHit & { opens: string }
+
 /** Results of the filter: best match first, the folder dimmed beside the name. */
 function FilterResults({
 	id: listId,
@@ -63,7 +109,7 @@ function FilterResults({
 }: {
 	/** Two trees can be on screen at once, such as the project's and a ZIP's. */
 	id: string
-	hits: FileHit[]
+	hits: FilterHit[]
 	active?: string
 	selected: number
 	onOpen: (path: string) => void
@@ -84,10 +130,10 @@ function FilterResults({
 						// Focus stays in the filter; the arrow keys move the selection.
 						tabIndex={-1}
 						className="file-tree-row"
-						data-active={hit.path === active || undefined}
+						data-active={hit.opens === active || undefined}
 						data-selected={index === selected || undefined}
-						title={hit.path}
-						onClick={() => onOpen(hit.path)}
+						title={hit.opens}
+						onClick={() => onOpen(hit.opens)}
 					>
 						<FileBadge path={hit.path} />
 						<span className="file-tree-name">
@@ -97,9 +143,9 @@ function FilterResults({
 					</button>
 				)
 				return (
-					<li key={hit.path} role="presentation">
+					<li key={hit.opens} role="presentation">
 						{actions ? (
-							<FileContextMenu render={row} actions={() => actions(hit.path, false)} />
+							<FileContextMenu render={row} actions={() => actions(hit.opens, false)} />
 						) : (
 							row
 						)}
@@ -222,13 +268,19 @@ function Tree({
 		revealed.current = reveal.token
 		let current = true
 		void (async () => {
-			const folders = [...ancestorsOf(reveal.path), ...(reveal.folder ? [reveal.path] : [])]
+			// The top of the tree says which of its folders are added ones.
+			await tree.loadChildrenIds('')
+			const added = [...entries.current.values()]
+				.filter((entry) => entry.added)
+				.map((entry) => entry.path)
+			const above = (path: string) => (added.includes(path) ? '' : parentOf(path))
+			const folders = [...foldersAbove(reveal.path, added), ...(reveal.folder ? [reveal.path] : [])]
 			for (const folder of folders) {
 				if (!current) return
-				await tree.loadChildrenIds(parentOf(folder))
+				await tree.loadChildrenIds(above(folder))
 				tree.getItemInstance(folder).expand()
 			}
-			await tree.loadChildrenIds(parentOf(reveal.path))
+			await tree.loadChildrenIds(above(reveal.path))
 			if (current) setRevealTick((value) => value + 1)
 		})()
 		return () => {
@@ -244,6 +296,10 @@ function Tree({
 		if (index >= 0) rows.scrollToIndex(index, { align: 'auto' })
 	}, [revealTick, reveal, items.length])
 
+	// The project's own entries begin below the added folders, with a line between them.
+	const firstOwn = items.some((item) => item.getItemData().added)
+		? items.findIndex((item) => item.getItemMeta().level === 0 && !item.getItemData().added)
+		: -1
 	return (
 		<div ref={scroller} className="file-tree-scroll">
 			{error && (
@@ -267,6 +323,7 @@ function Tree({
 							key={item.getId()}
 							type="button"
 							className="file-tree-row"
+							data-starts-root={row.index === firstOwn || undefined}
 							data-folder={folder || undefined}
 							data-active={(!folder && item.getId() === activePath) || undefined}
 							data-focused={item.isFocused() || undefined}
@@ -289,7 +346,11 @@ function Tree({
 							) : (
 								<FileBadge path={data.path} />
 							)}
-							<span className="file-tree-name">{data.name}</span>
+							{data.added ? (
+								<AddedFolderName name={data.name} />
+							) : (
+								<span className="file-tree-name">{data.name}</span>
+							)}
 							{!folder && marks?.get(data.path) && (
 								<span
 									className="file-tree-mark"
@@ -362,7 +423,7 @@ export function FileTree({
 }) {
 	const resultsId = useId()
 	const [query, setQuery] = useState('')
-	const [index, setIndex] = useState<{ paths: string[]; truncated: boolean } | 'failed'>()
+	const [index, setIndex] = useState<FileListing | 'failed'>()
 	const [selected, setSelected] = useState(0)
 	const input = useRef<HTMLInputElement>(null)
 	// The whole-project listing is a walk of the repository, so it waits for the first query.
@@ -394,12 +455,19 @@ export function FileTree({
 		// Typing over what is there beats appending to an old query.
 		input.current?.select()
 	}, [focusFilter])
-	const prepared = useMemo(
-		() => (index && index !== 'failed' ? prepareIndex(index.paths) : null),
-		[index],
-	)
+	const prepared = useMemo(() => {
+		if (!index || index === 'failed') return null
+		const { paths, whole } = filterNames(index)
+		return { index: prepareIndex(paths), whole }
+	}, [index])
 	const hits = useMemo(
-		() => (prepared && query.trim() ? searchFiles(prepared, query) : []),
+		(): FilterHit[] =>
+			prepared && query.trim()
+				? searchFiles(prepared.index, query).map((hit) => ({
+						...hit,
+						opens: prepared.whole.get(hit.path) ?? hit.path,
+					}))
+				: [],
 		[prepared, query],
 	)
 	const filtering = query.trim().length > 0
@@ -440,7 +508,7 @@ export function FileTree({
 							setSelected((value) => Math.max(0, value - 1))
 						} else if (event.key === 'Enter') {
 							const hit = hits[selected]
-							if (hit) openHit(hit.path)
+							if (hit) openHit(hit.opens)
 						}
 					}}
 				/>

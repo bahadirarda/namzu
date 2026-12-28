@@ -1,9 +1,10 @@
 import { Menu } from '@base-ui/react/menu'
 import type { Citation } from '@namzu/sdk'
 import { Quote } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { type ReactNode, useContext } from 'react'
 import { copyWithCitations, replySources } from './citation-model.js'
-import { CopyButton } from './copy-button.js'
+import { CopyButton, copyPlainText } from './copy-button.js'
+import { WholeTextContext } from './earlier-messages.js'
 import { EditIcon, GitBranchIcon, RefreshIcon, RewindIcon } from './icons.js'
 import './message-actions.css'
 import './conversation-actions-menu.css'
@@ -102,11 +103,14 @@ export function RewindMessageAction({
 	onRestore,
 	disabled,
 	reason,
+	conversationReason,
 }: {
 	onRestore: (choice: 'code' | 'conversation' | 'both') => void
 	disabled: boolean
 	/** Why rewinding is unavailable now, shown in the tooltip. */
 	reason?: string
+	/** Why the conversation can't go back to this message, though its files still can. */
+	conversationReason?: string
 }) {
 	// A disabled button gets no hover or focus, so its reason would never show: keep it reachable and say why.
 	if (disabled)
@@ -144,7 +148,9 @@ export function RewindMessageAction({
 					<ActionTip
 						title="Rewind to here"
 						description={
-							reason ?? 'Takes the files, the conversation or both back to before this message.'
+							reason ??
+							conversationReason ??
+							'Takes the files, the conversation or both back to before this message.'
 						}
 					/>
 				</TooltipPopup>
@@ -160,15 +166,20 @@ export function RewindMessageAction({
 						<Menu.Item className="conversation-actions-item" onClick={() => onRestore('code')}>
 							Restore code
 						</Menu.Item>
-						<Menu.Item
-							className="conversation-actions-item"
-							onClick={() => onRestore('conversation')}
-						>
-							Restore conversation
-						</Menu.Item>
-						<Menu.Item className="conversation-actions-item" onClick={() => onRestore('both')}>
-							Both
-						</Menu.Item>
+						{/* What can't work is left out; the tooltip says why. */}
+						{conversationReason ? null : (
+							<>
+								<Menu.Item
+									className="conversation-actions-item"
+									onClick={() => onRestore('conversation')}
+								>
+									Restore conversation
+								</Menu.Item>
+								<Menu.Item className="conversation-actions-item" onClick={() => onRestore('both')}>
+									Both
+								</Menu.Item>
+							</>
+						)}
 					</Menu.Popup>
 				</Menu.Positioner>
 			</Menu.Portal>
@@ -191,7 +202,7 @@ export function EditMessageAction({
 			label="Edit message"
 			description={
 				replaces
-					? 'Puts this message and its files back in the box. Sending replaces it and its reply.'
+					? 'Changes this message where it is. Sending replaces it and its reply.'
 					: 'Puts this message back in the message box to change and send again.'
 			}
 			reason={reason}
@@ -200,6 +211,35 @@ export function EditMessageAction({
 		>
 			<EditIcon aria-hidden="true" />
 		</MessageActionButton>
+	)
+}
+
+/** Writes the whole of a message of which only the start is held here. */
+export function wholeWriter(read: (messageId: string) => Promise<string>, messageId: string) {
+	return async () => copyPlainText(await read(messageId))
+}
+
+/**
+ * Copy under a message of the person's, in every conversation: it needs words to copy and nothing
+ * else. A message of attachments alone has none. One of which only the start is shown is read in
+ * full first, so what is copied is all of it.
+ */
+export function PromptCopy({
+	text,
+	cut,
+}: {
+	text: string
+	/** The message's id when the text held here is only its start. */
+	cut?: string
+}) {
+	const read = useContext(WholeTextContext)
+	if (!text.trim()) return null
+	return (
+		<CopyButton
+			text={text}
+			label="Copy message"
+			{...(cut && read ? { writeText: wholeWriter(read, cut) } : undefined)}
+		/>
 	)
 }
 

@@ -7,6 +7,7 @@
 //! code in `namzu_native_core::tree`; this file only says how to read one
 //! control and its children from UI Automation.
 
+use namzu_native_core::dictation::FocusFacts;
 use namzu_native_core::events::{Kind, Origin};
 use namzu_native_core::protocol::{Action, ExpandState, Rect, ToggleState};
 use namzu_native_core::tree::{RawNode, Source, control_type_name};
@@ -22,17 +23,20 @@ use windows::Win32::UI::Accessibility::{
     IUIAutomationElement, IUIAutomationExpandCollapsePattern,
     IUIAutomationPropertyChangedEventHandler, IUIAutomationPropertyChangedEventHandler_Impl,
     IUIAutomationSelectionItemPattern, IUIAutomationStructureChangedEventHandler,
-    IUIAutomationStructureChangedEventHandler_Impl, IUIAutomationTogglePattern,
-    IUIAutomationValuePattern, StructureChangeType, ToggleState_Off, ToggleState_On, TreeScope,
-    TreeScope_Children, TreeScope_Element, TreeScope_Subtree, UIA_AutomationIdPropertyId,
+    IUIAutomationStructureChangedEventHandler_Impl, IUIAutomationTextPattern,
+    IUIAutomationTextRange, IUIAutomationTogglePattern, IUIAutomationValuePattern,
+    StructureChangeType, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start,
+    TextUnit_Character, ToggleState_Off, ToggleState_On, TreeScope, TreeScope_Children,
+    TreeScope_Element, TreeScope_Subtree, UIA_AutomationIdPropertyId,
     UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId,
     UIA_ExpandCollapseExpandCollapseStatePropertyId, UIA_ExpandCollapsePatternId,
     UIA_HasKeyboardFocusPropertyId, UIA_IsEnabledPropertyId,
     UIA_IsExpandCollapsePatternAvailablePropertyId, UIA_IsInvokePatternAvailablePropertyId,
-    UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_IsScrollPatternAvailablePropertyId,
-    UIA_IsSelectionItemPatternAvailablePropertyId, UIA_IsTogglePatternAvailablePropertyId,
-    UIA_IsValuePatternAvailablePropertyId, UIA_NamePropertyId, UIA_PROPERTY_ID,
-    UIA_RuntimeIdPropertyId, UIA_SelectionItemIsSelectedPropertyId, UIA_SelectionItemPatternId,
+    UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_IsReadOnlyAttributeId,
+    UIA_IsScrollPatternAvailablePropertyId, UIA_IsSelectionItemPatternAvailablePropertyId,
+    UIA_IsTogglePatternAvailablePropertyId, UIA_IsValuePatternAvailablePropertyId,
+    UIA_NamePropertyId, UIA_PROPERTY_ID, UIA_RuntimeIdPropertyId,
+    UIA_SelectionItemIsSelectedPropertyId, UIA_SelectionItemPatternId, UIA_TextPatternId,
     UIA_TogglePatternId, UIA_ToggleToggleStatePropertyId, UIA_ValuePatternId,
     UIA_ValueValuePropertyId,
 };
@@ -57,6 +61,7 @@ pub struct Uia {
     automation: IUIAutomation,
     subtree: IUIAutomationCacheRequest,
     children: IUIAutomationCacheRequest,
+    single: IUIAutomationCacheRequest,
 }
 // SAFETY: as for `El`.
 unsafe impl Send for Uia {}
@@ -127,10 +132,12 @@ impl Uia {
                 &automation,
                 TreeScope(TreeScope_Element.0 | TreeScope_Children.0),
             )?;
+            let single = cache_request(&automation, TreeScope_Element)?;
             Ok(Uia {
                 automation,
                 subtree,
                 children,
+                single,
             })
         }
     }
@@ -147,6 +154,58 @@ impl Uia {
         unsafe { el.0.BuildUpdatedCache(&self.subtree).map(El) }
     }
 
+    /// What has the keyboard, for dictation. `None` when the system would not
+    /// say. A password field is asked nothing beyond that it is one, and what a
+    /// control holds is not read here.
+    pub fn focused(&self) -> Option<Focused> {
+        unsafe {
+            let element = self
+                .automation
+                .GetFocusedElementBuildCache(&self.single)
+                .ok()?;
+            let role = element
+                .CachedControlType()
+                .map(|t| control_type_name(t.0))
+                .unwrap_or("Custom")
+                .to_owned();
+            // Asked without the default: a control that does not support the question would
+            // answer "no" by default, and answers with a placeholder instead.
+            let password = element
+                .GetCachedPropertyValueEx(UIA_IsPasswordPropertyId, true)
+                .ok()
+                .filter(|answer| answer.vt() == VT_BOOL)
+                .map(|answer| answer.Anonymous.Anonymous.Anonymous.boolVal.0 != 0);
+            let mut facts = FocusFacts {
+                role,
+                class_name: element
+                    .CachedClassName()
+                    .map(|n| n.to_string())
+                    .unwrap_or_default(),
+                password,
+                value_writable: None,
+                text_writable: None,
+            };
+            // Also without an answer: only a control that takes writing may be a password field.
+            if password != Some(true) {
+                facts.value_writable = element
+                    .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                    .and_then(|value| value.CurrentIsReadOnly())
+                    .ok()
+                    .map(|read_only| !read_only.as_bool());
+                facts.text_writable = element
+                    .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+                    .ok()
+                    .and_then(|text| writable_text(&text));
+            }
+            Some(Focused {
+                facts,
+                runtime_id: runtime_id_of(&element),
+                process_id: element.CurrentProcessId().map_or(0, |p| p as u32),
+                element,
+            })
+        }
+    }
+
     /// The reader the shared tree walk uses.
     pub fn source(&self) -> UiaSource<'_> {
         UiaSource { uia: self }
@@ -155,6 +214,63 @@ impl Uia {
 
 pub struct UiaSource<'a> {
     uia: &'a Uia,
+}
+
+/// What has the keyboard, as dictation reads it.
+pub struct Focused {
+    pub facts: FocusFacts,
+    pub runtime_id: Vec<i32>,
+    pub process_id: u32,
+    element: IUIAutomationElement,
+}
+
+impl Focused {
+    /// The two characters before the caret, where the field says. Never asked
+    /// of a password field.
+    pub fn before_caret(&self) -> Option<String> {
+        if self.facts.password != Some(false) {
+            return None;
+        }
+        unsafe {
+            let text = self
+                .element
+                .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+                .ok()?;
+            let range = selection_of(&text)?.Clone().ok()?;
+            range
+                .MoveEndpointByRange(
+                    TextPatternRangeEndpoint_End,
+                    &range,
+                    TextPatternRangeEndpoint_Start,
+                )
+                .ok()?;
+            range
+                .MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character, -2)
+                .ok()?;
+            range.GetText(8).ok().map(|t| t.to_string())
+        }
+    }
+}
+
+/// The selection of a text, which is the caret where nothing is selected.
+fn selection_of(text: &IUIAutomationTextPattern) -> Option<IUIAutomationTextRange> {
+    unsafe {
+        let ranges = text.GetSelection().ok()?;
+        if ranges.Length().ok()? < 1 {
+            return None;
+        }
+        ranges.GetElement(0).ok()
+    }
+}
+
+/// Whether the text at the caret, or failing that the document, says it can be
+/// written to. `None` where neither answers yes or no.
+fn writable_text(text: &IUIAutomationTextPattern) -> Option<bool> {
+    unsafe {
+        let range = selection_of(text).or_else(|| text.DocumentRange().ok())?;
+        let value = range.GetAttributeValue(UIA_IsReadOnlyAttributeId).ok()?;
+        (value.vt() == VT_BOOL).then(|| value.Anonymous.Anonymous.Anonymous.boolVal.0 == 0)
+    }
 }
 
 fn available(el: &IUIAutomationElement, property: UIA_PROPERTY_ID) -> bool {

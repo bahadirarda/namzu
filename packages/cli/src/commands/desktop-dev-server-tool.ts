@@ -116,7 +116,9 @@ export function createDevServerTool(host: DevServerToolHost): ToolDefinition {
 					return made ? { jobId: made.id } : { error: result.output }
 				}
 				return resultOf(
-					await servers.start(name, run, context.abortSignal, collected, context.turnId),
+					await servers.start(name, run, context.abortSignal, collected, {
+						turnId: context.turnId,
+					}),
 				)
 			} catch (error) {
 				return resultOf({ ok: false, text: error instanceof Error ? error.message : String(error) })

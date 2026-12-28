@@ -1,4 +1,4 @@
-import type { ThreadState, TimelineEntry } from '../shared/projection.js'
+import { type ThreadState, type TimelineEntry, isDivider } from '../shared/projection.js'
 import type { ChatMessage } from '../shared/protocol.js'
 import { isDecisionTool } from './decision-model.js'
 import { isTaskEntry, isToolLoadEntry } from './plan-row.js'
@@ -525,7 +525,7 @@ export function transcriptTurns(
 				} else answer.push(entry)
 				continue
 			}
-			if (entry.kind === 'shortened') {
+			if (isDivider(entry)) {
 				append()
 				segments.push({ user: [], activity: [], answer: [entry], closing: [], turn })
 				continue

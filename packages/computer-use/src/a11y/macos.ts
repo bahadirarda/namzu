@@ -5,6 +5,7 @@ import { posix, resolve, sep } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { ScreenArea } from '@namzu/sdk'
 import { keyEventOf } from '../adapters/darwin.js'
+import { soundInTurn } from '../dictation.js'
 import type {
 	LiveButton,
 	LiveHeld,
@@ -838,6 +839,53 @@ export class MacA11yHost extends WindowsA11yHost {
 		return secret === true
 	}
 
+	/**
+	 * What has the keyboard as a person begins to speak into another app. The helper keeps the place
+	 * under `token`, for {@link dictationPlace} and for the text typed there.
+	 */
+	async dictationTarget(signal?: AbortSignal): Promise<MacDictationTarget> {
+		// An app that is asked to name its controls for the first time takes a moment.
+		const reply = await this.request('dictation_target', {}, 5_000, signal)
+		const { token, accessibility, field, terminal, app, file, pid, hwnd } = reply
+		if (typeof token !== 'number' || typeof accessibility !== 'boolean')
+			throw new A11yError('bad_reply', 'The helper did not say what has the keyboard.')
+		return {
+			token,
+			accessibility,
+			field: dictationFieldOf(field),
+			terminal: terminal === true,
+			...(typeof app === 'string' && app ? { app } : {}),
+			...(typeof file === 'string' && file ? { file } : {}),
+			...(typeof pid === 'number' ? { pid } : {}),
+			...(typeof hwnd === 'number' ? { windowId: String(hwnd) } : {}),
+		}
+	}
+
+	/** Whether the place of a dictation still has the keyboard, and what stands before its caret. */
+	async dictationPlace(token: number, signal?: AbortSignal): Promise<MacDictationPlace> {
+		const reply = await this.request('dictation_place', { token }, 3_000, signal)
+		const { accessibility, same, field, before, actionRevision } = reply
+		if (typeof same !== 'boolean' || typeof actionRevision !== 'number')
+			throw new A11yError('bad_reply', 'The helper did not say where the keyboard is.')
+		return {
+			accessibility: accessibility === true,
+			same,
+			field: dictationFieldOf(field),
+			actionRevision,
+			...(typeof before === 'string' ? { before } : {}),
+		}
+	}
+
+	/** Mutes the computer's sound until {@link restoreSound}, at the latest until this connection ends. */
+	async quietSound(signal?: AbortSignal): Promise<void> {
+		await this.request('sound_quiet', {}, 3_000, signal)
+	}
+
+	async restoreSound(): Promise<void> {
+		// A helper that is gone has put the sound back as it went.
+		if (this.isReady) await this.request('sound_restore', {}, 3_000)
+	}
+
 	/** Whether the person presses, types or scrolls right now. */
 	async personActing(signal?: AbortSignal): Promise<boolean> {
 		const { acting } = await this.request('live_person', {}, 3_000, signal)
@@ -1289,6 +1337,8 @@ export class MacA11yHost extends WindowsA11yHost {
 			readonly editor?: boolean
 			/** The person's actions as of when the window was chosen: once they act, nothing is done. */
 			readonly actionRevision?: number
+			/** The `token` of a dictation: the words start only in the control its speaker began in. */
+			readonly dictation?: number
 		},
 		signal?: AbortSignal,
 		beforeSend?: () => boolean,
@@ -2483,17 +2533,116 @@ export function createMacA11yHost(options: MacA11yFactoryOptions = {}): MacA11yH
  * applications out. Undefined where there is no helper. Nothing is built or started until the
  * first read; `close` lets the helper go.
  */
-export function createMacScreenAreaReader(options: MacA11yFactoryOptions = {}):
+export function createMacScreenAreaReader(
+	options: MacA11yFactoryOptions & {
+		/** Only a helper that is already built is used; where there is none, there is no reader. */
+		readonly builtOnly?: boolean
+	} = {},
+):
 	| {
 			read(signal?: AbortSignal): Promise<readonly ScreenArea[]>
 			close(): Promise<void>
 	  }
 	| undefined {
-	const handle = createMacA11yHost(options)
+	const built = options.builtOnly ? builtMacHelper(options.env ?? process.env) : undefined
+	if (options.builtOnly && !built) return undefined
+	// The paths found are the ones used: a read never goes on to build or sign.
+	const handle = createMacA11yHost(built ? { ...options, ensure: async () => built } : options)
 	if (!handle) return undefined
 	return {
 		read: (signal) => handle.host.listScreenAreas(signal),
 		close: () => handle.host.close(),
+	}
+}
+
+/** What had the keyboard as a person began to speak into another app. */
+export interface MacDictationTarget {
+	/** Names this place to the helper. */
+	readonly token: number
+	readonly accessibility: boolean
+	/** `password` also while macOS keeps keys from others, as for a password field. */
+	readonly field: 'text' | 'password' | 'none'
+	/** A terminal inside an editor has the keyboard. */
+	readonly terminal: boolean
+	/** The name the system shows for the app, and its file name where that is another one. */
+	readonly app?: string
+	readonly file?: string
+	readonly pid?: number
+	readonly windowId?: string
+}
+
+/** The same place, asked about once the person has finished speaking. */
+export interface MacDictationPlace {
+	readonly accessibility: boolean
+	/** The same app, window and field have the keyboard. */
+	readonly same: boolean
+	readonly field: 'text' | 'password' | 'none'
+	/** The two characters before the caret, where the field says. */
+	readonly before?: string
+	readonly actionRevision: number
+}
+
+function dictationFieldOf(value: unknown): MacDictationTarget['field'] {
+	return value === 'text' || value === 'password' ? value : 'none'
+}
+
+/** What a dictation into another app asks of the Mac helper. */
+export interface MacDictationHelper {
+	/** Builds and starts the helper where that is needed. False where it cannot run. */
+	prepare(): Promise<boolean>
+	target(signal?: AbortSignal): Promise<MacDictationTarget>
+	place(token: number, signal?: AbortSignal): Promise<MacDictationPlace>
+	personActing(signal?: AbortSignal): Promise<boolean>
+	/** Types at the caret as key events, never Return or Tab. `typed` counts UTF-16 units. */
+	type(
+		request: Parameters<MacA11yHost['liveText']>[0] & {
+			readonly dictation: number
+		},
+		signal?: AbortSignal,
+	): Promise<{ readonly typed: number; readonly stopped?: string }>
+	/** As {@link DictationHelper.quietSound}. */
+	quietSound(signal?: AbortSignal): Promise<void>
+	restoreSound(): Promise<void>
+	close(): Promise<void>
+}
+
+/** Undefined where there is no helper. Nothing is built or started until the first question. */
+export function createMacDictationHelper(
+	options: MacA11yFactoryOptions = {},
+): MacDictationHelper | undefined {
+	let handle = createMacA11yHost(options)
+	if (!handle) return undefined
+	const connected = async (): Promise<MacA11yHost> => {
+		handle ??= createMacA11yHost(options)
+		if (!handle) throw new A11yError('disabled', 'The macOS accessibility helper is disabled.')
+		const current = handle
+		const prepared = await current.prepare()
+		if (prepared.ok) return current.host
+		// A helper that ended twice stays off in its client: the next question takes a new one.
+		if (handle === current) handle = undefined
+		await current.host.close()
+		throw new A11yError(prepared.code ?? 'unavailable', prepared.reason)
+	}
+	return {
+		prepare: () =>
+			connected().then(
+				() => true,
+				() => false,
+			),
+		target: async (signal) => (await connected()).dictationTarget(signal),
+		place: async (token, signal) => (await connected()).dictationPlace(token, signal),
+		personActing: async (signal) => (await connected()).personActing(signal),
+		type: async (request, signal) => (await connected()).liveText(request, signal),
+		...soundInTurn(
+			async (signal) => (await connected()).quietSound(signal),
+			// Nothing is started to restore what no running helper holds.
+			async () => handle?.host.restoreSound(),
+		),
+		async close() {
+			const current = handle
+			handle = undefined
+			await current?.host.close()
+		},
 	}
 }
 
@@ -2617,6 +2766,66 @@ export function holdMacDock(options: {
 	return () => {
 		released = true
 		current?.kill()
+	}
+}
+
+/** The keys that can be held to speak, as the Mac helper names them. */
+export const MAC_HOLD_KEYS = [
+	'right-command',
+	'right-option',
+	'right-control',
+	'right-shift',
+	'fn',
+] as const
+
+export type MacHoldKey = (typeof MAC_HOLD_KEYS)[number]
+
+/**
+ * Tells of one key being held. The Mac helper watches that key, and no other, only while this
+ * connection is held. It starts a built helper and never builds one: `undefined` where there is none.
+ * `down` and `up` are the key itself; `other` says that another key came while it was held, or that
+ * macOS began to hide keys. `ended` says that the watch is over without the returned function having
+ * been called, as when the helper goes. Returns what ends the watch.
+ */
+export function watchMacHoldKey(options: {
+	env?: NodeJS.ProcessEnv
+	key: MacHoldKey
+	down(): void
+	up(): void
+	other(): void
+	ended(): void
+}): (() => void) | undefined {
+	const env = options.env ?? process.env
+	const paths = a11yDisabledByEnv(env) ? undefined : builtMacHelper(env)
+	if (!paths) return
+	let released = false
+	const helper = socketProcess(() => connectMacHelper({ paths, env }))
+	helper.onExit(() => {
+		if (!released) options.ended()
+	})
+	helper.onLine((line) => {
+		if (released) return
+		let message: { id?: unknown; ok?: unknown; event?: unknown; state?: unknown }
+		try {
+			message = JSON.parse(line) as typeof message
+		} catch {
+			return
+		}
+		if (message.event === 'hold_key') {
+			if (message.state === 'down') options.down()
+			else if (message.state === 'up') options.up()
+			else if (message.state === 'other') options.other()
+		} else if (message.id === 1 && message.ok !== true) {
+			// Refused: there is no watch, and the connection has nothing more to say.
+			released = true
+			helper.kill()
+			options.ended()
+		}
+	})
+	helper.write(JSON.stringify({ id: 1, cmd: 'hold_key', key: options.key }))
+	return () => {
+		released = true
+		helper.kill()
 	}
 }
 

@@ -1,6 +1,11 @@
 import type { CheckpointId, MessageId, TurnId } from '../../types/ids/index.js'
 import type { Message } from '../../types/message/index.js'
-import type { CompactionRecord, MessageRecord, SessionRecord } from '../../types/session/records.js'
+import type {
+	CompactionRecord,
+	ConversationRewindRecord,
+	MessageRecord,
+	SessionRecord,
+} from '../../types/session/records.js'
 import type { SpillRef } from './spill.js'
 
 /**
@@ -25,9 +30,13 @@ import type { SpillRef } from './spill.js'
  * `message_edited` is applied the same way as `message_replaced`: a compaction
  * pass's edit of one message, written under the message's own id.
  *
- * Only `message`, `message_replaced`, `message_edited` and `compaction` records move the fold.
- * The live compaction events (`compaction_completed` and the rest) are
- * reports, not instructions.
+ * A `compaction` record that a `conversation_rewind` record names takes the
+ * conversation back. The fold keeps what stood before it, so the undo or redo
+ * that names it brings exactly those messages back, ids and all.
+ *
+ * Only `message`, `message_replaced`, `message_edited`, `conversation_rewind` and
+ * `compaction` records move the fold. The live compaction events
+ * (`compaction_completed` and the rest) are reports, not instructions.
  */
 
 /**
@@ -80,6 +89,42 @@ interface Slot {
 	replacedAtSeq?: number
 }
 
+/** One rewind of the conversation as it stands now, undone or not. */
+export interface RewindMark {
+	/** The rewind's name, the same through every undo and redo of it. */
+	readonly rewindId: string
+	/** Set after an undo: the messages the rewind took out are back. */
+	readonly undone: boolean
+	/** The `restoresSeq` the next undo or redo of this rewind names. */
+	readonly restoresSeq: number
+	/** When it was last rewound, undone or redone. */
+	readonly at: string
+	/** Seq of the first message the rewind took out; absent for one a fork copied. */
+	readonly cutSeq?: number
+	/** The turn and the message the rewind kept last; both absent when it kept nothing. */
+	readonly afterTurnId?: TurnId
+	readonly afterMessageId?: MessageId
+	/** How many user messages the rewind kept. */
+	readonly userMessagesBefore: number
+}
+
+interface RewindCut {
+	readonly cutSeq?: number
+	readonly afterTurnId?: TurnId
+	readonly afterMessageId?: MessageId
+	readonly userMessagesBefore: number
+}
+
+type RewindStanding = Pick<RewindMark, 'undone' | 'restoresSeq' | 'at'>
+
+/** What the fold held at one point, so that an undo or redo can return to it. */
+interface FoldState {
+	readonly slots: readonly Slot[]
+	readonly replacements: ReadonlyMap<string, { message: Message; seq: number; spill?: SpillRef }>
+	readonly spilledSummary: SpilledSummary | undefined
+	readonly marks: ReadonlyMap<string, RewindStanding>
+}
+
 /** A compaction whose summary was spilled; the fold resolves it on demand. */
 export interface SpilledSummary {
 	readonly seq: number
@@ -101,8 +146,17 @@ export class SessionMessageFold {
 	 * was in the context when it was applied. Kept for good: a later record of
 	 * the same message must not bring the replaced (raw) content back (§4.4).
 	 */
-	readonly #replacements = new Map<string, { message: Message; seq: number; spill?: SpillRef }>()
+	#replacements = new Map<string, { message: Message; seq: number; spill?: SpillRef }>()
+	/** Those of them a `message_replaced` made: a rewrite that holds on every branch. */
+	readonly #rewrites = new Map<string, { message: Message; seq: number; spill?: SpillRef }>()
 	#spilledSummary: SpilledSummary | undefined
+	/** A `conversation_rewind` whose `compaction` has not been applied yet. */
+	#rewind: ConversationRewindRecord | undefined
+	/** The state before each rewind, undo and redo, by the seq of its `compaction`. */
+	readonly #beforeRewind = new Map<number, FoldState>()
+	readonly #cuts = new Map<string, RewindCut>()
+	/** The rewinds of the conversation as it stands, oldest first. */
+	#marks = new Map<string, RewindStanding>()
 
 	/** Seq of the last record applied. */
 	#throughSeq = 0
@@ -124,11 +178,14 @@ export class SessionMessageFold {
 			case 'message_replaced':
 			case 'message_edited': {
 				const spill = (record as { spill?: SpillRef }).spill
-				this.#replacements.set(record.targetMessageId, {
+				const replacement = {
 					message: record.content,
 					seq: record.seq,
 					...(spill === undefined ? {} : { spill }),
-				})
+				}
+				this.#replacements.set(record.targetMessageId, replacement)
+				if (record.type === 'message_replaced')
+					this.#rewrites.set(record.targetMessageId, replacement)
 				const slot = this.#byId.get(record.targetMessageId)
 				if (slot === undefined) return
 				slot.message = record.content
@@ -138,9 +195,18 @@ export class SessionMessageFold {
 				slot.spill = spill
 				return
 			}
-			case 'compaction':
-				this.#compaction(record as CompactionRecord)
+			case 'conversation_rewind':
+				this.#rewind = record as ConversationRewindRecord
 				return
+			case 'compaction': {
+				const compaction = record as CompactionRecord
+				const rewind =
+					this.#rewind?.compactionId === compaction.compactionId ? this.#rewind : undefined
+				this.#rewind = undefined
+				if (rewind) this.#rewound(compaction, rewind)
+				else this.#compaction(compaction)
+				return
+			}
 			case 'turn_failed': {
 				const failure = record.failure
 				if (failure?.code === 'abandoned' && failure.details?.[MESSAGES_WITHDRAWN_DETAIL] === true)
@@ -189,6 +255,102 @@ export class SessionMessageFold {
 		for (const [id, slot] of this.#byId) if (slot.turnId === turnId) this.#byId.delete(id)
 	}
 
+	/** A rewind, or the undo or redo of one, as `conversation_rewind` says it. */
+	#rewound(record: CompactionRecord, rewind: ConversationRewindRecord): void {
+		const before: FoldState = {
+			slots: this.#slots.map((slot) => ({ ...slot })),
+			replacements: new Map(this.#replacements),
+			spilledSummary: this.#spilledSummary,
+			marks: new Map(this.#marks),
+		}
+		this.#beforeRewind.set(record.seq, before)
+		const standing = this.#marks.get(rewind.rewindId)
+		const restored =
+			rewind.restoresSeq === undefined ? undefined : this.#beforeRewind.get(rewind.restoresSeq)
+		if (restored) this.#restore(restored)
+		// A log without the state an undo names reads the messages the record carries.
+		else this.#compaction(record)
+		if (rewind.restoresSeq === undefined) this.#cut(rewind.rewindId, before)
+		this.#marks.set(rewind.rewindId, {
+			undone: rewind.restoresSeq !== undefined && !standing?.undone,
+			restoresSeq: record.seq,
+			at: record.ts,
+		})
+	}
+
+	/** Where a new rewind cut, and the earlier rewinds it takes out with their messages. */
+	#cut(rewindId: string, before: FoldState): void {
+		const turn = [...this.#slots].reverse().find((slot) => slot.turnId !== undefined)
+		const message = [...this.#slots].reverse().find((slot) => slot.messageId !== undefined)
+		// The person's own, as they are counted where the line is drawn: context is not.
+		const theirs = ({ message }: Slot) =>
+			message.role === 'user' &&
+			(!message.source ||
+				(message.source.type === 'runtime-context' && message.source.kind === 'steering'))
+		const userMessagesBefore = this.#slots.filter(theirs).length
+		// The message gone back to. One a fork copied has no id and so no place among the records.
+		const first = before.slots.filter(theirs)[userMessagesBefore]
+		this.#cuts.set(rewindId, {
+			...(first?.messageId === undefined ? {} : { cutSeq: first.seq }),
+			...(turn?.turnId === undefined ? {} : { afterTurnId: turn.turnId }),
+			...(message?.messageId === undefined ? {} : { afterMessageId: message.messageId }),
+			userMessagesBefore,
+		})
+		for (const id of this.#marks.keys()) {
+			const earlier = this.#cuts.get(id)
+			const after = earlier?.afterMessageId
+			// Both cut inside a copy, whose messages have no ids: the deeper one removes the other.
+			if (
+				id !== rewindId &&
+				earlier &&
+				after === undefined &&
+				message?.messageId === undefined &&
+				userMessagesBefore < earlier.userMessagesBefore
+			) {
+				this.#marks.delete(id)
+				continue
+			}
+			if (after === undefined || this.#byId.has(after)) continue
+			// Only what this rewind removed: an anchor a summary holds is still in the past.
+			if (before.slots.some((slot) => slot.messageId === after)) this.#marks.delete(id)
+		}
+	}
+
+	#restore(state: FoldState): void {
+		// What a shortening cut on the branch left behind is whole again on the one returned to.
+		this.#replacements = new Map(state.replacements)
+		this.#slots = state.slots.map((slot) => {
+			const copy = { ...slot }
+			// A rewrite outranks every record of its target, the earlier state's included.
+			const rewrite = copy.messageId && this.#rewrites.get(copy.messageId)
+			if (rewrite) {
+				copy.message = rewrite.message
+				copy.spill = rewrite.spill
+				copy.replacedAtSeq = rewrite.seq
+				this.#replacements.set(copy.messageId as string, rewrite)
+			}
+			return copy
+		})
+		this.#spilledSummary = state.spilledSummary
+		this.#marks = new Map(state.marks)
+		this.#index()
+	}
+
+	#index(): void {
+		this.#byId.clear()
+		for (const slot of this.#slots) {
+			if (slot.messageId !== undefined) this.#byId.set(slot.messageId, slot)
+		}
+	}
+
+	/** The rewinds of the conversation as it stands, oldest first. */
+	rewinds(): RewindMark[] {
+		return [...this.#marks].flatMap(([rewindId, standing]) => {
+			const cut = this.#cuts.get(rewindId)
+			return cut ? [{ rewindId, ...cut, ...standing }] : []
+		})
+	}
+
 	#compaction(record: CompactionRecord): void {
 		const [, toSeq] = record.replacesSeqRange
 		const keep = new Set<string>([...record.keptMessageIds, ...(record.pinned ?? [])])
@@ -206,10 +368,7 @@ export class SessionMessageFold {
 				slot.messageId !== undefined && slot.seq > toSeq && !keep.has(slot.messageId as string),
 		)
 		this.#slots = [...summary, ...kept, ...after]
-		this.#byId.clear()
-		for (const slot of this.#slots) {
-			if (slot.messageId !== undefined) this.#byId.set(slot.messageId, slot)
-		}
+		this.#index()
 	}
 
 	/** The folded context, oldest first. A spilled summary is not included; see {@link foldSessionMessages}. */
@@ -274,6 +433,13 @@ export async function foldSessionMessages(
 		out.push(withMessageId(message, entry.messageId))
 	}
 	return out
+}
+
+/** The rewinds a session log's conversation stands on, oldest first. */
+export function readRewindMarks(records: Iterable<SessionRecord>): RewindMark[] {
+	const fold = new SessionMessageFold()
+	for (const record of records) fold.apply(record)
+	return fold.rewinds()
 }
 
 // ─── turn state ───────────────────────────────────────────────────────────

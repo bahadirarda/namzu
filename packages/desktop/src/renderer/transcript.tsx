@@ -13,7 +13,12 @@ import {
 	useState,
 } from 'react'
 import { unfinishedReply } from '../shared/history-work.js'
-import { type ThreadState, type TimelineEntry, threadPhase } from '../shared/projection.js'
+import {
+	type ThreadState,
+	type TimelineEntry,
+	isDivider,
+	threadPhase,
+} from '../shared/projection.js'
 import type { ChatMessage } from '../shared/protocol.js'
 import { replyTextOf } from '../shared/reply.js'
 import type { ScheduleResultAnswer } from '../shared/schedule-protocol.js'
@@ -35,6 +40,7 @@ import { ReplySources } from './citation-pill.js'
 import { COMPACTING_TEXT, COMPACTION_FAILED_TEXT, compactedText } from './context-ring.js'
 import { isDecisionTool } from './decision-model.js'
 import { WholeMessage } from './earlier-messages.js'
+import { EditingMessageContext } from './editing-message.js'
 import { ProjectFilesContext, useTurnFiles } from './file-panel/project-files.js'
 import { type FinishedWork, finishedWorkBefore } from './finished-work-model.js'
 import { FinishedWorkRow } from './finished-work-row.js'
@@ -55,6 +61,7 @@ import { RepeatRow, repeatGroups } from './repeat-run.js'
 import { ReplyAnnouncement } from './reply-announcement.js'
 import { promptRowRests, stoppedPrompt } from './reply-end.js'
 import { findingsOfTool } from './review-findings-model.js'
+import { RewindLine } from './rewind-line.js'
 import { useSavedToolOutput } from './saved-tool-output.js'
 import { scheduleCreatedOfTool } from './schedule-review-card-model.js'
 import { ScheduledResultRow } from './scheduled-results.js'
@@ -116,6 +123,7 @@ import { AttentionFlags, TurnOutcomeLine, visibleOutcome } from './turn-outcome-
 import { TurnRecovery } from './turn-recovery.js'
 import { Button } from './ui/button.js'
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from './ui/collapsible.js'
+import { markedIndex } from './unread-line.js'
 import { withWaitingCalls } from './waiting-calls.js'
 import { WorkMark } from './work-mark.js'
 import { WorkflowEndLine } from './workflow-run-card.js'
@@ -180,6 +188,19 @@ function Entry({
 	/** The reply's action row is drawn after the cards the reply made, not here. */
 	footerBelow?: boolean
 }) {
+	const editing = useContext(EditingMessageContext)
+	if (entry.kind === 'rewind') {
+		const at = thread.timeline.indexOf(entry)
+		return (
+			<RewindLine
+				entry={entry}
+				entryKey={transcriptEntryKey(entry)}
+				timed={[thread.timeline[at - 1], thread.timeline[at + 1]].some(
+					(other) => other?.kind === 'rewind',
+				)}
+			/>
+		)
+	}
 	if (entry.kind === 'shortened')
 		return (
 			<p
@@ -274,7 +295,10 @@ function Entry({
 				{message.cutOff && <p className="notice">{cutOffNote(thread, entry)}</p>}
 			</div>
 		)
-	return message?.text.trim() || message?.attachments?.length ? (
+	// The person's last message, being changed where it stands: an editor, and no row under it.
+	const edited =
+		editing !== null && message?.role === 'user' && message.messageId === editing.messageId
+	return message?.text.trim() || message?.attachments?.length || edited ? (
 		<Message
 			from={message.role}
 			className={`message ${message.role}${message.phase === 'commentary' ? ' commentary' : ''}${message.unsent ? ' unsent' : ''}${message.sending ? ' sending' : ''}`}
@@ -290,18 +314,28 @@ function Entry({
 			data-streaming={streaming ? '' : undefined}
 			data-transcript-entry-key={transcriptEntryKey(entry)}
 		>
-			{message.role === 'user' && message.attachments?.length ? (
+			{message.role === 'user' && (edited ? editing?.files : message.attachments)?.length ? (
 				<AttachmentList
-					attachments={message.attachments}
+					attachments={(edited ? editing?.files : message.attachments) ?? []}
 					layout="cards"
 					delivering={message.status === 'pending' || message.sending === true}
 				/>
 			) : null}
-			{/* A message of attachments alone has no bubble. */}
-			{message.role === 'user' ? (
-				message.text.trim() && (
+			{/* A message of attachments alone has no bubble, unless it has to say it did not go. */}
+			{edited ? (
+				<MessageContent className="message-bubble editing">{editing?.editor}</MessageContent>
+			) : message.role === 'user' ? (
+				(message.text.trim() || message.unsent) && (
 					<MessageContent className="message-bubble">
-						<PersonText text={message.text} />
+						{message.text.trim() && (
+							<PersonText text={message.text} messageId={message.messageId} />
+						)}
+						{message.unsent && (
+							<div className="unsent-row">
+								<span className="unsent-mark">Not sent</span>
+								{action}
+							</div>
+						)}
 					</MessageContent>
 				)
 			) : (
@@ -320,16 +354,12 @@ function Entry({
 					<AttachmentList attachments={message.attachments} />
 				</div>
 			)}
-			{message.clipped && message.messageId && <WholeMessage messageId={message.messageId} />}
+			{message.clipped && message.messageId && !edited && (
+				<WholeMessage messageId={message.messageId} />
+			)}
 			{message.role === 'assistant' && settled && <ReplySources citations={message.citations} />}
 			{message.cutOff && <p className="notice">{cutOffNote(thread, entry)}</p>}
-			{message.unsent && (
-				<div className="unsent-row">
-					<span className="unsent-mark">Not sent</span>
-					{action}
-				</div>
-			)}
-			{!footerBelow && !message.unsent && (
+			{!footerBelow && !message.unsent && !edited && (
 				<MessageFooter
 					time={quiet || !showTime ? undefined : message.time}
 					direction={timeRoleOf(message.role)}
@@ -346,6 +376,41 @@ function Entry({
 }
 
 const entryKey = transcriptEntryKey
+
+/** The line before the first reply the reader has not seen. */
+function UnreadSeparator() {
+	return (
+		// biome-ignore lint/a11y/useFocusableInteractive: nothing is moved by this line.
+		<div
+			className="transcript-unread"
+			data-unread-line=""
+			// The app's own words: Find in the conversation does not match them.
+			data-find-skip=""
+			// biome-ignore lint/a11y/useSemanticElements: an hr cannot hold the words on the line.
+			role="separator"
+			aria-label="New messages"
+		>
+			New messages
+		</div>
+	)
+}
+
+/** Which message the unread line stands before, and the last one the reader had seen. */
+export interface UnreadAt {
+	id: string
+	part?: string
+	after: string
+}
+
+function unreadIndexes(thread: ThreadState, unread: UnreadAt | undefined) {
+	if (!unread) return undefined
+	const at = thread.messages.findIndex(
+		(message) =>
+			message.messageId === unread.id && (!unread.part || message.textPartId === unread.part),
+	)
+	if (at < 0) return undefined
+	return { at, seen: markedIndex(thread.messages, unread.after) }
+}
 
 function DateSeparator({ at }: { at: number }) {
 	return (
@@ -632,7 +697,7 @@ const StoppingContext = createContext(false)
 
 function hasPublicActivity(entries: TimelineEntry[], thread: ThreadState): boolean {
 	return entries.some((entry) => {
-		if (entry.kind === 'shortened') return false
+		if (isDivider(entry)) return false
 		if (entry.kind === 'tool')
 			return Boolean(thread.tools[entry.id]) && !isToolLoadEntry(thread, entry)
 		if (entry.kind === 'reasoning')
@@ -651,7 +716,7 @@ function endsRun(thread: ThreadState, entry: TimelineEntry): boolean {
 		const tool = thread.tools[entry.id]
 		return Boolean(tool && isDecisionTool(tool))
 	}
-	return entry.kind === 'message' || entry.kind === 'shortened'
+	return entry.kind === 'message' || isDivider(entry)
 }
 
 /**
@@ -1312,6 +1377,8 @@ interface TurnGroupProps {
 	clockShownBelow: boolean
 	/** Posted scheduled results that belong before a later turn of the group, by segment index. */
 	within?: ReadonlyMap<number, ReactNode> | undefined
+	/** Set on the one group the unread line belongs to: the message it stands before. */
+	unreadAt?: { at: number; seen: number } | undefined
 }
 
 function shallowEqual(a: object | undefined, b: object | undefined): boolean {
@@ -1355,6 +1422,7 @@ const TurnGroupView = memo(function TurnGroupView({
 	clockShownBelow,
 	newest,
 	within,
+	unreadAt,
 }: TurnGroupProps) {
 	const actionsValue = useMemo<ActivityActions>(
 		() => ({
@@ -1459,6 +1527,23 @@ const TurnGroupView = memo(function TurnGroupView({
 		threadCards,
 		within,
 	})
+	// The line goes before the whole reply when none of it was seen, else before the first new part.
+	let lineBefore: string | undefined
+	if (unreadAt)
+		for (const column of columns) {
+			if (column.side !== 'assistant') continue
+			// The first of them may be a note folded into the work: the line stands before the next words.
+			const at = column.pieces.findIndex(
+				(piece) => piece.message !== undefined && piece.message >= unreadAt.at,
+			)
+			if (at < 0) continue
+			if (
+				column.pieces.some((piece) => (piece.message ?? Number.MAX_SAFE_INTEGER) <= unreadAt.seen)
+			)
+				column.pieces.splice(at, 0, { key: 'unread', node: <UnreadSeparator key="unread" /> })
+			else lineBefore = column.key
+			break
+		}
 	const clockMessage =
 		clockEntry?.kind === 'message' ? thread.messages[clockEntry.index] : undefined
 	// With cards under the reply, a summary made after it follows them and the buttons.
@@ -1501,7 +1586,8 @@ const TurnGroupView = memo(function TurnGroupView({
 						data-transcript-deferred={deferred && !live ? '' : undefined}
 					>
 						{firstTurn?.wakeRunId && <WorkflowEndLine runId={firstTurn.wakeRunId} />}
-						{columns.map((column, at) =>
+						{columns.map((column, at) => [
+							column.key === lineBefore ? <UnreadSeparator key="unread" /> : null,
 							column.side === 'user' ? (
 								<TurnHeadingContext.Provider key={column.key} value={`${headings}${at}`}>
 									<PersonHeading id={`${headings}${at}`} column={column} thread={thread} />
@@ -1521,7 +1607,7 @@ const TurnGroupView = memo(function TurnGroupView({
 									/>
 								</TurnHeadingContext.Provider>
 							),
-						)}
+						])}
 						<TurnOutputs ctx={outputs.ctx} cards={outputs.cards} files={outputs.files} />
 						{clock?.at === 'turn' &&
 							!clockShownBelow &&
@@ -1582,6 +1668,8 @@ interface ColumnPiece {
 	node: ReactNode
 	/** The message this piece draws, when it is the person's or the reply's own text. */
 	text?: Extract<TimelineEntry, { kind: 'message' }>
+	/** The message this piece draws, whatever its part in the reply. */
+	message?: number
 	/** A row about the conversation, not part of what the reply said. */
 	aside?: true
 }
@@ -1754,7 +1842,7 @@ function replyColumns({
 		for (const entry of segment.user)
 			push('user', {
 				key: entryKey(entry),
-				...(entry.kind === 'message' ? { text: entry } : {}),
+				...(entry.kind === 'message' ? { text: entry, message: entry.index } : {}),
 				node: (
 					<Fragment key={entryKey(entry)}>
 						{entryKey(entry) in separators && (
@@ -1850,7 +1938,8 @@ function replyColumns({
 				segment.closing.includes(entry)
 					? { text: entry }
 					: {}),
-				...(entry.kind === 'shortened' ? { aside: true as const } : {}),
+				...(isDivider(entry) ? { aside: true as const } : {}),
+				...(entry.kind === 'message' ? { message: entry.index } : {}),
 				node: (
 					<Fragment key={entryKey(entry)}>
 						{entryKey(entry) in separators && (
@@ -1988,6 +2077,8 @@ function turnGroupPropsEqual(previous: TurnGroupProps, next: TurnGroupProps): bo
 		previous.clockShownBelow !== next.clockShownBelow ||
 		previous.newest !== next.newest ||
 		previous.within !== next.within ||
+		previous.unreadAt?.at !== next.unreadAt?.at ||
+		previous.unreadAt?.seen !== next.unreadAt?.seen ||
 		!shallowEqual(previous.separators, next.separators)
 	)
 		return false
@@ -2034,7 +2125,13 @@ export function Transcript({
 	summarising = false,
 	messageNavigation = true,
 	modelFacts,
+	unread,
+	onPastEnd,
 }: {
+	/** Where the replies the reader has not seen begin. */
+	unread?: UnreadAt
+	/** Down on the last message: the keyboard goes on to the message box. */
+	onPastEnd?: () => boolean
 	thread: ThreadState
 	/** The names behind model ids, for the line where the model or effort changed. */
 	modelFacts?: ModelFacts
@@ -2121,7 +2218,7 @@ export function Transcript({
 		return { ...seen.current, ...chosen }
 	}, [workDisclosures, chosen])
 	useTranscriptEntryMotion(ref, thread, animate)
-	useMessageRows(ref, !past && messageNavigation)
+	useMessageRows(ref, !past && messageNavigation, onPastEnd)
 	// Set after a drawing of the conversation as it stands, so only what arrives after it is paced
 	// from its start.
 	const arrived = useRef(false)
@@ -2191,6 +2288,12 @@ export function Transcript({
 	)
 	const separators = dateSeparators ? separatorTimes(groups, thread) : new Map<string, number>()
 	const choiceLines = turnChoiceLines(thread, modelFacts)
+	const unreadMessage = unreadIndexes(thread, unread)
+	const unreadGroup =
+		unreadMessage &&
+		groups.find((group) =>
+			group.answer.some((entry) => entry.kind === 'message' && entry.index >= unreadMessage.at),
+		)
 	// The status line below is the one place the live step is said, unless a work line already says it.
 	const threadCards = useContext(ThreadCardsContext) !== null
 	const working = thread.running && thread.stopReason === undefined
@@ -2344,6 +2447,7 @@ export function Transcript({
 										<RenderBoundary title="This turn couldn’t be shown." resetKey={sessionId}>
 											<TurnGroupView
 												within={placed[position]?.within}
+												unreadAt={group === unreadGroup ? unreadMessage : undefined}
 												readSavedOutput={readSavedOutput}
 												sessionId={sessionId}
 												thread={thread}

@@ -12,6 +12,8 @@ export const COMMIT_METHOD = 'namzu/project/commit'
 export const PUSH_METHOD = 'namzu/project/push'
 export const PR_PREVIEW_METHOD = 'namzu/project/pr-preview'
 export const PR_CREATE_METHOD = 'namzu/project/pr-create'
+/** The repositories of a project with added folders; commit, push and changes take one of them. */
+export const PROJECT_REPOSITORIES_METHOD = 'namzu/project/repositories'
 
 /** The branch and where it is pushed, as the window showed it. */
 export interface PushTargetView {

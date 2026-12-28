@@ -98,9 +98,10 @@ export interface MonitorInbox {
 	 * kernel's own notice. A stop (`status: 'killed'`) is kept for the next turn
 	 * and never wakes one. A job the model already read to its end (`wait_for_job`,
 	 * `job read`) is acknowledged by the kernel with the same id, before or after
-	 * this call, and is then neither kept nor woken for.
+	 * this call, and is then neither kept nor woken for. `quiet` is for a job the person started
+	 * themselves: the model hears of its end with the next turn and none is started for it.
 	 */
-	addExit(job: BackgroundJob, output?: JobExitOutput): void
+	addExit(job: BackgroundJob, output?: JobExitOutput, quiet?: boolean): void
 	/** The kernel put these ids in front of the model; they are never offered again. */
 	acknowledge(ids: readonly string[]): void
 	/** Everything not yet delivered, without taking it. */
@@ -189,14 +190,15 @@ export function createMonitorInbox(): MonitorInbox {
 			})
 			changed()
 		},
-		addExit(job) {
+		addExit(job, _output, quiet) {
 			if (delivered.has(job.id)) return
 			pending.set(job.id, {
 				text: formatJobExitNotice(job),
 				jobId: job.id,
 				kind: 'job-exit',
-				// A stop is kept for the next turn but starts none: whoever stopped it knows.
-				wakes: job.status !== 'killed',
+				// A stop is kept for the next turn but starts none: whoever stopped it knows. So does
+				// the end of a job the person started, who is looking at it themselves.
+				wakes: !quiet && job.status !== 'killed',
 			})
 			changed()
 		},

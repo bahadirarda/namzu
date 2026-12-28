@@ -177,7 +177,7 @@ describe('dev_server in a turn', () => {
 				),
 		})
 
-		const line = `PORT=${run.port} node server.js`
+		const line = `PORT=${run.port} FORCE_COLOR=1 node server.js`
 		expect(run.asked).toEqual([
 			{
 				name: 'bash',

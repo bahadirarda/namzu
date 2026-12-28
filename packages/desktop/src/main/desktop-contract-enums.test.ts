@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { readEngineBrowser } from '../shared/config-lists-protocol.js'
+import { readDevServerAdd, readDevServers } from '../shared/dev-server-protocol.js'
 import { readExtensionRow } from '../shared/extensions-view.js'
 import { readHooksReport } from '../shared/hooks-report.js'
 import { readSavedMemories } from '../shared/memory-protocol.js'
@@ -110,7 +111,20 @@ const scheduleJob = (over: Record<string, unknown>) =>
 		problems: [],
 	})?.jobs[0]
 
+const devServer = (over: Record<string, unknown>) =>
+	readDevServers({
+		servers: [{ name: 'web', port: 4173, url: 'http://localhost:4173', state: 'failed', ...over }],
+		jobs: [],
+	})?.servers[0]
+
 const probes: Record<string, (member: string) => unknown> = {
+	'namzu/dev-servers/list.servers[].state': (m) => devServer({ state: m })?.state,
+	'namzu/dev-servers/list.servers[].failure.cause': (m) =>
+		devServer({ failure: { cause: m } })?.failure?.cause,
+	'namzu/dev-servers/add.reason': (m) => {
+		const answer = readDevServerAdd({ ok: false, reason: m })
+		return answer.ok ? undefined : answer.reason
+	},
 	'namzu/tasks/list.tasks[].status': (m) => readTasks({ tasks: [task(m)] })?.[0]?.status,
 	'namzu/tasks/update.task.status': (m) =>
 		readTaskUpdate({ sessionId: 's', task: task(m) })?.task.status,

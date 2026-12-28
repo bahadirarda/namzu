@@ -24,14 +24,22 @@ const releaseDiscoveries = () => {
 	for (const { id, result } of delayedDiscoveries.splice(0)) reply(id, result)
 }
 let listCalls = 0
-const methods = ['namzu/harnesses/list', 'namzu/harnesses/select', 'namzu/project/status', 'namzu/project/trust', ...(process.env.FIXTURE_NO_UNTRUST ? [] : ['namzu/project/untrust']), 'namzu/conversations/list', 'namzu/conversations/history', ...(process.env.FIXTURE_ATTACHMENT_IMAGE ? ['namzu/conversations/attachment'] : []), 'namzu/providers/status', 'namzu/providers/models', 'namzu/providers/select', ...(process.env.FIXTURE_AUTO ? ['namzu/providers/select_auto'] : []), 'namzu/jobs/list', 'namzu/jobs/read', 'namzu/jobs/stop', ...(process.env.FIXTURE_LIVE_INPUT ? ['namzu/conversations/input/status', 'namzu/conversations/input'] : []), ...(process.env.FIXTURE_LIVE_MODE ? ['namzu/session/set-permission-mode'] : []), ...(process.env.FIXTURE_QUESTION || process.env.FIXTURE_CARD_AFTER ? ['namzu/session/answer-question'] : []), ...(process.env.FIXTURE_REVOKE_BROWSER ? ['namzu/session/revoke-browser'] : []), ...(process.env.FIXTURE_AGENT_PANE ? ['namzu/browser/pane/event', 'namzu/browser/pane/state'] : []), 'namzu/conversations/rename', 'namzu/conversations/fork', ...(process.env.FIXTURE_NO_MOVE ? [] : ['namzu/conversations/move']), 'namzu/conversations/markdown', 'namzu/project/git', ...(process.env.FIXTURE_SUGGESTION !== undefined ? ['namzu/prompt-suggestion/ask'] : []), ...(process.env.FIXTURE_PR ? ['namzu/project/pr'] : []), ...(process.env.FIXTURE_MENTIONS ? ['namzu/commands/list', 'namzu/mentions/list'] : []), ...(process.env.FIXTURE_MCP ? ['namzu/mcp/servers', 'namzu/mcp/approve'] : []), ...(process.env.FIXTURE_HOOKS ? ['namzu/hooks/list'] : []), ...(process.env.FIXTURE_DECISION ? ['namzu/decision/read', 'namzu/decision/set', 'namzu/decision/test'] : []), ...(process.env.FIXTURE_DECISION_LOCAL ? ['namzu/decision/get', 'namzu/decision/get_cancel'] : []), ...(process.env.FIXTURE_DECISION_SUBSCRIPTION ? ['namzu/decision/subscriptions'] : []), ...(process.env.FIXTURE_DECISION_OFFER ? ['namzu/decision/offer', 'namzu/decision/offer_answer'] : []), ...(process.env.FIXTURE_DECISION_SETUP ? ['namzu/decision/setup', 'namzu/decision/setup_check'] : []), ...(process.env.FIXTURE_SCHEDULE ? ['jobs', 'job', 'history', 'service', 'pause', 'resume', 'run', 'delete', 'confirm/review', 'confirm'].map((name) => `namzu/schedule/${name}`) : []), ...(process.env.FIXTURE_EXTENSIONS ? ['list', 'add', 'license', 'notice', 'acknowledge', 'enable', 'disable', 'unlock', 'remove', 'grant', 'revoke', 'query', 'settings/get', 'settings/set', 'audit', 'background/get', 'background/set', 'ui', 'action', 'runner'].map((name) => `namzu/extensions/${name}`) : []), ...(process.env.FIXTURE_SEARCH ? ['namzu/conversations/search'] : []), ...(process.env.FIXTURE_NO_CHANGES ? [] : ['namzu/project/changes', 'namzu/project/diff']), 'namzu/conversations/archived', 'namzu/conversations/unarchive', ...(process.env.FIXTURE_ARCHIVE ? ['namzu/conversations/archive'] : []), ...(process.env.FIXTURE_PROVIDER_SETUP || process.env.FIXTURE_NOT_CONFIGURED_FILE ? ['connections', 'save_key', 'remove_key', 'test', 'refresh'].map((name) => `namzu/providers/${name}`) : []), ...(process.env.FIXTURE_TERMINALS ? ['status', 'create', 'list', 'attach', 'detach', 'write', 'resize', 'ack', 'kill', 'close'].map((name) => `namzu/terminal/${name}`) : [])]
+const methods = ['namzu/harnesses/list', 'namzu/harnesses/select', 'namzu/project/status', 'namzu/project/trust', ...(process.env.FIXTURE_NO_UNTRUST ? [] : ['namzu/project/untrust']), 'namzu/conversations/list', 'namzu/conversations/history', ...(process.env.FIXTURE_ATTACHMENT_IMAGE ? ['namzu/conversations/attachment'] : []), 'namzu/providers/status', 'namzu/providers/models', 'namzu/providers/select', ...(process.env.FIXTURE_AUTO ? ['namzu/providers/select_auto'] : []), 'namzu/jobs/list', 'namzu/jobs/read', 'namzu/jobs/stop', ...(process.env.FIXTURE_LIVE_INPUT ? ['namzu/conversations/input/status', 'namzu/conversations/input'] : []), ...(process.env.FIXTURE_LIVE_MODE ? ['namzu/session/set-permission-mode'] : []), ...(process.env.FIXTURE_QUESTION || process.env.FIXTURE_CARD_AFTER ? ['namzu/session/answer-question'] : []), ...(process.env.FIXTURE_REVOKE_BROWSER ? ['namzu/session/revoke-browser'] : []), ...(process.env.FIXTURE_AGENT_PANE ? ['namzu/browser/pane/event', 'namzu/browser/pane/state'] : []), 'namzu/conversations/rename', 'namzu/conversations/fork', ...(process.env.FIXTURE_NO_MOVE ? [] : ['namzu/conversations/move']), 'namzu/conversations/markdown', 'namzu/project/git', ...(process.env.FIXTURE_SUGGESTION !== undefined ? ['namzu/prompt-suggestion/ask'] : []), ...(process.env.FIXTURE_PR ? ['namzu/project/pr'] : []), ...(process.env.FIXTURE_MENTIONS ? ['namzu/commands/list', 'namzu/mentions/list'] : []), ...(process.env.FIXTURE_MCP ? ['namzu/mcp/servers', 'namzu/mcp/approve'] : []), ...(process.env.FIXTURE_HOOKS ? ['namzu/hooks/list'] : []), ...(process.env.FIXTURE_DECISION ? ['namzu/decision/read', 'namzu/decision/set', 'namzu/decision/test'] : []), ...(process.env.FIXTURE_DECISION_LOCAL ? ['namzu/decision/get', 'namzu/decision/get_cancel'] : []), ...(process.env.FIXTURE_DECISION_SUBSCRIPTION ? ['namzu/decision/subscriptions'] : []), ...(process.env.FIXTURE_DECISION_OFFER ? ['namzu/decision/offer', 'namzu/decision/offer_answer'] : []), ...(process.env.FIXTURE_DECISION_SETUP ? ['namzu/decision/setup', 'namzu/decision/setup_check'] : []), ...(process.env.FIXTURE_SCHEDULE ? ['jobs', 'job', 'history', 'service', 'pause', 'resume', 'run', 'delete', 'confirm/review', 'confirm'].map((name) => `namzu/schedule/${name}`) : []), ...(process.env.FIXTURE_EXTENSIONS ? ['list', 'add', 'license', 'notice', 'acknowledge', 'enable', 'disable', 'unlock', 'remove', 'grant', 'revoke', 'query', 'settings/get', 'settings/set', 'audit', 'background/get', 'background/set', 'ui', 'action', 'runner'].map((name) => `namzu/extensions/${name}`) : []), ...(process.env.FIXTURE_SEARCH ? ['namzu/conversations/search'] : []), ...(process.env.FIXTURE_NO_CHANGES ? [] : ['namzu/project/changes', 'namzu/project/diff']), 'namzu/conversations/archived', 'namzu/conversations/unarchive', ...(process.env.FIXTURE_ARCHIVE ? ['namzu/conversations/archive'] : []), ...(process.env.FIXTURE_PROVIDER_SETUP || process.env.FIXTURE_NOT_CONFIGURED_FILE ? ['connections', 'save_key', 'remove_key', 'test', 'refresh'].map((name) => `namzu/providers/${name}`) : []), ...(process.env.FIXTURE_TERMINALS ? ['status', 'create', 'list', 'attach', 'detach', 'write', 'resize', 'ack', 'kill', 'close'].map((name) => `namzu/terminal/${name}`) : []), ...(process.env.FIXTURE_REWIND ? ['namzu/conversations/rewind-switch'] : [])]
 if (process.env.FIXTURE_TAKE_BACK) methods.push('namzu/conversations/take-back')
 // Giving a live message back, and summarising by hand: offered only to a test that asks for them.
 if (process.env.FIXTURE_LIVE_INPUT_WITHDRAW) methods.push('namzu/conversations/input/withdraw')
 if (process.env.FIXTURE_COMPACT) methods.push('namzu/conversations/compact')
 if (process.env.FIXTURE_DELETE) methods.push('namzu/conversations/delete')
+if (process.env.FIXTURE_REPOSITORIES) methods.push('namzu/project/repositories')
+// Bringing over another program's setup: everything asked for is written.
+if (process.env.FIXTURE_IMPORT) methods.push('namzu/import/detect', 'namzu/import/apply')
 if (process.env.FIXTURE_DELETE_ARCHIVED) methods.push('namzu/conversations/delete_archived')
 if (process.env.FIXTURE_COMPUTER_SESSION) methods.push('namzu/computer/session')
+// The development servers the person runs from the Browser pane: the conversations with one running.
+if (process.env.FIXTURE_DEV_SERVERS) methods.push('namzu/dev-servers/list', 'namzu/dev-servers/run', 'namzu/dev-servers/stop', 'namzu/dev-servers/log')
+if (process.env.FIXTURE_DEV_SERVER_FIND) methods.push('namzu/dev-servers/detect', 'namzu/dev-servers/add')
+if (process.env.FIXTURE_DEV_SERVER_REST) methods.push('namzu/dev-servers/rest', 'namzu/dev-servers/wake')
+const serving = new Set()
 // Sessions whose conversation runs on Auto; a model picked by hand removes it.
 const autoSessions = new Set()
 // Questions the agent put to the person and has not heard an answer to: engine id -> the prompt that waits.
@@ -76,6 +84,10 @@ lines.on('line', (line) => {
 		} else hostTurn.next()
 		return
 	}
+	if (!method && typeof id === 'string' && id.startsWith('server_')) {
+		if (process.env.FIXTURE_REQUEST_LOG) appendFileSync(process.env.FIXTURE_REQUEST_LOG, `${JSON.stringify({ method: 'answered', params: frame.result })}\n`)
+		return
+	}
 	if (!method) {
 		const prompt = pending.get(id)
 		if (!prompt) return
@@ -89,7 +101,35 @@ lines.on('line', (line) => {
 		send({ method: 'session/update', params: { sessionId: prompt.sessionId, update: { kind: 'agent_message_chunk', text: frame.result.outcome === 'approve' ? 'Approved answer' : frame.result.outcome === 'approve_all' ? 'Approved for the conversation' : frame.result.feedback ? `Declined: ${frame.result.feedback}` : 'Declined answer' } } })
 		send({ method: 'session/update', params: { sessionId: prompt.sessionId, update: { kind: 'turn_ended', stopReason: 'end_turn' } } })
 		reply(prompt.id, { stopReason: 'end_turn' })
-	} else if (method === 'initialize') reply(id, { agentInfo: { name: 'namzu' }, promptAttachments: process.env.FIXTURE_NO_ATTACHMENTS ? undefined : true, promptReplaces: process.env.FIXTURE_TAKE_BACK ? true : undefined, promptPasted: process.env.FIXTURE_PROMPT_PASTED ? true : undefined, promptCommands: process.env.FIXTURE_MENTIONS ? true : undefined, promptOptions: process.env.FIXTURE_NO_OPTIONS ? undefined : true, promptPermissionModes: process.env.FIXTURE_PERMISSION_MODES === undefined ? undefined : JSON.parse(process.env.FIXTURE_PERMISSION_MODES), extensions: process.env.FIXTURE_INCOMPATIBLE ? [] : methods })
+	} else if (method === 'initialize') reply(id, { agentInfo: { name: 'namzu' }, promptAttachments: process.env.FIXTURE_NO_ATTACHMENTS ? undefined : true, promptReplaces: process.env.FIXTURE_TAKE_BACK || process.env.FIXTURE_REWIND ? true : undefined, promptPasted: process.env.FIXTURE_PROMPT_PASTED ? true : undefined, promptCommands: process.env.FIXTURE_MENTIONS ? true : undefined, promptOptions: process.env.FIXTURE_NO_OPTIONS ? undefined : true, promptPermissionModes: process.env.FIXTURE_PERMISSION_MODES === undefined ? undefined : JSON.parse(process.env.FIXTURE_PERMISSION_MODES), extensions: process.env.FIXTURE_INCOMPATIBLE ? [] : methods })
+	else if (method === 'namzu/dev-servers/list') {
+		// A folder that is not trusted, or names no server, has nothing to show.
+		if (process.env.FIXTURE_DEV_SERVERS === 'none') { reply(id, null); return }
+		const up = serving.has(params.sessionId)
+		reply(id, { servers: [{ name: 'web', port: 4173, url: 'http://localhost:4173', state: up ? 'running' : 'stopped', attempt: up ? 1 : 0, ...(up ? { live: true, jobId: 'job-web', log: true } : {}) }], jobs: up ? [{ jobId: 'job-web', name: 'web', url: 'http://localhost:4173' }] : [] })
+	} else if (method === 'namzu/dev-servers/rest') {
+		const rested = serving.delete(params.sessionId) ? [{ name: 'web', port: 4173, digest: 'd1', approved: true }] : []
+		reply(id, { servers: rested })
+	} else if (method === 'namzu/dev-servers/wake') {
+		const started = process.env.FIXTURE_DEV_SERVER_REST !== 'refuses'
+		if (started) serving.add(params.sessionId)
+		reply(id, { started })
+	} else if (method === 'namzu/dev-servers/log') {
+		reply(id, null)
+	} else if (method === 'namzu/dev-servers/detect') {
+		reply(id, { candidates: [{ name: 'dev', command: 'pnpm run dev', port: 5173, framework: 'Vite' }] })
+	} else if (method === 'namzu/dev-servers/add') {
+		reply(id, params.name === 'dev' ? { ok: true } : { ok: false, reason: 'write-failed' })
+	} else if (method === 'namzu/dev-servers/run') {
+		serving.add(params.sessionId)
+		reply(id, {})
+		// The question its run needs belongs to no reply.
+		send({ id: `server_${params.sessionId}`, method: 'session/request_permission', params: { sessionId: params.sessionId, outsideTurn: true, toolCalls: [{ id: 'server-call', name: 'bash', input: { command: 'node server.js' }, isDestructive: false }] } })
+	} else if (method === 'namzu/dev-servers/stop') {
+		serving.delete(params.sessionId)
+		reply(id, {})
+	} else if (method === 'namzu/jobs/list' && process.env.FIXTURE_DEV_SERVERS)
+		reply(id, serving.has(params.sessionId) ? [{ id: 'job-web', status: 'running', command: 'node server.js', startedAt: 1 }, ...(process.env.FIXTURE_OTHER_JOB ? [{ id: 'job-other', status: 'running', command: 'node watch.js', startedAt: 2 }] : [])] : [])
 	else if (method === 'namzu/harnesses/list' || method === 'namzu/harnesses/select') {
 		if (method.endsWith('/select')) {
 			if (process.env.FIXTURE_ENFORCE_PROVIDER_BINDING && !sessions.has(params.sessionId)) {
@@ -155,6 +195,7 @@ lines.on('line', (line) => {
 	else if (method === 'namzu/decision/setup') reply(id, JSON.parse(process.env.FIXTURE_DECISION_SETUP))
 	else if (method === 'namzu/decision/setup_check') reply(id, { state: 'ready', ok: true, text: 'Ready: Kev 4B on this computer, answers in about 50 ms.' })
 	else if (method === 'namzu/decision/get_cancel') reply(id, { cancelled: false })
+	else if (method === 'namzu/import/apply') reply(id, { imported: params.choices, failed: [] })
 	else if (method === 'namzu/decision/get' && process.env.FIXTURE_DECISION_HANG) {
 		// A download that has not finished: no answer.
 	}
@@ -178,6 +219,7 @@ lines.on('line', (line) => {
 		reply(id, process.env.FIXTURE_SUGGESTION === '' ? null : process.env.FIXTURE_SUGGESTION)
 	}
 	else if (method === 'namzu/project/git') reply(id, process.env.FIXTURE_NO_GIT ? null : { branch: 'main', subject: 'Initial commit' })
+	else if (method === 'namzu/project/repositories') reply(id, { repositories: JSON.parse(process.env.FIXTURE_REPOSITORIES) })
 	else if (method === 'namzu/project/changes') reply(id, process.env.FIXTURE_CHANGES ? JSON.parse(process.env.FIXTURE_CHANGES) : { files: [{ path: 'a.ts', status: 'modified', added: 2, removed: 1 }], truncated: false })
 	else if (method === 'namzu/project/diff') reply(id, process.env.FIXTURE_DIFF ? JSON.parse(process.env.FIXTURE_DIFF) : { before: 'old\n', after: 'new\n', binary: false, truncated: false })
 	else if (method === 'namzu/conversations/history') {
@@ -188,13 +230,23 @@ lines.on('line', (line) => {
 		else if (process.env.FIXTURE_HISTORY_MODE === 'unjournaled') send({ id, error: { code: -32603, message: 'This conversation does not belong to this project.' } })
 		else if (process.env.FIXTURE_HISTORY_MODE === 'unreadable') send({ id, error: { code: -32603, message: 'The fixture journal could not be read.' } })
 		else if (process.env.FIXTURE_HISTORY_MODE === 'wrong-session') send({ id, error: { code: -32603, message: 'Conversation other-session was not found — load conversation history rejected' } })
-		else if (process.env.FIXTURE_HISTORY_ROWS) reply(id, { messages: JSON.parse(process.env.FIXTURE_HISTORY_ROWS), partial: false })
+		// A conversation that grew while open: what was loaded has moved to the page before the newest.
+		else if (process.env.FIXTURE_HISTORY_GROWN && params.includeForkPositions) reply(id, params.before
+			? { messages: JSON.parse(process.env.FIXTURE_HISTORY_ROWS), partial: false, start: 0 }
+			: { messages: [{ role: 'user', text: 'Later question', messageId: 'later', userOrdinal: 2 }], partial: true, start: 4 })
+		else if (process.env.FIXTURE_HISTORY_ROWS) reply(id, { messages: JSON.parse(process.env.FIXTURE_HISTORY_ROWS), partial: false, ...(process.env.FIXTURE_HISTORY_WORK ? { work: JSON.parse(process.env.FIXTURE_HISTORY_WORK) } : {}) })
+		else if (process.env.FIXTURE_FORK_PROMPT && params.sessionId === 'runtime-saved' && params.before) reply(id, {
+			messages: [{ role: 'user', text: 'Old prompt', messageId: 'old-prompt', ...(params.includeForkPositions ? { userOrdinal: 1 } : {}) }],
+			partial: true,
+			start: 0,
+		})
 		else if (process.env.FIXTURE_FORK_PROMPT && params.sessionId === 'runtime-saved') reply(id, {
 			messages: [{ role: 'user', text: 'Selected prompt', messageId: 'journal-prompt', ...(params.includeForkPositions ? { userOrdinal: 2 } : {}) }],
 			partial: false,
 		})
 		else reply(id, { messages: [], partial: process.env.FIXTURE_HISTORY_MODE === 'partial', ...(process.env.FIXTURE_HISTORY_USAGE ? { usage: JSON.parse(process.env.FIXTURE_HISTORY_USAGE) } : {}) })
 	}
+	else if (method === 'namzu/conversations/rewind-switch') reply(id, {})
 	else if (method === 'namzu/conversations/attachment') {
 		const picture = JSON.parse(process.env.FIXTURE_ATTACHMENT_IMAGE)
 		if (params.index !== 0 || params.messageId !== 'journal-1') send({ id, error: { code: -32603, message: 'This attachment is unavailable.' } })
@@ -264,6 +316,8 @@ lines.on('line', (line) => {
 		if (params.prompt === 'Fail turn with fixture') { reply(id, { stopReason: 'error', history: { messages: ['PRIVATE_TURN_HISTORY_FIXTURE'] } }); return }
 		if (params.prompt === 'Max tokens turn with fixture') { reply(id, { stopReason: 'max_tokens' }); return }
 		if (params.prompt === 'Reject turn with fixture') { send({ id, error: { code: -32603, message: 'The isolated fixture rejected this prompt.' } }); return }
+		if (params.prompt.startsWith('Never taken with fixture')) { send({ id, error: { code: -32603, message: 'The isolated fixture did not take this prompt.', data: { notSent: true } } }); return }
+		if (params.prompt.startsWith('Fail with files fixture')) { reply(id, { stopReason: 'error' }); return }
 		if (params.prompt === 'Stop by itself with fixture') { reply(id, { stopReason: 'cancelled', reason: 'cancelled' }); return }
 		if (params.prompt === 'Stop by itself streamed with fixture') {
 			send({ method: 'session/update', params: { sessionId: params.sessionId, update: { kind: 'turn_ended', stopReason: 'cancelled', reason: 'aborted' } } })

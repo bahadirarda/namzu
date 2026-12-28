@@ -2249,6 +2249,7 @@ export {
 	ChildSessionMetaSchema,
 	CompactionMeasuredRecordSchema,
 	CompactionRecordSchema,
+	ConversationRewindRecordSchema,
 	ExternalRefSchema,
 	IgnorableRecordSchema,
 	MessageRecordSchema,

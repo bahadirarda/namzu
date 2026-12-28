@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { MINI_WINDOW_SHORTCUT } from './settings-catalogue.js'
 import {
 	DEFAULT_DESKTOP_SETTINGS,
 	desktopSettingsPatch,
@@ -80,6 +81,7 @@ it('reads a stored file entry by entry and ignores what it does not know', () =>
 		responseFont: 'match',
 		transcriptTextSize: 'medium',
 		transcriptWidth: 'narrow',
+		miniWindowShortcut: MINI_WINDOW_SHORTCUT,
 		motion: 'system',
 		homeScene: 'observatory',
 		autoDismissPopups: true,
@@ -99,6 +101,12 @@ it('reads a stored file entry by entry and ignores what it does not know', () =>
 		alwaysUseBundledNode: false,
 		quickEntryShortcut: 'Ctrl+Alt+N',
 		dictationShortcut: 'ctrl-d',
+		dictateAnywhereShortcut: '',
+		dictateAnywhereHoldKey: 'off',
+		dictationCleanup: false,
+		dictationMutesSound: true,
+		dictationWords: [],
+		voiceInputWay: 'dictate',
 		voiceShortcut: '',
 		autoOpenFiles: true,
 		browserCookies: 'conversation',
@@ -183,6 +191,7 @@ it('documents the defaults the spec names', () => {
 		responseFont: 'match',
 		transcriptTextSize: 'medium',
 		transcriptWidth: 'narrow',
+		miniWindowShortcut: MINI_WINDOW_SHORTCUT,
 		motion: 'system',
 		homeScene: 'observatory',
 		autoDismissPopups: true,
@@ -202,6 +211,12 @@ it('documents the defaults the spec names', () => {
 		alwaysUseBundledNode: false,
 		quickEntryShortcut: 'Ctrl+Alt+N',
 		dictationShortcut: 'ctrl-d',
+		dictateAnywhereShortcut: '',
+		dictateAnywhereHoldKey: 'off',
+		dictationCleanup: false,
+		dictationMutesSound: true,
+		dictationWords: [],
+		voiceInputWay: 'dictate',
 		voiceShortcut: '',
 		autoOpenFiles: true,
 		browserCookies: 'conversation',
@@ -330,6 +345,12 @@ it('the system rows default as documented and load as the default from a file sa
 		alwaysUseBundledNode: false,
 		quickEntryShortcut: 'Ctrl+Alt+N',
 		dictationShortcut: 'ctrl-d',
+		dictateAnywhereShortcut: '',
+		dictateAnywhereHoldKey: 'off',
+		dictationCleanup: false,
+		dictationMutesSound: true,
+		dictationWords: [],
+		voiceInputWay: 'dictate',
 		voiceShortcut: '',
 	})
 	const older = storedDesktopSettings({ startup: 'home', hardwareAcceleration: false })
@@ -359,6 +380,18 @@ it('shortcut settings migrate from absent and refuse text that is not a shortcut
 		dictationShortcut: 'off',
 	})
 	expect(() => desktopSettingsPatch({ voiceShortcut: 'Ctrl+' })).toThrow()
+	// Speaking into another app has no key until a person sets one.
+	expect(older.dictateAnywhereShortcut).toBe('')
+	expect(desktopSettingsPatch({ dictateAnywhereShortcut: 'Ctrl+Alt+D' })).toEqual({
+		dictateAnywhereShortcut: 'Ctrl+Alt+D',
+	})
+	expect(() => desktopSettingsPatch({ dictateAnywhereShortcut: 'D' })).toThrow()
+	// Nor is any key watched to be held, and only the offered ones can be chosen.
+	expect(older.dictateAnywhereHoldKey).toBe('off')
+	expect(desktopSettingsPatch({ dictateAnywhereHoldKey: 'right-command' })).toEqual({
+		dictateAnywhereHoldKey: 'right-command',
+	})
+	expect(() => desktopSettingsPatch({ dictateAnywhereHoldKey: 'left-command' })).toThrow()
 })
 
 describe('notifications saved as four switches', () => {

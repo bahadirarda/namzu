@@ -1,7 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
 import type { JobView } from '../shared/protocol.js'
 import { type TaskCaption, isRunning, taskCaption } from './background-tasks-model.js'
-import { ChevronRightIcon, EyeIcon, LoaderCircleIcon, SquareIcon, TerminalIcon } from './icons.js'
+import { serverAddress } from './dev-server-model.js'
+import {
+	ArrowUpRightIcon,
+	ChevronRightIcon,
+	EyeIcon,
+	LoaderCircleIcon,
+	SquareIcon,
+	TerminalIcon,
+} from './icons.js'
 import { plainErrorText } from './plain-error.js'
 import { TaskOutput } from './task-output.js'
 import { Button } from './ui/button.js'
@@ -14,8 +22,12 @@ export interface JobOutput {
 	size?: number
 }
 
-/** A monitor is named for what it watches; a shell, by the command it runs. */
+/**
+ * A development server is named as the project's file names it; a monitor for what it watches; a
+ * shell, by the command it runs.
+ */
 export function jobLabel(job: JobView): string {
+	if (job.server) return job.server.name
 	return job.kind === 'monitor'
 		? `Monitoring: ${job.description || job.command || 'a command'}`
 		: job.command || 'Background terminal'
@@ -50,6 +62,7 @@ export function JobRow({
 	onOpenChange,
 	onRead,
 	onStop,
+	onOpenPage,
 }: {
 	job: JobView
 	disabled?: boolean
@@ -60,6 +73,8 @@ export function JobRow({
 	onOpenChange?: (open: boolean) => void
 	onRead(): Promise<JobOutput | undefined>
 	onStop(): Promise<unknown>
+	/** Shows the page of a development server. */
+	onOpenPage?: ((url: string) => void) | undefined
 }) {
 	const [ownOpen, setOwnOpen] = useState(false)
 	const open = openProp ?? ownOpen
@@ -115,10 +130,24 @@ export function JobRow({
 					<KindIcon className="task-kind" aria-hidden="true" />
 					<span className="task-title" title={command}>
 						{command}
+						{job.server && <span className="task-address">{serverAddress(job.server.url)}</span>}
 					</span>
 					<ChevronRightIcon className="task-chevron" aria-hidden="true" />
 				</CollapsibleTrigger>
 				<TaskCaptionView caption={caption} />
+				{running && job.server && onOpenPage && (
+					<Button
+						variant="ghost-muted"
+						size="icon-xs"
+						className="task-open-page"
+						disabled={job.server.starting}
+						aria-label={`Open the page of ${command}`}
+						title="Open page"
+						onClick={() => job.server && onOpenPage(job.server.url)}
+					>
+						<ArrowUpRightIcon />
+					</Button>
+				)}
 				{!running && <span className="task-stop-slot" aria-hidden="true" />}
 				{running && (
 					<Button

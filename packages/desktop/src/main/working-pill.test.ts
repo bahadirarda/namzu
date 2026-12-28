@@ -513,6 +513,22 @@ describe('the working pill', () => {
 		expect(shown.at(-1)).toBe('hidden')
 	})
 
+	it('stays while the person is asked about a server they run themselves', () => {
+		const { pill, shown } = setup()
+		pill.observe(call('Click'))
+		pill.observe({
+			kind: 'permission',
+			request: {
+				id: 'server',
+				sessionId: 's1',
+				projectId: 'p',
+				outsideTurn: true,
+				calls: [{ id: 'b', name: 'bash', input: { command: 'vite' }, isDestructive: false }],
+			},
+		})
+		expect(shown.at(-1)).toMatchObject({ step: 'Click' })
+	})
+
 	it('hides when the turn ends', () => {
 		const { pill, shown } = setup()
 		pill.observe(call('Click'))

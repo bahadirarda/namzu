@@ -1,6 +1,7 @@
 //! Holds `namzu-native-core` to `conformance/namzu-native/*.json`, the same files the
 //! TypeScript codec's tests read.
 
+use namzu_native_core::dictation::{self, FocusFacts, HoldKey, HoldRules};
 use namzu_native_core::dpapi;
 use namzu_native_core::dpi::{self, Monitor, Point};
 use namzu_native_core::fingerprint::{self, Candidate, Identity, IdentityInput, Match};
@@ -360,6 +361,7 @@ fn every_vector_file_is_an_object_with_an_about() {
         "dpi.json",
         "presence.json",
         "dpapi.json",
+        "dictation.json",
     ] {
         let v = load(name);
         let obj: &Map<String, Value> = v.as_object().expect(name);
@@ -532,4 +534,86 @@ fn dpapi_sizes_frame_as_base64_and_round_trip() {
         v["maxEntropyBytes"].as_u64(),
         Some(dpapi::MAX_ENTROPY_BYTES as u64)
     );
+}
+
+#[test]
+fn the_held_key_says_what_the_dictation_vectors_say() {
+    let v = load("dictation.json");
+    for case in list(&v, "holds") {
+        let name = text(case, "name");
+        let key: HoldKey =
+            serde_json::from_value(case["key"].clone()).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let mut rules = HoldRules::new(key);
+        let said: Vec<Value> = list(case, "samples")
+            .iter()
+            .map(|sample| {
+                let down: Vec<u16> = serde_json::from_value(sample.clone())
+                    .unwrap_or_else(|e| panic!("{name}: {e}"));
+                serde_json::to_value(rules.sample(&down)).unwrap()
+            })
+            .collect();
+        assert_eq!(Value::Array(said), case["said"], "{name}");
+    }
+}
+
+#[test]
+fn fields_terminals_and_pages_are_what_the_dictation_vectors_say() {
+    let v = load("dictation.json");
+    for case in list(&v, "fields") {
+        let name = text(case, "name");
+        let facts: Option<FocusFacts> =
+            serde_json::from_value(case["facts"].clone()).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let kind = serde_json::to_value(dictation::field_kind(facts.as_ref())).unwrap();
+        assert_eq!(kind, case["field"], "{name}");
+    }
+    for case in list(&v, "terminals") {
+        let (window, class) = (text(case, "windowClass"), text(case, "className"));
+        let editor = case["editor"].as_bool().unwrap_or(false);
+        assert_eq!(
+            Value::Bool(dictation::is_terminal(window, class, editor)),
+            case["terminal"],
+            "{window} {class} editor {editor}"
+        );
+    }
+    for case in list(&v, "controls") {
+        let identity = |key: &str| -> Vec<i32> {
+            serde_json::from_value(case[key].clone()).unwrap_or_else(|e| panic!("{key}: {e}"))
+        };
+        let (was, now) = (identity("was"), identity("now"));
+        assert_eq!(
+            Value::Bool(dictation::same_control(&was, &now)),
+            case["same"],
+            "{was:?} {now:?}"
+        );
+    }
+    for case in list(&v, "pages") {
+        let (window, class) = (text(case, "windowClass"), text(case, "className"));
+        assert_eq!(
+            Value::Bool(dictation::page_not_described(window, class)),
+            case["pending"],
+            "{window} {class}"
+        );
+    }
+}
+
+#[test]
+fn text_is_cut_or_refused_as_the_dictation_vectors_say() {
+    let v = load("dictation.json");
+    for case in list(&v, "chunks") {
+        let name = text(case, "name");
+        let chunks =
+            dictation::typing_chunks(text(case, "text")).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(
+            serde_json::to_value(chunks).unwrap(),
+            case["chunks"],
+            "{name}"
+        );
+    }
+    for refused in list(&v, "refused") {
+        let refused = refused.as_str().expect("a text");
+        assert!(
+            dictation::typing_chunks(refused).is_err(),
+            "{refused:?} should not be typed"
+        );
+    }
 }

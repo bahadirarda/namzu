@@ -19,6 +19,7 @@ import {
 	isSettingsSection,
 } from './settings-sections.js'
 import type { ShellChoice } from './terminal-tabs.js'
+import type { VoiceInputWay } from './voice-input-protocol.js'
 
 export type StartupBehavior = 'continue' | 'home'
 export type TranscriptTextSize = 'small' | 'medium' | 'large'
@@ -168,8 +169,12 @@ export interface DesktopSettings {
 	pauseOnMetered: boolean
 	/** Global keys that open the Quick Entry box; empty is off. Stored as `Ctrl+Alt+Space`. */
 	quickEntryShortcut: string
+	/** Global keys that show and hide the mini window; empty is off. */
+	miniWindowShortcut?: string
 	/** The keys that start and stop voice input in the message box: `ctrl-d`, `ctrl-shift-d` or `off`. */
 	dictationShortcut: string
+	/** What the message box's microphone does, as last chosen beside it. */
+	voiceInputWay: VoiceInputWay
 	/** Global keys that bring Namzu forward and start voice input; empty is off. */
 	voiceShortcut: string
 	/** Global keys that open the Computer Use bar, or end its live session; empty is off. macOS. */
@@ -178,6 +183,15 @@ export interface DesktopSettings {
 	controlStopShortcut?: string
 	/** Global keys that open the Computer Use bar listening, or end its voice; empty is off. macOS. */
 	controlVoiceShortcut?: string
+	/** Global keys that start and end speaking into whichever app is in front; empty is off. macOS. */
+	dictateAnywhereShortcut?: string
+	dictateAnywhereHoldKey?: string
+	/** The computer is muted while a take of dictate anywhere listens. On when absent. */
+	dictationMutesSound?: boolean
+	/** Dictated words go to the small model to be tidied before they are written. Off when absent. */
+	dictationCleanup?: boolean
+	/** Names and words the clean-up writes the person's way. Read only while the clean-up is on. */
+	dictationWords?: readonly string[]
 	/** The name of the microphone voice listens with; empty is the system default. */
 	microphone?: string
 	/** The name of the speaker replies are read aloud through; empty is the system default. */

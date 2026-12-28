@@ -381,20 +381,29 @@
 	}
 }
 
-/* A message the engine never received: muted, with a small mark and Send again below it, always shown. */
-.normal-transcript .message.user.unsent > .message-bubble {
+/*
+ * A message the engine never received keeps its words muted and says so inside its bubble, with
+ * Send again at the end of the same row.
+ */
+.normal-transcript .message.user.unsent > .message-bubble > .person-text,
+.pal-chat-message.user.unsent > .pal-chat-bubble > .person-text {
 	opacity: 0.6;
 }
-.normal-transcript .message.user.unsent {
-	padding-bottom: calc(var(--turn-message-gap) + 20px);
-}
-.normal-transcript .message.user > .unsent-row {
-	position: absolute;
-	right: 0;
-	top: calc(100% - var(--turn-message-gap) - 18px);
+.normal-transcript .message.user > .message-bubble > .unsent-row,
+.pal-chat-message.user > .pal-chat-bubble > .unsent-row {
 	display: flex;
+	flex-wrap: wrap;
 	align-items: center;
-	gap: 6px;
-	font-size: 12px;
-	color: var(--muted-foreground);
+	justify-content: space-between;
+	gap: 8px;
+}
+.normal-transcript .message.user > .message-bubble > * + .unsent-row,
+.pal-chat-message.user > .pal-chat-bubble > * + .unsent-row {
+	margin-top: 8px;
+}
+.unsent-row > .unsent-mark {
+	color: var(--error-foreground);
+}
+.unsent-row > .unsent-retry {
+	margin-inline-start: auto;
 }

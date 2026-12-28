@@ -47,6 +47,7 @@ import {
 	resolveWorkflowLimits,
 	stripModelWindowSuffix,
 	subscriptionAccountScope,
+	turnsLeftByRewinds,
 	turnsReplacedByEdits,
 	typedTextOf,
 } from '@namzu/sdk'
@@ -73,6 +74,10 @@ import {
 } from '../integrations/computer-use/screen-voice.js'
 import { signalScreenSession } from '../integrations/decision/realtime-screen.js'
 import { usesChatGPTService } from '../integrations/decision/subscription.js'
+import {
+	type DictationCleanup,
+	createDictationCleanup,
+} from '../integrations/dictation/clean-up.js'
 import { limitsSources } from '../integrations/limits/sources.js'
 import { probeAccounts } from '../integrations/limits/usage-probe.js'
 import type { McpServerSpec } from '../integrations/mcp/servers.js'
@@ -152,6 +157,11 @@ import {
 	IdleCompactor,
 	type IdleCompactorDeps,
 } from '../integrations/compaction/idle-compaction.js'
+import type {
+	RestedServer,
+	ServerOutput,
+	ServersSnapshot,
+} from '../integrations/dev-servers/servers.js'
 import { chatConversationScope, isDesktopChatFolder } from './desktop-chat-workspace.js'
 
 import type { PageReads } from '../browser/control.js'
@@ -208,6 +218,7 @@ import {
 import { automaticKind, discoverProviders } from '../integrations/providers/discover.js'
 import { ownerSignInFileIsBlank } from '../integrations/providers/harness-credentials.js'
 import type { DetectedProvider, Preferences } from '../integrations/providers/index.js'
+import type { ProviderChoice } from '../integrations/providers/preferences.js'
 import { PROVIDER_REGISTRY } from '../integrations/providers/registry.js'
 import { isOfferableModel } from '../integrations/providers/zen-catalogue.js'
 import { generateTitle } from '../integrations/sessions/ai-title.js'
@@ -231,6 +242,7 @@ import {
 	requireWritableConversation,
 	setTitle,
 	startConversation,
+	switchRewind,
 	takeBackLastMessage,
 	titlesOf,
 } from '../integrations/sessions/store.js'
@@ -309,6 +321,8 @@ import {
 	createAgentSession,
 	describeProviderModels,
 	describeProviderReasoning,
+	hostModelOfferable,
+	hostProvider,
 	probeAgentSession,
 	verifyCredential,
 } from '../tui/agent.js'
@@ -682,7 +696,7 @@ type AcpLiveSession = Pick<
 	| 'jobs'
 	| 'readJob'
 	| 'stopJob'
-	| 'stopServers'
+	| 'devServers'
 	| 'foreground'
 	| 'stopSubagent'
 	| 'threadFields'
@@ -760,6 +774,8 @@ export interface AcpRuntimeDependencies {
 	readonly verifyKey?: typeof verifyCredential
 	readonly describeReasoning?: typeof describeProviderReasoning
 	readonly readPlugins?: typeof readPluginInventory
+	/** The provider a request belonging to no conversation goes to. */
+	readonly hostProvider?: typeof hostProvider
 	readonly createSession: (
 		preferences: Preferences,
 		detected: readonly DetectedProvider[],
@@ -1112,6 +1128,13 @@ export interface CliTurnUndo {
 		scope: CliSessionScope,
 		message: ReplacedUserMessage,
 	): Promise<void>
+	/** Undoes or redoes a rewind of the conversation; see `switchRewind` in the session store. */
+	switchRewind?(
+		sessionId: string,
+		cwd: string,
+		scope: CliSessionScope,
+		rewind: { readonly rewindId: string; readonly restoresSeq: number },
+	): Promise<void>
 	undo(
 		sessionId: string,
 		cwd: string,
@@ -1197,6 +1220,15 @@ export interface CliAcpRuntime {
 	suggestPrompt?(
 		sessionId: string,
 		turns: readonly RecapTurn[],
+		signal: AbortSignal,
+	): Promise<string | undefined>
+	/**
+	 * Dictated text, tidied by the small model on the service a new conversation would open on.
+	 * Undefined when there is no such service or the request fails; nothing is saved.
+	 */
+	cleanDictation?(
+		text: string,
+		words: readonly string[],
 		signal: AbortSignal,
 	): Promise<string | undefined>
 	/**
@@ -1531,10 +1563,37 @@ export interface CliAcpRuntime {
 	jobs(sessionId: string): readonly BackgroundJob[]
 	readJob(sessionId: string, jobId: string): unknown
 	stopJob(sessionId: string, jobId: string): Promise<unknown>
-	/** Ends the development servers a conversation started, while nothing else of it runs. */
-	stopServers?(sessionId: string): Promise<void>
 	/** Moves the commands a conversation is waiting on to the background; how many moved. */
 	backgroundForeground?(sessionId: string): number
+	/** The project's development servers, as the Browser pane works them. */
+	devServers?: {
+		/**
+		 * Where a conversation's servers stand: null where it can run none, undefined where this
+		 * engine has not opened it yet and so none of its own runs.
+		 */
+		list(sessionId: string): Promise<ServersSnapshot | null | undefined>
+		/**
+		 * Starts a server for the person, opening the conversation if need be. Resolves once the
+		 * start is under way; a question to the person may still be open.
+		 */
+		run(sessionId: string, cwd: string, name: string, mode?: PermissionMode): Promise<void>
+		stop(sessionId: string, name: string): Promise<void>
+		/** Before the conversation is put away: by Namzu, not as the person's own stop. */
+		stopAll(sessionId: string): Promise<void>
+		/**
+		 * Stops a conversation's servers as ones nobody is looking at and says what each was. The
+		 * model is told with its next turn.
+		 */
+		rest(sessionId: string): Promise<readonly RestedServer[]>
+		/** Starts one of those again, asking nobody; false where it may not be. */
+		wake(
+			sessionId: string,
+			cwd: string,
+			rested: RestedServer,
+			mode?: PermissionMode,
+		): Promise<boolean>
+		output(sessionId: string, name: string): Promise<ServerOutput | null>
+	}
 	/**
 	 * Delegates to whichever session's own event is being rendered RIGHT NOW
 	 * — never "whichever session's `prompt` call is live", which two
@@ -2232,6 +2291,35 @@ export function createCliAcpRuntime(
 			}
 		}
 	}
+	/**
+	 * The question a server the person runs from the Browser pane may need. It belongs to no reply,
+	 * so it goes through the conversation and stays on screen until it is answered.
+	 */
+	const personRunAsk =
+		(sessionId: string, record: AcpRuntimeRecord): PermissionFn =>
+		async (request) => {
+			const put = runtimeOptions.askSession
+			if (!put) return { kind: 'reject', feedback: NOBODY_ASKED_FEEDBACK }
+			let outcome: Awaited<ReturnType<typeof put>>
+			try {
+				outcome = await put({
+					sessionId,
+					outsideTurn: true,
+					toolCalls: await withPreviews(request.toolCalls, askerRootsOf(record, undefined), {}),
+				})
+			} catch {
+				return { kind: 'reject', feedback: NOBODY_ASKED_FEEDBACK }
+			}
+			const answeredBy = personOf(record)
+			const by = answeredBy ? { answeredBy } : {}
+			if (outcome.kind === 'approve') return { kind: 'approve', ...by }
+			if (outcome.kind === 'approve_all') return { kind: 'approve-all', ...by }
+			return {
+				kind: 'reject',
+				...(outcome.feedback ? { feedback: outcome.feedback } : {}),
+				...by,
+			}
+		}
 	const offersPlanApproval = () =>
 		questionRelay !== undefined && runtimeOptions.clientOffers?.(PLAN_APPROVAL_CAPABILITY) === true
 	const applyPermissionMode = async (
@@ -2411,6 +2499,8 @@ export function createCliAcpRuntime(
 			},
 	}
 
+	// One clean-up of dictated text per discovery and default, so a model list is read once.
+	let dictationCleanup: { probe: unknown; key: string; run: DictationCleanup } | undefined
 	const sharedProbe = () => {
 		if (!probePromise) {
 			probePromise = deps.probe().catch((error) => {
@@ -4005,7 +4095,10 @@ export function createCliAcpRuntime(
 		// Runs the last app left unfinished, told to the model once with this message.
 		await record.workflowRecovery
 		const orphans = record.orphanNotices ?? []
+		const serverFile = serverNewsFile(record, sessionId)
+		const serverNews = serverFile ? readLeadNews(serverFile) : []
 		const notes = [
+			...serverNews,
 			...(jobNotesCarry.has(sessionId) ? [jobNotesCarry.get(sessionId) as string] : []),
 			...(monitors.text && !carried ? [monitors.text] : []),
 			// What a thread or teammate said to this conversation.
@@ -4021,6 +4114,11 @@ export function createCliAcpRuntime(
 			if (ids.length > 0) record.session.monitors?.acknowledge(ids)
 			for (const run of runs) record.workflowNews?.delete(run)
 			jobNotesCarry.delete(sessionId)
+			if (serverFile && serverNews.length > 0)
+				writeLeadNews(
+					serverFile,
+					readLeadNews(serverFile).filter((text) => !serverNews.includes(text)),
+				)
 			if (record.leadNews && mail.size > 0) {
 				for (let at = record.leadNews.length - 1; at >= 0; at--)
 					if (mail.has(record.leadNews[at]?.id ?? -1)) record.leadNews.splice(at, 1)
@@ -4034,6 +4132,30 @@ export function createCliAcpRuntime(
 			}
 		}
 		return { notes, told }
+	}
+	/** Beside the conversation, so an engine put to sleep loses none of what it has to say. */
+	const serverNewsFile = (record: AcpRuntimeRecord, sessionId: string): string | undefined =>
+		record.conversations
+			? join(
+					record.conversations.paths.sessionDir({ sessionId: asSessionId(sessionId) }),
+					'server-news.json',
+				)
+			: undefined
+	/** What the model is told next of a server Namzu stopped; the newest word of each stands. */
+	const noteServer = (
+		record: AcpRuntimeRecord,
+		sessionId: string,
+		server: RestedServer,
+		because: string,
+		then: string,
+	): void => {
+		const file = serverNewsFile(record, sessionId)
+		if (!file) return
+		const subject = `Namzu stopped the development server "${server.name}" `
+		writeLeadNews(file, [
+			...readLeadNews(file).filter((text) => !text.startsWith(subject)),
+			`${subject}(port ${server.port}) because ${because}${then}`,
+		])
 	}
 	/** What arrived in the tail of a turn, which it did not carry: said now that it is idle. */
 	const announceTailNews = (
@@ -5510,31 +5632,57 @@ export function createCliAcpRuntime(
 			].join('\n'),
 		])
 	}
+	/** Changes what a conversation holds between replies, where it is this connection's to change. */
+	const changeConversation = async (
+		sessionId: string,
+		requestedCwd: string,
+		scope: CliSessionScope,
+		change: (conversations: Awaited<ReturnType<typeof openSessions>>) => Promise<void>,
+		/** An undo is offered on a conversation just opened to be read, which nothing has loaded. */
+		{ unloaded = false }: { unloaded?: boolean } = {},
+	) => {
+		const admitted = await admitUndo(sessionId, requestedCwd, scope)
+		if (admitted.binding) throw new Error('A Pal conversation cannot be changed here.')
+		if (
+			undoing.has(sessionId) ||
+			records.get(sessionId)?.route ||
+			selecting.has(sessionId) ||
+			constructing.has(sessionId)
+		)
+			throw new Error('Wait for the current reply to finish.')
+		undoing.add(sessionId)
+		let opened: Awaited<ReturnType<typeof openSessions>> | undefined
+		try {
+			const loaded = admitted.record?.conversations
+			if (!loaded && !unloaded) throw new Error('Open the conversation again.')
+			opened = loaded
+				? undefined
+				: await (deps.openSessions?.(admitted.cwd) ??
+						openSessions(admitted.cwd, { stateRoot: scope.root }))
+			// A name being saved gets the log first, so that it cannot land after this.
+			await titleFeed?.saved(sessionId)
+			await change((loaded ?? opened) as Awaited<ReturnType<typeof openSessions>>)
+			takenFrom.add(sessionId)
+		} finally {
+			if (opened) closeSessions(opened)
+			undoing.delete(sessionId)
+		}
+	}
 	const turnUndo: CliTurnUndo = {
-		takeBack: async (sessionId, requestedCwd, scope, message) => {
-			const admitted = await admitUndo(sessionId, requestedCwd, scope)
-			if (admitted.binding) throw new Error('A Pal conversation cannot be changed here.')
-			if (
-				undoing.has(sessionId) ||
-				records.get(sessionId)?.route ||
-				selecting.has(sessionId) ||
-				constructing.has(sessionId)
-			)
-				throw new Error('Wait for the current reply to finish.')
-			undoing.add(sessionId)
-			try {
-				const conversations = admitted.record?.conversations
-				if (!conversations) throw new Error('Open the conversation again.')
-				// A name being saved gets the log first, so that it cannot land after this.
-				await titleFeed?.saved(sessionId)
-				await takeBackLastMessage(conversations, asSessionId(sessionId), message, () =>
+		takeBack: (sessionId, requestedCwd, scope, message) =>
+			changeConversation(sessionId, requestedCwd, scope, (conversations) =>
+				takeBackLastMessage(conversations, asSessionId(sessionId), message, () =>
 					titleFeed?.withdraw(sessionId),
-				)
-				takenFrom.add(sessionId)
-			} finally {
-				undoing.delete(sessionId)
-			}
-		},
+				),
+			),
+		switchRewind: (sessionId, requestedCwd, scope, rewind) =>
+			changeConversation(
+				sessionId,
+				requestedCwd,
+				scope,
+				(conversations) => switchRewind(conversations, asSessionId(sessionId), rewind),
+				{ unloaded: true },
+			),
 		status: async (sessionId, requestedCwd, scope, turnIds) => {
 			const admitted = await admitUndo(sessionId, requestedCwd, scope)
 			return withUndoStore(admitted, scope, async (store) => ({
@@ -5561,7 +5709,11 @@ export function createCliAcpRuntime(
 				const prompt = history.filter((message) => message.role === 'user')[userOrdinal]
 				if (!prompt || prompt.content !== expectedText)
 					throw new Error('The selected prompt has changed. Open the conversation again.')
-				const turns = store.list({ includeSkipped: true, includeUnavailable: true })
+				// A turn a rewind took out stands at no prompt: the next restore must not start there.
+				const left: ReadonlySet<string> = turnsLeftByRewinds(saved.records)
+				const turns = store
+					.list({ includeSkipped: true, includeUnavailable: true })
+					.filter((turn) => !left.has(turn.turnId))
 				const placed = placeTurns(turns, durableUsers(history), turnsReplacedByEdits(saved.records))
 				const index = restoreStart(userOrdinal, turns, placed)
 				if (turns.some((turn) => !placed.has(turn.turnId)))
@@ -6226,6 +6378,40 @@ export function createCliAcpRuntime(
 				action,
 				text,
 			)
+		},
+		cleanDictation: async (text, words, signal) => {
+			const probe = await sharedProbe()
+			const choice = (await preferencesFor(undefined, probe, undefined, true))?.providers[0]
+			if (!choice || signal.aborted) return undefined
+			const model = choice.model ?? PROVIDER_REGISTRY[choice.id]?.defaultModel
+			if (!model) return undefined
+			const key = `${choice.id}\n${model}\n${choice.account ?? ''}`
+			if (dictationCleanup?.probe !== probe || dictationCleanup.key !== key) {
+				const run = createDictationCleanup({
+					active: { providerId: choice.id, model },
+					configured: bootstrapCtx.config.smallModel,
+					isKnownProvider: (id) => hasProvider(probe, id),
+					buildProvider: (id, wanted) =>
+						(deps.hostProvider ?? hostProvider)(
+							id as ProviderChoice['id'],
+							wanted,
+							probe.detected,
+							// An account is pinned to the service it was chosen for.
+							id === choice.id ? choice.account : undefined,
+						),
+					offerable: (id, listed) => hostModelOfferable(probe.detected, id, listed),
+					// No conversation to count it on: the log is where it is written down.
+					used: (usage) =>
+						cliLogger().info('Dictated text was tidied', {
+							'namzu.dictation.input_tokens': usage.promptTokens,
+							'namzu.dictation.output_tokens': usage.completionTokens,
+						}),
+					debug: (message, error) =>
+						cliLogger().debug(message, { 'exception.message': String(error) }),
+				})
+				dictationCleanup = { probe, key, run }
+			}
+			return dictationCleanup.run(text, words, signal)
 		},
 		suggestTitle: async (sessionId, message, signal) => {
 			const record = records.get(sessionId)
@@ -7366,6 +7552,77 @@ export function createCliAcpRuntime(
 			})
 			return { kind: receipt.kind }
 		},
+		devServers: {
+			list: async (sessionId) => {
+				const session = records.get(sessionId)?.session
+				if (!session) return runtimeOptions.browserPane ? undefined : null
+				return session.devServers ? (await session.devServers()).snapshot() : null
+			},
+			run: async (sessionId, cwd, name, mode) => {
+				const record =
+					records.get(sessionId) ??
+					(await ensureSession(sessionId, cwd, new AbortController().signal))
+				if (mode) {
+					assertModeAllowed(record, mode)
+					record.lastMode = mode
+				}
+				if (!record.session.devServers)
+					throw new Error('This conversation cannot run development servers.')
+				await (await record.session.devServers()).run(name, {
+					mode: () => record.liveMode?.mode ?? record.lastMode ?? 'prompt',
+					ask: personRunAsk(sessionId, record),
+				})
+			},
+			stop: async (sessionId, name) => {
+				const session = records.get(sessionId)?.session
+				if (!session?.devServers) return
+				await (await session.devServers()).stop(name)
+			},
+			stopAll: async (sessionId) => {
+				const session = records.get(sessionId)?.session
+				if (!session?.devServers) return
+				await (await session.devServers()).stopAll()
+			},
+			rest: async (sessionId) => {
+				const record = records.get(sessionId)
+				if (!record?.session.devServers) return []
+				const rested = await (await record.session.devServers()).rest()
+				const { UNWATCHED } = await import('../integrations/dev-servers/servers.js')
+				for (const server of rested)
+					noteServer(record, sessionId, server, UNWATCHED, '. Start it again if you need it.')
+				return rested
+			},
+			wake: async (sessionId, cwd, rested, mode) => {
+				const record =
+					records.get(sessionId) ??
+					(await ensureSession(sessionId, cwd, new AbortController().signal))
+				if (mode) {
+					assertModeAllowed(record, mode)
+					record.lastMode = mode
+				}
+				if (!record.session.devServers) return false
+				const started = await (await record.session.devServers()).wake(
+					rested,
+					() => record.liveMode?.mode ?? record.lastMode ?? 'prompt',
+				)
+				if (started) {
+					const { UNWATCHED } = await import('../integrations/dev-servers/servers.js')
+					noteServer(
+						record,
+						sessionId,
+						rested,
+						UNWATCHED,
+						', and started it again when the person came back.',
+					)
+				}
+				return started
+			},
+			output: async (sessionId, name) => {
+				const session = records.get(sessionId)?.session
+				if (!session?.devServers) return null
+				return (await (await session.devServers()).output(name)) ?? null
+			},
+		},
 		jobs: (sessionId) => [
 			...Array.from(retiredJobs.get(sessionId)?.values() ?? [], (kept) => kept.job),
 			...(records.get(sessionId)?.session.jobs?.() ?? []),
@@ -7382,7 +7639,6 @@ export function createCliAcpRuntime(
 			if (!session?.stopJob) throw new Error('This conversation has no background shell.')
 			return await session.stopJob(jobId)
 		},
-		stopServers: async (sessionId) => records.get(sessionId)?.session.stopServers?.(),
 		backgroundForeground: (sessionId) =>
 			records.get(sessionId)?.session.foreground?.background('message') ?? 0,
 		close: async () => {
@@ -7805,6 +8061,15 @@ export async function runAcpCommand(
 	})
 
 	await server.start()
+	// A development server a killed Namzu left on its port is ended now; nothing waits for it.
+	if (desktop)
+		void import('../integrations/dev-servers/leftovers.js')
+			.then(({ endLeftServers }) => endLeftServers({ home: resolveNamzuHome() }))
+			.catch((error: unknown) =>
+				cliLogger().warn('Left development servers could not be ended', {
+					'exception.message': error instanceof Error ? error.message : String(error),
+				}),
+			)
 	if (startExtensions) {
 		startDesktopExtensions((method, params) => {
 			if (announcing) void transport.send({ jsonrpc: '2.0', method, params })

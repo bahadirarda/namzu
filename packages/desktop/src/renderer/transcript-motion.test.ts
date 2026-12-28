@@ -223,6 +223,65 @@ describe('normal transcript entry provenance', () => {
 	})
 })
 
+describe('a running reply’s first words', () => {
+	/** A conversation on screen whose turn has a question and nothing answered yet. */
+	function asked() {
+		const f = fixture()
+		const column = { animate: vi.fn((_frames: Keyframe[]) => new Effect([], {})) }
+		const controller = createTranscriptEntryMotion(f.root)
+		const thread = historyThread()
+		f.row('message-0')
+		f.row('message-1')
+		controller.update(emptyThread(), false)
+		thread.turn = 2
+		thread.running = true
+		thread.messages.push({ role: 'user', text: 'And now?' })
+		thread.timeline.push({ kind: 'message', index: 2, turn: 2 })
+		f.row('message-2')
+		controller.update(thread)
+		/** The reply draws one more row in its column. */
+		const reply = (text: string) => {
+			const index = thread.messages.length
+			const row = f.row(`message-${index}`)
+			const closest = row.closest
+			row.closest = ((selector?: string) =>
+				selector === '.reply-column' ? column : closest.call(row)) as typeof row.closest
+			thread.messages.push({ role: 'assistant', text })
+			thread.timeline.push({ kind: 'message', index, turn: 2 })
+			controller.update(thread)
+		}
+		return { f, column, controller, thread, reply }
+	}
+
+	it('take the reply up into place once in the turn', () => {
+		const { column, reply } = asked()
+		expect(column.animate).not.toHaveBeenCalled()
+		reply('Here it comes.')
+		expect(column.animate).toHaveBeenCalledOnce()
+		expect(column.animate.mock.calls[0]?.[0]).toEqual([
+			{ transform: 'translateY(10px)' },
+			{ transform: 'none' },
+		])
+		reply('And more of it.')
+		expect(column.animate).toHaveBeenCalledOnce()
+	})
+
+	it('stay where they are with reduced motion', () => {
+		const { f, column, reply } = asked()
+		f.reduce()
+		reply('Here it comes.')
+		expect(column.animate).not.toHaveBeenCalled()
+	})
+
+	it('are not played again for a reply that has ended', () => {
+		const { column, controller, thread, reply } = asked()
+		thread.running = false
+		controller.update(thread)
+		reply('Read back later.')
+		expect(column.animate).not.toHaveBeenCalled()
+	})
+})
+
 describe('phase transition interruption', () => {
 	it('keeps one readable label and resumes interrupted changes without darkening the text', () => {
 		const f = fixture()

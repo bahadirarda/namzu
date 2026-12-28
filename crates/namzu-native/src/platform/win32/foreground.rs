@@ -114,7 +114,7 @@ pub fn last_input_tick() -> u32 {
 }
 
 /// A key or mouse button is physically down right now.
-fn any_held() -> bool {
+pub fn any_held() -> bool {
     // Mouse buttons 1-6, then the keys; 3 (cancel), 7 and 0xE7 are not keys a person holds.
     (1..255u16).any(|vk| {
         if matches!(vk, 3 | 7 | 0xE7) {

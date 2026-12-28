@@ -201,12 +201,18 @@ fn flush(batch: &mut Vec<INPUT>, delivered: &mut u32) -> Result<(), WireError> {
 /// takes only part, every button and key the steps so far left down is put
 /// back up (best effort) before the error is returned.
 pub fn send(steps: &[Step]) -> Result<u32, WireError> {
+    let (delivered, sent) = send_counted(steps);
+    sent.map(|()| delivered)
+}
+
+/// The same, saying how many events the system took even when it then refused.
+pub fn send_counted(steps: &[Step]) -> (u32, Result<(), WireError>) {
     let mut delivered = 0u32;
     match run(steps, &mut delivered) {
-        Ok(()) => Ok(delivered),
+        Ok(()) => (delivered, Ok(())),
         Err((consumed, error)) => {
             release(&steps[..consumed]);
-            Err(error)
+            (delivered, Err(error))
         }
     }
 }

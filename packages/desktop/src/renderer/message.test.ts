@@ -204,6 +204,41 @@ describe('message presentation', () => {
 			),
 		).toBe('')
 	})
+	it('rereads a message time each minute while its words can still change', async () => {
+		vi.useFakeTimers()
+		vi.setSystemTime(new Date(2026, 11, 6, 15, 0, 0))
+		try {
+			const view = mountedMessage()
+			vi.stubGlobal('Element', MemoryNode)
+			vi.stubGlobal('HTMLElement', MemoryNode)
+			vi.stubGlobal('window', {
+				HTMLIFrameElement: class {},
+				addEventListener() {},
+				removeEventListener() {},
+				setInterval,
+				clearInterval,
+				setTimeout,
+				clearTimeout,
+			})
+			const sent = (at: number) =>
+				createElement(MessageTime, { time: { at, source: 'host' }, relative: true })
+			await view.render(sent(Date.now()))
+			expect(view.container.textContent).toBe('Just now')
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(3 * 60_000)
+			})
+			expect(view.container.textContent).toBe('3 minutes ago')
+			// Well past the hour and a half the words used to stop moving at.
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(5 * 60 * 60_000)
+			})
+			expect(view.container.textContent).toBe('5 hours ago')
+			await view.unmount()
+			expect(vi.getTimerCount()).toBe(0)
+		} finally {
+			vi.useRealTimers()
+		}
+	})
 	it('keeps user-authored Markdown and HTML literal', () => {
 		const html = renderToStaticMarkup(
 			createElement(MessageContent, { text: '**exact text** <button>Run</button>' }),

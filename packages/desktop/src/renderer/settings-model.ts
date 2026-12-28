@@ -1,3 +1,4 @@
+import { dictatesAnywhere } from '../shared/dictate-anywhere.js'
 import type { EngineDeliveryView } from '../shared/engine-delivery-protocol.js'
 import type { KernelNewer } from '../shared/engine-update-protocol.js'
 import type { OsState } from '../shared/os-state.js'
@@ -185,6 +186,10 @@ export interface DrawnFacts {
 	speakers?: number
 	/** One was chosen, so the row stays to put it back. */
 	speakerChosen?: boolean
+	/** Dictated words are cleaned up, so the words to spell right do something. */
+	cleanup?: boolean
+	/** A key speaks into another app, so what happens during such a take can be set. */
+	dictationKey?: boolean
 	/** What the system says about the rows it applies; `null` with no host to ask, `undefined` until it answers. */
 	os?: OsState | null | undefined
 }
@@ -215,9 +220,16 @@ export function entryIsDrawn(id: string, facts: DrawnFacts): boolean {
 			return (facts.shells?.length ?? 0) > 1
 		case 'terminal-restore':
 			return facts.shells !== null
-		// A choice between editors means something only when there are two.
+		case 'dictate-anywhere-shortcut':
+		case 'dictate-anywhere-hold':
+			return dictatesAnywhere(facts.os?.platform)
+		case 'dictate-anywhere-mute':
+			return dictatesAnywhere(facts.os?.platform) && facts.dictationKey === true
+		case 'dictation-words':
+			return facts.cleanup === true
 		case 'speaker':
 			return (facts.speakers ?? 0) > 1 || facts.speakerChosen === true
+		// A choice between editors means something only when there are two.
 		case 'open-files-in':
 			return (facts.editors ?? 0) > 1
 		case 'auto-download':

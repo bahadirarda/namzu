@@ -74,6 +74,8 @@ export function taskCaption(job: JobView, now: number, stopping = false): TaskCa
 		if (stopping) return { words: 'Stopping…', tone: 'muted', time, live: true }
 		if (needsAttention(job))
 			return { words: 'Needs attention', tone: 'attention', time, live: true }
+		if (job.server?.starting) return { words: 'Starting…', tone: 'muted', live: true }
+		if (job.server?.failed) return { words: 'Failed to start', tone: 'danger', live: true }
 		if (job.kind === 'monitor') return { words: 'Watching', tone: 'muted', time, live: true }
 		return { tone: 'muted', time, live: true }
 	}

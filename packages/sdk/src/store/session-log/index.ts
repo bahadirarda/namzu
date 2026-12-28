@@ -51,6 +51,7 @@ export {
 	type ActiveTurnRecord,
 	type FoldSessionMessagesOptions,
 	type FoldedMessage,
+	type RewindMark,
 	SessionMessageFold,
 	SessionTurnState,
 	type SpilledSummary,
@@ -58,14 +59,20 @@ export {
 	TurnRuleError,
 	MESSAGES_WITHDRAWN_DETAIL,
 	foldSessionMessages,
+	readRewindMarks,
 	withMessageId,
 } from './fold.js'
 export {
 	EDIT_COMPACTION_STRATEGY,
 	type ReplacedUserMessage,
 	blockerOfReplacement,
+	followCopiedHistory,
+	followRewinds,
 	indexOfReplacedMessage,
+	recordsLeftByRewinds,
+	rewindSwitchDrafts,
 	turnsReplacedByEdits,
+	turnsLeftByRewinds,
 } from './edit.js'
 export { type TornTailRepair, repairRecordDraft } from './heal.js'
 export { type IncrementalFold, foldSessionLog } from './incremental.js'

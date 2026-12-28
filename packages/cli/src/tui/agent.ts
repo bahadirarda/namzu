@@ -316,6 +316,7 @@ import {
 	describeToolCatalogTokens,
 	effectiveBashWorkingDirectory,
 	ensureProject,
+	ensureScratchpadDirectory,
 	filtered,
 	findPendingCheckpoint,
 	frameOperatorHookContext,
@@ -449,7 +450,6 @@ import {
 } from '../context/aside-questions.js'
 import { type AskSecret, type Askpass, openAskpass, withAskpass } from '../context/askpass.js'
 import { type CapabilityProbe, probeCapabilities } from '../context/capabilities.js'
-import { contextCutLines } from '../context/cut-notices.js'
 import {
 	type SessionDirectories,
 	addGrantedProjectFolders,
@@ -2141,8 +2141,6 @@ export interface AgentSession {
 	 * read just now: its running development servers are left out.
 	 */
 	readonly outstandingWork?: () => readonly Liveness[]
-	/** Ends the development servers this session started, while nothing else of it runs. */
-	readonly stopServers?: () => Promise<void>
 	/**
 	 * Told when a job or a workflow run of this session ends, so a waiter can look
 	 * at once. Running agents offer no end event: a waiter keeps a slow look for them.
@@ -2352,6 +2350,13 @@ export interface AgentSession {
 	readonly readJob?: (id: string, fromOffset?: number) => BackgroundJobOutput
 	/** Stop a job owned by this session, including its child process tree. */
 	readonly stopJob?: (id: string) => Promise<BackgroundJob>
+	/**
+	 * The project's development servers, as a person works them from the application: the same ones
+	 * the model's `dev_server` runs. Absent where the conversation cannot run them.
+	 */
+	readonly devServers?: () => Promise<
+		import('../commands/desktop-dev-server-control.js').DevServerControl
+	>
 	/** The shell hooks this session runs, by event; what `/hooks` lists. */
 	readonly hooks?: HooksConfig
 	/** The file a conversation is written to; undefined where none is. */
@@ -5416,6 +5421,8 @@ export async function createAgentSession(
 	// tool result), kept until a turn carries it. Filled for the session's life
 	// from the registry, so no host has to subscribe before the first turn.
 	const monitorInbox = createMonitorInbox()
+	// Jobs the person started themselves, from the application: their ends start no reply.
+	const personJobs = new Set<string>()
 	if (jobRegistry) {
 		jobRegistry.onMonitorEvent((event) => {
 			if (event.owner !== jobOwner) return
@@ -5435,7 +5442,7 @@ export async function createAgentSession(
 				return
 			}
 			if (options.jobExitsInInbox !== true) return
-			monitorInbox.addExit(job)
+			monitorInbox.addExit(job, undefined, personJobs.delete(job.id))
 		})
 	}
 	// Session-scoped and mutable: `/add dir` adds to it, and every turn reads
@@ -7930,56 +7937,127 @@ export async function createAgentSession(
 		toolsets.push(
 			toolset('open-url', [createOpenUrlTool(undefined, { browserPane: browserInPane })]),
 		)
-	// The development servers of this conversation, loaded on the first call. `start` hands its
-	// line to `bash`, so it needs the background jobs that keep a server running between turns.
+	// The development servers of this conversation, loaded on the first use. A server is a
+	// background job, so it needs the jobs that keep one running between turns.
 	let devServers: import('../integrations/dev-servers/servers.js').DevServers | undefined
-	const devServerTool =
+	const serverJobs =
 		options.devServers === true &&
 		browserInPane &&
 		!sandbox.provider &&
-		ownedJobs !== undefined &&
 		!backgroundTasksDisabled() &&
 		options.nobodyToAsk !== true
-			? (await import('../commands/desktop-dev-server-tool.js')).createDevServerTool({
-					trusted: () => options.folderTrusted === true || isTrusted(cwd),
-					servers: async () => {
-						const { DevServers } = await import('../integrations/dev-servers/servers.js')
-						const { createPageOpener } = await import('../integrations/dev-servers/open-page.js')
-						devServers ??= new DevServers({
-							conversationId: jobOwner,
-							root: cwd,
-							dialect: () => hostCommandShell().dialect,
-							jobs: ownedJobs,
-							openPage: createPageOpener({
-								host: () => browserControl?.host,
-								// A written `deny` for the browser holds here as it does for its tool.
-								refusal: (input) => {
-									const verdict = new AuthorizationGate(
-										gateFor(sessionRules),
-										cliLogger(),
-									).evaluate({
-										toolName: BROWSER_TOOL_NAME,
-										toolInput: input,
-										toolDef: manager.get(BROWSER_TOOL_NAME),
-									})
-									return verdict.decision === 'deny' ? verdict.reason : undefined
-								},
-								describe: describeError,
-							}),
-							conversation: async () => {
-								const facts = await readConversationRecords({ paths }, scope.sessionId, 'tolerant')
-								return facts ? displayTitleOf(facts) : undefined
-							},
-						})
-						return devServers
-					},
-				})
+			? ownedJobs
 			: undefined
+	const folderIsTrusted = () => options.folderTrusted === true || isTrusted(cwd)
+	/** The one registry of this conversation's servers: the model's tool and the person's pane. */
+	const sessionDevServers = async (jobs: NonNullable<typeof serverJobs>) => {
+		const { DevServers } = await import('../integrations/dev-servers/servers.js')
+		const { createPageOpener } = await import('../integrations/dev-servers/open-page.js')
+		const { serverNotes } = await import('../integrations/dev-servers/leftovers.js')
+		devServers ??= new DevServers({
+			conversationId: jobOwner,
+			notes: serverNotes(resolveNamzuHome(), (error) =>
+				cliLogger().warn('A development server could not be written down', {
+					'exception.message': error instanceof Error ? error.message : String(error),
+				}),
+			),
+			root: cwd,
+			dialect: () => hostCommandShell().dialect,
+			jobs,
+			openPage: createPageOpener({
+				host: () => browserControl?.host,
+				// A written `deny` for the browser holds here as it does for its tool.
+				refusal: (input) => {
+					const verdict = new AuthorizationGate(gateFor(sessionRules), cliLogger()).evaluate({
+						toolName: BROWSER_TOOL_NAME,
+						toolInput: input,
+						toolDef: manager.get(BROWSER_TOOL_NAME),
+					})
+					return verdict.decision === 'deny' ? verdict.reason : undefined
+				},
+				describe: describeError,
+			}),
+			conversation: async () => {
+				const facts = await readConversationRecords({ paths }, scope.sessionId, 'tolerant')
+				return facts ? displayTitleOf(facts) : undefined
+			},
+		})
+		return devServers
+	}
+	/**
+	 * A yes to a development server's line is remembered with that server: only such a one is
+	 * started again unasked in a mode that asks.
+	 */
+	const notingServerYes =
+		(ask: PermissionFn): PermissionFn =>
+		async (request) => {
+			const answer = await ask(request)
+			if (answer.kind !== 'reject')
+				for (const { name, input } of request.toolCalls)
+					if (name === 'bash')
+						devServers?.approvedByPerson(String((input as { command?: unknown })?.command))
+			return answer
+		}
+	const devServerTool = serverJobs
+		? (await import('../commands/desktop-dev-server-tool.js')).createDevServerTool({
+				trusted: folderIsTrusted,
+				servers: () => sessionDevServers(serverJobs),
+			})
+		: undefined
 	if (devServerTool) {
 		toolsets.push(toolset('dev-server', [devServerTool]))
 		// Behind the operator's own rules, so a `deny` or `ask` written for the tool still decides.
 		sessionRules = [...sessionRules, DEV_SERVER_ALLOWANCE]
 	}
+	/** The same servers, as the person works them from the Browser pane. */
+	const devServersClosing = new AbortController()
+	let devServerControl:
+		| Promise<import('../commands/desktop-dev-server-control.js').DevServerControl>
+		| undefined
+	const devServerControlOf =
+		serverJobs && jobRegistry
+			? () => {
+					devServerControl ??= import('../commands/desktop-dev-server-control.js').then(
+						({ createDevServerControl }) =>
+							createDevServerControl({
+								servers: () => sessionDevServers(serverJobs),
+								trusted: folderIsTrusted,
+								sessionId: () => scope.sessionId,
+								cwd,
+								roots: () => [cwd, ...directories],
+								gate: () => new AuthorizationGate(gateFor(sessionRules), cliLogger()),
+								askedByRule: (call) => askedByRule(sessionRules, call),
+								review: (ask, mode) =>
+									makeResumeHandler(
+										approval,
+										ask,
+										mode,
+										() => false,
+										{ unattendedSandboxEscape },
+										undefined,
+										undefined,
+										{ roots: () => [cwd, ...directories] },
+									),
+								hooks: () => pluginRuntime?.manager,
+								jobs: {
+									registry: jobRegistry,
+									owner: jobOwner,
+									outputDirectory: () => {
+										const folder = scratchpadFact(paths, scope.sessionId).scratchpadDirectory
+										if (folder === undefined) return undefined
+										ensureScratchpadDirectory(folder)
+										return join(folder, 'jobs')
+									},
+									env: () => pluginRuntime?.hookActivity.variables,
+									pathDirs: () => pluginRuntime?.manager.enabledBinDirs() ?? [],
+									started: (jobId) => void personJobs.add(jobId),
+								},
+								signal: devServersClosing.signal,
+							}),
+					)
+					return devServerControl
+				}
+			: undefined
 	// Optional System-1 decision model. Always ready once configured: a model
 	// failure is absorbed inside the tool (fail-open), never a thrown error.
 	const decisionTool = maybeCreateDecisionTool(options.decision, process.env, {
@@ -8089,6 +8167,10 @@ export async function createAgentSession(
 	// usable at once (the roster never changes, so the cached prefix does not); the
 	// prompt names Pals only while some exist. A Pal's own session branches off above.
 	const operatorPals = await import('../pals/operator-tools.js')
+	// Read with the session, not by every start: only a session says which files nothing read.
+	const unreadInstructions = options.bare
+		? undefined
+		: await import('../context/unread-instructions.js')
 	// Offered only while the owner has a Pals registry: with none, `list_pals`
 	// answers an empty list and `send_pal_message` has nobody to reach, so their
 	// schemas are not sent. Read live (one `existsSync`), so a Pal created
@@ -9395,7 +9477,7 @@ export async function createAgentSession(
 			let conversationOnly = panel && !turnOnlyTools?.includes(COMPUTER_USE_TOOL_NAME)
 			barOnDemand = unsaid && !conversationOnly && computerUseLive?.state !== 'ready'
 			if (panel) refreshPanelTool?.()
-			const prompt = opts?.onPermission
+			const prompt = opts?.onPermission && notingServerYes(opts.onPermission)
 			const panelPrompt: PermissionFn | undefined =
 				panel && prompt
 					? (request) =>
@@ -11256,6 +11338,7 @@ export async function createAgentSession(
 					} satisfies SessionLifecycleHooks,
 				}
 			: {}),
+		...(devServerControlOf ? { devServers: devServerControlOf } : {}),
 		jobs: () => ownedJobs?.list() ?? [],
 		...(jobRegistry
 			? {
@@ -11470,12 +11553,6 @@ export async function createAgentSession(
 				...outstandingFacts(scope.sessionId),
 				now: Date.now(),
 			}).filter((item) => !served.has(item.id))
-		},
-		stopServers: async () => {
-			const served = new Set(devServers?.runningJobIds())
-			// Other running work refuses the archive this is for, so nothing is ended for it.
-			if (ownedJobs?.list().some((job) => job.status === 'running' && !served.has(job.id))) return
-			await devServers?.stopAll()
 		},
 		progressNotices: () =>
 			progressNotices.look({ ...outstandingFacts(scope.sessionId), now: Date.now() }),
@@ -11749,6 +11826,7 @@ export async function createAgentSession(
 				(index) => index.omitted,
 				() => 0,
 			)
+			const { contextCutLines } = await import('../context/cut-notices.js')
 			return contextCutLines({
 				cwd,
 				instructionFiles: projectInstructions.cutInstructionFiles,
@@ -11757,7 +11835,10 @@ export async function createAgentSession(
 			})
 		},
 		get skippedInstructionFiles() {
-			return projectInstructions.skippedInstructionFiles
+			return [
+				...projectInstructions.skippedInstructionFiles,
+				...(unreadInstructions?.unreadInstructionFiles(cwd, projectInstructions.readFiles) ?? []),
+			]
 		},
 		get mcpConnected() {
 			return mcp.connected
@@ -12051,6 +12132,7 @@ export async function createAgentSession(
 				// Stopped first, so each end is recorded even if a later step of closing outlasts its
 				// allowance. The close waits for this before it is over.
 				jobRecord?.closing()
+				devServersClosing.abort()
 				devServers?.dispose()
 				stoppingJobs = jobRegistry?.killOwner(jobOwner)
 				stoppingJobs?.catch(() => undefined)
@@ -12974,6 +13056,50 @@ export async function describeProviderReasoning(
 }
 
 const readCatalogueCredential = createCurrentCredentialReader()
+
+/**
+ * A provider for a request that belongs to no conversation, with the sign-in as it stands now.
+ * Rejects where this computer has no credential for it.
+ */
+export async function hostProvider(
+	id: ProviderId,
+	model: string,
+	detected: readonly DetectedProvider[],
+	account: string | undefined,
+	signal?: AbortSignal,
+): Promise<LLMProvider> {
+	const entry = PROVIDER_REGISTRY[id]
+	if (!entry) throw new Error(`Unknown provider "${id}".`)
+	const usual = findDetected(detected, id)
+	const det =
+		account !== undefined && !isDefaultAccountId(account)
+			? await detectedForAccount(
+					usual ?? { entry, source: { kind: 'session' }, alternatives: [] },
+					account,
+					{ signal },
+				)
+			: usual
+	if (requiresCredentialForModel(entry, model) && !hasApiCredential(entry, det?.apiKey)) {
+		throw new Error(`No credential for ${entry.label}.`)
+	}
+	await ensureRegistered(id)
+	signal?.throwIfAborted()
+	return constructProvider(id, await readCatalogueCredential(det, signal), model)
+}
+
+/** Whether a listed model may run a job beside conversations: the rule the model picker applies. */
+export function hostModelOfferable(
+	detected: readonly DetectedProvider[],
+	providerId: string,
+	listed: ModelInfo,
+): boolean {
+	const found = findDetected(detected, providerId as ProviderId)
+	return (
+		found != null &&
+		canSelectModel(found.entry, found.apiKey, listed.id) &&
+		isOfferableModel(providerId, listed.id)
+	)
+}
 
 /** A sign-in past its time: nothing can be asked with it until its renewal is answered. */
 function signInOver(found: DetectedProvider | null): boolean {
