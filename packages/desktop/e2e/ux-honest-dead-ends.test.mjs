@@ -219,7 +219,8 @@ flow(
 		await send(w, "carry on please");
 		await expect(w.page.getByText("Carrying on.", { exact: true })).toBeVisible({ timeout: T });
 		assert.equal(await w.page.getByText(/still finishing the last reply/).count(), 0, "no refusal");
-		assert.equal(await log.activeTurn().then((a) => a?.state), undefined, "nothing is left unsettled");
+		// The reply's text is on screen before the turn is written down as ended.
+		await expect.poll(async () => (await log.activeTurn())?.state, { timeout: T, message: "nothing is left unsettled" }).toBe(undefined);
 	},
 );
 
@@ -289,7 +290,8 @@ flow(
 		await send(w, "carry on please");
 		await expect(w.page.getByText("Carrying on.", { exact: true })).toBeVisible({ timeout: T });
 		assert.equal(await w.page.getByText(/still finishing the last reply/).count(), 0, "no refusal");
-		assert.equal(await log.activeTurn().then((a) => a?.state), undefined, "nothing is left unsettled");
+		// The reply's text is on screen before the turn is written down as ended.
+		await expect.poll(async () => (await log.activeTurn())?.state, { timeout: T, message: "nothing is left unsettled" }).toBe(undefined);
 	},
 );
 

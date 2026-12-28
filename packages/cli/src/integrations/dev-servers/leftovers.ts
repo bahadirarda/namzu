@@ -13,7 +13,7 @@ import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promise
 import { uptime } from 'node:os'
 import { join } from 'node:path'
 
-import { pidAlive, writtenBeforeBoot } from '../extensions/proc-start.js'
+import { pidAlive, startTokenOf, writtenBeforeBoot } from '../extensions/proc-start.js'
 
 /** Under Namzu's own folder, one file for each Namzu process that runs a server. */
 export const NOTES_FOLDER = 'dev-servers'
@@ -23,7 +23,7 @@ const LOOK_EVERY_MS = 100
 
 export interface Noted {
 	readonly pid: number
-	/** As the system says it, in one fixed form. */
+	/** As the system says it, in one fixed form that a step of the clock does not move. */
 	readonly start: string
 }
 
@@ -66,29 +66,50 @@ export function parseRows(output: string): ProcessRow[] {
 	})
 }
 
-export const systemProbes: NoteProbes = {
-	async members(group) {
-		const listed = await ask('pgrep', ['-g', String(group)], 1)
-		return listed
-			?.split('\n')
-			.map(Number)
-			.filter((pid) => Number.isInteger(pid) && pid > 0)
-	},
-	async rows(pids) {
-		if (pids.length === 0) return []
-		const listed = await ask('ps', ['-o', 'pid=,pgid=,lstart=', '-p', pids.join(',')], 1)
-		return listed === undefined ? undefined : parseRows(listed)
-	},
-	alive: pidAlive,
-	signal(group, signal) {
-		try {
-			process.kill(-group, signal)
-		} catch {
-			// Gone between the look and the signal.
-		}
-	},
-	sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+export function createSystemProbes(
+	over: {
+		readonly platform?: NodeJS.Platform
+		readonly ask?: typeof ask
+		readonly startTicks?: (pid: number) => string
+	} = {},
+): NoteProbes {
+	const platform = over.platform ?? process.platform
+	const answer = over.ask ?? ask
+	const startTicks = over.startTicks ?? ((pid: number) => startTokenOf(pid, 'linux'))
+	return {
+		async members(group) {
+			const listed = await answer('pgrep', ['-g', String(group)], 1)
+			return listed
+				?.split('\n')
+				.map(Number)
+				.filter((pid) => Number.isInteger(pid) && pid > 0)
+		},
+		async rows(pids) {
+			if (pids.length === 0) return []
+			const listed = await answer('ps', ['-o', 'pid=,pgid=,lstart=', '-p', pids.join(',')], 1)
+			if (listed === undefined) return undefined
+			const rows = parseRows(listed)
+			if (platform !== 'linux') return rows
+			// Linux's `lstart` is worked out from the clock, so a step of the clock moves it. The ticks
+			// the kernel counted at the start do not move.
+			return rows.flatMap((row) => {
+				const start = startTicks(row.pid)
+				return start ? [{ ...row, start }] : []
+			})
+		},
+		alive: pidAlive,
+		signal(group, signal) {
+			try {
+				process.kill(-group, signal)
+			} catch {
+				// Gone between the look and the signal.
+			}
+		},
+		sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+	}
 }
+
+export const systemProbes: NoteProbes = createSystemProbes()
 
 interface NoteFile {
 	readonly savedAt: number

@@ -18,6 +18,7 @@ import {
 	type NoteProbes,
 	type ProcessRow,
 	createServerNotes,
+	createSystemProbes,
 	endLeftServers,
 	parseRows,
 } from './leftovers.js'
@@ -184,6 +185,46 @@ describe('noting the servers that run', () => {
 		served.running(20)
 		await served.settled()
 		expect(() => notes()).toThrow()
+	})
+})
+
+describe('a clock stepped while Linux runs', () => {
+	it('ends nothing of a Namzu that still runs, whatever the system table then says', async () => {
+		// The table as `ps` tells it: the start times are worked out from the clock.
+		let day = 'Mon Dec 28'
+		const probes = createSystemProbes({
+			platform: 'linux',
+			ask: async (program, args) => {
+				if (program === 'pgrep') return '20\n'
+				const pids = String(args.at(-1)).split(',')
+				return pids.map((pid) => `${pid} ${pid === '10' ? 1 : 20} ${day} 04:00:00 2026`).join('\n')
+			},
+			startTicks: (pid) => `${pid}00`,
+		})
+		const signals: string[] = []
+		const here: NoteProbes = {
+			...probes,
+			alive: () => true,
+			signal: (_group, signal) => void signals.push(signal),
+			sleep: async () => {},
+		}
+		const served = createServerNotes({
+			home,
+			probes: here,
+			platform: 'linux',
+			pid: 10,
+			now: () => NOW,
+		})
+		served.running(20)
+		await served.settled()
+		// The clock is stepped, and the server is noted again as its group grows.
+		day = 'Tue Dec 29'
+		served.running(20)
+		await served.settled()
+
+		expect(await sweep(here)).toEqual([])
+		expect(signals).toEqual([])
+		expect(notes()).toHaveLength(1)
 	})
 })
 

@@ -1,11 +1,13 @@
 // Real-Electron harness for Namzu Desktop. No paid model, no owner data:
 // a frozen copy of dist/, a temp userData, a temp NAMZU_HOME and a temp HOME,
 // the real CLI host (packages/cli/dist) and a scripted local model server.
+import { execFileSync } from "node:child_process";
 import {
 	cpSync,
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
+	readlinkSync,
 	rmSync,
 	symlinkSync,
 	writeFileSync,
@@ -250,9 +252,62 @@ export async function closeNamzu(world) {
 	});
 }
 
+/** Whether the app's process has ended, by itself or killed. One that was closed can no longer be asked for. */
+function ended(app) {
+	try {
+		const proc = app.process();
+		return proc.exitCode !== null || proc.signalCode !== null;
+	} catch {
+		return false;
+	}
+}
+
 export async function relaunch(world) {
-	await world.app?.close().catch(() => undefined);
+	// An app that has ended is not asked to quit: the question can wait without end. On Linux a program it
+	// started may still hold the connection the question goes over, so the end of that connection is not heard.
+	if (world.app && !ended(world.app)) await world.app.close().catch(() => undefined);
 	return launch(world);
+}
+
+/**
+ * What still runs of this world, one line each: processes whose command names its folder or, on Linux,
+ * that work inside it, and those of the process groups given. For a failure to say what was left.
+ */
+export function processesLeft(world, groups = []) {
+	if (process.platform === "win32") return [];
+	let table;
+	try {
+		table = execFileSync("ps", ["-A", "-o", "pid=,pgid=,command="], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
+	} catch (error) {
+		return [`the processes could not be listed: ${error.message}`];
+	}
+	const worksInside = (pid) => {
+		try {
+			return process.platform === "linux" && readlinkSync(`/proc/${pid}/cwd`).startsWith(world.root);
+		} catch {
+			return false;
+		}
+	};
+	return table.split("\n").flatMap((line) => {
+		const found = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+		if (!found) return [];
+		const [, pid, group, command] = found;
+		if (!groups.includes(Number(group)) && !command.includes(world.root) && !worksInside(pid)) return [];
+		return [`pid ${pid} group ${group}: ${command.slice(0, 240)}`];
+	});
+}
+
+/** Whether `work` settled within `ms`: the limit of a wait that has no other end. */
+async function within(work, ms) {
+	let timer;
+	const limit = new Promise((resolve) => {
+		timer = setTimeout(resolve, ms, false);
+	});
+	try {
+		return await Promise.race([work.then(() => true, () => true), limit]);
+	} finally {
+		clearTimeout(timer);
+	}
 }
 
 /** Picks what the sidebar's recent list shows (All, Needs you, Running, Archived) in its "Group and sort" menu. */
@@ -344,23 +399,28 @@ export async function dispose(world, { failed = false, allow } = {}) {
 	// ends) used to hold the whole flow until the runner's own limit, with no word about it. The app is closed
 	// by its own quit; if that has not finished by the limit, the process is killed and the flow fails saying so.
 	let quitStuck = false;
-	if (world.app) {
+	// An app that has already ended is not asked to quit (see relaunch).
+	if (world.app && !ended(world.app)) {
 		// A flow that already closed the app (to relaunch it, or to check what outlives it) leaves an object
 		// whose process can no longer be asked for; closing it again is a no-op.
 		let proc;
 		try {
 			proc = world.app.process();
 		} catch {}
-		const closed = world.app.close().then(() => true, () => true);
-		const limit = new Promise((resolve) => setTimeout(resolve, 60000, false).unref());
-		if (!(await Promise.race([closed, limit]))) {
+		if (!(await within(world.app.close(), 60000))) {
 			quitStuck = true;
 			proc?.kill("SIGKILL");
-			await closed;
 		}
 	}
 	// The app's stderr is complete only once its pipe has closed; judge after that, not after the close call returns.
-	await Promise.all(world.logsSettled ?? []);
+	// A program the app left behind can hold that pipe open without end.
+	const logsDone = Promise.all(world.logsSettled ?? []);
+	let pipeHeld;
+	if (!(await within(logsDone, 60000))) {
+		pipeHeld = processesLeft(world);
+		for (const stream of world.logStreams ?? []) stream.destroy();
+		await logsDone;
+	}
 	await world.model?.close().catch(() => undefined);
 	await world.messages?.close().catch(() => undefined);
 	// Judged after the app has closed, so everything it wrote on the way out is in. A flow that already
@@ -374,6 +434,13 @@ export async function dispose(world, { failed = false, allow } = {}) {
 	}
 	if (quitStuck) {
 		logError ??= new Error("the app did not finish quitting within 60 s (killed); see the kept artifacts");
+		failed = true;
+	}
+	if (pipeHeld) {
+		const left = pipeHeld.map((line) => `  ${line}`).join("\n") || "  none that names this world";
+		const message = `the app's stderr was still open 60 s after the app was closed: a program it left behind holds it. Still running:\n${left}`;
+		if (logError) console.error(message);
+		else logError = new Error(message);
 		failed = true;
 	}
 	if (failed) console.error(`e2e artifacts kept: ${world.root}`);

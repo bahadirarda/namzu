@@ -11,7 +11,17 @@ import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
-import { addFolderFromSearch, createWorld, dispose, expect, launch, openProject, relaunch, send } from "./harness.mjs";
+import {
+	addFolderFromSearch,
+	createWorld,
+	dispose,
+	expect,
+	launch,
+	openProject,
+	processesLeft,
+	relaunch,
+	send,
+} from "./harness.mjs";
 
 const T = 60000;
 
@@ -110,7 +120,7 @@ test("a project's server is run, read, stopped and restarted from the pane, and 
 		await send(world, "What happened?");
 		await expect(page.getByText("Scripted default reply.").first()).toBeVisible({ timeout: T });
 		assert.equal(world.model.requests.length, 1);
-		assert.match(JSON.stringify(world.model.requests[0]), /namzu-no-such-command/);
+		assert.match(JSON.stringify(world.model.requests[0]), /typo \(background job [a-z0-9]+\) exited with code 127/);
 		assert.deepEqual(world.faults, []);
 	} catch (error) {
 		failed = true;
@@ -187,7 +197,7 @@ test("a project with no server written down has it found in its files, written o
 	assert.equal(await free(port), true, `port ${port} is still held`);
 });
 
-test("a server a killed engine leaves on its port is ended at the next start", { timeout: 360000, skip: process.platform === "win32" }, async () => {
+test("a server a killed engine leaves on its port is ended at the next start", { timeout: 360000, skip: process.platform === "win32" }, async (t) => {
 	const port = await freePort();
 	const world = await createWorld({
 		files: {
@@ -198,6 +208,23 @@ test("a server a killed engine leaves on its port is ended at the next start", {
 		},
 	});
 	let failed = false;
+	// The step in hand and the process groups of the noted servers: said, and the groups ended, when the
+	// flow does not reach its end, by an error or by the runner's limit.
+	let waiting = "the server to be run from the pane";
+	let groups = [];
+	const giveUp = () => {
+		const left = processesLeft(world, groups);
+		console.error(
+			`e2e: the flow was waiting for ${waiting}. Still running:\n${left.map((line) => `  ${line}`).join("\n") || "  nothing of this flow"}`,
+		);
+		// A server nobody ended keeps the port, and whatever of the killed app it was started with.
+		for (const group of groups) {
+			try {
+				process.kill(-group, "SIGKILL");
+			} catch {}
+		}
+	};
+	t.signal.addEventListener("abort", giveUp);
 	try {
 		const { page } = await launch(world);
 		await openProject(world);
@@ -207,6 +234,7 @@ test("a server a killed engine leaves on its port is ended at the next start", {
 		await page.getByRole("button", { name: "Allow once", exact: true }).click();
 		await expect(pane.locator(".browser-address")).toHaveValue(new RegExp(`localhost:${port}`), { timeout: T });
 
+		waiting = "Namzu's note of the server";
 		// Namzu's own note of the server says which of its processes runs it.
 		const folder = join(world.home, "dev-servers");
 		const noted = () => {
@@ -219,23 +247,30 @@ test("a server a killed engine leaves on its port is ended at the next start", {
 		};
 		await expect.poll(() => noted()?.servers.length, { timeout: T }).toBe(1);
 		const engine = noted().owner.pid;
+		groups = noted().servers.map((server) => server.group);
 		assert.equal(await free(port), false);
 		// Both die at once, as in a crash: nothing is left to stop the server.
 		const app = world.app.process();
 		const gone = once(app, "exit");
 		process.kill(engine, "SIGKILL");
 		app.kill("SIGKILL");
+		waiting = "the killed app to exit";
 		await gone;
 		assert.equal(await free(port), false);
 
 		// Opening Namzu again starts an engine for the project, which ends what the last one left.
+		waiting = "Namzu to open again";
 		await relaunch(world);
+		waiting = "the new engine to end the server the killed one left";
 		await expect.poll(() => free(port), { timeout: T }).toBe(true);
+		waiting = "the app to close";
 	} catch (error) {
 		failed = true;
+		giveUp();
 		throw error;
 	} finally {
-		await dispose(world, { failed, allow: [/./] });
+		await dispose(world, { failed });
+		t.signal.removeEventListener("abort", giveUp);
 	}
 });
 
@@ -282,6 +317,6 @@ test("a server nobody looks at for half an hour is stopped, and starts again whe
 		failed = true;
 		throw error;
 	} finally {
-		await dispose(world, { failed, allow: [/./] });
+		await dispose(world, { failed });
 	}
 });
