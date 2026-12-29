@@ -256,7 +256,7 @@ describe('driver calls per window action', () => {
 		await adapter.dispose()
 	})
 
-	it('typed text or a key that changes nothing is told as not known, never safe to send again', async () => {
+	it('typed text or a key that changes nothing gets no order and is never safe to send again', async () => {
 		for (const action of [
 			{ type: 'type_text', text: 'hello' } as const,
 			{ type: 'key', keys: 'ctrl+o' } as const,
@@ -267,7 +267,7 @@ describe('driver calls per window action', () => {
 				adapter.executeWindow(shot.captureId, action),
 			)
 			expect(result).toMatchObject({ delivery: 'delivered_unverified', retrySafety: 'unsafe' })
-			expect(result?.detail).toMatch(/did not change while it was watched/)
+			expect(result?.detail).toBeUndefined()
 			expect(counts.list_windows).toBe(3)
 			// All four reads after the input are kept: they are what shows that nothing happened.
 			expect(counts['get_window_state(tree)']).toBe(action.type === 'key' ? 6 : 5)

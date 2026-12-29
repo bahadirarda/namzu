@@ -94,6 +94,20 @@ export function pressAfterRead(
 }
 
 /**
+ * Whether the read a kept press waits for is still out. The pane can stop saying that it reads before
+ * the read has answered, so what a send needs from that answer is asked as well.
+ */
+export function readStillOut(found: {
+	restoring: boolean
+	/** The box has the models of this conversation. */
+	providers: boolean
+	/** The box has the files of this conversation. */
+	files: boolean
+}): boolean {
+	return found.restoring || !found.providers || !found.files
+}
+
+/**
  * The kept press once a conversation was made for the message sent before it: it goes there with a
  * box that does, and stays with the start screen's box when the person stays on it.
  */

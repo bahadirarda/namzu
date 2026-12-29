@@ -118,6 +118,6 @@ describe('computer_use cancellation', () => {
 			ctx,
 		)
 		const out = JSON.stringify(result.content) + result.output
-		expect(out).toMatch(/sent, not confirmed|may have gone through/)
+		expect(out).toMatch(/sent\. The turn was cancelled .* so it may have gone through/)
 	})
 })

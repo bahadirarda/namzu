@@ -24,12 +24,6 @@ const GONE = {
 	pattern: /Error occurred in handler for 'namzu:openConversation': Error: This conversation does not belong/,
 	reason: "hold-list.cjs answers so for the case of a conversation the engine no longer has.",
 };
-/** Closing a second window logs this from its own close, apart from what is held here. */
-const CLOSED = {
-	source: "main",
-	pattern: /Error occurred in handler for 'namzu:workspaceCloseReady': TypeError: Object has been destroyed/,
-	reason: "The closing window is destroyed before the call that asked for its close is answered.",
-};
 
 test("a new conversation is drawn before the list of conversations arrives", { timeout: 300000 }, async () => {
 	const world = await createWorld({
@@ -153,7 +147,7 @@ test("a new conversation back from another window shows the words written there"
 		assert.deepEqual(world.faults, []);
 		failed = false;
 	} finally {
-		await dispose(world, { failed, allow: [...ALLOWED, CLOSED] });
+		await dispose(world, { failed, allow: [...ALLOWED] });
 	}
 });
 

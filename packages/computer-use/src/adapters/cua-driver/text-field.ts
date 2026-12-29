@@ -75,14 +75,14 @@ export function judgeTyped(
 			ok: true,
 			delivery: 'delivered_unverified',
 			retrySafety: 'unsafe',
-			detail: `${how} The field could not be read back (the window may have changed). Look at the window before typing again.`,
+			detail: `${how} The field could not be read back (the window may have changed).`,
 		}
 	if (after.value === undefined)
 		return {
 			ok: true,
 			delivery: 'delivered_unverified',
 			retrySafety: 'unsafe',
-			detail: `${how} This control does not report its value, so the text could not be checked. Look at the window.`,
+			detail: `${how} This control does not report its value, so the text could not be checked.`,
 		}
 	const observed = squash(after.value)
 	const wanted = squash(expected)
@@ -102,7 +102,7 @@ export function judgeTyped(
 					delivery: 'delivered_unverified',
 					retrySafety: 'unsafe',
 					readBack: shown,
-					detail: `${how} The field still holds text. Look at the window.`,
+					detail: `${how} The field still holds text.`,
 				}
 	}
 	if (observed === wanted || observed.includes(wanted))
@@ -119,14 +119,14 @@ export function judgeTyped(
 			delivery: 'delivered_unverified',
 			retrySafety: 'unsafe',
 			readBack: shown,
-			detail: `${how} The field still shows only its hint, so the text may have gone elsewhere. Look at the window before typing again.`,
+			detail: `${how} The field still shows only its hint, so the text may have gone elsewhere.`,
 		}
 	return {
 		ok: true,
 		delivery: 'delivered_unverified',
 		retrySafety: 'unsafe',
 		readBack: shown,
-		detail: `${how} The field now holds different text than was sent; the box may have reformatted it. Look at the window before typing again.`,
+		detail: `${how} The field now holds different text than was sent; the box may have reformatted it.`,
 	}
 }
 

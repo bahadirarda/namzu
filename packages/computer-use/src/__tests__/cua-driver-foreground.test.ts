@@ -116,9 +116,8 @@ describe('foreground fallback for window input', () => {
 			delivery: 'delivered_unverified',
 			retrySafety: 'unsafe',
 		})
-		expect(result?.detail).toMatch(
-			/Background input was not possible here, so this used the screen/,
-		)
+		// What was there before was put back, so there is nothing to tell.
+		expect(result?.detail).toBeUndefined()
 		expect(monitor.calls).toEqual(['state', 'state', 'begin', 'state', 'end'])
 		const clicks = calls().filter((call) => call.name === 'click')
 		expect(clicks.map((call) => call.arguments.delivery_mode)).toEqual([undefined, 'foreground'])
@@ -251,8 +250,118 @@ describe('foreground fallback for window input', () => {
 		expect(result).toMatchObject({
 			delivery: 'delivered_unverified',
 			retrySafety: 'unsafe',
+			// Nothing planned on this key follows it.
+			interrupted: true,
 		})
 		expect(result?.detail).toMatch(/used the keyboard or mouse/)
+		await adapter.dispose()
+	})
+
+	it.each([
+		{ inputs: 1, interrupted: true },
+		{ inputs: 0, interrupted: undefined },
+	])(
+		'keeps what an edit control reads, and ends the batch where the person typed too ($inputs)',
+		async ({ inputs, interrupted }) => {
+			const monitor = new FakeMonitor()
+			monitor.during = { inputs, escapes: 0 }
+			let text = 'Dear Ann, '
+			const { adapter, ladder } = driver(
+				(call) => {
+					text += String(call.arguments.text)
+					return toolResult({ effect: 'unverifiable' })
+				},
+				{ monitor },
+			)
+			ladder.editText = async () => ({
+				found: true,
+				reason: '',
+				done: true,
+				hwnd: '0x9',
+				text,
+				len: text.length,
+				seen: '',
+			})
+			const shot = await adapter.captureWindow('0x111')
+			const result = await adapter.executeWindow(shot.captureId, {
+				type: 'type_text',
+				text: 'hello',
+				delivery_mode: 'foreground',
+			})
+			expect(result?.interrupted).toBe(interrupted)
+			expect(result?.readBack?.observed).toContain('Dear Ann, hello')
+			expect(result?.delivery).toBe(interrupted ? 'delivered_unverified' : 'delivered_verified')
+			if (interrupted) expect(result?.detail).toMatch(/used the keyboard or mouse/)
+			await adapter.dispose()
+		},
+	)
+
+	it('sends no further part of a scroll the person reached into', async () => {
+		const monitor = new FakeMonitor()
+		monitor.during = { inputs: 1, escapes: 0 }
+		const { adapter, calls } = driver(
+			(call) =>
+				call.arguments.delivery_mode === 'foreground'
+					? toolResult({ effect: 'unverifiable' })
+					: refusal('background_unavailable', 'needs real focus'),
+			{ monitor },
+		)
+		const shot = await adapter.captureWindow('0x111')
+		const result = await adapter.executeWindow(shot.captureId, {
+			type: 'scroll',
+			at: { x: 1, y: 1 },
+			direction: 'down',
+			amount: 120,
+		})
+		expect(result).toMatchObject({ interrupted: true })
+		expect(
+			calls().filter(
+				(call) => call.name === 'scroll' && call.arguments.delivery_mode === 'foreground',
+			),
+		).toHaveLength(1)
+		await adapter.dispose()
+	})
+
+	it.each([
+		['window', 'answer'],
+		['window', 'error'],
+		['display', 'answer'],
+		['display', 'error'],
+	])(
+		'does not say nothing was sent when a later part of a %s scroll is refused by %s',
+		async (scope, how) => {
+			let parts = 0
+			const { adapter, calls } = driver(() => {
+				if (++parts === 1) return toolResult({ effect: 'unverifiable' })
+				return how === 'answer'
+					? toolResult({ effect: 'refused' })
+					: refusal('background_uipi_blocked', 'higher rights')
+			})
+			const action = { type: 'scroll', at: { x: 1, y: 1 }, direction: 'down', amount: 150 } as const
+			const result =
+				scope === 'window'
+					? await adapter.executeWindow((await adapter.captureWindow('0x111')).captureId, action)
+					: await adapter.execute(action)
+			expect(result).toMatchObject({
+				delivery: 'delivered_unverified',
+				retrySafety: 'unsafe',
+				interrupted: true,
+			})
+			expect(calls().filter((call) => call.name === 'scroll')).toHaveLength(2)
+			await adapter.dispose()
+		},
+	)
+
+	it('sends no further part of a display scroll the driver calls partial', async () => {
+		const { adapter, calls } = driver(() => toolResult({ effect: 'partial' }))
+		const result = await adapter.execute({
+			type: 'scroll',
+			at: { x: 1, y: 1 },
+			direction: 'down',
+			amount: 150,
+		})
+		expect(result).toMatchObject({ interrupted: true })
+		expect(calls().filter((call) => call.name === 'scroll')).toHaveLength(1)
 		await adapter.dispose()
 	})
 
@@ -270,7 +379,7 @@ describe('foreground fallback for window input', () => {
 			ok: true,
 			delivery: 'delivered_unverified',
 		})
-		expect(result.detail).toMatch(/used the screen/)
+		expect(result.detail ?? '').not.toMatch(/used the screen/)
 		expect(monitor.calls).toContain('begin')
 		expect(
 			calls()

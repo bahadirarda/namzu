@@ -252,3 +252,59 @@ it('refuses stale screens, blank messages and another parent without creating a 
 		await runtime.close()
 	}
 })
+
+it('gives each end of an agent a cut reply left behind an id of its own', async () => {
+	const f = await fixture()
+	let held = deferred<void>()
+	const runtime = await createSubagentRuntime({
+		...f,
+		model: 'mock',
+		buildTools: () => [],
+		buildProvider: () => {
+			const release = held.promise
+			const answer = new MockLLMProvider({ turns: [{ text: 'DONE' }] })
+			return {
+				id: 'held',
+				name: 'Held',
+				async *chatStream(params: ChatCompletionParams) {
+					await release
+					yield* answer.chatStream(params)
+				},
+			} satisfies LLMProvider
+		},
+	})
+	/** A release of a reply that paused: the id under which the agent's end is kept. */
+	const cutAndEnd = async (turnId: typeof f.nextTurn) => {
+		const told = deferred<string>()
+		await runtime.releaseTurn(turnId, {
+			stop: new AbortController().signal,
+			cut: true,
+			unheard: (runId) => told.resolve(runId),
+		})
+		held.resolve()
+		return told.promise
+	}
+	try {
+		await runtime.agentTool.execute(
+			{ description: 'child', prompt: 'Work.', run_in_background: true },
+			f.context,
+		)
+		const child = required(runtime.activity.getSnapshot()[0])
+		const first = await cutAndEnd(f.parent.scope.turnId)
+		held = deferred<void>()
+		const again = await runtime.messageChild(
+			child.viewId,
+			'Once more.',
+			f.nextTurn,
+			f.context.abortSignal,
+		)
+		// The id the model knows the agent by stays; a report once told is dropped by its id, so
+		// the second end needs another.
+		expect(again.agentTaskId).toBe(first)
+		expect(await cutAndEnd(f.nextTurn)).toBe(again.taskId)
+		expect(again.taskId).not.toBe(first)
+	} finally {
+		held.resolve()
+		await runtime.close()
+	}
+})

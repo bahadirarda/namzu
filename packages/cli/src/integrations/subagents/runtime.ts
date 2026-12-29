@@ -898,6 +898,19 @@ export interface SubagentMessageReceipt {
 	readonly auditWarning?: string
 }
 
+/** How the reply that is being released ended. */
+export interface CutReply {
+	/** The reply's own stop: the person pressing Stop, during it or while it waits to go on. */
+	readonly stop: AbortSignal
+	/** It paused or failed; nobody chose to end it. */
+	readonly cut: boolean
+	/**
+	 * Takes the end of an agent that outlived it, where nothing else in this session listens.
+	 * `runId` is that run's own: an agent that is continued and ends again has another.
+	 */
+	readonly unheard?: (runId: string, notice: string) => void
+}
+
 /** A background agent that ended after the turn that launched it was over. */
 export interface SubagentCompletion {
 	readonly parentSessionId: string
@@ -950,10 +963,16 @@ export interface SubagentRuntime {
 	completionInboxForTurn(turnId: TurnId): Promise<CompletionInbox>
 	/**
 	 * Release a settled parent turn's bookkeeping. Children it still owns are
-	 * cancelled, except background ones under `backgroundByDefault`: those keep
-	 * running until they end or the session closes.
+	 * cancelled, except background ones under `backgroundByDefault` and those of
+	 * a reply that was cut short (`end.cut`): those keep running until they end,
+	 * the person stops the reply or the session closes.
 	 */
-	releaseTurn(turnId: TurnId): Promise<void>
+	releaseTurn(turnId: TurnId, end?: CutReply): Promise<void>
+	/**
+	 * End the agents that are still held only because their reply was cut short, for an act that
+	 * closes this session: another model, another sign-in. Resolves once they have ended.
+	 */
+	endCutReplyAgents(): Promise<void>
 	/**
 	 * Where requests beside the conversation (a title, the answer `web_fetch`
 	 * extracts) are counted: the turn's own token ledger, the way a live label is.
@@ -1341,6 +1360,10 @@ export async function createSubagentRuntime(
 		retired: boolean
 		/** The tasks a retired turn is still being waited on for. */
 		readonly watched: Set<TaskId>
+		/** Where an end nobody hears is written, so the next reply is told of it. */
+		unheard?: CutReply['unheard']
+		/** Its agents are still working only because the reply was cut short. */
+		heldForCut?: boolean
 		/** Tell every child of this turn still running to save its work now; resolves when each has the notice. */
 		notifyRunning(message: string): Promise<void>
 		close(): void
@@ -1716,7 +1739,10 @@ export async function createSubagentRuntime(
 				throw new Error(`Parent turn ${turnId} was released`)
 			readyParents.set(pending, runtime)
 			// A paused reply that goes on answers for its agents again, until it is released.
-			if (options?.resumed) runtime.retired = false
+			if (options?.resumed) {
+				runtime.retired = false
+				runtime.heldForCut = false
+			}
 			return runtime.gateway
 		} catch (error) {
 			if (parents.get(turnId) === pending) parents.delete(turnId)
@@ -1798,7 +1824,7 @@ export async function createSubagentRuntime(
 			)
 		},
 	}
-	const releaseTurn = async (turnId: TurnId): Promise<void> => {
+	const releaseTurn = async (turnId: TurnId, end?: CutReply): Promise<void> => {
 		const pending = parents.get(turnId)
 		if (!pending) return
 		// The turn's own request has closed, so the ledger can take what was
@@ -1825,16 +1851,54 @@ export async function createSubagentRuntime(
 		// A project's threads outlive the turn that started them whatever host runs it: a wake turn that
 		// ends, or a turn the person stops, leaves a running thread running. Only an explicit stop
 		// (the person, stop_thread) or the app closing ends one.
-		if (
-			!closed &&
-			(opts.backgroundByDefault === true || opts.overview !== undefined) &&
-			retireWithRunningTasks(turnId, runtime)
-		) {
+		// A reply that paused or failed stopped nobody: the agents working beside it go on. A
+		// person's Stop takes them with it, also one that comes after the pause.
+		const stopped = end?.stop.aborted === true
+		const outlives = opts.backgroundByDefault === true || opts.overview !== undefined
+		// Held only because the reply was cut: a host that keeps agents anyway has its own Stop.
+		const heldForCut = !outlives && end?.cut === true && !stopped
+		runtime.heldForCut = heldForCut
+		if (heldForCut) runtime.unheard = end.unheard
+		if (!closed && (outlives || heldForCut) && retireWithRunningTasks(turnId, runtime)) {
 			parents.set(turnId, pending)
+			if (heldForCut)
+				end.stop.addEventListener(
+					'abort',
+					() => {
+						if (!runtime.retired || parents.get(turnId) !== pending) return
+						parents.delete(turnId)
+						runtime.close()
+					},
+					{ once: true },
+				)
 			return
 		}
 		await saveBeforeCancel(runtime)
+		// What is cancelled from here was not stopped by the person, unless they pressed Stop.
+		if (end && !stopped && !closed) markEndedByUs(runtime)
 		runtime.close()
+	}
+	const markEndedByUs = (runtime: ParentRuntime): void => {
+		for (const task of runtime.gateway.listTasks()) {
+			if (isTerminalAgentTaskState(task.state)) continue
+			const row = activity.getSnapshot().find((entry) => entry.taskId === String(task.taskId))
+			if (row) activity.markStopped(row.viewId, 'parent')
+		}
+	}
+	const endCutReplyAgents = async (): Promise<void> => {
+		const ending: Promise<unknown>[] = []
+		for (const [turnId, pending] of parents) {
+			const runtime = readyParents.get(pending)
+			if (!runtime?.retired || !runtime.heldForCut) continue
+			const running = runtime.gateway
+				.listTasks()
+				.filter((task) => !isTerminalAgentTaskState(task.state))
+			markEndedByUs(runtime)
+			parents.delete(turnId)
+			runtime.close()
+			ending.push(...running.map((task) => runtime.gateway.waitForTask(task.taskId)))
+		}
+		await Promise.allSettled(ending)
 	}
 	/**
 	 * The turn that owns these children has closed and they are about to be cancelled. Tell each
@@ -1871,11 +1935,14 @@ export async function createSubagentRuntime(
 		const running = runtime.gateway
 			.listTasks()
 			.filter((task) => !isTerminalAgentTaskState(task.state))
+		runtime.retired = true
 		// What finished between the turn's last look and now was never delivered.
 		const unheard = runtime.completionInbox.drain()
 		for (const handle of unheard) reportBackgroundCompletion(turnId, runtime, handle)
-		if (running.length === 0 && runtime.watched.size === 0) return false
-		runtime.retired = true
+		if (running.length === 0 && runtime.watched.size === 0) {
+			runtime.retired = false
+			return false
+		}
 		// A reply that went on is already waited on for what it left running before.
 		for (const task of running.filter((candidate) => !runtime.watched.has(candidate.taskId))) {
 			runtime.watched.add(task.taskId)
@@ -1905,7 +1972,10 @@ export async function createSubagentRuntime(
 		/** A project thread now held as failed: paused or not, that is what became of it. */
 		closedThread?: boolean,
 	): void => {
-		if (closed || backgroundCompletionListeners.size === 0) return
+		// With nobody listening, only an agent a cut reply left behind is written down; a reply that
+		// went on hears of it itself.
+		const listening = backgroundCompletionListeners.size > 0
+		if (closed || (!listening && !(runtime.retired && runtime.unheard))) return
 		if (!isTerminalAgentTaskState(handle.state)) return
 		runtime.completionInbox.claim(handle.taskId)
 		// The answer already reached the lead as a message: a second notice would say it twice.
@@ -1941,6 +2011,11 @@ export async function createSubagentRuntime(
 							],
 							{ titleOf: () => shown?.description },
 						),
+		}
+		if (!listening) {
+			// An agent the person stopped has nothing to tell.
+			if (completion.stoppedBy !== 'user') runtime.unheard?.(String(handle.taskId), completion.text)
+			return
 		}
 		for (const listener of [...backgroundCompletionListeners]) listener(completion)
 	}
@@ -6172,7 +6247,7 @@ export async function createSubagentRuntime(
 			hookedLists.clear()
 			lifetime.abort()
 			labeler.stop()
-			await Promise.all([...parents.keys()].map(releaseTurn))
+			await Promise.all([...parents.keys()].map((turnId) => releaseTurn(turnId)))
 			await Promise.all(
 				[...sessions.values()].map(async (entry) => (await entry.ready).manager.dispose()),
 			)
@@ -6283,6 +6358,7 @@ export async function createSubagentRuntime(
 		gatewayForTurn,
 		completionInboxForTurn,
 		releaseTurn,
+		endCutReplyAgents,
 		sideLedger,
 		agentTool,
 		waitForTaskTool,

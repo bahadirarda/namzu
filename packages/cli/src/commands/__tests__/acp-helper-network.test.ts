@@ -6,10 +6,11 @@
  * model behind a scripted network and a fake clock. The network is a switch the test turns, and
  * nothing here has a deadline while it is off, so no outcome depends on how fast the machine is.
  */
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
+	type AcpPermissionRequest,
 	type ChatCompletionParams,
 	type LLMProvider,
 	MockLLMProvider,
@@ -120,6 +121,22 @@ async function desktop(
 		 * goes with the last of them.
 		 */
 		overloaded?: number
+		/**
+		 * What the reply's service answers after its first action, until {@link serviceBack}: that it
+		 * is overloaded, which pauses the reply, or that the key is refused, which fails it.
+		 */
+		serviceFails?: 'overloaded' | 'refused'
+		/** The most model requests one reply may make. */
+		maxIterations?: number
+		/** The helper writes a file, which the person is asked about, after its read. */
+		helperWrites?: boolean
+		/**
+		 * The helper asks to write at once, the network stays up, and nobody answers the reply's
+		 * card; the reply's next request is made once that card is open.
+		 */
+		cardLeftOpen?: boolean
+		/** The configuration offers Auto. */
+		auto?: boolean
 	} = {},
 ) {
 	const root = await mkdtemp(join(tmpdir(), 'namzu-helper-network-'))
@@ -135,6 +152,13 @@ async function desktop(
 
 	let offline = false
 	let dropped = false
+	let serviceFails = options.serviceFails
+	let signedInAgain = false
+	let helperRequests = 0
+	/** The questions put to the person beside the conversation. */
+	const askedBeside: AcpPermissionRequest[] = []
+	/** The messages of every model request of the conversation itself, as they were sent. */
+	const sent: string[] = []
 	/** The helper's requests: whether each got through, and the tool results it carried. */
 	const child: { answered: boolean; results: number }[] = []
 	/** The reply's requests, the same way. */
@@ -149,23 +173,39 @@ async function desktop(
 		name: 'Scripted',
 		async *chatStream(params: ChatCompletionParams) {
 			let turn: MockTurn = { text: 'ok' }
+			// An agent's request opens with its brief; every other with tools is the conversation's.
+			const opening = String(params.messages.find((m) => m.role === 'user')?.content)
+			// What a later reply is told of an ended agent may quote its brief, so this goes by opening.
+			if (opening.startsWith(CHILD)) helperRequests++
+			if (!opening.startsWith(CHILD) && params.tools?.length)
+				sent.push(JSON.stringify(params.messages))
 			if (isChild(params)) {
 				// The network goes once the helper has done some work.
-				if (!dropped && toolResults(params) > 0) {
+				if (!dropped && !options.cardLeftOpen && toolResults(params) > 0) {
 					dropped = true
 					offline = true
 					gone()
 				}
 				child.push({ answered: !offline, results: toolResults(params) })
 				if (offline) throw fault()
-				turn =
-					toolResults(params) === 0
-						? ({
-								toolCalls: [
-									{ id: 'call_read', name: 'read', args: { path: join(root, 'notes.txt') } },
-								],
-							} as MockTurn)
-						: { text: 'CHILD REPORT: the beta branch is 719.' }
+				const reads = {
+					toolCalls: [{ id: 'call_read', name: 'read', args: { path: join(root, 'notes.txt') } }],
+				} as MockTurn
+				const writes = {
+					toolCalls: [
+						{
+							id: 'call_write',
+							name: 'write',
+							args: { path: join(root, 'written.txt'), content: '719\n' },
+						},
+					],
+				} as MockTurn
+				const work = options.cardLeftOpen
+					? [writes]
+					: options.helperWrites
+						? [reads, writes]
+						: [reads]
+				turn = work[toolResults(params)] ?? { text: 'CHILD REPORT: the beta branch is 719.' }
 			} else if (params.messages.some((m) => String(m.content).includes('PARENTTASK'))) {
 				const steps = options.steps ?? [options.first ?? agentCall(false)]
 				// A title or a summary of the reply is not its own work.
@@ -176,6 +216,13 @@ async function desktop(
 						results: toolResults(params),
 						report: params.messages.some((m) => String(m.content).includes('CHILD REPORT')),
 					})
+					const busy = () =>
+						providerVendorError({
+							providerId: 'anthropic',
+							error: Object.assign(new Error('Overloaded'), { status: 529 }),
+						})
+					if (serviceFails && toolResults(params) > 0)
+						throw serviceFails === 'overloaded' ? busy() : refusedKey()
 					if (offline && toolResults(params) > 0) throw fault()
 					if (overloaded > 0 && toolResults(params) > 0) {
 						overloaded--
@@ -197,7 +244,14 @@ async function desktop(
 	})
 	const runtime = createCliAcpRuntime(
 		{
-			config: { codeAnalysis: { enabled: false } },
+			config: {
+				codeAnalysis: { enabled: false },
+				// What makes Auto one of the choices.
+				...(options.auto
+					? { routing: { default: { provider: providerId, model: 'a-model' } } }
+					: {}),
+				...(options.maxIterations ? { limits: { maxIterations: options.maxIterations } } : {}),
+			},
 			formatter: { name: 'text', print() {}, info() {}, error() {} },
 		} as never,
 		{
@@ -211,7 +265,7 @@ async function desktop(
 					{
 						entry: PROVIDER_REGISTRY[providerId],
 						apiKey: 'not-a-key',
-						source: { kind: 'env', envName: 'X' },
+						source: { kind: 'env', envName: signedInAgain ? 'Y' : 'X' },
 						alternatives: [],
 					},
 				],
@@ -223,7 +277,14 @@ async function desktop(
 			resolveSession: async (id: string) => ({ sessionId: asSessionId(id) }),
 			openSessions,
 		} as unknown as AcpRuntimeDependencies,
-		{ computerUse: true, clientOffers: (name: string) => name === WORKFLOW_CAPABILITY },
+		{
+			computerUse: true,
+			clientOffers: (name: string) => name === WORKFLOW_CAPABILITY,
+			askSession: async (request) => {
+				askedBeside.push(request)
+				return { kind: 'approve' }
+			},
+		},
 	)
 
 	const events: SessionEvent[] = []
@@ -236,7 +297,15 @@ async function desktop(
 			cwd: root,
 			signal: stop.signal,
 			onEvent: (event: SessionEvent) => events.push(event),
-			ask: async () => ({ kind: 'approve' }),
+			ask: async (request: AcpPermissionRequest) => {
+				if (!options.cardLeftOpen || !request.toolCalls.some((call) => call.name === 'write'))
+					return { kind: 'approve' }
+				// Left open: only taking the request back closes it.
+				gone()
+				return new Promise<never>((_, reject) => {
+					request.signal?.addEventListener('abort', () => reject(request.signal?.reason))
+				})
+			},
 			history: [],
 			prompt: PARENT,
 			options: { permissionMode: 'prompt' },
@@ -259,7 +328,7 @@ async function desktop(
 			await breathe()
 			// A wait for the network lasts up to thirty seconds; nothing else is timed while it runs.
 			// Its retries after an overload are waits of up to half a minute too.
-			await vi.advanceTimersByTimeAsync(offline || overloaded > 0 ? 1_000 : 10)
+			await vi.advanceTimersByTimeAsync(offline || overloaded > 0 || serviceFails ? 1_000 : 10)
 		}
 	}
 	const row = () => runtime.liveAgents?.(sessionId)[0]
@@ -269,6 +338,10 @@ async function desktop(
 		child,
 		parent,
 		events,
+		/** The last request of the conversation itself, where it speaks of the agent. */
+		endsSent: () => sent.at(-1) ?? '',
+		/** How often the last request of the conversation itself carries the agent's report. */
+		reportsSent: () => (sent.at(-1)?.split('CHILD REPORT:').length ?? 1) - 1,
 		stop,
 		reply,
 		ended: () => ended,
@@ -276,6 +349,47 @@ async function desktop(
 		row,
 		reconnect: () => {
 			offline = false
+		},
+		/** "Continue without this reply". */
+		leavePausedReply: () => runtime.abandonPausedTurn?.(sessionId, root),
+		serviceBack: () => {
+			serviceFails = undefined
+		},
+		askedBeside,
+		/** The requests that were the helper's own. */
+		helperRequests: () => helperRequests,
+		written: () => readFile(join(root, 'written.txt'), 'utf8'),
+		/** The person signs in again with the same service. */
+		signInAgain: async () => {
+			signedInAgain = true
+			await runtime.refreshProviders?.(true)
+		},
+		/** A further message of the person's, to its end. */
+		say: async (text: string) => {
+			let next: { stopReason?: string } | undefined
+			void runtime.gateway
+				.prompt({
+					sessionId,
+					cwd: root,
+					signal: new AbortController().signal,
+					onEvent: (event: SessionEvent) => events.push(event),
+					ask: async () => ({ kind: 'approve' }),
+					history: [],
+					prompt: text,
+					options: { permissionMode: 'prompt' },
+					filesystem: undefined,
+				} as never)
+				.then(
+					(result) => {
+						next = result
+					},
+					(error: unknown) => {
+						failure = error
+					},
+				)
+			failure = undefined
+			await until(() => next !== undefined)
+			return next as { stopReason?: string }
 		},
 		/** The helper has been refused far past its counted tries, over a quarter of an hour. */
 		longOutage: async () => {
@@ -479,6 +593,138 @@ describe('an agent of a desktop conversation with no network', () => {
 			const run = async () => (await d.runtime.workflowRuns?.(d.sessionId))?.[0]
 			await d.until(async () => (await run())?.status !== 'running')
 			expect(await run()).toMatchObject({ status: 'completed', agents: [{ status: 'done' }] })
+		} finally {
+			await d.close()
+		}
+	})
+})
+
+describe('the agents beside a reply that ends without a Stop', () => {
+	const read: MockTurn = {
+		toolCalls: [{ id: 'call_own_read', name: 'search_tools', args: { query: 'select:workflow' } }],
+	} as MockTurn
+	const beside = { steps: [agentCall(true), read], replyToo: true }
+	/** The engine's own wait before it resumes a paused reply. */
+	const resumeWaits = (events: readonly SessionEvent[]) =>
+		events.filter((event) => event.type === 'provider_retry' && event.iteration === 0)
+
+	it.each([
+		['pauses for good', 'overloaded'],
+		['fails', 'refused'],
+	] as const)('go on when the reply %s, and the next reply hears of them', async (_how, fails) => {
+		const d = await desktop({ ...beside, serviceFails: fails })
+		try {
+			await d.until(() => d.ended() !== undefined)
+			expect(d.ended()?.stopReason).not.toBe('end_turn')
+			await d.until(() => d.row()?.waiting === 'connection')
+			expect(d.row()?.completedAt).toBeUndefined()
+			expect(d.row()?.stoppedBy).toBeUndefined()
+
+			d.reconnect()
+			d.serviceBack()
+			await d.until(() => d.row()?.completedAt !== undefined)
+			expect(d.row()?.status).toBe('completed')
+			// A paused reply is closed before a new message; a failed one already is.
+			if (fails === 'overloaded') await d.leavePausedReply()
+			expect((await d.say('Go on.')).stopReason).toBe('end_turn')
+			expect(d.reportsSent()).toBe(1)
+			// Once told it is not told again: the history holds that one telling.
+			expect((await d.say('And again.')).stopReason).toBe('end_turn')
+			expect(d.reportsSent()).toBe(1)
+		} finally {
+			await d.close()
+		}
+	})
+
+	it('hand their report to the paused reply when it is resumed', async () => {
+		const d = await desktop({ ...beside, serviceFails: 'overloaded' })
+		try {
+			await d.until(() => resumeWaits(d.events).length > 0)
+			d.reconnect()
+			await d.until(() => d.row()?.completedAt !== undefined)
+			d.serviceBack()
+			await d.until(() => d.ended() !== undefined)
+			expect(d.ended()?.stopReason).toBe('end_turn')
+			expect(d.row()?.status).toBe('completed')
+			expect(d.reportsSent()).toBe(1)
+		} finally {
+			await d.close()
+		}
+	})
+
+	it.each([
+		['paused', 'overloaded'],
+		['failed', 'refused'],
+	] as const)('can still ask the person after the reply has %s', async (_how, fails) => {
+		const d = await desktop({ ...beside, serviceFails: fails, helperWrites: true })
+		try {
+			await d.until(() => d.ended() !== undefined)
+			d.reconnect()
+			await d.until(() => d.row()?.completedAt !== undefined)
+			// Beside the conversation: a card of the ended reply would be refused unseen.
+			expect(d.askedBeside).toMatchObject([{ outsideTurn: true, toolCalls: [{ name: 'write' }] }])
+			expect(await d.written()).toBe('719\n')
+			expect(d.row()?.status).toBe('completed')
+		} finally {
+			await d.close()
+		}
+	})
+
+	it('ask again beside the conversation when the reply ends with their question open', async () => {
+		const d = await desktop({ ...beside, serviceFails: 'refused', cardLeftOpen: true })
+		try {
+			await d.until(() => d.ended() !== undefined && d.row()?.completedAt !== undefined)
+			expect(d.askedBeside).toMatchObject([{ outsideTurn: true, toolCalls: [{ name: 'write' }] }])
+			expect(await d.written()).toBe('719\n')
+			expect(d.row()?.status).toBe('completed')
+		} finally {
+			await d.close()
+		}
+	})
+
+	it.each([
+		['picks another model', 'overloaded'],
+		['picks Auto', 'overloaded'],
+		['signs in again', 'refused'],
+	] as const)('are ended when the person %s', async (act, fails) => {
+		const d = await desktop({ ...beside, serviceFails: fails, auto: act === 'picks Auto' })
+		try {
+			await d.until(() => d.ended() !== undefined)
+			await d.until(() => d.row()?.waiting === 'connection')
+			if (act === 'signs in again') await d.signInAgain()
+			else if (act === 'picks Auto') await d.runtime.selectAuto?.(d.sessionId)
+			else await d.runtime.selectProvider?.(d.sessionId, 'anthropic', 'claude-sonnet-4-5')
+			d.reconnect()
+			d.serviceBack()
+			if (fails === 'overloaded') await d.leavePausedReply()
+			const tries = d.helperRequests()
+			expect((await d.say('Go on.')).stopReason).toBe('end_turn')
+			// It did no more work, and the next reply was told how it ended.
+			expect(d.helperRequests()).toBe(tries)
+			expect(d.endsSent()).toContain('cancelled')
+		} finally {
+			await d.close()
+		}
+	})
+
+	it('are stopped by a Stop that comes while the paused reply waits to go on', async () => {
+		const d = await desktop({ ...beside, serviceFails: 'overloaded' })
+		try {
+			await d.until(() => resumeWaits(d.events).length > 0)
+			d.stop.abort()
+			await d.reply
+			await d.until(() => d.row()?.completedAt !== undefined)
+			expect(d.row()).toMatchObject({ status: 'cancelled', stoppedBy: 'user' })
+		} finally {
+			await d.close()
+		}
+	})
+
+	it('are not said to be stopped by the person when the reply reaches its limit', async () => {
+		const d = await desktop({ steps: [agentCall(true), read], maxIterations: 2 })
+		try {
+			await d.until(() => d.ended() !== undefined && d.row()?.completedAt !== undefined)
+			expect(d.row()).toMatchObject({ status: 'cancelled', stoppedBy: 'parent' })
 		} finally {
 			await d.close()
 		}

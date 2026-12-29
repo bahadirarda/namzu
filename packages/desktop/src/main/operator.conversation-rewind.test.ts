@@ -114,15 +114,16 @@ it('offers rewinding in place only where the engine can undo it', async () => {
 	)
 })
 
-it('puts the message after what was typed and changes nothing of the conversation', async () => {
+it('puts the message ahead of what was typed and changes nothing of the conversation', async () => {
 	const { owner, id, asked } = await opened()
 	owner.saveDraft(id, 'Something typed')
 	await expect(owner.prepareRewind(id, SECOND)).resolves.toMatchObject({
-		draft: 'Something typed\n\nSecond question',
+		draft: 'Second question\n\nSomething typed',
+		words: 'Second question',
 		before: 'Something typed',
 		added: [],
 	})
-	expect(owner.draft(id)).toBe('Something typed\n\nSecond question')
+	expect(owner.draft(id)).toBe('Second question\n\nSomething typed')
 	expect(asked('session/prompt')).toHaveLength(0)
 })
 

@@ -566,11 +566,11 @@ describe('createComputerUseTool', { timeout: 30_000 }, () => {
 			const [, click, after] = calls
 			expect((after?.at ?? 0) - (click?.at ?? 0)).toBeGreaterThanOrEqual(35)
 			expect(imageOf(result)).toEqual({ width: 1280, height: 800 })
-			expect(textOf(result)).toContain('Click left at (10, 10): done')
+			expect(textOf(result)).toContain('Click left at (10, 10): sent')
 			expect(textOf(result)).toContain('Screenshot s2: 1280x800 pixels')
 			// The fake desktop never changes, so the click shows nothing.
 			expect(result.output).toBe(
-				'Click left at (10, 10): done\nThe screen did not change after this click.\nScreenshot s2 (1280x800).',
+				'Click left at (10, 10): sent\nThe screen did not change after this click.\nScreenshot s2 (1280x800).',
 			)
 			expect(result.workingState?.[0]?.text).toContain('screenshot s2')
 		})
@@ -749,7 +749,7 @@ describe('createComputerUseTool', { timeout: 30_000 }, () => {
 				'screenshot',
 			])
 			expect(textOf(result)).toContain('Batch: all 3 actions done.')
-			expect(textOf(result)).toContain('3. Press ENTER: done')
+			expect(textOf(result)).toContain('3. Press ENTER: sent')
 			expect(imageOf(result)).toEqual({ width: 1280, height: 800 })
 			expect(result.data).toMatchObject({
 				steps: [

@@ -2,10 +2,13 @@ import { describe, expect, it } from 'vitest'
 import {
 	type FolderReader,
 	madeBetween,
+	madeInTurn,
 	madeSince,
+	namedInTexts,
 	reportedCandidates,
 	scanFolder,
 	snapshotFolder,
+	turnWork,
 } from './made-files.js'
 
 function reader(tree: Record<string, string[] | { size: number; modified: number }>): FolderReader {
@@ -127,5 +130,92 @@ describe('files a command names', () => {
 	it('is bounded', () => {
 		const text = Array.from({ length: 200 }, (_, i) => `/tmp/a/f${i}.png`).join(' ')
 		expect(reportedCandidates([text]).length).toBeLessThanOrEqual(24)
+	})
+})
+
+describe('which files of a folder are a turn’s', () => {
+	const files = new Map([
+		['/w/report.md', { size: 1, modified: 10_000 }],
+		['/w/Q3 plan.pdf', { size: 1, modified: 11_000 }],
+		['/w/mine.md', { size: 1, modified: 12_000 }],
+		['/w/later.md', { size: 1, modified: 30_000 }],
+	])
+	const turn = {
+		startedAt: 10_000,
+		endedAt: 20_000,
+		ownFolder: false,
+		ran: true,
+		texts: ['cp a report.md', 'I wrote [the plan](Q3%20plan.pdf).'],
+	}
+	const paths = (work: Parameters<typeof madeInTurn>[1]) =>
+		madeInTurn(files, work).map((file) => file.path)
+
+	it('takes from the person’s folder only what the turn names, and nothing saved after its end', () => {
+		expect(paths(turn)).toEqual(['/w/report.md', '/w/Q3 plan.pdf'])
+		expect(paths({ ...turn, texts: [...turn.texts, 'see later.md'] })).not.toContain('/w/later.md')
+	})
+	it('takes what was written during the turn from Namzu’s own folder', () => {
+		expect(paths({ ...turn, ownFolder: true, texts: [] })).toEqual([
+			'/w/report.md',
+			'/w/Q3 plan.pdf',
+			'/w/mine.md',
+		])
+	})
+	it('takes nothing for a turn that ran nothing that can write', () => {
+		expect(paths({ ...turn, ran: false })).toEqual([])
+		expect(paths({ ...turn, ran: false, ownFolder: true })).toEqual([])
+	})
+	it('reads a name only where it stands as a name of its own', () => {
+		for (const text of [
+			'report.md',
+			'./out/report.md.',
+			'"report.md" is ready',
+			'C:\\w\\report.md',
+		])
+			expect(namedInTexts('/w/report.md', [text])).toBe(true)
+		for (const text of ['old-report.md', 'report.md.bak', 'report.mdx', 'x.report.md', ''])
+			expect(namedInTexts('/w/report.md', [text])).toBe(false)
+	})
+	it('reads a name a shell escapes, and one set off by underscores', () => {
+		expect(namedInTexts('/w/Q3 plan (2).pdf', ['cp a.pdf Q3\\ plan\\ \\(2\\).pdf'])).toBe(true)
+		for (const text of ['I wrote _report.md_.', '__report.md__'])
+			expect(namedInTexts('/w/report.md', [text])).toBe(true)
+		for (const text of ['old_report.md', 'report.md_old', '_report.md'])
+			expect(namedInTexts('/w/report.md', [text])).toBe(false)
+	})
+	it('reads a turn’s commands, what they printed and its words', () => {
+		// As the engine sends them: a finished command's result view holds only what it printed.
+		const tool = (facts: object, output?: string) => ({
+			facts,
+			view: output === undefined ? { kind: 'generic', label: '' } : { kind: 'terminal', output },
+		})
+		const thread = {
+			messages: [
+				{ role: 'user', text: 'make it' },
+				{ role: 'assistant', text: 'Done.' },
+			],
+			timeline: [
+				{ kind: 'message', index: 0, turn: 1 },
+				{ kind: 'tool', id: 'look', turn: 1 },
+				{ kind: 'message', index: 1, turn: 1 },
+				{ kind: 'tool', id: 'build', turn: 2 },
+			],
+			tools: {
+				look: tool({ kind: 'read', path: '/w/report.md' }),
+				build: tool({ kind: 'command', command: 'printf x > report.md' }, '?? mine.md'),
+			},
+		} as unknown as Parameters<typeof turnWork>[0]
+		expect(turnWork(thread, 1)).toEqual({
+			commands: [],
+			printed: [],
+			words: ['Done.'],
+			ran: false,
+		})
+		expect(turnWork(thread, 2)).toEqual({
+			commands: ['printf x > report.md'],
+			printed: ['?? mine.md'],
+			words: [],
+			ran: true,
+		})
 	})
 })

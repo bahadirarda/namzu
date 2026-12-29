@@ -686,6 +686,7 @@ type AcpLiveSession = Pick<
 	| 'syncPluginServers'
 	| 'retryPluginMcpServer'
 	| 'autoRouteOf'
+	| 'endCutReplyAgents'
 	| 'retryMcpServer'
 	| 'mcpSkillMenu'
 	| 'toolServerDefinitions'
@@ -853,6 +854,8 @@ function askerRootsOf(
 }
 
 interface AcpRuntimeRecord {
+	/** Takes down the cards of agents whose reply is over, when the conversation is closed. */
+	asksBeside?: AbortController
 	/** Where the project's own files are read: the conversation's worktree when it has one, else `cwd`. */
 	readonly folder: string
 	/** The model may ask for this conversation to be moved into a worktree of its own. */
@@ -2845,6 +2848,8 @@ export function createCliAcpRuntime(
 			// A reply that is running keeps what it began with.
 			if (existing.route || !(await signInBehind(existing))) return existing
 			// Nothing new goes out on the old sign-in: built again, or refused while work runs.
+			// Those kept beside a paused or failed reply end with the sign-in they were started under.
+			if (!computer) await existing.session.endCutReplyAgents?.()
 			if (records.get(sessionId) === existing) {
 				if (computer || hasRunningWork(existing)) throw signInRefusal(Boolean(computer))
 				if (selecting.has(sessionId) || undoing.has(sessionId))
@@ -3540,8 +3545,8 @@ export function createCliAcpRuntime(
 					...(releaseCopy ? { releaseCopy } : {}),
 					session: candidate,
 					ownedPal: !!palBinding,
-					// The reply waits as its agents do. A reply that paused instead would end its turn,
-					// and that cancels the agents still waiting beside it.
+					// The reply waits for the network as its agents do, rather than spending its counted
+					// tries and pausing.
 					...(host === HOSTS.acpDesktop && !palBinding
 						? { connectionWait: TERMINAL_CONNECTION_WAIT }
 						: {}),
@@ -3854,6 +3859,7 @@ export function createCliAcpRuntime(
 		records.delete(sessionId)
 		contextReads.delete(sessionId)
 		contextTracker.forget(sessionId)
+		record.asksBeside?.abort()
 		try {
 			record.stopProjectMcpReview?.()
 			record.stopJobNews?.()
@@ -4225,6 +4231,13 @@ export function createCliAcpRuntime(
 		)
 			runtimeOptions.announce?.(WORK_ENDED_NOTIFICATION, { sessionId })
 	}
+	/** Aborted once the message or retry an asker belongs to has returned: its reply is over. */
+	const replyEnds = new WeakMap<object, AbortController>()
+	const replyEndOf = (ask: object): AbortController => {
+		const end = replyEnds.get(ask) ?? new AbortController()
+		replyEnds.set(ask, end)
+		return end
+	}
 	/** How a turn of this conversation asks the person, for a new message and a repeated one. */
 	const personAskOf = (
 		sessionId: string,
@@ -4242,6 +4255,7 @@ export function createCliAcpRuntime(
 			readonly livePoint?: unknown
 		},
 	) => {
+		const over = replyEndOf(ask).signal
 		return async (request: {
 			sessionId?: unknown
 			toolCalls: readonly (MustAskCall & {
@@ -4276,46 +4290,70 @@ export function createCliAcpRuntime(
 			if (thread) return thread()
 			// A teammate's ask is put to the person with the member's name on it.
 			const teammate = record.session.teammateAsking?.(request)
-			const asked = ask({
-				sessionId,
-				...(teammate ? { teammate } : {}),
-				...(livePoint
-					? { signal: request.signal ? AbortSignal.any([request.signal, signal]) : signal }
-					: request.signal
-						? { signal: request.signal }
-						: {}),
-				toolCalls: await withPreviews(request.toolCalls, askerRootsOf(record, teammate), {
-					askEveryCall: request.screenConsent === true,
-					siteQuestions: paneSessions.has(sessionId) && nextActsInPane(record.session.browser),
-					...(request.reason ? { reason: request.reason } : {}),
-					browser: (call) =>
-						record.session.describeBrowserCall?.(call.name, call.input) ??
-						Promise.resolve(undefined),
-					computer: (call) =>
-						record.session.describeComputerUseCall?.(call.name, call.input, request.signal) ??
-						Promise.resolve(undefined),
-					settingChange: (call) =>
-						call.name === SET_SETTING_TOOL
-							? describeAgentChange(settingsContext(record.folder), call.input)
-							: undefined,
-					workflow: (call) => {
-						const workflows = record.session.workflows
-						if (!workflows) return undefined
-						return buildWorkflowReview(call.input, {
-							readScript: workflows.readScript,
-							describeResume: workflows.describeResume,
-							limits: record.workflowLimits,
-						})
-					},
-				}),
+			const toolCalls = await withPreviews(request.toolCalls, askerRootsOf(record, teammate), {
+				askEveryCall: request.screenConsent === true,
+				siteQuestions: paneSessions.has(sessionId) && nextActsInPane(record.session.browser),
+				...(request.reason ? { reason: request.reason } : {}),
+				browser: (call) =>
+					record.session.describeBrowserCall?.(call.name, call.input) ?? Promise.resolve(undefined),
+				computer: (call) =>
+					record.session.describeComputerUseCall?.(call.name, call.input, request.signal) ??
+					Promise.resolve(undefined),
+				settingChange: (call) =>
+					call.name === SET_SETTING_TOOL
+						? describeAgentChange(settingsContext(record.folder), call.input)
+						: undefined,
+				workflow: (call) => {
+					const workflows = record.session.workflows
+					if (!workflows) return undefined
+					return buildWorkflowReview(call.input, {
+						readScript: workflows.readScript,
+						describeResume: workflows.describeResume,
+						limits: record.workflowLimits,
+					})
+				},
 			})
-			let outcome: Awaited<typeof asked>
+			const question = { sessionId, ...(teammate ? { teammate } : {}), toolCalls }
+			const put = runtimeOptions.askSession
+			/**
+			 * For an agent whose reply is over: beside the conversation, where the card is shown and
+			 * stays up with no reply running. The reply's own asker would be refused unseen.
+			 */
+			const beside = put
+				? () => {
+						record.asksBeside ??= new AbortController()
+						const closes = [signal, record.asksBeside.signal, request.signal]
+						return put({
+							...question,
+							outsideTurn: true,
+							signal: AbortSignal.any(closes.filter((entry) => entry !== undefined)),
+						})
+					}
+				: undefined
+			// What takes the reply's own card down: the request taken back, and the reply ending.
+			const closes = [
+				request.signal,
+				livePoint ? signal : undefined,
+				beside ? over : undefined,
+			].filter((entry) => entry !== undefined)
+			let outcome: Awaited<ReturnType<typeof ask>>
 			try {
-				outcome = await asked
+				if (beside && over.aborted && !signal.aborted) outcome = await beside()
+				else
+					try {
+						outcome = await ask({
+							...question,
+							...(closes.length ? { signal: AbortSignal.any(closes) } : {}),
+						})
+					} catch (error) {
+						// The reply ended with this card still open: asked again, so that it stays.
+						if (!beside || !over.aborted || signal.aborted || request.signal?.aborted) throw error
+						outcome = await beside()
+					}
 			} catch (error) {
-				// A thread outlives the reply it asks through; once that reply stopped, its asker
-				// refuses. The call is not run, and the thread is told nobody was asked.
-				if (!teammate || !signal.aborted) throw error
+				// A thread or an agent outlives the reply it asks through; once that reply stopped or
+				// ended, its asker refuses. The call is not run, and it is told nobody was asked.
+				if (!(beside && over.aborted) && (!teammate || !signal.aborted)) throw error
 				return { kind: 'reject' as const, feedback: NOBODY_ASKED_FEEDBACK }
 			}
 			// The person who answered the card is the one the journal names.
@@ -5512,40 +5550,54 @@ export function createCliAcpRuntime(
 		awaitingNetwork.set(sessionId, turnId)
 		signal.addEventListener('abort', () => awaitingNetwork.delete(sessionId), { once: true })
 	}
+	/** Marks the asker of a message or a retry as over once that has returned. */
+	const untilOver = async <T>(ask: object, reply: () => Promise<T>): Promise<T> => {
+		const end = new AbortController()
+		replyEnds.set(ask, end)
+		try {
+			return await reply()
+		} finally {
+			end.abort()
+		}
+	}
 	const gateway: AcpAgentGateway = {
 		...singleRun,
 		prompt: (request) => {
 			personActed(request.sessionId)
 			// The request names the mode chosen up to now.
 			personModes.delete(request.sessionId)
-			return runWithAutoResume({
-				onPersonAction: watchPerson(request.sessionId),
-				onOutage: onOutageOf(request.sessionId, request.signal),
-				run: (onEvent) => prompts.run({ ...request, onEvent }),
-				resume: (target, onEvent) =>
-					resumePausedRun.call(singleRun, { ...request, ...target, onEvent }),
-				resumable: () => resumableTurn(request.sessionId, request.cwd, request.signal),
-				onEvent: request.onEvent,
-				signal: request.signal,
-			})
+			return untilOver(request.ask, () =>
+				runWithAutoResume({
+					onPersonAction: watchPerson(request.sessionId),
+					onOutage: onOutageOf(request.sessionId, request.signal),
+					run: (onEvent) => prompts.run({ ...request, onEvent }),
+					resume: (target, onEvent) =>
+						resumePausedRun.call(singleRun, { ...request, ...target, onEvent }),
+					resumable: () => resumableTurn(request.sessionId, request.cwd, request.signal),
+					onEvent: request.onEvent,
+					signal: request.signal,
+				}),
+			)
 		},
 		retry: (request) => {
 			personActed(request.sessionId)
 			personModes.delete(request.sessionId)
-			return runWithAutoResume({
-				onPersonAction: watchPerson(request.sessionId),
-				onOutage: onOutageOf(request.sessionId, request.signal),
-				run: async (onEvent) => {
-					// Tried again by the person: a changed setting or key is taken up first.
-					await takeChangedSettings(request.sessionId)
-					return resumePausedRun.call(singleRun, { ...request, onEvent })
-				},
-				resume: (target, onEvent) =>
-					resumePausedRun.call(singleRun, { ...request, ...target, onEvent }),
-				resumable: () => resumableTurn(request.sessionId, request.cwd, request.signal),
-				onEvent: request.onEvent,
-				signal: request.signal,
-			})
+			return untilOver(request.ask, () =>
+				runWithAutoResume({
+					onPersonAction: watchPerson(request.sessionId),
+					onOutage: onOutageOf(request.sessionId, request.signal),
+					run: async (onEvent) => {
+						// Tried again by the person: a changed setting or key is taken up first.
+						await takeChangedSettings(request.sessionId)
+						return resumePausedRun.call(singleRun, { ...request, onEvent })
+					},
+					resume: (target, onEvent) =>
+						resumePausedRun.call(singleRun, { ...request, ...target, onEvent }),
+					resumable: () => resumableTurn(request.sessionId, request.cwd, request.signal),
+					onEvent: request.onEvent,
+					signal: request.signal,
+				}),
+			)
 		},
 	}
 
@@ -7309,6 +7361,8 @@ export function createCliAcpRuntime(
 				const existing = records.get(sessionId)
 				if (existing?.route || existing?.session.jobs?.().some((job) => job.status === 'running'))
 					throw new Error('Stop this conversation’s active work before changing its model.')
+				// Those kept beside a paused or failed reply end with the model they were started under.
+				await existing?.session.endCutReplyAgents?.()
 				if (existing && workingAgentsOf(existing.session))
 					throw new Error(
 						'This conversation has agents at work. Stop or pause them before changing the model: closing the engine would cut them short.',
@@ -7356,6 +7410,8 @@ export function createCliAcpRuntime(
 				if (autoIsActive(sessionId, bootstrapCtx.config, false)) return
 				if (existing?.route || existing?.session.jobs?.().some((job) => job.status === 'running'))
 					throw new Error('Stop this conversation’s active work before changing its model.')
+				// Those kept beside a paused or failed reply end with the model they were started under.
+				await existing?.session.endCutReplyAgents?.()
 				if (existing && workingAgentsOf(existing.session))
 					throw new Error(
 						'This conversation has agents at work. Stop or pause them before changing the model: closing the engine would cut them short.',

@@ -190,3 +190,22 @@ it('goes on to the next box move after one that was refused', async () => {
 	await expect(refused).rejects.toThrow('refused')
 	await expect(next).resolves.toBeUndefined()
 })
+
+it('says a move is on its way until the last one has settled', async () => {
+	const moves = boxMoveQueue()
+	expect(moves.busy()).toBe(false)
+	let finish = () => {}
+	const first = moves(
+		() =>
+			new Promise<void>((resolve) => {
+				finish = resolve
+			}),
+	)
+	expect(moves.busy()).toBe(true)
+	const second = moves(() => Promise.reject(new Error('no room')))
+	finish()
+	await first
+	await expect(second).rejects.toThrow('no room')
+	await Promise.resolve()
+	expect(moves.busy()).toBe(false)
+})

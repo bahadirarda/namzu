@@ -1620,3 +1620,78 @@ describe('taking back a task to send it again with what was added', () => {
 		expect(host.send).toHaveBeenCalledOnce()
 	})
 })
+
+describe('a live task that ran and ended by itself', () => {
+	const finishedWith = async (
+		verdicts: readonly ('confirmed' | 'sent' | 'not_sent' | 'failed' | 'looked')[],
+		result?: string,
+		failedCall?: boolean,
+	) => {
+		const { task, host } = fixture()
+		await task.send('Type the name and send it.', undefined, 'live')
+		for (const verdict of verdicts)
+			task.observe({
+				kind: 'computer-step',
+				sessionId: 'own',
+				step: { sessionId: 'own', at: '2026-01-01T00:00:00.000Z', action: 'Pressed', verdict },
+			})
+		if (failedCall)
+			task.observe({
+				kind: 'update',
+				sessionId: 'own',
+				projectId: 'project',
+				update: {
+					kind: 'tool_call',
+					toolCallId: 'c1',
+					title: 'computer_use',
+					status: 'failed',
+					view: { kind: 'generic', label: 'computer_use' },
+				},
+			})
+		task.observe({
+			...done,
+			update: {
+				...done.update,
+				turnId: 'private',
+				...(result ? { result } : {}),
+			},
+		})
+		task.observe(idle)
+		expect(host.finished).toHaveBeenCalledTimes(1)
+		return host.finished.mock.calls[0]?.[0]
+	}
+
+	it.each([
+		['one step went out', ['sent']],
+		['one step was checked', ['confirmed']],
+		['a look followed the step', ['sent', 'looked']],
+		['a later step put a failed one right', ['failed', 'sent']],
+	] as const)('is delivered where %s', async (_, verdicts) => {
+		expect(await finishedWith(verdicts)).toBe('delivered')
+	})
+
+	it.each(['Done.', 'I typed the name and sent it.', 'The message has been sent.'])(
+		'is delivered where the answer claims it: %s',
+		async (answer) => {
+			expect(await finishedWith(['sent', 'confirmed'], answer)).toBe('delivered')
+			expect(await finishedWith([], answer)).toBe('failed')
+		},
+	)
+
+	it.each([
+		['I cannot type into the password field.', ['sent']],
+		['Done.', ['sent']],
+		['3973', ['sent', 'sent']],
+	] as const)('is not delivered after a failed computer call (%s)', async (answer, verdicts) => {
+		expect(await finishedWith(verdicts, answer, true)).not.toBe('delivered')
+	})
+
+	it.each([
+		['no step was told', []],
+		['it only looked', ['looked']],
+		['its last step failed', ['sent', 'failed']],
+		['its last step did not go out', ['sent', 'not_sent', 'looked']],
+	] as const)('stays unverified where %s', async (_, verdicts) => {
+		expect(await finishedWith(verdicts)).toBe('unverified')
+	})
+})

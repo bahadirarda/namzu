@@ -107,6 +107,9 @@ async function waitForText(screen: Screen, text: string): Promise<void> {
 		await screen.waitForRender()
 		await new Promise<void>((resolve) => setImmediate(resolve))
 	}
+	// A frame is written before the effects of its commit run, and a box takes keys from one of
+	// them: a key sent in between reaches nobody, and this test would wait for an answer for ever.
+	await screen.waitForRender()
 }
 
 it('starts the selected mode in a fresh conversation with the handover as its first message', async () => {

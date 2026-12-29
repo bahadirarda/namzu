@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
+import { waitForFile } from '../../../__fixtures__/shell-waits.js'
 
 import { PluginLifecycleManager } from '../../../plugin/lifecycle.js'
 import { type ShellHooksConfig, attachShellHooks } from '../../../plugin/shell-hook.js'
@@ -1024,7 +1025,7 @@ describe('matching hooks run in parallel and their answers combine', () => {
 				pre_tool_use: [
 					// Waits for the file the second hook writes. Run one after the other,
 					// it would wait for ever and the test would hit Vitest's own timeout.
-					{ command: script(`until [ -e ${gate} ]; do sleep 0.05; done\nexit 0\n`) },
+					{ command: script(`${waitForFile(gate, scratch)}\nexit 0\n`) },
 					{ command: script(`touch ${gate}\nexit 0\n`) },
 				],
 			},

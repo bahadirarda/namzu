@@ -13,7 +13,8 @@ export type TaskOutcome =
 	| 'cancelled'
 	| 'failed'
 	| 'unverified'
-	/** One click went out. Its effect is for the next picture to show. */
+	/** Input went out: one click, or the steps of a task that then ended by itself. Its effect is for
+	 * the next picture to show. */
 	| 'delivered'
 	/** Definitely no input. Asking again cannot repeat anything. */
 	| 'refused'
@@ -207,6 +208,8 @@ export class ControlSession {
 	private fieldDraft = false
 	/** The task under way has done more than look, so asking for it again could do something twice. */
 	private acted = false
+	/** The newest step of this task that was not a look went out. */
+	private stepWentOut = false
 	/** Calls of the computer tool still running. What one did is known once it ends. */
 	private readonly calls = new Set<string>()
 	/** The request has not reached the engine yet. */
@@ -337,6 +340,7 @@ export class ControlSession {
 		this.awaitingTurn = true
 		this.hostIdle = false
 		this.acted = false
+		this.stepWentOut = false
 		this.calls.clear()
 		this.live = source === 'live'
 		this.selection = point ? 'pending' : undefined
@@ -465,6 +469,9 @@ export class ControlSession {
 		else if (event.kind === 'computer-pointer') done = event.point.kind !== 'move'
 		else if (event.kind === 'update' && event.update.kind === 'tool_call') {
 			const { title, toolCallId, status } = event.update
+			// A call that failed or was refused outweighs the steps that went out before it, and its
+			// own step that stopped partway.
+			if (title === COMPUTER_USE_TOOL_NAME && status === 'failed') this.stepWentOut = false
 			if (title !== COMPUTER_USE_TOOL_NAME) done = true
 			else if (status === 'pending') this.calls.add(toolCallId)
 			else if (this.calls.delete(toolCallId)) this.takeBack()
@@ -481,11 +488,13 @@ export class ControlSession {
 		if (event.kind === 'computer-step') {
 			const { action, app, control, verdict } = event.step
 			// A look changes nothing and is no step of the work.
-			if (event.sessionId === id && verdict !== 'looked')
+			if (event.sessionId === id && verdict !== 'looked') {
+				this.stepWentOut = verdict === 'confirmed' || verdict === 'sent'
 				this.host.kept?.(
 					verdict === 'confirmed' ? 'done' : verdict === 'sent' ? 'sent' : 'unsure',
 					`${action}${control ? ` “${control}”` : ''}${app ? ` in ${app}` : ''}${verdict === 'not_sent' || verdict === 'failed' ? ' (did not happen)' : ''}`,
 				)
+			}
 			return
 		}
 		if (event.kind === 'conversation-removed' && event.sessionId === id) {
@@ -694,7 +703,22 @@ export class ControlSession {
 					running: false,
 					...(draftUnknown ? { error: this.unverifiedInput() } : quiet ? {} : { error: issue }),
 				})
-				this.host.finished?.('failed')
+				// The words of a claim are kept off the bar, and the steps still say the task ran.
+				if (
+					issue === warning &&
+					this.live &&
+					!this.fieldDraft &&
+					this.stepWentOut &&
+					turnId?.trim() &&
+					panelReport === undefined &&
+					event.update.panelAppFrontmost === undefined &&
+					event.update.panelAppName === undefined &&
+					event.update.panelEffect === undefined &&
+					event.update.panelToggleOff === undefined
+				) {
+					this.noteUnverified('voiceReceiptTextOnly')
+					this.finish('delivered')
+				} else this.host.finished?.('failed')
 				return
 			}
 			if (!answer) {
@@ -814,9 +838,12 @@ export class ControlSession {
 				if (typeof turnId !== 'string' || !turnId.trim()) this.noteUnverified('voiceReceiptUnbound')
 				// A bound answer without a local report may be a clarification or
 				// a provider response. Its text cannot distinguish the two.
-				else if (panelReport === undefined && error === undefined && noEffectMetadata)
+				else if (panelReport === undefined && error === undefined && noEffectMetadata) {
 					this.noteUnverified('voiceReceiptTextOnly')
-				else if (!local || error !== undefined) this.noteUnverified('voiceReceiptMissing')
+					// A task whose steps went out and that ended by itself ran. Told as failed, the whole of
+					// it would be asked for again.
+					if (this.stepWentOut) outcome = 'delivered'
+				} else if (!local || error !== undefined) this.noteUnverified('voiceReceiptMissing')
 				else if (panelReport === 'app') this.noteUnverified('voiceAppUnverified')
 				else if (noEffectMetadata) {
 					const cause = windowCause(result)

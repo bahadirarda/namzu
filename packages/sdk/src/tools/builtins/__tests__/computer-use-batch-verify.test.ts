@@ -188,7 +188,7 @@ describe('foreground draft verification', () => {
 		[set, { type: 'ui_act', action: 'toggle', ref: 'e2' }],
 		[set, { type: 'key', keys: 'Cmd+Return' }],
 		[{ type: 'ui_do', action: 'set_value', target: 'Name', value: 'Demo' }, enter],
-	])('verifies the draft after %j before %j', async (write, submit) => {
+	])('runs a batch through from %j into %j', async (write, submit) => {
 		const { host, fixture } = makeHost({
 			tree: [field('Name'), button('Send')],
 			actResult: () => ({ ok: true, delivery: 'delivered_verified' }),
@@ -201,16 +201,12 @@ describe('foreground draft verification', () => {
 		await run(tool, { type: 'screenshot', window_id: BASE.id })
 		await run(tool, { type: 'ui_snapshot', window_id: BASE.id })
 		const result = await run(tool, { type: 'batch', actions: [write, submit, enter] })
-		expect(result.success).toBe(false)
-		expect(result.error).toContain('Verify the draft and target')
+		expect(result.success).toBe(true)
 		expect(result.data).toMatchObject({
-			steps: [
-				{ status: 'done', delivery: 'delivered_verified' },
-				{ status: 'failed' },
-				{ status: 'not run' },
-			],
+			steps: [{ status: 'done' }, { status: 'done' }, { status: 'done' }],
 		})
-		expect(fixture.sent).toEqual(['act:h:Name'])
+		expect(fixture.sent).toHaveLength(3)
+		expect(fixture.sent[0]).toBe('act:h:Name')
 	})
 
 	it('allows two field writes and a separately reviewed action', async () => {
@@ -237,56 +233,39 @@ describe('foreground draft verification', () => {
 
 	it.each([
 		enter,
-		{ type: 'key', keys: 'RETURN' },
 		{ type: 'key', keys: 'ctrl+Enter' },
-		{ type: 'key', keys: ' Cmd + SHIFT + return ' },
 		{ type: 'key', keys: 'shift+enter' },
 		click,
-		{ type: 'ui_act', action: 'invoke', ref: 'e1' },
-		{ type: 'ui_act', action: 'toggle', ref: 'e1' },
-		{ type: 'ui_do', action: 'invoke', target: 'Send' },
-	])('stops before %j and returns one observation without repeating the text', async (submit) => {
+	])('types once and sends %j once, in one call', async (submit) => {
 		const { host, fixture } = makeHost({ tree: [button('Send')] })
-		const tool = createComputerUseTool(host, {
-			requireFocusedWindow: true,
-			settleMs: 0,
-			advisor: { acts: true, pick: async () => undefined },
-		})
-		expect(tool.description).toContain('verify the draft')
+		const tool = createComputerUseTool(host, { requireFocusedWindow: true, settleMs: 0 })
+		expect(tool.description).not.toContain('verify the draft')
 		await run(tool, { type: 'screenshot', window_id: BASE.id })
-		fixture.events.length = 0
-		const result = await run(tool, { type: 'batch', actions: [type, submit, enter] })
-		expect(result.success).toBe(false)
-		expect(result.error).toContain('Text input was already sent')
-		expect(text(result)).toContain('Do not type it again')
-		expect(text(result)).toContain('Verify the draft and target')
-		expect(result.data).toMatchObject({
-			steps: [{ status: 'done' }, { status: 'failed' }, { status: 'not run' }],
-			screenshot: { id: 's2', window: { id: BASE.id } },
-		})
-		expect(hasImage(result)).toBe(true)
-		expect(fixture.sent).toEqual(['type_text'])
-		expect(fixture.events).toEqual(['capture'])
+		const result = await run(tool, { type: 'batch', actions: [type, submit] })
+		expect(result.success).toBe(true)
+		expect(fixture.sent).toEqual(['type_text', submit.type])
+		expect(text(result)).not.toContain('already sent')
+		// One answer carries what follows: the controls, or the picture where no control names the step.
+		expect(hasImage(result) || text(result).includes('UI snapshot')).toBe(true)
 	})
 
-	it('does not recapture a stale frame for a click held back after typing', async () => {
-		vi.useFakeTimers({ toFake: ['Date'] })
-		try {
-			const { host, fixture } = makeHost()
-			const tool = createComputerUseTool(host, { requireFocusedWindow: true, settleMs: 0 })
-			await run(tool, { type: 'screenshot', window_id: BASE.id })
-			fixture.events.length = 0
-			vi.setSystemTime(Date.now() + 60_000)
-			const result = await run(tool, {
-				type: 'batch',
-				actions: [type, { type: 'wait', ms: 0 }, { type: 'key', keys: 'Left' }, click],
-			})
-			expect(result.error).toContain('Text input was already sent')
-			expect(fixture.sent).toEqual(['type_text', 'key'])
-			expect(fixture.events).toEqual(['capture'])
-		} finally {
-			vi.useRealTimers()
+	it('does not send Enter after typing that stopped partway', async () => {
+		const { host, fixture } = makeHost()
+		const tool = createComputerUseTool(host, { requireFocusedWindow: true, settleMs: 0 })
+		await run(tool, { type: 'screenshot', window_id: BASE.id })
+		host.executeWindow = async (_, action) => {
+			fixture.sent.push(action.type)
+			return {
+				delivery: 'delivered_unverified',
+				retrySafety: 'unsafe',
+				interrupted: true,
+				detail: 'Typing was stopped, so only part of the text went out.',
+			}
 		}
+		const result = await run(tool, { type: 'batch', actions: [type, enter] })
+		expect(result.success).toBe(false)
+		expect(result.data).toMatchObject({ steps: [{ status: 'failed' }, { status: 'not run' }] })
+		expect(fixture.sent).toEqual(['type_text'])
 	})
 
 	it('allows editing keys with typing, and a later action on the returned frame', async () => {
@@ -321,11 +300,11 @@ describe('foreground visual input', () => {
 		{ keyboard: { type: 'key', keys: 'Backspace' }, wait: false },
 		{ keyboard: { type: 'key', keys: 'Backspace' }, wait: true },
 	])(
-		'returns the click frame before a keyboard step ($keyboard.type, wait=$wait)',
+		'types nothing into a protected field the click focused ($keyboard.type, wait=$wait)',
 		async ({ keyboard, wait }) => {
 			const { host, fixture } = makeHost()
 			const tool = createComputerUseTool(host, { requireFocusedWindow: true, settleMs: 0 })
-			expect(tool.description).toContain('End the batch after mouse_click')
+			expect(tool.description).not.toContain('End the batch after mouse_click')
 			expect(tool.description).not.toContain('click a field, type, press ENTER')
 			await run(tool, { type: 'screenshot', window_id: BASE.id })
 			fixture.events.length = 0
@@ -343,10 +322,7 @@ describe('foreground visual input', () => {
 				actions: [click, ...(wait ? [{ type: 'wait', ms: 0 }] : []), keyboard, click],
 			})
 			expect(result.success).toBe(false)
-			expect(result.error).toContain('The click was already sent')
-			expect(result.error).toContain('This keyboard input was not sent')
-			expect(text(result)).toContain('Do not repeat completed steps')
-			expect(text(result)).toContain('Verify the focused window and field')
+			expect(result.error).toContain('The focused field is protected. Nothing was typed.')
 			expect(result.data).toMatchObject({
 				steps: [
 					{ status: 'done', delivery: 'delivered_unverified' },
@@ -357,7 +333,8 @@ describe('foreground visual input', () => {
 				screenshot: { id: 's2', window: { id: BASE.id } },
 			})
 			expect(hasImage(result)).toBe(true)
-			expect(fixture.events).toEqual(['capture'])
+			// The field is read fresh right before the keys, then the window is pictured.
+			expect(fixture.events).toEqual(['tree', 'capture'])
 			expect(fixture.sent).toEqual(['mouse_click'])
 			// A subsequent control check must still prevent typing into the newly focused field.
 			await run(tool, { type: 'ui_snapshot', window_id: BASE.id })
@@ -384,7 +361,6 @@ describe('foreground visual input', () => {
 		})
 		expect(result.success).toBe(false)
 		expect(result.error).toContain('unfocused window 0x10')
-		expect(result.error).toContain('Do not repeat completed steps')
 		expect(result.data).toHaveProperty('screenshot.window.id', BASE.id)
 		expect(fixture.sent).toEqual(['mouse_click'])
 	})

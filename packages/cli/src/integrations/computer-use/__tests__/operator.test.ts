@@ -380,9 +380,10 @@ describe('the operator prompt', () => {
 			expect(prompt).toContain('Never substitute a click')
 			expect(prompt).toContain('Check the returned post-action image')
 			expect(prompt).toContain('Verify the insertion point before typing')
-			expect(prompt).toContain('End a batch after a click before sending keys or text')
+			// A batch is not cut between a click or typing and what follows it.
+			expect(prompt).not.toContain('End a batch after a click')
 			expect(prompt).toContain('one type_text action')
-			expect(prompt).toContain('Never batch typing and submission')
+			expect(prompt).not.toContain('Never batch typing')
 			expect(prompt).toContain('If the user intervenes, pause and reassess')
 			expect(prompt).toContain('Put the exact key actions in one batch')
 			expect(prompt).toContain('Never replay a batch')

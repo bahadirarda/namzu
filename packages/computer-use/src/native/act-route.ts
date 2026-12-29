@@ -62,9 +62,7 @@ export function judgeHelperAct(
 			retrySafety: action === 'select' ? 'safe' : 'unsafe',
 			...readBack,
 			detail: `pressed ${what}, nothing changed${observed !== undefined ? ` (state: ${observed})` : ''}.${
-				action === 'select'
-					? ''
-					: ' It may show the change late, and a second press would undo it: look before pressing again.'
+				action === 'select' ? '' : ' It may show the change late, and a second press would undo it.'
 			}`,
 		}
 	return {
@@ -72,6 +70,6 @@ export function judgeHelperAct(
 		delivery: 'delivered_unverified',
 		retrySafety: 'unsafe',
 		...readBack,
-		detail: `${what} was pressed through its own pattern, but it has no state to read back. Look at the window before repeating it.`,
+		detail: `${what} was pressed through its own pattern, but it has no state to read back.`,
 	}
 }

@@ -134,9 +134,12 @@ export function boxToTakeAlong(
  * Box moves run one after the other, so that each reads what the one before left. A move asked of a
  * quiet queue starts at once: a held send asks what moved in the same commit.
  */
-export function boxMoveQueue(): (move: () => Promise<void>) => Promise<void> {
+export function boxMoveQueue(): ((move: () => Promise<void>) => Promise<void>) & {
+	/** A move is on its way. */
+	busy: () => boolean
+} {
 	let tail: Promise<void> | undefined
-	return (move) => {
+	const queued = (move: () => Promise<void>) => {
 		const run = tail ? tail.then(move) : move()
 		const settled: Promise<void> = run
 			.catch(() => undefined)
@@ -146,4 +149,5 @@ export function boxMoveQueue(): (move: () => Promise<void>) => Promise<void> {
 		tail = settled
 		return run
 	}
+	return Object.assign(queued, { busy: () => tail !== undefined })
 }

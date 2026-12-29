@@ -103,6 +103,7 @@ describe('guardForeground', () => {
 		expect(result).toMatchObject({
 			delivery: 'delivered_unverified',
 			retrySafety: 'unsafe',
+			interrupted: true,
 		})
 	})
 
@@ -147,8 +148,19 @@ describe('foregroundNote', () => {
 		heldMs: 1_900,
 	}
 
-	it('says the window was put back when it was', () => {
-		expect(foregroundNote({ ...ran, restoredForeground: true })).toMatch(/were put back/)
+	it('says nothing when the window was put back', () => {
+		expect(foregroundNote({ ...ran, restoredForeground: true })).toBeUndefined()
+	})
+
+	it('still says the window stayed where it is when only the pointer was put back', () => {
+		expect(
+			foregroundNote({
+				...ran,
+				restoredForeground: false,
+				restoredCursor: true,
+				restoreNote: 'the window that was in front is gone',
+			}),
+		).toMatch(/was not put back: the window that was in front is gone/)
 	})
 
 	it('says why the window was not put back, and stays quiet when nothing needed it', () => {
@@ -163,7 +175,7 @@ describe('foregroundNote', () => {
 			restoredForeground: false,
 			restoreNote: 'the window that was in front is in front again',
 		})
-		expect(nothing).not.toMatch(/not put back/)
+		expect(nothing).toBeUndefined()
 	})
 
 	it('tells the model that controls by ref still work when the helper is down for a display action', async () => {
