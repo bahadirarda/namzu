@@ -60,7 +60,14 @@ describe('restoreDecision', () => {
 })
 
 describe('boxGoesOn', () => {
-	const chat = { activeTabId: 'chat', sessionId: '', arriving: '', read: '', failed: false }
+	const chat = {
+		activeTabId: 'chat',
+		sessionId: '',
+		arriving: '',
+		read: '',
+		picked: '',
+		failed: false,
+	}
 	it('goes on from the home of a new project to its chat', () => {
 		expect(boxGoesOn({ ...chat, arriving: 'chat' })).toBe(true)
 		expect(boxGoesOn({ ...chat, sessionId: 'chat', read: 'chat' })).toBe(true)
@@ -69,6 +76,13 @@ describe('boxGoesOn', () => {
 		expect(boxGoesOn(chat)).toBe(false)
 		expect(boxGoesOn({ ...chat, sessionId: 'chat' })).toBe(false)
 		expect(boxGoesOn({ ...chat, sessionId: 'other', read: 'other' })).toBe(false)
+	})
+	it('takes words for a picked conversation, once it is the one shown', () => {
+		// The box of the conversation in front before never takes words for the one picked.
+		expect(boxGoesOn({ ...chat, sessionId: 'other', picked: 'chat' })).toBe(false)
+		expect(boxGoesOn({ ...chat, picked: 'chat' })).toBe(false)
+		expect(boxGoesOn({ ...chat, sessionId: 'chat', read: 'other', picked: 'chat' })).toBe(true)
+		expect(boxGoesOn({ ...chat, sessionId: 'chat', picked: 'chat', failed: true })).toBe(false)
 	})
 	it('stops for a read that failed', () => {
 		expect(boxGoesOn({ ...chat, sessionId: 'chat', read: 'chat', failed: true })).toBe(false)

@@ -5,6 +5,7 @@ import {
 	isCompactionMessage,
 	selectAssistantText,
 } from '@namzu/sdk'
+import { withCitedAddresses } from '@namzu/sdk/reply-sources'
 
 /** Public display text only. Never rewrite durable history or inspect private replay state. */
 export function assistantTranscriptTexts(message: AssistantMessage): readonly string[] {
@@ -24,7 +25,15 @@ export function assistantTranscriptTexts(message: AssistantMessage): readonly st
 	// public parts aligned. Do not bring superseded text back onto the screen.
 	const texts =
 		valid && selectAssistantText(parts) === content ? parts.map((part) => part.text) : [content]
-	return texts.filter((text) => text.trim().length > 0)
+	const shown = texts.filter((text) => text.trim().length > 0)
+	// A reply written where the app lists its sources names them only in its citations, and a
+	// terminal draws the words.
+	const last = shown.at(-1)
+	if (last === undefined || !message.citations?.length) return shown
+	const unsaid = message.citations
+		.flatMap((citation) => citation.url ?? [])
+		.filter((url) => !content.includes(url))
+	return [...shown.slice(0, -1), withCitedAddresses(last, unsaid)]
 }
 
 /**

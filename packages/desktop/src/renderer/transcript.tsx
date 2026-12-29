@@ -25,6 +25,7 @@ import { replyTextOf } from '../shared/reply.js'
 import type { ScheduleResultAnswer } from '../shared/schedule-protocol.js'
 import { serviceAskText } from '../shared/service-asks.js'
 import type { TranscriptDetail } from '../shared/settings-protocol.js'
+import { readShellRecord } from '../shared/shell-record.js'
 import { THREAD_NEWS_HINT, type ThreadNews, threadNewsLine } from '../shared/thread-news.js'
 import {
 	type ActivityActions,
@@ -37,6 +38,7 @@ import {
 } from './activity-actions.js'
 import { AttachmentList } from './attachment-list.js'
 import { AttachmentSessionContext } from './attachment-picture.js'
+import { shownReplyText } from './citation-model.js'
 import { ReplySources } from './citation-pill.js'
 import { COMPACTING_TEXT, COMPACTION_FAILED_TEXT, compactedText } from './context-ring.js'
 import { isDecisionTool } from './decision-model.js'
@@ -67,6 +69,8 @@ import { RewindLine } from './rewind-line.js'
 import { useSavedToolOutput } from './saved-tool-output.js'
 import { scheduleCreatedOfTool } from './schedule-review-card-model.js'
 import { ScheduledResultRow } from './scheduled-results.js'
+import { ShellCell } from './shell-cell-view.js'
+import { shellRecordCell } from './shell-record-cell.js'
 import { savedSkillOfTool } from './skill-save-card-model.js'
 import { StepPictures } from './step-pictures.js'
 import { ThreadCards, startedThreads } from './thread-cards.js'
@@ -280,7 +284,8 @@ function Entry({
 			>
 				<MessageContent
 					className="message-body"
-					text={message.text}
+					text={settled ? shownReplyText(message.text, message.citations) : message.text}
+					citations={settled ? message.citations : undefined}
 					markdown
 					settled={settled}
 					writing={writing !== undefined}
@@ -302,6 +307,8 @@ function Entry({
 	// The person's last message, being changed where it stands: an editor, and no row under it.
 	const edited =
 		editing !== null && message?.role === 'user' && message.messageId === editing.messageId
+	// The person's own "!" command, drawn as the command it was rather than as words they said.
+	const command = message?.role === 'user' ? readShellRecord(message.text) : undefined
 	return message?.text.trim() || message?.attachments?.length || edited ? (
 		<Message
 			from={message.role}
@@ -328,6 +335,16 @@ function Entry({
 			{/* A message of attachments alone has no bubble, unless it has to say it did not go. */}
 			{edited ? (
 				<MessageContent className="message-bubble editing">{editing?.editor}</MessageContent>
+			) : command ? (
+				<MessageContent className="message-command">
+					<ShellCell structured cell={shellRecordCell(command)} />
+					{message.unsent && (
+						<div className="unsent-row">
+							<span className="unsent-mark">Not sent</span>
+							{action}
+						</div>
+					)}
+				</MessageContent>
 			) : message.role === 'user' ? (
 				(message.text.trim() || message.unsent) && (
 					<MessageContent className="message-bubble">
@@ -345,7 +362,8 @@ function Entry({
 			) : (
 				<MessageContent
 					className="message-body"
-					text={message.text}
+					text={settled ? shownReplyText(message.text, message.citations) : message.text}
+					citations={settled ? message.citations : undefined}
 					markdown
 					settled={settled}
 					finished={message.status === 'completed' || turnOver(thread, entry)}
@@ -372,6 +390,8 @@ function Entry({
 				>
 					{(message.role === 'user' || (message.text.trim() && settled)) &&
 						!message.sending &&
+						// A command is not copied, edited or forked as a message: its box copies itself.
+						!command &&
 						action}
 				</MessageFooter>
 			)}

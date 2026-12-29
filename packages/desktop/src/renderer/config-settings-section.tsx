@@ -23,12 +23,12 @@ import {
 	WordList,
 } from './config-settings-lists.js'
 import {
+	boxPlaceholder,
 	configRowRuns,
 	configSettingId,
 	configSettingsFor,
 	confirmationCopy,
 	defaultChoices,
-	defaultHelper,
 	defaultLabel,
 	defaultToggle,
 	displayNumber,
@@ -36,7 +36,6 @@ import {
 	jsonText,
 	numberFromText,
 	numberPlaceholder,
-	rangeText,
 	requirementNote,
 	restartBadge,
 	stateFor,
@@ -259,8 +258,6 @@ function ConfigRow({
 				? environmentNote(state.env)
 				: ''
 	const meta = [
-		control.kind === 'number' ? rangeText(control) : '',
-		state?.set || locked ? '' : defaultHelper(descriptor, view),
 		requirementNote(descriptor, view),
 		// A fixed row says why on its own line (the row's managed reason), so it is not said twice.
 		locked || forbidden ? '' : whyFixed,
@@ -441,7 +438,7 @@ function Control({
 			return (
 				<TextInput
 					descriptor={descriptor}
-					placeholder={control.placeholder}
+					placeholder={boxPlaceholder(descriptor, view)}
 					folderPicker={control.picker === 'folder'}
 					multiline={control.multiline === true}
 					generate={control.generate}
@@ -456,7 +453,13 @@ function Control({
 			)
 		case 'model':
 			return (
-				<ModelSetting descriptor={descriptor} control={control} value={value} config={config} />
+				<ModelSetting
+					descriptor={descriptor}
+					control={control}
+					placeholder={boxPlaceholder(descriptor, view)}
+					value={value}
+					config={config}
+				/>
 			)
 		case 'routing':
 			return <RoutingEditor descriptor={descriptor} value={value} config={config} />
@@ -571,7 +574,12 @@ function NumberInput({
 				id={id}
 				type={typed ? 'text' : 'number'}
 				inputMode={typed ? 'text' : 'numeric'}
-				className="settings-config-input settings-config-number"
+				// A default said in words needs the wider box.
+				className={
+					numberPlaceholder(descriptor).length > 12
+						? 'settings-config-input settings-config-number settings-config-wide'
+						: 'settings-config-input settings-config-number'
+				}
 				aria-label={descriptor.label}
 				value={text}
 				data-unsaved={stuck || undefined}

@@ -502,6 +502,28 @@ export function createWorkspacePaneApi(
 						invoke(() => base.runInBackground?.(owner, itemId) ?? Promise.resolve(), [owner]),
 				}
 			: {}),
+		...(base.runShellCommand
+			? {
+					runShellCommand: (
+						owner: string,
+						command: string,
+						runId: string,
+						worktree?: WorktreeRequest,
+					) =>
+						invoke(
+							() =>
+								base.runShellCommand?.(owner, command, runId, worktree) ??
+								Promise.reject(new Error('No command can be run here.')),
+							[owner],
+						),
+				}
+			: {}),
+		...(base.stopShellCommand
+			? {
+					stopShellCommand: (owner: string, runId: string) =>
+						invoke(() => base.stopShellCommand?.(owner, runId) ?? Promise.resolve(), [owner]),
+				}
+			: {}),
 		...(base.dropReplacement
 			? {
 					dropReplacement: (owner: string, messageId: string) =>

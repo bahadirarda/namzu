@@ -604,6 +604,9 @@ const api: DesktopApi = {
 	sendNow: (id, itemId) => invoke('sendNow', id, itemId),
 	resumeQueued: (id) => invoke('resumeQueued', id),
 	runInBackground: (id, itemId) => invoke('runInBackground', id, itemId),
+	runShellCommand: (id, command, runId, worktree) =>
+		invoke('runShellCommand', id, command, runId, worktree),
+	stopShellCommand: (id, runId) => invoke('stopShellCommand', id, runId),
 	dropReplacement: (id, messageId) => invoke('dropReplacement', id, messageId),
 	updateQueued: (id, itemId, prompt, command) =>
 		invoke('updateQueued', id, itemId, prompt, command),

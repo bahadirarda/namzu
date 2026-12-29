@@ -335,7 +335,8 @@ export class SearchBlocks {
 			throw new Error('Anthropic search stream paused with incomplete content blocks.')
 		return structuredClone([...this.blocks.entries()].sort(([a], [b]) => a - b).map(([, b]) => b))
 	}
-	complete(route: ProviderRoute) {
+	/** `listedByHost`: the reply's citations are shown as a list, so none is written into its text. */
+	complete(route: ProviderRoute, listedByHost = false) {
 		if (!this.hasSearch) return
 		if (this.active.size)
 			throw new Error('Anthropic search stream ended with incomplete content blocks.')
@@ -349,7 +350,7 @@ export class SearchBlocks {
 				return seam ? text.slice(0, seam.at) + seam.text + text.slice(seam.at) : text
 			})
 			.join('')
-		const missing = [...this.sources].filter((url) => !text.includes(url))
+		const missing = listedByHost ? [] : [...this.sources].filter((url) => !text.includes(url))
 		const appendix = missing.length
 			? `\n\nSources:\n${missing.map((url) => `- ${url}`).join('\n')}`
 			: ''

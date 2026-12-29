@@ -161,6 +161,7 @@ import { type PendingActions, PendingTail } from './pending-tail.js'
 import { usePresence } from './presence.js'
 import { DEFAULT_HOME_HEADING } from './project-home.js'
 import { afterQuietPeriod } from './project-stage.js'
+import { markCommand, shellDraftKey } from './shell-mode.js'
 import {
 	type OwnSlashRow,
 	type SlashHandlers,
@@ -175,10 +176,12 @@ import { floatingPadding } from './ui/floating.js'
 import { Popover, PopoverPopup, PopoverTrigger } from './ui/popover.js'
 import { Textarea } from './ui/textarea.js'
 import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
+import { useStateKey, viewState } from './view-state.js'
 import { refuseDrops, waitingDropsFor, windowDrop } from './window-drop.js'
 import './composer.css'
 import './menu.css'
 import { type ThreadUsage, outlivesTurn } from '../shared/projection.js'
+import { readShellRecord, runningShellRecord } from '../shared/shell-record.js'
 import { caretInCode, draftShape } from './composer-shape.js'
 import type { ContextPanelSource } from './context-panel.js'
 import { ContextReadout, ContextRing } from './context-ring-view.js'
@@ -230,7 +233,7 @@ function commandProblems(commands: readonly DesktopCommand[]): string {
 
 /** A press of the key for a composer control: which, and a count that rises with each. */
 export interface ComposerKeyPress {
-	action: 'mode' | 'effort'
+	action: 'mode' | 'effort' | 'raise-effort' | 'lower-effort' | 'toggle-plan-mode'
 	count: number
 }
 
@@ -316,6 +319,7 @@ export function Composer({
 	permissionEngine,
 	permissionScope,
 	draftOwner,
+	shellOffered = false,
 	onLeaveProject,
 	onOpenProject,
 	onCreateProject,
@@ -526,6 +530,8 @@ export function Composer({
 	permissionScope?: string
 	/** Whose words the box holds: a conversation, or a new one's place. One box serves them all. */
 	draftOwner?: string
+	/** "!" typed into the empty box turns it into a command line, run as the terminal runs one. */
+	shellOffered?: boolean
 	onLeaveProject?: () => void
 	onOpenProject: () => void
 	onCreateProject?: () => void
@@ -742,15 +748,23 @@ export function Composer({
 		cliMode &&
 		attachments.length === 0 &&
 		!references.some((reference) => reference.pr || reference.terminal !== undefined)
+	const [shellSaved, setShellSaved] = useStateKey(
+		shellDraftKey(draftOwner ?? sessionId ?? projectId),
+	)
+	// The box holds a command, not a message: what a command cannot take is not offered with it.
+	const shell = shellOffered && !compact && !cliMode && shellSaved === '1'
 	const hasPrompt = storedDraft.trim().length > 0
 	const hasDraft = storedDraft.length > 0 || attachments.length > 0
 	// Something to send: text or an attachment. Until then the send button stands disabled.
-	const hasContent = hasPrompt || attachments.length > 0
+	// A command takes only the words: what is quoted and the files stay for the next message.
+	const hasContent = shell ? draft.trim().length > 0 : hasPrompt || attachments.length > 0
 	const [pasteNotice, setPasteNotice] = useState<string>()
 	// A notice written by a paste outlives the change event that paste causes, and nothing else.
 	const keepPasteNotice = useRef(false)
 	const [walk, setWalk] = useState<HistoryWalk | null>(null)
-	const walking = activeWalk(walk, draft)
+	// In the history a command stands as its record, so that walking back to it makes a command again.
+	const historyValue = shell ? runningShellRecord(draft) : draft
+	const walking = activeWalk(walk, historyValue)
 	// Where the caret goes once a recalled message is in the box: its start after an older one, its end after a newer one.
 	const caretAfterRecall = useRef<number | null>(null)
 	// biome-ignore lint/correctness/useExhaustiveDependencies: the new text is what the caret waits for.
@@ -773,9 +787,17 @@ export function Composer({
 						hold: () => {
 							const held = earlier.hold()
 							const whole = (words: string) => formatReferenceDraft(words, references)
+							// The box this search began in, should it end after another one is shown.
+							const commandOwner =
+								shellSaved === '1' ? (draftOwner ?? sessionId ?? projectId) : undefined
 							return {
 								show: (words) => held.show(whole(words)),
-								end: (words) => held.end(typeof words === 'string' ? whole(words) : words),
+								end: (words) => {
+									// Given up, the search gives back the command line it covered.
+									if (words === undefined && commandOwner !== undefined)
+										markCommand(viewState, commandOwner, true)
+									held.end(typeof words === 'string' ? whole(words) : words)
+								},
 							}
 						},
 					}
@@ -784,6 +806,10 @@ export function Composer({
 		shortcuts: commandShortcuts,
 	})
 	const searching = messageSearch.search !== null
+	// What a search finds is a message: it is not put on a command line, where Enter would run it.
+	useEffect(() => {
+		if (searching) setShellSaved(null)
+	}, [searching, setShellSaved])
 	const [caret, setCaret] = useState(0)
 	useLayoutEffect(() => {
 		if (inputRef.current) caretAfterWords(inputRef.current)
@@ -807,7 +833,7 @@ export function Composer({
 	const hostRef = useRef<HTMLElement | null>(null)
 	const stackRef = useRef<HTMLDivElement>(null)
 	const mirrorRef = useRef<HTMLDivElement>(null)
-	const commandsEnabled = !compact && !cliMode && !draftDisabled
+	const commandsEnabled = !compact && !cliMode && !draftDisabled && !shell
 	// Only a computer with nothing connected shows the card.
 	const noProvider = !providersLoading && usableProviders(providers).length === 0 && !cliMode
 	// With nothing connected, Enter and the Send button lead to the card that fixes it.
@@ -1058,6 +1084,7 @@ export function Composer({
 	// or dismissing it keeps it away for good, even if the box is emptied again.
 	const [spentSuggestion, setSpentSuggestion] = useState<string | undefined>(undefined)
 	const suggestionShown =
+		!shell &&
 		suggestion !== undefined &&
 		suggestion !== spentSuggestion &&
 		!listening &&
@@ -1469,6 +1496,13 @@ export function Composer({
 		requestAnimationFrame(() => setModelRequest((count) => count + 1))
 	}, [modelMenuRequest, compact])
 	const seenKeyPress = useRef(keyPress?.count ?? 0)
+	// The permissions each conversation had when the key turned plan mode on, to go back to.
+	const beforePlan = useRef(new Map<string, ComposerPermissionMode>())
+	const planOwner = draftOwner ?? sessionId ?? projectId
+	const planNow = composerPermissionMode(settings.permissionMode) === 'plan'
+	useEffect(() => {
+		if (!planNow) beforePlan.current.delete(planOwner)
+	}, [planNow, planOwner])
 	// biome-ignore lint/correctness/useExhaustiveDependencies: one run for each press, with the controls as they stand then.
 	useEffect(() => {
 		if (!keyPress || seenKeyPress.current === keyPress.count) return
@@ -1481,6 +1515,28 @@ export function Composer({
 			!harnessBusy &&
 			!running &&
 			(!capabilities || resolveEffort(capabilities, settings.effort).levels.length >= 2)
+		if (keyPress.action === 'raise-effort' || keyPress.action === 'lower-effort') {
+			if (!effortOffered) return
+			// One stop along the slider, which stands on the first while no level is known.
+			const { levels, value } = resolveEffort(capabilities, settings.effort)
+			const at = value ? levels.indexOf(value) : 0
+			const next = levels[at + (keyPress.action === 'raise-effort' ? 1 : -1)]
+			if (next) onSettingsChange({ ...settings, effort: next })
+			return
+		}
+		if (keyPress.action === 'toggle-plan-mode') {
+			const modes =
+				reviewModes ?? defaultPermissionModes(permissionEngine ?? harnessView?.selected ?? 'namzu')
+			if (sending || !connected || !toolsAvailable || !modes.includes('plan')) return
+			const mode = composerPermissionMode(settings.permissionMode)
+			let next: ComposerPermissionMode = 'plan'
+			if (mode === 'plan') {
+				const before = beforePlan.current.get(planOwner)
+				next = before && modes.includes(before) ? before : 'prompt'
+			} else beforePlan.current.set(planOwner, mode)
+			onSettingsChange({ ...settings, permissionMode: next })
+			return
+		}
 		const ask =
 			keyPress.action === 'effort'
 				? !compact || effortOffered
@@ -1498,7 +1554,8 @@ export function Composer({
 	// Send and Stop share one slot, so Stop can appear under a pointer that is already resting there. No
 	// pointer-enter reaches a button that was not there, so Stop's tooltip also opens on the first move.
 	const [stopTipOpen, setStopTipOpen] = useState(false)
-	const editableRows = pending.rows.filter((row) => row.editable)
+	// A command's record is sent or removed as it is: there are no words of the person's to change.
+	const editableRows = pending.rows.filter((row) => row.editable && !readShellRecord(row.text))
 	const editingPending = pendingEditing !== null
 	/** The waiting message an empty box's Cmd or Ctrl with Enter sends now. */
 	const firstWaiting =
@@ -1793,6 +1850,8 @@ export function Composer({
 				key={label}
 				onClick={() => {
 					const words = starterText(label)
+					// A starter is a message: it does not land on a command line.
+					setShellSaved(null)
 					onDraftChange(words, REPLACED)
 					inputRef.current?.focus()
 					// The caret goes after the words, to be written on.
@@ -2053,6 +2112,11 @@ export function Composer({
 											Press the right arrow to use this suggestion
 										</output>
 									)}
+									{shell && (
+										<output className="composer-shell-pill" title="Runs as a shell command">
+											Shell
+										</output>
+									)}
 									<div ref={stackRef} className="composer-input-stack">
 										<Textarea
 											unstyled
@@ -2088,6 +2152,7 @@ export function Composer({
 											}}
 											className="composer-input"
 											data-draft-owner={draftOwner}
+											data-shell={shell ? '' : undefined}
 											aria-label="Message Namzu"
 											aria-describedby={centered ? headingId : undefined}
 											aria-description={boxDescription}
@@ -2097,7 +2162,7 @@ export function Composer({
 											disabled={draftDisabled}
 											// An open menu owns Enter and Tab, so their hint would be wrong.
 											title={
-												menuOpen || listening
+												menuOpen || listening || shell
 													? undefined
 													: composerPlaceholderTitle({
 															...boxInput,
@@ -2109,22 +2174,24 @@ export function Composer({
 											placeholder={
 												goal?.writing
 													? 'Describe the goal and how you will know it is reached'
-													: suggestionShown
-														? ''
-														: composerPlaceholder({
-																...boxInput,
-																compact,
-																cliLabel,
-																slashMenu: commandsEnabled && !centered,
-																queueKey: queueChanged,
-																// With a message waiting, the chord on an empty box sends that one.
-																sendNowKey: firstWaiting
-																	? `${queueModifierName(mac)}+Enter`
-																	: queuesFirst
-																		? otherKey
-																		: undefined,
-																listening,
-															})
+													: shell
+														? 'Type a shell command'
+														: suggestionShown
+															? ''
+															: composerPlaceholder({
+																	...boxInput,
+																	compact,
+																	cliLabel,
+																	slashMenu: commandsEnabled && !centered,
+																	queueKey: queueChanged,
+																	// With a message waiting, the chord on an empty box sends that one.
+																	sendNowKey: firstWaiting
+																		? `${queueModifierName(mac)}+Enter`
+																		: queuesFirst
+																			? otherKey
+																			: undefined,
+																	listening,
+																})
 											}
 											onChange={(event) => {
 												if (keepPasteNotice.current) keepPasteNotice.current = false
@@ -2132,6 +2199,20 @@ export function Composer({
 												setWalk(null)
 												messageSearch.keep()
 												setCaret(event.target.selectionStart)
+												// Only a typed "!" makes the box a command line: one pasted,
+												// dropped or recalled stays text.
+												const typed = event.nativeEvent as Partial<InputEvent>
+												if (
+													shellOffered &&
+													!shell &&
+													draft === '' &&
+													event.target.value === '!' &&
+													typed.inputType === 'insertText'
+												) {
+													setShellSaved('1')
+													onDraftChange('')
+													return
+												}
 												onDraftChange(
 													event.target.value,
 													draftEdits.read(event.target, event.nativeEvent),
@@ -2195,6 +2276,12 @@ export function Composer({
 												keepPasteNotice.current = false
 												const target = event.currentTarget
 												draftEdits.mark(target)
+												// Backspace on an empty command line leaves it.
+												if (shell && event.key === 'Backspace' && target.value === '') {
+													event.preventDefault()
+													setShellSaved(null)
+													return
+												}
 												// A search of earlier messages takes its keys before anything else.
 												// The arrows' own walk stays: a cancelled search gives back the draft it
 												// stood on, and any other words end it by themselves.
@@ -2307,12 +2394,15 @@ export function Composer({
 														return
 													}
 													case 'recall': {
-														const step = stepHistory(history, walking, draft, key.direction)
+														const step = stepHistory(history, walking, historyValue, key.direction)
 														if (!step) return
 														event.preventDefault()
-														caretAfterRecall.current = caretAfterStep(step.text, key.direction)
+														const command = shellOffered ? readShellRecord(step.text) : undefined
+														const text = command?.command ?? step.text
+														caretAfterRecall.current = caretAfterStep(text, key.direction)
 														setWalk(step.walk)
-														onDraftChange(step.text, REPLACED)
+														setShellSaved(command ? '1' : null)
+														onDraftChange(text, REPLACED)
 														return
 													}
 													case 'queue':
@@ -2657,6 +2747,8 @@ export function Composer({
 													...(written ? [written] : []),
 												])
 												if (next.length > DRAFT_LIMIT) return false
+												// Words asked of Namzu are a message, never more of a command.
+												if (words !== draft) setShellSaved(null)
 												if (next !== storedDraft) saveDraft(next)
 												requestAnimationFrame(() => inputRef.current?.focus())
 												return true

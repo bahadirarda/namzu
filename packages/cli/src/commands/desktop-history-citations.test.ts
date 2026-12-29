@@ -40,3 +40,31 @@ it('keeps at most forty sources', () => {
 	const many = Array.from({ length: 60 }, (_, i) => web(`https://example.org/${i}`))
 	expect(historyCitations(reply(many))).toHaveLength(40)
 })
+
+it('keeps every source of a reply that cites a few of them again and again', () => {
+	const again = Array.from({ length: 50 }, (_, i) => ({
+		...web('https://example.org/first'),
+		answerOffset: i,
+	}))
+	const out = historyCitations(reply([...again, web('https://example.org/last')]))
+	expect(out?.some((citation) => citation.url === 'https://example.org/last')).toBe(true)
+	// Each passage it marks is still there to be shown, its words said once.
+	expect(out).toHaveLength(51)
+	expect(out?.filter((citation) => citation.citedText !== '')).toHaveLength(2)
+})
+
+it('keeps a page first cited after the limit on citations was reached', () => {
+	const often = Array.from({ length: 120 }, (_, i) => ({
+		...web(`https://example.org/${i % 4}`),
+		answerOffset: i,
+	}))
+	const out = historyCitations(
+		reply([
+			...often,
+			{ ...web('https://example.org/0'), answerOffset: 500 },
+			{ ...web('https://example.org/late'), answerOffset: 501 },
+		]),
+	)
+	expect(out).toHaveLength(121)
+	expect(out?.at(-1)?.url).toBe('https://example.org/late')
+})

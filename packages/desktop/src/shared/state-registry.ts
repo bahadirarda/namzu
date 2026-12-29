@@ -61,6 +61,11 @@ const UNSENT_HOME_PREFIX = 'namzu.unsent-home.'
 /** A pane's messages that were not sent from a new conversation's box. */
 export const unsentHomeKey = (pane: string): string => `${UNSENT_HOME_PREFIX}${pane}`
 
+const SHELL_DRAFT_PREFIX = 'namzu.shell-draft.'
+
+/** Where the box of a conversation or a new one keeps that it holds a command, beside its draft. */
+export const shellDraftKey = (owner: string): string => `${SHELL_DRAFT_PREFIX}${owner}`
+
 export const STATE_KEYS: readonly StateKeyDef[] = [
 	{
 		id: 'ui.home.unsent',
@@ -392,6 +397,18 @@ export const STATE_KEYS: readonly StateKeyDef[] = [
 		maxEntries: 500,
 		restore: 'always',
 		ownerOf: after('namzu.tasks.'),
+	},
+	{
+		// The box holds a command typed after "!", not a message: kept as long as its draft is.
+		id: 'conv.shellDraft',
+		apart: true,
+		keptArchived: true,
+		scope: 'conversation',
+		match: { prefix: SHELL_DRAFT_PREFIX },
+		maxBytes: 8,
+		maxEntries: 500,
+		restore: 'always',
+		ownerOf: after(SHELL_DRAFT_PREFIX),
 	},
 	{
 		id: 'ui.panelWidth',

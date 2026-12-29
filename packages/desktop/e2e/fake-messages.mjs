@@ -8,7 +8,7 @@
 import { createServer } from "node:http";
 import { failureHeaders } from "./fake-failure.mjs";
 
-/** @typedef {{ text?: string, citations?: object[], thinking?: string, tool?: string, args?: object, unfinished?: boolean } | { status: number, body?: string, headers?: object, contentType?: string }} Step */
+/** @typedef {{ text?: string, citations?: object[], blocks?: { text: string, citations?: object[] }[], thinking?: string, tool?: string, args?: object, unfinished?: boolean } | { status: number, body?: string, headers?: object, contentType?: string }} Step */
 
 export async function startFakeMessages(rules = [], options = {}) {
 	const requests = [];
@@ -159,8 +159,9 @@ function respond(res, request, step) {
 	if (step.thinking)
 		content.push({ type: "thinking", thinking: step.thinking, signature: "sig-e2e-signed-1" });
 	// `citations` are wire citations (web_search_result_location, page_location) the text rests on.
-	if (step.text)
-		content.push({ type: "text", text: step.text, ...(step.citations ? { citations: step.citations } : {}) });
+	// `blocks` is a reply in passages, each with its own citations.
+	for (const part of step.blocks ?? (step.text ? [step] : []))
+		content.push({ type: "text", text: part.text, ...(part.citations ? { citations: part.citations } : {}) });
 	if (step.tool)
 		content.push({
 			type: "tool_use",

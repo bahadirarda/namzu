@@ -1,4 +1,5 @@
 import type { ConversationView, ProjectGitView, ProjectView } from '../shared/protocol.js'
+import { shellLine } from '../shared/shell-record.js'
 
 /** How long the pointer rests on a row before its card opens. */
 export const HOVER_CARD_DELAY_MS = 450
@@ -48,7 +49,7 @@ export function lastMessagePreview(
 ): string | undefined {
 	for (let index = (messages?.length ?? 0) - 1; index >= 0; index--) {
 		const message = messages?.[index]
-		const text = message?.text.replace(/\s+/g, ' ').trim()
+		const text = message && shellLine(message.text).replace(/\s+/g, ' ').trim()
 		if (!message || !text) continue
 		const line = message.role === 'user' ? `You: ${text}` : text
 		const letters = [...line]

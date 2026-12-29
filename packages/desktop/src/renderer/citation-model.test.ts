@@ -1,6 +1,13 @@
 import type { Citation } from '@namzu/sdk'
 import { expect, it } from 'vitest'
-import { copyWithCitations, replySources, safeSourceUrl, sourcePills } from './citation-model.js'
+import {
+	citationMarks,
+	copyWithCitations,
+	replySources,
+	safeSourceUrl,
+	shownReplyText,
+	sourcePills,
+} from './citation-model.js'
 
 const web = (url: string, title?: string, citedText = 'passage'): Citation => ({
 	citedText,
@@ -45,22 +52,42 @@ it('refuses an address that is not plain http or https', () => {
 	expect(replySources([web('file:///etc/passwd', 'x')])).toEqual([])
 })
 
-it('folds sources of one site into "site +n" and keeps a document passage on its own pill', () => {
-	const pills = sourcePills(
-		replySources([
-			web('https://example.org/a', 'A'),
-			web('https://example.org/b', 'B'),
-			web('https://example.org/c', 'C'),
-			web('https://other.test/z', 'Z'),
-			page('lease.pdf', 3, 4),
-		]),
-	)
-	expect(pills.map((p) => p.label)).toEqual([
-		'example.org +2',
+it('gives one or two sources at a place a pill each, and more one pill that counts the rest', () => {
+	const sources = replySources([
+		web('https://example.org/a', 'A'),
+		web('https://example.org/b', 'B'),
+		web('https://other.test/z', 'Z'),
+		page('lease.pdf', 3, 4),
+	])
+	expect(sourcePills(sources.slice(0, 2)).map((pill) => pill.label)).toEqual([
+		'example.org',
+		'example.org',
+	])
+	expect(sourcePills(sources.slice(2)).map((pill) => pill.label)).toEqual([
 		'other.test',
 		'lease.pdf, pages 3-4',
 	])
-	expect(pills[0]?.sources).toHaveLength(3)
+	const [grouped, ...others] = sourcePills(sources)
+	expect(others).toEqual([])
+	expect(grouped?.label).toBe('example.org +3')
+	expect(grouped?.sources).toHaveLength(4)
+})
+
+it('marks each passage with the numbers of the pages it rests on, a page once a place', () => {
+	const at = (citation: Citation, answerOffset: number) => ({ ...citation, answerOffset })
+	expect(
+		citationMarks([
+			at(web('https://other.test/b'), 40),
+			at(web('https://example.org/a'), 6),
+			at(web('https://example.org/a', undefined, 'again'), 6),
+			at(web('https://other.test/b'), 6),
+			web('https://example.org/c'),
+		]),
+	).toEqual([
+		{ at: 6, numbers: [2, 1] },
+		{ at: 40, numbers: [1] },
+	])
+	expect(citationMarks([web('https://example.org/a')])).toEqual([])
 })
 
 it('a document with no name is called by its position', () => {
@@ -80,4 +107,14 @@ it('copies the reply with a Sources list: links for pages, plain names without a
 it('copies the reply unchanged when there is nothing to cite', () => {
 	expect(copyWithCitations('Plain.', undefined)).toBe('Plain.')
 	expect(copyWithCitations('Plain.', [])).toBe('Plain.')
+})
+
+it('leaves a closing list of the cited addresses out of what is shown and copied with sources', () => {
+	const cited = [web('https://example.org/a', 'A'), web('https://other.test/b', 'B')]
+	const written = 'Two things.\n\nSources:\n- https://example.org/a\n- https://other.test/b'
+	expect(shownReplyText(written, cited)).toBe('Two things.')
+	expect(shownReplyText(written, undefined)).toBe(written)
+	expect(copyWithCitations(written, cited)).toBe(
+		'Two things.\n\n## Sources\n\n1. [A](https://example.org/a)\n2. [B](https://other.test/b)\n',
+	)
 })

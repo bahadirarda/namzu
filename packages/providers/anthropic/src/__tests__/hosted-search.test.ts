@@ -3,6 +3,7 @@ import {
 	type StreamChunk,
 	createRuntimeContextMessage,
 } from '@namzu/sdk'
+import { withoutListedSources } from '@namzu/sdk/reply-sources'
 import { describe, expect, it, vi } from 'vitest'
 import { AnthropicProvider } from '../client.js'
 import { searchReplay } from '../search-replay.js'
@@ -118,6 +119,8 @@ it('uses hosted search, emits activity without local calls, and preserves encryp
 		['Found.', undefined],
 		[expect.stringContaining('https://example.com'), 'driver'],
 	])
+	// What it adds is what a host that lists the sources takes off again.
+	expect(withoutListedSources(text, ['https://example.com'])).toBe('Found.')
 	const replayState = chunks.find((c) => c.replayState)?.replayState
 	const assistant = {
 		role: 'assistant' as const,
@@ -550,4 +553,65 @@ describe('a search asked for beside another step', () => {
 		expect(JSON.stringify(plain)).toContain('ledger is read-only today')
 		expect(referring?.content).toEqual([{ type: 'tool_reference', tool_name: 'ledger' }])
 	})
+})
+
+it('adds no list of addresses where the host lists the sources itself', async () => {
+	const { provider, create } = fixture()
+	const hosted: ChatCompletionParams = {
+		...request,
+		webSearch: { mode: 'live', sourcesListedByHost: true },
+	}
+	const chunks = await collect(provider, hosted)
+	const text = chunks.map((c) => c.delta.content ?? '').join('')
+	expect(text).toBe('Found.')
+	// The source still arrives, as the citation the host lists.
+	expect(chunks.flatMap((c) => (c.delta.citation ? [c.delta.citation.url] : []))).toEqual([
+		'https://example.com',
+	])
+	// And the reply as recorded is still sent back with its search blocks.
+	await collect(provider, {
+		...hosted,
+		messages: [
+			...hosted.messages,
+			{
+				role: 'assistant',
+				content: text,
+				source: {
+					type: 'model',
+					providerId: 'anthropic',
+					model: request.model,
+					chainIndex: 0,
+					replayState: chunks.find((c) => c.replayState)?.replayState,
+				},
+			},
+			{ role: 'user', content: 'Continue' },
+		],
+	})
+	expect(
+		JSON.stringify((create.mock.calls[1] as unknown as [Record<string, unknown>])[0].messages),
+	).toContain('opaque-result')
+})
+
+it('says where in the reply each cited passage begins', async () => {
+	const cited = (index: number, text: string) => [
+		{ type: 'content_block_start', index, content_block: { type: 'text', text: '' } },
+		{ type: 'content_block_delta', index, delta: { type: 'citations_delta', citation } },
+		{ type: 'content_block_delta', index, delta: { type: 'text_delta', text } },
+		{ type: 'content_block_stop', index },
+	]
+	const { provider } = answering([
+		{ type: 'message_start', message: { id: 'm' } },
+		...textBlock(0, 'Here is the news. '),
+		...cited(1, 'The first thing.'),
+		...textBlock(2, '\n\nAnd then '),
+		...cited(3, 'the second.'),
+		...ending,
+	])
+	const chunks = await collect(provider, request)
+	const text = chunks.map((c) => (c.delta.contentOrigin ? '' : (c.delta.content ?? ''))).join('')
+	expect(
+		chunks.flatMap((c) =>
+			c.delta.citation ? [text.slice(c.delta.citation.answerOffset ?? -1)] : [],
+		),
+	).toEqual(['The first thing.\n\nAnd then the second.', 'the second.'])
 })

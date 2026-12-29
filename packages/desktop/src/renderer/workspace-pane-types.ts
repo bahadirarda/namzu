@@ -39,7 +39,8 @@ export interface WorkspacePaneProps {
 	sideCollapsed: boolean
 	onSideCollapsedChange: (value: boolean | ((previous: boolean) => boolean)) => void
 	onShellState: (state: { page: string }) => void
-	onAction: (action: WorkspaceAction) => Promise<WorkspaceView>
+	/** `behind`: a close of a tab that is not on screen, for which the pane is not held still. */
+	onAction: (action: WorkspaceAction, options?: { behind?: boolean }) => Promise<WorkspaceView>
 	registerController: (groupId: string, controller: WorkspacePaneController) => () => void
 	onComputerFocus: () => void
 	onReady: (groupId: string, sessionId: string) => void

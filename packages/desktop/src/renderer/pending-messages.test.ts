@@ -294,3 +294,36 @@ it('starts open where a message asks something of the person, with Remove all un
 	expect(paused).not.toMatch(/<ul[^>]*hidden/)
 	expect(paused).toContain('Remove all')
 })
+
+it('shows what a waiting command printed, and offers no way to send one that never ran', () => {
+	const rows = (text: string) =>
+		renderToStaticMarkup(
+			createElement(PendingTail, {
+				pending: {
+					rows: [{ id: 'c', kind: 'not-sent', text, note: 'Not sent', editable: false }],
+				},
+				actions: {
+					onSendNow: vi.fn(),
+					onSave: vi.fn(async () => {}),
+					onRemove: vi.fn(),
+					onSendAgain: vi.fn(),
+					onPutBack: vi.fn(),
+					canSendNow: true,
+				},
+				editing: null,
+				onEditingChange: vi.fn(),
+			}),
+		)
+	const stopped = rows(
+		'<shell-input>npm test</shell-input>\n<shell-output>2 passed so far</shell-output>\n<shell-exit>stopped</shell-exit>',
+	)
+	expect(stopped).toContain('data-shell-cell')
+	expect(stopped).toContain('2 passed so far')
+	expect(stopped).toContain('Stopped before it finished')
+	expect(stopped).not.toContain('&lt;shell-output')
+	expect(stopped).toContain('Send again')
+	const neverRan = rows('<shell-input>npm test</shell-input>')
+	expect(neverRan).toContain('! npm test')
+	expect(neverRan).not.toContain('Send again')
+	expect(neverRan).toContain('Put back in the box')
+})

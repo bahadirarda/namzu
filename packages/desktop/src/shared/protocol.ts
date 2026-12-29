@@ -586,6 +586,8 @@ export interface ProjectView {
 	 * place here is offered: "@" lists no folders there.
 	 */
 	noHostFiles?: true
+	/** This project's engine runs a command the person writes after "!" in the message box. */
+	shell?: true
 	/** This project's engine can give a conversation a worktree of its own. */
 	worktrees?: true
 	/** It can also list, delete and set up worktrees, and move a conversation into one. */
@@ -3361,6 +3363,18 @@ export interface DesktopApi {
 	 * waiting message, unless a Stop came in between. Absent in an older shell.
 	 */
 	runInBackground?(sessionId: string, itemId?: string): Promise<void>
+	/**
+	 * Runs the person's own command in the conversation's folder and answers with its record; no
+	 * reply starts. `runId` names the run for `stopShellCommand`. `worktree` is what the window's
+	 * switch asks for a conversation with none: it is made before the command runs.
+	 */
+	runShellCommand?(
+		sessionId: string,
+		command: string,
+		runId: string,
+		worktree?: WorktreeRequest,
+	): Promise<{ record: string; interrupted: boolean }>
+	stopShellCommand?(sessionId: string, runId: string): Promise<void>
 	/** What waits to replace a message no longer does: its edit was cancelled. Absent in an older shell. */
 	dropReplacement?(sessionId: string, messageId: string): Promise<void>
 	/** Change the text of a waiting message in place. It cannot change one that has gone out. */

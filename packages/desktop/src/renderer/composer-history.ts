@@ -4,6 +4,8 @@
  * walk comes down past the newest message.
  */
 
+import { readShellRecord, runningShellRecord } from '../shared/shell-record.js'
+
 /** The most messages the walk goes back through. */
 export const HISTORY_LIMIT = 100
 
@@ -26,8 +28,11 @@ export function historyEntries(
 	const entries: string[] = []
 	for (const message of messages) {
 		if (message.role !== 'user' || message.text.trim().length === 0) continue
-		if (entries.at(-1) === message.text) continue
-		entries.push(message.text)
+		// A command comes back as the command, without what it printed.
+		const record = readShellRecord(message.text)
+		const text = record ? runningShellRecord(record.command) : message.text
+		if (entries.at(-1) === text) continue
+		entries.push(text)
 	}
 	return entries.slice(-HISTORY_LIMIT)
 }

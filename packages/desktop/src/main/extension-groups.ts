@@ -75,6 +75,8 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 	projectCommit: ['namzu/project/commit-preview', 'namzu/project/commit'],
 	projectPush: ['namzu/project/push', 'namzu/project/pr-preview', 'namzu/project/pr-create'],
 	projectPr: ['namzu/project/pr'],
+	/** The person's own `!` command in a conversation's folder, and its stop. */
+	shell: ['namzu/shell/run', 'namzu/shell/stop'],
 	mcpActions: [
 		'namzu/mcp/login',
 		'namzu/mcp/login/status',

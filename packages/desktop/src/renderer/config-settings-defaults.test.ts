@@ -9,9 +9,9 @@ import {
 } from '../shared/config-settings-protocol.js'
 import {
 	appliesLine,
+	boxPlaceholder,
 	configPlacement,
 	defaultChoices,
-	defaultHelper,
 	defaultLabel,
 	defaultToggle,
 	effectiveDefault,
@@ -110,51 +110,63 @@ describe('a default is read from its typed value', () => {
 		).toBe(true)
 	})
 
-	it('puts a number default with its unit, and a select default as its label', () => {
+	it('puts a number default with its unit', () => {
 		const n: ConfigSettingDescriptor = {
 			...toggle({}),
 			control: { kind: 'number', unit: 'ms' },
 			default: 600000,
 		}
 		expect(defaultLabel(n)).toBe('10m')
-		const sel: ConfigSettingDescriptor = {
-			...toggle({}),
-			control: { kind: 'select', options: [{ value: 'a', label: 'Alpha', help: 'The first.' }] },
-			default: 'a',
-		}
-		expect(defaultHelper(sel)).toBe('')
 	})
 
-	it('keeps a sentence default under a number row, where the placeholder cannot hold it', () => {
+	it('says a default in words inside the box, without a full stop', () => {
 		const sentence: ConfigSettingDescriptor = {
 			...toggle({}),
-			control: { kind: 'number', unit: 'ms' },
-			default: { dynamic: true } as never,
-			defaultText: 'a one-shot run does not wait; a scheduled run waits 10 minutes',
+			control: { kind: 'text' },
+			default: undefined,
+			defaultText: "The conversation's own folder.",
 		}
-		expect(defaultHelper(sentence)).toBe(
-			'Default: a one-shot run does not wait; a scheduled run waits 10 minutes.',
-		)
-		const typed: ConfigSettingDescriptor = { ...sentence, default: 600000, defaultText: undefined }
-		expect(defaultHelper(typed)).toBe('')
-		const short: ConfigSettingDescriptor = { ...sentence, defaultText: 'unlimited' }
-		expect(defaultHelper(short)).toBe('')
+		expect(boxPlaceholder(sentence)).toBe("The conversation's own folder")
+		const own: ConfigSettingDescriptor = {
+			...sentence,
+			control: { kind: 'text', placeholder: 'Inside the project' },
+		}
+		expect(boxPlaceholder(own)).toBe('Inside the project')
+		const model: ConfigSettingDescriptor = {
+			...sentence,
+			control: { kind: 'model', placeholder: 'provider/model' },
+			defaultText: 'the model for quick tasks',
+		}
+		expect(boxPlaceholder(model)).toBe('the model for quick tasks')
+		expect(boxPlaceholder({ ...model, defaultText: undefined })).toBe('provider/model')
 	})
 
-	it('says no default under a text box with its own placeholder or under a list that is empty by default', () => {
-		const text: ConfigSettingDescriptor = {
-			...toggle({}),
-			control: { kind: 'text', placeholder: 'Inside the project' },
-			default: undefined,
-			defaultText: "inside the project's own folder",
-		}
-		expect(defaultHelper(text)).toBe('')
-		const list: ConfigSettingDescriptor = {
-			...toggle({}),
-			control: { kind: 'list', itemLabel: 'folder' },
-			default: [],
-		}
-		expect(defaultHelper(list)).toBe('')
+	it('puts no line about a default or a range under a row with nothing saved', () => {
+		const rows: ConfigSettingDescriptor[] = [
+			{
+				...toggle({}),
+				path: 'workflow.maxConcurrency',
+				section: 'agent',
+				control: { kind: 'number', min: 1, max: 16 },
+				defaultText: 'processors minus 2, at most 16',
+			},
+		]
+		const view = readConfigSettingsView({ descriptors: rows, settings: [] })
+		const html = renderToStaticMarkup(
+			createElement(ConfigSettingsGroup, {
+				section: configPlacement(view.descriptors[0] as ConfigSettingDescriptor).section,
+				config: {
+					view,
+					errors: {},
+					resets: {},
+					change: async () => true,
+					discard() {},
+				} as unknown as ConfigSettingsControls,
+			}),
+		)
+		expect(html).toContain('placeholder="processors minus 2, at most 16"')
+		expect(html).not.toContain('Default:')
+		expect(html).not.toContain('From 1 to 16.')
 	})
 })
 

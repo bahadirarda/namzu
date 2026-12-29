@@ -5,6 +5,7 @@ import { link, open, stat, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import {
+	type Citation,
 	EDIT_COMPACTION_STRATEGY,
 	type Message,
 	type MessageAttachment,
@@ -16,6 +17,7 @@ import {
 	recordsLeftByRewinds,
 	turnsReplacedByEdits,
 } from '@namzu/sdk'
+import { withoutListedSources } from '@namzu/sdk/reply-sources'
 import { visibleProjectInstructionPath } from '../../context/project-path.js'
 import {
 	isModelOnlyContext,
@@ -291,20 +293,16 @@ function renderProducedMessages(messages: readonly Message[]): string[] {
 	for (const message of messages) {
 		switch (message.role) {
 			case 'assistant': {
+				const citations = message.citations ?? []
 				if (typeof message.content === 'string' && message.content.length > 0) {
-					lines.push('## Assistant', '', message.content, '')
-				}
-				if (message.citations && message.citations.length > 0) {
-					lines.push(
-						'### Citations',
-						'',
-						...message.citations.flatMap((citation) => [
-							`- ${citation.title ?? citation.documentTitle ?? `Document ${citation.documentIndex + 1}`} — ${citationLocation(citation.location, citation.url)}`,
-							...indentQuote(citation.citedText),
-						]),
-						'',
+					// The addresses the section below names are not named a second time over it.
+					const said = withoutListedSources(
+						message.content,
+						citations.flatMap((citation) => citation.url ?? []),
 					)
+					lines.push('## Assistant', '', said, '')
 				}
+				if (citations.length > 0) lines.push('### Citations', '', ...citationLines(citations), '')
 				for (const call of message.toolCalls ?? []) {
 					lines.push(
 						'## Activity',
@@ -471,6 +469,18 @@ function attachmentLabel(attachment: MessageAttachment): string {
 		return `Document: ${attachment.name ?? 'unnamed'} · ${attachment.mediaType} (binary data omitted)`
 	}
 	return `Image: ${attachment.mediaType} (binary data omitted)`
+}
+
+/** One entry for each source, however often it was cited, with each passage quoted from it once. */
+function citationLines(citations: readonly Citation[]): string[] {
+	const sources = new Map<string, Set<string>>()
+	for (const citation of citations) {
+		const head = `- ${citation.title ?? citation.documentTitle ?? `Document ${citation.documentIndex + 1}`} — ${citationLocation(citation.location, citation.url)}`
+		const quotes = sources.get(head) ?? new Set<string>()
+		if (citation.citedText) quotes.add(citation.citedText)
+		sources.set(head, quotes)
+	}
+	return [...sources].flatMap(([head, quotes]) => [head, ...[...quotes].flatMap(indentQuote)])
 }
 
 function citationLocation(

@@ -210,7 +210,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		owner: 'desktop',
 		label: 'Default projects folder',
 		description:
-			'Where Namzu makes the folder of a new project when you do not pick one. Use a full folder path. Empty keeps Documents/Namzu.',
+			"Where Namzu makes a new project's folder unless you pick one; empty keeps Documents/Namzu.",
 		control: { kind: 'text', maxLength: 400, placeholder: 'Documents/Namzu' },
 		default: '',
 		appliesWhen: 'now',
@@ -839,8 +839,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		key: 'dictateAnywhereShortcut',
 		owner: 'desktop',
 		label: 'Dictate anywhere',
-		description:
-			'Keys that start and end speaking into the app you are in. Your words are typed there.',
+		description: 'Keys that start and end speaking into the app you are in.',
 		control: { kind: 'shortcut', placeholder: 'Off' },
 		default: '',
 		appliesWhen: 'now',
@@ -852,7 +851,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		owner: 'desktop',
 		label: 'Hold to dictate',
 		description:
-			'Hold this key to speak into the app you are in, and let go to end. Tap it twice to keep talking, then press it once to end.',
+			'Hold this key to speak into the app you are in, or tap it twice to keep talking until you press it again.',
 		control: {
 			kind: 'select',
 			options: [
@@ -895,7 +894,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		owner: 'desktop',
 		label: 'Clean up dictation',
 		description:
-			'Slips, repeats and punctuation are put right before dictated words are written. The words then leave this computer for your model service and use your plan.',
+			'Dictated words go to your model service, on your plan, to have slips, repeats and punctuation put right before they are written.',
 		control: toggle,
 		default: false,
 		appliesWhen: 'now',
@@ -907,7 +906,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		owner: 'desktop',
 		label: 'Words to spell right',
 		description:
-			'Names and words to write your way when you say them. They are sent along with everything that is cleaned up.',
+			'Names and words to write your way, sent along with everything that is cleaned up.',
 		control: { kind: 'words' },
 		default: Object.freeze([]),
 		appliesWhen: 'now',

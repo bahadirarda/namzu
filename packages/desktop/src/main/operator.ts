@@ -488,6 +488,7 @@ import {
 	readSetupItems,
 	readSetupOutcome,
 } from '../shared/setup-import-protocol.js'
+import { runningShellRecord, shellLine } from '../shared/shell-record.js'
 import {
 	DEFAULT_SIDEBAR_VIEW,
 	type SidebarFilter,
@@ -1862,6 +1863,8 @@ export class Operator {
 	private worktreeWork = 0
 	/** Failed setup commands of new worktrees, until shown: `unsent` still holds one message back. */
 	private readonly setupFailures = new Map<string, { details: string; unsent: boolean }>()
+	/** The person's commands not yet handed to the engine, and whether a Stop came for each. */
+	private readonly shellStarts = new Map<string, { stopped: boolean }>()
 	/** Conversations whose window was already told that their worktree is gone. */
 	private readonly saidGone = new Set<string>()
 	/** By conversation, a first message whose files were renamed to the worktree's before it went. */
@@ -6588,6 +6591,8 @@ export class Operator {
 		else delete view.worktrees
 		if (view.worktrees && status.worktreeManagement === true) view.worktreeManagement = true
 		else delete view.worktreeManagement
+		if (client.supportsShell?.() && !status.pal) view.shell = true
+		else delete view.shell
 		// A folder Namzu just renamed was trusted under its old name, and one Namzu just made was
 		// created by the person's own click: either way the creation is the consent, and asking now,
 		// before the first event, keeps the window from reading it twice.
@@ -7068,7 +7073,9 @@ export class Operator {
 	 * then holds for the conversations it has open too.
 	 */
 	async applyProjectFolders(projectId: unknown): Promise<boolean> {
-		const project = this.project(projectId)
+		// One that is still connecting takes them too: the list it was sent on the way may be older.
+		const known = typeof projectId === 'string' ? this.projects.get(projectId) : undefined
+		const project = known?.view.status === 'connecting' ? known : this.project(projectId)
 		if (!project.view.trusted || project.view.palId) return false
 		return this.sendProjectFolders(project.client, project.view.path)
 	}
@@ -17859,7 +17866,8 @@ export class Operator {
 		if (!wake) session.view.updatedAt = new Date().toISOString()
 		if (!wake && session.view.title === 'New conversation') {
 			session.view.title = (
-				withShortFileNames(prompt).trim() || files.map((file) => file.view.name).join(', ')
+				withShortFileNames(shellLine(prompt)).trim() ||
+				files.map((file) => file.view.name).join(', ')
 			).slice(0, 80)
 			session.promptTitle = session.view.title
 		}
@@ -18893,6 +18901,67 @@ export class Operator {
 		if (itemId !== undefined) return session.queue.find((item) => item.id === itemId)
 		const sendable = session.queue.filter((item) => !blocked(item))
 		return sendable.find(willRun) ?? sendable[0]
+	}
+	/**
+	 * The person's own "!" command, run by the engine in the conversation's folder. It starts no
+	 * reply: the window sends the record that comes back as the next message.
+	 */
+	async runShellCommand(
+		sessionId: string,
+		command: string,
+		runId: string,
+		/** The window's worktree switch: the conversation gets its copy before the command runs. */
+		worktree?: unknown,
+	): Promise<{ record: string; interrupted: boolean }> {
+		if (typeof command !== 'string' || !command.trim() || command.length > 50_000)
+			throw new ExpectedHostAnswer('Enter a command under 50,000 characters.')
+		if (typeof runId !== 'string' || !runId || runId.length > 100)
+			throw new Error('Invalid command run.')
+		const session = this.session(sessionId)
+		const project = this.project(session.view.projectId)
+		if (
+			!project.view.trusted ||
+			session.view.palId ||
+			(session.view.harness && session.view.harness !== 'namzu') ||
+			!session.client.supportsShell?.()
+		)
+			throw new ExpectedHostAnswer('No command can be run in this conversation.')
+		this.assertFolderPresent(project.view.id)
+		// Until the engine has the run, a Stop finds nothing there: it is remembered here.
+		const start = { stopped: false }
+		this.shellStarts.set(runId, start)
+		try {
+			await this.assertSettingsUnchanged(project)
+			if (worktree !== undefined && !this.checkouts.get(session.view.id))
+				await this.bindWorktree(session, readWorktreeRequest(worktree))
+			// As a first message: a setup that failed is said once, with the command back in the box.
+			const setup = this.setupFailures.get(session.view.id)
+			if (setup?.unsent) {
+				setup.unsent = false
+				throw Object.assign(new ExpectedHostAnswer(WORKTREE_SETUP_UNSENT), { notSent: true })
+			}
+			// One with a worktree and nothing sent in it needs its place in the engine again first.
+			if (!session.hasPrompted && this.checkouts.get(session.view.id)) await this.reattach(session)
+		} finally {
+			this.shellStarts.delete(runId)
+		}
+		if (start.stopped) return { record: runningShellRecord(command), interrupted: true }
+		const saved = session.hasPrompted || Boolean(this.checkouts.get(session.view.id))
+		// A command runs as long as it runs: the person stops it, not a clock.
+		const result = (await session.client.request(
+			'namzu/shell/run',
+			{ ...(saved ? { sessionId: session.runtimeSessionId } : {}), command, runId },
+			0,
+		)) as { record?: unknown; interrupted?: unknown }
+		if (typeof result?.record !== 'string') throw new Error('Namzu did not answer the command.')
+		return { record: result.record, interrupted: result.interrupted === true }
+	}
+	async stopShellCommand(sessionId: string, runId: string): Promise<void> {
+		if (typeof runId !== 'string' || !runId || runId.length > 100)
+			throw new Error('Invalid command run.')
+		const start = this.shellStarts.get(runId)
+		if (start) start.stopped = true
+		await this.session(sessionId).client.request('namzu/shell/stop', { runId }, 8_000)
 	}
 	/**
 	 * Moves the command the running reply is waiting on to the background, on the person's press: it

@@ -1,9 +1,11 @@
 import type { Message } from '@namzu/sdk'
 import { describe, expect, it } from 'vitest'
+import { OPERATOR_SHELL_SOURCE } from '../../context/runtime-message.js'
 import {
 	displayConversationTitle,
 	ownWordsOf,
 	ownWordsOfConversation,
+	titleFromMessages,
 	typedTextOf,
 } from './display-title.js'
 import { conversationTitle } from './store.js'
@@ -71,5 +73,19 @@ describe('a conversation title', () => {
 
 	it('keeps the scheduled prefix reading as before', () => {
 		expect(displayConversationTitle('⏲ Daily · digest')).toBe('Scheduled: Daily · digest')
+	})
+})
+
+describe('a conversation that opened with a command', () => {
+	const ran = {
+		role: 'user',
+		content:
+			'<shell-input>git status</shell-input>\n<shell-output>clean</shell-output>\n<shell-exit>exit 0</shell-exit>',
+		source: OPERATOR_SHELL_SOURCE,
+	} as Message
+
+	it('is named after the command until something is typed', () => {
+		expect(titleFromMessages([ran], true)).toBe('! git status')
+		expect(titleFromMessages([ran, user('explain that')], true)).toBe('explain that')
 	})
 })

@@ -33,6 +33,11 @@ export interface OutgoingMessage {
 	typed?: { draft: string; skill?: string }
 	/** It was found to run that command. */
 	command?: true
+	/**
+	 * A `!` command of the person's own, run before the message is sent: `text` is its record, with
+	 * the command alone while it runs.
+	 */
+	shell?: string
 	/** The person's last message, which this one takes the place of. */
 	replaces?: string
 	/** `not-sent`: refused while the box already held something else, so it is kept here. */

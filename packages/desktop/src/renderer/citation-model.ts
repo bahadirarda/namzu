@@ -1,15 +1,18 @@
 import type { Citation } from '@namzu/sdk'
+import { withoutListedSources } from '@namzu/sdk/reply-sources'
 
 /**
- * What a reply's sources look like to a person: one numbered entry per page or document passage,
- * and a short row of pills that name them. Pure, so the order, the grouping and the copied text can
- * be checked without drawing anything.
+ * What a reply's sources look like to a person: one numbered entry per page or document passage in
+ * the list under the reply, and a small pill at the passage each one supports. Pure, so the order,
+ * the grouping and the copied text can be checked without drawing anything.
  *
  * Numbers are never written into the reply's own words. They exist in the Sources list and in the
  * copied text, where a reader needs something to match a source against.
  */
 
 export interface ReplySource {
+	/** The page, or the document passage: what makes two citations the same source. */
+	key: string
 	/** 1-based, in the order the Sources list shows them. */
 	number: number
 	kind: 'web' | 'document'
@@ -25,7 +28,7 @@ export interface ReplySource {
 	passage?: string
 }
 
-/** A pill: one source, or the sources that share a site (the first one opens). */
+/** A pill: one source, or several cited at one place (the first one opens). */
 export interface SourcePill {
 	key: string
 	label: string
@@ -68,6 +71,11 @@ function placeOf(citation: Citation): string | undefined {
 		: `page ${location.start}`
 }
 
+const documentName = (citation: Citation): string =>
+	citation.documentTitle?.trim() ||
+	citation.title?.trim() ||
+	`Document ${citation.documentIndex + 1}`
+
 /**
  * The sources of a reply, without repeats: a page cited twice is one entry, and so is the same
  * document passage. Web pages come first, in the order they were first cited, then documents.
@@ -87,6 +95,7 @@ export function replySources(citations: readonly Citation[] | undefined): ReplyS
 			}
 			const host = siteOf(url)
 			web.set(key, {
+				key,
 				number: 0,
 				kind: 'web',
 				title: citation.title?.trim() || host,
@@ -98,13 +107,11 @@ export function replySources(citations: readonly Citation[] | undefined): ReplyS
 		}
 		if (citation.sourceKind === 'web') continue
 		const place = placeOf(citation)
-		const name =
-			citation.documentTitle?.trim() ||
-			citation.title?.trim() ||
-			`Document ${citation.documentIndex + 1}`
-		const key = `${citation.documentIndex}\u0000${name}\u0000${place ?? citation.location.kind}`
+		const name = documentName(citation)
+		const key = sourceKey(citation) as string
 		if (documents.has(key)) continue
 		documents.set(key, {
+			key,
 			number: 0,
 			kind: 'document',
 			title: name,
@@ -118,37 +125,77 @@ export function replySources(citations: readonly Citation[] | undefined): ReplyS
 	}))
 }
 
+const pillName = (source: ReplySource): string =>
+	source.kind === 'web' && source.host
+		? source.host
+		: source.place
+			? `${source.title}, ${source.place}`
+			: source.title
+
 /**
- * The pills for a reply's sources. Sources from one site fold into "site +n" (n is how many more);
- * a document passage is its own pill, named "title, page n".
+ * The pills at one place in a reply: one or two sources each get their own, three or more share one
+ * that names the first and counts the rest.
  */
 export function sourcePills(sources: readonly ReplySource[]): SourcePill[] {
-	const pills: SourcePill[] = []
-	const bySite = new Map<string, SourcePill>()
-	for (const source of sources) {
-		if (source.kind === 'web' && source.host) {
-			const known = bySite.get(source.host)
-			if (known) {
-				known.sources.push(source)
-				known.label = `${source.host} +${known.sources.length - 1}`
-				continue
-			}
-			const pill: SourcePill = {
-				key: `web:${source.host}`,
-				label: source.host,
-				sources: [source],
-			}
-			bySite.set(source.host, pill)
-			pills.push(pill)
-			continue
-		}
-		pills.push({
-			key: `doc:${source.number}`,
-			label: source.place ? `${source.title}, ${source.place}` : source.title,
+	const [first] = sources
+	if (!first) return []
+	if (sources.length < 3)
+		return sources.map((source) => ({
+			key: `source:${source.number}`,
+			label: pillName(source),
 			sources: [source],
-		})
+		}))
+	return [
+		{
+			key: `source:${first.number}`,
+			label: `${pillName(first)} +${sources.length - 1}`,
+			sources: [...sources],
+		},
+	]
+}
+
+/** A place in a reply's text and the numbers of the sources its passage rests on. */
+export interface CitationMark {
+	at: number
+	numbers: number[]
+}
+
+/** How a source is told apart from another: the page, or the document passage. */
+function sourceKey(citation: Citation): string | undefined {
+	if (citation.sourceKind === 'web') return safeSourceUrl(citation.url)
+	return `${citation.documentIndex}\u0000${documentName(citation)}\u0000${placeOf(citation) ?? citation.location.kind}`
+}
+
+/**
+ * Where the reply's text takes its pills, in text order. A citation that does not say which passage
+ * it is for has none: its source is in the list under the reply all the same.
+ */
+export function citationMarks(citations: readonly Citation[] | undefined): CitationMark[] {
+	if (!citations?.length) return []
+	const numbers = new Map<string, number>()
+	for (const source of replySources(citations)) numbers.set(source.key, source.number)
+	const marks = new Map<number, number[]>()
+	for (const citation of citations) {
+		const at = citation.answerOffset
+		const key = sourceKey(citation)
+		const number = key === undefined ? undefined : numbers.get(key)
+		if (at === undefined || number === undefined) continue
+		const here = marks.get(at) ?? []
+		if (!here.includes(number)) marks.set(at, [...here, number])
 	}
-	return pills
+	return [...marks].sort(([a], [b]) => a - b).map(([at, here]) => ({ at, numbers: here }))
+}
+
+/**
+ * The reply's text as it is read where its sources are listed under it: a closing list that only
+ * repeats the addresses of that list is left out. The stored reply is not changed.
+ */
+export function shownReplyText(text: string, citations: readonly Citation[] | undefined): string {
+	if (!citations?.length) return text
+	return withoutListedSources(
+		text,
+		replySources(citations).flatMap((source) => source.url ?? []),
+	)
 }
 
 /** Whether a source is a link (the list shows these first and the rest after a divider). */
@@ -164,11 +211,12 @@ export function copyWithCitations(
 ): string {
 	const sources = replySources(citations)
 	if (sources.length === 0) return text
+	const said = shownReplyText(text, citations)
 	const lines = sources.map((source) => {
 		if (source.url) return `${source.number}. [${markdownLabel(source.title)}](${source.url})`
 		return `${source.number}. ${source.place ? `${source.title}, ${source.place}` : source.title}`
 	})
-	return `${text.replace(/\s+$/, '')}\n\n## Sources\n\n${lines.join('\n')}\n`
+	return `${said.replace(/\s+$/, '')}\n\n## Sources\n\n${lines.join('\n')}\n`
 }
 
 function markdownLabel(value: string): string {

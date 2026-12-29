@@ -129,6 +129,7 @@ import type { ReviewComparisonView, ReviewTargetView } from '../shared/review-pr
 import { normalizeFolder } from '../shared/schedule-folder.js'
 import type { ScheduleResultAnswer } from '../shared/schedule-protocol.js'
 import type { DataFolderKind, SettingsSection } from '../shared/settings-protocol.js'
+import { readShellRecord, runningShellRecord } from '../shared/shell-record.js'
 import { dictationPressed } from '../shared/shortcuts.js'
 import type { SidebarSnapshot } from '../shared/sidebar-snapshot.js'
 import {
@@ -190,6 +191,7 @@ import { type ChangeTotals, receiptOf } from './changes-totals.js'
 import { ChapterRail } from './chapter-rail.js'
 import { orderedChapters, pinnable, repliesOf, useChapters, withoutLeftOut } from './chapters.js'
 import { ChatErrorBanner } from './chat-error-banner.js'
+import { shownReplyText } from './citation-model.js'
 import { applyClosedTabEvent } from './closed-tab.js'
 import { type DraftEdit, REPLACED, keepsCommand } from './command-intent.js'
 import { CommandPalette, type CommandPaletteItem } from './command-palette.js'
@@ -648,6 +650,7 @@ import {
 	chatTaken,
 	failureDropsPress,
 	filesToMove,
+	pressAfterRead,
 	pressOnceMade,
 	sendHeld,
 	settingsForNextTask,
@@ -667,6 +670,14 @@ import { projectRemovalCopy, removalNotice, settingsRoute } from './settings-mod
 import { SettingsDialog } from './settings-page.js'
 import { setupFailureOf, startSetupConversation } from './setup-chat-controller.js'
 import { ProjectSetupOffer } from './setup-import.js'
+import {
+	type BoxText,
+	boxWith,
+	holdsCommand,
+	markCommand,
+	personWords,
+	shellAfterMove,
+} from './shell-mode.js'
 import { ShortcutsSheet, sheetPlatform } from './shortcuts-sheet.js'
 import { SideChatPanel } from './side-chat-panel.js'
 import type { ArchiveView } from './sidebar-archive.js'
@@ -859,6 +870,9 @@ const READING_KEYS = [
 	'open-model-menu',
 	'open-mode-menu',
 	'open-effort-menu',
+	'raise-effort',
+	'lower-effort',
+	'toggle-plan-mode',
 ] as const satisfies readonly CommandId[]
 type ReadingKey = (typeof READING_KEYS)[number]
 const VOICE_REQUEST_WAIT_MS = 10_000
@@ -1368,6 +1382,12 @@ export function App({
 	/** The chat a new project is about to show, and the conversation last read to its end. */
 	const [arrivingChat, setArrivingChat] = useState('')
 	const [readConversation, setReadConversation] = useState('')
+	/** The conversation last picked here, which takes words while it is read. */
+	const [pickedChat, setPickedChat] = useState('')
+	const pickedChatRef = useRef(pickedChat)
+	pickedChatRef.current = pickedChat
+	/** This pane has read a conversation: what comes to its front from now on was chosen. */
+	const readOnce = useRef(false)
 	// The project whose last Try again ended in the same failed state.
 	const [stillFailingId, setStillFailingId] = useState('')
 	const [tabRestoreAttempt, setTabRestoreAttempt] = useState(0)
@@ -1502,6 +1522,25 @@ export function App({
 	const [drafts, setDrafts] = useState<Record<string, string>>({})
 	const draftsRef = useRef<Record<string, string>>({})
 	const draftEditRevisions = useRef(new Map<string, number>())
+	/** A whole text put in a box, with whether it is a command line: one is never set without the other. */
+	const putInBox = useCallback((owner: string, box: BoxText) => {
+		markCommand(viewState, owner, box.shell)
+		draftsRef.current[owner] = box.words
+		setDrafts((all) => ({ ...all, [owner]: box.words }))
+		return box.words
+	}, [])
+	/**
+	 * Words the app's main process already saved for a box, as the box shows them: a command's record
+	 * is the command, on a command line.
+	 */
+	const showInBox = useCallback(
+		(owner: string, saved: string) => {
+			const words = putInBox(owner, boxWith('', saved, 'ahead'))
+			if (words !== saved) void api.saveDraft(owner, words).catch(() => undefined)
+			return words
+		},
+		[api, putInBox],
+	)
 	// A conversation that left this pane may be written in elsewhere: what is stored is read when it
 	// comes back.
 	const draftTabs = useRef(group.tabs)
@@ -2066,6 +2105,7 @@ export function App({
 		sessionId,
 		arriving: arrivingChat,
 		read: readConversation,
+		picked: pickedChat,
 		failed: Boolean(error),
 	})
 	const restoreHold =
@@ -4289,6 +4329,13 @@ export function App({
 			? 'Open a trusted project to run this in a terminal.'
 			: undefined
 	const cliSurface = surfacePref === 'cli' && !surfaceReason && !startedConversation
+	/** "!" in an empty box writes a command of the person's own, which the engine runs. */
+	const shellOffered =
+		project?.shell === true &&
+		!palConversation &&
+		!externalHarness &&
+		!cliSurface &&
+		Boolean(api.runShellCommand)
 	const makingHere =
 		!workAt.worktree &&
 		(makingWorktrees.includes(draftOwner) || Boolean(conversation?.makingWorktree))
@@ -5565,8 +5612,7 @@ export function App({
 							(admission.prompt === restoredDraft && admission.editRevision === editRevision)) &&
 						(!currentDraft || currentDraft === restoredDraft)
 					) {
-						draftsRef.current[id] = restoredDraft
-						setDrafts((all) => ({ ...all, [id]: restoredDraft }))
+						showInBox(id, restoredDraft)
 					}
 				}
 				if (
@@ -5680,6 +5726,7 @@ export function App({
 		setLimitsView,
 		savedViews,
 		savedSettings.refresh,
+		showInBox,
 	])
 	useEffect(() => {
 		// Choice settlement resumes metadata admission even for the same active ID.
@@ -5928,8 +5975,12 @@ export function App({
 	const retiringTabs = useRef(new Set<string>())
 	// The tab a flow is reading or closing, and the flow that has it, so an overlapping flow waits for it.
 	const retiringFlights = useRef(new Map<string, Promise<unknown>>())
+	/** The conversation this pane was last asked to open. */
+	const wantedChat = useRef('')
+	/** The tabs closing behind the picked conversation, for a pick that goes back to one of them. */
+	const closingBehind = useRef(new Map<string, Promise<unknown>>())
 	const retireTabs = useCallback(
-		(stale: readonly string[], groupId: string, settle?: boolean) => {
+		(stale: readonly string[], groupId: string, settle?: boolean, behind?: boolean) => {
 			const unsent = api.unsentOfTab?.bind(api)
 			return retireStaleTabs({
 				stale,
@@ -5941,7 +5992,22 @@ export function App({
 				retiring: retiringTabs.current,
 				inFlight: retiringFlights.current,
 				holds: (id) => context.current.group.tabs.includes(id),
-				close: (tabId) => onAction({ kind: 'close', groupId, tabId }),
+				close: async (tabId) => {
+					if (!behind) return await onAction({ kind: 'close', groupId, tabId })
+					// A tab behind the picked conversation closes without holding the pane, whose box is
+					// taking words. The read waits for a save still on its way, and words that came with
+					// it keep the tab.
+					if ((await api.draft(tabId)).trim()) return
+					// Picked again since: it is the conversation in front, or about to be.
+					if (wantedChat.current === tabId) return
+					const closing = onAction({ kind: 'close', groupId, tabId }, { behind })
+					closingBehind.current.set(tabId, closing)
+					try {
+						await closing
+					} finally {
+						closingBehind.current.delete(tabId)
+					}
+				},
 				...(settle ? { settle } : {}),
 			})
 		},
@@ -6133,8 +6199,7 @@ export function App({
 					setSessionId(view.id)
 					if (seed) {
 						const words = seed
-						draftsRef.current[view.id] = words
-						setDrafts((all) => ({ ...all, [view.id]: words }))
+						putInBox(view.id, { words, shell: false })
 						void api.saveDraft(view.id, words).catch(() => undefined)
 					}
 					opened = view.id
@@ -6161,6 +6226,7 @@ export function App({
 			retireTabsHeld,
 			draftOccupied,
 			rememberPlace,
+			putInBox,
 		],
 	)
 
@@ -6234,10 +6300,10 @@ export function App({
 					const current = generation === navigation.current
 					const text = current ? (draftsRef.current[sourceOwner] ?? capturedDraft) : capturedDraft
 					moveCommandDraft(sourceOwner, target, text)
-					draftsRef.current[target] = text
-					setDrafts((all) => ({ ...all, [target]: text }))
+					putInBox(target, { words: text, shell: holdsCommand(viewState, sourceOwner) })
 					if (current) {
 						setSessionId(target)
+						markCommand(viewState, sourceOwner, false)
 						draftsRef.current[sourceOwner] = ''
 						setDrafts((all) => ({ ...all, [sourceOwner]: '' }))
 						await Promise.all([api.saveDraft(target, text), api.saveDraft(sourceOwner, '')])
@@ -6407,7 +6473,14 @@ export function App({
 	const moveBox = async (from: string, to: string) => {
 		if (!to || from === to) return
 		const adding = attached.isBusy(from)
-		if (!draftsRef.current[from] && !attached.get(from).length && !adding) return
+		// A bare "!" is a command line with nothing written yet, which moves like words.
+		if (
+			!draftsRef.current[from] &&
+			!attached.get(from).length &&
+			!adding &&
+			!holdsCommand(viewState, from)
+		)
+			return
 		// Both before anything is awaited: the held send of `from` asks in the same commit.
 		movedBox.current = { from, to }
 		setPlaceDropped((at) => (at === from ? to : at))
@@ -6421,7 +6494,7 @@ export function App({
 			const files = (only ?? attached.get(from)).length > 0
 			// Both are read before anything moves.
 			const first = await boxWords(from)
-			const second = first ? await boxWords(to) : ''
+			const second = first || holdsCommand(viewState, from) ? await boxWords(to) : ''
 			// Read again: the person may have typed while the other was read.
 			moved = draftsRef.current[from] ?? first
 			held = draftsRef.current[to] ?? second
@@ -6433,15 +6506,27 @@ export function App({
 			setPlaceDropped((at) => (at === to ? from : at))
 			throw failure
 		}
-		if (words === undefined) return
 		// What was typed while it moved stays, in the order the two boxes join.
 		const late = draftsRef.current[from] ?? moved
 		const now = draftsRef.current[to] ?? held
+		const shell = shellAfterMove(
+			{ box: late, shell: holdsCommand(viewState, from) },
+			{ box: now, shell: holdsCommand(viewState, to) },
+		)
+		if (words === undefined) {
+			// Words typed meanwhile stay where they are, as what they were.
+			if (!late) {
+				markCommand(viewState, to, shell)
+				markCommand(viewState, from, false)
+			}
+			return
+		}
 		const joined = late === moved && now === held ? words : joinBoxWords(now, late)
 		if (joined === late) moveCommandDraft(from, to, late)
-		draftsRef.current[to] = joined
+		markCommand(viewState, from, false)
+		putInBox(to, { words: joined, shell })
 		draftsRef.current[from] = ''
-		setDrafts((all) => ({ ...all, [to]: joined, [from]: '' }))
+		setDrafts((all) => ({ ...all, [from]: '' }))
 		// Said again: a save of that typing can have reached the host after the move did.
 		void api.saveDraft(to, joined).catch((failure) => {
 			showError(failure, 'save your draft')
@@ -6851,13 +6936,25 @@ export function App({
 			const flight = openFlights.current.get(view.id)
 			if (flight?.generation === navigation.current) return flight.promise
 			const generation = ++navigation.current
+			wantedChat.current = view.id
 			// The home whose box comes along stays on screen, in use, until this conversation is read.
 			const homeStays = !!from && from === draftOwnerRef.current && !activeSession.current
 			if (homeStays) setArrivingChat(view.id)
+			// Picked by the person, or by what moved the tabs of a pane already in use. The saved tab a
+			// start brings back keeps the outline until it is read.
+			const picked = !restoring || readOnce.current
+			if (picked) setPickedChat(view.id)
 			const pending = (async () => {
 				writePresentation.current()
 				if (!restoring) {
 					if (context.current.frozen) return
+					// Its tab may still be closing behind the one picked in between. That close lands
+					// first: after this it would take the conversation off the screen again.
+					const closing = closingBehind.current.get(view.id)
+					if (closing) {
+						await closing.catch(() => undefined)
+						if (generation !== navigation.current) return
+					}
 					const next = await onAction({
 						kind: 'open',
 						tabId: view.id,
@@ -6887,9 +6984,11 @@ export function App({
 									catalogueRows.current.conversations,
 								)),
 					]
-					// An older tab that holds an unsent draft or attachments stays open.
+					// An older tab that holds an unsent draft or attachments stays open. The others close
+					// behind this one: waiting for them would keep the picked conversation's box off
+					// until its history is read, since a held pane lets its own work finish first.
 					const groupId = context.current.group.id
-					retireTabsHeld(stale, groupId)
+					if (stale.length) void retireTabs(stale, groupId, false, true)
 				}
 				closedTabs.current.delete(view.id)
 				setPalScreen(undefined)
@@ -6956,6 +7055,17 @@ export function App({
 						let outstanding: Promise<unknown> = Promise.resolve()
 						/** The stored words this opening put in the box. */
 						let shownDraft: string | undefined
+						// A picked conversation's box takes words before its history is read, so the words
+						// it kept are in it first: what is typed goes after them.
+						if (picked && !homeStays && draftsRef.current[view.id] === undefined) {
+							const kept = await api.draft(view.id).catch(() => undefined)
+							if (generation !== navigation.current) return
+							if (kept !== undefined && draftsRef.current[view.id] === undefined) {
+								shownDraft = kept
+								draftsRef.current[view.id] = kept
+								setDrafts((all) => ({ ...all, [view.id]: kept }))
+							}
+						}
 						const admitted = await admitOpening(
 							warmSessions.current,
 							{
@@ -7001,7 +7111,11 @@ export function App({
 												pending: !saved,
 											},
 								)
-								if (!homeStays) showConversation()
+								if (!homeStays) {
+									showConversation()
+									// The box of a picked conversation is owed the cursor as soon as it shows.
+									if (picked) composerFocusFor.current = generation
+								}
 								const readMetadata = () => {
 									// Words put in the box after the stored draft was asked for, carried
 									// from another box, are newer than what was stored.
@@ -7083,6 +7197,7 @@ export function App({
 					setProviderOwner(JSON.stringify([view.projectId, view.id]))
 					showConversation()
 					setReadConversation(view.id)
+					readOnce.current = true
 					const along = boxToTakeAlong(from, sendingRef.current)
 					if (along && generation === navigation.current) carryPendingDraft(along, view.id)
 					setTabsRestored(true)
@@ -7124,7 +7239,7 @@ export function App({
 			savedSettings.refresh,
 			attached.reload,
 			carryPendingDraft,
-			retireTabsHeld,
+			retireTabs,
 		],
 	)
 	landOpenConversationRef.current = (view, from) => openConversation(view, 'projects', false, from)
@@ -8117,8 +8232,7 @@ export function App({
 		if (!copy) return
 		const { composerText, ...fork } = copy
 		if (composerText !== undefined && options.draft !== false) {
-			draftsRef.current[fork.id] = composerText
-			setDrafts((all) => ({ ...all, [fork.id]: composerText }))
+			showInBox(fork.id, composerText)
 		}
 		upsertConversation(fork)
 		await openConversation(fork)
@@ -10166,10 +10280,9 @@ export function App({
 				const item = itemId ? items.find((item) => item.id === itemId) : items.at(-1)
 				const message = await api.takeQueued(target, itemId)
 				if (message !== null) {
+					const words = showInBox(target, message)
 					const pressed = heldPressRef.current
-					if (pressed?.owner === target) keepPress({ ...pressed, words: message })
-					draftsRef.current[target] = message
-					setDrafts((all) => ({ ...all, [target]: message }))
+					if (pressed?.owner === target) keepPress({ ...pressed, words })
 					recalledWords.current.add(target)
 					// A waiting command is still the line the person submitted, so it still runs.
 					if (item?.command && item.prompt === message)
@@ -10206,6 +10319,7 @@ export function App({
 			api,
 			pal,
 			keepPress,
+			showInBox,
 		],
 	)
 	const chosenProviderLabel = activeProviders.available.find(
@@ -10457,6 +10571,7 @@ export function App({
 		setPendingRewind(owner, undefined)
 		if ((draftsRef.current[owner] ?? '') !== waiting.draftWritten) return
 		changeDraft(owner, waiting.draftBefore, REPLACED)
+		markCommand(viewState, owner, waiting.commandBefore === true)
 		for (const id of waiting.added) await api.removeAttachment(owner, id)
 		await attached.reload(owner)
 	}
@@ -10465,6 +10580,7 @@ export function App({
 		const owner = sessionId
 		if (!owner || !api.prepareRewind) return
 		await cancelRewind(owner)
+		const commandBefore = holdsCommand(viewState, owner)
 		const prepared = await api.prepareRewind(owner, before)
 		if (prepared.pasted?.length)
 			pasteRanges.current.set(
@@ -10474,15 +10590,15 @@ export function App({
 					text: prepared.draft.slice(range.start, range.end),
 				})),
 			)
-		draftsRef.current[owner] = prepared.draft
-		setDrafts((all) => ({ ...all, [owner]: prepared.draft }))
+		const written = showInBox(owner, prepared.draft)
 		attached.given(owner, prepared.attachments)
 		setPendingRewind(owner, {
 			before,
 			standing: standingMessages(threadsRef.current[owner] ?? emptyThread()),
 			shortenings: shortenings(threadsRef.current[owner] ?? emptyThread()),
 			draftBefore: prepared.before,
-			draftWritten: prepared.draft,
+			...(commandBefore ? { commandBefore: true as const } : {}),
+			draftWritten: written,
 			added: prepared.added,
 		})
 		missingFiles(prepared.missing, 'Attach it again if you still need it.')
@@ -10557,6 +10673,7 @@ export function App({
 		changeDraft(owner, back)
 		// A box may take no words just now.
 		if (draftsRef.current[owner] !== back) return false
+		markCommand(viewState, owner, false)
 		if (back === composed) pasteRanges.current.set(owner, [...edit.pasted])
 		return true
 	}
@@ -10702,8 +10819,7 @@ export function App({
 				back.pasted.map((range) => ({ ...range, text: back.text.slice(range.start, range.end) })),
 			)
 		else pasteRanges.current.delete(owner)
-		draftsRef.current[owner] = back.text
-		setDrafts((all) => ({ ...all, [owner]: back.text }))
+		showInBox(owner, back.text)
 		await attached.reload(owner)
 		notify('Sending this adds a new message. The earlier one stays.')
 		missingFiles(back.missing, 'Attach it again if you still need it.')
@@ -10907,8 +11023,7 @@ export function App({
 			}
 		: undefined
 	const putMessageBack = (text: string) => {
-		draftsRef.current[sessionId] = text
-		setDrafts((all) => ({ ...all, [sessionId]: text }))
+		showInBox(sessionId, text)
 		requestAnimationFrame(() => input.current?.focus())
 	}
 	const continueWithoutReply = async () => {
@@ -11082,10 +11197,17 @@ export function App({
 		const othersWords = othersText !== undefined
 		const insteadOfTerminal =
 			ownWords && cliSurface && (attached.get(draftOwner).length > 0 || othersWords)
+		// The box holds a command: it takes no files, and one is never queued behind another. It is the
+		// person's own words alone; what is quoted or named beside them stays for the next message.
+		const commandLine =
+			ownWords && shellOffered && holdsCommand(viewState, draftOwner)
+				? personWords(words).trim()
+				: undefined
+		if (commandLine === '') return
 		// Files still being added, or the last message still on its way: the press is kept, and the
 		// message goes by itself once they are through.
 		const keptForLater = () => {
-			if (!ownWords) return false
+			if (!ownWords || commandLine) return false
 			const adding = attached.isBusy(draftOwner)
 			const going = sendingRef.current.has(draftOwner)
 			const busy =
@@ -11105,6 +11227,27 @@ export function App({
 					...(stay ? { stay: true } : {}),
 				})
 			return busy
+		}
+		// Enter while the picked conversation is still being read is kept, and carried out once it is.
+		if (
+			ownWords &&
+			boxInUse &&
+			restoringTabs &&
+			sessionId === pickedChat &&
+			sessionId !== readConversation
+		) {
+			if (
+				words.trim() ||
+				filesInBox(attached.get(draftOwner), outgoingRef.current, draftOwner).length
+			)
+				keepPress({
+					owner: draftOwner,
+					words,
+					delivery,
+					reading: true,
+					...(stay ? { stay: true } : {}),
+				})
+			return
 		}
 		if (ownWords && cliSurface && !insteadOfTerminal && !rewound) {
 			// A terminal already on its way takes no second one, also from an empty box.
@@ -11167,9 +11310,10 @@ export function App({
 			})
 			return
 		}
-		const boxFiles = ownWords
-			? filesInBox(attached.get(draftOwner), outgoingRef.current, draftOwner)
-			: []
+		const boxFiles =
+			ownWords && !commandLine
+				? filesInBox(attached.get(draftOwner), outgoingRef.current, draftOwner)
+				: []
 		// Words added to the running reply stay on its model; only a new message needs the chosen one.
 		const addsToReply =
 			delivery === 'current' &&
@@ -11274,11 +11418,13 @@ export function App({
 		}
 		if (!pal) rememberPlace(project.id)
 		const owner = draftOwner
-		const prompt = words
+		// A command's record takes its place once it has run.
+		let prompt = words
 		const attachmentIds = boxFiles.map((file) => file.id)
 		const intent = commandDrafts.current.get(owner)
-		const typed = intent?.draft === prompt ? intent : undefined
-		const pastedRanges = ownWords ? confirmedRanges(pasteRanges.current.get(owner), prompt) : []
+		const typed = !commandLine && intent?.draft === prompt ? intent : undefined
+		const pastedRanges =
+			ownWords && !commandLine ? confirmedRanges(pasteRanges.current.get(owner), prompt) : []
 		const speedTiers = capabilities?.speedTiers
 		if (settings.speed && capabilities?.speedUnknown) {
 			// Not known is not "none": it is asked again, and the chosen speed is kept.
@@ -11321,22 +11467,24 @@ export function App({
 		let submitted = false
 		// A message that starts a reply is drawn now and the box is free for the next one. One for a
 		// running reply keeps its own way in, and the box until it is taken.
-		const echo: OutgoingMessage | undefined = thread.running
-			? undefined
-			: {
-					id: crypto.randomUUID(),
-					owner,
-					text: prompt,
-					at: Date.now(),
-					attachments: boxFiles,
-					...(ownWords && pasteRanges.current.has(owner)
-						? { pasted: pasteRanges.current.get(owner) }
-						: {}),
-					...(typed ? { typed } : {}),
-					...(worktree.worktree ? { worktree: true as const } : {}),
-					...(staying ? { away: true as const } : {}),
-					state: 'sending',
-				}
+		const echo: OutgoingMessage | undefined =
+			thread.running && !commandLine
+				? undefined
+				: {
+						id: crypto.randomUUID(),
+						owner,
+						text: commandLine ? runningShellRecord(commandLine) : prompt,
+						...(commandLine ? { shell: commandLine } : {}),
+						at: Date.now(),
+						attachments: boxFiles,
+						...(ownWords && pasteRanges.current.has(owner)
+							? { pasted: pasteRanges.current.get(owner) }
+							: {}),
+						...(typed ? { typed } : {}),
+						...(worktree.worktree ? { worktree: true as const } : {}),
+						...(staying ? { away: true as const } : {}),
+						state: 'sending',
+					}
 		const stopsBefore = stopCounts.current.get(owner) ?? 0
 		const stopped = () =>
 			echo
@@ -11352,11 +11500,18 @@ export function App({
 			changeOutgoing((all) => [...all, echo])
 			if (rewound) setPendingRewind(owner, { ...rewound, sentId: echo.id, sentWords: prompt })
 		}
+		// A command takes only the person's words out of the box.
+		const stays = commandLine ? formatReferenceDraft('', quoted) : ''
 		if (echo && ownWords) {
 			pasteRanges.current.delete(owner)
 			// Only what is shown: the saved draft keeps the words until the engine has them.
-			draftsRef.current[owner] = ''
-			setDrafts((all) => ({ ...all, [owner]: '' }))
+			draftsRef.current[owner] = stays
+			setDrafts((all) => ({ ...all, [owner]: stays }))
+		}
+		if (commandLine) {
+			markCommand(viewState, owner, false)
+			// A command runs once: a restart does not bring it back to be sent as words.
+			void api.saveDraft(owner, stays).catch((error) => showError(error, 'save your draft'))
 		}
 		// Following starts at the press, for a waiting message too. Nothing pins the view again later,
 		// so a reader who scrolls up stays there.
@@ -11441,6 +11596,9 @@ export function App({
 					draftWrites.push(api.saveDraft(owner, ''))
 					draftsRef.current[owner] = ''
 					setDrafts((all) => ({ ...all, [owner]: '' }))
+					// What was typed since Enter moves as it was written, command line or message.
+					markCommand(viewState, target, holdsCommand(viewState, owner))
+					markCommand(viewState, owner, false)
 					setSessionId(target)
 					setConversationSelection({
 						sessionId: target,
@@ -11456,7 +11614,9 @@ export function App({
 				creatingHere.current = false
 				// Admit both saves before yielding to newer typing in the promoted editor.
 				// With nothing newer typed, the words stay saved until the message is taken.
-				draftWrites.push(api.saveDraft(target, latest || (echo && ownWords ? prompt : '')))
+				draftWrites.push(
+					api.saveDraft(target, latest || (echo && ownWords && !commandLine ? prompt : '')),
+				)
 				const pastedBefore = pasteRanges.current.get(owner)
 				// With the first message drawn, what the old box holds now was typed after it.
 				if (pastedBefore && (!ownWords || echo)) pasteRanges.current.set(created, pastedBefore)
@@ -11475,6 +11635,8 @@ export function App({
 					await savedSettings.save(owner, {})
 			}
 			if (stopped()) {
+				// A command stopped before it started goes back to the box.
+				if (echo && commandLine) giveBack(echo.id)
 				const unkept =
 					echo && unkeptSends.current.delete(echo.id)
 						? outgoingRef.current.find((item) => item.id === echo.id)
@@ -11491,9 +11653,40 @@ export function App({
 					options: settings,
 				}),
 			)
-			const row = await namedCommand(prompt, target)
+			// A reply may have started or ended while a command ran.
+			let replying = thread.running
+			if (echo && commandLine) {
+				const run = api.runShellCommand
+				if (!run) return
+				// Stopped while the choices were saved: it has not started, and now never does.
+				if (stopped()) {
+					giveBack(echo.id)
+					return
+				}
+				// The switch for a worktree is on: it is made before the command runs, so the command
+				// never works in the project's own folder. One just made has it already.
+				const asked = sessionId ? worktree.worktree : undefined
+				const destination = target
+				const ran = await whileMaking(destination, Boolean(asked), () =>
+					run(destination, commandLine, echo.id, asked),
+				)
+				prompt = ran.record
+				changeOutgoing((all) =>
+					all.map((item) =>
+						// The conversation has its worktree by now, so this message is like any other.
+						item.id === echo.id ? { ...item, text: prompt, worktree: undefined } : item,
+					),
+				)
+				// Stopped: no reply starts for it, and what it printed waits to be sent.
+				if (ran.interrupted || stopped()) {
+					giveBack(echo.id)
+					return
+				}
+				replying = threadsRef.current[target]?.running === true
+			}
+			const row = commandLine ? undefined : await namedCommand(prompt, target)
 			const named = row !== undefined
-			const command = asCommand || runsCommand(row, typed)
+			const command = !commandLine && (asCommand || runsCommand(row, typed))
 			const sent = command ? { ...options, command: true } : options
 			// Kept with the drawn message, so sending or keeping it later runs what this press would.
 			if (command && echo)
@@ -11511,13 +11704,13 @@ export function App({
 				// A command starts a message of its own, after the reply that is running.
 				!command &&
 				delivery === 'current' &&
-				thread.running &&
+				replying &&
 				thread.liveInputSupported &&
 				attachmentIds.length === 0 &&
 				!palConversation &&
 				!!currentSender
-			if (!thread.running || usingCurrent) draftAdmissions.current.set(target, admission)
-			if (!thread.running) {
+			if (!replying || usingCurrent) draftAdmissions.current.set(target, admission)
+			if (!replying) {
 				const destination = target
 				await savedSettings.applyModel(destination, () => applyRoute(destination, route, autoNow))
 			}
@@ -11542,8 +11735,9 @@ export function App({
 				if (result === 'queued') draftAdmissions.current.delete(target)
 			} else {
 				const destination = target
-				// A conversation just made has its worktree already; one made earlier gets it now.
-				const asked = sessionId ? worktree : {}
+				// A conversation just made has its worktree already, as has one a command ran in; one
+				// made earlier gets it now.
+				const asked = sessionId && !commandLine ? worktree : {}
 				await whileMaking(destination, Boolean(asked.worktree), async () =>
 					api.send(destination, prompt, {
 						...sent,
@@ -11558,6 +11752,8 @@ export function App({
 				const since = draftsRef.current[owner]
 				if (!left && ownWords && (!since || since === prompt)) pasteRanges.current.delete(owner)
 			}
+			// Into a running reply or behind it, the app shows it itself.
+			else if (commandLine && replying) dropOutgoing(echo.id)
 			// The conversation's own copy takes the drawn one's place as it arrives; this covers an
 			// engine or a preview that answers without one.
 			else window.setTimeout(() => dropOutgoing(echo.id), 5_000)
@@ -11591,10 +11787,7 @@ export function App({
 			if (left && target) {
 				// Not taken: back into the box, ahead of anything typed since.
 				const box = target
-				const since = draftsRef.current[box] ?? ''
-				const back = !since || since === prompt ? prompt : joinComposed(prompt, since)
-				draftsRef.current[box] = back
-				setDrafts((all) => ({ ...all, [box]: back }))
+				const back = putInBox(box, boxWith(draftsRef.current[box] ?? '', prompt, 'ahead'))
 				if (left.ranges && back === prompt) pasteRanges.current.set(box, left.ranges)
 				void api.saveDraft(box, back).catch((error) => showError(error, 'save your draft'))
 			}
@@ -11635,16 +11828,36 @@ export function App({
 		const message = outgoingRef.current.find((item) => item.id === id)
 		if (!message || message.state !== 'sending') return
 		const box = message.owner
+		const keptDrawn = () =>
+			changeOutgoing((all) =>
+				all.map((item) => (item.id === id ? { ...item, state: 'not-sent' } : item)),
+			)
+		if (message.shell !== undefined && readShellRecord(message.text)?.state === undefined) {
+			const held = draftsRef.current[box] ?? ''
+			// It never ran. Other words are being written: it stays where it was drawn, and only in
+			// this window, since a message kept by the app is one that can be sent.
+			if (personWords(held).trim()) return void keptDrawn()
+			// Otherwise back into the box, as a command.
+			const words = putInBox(box, boxWith(held, runningShellRecord(message.shell), 'ahead'))
+			void api.saveDraft(box, words).catch((failure) => showError(failure, 'save your draft'))
+			dropOutgoing(id)
+			return
+		}
 		// Its unsent copy is still in the conversation: only the box is put back as it was.
 		if (message.again) {
-			if (message.again.box && !draftsRef.current[box]) {
-				draftsRef.current[box] = message.text
-				setDrafts((all) => ({ ...all, [box]: message.text }))
-			}
+			if (message.again.box && !draftsRef.current[box])
+				putInBox(box, { words: message.text, shell: false })
 			dropOutgoing(id)
 			return
 		}
 		const since = draftsRef.current[box]
+		// What a command printed stays where it is shown, never as words in the box.
+		if (message.shell !== undefined) {
+			keptDrawn()
+			if (box.startsWith('project:')) unkeptSends.current.add(id)
+			else keepNotSent(message)
+			return
+		}
 		// One that asked for a worktree is never parked: a waiting row is released into the folder
 		// the conversation has. Its words go back before what was written since. A person who stayed
 		// on the start screen is writing the next task there, so that one is kept apart instead.
@@ -11657,8 +11870,7 @@ export function App({
 				filesInBox(attached.get(box), outgoingRef.current, box).length === 0) ||
 			(rejoins && words.length <= DRAFT_LIMIT)
 		) {
-			draftsRef.current[box] = words
-			setDrafts((all) => ({ ...all, [box]: words }))
+			putInBox(box, { words, shell: false })
 			void api.saveDraft(box, words).catch((failure) => showError(failure, 'save your draft'))
 			if (words === message.text) {
 				if (message.pasted) pasteRanges.current.set(box, message.pasted)
@@ -11666,9 +11878,7 @@ export function App({
 			}
 			dropOutgoing(id)
 		} else {
-			changeOutgoing((all) =>
-				all.map((item) => (item.id === id ? { ...item, state: 'not-sent' } : item)),
-			)
+			keptDrawn()
 			if (box.startsWith('project:')) unkeptSends.current.add(id)
 			else keepNotSent(message)
 		}
@@ -11708,7 +11918,8 @@ export function App({
 		const message = outgoingRef.current.find((item) => item.id === id)
 		if (!message) return
 		const now = draftsRef.current[message.owner] ?? ''
-		const value = now.trim() ? joinComposed(now, message.text) : message.text
+		const box = boxWith(now.trim() ? now : '', message.text, 'behind')
+		const value = box.words
 		if (value.length > DRAFT_LIMIT) {
 			notify('The box is too full for this message. Make room, then try again.', {
 				tone: 'warning',
@@ -11716,6 +11927,7 @@ export function App({
 			return
 		}
 		changeDraft(message.owner, value)
+		if (draftsRef.current[message.owner] === value) markCommand(viewState, message.owner, box.shell)
 		// Alone in the box they are the same words: what was pasted or typed in them still holds.
 		if (value === message.text) {
 			if (message.pasted) pasteRanges.current.set(message.owner, message.pasted)
@@ -11795,7 +12007,12 @@ export function App({
 			)
 		changeOutgoing((all) => all.filter((item) => !done.some((gone) => gone.id === item.id)))
 	}, [outgoing, threads, changeOutgoing])
-	/** Stop, from the button or Escape: a message on its way is stopped like a reply. */
+	/** Words that came back, ahead of what was written meanwhile: together they are a message. */
+	const joinInBox = (owner: string, typed: string, text: string) => {
+		const box = boxWith(typed, text, 'ahead')
+		changeDraft(owner, box.words)
+		if (draftsRef.current[owner] === box.words) markCommand(viewState, owner, box.shell)
+	}
 	const takeMessageBack = (
 		target: string,
 		takeBack: NonNullable<DesktopApi['takeBackMessage']>,
@@ -11815,11 +12032,8 @@ export function App({
 				attached.given(target, attachments)
 				// What was typed while this ran stays, after the words that came back.
 				const typed = draftsRef.current[target] ?? ''
-				if (typed.trim() && typed !== text) changeDraft(target, joinComposed(text, typed))
-				else {
-					draftsRef.current[target] = text
-					setDrafts((all) => ({ ...all, [target]: text }))
-				}
+				if (typed.trim() && typed !== text) joinInBox(target, typed, text)
+				else showInBox(target, text)
 				if (pasted?.length)
 					pasteRanges.current.set(
 						target,
@@ -11837,14 +12051,23 @@ export function App({
 			}
 		})
 	}
+	/** Stop, from the button or Escape: a message on its way is stopped like a reply. */
 	const stopReply = (target: string) => {
 		if (heldPressRef.current?.owner === target) keepPress(undefined)
+		const live = threadsRef.current[target]
+		// A command run beside a reply or a summary ends with it: one Stop ends what runs here.
+		if (live?.running || summarisingByHand.includes(target))
+			for (const item of outgoingRef.current) {
+				if (item.owner !== target || item.state !== 'sending') continue
+				if (item.shell === undefined || item.handedOver) continue
+				stoppedSends.current.add(item.id)
+				void act(async () => api.stopShellCommand?.(target, item.id))
+			}
 		// A summary made by hand is stopped like a reply, and no message is on its way.
 		if (summarisingByHand.includes(target)) {
 			void act(() => api.cancel(target))
 			return
 		}
-		const live = threadsRef.current[target]
 		const waiting = live?.running
 			? undefined
 			: outgoingRef.current.find(
@@ -11861,6 +12084,12 @@ export function App({
 				: undefined
 		if (waiting) {
 			stoppedSends.current.add(waiting.id)
+			// A command still running is stopped itself; what it printed comes back with its end.
+			if (waiting.shell !== undefined && !waiting.handedOver) {
+				if (!waiting.owner.startsWith('project:'))
+					void act(async () => api.stopShellCommand?.(waiting.owner, waiting.id))
+				return
+			}
 			// Before the app's main process has it, nothing else knows of it: the words come back now.
 			if (!waiting.handedOver) {
 				giveBack(waiting.id)
@@ -11943,11 +12172,8 @@ export function App({
 				if (result?.outcome === 'withdrawn') {
 					const { prompt, pasted } = result
 					const typed = draftsRef.current[target] ?? ''
-					if (typed.trim() && typed !== prompt) changeDraft(target, joinComposed(prompt, typed))
-					else {
-						draftsRef.current[target] = prompt
-						setDrafts((all) => ({ ...all, [target]: prompt }))
-					}
+					if (typed.trim() && typed !== prompt) joinInBox(target, typed, prompt)
+					else showInBox(target, prompt)
 					if (pasted?.length)
 						pasteRanges.current.set(
 							target,
@@ -12031,6 +12257,11 @@ export function App({
 			(heldPress.running && !thread.running && thread.stopReason !== 'end_turn')
 		)
 			return keepPress(undefined)
+		if (heldPress.reading) {
+			// A conversation that could not be read takes nothing: the words stay in the box.
+			if (error) return keepPress(undefined)
+			if (restoringTabs) return
+		}
 		if (
 			sendingRef.current.has(draftOwner) ||
 			attached.isBusy(draftOwner) ||
@@ -12038,7 +12269,8 @@ export function App({
 		)
 			return
 		keepPress(undefined)
-		void atBox(() => sendHeld(heldPress, latestSend.current))
+		const press = pressAfterRead(heldPress, thread, desktopSettings.settings?.followUpBehavior)
+		void atBox(() => sendHeld(press, latestSend.current))
 	}, [
 		heldPress,
 		draftOwner,
@@ -12050,6 +12282,8 @@ export function App({
 		searchedDraft,
 		thread.running,
 		thread.stopReason,
+		restoringTabs,
+		error,
 	])
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `act` is a fresh closure each render; the send itself is read through latestSend.
 	useEffect(() => {
@@ -12392,6 +12626,8 @@ export function App({
 				return
 			}
 			changeDraft(target, item.text)
+			// Brought as a message, so it never lands on a command line.
+			markCommand(viewState, target, false)
 			// What was typed in the box is the person's: its "/name" may run. What was pasted there is
 			// material, as it is when pasted into the message box.
 			if (item.typedCommand) commandDrafts.current.set(target, { draft: item.text })
@@ -12608,7 +12844,10 @@ export function App({
 					...(replaces ? { replaces } : {}),
 					state: 'sending',
 					// An edit is written in the message itself, so the box is not its to empty.
-					again: { box: !edit && draftsRef.current[target] === prompt },
+					// A command line holding the same words is not that message.
+					again: {
+						box: !edit && draftsRef.current[target] === prompt && !holdsCommand(viewState, target),
+					},
 				}
 			: undefined
 		if (echo) {
@@ -12653,6 +12892,7 @@ export function App({
 			if (
 				!edit &&
 				draftsRef.current[target] === prompt &&
+				!holdsCommand(viewState, target) &&
 				!admission.restored &&
 				admission.editRevision === (draftEditRevisions.current.get(target) ?? 0)
 			) {
@@ -15260,7 +15500,7 @@ export function App({
 		else if (id === 'open-model-menu') setModelMenuRequest((count) => count + 1)
 		else
 			setComposerKeyPress((last) => ({
-				action: id === 'open-mode-menu' ? 'mode' : 'effort',
+				action: id === 'open-mode-menu' ? 'mode' : id === 'open-effort-menu' ? 'effort' : id,
 				count: (last?.count ?? 0) + 1,
 			}))
 	}
@@ -15353,7 +15593,10 @@ export function App({
 		const timer = setTimeout(() => {
 			const messages = thread.messages
 				.filter((message) => message.text)
-				.map((message) => ({ role: message.role, text: message.text }))
+				.map((message) => ({
+					role: message.role,
+					text: shownReplyText(message.text, message.citations),
+				}))
 			if (messages.length === 0) return
 			void api
 				.setTranscriptSnapshot?.({
@@ -16012,8 +16255,7 @@ export function App({
 											target.id,
 											(draftEditRevisions.current.get(target.id) ?? 0) + 1,
 										)
-										draftsRef.current[target.id] = ''
-										setDrafts((all) => ({ ...all, [target.id]: '' }))
+										putInBox(target.id, { words: '', shell: false })
 										await api.saveDraft(target.id, '')
 										for (const file of files) await api.removeAttachment(target.id, file.id)
 										if (files.length > 0) await attached.reload(target.id)
@@ -17186,7 +17428,10 @@ export function App({
 																														<LocalSpeechReadAloud
 																															speech={speech}
 																															messageId={key}
-																															text={text}
+																															text={shownReplyText(
+																																text,
+																																message.citations,
+																															)}
 																														/>
 																													</MessageActions>
 																												)}
@@ -17318,7 +17563,10 @@ export function App({
 																													<LocalSpeechReadAloud
 																														speech={speech}
 																														messageId={key}
-																														text={text}
+																														text={shownReplyText(
+																															text,
+																															message.citations,
+																														)}
 																													/>
 																												</MessageActions>
 																											)}
@@ -17778,6 +18026,8 @@ export function App({
 															draftsRef.current[draftOwner] ?? '',
 														)
 														const next = text.trim() ? `${text}\n\n${sent.text}` : sent.text
+														// What a recording says is a message, never more of a command.
+														markCommand(viewState, draftOwner, false)
 														changeDraft(draftOwner, formatReferenceDraft(next, references))
 														await attached.reload(draftOwner)
 													}}
@@ -17932,6 +18182,7 @@ export function App({
 								followUp={desktopSettings.settings?.followUpBehavior}
 								holding={heldPress?.owner === draftOwner}
 								onSend={() => void atBox(send)}
+								shellOffered={shellOffered}
 								{...((atHome || emptyNew) && !cliSurface && !palConversation
 									? {
 											onSendStay: () =>

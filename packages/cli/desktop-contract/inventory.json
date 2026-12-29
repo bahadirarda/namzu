@@ -425,6 +425,10 @@
     "backgroundCommands": [
       "namzu/jobs/background"
     ],
+    "shell": [
+      "namzu/shell/run",
+      "namzu/shell/stop"
+    ],
     "conversationAllows": [
       "namzu/session/conversation-allows"
     ],

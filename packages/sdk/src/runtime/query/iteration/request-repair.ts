@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 
 import { repairToolMessageHistory, toolHistoryRepairChanged } from '../../../compaction/dangling.js'
 import { isServerCompactionSummary } from '../../../compaction/server.js'
+import { withCitedAddressesFor } from '../../../provider/cited-addresses.js'
 import { isProviderRequestError } from '../../../provider/errors.js'
 import { isImageInputRefusal } from '../../../provider/image-input-refusal.js'
 import type {
@@ -478,7 +479,7 @@ export class RequestRepair {
 		return `${providerId}|${model}`
 	}
 
-	/** Everything already confirmed, then the tool pairing the provider requires. */
+	/** Everything already confirmed, the tool pairing the provider requires, then cited addresses. */
 	private prepare(
 		provider: Pick<LLMProvider, 'id'>,
 		params: ChatCompletionParams,
@@ -493,7 +494,10 @@ export class RequestRepair {
 		if (this.learned.reasoningOff.has(key)) messages = stripReasoning(messages)
 		messages = this.applyMediaMemory(messages)
 		messages = this.pair(messages)
-		return messages === next.messages ? next : { ...next, messages }
+		return withCitedAddressesFor(
+			messages === next.messages ? next : { ...next, messages },
+			provider.id,
+		)
 	}
 
 	private applyMediaMemory(messages: Message[]): Message[] {

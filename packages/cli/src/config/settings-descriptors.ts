@@ -684,7 +684,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'routing',
 		'models',
 		'Models for automatic choice',
-		'The default, fast and large models and how Namzu chooses, which sends task text to the choosing model.',
+		'Set a default, fast and large model to offer Automatic, which sends task text to the choosing model.',
 		{
 			kind: 'routing',
 			example:
@@ -753,7 +753,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'fast',
 		'models',
 		'Fast mode',
-		'Start the terminal app with faster replies on models that offer it. Billed at a multiple of the standard rate.',
+		'Start the terminal app with faster replies on models that offer it, billed at a multiple of the standard rate.',
 		on,
 		{
 			group: 'choosing-models',
@@ -871,7 +871,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'permissions.defaultMode',
 		'projects',
 		'Default permission mode',
-		'How the terminal app asks before it acts, until you choose otherwise in a conversation. Left unset, it starts in auto mode when a model can check actions, and asks first when none can.',
+		'How the terminal app asks before it acts, until you choose otherwise in a conversation.',
 		pick(
 			[
 				'prompt',
@@ -892,7 +892,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 			[
 				'auto',
 				'A model decides',
-				'A reviewing model approves or refuses each action that would otherwise ask you. The terminal’s default.',
+				'A reviewing model approves or refuses each action that would otherwise ask you. The terminal’s default when a model can check actions, and it asks first when none can.',
 			],
 			[
 				'strict',
@@ -1204,7 +1204,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 				'worktree directory',
 				'inside the project',
 			],
-			defaultText: "in the Namzu home, in this project's worktrees folder",
+			defaultText: "this project's folder in the Namzu home",
 		},
 	),
 	d(
@@ -1289,7 +1289,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'cleanupPeriodDays',
 		'projects',
 		'Keep conversations for',
-		'Conversations that have not changed for this many days are removed from this computer when the terminal app starts. To keep everything, set a large number such as 3650.',
+		'When the terminal app starts, it removes conversations unchanged for this many days; a large number such as 3650 keeps everything.',
 		num(1, undefined, 'days'),
 		{
 			appliesWhen: 'next-start',
@@ -1311,7 +1311,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'promptHistory',
 		'projects',
 		'Remember sent prompts',
-		'In the terminal app, Up and Ctrl+R in a new conversation bring back the prompts you sent earlier in the same project. Pasted text is not copied.',
+		'In a new terminal conversation, Up and Ctrl+R bring back earlier prompts of the same project, without pasted text.',
 		on,
 		{
 			appliesWhen: 'next-start',
@@ -1420,7 +1420,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'updates.channel',
 		'updates',
 		'Release channel',
-		'Which releases the command line updates to: Newest gets new versions first, Stable waits longer. The Desktop app has its own releases.',
+		'Which releases the command line updates to: Newest gets new versions first, Stable waits longer.',
 		pick(
 			['latest', 'Newest', 'New versions arrive as soon as they are released.'],
 			['stable', 'Stable', 'New versions arrive later, after they have had more use.'],
@@ -1435,7 +1435,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'updates.auto',
 		'updates',
 		'Install command line updates automatically',
-		'The command line updates itself in the background. The Desktop app updates on its own. Off in automated runs such as CI.',
+		'The command line updates itself in the background, except in CI and other automated runs.',
 		on,
 		{
 			default: true,
@@ -1670,7 +1670,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		{
 			group: 'limits',
 			keywords: ['rate limit', 'busy', '429', 'overloaded'],
-			defaultText: 'a one-shot run does not wait; a scheduled run waits 10 minutes',
+			defaultText: 'none; 10 minutes for scheduled runs',
 		},
 	),
 	d(
@@ -1857,7 +1857,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'goal.confirmedBy',
 		'agent',
 		'When a goal counts as done',
-		'What has to be true before a goal is treated as finished. The default may change to "After the record is checked" in a later major release.',
+		'What has to be true before a goal is treated as finished; the default may change to "After the record is checked" in a later major release.',
 		pick(
 			['model', 'When the model says so', 'A goal ends when the model says it is done.'],
 			[
@@ -1877,7 +1877,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'goal.maxRounds',
 		'agent',
 		'Most automatic turns per goal',
-		'The most automatic turns one goal may take before it stops. This is a safety limit: a goal normally ends when it is done, gets stuck, or reaches a check-in if you turned them on. A stopped goal goes on with /goal resume.',
+		'The most automatic turns one goal may take before it stops, as a safety limit.',
 		num(1, undefined, 'turns'),
 		{
 			group: 'helpers-workflows',
@@ -1901,7 +1901,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'goal.tokenBudget',
 		'agent',
 		'Most tokens per goal',
-		'The most tokens a goal may use. At the limit the goal gets one last turn to wrap up, then stops. Not set means no limit.',
+		'At this many tokens a goal gets one last turn to wrap up, then stops.',
 		num(1, undefined, 'tokens'),
 		{
 			group: 'helpers-workflows',
@@ -1925,7 +1925,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'goal.judgeModel',
 		'agent',
 		'Model that checks a finished goal',
-		"When the decision model is on, this model reads a goal's completion report and says whether the goal is really met. Use provider/model, or just the model. Not set: the model for quick tasks.",
+		"The model that reads a goal's completion report when the decision model is on, as provider/model or just the model.",
 		{ kind: 'model', placeholder: 'provider/model' },
 		{
 			group: 'helpers-workflows',
@@ -1938,7 +1938,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'goal.gates',
 		'agent',
 		'Commands a goal must pass',
-		'Commands Namzu itself runs when each round of a goal ends. The goal is complete only when every one passes on the files as they are, and a command that failed is not run again until a file changes. Each is a list of words (the program first, never one line for a shell), with an optional folder inside the project and time limit. Edit them in your config file. A list in a project’s own file is shown when you set a goal and runs only after you type /goal approve gates for that exact list. They are shown when a goal starts.',
+		'Commands run as each round of a goal ends, all of which must pass before it is complete; edit them in your config file.',
 		fileOnly,
 		{
 			group: 'helpers-workflows',
@@ -2058,7 +2058,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		{
 			group: 'long-conversations',
 			keywords: ['auto compact', 'NAMZU_AUTO_COMPACT_WINDOW'],
-			defaultText: "400k on a window over 432k, else the model's own window",
+			defaultText: "400k over 432k, else the model's window",
 		},
 	),
 	d(
@@ -2070,7 +2070,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		{
 			group: 'long-conversations',
 			keywords: ['Assumed model window', 'context window', 'context window tokens', 'advanced'],
-			defaultText: 'the window Namzu knows for the model, or 128000 for one it does not know',
+			defaultText: "the model's known window, else 128000",
 		},
 	),
 	d(
@@ -2328,7 +2328,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'learningGenerator.enabled',
 		'agent',
 		'Suggest habits and skills',
-		'Let a model turn what Namzu noticed into suggestions. It uses tokens, up to the limits below.',
+		'Let a model turn what Namzu noticed into suggestions, using tokens up to the limits below.',
 		on,
 		{
 			group: 'learning-skills',
@@ -2387,7 +2387,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'skills.suggest',
 		'agent',
 		'Suggest saving a skill',
-		'After a long task, offer to keep it as a skill. Terminal app only.',
+		'After a long task, offer in the terminal app to keep it as a skill.',
 		on,
 		{ group: 'learning-skills', keywords: ['skill suggestions'], default: true },
 	),
@@ -2395,7 +2395,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'skills.suggestMinToolCalls',
 		'agent',
 		'Suggest after this many steps',
-		'How many successful steps a task needs before a skill is suggested. Terminal app only.',
+		'How many successful steps a task needs before the terminal app suggests a skill.',
 		num(1),
 		{ group: 'learning-skills', keywords: ['suggest min tool calls', 'tool calls'], default: 6 },
 	),
@@ -2568,7 +2568,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'The model for computer use, which sees your screenshots.',
 		{
 			kind: 'model',
-			placeholder: 'decision',
+			placeholder: 'automatic',
 			presets: [
 				{ value: 'decision', label: 'Choose by task' },
 				{ value: 'auto', label: 'Use the fast model' },
@@ -2591,7 +2591,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		{
 			...COMPUTER_MODEL_SETTINGS,
 			keywords: ['computer use', 'decision', 'fast model', 'small model'],
-			defaultText: "The conversation provider's fast model.",
+			defaultText: "the provider's fast model",
 		},
 	),
 	d(
@@ -2603,7 +2603,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		{
 			...COMPUTER_MODEL_SETTINGS,
 			keywords: ['computer use', 'decision', 'reasoning', 'large model'],
-			defaultText: 'The conversation model.',
+			defaultText: 'the conversation model',
 		},
 	),
 	d(
@@ -3104,7 +3104,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'tui.theme',
 		'terminal',
 		'Terminal app theme',
-		"The colors of the terminal app. This window's own colors are under Appearance.",
+		"The colors of the terminal app; this window's own are under Appearance.",
 		pick(
 			['auto', 'Match the terminal', 'Dark or light, whichever the terminal uses.'],
 			['dark', 'Dark', 'Colors for a dark background.'],
@@ -3140,7 +3140,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'tui.showExpandedTodos',
 		'terminal',
 		'Expand task lists',
-		'Open the task list expanded. Even then it shows four tasks and a count of the rest.',
+		'Open the task list expanded, showing four tasks and a count of the rest.',
 		on,
 		{ group: 'terminal-look', keywords: ['todos', 'show expanded todos'], default: false },
 	),
@@ -3148,7 +3148,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'tui.agentCalls',
 		'terminal',
 		'Show agent activity',
-		"Show a waiting agent's last calls and one block for agents that finished. Off drops that detail; the agent rows still show.",
+		"Show a waiting agent's last calls and one block for agents that finished.",
 		on,
 		{ group: 'terminal-look', keywords: ['Agent calls'], default: true },
 	),
@@ -3156,7 +3156,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'tui.fullscreen',
 		'terminal',
 		'Full screen',
-		"Use the whole terminal window, with the mouse. Off keeps the terminal's own scrollback.",
+		"Use the whole terminal window, with the mouse, instead of the terminal's own scrollback.",
 		on,
 		{ group: 'terminal-look', keywords: ['fullscreen'], default: true },
 	),
@@ -3246,7 +3246,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'tui.continueAtUsageLimit',
 		'terminal',
 		'Go on after a usage limit',
-		'Where the end of a limit is known, wait for it and continue the reply. Off leaves it paused for you to continue.',
+		'Where the end of a limit is known, wait for it and continue the reply.',
 		on,
 		{
 			appliesWhen: 'now',
@@ -3279,7 +3279,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'tui.maxProseWidth',
 		'terminal',
 		'Maximum prose width',
-		'Wrap paragraphs, lists and quotes to at most this many columns; tables and code keep the full width. Empty means the whole window.',
+		'Wrap paragraphs, lists and quotes to at most this many columns, but not tables or code.',
 		num(40, undefined, 'columns'),
 		{ group: 'terminal-look', keywords: ['line length', 'text width', 'wrap'] },
 	),
@@ -3312,7 +3312,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'tui.respondToShellCommands',
 		'terminal',
 		'Reply to shell commands',
-		'When a command you ran with ! ends, Namzu answers it right away. Off keeps the command and its output for your next message.',
+		'Answer a command you ran with ! as soon as it ends.',
 		on,
 		{
 			group: 'terminal-look',
@@ -3324,7 +3324,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'tui.notifications',
 		'terminal',
 		'Terminal notifications',
-		'Tell you through the terminal when Namzu needs you. On by default for a finished reply, an approval and a prompt left waiting; choose the events, or none to turn it off. Sent by Namzu (the notice Namzu writes itself) is off until you choose it.',
+		'Tell you through the terminal when Namzu needs you, for the events you choose.',
 		eventChecks(
 			['turn-settled', 'approval-required'],
 			['turn-settled', 'Turn finished', 'When a reply is done or stops.'],
@@ -3387,7 +3387,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'tui.sound',
 		'terminal',
 		'Terminal notification sound',
-		'Play a sound with notifications from the terminal app. The Desktop app has its own switch under General.',
+		'Play a sound with notifications from the terminal app.',
 		on,
 		{
 			group: 'terminal-notifications',
@@ -3418,7 +3418,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'tui.workspacesScreen',
 		'terminal',
 		'Agents screen',
-		'Which screen the left arrow on an empty message box and `namzu agents` open: the agents list (workspaces, their sessions and each session’s agents), or the earlier sidebar beside tiled panes. The sidebar is on its way out and goes in the next major release.',
+		'Which screen the left arrow on an empty message box and `namzu agents` open; the sidebar goes in the next major release.',
 		pick(
 			['agents', 'Agents list', 'Workspaces with their sessions and agents in one list.'],
 			['sidebar', 'Sidebar (on its way out)', 'The earlier screen: a sidebar beside tiled panes.'],
@@ -3449,7 +3449,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'tui.workspacesPrefix',
 		'terminal',
 		'Workspace shortcut key',
-		'The key that starts a workspace shortcut. Ctrl+C, Ctrl+D, Ctrl+Z and the keys that are Tab, Enter, Backspace or Escape are not offered.',
+		'The key that starts a workspace shortcut.',
 		{
 			kind: 'key',
 			options: PREFIX_KEYS.map((value) => ({ value, label: keyLabel(value) })),
@@ -3472,7 +3472,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'composerTriggers.suggest',
 		'terminal',
 		'Suggest trigger words',
-		'Offer a trigger word when one fits. Triggers you have armed still show.',
+		'Offer a trigger word when one fits.',
 		on,
 		{ group: 'terminal-message-box', keywords: ['Suggest triggers'], default: true },
 	),
@@ -3512,7 +3512,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'statusLine',
 		'terminal',
 		'Status line',
-		'A command whose output fills the terminal status line. It runs a command, so add a statusLine section to the config file shown here; this window does not edit it.',
+		'A command whose output fills the terminal status line, added in the config file because it runs a command.',
 		fileOnly,
 		{ group: 'terminal-message-box', keywords: ['statusline'] },
 	),
@@ -3522,7 +3522,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'format',
 		'terminal',
 		'Output format',
-		'How commands such as namzu exec print their results: plain text, JSON or YAML. Does not change the terminal app or the Desktop app.',
+		'How commands such as namzu exec print their results: plain text, JSON or YAML.',
 		pick(
 			['text', 'Plain text', 'Readable lines for a person.'],
 			['json', 'JSON', 'One structured document, for a script to read.'],
@@ -3534,7 +3534,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'quiet',
 		'terminal',
 		'Quiet output',
-		'Commands such as namzu exec print only what you asked for, with less around it. Does not change the terminal app or the Desktop app.',
+		'Commands such as namzu exec print only what you asked for.',
 		on,
 		{ keywords: ['quiet'], default: false, group: 'command-line' },
 	),
@@ -3542,7 +3542,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'profiles',
 		'terminal',
 		'Profiles',
-		'Named bundles of settings you switch between with --profile name on the command line. Add a profiles section to the config file shown here; this window does not edit it.',
+		'Named bundles of settings for --profile on the command line, added in the config file.',
 		fileOnly,
 		{ keywords: ['profile'], group: 'command-line' },
 	),

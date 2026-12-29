@@ -17,6 +17,8 @@ export interface PendingRewind {
 	filesRestored?: true
 	/** The box before and after the rewind put the message in it, and the files it brought. */
 	draftBefore: string
+	/** The box held a command before, which it holds again if the rewind is taken back. */
+	commandBefore?: true
 	draftWritten: string
 	added: string[]
 	/** The message on its way that makes the rewind, and its words. */

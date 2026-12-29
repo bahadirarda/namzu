@@ -115,6 +115,14 @@
 	gap: 2px 5px;
 	min-width: 0;
 }
+/* A command's own output, on a line of its own under the row's words and in less room. */
+.pending-body > .shell-cell {
+	flex: 1 0 100%;
+	margin: 0;
+}
+.pending-body .shell-cell-output {
+	max-height: 8rem;
+}
 .pending-count {
 	flex: none;
 	font-weight: var(--weight-control);

@@ -97,7 +97,7 @@ describe('fast', () => {
 		expect(entry?.default).toBe(false)
 		expect(entry?.confirmWhen).toBe('on')
 		expect(entry?.description).toBe(
-			'Start the terminal app with faster replies on models that offer it. Billed at a multiple of the standard rate.',
+			'Start the terminal app with faster replies on models that offer it, billed at a multiple of the standard rate.',
 		)
 		expect(entry?.confirm).toBe(
 			'Replies on models that offer fast mode will cost more or use more of your plan allowance.',

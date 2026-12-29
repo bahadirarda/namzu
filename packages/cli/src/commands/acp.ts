@@ -181,6 +181,7 @@ import type { AskSecret, SecretRequest } from '../context/askpass.js'
 import { liveIdentity } from '../context/identity.js'
 import { messageTimeNote, previousSentAt } from '../context/message-time.js'
 import { applyPromptSettings, promptSettingsFromOptions } from '../context/prompt-settings.js'
+import { OPERATOR_SHELL_SOURCE, isOperatorShellMessage } from '../context/runtime-message.js'
 import { DESKTOP_CONTRACT } from '../desktop-contract.js'
 import { accountForProvider } from '../integrations/accounts/binding.js'
 import { activeAgentName, activeProductName } from '../integrations/brand/active.js'
@@ -191,6 +192,7 @@ import {
 	readStoredApiKeys,
 	readStoredGeminiApiKey,
 } from '../integrations/credentials/index.js'
+import { createConnectorSkillList } from '../integrations/mcp/listed-skills.js'
 import { watchProjectMcpApprovals } from '../integrations/mcp/live-project-approval.js'
 import { readPluginFileSources } from '../integrations/plugins/files.js'
 import { type PluginInventoryView, readPluginInventory } from '../integrations/plugins/inventory.js'
@@ -330,6 +332,7 @@ import { estimateHistoryTokens } from '../tui/compaction-rows.js'
 import { displayPath } from '../tui/display-path.js'
 import { describeSpeedTiers, fastModeOptionsFor, fastModeVerdict } from '../tui/fast-mode.js'
 import { durableUsers, placeTurns, restoreStart } from '../tui/rewind.js'
+import { parseShellRecord } from '../tui/shell-escape.js'
 import { handoffContinuationNote } from '../tui/turn-interruption.js'
 import {
 	type AcpPaneLink,
@@ -427,6 +430,7 @@ import {
 import { createPullRequestLinks } from './desktop-pull-requests.js'
 import { PR_MESSAGE_INSTRUCTION, type PrMessageRequest, prMessageBody } from './desktop-push.js'
 import { SECRET_PROMPT_CAPABILITY, askSecretOfApp } from './desktop-secret.js'
+import { type DesktopShellRun, createDesktopShell } from './desktop-shell.js'
 import {
 	SUGGEST_TASK_TOOL,
 	TASK_SUGGESTION_CAPABILITY,
@@ -1594,6 +1598,14 @@ export interface CliAcpRuntime {
 		): Promise<boolean>
 		output(sessionId: string, name: string): Promise<ServerOutput | null>
 	}
+	/** Runs the person's own `!` command in the conversation's folder; `stopShell` ends it. */
+	runShell?(
+		cwd: string,
+		/** The conversation it runs for, looked up once the run can already be stopped. */
+		conversation: () => Promise<string | undefined>,
+		input: { readonly command: string; readonly runId: string },
+	): Promise<DesktopShellRun>
+	stopShell?(runId: string): void
 	/**
 	 * Delegates to whichever session's own event is being rendered RIGHT NOW
 	 * — never "whichever session's `prompt` call is live", which two
@@ -1904,6 +1916,8 @@ export function createCliAcpRuntime(
 	/** How many times this connection was told to look at providers and sign-ins again. */
 	let providerChanges = 0
 	const screenVoiceCalls = new Map<string, AbortController>()
+	const shell = createDesktopShell()
+	const unstartedSkills = createConnectorSkillList()
 	const CLAIMED_INPUT_MS = 1_000
 	/** Past its legs, how long a live drag may take for the helper's checks and its watch after the release. */
 	const LIVE_DRAG_GRACE_MS = 4_000
@@ -2697,6 +2711,13 @@ export function createCliAcpRuntime(
 		} finally {
 			reading.close()
 		}
+	}
+	/** The folder a conversation of a project works in: its own where it moved, else the project's. */
+	const conversationFolder = async (cwd: string, sessionId: string | undefined) => {
+		const record = sessionId ? records.get(sessionId) : undefined
+		if (record && record.cwd !== cwd)
+			throw new Error('This conversation belongs to another project.')
+		return record?.folder ?? (sessionId ? (await copyOf(cwd, sessionId))?.folder : undefined) ?? cwd
 	}
 	const openReadScope = async (cwd: string, root: string) => {
 		if (deps.openSessionScope)
@@ -4686,7 +4707,10 @@ export function createCliAcpRuntime(
 						? origin.slice('retry:'.length)
 						: start.userMessageId
 					const last = saved.messages.find(
-						(message) => message.id === messageId && message.role === 'user' && !message.source,
+						(message) =>
+							message.id === messageId &&
+							message.role === 'user' &&
+							(!message.source || isOperatorShellMessage(message)),
 					)
 					if (last?.role !== 'user')
 						throw new Error('There is no saved failed message to try again.')
@@ -4736,7 +4760,7 @@ export function createCliAcpRuntime(
 				prompt !== WORKTREE_WAKE_PREFIX &&
 				!overviewFirst
 			)
-				titleFeed?.expect(sessionId, prompt)
+				titleFeed?.expect(sessionId, parseShellRecord(prompt)?.command ?? prompt)
 			// The goal's turn this prompt runs, once one is admitted below.
 			let goalRound: GoalRoundAuthority | undefined
 			let goalTurnRecord: TurnOutcome | undefined
@@ -4840,7 +4864,14 @@ export function createCliAcpRuntime(
 									type: 'runtime-context',
 									kind: 'task-completion',
 								})
-							: createUserMessage(prompt, attachments)
+							: createUserMessage(
+									prompt,
+									attachments,
+									// A `!` command's record sent as the message keeps the mark the terminal gives it.
+									!attachments?.length && parseShellRecord(prompt)
+										? OPERATOR_SHELL_SOURCE
+										: undefined,
+								)
 				// The host checked the ranges against `prompt`; each gets its own nonce, kept
 				// with the message so every request and a resume frame it the same way.
 				const pastedMessage: Message = pasted?.length
@@ -4951,7 +4982,9 @@ export function createCliAcpRuntime(
 					woken === undefined &&
 					overviewFirstText === undefined &&
 					!record.ownedPal &&
-					!standalone
+					!standalone &&
+					// What a command printed names nothing the person asked for.
+					!isOperatorShellMessage(userMessage)
 				) {
 					const note = await desktopMentionNotes(prompt, pasted, () =>
 						mentionPlace(record, sessionId),
@@ -6808,16 +6841,20 @@ export function createCliAcpRuntime(
 			if (!trust.allowed) throw new Error(trust.message ?? 'Trust this folder first.')
 			if (sessionId && (await deps.palBinding?.(trust.cwd, sessionId))) return []
 			const record = sessionId ? records.get(sessionId) : undefined
-			if (record && record.cwd !== trust.cwd)
-				throw new Error('This conversation belongs to another project.')
-			const folder =
-				record?.folder ??
-				(sessionId ? (await copyOf(trust.cwd, sessionId))?.folder : undefined) ??
-				trust.cwd
+			const folder = await conversationFolder(trust.cwd, sessionId)
 			const { config } = deps.resolveProjectContext(bootstrapCtx, folder)
 			const files = record
 				? undefined
 				: await readPluginFileSources({ config: config.plugins, cwd: folder })
+			const skills = record ? connectorSkillsOf(record) : []
+			// A connector whose skills are on is listed before a message has started its server.
+			const now = configNow(folder)
+			const unstarted = await unstartedSkills.list({
+				folder,
+				servers: now.disableMcpSkills === true ? undefined : now.mcpServers,
+				choices: readToolChoices(resolveNamzuHome()),
+				listed: skills,
+			})
 			return commandRows(
 				withMcpSkillCommands(
 					await conversationCommands({
@@ -6831,7 +6868,7 @@ export function createCliAcpRuntime(
 							record?.pluginFolders,
 						),
 					}),
-					record ? connectorSkillsOf(record) : [],
+					[...skills, ...unstarted],
 				),
 			)
 		},
@@ -7641,8 +7678,23 @@ export function createCliAcpRuntime(
 		},
 		backgroundForeground: (sessionId) =>
 			records.get(sessionId)?.session.foreground?.background('message') ?? 0,
+		runShell: (requestedCwd, conversation, input) =>
+			shell.run({
+				...input,
+				folder: async () => {
+					if (closed) throw new Error('The connection is closed.')
+					const trust = deps.decideTrust({ cwd: requestedCwd, trustFlag: false })
+					if (!trust.allowed) throw new Error(trust.message ?? 'Trust this folder first.')
+					const sessionId = await conversation()
+					if (sessionId && (await deps.palBinding?.(trust.cwd, sessionId)))
+						throw new Error('A Pal conversation runs no commands of yours.')
+					return await conversationFolder(trust.cwd, sessionId)
+				},
+			}),
+		stopShell: (runId) => shell.stop(runId),
 		close: async () => {
 			closed = true
+			shell.close()
 			for (const controller of screenVoiceCalls.values()) controller.abort()
 			for (const id of liveScreens.keys()) clearLiveScreen(id)
 			for (const inbox of liveInputs.values()) inbox.close()

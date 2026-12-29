@@ -8,7 +8,6 @@ import {
 	numberFromText,
 	parseDuration,
 	parseTokens,
-	rangeText,
 } from './config-settings-model.js'
 
 /**
@@ -66,19 +65,13 @@ describe('Desktop and the terminal read numbers alike', () => {
 		async () => {
 			const cli = (await import(/* @vite-ignore */ CLI)) as Pick<
 				typeof Model,
-				| 'numberFromText'
-				| 'rangeText'
-				| 'parseDuration'
-				| 'parseTokens'
-				| 'formatDuration'
-				| 'displayNumber'
+				'numberFromText' | 'parseDuration' | 'parseTokens' | 'formatDuration' | 'displayNumber'
 			>
 			for (const control of CONTROLS)
 				for (const input of INPUTS) {
 					expect(cli.numberFromText(input, control), `${JSON.stringify(control)} ${input}`).toEqual(
 						numberFromText(input, control),
 					)
-					expect(cli.rangeText(control)).toBe(rangeText(control))
 				}
 			for (const input of INPUTS) {
 				expect(cli.parseDuration(input), input).toBe(parseDuration(input))

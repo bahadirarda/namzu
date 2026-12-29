@@ -1,3 +1,4 @@
+import type { Citation } from '@namzu/sdk'
 import { Play, WrapText } from 'lucide-react'
 import {
 	type CSSProperties,
@@ -23,6 +24,9 @@ import remarkGfm from 'remark-gfm'
 import type { ChatMessage } from '../shared/protocol.js'
 import type { LinkClick } from './browser-link-routing.js'
 import { useHighlightedCode } from './chat-code.js'
+import { CITATION_MARK_ELEMENT, marksByBlock, remarkCitationMarks } from './citation-marks.js'
+import { type CitationMark, citationMarks, replySources } from './citation-model.js'
+import { CitationMarks, ReplySourcesContext } from './citation-pill.js'
 import { blockIsSettled, hasFence } from './code-highlight.js'
 import { CopyButton } from './copy-button.js'
 import type { MarkupElement } from './copy-rich.js'
@@ -661,8 +665,11 @@ export const MarkdownContent = memo(function MarkdownContent({
 	document,
 	literalHtml,
 	diagrams = false,
+	citations,
 }: {
 	text: string
+	/** The sources a settled reply cites: each gets a pill at the passage it supports. */
+	citations?: readonly Citation[]
 	settled?: boolean
 	/** The reply is being written here: it is drawn in paced runs that fade in. */
 	writing?: boolean
@@ -685,20 +692,25 @@ export const MarkdownContent = memo(function MarkdownContent({
 		node: body,
 	})
 	const refs = useResolvedRefs(shown, settled && !document)
+	const sources = useMemo(() => replySources(citations), [citations])
+	const marks = useMemo(() => citationMarks(citations), [citations])
 	return (
 		<LinkPreviewContext.Provider value={handle}>
 			<ResolvedRefsContext.Provider value={refs}>
 				<DiagramsContext.Provider value={diagrams}>
-					<MarkdownBody
-						ref={body}
-						runs={runs}
-						text={shown}
-						document={document}
-						settled={settled}
-						// Paced words are still arriving even after the model has finished.
-						live={!settled && !document && !(finished && shown === text) && (writing || !done)}
-						literalHtml={literalHtml}
-					/>
+					<ReplySourcesContext.Provider value={sources}>
+						<MarkdownBody
+							ref={body}
+							runs={runs}
+							text={shown}
+							document={document}
+							settled={settled}
+							// Paced words are still arriving even after the model has finished.
+							live={!settled && !document && !(finished && shown === text) && (writing || !done)}
+							literalHtml={literalHtml}
+							marks={marks}
+						/>
+					</ReplySourcesContext.Provider>
 				</DiagramsContext.Provider>
 			</ResolvedRefsContext.Provider>
 			<LinkPreviews handle={handle} />
@@ -732,7 +744,18 @@ function LinkPreviews({ handle }: { handle: LinkPreviewHandle }) {
 
 // One component map for every block of a reply (T3 Code's ChatMarkdown keeps its map stable the
 // same way), so a settled block's memo is never broken by a fresh object.
+const citationComponents = {
+	[CITATION_MARK_ELEMENT]: ({ node }: { node?: { properties?: Record<string, unknown> } }) => (
+		<CitationMarks
+			numbers={String(node?.properties?.dataSources ?? '')
+				.split(',')
+				.map(Number)}
+		/>
+	),
+} as Components
+
 const markdownComponents: Components = {
+	...citationComponents,
 	// Remote media stays inert; web links require the owned main bridge.
 	a: ({ node, href, children, ...props }) => {
 		const footnote =
@@ -857,6 +880,7 @@ const MarkdownBlock = memo(function MarkdownBlock({
 	literalHtml,
 	fade,
 	live,
+	marks,
 }: {
 	text: string
 	document?: DocumentOptions
@@ -866,6 +890,8 @@ const MarkdownBlock = memo(function MarkdownBlock({
 	literalHtml?: boolean
 	/** The runs of this block still fading (`blockFade`). */
 	fade?: string
+	/** The pills this block takes, as `citation-marks.ts` writes them. */
+	marks?: string
 }) {
 	// Markup shown as written is what a tool was given, so its dollar signs are only dollar signs.
 	const math = !literalHtml && mayHoldMath(text)
@@ -881,8 +907,10 @@ const MarkdownBlock = memo(function MarkdownBlock({
 				: []),
 			...(literalHtml ? [remarkLiteralHtml] : []),
 			[remarkCodeCopy, { source }],
+			// After the plugins that make blocks of their own, so a pill joins what is drawn.
+			...(marks ? [[remarkCitationMarks, { marks }] as RemarkPlugins[number]] : []),
 		],
-		[source, math, live, document, literalHtml, guarded],
+		[source, math, live, document, literalHtml, guarded, marks],
 	)
 	const components = useMemo(
 		() => (document ? documentComponents(document) : markdownComponents),
@@ -928,7 +956,10 @@ export const MarkdownBody = memo(function MarkdownBody({
 	settled = false,
 	live = false,
 	literalHtml,
+	marks,
 }: {
+	/** Where the text takes the pills of its sources. */
+	marks?: readonly CitationMark[]
 	ref?: Ref<HTMLDivElement>
 	/** More of the text is still to come. */
 	live?: boolean
@@ -944,6 +975,7 @@ export const MarkdownBody = memo(function MarkdownBody({
 		() => (document || !split ? [{ source: text, start: 0 }] : markdownBlocks(text)),
 		[text, document, split],
 	)
+	const ownMarks = useMemo(() => marksByBlock(text, blocks, marks), [text, blocks, marks])
 	return (
 		<div
 			ref={ref}
@@ -963,6 +995,7 @@ export const MarkdownBody = memo(function MarkdownBody({
 							fade={runs && blockFade(runs, start, block.length)}
 							document={document}
 							literalHtml={literalHtml}
+							marks={ownMarks[index]}
 							// Only the tail of a streaming reply can still change; a finished reply, a document and every
 							// block before the tail are settled, so their code is coloured once.
 							// A block without a fence has nothing to colour, so its prop never changes and its parsed
@@ -997,8 +1030,11 @@ export function MessageContent({
 	literalHtml,
 	diagrams,
 	commands = false,
+	citations,
 	...props
 }: HTMLAttributes<HTMLDivElement> & {
+	/** The sources a settled reply cites. */
+	citations?: readonly Citation[]
 	/** These are the model's own words, so a command among them may be run from its box. */
 	commands?: boolean
 	/** Nothing more of this text is coming. */
@@ -1035,6 +1071,7 @@ export function MessageContent({
 						finished={finished}
 						literalHtml={literalHtml}
 						diagrams={diagrams}
+						citations={citations}
 					/>
 				</ModelReplyContext.Provider>
 			) : text !== undefined ? (

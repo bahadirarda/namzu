@@ -195,6 +195,11 @@ export class RuntimeClient extends EventEmitter {
 	supportsBackgroundCommands(): boolean {
 		return this.backgroundCommands
 	}
+	private shell = false
+	/** The engine runs the person's own "!" command in a conversation's folder. */
+	supportsShell(): boolean {
+		return this.shell
+	}
 	private conversationAllows = false
 	/** The engine keeps the allows this application hands it for a conversation, saving nothing. */
 	supportsConversationAllows(): boolean {
@@ -972,6 +977,7 @@ export class RuntimeClient extends EventEmitter {
 		this.questionAnswer = offers('questionAnswer')
 		this.browserRevoke = offers('browserRevoke')
 		this.backgroundCommands = offers('backgroundCommands')
+		this.shell = offers('shell')
 		this.conversationAllows = offers('conversationAllows')
 		this.pals = offers('pals')
 		this.palInboxStart = offers('palInboxStart')

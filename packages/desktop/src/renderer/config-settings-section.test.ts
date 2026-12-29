@@ -687,9 +687,13 @@ describe('the typed list and map rows, drawn from the real engine list', () => {
 			for (const mode of ['decision', 'auto', 'same']) {
 				expect(selector).toContain(`<option value="${mode}">`)
 			}
-			for (const key of ['fastModel', 'reasoningModel']) {
+			// The empty box says which model is used until one is named.
+			for (const [key, used] of [
+				['fastModel', 'the provider&#x27;s fast model'],
+				['reasoningModel', 'the conversation model'],
+			] as const) {
 				const input = row(page, `computerUse.${key}`)
-				expect(input).toContain('placeholder="provider/model"')
+				expect(input).toContain(`placeholder="${used}"`)
 				expect(input).not.toContain('<option value="decision">')
 			}
 		},
@@ -755,9 +759,8 @@ describe('the typed list and map rows, drawn from the real engine list', () => {
 				['Maximum effort', 'Arm'],
 			] as const)
 				expect(chosen(html, name), name).toBe(choice)
-			expect(html).toContain(
-				'Default: Hypermode Arm, Workflow Arm, Save as skill Arm, Schedule Suggest, Maximum effort Arm.',
-			)
+			// The choices show the default; no line under the row says it again.
+			expect(html).not.toContain('Default:')
 		},
 		SLOW_IMPORT_MS,
 	)
@@ -782,7 +785,7 @@ describe('the typed list and map rows, drawn from the real engine list', () => {
 			const boxes = events.match(/type="checkbox"/g)?.length ?? 0
 			expect(boxes).toBeGreaterThan(40)
 			expect(events.match(/checked=""/g)?.length).toBe(boxes)
-			expect(events).toContain('Default: All events.')
+			expect(events).not.toContain('Default:')
 			expect(events).not.toContain('<textarea')
 			const secrets = row(page, 'telemetry.sessionExport.redactors')
 			expect(secrets).toContain('role="switch"')
@@ -966,7 +969,7 @@ describe('the model rows, drawn from the real engine list', () => {
 			expect(html).toContain('aria-label="Model for quick tasks"')
 			expect(html).toContain('list="')
 			expect(html).toContain('<datalist')
-			expect(html).toContain('placeholder="provider/model"')
+			expect(html).toContain('placeholder="the cheapest model with a known price"')
 			expect(html).not.toContain('<textarea')
 		},
 		SLOW_IMPORT_MS,

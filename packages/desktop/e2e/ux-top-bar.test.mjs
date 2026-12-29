@@ -121,7 +121,7 @@ test("hidden by default: one 36 px bar, sidebar and chords still move between co
 	}
 });
 
-test("a chord pressed while the replaced conversation's tab is still closing is acted on once it has", { timeout: 280000 }, async () => {
+test("going back to a conversation whose tab is still closing shows it and keeps it", { timeout: 280000 }, async () => {
 	const mainPreload = fileURLToPath(new URL("./hold-tab-close.cjs", import.meta.url));
 	const w = await createWorld({ rules, tabs: "hidden", mainPreload });
 	let failed = true;
@@ -140,14 +140,26 @@ test("a chord pressed while the replaced conversation's tab is still closing is 
 		await w.app.evaluate(() => globalThis.__holdNextClose());
 		await w.page.keyboard.press("ControlOrMeta+1");
 		await w.app.evaluate(() => globalThis.__closeArrived);
-		// The second conversation is on screen and the pane is still held: its buttons say so.
+		// The first conversation's tab closes behind the second one, which can be used meanwhile.
 		await expect(frontTitle(w)).toContainText("Explain the second thing");
 		await expect(w.page.getByText("Second answer.", { exact: true })).toBeVisible({ timeout: T });
-		await expect(terminal).toBeDisabled();
+		await expect(terminal).toBeEnabled();
 		await w.page.keyboard.press("ControlOrMeta+2");
 		await w.app.evaluate(() => globalThis.__releaseClose());
-		await expect(frontTitle(w)).toContainText("Explain the first thing");
-		await expect(w.page.getByText("First answer.", { exact: true })).toBeVisible({ timeout: T });
+		const firstStays = async () => {
+			await expect(frontTitle(w)).toContainText("Explain the first thing");
+			await expect(w.page.getByText("First answer.", { exact: true })).toBeVisible({ timeout: T });
+			await settled(w);
+			await expect(frontTitle(w)).toContainText("Explain the first thing");
+			await expect(w.page.getByText("First answer.", { exact: true })).toBeVisible({ timeout: T });
+		};
+		await firstStays();
+		// There and back in one go: the first conversation is picked again before its tab was let go.
+		for (let round = 0; round < 10; round++) {
+			await rowFor(w, "second thing").click();
+			await rowFor(w, "first thing").click();
+			await firstStays();
+		}
 		failed = false;
 	} finally {
 		await dispose(w, { failed });

@@ -1,6 +1,8 @@
 import type { Message } from '@namzu/sdk'
 
+import { isOperatorShellMessage } from '../../context/runtime-message.js'
 import { chipPastedRanges } from '../../tui/paste-chips.js'
+import { parseShellRecord } from '../../tui/shell-escape.js'
 
 /** Preserve saved titles while replacing the old scheduled-run clock in text output. */
 export function displayConversationTitle(title: string): string {
@@ -91,6 +93,9 @@ export function titleFromMessages(messages: readonly Message[], chip: boolean): 
 	const firstGoal = messages.find(
 		(message) => message.role === 'user' && message.source?.type === 'goal-round',
 	)
+	// One that opened with a `!` command and nothing typed is named after the command.
+	const ran = messages.find(isOperatorShellMessage)
+	const command = ran?.role === 'user' ? parseShellRecord(ran.content)?.command : undefined
 	const raw =
 		firstHuman?.role === 'user'
 			? chip
@@ -98,7 +103,9 @@ export function titleFromMessages(messages: readonly Message[], chip: boolean): 
 				: firstHuman.content
 			: firstGoal?.role === 'user' && firstGoal.source?.type === 'goal-round'
 				? firstGoal.source.objective
-				: 'Conversation'
+				: command !== undefined
+					? `! ${command}`
+					: 'Conversation'
 	const typed = typedTextOf(raw)
 	const text = (typed.text.trim() ? typed.text : (typed.firstFile ?? ''))
 		.replace(/\s+/g, ' ')

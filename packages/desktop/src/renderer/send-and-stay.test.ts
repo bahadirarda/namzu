@@ -5,6 +5,7 @@ import {
 	chatTaken,
 	failureDropsPress,
 	filesToMove,
+	pressAfterRead,
 	pressOnceMade,
 	sendHeld,
 	settingsForNextTask,
@@ -105,5 +106,22 @@ describe('the files that go with a first message', () => {
 	it('are its own alone from a box the person stays in', () => {
 		expect(filesToMove(box, box, ['sent'])).toEqual(['sent'])
 		expect(filesToMove(box, box.slice(1), [])).toEqual([])
+	})
+})
+
+describe('pressAfterRead', () => {
+	const press: HeldPress = { owner: 'chat', words: 'go on', delivery: 'current', reading: true }
+	const replying = { running: true, liveInputSupported: true }
+	it('holds the message for after a running reply where messages wait', () => {
+		expect(pressAfterRead(press, replying, 'queue').delivery).toBe('queue')
+	})
+	it('goes as pressed otherwise', () => {
+		expect(pressAfterRead(press, replying, 'steer')).toBe(press)
+		expect(pressAfterRead(press, replying, undefined)).toBe(press)
+		expect(pressAfterRead(press, { ...replying, running: false }, 'queue')).toBe(press)
+		// A press kept for files was made with the reply in view.
+		expect(pressAfterRead({ ...press, reading: undefined }, replying, 'queue').delivery).toBe(
+			'current',
+		)
 	})
 })

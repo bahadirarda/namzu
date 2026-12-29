@@ -130,3 +130,14 @@ describe('caretAfterStep', () => {
 		expect(caretAfterStep('some text', 'newer')).toBe(9)
 	})
 })
+
+it('keeps a command as the command, without what it printed, so that walking back makes it one', () => {
+	const ran =
+		'<shell-input>git log</shell-input>\n<shell-output>abc</shell-output>\n<shell-exit>exit 0</shell-exit>'
+	expect(
+		historyEntries([
+			{ role: 'user', text: ran },
+			{ role: 'user', text: ran },
+		]),
+	).toEqual(['<shell-input>git log</shell-input>'])
+})

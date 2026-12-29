@@ -384,3 +384,31 @@ describe('writing an export', () => {
 		expect(await readFile(target, 'utf-8')).toBe('# one\n')
 	})
 })
+
+it('names the pages of a cited reply once, under it, each passage quoted', async () => {
+	const s = await project()
+	const id = await startConversation(s)
+	const cited = (url: string, citedText: string) => ({
+		citedText,
+		documentIndex: 0,
+		sourceKind: 'web',
+		url,
+		title: url.endsWith('a') ? 'First page' : 'Second page',
+		location: { kind: 'web' },
+	})
+	const a = 'https://example.com/a'
+	const b = 'https://example.com/b'
+	await recordTurn(s, id, [
+		createUserMessage('news?'),
+		assistant(`Two things happened.\n\nSources:\n- ${a}\n- ${b}`, {
+			citations: [cited(a, 'one'), cited(a, 'two'), cited(b, 'three')],
+		}),
+	])
+
+	const { markdown } = await conversationMarkdown(s, id)
+
+	expect(markdown).toContain('## Assistant\n\nTwo things happened.\n\n### Citations')
+	expect(markdown.split(a)).toHaveLength(2)
+	expect(markdown.split(b)).toHaveLength(2)
+	expect(markdown).toContain(`- First page — ${a}\n  > one\n  > two`)
+})
