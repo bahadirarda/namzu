@@ -193,3 +193,11 @@
 .shell-cell-foot[data-empty] {
 	display: none;
 }
+
+/* The person's own command in the conversation: as wide as the column, not a bubble. */
+.message.user > .message-command {
+	width: 100%;
+	max-width: 100%;
+	padding: 0;
+	background: transparent;
+}

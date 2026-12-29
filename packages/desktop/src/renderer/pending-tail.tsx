@@ -9,6 +9,7 @@ import {
 	useState,
 } from 'react'
 import { authoredText } from '../shared/composed-message.js'
+import { readShellRecord, shellLine } from '../shared/shell-record.js'
 import { AttachmentList } from './attachment-list.js'
 import { keepsCommand, useDraftEdits } from './command-intent.js'
 import { ConfirmRemovalDialog } from './confirm-removal-dialog.js'
@@ -23,6 +24,8 @@ import {
 } from './icons.js'
 import type { PendingMessages, PendingRow } from './pending-messages.js'
 import { NOT_SENT_NOTE, UNCONFIRMED_NOTE } from './pending-messages.js'
+import { ShellCell } from './shell-cell-view.js'
+import { shellRecordCell } from './shell-record-cell.js'
 import { Button } from './ui/button.js'
 import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
 import { registerUnsavedWork, useUnsavedWork } from './unsaved-work.js'
@@ -206,7 +209,7 @@ function countText(rows: readonly PendingRow[]): string {
 
 /** The message on one line: the person's own words first, what was quoted only when there are none. */
 function previewText(text: string): string {
-	return (authoredText(text).trim() || text).replace(/\s+/g, ' ').trim()
+	return (authoredText(shellLine(text)).trim() || text).replace(/\s+/g, ' ').trim()
 }
 
 /** A row that asks something of the person: the list starts open and its actions stay in sight. */
@@ -523,6 +526,11 @@ export function PendingTail({
 					const about = row.text.slice(0, 40)
 					const shown = !allHeld && showsNote(row)
 					const preview = previewText(row.text)
+					const command = readShellRecord(row.text)
+					// A command that was never run cannot be sent as it is: only the box can run it.
+					const neverRan = command !== undefined && command.state === undefined
+					// One that waits for the person shows what it printed, as in the conversation.
+					const printed = command?.state !== undefined && needsPerson(row) ? command : undefined
 					return (
 						<li
 							key={row.id}
@@ -580,10 +588,14 @@ export function PendingTail({
 									{/* The words, files and note wrap among themselves; the actions stay beside them. */}
 									<div className="pending-body">
 										{!folded && !hold && count}
-										{preview && (
-											<span className="pending-preview" title={row.text}>
-												{preview}
-											</span>
+										{printed ? (
+											<ShellCell structured cell={shellRecordCell(printed)} />
+										) : (
+											preview && (
+												<span className="pending-preview" title={row.text}>
+													{preview}
+												</span>
+											)
 										)}
 										{row.attachments && <AttachmentList attachments={row.attachments} delivering />}
 										<span
@@ -642,7 +654,7 @@ export function PendingTail({
 													<ArrowUpIcon aria-hidden="true" />
 												</IconAction>
 											))}
-										{notSent && actions.onSendAgain && (
+										{notSent && !neverRan && actions.onSendAgain && (
 											<Button
 												variant="ghost-muted"
 												size="xs"
@@ -673,7 +685,7 @@ export function PendingTail({
 												<PencilIcon aria-hidden="true" />
 											</IconAction>
 										)}
-										{row.editable && (
+										{row.editable && !command && (
 											<IconAction
 												tip="Edit"
 												name={`Edit: ${about}`}

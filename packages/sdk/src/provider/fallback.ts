@@ -37,6 +37,7 @@ import {
 	assertHostedWebSearchSupported,
 	assertNativeStructuredOutputSupported,
 } from './capabilities.js'
+import { withCitedAddressesFor } from './cited-addresses.js'
 import { isUnusableBilledReply } from './errors.js'
 import { wasGivenUpOnEarly } from './retry.js'
 
@@ -421,15 +422,19 @@ export function withProviderFallback(
 			// query's initial head request. A fallback may share a provider id/model
 			// with another member while using different credentials or a different
 			// endpoint; `chainIndex` is what keeps their native replay state apart.
-			const request: ChatCompletionParams = {
-				...params,
-				model: targetModel,
-				providerRoute: {
-					providerId: member.provider.id,
+			// And the history is made ready for this member, which may not have written it.
+			const request = withCitedAddressesFor(
+				{
+					...params,
 					model: targetModel,
-					chainIndex: cursor,
+					providerRoute: {
+						providerId: member.provider.id,
+						model: targetModel,
+						chainIndex: cursor,
+					},
 				},
-			}
+				member.provider.id,
+			)
 			assertNativeStructuredOutputSupported(member.provider, request)
 			assertHostedWebSearchSupported(member.provider, request)
 			let produced = false

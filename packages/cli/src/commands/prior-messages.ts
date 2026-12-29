@@ -252,6 +252,7 @@ function validateCitation(value: unknown, path: string): string | null {
 			: `${path}.location.end must be a finite number`) ??
 		optional(value, 'url', path, (candidate) => typeof candidate === 'string', 'a string') ??
 		optional(value, 'title', path, (candidate) => typeof candidate === 'string', 'a string') ??
+		optional(value, 'answerOffset', path, isFiniteNumber, 'a finite number') ??
 		optional(
 			value,
 			'sourceKind',

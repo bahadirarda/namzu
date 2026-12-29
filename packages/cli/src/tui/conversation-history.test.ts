@@ -6,7 +6,7 @@ import {
 } from '@namzu/sdk'
 import { describe, expect, it } from 'vitest'
 
-import { projectTurnConversation } from './conversation-history.js'
+import { assistantTranscriptTexts, projectTurnConversation } from './conversation-history.js'
 
 describe('a settled turn is projected back into host conversation coordinates', () => {
 	it('drops fresh system floor while retaining conversation compaction state', () => {
@@ -49,4 +49,21 @@ describe('a settled turn is projected back into host conversation coordinates', 
 			]),
 		).toEqual([policy, human, assistant])
 	})
+})
+
+it('draws the cited addresses of a reply whose words do not say them', () => {
+	const cited = (url: string) => ({
+		citedText: 'passage',
+		documentIndex: 0,
+		sourceKind: 'web' as const,
+		url,
+		location: { kind: 'web' as const },
+	})
+	const reply = {
+		...createAssistantMessage('See https://example.org/a.'),
+		citations: [cited('https://example.org/a'), cited('https://other.test/b')],
+	}
+	expect(assistantTranscriptTexts(reply)).toEqual([
+		'See https://example.org/a.\n\nSources:\n- https://other.test/b',
+	])
 })

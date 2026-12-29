@@ -904,11 +904,13 @@ export function ModelInput({
 export function ModelSetting({
 	descriptor,
 	control,
+	placeholder,
 	value,
 	config,
 }: {
 	descriptor: ConfigSettingDescriptor
 	control: Of<'model'>
+	placeholder: string
 	value: unknown
 	config: ConfigSettingsControls
 }) {
@@ -925,7 +927,7 @@ export function ModelSetting({
 		<ModelInput
 			label={descriptor.label}
 			value={draft ?? saved}
-			placeholder={control.placeholder}
+			placeholder={placeholder}
 			extra={control.presets}
 			config={config}
 			unsaved={

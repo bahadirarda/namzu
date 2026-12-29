@@ -59,6 +59,8 @@ export interface HeldPress {
 	running?: boolean
 	/** On the start screen: the person stays there. */
 	stay?: boolean
+	/** Pressed while the picked conversation was still being read: it waits for the read. */
+	reading?: boolean
 }
 
 /** A kept press goes out as it was pressed: a person who chose to stay stays. */
@@ -74,6 +76,21 @@ export function sendHeld(
 	) => Promise<void>,
 ): Promise<void> {
 	return send(press.delivery, undefined, false, undefined, false, press.stay)
+}
+
+/**
+ * A press kept while a conversation was being read, as it goes out once the read ends: what was
+ * read may say that a reply is running, which the press could not know. A person whose messages
+ * wait for a running reply has this one wait too.
+ */
+export function pressAfterRead(
+	press: HeldPress,
+	found: { running: boolean; liveInputSupported: boolean },
+	followUp: 'steer' | 'queue' | undefined,
+): HeldPress {
+	return press.reading && followUp === 'queue' && found.running && found.liveInputSupported
+		? { ...press, delivery: 'queue' }
+		: press
 }
 
 /**

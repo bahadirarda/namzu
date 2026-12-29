@@ -7,6 +7,7 @@
  */
 
 import { authoredText } from '../shared/composed-message.js'
+import { readShellRecord } from '../shared/shell-record.js'
 
 export interface MessageSearch {
 	/** Earlier messages, newest first, each once. */
@@ -31,7 +32,8 @@ export function searchEntries(
 	const entries = new Set<string>()
 	for (let at = messages.length - 1; at >= 0; at--) {
 		const message = messages[at]
-		if (message?.role !== 'user') continue
+		// A command is walked back to with the arrows; what it printed is not searched.
+		if (message?.role !== 'user' || readShellRecord(message.text)) continue
 		const words = authoredText(message.text)
 		if (words.trim().length > 0) entries.add(words)
 	}

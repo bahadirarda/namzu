@@ -178,14 +178,15 @@ export function WorkspaceHost() {
 		return () => window.removeEventListener('storage', update)
 	}, [])
 	const action = useCallback(
-		async (value: WorkspaceAction) => {
+		async (value: WorkspaceAction, options?: { behind?: boolean }) => {
 			if (!api.workspaceAction)
 				throw new Error('Restart the desktop app to move conversation tabs.')
 			// Choosing a tab ends the home-screen start; the choice is the person's.
 			if (value.kind === 'activate' || value.kind === 'open' || value.kind === 'reopen')
 				setStartAtHome(false)
+			const held = value.kind === 'close' && !options?.behind
 			try {
-				if (value.kind === 'close') {
+				if (value.kind === 'close' && held) {
 					localMoves.current.add(value.groupId)
 					await controllers.current.get(value.groupId)?.prepare()
 				}
@@ -193,7 +194,7 @@ export function WorkspaceHost() {
 				accept(next)
 				return next
 			} finally {
-				if (value.kind === 'close') {
+				if (value.kind === 'close' && held) {
 					localMoves.current.delete(value.groupId)
 					controllers.current.get(value.groupId)?.resume()
 				}

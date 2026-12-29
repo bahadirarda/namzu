@@ -1,5 +1,6 @@
 import type { CompactionConfig } from '../config/runtime.js'
 import { CHARS_PER_TOKEN } from '../constants/limits.js'
+import { withCitedAddressesFor } from '../provider/cited-addresses.js'
 import { splitWorkingMemoryForRequest } from '../runtime/query/iteration/phases/working-memory.js'
 import { framePastedMessages, usablePastedSpans } from '../runtime/query/pasted-frames.js'
 import { withInterruptedRequestsMarked } from '../runtime/query/request-interrupted-turns.js'
@@ -116,7 +117,7 @@ export async function requestServerCompaction(
 			: AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(params.signal ? [params.signal] : [])])
 	try {
 		for await (const chunk of provider.chatStream({
-			...params,
+			...withCitedAddressesFor(params, provider.id),
 			...(signal ? { signal } : {}),
 			compactHistory: true,
 		})) {

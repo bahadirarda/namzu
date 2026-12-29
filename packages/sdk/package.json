@@ -50,6 +50,11 @@
 			"import": "./dist/brand/text.js",
 			"default": "./dist/brand/text.js"
 		},
+		"./reply-sources": {
+			"types": "./dist/reply-sources.d.ts",
+			"import": "./dist/reply-sources.js",
+			"default": "./dist/reply-sources.js"
+		},
 		"./testing": {
 			"types": "./dist/testing.d.ts",
 			"import": "./dist/testing.js",

@@ -127,12 +127,14 @@ async function drive(
 		  }
 		| undefined,
 	onlyTools?: readonly string[],
+	desktop = false,
 ) {
 	const { createAgentSession } = await import('../tui/agent.js')
 	const session = await createAgentSession(prefs, detectedAnthropic(), {
 		cwd: root,
 		...(web ? { web } : {}),
 		...(onlyTools ? { onlyTools } : {}),
+		...(desktop ? { desktop: true } : {}),
 	})
 	const messages: Message[] = [{ role: 'user', content: 'hi', timestamp: 0 }]
 	for await (const _ of session.send(messages)) {
@@ -147,11 +149,14 @@ async function drive(
 	const contributions = call.promptContributions as PromptContributionRegistry
 	return {
 		session,
-		turnConfig: call.turnConfig as { webSearch?: { mode: string } },
+		turnConfig: call.turnConfig as { webSearch?: { mode: string; sourcesListedByHost?: boolean } },
 		toolNames: tools.listNames(),
 		childToolsets: childToolBuilders.at(-1)?.(),
 		web: call.web as { fetch?: unknown } | undefined,
 		hasGuidance: contributions.has('namzu.web.citations'),
+		searchNote: ['static', 'dynamic', 'turn']
+			.flatMap((placement) => contributions.render(placement as 'turn', { workingDirectory: root }))
+			.find((text) => text.startsWith('Provider-hosted web_search')),
 	}
 }
 
@@ -217,6 +222,22 @@ it('leaves hosted search out of a turn whose tool list does not name web_search'
 	// The service's own search is that tool under another name: a list without it has neither.
 	const turn = await drive(undefined, ['read'])
 	expect(turn.turnConfig.webSearch).toBeUndefined()
+	await turn.session.close()
+})
+
+it('says on the Desktop app that it lists the cited pages, and asks for no list of them', async () => {
+	const turn = await drive(undefined, undefined, true)
+	expect(turn.turnConfig.webSearch).toEqual({ mode: 'live', sourcesListedByHost: true })
+	expect(turn.searchNote).toContain('The app lists the pages you cite')
+	expect(turn.searchNote).toContain('unless the person asked for a list of links')
+	expect(turn.searchNote).not.toContain('Cite the returned sources with links')
+	await turn.session.close()
+})
+
+it('keeps asking for the sources where nothing else lists them', async () => {
+	const turn = await drive(undefined)
+	expect(turn.turnConfig.webSearch).toEqual({ mode: 'live' })
+	expect(turn.searchNote).toContain('Cite the returned sources with links')
 	await turn.session.close()
 })
 

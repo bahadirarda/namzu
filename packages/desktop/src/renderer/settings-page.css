@@ -927,6 +927,9 @@
 		flex: 0 1 220px;
 		min-width: 80px;
 	}
+	.settings-row-control input.settings-config-number.settings-config-wide {
+		flex-basis: 320px;
+	}
 	/* Font labels are short enough to keep the menu and its button on the right. */
 	.settings-row:not([data-stacked], [data-below]):has(.settings-font-choice) {
 		gap: 12px;
@@ -1140,6 +1143,9 @@ input.settings-config-number {
 .settings-row-control input.settings-config-number {
 	width: 220px;
 	max-width: 100%;
+}
+.settings-row-control input.settings-config-number.settings-config-wide {
+	width: min(320px, 100%);
 }
 .settings-row-control .settings-config-unit {
 	order: -1;

@@ -81,6 +81,10 @@ export const COMMANDS = {
 	'open-model-menu': command('Open model menu', 'Window', ['Primary+Shift+I']),
 	'open-mode-menu': command('Open permissions menu', 'Window', ['Primary+Alt+M']),
 	'open-effort-menu': command('Open effort menu', 'Window', ['Primary+Shift+E']),
+	// No key of their own until the person gives them one.
+	'raise-effort': command('Raise effort', 'Window', []),
+	'lower-effort': command('Lower effort', 'Window', []),
+	'toggle-plan-mode': command('Toggle plan mode', 'Window', []),
 	// Cmd with a bracket on a Mac; elsewhere Alt with an arrow, which a terminal keeps for itself.
 	'history-back': { ...command('Go back', 'Window', ['Primary+[']), otherDefaults: ['Alt+Left'] },
 	'history-forward': {

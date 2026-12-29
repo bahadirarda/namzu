@@ -1,5 +1,5 @@
 import type { Citation } from '@namzu/sdk'
-import { useContext, useMemo, useState } from 'react'
+import { createContext, useContext, useMemo, useState } from 'react'
 import './citation-pill.css'
 import {
 	type ReplySource,
@@ -45,6 +45,9 @@ function useOpenSource(): (
 	}
 }
 
+/** The sources of the reply being drawn, for the pills its text asks for by number. */
+export const ReplySourcesContext = createContext<readonly ReplySource[]>([])
+
 function Pill({ pill, open }: { pill: SourcePill; open: ReturnType<typeof useOpenSource> }) {
 	const first = pill.sources[0]
 	if (!first) return null
@@ -86,24 +89,50 @@ function Pill({ pill, open }: { pill: SourcePill; open: ReturnType<typeof useOpe
 	)
 }
 
+/** The pills at one place in a reply's text, naming the sources its passage rests on. */
+export function CitationMarks({ numbers }: { numbers: readonly number[] }) {
+	const open = useOpenSource()
+	const sources = useContext(ReplySourcesContext)
+	const pills = sourcePills(sources.filter((source) => numbers.includes(source.number)))
+	if (pills.length === 0) return null
+	return (
+		<span className="citation-marks">
+			{pills.map((pill) => (
+				<Pill key={pill.key} pill={pill} open={open} />
+			))}
+		</span>
+	)
+}
+
+/** A document's name in the list; with a quoted passage, it shows the passage when pointed at. */
+function DocumentName({ source }: { source: ReplySource }) {
+	if (!source.passage) return <span className="reply-source-name">{source.title}</span>
+	return (
+		<Tooltip>
+			<TooltipTrigger render={<button type="button" className="reply-source-name" />}>
+				{source.title}
+			</TooltipTrigger>
+			<TooltipPopup>
+				<PillTip
+					pill={{ key: `source:${source.number}`, label: source.title, sources: [source] }}
+				/>
+			</TooltipPopup>
+		</Tooltip>
+	)
+}
+
 /**
- * The sources a reply rests on, under the reply: a row of pills that name them, and the numbered list.
- * Nothing is fetched to draw it, and a page is opened only when a pill or entry is clicked.
+ * The sources a reply rests on, under the reply: the numbered list, and nothing else that names them
+ * again. Nothing is fetched to draw it, and a page is opened only when an entry is clicked.
  */
 export function ReplySources({ citations }: { citations: readonly Citation[] | undefined }) {
 	const open = useOpenSource()
 	const sources = useMemo(() => replySources(citations), [citations])
-	const pills = useMemo(() => sourcePills(sources), [sources])
 	if (sources.length === 0) return null
 	const linked = sources.filter(isLinked)
 	const unlinked = sources.filter((source) => !isLinked(source))
 	return (
 		<section className="reply-sources" aria-label="Sources" data-reply-sources="">
-			<div className="citation-pills">
-				{pills.map((pill) => (
-					<Pill key={pill.key} pill={pill} open={open} />
-				))}
-			</div>
 			<h4 className="reply-sources-head">Sources</h4>
 			<ol className="reply-sources-list" start={1}>
 				{linked.map((source) => (
@@ -130,7 +159,7 @@ export function ReplySources({ citations }: { citations: readonly Citation[] | u
 				)}
 				{unlinked.map((source) => (
 					<li key={source.number} value={source.number}>
-						<span className="reply-source-name">{source.title}</span>
+						<DocumentName source={source} />
 						{source.place && <span className="reply-source-host">{source.place}</span>}
 					</li>
 				))}

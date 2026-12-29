@@ -43,7 +43,15 @@ export interface ChatCompletionParams {
 	 */
 	providerRoute?: ProviderRoute
 	/** Opt in to provider-hosted web search. Absent means no hosted search. */
-	webSearch?: { mode: 'cached' | 'live' }
+	webSearch?: {
+		mode: 'cached' | 'live'
+		/**
+		 * The host shows the reply's citations as a list of its own, so a driver does not add the
+		 * cited addresses to the reply's text. A driver that returns no citations ignores it and
+		 * keeps adding them.
+		 */
+		sourcesListedByHost?: boolean
+	}
 	tools?: LLMToolSchema[]
 	/**
 	 * Every tool of this request that loads on request, loaded or not, in an

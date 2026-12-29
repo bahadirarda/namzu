@@ -3,6 +3,7 @@ import { CHARS_PER_TOKEN } from '../constants/limits.js'
 import { frameOperatorHookContext } from '../plugin/hook-context.js'
 import { collectChatCompletion } from '../provider/collect-chat-completion.js'
 import { resolveStreamIdleTimeoutMs, withStreamIdleTimeout } from '../provider/idle-timeout.js'
+import { withCitedAddresses } from '../reply-sources.js'
 import { chatStreamWithSamplingRepair } from '../runtime/query/iteration/side-call.js'
 import { framePastedContent } from '../runtime/query/pasted-frames.js'
 import { isOperatorUserMessage } from '../runtime/query/steering.js'
@@ -144,7 +145,16 @@ export function quoteLabelLikeLines(text: string): string {
 
 function blockText(message: Message, toolLimit: number, quote = true): string {
 	const parts: string[] = []
-	if (typeof message.content === 'string') parts.push(message.content)
+	if (typeof message.content === 'string')
+		// The summary is read without the citations, so it takes their addresses with the words.
+		parts.push(
+			message.role === 'assistant'
+				? withCitedAddresses(
+						message.content,
+						(message.citations ?? []).flatMap((citation) => citation.url ?? []),
+					)
+				: message.content,
+		)
 	else if (message.content) {
 		for (const block of message.content) {
 			if (block.type === 'text') parts.push(block.text)

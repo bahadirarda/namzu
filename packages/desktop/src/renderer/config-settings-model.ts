@@ -220,38 +220,19 @@ export function defaultChoices(
 }
 
 /**
- * The default a row says in words under it, for the controls that cannot show it themselves. A
- * switch shows none, a choice marks its default inside the list, and a number or a text box shows
- * it as the placeholder. Empty for those, and for a row with nothing to say.
+ * What an empty text or model box shows: the default in words, so that no line under the row has to.
+ * A box's own placeholder already says it, but for a model box's `provider/model`, which only shows
+ * the shape to type.
  */
-export function defaultHelper(
+export function boxPlaceholder(
 	descriptor: ConfigSettingDescriptor,
 	view?: ConfigSettingsView,
 ): string {
-	const own: readonly string[] = [
-		'toggle',
-		'toggle-list',
-		'toggle-checks',
-		'select',
-		'key',
-		'sites',
-	]
-	if (own.includes(descriptor.control.kind)) return ''
-	// A text box with its own placeholder already says what an empty box means.
-	if (descriptor.control.kind === 'text' && descriptor.control.placeholder) return ''
-	// An empty list by default says so itself ("No extra folders."), so a line under it repeats it.
-	if (Array.isArray(descriptor.default) && descriptor.default.length === 0) return ''
-	// A number or text box shows a short default as its placeholder. A default that is a sentence
-	// does not fit there (the placeholder falls back to the word 'default'), so say it under the row.
-	if (descriptor.control.kind === 'number' || descriptor.control.kind === 'text') {
-		const fits =
-			typeof descriptor.default === 'number' ||
-			typeof descriptor.default === 'string' ||
-			(descriptor.defaultText ?? '').length <= 12
-		if (fits) return ''
-	}
-	const label = defaultLabel(descriptor, view)
-	return label ? `Default: ${label.replace(/\.$/, '')}.` : ''
+	const control = descriptor.control
+	const own = control.kind === 'text' || control.kind === 'model' ? control.placeholder : undefined
+	if (own && own !== 'provider/model') return own
+	const words = defaultLabel(descriptor, view)?.replace(/\.$/, '')
+	return words || own || ''
 }
 
 /** What a row that waits for a restart shows beside its name, or nothing for one that does not. */
@@ -359,20 +340,6 @@ function bound(value: number, unit?: string): string {
 			: String(value)
 }
 
-/** The range a number box takes, as a short sentence; empty when it is any whole number from 0. */
-export function rangeText(control: { min?: number; max?: number; unit?: string }): string {
-	const { min, max, unit } = control
-	// A time limit of weeks is no range worth reading; only a short span is named.
-	if (unit === 'ms' && (max === undefined || max > 86_400_000)) return ''
-	if (min !== undefined && max !== undefined)
-		return `From ${bound(min, unit)} to ${bound(max, unit)}.`
-	if (max !== undefined) return `Up to ${bound(max, unit)}.`
-	// A time that must be at least a millisecond is no limit worth naming.
-	if (min !== undefined && min > 0 && !(unit === 'ms' && min < 1000))
-		return `At least ${bound(min, unit)}.`
-	return ''
-}
-
 /**
  * A number field's text to the number sent, or the sentence to show. A time box takes minutes and
  * seconds and a token box takes 200k or 1m. The engine checks the same bounds again; this only
@@ -414,12 +381,11 @@ export function requirementNote(
 	return String(current) === need.is ? '' : need.note
 }
 
-/** A short placeholder for a number box: the typed default, or the words when they fit the box. */
+/** The placeholder of a number box: the typed default, or the default in words. */
 export function numberPlaceholder(descriptor: ConfigSettingDescriptor): string {
 	const unit = descriptor.control.kind === 'number' ? descriptor.control.unit : undefined
 	if (typeof descriptor.default === 'number') return displayNumber(descriptor.default, unit)
-	const words = descriptor.defaultText ?? ''
-	return words.length <= 12 ? words : 'default'
+	return descriptor.defaultText?.replace(/\.$/, '') ?? ''
 }
 
 /** Search entries for every engine setting, so the page's search finds them with the rest. */

@@ -120,6 +120,6 @@ flow(
 		await expect(w.page.getByText("Stopped because Namzu was closed.")).toBeVisible({ timeout: T });
 		// The window is a new one, so the reply is looked for in it.
 		await expect(w.page.locator(".transcript .message.assistant").filter({ hasText: PART })).toHaveCount(1);
-		await expect(w.page.locator("[data-reply-sources] .citation-pill")).toHaveText(["example.org"]);
+		await expect(w.page.locator("[data-reply-sources] .reply-sources-list > li")).toContainText(["Park hours"]);
 	},
 );

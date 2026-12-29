@@ -105,6 +105,11 @@ export interface Citation {
 	readonly url?: string
 	/** The page's own title, when the provider reported one. */
 	readonly title?: string
+	/**
+	 * Where in the reply's own text the passage this source supports begins, as an index into the
+	 * assistant message's content. Absent when the provider does not say which text it cites.
+	 */
+	readonly answerOffset?: number
 	readonly location:
 		| { readonly kind: 'page'; readonly start: number; readonly end: number }
 		| { readonly kind: 'char'; readonly start: number; readonly end: number }

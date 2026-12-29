@@ -1424,7 +1424,7 @@ it('offers the clean-up of dictated words on every system, off until turned on',
 	expect(DEFAULT_DESKTOP_SETTINGS.dictationCleanup).toBe(false)
 	const off = draw(DEFAULT_DESKTOP_SETTINGS)
 	expect(off).toContain('id="setting-dictation-cleanup"')
-	expect(off).toContain('leave this computer for your model service and use your plan')
+	expect(off).toContain('go to your model service, on your plan')
 	expect(off).toContain('aria-checked="false"')
 	expect(draw({ ...DEFAULT_DESKTOP_SETTINGS, dictationCleanup: true })).toContain(
 		'aria-checked="true"',

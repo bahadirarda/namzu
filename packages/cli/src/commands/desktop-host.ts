@@ -47,6 +47,7 @@ import type { SkillsConfig } from '../config/schema.js'
 import { planSettingChange } from '../config/setting-cli.js'
 import { userConfigPath } from '../config/user-config.js'
 import { setupCommandProblem } from '../config/worktree-settings.js'
+import { isOperatorShellMessage } from '../context/runtime-message.js'
 import {
 	readEarlierSessions,
 	readScreenMemory,
@@ -2289,8 +2290,10 @@ export function createDesktopHostExtensions(
 					: message.id
 						? held.get(whole?.aliases.get(message.id) ?? message.id)
 						: undefined
+			// The record of a command the person ran is theirs to read, like what they wrote.
 			return message.role === 'user' &&
 				(!message.source ||
+					isOperatorShellMessage(message) ||
 					(message.source.type === 'runtime-context' && message.source.kind === 'steering'))
 				? [
 						{
@@ -2304,7 +2307,9 @@ export function createDesktopHostExtensions(
 								: {}),
 							...(includeForkPositions && position !== undefined ? { userOrdinal: position } : {}),
 							...(position === undefined ? { shortened: true as const } : {}),
-							...(!message.source ? { starts: true as const } : {}),
+							...(!message.source || isOperatorShellMessage(message)
+								? { starts: true as const }
+								: {}),
 							...(attachmentRefs.length ? { attachmentRefs } : {}),
 							// A message that only names things with `@` also carries text for the model.
 							...(message.commandText && !message.commandText.startsWith('<mentioned-')
@@ -5861,5 +5866,24 @@ export function createDesktopHostExtensions(
 		'namzu/jobs/background': async (params: Record<string, unknown>) => ({
 			moved: runtime.backgroundForeground?.(await ownedSession(params)) ?? 0,
 		}),
+		/** The person's own `!` command; it starts no turn, the app sends what comes back. */
+		'namzu/shell/run': async (params: Record<string, unknown>) => {
+			if (Object.keys(params).some((key) => !['sessionId', 'command', 'runId'].includes(key)))
+				throw new Error('Invalid command request.')
+			if (pal() || !runtime.runShell) throw new Error('No command can be run here.')
+			const command = text(params, 'command', 50_000)
+			const runId = text(params, 'runId')
+			// The conversation is looked up by the run itself: a stop sent right behind this
+			// request must find it.
+			return await runtime.runShell(
+				cwd,
+				async () => (params.sessionId === undefined ? undefined : await ownedReadSession(params)),
+				{ command, runId },
+			)
+		},
+		'namzu/shell/stop': async (params: Record<string, unknown>) => {
+			runtime.stopShell?.(text(params, 'runId'))
+			return {}
+		},
 	}
 }

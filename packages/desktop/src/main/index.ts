@@ -3748,6 +3748,8 @@ function register(): void {
 		['sendNow', 0],
 		['resumeQueued', 0],
 		['runInBackground', 0],
+		['runShellCommand', 0],
+		['stopShellCommand', 0],
 		['dropReplacement', 0],
 		['respondPermission', 0],
 		['allowPermissionFolder', 0],
@@ -6464,6 +6466,11 @@ function register(): void {
 	handle('sendNow', (id: string, itemId?: string) => operator.sendNow(id, itemId))
 	handle('resumeQueued', (id: string) => operator.resumeQueued(id))
 	handle('runInBackground', (id: string, itemId?: string) => operator.runInBackground(id, itemId))
+	handle('runShellCommand', (id: string, command: string, runId: string, worktree?: unknown) => {
+		personWrote(id)
+		return operator.runShellCommand(id, command, runId, worktree)
+	})
+	handle('stopShellCommand', (id: string, runId: string) => operator.stopShellCommand(id, runId))
 	handle('dropReplacement', (id: string, messageId: string) =>
 		operator.dropReplacement(id, messageId),
 	)

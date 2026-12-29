@@ -1926,7 +1926,11 @@ export class AnthropicProvider implements LLMProvider {
 		const activeTools = new Map<number, { id: string; name: string }>()
 		const searchBlocks = new SearchBlocks()
 		const textSeams = new TextSeams()
+		// Where each text block begins in the reply, so a citation can say which passage it is for.
+		let answerLength = 0
+		const textStarts = new Map<number, number>()
 		let searchReplayEmitted = false
+		const listedByHost = params.webSearch?.sourcesListedByHost === true
 		const serverTools = new Map<number, string>()
 		// A hosted search's input arrives as JSON fragments on its own block;
 		// the query is read once the block closes and named on its result.
@@ -2038,6 +2042,7 @@ export class AnthropicProvider implements LLMProvider {
 							const block = event.content_block
 							if (block) searchBlocks.start(idx, block as Record<string, unknown>)
 							if (block && block.type !== 'text') textSeams.part()
+							if (block?.type === 'text') textStarts.set(idx, answerLength)
 							if (block?.type === 'server_tool_use') {
 								if (block.name !== 'web_search')
 									throw new Error('Unexpected hosted tool in Anthropic search response.')
@@ -2138,6 +2143,7 @@ export class AnthropicProvider implements LLMProvider {
 							if (delta?.type === 'text_delta' && delta.text) {
 								const piece = textSeams.add(delta.text)
 								searchBlocks.seam(idx, piece.seam, delta.text.length - piece.at)
+								answerLength += piece.content.length
 								yield { id: messageId, delta: { content: piece.content } }
 							} else if (delta?.type === 'thinking_delta' && delta.thinking !== undefined) {
 								const native = nativeReasoning.get(idx)
@@ -2162,7 +2168,17 @@ export class AnthropicProvider implements LLMProvider {
 								// message beside the prose, which is where the
 								// runtime's stream aggregator already puts it.
 								const citation = toCitation(delta.citation, idx)
-								if (citation) yield { id: messageId, delta: { citation } }
+								const answerOffset = textStarts.get(idx)
+								if (citation)
+									yield {
+										id: messageId,
+										delta: {
+											citation: {
+												...citation,
+												...(answerOffset === undefined ? {} : { answerOffset }),
+											},
+										},
+									}
 							} else if (delta?.type === 'input_json_delta' && delta.partial_json !== undefined) {
 								const active = activeTools.get(idx)
 								yield {
@@ -2266,7 +2282,7 @@ export class AnthropicProvider implements LLMProvider {
 										detail: 'the reply could not be made to match the requested schema',
 									})
 								}
-								const search = searchBlocks.complete(providerRoute)
+								const search = searchBlocks.complete(providerRoute, listedByHost)
 								// The sources list is the driver's text, not the model's: it
 								// must not read as the model moving on from a tool call the
 								// output limit cut off.
@@ -2324,7 +2340,7 @@ export class AnthropicProvider implements LLMProvider {
 							// an aborted or failed one never reaches this point.
 							if (responseId) this.rememberResponse(createParams.messages as unknown[], responseId)
 							if (searchReplayEmitted) return
-							const search = searchBlocks.complete(providerRoute)
+							const search = searchBlocks.complete(providerRoute, listedByHost)
 							if (search) {
 								if (search.appendix)
 									yield {

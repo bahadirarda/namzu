@@ -1526,3 +1526,21 @@
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
+
+/* The box holds a command for the shell, not a message. */
+.composer-shell-pill {
+	display: inline-block;
+	align-self: flex-start;
+	margin-bottom: 6px;
+	padding: 1px 8px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-pill);
+	color: var(--muted-foreground);
+	font-family: var(--font-mono);
+	font-size: var(--text-caption);
+}
+
+.composer-input textarea[data-shell],
+textarea.composer-input[data-shell] {
+	font-family: var(--font-mono);
+}

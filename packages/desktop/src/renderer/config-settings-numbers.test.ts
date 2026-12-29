@@ -13,7 +13,6 @@ import {
 	numberPlaceholder,
 	parseDuration,
 	parseTokens,
-	rangeText,
 	requirementNote,
 } from './config-settings-model.js'
 import { ConfigSettingsGroup } from './config-settings-section.js'
@@ -61,24 +60,16 @@ describe('token sizes', () => {
 		expect(parseTokens('200,000')).toBe(200_000)
 		expect(parseTokens('lots')).toBeUndefined()
 	})
-	it('checks them against the range and names it in short form', () => {
+	it('checks them against the range and names the bound in short form', () => {
 		const control = { min: 100_000, max: 1_000_000, unit: 'tokens' }
 		expect(numberFromText('786k', control)).toEqual({ value: 786_000 })
 		expect(numberFromText('2m', control)).toEqual({ error: 'Enter 1m or less.' })
 		expect(numberFromText('50k', control)).toEqual({ error: 'Enter 100k or more.' })
-		expect(rangeText(control)).toBe('From 100k to 1m.')
 	})
 })
 
-describe('the range sentence and the placeholder', () => {
-	it('says nothing for an open range from 0, and names every other bound', () => {
-		expect(rangeText({ min: 0 })).toBe('')
-		expect(rangeText({ min: 1, max: 16 })).toBe('From 1 to 16.')
-		expect(rangeText({ min: 1 })).toBe('At least 1.')
-		expect(rangeText({ max: 20 })).toBe('Up to 20.')
-		expect(rangeText({ min: 1, max: 2_147_483_647, unit: 'ms' })).toBe('')
-	})
-	it('keeps the placeholder inside a 140 px box', () => {
+describe('the placeholder', () => {
+	it('is the typed default, or the default in words', () => {
 		const d = (over: Partial<ConfigSettingDescriptor>): ConfigSettingDescriptor => ({
 			path: 'a.b',
 			label: 'A',
@@ -92,8 +83,8 @@ describe('the range sentence and the placeholder', () => {
 			'30s',
 		)
 		expect(numberPlaceholder(d({ defaultText: 'no limit' }))).toBe('no limit')
-		expect(numberPlaceholder(d({ defaultText: '24000 at medium effort and above' }))).toBe(
-			'default',
+		expect(numberPlaceholder(d({ defaultText: '24000 at medium effort and above.' }))).toBe(
+			'24000 at medium effort and above',
 		)
 	})
 })
@@ -179,7 +170,7 @@ describe('rows drawn from the engine', () => {
 			vi.unstubAllGlobals()
 		}
 	})
-	it('shows the range and a placeholder that fits, and a time as minutes', () => {
+	it('shows the default in words in the box and no range under it, and a time as minutes', () => {
 		const view = raw(
 			[
 				{
@@ -201,8 +192,8 @@ describe('rows drawn from the engine', () => {
 			[{ path: 'limits.timeoutMs', set: true, value: 300000 }],
 		)
 		const html = draw(view, 'your-namzu')
-		expect(html).toContain('From 1 to 16.')
-		expect(html).toContain('placeholder="default"')
+		expect(html).not.toContain('From 1 to 16.')
+		expect(html).toContain('placeholder="processors minus 2, at most 16"')
 		expect(html).toContain('value="5m"')
 		expect(html).not.toContain('>ms<')
 	})

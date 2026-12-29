@@ -95,8 +95,8 @@ export function restoreDecision(input: {
 
 /**
  * The box on screen stays, and takes words, while the tab in front is read: for the chat of a new
- * project, whose home shows until the chat is read, and for a conversation that is only read again
- * after its engine came back.
+ * project, whose home shows until the chat is read, for a conversation the person picked, once it
+ * is the one shown, and for a conversation that is only read again after its engine came back.
  */
 export function boxGoesOn(input: {
 	activeTabId: string
@@ -105,11 +105,14 @@ export function boxGoesOn(input: {
 	arriving: string
 	/** The conversation this pane last read to its end. */
 	read: string
+	/** The conversation last picked here; a saved tab brought back at a start is not one. */
+	picked: string
 	failed: boolean
 }): boolean {
 	if (!input.activeTabId || input.failed) return false
 	return (
 		input.activeTabId === input.arriving ||
-		(input.activeTabId === input.sessionId && input.sessionId === input.read)
+		(input.activeTabId === input.sessionId &&
+			(input.sessionId === input.read || input.sessionId === input.picked))
 	)
 }

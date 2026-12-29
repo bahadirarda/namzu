@@ -26,11 +26,15 @@ const releaseDiscoveries = () => {
 let listCalls = 0
 const methods = ['namzu/harnesses/list', 'namzu/harnesses/select', 'namzu/project/status', 'namzu/project/trust', ...(process.env.FIXTURE_NO_UNTRUST ? [] : ['namzu/project/untrust']), 'namzu/conversations/list', 'namzu/conversations/history', ...(process.env.FIXTURE_ATTACHMENT_IMAGE ? ['namzu/conversations/attachment'] : []), 'namzu/providers/status', 'namzu/providers/models', 'namzu/providers/select', ...(process.env.FIXTURE_AUTO ? ['namzu/providers/select_auto'] : []), 'namzu/jobs/list', 'namzu/jobs/read', 'namzu/jobs/stop', ...(process.env.FIXTURE_LIVE_INPUT ? ['namzu/conversations/input/status', 'namzu/conversations/input'] : []), ...(process.env.FIXTURE_LIVE_MODE ? ['namzu/session/set-permission-mode'] : []), ...(process.env.FIXTURE_QUESTION || process.env.FIXTURE_CARD_AFTER ? ['namzu/session/answer-question'] : []), ...(process.env.FIXTURE_REVOKE_BROWSER ? ['namzu/session/revoke-browser'] : []), ...(process.env.FIXTURE_AGENT_PANE ? ['namzu/browser/pane/event', 'namzu/browser/pane/state'] : []), 'namzu/conversations/rename', 'namzu/conversations/fork', ...(process.env.FIXTURE_NO_MOVE ? [] : ['namzu/conversations/move']), 'namzu/conversations/markdown', 'namzu/project/git', ...(process.env.FIXTURE_SUGGESTION !== undefined ? ['namzu/prompt-suggestion/ask'] : []), ...(process.env.FIXTURE_PR ? ['namzu/project/pr'] : []), ...(process.env.FIXTURE_MENTIONS ? ['namzu/commands/list', 'namzu/mentions/list'] : []), ...(process.env.FIXTURE_MCP ? ['namzu/mcp/servers', 'namzu/mcp/approve'] : []), ...(process.env.FIXTURE_HOOKS ? ['namzu/hooks/list'] : []), ...(process.env.FIXTURE_DECISION ? ['namzu/decision/read', 'namzu/decision/set', 'namzu/decision/test'] : []), ...(process.env.FIXTURE_DECISION_LOCAL ? ['namzu/decision/get', 'namzu/decision/get_cancel'] : []), ...(process.env.FIXTURE_DECISION_SUBSCRIPTION ? ['namzu/decision/subscriptions'] : []), ...(process.env.FIXTURE_DECISION_OFFER ? ['namzu/decision/offer', 'namzu/decision/offer_answer'] : []), ...(process.env.FIXTURE_DECISION_SETUP ? ['namzu/decision/setup', 'namzu/decision/setup_check'] : []), ...(process.env.FIXTURE_SCHEDULE ? ['jobs', 'job', 'history', 'service', 'pause', 'resume', 'run', 'delete', 'confirm/review', 'confirm'].map((name) => `namzu/schedule/${name}`) : []), ...(process.env.FIXTURE_EXTENSIONS ? ['list', 'add', 'license', 'notice', 'acknowledge', 'enable', 'disable', 'unlock', 'remove', 'grant', 'revoke', 'query', 'settings/get', 'settings/set', 'audit', 'background/get', 'background/set', 'ui', 'action', 'runner'].map((name) => `namzu/extensions/${name}`) : []), ...(process.env.FIXTURE_SEARCH ? ['namzu/conversations/search'] : []), ...(process.env.FIXTURE_NO_CHANGES ? [] : ['namzu/project/changes', 'namzu/project/diff']), 'namzu/conversations/archived', 'namzu/conversations/unarchive', ...(process.env.FIXTURE_ARCHIVE ? ['namzu/conversations/archive'] : []), ...(process.env.FIXTURE_PROVIDER_SETUP || process.env.FIXTURE_NOT_CONFIGURED_FILE ? ['connections', 'save_key', 'remove_key', 'test', 'refresh'].map((name) => `namzu/providers/${name}`) : []), ...(process.env.FIXTURE_TERMINALS ? ['status', 'create', 'list', 'attach', 'detach', 'write', 'resize', 'ack', 'kill', 'close'].map((name) => `namzu/terminal/${name}`) : []), ...(process.env.FIXTURE_REWIND ? ['namzu/conversations/rewind-switch'] : [])]
 if (process.env.FIXTURE_TAKE_BACK) methods.push('namzu/conversations/take-back')
+// The person's own "!" command: the fixture runs nothing and answers with a record.
+if (process.env.FIXTURE_SHELL) methods.push('namzu/shell/run', 'namzu/shell/stop')
 // Giving a live message back, and summarising by hand: offered only to a test that asks for them.
 if (process.env.FIXTURE_LIVE_INPUT_WITHDRAW) methods.push('namzu/conversations/input/withdraw')
 if (process.env.FIXTURE_COMPACT) methods.push('namzu/conversations/compact')
 if (process.env.FIXTURE_DELETE) methods.push('namzu/conversations/delete')
 if (process.env.FIXTURE_REPOSITORIES) methods.push('namzu/project/repositories')
+// What a project carries besides its own folder, and its brief: taken as the engine takes them.
+if (process.env.FIXTURE_PROJECT_TOLD) methods.push('namzu/project/folders', 'namzu/project/context')
 // Bringing over another program's setup: everything asked for is written.
 if (process.env.FIXTURE_IMPORT) methods.push('namzu/import/detect', 'namzu/import/apply')
 if (process.env.FIXTURE_DELETE_ARCHIVED) methods.push('namzu/conversations/delete_archived')
@@ -102,6 +106,8 @@ lines.on('line', (line) => {
 		send({ method: 'session/update', params: { sessionId: prompt.sessionId, update: { kind: 'turn_ended', stopReason: 'end_turn' } } })
 		reply(prompt.id, { stopReason: 'end_turn' })
 	} else if (method === 'initialize') reply(id, { agentInfo: { name: 'namzu' }, promptAttachments: process.env.FIXTURE_NO_ATTACHMENTS ? undefined : true, promptReplaces: process.env.FIXTURE_TAKE_BACK || process.env.FIXTURE_REWIND ? true : undefined, promptPasted: process.env.FIXTURE_PROMPT_PASTED ? true : undefined, promptCommands: process.env.FIXTURE_MENTIONS ? true : undefined, promptOptions: process.env.FIXTURE_NO_OPTIONS ? undefined : true, promptPermissionModes: process.env.FIXTURE_PERMISSION_MODES === undefined ? undefined : JSON.parse(process.env.FIXTURE_PERMISSION_MODES), extensions: process.env.FIXTURE_INCOMPATIBLE ? [] : methods })
+	else if (method === 'namzu/project/folders' && process.env.FIXTURE_PROJECT_TOLD) reply(id, { folders: params.folders, whole: true })
+	else if (method === 'namzu/project/context' && process.env.FIXTURE_PROJECT_TOLD) reply(id, {})
 	else if (method === 'namzu/dev-servers/list') {
 		// A folder that is not trusted, or names no server, has nothing to show.
 		if (process.env.FIXTURE_DEV_SERVERS === 'none') { reply(id, null); return }
@@ -422,6 +428,10 @@ lines.on('line', (line) => {
 		if (process.env.FIXTURE_TAKE_BACK === 'lost') process.exit(0)
 		if (process.env.FIXTURE_TAKE_BACK === 'refuse') send({ id, error: { code: -32603, message: 'The isolated fixture kept the message.' } })
 		else reply(id, {})
+	} else if (method === 'namzu/shell/run') {
+		reply(id, { record: `<shell-input>${params.command}</shell-input>\n<shell-output></shell-output>\n<shell-exit>exit 0</shell-exit>`, interrupted: false })
+	} else if (method === 'namzu/shell/stop') {
+		reply(id, {})
 	} else if (method === 'namzu/conversations/checkout') {
 		if (process.env.FIXTURE_CHECKOUT === 'fail') send({ id, error: { code: -32603, message: 'The isolated fixture has no room for a worktree.' } })
 		else reply(id, JSON.parse(process.env.FIXTURE_CHECKOUT))
