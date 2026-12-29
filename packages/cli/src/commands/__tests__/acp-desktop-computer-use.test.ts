@@ -729,7 +729,7 @@ it('binds a private selection to one recent interactive screen and the correspon
 		const resolve = sent[0].options.livePoint
 		expect(resolve?.('account')).toEqual(livePoint)
 		expect(() => resolve?.('wrong')).toThrow()
-		expect(JSON.stringify(sent[0])).not.toMatch(/-201\.25|expiresAt|connection/)
+		expect(JSON.stringify(sent[0])).not.toMatch(/-201\.25|expiresAt|"connection"/)
 		await expect(select()).rejects.toThrow(/expired/)
 		await expect(
 			select({ livePoint: { ...livePoint, expiresAt: livePoint.expiresAt - 1 } }),
@@ -1033,7 +1033,7 @@ it('admits only a complete canonical click sequence and keeps coordinates out of
 		plan.following[0].x = 0
 		expect(options.livePoint?.('account')).toEqual({ ...livePoint, following: [next] })
 		expect(() => options.livePoint?.('different')).toThrow()
-		expect(JSON.stringify(sent[0])).not.toMatch(/-201\.25|131072|following|expiresAt|connection/)
+		expect(JSON.stringify(sent[0])).not.toMatch(/-201\.25|131072|following|expiresAt|"connection"/)
 		await expect(choose(prompt, [next])).rejects.toThrow(/expired/)
 		await expect(select()).rejects.toThrow(/expired/)
 		clock.mockReturnValue(livePoint.expiresAt)

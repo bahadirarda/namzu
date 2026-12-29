@@ -407,7 +407,8 @@ describe('an agent of a desktop conversation with no network', () => {
 			await d.until(() => waits(d.events).length > 20)
 			expect(d.ended()).toBeUndefined()
 			expect(d.events.filter((event) => event.type === 'turn_paused')).toEqual([])
-			expect(d.row()).toMatchObject({ waiting: 'connection' })
+			// Between two waits the agent is trying again, so this looks until it waits.
+			await d.until(() => d.row()?.waiting === 'connection')
 			expect(d.row()?.completedAt).toBeUndefined()
 			expect(d.row()?.stoppedBy).toBeUndefined()
 
