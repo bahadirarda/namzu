@@ -5975,6 +5975,10 @@ export function App({
 	const retiringTabs = useRef(new Set<string>())
 	// The tab a flow is reading or closing, and the flow that has it, so an overlapping flow waits for it.
 	const retiringFlights = useRef(new Map<string, Promise<unknown>>())
+	/** The conversation this pane was last asked to open. */
+	const wantedChat = useRef('')
+	/** The tabs closing behind the picked conversation, for a pick that goes back to one of them. */
+	const closingBehind = useRef(new Map<string, Promise<unknown>>())
 	const retireTabs = useCallback(
 		(stale: readonly string[], groupId: string, settle?: boolean, behind?: boolean) => {
 			const unsent = api.unsentOfTab?.bind(api)
@@ -5989,11 +5993,20 @@ export function App({
 				inFlight: retiringFlights.current,
 				holds: (id) => context.current.group.tabs.includes(id),
 				close: async (tabId) => {
+					if (!behind) return await onAction({ kind: 'close', groupId, tabId })
 					// A tab behind the picked conversation closes without holding the pane, whose box is
 					// taking words. The read waits for a save still on its way, and words that came with
 					// it keep the tab.
-					if (behind && (await api.draft(tabId)).trim()) return
-					await onAction({ kind: 'close', groupId, tabId }, behind ? { behind } : undefined)
+					if ((await api.draft(tabId)).trim()) return
+					// Picked again since: it is the conversation in front, or about to be.
+					if (wantedChat.current === tabId) return
+					const closing = onAction({ kind: 'close', groupId, tabId }, { behind })
+					closingBehind.current.set(tabId, closing)
+					try {
+						await closing
+					} finally {
+						closingBehind.current.delete(tabId)
+					}
 				},
 				...(settle ? { settle } : {}),
 			})
@@ -6923,6 +6936,7 @@ export function App({
 			const flight = openFlights.current.get(view.id)
 			if (flight?.generation === navigation.current) return flight.promise
 			const generation = ++navigation.current
+			wantedChat.current = view.id
 			// The home whose box comes along stays on screen, in use, until this conversation is read.
 			const homeStays = !!from && from === draftOwnerRef.current && !activeSession.current
 			if (homeStays) setArrivingChat(view.id)
@@ -6934,6 +6948,13 @@ export function App({
 				writePresentation.current()
 				if (!restoring) {
 					if (context.current.frozen) return
+					// Its tab may still be closing behind the one picked in between. That close lands
+					// first: after this it would take the conversation off the screen again.
+					const closing = closingBehind.current.get(view.id)
+					if (closing) {
+						await closing.catch(() => undefined)
+						if (generation !== navigation.current) return
+					}
 					const next = await onAction({
 						kind: 'open',
 						tabId: view.id,
