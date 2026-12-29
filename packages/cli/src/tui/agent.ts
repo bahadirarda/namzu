@@ -2675,6 +2675,8 @@ export interface AgentSession {
 	) => Promise<SubagentMessageReceipt>
 	/** Stop one running child from the agents rail; false when it is not ours or already ended. */
 	readonly stopSubagent?: (viewId: string) => boolean
+	/** End the agents still working only because their reply paused or failed. */
+	readonly endCutReplyAgents?: () => Promise<void>
 	/** What a project thread adds to its row in the app; absent for a child that is not a thread. */
 	readonly threadFields?: (viewId: string) => ThreadRowFields | undefined
 	/** Threads with no conversation in this process (waiting, or from before a restart): rows of their own. */
@@ -6920,6 +6922,17 @@ export async function createAgentSession(
 					),
 				]
 			: []
+	/** The end of an agent a paused or failed reply left working, written for the next reply. */
+	const tellNextReply = (sessionId: SessionId, runId: string, notice: string): void => {
+		void recordChildOperatorReport(paths, sessionId, {
+			// The run's own id: a report once told is dropped by its id, and a continued agent keeps
+			// the id the model knows it by.
+			id: `report-${runId}`,
+			text: notice.slice(0, 12_000),
+		}).catch((error) =>
+			cliLogger().warn('Background agent report was not kept', exceptionAttributes(error)),
+		)
+	}
 	const directChildReports = new Set<
 		(report: {
 			readonly parentSessionId: string
@@ -9713,6 +9726,8 @@ export async function createAgentSession(
 				? [choiceRules(continuation.rules).tighter, ...continuation.rules]
 				: undefined
 			const claimed = new Set<TurnId>()
+			/** The reply paused or failed: what works beside it is nobody's to stop. */
+			let cut = false
 			// Whether the turn is over, rather than left waiting for an answer it can go on from.
 			let over = false
 			let capturedAuthority: GoalRoundAuthority | undefined
@@ -10917,7 +10932,10 @@ export async function createAgentSession(
 						...(codeAnalysis ? { codeAnalysis } : {}),
 					})) {
 						if (event.kind === 'done') finished = event.stopReason === 'end_turn'
-						else if (event.kind === 'error' || event.kind === 'paused') finished = false
+						else if (event.kind === 'error' || event.kind === 'paused') {
+							finished = false
+							cut = true
+						}
 						if (event.kind === 'done' || event.kind === 'error') {
 							if (panelTurn && ephemeralLogs.get(ephemeralScopeKey(turnScope)) === ephemeralLog)
 								ephemeralLogs.delete(ephemeralScopeKey(turnScope))
@@ -10965,6 +10983,7 @@ export async function createAgentSession(
 				}
 			} catch (error) {
 				over = true
+				cut = true
 				throw error
 			} finally {
 				if (panelEvidence) {
@@ -11000,7 +11019,15 @@ export async function createAgentSession(
 					delegatedWorkflowAuth.delete(turnId)
 					delegationStartedAt.delete(turnId)
 					delegationModels.delete(turnId)
-					await subagentRuntime?.releaseTurn(turnId)
+					await subagentRuntime?.releaseTurn(turnId, {
+						stop: signal,
+						cut,
+						...(options.ephemeral
+							? {}
+							: {
+									unheard: (runId, notice) => tellNextReply(turnScope.sessionId, runId, notice),
+								}),
+					})
 				}
 			}
 		})()
@@ -11604,6 +11631,7 @@ export async function createAgentSession(
 					onSubagentCompletion: (listener: (completion: SubagentCompletion) => void) =>
 						subagentRuntime?.onBackgroundCompletion(listener) ?? (() => {}),
 					stopSubagent: (viewId: string) => subagentRuntime?.stopChild(viewId) ?? false,
+					endCutReplyAgents: () => subagentRuntime?.endCutReplyAgents() ?? Promise.resolve(),
 					threadFields: (viewId: string) => subagentRuntime?.threadFields?.(viewId),
 					threadsWithoutConversation: () => subagentRuntime?.threadsWithoutConversation?.() ?? [],
 					stopThreadNamed: (name: string) => subagentRuntime?.stopThreadNamed?.(name) ?? false,

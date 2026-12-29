@@ -1255,9 +1255,9 @@ const OUTSIDE_BATCH = new Set<string>([
 	'batch',
 ])
 
-/** A single action's whole result when it only acted: `<label>: done`, then its screenshot. */
+/** A single action's whole result when it only acted: `<label>: sent`, then what follows of the window. */
 const ACKNOWLEDGEMENT =
-	/^[^\n]*: (done(, verified[^\n]*)?|sent, not confirmed)(\nScreenshot s\d+ \(\d+x\d+\)\.)?$/
+	/^[^\n]*: (done(, verified[^\n]*)?|sent)(\nWindow controls after the batch follow\.)?(\nScreenshot s\d+ \(\d+x\d+\)\.)?$/
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -1512,9 +1512,9 @@ function buildDescription(
 	lines.push(
 		'Coordinates: every x/y you send is a pixel of the most recent screenshot this tool returned — origin at its top-left, x to the right, y down — never a screen pixel. Each screenshot states its id and size (for example "s3: 1456x819"); stay inside it. Display screenshots map onto the display. To aim at an earlier display screenshot, pass its id as screenshot_id.',
 		requireFocusedWindow
-			? 'For a visual target, use the latest image of the focused window. Use zoom to inspect a small detail in that same image. After a click, check the new frame before another action that depends on its result.'
+			? 'For a visual target, use the latest image of the focused window. Use zoom to inspect a small detail in that same image.'
 			: available.includes('ui_snapshot')
-				? 'A picture only when the controls cannot answer: a window with no usable controls (a canvas, a game, a remote desktop, a picture), something you must judge by sight (layout, colour, an image), or a controls step that failed twice in a way the controls do not explain. Say what state an application is in from its controls; a window with none you read from its picture. Click coordinates need a screenshot to refer to; any action that changes something already returns one.'
+				? 'A picture only when the controls cannot answer: a window with no usable controls (a canvas, a game, a remote desktop, a picture), something you must judge by sight (layout, colour, an image), or a controls step that failed twice in a way the controls do not explain. Say what state an application is in from its controls; a window with none you read from its picture. Click coordinates need a screenshot to refer to: an action answered with a screenshot gives one, one answered with the window\u2019s controls does not.'
 				: 'Click coordinates need a screenshot to refer to; any action that changes something already returns one, so take one yourself only when none has been shown yet.',
 	)
 	if (requireFocusedWindow)
@@ -1525,7 +1525,7 @@ function buildDescription(
 		lines.push('Look at the screen before you say what state an application is in.')
 	if (settings.screenshotAfterActions)
 		lines.push(
-			`After any action that changes something, the tool itself waits for the window to stop changing (at most ${settings.settleMs} ms), longer only while it can see the window still changing or loading, and then returns the result — do not add a wait or call screenshot after acting.`,
+			`After any action that changes something, the tool itself waits for the window to stop changing (at most ${settings.settleMs} ms), longer only while it can see the window still changing or loading, and then returns the result — do not add a wait or call screenshot after acting. "sent" means the input went out; what follows in the same answer is the window after it: judge there, and do not send it again unless that shows it did not arrive.`,
 		)
 	lines.push(
 		`zoom returns a closer, sharper view of region {x, y, width, height} of the screenshot; your coordinates still refer to the screenshot, not to the zoomed image. It is for reading small text that ${available.includes('ui_snapshot') ? "the window's controls do not name" : 'the screenshot shows too small'}, not a step to take before acting: act on what you can already see.`,
@@ -1534,7 +1534,7 @@ function buildDescription(
 	if (available.includes('batch'))
 		lines.push(
 			requireFocusedWindow
-				? `batch: {"type":"batch","actions":[...]} runs up to ${settings.maxBatchActions} actions in order and stops at the first failure. Batch predictable controls or keys in a verified window. End the batch after mouse_click to check focus before typing. After type_text or set_value, verify the draft before a click, invoke or Enter/Return chord in a separate call. A batch cannot contain screenshot${available.includes('ui_snapshot') ? ', zoom or ui_snapshot' : ' or zoom'}.`
+				? `batch: {"type":"batch","actions":[...]} runs up to ${settings.maxBatchActions} actions in order and stops at the first failure. Batch predictable controls or keys in a verified window. A batch cannot contain screenshot${available.includes('ui_snapshot') ? ', zoom or ui_snapshot' : ' or zoom'}.`
 				: `batch: {"type":"batch","actions":[...]} runs up to ${settings.maxBatchActions} actions in order, stops at the first one that fails (a ref that cannot be found or is ambiguous included, so nothing after it runs), and ends with what changed in the window's controls when you have read that window, or else one screenshot. The tool settles after each action, so a batch needs no wait between steps. Every call costs a model round trip of several seconds, so put the steps you can already predict into one batch (click a field, type, press ENTER) rather than one call each — ${available.includes('ui_named') ? 'a step that brings up a menu, a dialog or a new window can be followed by ui_named steps, which find their control when they run; do not click or type into it by place before you have looked.' : 'but end the batch at any step that should bring up a new window, and look before typing into it.'} A batch cannot contain screenshot${available.includes('ui_snapshot') ? ', zoom or ui_snapshot' : ' or zoom'}.`,
 		)
 	if (
@@ -1565,7 +1565,7 @@ function buildDescription(
 	if (available.includes('ui_snapshot'))
 		lines.push(
 			`ui_snapshot {window_id} reads a window's controls (its accessibility tree) as text, each control you can act on with a ref such as e12; without window_id it reads the window in front. A large window comes back as an outline: a region ends with "(+N more inside)" and has a ref; ui_snapshot {root: <that ref>} reads that region alone (a long one in pages: offset) and keeps every other ref usable, and ui_snapshot {query: <text>} lists only the controls whose text matches, and ui_snapshot {role: "Button"} only those of that type (both keep the elements above them). A window you have read before comes back as what changed since (+ added, ~ changed, - gone, or "no change"), with every earlier ref still usable; ui_snapshot {full: true} lists the whole tree. The result ends with the focused control and any selected text. ${requireFocusedWindow ? 'Use ui_snapshot when you need control refs, not as a prerequisite for a visual click.' : 'A window screenshot of a window not yet read comes with its controls.'} A batch of ui_act steps (for example pressing several buttons) runs in one call. A ref names its control and stays usable after later snapshots and after you act: the control is found again by its id, its place and its name before anything is sent. If it cannot be found the step fails with STALE_REF, and if several controls fit it fails with AMBIGUOUS_TARGET; in both nothing was sent, so take a ui_snapshot and choose again.`,
-			'Each ui_act says what is known. "done, verified" means the control was read back and matches. "sent, not confirmed" means the input went out and nothing could check it: look (ui_snapshot, or a window screenshot) before repeating it, because repeating can act twice. A failure that says "not delivered" means nothing reached the control, so trying again, or another way, is safe. set_value on a toggle or another control that does not take the value fails with that reason (on a drop-down list it chooses the entry of that name); select on a list row selects it without opening it (invoke opens it).',
+			`Each ui_act says what is known. "done, verified" means the control was read back and matches. "sent" means the input went out${settings.screenshotAfterActions ? '' : ': look before sending it again, because repeating can act twice'}. A failure that says "not delivered" means nothing reached the control, so trying again, or another way, is safe. set_value on a toggle or another control that does not take the value fails with that reason (on a drop-down list it chooses the entry of that name); select on a list row selects it without opening it (invoke opens it).`,
 			...(available.includes('wait_for')
 				? [
 						`wait_for {until, match, window_id, timeout_ms} looks for an element (element_appears, element_gone; role narrows it), a text (text_appears, text_gone) or a window (window_appears, window_closed) and returns the window's controls as soon as it holds (at most ${settings.maxWaitMs} ms). Use it after an action that opens a dialog or loads a page, instead of a fixed wait. It is its own call, not part of a batch.`,
@@ -2437,9 +2437,10 @@ class StepFailure extends Error {
 }
 
 /**
- * A host's verdict on an action, in the words the model reads. "Done" is
- * said only for a delivery the host checked; a call that merely returned is
- * "sent, not confirmed", and one that did not reach its target fails.
+ * A host's verdict on an action, in the words the model reads. "Verified" is
+ * said only for a delivery the host checked; an input that merely went out is
+ * "sent", with whatever fact the host has of it, and one that did not reach its
+ * target fails. What the window shows afterwards is in the same answer.
  */
 function deliveryOutcome(
 	verdict: {
@@ -2472,18 +2473,9 @@ function deliveryOutcome(
 			}
 		}
 		case 'delivered_unverified':
-			// An input the window provably did not react to can be sent again; one nobody could check cannot.
-			if (verdict.retrySafety === 'safe' && detail)
-				return {
-					...base,
-					note: `sent, no effect seen. ${detail} It is safe to send it again if it is still needed.`,
-				}
-			return {
-				...base,
-				note: detail
-					? `sent, not confirmed. ${detail} Do not repeat it before checking.`
-					: 'sent, not confirmed',
-			}
+		// A host that only answers ok: it went out, and nothing was read back.
+		case undefined:
+			return { ...base, note: detail ? `sent. ${detail}` : 'sent' }
 		default:
 			return { ...base, note: detail ? `done (${detail})` : 'done' }
 	}
@@ -2517,7 +2509,8 @@ function hostOutcome(
 		  }
 		| undefined,
 ): StepOutcome {
-	if (!verdict || verdict.delivery === undefined) return { note: 'done' }
+	// A plain answer to pointer or key input says it went out: nothing was read back.
+	if (!verdict || verdict.delivery === undefined) return { note: 'sent' }
 	// Input that stopped partway ends the batch too: what follows was planned on all of it.
 	if (verdict.delivery === 'not_delivered' || verdict.interrupted) throw deliveryFailure(verdict)
 	return deliveryOutcome(verdict)
@@ -5811,6 +5804,26 @@ export function createComputerUseTool(
 			? uiSnapshotWindowId
 			: undefined
 
+	const isKeyboard = (type: unknown): boolean => type === 'key' || type === 'type_text'
+
+	/**
+	 * The window a key or text goes to while no picture has been taken: the one whose controls were
+	 * read. None in the focused-window mode, and none where its application is not known: the call is
+	 * judged by that application before anything is pictured.
+	 */
+	const unframedKeyTarget = (): string | undefined => {
+		if (
+			options.requireFocusedWindow ||
+			frames.latest() ||
+			!available.has('screenshot') ||
+			!hostActionAvailable(caps, 'screenshot')
+		)
+			return undefined
+		const id = backgroundTarget()
+		if (id === undefined) return undefined
+		return (knownWindow(id) ?? unlistedWindow(id))?.app.trim() ? id : undefined
+	}
+
 	/** A line of text ahead of a result's own, for what the tool decided on the model's behalf. */
 	const withNote = (result: ToolResult, note: string): ToolResult => {
 		const [head, ...rest] = Array.isArray(result.content) ? result.content : []
@@ -5965,43 +5978,6 @@ export function createComputerUseTool(
 		}
 	}
 
-	/** A click or invocation can submit a draft regardless of the control's label. */
-	const submissionAfterTyping = (items: readonly BatchItem[]): number => {
-		if (!options.requireFocusedWindow) return -1
-		let typed = false
-		for (const [index, item] of items.entries()) {
-			const chosen = item.type === 'ui_act' ? uiRefs.get(item.ref)?.element : undefined
-			if (
-				item.type === 'type_text' ||
-				((item.type === 'ui_act' || item.type === 'ui_do') &&
-					item.action === 'set_value' &&
-					!(chosen && isChooser(chosen))) ||
-				(item.type === 'ui_named' &&
-					item.action === 'set_value' &&
-					roleKey(item.role) !== 'popupbutton')
-			)
-				typed = true
-			if (!typed) continue
-			if (item.type === 'mouse_click') return index
-			if (item.type === 'key' && keyParts(item.keys).some((key) => /^(?:enter|return)$/i.test(key)))
-				return index
-			if (
-				(item.type === 'ui_act' || item.type === 'ui_do' || item.type === 'ui_named') &&
-				item.action === 'invoke'
-			)
-				return index
-			if (item.type === 'ui_named' && item.action === 'toggle') return index
-			if (item.type === 'pick_file') return index
-			// A toggle on a control that only offers invoke is delivered as a press.
-			if (
-				item.type === 'ui_act' &&
-				resolveOffered(item.action, uiRefs.get(item.ref)?.element.actions) === 'invoke'
-			)
-				return index
-		}
-		return -1
-	}
-
 	/** Recent closing pictures, so a screen that looks as one before is named as that one. */
 	let pictured: { key: string; window: string; thumbnail: GrayThumbnail }[] = []
 	let pictureStates = 0
@@ -6038,6 +6014,31 @@ export function createComputerUseTool(
 		context: ToolContext | undefined,
 		single: boolean,
 	): Promise<ToolResult> => {
+		// The picture a key took for itself is a frame for that key alone. An answer that shows no
+		// picture leaves none behind, so nothing is aimed on one the model has not seen.
+		const own: { frame?: string } = {}
+		let shown = false
+		try {
+			const result = await runBatch(items, frameId, context, single, own)
+			shown = Array.isArray(result.content) && result.content.some((one) => one.type === 'image')
+			return result
+		} finally {
+			if (own.frame !== undefined && !shown) {
+				frames.discard(own.frame)
+				listedAfterFrame = undefined
+				// The controls read after it stand with no picture again, not beside one that is gone.
+				uiSnapshotFrame = undefined
+			}
+		}
+	}
+
+	const runBatch = async (
+		items: readonly BatchItem[],
+		frameId: string | undefined,
+		context: ToolContext | undefined,
+		single: boolean,
+		own: { frame?: string },
+	): Promise<ToolResult> => {
 		if (items.length > settings.maxBatchActions)
 			return {
 				success: false,
@@ -6060,17 +6061,42 @@ export function createComputerUseTool(
 		// An input that reads its place off a screenshot, when none was ever taken: it is not sent. The
 		// tool takes the display screenshot and returns it, so the model chooses its target on a frame it
 		// has seen. Actions before that input still run; it and everything after it do not.
-		const blockedAt =
+		let blockedAt =
 			frameId === undefined &&
 			!frames.latest() &&
 			available.has('screenshot') &&
 			hostActionAvailable(caps, 'screenshot')
 				? items.findIndex((item) => NEEDS_FRAME.has(item.type))
 				: -1
+		// A key or text names no place in a picture. Where the window is known from the controls read,
+		// its picture is taken now as the frame and the input goes in this call.
+		const keyTarget = unframedKeyTarget()
+		if (
+			blockedAt >= 0 &&
+			keyTarget !== undefined &&
+			items.slice(0, blockedAt).every((item) => READ_ONLY_ACTIONS.has(item.type)) &&
+			items.every(
+				(item) =>
+					item.type !== 'focus_window' && (!NEEDS_FRAME.has(item.type) || isKeyboard(item.type)),
+			)
+		) {
+			try {
+				own.frame = (await capture(keyTarget)).frame.id
+				blockedAt = -1
+			} catch {
+				// The picture taken for the unsent input below says why there is none.
+				if (callSignal?.aborted) throw new Error('cancelled')
+			}
+		}
+		// The picture may name the window's application otherwise than the call was judged by.
+		if (own.frame !== undefined && context) {
+			const call = { type: 'batch', actions: items } as ActionInput
+			const refused = await appTierRefusal(call, context)
+			if (refused) return { success: false, output: '', error: refused }
+		}
 		const unsent: readonly BatchItem[] = blockedAt >= 0 ? items.slice(blockedAt) : []
 		const toPlan: readonly BatchItem[] = blockedAt >= 0 ? items.slice(0, blockedAt) : items
 		// Validate the whole batch, but avoid discovery and local checks for unsent actions.
-		const submitAt = submissionAfterTyping(toPlan)
 		const actionFrame = frameId ? frames.get(frameId) : frames.latest()
 		// What the model last saw, to tell afterwards whether a pixel action changed it.
 		const frameBefore = frames.latest()
@@ -6078,7 +6104,6 @@ export function createComputerUseTool(
 		// model asked for, which may be old. A list that fails leaves no baseline, so no note.
 		let windowsBefore: readonly WindowInfo[] = []
 		if (
-			submitAt < 0 &&
 			settings.screenshotAfterActions &&
 			available.has('screenshot') &&
 			frameId === undefined &&
@@ -6159,7 +6184,7 @@ export function createComputerUseTool(
 			frameBefore !== undefined &&
 			// A window named without a picture has nothing to compare.
 			(!frameBefore.window || frameBefore.window.data !== undefined) &&
-			planned.some((step, index) => (submitAt < 0 || index < submitAt) && isCheckedStep(step.item))
+			planned.some((step) => isCheckedStep(step.item))
 				? await measure('local_check', () => lookBefore(frameBefore)).catch((error) => {
 						if (callSignal?.aborted) throw error
 						if (frameBefore.window)
@@ -6174,7 +6199,6 @@ export function createComputerUseTool(
 		const records: StepRecord[] = []
 		const starts: string[] = []
 		let changed = false
-		let clicked = false
 		let failure: { index: number; error: string; unknown?: ComputerUseOutcomeUnknown } | undefined
 		// Whether the window in front was checked since the last step that could
 		// have changed it. Typing does not move focus; everything else may.
@@ -6227,10 +6251,6 @@ export function createComputerUseTool(
 			}
 
 			async function runStep(): Promise<StepOutcome> {
-				if (index === submitAt)
-					throw new StepFailure(
-						'Text input was already sent. Do not type it again. This action was not sent. Verify the draft and target before continuing.',
-					)
 				const keyboard = step.item.type === 'type_text' || step.item.type === 'key'
 				// After a named press, a key can answer a dialog that press brought up. Looked for first,
 				// as it waits: every check of where the keys go is made after it.
@@ -6242,23 +6262,6 @@ export function createComputerUseTool(
 				) {
 					await refuseAnswerToUnseen(signal)
 					frontChecked = false
-				}
-				// Even if the same window stays in front, the click may have focused another
-				// field. Stop before keyboard input so the caller can inspect the click result.
-				if (options.requireFocusedWindow && clicked && keyboard) {
-					const target = actionFrame?.window?.window
-					const prior =
-						'The click was already sent. Do not repeat completed steps. This keyboard input was not sent.'
-					try {
-						await requireFocusedWindow(target?.id, target)
-					} catch (error) {
-						throw new StepFailure(
-							`${prior} The keyboard step failed its focus check. ${errorText(error)}`,
-						)
-					}
-					throw new StepFailure(
-						`${prior} Verify the focused window and field before sending the remaining input in a new call.`,
-					)
 				}
 				if (keyboard && !actionFrame?.window && !frontChecked) {
 					await refuseTerminalInFront(step.item)
@@ -6474,7 +6477,6 @@ export function createComputerUseTool(
 				)
 					postWindowId = actionFrame.window.window.id
 				records.push({ label: step.label, status: 'done', ...outcome })
-				if (step.item.type === 'mouse_click') clicked = true
 				if (step.mutating) changed = true
 				return outcome
 			}
@@ -7052,6 +7054,7 @@ export function createComputerUseTool(
 		if (item.type === 'ui_act' && typeof item.ref === 'string')
 			return uiRefs.get(item.ref)?.windowId
 		if (item.type === 'ui_do') return uiSnapshotWindowId
+		if (isKeyboard(item.type) && item.screenshot_id === undefined) return unframedKeyTarget()
 		return undefined
 	}
 	/** A window known by nothing but the application a snapshot named for it. */
@@ -7304,6 +7307,7 @@ export function createComputerUseTool(
 		// A read of another window says nothing of the one the key goes to.
 		const to = windowKey(
 			frames.latest()?.window?.window.id ??
+				unframedKeyTarget() ??
 				knownWindows.find((window) => window.focused && !window.minimized)?.id,
 		)
 		return !to || !focusOf || to === focusOf || to === noTextIn
@@ -7318,6 +7322,7 @@ export function createComputerUseTool(
 	const pressesAskedControl = (items: readonly unknown[], index: number): boolean => {
 		const to = windowKey(
 			frames.latest()?.window?.window.id ??
+				unframedKeyTarget() ??
 				knownWindows.find((window) => window.focused && !window.minimized)?.id,
 		)
 		const last = items

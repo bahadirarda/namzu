@@ -55,19 +55,23 @@ export function droppedInputNote(
 	return `${outcome.inputDroppedWhy ?? 'Windows dropped the input before it reached any window.'} Nothing was sent to the window; try again once that window is closed or the user has acted in it.`
 }
 
-/** The sentence that tells the model a background action ran in the foreground. */
+/**
+ * What the model is told of a background action that ran in the foreground.
+ * Nothing when the window and pointer that were there before were put back.
+ */
 export function foregroundNote(
 	outcome: Extract<ForegroundOutcome<unknown>, { kind: 'ran' }>,
-): string {
-	const put =
-		outcome.restoredForeground || outcome.restoredCursor
-			? ' The window and pointer that were there before were put back.'
-			: outcome.restoreNote &&
-					outcome.restoreNote !== 'the burst had no window to put back' &&
-					!outcome.restoreNote.startsWith('the window that was in front is in front')
-				? ` The window that was in front was not put back: ${outcome.restoreNote}.`
-				: ''
-	return `Background input was not possible here, so this used the screen for ${heldText(outcome.heldMs)}.${put}`
+): string | undefined {
+	const used = `Background input was not possible here, so this used the screen for ${heldText(outcome.heldMs)}.`
+	// Already in front where it was: there was nothing to put back.
+	if (outcome.restoreNote?.startsWith('the window that was in front is in front')) return undefined
+	if (
+		!outcome.restoredForeground &&
+		outcome.restoreNote &&
+		outcome.restoreNote !== 'the burst had no window to put back'
+	)
+		return `${used} The window that was in front was not put back: ${outcome.restoreNote}.`
+	return outcome.restoredForeground || outcome.restoredCursor ? undefined : used
 }
 
 /**
@@ -117,7 +121,11 @@ export function guardForeground(adapter: Adapter, ladder: ForegroundLadder): Ada
 				}
 			const note = interferenceNote(outcome)
 			if (!note || outcome.value.type !== 'ok') return outcome.value
-			return mergeNote(outcome.value, note)
+			const merged = mergeNote(outcome.value, note)
+			// Input the person reached into ends what was planned on it.
+			return (outcome.interfered || outcome.stopped) && merged.type === 'ok'
+				? { ...merged, interrupted: true }
+				: merged
 		},
 		async dispose() {
 			await ladder.dispose()

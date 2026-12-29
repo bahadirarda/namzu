@@ -76,6 +76,14 @@ export class ScreenshotFrames {
 		return frame
 	}
 
+	/** Forget the newest frame, one the model was never shown: there is no latest frame after it. */
+	discard(id: string): void {
+		if (this.newest?.id !== id) return
+		this.frames.delete(id)
+		this.newest = undefined
+		this.counter -= 1
+	}
+
 	/** A window named without a picture: its own pixels are the coordinates. */
 	recordBinding(window: WindowBinding): ScreenshotFrame {
 		return this.recordWindow(window, { ...window, mimeType: 'image/png' })

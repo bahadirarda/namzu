@@ -7,6 +7,7 @@ import {
 	filesToMove,
 	pressAfterRead,
 	pressOnceMade,
+	readStillOut,
 	sendHeld,
 	settingsForNextTask,
 	tabHomeHolds,
@@ -106,6 +107,20 @@ describe('the files that go with a first message', () => {
 	it('are its own alone from a box the person stays in', () => {
 		expect(filesToMove(box, box, ['sent'])).toEqual(['sent'])
 		expect(filesToMove(box, box.slice(1), [])).toEqual([])
+	})
+})
+
+describe('readStillOut', () => {
+	const read = { restoring: false, providers: true, files: true }
+
+	it('is over once the pane reads nothing and the box has its models and files', () => {
+		expect(readStillOut(read)).toBe(false)
+		expect(readStillOut({ ...read, restoring: true })).toBe(true)
+	})
+
+	it('is not over while the box lacks either, also when the pane says it reads nothing', () => {
+		expect(readStillOut({ ...read, providers: false })).toBe(true)
+		expect(readStillOut({ ...read, files: false })).toBe(true)
 	})
 })
 

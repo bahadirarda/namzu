@@ -243,6 +243,7 @@ export type NameInBox = (path: string) => void
 
 export function Composer({
 	draftDisabled = false,
+	arriving = false,
 	blockedNotice,
 	inputRef,
 	variant = 'default',
@@ -576,6 +577,8 @@ export function Composer({
 	progress?: TurnProgress | undefined
 	attachments: AttachmentView[]
 	draftDisabled?: boolean
+	/** The words are for a conversation that is not on screen yet: nothing is run from them here. */
+	arriving?: boolean
 	attachmentsBusy: boolean
 	onAttach: () => void
 	/** `waited`: these were dropped earlier and held until the box could take them. */
@@ -834,7 +837,7 @@ export function Composer({
 	const hostRef = useRef<HTMLElement | null>(null)
 	const stackRef = useRef<HTMLDivElement>(null)
 	const mirrorRef = useRef<HTMLDivElement>(null)
-	const commandsEnabled = !compact && !cliMode && !draftDisabled && !shell
+	const commandsEnabled = !compact && !cliMode && !draftDisabled && !shell && !arriving
 	// Only a computer with nothing connected shows the card.
 	const noProvider = !providersLoading && usableProviders(providers).length === 0 && !cliMode
 	// With nothing connected, Enter and the Send button lead to the card that fixes it.

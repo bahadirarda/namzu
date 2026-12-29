@@ -1,5 +1,6 @@
 import { encode } from 'fast-png'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { clearToolResult } from '../../../compaction/tool-result-editing.js'
 import type {
 	ComputerUseHost,
 	ComputerUseResult,
@@ -14,7 +15,8 @@ import { createComputerUseTool } from '../computer-use.js'
 
 /**
  * What the tool tells the model about an action's effect: "done" only for a
- * verified delivery, "sent, not confirmed" for the rest of what was sent, a
+ * verified delivery, "sent" for the rest of what was sent, with what follows of
+ * the window in the same answer, a
  * failure that says it is safe to try again for what never arrived; and
  * wait_for instead of fixed sleeps.
  */
@@ -192,7 +194,7 @@ describe('ui_act delivery', () => {
 		})
 	})
 
-	it('says no effect was seen, and that sending it again is safe, when the window provably did not react', async () => {
+	it('says sent with the host fact, and no advice, for a control that may be pressed again', async () => {
 		const { host } = makeHost({
 			act: () => ({
 				ok: true,
@@ -209,12 +211,11 @@ describe('ui_act delivery', () => {
 			action: 'invoke',
 		})
 		const shown = text(result)
-		expect(shown).toContain('sent, no effect seen. The window did not change after the input.')
-		expect(shown).toContain('safe to send it again')
-		expect(shown).not.toContain('Do not repeat it before checking.')
+		expect(shown).toContain('(e1): sent. The window did not change after the input.')
+		expect(shown).not.toMatch(/safe to send|send it again|before checking/)
 	})
 
-	it('says sent, not confirmed when nothing could check, and tells the model not to repeat it', async () => {
+	it('says sent, with the host fact, when nothing could check', async () => {
 		const { host } = makeHost({
 			act: () => ({
 				ok: true,
@@ -232,8 +233,10 @@ describe('ui_act delivery', () => {
 		})
 		expect(result.success).toBe(true)
 		const shown = text(result)
-		expect(shown).toContain('sent, not confirmed')
-		expect(shown).toContain('Do not repeat it before checking.')
+		expect(shown).toContain(
+			'(e1): sent. the toggle was sent, but the control still reads the same.',
+		)
+		expect(shown).not.toMatch(/not confirmed|before checking/)
 		expect(shown).not.toMatch(/: done/)
 		expect(result.data).toMatchObject({
 			steps: [{ delivery: 'delivered_unverified', retrySafety: 'unsafe' }],
@@ -287,7 +290,7 @@ describe('ui_act delivery', () => {
 		})
 	})
 
-	it('still says plain done for a host that does not classify', async () => {
+	it('says sent for a host that does not classify, which read nothing back', async () => {
 		const { host } = makeHost()
 		const tool = createComputerUseTool(host, FAST)
 		await withRefs(tool)
@@ -296,7 +299,8 @@ describe('ui_act delivery', () => {
 			ref: 'e1',
 			action: 'invoke',
 		})
-		expect(text(result)).toMatch(/: done/)
+		expect(text(result)).toMatch(/: sent/)
+		expect(text(result)).not.toMatch(/: done/)
 	})
 })
 
@@ -313,8 +317,8 @@ describe('window and display input delivery', () => {
 		await run(tool, { type: 'screenshot', window_id: '0x10' })
 		const result = await run(tool, { type: 'type_text', text: 'abc' })
 		expect(result.success).toBe(true)
-		expect(text(result)).toContain('sent, not confirmed')
-		expect(text(result)).not.toMatch(/Type "abc": done/)
+		expect(text(result)).toContain('Type "abc": sent. the driver could not confirm')
+		expect(text(result)).not.toMatch(/Type "abc": done|before checking/)
 	})
 
 	it('fails a window input the host refused, as not delivered', async () => {
@@ -348,8 +352,99 @@ describe('window and display input delivery', () => {
 		await run(tool, { type: 'screenshot' })
 		const result = await run(tool, { type: 'mouse_click', at: { x: 5, y: 5 } })
 		expect(result.success).toBe(true)
-		expect(text(result)).toContain('sent, not confirmed')
-		expect(text(result)).toContain('another window was in front afterwards')
+		expect(text(result)).toContain('(5, 5): sent. the click was sent, but another window')
+	})
+})
+
+describe('an input that went out, with the window after it in the same answer', () => {
+	const calls = [
+		['Press ENTER', { type: 'key', keys: 'ENTER' }],
+		['Type "Ada"', { type: 'type_text', text: 'Ada' }],
+		['Click left at (5, 5)', { type: 'mouse_click', at: { x: 5, y: 5 } }],
+		[
+			'Scroll down 3 at (5, 5)',
+			{ type: 'scroll', at: { x: 5, y: 5 }, direction: 'down', amount: 3 },
+		],
+		['(e1)', { type: 'ui_act', ref: 'e1', action: 'invoke' }],
+	] as const
+
+	it.each(calls)('says %s: sent, and nothing that asks for a second look', async (label, call) => {
+		let done = false
+		const answer = { delivery: 'delivered_unverified', retrySafety: 'unsafe' } as const
+		const { host } = makeHost({
+			window: () => {
+				done = true
+				return answer
+			},
+			act: () => {
+				done = true
+				return { ok: true, ...answer }
+			},
+			snapshots: () => (done ? tree('Saved') : tree('Send')),
+		})
+		const tool = createComputerUseTool(host, FAST)
+		await run(tool, { type: 'screenshot', window_id: '0x10' })
+		const result = await run(tool, call)
+		const shown = `${result.output}\n${text(result)}`
+		expect(shown).toContain(`${label}: sent`)
+		expect(shown).not.toMatch(/not confirmed|before checking|send it again/)
+		// A key, a text and a press end in the controls; a click and a scroll end in a picture.
+		if (call.type === 'key' || call.type === 'type_text' || call.type === 'ui_act')
+			expect(text(result)).toContain('Saved')
+	})
+
+	it('hides an answer that only says an input went out', async () => {
+		const { host } = makeHost({
+			window: () => ({ delivery: 'delivered_unverified', retrySafety: 'unsafe' }),
+		})
+		const tool = createComputerUseTool(host, FAST)
+		await run(tool, { type: 'screenshot', window_id: '0x10' })
+		const input = tool.inputSchema.parse({ type: 'key', keys: 'ENTER' })
+		// The first call on an application names it; the next one is a plain acknowledgement.
+		await tool.execute(input, context())
+		const result = await tool.execute(input, context())
+		expect(result.output).toContain('Window controls after the batch follow.')
+		expect(tool.presentResult?.(input, result)).toMatchObject({ visibility: 'hidden' })
+	})
+
+	it('says sent for a key a host answers with a plain ok', async () => {
+		const { host } = makeHost()
+		const tool = createComputerUseTool(host, FAST)
+		await run(tool, { type: 'screenshot' })
+		const result = await run(tool, { type: 'key', keys: 'ENTER' })
+		expect(result.output).toContain('Press ENTER: sent')
+		expect(result.output).not.toContain('done')
+	})
+})
+
+describe('a batch answer cleared to save room', () => {
+	it('still says of every step of an ordinary batch that it was sent', async () => {
+		const { host } = makeHost({
+			window: () => ({
+				delivery: 'delivered_unverified',
+				retrySafety: 'unsafe',
+				detail: 'the click was sent, but another window was in front afterwards.',
+			}),
+			snapshots: () => tree(...Array.from({ length: 30 }, (_, i) => `Row ${i}`)),
+		})
+		const tool = createComputerUseTool(host, FAST)
+		await run(tool, { type: 'screenshot', window_id: '0x10' })
+		const result = await run(tool, {
+			type: 'batch',
+			actions: [
+				{ type: 'key', keys: 'ENTER' },
+				{ type: 'key', keys: 'TAB' },
+				{ type: 'key', keys: 'ESC' },
+				{ type: 'key', keys: 'HOME' },
+			],
+		})
+		const cleared = clearToolResult(
+			{ role: 'tool', toolCallId: 'c1', content: text(result) } as never,
+			'computer_use',
+		).message.content as string
+		expect(cleared).toContain('[tool output cleared]')
+		for (const step of ['1. Press ENTER', '2. Press TAB', '3. Press ESC', '4. Press HOME'])
+			expect(cleared).toContain(`${step}: sent`)
 	})
 })
 

@@ -125,3 +125,38 @@ flow("a rewind not sent is gone with a restart, and its words stay in the box wi
 	await expect(at.answer("Second answer").last()).toBeVisible({ timeout: T });
 	await expect(at.line).toHaveCount(0);
 });
+
+flow("words typed while a rewind is being read stay, after the message that comes back", async (world) => {
+	const at = parts(world);
+	// The answer is held until the words are typed, so it arrives after them on any machine.
+	await world.app.evaluate(({ ipcMain }) => {
+		const channel = "namzu:prepareRewind";
+		const answer = ipcMain._invokeHandlers.get(channel);
+		const held = new Promise((release) => (globalThis.__releaseRewind = release));
+		ipcMain._invokeHandlers.set(channel, async (...args) => {
+			const prepared = await answer(...args);
+			globalThis.__rewindRead = true;
+			await held;
+			return prepared;
+		});
+	});
+	await at.rewind();
+	await expect.poll(() => world.app.evaluate(() => globalThis.__rewindRead === true), { timeout: T }).toBe(true);
+	await at.box.click();
+	await world.page.keyboard.type("typed ");
+	await world.app.evaluate(() => globalThis.__releaseRewind());
+	await expect(at.line).toContainText("Rewinds here when you send.");
+	await expect(at.box).toHaveValue("second question\n\ntyped ");
+	const owner = await at.box.getAttribute("data-draft-owner");
+	const stored = () => world.page.evaluate((id) => window.namzu.draft(id), owner);
+	await expect.poll(stored, { timeout: T }).toBe("second question\n\ntyped ");
+	// Taken back unsent, only the message's words leave the box.
+	await at.press("Undo rewind");
+	await expect(at.line).toHaveCount(0);
+	await expect(at.box).toHaveValue("typed ");
+	await at.box.click();
+	await world.page.keyboard.press("End");
+	await world.page.keyboard.type("meanwhile");
+	await expect(at.box).toHaveValue("typed meanwhile");
+	await expect.poll(stored, { timeout: T }).toBe("typed meanwhile");
+});

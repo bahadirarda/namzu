@@ -104,6 +104,8 @@ lines.on('line', (line) => {
 				for (const item of scope.inputs.values()) item.status = 'delivered'
 			scope.available = false
 		}
+		// As the engine sends a finished command: the view holds what it printed, the facts what it ran.
+		if (prompt.command) send({ method: 'session/update', params: { sessionId: prompt.sessionId, update: { kind: 'tool_call', toolCallId: `${id}-command`, title: 'Bash', status: 'completed', view: { kind: 'terminal', output: prompt.printed }, facts: { kind: 'command', command: prompt.command, ...(prompt.background ? { background: true } : {}) } } } })
 		send({ method: 'session/update', params: { sessionId: prompt.sessionId, update: { kind: 'agent_message_chunk', text: frame.result.outcome === 'approve' ? 'Approved answer' : frame.result.outcome === 'approve_all' ? 'Approved for the conversation' : frame.result.feedback ? `Declined: ${frame.result.feedback}` : 'Declined answer' } } })
 		send({ method: 'session/update', params: { sessionId: prompt.sessionId, update: { kind: 'turn_ended', stopReason: 'end_turn' } } })
 		reply(prompt.id, { stopReason: 'end_turn' })
@@ -391,7 +393,10 @@ lines.on('line', (line) => {
 			return
 		}
 		const requestId = `review-${params.sessionId}-${id}`
-		pending.set(requestId, { id, sessionId: params.sessionId })
+		// A prompt of "run: <command>" or "leave running: <command>" has its reply run that command;
+		// the lines after the first are what it prints.
+		const command = /^(run|leave running): ([^\n]*)\n?(.*)$/s.exec(String(params.prompt))
+		pending.set(requestId, { id, sessionId: params.sessionId, ...(command ? { command: command[2], printed: command[3], background: command[1] !== 'run' } : {}) })
 		if (process.env.FIXTURE_COMPUTER_CALLS) {
 			// Computer actions as the agent sends them: the application and, when there is one, why it is still asked about.
 			const calls = JSON.parse(process.env.FIXTURE_COMPUTER_CALLS).map((call, index) => ({ id: `${requestId}-${index}`, name: 'computer_use', input: { type: 'mouse_click', at: { x: 10, y: 10 } }, isDestructive: true, ...call }))

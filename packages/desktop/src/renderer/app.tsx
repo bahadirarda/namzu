@@ -660,6 +660,7 @@ import {
 	filesToMove,
 	pressAfterRead,
 	pressOnceMade,
+	readStillOut,
 	sendHeld,
 	settingsForNextTask,
 	tabHomeHolds,
@@ -746,6 +747,7 @@ import { joinedWork, undoneEdits } from './turn-changes.js'
 import { turnProgress } from './turn-progress.js'
 import { TurnRecovery, recoveryKey } from './turn-recovery.js'
 import { useTypeToWrite } from './type-to-write.js'
+import { TypedAhead, type TypedAheadPorts } from './typed-ahead.js'
 import { Button, InlineButton } from './ui/button.js'
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from './ui/empty.js'
 import { UndoDialog } from './undo-dialog.js'
@@ -3937,6 +3939,12 @@ export function App({
 	const draftOwner = sessionId || paneOwner
 	const draftOwnerRef = useRef(draftOwner)
 	draftOwnerRef.current = draftOwner
+	// What is typed after a project's name is pressed, until its chat has the box.
+	const [, setTypedAheadMoves] = useState(0)
+	const typedAheadPorts = useRef<TypedAheadPorts>(undefined as never)
+	const [typedAhead] = useState(() => new TypedAhead(() => typedAheadPorts.current))
+	/** Where the box in front keeps those words; none while it writes its own. */
+	const aheadKey = typedAhead.shownIn(draftOwner)
 	/** The conversation with the message on its way in it, for the transcript alone. */
 	const sentThread = useMemo(
 		() => withSent(thread, outgoing, draftOwner),
@@ -6092,6 +6100,7 @@ export function App({
 			seed?: string
 			staged?: { description?: string }
 		}) => {
+			typedAhead.leave()
 			// The empty new conversation is already on screen: only the cursor goes to it.
 			if (!fill && newOnScreen.current()) return undefined
 			abandonTabRestore()
@@ -6241,6 +6250,7 @@ export function App({
 			draftOccupied,
 			rememberPlace,
 			putInBox,
+			typedAhead,
 		],
 	)
 
@@ -6459,6 +6469,8 @@ export function App({
 				projectDrafts.current.set(item.id, view.id)
 				setConversations((all) => [view, ...all.filter((row) => row.id !== view.id)])
 				setThreads((all) => ({ ...all, [view.id]: emptyThread() }))
+				// New, so its box is known to hold nothing.
+				draftsRef.current[view.id] ??= ''
 				return view.id
 			})()
 			draftFlights.current.set(item.id, flight)
@@ -6549,6 +6561,39 @@ export function App({
 		})
 		void api.saveDraft(from, '').catch((failure) => showError(failure, 'save your draft'))
 	}
+	/**
+	 * Words alone pass to the box that comes on screen, in the step that draws it. Moved any later,
+	 * what is typed there meanwhile would be a second box's words, joined to these on another line.
+	 * False where `moveBox` has to do it: files the host is asked about first, or a box not read yet.
+	 */
+	const handOver = (from: string, to: string): boolean => {
+		const moved = draftsRef.current[from]
+		const held = draftsRef.current[to]
+		if (from === to || !moved || held === undefined) return false
+		if (attached.get(from).length || attached.isBusy(from) || attached.isBusy(to)) return false
+		const words = joinBoxWords(held, moved)
+		if (words.length > DRAFT_LIMIT) return false
+		const shell = shellAfterMove(
+			{ box: moved, shell: holdsCommand(viewState, from) },
+			{ box: held, shell: holdsCommand(viewState, to) },
+		)
+		movedBox.current = { from, to }
+		setPlaceDropped((at) => (at === from ? to : at))
+		if (words === moved) moveCommandDraft(from, to, moved)
+		markCommand(viewState, from, false)
+		putInBox(to, { words, shell })
+		draftsRef.current[from] = ''
+		setDrafts((all) => ({ ...all, [from]: '' }))
+		void boxMoves(async () => {
+			await attached.promote(from, to, words)
+			// Said again: what was typed since is the newer.
+			await api.saveDraft(to, draftsRef.current[to] ?? words)
+		}).catch((failure) => {
+			showError(failure, 'move your message')
+			if (!draftsRef.current[from]) void api.saveDraft(from, moved).catch(() => undefined)
+		})
+		return true
+	}
 	// The composer is usable while a conversation is still being made or its place is changing, so
 	// the box is handed on once the new one is the pane's owner: text typed up to the render that
 	// shows it is still carried.
@@ -6557,6 +6602,45 @@ export function App({
 	const movedBox = useRef<{ from: string; to: string }>(undefined)
 	const moveBoxRef = useRef(moveBox)
 	moveBoxRef.current = moveBox
+	// The pane saves a box's words only once it holds that conversation's tab, which the render
+	// after an arrival may be the first to show.
+	const paneSaves = (owner: string) =>
+		owner.startsWith('project:') || context.current.group.tabs.includes(owner)
+	const owedAheadSaves = useRef(new Set<string>())
+	const saveArrived = (owner: string) => {
+		owedAheadSaves.current.delete(owner)
+		void api
+			.saveDraft(owner, draftsRef.current[owner] ?? '')
+			.catch((failure) => showError(failure, 'save your draft'))
+	}
+	useEffect(() => {
+		for (const owner of owedAheadSaves.current) if (paneSaves(owner)) saveArrived(owner)
+	})
+	typedAheadPorts.current = {
+		front: () => draftOwnerRef.current,
+		read: (owner) => draftsRef.current[owner],
+		load: boxWords,
+		write: (owner, words) => {
+			draftEditRevisions.current.set(owner, (draftEditRevisions.current.get(owner) ?? 0) + 1)
+			draftsRef.current[owner] = words
+			setDrafts((all) => ({ ...all, [owner]: words }))
+			if (paneSaves(owner)) saveArrived(owner)
+			else owedAheadSaves.current.add(owner)
+		},
+		forget: (key) => {
+			delete draftsRef.current[key]
+			setDrafts((all) => omitRecords(all, new Set([key])))
+		},
+		command: (owner) => holdsCommand(viewState, owner),
+		markCommand: (owner, on) => markCommand(viewState, owner, on),
+		writable: paneSaves,
+		changed: () => setTypedAheadMoves((moves) => moves + 1),
+		send: (owner, words, delivery) => keepPress({ owner, words, delivery, reading: true }),
+		notSent: (owner, left) => {
+			setPlaceDropped(owner)
+			if (left) notify(PLACE_LEFT_LINE, { tone: 'warning' })
+		},
+	}
 	const [boxMoves] = useState(boxMoveQueue)
 	const boxFilesRef = useRef(attached.get)
 	boxFilesRef.current = attached.get
@@ -6565,10 +6649,12 @@ export function App({
 	const carryPendingDraft = useCallback((from: string, target: string) => {
 		pendingCarry.current = { from, target }
 	}, [])
-	useEffect(() => {
+	// Before the new box is painted or can take a key.
+	useLayoutEffect(() => {
 		const carry = pendingCarry.current
 		if (!carry || carry.target !== draftOwner) return
 		pendingCarry.current = undefined
+		if (!boxMoves.busy() && handOver(carry.from, carry.target)) return
 		void boxMoves(() => moveBoxRef.current(carry.from, carry.target)).catch((failure) =>
 			showError(failure, 'move your message'),
 		)
@@ -6860,6 +6946,7 @@ export function App({
 	)
 	/** A place picked in the bar of a box with no tab: nothing is made, the box only moves. */
 	const chooseHomePlace = (id: string) => {
+		typedAhead.leave()
 		abandonTabRestore()
 		const generation = ++navigation.current
 		setLoading(false)
@@ -6870,6 +6957,7 @@ export function App({
 		composerFocusFor.current = generation
 	}
 	const leaveProject = async () => {
+		typedAhead.leave()
 		const from = draftOwner
 		rememberPlace('')
 		if (!api.openChat) throw new Error('Restart the desktop app to open a normal conversation.')
@@ -6904,6 +6992,7 @@ export function App({
 		rememberPlace(id)
 		// Picked in the bar of a box (`from`), the box stays; opened from its row, the project's own screens.
 		boxPlace.current = from ? id : undefined
+		if (from) typedAhead.leave()
 		const chat =
 			opening === 'chat' &&
 			!item.palId &&
@@ -6918,11 +7007,26 @@ export function App({
 		const generation = ++navigation.current
 		// Still connecting or waiting for access: its home says so now, and the chat opens once it can.
 		if (chat) landedConnecting.current = { id, generation }
+		// Pressed by its name, the project takes what is typed from here on.
+		const ahead = from ? undefined : typedAhead.start(id)
+		if (ahead !== undefined) composerFocusFor.current = generation
 		setLoading(true)
 		try {
 			const target = await createProjectDraft(item)
 			if (generation !== navigation.current) return
 			const pane = paneOwnerOf(id)
+			if (ahead !== undefined) {
+				// After what the project's box holds, and with it to the draft; straight to the draft
+				// where that box holds nothing, so that no second box is carried over the typing.
+				const carried = Boolean(await boxWords(pane)) || attached.get(pane).length > 0
+				const box = carried || !target ? pane : target
+				await boxWords(box)
+				// Read as well, for the words to go on to it in one step.
+				if (box === pane && target) await boxWords(target)
+				if (generation !== navigation.current) return
+				typedAhead.heading(ahead, box)
+				typedAhead.arrive(box)
+			}
 			carryPendingDraft(from ?? pane, target || pane)
 			projectLanding.current = { session: target, generation }
 			setProjectId(id)
@@ -6934,6 +7038,7 @@ export function App({
 			setSideOpen(false)
 			setJobsOpen(false)
 		} finally {
+			if (ahead !== undefined) typedAhead.settle(ahead)
 			if (generation === navigation.current) setLoading(false)
 		}
 	}
@@ -6947,6 +7052,7 @@ export function App({
 		) => {
 			if (removedConversations.current.has(view.id) || removedProjects.current.has(view.projectId))
 				return Promise.resolve()
+			if (!restoring) typedAhead.leave(view.id)
 			const flight = openFlights.current.get(view.id)
 			if (flight?.generation === navigation.current) return flight.promise
 			const generation = ++navigation.current
@@ -7062,26 +7168,32 @@ export function App({
 						follow.current = true
 						pendingPresentationScroll.current = null
 					}
+					// What was typed ahead of this box is in it from its first frame.
+					typedAhead.arrive(view.id)
 				}
 				try {
+					/** The stored words this opening put in the box. */
+					let shownDraft: string | undefined
+					// A picked conversation's box takes words before its history is read, so the words
+					// it kept are in it first: what is typed goes after them. So does what was typed
+					// ahead of this box.
+					if (
+						((!remembered && picked && !homeStays) || typedAhead.heads(view.id)) &&
+						draftsRef.current[view.id] === undefined
+					) {
+						const kept = await api.draft(view.id).catch(() => undefined)
+						if (generation !== navigation.current) return
+						if (kept !== undefined && draftsRef.current[view.id] === undefined) {
+							shownDraft = kept
+							draftsRef.current[view.id] = kept
+							setDrafts((all) => ({ ...all, [view.id]: kept }))
+						}
+					}
 					let status = remembered?.providers
 					if (!remembered) {
 						// The panes' stores join a read still out, so one from before a change has to end
 						// before it is asked again.
 						let outstanding: Promise<unknown> = Promise.resolve()
-						/** The stored words this opening put in the box. */
-						let shownDraft: string | undefined
-						// A picked conversation's box takes words before its history is read, so the words
-						// it kept are in it first: what is typed goes after them.
-						if (picked && !homeStays && draftsRef.current[view.id] === undefined) {
-							const kept = await api.draft(view.id).catch(() => undefined)
-							if (generation !== navigation.current) return
-							if (kept !== undefined && draftsRef.current[view.id] === undefined) {
-								shownDraft = kept
-								draftsRef.current[view.id] = kept
-								setDrafts((all) => ({ ...all, [view.id]: kept }))
-							}
-						}
 						const admitted = await admitOpening(
 							warmSessions.current,
 							{
@@ -7256,6 +7368,7 @@ export function App({
 			attached.reload,
 			carryPendingDraft,
 			retireTabs,
+			typedAhead,
 		],
 	)
 	landOpenConversationRef.current = (view, from) => openConversation(view, 'projects', false, from)
@@ -8993,10 +9106,22 @@ export function App({
 		}
 		abandonTabRestore()
 		const generation = ++navigation.current
-		const view = await makeOverview(id)
-		if (generation !== navigation.current) return
-		await openConversation(view, 'projects')
-		return view
+		// The chat already in front keeps its box as it is.
+		let ahead: number | undefined
+		if (sessionId && conversation?.overview && conversation.projectId === id) typedAhead.leave()
+		else {
+			ahead = typedAhead.start(id)
+			composerFocusFor.current = generation
+		}
+		try {
+			const view = await makeOverview(id)
+			if (generation !== navigation.current) return
+			if (ahead !== undefined) typedAhead.heading(ahead, view.id)
+			await openConversation(view, 'projects')
+			return view
+		} finally {
+			if (ahead !== undefined) typedAhead.settle(ahead)
+		}
 	}
 	makeOverviewRef.current = makeOverview
 	const openPalScreen = (value: PalView) => {
@@ -10669,23 +10794,30 @@ export function App({
 		const owner = sessionId
 		if (!owner || !api.prepareRewind) return
 		await cancelRewind(owner)
-		const commandBefore = holdsCommand(viewState, owner)
 		const prepared = await api.prepareRewind(owner, before)
 		if (prepared.pasted?.length)
 			pasteRanges.current.set(
 				owner,
 				prepared.pasted.map((range) => ({
 					...range,
-					text: prepared.draft.slice(range.start, range.end),
+					text: prepared.words.slice(range.start, range.end),
 				})),
 			)
-		const written = showInBox(owner, prepared.draft)
+		// The box as it is now, not as main last read it: what was typed while it answered stays.
+		const held = draftsRef.current[owner] ?? prepared.before
+		const commandBefore = holdsCommand(viewState, owner)
+		const merged = boxWith(held, prepared.words, 'ahead')
+		// Drawn at once, so that no key is taken by the box as it was.
+		flushSync(() => putInBox(owner, merged))
+		const written = merged.words
+		if (written !== prepared.draft)
+			void api.saveDraft(owner, written).catch((failure) => showError(failure, 'save your draft'))
 		attached.given(owner, prepared.attachments)
 		setPendingRewind(owner, {
 			before,
 			standing: standingMessages(threadsRef.current[owner] ?? emptyThread()),
 			shortenings: shortenings(threadsRef.current[owner] ?? emptyThread()),
-			draftBefore: prepared.before,
+			draftBefore: held,
 			...(commandBefore ? { commandBefore: true as const } : {}),
 			draftWritten: written,
 			added: prepared.added,
@@ -11269,6 +11401,8 @@ export function App({
 		/** The words are a command the engine expands (`/init`). */
 		asCommand = false,
 	) => {
+		// Enter pressed ahead of a box is for that box, not for the conversation still in front.
+		if (given === undefined && typedAhead.enter(delivery)) return
 		if (context.current.frozen) return
 		const worktree = inFolder ? {} : worktreeOption
 		const ownWords = given === undefined
@@ -12349,7 +12483,10 @@ export function App({
 		if (heldPress.reading) {
 			// A conversation that could not be read takes nothing: the words stay in the box.
 			if (error) return keepPress(undefined)
-			if (restoringTabs) return
+			if (
+				readStillOut({ restoring: restoringTabs, providers: providerReady, files: attached.loaded })
+			)
+				return
 		}
 		if (
 			sendingRef.current.has(draftOwner) ||
@@ -12372,6 +12509,8 @@ export function App({
 		thread.running,
 		thread.stopReason,
 		restoringTabs,
+		providerReady,
+		attached.loaded,
 		error,
 	])
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `act` is a fresh closure each render; the send itself is read through latestSend.
@@ -13364,9 +13503,18 @@ export function App({
 			return true
 		})
 	}
+	// Another conversation than `id` is being opened here: the one still in front is not where the
+	// pane is going, and a key that names it goes back to it, as a click on it does. After a
+	// project's name is pressed the pane is on its way before there is a chat to open.
+	const openingAnother = (id: string) =>
+		typedAhead.shownIn(draftOwnerRef.current) !== undefined ||
+		[...openFlights.current].some(
+			([other, flight]) => other !== id && flight.generation === navigation.current,
+		)
 	const openSidebarRow = (row: HTMLElement | undefined) => {
 		const id = row?.dataset.sessionId
-		if (!row || !id || (id === sessionId && !activeTerminal && !pageOpen)) return
+		const inFront = id === sessionId && !activeTerminal && !pageOpen
+		if (!row || !id || (inFront && !openingAnother(id))) return
 		row.scrollIntoView({ block: 'nearest' })
 		const view = conversations.find((item) => item.id === id)
 		// A row remembered from the last run is not listed yet; the row's own click waits for it.
@@ -13431,7 +13579,7 @@ export function App({
 				}
 				const index = selectedTabIndex(chord.number, stripIds.length)
 				const target = index === undefined ? undefined : stripIds[index]
-				if (target && target !== frontTabId) showTab(target)
+				if (target && (target !== frontTabId || openingAnother(target))) showTab(target)
 				return true
 			}
 			case 'move': {
@@ -13950,6 +14098,7 @@ export function App({
 					if (event.repeat || deletingConversation) return
 					if (escapeAnswersCard(paneRoot.current)) return
 					// A message waiting to send by itself is taken back before anything is stopped.
+					if (typedAhead.takeBackEnter()) return
 					if (heldPressRef.current) keepPress(undefined)
 					else escapeStopRef.current()
 				}
@@ -14005,6 +14154,7 @@ export function App({
 		editQueued,
 		atBox,
 		keepPress,
+		typedAhead,
 		commandOpen,
 		shortcutsOpen,
 		whatsNewOpen,
@@ -17809,14 +17959,15 @@ export function App({
 								filesId={conversationFiles || workAt.worktree ? filesProjectId : undefined}
 								toolServers={plusServers}
 								variant={pal ? 'pal' : 'default'}
-								suggestion={pal ? undefined : conversation?.promptSuggestion}
+								suggestion={pal || aheadKey ? undefined : conversation?.promptSuggestion}
 								surface={surfaceControl}
 								pluginsSupported={!pal}
 								toolsAvailable={palCanWork}
 								blockedNotice={
 									pal?.paused ? `${pal.name} is paused. Resume ${pal.name} to chat.` : undefined
 								}
-								draftDisabled={composerDraftDisabled}
+								draftDisabled={!aheadKey && composerDraftDisabled}
+								arriving={Boolean(aheadKey)}
 								inputRef={input}
 								permissions={shownPermissions}
 								palNames={approvalNames}
@@ -17925,7 +18076,7 @@ export function App({
 								attachmentsSupported={!externalHarness}
 								reviewModes={offeredPermissionModes(permissionEngine, place.permissionModes)}
 								permissionScope={draftOwner}
-								draftOwner={draftOwner}
+								draftOwner={aheadKey ?? draftOwner}
 								onLeaveProject={() => (sessionId ? void act(leaveProject) : chooseHomePlace(''))}
 								projects={projects.filter((item) => !item.palId)}
 								onSelectProject={(item) =>
@@ -17941,7 +18092,7 @@ export function App({
 									createBox.current = { owner: draftOwner, generation: navigation.current }
 								}}
 								empty={emptyStage}
-								draft={draft}
+								draft={aheadKey ? (drafts[aheadKey] ?? '') : draft}
 								onOpenReference={(reference) => {
 									if (!reference.quote) return openReference(reference)
 									// The passage may stand in a turn that is still to be drawn.
@@ -17949,7 +18100,12 @@ export function App({
 									passageComments.open(reference)
 								}}
 								onRemoveComment={passageComments.remove}
-								onDraftChange={(value, edit) => changeDraft(draftOwner, value, edit)}
+								onDraftChange={(value, edit) => {
+									if (!aheadKey) return changeDraft(draftOwner, value, edit)
+									pendingPaste.current = undefined
+									draftsRef.current[aheadKey] = value
+									setDrafts((all) => ({ ...all, [aheadKey]: value }))
+								}}
 								commandTyped={commandDrafts.current.get(draftOwner)?.draft === draft}
 								onMaterialPaste={(paste) => {
 									pendingPaste.current = { owner: draftOwner, ...paste }

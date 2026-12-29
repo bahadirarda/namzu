@@ -26,8 +26,10 @@ describe.skipIf(skip)('a job and the process group of its command', () => {
 	let server: Server
 	let connection: Promise<Socket>
 	let connected: Socket | undefined
+	let registry: BackgroundJobRegistry
 
 	beforeEach(async () => {
+		registry = new BackgroundJobRegistry()
 		dir = mkdtempSync(join(tmpdir(), 'namzu-job-group-'))
 		connection = new Promise((resolve) => {
 			server = createServer((socket) => {
@@ -38,7 +40,9 @@ describe.skipIf(skip)('a job and the process group of its command', () => {
 		server.listen(join(dir, 's'))
 		await once(server, 'listening')
 	})
-	afterEach(() => {
+	afterEach(async () => {
+		// A test that failed half way leaves its job running.
+		await Promise.all(registry.list('o').map((job) => registry.kill(job.id)))
 		connected?.destroy()
 		connected = undefined
 		server.close()
@@ -62,7 +66,6 @@ describe.skipIf(skip)('a job and the process group of its command', () => {
 	}
 
 	it('ends with the shell code when the shell exits, and leaves its child running', async () => {
-		const registry = new BackgroundJobRegistry()
 		const exits: string[] = []
 		registry.onExit((job) => exits.push(`${job.id}:${job.status}:${job.exitCode}`))
 		const job = registry.start({
@@ -86,7 +89,6 @@ describe.skipIf(skip)('a job and the process group of its command', () => {
 	})
 
 	it('takes the child with it when a running job is killed', async () => {
-		const registry = new BackgroundJobRegistry()
 		const job = registry.start({
 			owner: 'o',
 			command: `${program()} & wait`,

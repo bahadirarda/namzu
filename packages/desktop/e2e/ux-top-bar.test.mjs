@@ -344,3 +344,53 @@ test("View options keeps pane controls reachable at the minimum window width", {
 		await dispose(w, { failed });
 	}
 });
+
+/** The next tab that is opened is answered only when `__releaseOpen()` is called. */
+const holdNextOpen = (w) =>
+	w.app.evaluate(({ ipcMain }) => {
+		const channel = "namzu:workspaceAction";
+		const answer = ipcMain._invokeHandlers.get(channel);
+		let held = new Promise((release) => (globalThis.__releaseOpen = release));
+		globalThis.__openArrived = false;
+		ipcMain._invokeHandlers.set(channel, async (event, action) => {
+			const hold = action?.kind === "open" ? held : undefined;
+			if (hold) held = undefined;
+			const value = await answer(event, action);
+			if (hold) {
+				globalThis.__openArrived = true;
+				await hold;
+			}
+			return value;
+		});
+	});
+
+for (const tabs of ["hidden", "shown"])
+	test(`tabs ${tabs}: of two number chords in one go the last one is shown, also when it is the one still in front`, { timeout: 280000 }, async () => {
+		const w = await createWorld({ rules, tabs });
+		let failed = true;
+		try {
+			await launch(w);
+			await openProjectHome(w);
+			await converse(w, ONE);
+			await w.page.getByRole("button", { name: "New conversation" }).first().click();
+			await expect(w.page.getByText("First answer.")).toHaveCount(0, { timeout: T });
+			await converse(w, TWO);
+			// With the strip hidden the numbers are sidebar rows, newest first; with it shown, tabs, oldest
+			// first, after the project's own.
+			const [first, second] = tabs === "hidden" ? ["2", "1"] : ["2", "3"];
+			await holdNextOpen(w);
+			await w.page.keyboard.press(`ControlOrMeta+${first}`);
+			await expect.poll(() => w.app.evaluate(() => globalThis.__openArrived), { timeout: T }).toBe(true);
+			// The second conversation is still in front: the pane has not been told of the tab yet.
+			await expect(w.page.getByText("Second answer.", { exact: true })).toBeVisible({ timeout: T });
+			await w.page.keyboard.press(`ControlOrMeta+${second}`);
+			await w.app.evaluate(() => globalThis.__releaseOpen());
+			await settled(w);
+			await expect(w.page.getByText("Second answer.", { exact: true })).toBeVisible({ timeout: T });
+			await expect(w.page.getByText("First answer.", { exact: true })).toHaveCount(0);
+			if (tabs === "hidden") await expect(frontTitle(w)).toContainText("Explain the second thing");
+			failed = false;
+		} finally {
+			await dispose(w, { failed });
+		}
+	});

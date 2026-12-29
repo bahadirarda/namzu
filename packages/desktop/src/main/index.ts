@@ -999,6 +999,8 @@ function finishWindowClose(id: string, window: BrowserWindow): void {
 		replyGuard.takeBack()
 		workspace.closeWindow(id, target?.[0])
 		discardAbortedWindows()
+		// A window the layout no longer has was destroyed just now: there is nothing left to close.
+		if (window.isDestroyed()) return
 		allowNativeClose.add(id)
 		window.close()
 	} else {

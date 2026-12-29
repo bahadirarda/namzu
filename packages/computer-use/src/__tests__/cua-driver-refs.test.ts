@@ -1008,7 +1008,48 @@ describe('choosing an option in a list the driver does not change', () => {
 			'press_key',
 		])
 		expect(w.clicks).toHaveLength(1)
-		expect(outcome.detail).toMatch(/put back/)
+		// What was in front was put back, so there is nothing to tell.
+		expect(outcome.detail).toBeUndefined()
+		await w.adapter.dispose()
+	})
+
+	it('offers no other route where the list changed and cannot be judged', async () => {
+		const color = combo()
+		const w = window(page(color), {
+			foreground: ladder((value) => ({ ...ran, value })),
+			onTool: (call) => {
+				if (call.name === 'press_key') color.value = 'navy blue'
+			},
+		})
+		const snapshot = await w.adapter.uiSnapshot('0x64')
+		const outcome = await w.adapter.uiAct(
+			find(snapshot, 'ComboBox', 'Color').ref,
+			'set_value',
+			'blue',
+		)
+		expect(outcome).toMatchObject({ delivery: 'delivered_unverified' })
+		expect(outcome.detail ?? '').not.toMatch(/browser tool/)
+		await w.adapter.dispose()
+	})
+
+	it('fails a choice the person reached into, even where the list reads the option', async () => {
+		const color = combo()
+		const w = window(page(color), {
+			foreground: ladder((value) => ({ ...ran, interfered: true, value })),
+			onTool: (call) => {
+				if (call.name === 'press_key') color.value = 'blue'
+			},
+		})
+		const snapshot = await w.adapter.uiSnapshot('0x64')
+		const outcome = await w.adapter.uiAct(
+			find(snapshot, 'ComboBox', 'Color').ref,
+			'set_value',
+			'blue',
+		)
+		expect(outcome).toMatchObject({
+			ok: false,
+			delivery: 'delivered_unverified',
+		})
 		await w.adapter.dispose()
 	})
 
@@ -1677,6 +1718,41 @@ describe('filling a text box the value call did not change', () => {
 		expect(outcome.detail).toMatch(/does not report which control holds the focus/)
 		expect(keys(w.calls)).toEqual([])
 		expect(names(w.calls)).toEqual(['set_value', 'click', 'type_text'])
+		await w.adapter.dispose()
+	})
+
+	it('fails a fill the person reached into, also where the focus cannot be read', async () => {
+		const box = composer('Message', 'Type a message\n', false)
+		const w = window(page(box), {
+			foreground: {
+				quietFor: async () => ({ kind: 'go' }),
+				editText: async () => ({ found: false, reason: 'no edit control' }),
+				run: async (_request: unknown, burst: (context: unknown) => Promise<unknown>) => ({
+					...ran,
+					interfered: true,
+					value: await burst({ checkpoint: async () => undefined }),
+				}),
+			} as unknown as CuaDriverAdapterOptions['foreground'],
+			answer: (call) =>
+				call.name === 'set_value'
+					? {
+							result: {
+								isError: true,
+								content: [{ type: 'text', text: 'element does not implement ValuePattern' }],
+							},
+						}
+					: undefined,
+			onTool: (call) => {
+				if (call.name === 'type_text') box.value = String(call.arguments.text)
+			},
+		})
+		const outcome = await act(w, 'hello')
+		expect(outcome).toMatchObject({
+			ok: false,
+			delivery: 'delivered_unverified',
+			retrySafety: 'unsafe',
+		})
+		expect(outcome.detail).toMatch(/used the keyboard or mouse/)
 		await w.adapter.dispose()
 	})
 

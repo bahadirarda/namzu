@@ -56,7 +56,6 @@ import {
 	McpToolError,
 	type McpToolResult,
 } from './client.js'
-import { type EditStill, canBeJudgedByStillness, judgeStillness } from './escalation.js'
 import { menuAcceleratorOf, translateKeyForCuaDriver } from './keys.js'
 import {
 	type Observation,
@@ -68,7 +67,7 @@ import {
 	observationOf,
 	sameObservation,
 } from './observe.js'
-import { type DriverSignal, driverSignalOf, escalationAdvice } from './signal.js'
+import { type DriverSignal, driverSignalOf } from './signal.js'
 import {
 	PASTE_FROM,
 	isSecretField,
@@ -194,8 +193,7 @@ const PASTE_READ_WAITS_MS = [100, 250, 500, 1000] as const
 const UNREAD_FOCUS =
 	'The driver does not report which control holds the focus, so it could not be confirmed that the box does.'
 /** Said of a toggle the control does not show: a repeat could turn it back. */
-const LATE_TOGGLE =
-	'It may show the change late, and a second toggle would undo it: look before pressing again.'
+const LATE_TOGGLE = 'It may show the change late, and a second toggle would undo it.'
 /** Whether a switch already stands as a toggle's value says it should. */
 function standsAsWanted(stands: string | undefined, value: string | undefined): boolean {
 	const wanted = value?.trim().toLowerCase()
@@ -242,6 +240,8 @@ interface InputRoute {
 	onScreen?: boolean
 	/** A person used the keyboard or mouse during the burst: what the window shows proves nothing. */
 	interfered?: boolean
+	/** The person's input, or their stop, reached into the burst: nothing read later lets the rest go on. */
+	cutShort?: boolean
 }
 /** How many times a burst that a person's input stopped before anything was sent waits for the next pause and goes again. */
 const PAUSE_RETRIES = 3
@@ -760,15 +760,25 @@ export class CuaDriverAdapter implements Adapter {
 			case 'scroll': {
 				let remaining = Math.max(1, Math.trunc(action.amount))
 				let last: ComputerUseResult = { type: 'ok' }
+				let earlier = false
 				while (remaining > 0) {
 					const ticks = Math.min(remaining, MAX_SCROLL_TICKS)
-					last = await this.pointer('scroll', {
-						scope: 'desktop',
-						x: action.at.x,
-						y: action.at.y,
-						direction: action.direction,
-						amount: ticks,
-					})
+					try {
+						last = await this.pointer('scroll', {
+							scope: 'desktop',
+							x: action.at.x,
+							y: action.at.y,
+							direction: action.direction,
+							amount: ticks,
+						})
+					} catch (error) {
+						if (!earlier || !(error instanceof McpToolError)) throw error
+						last = okResult(failureDelivery(error))
+					}
+					if (last.type === 'ok' && last.delivery === 'not_delivered')
+						return earlier ? okResult(scrolledInPart()) : last
+					if (last.type === 'ok' && last.interrupted) return last
+					earlier = true
 					remaining -= ticks
 				}
 				return last
@@ -1051,7 +1061,7 @@ export class CuaDriverAdapter implements Adapter {
 	 * driver cannot confirm a background input, so one it left unconfirmed is
 	 * judged by reading the window before and after (see `observe.ts`). A window
 	 * that shows no change does not show that nothing was taken, so no input is
-	 * sent a second time (see `escalation.ts`).
+	 * sent a second time.
 	 */
 	async executeWindow(
 		captureId: string,
@@ -1136,7 +1146,6 @@ export class CuaDriverAdapter implements Adapter {
 				: undefined
 		// The list just read also answers the check that the window is where it was captured, for this input.
 		const sent = byMenu ?? (await this.deliverWindowInput(captureId, action, route, listing))
-		let edit: EditStill | undefined
 		if (
 			sent?.delivery === 'delivered_unverified' &&
 			// Two texts are compared only where both were read: a read that failed reads as empty.
@@ -1150,18 +1159,19 @@ export class CuaDriverAdapter implements Adapter {
 			)
 			const read = editAfter?.found && !editAfter.reason && editAfter.hwnd === editBefore.hwnd
 			const verdict = read ? judgeEditBetween(typed, editBefore, editAfter) : undefined
-			if (verdict)
+			if (verdict) {
+				const readBack =
+					verdict.observed !== undefined ? { readBack: { observed: verdict.observed } } : {}
+				// What the control holds stays a fact; the input the person reached into still ends the batch.
+				if (route.cutShort)
+					return { ...sent, ...noted(`${verdict.detail} ${sent.detail ?? ''}`.trim()), ...readBack }
 				return {
 					delivery: verdict.delivery,
 					retrySafety: verdict.retrySafety,
 					detail: verdict.detail,
-					...(verdict.observed !== undefined ? { readBack: { observed: verdict.observed } } : {}),
+					...readBack,
 				}
-			edit = !read
-				? 'unknown'
-				: editAfter.len === editBefore.len && editAfter.text === editBefore.text
-					? 'unchanged'
-					: 'changed'
+			}
 		}
 		// A reply that was lost ends the batch as it stands: no later read says the rest may go on.
 		if (!sent || sent.interrupted || sent.delivery !== 'delivered_unverified' || !target || !before)
@@ -1172,24 +1182,11 @@ export class CuaDriverAdapter implements Adapter {
 			before,
 			earlier,
 			windows,
-			edit,
-			// A command the app was handed by message is delivered; a window that did not change shows no missing effect.
-			stillness: byMenu === undefined && canBeJudgedByStillness(action),
 			onRead: (read) => {
 				verifiedTree = read
 			},
 		})
 		if (!seen) return sent
-		// A person at the keyboard or mouse during a burst can change the window: it proves nothing.
-		if (seen.outcome && route.interfered) return sent
-		// An input that stayed in the background has a route left that the model may choose once it has looked.
-		const otherRoute =
-			seen.outcome === 'no_effect' &&
-			this.foreground !== undefined &&
-			!route.onScreen &&
-			(!('delivery_mode' in action) || action.delivery_mode === undefined)
-				? 'If a new look shows it was not taken, delivery_mode "foreground" sends it on the screen.'
-				: undefined
 		const reusable =
 			seen.delivery === 'delivered_verified' &&
 			!route.interfered &&
@@ -1210,9 +1207,7 @@ export class CuaDriverAdapter implements Adapter {
 				: {}),
 			delivery: seen.delivery,
 			retrySafety: seen.retrySafety,
-			detail: seen.outcome
-				? [seen.detail, otherRoute, sent.detail].filter(Boolean).join(' ')
-				: seen.detail,
+			detail: seen.detail,
 			...(seen.observed !== undefined ? { readBack: { observed: seen.observed } } : {}),
 		}
 	}
@@ -1230,14 +1225,9 @@ export class CuaDriverAdapter implements Adapter {
 			earlier: Observation | undefined
 			/** The program's windows before the input: a new one afterwards (a dialog) is its effect. */
 			windows: ReadonlySet<string> | undefined
-			/** What the text control the text went to reads now against before, where one was read. */
-			edit?: EditStill | undefined
-			/** Say, when no effect shows, whether the window held still (a window input) or leave it unsaid (a control's own action). */
-			stillness?: boolean
 			onRead?: (read: VerifiedTreeRead) => void
 		},
 	): Promise<ObservedVerdict | undefined> {
-		const afters: Observation[] = []
 		// Every read of the window list is a global walk of the desktop; the window's own tree is read at every
 		// wait, the list only where a new window can be told: at the first wait, at the last, and whenever the
 		// tree itself changed (a dialog that stays open is found at the last wait at the latest).
@@ -1267,7 +1257,6 @@ export class CuaDriverAdapter implements Adapter {
 			}
 			const after = await timeStage('verify_reads', () => this.observe(target, remember))
 			if (!after) return undefined
-			afters.push(after)
 			if (sameObservation(reads.before, after)) continue
 			if (!listedNow) {
 				const opened = await openedAfter()
@@ -1289,14 +1278,7 @@ export class CuaDriverAdapter implements Adapter {
 				return verdict
 			}
 		}
-		if (!reads.stillness) return undefined
-		return judgeStillness({
-			before: reads.before,
-			...(reads.earlier ? { earlier: reads.earlier } : {}),
-			afters,
-			opened: false,
-			...(reads.edit ? { edit: reads.edit } : {}),
-		})
+		return undefined
 	}
 
 	private async windowIdsOf(pid: number): Promise<ReadonlySet<string> | undefined> {
@@ -1497,17 +1479,23 @@ export class CuaDriverAdapter implements Adapter {
 				const note = interferenceNote(outcome)
 				const base = outcome.value
 				if (note) route.interfered = true
+				if (wasCutShort(outcome)) route.cutShort = true
 				if (note)
-					return verdict(
-						base.delivery === 'not_delivered' ? 'not_delivered' : 'delivered_unverified',
-						base.delivery === 'not_delivered' ? base.retrySafety : 'unsafe',
-						[base.detail, note].filter(Boolean).join(' '),
-					)
+					return {
+						...verdict(
+							base.delivery === 'not_delivered' ? 'not_delivered' : 'delivered_unverified',
+							base.delivery === 'not_delivered' ? base.retrySafety : 'unsafe',
+							[base.detail, note].filter(Boolean).join(' '),
+						),
+						...(wasCutShort(outcome) ? { interrupted: true as const } : {}),
+					}
 				return {
 					...base,
-					detail: [base.detail, why === '' ? undefined : foregroundNote(outcome)]
-						.filter(Boolean)
-						.join(' '),
+					...noted(
+						[base.detail, why === '' ? undefined : foregroundNote(outcome)]
+							.filter(Boolean)
+							.join(' '),
+					),
 				}
 			}
 			if (args.delivery_mode === 'foreground' && this.foreground) return inForeground('')
@@ -1551,14 +1539,17 @@ export class CuaDriverAdapter implements Adapter {
 					let last: WindowInputResult | undefined
 					while (remaining > 0) {
 						const ticks = Math.min(remaining, MAX_SCROLL_TICKS)
+						const earlier = last !== undefined
 						try {
 							last = await send('scroll', { direction: action.direction, amount: ticks }, onScreen)
 						} catch (error) {
 							if (isDeliveredPointerAction(error)) return foregroundLostDelivery()
-							throw error
+							if (!earlier || !(error instanceof McpToolError)) throw error
+							last = failureDelivery(error)
 						}
 						// A part that was not delivered ends the scroll: the rest would land on a different view.
-						if (last.delivery === 'not_delivered') return last
+						if (last.delivery === 'not_delivered') return earlier ? scrolledInPart() : last
+						if (last.interrupted) return last
 						remaining -= ticks
 					}
 					return last
@@ -2168,12 +2159,15 @@ export class CuaDriverAdapter implements Adapter {
 		if (note)
 			return {
 				...judged,
+				...(wasCutShort(outcome) ? { ok: false } : {}),
 				delivery: 'delivered_unverified',
 				retrySafety: 'unsafe',
 				detail: note,
 			}
 		if (judged.delivery === 'delivered_verified')
-			return { ...judged, detail: foregroundNote(outcome) }
+			return { ...judged, ...noted(foregroundNote(outcome)) }
+		// Another route is offered only where the list is known not to have changed.
+		if (judged.delivery !== 'not_delivered') return judged
 		return { ...judged, detail: `${judged.detail ?? ''} ${instead}`.trim() }
 	}
 
@@ -2420,6 +2414,14 @@ export class CuaDriverAdapter implements Adapter {
 			: 'The box has no value to set, so it was filled by typing instead.'
 		const said = `${cause} ${how}${restored ? '' : ' The clipboard could not be put back.'}`
 		const judged = judgeTyped(facts, text, await this.readBack(facts), said)
+		if (note)
+			return {
+				...judged,
+				...(wasCutShort(outcome) ? { ok: false } : focus === 'unknown' ? { ok: true } : {}),
+				delivery: 'delivered_unverified',
+				retrySafety: 'unsafe',
+				detail: `${note} ${said}`,
+			}
 		if (focus === 'unknown')
 			return {
 				...judged,
@@ -2429,15 +2431,8 @@ export class CuaDriverAdapter implements Adapter {
 				detail:
 					`${judged.detail ?? ''} ${UNREAD_FOCUS} The text was typed at the caret after clicking the box, not replacing what was there, so it is not verified.`.trim(),
 			}
-		if (note)
-			return {
-				...judged,
-				delivery: 'delivered_unverified',
-				retrySafety: 'unsafe',
-				detail: `${note} ${said}`,
-			}
 		return judged.delivery === 'delivered_verified'
-			? { ...judged, detail: `${judged.detail ?? ''} ${foregroundNote(outcome)}`.trim() }
+			? { ...judged, ...noted([judged.detail, foregroundNote(outcome)].filter(Boolean).join(' ')) }
 			: judged
 	}
 
@@ -2912,7 +2907,7 @@ export class CuaDriverAdapter implements Adapter {
 		}
 		if (!before)
 			return unverified(
-				`the click on ${what} was sent, but the window could not be read to see whether it ${want === 'expand' ? 'opened' : 'closed'}. Look at the window before repeating it.`,
+				`the click on ${what} was sent, but the window could not be read to see whether it ${want === 'expand' ? 'opened' : 'closed'}.`,
 			)
 		const readState = async (): Promise<
 			{ shown: string | undefined; held: boolean } | undefined
@@ -2932,7 +2927,7 @@ export class CuaDriverAdapter implements Adapter {
 		const first = await readState()
 		if (!first)
 			return unverified(
-				`the click on ${what} was sent, but the window could not be read afterwards. Look at the window before repeating it.`,
+				`the click on ${what} was sent, but the window could not be read afterwards.`,
 			)
 		await this.settle(EXPAND_WAITS_MS[1])
 		const second = await readState()
@@ -2950,13 +2945,13 @@ export class CuaDriverAdapter implements Adapter {
 		if (first.held && second && !second.held)
 			return unverified(
 				want === 'expand'
-					? `${what} opened and closed again, so it is not open now. Look at the window; a menu that closes on its own may need the keyboard (alt+letter) or a click in the foreground.`
-					: `${what} looked closed, but what it showed is back. Look at the window before repeating it.`,
+					? `${what} opened and closed again, so it is not open now.`
+					: `${what} looked closed, but what it showed is back.`,
 			)
 		return unverified(
 			want === 'expand'
-				? `the click on ${what} was sent, but no menu or new control showed in the window afterwards, so it may not be open. Look at the window (a window screenshot) before repeating it.`
-				: `the click on ${what} was sent, but nothing in the window changed, so it may still be open. Look at the window before repeating it.`,
+				? `the click on ${what} was sent, but no menu or new control showed in the window afterwards, so it may not be open.`
+				: `the click on ${what} was sent, but nothing in the window changed, so it may still be open.`,
 		)
 	}
 
@@ -3046,11 +3041,12 @@ export class CuaDriverAdapter implements Adapter {
 			if (note && base.delivery !== 'not_delivered')
 				return {
 					...base,
+					...(wasCutShort(outcome) ? { ok: false } : {}),
 					delivery: 'delivered_unverified',
 					retrySafety: 'unsafe',
 					detail,
 				}
-			return { ...base, detail }
+			return { ...base, ...noted(detail) }
 		}
 	}
 
@@ -3420,9 +3416,30 @@ function verdict(
 	return { delivery, retrySafety, ...(detail !== undefined ? { detail } : {}) }
 }
 
+/** A `detail` where there is something to say. */
+function noted(detail: string | undefined): { detail?: string } {
+	return detail ? { detail } : {}
+}
+
+/** Whether the person's own input, or their stop, reached into a burst while it ran. */
+function wasCutShort(outcome: {
+	readonly interfered: boolean
+	readonly stopped: boolean
+}): boolean {
+	return outcome.interfered || outcome.stopped
+}
+
 /** `ok` with a delivery verdict: a call that returned is never proof that the effect happened. */
 function okResult(input: WindowInputResult): ComputerUseResult {
 	return { type: 'ok', ...input }
+}
+
+/** A scroll goes in parts: one that did not go out after others did is no input that was not sent. */
+function scrolledInPart(): WindowInputResult {
+	return {
+		...verdict('delivered_unverified', 'unsafe', 'only part of the input was sent.'),
+		interrupted: true,
+	}
 }
 
 /** The click was sent, but the window it targeted is no longer in front afterwards. */
@@ -3430,7 +3447,7 @@ function foregroundLostDelivery(): WindowInputResult {
 	return verdict(
 		'delivered_unverified',
 		'unsafe',
-		'the click was sent, but another window was in front afterwards. It may have closed its own window or started another program, or it may have missed. Look at the screen before clicking again.',
+		'the click was sent, but another window was in front afterwards. It may have closed its own window or started another program, or it may have missed.',
 	)
 }
 
@@ -3440,8 +3457,8 @@ function foregroundLostDelivery(): WindowInputResult {
  * The driver reports `effect: "unverifiable"` for nearly every background
  * action, including ones that did nothing, and its `delivery_failed`
  * escalation shows up on input that arrived as well as input that did not.
- * Neither is proof, so only a `confirmed` effect is verified, and anything
- * else says "sent, not confirmed".
+ * Neither is proof, so only a `confirmed` effect is verified; anything else
+ * is sent and unverified, with nothing added to it.
  */
 export function inputDelivery(result: McpToolResult): WindowInputResult {
 	const facts = result.structuredContent ?? {}
@@ -3456,22 +3473,23 @@ export function inputDelivery(result: McpToolResult): WindowInputResult {
 		}
 		case 'confirmed':
 			return verdict('delivered_verified', 'unsafe')
+		case 'partial':
+			return {
+				...verdict(
+					'delivered_unverified',
+					'unsafe',
+					'the driver says only part of the input was sent.',
+				),
+				interrupted: true,
+			}
 		case 'suspected_noop':
 			return verdict(
 				'delivered_unverified',
 				'unsafe',
-				'the driver suspects the input changed nothing; it may not have reached the target. Look at the window before repeating it.',
+				'the driver suspects the input changed nothing; it may not have reached the target.',
 			)
-		default: {
-			const escalation = facts.escalation as { reason?: unknown } | undefined
-			return verdict(
-				'delivered_unverified',
-				'unsafe',
-				escalation?.reason === 'delivery_failed'
-					? 'the driver could not confirm that the input arrived. It may have; check the window before repeating it, and if nothing changed send it again with delivery_mode:"foreground".'
-					: undefined,
-			)
-		}
+		default:
+			return verdict('delivered_unverified', 'unsafe')
 	}
 }
 
@@ -3522,11 +3540,15 @@ export function failureDelivery(error: McpToolError): WindowInputResult {
 		)
 	// An error the driver does not classify can arrive after input was sent (a
 	// foreground burst calls this too), so it never invites a blind resend.
-	return verdict(
-		'delivered_unverified',
-		'unsafe',
-		`${trimText(error.message, 300)} The input may have been sent; look at the window before repeating it.`,
-	)
+	// Nor does anything planned on it follow.
+	return {
+		...verdict(
+			'delivered_unverified',
+			'unsafe',
+			`${trimText(error.message, 300)} The input may have been sent; look at the window before repeating it.`,
+		),
+		interrupted: true,
+	}
 }
 
 /** The driver refused a pixel input because it holds no screenshot of the window (nothing was sent). */
@@ -3567,7 +3589,10 @@ function failureResult(error: McpToolError): UiActResult {
 export function actResult(result: McpToolResult): UiActResult {
 	const sent = inputDelivery(result)
 	return {
-		ok: sent.delivery !== 'not_delivered' && result.structuredContent?.effect !== 'suspected_noop',
+		ok:
+			sent.delivery !== 'not_delivered' &&
+			!sent.interrupted &&
+			result.structuredContent?.effect !== 'suspected_noop',
 		delivery: sent.delivery,
 		retrySafety: sent.retrySafety,
 		...(sent.detail !== undefined ? { detail: sent.detail } : {}),
@@ -3588,7 +3613,7 @@ export function judgeSetValue(
 			delivery: 'delivered_unverified',
 			retrySafety: 'unsafe',
 			detail:
-				'the value was sent, but the field could not be read back (the window may have changed). Check it before setting it again.',
+				'the value was sent, but the field could not be read back (the window may have changed).',
 		}
 	if (after.value === undefined)
 		return {
@@ -3596,7 +3621,7 @@ export function judgeSetValue(
 			delivery: 'delivered_unverified',
 			retrySafety: 'unsafe',
 			detail:
-				'the value was sent; this control does not report its value, so it could not be checked. Look at the window.',
+				'the value was sent; this control does not report its value, so it could not be checked.',
 		}
 	// A box that shows this very text as its hint proves nothing by reading it back.
 	if (
@@ -3611,7 +3636,7 @@ export function judgeSetValue(
 			retrySafety: 'unsafe',
 			readBack: { expected: trimText(expected), observed: trimText(after.value) },
 			detail:
-				'the box shows this text as its hint, so reading it back cannot show whether it was taken. Look at the window.',
+				'the box shows this text as its hint, so reading it back cannot show whether it was taken.',
 		}
 	if (same(after.value, expected))
 		return {
@@ -3641,7 +3666,7 @@ export function judgeSetValue(
 		delivery: 'delivered_unverified',
 		retrySafety: 'unsafe',
 		readBack: { expected: trimText(expected), observed: trimText(after.value) },
-		detail: `the control changed, but it now holds ${JSON.stringify(trimText(after.value))} instead of the value sent; it may have reformatted it. Check before setting it again.`,
+		detail: `the control changed, but it now holds ${JSON.stringify(trimText(after.value))} instead of the value sent; it may have reformatted it.`,
 	}
 }
 
@@ -3653,13 +3678,9 @@ function confirmsState(signal: DriverSignal | undefined): boolean {
 
 /** What the driver's own verdict adds to a read-back judgement: a sentence, and whether it settles the case. */
 function driverNote(signal: DriverSignal | undefined): string {
-	if (!signal) return ''
-	const parts: string[] = []
-	if (signal.effect === 'partial')
-		parts.push('The driver says only part of the input was delivered.')
-	const advice = escalationAdvice(signal)
-	if (advice) parts.push(advice)
-	return parts.length > 0 ? ` ${parts.join(' ')}` : ''
+	return signal?.effect === 'partial'
+		? ' The driver says only part of the input was delivered.'
+		: ''
 }
 
 /**
@@ -3667,7 +3688,7 @@ function driverNote(signal: DriverSignal | undefined): string {
  * (flipped: verified; unchanged: sent and not confirmed, never safe to repeat). Otherwise a flipped selected state or
  * a changed name is read as the effect, and a control that reports nothing it could be judged by stays
  * unconfirmed. The driver's own verdict counts where the read-back cannot decide: a `confirmed` effect
- * stands in for a control that could not be read, `partial` and an escalation are said in words.
+ * stands in for a control that could not be read, `partial` is said in words.
  */
 export function judgeToggle(
 	before: UiRefFacts,
@@ -3687,7 +3708,7 @@ export function judgeToggle(
 			ok: true,
 			delivery: 'delivered_unverified',
 			retrySafety: 'unsafe',
-			detail: `the toggle was sent, but the control could not be read back. A second toggle would undo it; check first.${driverNote(signal)}`,
+			detail: `the toggle was sent, but the control could not be read back. A second toggle would undo it.${driverNote(signal)}`,
 		}
 	}
 	if (before.toggled !== undefined && after.toggled !== undefined) {
@@ -3731,8 +3752,8 @@ export function judgeToggle(
 		readBack: { observed: String(after.selected) },
 		detail: `${
 			signal?.effect === 'confirmed'
-				? 'the driver confirmed the click had an effect, but the control still reads the same. It may not report its state. A second toggle could undo it; check the window first.'
-				: 'the toggle was sent, but the control still reads the same. It may not report its state, or it may not have changed. A second toggle could undo it; check the window first.'
+				? 'the driver confirmed the click had an effect, but the control still reads the same. It may not report its state. A second toggle could undo it.'
+				: 'the toggle was sent, but the control still reads the same. It may not report its state, or it may not have changed. A second toggle could undo it.'
 		}${driverNote(signal)}`,
 	}
 }
@@ -3760,7 +3781,7 @@ export function judgeExpandState(
 		delivery: 'delivered_unverified',
 		retrySafety: 'unsafe',
 		readBack: { observed: after.expanded ? 'expanded' : 'collapsed' },
-		detail: `pressed, nothing changed (state: ${after.expanded ? 'expanded' : 'collapsed'}). It may show the change late, and a second press could undo it: look before pressing again.`,
+		detail: `pressed, nothing changed (state: ${after.expanded ? 'expanded' : 'collapsed'}). It may show the change late, and a second press could undo it.`,
 	}
 }
 

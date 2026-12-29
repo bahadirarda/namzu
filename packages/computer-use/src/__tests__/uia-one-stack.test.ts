@@ -113,7 +113,7 @@ describe('judgeHelperAct', () => {
 		)
 		expect(result).toMatchObject({ delivery: 'delivered_unverified', retrySafety: 'unsafe' })
 		expect(result.detail).toMatch(/nothing changed \(state: off\)/)
-		expect(result.detail).toMatch(/look before pressing again/)
+		expect(result.detail).toMatch(/a second press would undo it\.$/)
 	})
 	it('no read-back stays unverified and unsafe', () => {
 		expect(judgeHelperAct('select', 'Row', reply({}))).toMatchObject({

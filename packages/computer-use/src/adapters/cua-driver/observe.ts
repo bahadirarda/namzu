@@ -127,12 +127,6 @@ export interface ObservedVerdict {
 	/** What the window reads now: the evidence, shown to the model as `reads "…"`. */
 	readonly observed?: string
 	readonly detail: string
-	/**
-	 * Set when no effect was seen: `no_effect` means the window provably did not
-	 * change (a retry is safe); `unexplained` means it changed in a way that cannot
-	 * be tied to the input (a retry is not safe).
-	 */
-	readonly outcome?: 'no_effect' | 'unexplained'
 }
 
 /**
@@ -263,16 +257,14 @@ export function judgeEdit(op: 'set' | 'type', text: string, reading: EditReading
 			ok: true,
 			delivery: 'delivered_unverified',
 			retrySafety: 'unsafe',
-			detail:
-				'the program did not answer the text in time. It may have arrived; look at the window before sending it again.',
+			detail: 'the program did not answer the text in time. It may have arrived.',
 		}
 	if (reading.reason !== '')
 		return {
 			ok: true,
 			delivery: 'delivered_unverified',
 			retrySafety: 'unsafe',
-			detail:
-				'the text was sent, but the control could not be read back. Look at the window before sending it again.',
+			detail: 'the text was sent, but the control could not be read back.',
 		}
 	if (reading.done)
 		return {
@@ -288,8 +280,8 @@ export function judgeEdit(op: 'set' | 'type', text: string, reading: EditReading
 		readBack: { expected, observed: trimOf(reading.seen) },
 		detail:
 			op === 'set'
-				? `the control changed, but it reads ${quote(reading.seen)} instead of the text sent; it may have reformatted it. Check before setting it again.`
-				: `the control does not read as having received the text (around the caret it reads ${quote(reading.seen)}). Look at the window before typing it again.`,
+				? `the control changed, but it reads ${quote(reading.seen)} instead of the text sent; it may have reformatted it.`
+				: `the control does not read as having received the text (around the caret it reads ${quote(reading.seen)}).`,
 	}
 }
 

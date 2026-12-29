@@ -299,7 +299,7 @@ describe('toggle and select read-back', () => {
 			delivery: 'delivered_unverified',
 			retrySafety: 'unsafe',
 			detail:
-				'pressed, nothing changed (state: off). It may show the change late, and a second toggle would undo it: look before pressing again.',
+				'pressed, nothing changed (state: off). It may show the change late, and a second toggle would undo it.',
 		})
 		await adapter.dispose()
 	})
@@ -439,8 +439,8 @@ describe('driver answers', () => {
 			delivery: 'delivered_unverified',
 			retrySafety: 'unsafe',
 		})
-		expect(result.detail).toMatch(/could not confirm/)
-		expect(result.detail).toMatch(/delivery_mode:"foreground"/)
+		// The escalation shows up on input that arrived too, so nothing is made of it.
+		expect(result.detail).toBeUndefined()
 	})
 
 	it('a suspected no-op is not ok but is unsafe to repeat', () => {
@@ -483,7 +483,18 @@ describe('driver answers', () => {
 		expect(failureDelivery(new McpToolError('type_text', 'something broke', {}))).toMatchObject({
 			delivery: 'delivered_unverified',
 			retrySafety: 'unsafe',
+			interrupted: true,
 		})
+	})
+
+	it('input the driver sent only part of ends what was planned on it', () => {
+		const answer = { content: [], structuredContent: { effect: 'partial' } }
+		expect(inputDelivery(answer as never)).toMatchObject({
+			delivery: 'delivered_unverified',
+			retrySafety: 'unsafe',
+			interrupted: true,
+		})
+		expect(actResult(answer as never)).toMatchObject({ ok: false })
 	})
 
 	it('judges are pure over the facts they are given', () => {

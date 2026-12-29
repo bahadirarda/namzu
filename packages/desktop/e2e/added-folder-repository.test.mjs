@@ -62,6 +62,8 @@ test("Changes and Commit work in the repository that is chosen", { timeout: 2800
 		await w.page.getByRole("button", { name: "New conversation", exact: true }).first().click();
 		await send(w, "hello");
 		await expect(w.page.getByText("Hello.", { exact: true }).first()).toBeVisible({ timeout: T });
+		// The words show while the reply is still running: these are saved after it, as a person's own.
+		await expect(w.page.getByRole("button", { name: "Stop reply" })).toHaveCount(0, { timeout: T });
 		writeFileSync(join(w.project, "app.txt"), "app changed\n");
 		writeFileSync(join(library, "library.txt"), "library changed\n");
 

@@ -6,6 +6,7 @@ import type {
 	UiElement,
 	UiSnapshot,
 	WindowInfo,
+	WindowInputAction,
 } from '../../../types/computer-use/index.js'
 import type { ToolContext, ToolResult } from '../../../types/tool/index.js'
 import { createComputerUseTool } from '../computer-use.js'
@@ -291,5 +292,160 @@ describe('background first', () => {
 			await run(tool, { type: 'batch', actions: steps })
 			expect(counts.displayShots, JSON.stringify(steps)).toBe(0)
 		}
+	})
+
+	it.each([
+		{ type: 'key', keys: 'ENTER' },
+		{ type: 'type_text', text: 'hi' },
+	])('sends a first $type in the same call once the controls name the window', async (input) => {
+		const { host, counts } = makeHost(true)
+		const sent: WindowInputAction[] = []
+		host.executeWindow = async (_, action) => {
+			sent.push(action)
+			return undefined
+		}
+		const tool = createComputerUseTool(host, { settleMs: 0 })
+		await run(tool, { type: 'ui_snapshot', window_id: '0x10' })
+		const result = await run(tool, input)
+		expect(result.success).toBe(true)
+		expect(sent).toEqual([input])
+		expect(counts.displayShots).toBe(0)
+		expect(result.output).not.toContain('send the action again')
+	})
+
+	it('still holds a first click, and what a batch plans with it, for a picture to aim on', async () => {
+		for (const actions of [
+			[{ type: 'mouse_click', at: { x: 10, y: 10 } }],
+			[
+				{ type: 'key', keys: 'ENTER' },
+				{ type: 'mouse_click', at: { x: 10, y: 10 } },
+			],
+		]) {
+			const { host } = makeHost(true)
+			const sent: WindowInputAction[] = []
+			host.executeWindow = async (_, action) => {
+				sent.push(action)
+				return undefined
+			}
+			const tool = createComputerUseTool(host, { settleMs: 0 })
+			await run(tool, { type: 'ui_snapshot', window_id: '0x10' })
+			const result = await run(tool, { type: 'batch', actions })
+			expect(sent).toEqual([])
+			expect(result.output).toContain('send the action again')
+		}
+	})
+
+	it.each([
+		{ type: 'mouse_click', at: { x: 100, y: 100 } },
+		{ type: 'mouse_drag', from: { x: 10, y: 10 }, to: { x: 100, y: 100 } },
+		{ type: 'scroll', at: { x: 100, y: 100 }, direction: 'down', amount: 1 },
+	])('holds a $type in the call after a first key, on a picture never shown', async (pointer) => {
+		const { host, counts } = makeHost(true)
+		const sent: WindowInputAction[] = []
+		host.executeWindow = async (_, action) => {
+			sent.push(action)
+			return undefined
+		}
+		const tool = createComputerUseTool(host, { settleMs: 0 })
+		await run(tool, { type: 'ui_snapshot', window_id: '0x10' })
+		const key = await run(tool, { type: 'key', keys: 'ENTER' })
+		expect(JSON.stringify(key.content)).not.toContain('"image"')
+		const result = await run(tool, pointer)
+		expect(sent.map((action) => action.type)).toEqual(['key'])
+		expect(result.output).toContain('send the action again')
+		expect(JSON.stringify(result.content)).toContain('"image"')
+		expect(counts.displayShots).toBe(0)
+	})
+
+	it('sends a second key after the first in its own call', async () => {
+		const { host } = makeHost(true)
+		const sent: WindowInputAction[] = []
+		host.executeWindow = async (_, action) => {
+			sent.push(action)
+			return undefined
+		}
+		const tool = createComputerUseTool(host, { settleMs: 0 })
+		await run(tool, { type: 'ui_snapshot', window_id: '0x10' })
+		await run(tool, { type: 'key', keys: 'ENTER' })
+		await run(tool, { type: 'type_text', text: 'hi' })
+		expect(sent.map((action) => action.type)).toEqual(['key', 'type_text'])
+	})
+
+	it.each(['Code', 'Settings-unnamed'])(
+		'holds a first text where the application was not known when the call was judged (%s)',
+		async (app) => {
+			const { host } = makeHost(true)
+			const sent: WindowInputAction[] = []
+			host.executeWindow = async (_, action) => {
+				sent.push(action)
+				return undefined
+			}
+			host.listWindows = async () => []
+			const captureWindow = host.captureWindow as NonNullable<typeof host.captureWindow>
+			host.captureWindow = async (...args) => ({
+				...(await captureWindow(...args)),
+				window: { ...WINDOW, app },
+			})
+			const tool = createComputerUseTool(host, { settleMs: 0 })
+			await run(tool, { type: 'ui_snapshot', window_id: '0x10' })
+			const result = await run(tool, { type: 'type_text', text: 'hi' })
+			expect(sent).toEqual([])
+			expect(result.output).toContain('send the action again')
+		},
+	)
+
+	it('keeps to the window it works in after a first key and a wait, with another in front', async () => {
+		const { host, counts } = makeHost(true)
+		const sent: WindowInputAction[] = []
+		host.executeWindow = async (_, action) => {
+			sent.push(action)
+			return undefined
+		}
+		host.listWindows = async () => [
+			{ ...WINDOW, id: '0x20', app: 'Front', title: 'Front', focused: true },
+			WINDOW,
+		]
+		const tool = createComputerUseTool(host, { settleMs: 0 })
+		await run(tool, { type: 'ui_snapshot', window_id: '0x10' })
+		await run(tool, { type: 'key', keys: 'ENTER' })
+		await run(tool, { type: 'wait', ms: 1 })
+		await run(tool, { type: 'key', keys: 'TAB' })
+		await run(tool, { type: 'type_text', text: 'hello' })
+		expect(sent.map((action) => action.type)).toEqual(['key', 'key', 'type_text'])
+		expect(counts.displayShots).toBe(0)
+	})
+
+	it('judges a first text by the application its picture names, where the read named another', async () => {
+		const { host } = makeHost(true)
+		const sent: WindowInputAction[] = []
+		host.executeWindow = async (_, action) => {
+			sent.push(action)
+			return undefined
+		}
+		host.listWindows = async () => []
+		const uiSnapshot = host.uiSnapshot as NonNullable<typeof host.uiSnapshot>
+		host.uiSnapshot = async (...args) => ({ ...(await uiSnapshot(...args)), app: 'Settings' })
+		const captureWindow = host.captureWindow as NonNullable<typeof host.captureWindow>
+		host.captureWindow = async (...args) => ({
+			...(await captureWindow(...args)),
+			window: { ...WINDOW, app: 'Code' },
+		})
+		const tool = createComputerUseTool(host, { settleMs: 0 })
+		await run(tool, { type: 'ui_snapshot', window_id: '0x10' })
+		const result = await run(tool, { type: 'type_text', text: 'hi' })
+		expect(sent).toEqual([])
+		expect(result.error).toContain('does not type or press keys there')
+	})
+
+	it('judges the application of a first key by the window it goes to, not the one in front', async () => {
+		const { host } = makeHost(true)
+		host.listWindows = async () => [
+			WINDOW,
+			{ ...WINDOW, id: '0x20', app: 'Front', title: 'Front', focused: true },
+		]
+		const tool = createComputerUseTool(host, { settleMs: 0 })
+		await run(tool, { type: 'ui_snapshot', window_id: '0x10' })
+		const input = tool.inputSchema.parse({ type: 'key', keys: 'ENTER' })
+		expect(await tool.appsOf?.(input)).toEqual(['Settings'])
 	})
 })

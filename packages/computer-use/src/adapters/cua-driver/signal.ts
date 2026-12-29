@@ -51,17 +51,3 @@ export function driverSignal(facts: Record<string, unknown> | undefined): Driver
 export function driverSignalOf(result: McpToolResult): DriverSignal {
 	return driverSignal(result.structuredContent)
 }
-
-/** One plain sentence for what the driver recommends next, or undefined when it recommends nothing. */
-export function escalationAdvice(signal: DriverSignal | undefined): string | undefined {
-	switch (signal?.escalation) {
-		case 'foreground':
-			return 'The driver recommends sending it again with delivery_mode:"foreground", which uses the screen.'
-		case 'pixel':
-			return 'The driver recommends acting on the pixels: take a window screenshot and click the control.'
-		case 'page':
-			return 'The driver recommends using the browser tool for page content.'
-		default:
-			return undefined
-	}
-}

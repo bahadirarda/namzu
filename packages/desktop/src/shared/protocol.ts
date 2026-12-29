@@ -350,9 +350,11 @@ export interface ReopenedMessage {
 	missing?: string[]
 }
 
-/** The message box as a rewind left it: the message's words after what was there. */
+/** The message box as a rewind left it: the message's words ahead of what was there. */
 export interface PreparedRewind {
 	draft: string
+	/** The message's own words, which go ahead of whatever the box holds when this arrives. */
+	words: string
 	/** What the box held before, to put back if the rewind is taken back unsent. */
 	before: string
 	/** The box's files now, and which of them the message brought. */

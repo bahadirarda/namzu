@@ -7,12 +7,6 @@
 import { describe, expect, it } from 'vitest'
 import { CuaDriverAdapter } from '../adapters/cua-driver/adapter.js'
 import {
-	MIN_STILL_READS,
-	canBeJudgedByStillness,
-	judgeStillness,
-} from '../adapters/cua-driver/escalation.js'
-import type { Observation } from '../adapters/cua-driver/observe.js'
-import {
 	type FakeServerScript,
 	type ToolCall,
 	fakeSpawner,
@@ -123,8 +117,8 @@ describe('an input that had no effect in the background', () => {
 		expect(monitor.calls).not.toContain('begin')
 		expect(result).toMatchObject({ delivery: 'delivered_unverified', retrySafety: 'unsafe' })
 		expect(result?.readBack).toBeUndefined()
-		expect(result?.detail).toMatch(/did not change while it was watched/)
-		expect(result?.detail).toMatch(/look at the window before sending it again/)
+		// Nothing is made of a window that did not move: no order to look, none to send again.
+		expect(result?.detail ?? '').not.toMatch(/look|again/i)
 		await adapter.dispose()
 	})
 
@@ -161,7 +155,7 @@ describe('an input that had no effect in the background', () => {
 		const shot = await adapter.captureWindow('0x111')
 		const result = await adapter.executeWindow(shot.captureId, { type: 'type_text', text: 'hi' })
 		expect(result).toMatchObject({ delivery: 'delivered_unverified', retrySafety: 'unsafe' })
-		expect(result?.detail).not.toMatch(/Waiting for you to be idle/)
+		expect(result?.detail ?? '').not.toMatch(/Waiting for you to be idle/)
 		expect(sent()).toHaveLength(1)
 		expect(monitor.calls).not.toContain('begin')
 		expect(asked).toBe(0)
@@ -180,7 +174,7 @@ describe('an input that must not be sent twice', () => {
 		expect(sent()).toHaveLength(1)
 		expect(monitor.calls).toEqual(['state'])
 		expect(result).toMatchObject({ delivery: 'delivered_unverified', retrySafety: 'unsafe' })
-		expect(result?.detail).toMatch(/could do it twice/)
+		expect(result?.detail ?? '').not.toMatch(/look|again/i)
 		await adapter.dispose()
 	})
 
@@ -316,7 +310,7 @@ describe('a shortcut that is a command of the window menu', () => {
 		expect(sent()).toHaveLength(0)
 		expect(monitor.calls).not.toContain('begin')
 		expect(result).toMatchObject({ delivery: 'delivered_unverified', retrySafety: 'unsafe' })
-		expect(result?.detail).not.toMatch(/had no effect/)
+		expect(result?.detail ?? '').not.toMatch(/had no effect/)
 		await adapter.dispose()
 	})
 })
@@ -373,55 +367,6 @@ describe('a person who uses the computer while the input waits for the screen', 
 		expect(result).toMatchObject({ delivery: 'not_delivered', retrySafety: 'safe' })
 		expect(result?.detail).toMatch(/nothing was sent/)
 		await adapter.dispose()
-	})
-})
-
-describe('the retry decision', () => {
-	const obs = (...keys: string[]): Observation => new Map(keys.map((key) => [key, 1]))
-	const still = obs('Button\u0000Save')
-
-	it('needs enough reads, something to read, and a window that did not move by itself', () => {
-		const base = { before: still, afters: [still, still], opened: false }
-		expect(MIN_STILL_READS).toBe(2)
-		expect(judgeStillness(base)).toMatchObject({ outcome: 'no_effect', retrySafety: 'unsafe' })
-		expect(judgeStillness({ ...base, afters: [still] })).toBeUndefined()
-		expect(judgeStillness({ ...base, before: obs(), afters: [obs(), obs()] })).toBeUndefined()
-		expect(judgeStillness({ ...base, earlier: obs('Text\u0000clock 1') })).toBeUndefined()
-		expect(judgeStillness({ ...base, opened: true })).toBeUndefined()
-		expect(judgeStillness({ ...base, edit: 'unknown' })).toBeUndefined()
-	})
-
-	it('never calls a read that left something out proof of no effect', () => {
-		const cut = new Map<string, number>([...still, ['\u0002cut', 1]])
-		const base = { before: still, afters: [still, still], opened: false }
-		expect(judgeStillness({ ...base, before: cut })).toBeUndefined()
-		expect(judgeStillness({ ...base, afters: [still, cut] })).toBeUndefined()
-	})
-
-	it('calls a change unexplained, never no effect', () => {
-		const moved = obs('Button\u0000Save', 'Text\u0000new')
-		expect(judgeStillness({ before: still, afters: [still, moved], opened: false })).toMatchObject({
-			outcome: 'unexplained',
-			retrySafety: 'unsafe',
-		})
-		expect(
-			judgeStillness({ before: still, afters: [still, still], opened: false, edit: 'changed' }),
-		).toMatchObject({ outcome: 'unexplained' })
-		expect(
-			judgeStillness({ before: still, afters: [still, still], opened: false, edit: 'unchanged' }),
-		).toMatchObject({ outcome: 'no_effect' })
-	})
-
-	it('judges only the inputs a read of the window can show the absence of', () => {
-		expect(canBeJudgedByStillness({ type: 'type_text' })).toBe(true)
-		expect(canBeJudgedByStillness({ type: 'key', keys: 'ctrl+o' })).toBe(true)
-		// Keys that edit or undo in place may act where a tree read shows nothing.
-		for (const keys of ['ENTER', 'backspace', 'delete', 'ctrl+z', 'ctrl+y', 'ctrl+x', 'ctrl+v'])
-			expect(canBeJudgedByStillness({ type: 'key', keys })).toBe(false)
-		for (const keys of ['TAB', 'ctrl+END', 'down', 'pagedown'])
-			expect(canBeJudgedByStillness({ type: 'key', keys })).toBe(false)
-		expect(canBeJudgedByStillness({ type: 'scroll' })).toBe(false)
-		expect(canBeJudgedByStillness({ type: 'mouse_click' })).toBe(false)
 	})
 })
 

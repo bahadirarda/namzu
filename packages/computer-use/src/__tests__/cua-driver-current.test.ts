@@ -15,7 +15,7 @@ import {
 } from '../adapters/cua-driver/adapter.js'
 import type { McpToolResult } from '../adapters/cua-driver/client.js'
 import { CUA_DRIVER_MIN_VERSION, CUA_DRIVER_RELEASE } from '../adapters/cua-driver/provision.js'
-import { driverSignal, escalationAdvice } from '../adapters/cua-driver/signal.js'
+import { driverSignal } from '../adapters/cua-driver/signal.js'
 import {
 	CuaDriverTooOldError,
 	assertDriverVersion,
@@ -134,20 +134,18 @@ describe('the driver verdict', () => {
 		).toMatchObject({ delivery: 'delivered_verified' })
 	})
 
-	it('partial delivery and the recommended next step are said in words', () => {
+	it('partial delivery is said in words, a recommended next send is not', () => {
 		const signal = driverSignal(fixture('0.73.1', 'action-partial'))
 		const toggled = judgeToggle(control, { ...control }, signal)
 		expect(toggled.detail).toMatch(/only part of the input was delivered/)
-		expect(toggled.detail).toMatch(/delivery_mode:"foreground"/)
+		expect(toggled.detail).not.toMatch(/delivery_mode|recommends|check/i)
 		const picked = judgeSelect(
 			control,
 			undefined,
 			driverSignal(fixture('0.73.1', 'action-pixel-escalation')),
 		)
 		expect(picked.delivery).toBe('delivered_unverified')
-		expect(picked.detail).toMatch(/pixels/)
-		expect(escalationAdvice(undefined)).toBeUndefined()
-		expect(escalationAdvice({ evidence: [], escalation: 'session' })).toBeUndefined()
+		expect(picked.detail).not.toMatch(/pixels|recommends|click the control/i)
 	})
 })
 

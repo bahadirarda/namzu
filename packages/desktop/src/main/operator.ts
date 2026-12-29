@@ -570,6 +570,7 @@ import {
 	validateAttachmentBatch,
 } from './attachments.js'
 import { type BackgroundWorkOwner, BackgroundWorkStatusTracker } from './background-work-status.js'
+import { isInside } from './browser-address.js'
 import type { BrowserAllowedSites } from './browser-allowed-sites.js'
 import type { ComputerAllowedApps } from './computer-allowed-apps.js'
 import {
@@ -619,7 +620,15 @@ import { scrub } from './kernel/log.js'
 import { libraryView } from './library.js'
 import { locateFile, stillReachable } from './live-files.js'
 import { type LiveScreenPoint, selectionCurrent } from './live-screen-point.js'
-import { type MadeFile, madeSince, reportedCandidates, scanFolder } from './made-files.js'
+import {
+	type MadeFile,
+	madeInTurn,
+	madeSince,
+	namedInTexts,
+	reportedCandidates,
+	scanFolder,
+	turnWork,
+} from './made-files.js'
 import { mainActivity } from './main-activity.js'
 import { NO_MENTIONS, readMentions } from './mention-read.js'
 import { ModelListStore, type StoredModelList, modelListKey } from './model-list-store.js'
@@ -3245,8 +3254,8 @@ export class Operator {
 	/** Conversations whose running turn has driven the computer: only these may raise Namzu over other applications. */
 	private readonly computerTurns = new Set<string>()
 	/**
-	 * Per conversation: the work folder as it stood when the running turn began, and the result
-	 * files earlier turns made by running something. Never stored; a restored conversation has none.
+	 * Per conversation: when the running turn began, and the result files earlier turns made by
+	 * running something. Never stored; a restored conversation has none.
 	 */
 	private readonly madeScans = new Map<
 		string,
@@ -9294,7 +9303,8 @@ export class Operator {
 		this.assertForkIdle(session)
 		// Read after the waits: what was typed or attached meanwhile stays.
 		const typed = session.draft
-		const draft = typed.trim() ? `${typed.trimEnd()}\n\n${restored.text}` : restored.text
+		// The message's words first, then what the box holds, as a message taken back comes in.
+		const draft = typed.trim() ? joinComposed(restored.text, typed.trimEnd()) : restored.text
 		this.assertDraftSpace(draft)
 		const held = [...this.attachmentFiles.values()].filter(
 			(file) => file.ownerId === sessionId && file.draft,
@@ -9311,12 +9321,10 @@ export class Operator {
 		this.saveDraft(sessionId, draft)
 		for (const file of copies) this.attachmentFiles.set(file.view.id, file)
 		this.persistDesktop()
-		const shift = draft.length - restored.text.length
-		const pasted = (target.row.pasted ?? [])
-			.filter((range) => range.end <= restored.text.length)
-			.map((range) => ({ start: range.start + shift, end: range.end + shift }))
+		const pasted = (target.row.pasted ?? []).filter((range) => range.end <= restored.text.length)
 		return {
 			draft,
+			words: restored.text,
 			before: typed,
 			attachments: this.attachments(sessionId),
 			added: copies.map((file) => file.view.id),
@@ -11669,8 +11677,21 @@ export class Operator {
 		const startedAt = entry?.startedAt
 		if (!entry || startedAt === undefined) return
 		entry.startedAt = undefined
+		// Taken now: what is saved while the folder is being walked is not the turn's.
+		const endedAt = Date.now()
 		const turn = session.projection.turn
-		const texts = this.commandTexts(session, turn)
+		const { commands, printed, words, ran } = turnWork(session.projection, turn)
+		const texts = [...commands, ...words]
+		const project = this.projects.get(session.view.projectId)
+		const work = project && this.conversationWorkFolder(session, project)
+		// Namzu's own folder: a conversation without a project has one, also inside a shared one.
+		const ownFolder =
+			project?.view.scratch === true ||
+			(project !== undefined &&
+				this.isSharedChat(project) &&
+				!this.checkouts.get(session.view.id) &&
+				work !== project.view.path)
+		const workFolders = project && work && !ownFolder ? [project.view.path, work] : []
 		entry.settled = (async () => {
 			const add = (file: MadeFile) => {
 				const since = entry.made.find((old) => old.path === file.path)?.since ?? turn
@@ -11681,37 +11702,39 @@ export class Operator {
 			}
 			const scan = folder ? await scanFolder(folder).catch(() => undefined) : undefined
 			// A walk cut short may miss files or cut at a different place than another; say nothing.
-			if (scan?.complete) for (const file of madeSince(scan.files, startedAt)) add(file)
-			// A file a command printed the place of, outside the work folder, made during this turn.
+			if (scan?.complete)
+				for (const file of madeInTurn(scan.files, {
+					startedAt,
+					endedAt,
+					ownFolder,
+					ran,
+					texts,
+				}))
+					add(file)
+			// A file a command ran or printed the place of, outside the work folder, made during this turn.
 			const known = new Set(entry.made.map((file) => file.path))
-			for (const candidate of reportedCandidates(texts)) {
+			const real = (path: string) => realpath(path).catch(() => path)
+			// The person's folders: there a printed place and a time name nothing, as in the walk above.
+			const added = project ? await this.addedFoldersOf(project.view.id).catch(() => []) : []
+			const persons = await Promise.all([...workFolders, ...added.map((one) => one.real)].map(real))
+			for (const candidate of reportedCandidates([...commands, ...printed])) {
 				if (known.has(candidate)) continue
 				try {
 					const info = await stat(candidate)
 					if (!info.isFile() || !isMadeFileKind(candidate)) continue
-					if (
-						madeSince(
-							new Map([[candidate, { size: info.size, modified: info.mtimeMs }]]),
-							startedAt,
-						).length === 0
-					)
-						continue
-					add({ path: candidate, size: info.size, modified: info.mtimeMs })
+					const stamp = { size: info.size, modified: info.mtimeMs }
+					if (madeSince(new Map([[candidate, stamp]]), startedAt, endedAt).length === 0) continue
+					if (!namedInTexts(candidate, texts)) {
+						const at = await real(candidate)
+						const caseless = process.platform !== 'linux'
+						if (persons.some((folder) => isInside(folder, at, caseless))) continue
+					}
+					add({ path: candidate, ...stamp })
 				} catch {
 					// A name that is not a file there is only a name.
 				}
 			}
 		})().catch(() => undefined)
-	}
-	/** What the turn's shell calls ran and printed, as text. */
-	private commandTexts(session: Conversation, turn: number): string[] {
-		const texts: string[] = []
-		for (const entry of session.projection.timeline) {
-			if (entry.kind !== 'tool' || entry.turn !== turn) continue
-			const view = session.projection.tools[entry.id]?.view
-			if (view?.kind === 'terminal') texts.push(view.command ?? '', view.output)
-		}
-		return texts
 	}
 	/** Result files the conversation's turns made by running something, with the turn that made each. */
 	async madeSessionFiles(

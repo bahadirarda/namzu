@@ -2,6 +2,7 @@ import type { spawn } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { whileRunLasts } from '../../../__fixtures__/shell-waits.js'
 import { expiryNotice } from '../monitor-stream.js'
 import {
 	type BackgroundJob,
@@ -386,7 +387,8 @@ describe('a monitor around a real command', () => {
 			owner: 'turn-1',
 			// Ignores the polite signal and keeps printing until the SIGKILL that
 			// follows the grace period; the test awaits that exit, not a clock.
-			command: `trap '' TERM; while true; do echo tick; sleep 0.05; done`,
+			// It also ends with this run: a run stopped here would leave it printing for ever.
+			command: `trap '' TERM; while ${whileRunLasts(process.cwd())}; do echo tick; sleep 0.05; done`,
 			workingDirectory: process.cwd(),
 			monitor: { description: 'a stubborn loop', timeoutMs: 1000 },
 		})
