@@ -1,5 +1,19 @@
 # @namzu/cli
 
+## 75.5.1
+
+### Patch Changes
+
+- bc2ef21: Background agents are no longer cancelled when the reply beside them pauses or fails (server errors, overload, a lost network with a fallback model, a refused key). They go on working; the resumed reply, or your next message, gets their results. Stop still stops them, also while a paused reply waits to try again. In the desktop app, an agent or workflow that needs your yes after its reply has ended still asks you, also when the question was already open. Picking another model or signing in again ends the agents that were kept this way, as before. An agent that Namzu ends now says it was stopped by Namzu, not by you.
+- bc2ef21: computer_use with `requireFocusedWindow` (the floating bar and voice panel) runs a batch through: it no longer stops between typing and Enter, a click or a button, or between a click and the keys after it, so those steps do not have to be sent again. Each step is still checked as before: the exact window must be in front, a password field refuses keys, typing that stopped partway ends the batch, and the question before sending, deleting or paying is asked first.
+- Updated dependencies [bc2ef21]
+- Updated dependencies [bc2ef21]
+- Updated dependencies [bc2ef21]
+- Updated dependencies [bc2ef21]
+- Updated dependencies [bc2ef21]
+  - @namzu/sdk@93.5.1
+  - @namzu/computer-use@5.4.1
+
 ## 75.5.0
 
 ### Minor Changes
