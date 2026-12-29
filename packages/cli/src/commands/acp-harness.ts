@@ -36,6 +36,7 @@ import {
 	openConversationLog,
 	openSessions,
 	readConversationFacts,
+	readKeptConversationFacts,
 	refreshIndex,
 } from '../integrations/sessions/store.js'
 import { resolveNamzuHome } from '../integrations/state/home.js'
@@ -248,10 +249,14 @@ export function withCliHarnesses(
 		return cwd
 	}
 	const stateFor = (cwd: string) => (deps.openSessions ?? openSessions)(cwd)
-	const facts = async (id: string, cwd: string) => {
+	/**
+	 * A screen's question and a session load use what this process already read of the log while it
+	 * is unchanged; a caller that goes on to write passes the strict read.
+	 */
+	const facts = async (id: string, cwd: string, read = readKeptConversationFacts) => {
 		const state = await stateFor(cwd)
 		try {
-			const value = await readConversationFacts(state, asSessionId(id))
+			const value = await read(state, asSessionId(id))
 			if (
 				value &&
 				(value.started.projectId !== state.projectId || value.started.tenantId !== state.tenantId)
@@ -430,7 +435,7 @@ export function withCliHarnesses(
 			if (!(await selectionFor(id, cwd))) return base.gateway.load?.(id, cwd)
 			const state = await stateFor(cwd)
 			try {
-				return await loadResumableConversation(state, asSessionId(id))
+				return await loadResumableConversation(state, asSessionId(id), { kept: true })
 			} finally {
 				closeSessions(state)
 			}
@@ -444,7 +449,9 @@ export function withCliHarnesses(
 			reserving.add(request.sessionId)
 			let record = records.get(request.sessionId)
 			try {
-				const choice = await selectionFor(request.sessionId, cwd)
+				const choice = await selectionFor(request.sessionId, cwd, {
+					saved: await facts(request.sessionId, cwd, readConversationFacts),
+				})
 				if (!choice) {
 					nativeTurns.add(request.sessionId)
 					try {
@@ -701,7 +708,7 @@ export function withCliHarnesses(
 				throw new Error('Stop this conversation before changing its engine.')
 			reserving.add(id)
 			try {
-				const loaded = { saved: await facts(id, cwd) }
+				const loaded = { saved: await facts(id, cwd, readConversationFacts) }
 				const saved = loaded.saved
 				const existing = await selectionFor(id, cwd, loaded)
 				if (saved && engine !== (existing?.engine ?? 'namzu'))

@@ -1513,19 +1513,28 @@ function publishLockAtomically(lockPath: string, token: string): LockPublication
  * Exported because it is the load-bearing half of this module and a security
  * property nobody can check by reading the caller.
  */
-export function restrictToOwner(path: string): void {
-	restrictToOwnerWith(path, false)
+export function restrictToOwner(path: string, options?: RestrictOptions): void {
+	restrictToOwnerWith(path, false, undefined, options)
+}
+
+/** What a caller knows about the path it wants private. */
+export interface RestrictOptions {
+	/**
+	 * The caller made this directory just now. It has no list of its own to read first, so on
+	 * Windows it is written and proved without that read.
+	 */
+	readonly created?: boolean
 }
 
 /**
  * `restrictToOwner` for a generated state directory that is opened again and again in one run. A
  * directory this process already proved private, and that is still the same directory (device,
- * file id, creation time), is not proved again on Windows, where each proof is three processes.
+ * file id, creation time), is not proved again on Windows, where each proof is a process.
  * Credential files and the directories that hold them never use this: they are proved at every
  * read and write.
  */
-export function restrictToOwnerOnce(path: string): void {
-	restrictToOwnerWith(path, true)
+export function restrictToOwnerOnce(path: string, options?: RestrictOptions): void {
+	restrictToOwnerWith(path, true, undefined, options)
 }
 
 /** The longest one Windows helper process (icacls, whoami) is waited for by the credential proof. */
@@ -1553,9 +1562,10 @@ function restrictToOwnerWith(
 	path: string,
 	once: boolean,
 	processTimeoutMs = ACL_PROCESS_TIMEOUT_MS,
+	options: RestrictOptions = {},
 ): void {
 	if (platform() === 'win32') {
-		restrictToOwnerWindows(path, once, processTimeoutMs)
+		restrictToOwnerWindows(path, once, processTimeoutMs, options)
 		return
 	}
 	// POSIX. `openSync` already asked for the mode; a umask cannot loosen it,
@@ -1591,7 +1601,8 @@ export function assertOwnerOnlyMode(mode: number, path: string): void {
 
 /**
  * The Windows half: remove inheritance, grant the current user's SID full
- * control, then read the resulting ACL back as SDDL. Existing explicit grants
+ * control, then read the resulting ACL back as SDDL. A directory whose list
+ * already reads as that is left as it is. Existing explicit grants
  * survive `/inheritance:r` and `/grant:r`; only LocalSystem may remain beside
  * the current account. Directory grants propagate to children, so Windows does
  * not substitute the creator token's default ACL for new state partitions.
@@ -1603,7 +1614,12 @@ export function assertOwnerOnlyMode(mode: number, path: string): void {
  * path gets to answer a security question on our behalf, and on a developer
  * machine `PATH` routinely carries a POSIX toolchain that shadows these names.
  */
-function restrictToOwnerWindows(path: string, once: boolean, processTimeoutMs: number): void {
+function restrictToOwnerWindows(
+	path: string,
+	once: boolean,
+	processTimeoutMs: number,
+	options: RestrictOptions,
+): void {
 	const system32 = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32')
 	// `whoami /user /fo csv /nh` prints  "DOMAIN\user","S-1-5-21-…"
 	const sid = currentUserSid(processTimeoutMs)
@@ -1614,8 +1630,21 @@ function restrictToOwnerWindows(path: string, once: boolean, processTimeoutMs: n
 		)
 	}
 	const stat = statSync(path, { bigint: true })
+	const icaclsFailed = (err: unknown) =>
+		new CredentialStoreError(
+			`icacls.exe could not secure ${path} (${err instanceof Error ? err.message : String(err)}). namzu will not keep a credential in a file it cannot prove is private.`,
+			{
+				transient: true,
+				reason:
+					(err as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT'
+						? 'acl-timeout'
+						: 'acl-failed',
+			},
+		)
 	restrictToOwnerWindowsWith(path, once, {
 		sid,
+		created: options.created === true,
+		marker: grantMarker(path),
 		directory: stat.isDirectory(),
 		// A replaced directory has another identity and is proved afresh.
 		identity: `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`,
@@ -1628,20 +1657,51 @@ function restrictToOwnerWindows(path: string, once: boolean, processTimeoutMs: n
 					windowsHide: true,
 				})
 			} catch (err) {
-				throw new CredentialStoreError(
-					`icacls.exe could not secure ${path} (${err instanceof Error ? err.message : String(err)}). namzu will not keep a credential in a file it cannot prove is private.`,
-					{
-						transient: true,
-						reason:
-							(err as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT'
-								? 'acl-timeout'
-								: 'acl-failed',
-					},
-				)
+				throw icaclsFailed(err)
 			}
 		},
-		readSddl: () => readAclSddl(path, processTimeoutMs),
+		readSddl: () => {
+			try {
+				return saveAclSddl(path, processTimeoutMs)
+			} catch (err) {
+				// An icacls that did not answer is not asked to write as well: that would hold the
+				// caller for a second time limit.
+				if ((err as NodeJS.ErrnoException).code === 'ETIMEDOUT') throw icaclsFailed(err)
+				return null
+			}
+		},
 	})
+}
+
+/** Left in a directory while its list is being written; see `restrictToOwnerWindowsWith`. */
+export const UNFINISHED_GRANT_FILE = '.namzu-protecting'
+
+function grantMarker(folder: string): WindowsAclIo['marker'] {
+	const file = join(folder, UNFINISHED_GRANT_FILE)
+	return {
+		present: () => {
+			try {
+				return lstatSync(file, { throwIfNoEntry: false }) !== undefined
+			} catch {
+				// Not known, so the list is written once more.
+				return true
+			}
+		},
+		leave: () => {
+			try {
+				writeFileSync(file, '', { flag: 'wx', mode: FILE_MODE })
+			} catch {
+				// Already there, or a folder this account cannot write to yet: the grant goes on.
+			}
+		},
+		remove: () => {
+			try {
+				rmSync(file, { force: true })
+			} catch {
+				// Another program holds it: it stays, and the next call writes once more.
+			}
+		},
+	}
 }
 
 /** What the Windows proof needs from the machine; a test supplies a fake. */
@@ -1649,6 +1709,14 @@ export interface WindowsAclIo {
 	readonly sid: string
 	readonly directory: boolean
 	readonly identity: string
+	/** The directory was made by the caller just now; see `RestrictOptions`. */
+	readonly created?: boolean
+	/** The file that says a grant on this directory has not been proved yet. */
+	readonly marker: {
+		readonly present: () => boolean
+		readonly leave: () => void
+		readonly remove: () => void
+	}
 	readonly runIcacls: (args: readonly string[]) => void
 	readonly readSddl: () => string | null
 }
@@ -1675,11 +1743,32 @@ const noticedAdministrators = new Set<string>()
 
 /** Exported for its tests: the Windows proof with the machine behind `io`. */
 export function restrictToOwnerWindowsWith(path: string, once: boolean, io: WindowsAclIo): void {
-	const { sid, directory, identity } = io
+	const { sid, directory, identity, created = false } = io
 	// For generated state only (`once`): a directory this process already proved private, and that
-	// is still the very same directory, is not proved again. Each proof is three Windows
-	// processes, and state partitions are opened many times in one run.
+	// is still the very same directory, is not proved again. State partitions are opened many
+	// times in one run.
 	if (once && directory && provenPrivateDirectories.has(path, identity)) return
+	// A directory is read before it is written. One that already holds what the grant below would
+	// leave is proved by that read alone: one Windows process instead of two, at every start of
+	// every engine. Nothing is carried between processes, so there is nothing that can go old: the
+	// list is the directory's own, read now. A new directory, one somebody else widened and one
+	// whose list cannot be read all take the grant and the proof below.
+	//
+	// Windows sets the directory's own list first and carries it down to what is already inside
+	// after that. Cut short in between (a time limit, a PC switched off), the directory reads as
+	// private while files in it do not. So a marker is left before the grant and removed once it is
+	// proved, and a directory that still holds one is written again. A directory just made holds
+	// nothing to carry the list down to.
+	if (directory && !created) {
+		const found = io.readSddl()
+		// The list first, then the marker: whoever wrote the list just read left its marker before
+		// writing, so a grant that is still running in another process is seen here too.
+		if (found !== null && isPrivateDirectorySddl(found, sid) && !io.marker.present()) {
+			if (once) provenPrivateDirectories.remember(path, identity)
+			return
+		}
+		io.marker.leave()
+	}
 	io.runIcacls(icaclsPrivateArgs(path, sid, directory))
 
 	let saved = io.readSddl()
@@ -1715,6 +1804,7 @@ export function restrictToOwnerWindowsWith(path: string, once: boolean, io: Wind
 			`namzu: ${path} also grants ${proof.administratorName ?? 'BUILTIN\\Administrators (BA)'}; other accounts have no access. Administrators can take ownership of a file regardless.\n`,
 		)
 	}
+	if (directory) io.marker.remove()
 	if (once && directory) provenPrivateDirectories.remember(path, identity)
 }
 
@@ -1794,6 +1884,15 @@ export function readAclSddl(
 	processTimeoutMs = ACL_PROCESS_TIMEOUT_MS,
 ): string | null {
 	if (platform() !== 'win32') return null
+	try {
+		return saveAclSddl(path, processTimeoutMs)
+	} catch {
+		return null
+	}
+}
+
+/** `readAclSddl` on Windows, with the failure left for the caller to tell apart. */
+function saveAclSddl(path: string, processTimeoutMs: number): string {
 	const system32 = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32')
 	const aclPath = join(tmpdir(), `namzu-acl-${randomBytes(6).toString('hex')}`)
 	try {
@@ -1808,8 +1907,6 @@ export function readAclSddl(
 			},
 		)
 		return readFileSync(aclPath, 'utf16le')
-	} catch {
-		return null
 	} finally {
 		rmSync(aclPath, { force: true })
 	}
@@ -1932,18 +2029,6 @@ export function assertSoleOwnerSddl(
 	let grantsCurrentAccount = false
 	let administratorsAccepted = false
 	let administratorName: string | undefined
-	const normalizeSid = (value: string): string => {
-		const upper = value.toUpperCase()
-		if (upper === 'SY') return 'S-1-5-18'
-		if (upper === 'BA') return 'S-1-5-32-544'
-		// The built-in Administrator account (relative id 500) is written as `LA` in SDDL, the
-		// built-in Guest (501) as `LG`. When that account is the one running namzu, `LA` names the
-		// current account itself, not another one: the machine's first account is this one on a
-		// fresh install, and a runner or a single-user machine runs as it.
-		if (upper === 'LA' && isRelativeId(sid, 500)) return sid.toUpperCase()
-		if (upper === 'LG' && isRelativeId(sid, 501)) return sid.toUpperCase()
-		return upper
-	}
 	for (const ace of aces) {
 		const type = ace[0] ?? ''
 		const trustee = ace[5] ?? ''
@@ -1956,8 +2041,8 @@ export function assertSoleOwnerSddl(
 			)
 		}
 		if (type === 'D') continue
-		const normalized = normalizeSid(trustee)
-		const currentAccount = normalized === normalizeSid(sid)
+		const normalized = normalizeSddlTrustee(trustee, sid)
+		const currentAccount = normalized === normalizeSddlTrustee(sid, sid)
 		const administrators =
 			options.file === true &&
 			isAdministratorGroup(normalized) &&
@@ -1987,4 +2072,48 @@ export function assertSoleOwnerSddl(
 		)
 	}
 	return { administratorsAccepted, administratorName }
+}
+
+/**
+ * True when a directory's list is already what `icaclsPrivateArgs` leaves, so writing it again
+ * changes nothing. Stricter than the proof on purpose: it must pass the proof, hold no deny entry,
+ * and give the current account full control that new files and folders inherit. A list that only
+ * passes the proof (a narrower grant, or one a new file would not inherit) is granted again.
+ */
+export function isPrivateDirectorySddl(sddl: string, sid: string): boolean {
+	try {
+		assertSoleOwnerSddl(sddl, sid, '')
+	} catch {
+		return false
+	}
+	const body = sddl.match(/D:[A-Z]*(.*?)(?=[OGS]:|[\r\n]|$)/u)?.[1] ?? ''
+	const aces = [...body.matchAll(/\(([^)]*)\)/g)].map((m) => (m[1] ?? '').toUpperCase().split(';'))
+	if (aces.some((ace) => ace[0] !== 'A')) return false
+	return aces.some((ace) => {
+		const flags = ace[1] ?? ''
+		return (
+			normalizeSddlTrustee(ace[5] ?? '', sid) === normalizeSddlTrustee(sid, sid) &&
+			flags.includes('OI') &&
+			flags.includes('CI') &&
+			!flags.includes('IO') &&
+			!flags.includes('NP') &&
+			(ace[2] === 'FA' || ace[2] === '0X1F01FF')
+		)
+	})
+}
+
+/**
+ * A trustee as SDDL writes it, as the identifier it stands for where that is fixed. The built-in
+ * Administrator account (relative id 500) is written as `LA` in SDDL, the built-in Guest (501) as
+ * `LG`. When that account is the one running namzu, `LA` names the current account itself, not
+ * another one: the machine's first account is this one on a fresh install, and a runner or a
+ * single-user machine runs as it.
+ */
+function normalizeSddlTrustee(value: string, sid: string): string {
+	const upper = value.toUpperCase()
+	if (upper === 'SY') return 'S-1-5-18'
+	if (upper === 'BA') return 'S-1-5-32-544'
+	if (upper === 'LA' && isRelativeId(sid, 500)) return sid.toUpperCase()
+	if (upper === 'LG' && isRelativeId(sid, 501)) return sid.toUpperCase()
+	return upper
 }

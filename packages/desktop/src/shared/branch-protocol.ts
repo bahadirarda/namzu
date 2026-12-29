@@ -6,6 +6,15 @@
 
 export const BRANCHES_METHOD = 'namzu/project/branches'
 export const SWITCH_BRANCH_METHOD = 'namzu/project/switch-branch'
+export const WORKTREE_BASE_METHOD = 'namzu/project/worktree-base'
+
+/** What a new conversation's Worktree switch needs of the repository, and no more. */
+export interface WorktreeBaseView {
+	/** Null in a repository with no commit yet. */
+	commit: string | null
+	/** Where a new worktree starts when no branch is picked and the settings name the default one. */
+	startsFrom?: string
+}
 
 export interface ProjectBranchesView {
 	/** Null when no branch is checked out. */
@@ -79,6 +88,14 @@ export function readProjectBranches(value: unknown): ProjectBranchesView | null 
 		...(raw.blocked === undefined ? {} : { blocked: raw.blocked as string }),
 		...(name(raw.startsFrom) ? { startsFrom: raw.startsFrom } : {}),
 	}
+}
+
+/** Null where there can be no worktree; undefined where the answer is not one. */
+export function readWorktreeBase(value: unknown): WorktreeBaseView | null | undefined {
+	if (value === null) return null
+	const raw = value as Record<string, unknown> | undefined
+	if (!raw || typeof raw !== 'object' || !name(raw.commit)) return undefined
+	return { commit: raw.commit, ...(name(raw.startsFrom) ? { startsFrom: raw.startsFrom } : {}) }
 }
 
 export function readBranchSwitch(value: unknown): BranchSwitchOutcomeView | null {

@@ -70,6 +70,7 @@ function machine(answer: (call: number) => 'ok' | 'unreadable' | 'foreign') {
 			sid: OWN,
 			directory: false,
 			identity: target,
+			marker: { present: () => false, leave: () => {}, remove: () => {} },
 			runIcacls: () => undefined,
 			readSddl: () => {
 				const isNew = readFileSync(target, 'utf8').includes('"new"')

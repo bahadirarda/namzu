@@ -31,6 +31,24 @@ afterEach(() => {
 	for (const root of temporary.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 describe('persistent Pal identity and revision ownership', () => {
+	it('tells the host which directories it has just made', () => {
+		const { root } = fresh()
+		const secured: [string, boolean][] = []
+		const store = new DiskPalStore({
+			root: join(root, 'host-registry'),
+			workspaceRoot: join(root, 'host-workspaces'),
+			secureDirectory: (path, created) => secured.push([path, created === true]),
+		})
+		// The two roots may have been there already: nothing is said about them.
+		expect(secured.map(([, created]) => created)).toEqual([false, false])
+		secured.length = 0
+		const pal = store.create({ name: 'Research' })
+		expect(secured).toEqual([
+			[pal.workspace, true],
+			[join(store.root, pal.id), true],
+			[join(store.root, pal.id, 'revisions'), true],
+		])
+	})
 	it('survives restart with multiline purpose and independent empty workspaces', () => {
 		const { root, store } = fresh()
 		const one = store.create({

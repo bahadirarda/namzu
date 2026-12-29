@@ -113,6 +113,17 @@ describe('lookupPr', () => {
 		expect(r.ghCalls()).toBe(0)
 	})
 
+	it('starts no gh where git refuses a folder another account owns', async () => {
+		const r = scripted({
+			branch: 'work',
+			defaultBranch: ghError("fatal: detected dubious ownership in repository at 'C:/p'"),
+			gh: OPEN,
+		})
+		const result = await lookupPr(r.run, '/repo')
+		expect(result).toEqual({ branch: null, state: { kind: 'none' }, failed: false })
+		expect(r.ghCalls()).toBe(0)
+	})
+
 	it('names a missing gh', async () => {
 		const r = scripted({ branch: 'f', gh: spawnError('ENOENT') })
 		expect((await lookupPr(r.run, '/repo')).state).toEqual({

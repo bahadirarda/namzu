@@ -169,6 +169,11 @@ export class ConversationFactsFold {
 		}
 	}
 
+	/** The record the log opens with, when it is `session_started`. */
+	get started(): SessionStartedRecord | undefined {
+		return this.#first?.type === 'session_started' ? this.#first : undefined
+	}
+
 	/** The facts so far, or `null` when the log does not open with `session_started`. */
 	facts(sessionId: SessionId): ConversationFacts | null {
 		const first = this.#first

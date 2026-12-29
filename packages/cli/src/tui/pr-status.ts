@@ -27,6 +27,7 @@
 
 import { execFile } from 'node:child_process'
 import { hostGitEnv } from '@namzu/sdk'
+import { gitRefusesFolder, headBranch } from '../integrations/git/head-branch.js'
 
 export type PrReview = 'approved' | 'changes' | 'pending' | 'merged' | 'draft'
 
@@ -94,6 +95,8 @@ const MAIN_BRANCHES = new Set(['main', 'master'])
 
 /** The checked-out branch, or null when detached, outside a repository, or git is unavailable. */
 export async function readBranch(run: RunCommand, cwd: string): Promise<string | null> {
+	const named = headBranch(cwd)
+	if (named !== undefined) return named
 	try {
 		const { stdout } = await run('git', ['symbolic-ref', '--short', 'HEAD'], {
 			cwd,
@@ -106,8 +109,11 @@ export async function readBranch(run: RunCommand, cwd: string): Promise<string |
 	}
 }
 
-/** The repository's default branch as the remote names it, when it is known locally. */
-async function readDefaultBranch(run: RunCommand, cwd: string): Promise<string | null> {
+/**
+ * The repository's default branch as the remote names it, when it is known locally; `undefined`
+ * where git refuses to work in the folder at all.
+ */
+async function readDefaultBranch(run: RunCommand, cwd: string): Promise<string | null | undefined> {
 	try {
 		const { stdout } = await run('git', ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], {
 			cwd,
@@ -115,8 +121,8 @@ async function readDefaultBranch(run: RunCommand, cwd: string): Promise<string |
 		})
 		const name = stdout.trim().replace(/^origin\//, '')
 		return name.length > 0 ? name : null
-	} catch {
-		return null
+	} catch (error) {
+		return gitRefusesFolder(error) ? undefined : null
 	}
 }
 
@@ -277,8 +283,10 @@ export async function lookupPr(
 ): Promise<PrLookup> {
 	const branch = await readBranch(run, cwd)
 	if (branch === null || MAIN_BRANCHES.has(branch)) return { branch, state: PR_NONE, failed: false }
-	if (branch === (await readDefaultBranch(run, cwd)))
-		return { branch, state: PR_NONE, failed: false }
+	const main = await readDefaultBranch(run, cwd)
+	// No `gh` either: it asks git, so it would fail at every look.
+	if (main === undefined) return { branch: null, state: PR_NONE, failed: false }
+	if (branch === main) return { branch, state: PR_NONE, failed: false }
 	try {
 		const info = await viewPr(run, cwd, options.checks === true)
 		return { branch, state: info ? { kind: 'pr', ...info } : PR_NONE, failed: false }

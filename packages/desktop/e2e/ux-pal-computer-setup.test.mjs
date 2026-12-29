@@ -106,6 +106,8 @@ async function open(script, extraEnv) {
 		for (const window of BrowserWindow.getAllWindows()) window.setSize(1440, 900);
 	});
 	await openProject(flow.world);
+	// No Pal is in view yet: what this PC needs for one has not been asked.
+	assert.deepEqual(flow.calls(), []);
 	await createKiro(flow.world);
 	const context = flow.world.page.locator(".pal-context-body").first();
 	await expect(context).toBeVisible({ timeout: 60000 });

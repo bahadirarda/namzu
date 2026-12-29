@@ -186,6 +186,8 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 	projectPrReview: ['namzu/project/pr-review'],
 	projectPrAction: ['namzu/project/pr-action'],
 	projectBranches: ['namzu/project/branches', 'namzu/project/switch-branch'],
+	// Its own group: an engine without it still answers through the list of branches.
+	projectWorktreeBase: ['namzu/project/worktree-base'],
 	projectReview: ['namzu/project/review'],
 	/** Whether changes are checked in the browser, as the project's server file says. */
 	projectAutoVerify: ['namzu/project/auto-verify'],

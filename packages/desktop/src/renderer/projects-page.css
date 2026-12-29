@@ -99,6 +99,8 @@
 	padding-right: 8px;
 	border-radius: var(--radius-card);
 	background: var(--sidebar-row-hover);
+	/* A card is a control: a right-click on it selects no word. */
+	user-select: none;
 }
 .projects-card-main {
 	display: flex;

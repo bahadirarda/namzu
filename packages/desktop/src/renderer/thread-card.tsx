@@ -7,6 +7,7 @@ import { conversationThreadGlyph } from '../shared/conversation-status.js'
 import type { ThreadState } from '../shared/projection.js'
 import type { ConversationView, ProjectGitView, ProjectView } from '../shared/protocol.js'
 import { pullRequestMarkLabel } from '../shared/pull-request-marks.js'
+import { ownRightClicksOnly } from './context-menu-rules.js'
 import { ConversationActionsMenu, ConversationContextMenu } from './conversation-actions-menu.js'
 import {
 	type ConversationActionId,
@@ -25,6 +26,7 @@ import {
 } from './icons.js'
 import { cn } from './lib/utils.js'
 import { PullRequestRowMark } from './pull-request-row-mark.js'
+import { currentRowButton } from './row-focus.js'
 import { endRowRename, startRowRename, useRowRename } from './row-rename.js'
 import { ROW_TITLE_CHARS, shortenTitle } from './short-title.js'
 import { useSidebarArrangement } from './sidebar-arrangement-store.js'
@@ -365,12 +367,8 @@ export function ThreadCard({
 					ref={setActionsEl}
 					className="sidebar-thread-actions"
 					onPointerEnter={() => intent.cancel()}
-					// A right-click inside the open menu is not one on the row.
-					onContextMenu={(event) => {
-						if (event.currentTarget.contains(event.target as Node)) return
-						event.preventDefault()
-						event.stopPropagation()
-					}}
+					// A right-click inside the open menu is not one on the row, nor is one on its button.
+					onContextMenu={ownRightClicksOnly}
 				>
 					<ConversationActionsMenu
 						move={reorder}
@@ -378,7 +376,7 @@ export function ThreadCard({
 						input={() => actions.input(conversation)}
 						mac={actions.mac}
 						label={`${conversation.title} actions`}
-						restoreFocus={() => rowButton.current}
+						restoreFocus={() => currentRowButton(rowButton.current, conversation.id)}
 						onOpenChange={onMenuOpenChange}
 						onAction={(id) => actions.run(id, conversation, rowButton.current)}
 						trigger={
@@ -427,7 +425,7 @@ export function ThreadCard({
 			mac={rowActions.mac}
 			label={`${conversation.title} actions`}
 			render={<li {...rowProps} />}
-			restoreFocus={() => rowButton.current}
+			restoreFocus={() => currentRowButton(rowButton.current, conversation.id)}
 			onOpenChange={onMenuOpenChange}
 			onAction={(id) => rowActions.run(id, conversation, rowButton.current)}
 		>

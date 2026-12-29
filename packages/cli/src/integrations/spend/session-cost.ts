@@ -73,31 +73,36 @@ const MAX_LINE_CHARS = 4 * 1024 * 1024
 
 /**
  * The provider an assistant message names as its source, or `undefined` for any
- * other record. The line is parsed as the record it is, so text a tool printed
- * or a person typed that looks like this shape inside a string is never read
- * as a provider.
+ * other record.
+ */
+function providerOfRecord(value: unknown): string | undefined {
+	const record = value as {
+		type?: unknown
+		content?: { role?: unknown; source?: { type?: unknown; providerId?: unknown } }
+	}
+	const source = record.content?.source
+	return record.type === 'message' &&
+		record.content?.role === 'assistant' &&
+		source?.type === 'model' &&
+		typeof source.providerId === 'string' &&
+		/^[A-Za-z0-9._-]{1,64}$/.test(source.providerId)
+		? source.providerId
+		: undefined
+}
+
+/**
+ * {@link providerOfRecord} of one line. The line is parsed as the record it is, so
+ * text a tool printed or a person typed that looks like this shape inside a
+ * string is never read as a provider.
  */
 function providerOfLine(line: string): string | undefined {
 	if (!line.includes(PROVIDER_WORD)) return undefined
 	try {
-		const record = JSON.parse(line) as {
-			type?: unknown
-			content?: { role?: unknown; source?: { type?: unknown; providerId?: unknown } }
-		}
-		const source = record.content?.source
-		if (
-			record.type === 'message' &&
-			record.content?.role === 'assistant' &&
-			source?.type === 'model' &&
-			typeof source.providerId === 'string' &&
-			/^[A-Za-z0-9._-]{1,64}$/.test(source.providerId)
-		) {
-			return source.providerId
-		}
+		return providerOfRecord(JSON.parse(line))
 	} catch {
 		// A line that is not a whole record names no provider.
+		return undefined
 	}
-	return undefined
 }
 
 /** The bytes of one conversation's log, as the kernel wrote them. */
@@ -148,6 +153,26 @@ export async function readSessionCost(bytes: SessionLogBytes): Promise<SessionCo
 	}
 	partial += decoder.end()
 	if (!skipping) take(partial)
+	return readingOf(folder, providers, size)
+}
+
+/** The same reading over one log's records already in hand, so its bytes are not read again. */
+export function sessionCostOfRecords(records: readonly object[]): SessionCostReading {
+	const folder = new LogFolder(new ModelTable(), 0)
+	const providers = new Set<string>()
+	for (const record of records) {
+		folder.feedRecord(record)
+		const provider = providerOfRecord(record)
+		if (provider !== undefined) providers.add(provider)
+	}
+	return readingOf(folder, providers, 0)
+}
+
+function readingOf(
+	folder: LogFolder,
+	providers: ReadonlySet<string>,
+	size: number,
+): SessionCostReading {
 	const result = folder.finish()
 	const session: LedgerSession = {
 		slug: '',
@@ -231,8 +256,13 @@ async function readChildCost(path: string): Promise<SessionCostReading> {
  * reading of the conversation's own log alone leaves a delegating run's spend
  * out of every total built on it.
  */
-export async function readSessionTreeCost(logPath: string): Promise<SessionCostReading> {
-	const own = await readSessionCost(fileLogBytes(logPath))
+export async function readSessionTreeCost(
+	logPath: string,
+	ownRecords?: readonly object[],
+): Promise<SessionCostReading> {
+	const own = ownRecords
+		? sessionCostOfRecords(ownRecords)
+		: await readSessionCost(fileLogBytes(logPath))
 	const children = await subagentLogs(logPath)
 	if (children.length === 0) return own
 	let tokens = 0

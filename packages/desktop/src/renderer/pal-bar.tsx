@@ -5,6 +5,7 @@ import {
 	ComputerWorkspaceMenuItems,
 	type ComputerWorkspaceToolbarProps,
 } from './computer-workspace-toolbar.js'
+import { anotherMenuOpen } from './context-menu-rules.js'
 import { ConversationBar } from './conversation-bar.js'
 import { ChevronDownIcon, MonitorIcon, PanelRightIcon, XIcon } from './icons.js'
 import { MENU_OFFSET } from './menu-metrics.js'
@@ -94,7 +95,9 @@ export function PalBar(props: PalBarProps) {
 							<Menu.Popup
 								className="computer-workspace-menu"
 								aria-label={`${palName} actions`}
-								finalFocus={() => (accepted.current ? false : (trigger.current ?? true))}
+								finalFocus={() =>
+									accepted.current || anotherMenuOpen() ? false : (trigger.current ?? true)
+								}
 							>
 								<ComputerWorkspaceMenuItems
 									{...props}

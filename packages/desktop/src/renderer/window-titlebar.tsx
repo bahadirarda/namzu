@@ -10,6 +10,7 @@ import type {
 import { type UpdateState, updateMenuEntry } from '../shared/update-protocol.js'
 import { NEW_PROJECT_LABEL, USE_EXISTING_FOLDER_LABEL } from './add-project-menu.js'
 import { useCommandShortcuts } from './command-shortcuts-context.js'
+import { anotherMenuOpen } from './context-menu-rules.js'
 import {
 	ArrowLeftIcon,
 	ArrowRightIcon,
@@ -446,9 +447,12 @@ function ApplicationMenu({
 					<Menu.Popup
 						className={POPUP}
 						aria-label="Menu"
-						finalFocus={() =>
-							ranCommand.current && before.current?.isConnected ? before.current : button.current
-						}
+						finalFocus={() => {
+							if (anotherMenuOpen()) return false
+							return ranCommand.current && before.current?.isConnected
+								? before.current
+								: button.current
+						}}
 					>
 						{GROUPS.map(({ id, label }) => {
 							const entries = id === 'file' ? [] : model[id]

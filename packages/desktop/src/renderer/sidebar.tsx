@@ -54,6 +54,7 @@ import {
 	type ProjectAttentionKind,
 	type ProjectCardModel,
 	archivableChats,
+	canOpenProjectFolder,
 	failedToStart,
 	openFolderLabel,
 	pinnedFirst,
@@ -62,6 +63,7 @@ import {
 	projectChats,
 } from './project-row-model.js'
 import { useNeedsYouThreads, useRunningThreads } from './project-thread-counts.js'
+import { keepProjectFocus } from './row-focus.js'
 import { useSchedule } from './schedule-store.js'
 import { withWaitingRuns } from './scheduled-run-ask-model.js'
 import { searchShortcutLabel } from './search-shortcut.js'
@@ -666,6 +668,8 @@ export function Sidebar({
 				<MissingProjectRow
 					key={project.id}
 					project={project}
+					pinned={pinnedFolders?.has(project.path) ?? false}
+					onPin={onPinProject}
 					onLocate={onLocateProject}
 					onRemove={onRemoveProject}
 				/>
@@ -1381,20 +1385,26 @@ export function Sidebar({
  */
 function MissingProjectRow({
 	project,
+	pinned,
+	onPin,
 	onLocate,
 	onRemove,
 }: {
 	project: ProjectView
+	pinned: boolean
+	onPin?: (project: ProjectView, pinned: boolean) => void
 	onLocate?: (project: ProjectView) => void
 	onRemove?: (project: ProjectView, trigger: HTMLElement | null) => void
 }) {
-	return (
-		<div
-			className="sidebar-project-group sidebar-project-missing"
-			data-project-group={project.id}
-			data-sidebar-key={`project:${project.id}`}
-			data-project-missing
-		>
+	const row = useRef<HTMLDivElement>(null)
+	const props = {
+		className: 'sidebar-project-group sidebar-project-missing',
+		'data-project-group': project.id,
+		'data-sidebar-key': `project:${project.id}`,
+		'data-project-missing': true,
+	}
+	const body = (
+		<>
 			<div className="sidebar-project-missing-name" title={project.path}>
 				<FolderIcon aria-hidden="true" />
 				<span className="sidebar-project-name" dir="auto">
@@ -1425,7 +1435,29 @@ function MissingProjectRow({
 					</Button>
 				)}
 			</div>
-		</div>
+		</>
+	)
+	// What can still be done with a project that has no folder: keep it at the top, or take it out.
+	if (!onRemove || project.palId || project.isChat)
+		return (
+			<div ref={row} {...props}>
+				{body}
+			</div>
+		)
+	return (
+		<ProjectContextMenu
+			label={`${project.name} actions`}
+			render={<div ref={row} {...props} />}
+			restoreFocus={() => keepProjectFocus(project.id)}
+			actions={{
+				pinned,
+				...(onPin ? { onPin: () => onPin(project, !pinned) } : {}),
+				onRemove: () =>
+					onRemove(project, row.current?.querySelector<HTMLElement>('button') ?? null),
+			}}
+		>
+			{body}
+		</ProjectContextMenu>
 	)
 }
 
@@ -1549,6 +1581,8 @@ function ProjectHeading({
 		onKeyDown: reorder?.onKeyDown,
 	}
 	const trigger = () => row.current?.querySelector<HTMLElement>('.project-row') ?? null
+	// A menu gives the keyboard back to the row, and follows it where the item took it.
+	const restoreFocus = () => keepProjectFocus(project.id)
 	const card = projectCardModel({
 		project,
 		chatCount: chats.count,
@@ -1576,7 +1610,7 @@ function ProjectHeading({
 					...(onRestartProject && failedToStart(project)
 						? { onRestart: () => onRestartProject(project.id) }
 						: {}),
-					...(onOpenProjectFolder && project.path
+					...(onOpenProjectFolder && project.path && canOpenProjectFolder(project)
 						? {
 								onOpenFolder: () => onOpenProjectFolder(project),
 								openFolderLabel: openFolderLabel(
@@ -1594,7 +1628,7 @@ function ProjectHeading({
 				<ProjectMoreMenu
 					label={`${project.name} actions`}
 					triggerLabel={`Actions for ${project.name}`}
-					restoreFocus={trigger}
+					restoreFocus={restoreFocus}
 					onOpenChange={setMenuOpen}
 					actions={actions}
 				/>
@@ -1611,7 +1645,7 @@ function ProjectHeading({
 		<ProjectContextMenu
 			label={`${project.name} actions`}
 			render={<div ref={row} {...props} />}
-			restoreFocus={trigger}
+			restoreFocus={restoreFocus}
 			onOpenChange={setMenuOpen}
 			actions={actions}
 		>

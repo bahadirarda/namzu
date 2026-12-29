@@ -277,6 +277,17 @@ pre {
 /* The header's left cluster sits at the left end of the band, over the sidebar, or over the rail and the
    main header's start. The rest of the band is the header's own, the room between the sidebar button
    and back included: only the buttons, and the back and forward pair, are kept out of the drag region. */
+/* The sidebar and the title bar are controls, not text: a right-click beside a row selected the
+   word under it and raised the system's Copy menu. A name being typed is still text. */
+[data-app-sidebar],
+.window-titlebar,
+.conversation-bar {
+	user-select: none;
+}
+:is([data-app-sidebar], .window-titlebar, .conversation-bar)
+	:is(input, textarea, [contenteditable="true"]) {
+	user-select: text;
+}
 .window-titlebar {
 	grid-column: 1 / -1;
 	grid-row: 1;

@@ -17,6 +17,7 @@ import {
 	readSessionCost,
 	readSessionTreeCost,
 	renderSessionCost,
+	sessionCostOfRecords,
 } from './session-cost.js'
 
 let home: string
@@ -326,5 +327,37 @@ describe('session rollup', () => {
 		})
 		const tree = await readSessionTreeCost(root.path)
 		expect(tree).toEqual(await readSessionCost(fileLogBytes(root.path)))
+	})
+
+	it('reads the same from records already in hand as from the log’s bytes', async () => {
+		const { text } = sessionLogText({
+			turns: [
+				turn('10:00', [
+					call('2026-01-01T10:00:10.000Z', 0.2),
+					{ ...call('2026-01-01T10:00:20.000Z', 0.05), kind: 'compaction' as const },
+					{
+						...call('2026-01-01T10:00:25.000Z', 0.01, 40),
+						fallbackTo: { providerId: 'openrouter', model: 'other' },
+					},
+				]),
+				turn('11:00', [call('2026-01-01T11:00:10.000Z', 0.1, 500)], {
+					servingProvider: 'openrouter',
+					tailCostUsd: 0.02,
+				}),
+				// A turn still running has no settlement to go by.
+				turn('12:00', [call('2026-01-01T12:00:10.000Z', 0.03)], { endAt: undefined }),
+			],
+		})
+		const bytes = Buffer.from(text, 'utf8')
+		async function* all() {
+			yield bytes
+		}
+		const records = text
+			.split('\n')
+			.filter(Boolean)
+			.map((line) => JSON.parse(line) as object)
+		const read = await readSessionCost(all())
+		expect(read.providers.length).toBeGreaterThan(0)
+		expect(sessionCostOfRecords(records)).toEqual(read)
 	})
 })

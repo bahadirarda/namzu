@@ -14,6 +14,7 @@ import type {
 	BranchSwitchOutcomeView,
 	BranchSwitchRequestView,
 	ProjectBranchesView,
+	WorktreeBaseView,
 } from './branch-protocol.js'
 import type { BrowserHistoryAnswer, BrowserHistoryRequest } from './browser-history.js'
 import type { BrowserPaneRequest, BrowserPaneState } from './browser-pane.js'
@@ -3184,6 +3185,8 @@ export interface DesktopApi {
 	projectReview?(projectId: string, target: ReviewTargetView): Promise<ReviewReplyView>
 	/** The local branches; null where the folder is not a repository. */
 	projectBranches?(projectId: string): Promise<ProjectBranchesView | null>
+	/** Whether a new conversation can be given a worktree; null where it cannot. */
+	projectWorktreeBase?(projectId: string): Promise<WorktreeBaseView | null>
 	/** Switch to a branch, or create one and switch; a refusal is an answer with git's reason. */
 	projectSwitchBranch?(
 		projectId: string,

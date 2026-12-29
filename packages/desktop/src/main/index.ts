@@ -5673,6 +5673,7 @@ function register(): void {
 		return prWatch.set(id, change)
 	})
 	handle('projectBranches', (id: string) => operator.projectBranches(id))
+	handle('projectWorktreeBase', (id: string) => operator.projectWorktreeBase(id))
 	handle('projectSwitchBranch', (id: string, request: unknown) =>
 		operator.projectSwitchBranch(id, request),
 	)
@@ -8100,7 +8101,6 @@ void app
 		}
 		void trayController.sync(settingsStore.get().systemTray, trayName(process.platform))
 		sleepGuard.start()
-		meteredWatch.start()
 		syncShortcuts()
 		if (process.platform === 'linux' || process.platform === 'darwin')
 			powerMonitor.on('shutdown', flushForSessionEnd)
@@ -8440,6 +8440,9 @@ void app
 			if (!settings.keepAwakeOnBattery) off['keepAwake.onBattery'] = false
 			if (Object.keys(off).length > 0) void shareKeepAwake(off, true)
 			palComputerIdle.start()
+			// Windows PowerShell answers this, and it is heavy to start: asked once the screen is up,
+			// and before anything the app downloads by itself is looked for.
+			meteredWatch.start()
 			engineUpdates.start()
 			documentRuntime.start()
 			engineDelivery?.start()

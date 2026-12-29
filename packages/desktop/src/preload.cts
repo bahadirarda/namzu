@@ -471,6 +471,7 @@ const api: DesktopApi = {
 	prWatch: (id, number) => invoke('prWatch', id, number),
 	setPrWatch: (id, change) => invoke('setPrWatch', id, change),
 	projectBranches: (id) => invoke('projectBranches', id),
+	projectWorktreeBase: (id) => invoke('projectWorktreeBase', id),
 	projectSwitchBranch: (id, request) => invoke('projectSwitchBranch', id, request),
 	projectReview: (id, target) => invoke('projectReview', id, target),
 	projectAddedFolders: (id) => invoke('projectAddedFolders', id),

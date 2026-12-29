@@ -1,6 +1,7 @@
 /** Read-only helpers behind the Desktop conversation header: project git and capped Markdown. */
 import { execFile } from 'node:child_process'
 import { hostGitEnv } from '@namzu/sdk'
+import { gitRefusesFolder, headBranch } from '../integrations/git/head-branch.js'
 
 export interface ProjectGitState {
 	readonly branch: string | null
@@ -75,20 +76,22 @@ export function createProjectGit(options: { run?: GitRun; now?: () => number } =
 	const now = options.now ?? Date.now
 	const cache = new Map<string, { at: number; value: Promise<ProjectGitState | null> }>()
 	const read = async (cwd: string): Promise<ProjectGitState | null> => {
-		let branch: string | null
-		try {
-			branch = (await run(['symbolic-ref', '--short', '-q', 'HEAD'], cwd)).trim() || null
-		} catch (error) {
-			// `-q` exits 1 with no output on a detached HEAD; any other failure is not a usable repo.
-			if ((error as { code?: unknown }).code !== 1) return null
-			branch = null
-		}
+		// The name is in git's `HEAD` file; git is asked only when that file does not say it plainly.
+		let branch: string | null = headBranch(cwd) ?? null
+		if (branch === null)
+			try {
+				branch = (await run(['symbolic-ref', '--short', '-q', 'HEAD'], cwd)).trim() || null
+			} catch (error) {
+				// `-q` exits 1 with no output on a detached HEAD; any other failure is not a usable repo.
+				if ((error as { code?: unknown }).code !== 1) return null
+			}
 		let subject: string | null = null
 		try {
 			subject = (await run(['log', '-1', '--format=%s'], cwd)).trim().slice(0, SUBJECT_MAX) || null
-		} catch {
+		} catch (error) {
 			// A detached HEAD with no commit cannot happen; an unborn branch simply has no subject.
-			if (branch === null) return null
+			// A name read from the file says nothing about a folder git refuses to work in.
+			if (branch === null || gitRefusesFolder(error)) return null
 		}
 		return { branch, subject }
 	}

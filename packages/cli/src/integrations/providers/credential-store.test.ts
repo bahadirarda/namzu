@@ -737,6 +737,7 @@ describe('the Windows proof, with the machine faked', () => {
 				sid,
 				directory,
 				identity: `1:${Math.random()}:1`,
+				marker: { present: () => false, leave: () => {}, remove: () => {} },
 				runIcacls: (args: readonly string[]) => {
 					calls.push([...args])
 				},
@@ -752,6 +753,63 @@ describe('the Windows proof, with the machine faked', () => {
 			expect(args[args.indexOf('/remove:g') + 1]).toBe('*S-1-5-32-544')
 			expect(args).toContain(`*${sid}:${directory ? '(OI)(CI)F' : 'F'}`)
 		}
+	})
+
+	it('writes nothing to a directory that already holds what the grant would leave', () => {
+		for (const list of [
+			`D:P(A;OICI;FA;;;${sid})`,
+			`D:PAI(A;OICI;0x1f01ff;;;${sid})(A;OICI;FA;;;SY)`,
+		]) {
+			const { calls, io } = fakeIo([list], true)
+			restrictToOwnerWindowsWith('C:\\d', false, io)
+			expect(calls, list).toEqual([])
+		}
+	})
+
+	it('grants a directory whose list is anything else, then proves it', () => {
+		const granted = `D:PAI(A;OICI;FA;;;${sid})`
+		for (const list of [
+			// New: what the parent hands down.
+			`D:AI(A;OICIID;FA;;;${sid})`,
+			// Somebody else was let in.
+			`D:P(A;OICI;FA;;;${sid})(A;OICI;FR;;;WD)`,
+			// Ours, but a new file or folder would not get it, or not all of it.
+			`D:P(A;;FA;;;${sid})`,
+			`D:P(A;OI;FA;;;${sid})`,
+			`D:P(A;OICINP;FA;;;${sid})`,
+			`D:P(A;OICI;FR;;;${sid})`,
+			`D:P(D;OICI;FA;;;WD)(A;OICI;FA;;;${sid})`,
+		]) {
+			const { calls, io } = fakeIo([list, granted], true)
+			restrictToOwnerWindowsWith('C:\\d', false, io)
+			expect(calls, list).toHaveLength(1)
+			expect(calls[0], list).toContain('/grant:r')
+		}
+	})
+
+	it('looks for the marker of an unproved grant only after it has read the list', () => {
+		// The other order misses a grant another process starts between the two.
+		const order: string[] = []
+		restrictToOwnerWindowsWith('C:\\d', false, {
+			...fakeIo([], true).io,
+			marker: {
+				present: () => order.push('marker') < 0,
+				leave: () => {},
+				remove: () => {},
+			},
+			readSddl: () => {
+				order.push('list')
+				return `D:PAI(A;OICI;FA;;;${sid})`
+			},
+		})
+		expect(order).toEqual(['list', 'marker'])
+	})
+
+	it('grants a directory whose list cannot be read', () => {
+		const lists: (string | null)[] = [null, `D:PAI(A;OICI;FA;;;${sid})`]
+		const { calls, io } = fakeIo([], true)
+		restrictToOwnerWindowsWith('C:\\d', false, { ...io, readSddl: () => lists.shift() ?? null })
+		expect(calls).toHaveLength(1)
 	})
 
 	it('removes a logon session and a group left on a new file, then proves it', () => {

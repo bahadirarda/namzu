@@ -18,6 +18,13 @@ import {
 } from './icons.js'
 import { Button } from './ui/button.js'
 import './conversation-actions-menu.css'
+import {
+	keyboardTaken,
+	openContextMenuByKey,
+	ownRightClicksOnly,
+	ownTouchesOnly,
+	useHeldPress,
+} from './context-menu-rules.js'
 import { MENU_OFFSET } from './menu-metrics.js'
 import {
 	type ProjectMenuEntry,
@@ -62,6 +69,10 @@ export interface ProjectRowActions {
 	onRemove: () => void
 }
 
+// These open a dialog, a page or another list, and so own the keyboard afterwards. Every other item
+// leaves the person where they were.
+const TAKES_FOCUS = new Set<ProjectMenuEntry['id']>(['edit', 'archive', 'archived', 'remove'])
+
 function ProjectMenuItems({
 	actions,
 	accepted,
@@ -69,8 +80,8 @@ function ProjectMenuItems({
 	actions: ProjectRowActions
 	accepted: { current: boolean }
 }) {
-	const run = (action: () => void) => () => {
-		accepted.current = true
+	const run = (id: ProjectMenuEntry['id'], action: () => void) => () => {
+		if (TAKES_FOCUS.has(id)) accepted.current = true
 		action()
 	}
 	const handlers: Record<ProjectMenuEntry['id'], (() => void) | undefined> = {
@@ -84,7 +95,6 @@ function ProjectMenuItems({
 		terminal: actions.onOpenTerminal,
 		archive: actions.onArchiveChats,
 		archived: actions.onArchived,
-		// Restart stays open-ended: it keeps the menu's focus handling as before.
 		restart: actions.onRestart,
 		remove: actions.onRemove,
 	}
@@ -123,7 +133,7 @@ function ProjectMenuItems({
 							aria-keyshortcuts={entry.key}
 							data-destructive={entry.destructive ? '' : undefined}
 							disabled={entry.disabled}
-							onClick={entry.id === 'restart' ? action : run(action)}
+							onClick={run(entry.id, action)}
 						>
 							<Icon aria-hidden="true" />
 							<span className="conversation-actions-label">{entry.label}</span>
@@ -168,14 +178,26 @@ export function ProjectContextMenu({
 	actions: ProjectRowActions
 }) {
 	const accepted = useRef(false)
+	const held = useHeldPress()
 	return (
 		<ContextMenu.Root
-			onOpenChange={(open) => {
+			onOpenChange={(open, details) => {
+				if (held.keep(open, details)) return
 				if (open) accepted.current = false
 				onOpenChange?.(open)
 			}}
 		>
-			<ContextMenu.Trigger render={render}>{children}</ContextMenu.Trigger>
+			<ContextMenu.Trigger
+				render={render}
+				onContextMenu={(event) => {
+					ownRightClicksOnly(event)
+					held.pressed(event)
+				}}
+				onTouchStart={ownTouchesOnly}
+				onKeyDown={openContextMenuByKey}
+			>
+				{children}
+			</ContextMenu.Trigger>
 			<ContextMenu.Portal>
 				<ContextMenu.Positioner
 					collisionPadding={FLOATING_PADDING}
@@ -186,7 +208,10 @@ export function ProjectContextMenu({
 						className="conversation-actions-popup"
 						aria-label={label}
 						onKeyDown={pressMenuKey}
-						finalFocus={() => (accepted.current ? false : (restoreFocus() ?? true))}
+						onMouseUpCapture={held.released}
+						finalFocus={() =>
+							accepted.current || keyboardTaken() ? false : (restoreFocus() ?? true)
+						}
 					>
 						<ProjectMenuItems actions={actions} accepted={accepted} />
 					</ContextMenu.Popup>
@@ -241,7 +266,9 @@ export function ProjectMoreMenu({
 						className="conversation-actions-popup"
 						aria-label={label}
 						onKeyDown={pressMenuKey}
-						finalFocus={() => (accepted.current ? false : (restoreFocus() ?? true))}
+						finalFocus={() =>
+							accepted.current || keyboardTaken() ? false : (restoreFocus() ?? true)
+						}
 					>
 						<ProjectMenuItems actions={actions} accepted={accepted} />
 					</Menu.Popup>

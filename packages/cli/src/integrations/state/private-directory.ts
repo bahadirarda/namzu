@@ -32,7 +32,8 @@ export function ensurePrivateStateDirectory(stateRoot: string, segment: string):
 	}
 
 	const path = join(stateRoot, segment)
-	mkdirSync(path, { recursive: true, mode: PRIVATE_DIRECTORY_MODE })
+	// `mkdirSync` answers with a path only when this call made the folder.
+	const created = mkdirSync(path, { recursive: true, mode: PRIVATE_DIRECTORY_MODE }) !== undefined
 	const entry = lstatSync(path)
 	if (entry.isSymbolicLink() || !entry.isDirectory()) {
 		throw new Error(`Namzu state partition must be a real directory: ${path}`)
@@ -41,6 +42,6 @@ export function ensurePrivateStateDirectory(stateRoot: string, segment: string):
 	// POSIX reads back the tightened mode; Windows replaces inheritance with a
 	// inheritable current-user ACL, permits an existing LocalSystem grant, and reads that
 	// descriptor back. Windows chmod controls only the read-only attribute.
-	restrictToOwnerOnce(path)
+	restrictToOwnerOnce(path, { created })
 	return path
 }

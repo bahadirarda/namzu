@@ -113,8 +113,10 @@ const defined = <T extends object>(value: T): T =>
 
 export async function readDesktopSavedCost(
 	logPath: string,
+	/** The log's records, where the caller has just read them. */
+	records?: readonly object[],
 ): Promise<Pick<UsageNotification, 'cost' | 'costDescription'> | undefined> {
-	const reading = await readSessionTreeCost(logPath)
+	const reading = await readSessionTreeCost(logPath, records)
 	if (!reading.hasCalls) return undefined
 	const cost = reading.cost
 	return cost.unpricedTokens === 0 && cost.includedTokens === undefined

@@ -5,6 +5,7 @@ import type {
 	PalComputerSetupRunning,
 	PalComputerSetupState,
 } from '../shared/pal-computer-setup.js'
+import { computerNotSetUp } from './pal-computer-notice.js'
 import type { PalStartCard, PalStartEntry, palWaitingLine } from './pal-start-model.js'
 
 /** "351 MB", "1.2 GB": what a person reads, never a byte count. */
@@ -239,6 +240,20 @@ export function palComputerRowView(input: PalComputerRowInput): PalComputerRowVi
 }
 
 type WaitingLine = ReturnType<typeof palWaitingLine>
+
+/**
+ * Whether the Pal panel says this computer lacks what a Pal's computer runs on, with the way to get
+ * Docker. Not before this PC has answered what it needs, and not where setup is offered: its row is
+ * the surface then.
+ */
+export function setupMissingOnPanel(
+	setupAvailable: boolean,
+	setupPending: boolean,
+	computer: { status: string; notice?: string } | undefined,
+): boolean {
+	if (setupAvailable || setupPending) return false
+	return computerNotSetUp(computer?.status ?? '', computer?.notice)
+}
 
 /** The entry as the Windows setup sees it: Docker's help never applies there. */
 export function withoutDockerHelp(

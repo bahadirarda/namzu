@@ -345,6 +345,18 @@ export class LogFolder {
 		} catch {
 			return
 		}
+		this.#record(record, lineStart)
+	}
+
+	/**
+	 * Fold a record already read and parsed, for a caller that holds a log's records and so has no
+	 * bytes to feed. Where a resumed fold would start (`from`) is not kept up to date by these.
+	 */
+	feedRecord(record: object): void {
+		this.#record(record as Record<string, unknown>, this.#tailOffset)
+	}
+
+	#record(record: Record<string, unknown>, lineStart: number): void {
 		const ts = parseTs(record.ts)
 		switch (record.type) {
 			case 'session_started': {

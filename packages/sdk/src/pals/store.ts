@@ -183,7 +183,7 @@ function latestRevision(home: string, workspaceRoot: string, id: string): number
 export class DiskPalStore implements PalStore {
 	readonly root: string
 	readonly workspaceRoot: string
-	private readonly secureDirectory: (path: string) => void
+	private readonly secureDirectory: NonNullable<DiskPalStoreOptions['secureDirectory']>
 	constructor(options: DiskPalStoreOptions) {
 		this.root = homePath(options.root)
 		this.workspaceRoot = homePath(options.workspaceRoot)
@@ -232,13 +232,13 @@ export class DiskPalStore implements PalStore {
 		assertDirectory(this.workspaceRoot)
 		// Exclusive directory allocation: pre-existing contents are never adopted or trusted.
 		mkdirSync(p.workspace, { mode: 0o700 })
-		this.secureDirectory(p.workspace)
+		this.secureDirectory(p.workspace, true)
 		assertDirectory(p.workspace)
 		if (readdirSync(p.workspace).length !== 0) throw new Error('New Pal workspace must be empty.')
 		mkdirSync(p.palDir, { mode: 0o700 })
-		this.secureDirectory(p.palDir)
+		this.secureDirectory(p.palDir, true)
 		mkdirSync(p.revisions, { mode: 0o700 })
-		this.secureDirectory(p.revisions)
+		this.secureDirectory(p.revisions, true)
 		const definition: PalDefinition = {
 			v: 1,
 			kind: 'pal',

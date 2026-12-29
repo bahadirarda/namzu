@@ -10,6 +10,7 @@ import {
 	pluginIsOff,
 	usePluginInventory,
 } from './composer-plugins.js'
+import { unlessAnotherMenu } from './context-menu-rules.js'
 import {
 	BlocksIcon,
 	ChevronRightIcon,
@@ -137,7 +138,7 @@ export function ComposerAddMenu({
 					<Menu.Popup
 						className="menu-popup composer-add-popup"
 						aria-label="Add to the message"
-						finalFocus={inputRef}
+						finalFocus={unlessAnotherMenu(inputRef)}
 					>
 						{attach && (
 							<Menu.Item

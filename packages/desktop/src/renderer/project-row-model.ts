@@ -229,6 +229,16 @@ export function failedToStart(
 	return project.status === 'error' && !project.missing && project.error !== PROJECT_PAUSED_ERROR
 }
 
+/**
+ * Whether the project's folder may be opened outside the app: main refuses one that is not trusted,
+ * and there is nothing to open for one that is not up or is gone.
+ */
+export function canOpenProjectFolder(
+	project: Pick<ProjectView, 'trusted' | 'status' | 'missing'>,
+): boolean {
+	return project.trusted && project.status === 'ready' && !project.missing
+}
+
 /** The menu's items in the order they are shown, from what the row can do. */
 export function projectMenuEntries(can: {
 	onPin?: unknown

@@ -117,6 +117,7 @@ import {
 	listRecentUpTo,
 	loadConversation,
 	loadConversationSnapshot,
+	loadStoredContext,
 	openSessionScope,
 	openSessions,
 	readConversationFacts,
@@ -245,9 +246,11 @@ import { BLAME_METHOD, createProjectBlame } from './desktop-host-blame.js'
 import {
 	BRANCHES_METHOD,
 	SWITCH_BRANCH_METHOD,
+	WORKTREE_BASE_METHOD,
 	projectBranches,
 	recordedDefaultBranch,
 	switchProjectBranch,
+	worktreeBase,
 } from './desktop-host-branch.js'
 import { createProjectChanges } from './desktop-host-changes.js'
 import { createCustomEndpointMethods } from './desktop-host-custom-endpoints.js'
@@ -2382,13 +2385,11 @@ export function createDesktopHostExtensions(
 		// count answers, read without starting one.
 		return withReadScope(async (state) => {
 			try {
-				const snapshot = await loadConversationSnapshot(state, asSessionId(id))
-				const modelKey = lastStoredModelKey(snapshot.records, snapshot.messages)
+				const { stored, modelKey } = await loadStoredContext(state, asSessionId(id))
 				return await storedContextReport({
 					sessionId: id,
 					detail,
-					records: snapshot.records,
-					messages: snapshot.messages,
+					stored,
 					limitsAt: (modelWindow) => storedLimits(id, modelKey, modelWindow),
 				})
 			} catch {
@@ -2528,6 +2529,12 @@ export function createDesktopHostExtensions(
 		return withReadScope(
 			async (state) => (await conversationCopy(cwd, sessionDirOf(state, sessionId)))?.folder ?? cwd,
 		)
+	}
+	/** Where a new worktree starts when the settings name the default branch: said for a menu label. */
+	const withStartsFrom = async <T extends object>(found: T | null, folder: string) => {
+		if (!found || loadConfig({ cwd }).worktrees?.baseRef !== 'default') return found
+		const startsFrom = await recordedDefaultBranch(folder)
+		return startsFrom ? { ...found, startsFrom } : found
 	}
 	/** The folder a Changes or Commit request is about: an added one it names, else the work folder. */
 	const repositoryFolderOf = async (params: Record<string, unknown>): Promise<string> => {
@@ -3873,7 +3880,7 @@ export function createDesktopHostExtensions(
 					(typeof before !== 'number' || !Number.isSafeInteger(before) || before < 0)
 				)
 					throw new Error('Invalid history position.')
-				const snapshot = await loadConversationSnapshot(state, asSessionId(id))
+				const snapshot = await loadConversationSnapshot(state, asSessionId(id), { kept: true })
 				const verifyArchive = params.archived !== undefined
 				if (verifyArchive && (ownedPal || params.archived !== snapshot.facts.archived))
 					throw new Error('This conversation’s archive status changed. Search again.')
@@ -3948,6 +3955,7 @@ export function createDesktopHostExtensions(
 				const cost = stored
 					? await readDesktopSavedCost(
 							state.paths.sessionLog({ sessionId: asSessionId(id) }),
+							snapshot.records,
 						).catch(() => undefined)
 					: undefined
 				const lastTurn = latest ? lastTurnStatus(standing) : undefined
@@ -4050,7 +4058,7 @@ export function createDesktopHostExtensions(
 					state,
 					id,
 					false,
-					await loadConversationSnapshot(state, asSessionId(id)),
+					await loadConversationSnapshot(state, asSessionId(id), { kept: true }),
 					Boolean(palAtWorkspace(cwd, state.root)),
 				)
 				const found = shown.find(
@@ -5010,12 +5018,20 @@ export function createDesktopHostExtensions(
 				throw new Error('Invalid branches request.')
 			if (!isTrusted(cwd)) return null
 			const folder = await workFolderOf(params.sessionId)
-			const listed = await projectBranches(folder)
-			const startsFrom =
-				listed && loadConfig({ cwd }).worktrees?.baseRef === 'default'
-					? await recordedDefaultBranch(folder)
-					: undefined
-			return listed && startsFrom ? { ...listed, startsFrom } : listed
+			return withStartsFrom(await projectBranches(folder), folder)
+		},
+		/** Whether a new conversation can be given a worktree, without listing any branch. */
+		[WORKTREE_BASE_METHOD]: async (params: Record<string, unknown> = {}) => {
+			if (
+				!params ||
+				typeof params !== 'object' ||
+				Array.isArray(params) ||
+				Object.keys(params).some((key) => key !== 'sessionId')
+			)
+				throw new Error('Invalid worktree request.')
+			if (!isTrusted(cwd)) return null
+			const folder = await workFolderOf(params.sessionId)
+			return withStartsFrom(await worktreeBase(folder), folder)
 		},
 		/** Switch to a branch, or create one and switch: only from the state the person was shown. */
 		[SWITCH_BRANCH_METHOD]: async (params: Record<string, unknown> = {}) => {

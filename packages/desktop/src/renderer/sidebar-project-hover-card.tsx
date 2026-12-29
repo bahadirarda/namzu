@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { FolderIcon, PinIcon } from './icons.js'
 import type { ProjectCardModel } from './project-row-model.js'
+import { expectHandBack, wasHandedBack } from './row-focus.js'
 import { HOVER_CARD_DELAY_MS } from './sidebar-hover-card.js'
 import { Button } from './ui/button.js'
 import { PreviewCard, PreviewCardPopup, PreviewCardTrigger } from './ui/preview-card.js'
@@ -47,6 +48,25 @@ export function ProjectHoverCardView({
 			)}
 		</div>
 	)
+}
+
+/**
+ * A right-click on the card is one on what lies under it in the sidebar, which the person aimed at:
+ * the card came up over it while the pointer rested on the row above.
+ */
+function rightClickUnder({ clientX, clientY }: { clientX: number; clientY: number }): void {
+	document
+		.elementsFromPoint(clientX, clientY)
+		.find((element) => element.closest('[data-app-sidebar]'))
+		?.dispatchEvent(
+			new window.MouseEvent('contextmenu', {
+				bubbles: true,
+				cancelable: true,
+				button: 2,
+				clientX,
+				clientY,
+			}),
+		)
 }
 
 /**
@@ -110,12 +130,17 @@ export function ProjectRowWithCard({
 							setOpen(false)
 						}}
 						onFocus={(event) => {
+							if (wasHandedBack(event.currentTarget)) return
 							if (event.currentTarget.matches(':focus-visible')) {
 								clear()
 								setOpen(true)
 							}
 						}}
-						onBlur={() => later(false, CLOSE_DELAY_MS)}
+						onBlur={(event) => {
+							// Another window was taken up: the row is handed the keyboard again on return.
+							if (!document.hasFocus()) expectHandBack(event.currentTarget)
+							later(false, CLOSE_DELAY_MS)
+						}}
 						onKeyDown={(event) => {
 							if (event.key === 'Escape' && open) {
 								event.stopPropagation()
@@ -134,6 +159,15 @@ export function ProjectRowWithCard({
 				sideOffset={4}
 				onPointerEnter={clear}
 				onPointerLeave={() => later(false, CLOSE_DELAY_MS)}
+				// The card lies over the rows below. A right-click on it is not one on the row it belongs
+				// to: it takes the card away and reaches the row under it.
+				onContextMenu={(event) => {
+					event.preventDefault()
+					event.stopPropagation()
+					clear()
+					setOpen(false)
+					rightClickUnder(event)
+				}}
 			>
 				<ProjectHoverCardView
 					model={model}

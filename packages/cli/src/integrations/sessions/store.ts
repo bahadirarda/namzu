@@ -40,6 +40,7 @@ import {
 	type SessionIndex,
 	type SessionLease,
 	type SessionLog,
+	SessionLogIntegrityError,
 	SessionPaths,
 	type SessionRecord,
 	type SessionRecordDraft,
@@ -93,6 +94,7 @@ import {
 import { titleFromMessages } from './display-title.js'
 import { copyJobEnds, withJobEnds } from './job-ends.js'
 import { rememberJournal } from './journal-trail.js'
+import type { KeptContextAnswer } from './kept-log.js'
 import { type StoredShellRecord, sortShellRecords } from './pending-shell.js'
 import { wordsOf } from './person-words.js'
 import { readSavedFolders, saveFolders } from './saved-folders.js'
@@ -604,6 +606,30 @@ export async function readConversationFacts(
 }
 
 /**
+ * What was already read of each log. Loaded when first asked for: only an engine that answers
+ * screens reads this way, and every other start is spared it.
+ */
+let keptLogs: typeof import('./kept-log.js') | undefined
+async function keptLog(): Promise<typeof import('./kept-log.js')> {
+	keptLogs ??= await import('./kept-log.js')
+	return keptLogs
+}
+
+/**
+ * The same facts for a caller that only answers with them (a screen asking about a
+ * conversation): what this process already read of the log is used while the file is
+ * unchanged, and only what was appended is read when it grew (see `kept-log.ts`).
+ * Whatever writes to the log uses {@link readConversationFacts}.
+ */
+export async function readKeptConversationFacts(
+	s: Pick<CliSessions, 'paths'>,
+	sessionId: SessionId,
+): Promise<ConversationFacts | null> {
+	const { readKeptFacts } = await keptLog()
+	return await readKeptFacts(conversationLogPath(s, sessionId), sessionId)
+}
+
+/**
  * One conversation's facts together with every record of its log, for the
  * callers that fold messages, titles or a transcript from them. It keeps the
  * whole log in memory; a caller that only asks about the conversation uses
@@ -636,7 +662,11 @@ async function readSessionEntity(
 	tenantId: TenantId,
 ): Promise<Session | null> {
 	if (!isEntityId(sessionId, 'session')) return null
-	const facts = await readConversationFacts(s, sessionId, 'tolerant')
+	// A damaged log still says whose it is up to the damage, which the kept read does not give.
+	const facts = await readKeptConversationFacts(s, sessionId).catch((error) => {
+		if (!(error instanceof SessionLogIntegrityError)) throw error
+		return readConversationFacts(s, sessionId, 'tolerant')
+	})
 	if (!facts) return null
 	const recordedTenant = facts.started.tenantId
 	if (recordedTenant !== undefined && recordedTenant !== tenantId) return null
@@ -662,7 +692,10 @@ async function hasSessionLog(
 	tenantId: TenantId,
 ): Promise<boolean> {
 	if (!isEntityId(sessionId, 'session')) return false
-	const started = await readSessionStart(conversationLogPath(s, sessionId), sessionId)
+	const file = conversationLogPath(s, sessionId)
+	// Nothing is kept unless a kept read has been asked for.
+	const started =
+		(await keptLogs?.keptStart(file, sessionId)) ?? (await readSessionStart(file, sessionId))
 	if (!started) return false
 	return started.tenantId === undefined || started.tenantId === tenantId
 }
@@ -1093,15 +1126,59 @@ export async function loadConversation(
 	return (await loadConversationSnapshot(s, sessionId)).messages
 }
 
+/** How a read that answers a screen, or opens a conversation, may use what was already read. */
+export interface KeptReadOptions {
+	/**
+	 * Use the log this process already read while the file is unchanged. Left out, the log is read
+	 * from byte 0, as whatever writes to it needs.
+	 */
+	readonly kept?: boolean
+}
+
 /** Read one admitted journal snapshot with its folded history for display projections. */
 export async function loadConversationSnapshot(
 	s: ConversationReadContext,
 	sessionId: SessionId,
+	options: KeptReadOptions = {},
 ): Promise<{ messages: Message[]; records: readonly SessionRecord[]; facts: ConversationRecords }> {
-	const facts = await requireConversationRecordsInScope(s, sessionId, 'load conversation history')
+	const facts = options.kept
+		? await requireKeptRecordsInScope(s, sessionId, 'load conversation history')
+		: await requireConversationRecordsInScope(s, sessionId, 'load conversation history')
 	const messages = await foldConversation(s, sessionId, facts.records)
 	rememberJournal(messages, withJobEnds(s.paths, sessionId, facts.records))
+	if (options.kept) {
+		const { noteKeptContext } = await keptLog()
+		noteKeptContext(conversationLogPath(s, sessionId), facts.records, messages)
+	}
 	return { messages, records: facts.records, facts }
+}
+
+async function requireKeptRecordsInScope(
+	s: ConversationReadContext,
+	sessionId: SessionId,
+	op: string,
+	options: { readonly take?: boolean } = {},
+): Promise<ConversationRecords> {
+	const { readKeptRecords } = await keptLog()
+	const read = await readKeptRecords(conversationLogPath(s, sessionId), sessionId, options)
+	const facts = read ? { ...read.facts, records: read.records } : null
+	return assertInScope(s, sessionId, op, facts)
+}
+
+/**
+ * The context figures of a conversation no engine holds, and the model they are for: from the
+ * records alone where they say both, so the messages are folded only for a log that does not.
+ */
+export async function loadStoredContext(
+	s: ConversationReadContext,
+	sessionId: SessionId,
+): Promise<KeptContextAnswer> {
+	const { contextAnswerOf, readKeptContext } = await keptLog()
+	const kept = await readKeptContext(conversationLogPath(s, sessionId), sessionId)
+	assertInScope(s, sessionId, 'load conversation history', kept?.facts ?? null)
+	if (kept?.answer) return kept.answer
+	const { records, messages } = await loadConversationSnapshot(s, sessionId, { kept: true })
+	return contextAnswerOf(records, messages)
 }
 
 /**
@@ -1114,12 +1191,20 @@ export async function loadConversationSnapshot(
 export async function loadResumableConversation(
 	s: ConversationReadContext,
 	sessionId: string,
+	options: KeptReadOptions = {},
 ): Promise<Message[]> {
 	const checked = asSessionId(sessionId)
-	const facts = await requireConversationRecordsInScope(s, checked, 'resume conversation')
+	// Taken, not shared: the messages go to a session that may change them.
+	const facts = options.kept
+		? await requireKeptRecordsInScope(s, checked, 'resume conversation', { take: true })
+		: await requireConversationRecordsInScope(s, checked, 'resume conversation')
 	assertWritableConversation(facts, checked, 'resume conversation')
 	const messages = await foldConversation(s, checked, facts.records)
 	rememberJournal(messages, withJobEnds(s.paths, checked, facts.records))
+	if (options.kept) {
+		const { noteKeptContext } = await keptLog()
+		noteKeptContext(conversationLogPath(s, checked), facts.records, messages)
+	}
 	return messages
 }
 

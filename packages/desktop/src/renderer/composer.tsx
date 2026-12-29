@@ -122,6 +122,7 @@ import { ComposerSkillSave } from './composer-skill-save.js'
 import { ComposerSlashMenu, SLASH_MENU_ID } from './composer-slash-menu.js'
 import { ComposerSurface } from './composer-surface.js'
 import { useTwoPartDock } from './composer-two-part.js'
+import { anotherMenuOpen, unlessAnotherMenu } from './context-menu-rules.js'
 import { heldListing, listingAge } from './file-listing.js'
 import { prepareIndex } from './file-panel/file-search.js'
 import { automaticChoiceNote } from './first-open-note.js'
@@ -1674,7 +1675,7 @@ export function Composer({
 				aria-label="Attachments and message settings"
 				className="pal-composer-tools"
 				// A pick hands the keyboard back to the message box, not to the plus button.
-				finalFocus={inputRef}
+				finalFocus={unlessAnotherMenu(inputRef)}
 			>
 				<Button
 					variant="ghost"
@@ -1719,8 +1720,12 @@ export function Composer({
 			open={plusOpen}
 			onOpenChange={(next) => {
 				setPlusOpen(next)
-				// Closing hands the keyboard back to the box, whichever way the menu was left.
-				if (!next) requestAnimationFrame(() => inputRef.current?.focus())
+				// Closing hands the keyboard back to the box, whichever way the menu was left, unless a
+				// menu opened by that same press has it.
+				if (!next)
+					requestAnimationFrame(() => {
+						if (!anotherMenuOpen()) inputRef.current?.focus()
+					})
 			}}
 			inputRef={inputRef}
 			hostRef={hostRef}
@@ -2662,7 +2667,7 @@ export function Composer({
 													>
 														<Menu.Popup
 															className="conversation-actions-popup"
-															finalFocus={inputRef}
+															finalFocus={unlessAnotherMenu(inputRef)}
 														>
 															<Menu.Item
 																className="conversation-actions-item"

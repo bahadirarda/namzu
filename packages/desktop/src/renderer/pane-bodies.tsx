@@ -29,6 +29,7 @@ import {
 	useBrowserFind,
 } from './browser-view-tools.js'
 import { BrowsingHistoryDialog } from './browsing-history-dialog.js'
+import { useHeldPress } from './context-menu-rules.js'
 import { useDevServerCard } from './dev-server-cards.js'
 import { useServerLog } from './dev-server-log.js'
 import { DevServerStart } from './dev-server-start.js'
@@ -94,6 +95,7 @@ export function PaneTabs({
 	onMove?: (id: string, to: number) => void
 }) {
 	const scroller = useRef<HTMLDivElement>(null)
+	const held = useHeldPress()
 	const shown = useRef(active)
 	shown.current = active
 	// The shown tab is always in view, however narrow the pane: when it changes, when a tab is
@@ -196,8 +198,8 @@ export function PaneTabs({
 						)
 						if (!menu || tab.fixed) return shell
 						return (
-							<ContextMenu.Root key={tab.id}>
-								<ContextMenu.Trigger render={shell} />
+							<ContextMenu.Root key={tab.id} onOpenChange={held.keep}>
+								<ContextMenu.Trigger render={shell} onContextMenu={held.pressed} />
 								<ContextMenu.Portal>
 									<ContextMenu.Positioner
 										collisionPadding={FLOATING_PADDING}
@@ -208,6 +210,7 @@ export function PaneTabs({
 											className="conversation-actions-popup"
 											aria-label={tab.label}
 											data-browser-keys
+											onMouseUpCapture={held.released}
 										>
 											{menu(tab.id)}
 										</ContextMenu.Popup>
