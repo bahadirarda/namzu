@@ -1,5 +1,35 @@
 # @namzu/desktop
 
+## 0.8.118
+
+### Patch Changes
+
+- 8183a44: Starting the app on a new conversation shows it sooner: its screen, with what you had typed, no longer waits for the list of all conversations to be read. You can type straight away; sending opens when the engine is ready, and the sidebar fills when the list arrives.
+- 8183a44: Going back to a long conversation you had scrolled up in no longer shows a place further down for a moment before the one you left, when the replies below that place are long.
+- 8183a44: The window now rests while a background task panel is open or something runs in the background. The list of tasks is read every two seconds, and an answer that says the same as the last one no longer redraws the window.
+- 8183a44: On Linux with the accessibility service, Computer Use no longer types or presses into a password field on a screen picture either: before a key or a press, the focused control and the control under the pointer are read, and a password field is answered "not delivered". Where the service does not answer, nothing is sent. A program that does not speak to the service is not protected: where no window reports being in front, input is sent as before. In a window too large to read to its end, the window is asked what is at the point, and where it cannot say, or does not say where it is, nothing is pressed; text is typed there only when the control with the keyboard was read. Under Wayland, where a window does not say where it is, a press is also held back while the window in front shows a password field; its other controls can still be used by ref. Without the accessibility service nothing changes.
+- 8183a44: On Windows, Computer Use now knows a password field by the system's own mark instead of by words in its name, and neither types nor presses into one. A press on it, or a key that would write into it, is answered "not delivered"; a text with a Tab or a new line in it is checked again before each part. Tab, Shift+Tab, Escape and the keys that move about still pass. Where the window that would take the keys cannot be read, or a running host does not list the windows, nothing is sent. A window with more controls than one read lists is still answered for. A field that takes writing and does not say whether it takes a password is treated as one.
+
+  Package users: `A11yNode` has a new `secure` field, and the native helper's snapshot nodes carry it. A Windows read that is cut short by `maxNodes` or `maxDepth` now also lists, past the limit, a control that has the keyboard or is a password field.
+
+- 8183a44: In a desktop conversation, a helper, teammate, project thread or workflow agent that loses the network now waits for it and goes on with what it had, as in the terminal. It gave up after about three minutes and was marked failed or paused, and a project thread stopped that way could not be continued. Its row reads "Waiting for the network". Stop and closing the app still end it at once, and a model server on this computer or the local network keeps its counted tries.
+
+  The desktop host's lists of live agents and of workflow agents have a new optional field, `waiting`, set to `"connection"` while a running agent has no network.
+
+- 8183a44: In a desktop conversation, a reply that loses the network now waits for it and goes on where it was, as in the terminal, and its line reads "Waiting for the network". It stopped after about three minutes, and stopping ended the background agents still waiting beside it, shown as cancelled. Stop ends the wait at once. A model server on this computer or the local network, and a conversation with a fallback provider, keep their counted tries.
+
+  The protocol's `provider_retry` update has a new optional field, `waiting`, set to `"connection"` for a try that is waiting for the network, and those tries are no longer counted in a failed reply's `stopDetail.retries`.
+
+- 8183a44: A local page without web access that Namzu opens in its own Browser tab can no longer reach a server through a WebRTC connection made from a frame of the page. If such a page tries to make one, its process is ended and the tab shows that the page crashed. The page otherwise loads as before, and whoever is driving the tab stays on it.
+- 8183a44: A project's engine is no longer put to sleep while a background agent of one of its conversations is still running, which ended that agent.
+- 8183a44: Typing, pressing and switching do less work, most of all with many conversations or long ones. The search box's list is now made only while the box is open, the sidebar is measured only when it changes, and the times in a transcript are written without being set up again at each redraw.
+- Updated dependencies [8183a44]
+- Updated dependencies [8183a44]
+- Updated dependencies [8183a44]
+- Updated dependencies [8183a44]
+  - @namzu/computer-use@5.4.0
+  - @namzu/sdk@93.4.0
+
 ## 0.8.117
 
 ### Patch Changes

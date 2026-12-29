@@ -1,5 +1,15 @@
 # @namzu/sdk
 
+## 93.4.0
+
+### Minor Changes
+
+- 8183a44: In a desktop conversation, a reply that loses the network now waits for it and goes on where it was, as in the terminal, and its line reads "Waiting for the network". It stopped after about three minutes, and stopping ended the background agents still waiting beside it, shown as cancelled. Stop ends the wait at once. A model server on this computer or the local network, and a conversation with a fallback provider, keep their counted tries.
+
+  The protocol's `provider_retry` update has a new optional field, `waiting`, set to `"connection"` for a try that is waiting for the network, and those tries are no longer counted in a failed reply's `stopDetail.retries`.
+
+- 8183a44: A turn's time limit (`timeoutMs`) no longer counts the time its own request had no connection to the provider, when the turn waits for it (`retry.connectionWait`). A turn that waited out a long outage is no longer ended for the outage, and the checkpoint's `guards.elapsedMs` leaves the same time out. The exported `CheckpointManager` has a new method, `discountElapsed(ms)`.
+
 ## 93.3.0
 
 ### Minor Changes

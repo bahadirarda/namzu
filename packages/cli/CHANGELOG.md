@@ -1,5 +1,26 @@
 # @namzu/cli
 
+## 75.4.0
+
+### Minor Changes
+
+- 8183a44: In a desktop conversation, a helper, teammate, project thread or workflow agent that loses the network now waits for it and goes on with what it had, as in the terminal. It gave up after about three minutes and was marked failed or paused, and a project thread stopped that way could not be continued. Its row reads "Waiting for the network". Stop and closing the app still end it at once, and a model server on this computer or the local network keeps its counted tries.
+
+  The desktop host's lists of live agents and of workflow agents have a new optional field, `waiting`, set to `"connection"` while a running agent has no network.
+
+### Patch Changes
+
+- 8183a44: In a desktop conversation, a reply that loses the network now waits for it and goes on where it was, as in the terminal, and its line reads "Waiting for the network". It stopped after about three minutes, and stopping ended the background agents still waiting beside it, shown as cancelled. Stop ends the wait at once. A model server on this computer or the local network, and a conversation with a fallback provider, keep their counted tries.
+
+  The protocol's `provider_retry` update has a new optional field, `waiting`, set to `"connection"` for a try that is waiting for the network, and those tries are no longer counted in a failed reply's `stopDetail.retries`.
+
+- Updated dependencies [8183a44]
+- Updated dependencies [8183a44]
+- Updated dependencies [8183a44]
+- Updated dependencies [8183a44]
+  - @namzu/computer-use@5.4.0
+  - @namzu/sdk@93.4.0
+
 ## 75.3.0
 
 ### Minor Changes
