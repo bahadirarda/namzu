@@ -1,5 +1,20 @@
 # @namzu/cli
 
+## 75.3.0
+
+### Minor Changes
+
+- ab52de9: The desktop host can run a person's own `!` command: `namzu/shell/run` runs it in the conversation's folder, in the person's shell, and answers with the record the terminal keeps; `namzu/shell/stop` ends it. A message that is such a record is marked as a command in the conversation, and a conversation that opened with one is named after the command.
+
+### Patch Changes
+
+- ab52de9: Setting descriptions are one sentence each. In the Desktop app, a setting with nothing saved now shows its default inside the empty field, and the line under the row that repeated the default or the allowed range is gone; a number outside the range is still refused with the bound it must meet.
+- ab52de9: The skills of a tool server whose skills switch is on are listed in the `/` menu before the first message of a conversation, and as soon as the switch goes on. Before, they appeared only after a message had started the server. To list them the server is started once on its own and closed again; a server that asks for approval before use, or whose switch is off, is not started.
+- ab52de9: A reply's sources are named once. In a Desktop session with hosted search the model is told that the app lists the cited pages, and the list of addresses is no longer added under the reply's words. A reply written in a terminal reads as before, and one written in the Desktop app and reopened in a terminal shows its cited addresses under it. An exported conversation lists each source once, with every passage quoted from it, and leaves out the list of the same addresses the search added under the reply. A reopened conversation no longer loses sources of a reply that cited a few pages many times.
+- Updated dependencies [ab52de9]
+  - @namzu/sdk@93.3.0
+  - @namzu/anthropic@7.10.0
+
 ## 75.2.2
 
 ### Patch Changes

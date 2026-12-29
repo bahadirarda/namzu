@@ -1,5 +1,19 @@
 # @namzu/desktop
 
+## 0.8.117
+
+### Patch Changes
+
+- ab52de9: A folder given to a project while its engine was still connecting is now told to the engine. It showed in the project's settings, but the replies of that project did not know about it until the next change of its folders or the next start.
+- ab52de9: Setting descriptions are one sentence each. In the Desktop app, a setting with nothing saved now shows its default inside the empty field, and the line under the row that repeated the default or the allowed range is gone; a number outside the range is still refused with the bound it must meet.
+- ab52de9: Type `!` into an empty message box to run a shell command in the conversation's folder, as in the terminal. The command and its output stand in the conversation and are sent to the model, which answers. Stop ends a command that is still running, also one run while a reply is being written: no reply starts for it, and what it printed waits in the list above the box. A command line takes only what you typed: quoted passages and files stay for your next message. It stays a command line over a restart, and with the Worktree switch on it runs in the worktree. A pasted or recalled line that starts with `!` is still an ordinary message.
+- ab52de9: Three commands can be given a key in Settings, Keyboard: Raise effort, Lower effort and Toggle plan mode. None has a key until you set one. Each acts on the message box as it stands and leaves what is written in it; the effort stops at its lowest and highest level, and turning plan mode off goes back to the permissions the conversation had before.
+- ab52de9: The skills of a tool server whose skills switch is on are listed in the `/` menu before the first message of a conversation, and as soon as the switch goes on. Before, they appeared only after a message had started the server. To list them the server is started once on its own and closed again; a server that asks for approval before use, or whose switch is off, is not started.
+- ab52de9: A reply that used web search names its pages once, in the numbered Sources list under it. The row of site names between the reply and that list is gone, and so is the list of addresses the search added under the reply's words, in older conversations too. A list of links that the reply wrote itself stays. In new replies a small site name stands at the end of the passage each page supports. Copy with citations and Read aloud name the pages once as well.
+- ab52de9: A conversation picked in the sidebar or from a tab keeps the message box while its history is read. What you type right away goes into that conversation's box, after any words it already kept, and Enter is carried out once the read ends.
+- Updated dependencies [ab52de9]
+  - @namzu/sdk@93.3.0
+
 ## 0.8.116
 
 ### Patch Changes
