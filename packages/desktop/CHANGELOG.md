@@ -1,5 +1,35 @@
 # @namzu/desktop
 
+## 0.8.119
+
+### Patch Changes
+
+- 77189df: Opening a long conversation shows its words sooner and is ready to use much sooner: its history is read once for everything the screen asks, the saved cost among it.
+- 77189df: Showing a new conversation in a Git project no longer reads every branch and walks the whole work tree for changed files. The Worktree switch needs only to know that there is a commit, which takes one `git` call. The list is read when the branch menu opens, as before.
+- 77189df: Coming back to a long conversation is quicker: what it shows besides its words (the context figure, the goal, whether the last reply can be retried) is answered from what the engine already read, instead of reading the whole history again for each. If the history changed in the meantime, it is read again before anything is answered.
+- 77189df: Right-clicking a project behaves properly now.
+
+  - A second right-click, with a menu still open, gives the keyboard to the new menu. Enter no longer pressed the row behind it.
+  - On a Mac, a right press held for more than half a second no longer loses the menu when the button is let go in place.
+  - A press beside an open menu only closes it. It no longer also folded the sidebar, closed a panel or wrote a suggestion into the message box.
+  - A right-click on a project's hover card reaches the row under the card, which is the one aimed at, instead of opening the menu of the project above it.
+  - No second, identical menu from a right-click inside a menu, and no system "Copy" menu from a right-click beside a row.
+  - "Reveal in Finder" or "Open in File Explorer" is left out for a folder that is not trusted now.
+  - A card on the Projects page, and a project whose folder is gone, have the menu too.
+  - After Pin, Move up, Move down, Reset order, Move to section, Reveal or Remove, the keyboard stays on a project row, and closing a menu no longer raises the hover card.
+  - On a Mac, Shift+F10 opens the menu of a focused project or conversation.
+  - "Move to section" > "New section" keeps the keyboard in the name field, so typing and Enter no longer go to the row behind the dialog.
+  - A right-click made while another menu is open (the message box's "+", "More options" and the like) gives the keyboard to the menu it opens.
+  - A right-click on the button of an open row menu no longer puts a second copy of the menu on top.
+  - On a Mac, a pointer that slips during a quick right-click no longer picks a menu item.
+  - Closing Project settings from the keyboard, or coming back to the window, no longer raises a project's hover card.
+  - A project moved into a folded section, and a conversation pinned from its menu, no longer leave the keyboard nowhere or on another row.
+
+- 77189df: On Windows the app no longer starts PowerShell while its first window is loading. Whether the connection is metered is asked once the first screen is up, still before anything the app downloads by itself is looked for.
+- 77189df: On Windows the app no longer checks at every start what this PC needs for a Pal's computer. That check ran `reg`, `sc`, `wsl`, `wslc` and PowerShell, eight processes in all, and could take many seconds, also for someone with no Pal. It now runs when a Pal, the Pals page or an offer to start a Pal is on screen. A Start pressed while it is still running is carried out when the answer arrives, unless you press "Not now" or go somewhere else meanwhile. Until then the Pal panel does not ask you to get Docker.
+- Updated dependencies [77189df]
+  - @namzu/sdk@93.5.0
+
 ## 0.8.118
 
 ### Patch Changes
