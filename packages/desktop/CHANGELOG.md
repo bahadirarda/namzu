@@ -1,5 +1,25 @@
 # @namzu/desktop
 
+## 0.8.120
+
+### Patch Changes
+
+- bc2ef21: Background agents are no longer cancelled when the reply beside them pauses or fails (server errors, overload, a lost network with a fallback model, a refused key). They go on working; the resumed reply, or your next message, gets their results. Stop still stops them, also while a paused reply waits to try again. In the desktop app, an agent or workflow that needs your yes after its reply has ended still asks you, also when the question was already open. Picking another model or signing in again ends the agents that were kept this way, as before. An agent that Namzu ends now says it was stopped by Namzu, not by you.
+- bc2ef21: Enter pressed while a conversation is still being read now waits until the read is done. Now and then it was answered with "Still getting ready. Press Enter again in a moment." and nothing was sent.
+- bc2ef21: Pressing a conversation number shortcut while another conversation or a project's chat is still opening now shows the one you asked for last, also when it is the conversation you were leaving. It used to be ignored.
+- bc2ef21: Letters typed right after you press a project's name now all go to that project's chat, in the order you typed them. They could be split between two message boxes, joined on two lines, or lost. Enter pressed before the chat is there sends the message once it is; if you have typed on since, nothing is sent and all the words stay in the box. Nothing is sent either if you have pressed the name of another project, and Escape takes that Enter back without stopping a running reply.
+- bc2ef21: Words typed right after Restore conversation are no longer replaced by the restored message. The restored words now go first, then a blank line, then what the box holds, and Undo rewind takes out only the restored words if you have typed nothing since they arrived.
+- bc2ef21: Closing a second window no longer records an error in the app's log.
+- bc2ef21: In live voice, a task whose steps went out and that then ended by itself is no longer told to the voice model as failed, so it is not asked for again as a whole, also where its answer says in words that it did something. A task with a computer call that failed or was refused after its last step is not told as succeeded.
+- bc2ef21: A file you save while a reply is running is no longer listed under Outputs as if Namzu had made it. In a project folder, or a folder you added to it, a file counts when the reply wrote it, handed it over, or ran something and named the file in a command or in its answer. What a command only prints does not name a file, so a listing or a status check no longer adds your files, and a script that writes a file without ever naming it is no longer listed by itself. A reply that ran nothing adds no files, and a file saved after a reply ended is not counted for it, also while a command it started is still running.
+- Updated dependencies [bc2ef21]
+- Updated dependencies [bc2ef21]
+- Updated dependencies [bc2ef21]
+- Updated dependencies [bc2ef21]
+- Updated dependencies [bc2ef21]
+  - @namzu/sdk@93.5.1
+  - @namzu/computer-use@5.4.1
+
 ## 0.8.119
 
 ### Patch Changes

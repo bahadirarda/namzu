@@ -1,5 +1,13 @@
 # @namzu/sdk
 
+## 93.5.1
+
+### Patch Changes
+
+- bc2ef21: computer_use: a key or typed text sent after only a window's controls were read goes out in that call, into that window, instead of being held back for a screenshot and a second send. Clicks, scrolls and drags still wait for a picture to aim on, also in later calls. Where the window's application is not known, the key is held back as before, and where the window's picture names an application the tool does not type in, it is refused.
+- bc2ef21: computer_use with `requireFocusedWindow` (the floating bar and voice panel) runs a batch through: it no longer stops between typing and Enter, a click or a button, or between a click and the keys after it, so those steps do not have to be sent again. Each step is still checked as before: the exact window must be in front, a password field refuses keys, typing that stopped partway ends the batch, and the question before sending, deleting or paying is asked first.
+- bc2ef21: computer_use: an input that went out and could not be read back is answered `sent`, followed by the host's fact where it has one, instead of `sent, not confirmed` or `sent, no effect seen` with advice to check before repeating or to send again. A host that answers pointer or key input with a plain ok reads `sent` too, not `done`, and so does a control action on a host that does not classify it. `done, verified` still means the result was read back, failures keep their words, and the result data is unchanged.
+
 ## 93.5.0
 
 ### Minor Changes
