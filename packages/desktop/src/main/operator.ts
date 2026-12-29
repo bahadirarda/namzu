@@ -5990,7 +5990,14 @@ export class Operator {
 		const wanted = new Set(ids)
 		return (this.savedDesktop?.conversations ?? [])
 			.filter((item) => wanted.has(item.view.id))
-			.map((item) => this.displayConversation(item.view))
+			.map((item) => ({
+				...this.displayConversation(item.view),
+				// Before its folder is connected nothing is open yet: the saved record says whether
+				// anything was ever sent in it.
+				...(!this.conversations.has(item.view.id) && !item.hasPrompted && !item.view.palId
+					? { unsent: true as const }
+					: {}),
+			}))
 	}
 	/** The id the app's saved state already gave a project path, for the project record's first migration. */
 	savedProjectId(path: string): string | undefined {
@@ -13743,8 +13750,8 @@ export class Operator {
 	/**
 	 * Stops one project's engine and keeps everything about the project: its conversations are
 	 * marked to be loaded again, and the next request of any kind starts the engine and waits for
-	 * it. Refused, with false, while a reply, a question, a terminal, a background job or a
-	 * workflow is alive in it, so nothing is cut off.
+	 * it. Refused, with false, while a reply, a question, a terminal, a background job, a workflow or
+	 * an agent is alive in it, so nothing is cut off.
 	 */
 	async sleepProject(id: string, reason: 'idle' | 'cap' | 'memory' | 'restored'): Promise<boolean> {
 		const project = this.projects.get(id)
@@ -13753,8 +13760,9 @@ export class Operator {
 		const sessions = [...this.conversations.values()].filter(
 			(s) => s.view.projectId === id && s.client === client,
 		)
-		// Background jobs and workflow runs belong to a loaded conversation; any that runs, or
-		// cannot be told, keeps the engine awake.
+		// Background jobs, workflow runs and agents belong to a loaded conversation; any that runs, or
+		// cannot be told, keeps the engine awake. A background agent may say nothing for hours: it
+		// waits for the network without a limit.
 		for (const session of sessions) {
 			if (session.needsLoad || !this.mayHaveJobs(session)) continue
 			try {
@@ -13774,6 +13782,23 @@ export class Operator {
 					if (
 						!Array.isArray(reply?.runs) ||
 						reply.runs.some((run: { status?: unknown }) => run?.status === 'running')
+					)
+						return false
+				}
+				// Only a reply starts an agent.
+				if (session.hasPrompted && this.offersAgents(session.view.id)) {
+					const agents = (await client.request(
+						'namzu/agents/list',
+						{ sessionId: session.runtimeSessionId },
+						8_000,
+					)) as { live?: unknown } | undefined
+					// A held thread's row reads as running too; threads are asked about below.
+					if (
+						!Array.isArray(agents?.live) ||
+						agents.live.some(
+							(agent: { running?: unknown; thread?: unknown }) =>
+								agent?.running === true && agent.thread !== true,
+						)
 					)
 						return false
 				}

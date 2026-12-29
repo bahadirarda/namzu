@@ -15,6 +15,7 @@ import {
 import { type Adapter, AdapterUnavailableError } from './types.js'
 import { NativeWin32Adapter } from './win32-native.js'
 import { Win32PowerShellAdapter } from './win32-powershell.js'
+import { guardSecureFields } from './win32-secure.js'
 import { type WslProbes, isWsl, realWslProbes, wslChildEnv } from './wsl.js'
 
 /**
@@ -151,8 +152,11 @@ export class Win32Adapter {
 		const configured = fromEnvironment(env)
 		const backend: Win32Backend = options.backend ?? (configured.off ? 'powershell' : 'auto')
 		const ladder = options.foreground
-		const guard = (adapter: Adapter): Adapter =>
-			ladder ? guardForeground(adapter, ladder) : adapter
+		const guard = (adapter: Adapter): Adapter => {
+			// Whatever sends the input, a password field takes none.
+			const secured = guardSecureFields(adapter, options.a11y)
+			return ladder ? guardForeground(secured, ladder) : secured
+		}
 		const progress = options.onProgress ?? options.onNotice
 		const named = resolveNativeHelper(options.helper, env)
 		// Nothing named, on Windows itself (not WSL, whose helper needs the Windows side): the

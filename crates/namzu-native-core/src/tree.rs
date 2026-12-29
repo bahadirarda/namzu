@@ -77,6 +77,8 @@ pub struct RawNode {
     pub enabled: bool,
     pub offscreen: bool,
     pub focused: bool,
+    /// A password field, by `dictation::is_secure`: what it holds is not listed.
+    pub secure: bool,
     pub runtime_id: Vec<i32>,
     pub actions: Vec<Action>,
     /// None for a control that has no value, or whose value is a password.
@@ -103,6 +105,7 @@ impl RawNode {
             enabled: true,
             offscreen: false,
             focused: false,
+            secure: false,
             runtime_id: Vec::new(),
             actions: Vec::new(),
             value: None,
@@ -118,6 +121,12 @@ pub trait Source {
     type Handle: Clone;
     /// What the platform says about `h`.
     fn node(&self, h: &Self::Handle) -> RawNode;
+    /// Whether `h` has the keyboard or is a password field, which is all that is
+    /// asked of a control past a limit. Defaults to reading the whole of it.
+    fn marked(&self, h: &Self::Handle) -> bool {
+        let raw = self.node(h);
+        raw.focused || raw.secure
+    }
     /// The children of `h` in reading order; `None` when they cannot be listed.
     fn children(&self, h: &Self::Handle) -> Option<Vec<Self::Handle>>;
     /// `h` read again so that its own children are available in one call
@@ -172,8 +181,10 @@ fn wire_node(raw: &RawNode, index: u32, parent: i32, depth: u32) -> Node {
         enabled: raw.enabled,
         offscreen: raw.offscreen,
         focused: raw.focused,
+        secure: raw.secure,
         actions: raw.actions.clone(),
-        value: raw.value.as_deref().map(clip),
+        // Whatever the platform code handed over, a password field's text is not listed.
+        value: raw.value.as_deref().filter(|_| !raw.secure).map(clip),
         toggle: raw.toggle,
         expand: raw.expand,
         selected: raw.selected,
@@ -188,6 +199,8 @@ struct Acc<H> {
     total: u32,
     truncated: bool,
     max: usize,
+    /// Nodes listed although they are past a limit.
+    past: usize,
 }
 
 impl<H> Acc<H> {
@@ -199,6 +212,7 @@ impl<H> Acc<H> {
             total: 0,
             truncated: false,
             max: max as usize,
+            past: 0,
         }
     }
 
@@ -237,14 +251,29 @@ impl<H> Acc<H> {
     }
 }
 
-fn count_all<S: Source>(src: &S, h: &S::Handle) -> u32 {
-    let mut n = 1;
-    if let Some(kids) = src.children(h) {
-        for k in &kids {
-            n += count_all(src, k);
+/// The controls from `h` down, which are past a limit: counted, and listed only where one has the
+/// keyboard or is a password field, so that a read cut short still says where a key or a press
+/// would go. Such a node's parent is the nearest one that is listed.
+fn walk_past<S: Source>(
+    src: &S,
+    h: &S::Handle,
+    mut parent: i32,
+    depth: u32,
+    acc: &mut Acc<S::Handle>,
+) {
+    acc.total += 1;
+    let kids = src.children(h).unwrap_or_default();
+    if src.marked(h) {
+        let index = acc.push(src.node(h), h.clone(), parent, depth);
+        acc.past += 1;
+        if !kids.is_empty() {
+            acc.nodes[index].child_count = Some(kids.len() as u32);
         }
+        parent = index as i32;
     }
-    n
+    for k in &kids {
+        walk_past(src, k, parent, depth + 1, acc);
+    }
 }
 
 fn walk_into<S: Source>(
@@ -255,25 +284,21 @@ fn walk_into<S: Source>(
     max_depth: u32,
     acc: &mut Acc<S::Handle>,
 ) {
-    acc.total += 1;
-    if acc.nodes.len() >= acc.max || depth > max_depth {
+    if acc.nodes.len() - acc.past >= acc.max || depth > max_depth {
         acc.truncated = true;
-        if let Some(kids) = src.children(h) {
-            for k in &kids {
-                acc.total += count_all(src, k);
-            }
-        }
+        walk_past(src, h, parent, depth, acc);
         return;
     }
+    acc.total += 1;
     let index = acc.push(src.node(h), h.clone(), parent, depth);
     let Some(kids) = src.children(h) else {
         return;
     };
-    let before = acc.nodes.len();
+    let before = acc.nodes.len() - acc.past;
     for k in &kids {
         walk_into(src, k, index as i32, depth + 1, max_depth, acc);
     }
-    let added = acc.nodes.len() - before;
+    let added = acc.nodes.len() - acc.past - before;
     if added < kids.len() || depth + 1 > max_depth {
         acc.nodes[index].child_count = Some(kids.len() as u32);
     }
@@ -281,7 +306,9 @@ fn walk_into<S: Source>(
 
 /// The controls under `root`, depth first, at most `max_nodes` of them and
 /// `max_depth` levels down. Controls past a limit are counted in `total`, and
-/// a container whose children were not all listed carries `childCount`.
+/// a container whose children were not all listed carries `childCount`. Past
+/// either limit a control that has the keyboard or is a password field is
+/// listed all the same.
 pub fn walk<S: Source>(
     src: &S,
     root: &S::Handle,
@@ -377,6 +404,39 @@ mod tests {
     }
 
     #[test]
+    fn a_password_field_is_listed_with_its_mark_and_without_what_it_holds() {
+        // A sign-in form as the system could describe it: the code field says it is a password and
+        // no name, class or id on it says so.
+        let mut form = Fake::new(&[
+            ("Window", "Sign in", &[1, 2, 3]),
+            ("Edit", "Account", &[]),
+            ("Edit", "Code", &[]),
+            ("Button", "Continue", &[]),
+        ]);
+        form.raws[1].value = Some("ada".to_owned());
+        form.raws[2].secure = true;
+        form.raws[2].value = Some("4951".to_owned());
+        let w = walk(&form, &0, 400, 12);
+        let listed: Vec<(bool, Option<&str>)> = w
+            .nodes
+            .iter()
+            .map(|n| (n.secure, n.value.as_deref()))
+            .collect();
+        assert_eq!(
+            listed,
+            vec![
+                (false, None),
+                (false, Some("ada")),
+                (true, None),
+                (false, None),
+            ]
+        );
+        let wire = serde_json::to_value(&w.nodes).unwrap();
+        assert_eq!(wire[2]["secure"], serde_json::Value::Bool(true));
+        assert!(wire[1].get("secure").is_none());
+    }
+
+    #[test]
     fn a_whole_window_is_listed_depth_first_with_parents_and_depths() {
         let w = walk(&calculator(), &0, 400, 12);
         let shape: Vec<(i32, u32, &str)> = w
@@ -421,6 +481,27 @@ mod tests {
         assert_eq!(w.nodes[1].child_count, Some(2));
         // The window listed fewer than all its descendants but at least as many as its children.
         assert_eq!(w.nodes[0].child_count, None);
+    }
+
+    #[test]
+    fn past_a_limit_the_keyboard_and_password_fields_are_still_listed() {
+        let mut f = calculator();
+        // The second button has the keyboard and the text is a password field.
+        f.raws[3].focused = true;
+        f.raws[4].secure = true;
+        for (max_nodes, max_depth) in [(2, 12), (400, 1)] {
+            let w = walk(&f, &0, max_nodes, max_depth);
+            assert!(w.truncated);
+            assert_eq!(w.total, 5);
+            assert_eq!(w.handles, vec![0, 1, 3, 4]);
+            assert_eq!(w.identities.len(), 4);
+            // What is listed past a limit hangs from the nearest control that is listed, and does
+            // not count as its siblings having been listed.
+            let of = |h: usize| &w.nodes[w.handles.iter().position(|x| *x == h).unwrap()];
+            assert_eq!((of(3).parent, of(3).depth), (1, 2));
+            assert_eq!((of(4).parent, of(4).depth), (0, 1));
+            assert_eq!(of(1).child_count, Some(2));
+        }
     }
 
     #[test]

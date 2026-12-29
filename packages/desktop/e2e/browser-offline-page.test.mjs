@@ -24,6 +24,9 @@ const REFUSALS = [
 			/^(?!Unrecognized Content-Security-Policy).*(ERR_BLOCKED_BY_CLIENT|Content.Security.Policy|WebSocket connection|\/webtransport)/s,
 	},
 	{ source: "main", pattern: /ERR_BLOCKED_BY_(CLIENT|CSP)|socket_tcp\.cc/ },
+	// Once the web is allowed, the page's event source reaches a server that answers with a page.
+	// Whether that answer is heard before the app closes is a matter of time.
+	{ source: "renderer", pattern: /EventSource's response has a MIME type \("text\/html"\)/ },
 	// Allow and leaving replace the page's view while its last frame may still be on the way to the
 	// GPU process, which then asks for an image that is gone.
 	{

@@ -9,6 +9,7 @@ import type {
 } from '@namzu/sdk'
 import type { ForegroundLadder } from '../../foreground/ladder.js'
 import { holdForPerson } from '../../foreground/quiet.js'
+import type { SecureCheck } from '../../secure-fields.js'
 import { type SpawnResult, hasExecutable, runCommand } from '../../util/spawn.js'
 import { ATSPI_SCRIPT } from './helper-script.js'
 import {
@@ -19,6 +20,7 @@ import {
 	helperFailure,
 	windowInfo,
 } from './parse.js'
+import { atspiSecureCheck } from './secure.js'
 
 /** One request to the Python helper and its parsed JSON answer. */
 export type AtspiRunner = (request: Record<string, unknown>) => Promise<Record<string, unknown>>
@@ -98,6 +100,11 @@ export class AtspiSurface {
 
 	constructor(private readonly options: AtspiSurfaceOptions = {}) {
 		this.run = options.run ?? runAtspiHelper
+	}
+
+	/** What a press or a key must be held from. `screenWidth` where the display server says it. */
+	secureCheck(screenWidth?: () => Promise<number | undefined>): SecureCheck {
+		return atspiSecureCheck(this.run, screenWidth)
 	}
 
 	/** The application in front, by process id; 0 or undefined when no window reports it. */

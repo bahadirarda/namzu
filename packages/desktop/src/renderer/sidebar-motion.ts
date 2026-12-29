@@ -31,6 +31,43 @@ export function createSidebarListMotion(parent: HTMLUListElement) {
 	// Visual tops at drag release, relative to the list, so the release
 	// commit can glide every row from where dnd-kit left it into its slot.
 	let released: Map<HTMLElement, number> | null = null
+	// Measuring every row makes the browser lay the list out, and the window is drawn again for every
+	// letter and every reply. The rows are measured only where the list is not as it was measured: its
+	// own nodes changed, or its box did (a resize, a font, the sidebar put away or brought back).
+	let changed = true
+	let measured = { width: 0, height: 0 }
+	const watched =
+		typeof MutationObserver === 'function'
+			? new MutationObserver(() => {
+					changed = true
+				})
+			: undefined
+	watched?.observe(parent, {
+		childList: true,
+		subtree: true,
+		attributes: true,
+		characterData: true,
+	})
+	const measure = () =>
+		new Map(
+			Array.from(parent.children)
+				.filter((node): node is HTMLElement => node instanceof HTMLElement && !exiting.has(node))
+				.map((node) => [
+					node,
+					{
+						top: node.offsetTop,
+						left: node.offsetLeft,
+						width: node.offsetWidth,
+						height: node.offsetHeight,
+					},
+				]),
+		)
+	/** What was just measured is how the list stands, our own copies for the fades included. */
+	const settle = () => {
+		measured = { width: parent.offsetWidth, height: parent.offsetHeight }
+		watched?.takeRecords()
+		changed = false
+	}
 
 	const remainingOffset = (node: HTMLElement) => {
 		const current = running.get(node)
@@ -128,128 +165,143 @@ export function createSidebarListMotion(parent: HTMLUListElement) {
 		)
 	}
 
+	const update = (animate: boolean) => {
+		if (disposed) return
+		// A list that is not on screen has no layout to glide from: the next update that sees it
+		// takes its rows where they stand instead of sliding them in from nowhere.
+		if (parent.getClientRects().length === 0) {
+			suspend()
+			settle()
+			return
+		}
+		const next = measure()
+		let fadeCount = 0
+		if (positions !== null) {
+			for (const [node, position] of positions) {
+				if (!next.has(node) && position.height > 0) fadeCount++
+			}
+			for (const [node, position] of next) {
+				if (!positions.has(node) && position.height > 0) fadeCount++
+			}
+		}
+		const shouldAnimate =
+			animate &&
+			positions !== null &&
+			!reducedMotion?.matches &&
+			fadeCount <= MAX_FADED_ROWS_PER_UPDATE
+		const movedDelta = new Map<HTMLElement, number>()
+		const nextOrder = [...next.keys()]
+		const oldOrder = positions === null ? [] : [...positions.keys()]
+		const ridingDelta = (
+			order: readonly HTMLElement[],
+			index: number,
+			retained: (node: HTMLElement) => boolean,
+		) => {
+			for (let cursor = index - 1; cursor >= 0; cursor--) {
+				const node = order[cursor]
+				if (!node) continue
+				const delta = movedDelta.get(node)
+				if (delta !== undefined) return delta
+				if (retained(node)) return remainingOffset(node)
+			}
+			return undefined
+		}
+		if (!shouldAnimate) clearFades()
+		else {
+			// A shelf that opens above its collapsed anchor shifts every retained
+			// row by the same amount. Entering rows take that same displacement so
+			// the shelf arrives as one moving block instead of rows popping into
+			// their final slots; exiting rows leave by it.
+			for (const [node, position] of next) {
+				const previousTop = positions?.get(node)?.top
+				if (previousTop === undefined || previousTop === position.top) continue
+				movedDelta.set(node, previousTop + remainingOffset(node) - position.top)
+			}
+			for (const [node, position] of positions ?? []) {
+				if (next.has(node)) continue
+				const delta = ridingDelta(oldOrder, oldOrder.indexOf(node), (n) => next.has(n))
+				fadeOut(node, position, delta === undefined ? rowTravel(position.height) : -delta)
+			}
+		}
+		for (const [node, entry] of entering) {
+			if (!next.has(node)) {
+				entry.animation.cancel()
+				entering.delete(node)
+			}
+		}
+		for (const node of running.keys()) {
+			if (!shouldAnimate || !next.has(node)) cancel(node)
+		}
+		if (shouldAnimate) {
+			for (const [index, node] of nextOrder.entries()) {
+				const position = next.get(node)
+				if (!position) continue
+				const previousTop = positions?.get(node)?.top
+				if (previousTop === undefined) {
+					if (position.height > 0) {
+						const delta = ridingDelta(nextOrder, index, (n) => Boolean(positions?.has(n)))
+						const travel = delta === undefined ? -rowTravel(position.height) : delta
+						const animation = node.animate(
+							[
+								{ opacity: 0, transform: `translateY(${travel}px)` },
+								{ opacity: 1, transform: 'translateY(0px)' },
+							],
+							motionTiming,
+						)
+						entering.set(node, { animation, travel })
+						animation.addEventListener(
+							'finish',
+							() => {
+								if (entering.get(node)?.animation === animation) entering.delete(node)
+							},
+							{ once: true },
+						)
+					}
+					continue
+				}
+				const delta = movedDelta.get(node)
+				// Computed progress includes the effect's easing. Only our own
+				// translate is carried forward; dnd-kit's transforms are never read.
+				if (delta !== undefined) move(node, delta)
+			}
+		}
+		if (released !== null) {
+			if (!reducedMotion?.matches) {
+				for (const [node, position] of next) {
+					const top = released.get(node)
+					if (top !== undefined) move(node, top - position.top)
+				}
+			}
+			released = null
+		}
+		positions = next
+		settle()
+	}
+	// A box that changes by itself moves the rows with no glide: the next one starts from where they
+	// stand now.
+	const resized =
+		typeof ResizeObserver === 'function'
+			? new ResizeObserver(() => {
+					if (disposed) return
+					if (parent.getClientRects().length === 0) {
+						suspend()
+						measured = { width: 0, height: 0 }
+						return
+					}
+					if (parent.offsetWidth === measured.width && parent.offsetHeight === measured.height)
+						return
+					positions = measure()
+					measured = { width: parent.offsetWidth, height: parent.offsetHeight }
+				})
+			: undefined
+	resized?.observe(parent)
+
 	return {
-		update(animate: boolean) {
-			if (disposed) return
-			// A list that is not on screen has no layout to glide from: the next update that sees it
-			// takes its rows where they stand instead of sliding them in from nowhere.
-			if (parent.getClientRects().length === 0) {
-				suspend()
-				return
-			}
-			const next = new Map(
-				Array.from(parent.children)
-					.filter((node): node is HTMLElement => node instanceof HTMLElement && !exiting.has(node))
-					.map((node) => [
-						node,
-						{
-							top: node.offsetTop,
-							left: node.offsetLeft,
-							width: node.offsetWidth,
-							height: node.offsetHeight,
-						},
-					]),
-			)
-			let fadeCount = 0
-			if (positions !== null) {
-				for (const [node, position] of positions) {
-					if (!next.has(node) && position.height > 0) fadeCount++
-				}
-				for (const [node, position] of next) {
-					if (!positions.has(node) && position.height > 0) fadeCount++
-				}
-			}
-			const shouldAnimate =
-				animate &&
-				positions !== null &&
-				!reducedMotion?.matches &&
-				fadeCount <= MAX_FADED_ROWS_PER_UPDATE
-			const movedDelta = new Map<HTMLElement, number>()
-			const nextOrder = [...next.keys()]
-			const oldOrder = positions === null ? [] : [...positions.keys()]
-			const ridingDelta = (
-				order: readonly HTMLElement[],
-				index: number,
-				retained: (node: HTMLElement) => boolean,
-			) => {
-				for (let cursor = index - 1; cursor >= 0; cursor--) {
-					const node = order[cursor]
-					if (!node) continue
-					const delta = movedDelta.get(node)
-					if (delta !== undefined) return delta
-					if (retained(node)) return remainingOffset(node)
-				}
-				return undefined
-			}
-			if (!shouldAnimate) clearFades()
-			else {
-				// A shelf that opens above its collapsed anchor shifts every retained
-				// row by the same amount. Entering rows take that same displacement so
-				// the shelf arrives as one moving block instead of rows popping into
-				// their final slots; exiting rows leave by it.
-				for (const [node, position] of next) {
-					const previousTop = positions?.get(node)?.top
-					if (previousTop === undefined || previousTop === position.top) continue
-					movedDelta.set(node, previousTop + remainingOffset(node) - position.top)
-				}
-				for (const [node, position] of positions ?? []) {
-					if (next.has(node)) continue
-					const delta = ridingDelta(oldOrder, oldOrder.indexOf(node), (n) => next.has(n))
-					fadeOut(node, position, delta === undefined ? rowTravel(position.height) : -delta)
-				}
-			}
-			for (const [node, entry] of entering) {
-				if (!next.has(node)) {
-					entry.animation.cancel()
-					entering.delete(node)
-				}
-			}
-			for (const node of running.keys()) {
-				if (!shouldAnimate || !next.has(node)) cancel(node)
-			}
-			if (shouldAnimate) {
-				for (const [index, node] of nextOrder.entries()) {
-					const position = next.get(node)
-					if (!position) continue
-					const previousTop = positions?.get(node)?.top
-					if (previousTop === undefined) {
-						if (position.height > 0) {
-							const delta = ridingDelta(nextOrder, index, (n) => Boolean(positions?.has(n)))
-							const travel = delta === undefined ? -rowTravel(position.height) : delta
-							const animation = node.animate(
-								[
-									{ opacity: 0, transform: `translateY(${travel}px)` },
-									{ opacity: 1, transform: 'translateY(0px)' },
-								],
-								motionTiming,
-							)
-							entering.set(node, { animation, travel })
-							animation.addEventListener(
-								'finish',
-								() => {
-									if (entering.get(node)?.animation === animation) entering.delete(node)
-								},
-								{ once: true },
-							)
-						}
-						continue
-					}
-					const delta = movedDelta.get(node)
-					// Computed progress includes the effect's easing. Only our own
-					// translate is carried forward; dnd-kit's transforms are never read.
-					if (delta !== undefined) move(node, delta)
-				}
-			}
-			if (released !== null) {
-				if (!reducedMotion?.matches) {
-					for (const [node, position] of next) {
-						const top = released.get(node)
-						if (top !== undefined) move(node, top - position.top)
-					}
-				}
-				released = null
-			}
-			positions = next
+		update,
+		/** After a draw: measures and glides only where the draw changed the list. */
+		commit(animate: boolean) {
+			if (watched?.takeRecords().length) changed = true
+			if (changed || released !== null) update(animate)
 		},
 		/** Called on drag release, before the commit that clears dnd-kit's
 		 * transforms. Takes every row's visual top, including the lifted row
@@ -267,6 +319,8 @@ export function createSidebarListMotion(parent: HTMLUListElement) {
 		suspend,
 		dispose() {
 			suspend()
+			watched?.disconnect()
+			resized?.disconnect()
 			disposed = true
 		},
 	}

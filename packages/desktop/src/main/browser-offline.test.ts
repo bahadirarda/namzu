@@ -177,7 +177,7 @@ describe('the space without web access', () => {
 					setDevicePermissionHandler: () => {},
 					setProxy: () => waiting,
 					on: () => {},
-					webRequest: { onBeforeRequest: () => {} },
+					webRequest: { onBeforeRequest: () => {}, onHeadersReceived: () => undefined },
 				}) as unknown as Session,
 		})
 		owners.push(pane.host)
@@ -187,6 +187,41 @@ describe('the space without web access', () => {
 		await waiting
 		await new Promise((resolve) => setImmediate(resolve))
 		expect(pane.pages.at(-1)?.loadURL).toHaveBeenCalledWith(PAGE)
+	})
+})
+
+describe('a local page without web access in a tab Namzu opened', () => {
+	const opened = async () => {
+		const pane = setup()
+		pane.host.openAgentTab('a', undefined)
+		const tab = pane.host.newAgentTab('a', PAGE)
+		// The first address is loaded once whoever drives the tab has heard of it.
+		await new Promise((resolve) => setImmediate(resolve))
+		return { ...pane, tab, page: pane.pageNamed(PAGE) }
+	}
+
+	it('keeps its view, and is told to make no peer connection by its response', async () => {
+		const { page, listed, proxies } = await opened()
+		expect(proxies.size).toBe(0)
+		expect(listed(page, PAGE)).toBe('("*://*:*/*")')
+		// A document inside it too.
+		expect(listed(page, 'file:///work/part.svg', 'subFrame')).toBe('("*://*:*/*")')
+		// Nothing but documents of the machine.
+		expect(listed(page, PAGE, 'image')).toBeUndefined()
+		expect(listed(page, WEB)).toBeUndefined()
+		expect(listed(page, 'file:///work/other.html')).toBeUndefined()
+	})
+
+	it('loads as any page once the person allows it', async () => {
+		const { host, page, listed, tab } = await opened()
+		host.handle('a', { kind: 'allow-web', tabId: tab?.id ?? '' })
+		expect(listed(page, PAGE)).toBeUndefined()
+	})
+
+	it('is the person’s own page when they open it, which says nothing', () => {
+		const { host, pageNamed, listed } = setup()
+		host.handle('a', { kind: 'open', path: '/work/page.html' })
+		expect(listed(pageNamed(PAGE), PAGE)).toBeUndefined()
 	})
 })
 

@@ -56,6 +56,14 @@ export class GuardCoordinator {
 		this.startTime = Date.now() - Math.max(0, elapsedMs)
 	}
 
+	/**
+	 * Leave time the turn spent with no connection out of its wall clock: nothing
+	 * could be done in it, and a time limit must not end a turn for it.
+	 */
+	discountElapsed(ms: number): void {
+		this.startTime += Math.max(0, ms)
+	}
+
 	/** Unpriced tokens a resumed turn's ledger holds from requests made beside it. */
 	private unpricedBesideTurn = 0
 

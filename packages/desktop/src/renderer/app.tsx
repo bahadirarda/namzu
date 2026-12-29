@@ -700,6 +700,7 @@ import { StartScene, bootHomeScene } from './start-scene/start-scene.js'
 import {
 	boxGoesOn,
 	launchSeed,
+	opensBeforeList,
 	rememberSidebar,
 	restoreDecision,
 	settleLaunchSeed,
@@ -774,6 +775,7 @@ import {
 	useGreeting,
 	useReadyChat,
 } from './use-home.js'
+import { useKeptData } from './use-kept-data.js'
 import { useLocalListening } from './use-local-listening.js'
 import { useLocalSpeech } from './use-local-speech.js'
 import { useMcpServers } from './use-mcp-servers.js'
@@ -1952,7 +1954,8 @@ export function App({
 				?.focus({ preventScroll: true }),
 		)
 	}, [])
-	const [jobs, setJobs] = useState<JobView[]>([])
+	// Read every few seconds while a panel wants it: an answer that says the same draws nothing.
+	const [jobs, setJobs] = useKeptData<JobView[]>([])
 	const [backgroundWork, setBackgroundWork] = useState<Record<string, BackgroundWorkStatus>>({})
 	const backgroundWorkVersions = useRef(new Map<string, number>())
 	const [jobsSessionId, setJobsSessionId] = useState('')
@@ -3919,6 +3922,8 @@ export function App({
 		return `project:${id && !chat ? id : NO_PROJECT_DRAFT}:workspace:${windowId}:${group.id}`
 	}
 	const paneOwner = paneOwnerOf(projectId)
+	const paneOwnerRef = useRef(paneOwnerOf)
+	paneOwnerRef.current = paneOwnerOf
 	const draftOwner = sessionId || paneOwner
 	const draftOwnerRef = useRef(draftOwner)
 	draftOwnerRef.current = draftOwner
@@ -5863,7 +5868,7 @@ export function App({
 			window.removeEventListener('focus', back)
 			poll.stop()
 		}
-	}, [sessionId, palConversation, api, historyPending, restoringTabs, jobsWanted])
+	}, [sessionId, palConversation, api, historyPending, restoringTabs, jobsWanted, setJobs])
 	// A turn begins or ends, or a background command starts: the list is read now, not at the next
 	// poll. Work that ended is what woke a turn, and a reply that names it finds it finished.
 	const jobsTurn = thread.turn
@@ -5891,7 +5896,7 @@ export function App({
 		return () => {
 			current = false
 		}
-	}, [sessionId, palConversation, api, historyPending, restoringTabs, jobsWanted])
+	}, [sessionId, palConversation, api, historyPending, restoringTabs, jobsWanted, setJobs])
 	const palTasksVisible = Boolean(
 		pal &&
 			(palScreen?.palId === pal.id && palScreen.activeTab === 'computer'
@@ -6463,7 +6468,7 @@ export function App({
 		const saved = await api.draft(owner)
 		const words = draftsRef.current[owner] ?? saved
 		draftsRef.current[owner] = words
-		setDrafts((all) => ({ ...all, [owner]: all[owner] ?? words }))
+		setDrafts((all) => ({ ...all, [owner]: words }))
 		return words
 	}
 	/**
@@ -6997,6 +7002,8 @@ export function App({
 				if (generation !== navigation.current) return
 				openingHistory.current = generation
 				const remembered = warmSessions.current.read(view.id, view.projectId)
+				// Nothing was ever sent in it: there are no words to wait for, and main holds it already.
+				const blank = restoring && view.unsent === true && !view.palId
 				let read: NonNullable<typeof snapshotRead.current> | undefined
 				if (remembered) snapshotRead.current = null
 				let shown = false
@@ -7108,7 +7115,7 @@ export function App({
 												sessionId: view.id,
 												saved,
 												refreshing: true,
-												pending: !saved,
+												pending: !saved && !blank,
 											},
 								)
 								if (!homeStays) {
@@ -7143,7 +7150,7 @@ export function App({
 								}
 								// A retained session already exists in main. Its independent metadata
 								// can overlap history; first opens wait for main registration.
-								const metadata = retained ? readMetadata() : undefined
+								const metadata = retained || blank ? readMetadata() : undefined
 								void metadata?.catch(() => {})
 								const history = await api.openConversation(view.projectId, view.id)
 								if (generation !== navigation.current) return
@@ -7409,14 +7416,18 @@ export function App({
 			setRestoringTabs(false)
 			return
 		}
-		if (
-			!projectsLoaded ||
-			!catalogueReady ||
-			catalogueOwner.current?.projects !== projects ||
-			catalogueOwner.current.tabsKey !== catalogueTabsKey ||
-			activation.current === target
+		const saved = savedViews.find((row) => row.id === target)
+		// A new conversation nobody has written in is drawn from what was saved of it: the list of all
+		// conversations fills the sidebar when it arrives.
+		const early = opensBeforeList(
+			saved,
+			projects.find((item) => item.id === saved?.projectId),
 		)
-			return
+		const listed =
+			catalogueReady &&
+			catalogueOwner.current?.projects === projects &&
+			catalogueOwner.current.tabsKey === catalogueTabsKey
+		if (!projectsLoaded || !(listed || early) || activation.current === target) return
 		// A deliberate navigation is under way (opening a Pal, adding a project): re-opening the
 		// tab in front now would start a newer navigation and silently abandon that one. The
 		// effect runs again when it ends.
@@ -7425,11 +7436,10 @@ export function App({
 		// tab in front now would navigate away from it (and unmount what they are using) whenever the
 		// catalogue is read again. The effect runs again when they come back.
 		if (palsPage || railSection !== null) return
-		const view = conversations.find((item) => item.id === target)
+		const view =
+			conversations.find((item) => item.id === target) ?? (early && !listed ? saved : undefined)
 		if (!view) {
-			const savedOwner = projects.find(
-				(item) => item.id === savedViews.find((row) => row.id === target)?.projectId,
-			)
+			const savedOwner = projects.find((item) => item.id === saved?.projectId)
 			// Its folder is connected but not trusted here (new, or its settings changed), so
 			// nothing can be listed: the trust dialog explains, not a load failure.
 			if (savedOwner?.status === 'ready' && !savedOwner.trusted) {
@@ -7487,6 +7497,28 @@ export function App({
 			return
 		}
 		setRestoringTabs(true)
+		const blank = view.unsent === true && !view.palId
+		let over = false
+		if (blank) {
+			setConversations((all) => (all.some((item) => item.id === target) ? all : [view, ...all]))
+			// At a start its box is in use as soon as it holds the stored words, and what is typed there
+			// stays; sending waits. A letter typed into it any sooner would be taken for newer words.
+			// Once this pane has read a conversation the box on screen is still the one before, and takes
+			// none for this one: its own is taken up when it shows.
+			const atStart = !readOnce.current
+			void api.draft(target).then(
+				(stored) => {
+					if (over) return
+					// The box may still show what this conversation held when it left the pane.
+					const words = draftsRef.current[target] ?? stored
+					draftsRef.current[target] = words
+					setDrafts((all) => ({ ...all, [target]: words }))
+					if (atStart) setArrivingChat(target)
+				},
+				// The opening reads them too, and says why it could not.
+				() => {},
+			)
+		}
 		const opening = openConversation(view, 'projects', true)
 		const generation = navigation.current
 		restoreNavigation.current = generation
@@ -7510,6 +7542,15 @@ export function App({
 						tabId: target,
 						taken: activation,
 						forget: () => setConversations((all) => all.filter((item) => item.id !== target)),
+						// The box was drawn before the list and may have been written in: what it holds
+						// goes to the box that takes its place.
+						carry: async () => {
+							if (!blank) return
+							const home = paneOwnerRef.current(view.projectId)
+							await boxMoves(() => moveBoxRef.current(target, home)).catch((failure) =>
+								showError(failure, 'move your message'),
+							)
+						},
 						close: () =>
 							onAction({ kind: 'close', groupId: context.current.group.id, tabId: target }),
 						// Not through the pane's own bridge: that one refuses while the close has the pane frozen.
@@ -7529,6 +7570,10 @@ export function App({
 				}
 				showError(failure, 'open the conversation')
 				onLoadFailure(target, failure)
+			})
+			.finally(() => {
+				over = true
+				if (blank) setArrivingChat((now) => (now === target ? '' : now))
 			})
 	}, [
 		group.activeTabId,
@@ -7552,6 +7597,7 @@ export function App({
 		api,
 		showError,
 		lists,
+		boxMoves,
 	])
 	useEffect(() => {
 		void metadataEpoch
@@ -13939,28 +13985,6 @@ export function App({
 		archivedPreview,
 	])
 	const paletteKeys = (id: CommandId) => commandHint(id, macPlatform, commandShortcuts)?.split('+')
-	// Conversations that were never written in are left out, and each one is listed once: the
-	// newest few as "Recent", the rest under "Conversations".
-	const paletteConversations = [
-		...new Map(
-			conversations
-				.filter(
-					(view) =>
-						projects.some((item) => item.id === view.projectId) &&
-						(view.palId ||
-							view.title !== EMPTY_CONVERSATION_TITLE ||
-							threads[view.id]?.messages.length),
-				)
-				.map((view) => [view.id, view] as const),
-		).values(),
-	].sort(compareConversationRecency)
-	const paletteRows = paletteConversationRows(
-		paletteConversations,
-		// A scheduled run that waits is marked in search as it is in the sidebar.
-		withWaitingRuns(threads, schedule.jobs?.jobs),
-		unreadConversations,
-		RECENT_PALETTE_CONVERSATIONS,
-	)
 	/** "Sep 3", with the year once it is not this one. */
 	const dayOf = (updatedAt: string) => {
 		const changed = Date.parse(updatedAt)
@@ -13990,50 +14014,6 @@ export function App({
 		await openConversation(view)
 		if (query) askToFind(view.id, query)
 	}
-	const indexedSearchItems = (conversationSearch.matches?.hits ?? []).flatMap(
-		(hit): CommandPaletteItem[] => {
-			const owner = projects.find((item) => item.id === hit.projectId)
-			if (!owner || !owner.trusted || owner.status !== 'ready') return []
-			if (!hit.archived && paletteConversations.some((view) => view.id === hit.conversationId))
-				return []
-			const view =
-				archived.load.status === 'ready' && hit.archived
-					? archived.load.rows.find((row) => row.id === hit.conversationId)
-					: undefined
-			const target: ConversationView = view ?? {
-				id: hit.conversationId,
-				projectId: owner.id,
-				title: hit.title ?? 'Conversation',
-				updatedAt: hit.updatedAt ?? '',
-			}
-			return [
-				{
-					id: `${hit.archived ? 'archived' : 'conversation'}:${target.id}`,
-					// An older engine sends no name; what matched is then all there is to show.
-					label: view?.title ?? hit.title ?? hit.excerpt,
-					meta: owner.name,
-					day: dayOf(target.updatedAt),
-					keywords: [owner.name],
-					group: hit.archived ? 'Archived' : 'Found in conversations',
-					onAction: () =>
-						void act(async () => {
-							const sought = soughtIn(target.id, view?.title ?? hit.title ?? '')
-							if (!hit.archived) {
-								await openAtMatch(target, sought)
-								return
-							}
-							const preview = await api.openArchivedConversation?.(target.id)
-							if (!preview) return
-							setArchivedPreview({
-								view: { ...target, title: preview.title },
-								thread: preview.thread,
-							})
-							if (sought) setPreviewFind((value) => seekIn(value, sought))
-						}),
-				},
-			]
-		},
-	)
 	const frontConversation = conversations.find((item) => item.id === sessionId)
 	const conversationChordReady =
 		Boolean(frontConversation) && !palConversation && !loading && !restoringTabs
@@ -14198,329 +14178,401 @@ export function App({
 					jump: referenceJump?.owner === sessionId ? referenceJump : undefined,
 				}
 			: null
-	const commandItems: CommandPaletteItem[] = [
-		...paletteRows.map(({ view, group, atRest, glyph }) => {
-			const owner = projects.find((item) => item.id === view.projectId)
-			return {
-				id: `conversation:${view.id}`,
-				label: view.title,
-				group,
-				atRest,
-				...(marksOn && glyph.kind !== 'idle'
-					? {
-							icon: <ConversationStatusMark glyph={glyph} />,
-							name: `${view.title}, ${glyph.label}`,
-						}
-					: {}),
-				meta: owner?.name,
-				day: dayOf(view.updatedAt),
-				keywords: [owner?.name ?? '', view.id],
-				disabled: !owner?.trusted || owner.status !== 'ready',
-				onAction: () => void act(() => openAtMatch(view, soughtIn(view.id, view.title))),
-			}
-		}),
-		{
-			id: 'add-line-selection',
-			label: 'Add selected lines to message',
-			group: 'Actions',
-			disabled: !lineSelection || !lineFeedback,
-			onAction: addLineReference,
-		},
-		...PANE_FOCUS_ACTIONS.map(({ id, label, key }) => ({
-			id,
-			label,
-			group: 'Actions',
-			shortcut: [macPlatform ? 'Cmd' : 'Ctrl', 'Shift', key],
-			disabled: !headerActionsVisible || (id !== 'focus-conversation' && !canCyclePanes),
-			onAction: () => {
-				const from = commandTrigger.current
-				requestAnimationFrame(() => runPaneFocus(id, from))
-			},
-		})),
-		{
-			id: 'new-conversation',
-			label: 'New conversation',
-			group: 'Actions',
-			atRest: true,
-			icon: <SquarePenIcon aria-hidden="true" />,
-			shortcut: paletteKeys('new-conversation'),
-			disabled: loading,
-			onAction: () => void act(newConversation),
-		},
-		{
-			id: 'new-window',
-			label: COMMANDS['new-window'].label,
-			group: 'Actions',
-			shortcut: paletteKeys('new-window'),
-			disabled: loading,
-			onAction: () => newTabMenuAction('window'),
-		},
-		{
-			id: 'close-window',
-			label: COMMANDS['close-window'].label,
-			group: 'Actions',
-			shortcut: paletteKeys('close-window'),
-			onAction: () => window.close(),
-		},
-		{
-			id: 'new-terminal',
-			label: 'New terminal',
-			group: 'Actions',
-			icon: <TerminalIcon aria-hidden="true" />,
-			shortcut: paletteKeys('new-terminal'),
-			keywords: ['shell', 'command line', 'console', 'cli'],
-			disabled: loading || !terminalReady,
-			onAction: () => void act(openShellTerminal),
-		},
-		{
-			id: 'terminal-right',
-			label: 'New terminal to the right',
-			group: 'Actions',
-			icon: <SplitRightIcon aria-hidden="true" />,
-			shortcut: paletteKeys('terminal-right'),
-			keywords: ['split', 'beside', 'side by side', 'shell'],
-			disabled: loading || !terminalReady,
-			onAction: () => newTabMenuAction('terminal-right'),
-		},
-		{
-			id: 'toggle-git-blame',
-			// The row says what choosing it does; the shortcut list keeps the command's own name.
-			label: gitBlameOn ? 'Disable Git blame' : 'Enable Git blame',
-			group: 'Actions',
-			shortcut: paletteKeys('toggle-git-blame'),
-			keywords: ['toggle', 'author', 'history', 'who changed'],
-			// Only while a file of a project is open in the Files pane.
-			disabled: !activePath || !api.projectBlame,
-			onAction: toggleGitBlame,
-		},
-		...(['terminal', 'browser', 'files'] as const).map((pane) => ({
-			id: `toggle-${pane}`,
-			label: COMMANDS[`toggle-${pane}`].label,
-			group: 'Actions',
-			shortcut: paletteKeys(`toggle-${pane}`),
-			disabled: !headerActionsVisibleRef.current,
-			onAction: () => togglePaneRef.current(pane),
-		})),
-		{
-			id: 'terminal-below',
-			label: 'New terminal below',
-			group: 'Actions',
-			icon: <SplitDownIcon aria-hidden="true" />,
-			keywords: ['split', 'under', 'shell'],
-			disabled: loading || !terminalReady,
-			onAction: () => newTabMenuAction('terminal-below'),
-		},
-		{
-			id: 'conversation-right',
-			label: 'New conversation to the right',
-			group: 'Actions',
-			icon: <SplitRightIcon aria-hidden="true" />,
-			keywords: ['split', 'beside', 'side by side'],
-			disabled: loading,
-			onAction: () => newTabMenuAction('conversation-right'),
-		},
-		{
-			id: 'conversation-below',
-			label: 'New conversation below',
-			group: 'Actions',
-			icon: <SplitDownIcon aria-hidden="true" />,
-			keywords: ['split', 'under'],
-			disabled: loading,
-			onAction: () => newTabMenuAction('conversation-below'),
-		},
-		...(sessionId && !activeTerminal && !pageOpen
-			? [
+	// The search box's rows are made only while it is drawn: the window is drawn again for every
+	// letter and every reply, and a closed box needs none of them.
+	const commandItems = (): CommandPaletteItem[] => {
+		// Conversations that were never written in are left out, and each one is listed once: the
+		// newest few as "Recent", the rest under "Conversations".
+		const paletteConversations = [
+			...new Map(
+				conversations
+					.filter(
+						(view) =>
+							projects.some((item) => item.id === view.projectId) &&
+							(view.palId ||
+								view.title !== EMPTY_CONVERSATION_TITLE ||
+								threads[view.id]?.messages.length),
+					)
+					.map((view) => [view.id, view] as const),
+			).values(),
+		].sort(compareConversationRecency)
+		const paletteRows = paletteConversationRows(
+			paletteConversations,
+			// A scheduled run that waits is marked in search as it is in the sidebar.
+			withWaitingRuns(threads, schedule.jobs?.jobs),
+			unreadConversations,
+			RECENT_PALETTE_CONVERSATIONS,
+		)
+		const indexedSearchItems = (conversationSearch.matches?.hits ?? []).flatMap(
+			(hit): CommandPaletteItem[] => {
+				const owner = projects.find((item) => item.id === hit.projectId)
+				if (!owner || !owner.trusted || owner.status !== 'ready') return []
+				if (!hit.archived && paletteConversations.some((view) => view.id === hit.conversationId))
+					return []
+				const view =
+					archived.load.status === 'ready' && hit.archived
+						? archived.load.rows.find((row) => row.id === hit.conversationId)
+						: undefined
+				const target: ConversationView = view ?? {
+					id: hit.conversationId,
+					projectId: owner.id,
+					title: hit.title ?? 'Conversation',
+					updatedAt: hit.updatedAt ?? '',
+				}
+				return [
 					{
-						id: 'find-in-conversation',
-						label: 'Find in conversation',
-						group: 'Actions',
-						icon: <SearchIcon aria-hidden="true" />,
-						shortcut: paletteKeys('find-in-conversation'),
-						keywords: ['search', 'find', 'words'],
-						onAction: () => void runFindRef.current('open'),
-					},
-				]
-			: []),
-		{
-			id: 'cycle-transcript-view',
-			label: 'Transcript view',
-			group: 'Actions',
-			shortcut: paletteKeys('cycle-transcript-view'),
-			keywords: ['detail', 'thinking', 'output', 'commands', 'answers', 'focus', 'verbose'],
-			disabled: !desktopSettings.settings,
-			onAction: () => cycleTranscriptViewRef.current(),
-		},
-		...(activeTerminal
-			? [
-					{
-						id: 'find-in-terminal',
-						label: 'Find in terminal',
-						group: 'Actions',
-						icon: <SearchIcon aria-hidden="true" />,
-						shortcut: paletteKeys('find-in-terminal'),
-						keywords: ['search', 'terminal'],
-						onAction: () => openTerminalFind(activeTerminal.id),
-					},
-				]
-			: []),
-		{
-			id: 'rename-conversation',
-			label: 'Rename conversation',
-			group: 'Actions',
-			shortcut: paletteKeys('rename-conversation'),
-			disabled: !conversationChordReady,
-			onAction: () => void shortcutRunner.current('rename'),
-		},
-		{
-			id: 'pin-conversation',
-			label: frontConversation?.pinned ? 'Unpin conversation' : 'Pin conversation',
-			group: 'Actions',
-			shortcut: paletteKeys('pin-conversation'),
-			disabled: !conversationChordReady,
-			onAction: () => void shortcutRunner.current('pin'),
-		},
-		{
-			id: 'archive-conversation',
-			label: 'Archive conversation',
-			group: 'Actions',
-			shortcut: paletteKeys('archive-conversation'),
-			disabled: !conversationChordReady,
-			onAction: () => void shortcutRunner.current('archive'),
-		},
-		...(api.archivedConversations
-			? [
-					{
-						id: 'archived-conversations',
-						label: 'Archived conversations',
-						group: 'Actions',
-						icon: <ArchiveIcon aria-hidden="true" />,
-						keywords: ['restore', 'archive', 'old'],
+						id: `${hit.archived ? 'archived' : 'conversation'}:${target.id}`,
+						// An older engine sends no name; what matched is then all there is to show.
+						label: view?.title ?? hit.title ?? hit.excerpt,
+						meta: owner.name,
+						day: dayOf(target.updatedAt),
+						keywords: [owner.name],
+						group: hit.archived ? 'Archived' : 'Found in conversations',
 						onAction: () =>
-							archiveView === 'archived' ? setArchiveView('recents') : showArchivedConversations(),
+							void act(async () => {
+								const sought = soughtIn(target.id, view?.title ?? hit.title ?? '')
+								if (!hit.archived) {
+									await openAtMatch(target, sought)
+									return
+								}
+								const preview = await api.openArchivedConversation?.(target.id)
+								if (!preview) return
+								setArchivedPreview({
+									view: { ...target, title: preview.title },
+									thread: preview.thread,
+								})
+								if (sought) setPreviewFind((value) => seekIn(value, sought))
+							}),
 					},
 				]
-			: []),
-		{
-			id: 'close-tab',
-			label: 'Close tab',
-			group: 'Tabs',
-			shortcut: paletteKeys('close-tab'),
-			keywords: ['tab', 'close'],
-			disabled: !frontTabId,
-			onAction: () => void runTabChord({ kind: 'close' }),
-		},
-		{
-			id: 'reopen-closed-tab',
-			label: 'Reopen closed tab',
-			group: 'Tabs',
-			shortcut: paletteKeys('reopen-closed-tab'),
-			keywords: ['tab', 'restore'],
-			onAction: () => void runTabChord({ kind: 'reopen' }),
-		},
-		{
-			id: 'toggle-conversation-tabs',
-			label: showTabs ? 'Hide conversation tabs' : 'Show conversation tabs',
-			group: 'Tabs',
-			keywords: ['tabs', 'strip', 'bar', 'view'],
-			disabled: !desktopSettings.settings,
-			onAction: () => void desktopSettings.change({ showConversationTabs: !showTabs }),
-		},
-		{
-			id: 'next-tab',
-			label: 'Next tab',
-			group: 'Tabs',
-			shortcut: paletteKeys('next-tab'),
-			keywords: ['switch', 'tab'],
-			disabled: stripIds.length < (frontTabId ? 2 : 1),
-			onAction: () => void runTabChord({ kind: 'next' }),
-		},
-		{
-			id: 'previous-tab',
-			label: 'Previous tab',
-			group: 'Tabs',
-			shortcut: paletteKeys('previous-tab'),
-			keywords: ['switch', 'tab'],
-			disabled: stripIds.length < (frontTabId ? 2 : 1),
-			onAction: () => void runTabChord({ kind: 'previous' }),
-		},
-		{
-			id: 'move-tab-left',
-			label: 'Move tab left',
-			group: 'Tabs',
-			shortcut: paletteKeys('move-tab-left'),
-			keywords: ['reorder', 'tab'],
-			disabled: !frontTabId || stripIds.length < 2,
-			onAction: () => void runTabChord({ kind: 'move', delta: -1 }),
-		},
-		{
-			id: 'move-tab-right',
-			label: 'Move tab right',
-			group: 'Tabs',
-			shortcut: paletteKeys('move-tab-right'),
-			keywords: ['reorder', 'tab'],
-			disabled: !frontTabId || stripIds.length < 2,
-			onAction: () => void runTabChord({ kind: 'move', delta: 1 }),
-		},
-		{
-			id: 'open-settings',
-			label: 'Settings',
-			group: 'Actions',
-			icon: <SettingsIcon aria-hidden="true" />,
-			shortcut: paletteKeys('open-settings'),
-			keywords: [
-				'preferences',
-				'options',
-				'theme',
-				'updates',
-				'projects',
-				settingsRoute('general'),
-			],
-			onAction: () => openSettings(),
-		},
-		{
-			id: 'shortcuts-sheet',
-			label: 'Keyboard shortcuts',
-			group: 'Actions',
-			shortcut: paletteKeys('shortcuts-sheet'),
-			keywords: ['keys', 'hotkeys', 'cheat sheet', 'keybindings'],
-			onAction: () => setShortcutsOpen(true),
-		},
-		{
-			id: 'create-project',
-			label: `Add project: ${NEW_PROJECT_LABEL.toLowerCase()}`,
-			group: 'Actions',
-			icon: <FolderIcon aria-hidden="true" />,
-			keywords: ['new project', 'folder', 'create'],
-			disabled: loading,
-			onAction: openNewProject,
-		},
-		{
-			id: 'open-project',
-			label: `Add project: ${USE_EXISTING_FOLDER_LABEL.toLowerCase()}`,
-			group: 'Actions',
-			atRest: true,
-			icon: <FolderIcon aria-hidden="true" />,
-			shortcut: paletteKeys('open-project'),
-			keywords: ['new project', 'open folder'],
-			disabled: loading,
-			onAction: () => void act(openProject),
-		},
-		...projects
-			.filter((item) => !item.palId && !item.isChat && !item.missing)
-			.map((item) => ({
-				id: `project:${item.id}`,
-				label: item.name,
-				group: 'Projects',
-				icon: <FolderIcon aria-hidden="true" />,
-				keywords: [item.path],
+			},
+		)
+		return [
+			...paletteRows.map(({ view, group, atRest, glyph }) => {
+				const owner = projects.find((item) => item.id === view.projectId)
+				return {
+					id: `conversation:${view.id}`,
+					label: view.title,
+					group,
+					atRest,
+					...(marksOn && glyph.kind !== 'idle'
+						? {
+								icon: <ConversationStatusMark glyph={glyph} />,
+								name: `${view.title}, ${glyph.label}`,
+							}
+						: {}),
+					meta: owner?.name,
+					day: dayOf(view.updatedAt),
+					keywords: [owner?.name ?? '', view.id],
+					disabled: !owner?.trusted || owner.status !== 'ready',
+					onAction: () => void act(() => openAtMatch(view, soughtIn(view.id, view.title))),
+				}
+			}),
+			{
+				id: 'add-line-selection',
+				label: 'Add selected lines to message',
+				group: 'Actions',
+				disabled: !lineSelection || !lineFeedback,
+				onAction: addLineReference,
+			},
+			...PANE_FOCUS_ACTIONS.map(({ id, label, key }) => ({
+				id,
+				label,
+				group: 'Actions',
+				shortcut: [macPlatform ? 'Cmd' : 'Ctrl', 'Shift', key],
+				disabled: !headerActionsVisible || (id !== 'focus-conversation' && !canCyclePanes),
 				onAction: () => {
-					void act(() => selectProject(item.id))
-					if (context.current.focused && !context.current.frozen) input.current?.focus()
+					const from = commandTrigger.current
+					requestAnimationFrame(() => runPaneFocus(id, from))
 				},
 			})),
-		// Last, because they arrive after the rest: nothing moves under the highlighted row.
-		...indexedSearchItems,
-	]
+			{
+				id: 'new-conversation',
+				label: 'New conversation',
+				group: 'Actions',
+				atRest: true,
+				icon: <SquarePenIcon aria-hidden="true" />,
+				shortcut: paletteKeys('new-conversation'),
+				disabled: loading,
+				onAction: () => void act(newConversation),
+			},
+			{
+				id: 'new-window',
+				label: COMMANDS['new-window'].label,
+				group: 'Actions',
+				shortcut: paletteKeys('new-window'),
+				disabled: loading,
+				onAction: () => newTabMenuAction('window'),
+			},
+			{
+				id: 'close-window',
+				label: COMMANDS['close-window'].label,
+				group: 'Actions',
+				shortcut: paletteKeys('close-window'),
+				onAction: () => window.close(),
+			},
+			{
+				id: 'new-terminal',
+				label: 'New terminal',
+				group: 'Actions',
+				icon: <TerminalIcon aria-hidden="true" />,
+				shortcut: paletteKeys('new-terminal'),
+				keywords: ['shell', 'command line', 'console', 'cli'],
+				disabled: loading || !terminalReady,
+				onAction: () => void act(openShellTerminal),
+			},
+			{
+				id: 'terminal-right',
+				label: 'New terminal to the right',
+				group: 'Actions',
+				icon: <SplitRightIcon aria-hidden="true" />,
+				shortcut: paletteKeys('terminal-right'),
+				keywords: ['split', 'beside', 'side by side', 'shell'],
+				disabled: loading || !terminalReady,
+				onAction: () => newTabMenuAction('terminal-right'),
+			},
+			{
+				id: 'toggle-git-blame',
+				// The row says what choosing it does; the shortcut list keeps the command's own name.
+				label: gitBlameOn ? 'Disable Git blame' : 'Enable Git blame',
+				group: 'Actions',
+				shortcut: paletteKeys('toggle-git-blame'),
+				keywords: ['toggle', 'author', 'history', 'who changed'],
+				// Only while a file of a project is open in the Files pane.
+				disabled: !activePath || !api.projectBlame,
+				onAction: toggleGitBlame,
+			},
+			...(['terminal', 'browser', 'files'] as const).map((pane) => ({
+				id: `toggle-${pane}`,
+				label: COMMANDS[`toggle-${pane}`].label,
+				group: 'Actions',
+				shortcut: paletteKeys(`toggle-${pane}`),
+				disabled: !headerActionsVisibleRef.current,
+				onAction: () => togglePaneRef.current(pane),
+			})),
+			{
+				id: 'terminal-below',
+				label: 'New terminal below',
+				group: 'Actions',
+				icon: <SplitDownIcon aria-hidden="true" />,
+				keywords: ['split', 'under', 'shell'],
+				disabled: loading || !terminalReady,
+				onAction: () => newTabMenuAction('terminal-below'),
+			},
+			{
+				id: 'conversation-right',
+				label: 'New conversation to the right',
+				group: 'Actions',
+				icon: <SplitRightIcon aria-hidden="true" />,
+				keywords: ['split', 'beside', 'side by side'],
+				disabled: loading,
+				onAction: () => newTabMenuAction('conversation-right'),
+			},
+			{
+				id: 'conversation-below',
+				label: 'New conversation below',
+				group: 'Actions',
+				icon: <SplitDownIcon aria-hidden="true" />,
+				keywords: ['split', 'under'],
+				disabled: loading,
+				onAction: () => newTabMenuAction('conversation-below'),
+			},
+			...(sessionId && !activeTerminal && !pageOpen
+				? [
+						{
+							id: 'find-in-conversation',
+							label: 'Find in conversation',
+							group: 'Actions',
+							icon: <SearchIcon aria-hidden="true" />,
+							shortcut: paletteKeys('find-in-conversation'),
+							keywords: ['search', 'find', 'words'],
+							onAction: () => void runFindRef.current('open'),
+						},
+					]
+				: []),
+			{
+				id: 'cycle-transcript-view',
+				label: 'Transcript view',
+				group: 'Actions',
+				shortcut: paletteKeys('cycle-transcript-view'),
+				keywords: ['detail', 'thinking', 'output', 'commands', 'answers', 'focus', 'verbose'],
+				disabled: !desktopSettings.settings,
+				onAction: () => cycleTranscriptViewRef.current(),
+			},
+			...(activeTerminal
+				? [
+						{
+							id: 'find-in-terminal',
+							label: 'Find in terminal',
+							group: 'Actions',
+							icon: <SearchIcon aria-hidden="true" />,
+							shortcut: paletteKeys('find-in-terminal'),
+							keywords: ['search', 'terminal'],
+							onAction: () => openTerminalFind(activeTerminal.id),
+						},
+					]
+				: []),
+			{
+				id: 'rename-conversation',
+				label: 'Rename conversation',
+				group: 'Actions',
+				shortcut: paletteKeys('rename-conversation'),
+				disabled: !conversationChordReady,
+				onAction: () => void shortcutRunner.current('rename'),
+			},
+			{
+				id: 'pin-conversation',
+				label: frontConversation?.pinned ? 'Unpin conversation' : 'Pin conversation',
+				group: 'Actions',
+				shortcut: paletteKeys('pin-conversation'),
+				disabled: !conversationChordReady,
+				onAction: () => void shortcutRunner.current('pin'),
+			},
+			{
+				id: 'archive-conversation',
+				label: 'Archive conversation',
+				group: 'Actions',
+				shortcut: paletteKeys('archive-conversation'),
+				disabled: !conversationChordReady,
+				onAction: () => void shortcutRunner.current('archive'),
+			},
+			...(api.archivedConversations
+				? [
+						{
+							id: 'archived-conversations',
+							label: 'Archived conversations',
+							group: 'Actions',
+							icon: <ArchiveIcon aria-hidden="true" />,
+							keywords: ['restore', 'archive', 'old'],
+							onAction: () =>
+								archiveView === 'archived'
+									? setArchiveView('recents')
+									: showArchivedConversations(),
+						},
+					]
+				: []),
+			{
+				id: 'close-tab',
+				label: 'Close tab',
+				group: 'Tabs',
+				shortcut: paletteKeys('close-tab'),
+				keywords: ['tab', 'close'],
+				disabled: !frontTabId,
+				onAction: () => void runTabChord({ kind: 'close' }),
+			},
+			{
+				id: 'reopen-closed-tab',
+				label: 'Reopen closed tab',
+				group: 'Tabs',
+				shortcut: paletteKeys('reopen-closed-tab'),
+				keywords: ['tab', 'restore'],
+				onAction: () => void runTabChord({ kind: 'reopen' }),
+			},
+			{
+				id: 'toggle-conversation-tabs',
+				label: showTabs ? 'Hide conversation tabs' : 'Show conversation tabs',
+				group: 'Tabs',
+				keywords: ['tabs', 'strip', 'bar', 'view'],
+				disabled: !desktopSettings.settings,
+				onAction: () => void desktopSettings.change({ showConversationTabs: !showTabs }),
+			},
+			{
+				id: 'next-tab',
+				label: 'Next tab',
+				group: 'Tabs',
+				shortcut: paletteKeys('next-tab'),
+				keywords: ['switch', 'tab'],
+				disabled: stripIds.length < (frontTabId ? 2 : 1),
+				onAction: () => void runTabChord({ kind: 'next' }),
+			},
+			{
+				id: 'previous-tab',
+				label: 'Previous tab',
+				group: 'Tabs',
+				shortcut: paletteKeys('previous-tab'),
+				keywords: ['switch', 'tab'],
+				disabled: stripIds.length < (frontTabId ? 2 : 1),
+				onAction: () => void runTabChord({ kind: 'previous' }),
+			},
+			{
+				id: 'move-tab-left',
+				label: 'Move tab left',
+				group: 'Tabs',
+				shortcut: paletteKeys('move-tab-left'),
+				keywords: ['reorder', 'tab'],
+				disabled: !frontTabId || stripIds.length < 2,
+				onAction: () => void runTabChord({ kind: 'move', delta: -1 }),
+			},
+			{
+				id: 'move-tab-right',
+				label: 'Move tab right',
+				group: 'Tabs',
+				shortcut: paletteKeys('move-tab-right'),
+				keywords: ['reorder', 'tab'],
+				disabled: !frontTabId || stripIds.length < 2,
+				onAction: () => void runTabChord({ kind: 'move', delta: 1 }),
+			},
+			{
+				id: 'open-settings',
+				label: 'Settings',
+				group: 'Actions',
+				icon: <SettingsIcon aria-hidden="true" />,
+				shortcut: paletteKeys('open-settings'),
+				keywords: [
+					'preferences',
+					'options',
+					'theme',
+					'updates',
+					'projects',
+					settingsRoute('general'),
+				],
+				onAction: () => openSettings(),
+			},
+			{
+				id: 'shortcuts-sheet',
+				label: 'Keyboard shortcuts',
+				group: 'Actions',
+				shortcut: paletteKeys('shortcuts-sheet'),
+				keywords: ['keys', 'hotkeys', 'cheat sheet', 'keybindings'],
+				onAction: () => setShortcutsOpen(true),
+			},
+			{
+				id: 'create-project',
+				label: `Add project: ${NEW_PROJECT_LABEL.toLowerCase()}`,
+				group: 'Actions',
+				icon: <FolderIcon aria-hidden="true" />,
+				keywords: ['new project', 'folder', 'create'],
+				disabled: loading,
+				onAction: openNewProject,
+			},
+			{
+				id: 'open-project',
+				label: `Add project: ${USE_EXISTING_FOLDER_LABEL.toLowerCase()}`,
+				group: 'Actions',
+				atRest: true,
+				icon: <FolderIcon aria-hidden="true" />,
+				shortcut: paletteKeys('open-project'),
+				keywords: ['new project', 'open folder'],
+				disabled: loading,
+				onAction: () => void act(openProject),
+			},
+			...projects
+				.filter((item) => !item.palId && !item.isChat && !item.missing)
+				.map((item) => ({
+					id: `project:${item.id}`,
+					label: item.name,
+					group: 'Projects',
+					icon: <FolderIcon aria-hidden="true" />,
+					keywords: [item.path],
+					onAction: () => {
+						void act(() => selectProject(item.id))
+						if (context.current.focused && !context.current.frozen) input.current?.focus()
+					},
+				})),
+			// Last, because they arrive after the rest: nothing moves under the highlighted row.
+			...indexedSearchItems,
+		]
+	}
 	const palTabs: ConversationPalWorkspace | undefined =
 		palWorkspace && pal && sessionId
 			? {

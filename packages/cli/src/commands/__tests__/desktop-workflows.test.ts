@@ -99,6 +99,19 @@ describe('a run as the app reads it', () => {
 		expect(run.agents[1]).not.toHaveProperty('sessionId')
 	})
 
+	it('says a running agent waits for the network, and says it of no ended one', () => {
+		const running = view({ status: 'running' })
+		const going = {
+			...running,
+			agents: running.agents.map((agent) =>
+				agent.index === 3 ? { ...agent, status: 'running' as const, viewId: 'row-3' } : agent,
+			),
+		}
+		const run = projectWorkflowRun(going, { waitingOf: () => 'connection' })
+		expect(run.agents.map((agent) => agent.waiting)).toEqual([undefined, undefined, 'connection'])
+		expect(projectWorkflowRun(going).agents[2]).not.toHaveProperty('waiting')
+	})
+
 	it('counts each phase: done, failed and running', () => {
 		const run = projectWorkflowRun(view())
 		expect(run.phases).toEqual([

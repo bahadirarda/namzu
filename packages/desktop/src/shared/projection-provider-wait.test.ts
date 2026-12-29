@@ -39,6 +39,15 @@ it('remembers a provider wait with the time the host saw it', () => {
 	expect(applyEvent(running(), retryUpdate(1000, 503)).providerWait?.throttled).toBe(false)
 })
 
+it('remembers that the wait is for the network', () => {
+	const update = retryUpdate(1000)
+	const thread = applyEvent(running(), {
+		...update,
+		update: { ...update.update, status: undefined, waiting: 'connection' },
+	})
+	expect(thread.providerWait).toMatchObject({ throttled: false, waiting: 'connection' })
+})
+
 it('adds nothing to the transcript while waiting', () => {
 	const before = running()
 	const after = applyEvent(before, retryUpdate(1000))

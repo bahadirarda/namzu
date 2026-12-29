@@ -1226,6 +1226,8 @@ export interface WorkflowAgentView {
 	error?: string
 	/** The agent's own conversation, which the agent panel opens. */
 	sessionId?: string
+	/** It is running and its request cannot leave this computer. */
+	waiting?: 'connection'
 }
 export interface WorkflowPhaseView {
 	index: number
@@ -3702,6 +3704,9 @@ export interface AgentCopy {
 	unread?: boolean
 }
 
+/** What a row says while its agent's request cannot leave this computer: the engine's own words. */
+export const WAITING_FOR_NETWORK = 'Waiting for the network'
+
 export interface LiveAgentActivity {
 	sessionId?: string
 	toolUseId?: string
@@ -3710,6 +3715,8 @@ export interface LiveAgentActivity {
 	activity?: string
 	/** The name of the tool it started last. */
 	latestTool?: string
+	/** It is running and its request cannot leave this computer. */
+	waiting?: 'connection'
 	title?: string
 	model?: string
 	tokens?: number

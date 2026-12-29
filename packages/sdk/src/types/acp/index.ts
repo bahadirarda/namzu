@@ -494,6 +494,11 @@ export type AcpSessionUpdate =
 			readonly serverDirected: boolean
 			/** The turn had paused and the host is resuming it, so a reply it had begun was cut. */
 			readonly resumed?: true
+			/**
+			 * The request never left this computer and is waiting for a connection; this try is
+			 * not one of the `maxRetries`.
+			 */
+			readonly waiting?: 'connection'
 			readonly turnId?: string
 	  }
 	/**

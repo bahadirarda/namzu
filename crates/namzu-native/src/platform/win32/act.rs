@@ -7,7 +7,7 @@
 //! live, not from the cache the snapshot made, so it shows what the control
 //! says now.
 
-use super::uia::El;
+use super::uia::{El, secure_now};
 use namzu_native_core::act::{ActState, Plan};
 use namzu_native_core::protocol::{Action, ExpandState, ToggleState};
 use windows::Win32::UI::Accessibility::{
@@ -37,18 +37,12 @@ pub fn read_only(el: &El) -> bool {
 pub fn read_state(el: &El, actions: &[Action]) -> ActState {
     let mut state = ActState::default();
     unsafe {
-        if actions.contains(&Action::Value) {
-            let password =
-                el.0.CurrentIsPassword()
-                    .map(|b| b.as_bool())
-                    .unwrap_or(false);
-            if !password {
-                state.value =
-                    el.0.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
-                        .and_then(|p| p.CurrentValue())
-                        .ok()
-                        .map(|v| v.to_string());
-            }
+        if actions.contains(&Action::Value) && !secure_now(&el.0) {
+            state.value =
+                el.0.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                    .and_then(|p| p.CurrentValue())
+                    .ok()
+                    .map(|v| v.to_string());
         }
         if actions.contains(&Action::Toggle) {
             state.toggle =

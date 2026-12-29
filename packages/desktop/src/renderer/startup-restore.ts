@@ -94,6 +94,24 @@ export function restoreDecision(input: {
 }
 
 /**
+ * A saved tab nothing was ever sent in, in a folder that is connected and trusted: all its screen
+ * shows is known without the list of all conversations, which is read from their logs. A folder
+ * that is not trusted or is gone keeps its own screen, so those still wait.
+ */
+export function opensBeforeList(
+	saved: ConversationView | undefined,
+	folder: ProjectView | undefined,
+): saved is ConversationView {
+	return Boolean(
+		saved?.unsent &&
+			!saved.palId &&
+			folder?.status === 'ready' &&
+			folder.trusted &&
+			!folder.missing,
+	)
+}
+
+/**
  * The box on screen stays, and takes words, while the tab in front is read: for the chat of a new
  * project, whose home shows until the chat is read, for a conversation the person picked, once it
  * is the one shown, and for a conversation that is only read again after its engine came back.

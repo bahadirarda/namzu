@@ -357,6 +357,8 @@ async function* streamMessage(
 	 * is dropped. It never cancels the turn.
 	 */
 	personWrote?: AbortSignal,
+	/** Told how long the request went without a connection, once something is heard again. */
+	offline?: (ms: number) => void,
 ): AsyncGenerator<SessionEvent, StreamingTurnResult> {
 	assertNativeStructuredOutputSupported(provider, params)
 	assertHostedWebSearchSupported(provider, params)
@@ -688,6 +690,13 @@ async function* streamMessage(
 	const stopListening = whileQuiet?.onPendingEvents(() => wake?.())
 	// Left false only when the consumer closed the generator while it streamed.
 	let streamEnded = false
+	// Since when the request has had no connection.
+	let offlineSince: number | undefined
+	const backOnline = (): void => {
+		if (offlineSince === undefined) return
+		offline?.(Date.now() - offlineSince)
+		offlineSince = undefined
+	}
 
 	try {
 		for (let first = true; ; first = false) {
@@ -739,6 +748,9 @@ async function* streamMessage(
 			// is that silence a host cannot otherwise distinguish from a
 			// hang. It carries no delta, so nothing below applies to it.
 			if (chunk.retry) {
+				// A counted try means the provider was reached.
+				if (chunk.retry.waiting) offlineSince ??= Date.now()
+				else backOnline()
 				await emitEvent({
 					type: 'provider_retry',
 					turnId,
@@ -766,6 +778,7 @@ async function* streamMessage(
 				continue
 			}
 			waitingUntil = 0
+			backOnline()
 
 			// A chain swap, not output, and handled beside the retry notice
 			// because it is the same kind of thing: a fact about HOW the answer
@@ -1267,6 +1280,9 @@ async function* streamMessage(
 		// than failed, and flattening it to a message threw all of it away.
 		streamCause = err
 	} finally {
+		// Whatever ends the request while it waits, a message from the person or a Stop included,
+		// the time it had no connection is still not the turn's.
+		backOnline()
 		if (onAbort) signal?.removeEventListener('abort', onAbort)
 		stopListening?.()
 		// A call that changes something does not go on for a consumer that left.

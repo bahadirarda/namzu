@@ -23,7 +23,7 @@
 use namzu_native_core::tree::control_type_name;
 use namzu_native_core::watch::{
     Phase, RawWatch, WatchConfig, WatchKind, WatchPollReply, WatchQueue, WatchStartRequest,
-    control_key, is_edit_role, is_secure,
+    control_key, is_edit_role,
 };
 use namzu_native_core::window_id;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -99,8 +99,8 @@ fn read(element: &IUIAutomationElement, kind: WatchKind, phase: Option<Phase>) -
             .map(|t| control_type_name(t.0).to_owned())
             .ok();
         let name = element.CurrentName().map(|n| n.to_string()).ok();
-        // Fails closed: an unanswered query is treated as a password field.
-        let secure = is_secure(element.CurrentIsPassword().map(|b| b.as_bool()).ok());
+        // The one rule of a password field: a control that takes writing and does not say counts.
+        let secure = uia::secure_now(element);
         let pid = element.CurrentProcessId().map_or(0, |p| p as u32);
         let own = element
             .CurrentNativeWindowHandle()

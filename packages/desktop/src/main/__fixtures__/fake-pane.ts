@@ -138,6 +138,13 @@ export function fakePane(deps: Partial<BrowserPaneDeps> = {}) {
 		return page
 	}
 
+	const headers = new Map<
+		string,
+		(
+			details: { url: string; webContentsId?: number; resourceType?: string },
+			answer: (changed: { responseHeaders?: Record<string, string[]> }) => void,
+		) => void
+	>()
 	const sessions = new Map<string, Session>()
 	/** The proxy each space was given, by partition. */
 	const proxies = new Map<string, unknown>()
@@ -166,6 +173,7 @@ export function fakePane(deps: Partial<BrowserPaneDeps> = {}) {
 					on: () => {},
 					webRequest: {
 						onBeforeRequest: (handler: never) => before.set(partition, handler),
+						onHeadersReceived: (handler: never) => headers.set(partition, handler),
 					},
 				} as unknown as Session
 				sessions.set(partition, session)
@@ -203,7 +211,16 @@ export function fakePane(deps: Partial<BrowserPaneDeps> = {}) {
 	const spaceOf = (page: FakePage): string =>
 		(page.view.webContents as unknown as { partition: string }).partition
 
-	return { host, pages, pageNamed, refused, proxies, spaceOf }
+	/** The list of connections a response for this page is given; undefined where none is added. */
+	const listed = (page: FakePage, url: string, resourceType = 'mainFrame'): string | undefined => {
+		let answer: string | undefined
+		headers.get(spaceOf(page))?.({ url, webContentsId: page.id, resourceType }, (changed) => {
+			answer = changed.responseHeaders?.['Connection-Allowlist']?.[0]
+		})
+		return answer
+	}
+
+	return { host, pages, pageNamed, refused, proxies, spaceOf, listed }
 }
 
 /** The window's saved tab lists, as a map. */

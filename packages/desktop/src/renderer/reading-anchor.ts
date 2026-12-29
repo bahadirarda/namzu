@@ -62,6 +62,30 @@ export function readingAnchor(view: HTMLElement): ReadingAnchor | undefined {
 	return undefined
 }
 
+/**
+ * Lays out the turns that will stand under the reading place before the view is put there. A turn the
+ * browser has set aside stands at a guessed height, and when it takes its real one with the view
+ * already there, the browser moves the view to keep something further down still.
+ */
+function drawTurnsUnder(view: HTMLElement, element: HTMLElement, offset: number): void {
+	const own = element.closest<HTMLElement>('.transcript-turn')
+	if (!own) return
+	const turns = Array.from(view.querySelectorAll<HTMLElement>('.transcript-turn'))
+	const drawn: HTMLElement[] = []
+	for (const turn of turns.slice(turns.indexOf(own))) {
+		turn.style.contentVisibility = 'visible'
+		drawn.push(turn)
+		const under = turn.getBoundingClientRect().bottom - element.getBoundingClientRect().top
+		if (offset + under >= view.clientHeight) break
+	}
+	// They are set aside again once a painted frame has kept their sizes.
+	requestAnimationFrame(() =>
+		requestAnimationFrame(() => {
+			for (const turn of drawn) turn.style.contentVisibility = ''
+		}),
+	)
+}
+
 /** Puts the anchored message back where it was; false while it is not in the page. */
 export function showReadingAnchor(view: HTMLElement, anchor: ReadingAnchor): boolean {
 	const own = `[data-message-id="${CSS.escape(anchor.message)}"]`
@@ -74,6 +98,8 @@ export function showReadingAnchor(view: HTMLElement, anchor: ReadingAnchor): boo
 	// A long message read back shorter than it was left: its end stays in view, not what follows it.
 	const past = box.height > 0 && anchor.offset < -box.height
 	const offset = past ? Math.min(0, 40 - box.height) : anchor.offset
-	view.scrollTop += box.top - view.getBoundingClientRect().top - offset
+	drawTurnsUnder(view, element, offset)
+	// Measured again: the turns just laid out may have changed what stands above the message.
+	view.scrollTop += element.getBoundingClientRect().top - view.getBoundingClientRect().top - offset
 	return true
 }

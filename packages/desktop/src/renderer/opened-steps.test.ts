@@ -300,7 +300,7 @@ describe('a helper at work', () => {
 			view: { kind: 'generic', label: 'Look around' },
 			facts: { kind: 'delegate', description: 'Look around' },
 		})
-	const live = (running: boolean) => ({
+	const live = (running: boolean, waiting?: 'connection') => ({
 		delegation: {
 			open: () => {},
 			stop: async () => {},
@@ -313,6 +313,7 @@ describe('a helper at work', () => {
 						running,
 						latestTool: 'web_search',
 						toolCalls: 4,
+						...(waiting ? { waiting } : {}),
 					},
 				],
 			]),
@@ -324,6 +325,17 @@ describe('a helper at work', () => {
 		expect(running).toContain('class="tool-delegate-step"')
 		expect(plain(running)).toContain('· 4')
 		expect(row(helper(), undefined, live(false))).not.toContain('tool-delegate-step')
+	})
+
+	it('says it waits for the network, in the place of the step, and does not read as failed', () => {
+		const waiting = row(helper(), undefined, live(true, 'connection'))
+		expect(plain(waiting)).toContain('Waiting for the network')
+		expect(plain(waiting)).not.toContain('· 4')
+		expect(waiting).toContain('data-tool-state="running"')
+		// An ended helper no longer waits, whatever its last reading said.
+		expect(plain(row(helper(), undefined, live(false, 'connection')))).not.toContain(
+			'Waiting for the network',
+		)
 	})
 })
 

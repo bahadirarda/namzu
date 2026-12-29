@@ -12,9 +12,11 @@ import { contextBridge, ipcRenderer } from 'electron'
  * would not be shut off itself. Frames made from this document inherit it. No rule here can name a
  * peer connection, which this engine has no directive for: the constructors are taken from this
  * window below, and a window the page makes for itself still has them. What that one connects is
- * held by the app (UDP only through a proxy, and in the person's tabs a proxy that is not there).
- * A host name handed to the engine to look up is still looked up, by a peer connection or by a
- * `dns-prefetch` link: neither a policy nor a proxy stands before that.
+ * held by the app: UDP only through a proxy; in the person's tabs a proxy that is not there; in a
+ * tab Namzu opened, a response header under which no window of the document makes a peer
+ * connection (`shutDocument` in `main/browser-pane.ts`). A host name handed to the engine to look
+ * up is still looked up, by a `dns-prefetch` link or, in the person's tabs, by a peer connection:
+ * neither a policy nor a proxy stands before that.
  */
 const SHUT = "worker-src 'none'; frame-src blob: data: http: https:; object-src 'none'"
 

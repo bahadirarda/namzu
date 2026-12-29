@@ -15,7 +15,7 @@ afterEach(async () => {
 	await Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true, force: true })))
 })
 
-async function setup() {
+async function setup(blank: string[] = []) {
 	const root = tmpRoot('namzu-expected-')
 	const path = tmpRoot('namzu-expected-folder-')
 	const palPath = tmpRoot('namzu-expected-pal-')
@@ -50,6 +50,17 @@ async function setup() {
 				hasPrompted: true,
 				draft: '',
 			},
+			...blank.map((id) => ({
+				view: {
+					id,
+					projectId: 'project',
+					title: 'New conversation',
+					updatedAt: '2026-10-05T00:00:00.000Z',
+				},
+				runtimeSessionId: `runtime-${id}`,
+				hasPrompted: false,
+				draft: 'half a thought',
+			})),
 		],
 		projectDrafts: [],
 		attachments: [],
@@ -103,6 +114,15 @@ it('answers the saved views of the open tabs only', async () => {
 	const { owner } = await setup()
 	expect(owner.savedConversationViews(['saved', 'unknown']).map((item) => item.id)).toEqual([
 		'saved',
+	])
+})
+
+it('says of a saved view that nothing was ever sent in it, before its folder is connected', async () => {
+	const { owner } = await setup(['blank'])
+	const views = owner.savedConversationViews(['saved', 'blank'])
+	expect(views.map((item) => [item.id, item.unsent])).toEqual([
+		['saved', undefined],
+		['blank', true],
 	])
 })
 

@@ -915,6 +915,26 @@ describe('public message and reasoning lifecycle', () => {
 		})
 	})
 
+	it('says a try that waits for a connection is one', () => {
+		expect(
+			toAcpSessionUpdate(
+				{
+					type: 'provider_retry',
+					sessionId: SID,
+					turnId: TID,
+					iteration: 1,
+					attempt: 1,
+					maxRetries: 10,
+					delayMs: 30_000,
+					code: 'network',
+					serverDirected: false,
+					waiting: 'connection',
+				} as SessionEvent,
+				presenter,
+			),
+		).toHaveProperty('waiting', 'connection')
+	})
+
 	it('says a retry made to resume a paused turn is one', () => {
 		expect(
 			toAcpSessionUpdate(

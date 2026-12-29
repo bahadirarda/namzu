@@ -5,6 +5,8 @@ export type GoneTabSteps = {
 	taken: { current: string | null }
 	/** Takes the conversation's row off the pane's lists. */
 	forget: () => void
+	/** Moves what its box holds to the box that takes its place. It says its own failure. */
+	carry: () => Promise<unknown>
 	close: () => Promise<unknown>
 	/** Drops the row the host still holds; absent where the host cannot. */
 	drop: () => Promise<unknown> | undefined
@@ -19,8 +21,9 @@ export type GoneTabSteps = {
  * The tab closes first and its row is dropped from the host afterwards. The other way round, closing
  * waits for the drop, so a refused drop keeps the tab open under the refusal, and a drop that takes
  * the tab with it leaves the close to be refused. Nobody asked for the drop, so a row that still holds
- * a person's words or files is kept, as is one that cannot say. That is asked before the close: a
- * closed tab takes away the window's right to read them. Nothing waits on the drop.
+ * a person's words or files is kept, as is one that cannot say. That is asked after what its box holds
+ * has moved on, and before the close: a closed tab takes away the window's right to read them. Nothing
+ * waits on the drop.
  *
  * The restore keeps the tab as taken up while it closes: its row is already off the lists, and a tab
  * in front with no row that nothing has taken up reads as a conversation that could not be loaded.
@@ -30,6 +33,7 @@ export async function closeGoneTab({
 	tabId,
 	taken,
 	forget,
+	carry,
 	close,
 	drop,
 	holds,
@@ -38,6 +42,7 @@ export async function closeGoneTab({
 }: GoneTabSteps): Promise<void> {
 	taken.current = tabId
 	forget()
+	await carry()
 	const held = await holds().catch(() => true)
 	try {
 		await close()

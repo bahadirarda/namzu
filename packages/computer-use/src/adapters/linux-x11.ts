@@ -15,6 +15,7 @@ import type {
 	UiSnapshotOptions,
 	WindowInfo,
 } from '@namzu/sdk'
+import { sendUnlessSecure } from '../secure-fields.js'
 import { hasExecutable, runCommand, runCommandOrThrow } from '../util/spawn.js'
 import type { AtspiSurface } from './linux-atspi/surface.js'
 import { type Adapter, AdapterUnavailableError } from './types.js'
@@ -163,7 +164,18 @@ export class LinuxX11Adapter implements Adapter {
 		return { width, height, scaleFactor }
 	}
 
+	/** With AT-SPI, no press and no key goes into a password field. */
 	async execute(action: ComputerUseAction): Promise<ComputerUseResult> {
+		if (!this.atspi) return this.send(action)
+		return sendUnlessSecure(
+			action,
+			this.atspi.secureCheck(async () => (await this.getDisplayGeometry()).width),
+			(part) => this.send(part),
+			(held): ComputerUseResult => ({ type: 'ok', ...held }),
+		)
+	}
+
+	private async send(action: ComputerUseAction): Promise<ComputerUseResult> {
 		switch (action.type) {
 			case 'screenshot':
 				return { type: 'screenshot', result: await this.screenshot() }

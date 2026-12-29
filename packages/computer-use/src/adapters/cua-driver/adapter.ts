@@ -47,6 +47,7 @@ import type { Presence } from '../../presence/presence.js'
 import { CallAbortedError, currentCallSignal, markSent } from '../../util/call-scope.js'
 import { timeStage } from '../../util/stage-timing.js'
 import type { Adapter } from '../types.js'
+import { SPARSE_TREE, withSecureStates } from '../win32-secure.js'
 import {
 	type McpProcessCallOptions,
 	McpStdioClient,
@@ -179,8 +180,6 @@ const OUTLINE_BUDGET = 300
 const OUTLINE_PER_PARENT = 20
 /** The children of a region opened by itself that one page lists. */
 const OUTLINE_PAGE = 60
-/** A browser tree this small is the window frame alone: the page has not been built yet. */
-const SPARSE_TREE = 12
 /** Controls that offer a choice among options, which the keyboard can make when the driver cannot. */
 const CHOICE_ROLES = /^(ComboBox|List|ListBox)$/i
 /** Waits (ms) before each read that looks for an input's effect: at once, then a little later. */
@@ -1693,7 +1692,11 @@ export class CuaDriverAdapter implements Adapter {
 			partial: query !== undefined,
 		})
 		const refAt = (path: readonly number[]): string => refs.get(pathKey(path)) ?? ''
-		const root = withRefs(view.root, basePath, refAt)
+		const root = await withSecureStates(
+			withRefs(view.root, basePath, refAt),
+			windowIdOf(target.hwnd),
+			this.a11y,
+		)
 		if (reuse) {
 			this.verifiedTree = undefined
 			this.settleMarks.delete(target.hwnd)

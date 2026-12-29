@@ -7,7 +7,7 @@
 //! code in `namzu_native_core::tree`; this file only says how to read one
 //! control and its children from UI Automation.
 
-use namzu_native_core::dictation::FocusFacts;
+use namzu_native_core::dictation::{self, FocusFacts};
 use namzu_native_core::events::{Kind, Origin};
 use namzu_native_core::protocol::{Action, ExpandState, Rect, ToggleState};
 use namzu_native_core::tree::{RawNode, Source, control_type_name};
@@ -37,8 +37,8 @@ use windows::Win32::UI::Accessibility::{
     UIA_IsTogglePatternAvailablePropertyId, UIA_IsValuePatternAvailablePropertyId,
     UIA_NamePropertyId, UIA_PROPERTY_ID, UIA_RuntimeIdPropertyId,
     UIA_SelectionItemIsSelectedPropertyId, UIA_SelectionItemPatternId, UIA_TextPatternId,
-    UIA_TogglePatternId, UIA_ToggleToggleStatePropertyId, UIA_ValuePatternId,
-    UIA_ValueValuePropertyId,
+    UIA_TogglePatternId, UIA_ToggleToggleStatePropertyId, UIA_ValueIsReadOnlyPropertyId,
+    UIA_ValuePatternId, UIA_ValueValuePropertyId,
 };
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
@@ -103,6 +103,7 @@ fn cache_request(
             UIA_IsSelectionItemPatternAvailablePropertyId,
             UIA_IsScrollPatternAvailablePropertyId,
             UIA_ValueValuePropertyId,
+            UIA_ValueIsReadOnlyPropertyId,
             UIA_ToggleToggleStatePropertyId,
             UIA_ExpandCollapseExpandCollapseStatePropertyId,
             UIA_SelectionItemIsSelectedPropertyId,
@@ -173,8 +174,7 @@ impl Uia {
             let password = element
                 .GetCachedPropertyValueEx(UIA_IsPasswordPropertyId, true)
                 .ok()
-                .filter(|answer| answer.vt() == VT_BOOL)
-                .map(|answer| answer.Anonymous.Anonymous.Anonymous.boolVal.0 != 0);
+                .and_then(|answer| answered(&answer));
             let mut facts = FocusFacts {
                 role,
                 class_name: element
@@ -214,6 +214,61 @@ impl Uia {
 
 pub struct UiaSource<'a> {
     uia: &'a Uia,
+}
+
+/// A yes or no the system gave; `None` for the placeholder a control gives for a property it does
+/// not support.
+fn answered(answer: &VARIANT) -> Option<bool> {
+    // SAFETY: the union is read as a boolean only when the type says it is one.
+    unsafe { (answer.vt() == VT_BOOL).then(|| answer.Anonymous.Anonymous.Anonymous.boolVal.0 != 0) }
+}
+
+/// Whether a control whose kind is `role` is a password field (`dictation::is_secure`), from what
+/// it answered about `IsPassword` and, only where that was nothing, about writing.
+fn secure(
+    element: &IUIAutomationElement,
+    role: &str,
+    password: Option<bool>,
+    value_writable: impl FnOnce() -> Option<bool>,
+) -> bool {
+    let mut facts = FocusFacts {
+        role: role.to_owned(),
+        password,
+        ..FocusFacts::default()
+    };
+    if password.is_none() {
+        facts.value_writable = value_writable();
+        if dictation::asks_text_pattern(role, facts.value_writable) {
+            facts.text_writable = unsafe {
+                element
+                    .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+                    .ok()
+                    .and_then(|text| writable_text(&text))
+            };
+        }
+    }
+    dictation::is_secure(&facts)
+}
+
+/// [`secure`] for a control that is asked now, not from a cache. A question that fails altogether
+/// counts as yes: nothing is read from such a control.
+pub fn secure_now(element: &IUIAutomationElement) -> bool {
+    unsafe {
+        let Ok(answer) = element.GetCurrentPropertyValueEx(UIA_IsPasswordPropertyId, true) else {
+            return true;
+        };
+        let role = element
+            .CurrentControlType()
+            .map(|t| control_type_name(t.0))
+            .unwrap_or("Custom");
+        secure(element, role, answered(&answer), || {
+            element
+                .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                .and_then(|value| value.CurrentIsReadOnly())
+                .ok()
+                .map(|read_only| !read_only.as_bool())
+        })
+    }
 }
 
 /// What has the keyboard, as dictation reads it.
@@ -336,16 +391,49 @@ unsafe fn read_ints(array: *mut SAFEARRAY) -> Vec<i32> {
     out
 }
 
+fn cached_role(el: &IUIAutomationElement) -> &'static str {
+    unsafe {
+        el.CachedControlType()
+            .map(|t| control_type_name(t.0))
+            .unwrap_or("Custom")
+    }
+}
+
+fn cached_focus(el: &IUIAutomationElement) -> bool {
+    unsafe {
+        el.CachedHasKeyboardFocus()
+            .map(|b| b.as_bool())
+            .unwrap_or(false)
+    }
+}
+
+/// [`secure`] from what the cache request holds.
+fn cached_secure(el: &IUIAutomationElement, role: &str) -> bool {
+    unsafe {
+        let password = el
+            .GetCachedPropertyValueEx(UIA_IsPasswordPropertyId, true)
+            .ok()
+            .and_then(|answer| answered(&answer));
+        secure(el, role, password, || {
+            el.GetCachedPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                .and_then(|value| value.CachedIsReadOnly())
+                .ok()
+                .map(|read_only| !read_only.as_bool())
+        })
+    }
+}
+
 impl Source for UiaSource<'_> {
     type Handle = El;
+
+    fn marked(&self, h: &El) -> bool {
+        cached_focus(&h.0) || cached_secure(&h.0, cached_role(&h.0))
+    }
 
     fn node(&self, h: &El) -> RawNode {
         let el = &h.0;
         unsafe {
-            let role = el
-                .CachedControlType()
-                .map(|t| control_type_name(t.0))
-                .unwrap_or("Custom");
+            let role = cached_role(el);
             let mut node = RawNode::plain(
                 role,
                 &el.CachedName().map(|n| n.to_string()).unwrap_or_default(),
@@ -364,19 +452,16 @@ impl Source for UiaSource<'_> {
                 .unwrap_or(node.bounds);
             node.enabled = el.CachedIsEnabled().map(|b| b.as_bool()).unwrap_or(true);
             node.offscreen = el.CachedIsOffscreen().map(|b| b.as_bool()).unwrap_or(false);
-            node.focused = el
-                .CachedHasKeyboardFocus()
-                .map(|b| b.as_bool())
-                .unwrap_or(false);
+            node.focused = cached_focus(el);
             node.runtime_id = runtime_id_of(el);
+            node.secure = cached_secure(el, role);
 
             if available(el, UIA_IsInvokePatternAvailablePropertyId) {
                 node.actions.push(Action::Invoke);
             }
             if available(el, UIA_IsValuePatternAvailablePropertyId) {
                 node.actions.push(Action::Value);
-                let password = el.CachedIsPassword().map(|b| b.as_bool()).unwrap_or(false);
-                if !password {
+                if !node.secure {
                     if let Ok(p) =
                         el.GetCachedPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
                     {

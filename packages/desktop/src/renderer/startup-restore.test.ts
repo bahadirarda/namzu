@@ -4,6 +4,7 @@ import {
 	adoptBoot,
 	boxGoesOn,
 	launchSeed,
+	opensBeforeList,
 	rememberSidebar,
 	restoreDecision,
 	settleLaunchSeed,
@@ -275,5 +276,35 @@ describe('sidebar seed', () => {
 	it('is absent when main did not answer', () => {
 		adoptBoot(undefined)
 		expect(sidebarSeed()).toBeUndefined()
+	})
+})
+
+describe('opensBeforeList', () => {
+	const saved = {
+		id: 'blank',
+		projectId: 'app',
+		title: 'New conversation',
+		updatedAt: '2026-10-05T00:00:00.000Z',
+		unsent: true as const,
+	}
+	const folder = {
+		id: 'app',
+		path: '/work/app',
+		name: 'app',
+		status: 'ready' as const,
+		trusted: true,
+	}
+	it('draws a saved conversation nothing was sent in, in a connected and trusted folder', () => {
+		expect(opensBeforeList(saved, folder)).toBe(true)
+	})
+	it('waits for the list for anything else, so that each keeps its own screen', () => {
+		expect(opensBeforeList(undefined, folder)).toBe(false)
+		expect(opensBeforeList({ ...saved, unsent: undefined }, folder)).toBe(false)
+		expect(opensBeforeList({ ...saved, palId: 'pal' }, folder)).toBe(false)
+		expect(opensBeforeList(saved, undefined)).toBe(false)
+		expect(opensBeforeList(saved, { ...folder, trusted: false })).toBe(false)
+		expect(opensBeforeList(saved, { ...folder, status: 'connecting' })).toBe(false)
+		expect(opensBeforeList(saved, { ...folder, status: 'error' })).toBe(false)
+		expect(opensBeforeList(saved, { ...folder, missing: true })).toBe(false)
 	})
 })

@@ -25,6 +25,7 @@ import {
 	type MustAskCall,
 	type Origin,
 	type PalEnvironmentLease,
+	type ProviderConnectionWait,
 	type ReplacedUserMessage,
 	ServerStdioTransport,
 	type SessionEvent,
@@ -304,6 +305,7 @@ import {
 import type { SessionAllow } from '../permissions/session-allow.js'
 import type { PermissionSettings } from '../permissions/settings.js'
 import { heldForTheTurn } from '../permissions/turn-policy.js'
+import { TERMINAL_CONNECTION_WAIT } from '../provider-retry.js'
 import { resolveProgressNudge } from '../reminders/progress-nudge.js'
 import { waitingRunOf } from '../schedule/park.js'
 import { schedulePaths } from '../schedule/paths.js'
@@ -871,6 +873,8 @@ interface AcpRuntimeRecord {
 	readonly session: AcpLiveSession
 	/** Host-validated Pal binding, never a wire-supplied scope claim. */
 	readonly ownedPal: boolean
+	/** What the reply waits for a lost network with. Absent: its counted tries only. */
+	readonly connectionWait?: ProviderConnectionWait
 	readonly palId?: string
 	readonly readyComputer?: () => PalEnvironmentLease | undefined
 	readonly searchApp?: (text: string, signal: AbortSignal) => Promise<string | undefined>
@@ -1532,6 +1536,8 @@ export interface CliAcpRuntime {
 		stoppedBy?: 'user' | 'parent'
 		/** Why its turn paused: a failed row that kept its work. */
 		paused?: string
+		/** It is running and its request cannot leave this computer. */
+		waiting?: 'connection'
 		/** Set on a project thread: the fields the app's Threads tab reads. */
 		threadFields?: ThreadRowFields
 		/** A thread with no conversation to open (waiting, or from before a restart). */
@@ -3427,6 +3433,11 @@ export function createCliAcpRuntime(
 								onlyTools: COMPUTER_SESSION_TOOLS,
 							}
 						: {}),
+					// An agent that works for a desktop conversation waits out a lost network as the
+					// terminal's do, its row saying so.
+					...(host === HOSTS.acpDesktop
+						? { delegatedConnectionWait: () => TERMINAL_CONNECTION_WAIT }
+						: {}),
 					// The desktop app's own conversations on this machine; a Pal and a conversation that
 					// works a computer run their commands elsewhere. Mounted only with the Browser pane.
 					...(host === HOSTS.acpDesktop && !computer ? { devServers: true } : {}),
@@ -3528,6 +3539,11 @@ export function createCliAcpRuntime(
 					...(releaseCopy ? { releaseCopy } : {}),
 					session: candidate,
 					ownedPal: !!palBinding,
+					// The reply waits as its agents do. A reply that paused instead would end its turn,
+					// and that cancels the agents still waiting beside it.
+					...(host === HOSTS.acpDesktop && !palBinding
+						? { connectionWait: TERMINAL_CONNECTION_WAIT }
+						: {}),
 					...(computer && process.platform === 'darwin' && runtimeOptions.computerUse
 						? {
 								searchApp: async (text: string, signal: AbortSignal) => {
@@ -5088,6 +5104,7 @@ export function createCliAcpRuntime(
 				for await (const event of record.session.send(messages, {
 					...settings,
 					...move.options,
+					...(record.connectionWait ? { connectionWait: record.connectionWait } : {}),
 					permissionMode: turn.mode,
 					// The configuration's per-turn choices: hypermode, refusal fallback.
 					...record.turnOptions,
@@ -5356,6 +5373,7 @@ export function createCliAcpRuntime(
 					turnId,
 					checkpointId,
 					...move.options,
+					...(record.connectionWait ? { connectionWait: record.connectionWait } : {}),
 					// What a new message carries from the composer and the configuration.
 					...settings,
 					...record.turnOptions,
@@ -7501,10 +7519,14 @@ export function createCliAcpRuntime(
 			if (!record || !source) return undefined
 			await record.workflowRecovery
 			const rows = record.session.subagents?.getSnapshot() ?? []
-			const sessionOf = (viewId: string) => rows.find((row) => row.viewId === viewId)?.sessionId
+			const rowOf = (viewId: string) => rows.find((row) => row.viewId === viewId)
 			const interrupted = record.interruptedRuns ?? new Set<string>()
 			return (await source.history()).map((view) =>
-				projectWorkflowRun(view, { sessionOf, interrupted: interrupted.has(view.runId) }),
+				projectWorkflowRun(view, {
+					sessionOf: (viewId) => rowOf(viewId)?.sessionId,
+					waitingOf: (viewId) => rowOf(viewId)?.waiting,
+					interrupted: interrupted.has(view.runId),
+				}),
 			)
 		},
 		stopWorkflow: (sessionId, runId) =>

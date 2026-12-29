@@ -250,3 +250,62 @@ test("the words stand where they were left from their first frame, and a wheel b
 		await dispose(world, { failed });
 	}
 });
+
+test("the place holds where the turns below it are far taller than they are first taken to be", { timeout: 240000 }, async () => {
+	const turns = 8;
+	const reply = (turn) => Array.from({ length: 40 }, (_, i) => `gamma ${turn} answer line ${i + 1}.`).join("\n\n");
+	const world = await createWorld({
+		tabs: "hidden",
+		mainPreload: HOLD_READY,
+		rules: [
+			...Array.from({ length: turns }, (_, i) => ({ match: new RegExp(`gamma turn ${i + 1}\\.`), steps: [{ text: reply(i + 1) }] })),
+			{ match: /short question/, steps: [{ text: "A short answer." }] },
+		],
+	});
+	let failed = true;
+	try {
+		await launch(world);
+		await openProjectHome(world);
+		await lookAt(world);
+		for (let turn = 1; turn <= turns; turn++) {
+			await send(world, `gamma turn ${turn}.`);
+			await expect(world.page.getByText(`gamma ${turn} answer line 40.`, { exact: true })).toBeVisible({ timeout: T });
+			await expect(box(world)).toBeEnabled({ timeout: T });
+		}
+		await world.page.getByRole("button", { name: "New conversation", exact: true }).first().click();
+		await expect(box(world)).toBeEnabled({ timeout: T });
+		await send(world, "short question");
+		await expect(world.page.getByText("A short answer.", { exact: true })).toBeVisible({ timeout: T });
+		const gamma = world.page.locator("nav.conversations li[data-thread-item]", { hasText: "gamma turn 1." }).locator(".sidebar-conversation-button");
+		const short = world.page.locator("nav.conversations li[data-thread-item]", { hasText: "short question" }).locator(".sidebar-conversation-button");
+		await gamma.click();
+		await historyIs(world, "authoritative");
+		await expect(box(world)).toBeEnabled({ timeout: T });
+
+		// The reader stands at the foot of a long reply, with long ones below it.
+		await wheel(world, -300);
+		await world.page.getByText("gamma 4 answer line 39.", { exact: true }).evaluate((node) => node.scrollIntoView({ block: "start" }));
+		await wheel(world, -40);
+		await world.page.waitForTimeout(600);
+		const left = await place(world);
+		assert.match(left.words, /^gamma 4 answer/);
+		await short.click();
+		await expect(world.page.getByText("A short answer.", { exact: true })).toBeVisible({ timeout: T });
+
+		await hold(world, "openConversation");
+		await watch(world, `gamma turn ${turns}.`, "");
+		await gamma.click();
+		await historyIs(world, "saved");
+		await expect.poll(async () => (await frames(world)).length, { timeout: T }).toBeGreaterThan(3);
+		for (const frame of await frames(world)) near(frame, left);
+		await release(world, "openConversation");
+		await historyIs(world, "authoritative");
+		await expect(box(world)).toBeEnabled({ timeout: T });
+		for (const frame of await frames(world)) near(frame, left);
+		near(await place(world), left);
+		assert.deepEqual(world.faults, []);
+		failed = false;
+	} finally {
+		await dispose(world, { failed });
+	}
+});

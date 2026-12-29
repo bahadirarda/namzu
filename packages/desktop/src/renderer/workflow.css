@@ -299,6 +299,11 @@
 	background-color: var(--focus-tint);
 	border-radius: 2px;
 }
+.wf-agent-waiting {
+	flex: none;
+	white-space: nowrap;
+	color: var(--muted-foreground);
+}
 .wf-skip {
 	margin-inline-end: 8px;
 	color: var(--muted-foreground);

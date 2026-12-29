@@ -2,6 +2,7 @@ import { type ReactNode, useContext, useState } from 'react'
 import { withScratchLabel } from '../shared/conversation-files.js'
 import { humanToolName } from '../shared/history-work.js'
 import type { ThreadState } from '../shared/projection.js'
+import { WAITING_FOR_NETWORK } from '../shared/protocol.js'
 import {
 	ActivityActionsContext,
 	BackgroundJobsContext,
@@ -587,8 +588,12 @@ export function ToolTranscriptRow({
 				) : (
 					text
 				)}
-				{/* What it is doing while it works: the last tool it started, and how many so far. */}
-				{canStop && liveAgent?.latestTool && (
+				{/* What it is doing while it works: that it waits for the network, or else the last tool it
+				    started and how many so far. */}
+				{canStop && liveAgent?.waiting && (
+					<span className="tool-delegate-step">{WAITING_FOR_NETWORK}</span>
+				)}
+				{canStop && !liveAgent?.waiting && liveAgent?.latestTool && (
 					<span className="tool-delegate-step">
 						<span className="tool-delegate-step-name" title={liveAgent.latestTool}>
 							{humanToolName(liveAgent.latestTool)}

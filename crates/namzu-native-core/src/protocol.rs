@@ -317,6 +317,9 @@ pub struct Node {
     pub enabled: bool,
     pub offscreen: bool,
     pub focused: bool,
+    /// The system's mark of a password field (`dictation::is_secure`); left out where there is none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub secure: bool,
     pub actions: Vec<Action>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,

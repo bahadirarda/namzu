@@ -809,6 +809,8 @@ function node(v: unknown, path: string): NativeNode {
 	if (automationId !== undefined) out.automationId = automationId
 	const className = optStr(o, 'className', path)
 	if (className !== undefined) out.className = className
+	const secure = optBool(o, 'secure', path)
+	if (secure !== undefined) out.secure = secure
 	const value = optStr(o, 'value', path)
 	if (value !== undefined) out.value = value
 	if (o.toggle !== undefined)

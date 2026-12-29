@@ -2475,6 +2475,8 @@ describe('why a reply failed, for a log', () => {
 	const events = [
 		{ type: 'provider_retry', attempt: 1 },
 		{ type: 'provider_retry', attempt: 2 },
+		// Not counted: the request had not left the computer.
+		{ type: 'provider_retry', attempt: 3, waiting: 'connection' },
 		{
 			type: 'turn_failed',
 			error: 'the service said something private',

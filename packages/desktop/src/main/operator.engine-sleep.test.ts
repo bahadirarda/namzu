@@ -258,6 +258,77 @@ it('lists a sleeping conversation’s workflow runs from the last read, without 
 	expect(await initializes(requests)).toBe(before)
 })
 
+it('keeps the engine awake while an agent of a conversation is running', async () => {
+	// A background agent can say nothing for hours: it waits for the network without a limit.
+	let running = true
+	vi.spyOn(RuntimeClient.prototype, 'supportsAgents').mockReturnValue(true)
+	const request = RuntimeClient.prototype.request
+	vi.spyOn(RuntimeClient.prototype, 'request').mockImplementation(async function (
+		this: RuntimeClient,
+		method,
+		params,
+		timeout,
+	) {
+		if (method !== 'namzu/agents/list') return await request.call(this, method, params, timeout)
+		return { live: [{ sessionId: 'child', status: 'working', running }] }
+	})
+	const { owner, projects, later, next } = await setup()
+	const project = projects[0]
+	if (!project) throw new Error('missing project')
+	const conversation = await owner.newConversation(project.id)
+	const answered = next(
+		(event) => event.kind === 'state' && event.sessionId === conversation.id && !event.running,
+	)
+	owner.send(conversation.id, 'Max tokens turn with fixture')
+	await answered
+	later(SLEEP_IDLE_MS + 1_000)
+	expect(await owner.sleepProject(project.id, 'idle')).toBe(false)
+	running = false
+	expect(await owner.sleepProject(project.id, 'idle')).toBe(true)
+})
+
+it('sleeps with a project whose only threads are held, though their rows read as running', async () => {
+	vi.spyOn(RuntimeClient.prototype, 'supportsAgents').mockReturnValue(true)
+	vi.spyOn(RuntimeClient.prototype, 'supportsProjectThreads').mockReturnValue(true)
+	const request = RuntimeClient.prototype.request
+	vi.spyOn(RuntimeClient.prototype, 'request').mockImplementation(async function (
+		this: RuntimeClient,
+		method,
+		params,
+		timeout,
+	) {
+		// As the engine lists one queued behind a paused thread, and one stopped on a limit with no
+		// known end: neither has an end time.
+		if (method === 'namzu/agents/list')
+			return {
+				live: [
+					{ sessionId: 'thread:check', status: 'queued', running: true, thread: true },
+					{ sessionId: 'thread:report', status: 'running', running: true, thread: true },
+				],
+			}
+		if (method === 'namzu/project/threads/list')
+			return {
+				threads: [
+					{ name: 'build', state: 'paused' },
+					{ name: 'check', state: 'queued', waitingOn: ['build'] },
+					{ name: 'report', state: 'waiting-limit' },
+				],
+			}
+		return await request.call(this, method, params, timeout)
+	})
+	const { owner, projects, later, next } = await setup()
+	const project = projects[0]
+	if (!project) throw new Error('missing project')
+	const conversation = await owner.newConversation(project.id)
+	const answered = next(
+		(event) => event.kind === 'state' && event.sessionId === conversation.id && !event.running,
+	)
+	owner.send(conversation.id, 'Max tokens turn with fixture')
+	await answered
+	later(SLEEP_IDLE_MS + 1_000)
+	expect(await owner.sleepProject(project.id, 'idle')).toBe(true)
+})
+
 it('keeps the engine awake while a terminal of the project is open', async () => {
 	const terminals = new Set<string>()
 	const { owner, projects, later } = await setup({ terminals })

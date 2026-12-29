@@ -100,3 +100,19 @@ it('gives a day-change timer the real wait on the 23-hour day', () => {
 		22.5 * 3_600_000,
 	)
 })
+
+it('writes a date only for a dated day that has rows', () => {
+	const now = local(2026, 11, 10, 15)
+	const asked: number[] = []
+	const groups = groupByDay(
+		[local(2026, 11, 10, 9), local(2026, 11, 8, 12), local(2026, 8, 1)],
+		stamp,
+		now,
+		(start) => {
+			asked.push(start)
+			return label(start)
+		},
+	)
+	expect(names(groups)).toEqual(['Today', 'Nov 8', 'Older'])
+	expect(asked).toEqual([local(2026, 11, 8)])
+})

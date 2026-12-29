@@ -283,8 +283,11 @@ describe('the adapter with the helper beside the driver', () => {
 		actor.canAct = false
 		actor.nodes = [node({ index: 3, name: 'Chat' })]
 		const { adapter, calls } = rig(actor)
-		await adapter.uiAct(await chatRef(adapter), 'toggle')
-		expect(actor.snapshots).toBe(0)
+		const ref = await chatRef(adapter)
+		// The read of the controls asks the helper which of them are password fields; acting does not.
+		const read = actor.snapshots
+		await adapter.uiAct(ref, 'toggle')
+		expect(actor.snapshots).toBe(read)
 		expect(calls).toContain('click')
 		await adapter.dispose()
 	})

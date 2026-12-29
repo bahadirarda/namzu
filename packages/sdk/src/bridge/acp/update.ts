@@ -356,6 +356,7 @@ export function toAcpSessionUpdate(
 				// A step's own retry counts its iteration from 1; 0 is a host
 				// resuming the turn after it paused.
 				...(event.iteration === 0 ? { resumed: true as const } : {}),
+				...(event.waiting ? { waiting: event.waiting } : {}),
 				...(event.turnId === undefined ? {} : { turnId: event.turnId }),
 			}
 

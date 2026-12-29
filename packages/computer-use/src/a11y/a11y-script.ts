@@ -490,7 +490,7 @@ public static class NzA {
  // ---- Snapshot ----
  sealed class Nd {
   public AutomationElement El; public int Index; public int Parent; public int Depth; public string Role; public string Name; public string Aid; public string Cls;
-  public int X; public int Y; public int W; public int H; public bool En; public bool Off; public bool Foc; public List<string> Act = new List<string>();
+  public int X; public int Y; public int W; public int H; public bool En; public bool Off; public bool Foc; public bool Sec; public List<string> Act = new List<string>();
   public string Val; public string Tog; public string Exp; public int Sel = -1; public int ChildCount = -1; public int[] Rid; public string Tag; public string Path; public int Ord;
  }
  sealed class Snap { public long Rev; public long Hwnd; public uint Pid; public List<Nd> Nodes; }
@@ -513,10 +513,38 @@ public static class NzA {
   return cr;
  }
  static bool Avail(AutomationElement e, AutomationProperty p) { object v = e.GetCachedPropertyValue(p); return v is bool && (bool)v; }
+ // A password field by the system's own mark, by the rule of the native helper. The mark is asked
+ // without the default, which would answer "no" for a control that does not answer at all; such a
+ // control is a password field only where it takes writing, so a button or a pane is not.
+ static bool Secure(AutomationElement e, string role) {
+  object v = null; try { v = e.GetCachedPropertyValue(AutomationElement.IsPasswordProperty, true); } catch { }
+  if (v is bool) return (bool)v;
+  bool editable = role == "Edit" || role == "Document" || role == "ComboBox";
+  bool? byValue = null; bool? byText = null; object po;
+  try { if (e.TryGetCachedPattern(ValuePattern.Pattern, out po)) byValue = !((ValuePattern)po).Cached.IsReadOnly; } catch { }
+  if (byValue == false) return false;
+  if (byValue == true || editable) try {
+   if (e.TryGetCurrentPattern(TextPattern.Pattern, out po)) {
+    TextPattern text = (TextPattern)po; System.Windows.Automation.Text.TextPatternRange range = null;
+    try { System.Windows.Automation.Text.TextPatternRange[] chosen = text.GetSelection(); if (chosen.Length > 0) range = chosen[0]; } catch { }
+    if (range == null) range = text.DocumentRange;
+    object ro = range.GetAttributeValue(TextPattern.IsReadOnlyAttribute);
+    if (ro is bool) byText = !(bool)ro;
+   }
+  } catch { }
+  if (byText == false || (byValue != true && byText != true)) return false;
+  if (editable) return true;
+  return (role == "Group" || role == "Custom" || role == "Pane") && byValue == true && byText == true;
+ }
+ static string RoleOf(AutomationElement e) {
+  string role = e.Cached.ControlType.ProgrammaticName; return role.StartsWith("ControlType.", StringComparison.Ordinal) ? role.Substring(12) : role;
+ }
+ // Has the keyboard or is a password field, which is all that is asked of a control past a limit.
+ static bool Marked(AutomationElement e) { return e.Cached.HasKeyboardFocus || Secure(e, RoleOf(e)); }
  static Nd Make(AutomationElement e, int parent, int depth) {
   Nd n = new Nd(); n.El = e; n.Parent = parent; n.Depth = depth;
   AutomationElement.AutomationElementInformation c = e.Cached;
-  string role = c.ControlType.ProgrammaticName; n.Role = role.StartsWith("ControlType.", StringComparison.Ordinal) ? role.Substring(12) : role;
+  n.Role = RoleOf(e);
   string name = c.Name ?? ""; n.Name = name.Length > 120 ? name.Substring(0, 120) : name;
   n.Aid = c.AutomationId ?? ""; n.Cls = c.ClassName ?? "";
   System.Windows.Rect r = c.BoundingRectangle;
@@ -524,12 +552,12 @@ public static class NzA {
   else { n.X = (int)Math.Round(r.X); n.Y = (int)Math.Round(r.Y); n.W = (int)Math.Round(r.Width); n.H = (int)Math.Round(r.Height); }
   n.En = c.IsEnabled; n.Off = c.IsOffscreen; n.Foc = c.HasKeyboardFocus;
   try { n.Rid = (int[])e.GetCachedPropertyValue(AutomationElement.RuntimeIdProperty); } catch { }
+  n.Sec = Secure(e, n.Role);
   object po;
   if (Avail(e, AutomationElement.IsInvokePatternAvailableProperty)) n.Act.Add("invoke");
   if (Avail(e, AutomationElement.IsValuePatternAvailableProperty)) {
    n.Act.Add("value");
-   bool pw = false; try { object v = e.GetCachedPropertyValue(AutomationElement.IsPasswordProperty); pw = v is bool && (bool)v; } catch { }
-   if (!pw && e.TryGetCachedPattern(ValuePattern.Pattern, out po)) { string val = ((ValuePattern)po).Cached.Value ?? ""; n.Val = val.Length > 120 ? val.Substring(0, 120) : val; }
+   if (!n.Sec && e.TryGetCachedPattern(ValuePattern.Pattern, out po)) { string val = ((ValuePattern)po).Cached.Value ?? ""; n.Val = val.Length > 120 ? val.Substring(0, 120) : val; }
   }
   if (Avail(e, AutomationElement.IsTogglePatternAvailableProperty)) {
    n.Act.Add("toggle");
@@ -550,25 +578,31 @@ public static class NzA {
  static int ChildrenOf(AutomationElement e, out AutomationElementCollection kids) {
   try { kids = e.CachedChildren; return kids.Count; } catch (InvalidOperationException) { kids = null; return -1; }
  }
- sealed class WalkCtx { public List<Nd> Nodes = new List<Nd>(); public int Max; public int MaxDepth; public int Total; public bool Truncated; public Dictionary<int, Dictionary<string, int>> Ords = new Dictionary<int, Dictionary<string, int>>(); }
- static void Walk(AutomationElement e, int parent, int depth, WalkCtx x) {
-  x.Total++;
-  if (x.Nodes.Count >= x.Max || depth > x.MaxDepth) { x.Truncated = true; AutomationElementCollection skip; int cnt = ChildrenOf(e, out skip); if (cnt > 0) foreach (AutomationElement k in skip) WalkCount(k, x); return; }
-  Nd n = Make(e, parent, depth); n.Index = x.Nodes.Count; x.Nodes.Add(n);
-  if (parent >= 0) {
-   Nd p = x.Nodes[parent]; n.Path = p.Path.Length == 0 ? p.Tag : p.Path + "/" + p.Tag;
-   Dictionary<string, int> oc; if (!x.Ords.TryGetValue(parent, out oc)) { oc = new Dictionary<string, int>(); x.Ords[parent] = oc; }
+ sealed class WalkCtx { public List<Nd> Nodes = new List<Nd>(); public int Max; public int MaxDepth; public int Total; public int Past; public bool Truncated; public Dictionary<int, Dictionary<string, int>> Ords = new Dictionary<int, Dictionary<string, int>>(); }
+ static void Add(Nd n, WalkCtx x) {
+  n.Index = x.Nodes.Count; x.Nodes.Add(n);
+  if (n.Parent >= 0) {
+   Nd p = x.Nodes[n.Parent]; n.Path = p.Path.Length == 0 ? p.Tag : p.Path + "/" + p.Tag;
+   Dictionary<string, int> oc; if (!x.Ords.TryGetValue(n.Parent, out oc)) { oc = new Dictionary<string, int>(); x.Ords[n.Parent] = oc; }
    int o; oc.TryGetValue(n.Tag, out o); n.Ord = o; oc[n.Tag] = o + 1;
   } else n.Path = "";
+ }
+ static void Walk(AutomationElement e, int parent, int depth, WalkCtx x) {
+  if (x.Nodes.Count - x.Past >= x.Max || depth > x.MaxDepth) { x.Truncated = true; WalkPast(e, parent, depth, x); return; }
+  x.Total++;
+  Nd n = Make(e, parent, depth); Add(n, x);
   AutomationElementCollection kids; int count = ChildrenOf(e, out kids);
   if (count < 0) return;
-  int before = x.Nodes.Count;
+  int before = x.Nodes.Count - x.Past;
   foreach (AutomationElement k in kids) Walk(k, n.Index, depth + 1, x);
-  if (x.Nodes.Count - before < count || depth + 1 > x.MaxDepth) n.ChildCount = count;
+  if (x.Nodes.Count - x.Past - before < count || depth + 1 > x.MaxDepth) n.ChildCount = count;
  }
- static void WalkCount(AutomationElement e, WalkCtx x) {
+ // Past a limit a control is counted, and listed only where it has the keyboard or is a password
+ // field, so that a read cut short still says where a key or a press would go.
+ static void WalkPast(AutomationElement e, int parent, int depth, WalkCtx x) {
   x.Total++; AutomationElementCollection kids; int c = ChildrenOf(e, out kids);
-  if (c > 0) foreach (AutomationElement k in kids) WalkCount(k, x);
+  if (Marked(e)) { Nd n = Make(e, parent, depth); Add(n, x); x.Past++; if (c > 0) n.ChildCount = c; parent = n.Index; }
+  if (c > 0) foreach (AutomationElement k in kids) WalkPast(k, parent, depth + 1, x);
  }
  // The shallow read: the window, its children and theirs, one request per second-level container.
  static WalkCtx Skeleton(AutomationElement root, int max) {
@@ -600,6 +634,7 @@ public static class NzA {
   sb.Append(",\"enabled\":").Append(n.En ? "true" : "false");
   if (n.Off) sb.Append(",\"offscreen\":true");
   if (n.Foc) sb.Append(",\"focused\":true");
+  if (n.Sec) sb.Append(",\"secure\":true");
   if (n.Act.Count > 0) { sb.Append(",\"actions\":["); for (int i = 0; i < n.Act.Count; i++) { if (i > 0) sb.Append(','); sb.Append(Q(n.Act[i])); } sb.Append(']'); }
   if (n.Val != null) sb.Append(",\"value\":").Append(Q(n.Val));
   if (n.Tog != null) sb.Append(",\"toggle\":").Append(Q(n.Tog));
