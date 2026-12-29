@@ -14,7 +14,7 @@ import { MENU_OFFSET } from './menu-metrics.js'
 import { Button } from './ui/button.js'
 import { FLOATING_PADDING } from './ui/floating.js'
 import { Popover, PopoverPopup, PopoverTrigger } from './ui/popover.js'
-import { useWorktreeBranches } from './worktree.js'
+import { useWorktreeBase } from './worktree.js'
 import './task-suggestions.css'
 
 export interface SuggestedTask {
@@ -69,7 +69,7 @@ export function useTaskSuggestionCard({
 }: {
 	sessionId: string | undefined
 	thread: Pick<ThreadState, 'timeline' | 'tools'>
-	api: Pick<DesktopApi, 'projectBranches'>
+	api: Pick<DesktopApi, 'projectWorktreeBase'>
 	/** The project a new conversation could be given a worktree in, when it is a repository. */
 	worktreeProject: string | undefined
 	/** Commits and switches seen in that project. */
@@ -84,14 +84,14 @@ export function useTaskSuggestionCard({
 	)
 	const task = tasks[0]
 	// A folder with no commit has nothing to make a worktree from.
-	const branches = useWorktreeBranches(api, task ? worktreeProject : undefined, moves)
+	const base = useWorktreeBase(api, task ? worktreeProject : undefined, moves)
 	if (!sessionId || !task) return undefined
 	return (
 		<TaskSuggestionCard
 			key={`${sessionId}:${task.id}`}
 			task={task}
 			waiting={tasks.length}
-			worktree={Boolean(branches?.commit)}
+			worktree={Boolean(base?.commit)}
 			onDismiss={() => decide(task.id)}
 			onStart={async (how) => {
 				if (await onStart(task, how)) decide(task.id)

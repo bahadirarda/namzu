@@ -44,6 +44,7 @@ import { unifiedDiff } from './changes-review/model.js'
 import { formatLineCount } from './changes-totals.js'
 import { useCodePrefs } from './code-prefs.js'
 import { ApprovalPermissionRuleEditor } from './config-settings-lists.js'
+import { anotherMenuOpen } from './context-menu-rules.js'
 import { copyPlainText } from './copy-button.js'
 import { PreviewRows } from './diff-rows.js'
 import { DIFF_VIEW_UNSAFE_CSS } from './diff-theme.js'
@@ -598,7 +599,7 @@ export function ComposerApproval({
 					<Menu.Popup
 						className="conversation-actions-popup approval-menu"
 						aria-label="More about this request"
-						finalFocus={() => !choseEdit.current}
+						finalFocus={() => !choseEdit.current && !anotherMenuOpen()}
 					>
 						{!screenMoment && (
 							<Menu.Item

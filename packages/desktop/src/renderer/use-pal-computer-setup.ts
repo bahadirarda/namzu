@@ -11,6 +11,10 @@ type SetupApi = Pick<
  * What this PC needs before a Pal's computer can run. Main owns the answer and the run; this keeps
  * the latest of both in view. Where the app has no host for it, `state` stays undefined and the
  * Pal computer row behaves as it always did.
+ *
+ * Nothing is asked until the window shows something that needs the answer (`ask`): on Windows the
+ * check starts eight processes, and a person with no Pal in view needs none of them. What main
+ * says by itself, such as a setup that goes on after a restart, is heard from the start.
  */
 export function usePalComputerSetup(api: SetupApi) {
 	const [state, setState] = useState<PalComputerSetupState | undefined>()
@@ -23,18 +27,24 @@ export function usePalComputerSetup(api: SetupApi) {
 		const off = latest.current.onPalComputerSetup?.((next) => {
 			if (live) setState(next)
 		})
-		void latest.current
-			.palComputerSetup?.()
-			.then((next) => {
-				// A newer event may already have arrived; the event is the later word.
-				if (live) setState((current) => current ?? next)
-			})
-			.catch(() => {})
 		return () => {
 			live = false
 			off?.()
 		}
 	}, [available])
+	const asked = useRef(false)
+	/** Asks once; a failed ask is asked again the next time something needs the answer. */
+	const ask = useCallback(() => {
+		if (asked.current || !latest.current.palComputerSetup) return
+		asked.current = true
+		void latest.current
+			.palComputerSetup()
+			// A newer event may already have arrived; the event is the later word.
+			.then((next) => setState((current) => current ?? next))
+			.catch(() => {
+				asked.current = false
+			})
+	}, [])
 	const refresh = useCallback(async () => {
 		try {
 			const next = await latest.current.palComputerSetup?.(true)
@@ -62,5 +72,5 @@ export function usePalComputerSetup(api: SetupApi) {
 			await refresh()
 		}
 	}, [refresh])
-	return { state, refresh, run, restart }
+	return { state, ask, refresh, run, restart }
 }

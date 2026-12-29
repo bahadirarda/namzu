@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -273,6 +273,27 @@ describe('project git reader', () => {
 		clock += 1
 		await read('/p')
 		expect(run).toHaveBeenCalledTimes(6)
+	})
+
+	it('shows nothing for a folder git refuses, although HEAD names a branch', async () => {
+		const repository = join(root, 'other-owner')
+		mkdirSync(join(repository, '.git', 'objects'), { recursive: true })
+		mkdirSync(join(repository, '.git', 'refs'))
+		writeFileSync(join(repository, '.git', 'HEAD'), 'ref: refs/heads/work\n')
+		const refused = fakeGit(async () => {
+			throw Object.assign(
+				new Error(
+					"Command failed: git log -1\nfatal: detected dubious ownership in repository at 'C:/p'",
+				),
+				{ code: 128 },
+			)
+		})
+		expect(await refused(repository)).toBeNull()
+		// Any other failure of `git log` is an unborn branch: the name stands.
+		const unborn = fakeGit(async () => {
+			throw Object.assign(new Error('fatal: your current branch has no commits yet'), { code: 128 })
+		})
+		expect(await unborn(repository)).toEqual({ branch: 'work', subject: null })
 	})
 
 	it('truncates a long subject', async () => {

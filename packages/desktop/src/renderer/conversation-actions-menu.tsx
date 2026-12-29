@@ -9,6 +9,7 @@ import {
 	useRef,
 } from 'react'
 import { useCommandShortcuts } from './command-shortcuts-context.js'
+import { keyboardTaken, openContextMenuByKey, useHeldPress } from './context-menu-rules.js'
 import {
 	type ConversationActionEntry,
 	type ConversationActionId,
@@ -255,15 +256,23 @@ export function ConversationContextMenu({
 }) {
 	const accepted = useRef(false)
 	const later = useRef<(() => void) | null>(null)
+	const held = useHeldPress()
 	return (
 		<ContextMenu.Root
-			onOpenChange={(open) => {
+			onOpenChange={(open, details) => {
+				if (held.keep(open, details)) return
 				if (open) accepted.current = false
 				onOpenChange?.(open)
 			}}
 			onOpenChangeComplete={(open) => runAfterClose(open, later)}
 		>
-			<ContextMenu.Trigger render={render}>{children}</ContextMenu.Trigger>
+			<ContextMenu.Trigger
+				render={render}
+				onContextMenu={held.pressed}
+				onKeyDown={openContextMenuByKey}
+			>
+				{children}
+			</ContextMenu.Trigger>
 			<ContextMenu.Portal>
 				<ContextMenu.Positioner
 					collisionPadding={FLOATING_PADDING}
@@ -273,7 +282,11 @@ export function ConversationContextMenu({
 					<ContextMenu.Popup
 						className="conversation-actions-popup"
 						aria-label={label}
-						finalFocus={() => (accepted.current ? false : (restoreFocus() ?? true))}
+						onMouseUpCapture={held.released}
+						// A row that is gone gives nobody: the library would pick what had the keyboard before.
+						finalFocus={() =>
+							accepted.current || keyboardTaken() ? false : (restoreFocus() ?? false)
+						}
 					>
 						<ActionGroups
 							groups={() => conversationActionGroups(getInput())}
@@ -375,7 +388,9 @@ export function ConversationActionsMenu({
 						className="conversation-actions-popup"
 						aria-label={label}
 						finalFocus={() =>
-							accepted.current ? false : (restoreFocus?.() ?? opener.current ?? true)
+							accepted.current || keyboardTaken()
+								? false
+								: (restoreFocus?.() ?? opener.current ?? !restoreFocus)
 						}
 					>
 						{leading && (

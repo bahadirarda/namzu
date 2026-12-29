@@ -13,6 +13,7 @@ import {
 	palComputerRowView,
 	progressLabel,
 	restartRequiredToast,
+	setupMissingOnPanel,
 	setupOutcomeToast,
 	setupRowVisible,
 	setupStartCard,
@@ -439,5 +440,23 @@ describe('the Pal computer downloaded on first use', () => {
 		expect(progressLabel({ step: 'download-image' }, 'Kiro', download)).toBe(
 			'Downloading Kiro’s computer…',
 		)
+	})
+})
+
+describe('the Docker help on the Pal panel', () => {
+	const unavailable = {
+		status: 'unavailable',
+		notice: 'Windows Linux container support and the Pal computer image are required.',
+	}
+
+	it('waits for this PC to say what it needs', () => {
+		expect(setupMissingOnPanel(false, true, unavailable)).toBe(false)
+	})
+
+	it('shows where no setup is offered, and not where it is', () => {
+		expect(setupMissingOnPanel(false, false, unavailable)).toBe(true)
+		expect(setupMissingOnPanel(true, false, unavailable)).toBe(false)
+		expect(setupMissingOnPanel(false, false, { status: 'stopped' })).toBe(false)
+		expect(setupMissingOnPanel(false, false, undefined)).toBe(false)
 	})
 })

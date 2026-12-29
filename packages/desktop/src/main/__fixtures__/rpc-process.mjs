@@ -35,6 +35,8 @@ if (process.env.FIXTURE_DELETE) methods.push('namzu/conversations/delete')
 if (process.env.FIXTURE_REPOSITORIES) methods.push('namzu/project/repositories')
 // What a project carries besides its own folder, and its brief: taken as the engine takes them.
 if (process.env.FIXTURE_PROJECT_TOLD) methods.push('namzu/project/folders', 'namzu/project/context')
+if (process.env.FIXTURE_BRANCHES) methods.push('namzu/project/branches', 'namzu/project/switch-branch')
+if (process.env.FIXTURE_BRANCHES === 'base') methods.push('namzu/project/worktree-base')
 // Bringing over another program's setup: everything asked for is written.
 if (process.env.FIXTURE_IMPORT) methods.push('namzu/import/detect', 'namzu/import/apply')
 if (process.env.FIXTURE_DELETE_ARCHIVED) methods.push('namzu/conversations/delete_archived')
@@ -226,6 +228,8 @@ lines.on('line', (line) => {
 	}
 	else if (method === 'namzu/project/git') reply(id, process.env.FIXTURE_NO_GIT ? null : { branch: 'main', subject: 'Initial commit' })
 	else if (method === 'namzu/project/repositories') reply(id, { repositories: JSON.parse(process.env.FIXTURE_REPOSITORIES) })
+	else if (method === 'namzu/project/worktree-base') reply(id, { commit: 'abc123', startsFrom: 'origin/main' })
+	else if (method === 'namzu/project/branches') reply(id, { current: 'main', commit: 'abc123', branches: [{ name: 'main' }], truncated: false, uncommitted: 0 })
 	else if (method === 'namzu/project/changes') reply(id, process.env.FIXTURE_CHANGES ? JSON.parse(process.env.FIXTURE_CHANGES) : { files: [{ path: 'a.ts', status: 'modified', added: 2, removed: 1 }], truncated: false })
 	else if (method === 'namzu/project/diff') reply(id, process.env.FIXTURE_DIFF ? JSON.parse(process.env.FIXTURE_DIFF) : { before: 'old\n', after: 'new\n', binary: false, truncated: false })
 	else if (method === 'namzu/conversations/history') {

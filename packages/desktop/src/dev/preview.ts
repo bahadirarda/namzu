@@ -1466,6 +1466,10 @@ const api: DesktopApi = {
 		project(projectId)
 		return sampleBranches()
 	},
+	projectWorktreeBase: async (projectId) => {
+		project(projectId)
+		return { commit: sampleBranches().commit }
+	},
 	projectSwitchBranch: async (projectId, request) => {
 		project(projectId)
 		return sampleSwitchBranch(request.branch, request.create)

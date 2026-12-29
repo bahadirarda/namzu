@@ -17,7 +17,8 @@
  * `CODEX_HOME` are environment of the process that owns the files; they cannot be seen across
  * the boundary, so only the default `.claude` and `.codex` folders of that user are read.
  *
- * Nothing here throws, and every external step has a short time limit.
+ * Nothing here throws, and every external step has a short time limit. `wsl.exe` is asked only
+ * when the registry names a distribution that could hold a person's files.
  */
 
 import { spawn } from 'node:child_process'
@@ -199,15 +200,12 @@ export function passwdHome(passwd: string, uid: number): string | null {
 export async function findWslHomes(deps: WslDeps = {}): Promise<WslLookup> {
 	if ((deps.platform ?? process.platform) !== 'win32') return NONE
 	try {
-		// Asked side by side so a slow helper costs one time limit, not two.
-		const [installed, running] = await Promise.all([
-			(deps.listDistros ?? registryDistros)(),
-			(deps.listRunning ?? runningDistros)(),
-		])
-		const distros = installed.filter(
+		const distros = (await (deps.listDistros ?? registryDistros)()).filter(
 			(distro) => safeDistroName(distro.name) && !isServiceDistro(distro.name),
 		)
+		// The registry answers first: a machine with no distribution of its own starts no wsl.exe.
 		if (distros.length === 0) return NONE
+		const running = await (deps.listRunning ?? runningDistros)()
 		// Unknown is not "running": a distribution is only read when it was named as running.
 		if (running === null) return NONE
 		const live = new Set(running.map((name) => name.toLowerCase()))

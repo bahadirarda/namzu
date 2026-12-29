@@ -16,6 +16,7 @@ import { git, reasonOf } from './desktop-host-stage.js'
 
 export const BRANCHES_METHOD = 'namzu/project/branches'
 export const SWITCH_BRANCH_METHOD = 'namzu/project/switch-branch'
+export const WORKTREE_BASE_METHOD = 'namzu/project/worktree-base'
 
 /** The most branches listed, newest commit first. */
 const BRANCHES_MAX = 500
@@ -127,6 +128,17 @@ export async function recordedDefaultBranch(cwd: string): Promise<string | undef
 		)
 			return `origin/${name}`
 	return undefined
+}
+
+/**
+ * The commit a new worktree could be made from; null where there can be none, which is a folder
+ * outside a work tree or a repository with no commit yet. One `git` call: this is asked each time
+ * a new conversation is shown, while the list of branches is read only when its menu opens.
+ */
+export async function worktreeBase(cwd: string): Promise<{ commit: string } | null> {
+	const said = await read(['rev-parse', '--is-inside-work-tree', 'HEAD'], cwd).catch(() => '')
+	const [inside, commit] = said.split(/\r?\n/u)
+	return inside === 'true' && commit ? { commit } : null
 }
 
 /** Null where the folder is not in a work tree. */

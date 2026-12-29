@@ -155,6 +155,19 @@ describe('which distributions are looked in', () => {
 		expect(found).toEqual({ homes: [], stopped: [] })
 		expect(reads).toEqual([])
 	})
+	it('asks wsl.exe only when the registry names a distribution that could hold files', async () => {
+		let asked = 0
+		const listRunning = async () => {
+			asked += 1
+			return ['Ubuntu']
+		}
+		for (const installed of [[], [{ name: 'docker-desktop', defaultUid: 0 }]]) {
+			await findWslHomes(deps(scratch(), [], { listDistros: async () => installed, listRunning }))
+		}
+		expect(asked).toBe(0)
+		await findWslHomes(deps(scratch(), [], { listRunning }))
+		expect(asked).toBe(1)
+	})
 	it('does nothing off Windows', async () => {
 		const root = scratch()
 		let asked = false

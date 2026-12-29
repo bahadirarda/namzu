@@ -530,6 +530,11 @@ export class RuntimeClient extends EventEmitter {
 	supportsProjectBranches(): boolean {
 		return this.projectBranches
 	}
+	private projectWorktreeBase = false
+	/** A host that predates the question is asked for the whole list instead. */
+	supportsProjectWorktreeBase(): boolean {
+		return this.projectWorktreeBase
+	}
 	private projectReview = false
 	/** A host that predates reviews from the app composes none. */
 	supportsProjectReview(): boolean {
@@ -946,6 +951,7 @@ export class RuntimeClient extends EventEmitter {
 		this.setupImport = offers('setupImport')
 		this.projectStage = offers('projectStage')
 		this.projectBranches = offers('projectBranches')
+		this.projectWorktreeBase = offers('projectWorktreeBase')
 		this.projectReview = offers('projectReview')
 		this.projectAutoVerify = offers('projectAutoVerify')
 		this.devServers = offers('devServers')

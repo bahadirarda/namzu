@@ -2,6 +2,7 @@ import { Menu } from '@base-ui/react/menu'
 import { Tabs } from '@base-ui/react/tabs'
 import { MessageCircle, Pause, PictureInPicture2, Play, SlidersHorizontal } from 'lucide-react'
 import { useRef } from 'react'
+import { anotherMenuOpen } from './context-menu-rules.js'
 import {
 	MonitorIcon,
 	MoreHorizontalIcon,
@@ -311,7 +312,9 @@ export function ComputerWorkspaceToolbar(props: ComputerWorkspaceToolbarProps) {
 									<Menu.Popup
 										className="computer-workspace-menu"
 										aria-label={`${palName} actions`}
-										finalFocus={() => (accepted.current ? false : (trigger.current ?? true))}
+										finalFocus={() =>
+											accepted.current || anotherMenuOpen() ? false : (trigger.current ?? true)
+										}
 									>
 										<ComputerWorkspaceMenuItems
 											{...props}

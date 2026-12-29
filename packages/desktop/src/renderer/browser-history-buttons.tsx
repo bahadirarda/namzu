@@ -13,6 +13,7 @@ import {
 	useState,
 } from 'react'
 import type { BrowserHistoryItem, BrowserTabView } from '../shared/browser-pane.js'
+import { unlessAnotherMenu } from './context-menu-rules.js'
 import { GlobeIcon } from './icons.js'
 import { MENU_OFFSET } from './menu-metrics.js'
 import { Button } from './ui/button.js'
@@ -150,7 +151,7 @@ export function HistoryButton({
 						<Menu.Popup
 							className="conversation-actions-popup browser-history-menu"
 							aria-label={`${label} history`}
-							finalFocus={button}
+							finalFocus={unlessAnotherMenu(button)}
 							data-browser-keys
 						>
 							{menu?.items.map((item) => (

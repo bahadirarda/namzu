@@ -80,7 +80,7 @@ async function suggestions(
 ) {
 	const thread = conversation({ offer: 'a' }, { offer: 'b' })
 	let card: ReactElement<CardProps> | undefined
-	const api = { projectBranches: async () => ({ commit: options.commit }) as never }
+	const api = { projectWorktreeBase: async () => ({ commit: options.commit }) as never }
 	function Host({ session }: { session: string }) {
 		card = useTaskSuggestionCard({
 			sessionId: session,

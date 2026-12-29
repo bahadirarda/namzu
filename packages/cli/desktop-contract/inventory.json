@@ -173,6 +173,9 @@
       "namzu/project/branches",
       "namzu/project/switch-branch"
     ],
+    "projectWorktreeBase": [
+      "namzu/project/worktree-base"
+    ],
     "projectReview": [
       "namzu/project/review"
     ],

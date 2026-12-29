@@ -45,8 +45,11 @@ import {
 	type BranchSwitchOutcomeView,
 	type ProjectBranchesView,
 	SWITCH_BRANCH_METHOD,
+	WORKTREE_BASE_METHOD,
+	type WorktreeBaseView,
 	readBranchSwitch,
 	readProjectBranches,
+	readWorktreeBase,
 } from '../shared/branch-protocol.js'
 import {
 	CHANGE_METHOD,
@@ -11047,6 +11050,17 @@ export class Operator {
 		if (result === null) return null
 		const view = readProjectBranches(result)
 		if (!view) throw new Error('Namzu returned an invalid list of branches.')
+		return view
+	}
+	/**
+	 * Whether a new conversation can be given a worktree. Asked each time one is shown, so it costs
+	 * one `git` call where the engine can answer it alone; the branches are read when their menu opens.
+	 */
+	async projectWorktreeBase(projectId: string): Promise<WorktreeBaseView | null> {
+		const { project, params } = this.branchProject(projectId)
+		if (!project.client.supportsProjectWorktreeBase()) return this.projectBranches(projectId)
+		const view = readWorktreeBase(await project.client.request(WORKTREE_BASE_METHOD, params))
+		if (view === undefined) throw new Error('Namzu returned an invalid answer about worktrees.')
 		return view
 	}
 	/** Switches or creates a branch, from the state the person was shown and never under a reply. */

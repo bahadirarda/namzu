@@ -19,6 +19,7 @@ import {
 	useRef,
 	useState,
 } from 'react'
+import { anotherMenuOpen, openContextMenuByKey, useHeldPress } from '../context-menu-rules.js'
 import { isHtmlPage } from '../outputs-model.js'
 import '../conversation-actions-menu.css'
 import { FLOATING_PADDING } from '../ui/floating.js'
@@ -140,10 +141,6 @@ export function ProjectFileLink({
 	)
 }
 
-/** The key that opens a row's menu from the keyboard; a Mac has no key of its own for it. */
-const opensFileMenu = (event: { key: string; shiftKey: boolean }) =>
-	event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')
-
 /**
  * The right-click menu of a file, on a link in a reply and on a row of the Files tree; Shift+F10
  * and the context-menu key open it too. `render` is the element it belongs to.
@@ -161,9 +158,11 @@ export function FileContextMenu({
 	// "Add to message" moves focus to the message box, so it runs once the menu has let go of it.
 	const later = useRef<(() => void) | undefined>(undefined)
 	const added = useRef(false)
+	const held = useHeldPress()
 	return (
 		<ContextMenu.Root
-			onOpenChange={(open) => {
+			onOpenChange={(open, details) => {
+				if (held.keep(open, details)) return
 				if (open) added.current = false
 			}}
 			onOpenChangeComplete={(open) => {
@@ -175,19 +174,8 @@ export function FileContextMenu({
 		>
 			<ContextMenu.Trigger
 				render={render}
-				onKeyDown={(event) => {
-					if (!opensFileMenu(event)) return
-					event.preventDefault()
-					const box = event.currentTarget.getBoundingClientRect()
-					event.currentTarget.dispatchEvent(
-						new MouseEvent('contextmenu', {
-							bubbles: true,
-							cancelable: true,
-							clientX: box.left + 8,
-							clientY: box.bottom,
-						}),
-					)
-				}}
+				onContextMenu={held.pressed}
+				onKeyDown={openContextMenuByKey}
 			/>
 			<ContextMenu.Portal>
 				<ContextMenu.Positioner
@@ -197,7 +185,8 @@ export function FileContextMenu({
 					<ContextMenu.Popup
 						className="conversation-actions-popup"
 						aria-label="File actions"
-						finalFocus={() => !added.current}
+						onMouseUpCapture={held.released}
+						finalFocus={() => !added.current && !anotherMenuOpen()}
 					>
 						<FileMenuItems
 							actions={actions}

@@ -58,8 +58,11 @@ export interface DiskPalStoreOptions {
 	readonly root: string
 	/** Separate host control directories. Must not overlap the registry root. */
 	readonly workspaceRoot: string
-	/** Host privacy hook, for example current-user Windows ACL enforcement. */
-	readonly secureDirectory?: (path: string) => void
+	/**
+	 * Host privacy hook, for example current-user Windows ACL enforcement. `created` is true for a
+	 * directory the store has just made, which holds nothing yet.
+	 */
+	readonly secureDirectory?: (path: string, created?: boolean) => void
 }
 export interface PalEnvironmentRequest {
 	readonly pal: PalDefinition

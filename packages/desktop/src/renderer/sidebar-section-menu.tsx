@@ -1,5 +1,6 @@
 import { Menu } from '@base-ui/react/menu'
 import { Fragment, type ReactNode, useRef } from 'react'
+import { anotherMenuOpen } from './context-menu-rules.js'
 import { MoreHorizontalIcon } from './icons.js'
 import { MENU_OFFSET } from './menu-metrics.js'
 import { Button } from './ui/button.js'
@@ -55,7 +56,7 @@ export function SidebarSectionMenu({
 					<Menu.Popup
 						className="conversation-actions-popup"
 						aria-label={label}
-						finalFocus={() => !accepted.current}
+						finalFocus={() => !accepted.current && !anotherMenuOpen()}
 					>
 						{entries.map((entry) => (
 							<Fragment key={entry.id}>

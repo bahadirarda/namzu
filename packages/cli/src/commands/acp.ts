@@ -241,6 +241,7 @@ import {
 	openSessionScope,
 	openSessions,
 	readConversationFacts,
+	readKeptConversationFacts,
 	recordGeneratedTitle,
 	requireWritableConversation,
 	setTitle,
@@ -4572,7 +4573,9 @@ export function createCliAcpRuntime(
 			try {
 				assertReadTrust(trust.cwd, reading.state)
 				await deps.palBinding?.(trust.cwd, target.sessionId, reading.state)
-				const history = await loadResumableConversation(reading.state, target.sessionId)
+				const history = await loadResumableConversation(reading.state, target.sessionId, {
+					kept: true,
+				})
 				// Commands cut off when it was last closed are named as it opens. The model is told
 				// with the first message, when the session is made ready and looks again.
 				if (runtimeOptions.clientOffers?.(WORKFLOW_CAPABILITY) && !records.has(sessionId)) {
@@ -6628,6 +6631,8 @@ export function createCliAcpRuntime(
 				const binding = await deps.palBinding?.(trust.cwd, target.sessionId, state)
 				// This host is the one that is opening the conversation now. A turn the host before it left
 				// with nobody running it is over; the status below must not tell the person to wait for it.
+				// A screen is asking: the log this process already read answers while it is unchanged.
+				// Closing a turn, when one has to be, reads and verifies the log for itself.
 				await settleTurnOfGoneHost(
 					state,
 					target.sessionId,
@@ -6635,11 +6640,14 @@ export function createCliAcpRuntime(
 						? async (turnId, reason) =>
 								record.session.abandonTurn?.(asTurnId(turnId), reason, { withdrawMessages: false })
 						: undefined,
+					undefined,
+					readKeptConversationFacts,
 				)
 				const status = await (deps.readRetryStatus ?? readProviderRetryStatus)(
 					state,
 					target.sessionId,
 					isOlderDesktop((capability) => runtimeOptions.clientOffers?.(capability) === true),
+					readKeptConversationFacts,
 				)
 				if (!status.retry) {
 					if (!status.handoff) return status
@@ -6680,7 +6688,7 @@ export function createCliAcpRuntime(
 					return blocked(
 						'Namzu can’t restore the approval settings for this reply. Choose how much Namzu may do, then try again.',
 					)
-				const facts = await readConversationFacts(state, target.sessionId)
+				const facts = await readKeptConversationFacts(state, target.sessionId)
 				const pause = status.retry?.turnId ? facts?.latestPause(status.retry.turnId) : undefined
 				if (!pause?.providerError)
 					return blocked(

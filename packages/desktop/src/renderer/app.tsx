@@ -490,6 +490,7 @@ import {
 import {
 	type PalComputerRowAction,
 	palComputerRowView,
+	setupMissingOnPanel,
 	setupOutcomeToast,
 	setupRowVisible,
 	setupStartCard,
@@ -583,7 +584,7 @@ import {
 import { ProjectIconGlyph } from './project-icon-picker.js'
 import { refreshAllFiles, refreshChangedFiles } from './project-refresh.js'
 import { ProjectMoreMenu, type ProjectRowActions } from './project-row-actions.js'
-import { openFolderLabel } from './project-row-model.js'
+import { canOpenProjectFolder, openFolderLabel } from './project-row-model.js'
 import { ProjectSettingsHost } from './project-settings-dialog.js'
 import { openProjectSettings } from './project-settings-open.js'
 import { projectStage } from './project-stage.js'
@@ -631,7 +632,14 @@ import {
 } from './review-findings.js'
 import { messageKey, readReviews, writeReviews } from './review-records.js'
 import { RewindControlsContext } from './rewind-line.js'
-import { currentRowButton, keepRowFocus, nextRowButton } from './row-focus.js'
+import {
+	currentRowButton,
+	handBack,
+	keepProjectFocus,
+	keepRowFocus,
+	nextProjectButton,
+	nextRowButton,
+} from './row-focus.js'
 import { startRowRename } from './row-rename.js'
 import { NEW_SCHEDULE_PROMPT } from './schedule-model.js'
 import { OPEN_SCHEDULED_EVENT } from './schedule-open.js'
@@ -767,6 +775,7 @@ import { useDesktopInfo, useDesktopSettings, useUpdateInfo } from './use-desktop
 import { ADD_SERVER_PROMPT, useDevServers } from './use-dev-servers.js'
 import { useDraftSettings } from './use-draft-settings.js'
 import { useEngineUpdates } from './use-engine-updates.js'
+import { useHeldStart } from './use-held-start.js'
 import {
 	focusArrivedBox,
 	focusOwedBox,
@@ -832,7 +841,7 @@ import {
 	WorktreeName,
 	WorktreeSwitch,
 	terminalsOfPlace,
-	useWorktreeBranches,
+	useWorktreeBase,
 	workPlace,
 	worktreeKey,
 } from './worktree.js'
@@ -1178,6 +1187,7 @@ export function App({
 		running: number
 	}>()
 	const projectRemovalTrigger = useRef<HTMLElement | null>(null)
+	const projectRemovalNeighbour = useRef<() => HTMLElement | null>(undefined)
 	/** What the New project form asked for while its folder waits for the trust answer. */
 	const newProjectWaiting = useRef<{ token: string; input: NewProjectInput }>(undefined)
 	const removalTrigger = useRef<HTMLElement | null>(null)
@@ -4365,10 +4375,9 @@ export function App({
 				(makingWorktrees.includes(draftOwner) || !thread.queuedItems.length)))
 			? project.id
 			: undefined
-	const worktreeBranches = useWorktreeBranches(api, worktreeCandidate, gitMoves)
+	const worktreeFrom = useWorktreeBase(api, worktreeCandidate, gitMoves)
 	const worktreeShown = Boolean(
-		worktreeCandidate &&
-			(worktreeBranches?.commit || (worktreeOn && worktreeBranches === undefined)),
+		worktreeCandidate && (worktreeFrom?.commit || (worktreeOn && worktreeFrom === undefined)),
 	)
 	// Asked for also while the repository is not read yet: a message never goes to the project folder
 	// while the switch is on. The engine says why when there can be no worktree.
@@ -7851,6 +7860,7 @@ export function App({
 	const requestProjectRemoval = (value: ProjectView, trigger: HTMLElement | null) => {
 		if (context.current.frozen || value.palId || value.isChat || !api.removeProject) return
 		projectRemovalTrigger.current = trigger
+		projectRemovalNeighbour.current = nextProjectButton(trigger)
 		setRemovingProject(value)
 		askThreadWork(value.id)
 	}
@@ -7903,7 +7913,7 @@ export function App({
 				: {
 						onEdit: () => requestProjectEdit(item),
 					}),
-			...(api.openProjectPath && item.trusted && item.status === 'ready' && !item.missing
+			...(api.openProjectPath && canOpenProjectFolder(item)
 				? {
 						onOpenFolder: openAt('file-manager'),
 						openFolderLabel: openFolderLabel(navigator.platform),
@@ -7953,6 +7963,7 @@ export function App({
 		if (context.current.frozen || value.palId || value.isChat || !api.archiveProjectChats) return
 		if (chats.total === 0) return
 		projectRemovalTrigger.current = trigger
+		projectRemovalNeighbour.current = undefined
 		setArchivingChats({ project: value, ...chats })
 		askThreadWork(value.id)
 	}
@@ -7989,11 +8000,21 @@ export function App({
 					: undefined,
 		})
 	}
-	const projectRemovalReturnFocus = () =>
-		projectRemovalTrigger.current?.isConnected
-			? projectRemovalTrigger.current
-			: (document.getElementById('settings-content') ??
-				document.querySelector<HTMLElement>('.sidebar-new-conversation'))
+	const projectRemovalReturnFocus = () => {
+		const trigger = projectRemovalTrigger.current
+		if (trigger?.isConnected) {
+			// A project's row can leave the list after the dialog has handed it the keyboard.
+			const id = trigger.closest<HTMLElement>('[data-app-sidebar] [data-project-group]')?.dataset
+				.projectGroup
+			if (id) keepProjectFocus(id)
+			return trigger
+		}
+		return (
+			document.getElementById('settings-content') ??
+			handBack(projectRemovalNeighbour.current?.() ?? null) ??
+			document.querySelector<HTMLElement>('.sidebar-new-conversation')
+		)
+	}
 	const removalReturnFocus = () => {
 		if (removalTrigger.current?.isConnected) {
 			// The removal can reach the list after the dialog has handed the row the keyboard.
@@ -8870,10 +8891,13 @@ export function App({
 		api.palComputerSetup !== undefined &&
 		(palSetup.state === undefined || palSetup.state.phase === 'checking')
 	const refreshSetup = palSetup.refresh
-	// The Pal panel asks again when it opens: the person may have changed this PC meanwhile.
+	const setupAnswered = useRef(false)
+	setupAnswered.current = setupAvailable
+	// The Pal panel asks again when it opens: the person may have changed this PC meanwhile. Where
+	// nothing was asked yet, the first ask is that look, and it is not made twice.
 	useEffect(() => {
-		if (pal?.id && setupAvailable) void refreshSetup()
-	}, [pal?.id, setupAvailable, refreshSetup])
+		if (pal?.id && setupAnswered.current) void refreshSetup()
+	}, [pal?.id, refreshSetup])
 	const handledSetupRun = useRef<number | undefined>(undefined)
 	const startComputerRef = useRef(startPalComputer)
 	startComputerRef.current = startPalComputer
@@ -8915,7 +8939,12 @@ export function App({
 	/** Start from a waiting message: it follows the same states as the Pal computer row. */
 	const startFromMessages = (target: PalView) => {
 		const setup = palSetup.state
-		if (setupPending) return
+		// A Start pressed before this PC has answered waits for the answer instead of doing nothing.
+		if (setupPending) {
+			heldStart.hold(target.id)
+			palSetup.ask()
+			return
+		}
 		if (!setup?.available) return void palStarts.start(target.id)
 		if (setup.running) return
 		switch (setup.phase) {
@@ -8937,6 +8966,12 @@ export function App({
 				return void palStarts.start(target.id)
 		}
 	}
+	const heldStart = useHeldStart({
+		pending: setupPending,
+		shown: JSON.stringify([sessionId, pal?.id, palsPage, railSection]),
+		pals,
+		start: startFromMessages,
+	})
 	// A project's chat: the conversation is made the first time and found again after that.
 	const makeOverviewRef = useRef<(id: string) => Promise<ConversationView>>(
 		async () => undefined as never,
@@ -9460,6 +9495,13 @@ export function App({
 		for (const send of palMessageSends(thread.timeline, thread)) newest.set(send.name, send.id)
 		return newest
 	}, [thread])
+	// What this PC needs for a Pal's computer is asked once something on screen depends on it: a Pal,
+	// the Pals page, or a line of this conversation that offers to start one.
+	const setupNeeded = Boolean(pal) || palsPage || (palStarts.enabled && newestPalSends.size > 0)
+	const askSetup = palSetup.ask
+	useEffect(() => {
+		if (setupNeeded) askSetup()
+	}, [setupNeeded, askSetup])
 	// Rebuilt each render: only the few lines that say "sent to a Pal" read it.
 	const palStartControls = ((): PalStartControls | undefined => {
 		if (!palStarts.enabled) return undefined
@@ -9487,7 +9529,9 @@ export function App({
 			},
 			onNotNow: (name) => {
 				const target = byName(name)
-				if (target) palStarts.dismiss(target.id)
+				if (!target) return
+				heldStart.drop(target.id)
+				palStarts.dismiss(target.id)
 			},
 			onOpenPal: (name) => {
 				const target = byName(name)
@@ -9531,8 +9575,7 @@ export function App({
 								: 'error',
 					// The same test that parks the read loop, so a parked loop always has its card; where
 					// setup is offered, its row is the surface instead.
-					setupMissing:
-						!setupAvailable && computerNotSetUp(palComputer?.status ?? '', palComputer?.notice),
+					setupMissing: setupMissingOnPanel(setupAvailable, setupPending, palComputer),
 					podmanStopped: computerPodmanStopped(palComputer?.notice),
 					setup: setupRow,
 					screen: currentScreen,
@@ -18206,7 +18249,7 @@ export function App({
 																	? {
 																			pick: {
 																				branch: worktreeBase[worktreeCandidate],
-																				startsFrom: worktreeBranches?.startsFrom,
+																				startsFrom: worktreeFrom?.startsFrom,
 																				locked: makingHere || (sending[draftOwner] ?? false),
 																				onPick: (branch) =>
 																					setWorktreeBase((all) => ({

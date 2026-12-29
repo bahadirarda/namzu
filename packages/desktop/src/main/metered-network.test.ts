@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import type { MeteredState } from '../shared/os-state.js'
 import { METERED_RECHECK_MS, MeteredWatch, parseCostType } from './metered-network.js'
@@ -78,4 +79,16 @@ describe('the metered watch', () => {
 		subject.close()
 		expect(stop).toHaveBeenCalledTimes(1)
 	})
+})
+
+it('is first asked after the first screen, before anything the app downloads by itself', () => {
+	// The app's entry is started by no test: the order is held by reading it.
+	const app = readFileSync(new URL('./index.ts', import.meta.url), 'utf8')
+	const later = app.indexOf('whenFirstScreenDone(() => {\n\t\t\tstartScheduledRunNotices()')
+	expect(later).toBeGreaterThan(-1)
+	const asked = app.indexOf('meteredWatch.start()')
+	expect(asked).toBeGreaterThan(later)
+	expect(app.indexOf('meteredWatch.start()', asked + 1)).toBe(-1)
+	// The engine feed is looked at only from here on; the app's own first look waits 30 s by itself.
+	expect(app.indexOf('engineDelivery?.start()')).toBeGreaterThan(asked)
 })

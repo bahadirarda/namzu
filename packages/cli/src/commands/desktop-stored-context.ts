@@ -1,10 +1,8 @@
-import type { Message, SessionRecord } from '@namzu/sdk'
-
 import { loadConfig } from '../config/load.js'
 import { fixedAutoCompactWindow } from '../config/setting-layers.js'
 import { autoCompactChoice } from '../integrations/compaction/auto-compact-choice.js'
 import { gatherContext } from '../integrations/sessions/context-gather.js'
-import { storedContext } from '../integrations/sessions/stored-context.js'
+import type { StoredContext } from '../integrations/sessions/stored-context.js'
 import {
 	type ContextAutoCompactSetting,
 	type ContextDetail,
@@ -43,6 +41,11 @@ export function savedContextLimits(input: {
 	}
 }
 
+type LimitsAt = (modelWindow: number) => {
+	readonly limits: ContextLimits
+	readonly setting?: ContextAutoCompactSetting
+}
+
 /**
  * The context panel's answer for a conversation no engine holds: the last count the log
  * recorded, or an estimate from the stored messages where the model's window is known.
@@ -53,15 +56,12 @@ export function savedContextLimits(input: {
 export async function storedContextReport(input: {
 	readonly sessionId: string
 	readonly detail: ContextDetail
-	readonly records: readonly SessionRecord[]
-	readonly messages: readonly Message[]
+	/** The figures the log holds, or what was estimated from its messages. */
+	readonly stored: StoredContext | null
 	/** What holds for the conversation at a window of this size; absent means the engine's defaults. */
-	readonly limitsAt?: (modelWindow: number) => {
-		readonly limits: ContextLimits
-		readonly setting?: ContextAutoCompactSetting
-	}
+	readonly limitsAt?: LimitsAt
 }): Promise<ContextReport | null> {
-	const stored = storedContext(input.records, input.messages)
+	const { stored } = input
 	if (!stored) return null
 	const { limits, setting } = input.limitsAt?.(stored.windowTokens) ?? {
 		limits: { enabled: true },

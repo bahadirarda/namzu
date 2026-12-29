@@ -21,6 +21,7 @@ import {
 	type ComputerWorkspaceToolbarProps,
 	computerWorkspaceIds,
 } from './computer-workspace-toolbar.js'
+import { useHeldPress } from './context-menu-rules.js'
 import { ConversationActionsMenu } from './conversation-actions-menu.js'
 import type { ConversationActionId, ConversationActionInput } from './conversation-actions.js'
 import { FittedTitle } from './fitted-title.js'
@@ -180,16 +181,21 @@ function NewTabContextMenu({
 	children: ReactElement
 }) {
 	const groups = newTabMenuGroups(menu)
+	const held = useHeldPress()
 	return (
-		<ContextMenu.Root>
-			<ContextMenu.Trigger render={children} />
+		<ContextMenu.Root onOpenChange={held.keep}>
+			<ContextMenu.Trigger render={children} onContextMenu={held.pressed} />
 			<ContextMenu.Portal>
 				<ContextMenu.Positioner
 					collisionPadding={FLOATING_PADDING}
 					className="conversation-actions-positioner"
 					sideOffset={2}
 				>
-					<ContextMenu.Popup className="conversation-actions-popup" aria-label="New tab">
+					<ContextMenu.Popup
+						className="conversation-actions-popup"
+						aria-label="New tab"
+						onMouseUpCapture={held.released}
+					>
 						{groups.map((group, index) => (
 							<Fragment key={group[0]?.id}>
 								{index > 0 && <Menu.Separator className="conversation-actions-separator" />}

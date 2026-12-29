@@ -7,6 +7,7 @@ import {
 	type ProjectSettingsSectionId,
 	sectionById,
 } from './project-settings-sections.js'
+import { expectHandBack, projectRowButton } from './row-focus.js'
 import { useDiscardGuard } from './settings-dialog.js'
 import { Button } from './ui/button.js'
 import './settings-page.css'
@@ -40,6 +41,8 @@ export function ProjectSettingsDialog({
 			: Promise.all(saves.current).then((kept) => kept.every(Boolean)),
 	)
 	const requestClose = () => void guard(onClose)
+	// Closed from the keyboard, the dialog gives it back to the project's row, which raises no card.
+	useEffect(() => () => expectHandBack(projectRowButton(projectId)), [projectId])
 	return (
 		<Dialog.Root open onOpenChange={(open) => !open && requestClose()}>
 			<Dialog.Portal>

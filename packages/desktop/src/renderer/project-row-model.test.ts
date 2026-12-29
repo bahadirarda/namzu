@@ -3,6 +3,7 @@ import type { ThreadState } from '../shared/projection.js'
 import type { ConversationView } from '../shared/protocol.js'
 import {
 	archivableChats,
+	canOpenProjectFolder,
 	chatCountLabel,
 	middleEllipsis,
 	openFolderLabel,
@@ -193,5 +194,16 @@ describe('what a project says about its conversations', () => {
 			attention,
 		})
 		expect(card.attention).toBe('A conversation is waiting for you')
+	})
+})
+
+describe('opening a project folder', () => {
+	const project = { trusted: true, status: 'ready' as const }
+
+	it('is offered only for a project that is trusted, up and still there', () => {
+		expect(canOpenProjectFolder(project)).toBe(true)
+		expect(canOpenProjectFolder({ ...project, trusted: false })).toBe(false)
+		expect(canOpenProjectFolder({ ...project, status: 'connecting' })).toBe(false)
+		expect(canOpenProjectFolder({ ...project, missing: true })).toBe(false)
 	})
 })

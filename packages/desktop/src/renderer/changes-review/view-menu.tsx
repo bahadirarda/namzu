@@ -2,6 +2,7 @@ import { Menu } from '@base-ui/react/menu'
 import { useRef } from 'react'
 import { commandHint } from '../../shared/commands.js'
 import { useCommandShortcuts } from '../command-shortcuts-context.js'
+import { anotherMenuOpen } from '../context-menu-rules.js'
 import { CheckIcon, ChevronRightIcon, MoreHorizontalIcon } from '../icons.js'
 import { usePaneMenuItems } from '../pane-menu-context.js'
 import { FLOATING_PADDING, floatingPadding } from '../ui/floating.js'
@@ -92,7 +93,7 @@ export function ViewMenu({
 						finalFocus={() => {
 							const taken = finding.current
 							finding.current = false
-							return !taken
+							return !taken && !anotherMenuOpen()
 						}}
 					>
 						{hasFiles && (

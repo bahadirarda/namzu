@@ -21,6 +21,7 @@ import {
 	TrashIcon,
 } from './icons.js'
 import { RenameConversationDialog } from './rename-conversation-dialog.js'
+import { currentRowButton, handBack, projectRowButton } from './row-focus.js'
 import { arrangeSidebar } from './sidebar-arrangement-store.js'
 import { type CarriedItem, carriedOver, droppedItem } from './sidebar-carry.js'
 import { useReorder } from './sidebar-reorder.js'
@@ -220,7 +221,14 @@ export function SidebarOwnSections({
 					required
 					maxLength={SECTION_NAME_CHARS}
 					initialTitle={renaming?.name ?? ''}
-					returnFocus={() => null}
+					// Back to the row whose menu asked, wherever the new section has put it by now.
+					returnFocus={() => {
+						const item = asked?.kind === 'new' ? asked.item : undefined
+						if (!item) return null
+						return item.kind === 'projects'
+							? handBack(projectRowButton(item.id))
+							: currentRowButton(null, item.id)
+					}}
 					onClose={() => askSectionName(undefined)}
 					onSave={async (name) => {
 						if (renaming) {

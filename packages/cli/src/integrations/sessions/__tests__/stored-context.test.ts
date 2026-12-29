@@ -183,15 +183,17 @@ describe('a reopened conversation and the size it is summarised at', () => {
 			storedContextReport({
 				sessionId: 's',
 				detail: 'summary',
-				records: [
-					turnStarted('a-model'),
-					usage({
-						contextTokens: 101_000,
-						contextWindowTokens: 1_000_000,
-						...(providerCompactTokens ? { providerCompactTokens } : {}),
-					}),
-				],
-				messages: [],
+				stored: storedContext(
+					[
+						turnStarted('a-model'),
+						usage({
+							contextTokens: 101_000,
+							contextWindowTokens: 1_000_000,
+							...(providerCompactTokens ? { providerCompactTokens } : {}),
+						}),
+					],
+					[],
+				),
 				limitsAt: () => ({ limits: { enabled: true, sizeTokens: 400_000 } }),
 			})
 		expect(await report()).toMatchObject({

@@ -160,9 +160,10 @@ export async function settleTurnOfGoneHost(
 	sessionId: string,
 	close?: (turnId: string, reason: string) => Promise<void>,
 	isGone: (holder: string, turnId: string) => boolean = holderIsGone,
+	readFacts: typeof readConversationFacts = readConversationFacts,
 ): Promise<boolean> {
 	const id = asSessionId(sessionId)
-	const facts = await readConversationFacts(state, id)
+	const facts = await readFacts(state, id)
 	const active = facts?.activeTurn
 	if (facts && !active) {
 		await freeLeaseOfGoneHost(state, id, isGone)
@@ -238,9 +239,11 @@ export async function readProviderRetryStatus(
 	state: CliSessionScope,
 	sessionId: string,
 	olderApp = false,
+	/** How the log is read: a status only shown may use what was already read of it. */
+	readFacts: typeof readConversationFacts = readConversationFacts,
 ): Promise<ProviderRetryStatus> {
 	const id = asSessionId(sessionId)
-	const facts = await readConversationFacts(state, id)
+	const facts = await readFacts(state, id)
 	if (!facts) return {}
 	if (
 		facts.started.tenantId !== state.tenantId ||

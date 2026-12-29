@@ -12,7 +12,11 @@ import {
 	filterProjects,
 	sortProjects,
 } from './project-kind-model.js'
-import { ProjectMoreMenu, type ProjectRowActions } from './project-row-actions.js'
+import {
+	ProjectContextMenu,
+	ProjectMoreMenu,
+	type ProjectRowActions,
+} from './project-row-actions.js'
 import './projects-page.css'
 import { relativeTimeLabel } from './time-format.js'
 import { floatingPadding } from './ui/floating.js'
@@ -91,18 +95,22 @@ export function ProjectsPage({
 	const search = useRef<HTMLInputElement>(null)
 	const results = useRef<HTMLDivElement>(null)
 	// A pin or unpin draws the card anew in the other list: the focus goes to it there.
-	const repinned = useRef<string | undefined>(undefined)
+	const repinned = useRef<{ id: string; on: string } | undefined>(undefined)
 	// biome-ignore lint/correctness/useExhaustiveDependencies: the moved card is there once the pins change.
 	useEffect(() => {
-		const id = repinned.current
-		if (!id) return
+		const moved = repinned.current
+		if (!moved) return
 		repinned.current = undefined
-		// The person has moved on meanwhile: the focus stays where they put it.
-		if (document.activeElement && document.activeElement !== document.body) return
-		results.current
-			?.querySelector<HTMLElement>(`[data-project-card="${CSS.escape(id)}"] .sidebar-project-more`)
-			?.focus()
+		// The person has moved on meanwhile: the focus stays where they put it. A menu that is still
+		// closing does not count.
+		const active = document.activeElement
+		if (active && active !== document.body && !active.closest('[role="menu"]')) return
+		cardPart(moved.id, moved.on)?.focus()
 	}, [pinned])
+	const cardPart = (id: string, part: string) =>
+		results.current?.querySelector<HTMLElement>(
+			`[data-project-card="${CSS.escape(id)}"] ${part}`,
+		) ?? null
 	const pinnedShown = shown.filter((project) => pinned.has(project.path))
 	const others = shown.filter((project) => !pinned.has(project.path))
 	const newProject = (
@@ -119,25 +127,26 @@ export function ProjectsPage({
 	const card = (project: ProjectView) => {
 		const offered = menuActions(project)
 		const pin = offered?.onPin
-		const actions =
+		// The card's two menus are one list; each leaves the keyboard on what it was opened from.
+		const openedFrom = (on: string) =>
 			offered && pin
 				? {
 						...offered,
 						onPin: () => {
-							repinned.current = project.id
+							repinned.current = { id: project.id, on }
 							pin()
 						},
 					}
 				: offered
 		const note = projectCardNote(project)
 		const gone = project.missing === true
-		return (
-			<li
-				key={project.id}
-				className="projects-card"
-				data-project-card={project.id}
-				data-pinned={pinned.has(project.path) || undefined}
-			>
+		const props = {
+			className: 'projects-card',
+			'data-project-card': project.id,
+			'data-pinned': pinned.has(project.path) || undefined,
+		}
+		const body = (
+			<>
 				<button
 					type="button"
 					className="projects-card-main"
@@ -167,16 +176,33 @@ export function ProjectsPage({
 					</span>
 				</button>
 				<span className="projects-card-actions">
-					{actions && (
+					{offered && (
 						<ProjectMoreMenu
 							label={`${project.name} actions`}
 							triggerLabel={`Actions for ${project.name}`}
 							restoreFocus={() => null}
-							actions={actions}
+							actions={openedFrom('.sidebar-project-more') as ProjectRowActions}
 						/>
 					)}
 				</span>
-			</li>
+			</>
+		)
+		if (!offered)
+			return (
+				<li key={project.id} {...props}>
+					{body}
+				</li>
+			)
+		return (
+			<ProjectContextMenu
+				key={project.id}
+				label={`${project.name} actions`}
+				render={<li {...props} />}
+				restoreFocus={() => cardPart(project.id, '.projects-card-main')}
+				actions={openedFrom('.projects-card-main') as ProjectRowActions}
+			>
+				{body}
+			</ProjectContextMenu>
 		)
 	}
 	return (

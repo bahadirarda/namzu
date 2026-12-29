@@ -46,27 +46,97 @@ export function historyUsage(stored: StoredContext) {
 	}
 }
 
+/**
+ * What a log's records say about its context, reduced record by record, so it can be kept and
+ * advanced over what a log appends instead of being worked out from byte 0 again. The one
+ * reduction behind every figure below.
+ */
+export class StoredContextFold {
+	readonly #tracker = createContextTracker()
+	#model: string | undefined
+	/** `settingsKey` of the usage records since the last turn started, the latest last. */
+	#keys: string[] = []
+
+	apply(record: SessionRecord): void {
+		this.#tracker.observe(STORED, record as unknown as SessionEvent)
+		if (record.type === 'turn_started') {
+			this.#keys = []
+			if (record.config.model) this.#model = record.config.model
+		} else if (record.type === 'token_usage_updated') {
+			const { settingsKey } = record as { settingsKey?: unknown }
+			if (typeof settingsKey !== 'string') return
+			this.#keys = this.#keys.filter((key) => key !== settingsKey)
+			this.#keys.push(settingsKey)
+		} else if (
+			// A summary made between replies, by hand or while idle, reports no usage of its own:
+			// the size is the last count less what it shed.
+			record.type === 'compaction' &&
+			record.turnId === undefined &&
+			record.strategy !== 'fork'
+		) {
+			this.#tracker.shed(STORED, record.tokensBefore - record.tokensAfter, record.tokensAfter)
+		}
+	}
+
+	/** The model the log last started a turn with, if any. */
+	get model(): string | undefined {
+		return this.#model
+	}
+
+	/** The key the last turn's own usage records name for that model, if the engine wrote one. */
+	loggedModelKey(): string | undefined {
+		if (!this.#model) return undefined
+		const suffix = `/${stripModelWindowSuffix(this.#model)}`
+		for (let index = this.#keys.length - 1; index >= 0; index--) {
+			const key = this.#keys[index]
+			if (key?.endsWith(suffix)) return key
+		}
+		return undefined
+	}
+
+	/** The last figures the log itself holds; `null` when it holds no count to stand on. */
+	recorded(): StoredContext | null {
+		const figures = this.#tracker.figures(STORED)
+		if (!figures?.windowTokens || !(figures.windowTokens > 0) || figures.tokens === undefined) {
+			return null
+		}
+		return {
+			tokens: figures.tokens,
+			windowTokens: figures.windowTokens,
+			measuredBy: figures.measuredBy ?? 'estimate',
+			...(figures.windowSource ? { windowSource: figures.windowSource } : {}),
+			fromRecord: true,
+			...(figures.sizeOutOfDate ? { sizeOutOfDate: true } : {}),
+			...(figures.providerCompactTokens !== undefined
+				? { providerCompactTokens: figures.providerCompactTokens }
+				: {}),
+		}
+	}
+
+	/** The window the usage records named, with or without a count beside it. */
+	window(): Pick<StoredContext, 'windowSource'> & { readonly windowTokens?: number } {
+		const figures = this.#tracker.figures(STORED)
+		return {
+			...(figures?.windowTokens ? { windowTokens: figures.windowTokens } : {}),
+			...(figures?.windowSource ? { windowSource: figures.windowSource } : {}),
+		}
+	}
+}
+
+/** The one conversation a fold's tracker knows. */
+const STORED = 'stored'
+
+function foldOf(records: readonly SessionRecord[]): StoredContextFold {
+	const fold = new StoredContextFold()
+	for (const record of records) fold.apply(record)
+	return fold
+}
+
 /** The model the log last started a turn with, if any. */
 export function lastStoredModel(records: readonly SessionRecord[]): string | undefined {
 	for (let index = records.length - 1; index >= 0; index--) {
 		const record = records[index]
 		if (record?.type === 'turn_started' && record.config.model) return record.config.model
-	}
-	return undefined
-}
-
-/** The key the last turn's own usage records name for `model`, if the engine wrote one. */
-function loggedModelKey(
-	records: readonly SessionRecord[],
-	model: string | undefined,
-): string | undefined {
-	const suffix = model ? `/${stripModelWindowSuffix(model)}` : undefined
-	for (let index = records.length - 1; suffix && index >= 0; index--) {
-		const record = records[index]
-		if (record?.type === 'turn_started') return undefined
-		if (record?.type !== 'token_usage_updated') continue
-		const { settingsKey } = record as { settingsKey?: unknown }
-		if (typeof settingsKey === 'string' && settingsKey.endsWith(suffix)) return settingsKey
 	}
 	return undefined
 }
@@ -80,9 +150,10 @@ export function lastStoredModelKey(
 	records: readonly SessionRecord[],
 	messages: readonly Message[],
 ): string | undefined {
-	const model = lastStoredModel(records)
-	const logged = loggedModelKey(records, model)
+	const fold = foldOf(records)
+	const logged = fold.loggedModelKey()
 	if (logged) return logged
+	const model = fold.model
 	for (let index = messages.length - 1; index >= 0; index--) {
 		const message = messages[index]
 		if (message?.role !== 'assistant' || message.source?.type !== 'model') continue
@@ -103,32 +174,12 @@ export function storedContext(
 	records: readonly SessionRecord[],
 	messages: readonly Message[],
 ): StoredContext | null {
-	const tracker = createContextTracker()
-	const key = 'stored'
-	for (const record of records) {
-		tracker.observe(key, record as unknown as SessionEvent)
-		// A summary made between replies, by hand or while idle, reports no usage of its own: the
-		// size is the last count less what it shed.
-		if (record.type !== 'compaction' || record.turnId !== undefined) continue
-		if (record.strategy !== 'fork')
-			tracker.shed(key, record.tokensBefore - record.tokensAfter, record.tokensAfter)
-	}
-	const figures = tracker.figures(key)
-	if (figures?.windowTokens && figures.windowTokens > 0 && figures.tokens !== undefined) {
-		return {
-			tokens: figures.tokens,
-			windowTokens: figures.windowTokens,
-			measuredBy: figures.measuredBy ?? 'estimate',
-			...(figures.windowSource ? { windowSource: figures.windowSource } : {}),
-			fromRecord: true,
-			...(figures.sizeOutOfDate ? { sizeOutOfDate: true } : {}),
-			...(figures.providerCompactTokens !== undefined
-				? { providerCompactTokens: figures.providerCompactTokens }
-				: {}),
-		}
-	}
+	const fold = foldOf(records)
+	const recorded = fold.recorded()
+	if (recorded) return recorded
 	if (messages.length === 0) return null
-	const windowTokens = figures?.windowTokens ?? lookupContextWindow(lastStoredModel(records))
+	const named = fold.window()
+	const windowTokens = named.windowTokens ?? lookupContextWindow(fold.model)
 	if (!windowTokens || windowTokens <= 0) return null
 	const breakdown = analyzeContextUsage({
 		windowTokens,
@@ -140,7 +191,7 @@ export function storedContext(
 		tokens: Math.round(breakdown.totalTokens),
 		windowTokens,
 		measuredBy: 'estimate',
-		windowSource: figures?.windowTokens ? (figures.windowSource ?? 'model-table') : 'model-table',
+		windowSource: named.windowTokens ? (named.windowSource ?? 'model-table') : 'model-table',
 		fromRecord: false,
 	}
 }

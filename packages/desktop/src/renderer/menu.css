@@ -6,7 +6,19 @@
 .plugin-actions-positioner,
 .computer-workspace-menu-positioner {
 	z-index: var(--z-popover);
+	/* The shape of the menu it holds: a press on a rounded corner is one beside the menu. On the
+	   square box around it, the press took the keyboard from the menu and left the menu up. */
+	border-radius: var(--menu-radius);
 	outline: none;
+}
+/* The sheet the menu library lays under a menu carries no layer of its own, so the app's raised
+   surfaces (title bar, message box, side panels, drawer) stayed above it and took the press that
+   closed the menu. Just under the menu, it takes that press and nothing else does. */
+[data-base-ui-inert][role="presentation"]:has(+ .conversation-actions-positioner),
+[data-base-ui-inert][role="presentation"]:has(+ .plugin-actions-positioner),
+[data-base-ui-inert][role="presentation"]:has(+ .computer-workspace-menu-positioner) {
+	z-index: calc(var(--z-popover) - 1);
+	-webkit-app-region: no-drag;
 }
 .menu-popup,
 .conversation-actions-popup,

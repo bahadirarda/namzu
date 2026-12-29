@@ -62,7 +62,7 @@ export function cliPalStore(home?: string): DiskPalStore {
 	const store = new DiskPalStore({
 		root: join(root, 'pals'),
 		workspaceRoot: join(dirname(root), `${basename(root)}-workspaces`, 'pals'),
-		secureDirectory: restrictToOwner,
+		secureDirectory: (path, created) => restrictToOwner(path, { created }),
 	})
 	initializedStores.set(root, {
 		store,

@@ -4,7 +4,7 @@
  * branch and terminals are on screen.
  */
 import { useEffect, useState } from 'react'
-import type { ProjectBranchesView } from '../shared/branch-protocol.js'
+import type { WorktreeBaseView } from '../shared/branch-protocol.js'
 import { conversationFilesId } from '../shared/conversation-files.js'
 import type { ConversationView, DesktopApi, ProjectView } from '../shared/protocol.js'
 import type { TerminalTabView } from '../shared/terminal-tabs.js'
@@ -68,25 +68,25 @@ export function terminalsOfPlace<T extends Pick<TerminalTabView, 'conversationId
 }
 
 /**
- * The branches a new conversation's worktree could start from; null where there can be none, and
- * undefined until that is known.
+ * What a new conversation's worktree would start from; null where there can be none, and undefined
+ * until that is known. No branch is listed for it: the branch menu reads its list when it opens.
  */
-export function useWorktreeBranches(
-	api: Pick<DesktopApi, 'projectBranches'>,
+export function useWorktreeBase(
+	api: Pick<DesktopApi, 'projectWorktreeBase'>,
 	projectId: string | undefined,
 	moves: number,
-): ProjectBranchesView | null | undefined {
+): WorktreeBaseView | null | undefined {
 	const [found, setFound] = useState<{
 		projectId: string
-		view: ProjectBranchesView | null
+		view: WorktreeBaseView | null
 	}>()
-	const list = api.projectBranches
+	const ask = api.projectWorktreeBase
 	useEffect(() => {
 		// A commit or a switch read again.
 		void moves
-		if (!projectId || !list) return
+		if (!projectId || !ask) return
 		let current = true
-		void list(projectId).then(
+		void ask(projectId).then(
 			(view) => current && setFound({ projectId, view }),
 			// A read that failed says nothing about the repository: what was known stays, and where
 			// nothing was, the switch keeps its say and the engine refuses what it cannot do.
@@ -95,7 +95,7 @@ export function useWorktreeBranches(
 		return () => {
 			current = false
 		}
-	}, [projectId, list, moves])
+	}, [projectId, ask, moves])
 	return found && found.projectId === projectId ? found.view : undefined
 }
 
