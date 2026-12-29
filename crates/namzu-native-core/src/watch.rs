@@ -223,13 +223,6 @@ pub fn is_edit_role(role: &str) -> bool {
     role == "Edit"
 }
 
-/// Whether a control is to be treated as a password field, given what the
-/// `IsPassword` query answered. Fails closed: only a definite "no" reads as
-/// not secure, so a provider that errors is never asked for its text.
-pub fn is_secure(answer: Option<bool>) -> bool {
-    answer != Some(false)
-}
-
 /// A fixed-size coalescing key for a control, from the parts that identify it.
 /// It is a hash so the queue's memory does not depend on how long a control's
 /// name is; two controls colliding would only merge two value events in one window.
@@ -355,6 +348,7 @@ impl WatchQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dictation::{FocusFacts, is_secure};
 
     fn raw(kind: WatchKind, t: u64) -> RawWatch {
         RawWatch {
@@ -462,10 +456,23 @@ mod tests {
     }
 
     #[test]
-    fn an_unanswered_password_query_counts_as_secure() {
-        assert!(!is_secure(Some(false)));
-        assert!(is_secure(Some(true)));
-        assert!(is_secure(None));
+    fn an_unanswered_password_query_counts_as_secure_where_the_control_takes_writing() {
+        let asked = |role: &str, password, writable| {
+            is_secure(&FocusFacts {
+                role: role.to_owned(),
+                password,
+                value_writable: writable,
+                ..FocusFacts::default()
+            })
+        };
+        assert!(!asked("Edit", Some(false), Some(true)));
+        assert!(asked("Edit", Some(true), Some(true)));
+        assert!(asked("Button", Some(true), None));
+        assert!(asked("Edit", None, Some(true)));
+        // Ordinary controls that do not answer are not password fields.
+        assert!(!asked("Button", None, None));
+        assert!(!asked("Pane", None, None));
+        assert!(!asked("Edit", None, Some(false)));
     }
 
     #[test]

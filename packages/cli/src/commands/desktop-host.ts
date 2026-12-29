@@ -5521,6 +5521,7 @@ export function createDesktopHostExtensions(
 										...(child.stoppedBy ? { stoppedBy: child.stoppedBy } : {}),
 										// Failed rows that only paused: the agent kept what it did.
 										...(child.paused !== undefined ? { pausedCause: child.paused } : {}),
+										...(child.waiting ? { waiting: child.waiting } : {}),
 										...(child.unopened ? { unopened: true } : {}),
 										...child.threadFields,
 									},

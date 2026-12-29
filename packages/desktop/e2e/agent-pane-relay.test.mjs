@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { createServer as createTcpServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -36,6 +37,22 @@ let app;
 let server;
 let base;
 let work;
+/** A TURN server over TCP that only counts who reaches it. */
+let turn;
+let turnReached = 0;
+
+/** A local page that calls from the window of a frame it makes itself, once asked to. */
+const caller = (port) => `<title>Report</title><link rel="stylesheet" href="part.css"><script src="part.js"></script>
+<img id="picture" src="part.svg"><iframe id="inner" src="part.html"></iframe><script>
+window.call = () => {
+	const frame = document.createElement('iframe')
+	document.body.append(frame)
+	const pc = new frame.contentWindow.RTCPeerConnection({ iceServers: [{ urls: 'turn:127.0.0.1:${port}?transport=tcp', username: 'a', credential: 'b' }] })
+	pc.addEventListener('icegatheringstatechange', () => { if (pc.iceGatheringState === 'complete') console.log('gathered') })
+	pc.createDataChannel('x')
+	pc.createOffer().then((offer) => pc.setLocalDescription(offer))
+}
+</script>`;
 
 before(async () => {
 	root = mkdtempSync(join(tmpdir(), "namzu-agent-pane-"));
@@ -52,6 +69,16 @@ before(async () => {
 	});
 	await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 	base = `http://127.0.0.1:${server.address().port}`;
+	turn = createTcpServer((socket) => {
+		turnReached++;
+		socket.destroy();
+	});
+	await new Promise((resolve) => turn.listen(0, "127.0.0.1", resolve));
+	writeFileSync(join(work, "report.html"), caller(turn.address().port));
+	writeFileSync(join(work, "part.css"), "body { width: 321px }");
+	writeFileSync(join(work, "part.js"), "window.part = 'ran'");
+	writeFileSync(join(work, "part.svg"), '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"/>');
+	writeFileSync(join(work, "part.html"), "<title>Part</title><p>inside");
 	const appDir = freezeApp(root);
 	const home = join(root, "home");
 	mkdirSync(home, { recursive: true });
@@ -78,6 +105,7 @@ before(async () => {
 after(async () => {
 	await app?.close().catch(() => undefined);
 	await new Promise((resolve) => server?.close(resolve));
+	await new Promise((resolve) => turn?.close(resolve));
 	if (root) rmSync(root, { recursive: true, force: true });
 });
 
@@ -161,6 +189,30 @@ test("a file inside the work folder loads; one outside it is refused, even throu
 	// The page itself reaching for a file outside the folder does not get it either.
 	const read = await evaluate("c1", tab, `fetch('file://${join(root, "secret.txt")}').then(r => r.text()).catch(() => 'blocked')`);
 	assert.equal(read, "blocked");
+});
+
+test("a local page in the agent's tab opens no peer connection, from a frame of its own either", { timeout: 30000 }, async () => {
+	await go("c1", tab, `file://${join(work, "report.html")}`);
+	// What the page loads from beside itself loads as before.
+	assert.equal(
+		await evaluate("c1", tab, "[document.title, window.part, getComputedStyle(document.body).width, document.getElementById('picture').naturalWidth, document.getElementById('inner').contentWindow !== null].join()"),
+		"Report,ran,321px,12,true",
+	);
+	await app.evaluate((_, id) => {
+		const { contents } = globalThis.__lab.host.agentTab("c1", id);
+		globalThis.__called = new Promise((resolve) => {
+			contents.once("render-process-gone", () => resolve("process ended"));
+			contents.on("console-message", (event) => event.message === "gathered" && resolve("gathered"));
+		});
+	}, tab);
+	// Asked for as a later task of the page, so that this call is answered first.
+	await evaluate("c1", tab, "setTimeout(window.call), 1");
+	// The engine ends the page's process for trying; a call that went through would finish gathering.
+	const outcome = await app.evaluate(() => globalThis.__called);
+	assert.deepEqual([turnReached, outcome], [0, "process ended"]);
+	// Whoever drives the tab is still on it.
+	await go("c1", tab, `file://${join(work, "index.html")}`);
+	assert.equal(await evaluate("c1", tab, "document.title"), "Local page");
 });
 
 test("a refused method, another conversation's tab and a made-up id are all refused", { timeout: 30000 }, async () => {

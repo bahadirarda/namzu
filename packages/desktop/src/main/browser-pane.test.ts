@@ -137,7 +137,10 @@ function setup(
 				setPermissionCheckHandler: () => undefined,
 				setDevicePermissionHandler: () => undefined,
 				on: (_event: string, handler: never) => downloads.set(partition, handler),
-				webRequest: { onBeforeRequest: (handler: Before) => requests.set(partition, handler) },
+				webRequest: {
+					onBeforeRequest: (handler: Before) => requests.set(partition, handler),
+					onHeadersReceived: () => undefined,
+				},
 			}) as unknown as Session,
 		workFolder: (sessionId) => workFolders[sessionId],
 		caseless: false,
@@ -313,7 +316,10 @@ describe('the agent site rules when two windows share a partition', () => {
 							setPermissionCheckHandler: () => undefined,
 							setDevicePermissionHandler: () => undefined,
 							on: () => undefined,
-							webRequest: { onBeforeRequest: (handler: Before) => handlers.push(handler) },
+							webRequest: {
+								onBeforeRequest: (handler: Before) => handlers.push(handler),
+								onHeadersReceived: () => undefined,
+							},
 						})
 					return sessions.get(partition) as Session
 				},

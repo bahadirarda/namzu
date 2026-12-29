@@ -187,7 +187,7 @@ function setup() {
 				setPermissionCheckHandler: () => {},
 				setDevicePermissionHandler: () => {},
 				on: () => {},
-				webRequest: { onBeforeRequest: () => {} },
+				webRequest: { onBeforeRequest: () => {}, onHeadersReceived: () => undefined },
 			}) as unknown as Session,
 		workFolder: () => undefined,
 		caseless: false,

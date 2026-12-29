@@ -492,6 +492,13 @@ describe('the provider wait line', () => {
 		)
 	})
 
+	it('says it waits for the network, with no try to count', () => {
+		const offline = { ...wait, throttled: false, waiting: 'connection' as const }
+		expect(providerWaitText(offline, 1000, 'OpenAI')).toBe('Waiting for the network')
+		expect(providerWaitText(offline, 60_000, 'OpenAI')).toBe('Waiting for the network')
+		expect(providerWaitAnnouncement(offline, 'OpenAI')).toBe('Waiting for the network.')
+	})
+
 	it('announces text that does not change with the countdown', () => {
 		const said = providerWaitAnnouncement(wait, 'OpenAI')
 		expect(said).toBe('Waiting for OpenAI to accept more requests. Retrying soon (retry 2 of 3).')

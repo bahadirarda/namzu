@@ -34,6 +34,8 @@ export interface DesktopWorkflowAgent {
 	readonly error?: string
 	/** The agent's own conversation, when it has one the agent panel can open. */
 	readonly sessionId?: string
+	/** It is running and its request cannot leave this computer. */
+	readonly waiting?: 'connection'
 }
 
 export interface DesktopWorkflowPhase {
@@ -82,6 +84,8 @@ export function projectWorkflowRun(
 	input: {
 		/** The agent's conversation id, from the id of its row in the monitor. */
 		readonly sessionOf?: (viewId: string) => string | undefined
+		/** What the agent's row in the monitor says it waits for. */
+		readonly waitingOf?: (viewId: string) => 'connection' | undefined
 		readonly interrupted?: boolean
 		readonly now?: number
 	} = {},
@@ -89,6 +93,10 @@ export function projectWorkflowRun(
 	const now = input.now ?? Date.now()
 	const agents = view.agents.slice(0, MAX_LISTED_AGENTS).map((agent): DesktopWorkflowAgent => {
 		const sessionId = agent.viewId !== undefined ? input.sessionOf?.(agent.viewId) : undefined
+		const waiting =
+			agent.viewId !== undefined && agent.status === 'running'
+				? input.waitingOf?.(agent.viewId)
+				: undefined
 		return {
 			index: agent.index,
 			label: agent.label.slice(0, 120),
@@ -99,6 +107,7 @@ export function projectWorkflowRun(
 			tokens: agent.tokens,
 			...(agent.error ? { error: agent.error.slice(0, 300) } : {}),
 			...(sessionId ? { sessionId } : {}),
+			...(waiting ? { waiting } : {}),
 		}
 	})
 	const phases = view.phases.map((phase): DesktopWorkflowPhase => {

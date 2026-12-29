@@ -51,7 +51,7 @@ const ROLE_ALIASES: Readonly<Record<string, string>> = {
 	splitbutton: 'splitbutton',
 }
 
-const roleKey = (role: string): string => ROLE_ALIASES[kindOf(role)] ?? kindOf(role)
+export const roleKey = (role: string): string => ROLE_ALIASES[kindOf(role)] ?? kindOf(role)
 
 const nameKey = (name: string | undefined): string =>
 	(name ?? '').trim().replace(/\s+/g, ' ').toLowerCase()

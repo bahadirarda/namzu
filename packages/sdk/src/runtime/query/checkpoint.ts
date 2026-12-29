@@ -299,6 +299,7 @@ export class CheckpointManager {
 	private nativeStructuredAttemptsSource?: () => number
 	private restoredNativeAttempts = 0
 	private carriedElapsedMs = 0
+	private discountedMs = 0
 	private toolStructuredAttemptsSource?: () => number
 	private restoredToolAttempts = 0
 	private outcomeSource?: () => Readonly<Record<string, unknown>> | undefined
@@ -410,6 +411,11 @@ export class CheckpointManager {
 		this.carriedElapsedMs = Math.max(0, elapsedMs)
 	}
 
+	/** Time spent with no connection is not run time either: see `GuardCoordinator.discountElapsed`. */
+	discountElapsed(ms: number): void {
+		this.discountedMs += Math.max(0, ms)
+	}
+
 	async create(recorder: TurnRecorder, iteration: number): Promise<CreatedCheckpoint> {
 		await recorder.budget?.flush()
 		const state = await this.captureState(recorder)
@@ -498,7 +504,10 @@ export class CheckpointManager {
 			costInfo: { ...recorder.costInfo },
 			guards: {
 				iteration: recorder.currentIteration,
-				elapsedMs: this.carriedElapsedMs + Math.max(0, Date.now() - startedAt),
+				elapsedMs: Math.max(
+					0,
+					this.carriedElapsedMs + Math.max(0, Date.now() - startedAt) - this.discountedMs,
+				),
 			},
 			review: {
 				structuredAttempts: this.structuredReviewAttemptsSource?.() ?? this.restoredReviewAttempts,

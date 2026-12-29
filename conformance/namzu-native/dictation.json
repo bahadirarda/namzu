@@ -1,5 +1,5 @@
 {
-"about": "The rules of dictation into another program, which the Windows helper applies. holds: the virtual keys down at each reading, and what the watched key said of each (null for nothing). fields: what the system answered about the control that has the keyboard (null: nothing could be asked) and the kind it is. terminals and pages: by window class and the control's class name; editor (absent: no) says the program is an editor that can hold a terminal. controls: whether two identities the system gave name one control. chunks: text as the UTF-16 units typed between two looks; refused: texts that are not typed at all.",
+"about": "The rules of dictation into another program, which the Windows helper applies. holds: the virtual keys down at each reading, and what the watched key said of each (null for nothing). fields: what the system answered about the control that has the keyboard (null: nothing could be asked) and the kind it is. marks: the same facts, and whether the control is marked a password field where it is listed, recorded or read back. terminals and pages: by window class and the control's class name; editor (absent: no) says the program is an editor that can hold a terminal. controls: whether two identities the system gave name one control. chunks: text as the UTF-16 units typed between two looks; refused: texts that are not typed at all.",
 "holds": [
 {"name":"held and let go","key":"right-control","samples":[[],[163,17],[163,17],[]],"said":[null,"down",null,"up"]},
 {"name":"Right Control and C copies and starts nothing more","key":"right-control","samples":[[],[163,17],[163,17,67],[163,17,67],[163,17],[]],"said":[null,"down","other",null,null,null]},
@@ -36,6 +36,17 @@
 {"name":"a button","facts":{"role":"Button","className":"","password":false},"field":"none"},
 {"name":"a list item that holds a value","facts":{"role":"ListItem","className":"","password":false,"valueWritable":true},"field":"none"},
 {"name":"a cell of a grid","facts":{"role":"DataItem","className":"","password":false,"valueWritable":true,"textWritable":true},"field":"none"}
+],
+"marks": [
+{"name":"a password field","facts":{"role":"Edit","className":"","password":true},"secure":true},
+{"name":"a password that is no edit control","facts":{"role":"Pane","className":"","password":true},"secure":true},
+{"name":"an ordinary field","facts":{"role":"Edit","className":"","password":false,"valueWritable":true},"secure":false},
+{"name":"a field that takes writing and does not say","facts":{"role":"Edit","className":"","valueWritable":true},"secure":true},
+{"name":"a document that takes text and does not say","facts":{"role":"Document","className":"","textWritable":true},"secure":true},
+{"name":"an editable group that does not say","facts":{"role":"Group","className":"","valueWritable":true,"textWritable":true},"secure":true},
+{"name":"a button that does not say","facts":{"role":"Button","className":""},"secure":false},
+{"name":"a pane that does not say","facts":{"role":"Pane","className":""},"secure":false},
+{"name":"a read-only field that does not say","facts":{"role":"Edit","className":"","valueWritable":false},"secure":false}
 ],
 "terminals": [
 {"windowClass":"ConsoleWindowClass","className":"","terminal":true},

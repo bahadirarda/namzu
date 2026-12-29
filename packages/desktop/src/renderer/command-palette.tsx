@@ -49,7 +49,8 @@ export interface CommandPaletteItem {
 export interface CommandPaletteProps {
 	open: boolean
 	onOpenChange: (open: boolean) => void
-	items: readonly CommandPaletteItem[]
+	/** Asked only while the box is drawn, so that a closed one costs its owner nothing. */
+	items: () => readonly CommandPaletteItem[]
 	triggerRef?: RefObject<HTMLElement | null>
 	/** Where focus goes when the element that opened the palette is gone or is the page itself. */
 	fallbackFocusRef?: RefObject<HTMLElement | null>
@@ -101,46 +102,61 @@ export function CommandPalette({
 			<Dialog.Portal>
 				<Dialog.Backdrop className="command-palette-backdrop" />
 				<Dialog.Viewport className="command-palette-viewport">
-					<Dialog.Popup
-						className="command-palette-popup"
-						initialFocus={input}
-						finalFocus={() => {
-							if (invoked.current) return false
-							const opener = triggerRef?.current
-							if (opener?.isConnected && opener !== document.body) return opener
-							return fallbackFocusRef?.current ?? true
-						}}
-						onKeyDown={(event) => {
-							if (event.nativeEvent.isComposing || event.keyCode === 229) return
-							const item = items.find((item) => matchesCommandShortcut(item.shortcut, event))
-							if (!item) return
-							event.preventDefault()
-							event.stopPropagation()
-							run(item)
-						}}
-					>
-						<Dialog.Title className="command-palette-accessible">
-							Search conversations and actions
-						</Dialog.Title>
-						<CommandResults
-							items={items}
-							inputRef={input}
-							loading={loading}
-							notice={notice}
-							onRetry={onRetry}
-							onRun={run}
-							onQueryChange={onQueryChange}
-							textMatches={textMatches}
-							searching={searching}
-							searchIncomplete={searchIncomplete}
-							onSearchRetry={onSearchRetry}
-							projectSearch={projectSearch}
-						/>
-					</Dialog.Popup>
+					<Listed items={items}>
+						{(listed) => (
+							<Dialog.Popup
+								className="command-palette-popup"
+								initialFocus={input}
+								finalFocus={() => {
+									if (invoked.current) return false
+									const opener = triggerRef?.current
+									if (opener?.isConnected && opener !== document.body) return opener
+									return fallbackFocusRef?.current ?? true
+								}}
+								onKeyDown={(event) => {
+									if (event.nativeEvent.isComposing || event.keyCode === 229) return
+									const item = listed.find((item) => matchesCommandShortcut(item.shortcut, event))
+									if (!item) return
+									event.preventDefault()
+									event.stopPropagation()
+									run(item)
+								}}
+							>
+								<Dialog.Title className="command-palette-accessible">
+									Search conversations and actions
+								</Dialog.Title>
+								<CommandResults
+									items={listed}
+									inputRef={input}
+									loading={loading}
+									notice={notice}
+									onRetry={onRetry}
+									onRun={run}
+									onQueryChange={onQueryChange}
+									textMatches={textMatches}
+									searching={searching}
+									searchIncomplete={searchIncomplete}
+									onSearchRetry={onSearchRetry}
+									projectSearch={projectSearch}
+								/>
+							</Dialog.Popup>
+						)}
+					</Listed>
 				</Dialog.Viewport>
 			</Dialog.Portal>
 		</Dialog.Root>
 	)
+}
+
+/** Drawn only inside the open box, or the closing one: this is where the rows are asked for. */
+function Listed({
+	items,
+	children,
+}: {
+	items: () => readonly CommandPaletteItem[]
+	children: (listed: readonly CommandPaletteItem[]) => ReactNode
+}) {
+	return children(items())
 }
 
 function CommandResults({

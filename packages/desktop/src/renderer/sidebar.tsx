@@ -2081,7 +2081,7 @@ function useThreadListMotion(quiet?: () => boolean) {
 		}
 	}, [])
 	useLayoutEffect(() => {
-		motion.current?.update(!quiet?.())
+		motion.current?.commit(!quiet?.())
 	})
 	return list
 }

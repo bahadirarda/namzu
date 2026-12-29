@@ -35,7 +35,7 @@ export function groupByDay<T>(
 	const starts = Array.from({ length: 7 }, (_, index) => localDayStart(now, -index))
 	const groups: DayGroup<T>[] = starts.map((start, index) => ({
 		key: index === 0 ? 'today' : index === 1 ? 'yesterday' : `day-${start}`,
-		label: index === 0 ? 'Today' : index === 1 ? 'Yesterday' : formatDate(start),
+		label: index === 0 ? 'Today' : index === 1 ? 'Yesterday' : '',
 		rows: [],
 	}))
 	const older: DayGroup<T> = { key: 'older', label: 'Older', rows: [] }
@@ -47,6 +47,9 @@ export function groupByDay<T>(
 		if (index === -1) older.rows.push(row)
 		else groups[index]?.rows.push(row)
 	}
+	// A date is written only for a day that has rows: the sidebar is grouped again at every draw.
+	for (const [index, group] of groups.entries())
+		if (group.rows.length > 0 && !group.label) group.label = formatDate(starts[index] as number)
 	return [...groups, older].filter((group) => group.rows.length > 0)
 }
 

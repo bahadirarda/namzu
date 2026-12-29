@@ -5,36 +5,52 @@
  */
 type Locale = string | string[] | undefined
 
+/**
+ * A formatter costs some forty times more to make than to use, and a long conversation asks for
+ * hundreds at each draw: one is kept for each form and locale. It takes the time zone it was made
+ * in, so a computer that moves to another one gets new ones.
+ */
+const formatters = new Map<string, Intl.DateTimeFormat>()
+function formatted(
+	at: number,
+	locale: Locale,
+	form: string,
+	options: Intl.DateTimeFormatOptions,
+): string {
+	const date = new Date(at)
+	const key = `${form}|${new Date().getTimezoneOffset()}|${locale ?? ''}`
+	let formatter = formatters.get(key)
+	if (!formatter) {
+		formatter = new Intl.DateTimeFormat(locale, options)
+		formatters.set(key, formatter)
+	}
+	return formatter.format(date)
+}
+
 /** `6:27 AM` or `06:27`, whichever the locale uses. No seconds: the tooltip has them. */
 export function clockLabel(at: number, locale?: Locale): string {
-	return new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit' }).format(
-		new Date(at),
-	)
+	return formatted(at, locale, 'clock', { hour: 'numeric', minute: '2-digit' })
 }
 
 /** The date and the time with seconds, for a tooltip or an accessible name. */
 export function fullTimeLabel(at: number, locale?: Locale): string {
-	return new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'medium' }).format(
-		new Date(at),
-	)
+	return formatted(at, locale, 'full', { dateStyle: 'medium', timeStyle: 'medium' })
 }
 
 /** The header between two days of a conversation: weekday, day, month and the clock. */
 export function daySeparatorLabel(at: number, locale?: Locale): string {
-	return new Intl.DateTimeFormat(locale, {
+	return formatted(at, locale, 'day', {
 		weekday: 'short',
 		day: 'numeric',
 		month: 'short',
 		hour: 'numeric',
 		minute: '2-digit',
-	}).format(new Date(at))
+	})
 }
 
 /** The date and the clock without seconds, as a message time's hover tooltip reads it: `Dec 6, 2026, 1:53 AM`. */
 export function messageDateLabel(at: number, locale?: Locale): string {
-	return new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(
-		new Date(at),
-	)
+	return formatted(at, locale, 'message', { dateStyle: 'medium', timeStyle: 'short' })
 }
 
 const dayStart = (at: number): number => {
@@ -59,8 +75,10 @@ export function relativeTimeLabel(at: number, now: number = Date.now(), locale?:
 	if (days < 7) return 'Past week'
 	if (days < 31) return 'Past month'
 	if (days < 366) return 'Past year'
-	return new Intl.DateTimeFormat(locale, { dateStyle: 'medium' }).format(new Date(at))
+	return formatted(at, locale, 'date', { dateStyle: 'medium' })
 }
+
+let ageWords: Intl.RelativeTimeFormat | undefined
 
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
@@ -79,7 +97,8 @@ export function messageAgeLabel(at: number, now: number = Date.now(), locale?: L
 	// A clock that is a little ahead of this one is not a time in the future.
 	if (age > -MINUTE && age < MINUTE) return 'Just now'
 	if (age > 0 && age < MESSAGE_DATE_AFTER) {
-		const words = new Intl.RelativeTimeFormat('en', { numeric: 'auto' })
+		ageWords ??= new Intl.RelativeTimeFormat('en', { numeric: 'auto' })
+		const words = ageWords
 		const label =
 			age < HOUR
 				? words.format(-Math.round(age / MINUTE), 'minute')
@@ -89,9 +108,10 @@ export function messageAgeLabel(at: number, now: number = Date.now(), locale?: L
 						words.format(-Math.round((dayStart(now) - dayStart(at)) / DAY), 'day')
 		return label.charAt(0).toUpperCase() + label.slice(1)
 	}
-	return new Intl.DateTimeFormat(locale, {
+	const thisYear = new Date(at).getFullYear() === new Date(now).getFullYear()
+	return formatted(at, locale, thisYear ? 'age' : 'age-year', {
 		month: 'short',
 		day: 'numeric',
-		...(new Date(at).getFullYear() === new Date(now).getFullYear() ? {} : { year: 'numeric' }),
-	}).format(new Date(at))
+		...(thisYear ? {} : { year: 'numeric' }),
+	})
 }

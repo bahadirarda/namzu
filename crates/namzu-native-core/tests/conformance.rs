@@ -557,6 +557,21 @@ fn the_held_key_says_what_the_dictation_vectors_say() {
 }
 
 #[test]
+fn a_password_mark_is_what_the_dictation_vectors_say() {
+    let v = load("dictation.json");
+    for case in list(&v, "marks") {
+        let name = text(case, "name");
+        let facts: FocusFacts =
+            serde_json::from_value(case["facts"].clone()).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(
+            Value::Bool(dictation::is_secure(&facts)),
+            case["secure"],
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn fields_terminals_and_pages_are_what_the_dictation_vectors_say() {
     let v = load("dictation.json");
     for case in list(&v, "fields") {

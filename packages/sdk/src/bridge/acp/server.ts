@@ -881,7 +881,8 @@ export class ACPServer {
 							: null
 					const update = toAcpSessionUpdate(event, this.options.presenter)
 					if (!update && !taskUpdate) return
-					if (event.type === 'provider_retry') retries += 1
+					// A wait for a connection is not one of the tries the provider was given.
+					if (event.type === 'provider_retry' && !event.waiting) retries += 1
 					if (update?.kind === 'turn_ended') {
 						terminalReason = update.reason
 						terminalDetail = stopDetailOfEvent(event)

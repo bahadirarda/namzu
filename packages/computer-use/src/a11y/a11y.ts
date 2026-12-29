@@ -552,6 +552,7 @@ export function toNode(n: Record<string, unknown>): A11yNode {
 		enabled: n.enabled !== false,
 		offscreen: n.offscreen === true,
 		focused: n.focused === true,
+		...(n.secure === true ? { secure: true } : {}),
 		actions: (Array.isArray(n.actions) ? n.actions : []).filter(
 			(a): a is A11yAction => typeof a === 'string',
 		),

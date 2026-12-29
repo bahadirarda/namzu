@@ -101,6 +101,12 @@ export interface A11yNode {
 	readonly enabled: boolean
 	readonly offscreen: boolean
 	readonly focused: boolean
+	/**
+	 * A password field by the system's own mark (`IsPassword` on Windows), not by a word in its
+	 * name. A control that takes writing and does not answer about passwords carries it too. Absent
+	 * where there is none, or where the backend does not report it.
+	 */
+	readonly secure?: boolean
 	readonly actions: readonly A11yAction[]
 	readonly value?: string
 	readonly toggle?: 'on' | 'off' | 'mixed'
@@ -112,7 +118,10 @@ export interface A11yNode {
 
 export interface A11ySnapshotRequest {
 	readonly windowId: string
-	/** Default 400. */
+	/**
+	 * Default 400. The Windows hosts list a control that has the keyboard or is a password field even
+	 * past this or {@link maxDepth}, except in a skeleton read.
+	 */
 	readonly maxNodes?: number
 	/** Default 12. */
 	readonly maxDepth?: number

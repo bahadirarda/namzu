@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest'
-import { type ReadingAnchor, readingAnchor } from './reading-anchor.js'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { type ReadingAnchor, readingAnchor, showReadingAnchor } from './reading-anchor.js'
 
 /** A made-up transcript: only what the reading place asks of a page. */
 interface Box {
@@ -163,5 +163,51 @@ describe('readingAnchor', () => {
 				? [hidden, hidden, hidden]
 				: real(selector)) as typeof view.querySelectorAll
 		expect(readingAnchor(view)).toEqual({ message: 'b', offset: -50 })
+	})
+})
+
+describe('showReadingAnchor', () => {
+	afterEach(() => vi.unstubAllGlobals())
+
+	it('lays out the turns under the place before the view is put there, then sets them aside', () => {
+		const frames: (() => void)[] = []
+		vi.stubGlobal('CSS', { escape: (value: string) => value })
+		vi.stubGlobal('requestAnimationFrame', (run: () => void) => frames.push(run))
+		// Six turns, each taken to be 400 tall until it is laid out.
+		const styles = Array.from({ length: 6 }, () => ({ contentVisibility: '' }))
+		const tall = (n: number) => (styles[n]?.contentVisibility === 'visible' ? 900 : 400)
+		let scroll = 0
+		const topOf = (n: number) => styles.slice(0, n).reduce((at, _style, m) => at + tall(m), 0)
+		const turns = styles.map((style, n) => ({
+			style,
+			getBoundingClientRect: () => ({ bottom: topOf(n) + tall(n) - scroll }),
+		}))
+		// A message at the foot of the second turn, read with most of it above the view.
+		const message = {
+			closest: () => turns[1],
+			getBoundingClientRect: () => ({ top: topOf(1) + 100 - scroll, height: 780 }),
+		}
+		const writes: string[][] = []
+		const view = {
+			clientHeight: 800,
+			get scrollTop() {
+				return scroll
+			},
+			set scrollTop(value: number) {
+				writes.push(styles.map((style) => style.contentVisibility))
+				scroll = value
+			},
+			getBoundingClientRect: () => ({ top: 0 }),
+			querySelector: () => message,
+			querySelectorAll: () => turns,
+		} as unknown as HTMLElement
+
+		expect(showReadingAnchor(view, { message: 'm', offset: -700 })).toBe(true)
+		// The message's own turn and the one that fills the view, not those above or far below.
+		expect(writes).toEqual([['', 'visible', 'visible', '', '', '']])
+		expect(message.getBoundingClientRect().top).toBe(-700)
+		frames.shift()?.()
+		frames.shift()?.()
+		expect(styles.map((style) => style.contentVisibility)).toEqual(['', '', '', '', '', ''])
 	})
 })

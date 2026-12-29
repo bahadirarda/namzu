@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
 	clockLabel,
 	daySeparatorLabel,
@@ -86,5 +86,26 @@ describe('the time under a message', () => {
 		expect(ago(500 * day)).toBe('Jul 24, 2025')
 		// A time in the future has no "ago" either.
 		expect(ago(-2 * day)).toBe('Dec 8')
+	})
+})
+
+describe('the cost of a time label', () => {
+	it('makes one formatter for each form, however many messages ask', () => {
+		const Real = Intl.DateTimeFormat
+		// biome-ignore lint/complexity/useArrowFunction: it is called with `new`, which an arrow refuses.
+		const made = vi.spyOn(Intl, 'DateTimeFormat').mockImplementation(function (locale, options) {
+			return new Real(locale, options)
+		} as typeof Intl.DateTimeFormat)
+		try {
+			// A locale no other test here asks in, so nothing is kept for it yet.
+			for (let message = 0; message < 40; message++) {
+				clockLabel(at + message, 'fr-CA')
+				fullTimeLabel(at + message, 'fr-CA')
+				messageDateLabel(at + message, 'fr-CA')
+			}
+			expect(made).toHaveBeenCalledTimes(3)
+		} finally {
+			made.mockRestore()
+		}
 	})
 })

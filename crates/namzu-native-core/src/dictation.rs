@@ -76,6 +76,27 @@ pub fn field_kind(facts: Option<&FocusFacts>) -> FieldKind {
     }
 }
 
+/// Whether a control is marked as a password field wherever it is listed, recorded or read back:
+/// the kinds nothing is typed into for dictation. A control that does not answer about passwords is
+/// one only where it takes writing; a button or a pane is not.
+pub fn is_secure(facts: &FocusFacts) -> bool {
+    matches!(
+        field_kind(Some(facts)),
+        FieldKind::Password | FieldKind::Unknown
+    )
+}
+
+/// The control types words can be written into on a pattern's say-so.
+const EDITABLE_ROLES: [&str; 3] = ["Edit", "Document", "ComboBox"];
+
+/// Whether the Text pattern's answer can change what [`is_secure`] says of a control that did not
+/// answer about passwords, given the Value pattern's answer. Spares a call into the other process
+/// for every control where it cannot.
+pub fn asks_text_pattern(role: &str, value_writable: Option<bool>) -> bool {
+    value_writable != Some(false)
+        && (value_writable == Some(true) || EDITABLE_ROLES.contains(&role))
+}
+
 /// Whether the control is one that words can be written into.
 fn takes_text(f: &FocusFacts) -> bool {
     let read_only = f.value_writable == Some(false) || f.text_writable == Some(false);
@@ -84,7 +105,7 @@ fn takes_text(f: &FocusFacts) -> bool {
         return false;
     }
     match f.role.as_str() {
-        "Edit" | "Document" | "ComboBox" => true,
+        role if EDITABLE_ROLES.contains(&role) => true,
         // An editable part of a page is often only a group to the system; it
         // is taken for text when both patterns say so.
         "Group" | "Custom" | "Pane" => {

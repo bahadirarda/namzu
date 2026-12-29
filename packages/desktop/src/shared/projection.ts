@@ -331,6 +331,8 @@ export interface ProviderWait {
 	maxRetries: number
 	/** The provider is rate limiting (HTTP 429) rather than failing. */
 	throttled: boolean
+	/** The request cannot leave this computer: it waits for the network, its tries not counted. */
+	waiting?: 'connection'
 }
 export const emptyThread = (): ThreadState => ({
 	revision: 0,
@@ -1754,6 +1756,7 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 				attempt: update.attempt,
 				maxRetries: update.maxRetries,
 				throttled: update.status === 429,
+				...(update.waiting ? { waiting: update.waiting } : {}),
 			},
 		}
 	}

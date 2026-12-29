@@ -7,6 +7,7 @@
 
 import { type FailedAccount, signInFailure } from '../shared/named-failures.js'
 import { ENGINE_CODE_SENTENCES, engineCodeFromText, isPlainMessage } from '../shared/plain-error.js'
+import { WAITING_FOR_NETWORK } from '../shared/protocol.js'
 import type { TurnFailure } from '../shared/turn-failure.js'
 
 export type FailureAction =
@@ -802,10 +803,19 @@ function retryCount(wait: { attempt?: number; maxRetries?: number }): string | u
  * it is drawn but not announced each time (see `providerWaitAnnouncement`).
  */
 export function providerWaitText(
-	wait: { at: number; delayMs: number; throttled: boolean; attempt?: number; maxRetries?: number },
+	wait: {
+		at: number
+		delayMs: number
+		throttled: boolean
+		attempt?: number
+		maxRetries?: number
+		waiting?: 'connection'
+	},
 	now: number,
 	name: string,
 ): string {
+	// With no network there is no try to count and nothing to say about the provider.
+	if (wait.waiting) return WAITING_FOR_NETWORK
 	const seconds = waitSeconds(wait, now)
 	const when = seconds > 0 ? `in ${seconds}s` : 'now'
 	// One piece that wraps whole: the time never stands apart from the try it belongs to.
@@ -815,9 +825,10 @@ export function providerWaitText(
 
 /** What a screen reader hears about the wait: it never changes with the countdown, so it is said once. */
 export function providerWaitAnnouncement(
-	wait: { throttled: boolean; attempt?: number; maxRetries?: number },
+	wait: { throttled: boolean; attempt?: number; maxRetries?: number; waiting?: 'connection' },
 	name: string,
 ): string {
+	if (wait.waiting) return `${WAITING_FOR_NETWORK}.`
 	const count = retryCount(wait)
 	const head = wait.throttled
 		? `Waiting for ${name} to accept more requests.`

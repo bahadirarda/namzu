@@ -1594,6 +1594,10 @@ export class IterationOrchestrator {
 							abandoned: () => abandonTurn(this.ctx),
 						},
 						personWrote?.signal,
+						(ms) => {
+							this.ctx.guard.discountElapsed(ms)
+							this.ctx.checkpointMgr.discountElapsed(ms)
+						},
 					)
 					const {
 						response,

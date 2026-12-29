@@ -3402,6 +3402,7 @@ it('passes the person\u2019s message to an agent through the engine and says why
 				toolCalls: 2,
 				latestTool: `mcp__${'long'.repeat(40)}`,
 				startedAt: 1000,
+				waiting: 'connection' as const,
 			},
 		],
 	})
@@ -3443,6 +3444,7 @@ it('passes the person\u2019s message to an agent through the engine and says why
 			toolCalls: 2,
 			startedAt: 1000,
 			latestTool: `mcp__${'long'.repeat(40)}`.slice(0, 120),
+			waiting: 'connection',
 		})
 	} finally {
 		closeSessions(state)

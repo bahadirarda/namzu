@@ -29,6 +29,7 @@ import type { MacA11yHandle } from '../a11y/macos.js'
 import type { ForegroundLadder } from '../foreground/ladder.js'
 import { holdForPerson } from '../foreground/quiet.js'
 import type { LiveModifier } from '../live-input.js'
+import { PASSWORD_CUT_SHORT, PASSWORD_NOT_PRESSED, PASSWORD_NOT_TYPED } from '../secure-fields.js'
 import { CallAbortedError, currentCallSignal, markSent } from '../util/call-scope.js'
 import { hasExecutable, runCommand, runCommandOrThrow } from '../util/spawn.js'
 import {
@@ -261,19 +262,11 @@ function unknownKey(mainKey: string): Error {
 	)
 }
 
-const PASSWORD_NOT_PRESSED =
-	'Nothing was pressed: this is a password field, and only the person types there. Ask them to do this step.'
-const PASSWORD_NOT_TYPED =
-	'Nothing was typed: a password field has the keyboard, and only the person types there. Ask them to do this step.'
-
 /** One key or run of text of a script, and whether it can move the keyboard. */
 interface TypedStep {
 	readonly statement: string
 	readonly moves?: 'tab' | 'line'
 }
-
-const PASSWORD_CUT_SHORT =
-	'Part of the text was typed and the rest was not: a password field took the keyboard, and only the person types there. Ask them to do this step.'
 
 /** A step the adapter did not send, with what it tells the model. */
 function notSent(detail: string) {

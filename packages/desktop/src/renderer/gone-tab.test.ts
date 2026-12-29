@@ -5,6 +5,7 @@ const steps = (over: Partial<GoneTabSteps> = {}): GoneTabSteps => ({
 	tabId: 'gone',
 	taken: { current: null },
 	forget: () => {},
+	carry: async () => undefined,
 	close: async () => undefined,
 	drop: () => undefined,
 	holds: async () => false,
@@ -106,6 +107,21 @@ it('asks what is kept while the tab is open, so the close that ends that does no
 		}),
 	)
 	expect(order).toEqual(['holds', 'close', 'drop'])
+})
+
+it('asks what is kept only once the words in its box have moved on, so the emptied row goes', async () => {
+	let words = 'typed before it was known to be gone'
+	const drop = vi.fn(async () => undefined)
+	await closeGoneTab(
+		steps({
+			carry: async () => {
+				words = ''
+			},
+			holds: async () => Boolean(words),
+			drop,
+		}),
+	)
+	expect(drop).toHaveBeenCalledOnce()
 })
 
 it('says nothing about a refused drop', async () => {

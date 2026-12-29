@@ -1,5 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
-import type { JobView, WorkflowAgentView, WorkflowRunView } from '../shared/protocol.js'
+import {
+	type JobView,
+	WAITING_FOR_NETWORK,
+	type WorkflowAgentView,
+	type WorkflowRunView,
+} from '../shared/protocol.js'
 import {
 	CheckIcon,
 	ChevronRightIcon,
@@ -220,6 +225,9 @@ export function WorkflowTaskRow({
 																	<span className="wf-agent-name" title={agent.error ?? label}>
 																		{label}
 																	</span>
+																)}
+																{agent.status === 'running' && agent.waiting && (
+																	<span className="wf-agent-waiting">{WAITING_FOR_NETWORK}</span>
 																)}
 																<span className="sr-only">{STATUS_WORDS[agent.status]}</span>
 															</span>

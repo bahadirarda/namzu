@@ -89,7 +89,10 @@ import type { StateStore } from './state-store/store.js'
  * connection goes through a proxy that is not there, which also stops what no request rule sees. A
  * name lookup is not a connection and is not stopped: a `dns-prefetch` link or a peer connection's
  * TURN server has its host name looked up all the same. A view's space cannot be changed, so a tab
- * that goes into or out of it takes a new view.
+ * that goes into or out of it takes a new view. In a tab Namzu opened such a file keeps its view and
+ * the space Namzu browses in, so that whoever drives the tab stays on it: the request rules hold it,
+ * and each of its documents is answered with a header under which no window of it makes a peer
+ * connection (`shutDocument`).
  *
  * Tabs the agent opens obey every rule above. They differ in four ways: each has an owner, the agent's
  * tabs count against a cap of their own (`MAX_AGENT_BROWSER_TABS`) and never use up the person's;
@@ -751,6 +754,13 @@ const NO_WAY_OUT = {
 
 /** The spaces without web access whose proxy is not yet in place; nothing loads in one before it is. */
 const settingUp = new Map<string, Promise<void>>()
+
+/**
+ * The list of addresses a document may connect to, as its response says it: every one, so nothing
+ * it loads changes. The engine lets a document that has such a list make no peer connection, from
+ * any window of it, since no list can name where one goes.
+ */
+const CONNECTIONS_LISTED = '("*://*:*/*")'
 
 /** The agent's `persist:` partition, which clearing sign-ins must clear with the person's. */
 export const AGENT_PERSISTENT_PARTITION = 'persist:namzu-agent'
@@ -1480,6 +1490,21 @@ export class BrowserPaneHost {
 		return true
 	}
 
+	/**
+	 * Whether a response is a document of a local page without web access, in a tab Namzu opened.
+	 * Such a tab keeps its view, so that whoever drives it stays on it, and has no proxy of its own.
+	 */
+	shutDocument(details: { url: string; webContentsId?: number; resourceType?: string }): boolean {
+		if (details.resourceType !== 'mainFrame' && details.resourceType !== 'subFrame') return false
+		const asked = this.tabOfContents(details.webContentsId)
+		// Namzu's own tabs, and those opened out of them, which browse in the same space.
+		if (!asked || !(asked.tab.owner === 'agent' || asked.tab.agentSiteRules === true)) return false
+		if (!details.url.startsWith('file:')) return false
+		return details.resourceType === 'mainFrame'
+			? this.browser(asked.sessionId).localPages.offline(details.url)
+			: this.offline(asked.sessionId, asked.tab)
+	}
+
 	/** Whether the page a tab shows, or is on the way to, has no web access. */
 	private offline(sessionId: string, tab: Tab): boolean {
 		const pages = this.browser(sessionId).localPages
@@ -1607,6 +1632,21 @@ export class BrowserPaneHost {
 				cancel: (shut && reachesWeb(details.url)) || (verdict ?? details.url.startsWith('file:')),
 			})
 		})
+		// A space without web access has its proxy for this; this one is the space Namzu browses in.
+		if (!shut)
+			ses.webRequest.onHeadersReceived((details, callback) => {
+				const listed = [...hosts].some((host) => host.shutDocument(details))
+				callback(
+					listed
+						? {
+								responseHeaders: {
+									...details.responseHeaders,
+									'Connection-Allowlist': [CONNECTIONS_LISTED],
+								},
+							}
+						: {},
+				)
+			})
 		return partition
 	}
 

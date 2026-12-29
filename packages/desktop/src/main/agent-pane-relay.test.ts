@@ -184,7 +184,10 @@ function setup(workFolders: Record<string, string> = { a: '/work/a', b: '/work/b
 				setPermissionCheckHandler: () => undefined,
 				setDevicePermissionHandler: () => undefined,
 				on: () => undefined,
-				webRequest: { onBeforeRequest: (_handler: Handler) => undefined },
+				webRequest: {
+					onBeforeRequest: (_handler: Handler) => undefined,
+					onHeadersReceived: () => undefined,
+				},
 			}) as unknown as Session,
 		workFolder: (sessionId) => workFolders[sessionId],
 		caseless: false,
