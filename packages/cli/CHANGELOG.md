@@ -1,5 +1,21 @@
 # @namzu/cli
 
+## 75.5.0
+
+### Minor Changes
+
+- 77189df: The engine that Namzu Desktop talks to has a new method, `namzu/project/worktree-base`: it says whether a new conversation can be given a worktree, and from which commit, with one `git` call and without listing any branch.
+
+### Patch Changes
+
+- 77189df: Opening a long conversation shows its words sooner and is ready to use much sooner: its history is read once for everything the screen asks, the saved cost among it.
+- 77189df: On Windows, a folder that is already limited to your account is now checked with one `icacls` call instead of two. Its permission list is read at each start as before; it is written again only when it is not already what Namzu would write, for example when the folder is new or somebody else was given access to it. Credential files are protected and checked exactly as before. A folder made just now is not read first. While a folder's protection is being written, a small `.namzu-protecting` file lies in it, so a protection that was cut short is written again the next time. One thing is no longer repaired by itself: a file or folder moved (not copied) from elsewhere on the same drive into a folder that is already private keeps the access it had there.
+- 77189df: Coming back to a long conversation is quicker: what it shows besides its words (the context figure, the goal, whether the last reply can be retried) is answered from what the engine already read, instead of reading the whole history again for each. If the history changed in the meantime, it is read again before anything is answered.
+- 77189df: On a Windows PC with no WSL distribution of your own, looking for Claude Code and Codex sign-ins inside WSL no longer starts `wsl.exe`. With a distribution installed it is asked as before, after the registry rather than beside it.
+- 77189df: The branch name under the message box, in the session panel and in the terminal footer is now read from the repository's `HEAD` file instead of starting `git` for it each time. On a default branch the line under the box starts no process at all. `git` is still asked whenever the file does not say the branch plainly, for example on a detached `HEAD`. A folder `git` refuses to work in because another account owns it still shows no branch in the session panel. Under the message box it shows none either, except `main` or `master`, which are named from the file without asking `git`.
+- Updated dependencies [77189df]
+  - @namzu/sdk@93.5.0
+
 ## 75.4.0
 
 ### Minor Changes
