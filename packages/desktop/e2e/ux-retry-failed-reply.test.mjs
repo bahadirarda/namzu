@@ -60,6 +60,8 @@ test('Try again sends the saved message and attachment once', { timeout: 120000 
 		await assertAligned(1280)
 		const box = world.page.getByRole('textbox', { name: 'Message Namzu' })
 		await box.fill('Unsent draft')
+		await retry.hover()
+		await expect(world.page.getByText('Goes on from where the reply stopped.', { exact: true })).toBeVisible()
 		world.model.rules[0].steps = [{ text: 'The retry finished.' }]
 		await retry.click()
 		await expect(world.page.getByText('The retry finished.', { exact: true })).toBeVisible({ timeout: 30000 })
@@ -72,6 +74,41 @@ test('Try again sends the saved message and attachment once', { timeout: 120000 
 		await relaunch(world)
 		await expect(world.page.getByText('The retry finished.', { exact: true })).toBeVisible({ timeout: 30000 })
 		await expect(bubbles()).toHaveCount(1)
+		failed = false
+	} finally {
+		await dispose(world, { failed })
+	}
+})
+
+test('Try again after a step ran tells the model, not the person, that the step is done', { timeout: 120000 }, async () => {
+	const message = 'List the notes, then report'
+	const told = 'What that attempt did before the error is still done.'
+	const listing = { tool: 'glob', args: { pattern: '*.txt' } }
+	const world = await createWorld({
+		rules: [{ match: /List the notes/, steps: [listing, { status: 401, body: '{"error":{"message":"Synthetic key failure"}}' }] }],
+	})
+	let failed = true
+	try {
+		await launch(world)
+		await openProject(world)
+		await send(world, message)
+		const retry = world.page.locator('.turn-recovery').getByRole('button', { name: 'Try again', exact: true })
+		await expect(retry).toBeEnabled({ timeout: 30000 })
+		assert.equal(historySeenBy(world.model.requests.at(-1), told).copies, 0)
+		await expect(world.page.locator('.turn-recovery')).not.toContainText('a second time')
+		world.model.rules[0].steps = [listing, { text: 'Reported without listing again.' }]
+		await retry.click()
+		await expect(world.page.getByText('Reported without listing again.', { exact: true })).toBeVisible({ timeout: 30000 })
+		assert.equal(historySeenBy(world.model.requests.at(-1), told).copies, 1)
+		assert.equal(historySeenBy(world.model.requests.at(-1), message).copies, 1)
+		const bubble = world.page.locator('[data-message-role="user"]')
+		await expect(bubble).toHaveCount(1)
+		await expect(bubble).toContainText(message)
+		await expect(world.page.getByText(told)).toHaveCount(0)
+		await relaunch(world)
+		await expect(world.page.getByText('Reported without listing again.', { exact: true })).toBeVisible({ timeout: 30000 })
+		await expect(world.page.getByText(told)).toHaveCount(0)
+		assert.deepEqual(world.faults ?? [], [])
 		failed = false
 	} finally {
 		await dispose(world, { failed })

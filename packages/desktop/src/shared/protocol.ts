@@ -577,6 +577,11 @@ export interface ProjectView {
 	trusted: boolean
 	status: 'connecting' | 'ready' | 'error'
 	error?: string
+	/**
+	 * Which engine process answers for this project: another number after every start and wake, never
+	 * one used before. Absent until the first start.
+	 */
+	connection?: number
 	palId?: string
 	/**
 	 * Auto (`classify`) and Full access (`bypass`), whichever of them this project's engine
@@ -1840,7 +1845,13 @@ export type DesktopEvent = (
 	/** The Edit menu's Find entries; the window finds in what it has in front. */
 	| { kind: 'find'; command: 'open' | 'next' | 'previous' }
 	/** A system notification was clicked: show this conversation; only the focused window gets it. */
-	| { kind: 'show-conversation'; sessionId: string }
+	| {
+			kind: 'show-conversation'
+			sessionId: string /** The scheduled task whose run it is. */
+			task?: string
+			/** The folder that run worked in. */
+			folder?: string
+	  }
 	/** A notification about a scheduled task, with no conversation, was clicked. */
 	| { kind: 'show-scheduled-task'; name: string }
 	/**
@@ -3603,8 +3614,12 @@ export interface DesktopApi {
 		computerUse?: true
 		/** Menu and tray rows the person chose, oldest first. */
 		commands?: MenuCommand[]
-		/** A conversation a tray or Dock menu asked to see while there was no window. */
+		/** A conversation a tray or Dock menu, or a notification, asked to see while there was no window. */
 		conversation?: string
+		/** The scheduled task a notification was about: shown where it has no conversation to open. */
+		task?: string
+		/** The folder that task's run worked in, where the notification knew it. */
+		folder?: string
 		/** The place in Settings another window asked for while there was none to tell. */
 		settings?: { section?: SettingsSection; focusId?: string }
 		/** Quick Entry messages a window that closed still had. */
@@ -3615,6 +3630,8 @@ export interface DesktopApi {
 	/** Whether Back and Forward have somewhere to go, for their menu rows. */
 	setHistoryState?(back: boolean, forward: boolean): Promise<void>
 	setTabMenuState?(state: TabMenuState): Promise<void>
+	/** This pane of a start has brought back its conversation, or has shown why it cannot. */
+	paneRestored?(groupId: string): Promise<void>
 	/** Where a new conversation from here would be, for Quick Entry to show: a project, or none. */
 	setQuickEntryDestination?(projectId: string | null): Promise<void>
 	/**

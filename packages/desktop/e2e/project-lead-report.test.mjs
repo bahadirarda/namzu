@@ -4,11 +4,13 @@
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test --test-concurrency=1 e2e/project-lead-report.test.mjs
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { createWorld, dispose, expect, launch, relaunch } from "./harness.mjs";
 
 const T = 90_000;
+const HOLD = resolve(dirname(fileURLToPath(import.meta.url)), "hold-ready.cjs");
 const rules = [
 	{
 		match: /two threads for the poems/i,
@@ -58,7 +60,7 @@ const seed = (w) => {
 };
 
 test("a thread's report reaches the project chat while another thread is open in the main area", { timeout: 600_000 }, async () => {
-	const w = await createWorld({ answerHistory: true, tabs: "hidden", rules, seed, env: { NAMZU_NETWORK: "off" } });
+	const w = await createWorld({ answerHistory: true, mainPreload: HOLD, tabs: "hidden", rules, seed, env: { NAMZU_NETWORK: "off" } });
 	let failed = true;
 	try {
 		await launch(w);
@@ -90,6 +92,8 @@ test("a thread's report reaches the project chat while another thread is open in
 		const thread = w.page.locator(".pane-session .subagent-pane");
 		await thread.getByRole("button", { name: "Instructions from the project chat" }).click({ timeout: T });
 		await expect(thread.getByText("Vegetable brief", { exact: false }).first()).toBeVisible({ timeout: T });
+		const done = () => w.page.locator('li[data-thread-card][data-thread-status="done"]');
+		const unread = () => w.page.locator("li[data-thread-card][data-unread]");
 		const inChat = (title) => w.page.locator("li[data-thread-card]").filter({ hasText: title });
 		await expect(inChat("Herb poem")).toHaveAttribute("data-thread-status", "working", { timeout: T });
 		w.model.release("poem");
@@ -107,14 +111,20 @@ test("a thread's report reaches the project chat while another thread is open in
 		await expect(w.page.getByText("Herb report received.", { exact: true }).first()).toBeVisible({ timeout: T });
 		await expect(w.page.getByText("Nothing is showing", { exact: false })).toHaveCount(0);
 		await expect(w.page.getByRole("button", { name: "Stop reply" })).toHaveCount(0, { timeout: T });
+		await expect(done()).toHaveCount(2, { timeout: T });
+		await expect(unread()).toHaveCount(1, { timeout: T });
 		const live = await chatText(w.page);
 		assert.match(live, /Herb report received\./);
 
 		// After a relaunch the project chat replays the same messages and replies, with nothing missing and
-		// no message of the person's that they did not send.
+		// no message of the person's that they did not send, also before the window has read the settings.
+		w.env = { ...w.env, NAMZU_E2E_HOLD_SETTINGS: "1" };
 		await relaunch(w);
 		await w.page.getByRole("button", { name: /^Open Garden/ }).first().click();
 		await expect(w.page.getByText("Herb report received.", { exact: true }).first()).toBeVisible({ timeout: T });
+		// A card is drawn before its thread, and the person's mark on it, have been read again.
+		await expect(done()).toHaveCount(2, { timeout: T });
+		await expect(unread()).toHaveCount(1, { timeout: T });
 		const replayed = await chatText(w.page);
 		assert.equal(replayed, live);
 		assert.doesNotMatch(replayed, /REPORT-HERB-READY|thread reported/i);

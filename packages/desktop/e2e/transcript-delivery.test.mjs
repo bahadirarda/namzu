@@ -73,14 +73,14 @@ const setMode = (w, mode) =>
 		globalThis.__e2eWire.mode = value;
 	}, mode);
 
-/** The window sees main's own connection notice for its project, which is what a reconnect sends. */
+/** The window sees the connection notice a reconnect sends for its project: that of another connection. */
 async function announceConnection(w) {
 	const project = await w.page.evaluate(async () => (await window.namzu.projects())[0]);
 	await w.app.evaluate(({ BrowserWindow }, view) => {
 		const [original] = globalThis.__e2eWire.raw;
 		const win = BrowserWindow.getAllWindows()[0];
 		void win;
-		original("namzu:event", { kind: "connection", project: view });
+		original("namzu:event", { kind: "connection", project: { ...view, connection: view.connection + 1000 } });
 	}, project);
 }
 

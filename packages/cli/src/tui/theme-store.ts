@@ -56,6 +56,11 @@ export function savedThemeSetting(): ThemeSetting {
 	return saved
 }
 
+/** What `auto` takes the terminal's background to be. */
+export function detectedBackground(): Background {
+	return detectBackground(reported)
+}
+
 /** The theme on screen now. */
 export function shownTheme(): ThemeName {
 	return current

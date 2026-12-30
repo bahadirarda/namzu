@@ -561,6 +561,7 @@ import {
 } from './agent-pane-acp.js'
 import type { RelayEvent } from './agent-pane-relay.js'
 import { type AppActionsHost, runAppAction } from './app-actions.js'
+import { atMost } from './at-most.js'
 import { AttachmentPreviewBudget } from './attachment-preview-budget.js'
 import {
 	type AdmittedAttachment,
@@ -681,6 +682,7 @@ import {
 	DESKTOP_SECRET_CANCEL_METHOD,
 	DESKTOP_SHELL_TAB_READ_METHOD,
 } from './required-extensions.js'
+import { RESTORE_ANSWER_MS } from './restore-projects.js'
 import {
 	EngineNotAnsweringError,
 	EngineSlowError,
@@ -924,6 +926,8 @@ export interface LiveInputStatus {
 	inputs: { id: string; status: 'pending' | 'delivered' }[]
 	/** The engine takes the ranges of pasted text with a live message; an older one refuses them. */
 	pasted?: true
+	/** The engine takes the effort and speed of a live message; an older one refuses them. */
+	settings?: true
 }
 export function readLiveInputStatus(value: unknown): LiveInputStatus {
 	if (!value || typeof value !== 'object' || Array.isArray(value))
@@ -957,6 +961,7 @@ export function readLiveInputStatus(value: unknown): LiveInputStatus {
 		...(typeof row.scopeId === 'string' ? { scopeId: row.scopeId } : {}),
 		inputs,
 		...(row.pasted === true ? { pasted: true as const } : {}),
+		...(row.settings === true ? { settings: true as const } : {}),
 	}
 }
 /**
@@ -2031,6 +2036,11 @@ export class Operator {
 			}
 			/** The conversations some open window is showing right now. */
 			viewedConversations?: () => ReadonlySet<string>
+			/**
+			 * What the start of the app-wide engine waits for, when it has to: at a start, the
+			 * conversation on screen. Whatever asks that engine meanwhile is answered once it is up.
+			 */
+			settingsEngineAfter?: () => Promise<void> | undefined
 			/** A reply of a conversation has ended. */
 			turnEnded?: (sessionId: string) => void
 			/** The conversations some window has in front, hidden and minimized windows included. */
@@ -2655,6 +2665,15 @@ export class Operator {
 	async restoreChat(path: string): Promise<void> {
 		await this.openProjectDirectory(path, false, undefined, true)
 	}
+	/** The folders still to be connected that these project ids, conversation ids or paths name. */
+	expectedAmong(ids: readonly unknown[]): string[] {
+		const named = new Set(ids.filter((id) => typeof id === 'string'))
+		for (const { view } of this.savedDesktop?.conversations ?? [])
+			if (named.has(view.id)) named.add(view.projectId)
+		return [...this.expectedProjects.values()]
+			.filter((item) => named.has(item.id) || named.has(item.path))
+			.map((item) => item.path)
+	}
 	/** The listed chats among these project or conversation ids whose engine never started. */
 	dormantAmong(ids: readonly unknown[]): string[] {
 		const found = new Set<string>()
@@ -2957,6 +2976,11 @@ export class Operator {
 		if (stuck.count >= HOST_RETRY_LIMIT && Date.now() - stuck.at < HOST_RETRY_PAUSE_MS)
 			throw new ExpectedHostAnswer(hostUnavailableText(stuck.reason))
 		const operation = (async () => {
+			const wait = this.options.settingsEngineAfter?.()
+			if (wait) {
+				await wait
+				if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
+			}
 			// Never two app-wide engines: a connection says it is closed before its process has
 			// ended. One that will not stop fails this start, and the next asks it again.
 			const ending = this.registryEnding
@@ -5807,6 +5831,8 @@ export class Operator {
 	 * as "no projects" while the pooled restore (three at a time) has not reached them yet.
 	 */
 	private readonly expectedProjects = new Map<string, ProjectView>()
+	/** The restore of each expected folder, until it has its connection or has failed. */
+	private readonly restores = new Map<string, { over: Promise<void>; end: () => void }>()
 	/** Saved projects whose folder no longer exists: listed as such until located or removed. */
 	private readonly missingProjects = new Map<string, ProjectView>()
 	/** Saved projects whose folder is there but whose connection failed at restore; reads for them are answered empty. */
@@ -5834,7 +5860,35 @@ export class Operator {
 				status: 'connecting',
 				...(palId ? { palId } : {}),
 			})
+			let end = () => {}
+			const over = new Promise<void>((resolve) => {
+				end = resolve
+			})
+			this.restores.set(path, { over, end })
 		}
+	}
+	/** This folder has its connection, or has failed: what was asked of it meanwhile goes on. */
+	restoreAnswered(path: string): void {
+		this.restores.get(path)?.end()
+		this.restores.delete(path)
+	}
+	/**
+	 * Waits for the folders a start still brings back that these ids or paths name, so that what a
+	 * person asks of one is done to the project itself, not refused because it is not there yet. A
+	 * folder that does not answer is waited for no longer than `RESTORE_ANSWER_MS`; the caller then
+	 * finds it as it is. What is true of the project has to be looked at after this.
+	 */
+	async untilRestored(ids: readonly unknown[]): Promise<void> {
+		const waiting = this.expectedAmong(ids).flatMap((path) => this.restores.get(path)?.over ?? [])
+		if (waiting.length) await atMost(Promise.all(waiting), RESTORE_ANSWER_MS)
+	}
+	/** A project as the person sees it in the list, also while a start still brings it back. */
+	listedProject(id: unknown): ProjectView | undefined {
+		if (typeof id !== 'string') return undefined
+		const live = this.projects.get(id)?.view
+		if (live) return { ...live }
+		const expected = [...this.expectedProjects.values()].find((item) => item.id === id)
+		return expected && this.asChatWhenScratch({ ...expected })
 	}
 	/**
 	 * A saved project that has no live connection yet or any more: waiting its turn in the
@@ -5850,6 +5904,7 @@ export class Operator {
 	}
 	/** The restore of this folder is over; a folder that never registered is reported as failed. */
 	settleExpectedProject(path: string): void {
+		this.restoreAnswered(path)
 		const placeholder = this.expectedProjects.get(path)
 		if (!placeholder) return
 		this.expectedProjects.delete(path)
@@ -6068,6 +6123,9 @@ export class Operator {
 			(wanted === undefined ? undefined : await this.pastRunFolder(jobs, sessionId, wanted))
 		if (!path) return { kind: 'not-found' }
 		const same = normalizeFolder(path)
+		await this.untilRestored(
+			[...this.expectedProjects.keys()].filter((item) => normalizeFolder(item) === same),
+		)
 		let target = [...this.projects.values()]
 			.map(({ view }) => view)
 			.find((view) => !view.palId && normalizeFolder(view.path) === same)
@@ -6433,6 +6491,7 @@ export class Operator {
 		let unread = dormant
 		client.onWake?.(async () => {
 			if (this.closing || this.projects.get(view.id) !== project) return
+			view.connection = client.engineNumber
 			if (unread) {
 				// The first start of a chat listed without one: everything a connection reads is read now.
 				this.options.environment?.engineStarted(view.id)
@@ -6453,7 +6512,13 @@ export class Operator {
 			const bound = [...this.conversations.values()].some(
 				(item) => item.view.projectId === view.id && this.checkouts.get(item.view.id),
 			)
-			if (bound) await this.readProjectStatus(project)
+			if (bound) {
+				const before = JSON.stringify([view.trusted, view.settingsChanged])
+				await this.readProjectStatus(project)
+				// What it finds may take the folder's trust away: the window asks the person again.
+				if (JSON.stringify([view.trusted, view.settingsChanged]) !== before)
+					this.emit({ kind: 'connection', project: { ...view } })
+			} else await this.assertSettingsUnchanged(project).catch(() => undefined)
 			if (view.trusted && !view.palId) {
 				await this.sendProjectFolders(client, cwd).catch(() => undefined)
 				await this.sendProjectContext(client, view.id).catch(() => undefined)
@@ -6575,6 +6640,7 @@ export class Operator {
 		try {
 			if (created) await created.before.catch(() => undefined)
 			await client.start()
+			view.connection = client.engineNumber
 			if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
 			await this.readProjectStatus(project, created)
 			view.status = 'ready'
@@ -6653,7 +6719,7 @@ export class Operator {
 			if (changed.length > 0) {
 				view.trusted = false
 				view.settingsChanged = changed
-			}
+			} else delete view.settingsChanged
 		}
 		if (view.trusted && !status.pal) {
 			await this.sendProjectFolders(client, cwd).catch(() => undefined)
@@ -6826,6 +6892,7 @@ export class Operator {
 	}
 	async admitClosedConversation(id: string, alreadyOpen: boolean): Promise<boolean> {
 		if (this.isComputerSession(id)) return false
+		if (!alreadyOpen) await this.untilRestored([id])
 		if (this.removedConversations.has(id) || this.archivedOwners.has(id)) return false
 		const view =
 			this.conversations.get(id)?.view ??
@@ -7804,6 +7871,12 @@ export class Operator {
 	}
 	/** The worktrees Namzu made, asked of every project open now. */
 	async worktreeInventory(): Promise<WorktreeInventory> {
+		// Those a start still brings back are open too, a moment later.
+		await this.untilRestored(
+			[...this.expectedProjects.values()]
+				.filter((item) => !item.palId && !item.isChat)
+				.map((item) => item.path),
+		)
 		const projects = [...this.projects.values()].filter(
 			({ view }) =>
 				view.status === 'ready' && view.trusted && view.worktreeManagement && !view.isChat,
@@ -10312,9 +10385,12 @@ export class Operator {
 		if (!answer)
 			throw new Error('Namzu answered the scheduled jobs question in a way this app cannot read.')
 		// The app's own name for a conversation can differ from the engine's; the screen matches by its own.
+		// One whose project is not connected yet is known from what was saved of it.
 		const shown = (id: string): string =>
-			[...this.conversations.values()].find((session) => session.runtimeSessionId === id)?.view
-				.id ?? id
+			(
+				[...this.conversations.values()].find((session) => session.runtimeSessionId === id) ??
+				this.savedDesktop?.conversations.find((item) => item.runtimeSessionId === id)
+			)?.view.id ?? id
 		const jobs = answer.jobs.map((job) => ({
 			...job,
 			...(job.conversation ? { conversation: shown(job.conversation) } : {}),
@@ -15524,6 +15600,12 @@ export class Operator {
 					if (!(await this.keepAdmitted(session, prompt)))
 						throw new ExpectedHostAnswer(NOT_SENT_UNSAVED)
 					const material = materialRanges(prompt, prompt.length, receipt.pasted)
+					// The reply takes them with the message. Not while another model is chosen: they are
+					// that model's, which starts with the next reply.
+					const chosen =
+						status.settings && sameRoute(receipt.route, session.replyRoute)
+							? receipt.options
+							: undefined
 					const reply = (await client.request(
 						'namzu/conversations/input',
 						{
@@ -15532,6 +15614,7 @@ export class Operator {
 							inputId,
 							prompt,
 							...(status.pasted && material.length ? { pasted: material } : {}),
+							...(chosen ? { effort: chosen.effort ?? null, speed: chosen.speed ?? null } : {}),
 						},
 						8_000,
 					)) as Record<string, unknown>
@@ -17007,6 +17090,9 @@ export class Operator {
 		afterOutage = false,
 	): Promise<void> {
 		this.emit({ kind: 'retry', sessionId: session.view.id, turnId, at: Date.now() })
+		// It runs on the model chosen since it stopped; one kept for the next message is not on yet.
+		if (!session.draftSettings?.modelPending)
+			session.replyRoute = this.chosenRoute(session) ?? session.replyRoute
 		this.state(session)
 		let completed = false
 		try {
@@ -19881,7 +19967,12 @@ export class Operator {
 					requestId: question.wireId,
 					answer:
 						answer.kind === 'answer'
-							? { kind: 'answer', selectedOptionIds: [], answers: answer.answers }
+							? {
+									kind: 'answer',
+									selectedOptionIds: [],
+									answers: answer.answers,
+									...(answer.plan !== undefined && plan?.editable ? { plan: answer.plan } : {}),
+								}
 							: answer,
 				},
 				8_000,
@@ -21393,6 +21484,8 @@ export class Operator {
 		// Before anything that may fail or hang: what was typed is on disk.
 		this.flushDrafts()
 		this.closing = true
+		// What waits for a folder that is not brought back any more goes on, to find that.
+		for (const path of [...this.restores.keys()]) this.restoreAnswered(path)
 		this.goalDriver.dispose()
 		clearTimeout(this.releaseTimer)
 		for (const [id, held] of this.heldThreadNews) this.threadLines().add(id, held)

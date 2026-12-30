@@ -72,10 +72,12 @@ export function ProjectIconGlyph({
 export function ProjectIconPicker({
 	icon,
 	kind = 'project',
+	disabled,
 	onChange,
 }: {
 	icon?: ProjectIcon
 	kind?: 'project' | 'folder'
+	disabled?: boolean
 	onChange(icon: ProjectIcon): void
 }) {
 	const [open, setOpen] = useState(false)
@@ -89,6 +91,7 @@ export function ProjectIconPicker({
 						className="project-icon-button"
 						aria-label="Project icon"
 						title="Choose an icon and colour"
+						disabled={disabled}
 					/>
 				}
 			>

@@ -316,7 +316,7 @@ export function MessageActions({
 	const retryNode = retryText ? (
 		<MessageActionButton
 			label={retryText}
-			description="Sends your saved message again."
+			description="Goes on from where the reply stopped."
 			reason={retryReason}
 			onClick={() => onRetry?.()}
 			className="message-retry-button size-6"

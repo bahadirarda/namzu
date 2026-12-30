@@ -12,31 +12,43 @@ const EFFORT_ORDER: readonly ReasoningEffort[] = [
 	'ultra',
 ]
 
+function menuOf(
+	provider: LLMProvider,
+	model: string,
+	thinking: ThinkingConfig | undefined,
+): readonly ReasoningEffort[] | undefined {
+	try {
+		return provider.reasoningEffortLevelsFor
+			? provider.reasoningEffortLevelsFor(model, thinking)
+			: provider.effortLevelsFor?.(model, thinking)
+	} catch {
+		return undefined
+	}
+}
+
 /**
- * The effort to send to `model` when the turn was configured for another one.
+ * The effort to send to `model` when the turn was configured for `configured`.
  *
  * A level the model does not offer is rejected by some drivers, so a request
  * moved to a different model (a refusal fallback, a live model pick) carries
  * the nearest level that model supports: the next one down when there is one,
  * otherwise the lowest one above. The menu comes from the provider, never from
- * a copy here. A provider that cannot say what the model offers, or a level
- * the model already offers, leaves the effort exactly as configured.
+ * a copy here. When the level came from the configured model's menu and the
+ * provider names none for `model`, no level is sent: a driver may refuse one.
+ * A provider that names a menu for neither, or a level the model already
+ * offers, leaves the effort exactly as configured.
  */
 export function effortForModel(
 	provider: LLMProvider,
 	model: string,
 	effort: ReasoningEffort,
+	configured: string,
 	thinking?: ThinkingConfig,
-): ReasoningEffort {
-	let menu: readonly ReasoningEffort[] | undefined
-	try {
-		menu = provider.reasoningEffortLevelsFor
-			? provider.reasoningEffortLevelsFor(model, thinking)
-			: provider.effortLevelsFor?.(model, thinking)
-	} catch {
-		return effort
-	}
-	if (!menu || menu.length === 0 || menu.includes(effort)) return effort
+): ReasoningEffort | undefined {
+	const menu = menuOf(provider, model, thinking)
+	if (!menu || menu.length === 0)
+		return menuOf(provider, configured, thinking)?.length ? undefined : effort
+	if (menu.includes(effort)) return effort
 	const rank = (level: ReasoningEffort) => EFFORT_ORDER.indexOf(level)
 	const wanted = rank(effort)
 	if (wanted < 0) return effort

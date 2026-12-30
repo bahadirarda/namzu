@@ -2,11 +2,12 @@ import { existsSync, readFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
 import type { DesktopEvent } from '../shared/protocol.js'
 import { DesktopConversationStore } from './desktop-conversation-store.js'
 import { Operator } from './operator.js'
+import { RESTORE_ANSWER_MS } from './restore-projects.js'
 import { tmpRoot } from './test-temp-root.js'
 
 const owners: Operator[] = []
@@ -16,7 +17,12 @@ afterEach(async () => {
 	await Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true, force: true })))
 })
 
-async function setup(blank: string[] = [], front: string[] = []) {
+async function setup(
+	blank: string[] = [],
+	front: string[] = [],
+	settingsEngineAfter?: () => Promise<void> | undefined,
+	fixture: Record<string, string> = {},
+) {
 	const requests = join(tmpRoot('namzu-expected-log-'), 'requests')
 	const root = tmpRoot('namzu-expected-')
 	const path = tmpRoot('namzu-expected-folder-')
@@ -72,7 +78,7 @@ async function setup(blank: string[] = [], front: string[] = []) {
 		{
 			program: process.execPath,
 			args: [fileURLToPath(new URL('./__fixtures__/rpc-process.mjs', import.meta.url))],
-			env: { ...process.env, FIXTURE_REQUEST_LOG: requests },
+			env: { ...process.env, FIXTURE_REQUEST_LOG: requests, ...fixture },
 		},
 		(event) => events.push(event),
 		root,
@@ -80,7 +86,10 @@ async function setup(blank: string[] = [], front: string[] = []) {
 		undefined,
 		undefined,
 		undefined,
-		{ conversationsOpen: () => new Set(front) },
+		{
+			conversationsOpen: () => new Set(front),
+			...(settingsEngineAfter ? { settingsEngineAfter } : {}),
+		},
 	)
 	owners.push(owner)
 	/** What the engine has been asked so far, as far as it has written it down. */
@@ -114,6 +123,56 @@ it('lists a folder that is waiting to reopen as connecting, with the id it will 
 	expect(owner.projectsForWindow().find((item) => item.path === path)?.status).toBe('ready')
 	// listProjects (what projects.json is written from) never carries a placeholder.
 	expect(owner.listProjects().map((item) => item.path)).toEqual([path])
+})
+
+it('knows which folders still to be connected are named by an id, a conversation or a path', async () => {
+	const { owner, path, palPath } = await setup()
+	owner.expectProjects([path, palPath])
+	expect(owner.expectedAmong(['project', 7, null])).toEqual([path])
+	expect(owner.expectedAmong(['pal-saved', 'project'])).toEqual([path, palPath])
+	expect(owner.expectedAmong([palPath])).toEqual([palPath])
+	expect(owner.expectedAmong(['unknown', {}])).toEqual([])
+	owner.settleExpectedProject(path)
+	expect(owner.expectedAmong(['project', 'saved', path])).toEqual([])
+})
+
+it('starts the app-wide engine only after what it waits for, once, and answers what was asked meanwhile', async () => {
+	let letGo = () => {}
+	const wait = vi.fn(
+		() =>
+			new Promise<void>((resolve) => {
+				letGo = resolve
+			}),
+	)
+	const { owner, path, asked } = await setup([], [], wait)
+	const starts = () => asked().filter((row) => row.method === 'initialize').length
+	const pals = owner.listPals()
+	const host = owner.startSchedulerHost()
+	// A project's own engine does not wait for it.
+	await owner.openProject(path)
+	expect(starts()).toBe(1)
+	letGo()
+	await host
+	await pals.catch(() => undefined)
+	expect(starts()).toBe(2)
+	expect(wait).toHaveBeenCalledTimes(1)
+})
+
+it('starts no app-wide engine when what it waits for ends with the app closing', async () => {
+	let letGo = () => {}
+	const { owner, asked } = await setup(
+		[],
+		[],
+		() =>
+			new Promise<void>((resolve) => {
+				letGo = resolve
+			}),
+	)
+	const host = expect(owner.startSchedulerHost()).rejects.toBeInstanceOf(ExpectedHostAnswer)
+	const closed = owner.close()
+	letGo()
+	await Promise.all([host, closed])
+	expect(asked()).toEqual([])
 })
 
 it('reports a folder that never connected as failed instead of leaving it connecting', async () => {
@@ -365,4 +424,99 @@ it('reads no conversation nobody has in front', async () => {
 	const project = await owner.openProject(path)
 	await owner.listConversations(project.id)
 	expect(reads()).toEqual([])
+})
+
+it('does what was asked of a waiting project once its restore is over, however that ends', async () => {
+	const { owner, path, palPath } = await setup()
+	owner.expectProjects([path, palPath])
+	const byProject = owner.untilRestored(['project'])
+	// A conversation of it names it as well, and only it: the other folder is not waited for.
+	const byConversation = owner.untilRestored(['saved'])
+	const gone = vi.fn()
+	void byProject.then(gone)
+	await owner.openProject(path)
+	expect(gone).not.toHaveBeenCalled()
+	owner.restoreAnswered(path)
+	await Promise.all([byProject, byConversation])
+	const failed = owner.untilRestored(['pal-project'])
+	owner.settleExpectedProject(palPath)
+	await failed
+	// Nothing is on its way any more.
+	await owner.untilRestored(['project', 'pal-project', 'nobody'])
+})
+
+it('waits for a folder that does not answer no longer than the limit', async () => {
+	const { owner, path } = await setup()
+	owner.expectProjects([path])
+	vi.useFakeTimers()
+	try {
+		const gone = vi.fn()
+		void owner.untilRestored(['project']).then(gone)
+		await vi.advanceTimersByTimeAsync(RESTORE_ANSWER_MS - 1)
+		expect(gone).not.toHaveBeenCalled()
+		await vi.advanceTimersByTimeAsync(1)
+		expect(gone).toHaveBeenCalledOnce()
+	} finally {
+		vi.useRealTimers()
+	}
+})
+
+it('knows a waiting project the person sees in the list, so that its own settings can be read', async () => {
+	const { owner, path } = await setup()
+	expect(owner.listedProject('project')).toBeUndefined()
+	owner.expectProjects([path])
+	expect(owner.listedProject('project')).toMatchObject({ path, status: 'connecting' })
+	await owner.openProject(path)
+	expect(owner.listedProject('project')).toMatchObject({ path, status: 'ready' })
+	expect(owner.listedProject(7)).toBeUndefined()
+})
+
+it('opens a closed tab again once the project it belongs to is there', async () => {
+	const { owner, path } = await setup()
+	owner.expectProjects([path])
+	const admitted = owner.admitClosedConversation('saved', false)
+	await owner.openProject(path)
+	await owner.trust('project')
+	await owner.listConversations('project')
+	owner.restoreAnswered(path)
+	owner.settleExpectedProject(path)
+	expect(await admitted).toBe(true)
+})
+
+it('asks every project a start still brings back for its worktrees', async () => {
+	const { owner, path, palPath, asked } = await setup([], [], undefined, {
+		FIXTURE_CHECKOUT: 'fail',
+		FIXTURE_WORKTREE_MANAGEMENT: '1',
+	})
+	owner.expectProjects([path, palPath])
+	// A Pal's folder has none to show and is not waited for.
+	const inventory = owner.worktreeInventory()
+	await owner.openProject(path)
+	owner.restoreAnswered(path)
+	await inventory
+	expect(asked().filter((row) => row.method === 'namzu/worktrees/list')).toHaveLength(1)
+})
+
+it('names the conversation a task goes on in as the window does, before its project is there', async () => {
+	const { owner, path } = await setup([], [], undefined, {
+		FIXTURE_SCHEDULE: JSON.stringify({
+			jobs: {
+				v: 1,
+				jobs: [
+					{
+						id: '01920000-0000-7000-8000-00000000000a',
+						name: 'digest',
+						state: 'active',
+						schedule: 'Every day at 09:00',
+						tz: 'UTC',
+						conversation: 'runtime-saved',
+						folder: '/x',
+					},
+				],
+				problems: [],
+			},
+		}),
+	})
+	owner.expectProjects([path])
+	expect((await owner.scheduleJobs())?.jobs[0]?.conversation).toBe('saved')
 })

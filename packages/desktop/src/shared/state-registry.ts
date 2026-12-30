@@ -152,6 +152,13 @@ export const STATE_KEYS: readonly StateKeyDef[] = [
 		restore: 'always',
 	},
 	{
+		id: 'ui.status-marks.on',
+		scope: 'app',
+		match: { exact: 'namzu.status-marks.on' },
+		maxBytes: 8,
+		restore: 'always',
+	},
+	{
 		// Whether the Browser pane shows its development server's log, and how high.
 		id: 'ui.serverLog.open',
 		apart: true,

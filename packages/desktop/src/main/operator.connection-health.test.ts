@@ -125,6 +125,13 @@ it('reconnects by itself once, then clears the line that said the connection was
 	expect(kinds).toContain('reconnecting')
 	expect(kinds.at(-1)).toBe('ready')
 	expect(connections.at(-1)?.lost).toBeUndefined()
+	// A window reads the conversation again from it: it is another connection than the lost one.
+	const numbers = connections
+		.filter((view) => view.status === 'ready')
+		.map((view) => view.connection)
+	expect(numbers.length).toBeGreaterThan(1)
+	expect(new Set(numbers).size).toBe(numbers.length)
+	expect(numbers).not.toContain(undefined)
 	// The turn that was cut short did say why while the connection was down.
 	expect(
 		recorded.some(

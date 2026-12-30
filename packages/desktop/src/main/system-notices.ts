@@ -82,9 +82,9 @@ export interface NoticeHost {
 	projectName(conversationId: string): string | undefined
 	/**
 	 * Focus a window and show that conversation. With an empty id, show the named scheduled task,
-	 * or with neither only bring a window forward.
+	 * or with neither only bring a window forward. `folder` is where that task's run worked.
 	 */
-	open(conversationId: string, task?: string): void
+	open(conversationId: string, task?: string, folder?: string): void
 }
 
 /** The only sentences a notification body can hold. */
@@ -248,8 +248,10 @@ export class SystemNotices {
 		title: string
 		body: string
 		sessionId?: string
-		/** The scheduled task it is about, shown when there is no conversation to open. */
+		/** The scheduled task it is about, shown when there is no conversation to open, or it is gone. */
 		task?: string
+		/** The folder that run worked in. */
+		folder?: string
 	}): boolean {
 		const settings = this.host.settings()
 		const level = () => {
@@ -270,10 +272,7 @@ export class SystemNotices {
 		this.shown.add(key)
 		const shown = this.host.show(
 			{ title: notice.title, body: notice.body, silent: !settings.sound },
-			() =>
-				notice.sessionId
-					? this.host.open(notice.sessionId)
-					: this.host.open('', ...(notice.task ? [notice.task] : [])),
+			() => this.host.open(notice.sessionId ?? '', notice.task, notice.folder),
 		)
 		if (shown)
 			this.open.push({

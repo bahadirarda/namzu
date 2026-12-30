@@ -37,3 +37,14 @@ it('gives each new chat its own folder instead of reusing the last chat folder',
 	expect(normalConversationProject([scratch, other], 'none')).toBe(other)
 	expect(normalConversationProject([scratch, shared], shared.id)).toBe(shared)
 })
+
+it('stays with the project in front while that project is still connecting', () => {
+	const front = project('front', { status: 'connecting', trusted: false })
+	const other = project('other')
+	expect(normalConversationProject([other, front], front.id, other.id)).toBe(front)
+	// A chat's own folder is no place to start another chat in, connecting or not.
+	const chat = project('chat', { status: 'connecting', isChat: true, scratch: true })
+	expect(normalConversationProject([other, chat], chat.id, other.id)).toBeUndefined()
+	const pal = project('pal', { status: 'connecting', palId: 'pal-1' })
+	expect(normalConversationProject([pal, other], pal.id, other.id)).toBe(other)
+})

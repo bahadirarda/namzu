@@ -133,7 +133,6 @@ export function TurnRecovery({
 	onRetry,
 	retrySavedMessage,
 	retryUnavailable,
-	repeatsWork,
 	local,
 	past,
 	onAction,
@@ -148,8 +147,6 @@ export function TurnRecovery({
 	onRetry?: () => void
 	retrySavedMessage?: boolean
 	retryUnavailable?: string
-	/** Trying again sends the saved message again, and the stopped reply had already done work. */
-	repeatsWork?: boolean
 	/** The model runs on this computer, so there is no network for its reply to wait for. */
 	local?: boolean
 	/** A later message followed this reply: its way out is gone, so it offers no action on it again. */
@@ -198,7 +195,7 @@ export function TurnRecovery({
 			savedRetry ? (
 				<WordedAction
 					label="Try again"
-					hint="Sends your saved message again."
+					hint="Goes on from where the reply stopped."
 					reason={savedReason}
 					onClick={() => onRetry?.()}
 				/>
@@ -262,11 +259,6 @@ export function TurnRecovery({
 							: 'The engine has no saved retry point for this reply.'}{' '}
 						When your connection is back, review any work already done before you send your message
 						again.
-					</p>
-				)}
-				{repeatsWork && actions.includes('try-again') && (
-					<p className="turn-recovery-text">
-						Trying again sends your message again, so steps already taken may run a second time.
 					</p>
 				)}
 			</div>

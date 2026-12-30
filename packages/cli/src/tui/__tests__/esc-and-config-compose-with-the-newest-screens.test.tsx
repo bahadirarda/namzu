@@ -192,7 +192,7 @@ describe('/config', () => {
 		}
 	})
 
-	it('closes with the reply it was opened beside, however often it was drawn again', async () => {
+	it('stays open on the tab it was on when the reply it was opened beside ends', async () => {
 		let release!: () => void
 		hold = new Promise<void>((resolve) => {
 			release = resolve
@@ -207,7 +207,10 @@ describe('/config', () => {
 		harness.stdin.write('\x1b[C')
 		await vi.waitFor(() => expect(harness.lastFrame() ?? '').toContain('Notification'))
 		release()
-		await vi.waitFor(() => expect(harness.lastFrame() ?? '').not.toContain('Changes save'))
+		await vi.waitFor(() => expect(harness.lastFrame() ?? '').toContain('late words'))
+		await tick(80)
+		expect(harness.lastFrame() ?? '').toContain('Changes save')
+		expect(harness.lastFrame() ?? '').toContain('Notification method')
 	})
 
 	it('changes a switch where it stands, and the screen stays', async () => {

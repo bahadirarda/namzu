@@ -125,6 +125,8 @@ export interface PlanApprovalCard {
 	plan: string
 	revision: string
 	modes: { mode: PlanApprovalMode; label: string }[]
+	/** The engine takes a plan the person changed before approving it. */
+	editable?: true
 }
 
 export function isPlanApprovalMode(value: unknown): value is PlanApprovalMode {
@@ -159,6 +161,8 @@ export type QuestionResponse =
 			kind: 'answer'
 			/** One entry per question the person answered; a question left alone has none. */
 			answers: { questionId: string; selectedOptionIds: string[]; freeText?: string }[]
+			/** A plan approval only: the plan as the person changed it, approved in place of the shown one. */
+			plan?: string
 	  }
 	/** "I would rather not answer": the turn goes on and the model is told nobody answered. */
 	| { kind: 'skip' }
@@ -176,6 +180,8 @@ const MAX_PREVIEW = 4_000
 const MAX_PLACEHOLDER = 200
 const MAX_UNIT = 24
 const MAX_TITLE = 120
+/** A bound on a changed plan, so an answer from a window cannot grow without end. */
+const MAX_EDITED_PLAN = 600_000
 /** What the person may write in their own words, in one answer. */
 export const QUESTION_TEXT_MAX = 4_000
 
@@ -468,6 +474,7 @@ function readPlanApprovalCard(value: unknown): PlanApprovalCard | undefined {
 		plan: value.plan,
 		revision: value.revision,
 		modes,
+		...(value.editable === true ? { editable: true as const } : {}),
 	}
 }
 
@@ -564,5 +571,8 @@ export function readQuestionResponse(value: unknown): QuestionResponse {
 			...(freeText ? { freeText } : {}),
 		})
 	}
-	return { kind: 'answer', answers }
+	if (value.plan === undefined) return { kind: 'answer', answers }
+	if (typeof value.plan !== 'string' || !value.plan.trim() || value.plan.length > MAX_EDITED_PLAN)
+		throw new Error('The changed plan could not be read.')
+	return { kind: 'answer', answers, plan: value.plan }
 }

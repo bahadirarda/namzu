@@ -44,6 +44,29 @@ export const workspacesCommand = lazyCommand(
 	async () => (await import('./workspaces.js')).workspacesCommand,
 )
 
+export const attachCommand = lazyCommand(
+	{
+		name: 'attach',
+		description: 'Open a conversation that was left running in this terminal',
+		passThrough: true,
+	},
+	async () => (await import('./keep.js')).attachCommand,
+)
+
+export const logsCommand = lazyCommand(
+	{
+		name: 'logs',
+		description: 'Show the recent output of a conversation that was left running',
+		passThrough: true,
+	},
+	async () => (await import('./keep.js')).logsCommand,
+)
+
+export const stopCommand = lazyCommand(
+	{ name: 'stop', description: 'End a conversation that was left running', passThrough: true },
+	async () => (await import('./keep.js')).stopCommand,
+)
+
 export const archiveCommand = lazyCommand(
 	{
 		name: 'archive',

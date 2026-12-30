@@ -48,6 +48,11 @@ export interface RoundGateFacts {
 	readonly queuePaused: boolean
 	/** A wake notice is already waiting in the queue. */
 	readonly noticeQueued: boolean
+	/**
+	 * A `!` command is running that the queue waits for: it came from the queue
+	 * itself, or the next waiting line is a `!` line too.
+	 */
+	readonly shellAhead: boolean
 }
 
 /** What differs between the sources. Everything not listed here is the shared core. */
@@ -115,6 +120,7 @@ export function admissionBlocked(source: RoundSource, facts: RoundGateFacts): st
 	if (!facts.ready) return 'the session is not ready'
 	if (gate.needsProvider && !facts.hasProvider) return 'no provider is configured'
 	if (gate.needsQueuedItem && facts.queueLength === 0) return 'nothing is queued'
+	if (gate.needsQueuedItem && facts.shellAhead) return 'a shell command is still running'
 	if (gate.needsEmptyQueue && facts.queueLength > 0) return 'a queued prompt goes first'
 	if (!gate.ignoresPause && facts.queuePaused) return 'the queue is held'
 	if (facts.turnRunning) return 'a turn is running'

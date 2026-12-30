@@ -95,6 +95,13 @@ export interface LivePaint {
 	suspend(): void
 	/** Draws the region again below whatever the shell wrote meanwhile. */
 	resume(): void
+	/**
+	 * The terminal that looks from now on is another, blank one with the cursor home: nothing on it is
+	 * erased, and the conversation that is printed next is drawn from its top.
+	 */
+	newScreen(): void
+	/** The conversation has been printed for that terminal: paints what still waits. */
+	drawn(): void
 	/** Paints what is waiting, shows the cursor, and lets go of the terminal. */
 	/** Paints the last frame and gives the terminal back; `eraseBox` also takes the input box and its footer off the screen. */
 	dispose(options?: { readonly eraseBox?: boolean }): void
@@ -527,6 +534,8 @@ export function createLivePaint(
 	let suspended = false
 	/** A `resume` just drew the region; the `SIGCONT` that caused it must not draw it twice. */
 	let resumed = false
+	/** Set from `newScreen` until the conversation is printed: frames with nothing above them wait. */
+	let blank = false
 	/** Ink's wish for the cursor, kept across a suspension. */
 	let hideAfterResume = false
 	/** How much text Ink has printed above the region, so a clear-and-print-all frame can be cut back to its frame. */
@@ -711,6 +720,14 @@ export function createLivePaint(
 			const text = part.replace(ERASE_PREFIX, '')
 			if (text !== '') texts.push(text)
 		}
+		// The clear ahead of a reprint has nothing to clear on a blank terminal, and the frame it brings
+		// is the one from before the reprint.
+		if (blank && texts.length > 1 && texts.slice(0, -1).some((t) => t.startsWith(CLEAR_TERMINAL))) {
+			const old = texts[texts.length - 1] as string
+			lastFrame = lines(old.endsWith('\n') ? old : `${old}\n`)
+			printed = { length: 0, tail: '' }
+			return
+		}
 		// A clear that comes as a write of its own, then the whole conversation and the frame in the next: the
 		// conversation was replaced (a compaction, a resumed or cleared one). It is passed through as Ink wrote it.
 		if (texts.length > 1 && texts.slice(0, -1).some((text) => text.startsWith(CLEAR_TERMINAL))) {
@@ -731,6 +748,13 @@ export function createLivePaint(
 		}
 		let frame = texts.pop()
 		if (frame === undefined) return
+		if (blank && frame.startsWith(CLEAR_TERMINAL)) {
+			// A region taller than the terminal comes as one clear and everything: the clear is left out.
+			blank = false
+			verbatim([frame.slice(CLEAR_TERMINAL.length)])
+			adopt = true
+			return
+		}
 		if (frame.startsWith(CLEAR_TERMINAL)) {
 			// Ink's answer to a live region taller than the terminal was, once, to clear the terminal and the
 			// scrollback and print every row again: what a resize to fewer rows asks of it, for the frames it
@@ -759,6 +783,10 @@ export function createLivePaint(
 		const statics = texts.join('')
 		const rows = lines(frame)
 		lastFrame = rows
+		if (blank) {
+			if (statics === '') return
+			blank = false
+		}
 		pending = { statics: (pending?.statics ?? '') + statics, rows }
 		schedule()
 	}
@@ -953,6 +981,41 @@ export function createLivePaint(
 			fresh = true
 			reflow = null
 			if (lastFrame !== null) paint()
+		},
+		newScreen() {
+			if (disposed || bypass()) return
+			dropCursorWait()
+			settleTimer = stop(settleTimer)
+			holdTimer = stop(holdTimer)
+			frameTimer = stop(frameTimer)
+			holding = false
+			pending = null
+			block = null
+			shown = []
+			lastFrame = null
+			pin = null
+			reflow = null
+			fresh = false
+			adopt = false
+			hidden = false
+			cursorRow = 0
+			printed = { length: 0, tail: '' }
+			blank = true
+			// A size that was still settling is told to Ink now, so the reprint is laid out for it.
+			if (resizing) {
+				resizing = false
+				listeners.emit(RESIZE)
+			}
+		},
+		drawn() {
+			if (disposed || !blank) {
+				if (!disposed) flush()
+				return
+			}
+			// Nothing was printed above the frame (a screen with no conversation on it yet).
+			blank = false
+			if (lastFrame !== null) pending = { statics: '', rows: lastFrame }
+			flush()
 		},
 		dispose(options) {
 			if (disposed) return

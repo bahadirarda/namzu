@@ -64,6 +64,45 @@ it('preserves the exact effort menu and token limits declared by a compatible en
 	])
 })
 
+it('reads the levels a gateway names in a reasoning object, lowest first', async () => {
+	const provider = await endpoint({
+		reasoning: {
+			supported_efforts: ['max', 'high', 'low', 'none'],
+			default_effort: 'high',
+			mandatory: true,
+		},
+	})
+	const [model] = await provider.listModels()
+	expect(model?.reasoningEffortLevels).toEqual(['low', 'high', 'max'])
+	expect(model?.reasoningEffortDefault).toBe('high')
+})
+
+it('answers for a model with the levels its listing named, and with none before it is read', async () => {
+	const provider = await endpoint({ supported_reasoning_efforts: ['low', 'high'] })
+	expect(provider.reasoningEffortLevelsFor('compatible-model')).toBeUndefined()
+	await provider.listModels()
+	expect(provider.reasoningEffortLevelsFor('compatible-model')).toEqual(['low', 'high'])
+	// The endpoint said so: a request made with thinking off can be answered too.
+	expect(provider.reasoningEffortLevelsFor('compatible-model', { type: 'disabled' })).toEqual([
+		'low',
+		'high',
+	])
+	expect(provider.reasoningEffortLevelsFor('another-model')).toBeUndefined()
+})
+
+it('has none as the default of a model that reasons only when asked', async () => {
+	const provider = await endpoint({
+		reasoning: {
+			supported_efforts: ['high', 'none'],
+			default_effort: 'high',
+			default_enabled: false,
+		},
+	})
+	const [model] = await provider.listModels()
+	expect(model?.reasoningEffortLevels).toEqual(['none', 'high'])
+	expect(model?.reasoningEffortDefault).toBe('none')
+})
+
 it.each([
 	{},
 	{

@@ -522,28 +522,85 @@ function refusesForcedChoiceWhileReasoning(model: string): boolean {
 	return /^deepseek-(v([4-9]|\d{2,})(\.|-|$)|r\d+(-|$)|reasoner(-|$)|(flash|pro)(-|$))/.test(bare)
 }
 
-/** Highest first. What a request for `max` or `ultra` falls down through. */
-const EFFORT_DESCENDING = ['max', 'xhigh', 'high', 'medium', 'low', 'minimal'] as const
+/** Every level `reasoning.effort` documents, lowest first: the order a menu is drawn in. */
+const GATEWAY_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
+
+/** What the `/models` listing says of one model's effort. */
+interface ListedEffort {
+	/** Lowest first. Empty: the model offers no level to choose. */
+	readonly levels: readonly ReasoningEffort[]
+	/** The level a request that names none runs at, when the listing establishes one. */
+	readonly standard?: ReasoningEffort
+}
+
+interface ListedReasoning {
+	readonly supported_efforts?: unknown
+	readonly default_effort?: unknown
+	readonly default_enabled?: unknown
+	readonly mandatory?: unknown
+}
 
 /**
- * The level that stands in for an SDK effort the wire may not carry.
+ * One listing row's effort, or `undefined` when the listing does not say.
  *
- * `max` and `ultra` are legal SDK values, so refusing them stopped a run for a
- * setting nobody did wrong. Each asks for the deepest reasoning the model
- * offers, so each resolves to the highest level in the model's own list
- * (`supported_efforts` in the `/models` listing), never `none`. When the
- * listing could not be read or does not carry a list for the model, the
- * highest level the unified `reasoning.effort` documents for every model, `xhigh`, is sent: a level the
- * vendor accepts, one step short of what was asked for rather than a failure.
- * Every other level is sent as given.
+ * The meanings are those of OpenRouter's reasoning documentation
+ * (openrouter.ai/docs/guides/best-practices/reasoning-tokens): `supported_efforts`
+ * names the levels a model accepts, `null` means every gateway level, and a
+ * `reasoning` object without it means the model does not expose effort selection.
+ * `mandatory` means reasoning cannot be switched off, so `none` is not offered.
+ * `default_enabled: false` means a request that says nothing does not reason.
+ *
+ * Models that do not reason and the routers that pick a model per request carry
+ * no object. A router still lists the reasoning parameter, and nothing is known
+ * of the levels of the model it will pick.
  */
-function carriedEffort(
-	effort: NonNullable<ChatCompletionParams['effort']>,
-	supported: readonly string[] | undefined,
-): string {
-	if (effort !== 'max' && effort !== 'ultra') return effort
-	if (!supported) return 'xhigh'
-	return EFFORT_DESCENDING.find((level) => supported.includes(level)) ?? 'xhigh'
+function listedEffort(row: {
+	readonly reasoning?: ListedReasoning | null
+	readonly supported_parameters?: unknown
+}): ListedEffort | undefined {
+	const reasoning = row.reasoning
+	if (!reasoning) {
+		const taken = row.supported_parameters
+		if (!Array.isArray(taken)) return undefined
+		return taken.includes('reasoning') || taken.includes('reasoning_effort')
+			? undefined
+			: { levels: [] }
+	}
+	const supported = reasoning.supported_efforts
+	if (supported === undefined) return { levels: [] }
+	const named: readonly unknown[] | undefined =
+		supported === null ? GATEWAY_EFFORTS : Array.isArray(supported) ? supported : undefined
+	if (!named) return undefined
+	const mandatory = reasoning.mandatory === true
+	const levels = Object.freeze(
+		GATEWAY_EFFORTS.filter((level) => named.includes(level) && !(mandatory && level === 'none')),
+	)
+	const unasked =
+		reasoning.default_enabled === false && !mandatory ? 'none' : reasoning.default_effort
+	const standard = levels.find((level) => level === unasked)
+	return standard ? { levels, standard } : { levels }
+}
+
+/**
+ * The level to put on the wire for the one that was asked for.
+ *
+ * A level the model lists is sent as given. One it does not list is lowered to
+ * the nearest listed level below it, or the lowest above it when there is none
+ * below: the rule the kernel applies when a request moves between models.
+ *
+ * Where no list is known, every level is sent as given except `max` and `ultra`.
+ * Both are legal SDK values the unified `reasoning.effort` may not carry for
+ * every model, so `xhigh` stands in: a level the vendor accepts, one step short
+ * of what was asked for rather than a failure.
+ */
+function carriedEffort(effort: ReasoningEffort, listed: readonly ReasoningEffort[] = []): string {
+	if (listed.length === 0) return effort === 'max' || effort === 'ultra' ? 'xhigh' : effort
+	if (listed.includes(effort)) return effort
+	const rank = (level: string) => (GATEWAY_EFFORTS as readonly string[]).indexOf(level)
+	// `ultra` is above every gateway level.
+	const wanted = effort === 'ultra' ? GATEWAY_EFFORTS.length : rank(effort)
+	const below = listed.filter((level) => rank(level) < wanted)
+	return below[below.length - 1] ?? (listed[0] as ReasoningEffort)
 }
 
 /** The least thinking budget a budgeted model accepts. */
@@ -952,11 +1009,7 @@ export class OpenRouterProvider implements LLMProvider {
 		return { wire, origin }
 	}
 
-	private buildRequestBody(
-		params: ChatCompletionParams,
-		stream: boolean,
-		supportedEfforts?: readonly string[],
-	): Record<string, unknown> {
+	private buildRequestBody(params: ChatCompletionParams, stream: boolean): Record<string, unknown> {
 		const formatted = this.formatMessages(params.messages, routeOf(params))
 		const body: Record<string, unknown> = {
 			model: params.model,
@@ -1003,11 +1056,12 @@ export class OpenRouterProvider implements LLMProvider {
 			)
 		}
 
-		// `max` and `ultra` resolve against the model's own list — see
-		// `carriedEffort`.
+		// Held to the model's own list once the listing was read — see `carriedEffort`.
 		const reasoning = formatReasoning(
 			params.thinking,
-			params.effort !== undefined ? carriedEffort(params.effort, supportedEfforts) : undefined,
+			params.effort !== undefined
+				? carriedEffort(params.effort, this.effortOf(params.model)?.levels)
+				: undefined,
 			params.maxTokens,
 		)
 		if (reasoning !== undefined) {
@@ -1022,11 +1076,12 @@ export class OpenRouterProvider implements LLMProvider {
 	}
 
 	async *chatStream(params: ChatCompletionParams): AsyncIterable<StreamChunk> {
-		const supportedEfforts =
-			params.effort === 'max' || params.effort === 'ultra'
-				? await this.resolveSupportedEfforts(params.model, params.signal)
-				: undefined
-		const body = this.buildRequestBody(params, true, supportedEfforts)
+		// Only `max` and `ultra` wait for the listing: any other level is sent as
+		// given when no listing was read yet, with no request in front of the reply.
+		if ((params.effort === 'max' || params.effort === 'ultra') && !this.efforts) {
+			await this.readEfforts(params.signal)
+		}
+		const body = this.buildRequestBody(params, true)
 
 		const timeout = createStreamRequestTimeout(this.config.timeout ?? 120_000, params.signal)
 
@@ -1387,53 +1442,42 @@ export class OpenRouterProvider implements LLMProvider {
 	}
 
 	/**
-	 * The reasoning levels the listing names for `model` (`reasoning.supported_efforts`),
-	 * or `undefined` when the listing cannot be read or names none. Read only
-	 * for a `max` or `ultra` request, and kept for this driver once fulfilled; a
-	 * failure is not kept. A caller abort still propagates.
+	 * The levels the listing names for `model`, lowest first; `[]` when it offers
+	 * none, `undefined` when the listing does not say or was not read yet. Asks
+	 * nothing: `listModels` fills it.
 	 */
-	private async resolveSupportedEfforts(
-		model: string,
-		signal?: AbortSignal,
-	): Promise<readonly string[] | undefined> {
-		let table = this.supportedEfforts
-		if (!table) {
-			try {
-				signal?.throwIfAborted()
-				// Bounded on its own: this read sits in front of the first max or
-				// ultra request, so a stalled listing must not stall that request.
-				const data = await withListingBound(signal, async (bounded) => {
-					const response = await fetch(`${this.baseUrl}/models`, {
-						headers: this.getHeaders(),
-						signal: bounded,
-					})
-					if (!response.ok) return undefined
-					return (await response.json()) as {
-						data?: Array<{ id: string; reasoning?: { supported_efforts?: unknown } }>
-					}
-				})
-				if (!data) return undefined
-				table = new Map()
-				for (const m of data.data ?? []) {
-					const levels = m.reasoning?.supported_efforts
-					if (Array.isArray(levels)) {
-						table.set(
-							m.id,
-							levels.filter((l): l is string => typeof l === 'string'),
-						)
-					}
-				}
-				this.supportedEfforts = table
-			} catch (err) {
-				if (signal?.aborted) throw signal.reason ?? err
-				return undefined
-			}
-		}
-		const tag = model.indexOf(':')
-		return table.get(model) ?? (tag > 0 ? table.get(model.slice(0, tag)) : undefined)
+	reasoningEffortLevelsFor(model: string): readonly ReasoningEffort[] | undefined {
+		return this.effortOf(model)?.levels
 	}
 
-	private supportedEfforts?: Map<string, string[]>
+	/** The level a request that names none runs at, when the listing establishes one. */
+	reasoningEffortDefaultFor(model: string): ReasoningEffort | undefined {
+		return this.effortOf(model)?.standard
+	}
+
+	/** By the listed id, else by the id without its `:tag`, as `resolveContextWindow` does. */
+	private effortOf(model: string): ListedEffort | undefined {
+		const tag = model.indexOf(':')
+		return (
+			this.efforts?.get(model) ?? (tag > 0 ? this.efforts?.get(model.slice(0, tag)) : undefined)
+		)
+	}
+
+	/**
+	 * Read the listing for a request that cannot go out well without it. A failed
+	 * or late listing is not kept and does not stop the request; a caller abort
+	 * still propagates.
+	 */
+	private async readEfforts(signal?: AbortSignal): Promise<void> {
+		try {
+			await this.listModels(signal)
+		} catch (err) {
+			if (signal?.aborted) throw signal.reason ?? err
+		}
+	}
+
+	/** What the last fulfilled listing said of each model's effort. */
+	private efforts?: Map<string, ListedEffort>
 
 	/**
 	 * Whether the model reads images, as the listing last said (`architecture.input_modalities`).
@@ -1480,10 +1524,19 @@ export class OpenRouterProvider implements LLMProvider {
 					top_provider?: { max_completion_tokens?: number }
 					pricing?: { prompt: string; completion: string }
 					architecture?: { input_modalities?: unknown }
+					reasoning?: ListedReasoning | null
+					supported_parameters?: unknown
 				}>
 			}
 		})
 		signal?.throwIfAborted()
+
+		const efforts = new Map<string, ListedEffort>()
+		for (const m of data.data) {
+			const effort = listedEffort(m)
+			if (effort) efforts.set(m.id, effort)
+		}
+		this.efforts = efforts
 
 		const imageInput = new Map<string, boolean>()
 		for (const m of data.data) {
@@ -1495,6 +1548,7 @@ export class OpenRouterProvider implements LLMProvider {
 		return data.data.map((m) => {
 			const inputPrice = pricePerMillion(m.pricing?.prompt)
 			const outputPrice = pricePerMillion(m.pricing?.completion)
+			const effort = efforts.get(m.id)
 			return {
 				id: m.id,
 				name: m.name,
@@ -1510,6 +1564,8 @@ export class OpenRouterProvider implements LLMProvider {
 							],
 						}
 					: {}),
+				...(effort ? { reasoningEffortLevels: effort.levels } : {}),
+				...(effort?.standard ? { reasoningEffortDefault: effort.standard } : {}),
 				supportsToolUse: true,
 				supportsStreaming: true,
 			}

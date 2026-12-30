@@ -95,6 +95,12 @@ export interface TuiConfig {
 	 */
 	readonly workspacesScreen?: 'agents' | 'sidebar'
 	/**
+	 * Whether a conversation can be left running after its terminal closes (`--bg` and
+	 * `/background`). Absent means on; off refuses both and leaves such conversations out of the
+	 * agents list. `namzu stop` still ends one that is already running.
+	 */
+	readonly backgroundSessions?: boolean
+	/**
 	 * Which folder a conversation of another folder continues in when picked in `/resume`: its
 	 * own (`session`), this one, copied here (`current`), or asked each time (`ask`, the default).
 	 */

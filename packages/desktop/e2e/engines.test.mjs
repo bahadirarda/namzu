@@ -166,6 +166,41 @@ flow("an engine that answers at once shows no starting state, and no process out
 	await expect.poll(() => pids.some(alive), { timeout: T }).toBe(false);
 });
 
+flow("material pasted on the home screen is still pasted material after another engine is chosen", false, async (w) => {
+	const lines = "first line\nsecond line\nthird line\nfourth line";
+	const box = () => w.page.getByRole("textbox", { name: "Message Namzu" });
+	await openProjectHome(w);
+	await w.page.evaluate(() => window.namzu.setSettings({ startup: "home" }));
+	await relaunch(w);
+	await expect(w.page.locator("[data-composer-home]")).toBeVisible({ timeout: T });
+	await expect(trigger(w)).toHaveAccessibleName(/gpt-e2e/, { timeout: T });
+	await expect(box()).toHaveAttribute("data-draft-owner", /^project:/, { timeout: T });
+	await w.app.evaluate(({ ipcMain }) => {
+		globalThis.__pasted = [];
+		for (const name of ["namzu:send", "namzu:sendCurrent"]) {
+			const answer = ipcMain._invokeHandlers.get(name);
+			ipcMain._invokeHandlers.set(name, (event, id, prompt, options) => {
+				globalThis.__pasted.push((options?.pasted ?? []).map(({ start, end }) => prompt.slice(start, end)));
+				return answer(event, id, prompt, options);
+			});
+		}
+	});
+	await box().click();
+	await w.page.keyboard.type("look at: ");
+	await box().evaluate((node, text) => {
+		const data = new DataTransfer();
+		data.setData("text/plain", text);
+		node.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+	}, lines);
+	await w.page.keyboard.insertText(lines);
+	await chooseCodex(w);
+	await expect(trigger(w)).toHaveAccessibleName(/Fake Sol/, { timeout: T });
+	await expect(box()).toHaveValue(`look at: ${lines}`);
+	await w.page.getByRole("button", { name: "Send message" }).click();
+	await expect(w.page.getByText("The stand-in engine answered.", { exact: true })).toBeVisible({ timeout: T });
+	assert.deepEqual(await w.app.evaluate(() => globalThis.__pasted), [[lines]]);
+});
+
 flow("an external conversation keeps its Desktop title after restart", false, async (w) => {
 	await openProjectHome(w);
 	await chooseCodex(w);

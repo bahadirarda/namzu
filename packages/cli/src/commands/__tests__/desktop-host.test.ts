@@ -579,6 +579,29 @@ it('admits live input only for the current published ordinary slot after fresh s
 			},
 			expect.objectContaining({ root: join(root, 'state') }),
 		)
+		// The effort and speed chosen with it go along; `null` is the default one.
+		await host['namzu/conversations/input']?.({
+			sessionId,
+			scopeId: 'scope',
+			inputId: 'second',
+			prompt: 'Text',
+			effort: 'high',
+			speed: null,
+		})
+		expect(accept).toHaveBeenLastCalledWith(
+			sessionId,
+			{ scopeId: 'scope', inputId: 'second', prompt: 'Text', effort: 'high', speed: null },
+			expect.objectContaining({ root: join(root, 'state') }),
+		)
+		await expect(
+			host['namzu/conversations/input']?.({
+				sessionId,
+				scopeId: 'scope',
+				inputId: 'third',
+				prompt: 'Text',
+				effort: 'most',
+			}),
+		).rejects.toThrow('Invalid reasoning effort')
 		await expect(
 			host['namzu/conversations/input']?.({
 				sessionId: foreign,
@@ -596,7 +619,7 @@ it('admits live input only for the current published ordinary slot after fresh s
 				options: { permissionMode: 'auto' },
 			}),
 		).rejects.toThrow('accepts only')
-		expect(accept).toHaveBeenCalledTimes(1)
+		expect(accept).toHaveBeenCalledTimes(2)
 		expect(status).toHaveBeenCalledTimes(1)
 		expect(indexed).not.toHaveBeenCalled()
 	} finally {

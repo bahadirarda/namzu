@@ -35,6 +35,12 @@ export interface Workspace {
 /** One pane's session. The terminal behind it starts only when the pane is first opened. */
 export class Entry {
 	child: PaneSession | undefined
+	/** The conversation left running that this session shows, as its record says it is now. */
+	kept: import('../keep/rows.js').KeptRow | undefined
+	/** Listed only because it was left running; it leaves the list with its record. */
+	keptOnly = false
+	/** Its terminal only shows a conversation left running, and is closed once it is off screen. */
+	viewer = false
 	/** What the session's own terminal last reported through the peer feed. */
 	reported: PeerSessionState | undefined
 	/** A turn finished while nobody was looking at this session. */
@@ -99,6 +105,10 @@ export class Entry {
 	) {}
 
 	activity(): SessionActivity {
+		// What a conversation left running says of itself counts, whether or not it is shown here.
+		if (this.kept?.state === 'waiting') return 'needs-approval'
+		if (this.kept?.state === 'working') return 'working'
+		if (this.kept?.state === 'idle') return 'idle'
 		return deriveActivity(this.child ? this.child.status : 'none', this.reported)
 	}
 

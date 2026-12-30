@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, expect, it, vi } from 'vitest'
+import { DesktopConversationStore } from './desktop-conversation-store.js'
 import { Operator } from './operator.js'
 import { RuntimeClient } from './rpc-client.js'
 import { createScratchWorkspace } from './scratch-workspace.js'
@@ -34,10 +35,18 @@ const job = (folder: string | undefined) => ({
 })
 
 /** An operator whose engine lists one conversation (the run) and one task working in `folder`. */
-async function setup(folderFor: (userData: string) => Promise<string | undefined>) {
+async function setup(folderFor: (userData: string) => Promise<string | undefined>, saved = false) {
 	const userData = await mkdtemp(join(tmpdir(), 'namzu-scheduled-run-'))
 	directories.push(userData)
 	const folder = await folderFor(userData)
+	if (saved && folder)
+		new DesktopConversationStore(userData).write({
+			version: 1,
+			projects: [{ id: 'saved-project', path: folder }],
+			conversations: [],
+			projectDrafts: [],
+			attachments: [],
+		})
 	const owner = new Operator(
 		{
 			program: process.execPath,
@@ -89,6 +98,23 @@ it('reads a folder spelled differently on Windows as the project that is open', 
 	if (opening.kind !== 'opened') throw new Error(`not opened: ${opening.kind}`)
 	expect(opening.project.id).toBe(chat.id)
 	expect(owner.listProjects().map((item) => item.id)).toEqual([chat.id])
+})
+
+it('opens the run in the project a start still brings back, and connects its folder once', async () => {
+	const { owner, folder } = await setup(async (userData) => {
+		const path = join(userData, 'my-project')
+		await mkdir(path)
+		return path
+	}, true)
+	const path = folder as string
+	owner.expectProjects([path])
+	const opening = owner.openScheduledRun(RUN)
+	// The schedule is read and the folder looked for before the folder is there.
+	await owner.scheduleJobs()
+	await owner.openProject(path)
+	owner.restoreAnswered(path)
+	expect(await opening).toMatchObject({ kind: 'opened', project: { id: 'saved-project' } })
+	expect(owner.listProjects()).toHaveLength(1)
 })
 
 it('does not open a folder no task works in, and does not trust one that is not a chat folder', async () => {

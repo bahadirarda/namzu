@@ -23,8 +23,12 @@ export interface TuiLaunchSettings {
 	readonly fast?: boolean
 	/** The saved `fast` setting: the same start as `--fast`, worded as a saved choice when refused. */
 	readonly savedFast?: boolean
+	/** Fast mode was switched off in the session this one goes on from: the saved setting stays out. */
+	readonly standardSpeed?: boolean
 	/** The saved `effort` setting, below `--effort` and `NAMZU_EFFORT_LEVEL`. */
 	readonly savedEffort?: ReasoningEffort
+	/** The model's own effort was chosen in the session this one goes on from. */
+	readonly defaultEffort?: boolean
 	readonly permissionMode?: PermissionMode
 	/** `--fallback-model`: models to fall over to, in order, for this launch. */
 	readonly fallbackModels?: readonly string[]

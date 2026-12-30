@@ -11,6 +11,7 @@ import {
 	loadArchived,
 	mergeArchived,
 	nextArchiveView,
+	refreshedArchive,
 	withArchived,
 	withoutArchived,
 } from './sidebar-archive.js'
@@ -160,5 +161,33 @@ describe('the Recents section', () => {
 			'No recent conversations.',
 		)
 		expect(archiveEmptyText({ view: 'recents', load: ready(2), recents: 1 })).toBe('')
+	})
+})
+
+describe('a full read of the archive while projects still connect', () => {
+	const ready = (...rows: ConversationView[]): ArchiveLoad => ({
+		status: 'ready',
+		rows,
+		unreadable: 0,
+	})
+	const early = row('early', 'here', '2026-09-01T00:00:00Z')
+	const gone = row('gone', 'here', '2026-09-02T00:00:00Z')
+	const late = row('late', 'later', '2026-09-03T00:00:00Z')
+	it('keeps the rows of a project that answered on its own meanwhile, and drops what went', () => {
+		const load = refreshedArchive(ready(early, gone, late), ready(early), new Set(['later']))
+		expect(load.status === 'ready' && load.rows.map((item) => item.id)).toEqual(['late', 'early'])
+	})
+	it('keeps them also when the read itself failed', () => {
+		const failed: ArchiveLoad = { status: 'error', message: 'no' }
+		expect(refreshedArchive(ready(late), failed, new Set(['later']))).toMatchObject({
+			status: 'ready',
+			rows: [late],
+		})
+		expect(refreshedArchive(ready(early), failed, new Set())).toBe(failed)
+	})
+	it('does not say that nothing is archived until every project has answered', () => {
+		const empty = { view: 'archived' as const, load: ready(), recents: 0 }
+		expect(archiveEmptyText({ ...empty, incomplete: true })).toBe('')
+		expect(archiveEmptyText(empty)).not.toBe('')
 	})
 })

@@ -297,6 +297,7 @@ const api: DesktopApi = {
 	reportInView: (paneId, conversationId) => invoke('reportInView', paneId, conversationId),
 	setHistoryState: (back, forward) => invoke('setHistoryState', back, forward),
 	setTabMenuState: (state) => invoke('setTabMenuState', state),
+	paneRestored: (groupId) => invoke('paneRestored', groupId),
 	setQuickEntryDestination: (projectId) => invoke('setQuickEntryDestination', projectId),
 	setWindowAppearance: (appearance) => invoke('setWindowAppearance', appearance),
 	setWindowScrim: (strength) => invoke('setWindowScrim', strength),

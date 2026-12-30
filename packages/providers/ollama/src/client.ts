@@ -6,6 +6,7 @@ import type {
 	LLMProvider,
 	ModelInfo,
 	ProviderCapabilities,
+	ReasoningEffort,
 	StreamChunk,
 	TokenUsage,
 } from '@namzu/sdk'
@@ -26,8 +27,39 @@ import {
 import { withRequestTimeout } from './request-timeout.js'
 import type { OllamaConfig } from './types.js'
 
-/** How long a picture request waits for the model information before going on. */
-const VISION_READ_WAIT_MS = 5_000
+/** How long a request waits for the model information before going on. */
+const MODEL_INFO_WAIT_MS = 5_000
+
+/** The level names `think` may take that the kernel also has, lowest first. */
+const THINK_LEVELS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
+
+/** What the server's model information says of how a model thinks. */
+interface Thinking {
+	/** Lowest first; `none` where thinking can be switched off. `[]`: nothing to choose. */
+	readonly levels: readonly ReasoningEffort[]
+	readonly standard?: ReasoningEffort
+	/** The model thinks at all. */
+	readonly thinks: boolean
+}
+
+/**
+ * `thinking.values` and `thinking.default` of `/api/show`: the `think` values the model
+ * accepts, booleans for on and off and strings for named levels. An answer without them
+ * says nothing about the model.
+ */
+function listedThinking(info: unknown): Thinking | undefined {
+	const listed = (info as { thinking?: { values?: unknown; default?: unknown } }).thinking
+	const values = listed?.values
+	if (!Array.isArray(values)) return undefined
+	const named = THINK_LEVELS.filter((level) => values.includes(level))
+	const thinks = named.length > 0 || values.includes(true)
+	const levels = Object.freeze<ReasoningEffort[]>(
+		thinks && values.includes(false) ? ['none', ...named] : [...named],
+	)
+	const unasked = listed?.default === false ? 'none' : listed?.default
+	const standard = levels.find((level) => level === unasked)
+	return { levels, thinks, ...(standard ? { standard } : {}) }
+}
 
 /**
  * Default capabilities. Only instances explicitly created for a tool-capable
@@ -281,35 +313,38 @@ export class OllamaProvider implements LLMProvider {
 	}
 
 	/**
-	 * Whether each model reads pictures, as the server's own model information
-	 * said (`capabilities` includes `vision`). Read once per model and kept; a
-	 * server that does not list capabilities, or an answer that failed, leaves
-	 * the model unknown, which counts as "reads pictures".
+	 * Whether each model reads pictures (`capabilities` includes `vision`) and how it
+	 * thinks, as the server's own model information said. Read once per model and kept;
+	 * a server that does not say, or an answer that failed, leaves the model unknown,
+	 * which counts as "reads pictures" and as no level to offer.
 	 */
 	private readonly vision = new Map<string, boolean>()
-	private readonly visionReads = new Map<string, Promise<void>>()
+	private readonly thinking = new Map<string, Thinking>()
+	private readonly infoReads = new Map<string, Promise<void>>()
 
-	private visionOf(model: string): Promise<void> {
-		let read = this.visionReads.get(model)
+	private infoOf(model: string): Promise<void> {
+		let read = this.infoReads.get(model)
 		if (!read) {
 			read = this.client.show({ model }).then(
 				(info) => {
 					if (Array.isArray(info.capabilities)) {
 						this.vision.set(model, info.capabilities.includes('vision'))
 					}
+					const thinking = listedThinking(info)
+					if (thinking) this.thinking.set(model, thinking)
 				},
 				() => {
 					// Unknown, not "no": a failed read must not blind a vision model.
-					this.visionReads.delete(model)
+					this.infoReads.delete(model)
 				},
 			)
-			this.visionReads.set(model, read)
+			this.infoReads.set(model, read)
 		}
 		return read
 	}
 
-	private async waitForVision(model: string, signal?: AbortSignal): Promise<void> {
-		const read = this.visionOf(model)
+	private async waitForInfo(model: string, signal?: AbortSignal): Promise<void> {
+		const read = this.infoOf(model)
 		let onAbort: (() => void) | undefined
 		let timer: ReturnType<typeof setTimeout> | undefined
 		const aborted = new Promise<never>((_resolve, reject) => {
@@ -323,9 +358,9 @@ export class OllamaProvider implements LLMProvider {
 		// "reads pictures") and let the next picture request ask again.
 		const gaveUp = new Promise<void>((resolve) => {
 			timer = setTimeout(() => {
-				this.visionReads.delete(model)
+				this.infoReads.delete(model)
 				resolve()
-			}, VISION_READ_WAIT_MS)
+			}, MODEL_INFO_WAIT_MS)
 		})
 		try {
 			await Promise.race([read, aborted, gaveUp])
@@ -348,6 +383,52 @@ export class OllamaProvider implements LLMProvider {
 		return this.vision.get(model) ?? true
 	}
 
+	/**
+	 * The levels `think` takes for `model`, once its information was read; `undefined`
+	 * until then, and when the server states none. Asks nothing: `listModels` reads it
+	 * for the configured model, and a request that names a level reads its own.
+	 */
+	reasoningEffortLevelsFor(model: string): readonly ReasoningEffort[] | undefined {
+		return this.thinking.get(model)?.levels
+	}
+
+	/** The level `think` runs at when a request names none, when the server states it. */
+	reasoningEffortDefaultFor(model: string): ReasoningEffort | undefined {
+		return this.thinking.get(model)?.standard
+	}
+
+	/**
+	 * The `think` value for this request, or `undefined` to leave the server's own.
+	 *
+	 * A level the model does not list is lowered to the nearest listed level below it,
+	 * or the lowest above it: the rule the kernel applies when a request moves between
+	 * models. A model that only switches thinking on and off is switched on by any
+	 * level. A level for a model with no stated thinking is refused, not dropped.
+	 */
+	private thinkFor(
+		model: string,
+		{ effort, thinking }: ChatCompletionParams,
+	): boolean | string | undefined {
+		const known = this.thinking.get(model)
+		const off = known?.levels.includes('none') === true
+		if (effort === undefined) return thinking?.type === 'disabled' && off ? false : undefined
+		const named: readonly ReasoningEffort[] =
+			known?.levels.filter((level) => level !== 'none') ?? []
+		if (effort === 'none' && known) return off ? false : named[0]
+		if (!known?.thinks) {
+			throw new Error(
+				`OllamaProvider: effort "${effort}" cannot be sent: the server states no thinking levels for model "${model}". Drop \`effort\` for this model.`,
+			)
+		}
+		if (named.length === 0) return off ? true : undefined
+		if (named.includes(effort)) return effort
+		const rank = (level: string) => (THINK_LEVELS as readonly string[]).indexOf(level)
+		// `ultra` is above every named level.
+		const wanted = effort === 'ultra' ? THINK_LEVELS.length : rank(effort)
+		const below = named.filter((level) => rank(level) < wanted)
+		return below[below.length - 1] ?? named[0]
+	}
+
 	private resolveModel(params: ChatCompletionParams): string {
 		const model = params.model || this.config.model
 		if (!model) {
@@ -359,12 +440,16 @@ export class OllamaProvider implements LLMProvider {
 	}
 
 	async *chatStream(params: ChatCompletionParams): AsyncIterable<StreamChunk> {
-		assertThinkingUnsupported('OllamaProvider', params)
+		assertThinkingUnsupported('OllamaProvider', { thinking: params.thinking })
 		const model = this.resolveModel(params)
-		// A request without pictures never waits on, or asks for, model information.
-		if (carriesImages(params.messages) && this.vision.get(model) === undefined) {
-			await this.waitForVision(model, params.signal)
+		// A request without pictures or a level never waits on, or asks for, model information.
+		if (
+			(carriesImages(params.messages) && this.vision.get(model) === undefined) ||
+			(params.effort !== undefined && !this.thinking.has(model))
+		) {
+			await this.waitForInfo(model, params.signal)
 		}
+		const think = this.thinkFor(model, params)
 		const messages = toOllamaMessages(
 			params.messages,
 			this.vision.get(model) !== false,
@@ -387,6 +472,8 @@ export class OllamaProvider implements LLMProvider {
 					stream: true,
 					...(tools?.length ? { tools } : {}),
 					...(Object.keys(options).length > 0 ? { options } : {}),
+					// The client's types name three levels; the server takes the model's own.
+					...(think !== undefined ? { think: think as boolean } : {}),
 				})
 			stream = await awaitStreamStart(
 				params.signal ? requestSignal.run(params.signal, chat) : chat(),
@@ -517,6 +604,10 @@ export class OllamaProvider implements LLMProvider {
 		signal?.throwIfAborted()
 		const resp = await this.client.list()
 		signal?.throwIfAborted()
+		// The list states no levels; the configured model's own information does.
+		const configured = this.config.model
+		if (configured) await this.waitForInfo(configured, signal)
+		const thinking = configured ? this.thinking.get(configured) : undefined
 		return resp.models.map((m) => ({
 			id: m.name,
 			name: m.name,
@@ -530,6 +621,12 @@ export class OllamaProvider implements LLMProvider {
 			outputPrice: 0,
 			supportsToolUse: this.config.enableTools === true && this.config.model === m.name,
 			supportsStreaming: true,
+			...(thinking && (m.name === configured || m.name === `${configured}:latest`)
+				? {
+						reasoningEffortLevels: thinking.levels,
+						...(thinking.standard ? { reasoningEffortDefault: thinking.standard } : {}),
+					}
+				: {}),
 		}))
 	}
 

@@ -20,6 +20,8 @@ export interface SlashEntry {
 	readonly tooltip: string
 	/** Shown in grey after "/name " once the row is picked; present only when the row takes text. */
 	readonly argHint?: string
+	/** Words after the name are the command's too, though picking the row runs it at once. */
+	readonly takesWords?: true
 	/** Small muted words at the row's right edge. */
 	readonly tag?: string
 }
@@ -98,7 +100,7 @@ export function slashLine<T extends SlashEntry>(
 	const entry = findSlash(rows, token.name)
 	if (!entry) return null
 	// A row that takes no text runs only on its own: "/new feature ideas" is a message, not a command.
-	if (!entry.argHint && token.rest.trim() !== '') return null
+	if (!entry.argHint && !entry.takesWords && token.rest.trim() !== '') return null
 	return { entry, argument: token.rest.trim() }
 }
 

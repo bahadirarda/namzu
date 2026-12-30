@@ -330,6 +330,19 @@ function compatibleModelMetadata(model: unknown): Partial<ModelInfo> {
 		const aliases = asRecord(capabilities.reasoning_effort_aliases)
 		offered = [...new Set([...capabilities.reasoning_effort_values, ...Object.keys(aliases ?? {})])]
 	}
+	let standard = row.reasoning_effort
+	// Gateways in OpenRouter's shape name them in a `reasoning` object, highest first, and
+	// say there whether reasoning can be switched off and runs when a request says nothing
+	// (openrouter.ai/docs/guides/best-practices/reasoning-tokens).
+	const reasoning = asRecord(row.reasoning)
+	if (offered === undefined && Array.isArray(reasoning?.supported_efforts)) {
+		const mandatory = reasoning.mandatory === true
+		const rank = (level: unknown) => EFFORT_VOCABULARY.indexOf(level as string)
+		offered = reasoning.supported_efforts
+			.filter((level) => !(mandatory && level === 'none'))
+			.sort((a, b) => rank(a) - rank(b))
+		standard = reasoning.default_enabled === false && !mandatory ? 'none' : reasoning.default_effort
+	}
 	const menu =
 		offered !== undefined &&
 		new Set(offered).size === offered.length &&
@@ -338,9 +351,8 @@ function compatibleModelMetadata(model: unknown): Partial<ModelInfo> {
 			: undefined
 	if (menu) {
 		result.reasoningEffortLevels = [...menu]
-		const defaultEffort = row.reasoning_effort
-		if (typeof defaultEffort === 'string' && menu.includes(defaultEffort as ReasoningEffort))
-			result.reasoningEffortDefault = defaultEffort as ReasoningEffort
+		if (typeof standard === 'string' && menu.includes(standard as ReasoningEffort))
+			result.reasoningEffortDefault = standard as ReasoningEffort
 	} else if (offered === undefined && capabilities?.reasoning_effort === false) {
 		result.reasoningEffortLevels = []
 	}
@@ -610,6 +622,8 @@ export class OpenAIProvider implements LLMProvider {
 	private readonly compatibleHost: boolean
 	/** The windows a compatible endpoint's last fulfilled listing declared, by model id. */
 	private declaredWindows?: Map<string, number>
+	/** The effort levels a compatible endpoint's last fulfilled listing named, by model id. */
+	private listedEfforts?: ReadonlyMap<string, readonly ReasoningEffort[]>
 	/** Before this time (ms since the epoch) a failed listing is not asked for again. */
 	private windowListingRetryAt = 0
 	private thinkingOffFields: OpenAIConfig['thinkingOffFields']
@@ -761,11 +775,12 @@ export class OpenAIProvider implements LLMProvider {
 	): readonly ReasoningEffort[] | undefined {
 		// A compatible endpoint publishes its own names, and a request made with thinking
 		// off picks a level by itself: neither is answered with a level that is assumed.
+		// What the endpoint's own listing named is not.
+		if (this.compatibleHost)
+			return openAIReasoningEffortLevels(model) ?? this.listedEfforts?.get(model)
 		return (
 			openAIReasoningEffortLevels(model) ??
-			(this.compatibleHost || thinking?.type === 'disabled'
-				? undefined
-				: newerModelEffortLevels(model))
+			(thinking?.type === 'disabled' ? undefined : newerModelEffortLevels(model))
 		)
 	}
 
@@ -1038,6 +1053,13 @@ export class OpenAIProvider implements LLMProvider {
 			supportsStreaming: true,
 			...compatibleModelMetadata(m),
 		}))
+		if (this.compatibleHost) {
+			this.listedEfforts = new Map(
+				listed.flatMap((entry) =>
+					entry.reasoningEffortLevels ? [[entry.id, entry.reasoningEffortLevels] as const] : [],
+				),
+			)
+		}
 		const newer = listed.filter((entry) => isNewerOpenAIModel(entry.id))
 		if (!this.catalogue || newer.length === 0) return listed
 		// The ids are already here: a slow catalogue must not cost the whole list, whose caller

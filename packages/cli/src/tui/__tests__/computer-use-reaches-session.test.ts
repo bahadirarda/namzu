@@ -204,6 +204,7 @@ const runtimeOptions = vi.hoisted(() => ({
 			}>
 			tools: () => readonly Toolset[]
 			prompt: string
+			finalPicture?: (context: never) => Promise<unknown>
 		}
 	}>,
 }))
@@ -1476,6 +1477,44 @@ describe('computer use on the fast model', () => {
 		})
 		expect(questions).toHaveLength(0)
 		expect(savedSettings.calls).toHaveLength(0)
+	})
+
+	it('holds every step of the operator, and its last picture, until someone looks', async () => {
+		const { setAttendance } = await import('../../keep/attendance.js')
+		let asked = 0
+		let look = () => {}
+		const looked = new Promise<void>((resolve) => {
+			look = resolve
+		})
+		setAttendance({
+			wait: () => {
+				asked += 1
+				return looked
+			},
+		})
+		try {
+			const session = await open_({
+				askUser: async () => undefined,
+				readComputerModel: () => 'auto',
+			})
+			await turn(session, async () => ({ kind: 'skipped' }))
+			const operator = runtimeOptions.built.at(-1)?.computerOperator
+			const [step] = operator?.tools().flatMap((ts) => ts.tools()) ?? []
+			// A deadline of the executor would run while nobody is there, a first start's too.
+			expect(step?.timeoutMs).toBe(2_147_483_647)
+			const context = {
+				abortSignal: new AbortController().signal,
+			} as never
+			const first = step?.execute({ type: 'screenshot' } as never, context).catch(() => undefined)
+			const last = operator?.finalPicture?.(context).catch(() => undefined)
+
+			expect(asked).toBe(2)
+			expect(desktop.initialize).not.toHaveBeenCalled()
+			look()
+			await Promise.all([first, last])
+		} finally {
+			setAttendance(undefined)
+		}
 	})
 
 	it('a screen task on a model the person named runs at once, under no deadline of the kernel', async () => {

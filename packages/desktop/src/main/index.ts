@@ -135,6 +135,7 @@ import {
 import { hasDisplay, offersAgentPane } from './agent-pane-acp.js'
 import { AgentPaneRelay } from './agent-pane-relay.js'
 import { shrinkImage } from './agent-pane-shrink.js'
+import { atMost } from './at-most.js'
 import { shrinkPicture } from './attachment-thumbnail.js'
 import { OVERLAY_SIZE, overlayBitmap } from './attention-overlay.js'
 import { AttentionSignals } from './attention-signals.js'
@@ -244,6 +245,7 @@ import {
 import { FolderAccess } from './folder-access.js'
 import { createFolderHooksReader, inspectFolderWithHooks } from './folder-hooks.js'
 import { type FolderPickerKind, createFolderPicker } from './folder-picker.js'
+import { FrontFirst, type HeardInput, isPress } from './front-first.js'
 import { humanComputer } from './host-computer.js'
 import { IDLE_UPDATE_SECONDS, IdleUpdate } from './idle-update.js'
 import { ConversationsInView } from './in-view.js'
@@ -373,7 +375,7 @@ import {
 	DESKTOP_WORKTREE_MOVE_CAPABILITY,
 } from './required-extensions.js'
 import { restartHolds } from './restart-holds.js'
-import { onScreenFirst, restoreProjects } from './restore-projects.js'
+import { RESTORE_ANSWER_MS, onScreenFirst, restoreProjects } from './restore-projects.js'
 import type { RuntimeCommand } from './rpc-client.js'
 import { RunningReplyGuard, type ShutdownWork, closeQuestion } from './running-reply-guard.js'
 import {
@@ -714,6 +716,20 @@ function releaseFirstScreenWork(): void {
 		}
 	}
 }
+/** What waits at a start until the conversation on screen is read, and what lets it go. */
+const frontFirst = new FrontFirst()
+app.on('web-contents-created', (_event, contents) => {
+	if (!frontFirst.waiting) return
+	const heard = (_event: unknown, input: HeardInput) => {
+		if (isPress(input)) frontFirst.release()
+	}
+	contents.on('input-event', heard)
+	contents.on('before-input-event', heard)
+	void frontFirst.released.then(() => {
+		contents.off('input-event', heard)
+		contents.off('before-input-event', heard)
+	})
+})
 diagnostics.record('started', {
 	engine:
 		process.env.NAMZU_PAL_COMPUTER_ENGINE === undefined
@@ -1405,8 +1421,22 @@ const working: {
 	bar?: ControlBar
 	history?: { store: VoiceHistory; window: VoiceHistoryWindow }
 } = {}
-/** A notification was clicked: bring a window forward and show that conversation or task. */
-function showConversationFromNotice(sessionId: string, task?: string): void {
+/**
+ * A notification, or a row of the tray or Dock menu, was clicked: bring a window forward and show
+ * that conversation or task. With no window up, one is opened and asks for it.
+ */
+function showConversationFromNotice(sessionId: string, task?: string, folder?: string): void {
+	frontFirst.release()
+	// A choice still waiting means a window is starting: the later one takes its place there. So does
+	// one whose page is still loading, which would miss the event.
+	if (
+		pendingEntries.choiceWaits() ||
+		!windows.entries().some(([id, window]) => !window.isDestroyed() && pendingEntries.hears(id))
+	) {
+		if (sessionId || task) pendingEntries.addConversation(sessionId, Date.now(), task, folder)
+		deliverPending()
+		return
+	}
 	const open = new Map(windows.entries())
 	// A click normally arrives with no window focused, so prefer a window that already has the
 	// conversation as a tab, then the focused one, then any.
@@ -1428,11 +1458,19 @@ function showConversationFromNotice(sessionId: string, task?: string): void {
 	target.focus()
 	// News with no conversation opens its scheduled task, or only brings a window forward.
 	if (!sessionId && !task) return
+	const windowId = windows.entries().find(([, window]) => window === target)?.[0]
+	if (windowId && pendingEntries.keepChoiceFor(windowId, sessionId, Date.now(), task, folder))
+		return
 	try {
 		target.webContents.send(
 			'namzu:event',
 			sessionId
-				? { kind: 'show-conversation', sessionId }
+				? {
+						kind: 'show-conversation',
+						sessionId,
+						...(task ? { task } : {}),
+						...(folder ? { folder } : {}),
+					}
 				: { kind: 'show-scheduled-task', name: task },
 		)
 	} catch (error) {
@@ -1560,7 +1598,7 @@ const notices = new SystemNotices({
 		}
 	},
 	projectName: (id): string | undefined => operator.projectNameOf(id),
-	open: (id, task) => showConversationFromNotice(id, task),
+	open: (id, task, folder) => showConversationFromNotice(id, task, folder),
 })
 // What a scheduled task's run leaves in the scheduler's records becomes one notice per run: the
 // app's own scheduler and the background service write the same records. Looked at every half
@@ -1624,6 +1662,7 @@ function startScheduledRunNotices(): void {
 						body: notice.text,
 						...(notice.sessionId ? { sessionId: notice.sessionId } : {}),
 						...(notice.jobName ? { task: notice.jobName } : {}),
+						...(notice.folder ? { folder: notice.folder } : {}),
 					})
 				// In an app the person is in, one notice is enough: the banner, or the window's own.
 				const bannered =
@@ -2101,6 +2140,13 @@ const operator: Operator = new Operator(
 		viewedConversations,
 		pullRequests,
 		turnEnded: (id) => miniMemory.ended(id, lookingAtApp(), Date.now()),
+		settingsEngineAfter: () =>
+			frontFirst.waiting
+				? frontFirst.released.then(() => {
+						// A quit lets it go too: nothing is started for that.
+						if (quitting) throw new ExpectedHostAnswer('Namzu is closing.')
+					})
+				: undefined,
 		conversationsOpen: () =>
 			new Set([...viewedTabs(workspace.snapshot(), () => true), ...conversationsShown.all()]),
 		openConversationTabs: () =>
@@ -2605,16 +2651,7 @@ nativeTheme.on('updated', () => void trayController.refreshIcon())
 const conversationMenus = new ConversationMenus({
 	platform: process.platform,
 	read: () => operator.menuConversations(waitingRuns),
-	open: (conversationId) => {
-		// A choice still waiting means a window is starting: the later one takes its place there.
-		if (
-			!pendingEntries.choiceWaits() &&
-			windows.entries().some(([, window]) => !window.isDestroyed())
-		)
-			return showConversationFromNotice(conversationId)
-		pendingEntries.addConversation(conversationId)
-		deliverPending()
-	},
+	open: (conversationId) => showConversationFromNotice(conversationId),
 	apply: (items) => {
 		trayController.setConversations(items)
 		app.dock?.setMenu(Menu.buildFromTemplate(items))
@@ -2651,6 +2688,8 @@ function readScheduledRuns(): Promise<ScheduleJobSummaryAnswer[] | null> {
 }
 /** The newest facts before a quit or an update is decided. A slow engine is not waited for. */
 function lookAtScheduledRuns(): Promise<void> {
+	// A quit or a restart waits for this answer.
+	frontFirst.release()
 	return new Promise((resolve) => {
 		const timer = setTimeout(resolve, 3_000)
 		void readScheduledRuns()
@@ -2973,6 +3012,7 @@ function showQuickEntry(window: BrowserWindow): void {
  * what it holds, and sending it closes it.
  */
 function openQuickEntry(): void {
+	frontFirst.release()
 	// The box comes back by itself once the picture is taken.
 	if (takingPicture) return
 	if (quickEntryWindow && !quickEntryWindow.isDestroyed()) {
@@ -3117,7 +3157,11 @@ function deliverPending(): void {
 }
 const shortcuts = new ShortcutController(
 	{
-		register: (accelerator, run) => globalShortcut.register(accelerator, run),
+		register: (accelerator, run) =>
+			globalShortcut.register(accelerator, () => {
+				frontFirst.release()
+				run()
+			}),
 		unregister: (accelerator) => globalShortcut.unregister(accelerator),
 		reserved: (slot, accelerator) =>
 			keptForComputerUse(slot, accelerator, settingsStore.get(), process.platform) ??
@@ -3265,8 +3309,13 @@ let canOpenMainWindow = false
 const windowFocusOrder = new Map<string, number>()
 let windowFocusSequence = 0
 
-/** Bring the last focused workspace forward, or reopen the saved workspace after close. */
+/** The person asks for the app from outside its windows: a menu, the tray, a notice, a link or a file. */
 function showMainWindow(): BrowserWindow | undefined {
+	frontFirst.release()
+	return bringMainWindow()
+}
+/** Bring the last focused workspace forward, or reopen the saved workspace after close. */
+function bringMainWindow(): BrowserWindow | undefined {
 	if (!canOpenMainWindow || quitting || stopped) return
 	return openMainWindow({
 		windows: windows.entries(),
@@ -3277,7 +3326,7 @@ function showMainWindow(): BrowserWindow | undefined {
 			// A window that was just closed still holds its id until its closed event arrives, and the
 			// same id cannot be registered twice: wait for it, then look again (a window may exist by then).
 			if (saved && windows.entries().some(([id]) => id === saved.id)) {
-				windows.whenFree(saved.id, () => void showMainWindow())
+				windows.whenFree(saved.id, () => void bringMainWindow())
 				return
 			}
 			void createWindow(saved?.id, saved?.bounds).catch((error) =>
@@ -3416,6 +3465,7 @@ function dictateAnywhere(): DictateAnywhere {
 		microphoneBusy: () =>
 			voiceInput.holdsMicrophone || working.bar?.holdsMicrophone === true || recording.narrating,
 		openSession({ words, failed }) {
+			frontFirst.release()
 			const session = new VoiceSession({
 				detector: new LocalVoiceActivityDetector(localListening),
 				recognizer: new LocalSpeechRecognizer(localListening),
@@ -3877,6 +3927,8 @@ function register(): void {
 		// Read from the app's own records; the Scheduled page asks it of every project at once.
 		'projectAccess',
 	])
+	/** What a project's row does to the project as a whole: done once a start has brought it back. */
+	const wholeProjectActions: ReadonlySet<string> = new Set(['removeProject', 'archiveProjectChats'])
 	const registerHandler = (
 		name: string,
 		action: (context: WindowContext, args: unknown[]) => unknown,
@@ -3927,10 +3979,22 @@ function register(): void {
 								throw new ExpectedHostAnswer('This draft belongs to another window.')
 							else workspace.assertProjectDraft(context.id, target.workspace.groupId, true)
 						}
-						// A chat listed without an engine gets one before anything is asked of it.
-						const asleep = listingActions.has(name) ? [] : operator.dormantAmong(args.flat())
-						if (asleep.length) return operator.awaken(asleep).then(() => action(context, args))
-						return action(context, args)
+						// Something asked of a project that waits for the conversation on screen starts it now.
+						if (
+							frontFirst.waiting &&
+							(writeIndex !== undefined || globalWrites.has(name) || catalogueActions.has(name)) &&
+							operator.expectedAmong(args).some((path) => frontFirst.holds(path))
+						)
+							frontFirst.release()
+						const run = () => {
+							// A chat listed without an engine gets one before anything is asked of it.
+							const asleep = listingActions.has(name) ? [] : operator.dormantAmong(args.flat())
+							if (asleep.length) return operator.awaken(asleep).then(() => action(context, args))
+							return action(context, args)
+						}
+						return wholeProjectActions.has(name) && operator.expectedAmong(args).length
+							? operator.untilRestored(args).then(run)
+							: run()
 					},
 					++sequence,
 				).catch((error: unknown) => {
@@ -4172,9 +4236,11 @@ function register(): void {
 		projects: () => operator.exportProjects(),
 		markdown: async (id: string) => (await operator.conversationMarkdown(id)).markdown,
 	}
+	// A folder that does not answer does not hold an export: its saved chats are named as left out.
+	const chatsListed = () => atMost(savedChatsListed, RESTORE_ANSWER_MS)
 	handle('exportPreview', async (range: unknown) => {
 		if (!isExportRange(range)) throw new Error('Choose a date range.')
-		await savedChatsListed
+		await chatsListed()
 		return previewExport(exportSource, namzuHome(), range, Date.now())
 	})
 	handleWindow('exportRun', async ({ window }, range: unknown) => {
@@ -4184,7 +4250,7 @@ function register(): void {
 		activeExport = controller
 		try {
 			// Chats still being listed after a start belong in the export too.
-			await savedChatsListed
+			await chatsListed()
 			const outcome = await runExport({
 				source: exportSource,
 				namzuHome: namzuHome(),
@@ -4303,6 +4369,9 @@ function register(): void {
 		quickDestinations.set(id, projectId)
 		lastQuickDestination = projectId
 	})
+	handleWindow('paneRestored', ({ id }, groupId: unknown) =>
+		frontFirst.paneDone(`${id}/${groupId}`),
+	)
 	handleWindow('setHistoryState', ({ id }, back: unknown, forward: unknown) => {
 		historyStates.set(id, { back: back === true, forward: forward === true })
 		applyHistoryMenu()
@@ -4669,8 +4738,7 @@ function register(): void {
 	})
 	// Project settings (shell, General, Memory). Each lane writes only its own keys.
 	const projectFolder = (id: unknown): string => {
-		const project =
-			typeof id === 'string' ? operator.listProjects().find((p) => p.id === id) : undefined
+		const project = operator.listedProject(id)
 		if (!project || project.palId) throw new ExpectedHostAnswer('This project is not open.')
 		return project.path
 	}
@@ -5421,7 +5489,7 @@ function register(): void {
 	handle('projectPins', () => projectPins.list())
 	handle('setProjectPinned', (projectId: string, pinned: boolean) => {
 		const asked = parseProjectPinRequest(projectId, pinned)
-		const project = operator.listProjects().find((item) => item.id === asked.projectId)
+		const project = operator.listedProject(asked.projectId)
 		if (!project || project.palId || project.isChat)
 			throw new Error('This project can’t be pinned.')
 		return projectPins.set(project.path, asked.pinned)
@@ -5903,7 +5971,7 @@ function register(): void {
 		return opening
 	})
 	// Chats without a project keep their files in a folder of their own; the empty ones that
-	// nobody came back to are taken away, once at start and then daily. Nothing with a file in it
+	// nobody came back to are taken away, once after the first screen and then daily. Nothing with a file in it
 	// is ever deleted.
 	// A scheduled task works in its folder: a chat's own folder that a task points at stays, empty
 	// or not. Paths are compared as the file system does (Windows folds case). When the schedule
@@ -5923,7 +5991,8 @@ function register(): void {
 		void sweepScratch().catch((error) =>
 			diagnostics.record('ipc_failed', { operation: 'sweepScratch', error }),
 		)
-	sweepScratchSafely()
+	// It asks the schedule, whose engine the first screen does not need.
+	whenFirstScreenDone(sweepScratchSafely)
 	setInterval(sweepScratchSafely, 24 * 60 * 60 * 1000).unref()
 	const folderAccess = new FolderAccess({
 		openProject: (path) => operator.openProject(path),
@@ -6971,7 +7040,8 @@ async function createWindow(
 		// The recovery card handles load failures. The closed event handles destroyed windows.
 	}
 }
-app.on('activate', showMainWindow)
+// The system may send this for the start itself, so it does not say that the person asked for something.
+app.on('activate', () => void bringMainWindow())
 app.on('window-all-closed', () => {
 	if (!staysRunningWithoutWindows()) app.quit()
 })
@@ -7898,6 +7968,8 @@ function shutdown(forUpdate = false): Promise<void> {
 	recordOnce('quit_requested')
 	if (shutdownRun) return shutdownRun
 	quitting = true
+	// What still waits goes on, to find that the app is closing.
+	frontFirst.release()
 	sleepGuard.close()
 	meteredWatch.close()
 	trayController.dispose()
@@ -8450,7 +8522,7 @@ void app
 			engineDelivery?.start()
 			// Every start that relied on a remembered check now hashes every file.
 			void engineDelivery?.startBackgroundChecks()
-			// The second engine connection (the scheduler host) starts once the first one has served the screen.
+			// The second engine connection (the scheduler host) starts once the conversation on screen is read.
 			void operator.startSchedulerHost().catch((error: unknown) => {
 				diagnostics.record('ipc_failed', { operation: 'startSchedulerHost', error })
 			})
@@ -8602,13 +8674,40 @@ void app
 				}
 			}
 		})()
-		// The saved projects start their runtimes while the windows load their page, not after.
+		// The panes whose conversation is read before anything else is started. None of them is one
+		// when the person starts on the home screen, or came for something else than the last tab.
+		const elsewhere =
+			settingsStore.get().startup === 'home' ||
+			process.argv.includes(CONTINUE_SETUP_FLAG) ||
+			openedExtensionFile.has()
+		frontFirst.begin(
+			elsewhere
+				? []
+				: saved.flatMap((item) =>
+						workspaceGroups(item.root).flatMap((group) =>
+							operator
+								.restoredProjectPaths(group.activeTabId ? [group.activeTabId] : [])
+								.filter((path) => restorePaths.includes(path))
+								.map((path) => ({ pane: `${item.id}/${group.id}`, path })),
+						),
+					),
+		)
+		// The projects on screen start their runtimes while the windows load their page, not after;
+		// the others once those are read.
 		const restored = restoreProjects({
 			paths: onScreenFirst(restorePaths, inFront, looking),
 			stopped: () => quitting,
+			after: (path) => (frontFirst.holds(path) ? frontFirst.released : undefined),
 			open: async (path) => {
-				await operator.openProject(path)
-				await operator.stopIfPaused(path)
+				let id: string | undefined
+				try {
+					id = (await operator.openProject(path)).id
+					await operator.stopIfPaused(path)
+					operator.restoreAnswered(path)
+				} finally {
+					const now = operator.listProjects().find((item) => item.id === id)
+					if (now?.status !== 'ready' || !now.trusted) frontFirst.cannotRead(path)
+				}
 				if (!looking.has(path)) await operator.settleRestoredProject(path)
 				recordOnce('engine_ready')
 				removeInstallLeftoversOnce()

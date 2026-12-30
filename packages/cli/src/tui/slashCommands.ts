@@ -199,6 +199,7 @@ export type SlashAction =
 	| { kind: 'browser'; args: readonly string[] }
 	| { kind: 'goal-editor'; edit: boolean }
 	| { kind: 'exit' }
+	| { kind: 'background' }
 	/** Empty only the rendered terminal transcript; model context is unchanged. */
 	| { kind: 'clear-screen' }
 	/** Replace the command invocation with an operator-editable composer draft. */
@@ -1707,6 +1708,14 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 		action: () => ({ kind: 'exit' }),
 	},
 	{
+		name: 'background',
+		modelRun: 'never',
+		immediate: true,
+		explicitSelection: true,
+		description: 'Leave this conversation running and give the terminal back.',
+		action: () => ({ kind: 'background' }),
+	},
+	{
 		name: 'quit',
 		discoverable: false,
 		yields: true,
@@ -1787,7 +1796,7 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 		name: 'add dir',
 		argumentSpec: {},
 		modelRun: 'never',
-		immediate: (args) => args.length > 0,
+		immediate: true,
 		help: {
 			usage: ['/add dir [path]'],
 			details: [

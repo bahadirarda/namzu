@@ -1355,3 +1355,54 @@ describe('through Ink', () => {
 		expect(painted.at(-1)).toContain('settled row 4')
 	})
 })
+
+describe('printing everything again for another terminal', () => {
+	const CLEAR = `${ESC}[2J${ESC}[3J${ESC}[H`
+
+	/** A clock-driven painter that has drawn a frame, and a terminal that holds the person's own rows. */
+	async function joined() {
+		const { tty, clock, paint, out } = rig(40, 10)
+		inkFrame(out, 'box\nfooter\n', 0)
+		await tty.drain()
+		const other = new Tty(40, 10)
+		tty.write = other.write
+		return { other, clock, paint, out }
+	}
+
+	it('erases nothing and draws the conversation from the top of the blank screen', async () => {
+		const { other, clock, paint, out } = await joined()
+		paint.newScreen()
+		// What Ink writes for the clear ahead of a reprint, then the reprint itself.
+		out.write(BSU)
+		out.write(erase(3))
+		out.write(CLEAR)
+		out.write('box\nfooter\n')
+		out.write(ESU)
+		inkFrame(out, 'box\nfooter\n', 3, 'header\nreply\n')
+		paint.drawn()
+		clock.advance(FRAME_MS)
+		expect(other.sent).not.toContain(`${ESC}[2K`)
+		expect(other.sent).not.toContain(`${ESC}[2J`)
+		expect(other.sent).not.toContain(`${ESC}[3J`)
+		expect(await other.screen()).toEqual(['header', 'reply', 'box', 'footer'])
+	})
+
+	it('has sent it all when it says the conversation is out, whatever the frame rate', async () => {
+		const { other, paint, out } = await joined()
+		paint.newScreen()
+		inkFrame(out, 'box\n', 3, 'header\n')
+		paint.drawn()
+		expect(await other.screen()).toEqual(['header', 'box'])
+	})
+
+	it('draws the frame when there is nothing above it to print', async () => {
+		const { other, paint, out } = await joined()
+		paint.newScreen()
+		out.write(BSU)
+		out.write(CLEAR)
+		out.write('trust this folder?\n')
+		out.write(ESU)
+		paint.drawn()
+		expect(await other.screen()).toEqual(['trust this folder?'])
+	})
+})

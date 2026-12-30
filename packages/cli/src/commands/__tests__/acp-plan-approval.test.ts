@@ -13,6 +13,7 @@ import { type AcpRuntimeDependencies, createCliAcpRuntime } from '../acp.js'
 interface CardNotice {
 	requestId: string
 	planApproval: {
+		editable?: boolean
 		name: string
 		plan: string
 		revision: string
@@ -115,6 +116,14 @@ async function fixture({ bypass = false, offersCard = true, tryEdit = false } = 
 		provider,
 		note: () => readFile(join(cwd, 'note.txt'), 'utf8'),
 		revise: () => writeFile(planPath, revised),
+		planFile: () => readFile(planPath, 'utf8'),
+		leavePlanMode: () => runtime.setPermissionMode?.(sessionId, 'prompt'),
+		answerEdited: (card: CardNotice, mode: string, plan: string) =>
+			runtime.answerQuestion?.(sessionId, card.requestId, {
+				kind: 'answer',
+				answers: [{ questionId: card.planApproval.revision, selectedOptionIds: [mode] }],
+				plan,
+			}),
 		card: async (index = 0) => {
 			while (!notices[index])
 				await Promise.race([
@@ -208,6 +217,44 @@ it('refuses the wrong hash and refreshes a card if the file changed', async () =
 		})
 		await f.turn
 		expect(JSON.stringify(f.provider.requests.at(-1)?.messages)).toContain(revised)
+	} finally {
+		await f.close()
+	}
+})
+
+it('saves a plan the person changed and tells the model to follow that text', async () => {
+	const f = await fixture()
+	try {
+		const card = await f.card()
+		expect(card.planApproval.editable).toBe(true)
+		const edited = '# Write a short note\n'
+		await expect(f.answerEdited(card, 'accept-edits', '   ')).rejects.toThrow('could not be read')
+		expect(await f.answerEdited(card, 'accept-edits', edited)).toEqual({
+			permissionMode: 'accept-edits',
+		})
+		await f.turn
+		expect(await f.planFile()).toBe(edited)
+		const seen = JSON.stringify(f.provider.requests.at(-1)?.messages)
+		expect(seen).toContain('The plan was edited before the user approved it')
+		expect(seen).toContain('# Write a short note')
+		expect(seen).not.toContain(original)
+	} finally {
+		await f.close()
+	}
+})
+
+it('puts the plan back when the mode it was approved with is refused', async () => {
+	const f = await fixture()
+	try {
+		const card = await f.card()
+		await f.leavePlanMode()
+		await expect(f.answerEdited(card, 'accept-edits', '# Edited\n')).rejects.toThrow(
+			'no longer planning',
+		)
+		expect(await f.planFile()).toBe(original)
+		// The card is still the plan in the file, so it is refused for the same reason again.
+		await expect(f.answer(card, 'accept-edits')).rejects.toThrow('no longer planning')
+		expect(f.notices).toHaveLength(1)
 	} finally {
 		await f.close()
 	}

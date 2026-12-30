@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import type { QueuedPrompt } from '../rounds/types.js'
-import { PendingInputStore, readPendingInput } from './pending-input.js'
+import { PendingInputStore, leftWaitingLine, readPendingInput } from './pending-input.js'
 
 const human = (text: string, extra: Record<string, unknown> = {}): QueuedPrompt =>
 	({ kind: 'human', text, recallable: true, ...extra }) as QueuedPrompt
@@ -100,6 +100,27 @@ describe('pending input on disk', () => {
 		// The exit after the reply was stopped: the queue is empty now.
 		store.leave(file, [], { text: 'box' })
 		expect(readPendingInput(file)).toMatchObject({ count: 3, text: 'box\none\ntwo' })
+	})
+
+	it('counts the commands that waited when it was left, and says so once', () => {
+		const store = new PendingInputStore()
+		const waiting = [
+			human('!touch ran', { command: true }),
+			human('/compact', { command: true }),
+			human('alpha'),
+		]
+		store.leave(file, waiting)
+		expect(readPendingInput(file)).toMatchObject({ count: 1, text: 'alpha', notRun: 2 })
+		expect(leftWaitingLine(waiting)).toBe(
+			'1 queued prompt stays with the conversation you left. 2 waiting commands were not run.',
+		)
+		const resumed = new PendingInputStore()
+		resumed.given(file, { text: 'alpha' })
+		expect(readPendingInput(file)?.notRun).toBeUndefined()
+		resumed.leave(file, [human('/compact', { command: true })])
+		expect(readPendingInput(file)).toMatchObject({ count: 0, notRun: 1 })
+		new PendingInputStore().given(file)
+		expect(existsSync(file)).toBe(false)
 	})
 
 	it('leaving for another conversation takes its mirrored box text out of the file', () => {

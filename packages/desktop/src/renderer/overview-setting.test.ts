@@ -69,6 +69,8 @@ describe('the Overview row of a project', () => {
 describe('what the window assumes before the settings are read', () => {
 	afterEach(() => {
 		vi.doUnmock('./view-state.js')
+		vi.doUnmock('react')
+		vi.unstubAllGlobals()
 		vi.resetModules()
 	})
 	const fresh = async (stored: Record<string, string>) => {
@@ -86,15 +88,43 @@ describe('what the window assumes before the settings are read', () => {
 
 	it('is on the first time, so the first frame already has the row the settled sidebar has', async () => {
 		const mod = await fresh({})
-		expect(mod.overviewKnown()).toBe(false)
-		expect(mod.overviewRowIsOn()).toBe(true)
-		// Everything else still waits for the settings to be read.
-		expect(mod.overviewIsOn()).toBe(false)
+		expect(mod.overviewIsOn()).toBe(true)
+		// Nor does a project pressed then wait for the settings.
+		expect(mod.overviewUnsettled()).toBe(false)
+		expect(await mod.overviewSettled()).toBe(true)
+	})
+
+	it('waits for the settings where the last read said off, since that may have changed', async () => {
+		const mod = await fresh({ 'namzu.overview.on': 'false' })
+		expect(mod.overviewUnsettled()).toBe(true)
+		const settled = mod.overviewSettled()
+		mod.setOverviewOn(true)
+		expect(await settled).toBe(true)
+		expect(mod.overviewUnsettled()).toBe(false)
+	})
+
+	it('keeps the last read where the settings cannot be read', async () => {
+		// The effect is run as a mounted window runs it.
+		vi.doMock('react', () => ({
+			useEffect: (run: () => void) => run(),
+			useSyncExternalStore: vi.fn(),
+		}))
+		vi.stubGlobal('window', {
+			addEventListener: vi.fn(),
+			removeEventListener: vi.fn(),
+		})
+		const mod = await fresh({ 'namzu.overview.on': 'false' })
+		const settled = mod.overviewSettled()
+		mod.useOverviewSetting({
+			configSettings: () => Promise.reject(new Error('no engine')),
+		})
+		expect(await settled).toBe(false)
+		expect(mod.overviewUnsettled()).toBe(false)
 	})
 
 	it('starts off when the last read said off, so nothing appears and goes', async () => {
 		const mod = await fresh({ 'namzu.overview.on': 'false' })
-		expect(mod.overviewRowIsOn()).toBe(false)
+		expect(mod.overviewIsOn()).toBe(false)
 	})
 
 	it('remembers an off setting for the next start and an on one too', async () => {
@@ -103,9 +133,9 @@ describe('what the window assumes before the settings are read', () => {
 		mod.setOverviewOn(false)
 		expect(stored['namzu.overview.on']).toBe('false')
 		const next = await fresh(stored)
-		expect(next.overviewKnown()).toBe(false)
+		expect(next.overviewIsOn()).toBe(false)
 		next.setOverviewOn(true)
 		expect(stored['namzu.overview.on']).toBe('true')
-		expect(next.overviewRowIsOn()).toBe(true)
+		expect(next.overviewIsOn()).toBe(true)
 	})
 })

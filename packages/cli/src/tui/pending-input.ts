@@ -15,7 +15,8 @@
  *
  * Only a message the person typed is kept (the ones `isRecallableHumanPrompt`
  * names). A slash command, a peer's mail, a notice and a goal round have their
- * own records.
+ * own records. A command that still waited when the conversation was left is not
+ * kept, only counted, so that a resume can say it did not run.
  */
 
 import { readFileSync, rmSync } from 'node:fs'
@@ -37,6 +38,8 @@ interface PendingInputFile {
 	readonly v: 1
 	readonly kind: 'pending-input'
 	readonly messages: readonly StoredMessage[]
+	/** Commands that waited too and were not run. */
+	readonly notRun?: number
 }
 
 /**
@@ -57,6 +60,8 @@ export interface RestoredInput {
 	readonly text: string
 	readonly attachments: readonly MessageAttachment[]
 	readonly triggers: readonly string[]
+	/** Commands that waited too and were not run. */
+	readonly notRun?: number
 }
 
 export const PENDING_INPUT_FILE = 'pending-input.json'
@@ -75,6 +80,35 @@ function messagesOf(prompts: readonly QueuedPrompt[]): StoredMessage[] {
 		})
 	}
 	return out
+}
+
+/** The waiting commands, `!` lines and turns a command wrote: none of them is kept. */
+function commandsIn(prompts: readonly QueuedPrompt[]): number {
+	return prompts.filter(
+		(prompt) =>
+			prompt.kind === 'human' &&
+			!prompt.shell &&
+			!prompt.automatic &&
+			(prompt.command === true || !isRecallableHumanPrompt(prompt)),
+	).length
+}
+
+/** What is said of the commands that waited in a conversation that was left. */
+export function notRunLine(count: number): string {
+	return `${count} waiting command${count === 1 ? ' was' : 's were'} not run.`
+}
+
+/** What is said of all that waited in the conversation just left, when anything did. */
+export function leftWaitingLine(prompts: readonly QueuedPrompt[]): string | undefined {
+	const kept = messagesOf(prompts).length
+	const commands = commandsIn(prompts)
+	const said = [
+		...(kept > 0
+			? [`${kept} queued prompt${kept === 1 ? ' stays' : 's stay'} with the conversation you left.`]
+			: []),
+		...(commands > 0 ? [notRunLine(commands)] : []),
+	]
+	return said.length > 0 ? said.join(' ') : undefined
 }
 
 function withHeld(messages: StoredMessage[], held: HeldInput | undefined): StoredMessage[] {
@@ -107,8 +141,11 @@ export function readPendingInput(file: string): RestoredInput | null {
 	const messages = parsed.messages.filter(
 		(m): m is StoredMessage => typeof m?.text === 'string' || Array.isArray(m?.attachments),
 	)
-	if (messages.length === 0) return null
+	const notRun =
+		Number.isSafeInteger(parsed.notRun) && (parsed.notRun ?? 0) > 0 ? parsed.notRun : undefined
+	if (messages.length === 0 && notRun === undefined) return null
 	return {
+		...(notRun === undefined ? {} : { notRun }),
 		count: messages.length,
 		text: messages.map((m) => (typeof m.text === 'string' ? m.text : '')).join('\n'),
 		attachments: messages.flatMap((m) => (Array.isArray(m.attachments) ? m.attachments : [])),
@@ -145,13 +182,22 @@ export class PendingInputStore {
 		// reply was stopped and emptied the queue) must not overwrite the first.
 		if (!file || (file === this.#left && this.#file === undefined)) return
 		const messages = withHeld(messagesOf(prompts), held)
-		if (messages.length > 0) this.#write(file, messages)
+		const notRun = commandsIn(prompts)
+		if (messages.length > 0 || notRun > 0) this.#write(file, messages, notRun)
 		// Nothing left to keep, and this store wrote something for the file: it must not
 		// offer it again. A file this store never touched is not its to remove.
 		else if (file === this.#file && this.#seen !== '[]') this.#write(file, messages)
 		this.#left = file
 		this.#file = undefined
 		this.#seen = '[]'
+	}
+
+	/** The person was given what waited in `file`: from here on it holds only what the box has. */
+	given(file: string, held?: HeldInput): void {
+		this.#file = file
+		this.#left = undefined
+		this.#seen = ''
+		this.sync(file, [], held)
 	}
 
 	sync(file: string | undefined, prompts: readonly QueuedPrompt[], held?: HeldInput): void {
@@ -170,14 +216,15 @@ export class PendingInputStore {
 		this.#write(file, messages)
 	}
 
-	#write(file: string, messages: readonly StoredMessage[]): void {
+	#write(file: string, messages: readonly StoredMessage[], notRun = 0): void {
 		try {
-			if (messages.length === 0) rmSync(file, { force: true })
+			if (messages.length === 0 && notRun === 0) rmSync(file, { force: true })
 			else {
 				writeJsonAtomic(file, {
 					v: 1,
 					kind: 'pending-input',
 					messages,
+					...(notRun > 0 ? { notRun } : {}),
 				} satisfies PendingInputFile)
 			}
 		} catch {

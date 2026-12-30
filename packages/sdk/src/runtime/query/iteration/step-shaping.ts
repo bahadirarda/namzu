@@ -10,12 +10,13 @@ import {
 	createSystemMessage,
 	turnContextEntries,
 } from '../../../types/message/index.js'
-import type { ToolChoice } from '../../../types/provider/chat.js'
+import type { InferenceSpeed, ReasoningEffort, ToolChoice } from '../../../types/provider/chat.js'
 import type {
 	PrepareStepContext,
 	PrepareStepResult,
 	RecordedContextItem,
 	StepResult,
+	StepSetting,
 	StepVeto,
 } from '../../../types/session/index.js'
 import type { Skill } from '../../../types/skills/index.js'
@@ -205,6 +206,8 @@ export async function prepareStep(
 	skills?: readonly Skill[]
 	temperature?: number
 	maxResponseTokens?: number
+	effort?: StepSetting<ReasoningEffort>
+	speed?: StepSetting<InferenceSpeed>
 }> {
 	const { ctx } = shaping
 
@@ -277,6 +280,8 @@ export async function prepareStep(
 		skills?: readonly Skill[]
 		temperature?: number
 		maxResponseTokens?: number
+		effort?: StepSetting<ReasoningEffort>
+		speed?: StepSetting<InferenceSpeed>
 	} = {}
 
 	if (result.activeTools) {
@@ -317,6 +322,8 @@ export async function prepareStep(
 	if (result.maxResponseTokens !== undefined) {
 		prepared.maxResponseTokens = result.maxResponseTokens
 	}
+	if (result.effort !== undefined) prepared.effort = result.effort
+	if (result.speed !== undefined) prepared.speed = result.speed
 
 	return prepared
 }

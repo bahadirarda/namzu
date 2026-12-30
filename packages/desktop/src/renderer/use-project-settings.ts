@@ -6,6 +6,8 @@ import { plainErrorText } from './plain-error.js'
 export interface ProjectSettingsControls {
 	loading: boolean
 	settings: ProjectSettings
+	/** The saved values have been read: before that an empty one says nothing, and is not to be edited. */
+	read: boolean
 	error?: string
 	update(change: Parameters<NonNullable<DesktopApi['updateProjectSettings']>>[1]): Promise<boolean>
 }
@@ -16,6 +18,7 @@ export function useProjectSettings(projectId: string): ProjectSettingsControls {
 	const [state, setState] = useState<{
 		loading: boolean
 		settings: ProjectSettings
+		read?: true
 		error?: string
 	}>({
 		loading: true,
@@ -29,7 +32,7 @@ export function useProjectSettings(projectId: string): ProjectSettingsControls {
 		let current = true
 		setState({ loading: true, settings: {} })
 		void api.projectSettings(projectId).then(
-			(settings) => current && setState({ loading: false, settings }),
+			(settings) => current && setState({ loading: false, settings, read: true }),
 			(error) =>
 				current &&
 				setState({
@@ -40,7 +43,7 @@ export function useProjectSettings(projectId: string): ProjectSettingsControls {
 		)
 		const unsubscribe = api.onEvent((event) => {
 			if (event.kind === 'project-settings' && event.projectId === projectId)
-				setState((previous) => ({ ...previous, settings: event.settings }))
+				setState((previous) => ({ ...previous, settings: event.settings, read: true }))
 		})
 		return () => {
 			current = false
@@ -52,7 +55,7 @@ export function useProjectSettings(projectId: string): ProjectSettingsControls {
 			if (!api?.updateProjectSettings) return false
 			try {
 				const settings = await api.updateProjectSettings(projectId, change)
-				setState((previous) => ({ ...previous, settings, error: undefined }))
+				setState((previous) => ({ ...previous, settings, read: true, error: undefined }))
 				return true
 			} catch (error) {
 				setState((previous) => ({
@@ -64,5 +67,5 @@ export function useProjectSettings(projectId: string): ProjectSettingsControls {
 		},
 		[api, projectId],
 	)
-	return { ...state, update }
+	return { ...state, read: state.read === true, update }
 }

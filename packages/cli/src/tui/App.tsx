@@ -294,6 +294,7 @@ import {
 	type TerminalAsk,
 	type TerminalNotification,
 	agentNotificationEnabled,
+	desktopNotice,
 	permissionAsk,
 	terminalNotificationEnabled,
 	writeAgentTerminalNotification,
@@ -423,10 +424,6 @@ import {
 	unansweredReviewPark,
 	unarchiveConversation,
 } from '../integrations/sessions/store.js'
-import {
-	conversationMarkdown,
-	writeConversationExport,
-} from '../integrations/sessions/transcript-export.js'
 import { holdWorking } from '../integrations/sessions/working.js'
 import type { SideModel } from '../integrations/small-model/side-model.js'
 import { readSessionTreeCost } from '../integrations/spend/session-cost.js'
@@ -470,6 +467,7 @@ import {
 	uncommittedSentence,
 	worktreeOpenHint,
 } from '../integrations/worktrees/managed.js'
+import { keptProgram } from '../keep/program.js'
 import {
 	DELETE_ALL,
 	DELETE_ALL_RECORDED,
@@ -562,7 +560,9 @@ import {
 	humanPromptLabel,
 	humanPromptMeta,
 	isRecallableHumanPrompt,
+	isWaitingShellLine,
 	mergeUndeliveredLiveInput,
+	takenBackIntoBox,
 } from '../rounds/types.js'
 import {
 	EMPTY_WAKE_SNAPSHOT,
@@ -865,8 +865,10 @@ import {
 	fastModeVerdict,
 	fastOffMessage,
 	fastOnMessage,
+	fastTiming,
 	launchFastOutcome,
 	requestedFastTier,
+	runningReplySpeed,
 	speedViewFor,
 } from './fast-mode.js'
 import type { FolderSwitch, SessionPick } from './folder-switch.js'
@@ -893,6 +895,14 @@ import {
 	hypermodeTail,
 } from './hypermode.js'
 import { endedBackgroundRow, jobExitRow, monitorEndRow } from './job-exit-row.js'
+import {
+	answerBackground,
+	choiceOf,
+	goesToRunning,
+	otherWork,
+	runningElsewhere,
+	useKeptSession,
+} from './kept-session.js'
 import { startKeybindings } from './keybindings-watch.js'
 import { ensureKeybindingsFile, keybindingsPath } from './keybindings.js'
 import {
@@ -975,6 +985,8 @@ import {
 	type HeldInput,
 	PENDING_INPUT_FILE,
 	PendingInputStore,
+	leftWaitingLine,
+	notRunLine,
 	readPendingInput,
 } from './pending-input.js'
 import {
@@ -1083,8 +1095,10 @@ import {
 	EFFORT_LIST_HINTS,
 	SESSION_KEY,
 	effortPickedLine,
+	modelPanelHints,
 	modelPickedLine,
 	saveDefaultEffort,
+	savedModelNotes,
 	settingsReadOptions,
 	withSavedEffort,
 } from './scope-choice.js'
@@ -1176,6 +1190,7 @@ import { describeReducedMotion, saveReducedMotion, saveTheme } from './theme-com
 import { THEME_CHOICES, type ThemeSetting } from './theme-palettes.js'
 import {
 	ThemeEpochContext,
+	detectedBackground,
 	savedThemeSetting,
 	setThemePreview,
 	shownTheme,
@@ -1891,6 +1906,12 @@ type ChoicePickerState = {
 			readonly provider: ProviderId
 			readonly values: readonly string[]
 			readonly options: readonly ChoicePickerOption[]
+			/** Said in place of the rows until the provider's list arrives. */
+			readonly loading?: string
+			/** Enter saves the model as the default and `s` keeps it to this conversation. */
+			readonly saves: boolean
+			/** `/` began a search, so the next `s` is a letter of it. */
+			readonly searching?: boolean
 	  }
 	| {
 			readonly kind: 'reasoning-effort'
@@ -2497,6 +2518,27 @@ interface StartupSubmit {
 type HumanQueuedPrompt = RoundHumanQueuedPrompt<TriggerId>
 type LiveInput = RoundLiveInput<TriggerId>
 type ActiveTurnInbox = RoundActiveTurnInbox<TriggerId>
+
+/** Save the picked provider and model as what the next launch starts on. */
+function savePrimaryAsDefault(prefs: Preferences, detected: readonly DetectedProvider[]): void {
+	const file = readPreferences()
+	const saved = preferencesToSave(
+		prefs,
+		file.status === 'ok'
+			? withoutAccounts(file.prefs, prefs.providers[0]?.id ?? '', accountRemoved)
+			: null,
+	)
+	// One that was on this session's account and cannot start without it is no default
+	// to save: the file keeps the last.
+	if (
+		saved.providers[0]?.account === prefs.providers[0]?.account ||
+		credentialGap(saved, detected) === null
+	)
+		writePreferences(saved)
+}
+
+/** A line that ends without a full stop, followed by a sentence when there is one. */
+const sentenceAfter = (text: string): string => (text ? `.${text}` : '')
 type HandoffPark = RoundHandoffPark<TriggerId>
 
 interface AccountActions {
@@ -3100,8 +3142,11 @@ function AppBody({
 	const chooserDraftRef = useRef<Omit<ComposerDraft, 'token'> | null>(null)
 	// How the next pick from the effort list is kept: `s` holds it to this conversation.
 	const effortScopeRef = useRef<'default' | 'conversation'>('default')
+	/** Counts the changes, so a running reply knows a level chosen since it began from the one it has. */
+	const reasoningEffortChangesRef = useRef(0)
 	const setReasoningEffort = useCallback((next: ReasoningEffort | undefined) => {
 		reasoningEffortRef.current = next
+		reasoningEffortChangesRef.current += 1
 		setReasoningEffortState(next)
 	}, [])
 	/** A launch or saved level still waiting for its session's levels to be known. */
@@ -3428,12 +3473,18 @@ function AppBody({
 		},
 		[shellRecordDir, setAsideShellRecordsGoneOn],
 	)
-	// The `!` command that is running, if any. It runs beside a reply, one at a
-	// time; Esc and Ctrl+C stop it once no reply is left to stop.
+	// The `!` command that is running, if any, one at a time. Typed during a reply
+	// it waits for the reply's end; a message sent while it runs is answered beside
+	// it. Esc and Ctrl+C stop it once no reply is left to stop.
 	const shellRunRef = useRef<AbortController | null>(null)
 	/** The `!` command `shellRunRef` stops, for what an exit says it would end. */
 	const shellCommandRef = useRef('')
-	const shellFromRef = useRef<{ owner: SessionId | undefined; generation: number } | null>(null)
+	const shellFromRef = useRef<{
+		owner: SessionId | undefined
+		generation: number
+		/** It waited in the queue: what waits behind it starts after it. */
+		queued: boolean
+	} | null>(null)
 	const habitsSaidRef = useRef(new Set<string>())
 	/** Whether the message box has a use for Esc of its own: a menu, a history search, shell mode. */
 	const composerTakesEscapeRef = useRef(false)
@@ -3980,31 +4031,16 @@ function AppBody({
 		setSelection: setSelectedChoice,
 	} = useSelectionIndex(0)
 	/** Picks a model by `provider/model`; assigned once `selectModelIntent` exists. */
-	const chooseModelRef = useRef<(query: string) => void>(() => {})
-	/**
-	 * Panels a command opened while a reply was running close by themselves when
-	 * the reply ends. `slashWhileReplyRef` is true only for the synchronous part
-	 * of such a command, so a chooser the reply itself raises (a question to the
-	 * operator, a limit) is never taken for one of these.
-	 */
-	const slashWhileReplyRef = useRef(false)
+	const chooseModelRef = useRef<(query: string, keep?: 'default' | 'conversation') => void>(
+		() => {},
+	)
 	/** What was queued behind a command that waited for the reply, while that command starts. */
 	const resumeOpeningRef = useRef(false)
 	const resumeSwitchingRef = useRef(false)
 	/** A launch that asked for the picker: its message is for the conversation chosen there. */
 	const launchAwaitsChoiceRef = useRef(initialCtx.openResumePicker !== undefined)
 	const queuedBehindCommandRef = useRef<ReturnType<typeof roundQueue.items> | null>(null)
-	const retireAtTurnEndRef = useRef<ChoicePickerState | null>(null)
-	/** A text question was asked from a screen that closes with the running reply. */
-	const askedBesideReplyRef = useRef(false)
 	const setChoicePicker = useCallback((next: ChoicePickerState | null) => {
-		// A screen opened while a reply ran goes when the reply ends, however often it was redrawn.
-		const redraws =
-			choicePickerRef.current !== null && retireAtTurnEndRef.current === choicePickerRef.current
-		const answered = askedBesideReplyRef.current
-		if (next !== null) askedBesideReplyRef.current = false
-		if (next !== null && (slashWhileReplyRef.current || redraws || answered))
-			retireAtTurnEndRef.current = next
 		choicePickerRef.current = next
 		choiceQueryRef.current = ''
 		setChoiceQuery('')
@@ -4040,7 +4076,7 @@ function AppBody({
 		effort?: { readonly was: ReasoningEffort | undefined }
 	}>({})
 	/** The default level was asked for by name, so the saved one is not sent in its place. */
-	const effortDefaultHeldRef = useRef(false)
+	const effortDefaultHeldRef = useRef(initialCtx.launchSettings?.defaultEffort === true)
 	/** What the two memory switches were when each conversation started, across sessions rebuilt. */
 	const memorySwitchesRef = useRef(new Map<string, { recall: boolean; generate: boolean }>())
 	/** The settings screen to come back to once what one of its rows opened is closed. */
@@ -4940,12 +4976,66 @@ function AppBody({
 		readonly beforeRefusal?: boolean
 		/** The `pre_model_switch` hooks already answered when the pick was used live. */
 		readonly hooked?: boolean
+		/** How the pick is still to be kept: saved as the default, or held to this conversation. */
+		readonly keep?: 'default' | 'conversation'
+		/** Nothing was held by a failed reply when it was picked. */
+		readonly beforeFailure?: boolean
 	} | null>(null)
+	/** The count of effort changes when the reply that a held pick belongs to began. */
+	const heldPickEffortRef = useRef(0)
+	/** Reviews being put together. Each keeps its place: nothing behind it starts before it. */
+	const reviewsComposingRef = useRef(0)
+	/**
+	 * A review was asked for before anything that waits now, so it goes in front.
+	 * After a failed reply it goes behind what that reply held, as a message does.
+	 */
+	const sendReview = useCallback(
+		(review: QueuedPrompt) => {
+			const waiting = roundQueueRef.current.items()
+			const pause = roundQueueRef.current.pause()
+			advanceQueueContinuation()
+			replaceQueued(
+				pause !== null && pause.source !== 'operator-interrupt'
+					? [...waiting, review]
+					: [review, ...waiting],
+			)
+		},
+		[advanceQueueContinuation, replaceQueued],
+	)
+	const sendReviewWhenReady = useCallback(
+		(text: Promise<string>, held: { attachments?: MessageAttachment[] } = {}) => {
+			reviewsComposingRef.current += 1
+			void text
+				.then((text) => {
+					if (!appLifetime.signal.aborted) sendReview({ kind: 'human', text, ...held })
+				})
+				.finally(() => {
+					reviewsComposingRef.current -= 1
+					setQueueSettleVersion((version) => version + 1)
+				})
+		},
+		[appLifetime, sendReview],
+	)
+	/** Names being looked up in the model lists beside a reply. Nothing starts until they are settled. */
+	const modelLookupsRef = useRef(0)
+	/** Models asked for so far, and the latest of them that was found: an earlier one is then dropped. */
+	const modelPicksRef = useRef(0)
+	const modelFoundRef = useRef(0)
+	const modelSwitchPending = (): boolean =>
+		pendingModelSwitchRef.current !== null || modelLookupsRef.current > 0
 	/**
 	 * A refusal handed the running reply to a fallback model. The kernel's pin
 	 * holds for the rest of that reply, so a pick made now is held, not used live.
 	 */
 	const refusalFallbackActiveRef = useRef(false)
+	/** How the running reply began, for the lines that say when a change counts. */
+	const replyBeganRef = useRef<{
+		readonly fast: FastTier | undefined
+		/** The count of effort changes as it began. */
+		readonly effortChanges: number
+		/** A trigger pinned the effort for the whole reply. */
+		readonly effortPinned: boolean
+	} | null>(null)
 	const liveModelPickRef = useRef<{
 		readonly session: AgentSession
 		readonly model: string
@@ -5505,6 +5595,11 @@ function AppBody({
 	// the conversation's own folder as it changes, so a quit or a crash does not
 	// lose it; a resume puts it back in the box. See `./pending-input.ts`.
 	const pendingInputStoreRef = useRef(new PendingInputStore())
+	/** The program is being ended: what waits is saved, and none of it starts any more. */
+	const leavingRef = useRef(false)
+	/** Messages handed to a held session from outside, not yet a turn. */
+	const saidRef = useRef<NonNullable<ReturnType<typeof launchMessageOf>>[]>([])
+	const [saidVersion, setSaidVersion] = useState(0)
 	const pendingSteersRef = useRef(pendingSteers)
 	pendingSteersRef.current = pendingSteers
 	const pendingInputFile = useCallback(
@@ -5523,7 +5618,15 @@ function AppBody({
 		[],
 	)
 	const waitingMessages = useCallback(
-		() => mergeUndeliveredLiveInput(roundQueueRef.current.items(), pendingSteersRef.current),
+		(): readonly QueuedPrompt[] => [
+			...mergeUndeliveredLiveInput(roundQueueRef.current.items(), pendingSteersRef.current),
+			// Its sender was told it had arrived, so it is kept like one typed here.
+			...saidRef.current.map(({ text }) => ({
+				kind: 'human' as const,
+				text,
+				recallable: true as const,
+			})),
+		],
 		[],
 	)
 	/**
@@ -5542,6 +5645,7 @@ function AppBody({
 		text: string
 		attachments: readonly MessageAttachment[]
 		aside?: { readonly text: string; readonly attachments?: readonly MessageAttachment[] }
+		full?: string
 	}>({
 		text: '',
 		attachments: [],
@@ -5558,6 +5662,19 @@ function AppBody({
 			attachments: [...(aside?.attachments ?? []), ...attachments],
 			triggers: held.triggers,
 		}
+	}, [])
+	/**
+	 * What is in the box where this process goes and the conversation does not: a held program is
+	 * ended with nobody there, and `/background` moves an ordinary one. A draft, or one set aside
+	 * with Ctrl+S, comes back in the box with the conversation.
+	 */
+	const draftToKeep = useCallback((): HeldInput | undefined => {
+		if (keptProgram() === undefined && ctxRef.current.handOff?.next === undefined) return undefined
+		const { aside, text, full, attachments } = boxContentRef.current
+		const whole = [aside?.text, full ?? text].filter((part) => part?.trim()).join('\n')
+		const files = [...(aside?.attachments ?? []), ...attachments]
+		if (whole === '' && files.length === 0) return undefined
+		return { text: whole, attachments: files, triggers: [] }
 	}, [])
 	const onDraftContent = useCallback(
 		(content: typeof boxContentRef.current) => {
@@ -5579,15 +5696,17 @@ function AppBody({
 	// queued is written once the conversation has one.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: the set is read through refs; these are the triggers
 	useEffect(() => {
+		if (leavingRef.current) return
 		pendingInputStoreRef.current.sync(pendingInputFile(), waitingMessages(), currentHeld())
-	}, [queued, pendingSteers, state, pendingInputFile, waitingMessages, currentHeld])
+	}, [queued, pendingSteers, saidVersion, state, pendingInputFile, waitingMessages, currentHeld])
 	/**
 	 * The conversation is about to be left: what waits stays in its folder for when
 	 * it is resumed. On a quit the box's restored text stays with it; on a switch to
 	 * another conversation the box goes with the person, so it is not left behind.
+	 * `along` goes to the next conversation too. Answers what to say of the rest.
 	 */
 	const leaveWaitingMessages = useCallback(
-		(withBox: boolean) => {
+		(withBox: boolean, along: readonly QueuedPrompt[] = []): string | undefined => {
 			// A command's record that waits for a turn of its own stays with this conversation.
 			const waiting = roundQueueRef.current.items()
 			const records = waiting.flatMap((item) =>
@@ -5606,22 +5725,30 @@ function AppBody({
 				keepShellRecords(records)
 				replaceQueued(waiting.filter((item) => !(item.kind === 'human' && item.shell)))
 			}
+			const file = pendingInputFile()
+			const left = waitingMessages().filter((item) => !along.includes(item))
 			pendingInputStoreRef.current.leave(
-				pendingInputFile(),
-				waitingMessages(),
-				withBox ? currentHeld() : undefined,
+				file,
+				left,
+				withBox ? (currentHeld() ?? draftToKeep()) : undefined,
 			)
+			// Said to this conversation, so it does not go on to the next one.
+			if (file) saidRef.current = []
+			return leftWaitingLine(left)
 		},
-		[currentHeld, keepShellRecords, pendingInputFile, replaceQueued, waitingMessages],
+		[currentHeld, draftToKeep, keepShellRecords, pendingInputFile, replaceQueued, waitingMessages],
 	)
 	/**
 	 * A resumed conversation's unsent messages go back to the box, in the order
 	 * they were sent, after whatever is already typed there. They are not sent:
-	 * the person decides. Returns the row to show, or undefined when nothing was
-	 * waiting.
+	 * the person decides. Returns the row to show, and whether anything went to the
+	 * box, or undefined when nothing was waiting.
 	 */
 	const restoreWaitingMessages = useCallback(
-		(sessionId: SessionId, from?: CliSessions): string | undefined => {
+		(
+			sessionId: SessionId,
+			from?: CliSessions,
+		): { readonly line: string; readonly toBox: boolean } | undefined => {
 			const file = pendingInputFile(sessionId, from)
 			const restored = file ? readPendingInput(file) : null
 			if (!restored || !file) {
@@ -5631,13 +5758,18 @@ function AppBody({
 				}
 				return undefined
 			}
+			const notRun = restored.notRun ? notRunLine(restored.notRun) : ''
+			if (restored.count === 0) {
+				pendingInputStoreRef.current.given(file, currentHeld())
+				return { line: notRun, toBox: false }
+			}
 			const typed = boxContentRef.current
 			const hadTyped = typed.text.trim().length > 0 || typed.attachments.length > 0
 			const text = hadTyped ? `${typed.text.replace(/\n+$/, '')}\n${restored.text}` : restored.text
 			const attachments = [...(hadTyped ? typed.attachments : []), ...restored.attachments]
 			const triggers = restored.triggers
 			heldInputRef.current = { phase: 'pending', text, attachments, triggers }
-			pendingInputStoreRef.current.sync(file, [], currentHeld())
+			pendingInputStoreRef.current.given(file, currentHeld())
 			composerDraftTokenRef.current += 1
 			setComposerDraft({
 				token: composerDraftTokenRef.current,
@@ -5646,12 +5778,17 @@ function AppBody({
 				...(triggers.length > 0 ? { triggers: triggers as TriggerId[] } : {}),
 			})
 			const n = restored.count
-			return `${n} message${n === 1 ? '' : 's'} you had waiting ${n === 1 ? 'is' : 'are'} back in the box${hadTyped ? ', after what you had typed' : ''}. Press Enter to send.`
+			return {
+				line: `${n} message${n === 1 ? '' : 's'} you had waiting ${n === 1 ? 'is' : 'are'} back in the box${hadTyped ? ', after what you had typed' : ''}. Press Enter to send.${notRun && ` ${notRun}`}`,
+				toBox: true,
+			}
 		},
 		[currentHeld, pendingInputFile],
 	)
 	const exitNow = useCallback(() => {
-		// Whatever still waits stays in the conversation's folder for the next resume.
+		// Whatever still waits stays in the conversation's folder for the next resume. Closing
+		// takes a while; nothing that waits starts in it.
+		leavingRef.current = true
 		leaveWaitingMessages(true)
 		onExitSummary?.(
 			phaseRef.current === 'unhealthy'
@@ -5718,8 +5855,6 @@ function AppBody({
 			],
 			leave: leaveScreen,
 		})
-		// It is a question, not a panel beside the reply: the reply's end must not close it.
-		retireAtTurnEndRef.current = null
 	}, [
 		leaveScreen,
 		setAgentSurface,
@@ -5946,6 +6081,21 @@ function AppBody({
 		(generation = conversationGenRef.current): boolean =>
 			[...unsettledTurnGenerationsRef.current.values()].some((g) => g === generation),
 		[],
+	)
+	/** Whether anything would end or be lost if this process left now. */
+	const busyNow = useCallback(
+		(): boolean =>
+			abortRef.current !== null ||
+			hasUnsettledTurn() ||
+			// A message sent but not yet begun is in neither the queue nor a turn.
+			admissionRef.current !== null ||
+			stateRef.current !== 'idle' ||
+			compactingRef.current ||
+			roundQueueRef.current.items().length > 0 ||
+			(scheduleRef.current?.hasPending() ?? false) ||
+			otherWork() ||
+			stoppedByExit().lines.length > 0,
+		[hasUnsettledTurn, stoppedByExit],
 	)
 	/**
 	 * Serializes operations that replace or fork the active history.
@@ -6718,7 +6868,9 @@ function AppBody({
 			replaceQueued(remaining)
 			if (remaining.length === 0) setQueuePause(null)
 			return {
-				text: prompt.recallText ?? prompt.text,
+				...(isWaitingShellLine(prompt)
+					? { text: prompt.text.slice(1), shell: true as const }
+					: { text: prompt.recallText ?? prompt.text }),
 				...(prompt.attachments ? { attachments: prompt.attachments } : {}),
 				...(prompt.triggers ? { triggers: prompt.triggers } : {}),
 				...(prompt.pasted ? { pasted: prompt.pasted } : {}),
@@ -6741,20 +6893,20 @@ function AppBody({
 	 * not read yet and the ones queued for after it, moves into the box in the
 	 * order they were sent, one per line. Nothing is sent. A waiting item that is
 	 * not a typed message (a notice) stays where it is, and with `messagesOnly`
-	 * so does a typed command: a stop never joins text onto a command line.
+	 * so does a typed command: a stop never joins text onto a command line. The last
+	 * `!` line comes back only when nothing but those waits, and puts the box in shell mode.
 	 */
 	const takeAllPending = useCallback(
 		(messagesOnly?: boolean): Omit<ComposerDraft, 'token'> | null => {
 			const steers = activeTurnInboxRef.current?.withdraw() ?? []
 			const waiting = mergeUndeliveredLiveInput(roundQueueRef.current.items(), steers)
-			const taken = waiting
-				.filter(isRecallableHumanPrompt)
-				.filter((prompt) => !(messagesOnly && prompt.command))
+			const taken = takenBackIntoBox(waiting, messagesOnly)
 			if (taken.length === 0) return null
 			const leaving = new Set<QueuedPrompt>(taken)
 			const remaining = waiting.filter((prompt) => !leaving.has(prompt))
 			replaceQueued(remaining)
 			if (remaining.length === 0) setQueuePause(null)
+			if (isWaitingShellLine(taken[0])) return { text: taken[0]?.text.slice(1) ?? '', shell: true }
 			const attachments = taken.flatMap((prompt) => prompt.attachments ?? [])
 			const triggers = [...new Set(taken.flatMap((prompt) => prompt.triggers ?? []))]
 			const texts = taken.map((prompt) => prompt.recallText ?? prompt.text)
@@ -7734,6 +7886,15 @@ function AppBody({
 		}
 	}, [initialCtx])
 
+	/** When a level or hypermode changed beside a running reply counts. */
+	const settingTiming = useCallback((level: boolean, hypermodeToo: boolean): string => {
+		if (!level || (activeTurnInboxRef.current && replyBeganRef.current?.effortPinned))
+			return ' It applies from the next reply.'
+		return hypermodeToo
+			? ' The level applies from your next message, hypermode from the next reply.'
+			: ' It applies from your next message.'
+	}, [])
+
 	const applyEffortChoice = useCallback(
 		(choice: {
 			readonly command?: string
@@ -7785,9 +7946,9 @@ function AppBody({
 				if (refusal) pushMessage('system', refusal)
 				return
 			}
-			// A reply being written has already taken its level and its hypermode; the
-			// pick is read again when the next message starts, so it is never refused
-			// and never changes the request in flight.
+			// A reply being written keeps its level until a message sent into it brings
+			// the new one, and its hypermode to its end. Neither is ever refused, and
+			// neither changes the request in flight.
 			const replyRunning = state !== 'idle' || abortRef.current !== null || hasUnsettledTurn()
 			const hasLevels = (session.reasoningEffortLevels?.length ?? 0) > 0
 			let effortNow = reasoningEffortRef.current
@@ -7833,7 +7994,10 @@ function AppBody({
 						: hypermodeOffMessage(effortNow, hasLevels)
 				}
 			}
-			if (text) say(replyRunning ? `${text} It applies from your next message.` : text)
+			if (text) {
+				const timing = replyRunning ? settingTiming(changesLevel, wantHypermode !== undefined) : ''
+				say(`${text}${/[.!?]$/.test(text) ? timing : sentenceAfter(timing)}`)
+			}
 			if (refusal) pushMessage('system', refusal)
 		},
 		[
@@ -7844,6 +8008,7 @@ function AppBody({
 			session,
 			setHypermode,
 			setReasoningEffort,
+			settingTiming,
 			settingsProfile,
 			state,
 		],
@@ -7898,15 +8063,32 @@ function AppBody({
 			}
 			// `off` ends whichever tier is running, not only the one named.
 			const wanted = on === false ? undefined : requestedFastTier(was, tier)
+			const timing = (from: FastTier | undefined, to: FastTier | undefined): string => {
+				const began = activeTurnInboxRef.current ? replyBeganRef.current : null
+				return began ? fastTiming(began.fast, from, to) : ''
+			}
 			if (wanted === undefined) {
 				setFastMode(undefined)
-				if (was !== undefined) say(fastOffMessage(was))
+				if (was !== undefined) say(`${fastOffMessage(was)}${sentenceAfter(timing(was, undefined))}`)
 				return
 			}
+			// A model picked beside the reply is the one its next request goes to.
+			const picked = liveModelPickRef.current
+			const model = picked?.session === session ? picked.model : session.modelSummary
 			const verdict = await fastModeVerdict(
 				session.providerId,
-				session.modelSummary,
-				await fastModeOptionsFor(session, wanted),
+				model,
+				await fastModeOptionsFor(
+					{
+						...(session.providerId !== undefined ? { providerId: session.providerId } : {}),
+						modelSummary: model,
+						speedTiersFor: session.speedTiersFor,
+						...(session.otherHost !== undefined ? { otherHost: session.otherHost } : {}),
+						reasoningSettled: session.reasoningSettled,
+						readModelFacts: session.readModelFacts,
+					},
+					wanted,
+				),
 			)
 			// The list may just have answered: the menu follows what it said.
 			const view = await speedViewFor(session)
@@ -7917,8 +8099,9 @@ function AppBody({
 				pushMessage('system', verdict.reason)
 				return
 			}
+			const before = fastModeRef.current
 			setFastMode(verdict.tier)
-			say(fastOnMessage(verdict))
+			say(`${fastOnMessage(verdict)}${sentenceAfter(timing(before, verdict.tier))}`)
 		},
 		[pushCommandResult, pushMessage, session, setFastMode],
 	)
@@ -7945,16 +8128,10 @@ function AppBody({
 			note('Thinking cannot be switched off for this model · /effort sets how much it thinks')
 			return
 		}
-		if (
-			state !== 'idle' ||
-			abortRef.current !== null ||
-			hasUnsettledTurn() ||
-			permissionResolveRef.current !== null ||
-			compactingRef.current
-		) {
-			note('Wait for the reply to finish before changing thinking')
-			return
-		}
+		const timing =
+			state !== 'idle' || abortRef.current !== null || hasUnsettledTurn()
+				? sentenceAfter(settingTiming(true, false))
+				: ''
 		heldEffortRef.current = null
 		launchEffortPendingRef.current = undefined
 		savedEffortPendingRef.current = undefined
@@ -7963,13 +8140,21 @@ function AppBody({
 			const back = thinkingOffFromRef.current
 			setReasoningEffort(back && levels.includes(back) ? back : undefined)
 			thinkingOffFromRef.current = undefined
-			note('Thinking on')
+			note(`Thinking on${timing}`)
 			return
 		}
 		thinkingOffFromRef.current = reasoningEffortRef.current
 		setReasoningEffort('none')
-		note('Thinking off')
-	}, [addNotice, effortUnknown, hasUnsettledTurn, session, setReasoningEffort, state])
+		note(`Thinking off${timing}`)
+	}, [
+		addNotice,
+		effortUnknown,
+		hasUnsettledTurn,
+		session,
+		setReasoningEffort,
+		settingTiming,
+		state,
+	])
 
 	const stepReasoningEffort = useCallback(
 		(direction: 'lower' | 'raise'): void => {
@@ -8378,6 +8563,9 @@ function AppBody({
 						throw new Error('The active conversation changed before the export finished.')
 					}
 
+					const { conversationMarkdown, writeConversationExport } = await import(
+						'../integrations/sessions/transcript-export.js'
+					)
 					const projected = await conversationMarkdown(source.sessions, source.sessionId)
 					if (destination.kind === 'file') {
 						const written = await writeConversationExport(
@@ -8809,6 +8997,9 @@ function AppBody({
 			if (picker.kind === 'review-preset') {
 				if (reviewChoiceInFlightRef.current) return
 				if (value === 'custom') {
+					// The review keeps its place ahead of what waits while it is being worded.
+					if (roundQueueRef.current.items().length > 0 && roundQueueRef.current.pause() === null)
+						setQueuePause({ outcome: 'stopped', source: 'operator-interrupt', writing: true })
 					setChoicePicker(null)
 					composerDraftTokenRef.current += 1
 					const { level, fix, comment } = reviewOptionsRef.current
@@ -8897,8 +9088,7 @@ function AppBody({
 							pushMessage('system', review.reason)
 							return
 						}
-						advanceQueueContinuation()
-						enqueueQueued({ kind: 'human', text: review.prompt })
+						sendReview({ kind: 'human', text: review.prompt })
 						setChoicePicker(null)
 					} finally {
 						if (reviewChoiceInFlightRef.current === operation) {
@@ -8927,8 +9117,7 @@ function AppBody({
 							pushSystem('error', review.reason)
 							return
 						}
-						advanceQueueContinuation()
-						enqueueQueued({ kind: 'human', text: review.prompt })
+						sendReview({ kind: 'human', text: review.prompt })
 						setChoicePicker(null)
 					} finally {
 						if (reviewChoiceInFlightRef.current === operation) {
@@ -8941,16 +9130,9 @@ function AppBody({
 			if (picker.kind === 'review-commit') {
 				const { sha } = value as ReviewCommit
 				setChoicePicker(null)
-				void withReviewMethod(
-					ctx.cwd,
-					commitReviewPrompt(sha),
-					{ kind: 'commit', sha },
-					reviewAsk(),
-				).then((text) => {
-					if (appLifetime.signal.aborted) return
-					advanceQueueContinuation()
-					enqueueQueued({ kind: 'human', text })
-				})
+				sendReviewWhenReady(
+					withReviewMethod(ctx.cwd, commitReviewPrompt(sha), { kind: 'commit', sha }, reviewAsk()),
+				)
 				return
 			}
 			setChoicePicker(null)
@@ -8965,7 +9147,12 @@ function AppBody({
 				return
 			}
 			if (picker.kind === 'model-live') {
-				chooseModelRef.current(`${picker.provider}/${value as string}`)
+				const scope = effortScopeRef.current
+				effortScopeRef.current = 'default'
+				chooseModelRef.current(
+					`${picker.provider}/${value as string}`,
+					picker.saves ? scope : undefined,
+				)
 				return
 			}
 			if (picker.kind === 'decision-setup') {
@@ -9326,9 +9513,17 @@ function AppBody({
 			// Read now: a change made while a reply runs holds for its own notice.
 			const tui = ctxRef.current.tui
 			if (!terminalNotificationEnabled(tui?.notifications, notification)) return
-			if (heldWhileLooking(tui?.notifyWhen)) return
 			const conversation =
 				conversationNamesRef.current.named ?? conversationNamesRef.current.generated
+			// Left running with nobody looking: there is no terminal, so the system says it.
+			if (keptProgram()?.watched() === false) {
+				const notice = desktopNotice(
+					conversation ? { ...notification, conversation } : notification,
+				)
+				osRunNotifier()(notice.title, notice.body)
+				return
+			}
+			if (heldWhileLooking(tui?.notifyWhen)) return
 			const result = writeTerminalNotification(
 				conversation ? { ...notification, conversation } : notification,
 				tui?.notificationMethod ?? 'auto',
@@ -9651,7 +9846,7 @@ function AppBody({
 							{
 								id: nextId(),
 								role: 'system' as const,
-								content: restoredWaiting,
+								content: restoredWaiting.line,
 								glyph: systemRowStyle('notice').glyph,
 								glyphColor: systemRowStyle('notice').color,
 							},
@@ -9662,7 +9857,7 @@ function AppBody({
 				pushMessage('system', folderNoticeRef.current)
 				folderNoticeRef.current = undefined
 			}
-			await offerUnfinishedReply(sessions, sessionId, journalOf(restored), !!restoredWaiting)
+			await offerUnfinishedReply(sessions, sessionId, journalOf(restored), restoredWaiting?.toBox)
 			setHistory(promptHistoryFromConversation([...restored, ...unsentShell]))
 			const persistedOutput = latestAssistantOutput(restored)
 			lastCompletedOutputRef.current = persistedOutput
@@ -9785,6 +9980,13 @@ function AppBody({
 				readonly auto?: boolean
 				/** The same provider and model are rebuilt, so the chosen effort stays. */
 				readonly keepEffort?: boolean
+				/**
+				 * The count of effort changes to measure from: a level changed since is the
+				 * person's answer for their next message, so the new model keeps it.
+				 */
+				readonly keepEffortChangedSince?: number
+				/** Chosen before the reply failed: it is no word to go on with what waits. */
+				readonly keepQueueHeld?: boolean
 				/** The pick was held to this conversation, and the line after says so. */
 				readonly sessionOnly?: boolean
 			} = {},
@@ -10147,6 +10349,21 @@ function AppBody({
 				}
 			}
 			for (const folder of removedFoldersRef.current) s.directories?.remove?.(folder)
+			/** A level chosen beside the reply the pick was made in is carried to the new model. */
+			const carriesEffort = () =>
+				options.keepEffortChangedSince !== undefined &&
+				reasoningEffortChangesRef.current !== options.keepEffortChangedSince
+			// What waits for the switch goes out with that level, so its levels are known first.
+			if (carriesEffort() && s.reasoningEffortLevels === undefined && s.reasoningSettled) {
+				await new Promise<void>((resolve) => {
+					signal?.addEventListener('abort', () => resolve(), { once: true })
+					void s.reasoningSettled?.then(() => resolve())
+				})
+				if (signal?.aborted) {
+					void s.close()
+					return
+				}
+			}
 			let commands: ReturnType<typeof discoverUserCommands>
 			try {
 				options.beforePublish?.()
@@ -10161,22 +10378,7 @@ function AppBody({
 						})
 				// Construction and validation precede the saved change. There is no
 				// await between this atomic write and publishing the usable session.
-				if (persistSelection && !definition) {
-					const file = readPreferences()
-					const saved = preferencesToSave(
-						prefs,
-						file.status === 'ok'
-							? withoutAccounts(file.prefs, prefs.providers[0]?.id ?? '', accountRemoved)
-							: null,
-					)
-					// One that was on this session's account and cannot start without it is no default
-					// to save: the file keeps the last.
-					if (
-						saved.providers[0]?.account === prefs.providers[0]?.account ||
-						credentialGap(saved, detectedNow) === null
-					)
-						writePreferences(saved)
-				}
+				if (persistSelection && !definition) savePrimaryAsDefault(prefs, detectedNow)
 			} catch (error) {
 				try {
 					await s.close()
@@ -10271,10 +10473,18 @@ function AppBody({
 			// above, so they leave the current session selection untouched. Hypermode
 			// does not depend on effort, so it survives the switch as it is, and the
 			// new model starts at its own default effort.
-			if (signal !== undefined && !options.keepEffort) {
+			const carried = carriesEffort() ? reasoningEffortRef.current : undefined
+			// A driver may refuse a level for a model that names none.
+			const refused = s.reasoningEffortLevels === undefined ? carried : undefined
+			if (signal !== undefined && !options.keepEffort && (!carriesEffort() || refused)) {
 				setReasoningEffort(undefined)
 				effortDefaultHeldRef.current = false
 			}
+			if (refused)
+				pushMessage(
+					'system',
+					`${refused} is not offered by ${s.modelSummary ?? 'this model'}; using the provider default.`,
+				)
 			// Re-hydration (a provider switch via /model) builds a second session;
 			// without this the first one's tool-server child processes stay alive
 			// for the rest of the TUI's life.
@@ -10392,7 +10602,8 @@ function AppBody({
 			if (
 				signal !== undefined &&
 				held?.outcome !== 'paused' &&
-				held?.source !== 'operator-interrupt'
+				held?.source !== 'operator-interrupt' &&
+				!(held && options.keepQueueHeld)
 			)
 				advanceQueueContinuation()
 			if (s.hasProvider) {
@@ -12970,8 +13181,45 @@ function AppBody({
 		}
 	}, [resumeOrder, resumeOthers, setSelectedResume])
 
+	/**
+	 * A conversation left running is shown where it runs, never opened here a second time. True when
+	 * it was, so the caller opens nothing.
+	 */
+	const showIfRunning = useCallback(
+		async (conversationId: string): Promise<boolean> => {
+			if (conversationId === scopeRef.current?.sessionId) return false
+			// Committed before the question is asked: a second Enter or an Esc must not land meanwhile.
+			resumeCommittedRef.current = true
+			resumeSwitchingRef.current = true
+			const running = await runningElsewhere(conversationId)
+			resumeCommittedRef.current = false
+			resumeSwitchingRef.current = false
+			if (running === undefined) return false
+			const handOff = ctxRef.current.handOff
+			const held = keptProgram() !== undefined
+			if (handOff && goesToRunning({ held, canHandOver: true, busy: busyNow() })) {
+				// What this launch was to send goes with it, and becomes that one's next turn.
+				const settings = initialCtx.launchSettings
+				const message =
+					launchMessageRef.current !== undefined && settings?.pipedLate !== true
+						? { typed: settings?.message, piped: settings?.piped }
+						: undefined
+				handOff.next = { kind: 'attach', id: running, ...(message ? { message } : {}) }
+				exitNow()
+				return true
+			}
+			setPhase('ready')
+			pushMessage(
+				'system',
+				`That conversation is running in the background: namzu attach ${running}`,
+			)
+			return true
+		},
+		[busyNow, exitNow, initialCtx, pushMessage],
+	)
 	const moves = useConversationMoves({
 		initial: initialCtx,
+		showIfRunning,
 		folders,
 		onOpenSession,
 		ctxRef,
@@ -13505,8 +13753,7 @@ function AppBody({
 			// cleared `abortRef`, while the passive queue pump is paused behind this
 			// picker. `interruptTurn` correctly reports no RUNNING turn then, but an
 			// early return from it must not make those old prompts cross the switch.
-			const discardedQueued = roundQueueRef.current.items().length
-			leaveWaitingMessages(false)
+			const leftWaiting = leaveWaitingMessages(false)
 			const interrupted = interruptTurn()
 			discardQueued()
 			goalActivation.clear()
@@ -13659,14 +13906,9 @@ function AppBody({
 				await addConversationFoldersRef.current(session)
 			sayRestoredPermissionsRef.current()
 			const restoredWaiting = restoreWaitingMessages(conv.id)
-			if (restoredWaiting) pushMessage('system', restoredWaiting)
-			await offerUnfinishedReply(sessions, conv.id, journalOf(msgs), !!restoredWaiting)
-			if (discardedQueued > 0) {
-				pushMessage(
-					'system',
-					`${discardedQueued} queued prompt${discardedQueued === 1 ? '' : 's'} stay${discardedQueued === 1 ? 's' : ''} with the conversation you left.`,
-				)
-			}
+			if (restoredWaiting) pushMessage('system', restoredWaiting.line)
+			await offerUnfinishedReply(sessions, conv.id, journalOf(msgs), restoredWaiting?.toBox)
+			if (leftWaiting) pushMessage('system', leftWaiting)
 			if (interrupted) {
 				// "is being saved", not "is saved". The write has not happened yet —
 				// it runs when the abandoned turn finishes unwinding, which is after
@@ -13707,9 +13949,48 @@ function AppBody({
 			pushSystem,
 		],
 	)
+	/** What the session runs on now, for starting it again. */
+	const choiceNow = () =>
+		choiceOf({
+			mode: permissionModeRef.current,
+			auto: autoActiveRef.current,
+			provider: currentProvider,
+			model: session?.hasProvider ? session.modelSummary : null,
+			account: session?.account?.id,
+			effort: reasoningEffort ?? launchEffortPendingRef.current,
+			fast: fastModeRef.current !== undefined || launchFastPendingRef.current === 'flag',
+			defaultEffort: effortDefaultHeldRef.current,
+			standardSpeed:
+				(ctx.launchSettings?.standardSpeed === true || ctx.launchSettings?.savedFast === true) &&
+				launchFastPendingRef.current === undefined,
+		})
+	const runBackground = () => {
+		const answer = answerBackground({
+			setting: ctx.tui?.backgroundSessions,
+			held: keptProgram() !== undefined,
+			canHandOver: ctx.handOff !== undefined,
+			busy: busyNow(),
+			waiting: cardsHeld,
+			conversationId: conversationMaterializedRef.current ? scopeRef.current?.sessionId : undefined,
+		})
+		if (answer.kind === 'say') pushMessage('system', answer.text)
+		else if (answer.kind === 'detach') void keptProgram()?.detach()
+		else if (ctx.handOff) {
+			// The box still holds the command that asked for this; it is not a draft.
+			boxContentRef.current = { ...boxContentRef.current, text: '', full: undefined }
+			ctx.handOff.next = {
+				kind: 'background',
+				conversationId: answer.conversationId,
+				choice: choiceNow(),
+				...(savedThemeSetting() === 'auto' ? { background: detectedBackground() } : {}),
+			}
+			exitNow()
+		}
+	}
 	/** While a switch is under way nothing held for the chosen conversation is sent. */
 	const resumeConversation = useCallback(
 		async (conv: RecentConversation) => {
+			if (await showIfRunning(conv.id)) return
 			resumeSwitchingRef.current = true
 			try {
 				await switchConversation(conv)
@@ -13718,7 +13999,7 @@ function AppBody({
 				setQueueSettleVersion((version) => version + 1)
 			}
 		},
-		[switchConversation],
+		[switchConversation, showIfRunning],
 	)
 	openConversationRef.current = resumeConversation
 
@@ -13863,11 +14144,7 @@ function AppBody({
 					pushMessage('system', note)
 				}
 
-				const discardedQueued = Math.max(
-					0,
-					roundQueueRef.current.items().length - (keepQueued?.length ?? 0),
-				)
-				leaveWaitingMessages(false)
+				const leftWaiting = leaveWaitingMessages(false, keepQueued ?? [])
 				const interrupted = interruptTurn()
 				discardQueued()
 				if (keepQueued?.length)
@@ -13964,12 +14241,7 @@ function AppBody({
 										: ' Earlier rows above are display only and are not part of this conversation’s model context.'
 								}`,
 					)
-				if (discardedQueued > 0) {
-					pushMessage(
-						'system',
-						`${discardedQueued} queued prompt${discardedQueued === 1 ? '' : 's'} stay${discardedQueued === 1 ? 's' : ''} with the conversation you left.`,
-					)
-				}
+				if (leftWaiting) pushMessage('system', leftWaiting)
 				if (interrupted && !handover) {
 					pushMessage(
 						'system',
@@ -18066,6 +18338,11 @@ function AppBody({
 			}
 			let inboxOpen = true
 			const inboxEntries: LiveInput[] = []
+			// The level chosen since the reply began, by the message that was sent with it; and the
+			// one the last such message the model was given brought.
+			const effortChangesAtStart = reasoningEffortChangesRef.current
+			const inboxEffort = new WeakMap<LiveInput, ReasoningEffort | null>()
+			let steeredEffort: ReasoningEffort | null | undefined
 			// Records that went in during the reply, with the messages they went ahead of.
 			const drainedShellRecords: ShellRecord[] = []
 			// When each message sent during the reply was accepted, as a shell record id.
@@ -18086,6 +18363,8 @@ function AppBody({
 					)
 						return false
 					inboxSentAt.set(input, newShellRecordId())
+					if (!input.prompt.automatic && reasoningEffortChangesRef.current !== effortChangesAtStart)
+						inboxEffort.set(input, reasoningEffortRef.current ?? null)
 					inboxEntries.push(input)
 					setPendingSteers([...inboxEntries])
 					for (const wake of [...inputWaiters]) wake()
@@ -18150,6 +18429,8 @@ function AppBody({
 					)
 						return []
 					const delivered = inboxEntries.splice(0, inboxEntries.length)
+					for (const input of delivered)
+						if (inboxEffort.has(input)) steeredEffort = inboxEffort.get(input)
 					// The turn now answers a later message: stopping it gives nothing back to the box.
 					takeBackRef.current = null
 					// What `!` commands printed goes in ahead of the message the person sent next
@@ -18230,6 +18511,11 @@ function AppBody({
 			const turnReasoningEffort = reasoningEffortRef.current
 			const turnHypermode = hypermodeRef.current
 			const turnFast = fastModeRef.current
+			replyBeganRef.current = {
+				fast: turnFast,
+				effortChanges: effortChangesAtStart,
+				effortPinned: pinnedEffort !== undefined,
+			}
 			// A continued reply keeps what is left of its own limits.
 			const turnLimits =
 				continued?.limits ?? resolveTurnGuards(ctxRef.current.limits, turnLimitsOverrideRef.current)
@@ -18360,6 +18646,10 @@ function AppBody({
 							const pick = liveModelPickRef.current
 							return pick && pick.session === previousSessionRef.current ? pick.model : undefined
 						},
+						// A level changed while this turn runs counts from the message sent after it.
+						liveEffort: () => (pinnedEffort === undefined ? steeredEffort : undefined),
+						// Fast mode switched off counts from the next request.
+						liveSpeed: () => runningReplySpeed(turnFast, fastModeRef.current),
 						...(ctxRef.current.refusalFallback
 							? { refusalFallback: ctxRef.current.refusalFallback }
 							: {}),
@@ -18866,6 +19156,7 @@ function AppBody({
 									signal: pending.signal,
 									persistSelection: false,
 									beforePublish,
+									keepEffortChangedSince: effortChangesAtStart,
 								},
 							)
 							if (
@@ -19032,118 +19323,178 @@ function AppBody({
 			query: string,
 			wantsAuto: boolean,
 			source: PluginModelSwitchInfo['source'] = 'command',
+			keep?: 'default' | 'conversation',
 		): Promise<void> => {
 			if (!session || !currentProvider) return
+			const pick = modelPicksRef.current
+			const overtaken = () => modelFoundRef.current > pick
+			// Read before any wait: the reply may end while the name is looked up.
+			heldPickEffortRef.current =
+				(activeTurnInboxRef.current ? replyBeganRef.current?.effortChanges : undefined) ??
+				reasoningEffortChangesRef.current
+			// Chosen after a failure it goes on with what the failure holds; chosen before, it does not.
+			const beforeFailure = roundQueueRef.current.pause() === null
 			if (wantsAuto) {
-				deferredModelRef.current = { query, quiet: false }
+				modelFoundRef.current = pick
+				deferredModelRef.current = { query, quiet: false, beforeFailure }
 				pushMessage('system', 'Switching to Auto when this reply finishes.')
 				return
 			}
-			let resolved: Awaited<ReturnType<typeof resolveModelSelectionIntent>>
+			const held = { beforeFailure, ...(keep ? { keep } : {}) }
+			// Taken before the first wait: a queued message must not start on the old model
+			// while the name is looked up.
+			modelLookupsRef.current += 1
 			try {
-				resolved = await resolveModelSelectionIntent(query, {
-					currentProvider,
-					detected: menuDetected,
-					describeModels: accountLists.describeModels,
-					signal: appLifetime.signal,
-				})
-			} catch (error) {
-				if (appLifetime.signal.aborted) return
-				pushMessage(
-					'system',
-					`${explainFailure(error, 'Could not look up that model.')} The current model is unchanged.`,
-				)
-				return
-			}
-			if (appLifetime.signal.aborted) return
-			if (resolved.kind === 'rejected') {
-				pushMessage(
-					'system',
-					resolved.reason +
-						(resolved.choices?.length
-							? ` Choices: ${resolved.choices.map((choice) => `${choice.provider}/${choice.model}`).join(', ')}.`
-							: ''),
-				)
-				return
-			}
-			const { selection } = resolved
-			const target = `${selection.id}/${selection.model}`
-			if (selection.id === currentProvider && !autoActiveRef.current) {
-				if (refusalFallbackActiveRef.current) {
-					// The fallback is pinned for the rest of this reply, so the pick
-					// cannot be used live; it takes over when the reply finishes.
-					deferredModelRef.current = {
-						query: target,
-						quiet: false,
-						model: selection.model,
-						beforeRefusal: false,
-					}
+				let resolved: Awaited<ReturnType<typeof resolveModelSelectionIntent>>
+				try {
+					resolved = await resolveModelSelectionIntent(query, {
+						currentProvider,
+						detected: menuDetected,
+						describeModels: accountLists.describeModels,
+						signal: appLifetime.signal,
+					})
+				} catch (error) {
+					if (appLifetime.signal.aborted || overtaken()) return
 					pushMessage(
 						'system',
-						`Switching to ${selection.id} · ${selection.model} when this reply finishes.`,
+						`${explainFailure(error, 'Could not look up that model.')} The current model is unchanged.`,
 					)
 					return
 				}
-				if (fastModeRef.current) {
-					// Fast mode rides on every request of this reply, and the driver
-					// refuses `speed` on a model without it. A pick that cannot keep it
-					// takes over when the reply finishes, where the session is rebuilt
-					// and fast mode is dropped with the reason.
-					const verdict = await fastModeVerdict(
-						selection.id,
-						selection.model,
-						await fastModeOptionsFor(
-							{
-								providerId: selection.id,
-								modelSummary: selection.model,
-								speedTiersFor: session.speedTiersFor,
-								...(selection.id === session.providerId && session.otherHost !== undefined
-									? { otherHost: session.otherHost }
-									: {}),
-								readModelFacts: session.readModelFacts,
-							},
-							fastModeRef.current,
-						),
+				if (appLifetime.signal.aborted || overtaken()) return
+				if (resolved.kind === 'rejected') {
+					pushMessage(
+						'system',
+						resolved.reason +
+							(resolved.choices?.length
+								? ` Choices: ${resolved.choices.map((choice) => `${choice.provider}/${choice.model}`).join(', ')}.`
+								: ''),
 					)
-					if (!verdict.ok) {
-						deferredModelRef.current = { query: target, quiet: false }
+					return
+				}
+				modelFoundRef.current = pick
+				const { selection } = resolved
+				const target = `${selection.id}/${selection.model}`
+				const replyOver = () =>
+					stateRef.current === 'idle' &&
+					abortRef.current === null &&
+					!hasUnsettledTurn() &&
+					!compactingRef.current
+				if (replyOver()) {
+					// The reply ended meanwhile: the switch is made now, and says so itself.
+					liveModelPickRef.current = null
+					deferredModelRef.current = { query: target, quiet: false, ...held }
+					return
+				}
+				if (selection.id === currentProvider && !autoActiveRef.current) {
+					if (refusalFallbackActiveRef.current) {
+						// The fallback is pinned for the rest of this reply, so the pick
+						// cannot be used live; it takes over when the reply finishes.
+						deferredModelRef.current = {
+							query: target,
+							quiet: false,
+							model: selection.model,
+							beforeRefusal: false,
+							...held,
+						}
 						pushMessage(
 							'system',
-							`Switching to ${selection.id} · ${selection.model} when this reply finishes. Fast mode ends then: ${verdict.reason}`,
+							`Switching to ${selection.id} · ${selection.model} when this reply finishes.`,
 						)
 						return
 					}
+					if (fastModeRef.current) {
+						// Fast mode rides on every request of this reply, and the driver
+						// refuses `speed` on a model without it. A pick that cannot keep it
+						// takes over when the reply finishes, where the session is rebuilt
+						// and fast mode is dropped with the reason.
+						const verdict = await fastModeVerdict(
+							selection.id,
+							selection.model,
+							await fastModeOptionsFor(
+								{
+									providerId: selection.id,
+									modelSummary: selection.model,
+									speedTiersFor: session.speedTiersFor,
+									...(selection.id === session.providerId && session.otherHost !== undefined
+										? { otherHost: session.otherHost }
+										: {}),
+									readModelFacts: session.readModelFacts,
+								},
+								fastModeRef.current,
+							),
+						)
+						if (overtaken()) return
+						if (!verdict.ok) {
+							deferredModelRef.current = { query: target, quiet: false, ...held }
+							pushMessage(
+								'system',
+								`Switching to ${selection.id} · ${selection.model} when this reply finishes. Fast mode ends then: ${verdict.reason}`,
+							)
+							return
+						}
+					}
+					if (!(await askModelSwitchHooks(session, selection, source, query))) return
+					if (overtaken()) return
+					if (replyOver()) {
+						deferredModelRef.current = { query: target, quiet: false, hooked: true, ...held }
+						return
+					}
+					let saved = ''
+					if (keep === 'default') {
+						try {
+							savePrimaryAsDefault(
+								selectPrimaryProvider(
+									conversationPickRef.current.model?.prefs ?? savedPrefsRef.current,
+									onItsAccount(selection),
+								),
+								detected,
+							)
+							saved = ` It is saved as your default.${savedModelNotes(ctxRef.current.autoDefault === true)}`
+						} catch (error) {
+							saved = ` ${explainFailure(error, 'It could not be saved as your default.')}`
+						}
+					}
+					liveModelPickRef.current = { session, model: selection.model }
+					deferredModelRef.current = {
+						query: target,
+						quiet: true,
+						model: selection.model,
+						beforeRefusal: true,
+						hooked: true,
+						beforeFailure,
+						...(keep === 'conversation' ? { keep } : {}),
+					}
+					pushMessage(
+						'system',
+						`Using ${selection.model} from the next request. The one being answered now keeps its model.${saved}`,
+					)
+					return
 				}
-				if (!(await askModelSwitchHooks(session, selection, source, query))) return
-				liveModelPickRef.current = { session, model: selection.model }
-				deferredModelRef.current = {
-					query: target,
-					quiet: true,
-					model: selection.model,
-					beforeRefusal: true,
-					hooked: true,
-				}
+				liveModelPickRef.current = null
+				deferredModelRef.current = { query: target, quiet: false, ...held }
 				pushMessage(
 					'system',
-					`Using ${selection.model} from the next request. The one being answered now keeps its model.`,
+					`Switching to ${selection.id} · ${selection.model} when this reply finishes.`,
 				)
-				return
+			} finally {
+				modelLookupsRef.current -= 1
+				setModelSwitchVersion((version) => version + 1)
+				wakeGoalDriver()
 			}
-			liveModelPickRef.current = null
-			deferredModelRef.current = { query: target, quiet: false }
-			pushMessage(
-				'system',
-				`Switching to ${selection.id} · ${selection.model} when this reply finishes.`,
-			)
 		},
 		[
 			accountLists,
 			appLifetime.signal,
 			currentProvider,
+			detected,
+			hasUnsettledTurn,
 			menuDetected,
+			onItsAccount,
 			pushMessage,
 			session,
 			askModelSwitchHooks,
+			wakeGoalDriver,
 		],
 	)
 
@@ -19158,6 +19509,10 @@ function AppBody({
 				readonly quiet?: boolean
 				/** The `pre_model_switch` hooks answered when the pick was made. */
 				readonly hooksAsked?: boolean
+				/** From a list: saved as the default, or held to this conversation. */
+				readonly keep?: 'default' | 'conversation'
+				/** Picked before the reply failed: what the failure holds stays held. */
+				readonly beforeFailure?: boolean
 			} = {},
 		): Promise<void> => {
 			const wantsAuto = isAutoQuery(query)
@@ -19171,6 +19526,10 @@ function AppBody({
 					return
 				}
 				if (autoActiveRef.current && !options.fromPicker) {
+					// Staying on Auto is the later choice than a model that waits for the reply.
+					modelPicksRef.current += 1
+					modelFoundRef.current = modelPicksRef.current
+					deferredModelRef.current = null
 					pushMessage('system', AUTO_ALREADY_ON)
 					return
 				}
@@ -19178,6 +19537,15 @@ function AppBody({
 			if (!session || !currentProvider || (phase !== 'ready' && !options.fromPicker)) {
 				pushMessage('system', 'Choose a model with /model once a provider is connected.')
 				return
+			}
+			// A held pick being applied is not a new one.
+			if (!options.atBoundary) modelPicksRef.current += 1
+			const pick = modelPicksRef.current
+			/** The model is known: an earlier name still being looked up, or found since, gives way. */
+			const found = () => {
+				if (options.atBoundary) return
+				modelFoundRef.current = pick
+				deferredModelRef.current = null
 			}
 			if (
 				!options.atBoundary &&
@@ -19192,7 +19560,12 @@ function AppBody({
 					exportingRef.current ||
 					goalDriveInFlightRef.current)
 			) {
-				await deferModelSelection(query, wantsAuto, options.fromPicker ? 'picker' : 'command')
+				await deferModelSelection(
+					query,
+					wantsAuto,
+					options.fromPicker ? 'picker' : 'command',
+					options.keep,
+				)
 				return
 			}
 			const wasAuto = autoActiveRef.current
@@ -19243,6 +19616,7 @@ function AppBody({
 				if (wantsAuto) {
 					const prefs = savedPrefsRef.current
 					if (!prefs) throw new Error('No model is connected yet.')
+					found()
 					if (
 						!options.hooksAsked &&
 						!(await askModelSwitchHooks(
@@ -19261,6 +19635,8 @@ function AppBody({
 						persistSelection: false,
 						auto: true,
 						beforePublish,
+						...(options.beforeFailure ? { keepQueueHeld: true } : {}),
+						...(options.atBoundary ? { keepEffortChangedSince: heldPickEffortRef.current } : {}),
 					})
 					if (
 						pendingModelSwitchRef.current === pending &&
@@ -19293,6 +19669,7 @@ function AppBody({
 					)
 					return
 				}
+				found()
 				pending.selection = resolved.selection
 				if (
 					!options.hooksAsked &&
@@ -19301,14 +19678,21 @@ function AppBody({
 					return
 				await persistenceTailRef.current
 				beforePublish()
+				const saves = options.keep === 'default'
 				await hydrateSession(
-					selectPrimaryProvider(savedPrefsRef.current, onItsAccount(resolved.selection)),
+					selectPrimaryProvider(
+						(saves ? conversationPickRef.current.model?.prefs : undefined) ?? savedPrefsRef.current,
+						onItsAccount(resolved.selection),
+					),
 					detected,
 					{
 						signal: pending.signal,
-						persistSelection: false,
+						persistSelection: saves,
 						auto: false,
 						beforePublish,
+						...(options.keep === 'conversation' ? { sessionOnly: true } : {}),
+						...(options.beforeFailure ? { keepQueueHeld: true } : {}),
+						...(options.atBoundary ? { keepEffortChangedSince: heldPickEffortRef.current } : {}),
 					},
 				)
 				if (
@@ -19320,7 +19704,12 @@ function AppBody({
 					if (!options.quiet)
 						pushCommandResult(
 							'/model',
-							`Set model to ${resolved.selection.model} for this conversation${wasAuto ? `.${AUTO_TURNED_OFF_SUFFIX}` : ''}`,
+							`${modelPickedLine(
+								resolved.selection.model,
+								saves,
+								options.keep === 'conversation',
+								ctxRef.current.autoDefault === true,
+							)}${wasAuto ? `.${AUTO_TURNED_OFF_SUFFIX}` : ''}`,
 						)
 				}
 			} catch (error) {
@@ -19362,8 +19751,8 @@ function AppBody({
 		],
 	)
 
-	chooseModelRef.current = (query) => {
-		void selectModelIntent(query)
+	chooseModelRef.current = (query, keep) => {
+		void selectModelIntent(query, { fromPicker: true, ...(keep ? { keep } : {}) })
 	}
 
 	const modelCompletionProvider = menuDetected.find((item) => item.entry.id === currentProvider)
@@ -19390,15 +19779,36 @@ function AppBody({
 			pushMessage('system', 'Choose a model with /model once a provider is connected.')
 			return
 		}
+		const panel = {
+			kind: 'model-live' as const,
+			title: `Select a model for ${entry.entry.label}`,
+			notice: 'For another provider, type /model provider/model.',
+			provider: currentProvider,
+			// A temporary key's model is never saved, and a Pal keeps the one it was set up with.
+			saves: entry.source.kind !== 'session' && !palDefinitionRef.current,
+		}
+		// Shown before the list is asked for, and filled when it arrives.
+		const loading: ChoicePickerState = {
+			...panel,
+			values: [],
+			options: [],
+			loading: `Asking ${entry.entry.label} what it has…`,
+		}
+		setSelectedChoice(0)
+		setChoicePicker(loading)
 		const listing = await accountLists
 			.describeModels(currentProvider, entry, appLifetime.signal)
 			.catch(() => undefined)
-		if (appLifetime.signal.aborted) return
+		// Left, or put away for another screen: the list has nowhere to go.
+		const shown = choicePickerRef.current
+		if (appLifetime.signal.aborted || shown?.kind !== 'model-live' || shown.loading === undefined)
+			return
 		const models =
 			listing?.kind === 'ok'
 				? listing.models.filter((model) => canSelectModel(entry.entry, entry.apiKey, model.id))
 				: []
 		if (models.length === 0) {
+			setChoicePicker(null)
 			pushMessage(
 				'system',
 				`The model list for ${entry.entry.label} could not be read. Type /model <name> to choose one.`,
@@ -19406,35 +19816,35 @@ function AppBody({
 			return
 		}
 		const current = session.modelSummary
-		const picker: ChoicePickerState = {
-			kind: 'model-live',
-			title: `Select a model for ${entry.entry.label}`,
-			notice:
-				'Used from the next request; the one being answered now keeps its model. For another provider, type /model provider/model.',
-			provider: currentProvider,
+		const options = models.map((model) => ({
+			label: model.name,
+			description: model.name === model.id ? '' : model.id,
+			current: model.id === current || model.name === current,
+			searchText: `${model.id} ${model.name}`,
+		}))
+		// What was typed to filter while the list was on its way stands.
+		const query = choiceQueryRef.current
+		setChoicePicker({
+			...panel,
 			values: models.map((model) => model.id),
-			options: models.map((model) => ({
-				label: model.name,
-				description: model.name === model.id ? '' : model.id,
-				current: model.id === current || model.name === current,
-				searchText: `${model.id} ${model.name}`,
-			})),
-		}
+			options,
+			...(shown.searching ? { searching: true } : {}),
+		})
+		choiceQueryRef.current = query
+		setChoiceQuery(query)
 		setSelectedChoice(
-			Math.max(
-				0,
-				picker.options.findIndex((option) => option.current),
-			),
+			query
+				? moveChoiceSelection(filterChoiceOptions(options, query), 0, 'first')
+				: Math.max(
+						0,
+						options.findIndex((option) => option.current),
+					),
 		)
-		const busy = abortRef.current !== null || hasUnsettledTurn()
-		setChoicePicker(picker)
-		if (busy) retireAtTurnEndRef.current = picker
 	}, [
 		accountLists,
 		appLifetime.signal,
 		currentProvider,
 		menuDetected,
-		hasUnsettledTurn,
 		pushMessage,
 		session,
 		setChoicePicker,
@@ -20569,8 +20979,9 @@ function AppBody({
 				permissionResolveRef.current !== null ||
 				toolChangesRef.current > 0 ||
 				resumeWaitingRef.current > 0 ||
+				reviewsComposingRef.current > 0 ||
 				compactingRef.current ||
-				Boolean(pendingModelSwitchRef.current) ||
+				modelSwitchPending() ||
 				// Messages held by a pause are not ahead of it in any useful sense:
 				// the pause only lifts through a command (`/resume`, `/clear`), so
 				// waiting behind them would wait for itself.
@@ -20584,7 +20995,17 @@ function AppBody({
 					)
 					return
 				}
-				// One at a time: a second one is refused, never queued.
+				// Typed during a reply it waits for the end of it, in its place, as a command does.
+				if (meta.source !== 'queued-command' && busyForCommand()) {
+					enqueueQueued({
+						kind: 'human',
+						text: value,
+						command: true,
+						...(meta.source === 'composer' ? { recallable: true as const } : {}),
+					})
+					return
+				}
+				// One at a time: with no reply to wait for, a second one is refused.
 				if (shellRunRef.current) {
 					if (meta.source === 'composer') {
 						composerDraftTokenRef.current += 1
@@ -20613,7 +21034,11 @@ function AppBody({
 				// Its output is owed to this conversation until it ends.
 				const stopSaying = startedIn ? holdWorking(namzuHomePath(), startedIn) : undefined
 				shellCommandRef.current = escaped
-				shellFromRef.current = { owner: startedIn, generation }
+				shellFromRef.current = {
+					owner: startedIn,
+					generation,
+					queued: meta.source === 'queued-command',
+				}
 				setShellRunning(true)
 				setShellLive(shellRunningView(escaped, '', 0))
 				// A command is something to come back to: the conversation is written now,
@@ -20770,16 +21195,6 @@ function AppBody({
 					}),
 				)
 				return
-			}
-			if (
-				operatorText &&
-				(state !== 'idle' || abortRef.current !== null || hasUnsettledTurn()) &&
-				slashTiming(dispatch, userCommands, hostCommands) === 'now'
-			) {
-				slashWhileReplyRef.current = true
-				queueMicrotask(() => {
-					slashWhileReplyRef.current = false
-				})
 			}
 			// `/status` says the limits of the subscription in use: at once when they were just
 			// read, else in a line that follows, so the panel itself never waits for a vendor.
@@ -21631,6 +22046,9 @@ function AppBody({
 					}
 					case 'exit':
 						exitWithSummary()
+						return
+					case 'background':
+						runBackground()
 						return
 					case 'repick':
 						if (
@@ -22621,16 +23039,15 @@ function AppBody({
 						if (slash.instructions) {
 							// The words go first as written; how a review is done goes with them.
 							const held = attachments?.length ? { attachments: [...attachments] } : {}
-							void withReviewMethod(
-								ctx.cwd,
-								slash.instructions,
-								{ kind: 'uncommitted' },
-								{ ...reviewAsk(), instructed },
-							).then((text) => {
-								if (appLifetime.signal.aborted) return
-								advanceQueueContinuation()
-								enqueueQueued({ kind: 'human', text, ...held })
-							})
+							sendReviewWhenReady(
+								withReviewMethod(
+									ctx.cwd,
+									slash.instructions,
+									{ kind: 'uncommitted' },
+									{ ...reviewAsk(), instructed },
+								),
+								held,
+							)
 							return
 						}
 						const values: readonly ReviewPreset[] = [
@@ -23304,7 +23721,9 @@ function AppBody({
 			const prompt: HumanQueuedPrompt = {
 				kind: 'human',
 				text: outgoing,
-				...(meta.source === 'composer' && !skillFlow ? { recallable: true as const } : {}),
+				...((meta.source === 'composer' || meta.source === 'launch-message') && !skillFlow
+					? { recallable: true as const }
+					: {}),
 				...(meta.source === 'composer' && !skillFlow && outgoing !== value
 					? { recallText: value }
 					: {}),
@@ -23497,8 +23916,6 @@ function AppBody({
 		},
 		ask: (question) => {
 			panelQuestionRef.current = question
-			askedBesideReplyRef.current =
-				choicePickerRef.current !== null && retireAtTurnEndRef.current === choicePickerRef.current
 			textPromptTokenRef.current += 1
 			setChoicePicker(null)
 			setTextPrompt({
@@ -23994,13 +24411,60 @@ function AppBody({
 		launchResumePickerRef.current = undefined
 		void doResume(request.query, request.pr)
 	}, [phase, state, permission, textPrompt, doResume])
+	// What a held session tells its holder; a session that is not held says nothing.
+	/** A paused reply that goes on by itself: at its time, or once the sign-in is seen. */
+	const goesOnByItself = (): boolean =>
+		handoffPark?.autoResume !== undefined ||
+		(handoffPark?.browserSignIn === true &&
+			ctx.browser?.signInWatch !== false &&
+			signInWatchGaveUpRef.current !== handoffPark.turnId)
+	useKeptSession(
+		() => ({
+			asking:
+				(!goesOnByItself() &&
+					(handoffPark?.reason !== undefined || handoffPark?.spentAllowance !== undefined)) ||
+				phase === 'trust' ||
+				phase === 'review' ||
+				phase === 'picker' ||
+				phase === 'resume' ||
+				permission !== null ||
+				questionDialog !== null ||
+				planPrompt !== null ||
+				scheduleReviewPrompt !== null ||
+				saveSkillPrompt !== null ||
+				choicePicker !== null ||
+				textPrompt !== null ||
+				cardsHeld,
+			working:
+				goesOnByItself() ||
+				phase === 'probing' ||
+				state !== 'idle' ||
+				compacting ||
+				shellRunning ||
+				queued.length > 0 ||
+				launchMessageRef.current !== undefined ||
+				(saidRef.current.length > 0 && phase !== 'unhealthy') ||
+				busyNow(),
+			folder: ctx.cwd,
+			broken: phase === 'unhealthy',
+			name: conversationNames.named ?? conversationNames.generated,
+			conversationId: conversationMaterializedRef.current ? scopeRef.current?.sessionId : undefined,
+			choice: choiceNow(),
+			reprints: !fullscreenOn && paintsLiveRegion,
+		}),
+		() => {
+			// A card that waited is new to whoever just came: its settle window starts again, so
+			// nothing typed before it was seen answers it.
+			if (permissionOpenedAtRef.current !== null) permissionOpenedAtRef.current = Date.now()
+		},
+	)
 	// `--message`: the launch's first message, sent once the session can take it. The ref is
 	// spent before the call, so neither a re-render, a resume nor a reload can send it twice.
 	const launchMessageRef = useRef(launchMessageOf(initialCtx.launchSettings))
-	// biome-ignore lint/correctness/useExhaustiveDependencies: queueSettleVersion runs this again when a resume has settled.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: queueSettleVersion runs this again when a resume has settled, saidVersion when a held session's holder brings the message.
 	useEffect(() => {
 		const message = launchMessageRef.current
-		if (message === undefined) return
+		if (message === undefined && !launchAwaitsChoiceRef.current) return
 		if (
 			phase !== 'ready' ||
 			state !== 'idle' ||
@@ -24010,9 +24474,15 @@ function AppBody({
 			choicePicker !== null ||
 			launchResumePickerRef.current !== undefined ||
 			resumeOpeningRef.current ||
-			resumeSwitchingRef.current
+			resumeSwitchingRef.current ||
+			leavingRef.current
 		)
 			return
+		if (message === undefined) {
+			// The list was left: a message handed over from now on is for the conversation here.
+			launchAwaitsChoiceRef.current = false
+			return
+		}
 		launchMessageRef.current = undefined
 		// The picker was left without a conversation, or the piped input the message is about
 		// never arrived: the message, which may be all there is of it, waits in the box.
@@ -24039,7 +24509,75 @@ function AppBody({
 			source: 'launch-message',
 			...(message.pasted ? { pasted: message.pasted } : {}),
 		})
-	}, [phase, state, session, permission, textPrompt, choicePicker, handleSubmit])
+	}, [
+		phase,
+		state,
+		session,
+		permission,
+		textPrompt,
+		choicePicker,
+		handleSubmit,
+		queueSettleVersion,
+		saidVersion,
+	])
+	// A message handed to a held session from outside (`--resume` with one, the agents screen, the
+	// `--bg` task): sent as the next turn once nothing waits on the person, so it answers no card.
+	useEffect(
+		() =>
+			keptProgram()?.onSay(({ typed, piped }) => {
+				const message = launchMessageOf({ message: typed, piped })
+				if (!message) return
+				// With the list still to choose from, the first is the launch's own.
+				if (launchAwaitsChoiceRef.current && launchMessageRef.current === undefined)
+					launchMessageRef.current = message
+				else saidRef.current.push(message)
+				setSaidVersion((version) => version + 1)
+			}),
+		[],
+	)
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the list is read through its ref; these say it may go now.
+	useEffect(() => {
+		if (
+			saidRef.current.length === 0 ||
+			launchMessageRef.current !== undefined ||
+			phase !== 'ready' ||
+			state !== 'idle' ||
+			!session?.hasProvider ||
+			permission !== null ||
+			questionDialog !== null ||
+			planPrompt !== null ||
+			textPrompt !== null ||
+			choicePicker !== null ||
+			resumeOpeningRef.current ||
+			resumeSwitchingRef.current ||
+			conversationMutationRef.current ||
+			leavingRef.current ||
+			// A waiting `/clear` or `/resume` opens another conversation than the one it was said to.
+			(roundQueueRef.current.pause() === null &&
+				roundQueueRef.current.items().some((item) => item.kind === 'human' && item.command))
+		)
+			return
+		const message = saidRef.current.shift() as NonNullable<ReturnType<typeof launchMessageOf>>
+		handleSubmit(message.text, undefined, 'submit', {
+			source: 'launch-message',
+			...(message.pasted ? { pasted: message.pasted } : {}),
+		})
+		setSaidVersion((version) => version + 1)
+	}, [
+		saidVersion,
+		queued,
+		queueSettleVersion,
+		conversationMutation,
+		phase,
+		state,
+		session,
+		permission,
+		questionDialog,
+		planPrompt,
+		textPrompt,
+		choicePicker,
+		handleSubmit,
+	])
 	// `--name`: names the conversation once the composer is ready, the way `/rename` does, so the
 	// resume picker and the terminal title carry it. Spent before the call, so a re-render or a
 	// resume cannot name it twice.
@@ -24210,12 +24748,14 @@ function AppBody({
 		hasProvider: session?.hasProvider === true,
 		turnRunning: Boolean(abortRef.current),
 		unsettledTurn: hasUnsettledTurn() || resumeSettlingRef.current !== null,
-		pendingModelSwitch: Boolean(pendingModelSwitchRef.current),
+		pendingModelSwitch: modelSwitchPending(),
 		conversationMutation:
 			Boolean(conversationMutationRef.current) ||
+			leavingRef.current ||
 			resumeOpeningRef.current ||
 			toolChangesRef.current > 0 ||
-			resumeWaitingRef.current > 0,
+			resumeWaitingRef.current > 0 ||
+			reviewsComposingRef.current > 0,
 		exporting: Boolean(exportingRef.current),
 		compacting: Boolean(compactingRef.current),
 		textPrompt: Boolean(textPromptRef.current),
@@ -24232,6 +24772,10 @@ function AppBody({
 		queuePaused: roundQueueRef.current.pause() !== null,
 		noticeQueued: roundQueueRef.current.items().some((prompt) => prompt.kind === 'notice'),
 		runningWork: runningWorkHeldRef.current,
+		shellAhead:
+			shellRunRef.current !== null &&
+			(shellFromRef.current?.queued === true ||
+				isWaitingShellLine(roundQueueRef.current.items()[0])),
 	})
 
 	/**
@@ -24400,7 +24944,7 @@ function AppBody({
 						state !== 'idle' ||
 						Boolean(abortRef.current) ||
 						hasUnsettledTurn(generation) ||
-						Boolean(pendingModelSwitchRef.current) ||
+						modelSwitchPending() ||
 						Boolean(conversationMutationRef.current) ||
 						Boolean(exportingRef.current) ||
 						compactingRef.current ||
@@ -24412,7 +24956,7 @@ function AppBody({
 					revokedMeanwhile: () =>
 						conversationGenRef.current !== generation ||
 						scopeRef.current?.sessionId !== sessionId ||
-						Boolean(pendingModelSwitchRef.current) ||
+						modelSwitchPending() ||
 						Boolean(conversationMutationRef.current) ||
 						Boolean(goalCommandInFlightRef.current),
 					explainFailure: (error) => explainFailure(error, 'Automatic goal continuation stopped.'),
@@ -24444,31 +24988,6 @@ function AppBody({
 		wakeGoalDriver,
 	])
 
-	// A panel a command opened beside the reply closes when the reply ends, so it
-	// never outlives the work it sat next to and never holds the queue after.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: the picker and the settle counter are wake-ups, not values read inside.
-	useEffect(() => {
-		const panel = retireAtTurnEndRef.current
-		if (panel === null) return
-		if (choicePickerRef.current !== panel) {
-			retireAtTurnEndRef.current = null
-			return
-		}
-		if (state !== 'idle' || abortRef.current !== null || hasUnsettledTurn()) return
-		retireAtTurnEndRef.current = null
-		// A screen waiting to be drawn again behind this one goes with it.
-		configReturnRef.current = null
-		setSelectedChoice(0)
-		setChoicePicker(null)
-	}, [
-		state,
-		choicePicker,
-		queueSettleVersion,
-		hasUnsettledTurn,
-		setChoicePicker,
-		setSelectedChoice,
-	])
-
 	// Apply a model picked mid-reply as soon as nothing holds the conversation.
 	// Declared before the queue pump below on purpose: it reserves the switch
 	// (`pendingModelSwitchRef`) synchronously, which is what keeps the next
@@ -24486,6 +25005,8 @@ function AppBody({
 			atBoundary: true,
 			quiet: deferred.quiet,
 			hooksAsked: deferred.hooked === true,
+			...(deferred.beforeFailure ? { beforeFailure: true } : {}),
+			...(deferred.keep ? { keep: deferred.keep } : {}),
 		})
 	}, [
 		shellRunning,
@@ -26604,8 +27125,20 @@ function AppBody({
 					return
 				}
 				if (
-					picker.kind === 'reasoning-effort' &&
+					picker.kind === 'model-live' &&
+					input === '/' &&
+					!picker.searching &&
+					choiceQueryRef.current === ''
+				) {
+					setChoicePicker({ ...picker, searching: true })
+					return
+				}
+				if (
+					(picker.kind === 'reasoning-effort' ||
+						(picker.kind === 'model-live' && !picker.searching && choiceQueryRef.current === '')) &&
 					picker.saves &&
+					// With no row under it, as while the list is on its way, `s` is a letter.
+					options[selectedChoiceRef.current] !== undefined &&
 					input === SESSION_KEY &&
 					!key.ctrl &&
 					!key.meta
@@ -27926,7 +28459,12 @@ function AppBody({
 										busy={'busy' in choicePicker && choicePicker.busy === true}
 										columns={Math.max(1, (terminal.columns ?? 80) - SCREEN_MARGIN)}
 										title={choicePicker.title}
-										notice={choicePicker.notice}
+										notice={
+											// Said only while a request is being answered; the panel outlasts the reply.
+											choicePicker.kind === 'model-live' && state !== 'idle'
+												? `Used from the next request; the one being answered now keeps its model. ${choicePicker.notice}`
+												: choicePicker.notice
+										}
 										{...(choicePicker.kind === 'denied-calls'
 											? { subtitle: choicePicker.subtitle }
 											: {})}
@@ -27947,6 +28485,18 @@ function AppBody({
 											: {})}
 										{...(choicePicker.kind === 'reasoning-effort' && choicePicker.saves
 											? { hints: EFFORT_LIST_HINTS }
+											: {})}
+										{...(choicePicker.kind === 'model-live' && choicePicker.saves
+											? {
+													hints: modelPanelHints(
+														choicePicker.searching === true ||
+															choiceQuery !== '' ||
+															choicePicker.loading !== undefined,
+													),
+												}
+											: {})}
+										{...(choicePicker.kind === 'model-live' && choicePicker.loading !== undefined
+											? { loading: choicePicker.loading }
 											: {})}
 										{...(choicePicker.kind === 'workflow-runs'
 											? {
@@ -28237,7 +28787,7 @@ function AppBody({
 										queuedHintCount={queuedHintCount}
 										queuedEdit={{
 											available:
-												queued.some(isRecallableHumanPrompt) ||
+												takenBackIntoBox(queued).length > 0 ||
 												pendingSteers.some((input) => isRecallableHumanPrompt(input.prompt)),
 											onTakeAll: takeAllPending,
 										}}

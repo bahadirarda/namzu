@@ -1,6 +1,8 @@
 import { spawn } from 'node:child_process'
 import { resolve } from 'node:path'
+import { resolveNamzuHome } from '@namzu/sdk'
 import { openCliAccounts, storedAccountSignedIn } from '../integrations/accounts/open.js'
+import { keptSource } from '../keep/rows.js'
 import { type HostPtyModule, buildPtyEnv, loadHostPty } from '../terminal/pty.js'
 import { backgroundFromColorFgBg } from '../tui/theme-detect.js'
 import { type ThemeSetting, resolveTheme } from '../tui/theme-palettes.js'
@@ -45,7 +47,8 @@ Keys:
   ctrl+c, twice     exit and end every session
   ctrl+b p          the tiled panes; ctrl+b a comes back (see "namzu workspaces --help")
 
-Sessions run in this terminal, so they end when you exit.
+Sessions run in this terminal, so they end when you exit. A conversation left running with
+"namzu --bg" or /background is listed too, goes on without this screen, and stop ends it.
 Set tui.workspacesScreen to "sidebar" to keep the earlier sidebar screen for now; it is on
 its way out.
 `
@@ -170,23 +173,25 @@ export function sessionSpec(
 		? accounts.filter((a) => a.label === request.accountLabel && a.codexHome)
 		: []
 	const home = (byId ?? (byLabel.length === 1 ? byLabel[0] : undefined))?.codexHome
-	const argv = request.resume
-		? [deps.entry, '--resume', request.resume, ...(byId ? ['--account', byId.id] : [])]
-		: request.picker
-			? [
-					deps.entry,
-					...(byId ? ['--account', byId.id] : []),
-					// With no words, `--resume` opens the list of saved conversations.
-					'--resume',
-				]
-			: request.first
-				? [...args]
-				: [
+	const argv = request.kept
+		? [deps.entry, 'attach', request.kept]
+		: request.resume
+			? [deps.entry, '--resume', request.resume, ...(byId ? ['--account', byId.id] : [])]
+			: request.picker
+				? [
 						deps.entry,
 						...(byId ? ['--account', byId.id] : []),
-						// What was typed in the agents screen's box is the new session's first message; `--` keeps a message that starts with a dash from being read as an option.
-						...(request.prompt ? ['--', request.prompt] : []),
+						// With no words, `--resume` opens the list of saved conversations.
+						'--resume',
 					]
+				: request.first
+					? [...args]
+					: [
+							deps.entry,
+							...(byId ? ['--account', byId.id] : []),
+							// What was typed in the agents screen's box is the new session's first message; `--` keeps a message that starts with a dash from being read as an option.
+							...(request.prompt ? ['--', request.prompt] : []),
+						]
 	return {
 		file: process.execPath,
 		args: argv,
@@ -250,6 +255,8 @@ export async function runWorkspaces(
 		readonly theme?: ThemeSetting
 		/** The `tui.workspacesScreen` setting: `sidebar` keeps the earlier screen. */
 		readonly screen?: 'agents' | 'sidebar'
+		/** The `tui.backgroundSessions` setting: false leaves kept conversations out. */
+		readonly background?: boolean
 	} = {},
 ): Promise<number> {
 	if (!deps.stdin.isTTY || !deps.stdout.isTTY) {
@@ -297,6 +304,9 @@ export async function runWorkspaces(
 		mouse: resolveMouseMode(deps.env, pointer.mouse),
 		...(pointer.copyOnSelect !== undefined ? { copyOnSelect: pointer.copyOnSelect } : {}),
 		...(peers ? { peers } : {}),
+		...(pointer.background !== false && process.platform !== 'win32'
+			? { kept: keptSource(resolveNamzuHome({ env: deps.env })) }
+			: {}),
 		conversations: workspaceConversations(deps.env),
 		agentsScreen: pointer.screen !== 'sidebar',
 		// Windows has no job control.
@@ -328,6 +338,9 @@ const runFromConfig: CommandDef['handler'] = async ({ ctx, rawArgs }) =>
 				: {}),
 			...(ctx.config.tui?.workspacesScreen !== undefined
 				? { screen: ctx.config.tui.workspacesScreen }
+				: {}),
+			...(ctx.config.tui?.backgroundSessions !== undefined
+				? { background: ctx.config.tui.backgroundSessions }
 				: {}),
 		},
 	)

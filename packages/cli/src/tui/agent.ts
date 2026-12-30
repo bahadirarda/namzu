@@ -100,6 +100,7 @@ import {
 	resolveWebSearch,
 	webSearchLabel,
 } from '../integrations/web/search.js'
+import { waitingToBeSeen } from '../keep/computer-wait.js'
 import { withdrawnPermissionRule } from '../permissions/withdrawn-rules.js'
 import { createGoalGateHost, hostGateExec, sandboxGateExec } from '../rounds/goal-gate-host.js'
 import { describeProviderFallbackNotice, withDebugDetail } from './capability-notice.js'
@@ -1629,6 +1630,8 @@ export interface SendOptions {
 	readonly inboundMessages?: () => Message[]
 	/** Resolve when undelivered input exists; abort removes this waiter. */
 	readonly waitForInbound?: (signal: AbortSignal) => Promise<void>
+	/** Whether a message of the person waits to be read; looking takes nothing. */
+	readonly operatorWaiting?: () => boolean
 	/** Resolve when the operator wrote and for no other reason; a long tool call is answered for it only. */
 	readonly waitForOperator?: (signal: AbortSignal) => Promise<void>
 	/**
@@ -1657,6 +1660,14 @@ export interface SendOptions {
 	 * started with.
 	 */
 	readonly liveModel?: () => string | undefined
+	/**
+	 * The effort the operator changed to while this turn runs, read for every
+	 * request; `null` is the model's own default. Absent, or returning
+	 * `undefined`, the turn keeps the effort it started with.
+	 */
+	readonly liveEffort?: () => ReasoningEffort | null | undefined
+	/** The same for the speed; `null` is standard speed. */
+	readonly liveSpeed?: () => 'fast' | 'ultrafast' | null | undefined
 	/**
 	 * The session's hypermode (`/hypermode`, or the `hypermode` config key) is
 	 * on for this turn. Default `false`. It tells the model, in a hidden
@@ -5232,6 +5243,11 @@ export async function createAgentSession(
 	let lastAutoRoute: AutoRouteSummary | undefined
 	/** The effort each conversation's last turn was sent with: it decides the API some models get. */
 	const turnEfforts = new Map<SessionId, SendOptions['effort']>()
+	/** An effort changed inside a turn is also what the conversation's next side request goes out with. */
+	const followEffort = (sessionId: SessionId, live: ReasoningEffort | null | undefined) => {
+		if (live !== undefined) turnEfforts.set(sessionId, live ?? undefined)
+		return live
+	}
 	// The tier each conversation's last auto-routed turn ran on and whether it
 	// failed there, so the next turn can climb one tier. Per conversation: a
 	// session object outlives the conversation it shows.
@@ -6361,10 +6377,10 @@ export async function createAgentSession(
 		const liveToolset: Toolset = {
 			...toolset('computer-use', []),
 			tools: () => {
-				if (turnLaunch) return [turnLaunch.tool]
+				if (turnLaunch) return [waitingToBeSeen(turnLaunch.tool)]
 				const waiting = standIn()
-				if (waiting) return [waiting.listed(noted(waiting.tool))]
-				return current ? [noted(current)] : []
+				if (waiting) return [waitingToBeSeen(waiting.listed(noted(waiting.tool)))]
+				return current ? [waitingToBeSeen(noted(current))] : []
 			},
 			onChange: (listener) => {
 				changeListeners.add(listener)
@@ -7475,7 +7491,9 @@ export async function createAgentSession(
 									execute: (input: unknown, context: ToolContext) =>
 										tool.execute(input as never, { ...context, sessionId: scope.sessionId }),
 								}
-								return [toolset('computer-operator', [standIn()?.listed(own) ?? own])]
+								return [
+									toolset('computer-operator', [waitingToBeSeen(standIn()?.listed(own) ?? own)]),
+								]
 							},
 							prompt: COMPUTER_OPERATOR_PROMPT,
 							onSession: (sessionId: string) => operatorSessions.add(sessionId),
@@ -7486,7 +7504,7 @@ export async function createAgentSession(
 							finalPicture: async (context) => {
 								const tool = computerUseTool
 								if (!tool) return undefined
-								const result = await tool.execute({ type: 'screenshot' }, context)
+								const result = await waitingToBeSeen(tool).execute({ type: 'screenshot' }, context)
 								// Why there is none goes back with the task, instead of a picture.
 								return result.success ? result.content : `No picture: ${result.error}`
 							},
@@ -10803,7 +10821,17 @@ export async function createAgentSession(
 							...extraContextSteps(opts?.extraContext),
 							...projectBriefSteps(),
 							// Last, so the operator's pick wins over a stage that chose a model.
-							...(opts?.liveModel ? [createLiveModelStep(opts.liveModel)] : []),
+							...(opts?.liveModel || opts?.liveEffort || opts?.liveSpeed
+								? [
+										createLiveModelStep({
+											...(opts.liveModel ? { model: opts.liveModel } : {}),
+											...(opts.liveSpeed ? { speed: opts.liveSpeed } : {}),
+											...(opts.liveEffort
+												? { effort: () => followEffort(turnScope.sessionId, opts.liveEffort?.()) }
+												: {}),
+										}),
+									]
+								: []),
 						],
 						taskStore: turnTaskStore,
 						...(isClaimableTaskStore(turnTaskStore) ? { taskMember: TEAM_LEAD_NAME } : {}),
@@ -14049,6 +14077,7 @@ async function* runTurn({
 			...(announceApprovalPolicyChange === false ? { announceApprovalPolicyChange } : {}),
 			...(opts?.inboundMessages ? { inboundMessages: opts.inboundMessages } : {}),
 			...(opts?.waitForInbound ? { waitForInbound: opts.waitForInbound } : {}),
+			...(opts?.operatorWaiting ? { operatorWaiting: opts.operatorWaiting } : {}),
 			...(opts?.waitForOperator
 				? {
 						waitForOperator: opts.waitForOperator,

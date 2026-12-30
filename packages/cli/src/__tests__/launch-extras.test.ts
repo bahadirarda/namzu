@@ -85,6 +85,19 @@ it('replaces the system prompt for the launch, from text or a file', async () =>
 	expect(launchTui).not.toHaveBeenCalled()
 })
 
+it('leaves out a saved speed and effort that were switched off in the session it goes on from', async () => {
+	const saved = ['--settings', '{"fast":true,"effort":"high"}']
+	await runCli({ argv: argv(...saved) })
+	expect(launched().launchSettings).toMatchObject({ savedFast: true, savedEffort: 'high' })
+	launchTui.mockClear()
+	await runCli({ argv: argv(...saved, '--no-effort', '--no-fast') })
+	const settings = launched().launchSettings
+	expect(settings).toMatchObject({ defaultEffort: true, standardSpeed: true })
+	expect(settings).not.toHaveProperty('savedFast')
+	expect(settings).not.toHaveProperty('savedEffort')
+	expect(settings).not.toHaveProperty('effort')
+})
+
 it('offers only the named tools, none for an empty list, all for default', async () => {
 	await runCli({ argv: argv('--tools', 'Read, edit bash') })
 	expect(launched().onlyTools).toEqual(['read', 'edit', 'bash'])

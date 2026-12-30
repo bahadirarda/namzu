@@ -225,8 +225,8 @@ test("the sidebar's first frame is its final layout, on a second launch, a reloa
 		];
 
 		// Second launch: the projects are let through in the order gamma, alpha, beta, not the order
-		// they are listed (the start connects up to three folders at once, so the test chooses the
-		// order). Every status and every list waits for the test.
+		// they are listed (gamma, on screen, starts alone, and the other two together once its
+		// conversation is read). Every status and every list waits for the test.
 		await w.app.close();
 		w.env = { NAMZU_E2E_GATE_DIR: gates };
 		for (const name of NAMES) {
@@ -242,9 +242,9 @@ test("the sidebar's first frame is its final layout, on a second launch, a reloa
 		assert.equal(quiet.at(-1).settled, false, "nothing has answered, so the start is not settled");
 		for (const key of expectedKeys)
 			assert.ok(key in quiet[0].rows, `second launch: ${key} is on the very first frame`);
-		// The start connects up to three folders at once, so all three wait on their gates together.
-		// The test lets them answer one at a time, in the order gamma, alpha, beta,
-		// which is not the order they are listed in: the sidebar must not move for it.
+		// Gamma waits on its gate alone, then alpha and beta do together. The test lets them answer
+		// one at a time, in the order gamma, alpha, beta, which is not the order they are listed in:
+		// the sidebar must not move for it.
 		for (const name of ["gamma", "alpha", "beta"]) {
 			await untilFiles(gates, (files) => files.includes(`${name}.connect.held`));
 			rmSync(join(gates, `${name}.connect.hold`));

@@ -77,7 +77,8 @@ export interface TurnConfig {
 	 * Turn-level rather than per-step, deliberately. It is a property of what
 	 * the turn is FOR, and a value that moves between steps buys a different
 	 * answer shape at the cost of the prompt-cache prefix on every step that
-	 * changes it.
+	 * changes it. A host that lets a person change it while the turn runs says
+	 * so per request, through `PrepareStepResult.effort`.
 	 *
 	 * A driver that cannot honour it REFUSES rather than dropping it, on the
 	 * same reasoning as `thinking`: paying for a turn you believe was

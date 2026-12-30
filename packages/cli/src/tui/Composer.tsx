@@ -271,7 +271,7 @@ export interface ComposerProps {
 	 * what it is for when nothing more urgent is happening.
 	 */
 	readonly escapeInterrupts?: boolean
-	/** A `!` command is running: another one stays in the box until it has ended. */
+	/** A `!` command is running: with no reply to wait for, another one stays in the box. */
 	readonly commandRunning?: boolean
 	/** Set to whether the box has a use for Esc of its own, so the host leaves that press to it. */
 	readonly takesEscapeRef?: { current: boolean }
@@ -339,6 +339,8 @@ export interface ComposerProps {
 		readonly text: string
 		readonly attachments: readonly MessageAttachment[]
 		readonly aside?: Omit<ComposerDraft, 'token'>
+		/** `text` with each held paste put back, when that differs. */
+		readonly full?: string
 	}) => void
 	/** True while a history search owns Ctrl+C (it cancels the search, not the turn). */
 	readonly onHistorySearchChange?: (searching: boolean) => void
@@ -1290,7 +1292,13 @@ export function Composer({
 
 	useEffect(() => {
 		const aside = stashRef.current
-		onDraftContent?.({ text: value, attachments, ...(aside ? { aside } : {}) })
+		const full = expandChips(value, pasteStoreRef.current)
+		onDraftContent?.({
+			text: value,
+			attachments,
+			...(aside ? { aside } : {}),
+			...(full !== value ? { full } : {}),
+		})
 	}, [attachments, onDraftContent, value])
 
 	useEffect(() => {
@@ -2546,7 +2554,7 @@ export function Composer({
 				const command = !literal && !words && !plainText && shellEscapeCommand(message) !== null
 				// Only Enter runs a command: Tab leaves it in the box, however it is spelled.
 				if (command && mode === 'queue') return false
-				if (commandRunning && command) {
+				if (commandRunning && command && !turnActive) {
 					onNotice?.(SHELL_BUSY_NOTICE)
 					return false
 				}

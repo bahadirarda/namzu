@@ -156,6 +156,7 @@ import { appendRecordedContext } from './recorded-context.js'
 import { digestRequestPrefix } from './request-prefix.js'
 import { type MediaRemoval, RequestRepair } from './request-repair.js'
 import { placeRequestContext } from './step-context.js'
+import { requestSettings } from './step-settings.js'
 import {
 	type StepShaping,
 	beforeStep,
@@ -1112,6 +1113,7 @@ export class IterationOrchestrator {
 					}
 					const contextModelBeforePreparation = this.ctx.contextModel ?? model
 					const step = await prepareStep(shaping, iterationNum)
+					this.ctx.stepSettings = { effort: step.effort, speed: step.speed }
 					// Preparation inference belongs to the turn, not the main-model step.
 					usageBefore = { ...recorder.tokenUsage }
 					costBefore = { ...recorder.costInfo }
@@ -1322,18 +1324,21 @@ export class IterationOrchestrator {
 					// The turn's effort was chosen for the turn's own model. A request
 					// moved to another model (a refusal fallback, a live pick) carries
 					// the nearest level that model offers, for this request only.
-					let requestEffort = turnConfig.effort
+					// Both are read here, after the last message this request takes.
+					const { effort: askedEffort, speed: stepSpeed } = requestSettings(this.ctx)
+					let requestEffort = askedEffort
 					if (requestEffort && stepModel !== model) {
 						requestEffort = effortForModel(
 							this.ctx.provider,
 							stepModel,
 							requestEffort,
+							model,
 							turnConfig.thinking,
 						)
-						if (requestEffort !== turnConfig.effort) {
-							this.ctx.log.debug('Effort lowered to a level this model offers', {
+						if (requestEffort !== askedEffort) {
+							this.ctx.log.debug('Effort changed to suit the model of this request', {
 								'namzu.runtime.model': stepModel,
-								'namzu.runtime.effort_requested': turnConfig.effort,
+								'namzu.runtime.effort_requested': askedEffort,
 								'namzu.runtime.effort_used': requestEffort,
 							})
 						}
@@ -1553,7 +1558,7 @@ export class IterationOrchestrator {
 							cacheKey: recorder.sessionId,
 							...(turnConfig.thinking ? { thinking: turnConfig.thinking } : {}),
 							...(stepEffort ? { effort: stepEffort } : {}),
-							...(turnConfig.speed ? { speed: turnConfig.speed } : {}),
+							...(stepSpeed ? { speed: stepSpeed } : {}),
 							...(!forceFinalize && turnConfig.webSearch
 								? { webSearch: turnConfig.webSearch }
 								: {}),
@@ -1762,7 +1767,7 @@ export class IterationOrchestrator {
 							wire: response.usage.requestShape,
 							params: {
 								effort: stepEffort,
-								speed: turnConfig.speed,
+								speed: stepSpeed,
 								thinking: turnConfig.thinking,
 								choice: step.toolChoice,
 							},
@@ -4580,8 +4585,7 @@ export class IterationOrchestrator {
 				// This turn is a hand-maintained duplicate of the one above, which
 				// is exactly the shape a field goes missing from — so it is tested
 				// separately rather than assumed to have been kept in step.
-				...(this.ctx.turnConfig.effort ? { effort: this.ctx.turnConfig.effort } : {}),
-				...(this.ctx.turnConfig.speed ? { speed: this.ctx.turnConfig.speed } : {}),
+				...requestSettings(this.ctx),
 				// Cancellable too: a Stop during the closing summary must not
 				// stream to completion.
 				signal: this.ctx.abortController.signal,

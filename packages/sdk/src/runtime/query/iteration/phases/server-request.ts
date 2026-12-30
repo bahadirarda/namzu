@@ -1,6 +1,7 @@
 import type { Message } from '../../../../types/message/index.js'
 import type { ChatCompletionParams } from '../../../../types/provider/index.js'
 import { effortForModel } from '../effort-clamp.js'
+import { requestSettings } from '../step-settings.js'
 import type { IterationContext } from './context.js'
 
 /**
@@ -14,10 +15,11 @@ export function serverCompactionParams(
 	const member = ctx.servingMember?.() ?? { index: 0, providerId: ctx.provider.id }
 	const stepModel = ctx.contextModel ?? ctx.turnConfig.model
 	const model = member.model ?? stepModel
-	const { thinking, speed } = ctx.turnConfig
-	let effort = ctx.turnConfig.effort
+	const { thinking } = ctx.turnConfig
+	const { speed, ...asked } = requestSettings(ctx)
+	let effort = asked.effort
 	if (effort && stepModel !== ctx.turnConfig.model) {
-		effort = effortForModel(ctx.provider, stepModel, effort, thinking)
+		effort = effortForModel(ctx.provider, stepModel, effort, ctx.turnConfig.model, thinking)
 	}
 	let tools: ChatCompletionParams['tools']
 	try {

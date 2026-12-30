@@ -413,17 +413,17 @@ export function ModelPicker({
 	useEffect(() => {
 		if (seenEffortRequest.current === effortRequest) return
 		// The model's levels are still being read: the press waits for them.
-		if (settings === null && !pickerDisabled && !running) return
+		if (settings === null && !disabled) return
 		seenEffortRequest.current = effortRequest
-		// A model with no choice of effort, or a reply in progress, has nothing to open.
-		if (pickerDisabled || running || effortChoices < 2) return
+		// A model with no choice of effort has nothing to open.
+		if (disabled || effortChoices < 2) return
 		setAskedForEffort(true)
 		setView('models')
 		setBrowseProvider(choice.provider)
 		setOpen(true)
 		// Already open with the keyboard on a model: it goes to effort.
 		focusInPopup('input[type="range"]')
-	}, [effortRequest, pickerDisabled, running, effortChoices, settings, choice.provider])
+	}, [effortRequest, disabled, effortChoices, settings, choice.provider])
 	useEffect(() => {
 		if (!open) setAskedForEffort(false)
 	}, [open])
@@ -529,7 +529,7 @@ export function ModelPicker({
 				<ModelSpeedButton
 					tiers={settings.speedTiers}
 					speed={speed}
-					disabled={running || disabled}
+					disabled={disabled}
 					onChange={onSpeedChange}
 				/>
 			) : null}
@@ -703,7 +703,7 @@ export function ModelPicker({
 												value={shownEffort?.value}
 												defaultValue={settings?.effortDefault}
 												loading={settings === null}
-												disabled={disabled || running}
+												disabled={disabled}
 												onChange={onEffortChange ?? (() => {})}
 												{...(hypermode
 													? {

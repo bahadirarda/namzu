@@ -1,11 +1,19 @@
 /** How many projects start their runtime at the same time while the app opens. */
 export const RESTORE_CONCURRENCY = 3
 
+/**
+ * The longest a request waits for a folder that is being brought back. A folder on a drive that does
+ * not answer may never settle, and what the person asked for has to end all the same.
+ */
+export const RESTORE_ANSWER_MS = 30_000
+
 export interface RestoreOptions {
 	paths: readonly string[]
 	limit?: number
 	/** True once the app is quitting: nothing new is started. */
 	stopped: () => boolean
+	/** What this path waits for before it is started, when it has to. */
+	after?: (path: string) => Promise<void> | undefined
 	open: (path: string) => Promise<unknown>
 	/** Runs for every path that was started, whether it opened or not. */
 	settle: (path: string) => void
@@ -30,8 +38,9 @@ export function onScreenFirst(paths: readonly string[], ...sets: ReadonlySet<str
  * costs a cold start, so one after another makes opening take their sum; a small pool takes
  * about the time of the slowest. Paths are started in the given order, and a failure in one
  * never stops the others, even when recording it throws; the failure carries the reason
- * `desktopFailure` gives it (a missing, unreadable or not-a-folder path). Resolves when every
- * started path has settled.
+ * `desktopFailure` gives it (a missing, unreadable or not-a-folder path). A path that waits keeps
+ * its place in the pool, so the ones to start at once come first. Resolves when every started path
+ * has settled.
  */
 export async function restoreProjects(options: RestoreOptions): Promise<void> {
 	const limit = Math.max(1, options.limit ?? RESTORE_CONCURRENCY)
@@ -42,6 +51,11 @@ export async function restoreProjects(options: RestoreOptions): Promise<void> {
 			const path = options.paths[next]
 			next += 1
 			if (path === undefined) return
+			const wait = options.after?.(path)
+			if (wait) {
+				await wait
+				if (options.stopped()) return
+			}
 			try {
 				await options.open(path)
 			} catch (error) {

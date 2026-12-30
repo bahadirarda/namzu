@@ -4,6 +4,7 @@
  */
 
 import { resolve } from 'node:path'
+import { onceSized, setOtherWork } from './kept-session.js'
 import { resendPictures, setPictureOutput } from './pictures/store.js'
 import { picturesSupported } from './pictures/support.js'
 
@@ -20,6 +21,7 @@ import {
 	promptHistorySkipped,
 } from '../integrations/sessions/prompt-history.js'
 import { holdSessionCheckout } from '../integrations/worktrees/managed.js'
+import { takeKeptProgram } from '../keep/program.js'
 import { startupMark } from '../startup-record.js'
 import { type TerminationSignal, handleTerminationSignals } from '../termination.js'
 import { MOUSE_OFF, mouseOn, resolveMouseMode, writeLaunchMouseReset } from '../workspaces/mouse.js'
@@ -104,6 +106,8 @@ export async function launchTui(
 	// rather than choosing where it belonged (LOG-05). `installTuiLogSink`
 	// buffers instead of writing. A crash flushes that bounded buffer; a clean
 	// exit discards it and prints only the concise conversation handoff below.
+	// A held session's line to its holder, taken before anything can be started that would inherit it.
+	const kept = takeKeptProgram(process.env)
 	const logs = installTuiLogSink(ctx.logging)
 	// One start of the interactive terminal; the tips' cooldowns count these.
 	const tipHistory = fileTipHistory()
@@ -231,6 +235,9 @@ export async function launchTui(
 				...(ctx.tui?.copyOnSelect !== undefined ? { copyOnSelect: ctx.tui.copyOnSelect } : {}),
 				...(ctx.tui?.workspacesScreen !== undefined
 					? { workspacesScreen: ctx.tui.workspacesScreen }
+					: {}),
+				...(ctx.tui?.backgroundSessions !== undefined
+					? { background: ctx.tui.backgroundSessions }
 					: {}),
 				requestExit: () =>
 					terminationExit.current ? terminationExit.current() : instance.unmount(),
@@ -467,6 +474,35 @@ export async function launchTui(
 			flags: ['disambiguateEscapeCodes'],
 		},
 	})
+	// A terminal that attaches late has none of what was printed: the whole conversation is printed
+	// again, or the agents screen is drawn again when it is the one up.
+	// What a session opened beside this one does counts as this process's work.
+	if (kept || ctx.handOff) setOtherWork(() => loadedWorkspaces?.working() ?? false)
+	const stopKeptRedraw = kept?.onViewers((viewers) => {
+		if (viewers.count === 0) loadedWorkspaces?.closeViewers()
+		const { attached } = viewers
+		if (attached === undefined) return
+		const redrawAll = async () => {
+			await instance.waitUntilRenderFlush()
+			kept.printing(attached)
+			if (proxy?.mode === 'zoomed' && loadedWorkspaces) loadedWorkspaces.suspendScreen()?.()
+			else {
+				// The terminal that looks now is blank and has none of this: nothing is erased.
+				paint?.newScreen()
+				repaint.current?.()
+			}
+			// One pass commits the reprint, the next one what it moved.
+			await instance.waitUntilRenderFlush()
+			await instance.waitUntilRenderFlush()
+			// Before the mark: a frame that waits its turn would come after it.
+			paint?.drawn()
+			kept.drawn(attached)
+		}
+		// The holder has already resized the terminal; printing waits until this process knows.
+		if (process.stdout.columns === viewers.cols && process.stdout.rows === viewers.rows)
+			void redrawAll()
+		else onceSized(process.stdout, () => void redrawAll())
+	})
 	// The saved provider's code is loaded while the session is being built, so the first message
 	// does not wait for it.
 	void firstFrameDrawn().then(preloadSavedDriver)
@@ -679,7 +715,12 @@ export async function launchTui(
 		logs.close()
 		// A hangup means the terminal is gone: nobody is there to read the
 		// handoff, and writing to it fails.
-		const summary = terminatedBy === 'SIGHUP' ? '' : formatTuiExitSummary(exit.summary, invocation)
+		// Not said when the conversation goes on: the command line says where it went.
+		const summary =
+			terminatedBy === 'SIGHUP' || ctx.handOff?.next
+				? ''
+				: formatTuiExitSummary(exit.summary, invocation)
+		stopKeptRedraw?.()
 		if (summary.length > 0) process.stdout.write(summary)
 	}
 	return exit.summary?.startupFailed ? EXIT_USAGE : EXIT_OK

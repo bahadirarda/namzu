@@ -202,6 +202,39 @@ export function fastOffMessage(tier: FastTier = 'fast'): string {
 	return tier === 'ultrafast' ? 'Ultrafast off' : 'Fast mode off'
 }
 
+/**
+ * The speed of the running reply's next request, for a reply that began at
+ * `began` while `now` is chosen: `null` is standard, `undefined` leaves it as
+ * it began. Going down counts at once, because it costs less. A reply never
+ * goes above the tier it began at; that counts from the next one.
+ */
+export function runningReplySpeed(
+	began: FastTier | undefined,
+	now: FastTier | undefined,
+): FastTier | null | undefined {
+	if (began === undefined || now === began) return undefined
+	if (now === undefined) return null
+	return began === 'ultrafast' ? now : undefined
+}
+
+/** When a change of speed made beside a running reply counts; empty when it changes nothing there. */
+export function fastTiming(
+	began: FastTier | undefined,
+	was: FastTier | undefined,
+	now: FastTier | undefined,
+): string {
+	const speedOf = (chosen: FastTier | undefined): FastTier | undefined => {
+		const live = runningReplySpeed(began, chosen)
+		return live === undefined ? began : (live ?? undefined)
+	}
+	const here = speedOf(now)
+	const changed = here !== speedOf(was)
+	if (here === now) return changed ? " It applies from this reply's next request." : ''
+	return changed
+		? ' It applies from the next reply; this one goes on in fast mode.'
+		: ' It applies from the next reply.'
+}
+
 /** `--fast` named a model that cannot take it; the launch continues at standard speed. */
 export function fastLaunchRefusal(reason: string, source: 'flag' | 'saved' = 'flag'): string {
 	const what = source === 'saved' ? 'The saved fast mode setting' : '--fast'

@@ -154,6 +154,55 @@ describe('what is typed ahead of a box', () => {
 		expect(p.drafts.chat).toBeUndefined()
 	})
 
+	it('goes to a conversation pressed before its project is there, with its Enter', () => {
+		const p = pane()
+		p.go({ to: 'chat', ahead: 'old' })
+		p.type('for the chat')
+		expect(p.ahead.enter('current')).toBe(true)
+		const opened = p.go({ to: 'chat' })
+		p.drafts.chat = ''
+		p.ahead.arrive('chat')
+		p.ahead.settle(opened)
+		expect(p.sent).toEqual([['chat', 'for the chat', 'current']])
+		expect(p.drafts.old).toBe('kept here')
+	})
+
+	it('is what is typed in the box of the conversation a start brings back, once that one shows', () => {
+		const p = pane()
+		p.state.front = 'project:one'
+		p.go({ to: 'chat', ahead: 'old' })
+		expect(p.ahead.shownIn('project:one')).toBeUndefined()
+		p.state.front = 'old'
+		p.type('for the chat')
+		p.drafts.chat = ''
+		p.ahead.arrive('chat')
+		expect(p.drafts.chat).toBe('for the chat')
+		expect(p.drafts.old).toBe('kept here')
+	})
+
+	it('goes back, unsent, when that conversation turns out not to be there', () => {
+		const p = pane()
+		const press = p.go({ to: 'chat', ahead: 'old' })
+		p.type(' and more')
+		p.ahead.enter('current')
+		p.ahead.settle(press)
+		expect(p.drafts.old).toBe('kept here and more')
+		expect(p.sent).toEqual([])
+		expect(p.unsent).toEqual([['old', false]])
+	})
+
+	it('goes back when another conversation is pressed after that one', () => {
+		const p = pane()
+		p.go({ to: 'chat', ahead: 'old' })
+		p.type(' and more')
+		p.go({ to: 'third', ahead: 'old' })
+		expect(p.drafts.old).toBe('kept here and more')
+		p.type('for the third')
+		p.drafts.third = ''
+		p.ahead.arrive('third')
+		expect(p.drafts.third).toBe('for the third')
+	})
+
 	it('stays when the person goes to the very chat it is for', () => {
 		const p = pane()
 		p.ahead.heading(p.press('project'), 'chat')

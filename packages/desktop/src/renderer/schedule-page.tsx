@@ -165,7 +165,11 @@ export function SchedulePage({
 	/** Starts a conversation with the request already in the box, unsent. */
 	onCreateWithNamzu: (request?: string) => void
 	/** Opens a run's conversation; false when it is not one this window can open. */
-	onOpenSession: (sessionId: string, folder: string | undefined) => Promise<ScheduledRunOpening>
+	/** Answers nothing where the person went elsewhere before the run could open. */
+	onOpenSession: (
+		sessionId: string,
+		folder: string | undefined,
+	) => Promise<ScheduledRunOpening | undefined>
 }) {
 	const schedule = useSchedule(api, true)
 	const [openId, setOpenId] = useState<string>()
@@ -308,8 +312,9 @@ export function SchedulePage({
 		setEditing({ job, ...(source ? { source } : {}) })
 	}
 	const openRun = async (sessionId: string, folder: string | undefined) => {
-		const opening = await onOpenSession(sessionId, folder).catch(() => undefined)
-		const said = runOpeningNotice(opening)
+		const opening = await onOpenSession(sessionId, folder).catch(() => null)
+		if (opening === undefined) return
+		const said = runOpeningNotice(opening ?? undefined)
 		if (said) notify(said, { tone: 'warning' })
 		else if (opening?.kind === 'opened' && opening.restored) notify(RUN_RESTORED)
 	}

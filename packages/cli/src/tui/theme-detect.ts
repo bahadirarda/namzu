@@ -88,7 +88,8 @@ export function queryTerminalBackground(
 			settled = true
 			input.off('data', onData)
 			if (!wasRaw) input.setRawMode?.(false)
-			input.pause?.()
+			// A terminal that said nothing has left a read open: pausing then stops stdin for good.
+			if (result !== undefined) input.pause?.()
 			resolve(result)
 		}
 		const onData = (chunk: Buffer | string): void => {

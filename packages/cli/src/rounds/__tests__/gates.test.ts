@@ -106,7 +106,11 @@ function facts(bits: number, queueLength: number): RoundGateFacts {
 	const flags = Object.fromEntries(
 		BOOLEANS.map((name, index) => [name, ((bits >> index) & 1) === 1]),
 	)
-	return { ...(flags as Omit<RoundGateFacts, 'queueLength'>), queueLength }
+	return {
+		...(flags as Omit<RoundGateFacts, 'queueLength' | 'shellAhead'>),
+		queueLength,
+		shellAhead: false,
+	}
 }
 
 const CLEAR: RoundGateFacts = {
@@ -128,6 +132,7 @@ const CLEAR: RoundGateFacts = {
 	queuePaused: false,
 	noticeQueued: false,
 	runningWork: false,
+	shellAhead: false,
 }
 
 describe('the gate table', () => {
@@ -153,6 +158,14 @@ describe('the gate table', () => {
 		expect(admissionBlocked('goal', CLEAR)).toBeNull()
 		expect(admissionBlocked('peer', CLEAR)).toBeNull()
 		expect(admissionBlocked('notice', CLEAR)).toBeNull()
+	})
+
+	it('holds only the queue behind a running shell command it has to wait for', () => {
+		const running = { ...CLEAR, shellAhead: true }
+		expect(admissionBlocked('queue', { ...running, queueLength: 1 })).not.toBeNull()
+		expect(admissionBlocked('goal', running)).toBeNull()
+		expect(admissionBlocked('peer', running)).toBeNull()
+		expect(admissionBlocked('notice', running)).toBeNull()
 	})
 
 	it('keeps the four differences between the sources exactly as they were', () => {

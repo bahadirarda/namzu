@@ -123,8 +123,12 @@ export interface PendingEntries {
 	computerUse?: true
 	/** Menu and tray rows the person chose, oldest first. */
 	commands?: MenuCommand[]
-	/** A conversation a menu asked to see while there was no window. */
+	/** A conversation a menu or a notification asked to see while there was no window. */
 	conversation?: string
+	/** The scheduled task a notification was about: shown where it has no conversation to open. */
+	task?: string
+	/** The folder that task's run worked in, where the notification knew it. */
+	folder?: string
 	/** The place in Settings another window asked for while there was none to tell. */
 	settings?: PendingSettings
 	/** Quick Entry messages a window that closed still had. */
@@ -145,12 +149,14 @@ export class PendingQueue {
 	private voice: number | undefined
 	private computerUse = false
 	private commands: { command: MenuCommand; at: number }[] = []
-	private conversation: { id: string; at: number } | undefined
+	private conversation: { id: string; task?: string; folder?: string; at: number } | undefined
 	private settings: (PendingSettings & { at: number }) | undefined
 	/** What each window says it still has of Quick Entry. */
 	private readonly held = new Map<string, HeldQuickEntry[]>()
 	/** What windows that are gone still had. */
 	private unsent: HeldQuickEntry[] = []
+	/** The windows whose page has asked, and so hears what it is told. */
+	private readonly listening = new Set<string>()
 	/** The window what waits was meant for; none while that window is still opening. */
 	private owner: string | undefined
 
@@ -175,8 +181,14 @@ export class PendingQueue {
 		return this.leave(windowId)
 	}
 
+	/** Whether that window's page is up: one that is still loading misses what it is told. */
+	hears(windowId: string): boolean {
+		return this.listening.has(windowId)
+	}
+
 	/** The page holding them is gone. Returns whether it had anything. */
 	leave(windowId: string): boolean {
+		this.listening.delete(windowId)
 		const left = this.held.get(windowId)
 		if (!left) return false
 		this.held.delete(windowId)
@@ -219,9 +231,24 @@ export class PendingQueue {
 		this.commands.push({ command, at: now })
 	}
 
-	/** A conversation chosen in the tray or Dock menu; a later choice takes its place. */
-	addConversation(id: string, now = Date.now()): void {
-		this.conversation = { id, at: now }
+	/**
+	 * What was chosen in the tray or Dock menu or by clicking a notification: a conversation, a
+	 * scheduled task (`id` is empty), or a task's run with both and the folder it worked in. A later
+	 * choice takes its place.
+	 */
+	addConversation(id: string, now = Date.now(), task?: string, folder?: string): void {
+		this.conversation = { id, ...(task ? { task } : {}), ...(folder ? { folder } : {}), at: now }
+	}
+
+	/**
+	 * Keeps a chosen conversation for the window brought forward while its page is still loading,
+	 * and says so; a window that hears what it is told is told instead.
+	 */
+	keepChoiceFor(windowId: string, id: string, now = Date.now(), task?: string, folder?: string) {
+		if (this.hears(windowId)) return false
+		this.addConversation(id, now, task, folder)
+		this.aim(windowId)
+		return true
 	}
 
 	/** Whether a chosen conversation still waits for a window to take it. */
@@ -235,6 +262,7 @@ export class PendingQueue {
 
 	/** `computerUseOnly`: a page with no workspace takes that shortcut and nothing else. */
 	take(now = Date.now(), windowId?: string, computerUseOnly = false): PendingEntries {
+		if (windowId !== undefined && !computerUseOnly) this.listening.add(windowId)
 		if (this.owner !== undefined && windowId !== this.owner)
 			return { quickEntries: [], voice: false }
 		if (computerUseOnly) {
@@ -251,7 +279,11 @@ export class PendingQueue {
 			...(at !== undefined && now - at < MENU_COMMAND_KEPT_MS ? { settings } : {}),
 			...(commands.length ? { commands } : {}),
 			...(this.conversation && now - this.conversation.at < MENU_COMMAND_KEPT_MS
-				? { conversation: this.conversation.id }
+				? {
+						...(this.conversation.id ? { conversation: this.conversation.id } : {}),
+						...(this.conversation.task ? { task: this.conversation.task } : {}),
+						...(this.conversation.folder ? { folder: this.conversation.folder } : {}),
+					}
 				: {}),
 			quickEntries: this.lines,
 			voice: this.voice !== undefined && now - this.voice < VOICE_PRESS_KEPT_MS,

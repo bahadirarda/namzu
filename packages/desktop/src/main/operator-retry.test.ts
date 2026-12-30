@@ -618,6 +618,34 @@ it('keeps an older connection usable without inventing an unsupported retry rout
 	)
 })
 
+it.each([
+	['chosen since it stopped', undefined, 'second'],
+	['kept for the next message', true, 'first'],
+] as const)('names the model a retried reply runs on: one %s', async (_, modelPending, model) => {
+	const { owner, wait } = harness()
+	const project = await owner.openProject(process.cwd())
+	const session = await owner.newConversation(project.id)
+	owner.saveDraftSettings(session.id, { choice: { provider: 'fixture', model: 'first' } })
+	const stopped = wait(settled)
+	await owner.send(session.id, 'Build')
+	await stopped
+	owner.saveDraftSettings(session.id, {
+		choice: { provider: 'fixture', model: 'second' },
+		...(modelPending ? { modelPending } : {}),
+	})
+	const review = wait((event) => event.kind === 'permission')
+	await owner.retryTurn(session.id, 'original-turn', 'original-checkpoint')
+	const pending = await review
+	expect((await owner.openConversation(project.id, session.id)).thread?.replyModel).toEqual({
+		provider: 'fixture',
+		model,
+	})
+	if (pending.kind !== 'permission') throw new Error('Missing approval')
+	const done = wait(settled)
+	owner.respondPermission(session.id, pending.request.id, { outcome: 'approve' })
+	await done
+})
+
 it('keeps a message written during a retried reply that never read it', async () => {
 	const { owner, wait } = harness('eligible', 'rpc-retry-process.mjs', { FIXTURE_LIVE_INPUT: '1' })
 	const project = await owner.openProject(process.cwd())

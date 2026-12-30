@@ -77,6 +77,61 @@ describe('restoreProjects', () => {
 		expect(g.log).toEqual(['open:a'])
 	})
 
+	it('starts what waits only once it is let go, each exactly once', async () => {
+		const g = gates(['front', 'b', 'c', 'd', 'e'])
+		let letGo = () => {}
+		const released = new Promise<void>((resolve) => {
+			letGo = resolve
+		})
+		const settled: string[] = []
+		const run = restoreProjects({
+			paths: g.paths,
+			stopped: () => false,
+			after: (path) => (path === 'front' ? undefined : released),
+			open: g.open,
+			settle: (path) => settled.push(path),
+			failed: () => undefined,
+		})
+		await flush()
+		expect(g.log).toEqual(['open:front'])
+		// The one in front is up long before the others may start: none takes its place.
+		g.release.get('front')?.()
+		await flush()
+		expect(g.log).toEqual(['open:front'])
+		letGo()
+		await flush()
+		expect(g.log).toEqual(['open:front', 'open:b', 'open:c', 'open:d'])
+		for (const path of ['b', 'c', 'd']) g.release.get(path)?.()
+		await flush()
+		g.release.get('e')?.()
+		await run
+		expect(g.log).toEqual(['open:front', 'open:b', 'open:c', 'open:d', 'open:e'])
+		expect(settled.sort()).toEqual(['b', 'c', 'd', 'e', 'front'])
+	})
+
+	it('starts nothing that waited when the app quits meanwhile', async () => {
+		const g = gates(['front', 'b'])
+		let letGo = () => {}
+		const released = new Promise<void>((resolve) => {
+			letGo = resolve
+		})
+		let quitting = false
+		const run = restoreProjects({
+			paths: g.paths,
+			stopped: () => quitting,
+			after: (path) => (path === 'front' ? undefined : released),
+			open: g.open,
+			settle: () => undefined,
+			failed: () => undefined,
+		})
+		await flush()
+		g.release.get('front')?.()
+		quitting = true
+		letGo()
+		await run
+		expect(g.log).toEqual(['open:front'])
+	})
+
 	it('takes the time of the slowest, not the sum (3 projects of 400 ms: 400 ms, not 1200 ms)', async () => {
 		vi.useFakeTimers()
 		try {

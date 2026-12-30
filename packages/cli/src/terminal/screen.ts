@@ -110,7 +110,20 @@ export class HeadlessScreen {
 
 	/** Resolves once everything written so far has been parsed. */
 	settled(): Promise<void> {
-		return new Promise((resolve) => this.term.write('', () => resolve()))
+		return new Promise((resolve) => this.afterParsed(resolve))
+	}
+
+	/**
+	 * Calls `listener` at the moment everything written before this call has been parsed and nothing
+	 * written after it has, so a snapshot taken inside it splits the output exactly there.
+	 */
+	afterParsed(listener: () => void): void {
+		this.term.write('', listener)
+	}
+
+	/** The row of the visible screen the cursor is on, from 0. */
+	cursorRow(): number {
+		return this.term.buffer.active.cursorY
 	}
 
 	resize(cols: number, rows: number): void {

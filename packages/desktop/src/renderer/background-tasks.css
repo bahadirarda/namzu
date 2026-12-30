@@ -3,6 +3,9 @@
  * Row text is 14/20, captions and counts 12/16, the section heading 13 at weight 500; a row is
  * 28 px, its icon 16 and its Stop button 24.
  */
+.tasks-pane:focus {
+	outline: none;
+}
 .tasks-pane {
 	flex: 1;
 	min-height: 0;

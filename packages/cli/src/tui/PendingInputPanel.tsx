@@ -37,6 +37,7 @@ export interface PendingInputPanelProps {
 	readonly held?: {
 		readonly outcome: 'failed' | 'stopped' | 'paused'
 		readonly source?: 'operator-interrupt'
+		readonly writing?: true
 	} | null
 }
 
@@ -47,7 +48,7 @@ export const SEND_NOW_HINT = 'ctrl+x ctrl+s to send now'
 export const QUEUED_HINT_LEAD = '  ⎿  Queued'
 
 const MAX_PREVIEW_CODEPOINTS = 400
-/** A queued command says plainly that it is queued; the key to run it now is the hint line below. */
+/** A queued command says plainly that it is queued, and behind what while a reply is running. */
 const QUEUED_COMMAND_SUFFIX = ' · Queued, runs after this reply'
 const QUEUED_COMMAND_SHORT_SUFFIX = ' · Queued'
 
@@ -101,6 +102,7 @@ function rowLimit(rows: number): number {
 }
 
 function holdText(held: NonNullable<PendingInputPanelProps['held']>): string {
+	if (held.writing) return 'Held · your next message runs first, then these'
 	if (held.source === 'operator-interrupt') {
 		return 'Held after you stopped the reply · your next message runs first, then these'
 	}
@@ -164,7 +166,7 @@ export function PendingInputPanel({
 				// The "after this reply" note yields before the message does.
 				const keep = Math.min(choiceDisplayWidth(text), 12) + choiceDisplayWidth(files)
 				const suffixes = row.item.command
-					? [QUEUED_COMMAND_SUFFIX, QUEUED_COMMAND_SHORT_SUFFIX]
+					? [...(working ? [QUEUED_COMMAND_SUFFIX] : []), QUEUED_COMMAND_SHORT_SUFFIX]
 					: []
 				const tail = row.queued
 					? (suffixes.find((suffix) => room - keep >= choiceDisplayWidth(suffix)) ?? '')

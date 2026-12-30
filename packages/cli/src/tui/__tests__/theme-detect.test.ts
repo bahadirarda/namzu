@@ -81,6 +81,26 @@ describe('the live query', () => {
 		expect(s.input.listenerCount('data')).toBe(0)
 	})
 
+	it('leaves stdin reading when no answer came, and pauses it after one', async () => {
+		const silent = streams()
+		const answered = streams()
+		let pauses = 0
+		silent.input.pause = () => {
+			pauses += 1
+		}
+		let paused = false
+		answered.input.pause = () => {
+			paused = true
+		}
+
+		await queryTerminalBackground(silent, Promise.resolve())
+		const result = queryTerminalBackground(answered, new Promise(() => undefined))
+		answered.input.emit('data', Buffer.from('\x1b]11;rgb:0000/0000/0000\x07'))
+		await result
+
+		expect([pauses, paused]).toEqual([0, true])
+	})
+
 	it('gives up when told to, with nothing left listening', async () => {
 		const s = streams()
 		const giveUp: { resolve?: () => void } = {}

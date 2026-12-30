@@ -27,6 +27,7 @@ import {
 	acpCommand,
 	agentsCommand,
 	archiveCommand,
+	attachCommand,
 	authCommand,
 	browserCommand,
 	computerCommand,
@@ -46,6 +47,7 @@ import {
 	indexCommand,
 	learnCommand,
 	learningCommand,
+	logsCommand,
 	mcpCommand,
 	peersCommand,
 	pluginCommand,
@@ -57,6 +59,7 @@ import {
 	serveCommand,
 	skillsCommand,
 	stateCommand,
+	stopCommand,
 	updateCommand,
 	watchCommand,
 	workspacesCommand,
@@ -160,12 +163,14 @@ function addLaunchOptions(command: Command): Command {
 				'Reasoning effort for this launch only. A level the model does not offer is reported and the default stays.',
 			).choices(REASONING_EFFORT_LEVELS),
 		)
+		.addOption(new Option('--no-effort', "The model's own effort.").hideHelp())
 		.addOption(
 			new Option(
 				'--fast',
 				'Start with fast inference on for this launch only (Anthropic and OpenAI models that offer it; billed at a multiple of the standard rate, or a faster use of your plan allowance). Off by default. /fast changes it from inside.',
 			),
 		)
+		.addOption(new Option('--no-fast', 'Standard speed.').hideHelp())
 		.addOption(
 			new Option(
 				'--permission-mode <mode>',
@@ -409,6 +414,10 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 		// Already shipped: Namzu Desktop's earlier builds start the CLI with this
 		// flag. It keeps working, hidden; `namzu "<text>"` is the spelling to use.
 		.addOption(new Option('--message <text>', 'First message; use namzu "<text>".').hideHelp())
+		.option(
+			'--bg',
+			'Start the session and leave it running; namzu attach opens it (macOS and Linux). With --resume, a conversation that is already running is copied.',
+		)
 		.option('-c, --continue', 'Continue the most recent conversation in this directory.')
 		.option(
 			'-r, --resume [value]',
@@ -506,6 +515,12 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 						code: 'commander.invalidArgument',
 					})
 				}
+			}
+			if (command.opts().bg && action !== command && !asksForHelp(helpArgv)) {
+				program.error('--bg starts a new session: namzu --bg "<task>". Nothing was started.', {
+					exitCode: EX_USAGE,
+					code: 'commander.invalidArgument',
+				})
 			}
 			// A request for help prints the help: a launch flag written before the
 			// command (`namzu -n x help exec`) does not turn it into a usage error.
@@ -951,6 +966,9 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 		skillsCommand,
 		agentsCommand,
 		workspacesCommand,
+		attachCommand,
+		logsCommand,
+		stopCommand,
 		providersCommand,
 		updateCommand,
 		serveCommand,
@@ -991,6 +1009,9 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 								def === pluginCommand ||
 								def === updateCommand ||
 								def === scheduleCommand ||
+								def === attachCommand ||
+								def === logsCommand ||
+								def === stopCommand ||
 								def === browserCommand ||
 								def === runtimeCommand ||
 								def === githubCommand
@@ -1015,11 +1036,23 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 		initialConversationId?: string,
 		pickConversation = false,
 	): Promise<void> => {
+		// A session left running has a terminal of its own, so `--bg` from a script takes the same
+		// steps: its pipe is read and its worktree made.
+		const background = program.opts<{ bg?: boolean }>().bg === true
+		if (background) {
+			const { keptRefusal } = await import('./keep/said.js')
+			const refusal = keptRefusal(getBootstrapContext().config.tui?.backgroundSessions)
+			if (refusal) {
+				getBootstrapContext().formatter.error({ message: refusal })
+				setExitCode(EXIT_FAIL)
+				return
+			}
+		}
 		// `git diff | namzu`: the pipe is read and the terminal takes its place before
 		// anything asks whether there is one.
-		if (process.stdout.isTTY && !process.stdin.isTTY) {
+		if ((process.stdout.isTTY || background) && !process.stdin.isTTY) {
 			const { takePipedInput } = await import('./tui/console-input.js')
-			const piped = await takePipedInput()
+			const piped = await takePipedInput(process.platform, { keys: !background })
 			if ('error' in piped) {
 				getBootstrapContext().formatter.error({ message: piped.error })
 				setExitCode(EX_USAGE)
@@ -1029,7 +1062,7 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 			pipedLate = piped.late === true
 		}
 		const requested = program.opts<{ worktree?: string | boolean }>().worktree
-		if (requested === undefined || !process.stdout.isTTY) {
+		if (requested === undefined || (!process.stdout.isTTY && !background)) {
 			await launchInteractiveTuiHere(initialConversationId, pickConversation)
 			return
 		}
@@ -1050,7 +1083,7 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 			setExitCode(EX_USAGE)
 			return
 		}
-		if (!process.stdin.isTTY) {
+		if (!process.stdin.isTTY && !background) {
 			getBootstrapContext().formatter.error({
 				message: '--worktree needs an interactive terminal on input too. Nothing was created.',
 			})
@@ -1093,17 +1126,24 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 		/** `namzu resume` with no id: open the picker of this folder's conversations. */
 		pickConversation = false,
 	): Promise<void> => {
-		const chosen = program.opts<{ continue?: boolean; resume?: unknown; fromPr?: unknown }>()
+		const chosen = program.opts<{
+			continue?: boolean
+			resume?: unknown
+			fromPr?: unknown
+			bg?: boolean
+		}>()
+		const background = chosen.bg === true
 		const requestedConversation =
 			initialConversationId !== undefined ||
 			chosen.continue ||
 			chosen.resume !== undefined ||
 			chosen.fromPr !== undefined
 		if (
-			process.stdout.isTTY &&
-			(!requestedConversation || process.platform === 'win32' || process.stdin.isTTY)
+			background ||
+			(process.stdout.isTTY &&
+				(!requestedConversation || process.platform === 'win32' || process.stdin.isTTY))
 		) {
-			beginStartupRecord('tui', CLI_VERSION)
+			if (!background) beginStartupRecord('tui', CLI_VERSION)
 			const launchOpts = program.opts<{
 				dangerouslySkipPermissions?: boolean
 				allowDangerouslySkipPermissions?: boolean
@@ -1114,7 +1154,7 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 				model?: string
 				maxOutputTokens?: number
 				doneGate?: boolean
-				effort?: (typeof REASONING_EFFORT_LEVELS)[number]
+				effort?: (typeof REASONING_EFFORT_LEVELS)[number] | false
 				fast?: boolean
 				permissionMode?: string
 				message?: string
@@ -1133,6 +1173,23 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 				resume?: string | true
 				fromPr?: string | true
 			}>()
+			/** What a session left running is started with: this command line, less what chose it. */
+			const keptOptions = async () => {
+				const { optionsWithout } = await import('./keep/args.js')
+				return optionsWithout(
+					helpArgv.slice(2),
+					program.options,
+					new Set([
+						'--bg',
+						'--continue',
+						'--resume',
+						'--from-pr',
+						'--worktree',
+						'--message',
+						'--name',
+					]),
+				)
+			}
 			// `-c` / `-r`: pick the conversation before anything else is built, so a
 			// refusal costs no provider discovery and never falls back to a new one.
 			let conversationId = initialConversationId
@@ -1177,6 +1234,52 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 						...(outcome.query === undefined ? {} : { query: outcome.query }),
 						...(outcome.pr === undefined ? {} : { pr: outcome.pr }),
 					}
+			}
+			// A conversation left running is shown, never opened a second time. The process that keeps
+			// it is the one that opens it.
+			let copyOf: string | undefined
+			if (
+				conversationId !== undefined &&
+				process.platform !== 'win32' &&
+				!process.env.NAMZU_KEPT_ID
+			) {
+				const { openRunning } = await import('./keep/open.js')
+				const shown = await openRunning({
+					namzuHome: runtime().resolveNamzuHome(),
+					conversationId,
+					background,
+					...(launchPrompt?.trim() || pipedInput?.trim()
+						? { message: { typed: launchPrompt, piped: pipedInput } }
+						: {}),
+				})
+				if (typeof shown === 'number') {
+					setExitCode(shown)
+					return
+				}
+				if (shown) {
+					// A second program was asked for: it gets a conversation of its own to write.
+					const { openSessions, forkConversation, closeSessions } = await import(
+						'./integrations/sessions/store.js'
+					)
+					const sessions = await openSessions(process.cwd())
+					try {
+						const copy = await forkConversation(
+							sessions,
+							conversationId as Parameters<typeof forkConversation>[1],
+							{ carrySettings: true },
+						)
+						conversationId = copy.id
+						copyOf = shown.copyOf
+					} catch (error) {
+						getBootstrapContext().formatter.error({
+							message: `Could not start it in the background: ${(error as Error).message}`,
+						})
+						setExitCode(1)
+						return
+					} finally {
+						closeSessions(sessions)
+					}
+				}
 			}
 			const structuredOutput = launchOpts.outputSchema
 				? (await import('./output-schema.js')).loadOutputSchema(
@@ -1233,6 +1336,7 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 				return
 			}
 			let launchPlan = firstPlan.plan
+			let bypassDeclined = false
 			// Bypass runs everything, so the person is asked once, here, before the
 			// screen opens. Declining starts the session in the ordinary mode.
 			if (launchPlan.mode === 'bypass' && !runtime().hasAcknowledgedBypass()) {
@@ -1244,6 +1348,7 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 					}
 				} else {
 					launchPlan = { ...launchPlan, mode: 'prompt', source: 'default' }
+					bypassDeclined = true
 				}
 			}
 			let modelEnvironment: ReturnType<typeof readModelLaunchEnvironment>
@@ -1284,7 +1389,8 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 				launchAccount = found.account.id
 			}
 			const model = (launchOpts.model ?? modelEnvironment.model)?.trim()
-			const effort = launchOpts.effort ?? modelEnvironment.effort
+			const effort =
+				launchOpts.effort === false ? undefined : (launchOpts.effort ?? modelEnvironment.effort)
 			// Saved defaults sit below the flag and the variable: the person's `fast` and `effort`
 			// settings start a conversation the way `--fast` and `--effort` would.
 			const savedConfig = getBootstrapContext().config
@@ -1294,8 +1400,12 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 				...(model ? { model } : {}),
 				...(effort ? { effort } : {}),
 				...(launchOpts.fast === true ? { fast: true } : {}),
-				...(launchOpts.fast !== true && savedConfig.fast === true ? { savedFast: true } : {}),
-				...(!effort && savedConfig.effort ? { savedEffort: savedConfig.effort } : {}),
+				...(launchOpts.fast === false ? { standardSpeed: true } : {}),
+				...(launchOpts.fast === undefined && savedConfig.fast === true ? { savedFast: true } : {}),
+				...(launchOpts.effort === false ? { defaultEffort: true } : {}),
+				...(!effort && launchOpts.effort !== false && savedConfig.effort
+					? { savedEffort: savedConfig.effort }
+					: {}),
 				...(launchPlan.source === 'launch-flag' || launchPlan.source === 'config-default'
 					? { permissionMode: launchPlan.mode }
 					: {}),
@@ -1305,6 +1415,41 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 				...(launchOpts.name?.trim() ? { name: launchOpts.name.trim() } : {}),
 				...(launchOpts.fallbackModel?.length ? { fallbackModels: launchOpts.fallbackModel } : {}),
 				...(launchOpts.addDir?.length ? { addsDirectories: true } : {}),
+			}
+			if (background) {
+				const { startBackground } = await import('./keep/open.js')
+				const picking = openResumePicker !== undefined
+				setExitCode(
+					await startBackground({
+						namzuHome: runtime().resolveNamzuHome(),
+						// Declined here, so what is started asks: it is not put to the question again.
+						options: bypassDeclined
+							? (await import('./keep/args.js')).inForce(await keptOptions(), { mode: 'prompt' })
+							: await keptOptions(),
+						// Choosing from the list is for whoever attaches.
+						once: [
+							...(picking && launchOpts.resume !== undefined
+								? [
+										'--resume',
+										...(typeof launchOpts.resume === 'string' ? [launchOpts.resume] : []),
+									]
+								: []),
+							...(picking && launchOpts.fromPr !== undefined
+								? [
+										'--from-pr',
+										...(typeof launchOpts.fromPr === 'string' ? [launchOpts.fromPr] : []),
+									]
+								: []),
+							...(launchOpts.name?.trim() ? ['--name', launchOpts.name.trim()] : []),
+						],
+						...(conversationId ? { conversationId } : {}),
+						...(copyOf ? { copyOf } : {}),
+						...(launchPrompt?.trim() || pipedInput?.trim()
+							? { first: { typed: launchPrompt, piped: pipedInput } }
+							: {}),
+					}),
+				)
+				return
 			}
 			// The same three lines `exec` uses. The TUI compiled
 			// nothing at all, so a `permissions` table in a config file did nothing
@@ -1332,6 +1477,9 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 			// `/cd` builds a context for another folder: paths typed on the command line stay those of
 			// the folder they were typed in.
 			const launchFolder = process.cwd()
+			// What the screen asks for on its way out: move to the background, or show what runs there.
+			const handOff: import('./tui/kept-session.js').KeptHandOff | undefined =
+				process.platform !== 'win32' && !launchOpts.outputSchema ? {} : undefined
 			const launchAddDirs = launchOpts.addDir?.map((dir) => resolve(launchFolder, dir))
 			const buildTuiContext = (resolvedCtx: ResolvedCommandContext, cwd: string) => {
 				// The clock and zone the screen draws are read before the first row is drawn, not when a session starts.
@@ -1572,6 +1720,7 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 					...(resolvedCtx.config.tui ? { tui: resolvedCtx.config.tui } : {}),
 					...(resolvedCtx.config.network ? { network: resolvedCtx.config.network } : {}),
 					runNetwork: true,
+					...(handOff ? { handOff } : {}),
 					...(resolvedCtx.config.updates ? { updates: resolvedCtx.config.updates } : {}),
 					configOptions: commandConfigOptions(resolvedCtx),
 				}
@@ -1607,6 +1756,16 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 				? await launchTui(tuiCtx, { resumeCommand })
 				: await launchTui(tuiCtx)
 			setExitCode(code ?? 0)
+			if (handOff?.next) {
+				const { handOver } = await import('./keep/open.js')
+				setExitCode(
+					await handOver({
+						namzuHome: runtime().resolveNamzuHome(),
+						next: handOff.next,
+						options: await keptOptions(),
+					}),
+				)
+			}
 			return
 		}
 		if (requestedConversation) setExitCode(EXIT_FAIL)

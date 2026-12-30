@@ -217,7 +217,7 @@ export function BackgroundTasksPane({
 		)
 	if (running.length === 0 && finished.length === 0) {
 		return (
-			<div className="tasks-pane" ref={root} data-testid="tasks-pane">
+			<div className="tasks-pane" ref={root} data-testid="tasks-pane" tabIndex={-1}>
 				<div className="tasks-empty">
 					<ListTodoIcon className="tasks-empty-icon" aria-hidden="true" />
 					<p>{known ? 'Background tasks appear here' : 'Checking background tasks…'}</p>
@@ -226,7 +226,7 @@ export function BackgroundTasksPane({
 		)
 	}
 	return (
-		<div className="tasks-pane" ref={root} data-testid="tasks-pane">
+		<div className="tasks-pane" ref={root} data-testid="tasks-pane" tabIndex={-1}>
 			{running.length > 0 && (
 				<section className="tasks-section" data-section="running" aria-label="Running">
 					<Heading title="Running" count={running.length} />

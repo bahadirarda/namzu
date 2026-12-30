@@ -106,6 +106,29 @@ it('puts engines nobody used for the idle time to sleep and leaves the projects 
 	expect(projects).toHaveLength(3)
 })
 
+it('gives every started and every woken engine a number no other had, and keeps it while it runs', async () => {
+	const { owner, projects, later, events } = await setup()
+	const number = (id: string) => owner.projectsForWindow().find((row) => row.id === id)?.connection
+	const first = projects.map((project) => project.connection)
+	expect(first).not.toContain(undefined)
+	expect(new Set(first).size).toBe(3)
+	const id = projects[0]?.id ?? ''
+	expect(events.filter((event) => event.kind === 'connection').at(0)).toMatchObject({
+		project: { id, status: 'ready', connection: first[0] },
+	})
+	await owner.providers(id)
+	expect(number(id)).toBe(first[0])
+	later(SLEEP_IDLE_MS + 1_000)
+	expect(await owner.sleepIdleEngines()).toBe(3)
+	// Asleep it is still the connection it was; the next request wakes another process.
+	expect(number(id)).toBe(first[0])
+	await owner.providers(id)
+	const woken = number(id)
+	expect(woken).toBeGreaterThan(Math.max(...first.map(Number)))
+	await owner.trust(id)
+	expect(events.at(-1)).toMatchObject({ kind: 'connection', project: { id, connection: woken } })
+})
+
 it('under memory pressure keeps just one engine before the full idle interval', async () => {
 	const { owner, later } = await setup({ pressure: true })
 	later(SLEEP_IDLE_MS - 1_000)
