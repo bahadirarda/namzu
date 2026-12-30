@@ -314,6 +314,7 @@ it('keeps pending receipts after cancellation, drains once, and refuses idle, fo
 		expect(await owner.runtime.liveInputStatus?.(id, input.scopeId)).toEqual({
 			available: false,
 			pasted: true,
+			settings: true,
 			scopeId: input.scopeId,
 			inputs: [
 				{ id: 'first', status: 'delivered' },
@@ -331,6 +332,83 @@ it('keeps pending receipts after cancellation, drains once, and refuses idle, fo
 	} finally {
 		for (const release of releases) release.resolve()
 		await first.catch(() => {})
+		await owner.runtime.close()
+	}
+})
+
+it('gives the reply the effort and speed a message was sent with, once it reads the message', async () => {
+	const start = deferred<SendOptions>()
+	const release = deferred<void>()
+	const owner = fixture(
+		async function* (_messages, options) {
+			start.resolve(options as SendOptions)
+			await release.promise
+			yield { kind: 'done', stopReason: 'end_turn' }
+		},
+		{
+			createSession: (async () => ({
+				hasProvider: true,
+				errorHint: null,
+				mcpFailed: [],
+				reasoningEffortLevels: ['low', 'high'],
+				send: async function* (_messages: readonly Message[], options?: SendOptions) {
+					start.resolve(options as SendOptions)
+					await release.promise
+					yield { kind: 'done', stopReason: 'end_turn' }
+				},
+				close: async () => {},
+				presenter: {
+					presentCall: () => ({ kind: 'generic', label: 'Fixture' }),
+					presentResult: () => ({ kind: 'generic', label: 'Fixture' }),
+				},
+				jobs: () => [],
+			})) as unknown as AcpRuntimeDependencies['createSession'],
+		},
+	)
+	const id = generateSessionId()
+	const running = owner.runtime.gateway.prompt({
+		sessionId: id,
+		cwd,
+		prompt: 'Start work',
+		history: [],
+		options: { effort: 'low' },
+		signal: new AbortController().signal,
+		onEvent() {},
+		ask: async () => ({ kind: 'approve' }),
+		filesystem: undefined,
+	} as Parameters<typeof owner.runtime.gateway.prompt>[0])
+	try {
+		const options = await start.promise
+		const scopeId = (await owner.runtime.liveInputStatus?.(id))?.scopeId as string
+		const send = (inputId: string, settings: Record<string, unknown>) =>
+			owner.runtime.liveInput?.(id, { scopeId, inputId, prompt: inputId, ...settings })
+		await send('unchanged', { effort: 'low', speed: null })
+		options.inboundMessages?.()
+		expect(options.liveEffort?.()).toBeUndefined()
+		expect(options.liveSpeed?.()).toBeUndefined()
+
+		await send('harder', { effort: 'high' })
+		// Not before the reply reads the message.
+		expect(options.liveEffort?.()).toBeUndefined()
+		options.inboundMessages?.()
+		expect(options.liveEffort?.()).toBe('high')
+
+		// A level of another model is left out; the message still goes.
+		await send('other', { effort: 'max' })
+		expect(options.inboundMessages?.()).toMatchObject([{ content: 'other' }])
+		expect(options.liveEffort?.()).toBe('high')
+
+		// Back to what the reply began with is a change too: what follows it hears of it.
+		await send('as before', { effort: 'low' })
+		options.inboundMessages?.()
+		expect(options.liveEffort?.()).toBe('low')
+
+		await send('default', { effort: null })
+		options.inboundMessages?.()
+		expect(options.liveEffort?.()).toBeNull()
+	} finally {
+		release.resolve()
+		await running
 		await owner.runtime.close()
 	}
 })
@@ -377,6 +455,33 @@ it('takes back only a message the reply has not read, and frees the room it held
 		await expect(send('one too many')).rejects.toThrow('too many messages')
 		await take('fill 0')
 		await expect(send('one too many')).resolves.toMatchObject({ accepted: true })
+	} finally {
+		release.resolve()
+		await run
+		await owner.runtime.close()
+	}
+})
+
+it('tells the reply a message waits without taking it, only until the reply reads it', async () => {
+	const start = deferred<SendOptions>()
+	const release = deferred<void>()
+	const owner = fixture(async function* (_messages, options) {
+		start.resolve(options as SendOptions)
+		await release.promise
+		yield { kind: 'done', stopReason: 'end_turn' }
+	})
+	const id = generateSessionId()
+	const run = owner.run(id)
+	try {
+		const options = await start.promise
+		const scopeId = (await owner.runtime.liveInputStatus?.(id))?.scopeId
+		if (!scopeId) throw new Error('No scope')
+		expect(options.operatorWaiting?.()).toBe(false)
+		await owner.runtime.liveInput?.(id, { scopeId, inputId: 'one', prompt: 'Change course' })
+		expect(options.operatorWaiting?.()).toBe(true)
+		expect(options.operatorWaiting?.()).toBe(true)
+		expect(options.inboundMessages?.()).toMatchObject([{ content: 'Change course' }])
+		expect(options.operatorWaiting?.()).toBe(false)
 	} finally {
 		release.resolve()
 		await run
@@ -528,6 +633,7 @@ it.each<Extract<AgentEvent, { kind: 'done' | 'error' | 'paused' }>>([
 			expect(await owner.runtime.liveInputStatus?.(id, status.scopeId)).toEqual({
 				available: false,
 				pasted: true,
+				settings: true,
 				scopeId: status.scopeId,
 				inputs: [{ id: input.inputId, status: 'pending' }],
 			})

@@ -47,6 +47,8 @@ export interface ChoicePickerProps {
 	readonly windowSize?: number
 	/** Width left by the parent after its own padding, when smaller than the terminal. */
 	readonly columns?: number
+	/** The rows are still being fetched: said in their place, with no count. */
+	readonly loading?: string
 	/** Present for a searchable chooser. App owns typing, filtering and selection. */
 	readonly query?: string
 	readonly searchPlaceholder?: string
@@ -83,6 +85,7 @@ export function ChoicePicker({
 	selected,
 	windowSize,
 	columns: availableColumns,
+	loading,
 	query,
 	searchPlaceholder = 'Type to filter',
 	extra,
@@ -137,7 +140,10 @@ export function ChoicePicker({
 		detailRows,
 	})
 	const { start, items: visible } = selectionWindow(options, selected, pageSize)
-	const count = describeSelected ? '' : `${selectedOption ? selected + 1 : 0}/${options.length}`
+	const count =
+		describeSelected || loading !== undefined
+			? ''
+			: `${selectedOption ? selected + 1 : 0}/${options.length}`
 	const markerFor = (option: ChoicePickerOption) =>
 		[
 			option.current ? '[current]' : '',
@@ -207,7 +213,11 @@ export function ChoicePicker({
 			{notice ? (
 				<Text color={theme.status.warn}>{truncateChoiceText(notice, contentWidth)}</Text>
 			) : null}
-			{visible.length === 0 ? <Text color={theme.text.muted}>No matching options</Text> : null}
+			{visible.length === 0 ? (
+				<Text color={theme.text.muted}>
+					{truncateChoiceText(loading ?? 'No matching options', contentWidth)}
+				</Text>
+			) : null}
 			{visible.map((option, visibleIndex) => {
 				const index = start + visibleIndex
 				const active = index === selected

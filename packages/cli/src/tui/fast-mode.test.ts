@@ -9,9 +9,11 @@ import {
 	fastModeVerdict,
 	fastOffMessage,
 	fastOnMessage,
+	fastTiming,
 	launchFastOutcome,
 	rateWords,
 	requestedFastTier,
+	runningReplySpeed,
 } from './fast-mode.js'
 
 const BEFORE = Date.UTC(2026, 10, 29)
@@ -264,6 +266,30 @@ describe('applying a launch request to the opened session', () => {
 		expect(await fastAfterModelChange(fastOnly, 'ultrafast')).toMatch(/^Fast mode turned off: /u)
 		expect(await fastAfterModelChange({ providerId: 'zen', modelSummary: 'm' }, 'fast')).toMatch(
 			/^Fast mode turned off: /u,
+		)
+	})
+})
+
+describe('a change of speed beside a running reply', () => {
+	it('goes down at once and never above the tier the reply began at', () => {
+		expect(runningReplySpeed('fast', 'fast')).toBeUndefined()
+		expect(runningReplySpeed('fast', undefined)).toBeNull()
+		expect(runningReplySpeed('fast', 'ultrafast')).toBeUndefined()
+		expect(runningReplySpeed('ultrafast', 'fast')).toBe('fast')
+		expect(runningReplySpeed('ultrafast', undefined)).toBeNull()
+		expect(runningReplySpeed(undefined, 'fast')).toBeUndefined()
+		expect(runningReplySpeed(undefined, undefined)).toBeUndefined()
+	})
+
+	it('says when it counts, and nothing when it changes nothing', () => {
+		const next = " It applies from this reply's next request."
+		expect(fastTiming('fast', 'fast', undefined)).toBe(next)
+		expect(fastTiming('fast', undefined, 'fast')).toBe(next)
+		expect(fastTiming(undefined, undefined, 'fast')).toBe(' It applies from the next reply.')
+		expect(fastTiming(undefined, 'fast', undefined)).toBe('')
+		expect(fastTiming('fast', 'fast', 'ultrafast')).toBe(' It applies from the next reply.')
+		expect(fastTiming('fast', undefined, 'ultrafast')).toBe(
+			' It applies from the next reply; this one goes on in fast mode.',
 		)
 	})
 })

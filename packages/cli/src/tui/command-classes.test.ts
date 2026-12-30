@@ -83,6 +83,7 @@ describe('what the model may do with each slash command', () => {
 				'approve',
 				'archive',
 				'auth',
+				'background',
 				'browser',
 				'cd',
 				'config',

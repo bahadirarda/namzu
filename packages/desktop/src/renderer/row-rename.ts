@@ -25,6 +25,15 @@ export function useRowRename(key: string): boolean {
 	)
 }
 
+/** Whether any row's name is being typed. */
+export function useRowRenaming(): boolean {
+	return useSyncExternalStore(
+		subscribe,
+		() => renaming !== undefined,
+		() => false,
+	)
+}
+
 export function endRowRename(key: string): void {
 	if (renaming === key) set(undefined)
 }

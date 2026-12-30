@@ -73,6 +73,24 @@ export const stateWords = (server: DevServerView): string =>
 				? 'Failed to start'
 				: 'Stopped'
 
+/**
+ * The commands "stop all" ends. A monitor or a workflow run is no command, and a development server
+ * has its own menu: each keeps its own Stop. Until the servers are read a row may be one of them, so
+ * none is offered. A command already stopping is neither counted nor asked again, unless its stop
+ * was not confirmed.
+ */
+export const stoppableCommands = (
+	running: readonly JobView[],
+	view: DevServersView | 'loading' | undefined,
+	stopping: ReadonlySet<string>,
+): JobView[] =>
+	view === 'loading'
+		? []
+		: running.filter(
+				(job) =>
+					job.kind === undefined && !job.server && (job.recoveryRequired || !stopping.has(job.id)),
+			)
+
 /** Stopping every server at once is offered where there are several and one of them runs. */
 export const offersStopAll = (servers: readonly DevServerView[]): boolean =>
 	servers.length > 1 && servers.some((server) => server.live)

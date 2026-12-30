@@ -6,6 +6,9 @@
  * and the pseudo-terminal binding all load here.
  */
 
+import { resolveNamzuHome } from '@namzu/sdk'
+import { keptProgram } from '../../keep/program.js'
+import { keptSource } from '../../keep/rows.js'
 import { CLI_VERSION } from '../../version.js'
 import type { HostInput, HostOutput, WorkspacesHost } from '../../workspaces/host.js'
 import type { AgentsFocus } from '../../workspaces/signal.js'
@@ -27,6 +30,8 @@ export interface WorkspacesEntryDeps {
 	readonly copyOnSelect?: boolean
 	/** The `tui.workspacesScreen` setting: `sidebar` keeps the earlier screen. */
 	readonly workspacesScreen?: 'agents' | 'sidebar'
+	/** The `tui.backgroundSessions` setting: false leaves kept conversations out. */
+	readonly background?: boolean
 	/** Ends the conversation the way `/exit` does. */
 	readonly requestExit: () => void
 	/** Has the App clear the screen and print its whole transcript again. */
@@ -43,6 +48,10 @@ export interface WorkspacesEntry {
 	 * on in the list. False when it cannot be shown here.
 	 */
 	openSession(cwd: string, picker?: SessionPick): Promise<boolean>
+	/** Whether a session opened beside this one is at work, and would be cut off with this process. */
+	working(): boolean
+	/** Nobody looks at this process any more: its panes onto kept conversations are closed. */
+	closeViewers(): void
 	/** The conversation wants to end: false when it was asked to stay because other sessions are mid-turn. */
 	confirmExit(): Promise<boolean>
 	/** The conversation is about to unmount: leaves the workspaces screen and has the history printed on the main screen. True when it did. */
@@ -151,6 +160,9 @@ export function createWorkspacesEntry(deps: WorkspacesEntryDeps): WorkspacesEntr
 			mouse: mouse.resolveMouseMode(deps.env, deps.mouseSetting),
 			...(deps.copyOnSelect !== undefined ? { copyOnSelect: deps.copyOnSelect } : {}),
 			...(peers ? { peers } : {}),
+			...(deps.background !== false
+				? { kept: keptSource(resolveNamzuHome({ env: deps.env }), keptProgram()?.id) }
+				: {}),
 			conversations: workspaceConversations(deps.env),
 			local: {
 				session: local,
@@ -185,6 +197,12 @@ export function createWorkspacesEntry(deps: WorkspacesEntryDeps): WorkspacesEntr
 		},
 		suspendScreen() {
 			return ready?.suspendScreen() ?? null
+		},
+		working() {
+			return ready?.othersBusy() ?? false
+		},
+		closeViewers() {
+			ready?.closeViewers()
 		},
 		async confirmExit() {
 			// The workspaces screen was never opened, so there are no other sessions.

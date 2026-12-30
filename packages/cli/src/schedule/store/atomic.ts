@@ -28,7 +28,7 @@ import {
 	renameSync,
 	statSync,
 	unlinkSync,
-	writeSync,
+	writeFileSync,
 } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 
@@ -63,8 +63,15 @@ function temporaryBeside(path: string): string {
 function writeDurably(path: string, text: string): void {
 	const fd = openSync(path, 'wx', PRIVATE_FILE_MODE)
 	try {
-		writeSync(fd, text)
+		// Writes until all of it is out: one `write` may take only a part.
+		writeFileSync(fd, text)
 		fsyncSync(fd)
+	} catch (error) {
+		// Half a file is of no use to anyone, and nothing else would ever remove it.
+		try {
+			unlinkSync(path)
+		} catch {}
+		throw error
 	} finally {
 		closeSync(fd)
 	}

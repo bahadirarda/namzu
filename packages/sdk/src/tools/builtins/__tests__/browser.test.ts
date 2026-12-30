@@ -1426,4 +1426,80 @@ describe('several steps in one call', () => {
 		expect(result.success).toBe(false)
 		expect(clicked(host)).toEqual([])
 	})
+
+	/** One tool set, so what one call of a response marks is seen by the next. */
+	function response(host: FakeHost, waiting: () => boolean) {
+		const { registry } = tools(host)
+		const ctx = (toolBatchId: string): ToolContext => ({
+			...context(),
+			toolBatchId,
+			operatorWaiting: waiting,
+		})
+		const call = (name: string, raw: unknown, batch = 'first') =>
+			registry.execute(name, raw, {
+				...ctx(batch),
+				dispatchTool: async (nested, input, options) => {
+					await options?.beforeRun?.({ name: nested, input, toolUseId: 'step' })
+					return registry.execute(nested, input, context())
+				},
+			})
+		return call
+	}
+	const click = (ref: string) => ({ action: 'click', origin, ref })
+	const five = ['e1', 'e2', 'e3', 'e4', 'e5']
+
+	/** A host where the person's message arrives while the named step runs. */
+	function messageDuring(ref: string) {
+		const host = fakeHost()
+		const inbox = { waiting: false }
+		const act = host.act.bind(host)
+		host.act = async (action) => {
+			if ((action as { ref: string }).ref === ref) inbox.waiting = true
+			return act(action)
+		}
+		return { host, inbox }
+	}
+
+	it('starts no further step once a message of the person waits', async () => {
+		const { host, inbox } = messageDuring('e2')
+		const result = await response(host, () => inbox.waiting)('browser_act', steps(five))
+
+		expect(clicked(host)).toEqual(['e1', 'e2'])
+		// What ran is not a failure of the page.
+		expect(result.success).toBe(true)
+		expect(result.data).toMatchObject({ steps: { done: 2, total: 5 } })
+		expect(result.output).toContain('Stopped before step 3 of 5: the person sent a message.')
+		expect(result.output).toContain('3 steps were not run.')
+		expect(result.output).toContain('do not repeat them')
+	})
+
+	it('runs every step where no message waits, and the first even where one does', async () => {
+		const quiet = fakeHost()
+		await response(quiet, () => false)('browser_act', steps(five))
+		expect(clicked(quiet)).toEqual(five)
+
+		const busy = fakeHost()
+		await response(busy, () => true)('browser_act', steps(five))
+		expect(clicked(busy)).toEqual(['e1'])
+	})
+
+	it('holds the other acts of that response, and lets it look', async () => {
+		const { host, inbox } = messageDuring('e1')
+		const call = response(host, () => inbox.waiting)
+		await call('browser_act', steps(['e1', 'e2']))
+
+		const later = await call('browser_act', click('e3'))
+		expect(later.success).toBe(false)
+		expect(later.error).toContain('Not run: the person sent a message')
+		const moved = await call('browser', { action: 'navigate', url: 'https://shop.example.com/' })
+		expect(moved.error).toContain('Not run:')
+		expect((await call('browser', { action: 'snapshot' })).success).toBe(true)
+		expect(clicked(host)).toEqual(['e1'])
+		expect(host.observed.map((action) => action.action)).toEqual(['snapshot'])
+
+		// The message has been read: the next response acts again.
+		inbox.waiting = false
+		expect((await call('browser_act', click('e3'), 'second')).success).toBe(true)
+		expect(clicked(host)).toEqual(['e1', 'e3'])
+	})
 })

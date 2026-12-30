@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { writeFile } from 'node:fs/promises'
 import type { ThreadAsker } from '../integrations/threads/question.js'
 import type { PermissionMode } from '../permissions/mode.js'
 import { type PlanApprovalAnswer, type PlanApprovalFn, planApprovalRows } from '../plan/approval.js'
@@ -54,7 +55,8 @@ interface Pending {
 
 interface PendingPlan {
 	readonly sessionId: string
-	readonly answer: (answer: QuestionAnswer) => Promise<AnswerResult>
+	/** `edited` is the plan as the person changed it before approving. */
+	readonly answer: (answer: QuestionAnswer, edited?: string) => Promise<AnswerResult>
 }
 
 export interface QuestionRelay {
@@ -357,7 +359,7 @@ export function createQuestionRelay(notify: Notify): QuestionRelay {
 							const onAbort = () => finish(keepPlanning, true)
 							plans.set(requestId, {
 								sessionId,
-								answer: async (answer) => {
+								answer: async (answer, edited) => {
 									if (answering) throw new Error('This plan is already being answered.')
 									if (answer.kind !== 'answer') {
 										finish({ kind: 'keep-planning', plan: shown })
@@ -386,8 +388,17 @@ export function createQuestionRelay(notify: Notify): QuestionRelay {
 													: 'The plan changed. Review the updated plan before approving.',
 											)
 										}
-										await applyPermissionMode(selected.mode)
-										finish({ kind: 'approve', mode: selected.mode, plan: shown })
+										// Kept in the plan file first: a change that cannot be saved is not approved.
+										const approved = edited ?? shown
+										if (approved !== shown) await writeFile(request.planPath, approved, 'utf8')
+										try {
+											await applyPermissionMode(selected.mode)
+										} catch (failure) {
+											// Nothing was approved, so the file holds what the card shows again.
+											if (approved !== shown) await writeFile(request.planPath, shown, 'utf8')
+											throw failure
+										}
+										finish({ kind: 'approve', mode: selected.mode, plan: approved })
 										return { permissionMode: selected.mode }
 									} finally {
 										answering = false
@@ -404,7 +415,7 @@ export function createQuestionRelay(notify: Notify): QuestionRelay {
 									question: 'How should Namzu continue?',
 									options: modes.map(({ mode, label }) => ({ id: mode, label })),
 								},
-								planApproval: { name: 'the plan', plan: shown, revision, modes },
+								planApproval: { name: 'the plan', plan: shown, revision, modes, editable: true },
 							})
 						},
 					)
@@ -421,7 +432,12 @@ export function createQuestionRelay(notify: Notify): QuestionRelay {
 			const read = readQuestionAnswer(answer)
 			if (!read) return false
 			const plan = plans.get(requestId)
-			if (plan?.sessionId === sessionId) return plan.answer(read)
+			if (plan?.sessionId === sessionId) {
+				const edited = (answer as { plan?: unknown }).plan
+				if (edited !== undefined && (typeof edited !== 'string' || !edited.trim()))
+					return Promise.reject(new Error('The changed plan could not be read.'))
+				return plan.answer(read, edited)
+			}
 			const pending = open.get(requestId)
 			if (!pending || pending.sessionId !== sessionId) return false
 			pending.settle(pending.single ? asSingleAnswer(read) : read)

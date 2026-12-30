@@ -65,6 +65,8 @@ let emptyDetection = false
 let exited = false
 /** What the provider lists when `/model` asks for its models. */
 let listedModels: { id: string; name: string }[] = []
+/** Holds the model lists back until it resolves; `false` from it makes them unreadable. */
+let listing: Promise<boolean> | undefined
 let probeCalls = 0
 let startConversationCalls = 0
 const archivedConversationIds: string[] = []
@@ -243,7 +245,10 @@ vi.mock('../agent.js', async (importOriginal) => {
 				detected: emptyDetection ? [] : detectedProviders,
 			}
 		},
-		describeProviderModels: async () => ({ kind: 'ok' as const, models: listedModels }),
+		describeProviderModels: async () =>
+			(await listing) === false
+				? { kind: 'unavailable' as const, reason: 'no answer' }
+				: { kind: 'ok' as const, models: listedModels },
 		verifyCredential: async () => ({ kind: 'verified' as const }),
 		createAgentSession: (...args: Parameters<typeof createSession>) => createSession(...args),
 	}
@@ -315,6 +320,7 @@ async function frameShows(
 beforeEach(() => {
 	exited = false
 	listedModels = []
+	listing = undefined
 	withSession = true
 	emptyDetection = false
 	probeCalls = 0
@@ -462,6 +468,78 @@ async function submit(
 	await tick()
 	harness.stdin.write('\r')
 	await tick(40)
+}
+
+/** A session whose first reply runs until `finish`, read the way the kernel reads its options. */
+async function replyRunning(
+	overrides: Partial<AgentSession> = {},
+	before?: { readonly line: string; readonly says: string },
+	first = 'keep this provider alive',
+	context: TuiContext = ctx,
+	/** What the first reply ends with, once it is finished. */
+	end: AgentEvent = { kind: 'done', stopReason: 'end_turn' } as AgentEvent,
+	/** What a session opened after the first differs in. */
+	later: Partial<AgentSession> = {},
+) {
+	const release = deferred<void>()
+	const sends: SendOptions[] = []
+	const sent: string[] = []
+	const built: Preferences[] = []
+	let settled = false
+	createSession = async (prefs) => {
+		built.push(prefs)
+		return {
+			...sessionFixture('active-session'),
+			reasoningEffortLevels: ['none', 'low', 'high'] as const,
+			...overrides,
+			...(built.length > 1 ? later : {}),
+			send: async function* (messages: readonly Message[], opts?: SendOptions) {
+				sends.push(opts ?? {})
+				const last = messages[messages.length - 1]
+				sent.push(typeof last?.content === 'string' ? last.content : '')
+				const running = sends.length === 1
+				if (running) await release.promise
+				yield running ? end : ({ kind: 'done', stopReason: 'end_turn' } as AgentEvent)
+				settled = true
+			},
+		}
+	}
+	const harness = render(<App ctx={context} />)
+	mounted.push(harness)
+	await frameShows(harness.lastFrame, 'Type a message')
+	await tick(80)
+	const says = (text: string) =>
+		vi.waitFor(() =>
+			expect(harness.lastFrame()?.replace(/\s+/g, ' ')).toContain(text.replace(/\s+/g, ' ')),
+		)
+	if (before) {
+		await submit(harness, before.line)
+		await says(before.says)
+	}
+	// Typed letter by letter: words that arrive in one piece are a paste and arm no trigger.
+	for (const letter of first) {
+		harness.stdin.write(letter)
+		await tick(2)
+	}
+	await submit(harness, '')
+	await vi.waitFor(() => expect(sends).toHaveLength(1))
+	const reply = sends[0] as SendOptions
+	return {
+		harness,
+		sends,
+		sent,
+		built,
+		settled: () => settled,
+		reply,
+		finish: () => release.resolve(),
+		says,
+		/** Send a message into the reply and let the model be given it. */
+		sendInto: async (text: string) => {
+			await submit(harness, text)
+			await reply.waitForOperator?.(new AbortController().signal)
+			expect(reply.inboundMessages?.()).toHaveLength(1)
+		},
+	}
 }
 
 /** First run: no saved provider, so the picker is the first screen. */
@@ -694,32 +772,72 @@ describe('publishing a picker selection', () => {
 		await frameShows(harness.lastFrame, 'Type a message')
 	})
 
-	it('closes a panel opened beside a reply when the reply ends', async () => {
-		const release = deferred<void>()
-		let sends = 0
-		listedModels = [{ id: 'a-model', name: 'a-model' }]
-		createSession = async () => ({
-			...sessionFixture('active-session'),
-			send: async function* () {
-				sends += 1
-				await release.promise
-				yield { kind: 'done', stopReason: 'end_turn' } as AgentEvent
-			},
+	describe('a menu opened beside a reply when the reply ends', () => {
+		it('keeps the effort slider with the level it was moved to, and Enter applies it', async () => {
+			const run = await replyRunning({}, { line: '/effort low', says: 'Set effort level to low' })
+			await submit(run.harness, '/effort')
+			await run.says('Faster')
+			run.harness.stdin.write('\x1b[C')
+			await run.says('high')
+			run.finish()
+			await vi.waitFor(() => expect(run.settled()).toBe(true))
+			await tick(80)
+			expect(run.harness.lastFrame()).toContain('Faster')
+			run.harness.stdin.write('\r')
+			await vi.waitFor(() => expect(run.harness.lastFrame()).not.toContain('Faster'))
+			await submit(run.harness, 'and now?')
+			await vi.waitFor(() => expect(run.sends).toHaveLength(2))
+			expect(run.sends[1]?.effort).toBe('high')
 		})
-		const harness = render(<App ctx={ctx} />)
-		mounted.push(harness)
-		await frameShows(harness.lastFrame, 'Type a message')
-		await tick(80)
 
-		await submit(harness, 'keep this provider alive')
-		await vi.waitFor(() => expect(sends).toBe(1))
-		await submit(harness, '/model')
-		await frameShows(harness.lastFrame, 'Select a model for A Provider')
+		it('keeps the model panel, and applies what is chosen there', async () => {
+			listedModels = [
+				{ id: 'a-model', name: 'a-model' },
+				{ id: 'a-faster-model', name: 'a-faster-model' },
+			]
+			const run = await replyRunning()
+			await submit(run.harness, '/model')
+			await run.says('Select a model for A Provider')
+			await run.says('the one being answered now keeps its model.')
+			run.finish()
+			await vi.waitFor(() => expect(run.settled()).toBe(true))
+			await tick(80)
+			await run.says('Select a model for A Provider')
+			expect(run.harness.lastFrame()).not.toContain('being answered')
+			expect(run.harness.lastFrame()).toContain('For another provider')
+			run.harness.stdin.write('\x1b[B')
+			await tick()
+			run.harness.stdin.write('\r')
+			await vi.waitFor(() => expect(run.built).toHaveLength(2))
+			expect(run.built[1]?.providers[0]).toMatchObject({ id: 'openai', model: 'a-faster-model' })
+		})
 
-		release.resolve()
-		await vi.waitFor(() =>
-			expect(harness.lastFrame()).not.toContain('Select a model for A Provider'),
-		)
+		it('keeps the permission choice', async () => {
+			const run = await replyRunning()
+			await submit(run.harness, '/permissions')
+			await run.says('Current: Ask before changes')
+			run.finish()
+			await vi.waitFor(() => expect(run.settled()).toBe(true))
+			await tick(80)
+			await run.says('Current: Ask before changes')
+		})
+
+		it('keeps what was changed on the skills screen and not saved yet', async () => {
+			const run = await replyRunning()
+			await submit(run.harness, '/skills')
+			await run.says('built-in')
+			const screen = () => run.harness.lastFrame()?.split('Search skills')[1]
+			const before = screen()
+			run.harness.stdin.write(' ')
+			await vi.waitFor(() => expect(screen()).not.toBe(before))
+			const changed = screen()
+			run.finish()
+			await vi.waitFor(() => expect(run.settled()).toBe(true))
+			await tick(80)
+			expect(changed).toBeDefined()
+			expect(screen()).toBe(changed)
+			run.harness.stdin.write('\x03')
+		})
 	})
 
 	it('uses a model picked mid-reply on the next request, and rebuilds the session after the reply', async () => {
@@ -761,6 +879,172 @@ describe('publishing a picker selection', () => {
 		await vi.waitFor(() => expect(built).toHaveLength(2))
 		expect(liveModels).toEqual([undefined, 'a-faster-model'])
 		expect(built[1]?.providers[0]).toMatchObject({ id: 'openai', model: 'a-faster-model' })
+	})
+
+	describe('choosing a model beside a running reply', () => {
+		const MODELS = [
+			{ id: 'a-model', name: 'a-model' },
+			{ id: 'a-faster-model', name: 'a-faster-model' },
+		]
+		const DOWN = '\x1b[B'
+
+		it('shows the panel before the list arrives and fills it, keeping what was typed', async () => {
+			const list = deferred<boolean>()
+			listedModels = MODELS
+			const run = await replyRunning()
+			listing = list.promise
+			await submit(run.harness, '/model')
+			await run.says('Asking A Provider what it has…')
+			await run.says('Select a model for A Provider')
+			expect(run.harness.lastFrame()).not.toContain('a-faster-model')
+			run.harness.stdin.write('faster')
+			await run.says('Search: faster')
+			list.resolve(true)
+			await run.says('› a-faster-model')
+			expect(run.harness.lastFrame()).not.toContain('Asking A Provider')
+			await run.says('Search: faster')
+			run.finish()
+		})
+
+		it('says so and leaves when the list cannot be read', async () => {
+			const list = deferred<boolean>()
+			const run = await replyRunning()
+			listing = list.promise
+			await submit(run.harness, '/model')
+			await run.says('Asking A Provider what it has…')
+			list.resolve(false)
+			await run.says('The model list for A Provider could not be read.')
+			expect(run.harness.lastFrame()).not.toContain('Select a model for')
+			run.finish()
+		})
+
+		it('does not bring a panel back that was left while its list was on the way', async () => {
+			const list = deferred<boolean>()
+			listedModels = MODELS
+			const run = await replyRunning()
+			listing = list.promise
+			await submit(run.harness, '/model')
+			await run.says('Asking A Provider what it has…')
+			run.harness.stdin.write('\x1b')
+			await vi.waitFor(() => expect(run.harness.lastFrame()).not.toContain('Select a model for'))
+			list.resolve(true)
+			await tick(80)
+			expect(run.harness.lastFrame()).not.toContain('Select a model for')
+			run.finish()
+		})
+
+		it('saves the model Enter picks as the default and uses it from the next request', async () => {
+			listedModels = MODELS
+			const run = await replyRunning()
+			await submit(run.harness, '/model')
+			await run.says('enter default')
+			await run.says('› a-model')
+			run.harness.stdin.write(DOWN)
+			await run.says('› a-faster-model')
+			run.harness.stdin.write('\r')
+			await run.says('Using a-faster-model from the next request.')
+			await run.says('It is saved as your default.')
+			expect(writePrefs).toHaveBeenCalledTimes(1)
+			expect(writePrefs.mock.calls[0]?.[0].providers[0]).toMatchObject({
+				id: 'openai',
+				model: 'a-faster-model',
+			})
+			expect(run.reply.liveModel?.()).toBe('a-faster-model')
+			run.finish()
+			await vi.waitFor(() => expect(run.built).toHaveLength(2))
+			expect(run.built[1]?.providers[0]).toMatchObject({ model: 'a-faster-model' })
+			expect(writePrefs).toHaveBeenCalledTimes(1)
+		})
+
+		it('keeps the model `s` picks to the conversation, and types s once a search began', async () => {
+			listedModels = MODELS
+			const run = await replyRunning()
+			await submit(run.harness, '/model')
+			await run.says('› a-model')
+			run.harness.stdin.write('/')
+			await vi.waitFor(() => expect(run.harness.lastFrame()).not.toContain('s this conversation'))
+			run.harness.stdin.write('s')
+			await run.says('Search: s')
+			await run.says('› a-faster-model')
+			run.harness.stdin.write('\x1b')
+			await vi.waitFor(() => expect(run.harness.lastFrame()).not.toContain('Select a model for'))
+
+			await submit(run.harness, '/model')
+			await run.says('› a-model')
+			run.harness.stdin.write(DOWN)
+			await run.says('› a-faster-model')
+			run.harness.stdin.write('s')
+			await run.says('Using a-faster-model from the next request.')
+			expect(run.reply.liveModel?.()).toBe('a-faster-model')
+			run.finish()
+			await vi.waitFor(() => expect(run.built).toHaveLength(2))
+			expect(writePrefs).not.toHaveBeenCalled()
+		})
+
+		it('leaves Enter saving the default after `s` is pressed while the list is on its way', async () => {
+			const list = deferred<boolean>()
+			listedModels = MODELS
+			const run = await replyRunning()
+			listing = list.promise
+			await submit(run.harness, '/model')
+			await run.says('Asking A Provider what it has…')
+			expect(run.harness.lastFrame()).not.toContain('s this conversation')
+			run.harness.stdin.write('s')
+			await run.says('Search: s')
+			run.harness.stdin.write('\x7f')
+			list.resolve(true)
+			await run.says('› a-model')
+			run.harness.stdin.write(DOWN)
+			await run.says('› a-faster-model')
+			run.harness.stdin.write('\r')
+			await run.says('It is saved as your default.')
+			expect(writePrefs).toHaveBeenCalledTimes(1)
+			run.finish()
+		})
+
+		it.each([
+			['Enter', '\r', 'Set model to a-model and saved it as your default', 1],
+			['s', 's', 'Set model to a-model for this conversation only', 0],
+		])('keeps a pick made after the reply ended the same way: %s', async (_, key, line, writes) => {
+			listedModels = MODELS
+			const run = await replyRunning()
+			await submit(run.harness, '/model')
+			await run.says('› a-model')
+			run.finish()
+			await vi.waitFor(() => expect(run.settled()).toBe(true))
+			await tick(80)
+			run.harness.stdin.write(key)
+			await run.says(line)
+			expect(writePrefs).toHaveBeenCalledTimes(writes)
+		})
+
+		it.each([
+			['on the new model when the name is found', true],
+			['on the old model when the lists cannot be read', false],
+		])('starts a waiting message only after the look-up: %s', async (_, found) => {
+			const list = deferred<boolean>()
+			listedModels = MODELS
+			const run = await replyRunning()
+			listing = list.promise
+			await submit(run.harness, '/model openai/a-faster-model')
+			run.harness.stdin.write('tail message')
+			await tick()
+			run.harness.stdin.write('\t')
+			await tick(40)
+			run.finish()
+			await vi.waitFor(() => expect(run.settled()).toBe(true))
+			await tick(80)
+			expect(run.sends).toHaveLength(1)
+			list.resolve(found)
+			await vi.waitFor(() => expect(run.sends).toHaveLength(2))
+			expect(run.sent[1]).toContain('tail message')
+			// The session the message went to: rebuilt on the picked model, or the one there was.
+			expect(run.built).toHaveLength(found ? 2 : 1)
+			if (found) expect(run.built[1]?.providers[0]).toMatchObject({ model: 'a-faster-model' })
+			await run.says(
+				found ? 'Set model to a-faster-model for this conversation' : 'the model was not changed',
+			)
+		})
 	})
 
 	describe('a model picked in a reply that a refusal handed to a fallback', () => {
@@ -815,6 +1099,46 @@ describe('publishing a picker selection', () => {
 			// The person's newer choice is applied, not the automatic one first.
 			expect(built).toHaveLength(2)
 			expect(built[1]?.providers[0]).toMatchObject({ id: 'openai', model: 'a-faster-model' })
+		})
+
+		it('keeps a level chosen in that reply when the fallback becomes the model', async () => {
+			const answered = deferred<void>()
+			const release = deferred<void>()
+			const built: Preferences[] = []
+			const efforts: unknown[] = []
+			listedModels = MODELS
+			createSession = async (prefs) => {
+				built.push(prefs)
+				return {
+					...sessionFixture('active-session'),
+					reasoningEffortLevels: ['low', 'high'] as const,
+					send: async function* (_messages: readonly Message[], opts?: SendOptions) {
+						efforts.push(opts?.effort)
+						if (efforts.length === 1) {
+							yield refusal()
+							yield { kind: 'delta', text: 'Here you go.' } as AgentEvent
+							answered.resolve()
+							await release.promise
+						}
+						yield { kind: 'done', stopReason: 'end_turn' } as AgentEvent
+					},
+				}
+			}
+			const harness = render(<App ctx={ctx} />)
+			mounted.push(harness)
+			await frameShows(harness.lastFrame, 'Type a message')
+			await tick(80)
+
+			await submit(harness, 'keep this provider alive')
+			await answered.promise
+			await submit(harness, '/effort high')
+			await frameShows(harness.lastFrame, 'Set effort level to high')
+
+			release.resolve()
+			await frameShows(harness.lastFrame, 'Set model to a-fallback-model')
+			await submit(harness, 'and now?')
+			await vi.waitFor(() => expect(efforts).toEqual([undefined, 'high']))
+			expect(built).toHaveLength(2)
 		})
 
 		it('drops a pick made before the refusal, because that model just declined', async () => {
@@ -885,6 +1209,99 @@ describe('publishing a picker selection', () => {
 			)
 			expect(built).toHaveLength(1)
 		})
+	})
+
+	it('ends on the model named last when an earlier name is looked up more slowly', async () => {
+		const list = deferred<boolean>()
+		listedModels = [
+			{ id: 'a-model', name: 'a-model' },
+			{ id: 'b-model', name: 'b-model' },
+			{ id: 'a-faster-model', name: 'a-faster-model' },
+		]
+		detectedProviders = [...DETECTED, DETECTED_B]
+		const run = await replyRunning()
+		// The first name's service answers late, the second's at once.
+		listing = list.promise
+		await submit(run.harness, '/model deepseek/b-model')
+		listing = undefined
+		await submit(run.harness, '/model openai/a-faster-model')
+		await run.says('Using a-faster-model from the next request.')
+		list.resolve(true)
+		await tick(80)
+		run.finish()
+		await vi.waitFor(() => expect(run.built).toHaveLength(2))
+		await tick(80)
+		expect(run.built).toHaveLength(2)
+		expect(run.built[1]?.providers[0]).toMatchObject({ id: 'openai', model: 'a-faster-model' })
+		expect(run.harness.lastFrame()).not.toContain('b-model when this reply finishes')
+	})
+
+	it('keeps a model that was found when a later name is not', async () => {
+		const list = deferred<boolean>()
+		listedModels = [
+			{ id: 'a-model', name: 'a-model' },
+			{ id: 'b-model', name: 'b-model' },
+		]
+		detectedProviders = [...DETECTED, DETECTED_B]
+		const run = await replyRunning()
+		listing = list.promise
+		await submit(run.harness, '/model deepseek/b-model')
+		listing = undefined
+		await submit(run.harness, '/model openai/no-such')
+		await run.says('no-such')
+		list.resolve(true)
+		await run.says('Switching to deepseek · b-model when this reply finishes.')
+		run.finish()
+		await vi.waitFor(() => expect(run.built).toHaveLength(2))
+		expect(run.built[1]?.providers[0]).toMatchObject({ id: 'deepseek', model: 'b-model' })
+	})
+
+	it('stays on Auto when Auto is named after a model that waits for the reply', async () => {
+		listedModels = [
+			{ id: 'a-model', name: 'a-model' },
+			{ id: 'b-model', name: 'b-model' },
+		]
+		detectedProviders = [...DETECTED, DETECTED_B]
+		const run = await replyRunning({}, undefined, undefined, {
+			...ctx,
+			routing: { default: { provider: 'openai', model: 'a-model' } },
+			autoDefault: true,
+		})
+		await submit(run.harness, '/model deepseek/b-model')
+		await run.says('Switching to deepseek · b-model when this reply finishes.')
+		await submit(run.harness, '/model auto')
+		await run.says('Auto is already on')
+		run.finish()
+		await vi.waitFor(() => expect(run.settled()).toBe(true))
+		await submit(run.harness, 'and now?')
+		await vi.waitFor(() => expect(run.sent).toContain('and now?'))
+		expect(run.built).toHaveLength(1)
+	})
+
+	it('keeps what a failed reply holds when the model was chosen before it failed', async () => {
+		listedModels = [
+			{ id: 'a-model', name: 'a-model' },
+			{ id: 'b-model', name: 'b-model' },
+		]
+		detectedProviders = [...DETECTED, DETECTED_B]
+		const run = await replyRunning({}, undefined, undefined, ctx, {
+			kind: 'error',
+			message: 'the service broke',
+		} as AgentEvent)
+		await submit(run.harness, '/model deepseek/b-model')
+		await run.says('Switching to deepseek · b-model when this reply finishes.')
+		run.harness.stdin.write('build on that answer')
+		await tick()
+		run.harness.stdin.write('\t')
+		await tick()
+		run.finish()
+		await vi.waitFor(() => expect(run.built).toHaveLength(2))
+		await run.says('Paused after the failed reply')
+		await tick(80)
+		expect(run.sent).toEqual(['keep this provider alive'])
+		// Chosen now, it is the word to go on.
+		await submit(run.harness, '/model openai/a-model')
+		await vi.waitFor(() => expect(run.sent).toContain('build on that answer'))
 	})
 
 	it('stops using a model picked mid-reply when rebuilding the session fails', async () => {
@@ -966,36 +1383,35 @@ describe('publishing a picker selection', () => {
 		expect(sent.some((text) => text.startsWith('/'))).toBe(false)
 	})
 
-	it('holds queued work while a chooser opened beside the reply is up', async () => {
-		const release = deferred<void>()
-		let sends = 0
-		listedModels = [{ id: 'a-model', name: 'a-model' }]
-		createSession = async () => ({
-			...sessionFixture('active-session'),
-			send: async function* () {
-				sends += 1
-				await release.promise
-				yield { kind: 'done', stopReason: 'end_turn' } as AgentEvent
-			},
-		})
-		const harness = render(<App ctx={ctx} />)
-		mounted.push(harness)
-		await frameShows(harness.lastFrame, 'Type a message')
-		await tick(80)
+	it.each([
+		['Esc', '\x1b'],
+		['Enter', '\r'],
+	])(
+		'holds queued work while a chooser opened beside the reply is up, until %s',
+		async (_, key) => {
+			const run = await replyRunning()
+			await submit(run.harness, '/unarchive')
+			run.harness.stdin.write('tail message')
+			await tick()
+			run.harness.stdin.write('\t')
+			await tick(40)
+			await submit(run.harness, '/effort')
+			await run.says('Faster')
 
-		await submit(harness, 'keep this provider alive')
-		await vi.waitFor(() => expect(sends).toBe(1))
-		await submit(harness, '/unarchive')
-		await submit(harness, '/model')
-		await frameShows(harness.lastFrame, 'Select a model for A Provider')
-		expect(archivedListCalls).toBe(0)
+			run.finish()
+			await vi.waitFor(() => expect(run.settled()).toBe(true))
+			await tick(80)
+			// The reply is over and the chooser still up: neither the command nor the message started.
+			expect(run.harness.lastFrame()).toContain('Faster')
+			expect(archivedListCalls).toBe(0)
+			expect(run.sends).toHaveLength(1)
 
-		release.resolve()
-		await frameShows(harness.lastFrame, 'No archived conversations in this project.')
-		// The chooser retired first; the command did not run on top of it.
-		expect(harness.lastFrame()).not.toContain('Select a model for A Provider')
-		expect(archivedListCalls).toBe(1)
-	})
+			run.harness.stdin.write(key)
+			await vi.waitFor(() => expect(run.sends).toHaveLength(2))
+			expect(archivedListCalls).toBe(1)
+			expect(run.sent[1]).toContain('tail message')
+		},
+	)
 
 	it('does not restart a running reply at a new effort when a message is steered into it', async () => {
 		const release = deferred<void>()
@@ -1196,7 +1612,7 @@ describe('publishing a picker selection', () => {
 		await submit(harness, '/effort high')
 		await vi.waitFor(() =>
 			expect(harness.lastFrame()?.replace(/\s+/g, ' ')).toContain(
-				'Set effort level to high (this conversation): Deeper reasoning for complex problems It applies from your next message.',
+				'Set effort level to high (this conversation): Deeper reasoning for complex problems. It applies from your next message.',
 			),
 		)
 
@@ -1204,6 +1620,197 @@ describe('publishing a picker selection', () => {
 		await frameShows(harness.lastFrame, 'Type a message')
 		await submit(harness, 'and now?')
 		await vi.waitFor(() => expect(efforts).toEqual([undefined, 'high']))
+	})
+
+	describe('settings changed beside a running reply', () => {
+		const LOW = { line: '/effort low', says: 'Set effort level to low' }
+
+		it('keeps the level until a message sent after the change reaches the model', async () => {
+			const run = await replyRunning({}, LOW)
+			expect(run.reply.effort).toBe('low')
+			expect(run.reply.liveEffort?.()).toBeUndefined()
+			await submit(run.harness, '/effort high')
+			await run.says('It applies from your next message.')
+			// Nothing was sent: the rest of the reply stays at the level it began with.
+			expect(run.reply.liveEffort?.()).toBeUndefined()
+			await run.sendInto('and think harder')
+			expect(run.reply.liveEffort?.()).toBe('high')
+			// Still the one call it began with.
+			expect(run.sends).toHaveLength(1)
+			await submit(run.harness, '/effort default')
+			expect(run.reply.liveEffort?.()).toBe('high')
+			await run.sendInto('now as usual')
+			expect(run.reply.liveEffort?.()).toBeNull()
+			run.finish()
+		})
+
+		it('goes by the level chosen when the message was sent, not when it was read', async () => {
+			const run = await replyRunning({}, LOW)
+			await submit(run.harness, 'sent at low')
+			await submit(run.harness, '/effort high')
+			await run.says('It applies from your next message.')
+			expect(run.reply.inboundMessages?.()).toHaveLength(1)
+			expect(run.reply.liveEffort?.()).toBeUndefined()
+			run.finish()
+		})
+
+		it('leaves a level a trigger pinned for the reply, and says so', async () => {
+			const run = await replyRunning({}, LOW, 'ultrathink about this')
+			expect(run.reply.effort).toBe('high')
+			await submit(run.harness, '/effort none')
+			await run.says('It applies from the next reply.')
+			await run.sendInto('and this')
+			expect(run.reply.liveEffort?.()).toBeUndefined()
+			run.finish()
+		})
+
+		it('says hypermode waits for the next reply', async () => {
+			const run = await replyRunning()
+			await submit(run.harness, '/hypermode on')
+			await run.says('It applies from the next reply.')
+			run.finish()
+		})
+
+		it('switches thinking off with Alt+T like /effort, and refuses nothing', async () => {
+			const run = await replyRunning({}, { line: '/effort high', says: 'Set effort level to high' })
+			run.harness.stdin.write('\x1bt')
+			await run.says('Thinking off. It applies from your next message.')
+			expect(run.reply.liveEffort?.()).toBeUndefined()
+			await run.sendInto('no need to think')
+			expect(run.reply.liveEffort?.()).toBe('none')
+			run.finish()
+		})
+
+		it.each([
+			['the model is picked first', ['/model openai/a-faster-model', '/effort high']],
+			['the level is chosen first', ['/effort high', '/model openai/a-faster-model']],
+		])('keeps a level chosen in the reply across the held model switch: %s', async (_, lines) => {
+			listedModels = [
+				{ id: 'a-model', name: 'a-model' },
+				{ id: 'a-faster-model', name: 'a-faster-model' },
+			]
+			const run = await replyRunning({}, LOW)
+			for (const line of lines) {
+				await submit(run.harness, line)
+				await run.says(
+					line.startsWith('/model')
+						? 'Using a-faster-model from the next request.'
+						: 'Set effort level to high',
+				)
+			}
+			run.finish()
+			await vi.waitFor(() => expect(run.built).toHaveLength(2))
+			await submit(run.harness, 'and now?')
+			await vi.waitFor(() => expect(run.sends).toHaveLength(2))
+			expect(run.sends[1]?.effort).toBe('high')
+		})
+
+		it('drops a level the new model never names, and holds what waits until that is known', async () => {
+			listedModels = [
+				{ id: 'a-model', name: 'a-model' },
+				{ id: 'b-model', name: 'b-model' },
+			]
+			detectedProviders = [...DETECTED, DETECTED_B]
+			const listed = deferred<object>()
+			const run = await replyRunning({}, undefined, undefined, ctx, undefined, {
+				modelSummary: 'b-model',
+				reasoningEffortLevels: undefined,
+				reasoningSettled: listed.promise,
+			})
+			await submit(run.harness, '/effort high')
+			await submit(run.harness, '/model deepseek/b-model')
+			await run.says('Switching to deepseek · b-model when this reply finishes.')
+			run.harness.stdin.write('and now?')
+			await tick()
+			run.harness.stdin.write('\t')
+			await tick()
+			run.finish()
+			await vi.waitFor(() => expect(run.built).toHaveLength(2))
+			await tick(80)
+			expect(run.sends).toHaveLength(1)
+			listed.resolve({})
+			await run.says('high is not offered by b-model; using the provider default.')
+			await vi.waitFor(() => expect(run.sends).toHaveLength(2))
+			expect(run.sends[1]?.effort).toBeUndefined()
+		})
+
+		it('keeps a level chosen on a slider left open past the reply', async () => {
+			listedModels = [
+				{ id: 'a-model', name: 'a-model' },
+				{ id: 'a-faster-model', name: 'a-faster-model' },
+			]
+			const run = await replyRunning({}, LOW)
+			await submit(run.harness, '/model openai/a-faster-model')
+			await run.says('Using a-faster-model from the next request.')
+			await submit(run.harness, '/effort')
+			await run.says('Faster')
+			run.finish()
+			await vi.waitFor(() => expect(run.settled()).toBe(true))
+			await tick(80)
+			run.harness.stdin.write('\x1b[C')
+			await tick()
+			run.harness.stdin.write('\r')
+			await vi.waitFor(() => expect(run.built).toHaveLength(2))
+			await submit(run.harness, 'and now?')
+			await vi.waitFor(() => expect(run.sends).toHaveLength(2))
+			expect(run.sends[1]?.effort).toBe('high')
+		})
+
+		it('starts the new model at its default when the level was not changed in the reply', async () => {
+			listedModels = [
+				{ id: 'a-model', name: 'a-model' },
+				{ id: 'a-faster-model', name: 'a-faster-model' },
+			]
+			const run = await replyRunning({}, LOW)
+			await submit(run.harness, '/model openai/a-faster-model')
+			await run.says('Using a-faster-model from the next request.')
+			run.finish()
+			await vi.waitFor(() => expect(run.built).toHaveLength(2))
+			await submit(run.harness, 'and now?')
+			await vi.waitFor(() => expect(run.sends).toHaveLength(2))
+			expect(run.sends[1]?.effort).toBeUndefined()
+		})
+
+		const FAST = { providerId: 'openai', modelSummary: 'gpt-5.5' } as const
+
+		it('ends fast mode from the next request of a fast reply, and takes it up again', async () => {
+			const run = await replyRunning(FAST, { line: '/fast', says: 'Fast mode on' })
+			expect(run.reply.speed).toBe('fast')
+			expect(run.reply.liveSpeed?.()).toBeUndefined()
+			await submit(run.harness, '/fast off')
+			await run.says("Fast mode off. It applies from this reply's next request.")
+			expect(run.reply.liveSpeed?.()).toBeNull()
+			await submit(run.harness, '/fast on')
+			await run.says("the standard rate. It applies from this reply's next request.")
+			expect(run.reply.liveSpeed?.()).toBeUndefined()
+			run.finish()
+		})
+
+		it('leaves a standard reply standard when fast mode is turned on beside it', async () => {
+			const run = await replyRunning(FAST)
+			await submit(run.harness, '/fast')
+			await run.says('the standard rate. It applies from the next reply.')
+			expect(run.reply.speed).toBeUndefined()
+			expect(run.reply.liveSpeed?.()).toBeUndefined()
+			run.finish()
+			await frameShows(run.harness.lastFrame, 'Type a message')
+			await submit(run.harness, 'and now?')
+			await vi.waitFor(() => expect(run.sends).toHaveLength(2))
+			expect(run.sends[1]?.speed).toBe('fast')
+		})
+
+		it('asks for fast mode of the model picked beside the reply', async () => {
+			listedModels = [
+				{ id: 'gpt-5.5', name: 'gpt-5.5' },
+				{ id: 'gpt-4o', name: 'gpt-4o' },
+			]
+			const run = await replyRunning(FAST)
+			await submit(run.harness, '/model openai/gpt-4o')
+			await run.says('Using gpt-4o from the next request.')
+			await submit(run.harness, '/fast')
+			await run.says('Model "gpt-4o" has no fast mode')
+			run.finish()
+		})
 	})
 
 	it('opens and applies finite effort and permission choices without typed arguments', async () => {

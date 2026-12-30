@@ -15,6 +15,7 @@ import {
 	serverTab,
 	shownServer,
 	stateWords,
+	stoppableCommands,
 	withServers,
 } from './dev-server-model.js'
 import { JobRow, jobLabel } from './job-row.js'
@@ -174,5 +175,28 @@ describe('a server in the task list', () => {
 		const other = { ...job, id: 'j2' } as JobView
 		expect(withServers([other], view())[0]).toBe(other)
 		expect(withServers([other], undefined)[0]).toBe(other)
+	})
+})
+
+describe('the commands stopped all at once', () => {
+	const row = (id: string, over: Partial<JobView> = {}) =>
+		({ id, command: id, status: 'running', ...over }) as JobView
+
+	it('offers none until the development servers are known, then every one that is no server', () => {
+		const running = [
+			row('build'),
+			row('serve'),
+			row('watch', { kind: 'monitor' } as Partial<JobView>),
+		]
+		expect(stoppableCommands(running, 'loading', new Set())).toEqual([])
+		const view: DevServersView = {
+			servers: [server({ live: true, state: 'running' })],
+			jobs: [{ jobId: 'serve', name: 'web', url: 'http://localhost:4173' }],
+		}
+		const known = withServers(running, view)
+		expect(stoppableCommands(known, view, new Set()).map((job) => job.id)).toEqual(['build'])
+		expect(stoppableCommands(known, view, new Set(['build']))).toEqual([])
+		// An engine that tells of no servers has only commands.
+		expect(stoppableCommands([row('build')], undefined, new Set())).toHaveLength(1)
 	})
 })

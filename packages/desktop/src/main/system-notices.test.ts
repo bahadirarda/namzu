@@ -24,6 +24,8 @@ function setup(initial: Partial<NoticeSettings> = {}, finishedAfterMs?: number, 
 	}
 	const shown: { payload: NoticePayload; click: () => void; closed: boolean }[] = []
 	const opened: string[] = []
+	const tasks: (string | undefined)[] = []
+	const folders: (string | undefined)[] = []
 	const timers: { at: number; run: () => void; live: boolean }[] = []
 	const names: Record<string, string> = { a: 'Alpha', b: 'Beta', c: 'Gamma' }
 	const notices = new SystemNotices({
@@ -50,7 +52,11 @@ function setup(initial: Partial<NoticeSettings> = {}, finishedAfterMs?: number, 
 		},
 		settings: () => ({ ...settings }),
 		projectName: (id) => names[id],
-		open: (id) => opened.push(id),
+		open: (id, task, folder) => {
+			opened.push(id)
+			tasks.push(task)
+			folders.push(folder)
+		},
 	})
 	const advance = (ms: number) => {
 		clock += ms
@@ -65,6 +71,8 @@ function setup(initial: Partial<NoticeSettings> = {}, finishedAfterMs?: number, 
 		notices,
 		shown,
 		opened,
+		tasks,
+		folders,
 		settings,
 		advance,
 		focus: (value: boolean) => {
@@ -518,6 +526,14 @@ describe('scheduled run notices', () => {
 		])
 		t.shown[0]?.click()
 		expect(t.opened).toEqual(['s1'])
+	})
+
+	it('hands over the task and folder with the run, for a window that never heard of them', () => {
+		const t = setup()
+		const from = { task: 'digest', folder: '/a/folder' }
+		t.notices.scheduledRun({ ...run('run:1', { sessionId: 's1' }), ...from })
+		t.shown[0]?.click()
+		expect([t.opened, t.tasks, t.folders]).toEqual([['s1'], ['digest'], ['/a/folder']])
 	})
 
 	it('shows a run once, and stays quiet while a window has focus', () => {

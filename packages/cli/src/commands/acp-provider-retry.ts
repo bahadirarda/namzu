@@ -2,6 +2,7 @@ import {
 	DiskSessionCheckpointStore,
 	DiskSessionLog,
 	DiskSessionTokenBudgetStore,
+	type SessionRecord,
 	SessionTokenBudget,
 	abandonTurn,
 	asCheckpointId,
@@ -370,4 +371,27 @@ export async function readProviderRetryStatus(
 			? { unknownUsage: live.summary().unresolvedRequests }
 			: {}),
 	}
+}
+
+/**
+ * What the model reads when a failed reply that had already run a step is tried again. It is sent
+ * with the requests of that attempt only and is never a message of the conversation.
+ */
+export const RETRY_AFTER_ERROR_NOTE = [
+	'An earlier attempt at answering this message ended in an error, and the person asked to try again. What that attempt did before the error is still done.',
+	'Do not do finished work a second time (a message already posted stays posted). A call that started and has no result may or may not have taken effect: check before running it again. Where you are not sure, check first, then carry on with what is left.',
+].join('\n')
+
+/** Whether any attempt at answering this message, the first or a later one, started a tool call. */
+export function attemptRanAStep(records: readonly SessionRecord[], messageId: string): boolean {
+	const attempts = new Set<string>()
+	for (const record of records) {
+		if (record.type === 'turn_started') {
+			const origin =
+				record.origin?.protocol === 'desktop' ? record.origin.externalTurnId : undefined
+			const retried = origin?.startsWith('retry:') ? origin.slice('retry:'.length) : undefined
+			if ((retried ?? record.userMessageId) === messageId) attempts.add(record.turnId)
+		} else if (record.type === 'tool_executing' && attempts.has(record.turnId)) return true
+	}
+	return false
 }

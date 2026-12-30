@@ -66,6 +66,25 @@ export function mergeArchived(current: ArchiveLoad, next: ArchiveLoad): ArchiveL
 	}
 }
 
+/**
+ * A full read in the list already shown: it takes the place of every row but those of `later`, the
+ * projects that could not answer yet when it began and have answered on their own since.
+ */
+export function refreshedArchive(
+	current: ArchiveLoad,
+	next: ArchiveLoad,
+	later: ReadonlySet<string>,
+): ArchiveLoad {
+	const others =
+		current.status === 'ready' ? current.rows.filter((row) => later.has(row.projectId)) : []
+	if (others.length === 0) return next
+	return {
+		status: 'ready',
+		rows: archivedRows([...(next.status === 'ready' ? next.rows : []), ...others]),
+		unreadable: next.status === 'ready' ? next.unreadable : 0,
+	}
+}
+
 /** The list after a conversation was archived here: it leads, without waiting for another read. */
 export function withArchived(load: ArchiveLoad, view: ConversationView): ArchiveLoad {
 	const rows = load.status === 'ready' ? load.rows : []
@@ -111,10 +130,12 @@ export function nextArchiveView(view: ArchiveView): ArchiveView {
 export function archiveEmptyText(options: {
 	view: ArchiveView
 	load: ArchiveLoad
+	/** Some projects have not said yet what their archive holds. */
+	incomplete?: boolean
 	recents: number
 }): string {
 	if (options.view === 'archived')
-		return options.load.status === 'ready' && options.load.rows.length === 0
+		return options.load.status === 'ready' && options.load.rows.length === 0 && !options.incomplete
 			? 'Nothing is archived.'
 			: ''
 	return options.recents === 0 ? 'No recent conversations.' : ''

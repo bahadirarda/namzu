@@ -180,3 +180,44 @@ describe('typed questions', () => {
 		).toBeUndefined()
 	})
 })
+
+describe('a plan changed before it is approved', () => {
+	const card = {
+		sessionId: 's',
+		requestId: 'r',
+		question: {
+			questionId: 'a'.repeat(64),
+			question: 'How should Namzu continue?',
+			options: [{ id: 'accept-edits', label: 'Yes, and auto-accept edits' }],
+		},
+		planApproval: {
+			name: 'the plan',
+			plan: '# Plan',
+			revision: 'a'.repeat(64),
+			modes: [{ mode: 'accept-edits', label: 'Yes, and auto-accept edits' }],
+		},
+	}
+
+	it('is offered only by an engine that says it takes one', () => {
+		expect(readQuestionNotice(card)?.planApproval).not.toHaveProperty('editable')
+		const notice = readQuestionNotice({
+			...card,
+			planApproval: { ...card.planApproval, editable: true },
+		})
+		expect(notice?.planApproval?.editable).toBe(true)
+	})
+
+	it('travels with the answer as written, and an empty one is refused', () => {
+		const answer = {
+			kind: 'answer',
+			answers: [{ questionId: 'a'.repeat(64), selectedOptionIds: ['accept-edits'] }],
+		}
+		expect(readQuestionResponse({ ...answer, plan: '# Plan\n\n  indented\n' })).toEqual({
+			...answer,
+			plan: '# Plan\n\n  indented\n',
+		})
+		expect(readQuestionResponse(answer)).toEqual(answer)
+		expect(() => readQuestionResponse({ ...answer, plan: '  ' })).toThrow('changed plan')
+		expect(() => readQuestionResponse({ ...answer, plan: 4 })).toThrow('changed plan')
+	})
+})

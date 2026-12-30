@@ -1,5 +1,5 @@
 import type { DesktopCommand } from '../shared/protocol.js'
-import type { SlashEntry } from './composer-menu-model.js'
+import { type SlashEntry, slashLine } from './composer-menu-model.js'
 
 /**
  * The window's own rows of the "/" menu. Every one is something this window already does, so
@@ -68,7 +68,7 @@ export const SLASH_DEFINITIONS: readonly SlashDefinition[] = [
 	def('context', 'See what fills this conversation’s context', true),
 	def('mcp', "See this project's connectors", false, { aliases: ['tools'] }),
 	def('plugins', 'See and switch plugins', false),
-	def('model', 'Choose the model for the next message', false),
+	{ ...def('model', 'Choose the model for the next message', false), takesWords: true },
 	def('effort', 'Choose how long the model thinks', false, {
 		argHint: '[low, medium, high, extra, max, default]',
 	}),
@@ -124,6 +124,25 @@ export const SLASH_DEFINITIONS: readonly SlashDefinition[] = [
 export type SlashHandler = (argument: string) => string | undefined | void
 
 export type SlashHandlers = Partial<Record<SlashId, SlashHandler>>
+
+/** What is said as a "/effort" line goes back to the box: the word is no level of this model. */
+export function noEffortLevel(word: string, levels: readonly string[] | undefined): string {
+	return levels?.length
+		? `No effort level is named “${word}”. Use ${levels.join(', ')} or default. Your effort is unchanged.`
+		: 'No effort levels are known for this model. Your effort is unchanged.'
+}
+
+/** Why a command of the window's cannot run right now, in words. Its row is not listed. */
+export type SlashRefusals = Partial<Record<SlashId, string>>
+
+/** What to say for a line that names a command that cannot run now, or null for any other text. */
+export function refusedSlash(refusals: SlashRefusals, value: string): string | null {
+	const line = slashLine(
+		SLASH_DEFINITIONS.filter((definition) => refusals[definition.id]),
+		value,
+	)
+	return line ? (refusals[line.entry.id] ?? null) : null
+}
 
 export interface SlashRow extends SlashDefinition {
 	readonly run: SlashHandler

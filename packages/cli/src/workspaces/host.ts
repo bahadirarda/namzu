@@ -212,6 +212,8 @@ export interface SessionRequest {
 	readonly prompt?: string
 	/** A session that opens on the list of saved conversations, narrowed by `query`. */
 	readonly picker?: { readonly beside?: string }
+	/** A conversation left running, which is attached to rather than opened. */
+	readonly kept?: string
 }
 
 /** An account a new session can start on. */
@@ -280,6 +282,8 @@ export interface WorkspacesHostOptions {
 	readonly kill?: ConstructorParameters<typeof ChildSession>[4]
 	/** Where the sessions' states come from; without it every started session shows as starting. */
 	readonly peers?: PeerSource
+	/** The conversations left running; absent where there are none to list. */
+	readonly kept?: import('../keep/rows.js').KeptSource
 	/** The session the host runs inside of; the host then starts hidden, until `openWorkspaces`. */
 	readonly local?: LocalPane
 	/** How much of the pointer is asked of the terminal; `full` when absent. */
@@ -334,6 +338,8 @@ const COPY_ERROR_MS = 4000
 const WHEEL_ROWS = 3
 /** How long a line about what was sent or stopped replaces the hint row. */
 const NOTE_MS = 3500
+/** How long the second ctrl+x on a kept row takes it off the list. */
+const KEPT_DELETE_MS = 2000
 /** A stopped turn shows as stopped for this long even if the session still reports work. */
 const INTERRUPT_GRACE_MS = 3000
 /** The pause between a sent line and the Enter that submits it, so the session reads them as two keys. */
@@ -688,9 +694,12 @@ export class WorkspacesHost {
 		output.on('resize', this.onResize)
 		process.once('exit', this.onProcessExit)
 		this.armSignals()
-		if (local) this.seedLocal(local)
-		else {
+		if (local) {
+			this.seedLocal(local)
+			this.syncKept()
+		} else {
 			const first = this.options.restored ? this.restore(this.options.restored) : this.fresh()
+			this.syncKept()
 			if (this.agentsHome) this.startAgents(first)
 			else this.open(first)
 		}
@@ -699,6 +708,71 @@ export class WorkspacesHost {
 		this.armReconcile()
 		this.stopWatching = this.options.peers?.watch?.(() => this.readStatus())
 		this.requestRender()
+	}
+
+	/** Lists each conversation left running as a session of its folder, and follows its state. */
+	private syncKept(): void {
+		const source = this.options.kept
+		if (!source || this.closed) return
+		let rows: ReturnType<typeof source.rows>
+		try {
+			rows = source.rows()
+		} catch {
+			return
+		}
+		let changed = false
+		for (const row of rows) {
+			let entry =
+				this.roster.entries.find((e) => e.kept?.id === row.id) ??
+				this.roster.entries.find(
+					(e) =>
+						row.conversationId !== undefined &&
+						!e.child?.local &&
+						(e.conversationId ?? e.resume) === row.conversationId,
+				)
+			if (!entry) {
+				// The conversation this screen was opened from is one of them when it is held.
+				if (
+					row.conversationId !== undefined &&
+					row.conversationId === this.options.local?.conversationId()
+				)
+					continue
+				const workspace =
+					this.roster.workspaces.find((w) => w.cwd === row.folder) ??
+					this.roster.addWorkspace(
+						row.folder,
+						row.folder.split(/[\\/]/u).filter(Boolean).pop() ?? 'session',
+					)
+				entry = this.newTabIn(workspace)
+				entry.keptOnly = true
+				if (row.conversationId) {
+					entry.conversationId = row.conversationId
+					entry.resume = row.conversationId
+				}
+			}
+			const before = entry.kept
+			entry.kept = row
+			// What a row forks, archives or deletes is what the conversation is now, not what it was.
+			if (entry.conversationId !== row.conversationId && !entry.child?.local) {
+				entry.conversationId = row.conversationId
+				if (!entry.child) entry.resume = row.conversationId
+				changed = true
+			}
+			if (row.name && entry.keptOnly) entry.label = row.name
+			if (before?.state !== row.state) {
+				this.roster.update(entry)
+				changed = true
+			}
+		}
+		const listed = new Set(rows.map((row) => row.id))
+		for (const entry of [...this.roster.entries]) {
+			if (!entry.kept || listed.has(entry.kept.id)) continue
+			entry.kept = undefined
+			changed = true
+			if (entry.keptOnly && !entry.child && entry !== this.roster.selected)
+				this.roster.removeEntry(entry)
+		}
+		if (changed) this.requestRender()
 	}
 
 	/**
@@ -894,6 +968,7 @@ export class WorkspacesHost {
 		this.options.output.write(LEAVE_TO_NATIVE)
 		this.pasteOn = false
 		local.session.detach()
+		this.closeUnseenViewers()
 		this.paintTitle()
 	}
 
@@ -1201,6 +1276,8 @@ export class WorkspacesHost {
 
 	/** Starts the entry's terminal if it has none yet. */
 	private ensureStarted(entry: Entry): void {
+		// A terminal onto a kept conversation that has let go is opened anew.
+		if (entry.viewer && entry.child?.status === 'exited') this.closeViewer(entry)
 		if (entry.child || this.closed || entry.checking) return
 		if (entry.verifyFolder) {
 			const found = (this.options.isDirectory ?? defaultIsDirectory)(
@@ -1213,7 +1290,7 @@ export class WorkspacesHost {
 			if (!found) return
 		}
 		const guard = this.options.inUseElsewhere
-		if (entry.resume && guard) {
+		if (entry.resume && guard && !entry.kept) {
 			// A conversation open in another terminal is never given a second writer.
 			entry.checking = true
 			const workspace = this.roster.workspaceOf(entry)
@@ -1239,6 +1316,7 @@ export class WorkspacesHost {
 			cwd: entry.folder ?? workspace.cwd,
 			slot: entry.slot,
 			first: entry.first,
+			...(entry.kept ? { kept: entry.kept.id } : {}),
 			...(entry.pickedAccount ? { account: entry.pickedAccount } : {}),
 			...(entry.account ? { accountLabel: entry.account } : {}),
 			...(entry.resume ? { resume: entry.resume } : {}),
@@ -1258,9 +1336,51 @@ export class WorkspacesHost {
 			(signal) => this.childSignal(entry, signal),
 		)
 		entry.child = child
+		entry.viewer = entry.kept !== undefined
 		this.watchScreen(child.screen)
 		child.start(this.options.binding)
 		this.roster.update(entry)
+	}
+
+	/** Closes the terminal onto a kept conversation; the conversation itself goes on. */
+	private closeViewer(entry: Entry): void {
+		const child = entry.child
+		entry.viewer = false
+		entry.child = undefined
+		entry.resume = entry.conversationId
+		if (!child) return
+		if (child.status === 'exited') child.dispose()
+		else {
+			this.leaving.push(child)
+			child.stop('SIGHUP')
+		}
+		this.roster.update(entry)
+	}
+
+	/**
+	 * A kept conversation counts an open terminal as someone looking: its questions are taken as
+	 * seen, screen steps run and it is never ended for being idle. So one is open only on screen.
+	 */
+	private closeUnseenViewers(): void {
+		const selected = this.roster.selected
+		const tab = selected ? this.roster.tabOf(selected) : undefined
+		const shown = new Set<Entry>(
+			this.hidden || this.view === 'agents' || !selected
+				? []
+				: this.view === 'split' && tab
+					? leaves(tab.root)
+					: [selected],
+		)
+		for (const entry of this.roster.entries)
+			if (entry.viewer && !shown.has(entry)) this.closeViewer(entry)
+	}
+
+	/** Nobody is looking at this process's own terminal any more, so at none of its panes either. */
+	closeViewers(): void {
+		if (this.closed) return
+		const selected = this.roster.selected
+		if (selected?.viewer && this.view === 'full' && !this.hidden) this.leaveFull(selected)
+		for (const entry of this.roster.entries) if (entry.viewer) this.closeViewer(entry)
 	}
 
 	/** Shows a session and starts the panes of its tab that have not been opened before. */
@@ -1325,6 +1445,7 @@ export class WorkspacesHost {
 		if (!this.options.peers || this.closed) return
 		this.cancelPoll = this.schedule(() => {
 			this.readStatus()
+			this.syncKept()
 			this.armPoll()
 		}, POLL_MS)
 	}
@@ -1332,6 +1453,7 @@ export class WorkspacesHost {
 	private armReconcile(): void {
 		if (!this.options.peers || this.closed) return
 		this.cancelReconcile = this.schedule(() => {
+			void this.options.kept?.tidy().catch(() => {})
 			void this.reconcile().finally(() => this.armReconcile())
 		}, RECONCILE_MS)
 	}
@@ -1660,12 +1782,39 @@ export class WorkspacesHost {
 	 * mid-turn it may go at once; otherwise the workspaces screen comes up with the quit question
 	 * and the answer decides.
 	 */
-	askLocalExit(): Promise<boolean> {
-		const busy = this.roster.entries.some((e) => {
-			if (!e.child || e.child.local || e.child.status === 'exited') return false
+	/**
+	 * Whether a session this process started is at work, and so would be cut off with it. One left
+	 * running in a process of its own goes on without this one.
+	 */
+	othersWorking(): boolean {
+		return this.roster.entries.some((e) => {
+			if (e.kept || !e.child || e.child.local || e.child.status === 'exited') return false
 			const activity = e.activity()
 			return activity === 'working' || activity === 'needs-approval'
 		})
+	}
+
+	/**
+	 * Whether ending this process would cut anything off when nobody is asked first: also a session
+	 * still starting, and one that is idle with an agent or a task of its own still going.
+	 */
+	othersBusy(): boolean {
+		return (
+			this.othersWorking() ||
+			this.roster.entries.some(
+				(e) =>
+					!e.kept &&
+					e.child &&
+					!e.child.local &&
+					e.child.status !== 'exited' &&
+					(e.activity() === 'starting' ||
+						e.agents.some((node) => node.state === 'working' || node.state === 'needs-you')),
+			)
+		)
+	}
+
+	askLocalExit(): Promise<boolean> {
+		const busy = this.othersWorking()
 		if (this.closed || this.quitting || !this.localEntry || !busy) return Promise.resolve(true)
 		this.exitGate?.(false)
 		return new Promise<boolean>((resolve) => {
@@ -2043,6 +2192,7 @@ export class WorkspacesHost {
 							notice: stopQuestion(
 								this.agentsRowName(visible, ui.stopArmed),
 								this.agentsRowAsking(visible, ui.stopArmed),
+								this.agentsRowKept(visible, ui.stopArmed),
 							),
 						}
 					: ui.doomed
@@ -2115,6 +2265,15 @@ export class WorkspacesHost {
 		return false
 	}
 
+	/** Whether the row is a conversation left running, which stop ends whole. */
+	private agentsRowKept(model: ReturnType<typeof buildAgentsModel>, key: string): boolean {
+		for (const target of focusOrder(model)) {
+			if (target.kind === 'session' && rowKey(target) === key)
+				return this.roster.entries.find((e) => e.slot === target.session.key)?.kept !== undefined
+		}
+		return false
+	}
+
 	/** The name of the session a row key belongs to, for a line that names it. */
 	private agentsRowName(model: ReturnType<typeof buildAgentsModel>, key: string): string {
 		for (const target of focusOrder(model)) {
@@ -2136,9 +2295,10 @@ export class WorkspacesHost {
 		const entry = this.roster.entries.find((e) => e.slot === target.session.key)
 		const rows = entry?.child && entry.child.status !== 'exited' ? entry.child.screen.lines() : []
 		const asking = target.session.shown === 'needs-you'
-		const { question, options } = asking
-			? numberedAnswers(rows)
-			: { question: undefined, options: [] }
+		const read = asking ? numberedAnswers(rows) : { question: undefined, options: [] }
+		const question = read.question
+		// A conversation left running is answered on its own card, so no number is offered here.
+		const options = entry?.kept ? [] : read.options
 		const own = target.kind === 'node' ? target.node.detail : target.session.detail
 		const said: string[] = []
 		if (asking) {
@@ -2185,7 +2345,12 @@ export class WorkspacesHost {
 	/** A session that waits on the person takes only a numbered answer from here: a typed line could answer an approval by accident. */
 	private waitingOnAnswer(entry: Entry, name: string): boolean {
 		if (sessionState(entry) !== 'needs-you') return false
-		this.agentsNote(`${name} is waiting on an answer: press its number in the panel, or open it`)
+		// A conversation left running is answered on its own card, never from the list.
+		this.agentsNote(
+			entry.kept
+				? `${name} is waiting on an answer: open it`
+				: `${name} is waiting on an answer: press its number in the panel, or open it`,
+		)
 		return true
 	}
 
@@ -2202,7 +2367,26 @@ export class WorkspacesHost {
 		)
 		if (!entry || !target || target.kind === 'workspace') return
 		const name = target.kind === 'node' ? target.node.name : target.session.name
-		if (this.waitingOnAnswer(entry, target.session.name)) return
+		if (this.waitingOnAnswer(entry, target.session.name)) {
+			// What was typed stays in the panel's line.
+			this.agentsUi.reply = { key: rowKey(target), text: action.text, options: 0 }
+			return
+		}
+		if (entry.kept && target.kind === 'session') {
+			// The record is up to a second old, so a card may be up by now: it is handed to the program
+			// as a message and never typed into its terminal.
+			const sent = this.options.kept?.say(entry.kept.id, action.text) ?? Promise.resolve(false)
+			void sent
+				.catch(() => false)
+				.then((taken) => {
+					this.agentsNote(
+						taken ? `Sent to ${name}` : `Your message was not sent: ${name} does not answer.`,
+					)
+					if (!taken) this.agentsUi.reply = { key: rowKey(target), text: action.text, options: 0 }
+					this.requestRender()
+				})
+			return
+		}
 		let line = action.text
 		if (target.kind === 'node') {
 			const { node } = target
@@ -2223,6 +2407,10 @@ export class WorkspacesHost {
 		const entry = this.roster.entries.find((e) => e.slot === action.session)
 		const child = entry?.child
 		if (!entry || !child || child.status === 'exited') return
+		if (entry.kept) {
+			this.waitingOnAnswer(entry, entry.peerName ?? entry.label)
+			return
+		}
 		// The card may have been answered elsewhere since the panel drew it: a digit is only an answer to a question.
 		if (sessionState(entry) !== 'needs-you') {
 			this.agentsNote('That question is no longer waiting')
@@ -2245,6 +2433,10 @@ export class WorkspacesHost {
 		)
 		if (!entry || !target || target.kind === 'workspace') return
 		const session = target.session.name
+		if (target.kind === 'session' && entry.kept) {
+			this.stopKeptRow(entry.kept, session, action.forget === true)
+			return
+		}
 		if (target.kind === 'session') {
 			const state = sessionState(entry)
 			if (state !== 'working' && state !== 'needs-you') {
@@ -2268,6 +2460,27 @@ export class WorkspacesHost {
 				? `Asked ${node.name} to stop`
 				: `${session} has not started yet; open it first`,
 		)
+	}
+
+	/** The first ctrl+x ends a kept conversation's program; a second one in time takes the row off. */
+	private stopKeptRow(row: import('../keep/rows.js').KeptRow, name: string, forget: boolean): void {
+		if (!forget) {
+			const armed = this.agentsUi.stopArmed
+			this.schedule(() => {
+				if (this.agentsUi.stopArmed !== armed) return
+				this.agentsUi.stopArmed = undefined
+				this.requestRender()
+			}, KEPT_DELETE_MS)
+			if (row.state === 'done' || row.state === 'failed') return
+		}
+		const done = forget ? this.options.kept?.forget(row.id) : this.options.kept?.stop(row.id)
+		void done
+			?.then(() => {
+				this.syncKept()
+				if (!forget) this.agentsNote(`Stopped ${name}`)
+			})
+			.catch(() => this.agentsNote(`${name} could not be stopped`))
+			.finally(() => this.requestRender())
 	}
 
 	private agentsAct(action: ScreenAction): void {
@@ -2449,6 +2662,7 @@ export class WorkspacesHost {
 				return
 			}
 			// Its program stops first, so nothing writes the conversation while it goes.
+			if (entry.kept) await this.options.kept?.stop(entry.kept.id)
 			const child = entry.child
 			const running = child !== undefined && child.status !== 'exited'
 			if (running) {
@@ -3770,6 +3984,7 @@ export class WorkspacesHost {
 
 	private async paint(): Promise<void> {
 		if (this.closed || this.hidden) return
+		this.closeUnseenViewers()
 		this.paintTitle()
 		if (this.view === 'agents') {
 			// The reply panel reads the session's screen: what it printed is parsed before it is looked at.

@@ -97,7 +97,13 @@ export type ScreenAction =
 	/** Answer the numbered question a session is asking, by its number (1 to 9). */
 	| { readonly kind: 'answer'; readonly session: string; readonly digit: number }
 	/** Stop an agent, workflow, teammate or background task (`node`), or a session's current turn (no `node`). */
-	| { readonly kind: 'stop'; readonly session: string; readonly node?: string }
+	| {
+			readonly kind: 'stop'
+			readonly session: string
+			readonly node?: string
+			/** Take a kept row off the list. */
+			readonly forget?: boolean
+	  }
 	/** A line for the host to show in place of the hint row. */
 	| { readonly kind: 'note'; readonly text: string }
 	/** Pin or unpin a session. */
@@ -244,7 +250,9 @@ export function doomQuestion(name: string, kind: 'archive' | 'delete'): string {
 }
 
 /** A line of the stop question the first ctrl+x on a session shows. */
-export function stopQuestion(name: string, asking = false): string {
+export function stopQuestion(name: string, asking = false, kept = false): string {
+	// The first press has ended it already.
+	if (kept) return `ctrl+x again to delete ${name} from the list · esc to keep it`
 	if (asking)
 		return `Dismiss the question and stop ${name}? ctrl+x again to stop it · esc to keep it`
 	return `Stop what ${name} is doing now? ctrl+x again to stop it · esc to keep it`
@@ -289,7 +297,10 @@ function nodeIdOf(row: Extract<FocusTarget, { kind: 'session' | 'node' }>): stri
 	return row.kind === 'node' ? row.node.id : undefined
 }
 
-/** What ctrl+x does on a row: a tree row is stopped at once, a session asks first. */
+/**
+ * What ctrl+x does on a row: a tree row is stopped at once and a session asks first. A kept row is
+ * ended at once, and a second press takes it off the list.
+ */
 function stopKey(
 	state: ScreenState,
 	row: Extract<FocusTarget, { kind: 'session' | 'node' }>,
@@ -297,9 +308,10 @@ function stopKey(
 ): ScreenAction {
 	if (row.kind === 'node') return { kind: 'stop', session: row.session.key, node: row.node.id }
 	const key = `s:${row.session.key}`
-	if (armed === key) return { kind: 'stop', session: row.session.key }
+	if (armed === key)
+		return { kind: 'stop', session: row.session.key, ...(row.session.kept ? { forget: true } : {}) }
 	state.stopArmed = key
-	return NONE
+	return row.session.kept ? { kind: 'stop', session: row.session.key } : NONE
 }
 
 /** A key pressed while the reply panel is open; the panel takes every key until it closes. */

@@ -279,6 +279,11 @@ export interface IterationContext {
 	readonly resolveModelAutoCompactLimit?: (model: string) => Promise<number | undefined>
 	/** Selected request model; its window must not reuse another model's metadata. */
 	contextModel?: string
+	/** What the last prepared step said about effort and speed; read with `requestSettings`. */
+	stepSettings?: Pick<
+		import('../../../../types/session/index.js').PrepareStepResult,
+		'effort' | 'speed'
+	>
 	activeProviderContextWindow?: number
 	/** Bounded, run-cached provider metadata lookup for a newly selected model. */
 	readonly resolveModelContextWindow?: (model: string) => Promise<number | undefined>

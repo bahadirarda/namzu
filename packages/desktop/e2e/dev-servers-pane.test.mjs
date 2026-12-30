@@ -25,16 +25,6 @@ import {
 
 const T = 60000;
 
-const freePort = () =>
-	new Promise((resolve, reject) => {
-		const server = createServer();
-		server.once("error", reject);
-		server.listen(0, "127.0.0.1", () => {
-			const { port } = server.address();
-			server.close(() => resolve(port));
-		});
-	});
-
 /** Whether the port can be had again: nothing of the flow's is left listening on it. */
 const free = (port) =>
 	new Promise((resolve) => {
@@ -42,6 +32,18 @@ const free = (port) =>
 		server.once("error", () => resolve(false));
 		server.listen(port, "127.0.0.1", () => server.close(() => resolve(true)));
 	});
+
+/**
+ * A free port below those a system hands out by itself (from 32768 on Linux, 49152 elsewhere). The app
+ * and its engines ask for such ports all through a start: one of them, given back here before the
+ * server runs, could be somebody else's by then, and the server would rightly be moved to the next.
+ */
+const freePort = async () => {
+	for (;;) {
+		const port = 20_000 + Math.floor(Math.random() * 12_000);
+		if (await free(port)) return port;
+	}
+};
 
 const SERVER = `const http = require('node:http')
 const port = Number(process.env.PORT)

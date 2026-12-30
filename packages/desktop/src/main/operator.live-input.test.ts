@@ -3,10 +3,11 @@ import { existsSync, mkdtempSync, rmdirSync, unlinkSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import { LiveInputNotSent } from '../shared/expected-host-answer.js'
 import type { DesktopEvent, PermissionView } from '../shared/protocol.js'
 import { Operator, readLiveInputReply } from './operator.js'
+import { RuntimeClient } from './rpc-client.js'
 
 const operators: Operator[] = []
 const directories: string[] = []
@@ -59,6 +60,43 @@ function harness(live = true) {
 	}
 	return { owner, recorded, wait, permission, directory }
 }
+
+it.each([
+	['takes them', true, { effort: 'high', speed: null }],
+	['is older and refuses them', false, {}],
+])(
+	'sends the effort and speed chosen for a message with it when the engine %s',
+	async (_, takes, expected) => {
+		const request = RuntimeClient.prototype.request
+		const sent: unknown[] = []
+		const spy = vi.spyOn(RuntimeClient.prototype, 'request').mockImplementation(async function (
+			this: RuntimeClient,
+			method,
+			params,
+			timeout,
+		) {
+			if (method === 'namzu/conversations/input') sent.push(params)
+			const reply = await request.call(this, method, params, timeout)
+			return method === 'namzu/conversations/input/status' && takes
+				? { ...(reply as object), settings: true }
+				: reply
+		})
+		onTestFinished(() => spy.mockRestore())
+		const { owner, permission } = harness()
+		const project = await owner.openProject(process.cwd())
+		const session = await owner.newConversation(project.id)
+		const review = permission()
+		owner.send(session.id, 'Original request', { effort: 'low' })
+		await review
+		expect(await owner.sendCurrent(session.id, 'Think harder', { effort: 'high' })).toBe('accepted')
+		expect(sent).toHaveLength(1)
+		const { effort, speed } = sent[0] as { effort?: unknown; speed?: unknown }
+		expect({
+			...(effort !== undefined ? { effort } : {}),
+			...(speed !== undefined ? { speed } : {}),
+		}).toEqual(expected)
+	},
+)
 
 it('delivers text to the active Namzu turn once without starting another prompt', async () => {
 	const { owner, recorded, wait, permission, directory } = harness()

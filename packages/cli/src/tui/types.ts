@@ -201,6 +201,8 @@ export interface TuiContext {
 	readonly structuredOutput?: import('@namzu/sdk').StructuredOutputConfig
 	readonly cwd: string
 	readonly version: string
+	/** Where the screen leaves what the command line is to do after it; absent where it can do nothing. */
+	readonly handOff?: import('./kept-session.js').KeptHandOff
 	/** Exact durable conversation requested by `namzu resume <id>`. */
 	readonly initialConversationId?: string
 	/** Said once when a session starts in another folder than the one before it in this terminal. */

@@ -1,7 +1,8 @@
 /**
- * What a person types after pressing a project's name, until that project's chat has its box. The box
- * in front stays on screen meanwhile and takes it, apart from its own words. It goes to the chat in
- * one piece, or back to the box it was typed in when the chat does not come to this pane.
+ * What a person types after pressing a project's name, until that project's chat has its box, or after
+ * pressing a conversation that opens only once its project is there. The box in front stays on screen
+ * meanwhile and takes it, apart from its own words. It goes to the chat in one piece, or back to the
+ * box it was typed in when the chat does not come to this pane.
  */
 import type { DraftEdit } from './command-intent.js'
 import { formatReferenceDraft, readReferenceDraft } from './line-reference.js'
@@ -17,8 +18,8 @@ interface Press {
 	key: string
 	/** The way the pane is on; a newer one ends this. */
 	way: number
-	/** The project whose name was pressed last. */
-	project: string
+	/** The project whose name was pressed last; none where a conversation was pressed. */
+	project?: string
 	/** The chat the words are for, once it is known. */
 	to?: string
 	/**
@@ -67,6 +68,8 @@ export interface Way {
 	/** The conversation pressed, and the project it is the chat of. */
 	to?: string
 	chatOf?: string
+	/** `to` is not there yet: what is typed until then in this box, in front or coming there, is for it. */
+	ahead?: string
 }
 
 /** Words that changed hands, while the box on screen may still be the one they were typed in. */
@@ -87,7 +90,7 @@ export class TypedAhead {
 	 * The pane sets out on `way`. Words that were waiting go along where it leads to the place they
 	 * are for, or where another project is pressed from the same box; otherwise they go back.
 	 */
-	go(way: number, { project, to, chatOf }: Way): void {
+	go(way: number, { project, to, chatOf, ahead }: Way): void {
 		this.landed = undefined
 		const held = this.current
 		const from = this.ports().front()
@@ -104,8 +107,9 @@ export class TypedAhead {
 			this.current = { ...held, way, to }
 		else {
 			this.giveBack(true)
-			if (project === undefined) return
-			this.current = { from, key: `${AHEAD_BOX}${crypto.randomUUID()}`, way, project }
+			if (project === undefined && ahead === undefined) return
+			const key = `${AHEAD_BOX}${crypto.randomUUID()}`
+			this.current = { from: ahead ?? from, key, way, project, to }
 		}
 		this.ports().changed()
 	}

@@ -21,8 +21,9 @@ const STORED_KEY = 'namzu.overview.on'
 
 /**
  * What the window last read, kept across launches: the Overview is on unless the person turned it
- * off. Only the sidebar's pinned row uses it before the settings arrive (`useOverviewRowOn`), so its
- * first frame is the settled one and nothing is inserted above the conversations later.
+ * off. The sidebar and a project's chat use it before the settings arrive (`useOverviewOn`), so their
+ * first frame is the settled one and nothing is inserted or drawn anew later, and so does what a
+ * project opens on (`overviewIsOn`).
  */
 function storedOn(): boolean {
 	try {
@@ -37,20 +38,34 @@ let on = false
 let known = false
 const remembered = storedOn()
 const listeners = new Set<() => void>()
-
-/** Whether the setting has been read yet; before that a project opens its chat, as with the default. */
-export function overviewKnown(): boolean {
-	return known
+let firstReadOver = () => {}
+const firstRead = new Promise<void>((resolve) => {
+	firstReadOver = resolve
+})
+/** The settings were read, or could not be: then what was remembered stands until they are. */
+let asked = false
+function endFirstRead(): void {
+	asked = true
+	firstReadOver()
 }
 
-/** The value now, for code outside a component and for tests. */
+/** The value now: the one read, and until then the one remembered. */
 export function overviewIsOn(): boolean {
-	return on
+	return known ? on : remembered
 }
 
-/** What the sidebar's row reads right now (see `useOverviewRowOn`). */
-export function overviewRowIsOn(): boolean {
-	return known ? on : remembered
+/**
+ * Whether what a project opens on has to wait for the settings. A remembered off may have been
+ * changed while the app was closed, and a project opened on it would show no chat of its own.
+ */
+export function overviewUnsettled(): boolean {
+	return !asked && !remembered
+}
+
+/** What a project opens on, once that is certain. */
+export async function overviewSettled(): Promise<boolean> {
+	if (overviewUnsettled()) await firstRead
+	return overviewIsOn()
 }
 
 export function setOverviewOn(next: boolean): void {
@@ -64,10 +79,15 @@ export function setOverviewOn(next: boolean): void {
 	const wasKnown = knownBefore
 	if (on === next && wasKnown) return
 	on = next
+	endFirstRead()
 	for (const listener of listeners) listener()
 }
 
-/** What a project row reads: true shows its pinned Overview row. */
+/**
+ * What the sidebar and a project's chat read: the value once the settings have been read, and until
+ * then the one the window last read (on the first time), so what it brings is on the very first frame
+ * and never inserted after it.
+ */
 export function useOverviewOn(): boolean {
 	return useSyncExternalStore(
 		(listener) => {
@@ -76,26 +96,8 @@ export function useOverviewOn(): boolean {
 				listeners.delete(listener)
 			}
 		},
-		() => on,
-		() => on,
-	)
-}
-
-/**
- * What the sidebar's pinned Overview row reads: the value once the settings have been read, and
- * until then the one the window last read (on the first time), so the row is on the very first frame
- * when it will be there once the start settles, and never inserted above the conversations after it.
- */
-export function useOverviewRowOn(): boolean {
-	return useSyncExternalStore(
-		(listener) => {
-			listeners.add(listener)
-			return () => {
-				listeners.delete(listener)
-			}
-		},
-		() => (known ? on : remembered),
-		() => (known ? on : remembered),
+		overviewIsOn,
+		overviewIsOn,
 	)
 }
 
@@ -104,14 +106,14 @@ export function useOverviewSetting(
 	api: Pick<DesktopApi, 'configSettings'> & Partial<Pick<DesktopApi, 'onEvent'>>,
 ): void {
 	useEffect(() => {
-		if (!api.configSettings) return
+		if (!api.configSettings) return endFirstRead()
 		let live = true
 		const read = () => {
 			void api.configSettings?.().then(
 				(view) => {
 					if (live) setOverviewOn(overviewFrom(view))
 				},
-				() => undefined,
+				() => endFirstRead(),
 			)
 		}
 		read()

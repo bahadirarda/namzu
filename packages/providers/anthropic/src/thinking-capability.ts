@@ -259,6 +259,33 @@ export function resolveThinkingCapability(model: string): ThinkingCapability {
 	return { ...MANUAL_ONLY, effort: base, effortWhenDisabled: base }
 }
 
+/** `capabilities.effort` of one model in the Models API (platform.claude.com/docs/en/api/models/list). */
+export type ListedEffortCapability = {
+	readonly supported?: boolean
+} & { readonly [level in ReasoningEffort]?: { readonly supported?: boolean } | null }
+
+/** The levels the Models API lists for a model, lowest first; `undefined` when it does not say. */
+export function listedEffortLevels(
+	effort: ListedEffortCapability | null | undefined,
+): EffortLevels | undefined {
+	if (typeof effort?.supported !== 'boolean') return undefined
+	return effort.supported
+		? FULL_EFFORT.filter((level) => effort[level]?.supported === true)
+		: NO_EFFORT
+}
+
+/**
+ * A `claude-` name {@link resolveThinkingCapability} cannot read: neither one it parses nor
+ * one of the older `claude-3-…` and preview names. It is a model this build does not know,
+ * so the table's "no effort" is not an answer about it.
+ */
+export function newToTable(model: string): boolean {
+	return (
+		/^(?:anthropic\/)?claude-(?!\d|instant|mythos-preview)/i.test(model) &&
+		parseVersionedModelId(model, MODEL_ID_GRAMMAR) === undefined
+	)
+}
+
 /** The `thinking` body value, or `undefined` to send no thinking field. */
 export type ResolvedThinkingBody =
 	| { type: 'adaptive'; display?: 'summarized' | 'omitted' }

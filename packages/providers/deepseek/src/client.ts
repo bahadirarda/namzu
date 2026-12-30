@@ -821,6 +821,18 @@ export class DeepSeekProvider implements LLMProvider {
 			: DEFAULT_EFFORT
 	}
 
+	/** The menu of a model the list named levels for, as a list row carries it. */
+	private listedEffort(
+		model: string,
+	): Pick<ModelInfo, 'reasoningEffortLevels' | 'reasoningEffortDefault'> {
+		const levels = this.reasoningEffortLevelsFor(model)
+		const standard = this.reasoningEffortDefaultFor(model)
+		return {
+			reasoningEffortLevels: levels,
+			...(levels.includes(standard) ? { reasoningEffortDefault: standard } : {}),
+		}
+	}
+
 	/**
 	 * Whether a forced tool choice would be taken: only with thinking off.
 	 * Uses the request path's own rule (see {@link deepseekAcceptsForcedToolChoice}).
@@ -1149,6 +1161,8 @@ export class DeepSeekProvider implements LLMProvider {
 		const models = new Map<string, { id: string; name: string }>()
 		for (const model of page.data) models.set(model.id, { id: model.id, name: model.id })
 		const vendor = readVendorLimits(page.data)
+		// The menus answer from the newest list, whoever asked for it.
+		this.vendorSnapshot = vendor
 		// The preview model is part of the source adapter's verified default
 		// catalogue but may lag the account listing endpoint. A successful list
 		// therefore augments rather than erases the known selectable catalogue.
@@ -1166,6 +1180,7 @@ export class DeepSeekProvider implements LLMProvider {
 				...(contextWindow !== undefined ? { contextWindow } : {}),
 				...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
 				...(inputModalities !== undefined ? { inputModalities } : {}),
+				...(reported?.effortLevels ? this.listedEffort(model.id) : {}),
 				supportsToolUse: true,
 				supportsStreaming: true,
 			}

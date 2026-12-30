@@ -1,6 +1,7 @@
 import { useEffect, useSyncExternalStore } from 'react'
 import type { ConfigSettingsView } from '../shared/config-settings-protocol.js'
 import type { DesktopApi } from '../shared/protocol.js'
+import { viewState } from './view-state.js'
 
 /** The setting's path in the engine's config file. */
 export const STATUS_MARKS_PATH = 'statusMarks'
@@ -12,11 +13,27 @@ export function statusMarksFrom(view: ConfigSettingsView | undefined): boolean {
 	return value !== false
 }
 
+const STORED_KEY = 'namzu.status-marks.on'
+
+/** What the window last read, for the rows drawn before the settings arrive: on, unless it was off. */
+export function storedStatusMarks(store: Pick<Storage, 'getItem'> = viewState): boolean {
+	try {
+		return store.getItem(STORED_KEY) !== 'false'
+	} catch {
+		return true
+	}
+}
+
 // One value for the window: every row reads it, and the app sets it from the saved settings.
-let marks = true
+let marks = storedStatusMarks()
 const listeners = new Set<() => void>()
 
 export function setStatusMarks(next: boolean): void {
+	try {
+		viewState.setItem(STORED_KEY, String(next))
+	} catch {
+		// Not remembered: the next start assumes the default.
+	}
 	if (marks === next) return
 	marks = next
 	for (const listener of listeners) listener()

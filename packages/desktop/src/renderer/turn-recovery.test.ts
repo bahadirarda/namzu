@@ -229,12 +229,20 @@ it('rings a failure only when it can be tried again', () => {
 it('marks the first failure as the headline, and no line after it', () => {
 	const html = render({
 		failures: [describeFailure('openai (HTTP 429) — rate limited.')],
-		retry,
-		repeatsWork: true,
+		retry: { ...retry, awaitsNetwork: true },
 		onRetry: () => {},
 	})
 	expect(html.match(/data-headline=""/g)).toHaveLength(1)
-	expect(html.indexOf('data-headline')).toBeLessThan(html.indexOf('Trying again sends'))
+	expect(html.indexOf('data-headline')).toBeLessThan(html.indexOf('data-awaits-network'))
+})
+
+it('does not warn that trying a saved message again repeats the steps already taken', () => {
+	const html = render({
+		failures: [describeFailure('openai (HTTP 429) — rate limited.')],
+		retrySavedMessage: true,
+		onRetry: () => {},
+	})
+	expect(html).not.toContain('a second time')
 })
 
 it('says only its words as the alert, not the buttons and the time beside them', () => {

@@ -46,7 +46,7 @@ import {
 	SquarePenIcon,
 	XIcon,
 } from './icons.js'
-import { useOverviewRowOn } from './overview-setting.js'
+import { useOverviewOn } from './overview-setting.js'
 import { ProjectIconGlyph } from './project-icon-picker.js'
 import { ProjectContextMenu, ProjectMoreMenu } from './project-row-actions.js'
 import {
@@ -123,6 +123,8 @@ export interface SidebarArchive {
 	loadingMore?: boolean
 	/** Archived conversations remembered from the last run, so the section is there on the first frame. */
 	rememberedCount?: number
+	/** Some projects have not said yet what their archive holds, so `load` may be only a part. */
+	incomplete?: boolean
 }
 /** The rows a project's list shows before "Show more": the first five, the open one, and any busy. */
 function visibleProjectRows(
@@ -343,7 +345,7 @@ export function Sidebar({
 	}
 	const marksOn = useStatusMarks()
 	// The remembered choice until the settings arrive, so the first frame lists what the next one will.
-	const settingOn = useOverviewRowOn()
+	const settingOn = useOverviewOn()
 	const arrangement = useSidebarArrangement()
 	// The chat of a project has no row of its own while the Overview is on: the project's row opens it.
 	// With the Overview off the chat stays in the list.
@@ -474,7 +476,9 @@ export function Sidebar({
 			: []
 	// Until the archive has been read, the count from the last run decides whether the section is there.
 	const archivedKnown =
-		archive?.load.status === 'ready' ? archiveRows.length : (archive?.rememberedCount ?? 0)
+		archive?.load.status === 'ready' && (archiveRows.length > 0 || !archive.incomplete)
+			? archiveRows.length
+			: (archive?.rememberedCount ?? 0)
 	const [selection, setSelection] = useState<SidebarSelection>({
 		ids: new Set(),
 	})
@@ -631,6 +635,7 @@ export function Sidebar({
 			: archive
 				? archiveEmptyText({
 						view: archiveView,
+						incomplete: archive.incomplete,
 						load:
 							archive.load.status === 'ready'
 								? { ...archive.load, rows: archiveRows }
@@ -1181,7 +1186,7 @@ export function Sidebar({
 											variant="ghost-muted"
 											size="xs"
 											data-keep
-											disabled={batchBusy || !!archive.restoringId}
+											disabled={batchBusy || !!archive.restoringId || archive.incomplete}
 											onClick={(event) => archive.onDeleteMany?.('all', event.currentTarget)}
 										>
 											Delete all

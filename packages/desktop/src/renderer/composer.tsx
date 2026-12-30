@@ -154,7 +154,9 @@ import {
 	relativeToProject,
 } from './line-reference.js'
 import { MENU_OFFSET } from './menu-metrics.js'
+import { modelCatalogueDisplayCacheForApi } from './model-catalogue-display-cache.js'
 import { effortLabel, resolveEffort } from './model-choice.js'
+import { modelNamed } from './model-name.js'
 import { HYPERMODE_BLOCKED, type ModelChoice, ModelPicker } from './model-picker.js'
 import { isMaterialPaste } from './paste-ranges.js'
 import type { PendingMessages } from './pending-messages.js'
@@ -166,8 +168,11 @@ import { markCommand, marksOf, shellDraftKey } from './shell-mode.js'
 import {
 	type OwnSlashRow,
 	type SlashHandlers,
+	type SlashRefusals,
 	type SlashRow,
+	noEffortLevel,
 	ownRows,
+	refusedSlash,
 	slashRows,
 	slashRowsHeldBack,
 } from './slash-actions.js'
@@ -371,6 +376,7 @@ export function Composer({
 	speechStatus,
 	surface,
 	slashHandlers,
+	slashRefusals,
 	goal,
 	userCommands = NO_COMMANDS,
 	onAttachCopy,
@@ -389,6 +395,8 @@ export function Composer({
 	keyPress?: ComposerKeyPress
 	/** What the "/" list can run here; a command without a handler is not listed. */
 	slashHandlers?: SlashHandlers
+	/** Commands that cannot run now, and why: the line stays in the box and is never sent. */
+	slashRefusals?: SlashRefusals
 	/** Present where this conversation can have a goal. */
 	goal?: ComposerGoal
 	/** The person's own commands and skills, listed after the window's rows; picking one writes it. */
@@ -765,8 +773,9 @@ export function Composer({
 	}
 	const draftEdits = useDraftEdits()
 	// What the box holds now, for an answer that arrives after more was written.
-	const boxNow = useRef({ words: draft, sessionId })
-	boxNow.current = { words: draft, sessionId }
+	const boxNow = useRef({ words: draft, sessionId, change: onDraftChange })
+	// An answer that arrives later writes with what the box holds then, its quotes among it.
+	boxNow.current = { words: draft, sessionId, change: onDraftChange }
 	const cliMode = !compact && surface?.value === 'cli'
 	// A terminal takes only words of the person's own: with a file or another's words in the box the
 	// button sends here, and says so.
@@ -890,20 +899,63 @@ export function Composer({
 	const [contextRequest, setContextRequest] = useState(0)
 	const contextOffered = Boolean(!compact && contextPanel && limits)
 	// The commands this box can run: the window's own (from the caller) and the ones it owns itself.
+	const namesAsked = useRef(0)
+	const chooseNamedRef = useRef<(name: string) => string | undefined>(() => undefined)
+	/**
+	 * "/model <name>": the model it names is chosen as from the list. The line stays in the box
+	 * until the lists have answered, so nothing is sent ahead of the choice and a conversation
+	 * left meanwhile keeps the line. One it does not know is said.
+	 */
+	chooseNamedRef.current = (name) => {
+		if (auto && name.toLowerCase() === 'auto') {
+			namesAsked.current += 1
+			auto.onSelect()
+			return undefined
+		}
+		const line = `/model ${name}`
+		namesAsked.current += 1
+		const asked = namesAsked.current
+		const cache = modelCatalogueDisplayCacheForApi(window.namzu)
+		void modelNamed(name, providers.available, choice.provider, async (provider) => {
+			if (loadCatalogue) return loadCatalogue(provider.id)
+			const scope = cache.scope({
+				projectId,
+				sessionId,
+				provider,
+				available: providers.available,
+				harnessScope: permissionEngine ?? harnessView?.selected ?? 'namzu',
+			})
+			const read = await cache.load(scope, () =>
+				window.namzu.models(projectId, provider.id, sessionId),
+			)
+			if (!read.current) throw new Error('The model list was read for another place.')
+			return read.value
+		}).then((found) => {
+			// Another conversation, or a later name, is not answered by this one.
+			if (asked !== namesAsked.current || boxNow.current.sessionId !== sessionId) return
+			if (!('choice' in found)) return setPasteNotice(found.problem)
+			onChoiceChange(found.choice, 'person')
+			// What was written since stays.
+			if (boxNow.current.words !== line) return
+			boxNow.current.change('')
+			setCaret(0)
+		})
+		return line
+	}
+	// During a reply a choice counts from the next message, so it is open where the model is.
+	const choosesNow = !running || allowRunningModelPick === true
 	const handlers = useMemo<SlashHandlers>(() => {
 		if (!commandsEnabled) return {}
 		const own: SlashHandlers = { ...slashHandlers }
 		const settingsReady = !sending && connected && toolsAvailable
-		if (
-			modelSelectionReady &&
-			(!running || allowRunningModelPick) &&
-			!sending &&
-			!harnessBusy &&
-			!noProvider
-		)
-			own.model = () => setModelRequest((count) => count + 1)
+		if (modelSelectionReady && choosesNow && !sending && !harnessBusy && !noProvider)
+			own.model = (argument) => {
+				if (argument) return chooseNamedRef.current(argument)
+				setModelRequest((count) => count + 1)
+				return undefined
+			}
 		const levels = capabilities?.effortLevels
-		if (hypermodeOffered && !running && !sending && connected) {
+		if (hypermodeOffered && choosesNow && !sending && connected) {
 			// `/effort hypermode on|off` changes only the mode; `/effort high hypermode on` the level too.
 			own.effort = (argument) => {
 				const words = argument.trim().toLowerCase().split(/\s+/).filter(Boolean)
@@ -912,7 +964,10 @@ export function Composer({
 				let rest = words
 				if (modeAt >= 0 && words[modeAt] === 'hypermode') {
 					const choice = words[modeAt + 1]
-					if (choice !== 'on' && choice !== 'off') return `/effort ${argument}`
+					if (choice !== 'on' && choice !== 'off') {
+						setPasteNotice('Use /effort hypermode on, or /effort hypermode off.')
+						return `/effort ${argument}`
+					}
 					mode = choice === 'on'
 					rest = words.slice(0, modeAt)
 				}
@@ -941,11 +996,14 @@ export function Composer({
 						effortLabel(item).toLowerCase() === word ||
 						(word === 'extra' && item === 'xhigh'),
 				)
-				if (!level) return `/effort ${argument}`
+				if (!level) {
+					setPasteNotice(noEffortLevel(word, levels))
+					return `/effort ${argument}`
+				}
 				onSettingsChange({ ...next, effort: level })
 				return undefined
 			}
-		} else if (levels?.length && !running && !sending && connected) {
+		} else if (levels?.length && choosesNow && !sending && connected) {
 			own.effort = (argument) => {
 				const word = argument.trim().toLowerCase()
 				if (!word) {
@@ -962,7 +1020,10 @@ export function Composer({
 						effortLabel(item).toLowerCase() === word ||
 						(word === 'extra' && item === 'xhigh'),
 				)
-				if (!level) return `/effort ${argument}`
+				if (!level) {
+					setPasteNotice(noEffortLevel(word, levels))
+					return `/effort ${argument}`
+				}
 				onSettingsChange({ ...settings, effort: level })
 				return undefined
 			}
@@ -984,10 +1045,9 @@ export function Composer({
 		connected,
 		toolsAvailable,
 		modelSelectionReady,
-		running,
+		choosesNow,
 		harnessBusy,
 		noProvider,
-		allowRunningModelPick,
 		capabilities?.effortLevels,
 		capabilities?.workflowsOff,
 		hypermodeOffered,
@@ -1001,6 +1061,17 @@ export function Composer({
 	const rows = useMemo(
 		() => slashRows(handlers, { newConversation: centered }),
 		[handlers, centered],
+	)
+	const refusals = useMemo<SlashRefusals>(
+		() =>
+			choosesNow
+				? (slashRefusals ?? {})
+				: {
+						...slashRefusals,
+						model: 'Wait for the reply to finish.',
+						effort: 'Wait for the reply to finish.',
+					},
+		[choosesNow, slashRefusals],
 	)
 	const moreLater = slashRowsHeldBack(handlers, centered)
 	const listed = useMemo<readonly (SlashRow | OwnSlashRow)[]>(
@@ -1368,9 +1439,21 @@ export function Composer({
 		setCaret(rest.length)
 		return true
 	}
+	/** The line runs a command of the window's here, instead of being a message. */
+	const runsHere = (): boolean => {
+		const line = slashLine(rows, draft)
+		return (
+			line !== null && !onlyText(line.entry.name) && !(line.entry.sends && line.argument !== '')
+		)
+	}
 	const queueDraft = () => {
 		// What goes out is what the box shows: a match shown by a search is taken first.
 		messageSearch.keep()
+		// A command of the window's runs, or says why it cannot; waiting, it would be sent as words.
+		if (commandsEnabled && (refusedSlash(refusals, draft) || runsHere())) {
+			submit()
+			return
+		}
 		takeCommandName()
 		onQueue?.()
 	}
@@ -1402,9 +1485,9 @@ export function Composer({
 		messageSearch.keep()
 		if (takeGoal()) return
 		if (commandsEnabled) {
-			const renamed = renamedSlash(draft)
-			if (renamed) {
-				setPasteNotice(renamed)
+			const said = renamedSlash(draft) ?? refusedSlash(refusals, draft)
+			if (said) {
+				setPasteNotice(said)
 				return
 			}
 			if (takeCommandName()) {
@@ -1432,8 +1515,20 @@ export function Composer({
 			providers={providers}
 			choice={choice}
 			unchosen={choiceUnchosen}
-			onChange={onChoiceChange}
-			auto={auto}
+			onChange={(value, source) => {
+				// A model picked by hand is newer than a name still being looked up.
+				if (source === 'person') namesAsked.current += 1
+				onChoiceChange(value, source)
+			}}
+			auto={
+				auto && {
+					...auto,
+					onSelect: () => {
+						namesAsked.current += 1
+						auto.onSelect()
+					},
+				}
+			}
 			catalogueEnabled={
 				// An explicit `catalogueReady` already answers for the engine switch; `harnessBusy` here also
 				// counts tab restore and loading, which must not hold the read back.
@@ -1445,9 +1540,7 @@ export function Composer({
 			startingEngine={startingEngine}
 			startFailed={startFailed}
 			unconnected={noProvider}
-			disabled={
-				(running && !allowRunningModelPick) || sending || !modelSelectionReady || harnessBusy
-			}
+			disabled={!choosesNow || sending || !modelSelectionReady || harnessBusy}
 			running={running}
 			speed={settings.speed}
 			onSpeedChange={
@@ -1550,7 +1643,7 @@ export function Composer({
 			!sending &&
 			modelSelectionReady &&
 			!harnessBusy &&
-			!running &&
+			choosesNow &&
 			(!capabilities || resolveEffort(capabilities, settings.effort).levels.length >= 2)
 		if (keyPress.action === 'raise-effort' || keyPress.action === 'lower-effort') {
 			if (!effortOffered) return
@@ -1945,6 +2038,7 @@ export function Composer({
 							{permissions[0].planApproval && onAnswerQuestion ? (
 								<ComposerPlanApproval
 									key={permissions[0].id}
+									conversationId={permissions[0].sessionId}
 									requestId={permissions[0].id}
 									card={permissions[0].planApproval}
 									onAnswer={(response) =>
@@ -2481,7 +2575,10 @@ export function Composer({
 																	: sendDraft
 														if (
 															goal?.writing ||
-															(commandsEnabled && (renamedSlash(draft) || slashLine(rows, draft)))
+															(commandsEnabled &&
+																(renamedSlash(draft) ||
+																	refusedSlash(refusals, draft) ||
+																	slashLine(rows, draft)))
 														)
 															submit(deliver)
 														else if (noProvider) focusConnectCard()

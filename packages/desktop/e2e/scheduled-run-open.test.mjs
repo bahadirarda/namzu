@@ -130,6 +130,38 @@ test("Open conversation on a run of a task in a chat's own folder opens the conv
 		await shoot(w, "1-task-with-run");
 		await audit(w, "[data-schedule-page]", "task page");
 
+		// Something pressed while the run is still being looked for is where the pane stays.
+		await w.app.evaluate(({ ipcMain }) => {
+			const open = ipcMain._invokeHandlers.get("namzu:openScheduledRun");
+			const held = new Promise((done) => {
+				globalThis.__letOpen = done;
+			});
+			globalThis.__opened = [];
+			ipcMain._invokeHandlers.set("namzu:openScheduledRun", async (...args) => {
+				globalThis.__opened.push("asked");
+				await held;
+				const opening = await open(...args);
+				globalThis.__opened.push(opening.kind);
+				return opening;
+			});
+		});
+		const opened = () => w.app.evaluate(() => globalThis.__opened);
+		await detail.getByRole("button", { name: "Open conversation" }).click();
+		await expect.poll(opened, { timeout: T }).toEqual(["asked"]);
+		await page.getByRole("button", { name: "New conversation", exact: true }).first().click();
+		await expect(page.locator("[data-composer-home]")).toBeVisible({ timeout: T });
+		await w.app.evaluate(() => globalThis.__letOpen());
+		await expect.poll(opened, { timeout: T }).toEqual(["asked", "opened"]);
+		for (let turn = 0; turn < 3; turn++)
+			await page.evaluate(async () => {
+				await window.namzu.projects();
+				await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+			});
+		await expect(page.getByText("Here is the morning brief.", { exact: true })).toHaveCount(0);
+		await page.getByRole("button", { name: /^Scheduled(, needs you)?$/ }).first().click();
+		await page.locator("li.schedule-card", { hasText: "morning-brief" }).click();
+		await expect(detail).toBeVisible({ timeout: T });
+
 		await detail.getByRole("button", { name: "Open conversation" }).click();
 		// The run's conversation, with its own history, not a notice asking to add a folder.
 		await expect(page.getByText("Here is the morning brief.", { exact: true }).first()).toBeVisible({ timeout: T });

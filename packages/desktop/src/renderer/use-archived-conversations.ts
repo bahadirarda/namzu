@@ -6,6 +6,7 @@ import {
 	combineArchived,
 	loadArchived,
 	mergeArchived,
+	refreshedArchive,
 	withArchived,
 	withoutArchived,
 } from './sidebar-archive.js'
@@ -16,7 +17,8 @@ import {
  * Each project is read once, as soon as it is among them (again after it left them and came back),
  * so the section knows whether there is anything to show,
  * and every project is read again each time the view is switched on; rows already on screen stay
- * while that read runs. `read` names the projects whose archive the list holds in full.
+ * while that read runs. `read` names the projects whose archive the list holds in full, `answered`
+ * those that have said anything, a failure included.
  */
 export function useArchivedConversations(
 	api: Pick<DesktopApi, 'archivedConversations'>,
@@ -25,6 +27,7 @@ export function useArchivedConversations(
 ) {
 	const [load, setLoad] = useState<ArchiveLoad>({ status: 'idle' })
 	const [read, setRead] = useState<ReadonlySet<string>>(() => new Set())
+	const [answered, setAnswered] = useState<ReadonlySet<string>>(() => new Set())
 	const generation = useRef(0)
 	const [more, setMore] = useState<ReadonlySet<string>>(() => new Set())
 	const [loadingMore, setLoadingMore] = useState(false)
@@ -34,27 +37,41 @@ export function useArchivedConversations(
 	const projectsRef = useRef(projects)
 	projectsRef.current = projects
 	const requested = useRef(new Set<string>())
+	/** How often a project left the list: an answer asked for before it did is not for its return. */
+	const left = useRef(new Map<string, number>())
 	const readProjects = useCallback(
 		(targets: readonly { id: string }[], replace: boolean) => {
 			if (!list || targets.length === 0) return
 			const mine = replace ? ++generation.current : generation.current
 			const asked = targets.map((project) => project.id)
 			for (const id of asked) requested.current.add(id)
+			const times = new Map(asked.map((id) => [id, left.current.get(id)]))
 			if (replace) setLoad((value) => (value.status === 'ready' ? value : { status: 'loading' }))
 			void Promise.all(
 				targets.map((project) =>
 					loadArchived(list, [project]).then((part) => [project.id, part] as const),
 				),
-			).then((parts) => {
+			).then((all) => {
 				// A newer full read overtook this one and covers the same projects.
 				if (replace && mine !== generation.current) return
+				const parts = all.filter(([id]) => times.get(id) === left.current.get(id))
+				if (!parts.length) return
 				const next = combineArchived(parts.map(([, part]) => part))
-				setLoad((value) => (replace ? next : mergeArchived(value, next)))
+				const later = new Set(projectsRef.current.map((project) => project.id))
+				for (const [id] of parts) later.delete(id)
+				setLoad((value) =>
+					replace ? refreshedArchive(value, next, later) : mergeArchived(value, next),
+				)
+				const here = new Set(projectsRef.current.map((project) => project.id))
+				const said = parts.map(([id]) => id).filter((id) => here.has(id))
+				setAnswered((value) => new Set([...value, ...said]))
 				const done = parts.filter(([, part]) => part.status === 'ready').map(([id]) => id)
 				for (const [id, part] of parts) if (part.status !== 'ready') requested.current.delete(id)
-				setRead((value) => new Set(replace ? done : [...value, ...done]))
+				setRead(
+					(value) => new Set([...[...value].filter((id) => !replace || later.has(id)), ...done]),
+				)
 				setMore((value) => {
-					const next = new Set(replace ? [] : value)
+					const next = new Set(value)
 					for (const [id, part] of parts) {
 						if (
 							part.status === 'ready' &&
@@ -81,7 +98,16 @@ export function useArchivedConversations(
 		// A project that stopped answering (dropped, or no longer trusted) is read again when it
 		// can answer once more.
 		const current = new Set(projectsRef.current.map((project) => project.id))
-		for (const id of requested.current) if (!current.has(id)) requested.current.delete(id)
+		for (const id of requested.current) {
+			if (current.has(id)) continue
+			requested.current.delete(id)
+			left.current.set(id, (left.current.get(id) ?? 0) + 1)
+		}
+		setAnswered((value) =>
+			[...value].every((id) => current.has(id))
+				? value
+				: new Set([...value].filter((id) => current.has(id))),
+		)
 		const fresh = projectsRef.current.filter((project) => !requested.current.has(project.id))
 		readProjects(fresh, false)
 	}, [readProjects, key])
@@ -130,6 +156,7 @@ export function useArchivedConversations(
 	}
 	return {
 		load,
+		answered,
 		read: new Set([...read].filter((id) => !more.has(id))),
 		refresh,
 		add,

@@ -50,9 +50,55 @@ it('hands a conversation chosen in a menu to the window meant for it, once, the 
 	expect(queue.take(1_003, 'opened').conversation).toBeUndefined()
 })
 
+it('keeps a conversation for the window brought forward while its page is still loading', () => {
+	const queue = new PendingQueue()
+	queue.take(1_000, 'up')
+	expect(queue.keepChoiceFor('up', 'chosen', 1_000)).toBe(false)
+	expect(queue.choiceWaits(1_000)).toBe(false)
+	expect(queue.keepChoiceFor('loading', 'chosen', 1_000, 'report', '/project')).toBe(true)
+	expect(queue.take(1_001, 'up').conversation).toBeUndefined()
+	expect(queue.take(1_002, 'loading')).toMatchObject({
+		conversation: 'chosen',
+		task: 'report',
+		folder: '/project',
+	})
+})
+
+it('knows which window hears what it is told: one whose page has asked, until that page is gone', () => {
+	const queue = new PendingQueue()
+	expect(queue.hears('opening')).toBe(false)
+	queue.take(1_000, 'opening', true)
+	expect(queue.hears('opening')).toBe(false)
+	queue.take(1_000, 'opening')
+	expect(queue.hears('opening')).toBe(true)
+	queue.leave('opening')
+	expect(queue.hears('opening')).toBe(false)
+	queue.take(1_001, 'opening')
+	queue.release('opening')
+	expect(queue.hears('opening')).toBe(false)
+})
+
 it('does not open a chosen conversation by itself much later', () => {
 	const queue = new PendingQueue()
 	queue.addConversation('chosen', 1_000)
 	expect(queue.choiceWaits(1_000 + MENU_COMMAND_KEPT_MS)).toBe(false)
 	expect(queue.take(1_000 + MENU_COMMAND_KEPT_MS).conversation).toBeUndefined()
+})
+
+it('hands a scheduled run chosen with no window up together with its task, or the task alone', () => {
+	const queue = new PendingQueue()
+	queue.addConversation('run', 1_000, 'digest', '/a/folder')
+	expect(queue.take(1_001)).toMatchObject({
+		conversation: 'run',
+		task: 'digest',
+		folder: '/a/folder',
+	})
+	queue.addConversation('', 1_000, 'digest')
+	expect(queue.choiceWaits(1_001)).toBe(true)
+	const alone = queue.take(1_001)
+	expect(alone.task).toBe('digest')
+	expect(alone.conversation).toBeUndefined()
+	queue.addConversation('run', 1_000, 'digest')
+	queue.addConversation('chosen', 1_001)
+	expect(queue.take(1_002).task).toBeUndefined()
 })

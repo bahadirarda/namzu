@@ -616,6 +616,8 @@ export interface ToolExecutorConfig {
 	skills?: SkillRegistryRef
 	/** How this turn reaches the web. See `ToolContext.web`. */
 	web?: ToolContext['web']
+	/** See `ToolContext.operatorWaiting`. */
+	operatorWaiting?: ToolContext['operatorWaiting']
 	invocationState?: InvocationState
 	pluginManager?: PluginLifecycleManager
 	/** Set for a teammate's turn: the task hooks name it. */
@@ -4370,6 +4372,7 @@ export class ToolExecutor {
 			toolResultGuardrails: this.config.toolResultGuardrails ?? DEFAULT_TOOL_RESULT_GUARDRAILS,
 			...(this.config.skills ? { skills: this.config.skills } : {}),
 			...(this.config.web ? { web: this.config.web } : {}),
+			...(this.config.operatorWaiting ? { operatorWaiting: this.config.operatorWaiting } : {}),
 			// The SAME registry and the SAME context a model-issued call
 			// takes. Not a parallel path: a second dispatch is a second place
 			// for the permission gate to be forgotten, and the one that forgot

@@ -1,7 +1,7 @@
 import type { TokenUsage } from '../common/index.js'
 import type { SessionId, TurnId } from '../ids/index.js'
 import type { Message, UserMessage } from '../message/index.js'
-import type { ToolChoice } from '../provider/chat.js'
+import type { InferenceSpeed, ReasoningEffort, ToolChoice } from '../provider/chat.js'
 import type { Skill } from '../skills/index.js'
 import type { StepResult } from './step.js'
 import type { StepProvenance } from './step.js'
@@ -269,7 +269,31 @@ export interface PrepareStepResult {
 
 	readonly temperature?: number
 	readonly maxResponseTokens?: number
+
+	/**
+	 * Ask this step's request at another reasoning effort than the turn's
+	 * (`TurnConfig.effort`). `null` sends none, which is the model's own default.
+	 *
+	 * Given as a function, it is called when the request is put together, after
+	 * a message that arrived while the step was being prepared has joined it, so
+	 * the answer can follow that message. `undefined` from it, or a throw, keeps
+	 * the turn's effort.
+	 *
+	 * Some providers keep a prompt cache per effort: changing it between steps
+	 * can cost a re-read of the conversation.
+	 */
+	readonly effort?: StepSetting<ReasoningEffort>
+
+	/**
+	 * Ask this step's request at another speed than the turn's
+	 * (`TurnConfig.speed`). `null` sends none, which is standard speed. A
+	 * function is called as for {@link PrepareStepResult.effort}.
+	 */
+	readonly speed?: StepSetting<InferenceSpeed>
 }
+
+/** A value for one request, `null` for none, or a function asked when that request is put together. */
+export type StepSetting<T> = T | null | (() => T | null | undefined)
 
 /** One piece of text a step asks to have recorded, under what it reports. */
 export interface RecordedContextItem {

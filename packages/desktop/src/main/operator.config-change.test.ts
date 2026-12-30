@@ -1,7 +1,10 @@
 import { rm } from 'node:fs/promises'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, expect, it } from 'vitest'
 import type { DesktopEvent } from '../shared/protocol.js'
+import { ConversationCheckoutStore } from './conversation-checkouts.js'
+import { DesktopConversationStore } from './desktop-conversation-store.js'
 import { Operator } from './operator.js'
 import { tmpRoot } from './test-temp-root.js'
 import type { FolderTrustGuard } from './trusted-folders.js'
@@ -135,4 +138,76 @@ it('looks again before a terminal: a change after connect refuses it and untrust
 	expect(owner.listProjects().find((item) => item.id === project.id)).toMatchObject({
 		trusted: false,
 	})
+})
+
+const where = ['with a worktree', 'without one']
+it.each(where)('tells the window when a woken engine finds changed settings, %s', async (kind) => {
+	const events: DesktopEvent[] = []
+	let changes: string[] = []
+	let later = 0
+	const root = tmpRoot('namzu-config-change-')
+	const path = tmpRoot('namzu-config-change-folder-')
+	directories.push(root, path)
+	new DesktopConversationStore(root).write({
+		version: 1,
+		projects: [{ id: 'project', path }],
+		conversations: [
+			{
+				view: {
+					id: 'in-a-copy',
+					projectId: 'project',
+					title: 'In a copy',
+					updatedAt: '2026-10-04T00:00:00.000Z',
+				},
+				runtimeSessionId: 'runtime-copy',
+				hasPrompted: true,
+				draft: '',
+			},
+		],
+		projectDrafts: [],
+		attachments: [],
+	})
+	const copy = join(root, 'copy')
+	if (kind === where[0])
+		new ConversationCheckoutStore(join(root, 'conversation-checkouts.json')).set('in-a-copy', {
+			path: copy,
+			folder: copy,
+			label: 'copy',
+			branch: 'namzu/copy',
+		})
+	const owner = new Operator(
+		{
+			program: process.execPath,
+			args: [fileURLToPath(new URL('./__fixtures__/rpc-process.mjs', import.meta.url))],
+			env: { ...process.env, FIXTURE_ARCHIVE: '1' },
+		},
+		(event) => events.push(event),
+		root,
+		undefined,
+		undefined,
+		undefined,
+		{ check: async () => changes, record: async () => {}, forget: () => {} },
+		{
+			engineSleep: { idleMs: 1_000, underPressure: () => false, now: () => Date.now() + later },
+		},
+	)
+	owners.push(owner)
+	const project = await owner.openProject(path)
+	expect(project).toMatchObject({ id: 'project', trusted: true })
+	const said = () =>
+		events.flatMap((event) =>
+			event.kind === 'connection' && event.project.id === 'project' ? [event.project] : [],
+		)
+	later = 60_000
+	expect(await owner.sleepIdleEngines()).toBe(1)
+	const before = said().length
+	// Nothing changed: nothing is said.
+	await owner.providers('project')
+	expect(said().slice(before)).toEqual([])
+	expect(await owner.sleepIdleEngines()).toBe(1)
+	changes = ['hooks changed']
+	await owner.providers('project')
+	expect(said().slice(before)).toMatchObject([
+		{ trusted: false, settingsChanged: ['hooks changed'] },
+	])
 })

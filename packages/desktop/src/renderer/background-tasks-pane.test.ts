@@ -8,6 +8,7 @@ import {
 	ClearFinishedButton,
 	type TaskChoices,
 } from './background-tasks-pane.js'
+import { StopTasksButton, stopTasksQuestion } from './stop-all-button.js'
 
 const job = (over: Partial<JobView> & { id: string }): JobView => ({
 	command: `cmd ${over.id}`,
@@ -78,4 +79,21 @@ it('keeps Clear finished tasks off until something has finished', () => {
 		}),
 	)
 	expect(on).not.toMatch(/<button[^>]* disabled=""/)
+})
+
+it('offers Stop all for two or more tasks, and counts them in its question', () => {
+	const button = (count: number) =>
+		renderToStaticMarkup(
+			createElement(StopTasksButton, {
+				count,
+				label: 'Stop all background commands',
+				onStopAll: async () => {},
+				returnFocus: () => null,
+			}),
+		)
+	expect(button(0)).not.toContain('Stop all')
+	expect(button(1)).not.toContain('Stop all')
+	expect(button(2)).toContain('aria-label="Stop all"')
+	expect(stopTasksQuestion(1)).toMatchObject({ title: 'Stop 1 task?', confirm: 'Stop task' })
+	expect(stopTasksQuestion(3)).toMatchObject({ title: 'Stop 3 tasks?', confirm: 'Stop tasks' })
 })

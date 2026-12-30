@@ -14,6 +14,7 @@ import {
 	type HostedSearchSource,
 	type MessageId,
 	type PalComputerInput,
+	type ReasoningEffort,
 	type ReplacedUserMessage,
 	SessionEvidenceOffsetError,
 	type SessionId,
@@ -70,6 +71,7 @@ import {
 	saveUserMcpServer,
 } from '../integrations/mcp/user-config.js'
 import { sinkOf } from '../integrations/plugins/bundled-extensions.js'
+import { REASONING_LEVELS } from '../integrations/providers/model-reasoning.js'
 import {
 	archiveAfterMs,
 	archiveIdleConversations,
@@ -220,7 +222,7 @@ import { pausedWords } from './acp-auto-resume.js'
 import { ANSWER_QUESTION_METHOD } from './acp-desktop-question.js'
 import type { CliHarnessRuntime } from './acp-harness.js'
 import { rewindRefusal } from './acp-replace.js'
-import type { CliAcpRuntime } from './acp.js'
+import type { CliAcpRuntime, LiveSettings } from './acp.js'
 import { historyAttachmentRefs, readHistoryAttachment } from './desktop-attachment-read.js'
 import { isDesktopChatFolder } from './desktop-chat-workspace.js'
 import type { CompactOutcome } from './desktop-commands.js'
@@ -1767,6 +1769,18 @@ function workflowRunId(params: Record<string, unknown>): string {
 /** Folders of saved chats read side by side for one request. */
 const FOLDERS_AT_ONCE = 8
 
+/** The effort and speed a live message was sent with; `null` is the default one. */
+function liveSettings({ effort, speed }: Record<string, unknown>): LiveSettings {
+	if (effort !== undefined && effort !== null && !REASONING_LEVELS.has(effort as ReasoningEffort))
+		throw new Error('Invalid reasoning effort.')
+	if (speed !== undefined && speed !== null && speed !== 'fast' && speed !== 'ultrafast')
+		throw new Error('Invalid speed choice.')
+	return {
+		...(effort === undefined ? {} : { effort: effort as ReasoningEffort | null }),
+		...(speed === undefined ? {} : { speed }),
+	}
+}
+
 /** The pasted ranges of a live message, held to the same rule as a sent message's. */
 function livePastedRanges(value: unknown, prompt: string) {
 	if (value === undefined) return undefined
@@ -3056,14 +3070,12 @@ export function createDesktopHostExtensions(
 						)
 					},
 					'namzu/conversations/input': async (params: Record<string, unknown>) => {
-						if (
-							Object.keys(params).some(
-								(key) => !['sessionId', 'scopeId', 'inputId', 'prompt', 'pasted'].includes(key),
-							)
-						)
+						const taken = ['sessionId', 'scopeId', 'inputId', 'prompt', 'pasted', 'effort', 'speed']
+						if (Object.keys(params).some((key) => !taken.includes(key)))
 							throw new Error(
-								'Live input accepts only sessionId, scopeId, inputId, prompt and pasted.',
+								'Live input accepts only sessionId, scopeId, inputId, prompt, pasted, effort and speed.',
 							)
+						const settings = liveSettings(params)
 						const prompt = text(params, 'prompt', 1_000_000)
 						const pasted = livePastedRanges(params.pasted, prompt)
 						const input = {
@@ -3071,6 +3083,7 @@ export function createDesktopHostExtensions(
 							inputId: text(params, 'inputId'),
 							prompt,
 							...(pasted ? { pasted } : {}),
+							...settings,
 						}
 						return withReadScope(async (state) =>
 							liveInput(await liveOwner(params, state), input, state),

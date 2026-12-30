@@ -77,6 +77,8 @@ export interface ToolingBootstrapConfig {
 	skills?: SkillRegistryRef
 	/** How this turn reaches the web. */
 	web?: import('../../types/tool/index.js').ToolContext['web']
+	/** See `ToolContext.operatorWaiting`. */
+	operatorWaiting?: import('../../types/tool/index.js').ToolContext['operatorWaiting']
 	toolRetryBackoff?: Partial<BackoffPolicy>
 	maxToolConcurrency?: number
 	streamingToolStart?: boolean | 'read-only'
@@ -158,6 +160,7 @@ export class ToolingBootstrap {
 				...(config.onMonitorStarted ? { onMonitorStarted: config.onMonitorStarted } : {}),
 				...(config.skills ? { skills: config.skills } : {}),
 				...(config.web ? { web: config.web } : {}),
+				...(config.operatorWaiting ? { operatorWaiting: config.operatorWaiting } : {}),
 				...(config.toolTimeoutMs !== undefined ? { toolTimeoutMs: config.toolTimeoutMs } : {}),
 				...(config.toolRetryBackoff !== undefined
 					? { toolRetryBackoff: config.toolRetryBackoff }

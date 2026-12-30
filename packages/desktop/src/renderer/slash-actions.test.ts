@@ -3,6 +3,8 @@ import { slashLine } from './composer-menu-model.js'
 import {
 	SLASH_DEFINITIONS,
 	type SlashHandlers,
+	noEffortLevel,
+	refusedSlash,
 	slashRows,
 	slashRowsHeldBack,
 } from './slash-actions.js'
@@ -51,4 +53,31 @@ describe('slashRows', () => {
 		expect(new Set(names).size).toBe(names.length)
 		expect(SLASH_DEFINITIONS.every((row) => row.tooltip.length > 0)).toBe(true)
 	})
+})
+
+describe('refusedSlash', () => {
+	const refusals = { fork: 'Wait for the reply to finish.', copy: 'There is no reply to copy yet.' }
+
+	it('says why a command of the window cannot run now', () => {
+		expect(refusedSlash(refusals, '/fork')).toBe('Wait for the reply to finish.')
+		expect(refusedSlash(refusals, '/copy')).toBe('There is no reply to copy yet.')
+		expect(refusedSlash({ model: 'Not now.' }, '/model some-name')).toBe('Not now.')
+		expect(refusedSlash({ btw: 'Not now.' }, '/side what is this')).toBe('Not now.')
+	})
+
+	it('leaves every other line to be sent as a message', () => {
+		expect(refusedSlash(refusals, '/fork this idea into two')).toBeNull()
+		expect(refusedSlash(refusals, '/nonesuch now')).toBeNull()
+		expect(refusedSlash(refusals, 'fork')).toBeNull()
+		expect(refusedSlash({}, '/fork')).toBeNull()
+	})
+})
+
+it('says which levels a model has for a "/effort" word it does not', () => {
+	expect(noEffortLevel('most', ['low', 'high'])).toBe(
+		'No effort level is named “most”. Use low, high or default. Your effort is unchanged.',
+	)
+	expect(noEffortLevel('high', [])).toBe(
+		'No effort levels are known for this model. Your effort is unchanged.',
+	)
 })

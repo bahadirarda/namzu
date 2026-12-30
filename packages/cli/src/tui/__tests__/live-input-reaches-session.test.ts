@@ -3,7 +3,7 @@
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { Message } from '@namzu/sdk'
+import type { Message, PrepareStep, PrepareStepContext } from '@namzu/sdk'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { removeTempDir } from '../../__fixtures__/temp-dir.js'
@@ -85,6 +85,29 @@ describe('the live-input session hop', () => {
 			expect(queryCalls[0]?.completionInbox).toBeDefined()
 			expect((queryCalls[0]?.inboundMessages as () => Message[])()).toEqual([steered])
 			expect(inboundMessages).toHaveBeenCalledTimes(1)
+		} finally {
+			await session.close()
+		}
+	})
+
+	it('asks for a changed effort and speed at every request, after every other stage', async () => {
+		const { createAgentSession } = await import('../agent.js')
+		const session = await createAgentSession(preferences, detected, { cwd })
+		let level: 'high' | undefined
+		try {
+			for await (const _event of session.send([{ role: 'user', content: 'start', timestamp: 1 }], {
+				liveEffort: () => level,
+				liveSpeed: () => null,
+			})) {
+				// drain the real AgentSession boundary
+			}
+			const stages = queryCalls[0]?.prepareStep as PrepareStep[]
+			const step = await stages.at(-1)?.({} as PrepareStepContext)
+			const read = (value: unknown) => (value as () => unknown)()
+			expect(read(step?.effort)).toBeUndefined()
+			level = 'high'
+			expect(read(step?.effort)).toBe('high')
+			expect(read(step?.speed)).toBeNull()
 		} finally {
 			await session.close()
 		}

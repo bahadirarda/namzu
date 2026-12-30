@@ -60,6 +60,8 @@ export interface SessionRow {
 	/** The workspace the session belongs to, whichever group draws it. */
 	readonly workspaceId: string
 	readonly workspaceName: string
+	/** A conversation left running, or one that was: ctrl+x ends it and, pressed again, takes it off. */
+	readonly kept?: boolean
 	/** Kept at the top in the Pinned group. */
 	readonly pinned: boolean
 	readonly name: string
@@ -133,6 +135,7 @@ export interface SessionInput {
 	/** The person stopped its current turn: the row shows it as stopped while its agents stay listed. */
 	readonly interrupted?: boolean
 	readonly pinned?: boolean
+	readonly kept?: boolean
 	readonly detail?: string
 	readonly since: number
 	/** What the session published about its own agents, as read from its record. */
@@ -225,6 +228,7 @@ export function buildAgentsModel(
 			workspaceId: input.workspaceId,
 			workspaceName: workspaceNames.get(input.workspaceId) ?? '',
 			pinned: input.pinned === true,
+			...(input.kept ? { kept: true } : {}),
 			name: sanitizeLine(input.name, 80),
 			state: own,
 			shown,

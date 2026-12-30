@@ -44,7 +44,12 @@ import {
 import { TextSeams } from './text-seam.js'
 import {
 	COMPATIBLE_ENDPOINT,
+	type EffortLevels,
+	type ListedEffortCapability,
 	MODEL_ID_GRAMMAR,
+	type ThinkingCapability,
+	listedEffortLevels,
+	newToTable,
 	resolveEffort,
 	resolveThinkingBody,
 	resolveThinkingCapability,
@@ -1435,6 +1440,8 @@ export class AnthropicProvider implements LLMProvider {
 	private deferredLoadingRefused = false
 	/** The windows the service's own model list states, once it has been read. */
 	private listedWindows: ReadonlyMap<string, number> | undefined
+	/** The effort levels the same list states, by lower-cased id. */
+	private listedEfforts: ReadonlyMap<string, EffortLevels> | undefined
 	private windowListing: Promise<void> | undefined
 	private windowListingRetryAt = 0
 
@@ -2454,6 +2461,21 @@ export class AnthropicProvider implements LLMProvider {
 			if (!windows.has(undated)) windows.set(undated, contextWindow)
 		}
 		this.listedWindows = windows
+		const efforts = new Map<string, EffortLevels>()
+		for (const { id, reasoningEffortLevels } of models) {
+			if (!reasoningEffortLevels) continue
+			const listed = id.toLowerCase()
+			efforts.set(listed, reasoningEffortLevels)
+			const undated = listed.replace(/-\d{8}$/, '')
+			if (!efforts.has(undated)) efforts.set(undated, reasoningEffortLevels)
+		}
+		this.listedEfforts = efforts
+	}
+
+	/** By the listed id, else without its date, as the window lookup does. */
+	private listedEffortFor(model: string): EffortLevels | undefined {
+		const id = model.toLowerCase()
+		return this.listedEfforts?.get(id) ?? this.listedEfforts?.get(id.replace(/-\d{8}$/, ''))
 	}
 
 	async listModels(signal?: AbortSignal): Promise<ModelInfo[]> {
@@ -2476,6 +2498,7 @@ export class AnthropicProvider implements LLMProvider {
 				display_name?: string
 				type?: string
 				max_input_tokens?: number | null
+				capabilities?: { effort?: ListedEffortCapability | null } | null
 			}>
 			hasNextPage?: () => boolean
 			getNextPage?: () => Promise<ModelPage>
@@ -2502,6 +2525,7 @@ export class AnthropicProvider implements LLMProvider {
 				for (const model of data) {
 					if (typeof model.id !== 'string' || !model.id.length) continue
 					const window = model.max_input_tokens
+					const levels = listedEffortLevels(model.capabilities?.effort)
 					catalogue.push({
 						id: model.id,
 						name: model.display_name || model.id,
@@ -2510,6 +2534,7 @@ export class AnthropicProvider implements LLMProvider {
 						...(typeof window === 'number' && Number.isSafeInteger(window) && window > 0
 							? { contextWindow: window }
 							: {}),
+						...(levels ? { reasoningEffortLevels: levels } : {}),
 					})
 				}
 				if (!page?.hasNextPage?.()) {
@@ -2588,10 +2613,23 @@ export class AnthropicProvider implements LLMProvider {
 	 * it produces cannot disagree: if they ever do, they do so together, and
 	 * the capability tests catch it.
 	 */
-	private capabilityFor(model: string) {
-		return this.config.compatibleEndpoint === true && !/claude/i.test(model)
-			? COMPATIBLE_ENDPOINT
-			: resolveThinkingCapability(model)
+	private capabilityFor(model: string): ThinkingCapability {
+		const table =
+			this.config.compatibleEndpoint === true && !/claude/i.test(model)
+				? COMPATIBLE_ENDPOINT
+				: resolveThinkingCapability(model)
+		// The levels the Models API listed stand over the table's. It does not say which
+		// of them a request with thinking off may carry, so the table's limit stays.
+		const listed = this.listedEffortFor(model)
+		if (!listed) return table
+		return {
+			...table,
+			effort: listed,
+			effortWhenDisabled:
+				table.effortWhenDisabled === table.effort
+					? listed
+					: listed.filter((level) => table.effortWhenDisabled.includes(level)),
+		}
 	}
 
 	effortLevelsFor(model: string, thinking?: ThinkingConfig): readonly ReasoningEffort[] {
@@ -2600,7 +2638,20 @@ export class AnthropicProvider implements LLMProvider {
 		return body?.type === 'disabled' ? capability.effortWhenDisabled : capability.effort
 	}
 
-	reasoningEffortLevelsFor(model: string, thinking?: ThinkingConfig): readonly ReasoningEffort[] {
+	/**
+	 * `undefined` for a model neither the table nor a listing read so far describes,
+	 * so a host asks `listModels` rather than reading it as a model with no levels.
+	 */
+	reasoningEffortLevelsFor(
+		model: string,
+		thinking?: ThinkingConfig,
+	): readonly ReasoningEffort[] | undefined {
+		if (
+			this.config.compatibleEndpoint !== true &&
+			newToTable(model) &&
+			this.listedEffortFor(model) === undefined
+		)
+			return undefined
 		return this.effortLevelsFor(model, thinking)
 	}
 

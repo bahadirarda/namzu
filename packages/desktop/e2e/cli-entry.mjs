@@ -95,14 +95,18 @@ if (holdMs > 0) {
 	};
 }
 // A flow that needs projects to answer at times it controls asks for gates: a request for this
-// folder's connection status (`connect`) or conversation list (`list`) waits while the file
-// `<gate dir>/<folder>.<kind>.hold` exists, and goes through once the flow deletes it. The file
-// is looked for again and again: macOS does not report every removal to a watcher. `.held` and
-// `.done` files tell the flow where the request is. Nothing else changes.
+// folder's connection status (`connect`), conversation list (`list`) or stop of a background task
+// (`stop`) waits while the file `<gate dir>/<folder>.<kind>.hold` exists, and goes through once the
+// flow deletes it. The file is looked for again and again: macOS does not report every removal to a
+// watcher. `.held` and `.done` files tell the flow where the request is. Nothing else changes.
 const gateDir = process.env.NAMZU_E2E_GATE_DIR;
 if (gateDir) {
 	const folder = basename(process.cwd());
-	const kinds = { connect: /namzu\/project\/status/, list: /namzu\/conversations\/list/ };
+	const kinds = {
+		connect: /namzu\/project\/status/,
+		list: /namzu\/conversations\/list/,
+		stop: /namzu\/jobs\/stop/,
+	};
 	const emit = process.stdin.emit.bind(process.stdin);
 	process.stdin.emit = (event, ...args) => {
 		const text = event === "data" ? String(args[0]) : "";

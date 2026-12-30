@@ -1683,6 +1683,27 @@ function movedPage(effect: BrowserEffect | undefined): boolean {
 	)
 }
 
+/** What a later act of the same response reads once a message stopped a `steps` call. */
+const HELD_FOR_MESSAGE =
+	'Not run: the person sent a message while earlier steps were running. Read it before acting on the page again.'
+
+/** The calls that only look: they still run after a message stopped the steps of a response. */
+function isLook(input: BrowserToolInput): boolean {
+	switch (input.action) {
+		case 'snapshot':
+		case 'screenshot':
+		case 'wait_for':
+		case 'value':
+		case 'read_console':
+		case 'read_network':
+			return true
+		case 'tabs':
+			return input.op === 'list'
+		default:
+			return false
+	}
+}
+
 /**
  * Run the steps in order, each as a `browser_act` call of its own through the
  * runtime, so every rule, hook, question and host check of a single call holds
@@ -1693,6 +1714,8 @@ async function runSteps(
 	host: BrowserHost,
 	input: Extract<BrowserActToolInput, { readonly action: 'steps' }>,
 	context: ToolContext,
+	/** Called when the person's message is why the steps left were not started. */
+	heldForMessage: () => void,
 ): Promise<ToolResult> {
 	const dispatch = context.dispatchTool
 	if (!dispatch) {
@@ -1710,6 +1733,7 @@ async function runSteps(
 	const said: string[] = []
 	let done = 0
 	let stopped: string | undefined
+	let message = false
 	let handoff: ToolResult['handoff']
 	let last: Record<string, unknown> = {}
 	// Where the call names no tab, the steps after the first stay on the tab the first was made on.
@@ -1726,6 +1750,12 @@ async function runSteps(
 			break
 		}
 		context.abortSignal?.throwIfAborted()
+		// A message the person sent to this reply is read before any further act.
+		if (index > 0 && context.operatorWaiting?.() === true) {
+			message = true
+			heldForMessage()
+			break
+		}
 		const title = `[${number}/${total}] ${actVerb(unnamed, call)}`
 		// Set once every rule has allowed the call: before that, nothing ran.
 		let began = false
@@ -1783,6 +1813,16 @@ async function runSteps(
 		...(last.dialog ? { dialog: last.dialog } : {}),
 	}
 	const output = said.join('\n\n')
+	// Not a failure of the page: the call ends with what ran, for the message to be read.
+	if (message) {
+		const left = total - done
+		return {
+			success: true,
+			output: `${output}\n\nStopped before step ${done + 1} of ${total}: the person sent a message. ${left} step${left === 1 ? ' was' : 's were'} not run. The ${done === 1 ? 'step above ran; do not repeat it' : `${done} steps above ran; do not repeat them`}. Read the message, then carry on with what is left unless it says otherwise.`,
+			data,
+			...(handoff ? { handoff } : {}),
+		}
+	}
 	if (!stopped && done === total) {
 		return { success: true, output, data, ...(handoff ? { handoff } : {}) }
 	}
@@ -1930,6 +1970,13 @@ export function createBrowserTools(
 	// closing the host's local pages closes them all.
 	const localPages = LOCAL_PAGES.get(host) ?? new LocalPageServers()
 	if (localPagesOpen) LOCAL_PAGES.set(host, localPages)
+	/** Responses of the model in which a message of the person stopped a `steps` call. */
+	const heldResponses = new Set<string>()
+	const held = (context: ToolContext) =>
+		context.toolBatchId !== undefined && heldResponses.has(context.toolBatchId)
+	const hold = (context: ToolContext) => {
+		if (context.toolBatchId !== undefined) heldResponses.add(context.toolBatchId)
+	}
 	/**
 	 * A path the model named becomes the `http:` address it is served on; any
 	 * other address passes through. A refusal is a result, not a throw.
@@ -2023,6 +2070,7 @@ export function createBrowserTools(
 		refuseBeforeReview: (input) =>
 			refusedNow(host, BROWSER_TOOL_NAME, hostObserveAction(input as BrowserToolInput)),
 		async execute(input, context) {
+			if (!isLook(input as BrowserToolInput) && held(context)) return refusal(HELD_FOR_MESSAGE)
 			const refused = unavailable(host, BROWSER_TOOL_NAME, input.action)
 			if (refused) return refused
 			const opened = await openable(input, context)
@@ -2110,7 +2158,8 @@ export function createBrowserTools(
 				? undefined
 				: refusedNow(host, BROWSER_ACT_TOOL_NAME, input as BrowserActAction),
 		async execute(input, context) {
-			if (input.action === 'steps') return runSteps(host, input, context)
+			if (held(context)) return refusal(HELD_FOR_MESSAGE)
+			if (input.action === 'steps') return runSteps(host, input, context, () => hold(context))
 			const refused = unavailableAct(host, input)
 			if (refused) return refused
 			// The file leaves the machine, so it gets the file tools' boundary:

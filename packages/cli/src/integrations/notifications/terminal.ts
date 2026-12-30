@@ -97,6 +97,11 @@ export function writeTerminalNotification(
 	return emitTerminalNotification(notificationText(notification), method, output)
 }
 
+/** The same notice as a title and a body, for the operating system's own notifier. */
+export function desktopNotice(notification: TerminalNotification): { title: string; body: string } {
+	return { title: TITLE, body: notificationText(notification) }
+}
+
 /**
  * Send one line the model wrote (the `push_notification` tool) through the same
  * protocols. The line is made safe first: an escape or bell inside it would end

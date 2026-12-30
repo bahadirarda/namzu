@@ -134,6 +134,7 @@ function app(at: Setup, over: Partial<ConversationMovesDeps> = {}) {
 		account: () => undefined,
 		opened: () => events.push('opened'),
 		backgroundRunning: () => 0,
+		showIfRunning: async () => false,
 		replyRunning: () => false,
 		say: (text) => told.push(text),
 		sayError: (text) => {
@@ -393,6 +394,29 @@ describe('a conversation of another folder', () => {
 		expect(t.events).toEqual([])
 	})
 
+	it('is not moved to when it runs in the background: it is shown where it runs', async () => {
+		const { at, id, row } = await other()
+		let asked: (conversationId: string) => void = () => {}
+		const shown = new Promise<string>((resolve) => {
+			asked = resolve
+		})
+		const t = app(at, {
+			showIfRunning: async (conversationId) => {
+				asked(conversationId)
+				return true
+			},
+		})
+
+		t.moves.openOtherRow(row)
+		t.moves.questionKey('1', key())
+
+		expect(await shown).toBe(id)
+		await new Promise((resolve) => setImmediate(resolve))
+		expect(t.events).toEqual([])
+		expect(t.phases).not.toContain('trust')
+		expect(t.told).toEqual([])
+	})
+
 	it('writes an "always" answer to the config and does not ask again', async () => {
 		const { at, row } = await other()
 		const t = app(at)
@@ -421,12 +445,15 @@ describe('a conversation of another folder', () => {
 		const refused = app(at)
 		refused.moves.openOtherRow(row, true)
 		refused.moves.questionKey('1', key())
+		// The question follows the look for a running one.
+		await vi.waitFor(() => expect(refused.phases).toContain('trust'))
 		refused.moves.trustKey('n', key())
 		expect(await listRecent(sessions)).toHaveLength(1)
 
 		const accepted = app(at)
 		accepted.moves.openOtherRow(row, true)
 		accepted.moves.questionKey('1', key())
+		await vi.waitFor(() => expect(accepted.phases).toContain('trust'))
 		accepted.moves.trustKey('y', key())
 		const next = await accepted.enter
 

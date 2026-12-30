@@ -287,6 +287,7 @@ export class GoogleProvider implements LLMProvider {
 					inputTokenLimit?: number
 					outputTokenLimit?: number
 					supportedGenerationMethods?: string[]
+					thinking?: boolean
 				}>
 				nextPageToken?: string
 			}
@@ -301,7 +302,8 @@ export class GoogleProvider implements LLMProvider {
 						...priceFor(id),
 						supportsToolUse: true,
 						supportsStreaming: true,
-						reasoningEffortLevels: effortLevels(id),
+						// The list names no levels, only whether the model thinks at all.
+						reasoningEffortLevels: effortLevels(id) ?? (m.thinking === false ? [] : undefined),
 					})
 				}
 			pageToken = data.nextPageToken

@@ -6,14 +6,15 @@ import {
 	type QuestionResponse,
 } from '../shared/question-protocol.js'
 import { createClickGuard } from './approval-gate.js'
-import { useCardDraft } from './card-drafts.js'
-import { ChevronDownIcon } from './icons.js'
+import { forgetCardDrafts, useCardDraft } from './card-drafts.js'
+import { ChevronDownIcon, EditIcon } from './icons.js'
 import { QUOTE_SHORTENED } from './line-reference.js'
 import { MENU_OFFSET } from './menu-metrics.js'
 import { MarkdownContent } from './message.js'
 import { notify } from './notify.js'
-import { planApprovalResponse } from './plan-approval-card-model.js'
+import { planApprovalResponse, planEdit } from './plan-approval-card-model.js'
 import { QuoteSelection } from './quote-selection.js'
+import { Button } from './ui/button.js'
 import { FLOATING_PADDING } from './ui/floating.js'
 import './conversation-actions-menu.css'
 import './composer-approval.css'
@@ -24,13 +25,31 @@ export function ComposerPlanApproval({
 	requestId,
 	card,
 	onAnswer,
+	conversationId,
 }: {
 	requestId: string
 	card: PlanApprovalCard
 	onAnswer: (response: QuestionResponse) => unknown
+	/** Given by the card above the message box, the one place a plan can be changed. */
+	conversationId?: string | undefined
 }) {
+	const docked = conversationId !== undefined
 	const [guarding, setGuarding] = useState(true)
 	const [feedback, setFeedback] = useCardDraft(requestId, 'feedback', '')
+	// The plan's text once the box for it was opened. Kept by the conversation and the plan's own
+	// text, not by the request: a change that was not approved is there when that plan is shown again.
+	const planKey = docked ? `plan:${conversationId}:${card.revision}` : requestId
+	const [draft, setDraft] = useCardDraft<string | undefined>(planKey, 'plan', undefined)
+	const editing = docked && card.editable === true && draft !== undefined
+	const edited = planEdit(card, editing ? draft : undefined)
+	const editor = useRef<HTMLTextAreaElement>(null)
+	// Only the press moves the keyboard: a card drawn again with its box open leaves it where it is.
+	const openedHere = useRef(false)
+	useLayoutEffect(() => {
+		if (!editing || !openedHere.current) return
+		openedHere.current = false
+		editor.current?.focus()
+	}, [editing])
 	const guard = useRef<ReturnType<typeof createClickGuard>>(undefined)
 	const answering = useRef(false)
 	useLayoutEffect(() => {
@@ -45,8 +64,13 @@ export function ComposerPlanApproval({
 	async function respond(response: QuestionResponse | undefined) {
 		if (!response || answering.current) return
 		answering.current = true
+		const approving =
+			response.kind === 'answer' &&
+			response.answers.some(({ selectedOptionIds }) => selectedOptionIds.length > 0)
 		try {
 			if ((await onAnswer(response)) === false) answering.current = false
+			// Approved, or nothing was changed: there is nothing to bring back.
+			else if (approving || !edited.changed || edited.emptied) forgetCardDrafts(planKey)
 		} catch {
 			answering.current = false
 		}
@@ -54,7 +78,13 @@ export function ComposerPlanApproval({
 
 	/** Saying yes waits for the guard, as on every card. */
 	const approve = (mode: PlanApprovalCard['modes'][number]['mode']) =>
-		void respond(planApprovalResponse(card, { mode, guarding: guard.current?.active() ?? true }))
+		void respond(
+			planApprovalResponse(card, {
+				mode,
+				guarding: guard.current?.active() ?? true,
+				draft: editing ? draft : undefined,
+			}),
+		)
 	// The first way to go on is the button; the others are in the menu beside it.
 	const [first, ...others] = card.modes
 
@@ -80,6 +110,8 @@ export function ComposerPlanApproval({
 		<section
 			className="approval-surface question-surface"
 			aria-label="Plan approval"
+			// Where the keyboard goes when it leaves the plan's text box.
+			tabIndex={-1}
 			// A held key answers once: its repeats would open the menu and then pick from it. Caught
 			// here on the way down, so neither a button nor a menu item hears them.
 			onKeyDownCapture={(event) => {
@@ -91,11 +123,13 @@ export function ComposerPlanApproval({
 			onKeyDown={(event) => {
 				// Esc answers nothing here by itself: a plan is turned down with words, so it goes to the
 				// box for them and the reply keeps running.
-				// The menu draws in a portal but its events still bubble here; its own keys are its own.
-				if (event.key !== 'Escape' || !event.currentTarget.contains(event.target as Node)) return
+				// The menu draws in a portal but its events still bubble here; its own keys are its own. So
+				// is the Esc that ends an input method's composition.
+				if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
+				if (!event.currentTarget.contains(event.target as Node)) return
 				event.preventDefault()
 				event.stopPropagation()
-				event.currentTarget.querySelector('textarea')?.focus()
+				event.currentTarget.querySelector<HTMLElement>('.question-other')?.focus()
 			}}
 		>
 			<QuoteSelection scope=".approval-surface" within=".plan-approval-preview" onQuote={quote} />
@@ -103,15 +137,49 @@ export function ComposerPlanApproval({
 				<header className="approval-head">
 					<h3 className="approval-title">Review {card.name}</h3>
 				</header>
-				<section
-					className="approval-box plan-approval-preview"
-					aria-label="Plan text"
-					// biome-ignore lint/a11y/noNoninteractiveTabindex: the scroll region takes keyboard focus.
-					tabIndex={0}
-					data-prose
-				>
-					<MarkdownContent text={card.plan} settled diagrams="with-source" />
-				</section>
+				{editing ? (
+					<textarea
+						ref={editor}
+						className="plan-approval-editor"
+						aria-label="Plan text"
+						value={draft}
+						onChange={(event) => setDraft(event.target.value)}
+						onKeyDown={(event) => {
+							// Leaves the box and answers nothing.
+							if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
+							event.preventDefault()
+							event.stopPropagation()
+							event.currentTarget.closest<HTMLElement>('.approval-surface')?.focus()
+						}}
+					/>
+				) : (
+					<>
+						<section
+							className="approval-box plan-approval-preview"
+							aria-label="Plan text"
+							// biome-ignore lint/a11y/noNoninteractiveTabindex: the scroll region takes keyboard focus.
+							tabIndex={0}
+							data-prose
+						>
+							<MarkdownContent text={card.plan} settled diagrams="with-source" />
+						</section>
+						{docked && card.editable && (
+							<Button
+								type="button"
+								variant="ghost-muted"
+								size="xs"
+								className="plan-approval-edit"
+								onClick={() => {
+									openedHere.current = true
+									setDraft(card.plan)
+								}}
+							>
+								<EditIcon aria-hidden="true" />
+								Edit
+							</Button>
+						)}
+					</>
+				)}
 				<textarea
 					className="question-other"
 					rows={2}
@@ -141,10 +209,10 @@ export function ComposerPlanApproval({
 										others.length > 0 ? 'approval-button approval-split-label' : 'approval-button'
 									}
 									data-tone="accept"
-									disabled={guarding}
+									disabled={guarding || edited.emptied}
 									onClick={() => approve(first.mode)}
 								>
-									{first.label}
+									{edited.changed ? 'Approve with edits' : first.label}
 								</button>
 								{others.length > 0 && (
 									<>
@@ -155,7 +223,7 @@ export function ComposerPlanApproval({
 												data-tone="accept"
 												aria-label="More ways to continue"
 												title="More ways to continue"
-												disabled={guarding}
+												disabled={guarding || edited.emptied}
 											>
 												<ChevronDownIcon aria-hidden="true" />
 											</Menu.Trigger>

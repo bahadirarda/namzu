@@ -90,11 +90,14 @@ function say(line: string): void {
  */
 export async function takePipedInput(
 	platform: NodeJS.Platform = process.platform,
+	/** `keys: false` reads the pipe alone, for a start that reads no key here (`--bg`). */
+	options: { readonly keys?: boolean } = {},
 ): Promise<PipedInput> {
+	const keys = options.keys !== false
 	const terminal = platform === 'win32' ? CONSOLE_INPUT_DEVICE : '/dev/tty'
 	// Asked before anything is read, so nothing is consumed that cannot be used.
 	try {
-		closeSync(openSync(terminal, 'r+'))
+		if (keys) closeSync(openSync(terminal, 'r+'))
 	} catch {
 		return {
 			error:
@@ -139,6 +142,7 @@ export async function takePipedInput(
 		}
 	const late = platform === 'win32' && !ends && text === '' && !pipe.readableEnded
 	if (late) say('Nothing arrived on the piped input, so it was not used.')
+	if (!keys) return { text, ...(late ? { late: true } : {}) }
 	// A file stream would close descriptor 0 later, under the terminal; it holds nothing open.
 	// On Windows the pipe is let go whatever it held, so it cannot hold the process open or take keys.
 	if (platform === 'win32' || kind?.isFIFO() || kind?.isSocket()) pipe.destroy()

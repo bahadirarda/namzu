@@ -55,9 +55,9 @@ export type QueuedPrompt<Trigger extends string = string> =
 			/** The stretches of a typed message that were not typed or picked in the box. */
 			readonly notTyped?: readonly { readonly start: number; readonly end: number }[]
 			/**
-			 * A slash command typed while a reply was running that waits for it to end.
-			 * `text` is the command as typed; at the front of the queue it runs as a
-			 * command of its own, not as a message to the model.
+			 * A slash command or a `!` line typed while a reply was running that waits
+			 * for it to end. `text` is the line as typed; at the front of the queue it
+			 * runs as a command of its own, not as a message to the model.
 			 */
 			readonly command?: true
 			/** That command was the model's: it is not one of the person's uses. */
@@ -112,6 +112,29 @@ export function isRecallableHumanPrompt<Trigger extends string>(
 	prompt: QueuedPrompt<Trigger> | undefined,
 ): prompt is HumanQueuedPrompt<Trigger> {
 	return prompt?.kind === 'human' && prompt.recallable === true
+}
+
+/** A `!` line that waits for the reply to end. The record of one that ended is `shell`, not this. */
+export function isWaitingShellLine(prompt: QueuedPrompt | undefined): boolean {
+	return prompt?.kind === 'human' && prompt.command === true && prompt.text.startsWith('!')
+}
+
+/**
+ * What Up and Esc take back into the box: every waiting line the person typed.
+ * A `!` line runs on this computer, so it is never joined with other words: the
+ * last one comes back, and only when nothing but `!` lines waits. With
+ * `messagesOnly` no command does.
+ */
+export function takenBackIntoBox<Trigger extends string>(
+	waiting: readonly QueuedPrompt<Trigger>[],
+	messagesOnly?: boolean,
+): readonly HumanQueuedPrompt<Trigger>[] {
+	const last = waiting.at(-1)
+	if (!messagesOnly && waiting.every(isWaitingShellLine))
+		return isRecallableHumanPrompt(last) ? [last] : []
+	return waiting
+		.filter(isRecallableHumanPrompt)
+		.filter((prompt) => !(messagesOnly && prompt.command) && !isWaitingShellLine(prompt))
 }
 
 export interface LiveInput<Trigger extends string = string> {
@@ -220,6 +243,8 @@ export interface QueuePause {
 	readonly outcome: QueuePauseOutcome
 	/** Esc pauses the queue so the next explicit Enter can run before it. */
 	readonly source?: 'operator-interrupt'
+	/** No reply was stopped: the person is still writing what goes first. */
+	readonly writing?: true
 }
 
 export function goalRoundPrompt(authority: GoalRoundAuthority): string {

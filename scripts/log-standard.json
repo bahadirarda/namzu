@@ -24,6 +24,24 @@
 	],
 	"streamWriteAllowlist": [
 		{
+			"file": "packages/cli/src/keep/open.ts",
+			"symbol": "process.stderr.write",
+			"count": 4,
+			"reason": "the plain sentences a person is told when a conversation left running cannot be shown or started, before or after the screen; they are the command's own error output, not a log."
+		},
+		{
+			"file": "packages/cli/src/keep/open.ts",
+			"symbol": "process.stdout.write",
+			"count": 1,
+			"reason": "the lines naming the conversation that was just left running and the commands that reach it; they are the command's output."
+		},
+		{
+			"file": "packages/cli/src/keep/program.ts",
+			"symbol": "process.stdout.write",
+			"count": 2,
+			"reason": "two terminal control marks the held program writes around printing its conversation again, so its holder knows which bytes to give a terminal that attaches; a terminal shows nothing for them."
+		},
+		{
 			"file": "packages/cli/src/integrations/plugins/fetch/git.ts",
 			"symbol": "process.stderr.write",
 			"count": 1,

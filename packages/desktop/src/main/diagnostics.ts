@@ -505,6 +505,7 @@ const OPERATIONS = new Set([
 	'reportInView',
 	'setHistoryState',
 	'setTabMenuState',
+	'paneRestored',
 	'setQuickEntryDestination',
 	'holdQuickEntries',
 	'locateFiles',

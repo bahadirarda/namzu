@@ -9,6 +9,34 @@
 	background: transparent;
 	color: var(--foreground);
 }
+/* Under the plan, at its start. */
+.approval-card > .plan-approval-edit {
+	align-self: flex-start;
+}
+/* The plan's text being changed: it grows with its words up to 400 px and then scrolls. */
+.approval-card > .plan-approval-editor {
+	field-sizing: content;
+	box-sizing: border-box;
+	width: 100%;
+	min-height: 5rem;
+	max-height: max(5rem, min(400px, 40vh));
+	overflow-y: auto;
+	resize: none;
+	padding: 8px 12px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-control);
+	background: var(--background);
+	color: var(--foreground);
+	font: inherit;
+	outline: none;
+}
+.approval-card > .plan-approval-editor:focus-visible {
+	box-shadow: 0 0 0 2px var(--focus-tint);
+}
+/* The card holds the keyboard after the box lets it go; it is no control to ring. */
+.approval-surface[aria-label="Plan approval"]:focus {
+	outline: none;
+}
 /* One filled button for going on: its own way, and beside it the menu of the others. */
 .approval-split.plan-approval-split {
 	background: var(--message-action);

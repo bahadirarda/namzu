@@ -15,6 +15,9 @@ export interface WorkspaceGit {
 
 /** The state a session's row carries: what its terminal reports, a finished turn nobody has seen, an end. */
 export function sessionState(entry: Entry): AgentState {
+	// Ended for being idle, or failed, while nobody was looking.
+	if (entry.kept?.state === 'done') return 'finished'
+	if (entry.kept?.state === 'failed') return 'failed'
 	switch (entry.activity()) {
 		case 'needs-approval':
 			return 'needs-you'
@@ -57,6 +60,7 @@ export function agentsInput(
 			state: sessionState(entry),
 			...(interrupted.has(entry.slot) ? { interrupted: true } : {}),
 			...(entry.pinned ? { pinned: true } : {}),
+			...(entry.kept ? { kept: true } : {}),
 			...(entry.limited
 				? { detail: 'may be limited' }
 				: entry.detail

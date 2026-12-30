@@ -28,6 +28,7 @@ const rows: SlashEntry[] = [
 	row('effort', 'Choose how long the model thinks', { argHint: '[low, medium, high]' }),
 	row('code-review', 'Look at the changes with a clear effort'),
 	row('config', 'Open Settings', { aliases: ['settings'] }),
+	row('pick', 'Choose one by name', { takesWords: true }),
 	row('diff', 'Show or hide the changes'),
 	row('simplify', 'Tidy the code for efficiency'),
 ]
@@ -84,6 +85,13 @@ describe('picking', () => {
 		expect(slashLine(rows, '/diff')?.entry.name).toBe('diff')
 		expect(slashLine(rows, 'plain')).toBeNull()
 		expect(findSlash(rows, 'effortx')).toBeUndefined()
+	})
+
+	it('takes the words of a command that runs at once when picked', () => {
+		expect(slashLine(rows, '/pick the second')?.argument).toBe('the second')
+		expect(argumentGhost(rows, '/pick ')).toBeUndefined()
+		const pick = findSlash(rows, 'pick')
+		expect(pick && pickSlash(pick)).toEqual({ text: '', run: true })
 	})
 
 	it('finds a command spelled as two words, and names the new spelling for the old hyphen form', () => {

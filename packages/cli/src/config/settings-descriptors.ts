@@ -3396,6 +3396,18 @@ const DECLARED: readonly SettingDescriptor[] = [
 		},
 	),
 	d(
+		'tui.backgroundSessions',
+		'terminal',
+		'Background sessions',
+		'Leave a conversation running after its terminal closes, with `namzu --bg` or /background. Off refuses both and leaves such conversations out of the agents list.',
+		on,
+		{
+			group: 'terminal-look',
+			keywords: ['background', 'bg', 'detach', 'keep running'],
+			default: true,
+		},
+	),
+	d(
 		'tui.editorMode',
 		'terminal',
 		'Editor mode',

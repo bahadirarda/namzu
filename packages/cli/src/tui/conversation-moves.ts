@@ -86,6 +86,8 @@ export interface ConversationMovesDeps {
 	/** Another session now shows beside this one. */
 	opened(): void
 	backgroundRunning(): number
+	/** Shows a conversation that is running in the background; false when it is not. */
+	showIfRunning(conversationId: string): Promise<boolean>
 	replyRunning(): boolean
 	say(text: string): void
 	sayError(text: string): void
@@ -358,6 +360,7 @@ function createMoves(
 		const from = conv.folderPath
 		if (from === undefined) return
 		if (where === 'session') {
+			if (await d.showIfRunning(conv.id)) return
 			d.setPhase('ready')
 			const target = folderArgument(from, d.ctxRef.current.cwd)
 			if ('error' in target) d.say(target.error)

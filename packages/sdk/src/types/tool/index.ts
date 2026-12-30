@@ -1108,6 +1108,15 @@ export interface ToolContext {
 	toolBatchId?: string
 
 	/**
+	 * Whether a message of the operator is waiting to be read by the running
+	 * reply. Looking takes nothing from the queue: the message still reaches the
+	 * model at its next request. A tool that runs several acts in one call asks
+	 * between them and starts no further one. Absent where the host has no such
+	 * message box, and in a child agent's turn.
+	 */
+	operatorWaiting?: () => boolean
+
+	/**
 	 * How this execution entered the tool registry.
 	 *
 	 * Present on executor-owned calls. Optional because a host may invoke a

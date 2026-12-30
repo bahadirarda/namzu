@@ -29,13 +29,17 @@ vi.mock('./ui/tooltip.js', async (importOriginal) => {
 })
 
 // What the box says it can run, read where the menu's rows are made from it.
-const { offered } = vi.hoisted(() => ({ offered: [] as string[][] }))
+const { offered, runs } = vi.hoisted(() => ({
+	offered: [] as string[][],
+	runs: {} as Partial<Record<string, (argument: string) => unknown>>,
+}))
 vi.mock('./slash-actions.js', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('./slash-actions.js')>()
 	return {
 		...actual,
 		slashRows: (...args: Parameters<typeof actual.slashRows>) => {
 			offered.push(Object.keys(args[0]))
+			Object.assign(runs, args[0])
 			return actual.slashRows(...args)
 		},
 	}
@@ -921,6 +925,30 @@ it('takes /context itself before anything is counted, so it is never sent as a m
 	expect(offered.at(-1)).not.toContain('context')
 })
 
+it('offers the model, effort and speed during a reply where the next message may take another', () => {
+	const during = {
+		connected: true,
+		running: true,
+		modelSelectionReady: true,
+		harnessBusy: false,
+		permissionEngine: 'namzu' as const,
+		capabilities: {
+			effortLevels: ['low', 'high'],
+			speedTiers: [{ tier: 'fast', cost: 'Costs more.' }],
+		} as ComponentProps<typeof Composer>['capabilities'],
+	}
+	offered.length = 0
+	const open = render({ ...during, allowRunningModelPick: true })
+	expect(offered.at(-1)).toEqual(expect.arrayContaining(['model', 'effort']))
+	expect(button(open, 'Speed: Standard')).not.toMatch(/\bdisabled=/)
+	// Where the running reply holds the settings, neither runs and the button is off.
+	offered.length = 0
+	const held = render(during)
+	expect(offered.at(-1)).not.toContain('model')
+	expect(offered.at(-1)).not.toContain('effort')
+	expect(button(held, 'Speed: Standard')).toMatch(/\bdisabled=/)
+})
+
 it('names the send-and-stay chord on the send button of the start screen only', () => {
 	tips.drawn = true
 	onTestFinished(() => {
@@ -944,4 +972,37 @@ it('offers Stop while the conversation is summarised, by that name', () => {
 	// What is typed meanwhile cannot be sent, so it does not take Stop's place.
 	const typed = render({ connected: true, draft: 'next', stoppable: true, summarising: true })
 	expect(button(typed, 'Stop summarising')).toContain('composer-stop')
+})
+
+it('keeps a "/model <name>" line in the box until the lists have answered', async () => {
+	vi.stubGlobal('window', { namzu: {} })
+	onTestFinished(() => {
+		vi.unstubAllGlobals()
+	})
+	const onChoiceChange = vi.fn()
+	const onDraftChange = vi.fn()
+	let answer: () => void = () => {}
+	const asked = new Promise<void>((resolve) => {
+		answer = resolve
+	})
+	render({
+		draft: '/model Big Two',
+		connected: true,
+		choice: { provider: 'zen', model: 'opaque-model-one' },
+		onChoiceChange,
+		onDraftChange,
+		loadCatalogue: async () => {
+			await asked
+			return { notice: null, models: [{ id: 'big-2', label: 'Big Two' }] }
+		},
+	})
+	// The line goes back: nothing can be sent ahead of the choice, and leaving keeps it.
+	expect(runs.model?.('Big Two')).toBe('/model Big Two')
+	expect(onDraftChange).not.toHaveBeenCalled()
+	answer()
+	await vi.waitFor(() => expect(onDraftChange).toHaveBeenCalledWith('', undefined))
+	expect(onChoiceChange).toHaveBeenCalledWith(
+		{ provider: 'zen', model: 'big-2', label: 'Big Two' },
+		'person',
+	)
 })

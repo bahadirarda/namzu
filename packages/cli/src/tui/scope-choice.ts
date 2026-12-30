@@ -15,6 +15,14 @@ export const SESSION_KEY = 's'
 /** Words for the footers, with the shorter form a narrow line takes. */
 export const DEFAULT_HINT = { text: 'enter default', rank: 5 } as const
 export const SESSION_HINT = { text: 's this conversation', short: 's session', rank: 4 } as const
+/** The models beside a running reply. `s` is a letter while a search is typed or no row is there. */
+export const modelPanelHints = (sIsTyped: boolean) => [
+	{ text: 'type or / to filter', rank: 3 },
+	{ text: '↑↓ select', rank: 5 },
+	DEFAULT_HINT,
+	...(sIsTyped ? [] : [SESSION_HINT]),
+	{ text: 'esc back', rank: 4 },
+]
 /** The effort levels as a list, where the slider does not fit. */
 export const EFFORT_LIST_HINTS = [
 	{ text: '↑↓ select', rank: 5 },
@@ -103,12 +111,18 @@ export function modelPickedLine(
 	env: NodeJS.ProcessEnv = process.env,
 ): string {
 	if (saved) {
-		const notes = ['NAMZU_PROVIDER', 'NAMZU_MODEL'].flatMap((variable) => {
-			const value = env[variable]?.trim()
-			return value ? [` ${environmentNote({ variable, value })}`] : []
-		})
-		if (autoDefault) notes.push(' Your settings say `model: auto`, so Namzu still starts in Auto.')
-		return `Set model to ${summary} and saved it as your default${notes.length ? '.' : ''}${notes.join('')}`
+		const notes = savedModelNotes(autoDefault, env)
+		return `Set model to ${summary} and saved it as your default${notes ? '.' : ''}${notes}`
 	}
 	return `Set model to ${summary} for this conversation${sessionOnly ? ' only' : ''}`
+}
+
+/** What will be used in place of the model just saved, a sentence each after a space. */
+export function savedModelNotes(autoDefault = false, env: NodeJS.ProcessEnv = process.env): string {
+	const notes = ['NAMZU_PROVIDER', 'NAMZU_MODEL'].flatMap((variable) => {
+		const value = env[variable]?.trim()
+		return value ? [` ${environmentNote({ variable, value })}`] : []
+	})
+	if (autoDefault) notes.push(' Your settings say `model: auto`, so Namzu still starts in Auto.')
+	return notes.join('')
 }

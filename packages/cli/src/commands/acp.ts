@@ -26,6 +26,7 @@ import {
 	type Origin,
 	type PalEnvironmentLease,
 	type ProviderConnectionWait,
+	type ReasoningEffort,
 	type ReplacedUserMessage,
 	ServerStdioTransport,
 	type SessionEvent,
@@ -333,7 +334,13 @@ import {
 } from '../tui/agent.js'
 import { estimateHistoryTokens } from '../tui/compaction-rows.js'
 import { displayPath } from '../tui/display-path.js'
-import { describeSpeedTiers, fastModeOptionsFor, fastModeVerdict } from '../tui/fast-mode.js'
+import {
+	type FastTier,
+	describeSpeedTiers,
+	fastModeOptionsFor,
+	fastModeVerdict,
+	runningReplySpeed,
+} from '../tui/fast-mode.js'
 import { durableUsers, placeTurns, restoreStart } from '../tui/rewind.js'
 import { parseShellRecord } from '../tui/shell-escape.js'
 import { handoffContinuationNote } from '../tui/turn-interruption.js'
@@ -353,7 +360,9 @@ import { withCliHarnesses } from './acp-harness.js'
 import { oneMessagePerTurn } from './acp-input.js'
 import {
 	type ProviderRetryStatus,
+	RETRY_AFTER_ERROR_NOTE,
 	SCHEDULED_RUN_WAITS,
+	attemptRanAStep,
 	readProviderRetryStatus,
 	settleTurnOfGoneHost,
 } from './acp-provider-retry.js'
@@ -1328,7 +1337,7 @@ export interface CliAcpRuntime {
 			prompt: string
 			/** Ranges of `prompt` that were pasted, already checked against it. */
 			pasted?: readonly { start: number; end: number }[]
-		},
+		} & LiveSettings,
 		scope?: CliSessionScope,
 	): Promise<{ accepted: true; scopeId: string; inputId: string }>
 	/** Takes back a live message the reply has not read; `withdrawn` is false once it has. */
@@ -1643,6 +1652,17 @@ export interface CliLiveInputStatus {
 	inputs: { id: string; status: 'pending' | 'delivered' }[]
 	/** This host takes the ranges of pasted text with a live message. */
 	pasted?: true
+	/** This host takes the effort and speed chosen for a live message. */
+	settings?: true
+}
+
+/**
+ * The effort and speed chosen when a live message was sent; `null` is the default one, and a
+ * missing field says nothing of it.
+ */
+export interface LiveSettings {
+	readonly effort?: ReasoningEffort | null
+	readonly speed?: FastTier | null
 }
 
 /** A bounded, turn-local mailbox; closing retains receipts, never carries input forward. */
@@ -1655,9 +1675,16 @@ class LivePromptInbox {
 			pasted?: readonly { start: number; end: number }[]
 			/** What the model reads after it, for what it names with `@`. */
 			note?: string
+			settings?: LiveSettings
 			status: 'pending' | 'delivered'
 		}
 	>()
+	/** What the reply began with, which a message's choice is measured against. */
+	began: { readonly effort?: ReasoningEffort; readonly speed?: FastTier } = {}
+	/** What the last message the reply took in was sent with. */
+	private chosen: LiveSettings = {}
+	/** A message it took in was sent with another effort than the reply began with. */
+	private moved = false
 	private readonly waiters = new Set<{ wake: () => void; close: () => void }>()
 	private chars = 0
 	private open = true
@@ -1674,6 +1701,28 @@ class LivePromptInbox {
 		this.scopeId = same?.scopeId ?? randomUUID()
 		for (const [id, entry] of same?.entries ?? []) this.entries.set(id, entry)
 		this.chars = same?.chars ?? 0
+		this.chosen = same?.chosen ?? {}
+		this.moved = same?.moved ?? false
+	}
+	/** The effort of the reply's next request: `undefined` leaves it as the reply began. */
+	liveEffort = (): ReasoningEffort | null | undefined => {
+		const { effort } = this.chosen
+		return !this.moved && effort === (this.began.effort ?? null) ? undefined : effort
+	}
+	/** The speed of the reply's next request; going above the one it began at waits for the next. */
+	liveSpeed = (): FastTier | null | undefined => {
+		const { speed } = this.chosen
+		return speed === undefined ? undefined : runningReplySpeed(this.began.speed, speed ?? undefined)
+	}
+	/** `settings` with what the messages the reply took in changed: what it goes on with after a pause. */
+	reached<T extends { effort?: ReasoningEffort; speed?: FastTier }>(settings: T): T {
+		const effort = this.liveEffort()
+		const speed = this.liveSpeed()
+		return {
+			...settings,
+			...(effort === undefined ? {} : { effort: effort ?? undefined }),
+			...(speed === undefined ? {} : { speed: speed ?? undefined }),
+		}
 	}
 
 	get available(): boolean {
@@ -1688,6 +1737,7 @@ class LivePromptInbox {
 				status: entry.status,
 			})),
 			pasted: true,
+			settings: true,
 		}
 	}
 	accept(
@@ -1696,7 +1746,7 @@ class LivePromptInbox {
 			inputId: string
 			prompt: string
 			pasted?: readonly { start: number; end: number }[]
-		},
+		} & LiveSettings,
 		note?: string,
 	) {
 		if (!this.available || input.scopeId !== this.scopeId)
@@ -1723,6 +1773,10 @@ class LivePromptInbox {
 				prompt: input.prompt,
 				...(input.pasted?.length ? { pasted: input.pasted } : {}),
 				...(note ? { note } : {}),
+				settings: {
+					...(input.effort !== undefined ? { effort: input.effort } : {}),
+					...(input.speed !== undefined ? { speed: input.speed } : {}),
+				},
 				status: 'pending',
 			})
 			this.chars += input.prompt.length
@@ -1766,14 +1820,19 @@ class LivePromptInbox {
 					: message,
 			)
 			entry.status = 'delivered'
+			this.chosen = { ...this.chosen, ...entry.settings }
+			this.moved ||= this.liveEffort() !== undefined
 		}
 		return messages
+	}
+	/** A message was accepted and the reply has not taken it in yet. */
+	get waiting(): boolean {
+		return this.available && [...this.entries.values()].some((entry) => entry.status === 'pending')
 	}
 	wait = (signal: AbortSignal): Promise<void> => {
 		if (signal.aborted) return Promise.reject(signal.reason)
 		if (!this.available) return Promise.reject(new Error('The live prompt has closed.'))
-		if ([...this.entries.values()].some((entry) => entry.status === 'pending'))
-			return Promise.resolve()
+		if (this.waiting) return Promise.resolve()
 		return new Promise((resolve, reject) => {
 			const cleanup = () => {
 				this.waiters.delete(waiter)
@@ -4460,6 +4519,10 @@ export function createCliAcpRuntime(
 			return messages
 		},
 		waitForInbound: inbox.wait,
+		// Several browser acts in one call stop before the next while one waits to be read.
+		operatorWaiting: () => inbox.waiting,
+		liveEffort: inbox.liveEffort,
+		liveSpeed: inbox.liveSpeed,
 		// A message written while a question is open closes the question, as the person writing
 		// instead of answering; the running calls are not answered for them (the Desktop keeps
 		// its own pace there).
@@ -4733,6 +4796,7 @@ export function createCliAcpRuntime(
 			}
 			let repeatedMessageId: string | undefined
 			let repeatedPasted: UserMessage['pasted']
+			let retryNote: string | undefined
 			let requiredAttachments: readonly MessageAttachment[] | undefined = attachments
 			if (repeatFailed) {
 				const reading = await openReadScope(record.cwd, resolveNamzuHome())
@@ -4772,6 +4836,7 @@ export function createCliAcpRuntime(
 					if (last?.role !== 'user')
 						throw new Error('There is no saved failed message to try again.')
 					repeatedMessageId = messageId
+					if (attemptRanAStep(saved.records, messageId)) retryNote = RETRY_AFTER_ERROR_NOTE
 					prompt = last.content ?? ''
 					repeatedPasted = last.pasted
 					requiredAttachments = last.attachments
@@ -5054,8 +5119,11 @@ export function createCliAcpRuntime(
 							commandText: last.commandText ? `${last.commandText}\n\n${note}` : note,
 						}
 				}
-				if (!record.ownedPal && !standalone)
+				if (!record.ownedPal && !standalone) {
 					liveInbox = openLiveInbox(sessionId, record, routedEvent, signal)
+					// What the composer sent, not what a first turn was lowered to.
+					liveInbox.began = { effort: options?.effort, speed: options?.speed }
+				}
 				// Snapshot before admission; a later/current lease is never historical proof.
 				const computer = readyComputerPin(record)
 				const original = {
@@ -5070,7 +5138,11 @@ export function createCliAcpRuntime(
 					jobWake ? wakeMailEntries : undefined,
 					wakeMonitors,
 				)
-				const hostNotes = [...(toolServerNote ? [toolServerNote] : []), ...news.notes]
+				const hostNotes = [
+					...(retryNote ? [retryNote] : []),
+					...(toolServerNote ? [toolServerNote] : []),
+					...news.notes,
+				]
 				// A turn the host before this one left with nobody running it is closed, not waited for;
 				// the same rule the status applies, so a message and the status never disagree.
 				if (record.conversations)
@@ -5221,7 +5293,10 @@ export function createCliAcpRuntime(
 							record.retrySettings = {
 								...original,
 								turnId: event.turnId,
-								settings: { ...settings, permissionMode: turn.mode },
+								settings: {
+									...(liveInbox?.reached(settings) ?? settings),
+									permissionMode: turn.mode,
+								},
 								asSent,
 								...(routed ? { routed } : {}),
 							}
@@ -5400,8 +5475,10 @@ export function createCliAcpRuntime(
 					access !== 'open' &&
 					access !== 'full' &&
 					runtimeOptions.clientOffers?.(RETRY_LIVE_INPUT_CAPABILITY)
-				)
+				) {
 					liveInbox = openLiveInbox(sessionId, record, routedEvent, signal)
+					liveInbox.began = { effort: settings.effort, speed: settings.speed }
+				}
 				record.workflowReview = {
 					ask: personAskOf(sessionId, record, { ask, signal, access }),
 					turn,
@@ -5468,7 +5545,10 @@ export function createCliAcpRuntime(
 						record.retrySettings = {
 							...original,
 							turnId: event.turnId,
-							settings: { ...settings, permissionMode: turn.mode },
+							settings: {
+								...(liveInbox?.reached(settings) ?? settings),
+								permissionMode: turn.mode,
+							},
 						}
 						await keepRetrySettings(record, sessionId)
 					}
@@ -6623,13 +6703,17 @@ export function createCliAcpRuntime(
 			const inbox = liveInputs.get(sessionId)
 			if (!inbox) throw new Error('This conversation has no active live prompt.')
 			assertLiveOwner(sessionId, inbox, scope)
-			if (typeof input.prompt !== 'string' || !mightName(input.prompt)) return inbox.accept(input)
+			// A level the running reply's model does not offer is left out: the message still goes.
+			const offered = inbox.record.session.reasoningEffortLevels
+			const taken =
+				input.effort && !offered?.includes(input.effort) ? { ...input, effort: undefined } : input
+			if (typeof input.prompt !== 'string' || !mightName(input.prompt)) return inbox.accept(taken)
 			const note = await desktopMentionNotes(input.prompt, input.pasted, () =>
 				mentionPlace(inbox.record, sessionId),
 			)
 			// The reply may have ended while the names were read.
 			assertLiveOwner(sessionId, inbox, scope)
-			return inbox.accept(input, note)
+			return inbox.accept(taken, note)
 		},
 		liveInputWithdraw: async (sessionId, input, scope) => {
 			const inbox = liveInputs.get(sessionId)

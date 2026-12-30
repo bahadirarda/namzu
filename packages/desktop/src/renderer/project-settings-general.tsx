@@ -18,6 +18,7 @@ import type { ProjectSectionProps } from './project-settings-sections.js'
 import { Button } from './ui/button.js'
 import { useUnsavedWork } from './unsaved-work.js'
 import { useProjectSettings } from './use-project-settings.js'
+import { useProjectStatus } from './use-project-status.js'
 
 const EFFORTS = ['low', 'medium', 'high'] as const
 
@@ -38,6 +39,7 @@ function ProjectModelMenu({
 	value,
 	inheritedName,
 	defaultNote,
+	disabled,
 	onPick,
 	onClear,
 }: {
@@ -46,16 +48,19 @@ function ProjectModelMenu({
 	/** What is in effect while nothing is chosen here; absent: the app-wide default. */
 	inheritedName?: string
 	defaultNote: string
+	disabled: boolean
 	onPick(value: string): void
 	onClear(): void
 }) {
 	const api = typeof window === 'undefined' ? undefined : window.namzu
+	const status = useProjectStatus(projectId)
 	const [catalogue, setCatalogue] = useState<ProviderView>()
 	const [failed, setFailed] = useState(false)
 	useEffect(() => {
 		setCatalogue(undefined)
 		setFailed(false)
-		if (!api) return
+		// A project still on its way has no models to name yet: it is asked once it is there.
+		if (!api || !status || status === 'connecting') return
 		let current = true
 		void api.providers(projectId).then(
 			(view) => current && setCatalogue(view),
@@ -64,7 +69,7 @@ function ProjectModelMenu({
 		return () => {
 			current = false
 		}
-	}, [api, projectId])
+	}, [api, projectId, status])
 	const saved = parseProjectModel(value)
 	if (failed) return <span className="settings-help">Couldn’t load models.</span>
 	if (!catalogue) return <span className="settings-help">Loading models…</span>
@@ -78,7 +83,7 @@ function ProjectModelMenu({
 			triggerText={saved ? saved.model : inherited ? `Default (${inherited})` : 'Default'}
 			auto={{ active: !saved, onSelect: onClear, label: 'Default', note: defaultNote }}
 			choice={saved ?? { provider: catalogue.selected?.id ?? catalogue.available[0].id, model: '' }}
-			disabled={false}
+			disabled={disabled}
 			onChange={(choice, source) => {
 				if (source !== 'person') return
 				onPick(formatProjectModel(choice.provider, choice.model))
@@ -172,11 +177,13 @@ export function ProjectSettingsGeneral({ projectId, close, track }: ProjectSecti
 					<ProjectIconPicker
 						icon={settings.icon}
 						kind={kind ?? 'folder'}
+						disabled={!controls.read}
 						onChange={(icon) => void controls.update({ icon })}
 					/>
 					<input
 						className="settings-config-input"
 						aria-label="Project name"
+						readOnly={kind === undefined}
 						value={name}
 						maxLength={NEW_PROJECT_NAME_LIMIT}
 						data-unsaved={(problem !== undefined && name.trim() !== savedName) || undefined}
@@ -202,6 +209,7 @@ export function ProjectSettingsGeneral({ projectId, close, track }: ProjectSecti
 				<textarea
 					className="settings-config-input project-settings-field"
 					aria-labelledby="ps-brief"
+					readOnly={!controls.read}
 					value={shownBrief}
 					data-unsaved={
 						(briefRefused && brief !== undefined && brief !== (settings.brief ?? '')) || undefined
@@ -225,6 +233,7 @@ export function ProjectSettingsGeneral({ projectId, close, track }: ProjectSecti
 						projectId={projectId}
 						value={settings.models?.main}
 						defaultNote="The model Namzu starts on"
+						disabled={!controls.read}
 						onPick={(main) => void setModels({ ...settings.models, main })}
 						onClear={() => void setModels({ ...settings.models, main: undefined })}
 					/>
@@ -237,6 +246,7 @@ export function ProjectSettingsGeneral({ projectId, close, track }: ProjectSecti
 							value={helper?.model}
 							inheritedName={parseProjectModel(settings.models?.main)?.model ?? undefined}
 							defaultNote="The conversation’s own model"
+							disabled={!controls.read}
 							onPick={(model) =>
 								void setModels({ ...settings.models, helper: { ...helper, model } })
 							}
@@ -275,6 +285,7 @@ export function ProjectSettingsGeneral({ projectId, close, track }: ProjectSecti
 				action={
 					<Button
 						variant="outline"
+						disabled={!controls.read}
 						onClick={async () => {
 							if (await controls.update({ archived: archived ? null : true })) {
 								if (!archived) close()

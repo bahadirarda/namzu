@@ -101,8 +101,12 @@ export interface RuntimeCommand {
 	 */
 	launcher?: HostLauncher
 }
+/** How many engine processes the app has started: each gets a number no other had. */
+let enginesStarted = 0
 export class RuntimeClient extends EventEmitter {
 	private readonly connection = randomUUID()
+	/** The number of the engine process this connection last started; a wake starts another. */
+	engineNumber: number | undefined
 	private pals = false
 	supportsPals(): boolean {
 		return this.pals
@@ -818,6 +822,7 @@ export class RuntimeClient extends EventEmitter {
 			windowsHide: true,
 		})
 		this.child = child
+		this.engineNumber = ++enginesStarted
 		this.report('cli_started')
 		const decoder = new StringDecoder('utf8')
 		child.stdout.on('data', (chunk: Buffer) => {

@@ -233,7 +233,8 @@ test("words typed while a conversation is read again after its engine came back 
 			const [page] = BrowserWindow.getAllWindows();
 			const event = { sender: page.webContents, senderFrame: page.webContents.mainFrame };
 			const [project] = await ipcMain._invokeHandlers.get("namzu:projects")(event);
-			page.webContents.send("namzu:event", { kind: "connection", project });
+			// An engine that came back is another connection than the one the conversation was read from.
+			page.webContents.send("namzu:event", { kind: "connection", project: { ...project, connection: project.connection + 1000 } });
 		});
 		await read.asked();
 		await expect(box(w)).toBeFocused();

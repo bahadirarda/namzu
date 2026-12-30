@@ -986,6 +986,13 @@ export interface QueryParams {
 	waitForOperator?: (signal: AbortSignal) => Promise<void>
 
 	/**
+	 * Whether a message of the operator is waiting for `inboundMessages` to take
+	 * it, without taking it. Tools read it as `ToolContext.operatorWaiting`, so a
+	 * call that runs several acts stops before the next one.
+	 */
+	operatorWaiting?: () => boolean
+
+	/**
 	 * Read the operator's message at once while the model is thinking or writing.
 	 *
 	 * Default on wherever `waitForOperator` is given. When it resolves while a
@@ -1933,6 +1940,7 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 				// registry would answer about whatever the last turn configured.
 				...(params.skillRegistry ? { skills: params.skillRegistry } : {}),
 				...(params.web ? { web: params.web } : {}),
+				...(params.operatorWaiting ? { operatorWaiting: params.operatorWaiting } : {}),
 				...(params.fileReadTracker ? { fileReadTracker: params.fileReadTracker } : {}),
 				...(params.codeAnalysis ? { codeAnalysis: params.codeAnalysis } : {}),
 				...(params.toolTimeoutMs !== undefined ? { toolTimeoutMs: params.toolTimeoutMs } : {}),

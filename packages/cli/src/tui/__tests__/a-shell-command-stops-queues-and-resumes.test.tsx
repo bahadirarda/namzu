@@ -7,7 +7,7 @@
  */
 
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -188,17 +188,27 @@ it('a message sent while a `!` command runs goes at once, and the command is ans
 	expect(sent[1]?.text).toContain('<shell-output>42</shell-output>')
 })
 
-it('a `!` command typed behind a running reply runs beside it, and is answered after it', async () => {
-	const screen = await start(answering)
+/** The part of the screen that still changes: the waiting lines and the box. */
+const box = (screen: Screen) => screen.viewport().join('\n')
+
+/** A reply that stays open until `release()`. */
+async function replyRunning(screen: Screen): Promise<void> {
 	holdReply = true
 	await type(screen, 'a slow question')
 	await waitUntil(screen, () => sent.length === 1)
+}
+
+it('a `!` command typed behind a running reply waits for it, listed as typed, and is answered after it', async () => {
+	const screen = await start(answering)
+	await replyRunning(screen)
 	await type(screen, '!echo $((40+2))')
-	// It does not wait for the reply: its row says how it ended while the reply is still held.
-	await waitUntil(screen, () => all(screen).includes('finished (exit 0)'))
+	await waitUntil(screen, () => box(screen).includes('!echo $((40+2)) · Queued'))
 	await settle(screen)
+	// Nothing ran: no row says how it ended, and the reply is still the only turn.
+	expect(all(screen)).not.toContain('finished (exit 0)')
 	expect(sent).toHaveLength(1)
 	release()
+	await waitUntil(screen, () => all(screen).includes('finished (exit 0)'))
 	await waitUntil(screen, () => sent.length === 2)
 	expect(sent[1]?.text).toContain('<shell-input>echo $((40+2))</shell-input>')
 	expect(sent[1]?.text).toContain('<shell-output>42</shell-output>')
@@ -209,6 +219,159 @@ it('a `!` command typed behind a running reply runs beside it, and is answered a
 		key: 'operator-shell',
 	})
 	expect(all(screen)).not.toContain('<shell-input>')
+})
+
+it('two waiting `!` lines and a queued message run one at a time, in the order typed', async () => {
+	const screen = await start()
+	const dir = mkdtempSync(join(tmpdir(), 'shell-order-'))
+	const log = join(dir, 'log')
+	const [first, second] = [join(dir, 'a'), join(dir, 'b')]
+	execFileSync('mkfifo', [first, second])
+	try {
+		await replyRunning(screen)
+		// Each writes when it starts, then waits for the test to end it.
+		await type(screen, `!echo one >> ${log}; cat < ${first}`)
+		await waitUntil(screen, () => box(screen).includes('echo one'))
+		await type(screen, `!echo two >> ${log}; cat < ${second}`)
+		await waitUntil(screen, () => box(screen).includes('echo two'))
+		screen.press('and then this')
+		await screen.waitForRender()
+		screen.press('\t')
+		await waitUntil(screen, () => box(screen).includes('and then this'))
+		const started = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : [])
+		expect(started()).toEqual([])
+		release()
+		await waitUntil(screen, () => started().length === 1)
+		await settle(screen)
+		expect(started()).toEqual(['one'])
+		expect(sent).toHaveLength(1)
+		writeFileSync(first, '')
+		await waitUntil(screen, () => started().length === 2)
+		await settle(screen)
+		expect(started()).toEqual(['one', 'two'])
+		expect(sent).toHaveLength(1)
+		writeFileSync(second, '')
+		await waitUntil(screen, () => sent.length === 2)
+		expect(sent[1]?.text).toBe('and then this')
+	} finally {
+		rmSync(dir, { recursive: true, force: true })
+	}
+})
+
+it('Up takes a waiting `!` line back into shell mode when nothing else waits', async () => {
+	const screen = await start()
+	await replyRunning(screen)
+	await type(screen, '!echo taken-back')
+	await waitUntil(screen, () => box(screen).includes('!echo taken-back · Queued'))
+	screen.press('\u001b[A')
+	await waitUntil(screen, () => !box(screen).includes('· Queued'))
+	expect(box(screen)).toMatch(/^\W*!\W*echo taken-back/mu)
+	// It is a command again: Enter puts it back in the list, as one.
+	screen.press('\r')
+	await waitUntil(screen, () => box(screen).includes('!echo taken-back · Queued'))
+	expect(sent).toHaveLength(1)
+})
+
+it('Up takes the last of several waiting `!` lines, and the ones before it stay', async () => {
+	const screen = await start()
+	await replyRunning(screen)
+	await type(screen, '!echo first-line')
+	await waitUntil(screen, () => box(screen).includes('!echo first-line · Queued'))
+	await type(screen, '!echo last-line')
+	await waitUntil(screen, () => box(screen).includes('!echo last-line · Queued'))
+	screen.press('\u001b[A')
+	await waitUntil(screen, () => !box(screen).includes('!echo last-line · Queued'))
+	expect(box(screen)).toMatch(/^\W*!\W*echo last-line/mu)
+	expect(box(screen)).toContain('!echo first-line · Queued')
+})
+
+it('a line that waits behind a `!` command and no reply does not name a reply', async () => {
+	const screen = await start()
+	const dir = mkdtempSync(join(tmpdir(), 'shell-behind-'))
+	const pipe = join(dir, 'p')
+	execFileSync('mkfifo', [pipe])
+	try {
+		await replyRunning(screen)
+		await type(screen, `!cat < ${pipe}`)
+		await waitUntil(screen, () => box(screen).includes('· Queued, runs after this reply'))
+		await type(screen, '!echo behind-it')
+		await waitUntil(screen, () => box(screen).includes('!echo behind-it · Queued, runs after'))
+		release()
+		await waitUntil(screen, () => !box(screen).includes('runs after this reply'))
+		expect(box(screen)).toContain('!echo behind-it · Queued')
+		writeFileSync(pipe, '')
+		await waitUntil(screen, () => /echo behind-it.* finished \(exit 0\)/u.test(all(screen)))
+	} finally {
+		rmSync(dir, { recursive: true, force: true })
+	}
+})
+
+it('Up leaves a waiting `!` line where it is when a message waits too', async () => {
+	const screen = await start()
+	await replyRunning(screen)
+	await type(screen, '!echo stays-here')
+	await waitUntil(screen, () => box(screen).includes('!echo stays-here · Queued'))
+	screen.press('a message behind it')
+	await screen.waitForRender()
+	screen.press('\t')
+	await screen.waitForRender()
+	screen.press('\u001b[A')
+	await settle(screen)
+	expect(box(screen)).toContain('!echo stays-here · Queued')
+	expect(box(screen)).toMatch(/a message behind it/u)
+	// The message is what the box holds now: sent on, it is a message and no command.
+	await screen.waitForRender()
+	screen.press('\t')
+	release()
+	await waitUntil(screen, () => sent.length === 2)
+	expect(sent[1]?.text).toBe('a message behind it')
+})
+
+it('/add dir alone answers while the reply runs', async () => {
+	const screen = await start()
+	await replyRunning(screen)
+	await type(screen, '/add dir')
+	await waitUntil(screen, () => all(screen).includes('No added directories.'))
+	expect(sent).toHaveLength(1)
+	expect(box(screen)).not.toContain('· Queued')
+})
+
+it('/review with instructions is sent before a message queued behind it', async () => {
+	const screen = await start()
+	await replyRunning(screen)
+	await type(screen, '/review only the parser')
+	await waitUntil(screen, () => box(screen).includes('/review only the parser · Queued'))
+	screen.press('and then this')
+	await screen.waitForRender()
+	screen.press('\t')
+	await waitUntil(screen, () => box(screen).includes('and then this'))
+	release()
+	await waitUntil(screen, () => sent.length === 3)
+	expect(sent[1]?.text).toContain('only the parser')
+	expect(sent[2]?.text).toBe('and then this')
+})
+
+it('/review keeps its place while its own instructions are being written', async () => {
+	const screen = await start()
+	await replyRunning(screen)
+	await type(screen, '/review')
+	await waitUntil(screen, () => box(screen).includes('/review · Queued'))
+	screen.press('and then this')
+	await screen.waitForRender()
+	screen.press('\t')
+	await waitUntil(screen, () => box(screen).includes('❯ and then this'))
+	release()
+	await waitUntil(screen, () => box(screen).includes('Select a review preset'))
+	screen.press('4')
+	await waitUntil(screen, () => box(screen).includes('Held · your next message runs first'))
+	await settle(screen)
+	expect(sent).toHaveLength(1)
+	screen.press('only the parser')
+	await screen.waitForRender()
+	screen.press('\r')
+	await waitUntil(screen, () => sent.length === 3)
+	expect(sent[1]?.text).toContain('only the parser')
+	expect(sent[2]?.text).toBe('and then this')
 })
 
 const record = `<shell-input>ls -la</shell-input>

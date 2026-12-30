@@ -3843,6 +3843,7 @@ const CONFIG_READERS: ConfigReaders = {
 			'terminalProgressBar',
 			'workspacesPrefix',
 			'workspacesScreen',
+			'backgroundSessions',
 			'resumeFolder',
 			'spacesPrefix',
 			'mouse',
@@ -3877,6 +3878,7 @@ const CONFIG_READERS: ConfigReaders = {
 			terminalProgressBar?: unknown
 			workspacesPrefix?: unknown
 			workspacesScreen?: unknown
+			backgroundSessions?: unknown
 			resumeFolder?: unknown
 			spacesPrefix?: unknown
 			mouse?: unknown
@@ -3989,6 +3991,8 @@ const CONFIG_READERS: ConfigReaders = {
 					'must be a list of item names, as /statusline lists them',
 				)
 		}
+		if (raw.backgroundSessions !== undefined && typeof raw.backgroundSessions !== 'boolean')
+			return invalidConfigValue(context, ['backgroundSessions'], 'must be true or false')
 		if (
 			raw.workspacesScreen !== undefined &&
 			raw.workspacesScreen !== 'agents' &&
@@ -4082,6 +4086,9 @@ const CONFIG_READERS: ConfigReaders = {
 				: {}),
 			...(raw.terminalTitleItems !== undefined
 				? { terminalTitleItems: raw.terminalTitleItems as FooterItemId[] }
+				: {}),
+			...(raw.backgroundSessions !== undefined
+				? { backgroundSessions: raw.backgroundSessions as boolean }
 				: {}),
 			...(raw.workspacesScreen !== undefined
 				? { workspacesScreen: raw.workspacesScreen as 'agents' | 'sidebar' }
@@ -5672,7 +5679,7 @@ export function mergeCodeAnalysisConfig(
 }
 
 /**
- * `tui` from one more layer: later keys win. `theme`, `reducedMotion`, `showExpandedTodos`, `agentCalls`, `fullscreen`, `syntaxHighlight`, `maxProseWidth`, `terminalProgressBar`, `wheelRows`, `wheelAccel`, `leftArrowOpensAgents`, `workspacesScreen`, `resumeFolder`, `editorMode`, `statusLineItems`, `terminalTitleItems`, `notifyWhen`, `rightClickPaste`, `continueAtUsageLimit` and `copyFullResponse` are the
+ * `tui` from one more layer: later keys win. `theme`, `reducedMotion`, `showExpandedTodos`, `agentCalls`, `fullscreen`, `syntaxHighlight`, `maxProseWidth`, `terminalProgressBar`, `wheelRows`, `wheelAccel`, `leftArrowOpensAgents`, `workspacesScreen`, `backgroundSessions`, `resumeFolder`, `editorMode`, `statusLineItems`, `terminalTitleItems`, `notifyWhen`, `rightClickPaste`, `continueAtUsageLimit` and `copyFullResponse` are the
  * operator's own taste, so a project layer's values for them are dropped.
  */
 export function mergeTuiConfig(
@@ -5705,6 +5712,7 @@ export const PROJECT_DROPPED_TUI_KEYS: readonly string[] = [
 	'wheelAccel',
 	'leftArrowOpensAgents',
 	'workspacesScreen',
+	'backgroundSessions',
 	'resumeFolder',
 	'editorMode',
 	'statusLineItems',

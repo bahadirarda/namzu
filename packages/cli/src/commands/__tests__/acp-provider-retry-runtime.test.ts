@@ -69,7 +69,7 @@ async function fixture({
 	let environmentId = 'original-guest'
 	let computerReady = true
 	let operator = false
-	let duringSend: (() => void) | undefined
+	let duringSend: ((options: SendOptions) => void | Promise<void>) | undefined
 	let duringResume: (() => void) | undefined
 	const release = vi.fn(async () => {})
 	const resume = vi.fn((params: ResumePausedParams) =>
@@ -131,7 +131,7 @@ async function fixture({
 	const send = vi.fn((_messages: unknown, options: SendOptions) =>
 		(async function* () {
 			await options.assertExecutionAllowed?.()
-			duringSend?.()
+			await duringSend?.(options)
 			yield {
 				kind: 'paused',
 				turnId: f.turnId,
@@ -281,7 +281,7 @@ async function fixture({
 		takeover: () => {
 			operator = true
 		},
-		duringSend: (callback: () => void) => {
+		duringSend: (callback: (options: SendOptions) => void | Promise<void>) => {
 			duringSend = callback
 		},
 		duringResume: (callback: () => void) => {
@@ -463,6 +463,30 @@ describe('CLI explicit provider retry composition', () => {
 			}
 		},
 	)
+	it('goes on after a pause with the effort of the last message the reply took in', async () => {
+		const f = await fixture()
+		try {
+			f.duringSend(async (options) => {
+				const scopeId = (await f.runtime.liveInputStatus?.(f.sessionId))?.scopeId as string
+				await f.runtime.liveInput?.(f.sessionId, {
+					scopeId,
+					inputId: 'softer',
+					prompt: 'Go on',
+					effort: 'low',
+				})
+				options.inboundMessages?.()
+			})
+			await f.pause({ permissionMode: 'plan', effort: 'high' })
+			f.finish()
+			await f.retry()
+			expect(f.resume.mock.calls[0]?.[0]).toMatchObject({
+				effort: 'low',
+				model: { effort: 'low' },
+			})
+		} finally {
+			await f.runtime.close()
+		}
+	})
 	it('repeats the paused turn on the model chosen after it stopped, with the approval settings it began under', async () => {
 		const f = await fixture()
 		try {
