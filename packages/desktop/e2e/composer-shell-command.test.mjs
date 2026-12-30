@@ -205,3 +205,56 @@ test("with the worktree switch on, a command runs in the worktree", { timeout: 3
 		await dispose(w, { failed });
 	}
 });
+
+const ran = (w) => (existsSync(join(w.project, "ran")) ? readFileSync(join(w.project, "ran"), "utf8") : "");
+/** One case in a project's conversation, with a shell every computer has. */
+function flow(name, body) {
+	test(name, { timeout: 360000 }, async () => {
+		const w = await createWorld({ rules: RULES, tabs: "hidden", env: { SHELL: "/bin/sh" } });
+		let failed = true;
+		try {
+			await launch(w);
+			await openProject(w);
+			await body(w);
+			assert.deepEqual(w.faults, [], "the renderer raised no uncaught errors");
+			failed = false;
+		} finally {
+			await dispose(w, { failed });
+		}
+	});
+}
+
+flow("the keys that queue a message run no command during a reply", async (w) => {
+	await send(w, "keep-thinking");
+	await expect(w.page.getByRole("button", { name: "Stop" })).toBeVisible({ timeout: T });
+	// Where sending queues, the button says so of a message, not of a command, which runs at once.
+	await w.page.evaluate(() => window.namzu.setSettings({ followUpBehavior: "queue" }));
+	await box(w).click();
+	await w.page.keyboard.type("words");
+	await expect(w.page.getByRole("button", { name: "Queue message" })).toBeVisible({ timeout: T });
+	await box(w).fill("");
+	await w.page.keyboard.type("!echo once");
+	await expect(w.page.getByRole("button", { name: "Send message" })).toBeVisible();
+	await w.page.evaluate(() => window.namzu.setSettings({ followUpBehavior: "steer" }));
+	await expect(w.page.getByRole("button", { name: "Send to current reply" })).toBeVisible({ timeout: T });
+	for (const chord of ["Control+Enter", "Meta+Enter"]) await box(w).press(chord);
+	await w.page.keyboard.type(" >> ran");
+	await expect(box(w)).toHaveValue("echo once >> ran");
+	await w.page.keyboard.press("Tab");
+	await expect(box(w)).not.toBeFocused();
+	await expect(box(w)).toHaveValue("echo once >> ran");
+	// Enter runs it, also beside the reply.
+	await box(w).press("Enter");
+	await expect.poll(() => ran(w), { timeout: T }).toBe("once\n");
+});
+
+flow("Enter still held down runs no command written meanwhile", async (w) => {
+	await box(w).click();
+	await w.page.keyboard.down("Enter");
+	await w.page.keyboard.type("!echo held >> ran");
+	await w.page.keyboard.down("Enter");
+	await expect(box(w)).toHaveValue("echo held >> ran");
+	await w.page.keyboard.up("Enter");
+	await w.page.keyboard.press("Enter");
+	await expect.poll(() => ran(w), { timeout: T }).toBe("held\n");
+});

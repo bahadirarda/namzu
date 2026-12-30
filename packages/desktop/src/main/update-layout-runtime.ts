@@ -1,4 +1,5 @@
 import { win32 } from 'node:path'
+import { isSelfCheck } from './self-check.js'
 import type { HandoverResult } from './update-handover.js'
 import {
 	type ToolDeps,
@@ -26,8 +27,7 @@ export function selfCheckText(version: string): string {
 	return `namzu-app/${version}\nengine-protocol ${selfCheckEngineProtocol}\n`
 }
 
-/** True for the argument list of a health check: the app prints its answer and exits before any window. */
-export const isSelfCheck = (argv: readonly string[]): boolean => argv.includes('--self-check')
+export { isSelfCheck }
 
 export interface LayoutNote {
 	kind: 'updated' | 'rolled-back' | 'trial'

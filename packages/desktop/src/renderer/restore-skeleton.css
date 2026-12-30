@@ -99,3 +99,28 @@
 .restore-transcript-chip[data-width="ring"] {
 	width: 56px;
 }
+/* The choices under the restored box are the engine's: their places are kept, as the stand-in's
+   marks, and they are drawn once the conversation has been read. */
+.chat-stage[data-restoring] .composer-row-inner > * > * {
+	visibility: hidden;
+}
+.chat-stage[data-restoring] :is(.composer-row-start, .composer-row-end) {
+	position: relative;
+	min-height: var(--frame-below-height);
+}
+.chat-stage[data-restoring] :is(.composer-row-start, .composer-row-end)::before {
+	content: "";
+	position: absolute;
+	top: 7px;
+	bottom: 7px;
+	width: 50px;
+	border-radius: var(--radius-chip);
+	background: color-mix(in srgb, currentColor 8%, transparent);
+}
+.chat-stage[data-restoring] .composer-row-start::before {
+	left: 8px;
+}
+.chat-stage[data-restoring] .composer-row-end::before {
+	right: 8px;
+	width: 130px;
+}

@@ -23,15 +23,17 @@ export const HOLD_DROPPED_LINE =
 /**
  * What to do with a held send. It goes out only while the conversation in front is still the one it
  * was pressed in and `changed` says nothing it would take with it (words, attachments, model,
- * message settings) is different; anything else drops the hold and sends nothing.
+ * message settings) is different; anything else drops the hold and sends nothing. While its files are
+ * read or changed (`filesKnown` is false) nobody can say what it would take, so it waits for them.
  */
 export function releaseHeld(input: {
 	online: boolean
 	held: string | undefined
 	draftOwner: string
 	changed?: boolean
+	filesKnown: boolean
 }): 'send' | 'wait' | 'drop' | 'none' {
 	if (input.held === undefined) return 'none'
 	if (input.held !== input.draftOwner || input.changed) return 'drop'
-	return input.online ? 'send' : 'wait'
+	return input.online && input.filesKnown ? 'send' : 'wait'
 }

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from 'react'
+import { type ComponentProps, type ReactNode, useLayoutEffect, useRef } from 'react'
 import type { TranscriptSnapshot } from '../shared/transcript-snapshot.js'
 import { ComposerSurface } from './composer-surface.js'
 import { PlusIcon } from './icons.js'
@@ -7,6 +7,72 @@ import { PersonText } from './person-text.js'
 import { dateSeparatorLabel } from './transcript-layout.js'
 import { Button } from './ui/button.js'
 import './restore-skeleton.css'
+
+/**
+ * The transcript's box, or what a start draws in its place while the restored conversation is read.
+ * The box is made anew when that has been read, as it is after any restore.
+ */
+export function TranscriptFrame({
+	instead,
+	...box
+}: ComponentProps<'div'> & { instead?: ReactNode }) {
+	return instead ? <>{instead}</> : <div {...box} />
+}
+
+/**
+ * The last messages of a conversation that is being brought back after a start, drawn as saved and
+ * read only. The engine's own history replaces them as soon as it is read.
+ *
+ * Built from the live transcript's own parts (the same column, date line and message components and
+ * classes), so the swap to the live view moves nothing.
+ */
+export function RestoredWords({ snapshot }: { snapshot: TranscriptSnapshot }) {
+	const scroll = useRef<HTMLDivElement>(null)
+	// The live view follows the end of the conversation; the saved one starts there too.
+	useLayoutEffect(() => {
+		const el = scroll.current
+		if (el) el.scrollTop = el.scrollHeight
+	}, [])
+	return (
+		<div className="transcript" data-skeleton="restored-words" aria-busy="true" ref={scroll}>
+			<div className="conversation-body">
+				<div className="normal-transcript">
+					<div className="transcript-turn">
+						<p className="transcript-date-separator">
+							<time dateTime={new Date(snapshot.savedAt).toISOString()}>
+								{dateSeparatorLabel(snapshot.savedAt)}
+							</time>
+						</p>
+						{snapshot.messages.map((message, index) => (
+							<Message
+								// A saved picture never reorders: the position is its identity.
+								// biome-ignore lint/suspicious/noArrayIndexKey: fixed list, never reordered
+								key={index}
+								from={message.role}
+								className={`message ${message.role}`}
+							>
+								{message.role === 'user' ? (
+									<MessageContent className="message-bubble">
+										<PersonText text={message.text} />
+									</MessageContent>
+								) : (
+									<MessageContent
+										className="message-body"
+										text={message.text}
+										markdown
+										settled
+										diagrams
+									/>
+								)}
+								{message.role === 'assistant' && <div className="message-footer" aria-hidden />}
+							</Message>
+						))}
+					</div>
+				</div>
+			</div>
+		</div>
+	)
+}
 
 /**
  * Stands in for a conversation that is being brought back after a start when the last messages
@@ -18,12 +84,6 @@ import './restore-skeleton.css'
  * the controls under it become usable.
  */
 export function RestoreTranscript({ snapshot }: { snapshot: TranscriptSnapshot }) {
-	const scroll = useRef<HTMLDivElement>(null)
-	// The live view follows the end of the conversation; the saved one starts there too.
-	useLayoutEffect(() => {
-		const el = scroll.current
-		if (el) el.scrollTop = el.scrollHeight
-	}, [])
 	return (
 		<div
 			className="restore-transcript"
@@ -32,43 +92,7 @@ export function RestoreTranscript({ snapshot }: { snapshot: TranscriptSnapshot }
 			aria-busy="true"
 		>
 			<div className="conversation-lane">
-				<div className="transcript" ref={scroll}>
-					<div className="conversation-body">
-						<div className="normal-transcript">
-							<div className="transcript-turn">
-								<p className="transcript-date-separator">
-									<time dateTime={new Date(snapshot.savedAt).toISOString()}>
-										{dateSeparatorLabel(snapshot.savedAt)}
-									</time>
-								</p>
-								{snapshot.messages.map((message, index) => (
-									<Message
-										// A saved picture never reorders: the position is its identity.
-										// biome-ignore lint/suspicious/noArrayIndexKey: fixed list, never reordered
-										key={index}
-										from={message.role}
-										className={`message ${message.role}`}
-									>
-										{message.role === 'user' ? (
-											<MessageContent className="message-bubble">
-												<PersonText text={message.text} />
-											</MessageContent>
-										) : (
-											<MessageContent
-												className="message-body"
-												text={message.text}
-												markdown
-												settled
-												diagrams
-											/>
-										)}
-										{message.role === 'assistant' && <div className="message-footer" aria-hidden />}
-									</Message>
-								))}
-							</div>
-						</div>
-					</div>
-				</div>
+				<RestoredWords snapshot={snapshot} />
 			</div>
 			<div className="composer-wrap restore-transcript-dock" aria-disabled="true">
 				<div className="w-full shrink-0">

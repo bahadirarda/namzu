@@ -6586,6 +6586,8 @@ export class Operator {
 			await this.closeClient(client)
 			if (this.closing) throw error
 		}
+		// Asked before anyone is told the engine is up, so it is the first thing the engine reads.
+		if (view.status === 'ready') this.readFrontHistory(view.id)
 		this.emit({ kind: 'connection', project: { ...view } })
 		if (view.status === 'ready') {
 			this.clearLostErrors(view.id)
@@ -6593,6 +6595,24 @@ export class Operator {
 		}
 		this.persistDesktop()
 		return { ...view }
+	}
+	/**
+	 * Reads the saved conversations in front of a pane as soon as their project's engine can answer,
+	 * ahead of the lists and everything else a window asks a connected project. The window's own
+	 * read of one joins this one.
+	 */
+	private readFrontHistory(projectId: string): void {
+		const front = this.options.conversationsOpen?.()
+		if (!front || !this.projects.get(projectId)?.view.trusted) return
+		for (const session of this.conversations.values())
+			if (
+				session.view.projectId === projectId &&
+				session.restorePending &&
+				session.needsHistory &&
+				front.has(session.view.id)
+			)
+				// Nothing is said here: the window's own read tries again, and says why it could not.
+				void this.restoreConversationHistory(session).catch(() => undefined)
 	}
 	/** What a started engine says of its project: trust, Pal and the review modes it offers. */
 	private async readProjectStatus(project: Project, created?: CreatedProjectStart): Promise<void> {
@@ -17113,7 +17133,17 @@ export class Operator {
 	}
 	draft(sessionId: string): string {
 		if (this.releasedWhileClosing(sessionId)) return ''
-		return this.draftOwner(sessionId).draft
+		return (this.waitingDraft(sessionId) ?? this.draftOwner(sessionId)).draft
+	}
+	/**
+	 * The saved record of a conversation whose project is not connected yet. A start draws the box
+	 * of the tab it brings back before any engine is up, so its words are read and written here; the
+	 * conversation takes them when its project opens.
+	 */
+	private waitingDraft(ownerId: string) {
+		if (this.conversations.has(ownerId)) return undefined
+		const saved = this.savedDesktop?.conversations.find((item) => item.view.id === ownerId)
+		return saved && this.unconnectedProject(saved.view.projectId) ? saved : undefined
 	}
 	private startingDraftContext(ownerId: string) {
 		const projectOwner = projectDraftOwner(ownerId)
@@ -17557,7 +17587,7 @@ export class Operator {
 		if (conversation) conversation.draftRevision = (conversation.draftRevision ?? 0) + 1
 	}
 	saveDraft(sessionId: string, draft: string): void {
-		const session = this.draftOwner(sessionId)
+		const session = this.waitingDraft(sessionId) ?? this.draftOwner(sessionId)
 		this.assertDraftSpace(draft, session)
 		this.setDraft(sessionId, session, draft)
 		if (this.closing) this.persistDesktop()

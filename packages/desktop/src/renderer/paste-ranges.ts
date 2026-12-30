@@ -110,6 +110,40 @@ export function splitAtBlocks(
 	return { inWords, behind }
 }
 
+interface PastedPart {
+	draft: string
+	/** The words the draft begins with, before the blocks shown as chips. */
+	words: string
+	ranges: readonly PasteRange[]
+}
+
+/**
+ * The ranges of two drafts put together in `box`, which begins with `words`: those of the first and,
+ * at the end of them, those of the second. The blocks of both follow, in that order.
+ */
+export function joinRanges(
+	first: PastedPart,
+	second: PastedPart,
+	box: string,
+	words: string,
+): readonly PasteRange[] {
+	const joined: PasteRange[] = []
+	let from = words.length
+	for (const part of [first, second]) {
+		const at = part === first ? 0 : words.length - part.words.length
+		const { inWords, behind } = splitAtBlocks(part.ranges, part.draft, part.words)
+		for (const range of inWords)
+			joined.push({ ...range, start: range.start + at, end: range.end + at })
+		for (const range of behind) {
+			const start = box.indexOf(range.text, from)
+			if (start < 0) continue
+			from = start + range.text.length
+			joined.push({ ...range, start, end: from })
+		}
+	}
+	return joined.sort((a, b) => a.start - b.start)
+}
+
 /** The ranges that still hold exactly what was pasted, as the engine takes them. */
 export function confirmedRanges(
 	ranges: readonly PasteRange[] | undefined,

@@ -7,10 +7,19 @@ import { joinComposed } from '../shared/composed-message.js'
 import { readShellRecord, shellLine } from '../shared/shell-record.js'
 import { shellDraftKey } from '../shared/state-registry.js'
 import { readReferenceDraft } from './line-reference.js'
+import { ViewStateStorage, viewState } from './view-state.js'
 
 export { shellDraftKey }
 
 type Marks = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
+
+/** What a box that only waits for another one is called by: this window's alone, and never saved. */
+export const AHEAD_BOX = 'typed-ahead:'
+const aheadMarks = new ViewStateStorage()
+
+/** Where the mark of a box is kept. */
+export const marksOf = (owner: string): ViewStateStorage =>
+	owner.startsWith(AHEAD_BOX) ? aheadMarks : viewState
 
 export const holdsCommand = (marks: Marks, owner: string): boolean =>
 	marks.getItem(shellDraftKey(owner)) === '1'

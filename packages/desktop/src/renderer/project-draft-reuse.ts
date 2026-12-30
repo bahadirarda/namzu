@@ -26,6 +26,23 @@ export function reusableProjectDraft({
 	return candidate
 }
 
+/**
+ * The conversation a pane may take for a project's draft: the one it opened last, else the newest
+ * empty one. One in another pane or window (`elsewhere`) is that one's, and cannot be shown here too.
+ */
+export function draftCandidate(
+	remembered: string | undefined,
+	conversations: Parameters<typeof emptyProjectConversation>[0],
+	projectId: string,
+	elsewhere: ReadonlySet<string>,
+): string | undefined {
+	if (remembered !== undefined && !elsewhere.has(remembered)) return remembered
+	return emptyProjectConversation(
+		conversations.filter((item) => !elsewhere.has(item.id)),
+		projectId,
+	)
+}
+
 /** The title a conversation keeps until its first message names it. */
 export const EMPTY_CONVERSATION_TITLE = 'New conversation'
 

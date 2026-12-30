@@ -5,7 +5,7 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { createWorld, dispose, expect, launch, openProjectHome, relaunch, send } from "./harness.mjs";
+import { createWorld, dispose, expect, launch, openProject, openProjectHome, relaunch, send } from "./harness.mjs";
 
 const T = 60000;
 const SHOTS = process.env.DRAFT_SHOTS;
@@ -72,6 +72,8 @@ test(
 			await expect(box(world)).toBeVisible({ timeout: T });
 			await pastRow(world).click();
 			await expect(box(world)).toHaveValue("past text", { timeout: T });
+			// Its words are shown before its project is connected, and New only knows the project after that.
+			await expect(world.page.getByRole("button", { name: "Send message" })).toBeEnabled({ timeout: T });
 			await newConversation(world).click();
 			await expect(box(world)).toHaveValue("new text", { timeout: T });
 			await expect(chip(world)).toBeVisible({ timeout: T });
@@ -88,3 +90,32 @@ test(
 		}
 	},
 );
+
+test("New makes a conversation here when the project's empty one is in the other pane", { timeout: 240000 }, async () => {
+	const world = await createWorld({ tabs: "shown", rules: [{ match: /./, steps: [{ text: "An answer." }] }] });
+	let failed = true;
+	try {
+		await launch(world);
+		await openProject(world);
+		await send(world, "first question");
+		await expect(world.page.getByText("An answer.", { exact: true })).toBeVisible({ timeout: T });
+		await world.page.getByRole("button", { name: "New conversation tab" }).first().click({ button: "right" });
+		await world.page.getByRole("menuitem", { name: "New conversation to the right" }).click();
+		const boxOf = (n) => world.page.locator(".workspace-canvas-pane").nth(n).locator("textarea");
+		await expect(world.page.locator(".workspace-canvas-pane")).toHaveCount(2, { timeout: T });
+		await expect(boxOf(1)).toBeEditable({ timeout: T });
+		const right = await boxOf(1).getAttribute("data-draft-owner");
+		const left = await boxOf(0).getAttribute("data-draft-owner");
+		await boxOf(0).click();
+		await newConversation(world).click();
+		await expect(boxOf(0)).not.toHaveAttribute("data-draft-owner", left, { timeout: T });
+		await expect(boxOf(0)).not.toHaveAttribute("data-draft-owner", right);
+		await expect(boxOf(0)).toBeEditable({ timeout: T });
+		await expect(boxOf(1)).toHaveAttribute("data-draft-owner", right);
+		await boxOf(0).fill("written on the left");
+		await expect(boxOf(1)).toHaveValue("");
+		failed = false;
+	} finally {
+		await dispose(world, { failed });
+	}
+});

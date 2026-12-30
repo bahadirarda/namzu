@@ -1,3 +1,4 @@
+import { existsSync, readFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -15,11 +16,12 @@ afterEach(async () => {
 	await Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true, force: true })))
 })
 
-async function setup(blank: string[] = []) {
+async function setup(blank: string[] = [], front: string[] = []) {
+	const requests = join(tmpRoot('namzu-expected-log-'), 'requests')
 	const root = tmpRoot('namzu-expected-')
 	const path = tmpRoot('namzu-expected-folder-')
 	const palPath = tmpRoot('namzu-expected-pal-')
-	directories.push(root, path, palPath)
+	directories.push(root, path, palPath, join(requests, '..'))
 	new DesktopConversationStore(root).write({
 		version: 1,
 		projects: [
@@ -70,13 +72,30 @@ async function setup(blank: string[] = []) {
 		{
 			program: process.execPath,
 			args: [fileURLToPath(new URL('./__fixtures__/rpc-process.mjs', import.meta.url))],
-			env: { ...process.env },
+			env: { ...process.env, FIXTURE_REQUEST_LOG: requests },
 		},
 		(event) => events.push(event),
 		root,
+		undefined,
+		undefined,
+		undefined,
+		undefined,
+		{ conversationsOpen: () => new Set(front) },
 	)
 	owners.push(owner)
-	return { owner, path, palPath, events }
+	/** What the engine has been asked so far, as far as it has written it down. */
+	const asked = (): { method: string; params?: { sessionId?: string } }[] =>
+		existsSync(requests)
+			? readFileSync(requests, 'utf8')
+					.split('\n')
+					.filter(Boolean)
+					.map((line) => JSON.parse(line))
+			: []
+	const reads = () =>
+		asked()
+			.filter((row) => row.method === 'namzu/conversations/history')
+			.map((row) => row.params?.sessionId)
+	return { owner, path, palPath, events, reads, asked }
 }
 
 it('lists a folder that is waiting to reopen as connecting, with the id it will connect under', async () => {
@@ -305,4 +324,45 @@ it('lists a chat folder that is waiting to reopen as a chat, never as a project'
 			.filter((item) => !item.isChat)
 			.map((item) => item.name),
 	).toEqual(['a-real-project'])
+})
+
+it('reads and keeps the words of a saved conversation before its folder is connected', async () => {
+	const { owner, path } = await setup(['blank'])
+	owner.expectProjects([path])
+	// A start draws this conversation's box before the engine is up.
+	expect(owner.draft('blank')).toBe('half a thought')
+	owner.saveDraft('blank', 'half a thought, and the rest')
+	expect(owner.draft('blank')).toBe('half a thought, and the rest')
+	const project = await owner.openProject(path)
+	// The connected conversation takes the words written meanwhile.
+	expect(owner.draft('blank')).toBe('half a thought, and the rest')
+	expect(project.id).toBe('project')
+})
+
+it('does not answer a draft of a conversation whose folder nobody is bringing back', async () => {
+	const { owner } = await setup(['blank'])
+	expect(() => owner.draft('blank')).toThrow()
+	expect(() => owner.saveDraft('blank', 'words')).toThrow()
+})
+
+it('reads the saved conversation in front as its engine connects, and reads it once', async () => {
+	const { owner, path, reads, asked } = await setup([], ['saved'])
+	const project = await owner.openProject(path)
+	// The engine answers in the order it is asked, so what was asked before this list is written down.
+	await owner.listConversations(project.id)
+	expect(reads()).toEqual(['runtime-saved'])
+	const methods = asked().map((row) => row.method)
+	expect(methods.indexOf('namzu/conversations/history')).toBeLessThan(
+		methods.indexOf('namzu/conversations/list'),
+	)
+	// The window's own read uses what was read.
+	await owner.openConversation(project.id, 'saved')
+	expect(reads()).toEqual(['runtime-saved'])
+})
+
+it('reads no conversation nobody has in front', async () => {
+	const { owner, path, reads } = await setup()
+	const project = await owner.openProject(path)
+	await owner.listConversations(project.id)
+	expect(reads()).toEqual([])
 })

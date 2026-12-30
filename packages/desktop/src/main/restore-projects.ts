@@ -13,6 +13,19 @@ export interface RestoreOptions {
 }
 
 /**
+ * The order saved projects are started in: those of the first set, then those of the next, then the
+ * rest, each in the order they had. With more projects than start at once, the one on screen does
+ * not wait behind projects nobody is looking at.
+ */
+export function onScreenFirst(paths: readonly string[], ...sets: ReadonlySet<string>[]): string[] {
+	const rank = (path: string) => {
+		const at = sets.findIndex((set) => set.has(path))
+		return at < 0 ? sets.length : at
+	}
+	return [...paths].sort((a, b) => rank(a) - rank(b))
+}
+
+/**
  * Opens the saved projects a few at a time. Each project is a runtime process of its own that
  * costs a cold start, so one after another makes opening take their sum; a small pool takes
  * about the time of the slowest. Paths are started in the given order, and a failure in one

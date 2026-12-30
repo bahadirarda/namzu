@@ -286,3 +286,104 @@ flow("a refused file is said at the box, and Delete on a chip takes it off", asy
 	await expect(chip(w, "extra.txt")).toHaveCount(0, { timeout: T });
 	await expect(box(w)).toBeFocused();
 });
+
+/** The answer to a request of the page comes when the flow says. */
+async function holdAnswer(w, name) {
+	await w.app.evaluate(({ ipcMain }, channel) => {
+		const answer = ipcMain._invokeHandlers.get(channel);
+		const held = new Promise((release) => {
+			globalThis.__answer = release;
+		});
+		globalThis.__asked = false;
+		ipcMain._invokeHandlers.set(channel, async (...args) => {
+			const value = await answer(...args);
+			globalThis.__asked = true;
+			await held;
+			return value;
+		});
+	}, `namzu:${name}`);
+	return {
+		asked: () => expect.poll(() => w.app.evaluate(() => globalThis.__asked), { timeout: T }).toBe(true),
+		answer: () => w.app.evaluate(() => globalThis.__answer()),
+	};
+}
+
+flow("what is typed while a waiting message comes back stays behind it, and waits for Enter", async (w) => {
+	await startHeldReply(w);
+	await queue(w, "bekleyen-mesaj");
+	await expect(rows(w)).toHaveCount(1);
+	const back = await holdAnswer(w, "takeQueued");
+	await box(w).press("Alt+ArrowUp");
+	await back.asked();
+	await w.page.keyboard.type("sonradan-yazilan");
+	await expect(box(w)).toHaveValue("sonradan-yazilan");
+	await w.page.keyboard.press("Enter");
+	await back.answer();
+	await expect(box(w)).toHaveValue(/^bekleyen-mesaj\s+sonradan-yazilan$/, { timeout: T });
+	await expect(w.page.getByText(/^Not sent/).first()).toBeVisible({ timeout: T });
+	await finishReply(w);
+	assert.equal(asked(w, "sonradan-yazilan"), false);
+	assert.equal(asked(w, "bekleyen-mesaj"), false);
+});
+
+flow("a waiting message brought back does not go with an Enter pressed for a file alone", async (w) => {
+	await startHeldReply(w);
+	await queue(w, "bekleyen-mesaj");
+	await expect(rows(w)).toHaveCount(1);
+	await holdChooser(w);
+	await addFiles(w);
+	await box(w).press("Enter");
+	await expect(sending(w)).toBeVisible({ timeout: T });
+	await box(w).press("Alt+ArrowUp");
+	await expect(box(w)).toHaveValue("bekleyen-mesaj", { timeout: T });
+	await choose(w, "extra.txt");
+	await expect(chip(w, "extra.txt")).toBeVisible({ timeout: T });
+	await expect(w.page.getByText(/^Not sent/).first()).toBeVisible({ timeout: T });
+	await expect(box(w)).toHaveValue("bekleyen-mesaj");
+	await finishReply(w);
+	assert.equal(asked(w, "bekleyen-mesaj"), false);
+});
+
+flow("words written while a missing model is looked for again stay in the box", async (w) => {
+	await send(w, "once-gonderilen");
+	await expect(w.page.getByText("Scripted default reply.", { exact: true })).toBeVisible({ timeout: T });
+	// The conversation's own service is gone from the list and another one stands there, until it is looked for.
+	await w.app.evaluate(({ ipcMain }) => {
+		const channel = "namzu:providers";
+		const answer = ipcMain._invokeHandlers.get(channel);
+		const held = new Promise((release) => {
+			globalThis.__found = release;
+		});
+		globalThis.__looked = false;
+		ipcMain._invokeHandlers.set(channel, async (event, id, session, again) => {
+			const view = await answer(event, id, session, again);
+			if (again && globalThis.__look) {
+				globalThis.__looked = true;
+				await held;
+				return view;
+			}
+			const [own] = view.available;
+			const other = { ...own, id: "other", label: "Other" };
+			return { ...view, available: [other], selected: { id: "other", model: own.defaultModel } };
+		});
+	});
+	await w.page.reload();
+	await expect(box(w)).toBeEnabled({ timeout: T });
+	await expect(w.page.getByText("Scripted default reply.", { exact: true })).toBeVisible({ timeout: T });
+	await box(w).fill("ilk-yazilan");
+	await w.app.evaluate(() => {
+		globalThis.__look = true;
+	});
+	await expect(w.page.getByRole("button", { name: "Send message" })).toBeEnabled({ timeout: T });
+	await box(w).press("Enter");
+	await expect.poll(() => w.app.evaluate(() => globalThis.__looked), { timeout: T }).toBe(true);
+	await box(w).press("End");
+	await w.page.keyboard.type(" sonradan-eklenen");
+	await w.app.evaluate(() => globalThis.__found());
+	await expect(w.page.getByText(/^Not sent/).first()).toBeVisible({ timeout: T });
+	await expect(box(w)).toHaveValue("ilk-yazilan sonradan-eklenen");
+	// Enter sends the whole of it, on the service that is back.
+	await box(w).press("Enter");
+	await expect.poll(() => asked(w, "ilk-yazilan sonradan-eklenen"), { timeout: T }).toBe(true);
+	assert.equal(w.model.requests.some((r) => users(r).some((text) => /ilk-yazilan$/.test(text))), false);
+});

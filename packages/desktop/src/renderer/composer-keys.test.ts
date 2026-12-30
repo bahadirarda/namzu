@@ -71,6 +71,26 @@ describe('Tab', () => {
 	})
 })
 
+describe('a command line during a reply', () => {
+	const line = (overrides: Partial<ComposerKeyInput> = {}) =>
+		decideComposerKey(input({ value: 'ls', hasDraft: true, commandDuring: true, ...overrides }))
+			.action
+
+	it('is run by Enter, and not by a key that queues a message', () => {
+		expect(line()).toBe('send')
+		expect(line({ key: 'Tab' })).toBe('none')
+		for (const chord of [{ ctrlKey: true }, { metaKey: true }]) {
+			expect(line(chord)).toBe('refused')
+			// With no reply to wait for, and where the chord is what sends, it runs the command.
+			expect(line({ ...chord, commandDuring: false })).toBe('send')
+			expect(line({ ...chord, enterBehavior: 'always' })).toBe('send')
+			expect(line({ ...chord, overrides: { 'send-message': 'Ctrl+Enter' } })).toBe(
+				chord.ctrlKey ? 'send' : 'refused',
+			)
+		}
+	})
+})
+
 describe('ArrowUp', () => {
 	it('takes the newest waiting message back from an empty box before it recalls history', () => {
 		expect(

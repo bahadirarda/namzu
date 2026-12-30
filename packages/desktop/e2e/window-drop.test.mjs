@@ -89,3 +89,52 @@ test("the drop overlay covers the conversation area and says what a drop does; t
 		await dispose(world, { failed });
 	}
 });
+
+test("a file dropped while the first message makes its conversation goes with the next one", { timeout: 240000 }, async () => {
+	const world = await createWorld({ tabs: "shown", title: "Drops", rules: [{ match: /./, steps: [{ text: "An answer." }] }] });
+	let failed = true;
+	try {
+		await launch(world);
+		await openProject(world);
+		const box = world.page.getByRole("textbox", { name: "Message Namzu" });
+		// With its only tab closed the pane shows a box that has no conversation yet.
+		await world.page.keyboard.press("ControlOrMeta+W");
+		await expect(box).toHaveAttribute("data-draft-owner", /^project:/, { timeout: T });
+		await expect(box).toBeEnabled({ timeout: T });
+		// The conversation is made, and the file is taken in, only when the flow says.
+		await world.app.evaluate(({ ipcMain }) => {
+			globalThis.__asked = {};
+			globalThis.__go = {};
+			for (const call of ["newConversation", "addAttachments"]) {
+				const answer = ipcMain._invokeHandlers.get(`namzu:${call}`);
+				const held = new Promise((release) => {
+					globalThis.__go[call] = release;
+				});
+				ipcMain._invokeHandlers.set(`namzu:${call}`, async (...args) => {
+					globalThis.__asked[call] = true;
+					await held;
+					return answer(...args);
+				});
+			}
+		});
+		await send(world, "first words");
+		await expect.poll(() => world.app.evaluate(() => globalThis.__asked.newConversation), { timeout: T }).toBe(true);
+		await world.page.evaluate(dragEvent("dragenter", [["notes.txt", 0, "text"]]));
+		await world.page.evaluate(dragEvent("drop", [["notes.txt", 0, "text"]]));
+		await box.click();
+		await world.page.keyboard.type("next words");
+		await world.page.keyboard.press("Enter");
+		await world.app.evaluate(() => globalThis.__go.newConversation());
+		// The first reply is over before the next message goes.
+		await expect(world.page.getByText("An answer.", { exact: true })).toBeVisible({ timeout: T });
+		await expect(world.page.getByText("Namzu finished replying.")).toHaveCount(1, { timeout: T });
+		await world.app.evaluate(() => globalThis.__go.addAttachments());
+		const asked = () => world.model.requests.map((request) => JSON.stringify(request)).filter((text) => text.includes("next words"));
+		await expect.poll(() => asked().length, { timeout: T }).toBeGreaterThan(0);
+		if (!asked()[0].includes("plain notes")) throw new Error("the next message went without its file");
+		await expect(world.page.getByText(/files weren’t added/)).toHaveCount(0);
+		failed = false;
+	} finally {
+		await dispose(world, { failed });
+	}
+});

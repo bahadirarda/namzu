@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
 
-import { addPaste, confirmedRanges, isMaterialPaste, trackEdit } from './paste-ranges.js'
+import {
+	addPaste,
+	confirmedRanges,
+	isMaterialPaste,
+	joinRanges,
+	trackEdit,
+} from './paste-ranges.js'
 
 const PASTE = 'line one\nline two\nline three\nline four'
 
@@ -52,5 +58,40 @@ describe('pasted stretches while the person edits', () => {
 
 	it('is empty once the box is cleared', () => {
 		expect(trackEdit(ranges, box, '')).toEqual([])
+	})
+})
+
+describe('pasted stretches of two boxes put together', () => {
+	const pasted = (before: string) => {
+		const draft = before + PASTE
+		return { draft, words: draft, ranges: addPaste([], draft, before.length, PASTE) }
+	}
+
+	it('stay known where the words of the second box go, also with a line break between', () => {
+		const first = pasted('one: ')
+		const second = pasted('two: ')
+		for (const gap of ['', '\n']) {
+			const box = first.draft + gap + second.draft
+			const at = first.draft.length + gap.length + 5
+			expect(confirmedRanges(joinRanges(first, second, box, box), box)).toEqual([
+				{ start: 5, end: 5 + PASTE.length },
+				{ start: at, end: at + PASTE.length },
+			])
+		}
+	})
+
+	it('go behind the words of both where they stand in a block', () => {
+		const chip = `\n\n<${PASTE}>`
+		const first = { draft: `held${chip}`, words: 'held', ranges: [] }
+		const at = 'typed'.length + 3
+		const second = {
+			draft: `typed${chip}`,
+			words: 'typed',
+			ranges: [{ start: at, end: at + PASTE.length, text: PASTE }],
+		}
+		const box = `heldtyped\n\n<${PASTE}>`
+		expect(confirmedRanges(joinRanges(first, second, box, 'heldtyped'), box)).toEqual([
+			{ start: 12, end: 12 + PASTE.length },
+		])
 	})
 })

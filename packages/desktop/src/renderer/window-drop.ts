@@ -75,6 +75,25 @@ export function refuseDrops(): void {
 	windowDrop.say(NOT_READY)
 }
 
+/** Which box files waiting to be added belong to. */
+export function dropBoxKey(
+	sessionId: string | undefined,
+	draftOwner: string | undefined,
+): string | undefined {
+	// The home's box keeps its files whichever place is picked for it; a restored conversation's box
+	// is named by its owner before its id is known.
+	return draftOwner?.startsWith('project:') ? sessionId : (draftOwner ?? sessionId)
+}
+
+/** The key of files that wait, once a conversation was `made` from the home's box they wait for. */
+export function dropKeyOnceMade(
+	waiting: string | undefined,
+	box: string | undefined,
+	made: boolean,
+): string | undefined {
+	return made && !waiting ? box : waiting
+}
+
 /**
  * Of the files waiting for a box to take them, the ones `sessionId` may have: its own. Files that
  * waited for another conversation are said to be left out, never dropped in silence.

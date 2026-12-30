@@ -13,7 +13,7 @@
 		"desktop-app"
 	],
 	"type": "module",
-	"main": "dist/main/index.js",
+	"main": "dist/main/bootstrap.js",
 	"license": "MIT",
 	"scripts": {
 		"build": "node scripts/kernel/write-keys.mjs && tsc --build && vite build && vite build --config vite.viewer.config.ts && node scripts/retain-notices.mjs",

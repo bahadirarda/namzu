@@ -94,8 +94,9 @@ export function restoreDecision(input: {
 }
 
 /**
- * A saved tab nothing was ever sent in, in a folder that is connected and trusted: all its screen
- * shows is known without the list of all conversations, which is read from their logs. A folder
+ * A saved tab in a folder that is connected and trusted is opened from what was saved of it, without
+ * waiting for the lists of conversations: main holds every saved tab of an open project and reads it
+ * from that project alone, while a list is read from the logs of every conversation in it. A folder
  * that is not trusted or is gone keeps its own screen, so those still wait.
  */
 export function opensBeforeList(
@@ -103,11 +104,7 @@ export function opensBeforeList(
 	folder: ProjectView | undefined,
 ): saved is ConversationView {
 	return Boolean(
-		saved?.unsent &&
-			!saved.palId &&
-			folder?.status === 'ready' &&
-			folder.trusted &&
-			!folder.missing,
+		saved && !saved.palId && folder?.status === 'ready' && folder.trusted && !folder.missing,
 	)
 }
 
