@@ -345,7 +345,7 @@ async function main() {
 	if (out === repoRoot || out.startsWith(`${repoRoot}/`) || out.startsWith(`${repoRoot}\\`))
 		throw new Error('Stage outside the repository; build output does not belong in Git.')
 	const desktop = JSON.parse(readFileSync(join(pkgRoot, 'package.json'), 'utf8'))
-	if (!existsSync(join(pkgRoot, 'dist/main/index.js')))
+	if (!existsSync(join(pkgRoot, 'dist/main/bootstrap.js')))
 		throw new Error('Build first: pnpm -r build')
 	rmSync(out, { recursive: true, force: true })
 	mkdirSync(out, { recursive: true })
@@ -369,7 +369,7 @@ async function main() {
 				homepage: 'https://namzu.ai',
 				license: desktop.license,
 				type: 'module',
-				main: 'dist/main/index.js',
+				main: 'dist/main/bootstrap.js',
 				dependencies,
 			},
 			null,

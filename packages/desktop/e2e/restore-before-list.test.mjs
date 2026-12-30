@@ -2,7 +2,8 @@
 // with its draft and takes words, sending opens once the engine is ready, and the list fills the
 // sidebar when it arrives. A conversation that turns out to be gone keeps what was typed and leaves no
 // record behind, and stored words that are read late are not lost to letters typed meanwhile. One that
-// was written in from another window comes back with those words, not the ones it left with.
+// was written in from another window comes back with those words, not the ones it left with. A
+// conversation with words in it is shown before the list too.
 // Run: pnpm --filter @namzu/desktop build && node --test e2e/restore-before-list.test.mjs
 import assert from "node:assert/strict";
 import { dirname, resolve } from "node:path";
@@ -101,6 +102,50 @@ test("a new conversation is drawn before the list of conversations arrives", { t
 		failed = false;
 	} finally {
 		await dispose(world, { failed, allow: [...ALLOWED, GONE] });
+	}
+});
+
+test("the words of the conversation in front do not wait for the list, and one no list has is said to be", { timeout: 300000 }, async () => {
+	const world = await createWorld({
+		tabs: "hidden",
+		mainPreload: HOLD_LIST,
+		rules: [{ match: /alpha question/, steps: [{ text: "alpha answer" }] }],
+	});
+	const rows = () => world.page.locator("nav.conversations li[data-thread-item]", { hasText: "alpha question" });
+	const said = () => world.page.getByText("This conversation could not be loaded. Reconnect its project or try again.").first();
+	let failed = true;
+	try {
+		await launch(world);
+		await openProjectHome(world);
+		await send(world, "alpha question");
+		await expect(world.page.getByText("alpha answer", { exact: true })).toBeVisible({ timeout: T });
+		await expect(rows()).toHaveCount(1, { timeout: T });
+		const id = await box(world).getAttribute("data-draft-owner");
+
+		const env = world.env;
+		world.env = { ...env, NAMZU_E2E_HOLD_LIST: "1" };
+		await relaunch(world);
+		// The engine is ready; the lists are still held.
+		await main(world, "__releaseReady");
+		await expect(world.page.getByText("alpha answer", { exact: true })).toBeVisible({ timeout: T });
+		await expect(box(world)).toHaveAttribute("data-draft-owner", id);
+		await main(world, "__releaseList");
+		await expect(rows()).toHaveCount(1, { timeout: T });
+		await expect(world.page.getByText("alpha answer", { exact: true })).toBeVisible();
+		await expect(said()).toHaveCount(0);
+
+		// Its list comes back without it: the window says what it said when it waited for the list.
+		world.env = { ...env, NAMZU_E2E_HOLD_LIST: "1", NAMZU_E2E_UNLISTED: id };
+		await relaunch(world);
+		await main(world, "__releaseReady");
+		await expect(world.page.getByText("alpha answer", { exact: true })).toBeVisible({ timeout: T });
+		await main(world, "__releaseList");
+		await expect(said()).toBeVisible({ timeout: T });
+		await expect(world.page.getByText("alpha answer", { exact: true })).toHaveCount(0);
+		assert.deepEqual(world.faults, []);
+		failed = false;
+	} finally {
+		await dispose(world, { failed });
 	}
 });
 

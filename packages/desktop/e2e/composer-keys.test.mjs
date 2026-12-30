@@ -47,6 +47,8 @@ const HOME = process.platform === "darwin" ? "Meta+ArrowLeft" : "Home";
 const END = process.platform === "darwin" ? "Meta+ArrowRight" : "End";
 const PAGE_END = process.platform === "darwin" ? "Meta+ArrowDown" : "Control+End";
 const box = (w) => w.page.getByRole("textbox", { name: "Message Namzu" });
+/** The same box, also while an open list makes it a combobox. */
+const line = (w) => w.page.getByLabel("Message Namzu", { exact: true });
 const rows = (w) => w.page.locator("[data-pending-tail] [data-pending-message-id]");
 const counter = (w) => w.page.locator("[data-history-counter]");
 
@@ -164,6 +166,32 @@ flow("Ctrl+Enter holds a message for after the reply and Enter steers it into th
 	await expect(w.page.locator("[data-message-role=assistant]", { hasText: "Ucuncu cevap." })).toHaveCount(1, { timeout: T });
 	assert.equal(startedWith(w, "ucuncu-mesaj"), 1, "the held message started exactly one turn");
 	await expect(rows(w)).toHaveCount(0, { timeout: T });
+});
+
+flow("a held Enter or Tab picks nothing from an open list, and a held arrow walks it", {}, async (w) => {
+	const before = w.model.requests.length;
+	const rowAt = (n) => w.page.getByRole("option").nth(n);
+	for (const held of ["Enter", "Tab"]) {
+		// Down before there is a list; what comes once it is open are the repeats of that press.
+		await box(w).click();
+		await w.page.keyboard.down(held);
+		await line(w).click();
+		await w.page.keyboard.type("/ini");
+		await expect(rowAt(0)).toHaveAttribute("aria-selected", "true", { timeout: T });
+		await w.page.keyboard.down(held);
+		await w.page.keyboard.up(held);
+		await expect(line(w)).toBeFocused();
+		await expect(line(w)).toHaveValue("/ini");
+		await expect(rowAt(0)).toBeVisible();
+		await line(w).fill("");
+	}
+	await w.page.keyboard.type("/");
+	await expect(rowAt(0)).toHaveAttribute("aria-selected", "true", { timeout: T });
+	await w.page.keyboard.down("ArrowDown");
+	await w.page.keyboard.down("ArrowDown");
+	await w.page.keyboard.up("ArrowDown");
+	await expect(rowAt(2)).toHaveAttribute("aria-selected", "true");
+	assert.equal(w.model.requests.length, before, "nothing was sent");
 });
 
 flow("Ctrl+Enter in the message box never answers an approval card", { access: false }, async (w) => {

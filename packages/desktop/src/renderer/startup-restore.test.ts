@@ -294,12 +294,12 @@ describe('opensBeforeList', () => {
 		status: 'ready' as const,
 		trusted: true,
 	}
-	it('draws a saved conversation nothing was sent in, in a connected and trusted folder', () => {
+	it('opens a saved conversation in a connected and trusted folder', () => {
 		expect(opensBeforeList(saved, folder)).toBe(true)
+		expect(opensBeforeList({ ...saved, unsent: undefined }, folder)).toBe(true)
 	})
 	it('waits for the list for anything else, so that each keeps its own screen', () => {
 		expect(opensBeforeList(undefined, folder)).toBe(false)
-		expect(opensBeforeList({ ...saved, unsent: undefined }, folder)).toBe(false)
 		expect(opensBeforeList({ ...saved, palId: 'pal' }, folder)).toBe(false)
 		expect(opensBeforeList(saved, undefined)).toBe(false)
 		expect(opensBeforeList(saved, { ...folder, trusted: false })).toBe(false)

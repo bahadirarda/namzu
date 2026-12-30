@@ -5,6 +5,7 @@
 import type { ConversationView, DraftSettings } from '../shared/protocol.js'
 import { currentReviewMode } from '../shared/review-modes.js'
 import { EMPTY_CONVERSATION_TITLE } from './project-draft-reuse.js'
+import { personWords } from './shell-mode.js'
 
 /**
  * The tab the home of a pane is held over: the one that was in front, or in a pane that had none the
@@ -48,10 +49,18 @@ export function chatTaken(
 	)
 }
 
-/** A press on Enter that waits for the box: the words it was pressed on, and how they were to go. */
-export interface HeldPress {
+/** What a box holds: at Enter, and once what Enter waited for is there. */
+export interface BoxHeld {
 	owner: string
 	words: string
+	/** Its files, as one string; none while they are read or added, so nothing is known of them. */
+	files?: string
+	/** How often it was edited, where the same words written anew are not what Enter was pressed on. */
+	edits?: number
+}
+
+/** A press on Enter that waits for the box: what it was pressed on, and how that was to go. */
+export interface HeldPress extends BoxHeld {
 	delivery: 'current' | 'queue'
 	/** The model, mode and place as they were, for a press that waits for files. */
 	choices?: string
@@ -61,6 +70,43 @@ export interface HeldPress {
 	stay?: boolean
 	/** Pressed while the picked conversation was still being read: it waits for the read. */
 	reading?: boolean
+	/** Pressed in a new conversation whose place was not ready: the worktree asked for then. */
+	place?: { worktree: string }
+	/** Files dropped before Enter are being put in: they belong to it. */
+	adding?: boolean
+}
+
+/**
+ * Whether Enter on these words runs something: a "!" line, or a "/name" one. A path
+ * ("/usr/bin is full") is a message.
+ */
+export function readsAsCommand(words: string): boolean {
+	return /^(?:!|\/[^\s/]+(?:\s|$))/.test(words)
+}
+
+/** Whether a box holds something Enter runs; `marked` says it is a command line typed after "!". */
+export function runsSomething(box: string, marked: boolean): boolean {
+	return marked || readsAsCommand(personWords(box))
+}
+
+/** Whether a box still holds exactly what it held at Enter. */
+export function boxUnchanged(atEnter: BoxHeld, now: BoxHeld): boolean {
+	return (
+		now.owner === atEnter.owner &&
+		now.words === atEnter.words &&
+		(atEnter.edits === undefined || now.edits === atEnter.edits) &&
+		(now.files === undefined || atEnter.files === undefined || now.files === atEnter.files)
+	)
+}
+
+/**
+ * The one answer to whether an Enter that waited may be carried out with nobody pressing again: the
+ * box holds exactly the words and files it was pressed on, and they are a message. A press that
+ * takes the pane elsewhere has ended the wait before this is asked. On a no the words stay in their
+ * box, which says that they were not sent.
+ */
+export function goesByItself(atEnter: BoxHeld, now: BoxHeld & { marked: boolean }): boolean {
+	return boxUnchanged(atEnter, now) && !runsSomething(now.words, now.marked)
 }
 
 /** A kept press goes out as it was pressed: a person who chose to stay stays. */
@@ -117,7 +163,8 @@ export function pressOnceMade(
 	made: string,
 	staying: boolean,
 ): HeldPress | undefined {
-	return !staying && press?.owner === box ? { ...press, owner: made } : press
+	// The files that moved there were the box's own; the host may name them anew.
+	return !staying && press?.owner === box ? { ...press, owner: made, files: undefined } : press
 }
 
 /**

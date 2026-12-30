@@ -3,6 +3,8 @@ import {
 	DROP_NO_CONVERSATION,
 	DROP_PROMPT,
 	carriesFiles,
+	dropBoxKey,
+	dropKeyOnceMade,
 	installWindowDrop,
 	waitingDropsFor,
 	windowDrop,
@@ -172,4 +174,19 @@ it('gives waiting files to their own conversation and says so when another took 
 	expect(windowDrop.snapshot().refusal).toContain('weren’t added')
 	vi.runAllTimers()
 	vi.useRealTimers()
+})
+
+it("keeps files waiting on the home's box when another place is picked for it", () => {
+	const one = 'project:one:workspace:w:g'
+	const two = 'project:two:workspace:w:g'
+	expect(dropBoxKey('', one)).toBe(dropBoxKey('', two))
+	expect(dropBoxKey('', 'restored')).toBe(dropBoxKey('restored', 'restored'))
+	expect(dropBoxKey('', 'restored')).not.toBe(dropBoxKey('another', 'another'))
+})
+
+it('takes files waiting on the home along to the conversation made from it, and to no other', () => {
+	const home = dropBoxKey('', 'project:one:workspace:w:g')
+	expect(dropKeyOnceMade(home, 'made', true)).toBe('made')
+	expect(dropKeyOnceMade(home, 'opened', false)).toBe(home)
+	expect(dropKeyOnceMade('earlier', 'made', true)).toBe('earlier')
 })

@@ -38,6 +38,7 @@ describe('measuring storage', () => {
 		file(join(userData, 'logs', 'desktop.ndjson'), 10)
 		file(join(userData, 'Cache', 'c'), 5)
 		file(join(userData, 'GPUCache', 'g'), 5)
+		file(join(userData, 'compile-cache', '1.0.0', 'entry'), 30)
 		file(join(userData, 'desktop-settings.json'), 7)
 		file(join(namzuHome, 'services', 'autodev', 'schedule', 'jobs', 'j.json'), 60)
 		const report = await measureStorage(layout())
@@ -48,10 +49,10 @@ describe('measuring storage', () => {
 			engine: 300,
 			voice: 220,
 			logs: 10,
-			caches: 10,
+			caches: 40,
 			other: 7,
 		})
-		expect(report.totalBytes).toBe(1007)
+		expect(report.totalBytes).toBe(1037)
 		expect(report.parts.filter((part) => part.clearable).map((part) => part.id)).toEqual([
 			'logs',
 			'caches',

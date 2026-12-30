@@ -373,7 +373,7 @@ import {
 	DESKTOP_WORKTREE_MOVE_CAPABILITY,
 } from './required-extensions.js'
 import { restartHolds } from './restart-holds.js'
-import { restoreProjects } from './restore-projects.js'
+import { onScreenFirst, restoreProjects } from './restore-projects.js'
 import type { RuntimeCommand } from './rpc-client.js'
 import { RunningReplyGuard, type ShutdownWork, closeQuestion } from './running-reply-guard.js'
 import {
@@ -8556,6 +8556,16 @@ void app
 		)
 		// Only these are being looked at, and a closed tab is not; the others are listed and sleep.
 		const looking = new Set(operator.restoredProjectPaths(tabs, terminalProjects))
+		// And these are on screen: the tab in front of each pane.
+		const inFront = new Set(
+			operator.restoredProjectPaths(
+				saved.flatMap((item) =>
+					workspaceGroups(item.root).flatMap((group) =>
+						group.activeTabId ? [group.activeTabId] : [],
+					),
+				),
+			),
+		)
 		// Every chat the saved state holds, whatever `projects.json` still names. A chat's own folder
 		// is this app's: one that went is made again, so the chat opens.
 		const chats = operator.savedChatFolders()
@@ -8594,7 +8604,7 @@ void app
 		})()
 		// The saved projects start their runtimes while the windows load their page, not after.
 		const restored = restoreProjects({
-			paths: restorePaths,
+			paths: onScreenFirst(restorePaths, inFront, looking),
 			stopped: () => quitting,
 			open: async (path) => {
 				await operator.openProject(path)

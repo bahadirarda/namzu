@@ -162,7 +162,7 @@ import { type PendingActions, PendingTail } from './pending-tail.js'
 import { usePresence } from './presence.js'
 import { DEFAULT_HOME_HEADING } from './project-home.js'
 import { afterQuietPeriod } from './project-stage.js'
-import { markCommand, shellDraftKey } from './shell-mode.js'
+import { markCommand, marksOf, shellDraftKey } from './shell-mode.js'
 import {
 	type OwnSlashRow,
 	type SlashHandlers,
@@ -177,8 +177,14 @@ import { floatingPadding } from './ui/floating.js'
 import { Popover, PopoverPopup, PopoverTrigger } from './ui/popover.js'
 import { Textarea } from './ui/textarea.js'
 import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
-import { useStateKey, viewState } from './view-state.js'
-import { refuseDrops, waitingDropsFor, windowDrop } from './window-drop.js'
+import { useStateKey } from './view-state.js'
+import {
+	dropBoxKey,
+	dropKeyOnceMade,
+	refuseDrops,
+	waitingDropsFor,
+	windowDrop,
+} from './window-drop.js'
 import './composer.css'
 import './menu.css'
 import { type ThreadUsage, outlivesTurn } from '../shared/projection.js'
@@ -322,6 +328,7 @@ export function Composer({
 	permissionScope,
 	draftOwner,
 	shellOffered = false,
+	shellPending = false,
 	onLeaveProject,
 	onOpenProject,
 	onCreateProject,
@@ -348,6 +355,7 @@ export function Composer({
 	onAttach,
 	onAddFiles,
 	onFilesWaiting,
+	madeHere = false,
 	onRemoveAttachment,
 	settings,
 	capabilities,
@@ -534,6 +542,8 @@ export function Composer({
 	draftOwner?: string
 	/** "!" typed into the empty box turns it into a command line, run as the terminal runs one. */
 	shellOffered?: boolean
+	/** The box is drawn before it is known whether commands run in its folder. */
+	shellPending?: boolean
 	onLeaveProject?: () => void
 	onOpenProject: () => void
 	onCreateProject?: () => void
@@ -585,6 +595,8 @@ export function Composer({
 	onAddFiles: (files: File[], waited?: boolean) => void
 	/** Files were dropped that the box holds for now. */
 	onFilesWaiting?: () => void
+	/** This conversation was made from the home's box, which was on screen until now. */
+	madeHere?: boolean
 	onRemoveAttachment: (id: string) => void
 	settings: DesktopSendOptions
 	capabilities: ComposerModelSettings | null
@@ -615,11 +627,27 @@ export function Composer({
 	addFilesRef.current = onAddFiles
 	const filesWaitingRef = useRef(onFilesWaiting)
 	filesWaitingRef.current = onFilesWaiting
+	const dropOwner = dropBoxKey(sessionId, draftOwner)
 	const waitingDrops = useRef<{ sessionId: string | undefined; files: File[] }>({
-		sessionId,
+		sessionId: dropOwner,
 		files: [],
 	})
+	// Files that wait go with the box when it becomes a conversation's, as the words do.
+	useLayoutEffect(() => {
+		const waiting = waitingDrops.current
+		waiting.sessionId = dropKeyOnceMade(waiting.sessionId, dropOwner, madeHere)
+	}, [madeHere, dropOwner])
 	const waitingTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+	// Given up on, and said; nor does a message go that was to take them along.
+	const giveUpDrops = useRef(() => {})
+	giveUpDrops.current = () => {
+		clearTimeout(waitingTimer.current)
+		if (!waitingDrops.current.files.length) return
+		if (waitingDrops.current.sessionId === dropOwner) filesWaitingRef.current?.()
+		waitingDrops.current = { sessionId: dropOwner, files: [] }
+		if (dropBlocked) windowDrop.say(dropBlocked)
+		else refuseDrops()
+	}
 	const importDisabledRef = useRef(importDisabled)
 	importDisabledRef.current = importDisabled
 	// The whole window takes the drop; this box is where the files land. One composer takes it, never Pal's.
@@ -632,33 +660,27 @@ export function Composer({
 				if (!importDisabledRef.current) return addFilesRef.current(files)
 				filesWaitingRef.current?.()
 				waitingDrops.current = {
-					sessionId,
-					files: [...waitingDropsFor(waitingDrops.current, sessionId), ...files],
+					sessionId: dropOwner,
+					files: [...waitingDropsFor(waitingDrops.current, dropOwner), ...files],
 				}
 				// A conversation that never becomes ready says so instead of holding the files for ever.
 				clearTimeout(waitingTimer.current)
-				waitingTimer.current = setTimeout(() => {
-					if (!waitingDrops.current.files.length) return
-					waitingDrops.current = { sessionId, files: [] }
-					refuseDrops()
-				}, 10_000)
+				waitingTimer.current = setTimeout(() => giveUpDrops.current(), 10_000)
 			},
 		})
-	}, [compact, dropBlocked, inputRef, sessionId])
-	useEffect(
-		() => () => {
-			clearTimeout(waitingTimer.current)
-			if (waitingDrops.current.files.length) refuseDrops()
-		},
-		[],
-	)
+	}, [compact, dropBlocked, inputRef, dropOwner])
+	useEffect(() => () => giveUpDrops.current(), [])
+	// The conversation turned out to run on an engine that takes no files.
+	useEffect(() => {
+		if (dropBlocked) giveUpDrops.current()
+	}, [dropBlocked])
 	useEffect(() => {
 		if (importDisabled) return
 		clearTimeout(waitingTimer.current)
-		const files = waitingDropsFor(waitingDrops.current, sessionId)
-		waitingDrops.current = { sessionId, files: [] }
+		const files = waitingDropsFor(waitingDrops.current, dropOwner)
+		waitingDrops.current = { sessionId: dropOwner, files: [] }
 		if (files.length) addFilesRef.current(files, true)
-	}, [importDisabled, sessionId])
+	}, [importDisabled, dropOwner])
 	// Removal stays possible on engines that cannot take attachments, so a draft is never stranded.
 	const removeDisabled = sending || attachmentsBusy || draftDisabled || !connected
 	const attachmentsStranded = attachments.length > 0 && !attachmentsSupported
@@ -752,11 +774,22 @@ export function Composer({
 		cliMode &&
 		attachments.length === 0 &&
 		!references.some((reference) => reference.pr || reference.terminal !== undefined)
-	const [shellSaved, setShellSaved] = useStateKey(
-		shellDraftKey(draftOwner ?? sessionId ?? projectId),
-	)
+	const boxOwner = draftOwner ?? sessionId ?? projectId
+	const [shellSaved, setShellSaved] = useStateKey(shellDraftKey(boxOwner), marksOf(boxOwner))
 	// The box holds a command, not a message: what a command cannot take is not offered with it.
 	const shell = shellOffered && !compact && !cliMode && shellSaved === '1'
+	// A "!" typed before that was known makes the box a command line once it is, as it would have then.
+	// It counts only while every change since was an edit of the person's behind it.
+	const earlyBang = useRef<{ owner: string; draft: string }>(undefined)
+	// biome-ignore lint/correctness/useExhaustiveDependencies: looked at when the answer arrives.
+	useEffect(() => {
+		const early = earlyBang.current
+		if (!shellOffered || early?.owner !== boxOwner) return
+		earlyBang.current = undefined
+		if (early.draft !== draft) return
+		setShellSaved('1')
+		onDraftChange(draft.slice(1))
+	}, [shellOffered, boxOwner])
 	const hasPrompt = storedDraft.trim().length > 0
 	const hasDraft = storedDraft.length > 0 || attachments.length > 0
 	// Something to send: text or an attachment. Until then the send button stands disabled.
@@ -799,7 +832,7 @@ export function Composer({
 								end: (words) => {
 									// Given up, the search gives back the command line it covered.
 									if (words === undefined && commandOwner !== undefined)
-										markCommand(viewState, commandOwner, true)
+										markCommand(marksOf(commandOwner), commandOwner, true)
 									held.end(typeof words === 'string' ? whole(words) : words)
 								},
 							}
@@ -1343,7 +1376,7 @@ export function Composer({
 	}
 	// Sending follows the person's choice for a running reply; a draft that cannot be held is sent.
 	const sendDraft = () => {
-		if (followUp === 'queue' && holdOffered) onQueue?.()
+		if (followUp === 'queue' && canQueue) onQueue?.()
 		else onSend()
 	}
 	// A goal is taken from a "/goal ..." line, or from anything written while the box takes a goal.
@@ -1618,13 +1651,17 @@ export function Composer({
 	// Sending adds to the running reply, so holding the message for after it is a second thing to do:
 	// its key is on the send button's tooltip, and a finger, which has no key, gets a menu beside it.
 	// A draft with a file is held by sending it.
-	const holdOffered =
+	const canQueue =
 		running && liveInputSupported && Boolean(onQueue) && !terminalSend && attachments.length === 0
+	// A command line runs at once, so there is nothing to hold.
+	const holdOffered = canQueue && !shell
 	const holdDisabled = sending || draftDisabled || !hasContent
 	// With sending set to queue, the second thing to do is the other way round: into the reply.
 	const queuesFirst = followUp === 'queue'
 	const otherKey = bindingHint(followUpChords(mac, commandShortcuts, enterBehavior)[0], mac)
 	const sendsNow = liveInputSupported && attachments.length === 0 && !queuesFirst
+	// Where a message would wait for the reply, a command line is still sent at once.
+	const sendsDuring = running && (sendsNow || !shell)
 	// The box, its title and the send button's tooltip name the same key for holding a message.
 	const queueOwn = ownQueueKey(mac, commandShortcuts, enterBehavior, followUp)
 	const queueChanged =
@@ -2210,21 +2247,27 @@ export function Composer({
 												// Only a typed "!" makes the box a command line: one pasted,
 												// dropped or recalled stays text.
 												const typed = event.nativeEvent as Partial<InputEvent>
-												if (
-													shellOffered &&
-													!shell &&
+												const bang =
 													draft === '' &&
 													event.target.value === '!' &&
 													typed.inputType === 'insertText'
-												) {
+												if (bang && shellOffered && !shell) {
 													setShellSaved('1')
 													onDraftChange('')
 													return
 												}
-												onDraftChange(
-													event.target.value,
-													draftEdits.read(event.target, event.nativeEvent),
-												)
+												const edit = draftEdits.read(event.target, event.nativeEvent)
+												// Erased or written over, it is no longer the "!" that was typed.
+												earlyBang.current =
+													(bang && shellPending) ||
+													(earlyBang.current?.owner === boxOwner &&
+														earlyBang.current.draft === draft &&
+														edit !== 'picked' &&
+														edit.start > 0 &&
+														!edit.unplaced)
+														? { owner: boxOwner, draft: event.target.value }
+														: undefined
+												onDraftChange(event.target.value, edit)
 											}}
 											onDrop={(event) => {
 												// Files are the window's to take; this is text dragged onto the box.
@@ -2317,9 +2360,11 @@ export function Composer({
 														running &&
 														liveInputSupported &&
 														Boolean(onQueue) &&
+														!shell &&
 														hasPrompt &&
 														attachments.length === 0 &&
 														!attachmentsStranded,
+													commandDuring: running && shell,
 													enterBehavior,
 													followUp,
 													canStay,
@@ -2363,6 +2408,8 @@ export function Composer({
 															setDismissed(menuOpen === 'slash' ? slashKey : mentionKey)
 															return
 														}
+														// A key held down was pressed on what the box held then.
+														if (key.step === 'pick' && event.repeat) return
 														if (menuOpen === 'slash') {
 															if (key.step === 'pick') {
 																const row = matches[slashIndex]
@@ -2415,12 +2462,17 @@ export function Composer({
 													}
 													case 'queue':
 														event.preventDefault()
-														if (!takeGoal()) queueDraft()
+														if (!event.repeat && !takeGoal()) queueDraft()
+														return
+													case 'refused':
+														event.preventDefault()
 														return
 													case 'send':
 													case 'send-and-stay':
 													case 'steer': {
 														event.preventDefault()
+														// A key held down was pressed on what the box held then.
+														if (event.repeat) return
 														const deliver =
 															key.action === 'steer'
 																? onSend
@@ -2579,7 +2631,7 @@ export function Composer({
 																		? `Open ${cliLabel} in a terminal`
 																		: running && sendsNow
 																			? 'Send to current reply'
-																			: running
+																			: sendsDuring
 																				? 'Queue message'
 																				: 'Send message'
 															}
@@ -2616,7 +2668,7 @@ export function Composer({
 															? `Open ${cliLabel} in a terminal${sendHint}`
 															: noProvider
 																? 'Connect a model to send'
-																: running
+																: sendsDuring
 																	? sendsNow
 																		? waiting
 																			? `Send${sendHint}. A message here closes the request.`

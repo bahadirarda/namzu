@@ -6,7 +6,8 @@
 // has asked for one and has had its conversation. `__holdDraftOfOpening(window, id)` holds only the
 // stored draft of that conversation which an opening in that window asks for along with the providers:
 // the reads before it are answered. `__holdDraftAfterFirst(window, id)` answers the next read of that
-// conversation's stored draft in that window and holds the ones after it.
+// conversation's stored draft in that window and holds the ones after it. NAMZU_E2E_UNLISTED names a
+// conversation that no list of conversations has in it.
 const { ipcMain } = require("electron");
 
 const handle = ipcMain.handle.bind(ipcMain);
@@ -18,6 +19,7 @@ const gate = () => {
 	return { released, release };
 };
 let list = process.env.NAMZU_E2E_HOLD_LIST ? gate() : undefined;
+const unlisted = process.env.NAMZU_E2E_UNLISTED;
 let ready = process.env.NAMZU_E2E_HOLD_LIST ? gate() : undefined;
 const open = process.env.NAMZU_E2E_GONE_AT_OPEN ? gate() : undefined;
 let draft = process.env.NAMZU_E2E_HOLD_DRAFT ? gate() : undefined;
@@ -29,7 +31,8 @@ ipcMain.handle = (channel, answer) => {
 	if (channel === "namzu:conversations")
 		return handle(channel, async (...args) => {
 			await list?.released;
-			return answer(...args);
+			const listed = await answer(...args);
+			return unlisted && Array.isArray(listed) ? listed.filter((row) => row.id !== unlisted) : listed;
 		});
 	if (channel === "namzu:readyConversation")
 		return handle(channel, async (...args) => {
@@ -82,6 +85,11 @@ globalThis.__releaseOpen = () => open?.release();
 globalThis.__releaseDraft = () => {
 	draft?.release();
 	second?.gate.release();
+};
+globalThis.__holdDrafts = () => {
+	draft = gate();
+	draftHeld = false;
+	opening = undefined;
 };
 globalThis.__holdDraftAfterFirst = (window, id) => {
 	draftHeld = false;

@@ -3,7 +3,7 @@
 // name in the sidebar. Set TYPING_SHOTS=<dir> to write a picture of each step.
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test e2e/ux-first-run-project-typing.test.mjs
 import assert from "node:assert/strict";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createWorld, dispose, expect, launch, openProject } from "./harness.mjs";
@@ -257,18 +257,20 @@ const stored = (w, id) => w.page.evaluate((key) => window.namzu.draft(key), id);
  * A project with its chat, and a new conversation in front of it with words of its own. The chat's
  * answer to a press of the project's name is then held, and settles only when the flow says.
  */
-async function pressedProjectName(run, allow) {
+async function pressedProjectName(run, allow, { prepare, leaving } = {}) {
 	const w = await createWorld({ noPrefs: true, tabs: "hidden", rules: [{ match: /send me/, steps: [{ text: "sent answer" }] }] });
 	let failed = true;
 	try {
 		await launch(w);
 		await openProject(w);
 		const chat = await owner(w);
+		await prepare?.(w);
 		await w.page.getByRole("button", { name: "New conversation" }).first().click();
 		await expect(box(w)).not.toHaveAttribute("data-draft-owner", chat, { timeout: T });
 		await box(w).fill("kept here");
 		const before = await owner(w);
 		await expect.poll(() => stored(w, before), { timeout: T }).toBe("kept here");
+		await leaving?.(w);
 		const made = await holdAnswers(w, "namzu:openOverview");
 		await projectRow(w).click();
 		await made.asked();
@@ -352,6 +354,71 @@ test("a project's name pressed: Escape takes back an Enter that waits for the ch
 	}),
 );
 
+test("a project's name pressed: a passage quoted from the conversation in front goes along with the words", { timeout: 240000 }, () =>
+	pressedProjectName(
+		async ({ w, chat, before, made }) => {
+			await w.page.keyboard.type("send me");
+			await w.page.getByText("sent answer", { exact: true }).evaluate((element) => {
+				const range = document.createRange();
+				range.selectNodeContents(element);
+				window.getSelection().removeAllRanges();
+				window.getSelection().addRange(range);
+			});
+			await w.page.getByRole("button", { name: "Quote the selected text" }).click();
+			const chip = w.page.getByRole("list", { name: "Referenced files and quotes" }).getByText("Quote", { exact: true });
+			await expect(chip).toBeVisible({ timeout: T });
+			await made.release();
+			await expect(box(w)).toHaveAttribute("data-draft-owner", chat, { timeout: T });
+			await expect(chip).toBeVisible();
+			await expect(box(w)).toHaveValue("send me");
+			await expect.poll(async () => (await stored(w, chat)).includes("sent answer"), { timeout: T }).toBe(true);
+			assert.equal(await stored(w, before), "kept here");
+		},
+		undefined,
+		{
+			// The conversation in front has a reply to quote from.
+			leaving: async (w) => {
+				await box(w).fill("send me");
+				await box(w).press("Enter");
+				await expect(w.page.getByText("sent answer", { exact: true })).toBeVisible({ timeout: T });
+				await expect(w.page.getByRole("button", { name: "Stop" })).toHaveCount(0, { timeout: T });
+				await box(w).fill("kept here");
+				const front = await owner(w);
+				await expect.poll(() => stored(w, front), { timeout: T }).toBe("kept here");
+			},
+		},
+	),
+);
+
+test("a project's name pressed: what is pasted before its chat is there is sent as pasted", { timeout: 240000 }, () =>
+	pressedProjectName(async ({ w, chat, made }) => {
+		const lines = "first line\nsecond line\nthird line\nfourth line";
+		await w.app.evaluate(({ ipcMain }) => {
+			globalThis.__pasted = [];
+			for (const name of ["namzu:send", "namzu:sendCurrent"]) {
+				const answer = ipcMain._invokeHandlers.get(name);
+				ipcMain._invokeHandlers.set(name, (event, id, prompt, options) => {
+					globalThis.__pasted.push((options?.pasted ?? []).map(({ start, end }) => prompt.slice(start, end)));
+					return answer(event, id, prompt, options);
+				});
+			}
+		});
+		await w.page.keyboard.type("send me: ");
+		await box(w).evaluate((node, text) => {
+			const data = new DataTransfer();
+			data.setData("text/plain", text);
+			node.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+		}, lines);
+		await w.page.keyboard.insertText(lines);
+		await made.release();
+		await expect(box(w)).toHaveAttribute("data-draft-owner", chat, { timeout: T });
+		await expect(box(w)).toHaveValue(`send me: ${lines}`);
+		await w.page.getByRole("button", { name: "Send message" }).click();
+		await expect(w.page.getByText("sent answer", { exact: true })).toBeVisible({ timeout: T });
+		assert.deepEqual(await w.app.evaluate(() => globalThis.__pasted), [[lines]]);
+	}),
+);
+
 test("a project's name pressed and then the number of the conversation in front: it stays", { timeout: 240000 }, () =>
 	pressedProjectName(async ({ w, chat, made }) => {
 		await made.release();
@@ -407,6 +474,88 @@ test("a project's name pressed and its chat cannot be made: the words stay in th
 		await expect(box(w)).toHaveAttribute("data-draft-owner", before);
 		await expect.poll(() => stored(w, before), { timeout: T }).toBe("kept here and more");
 	}, [...ALLOWED, REFUSED]),
+);
+
+/** Adds a file with the app's own file chooser, which answers at once. */
+async function chooseFile(w) {
+	const path = join(w.root, "notes.txt");
+	writeFileSync(path, "plain notes");
+	await w.app.evaluate(({ dialog }, chosen) => {
+		dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [chosen] });
+	}, path);
+	await w.page.getByRole("button", { name: "Add", exact: true }).click();
+	await w.page.getByRole("menuitem", { name: /Add files or photos/ }).click();
+	await expect(w.page.getByText("notes.txt", { exact: true }).first()).toBeVisible({ timeout: T });
+}
+/** The words wait in the chat's box, said to be unsent, and one press of Enter there sends them. */
+async function unsentInChat(w, chat, words) {
+	await expect(box(w)).toHaveAttribute("data-draft-owner", chat, { timeout: T });
+	await expect(w.page.getByText(NOT_SENT)).toBeVisible({ timeout: T });
+	await expect(w.page.getByRole("button", { name: "Send message" })).toBeEnabled({ timeout: T });
+	await expect(box(w)).toHaveValue(words);
+	assert.equal(w.model.requests.length, 0);
+}
+
+test("a project's name pressed: a file chosen meanwhile is not left out of a message that sends itself", { timeout: 240000 }, () =>
+	pressedProjectName(async ({ w, chat, made }) => {
+		await w.page.keyboard.type("send me");
+		await chooseFile(w);
+		await box(w).press("Enter");
+		await made.release();
+		await unsentInChat(w, chat, "send me");
+	}),
+);
+
+test("a project's name pressed: Enter does not send along a file the chat already had", { timeout: 240000 }, () =>
+	pressedProjectName(
+		async ({ w, chat, made }) => {
+			await w.page.keyboard.type("send me");
+			await w.page.keyboard.press("Enter");
+			await made.release();
+			await unsentInChat(w, chat, "send me");
+			await expect(w.page.getByText("notes.txt", { exact: true }).first()).toBeVisible();
+		},
+		undefined,
+		{ prepare: chooseFile },
+	),
+);
+
+test("a project's name pressed: a message kept offline sends nothing of what is typed next", { timeout: 240000 }, () =>
+	pressedProjectName(
+		async ({ w, chat, before, made }) => {
+			await w.page.keyboard.type("send me");
+			await w.page.context().setOffline(false);
+			await expect(w.page.getByText(/^You are offline/)).toHaveCount(0, { timeout: T });
+			await made.release();
+			await expect(box(w)).toHaveAttribute("data-draft-owner", chat, { timeout: T });
+			await expect(w.page.getByRole("button", { name: "Send message" })).toBeEnabled({ timeout: T });
+			await expect(box(w)).toHaveValue("send me");
+			assert.equal(await stored(w, before), "kept here");
+			assert.equal(w.model.requests.length, 0);
+			await box(w).press("Enter");
+			await expect(w.page.getByText("sent answer", { exact: true })).toHaveCount(1, { timeout: T });
+		},
+		undefined,
+		{
+			leaving: async (w) => {
+				await w.page.context().setOffline(true);
+				await expect(w.page.getByText(/^You are offline/)).toBeVisible({ timeout: T });
+				await box(w).press("Enter");
+			},
+		},
+	),
+);
+
+test("a project's name pressed: words typed before its chat is there count as unsaved", { timeout: 240000 }, () =>
+	pressedProjectName(async ({ w, chat, made }) => {
+		const unsaved = () => w.page.evaluate(() => window.namzuUnsavedWork.list().length);
+		assert.equal(await unsaved(), 0);
+		await w.page.keyboard.type("typed");
+		await expect.poll(unsaved, { timeout: T }).toBe(1);
+		await made.release();
+		await expect.poll(() => stored(w, chat), { timeout: T }).toBe("typed");
+		await expect.poll(unsaved, { timeout: T }).toBe(0);
+	}),
 );
 
 for (const tabs of ["hidden", "shown"]) {

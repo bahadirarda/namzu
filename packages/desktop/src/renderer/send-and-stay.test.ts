@@ -2,12 +2,15 @@ import { describe, expect, it, vi } from 'vitest'
 import { paneAtHome } from './history-place.js'
 import {
 	type HeldPress,
+	boxUnchanged,
 	chatTaken,
 	failureDropsPress,
 	filesToMove,
+	goesByItself,
 	pressAfterRead,
 	pressOnceMade,
 	readStillOut,
+	readsAsCommand,
 	sendHeld,
 	settingsForNextTask,
 	tabHomeHolds,
@@ -124,6 +127,53 @@ describe('readStillOut', () => {
 	})
 })
 
+describe('boxUnchanged', () => {
+	it('tells the same words written anew apart only where Enter counted the edits', () => {
+		const words = { owner: 'one', words: 'pwd' }
+		expect(boxUnchanged({ ...words, edits: 3 }, { ...words, edits: 3 })).toBe(true)
+		expect(boxUnchanged({ ...words, edits: 3 }, { ...words, edits: 5 })).toBe(false)
+		expect(boxUnchanged(words, { ...words, edits: 5 })).toBe(true)
+	})
+})
+
+describe('goesByItself', () => {
+	const atEnter = { owner: 'one', words: 'send me', files: 'a,b' }
+	const now = { ...atEnter, marked: false }
+
+	it('lets a message go from the box it was pressed in, unchanged', () => {
+		expect(goesByItself(atEnter, now)).toBe(true)
+		expect(
+			goesByItself(
+				{ ...atEnter, words: '/usr/bin is full' },
+				{ ...now, words: '/usr/bin is full' },
+			),
+		).toBe(true)
+	})
+
+	it.each([
+		['the box is another one', { owner: 'two' }],
+		['the words are others', { words: 'send me too' }],
+		['a passage was quoted', { words: `send me${'\n'}@quoted` }],
+		['a file came that was not on screen', { files: 'a,b,c' }],
+		['a file is gone', { files: 'a' }],
+		['the box became a command line', { marked: true }],
+	])('keeps it where %s', (_name, change) => {
+		expect(goesByItself(atEnter, { ...now, ...change })).toBe(false)
+	})
+
+	it.each(['!ls', '/compact', '/review the last change'])(
+		'keeps "%s", which runs something',
+		(words) => {
+			expect(goesByItself({ ...atEnter, words }, { ...now, words })).toBe(false)
+		},
+	)
+
+	it('takes files that are read or added for no change', () => {
+		expect(goesByItself(atEnter, { ...now, files: undefined })).toBe(true)
+		expect(goesByItself({ owner: 'one', words: 'send me' }, now)).toBe(true)
+	})
+})
+
 describe('pressAfterRead', () => {
 	const press: HeldPress = { owner: 'chat', words: 'go on', delivery: 'current', reading: true }
 	const replying = { running: true, liveInputSupported: true }
@@ -139,4 +189,11 @@ describe('pressAfterRead', () => {
 			'current',
 		)
 	})
+})
+
+it('does not keep a press on a command while a conversation is read', () => {
+	for (const line of ['/compact', '/init', '/goal finish the work', '/release notes', '!echo hi'])
+		expect(readsAsCommand(line), line).toBe(true)
+	for (const line of ['run /compact', '/usr/bin is full', '/ then', 'hello!', ''])
+		expect(readsAsCommand(line), line).toBe(false)
 })

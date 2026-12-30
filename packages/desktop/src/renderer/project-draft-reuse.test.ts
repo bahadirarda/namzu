@@ -3,6 +3,7 @@ import {
 	arriveWithBox,
 	boxMoveQueue,
 	boxToTakeAlong,
+	draftCandidate,
 	emptyProjectConversation,
 	landWithSendHeld,
 	reusableProjectDraft,
@@ -63,6 +64,20 @@ it('finds the newest untouched conversation of the project after a restart', () 
 	]
 	expect(emptyProjectConversation(rows, 'app')).toBe('b')
 	expect(emptyProjectConversation(rows, 'none')).toBeUndefined()
+})
+
+it('takes no conversation another pane or window has for its own draft', () => {
+	const rows = ['a', 'b'].map((id, at) => ({
+		id,
+		projectId: 'app',
+		title: 'New conversation',
+		updatedAt: `2026-10-0${at + 1}T00:00:00Z`,
+	}))
+	expect(draftCandidate(undefined, rows, 'app', new Set())).toBe('b')
+	expect(draftCandidate(undefined, rows, 'app', new Set(['b']))).toBe('a')
+	expect(draftCandidate('b', rows, 'app', new Set(['b']))).toBe('a')
+	expect(draftCandidate('a', rows, 'app', new Set(['b']))).toBe('a')
+	expect(draftCandidate('b', rows, 'app', new Set(['a', 'b']))).toBeUndefined()
 })
 
 function deferred<T>() {

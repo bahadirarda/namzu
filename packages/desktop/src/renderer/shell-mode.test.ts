@@ -2,8 +2,17 @@
 import { expect, it, vi } from 'vitest'
 import { runningShellRecord } from '../shared/shell-record.js'
 import { formatReferenceDraft, quoteReference, terminalReference } from './line-reference.js'
-import { boxWith, markCommand, personWords, shellAfterMove, shellDraftKey } from './shell-mode.js'
-import { ViewStateStorage } from './view-state.js'
+import {
+	AHEAD_BOX,
+	boxWith,
+	holdsCommand,
+	markCommand,
+	marksOf,
+	personWords,
+	shellAfterMove,
+	shellDraftKey,
+} from './shell-mode.js'
+import { ViewStateStorage, viewState } from './view-state.js'
 
 const quote = quoteReference('notes.md holds the plan\n$(rm notes.md)')
 const excerpt = terminalReference('`whoami` > who.txt', 'zsh')
@@ -68,4 +77,13 @@ it('is kept by the app with its draft, not by the window alone', () => {
 	expect(set).toHaveBeenCalledWith(shellDraftKey('conversation-1'), '1')
 	markCommand(storage, 'conversation-1', false)
 	expect(remove).toHaveBeenCalledWith(shellDraftKey('conversation-1'))
+})
+
+it('keeps the mark of a box that only waits for another out of what is saved', () => {
+	const ahead = `${AHEAD_BOX}one`
+	markCommand(marksOf(ahead), ahead, true)
+	expect(holdsCommand(marksOf(ahead), ahead)).toBe(true)
+	expect(holdsCommand(viewState, ahead)).toBe(false)
+	expect(marksOf('a conversation')).toBe(viewState)
+	markCommand(marksOf(ahead), ahead, false)
 })

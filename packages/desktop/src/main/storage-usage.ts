@@ -13,7 +13,7 @@ export interface StorageLayout {
 	namzuHome: string
 }
 
-/** Chromium's cache folders inside the app's data folder. Cleared or rebuilt on their own. */
+/** Cache folders inside the app's data folder, Chromium's and the app's own compiled code. */
 export const CACHE_FOLDERS = [
 	'Cache',
 	'Code Cache',
@@ -21,6 +21,7 @@ export const CACHE_FOLDERS = [
 	'DawnCache',
 	'GrShaderCache',
 	'ShaderCache',
+	'compile-cache',
 ] as const
 /** The log being written right now stays: the diagnostics writer owns it. */
 const LIVE_LOG = 'desktop.ndjson'

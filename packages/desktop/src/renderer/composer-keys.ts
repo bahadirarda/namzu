@@ -25,6 +25,8 @@ export type ComposerKey =
 	| { action: 'edit-queued' }
 	| { action: 'recall'; direction: 'older' | 'newer' }
 	| { action: 'queue' }
+	/** The chord that queues a message, on a command line, which cannot wait: nothing happens. */
+	| { action: 'refused' }
 	| { action: 'send' }
 	/** On the start screen: the message goes and the person stays there. */
 	| { action: 'send-and-stay' }
@@ -63,6 +65,8 @@ export interface ComposerKeyInput extends CommandKey {
 	walking: boolean
 	/** A reply is running and the engine takes a new message into it, so a message can be held. */
 	canHold: boolean
+	/** A reply is running and the box holds a command line, which runs at once and is never held. */
+	commandDuring?: boolean
 	/** The box is the start screen's: a message can go without its conversation being opened. */
 	canStay?: boolean
 	/** When Enter sends. */
@@ -180,6 +184,9 @@ export function decideComposerKey(input: ComposerKeyInput): ComposerKey {
 		return behavior === 'multiline' && accelerator === 'Enter' && input.value.includes('\n')
 			? { action: 'none' }
 			: { action: 'send' }
+	// A key that queues does not run a command instead. Tab keeps leaving the box.
+	if (input.commandDuring && accelerator !== 'Tab' && bound('queue-message'))
+		return { action: 'refused' }
 	// Modified Enter historically falls back to Send when it cannot queue.
 	if (
 		input.overrides?.['send-message'] === undefined &&

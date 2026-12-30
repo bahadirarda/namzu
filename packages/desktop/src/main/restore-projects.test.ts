@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { desktopFailure } from './diagnostics.js'
-import { RESTORE_CONCURRENCY, restoreProjects } from './restore-projects.js'
+import { RESTORE_CONCURRENCY, onScreenFirst, restoreProjects } from './restore-projects.js'
 
 function gates(paths: string[]) {
 	const log: string[] = []
@@ -161,4 +161,17 @@ describe('restoreProjects when a folder cannot be opened', () => {
 		)
 		expect(reason('Namzu is closing.')).toBe('app-closing')
 	})
+})
+
+it('starts the project on screen first, then those with a tab, and keeps the order otherwise', () => {
+	const paths = ['a', 'b', 'c', 'd', 'e', 'f']
+	expect(onScreenFirst(paths, new Set(['f']), new Set(['b', 'd', 'f']))).toEqual([
+		'f',
+		'b',
+		'd',
+		'a',
+		'c',
+		'e',
+	])
+	expect(onScreenFirst(paths, new Set(), new Set())).toEqual(paths)
 })
