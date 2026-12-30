@@ -265,6 +265,7 @@ await import(${JSON.stringify(`file://${join(DIST, 'bin.js')}`)})
 			printed: () => printed,
 			shows: (done: (lines: string[], text: string) => boolean) =>
 				until(() => done(last, last.join('\n')) && last),
+			exited: () => exited !== undefined,
 			ended: () => until(() => exited !== undefined && { code: exited, screen: last.join('\n') }),
 			type: (data: string) => manager.write({ terminalId: info.id, viewerId: 'test', data }),
 		}
@@ -435,10 +436,16 @@ describe.skipIf(!binding)('leaving a conversation running', () => {
 		const plain = await terminal([], 100, 30)
 		await plain.shows(boxUp)
 		plain.type('say something\r')
-		await plain.shows((_, text) => text.includes(FIRST))
-		plain.type('/background')
-		await plain.shows((_, text) => text.includes('/background'))
-		plain.type('\r')
+		await plain.shows((_, text) => text.includes(FIRST) && !text.includes('esc to interrupt'))
+		// The reply is on the screen before it is saved, and until then the command is refused in
+		// words and the box is empty again. Asked again then, as a person would.
+		while (!plain.exited()) {
+			plain.type('/background')
+			await plain.shows((_, text) => plain.exited() || text.includes('/background'))
+			if (plain.exited()) break
+			plain.type('\r')
+			await plain.shows((_, text) => plain.exited() || !text.includes('/background'))
+		}
 		const left = await plain.ended()
 		const id = /Backgrounded · ([0-9a-f]{8})/u.exec(left.screen)?.[1] as string
 		expect(id).toBeDefined()
