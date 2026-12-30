@@ -1,5 +1,37 @@
 # @namzu/desktop
 
+## 0.8.121
+
+### Patch Changes
+
+- d442057: Desktop: a passage quoted, a comment or lines added to the message right after a project's name is pressed now go to that project's chat with the words typed there. Before, they stayed in the conversation that was in front, and the message could be sent without them.
+- d442057: Desktop: pressing a project's chat tab while the project is still opening takes what you typed there, not back to the conversation you left.
+- d442057: Desktop: with "Project overview and threads" turned off, pressing the name of a project that is still connecting opens a conversation in it once it is ready. Before, the message box could stay off until something else was opened.
+- d442057: Pressing Enter on a command (a "/" or "!" line) while a conversation is still being read no longer sends it to the model as ordinary words; it stays in the message box to run once the conversation is there.
+- d442057: Desktop: a file dropped while your first message is still starting its conversation is no longer left out. It goes with the next message, also when you had already pressed Enter on that one.
+- d442057: Desktop: a message typed right after a project's name is pressed no longer sends by itself without a file you dropped or chose meanwhile, or together with a file the project's chat already held.
+- d442057: At a start with more projects open than are started at once, the project of the tab in front is started before the others.
+- d442057: Desktop: pressing a conversation, a terminal, a project's name, a number key or the keys for a new conversation always takes over at once from what the pane was still opening, which is no longer opened in between, also when the pressed conversation's project is still connecting or a new conversation is still being made. Pressing the conversation in front goes back to it.
+- d442057: Desktop: letters typed right after a project's name is pressed are no longer lost while the app is still opening its last conversation, nor in the instant the project's chat takes over the box; an Enter in that instant no longer sends the other conversation's draft.
+- d442057: Desktop: words you add to a message while Namzu checks whether its missing model is back are no longer lost or sent without another Enter. The message stays in the box as you left it and says that it was not sent.
+- d442057: Desktop: words that moved to another box are no longer also saved in the one they left.
+- d442057: Desktop: pressing the name of a project whose chat cannot be opened, or is open in another pane or window, no longer leaves this pane without the conversation it was opening.
+- d442057: Desktop: "New conversation" makes a conversation in the pane it is pressed in when the project's empty one is open in another pane or window. Before, the pane was left with a message box that takes no words, or with an error.
+- d442057: With the conversation tabs hidden, the message box of a new conversation is usable as soon as it shows: the conversation it replaces now closes behind it.
+- d442057: Desktop: a long text pasted right after a project's name is pressed, or pasted into a box whose words then move to another conversation, is still sent as pasted material. Before, the model was told that you had written it yourself.
+- d442057: Desktop: a Quick Entry message whose files are still being added is no longer sent, or run as a shell command, once you have changed it in the message box or taken one of its files out. It stays there until you press Enter.
+- d442057: Desktop: what you type or paste while a waiting message is on its way back into the message box is no longer lost: it stays after the message that came back. A message brought back this way is also no longer sent by an Enter you had pressed for a file alone.
+- d442057: After a start the message box of the conversation that comes back can be written in at once, with its unsent words in it, while the conversation is still being read. Enter pressed meanwhile is sent once it has been read.
+- d442057: After a start the conversation that comes back is read without waiting for the conversation lists of your projects, so with several projects and many conversations it is ready sooner. With only a few conversations on a slow computer it can be ready slightly later than before, because the message box is drawn first.
+- d442057: Going back to another conversation no longer redraws the long one you are leaving as if it were loading again, which sometimes made the switch take half as long again.
+- d442057: The app's window appears sooner from the second start on: the compiled form of the app's own program is kept in its profile folder and read back instead of being compiled again.
+- d442057: Desktop: pressing a key that queues a message (Tab, Ctrl+Enter or Cmd+Enter) on a "!" command line while a reply is running no longer runs the command. A command runs when you press Enter or Send, since it never waits: the send button no longer says "Queue message" for one, and touch screens no longer offer "Send after this reply".
+- d442057: Desktop: words typed ahead of a chat whose box holds a quoted passage or a named file are added to your own words, not inside the quote or the path.
+- d442057: Desktop: a "!" line or a command such as "/compact" typed right after a project's name is pressed no longer runs, or reaches the model, by itself. It runs as a command when you press Enter in the chat. A message that only starts with a path, such as "/usr/bin is full", now sends.
+- d442057: Desktop: words typed right after a project's name is pressed can no longer be run as a command because of a "!" typed in another pane or window.
+- d442057: Desktop: quitting while words typed after a project's name is pressed are still on their way to its chat now warns about them.
+- d442057: Desktop: a message waiting to send, also one kept while you were offline, no longer goes by itself once you go elsewhere or change its box, and is no longer dropped without a word. It stays in its box and is marked as not sent.
+
 ## 0.8.120
 
 ### Patch Changes
