@@ -17,3 +17,11 @@ export { NamzuHomeError, type ResolveNamzuHomeOptions, resolveNamzuHome } from '
 export function namzuHomePath(home?: string): string {
 	return home === undefined ? resolveNamzuHome() : resolve(home, '.namzu')
 }
+
+/**
+ * What tells a settings reader (`loadConfig` and those like it) to read the Namzu home `root`.
+ * Their `home` option is the person's home folder, never this one.
+ */
+export function settingsOfNamzuHome(root: string): { env: NodeJS.ProcessEnv } {
+	return { env: { ...process.env, NAMZU_HOME: root } }
+}
