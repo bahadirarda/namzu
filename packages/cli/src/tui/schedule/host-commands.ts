@@ -20,6 +20,7 @@ import {
 } from '@namzu/sdk'
 import { readPermissionLayers } from '../../config/load.js'
 import type { NamzuCliConfig } from '../../config/schema.js'
+import { settingsOfNamzuHome } from '../../integrations/state/home.js'
 import { stopOf } from '../../schedule/blocked.js'
 import {
 	JobRequestError,
@@ -343,7 +344,7 @@ async function confirmInTui(
 	const say = (message: string) => ctx.say(visibleScheduleMessage(message))
 	const layers = readPermissionLayers({
 		cwd: job.folder.canonical,
-		home: paths.home,
+		...settingsOfNamzuHome(paths.home),
 		...(job.workspace === 'none' ? { includeProject: false } : {}),
 	})
 	const policy = compileJobPolicy(job.permissions, {

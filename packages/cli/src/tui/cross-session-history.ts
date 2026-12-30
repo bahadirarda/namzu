@@ -28,6 +28,7 @@ import {
 	trimPromptHistory,
 } from '../integrations/sessions/prompt-history.js'
 import { type CliSessions, readConversationFacts } from '../integrations/sessions/store.js'
+import { settingsOfNamzuHome } from '../integrations/state/home.js'
 import { isTrustedAtStateRoot } from '../integrations/trust/store.js'
 import { homePath } from './person-terms.js'
 
@@ -50,7 +51,7 @@ const keepsByStart = new WeakMap<CliSessions, boolean>()
 export function keepsPromptHistory(sessions: CliSessions): boolean {
 	let answer = keepsByStart.get(sessions)
 	if (answer === undefined) {
-		answer = !promptHistorySkipped() && promptHistoryEnabled({ home: sessions.root })
+		answer = !promptHistorySkipped() && promptHistoryEnabled(settingsOfNamzuHome(sessions.root))
 		keepsByStart.set(sessions, answer)
 	}
 	return answer
@@ -172,7 +173,7 @@ export async function cleanupOnStart(
 	start: CrossSessionStart,
 	show: (notice: string) => boolean,
 ): Promise<void> {
-	const period = readCleanupPeriod({ home: start.sessions.root })
+	const period = readCleanupPeriod(settingsOfNamzuHome(start.sessions.root))
 	const keep = new Set([start.sessionId, ...(start.resumed ? [start.resumed] : [])])
 	const root = start.sessions.root
 	const trusted = new Map<string, boolean>()

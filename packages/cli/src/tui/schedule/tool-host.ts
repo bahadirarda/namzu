@@ -32,6 +32,7 @@ import { readPermissionLayers } from '../../config/load.js'
 import type { NamzuCliConfig } from '../../config/schema.js'
 import { sanitizeLine } from '../../integrations/notifications/desktop/sanitize.js'
 import { discoverProviders } from '../../integrations/providers/discover.js'
+import { settingsOfNamzuHome } from '../../integrations/state/home.js'
 import {
 	DEFAULT_MAX_ITERATIONS,
 	DEFAULT_TIMEOUT_MS,
@@ -160,7 +161,7 @@ async function schedulerAnswers(paths: SchedulePaths): Promise<boolean> {
 function jobPermissionLayers(job: ScheduleJob, home: string) {
 	return readPermissionLayers({
 		cwd: job.folder.canonical,
-		home,
+		...settingsOfNamzuHome(home),
 		...(job.workspace === 'none' ? { includeProject: false } : {}),
 	})
 }
