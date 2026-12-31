@@ -4,7 +4,7 @@
 // The settings, and the answers a step is about, are held until the flow lets them go. Scripted model, no paid call.
 // Run: pnpm --filter @namzu/desktop build && node --test --test-concurrency=1 e2e/project-press-before-settings.test.mjs
 import assert from "node:assert/strict";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -39,6 +39,25 @@ async function holdAnswers(w, name) {
 		go: () => w.app.evaluate((_, channel) => globalThis.__heldAnswers[channel].go(), `namzu:${name}`),
 	};
 }
+/** The window hears that a tab came to the front only at `go`, after the answers that were given since. */
+async function holdTabs(w) {
+	await w.app.evaluate(({ BrowserWindow, ipcMain }) => {
+		const go = new Promise((done) => (globalThis.__tabsGo = done));
+		const { webContents } = BrowserWindow.getAllWindows()[0];
+		const tell = webContents.send.bind(webContents);
+		webContents.send = (channel, event, ...rest) => {
+			if (channel === "namzu:event" && event?.kind === "workspace") void go.then(() => tell(channel, event, ...rest));
+			else tell(channel, event, ...rest);
+		};
+		const act = ipcMain._invokeHandlers.get("namzu:workspaceAction");
+		ipcMain._invokeHandlers.set("namzu:workspaceAction", async (...args) => {
+			const view = await act(...args);
+			await go;
+			return view;
+		});
+	});
+	return { go: () => w.app.evaluate(() => globalThis.__tabsGo()) };
+}
 /** The window has the settings, and has acted on them and on what it asked because of them. */
 const settingsRead = (w) =>
 	w.page.evaluate(async () => {
@@ -54,6 +73,8 @@ async function settingsArrive(w) {
 }
 const sentWith = (w, words) => w.model.requests.filter((request) => historySeenBy(request, words).copies > 0).at(-1);
 
+/** The engine's gate, named after the folder it runs in: a project made from its name alone has `files`. */
+const gate = (w, name) => join(w.root, "gates", name);
 /**
  * A project whose name is pressed before the settings are read, with its last conversation in front after
  * the start, or with none (`home`); `connecting` holds the project's engine back until the flow lets it go.
@@ -81,6 +102,8 @@ function flow(name, body, { setting = OFF, home = false, connecting = false } = 
 			await w.page.getByLabel("Project name").fill("Garden");
 			await w.page.getByRole("button", { name: "Create project" }).click();
 			await expect(w.page.locator("[data-project-group]").first()).toContainText("Garden", { timeout: T });
+			// The page the project opens with has a box too, which gives way to the conversation's own.
+			await expect(box(w)).toHaveAttribute("data-draft-owner", /^(?!project:)/, { timeout: T });
 			await expect(box(w)).toBeEnabled({ timeout: T });
 			await send(w, "older chat");
 			await expect(w.page.getByText("Older answer.", { exact: true })).toBeVisible({ timeout: T });
@@ -90,15 +113,15 @@ function flow(name, body, { setting = OFF, home = false, connecting = false } = 
 			if (home) await w.page.evaluate(() => window.namzu.setSettings({ startup: "home" }));
 			w.env = { ...w.env, NAMZU_E2E_HOLD_SETTINGS: "1" };
 			if (connecting) {
-				const gates = join(w.root, "gates");
-				mkdirSync(gates, { recursive: true });
-				writeFileSync(join(gates, "Garden.connect.hold"), "");
-				w.env = { ...w.env, NAMZU_E2E_GATE_DIR: gates };
+				mkdirSync(gate(w, ""), { recursive: true });
+				writeFileSync(gate(w, "files.connect.hold"), "");
+				w.env = { ...w.env, NAMZU_E2E_GATE_DIR: gate(w, "") };
 			}
 			await relaunch(w);
 			if (home) await expect(w.page.locator("[data-composer-home]")).toBeVisible({ timeout: T });
 			else await expect(w.page.getByText("Older answer.", { exact: true })).toBeVisible({ timeout: T });
-			if (!connecting) await expect(w.page.getByRole("button", { name: "Send message" })).toBeVisible({ timeout: T });
+			if (connecting) await expect.poll(() => existsSync(gate(w, "files.connect.held")), { timeout: T }).toBe(true);
+			else await expect(w.page.getByRole("button", { name: "Send message" })).toBeVisible({ timeout: T });
 			await body(w);
 			assert.deepEqual(w.faults, []);
 			failed = false;
@@ -106,6 +129,11 @@ function flow(name, body, { setting = OFF, home = false, connecting = false } = 
 			await dispose(w, { failed });
 		}
 	});
+}
+/** Enter once the box can send: any sooner it keeps the words and asks for another Enter. */
+async function pressEnter(w) {
+	await expect(w.page.getByRole("button", { name: "Send message" })).toBeEnabled({ timeout: T });
+	await w.page.keyboard.press("Enter");
 }
 const pressName = (w) => w.page.getByRole("button", { name: /^Open Garden/ }).first().click();
 /** The project's own new conversation is in front, and its box takes keys. */
@@ -125,7 +153,7 @@ async function staysInFront(w) {
 	await expect(box(w)).toBeEditable({ timeout: T });
 	await box(w).focus();
 	await w.page.keyboard.type("second words");
-	await w.page.keyboard.press("Enter");
+	await pressEnter(w);
 	await expect(w.page.getByText("Second answer.", { exact: true })).toBeVisible({ timeout: T });
 	await expect(w.page.getByText("First answer.", { exact: true })).toBeVisible();
 	assert.equal(await ownerOf(w), made);
@@ -137,7 +165,7 @@ for (const [state, setting] of [["off", OFF], ["on", ON]])
 		await pressName(w);
 		await opened(w);
 		await w.page.keyboard.type("first words");
-		await w.page.keyboard.press("Enter");
+		await pressEnter(w);
 		await expect(w.page.getByText("First answer.", { exact: true })).toBeVisible({ timeout: T });
 		await settingsArrive(w);
 		await staysInFront(w);
@@ -163,7 +191,7 @@ flow("words written in a project just opened stay with their box when it turns o
 	await settingsArrive(w);
 	assert.equal(await ownerOf(w), front);
 	await expect(box(w)).toHaveValue("first words");
-	await w.page.keyboard.press("Enter");
+	await pressEnter(w);
 	await staysInFront(w);
 }, { setting: ON });
 
@@ -172,7 +200,7 @@ flow("a message on its way in a project just opened is not left when it turns ou
 	await opened(w);
 	const sent = await holdAnswers(w, "send");
 	await w.page.keyboard.type("first words");
-	await w.page.keyboard.press("Enter");
+	await pressEnter(w);
 	await sent.asked();
 	await settingsArrive(w);
 	await sent.go();
@@ -196,7 +224,7 @@ for (const [what, begin, still] of [
 		"a command run",
 		async (w) => {
 			await w.page.keyboard.type("!echo in the garden");
-			await w.page.keyboard.press("Enter");
+			await pressEnter(w);
 		},
 		(w) => w.page.locator("[data-transcript-turn]").getByText("in the garden").first(),
 	],
@@ -216,10 +244,10 @@ for (const [what, begin, still] of [
 flow("a project that connects before the settings are read opens at once, and its message stays in front", async (w) => {
 	await pressName(w);
 	await expect(box(w)).toHaveCount(0);
-	rmSync(join(w.root, "gates", "Garden.connect.hold"));
+	rmSync(gate(w, "files.connect.hold"));
 	await opened(w);
 	await w.page.keyboard.type("first words");
-	await w.page.keyboard.press("Enter");
+	await pressEnter(w);
 	await expect(w.page.getByText("First answer.", { exact: true })).toBeVisible({ timeout: T });
 	await settingsArrive(w);
 	await staysInFront(w);
@@ -229,15 +257,18 @@ flow("a message sent while a project that just connected still makes its convers
 	const made = await holdAnswers(w, "newConversation");
 	await pressName(w);
 	await expect(box(w)).toHaveCount(0);
-	rmSync(join(w.root, "gates", "Garden.connect.hold"));
+	rmSync(gate(w, "files.connect.hold"));
 	await made.asked();
 	await expect(box(w)).toBeFocused({ timeout: T });
 	await expect(w.page.getByRole("button", { name: "Send message" })).toBeVisible({ timeout: T });
 	await w.page.keyboard.type("first words");
-	await expect(w.page.getByRole("button", { name: "Send message" })).toBeEnabled({ timeout: T });
-	await w.page.keyboard.press("Enter");
+	await pressEnter(w);
 	await made.asked(2);
+	const tabs = await holdTabs(w);
 	await made.go();
+	await expect(w.page.getByText("First answer.", { exact: true })).toBeVisible({ timeout: T });
+	await expect(box(w)).toHaveValue("");
+	await tabs.go();
 	await staysInFront(w);
 	await settingsArrive(w);
 	await expect(w.page.getByText("Second answer.", { exact: true })).toBeVisible();

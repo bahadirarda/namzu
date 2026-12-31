@@ -6215,6 +6215,8 @@ export function App({
 	const closingBehind = useRef(new Map<string, Promise<unknown>>())
 	/** The conversation a press is bringing to the front, until the host has moved the tab there. */
 	const bringing = useRef('')
+	/** The conversation a message made from the home over the tabs, until this pane is shown its tab. */
+	const tabOwed = useRef('')
 	// Every tab another conversation replaces closes through here, behind the one now in front: the
 	// pane is never held, so its box takes words meanwhile.
 	const retireTabs = useCallback(
@@ -8010,6 +8012,11 @@ export function App({
 		void metadataEpoch
 		void restoreAsked
 		setOpenTabIds([...group.tabs])
+		// The answer can be here before the tabs are: the one still in front is not opened over it.
+		if (tabOwed.current) {
+			if (group.tabs.includes(tabOwed.current)) tabOwed.current = ''
+			else if (tabOwed.current === sessionId) return
+		}
 		if (paneHold.current) {
 			if (paneHold.current === sessionId && !group.tabs.includes(sessionId)) {
 				setTabsRestored(true)
@@ -12453,10 +12460,14 @@ export function App({
 					})
 					setSideOpen(false)
 					// Sending ends the home-screen start: the conversation's tab is the chosen one.
-					if (homeOverTabs)
-						void onAction({ kind: 'activate', groupId: group.id, tabId: created }).catch(
-							() => undefined,
-						)
+					if (homeOverTabs) {
+						tabOwed.current = created
+						void onAction({ kind: 'activate', groupId: group.id, tabId: created }).catch(() => {
+							if (tabOwed.current !== created) return
+							tabOwed.current = ''
+							setRestoreAsked((asked) => asked + 1)
+						})
+					}
 				}
 				creatingHere.current = false
 				// Admit both saves before yielding to newer typing in the promoted editor.
