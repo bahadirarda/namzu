@@ -461,8 +461,11 @@ flow(
 		await only(async () => {
 			// Owner decision (2026-12-06): the line carries the turn's total only, no step clock.
 			await w.page.clock.fastForward(12_000);
-			const header = await w.page.locator(".activity-trigger[data-live]").first().innerText();
-			assert.match(header, /Running/, "the step is named in words");
+			// Allowing it and its start are two steps: the line names the step once it runs.
+			await expect(w.page.locator(".activity-trigger[data-live]").first(), "the step is named in words").toContainText(
+				"Running",
+				{ timeout: T },
+			);
 			assert.equal(await w.page.locator("[data-live-step-clock]").count(), 0, "no clock of its own");
 			// No second list is drawn under the line. The command asked for permission, which opened the line so the
 			// waiting call was in view, and what opened for it stays open after the answer.

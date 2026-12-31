@@ -45,41 +45,19 @@ export { isDeadWeight, pruneDeadWeight, stageRuntime }
 const pkgRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const repoRoot = resolve(pkgRoot, '../..')
 
-// What the main process imports as a value at run time. tsc emits bare imports and nothing bundles
-// main, so a package missing here is missing from the installed app. @namzu/sdk is imported as a value
-// (the safe git settings for the app's own git calls), and @namzu/computer-use loads it too.
-export const RUNTIME_DEPENDENCIES = [
-	'@namzu/computer-use',
-	'@namzu/sdk',
-	'electron-updater',
-	'ignore',
-	'jszip',
-	'sherpa-onnx-node',
-	'ws',
-	'yaml',
-]
-
-/** Files the staged app must carry for its sibling packages: the entry each package's `main` names. */
-export const STAGED_SIBLING_FILES = [
-	'node_modules/@namzu/computer-use/dist/index.js',
-	'node_modules/@namzu/sdk/dist/index.js',
-]
-
 /**
- * What each runtime dependency is installed from. A `workspace:*` range means nothing to npm, which
- * installs the staged app, so it becomes what `sibling(name)` names: an archive packed from this
- * workspace (`file:siblings/<name>.tgz`, see packSibling). The app then carries the code it was built
- * with, whether or not that version is on the registry yet, as a version bump before the publish is not.
+ * What the main process loads by name while it runs. Everything else it uses is inside its own files
+ * (vite.main.config.ts), the workspace's packages included, so nothing else is installed for it.
  */
-export function runtimeDependencyVersions(desktop, sibling) {
+export const RUNTIME_DEPENDENCIES = ['electron-updater', 'sherpa-onnx-node']
+
+/** The versions the staged app installs of them, as package.json of the desktop app names them. */
+export function runtimeDependencyVersions(desktop) {
 	return Object.fromEntries(
 		RUNTIME_DEPENDENCIES.map((name) => {
 			const range = desktop.dependencies?.[name]
 			if (!range) throw new Error(`${name} is not a dependency of @namzu/desktop.`)
-			if (!range.startsWith('workspace:')) return [name, range]
-			const spec = sibling(name)
-			if (!spec) throw new Error(`${name} is a workspace package with no version.`)
-			return [name, spec]
+			return [name, range]
 		}),
 	)
 }
@@ -177,33 +155,6 @@ function workspaceVersion(name) {
 		if (existsSync(file)) return JSON.parse(readFileSync(file, 'utf8')).version
 	}
 	return undefined
-}
-
-/**
- * Pack a sibling package from this workspace into <dest> with `pnpm pack`, which writes the archive npm
- * would publish (its `files`, and `workspace:` ranges turned into versions), and return the archive's
- * file name. `pack(folder, dest)` is the packing step; tests pass their own.
- */
-export function packSibling(folder, dest, pack = defaultPack) {
-	const before = new Set(readdirSync(dest))
-	pack(folder, dest)
-	const made = readdirSync(dest).filter((file) => file.endsWith('.tgz') && !before.has(file))
-	if (made.length !== 1)
-		throw new Error(`Packing ${folder} made ${made.length} archives in ${dest}; expected one.`)
-	return made[0]
-}
-
-function defaultPack(folder, dest) {
-	execFileSync('pnpm', ['pack', '--pack-destination', dest], { cwd: folder, stdio: ['ignore', 'ignore', 'inherit'] })
-}
-
-/** Throws when the staged app at <out> lacks a sibling package's entry file. */
-export function checkStagedSiblings(out) {
-	for (const file of STAGED_SIBLING_FILES)
-		if (!existsSync(join(out, file)))
-			throw new Error(
-				`The staged app has no ${file}; the main process imports it and would fail to start.`,
-			)
 }
 
 const run = (program, args, options = {}) =>
@@ -345,18 +296,12 @@ async function main() {
 	if (out === repoRoot || out.startsWith(`${repoRoot}/`) || out.startsWith(`${repoRoot}\\`))
 		throw new Error('Stage outside the repository; build output does not belong in Git.')
 	const desktop = JSON.parse(readFileSync(join(pkgRoot, 'package.json'), 'utf8'))
-	if (!existsSync(join(pkgRoot, 'dist/main/bootstrap.js')))
+	if (!existsSync(join(pkgRoot, desktop.main)))
 		throw new Error('Build first: pnpm -r build')
 	rmSync(out, { recursive: true, force: true })
 	mkdirSync(out, { recursive: true })
 
 	// 1. The app project: package.json is generated, so its version is the package's own.
-	const siblings = join(out, 'siblings')
-	mkdirSync(siblings, { recursive: true })
-	const dependencies = runtimeDependencyVersions(
-		desktop,
-		(name) => `file:siblings/${packSibling(join(repoRoot, 'packages', name.replace(/^@namzu\//, '')), siblings)}`,
-	)
 	writeFileSync(
 		join(out, 'package.json'),
 		`${JSON.stringify(
@@ -369,8 +314,8 @@ async function main() {
 				homepage: 'https://namzu.ai',
 				license: desktop.license,
 				type: 'module',
-				main: 'dist/main/bootstrap.js',
-				dependencies,
+				main: desktop.main,
+				dependencies: runtimeDependencyVersions(desktop),
 			},
 			null,
 			2,
@@ -405,7 +350,6 @@ async function main() {
 	}
 	if (peerOnlyPackages(join(out, 'node_modules'), Object.keys(stagedManifest.dependencies)).length > 0)
 		throw new Error('The staged app still has packages reachable only as peers.')
-	checkStagedSiblings(out)
 	const sherpaAddon = `sherpa-onnx-${target.platform === 'win32' ? 'win' : target.platform}-${target.arch}`
 	if (!existsSync(join(out, `node_modules/${sherpaAddon}/sherpa-onnx.node`)))
 		throw new Error(`The staged app has no ${sherpaAddon} addon; local listening would not work.`)

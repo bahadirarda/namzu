@@ -15,6 +15,7 @@ import type { FileEdits } from './file-editor.js'
 import { FolderTreeIcon } from './file-icons.js'
 import { type FileMark, FileTree, type TreeActions, type TreeReveal } from './file-tree.js'
 import { FileBreadcrumb, FileView } from './file-view.js'
+import type { FindOffer } from './find-file.js'
 import { isNotebookPath } from './notebook.js'
 import { type Editor, OpenInButton, type OpenTarget, preferredTarget } from './open-in.js'
 import { isMarkdownPath } from './project-refs.js'
@@ -49,7 +50,10 @@ export function FilePanelBody({
 	onExpandedFolders,
 	marks,
 	treeActions,
+	find,
 }: {
+	/** Offered under the open file, should it be gone. */
+	find?: FindOffer
 	refreshToken?: number
 	previewRefreshToken?: number
 	edits: FileEdits
@@ -218,6 +222,7 @@ export function FilePanelBody({
 				<div className="file-panel-main">
 					{path ? (
 						<FileView
+							find={find}
 							key={reference ? `${path}:${reference.sequence}` : path}
 							edits={edits}
 							api={api}

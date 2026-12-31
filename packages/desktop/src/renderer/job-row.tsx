@@ -62,6 +62,7 @@ export function JobRow({
 	onOpenChange,
 	onRead,
 	onStop,
+	stopPending = false,
 	onOpenPage,
 }: {
 	job: JobView
@@ -72,16 +73,20 @@ export function JobRow({
 	open?: boolean
 	onOpenChange?: (open: boolean) => void
 	onRead(): Promise<JobOutput | undefined>
+	/** Resolves false where the stop was not done: the row offers Stop again. */
 	onStop(): Promise<unknown>
+	/** A stop of this task is on its way, perhaps asked for before this row was drawn. */
+	stopPending?: boolean | undefined
 	/** Shows the page of a development server. */
 	onOpenPage?: ((url: string) => void) | undefined
 }) {
 	const [ownOpen, setOwnOpen] = useState(false)
 	const open = openProp ?? ownOpen
-	const [stopping, setStopping] = useState(false)
+	const [pressed, setStopping] = useState(false)
+	const stopping = pressed || (stopPending && isRunning(job))
 	const [error, setError] = useState('')
 	const mounted = useRef(false)
-	const stopPending = useRef(false)
+	const pressing = useRef(false)
 	useEffect(() => {
 		mounted.current = true
 		return () => {
@@ -99,19 +104,19 @@ export function JobRow({
 	const caption = taskCaption(job, now, stopping && !recovery)
 	const KindIcon = job.kind === 'monitor' ? EyeIcon : TerminalIcon
 	const stop = async () => {
-		if (disabled || stopPending.current) return
-		stopPending.current = true
+		if (disabled || pressing.current) return
+		pressing.current = true
 		setStopping(true)
 		setError('')
 		try {
-			await onStop()
+			if ((await onStop()) === false && mounted.current) setStopping(false)
 		} catch (failure) {
 			if (mounted.current) {
 				setStopping(false)
 				setError(plainErrorText(failure, 'stop the task'))
 			}
 		} finally {
-			stopPending.current = false
+			pressing.current = false
 		}
 	}
 	return (

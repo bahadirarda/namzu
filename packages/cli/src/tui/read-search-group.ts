@@ -59,7 +59,7 @@ export interface GroupState {
 	readonly commands: readonly string[]
 	/** The row of the one command, while the group holds that and nothing else. */
 	readonly cell?: CommandCell
-	/** The newest call's hint, drawn under the line while the group is open. */
+	/** The hint of the newest call that is running, or of the last one that was: drawn under the line while the group is open. */
 	readonly hintShown?: string
 	/** Picture files the group's reads looked at, each once. */
 	readonly pictures?: readonly string[]
@@ -152,12 +152,22 @@ export function isOneCommand(state: GroupState | undefined): state is GroupState
 	return state?.cell !== undefined && holdsOnlyOneCommand(state)
 }
 
-/** The hint is the newest call's, shown as that call starts and kept until the next one starts. */
+/** The hint is shown as its call starts and kept until another call is the one to name. */
 function withHint(state: GroupState, hint: string): GroupState {
 	return { ...state, hintShown: hint }
 }
 
-/** The hint to draw: the latest item the open group has started. */
+/**
+ * The group naming what is running now: of the calls that have not ended, the
+ * last one started. When none is running the hint stays as it is, so the row
+ * does not come and go between two calls.
+ */
+export function withRunningHint(state: GroupState, running: readonly FoldOp[]): GroupState {
+	const hint = running.filter((op) => op.hint !== undefined).at(-1)?.hint
+	return hint === undefined ? state : withHint(state, cap(hint))
+}
+
+/** The hint to draw under an open group. */
 export function visibleHint(state: GroupState): string | undefined {
 	return state.hintShown
 }

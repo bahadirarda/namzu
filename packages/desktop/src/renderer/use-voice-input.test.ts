@@ -11,6 +11,8 @@ import {
 	VoiceInputController,
 	type VoiceInputRendererApi,
 	canReadAloud,
+	failedDictationNotice,
+	lostMicrophoneNotice,
 	replyJustFinished,
 	spokenReplyTarget,
 } from './use-voice-input.js'
@@ -82,6 +84,8 @@ function setup(options: { microphone?: 'ok' | 'denied'; way?: 'dictate' | 'hands
 	const stopped: string[] = []
 	/** What a dictation told its box, in order. */
 	const box: string[] = []
+	/** Whether the box still has words in it. */
+	const held = { words: true }
 	const controller = new VoiceInputController(
 		api as unknown as VoiceInputRendererApi,
 		{
@@ -91,6 +95,7 @@ function setup(options: { microphone?: 'ok' | 'denied'; way?: 'dictate' | 'hands
 			words: (owner, text) => box.push(`${owner}: ${text}`),
 			cancelled: (owner) => box.push(`cancelled ${owner}`),
 			cleaned: (owner, text) => box.push(`${owner} tidied: ${text}`),
+			holds: () => held.words,
 		},
 		() => environment,
 	)
@@ -110,6 +115,7 @@ function setup(options: { microphone?: 'ok' | 'denied'; way?: 'dictate' | 'hands
 		sent,
 		stopped,
 		box,
+		held,
 		disconnect,
 		settle,
 		environment,
@@ -674,5 +680,151 @@ describe('reading a voice reply aloud', () => {
 		expect(canReadAloud({ supported: false, busy: false, state: state('ready', true) })).toBe(false)
 		expect(canReadAloud({ supported: true, busy: true, state: state('ready', true) })).toBe(false)
 		expect(canReadAloud({ supported: true, busy: false, state: null })).toBe(false)
+	})
+})
+
+describe('a dictation that is cut off', () => {
+	async function dictating(way: 'dictate' | 'hands-free' = 'dictate') {
+		const run = setup({ way })
+		run.controller.setOwner('s1')
+		await run.settle()
+		run.controller.toggle()
+		await run.settle()
+		const take = run.api.voiceInputStart.mock.calls[0]?.[2] as number
+		const words = (text: string) => run.emit({ type: 'words', sessionId: 's1', text, take })
+		const ended = (reason: 'stopped' | 'error' | 'sleep') =>
+			run.emit({ type: 'ended', sessionId: 's1', reason, take })
+		/** The system takes the microphone away. */
+		const unplug = () => run.track.onended?.(undefined)
+		return { ...run, words, ended, unplug }
+	}
+
+	it('names a lost microphone and says the words are in the box', async () => {
+		const { controller, api, words, ended, unplug } = await dictating()
+		words('first sentence')
+		unplug()
+		// What the engine had already heard is still asked for, not thrown away.
+		expect(api.voiceInputFinish).toHaveBeenCalledOnce()
+		expect(api.voiceInputStop).not.toHaveBeenCalled()
+		expect(controller.getSnapshot().phase).toBe('transcribing')
+		const notice = { kind: 'error', text: lostMicrophoneNotice(true), kept: true }
+		expect(controller.getSnapshot().notice).toEqual(notice)
+		ended('stopped')
+		expect(controller.getSnapshot().phase).toBe('off')
+		expect(controller.getSnapshot().notice).toEqual(notice)
+	})
+
+	it('says of the box only what arrived in it', async () => {
+		const { controller, box, words, ended, unplug } = await dictating()
+		unplug()
+		expect(controller.getSnapshot().notice).toEqual({
+			kind: 'error',
+			text: lostMicrophoneNotice(false),
+		})
+		words('the last words')
+		ended('stopped')
+		expect(box).toContain('s1: the last words')
+		expect(controller.getSnapshot().notice?.text).toBe(lostMicrophoneNotice(true))
+	})
+
+	it('only asks to check the microphone when the box holds nothing', async () => {
+		const { controller, held, words, ended, unplug } = await dictating()
+		words('erased')
+		held.words = false
+		unplug()
+		ended('stopped')
+		expect(controller.getSnapshot().notice?.text).toBe(lostMicrophoneNotice(false))
+		expect(lostMicrophoneNotice(false)).not.toContain('message box')
+	})
+
+	it('does not take words typed after the message went out for what was said', async () => {
+		const { controller, words, ended, unplug } = await dictating()
+		words('first sentence')
+		// Sent: the box is emptied, then holds what was typed by hand.
+		controller.boxEmptied()
+		unplug()
+		ended('stopped')
+		expect(controller.getSnapshot().notice).toEqual({
+			kind: 'error',
+			text: lostMicrophoneNotice(false),
+		})
+		const again = await dictating()
+		again.words('first sentence')
+		again.controller.boxEmptied()
+		again.words('second sentence')
+		again.unplug()
+		expect(again.controller.getSnapshot().notice?.text).toBe(lostMicrophoneNotice(true))
+		// Emptied once more, the notice about those words goes with them.
+		again.controller.boxEmptied()
+		expect(again.controller.getSnapshot().notice).toBeUndefined()
+	})
+
+	it('still says so when words that were sent already are followed by a failure', async () => {
+		const { controller, words, ended } = await dictating()
+		words('first sentence')
+		controller.boxEmptied()
+		ended('error')
+		expect(controller.getSnapshot().notice).toEqual({
+			kind: 'info',
+			text: failedDictationNotice(true),
+		})
+	})
+
+	it('keeps naming the microphone when its last words then fail too', async () => {
+		const { controller, words, ended, unplug } = await dictating()
+		words('first sentence')
+		unplug()
+		ended('error')
+		expect(controller.getSnapshot().phase).toBe('off')
+		// The last words did not arrive, so nothing is said of the box.
+		expect(controller.getSnapshot().notice).toEqual({
+			kind: 'error',
+			text: lostMicrophoneNotice(false),
+		})
+	})
+
+	it('does not bring back a notice the person dismissed', async () => {
+		const { controller, words, ended, unplug } = await dictating()
+		words('first sentence')
+		unplug()
+		controller.dismissNotice()
+		ended('stopped')
+		expect(controller.getSnapshot().notice).toBeUndefined()
+	})
+
+	it('says the end may be missing when voice input fails after words', async () => {
+		const { controller, words, ended } = await dictating()
+		words('first sentence')
+		ended('error')
+		expect(controller.getSnapshot().notice).toEqual({
+			kind: 'info',
+			text: failedDictationNotice(true),
+			kept: true,
+		})
+	})
+
+	it('says nothing was added when voice input fails before any words', async () => {
+		const { controller, ended } = await dictating()
+		ended('error')
+		expect(controller.getSnapshot().notice).toEqual({
+			kind: 'info',
+			text: failedDictationNotice(false),
+		})
+	})
+
+	it('keeps the words for sleep and for hands-free', async () => {
+		const asleep = await dictating()
+		asleep.words('first sentence')
+		asleep.ended('sleep')
+		expect(asleep.controller.getSnapshot().notice?.text).toBe(ENDED_NOTICES.sleep)
+		const free = await dictating('hands-free')
+		free.unplug()
+		expect(free.controller.getSnapshot().notice?.text).toBe(
+			'No microphone was found. Connect one, then try again.',
+		)
+		expect(free.api.voiceInputFinish).not.toHaveBeenCalled()
+		const failed = await dictating('hands-free')
+		failed.ended('error')
+		expect(failed.controller.getSnapshot().notice?.text).toBe(ENDED_NOTICES.error)
 	})
 })

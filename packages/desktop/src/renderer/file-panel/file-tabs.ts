@@ -33,7 +33,8 @@ export type PanelTab =
 	| { kind: 'outputs' }
 	| { kind: 'details' }
 	| { kind: 'activity' }
-	| { kind: 'file'; path: string }
+	/** `linked`: opened by a link pressed in the conversation; transient, never stored. */
+	| { kind: 'file'; path: string; linked?: true }
 
 export interface PanelTabsState {
 	/** In display order. */
@@ -96,10 +97,16 @@ export function ensurePanelTab(state: PanelTabsState, tab: PanelTab): PanelTabsS
 	return { tabs: withTab(state.tabs, tab), active: tab, browsing: false }
 }
 
-export function openFileTab(state: PanelTabsState, path: string, line?: number): PanelTabsState {
+export function openFileTab(
+	state: PanelTabsState,
+	path: string,
+	line?: number,
+	linked?: boolean,
+): PanelTabsState {
 	if (!path || path.length > MAX_PATH) return state
-	const tab = fileTab(path)
-	let tabs = withTab(state.tabs, tab)
+	const tab: PanelTab = linked ? { kind: 'file', path, linked } : fileTab(path)
+	// A tab there already takes how it was opened this time.
+	let tabs = withTab(state.tabs, tab).map((item) => (sameTab(item, tab) ? tab : item))
 	// Past the cap the oldest file tab that is not this one makes room.
 	while (filePaths({ ...state, tabs }).length > MAX_FILE_TABS) {
 		const drop = tabs.find((item) => item.kind === 'file' && item.path !== path)
@@ -138,13 +145,15 @@ export function shownTab(
 	return visible.find((tab) => sameTab(tab, state.active)) ?? visible[0]
 }
 
+/** What is stored of a tab: what it shows, not how it was opened. */
+const storedTab = (tab: PanelTab) =>
+	tab.kind === 'file' ? { kind: 'file', path: tab.path } : { kind: tab.kind }
+
 export function serializePanelTabs(state: PanelTabsState): string {
 	return JSON.stringify({
 		v: 2,
-		tabs: state.tabs.map((tab) =>
-			tab.kind === 'file' ? { kind: 'file', path: tab.path } : { kind: tab.kind },
-		),
-		active: state.active,
+		tabs: state.tabs.map(storedTab),
+		active: state.active && storedTab(state.active),
 	})
 }
 

@@ -15,6 +15,10 @@ const streams = new Map();
 globalThis.__heard = {
 	/** Whether everything said has had its stretch of audio reported to some stream. */
 	reported: () => [...streams.values()].some((stream) => stream.reported === said.length),
+	/** The recognizer fails from here on. */
+	fail() {
+		this.failing = true;
+	},
 	say(text) {
 		const fed = Math.max(0, ...[...streams.values()].map((stream) => stream.fed));
 		said.push({ at: fed + STRETCH });
@@ -31,7 +35,8 @@ function heardBy(message) {
 		streams.delete(message.stream);
 		return {};
 	}
-	if (message.type === "transcribe") return { text: written.shift() ?? "" };
+	if (message.type === "transcribe")
+		return globalThis.__heard.failing ? { ok: false, message: "The stand-in recognizer failed." } : { text: written.shift() ?? "" };
 	if (message.type !== "vad-feed" && message.type !== "vad-flush") return {};
 	const stream = streams.get(message.stream);
 	if (!stream) return { vad: { detected: false, segments: [] } };

@@ -10,7 +10,11 @@ const directories: string[] = []
 const owners: Operator[] = []
 afterEach(async () => {
 	await Promise.all(owners.splice(0).map((owner) => owner.close()))
-	await Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true, force: true })))
+	await Promise.all(
+		directories
+			.splice(0)
+			.map((path) => rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })),
+	)
 })
 async function fixture() {
 	const root = await mkdtemp(join(tmpdir(), 'namzu-harness-operator-'))

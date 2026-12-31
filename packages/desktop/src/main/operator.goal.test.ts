@@ -21,7 +21,8 @@ const roots: string[] = []
 afterEach(async () => {
 	vi.useRealTimers()
 	await Promise.all(owners.splice(0).map((owner) => owner.close()))
-	for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+	for (const root of roots.splice(0))
+		rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
 	vi.restoreAllMocks()
 })
 

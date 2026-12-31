@@ -16,7 +16,7 @@ const SHOTS = resolve(repoRoot, "e2e-pictures/pals-create-20261009");
 /** Make `openPal` in the frozen copy wait on a gate the flow controls (and fail on demand). */
 function gateOpenPal(world) {
 	const app = freezeApp(world.root);
-	const file = join(app, "dist/main/operator.js");
+	const file = join(app, "dist/main-app/index.js");
 	const source = readFileSync(file, "utf8");
 	const marker = "async openPal(id) {";
 	assert.ok(source.includes(marker), "the patch point exists");

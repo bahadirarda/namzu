@@ -127,10 +127,14 @@ function categoryPhrase(
 	if (category === 'thread') return threadPhrase('other', count, live)
 	if (isThreadCategory(category))
 		return threadPhrase(category.slice('thread:'.length) as ThreadStep, count, live)
-	// One skill is named; a few are counted.
+	// One skill is named and, once the run is over, two are; more are counted.
 	if (category === 'skill' && skills?.size === 1) {
 		const [name] = skills
 		return live ? `using the ${name} skill` : `used the ${name} skill`
+	}
+	if (category === 'skill' && skills?.size === 2 && !live) {
+		const [name, other] = skills
+		return `used the ${name} and ${other} skills`
 	}
 	const phrase: Record<
 		Exclude<RunCategory, 'thread' | `thread:${ThreadStep}`>,
@@ -271,6 +275,13 @@ export function actionRunLabel(
 	// The one delegation's own words, from an action that is counted.
 	let delegation: string | undefined
 	const skillNames = new Set<string>()
+	// A finished run names its skills only where every skill call of it went well, and not where the
+	// one thing done beside them did not.
+	const others = actions.filter((action) => action.kind !== 'skill')
+	const unnamed =
+		!live &&
+		(actions.some((action) => action.kind === 'skill' && action.state !== 'completed') ||
+			(others.length === 1 && others[0]?.state !== 'completed'))
 	const withSkill = actions.some((action) => action.kind === 'skill' && action.state !== 'declined')
 	for (const action of actions) {
 		// A declined action did not happen, so it is not counted as an edit or a command.
@@ -307,9 +318,8 @@ export function actionRunLabel(
 					: action.kind
 		if (category === 'delegation') delegation ??= action.delegationLabel
 		if (category === 'skill' && action.skill) {
-			const names = skillNames
-			names.add(action.skill)
-			counts.set(category, names.size)
+			skillNames.add(action.skill)
+			counts.set(category, skillNames.size)
 		} else if (
 			(category === 'edit' ||
 				category === 'create' ||
@@ -323,19 +333,24 @@ export function actionRunLabel(
 			counts.set(category, seen.size)
 		} else counts.set(category, (counts.get(category) ?? 0) + 1)
 	}
-	let phrases = [...counts].map(([category, count]) => {
+	const names = unnamed ? undefined : skillNames
+	// Named skills lead the line of a finished run; what else was done follows them.
+	const ordered = [...counts]
+	if (!live && (names?.size === 1 || names?.size === 2))
+		ordered.sort(([a], [b]) => Number(b === 'skill') - Number(a === 'skill'))
+	let phrases = ordered.map(([category, count]) => {
 		if (category === 'delegation' && count === 1 && delegation)
 			return delegation.charAt(0).toLowerCase() + delegation.slice(1)
 		const named = NAMED_FILE[category]
 		const [only] = subjects.get(category) ?? []
 		return named && count === 1 && only
 			? `${named[live ? 1 : 0]} ${baseName(only)}`
-			: categoryPhrase(category, count, live, skillNames)
+			: categoryPhrase(category, count, live, names)
 	})
 	// Up to four kinds of step are all said. Past that the line stays short: the first three, then how
 	// many actions the rest were. `full` lists them all.
 	if (!full && phrases.length > 4) {
-		const rest = [...counts.values()].slice(3).reduce((total, count) => total + count, 0)
+		const rest = ordered.slice(3).reduce((total, [, count]) => total + count, 0)
 		phrases = [
 			...phrases.slice(0, 3),
 			rest === 1 ? 'and 1 more action' : `and ${rest} more actions`,

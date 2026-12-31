@@ -4,6 +4,7 @@ import { lstat, open, readFile, readdir, realpath, rename, stat, unlink } from '
 import { basename, dirname, join, relative as relativePath, resolve, sep } from 'node:path'
 import ignore from 'ignore'
 import { parseDocument } from 'yaml'
+import { FILE_NOT_FOUND } from '../shared/plain-error.js'
 import type {
 	ProjectFileContent,
 	ProjectFileEntry,
@@ -38,7 +39,7 @@ const LINE_MAX = 10_000_000
 export class ProjectPathError extends Error {}
 
 const outside = () => new ProjectPathError('That path is not inside this project.')
-const missing = () => new ProjectPathError('That file or folder was not found.')
+const missing = () => new ProjectPathError(FILE_NOT_FOUND)
 const hiddenFolder = () =>
 	new ProjectPathError('That folder is hidden by this project’s ignore rules.')
 

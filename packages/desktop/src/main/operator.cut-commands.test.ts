@@ -16,7 +16,11 @@ import { RuntimeClient } from './rpc-client.js'
 const roots: string[] = []
 afterEach(async () => {
 	vi.restoreAllMocks()
-	await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })))
+	await Promise.all(
+		roots
+			.splice(0)
+			.map((root) => rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })),
+	)
 })
 
 it('writes the line of cut-off commands once, however often the engine says it', async () => {

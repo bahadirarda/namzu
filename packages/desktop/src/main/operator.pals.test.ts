@@ -203,7 +203,8 @@ afterEach(async () => {
 	transport.pals.clear()
 	transport.sessionIds.clear()
 	transport.claims.clear()
-	for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+	for (const root of roots.splice(0))
+		rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
 })
 function deferred() {
 	let resolve = () => {}
@@ -2505,7 +2506,7 @@ it('names a Pal’s own folder to reveal, from its record and never from a calle
 	await owner.listPals()
 	expect(await owner.palFolder(pal.id)).toBe(realpathSync(workspace))
 	await expect(owner.palFolder('')).rejects.toThrow('Invalid Pal')
-	rmSync(workspace, { recursive: true, force: true })
+	rmSync(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
 	await expect(owner.palFolder(pal.id)).rejects.toThrow('does not exist')
 })
 it('still fails the Pal list for a credential storage fault', async () => {

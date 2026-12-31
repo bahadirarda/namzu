@@ -18,3 +18,10 @@ test('no file that needs the test runner reaches the packed main process', () =>
 		.filter((file) => !leftOut.some(([, matches]) => matches(file)))
 	assert.deepEqual(wrong, [])
 })
+
+test('the single modules the compiler writes are not packed beside the files that hold them all', () => {
+	const packed = read('electron-builder.yml')
+	for (const line of ["  - '!dist/main/**'", "  - '!dist/shared/**'"]) assert.ok(packed.includes(`\n${line}\n`), line)
+	// A worker thread cannot be started from inside the archive.
+	assert.ok(packed.includes('\nasarUnpack:\n  - dist/main-app/local-listening-worker.mjs\n'))
+})

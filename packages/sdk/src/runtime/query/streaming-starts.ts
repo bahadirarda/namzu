@@ -2,6 +2,7 @@ import { isTrustedReadOnly } from '../../tools/trusted-read-only.js'
 import type { ToolSourceRef } from '../../toolsets/types.js'
 import type { AssistantTextPart, ReasoningBlock } from '../../types/message/index.js'
 import type { ToolDefinition } from '../../types/tool/index.js'
+import { isExecutionBarrier, lookMovesShell } from './execution-barrier.js'
 import type { PreparedToolBatch } from './executor.js'
 
 /**
@@ -121,14 +122,14 @@ export function startsBeforeReplyEnds(
 ): boolean {
 	if (!tool || NEVER_EARLY.has(name)) return false
 	try {
-		if (tool.executionBarrier === true) return false
+		if (isExecutionBarrier(tool, input)) return false
 		if (tool.category === 'network') return false
 		if (tool.isConcurrencySafe?.(input) !== true) return false
 		if (!isTrustedReadOnly(tool, input, source)) return false
 		if (tool.requiresApproval?.(input) === true) return false
 		if (tool.isDestructive?.(input) === true) return false
 		if (tool.capturesScreen?.(input) === true) return false
-		return name !== 'bash' || keepsShellState(input)
+		return (name !== 'bash' && name !== 'powershell') || !lookMovesShell(input)
 	} catch {
 		return false
 	}
@@ -153,7 +154,7 @@ export function actsBeforeReplyEnds(
 ): boolean {
 	if (!tool || (NEVER_EARLY.has(name) && !SCREEN_STEPS.has(name))) return false
 	try {
-		if (tool.executionBarrier === true) return false
+		if (isExecutionBarrier(tool, input)) return false
 		if (tool.requiresApproval?.(input) === true) return false
 		return name !== 'bash' || keepsShellState(input)
 	} catch {

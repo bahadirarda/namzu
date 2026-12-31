@@ -186,7 +186,9 @@ async function desktop(
 					offline = true
 					gone()
 				}
-				child.push({ answered: !offline, results: toolResults(params) })
+				// The label of its row is asked for beside it, by the clock and without tools: a slow
+				// machine sees one here, and it is not the helper's own work.
+				if (params.tools?.length) child.push({ answered: !offline, results: toolResults(params) })
 				if (offline) throw fault()
 				const reads = {
 					toolCalls: [{ id: 'call_read', name: 'read', args: { path: join(root, 'notes.txt') } }],

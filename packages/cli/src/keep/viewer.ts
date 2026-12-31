@@ -34,6 +34,8 @@ export type ViewOutcome =
 export interface ViewerTerminal {
 	readonly stdin: NodeJS.ReadStream
 	readonly stdout: NodeJS.WriteStream
+	/** Called each time the conversation is shown, from when keys reach the program. */
+	readonly onReady?: () => void
 }
 
 const SIGNALS = ['SIGHUP', 'SIGTERM', 'SIGINT', 'SIGQUIT'] as const
@@ -169,6 +171,7 @@ export function viewKept(record: KeptRecord, terminal: ViewerTerminal): Promise<
 					setImmediate(() => {
 						ready = true
 						channel?.send({ t: 'seen' })
+						terminal.onReady?.()
 					})
 				else if (message.t === 'screen') {
 					// What the terminal already shows is moved into its scrollback, not written over.

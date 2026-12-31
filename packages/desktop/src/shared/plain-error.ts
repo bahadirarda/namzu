@@ -166,6 +166,9 @@ function validationSentence(message: string): string {
 /** What the network failing reads as: a connection matter, whatever was being done. */
 const NO_NETWORK = 'Namzu couldn’t reach the network. Check your connection, then try again.'
 
+/** The one refusal of a path that leads to no file: the file pane says it in its own words. */
+export const FILE_NOT_FOUND = 'That file or folder was not found.'
+
 /** `file` marks a failure of the person's own file or folder: it turns that file down, nothing more. */
 const KNOWN: { match: RegExp; text: string; file?: true }[] = [
 	{ match: /invalid undo status/i, text: NAMED_FAILURE_SENTENCES['undo-status-invalid'] },

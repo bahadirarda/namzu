@@ -13,7 +13,8 @@ const operators: Operator[] = []
 const folders: string[] = []
 afterEach(async () => {
 	await Promise.all(operators.splice(0).map((owner) => owner.close()))
-	for (const folder of folders.splice(0)) rmSync(folder, { recursive: true, force: true })
+	for (const folder of folders.splice(0))
+		rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
 })
 
 function fakeRelay() {

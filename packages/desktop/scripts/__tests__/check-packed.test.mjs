@@ -36,8 +36,8 @@ const pkg = (name, extra = {}) => JSON.stringify({ name, version: '1.0.0', ...ex
 // A packed app as electron-builder leaves it: the main process imports the sdk, the sdk imports its peer.
 const complete = {
 	'package.json': pkg('namzu'),
-	'dist/main/index.js': "import { sdk } from '@namzu/sdk'\nimport ws from 'ws'\nimport { app } from 'electron'\nimport fs from 'node:fs'\n",
-	'dist/main/local-listening-worker.mjs': "import { createRequire } from 'node:module'\nconst require = createRequire(import.meta.url)\nrequire('sherpa-onnx-node')\n",
+	'dist/main-app/index.js': "import { sdk } from '@namzu/sdk'\nimport ws from 'ws'\nimport { app } from 'electron'\nimport fs from 'node:fs'\n",
+	'dist/main-app/local-listening-worker.mjs': "import { createRequire } from 'node:module'\nconst require = createRequire(import.meta.url)\nrequire('sherpa-onnx-node')\n",
 	'dist/preload.cjs': "const { contextBridge } = require('electron')\n",
 	'node_modules/@namzu/sdk/package.json': pkg('@namzu/sdk', { main: 'dist/index.js', peerDependencies: { zod: '^4.6.6' } }),
 	'node_modules/@namzu/sdk/dist/index.js': "import { z } from 'zod'\nimport './b.js'\nexport const sdk = z\n",
@@ -49,7 +49,7 @@ const complete = {
 	'node_modules/sherpa-onnx-node/package.json': pkg('sherpa-onnx-node', { main: 'index.js' }),
 	'node_modules/sherpa-onnx-node/index.js': 'module.exports = {}\n',
 }
-const UNPACKED = ['dist/main/local-listening-worker.mjs', 'node_modules/sherpa-onnx-node/package.json', 'node_modules/sherpa-onnx-node/index.js']
+const UNPACKED = ['dist/main-app/local-listening-worker.mjs', 'node_modules/sherpa-onnx-node/package.json', 'node_modules/sherpa-onnx-node/index.js']
 
 test('a complete app archive passes, and a guarded optional require is only listed', () => {
 	const resources = scratch()
@@ -78,19 +78,19 @@ test('a package that is packed but lacks the file an import names fails', () => 
 
 test('an unpacked file the header lists but the disk lacks fails, and so does a worker that is not unpacked', () => {
 	const resources = scratch()
-	writeAsar(resources, complete, { unpacked: UNPACKED, skipUnpackedWrite: ['dist/main/local-listening-worker.mjs'] })
-	assert.match(checkPackedResources(resources).failures.join('\n'), /lists \/dist\/main\/local-listening-worker\.mjs as unpacked|dist\/main\/local-listening-worker\.mjs as unpacked/)
+	writeAsar(resources, complete, { unpacked: UNPACKED, skipUnpackedWrite: ['dist/main-app/local-listening-worker.mjs'] })
+	assert.match(checkPackedResources(resources).failures.join('\n'), /lists \/dist\/main-app\/local-listening-worker\.mjs as unpacked|dist\/main-app\/local-listening-worker\.mjs as unpacked/)
 	const second = scratch()
 	writeAsar(second, complete, { unpacked: [] })
 	const failures = checkPackedResources(second).failures.join('\n')
-	assert.match(failures, /dist\/main\/local-listening-worker\.mjs must be unpacked/)
+	assert.match(failures, /dist\/main-app\/local-listening-worker\.mjs must be unpacked/)
 	assert.match(failures, /sherpa-onnx-node\/package\.json must be unpacked/)
 })
 
 test('an archive with no main entry is refused rather than passed empty', () => {
 	const resources = scratch()
 	writeAsar(resources, { 'package.json': pkg('namzu') })
-	assert.match(checkPackedResources(resources).failures.join('\n'), /no dist\/main entry/)
+	assert.match(checkPackedResources(resources).failures.join('\n'), /no dist\/main-app entry/)
 })
 
 test('the engine folder: a missing package fails, a known absent vendor require does not, relative noise is ignored', () => {
@@ -204,7 +204,7 @@ test('specifiers: every import form is found, and quoted prose and comments are 
 test('a package whose exports hide a subpath, or name a missing file, is unresolved', () => {
 	const root = scratch()
 	put(root, {
-		'dist/main/index.js': "import 'pkg/hidden'\nimport 'pkg'\n",
+		'dist/main-app/index.js': "import 'pkg/hidden'\nimport 'pkg'\n",
 		'node_modules/pkg/package.json': pkg('pkg', { exports: { '.': './lib.js' } }),
 	})
 	const result = checkVfs(folderVfs(root), { entries: appEntries })
@@ -230,8 +230,8 @@ test('describeFailures groups a missing package into one sentence', () => {
 test('a require of a folder path with a trailing slash finds the folder index', () => {
 	const root = scratch()
 	put(root, {
-		'dist/main/index.js': "require('./lib/')\nrequire('./lib/deep/../')\n",
-		'dist/main/lib/index.js': 'module.exports = {}\n',
+		'dist/main-app/index.js': "require('./lib/')\nrequire('./lib/deep/../')\n",
+		'dist/main-app/lib/index.js': 'module.exports = {}\n',
 	})
 	assert.deepEqual(checkVfs(folderVfs(root), { entries: appEntries }).failing, [])
 })

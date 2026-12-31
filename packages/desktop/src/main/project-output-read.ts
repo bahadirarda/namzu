@@ -1,6 +1,7 @@
 import { realpath } from 'node:fs/promises'
 import { isAbsolute, relative, sep } from 'node:path'
 import { isAbsoluteOutputPath, tidyOutputPath } from '../shared/output-path.js'
+import { FILE_NOT_FOUND } from '../shared/plain-error.js'
 import type { ProjectFileContent } from '../shared/protocol.js'
 import { ProjectPathError } from './project-files.js'
 import { type OutputAccess, readOutput, resolveOutput } from './session-output.js'
@@ -26,6 +27,18 @@ function insideRoot(root: string, real: string): string | undefined {
 	return path.split(sep).join('/')
 }
 
+/** Both as they are on disk. A file that is there but may not be reached is not called gone. */
+async function onDisk(root: string, native: string): Promise<{ realRoot: string; real: string }> {
+	try {
+		return { realRoot: await realpath(root), real: await realpath(native) }
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException).code
+		throw new ProjectPathError(
+			code === 'ENOENT' || code === 'ENOTDIR' ? FILE_NOT_FOUND : 'That path is not available.',
+		)
+	}
+}
+
 export async function readProjectOrOutput(
 	root: string,
 	path: unknown,
@@ -39,14 +52,7 @@ export async function readProjectOrOutput(
 	if (platform() === 'posix' && !tidy.startsWith('/'))
 		throw new ProjectPathError('That path is not inside this project.')
 	const native = process.platform === 'win32' ? tidy.replace(/\//g, '\\') : tidy
-	let real: string
-	let realRoot: string
-	try {
-		realRoot = await realpath(root)
-		real = await realpath(native)
-	} catch {
-		throw new ProjectPathError('That file or folder was not found.')
-	}
+	const { realRoot, real } = await onDisk(root, native)
 	const rel = insideRoot(realRoot, real)
 	if (rel !== undefined) return reader.read(realRoot, rel)
 	for (const access of accesses()) {
@@ -75,14 +81,7 @@ export async function outputDocumentPath(
 	if (platform() === 'posix' && !tidy.startsWith('/'))
 		throw new ProjectPathError('That path is not inside this project.')
 	const native = process.platform === 'win32' ? tidy.replace(/\//g, '\\') : tidy
-	let real: string
-	let realRoot: string
-	try {
-		realRoot = await realpath(root)
-		real = await realpath(native)
-	} catch {
-		throw new ProjectPathError('That file or folder was not found.')
-	}
+	const { realRoot, real } = await onDisk(root, native)
 	if (insideRoot(realRoot, real) !== undefined) return undefined
 	for (const access of accesses()) {
 		try {

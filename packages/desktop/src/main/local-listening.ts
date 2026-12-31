@@ -661,10 +661,16 @@ export class LocalSpeechRecognizer {
 			},
 			(error) => out.fail(error),
 		)
+		let failed = false
 		try {
 			yield* out
+		} catch (error) {
+			failed = true
+			throw error
 		} finally {
-			await done
+			// A recognition that failed is said at once: the frames go on until the session is told, so
+			// waiting for them here would keep it from ever being told.
+			if (!failed) await done
 		}
 	}
 }

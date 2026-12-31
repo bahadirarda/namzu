@@ -23,7 +23,7 @@ asar: true
 # The speech engine is a native addon plus the DLLs beside it, and a worker thread cannot be started
 # from inside the archive, so the worker script and both packages are unpacked next to it.
 asarUnpack:
-  - dist/main/local-listening-worker.mjs
+  - dist/main-app/local-listening-worker.mjs
   - node_modules/sherpa-onnx-node/**
   - node_modules/sherpa-onnx-win-x64/**
 files:
@@ -36,6 +36,9 @@ files:
   - '!dist/**/__fixtures__/**'
   - '!dist/dev/**'
   - '!dist/viewer/**'
+  # The compiler's output of single modules. The app runs dist/main-app, which holds them all.
+  - '!dist/main/**'
+  - '!dist/shared/**'
 # node_modules cannot travel through extraResources; this hook adds the CLI's and the pinned npm's (toolchain/npm/node_modules).
 afterPack: installer-after-pack.cjs
 extraResources:

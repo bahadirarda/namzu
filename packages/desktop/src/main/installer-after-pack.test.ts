@@ -665,7 +665,7 @@ describe('the completeness check in the hook', () => {
 			/* @vite-ignore */ new URL('../../scripts/__tests__/asar-fixture.mjs', import.meta.url).href
 		)) as { writeAsar(resources: string, files: Record<string, string>): void }
 		writeAsar(join(dir, 'resources'), {
-			'dist/main/index.js': "import 'zod'\n",
+			'dist/main-app/index.js': "import 'zod'\n",
 		})
 		await expect(verifyComplete(context(dir))).rejects.toThrow(/the package "zod" is not packed/)
 	})

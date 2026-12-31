@@ -36,6 +36,7 @@ const voice = (over: Partial<VoiceInputControls> = {}): VoiceInputControls => ({
 	choose: vi.fn(),
 	openMicrophoneSettings: vi.fn(),
 	dismissNotice: vi.fn(),
+	boxEmptied: vi.fn(),
 	...over,
 })
 const mic = (controls: VoiceInputControls, listening = engine(), hasConversation = true) =>

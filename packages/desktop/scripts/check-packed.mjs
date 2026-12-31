@@ -435,18 +435,18 @@ export function checkVfs(vfs, { entries, strict = true, knownAbsent = [], platfo
 
 // ---- the packed layout ---------------------------------------------------------------------------
 
-/** The entry files of the app archive: the main process, the preload and every worker. */
+/** The entry files of the app archive: the main process, the preloads and every worker. */
 export function appEntries(vfs) {
 	const out = []
 	for (const f of vfs.files.keys()) {
 		if (f.includes('/node_modules/') || !JS.test(f)) continue
-		if (/^\/dist\/(?:main|preload)[/.]/.test(f) || (/^\/dist\//.test(f) && /worker/i.test(posix.basename(f)))) out.push(f)
+		if (/^\/dist\/(?:main-app\/|[\w-]*preload\.)/.test(f) || (/^\/dist\//.test(f) && /worker/i.test(posix.basename(f)))) out.push(f)
 	}
 	return out
 }
 
 /** The files the archive must hold unpacked: a worker thread cannot start from inside it. */
-export const REQUIRED_UNPACKED = ['/dist/main/local-listening-worker.mjs', '/node_modules/sherpa-onnx-node/package.json']
+export const REQUIRED_UNPACKED = ['/dist/main-app/local-listening-worker.mjs', '/node_modules/sherpa-onnx-node/package.json']
 
 const VC_RUNTIME = /\b(?:vcruntime|msvcp|vcomp|concrt)\d*(?:_\d+)?\.dll\b/i
 
@@ -643,7 +643,7 @@ export function checkPackedResources(resources, options = {}) {
 		if (!unpacked.includes(file)) failures.push(`${file.slice(1)} must be unpacked beside the archive, and is not.`)
 	const app = checkVfs(vfs, { entries: appEntries })
 	report.app = { roots: app.roots, scanned: app.scanned, packages: app.packages, optional: app.optional.length }
-	if (app.roots === 0) failures.push('The app archive has no dist/main entry; the packed layout is not what this check expects.')
+	if (app.roots === 0) failures.push('The app archive has no dist/main-app entry; the packed layout is not what this check expects.')
 	failures.push(...describeFailures(app.failing, 'The app cannot start'))
 	const cli = join(resources, 'cli')
 	if (existsSync(join(cli, 'dist'))) {

@@ -59,6 +59,7 @@ export interface SessionPanelProps {
 	/** Opens the Background tasks pane on its Finished section. */
 	onOpenFinishedTasks: () => void
 	onStopJob?: (job: JobView) => Promise<unknown>
+	pendingStops?: ReadonlySet<string> | undefined
 	/** Shows the page of a development server's row. */
 	onOpenPage?: ((url: string) => void) | undefined
 	/** The commit action, drawn beside the totals. */
@@ -205,8 +206,13 @@ function ContextBreakdown({
 	)
 }
 
-function StopButton({ job, onStop }: { job: JobView; onStop: () => Promise<unknown> }) {
-	const [stopping, setStopping] = useState(false)
+function StopButton({
+	job,
+	onStop,
+	pending,
+}: { job: JobView; onStop: () => Promise<unknown>; pending: boolean }) {
+	const [pressed, setStopping] = useState(false)
+	const stopping = pressed || pending
 	const label = jobLabel(job)
 	return (
 		<Button
@@ -240,6 +246,7 @@ export function SessionPanel({
 	onOpenTask,
 	onOpenFinishedTasks,
 	onStopJob,
+	pendingStops,
 	onOpenPage,
 	commit,
 	detached,
@@ -637,7 +644,13 @@ export function SessionPanel({
 												<ArrowUpRightIcon aria-hidden="true" />
 											</Button>
 										)}
-										{onStopJob && <StopButton job={job} onStop={() => onStopJob(job)} />}
+										{onStopJob && (
+											<StopButton
+												job={job}
+												onStop={() => onStopJob(job)}
+												pending={pendingStops?.has(job.id) === true}
+											/>
+										)}
 									</li>
 								))}
 							</ul>
