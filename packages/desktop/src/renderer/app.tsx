@@ -6291,7 +6291,7 @@ export function App({
 		[api],
 	)
 	const selectProjectRef = useRef<
-		(id: string, opening: 'draft', from: undefined, asNew: OwedPlace['asNew']) => Promise<void>
+		(id: string, opening?: 'draft', from?: undefined, asNew?: OwedPlace['asNew']) => Promise<void>
 	>(async () => {})
 	/**
 	 * Opens a new conversation and answers its id, or nothing when a newer navigation took over or
@@ -6958,14 +6958,26 @@ export function App({
 	// A project opens on its own chat while the Overview setting is on; otherwise on its draft
 	// conversation.
 	const overviewLanded = useRef<ConversationView | undefined>(undefined)
+	/** Whether this project may have a chat after all: projects had none at the last run. */
+	const chatUnsettled = useCallback(
+		(item: ProjectView) =>
+			!item.palId && !item.isChat && Boolean(api.openOverview) && overviewUnsettled(),
+		[api],
+	)
+	/** The draft such a project (`id`) opened on, and the way that led there, until that is known. */
+	const [openedAhead, setOpenedAhead] = useState<{
+		id: string
+		draft: string
+		generation: number
+	}>()
 	const landOpenConversationRef = useRef<(view: ConversationView, from?: string) => Promise<void>>(
 		async () => {},
 	)
 	const landingTarget = useCallback(
 		async (item: ProjectView, generation: number): Promise<string> => {
-			const ready = item.trusted && item.status === 'ready'
-			if (ready && !item.palId && !item.isChat && api.openOverview && (await overviewSettled())) {
-				if (generation !== navigation.current) return ''
+			const unsettled = chatUnsettled(item)
+			const chat = !item.palId && !item.isChat && overviewIsOn()
+			if (chat && api.openOverview && item.trusted && item.status === 'ready') {
 				try {
 					const view = await makeOverviewRef.current(item.id)
 					overviewLanded.current = view
@@ -6974,9 +6986,11 @@ export function App({
 					// The chat could not be made now: the project opens on its ordinary conversation.
 				}
 			}
-			return createProjectDraft(item, generation)
+			const draft = await createProjectDraft(item, generation)
+			if (unsettled && draft) setOpenedAhead({ id: item.id, draft, generation })
+			return draft
 		},
-		[api, createProjectDraft],
+		[api, createProjectDraft, chatUnsettled],
 	)
 	// The chat a project landed on opens like any conversation: its tab, its history.
 	const arriveOverview = useCallback((target: string): boolean => {
@@ -7332,10 +7346,8 @@ export function App({
 		if (chat && restored?.overview && restored.projectId === id) {
 			return openingAnother(restored.id) ? stayWith(restored) : input.current?.focus()
 		}
-		// Whether projects have a chat is still being read: it is owed what it opens on, as while it connects.
-		const unsettled =
-			opening === 'chat' && !from && !item.palId && !item.isChat && overviewUnsettled()
-		const usable = item.status === 'ready' && item.trusted && !unsettled
+		const unsettled = opening === 'chat' && !from && chatUnsettled(item)
+		const usable = item.status === 'ready' && item.trusted
 		if (chat && usable) {
 			await openOverview(id)
 			return
@@ -7358,7 +7370,7 @@ export function App({
 		setLoading(true)
 		let arrived = false
 		try {
-			const target = unsettled ? '' : await createProjectDraft(item, generation)
+			const target = await createProjectDraft(item, generation)
 			if (generation !== navigation.current) return
 			const pane = paneOwnerOf(id)
 			if (!from) {
@@ -7377,6 +7389,7 @@ export function App({
 			projectLanding.current = { session: target, generation }
 			setProjectId(id)
 			setSessionId(target)
+			if (unsettled && target) setOpenedAhead({ id, draft: target, generation })
 			setConversationSelection(null)
 			setPalScreen(undefined)
 			setRailSection(null)
@@ -7384,8 +7397,6 @@ export function App({
 			setSideOpen(false)
 			setJobsOpen(false)
 			arrived = true
-			// The project may be there already: what it is owed is looked at now.
-			if (unsettled) setWaitingTick((value) => value + 1)
 		} finally {
 			typedAhead.settle(generation)
 			if (generation === navigation.current) setLoading(false)
@@ -7393,6 +7404,38 @@ export function App({
 		}
 	}
 	selectProjectRef.current = selectProject
+	/** Something was begun in a draft: a message, on its way or sent, or what its box holds. */
+	const begunIn = async (draft: string): Promise<boolean> => {
+		const occupied = await draftOccupied(draft)
+		const made = threadsRef.current[draft]
+		return (
+			occupied ||
+			boxMoves.busy() ||
+			holdsCommand(viewState, draft) ||
+			outgoingRef.current.some((item) => item.owner === draft) ||
+			Boolean(made?.running || made?.messages.length)
+		)
+	}
+	const begunInRef = useRef(begunIn)
+	begunInRef.current = begunIn
+	// Nothing waits for the settings: the project opened on its draft, which works like any other. Where
+	// they say that it has a chat, that takes the draft's place, unless something was begun there or the
+	// person went on.
+	useEffect(() => {
+		if (!openedAhead || openedAhead.draft !== sessionId || terminalInFront) return
+		let current = true
+		void (async () => {
+			const chat = await overviewSettled()
+			const stays = !chat || (await begunInRef.current(openedAhead.draft))
+			if (!current) return
+			setOpenedAhead(undefined)
+			if (!stays && !navigationSuperseded(openedAhead.generation))
+				void act(() => selectProjectRef.current(openedAhead.id))
+		})()
+		return () => {
+			current = false
+		}
+	}, [openedAhead, sessionId, terminalInFront, navigationSuperseded, act])
 	const openConversation = useCallback(
 		(
 			view: ConversationView,
@@ -12256,6 +12299,8 @@ export function App({
 		setPlaceDropped((at) => (at === draftOwner ? undefined : at))
 		const route = { ...choice }
 		const autoNow = autoRouting.active
+		// It makes its conversation here: what was still on its way to this home does not come over it.
+		if (!sessionId && openingAnotherRef.current('')) setOut({ keeps: owner })
 		const generation = navigation.current
 		let target = sessionId
 		const staying = stay && ownWords && !target && !thread.running

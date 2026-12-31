@@ -89,12 +89,12 @@ describe('what the window assumes before the settings are read', () => {
 	it('is on the first time, so the first frame already has the row the settled sidebar has', async () => {
 		const mod = await fresh({})
 		expect(mod.overviewIsOn()).toBe(true)
-		// Nor does a project pressed then wait for the settings.
+		// Nor is a project's chat looked for again once the settings are read.
 		expect(mod.overviewUnsettled()).toBe(false)
 		expect(await mod.overviewSettled()).toBe(true)
 	})
 
-	it('waits for the settings where the last read said off, since that may have changed', async () => {
+	it('is not certain where the last read said off, since that may have changed', async () => {
 		const mod = await fresh({ 'namzu.overview.on': 'false' })
 		expect(mod.overviewUnsettled()).toBe(true)
 		const settled = mod.overviewSettled()

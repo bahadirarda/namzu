@@ -55,14 +55,14 @@ export function overviewIsOn(): boolean {
 }
 
 /**
- * Whether what a project opens on has to wait for the settings. A remembered off may have been
- * changed while the app was closed, and a project opened on it would show no chat of its own.
+ * Whether the settings may still say that projects have a chat: a remembered off may have been changed
+ * while the app was closed.
  */
 export function overviewUnsettled(): boolean {
 	return !asked && !remembered
 }
 
-/** What a project opens on, once that is certain. */
+/** Whether projects have a chat, once that is certain. */
 export async function overviewSettled(): Promise<boolean> {
 	if (overviewUnsettled()) await firstRead
 	return overviewIsOn()

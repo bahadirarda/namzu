@@ -51,7 +51,7 @@ test("a project's older conversations stay reachable next to its chat, also afte
 		await expect(group.locator(CONVERSATION_ITEM)).toHaveCount(2, { timeout: T });
 
 		// The Overview is turned on: the project now opens on its chat, and both conversations remain.
-		// Pressed before the window has read that, the project waits for it.
+		// Pressed before the window has read that, the project goes on to it once that is read.
 		config(w, "coordinator:\n  firstTurn: false\n");
 		w.env = { ...w.env, NAMZU_E2E_HOLD_SETTINGS: "1" };
 		await relaunch(w);
