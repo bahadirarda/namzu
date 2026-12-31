@@ -13,7 +13,7 @@ import type { TranscriptMessage } from './types.js'
 /**
  * The counted line a run of reads, searches and listings leaves. While one of
  * its calls runs it is in the present tense with a blinking dot; while the run
- * is open the latest target is under it.
+ * is open what is running now, or ran last, is under it.
  *
  * Settled it is one quiet line with a blank two-column slot where the dot was.
  */

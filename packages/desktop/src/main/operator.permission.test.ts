@@ -247,7 +247,9 @@ const computerCall = (extra: Record<string, unknown> = {}) => ({
 
 it('isolates a computer session from chat, drafts and earlier app grants, sharing only the model', async () => {
 	const directory = tmpRoot('namzu-computer-session-')
-	onTestFinished(() => rmSync(directory, { recursive: true, force: true }))
+	onTestFinished(() =>
+		rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }),
+	)
 	const env = {
 		FIXTURE_COMPUTER_SESSION: '1',
 		FIXTURE_COMPUTER_CALLS: JSON.stringify([computerCall()]),

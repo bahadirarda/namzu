@@ -202,3 +202,32 @@ it('bounds the bytes collected in a 5,000-file workspace', async () => {
 		),
 	).toBe(400)
 }, 30_000)
+
+it('leaves a command that only looks out of the history, so two that overlap raise no warning', async () => {
+	await tool('bash', () => writeFile(join(cwd, 'made'), 'new')).execute({}, context)
+	const snapshot = vi.spyOn(store, 'snapshotWorkspace')
+	let meet!: () => void
+	const both = new Promise<void>((resolve) => {
+		meet = resolve
+	})
+	let inside = 0
+	const look = withWorkspaceCheckpoints(
+		{
+			name: 'bash',
+			isReadOnly: () => true,
+			execute: async () => {
+				inside += 1
+				if (inside === 2) meet()
+				await both
+				return { success: true, output: '' }
+			},
+		} as unknown as ToolDefinition,
+		store,
+	)
+	await Promise.all([
+		look.execute({}, context),
+		look.execute({}, { ...context, toolUseId: 'call-2' } as ToolContext),
+	])
+	expect(snapshot).not.toHaveBeenCalled()
+	expect((await store.previewUndo(turnId)).uncoveredShell).toBe(false)
+})

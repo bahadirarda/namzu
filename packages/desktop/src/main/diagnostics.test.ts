@@ -9,13 +9,15 @@ import {
 	writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { DRAFT_CHECKS } from '@namzu/computer-use'
 import { afterEach, expect, it, vi } from 'vitest'
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
 import { DRAFT_CHECK_WORDS } from '../shared/screen-command-types.js'
 import {
 	DesktopDiagnostics,
+	bundledModule,
 	desktopFailure,
 	desktopStderrDetails,
 	errorWhere,
@@ -1009,4 +1011,49 @@ it('errorWhere names frames by function and file line, never by folder or messag
 	expect(where).toBe('LayoutUpdater.stage index-abc.js:120 < - main.js:7')
 	expect(where).not.toMatch(/ada|secret/)
 	expect(errorWhere('text')).toBeUndefined()
+})
+
+it('errorWhere names the module of a frame in one of the files that hold many', () => {
+	const dir = join(mkdtempSync(join(tmpdir(), 'namzu-bundled-')), 'main-app')
+	roots.push(dirname(dir))
+	mkdirSync(dir)
+	const file = join(dir, 'index.js')
+	writeFileSync(
+		file,
+		[
+			'import x from "node:fs";',
+			'//#region src/main/operator.ts',
+			'function open() {',
+			'\tthrow new Error("no");',
+			'}',
+			'//#endregion',
+			'//#region src/main/index.ts',
+			'open();',
+			'//#endregion',
+		].join('\n'),
+	)
+	const error = new Error('no')
+	error.stack = [
+		'Error: no',
+		`    at open (${pathToFileURL(file).href}:4:8)`,
+		`    at async ${pathToFileURL(file).href}:8:1`,
+		`    at ${file}:1:1`,
+		`    at gone (${join(dir, 'gone.js')}:5:1)`,
+	].join('\n')
+	expect(errorWhere(error)).toBe(
+		'open operator.ts index.js:4 < - index.ts index.js:8 < - index.js:1 < gone gone.js:5',
+	)
+	expect(bundledModule('/x/other/index.js', 4, () => '//#region a.ts')).toBeUndefined()
+})
+
+it('errorWhere reads a file of many modules once, however often an error comes', () => {
+	const file = '/read-once/main-app/index.js'
+	const read = vi.fn(() => ['//#region src/main/a.ts', 'a();', '//#endregion', 'b();'].join('\n'))
+	const error = new Error('no')
+	error.stack = ['Error: no', `    at a (${file}:2:1)`, `    at b (${file}:4:1)`].join('\n')
+	for (let time = 0; time < 3; time++)
+		expect(errorWhere(error, (path, line) => bundledModule(path, line, read))).toBe(
+			'a a.ts index.js:2 < b index.js:4',
+		)
+	expect(read).toHaveBeenCalledTimes(1)
 })

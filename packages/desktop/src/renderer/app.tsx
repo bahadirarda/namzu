@@ -311,6 +311,7 @@ import {
 	writePanelTabs,
 } from './file-panel/file-tabs.js'
 import { type FileMark, FileTree } from './file-panel/file-tree.js'
+import { type FindOffer, findFileMessage, offersFinding } from './file-panel/find-file.js'
 import { terminalOpensHere, useEditors } from './file-panel/open-in.js'
 import {
 	type ProjectFiles,
@@ -750,6 +751,7 @@ import { workingAgents } from './subagent-pane-model.js'
 import { SubagentPane } from './subagent-pane.js'
 import { createSubmitGuard } from './submit-guard.js'
 import { type TabChord, movedTabIndex, selectedTabIndex, steppedTab, tabChord } from './tab-keys.js'
+import { askToStop } from './task-stop.js'
 import { useTaskSuggestionCard } from './task-suggestions.js'
 import { chooseTerminalForPane } from './terminal-pane-choice.js'
 import { TerminalMark, TerminalPane } from './terminal-pane.js'
@@ -1228,6 +1230,10 @@ export function App({
 	const [stopRequests, setStopRequests] = useState<StopRequests>({})
 	// The background tasks whose stop was asked for and has not failed.
 	const [stoppingJobs, setStoppingJobs] = useState<ReadonlySet<string>>(() => new Set())
+	/** The stops still on their way: a row drawn meanwhile says Stopping too. */
+	const [pendingStops, setPendingStops] = useState<ReadonlySet<string>>(() => new Set())
+	/** The gone file Namzu was asked to find, until the reply that asked for it is over. */
+	const [finding, setFinding] = useState<{ owner: string; path: string; sending: boolean }>()
 	const [removingProject, setRemovingProject] = useState<ProjectView>()
 	// The threads the open "Remove project" or "Archive chats" question would stop.
 	const [threadsToStop, setThreadsToStop] = useState<{ projectId: string; working: number }>()
@@ -2373,6 +2379,11 @@ export function App({
 	const speech = useLocalSpeech(api, sessionId || undefined, desktopSettings.settings?.speaker)
 	const historyPending = historyDisplay?.sessionId === sessionId && !!historyDisplay.pending
 	const thread = historyPending ? emptyThread() : (threads[sessionId] ?? emptyThread())
+	// The reply that was asked to find a file is over, or there was none: the offer stands again.
+	useEffect(() => {
+		if (finding && !finding.sending && finding.owner === sessionId && !thread.running)
+			setFinding(undefined)
+	}, [finding, sessionId, thread.running])
 	const earlier = useEarlierMessages({
 		api,
 		sessionId,
@@ -2973,7 +2984,7 @@ export function App({
 	)
 	// A document a card or a link names opens in the Files pane, which reads Markdown as a page.
 	const openOutputBeside = useCallback(
-		(path: string) => {
+		(path: string, linked?: boolean) => {
 			// The Files pane names files from the project folder; a handed-over file arrives absolute,
 			// and the host decides whether it may be read.
 			const ownFolder = conversationFiles ? splitScratchPath(path) : undefined
@@ -2985,7 +2996,7 @@ export function App({
 					/^[A-Za-z]:|^[\\/]{2}/.test(workAt.folder ?? '') ? 'win32' : 'posix',
 				)
 			const open = () => {
-				updatePanelTabs((state) => openFileTab(state, inside))
+				updatePanelTabs((state) => openFileTab(state, inside, undefined, linked))
 				showAskedRef.current('files')
 			}
 			guardFile(filesProjectId, inside === activePath ? undefined : activePath, open)
@@ -3140,14 +3151,14 @@ export function App({
 	const referenceJumpSequence = useRef(0)
 	/** Opens one file in the Files pane, as a tab. */
 	const openProjectFile = useCallback(
-		(path: string, line?: number, reference?: LineReference) => {
+		(path: string, line?: number, reference?: LineReference, linked?: boolean) => {
 			guardFile(filesProjectId, reference || path !== activePath ? activePath : undefined, () => {
 				setReferenceJump(
 					reference
 						? { reference, owner: sessionId, sequence: ++referenceJumpSequence.current }
 						: undefined,
 				)
-				updatePanelTabs((state) => openFileTab(state, path, line))
+				updatePanelTabs((state) => openFileTab(state, path, line, linked))
 				showAskedRef.current('files')
 			})
 		},
@@ -3165,7 +3176,7 @@ export function App({
 	)
 	// A link in a reply opens like the file chip: an absolute path is a file the conversation made.
 	const openLinkedFile = useCallback(
-		(path: string, line?: number, system?: boolean, root?: string) => {
+		(path: string, line?: number, system?: boolean, root?: string, linked?: boolean) => {
 			const absolute = isAbsoluteOutputPath(tidyOutputPath(path, 'posix'))
 			if (system) {
 				// A conversation with no project has a folder of its own, which the host names.
@@ -3177,9 +3188,9 @@ export function App({
 					})
 				return
 			}
-			if (!absolute) openProjectFile(path, line)
-			else if (addedFolderHolding(addedFolders, path)) openProjectFile(path, line)
-			else openOutputBeside(path)
+			if (!absolute || addedFolderHolding(addedFolders, path))
+				openProjectFile(path, line, undefined, linked)
+			else openOutputBeside(path, linked)
 		},
 		[
 			api,
@@ -3203,7 +3214,7 @@ export function App({
 	openLinkedRef.current = openLinkedFile
 	const openFromLink = useCallback(
 		(path: string, line?: number, system?: boolean, root?: string) =>
-			openLinkedRef.current(path, line, system, root),
+			openLinkedRef.current(path, line, system, root, true),
 		[],
 	)
 	const editors = useEditors(api, filesEnabled)
@@ -4203,7 +4214,13 @@ export function App({
 		words: (owner, words) => dictationRef.current?.write(owner, words),
 		cleaned: (owner, words) => dictationRef.current?.tidy(owner, words),
 		cancelled: (owner) => dictationRef.current?.remove(owner),
+		holds: (owner) => Boolean(draftsRef.current[owner]?.trim()),
 	})
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the box's words are what is waited for.
+	useEffect(() => {
+		// What was said about words in the box goes once the box is emptied.
+		if (!wordsInBox().trim()) voice.boxEmptied()
+	}, [voice.notice, boxDraft])
 	useSpokenReplies({ sessionId, thread, speech, started: voiceStarted })
 	useBargeIn(
 		voice.phase,
@@ -4688,7 +4705,8 @@ export function App({
 			? normalConversationProject(projects, projectId, previousNormalProject.current)
 			: undefined
 		if (destination?.status === 'connecting') {
-			// The pane itself goes nowhere: what it has stays, and this one is made beside it.
+			// The pane itself goes nowhere: what it has stays, and this one is made beside it. The wait
+			// is not one of the pane's operations: a tab of it closes while a folder never answers.
 			const { id } = destination
 			const settled = await connectingProjects.settled(id)
 			// Only one that has gone is passed over: no other takes the place of the one that was waited for.
@@ -4697,35 +4715,35 @@ export function App({
 				normalConversationProject(catalogueRows.current.projects, id, previousNormalProject.current)
 		}
 		// The person went elsewhere while the project connected.
-		if (asked !== navigation.current || context.current.frozen) return
-		if (!destination) {
-			if (!api.openChat) throw new Error('Restart the desktop app to open a normal conversation.')
-			destination = await api.openChat()
-			updateProject(destination)
-		}
-		if (destination.palId) throw new Error('A normal conversation cannot use a Pal workspace.')
-		if (destination.status === 'error') throw new Error('That project isn’t available right now.')
-		if (!destination.trusted || destination.status !== 'ready')
-			throw new Error('Trust this project to start a conversation.')
-		previousNormalProject.current = destination.id
-		const before = frontTabNow()
-		const view = await api.newConversation(destination.id)
-		upsertConversation(view)
-		await onAction({ kind: 'open', tabId: view.id, groupId: context.current.group.id })
-		await placeNewTab(view.id, place, before)
+		if (asked !== navigation.current) return
+		await act(async () => {
+			let target = destination
+			if (!target) {
+				if (!api.openChat) throw new Error('Restart the desktop app to open a normal conversation.')
+				target = await api.openChat()
+				updateProject(target)
+			}
+			if (target.palId) throw new Error('A normal conversation cannot use a Pal workspace.')
+			if (target.status === 'error') throw new Error('That project isn’t available right now.')
+			if (!target.trusted || target.status !== 'ready')
+				throw new Error('Trust this project to start a conversation.')
+			previousNormalProject.current = target.id
+			const before = frontTabNow()
+			const view = await api.newConversation(target.id)
+			upsertConversation(view)
+			await onAction({ kind: 'open', tabId: view.id, groupId: context.current.group.id })
+			await placeNewTab(view.id, place, before)
+		})
 	}
 	const newTabMenuAction = (id: NewTabActionId, from?: TerminalTabView) => {
 		const place = (value: string): NewTabPlacement =>
 			value === 'right' ? 'right' : value === 'below' ? 'bottom' : 'window'
 		if (id === 'conversation') return void act(newConversation)
 		if (id === 'terminal') return void act(() => openShellTerminal())
-		if (id === 'window') return void act(() => openConversationAt('window'))
+		if (id === 'window') return void openConversationAt('window')
 		const [kind, where] = id.split('-') as ['conversation' | 'terminal', string]
-		return void act(() =>
-			kind === 'terminal'
-				? openShellTerminal(place(where), from && placeOfTerminal(from))
-				: openConversationAt(place(where)),
-		)
+		if (kind === 'conversation') return void openConversationAt(place(where))
+		return void act(() => openShellTerminal(place(where), from && placeOfTerminal(from)))
 	}
 	const openShellRef = useRef(openShellTerminal)
 	openShellRef.current = openShellTerminal
@@ -6548,13 +6566,26 @@ export function App({
 		try {
 			const create = !target || harnessView?.locked || thread.messages.length > 0
 			if (create) {
-				const view = await api.newConversation(sourceProject.id)
+				const view = await api.newConversation(sourceProject.id, { background: true })
 				target = view.id
 				// Held before the pane shows it: the awaits below let tab restore run in between.
 				paneHold.current = target
 				setConversations((all) => [view, ...all.filter((item) => item.id !== view.id)])
 				setThreads((all) => ({ ...all, [view.id]: emptyThread() }))
 				setOpenTabIds((all) => (all.includes(view.id) ? all : [...all, view.id]))
+				if (generation === navigation.current) {
+					// Until its tab is in front, the one that was there is not opened over the home.
+					creatingHere.current = true
+					try {
+						await bringMadeToFrontRef.current(target)
+					} catch (failure) {
+						setRestoreAsked((asked) => asked + 1)
+						throw failure
+					} finally {
+						creatingHere.current = false
+					}
+				} else if (!activeSession.current)
+					setHeldTab(tabHomeHolds(context.current.group.activeTabId, view.id))
 				if (!sessionId) {
 					const current = generation === navigation.current
 					const text = current ? (draftsRef.current[sourceOwner] ?? capturedDraft) : capturedDraft
@@ -9256,11 +9287,16 @@ export function App({
 			let latest = [...opened.conversations].sort(compareConversationRecency)[0]
 			if (!latest) {
 				// Claim an owned conversation without starting inference or its computer.
-				const created = await api.newConversation(opened.project.id)
+				const created = await api.newConversation(opened.project.id, { background: true })
 				latest = created
 				setConversations((all) => [created, ...all.filter((item) => item.id !== created.id)])
 				setThreads((all) => ({ ...all, [created.id]: emptyThread() }))
-				if (generation !== navigation.current) return
+				// Left while it was made: it waits behind what the person went to.
+				if (generation !== navigation.current) {
+					if (!activeSession.current)
+						setHeldTab(tabHomeHolds(context.current.group.activeTabId, created.id))
+					return
+				}
 			}
 			const opening = openConversation(latest)
 			loadingGeneration = navigation.current
@@ -10574,7 +10610,9 @@ export function App({
 			!restoreBox &&
 			(restoringTabs ||
 				// A home shown over the tabs leaves the front one unopened; its box takes words all the same.
-				boxWaitsForTab({ activeTabId: group.activeTabId, sessionId, atHome: homeOverTabs })))
+				// While the conversation of this box is made, what is typed goes along to it.
+				(!(creatingHere.current && !sessionId) &&
+					boxWaitsForTab({ activeTabId: group.activeTabId, sessionId, atHome: homeOverTabs }))))
 	const composerConnected = standIn
 		? providerReady && attached.loaded && !savedSettings.loading && !loading && !restoringTabs
 		: project?.status === 'ready' &&
@@ -12390,27 +12428,31 @@ export function App({
 				}
 				creatingHere.current = true
 				// Where a worktree is asked for, it is made before there is a conversation at all.
-				// A person who stays leaves it behind what is in front of the pane.
+				// It is made behind what is in front of the pane: the person may be elsewhere by then.
 				const view = await whileMaking(owner, Boolean(worktree.worktree), () =>
-					staying || worktree.worktree
-						? api.newConversation(place.id, {
-								...worktree,
-								...(staying ? { background: true as const } : {}),
-							})
-						: api.newConversation(place.id),
+					api.newConversation(place.id, { ...worktree, background: true }),
 				).catch((failure) => {
 					creatingHere.current = false
 					throw failure
 				})
 				target = view.id
 				const created = view.id
-				if (staying) {
-					// What its reply asks to open beside itself waits for the person to go to it.
-					seenHere.current.add(created)
-					// The start screen stays, also where the pane had no tab for it to stay over.
-					if (generation === navigation.current && !activeSession.current)
-						setHeldTab(tabHomeHolds(context.current.group.activeTabId, created))
+				// What its reply asks to open beside itself waits for the person to go to it.
+				if (staying) seenHere.current.add(created)
+				else if (generation === navigation.current) {
+					// Sending ends the home-screen start: until the new tab is shown, the one that was
+					// in front is not opened over it.
+					if (homeOverTabs) tabOwed.current = created
+					await bringMadeToFrontRef.current(created).catch(() => {
+						if (tabOwed.current !== created) return
+						tabOwed.current = ''
+						setRestoreAsked((asked) => asked + 1)
+					})
 				}
+				// The start screen stays, and so does a screen the person went to meanwhile, also where
+				// the pane had no tab for it to stay over.
+				if ((staying || generation !== navigation.current) && !activeSession.current)
+					setHeldTab(tabHomeHolds(context.current.group.activeTabId, created))
 				targetEditRevision = draftEditRevisions.current.get(target) ?? 0
 				setConversations((all) => [view, ...all.filter((item) => item.id !== view.id)])
 				setThreads((all) => ({ ...all, [view.id]: emptyThread() }))
@@ -12459,15 +12501,6 @@ export function App({
 						collection: 'projects',
 					})
 					setSideOpen(false)
-					// Sending ends the home-screen start: the conversation's tab is the chosen one.
-					if (homeOverTabs) {
-						tabOwed.current = created
-						void onAction({ kind: 'activate', groupId: group.id, tabId: created }).catch(() => {
-							if (tabOwed.current !== created) return
-							tabOwed.current = ''
-							setRestoreAsked((asked) => asked + 1)
-						})
-					}
 				}
 				creatingHere.current = false
 				// Admit both saves before yielding to newer typing in the promoted editor.
@@ -13798,6 +13831,39 @@ export function App({
 		return submitted
 	}
 
+	/** The file open in the pane, where a link led to it and this conversation can be asked for it. */
+	const linkedFile =
+		sessionId &&
+		project?.trusted &&
+		project.status === 'ready' &&
+		panelTabs.tabs.some((tab) => tab.kind === 'file' && tab.path === activePath && tab.linked) &&
+		activePath &&
+		offersFinding(activePath)
+			? activePath
+			: undefined
+	const askForGoneFile = (path: string) => {
+		const asked = { owner: sessionId, path }
+		setFinding({ ...asked, sending: true })
+		void act(async () => {
+			const refused = sendRefusal()
+			if (refused) throw new Error(refused)
+			await sendWords(findFileMessage(path), true)
+		}).finally(() =>
+			setFinding((now) =>
+				now?.owner === asked.owner && now.path === path ? { ...asked, sending: false } : now,
+			),
+		)
+	}
+	const findOffer: FindOffer | undefined = linkedFile
+		? {
+				busy:
+					finding?.owner === sessionId &&
+					finding.path === linkedFile &&
+					(finding.sending || thread.running),
+				ask: () => askForGoneFile(linkedFile),
+			}
+		: undefined
+
 	/** Reviews run where the project's repository is read. */
 	const canReview = Boolean(
 		api.projectReview &&
@@ -14062,15 +14128,17 @@ export function App({
 
 	/** What a workflow's card and its row may do: stop the run, or pick a stopped one up again. */
 	const workflowActions = {
+		pending: pendingStops,
 		stop: (runId: string) => {
 			const owner = sessionId
 			const generation = navigation.current
 			const refresh = refreshJobs.current
-			return act(() =>
-				runJobAction(owner, generation, async () => {
-					await api.stopJob(owner, runId)
-					await refresh?.()
-				}),
+			return askToStop(
+				runId,
+				{ asked: setStoppingJobs, pending: setPendingStops },
+				() => api.stopJob(owner, runId),
+				(action) => act(() => runJobAction(owner, generation, action)),
+				async () => refresh?.(),
 			)
 		},
 		skipAgent: (runId: string, index: number) => {
@@ -15924,17 +15992,12 @@ export function App({
 		const owner = sessionId
 		const generation = navigation.current
 		const refresh = refreshJobs.current
-		return act(() =>
-			runJobAction(owner, generation, async () => {
-				setStoppingJobs((asked) => new Set(asked).add(job.id))
-				try {
-					await api.stopJob(owner, job.id)
-				} catch (failure) {
-					setStoppingJobs((asked) => new Set([...asked].filter((id) => id !== job.id)))
-					throw failure
-				}
-				await refresh?.()
-			}),
+		return askToStop(
+			job.id,
+			{ asked: setStoppingJobs, pending: setPendingStops },
+			() => api.stopJob(owner, job.id),
+			(action) => act(() => runJobAction(owner, generation, action)),
+			async () => refresh?.(),
 		)
 	}
 	/** What each pane puts in its tile: the header's left side, its own controls, and the body. */
@@ -15974,9 +16037,11 @@ export function App({
 						now={clock}
 						focus={tasksFocus}
 						onRead={(job) => api.readJob(sessionId, job.id)}
+						stopping={pendingStops}
 						onStop={stopJob}
 						onOpenPage={openServerPage}
 						workflow={{
+							pending: workflowActions.pending,
 							stop: workflowActions.stop,
 							skipAgent: workflowActions.skipAgent,
 							continueRun: workflowActions.continueRun,
@@ -16219,6 +16284,7 @@ export function App({
 						<LineFeedback.Provider value={lineFeedback}>
 							<FilePanelBody
 								edits={fileEdits}
+								find={findOffer}
 								key={sessionId}
 								api={api}
 								projectId={filesProjectId}
@@ -19502,6 +19568,7 @@ export function App({
 										) : undefined
 									}
 									onStopJob={stopJob}
+									pendingStops={pendingStops}
 									onOpenPage={openServerPage}
 									onOpenTask={(job) => openBackgroundWork({ id: job.id })}
 									onOpenFinishedTasks={() => openBackgroundWork({ finished: true })}

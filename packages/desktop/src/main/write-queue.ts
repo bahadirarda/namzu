@@ -123,6 +123,8 @@ export class WriteQueue {
 	/** Raised by `flush`: what the writer off the thread still holds is no longer its to finish. */
 	private epoch = 0
 	private writing = false
+	/** The writers off the thread that still run, also one `flush` has taken the work from. */
+	private readonly running = new Set<Promise<void>>()
 
 	add(owner: object, name: string, save: FileSave): Promise<void> {
 		const last = this.jobs.at(-1)
@@ -140,7 +142,10 @@ export class WriteQueue {
 		this.jobs.push(job)
 		if (!this.writing) {
 			this.writing = true
-			void this.write(this.epoch)
+			const writer = this.write(this.epoch)
+			this.running.add(writer)
+			const gone = () => void this.running.delete(writer)
+			void writer.then(gone, gone)
 		}
 		return job.done
 	}
@@ -159,6 +164,14 @@ export class WriteQueue {
 				job.reject(error)
 			}
 		}
+	}
+
+	/**
+	 * Resolves once nothing is written off the thread any more. A save `flush` took over is on the
+	 * disk already, but its temporary file is still being made or removed until then.
+	 */
+	async idle(): Promise<void> {
+		while (this.running.size) await Promise.allSettled(this.running)
 	}
 
 	private async write(epoch: number): Promise<void> {

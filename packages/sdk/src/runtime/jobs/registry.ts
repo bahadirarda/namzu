@@ -12,6 +12,7 @@ import {
 	loadPty,
 } from '../../sandbox/terminal.js'
 import { judgeExit } from '../../tools/builtins/exit-semantics.js'
+import { withFastGrep } from '../../tools/builtins/fast-grep.js'
 import {
 	describeSpawnFailure,
 	hostShellRun,
@@ -1021,7 +1022,9 @@ export class BackgroundJobRegistry {
 			? params.spawn(host)
 			: {
 					child: spawnHostShell(
-						params.shell === 'powershell' ? wrapPowerShellScript(params.command) : params.command,
+						params.shell === 'powershell'
+							? wrapPowerShellScript(params.command)
+							: withFastGrep(params.command),
 						{
 							...(params.shell === 'powershell' ? { shell: powershellForJob() } : {}),
 							cwd: params.workingDirectory,
@@ -1413,7 +1416,7 @@ export class BackgroundJobRegistry {
 			const pty = await loadPty(this.config.ptyLoader)
 			params.signal?.throwIfAborted()
 			const spawn = hostTerminalSpawn(
-				params.command,
+				withFastGrep(params.command),
 				shellEnvironment(
 					{ ...scrubInheritedEnv().env, ...params.env },
 					{ python: currentShellPythonState(), pluginBinDirs: params.pathDirs ?? [] },

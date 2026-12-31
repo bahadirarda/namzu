@@ -145,7 +145,7 @@ licenses/pal-novnc-pako-MIT.txt; individual source headers remain upstream. The 
 BSD license texts are retained alongside those license files.
 
 7. ws — MIT
-Package: ws@8.21.3, https://github.com/websockets/ws/tree/8.21.3
+Package: ws@8.23.1, https://github.com/websockets/ws/tree/8.23.1
 Used by the native loopback viewer proxy. Full license: licenses/pal-ws-MIT.txt.
 
 8. ignore 7.0.12 — MIT
@@ -194,7 +194,7 @@ Used by the document viewer to lay out Word documents as pages. Full license: li
 
 18. JSZip 3.10.2 — MIT (offered under MIT or GPL-3.0-or-later; used under MIT)
 Package: https://github.com/Stuk/jszip
-Used by the document viewer to open Office packages, and by the Word fallback below. Full license: licenses/viewer-jszip-MIT.txt.
+Used by the document viewer to open Office packages, by the Word fallback below, and by the main process to write an export. Full license: licenses/viewer-jszip-MIT.txt.
 
 19. mammoth 1.13.1 — BSD-2-Clause
 Package: https://github.com/mwilliamson/mammoth.js
@@ -229,3 +229,10 @@ BSD-3-Clause — d3-sankey 0.12.3, and the d3-array 2.12.1, d3-path 1.0.9 and d3
 dompurify 3.5.2 is offered under MPL-2.0 or Apache-2.0 and is used under Apache-2.0.
 Compiled into those packages' own files: hachure-fill, path-data-parser, points-on-curve, points-on-path, js-yaml, lodash, langium, chevrotain-allstar, fastdom and the vscode-jsonrpc, vscode-languageserver and vscode-uri packages (MIT).
 License texts: licenses/diagrams-mermaid-dependencies.txt.
+
+25. The libraries drawn into the main process's files beside the ones named above
+MIT — core-util-is 1.0.3, immediate 3.0.6, isarray 1.0.0, lie 3.3.0, process-nextick-args 2.0.1, readable-stream 2.3.8, safe-buffer 5.1.2, setimmediate 1.0.5, string_decoder 1.1.1, util-deprecate 1.0.2, zod 4.6.7.
+ISC — inherits 2.0.4.
+MIT and Zlib — pako 1.0.11.
+zod checks the shape of stored records; the others are what JSZip (above) is built with.
+License texts: licenses/main-dependencies.txt.

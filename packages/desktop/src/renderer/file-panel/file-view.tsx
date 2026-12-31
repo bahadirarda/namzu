@@ -28,7 +28,7 @@ import { LineComment, shownComments } from '../line-comments.js'
 import { LineFeedback, revealLine, useLineFeedback } from '../line-feedback.js'
 import { lineReference, referenceKey, referenceRange } from '../line-reference.js'
 import type { DocumentOptions } from '../message.js'
-import { plainErrorText } from '../plain-error.js'
+import { FILE_NOT_FOUND, plainErrorText } from '../plain-error.js'
 import { Button } from '../ui/button.js'
 import { ArchiveView } from './archive-view.js'
 import {
@@ -42,6 +42,7 @@ import {
 import { FileEditor, type FileEdits } from './file-editor.js'
 import { FoundPage, useDocumentFind, useSourceFind } from './file-find.js'
 import { fileDraftKey } from './file-tabs.js'
+import type { FindOffer } from './find-file.js'
 import { NotebookView } from './notebook-view.js'
 import { isNotebookPath, parseNotebook } from './notebook.js'
 import { baseNameOf, isMarkdownPath, relativeProjectPath } from './project-refs.js'
@@ -486,8 +487,11 @@ export function FileView({
 	refreshToken,
 	historyToken,
 	edits,
+	find,
 }: {
 	edits: FileEdits
+	/** Present where the conversation can be asked to find this file, should it be gone. */
+	find?: FindOffer
 	/** Changes when this preview should read the file again. */
 	refreshToken?: number
 	/** Moves when anything of the project does, a commit made in a terminal among it. */
@@ -530,6 +534,23 @@ export function FileView({
 	}
 	if (load.status === 'loading')
 		return <p className="file-view-note">Opening {baseNameOf(path)}…</p>
+	if (load.status === 'error' && load.message === FILE_NOT_FOUND)
+		return (
+			<div className="file-view-note" role="alert">
+				<p>This file isn’t there any more. It may have been moved or deleted.</p>
+				{find && (
+					<Button
+						type="button"
+						size="xs"
+						variant="secondary"
+						disabled={find.busy}
+						onClick={find.ask}
+					>
+						{find.busy ? 'Namzu is searching for it…' : 'Have Namzu find it'}
+					</Button>
+				)}
+			</div>
+		)
 	if (load.status === 'error')
 		return (
 			<p className="file-view-note" role="alert">

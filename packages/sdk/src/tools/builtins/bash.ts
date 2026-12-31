@@ -77,6 +77,7 @@ import {
 } from './bash-cwd.js'
 import { dataImageResult } from './data-image-output.js'
 import { bareRepositoryHint, commandNotFoundHint, judgeExit } from './exit-semantics.js'
+import { FAST_GREP_NOTE, hasFastGrep, withFastGrep } from './fast-grep.js'
 import { interactiveGitNote } from './git-interactive.js'
 import { jsonStringEscapes } from './json-string-hint.js'
 import { CD_ELSEWHERE_NOTICE, DROPPED_CD_NOTICE, usesCd, withoutCdToCurrent } from './leading-cd.js'
@@ -1022,7 +1023,7 @@ const WAIT_CMD =
 	'use monitor with a command that checks it and exits when it holds (cmd has no `until` or `sleep`)'
 
 const bashDescription = (cwd: string, wait: string = WAIT_POSIX): string =>
-	`Runs a command line in the execution shell named in the system context and returns its output, stderr merged in order. ${cwd} read over cat/head/tail/sed -n, edit over sed -i/awk, write over echo >/heredocs, grep/glob over grep/rg/find: reviewable. Shell: programs, builds, tests, git. In \`find -regex\`, put the longest alternative first (\`tsx|ts\`). Run a check on its own, not piped: its output is already trimmed, and a pipe hides the exit status. Output too long for the result and the output of a background job are saved to a file whose path you are given: do not redirect output into files of your own. run_in_background keeps the command running across turns and wakes you when it exits; do not poll its output file. Fill in \`description\` on every call of this tool only. Do not wait with a long foreground sleep; to wait for a condition, ${wait}. To run a script, write it with the \`write\` tool and then run it as its own command: a line that writes a script and runs it is one Namzu cannot read, so it needs a person's yes. ${COMMAND_HAS_NO_INPUT}`
+	`Runs a command line in the execution shell named in the system context and returns its output, stderr merged in order. ${cwd} read over cat/head/tail/sed -n, edit over sed -i/awk, write over echo >/heredocs, grep/glob over grep/rg/find: reviewable. Shell: programs, builds, tests, git. In \`find -regex\`, put the longest alternative first (\`tsx|ts\`). Run a check on its own, not piped: its output is already trimmed, and a pipe hides the exit status. Output too long for the result and the output of a background job are saved to a file whose path you are given: do not redirect output into files of your own. run_in_background keeps the command running across turns and wakes you when it exits; do not poll its output file. Fill in \`description\` on every call of this tool only. Do not wait with a long foreground sleep; to wait for a condition, ${wait}. Write a script with the \`write\` tool, then run it as its own command: Namzu cannot read a line doing both, so it needs a person's yes. ${COMMAND_HAS_NO_INPUT}`
 
 const BASH_DESCRIPTION = bashDescription(CWD_CARRIED)
 
@@ -1756,9 +1757,12 @@ const BashToolBase = defineTool({
 				leftRunning,
 				spilled,
 			} = await execHostShell(
-				cwdFile === undefined
-					? input.command
-					: withCwdCapture(input.command, cwdFile, { windowsBash: isWindowsBash(hostShell) }),
+				// A recursive grep is answered by the bundled ripgrep; see `fast-grep.ts`.
+				withFastGrep(
+					cwdFile === undefined
+						? input.command
+						: withCwdCapture(input.command, cwdFile, { windowsBash: isWindowsBash(hostShell) }),
+				),
 				{
 					cwd: startDirectory,
 					timeout: input.timeout,
@@ -2128,7 +2132,9 @@ export const BashTool: typeof BashToolBase = Object.defineProperty(
 			const shell = hostCommandShell()
 			return isWindowsShell(shell)
 				? `${bashDescription(CWD_NOT_CARRIED, shell.dialect === 'cmd' ? WAIT_CMD : WAIT_POSIX)} ${windowsShellGuidance(shell)}`
-				: BASH_DESCRIPTION
+				: hasFastGrep()
+					? `${BASH_DESCRIPTION} ${FAST_GREP_NOTE}`
+					: BASH_DESCRIPTION
 		},
 	},
 )

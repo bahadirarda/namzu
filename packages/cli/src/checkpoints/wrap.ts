@@ -137,10 +137,10 @@ export function withWorkspaceCheckpoints(
 	return {
 		...tool,
 		execute: async (input: unknown, context: ToolContext): Promise<ToolResult> => {
-			const fields = input as { action?: string; workspace?: string; chars?: string } | undefined
-			if (tool.name === 'job' && fields?.action !== 'kill') return tool.execute(input, context)
-			// Only reading what a terminal printed changes nothing.
-			if (tool.name === 'write_stdin' && !fields?.chars) return tool.execute(input, context)
+			const fields = input as { workspace?: string } | undefined
+			// A call that only looks changes nothing. Several may overlap, and none is a writer
+			// that another one would have to be kept apart from.
+			if (tool.isReadOnly?.(input) === true) return tool.execute(input, context)
 			const turnId = context.turnId as string | undefined
 			const writer = await workspaceWriter(store)
 			const note = () => store.noteShell(turnId).catch(() => undefined)

@@ -157,9 +157,30 @@ describe('run summary labels', () => {
 		expect(actionRunLabel(two, false)).toBe('Used the document skill, wrote 2 files')
 		expect(
 			actionRunLabel([skill, { ...a('skill'), skill: 'review' }, a('edit', 'a.md')], false),
-		).toBe('Used 2 skills, wrote a.md')
+		).toBe('Used the document and review skills, wrote a.md')
 		// Without a skill the one file is named too.
 		expect(actionRunLabel([{ ...a('edit', 'a.md'), created: true }], false)).toBe('Created a.md')
+	})
+	it('names two skills of a finished run ahead of the rest, and counts three', () => {
+		const skill = (name: string) => ({ ...a('skill'), skill: name })
+		const two = [a('read', 'a.ts'), skill('document'), skill('review'), skill('document')]
+		expect(actionRunLabel(two, false)).toBe('Used the document and review skills, read a.ts')
+		// The line of a run still going is as it was.
+		expect(actionRunLabel(two, true)).toBe('Reading a.ts, using 2 skills')
+		expect(actionRunLabel([...two, skill('audit')], false)).toBe('Read a.ts, used 3 skills')
+		// A failed or stopped call of one leaves them counted.
+		for (const state of ['failed', 'interrupted', 'declined'] as const)
+			expect(actionRunLabel([skill('document'), { ...skill('review'), state }], false)).not.toMatch(
+				/document|review/,
+			)
+		// A failed step among others takes no name away; the only other step failing does.
+		const failed = { ...a('command'), state: 'failed' as const }
+		expect(
+			actionRunLabel([skill('document'), skill('review'), a('read', 'a.ts'), failed], false),
+		).toBe('Used the document and review skills, read a.ts, ran a command')
+		expect(actionRunLabel([skill('document'), skill('review'), failed], false)).toBe(
+			'Used 2 skills, ran a command',
+		)
 	})
 	it('does not count a declined action as work that happened', () => {
 		const declined = (

@@ -32,7 +32,10 @@ import './workflow.css'
 
 /** What the row may do for its run. Each is the person's own click. */
 export interface WorkflowRowActions {
+	/** Resolves false where the run was not stopped: its row offers Stop again. */
 	stop: (runId: string) => Promise<unknown>
+	/** The runs a stop of which is on its way. */
+	pending?: ReadonlySet<string>
 	skipAgent?: (runId: string, index: number) => Promise<unknown>
 	openAgent?: (sessionId: string, label: string) => void
 	continueRun?: (run: WorkflowRunView) => void
@@ -80,7 +83,7 @@ export function WorkflowTaskRow({
 	actions: WorkflowRowActions
 }) {
 	const run = runOf(job)
-	const [stopping, setStopping] = useState(false)
+	const [pressed, setStopping] = useState(false)
 	const [error, setError] = useState('')
 	const mounted = useRef(true)
 	useEffect(() => {
@@ -94,13 +97,14 @@ export function WorkflowTaskRow({
 		if (!going) setStopping(false)
 	}, [going])
 	if (!run) return null
+	const stopping = pressed || actions.pending?.has(run.runId) === true
 	const outcome = runOutcomeWord(run)
 	const groups = phaseGroups(run)
 	const stop = async () => {
 		setStopping(true)
 		setError('')
 		try {
-			await actions.stop(run.runId)
+			if ((await actions.stop(run.runId)) === false && mounted.current) setStopping(false)
 		} catch (failure) {
 			if (mounted.current) {
 				setStopping(false)

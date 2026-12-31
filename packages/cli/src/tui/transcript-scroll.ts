@@ -263,15 +263,7 @@ export function messageScrollRows(
 				: {}),
 		})
 	})
-	// The commands a group folded, one row each, as the live transcript lists them.
-	if (message.group && message.shell === undefined && !message.detailExpanded) {
-		// While the group is open, the newest item it started goes under them.
-		const newest = message.pending
-			? hintRows(message.group).flatMap((line) =>
-					wrapChoiceText(terminalDisplayText(line), Math.max(4, width - COMMAND_HANG)),
-				)
-			: []
-		const listed = [...commandRows(message.group, width - COMMAND_HANG), ...newest]
+	const pushUnder = (listed: readonly string[]): void => {
 		listed.forEach((line, i) => {
 			rows.push({
 				glyph: ' ',
@@ -281,6 +273,18 @@ export function messageScrollRows(
 				command: true,
 			})
 		})
+	}
+	const counted = message.shell === undefined ? message.group : undefined
+	// While the group is open, what it is doing goes under the rest.
+	const doing =
+		counted && message.pending
+			? hintRows(counted).flatMap((line) =>
+					wrapChoiceText(terminalDisplayText(line), Math.max(4, width - COMMAND_HANG)),
+				)
+			: []
+	// The commands a group folded, one row each, as the live transcript lists them.
+	if (counted && !message.detailExpanded) {
+		pushUnder([...commandRows(counted, width - COMMAND_HANG), ...doing])
 	}
 	for (const { text, hint, spans, pictureFile } of detail) {
 		rows.push({
@@ -293,6 +297,8 @@ export function messageScrollRows(
 			...(pictureFile !== undefined ? { pictureFile } : {}),
 		})
 	}
+	// Opened, the group lists each call that ended; the one still running has no entry there yet.
+	if (message.detailExpanded && message.resting !== true) pushUnder(doing)
 	const wantsGap = hasPrev && glyph !== '⎿'
 	return { hinted, gap: wantsGap ? { glyph: ' ', glyphColor, text: '', color } : null, rows }
 }

@@ -18,7 +18,11 @@ afterEach(async () => {
 	vi.useRealTimers()
 	vi.restoreAllMocks()
 	await Promise.all(owners.splice(0).map((owner) => owner.close()))
-	await Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true, force: true })))
+	await Promise.all(
+		directories
+			.splice(0)
+			.map((path) => rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })),
+	)
 })
 
 interface Request {
@@ -32,6 +36,7 @@ async function setup(
 		policy?: Record<string, number>
 		pressure?: boolean
 		brief?: string
+		archived?: unknown[]
 	} = {},
 ) {
 	const root = await mkdtemp(join(tmpdir(), 'namzu-engine-sleep-'))
@@ -50,7 +55,12 @@ async function setup(
 			program: process.execPath,
 			args: [fileURLToPath(new URL('./__fixtures__/rpc-process.mjs', import.meta.url))],
 			// FIXTURE_ARCHIVE makes the fixture answer the background-jobs read with an empty list.
-			env: { ...process.env, FIXTURE_REQUEST_LOG: log, FIXTURE_ARCHIVE: '1' },
+			env: {
+				...process.env,
+				FIXTURE_REQUEST_LOG: log,
+				FIXTURE_ARCHIVE: '1',
+				...(options.archived ? { FIXTURE_ARCHIVED_ROWS: JSON.stringify(options.archived) } : {}),
+			},
 		},
 		(event) => {
 			events.push(event)
@@ -246,6 +256,69 @@ it('draws the sidebar of a sleeping project from what it listed last, without wa
 	const before = await initializes(requests)
 	await owner.listConversations(project.id)
 	expect(await initializes(requests)).toBe(before)
+})
+
+it('answers the archive asked after a start put the engine to sleep without waking it', async () => {
+	const row = { id: 'old', title: 'Old conversation', updatedAt: '2026-10-05T00:00:00.000Z' }
+	const { owner, projects, later, requests } = await setup({ archived: [row] })
+	const project = projects[1]
+	if (!project) throw new Error('missing project')
+	await owner.settleRestoredProject(project.path)
+	const started = await initializes(requests)
+	expect(await owner.archivedConversations(project.id)).toMatchObject([
+		{ ...row, projectId: project.id },
+	])
+	expect(await initializes(requests)).toBe(started)
+	// Once it has been awake, a later sleep keeps nothing: the archive may have changed meanwhile.
+	await owner.providers(project.id)
+	later(SLEEP_IDLE_MS + 1_000)
+	await owner.sleepIdleEngines()
+	await owner.archivedConversations(project.id)
+	expect(await initializes(requests)).toBe(started + 2)
+})
+
+it('asks a slept engine again for the archive once the start is over', async () => {
+	const { owner, projects, later, requests } = await setup()
+	const project = projects[1]
+	if (!project) throw new Error('missing project')
+	await owner.settleRestoredProject(project.path)
+	const started = await initializes(requests)
+	const reads = async () =>
+		(await requests()).filter((request) => request.method === 'namzu/conversations/archived').length
+	const read = await reads()
+	later(59_000)
+	await owner.archivedConversations(project.id)
+	expect(await reads()).toBe(read)
+	// Another program may have archived or restored something since.
+	later(2_000)
+	await owner.archivedConversations(project.id)
+	expect(await reads()).toBe(read + 1)
+	expect(await initializes(requests)).toBe(started + 1)
+})
+
+it('keeps the engine awake for a conversation opened while its archive is read at a start', async () => {
+	const { owner, projects, requests } = await setup()
+	const project = projects[1]
+	if (!project) throw new Error('missing project')
+	const request = RuntimeClient.prototype.request
+	let opened = false
+	vi.spyOn(RuntimeClient.prototype, 'request').mockImplementation(async function (
+		this: RuntimeClient,
+		method,
+		params,
+		timeout,
+	) {
+		if (method === 'namzu/conversations/archived' && !opened) {
+			opened = true
+			await owner.newConversation(project.id)
+		}
+		return await request.call(this, method, params, timeout)
+	})
+	const started = await initializes(requests)
+	await owner.settleRestoredProject(project.path)
+	expect(opened).toBe(true)
+	await owner.providers(project.id)
+	expect(await initializes(requests)).toBe(started)
 })
 
 it('lists a sleeping conversation’s workflow runs from the last read, without waking it', async () => {

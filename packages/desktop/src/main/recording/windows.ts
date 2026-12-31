@@ -1,5 +1,3 @@
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { BrowserWindow, type Display, ipcMain, nativeTheme } from 'electron'
 import {
 	type ChooserAnswer,
@@ -7,6 +5,7 @@ import {
 	type PillView,
 	RECORDING_LIMITS,
 } from '../../shared/recording-protocol.js'
+import { fromMainFiles } from '../main-files.js'
 import { showOnEveryDesktop } from '../window-on-every-desktop.js'
 import {
 	CHOOSER_HEIGHT,
@@ -27,8 +26,7 @@ import type { PillOutput } from './session.js'
  * and anything else is dropped.
  */
 
-const here = dirname(fileURLToPath(import.meta.url))
-const PRELOAD = join(here, '../../recording-preload.cjs')
+const PRELOAD = fromMainFiles('../recording-preload.cjs')
 
 export type PillAction = 'pause' | 'resume' | 'done' | 'discard' | 'reconnect'
 

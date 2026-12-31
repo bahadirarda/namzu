@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -69,6 +69,24 @@ describe('reading an output through the Files pane', () => {
 			readProjectOrOutput(root, join(root, 'out', 'no.json'), files, none),
 		).rejects.toThrow('not found')
 	})
+	it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+		'does not call a file gone that sits in a folder it may not read',
+		async () => {
+			const { root } = await setup()
+			await chmod(join(root, 'out'), 0o000)
+			const path = join(root, 'out', 'a.json')
+			try {
+				await expect(readProjectOrOutput(root, path, files, none)).rejects.toThrow(
+					'That path is not available.',
+				)
+				await expect(outputDocumentPath(root, path, none)).rejects.toThrow(
+					'That path is not available.',
+				)
+			} finally {
+				await chmod(join(root, 'out'), 0o755)
+			}
+		},
+	)
 	it('reads a file whose name merely starts with two dots, and refuses .git', async () => {
 		const { root } = await setup()
 		await mkdir(join(root, '..odd'))

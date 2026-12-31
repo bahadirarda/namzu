@@ -14,7 +14,8 @@ const directories: string[] = []
 afterEach(async () => {
 	vi.restoreAllMocks()
 	await Promise.all(operators.splice(0).map((owner) => owner.close()))
-	for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true })
+	for (const directory of directories.splice(0))
+		rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
 })
 
 /** A linked worktree as far as the app looks: its `.git` file and the entry that points back. */

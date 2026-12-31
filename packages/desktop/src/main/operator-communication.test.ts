@@ -13,7 +13,9 @@ const realRequest = RuntimeClient.prototype.request
 afterEach(async () => {
 	await Promise.all(owners.splice(0).map((owner) => owner.close()))
 	vi.restoreAllMocks()
-	await Promise.all(dirs.map((path) => rm(path, { recursive: true, force: true })))
+	await Promise.all(
+		dirs.map((path) => rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })),
+	)
 	dirs.length = 0
 })
 function deferred<T>() {

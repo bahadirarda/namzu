@@ -39,6 +39,8 @@ export interface VoiceNotice {
 	heard?: string
 	/** The system refused the microphone: the notice leads to the page where access is given. */
 	settings?: true
+	/** It is about words a dictation wrote into the box, and goes away when the box is emptied. */
+	kept?: true
 }
 export interface VoiceInputSnapshot {
 	supported: boolean
@@ -60,6 +62,15 @@ export const ENDED_NOTICES = {
 	sleep: 'Listening stopped because the computer slept or was locked.',
 } as const
 
+/** A dictation cut off because the microphone stopped; `kept`: what it wrote is in the box. */
+export function lostMicrophoneNotice(kept: boolean): string {
+	return `The microphone stopped working. ${kept ? 'What you said up to then is in the message box. ' : ''}Check that it is connected and that Namzu may use it.`
+}
+/** A dictation cut off because voice input failed or fell behind; `wrote`: words reached the box. */
+export function failedDictationNotice(wrote: boolean): string {
+	return `Voice input stopped because something went wrong. ${wrote ? 'The end of what you said may be missing.' : 'Nothing was added to the message box.'}`
+}
+
 const HEARD_MAX = 200
 function heardText(text: string): string {
 	return text.length > HEARD_MAX ? `${text.slice(0, HEARD_MAX).trimEnd()}…` : text
@@ -78,6 +89,8 @@ export interface VoiceInputCallbacks {
 	cleaned?(owner: string, text: string): void
 	/** It was cancelled: what it wrote is taken out again. */
 	cancelled?(owner: string): void
+	/** Whether the box of this place has words in it. */
+	holds?(owner: string): boolean
 }
 
 /** One opening of the microphone, for one place. */
@@ -93,6 +106,12 @@ interface Take {
 	finishing?: boolean
 	/** What it wrote is being tidied; all of it has arrived. */
 	tidying?: boolean
+	/** A piece of it has reached the box. */
+	wrote?: boolean
+	/** The box has not been emptied since a piece last reached it. */
+	inBox?: boolean
+	/** The microphone stopped by itself. */
+	lost?: boolean
 }
 
 /** One per window. Owns the microphone while listening and mirrors what main reports. */
@@ -226,6 +245,12 @@ export class VoiceInputController {
 	}
 	dismissNotice = (): void => this.update({ notice: undefined })
 
+	/** The box was sent or cleared: what comes into it later is not what was said up to now. */
+	boxEmptied = (): void => {
+		if (this.active) this.active.inBox = false
+		if (this.snapshot.notice?.kept) this.dismissNotice()
+	}
+
 	private async start(): Promise<void> {
 		const sessionId = this.sessionId
 		if (!sessionId || this.starting || this.snapshot.phase !== 'off') return
@@ -265,7 +290,8 @@ export class VoiceInputController {
 				},
 				(error) => {
 					if (this.active !== active || active.finishing) return
-					this.fail(error)
+					if (active.way === 'dictate' && this.snapshot.phase !== 'starting') this.lose(active)
+					else this.fail(error)
 				},
 			)
 			active.capture = capture
@@ -295,6 +321,29 @@ export class VoiceInputController {
 		})
 	}
 
+	/** The microphone stopped under a dictation: what it had heard is still written. */
+	private lose(active: Take): void {
+		active.lost = true
+		this.finish(active)
+		this.sayLost(active)
+	}
+
+	/** `complete`: no words of it went missing, so what it wrote may be spoken for. */
+	private sayLost(take: Take, complete = true): void {
+		const kept = complete && this.kept(take)
+		this.update({
+			notice: {
+				kind: 'error',
+				text: lostMicrophoneNotice(kept),
+				...(kept ? { kept: true as const } : {}),
+			},
+		})
+	}
+
+	private kept(take: Take): boolean {
+		return !!take.inBox && (this.callbacks.holds?.(take.sessionId) ?? true)
+	}
+
 	/** The microphone closes; what was said is still written, then main says the take ended. */
 	private finish(active: Take): void {
 		if (!this.api.voiceInputFinish) {
@@ -305,7 +354,9 @@ export class VoiceInputController {
 		active.capture?.finish()
 		this.update({ phase: 'transcribing', notice: undefined })
 		void this.api.voiceInputFinish().catch(() => {
-			if (this.active === active) this.turnOff()
+			if (this.active !== active) return
+			this.turnOff()
+			if (active.lost) this.sayLost(active)
 		})
 	}
 
@@ -339,6 +390,8 @@ export class VoiceInputController {
 		if ('take' in event && event.take !== undefined && event.take !== this.active.id) return
 		switch (event.type) {
 			case 'words':
+				this.active.wrote = true
+				this.active.inBox = true
 				this.callbacks.words?.(event.sessionId, event.text)
 				return
 			case 'tidying':
@@ -367,8 +420,27 @@ export class VoiceInputController {
 				})
 				return
 			case 'ended': {
+				const take = this.active
 				this.teardown(false)
 				const reason = event.reason
+				if (take.way === 'dictate' && reason === 'error') {
+					// The microphone is what went wrong first, and what the person can see to.
+					if (take.lost && this.snapshot.notice) {
+						this.update({ phase: 'off' })
+						this.sayLost(take, false)
+						return
+					}
+					const kept = this.kept(take)
+					this.update({
+						phase: 'off',
+						notice: {
+							kind: 'info',
+							text: failedDictationNotice(!!take.wrote),
+							...(kept ? { kept: true as const } : {}),
+						},
+					})
+					return
+				}
 				const text =
 					reason === 'error' || reason === 'uninstalled' || reason === 'sleep'
 						? ENDED_NOTICES[reason]
@@ -377,6 +449,8 @@ export class VoiceInputController {
 					phase: 'off',
 					...(text ? { notice: { kind: 'info' as const, text } } : {}),
 				})
+				// The last words have arrived: what the notice says of the box is said of them too.
+				if (!text && take.lost && this.snapshot.notice) this.sayLost(take)
 				return
 			}
 		}
@@ -395,6 +469,7 @@ export interface VoiceInputControls extends VoiceInputSnapshot {
 	choose(way: VoiceInputWay): void
 	openMicrophoneSettings(): void
 	dismissNotice(): void
+	boxEmptied(): void
 }
 
 export function useVoiceInput(
@@ -414,6 +489,7 @@ export function useVoiceInput(
 				words: (place, text) => latest.current.words?.(place, text),
 				cleaned: (place, text) => latest.current.cleaned?.(place, text),
 				cancelled: (place) => latest.current.cancelled?.(place),
+				holds: (place) => latest.current.holds?.(place) ?? true,
 			}),
 		[api],
 	)
@@ -431,6 +507,7 @@ export function useVoiceInput(
 		choose: controller.choose,
 		openMicrophoneSettings: controller.openMicrophoneSettings,
 		dismissNotice: controller.dismissNotice,
+		boxEmptied: controller.boxEmptied,
 	}
 }
 

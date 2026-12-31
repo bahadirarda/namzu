@@ -43,9 +43,9 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
 
 /** The provider and engine status reads wait on a gate the flow controls, after they have started. */
 function gateReads(world) {
-	const file = join(freezeApp(world.root), "dist/main/operator.js");
+	const file = join(freezeApp(world.root), "dist/main-app/index.js");
 	const source = readFileSync(file, "utf8");
-	const pattern = /const (view|result) = \(await project\.client\.request\('namzu\/(harnesses\/list|providers\/status)'/g;
+	const pattern = /const (view|result) = await project\.client\.request\("namzu\/(harnesses\/list|providers\/status)"/g;
 	const patched = source.replace(
 		pattern,
 		(hit) => `await (globalThis.__readGate ? globalThis.__readGate() : undefined);\n        ${hit}`,

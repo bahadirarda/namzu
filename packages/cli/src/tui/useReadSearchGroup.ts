@@ -8,6 +8,7 @@ import {
 	foldOp,
 	isOneCommand,
 	withPicture,
+	withRunningHint,
 } from './read-search-group.js'
 import { shellCollapses } from './shell-cell.js'
 import { EXPAND_HINT } from './truncation.js'
@@ -64,6 +65,11 @@ function rebuilt(ops: OpenGroup['ops'], from: GroupState): GroupState {
 		...state,
 		...(from.hintShown !== undefined ? { hintShown: from.hintShown } : {}),
 	}
+}
+
+/** The calls of the group that have not ended, in the order they started. */
+function runningOps(open: OpenGroup): readonly FoldOp[] {
+	return open.ops.filter(({ key }) => open.running.has(key)).map(({ op }) => op)
 }
 
 /** Numbered as `pushMessage` numbers any body Ctrl+O can open. */
@@ -181,6 +187,8 @@ export function useReadSearchGroup(
 			}
 			open.detail = joinSections(open.detail, section)
 			open.running.delete(memberKey)
+			// A call that started earlier may still be running: it is what the group is doing.
+			open.state = withRunningHint(open.state, runningOps(open))
 			// The detailed transcript shows an open group whole, so what each call
 			// has returned so far is kept on the row, not only once it settles.
 			const { id, detail, state } = open
@@ -207,7 +215,7 @@ export function useReadSearchGroup(
 				setMessages((prev) => prev.filter((m) => m.id !== id))
 				return
 			}
-			open.state = rebuilt(open.ops, open.state)
+			open.state = withRunningHint(rebuilt(open.ops, open.state), runningOps(open))
 			const { state } = open
 			const live = open.running.size > 0
 			setMessages((prev) => prev.map((m) => (m.id === id ? shaped(m, state, live, prev) : m)))

@@ -4,11 +4,13 @@ import {
 	chmodSync,
 	lstatSync,
 	mkdirSync,
+	readFileSync,
 	realpathSync,
 	renameSync,
 	writeFileSync,
 } from 'node:fs'
-import { join } from 'node:path'
+import { basename, dirname, join, posix } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import {
 	KEY_KINDS,
 	KEY_LISTENERS,
@@ -792,22 +794,67 @@ const WSLC_SETUP_REASONS: Record<string, string | undefined> = {
 	'image-missing': 'wslc-computer-not-set-up',
 }
 
-/** Arbitrary errors can contain prompts, headers and paths. Only fixed reasons survive. */
+/** Per file, the line of every mark and the module that begins there; none where one ends. */
+const moduleMarks = new Map<string, { line: number; module?: string }[]>()
+
+/**
+ * The module a line of one of the main process's own files belongs to; each of them holds many
+ * (vite.main.config.ts), and the build marks where every one begins. Undefined for any other file.
+ * Read only when an error is written down, never at a start, and once: an error can come again and
+ * again, and the file has some hundred thousand lines.
+ */
+export function bundledModule(
+	file: string,
+	line: number,
+	read: (path: string) => string = (path) => readFileSync(path, 'utf8'),
+): string | undefined {
+	try {
+		const path = file.startsWith('file:') ? fileURLToPath(file) : file
+		if (basename(dirname(path)) !== 'main-app') return undefined
+		let marks = moduleMarks.get(path)
+		if (!marks) {
+			marks = []
+			for (const [at, text] of read(path).split('\n').entries()) {
+				if (text === '//#endregion') marks.push({ line: at + 1 })
+				else if (text.startsWith('//#region '))
+					// Copied: a part of a string keeps the whole file in memory.
+					marks.push({ line: at + 1, module: Buffer.from(posix.basename(text)).toString() })
+			}
+			moduleMarks.set(path, marks)
+		}
+		return marks.filter((mark) => mark.line <= line).at(-1)?.module
+	} catch {
+		// The frame then names the file alone.
+	}
+	return undefined
+}
+
 /**
  * Where an error came from, for a log line that never carries a message: up to four frames as
- * `function file:line`, with the folder part of the file dropped (it can hold a person's name).
+ * `function file:line`, with the folder part of the file dropped (it can hold a person's name). A
+ * file of many modules has the module's name before it; the line stays the file's own, which its
+ * source map can resolve.
  */
-export function errorWhere(error: unknown): string | undefined {
+export function errorWhere(
+	error: unknown,
+	moduleOf: (file: string, line: number) => string | undefined = bundledModule,
+): string | undefined {
 	if (!(error instanceof Error) || typeof error.stack !== 'string') return undefined
 	const frames: string[] = []
 	for (const line of error.stack.split('\n').slice(1)) {
-		const match = /^\s*at (?:(.+?) \()?(?:.*[\\/])?([\w.-]+:\d+):\d+\)?\s*$/.exec(line)
-		if (match?.[2]) frames.push(`${match[1] ?? '-'} ${match[2]}`.replace(/[^\w .:<>$-]/g, '?'))
+		const match = /^\s*at (?:(.+?) \()?(.*[\\/])?([\w.-]+):(\d+):\d+\)?\s*$/.exec(line)
+		if (match?.[3]) {
+			const folder = (match[2] ?? '').replace(/^async /, '')
+			const module = moduleOf(`${folder}${match[3]}`, Number(match[4]))
+			const place = `${module ? `${module} ` : ''}${match[3]}:${match[4]}`
+			frames.push(`${match[1] ?? '-'} ${place}`.replace(/[^\w .:<>$-]/g, '?'))
+		}
 		if (frames.length === 4) break
 	}
 	return frames.length > 0 ? frames.join(' < ') : undefined
 }
 
+/** Arbitrary errors can contain prompts, headers and paths. Only fixed reasons survive. */
 export function desktopFailure(
 	error: unknown,
 	operation?: string,

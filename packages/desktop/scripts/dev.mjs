@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import electron from 'electron'
-import { createServer } from 'vite'
+import { build, createServer } from 'vite'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const require = createRequire(import.meta.url)
@@ -23,6 +23,7 @@ if (
 async function run() {
 	const children = new Map()
 	let server
+	let mainBuild
 	let stopping
 	const stop = (code = 0) => {
 		if (stopping) return stopping
@@ -33,6 +34,7 @@ async function run() {
 			await Promise.allSettled([
 				...active.map(([, exited]) => exited),
 				server?.close(),
+				mainBuild?.close(),
 			])
 		})()
 		return stopping
@@ -52,10 +54,24 @@ async function run() {
 	process.once('SIGTERM', () => void stop(143))
 	try {
 		// Compile native main/preload once; renderer edits are served directly by
-		// Vite. The watcher keeps native output ready for the next app restart.
+		// Vite. The watchers keep native output ready for the next app restart: the main
+		// process's own build, and the compiler's for the preload scripts.
 		const compiler = require.resolve('typescript/bin/tsc')
 		const built = await launch(process.execPath, [compiler, '--build'])
 		if (built.code !== 0) throw new Error('Desktop native compilation failed.')
+		if (!stopping) {
+			const main = { root, configFile: fileURLToPath(new URL('../vite.main.config.ts', import.meta.url)) }
+			if (flags.has('--check')) await build(main)
+			else {
+				mainBuild = await build({ ...main, build: { watch: {} } })
+				await new Promise((resolve, reject) => {
+					mainBuild.on('event', (event) => {
+						if (event.code === 'END') resolve()
+						if (event.code === 'ERROR') reject(event.error)
+					})
+				})
+			}
+		}
 		if (!stopping) {
 			server = await createServer({
 				root,

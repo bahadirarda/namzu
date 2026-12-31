@@ -35,7 +35,7 @@ export function composeIdentity(
 	const bashOffered = toolOffered(bash)
 	const shellFallback = bashOffered ? `; use \`${bash}\` for what no other tool covers.` : '.'
 	const shellOrdering = bashOffered
-		? ` \`${bash}\` calls in one response still run in order, so keep a command that needs another's effect for the next response.`
+		? ` \`${bash}\` calls in one response still run in order, unless they only look, so keep a command that needs another's effect for the next response.`
 		: ''
 	const offered = (...names: string[]) => names.some((name) => toolOffered(name))
 	// What the person gets from this agent, said only for what this session offers.
@@ -96,4 +96,4 @@ export function namzuIdentity(hostName?: string): string {
  * sub-agent.
  */
 export const FOREGROUND_BASH_DESCRIPTION =
-	'Executes one shell command in the foreground and returns stdout/stderr. Calls run one at a time, in order, because shell commands may change the same workspace; independent calls may still share one response.'
+	'Executes one shell command in the foreground and returns stdout/stderr. Calls that may change something run one at a time, in order; ones that only look may overlap. Independent calls may share one response.'

@@ -128,6 +128,7 @@ import {
 import { NOT_RUN_BEHIND_QUESTION, callsBehindQuestion } from './behind-question.js'
 import { DECLINED_TOOL_CALL_FEEDBACK } from './declined.js'
 import { type BatchDetach, stillRunningResult } from './detached-calls.js'
+import { isExecutionBarrier } from './execution-barrier.js'
 import { expandCallPathVariable } from './executor/path-variables.js'
 import {
 	type ToolAdmissionHost,
@@ -850,6 +851,16 @@ interface ReviewUnit {
 	readonly preparedCall?: PreparedDirectCall
 	readonly safe: boolean
 	readonly run: () => Promise<void>
+}
+
+/** A call that started while the reply streamed, as a review's walk counts it. */
+interface ClaimedRun {
+	readonly index: number
+	/** May overlap other calls that may. */
+	readonly safe: boolean
+	/** Settles once its answer is in the call's place; rejects when the turn must stop. */
+	readonly done: Promise<void>
+	stop(reason: unknown): void
 }
 
 export interface ToolExecutionBatch {
@@ -3193,12 +3204,21 @@ export class ToolExecutor {
 							),
 						)
 					: callsBehindQuestion(toolCalls)
-		/** Runs from the reply that the walk must not start beside. */
-		const claimed: Promise<void>[] = []
+		/** Runs from the reply that a review's walk finds in flight. */
+		const claimed: ClaimedRun[] = []
 		toolCalls.forEach((toolCall, i) => {
 			const preparedCall = preparedBatch?.calls.get(toolCall.id)
 			const tool = this.config.tools.get(preparedCall?.toolName ?? toolCall.function.name)
-			const isBarrier = tool?.executionBarrier === true
+			let input: unknown = preparedCall?.input ?? {}
+			let isBarrier = tool?.executionBarrier === true
+			try {
+				if (!preparedBatch?.calls.has(toolCall.id)) {
+					input = JSON.parse(toolCall.function.arguments || '{}')
+				}
+				isBarrier = isExecutionBarrier(tool, input)
+			} catch {
+				// non-JSON args → treat as unsafe (serialize), the conservative path
+			}
 			const earlyRun = origin === undefined ? this.earlyRuns.get(toolCall.id) : undefined
 			if (earlyRun !== undefined) {
 				// This call already started while the reply streamed. Its real
@@ -3232,10 +3252,15 @@ export class ToolExecutor {
 						else results[i] = outcome
 					})
 				// A run that may not overlap holds what comes after it, as it
-				// does in a batch nothing started early. A review's walk counts
-				// only its own calls, so it starts after all of them.
-				if (review) claimed.push(claim())
-				else if (earlyRun.safe) parallel.push(claim())
+				// does in a batch nothing started early.
+				if (review) {
+					claimed.push({
+						index: i,
+						safe: earlyRun.safe,
+						done: claim(),
+						stop: (reason) => earlyRun.abort.abort(reason),
+					})
+				} else if (earlyRun.safe) parallel.push(claim())
 				else schedule(claim, true, true)
 				return
 			}
@@ -3422,14 +3447,6 @@ export class ToolExecutor {
 					gate.release()
 				}
 			}
-			let input: unknown = preparedCall?.input ?? {}
-			try {
-				if (!preparedBatch?.calls.has(toolCall.id)) {
-					input = JSON.parse(toolCall.function.arguments || '{}')
-				}
-			} catch {
-				// non-JSON args → treat as unsafe (serialize), the conservative path
-			}
 			const safe = tool?.isConcurrencySafe?.(input) === true
 			if (review) {
 				reviewUnits.push({
@@ -3444,8 +3461,7 @@ export class ToolExecutor {
 			schedule(safe ? gated : run, safe, isBarrier)
 		})
 		if (review) {
-			await Promise.all(claimed)
-			await this.walkReviewed(reviewUnits, results, review)
+			await this.walkReviewed(reviewUnits, results, review, claimed)
 		}
 		const completion = Promise.all([...parallel, serial])
 		if (detach && !review) {
@@ -3543,15 +3559,19 @@ export class ToolExecutor {
 	 * A call may start when nothing is in flight, or when it and every call in
 	 * flight are safe to run side by side. The walk stops at the first call that
 	 * may not start yet, so an unsafe call is never overtaken by one that came
-	 * after it. Once a refusal has ended the turn, nothing waits: every call that
-	 * has not started is refused at once and the ones in flight are cancelled.
+	 * after it. A call `claimed` from the reply is in flight from the beginning.
+	 * Once a refusal has ended the turn, nothing waits: every call that has not
+	 * started is refused at once and the ones in flight are cancelled.
 	 */
 	private async walkReviewed(
 		units: readonly ReviewUnit[],
 		results: ToolCallOutcome[],
 		review: ReviewedExecution,
+		claimed: readonly ClaimedRun[],
 	): Promise<void> {
-		const inFlight = new Set<ReviewUnit>()
+		const inFlight = new Set<{ readonly safe: boolean }>(claimed)
+		/** A claimed run stopped the turn: nothing more starts. */
+		let stopped = false
 		let cursor = 0
 		let failure: { readonly error: unknown } | undefined
 		// Once the turn has ended, a refusal is written only after every call
@@ -3610,7 +3630,7 @@ export class ToolExecutor {
 				})()
 			}
 			const pump = (): void => {
-				while (cursor < units.length) {
+				while (!stopped && cursor < units.length) {
 					const unit = units[cursor] as ReviewUnit
 					if (!review.ended.aborted) {
 						const mayStart =
@@ -3620,9 +3640,25 @@ export class ToolExecutor {
 					cursor++
 					start(unit)
 				}
-				if (cursor >= units.length && inFlight.size === 0) resolve()
+				if ((stopped || cursor >= units.length) && inFlight.size === 0) resolve()
 			}
-			review.ended.addEventListener('abort', pump, { once: true })
+			for (const run of claimed) {
+				const settled = run.done
+					.catch((error: unknown) => {
+						stopped = true
+						failure ??= { error }
+					})
+					.finally(() => {
+						inFlight.delete(run)
+						pump()
+					})
+				settledUnits.set(run.index, settled)
+			}
+			const end = (): void => {
+				for (const run of claimed) if (inFlight.has(run)) run.stop(review.ended.reason)
+				pump()
+			}
+			review.ended.addEventListener('abort', end, { once: true })
 			pump()
 		})
 		if (failure) throw failure.error
@@ -4174,7 +4210,7 @@ export class ToolExecutor {
 		let sideBySide = false
 		try {
 			sideBySide =
-				definition?.executionBarrier !== true &&
+				!isExecutionBarrier(definition, input) &&
 				definition?.isConcurrencySafe?.(input as never) === true &&
 				// A hook may rewrite the input after this place in the queue is taken.
 				!this.config.pluginManager?.listHooks?.().some((hook) => hook.event === 'pre_tool_use')

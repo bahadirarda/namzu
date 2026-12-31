@@ -1,6 +1,8 @@
-// A bare Electron main for the agent-tab relay flow: the real BrowserPaneHost and AgentPaneRelay from the
-// built app, one window, nothing else (no engine, no renderer, no model). The test drives it through
-// `app.evaluate` and reads what it did through `globalThis.__lab`.
+// A bare Electron main for the agent-tab relay flow: the real BrowserPaneHost and AgentPaneRelay from
+// the compiler's single modules (dist/main), one window, nothing else (no engine, no renderer, no model).
+// The app ships dist/main-app, a build of the same sources; the pane in that is covered by
+// ux-agent-pane.test.mjs and ux-agent-pane-chain.test.mjs, which start the app itself. The test drives
+// this one through `app.evaluate` and reads what it did through `globalThis.__lab`.
 const { pathToFileURL } = require("node:url");
 const { join } = require("node:path");
 const { app, BrowserWindow, WebContentsView, session } = require("electron");

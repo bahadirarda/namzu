@@ -14,7 +14,11 @@ const owners: Operator[] = []
 const directories: string[] = []
 afterEach(async () => {
 	await Promise.all(owners.splice(0).map((owner) => owner.close()))
-	await Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true, force: true })))
+	await Promise.all(
+		directories
+			.splice(0)
+			.map((path) => rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })),
+	)
 })
 
 async function setup(
@@ -206,7 +210,7 @@ it('says of a saved view that nothing was ever sent in it, before its folder is 
 
 it('keeps a project whose folder is gone, marked as missing, instead of dropping it', async () => {
 	const { owner, path, events } = await setup()
-	await rm(path, { recursive: true, force: true })
+	await rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
 	owner.expectProjects([path])
 	owner.settleExpectedProject(path)
 	const [listed] = owner.projectsForWindow()
@@ -232,7 +236,7 @@ it('gives a located folder the missing project\u2019s id, so its conversations c
 	const { owner, path } = await setup()
 	const moved = tmpRoot('namzu-expected-moved-')
 	directories.push(moved)
-	await rm(path, { recursive: true, force: true })
+	await rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
 	owner.expectProjects([path])
 	owner.settleExpectedProject(path)
 	owner.expectRelocation(moved, 'project')
@@ -255,7 +259,7 @@ it('ignores a relocation for a project that is not missing', async () => {
 
 it('removes a missing project without a connection, forgetting its saved conversations', async () => {
 	const { owner, path, events } = await setup()
-	await rm(path, { recursive: true, force: true })
+	await rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
 	owner.expectProjects([path])
 	owner.settleExpectedProject(path)
 	const result = await owner.removeProject('project')
@@ -271,7 +275,7 @@ it('removes a missing project without a connection, forgetting its saved convers
 
 it('answers a draft read of a project that was just removed as expected, not as a fault', async () => {
 	const { owner, path } = await setup()
-	await rm(path, { recursive: true, force: true })
+	await rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
 	owner.expectProjects([path])
 	owner.settleExpectedProject(path)
 	await owner.removeProject('project')
@@ -302,7 +306,7 @@ it('keeps the saved order whichever project connects, fails or goes missing firs
 
 it('lists a folder that turns missing where it was', async () => {
 	const { owner, path, palPath } = await setup()
-	await rm(path, { recursive: true, force: true })
+	await rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
 	owner.expectProjects([path, palPath])
 	owner.setProjectOrder([path, palPath])
 	await owner.openProject(palPath)
@@ -325,7 +329,7 @@ it('answers the startup reads of a project that is waiting, missing or failed to
 	await expect(owner.providers('project')).resolves.toEqual({ available: [], selected: null })
 	expect(owner.attachments(owned)).toEqual([])
 	// Gone.
-	await rm(path, { recursive: true, force: true })
+	await rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
 	owner.expectProjects([path])
 	owner.settleExpectedProject(path)
 	await expect(owner.harnesses('project')).resolves.toMatchObject({ engines: [] })

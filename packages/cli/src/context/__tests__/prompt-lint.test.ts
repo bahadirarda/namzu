@@ -212,7 +212,8 @@ describe('the assembled prompts', () => {
 		expect(NAMZU_IDENTITY).toContain(
 			'Send independent tool calls (reads, searches, independent commands) together in one response',
 		)
-		expect(NAMZU_IDENTITY).toContain('still run in order')
+		expect(NAMZU_IDENTITY).toContain('still run in order, unless they only look')
+		expect(FOREGROUND_BASH_DESCRIPTION).toContain('ones that only look may overlap')
 		// The old wording made models send one call per response.
 		expect(NAMZU_IDENTITY).not.toContain('timestamped proof of overlap')
 		expect(NAMZU_IDENTITY).not.toContain('run one at a time')

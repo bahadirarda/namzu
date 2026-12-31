@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { createWorld, dispose, expect, launch, openProjectHome, relaunch } from "./harness.mjs";
+import { ALLOWED } from "./log-allowlist.mjs";
 import { LISTENING_ASSETS, LISTENING_MODEL_REVISION } from "../dist/main/local-listening-assets.js";
 
 const T = 60000;
@@ -44,6 +45,7 @@ const silentMicrophone = (page) =>
 			const out = context.createMediaStreamDestination();
 			source.connect(out);
 			source.start();
+			window.__microphone = out.stream.getTracks();
 			return out.stream;
 		};
 	});
@@ -129,3 +131,53 @@ test(
 		}
 	},
 );
+
+/** The system takes the microphone away, as when it is unplugged. */
+const unplug = (w) => w.page.evaluate(() => window.__microphone.forEach((track) => track.dispatchEvent(new Event("ended"))));
+
+test("a dictation that is cut off says what became of the words", { timeout: 240000 }, async () => {
+	const w = await createWorld({
+		mainPreload: join(here, "fake-listening-workers.cjs"),
+		seed: (world) => seedListening(world.userData),
+	});
+	let failed = true;
+	try {
+		await launch(w);
+		await silentMicrophone(w.page);
+		await openProjectHome(w);
+		const notice = w.page.locator(".voice-notice");
+		const listen = async () => {
+			await button(w, "Turn on voice input").click();
+			await expect(w.page.locator(".voice-listening")).toHaveText("Listening…", { timeout: T });
+		};
+
+		await listen();
+		await say(w, "a whole sentence.");
+		await expect(box(w)).toHaveValue("a whole sentence.", { timeout: T });
+		await unplug(w);
+		await expect(w.page.locator(".voice-listening")).toBeHidden({ timeout: T });
+		await expect(notice).toContainText("The microphone stopped working. What you said up to then is in the message box.");
+		await expect(box(w)).toHaveValue("a whole sentence.");
+		// The words are gone from the box: so is what was said of them.
+		await box(w).fill("");
+		await expect(notice).toHaveCount(0);
+
+		await listen();
+		await unplug(w);
+		await expect(notice).toContainText("The microphone stopped working. Check that it is connected");
+		await expect(notice).not.toContainText("message box");
+		await expect(w.page.locator(".voice-listening")).toBeHidden({ timeout: T });
+
+		await listen();
+		await say(w, "some words");
+		await expect(box(w)).toHaveValue("some words", { timeout: T });
+		await w.app.evaluate(() => globalThis.__heard.fail());
+		await say(w, "lost words");
+		await expect(notice).toContainText("The end of what you said may be missing.", { timeout: T });
+		await expect(box(w)).toHaveValue("some words");
+		failed = false;
+	} finally {
+		// The recognizer's failure is this flow's own and is logged.
+		await dispose(w, { failed, allow: [...ALLOWED, { source: "main", pattern: /stand-in recognizer failed|voiceInput/i, reason: "The flow fails the recognizer itself." }] });
+	}
+});

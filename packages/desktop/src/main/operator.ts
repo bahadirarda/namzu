@@ -999,7 +999,11 @@ interface Project {
 	listedDepth?: number
 	/** The engine's last listing said older conversations exist. */
 	listHasMore?: boolean
+	/** The first page of the archive, read as a start put this engine to sleep. */
+	sleptArchive?: { engine: number | undefined; rows: ConversationView[]; at: number }
 }
+/** How long those rows answer: a start's own reads. Another program may change the archive later. */
+const SLEPT_ARCHIVE_MS = 60_000
 /** One step of the conversation list, and the most "everything" means for a whole-project action. */
 const CONVERSATION_PAGE = 100
 const CONVERSATION_DEPTH_MAX = 10_000
@@ -11984,6 +11988,13 @@ export class Operator {
 		if (project.view.palId) return []
 		const client = this.archivedClient(project)
 		if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('Invalid archive offset.')
+		// Like the sidebar's list: an engine a start put to sleep is not woken to say this again. One
+		// woken since has another number.
+		const kept = project.sleptArchive
+		if (!offset && client.isSleeping?.() && kept && kept.engine === client.engineNumber) {
+			if (Date.now() - kept.at < SLEPT_ARCHIVE_MS) return kept.rows.map((row) => ({ ...row }))
+			project.sleptArchive = undefined
+		}
 		if (offset && !client.supportsArchiveManagement()) return []
 		const rows = await client.request('namzu/conversations/archived', offset ? { offset } : {})
 		if (!Array.isArray(rows)) throw new Error('Namzu returned an invalid archived list.')
@@ -13964,11 +13975,18 @@ export class Operator {
 		const [id, project] = entry
 		if (project.view.status !== 'ready' || project.view.palId) return
 		if (project.view.trusted) await this.listConversations(id).catch(() => undefined)
-		// Something already opened a conversation here: it is in use.
+		// A window asks for every project's archive at a start, perhaps once this engine sleeps.
+		const rows = project.view.trusted
+			? await this.archivedConversations(id).catch(() => undefined)
+			: undefined
+		// Something opened a conversation here, perhaps during those reads: it is in use.
 		for (const session of this.conversations.values())
 			if (session.view.projectId === id && session.client === project.client && !session.needsLoad)
 				return
-		await this.sleepProject(id, 'restored').catch(() => false)
+		if (rows) project.sleptArchive = { engine: project.client.engineNumber, rows, at: Date.now() }
+		// One that stays awake may archive more, so nothing is kept for its later sleep.
+		if (!(await this.sleepProject(id, 'restored').catch(() => false)))
+			project.sleptArchive = undefined
 	}
 	private sweepingEngines = false
 	/** One look over every awake engine: the unused ones, and the longest unused beyond the cap, go to sleep. */
@@ -21523,6 +21541,8 @@ export class Operator {
 		}
 		this.registryClient = undefined
 		this.persistDesktop(false, true)
+		// The last save is on the disk. One it took over may still be putting its temporary file away.
+		await this.writes.idle()
 		this.projects.clear()
 		this.conversations.clear()
 		this.attachmentFiles.clear()

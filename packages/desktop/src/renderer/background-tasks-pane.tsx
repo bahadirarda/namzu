@@ -139,6 +139,8 @@ export interface BackgroundTasksPaneProps {
 	focus?: TasksFocus | undefined
 	onRead: (job: JobView) => Promise<JobOutput | undefined>
 	onStop: (job: JobView) => Promise<unknown>
+	/** The tasks a stop of which is on its way: their rows say Stopping. */
+	stopping?: ReadonlySet<string>
 	/** Shows the page of a development server's row. */
 	onOpenPage?: ((url: string) => void) | undefined
 	/** What a workflow run's row may do; without it a run is not drawn as one. */
@@ -153,6 +155,7 @@ export function BackgroundTasksPane({
 	focus,
 	onRead,
 	onStop,
+	stopping,
 	onOpenPage,
 	workflow,
 }: BackgroundTasksPaneProps) {
@@ -211,6 +214,7 @@ export function BackgroundTasksPane({
 					}
 					onRead={() => onRead(job)}
 					onStop={() => onStop(job)}
+					stopPending={stopping?.has(job.id)}
 					onOpenPage={onOpenPage}
 				/>
 			</li>

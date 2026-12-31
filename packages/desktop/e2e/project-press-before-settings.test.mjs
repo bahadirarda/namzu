@@ -39,9 +39,9 @@ async function holdAnswers(w, name) {
 		go: () => w.app.evaluate((_, channel) => globalThis.__heldAnswers[channel].go(), `namzu:${name}`),
 	};
 }
-/** The window hears that a tab came to the front only at `go`, after the answers that were given since. */
+/** The window is told that a tab came to the front only at `go`; the move itself is answered as always. */
 async function holdTabs(w) {
-	await w.app.evaluate(({ BrowserWindow, ipcMain }) => {
+	await w.app.evaluate(({ BrowserWindow }) => {
 		const go = new Promise((done) => (globalThis.__tabsGo = done));
 		const { webContents } = BrowserWindow.getAllWindows()[0];
 		const tell = webContents.send.bind(webContents);
@@ -49,12 +49,6 @@ async function holdTabs(w) {
 			if (channel === "namzu:event" && event?.kind === "workspace") void go.then(() => tell(channel, event, ...rest));
 			else tell(channel, event, ...rest);
 		};
-		const act = ipcMain._invokeHandlers.get("namzu:workspaceAction");
-		ipcMain._invokeHandlers.set("namzu:workspaceAction", async (...args) => {
-			const view = await act(...args);
-			await go;
-			return view;
-		});
 	});
 	return { go: () => w.app.evaluate(() => globalThis.__tabsGo()) };
 }

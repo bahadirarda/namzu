@@ -14,7 +14,11 @@ const directories: string[] = []
 const runtimeRequest = RuntimeClient.prototype.request
 afterEach(async () => {
 	await Promise.all(owners.splice(0).map((owner) => owner.close()))
-	await Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true, force: true })))
+	await Promise.all(
+		directories
+			.splice(0)
+			.map((path) => rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })),
+	)
 	vi.restoreAllMocks()
 })
 function deferred<T>() {

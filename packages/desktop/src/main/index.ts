@@ -3927,8 +3927,15 @@ function register(): void {
 		// Read from the app's own records; the Scheduled page asks it of every project at once.
 		'projectAccess',
 	])
-	/** What a project's row does to the project as a whole: done once a start has brought it back. */
-	const wholeProjectActions: ReadonlySet<string> = new Set(['removeProject', 'archiveProjectChats'])
+	/**
+	 * What a project's row does to the project as a whole, and the one setting of Project settings
+	 * that only its engine can read: done once a start has brought it back.
+	 */
+	const wholeProjectActions: ReadonlySet<string> = new Set([
+		'removeProject',
+		'archiveProjectChats',
+		'worktreeSetup',
+	])
 	const registerHandler = (
 		name: string,
 		action: (context: WindowContext, args: unknown[]) => unknown,

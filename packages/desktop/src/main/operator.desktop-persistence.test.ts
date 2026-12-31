@@ -16,7 +16,11 @@ afterEach(async () => {
 	vi.restoreAllMocks()
 	vi.unstubAllEnvs()
 	await Promise.all(owners.splice(0).map((owner) => owner.close()))
-	await Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true, force: true })))
+	await Promise.all(
+		directories
+			.splice(0)
+			.map((path) => rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })),
+	)
 })
 function operator(directory: string, log: string, emit: (event: DesktopEvent) => void = () => {}) {
 	const owner = new Operator(

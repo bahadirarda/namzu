@@ -1683,6 +1683,8 @@ export interface ToolDefinition<TInput = unknown> extends ToolPresentation<TInpu
 	 * calls settle before this call starts; later calls wait for this call
 	 * to settle (including failed results). Defaults to false. Independent
 	 * calls between barriers retain their existing concurrency-safe behavior.
+	 * A `bash` or `powershell` line that only looks and does not change the
+	 * folder is not held to it: it may overlap other concurrency-safe calls.
 	 * Nested dispatch is owned by its enclosing call, not separately queued;
 	 * mark the enclosing tool as a barrier to isolate its nested operations.
 	 * Deadlines still abandon uncooperative tools: settlement does not prove

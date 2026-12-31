@@ -241,6 +241,9 @@ async function terminal(file: string, args: string[], home: string) {
 		text: () => text,
 		has: (wanted: string | RegExp) =>
 			output.until(() => (typeof wanted === 'string' ? text.includes(wanted) : wanted.test(text))),
+		/** Until the viewer in here takes keys, the given time it is shown: earlier ones are dropped. */
+		takesKeys: (time = 1) =>
+			output.until(() => text.split('\x1b]7717;takes-keys\x07').length > time),
 	}
 }
 
@@ -281,6 +284,7 @@ describe.skipIf(!binding)('a kept conversation', () => {
 		// Attached late: the screen is drawn from what the holder followed, modes included.
 		await person.has('READY')
 		await person.has('\x1b[?2004h')
+		await person.takesKeys()
 		person.pty.write('hello')
 		await person.has('GOT "hello"')
 		expect(person.screen.bracketedPaste()).toBe(true)
@@ -389,6 +393,7 @@ describe.skipIf(!binding)('a kept conversation', () => {
 			INTERACTIVE,
 		)
 		await person.has('READY')
+		await person.takesKeys()
 		person.pty.write('one')
 		await person.has('GOT "one"')
 		person.pty.write('\x1b[122;5u')
@@ -406,6 +411,7 @@ describe.skipIf(!binding)('a kept conversation', () => {
 		person.pty.write('\r')
 		await person.has('GOT "two"')
 		expect(person.left()).not.toBe(FRESH)
+		await person.takesKeys(2)
 		person.pty.write('q')
 		await person.has('OVER')
 		expect(person.text()).toContain(
@@ -461,6 +467,7 @@ describe.skipIf(!binding)('a kept conversation', () => {
 		const failing = await held()
 		const person = await viewer(failing.home, failing.record.id)
 		await person.has('READY')
+		await person.takesKeys()
 		person.pty.write('c')
 		await person.has('OUTCOME {"kind":"ended","code":3,"signal":0,"stopped":false,"retired":false}')
 		expect(await failing.exited).toBe(0)

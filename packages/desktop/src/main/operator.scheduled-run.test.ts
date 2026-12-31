@@ -12,7 +12,11 @@ const owners: Operator[] = []
 const directories: string[] = []
 afterEach(async () => {
 	await Promise.all(owners.splice(0).map((owner) => owner.close()))
-	await Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true, force: true })))
+	await Promise.all(
+		directories
+			.splice(0)
+			.map((path) => rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })),
+	)
 	vi.restoreAllMocks()
 })
 
@@ -137,7 +141,7 @@ it('does not open a folder no task works in, and does not trust one that is not 
 it('says a chat folder that was taken away is gone, and one without the app’s marker is not trusted', async () => {
 	const gone = await setup(async (userData) => {
 		const path = await createScratchWorkspace(userData)
-		await rm(path, { recursive: true, force: true })
+		await rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
 		return path
 	})
 	expect(await gone.owner.openScheduledRun(RUN, gone.folder)).toEqual({

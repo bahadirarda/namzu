@@ -18,7 +18,10 @@ import './workflow.css'
 
 /** What a card may do to its run: stop it, or pick a stopped one up where it stopped. */
 export interface WorkflowActions {
+	/** Resolves false where the run was not stopped: the card offers Stop again. */
 	stop: (runId: string) => Promise<unknown>
+	/** The runs a stop of which is on its way. */
+	pending?: ReadonlySet<string>
 	continueRun: (run: WorkflowRunView) => void
 }
 export const WorkflowActionsContext = createContext<WorkflowActions | null>(null)
@@ -65,7 +68,8 @@ export function WorkflowRunCard({
 	const name = knownName ?? run?.name ?? described ?? ''
 	const going = run ? isGoing(run) : false
 	const now = useNow(going)
-	const [stopping, setStopping] = useState(false)
+	const [pressed, setStopping] = useState(false)
+	const stopping = pressed || actions?.pending?.has(runId) === true
 	useEffect(() => {
 		if (!going) setStopping(false)
 	}, [going])
@@ -105,7 +109,10 @@ export function WorkflowRunCard({
 									disabled={stopping}
 									onClick={() => {
 										setStopping(true)
-										void actions.stop(runId).catch(() => setStopping(false))
+										void actions.stop(runId).then(
+											(done) => done === false && setStopping(false),
+											() => setStopping(false),
+										)
 									}}
 								/>
 							}
