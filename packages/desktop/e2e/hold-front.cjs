@@ -21,8 +21,9 @@ if (process.env.NAMZU_E2E_HOLD_FRONT) {
 	const set = globalThis.setTimeout;
 	const due = [];
 	globalThis.setTimeout = (run, delay, ...args) => {
-		// Requests to an engine have limits of eight seconds too: only the start's own limit is held.
-		if (delay !== 8_000 || !/[\\/]front-first\.js/.test(new Error().stack)) return set(run, delay, ...args);
+		// Requests to an engine have limits of eight seconds too: only the start's own limit is held. It is
+		// known by the method that sets it: the app ships as one file.
+		if (delay !== 8_000 || !/\bFrontFirst\.begin\b/.test(new Error().stack)) return set(run, delay, ...args);
 		const timer = set(() => {}, 2 ** 31 - 1);
 		due.push(() => {
 			// One that was cancelled is over.
