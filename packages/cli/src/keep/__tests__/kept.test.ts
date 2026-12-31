@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { type AddressInfo, type Server, createServer } from 'node:net'
+import { type AddressInfo, type Server, type Socket, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -78,7 +78,9 @@ afterEach(async () => {
 async function watcher() {
 	const events = new Arrivals<ProgramEvent>()
 	let gone = false
+	let held: Socket | undefined
 	const server: Server = createServer((socket) => {
+		held = socket
 		let buffered = ''
 		socket.setEncoding('utf8')
 		socket.on('error', () => {})
@@ -99,6 +101,8 @@ async function watcher() {
 		events,
 		port: (server.address() as AddressInfo).port,
 		gone: () => events.until(() => gone),
+		/** Has the program print a terminal query, with no key of a viewer behind it. */
+		query: () => held?.write('?'),
 		event: (name: ProgramEvent['event'], match: (e: ProgramEvent) => boolean = () => true) =>
 			events.until(() => events.all.find((e) => e.event === name && match(e))),
 		typed: () =>
@@ -324,18 +328,19 @@ describe.skipIf(!binding)('a kept conversation', () => {
 		// The viewer gave no answer, so nothing but the key has reached the program.
 		expect(program.typed()).toBe('p')
 
-		const asked = await client(record, 80, 24)
-		asked.channel.send({ t: 'in', d: 'p' })
-		asked.channel.send({ t: 'leave' })
-		await asked.closed()
-		await program.events.until(() => program.typed() === 'pp')
-
-		// With nobody there at all the holder answers: a query printed after the viewer has gone.
+		// A key sent right before leaving still arrives.
 		const last = await client(record, 80, 24)
-		last.channel.send({ t: 'in', d: 'p' })
-		last.channel.close()
+		last.channel.send({ t: 'in', d: 'k' })
+		last.channel.send({ t: 'leave' })
+		await last.closed()
+		await program.events.until(() => program.typed().startsWith('pk'))
+		expect(program.typed()).toBe('pk')
+
+		// The holder drops a viewer before it ends its connection, so nobody is there now and it
+		// answers itself. The query must not come from a key: its output could still be the viewer's.
+		program.query()
 		// biome-ignore lint/suspicious/noControlCharactersInRegex: a cursor position report
-		await program.events.until(() => /\x1b\[\d+;\d+R/u.test(program.typed()))
+		await program.events.until(() => /^pk\x1b\[\d+;\d+R$/u.test(program.typed()))
 	})
 
 	it('is shown to a second viewer as well, with the size of the latest', async () => {

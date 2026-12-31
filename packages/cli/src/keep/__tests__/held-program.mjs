@@ -9,6 +9,8 @@ const control = connect(Number(process.env.KEEP_TEST_PORT), '127.0.0.1')
 const tell = (event, more = {}) => control.write(`${JSON.stringify({ event, ...more })}\n`)
 const size = () => ({ cols: process.stdout.columns, rows: process.stdout.rows })
 const leave = (code) => control.end(() => process.exit(code))
+// The test asks for a terminal query here when it must not come from a viewer's key.
+control.on('data', () => process.stdout.write('\x1b[6n'))
 
 process.stdout.on('error', () => {})
 // Made now: Node opens a stream on the terminal when it is first asked for, and asking after the
