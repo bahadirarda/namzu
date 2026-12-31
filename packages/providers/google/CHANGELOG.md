@@ -1,5 +1,11 @@
 # @namzu/google
 
+## 2.2.1
+
+### Patch Changes
+
+- c097b75: A Gemini model the model list says does not think now lists an empty set of effort levels, so it reads as having no level to choose instead of as unknown.
+
 ## 2.2.0
 
 ### Minor Changes
