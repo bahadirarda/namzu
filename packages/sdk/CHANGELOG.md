@@ -1,5 +1,16 @@
 # @namzu/sdk
 
+## 93.6.0
+
+### Minor Changes
+
+- c097b75: `prepareStep` can set the reasoning effort and the inference speed of the request it prepares, with the new optional fields `effort` and `speed`. `null` sends none, a missing field keeps what the turn was configured with. Either may also be a function: it is called when the request is put together, after a message that arrived meanwhile has joined it. This lets a host apply a level a person changes while a turn is running, without ending the turn. A turn that sets neither sends the same requests as before.
+- c097b75: A message you send while the app's browser runs several steps in one go now stops the steps that are left: the running step finishes, the message is read, and the work goes on from there. For package users: `ToolContext` and the query parameters have a new optional `operatorWaiting`, a look at whether a message is waiting that takes nothing from the queue. Where a host passes it, a `browser_act` `steps` call ends early, successfully, and the other browser acts of the same model response are not run.
+
+### Patch Changes
+
+- c097b75: A request moved to another model during a turn (a model picked while a reply runs, or a refusal fallback) no longer carries the reasoning effort when the provider names no levels for the new model but does for the old one. Before, the level went along unchanged and a driver that refuses it, Anthropic among them, failed the reply.
+
 ## 93.5.1
 
 ### Patch Changes

@@ -1,5 +1,87 @@
 # @namzu/cli
 
+## 75.6.0
+
+### Minor Changes
+
+- c097b75: You can now leave a terminal conversation running, close the terminal and come back to it (macOS and Linux; on Windows the new commands say it is not available yet).
+
+  - `namzu --bg "<task>"` starts a conversation in the background and prints its id. With `--resume`, a conversation that is already running is copied, so that no two programs write it.
+  - `/background` moves the conversation you are in to the background once nothing is running in it, and gives the terminal back.
+  - `namzu attach <id>` opens it in the current terminal, `namzu logs <id>` shows its recent output and `namzu stop <id>` ends it, keeping the conversation. An id can be shortened, or replaced by part of the conversation's name.
+  - The agents screen lists these conversations with their state: `ctrl+x` ends one and a second press takes it off the list. A reply typed there is sent to it as a message.
+  - `namzu --resume` on one that is still running attaches to it instead of opening it a second time, and a message or piped text given with it is sent as its next turn.
+
+  While nobody is looking, nothing is approved on its own and the permission mode never becomes wider: a question waits for your answer, a desktop notification follows your notification settings, and a step that would use your screen waits until you are back. A conversation left idle with nobody looking is ended after a minute; attaching resumes it. Ended ones stay listed as long as conversations are kept (`cleanupPeriodDays`). Set `tui.backgroundSessions: false` in your own config to turn this off.
+
+- c097b75: Desktop: a message you add to a running reply now takes the effort and speed chosen when you send it. A faster speed than the reply began at starts with the next one, and while another model is chosen the running reply keeps its own settings. For protocol clients: `namzu/conversations/input` takes optional `effort` and `speed` (`null` for the default) where the live input status answers `settings: true`.
+- c097b75: A plan can be changed in the app before it is approved: press Edit under it, change the text, and approve. The changed text is saved to the plan file and the model is told to follow it. The engine marks its plan card as editable and accepts the changed text with the answer; an app working with an engine that does not offers no Edit button. A change that was not approved, after keeping on planning or writing a message instead, is there again when the same plan is shown again.
+
+### Patch Changes
+
+- c097b75: With `tui.theme: auto`, a terminal that does not say what its background colour is no longer leaves the screen deaf to the keyboard.
+- c097b75: The effort levels Anthropic's Models API lists for a model are now read. `listModels` rows carry `reasoningEffortLevels`, and once the list has been read the listed levels stand over the built-in table, both in what `reasoningEffortLevelsFor` answers and in which `effort` the provider accepts.
+
+  Breaking: `AnthropicProvider.reasoningEffortLevelsFor` now returns `readonly ReasoningEffort[] | undefined`, where it always returned a list. It answers `undefined` for a `claude-` model this version has no entry for, until the list has been read; it answered an empty list there. Code that reads the answer as a list must handle `undefined` (`provider.reasoningEffortLevelsFor(model) ?? []` keeps the old meaning). `/effort` then asks the list and offers what it names, instead of offering nothing.
+
+- c097b75: The line after an effort change made while a reply is running now ends its description with a full stop before saying when the change applies.
+- c097b75: An effort level you choose while a reply is running is no longer lost when you also choose a model during that reply. The switch happens after the reply, and your next message now carries the level on the new model; a level the new model does not offer, or whose levels its provider does not say, is dropped, and said.
+- c097b75: A menu you open while a reply is running (`/effort`, `/model`, `/permissions`, `/config`, `/skills` and the others) stays open when the reply ends, with what you had already changed in it. It used to close by itself and drop the choice. Messages and commands that are waiting start once you close the menu, in the order you queued them.
+- c097b75: A message you send while the app's browser runs several steps in one go now stops the steps that are left: the running step finishes, the message is read, and the work goes on from there. For package users: `ToolContext` and the query parameters have a new optional `operatorWaiting`, a look at whether a message is waiting that takes nothing from the queue. Where a host passes it, a `browser_act` `steps` call ends early, successfully, and the other browser acts of the same model response are not run.
+- c097b75: Choosing a model while a reply is running now works like choosing one between replies.
+
+  - `/model` shows its panel at once and fills it when the provider's list arrives. Before, nothing was shown until then.
+  - Enter in that panel saves the model as your default, and `s` uses it in this conversation only. The running reply uses it from its next request either way. Enter used to change this conversation only. A search that starts with the letter `s` is begun with `/`.
+  - After `/model <name>`, a message that is waiting starts once the name has been looked up, on the new model. It could start on the old one when the reply ended during the look-up.
+  - When the reply fails, the messages and commands waiting behind it stay held, also when you had chosen another model during it. The switch used to start them.
+
+- c097b75: Two `/model <name>` lines typed quickly during a reply now end on the model named last. When the first name's list was slower to answer, its answer arrived afterwards and took the conversation back to the first model. A name that is not found changes nothing, and `/model auto` while Auto is on takes back a model that was waiting for the reply to end.
+- c097b75: A request moved to another model during a turn (a model picked while a reply runs, or a refusal fallback) no longer carries the reasoning effort when the provider names no levels for the new model but does for the old one. Before, the level went along unchanged and a driver that refuses it, Anthropic among them, failed the reply.
+- c097b75: Ollama models that state their thinking levels can now be given one. The server names them in its model information, and until now the provider refused every `effort` while `/effort` and the app's effort menu said the provider does not say which levels the model takes.
+
+  `effort` is sent as `think`, `reasoningEffortLevelsFor` and `reasoningEffortDefaultFor` answer once the model's information was read, and `listModels` rows for the configured model carry the levels. `none` is offered where the model lets thinking be switched off. A level the model does not list is sent as the nearest one it does. A model whose server states no thinking levels still refuses `effort`.
+
+- c097b75: A compatible endpoint whose model list names effort levels in a `reasoning` object (`supported_efforts`, `default_effort`, `mandatory`, `default_enabled`, the shape OpenRouter publishes) now has those levels on its `listModels` rows, so they can be chosen. The levels its list names are also what `reasoningEffortLevelsFor` answers once the list was read, so a level the model does not have is moved to the nearest one it does.
+- c097b75: Reasoning levels that OpenRouter lists for a model are now offered. Until now `/effort`, `--effort` and the app's effort menu said the provider does not say which levels a model takes, although its model list names them.
+
+  `listModels` rows carry `reasoningEffortLevels` and `reasoningEffortDefault`, and the provider answers `reasoningEffortLevelsFor` and `reasoningEffortDefaultFor` once the list has been read. A model that cannot switch reasoning off is not offered `none`; a model whose reasoning is off unless asked for has `none` as its default. A model the list describes as having no effort choice answers with an empty list.
+
+  A level the model does not list is now sent as the nearest listed level below it (or the lowest one when none is below), where it used to be sent as given.
+
+- c097b75: Trying again after a reply ended in an error no longer risks doing finished work twice. When that reply had already run a step, the model is now told, for that attempt only, that what was done stays done and that a call with no result has to be checked before it is run again. The note is not shown and is not part of the conversation. The desktop app also drops the line that warned Try again would send the message again: it goes on from the saved conversation, and the button's tooltip now says so.
+- c097b75: Changing the reasoning effort or fast mode while a reply is running now does what the terminal says.
+
+  - A level set with `/effort` applies from your next message, also when you send that message into the running reply: the request that carries it and the ones after it use the new level. Before, the whole reply kept the old one. Without a new message the reply stays at the level it began with.
+  - `/fast off` applies from the running reply's next request, so the higher rate ends there and not with the reply. Turning fast mode on applies from the next reply. The terminal now says which of the two it is.
+  - `Alt+T` (thinking on or off) works while a reply is running and follows the same rule as `/effort`. It used to be refused.
+
+- c097b75: A `!` command typed while a reply is running now waits for the reply to end, listed with the other waiting lines, and then runs in the order you typed it: several `!` commands, slash commands and queued messages run one at a time. Before, it ran beside the reply. While only `!` commands wait, Up brings the last one back to the box as a shell command. With no reply running, `!` works as it did.
+
+  `/add dir` without a path lists the added folders at once instead of waiting for the reply.
+
+  A `/review` that waited for a reply is now sent before the messages queued after it, also when you choose Custom and write its instructions first.
+
+  Commands and `!` lines that are still waiting when you leave or end a conversation are not run. Namzu now says how many, when you leave for another conversation and when you open this one again; only your messages are kept.
+
+- c097b75: A file the scheduler could write only in part, as on a nearly full disk, is now written whole or not
+  at all, and no temporary file is left behind.
+- Updated dependencies [c097b75]
+- Updated dependencies [c097b75]
+- Updated dependencies [c097b75]
+- Updated dependencies [c097b75]
+- Updated dependencies [c097b75]
+- Updated dependencies [c097b75]
+- Updated dependencies [c097b75]
+- Updated dependencies [c097b75]
+- Updated dependencies [c097b75]
+  - @namzu/anthropic@8.0.0
+  - @namzu/deepseek@2.7.0
+  - @namzu/sdk@93.6.0
+  - @namzu/google@2.2.1
+  - @namzu/ollama@2.7.0
+  - @namzu/openai@7.3.0
+  - @namzu/openrouter@4.1.0
+
 ## 75.5.2
 
 ### Patch Changes

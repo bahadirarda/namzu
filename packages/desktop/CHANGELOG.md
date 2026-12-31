@@ -1,5 +1,62 @@
 # @namzu/desktop
 
+## 0.8.122
+
+### Patch Changes
+
+- c097b75: The effort levels Anthropic's Models API lists for a model are now read. `listModels` rows carry `reasoningEffortLevels`, and once the list has been read the listed levels stand over the built-in table, both in what `reasoningEffortLevelsFor` answers and in which `effort` the provider accepts.
+
+  Breaking: `AnthropicProvider.reasoningEffortLevelsFor` now returns `readonly ReasoningEffort[] | undefined`, where it always returned a list. It answers `undefined` for a `claude-` model this version has no entry for, until the list has been read; it answered an empty list there. Code that reads the answer as a list must handle `undefined` (`provider.reasoningEffortLevelsFor(model) ?? []` keeps the old meaning). `/effort` then asks the list and offers what it names, instead of offering nothing.
+
+- c097b75: When a project's automatic settings changed while its engine slept, Namzu asks you to trust the folder again as soon as the engine wakes, and once more for every later change. Before, messages were refused while the folder still looked trusted, and a second change of the same setting was not asked about.
+- c097b75: With several projects, the conversation on screen is ready sooner after a start: the other projects start once it is read. They start at once when you click, press a key that types nothing or open Namzu from outside its window, and after eight seconds at the latest. Until then they are shown as connecting, with their conversations in the sidebar.
+- c097b75: While a reply is running you can now change how long the model thinks and the speed: with `/effort high`, with `/effort` and its slider, with the keys you gave to effort, or with the speed button. The next message you send takes the new ones, also when it is added to the running reply. Before, `/effort high` typed during a reply was sent to the model as a message.
+
+  `/model` followed by a name chooses that model, during a reply too; the line stays in the box until the model is chosen, and a name that is not in the lists is said. A command that cannot run yet, such as `/fork` during a reply, stays in the box and says why instead of being sent.
+
+- c097b75: `/effort` with a level the model does not have now says so, with the levels it does have, as the line goes back to the message box. It used to come back without a word.
+- c097b75: After you choose another model for a reply that stopped and press Retry, the messages waiting behind it no longer say they start after it with that same model, and one added to the reply brings its effort and speed.
+- c097b75: Desktop: a conversation, terminal, project or number key pressed while a Pal or a scheduled run is still being opened now takes over at once. Before, the Pal or the run could still come to the front afterwards.
+- c097b75: Desktop: a message you add to a running reply now takes the effort and speed chosen when you send it. A faster speed than the reply began at starts with the next one, and while another model is chosen the running reply keeps its own settings. For protocol clients: `namzu/conversations/input` takes optional `effort` and `speed` (`null` for the default) where the live input status answers `settings: true`.
+- c097b75: A message you send while the app's browser runs several steps in one go now stops the steps that are left: the running step finishes, the message is read, and the work goes on from there. For package users: `ToolContext` and the query parameters have a new optional `operatorWaiting`, a look at whether a message is waiting that takes nothing from the queue. Where a host passes it, a `browser_act` `steps` call ends early, successfully, and the other browser acts of the same model response are not run.
+- c097b75: Clicking a notification opens its conversation or scheduled task also when no Namzu window is open, while a window is still opening, and when its project is still connecting, unless you press something else meanwhile. An older run of a scheduled task opens from its notification too. Before, the click did nothing or led to the Home page.
+- c097b75: Ollama models that state their thinking levels can now be given one. The server names them in its model information, and until now the provider refused every `effort` while `/effort` and the app's effort menu said the provider does not say which levels the model takes.
+
+  `effort` is sent as `think`, `reasoningEffortLevelsFor` and `reasoningEffortDefaultFor` answer once the model's information was read, and `listModels` rows for the configured model carry the levels. `none` is offered where the model lets thinking be switched off. A level the model does not list is sent as the nearest one it does. A model whose server states no thinking levels still refuses `effort`.
+
+- c097b75: The conversation on screen is ready sooner after a start, also with a single project: Namzu's own engine, which keeps settings, Pals and scheduled tasks, starts once that conversation is read. Opening Settings, Quick Entry or a notification starts it at once. A scheduled task that is due while Namzu starts can begin a few seconds later.
+
+  When status marks are turned off in the settings, they no longer appear for a moment after a start.
+
+- c097b75: A compatible endpoint whose model list names effort levels in a `reasoning` object (`supported_efforts`, `default_effort`, `mandatory`, `default_enabled`, the shape OpenRouter publishes) now has those levels on its `listModels` rows, so they can be chosen. The levels its list names are also what `reasoningEffortLevelsFor` answers once the list was read, so a level the model does not have is moved to the nearest one it does.
+- c097b75: Reasoning levels that OpenRouter lists for a model are now offered. Until now `/effort`, `--effort` and the app's effort menu said the provider does not say which levels a model takes, although its model list names them.
+
+  `listModels` rows carry `reasoningEffortLevels` and `reasoningEffortDefault`, and the provider answers `reasoningEffortLevelsFor` and `reasoningEffortDefaultFor` once the list has been read. A model that cannot switch reasoning off is not offered `none`; a model whose reasoning is off unless asked for has `none` as its default. A model the list describes as having no effort choice answers with an empty list.
+
+  A level the model does not list is now sent as the nearest listed level below it (or the lowest one when none is below), where it used to be sent as given.
+
+- c097b75: A project opens on its own chat when "Project overview and threads" was turned on while the app was closed. Before, choosing it soon after the start opened a new conversation instead. If you write or send something in the project before the app has read that setting, it stays in front in a conversation of its own.
+- c097b75: After a start, a Pal's conversation has the Pal's own message box from the beginning. Before, it could show the model and permission mode of an ordinary conversation until the Pals were read.
+- c097b75: A plan can be changed in the app before it is approved: press Edit under it, change the text, and approve. The changed text is saved to the plan file and the model is told to follow it. The engine marks its plan card as editable and accepts the changed text with the answer; an app working with an engine that does not offers no Edit button. A change that was not approved, after keeping on planning or writing a message instead, is there again when the same plan is shown again.
+- c097b75: Trying again after a reply ended in an error no longer risks doing finished work twice. When that reply had already run a step, the model is now told, for that attempt only, that what was done stays done and that a call with no result has to be checked before it is run again. The note is not shown and is not part of the conversation. The desktop app also drops the line that warned Try again would send the message again: it goes on from the saved conversation, and the button's tooltip now says so.
+- c097b75: At a start, the conversation on screen is opened once. When the window was busy with its first drawing, it could open the conversation, clear it and open it again a moment later. Giving a project another name no longer reads the conversation again either. After a lost or restarted connection it is still read again.
+- c097b75: Stop all in the Background tasks pane now asks before it stops anything. It is offered when two or more commands run, and development servers are no longer among them: they keep their own stop in the preview menu. A command that is already stopping is not counted or asked again.
+- c097b75: A project's chat shows the cards of the threads it started as soon as it opens after a start, instead of "Started 2 threads" until the settings have been read.
+- c097b75: What you type after choosing a conversation right after a start now goes to that conversation, also while its project is still connecting. Before, a message written in those moments could be sent to the conversation that was still on screen. Where a Pal is chosen before the Pals are read, such a message stays unsent in the box it was written in.
+- c097b75: What you do with a project that is still connecting is now done in that project, once it is connected:
+
+  - Pinning, archiving or moving several conversations in the sidebar works for each of them, one by one or selected together, not only for the last one.
+  - New conversation, also beside the open one, a Quick Entry message and a project chosen under the message box stay with that project, and attached files go with it.
+  - Reopening a closed tab, pinning or removing the project and archiving its conversations work instead of failing.
+  - The project's settings show what was saved, and can be edited, its name and icon included, once they have been read.
+  - The archive says that it is empty, and lets you delete everything in it at once, only when every project has answered.
+  - A data export goes on when a folder does not answer, and names the conversations it had to leave out.
+
+- Updated dependencies [c097b75]
+- Updated dependencies [c097b75]
+- Updated dependencies [c097b75]
+  - @namzu/sdk@93.6.0
+
 ## 0.8.121
 
 ### Patch Changes
