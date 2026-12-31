@@ -1,5 +1,23 @@
 # @namzu/cli
 
+## 75.6.1
+
+### Patch Changes
+
+- bd5ece6: The line that counts reads, searches and commands names the call that is still running. Before, when calls overlapped, it kept naming the one that started last, also after that one had ended. Opened with Ctrl+O, the group now shows the running call under the ones that ended.
+- bd5ece6: Shell commands that only look and were asked for in one reply run side by side, and each is reviewed without waiting for the one before it: an `ls` that comes with a long search answers at once. A command that changes something, or moves to another folder, still runs alone and in its place. A command that only looks is no longer recorded in the undo history, which it could not have changed.
+- Updated dependencies [bd5ece6]
+- Updated dependencies [bd5ece6]
+  - @namzu/sdk@94.0.0
+  - @namzu/browser@3.9.0
+  - @namzu/computer-use@5.4.1
+  - @namzu/anthropic@8.0.0
+  - @namzu/http@6.4.0
+  - @namzu/ollama@2.7.0
+  - @namzu/openai@7.3.0
+  - @namzu/openrouter@4.1.0
+  - @namzu/sandbox@69.0.0
+
 ## 75.6.0
 
 ### Minor Changes

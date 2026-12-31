@@ -1,5 +1,24 @@
 # @namzu/desktop
 
+## 0.8.123
+
+### Patch Changes
+
+- bd5ece6: A dictation that is cut off says what became of the words. A microphone that stops is named, with whether what was said is in the message box; a failure of voice input says whether the end of it may be missing or nothing was added.
+  A speech model that fails while you are still talking is now said at once, not only when you stop.
+- bd5ece6: A background task or workflow whose stop fails no longer stays on Stopping: its row offers Stop again. A tasks pane opened while a stop is on its way shows it as stopping.
+- bd5ece6: Going elsewhere while a new conversation is being made no longer pulls you back to it, on its first message, a Pal opened for the first time or a change of engine. It waits as a tab.
+- bd5ece6: A file that is no longer there says it may have been moved or deleted. Where a link in a reply led to such a page, picture, PDF or video, a button asks Namzu to find it.
+- bd5ece6: Closing the app waits until its last save is done and its temporary file is put away, so none is left behind in the app's data folder.
+- bd5ece6: At a start, the engine of a project that is not on screen is no longer put to sleep and started again at once to say what is archived.
+- bd5ece6: The folded summary of a finished group of steps names two skills, not only one, and the named skills come first in the line. Where a skill call of the group did not finish, the skills are counted.
+- bd5ece6: A project that does not answer no longer keeps a tab from closing after "New conversation to the right", and the worktree setup command opened while a project connects is read once it has.
+- bd5ece6: The window comes sooner when Namzu starts. The app's own program used to be read from about 1,900 small files at every start; it is now a few.
+- Updated dependencies [bd5ece6]
+- Updated dependencies [bd5ece6]
+  - @namzu/sdk@94.0.0
+  - @namzu/computer-use@5.4.1
+
 ## 0.8.122
 
 ### Patch Changes

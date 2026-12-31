@@ -1,6 +1,6 @@
 {
 	"name": "@namzu/cli",
-	"version": "75.6.0",
+	"version": "75.6.1",
 	"description": "The Namzu terminal app, built on the agent engine.",
 	"keywords": [
 		"agent",
