@@ -136,6 +136,7 @@ it("forgets the folder in Desktop's own trusted-folder record, not only in the e
 		forget: (folder) => {
 			forgotten.push(folder)
 		},
+		recorded: () => undefined,
 	})
 	await owner.removeProject(project.id)
 	expect(forgotten).toEqual([path])

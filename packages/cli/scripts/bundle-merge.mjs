@@ -32,17 +32,20 @@ function closure(outputs, roots) {
 /**
  * The most that joining may add to what one command reads, in bytes of code. A command reaches only
  * what it imports (bundle-barrels.mjs), a few megabytes, so most of this is still less than it read
- * when every one of them reached the whole SDK. Much less of it leaves the start over its file limit.
+ * when every one of them reached the whole SDK. Much less of it leaves the starts over their limits.
  */
-const EXTRA_PER_COMMAND = 800_000
+const EXTRA_PER_COMMAND = 1_600_000
 
 /**
- * Which chunks become one file. Only chunks the terminal app's start reads are joined, and only
+ * Which chunks become one file. Only chunks the terminal app's start reads are joined here, and only
  * ones the same step of the start reads first. Within the last step, chunks the same commands read
  * go together, and after that any two whose joining adds little to what each command reads.
  * What `apart` reads is joined only with itself, so it never shares a file with anything else.
+ *
+ * The engine the desktop app runs starts with `engine`. What only it reads is joined by the same
+ * rules, never with what the terminal app's start reads, so that start grows by nothing.
  */
-export function startGroups(outputs, { before, apart, steps, commands }) {
+export function startGroups(outputs, { before, apart, steps, engine, commands }) {
 	const own = closure(outputs, apart)
 	const taken = closure(outputs, before)
 	// A command also reads what its own files `import()`: the part of a command that runs later.
@@ -55,8 +58,16 @@ export function startGroups(outputs, { before, apart, steps, commands }) {
 			.map((i) => i.path),
 	)
 	const readers = [...new Set([...commands, ...later])].map((entry) => closure(outputs, [entry]))
+	const engineReads = closure(outputs, engine)
 	const earlier = []
 	const last = new Map()
+	const sort = (path) => {
+		const key = [own, taken, engineReads, ...readers]
+			.map((read) => (read.has(path) ? '1' : '0'))
+			.join('')
+		if (!last.has(key)) last.set(key, [])
+		last.get(key).push(path)
+	}
 	for (const [step, roots] of steps.entries()) {
 		const first = [...closure(outputs, roots)].filter((path) => !taken.has(path))
 		for (const path of first) taken.add(path)
@@ -66,69 +77,75 @@ export function startGroups(outputs, { before, apart, steps, commands }) {
 				first.filter((path) => own.has(path)),
 				first.filter((path) => !own.has(path)),
 			)
-		else
-			for (const path of first) {
-				const key = [own, ...readers].map((read) => (read.has(path) ? '1' : '0')).join('')
-				if (!last.has(key)) last.set(key, [])
-				last.get(key).push(path)
-			}
+		else for (const path of first) sort(path)
 	}
-	return [...earlier, ...joinCheap(outputs, [...last.values()], readers, own)].filter(
-		(files) => files.length > 1,
-	)
+	// The roots themselves are asked for with `import()`, and so by their own address.
+	for (const path of engineReads) if (!taken.has(path) && !engine.includes(path)) sort(path)
+	return [
+		...earlier,
+		...joinCheap(outputs, [...last.values()], readers, [own, taken], engineReads),
+	].filter((files) => files.length > 1)
 }
 
-/** Join the cheapest pair of groups, again and again, within what each command may read extra. */
-function joinCheap(outputs, start, readers, own) {
-	const size = (files) => files.reduce((sum, path) => sum + outputs[path].bytes, 0)
-	const groups = start.map((files) => ({ files, bytes: size(files) }))
+/**
+ * Join the cheapest pair of groups, again and again, within what each command may read extra: first
+ * the pairs that `first` reads both of, while there is room, then the rest. Every group is wholly
+ * inside or wholly outside each of `never`, and no pair joins across one.
+ */
+function joinCheap(outputs, start, readers, never, first) {
+	const groups = start.map((files) => ({
+		files,
+		bytes: files.reduce((sum, path) => sum + outputs[path].bytes, 0),
+		first: first.has(files[0]),
+		never: never.map((set) => set.has(files[0])).join(),
+	}))
+	const of = new Map(start.flatMap((files, i) => files.map((path) => [path, i])))
+	const touched = (paths) => new Set([...paths].filter((path) => of.has(path)).map((path) => of.get(path)))
+	// What each group needs, itself included, and what each command reads. Both grow with every join:
+	// whoever needs one half needs from then on what the other half needs.
+	const needs = start.map((files, i) => touched(closure(outputs, files)).add(i))
+	const reads = readers.map((read) => touched(read))
 	const extra = readers.map(() => 0)
+	// Two files must not come to need each other: one of them would run before what it uses.
+	const around = (from, to) => [...needs[from]].some((c) => c !== from && c !== to && needs[c].has(to))
+	const left = new Set(groups.keys())
 	for (;;) {
-		const of = new Map(groups.flatMap((group, i) => group.files.map((path) => [path, i])))
-		// What each group needs, itself included.
-		const needs = groups.map((group, i) => {
-			const seen = new Set()
-			for (const path of closure(outputs, group.files)) if (of.has(path)) seen.add(of.get(path))
-			return seen.add(i)
-		})
-		const reads = readers.map((read) => {
-			const seen = new Set()
-			for (const [path, i] of of) if (read.has(path)) seen.add(i)
-			return seen
-		})
 		const pairs = []
-		for (let a = 0; a < groups.length; a++)
-			for (let b = a + 1; b < groups.length; b++) {
+		for (const a of left)
+			for (const b of left) {
+				if (b <= a || groups[a].never !== groups[b].never) continue
 				let cost = 0
 				for (const seen of reads)
 					if (seen.has(a) !== seen.has(b)) cost += groups[seen.has(a) ? b : a].bytes
-				pairs.push([cost, a, b])
+				pairs.push([groups[a].first && groups[b].first ? 0 : 1, cost, a, b])
 			}
-		pairs.sort((x, y) => x[0] - y[0])
-		// Two files must not come to need each other: one of them would run before what it uses.
-		const around = (from, to) => [...needs[from]].some((c) => c !== from && c !== to && needs[c].has(to))
-		let joined = false
-		for (const [, a, b] of pairs) {
-			// Every group is wholly inside `own` or wholly outside it.
-			if (own.has(groups[a].files[0]) !== own.has(groups[b].files[0])) continue
-			if (around(a, b) || around(b, a)) continue
-			const both = [...new Set([...needs[a], ...needs[b]])]
-			const added = reads.map((seen) =>
-				seen.has(a) || seen.has(b)
-					? both.reduce((sum, i) => sum + (seen.has(i) ? 0 : groups[i].bytes), 0)
-					: 0,
-			)
-			if (added.some((bytes, i) => extra[i] + bytes > EXTRA_PER_COMMAND)) continue
+		pairs.sort((x, y) => x[0] - y[0] || x[1] - y[1])
+		const found = pairs.find(([, , a, b]) => {
+			if (around(a, b) || around(b, a)) return false
+			const both = new Set([...needs[a], ...needs[b]])
+			const added = reads.map((seen) => {
+				let bytes = 0
+				if (seen.has(a) || seen.has(b))
+					for (const i of both) if (!seen.has(i)) bytes += groups[i].bytes
+				return bytes
+			})
+			if (added.some((bytes, i) => bytes > 0 && extra[i] + bytes > EXTRA_PER_COMMAND)) return false
 			for (const [i, bytes] of added.entries()) extra[i] += bytes
-			groups[a] = {
-				files: [...groups[a].files, ...groups[b].files],
-				bytes: groups[a].bytes + groups[b].bytes,
-			}
-			groups.splice(b, 1)
-			joined = true
-			break
+			return true
+		})
+		if (!found) return [...left].map((i) => groups[i].files)
+		const [, , a, b] = found
+		const both = new Set([...needs[a], ...needs[b]])
+		both.delete(b)
+		for (const seen of [...needs, ...reads]) {
+			if (!seen.has(a) && !seen.has(b)) continue
+			for (const i of both) seen.add(i)
+			seen.delete(b)
 		}
-		if (!joined) return groups.map((group) => group.files)
+		groups[a].files = [...groups[a].files, ...groups[b].files]
+		groups[a].bytes += groups[b].bytes
+		groups[a].first &&= groups[b].first
+		left.delete(b)
 	}
 }
 

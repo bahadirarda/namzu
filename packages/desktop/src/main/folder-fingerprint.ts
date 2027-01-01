@@ -45,6 +45,12 @@ function uncheckable(): string {
 	return `uncheckable:${randomUUID()}`
 }
 
+/**
+ * What a folder with nothing automatic in it reads as. It also stands for a reading that failed:
+ * nothing was seen, so whatever the folder turns out to hold has changed since.
+ */
+export const NOTHING_SEEN: FolderFingerprint = { algo: 'sha256', digest: sha(''), parts: {} }
+
 /** Key order must not matter: an editor that reorders keys is not a change. */
 function stable(value: unknown): string {
 	if (Array.isArray(value)) return `[${value.map(stable).join(',')}]`

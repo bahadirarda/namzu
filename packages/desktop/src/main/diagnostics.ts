@@ -87,6 +87,7 @@ const EVENTS = {
 	engine_ready: 'Desktop first project connected',
 	conversations_listed: 'Desktop first conversation list read',
 	quit_requested: 'Desktop quit requested',
+	second_launch_waited: 'Desktop launch waited for the Namzu before it to finish quitting',
 	second_launch_refused: 'Desktop launch refused: another Namzu holds the single-instance lock',
 	second_launch_unanswered: 'Desktop launch found the running Namzu not answering',
 	old_instance_ended: "Desktop ended a stuck Namzu process at the person's request",

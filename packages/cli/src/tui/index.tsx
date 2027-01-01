@@ -47,6 +47,7 @@ import { fullscreenFromEnv, resolveFullscreen, setScreenModeNow } from './fullsc
 import {
 	FULLSCREEN_PANIC_RESET,
 	type PointerReport,
+	type WheelAt,
 	type WheelDirection,
 	installMouseWheel,
 } from './fullscreen/mouse-wheel.js'
@@ -321,7 +322,7 @@ export async function launchTui(
 				}
 			: undefined
 	let terminatedBy: TerminationSignal | null = null
-	const wheelListeners = new Set<(direction: WheelDirection) => void>()
+	const wheelListeners = new Set<(direction: WheelDirection, at?: WheelAt) => void>()
 	// Selecting text needs drags reported, which turns the terminal's own selection off:
 	// `tui.mouse` and the NAMZU_DISABLE_MOUSE variables keep it for whoever wants it.
 	const pointerListeners = new Set<(report: PointerReport) => void>()
@@ -357,7 +358,7 @@ export async function launchTui(
 				...(ctx.tui?.copyOnSelect !== undefined ? { copyOnSelect: ctx.tui.copyOnSelect } : {}),
 				...(ctx.tui?.wheelRows !== undefined ? { wheelRows: ctx.tui.wheelRows } : {}),
 				...(ctx.tui?.wheelAccel !== undefined ? { wheelAccel: ctx.tui.wheelAccel } : {}),
-				subscribeWheel: (listener: (direction: WheelDirection) => void) => {
+				subscribeWheel: (listener: (direction: WheelDirection, at?: WheelAt) => void) => {
 					wheelListeners.add(listener)
 					return () => {
 						wheelListeners.delete(listener)
@@ -538,8 +539,8 @@ export async function launchTui(
 			? installMouseWheel(
 					inputStream,
 					process.stdout,
-					(direction) => {
-						for (const listener of wheelListeners) listener(direction)
+					(direction, at) => {
+						for (const listener of wheelListeners) listener(direction, at)
 					},
 					selectable
 						? (report) => {

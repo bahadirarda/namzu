@@ -3632,7 +3632,6 @@ export function App({
 			() => undefined,
 		)
 	}, [api, commandsWanted, projectIdForCommands, sessionId])
-	useEffect(() => loadCommands(), [loadCommands])
 	const listedCommands =
 		commandsWanted && ownCommands?.key === commandsKey ? ownCommands.value : undefined
 	const listMentions = api.listMentions?.bind(api)
@@ -4167,6 +4166,18 @@ export function App({
 	const draftOwner = sessionId || restoreBox || paneOwner
 	const draftOwnerRef = useRef(draftOwner)
 	draftOwnerRef.current = draftOwner
+	/** The box whose "/" list was opened while its conversation was still coming back. */
+	const [commandsAskedIn, setCommandsAskedIn] = useState<string>()
+	// Coming back at a start, the engine reads the conversation first and the "/" list after it,
+	// unless that list is open already.
+	const commandsDue = !restoringTabs || commandsAskedIn === draftOwner
+	useEffect(() => {
+		if (commandsDue) loadCommands()
+	}, [loadCommands, commandsDue])
+	const askForCommands = () => {
+		if (commandsDue) loadCommands()
+		else setCommandsAskedIn(draftOwner)
+	}
 	useLayoutEffect(() => typedAhead.drawn())
 	/** Where the box in front keeps those words; none while it writes its own. */
 	const aheadKey = typedAhead.shownIn(draftOwner)
@@ -4850,6 +4861,7 @@ export function App({
 	// host has open, and its folder is there.
 	const terminalPlace =
 		terminalReady &&
+		!restoringTabs &&
 		!historyPending &&
 		!(historyDisplay?.sessionId === sessionId && historyDisplay.saved) &&
 		!makingHere &&
@@ -17106,6 +17118,9 @@ export function App({
 											}
 											const token = folderAccess.broad?.token ?? folderAccess.risky?.token
 											const result = await api.trustProject(target.id, token)
+											// The person has answered: what is still said to have changed was written since.
+											if (!result.broadFolder && !result.riskySettings)
+												promptedChanges.current.delete(result.id)
 											updateProject(result)
 											setFolderAccess(
 												result.broadFolder
@@ -19008,7 +19023,7 @@ export function App({
 								slashRefusals={slashRefusals}
 								goal={conversationGoal.composer}
 								userCommands={listedCommands?.commands}
-								onCommandsWanted={loadCommands}
+								onCommandsWanted={askForCommands}
 								loadMentions={mentionNames}
 								loadProjectFiles={
 									filesEnabled && !makingHere && api.projectFileIndex

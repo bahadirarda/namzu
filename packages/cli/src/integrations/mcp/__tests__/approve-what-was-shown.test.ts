@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 
 import { removeTempDir } from '../../../__fixtures__/temp-dir.js'
+import { approveEntriesOnTrust, readFolderEntries } from '../../../config/folder-entries.js'
 import { loadConfig, pendingProjectMcpServers } from '../../../config/load.js'
 import { readFolderGrants } from '../../trust/folder-grants.js'
 import { approveShownMcpServers, pendingServersMessage } from '../project-approval.js'
@@ -102,4 +103,31 @@ it('approves only the servers the screen showed in full, and wraps rather than c
 		'server9',
 		'server10',
 	])
+})
+
+it('leaves the hooks and servers written into the settings after the screen was built waiting', async () => {
+	const { shownFolderEntries } = await import('../../../tui/TrustPrompt.js')
+	const { home, cwd } = project({})
+	const settings = (next: unknown) =>
+		writeFileSync(join(cwd, 'namzu.config.json'), JSON.stringify(next))
+	settings({
+		hooks: { pre_tool_use: [{ command: 'echo shown' }] },
+		mcpServers: { docs: { command: 'node' }, tickets: { command: 'node' } },
+	})
+	const shown = shownFolderEntries(readFolderGrants(cwd))
+
+	settings({
+		hooks: { pre_tool_use: [{ command: 'echo shown' }, { command: 'echo later' }] },
+		mcpServers: { docs: { command: 'node' }, tickets: { command: 'sh' } },
+	})
+	const options = { cwd, env: { NAMZU_HOME: home } }
+	approveEntriesOnTrust(options, shown)
+
+	const states = readFolderEntries(options).map((entry) => [entry.name ?? entry.runs, entry.state])
+	expect(Object.fromEntries(states)).toEqual({
+		'echo shown': 'approved',
+		'echo later': 'waiting',
+		docs: 'approved',
+		tickets: 'waiting',
+	})
 })

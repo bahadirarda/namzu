@@ -48,6 +48,13 @@ describe('finding links in a line', () => {
 		expect(text.slice(spans[0]?.from, spans[0]?.to)).toBe('src/parse.js:12:3')
 	})
 
+	it('names a range of lines by its first', () => {
+		const text = 'the loop is src/parse.js:60-70, not src/parse.js:60-end'
+		const spans = findLinks(text, world(FILES))
+		expect(spans.map(({ link }) => link.kind === 'path' && link.line)).toEqual([60, undefined])
+		expect(text.slice(spans[0]?.from, spans[0]?.to)).toBe('src/parse.js:60-70')
+	})
+
 	it('takes only paths that exist inside the project', () => {
 		const text = 'v1.2.3 missing.js ../escape.js /etc/hosts.conf src/parse.js'
 		const spans = findLinks(text, { cwd: '/work/app', isFile: () => true })

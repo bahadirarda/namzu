@@ -282,8 +282,26 @@ const START_MODULES = [
 ]
 const START_MAX_BYTES = 12_400_000
 // The same start, counted in files once the chunks read together are joined.
-const START_MAX_FILES = 80
-// Bundled code the first screen has no use for: the library each is in, and who loads it.
+const START_MAX_FILES = 50
+// What the engine the desktop app runs (`acp --desktop`) reads before the app can use it, held the
+// same way. A virus scanner looks at every file the first time it is opened, one after another, so
+// the number counts here as much as the size.
+const ENGINE_MODULES = [
+	'src/bin.ts',
+	'src/bin-main.ts',
+	'src/cli-runtime.ts',
+	'src/config/session-options.ts',
+	'src/commands/acp.ts',
+	'src/integrations/dev-servers/leftovers.ts',
+	// Read as the first conversation is opened.
+	'src/commands/desktop-host-schedule-tool.ts',
+	'src/tui/schedule/source-deliveries.ts',
+	// The one engine that runs the schedules.
+	'src/commands/desktop-scheduler.ts',
+]
+const ENGINE_MAX_BYTES = 12_200_000
+const ENGINE_MAX_FILES = 50
+// Bundled code that neither start has a use for: the library each is in, and who loads it.
 const NOT_BUNDLED_IN_START = [
 	[/node_modules\/undici\//, 'undici is loaded by the first socket or proxy that needs it'],
 	[/node_modules\/acorn\//, 'the hook module parser is required by the first module it reads'],
@@ -300,9 +318,10 @@ const NOT_IMPORTED_BY_START = new Map([
 	['node:http', 'importing it loads the HTTP client: use `require`, or `nodeHttp()` in the SDK'],
 	['http', 'importing it loads the HTTP client: use `require`, or `nodeHttp()` in the SDK'],
 ])
-const startBytes = checkStart(result.metafile.outputs)
+const startBytes = checkStart(result.metafile.outputs, 'The interactive start', START_MODULES, START_MAX_BYTES)
+const engineBytes = checkStart(result.metafile.outputs, 'The desktop engine', ENGINE_MODULES, ENGINE_MAX_BYTES)
 
-// Then the start's many chunks are joined into fewer files.
+// Then the many chunks of both starts are joined into fewer files.
 const outputOf = (module) => {
 	const found = Object.keys(result.metafile.outputs).find(
 		(path) => result.metafile.outputs[path].entryPoint === module,
@@ -323,6 +342,7 @@ const groups = startGroups(result.metafile.outputs, {
 		[outputOf('src/config/session-options.ts')],
 		[outputOf('src/tui/index.tsx')],
 	],
+	engine: ENGINE_MODULES.map(outputOf),
 	commands: Object.entries(result.metafile.outputs)
 		.filter(([, output]) =>
 			/^src\/(commands|schedule\/commands|integrations\/auto-update)\//.test(output.entryPoint ?? ''),
@@ -331,13 +351,17 @@ const groups = startGroups(result.metafile.outputs, {
 })
 await mergeChunks({ pkgDir, outDir, outputs: result.metafile.outputs, groups })
 const renamed = nameByContent(outDir)
-const startFiles = filesRead(
-	['src/bin.ts', ...START_MODULES].map((module) => renamed(resolve(pkgDir, outputOf(module)))),
-).size
-if (startFiles > START_MAX_FILES)
-	throw new Error(
-		`The interactive start reads ${startFiles} files; the limit is ${START_MAX_FILES}. Node resolves and links each one: see startGroups in bundle-merge.mjs, or raise START_MAX_FILES on purpose.`,
-	)
+const startFiles = checkFiles('The interactive start', ['src/bin.ts', ...START_MODULES], START_MAX_FILES)
+const engineFiles = checkFiles('The desktop engine', ENGINE_MODULES, ENGINE_MAX_FILES)
+
+function checkFiles(who, modules, most) {
+	const { size } = filesRead(modules.map((module) => renamed(resolve(pkgDir, outputOf(module)))))
+	if (size > most)
+		throw new Error(
+			`${who} reads ${size} files; the limit is ${most}. Node resolves and links each one: see startGroups in bundle-merge.mjs, or raise the limit on purpose.`,
+		)
+	return size
+}
 
 function checkCrashReport(outputs, root) {
 	const files = new Set([root])
@@ -352,7 +376,7 @@ function checkCrashReport(outputs, root) {
 	}
 }
 
-function checkStart(outputs) {
+function checkStart(outputs, who, modules, most) {
 	const files = new Set()
 	const read = (path) => {
 		if (files.has(path)) return
@@ -362,14 +386,14 @@ function checkStart(outputs) {
 			if (!outside) read(next)
 			else if (NOT_IMPORTED_BY_START.has(next))
 				throw new Error(
-					`Every start imports ${next} through ${Object.keys(outputs[path].inputs).join(', ')}: ${NOT_IMPORTED_BY_START.get(next)}.`,
+					`${who} imports ${next} through ${Object.keys(outputs[path].inputs).join(', ')}: ${NOT_IMPORTED_BY_START.get(next)}.`,
 				)
 		}
 	}
-	for (const module of START_MODULES) {
+	for (const module of modules) {
 		const path = Object.keys(outputs).find((p) => outputs[p].entryPoint === module)
 		if (path === undefined)
-			throw new Error(`${module} is not loaded on its own any more; correct START_MODULES.`)
+			throw new Error(`${module} is not loaded on its own any more; correct the list it is in.`)
 		read(path)
 	}
 	let bytes = 0
@@ -380,19 +404,19 @@ function checkStart(outputs) {
 		const wide = /.{0,40}[^\x00-\xff].{0,40}/.exec(text.toString('utf8'))
 		if (wide)
 			throw new Error(
-				`${path} is read by every start and has a character above U+00FF, so Node keeps all of it at two bytes a character: ${wide[0]}`,
+				`${path} is read at a start and has a character above U+00FF, so Node keeps all of it at two bytes a character: ${wide[0]}`,
 			)
 		for (const [input, { bytesInOutput }] of Object.entries(outputs[path].inputs)) {
 			const name = /.*(?:node_modules|\.\.)\/((?:@[^/]+\/)?[^/]+)/.exec(input)?.[1] ?? 'this package'
 			from.set(name, (from.get(name) ?? 0) + bytesInOutput)
 			const unwanted = bytesInOutput > 0 && NOT_BUNDLED_IN_START.find(([at]) => at.test(input))
-			if (unwanted) throw new Error(`Every start reads ${input}: ${unwanted[1]}.`)
+			if (unwanted) throw new Error(`${who} reads ${input}: ${unwanted[1]}.`)
 		}
 	}
-	if (bytes > START_MAX_BYTES) {
+	if (bytes > most) {
 		const largest = [...from].sort(([, a], [, b]) => b - a).slice(0, 12)
 		throw new Error(
-			`The interactive start reads ${bytes} bytes of code; the limit is ${START_MAX_BYTES}. Load what the first screen does not need on first use, or raise START_MAX_BYTES on purpose. Largest parts: ${largest.map(([name, size]) => `${name} ${size}`).join(', ')}.`,
+			`${who} reads ${bytes} bytes of code; the limit is ${most}. Load what it does not need at once on first use, or raise the limit on purpose. Largest parts: ${largest.map(([name, size]) => `${name} ${size}`).join(', ')}.`,
 		)
 	}
 	return bytes
@@ -449,5 +473,5 @@ const officeResult = await build({
 mkdirSync(outDir, { recursive: true })
 const files = Object.keys(result.metafile.outputs).filter((p) => p.endsWith('.js')).length
 process.stdout.write(
-	`bundled ${files} files (${rewritten} resolve their dist root; the start reads ${startBytes} bytes in ${startFiles} files)\n`,
+	`bundled ${files} files (${rewritten} resolve their dist root; the start reads ${startBytes} bytes in ${startFiles} files, the desktop engine ${engineBytes} in ${engineFiles})\n`,
 )

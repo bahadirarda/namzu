@@ -163,7 +163,7 @@ import type { FastTier } from './fast-mode.js'
 import type { FolderTrust } from './folder-switch.js'
 import type { FooterFacts, FooterSetupState } from './footer-items.js'
 import type { FullscreenControl } from './fullscreen/FullscreenTranscript.js'
-import type { PointerReport, WheelDirection } from './fullscreen/mouse-wheel.js'
+import type { PointerReport, WheelAt, WheelDirection } from './fullscreen/mouse-wheel.js'
 import type { HooksHost } from './hooks-flow.js'
 import type { KeymapHost } from './keymap-flow.js'
 import type { KeyEvent } from './keymap.js'
@@ -200,6 +200,7 @@ import type { SelfMendingPauseRow } from './self-mending-pause-row.js'
 import type { ShellOutput } from './shell-cell.js'
 import type { ShellExpansionSlot } from './shell-expansion-slot.js'
 import type { PersonShell } from './shell-snapshot.js'
+import type { SidePane } from './side-pane/side-pane.js'
 import type { ManagerState } from './skills-manager.js'
 import type { SessionSpend, SlashCommand, SlashContext } from './slashCommands.js'
 import type { StartupInput, StartupStage } from './startup-input.js'
@@ -233,7 +234,9 @@ export interface AppScope {
 	readonly personShell: PersonShell | undefined
 	readonly fullscreen:
 		| {
-				readonly subscribeWheel: (listener: (direction: WheelDirection) => void) => () => void
+				readonly subscribeWheel: (
+					listener: (direction: WheelDirection, at?: WheelAt) => void,
+				) => () => void
 				readonly subscribePointer?: (listener: (report: PointerReport) => void) => () => void
 				readonly subscribeSecondary?: (listener: () => void) => () => void
 				readonly regions?: PointerRegions
@@ -1108,6 +1111,7 @@ export interface AppScope {
 		find: (text: string) => readonly LinkSpan[]
 		activate: (link: Parameters<typeof activateLink>[0], how: 'open' | 'hint') => LinkReport
 	}
+	readonly sidePane: SidePane
 	readonly removeNotice: (key: string) => void
 	readonly disarmExit: () => void
 	readonly clearComposerRef: RefObject<(() => boolean) | null>
@@ -1148,7 +1152,10 @@ export interface AppScope {
 	readonly toolChangeWaitersRef: RefObject<(() => void)[]>
 	readonly resumeWaitingRef: RefObject<number>
 	readonly resumeCommittedRef: RefObject<boolean>
-	readonly resetTranscript: (options?: { preserveTranscriptScreen?: boolean }) => void
+	readonly resetTranscript: (options?: {
+		preserveTranscriptScreen?: boolean
+		closeSidePane?: boolean
+	}) => void
 	readonly printLiveRowsBeforeClear: () => Promise<void>
 	readonly openExternalEditorNow: (seed: string, pressed?: string, file?: string) => Promise<string>
 	readonly requestExternalEditor: (seed: string, pressed?: string, file?: string) => Promise<string>

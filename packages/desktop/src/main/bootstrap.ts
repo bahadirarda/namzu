@@ -18,4 +18,9 @@ if (!isSelfCheck(process.argv))
 		module: nodeModule,
 	})
 
-await import('./index.js')
+const loaded = import('./index.js')
+// A launch that only asks about an old Namzu stops inside that module and never gets to its end.
+// Electron becomes ready, and can show the question, only once this entry has ended. The flag is
+// ASK_END_OLD_FLAG of single-instance.ts, written out: shared, it would be one more file to open at
+// every start.
+if (!process.argv.includes('--ask-end-old-namzu')) await loaded

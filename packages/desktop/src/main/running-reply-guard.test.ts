@@ -44,6 +44,58 @@ it('joins an open question even when the second snapshot is idle', async () => {
 	await expect(Promise.all([first, second])).resolves.toEqual([false, false])
 })
 
+it('tells the question on the screen from the saving that follows it', async () => {
+	let saved!: (all: boolean) => void
+	const saving = new Promise<boolean>((resolve) => {
+		saved = resolve
+	})
+	let answer!: (result: { response: number }) => void
+	const showMessageBox = vi.fn(
+		() =>
+			new Promise<{ response: number }>((resolve) => {
+				answer = resolve
+			}),
+	)
+	const guard = new RunningReplyGuard({ showMessageBox })
+	expect(guard.questionOpen).toBe(false)
+	const work = { replies: 0, jobs: 0, unsaved: [{ kind: 'file', name: 'notes.md' }] }
+	const asked = guard.confirm(work as never, () => {
+		expect(guard.questionOpen).toBe(false)
+		return saving
+	})
+	expect(guard.questionOpen).toBe(true)
+	answer({ response: stopQuestion(work as never).saveId as number })
+	saved(true)
+	await expect(asked).resolves.toBe(true)
+	expect(guard.questionOpen).toBe(false)
+})
+
+it('counts a notice that saving leads to as waiting for the person too', async () => {
+	const { dialog } = dialogAnswering(1)
+	const guard = new RunningReplyGuard(dialog)
+	let close!: () => void
+	let shown!: () => void
+	const notice = new Promise<void>((resolve) => {
+		shown = resolve
+	})
+	const work = { replies: 0, jobs: 0, unsaved: [{ what: 'notes.md', savable: true }] }
+	const asked = guard.confirm(work, async () => {
+		await guard.show(
+			() =>
+				new Promise<void>((resolve) => {
+					close = resolve
+					shown()
+				}),
+		)
+		return false
+	})
+	await notice
+	expect(guard.questionOpen).toBe(true)
+	close()
+	await expect(asked).resolves.toBe(false)
+	expect(guard.questionOpen).toBe(false)
+})
+
 it('says what quitting does to replies and keeps Keep working as the default', () => {
 	const one = stopQuestion({ replies: 1, jobs: 0 })
 	expect(one.title).toBe('A reply is still running')

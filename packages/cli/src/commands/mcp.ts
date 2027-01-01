@@ -65,7 +65,6 @@ import { isTrusted } from '../integrations/trust/store.js'
 import { decideHeadlessTrust } from '../permissions/headless-trust.js'
 import { terminalDisplayText } from '../tui/terminal-display.js'
 import { MCP_ACTIONS } from './actions/mcp.js'
-import { loginMcpServer } from './mcp-oauth-login.js'
 import { readStdin } from './stdin.js'
 import type { CommandContext, CommandDef } from './types.js'
 
@@ -560,6 +559,7 @@ export const mcpCommand: CommandDef = {
 					ctx.formatter.error({ message: resolved })
 					return EXIT_BAD_CONFIG
 				}
+				const { loginMcpServer } = await import('./mcp-oauth-login.js')
 				await loginMcpServer({
 					name: action.name,
 					endpoint: resolved.url,

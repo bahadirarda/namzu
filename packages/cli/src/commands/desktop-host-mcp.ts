@@ -9,7 +9,6 @@ import type { McpServerSpec } from '../integrations/mcp/servers.js'
 import { resolveNamzuHome } from '../integrations/state/home.js'
 import { isTrusted } from '../integrations/trust/store.js'
 import { connectorToolMethods } from './desktop-host-mcp-tools.js'
-import { loginMcpServer } from './mcp-oauth-login.js'
 import {
 	mcpApprovalReason,
 	mcpLoginTransport,
@@ -17,6 +16,10 @@ import {
 	resolveMcpActionServer,
 	safeTestReason,
 } from './mcp.js'
+
+/** Read by the first sign-in: it brings its library and a listener with it. */
+const loginMcpServer: typeof import('./mcp-oauth-login.js').loginMcpServer = async (options) =>
+	(await import('./mcp-oauth-login.js')).loginMcpServer(options)
 
 type Status =
 	| { state: 'pending' | 'connected' }

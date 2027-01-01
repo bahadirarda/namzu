@@ -198,8 +198,24 @@ export function closeQuestion(work: HeldWork): StopQuestion {
 export class RunningReplyGuard {
 	private pending: Promise<boolean> | undefined
 	private approved = false
+	private waiting = 0
 
 	constructor(private readonly dialog: MessageDialog) {}
+
+	/** A question or a notice of this quit is on the screen and waits for the person. */
+	get questionOpen(): boolean {
+		return this.waiting > 0
+	}
+
+	/** Shows a box that waits for the person. */
+	async show<Answer>(box: () => Promise<Answer>): Promise<Answer> {
+		this.waiting++
+		try {
+			return await box()
+		} finally {
+			this.waiting--
+		}
+	}
 
 	/** What was agreed to did not happen. */
 	takeBack(): void {
@@ -217,8 +233,7 @@ export class RunningReplyGuard {
 		const running = replies + jobs + threads + scheduled + (work.underWay?.length ?? 0)
 		if (!running && !work.terminal && !lost(work).length) return undefined
 		const { goId, saveId, ...question } = stopQuestion(work)
-		this.pending = this.dialog
-			.showMessageBox(question)
+		this.pending = this.show(() => this.dialog.showMessageBox(question))
 			.then(async ({ response }) => {
 				this.approved = response === goId || (response === saveId && (await save?.()) === true)
 				return this.approved

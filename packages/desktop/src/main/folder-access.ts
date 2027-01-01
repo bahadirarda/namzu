@@ -6,6 +6,7 @@ import { posix, win32 } from 'node:path'
 import { basename } from 'node:path'
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
 import type { BroadFolderKind, FolderCheckView, ProjectView } from '../shared/protocol.js'
+import type { FolderFingerprint } from './folder-fingerprint.js'
 import type { FolderFindings, ShownEntry } from './folder-hooks.js'
 import { type AutoRunFinding, inspectAutoRunSettings } from './folder-settings.js'
 
@@ -33,6 +34,9 @@ import { type AutoRunFinding, inspectAutoRunSettings } from './folder-settings.j
  *   created by the CLI) is trusted when the person confirms the in-app dialog.
  *   That consent is captured by the renderer: the person already added the
  *   folder, and the dialog states what access means.
+ * - A yes holds for the folder as it was when the question was asked. Its automatic settings are
+ *   looked at then (`lookAtSettings`) and handed on with the answer, so that what is written into
+ *   the folder afterwards is a change to a trusted folder and not part of what was trusted.
  */
 
 export const FOLDER_ACCESS_TOKEN_TTL_MS = 5 * 60_000
@@ -203,13 +207,26 @@ export class FolderAccessTokens {
 	}
 }
 
+/** A folder's automatic settings as they were when the person was asked; read beside the question. */
+export type AskedSettings = Promise<FolderFingerprint>
+
+/** What one question put in front of the person, kept until it is answered. */
+interface AskedFolder {
+	/** The folder's own hooks and tool servers it showed. */
+	approve?: ShownEntry[]
+	settings?: AskedSettings
+}
+
 export interface FolderAccessDeps {
 	openProject(path: string): Promise<ProjectView>
 	findProject(id: string): ProjectView | undefined
 	/** Every project the app holds, so a picked folder that is one of them is recognised. */
 	listProjects?(): readonly ProjectView[]
-	/** `approve` are the folder's hooks and tool servers the person was shown with the question. */
-	trust(id: string, approve?: ShownEntry[]): Promise<ProjectView>
+	/**
+	 * `approve` are the folder's hooks and tool servers the person was shown with the question,
+	 * `asked` its automatic settings at that moment.
+	 */
+	trust(id: string, approve?: ShownEntry[], asked?: AskedSettings): Promise<ProjectView>
 	canonical?: (path: string) => string
 	/** Takes the place of `canonical` when given; the real one never blocks the main thread. */
 	canonicalAsync?: (path: string) => Promise<string>
@@ -231,7 +248,13 @@ export interface FolderAccessDeps {
 	 * Opens a folder the person just trusted: the project row comes back as soon as it is registered
 	 * and the engine starts behind it. Takes the place of `openProject` for `admit` when given.
 	 */
-	openTrusted?: (path: string, approve?: ShownEntry[]) => Promise<ProjectView>
+	openTrusted?: (
+		path: string,
+		approve?: ShownEntry[],
+		asked?: AskedSettings,
+	) => Promise<ProjectView>
+	/** The folder's automatic settings as they are now. Reads files only; never waited for here. */
+	lookAtSettings?: (path: string) => Promise<FolderFingerprint>
 }
 
 /** The id a folder that is not in the app yet carries; no project ever has it. */
@@ -314,8 +337,8 @@ export class FolderAccess {
 	private readonly findSettings: (path: string, signal?: AbortSignal) => Promise<FolderFindings>
 	/** The checks running for a dialog that is open, by token. */
 	private readonly checks = new Map<string, AbortController>()
-	/** What each open question showed of the folder's own hooks and tool servers, by token. */
-	private readonly shown = new Map<string, ShownEntry[]>()
+	/** What each open question was about, by token. */
+	private readonly asked = new Map<string, AskedFolder>()
 	constructor(private readonly deps: FolderAccessDeps) {
 		const sync = deps.canonical
 		this.resolve = deps.canonicalAsync ?? (sync ? async (path) => sync(path) : canonicalFolderAsync)
@@ -392,16 +415,16 @@ export class FolderAccess {
 			return { ...pending, trustCheck: { token: this.tokens.issue(windowId, canonical as string) } }
 		// A folder that needs an answer is not added by the pick: nothing joins the app (no sidebar
 		// row, no saved project) until the token is redeemed, and cancelling leaves no trace.
+		const settings = this.look(canonical as string)
 		const kind = await this.broadKind(canonical as string)
 		if (kind)
 			return {
 				...pending,
-				broadFolder: { kind, token: this.tokens.issue(windowId, canonical as string) },
+				broadFolder: { kind, token: this.ask(windowId, canonical as string, { settings }) },
 			}
 		const { found, incomplete, approve } = await this.findSettings(canonical as string)
 		if (found.length > 0) {
-			const token = this.tokens.issue(windowId, canonical as string)
-			this.remember(token, approve)
+			const token = this.ask(windowId, canonical as string, { approve, settings })
 			return {
 				...pending,
 				riskySettings: risky(found, token, [], incomplete === true),
@@ -424,12 +447,15 @@ export class FolderAccess {
 		const stop = new AbortController()
 		this.checks.get(token)?.abort()
 		this.checks.set(token, stop)
+		// Looked at before it is read for the list: what is written meanwhile may not be on the list.
+		const asked: AskedFolder = { settings: this.look(path) }
+		this.asked.set(token, asked)
 		try {
 			// A drive or system folder is not read for hooks: the dialog says what it is instead.
 			const kind = await this.broadKind(path)
 			if (kind) return { broadFolder: kind, found: [] }
 			const { found, incomplete, approve } = await this.findSettings(path, stop.signal)
-			this.remember(token, approve)
+			asked.approve = approve
 			const shown = risky(found, '', [], incomplete === true)
 			return {
 				found: shown.found,
@@ -456,12 +482,13 @@ export class FolderAccess {
 		if (!path)
 			throw new ExpectedHostAnswer('This folder confirmation expired. Choose the folder again.')
 		if (typeof token === 'string') this.checks.get(token)?.abort()
-		const approve = this.recall(token)
+		// A question whose check never ran holds for the folder as it is at the answer.
+		const { approve, settings = this.look(path) } = this.recall(token)
 		const project = await (this.deps.openTrusted
-			? this.deps.openTrusted(path, approve)
+			? this.deps.openTrusted(path, approve, settings)
 			: this.deps.openProject(path))
 		if (project.trusted) return project
-		return this.deps.trust(project.id, approve)
+		return this.deps.trust(project.id, approve, settings)
 	}
 
 	/** Main made this folder itself, so creating it is the consent. */
@@ -480,36 +507,44 @@ export class FolderAccess {
 		if (!project) throw new Error('Unknown project.')
 		if (project.trusted || project.status !== 'ready') return project
 		if (token === undefined) return this.decide(windowId, project)
-		const approve = this.recall(token)
+		const { approve, settings } = this.recall(token)
 		if (!this.tokens.redeem(token, windowId, await this.resolve(project.path)))
 			throw new ExpectedHostAnswer('This folder confirmation expired. Choose the folder again.')
-		return this.deps.trust(id, approve)
+		return this.deps.trust(id, approve, settings)
 	}
 
-	private remember(token: string, approve: ShownEntry[] | undefined): void {
-		if (approve) this.shown.set(token, approve)
-		else this.shown.delete(token)
+	/** The folder's automatic settings from this moment on; a failed read is told to who awaits it. */
+	private look(path: string): AskedSettings | undefined {
+		const settings = this.deps.lookAtSettings?.(path)
+		// A question that is cancelled leaves nobody to hear of it.
+		settings?.catch(() => undefined)
+		return settings
 	}
 
-	/** What the question behind `token` showed, once. */
-	private recall(token: unknown): ShownEntry[] | undefined {
-		if (typeof token !== 'string') return undefined
-		const approve = this.shown.get(token)
-		this.shown.delete(token)
-		return approve
+	/** A one-time token for a question about `path`, which carries what the question is about. */
+	private ask(windowId: string, path: string, asked: AskedFolder): string {
+		const token = this.tokens.issue(windowId, path)
+		this.asked.set(token, asked)
+		return token
+	}
+
+	/** What the question behind `token` was about, once. */
+	private recall(token: unknown): AskedFolder {
+		if (typeof token !== 'string') return {}
+		const asked = this.asked.get(token)
+		this.asked.delete(token)
+		return asked ?? {}
 	}
 
 	private async decide(windowId: string, project: ProjectView): Promise<ProjectView> {
 		const path = await this.resolve(project.path)
+		const settings = this.look(path)
 		const kind = await this.broadKind(path)
-		if (kind) return { ...project, broadFolder: { kind, token: this.tokens.issue(windowId, path) } }
+		if (kind)
+			return { ...project, broadFolder: { kind, token: this.ask(windowId, path, { settings }) } }
 		const { found, incomplete, approve } = await this.findSettings(path)
 		/** A one-time token that carries what this question shows. */
-		const ask = () => {
-			const token = this.tokens.issue(windowId, path)
-			this.remember(token, approve)
-			return token
-		}
+		const ask = () => this.ask(windowId, path, { approve, settings })
 		// A folder whose settings changed is never trusted on the renderer's word: it gets the
 		// detailed dialog, with what changed first, and trust takes main's token.
 		if (project.settingsChanged?.length)
@@ -524,6 +559,6 @@ export class FolderAccess {
 			}
 		// A picked folder is trusted by the pick itself. A known folder reaches here only
 		// after the in-app dialog, whose confirmation the renderer reported.
-		return this.deps.trust(project.id)
+		return this.deps.trust(project.id, undefined, settings)
 	}
 }

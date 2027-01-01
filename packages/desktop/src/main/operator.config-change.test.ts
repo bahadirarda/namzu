@@ -51,6 +51,7 @@ it('treats a trusted folder whose settings changed as untrusted until trust is c
 			changes = []
 		},
 		forget: () => {},
+		recorded: () => undefined,
 	})
 	const project = await owner.openProject(path)
 	expect(project).toMatchObject({ trusted: false, settingsChanged: ['hooks changed'] })
@@ -66,7 +67,12 @@ it('treats a trusted folder whose settings changed as untrusted until trust is c
 it('tells every window a folder is trusted, after anything it said about the folder before', async () => {
 	const events: DesktopEvent[] = []
 	const { owner, path } = await setup(
-		{ check: async () => ['hooks changed'], record: async () => {}, forget: () => {} },
+		{
+			check: async () => ['hooks changed'],
+			record: async () => {},
+			forget: () => {},
+			recorded: () => undefined,
+		},
 		events,
 	)
 	const project = await owner.openProject(path)
@@ -83,6 +89,7 @@ it('leaves an unchanged folder trusted', async () => {
 		check: async () => [],
 		record: async () => {},
 		forget: () => {},
+		recorded: () => undefined,
 	})
 	expect(await owner.openProject(path)).toMatchObject({ trusted: true })
 })
@@ -94,6 +101,7 @@ it('fails open, with a record, when the fingerprint cannot be read', async () =>
 		},
 		record: async () => {},
 		forget: () => {},
+		recorded: () => undefined,
 	})
 	expect(await owner.openProject(path)).toMatchObject({ trusted: true })
 })
@@ -104,6 +112,7 @@ it('looks again before a new conversation: a change after connect untrusts the f
 		check: async () => changes,
 		record: async () => {},
 		forget: () => {},
+		recorded: () => undefined,
 	})
 	const project = await owner.openProject(path)
 	expect(project.trusted).toBe(true)
@@ -122,6 +131,7 @@ it('records every connected trusted project again when asked', async () => {
 			recorded.push(folder)
 		},
 		forget: () => {},
+		recorded: () => undefined,
 	})
 	await owner.openProject(path)
 	await owner.rebaselineTrusted()
@@ -134,6 +144,7 @@ it('looks again before a terminal: a change after connect refuses it and untrust
 		check: async () => changes,
 		record: async () => {},
 		forget: () => {},
+		recorded: () => undefined,
 	})
 	const project = await owner.openProject(path)
 	await expect(owner.terminalHost(project.id)).resolves.toMatchObject({ project: { path } })
@@ -190,7 +201,12 @@ it.each(where)('tells the window when a woken engine finds changed settings, %s'
 		undefined,
 		undefined,
 		undefined,
-		{ check: async () => changes, record: async () => {}, forget: () => {} },
+		{
+			check: async () => changes,
+			record: async () => {},
+			forget: () => {},
+			recorded: () => undefined,
+		},
 		{
 			engineSleep: { idleMs: 1_000, underPressure: () => false, now: () => Date.now() + later },
 		},

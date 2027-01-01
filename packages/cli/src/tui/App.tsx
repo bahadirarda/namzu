@@ -279,7 +279,7 @@ import {
 import { type FastTier, speedViewFor } from './fast-mode.js'
 import type { FolderSwitch, SessionPick } from './folder-switch.js'
 import type { FullscreenControl } from './fullscreen/FullscreenTranscript.js'
-import type { PointerReport, WheelDirection } from './fullscreen/mouse-wheel.js'
+import type { PointerReport, WheelAt, WheelDirection } from './fullscreen/mouse-wheel.js'
 import type { HooksHost } from './hooks-flow.js'
 import { answerBackground, choiceOf, otherWork, useKeptSession } from './kept-session.js'
 import { startKeybindings } from './keybindings-watch.js'
@@ -336,6 +336,7 @@ import { SourceDeliveryView, sourceConversationBinding } from './schedule/source
 import { SelfMendingPauseRow } from './self-mending-pause-row.js'
 import type { ShellOutput } from './shell-cell.js'
 import { createShellExpansionSlot } from './shell-expansion-slot.js'
+import { useSidePane } from './side-pane/side-pane.js'
 import type { ManagerState } from './skills-manager.js'
 import { type StartupStage, createStartupInput, startupHandOff } from './startup-input.js'
 import {
@@ -621,7 +622,9 @@ export interface AppProps {
 	 * and the pointer reports; this is how the wheel reaches the view.
 	 */
 	readonly fullscreen?: {
-		readonly subscribeWheel: (listener: (direction: WheelDirection) => void) => () => void
+		readonly subscribeWheel: (
+			listener: (direction: WheelDirection, at?: WheelAt) => void,
+		) => () => void
 		/** Left-button reports, present when the terminal was asked for drags (selecting text). */
 		readonly subscribePointer?: (listener: (report: PointerReport) => void) => () => void
 		/** Right-button presses, present while pointer reports are on. */
@@ -824,6 +827,7 @@ function AppBody({
 		on: rightClickPasteState(ctx.tui?.rightClickPaste, pasteTerminal).on,
 		selected: () => fullscreenControl.current?.selected() === true,
 		target: clipboardPasteRef,
+		onPaste: () => sidePane.focus(false),
 	})
 	const copyFullscreenSelection = useCallback(
 		async (text: string, markdown?: string) => {
@@ -3761,6 +3765,17 @@ function AppBody({
 				activateLink(link, how, host),
 		}
 	}, [ctx.cwd])
+	// What is read beside the full-screen conversation; the rules for its keys are with it.
+	const sidePane = useSidePane({
+		...(fullscreen ? { fullscreen } : {}),
+		cwd: ctx.cwd,
+		links: fullscreenLinks,
+		mayRead: (path) => readRefusal(path, ctxRef.current.rules),
+		messages,
+		say: showPointerNote,
+		onFocus: () => setRailFocus(null),
+	})
+	const closeSidePane = sidePane.close
 	const removeNotice = notices.remove
 	useEffect(() => {
 		const meter =
@@ -4006,7 +4021,7 @@ function AppBody({
 	// The block numbering resets with it and needs no separate step: the numbers
 	// live on the rows, so emptying `messages` takes them with it.
 	const resetTranscript = useCallback(
-		(options: { preserveTranscriptScreen?: boolean } = {}) => {
+		(options: { preserveTranscriptScreen?: boolean; closeSidePane?: boolean } = {}) => {
 			// Fullscreen has no scrollback to clear and Ink's line diff must keep
 			// matching the screen, so the view repaints itself instead.
 			if (stdout.isTTY && !fullscreenOn) writeStdout('\x1b[2J\x1b[3J\x1b[H')
@@ -4014,13 +4029,15 @@ function AppBody({
 				setTranscriptScreen(false)
 				setDiffScreen(null)
 			}
+			// Another conversation, or an empty one, takes the place of the one that named the file.
+			if (options.closeSidePane) closeSidePane()
 			// The scrollback floor goes with the log it counted. <Static> is remounted
 			// by the key below and has emitted nothing again; a floor that survived
 			// would keep the next conversation's rows out of the live window.
 			settledRef.current = 0
 			setResetKey((k) => k + 1)
 		},
-		[stdout.isTTY, writeStdout, fullscreenOn],
+		[stdout.isTTY, writeStdout, fullscreenOn, closeSidePane],
 	)
 	// A clear keeps every row: the finished rows the live region still holds are printed into the
 	// scrollback (through the same <Static> every other row goes through) and flushed to the
@@ -10152,6 +10169,7 @@ function AppBody({
 	}
 
 	const { sideChatActive } = useAppKeys({
+		sidePane,
 		ctx,
 		setCtx,
 		ctxRef,
@@ -10601,6 +10619,7 @@ function AppBody({
 		notices,
 		showPointerNote,
 		fullscreenLinks,
+		sidePane,
 		clearComposerRef,
 		goalActivation,
 		goalStatus,

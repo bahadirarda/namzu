@@ -149,7 +149,13 @@ export function parseKeybindings(text: string): KeybindingsResult {
 }
 
 /** Actions added after files of bindings were already being written. */
-const NEWER_ACTIONS: readonly string[] = ['chat:presets', 'chat:redo']
+const NEWER_ACTIONS: readonly string[] = [
+	'chat:presets',
+	'chat:redo',
+	'pane:files',
+	'pane:focus',
+	'pane:close',
+]
 
 function overlaps(a: KeyContext, b: KeyContext): boolean {
 	return a === b || a === 'Global' || b === 'Global'

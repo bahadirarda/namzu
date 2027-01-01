@@ -58,6 +58,8 @@ export interface StatusBarProps {
 	 * `esc to interrupt` (Esc belongs to the dialog).
 	 */
 	readonly dialogOpen?: boolean
+	/** Esc belongs to something beside the box: `esc to interrupt` is not offered. */
+	readonly escTaken?: boolean
 	/**
 	 * The message box's vim mode. The footer says `-- INSERT --`, `-- VISUAL --` or `-- VISUAL LINE --`
 	 * at the left end of the row, and says nothing in NORMAL (nor when a dialog owns the keyboard).
@@ -228,6 +230,7 @@ export function StatusBar({
 	hint,
 	hintDim = false,
 	dialogOpen = false,
+	escTaken = false,
 	vimMode,
 	permissionMode,
 	canCycleMode,
@@ -323,7 +326,7 @@ export function StatusBar({
 			shellCount + monitorCount === 0
 				? CYCLE_SUFFIX
 				: null,
-		interrupt: working && !hint && !dialogOpen ? INTERRUPT_HINT : null,
+		interrupt: working && !hint && !dialogOpen && !escTaken ? INTERRUPT_HINT : null,
 		joins: joinRequestPill(joinRequests),
 		shells: shellPill(shellCount),
 		monitors: monitorPill(monitorCount),

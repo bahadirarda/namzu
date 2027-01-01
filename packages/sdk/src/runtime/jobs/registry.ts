@@ -1227,17 +1227,9 @@ export class BackgroundJobRegistry {
 				if (!started.terminate && 'exitCode' in child) {
 					const processChild = child as unknown as ChildProcess
 					processChild.once('exit', (code, signal) => {
-						// A stop in progress settles on `close`, so the signal that
-						// follows the grace still reaches the whole group.
-						if (entry.record.status !== 'running') return
-						// It ran to its end: no time limit and no stop has anything left
-						// to end, and what it left running is not signalled for them.
-						entry.commandOver = true
-						if (limitTimer !== undefined) clearTimeout(limitTimer)
-						if (entry.monitor) clearTimeout(entry.monitor.expiryTimer)
-						untrackAtHostExit()
-						cancelDrain = afterExitDrain(() => {
-							if (entry.record.status !== 'running') return
+						// Records the end without waiting for the pipes, which a program
+						// left running still holds.
+						const letGo = (): void => {
 							conclude(code, signal)
 							// The left program keeps the child object alive for as
 							// long as it runs: nothing of this job stays on it.
@@ -1250,6 +1242,28 @@ export class BackgroundJobRegistry {
 							processChild.off('error', onError)
 							processChild.on('error', ignoreError)
 							processChild.unref?.()
+						}
+						// A stop in progress settles on `close`, so the signal that
+						// follows the grace still reaches the whole group. Once that
+						// has gone out there is nothing left to send: a program that
+						// holds the pipes even then is out of reach, and waiting for
+						// it would leave the stop unanswered.
+						if (entry.record.status !== 'running') {
+							const forced = setTimeout(() => {
+								cancelDrain = afterExitDrain(letGo)
+							}, SANDBOX_KILL_GRACE_MS)
+							forced.unref?.()
+							cancelDrain = () => clearTimeout(forced)
+							return
+						}
+						// It ran to its end: no time limit and no stop has anything left
+						// to end, and what it left running is not signalled for them.
+						entry.commandOver = true
+						if (limitTimer !== undefined) clearTimeout(limitTimer)
+						if (entry.monitor) clearTimeout(entry.monitor.expiryTimer)
+						untrackAtHostExit()
+						cancelDrain = afterExitDrain(() => {
+							if (entry.record.status === 'running') letGo()
 						})
 					})
 				}

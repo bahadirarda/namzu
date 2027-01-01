@@ -292,6 +292,34 @@ describe('panel app launch', () => {
 			expect(pressIcon).not.toHaveBeenCalled()
 		},
 	)
+	it('names the switch of this system when the host is not ready, and says it without the package too', async () => {
+		const name = vi.fn(() => 'Screen Control')
+		vi.doMock('@namzu/computer-use', () => ({ macAccessibilityName: name }))
+		try {
+			const english = await prepare('Launch Teams.')
+			expect(name).not.toHaveBeenCalled()
+			expect(await english.hostUnavailable()).toBe(
+				'Namzu Computer Use is not ready. Check Screen Control access.',
+			)
+			name.mockReturnValue('Accessibility')
+			expect(await (await prepare("Teams'i aç")).hostUnavailable()).toContain(
+				'Erişilebilirlik iznini kontrol et.',
+			)
+			name.mockImplementation(() => {
+				throw new Error('not reached')
+			})
+			vi.resetModules()
+			vi.doMock('@namzu/computer-use', () => {
+				throw new Error('the package is damaged')
+			})
+			expect(await english.hostUnavailable()).toBe(
+				'Namzu Computer Use is not ready. Check Accessibility access.',
+			)
+		} finally {
+			vi.doUnmock('@namzu/computer-use')
+			vi.resetModules()
+		}
+	})
 	it('prepares early only for the fixed formats', () => {
 		for (const text of [
 			'Launch Teams.',

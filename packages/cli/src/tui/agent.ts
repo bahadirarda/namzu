@@ -9581,7 +9581,7 @@ export async function createAgentSession(
 			}
 			if (launch && !computerUseLive?.ready()) {
 				// A turn stopped while the host started is told nothing about it.
-				if (!signal.aborted) clarification = launch.hostUnavailable
+				if (!signal.aborted) clarification = await launch.hostUnavailable()
 				launch = undefined
 			}
 			// A disabled or unavailable host can skip the launch lookup entirely.

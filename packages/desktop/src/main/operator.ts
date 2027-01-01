@@ -615,6 +615,8 @@ import {
 import { type SleepPolicy, defaultSleepPolicy, lowOnMemory, planSleep } from './engine-sleep.js'
 import { ExpectedRuntimeCloseError } from './expected-close.js'
 import { type FirstRead, FirstReads } from './first-read.js'
+import { type AskedSettings, canonicalFolder } from './folder-access.js'
+import { type FolderFingerprint, NOTHING_SEEN } from './folder-fingerprint.js'
 import type { ShownEntry } from './folder-hooks.js'
 import { GoalDriver } from './goal-driver.js'
 import { homeChange, homeChangeText, readSavedHome } from './home-change.js'
@@ -1886,7 +1888,7 @@ export class Operator {
 	private readonly removingProjects = new Set<string>()
 	private readonly projectStarting = new Map<string, Promise<ProjectView>>()
 	/** Folders a rename just moved: their next connection trusts them, as the creation did. */
-	private readonly trustOnConnect = new Set<string>()
+	private readonly trustOnConnect = new Map<string, FolderFingerprint | undefined>()
 	/** Folder names a rename is moving a folder to right now (case folded where folders ignore case). */
 	private readonly renamingTargets = new Set<string>()
 	private readonly conversations = new Map<string, Conversation>()
@@ -6366,6 +6368,7 @@ export class Operator {
 		path: string,
 		before: Promise<unknown> = Promise.resolve(),
 		approve?: ShownEntry[],
+		asked?: AskedSettings,
 	): Promise<{ row: ProjectView; ready: Promise<ProjectView> }> {
 		let register: (view: ProjectView) => void = () => undefined
 		const registered = new Promise<ProjectView>((resolveRow) => {
@@ -6375,6 +6378,7 @@ export class Operator {
 			registered: (view) => register({ ...view }),
 			before,
 			...(approve ? { approve } : {}),
+			...(asked ? { asked } : {}),
 		})
 		// A failure after the row went out is read from `ready`; here it must not go unhandled.
 		ready.catch(() => undefined)
@@ -6792,14 +6796,17 @@ export class Operator {
 		// A folder Namzu just renamed was trusted under its old name, and one Namzu just made was
 		// created by the person's own click: either way the creation is the consent, and asking now,
 		// before the first event, keeps the window from reading it twice.
-		if (!view.trusted && !status.pal && (created || this.trustOnConnect.has(cwd))) {
-			await client.request('namzu/project/trust', {
-				cwd,
-				confirmed: true,
-				...(created?.approve ? { approve: created.approve } : {}),
-			})
+		if (!status.pal && (created || this.trustOnConnect.has(cwd))) {
+			if (!view.trusted)
+				await client.request('namzu/project/trust', {
+					cwd,
+					confirmed: true,
+					...(created?.approve ? { approve: created.approve } : {}),
+				})
 			view.trusted = true
-			await this.recordTrustedSettings(cwd)
+			// Also where the engine trusted the folder by itself. What was written into it since the
+			// person was asked, or since it was renamed, is found by the look below.
+			await this.recordTrustedSettings(cwd, created?.asked ?? this.trustOnConnect.get(cwd))
 			if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
 		}
 		if (view.trusted && !status.pal) {
@@ -7282,17 +7289,20 @@ export class Operator {
 		const known = this.projects.get(projectId)?.view ?? this.missingProjects.get(projectId)
 		return known && !known.palId && !known.isChat ? known.path : undefined
 	}
-	async trust(id: string, approve?: ShownEntry[]): Promise<ProjectView> {
+	async trust(id: string, approve?: ShownEntry[], asked?: AskedSettings): Promise<ProjectView> {
 		const project = this.project(id)
 		await project.client.request('namzu/project/trust', {
 			cwd: project.view.path,
 			confirmed: true,
 			...(approve ? { approve } : {}),
 		})
-		project.view.trusted = true
-		project.view.settingsChanged = undefined
-		await this.recordTrustedSettings(project.view.path)
-		await this.sendProjectFolders(project.client, project.view.path).catch(() => undefined)
+		await this.recordTrustedSettings(project.view.path, asked)
+		// The yes was to the folder as the question showed it: what was written since is asked about.
+		const changed = asked ? await this.settingsChangedSinceTrust(project.view.path) : []
+		project.view.trusted = changed.length === 0
+		project.view.settingsChanged = changed.length > 0 ? changed : undefined
+		if (project.view.trusted)
+			await this.sendProjectFolders(project.client, project.view.path).catch(() => undefined)
 		// Every window hears it, the asking one included: a window's last word on a project is its
 		// latest event, and an answer may reach the window before the event that preceded it.
 		this.emit({ kind: 'connection', project: { ...project.view } })
@@ -7331,11 +7341,24 @@ export class Operator {
 			await this.recordTrustedSettings(project.view.path)
 		}
 	}
-	private async recordTrustedSettings(path: string): Promise<void> {
-		try {
-			await this.folderGuard?.record(path)
-		} catch (error) {
+	private async recordTrustedSettings(
+		path: string,
+		asked?: AskedSettings | FolderFingerprint,
+	): Promise<void> {
+		const failed = (error: unknown) =>
 			this.diagnostics?.record('ipc_failed', { operation: 'folderFingerprint', error })
+		let seen: FolderFingerprint | undefined
+		try {
+			seen = await asked
+		} catch (error) {
+			failed(error)
+			// The person said yes to a folder nobody could read: what it holds was not part of that.
+			seen = NOTHING_SEEN
+		}
+		try {
+			await this.folderGuard?.record(path, seen)
+		} catch (error) {
+			failed(error)
 		}
 	}
 	private idleArchiveProtection(project: Project): string[] {
@@ -8562,6 +8585,8 @@ export class Operator {
 		// new name: only a trusted one carries its trust along.
 		const wasTrusted =
 			view.trusted === true && (await this.settingsChangedSinceTrust(oldPath)).length === 0
+		// Taken while the folder still has its old name: this is what its trust moves with.
+		const trustedAs = wasTrusted ? this.folderGuard?.recorded(oldPath) : undefined
 		if (this.closing) throw release(new ExpectedHostAnswer('Namzu is closing.'))
 		// Nothing may have started in the project while the awaits above ran.
 		if (isBusy()) return kept(FOLDER_KEPT_BUSY)
@@ -8651,10 +8676,12 @@ export class Operator {
 				name: 'reopen the project',
 				run: async () => {
 					// Namzu made this folder, so making it is the consent that covers its new name.
-					if (wasTrusted) this.trustOnConnect.add(newPath)
+					if (wasTrusted) this.trustOnConnect.set(newPath, trustedAs)
 					try {
 						const reopened = await this.openProject(newPath)
-						if (reopened.status !== 'ready' || (wasTrusted && !reopened.trusted))
+						// A folder that changed on the way has moved all the same: the person is asked about it.
+						const askedAgain = (reopened.settingsChanged?.length ?? 0) > 0
+						if (reopened.status !== 'ready' || (wasTrusted && !reopened.trusted && !askedAgain))
 							throw new Error(reopened.error ?? 'The engine did not start.')
 					} catch (error) {
 						await dropReopened()
@@ -8743,7 +8770,8 @@ export class Operator {
 	/** After a folder moved, Desktop's record of the old path's automatic settings is dropped. */
 	private forgetFolderRecordIfMoved(oldPath: string, projectId: string): void {
 		const now = this.projects.get(projectId)?.view.path
-		if (now && now !== oldPath) this.forgetFolderRecord(oldPath)
+		// Where only the letter case changed, the old path can still lead to the same folder.
+		if (now && now !== oldPath && canonicalFolder(oldPath) !== now) this.forgetFolderRecord(oldPath)
 	}
 
 	/**
@@ -21646,6 +21674,8 @@ interface CreatedProjectStart {
 	before: Promise<unknown>
 	/** The folder's hooks and tool servers the person was shown when they trusted it. */
 	approve?: ShownEntry[]
+	/** The folder's automatic settings as they were when the person was asked about it. */
+	asked?: AskedSettings
 }
 
 export async function folderHasNoWork(path: string): Promise<boolean> {

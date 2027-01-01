@@ -1,5 +1,5 @@
 import { once } from 'node:events'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { type Server, type Socket, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -104,4 +104,36 @@ describe.skipIf(skip)('a job and the process group of its command', () => {
 		expect(stopped.status).toBe('killed')
 		await gone
 	})
+
+	// Real processes, and the stop answers only after the grace it allows them.
+	it('answers a stop though a program no signal reaches still holds its output', async () => {
+		// A session of its own and an empty environment, from a parent that is gone: neither the
+		// group, nor the tag, nor a parent names it any more, and it keeps the job's pipes open.
+		writeFileSync(
+			join(dir, 'away.cjs'),
+			[
+				`const s = require('node:net').connect(${JSON.stringify(join(dir, 's'))})`,
+				"s.on('data', (d) => s.write(d))",
+				"s.on('close', () => process.exit(0))",
+			].join('\n'),
+		)
+		writeFileSync(
+			join(dir, 'between.cjs'),
+			"require('node:child_process').spawn(process.execPath, ['away.cjs'], { detached: true, env: {}, stdio: 'inherit' }).unref()",
+		)
+		const job = registry.start({
+			owner: 'o',
+			command: `'${process.execPath}' between.cjs; echo gone; sleep 45`,
+			workingDirectory: dir,
+		})
+		const away = await connection
+		await registry.waitForOutput(job.id, { literal: 'gone', timeoutMs: 20_000 })
+
+		const stopped = await registry.kill(job.id)
+
+		expect(stopped.status).toBe('killed')
+		expect(stopped.exitedAt).toBeDefined()
+		// Out of reach is not ended: it still answers, and the stop no longer waits for it.
+		expect(await answers(away)).toBe('ping')
+	}, 30_000)
 })

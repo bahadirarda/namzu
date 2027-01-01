@@ -1,7 +1,8 @@
 /**
  * The servers of a conversation, over a real job registry and real listeners on free ports. A test
- * waits for the server's own word that it listens, or for its exit, never for a length of time: the
- * clock a server is waited for by stands still unless a test moves it.
+ * waits for the server's own word on its port, that it listens or that it does not, or for its exit,
+ * never for a length of time: the clock a server is waited for by stands still unless a test moves
+ * it. A program here that neither listens nor ends has to say so, or nothing ends the wait for it.
  */
 
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -13,7 +14,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { removeTempDir } from '../../__fixtures__/temp-dir.js'
 import { webCheckReminders } from '../../reminders/web-check.js'
-import { freePort, portTaken } from './ports.js'
+import { portTaken } from './ports.js'
 import {
 	DevServers,
 	type DevServersHost,
@@ -64,6 +65,25 @@ function handClock() {
 			for (const each of waiting) if (each.due <= at) each.end()
 			waiting = waiting.filter((each) => each.due > at)
 		},
+	}
+}
+
+/**
+ * A free port for a test's server, below every range a system gives to outgoing connections, so the
+ * ports above it, where a server is moved off a taken one, are below them too. One the system chose
+ * is inside that range. There a look at a port nothing listens on can be connected to itself, and
+ * another program's connection can be given the port: on Linux both answer no later connect, and for
+ * a minute after they close nothing can listen there.
+ */
+async function ownPort(): Promise<number> {
+	for (;;) {
+		const port = 20_000 + Math.floor(Math.random() * 10_000)
+		const free = await new Promise<boolean>((answer) => {
+			const probe = createServer()
+			probe.once('error', () => answer(false))
+			probe.listen(port, '127.0.0.1', () => probe.close(() => answer(true)))
+		})
+		if (free) return port
 	}
 }
 
@@ -149,7 +169,7 @@ function conversation(
 
 describe('the development servers of a conversation', () => {
 	it('starts the entry, opens its page once it answers, reuses it and stops it', async () => {
-		const port = await freePort()
+		const port = await ownPort()
 		const root = await project([{ name: 'web', program: 'server.js', port }])
 		const here = conversation(root)
 
@@ -178,7 +198,7 @@ describe('the development servers of a conversation', () => {
 	})
 
 	it('notes each server it runs by its process group, and stops them all at once', async () => {
-		const [one, two] = [await freePort(), await freePort()]
+		const [one, two] = [await ownPort(), await ownPort()]
 		const root = await project([
 			{ name: 'web', program: 'server.js', port: one },
 			{ name: 'api', program: 'server.js', port: two },
@@ -203,7 +223,7 @@ describe('the development servers of a conversation', () => {
 	})
 
 	it('rests what runs, and starts it again only as it was, on its port', async () => {
-		const port = await freePort()
+		const port = await ownPort()
 		const theirs = await listen(port)
 		const root = await project([{ name: 'web', program: 'server.js', port }])
 		const here = conversation(root)
@@ -247,7 +267,7 @@ describe('the development servers of a conversation', () => {
 	})
 
 	it('says the file changed rather than running the new command under the old name', async () => {
-		const port = await freePort()
+		const port = await ownPort()
 		const root = await project([{ name: 'web', program: 'server.js', port }])
 		const here = conversation(root)
 		await here.servers.start('web', here.run)
@@ -260,7 +280,7 @@ describe('the development servers of a conversation', () => {
 	})
 
 	it('names who holds a taken port, starts nothing and ends nothing', async () => {
-		const port = await freePort()
+		const port = await ownPort()
 		const theirs = await listen(port)
 		const root = await project([{ name: 'web', program: 'server.js', port, autoPort: false }])
 		const here = conversation(root)
@@ -277,7 +297,7 @@ describe('the development servers of a conversation', () => {
 	})
 
 	it('starts nothing whose port is written where it cannot be changed, and ends nothing', async () => {
-		const port = await freePort()
+		const port = await ownPort()
 		const theirs = await listen(port)
 		const root = await project([{ name: 'web', program: 'server.js', args: [String(port)], port }])
 		const here = conversation(root)
@@ -291,7 +311,7 @@ describe('the development servers of a conversation', () => {
 	})
 
 	it('gives two conversations of one project a working page each, on their own ports', async () => {
-		const port = await freePort()
+		const port = await ownPort()
 		const root = await project([{ name: 'web', program: 'server.js', port }])
 		const first = conversation(root, { name: 'Landing page' })
 		const second = conversation(root)
@@ -315,7 +335,7 @@ describe('the development servers of a conversation', () => {
 	})
 
 	it('moves past a program it did not start, and leaves that one running', async () => {
-		const port = await freePort()
+		const port = await ownPort()
 		const theirs = await listen(port)
 		const root = await project([
 			{ name: 'web', program: 'server.js', args: ['--port', String(port)] },
@@ -332,7 +352,7 @@ describe('the development servers of a conversation', () => {
 	})
 
 	it('refuses a second server of an entry that needs exactly its port, naming the first', async () => {
-		const port = await freePort()
+		const port = await ownPort()
 		const root = await project([{ name: 'api', program: 'server.js', port, autoPort: false }])
 		const first = conversation(root)
 		const second = conversation(root)
@@ -348,7 +368,7 @@ describe('the development servers of a conversation', () => {
 	})
 
 	it('says so when who holds the port cannot be read', async () => {
-		const port = await freePort()
+		const port = await ownPort()
 		await listen(port)
 		const root = await project([{ name: 'web', program: 'server.js', port, autoPort: false }])
 		const here = conversation(root, { probes: { listeners: async () => [] } })
@@ -359,7 +379,7 @@ describe('the development servers of a conversation', () => {
 	})
 
 	it('reports a server that ends at once, with what it printed', async () => {
-		const root = await project([{ name: 'web', program: 'missing.js', port: await freePort() }])
+		const root = await project([{ name: 'web', program: 'missing.js', port: await ownPort() }])
 		const here = conversation(root, {
 			probes: {
 				sleep: async () => {
@@ -384,7 +404,7 @@ describe('the development servers of a conversation', () => {
 	})
 
 	it('reads the errors of a log, and says who stopped the server', async () => {
-		const port = await freePort()
+		const port = await ownPort()
 		const root = await project([{ name: 'web', program: 'noisy.js', port }])
 		await writeFile(
 			join(root, 'noisy.js'),
@@ -418,7 +438,7 @@ ${SERVER}`,
 	})
 
 	it('says when a server was stopped from the conversation, or ended by itself', async () => {
-		const port = await freePort()
+		const port = await ownPort()
 		const root = await project([{ name: 'web', program: 'server.js', port }])
 		const here = conversation(root)
 		await here.servers.start('web', here.run)
@@ -442,12 +462,12 @@ ${SERVER}`,
 	})
 
 	it('does not open a page another program answers on the port', async () => {
-		const port = await freePort()
+		const port = await ownPort()
 		const root = await project([
 			{
 				name: 'web',
 				runtimeExecutable: 'node',
-				runtimeArgs: ['-e', 'setInterval(()=>{},1e9)'],
+				runtimeArgs: ['-e', "console.log('not listening');setInterval(()=>{},1e9)"],
 				port,
 			},
 		])
@@ -471,7 +491,7 @@ ${SERVER}`,
 
 	it('answers after three seconds though no request is answered, and watches for three minutes', async () => {
 		const clock = handClock()
-		const port = await freePort()
+		const port = await ownPort()
 		const root = await project([{ name: 'web', program: 'server.js', port }])
 		const here = conversation(root, {
 			probes: { ...clock.probes, answers: () => new Promise<boolean>(() => undefined) },
@@ -490,7 +510,7 @@ ${SERVER}`,
 
 	it('holds the start no longer for a page that is slow to load', async () => {
 		const clock = handClock()
-		const port = await freePort()
+		const port = await ownPort()
 		const root = await project([{ name: 'web', program: 'server.js', port }])
 		const opens: boolean[] = []
 		const here = conversation(root, {
@@ -512,7 +532,7 @@ ${SERVER}`,
 
 	it('marks a page opened by the watch as one no call waits for', async () => {
 		const clock = handClock()
-		const port = await freePort()
+		const port = await ownPort()
 		const root = await project([{ name: 'web', program: 'server.js', port }])
 		let up = false
 		let opened: (() => void) | undefined
@@ -544,7 +564,7 @@ ${SERVER}`,
 	})
 
 	it('says so when the person stops a server while it is starting', async () => {
-		const root = await project([{ name: 'web', program: 'server.js', port: await freePort() }])
+		const root = await project([{ name: 'web', program: 'server.js', port: await ownPort() }])
 		const here = conversation(root, {
 			probes: {
 				answers: async () => false,
@@ -562,7 +582,7 @@ ${SERVER}`,
 	})
 
 	it('tells the model not to start again what the person stopped', async () => {
-		const port = await freePort()
+		const port = await ownPort()
 		const root = await project([{ name: 'web', program: 'server.js', port }])
 		const here = conversation(root)
 		const running = () => DevServers.runningFor(root, ['web'], here.servers)
@@ -603,7 +623,7 @@ ${SERVER}`,
 	})
 
 	it('forgets the person’s stop once the launch file has no server of that name', async () => {
-		const port = await freePort()
+		const port = await ownPort()
 		const root = await project([{ name: 'web', program: 'server.js', port }])
 		const here = conversation(root)
 		await here.servers.start('web', here.run)
@@ -653,7 +673,7 @@ ${SERVER}`,
 			},
 		],
 	])('holds a stop %s when the conversation’s servers are built again', async (_from, stop) => {
-		const port = await freePort()
+		const port = await ownPort()
 		const root = await project([{ name: 'web', program: 'server.js', port }])
 		const before = conversation(root)
 		await before.servers.start('web', before.run)
@@ -680,7 +700,7 @@ ${SERVER}`,
 	})
 
 	it('keeps nothing when the command is not allowed to run', async () => {
-		const port = await freePort()
+		const port = await ownPort()
 		const root = await project([{ name: 'web', program: 'server.js', port }])
 		const here = conversation(root)
 
@@ -691,7 +711,7 @@ ${SERVER}`,
 	})
 
 	it('shows the page of a server the person runs, and leaves it running', async () => {
-		const port = await freePort()
+		const port = await ownPort()
 		const theirs = await listen(port)
 		const root = await project([{ name: 'api', url: `http://localhost:${port}` }])
 		const here = conversation(root)
@@ -724,7 +744,7 @@ function toTheEnd(root: string, probes: Partial<ServerProbes> = {}) {
 
 describe('where the servers stand, for the application', () => {
 	it('lists every entry as stopped before anything runs, the person’s own marked', async () => {
-		const port = await freePort()
+		const port = await ownPort()
 		const root = await project([
 			{ name: 'web', program: 'server.js', port },
 			{ name: 'api', url: 'http://localhost:4111' },
@@ -748,7 +768,7 @@ describe('where the servers stand, for the application', () => {
 	})
 
 	it('is starting while the command waits to be allowed, then running with its job', async () => {
-		const port = await freePort()
+		const port = await ownPort()
 		const root = await project([{ name: 'web', program: 'server.js', port }])
 		const here = conversation(root)
 		let allow: () => void = () => {}
@@ -788,7 +808,7 @@ describe('where the servers stand, for the application', () => {
 	})
 
 	it('never starts one name twice', async () => {
-		const root = await project([{ name: 'web', program: 'server.js', port: await freePort() }])
+		const root = await project([{ name: 'web', program: 'server.js', port: await ownPort() }])
 		const here = conversation(root)
 
 		// The second finds the start under way, or the server there already; neither runs it again.
@@ -802,7 +822,7 @@ describe('where the servers stand, for the application', () => {
 	})
 
 	it('turns a second start down while the first is still being allowed', async () => {
-		const root = await project([{ name: 'web', program: 'server.js', port: await freePort() }])
+		const root = await project([{ name: 'web', program: 'server.js', port: await ownPort() }])
 		const here = conversation(root)
 		let allow = () => {}
 		const allowed = new Promise<void>((done) => {
@@ -836,7 +856,7 @@ describe('where the servers stand, for the application', () => {
 
 	it('names a command that does not exist, with the line that says so', async () => {
 		const root = await project([
-			{ name: 'web', runtimeExecutable: 'namzu-no-such-command', port: await freePort() },
+			{ name: 'web', runtimeExecutable: 'namzu-no-such-command', port: await ownPort() },
 		])
 		const here = toTheEnd(root)
 
@@ -857,7 +877,7 @@ describe('where the servers stand, for the application', () => {
 		const root = await project([])
 		await mkdir(join(root, 'app'))
 		await writeFile(join(root, 'app', 'server.js'), SERVER)
-		await write(root, [{ name: 'web', program: 'server.js', cwd: 'app', port: await freePort() }])
+		await write(root, [{ name: 'web', program: 'server.js', cwd: 'app', port: await ownPort() }])
 		const here = toTheEnd(root)
 
 		await here.servers.start('web', async (call) => {
@@ -871,7 +891,7 @@ describe('where the servers stand, for the application', () => {
 	})
 
 	it('gives a crash its exit code and the line of the error, not the last one', async () => {
-		const root = await project([{ name: 'web', program: 'crash.js', port: await freePort() }])
+		const root = await project([{ name: 'web', program: 'crash.js', port: await ownPort() }])
 		await writeFile(
 			join(root, 'crash.js'),
 			"console.error('Error: no database'); console.log('bye'); process.exitCode = 3",
@@ -887,7 +907,7 @@ describe('where the servers stand, for the application', () => {
 	})
 
 	it('names who holds a fixed port', async () => {
-		const port = await freePort()
+		const port = await ownPort()
 		await listen(port)
 		const root = await project([{ name: 'web', program: 'server.js', port, autoPort: false }])
 		const here = conversation(root)
@@ -906,7 +926,7 @@ describe('where the servers stand, for the application', () => {
 	})
 
 	it('says the port is reserved where the system refuses it', async () => {
-		const port = await freePort()
+		const port = await ownPort()
 		const root = await project([{ name: 'web', program: 'crash.js', port }])
 		await writeFile(join(root, 'crash.js'), 'process.exitCode = 1')
 		const here = toTheEnd(root, { reserved: async () => true })
@@ -920,7 +940,7 @@ describe('where the servers stand, for the application', () => {
 	})
 
 	it('says when a server Namzu runs is what holds a fixed port', async () => {
-		const port = await freePort()
+		const port = await ownPort()
 		const root = await project([
 			{ name: 'web', program: 'server.js', port, autoPort: false },
 			{ name: 'other', program: 'server.js', port, autoPort: false },
@@ -941,7 +961,7 @@ describe('where the servers stand, for the application', () => {
 	})
 
 	it('shows a stop by the person as stopped, not as a failure', async () => {
-		const root = await project([{ name: 'web', program: 'server.js', port: await freePort() }])
+		const root = await project([{ name: 'web', program: 'server.js', port: await ownPort() }])
 		const here = conversation(root)
 		await here.servers.start('web', here.run)
 
@@ -954,7 +974,7 @@ describe('where the servers stand, for the application', () => {
 	})
 
 	it('shows a server that had answered and then ended as stopped', async () => {
-		const root = await project([{ name: 'web', program: 'server.js', port: await freePort() }])
+		const root = await project([{ name: 'web', program: 'server.js', port: await ownPort() }])
 		const here = conversation(root)
 		await here.servers.start('web', here.run)
 
@@ -968,7 +988,7 @@ describe('where the servers stand, for the application', () => {
 	})
 
 	it('keeps a question that was declined or refused, until the next run', async () => {
-		const root = await project([{ name: 'web', program: 'server.js', port: await freePort() }])
+		const root = await project([{ name: 'web', program: 'server.js', port: await ownPort() }])
 		const here = conversation(root)
 
 		for (const refusal of ['declined', 'refused'] as const) {
@@ -985,7 +1005,7 @@ describe('where the servers stand, for the application', () => {
 	})
 
 	it('stops its own server on a fixed port only when the person runs the other', async () => {
-		const port = await freePort()
+		const port = await ownPort()
 		const root = await project([
 			{ name: 'one', program: 'server.js', port, autoPort: false },
 			{ name: 'two', program: 'server.js', port, autoPort: false },
@@ -1026,7 +1046,7 @@ describe('where the servers stand, for the application', () => {
 	})
 
 	it('hands the application the output in colour, and the model without the codes', async () => {
-		const root = await project([{ name: 'web', program: 'red.js', port: await freePort() }])
+		const root = await project([{ name: 'web', program: 'red.js', port: await ownPort() }])
 		await writeFile(
 			join(root, 'red.js'),
 			"console.log('\\u001b[31mred\\u001b[0m'); require('./server.js')",
@@ -1043,7 +1063,7 @@ describe('where the servers stand, for the application', () => {
 	})
 
 	it('lists no server of another conversation', async () => {
-		const root = await project([{ name: 'web', program: 'server.js', port: await freePort() }])
+		const root = await project([{ name: 'web', program: 'server.js', port: await ownPort() }])
 		const first = conversation(root)
 		const second = conversation(root)
 		await first.servers.start('web', first.run)
@@ -1056,7 +1076,7 @@ describe('where the servers stand, for the application', () => {
 describe('an entry whose folder is not there', () => {
 	it('is listed, runs nothing and says which folder is missing', async () => {
 		const root = await project([])
-		await write(root, [{ name: 'web', program: 'server.js', cwd: 'gone', port: await freePort() }])
+		await write(root, [{ name: 'web', program: 'server.js', cwd: 'gone', port: await ownPort() }])
 		const here = conversation(root)
 		expect(await rowOf(here.servers, 'web')).toMatchObject({ state: 'stopped' })
 
@@ -1074,7 +1094,7 @@ describe('an entry whose folder is not there', () => {
 
 describe('a server whose page its starter shows', () => {
 	it('opens none, until the model asks for the server', async () => {
-		const port = await freePort()
+		const port = await ownPort()
 		const root = await project([{ name: 'web', program: 'server.js', port }])
 		const here = conversation(root)
 
@@ -1101,7 +1121,7 @@ function held() {
 
 describe('several entries on one port', () => {
 	it('refuses a third start while a second still waits to take a server’s port', async () => {
-		const port = await freePort()
+		const port = await ownPort()
 		const root = await project(
 			['one', 'two', 'three'].map((name) => ({
 				name,
@@ -1153,15 +1173,15 @@ describe('several entries on one port', () => {
 	})
 })
 
-/** Serves its port where it can, and stays up where it cannot. */
+/** Serves its port where it can, and stays up where it cannot, saying which of the two it is. */
 const STAYS = `const server = require('node:http').createServer((request, response) => response.end('ok'))
-server.on('error', () => setInterval(() => {}, 1e9))
+server.on('error', () => { console.log('not listening'); setInterval(() => {}, 1e9) })
 server.listen(Number(process.env.PORT), '127.0.0.1', () => console.log('listening'))
 `
 
 describe('a server whose port another program answers', () => {
 	it('is run anew when the person asks again, ending only its own', async () => {
-		const port = await freePort()
+		const port = await ownPort()
 		const root = await project([{ name: 'web', program: 'stays.js', port }])
 		await writeFile(join(root, 'stays.js'), STAYS)
 		const here = conversation(root, {
@@ -1196,7 +1216,7 @@ describe('a server whose port another program answers', () => {
 
 describe('what the application is told of a server that does not run', () => {
 	it('marks one whose port somebody else answers on, and no other', async () => {
-		const port = await freePort()
+		const port = await ownPort()
 		const root = await project([{ name: 'web', program: 'server.js', port }])
 		const here = conversation(root)
 		await here.servers.start('web', here.run)
@@ -1211,7 +1231,7 @@ describe('what the application is told of a server that does not run', () => {
 	})
 
 	it('numbers no two attempts alike, also in an engine started anew', async () => {
-		const root = await project([{ name: 'web', program: 'server.js', port: await freePort() }])
+		const root = await project([{ name: 'web', program: 'server.js', port: await ownPort() }])
 		const attempt = async () => {
 			const here = conversation(root)
 			await here.servers.start('web', async () => ({ error: 'No.', refusal: 'declined' }))
@@ -1226,7 +1246,7 @@ describe('what the application is told of a server that does not run', () => {
 	})
 
 	it('keeps with a rested server that the person said yes to it, and only then', async () => {
-		const [one, two] = [await freePort(), await freePort()]
+		const [one, two] = [await ownPort(), await ownPort()]
 		const root = await project([
 			{ name: 'web', program: 'server.js', port: one },
 			{ name: 'api', program: 'server.js', port: two },
@@ -1249,7 +1269,7 @@ describe('what the application is told of a server that does not run', () => {
 
 describe('a server that never answers on the port it was given', () => {
 	it('says which port it listens on instead, under its output', async () => {
-		const port = await freePort()
+		const port = await ownPort()
 		const root = await project([{ name: 'web', program: 'elsewhere.js', port }])
 		await writeFile(
 			join(root, 'elsewhere.js'),

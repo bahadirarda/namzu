@@ -4,7 +4,7 @@ import { useInput } from '../held-keys.js'
 
 import { ClickCounter } from '../../workspaces/selection.js'
 import { grammarVersion } from '../code-highlight.js'
-import { isAction } from '../keymap.js'
+import { type KeyEvent, isAction } from '../keymap.js'
 import { type FoundLink, linkHref } from '../links.js'
 import { motionAllowed } from '../motion.js'
 import {
@@ -112,6 +112,8 @@ export interface FullscreenTranscriptProps {
 	readonly homeEndActive: boolean
 	/** A key something else uses up without writing it: no reason to leave this place. */
 	readonly keyTaken?: (input: string) => boolean
+	/** A key that belongs to something beside the conversation: it does nothing here. */
+	readonly keyElsewhere?: (input: string, key: KeyEvent) => boolean
 	readonly subscribeWheel: (listener: (direction: WheelDirection) => void) => () => void
 	/** Left-button reports; absent where the terminal was asked for the wheel only. */
 	readonly subscribePointer?: (listener: (report: PointerReport) => void) => () => void
@@ -125,10 +127,11 @@ export interface FullscreenTranscriptProps {
 	/**
 	 * Links in the text. `find` reads a line of text for them; `activate` is what a click does:
 	 * `hint` for a plain click, `open` for a ctrl-click or alt-click. Absent, nothing is a link.
+	 * Null where the click shows for itself what it did.
 	 */
 	readonly links?: {
 		readonly find: FindLinks
-		readonly activate: (link: FoundLink, how: 'open' | 'hint') => CopyReport
+		readonly activate: (link: FoundLink, how: 'open' | 'hint') => CopyReport | null
 	}
 	/** The terminal takes OSC 8 links: link text is sent as one, so the terminal's own click works too. */
 	readonly hyperlinks?: boolean
@@ -273,6 +276,7 @@ export function FullscreenTranscript({
 	keysActive,
 	homeEndActive,
 	keyTaken,
+	keyElsewhere,
 	subscribeWheel,
 	subscribePointer,
 	copy,
@@ -727,9 +731,14 @@ export function FullscreenTranscript({
 							),
 						}
 			const landing = landOn(geometry, report.x, report.y)
+			const activate = (link: FoundLink, how: 'open' | 'hint') => {
+				const said = links?.activate(link, how)
+				if (said) showNote(said)
+			}
 			if (report.kind === 'move') {
 				let next: Hover | null = null
-				if (landing.kind === 'on') {
+				// Right of the rows is something else's: the column there is not the last one of a row.
+				if (landing.kind === 'on' && report.x < geometry.left + geometry.cols) {
 					const { rows: now } = latest.current
 					const found = links
 						? linkAt(now, landing.point.line, landing.point.col, links.find)
@@ -805,7 +814,7 @@ export function FullscreenTranscript({
 				const pressed = linkPress.current
 				linkPress.current = null
 				if (links && report.x === pressed.x && report.y === pressed.y)
-					showNote(links.activate(pressed.link, 'open'))
+					activate(pressed.link, 'open')
 				return
 			}
 			if (!current?.pressing) return
@@ -845,7 +854,7 @@ export function FullscreenTranscript({
 						? linkAt(latest.current.rows, landing.point.line, landing.point.col, links.find)
 						: null
 				if (found && links) {
-					showNote(links.activate(found.link, 'hint'))
+					activate(found.link, 'hint')
 					return
 				}
 				if (
@@ -986,6 +995,7 @@ export function FullscreenTranscript({
 
 	useInput(
 		(input, key) => {
+			if (keyElsewhere?.(input, key)) return
 			const open = searchRef.current
 			if (open) {
 				if (key.pageUp) {
