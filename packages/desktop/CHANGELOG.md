@@ -1,5 +1,19 @@
 # @namzu/desktop
 
+## 0.8.125
+
+### Patch Changes
+
+- 9ac8604: When a project reconnects, its archived conversations are now listed as it reports them: one unarchived or renamed meanwhile no longer stays in the Archived view under its old state until you switch the view again.
+- 9ac8604: The conversation on screen can be read and answered sooner after a start, with one project and with several: its project starts before the window is drawn, and the conversation is asked for while the project still connects.
+- 9ac8604: At a start the conversation you had open is on screen in full as soon as it is read. Until now only the words of its last messages stood there, without the steps behind them, until the models and the message box were ready too. Sending, editing and the actions on a message still wait for that, and the place you scrolled to stays.
+- 9ac8604: At a start the conversation you had open no longer waits for its engine to be ready before it is read: the engine reads it first of all and the app shows it while the rest still loads. You notice it when an engine takes long to start, as the first one after an update does. What you send meanwhile goes once the project is connected, as before, and an older engine starts as it did.
+- 9ac8604: A process that ends while it is still asking your login shell for its `PATH` now takes that shell with it, including when it ends by SIGINT, SIGTERM or SIGHUP. Before, a shell whose startup or exit hooks hung could stay running for hours.
+- 9ac8604: A message you send while `/model <name>` is still being looked up now waits for the answer and goes to that model, also when you have already removed the `/model` line from the box. Before, it went to the model you had before. The Send button shows that it is waiting, and Escape or Stop takes it back. It does not go by itself if no model has the name, or if you change the words, the files, the model or the permission mode meanwhile: the words stay in the box. A `!` command and a message added to a running reply are not held.
+- 9ac8604: While a picture you sent is still being read, its place in the conversation is as large as the picture, so the messages around it no longer move when it appears.
+- Updated dependencies [9ac8604]
+  - @namzu/sdk@94.1.1
+
 ## 0.8.124
 
 ### Patch Changes

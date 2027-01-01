@@ -1,5 +1,11 @@
 # @namzu/sdk
 
+## 94.1.1
+
+### Patch Changes
+
+- 9ac8604: A process that ends while it is still asking your login shell for its `PATH` now takes that shell with it, including when it ends by SIGINT, SIGTERM or SIGHUP. Before, a shell whose startup or exit hooks hung could stay running for hours.
+
 ## 94.1.0
 
 ### Minor Changes

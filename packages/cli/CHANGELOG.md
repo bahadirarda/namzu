@@ -1,5 +1,16 @@
 # @namzu/cli
 
+## 75.7.1
+
+### Patch Changes
+
+- 9ac8604: Inside GNU screen the terminal app now draws 256 colours, also when `COLORTERM=truecolor` is inherited from the terminal around it. Screen reads a 24-bit colour as other codes, so rows came out on the wrong background or lost their colour. `FORCE_COLOR=3` keeps 24-bit colour; tmux is drawn for as before.
+- 9ac8604: On macOS, `namzu acp` and the commands that refuse to run inside a session no longer start one `ps` for each process above them. Its answer could never change theirs there. What is refused is the same on every system.
+- 9ac8604: An engine started by the Desktop app can tell the conversation on screen before it has loaded everything else: the app names it in `NAMZU_FIRST_READ`, and the engine writes one `namzu/first-read` notification ahead of its answer to `initialize`. Without the variable nothing changes, and a client that does not know the notification can ignore it.
+- 9ac8604: A conversation on Ultrafast that you move to the background with `/background` now stays on Ultrafast. Before, it started again there as Fast.
+- Updated dependencies [9ac8604]
+  - @namzu/sdk@94.1.1
+
 ## 75.7.0
 
 ### Minor Changes
