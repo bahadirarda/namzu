@@ -66,6 +66,13 @@ export function mergeArchived(current: ArchiveLoad, next: ArchiveLoad): ArchiveL
 	}
 }
 
+/** The list less the rows of projects just read again: their new answer says what they hold. */
+export function withoutProjects(load: ArchiveLoad, ids: ReadonlySet<string>): ArchiveLoad {
+	return load.status === 'ready'
+		? { ...load, rows: load.rows.filter((row) => !ids.has(row.projectId)) }
+		: load
+}
+
 /**
  * A full read in the list already shown: it takes the place of every row but those of `later`, the
  * projects that could not answer yet when it began and have answered on their own since.

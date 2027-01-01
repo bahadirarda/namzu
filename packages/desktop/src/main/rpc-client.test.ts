@@ -458,6 +458,53 @@ describe('what the host is told about the app', () => {
 	})
 })
 
+describe('the conversation an engine tells while it starts', () => {
+	const history = (text: string) => ({ messages: [{ role: 'user', text }], partial: false })
+	const named = () =>
+		vi.mocked(spawn).mock.calls.map((call) => call[2]?.env?.NAMZU_FIRST_READ ?? null)
+
+	it('hears the named one once, and neither another nor one told by a woken engine', async () => {
+		const runtime = client({
+			...process.env,
+			FIXTURE_FIRST_READ: JSON.stringify([
+				{ sessionId: 'another', history: history('not asked for') },
+				{ history: history('asked for') },
+				{ history: history('told again') },
+			]),
+		})
+		const frames: unknown[] = []
+		runtime.on('frame', (frame) => frames.push(frame))
+		const told: unknown[] = []
+		await runtime.start({ sessionId: 'named', tell: (value) => told.push(value) })
+		expect(told).toEqual([history('asked for')])
+		expect(await runtime.sleep()).toBe(true)
+		await runtime.request('test/echo')
+		expect(named()).toEqual(['named', null])
+		expect(told).toHaveLength(1)
+		// Nobody else hears of it: it is about nothing the engine did.
+		expect(frames).toEqual([])
+	})
+
+	it('hears it of the second try when the first engine could not start', async () => {
+		const env = { ...process.env, FIXTURE_FIRST_READ: JSON.stringify([{ history: history('it') }]) }
+		const launcher: HostLauncher = {
+			async start(attempt) {
+				await attempt({ program: 'namzu-no-such-program', args: [] }, { retryable: true }).catch(
+					() => undefined,
+				)
+				await attempt({ program: process.execPath, args: [fixture], env }, { retryable: false })
+				return { exited: () => undefined }
+			},
+		}
+		const runtime = new RuntimeClient(process.cwd(), { program: 'unused', args: [], launcher })
+		clients.push(runtime)
+		const told: unknown[] = []
+		await runtime.start({ sessionId: 'named', tell: (value) => told.push(value) })
+		expect(named()).toEqual(['named', 'named'])
+		expect(told).toEqual([history('it')])
+	})
+})
+
 describe('starting through a launcher that chooses the engine', () => {
 	/** A launcher that tries the first specification, and the second once if the first fails. */
 	function launching(specs: SpawnSpec[]) {

@@ -85,10 +85,19 @@ export function processStartedBySession(pid: number): boolean {
  * writable by the session, so asking tmux would let a session talk its way out of a refusal. The cost is
  * that a person's tmux or screen server first started from inside a session keeps the marker for its
  * later panes; they start it again from a fresh terminal.
+ *
+ * The processes above are looked up only on Linux: `processStartedBySession` can read them nowhere else,
+ * so elsewhere the walk would start one `ps` per ancestor for an answer that is always no.
  */
 export function runsInsideSession(
 	env: Readonly<Record<string, string | undefined>> = process.env,
 	pid: number = process.pid,
+	system: {
+		readonly platform?: NodeJS.Platform
+		readonly parentOf?: (pid: number) => number | undefined
+	} = {},
 ): boolean {
-	return startedBySession(env) || ancestorsOf(pid).some((a) => processStartedBySession(a))
+	if (startedBySession(env)) return true
+	if ((system.platform ?? process.platform) !== 'linux') return false
+	return ancestorsOf(pid, system.parentOf).some((a) => processStartedBySession(a))
 }

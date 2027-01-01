@@ -9,6 +9,7 @@ import {
 	refreshedArchive,
 	withArchived,
 	withoutArchived,
+	withoutProjects,
 } from './sidebar-archive.js'
 
 /**
@@ -59,8 +60,17 @@ export function useArchivedConversations(
 				const next = combineArchived(parts.map(([, part]) => part))
 				const later = new Set(projectsRef.current.map((project) => project.id))
 				for (const [id] of parts) later.delete(id)
+				// A project read again keeps none of its old rows, unless something was archived or
+				// brought back here since the read was asked for: that change is newer than the answer.
+				const again = new Set(
+					mine === generation.current
+						? parts.filter(([, part]) => part.status === 'ready').map(([id]) => id)
+						: [],
+				)
 				setLoad((value) =>
-					replace ? refreshedArchive(value, next, later) : mergeArchived(value, next),
+					replace
+						? refreshedArchive(value, next, later)
+						: mergeArchived(withoutProjects(value, again), next),
 				)
 				const here = new Set(projectsRef.current.map((project) => project.id))
 				const said = parts.map(([id]) => id).filter((id) => here.has(id))

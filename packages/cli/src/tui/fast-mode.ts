@@ -338,11 +338,12 @@ export async function speedViewFor(session: FastSessionView): Promise<{
 export async function launchFastOutcome(
 	session: FastSessionView,
 	source: 'flag' | 'saved',
+	tier: FastTier = 'fast',
 ): Promise<{ readonly tier: FastTier | undefined; readonly message: string }> {
 	const verdict = await fastModeVerdict(
 		session.providerId,
 		session.modelSummary,
-		await fastModeOptionsFor(session, 'fast'),
+		await fastModeOptionsFor(session, tier),
 	)
 	return verdict.ok
 		? { tier: verdict.tier, message: fastOnMessage(verdict) }

@@ -303,6 +303,7 @@ export function Composer({
 	onSend,
 	onSendStay,
 	onQueue,
+	onNameModel,
 	onStop,
 	stoppable = false,
 	holding = false,
@@ -510,6 +511,11 @@ export function Composer({
 	/** Set on the start screen: sends without opening the conversation it starts. */
 	onSendStay?: () => void
 	onQueue?: () => void
+	/**
+	 * A "/model <name>" is being looked up: a message sent meanwhile waits for it. The answer is
+	 * called with the model it names, or with nothing where none is taken.
+	 */
+	onNameModel?: () => (found?: { provider: string; model: string }) => void
 	onStop: () => void
 	/** A message is on its way: Stop is offered before its reply starts. */
 	stoppable?: boolean
@@ -901,6 +907,14 @@ export function Composer({
 	// The commands this box can run: the window's own (from the caller) and the ones it owns itself.
 	const namesAsked = useRef(0)
 	const chooseNamedRef = useRef<(name: string) => string | undefined>(() => undefined)
+	/** Tells the caller how the lookup still out ended. */
+	const nameAnswer = useRef<ReturnType<NonNullable<typeof onNameModel>>>(undefined)
+	/** A name still being looked up gives way: its answer is not taken. */
+	const dropLookup = () => {
+		namesAsked.current += 1
+		nameAnswer.current?.()
+		nameAnswer.current = undefined
+	}
 	/**
 	 * "/model <name>": the model it names is chosen as from the list. The line stays in the box
 	 * until the lists have answered, so nothing is sent ahead of the choice and a conversation
@@ -908,13 +922,15 @@ export function Composer({
 	 */
 	chooseNamedRef.current = (name) => {
 		if (auto && name.toLowerCase() === 'auto') {
-			namesAsked.current += 1
+			dropLookup()
 			auto.onSelect()
 			return undefined
 		}
 		const line = `/model ${name}`
 		namesAsked.current += 1
 		const asked = namesAsked.current
+		const answer = onNameModel?.()
+		nameAnswer.current = answer
 		const cache = modelCatalogueDisplayCacheForApi(window.namzu)
 		void modelNamed(name, providers.available, choice.provider, async (provider) => {
 			if (loadCatalogue) return loadCatalogue(provider.id)
@@ -932,9 +948,14 @@ export function Composer({
 			return read.value
 		}).then((found) => {
 			// Another conversation, or a later name, is not answered by this one.
-			if (asked !== namesAsked.current || boxNow.current.sessionId !== sessionId) return
-			if (!('choice' in found)) return setPasteNotice(found.problem)
+			if (asked !== namesAsked.current) return
+			if (boxNow.current.sessionId !== sessionId) return answer?.()
+			if (!('choice' in found)) {
+				answer?.()
+				return setPasteNotice(found.problem)
+			}
 			onChoiceChange(found.choice, 'person')
+			answer?.(found.choice)
 			// What was written since stays.
 			if (boxNow.current.words !== line) return
 			boxNow.current.change('')
@@ -1517,14 +1538,14 @@ export function Composer({
 			unchosen={choiceUnchosen}
 			onChange={(value, source) => {
 				// A model picked by hand is newer than a name still being looked up.
-				if (source === 'person') namesAsked.current += 1
+				if (source === 'person') dropLookup()
 				onChoiceChange(value, source)
 			}}
 			auto={
 				auto && {
 					...auto,
 					onSelect: () => {
-						namesAsked.current += 1
+						dropLookup()
 						auto.onSelect()
 					},
 				}

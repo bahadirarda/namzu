@@ -672,6 +672,11 @@
         "name": "namzu/conversations/pull-request",
         "from": "cli PULL_REQUEST_LINK_NOTIFICATION",
         "reason": "A conversation opened or worked on a pull request, so its sidebar row can show how it stands. An older application ignores it, and an older engine sends none."
+      },
+      {
+        "name": "namzu/first-read",
+        "from": "cli FIRST_READ_NOTIFICATION",
+        "reason": "A starting engine tells the conversation NAMZU_FIRST_READ names before it answers initialize, so the application can show it sooner. An older application ignores it, and an older engine sends none."
       }
     ],
     "requestsFromHost": [
@@ -815,6 +820,10 @@
       {
         "name": "NAMZU_PAL_COMPUTER_BUNDLE",
         "about": "a folder with a manifest.json whose imageRef names the image; the installer carries it"
+      },
+      {
+        "name": "NAMZU_FIRST_READ",
+        "about": "the conversation on screen, handed to the first start of its project's engine, which tells it with namzu/first-read; an older engine ignores it"
       }
     ],
     "sharedWithKernel": [

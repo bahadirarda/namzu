@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -26,6 +26,7 @@ async function setup(
 	front: string[] = [],
 	settingsEngineAfter?: () => Promise<void> | undefined,
 	fixture: Record<string, string> = {},
+	replied = false,
 ) {
 	const requests = join(tmpRoot('namzu-expected-log-'), 'requests')
 	const root = tmpRoot('namzu-expected-')
@@ -45,6 +46,7 @@ async function setup(
 					projectId: 'project',
 					title: 'Saved title',
 					updatedAt: '2026-10-04T00:00:00.000Z',
+					...(replied ? { replied: true } : {}),
 				},
 				runtimeSessionId: 'runtime-saved',
 				hasPrompted: true,
@@ -449,6 +451,50 @@ it('does what was asked of a waiting project once its restore is over, however t
 	await owner.untilRestored(['project', 'pal-project', 'nobody'])
 })
 
+it('lets a window read a conversation once its project is there, and only from a trusted folder', async () => {
+	const { owner, path } = await setup()
+	owner.expectProjects([path])
+	const readable = owner.untilReadable('project')
+	const read = vi.fn()
+	void readable.then(read)
+	await owner.openProject(path)
+	expect(read).not.toHaveBeenCalled()
+	owner.restoreAnswered(path)
+	await readable
+
+	const mark = join(tmpRoot('namzu-expected-untrusted-'), 'untrusted')
+	directories.push(join(mark, '..'))
+	writeFileSync(mark, '')
+	const strange = await setup([], ['saved'], undefined, { FIXTURE_UNTRUSTED_FILE: mark })
+	strange.owner.expectProjects([strange.path, strange.palPath])
+	const refused = expect(strange.owner.untilReadable('project')).rejects.toThrow(ExpectedHostAnswer)
+	await strange.owner.openProject(strange.path)
+	strange.owner.restoreAnswered(strange.path)
+	await refused
+	// Nothing of it was read for the pane it is in front of either.
+	expect(strange.reads()).toEqual([])
+	// One that is gone is refused too.
+	await rm(strange.palPath, { recursive: true, force: true })
+	strange.owner.settleExpectedProject(strange.palPath)
+	await expect(strange.owner.untilReadable('pal-project')).rejects.toThrow(ExpectedHostAnswer)
+})
+
+it('reads and opens a conversation once for what a window asks of it while its project connects', async () => {
+	const { owner, path, reads, asked } = await setup([], ['saved'])
+	owner.expectProjects([path])
+	const readable = () => owner.untilReadable('project')
+	const answers = Promise.all([
+		readable().then(() => owner.openConversation('project', 'saved')),
+		readable().then(() => owner.providers('project', 'saved')),
+		readable().then(() => owner.readyConversation('project', 'saved')),
+	])
+	await owner.openProject(path)
+	owner.restoreAnswered(path)
+	await answers
+	expect(reads()).toEqual(['runtime-saved'])
+	expect(asked().filter((row) => row.method === 'session/load')).toHaveLength(1)
+})
+
 it('waits for a folder that does not answer no longer than the limit', async () => {
 	const { owner, path } = await setup()
 	owner.expectProjects([path])
@@ -523,4 +569,21 @@ it('names the conversation a task goes on in as the window does, before its proj
 	})
 	owner.expectProjects([path])
 	expect((await owner.scheduleJobs())?.jobs[0]?.conversation).toBe('saved')
+})
+
+it('refuses what is asked ahead of a conversation whose journal is gone as an answer, not as a fault', async () => {
+	const { owner, path } = await setup(
+		[],
+		[],
+		undefined,
+		{ FIXTURE_HISTORY_MODE: 'unjournaled' },
+		true,
+	)
+	await owner.openProject(path)
+	// The opening tells the window, which closes the tab; these two are asked beside it.
+	for (const read of [
+		() => owner.providers('project', 'saved'),
+		() => owner.readyConversation('project', 'saved'),
+	])
+		await expect(read()).rejects.toBeInstanceOf(ExpectedHostAnswer)
 })

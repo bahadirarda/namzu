@@ -82,6 +82,35 @@ export interface WorkspacePresentation {
 }
 const key = (id: string) => `namzu.workspace.presentation:${id}`
 
+/** Where a conversation is about to be read, until its transcript stands there. */
+export interface ReadingPlace {
+	/** The way the pane was on: a newer one ends this. */
+	generation: number
+	sessionId: string
+	scrollTop: number
+	follow: boolean
+	anchor?: ReadingAnchor
+	/** The last reply when the reader left: a newer one opens the conversation at its end. */
+	latest?: string
+}
+
+export function readingPlace(
+	kept: WorkspacePresentation | null,
+	{ generation, sessionId, pal }: { generation: number; sessionId: string; pal?: boolean },
+): ReadingPlace | null {
+	if (!kept) return null
+	const { scrollTop, follow, anchor, latest } = kept
+	return {
+		generation,
+		sessionId,
+		scrollTop,
+		follow,
+		...(anchor ? { anchor } : {}),
+		// A Pal's chat draws no line for what is new, so it comes back where it was.
+		...(latest && !pal ? { latest } : {}),
+	}
+}
+
 /** This is view state; drafts, approvals and runtime processes remain owned by main. */
 export function readWorkspacePresentation(
 	storage: Pick<Storage, 'getItem'>,

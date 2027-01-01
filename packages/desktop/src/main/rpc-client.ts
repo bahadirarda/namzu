@@ -17,6 +17,7 @@ import {
 } from './diagnostics.js'
 import { ExpectedRuntimeCloseError } from './expected-close.js'
 import { OPTIONAL_EXTENSION_GROUPS, type OptionalExtensionGroup } from './extension-groups.js'
+import { FIRST_READ_NOTIFICATION, FIRST_READ_VARIABLE, type FirstRead } from './first-read.js'
 import type { HostLauncher, HostRun } from './host-launcher.js'
 import { scrub } from './kernel/log.js'
 import { mainActivity } from './main-activity.js'
@@ -739,12 +740,23 @@ export class RuntimeClient extends EventEmitter {
 	/** Set once, when the live process ends, even if that is before the launcher handed over `run`. */
 	private exitReport?: { unexpected: boolean }
 
-	async start(): Promise<void> {
+	/** What this start alone is asked to tell first, whichever attempt of it does. */
+	private firstRead?: FirstRead
+
+	async start(firstRead?: FirstRead): Promise<void> {
 		if (this.child || this.closed) throw new Error('This connection cannot be started twice.')
 		if (this.command.ready) {
 			await this.command.ready
 			if (this.closed) throw new ExpectedRuntimeCloseError()
 		}
+		this.firstRead = firstRead
+		try {
+			await this.launch()
+		} finally {
+			this.firstRead = undefined
+		}
+	}
+	private async launch(): Promise<void> {
 		const launcher = this.command.launcher
 		if (!launcher) return this.startOn(this.command)
 		try {
@@ -820,9 +832,10 @@ export class RuntimeClient extends EventEmitter {
 		const merged = command.extraEnv
 			? { ...(command.env ?? process.env), ...command.extraEnv }
 			: (command.env ?? process.env)
+		const env = command.transformEnv ? command.transformEnv(merged) : merged
 		const child = spawn(command.program, command.args, {
 			cwd: this.cwd,
-			env: command.transformEnv ? command.transformEnv(merged) : merged,
+			env: this.firstRead ? { ...env, [FIRST_READ_VARIABLE]: this.firstRead.sessionId } : env,
 			stdio: 'pipe',
 			shell: false,
 			windowsHide: true,
@@ -1191,6 +1204,13 @@ export class RuntimeClient extends EventEmitter {
 			if (error) this.fail(error)
 		})
 	}
+	private toldFirst(params: unknown): void {
+		const { sessionId, history } = (params ?? {}) as { sessionId?: unknown; history?: unknown }
+		const asked = this.firstRead
+		if (!asked || asked.sessionId !== sessionId) return
+		this.firstRead = undefined
+		asked.tell(history)
+	}
 	private consume(text: string): void {
 		if (this.closed) return
 		if (this.partialLength + text.length > MAX_FRAME) {
@@ -1219,7 +1239,8 @@ export class RuntimeClient extends EventEmitter {
 						throw new Error(
 							'Namzu got a reply it couldn’t read, so the connection was reset. Try again.',
 						)
-					if (typeof frame.method === 'string') this.emit('frame', frame)
+					if (frame.method === FIRST_READ_NOTIFICATION) this.toldFirst(frame.params)
+					else if (typeof frame.method === 'string') this.emit('frame', frame)
 					else if (typeof frame.id === 'number') {
 						const entry = this.pending.get(frame.id)
 						if (entry) {

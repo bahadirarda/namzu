@@ -46,6 +46,7 @@ import {
 } from './commands/desktop-computer-feed.js'
 import { COMPUTER_FRAME_JPEG_CAPABILITY } from './commands/desktop-computer-feed.js'
 import { EXTENSIONS_METHODS, EXTENSIONS_STATE_NOTIFICATION } from './commands/desktop-extensions.js'
+import { FIRST_READ_NOTIFICATION, FIRST_READ_VARIABLE } from './commands/desktop-first-read.js'
 import {
 	BROWSER_SIGN_IN_CAPABILITY,
 	MICROSOFT_SIGN_IN_CAPABILITY,
@@ -360,6 +361,7 @@ describe('every recorded name still exists in what the host offers', () => {
 			'cli SECRET_CANCEL_METHOD': SECRET_CANCEL_METHOD,
 			'cli APP_ACT_METHOD': APP_ACT_METHOD,
 			'cli PULL_REQUEST_LINK_NOTIFICATION': PULL_REQUEST_LINK_NOTIFICATION,
+			'cli FIRST_READ_NOTIFICATION': FIRST_READ_NOTIFICATION,
 		}
 		const recorded = [
 			...inventory.notifications.consumed,
@@ -562,6 +564,12 @@ describe('what the application reads and hands over', () => {
 		mkdirSync(folder)
 		writeFileSync(join(folder, 'manifest.json'), JSON.stringify({ imageRef: 'example/image:1' }))
 		expect(readPalComputerBundle(folder)?.imageRef).toBe('example/image:1')
+	})
+
+	it('reads the conversation to tell first from the variable the application sets', () => {
+		expect(inventory.environment.handsToKernel.map((item) => item.name)).toContain(
+			FIRST_READ_VARIABLE,
+		)
 	})
 
 	it('still names the engines the application chooses between', () => {

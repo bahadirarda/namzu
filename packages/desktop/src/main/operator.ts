@@ -614,6 +614,7 @@ import {
 } from './document-preview.js'
 import { type SleepPolicy, defaultSleepPolicy, lowOnMemory, planSleep } from './engine-sleep.js'
 import { ExpectedRuntimeCloseError } from './expected-close.js'
+import { type FirstRead, FirstReads } from './first-read.js'
 import type { ShownEntry } from './folder-hooks.js'
 import { GoalDriver } from './goal-driver.js'
 import { homeChange, homeChangeText, readSavedHome } from './home-change.js'
@@ -1704,6 +1705,21 @@ function atRest(view: DevServersView): DevServersView {
 	}
 }
 
+/** What the engine answers of a saved conversation, as far as it is drawn. */
+interface SavedHistory {
+	messages: ChatMessage[]
+	partial: boolean
+	start?: number
+	work?: HistoryWorkSnapshot
+	usage?: unknown
+	worktree?: unknown
+}
+/** The saved conversation in place of what stood in `thread`. */
+const restoredThread = (thread: ThreadState, history: SavedHistory): ThreadState => ({
+	...seedStoredUsage(restoreHistoryWork(thread, history.messages, history.work), history.usage),
+	partial: history.partial,
+	historyStart: history.start,
+})
 export class Operator {
 	private readonly communication: PalCommunicationManager
 	private communicationScope(sessionId: string, palId: string) {
@@ -5874,6 +5890,7 @@ export class Operator {
 	}
 	/** This folder has its connection, or has failed: what was asked of it meanwhile goes on. */
 	restoreAnswered(path: string): void {
+		this.firstReads.over(path)
 		this.restores.get(path)?.end()
 		this.restores.delete(path)
 	}
@@ -5886,6 +5903,16 @@ export class Operator {
 	async untilRestored(ids: readonly unknown[]): Promise<void> {
 		const waiting = this.expectedAmong(ids).flatMap((path) => this.restores.get(path)?.over ?? [])
 		if (waiting.length) await atMost(Promise.all(waiting), RESTORE_ANSWER_MS)
+	}
+	/**
+	 * Waits until a start has brought this project back, for what a window asks of its conversation
+	 * meanwhile. A folder that is gone, or that is not trusted here, is refused before anything of
+	 * the conversation is read.
+	 */
+	async untilReadable(projectId: unknown): Promise<void> {
+		await this.untilRestored([projectId])
+		if (!this.project(projectId).view.trusted)
+			throw new ExpectedHostAnswer('Trust this folder first.')
 	}
 	/** A project as the person sees it in the list, also while a start still brings it back. */
 	listedProject(id: unknown): ProjectView | undefined {
@@ -6644,7 +6671,7 @@ export class Operator {
 		}
 		try {
 			if (created) await created.before.catch(() => undefined)
-			await client.start()
+			await client.start(this.firstReadOf(project)).finally(() => this.firstReads.tell(cwd))
 			view.connection = client.engineNumber
 			if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
 			await this.readProjectStatus(project, created)
@@ -6684,6 +6711,65 @@ export class Operator {
 			)
 				// Nothing is said here: the window's own read tries again, and says why it could not.
 				void this.restoreConversationHistory(session).catch(() => undefined)
+	}
+	/** What the window in front may draw before its own read is answered, see `FirstReads`. */
+	private readonly firstReads = new FirstReads<Awaited<ReturnType<Operator['openConversation']>>>()
+	/**
+	 * Names the conversations on screen that the engines about to start tell first: one for each
+	 * folder, the earlier of `tabs` before the later. A Pal's is told as it is allowed to be shown
+	 * and not as its log holds it, one nothing was sent in has no log, and a paused project's
+	 * engine is only started to be stopped.
+	 */
+	nameFirstReads(tabs: readonly string[]): void {
+		for (const tab of tabs) {
+			const saved = this.savedDesktop?.conversations.find((item) => item.view.id === tab)
+			if (!saved?.hasPrompted || saved.view.palId || saved.view.unsent) continue
+			const { projectId } = saved.view
+			const path = this.savedDesktop?.projects.find((item) => item.id === projectId)?.path
+			if (path && !this.options.environment?.paused(projectId)) this.firstReads.name(path, tab)
+		}
+	}
+	/** What the start of this conversation's engine tells of it, once it has; null where it does not. */
+	async firstTold(
+		projectId: string,
+		sessionId: string,
+	): Promise<Awaited<ReturnType<Operator['openConversation']>> | null> {
+		const told = await this.firstReads.read(sessionId)
+		return told && this.conversations.get(sessionId)?.view.projectId === projectId ? told : null
+	}
+	/** The conversation this start of a project's engine is asked to tell, where one is named. */
+	private firstReadOf(project: Project): FirstRead | undefined {
+		const { path } = project.view
+		const session = this.conversations.get(this.firstReads.starts(path) ?? '')
+		if (!session || session.view.projectId !== project.view.id) return undefined
+		return {
+			sessionId: session.runtimeSessionId,
+			tell: (history) =>
+				this.firstReads.tell(path, this.pictureOf(project, session, history as SavedHistory)),
+		}
+	}
+	/**
+	 * The conversation as its own read will show it, from what its engine told before it was
+	 * asked. Only a picture: nothing is kept of it here, and the read is made all the same.
+	 */
+	private async pictureOf(project: Project, session: Conversation, history: SavedHistory) {
+		if (!Array.isArray(history?.messages)) return undefined
+		// The engine trusts this folder; whether its settings are those the person saw is asked here.
+		if ((await this.settingsChangedSinceTrust(project.view.path)).length > 0) return undefined
+		if (
+			this.closing ||
+			this.projects.get(project.view.id) !== project ||
+			this.removingProjects.has(project.view.id) ||
+			this.conversations.get(session.view.id) !== session ||
+			!session.needsHistory
+		)
+			return undefined
+		const thread = restoredThread(session.projection, history)
+		return {
+			messages: thread.messages,
+			partial: history.partial,
+			thread: { ...thread, turnLedger: session.turn.snapshot() },
+		}
 	}
 	/** What a started engine says of its project: trust, Pal and the review modes it offers. */
 	private async readProjectStatus(project: Project, created?: CreatedProjectStart): Promise<void> {
@@ -13309,14 +13395,7 @@ export class Operator {
 		)
 			return await pending.promise
 		const promise = (async () => {
-			let history: {
-				messages: ChatMessage[]
-				partial: boolean
-				start?: number
-				work?: HistoryWorkSnapshot
-				usage?: unknown
-				worktree?: unknown
-			}
+			let history: SavedHistory
 			try {
 				history = (await client.request('namzu/conversations/history', {
 					sessionId: runtimeId,
@@ -13357,14 +13436,7 @@ export class Operator {
 					sessionId: session.view.id,
 					attachmentIds,
 				})
-			session.projection = {
-				...seedStoredUsage(
-					restoreHistoryWork(session.projection, history.messages, history.work),
-					history.usage,
-				),
-				partial: history.partial,
-				historyStart: history.start,
-			}
+			session.projection = restoredThread(session.projection, history)
 			session.needsHistory = false
 			// The words are not kept back for what can be undone: it arrives as an event of its own.
 			void this.refreshUndoQuietly(session)
@@ -13390,7 +13462,10 @@ export class Operator {
 		if (session.view.projectId !== projectId)
 			throw new ExpectedHostAnswer('This conversation belongs to another project.')
 		const project = this.project(projectId)
-		if (session.needsLoad) await this.reattach(session)
+		if (session.needsLoad)
+			await this.reattach(session).catch((error) => {
+				throw goneRowRead(session, error)
+			})
 		const assertCurrent = this.metadataRead(project, session)
 		if (session.running || session.admitting) return
 		const client = session.client
@@ -14451,7 +14526,10 @@ export class Operator {
 		if (known?.view.status === 'error')
 			return session?.providers ?? known.providers ?? { available: [], selected: null }
 		const project = this.project(id)
-		if (session?.needsLoad) await this.reattach(session)
+		if (session?.needsLoad)
+			await this.reattach(session).catch((error) => {
+				throw goneRowRead(session, error)
+			})
 		const assertCurrent = this.metadataRead(project, session)
 		if (lookAgain)
 			// An engine that cannot do this answers with what it already knows.

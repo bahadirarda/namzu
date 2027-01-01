@@ -21,6 +21,8 @@ export interface TuiLaunchSettings {
 	readonly effort?: ReasoningEffort
 	/** `--fast`: start with fast inference on (the fast tier), if the model takes it. */
 	readonly fast?: boolean
+	/** With `fast`: the tier above it, which the session this one goes on from had on. */
+	readonly ultrafast?: boolean
 	/** The saved `fast` setting: the same start as `--fast`, worded as a saved choice when refused. */
 	readonly savedFast?: boolean
 	/** Fast mode was switched off in the session this one goes on from: the saved setting stays out. */

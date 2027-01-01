@@ -41,6 +41,8 @@ export function choiceOf(facts: {
 	readonly account: string | undefined
 	readonly effort: string | undefined
 	readonly fast: boolean
+	/** The speed in force is the tier above fast. */
+	readonly ultrafast?: boolean
 	readonly defaultEffort?: boolean
 	readonly standardSpeed?: boolean
 }): SessionChoice {
@@ -56,6 +58,7 @@ export function choiceOf(facts: {
 			...(account ? { account } : {}),
 			...(effort ? { effort } : {}),
 			fast,
+			...(fast && facts.ultrafast ? { ultrafast: true as const } : {}),
 			...(!effort && facts.defaultEffort ? { defaultEffort: true as const } : {}),
 			...(!fast && facts.standardSpeed ? { standardSpeed: true as const } : {}),
 		},

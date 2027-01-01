@@ -53,6 +53,7 @@ const MODEL_FLAGS: ReadonlyMap<string, boolean> = new Map([
 	['--account', true],
 	['--effort', true],
 	['--fast', false],
+	['--ultrafast', false],
 	['--no-effort', false],
 	['--no-fast', false],
 ])
@@ -93,7 +94,7 @@ export function inForce(options: readonly string[], choice: SessionChoice): stri
 					route.model,
 					...(route.account ? ['--account', route.account] : []),
 					...(route.effort ? ['--effort', route.effort] : []),
-					...(route.fast ? ['--fast'] : []),
+					...(route.fast ? [route.ultrafast ? '--ultrafast' : '--fast'] : []),
 					// Said, because leaving them out starts what the settings files say.
 					...(route.defaultEffort && !route.effort ? ['--no-effort'] : []),
 					...(route.standardSpeed && !route.fast ? ['--no-fast'] : []),

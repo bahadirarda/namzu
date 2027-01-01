@@ -35,6 +35,8 @@ test("the last conversation pressed is the one opened", { timeout: 300000 }, asy
 		// Started again on the last one, the other two have not been read by this window.
 		await relaunch(world);
 		await expect(world.page.getByText("gamma answer", { exact: true })).toBeVisible({ timeout: T });
+		// Its words are there before it is opened, while its project still connects.
+		await expect(world.page.locator('.transcript[data-history-state="authoritative"]')).toBeVisible({ timeout: T });
 		await expect(world.page.getByRole("textbox", { name: "Message Namzu" })).toBeEditable({ timeout: T });
 		const rowSelector = (id) => `[data-app-sidebar] [data-thread-item][data-session-id="${id}"] .sidebar-conversation-button`;
 		await expect(world.page.locator(rowSelector(ids.alpha)).first()).toBeVisible({ timeout: T });

@@ -636,6 +636,7 @@ const OPERATIONS = new Set([
 	'newConversation',
 	'openOverview',
 	'openConversation',
+	'firstRead',
 	'earlierHistory',
 	'wholeMessage',
 	'providers',

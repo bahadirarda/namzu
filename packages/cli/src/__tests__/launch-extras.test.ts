@@ -98,6 +98,13 @@ it('leaves out a saved speed and effort that were switched off in the session it
 	expect(settings).not.toHaveProperty('effort')
 })
 
+it('starts the tier above fast that the session it goes on from had on', async () => {
+	await runCli({ argv: argv('--settings', '{"fast":true}', '--ultrafast') })
+	const settings = launched().launchSettings
+	expect(settings).toMatchObject({ fast: true, ultrafast: true })
+	expect(settings).not.toHaveProperty('savedFast')
+})
+
 it('offers only the named tools, none for an empty list, all for default', async () => {
 	await runCli({ argv: argv('--tools', 'Read, edit bash') })
 	expect(launched().onlyTools).toEqual(['read', 'edit', 'bash'])

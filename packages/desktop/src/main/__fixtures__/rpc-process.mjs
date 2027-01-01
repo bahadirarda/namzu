@@ -56,6 +56,10 @@ let paneTurn
 // The engine's own requests to the app during a reply: what it was answered, by request id.
 const hostAnswers = new Map()
 let hostTurn
+// A starting engine that tells conversations before it answers anything: the one the app named, or
+// one of another name.
+for (const { sessionId = process.env.NAMZU_FIRST_READ, history } of JSON.parse(process.env.FIXTURE_FIRST_READ ?? '[]'))
+	if (sessionId) send({ method: 'namzu/first-read', params: { sessionId, history } })
 const lines = createInterface({ input: process.stdin })
 lines.on('close', () => process.exit(0))
 lines.on('line', (line) => {
@@ -316,6 +320,7 @@ lines.on('line', (line) => {
 		else reply(id, { mode: params.mode, applied: 'now' })
 	}
 	else if (method === 'session/load') {
+		if (process.env.FIXTURE_HISTORY_MODE === 'unjournaled') { send({ id, error: { code: -32603, message: 'This conversation does not belong to this project.' } }); return }
 		if (process.env.FIXTURE_REFUSE_REOPEN && (process.env.FIXTURE_REFUSE_REOPEN === 'always' || sessions.has(params.sessionId))) { send({ id, error: { code: -32602, message: `Session id "${params.sessionId}" is already open or being loaded on this connection.` } }); return }
 		sessions.add(params.sessionId); reply(id, { sessionId: params.sessionId }) }
 	else if (method === 'session/new') { const sessionId = `session-${randomUUID()}`; sessions.add(sessionId); reply(id, { sessionId }) }

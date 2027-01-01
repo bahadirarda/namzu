@@ -744,7 +744,11 @@ jobs:
           node .github/scripts/prune-desktop-feed.mjs --assets "$RUNNER_TEMP/feed-assets.json" --version "$VERSION" --image "$image" > "$RUNNER_TEMP/feed-prune.txt"
           while read -r old; do
             echo "Removing $old"
-            gh release delete-asset "$FEED_TAG" "$old" --yes
+            # An old file that will not go names nothing and harms nobody; the next release removes it.
+            for attempt in 1 2 3; do
+              gh release delete-asset "$FEED_TAG" "$old" --yes && break
+              [ "$attempt" = 3 ] && echo "::warning::$old is still on $FEED_TAG." || sleep 10
+            done
           done < "$RUNNER_TEMP/feed-prune.txt"
 
       # What the installer names must be downloadable from the feed: one byte, asked for with a Range
@@ -1025,5 +1029,9 @@ jobs:
           node .github/scripts/prune-desktop-feed.mjs --assets "$RUNNER_TEMP/feed-assets.json" --version "$VERSION" --mac > "$RUNNER_TEMP/feed-prune.txt"
           while read -r old; do
             echo "Removing $old"
-            gh release delete-asset "$FEED_TAG" "$old" --yes
+            # An old file that will not go names nothing and harms nobody; the next release removes it.
+            for attempt in 1 2 3; do
+              gh release delete-asset "$FEED_TAG" "$old" --yes && break
+              [ "$attempt" = 3 ] && echo "::warning::$old is still on $FEED_TAG." || sleep 10
+            done
           done < "$RUNNER_TEMP/feed-prune.txt"

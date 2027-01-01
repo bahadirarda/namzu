@@ -35,6 +35,22 @@ it('calls a picture gone only when the engine refused it, and none when there is
 	expect(pictureState(chip, 'idle', undefined, false)).toEqual({ status: 'none' })
 })
 
+it('says loading of a saved picture while its conversation is drawn and not opened yet', () => {
+	const drawn = (picture: AttachmentView) =>
+		renderToStaticMarkup(
+			createElement(
+				AttachmentSessionContext.Provider,
+				{ value: null },
+				createElement(AttachmentList, { attachments: [picture], layout: 'cards' }),
+			),
+		)
+	expect(drawn(chip)).toContain('data-attachment-state="pending"')
+	// Its box is a card's, as the picture's own will be, and not the smaller one of the composer.
+	expect(drawn(chip)).not.toContain('attachment-tile-box')
+	// Of this one nothing was kept, and the opening will not change that.
+	expect(drawn({ ...chip, source: undefined })).toContain('data-attachment-state="no-preview"')
+})
+
 it('gives an evicted copy of a sent picture back its place as a loading box in the sent layout', () => {
 	// Before the copy is read the chip sits among the thumbnails, not among the file chips.
 	const html = renderToStaticMarkup(

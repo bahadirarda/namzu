@@ -65,14 +65,33 @@ export const DIFF_COLORS_ANSI: DiffColors = PALETTES.dark.diff.basic
 
 const TRUECOLOR_PROGRAMS = new Set(['iTerm.app', 'vscode', 'WezTerm', 'ghostty', 'Hyper'])
 
-/** Whether the terminal says it draws 24-bit colour. */
-export function reportsTruecolor(env: NodeJS.ProcessEnv = process.env): boolean {
+/** GNU screen puts `STY` into what runs inside it. `TERM=screen` alone does not say it: tmux uses that name too. */
+export function insideGnuScreen(env: NodeJS.ProcessEnv = process.env): boolean {
+	return (env.STY ?? '') !== ''
+}
+
+/** Whether the environment advertises 24-bit colour, whatever is in between. */
+function claimsTruecolor(env: NodeJS.ProcessEnv): boolean {
 	if (env.FORCE_COLOR === '3') return true
 	const colorterm = env.COLORTERM?.toLowerCase()
 	if (colorterm === 'truecolor' || colorterm === '24bit') return true
 	if (env.WT_SESSION !== undefined) return true
 	if (env.TERM_PROGRAM !== undefined && TRUECOLOR_PROGRAMS.has(env.TERM_PROGRAM)) return true
 	return /direct|truecolor|24bit/i.test(env.TERM ?? '')
+}
+
+/**
+ * A 24-bit claim that GNU screen stands in front of: what says so was inherited from the terminal
+ * around it, and screen reads a 24-bit colour as other codes, so 256 colours are drawn instead. Only
+ * `FORCE_COLOR=3`, which asks for 24 bits by number, lifts that.
+ */
+export function limitedByScreen(env: NodeJS.ProcessEnv = process.env): boolean {
+	return env.FORCE_COLOR !== '3' && insideGnuScreen(env) && claimsTruecolor(env)
+}
+
+/** Whether the terminal draws 24-bit colour: it says so, and GNU screen is not in between. */
+export function reportsTruecolor(env: NodeJS.ProcessEnv = process.env): boolean {
+	return claimsTruecolor(env) && !limitedByScreen(env)
 }
 
 /**
@@ -85,7 +104,7 @@ export function drawsTint(env: NodeJS.ProcessEnv = process.env): boolean {
 	const forced = env.FORCE_COLOR !== undefined && env.FORCE_COLOR !== ''
 	if (!forced && (env.CI ?? '') !== '') return false
 	if (env.FORCE_COLOR === '1') return false
-	return forced || reportsTruecolor(env) || /256color/i.test(env.TERM ?? '')
+	return forced || claimsTruecolor(env) || /256color/i.test(env.TERM ?? '')
 }
 
 /** The backgrounds behind the person's message and a queued one; null where none is drawn. */

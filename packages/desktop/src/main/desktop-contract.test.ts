@@ -20,6 +20,7 @@ import {
 import { WORKTREE_REQUESTED_NOTIFICATION } from '../shared/worktree-protocol.js'
 import { AGENT_PANE_REQUESTS } from './agent-pane-acp.js'
 import { OPTIONAL_EXTENSION_GROUPS } from './extension-groups.js'
+import { FIRST_READ_NOTIFICATION } from './first-read.js'
 import { KERNEL_CONTRACT_RANGE } from './kernel/keys.js'
 import {
 	DESKTOP_APP_ACTIONS_CAPABILITY,
@@ -265,6 +266,7 @@ describe('the app against the desktop contract inventory', () => {
 			DESKTOP_SECRET_CANCEL_METHOD,
 			DESKTOP_APP_ACT_METHOD,
 			PULL_REQUEST_LINK_NOTIFICATION,
+			FIRST_READ_NOTIFICATION,
 		])
 		for (const [file, text] of sources) {
 			if (file.startsWith('kernel/')) continue

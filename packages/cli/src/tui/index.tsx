@@ -64,6 +64,8 @@ import {
 import { installPasteMarkerGuard } from './paste-marker-guard.js'
 import { createPointerRegions } from './pointer/regions.js'
 import { liveRenderOption } from './render-mode.js'
+// GNU screen draws 256 colours: set before the first frame.
+import './screen-colors.js'
 import { createPersonShell, removePersonShellSnapshot } from './shell-snapshot.js'
 import { createSuspend, installSuspendKey } from './suspend.js'
 import { terminalFocus } from './terminal-focus.js'

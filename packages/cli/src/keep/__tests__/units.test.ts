@@ -93,6 +93,24 @@ describe('the options a kept session starts again with', () => {
 		])
 	})
 
+	it('hands the tier above fast over by name, not as fast', () => {
+		const facts = {
+			mode: 'prompt',
+			auto: false,
+			provider: 'codex',
+			model: 'm2',
+			account: undefined,
+			effort: undefined,
+			fast: true,
+			ultrafast: true,
+		}
+		const again = inForce(['--fast'], choiceOf(facts))
+		expect(again).toContain('--ultrafast')
+		expect(again).not.toContain('--fast')
+		// Gone down to fast since: the tier above does not come along.
+		expect(inForce(again, choiceOf({ ...facts, ultrafast: false }))).not.toContain('--ultrafast')
+	})
+
 	it('says what was switched off where a saved setting would switch it on again', () => {
 		const facts = {
 			mode: 'prompt',

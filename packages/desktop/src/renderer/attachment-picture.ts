@@ -1,8 +1,11 @@
 import { createContext, useEffect, useState } from 'react'
 import type { AttachmentView } from '../shared/protocol.js'
 
-/** The conversation whose saved pictures the attachment chips below may be read from. */
-export const AttachmentSessionContext = createContext<string | undefined>(undefined)
+/**
+ * The conversation whose saved pictures the attachment chips below may be read from; null while
+ * it is drawn and not opened yet, so that they are read from it once it is.
+ */
+export const AttachmentSessionContext = createContext<string | null | undefined>(undefined)
 
 /**
  * What a sent picture shows.
@@ -71,7 +74,7 @@ export const readPictureFromHost: ReadPicture | undefined =
  * not the picture.
  */
 export function usePicture(
-	sessionId: string | undefined,
+	sessionId: string | null | undefined,
 	attachment: AttachmentView,
 	enabled: boolean,
 	read: ReadPicture | undefined = readPictureFromHost,
@@ -104,12 +107,17 @@ export function usePicture(
 		}
 	}, [wanted, key])
 	const url = loaded && loaded.key === key ? loaded.url : key ? remembered.get(key) : undefined
-	return pictureState(attachment, failed === key ? 'failed' : 'loading', url, wanted && !!read)
+	return pictureState(
+		attachment,
+		key && failed === key ? 'failed' : 'loading',
+		url,
+		(wanted && !!read) || sessionId === null,
+	)
 }
 
 /** The whole picture, read when the person opens it; nothing of it stays after the view closes. */
 export function useFullPicture(
-	sessionId: string | undefined,
+	sessionId: string | null | undefined,
 	attachment: AttachmentView,
 	open: boolean,
 	read: ReadPicture | undefined = readPictureFromHost,

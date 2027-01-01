@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { SESSION_CHILD_ENV } from '@namzu/sdk'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
 	ancestorsOf,
 	defaultParentPid,
@@ -64,4 +64,27 @@ describe('a session cannot talk its way out of the marker', () => {
 		).toBe(true)
 		expect(runsInsideSession({ TMUX: 'x' }, 1)).toBe(false)
 	})
+})
+
+describe('where the processes above are looked up', () => {
+	it.each(['darwin', 'win32'] as const)('asks for no parent on %s', (platform) => {
+		const parentOf = vi.fn(() => 4242)
+		expect(runsInsideSession({}, 10, { platform, parentOf })).toBe(false)
+		expect(parentOf).not.toHaveBeenCalled()
+	})
+
+	it('walks them on linux', () => {
+		const parentOf = vi.fn((pid: number) => (pid === 10 ? 2147483000 : undefined))
+		expect(runsInsideSession({}, 10, { platform: 'linux', parentOf })).toBe(false)
+		expect(parentOf.mock.calls.map(([pid]) => pid)).toEqual([10, 2147483000])
+	})
+
+	it.each(['darwin', 'win32', 'linux'] as const)(
+		'refuses on %s when its own environment has the marker',
+		(platform) => {
+			const parentOf = vi.fn(() => undefined)
+			expect(runsInsideSession({ [SESSION_CHILD_ENV]: '1' }, 10, { platform, parentOf })).toBe(true)
+			expect(parentOf).not.toHaveBeenCalled()
+		},
+	)
 })

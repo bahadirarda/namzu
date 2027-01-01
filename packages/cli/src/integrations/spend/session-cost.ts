@@ -204,7 +204,7 @@ function readingOf(
 }
 
 /** Every sub-agent log under a conversation's log, to any depth. */
-async function subagentLogs(logPath: string): Promise<string[]> {
+export async function subagentLogs(logPath: string): Promise<string[]> {
 	const out: string[] = []
 	const walk = async (dir: string): Promise<void> => {
 		let entries: import('node:fs').Dirent[]
