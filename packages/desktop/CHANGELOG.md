@@ -1,5 +1,19 @@
 # @namzu/desktop
 
+## 0.8.128
+
+### Patch Changes
+
+- d71fab1: The app's engine is ready sooner: it reads about a quarter of the files it read before a conversation is open. What screen control and signing in to an MCP server need is read when it is first used, and the "/" list and the terminal are prepared after the conversation is back.
+- d71fab1: When Namzu could not close cleanly and stayed open, the next quit asks about unsaved work and running replies again. Before, it quit without a question.
+- d71fab1: Namzu opens a window when you start it again right after quitting. A start that came while the last Namzu was still finishing showed nothing and ended by itself about a minute later. It now waits for the last one to end and then opens, with the file you started it with. When a running Namzu does not answer at all, the question whether to end it is shown again.
+
+  When you quit, every window closes from view at once and the remaining work is done out of sight.
+
+- d71fab1: A folder you trust is trusted with the automatic settings it had when Namzu asked you. If they change after that, Namzu asks you about the folder again before it works there.
+- Updated dependencies [d71fab1]
+  - @namzu/sdk@94.2.1
+
 ## 0.8.127
 
 ### Patch Changes
