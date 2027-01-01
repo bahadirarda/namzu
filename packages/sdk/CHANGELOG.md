@@ -1,5 +1,11 @@
 # @namzu/sdk
 
+## 94.2.1
+
+### Patch Changes
+
+- d71fab1: Stopping a background job now answers when a program no signal reaches still holds the job's output: one that started a session of its own, cleared its environment and outlived its parent. Before, `kill()` stayed pending for as long as that program lived, and so did what waited on it, such as running a development server anew. The job is now recorded as stopped once the grace a stop allows is over; the program is left as it is.
+
 ## 94.2.0
 
 ### Minor Changes
