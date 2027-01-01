@@ -205,6 +205,7 @@ const READ_BUT_HARMLESS = new Set([
 	'LANG',
 	'LC_ALL',
 	'LC_MESSAGES',
+	'LC_TERMINAL',
 	'MODEL',
 	'NO_COLOR',
 	// The port of a development server: read only from a launch entry's own `env`, never from this
