@@ -3004,6 +3004,19 @@ export interface DesktopApi {
 		partial: boolean
 		thread?: import('./projection.js').ThreadState
 	}>
+	/**
+	 * What the engine of a start told of the conversation on screen before it could answer anything;
+	 * null once that start is over, or where nothing is told. `openConversation` is asked all the
+	 * same, and what it answers takes the place of this.
+	 */
+	firstRead?(
+		projectId: string,
+		sessionId: string,
+	): Promise<{
+		messages: ChatMessage[]
+		partial: boolean
+		thread?: import('./projection.js').ThreadState
+	} | null>
 	/** Reads a scheduled run's conversation again after the scheduler wrote to it; null when unchanged here. */
 	rereadScheduledConversation?(
 		projectId: string,

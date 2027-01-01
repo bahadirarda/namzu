@@ -63,7 +63,8 @@ test("the other projects start behind the conversation on screen", { timeout: 60
 	let failed = true;
 	try {
 		await startHeld(w);
-		assert.deepEqual(await statuses(w), { alpha: "connecting", beta: "connecting", gamma: "ready" });
+		// The window asks for the conversation while its project still connects.
+		await expect.poll(() => statuses(w), { timeout: T }).toEqual({ alpha: "connecting", beta: "connecting", gamma: "ready" });
 		for (const name of NAMES) await expect(row(w, `${name} chat`)).toBeVisible();
 		// Words can be written meanwhile, and writing is no press.
 		await expect(box(w)).toBeEditable({ timeout: T });

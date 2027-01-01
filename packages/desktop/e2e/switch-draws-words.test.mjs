@@ -1,5 +1,5 @@
 // Switching to a conversation draws what is known of it at once: its saved words, with sending held
-// until it is ready. The start-up skeleton is for the start only. The draft, the reading place and a
+// until it is ready, and so does a start of the app. The draft, the reading place and a
 // second press while the first is still being read behave as they did. The words stand where they were
 // left from the first frame that shows them, and can be scrolled while the conversation is being read.
 // Run: pnpm --filter @namzu/desktop build && node --test e2e/switch-draws-words.test.mjs
@@ -81,10 +81,15 @@ test("a switch shows the conversation's words at once and keeps sending held", {
 		await expect(box(world)).toBeEnabled({ timeout: T });
 		await expect.poll(async () => Math.abs((await top(world)) - place), { timeout: T }).toBeLessThan(50);
 
-		// The app's own start still shows its skeleton while the saved conversation comes back.
+		// The app's own start, too, draws the whole conversation and its draft before a message can go.
 		world.env = { ...world.env, NAMZU_E2E_HOLD_READY: "1" };
 		await relaunch(world);
-		await expect(skeleton(world)).toBeVisible({ timeout: T });
+		await expect(transcript(world)).toHaveAttribute("data-history-state", "early", { timeout: T });
+		await expect(first("alpha")).toHaveCount(1, { timeout: T });
+		await expect(last("alpha")).toHaveCount(1);
+		await expect(box(world)).toHaveValue("half a thought", { timeout: T });
+		await expect(world.page.getByRole("button", { name: "Send message" })).toBeDisabled();
+		await expect(skeleton(world)).toHaveCount(0);
 		await release(world);
 		await expect(box(world)).toHaveValue("half a thought", { timeout: T });
 		await expect(box(world)).toBeEnabled({ timeout: T });

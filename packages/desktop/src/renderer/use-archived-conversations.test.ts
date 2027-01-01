@@ -64,3 +64,48 @@ it('waits for a project that came back, whose archive was read before it went', 
 	expect(answered()).toEqual(['a', 'b'])
 	act(() => flushSync(() => root.unmount()))
 })
+
+it('holds what a project that came back answers now, not the rows read before it went', async () => {
+	const answers: ((rows: ConversationView[]) => void)[] = []
+	const api = {
+		archivedConversations: () =>
+			new Promise<ConversationView[]>((answer) => {
+				answers.push(answer)
+			}),
+	}
+	const row = (id: string, title: string) =>
+		({ id, title, updatedAt: '2026-12-01T10:00:00.000Z' }) as ConversationView
+	const answer = (rows: ConversationView[]) =>
+		act(async () => {
+			answers.shift()?.(rows)
+		})
+	let archive: ReturnType<typeof useArchivedConversations> | undefined
+	function Sidebar({ ids }: { ids: string[] }) {
+		archive = useArchivedConversations(
+			api,
+			ids.map((id) => ({ id })),
+			'recents',
+		)
+		return null
+	}
+	const root = createRoot(body as unknown as Element)
+	const show = (...ids: string[]) =>
+		act(async () => flushSync(() => root.render(createElement(Sidebar, { ids }))))
+	const shown = () =>
+		archive?.load.status === 'ready' ? archive.load.rows.map((each) => each.title) : []
+
+	await show('a')
+	await answer([row('x', 'Old name'), row('gone', 'Brought back elsewhere')])
+	expect(shown()).toEqual(['Old name', 'Brought back elsewhere'])
+	await show()
+	await show('a')
+	await answer([row('x', 'New name')])
+	expect(shown()).toEqual(['New name'])
+	// Archived here while the next read was out: the answer is older than that row.
+	await show()
+	await show('a')
+	act(() => archive?.add({ ...row('y', 'Just archived'), projectId: 'a' }))
+	await answer([row('x', 'New name')])
+	expect(shown()).toContain('Just archived')
+	act(() => flushSync(() => root.unmount()))
+})

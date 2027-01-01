@@ -10502,7 +10502,9 @@ function AppBody({
 				const fastSource = launchFastPendingRef.current
 				launchFastPendingRef.current = undefined
 				// Said once, with what it costs: a saved opt-in must not start billing silently.
-				void launchFastOutcome(s, fastSource).then((outcome) => {
+				const launchTier =
+					fastSource === 'flag' && initialCtx.launchSettings?.ultrafast ? 'ultrafast' : 'fast'
+				void launchFastOutcome(s, fastSource, launchTier).then((outcome) => {
 					if (outcome.tier !== undefined) setFastMode(outcome.tier)
 					pushMessage('system', outcome.message)
 				})
@@ -13961,6 +13963,9 @@ function AppBody({
 			account: session?.account?.id,
 			effort: reasoningEffort ?? launchEffortPendingRef.current,
 			fast: fastModeRef.current !== undefined || launchFastPendingRef.current === 'flag',
+			ultrafast:
+				fastModeRef.current === 'ultrafast' ||
+				(launchFastPendingRef.current === 'flag' && ctx.launchSettings?.ultrafast === true),
 			defaultEffort: effortDefaultHeldRef.current,
 			standardSpeed:
 				(ctx.launchSettings?.standardSpeed === true || ctx.launchSettings?.savedFast === true) &&

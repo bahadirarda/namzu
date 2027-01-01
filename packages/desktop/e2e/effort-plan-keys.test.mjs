@@ -3,10 +3,31 @@
 // Real Electron, real CLI host, scripted model. No paid call, no owner data.
 // Run: pnpm --filter @namzu/desktop build && node --test e2e/effort-plan-keys.test.mjs
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
 import { createWorld, dispose, expect, launch, openProject, send } from "./harness.mjs";
 
 const T = 60000;
+
+/** The second service's list is held until the flow lets it go (`globalThis.__heldModels`). */
+const holdSecondList = (w) =>
+	w.app.evaluate(({ ipcMain }) => {
+		const read = ipcMain._invokeHandlers.get("namzu:models");
+		const held = { asked: 0 };
+		held.done = new Promise((release) => {
+			held.release = release;
+		});
+		globalThis.__heldModels = held;
+		ipcMain.removeHandler("namzu:models");
+		ipcMain.handle("namzu:models", async (event, ...args) => {
+			if (args[1] === "anthropic") {
+				held.asked += 1;
+				await held.done;
+			}
+			return read(event, ...args);
+		});
+	});
 const KEYS = [["Raise effort", "Control+F9", "Ctrl+F9"], ["Lower effort", "Control+F10", "Ctrl+F10"], ["Toggle plan mode", "Control+F8", "Ctrl+F8"]];
 
 test("effort and plan mode have no key until one is given, then act without touching the words", { timeout: 360000 }, async () => {
@@ -204,23 +225,7 @@ test("a model picked by hand is kept when a name asked for before it is found la
 		const model = page.getByRole("button", { name: /^Model: / }).first();
 		await expect(model).toHaveAccessibleName(/gpt-e2e-1/, { timeout: T });
 		await expect(model).toBeEnabled({ timeout: T });
-		// The second service's list is held until the flow lets it go.
-		await w.app.evaluate(({ ipcMain }) => {
-			const read = ipcMain._invokeHandlers.get("namzu:models");
-			const held = { asked: 0 };
-			held.done = new Promise((release) => {
-				held.release = release;
-			});
-			globalThis.__heldModels = held;
-			ipcMain.removeHandler("namzu:models");
-			ipcMain.handle("namzu:models", async (event, ...args) => {
-				if (args[1] === "anthropic") {
-					held.asked += 1;
-					await held.done;
-				}
-				return read(event, ...args);
-			});
-		});
+		await holdSecondList(w);
 		await box.fill(`/model ${named}`);
 		await box.press("Enter");
 		await expect.poll(() => w.app.evaluate(() => globalThis.__heldModels.asked), { timeout: T }).toBe(1);
@@ -238,6 +243,151 @@ test("a model picked by hand is kept when a name asked for before it is found la
 		await model.click();
 		await expect(page.getByRole("dialog", { name: "Model picker" })).toBeVisible();
 		await expect(model).toHaveAccessibleName(new RegExp(picked));
+		assert.deepEqual(w.faults, [], "the renderer raised no uncaught errors");
+		failed = false;
+	} finally {
+		await dispose(w, { failed });
+	}
+});
+
+test("a message sent after the /model line is taken out goes to the model that line names", { timeout: 360000 }, async () => {
+	const named = "claude-haiku-5-5";
+	const words = "written after the line was taken out";
+	const w = await createWorld({
+		providers: [
+			{ id: "openai", model: "gpt-e2e-1" },
+			{ id: "anthropic", model: "claude-sonnet-5-5" },
+		],
+		messagesRules: [{ match: /written after the line/, steps: [{ text: "Ready." }] }],
+	});
+	let failed = true;
+	try {
+		await launch(w);
+		await openProject(w);
+		const page = w.page;
+		const box = page.locator('textarea[aria-label="Message Namzu"]');
+		const model = page.getByRole("button", { name: /^Model: / }).first();
+		await expect(model).toHaveAccessibleName(/gpt-e2e-1/, { timeout: T });
+		await expect(model).toBeEnabled({ timeout: T });
+		await holdSecondList(w);
+		await box.fill(`/model ${named}`);
+		await box.press("Enter");
+		await expect.poll(() => w.app.evaluate(() => globalThis.__heldModels.asked), { timeout: T }).toBe(1);
+		await box.fill(words);
+		await box.press("Enter");
+		// The send button says it was taken, and the words wait in the box: neither service is asked.
+		await expect(page.getByRole("button", { name: "Sending" })).toBeVisible();
+		await page.evaluate(async () => {
+			await window.namzu.localSpeechState();
+			await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+		});
+		await expect(box).toHaveValue(words);
+		assert.equal(w.model.requests.length, 0, "the old model was not asked");
+		await w.app.evaluate(() => globalThis.__heldModels.release());
+		await expect(page.getByText("Ready.", { exact: true })).toBeVisible({ timeout: T });
+		await expect(model).toHaveAccessibleName(/Haiku/i);
+		await expect(box).toHaveValue("");
+		assert.equal(w.model.requests.length, 0, "the old model was not asked");
+		assert.ok(w.messages.requests.length >= 1, "the named model was asked");
+		assert.deepEqual(w.faults, [], "the renderer raised no uncaught errors");
+		failed = false;
+	} finally {
+		await dispose(w, { failed });
+	}
+});
+
+test("a message held for a name does not go once the person decides otherwise, and a command is not held", { timeout: 360000 }, async () => {
+	const picked = "gpt-e2e-0";
+	const named = "claude-haiku-5-5";
+	const w = await createWorld({
+		providers: [
+			{ id: "openai", model: "gpt-e2e-1" },
+			{ id: "anthropic", model: "claude-sonnet-5-5" },
+		],
+		rules: [
+			{ match: /keep this reply open/, steps: [{ text: "Never finished.", hold: "open" }] },
+			{ match: /picked by hand after all/, steps: [{ text: "Picked." }] },
+			{ match: /made-by-shell/, steps: [{ text: "Made it." }] },
+		],
+		messagesRules: [],
+		env: { SHELL: "/bin/sh" },
+	});
+	let failed = true;
+	try {
+		await launch(w);
+		await openProject(w);
+		const page = w.page;
+		const box = page.locator('textarea[aria-label="Message Namzu"]');
+		const model = page.getByRole("button", { name: /^Model: / }).first();
+		const held = page.getByRole("button", { name: "Sending" });
+		const stop = page.getByRole("button", { name: "Stop reply" });
+		const notSent = page.getByText(/^Not sent: this changed while Namzu was getting ready/);
+		const asked = (words) => w.model.requests.filter((request) => JSON.stringify(request).includes(words));
+		const askName = async () => {
+			await box.fill(`/model ${named}`);
+			await box.press("Enter");
+		};
+		await expect(model).toHaveAccessibleName(/gpt-e2e-1/, { timeout: T });
+		await expect(model).toBeEnabled({ timeout: T });
+		await holdSecondList(w);
+		await askName();
+		await expect.poll(() => w.app.evaluate(() => globalThis.__heldModels.asked), { timeout: T }).toBe(1);
+
+		// A command has nothing to do with the model: it runs at once, while the list is still out.
+		await box.fill("");
+		await box.click();
+		await page.keyboard.type("!touch made-by-shell");
+		await page.keyboard.press("Enter");
+		await expect(page.getByText("Made it.", { exact: true })).toBeVisible({ timeout: T });
+		assert.ok(existsSync(join(w.project, "made-by-shell")), "the command ran");
+
+		// A model picked by hand while a message waits: nothing goes, and the box says so.
+		await askName();
+		await box.fill("picked by hand after all");
+		await box.press("Enter");
+		await expect(held).toBeVisible();
+		await model.click();
+		await page.getByRole("dialog", { name: "Model picker" }).getByRole("radio", { name: new RegExp(picked) }).click();
+		await expect(notSent).toBeVisible();
+		await page.keyboard.press("Escape");
+		await expect(box).toHaveValue("picked by hand after all");
+		assert.equal(asked("picked by hand after all").length, 0, "nothing was sent by itself");
+		// Pressed again, it goes to the model picked.
+		await box.press("Enter");
+		await expect(page.getByText("Picked.", { exact: true })).toBeVisible({ timeout: T });
+		assert.ok(asked("picked by hand after all").some((request) => request.model === picked));
+
+		// While a reply runs: words for it join it at once, whatever is being looked up.
+		await send(w, "keep this reply open");
+		await expect(stop).toBeVisible({ timeout: T });
+		await askName();
+		await box.fill("joins the running reply");
+		await box.press("Enter");
+		await expect(box).toHaveValue("");
+		// One kept for after the reply waits for the name, and Escape takes it back.
+		await box.fill("queued behind the reply");
+		await box.press("ControlOrMeta+Enter");
+		await expect(held).toBeVisible();
+		await box.press("Escape");
+		await expect(held).toHaveCount(0);
+		await expect(box).toHaveValue("queued behind the reply");
+		// Held again, and the reply is stopped: nothing starts a new one.
+		await box.press("ControlOrMeta+Enter");
+		await expect(held).toBeVisible();
+		await box.press("Escape");
+		await box.press("Escape");
+		await expect(stop).toHaveCount(0);
+
+		await w.app.evaluate(() => globalThis.__heldModels.release());
+		// The name still chooses its model.
+		await expect(model).toHaveAccessibleName(/Haiku/i, { timeout: T });
+		await page.evaluate(async () => {
+			await window.namzu.localSpeechState();
+			await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+		});
+		await expect(box).toHaveValue("queued behind the reply");
+		assert.equal(w.messages.requests.length, 0, "no reply started by itself");
+		assert.equal(asked("queued behind the reply").length, 0, "the kept message did not go");
 		assert.deepEqual(w.faults, [], "the renderer raised no uncaught errors");
 		failed = false;
 	} finally {

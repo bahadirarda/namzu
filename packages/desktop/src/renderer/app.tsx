@@ -79,12 +79,10 @@ import {
 } from '../shared/project-threads.js'
 import {
 	type ThreadState,
-	applyEvent,
 	beforeMessage,
 	emptyThread,
 	outlivesTurn,
 	replyUnbegun,
-	restoreMessages,
 	withWholeText,
 	withoutUnsent,
 } from '../shared/projection.js'
@@ -165,6 +163,7 @@ import {
 } from './archive-notice.js'
 import { deleteEach, deleteManyBody, deleteManyResult, deleteManyTitle } from './archived-delete.js'
 import { useAsideQuestionCard } from './aside-questions.js'
+import { AskAhead, asksAhead } from './ask-ahead.js'
 import { applyCachedAttachmentPreviewEviction } from './attachment-preview-events.js'
 import { nextNeedingAttention } from './attention-order.js'
 import { BackgroundRunsQuestion } from './background-runs-question.js'
@@ -274,6 +273,7 @@ import {
 	WholeTextContext,
 	useEarlierMessages,
 } from './earlier-messages.js'
+import { NOTHING_EARLIER, inPlaceOf, threadOf, useEarlyConversation } from './early-conversation.js'
 import {
 	type EditingMessage,
 	EditingMessageContext,
@@ -685,6 +685,7 @@ import {
 	sendHeld,
 	settingsForNextTask,
 	tabHomeHolds,
+	waitsForModel,
 } from './send-and-stay.js'
 import {
 	overviewPanelStep,
@@ -854,9 +855,11 @@ import { WorkspacePageHeader } from './workspace-page-header.js'
 import { createWorkspacePaneApi } from './workspace-pane-api.js'
 import type { WorkspacePaneProps } from './workspace-pane-types.js'
 import {
+	type ReadingPlace,
 	type WorkDisclosureChoices,
 	chooseWorkDisclosure,
 	readWorkspacePresentation,
+	readingPlace,
 	writeWorkspacePresentation,
 } from './workspace-presentation.js'
 import {
@@ -1144,15 +1147,7 @@ export function App({
 		choices: WorkDisclosureChoices
 	}>({ sessionId: '', choices: {} })
 	const workDisclosureViewRef = useRef(workDisclosureView)
-	const pendingPresentationScroll = useRef<{
-		generation: number
-		sessionId: string
-		scrollTop: number
-		follow: boolean
-		anchor?: ReadingAnchor
-		/** The last reply when the reader left: a newer one opens the conversation at its end. */
-		latest?: string
-	} | null>(null)
+	const pendingPresentationScroll = useRef<ReadingPlace>(null)
 	/** A saved place in messages that are not loaded yet; earlier pages are read until it is found. */
 	const soughtAnchor = useRef<{
 		generation: number
@@ -1511,6 +1506,14 @@ export function App({
 	const stoodOn = useRef<OwedPlace>(undefined)
 	/** Ends the Enter that waits in the box in front, unless the way keeps that box. */
 	const leaveBox = useRef((_keeps: readonly (string | undefined)[]) => {})
+	/** What was asked of this pane's first conversation before it could be opened. */
+	const askAhead = useRef(
+		new AskAhead<Awaited<ReturnType<DesktopApi['openConversation']>>, ReturnType<typeof readBox>>(
+			(read) =>
+				tellEarly.current(read && { sessionId: read.sessionId, thread: threadOf(read.history) }),
+		),
+	)
+	const tellEarly = useRef<ReturnType<typeof useEarlyConversation>[1]>(() => {})
 	/**
 	 * Every press that takes this pane somewhere starts here, and by that ends every older one: its
 	 * answer is not waited for any more, an Enter that waited does not go, and words typed ahead go
@@ -1524,6 +1527,7 @@ export function App({
 			const generation = ++navigation.current
 			leaveBox.current([way.to, way.keeps])
 			forgetDeferred()
+			askAhead.current.drop()
 			setRestoreOwed(false)
 			// The older way can no longer say that its load is over; this one says so of its own.
 			setLoading(false)
@@ -2145,6 +2149,8 @@ export function App({
 		heldPressRef.current = next
 		setHeldPress(next)
 	}, [])
+	/** The box a "/model <name>" is being looked up for. */
+	const nameAskedFor = useRef<{ owner: string }>(undefined)
 	/** The box whose words were not sent, until they are sent, held again or gone. */
 	const [placeDropped, setPlaceDropped] = useState<string>()
 	/**
@@ -2240,14 +2246,6 @@ export function App({
 	const [unreadWaiting, setUnreadWaiting] = useState(false)
 	/** Said to a screen reader when a key or the button moves the reading. */
 	const [readingSaid, setReadingSaid] = useState('')
-	const transcriptScroll = useTranscriptScroll(
-		sessionId,
-		transcript,
-		follow,
-		keepScrollPosition,
-		threads[sessionId]?.running === true && threads[sessionId]?.stopReason === undefined,
-		unreadWaiting,
-	)
 	const project = projects.find((item) => item.id === projectId)
 	// A folder that failed to open gets its own stage, which already carries the error text.
 	const stage = project ? projectStage(project) : undefined
@@ -2324,6 +2322,34 @@ export function App({
 	// The press of a name retires that restore; the box stays while it holds what is typed for the
 	// pressed project.
 	const restoreBox = restoredBox || (sessionId || pressedAhead ? '' : typedAhead.restoredFrom)
+	// Its messages, once main has read them: drawn above that box in place of the stored words, while
+	// all that is done to a conversation still waits for it to be opened.
+	const [early, setEarly] = useEarlyConversation(restoreBox, ({ sessionId: id }) => {
+		const place = readingPlace(readWorkspacePresentation(viewState, id), {
+			generation: navigation.current,
+			sessionId: id,
+		})
+		follow.current = place?.follow ?? true
+		pendingPresentationScroll.current = place
+	})
+	tellEarly.current = setEarly
+	const earlyRef = useRef(early)
+	earlyRef.current = early
+	/** The conversation whose messages stand in the transcript; none while a start draws in its place. */
+	const messagesOf = restoreBox ? (early?.sessionId ?? '') : sessionId
+	const messagesOfRef = useRef(messagesOf)
+	messagesOfRef.current = messagesOf
+	const transcriptScroll = useTranscriptScroll(
+		messagesOf,
+		transcript,
+		follow,
+		keepScrollPosition,
+		threads[sessionId]?.running === true && threads[sessionId]?.stopReason === undefined,
+		unreadWaiting,
+	)
+	// Where the reader went while it was only drawn is kept once it is the pane's own.
+	const drawnEarly = Boolean(early)
+	useEffect(() => (drawnEarly ? keepScrollPosition : undefined), [drawnEarly, keepScrollPosition])
 	/** The restored tab that was written in before it was read, see the closing of a tab that is gone. */
 	const writtenAhead = useRef('')
 	const openErrorStage = stage === 'error'
@@ -2379,6 +2405,13 @@ export function App({
 	const speech = useLocalSpeech(api, sessionId || undefined, desktopSettings.settings?.speaker)
 	const historyPending = historyDisplay?.sessionId === sessionId && !!historyDisplay.pending
 	const thread = historyPending ? emptyThread() : (threads[sessionId] ?? emptyThread())
+	/** What is drawn early: the messages told, or the conversation itself once this pane holds it. */
+	const earlyThread =
+		early && sessionId === early.sessionId && !historyPending && threads[sessionId]
+			? threads[sessionId]
+			: early?.thread
+	const earlyThreadRef = useRef(earlyThread)
+	earlyThreadRef.current = earlyThread
 	// The reply that was asked to find a file is over, or there was none: the offer stands again.
 	useEffect(() => {
 		if (finding && !finding.sending && finding.owner === sessionId && !thread.running)
@@ -3354,9 +3387,9 @@ export function App({
 	const transcriptTail = (): { from?: string } | undefined => {
 		// A message being read back to is not among the turns yet, so this draws all of them.
 		const sought = soughtAnchor.current
-		if (sought?.sessionId === sessionId) return { from: sought.anchor.message }
+		if (sought?.sessionId === messagesOf) return { from: sought.anchor.message }
 		const kept = pendingPresentationScroll.current
-		const here = kept?.sessionId === sessionId ? kept : undefined
+		const here = kept?.sessionId === messagesOf ? kept : undefined
 		if (here ? here.follow : follow.current) return {}
 		return here?.anchor ? { from: here.anchor.message } : undefined
 	}
@@ -3364,12 +3397,13 @@ export function App({
 		const pending = pendingPresentationScroll.current
 		if (
 			!pending ||
-			pending.sessionId !== sessionId ||
+			pending.sessionId !== messagesOf ||
 			pending.generation !== navigation.current ||
-			historyPending ||
-			// The transcript is not drawn yet; the frames below would run out waiting for it.
-			restoreHold ||
-			workDisclosureView.sessionId !== sessionId
+			(!early &&
+				(historyPending ||
+					// The transcript is not drawn yet; the frames below would run out waiting for it.
+					restoreHold ||
+					workDisclosureView.sessionId !== sessionId))
 		)
 			return
 		// Saved words are put where they were left too, and the place is kept for main's history.
@@ -3379,13 +3413,15 @@ export function App({
 			if (
 				pendingPresentationScroll.current !== pending ||
 				pending.generation !== navigation.current ||
-				activeSession.current !== pending.sessionId
+				messagesOfRef.current !== pending.sessionId
 			)
 				return
 			const node = transcript.current
 			if (!node) return
 			// Replies that came since the reader left open the conversation at its end.
-			const latest = lastReplyId(threadsRef.current[pending.sessionId]?.messages)
+			const latest = lastReplyId(
+				(earlyThreadRef.current ?? threadsRef.current[pending.sessionId])?.messages,
+			)
 			if (!pending.follow && pending.latest && latest && latest !== pending.latest) {
 				pending.follow = true
 				transcriptScroll.pinNow()
@@ -3393,7 +3429,9 @@ export function App({
 			follow.current = pending.follow
 			const { anchor } = pending
 			const found = !anchor || pending.follow || showReadingAnchor(node, anchor)
-			if (complete) {
+			// Until it is opened its place is kept: the pages before it are read then, and what is
+			// beside it is drawn once its project is there.
+			if (complete && !early) {
 				pendingPresentationScroll.current = null
 				if (anchor && !found) {
 					soughtAnchor.current = { ...pending, anchor, reads: 0 }
@@ -3414,12 +3452,17 @@ export function App({
 		// Now, before anything is painted: the words must not be seen anywhere else first.
 		apply(false)
 		attempt(60)
+		const narrowed = early && !pending.follow ? new ResizeObserver(() => apply(false)) : undefined
+		if (transcript.current) narrowed?.observe(transcript.current)
 		return () => {
+			narrowed?.disconnect()
 			cancelAnimationFrame(first)
 			if (second !== undefined) cancelAnimationFrame(second)
 		}
 	}, [
 		sessionId,
+		messagesOf,
+		early,
 		historyPending,
 		historyDisplay?.sessionId,
 		historyDisplay?.saved,
@@ -3452,14 +3495,14 @@ export function App({
 	}, [sessionId, anchorSearches, earlier.pages.length, earlier.loading, earlier.failed])
 	useLayoutEffect(() => {
 		const node = transcript.current
-		if (!node || !sessionId) return
+		if (!node || !messagesOf) return
 		const retire = () => {
 			// Nothing to read is drawn yet: there is nowhere they could have moved to.
 			if (!node.querySelector(transcriptRows)) return
 			// The reader moved: a saved place no longer says where they want to be.
-			if (soughtAnchor.current?.sessionId === sessionId) soughtAnchor.current = null
+			if (soughtAnchor.current?.sessionId === messagesOf) soughtAnchor.current = null
 			const pending = pendingPresentationScroll.current
-			if (pending?.sessionId === sessionId && activeSession.current === sessionId)
+			if (pending?.sessionId === messagesOf && messagesOfRef.current === messagesOf)
 				pendingPresentationScroll.current = null
 		}
 		const onKey = (event: KeyboardEvent) => {
@@ -3488,7 +3531,7 @@ export function App({
 			node.removeEventListener('pointerdown', onPress)
 			node.removeEventListener(readingEvent, retire)
 		}
-	}, [sessionId])
+	}, [messagesOf])
 	useEffect(() => {
 		if (
 			!focused ||
@@ -4179,6 +4222,26 @@ export function App({
 			sentThread,
 		),
 		awaited,
+	)
+	const transcriptThread =
+		early && earlyThread && earlyThread !== threads[sessionId] ? earlyThread : drawnThread
+	const earlyView = early && savedViews.find((row) => row.id === early.sessionId)
+	/** The project whose welcome card stands over the messages, from their first frame on. */
+	const welcomeOver = early
+		? overviewOn &&
+			earlyView?.overview === true &&
+			Boolean(api.listAgents) &&
+			!activeTabProject?.palId &&
+			!activeTabProject?.isChat &&
+			!(earlyView.greeted === true && earlyThread?.messages[0]?.role === 'assistant')
+			? activeTabProject
+			: undefined
+		: welcomeCard
+			? project
+			: undefined
+	const earlyKept = useMemo(
+		() => (early ? readWorkspacePresentation(viewState, early.sessionId) : null),
+		[early],
 	)
 	const shownEarlier = useMemo(() => {
 		if (!awaited?.before.earlier) return earlier
@@ -5417,6 +5480,7 @@ export function App({
 				() => undefined,
 			)
 		return api.onEvent((event: DesktopEvent) => {
+			askAhead.current.heard(event)
 			if (event.kind === 'workspace' || event.kind === 'project-files-changed') return
 			// The pages above were read before the conversation changed under them.
 			if (event.kind === 'history-replaced') earlier.forget(event.sessionId)
@@ -7469,6 +7533,23 @@ export function App({
 			current = false
 		}
 	}, [openedAhead, sessionId, terminalInFront, navigationSuperseded, act])
+	/** What is kept of a conversation's box: its words, its settings and its files. */
+	const readBox = useCallback(
+		(id: string) => {
+			// Words put in the box after the stored draft was asked for, carried from another box, are
+			// newer than what was stored.
+			const boxed = draftsRef.current[id]
+			const reads = {
+				draft: api.draft(id).then((stored) => ({ stored, boxed })),
+				settings: savedSettings.refresh(id),
+				files: attached.reload(id),
+			}
+			// Whoever uses them says why one failed; asked ahead, they may never be used.
+			void Promise.allSettled(Object.values(reads))
+			return reads
+		},
+		[api, savedSettings.refresh, attached.reload],
+	)
 	const openConversation = useCallback(
 		(
 			view: ConversationView,
@@ -7586,6 +7667,8 @@ export function App({
 					}
 					workDisclosureViewRef.current = disclosureView
 					setWorkDisclosureView(disclosureView)
+					// Drawn already, at the place it was left at or where the reader has gone since.
+					const drawn = earlyRef.current?.sessionId === view.id
 					if (presentation) {
 						setPalScreen(
 							!restoring && presentation.palScreen
@@ -7597,21 +7680,17 @@ export function App({
 						setPalProfileOpen(presentation.palProfileOpen)
 						setComputerProfileOpen(presentation.computerProfileOpen)
 						setJobsOpen(presentation.jobsOpen)
-						follow.current = presentation.follow
-						pendingPresentationScroll.current = {
+					} else setJobsOpen(false)
+					if (!drawn) {
+						const place = readingPlace(presentation, {
 							generation,
 							sessionId: view.id,
-							scrollTop: presentation.scrollTop,
-							follow: presentation.follow,
-							...(presentation.anchor ? { anchor: presentation.anchor } : {}),
-							// A Pal's chat draws no line for what is new, so it comes back where it was.
-							...(presentation.latest && !view.palId ? { latest: presentation.latest } : {}),
-						}
-					} else {
-						setJobsOpen(false)
-						follow.current = true
-						pendingPresentationScroll.current = null
-					}
+							pal: Boolean(view.palId),
+						})
+						follow.current = place?.follow ?? true
+						pendingPresentationScroll.current = place
+					} else if (pendingPresentationScroll.current)
+						pendingPresentationScroll.current.generation = generation
 					// What was typed ahead of this box is in it from its first frame.
 					typedAhead.arrive(view.id)
 				}
@@ -7658,10 +7737,12 @@ export function App({
 									previousHistory.connection === ticket.connection
 								/** What is drawn meanwhile; not a question whose answer is missing. */
 								const saved = retained && !previousHistory.behind
+								// Of a start's own conversation the answers may be here already.
+								const ahead = restoring && attempt === 1 ? askAhead.current.take(view) : undefined
 								const arriving = {
 									generation,
 									sessionId: view.id,
-									events: [] as DesktopEvent[],
+									events: [...(ahead?.events ?? [])],
 									characters: 0,
 									overflow: false,
 								}
@@ -7689,12 +7770,12 @@ export function App({
 									if (picked) composerFocusFor.current = generation
 								}
 								const readMetadata = () => {
-									// Words put in the box after the stored draft was asked for, carried
-									// from another box, are newer than what was stored.
-									const boxed = draftsRef.current[view.id]
+									const askProviders = () => api.providers(view.projectId, view.id)
+									const providers = ahead?.providers.catch(askProviders) ?? askProviders()
+									const box = ahead?.box() ?? readBox(view.id)
 									const reads = [
-										api.providers(view.projectId, view.id),
-										api.draft(view.id).then((savedDraft) => {
+										providers,
+										box.draft.then(({ stored: savedDraft, boxed }) => {
 											// The owned local draft can be displayed while model readiness
 											// is pending. Publishing it does not enable the composer.
 											if (
@@ -7707,8 +7788,8 @@ export function App({
 												setDrafts((all) => ({ ...all, [view.id]: savedDraft }))
 											}
 										}),
-										savedSettings.refresh(view.id),
-										attached.reload(view.id),
+										box.settings,
+										box.files,
 									] as const
 									outstanding = Promise.allSettled(reads)
 									return Promise.all(reads)
@@ -7717,27 +7798,23 @@ export function App({
 								// can overlap history; first opens wait for main registration.
 								const metadata = retained || blank ? readMetadata() : undefined
 								void metadata?.catch(() => {})
-								const history = await api.openConversation(view.projectId, view.id)
+								const askHistory = () => api.openConversation(view.projectId, view.id)
+								const history = await (ahead?.history.catch(askHistory) ?? askHistory())
 								if (generation !== navigation.current) return
 								if (arriving.overflow) throw new OpeningOverflowError()
 								overtakenHistory = !warmSessions.current.current(ticket)
 								const replay = [...arriving.events]
 								if (snapshotRead.current === arriving) snapshotRead.current = null
-								setThreads((all) => {
-									let restored: ThreadState = {
-										...emptyThread(),
-										...history.thread,
-										messages: history.messages,
-										partial: history.partial,
-									}
-									if (!history.thread) {
-										restored = restoreMessages(restored, history.messages)
-										for (const event of replay) restored = applyEvent(restored, event)
-									} else restored = rebase(restored, undefined, replay)
-									return (all[view.id]?.revision ?? 0) > restored.revision
+								const told = earlyRef.current
+								const restored = inPlaceOf(
+									told?.sessionId === view.id ? told.thread : undefined,
+									threadOf(history, replay),
+								)
+								setThreads((all) =>
+									(all[view.id]?.revision ?? 0) > restored.revision
 										? all
-										: { ...all, [view.id]: restored }
-								})
+										: { ...all, [view.id]: restored },
+								)
 								loadedHistory.current.set(view.id, {
 									projectId: view.projectId,
 									connection: ticket.connection,
@@ -7748,9 +7825,10 @@ export function App({
 									refreshing: false,
 								})
 								if (!homeStays) showConversation()
+								const askReady = () => api.readyConversation?.(view.projectId, view.id)
 								const [[available]] = await Promise.all([
 									metadata ?? readMetadata(),
-									api.readyConversation?.(view.projectId, view.id),
+									ahead?.ready.catch(askReady) ?? askReady(),
 								])
 								return { providers: available, modelSettings: new Map() }
 							},
@@ -7812,8 +7890,7 @@ export function App({
 			api,
 			onAction,
 			windowId,
-			savedSettings.refresh,
-			attached.reload,
+			readBox,
 			carryPendingDraft,
 			retireTabs,
 			typedAhead,
@@ -8067,6 +8144,7 @@ export function App({
 		}
 		if (!target) {
 			activation.current = null
+			askAhead.current.drop()
 			if (sessionId && !group.tabs.includes(sessionId)) {
 				navigation.current++
 				setSessionId('')
@@ -8078,6 +8156,16 @@ export function App({
 			return
 		}
 		const saved = savedViews.find((row) => row.id === target)
+		if (!readOnce.current) {
+			const folder = projects.find((item) => item.id === saved?.projectId)
+			if (folder && asksAhead(saved, folder))
+				askAhead.current.ask(
+					api,
+					saved,
+					() => readBox(saved.id),
+					folder.status === 'ready' ? folder.connection : undefined,
+				)
+		}
 		// The tab a pane starts with is opened from what was saved of it, as soon as its own project is
 		// connected: the lists of conversations fill the sidebar when they arrive. So is a new
 		// conversation nobody has written in, whenever it comes to the front.
@@ -8290,6 +8378,7 @@ export function App({
 		onAction,
 		api,
 		showError,
+		readBox,
 		sayRestored,
 		lists,
 		boxMoves,
@@ -12052,6 +12141,24 @@ export function App({
 		const files = attached.get(box)
 		return filesToMove(files, filesInBox(files, outgoingRef.current, box), message)
 	}
+	/**
+	 * A "/model <name>" is looked up for the box in front. The answer gives a press kept meanwhile
+	 * the model to wait for; with none, that press does not go.
+	 */
+	const nameModel = () => {
+		const asked = { owner: draftOwner }
+		nameAskedFor.current = asked
+		return (found?: { provider: string; model: string }) => {
+			if (nameAskedFor.current !== asked) return
+			nameAskedFor.current = undefined
+			const press = heldPressRef.current
+			if (press?.owner !== asked.owner || press.named !== 'asked') return
+			if (!found) return endPress(asked.owner)
+			// The model is about to change, and that is no reason to drop the press.
+			const { provider, model } = found
+			keepPress({ ...press, named: { provider, model }, choices: undefined })
+		}
+	}
 	const latestSend = useRef<
 		(
 			delivery?: 'current' | 'queue',
@@ -12201,6 +12308,31 @@ export function App({
 					? describeBlockedRetry(thread.retryNotice).text
 					: 'The last reply stopped early. Choose Try again, or Continue without this reply. Your message is kept.',
 			)
+		// A message sent while a model's name is looked up is for that model. A command runs on no
+		// model, and words added to a running reply stay on its own.
+		if (
+			ownWords &&
+			!commandLine &&
+			nameAskedFor.current?.owner === draftOwner &&
+			!(
+				delivery === 'current' &&
+				thread.running &&
+				thread.liveInputSupported &&
+				!palConversation &&
+				filesInBox(attached.get(draftOwner), outgoingRef.current, draftOwner).length === 0
+			)
+		) {
+			if (
+				words.trim() ||
+				filesInBox(attached.get(draftOwner), outgoingRef.current, draftOwner).length
+			)
+				waitHere({
+					named: 'asked',
+					choices: pressChoices(),
+					...(thread.running ? { running: true } : {}),
+				})
+			return
+		}
 		if (keptForLater()) return
 		// A new conversation whose place is not ready yet: the message waits and goes by itself.
 		if (ownWords && placeWaiting) {
@@ -13182,6 +13314,7 @@ export function App({
 					JSON.stringify(worktreeOption.worktree ?? null) !== heldPress.place.worktree))
 		)
 			return endPress(heldPress.owner)
+		if (waitsForModel(heldPress, { ...choice, auto: autoRouting.active })) return
 		if (
 			heldPress.reading &&
 			readStillOut({ restoring: restoringTabs, providers: providerReady, files: attached.loaded })
@@ -13218,6 +13351,9 @@ export function App({
 		loading,
 		chat.failed,
 		worktreeOption.worktree,
+		choice.provider,
+		choice.model,
+		autoRouting.active,
 	])
 	// The line stays with its box, also while another is in front, until what it spoke of is gone.
 	const droppedSeen = useRef(false)
@@ -18362,7 +18498,7 @@ export function App({
 							<TranscriptFrame
 								// What a start draws in place of the conversation it brings back, above its box.
 								instead={
-									restoreBox ? (
+									restoreBox && !early ? (
 										seed?.transcript && seed.transcript.sessionId === restoreBox ? (
 											<RestoredWords snapshot={seed.transcript} />
 										) : (
@@ -18372,11 +18508,13 @@ export function App({
 								}
 								className="transcript"
 								data-history-state={
-									historyPending
-										? 'loading'
-										: historyDisplay?.sessionId === sessionId && historyDisplay.saved
-											? 'saved'
-											: 'authoritative'
+									early
+										? 'early'
+										: historyPending
+											? 'loading'
+											: historyDisplay?.sessionId === sessionId && historyDisplay.saved
+												? 'saved'
+												: 'authoritative'
 								}
 								// biome-ignore lint/a11y/useSemanticElements: the scrolling box is a named region as it stands.
 								role="region"
@@ -18384,8 +18522,8 @@ export function App({
 								tabIndex={pal ? 0 : undefined}
 								ref={transcriptScroll.ref}
 							>
-								<div className="conversation-body" aria-busy={historyPending}>
-									{thread.partial && thread.historyStart === undefined && (
+								<div className="conversation-body" aria-busy={Boolean(early) || historyPending}>
+									{transcriptThread.partial && transcriptThread.historyStart === undefined && (
 										<p className="notice">
 											Showing the latest part of this conversation. The full record remains on this
 											device.
@@ -18440,7 +18578,7 @@ export function App({
 											</WholeMessageContext.Provider>
 										) : (
 											<>
-												{welcomeCard && project && <ProjectWelcomeCard project={project} />}
+												{welcomeOver && <ProjectWelcomeCard project={welcomeOver} />}
 												<ProviderNameContext.Provider
 													value={providerName(choice.provider, chosenProviderLabel)}
 												>
@@ -18461,14 +18599,18 @@ export function App({
 																					<PalStartContext.Provider value={palStartControls}>
 																						<OutputCardsContext.Provider value={outputCardsValue}>
 																							<WholeMessageContext.Provider
-																								value={api.wholeMessage ? earlier.showWhole : null}
+																								value={
+																									api.wholeMessage
+																										? (early ? NOTHING_EARLIER : earlier).showWhole
+																										: null
+																								}
 																							>
 																								<RewindControlsContext.Provider
 																									value={rewindControls}
 																								>
 																									<EarlierMessages
-																										key={`earlier:${sessionId}`}
-																										earlier={shownEarlier}
+																										key={`earlier:${messagesOf}`}
+																										earlier={early ? NOTHING_EARLIER : shownEarlier}
 																										onMove={stopFollowing}
 																										page={(past) => (
 																											<Transcript
@@ -18519,10 +18661,10 @@ export function App({
 																										value={editorInPlace}
 																									>
 																										<Transcript
-																											key={sessionId || 'blank'}
+																											key={messagesOf || 'blank'}
 																											tail={transcriptTail()}
 																											every={find?.sessionId === sessionId}
-																											thread={drawnThread}
+																											thread={transcriptThread}
 																											unread={unreadLine.line}
 																											onPastEnd={focusBox}
 																											modelFacts={modelFacts}
@@ -18544,17 +18686,24 @@ export function App({
 																													: undefined
 																											}
 																											delegation={delegationActions}
-																											sessionId={sessionId || undefined}
+																											sessionId={
+																												early ? null : sessionId || undefined
+																											}
 																											animate={!historyPending && !restoringTabs}
 																											workDisclosures={
-																												workDisclosureView.sessionId === sessionId
-																													? workDisclosureView.choices
-																													: undefined
+																												early
+																													? earlyKept?.workDisclosures
+																													: workDisclosureView.sessionId ===
+																															sessionId
+																														? workDisclosureView.choices
+																														: undefined
 																											}
 																											onWorkDisclosureChange={(key, open) =>
 																												onWorkDisclosureChange(sessionId, key, open)
 																											}
 																											onOpenTurnChanges={(path, turn) => {
+																												// Its line is drawn already; the changes are read once it is opened.
+																												if (early) return
 																												focusChangesFile(path, turn)
 																												openPane('changes')
 																											}}
@@ -18573,13 +18722,16 @@ export function App({
 																												)
 																											}
 																											onUndoTurn={
-																												api.undoPreview && api.undoTurn
+																												!early && api.undoPreview && api.undoTurn
 																													? (turnId) =>
 																															setUndoingTurn({ sessionId, turnId })
 																													: undefined
 																											}
 																											onRedoTurn={
-																												canRedo && api.undoPreview && api.undoTurn
+																												!early &&
+																												canRedo &&
+																												api.undoPreview &&
+																												api.undoTurn
 																													? (turnId) =>
 																															setUndoingTurn({
 																																sessionId,
@@ -18589,13 +18741,23 @@ export function App({
 																													: undefined
 																											}
 																											undoKept={undoKept}
-																											projectRoot={workAt.folder}
-																											closedWhileRunning={
-																												conversation?.closedWhileRunning === true
+																											projectRoot={
+																												early
+																													? workPlace(activeTabProject, earlyView)
+																															.folder
+																													: workAt.folder
 																											}
-																											threadNews={conversation?.threadNews}
+																											closedWhileRunning={
+																												(conversation ?? earlyView)
+																													?.closedWhileRunning === true
+																											}
+																											threadNews={
+																												(conversation ?? earlyView)?.threadNews
+																											}
 																											threadNewsNoun={
-																												conversation?.overview ? 'Thread' : 'Agent'
+																												(conversation ?? earlyView)?.overview
+																													? 'Thread'
+																													: 'Agent'
 																											}
 																											onContinueStopped={
 																												conversation?.closedWhileRunning === true &&
@@ -18616,37 +18778,48 @@ export function App({
 																											stopShownBelow={
 																												stopShownBelow && !sendingHere
 																											}
-																											renderPromptAction={renderPromptAction}
-																											renderStoppedEdit={renderStoppedEdit}
-																											renderUnsentAction={renderUnsentAction}
-																											renderMessageAction={(message, key, text) => (
-																												<MessageActions
-																													text={text}
-																													citations={message.citations}
-																													onRetry={
-																														retryable && retryable.reply === message
-																															? () =>
-																																	void act(() =>
-																																		retryReply(
-																																			retryable.prompt,
-																																			retryable,
-																																		),
-																																	)
-																															: undefined
-																													}
-																												>
-																													{renderReplyBranch?.(message)}
-																													{pinAction(message, text)}
-																													<LocalSpeechReadAloud
-																														speech={speech}
-																														messageId={key}
-																														text={shownReplyText(
-																															text,
-																															message.citations,
-																														)}
-																													/>
-																												</MessageActions>
-																											)}
+																											renderPromptAction={
+																												early ? undefined : renderPromptAction
+																											}
+																											renderStoppedEdit={
+																												early ? undefined : renderStoppedEdit
+																											}
+																											renderUnsentAction={
+																												early ? undefined : renderUnsentAction
+																											}
+																											renderMessageAction={
+																												early
+																													? undefined
+																													: (message, key, text) => (
+																															<MessageActions
+																																text={text}
+																																citations={message.citations}
+																																onRetry={
+																																	retryable &&
+																																	retryable.reply === message
+																																		? () =>
+																																				void act(() =>
+																																					retryReply(
+																																						retryable.prompt,
+																																						retryable,
+																																					),
+																																				)
+																																		: undefined
+																																}
+																															>
+																																{renderReplyBranch?.(message)}
+																																{pinAction(message, text)}
+																																<LocalSpeechReadAloud
+																																	speech={speech}
+																																	messageId={key}
+																																	text={shownReplyText(
+																																		text,
+																																		message.citations,
+																																	)}
+																																/>
+																															</MessageActions>
+																														)
+																											}
 																										/>
 																									</EditingMessageContext.Provider>
 																								</RewindControlsContext.Provider>
@@ -18725,8 +18898,8 @@ export function App({
 								/>
 							)}
 							<JumpToLatest
-								key={`latest:${sessionId}`}
-								shown={transcriptScroll.showLatest && !historyPending}
+								key={`latest:${messagesOf}`}
+								shown={transcriptScroll.showLatest && (Boolean(early) || !historyPending)}
 								working={thread.running && thread.stopReason === undefined}
 								replies={transcriptScroll.lineAhead ? unreadLine.replies : 0}
 								onJump={() => {
@@ -19268,6 +19441,7 @@ export function App({
 										}
 									: {})}
 								onQueue={() => void atBox(() => pressSend('queue'))}
+								onNameModel={nameModel}
 								onStop={() => stopReply(draftOwner)}
 								stoppable={sendingHere || summarisingByHand.includes(draftOwner)}
 								summarising={summarisingByHand.includes(draftOwner)}

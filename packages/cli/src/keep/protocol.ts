@@ -44,6 +44,8 @@ export interface SessionChoice {
 				readonly account?: string
 				readonly effort?: string
 				readonly fast: boolean
+				/** With `fast`: the tier above it. */
+				readonly ultrafast?: true
 				/** The model's own effort was chosen over a saved one. */
 				readonly defaultEffort?: true
 				/** Fast mode was switched off over the saved setting. */

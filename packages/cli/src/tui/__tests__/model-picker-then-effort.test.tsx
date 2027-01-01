@@ -14,6 +14,7 @@ import {
 import { readPreferences, writePreferences } from '../../integrations/providers/preferences.js'
 import { fakeAgentSession } from '../__fixtures__/agent-session.js'
 import type { AgentSession, AgentSessionOptions, SendOptions } from '../agent.js'
+import type { TuiContext } from '../types.js'
 import { type Screen, renderToScreen } from './support/screen.js'
 
 const OLD = 'gpt-5.6-sol'
@@ -420,6 +421,30 @@ it('turns ultrafast on with the first /ultrafast typed after the model and reaso
 	await shows(screen, 'Ultrafast on')
 	await submit(screen, '/ultrafast')
 	await shows(screen, 'Ultrafast off')
+})
+
+it('hands ultrafast on by name when the conversation moves to the background', async () => {
+	const handOff: NonNullable<TuiContext['handOff']> = {}
+	const screen = await renderToScreen(
+		<App
+			ctx={{
+				cwd: '/workspace/namzu',
+				version: '0.0.0-test',
+				sessionOptions: {},
+				handOff,
+				launchSettings: { fast: true, ultrafast: true },
+			}}
+		/>,
+		{ cols: 100, rows: 30 },
+	)
+	screens.push(screen)
+	await shows(screen, 'Ultrafast on')
+	await submit(screen, 'go')
+	await until(screen, () => sent.length === 1, 'The message was not sent')
+	await shows(screen, 'Type a message')
+	await submit(screen, '/background')
+	await until(screen, () => handOff.next?.kind === 'background', 'Nothing was handed on')
+	expect(handOff.next).toMatchObject({ choice: { route: { fast: true, ultrafast: true } } })
 })
 
 it('hands a command typed over the post-model reasoning picker to the composer instead of dropping it', async () => {

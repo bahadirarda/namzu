@@ -235,6 +235,7 @@ import { createOpenedExtensionFile, extensionFileFromArgv } from './extension-fi
 import { closePageAfter } from './extension-page-close.js'
 import { ExtensionUiService, registerExtensionScheme } from './extension-ui/electron.js'
 import { externalSourceUrl } from './external-url.js'
+import { tabsInFront } from './first-read.js'
 import { FirstRunStore, firstRunShows } from './first-run.js'
 import {
 	FolderAccessTokens,
@@ -3768,6 +3769,7 @@ function register(): void {
 		['harnesses', 1],
 		['providers', 1],
 		['readyConversation', 1],
+		['firstRead', 1],
 		['conversationMarkdown', 0],
 		['undoStatus', 0],
 		['undoPreview', 0],
@@ -3957,6 +3959,7 @@ function register(): void {
 		'setPalUnread',
 		// Read from the app's own records; the Scheduled page asks it of every project at once.
 		'projectAccess',
+		'firstRead',
 	])
 	/**
 	 * What a project's row does to the project as a whole, and the one setting of Project settings
@@ -3966,6 +3969,12 @@ function register(): void {
 		'removeProject',
 		'archiveProjectChats',
 		'worktreeSetup',
+	])
+	/** What a window asks of the conversation a start brings back, before its project is there. */
+	const restoredReads: ReadonlySet<string> = new Set([
+		'openConversation',
+		'readyConversation',
+		'providers',
 	])
 	const registerHandler = (
 		name: string,
@@ -4030,9 +4039,20 @@ function register(): void {
 							if (asleep.length) return operator.awaken(asleep).then(() => action(context, args))
 							return action(context, args)
 						}
-						return wholeProjectActions.has(name) && operator.expectedAmong(args).length
-							? operator.untilRestored(args).then(run)
-							: run()
+						if (wholeProjectActions.has(name) && operator.expectedAmong(args).length)
+							return operator.untilRestored(args).then(run)
+						// The providers of a project alone are asked before it is there, and answered so.
+						if (
+							restoredReads.has(name) &&
+							typeof args[1] === 'string' &&
+							operator.expectedAmong([args[0]]).length
+						)
+							return operator.untilReadable(args[0]).then(() => {
+								// Its tab may have been closed or moved meanwhile, and stays so.
+								workspace.assertReadable(context.id, args[1])
+								return run()
+							})
+						return run()
 					},
 					++sequence,
 				).catch((error: unknown) => {
@@ -6387,6 +6407,12 @@ function register(): void {
 			return result
 		},
 	)
+	handleWindow('firstRead', async ({ id: windowId }, project: string, id: string) => {
+		const told = await operator.firstTold(project, id)
+		// Its tab may have been closed or moved meanwhile, and stays so.
+		workspace.assertReadable(windowId, id)
+		return told
+	})
 	handleWindow('readyConversation', async ({ id: windowId }, project: string, id: string) => {
 		await operator.rereadCurrent(id, () => operator.readyConversation(project, id))
 		workspace.assertReadable(windowId, id)
@@ -8813,6 +8839,7 @@ void app
 			settingsStore.get().startup === 'home' ||
 			process.argv.includes(CONTINUE_SETUP_FLAG) ||
 			openedExtensionFile.has()
+		if (!elsewhere) operator.nameFirstReads(tabsInFront(saved))
 		frontFirst.begin(
 			elsewhere
 				? []

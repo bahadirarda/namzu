@@ -1,5 +1,5 @@
 import { DEFAULT_COLOR, rgb } from '../terminal/host/cell.js'
-import { activeThemeName, reportsTruecolor, theme } from '../tui/theme.js'
+import { activeThemeName, limitedByScreen, reportsTruecolor, theme } from '../tui/theme.js'
 import type { SemanticColors, ThemeName } from '../tui/theme.js'
 
 /** How many colours the terminal shows, which decides how a theme colour is written. */
@@ -168,7 +168,7 @@ export function resolveColor(token: string, level: ColorLevel): number {
 export function colorLevel(env: NodeJS.ProcessEnv): ColorLevel {
 	if ((env.NO_COLOR ?? '') !== '' || env.FORCE_COLOR === '0' || env.TERM === 'dumb') return 'none'
 	if (reportsTruecolor(env)) return 'truecolor'
-	if (/256/u.test(env.TERM ?? '')) return '256'
+	if (/256/u.test(env.TERM ?? '') || limitedByScreen(env)) return '256'
 	return '16'
 }
 

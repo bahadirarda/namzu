@@ -350,6 +350,16 @@ const kernelDir = (w) => join(w.userData, "kernel");
 const readState = (w) => JSON.parse(readFileSync(join(kernelDir(w), "state.json"), "utf8"));
 const versionsOnDisk = (w) => (existsSync(join(kernelDir(w), "versions")) ? readdirSync(join(kernelDir(w), "versions")).sort() : []);
 const logLines = (w) => (existsSync(join(kernelDir(w), "updates.log")) ? readFileSync(join(kernelDir(w), "updates.log"), "utf8").trim().split("\n").map((l) => JSON.parse(l)) : []);
+/** Waits for a host on `engine`. When none comes it says what ran instead and what the app's own log of its engines holds. */
+async function hostOn(w, engine) {
+	try {
+		await expect.poll(() => hostsOn(w, engine).length, { timeout: T }).toBeGreaterThan(0);
+	} catch (error) {
+		const now = processes(w).map((p) => `${p.engine} ${p.args.slice(0, 3).join(" ")}`);
+		const log = logLines(w).slice(-12).map((l) => JSON.stringify(l));
+		throw new Error(`no host on ${engine} after ${T} ms; running: ${JSON.stringify(now)}; state: ${existsSync(join(kernelDir(w), "state.json")) ? JSON.stringify(readState(w)) : "none"}; log:\n${log.join("\n")}`, { cause: error });
+	}
+}
 
 async function shot(w, name) {
 	if (!SHOTS) return;
@@ -565,7 +575,7 @@ test("1-3: the app finds B, checks it for real, runs the next project on it, and
 		// The window restores the last project a moment after it opens, which leaves Settings if it was opened
 		// meanwhile; wait for it, as a person would.
 		await expect(w.page.getByRole("textbox", { name: "Message Namzu" })).toBeVisible({ timeout: T });
-		await expect.poll(() => hostsOn(w, release.v.B).length, { timeout: T }).toBeGreaterThan(0);
+		await hostOn(w, release.v.B);
 		await openSettings(w, "Desktop app");
 		await expect.poll(() => feed.requests.length, { timeout: 120000 }).toBeGreaterThanOrEqual(2);
 		await expect(settingsPage(w).getByText("The engine is up to date.", { exact: false })).toBeVisible({ timeout: T });
@@ -867,7 +877,7 @@ test("11: a newer engine becoming ready while a reply runs, and a second project
 		await goHome(w);
 		// A second project opens on the newer engine while the first reply still runs.
 		await openAnotherProject(w, secondProject(w));
-		await expect.poll(() => hostsOn(w, release.v.B).length, { timeout: T }).toBeGreaterThan(0);
+		await hostOn(w, release.v.B);
 		// Back on the first conversation, the first project's own chat, the reply is still running: nothing stopped it.
 		await w.page.locator(".sidebar-project-name").getByText("project", { exact: true }).click();
 		await expect(w.page.getByText("keep going please", { exact: true }).first()).toBeVisible({ timeout: T });

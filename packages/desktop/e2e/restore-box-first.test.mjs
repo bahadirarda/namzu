@@ -14,8 +14,13 @@ import { createWorld, dispose, expect, historySeenBy, launch, openEngineView, op
 
 const T = 60000;
 const HOLD_LIST = resolve(dirname(fileURLToPath(import.meta.url)), "hold-list.cjs");
+const COUNT = resolve(dirname(fileURLToPath(import.meta.url)), "hold-connection-event.cjs");
 const box = (w) => w.page.getByRole("textbox", { name: "Message Namzu" });
 const sendButton = (w) => w.page.getByRole("button", { name: "Send message" });
+/** How often the windows asked for a conversation since the start, see hold-connection-event.cjs. */
+const opened = (world) => world.app.evaluate(() => globalThis.__opened);
+const tabs = (world) =>
+	world.page.evaluate(async () => (await window.namzu.workspace()).layout.windows.flatMap(({ root }) => root?.tabs ?? []));
 /** The answer hold-list.cjs gives for the gone conversation is logged as any refused call. */
 const GONE = {
 	source: "main",
@@ -38,6 +43,7 @@ async function written(world, words) {
 test("the restored conversation's box is in use while its engine starts", { timeout: 300000 }, async () => {
 	const world = await createWorld({
 		tabs: "hidden",
+		mainPreload: COUNT,
 		rules: [
 			{ match: /half a note/, steps: [{ text: "beta answer" }] },
 			{ match: /alpha question/, steps: [{ text: "alpha answer" }] },
@@ -66,14 +72,74 @@ test("the restored conversation's box is in use while its engine starts", { time
 		await expect.poll(() => world.page.evaluate((id) => window.namzu.draft(id), id), { timeout: T }).toBe(
 			"half a note typed early",
 		);
+		// The conversation is asked for already, and what is asked now is not asked again below.
+		await expect.poll(() => opened(world), { timeout: T }).toEqual({ openConversation: 1, readyConversation: 1 });
 
 		rmSync(hold);
 		await expect(world.page.getByText("beta answer", { exact: true })).toBeVisible({ timeout: T });
+		assert.deepEqual(await opened(world), { openConversation: 1, readyConversation: 1 });
 		await expect(box(world)).toHaveValue("", { timeout: T });
 		await expect(box(world)).toHaveAttribute("data-draft-owner", id);
 		const asked = world.model.requests.filter((request) => historySeenBy(request, "half a note typed early").copies > 0);
 		assert.equal(asked.length, 1);
 		assert.equal(historySeenBy(asked[0], "half a note typed early").copies, 1);
+		assert.deepEqual(world.faults, []);
+		failed = false;
+	} finally {
+		await dispose(world, { failed });
+	}
+});
+
+test("a restored tab closed while its engine starts stays closed", { timeout: 300000 }, async () => {
+	const world = await createWorld({ mainPreload: COUNT, rules: [{ match: /alpha question/, steps: [{ text: "alpha answer" }] }] });
+	const gates = join(world.root, "gates");
+	const hold = join(gates, `${basename(world.project)}.connect.hold`);
+	let failed = true;
+	try {
+		const id = await written(world, "");
+		mkdirSync(gates, { recursive: true });
+		writeFileSync(hold, "");
+		world.env = { ...world.env, NAMZU_E2E_GATE_DIR: gates };
+		await relaunch(world);
+		await expect.poll(() => opened(world), { timeout: T }).toEqual({ openConversation: 1, readyConversation: 1 });
+		assert.deepEqual(await tabs(world), [id]);
+		await world.page.getByRole("button", { name: /^Close tab/ }).click();
+		await expect.poll(() => tabs(world), { timeout: T }).toEqual([]);
+
+		rmSync(hold);
+		await expect
+			.poll(() => world.page.evaluate(async () => (await window.namzu.projects()).every((item) => item.status === "ready")), { timeout: T })
+			.toBe(true);
+		// What was asked for it before it was closed has its answer.
+		await expect.poll(() => world.app.evaluate(() => globalThis.__unanswered), { timeout: T }).toBe(0);
+		assert.deepEqual(await tabs(world), []);
+		assert.deepEqual(world.faults, []);
+		failed = false;
+	} finally {
+		await dispose(world, { failed });
+	}
+});
+
+test("a conversation pressed on the home screen is asked for once, and again when it is opened again", { timeout: 300000 }, async () => {
+	const world = await createWorld({ mainPreload: COUNT, rules: [{ match: /alpha question/, steps: [{ text: "alpha answer" }] }] });
+	let failed = true;
+	try {
+		await written(world, "");
+		await world.page.evaluate(() => window.namzu.setSettings({ startup: "home" }));
+		// Its project is there from the first list on: nothing changes under what is asked.
+		world.env = { ...world.env, NAMZU_E2E_HOLD_CONNECTION: "1" };
+		await relaunch(world);
+		await expect(world.page.locator("[data-composer-home]")).toBeVisible({ timeout: T });
+		await world.page.locator(".conversation-tab").getByRole("tab").click();
+		await expect(world.page.getByText("alpha answer", { exact: true })).toBeVisible({ timeout: T });
+		await expect(sendButton(world)).toBeVisible({ timeout: T });
+		await expect.poll(() => world.app.evaluate(() => globalThis.__unanswered), { timeout: T }).toBe(0);
+		assert.deepEqual(await opened(world), { openConversation: 1, readyConversation: 1 });
+		await world.page.getByRole("button", { name: /^Close tab/ }).click();
+		await expect.poll(() => tabs(world), { timeout: T }).toEqual([]);
+		await world.page.keyboard.press("ControlOrMeta+Shift+t");
+		await expect(world.page.getByText("alpha answer", { exact: true })).toBeVisible({ timeout: T });
+		await expect.poll(() => opened(world), { timeout: T }).toEqual({ openConversation: 2, readyConversation: 2 });
 		assert.deepEqual(world.faults, []);
 		failed = false;
 	} finally {
@@ -105,6 +171,8 @@ test("a command typed before the restored conversation is read is not sent as wo
 				await expect(world.page.getByText(/Still getting ready/).first()).toBeVisible({ timeout: T });
 			rmSync(hold);
 			await expect(world.page.getByText("alpha answer", { exact: true })).toBeVisible({ timeout: T });
+			// Its words are there before it is opened, and a command is only run once it is.
+			await expect(world.page.locator('.transcript[data-history-state="authoritative"]')).toBeVisible({ timeout: T });
 			await expect(box(world)).toBeEditable({ timeout: T });
 			if (typed.startsWith("!")) {
 				// Once it is known that commands run here, the box is the command line "!" asked for.

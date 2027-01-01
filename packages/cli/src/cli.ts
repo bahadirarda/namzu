@@ -171,6 +171,7 @@ function addLaunchOptions(command: Command): Command {
 			),
 		)
 		.addOption(new Option('--no-fast', 'Standard speed.').hideHelp())
+		.addOption(new Option('--ultrafast', 'The speed tier above fast.').hideHelp())
 		.addOption(
 			new Option(
 				'--permission-mode <mode>',
@@ -1156,6 +1157,7 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 				doneGate?: boolean
 				effort?: (typeof REASONING_EFFORT_LEVELS)[number] | false
 				fast?: boolean
+				ultrafast?: boolean
 				permissionMode?: string
 				message?: string
 				appendSystemPrompt?: string
@@ -1400,8 +1402,11 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 				...(model ? { model } : {}),
 				...(effort ? { effort } : {}),
 				...(launchOpts.fast === true ? { fast: true } : {}),
+				...(launchOpts.ultrafast === true ? { fast: true, ultrafast: true } : {}),
 				...(launchOpts.fast === false ? { standardSpeed: true } : {}),
-				...(launchOpts.fast === undefined && savedConfig.fast === true ? { savedFast: true } : {}),
+				...(launchOpts.fast === undefined && !launchOpts.ultrafast && savedConfig.fast === true
+					? { savedFast: true }
+					: {}),
 				...(launchOpts.effort === false ? { defaultEffort: true } : {}),
 				...(!effort && launchOpts.effort !== false && savedConfig.effort
 					? { savedEffort: savedConfig.effort }

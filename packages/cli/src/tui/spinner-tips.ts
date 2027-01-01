@@ -1,4 +1,5 @@
 import { canSetUp, identifyTerminal } from '../terminal-setup/identify.js'
+import { insideGnuScreen } from './theme.js'
 import type { TipHistory } from './tip-history.js'
 
 /**
@@ -214,6 +215,8 @@ export const SPINNER_TIPS: readonly Tip[] = [
 		maxLifetimeShows: 3,
 		relevant: (ctx) =>
 			ctx.env.COLORTERM === undefined &&
+			// GNU screen draws 256 colours whatever the variable says.
+			!insideGnuScreen(ctx.env) &&
 			ctx.env.NO_COLOR === undefined &&
 			ctx.env.TERM !== undefined &&
 			ctx.env.TERM !== 'dumb',

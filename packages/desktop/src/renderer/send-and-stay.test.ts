@@ -14,6 +14,7 @@ import {
 	sendHeld,
 	settingsForNextTask,
 	tabHomeHolds,
+	waitsForModel,
 } from './send-and-stay.js'
 
 describe('the pane of a person who sends and stays', () => {
@@ -196,4 +197,26 @@ it('does not keep a press on a command while a conversation is read', () => {
 		expect(readsAsCommand(line), line).toBe(true)
 	for (const line of ['run /compact', '/usr/bin is full', '/ then', 'hello!', ''])
 		expect(readsAsCommand(line), line).toBe(false)
+})
+
+describe('a press kept while a model name is looked up', () => {
+	const old = { provider: 'one', model: 'old', auto: false }
+	const named = { provider: 'two', model: 'named' }
+
+	it('waits while the name is asked, whatever is chosen', () => {
+		expect(waitsForModel({ named: 'asked' }, old)).toBe(true)
+		expect(waitsForModel({ named: 'asked' }, { ...named, auto: false })).toBe(true)
+	})
+
+	// The caller saves a choice after the lookup has answered, so the answer alone releases nothing.
+	it('waits after the answer until the model named is the one chosen', () => {
+		expect(waitsForModel({ named }, old)).toBe(true)
+		expect(waitsForModel({ named }, { ...old, provider: 'two' })).toBe(true)
+		expect(waitsForModel({ named }, { ...named, auto: true })).toBe(true)
+		expect(waitsForModel({ named }, { ...named, auto: false })).toBe(false)
+	})
+
+	it('is no wait of a press that names no model', () => {
+		expect(waitsForModel({}, old)).toBe(false)
+	})
 })

@@ -59,6 +59,12 @@ export interface BoxHeld {
 	edits?: number
 }
 
+/**
+ * The model a "/model <name>" line names, as a kept press waits for it: `asked` while the name is
+ * being looked up, then the model found, until that is the one chosen.
+ */
+export type AwaitedModel = 'asked' | { provider: string; model: string }
+
 /** A press on Enter that waits for the box: what it was pressed on, and how that was to go. */
 export interface HeldPress extends BoxHeld {
 	delivery: 'current' | 'queue'
@@ -74,6 +80,23 @@ export interface HeldPress extends BoxHeld {
 	place?: { worktree: string }
 	/** Files dropped before Enter are being put in: they belong to it. */
 	adding?: boolean
+	/** Pressed while a "/model <name>" was looked up: it goes to that model. */
+	named?: AwaitedModel
+}
+
+/** Whether a kept press still waits for the model it names to be the one a message would go to. */
+export function waitsForModel(
+	press: Pick<HeldPress, 'named'>,
+	chosen: { provider: string; model: string; auto: boolean },
+): boolean {
+	const { named } = press
+	if (named === undefined) return false
+	return (
+		named === 'asked' ||
+		chosen.auto ||
+		chosen.provider !== named.provider ||
+		chosen.model !== named.model
+	)
 }
 
 /**

@@ -1378,7 +1378,7 @@ function LiveStatus({
 }
 
 interface TurnGroupProps {
-	sessionId?: string
+	sessionId?: string | null
 	readSavedOutput?: ActivityActions['readSavedOutput']
 	thread: ThreadState
 	delegation?: DelegationActions
@@ -1475,7 +1475,7 @@ const TurnGroupView = memo(function TurnGroupView({
 			onOpenChangedFile,
 			delegation,
 			readSavedOutput,
-			sessionId,
+			sessionId: sessionId ?? undefined,
 		}),
 		[
 			changes,
@@ -2307,7 +2307,8 @@ export function Transcript({
 	/** The person asked for a summary and it is being made: its row runs at the end. */
 	summarising?: boolean
 	delegation?: DelegationActions
-	sessionId?: string
+	/** Null while the conversation is drawn and not opened yet. */
+	sessionId?: string | null
 	animate?: boolean
 	renderMessageAction?: (message: ChatMessage, key: string, text: string) => ReactNode
 	renderPromptAction?: (message: ChatMessage, userOrdinal: number) => ReactNode
@@ -2361,7 +2362,7 @@ export function Transcript({
 	scheduledResultsProblem?: string
 	onOpenScheduledRun?: (result: ScheduleResultAnswer) => void
 }) {
-	const readSavedOutput = useSavedToolOutput(sessionId)
+	const readSavedOutput = useSavedToolOutput(sessionId ?? undefined)
 	const ref = useRef<HTMLDivElement>(null)
 	// A call that waits for permission has a row before the engine draws one.
 	const thread = useMemo(() => (past ? given : withWaitingCalls(given)), [given, past])
@@ -2612,7 +2613,10 @@ export function Transcript({
 												{line}
 											</p>
 										))}
-										<RenderBoundary title="This turn couldn’t be shown." resetKey={sessionId}>
+										<RenderBoundary
+											title="This turn couldn’t be shown."
+											resetKey={sessionId ?? undefined}
+										>
 											<OutOfSightContext.Provider value={position < first}>
 												<TurnGroupView
 													within={placed[position]?.within}

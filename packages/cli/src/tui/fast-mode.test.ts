@@ -234,6 +234,15 @@ describe('applying a launch request to the opened session', () => {
 		}
 	})
 
+	it('starts the tier above fast when that is the one handed over', async () => {
+		const listed = {
+			providerId: 'codex',
+			modelSummary: 'gpt-6.2-sol',
+			speedTiersFor: () => ['fast', 'ultrafast'] as const,
+		}
+		expect((await launchFastOutcome(listed, 'flag', 'ultrafast')).tier).toBe('ultrafast')
+	})
+
 	it('starts at standard speed and says why when the model cannot take it', async () => {
 		const outcome = await launchFastOutcome(
 			{ providerId: 'openai', modelSummary: 'gpt-4o' },

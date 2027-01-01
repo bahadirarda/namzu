@@ -120,6 +120,51 @@ describe.skipIf(!posix)('readLoginPath', () => {
 	})
 })
 
+describe('a process that ends during the read', () => {
+	/** How many listeners the ways a process ends have right now. */
+	const listening = () =>
+		(['exit', 'SIGINT', 'SIGTERM', 'SIGHUP'] as const).map((name) => process.listenerCount(name))
+
+	function pendingRead() {
+		const child = Object.assign(new EventEmitter(), {
+			stdout: new PassThrough(),
+			pid: undefined,
+			kill: vi.fn(),
+		})
+		const pending = readLoginPath({
+			env: { SHELL: '/bin/sh' },
+			platform: 'linux',
+			spawnImpl: vi.fn(() => child) as never,
+		})
+		return { child, pending }
+	}
+
+	it('is listened for only while the shell is asked', async () => {
+		const before = listening()
+		const { child, pending } = pendingRead()
+		expect(listening()).toEqual(before.map((count) => count + 1))
+		child.emit('close')
+		await pending
+		expect(listening()).toEqual(before)
+	})
+
+	it('takes no signal from an Electron main process, which quits through exit by itself', async () => {
+		const host = process as { type?: string }
+		const type = host.type
+		host.type = 'browser'
+		try {
+			const before = listening()
+			const { child, pending } = pendingRead()
+			expect(listening()).toEqual(before.map((count, at) => (at === 0 ? count + 1 : count)))
+			child.emit('close')
+			await pending
+			expect(listening()).toEqual(before)
+		} finally {
+			host.type = type
+		}
+	})
+})
+
 describe('the time limit', () => {
 	it('drops a shell that does not answer, kills it and logs one line', async () => {
 		vi.useFakeTimers()

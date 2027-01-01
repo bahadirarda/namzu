@@ -115,7 +115,10 @@ function AttachmentItem({
 			}
 		>
 			{waiting || loading ? (
-				<span className="attachment-card-box attachment-card-pending attachment-tile-box">
+				// As large as the picture that takes its place.
+				<span
+					className={`attachment-card-box attachment-card-pending${asCard ? '' : ' attachment-tile-box'}`}
+				>
 					<LoaderCircleIcon aria-hidden="true" />
 				</span>
 			) : attachment.kind === 'image' ? (

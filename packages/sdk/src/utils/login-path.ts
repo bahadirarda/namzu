@@ -17,7 +17,8 @@ import { delimiter, isAbsolute } from 'node:path'
  * never sourced into the command's shell, and no function or `BASH_ENV` comes
  * with it. Entries the command already has keep their order; new ones go after
  * them, and only absolute folders; a relative one is the project's to write into. Windows, a failed read and a read that outlasts its limit change
- * nothing. `NAMZU_DISABLE_LOGIN_PATH` turns the whole thing off.
+ * nothing. `NAMZU_DISABLE_LOGIN_PATH` turns the whole thing off. A process that
+ * ends while the shell is still asked takes the shell's process group with it.
  */
 
 export const DISABLE_LOGIN_PATH_ENV = 'NAMZU_DISABLE_LOGIN_PATH'
@@ -27,6 +28,35 @@ export const LOGIN_PATH_TIMEOUT_MS = 3000
 
 /** The longest PATH taken: one past it is not a PATH, and would overflow every command's environment. */
 export const MAX_LOGIN_PATH_CHARS = 32_768
+
+/** The signals a process ends by unless something in it answers them; such an end runs no `exit` listener. */
+const ENDING_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const
+
+/**
+ * Run `stop` if this process ends before the returned function is called. It
+ * covers `process.exit`, an uncaught error and the three ending signals, not a
+ * SIGKILL, which no listener sees.
+ */
+function stopWithProcess(stop: () => void): () => void {
+	// An Electron main process turns these signals into a quit of its own, which
+	// emits `exit`; a listener here would take them from it for good.
+	const signals = (process as { type?: string }).type === 'browser' ? [] : ENDING_SIGNALS
+	const onSignal = (signal: NodeJS.Signals): void => {
+		stop()
+		remove()
+		// With no other listener the signal ends the process as it would have.
+		if (process.listenerCount(signal) === 0) process.kill(process.pid, signal)
+	}
+	const remove = (): void => {
+		process.removeListener('exit', stop)
+		for (const signal of signals) process.removeListener(signal, onSignal)
+	}
+	process.prependListener('exit', stop)
+	// First in line, and gone before the next one runs: a listener that sends the
+	// signal again only when it is alone counts right.
+	for (const signal of signals) process.prependListener(signal, onSignal)
+	return remove
+}
 
 function startDirectory(env: NodeJS.ProcessEnv): string {
 	const home = env.HOME
@@ -72,23 +102,31 @@ export function readLoginPath(options: LoginPathReadOptions = {}): Promise<strin
 		let child: ChildProcess | undefined
 		let out = ''
 		let began = false
-		const timer = setTimeout(() => finish(undefined, `no answer in ${timeoutMs} ms`), timeoutMs)
-		timer.unref?.()
-		const finish = (value: string | undefined, why?: string): void => {
-			if (settled) return
-			settled = true
-			clearTimeout(timer)
-			// Whatever the answer, nothing the startup files left running outlives the
-			// read (a `sleep &` that holds the output open, a watcher they started).
+		let release = (): void => {}
+		// Whatever the shell's startup files left running goes with the shell.
+		const killShell = (): void => {
 			try {
 				if (child?.pid !== undefined) process.kill(-child.pid, 'SIGKILL')
 				else child?.kill('SIGKILL')
 			} catch {
 				// already gone
 			}
+		}
+		const timer = setTimeout(() => finish(undefined, `no answer in ${timeoutMs} ms`), timeoutMs)
+		timer.unref?.()
+		const finish = (value: string | undefined, why?: string): void => {
+			if (settled) return
+			settled = true
+			clearTimeout(timer)
+			release()
+			// Whatever the answer, nothing the startup files left running outlives the
+			// read (a `sleep &` that holds the output open, a watcher they started).
+			killShell()
 			if (value === undefined) debug(`login PATH not read: ${why ?? 'unknown'}`)
 			resolve(value)
 		}
+		// Before the shell runs: a signal that came between the two would leave it behind.
+		release = stopWithProcess(killShell)
 		try {
 			child = spawnFn(shell, ['-l', '-i', '-c', script], {
 				stdio: ['ignore', 'pipe', 'ignore'],
