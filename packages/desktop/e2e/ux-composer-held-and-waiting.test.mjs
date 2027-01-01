@@ -387,3 +387,27 @@ flow("words written while a missing model is looked for again stay in the box", 
 	await expect.poll(() => asked(w, "ilk-yazilan sonradan-eklenen"), { timeout: T }).toBe(true);
 	assert.equal(w.model.requests.some((r) => users(r).some((text) => /ilk-yazilan$/.test(text))), false);
 });
+
+flow("a waiting message taken back into the box ends the Enter that waited there, also where it has no words", async (w) => {
+	await startHeldReply(w);
+	// Nothing but a file waits for the reply's end, and another one is being added when Enter is pressed.
+	await holdChooser(w);
+	await addFiles(w);
+	await choose(w, "extra.txt");
+	await expect(chip(w, "extra.txt")).toBeVisible({ timeout: T });
+	await box(w).press("Enter");
+	await expect(rows(w)).toHaveCount(1, { timeout: T });
+	await expect(chip(w, "extra.txt")).toHaveCount(0, { timeout: T });
+	writeFileSync(join(w.root, "second.txt"), "second\n");
+	await addFiles(w);
+	await box(w).press("Enter");
+	await w.page.keyboard.press("Alt+ArrowUp");
+	await expect(chip(w, "extra.txt")).toBeVisible({ timeout: T });
+	await choose(w, "second.txt");
+	await expect(chip(w, "second.txt")).toBeVisible({ timeout: T });
+	await expect(rows(w)).toHaveCount(0);
+	await finishReply(w);
+	await expect(chip(w, "extra.txt")).toBeVisible();
+	await expect(chip(w, "second.txt")).toBeVisible();
+	await expect(userRow(w, "second.txt")).toHaveCount(0);
+});

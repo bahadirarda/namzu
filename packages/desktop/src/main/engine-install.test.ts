@@ -42,7 +42,7 @@ function build(runQuietly?: EngineUpdatesDeps['runQuietly'], withNpm = true) {
 		broadcast: () => undefined,
 		notice: (_window, notice) => notices.push(notice),
 		record: () => undefined,
-		installEnv: (npm) => ({ PATH: `${npm.path}:/usr/bin` }),
+		installEnv: async (npm) => ({ PATH: `${npm.path}:/usr/bin` }),
 		...(runQuietly
 			? {
 					runQuietly: (launch) => {

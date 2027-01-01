@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { heldKeyboard } from './held-keyboard.js'
 import { focusArrivedBox, focusOwedBox } from './use-home.js'
 
 /** A page with these matches of what counts as open over it; a match with no rectangle is not drawn. */
@@ -71,5 +72,30 @@ describe('a cursor the box is still owed', () => {
 		const focus = vi.fn()
 		expect(focusOwedBox({ focus }, cursorIn({ writes: true }, true))).toBe(false)
 		expect(focus).not.toHaveBeenCalled()
+	})
+})
+
+describe('the keyboard on a row the person reached since', () => {
+	afterEach(() => heldKeyboard.press(undefined))
+
+	const row = {
+		matches: () => false,
+		closest: () => null,
+		ownerDocument: { body: null },
+	} as unknown as Element
+	const doc = { ...page().doc, activeElement: row } as unknown as Document
+
+	it.each([
+		['arrives', focusArrivedBox],
+		['is still owed the cursor', focusOwedBox],
+	])('is not taken by a box that %s, which asks no more', (_, gives) => {
+		const focus = vi.fn()
+		heldKeyboard.key({ key: 'ArrowDown', ctrlKey: false, metaKey: false }, row)
+		heldKeyboard.focus(row)
+		expect(gives({ focus }, doc)).toBe(true)
+		expect(focus).not.toHaveBeenCalled()
+		heldKeyboard.press(row)
+		expect(gives({ focus }, doc)).toBe(true)
+		expect(focus).toHaveBeenCalledTimes(1)
 	})
 })

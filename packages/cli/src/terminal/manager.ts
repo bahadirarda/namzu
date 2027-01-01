@@ -17,9 +17,11 @@ import {
 	type HostPtyModule,
 	TERMINAL_MARKER,
 	buildPtyEnv,
+	closeConsoleInput,
 	defaultShell,
 	defaultTitle,
 	descendantsOf,
+	endOutputReader,
 	killProcessTree,
 	processesCarrying,
 } from './pty.js'
@@ -390,6 +392,7 @@ export class TerminalManager {
 
 	private finish(terminal: Terminal, event: { exitCode: number; signal?: number }): void {
 		if (terminal.status === 'exited') return
+		endOutputReader(terminal.pty)
 		this.flush(terminal)
 		terminal.status = 'exited'
 		terminal.exitCode = event.exitCode
@@ -637,10 +640,15 @@ export class TerminalManager {
 		}
 	}
 
-	/** End the terminal if it is running and forget it. */
-	async close(id: string): Promise<void> {
+	/**
+	 * End the terminal if it is running and forget it. With `console`, for the person closing it,
+	 * what an ended program left running on its console ends too; nothing else that forgets a
+	 * terminal asks for that.
+	 */
+	async close(id: string, options: { console?: boolean } = {}): Promise<void> {
 		const terminal = this.get(id)
 		await this.stop(terminal)
+		if (options.console) closeConsoleInput(terminal.pty)
 		this.dispose(id, terminal)
 	}
 

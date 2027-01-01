@@ -15,10 +15,10 @@
 
 import stringWidth from 'string-width'
 
-import { projectConversation } from '../../tui/App.js'
 import { glyphForRole } from '../../tui/Transcript.js'
 import { colourLines, languagesIn, whenGrammarsSettle } from '../../tui/code-highlight.js'
 import { closesFence, openingFence, stripFenceIndent } from '../../tui/markdown-fence.js'
+import { projectConversation } from '../../tui/project-conversation.js'
 import { trailFromRecords } from '../../tui/restored-rows.js'
 import { terminalDisplayText } from '../../tui/terminal-display.js'
 import { foregroundEscape, rowTints, theme, tintEscape } from '../../tui/theme.js'

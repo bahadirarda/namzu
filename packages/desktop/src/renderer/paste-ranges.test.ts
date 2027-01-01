@@ -80,6 +80,21 @@ describe('pasted stretches of two boxes put together', () => {
 		}
 	})
 
+	it('are told from the same block written by hand in the box they go to', () => {
+		const chip = `\n\n<${PASTE}>`
+		const at = chip.indexOf(PASTE)
+		const first = { draft: chip, words: '', ranges: [] }
+		const second = {
+			draft: chip,
+			words: '',
+			ranges: [{ start: at, end: at + PASTE.length, text: PASTE }],
+		}
+		const box = chip + chip
+		expect(confirmedRanges(joinRanges(first, second, box, ''), box)).toEqual([
+			{ start: chip.length + at, end: chip.length + at + PASTE.length },
+		])
+	})
+
 	it('go behind the words of both where they stand in a block', () => {
 		const chip = `\n\n<${PASTE}>`
 		const first = { draft: `held${chip}`, words: 'held', ranges: [] }

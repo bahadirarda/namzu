@@ -92,7 +92,7 @@ export interface RuntimeCommand {
 	/** Variables added to the host's environment whichever engine the launcher chooses. */
 	extraEnv?: Readonly<Record<string, string>>
 	/** Applied last to the environment of each host start, whichever engine the launcher chose (the app's own tools on PATH). */
-	transformEnv?: (env: NodeJS.ProcessEnv) => NodeJS.ProcessEnv
+	transformEnv?: (env: NodeJS.ProcessEnv) => NodeJS.ProcessEnv | Promise<NodeJS.ProcessEnv>
 	/** Waited for before each host start: what `transformEnv` reads is known then. */
 	ready?: Promise<void>
 	/** The app's own version, told to the host at initialize. Read from the app, never written here. */
@@ -595,6 +595,11 @@ export class RuntimeClient extends EventEmitter {
 	supportsOrderedTerminalOutput(): boolean {
 		return this.orderedTerminalOutput
 	}
+	private terminalConsoleClose = false
+	/** The host can close an ended terminal's console for a person who closes it. */
+	supportsTerminalConsoleClose(): boolean {
+		return this.terminalConsoleClose
+	}
 	private tasks = false
 	supportsTasks(): boolean {
 		return this.tasks
@@ -840,7 +845,10 @@ export class RuntimeClient extends EventEmitter {
 		const merged = command.extraEnv
 			? { ...(command.env ?? process.env), ...command.extraEnv }
 			: (command.env ?? process.env)
-		const env = command.transformEnv ? command.transformEnv(merged) : merged
+		const transformed = command.transformEnv ? command.transformEnv(merged) : merged
+		const env = transformed instanceof Promise ? await transformed : transformed
+		// Closed while the environment was made: no process is started for nobody.
+		if (this.closed) throw new ExpectedRuntimeCloseError()
 		const child = spawn(command.program, command.args, {
 			cwd: this.cwd,
 			env: this.firstRead ? { ...env, [FIRST_READ_VARIABLE]: this.firstRead.sessionId } : env,
@@ -925,6 +933,7 @@ export class RuntimeClient extends EventEmitter {
 		this.archivedOnlyDelete = offers('archivedOnlyDelete')
 		this.terminals = offers('terminals')
 		this.orderedTerminalOutput = offers('terminalOrderedOutput')
+		this.terminalConsoleClose = offers('terminalCloseConsole')
 		this.providerSetup = offers('providerSetup')
 		this.customEndpoints = offers('customEndpoints')
 		this.providerSignIn = offers('providerSignIn')

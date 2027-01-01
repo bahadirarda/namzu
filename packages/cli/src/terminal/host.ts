@@ -1,6 +1,7 @@
 import { cliLogger } from '../logging.js'
 import { type TerminalEvent, TerminalManager } from './manager.js'
 import {
+	TERMINAL_CLOSE_CONSOLE_METHOD,
 	TERMINAL_LIMITS,
 	TERMINAL_METHODS,
 	TERMINAL_NOTIFICATIONS,
@@ -121,6 +122,10 @@ export function createTerminalHost(options: TerminalHostOptions): TerminalHost {
 		},
 		[TERMINAL_METHODS.close]: async (params: Record<string, unknown>) => {
 			await manager.close(readTerminalOnly(params, 'terminal close'))
+			return {}
+		},
+		[TERMINAL_CLOSE_CONSOLE_METHOD]: async (params: Record<string, unknown>) => {
+			await manager.close(readTerminalOnly(params, 'terminal close'), { console: true })
 			return {}
 		},
 	}

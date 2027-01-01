@@ -8,7 +8,7 @@ import {
 } from '@namzu/sdk'
 import { describe, expect, it } from 'vitest'
 
-import { projectConversation } from './App.js'
+import { projectConversation } from './project-conversation.js'
 import { tokenColor } from './theme.js'
 
 describe('conversation projection', () => {

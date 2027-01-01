@@ -766,7 +766,7 @@ describe('headless surfaces never ask for the browser', () => {
 	})
 
 	it('the TUI does', () => {
-		const text = readFileSync(new URL('../App.tsx', import.meta.url), 'utf8')
+		const text = readFileSync(new URL('../app-sessions.ts', import.meta.url), 'utf8')
 		expect(text).toMatch(/\bbrowser:\s*browserOptions/)
 	})
 })

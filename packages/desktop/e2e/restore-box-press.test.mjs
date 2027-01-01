@@ -135,9 +135,11 @@ test("another conversation pressed while its project connects gets nothing typed
 		await row(world, ids.charlie).click();
 		await expect(world.page.getByText(NOT_SENT).first()).toBeVisible({ timeout: T });
 		await expect(box(world)).toHaveCount(0);
+		// The row has the keys, and no box is drawn: they wait for the one that comes.
+		await world.page.keyboard.type("for charlie");
 		release();
 		await expect(box(world)).toHaveAttribute("data-draft-owner", ids.charlie, { timeout: T });
-		await expect(box(world)).toHaveValue("");
+		await expect(box(world)).toHaveValue("for charlie", { timeout: T });
 		assert.equal(await stored(world, ids.alpha), "early words");
 		assert.equal(askedWith(world, from, "early words"), 0);
 		assert.deepEqual(world.faults, []);
@@ -194,8 +196,11 @@ test("a number for a tab its project has not listed yet waits for it, and takes 
 		await expect(box(world)).toHaveAttribute("data-draft-owner", alpha);
 		await world.page.keyboard.press("ControlOrMeta+2");
 		await expect(box(world)).toHaveCount(0);
+		await world.page.keyboard.type("for bravo");
 		rmSync(held);
 		await expect(box(world)).toHaveAttribute("data-draft-owner", bravo, { timeout: T });
+		await expect(box(world)).toHaveValue("for bravo", { timeout: T });
+		assert.equal(await stored(world, alpha), "");
 		assert.deepEqual(world.faults, []);
 		failed = false;
 	} finally {
@@ -247,7 +252,7 @@ test(`a name pressed for a chat another pane holds${connecting ? ", twice while 
 		for (let press = 1; press <= presses; press++) {
 			await project(world, "second").click();
 			// Pressed again on the page the first press brought.
-			if (connecting) await expect(left).toHaveCount(0, { timeout: T });
+			if (connecting) await expect(left).toHaveAttribute("data-draft-owner", /^project:/, { timeout: T });
 		}
 		if (connecting) rmSync(secondHeld);
 		else await expect(world.page.getByText(NOT_SENT).first()).toBeVisible({ timeout: T });
@@ -575,7 +580,7 @@ for (const back of [false, true])
 			await expect(box(world)).toBeFocused({ timeout: T });
 			await expect(box(world)).toHaveAttribute("data-draft-owner", alpha);
 			await project(world, "second").click();
-			await expect(box(world)).toHaveCount(0, { timeout: T });
+			await expect(box(world)).toHaveAttribute("data-draft-owner", /^project:/, { timeout: T });
 			if (back) {
 				await world.page.keyboard.press(`ControlOrMeta+${(await world.page.locator(".conversation-tab").evaluateAll((tabs, id) => tabs.findIndex((tab) => tab.dataset.tabId === id), alpha)) + 1}`);
 				await expect(box(world)).toHaveAttribute("data-draft-owner", alpha, { timeout: T });

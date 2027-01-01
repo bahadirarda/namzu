@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import type { AttachmentInput, AttachmentView, DesktopApi } from '../shared/protocol.js'
-import { FilesRefused, useAttachments } from './use-attachments.js'
+import { FilesRefused, outsideText, useAttachments } from './use-attachments.js'
 
 // Exercise the actual hook's read and mutation handlers, choosing exactly when
 // the owner effect starts or cleans up. No DOM timing or live IPC is involved.
@@ -672,4 +672,13 @@ it('keeps in a box the files a move did not name', async () => {
 	expect(moveAttachments).toHaveBeenCalledExactlyOnceWith('from', 'to', undefined, ['b'])
 	expect(after.get('from')).toEqual([file('a')])
 	expect(after.get('to')).toEqual([file('b')])
+})
+
+it('says what to do about folders that were not attached, by whether there is a project', () => {
+	expect(outsideText(['designs'], true)).toBe(
+		'“designs” is a folder outside this project, so it wasn’t attached. Add it to the project to let Namzu read it.',
+	)
+	expect(outsideText(['designs', 'notes'], false)).toBe(
+		'2 folders outside this conversation weren’t attached. Drop the files you need instead.',
+	)
 })

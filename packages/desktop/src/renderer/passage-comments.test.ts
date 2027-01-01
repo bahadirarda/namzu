@@ -115,6 +115,23 @@ describe('a comment being written on a passage of a reply', () => {
 		expect(view.now().text()).toBe('half written')
 	})
 
+	it('goes on in the box its words went to, which keeps one of its own', async () => {
+		const view = await box()
+		await view.run((it) => it.start('first'))
+		await view.run((it) => it.type('half written'))
+		await view.run((it) => it.move('one', 'two'))
+		expect(view.now().writing).toBeUndefined()
+		view.state.owner = 'two'
+		await view.run(() => undefined)
+		expect(view.now().writing?.excerpt).toBe('first')
+		expect(view.now().text()).toBe('half written')
+		view.state.owner = 'three'
+		await view.run((it) => it.start('other'))
+		await view.run((it) => it.start('third'))
+		await view.run((it) => it.move('two', 'three'))
+		expect(view.now().writing?.excerpt).toBe('third')
+	})
+
 	it('stays in its field where the box cannot take it', async () => {
 		const view = await box()
 		await view.run((it) => it.start('the passage'))

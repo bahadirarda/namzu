@@ -173,4 +173,41 @@ describe('IdleStopper on quit', () => {
 		await Promise.resolve()
 		expect(stop).not.toHaveBeenCalled()
 	})
+
+	function withPossibility(mayExist: () => boolean) {
+		const time = clock()
+		const stop = vi.fn(async () => 'stopped' as const)
+		const idle = new IdleStopper({
+			delayMs: 600_000,
+			stop,
+			schedule: time.schedule,
+			mayExist,
+		})
+		idle.start()
+		return { time, stop, idle }
+	}
+
+	it('asks nothing where there can be no Pal computer, at a quit and after the quiet time', async () => {
+		const { time, stop, idle } = withPossibility(() => false)
+		await time.advance(600_000)
+		await idle.stopForQuit()
+		expect(stop).not.toHaveBeenCalled()
+	})
+
+	it('still stops the machine of a PC that may have one', async () => {
+		const quit = withPossibility(() => true)
+		await quit.idle.stopForQuit()
+		expect(quit.stop).toHaveBeenCalledTimes(1)
+		const quiet = withPossibility(() => true)
+		await quiet.time.advance(600_000)
+		expect(quiet.stop).toHaveBeenCalledTimes(1)
+	})
+
+	it('stops the machine of a computer it saw running, whatever the disk says at the quit', async () => {
+		const { stop, idle } = withPossibility(() => false)
+		idle.observe('kiro', true)
+		idle.observe('kiro', false)
+		await idle.stopForQuit()
+		expect(stop).toHaveBeenCalledTimes(1)
+	})
 })

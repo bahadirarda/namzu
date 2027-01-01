@@ -270,8 +270,8 @@ async function twoTabs({ seed } = {}) {
 	return { world, ids, box, strip, press };
 }
 
-for (const target of ["alpha", "beta"])
-	test(`${target === "beta" ? "the number of the conversation in front" : "another conversation"} pressed while New is being made: it stays`, { timeout: 300000 }, async () => {
+for (const [target, by] of [["alpha", "another conversation"], ["alpha", "another conversation's tab"], ["beta", "the number of the conversation in front"]])
+	test(`${by} pressed while New is being made: it stays`, { timeout: 300000 }, async () => {
 		const { world, ids, box, strip, press } = await twoTabs();
 		let failed = true;
 		try {
@@ -282,6 +282,7 @@ for (const target of ["alpha", "beta"])
 			// Pressed again meanwhile, New makes no second one.
 			await world.page.keyboard.press("ControlOrMeta+n");
 			if (target === "beta") await press(ids.beta);
+			else if (by.endsWith("tab")) await world.page.getByRole("tab", { name: "alpha" }).click();
 			else await world.page.locator(`[data-app-sidebar] [data-thread-item][data-session-id="${ids.alpha}"] .sidebar-conversation-button`).first().click();
 			await expect(world.page.getByText(`${target} answer`, { exact: true })).toBeVisible({ timeout: T });
 			await expect(box()).toBeEditable({ timeout: T });
@@ -391,7 +392,7 @@ test("a terminal chosen while a project just added still connects: it stays in f
 		await press(ids.beta);
 		await expect(box()).toBeEditable({ timeout: T });
 		await addFolderFromSearch(world, join(world.root, "second"));
-		await expect(world.page.getByText("Opening second", { exact: false }).first()).toBeVisible({ timeout: T });
+		await expect(world.page.getByText("Opening…", { exact: true })).toBeVisible({ timeout: T });
 		await press(shell);
 		await expect(terminal).toBeVisible({ timeout: T });
 		rmSync(join(world.root, "gates", "second.connect.hold"));
@@ -430,7 +431,7 @@ for (const chats of [true, false])
 			await press(ids.beta);
 			await expect(box()).toBeEditable({ timeout: T });
 			await addFolderFromSearch(world, join(world.root, "second"));
-			await expect(world.page.getByText("Opening second", { exact: false }).first()).toBeVisible({ timeout: T });
+			await expect(world.page.getByText("Opening…", { exact: true })).toBeVisible({ timeout: T });
 			// The terminal is chosen first, and the project after it.
 			await press(shell);
 			await expect(terminal).toBeVisible({ timeout: T });

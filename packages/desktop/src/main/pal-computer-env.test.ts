@@ -1,3 +1,5 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import {
@@ -6,6 +8,8 @@ import {
 	continueSetupCommand,
 	isEverydayLaunch,
 	palComputerEnvironment,
+	palComputerMayExist,
+	palComputerSetupFolder,
 	palComputerSetupSettings,
 	restartCommand,
 	restartPc,
@@ -238,5 +242,68 @@ describe('restart and resume commands', () => {
 		expect(continueSetupCommand('C:\\Users\\A B\\Namzu.exe')).toBe(
 			`"C:\\Users\\A B\\Namzu.exe" ${CONTINUE_SETUP_FLAG}`,
 		)
+	})
+})
+
+describe('palComputerMayExist', () => {
+	const folders = () => {
+		const root = mkdtempSync(join(tmpdir(), 'namzu-may-exist-'))
+		const setupFolder = join(root, 'setup')
+		const palsFolder = join(root, 'pals')
+		const ask = (names: (path: string) => string[] = readdirSync as never) =>
+			palComputerMayExist({
+				setupFolder,
+				palsFolder,
+				exists: existsSync,
+				names,
+			})
+		return { root, setupFolder, palsFolder, ask }
+	}
+
+	it('says no where nothing was ever set up and there is no Pal, also once the empty registry is there', () => {
+		const { root, palsFolder, ask } = folders()
+		expect(ask()).toBe(false)
+		mkdirSync(palsFolder)
+		mkdirSync(join(palsFolder, 'not-a-pal'))
+		expect(ask()).toBe(false)
+		rmSync(root, { recursive: true })
+	})
+
+	it('says yes where a Pal is or was, and where a setup left its folder', () => {
+		const pal = folders()
+		mkdirSync(join(pal.palsFolder, '0b6f0c1e-7d3a-4f57-9a5e-1c2d3e4f5a6b'), {
+			recursive: true,
+		})
+		expect(pal.ask()).toBe(true)
+		const setup = folders()
+		mkdirSync(setup.setupFolder)
+		expect(setup.ask()).toBe(true)
+		for (const { root } of [pal, setup]) rmSync(root, { recursive: true })
+	})
+
+	it('says yes when the Pals cannot be read', () => {
+		const { root, ask } = folders()
+		expect(
+			ask(() => {
+				throw Object.assign(new Error('denied'), { code: 'EACCES' })
+			}),
+		).toBe(true)
+		rmSync(root, { recursive: true })
+	})
+
+	it('looks in the folder setup writes', () => {
+		expect(
+			palComputerSetupFolder('win32', { LOCALAPPDATA: 'C:\\Users\\A\\AppData\\Local' }, 'x'),
+		).toBe('C:\\Users\\A\\AppData\\Local\\Namzu\\setup')
+		expect(palComputerSetupFolder('win32', {}, 'C:\\Users\\A')).toBe(
+			'C:\\Users\\A\\AppData\\Local\\Namzu\\setup',
+		)
+		// The name is written down twice: here, and where the setup itself decides it.
+		const host = readFileSync(
+			new URL('../../../sandbox/src/local-virtual-computer/setup/host.ts', import.meta.url),
+			'utf8',
+		)
+		expect(host).toContain("win32.join(base, 'Namzu', 'setup')")
+		expect(host).toContain("join(homedir(), '.namzu', 'setup')")
 	})
 })

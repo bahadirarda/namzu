@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events'
 import {
+	TERMINAL_CLOSE_CONSOLE_METHOD,
 	TERMINAL_LIMITS,
 	TERMINAL_METHODS,
 	TERMINAL_NOTIFICATIONS,
@@ -178,10 +179,16 @@ export class TerminalHostClient extends EventEmitter {
 		await this.transport.request(TERMINAL_METHODS.kill, { terminalId: readTerminalId(terminalId) })
 	}
 
-	/** End it if it is running and forget it. */
-	async close(terminalId: string): Promise<void> {
+	/**
+	 * End it if it is running and forget it. `console` is for a person closing it, and only for a
+	 * host that lists the method: an ended terminal's console goes too.
+	 */
+	async close(terminalId: string, options: { console?: boolean } = {}): Promise<void> {
 		const id = readTerminalId(terminalId)
-		await this.transport.request(TERMINAL_METHODS.close, { terminalId: id })
+		await this.transport.request(
+			options.console ? TERMINAL_CLOSE_CONSOLE_METHOD : TERMINAL_METHODS.close,
+			{ terminalId: id },
+		)
 		this.expected.delete(id)
 		this.unacked.delete(id)
 		this.gapped.delete(id)

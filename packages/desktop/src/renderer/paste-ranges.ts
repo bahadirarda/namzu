@@ -130,12 +130,16 @@ export function joinRanges(
 	const joined: PasteRange[] = []
 	let from = words.length
 	for (const part of [first, second]) {
+		// Behind the blocks of the first, one of which can read just as one of the second's.
+		const before = part === second ? first.draft.slice(first.words.length) : ''
+		const past = box.startsWith(before, words.length) ? words.length + before.length : 0
 		const at = part === first ? 0 : words.length - part.words.length
 		const { inWords, behind } = splitAtBlocks(part.ranges, part.draft, part.words)
 		for (const range of inWords)
 			joined.push({ ...range, start: range.start + at, end: range.end + at })
 		for (const range of behind) {
-			const start = box.indexOf(range.text, from)
+			const behindFirst = box.indexOf(range.text, Math.max(from, past))
+			const start = behindFirst < 0 ? box.indexOf(range.text, from) : behindFirst
 			if (start < 0) continue
 			from = start + range.text.length
 			joined.push({ ...range, start, end: from })

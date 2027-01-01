@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events'
 import { describe, expect, it } from 'vitest'
 import {
+	TERMINAL_CLOSE_CONSOLE_METHOD,
 	TERMINAL_LIMITS,
 	TERMINAL_METHODS,
 	TERMINAL_NOTIFICATIONS,
@@ -81,6 +82,19 @@ describe('TerminalHostClient requests', () => {
 			TERMINAL_METHODS.create,
 			TERMINAL_METHODS.list,
 			TERMINAL_METHODS.status,
+		])
+	})
+
+	it('asks the host to close the console too only when told to', async () => {
+		const { client, calls } = setup({
+			[TERMINAL_METHODS.close]: () => ({}),
+			[TERMINAL_CLOSE_CONSOLE_METHOD]: () => ({}),
+		})
+		await client.close(ID)
+		await client.close(ID, { console: true })
+		expect(calls.map((call) => call.method)).toEqual([
+			TERMINAL_METHODS.close,
+			TERMINAL_CLOSE_CONSOLE_METHOD,
 		])
 	})
 

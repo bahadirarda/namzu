@@ -1,4 +1,4 @@
-import { join } from 'node:path'
+import { join, win32 } from 'node:path'
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
 
 /**
@@ -91,6 +91,44 @@ export function palComputerSetupSettings(
 			Number.isFinite(override) && override >= 1000 && env.NAMZU_E2E_PAL_COMPUTER_IDLE_MS
 				? override
 				: PAL_COMPUTER_IDLE_MS,
+	}
+}
+
+/**
+ * Where setup keeps what it downloaded and recorded: the folder `@namzu/sandbox` writes. It is made by
+ * the first step of a setup that changes something, and never by a check.
+ */
+export function palComputerSetupFolder(
+	platform: NodeJS.Platform,
+	env: NodeJS.ProcessEnv,
+	home: string,
+): string {
+	return platform === 'win32'
+		? win32.join(env.LOCALAPPDATA ?? win32.join(home, 'AppData', 'Local'), 'Namzu', 'setup')
+		: join(home, '.namzu', 'setup')
+}
+
+/** The name of a Pal's own folder in the Namzu home; it stays when the Pal is deleted. */
+const PAL_FOLDER = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
+
+/**
+ * Whether this PC has, had or may get a Pal computer. One needs a Pal to belong to and, unless an
+ * image was added by hand, a setup that ran: a PC with neither has no Linux machine of ours to stop.
+ * Two looks at a folder's names, no program started; a folder that cannot be read counts as one
+ * that holds something.
+ */
+export function palComputerMayExist(options: {
+	setupFolder: string
+	/** `<Namzu home>/pals`. */
+	palsFolder: string
+	exists: (path: string) => boolean
+	names: (path: string) => string[]
+}): boolean {
+	if (options.exists(options.setupFolder)) return true
+	try {
+		return options.names(options.palsFolder).some((name) => PAL_FOLDER.test(name))
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code !== 'ENOENT'
 	}
 }
 

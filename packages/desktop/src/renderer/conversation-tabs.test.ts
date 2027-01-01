@@ -72,6 +72,15 @@ it('keeps tab selection, closing and creation disabled while their real owner is
 	}
 })
 
+it('lets a tab or New take the place of a conversation on its way, and nothing else', () => {
+	const html = render({ loading: true })
+	const button = (label: string) =>
+		html.match(new RegExp(`<button[^>]*aria-label="${label}"[^>]*>`))?.[0]
+	for (const label of ['Codex CLI: Native thread', 'New conversation tab'])
+		expect(button(label)).not.toMatch(/ disabled=/)
+	expect(button('Close tab Native thread')).toMatch(/ disabled=/)
+})
+
 it('shows only fresh ordinary Namzu shell status without replacing the tab identity', () => {
 	const fresh = {
 		state: 'known' as const,

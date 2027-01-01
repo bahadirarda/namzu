@@ -123,6 +123,7 @@ import { ComposerSlashMenu, SLASH_MENU_ID } from './composer-slash-menu.js'
 import { ComposerSurface } from './composer-surface.js'
 import { useTwoPartDock } from './composer-two-part.js'
 import { anotherMenuOpen, unlessAnotherMenu } from './context-menu-rules.js'
+import { leavesBox } from './early-keys.js'
 import { heldListing, listingAge } from './file-listing.js'
 import { prepareIndex } from './file-panel/file-search.js'
 import { automaticChoiceNote } from './first-open-note.js'
@@ -2439,6 +2440,7 @@ export function Composer({
 												} else setPasteNotice(decision.notice)
 											}}
 											onKeyDown={(event) => {
+												if (leavesBox(event.nativeEvent)) return
 												keepPasteNotice.current = false
 												const target = event.currentTarget
 												draftEdits.mark(target)

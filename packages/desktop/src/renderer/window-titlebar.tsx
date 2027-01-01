@@ -64,7 +64,6 @@ export function WindowTitlebar({
 	onNewConversation,
 	onNewWindow,
 	onOpenSettings,
-	newConversationDisabled = false,
 	update,
 	onError,
 }: {
@@ -88,7 +87,6 @@ export function WindowTitlebar({
 	onNewConversation: () => void
 	onNewWindow: () => void
 	onOpenSettings: () => void
-	newConversationDisabled?: boolean
 	/** The app's update, for the menu's one row about it. */
 	update?: MenuUpdate
 	onError: (message: string) => void
@@ -155,7 +153,6 @@ export function WindowTitlebar({
 						onNewConversation={onNewConversation}
 						onNewWindow={onNewWindow}
 						onOpenSettings={onOpenSettings}
-						newConversationDisabled={newConversationDisabled}
 						update={update}
 						onError={onError}
 					/>
@@ -269,7 +266,6 @@ function ApplicationMenu({
 	onNewConversation,
 	onNewWindow,
 	onOpenSettings,
-	newConversationDisabled,
 	update,
 	onError,
 }: {
@@ -279,7 +275,6 @@ function ApplicationMenu({
 	onNewConversation: () => void
 	onNewWindow: () => void
 	onOpenSettings: () => void
-	newConversationDisabled: boolean
 	update?: MenuUpdate
 	onError: (message: string) => void
 }) {
@@ -364,19 +359,11 @@ function ApplicationMenu({
 	const settingsKeys = commandHint('open-settings', mac, shortcuts)
 	const file: ReactNode = (
 		<>
-			<Menu.Item
-				className="window-titlebar-item"
-				onClick={() => run(onNewConversation)}
-				disabled={newConversationDisabled}
-			>
+			<Menu.Item className="window-titlebar-item" onClick={() => run(onNewConversation)}>
 				<span>New conversation</span>
 				{newKeys && <kbd>{acceleratorLabel(newKeys, mac)}</kbd>}
 			</Menu.Item>
-			<Menu.Item
-				className="window-titlebar-item"
-				onClick={() => run(onNewWindow)}
-				disabled={newConversationDisabled}
-			>
+			<Menu.Item className="window-titlebar-item" onClick={() => run(onNewWindow)}>
 				<span>New window</span>
 				{windowKeys && <kbd>{acceleratorLabel(windowKeys, mac)}</kbd>}
 			</Menu.Item>

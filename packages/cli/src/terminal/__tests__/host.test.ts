@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { createTerminalHost } from '../host.js'
 import {
+	TERMINAL_CLOSE_CONSOLE_METHOD,
 	TERMINAL_METHODS,
 	TERMINAL_NOTIFICATIONS,
 	TERMINAL_ORDERED_OUTPUT_METHOD,
@@ -37,6 +38,7 @@ describe('terminal host extensions', () => {
 				...Object.values(TERMINAL_METHODS),
 				TERMINAL_SCREEN_METHOD,
 				TERMINAL_ORDERED_OUTPUT_METHOD,
+				TERMINAL_CLOSE_CONSOLE_METHOD,
 			].sort(),
 		)
 	})

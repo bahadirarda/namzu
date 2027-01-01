@@ -16,8 +16,8 @@ import {
 	agentWorkflows,
 	runRailWorkflow,
 } from '../AgentExplorer.js'
-import { workflowRunOption } from '../App.js'
 import { workflowNotice } from '../agent-transcript-rows.js'
+import { workflowRunOption } from '../app-pickers.js'
 import {
 	buildPermissionReview,
 	buildPermissionSummary,

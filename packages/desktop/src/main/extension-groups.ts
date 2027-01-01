@@ -1,7 +1,11 @@
 import { CONTEXT_REQUEST, SET_AUTO_COMPACT_REQUEST } from '../shared/context-protocol.js'
 import { GOAL_METHODS } from '../shared/goal-protocol.js'
 import { SCHEDULE_ACTION_METHODS, SCHEDULE_METHODS } from '../shared/schedule-protocol.js'
-import { TERMINAL_METHODS, TERMINAL_ORDERED_OUTPUT_METHOD } from '../shared/terminal-protocol.js'
+import {
+	TERMINAL_CLOSE_CONSOLE_METHOD,
+	TERMINAL_METHODS,
+	TERMINAL_ORDERED_OUTPUT_METHOD,
+} from '../shared/terminal-protocol.js'
 import { PAL_COMMUNICATION_METHODS } from './pal-communication.js'
 
 /**
@@ -38,6 +42,7 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 	archivedOnlyDelete: ['namzu/conversations/delete_archived'],
 	terminals: Object.values(TERMINAL_METHODS),
 	terminalOrderedOutput: [TERMINAL_ORDERED_OUTPUT_METHOD],
+	terminalCloseConsole: [TERMINAL_CLOSE_CONSOLE_METHOD],
 	providerSetup: [
 		'namzu/providers/connections',
 		'namzu/providers/save_key',

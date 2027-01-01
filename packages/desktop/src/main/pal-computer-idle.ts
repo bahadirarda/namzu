@@ -11,6 +11,11 @@ export interface IdleStopperOptions {
 	schedule: (ms: number, run: () => void) => () => void
 	/** True while Desktop itself is setting a PC up: the machine is in use even with no computer running. */
 	busy?: () => boolean
+	/**
+	 * Whether this PC may have a Pal computer at all; absent means it may. Asking the machine starts
+	 * a program, so a person who never had a Pal computer is not made to wait for one at every quit.
+	 */
+	mayExist?: () => boolean
 }
 
 /** How long quitting waits for the idle stop before it goes on without it. */
@@ -20,6 +25,8 @@ export class IdleStopper {
 	private readonly running = new Set<string>()
 	private cancel: (() => void) | undefined
 	private started = false
+	/** A Pal computer ran while the app did: its machine is looked at, whatever the disk says now. */
+	private seenRunning = false
 
 	constructor(private readonly options: IdleStopperOptions) {}
 
@@ -32,8 +39,10 @@ export class IdleStopper {
 	/** A Pal's computer was seen running or not running. */
 	observe(palId: string, running: boolean): void {
 		const before = this.running.size
-		if (running) this.running.add(palId)
-		else this.running.delete(palId)
+		if (running) {
+			this.seenRunning = true
+			this.running.add(palId)
+		} else this.running.delete(palId)
 		if (!this.started || this.running.size === before) return
 		if (this.running.size > 0) this.disarm()
 		else this.arm()
@@ -46,7 +55,7 @@ export class IdleStopper {
 	/** On quit: stop the machine now when no Pal computer runs. */
 	async stopForQuit(): Promise<void> {
 		this.disarm()
-		if (this.running.size > 0 || this.options.busy?.()) return
+		if (this.running.size > 0 || this.options.busy?.() || !this.mayExist()) return
 		// Quitting must not wait on a Linux machine that does not answer.
 		await this.options.stop(QUIT_STOP_TIMEOUT_MS)
 	}
@@ -54,6 +63,10 @@ export class IdleStopper {
 	dispose(): void {
 		this.started = false
 		this.disarm()
+	}
+
+	private mayExist(): boolean {
+		return this.seenRunning || (this.options.mayExist?.() ?? true)
 	}
 
 	private arm(): void {
@@ -75,6 +88,7 @@ export class IdleStopper {
 			this.arm()
 			return
 		}
+		if (!this.mayExist()) return
 		const outcome = await this.options.stop()
 		// Something still runs that Desktop did not see: look again after another quiet period.
 		if (outcome === 'busy' && this.started && this.running.size === 0) this.arm()

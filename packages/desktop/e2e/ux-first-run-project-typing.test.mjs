@@ -355,16 +355,29 @@ test("a project's name pressed: Escape takes back an Enter that waits for the ch
 	}),
 );
 
+/** The conversation in front has a reply to quote from and to comment on. */
+const withAReply = async (w) => {
+	await box(w).fill("send me");
+	await box(w).press("Enter");
+	await expect(w.page.getByText("sent answer", { exact: true })).toBeVisible({ timeout: T });
+	await expect(w.page.getByRole("button", { name: "Stop" })).toHaveCount(0, { timeout: T });
+	await box(w).fill("kept here");
+	const front = await owner(w);
+	await expect.poll(() => stored(w, front), { timeout: T }).toBe("kept here");
+};
+const selectReply = (w) =>
+	w.page.getByText("sent answer", { exact: true }).evaluate((element) => {
+		const range = document.createRange();
+		range.selectNodeContents(element);
+		window.getSelection().removeAllRanges();
+		window.getSelection().addRange(range);
+	});
+
 test("a project's name pressed: a passage quoted from the conversation in front goes along with the words", { timeout: 240000 }, () =>
 	pressedProjectName(
 		async ({ w, chat, before, made }) => {
 			await w.page.keyboard.type("send me");
-			await w.page.getByText("sent answer", { exact: true }).evaluate((element) => {
-				const range = document.createRange();
-				range.selectNodeContents(element);
-				window.getSelection().removeAllRanges();
-				window.getSelection().addRange(range);
-			});
+			await selectReply(w);
 			await w.page.getByRole("button", { name: "Quote the selected text" }).click();
 			const chip = w.page.getByRole("list", { name: "Referenced files and quotes" }).getByText("Quote", { exact: true });
 			await expect(chip).toBeVisible({ timeout: T });
@@ -377,16 +390,7 @@ test("a project's name pressed: a passage quoted from the conversation in front 
 		},
 		undefined,
 		{
-			// The conversation in front has a reply to quote from.
-			leaving: async (w) => {
-				await box(w).fill("send me");
-				await box(w).press("Enter");
-				await expect(w.page.getByText("sent answer", { exact: true })).toBeVisible({ timeout: T });
-				await expect(w.page.getByRole("button", { name: "Stop" })).toHaveCount(0, { timeout: T });
-				await box(w).fill("kept here");
-				const front = await owner(w);
-				await expect.poll(() => stored(w, front), { timeout: T }).toBe("kept here");
-			},
+			leaving: withAReply,
 		},
 	),
 );
@@ -577,3 +581,31 @@ for (const tabs of ["hidden", "shown"]) {
 		});
 	}
 }
+
+test("a project's name pressed: a comment half written in the conversation in front stays with that one", { timeout: 240000 }, () =>
+	pressedProjectName(
+		async ({ w, chat, before, made }) => {
+			const comment = w.page.getByRole("textbox", { name: "Note", exact: true });
+			await expect(comment).toHaveCount(0);
+			await box(w).click();
+			await w.page.keyboard.type("send me");
+			await made.release();
+			await expect(box(w)).toHaveAttribute("data-draft-owner", chat, { timeout: T });
+			await expect(box(w)).toHaveValue("send me");
+			await expect.poll(() => stored(w, chat), { timeout: T }).toBe("send me");
+			await w.page.locator("li[data-thread-item] .sidebar-conversation-button", { hasText: "send me" }).first().click();
+			await expect(box(w)).toHaveAttribute("data-draft-owner", before, { timeout: T });
+			await expect(comment).toHaveValue("half written", { timeout: T });
+			await expect(box(w)).toHaveValue("kept here");
+		},
+		undefined,
+		{
+			leaving: async (w) => {
+				await withAReply(w);
+				await selectReply(w);
+				await w.page.getByRole("button", { name: "Comment on the selected text" }).click();
+				await w.page.getByRole("textbox", { name: "Note", exact: true }).fill("half written");
+			},
+		},
+	),
+);

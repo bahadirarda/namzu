@@ -40,6 +40,14 @@ export const TERMINAL_SCREEN_METHOD = 'namzu/terminal/screen'
  */
 export const TERMINAL_ORDERED_OUTPUT_METHOD = 'namzu/terminal/ordered-output'
 
+/**
+ * `close` for a person closing the terminal: on Windows it also closes the console an ended program
+ * left, so what still runs there ends. `close` ends nothing in a terminal that has already ended,
+ * and is what an application uses when it lets one go by itself. Listed beside the terminal
+ * methods, so an application asks only a host that has it.
+ */
+export const TERMINAL_CLOSE_CONSOLE_METHOD = 'namzu/terminal/close-console'
+
 export const TERMINAL_NOTIFICATIONS = {
 	data: 'namzu/terminal/data',
 	exit: 'namzu/terminal/exit',

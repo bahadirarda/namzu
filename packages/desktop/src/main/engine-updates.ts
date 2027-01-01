@@ -294,7 +294,7 @@ export interface EngineUpdatesDeps {
 	 * The environment an install runs in: the folder of the npm that will run it first on PATH, so
 	 * the Node that goes with that npm is the one that runs it. Absent: the app's own environment.
 	 */
-	installEnv?(npm: { path: string; shim: boolean }): NodeJS.ProcessEnv | undefined
+	installEnv?(npm: { path: string; shim: boolean }): Promise<NodeJS.ProcessEnv>
 	/** Starts the command in a visible terminal tab and says which one. */
 	open(context: EngineUpdateContext, launch: EngineLaunchSpec): Promise<{ tabId: string }>
 	/** The engine changed on disk: its stored model lists are no longer true. */
@@ -685,8 +685,8 @@ export class EngineUpdates {
 				ok: false,
 				reason: `${name} needs Node.js and npm to install from here, and neither was found on this computer.`,
 			}
-		const env = this.deps.installEnv?.(npm)
-		// The app may have begun to restart during the look above.
+		const env = await this.deps.installEnv?.(npm)
+		// The app may have begun to restart during the looks above.
 		if (this.deps.closing?.()) return { ok: false, reason: restartingReason }
 		this.failures.delete(id)
 		this.justUpdated.delete(id)

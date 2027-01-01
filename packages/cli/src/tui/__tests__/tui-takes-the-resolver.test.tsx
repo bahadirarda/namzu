@@ -7,7 +7,7 @@
  * copy: `disableMcpSkills` and `permissionSettings`.
  */
 
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -211,7 +211,11 @@ describe('the TUI takes the resolver output', () => {
 
 	it('does not copy a resolver key by hand any more', () => {
 		const here = dirname(fileURLToPath(import.meta.url))
-		const app = readFileSync(join(here, '..', 'App.tsx'), 'utf8')
+		// The App is `App.tsx` and the `app-*.ts` files beside it.
+		const app = readdirSync(join(here, '..'))
+			.filter((name) => /^(?:App|app-[a-z-]+)\.tsx?$/.test(name))
+			.map((name) => readFileSync(join(here, '..', name), 'utf8'))
+			.join('\n')
 		const cli = readFileSync(join(here, '..', '..', 'cli.ts'), 'utf8')
 		expect(cli).toMatch(/sessionOptions = sessionOptionsFromConfig\(/)
 		expect(app).toMatch(/activeCtx\.sessionOptions/)

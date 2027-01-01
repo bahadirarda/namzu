@@ -292,6 +292,8 @@ interface ConversationTabProps {
 	groupId: string
 	active: boolean
 	busy: boolean
+	/** The tab can be picked and nothing else. */
+	locked: boolean
 	running: boolean
 	backgroundWork?: BackgroundWorkStatus
 	palName?: string
@@ -311,6 +313,7 @@ function ConversationTab({
 	groupId,
 	active,
 	busy,
+	locked,
 	running,
 	backgroundWork,
 	palName,
@@ -343,7 +346,7 @@ function ConversationTab({
 	const stopEscape = useRef<(() => void) | undefined>(undefined)
 	useEffect(() => () => stopEscape.current?.(), [])
 	const act = (action: () => void) => {
-		if (busy) return
+		if (locked) return
 		accepted.current = true
 		action()
 	}
@@ -371,7 +374,7 @@ function ConversationTab({
 		},
 	}
 	const run = (id: ConversationActionId, opener: HTMLElement | null) => {
-		if (busy) return
+		if (locked) return
 		if (actions) return actions.run(id, view, opener)
 		if (id === 'move-right') onSplit?.(view, 'right')
 		else if (id === 'move-window') onDetach(view)
@@ -383,7 +386,7 @@ function ConversationTab({
 			data-active={active}
 			data-pal={isPal}
 			data-tab-id={view.id}
-			draggable={!busy}
+			draggable={!locked}
 			onPointerDownCapture={(event) => {
 				if (
 					event.button === 1 &&
@@ -400,7 +403,7 @@ function ConversationTab({
 				)
 			}}
 			onDragStart={(event) => {
-				if (busy || !drag.current.allowed) {
+				if (locked || !drag.current.allowed) {
 					event.preventDefault()
 					return
 				}
@@ -421,7 +424,7 @@ function ConversationTab({
 				stopEscape.current?.()
 				stopEscape.current = undefined
 				if (
-					busy ||
+					locked ||
 					!workspaceDragEndsOutsideWindow({
 						x: event.screenX,
 						y: event.screenY,
@@ -452,7 +455,7 @@ function ConversationTab({
 				disabled={busy}
 				aria-description={workLabel}
 				onAuxClick={(event) => {
-					if (event.button !== 1 || busy) return
+					if (event.button !== 1 || locked) return
 					event.preventDefault()
 					event.stopPropagation()
 					onClose(view)
@@ -503,7 +506,7 @@ function ConversationTab({
 				<ConversationActionsMenu
 					input={input}
 					mac={actions?.mac ?? false}
-					busy={busy}
+					busy={locked}
 					label={`${label} tab actions`}
 					acceptedRef={accepted}
 					trigger={
@@ -512,7 +515,7 @@ function ConversationTab({
 							size="icon-xs"
 							className="conversation-tab-more"
 							aria-label={`Actions for ${label}`}
-							disabled={busy}
+							disabled={locked}
 						>
 							<MoreHorizontalIcon />
 						</Button>
@@ -521,7 +524,7 @@ function ConversationTab({
 						pal && (
 							<ComputerWorkspaceMenuItems
 								{...pal}
-								busy={busy || pal.busy}
+								busy={locked || pal.busy}
 								onAccepted={() => {
 									accepted.current = true
 								}}
@@ -532,7 +535,7 @@ function ConversationTab({
 						onSplit && (
 							<Menu.Item
 								className="conversation-actions-item"
-								disabled={busy}
+								disabled={locked}
 								onClick={() => act(() => onSplit(view, 'bottom'))}
 							>
 								<SplitSquareVertical aria-hidden="true" />
@@ -546,7 +549,7 @@ function ConversationTab({
 				<Button
 					variant="ghost-muted"
 					size="icon-xs"
-					disabled={busy}
+					disabled={locked}
 					aria-label={`Close tab ${label}`}
 					onClick={() => onClose(view)}
 				>
@@ -564,6 +567,7 @@ export function ConversationTabs({
 	groupId,
 	active,
 	busy,
+	loading = false,
 	running,
 	backgroundWork,
 	onSelect,
@@ -588,7 +592,10 @@ export function ConversationTabs({
 	windowId: string
 	groupId: string
 	active: string
+	/** Nothing here can be pressed. */
 	busy: boolean
+	/** Another conversation is on its way: a tab or New takes its place, and the rest waits. */
+	loading?: boolean
 	running: (id: string) => boolean
 	backgroundWork?: Readonly<Record<string, BackgroundWorkStatus>>
 	onSelect: (view: ConversationView) => void
@@ -602,6 +609,7 @@ export function ConversationTabs({
 	palAppearances?: Readonly<Record<string, PalCharacterAppearance | undefined>>
 	palWorkspace?: ConversationPalWorkspace
 }) {
+	const locked = busy || loading
 	const shortcuts = useCommandShortcuts()
 	const terminalHint = commandHint(
 		'new-terminal',
@@ -688,6 +696,7 @@ export function ConversationTabs({
 							groupId={groupId}
 							active={selected === item.tab.id}
 							busy={busy}
+							locked={locked}
 							onClose={(tab) => terminals?.onClose(tab)}
 							onDetach={(tab, bounds) => terminals?.onDetach(tab, bounds)}
 							onSplit={terminals?.onSplit}
@@ -702,6 +711,7 @@ export function ConversationTabs({
 								groupId={groupId}
 								active={selected === item.view.id}
 								busy={busy}
+								locked={locked}
 								running={running(item.view.id)}
 								backgroundWork={backgroundWork?.[item.view.id]}
 								palName={item.view.palId ? palNames?.[item.view.palId] : undefined}
@@ -718,7 +728,7 @@ export function ConversationTabs({
 									{...currentPal}
 									value={computerValue}
 									shared
-									disabled={busy}
+									disabled={locked}
 								/>
 							)}
 						</Fragment>
@@ -782,7 +792,7 @@ export function ConversationTabs({
 				{(() => {
 					const withMenu = (button: ReactElement) =>
 						newMenu ? (
-							<NewTabContextMenu menu={newMenu} busy={busy}>
+							<NewTabContextMenu menu={newMenu} busy={locked}>
 								{button}
 							</NewTabContextMenu>
 						) : (
@@ -801,7 +811,7 @@ export function ConversationTabs({
 									<PlusIcon />
 								</Button>,
 							)}
-							{newMenu && <NewTabMenuButton menu={newMenu} busy={busy} />}
+							{newMenu && <NewTabMenuButton menu={newMenu} busy={locked} />}
 							{terminals?.onNew &&
 								withMenu(
 									<Button
@@ -810,7 +820,7 @@ export function ConversationTabs({
 										className="conversation-tab-new-terminal"
 										aria-label="New terminal tab"
 										title={terminalHint ? `New terminal (${terminalHint})` : 'New terminal'}
-										disabled={busy}
+										disabled={locked}
 										onClick={terminals.onNew}
 									>
 										<TerminalIcon />
@@ -819,7 +829,7 @@ export function ConversationTabs({
 						</>
 					)
 				})()}
-				{currentPal && <ComputerWorkspaceControls {...currentPal} disabled={busy} />}
+				{currentPal && <ComputerWorkspaceControls {...currentPal} disabled={locked} />}
 			</div>
 		</Tabs.Root>
 	)

@@ -10,9 +10,9 @@ import { type Message, type MessageAttachment, createUserMessage } from '@namzu/
 import { render } from 'ink-testing-library'
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { projectConversation } from '../App.js'
 import { Transcript } from '../Transcript.js'
 import { transcriptLines } from '../live-window.js'
+import { projectConversation } from '../project-conversation.js'
 import type { TranscriptMessage } from '../types.js'
 
 const ESC = String.fromCodePoint(0x1b)

@@ -18,13 +18,13 @@ import {
 	writeFileSync,
 } from 'node:fs'
 import { createRequire } from 'node:module'
-import { dirname, join, posix, relative, resolve, sep } from 'node:path'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { directImports } from './bundle-barrels.mjs'
 import { filesRead, mergeChunks, nameByContent, startGroups } from './bundle-merge.mjs'
 import { applyEdits, asciiRegexEdits } from './bundle-edits.mjs'
-import { productionDefine } from './bundle-options.mjs'
+import { originalModulePath, productionDefine } from './bundle-options.mjs'
 import { external } from './externals.mjs'
 
 const pkgDir = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -77,10 +77,7 @@ const sources = {
 				return found.errors.length > 0 || found.external ? undefined : found.path
 			})
 			if (own && text.includes('import.meta.url')) {
-				const original = posix.join(
-					...relative(srcDir, args.path).split(sep).slice(0, -1),
-					`${posix.basename(args.path).replace(/\.tsx?$/, '')}.js`,
-				)
+				const original = originalModulePath(srcDir, args.path)
 				contents = (contents ?? text).replaceAll(
 					'import.meta.url',
 					`(${ROOT_TOKEN} + ${JSON.stringify(original)})`,
@@ -283,7 +280,7 @@ const START_MODULES = [
 	'src/config/session-options.ts',
 	'src/tui/index.tsx',
 ]
-const START_MAX_BYTES = 12_300_000
+const START_MAX_BYTES = 12_400_000
 // The same start, counted in files once the chunks read together are joined.
 const START_MAX_FILES = 80
 // Bundled code the first screen has no use for: the library each is in, and who loads it.

@@ -268,3 +268,23 @@ export function readReferenceDraft(draft: string): { text: string; references: L
 	}
 	return { text, references }
 }
+
+/**
+ * The draft with this reference at its end, where it is now if it was in it already. Nothing where it is
+ * in the message with a comment: that one stays, comment and all.
+ */
+export function withReference(draft: string, reference: LineReference): string | undefined {
+	const { text, references } = readReferenceDraft(draft)
+	const key = referenceKey(reference)
+	const commented = references.some(
+		(item) =>
+			item.note !== undefined &&
+			(referenceKey(item) === key ||
+				(reference.quote && item.quote && item.excerpt === reference.excerpt)),
+	)
+	if (commented) return undefined
+	return formatReferenceDraft(text, [
+		...references.filter((item) => referenceKey(item) !== key),
+		reference,
+	])
+}

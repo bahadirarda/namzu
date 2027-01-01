@@ -52,8 +52,7 @@
 		}
 	},
 	"files": {
-		"include": ["src/**/*.ts", "src/**/*.tsx"],
-		"maxSize": 2097152
+		"include": ["src/**/*.ts", "src/**/*.tsx"]
 	},
 	"overrides": [
 		{

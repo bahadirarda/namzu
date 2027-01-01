@@ -14,8 +14,8 @@ import {
 } from '@namzu/sdk'
 import { describe, expect, it } from 'vitest'
 
-import { projectConversation } from '../App.js'
 import { handedBackLines } from '../outcome-line.js'
+import { projectConversation } from '../project-conversation.js'
 import { trailFromRecords } from '../restored-rows.js'
 
 const SESSION = '00000000-0000-4000-8000-0000000000cc'

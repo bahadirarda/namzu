@@ -456,7 +456,8 @@ describe("what each entry point gets from the person's settings", () => {
 		const builders = files.filter(
 			(file) =>
 				file !== 'tui/agent.ts' &&
-				readFileSync(join(here, '..', file), 'utf8').includes('createAgentSession('),
+				// A line of a comment that only names the call does not open a conversation.
+				/^(?!\s*\*).*createAgentSession\(/m.test(readFileSync(join(here, '..', file), 'utf8')),
 		)
 		expect(builders.length).toBeGreaterThan(4)
 		for (const file of builders) {
@@ -473,7 +474,7 @@ describe("what each entry point gets from the person's settings", () => {
 		}
 		// And the terminal's own context reads it live, beside the one builder.
 		const launch = read('../cli.ts')
-		const terminal = read('../tui/App.tsx')
+		const terminal = read('../tui/app-sessions.ts')
 		for (const getter of [
 			'readComputerModel',
 			'readComputerFastModel',
@@ -618,7 +619,7 @@ describe('the tools each host offers, listed once', () => {
 	})
 
 	it('has the desktop host and the terminal read the resolver, not their own spelling', () => {
-		for (const file of ['../commands/acp.ts', '../tui/App.tsx'])
+		for (const file of ['../commands/acp.ts', '../tui/app-sessions.ts'])
 			expect(read(file), file).toContain('toolOptionsFromConfig(')
 	})
 })

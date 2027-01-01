@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest'
 import {
 	formatReferenceDraft,
 	lineReference,
+	quoteReference,
 	readReferenceDraft,
 	referenceLabel,
+	withReference,
 } from './line-reference.js'
 
 describe('line references', () => {
@@ -48,5 +50,25 @@ describe('line references', () => {
 			references: [],
 		})
 		expect(referenceLabel(diff)).toBe('a.txt:3-3 (new)')
+	})
+})
+
+describe('what is added to a message', () => {
+	const lines = { path: 'a.txt', start: 1, end: 1, excerpt: 'one' }
+	const quote = quoteReference('a passage')
+
+	it('goes behind the words, and once however often it is added', () => {
+		const first = withReference('Please look.', lines) ?? ''
+		const second = withReference(first, quote) ?? ''
+		const again = withReference(second, lines) ?? ''
+		expect(readReferenceDraft(again)).toEqual({ text: 'Please look.', references: [quote, lines] })
+	})
+
+	it('does not take the place of the same lines or passage with a comment', () => {
+		for (const [plain, commented] of [
+			[lines, { ...lines, note: 'why one?' }],
+			[quote, { ...quote, note: 'why this?', nth: 1 }],
+		] as const)
+			expect(withReference(formatReferenceDraft('Words.', [commented]), plain)).toBeUndefined()
 	})
 })

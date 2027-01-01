@@ -65,7 +65,7 @@ export interface HostTerminals {
 	detach(terminalId: string, viewerId: string): Promise<void>
 	write(terminalId: string, viewerId: string, data: string): Promise<void>
 	resize(terminalId: string, viewerId: string, cols: number, rows: number): Promise<void>
-	close(terminalId: string): Promise<void>
+	close(terminalId: string, options?: { console?: boolean }): Promise<void>
 	nextOffset(terminalId: string): number | undefined
 	on(event: 'data', listener: (note: TerminalDataNotification) => void): unknown
 	on(event: 'exit', listener: (note: TerminalExitNotification) => void): unknown
@@ -77,6 +77,7 @@ export interface HostTerminals {
 export interface HubConnection {
 	supportsTerminals(): boolean
 	supportsOrderedTerminalOutput(): boolean
+	supportsTerminalConsoleClose(): boolean
 	request(method: string, params?: Record<string, unknown>): Promise<unknown>
 	on(event: 'frame', listener: (frame: Record<string, unknown>) => void): unknown
 	on(event: 'closed', listener: () => void): unknown
@@ -729,8 +730,11 @@ export class TerminalHub {
 		return { entry, id }
 	}
 
-	/** End the tab's process tree and forget the tab. */
-	async close(tabId: string): Promise<void> {
+	/**
+	 * End the tab's process tree and forget the tab. `byPerson` is set where the person closed this
+	 * terminal, and only there: on Windows it also ends what an ended terminal left running.
+	 */
+	async close(tabId: string, options: { byPerson?: boolean } = {}): Promise<void> {
 		const entry = this.entries.get(tabId)
 		if (!entry) return
 		this.entries.delete(tabId)
@@ -739,7 +743,11 @@ export class TerminalHub {
 		this.releaseEntry(entry)
 		if (entry.view.status === 'running') this.ended(entry, undefined, true)
 		try {
-			if (entry.client && entry.hostId) await entry.client.close(entry.hostId)
+			if (entry.client && entry.hostId)
+				await entry.client.close(entry.hostId, {
+					console:
+						options.byPerson === true && entry.connection?.supportsTerminalConsoleClose() === true,
+				})
 		} catch (error) {
 			this.options.onError?.(error, 'terminal.close')
 		} finally {
