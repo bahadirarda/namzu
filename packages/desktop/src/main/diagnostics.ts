@@ -50,6 +50,7 @@ const EVENTS = {
 	cli_notice: 'Desktop CLI reported an unavailable capability',
 	cli_request_failed: 'Desktop CLI request failed',
 	cli_request_slow: 'Desktop CLI request is slow',
+	permission_check: 'Desktop CLI finished an automatic permission check',
 	engine_timing: 'Desktop engine start timings',
 	engine_resolve: 'Desktop engine chosen and its files checked',
 	cli_turn_failed: 'Desktop CLI turn failed',
@@ -103,6 +104,13 @@ export interface DesktopDiagnosticContext {
 	request?: number
 	bytes?: number
 	exitCode?: number | null
+	/** permission_check: what the check decided, why it refused, the model it settled on, and how
+	 * long getting hold of that model took (absent when it never was in hand). The time the whole
+	 * check took is `durationMs`. */
+	checkVerdict?: string
+	checkReadyMs?: number
+	checkCause?: string
+	checkModel?: string
 	/** cli_closed after a non-zero exit, update_installer_log: the program, its arguments and the last lines the host wrote, scrubbed by the caller. */
 	detail?: string
 	rpcCode?: number
@@ -971,6 +979,55 @@ export function desktopFailure(
 	}
 }
 
+/** The body of the line the CLI logs when an automatic permission check ends. */
+const CHECK_ENDED = 'auto review check ended'
+const CHECK_VERDICTS = new Set(['allow', 'block', 'too_long'])
+const CHECK_CAUSES = new Set(['rule', 'unavailable', 'unreadable', 'oversized', 'aborted'])
+/** A model id as services spell them; a sentence is not one. */
+const CHECK_MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,99}$/u
+/** Spelled like an id, and naming a person's folders or an account: a file path, an address or a
+ * cloud resource name. */
+const CHECK_MODEL_PRIVATE = /^[A-Za-z]:|\/\/|^(?:arn|file):|^projects\//iu
+
+/**
+ * What the app's log keeps of that line, from either of the CLI's log formats: how long the check
+ * took and how much of that went on getting hold of its model, what came of it and which model it
+ * was. Any other line answers `undefined`.
+ */
+export function desktopPermissionCheck(line: string): DesktopDiagnosticContext | undefined {
+	const text = line.slice(0, 16_000)
+	const pretty = text.match(
+		/^\[\d{4}-\d{2}-\d{2}T[^\]]+\]\s+\[INFO\]\s+\[[^\]]*\]\s+auto review check ended (\{.*\})$/,
+	)
+	let fields: Record<string, unknown>
+	try {
+		const record = JSON.parse(pretty?.[1] ?? text)
+		if (!pretty && record?.body !== CHECK_ENDED) return undefined
+		fields = (pretty ? record : record.attributes) ?? {}
+	} catch {
+		return undefined
+	}
+	const milliseconds = (key: string) => {
+		const value = fields[`namzu.auto_review.${key}`]
+		return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+			? value
+			: undefined
+	}
+	const duration = milliseconds('duration_ms')
+	if (duration === undefined) return undefined
+	const word = (key: string) => {
+		const value = fields[`namzu.auto_review.${key}`]
+		return typeof value === 'string' ? value : undefined
+	}
+	return {
+		durationMs: duration,
+		checkReadyMs: milliseconds('ready_ms'),
+		checkVerdict: word('verdict'),
+		checkCause: word('cause'),
+		checkModel: word('model'),
+	}
+}
+
 /** Decode only the host logger's fixed severity; its body is classified in memory. */
 export function desktopStderrDetails(
 	line: string,
@@ -1168,6 +1225,20 @@ export class DesktopDiagnostics implements DesktopDiagnosticSink {
 				context.detail
 			)
 				attributes['namzu.desktop.detail'] = context.detail.slice(0, 600)
+			if (event === 'permission_check') {
+				if (context.checkVerdict && CHECK_VERDICTS.has(context.checkVerdict))
+					attributes['namzu.desktop.check.verdict'] = context.checkVerdict
+				if (context.checkCause && CHECK_CAUSES.has(context.checkCause))
+					attributes['namzu.desktop.check.cause'] = context.checkCause
+				if (context.checkReadyMs !== undefined)
+					attributes['namzu.desktop.check.readyMs'] = context.checkReadyMs
+				if (
+					context.checkModel &&
+					CHECK_MODEL.test(context.checkModel) &&
+					!CHECK_MODEL_PRIVATE.test(context.checkModel)
+				)
+					attributes['namzu.desktop.check.model'] = context.checkModel
+			}
 			if (event === 'engine_resolve') {
 				if (
 					context.checkMode &&
@@ -1264,6 +1335,7 @@ export class DesktopDiagnostics implements DesktopDiagnosticSink {
 							event === 'quit_requested' ||
 							event === 'cli_started' ||
 							event === 'engine_resolve' ||
+							event === 'permission_check' ||
 							event === 'cli_closed' ||
 							event === 'engine_stopped' ||
 							event === 'engine_woke' ||

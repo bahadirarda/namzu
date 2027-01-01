@@ -13,6 +13,7 @@ import {
 	type DesktopDiagnosticContext,
 	type DesktopDiagnosticEvent,
 	type DesktopDiagnosticSink,
+	desktopPermissionCheck,
 	desktopStderrDetails,
 } from './diagnostics.js'
 import { ExpectedRuntimeCloseError } from './expected-close.js'
@@ -589,6 +590,11 @@ export class RuntimeClient extends EventEmitter {
 	supportsTerminals(): boolean {
 		return this.terminals
 	}
+	private orderedTerminalOutput = false
+	/** The host can start a terminal whose output arrives in the order it was written. */
+	supportsOrderedTerminalOutput(): boolean {
+		return this.orderedTerminalOutput
+	}
 	private tasks = false
 	supportsTasks(): boolean {
 		return this.tasks
@@ -683,11 +689,7 @@ export class RuntimeClient extends EventEmitter {
 		while (newline !== -1) {
 			const line = this.stderrBuffer.slice(0, newline).trim()
 			this.stderrBuffer = this.stderrBuffer.slice(newline + 1)
-			if (line)
-				this.report('cli_stderr', {
-					bytes: Buffer.byteLength(line),
-					...desktopStderrDetails(line),
-				})
+			if (line) this.reportStderr(line)
 			newline = this.stderrBuffer.indexOf('\n')
 		}
 		if (this.stderrBuffer.length > 16_000) {
@@ -721,7 +723,13 @@ export class RuntimeClient extends EventEmitter {
 	private flushStderr(): void {
 		const line = this.stderrBuffer.trim()
 		this.stderrBuffer = ''
-		if (line)
+		if (line) this.reportStderr(line)
+	}
+	/** The app's log keeps no text of a line, but it keeps the figures of a permission check. */
+	private reportStderr(line: string): void {
+		const check = desktopPermissionCheck(line)
+		if (check) this.report('permission_check', check)
+		else
 			this.report('cli_stderr', {
 				bytes: Buffer.byteLength(line),
 				...desktopStderrDetails(line),
@@ -916,6 +924,7 @@ export class RuntimeClient extends EventEmitter {
 		this.archiveManagement = offers('archiveManagement')
 		this.archivedOnlyDelete = offers('archivedOnlyDelete')
 		this.terminals = offers('terminals')
+		this.orderedTerminalOutput = offers('terminalOrderedOutput')
 		this.providerSetup = offers('providerSetup')
 		this.customEndpoints = offers('customEndpoints')
 		this.providerSignIn = offers('providerSignIn')

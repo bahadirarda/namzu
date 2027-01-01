@@ -156,6 +156,11 @@ function replySettled(
 	)
 }
 
+/** Which reply of its conversation a message is, so that what was run from it stays under its box. */
+function replyKey(message: ChatMessage, entry: TimelineEntry): string {
+	return `${message.messageId ?? transcriptEntryKey(entry)}/${message.textPartId ?? ''}`
+}
+
 /** Whether the turn of this message can no longer add to it, whether or not it was finished. */
 function turnOver(
 	thread: ThreadState,
@@ -294,7 +299,7 @@ function Entry({
 					done={writing?.done}
 					finished={message.status === 'completed' || turnOver(thread, entry)}
 					diagrams
-					commands
+					commands={replyKey(message, entry)}
 				/>
 				{message.attachments && (
 					<div className="mt-2">
@@ -383,7 +388,7 @@ function Entry({
 					settled={settled}
 					finished={message.status === 'completed' || turnOver(thread, entry)}
 					diagrams
-					commands
+					commands={replyKey(message, entry)}
 				/>
 			)}
 			{message.role !== 'user' && message.attachments && (

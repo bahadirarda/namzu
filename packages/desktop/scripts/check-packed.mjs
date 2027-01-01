@@ -516,6 +516,14 @@ export function checkNativeHelper(resources, platform) {
 		: ['native/namzu-native.exe is not packed; Windows computer use would fall back to PowerShell scripts.']
 }
 
+/** The Mac app loads this to read whether the system shows its notifications. */
+export function checkMacNotificationState(resources, platform) {
+	if (platform !== 'darwin') return []
+	return existsSync(join(resources, 'native', 'mac-notification-state.node'))
+		? []
+		: ['native/mac-notification-state.node is not packed; the app could not tell that macOS blocks its notifications.']
+}
+
 /**
  * Every program the installer carries (scripts/bundled-programs.mjs) must be packed. Names the program
  * in the person's words, so a build that lost one says which feature would not work.
@@ -673,6 +681,7 @@ export function checkPackedResources(resources, options = {}) {
 	// Packed beside the toolchain on every Windows installer build (verifyComplete asks for both).
 	if (options.requireToolchain) failures.push(...checkNativeHelper(resources, options.platform ?? process.platform))
 	if (options.requireToolchain) failures.push(...checkMacHelper(resources, options.platform ?? process.platform))
+	if (options.requireToolchain) failures.push(...checkMacNotificationState(resources, options.platform ?? process.platform))
 	// Anything else the inventory lists outside those three places also fails the build when it is not packed.
 	if (options.requireToolchain) {
 		const platform = options.platform ?? process.platform

@@ -29,7 +29,7 @@ export interface OsState {
 		dictateAnywhere?: ShortcutState
 		miniWindow?: ShortcutState
 	}
-	/** Present only where the system says it shows none of Namzu's notifications (Windows). */
+	/** Present only where the system says it shows none of Namzu's notifications (Windows, macOS). */
 	notificationsBlocked?: true
 	/** Absent where Namzu cannot read the connection's cost. */
 	metered?: { state: MeteredState }

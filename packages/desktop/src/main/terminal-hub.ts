@@ -30,6 +30,7 @@ import {
 	type TerminalOpenRequest,
 	type TerminalOpenResult,
 } from '../shared/terminal-view.js'
+import { commandLaunch, commandShell } from './command-launch.js'
 import type { SavedTerminalTab } from './terminal-tab-store.js'
 
 /** The last segment of a folder path, whichever separator it uses. */
@@ -75,6 +76,7 @@ export interface HostTerminals {
 /** One project's host process, as the operator keeps it. */
 export interface HubConnection {
 	supportsTerminals(): boolean
+	supportsOrderedTerminalOutput(): boolean
 	request(method: string, params?: Record<string, unknown>): Promise<unknown>
 	on(event: 'frame', listener: (frame: Record<string, unknown>) => void): unknown
 	on(event: 'closed', listener: () => void): unknown
@@ -299,8 +301,12 @@ export class TerminalHub {
 			}
 		try {
 			const status = await this.clientFor(host.connection).status()
+			const commands = commandShell(
+				this.options.settings().terminalShell,
+				this.options.shellEnvironment(),
+			)?.shell
 			return status.available
-				? { available: true }
+				? { available: true, ...(commands ? { commands } : {}) }
 				: { available: false, reason: status.reason ?? 'Terminals are not available here.' }
 		} catch (error) {
 			return { available: false, reason: error instanceof Error ? error.message : String(error) }
@@ -351,7 +357,8 @@ export class TerminalHub {
 				release?.()
 				throw error
 			}
-		} else
+		} else if (request.run) launch = this.commandTab(request.run)
+		else
 			launch = resolveShell(this.options.settings().terminalShell, this.options.shellEnvironment())
 		try {
 			return await this.spawn({
@@ -364,6 +371,9 @@ export class TerminalHub {
 				cols,
 				rows,
 				...(release ? { release } : {}),
+				// A line from a reply is running: a restart would cut it off. Its output is read back by
+				// the marks around it.
+				...(request.kind === 'shell' && request.run ? { used: true, ordered: true } : {}),
 				// A message on the command line starts the work by itself, with no Enter in the tab.
 				...(request.kind === 'engine' &&
 				(request.signIn || (request.prompt?.trim() && !omitted.includes(PROMPT_NOT_PASSED)))
@@ -375,6 +385,17 @@ export class TerminalHub {
 			release?.()
 			throw error
 		}
+	}
+
+	/** The shell started on a line from a reply's code box, which the person pressed Run on. */
+	private commandTab(run: { line: string; mark: string }): TerminalLaunch {
+		const host = commandShell(
+			this.options.settings().terminalShell,
+			this.options.shellEnvironment(),
+		)
+		if (!host)
+			throw new ExpectedHostAnswer('This terminal shell cannot run a command from a reply.')
+		return commandLaunch(host, run.line, run.mark)
 	}
 
 	/**
@@ -430,6 +451,8 @@ export class TerminalHub {
 		watched?: boolean
 		used?: boolean
 		signIn?: boolean
+		/** See `TerminalCreateSpec.orderedOutput`. */
+		ordered?: boolean
 		release?: () => void
 	}): Promise<TerminalOpenResult> {
 		const { project, connection, launch, omitted, cols, rows } = input
@@ -453,6 +476,9 @@ export class TerminalHub {
 			cols,
 			rows,
 			title,
+			...(input.ordered && connection.supportsOrderedTerminalOutput()
+				? { orderedOutput: true }
+				: {}),
 		})
 		const entry: Entry = {
 			view: {

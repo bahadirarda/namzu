@@ -3,6 +3,7 @@
  * `terminal-protocol.ts`; a window never speaks it, it asks main, which owns the connection.
  */
 import type { ReasoningEffort, ReviewMode } from '@namzu/sdk'
+import type { CommandShell } from './command-marks.js'
 import { isReviewModeId } from './review-modes.js'
 import type { TerminalEngine, TerminalTabView } from './terminal-tabs.js'
 
@@ -14,12 +15,15 @@ export const TERMINAL_VIEW_LIMITS = {
 	maxWrite: 65_536,
 	maxViewerId: 128,
 	maxPrompt: 8_000,
+	maxCommand: 4_096,
 } as const
 
 export interface TerminalAvailability {
 	available: boolean
 	/** Why not, in words for the person. */
 	reason?: string
+	/** The shell a line from a reply would run in; absent where none can be run from its box. */
+	commands?: CommandShell
 }
 
 export type TerminalOpenRequest = {
@@ -33,6 +37,8 @@ export type TerminalOpenRequest = {
 			kind: 'shell'
 			/** Join the pane without coming to the front: the tab in front stays in front. */
 			background?: boolean
+			/** One line from a reply's code box for the new shell to run, and the mark it writes around it. */
+			run?: { line: string; mark: string }
 	  }
 	| {
 			kind: 'engine'
@@ -125,6 +131,19 @@ function optionalWord(value: unknown, what: string): string | undefined {
 	return value === undefined ? undefined : argumentWord(value, what)
 }
 
+/** One line and no control character: what runs is what the box showed. */
+function commandRequest(value: unknown): { line: string; mark: string } {
+	const input = record(value, 'command')
+	only(input, ['line', 'mark'], 'command')
+	const line = word(input.line, 'command', TERMINAL_VIEW_LIMITS.maxCommand)
+	// biome-ignore lint/suspicious/noControlCharactersInRegex: rejecting control characters is the point.
+	if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u.test(line))
+		throw new Error('Invalid terminal command.')
+	const mark = word(input.mark, 'command mark', 64)
+	if (!/^[0-9a-f-]+$/u.test(mark)) throw new Error('Invalid terminal command mark.')
+	return { line, mark }
+}
+
 /** The request a window sends to start a terminal, checked field by field. */
 export function readTerminalOpenRequest(value: unknown): TerminalOpenRequest {
 	const input = record(value, 'request')
@@ -133,7 +152,7 @@ export function readTerminalOpenRequest(value: unknown): TerminalOpenRequest {
 	only(
 		input,
 		kind === 'shell'
-			? ['projectId', 'groupId', 'cols', 'rows', 'kind', 'background']
+			? ['projectId', 'groupId', 'cols', 'rows', 'kind', 'background', 'run']
 			: [
 					'projectId',
 					'groupId',
@@ -159,7 +178,12 @@ export function readTerminalOpenRequest(value: unknown): TerminalOpenRequest {
 	if (kind === 'shell') {
 		if (input.background !== undefined && typeof input.background !== 'boolean')
 			throw new Error('Invalid terminal request.')
-		return { ...base, kind, ...(input.background ? { background: true } : {}) }
+		return {
+			...base,
+			kind,
+			...(input.background ? { background: true } : {}),
+			...(input.run === undefined ? {} : { run: commandRequest(input.run) }),
+		}
 	}
 	const engine = (ENGINE_IDS as readonly unknown[]).includes(input.engine)
 		? (input.engine as TerminalEngine)

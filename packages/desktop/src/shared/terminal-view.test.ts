@@ -33,6 +33,24 @@ describe('readTerminalOpenRequest', () => {
 		})
 	})
 
+	it('reads one line for a new shell to run, and nothing that is more than one line', () => {
+		const run = { line: 'pnpm test', mark: '0f0e0d0c-0b0a-4908-8706-050403020100' }
+		const shell = { ...base, kind: 'shell' }
+		expect(readTerminalOpenRequest({ ...shell, run })).toEqual({ ...shell, run })
+		for (const bad of [
+			{ ...run, line: 'a\nb' },
+			{ ...run, line: 'a\rb' },
+			{ ...run, line: 'a\u0003' },
+			{ ...run, line: 'a\u2028b' },
+			{ ...run, line: '' },
+			{ ...run, line: 'x'.repeat(4097) },
+			{ ...run, mark: 'a\u0007' },
+			{ ...run, env: {} },
+		])
+			expect(() => readTerminalOpenRequest({ ...shell, run: bad }), JSON.stringify(bad)).toThrow()
+		expect(() => readTerminalOpenRequest({ ...base, kind: 'engine', run })).toThrow()
+	})
+
 	it('reads the composer message of an engine request and refuses a bad one', () => {
 		const engine = { ...base, kind: 'engine', engine: 'claude-code', permissionMode: 'plan' }
 		expect(readTerminalOpenRequest({ ...engine, prompt: 'fix it' })).toMatchObject({

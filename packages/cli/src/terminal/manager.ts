@@ -62,6 +62,8 @@ export interface TerminalManagerOptions {
 	/** Sends a signal to one process; defaults to `process.kill`. */
 	readonly signalProcess?: (pid: number, signal: 'SIGKILL') => void
 	readonly ringCapacity?: number
+	/** Told when the console host the binding carries did not start and the system's did. */
+	readonly onSystemHost?: (reason: string) => void
 }
 
 interface Terminal {
@@ -94,7 +96,24 @@ interface Terminal {
 	stopping?: Promise<void>
 	settle: () => void
 	exitTimer: unknown
+	/** Whether it runs on the console host the binding carries, whose questions are answered here. */
+	readonly ownHost: boolean
+	/** How much more of the first output is looked at for the console host's question. */
+	opening: number
 }
+
+/**
+ * The console host a Windows terminal is given asks what kind of terminal it has as it starts, and
+ * holds its program back for seconds until it is told. This host answers, as a window's emulator
+ * would, and keeps the question out of the output: no window has to be looking for a terminal to
+ * start, and no later reading of the output answers it a second time.
+ */
+const CONSOLE_QUESTION = '\u001b[c'
+const CONSOLE_ANSWER = '\u001b[?1;2c'
+/** The question is among the first characters the console host writes. */
+const CONSOLE_QUESTION_WITHIN = 64
+/** After a resize the same host asks where the cursor is, and takes no input until it is told. */
+const CURSOR_QUESTION = '\u001b[6n'
 
 /** Sessions, their output, their screens and their keyboards. */
 export class TerminalManager {
@@ -192,13 +211,16 @@ export class TerminalManager {
 		if (this.closed) throw new TerminalRequestError('The terminal host is closed.')
 		const command = request.command ?? defaultShell(this.env, this.platform)
 		const id = randomUUID()
-		let pty: HostPty
-		try {
-			pty = binding.spawn(command, [...request.args], {
+		const start = (ownHost: boolean): HostPty =>
+			binding.spawn(command, [...request.args], {
 				name: 'xterm-256color',
 				cols: request.cols,
 				rows: request.rows,
 				cwd,
+				// The console host Windows ships passes a sequence it does not know on ahead of text it has
+				// still to paint, so a program's own marks would not stand around its output. The one the
+				// binding carries keeps the order the program wrote.
+				...(ownHost ? { useConptyDll: true } : {}),
 				// Windows ends the console session's own list, which needs no marker: its programs see no new variable.
 				env: buildPtyEnv(
 					this.env,
@@ -211,6 +233,19 @@ export class TerminalManager {
 					this.platform,
 				),
 			})
+		let ownHost = request.orderedOutput === true && this.platform === 'win32'
+		let pty: HostPty
+		try {
+			try {
+				pty = start(ownHost)
+			} catch (error) {
+				if (!ownHost) throw error
+				// The carried host can be missing, or refused by this machine. The terminal is still
+				// wanted, and the system's host starts it.
+				pty = start(false)
+				ownHost = false
+				this.options.onSystemHost?.(error instanceof Error ? error.message : String(error))
+			}
 		} catch (error) {
 			throw new TerminalRequestError(
 				`Could not start ${defaultTitle(command)}: ${error instanceof Error ? error.message : String(error)}`,
@@ -245,11 +280,54 @@ export class TerminalManager {
 			exited,
 			settle,
 			exitTimer: undefined,
+			ownHost,
+			opening: ownHost ? CONSOLE_QUESTION_WITHIN : 0,
 		}
 		this.terminals.set(terminal.id, terminal)
-		pty.onData((data) => this.output(terminal, data))
+		pty.onData((data) => this.received(terminal, data))
 		pty.onExit((event) => this.finish(terminal, event))
 		return this.info(terminal)
+	}
+
+	/**
+	 * What the program printed, without what the carried console host asks of its terminal. Both
+	 * questions are answered here and not by a view: a view can close before it has answered, and
+	 * the host then takes no input from anyone.
+	 */
+	private received(terminal: Terminal, data: string): void {
+		let rest = this.answered(terminal, data)
+		for (
+			let at = terminal.ownHost ? rest.indexOf(CURSOR_QUESTION) : -1;
+			at >= 0;
+			at = rest.indexOf(CURSOR_QUESTION)
+		) {
+			this.output(terminal, rest.slice(0, at))
+			this.tellCursor(terminal)
+			rest = rest.slice(at + CURSOR_QUESTION.length)
+		}
+		this.output(terminal, rest)
+	}
+
+	/** Tells the console host where the cursor stands after the output that came before it asked. */
+	private tellCursor(terminal: Terminal): void {
+		const { screen } = terminal
+		screen.afterParsed(() => {
+			if (terminal.status !== 'running') return
+			terminal.pty.write(`\u001b[${screen.cursorRow() + 1};${screen.cursorColumn() + 1}R`)
+		})
+	}
+
+	/** The output without the console host's question, which is answered here. */
+	private answered(terminal: Terminal, data: string): string {
+		if (terminal.opening <= 0) return data
+		const at = data.indexOf(CONSOLE_QUESTION)
+		if (at < 0 || at >= terminal.opening) {
+			terminal.opening -= data.length
+			return data
+		}
+		terminal.opening = 0
+		terminal.pty.write(CONSOLE_ANSWER)
+		return data.slice(0, at) + data.slice(at + CONSOLE_QUESTION.length)
 	}
 
 	private output(terminal: Terminal, data: string): void {

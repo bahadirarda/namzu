@@ -339,6 +339,19 @@ function replayItems(
 	return state.items
 }
 
+/**
+ * A finished item as it goes back in a later request: a search without the sources the service was
+ * asked to name. They are for the person. A service that would not take them back would refuse
+ * every later request of the conversation, which no longer asking for them does not undo.
+ */
+function asSentBack(item: unknown): unknown {
+	const search = record(item)
+	const action = search?.type === 'web_search_call' ? record(search.action) : undefined
+	if (!action || !('sources' in action)) return item
+	const { sources: _sources, ...said } = action
+	return { ...search, action: said }
+}
+
 /** What the service returned for a history it compacted: its own item, sent back as it came. */
 interface CodexCompactionState {
 	readonly kind: 'namzu.codex.compaction'
@@ -511,7 +524,7 @@ export function toCodexInput(
 		}
 		const replayed = replayItems(message, targetRoute)
 		if (replayed) {
-			input.push(...(replayed as ResponseInputItem[]))
+			input.push(...(replayed.map(asSentBack) as ResponseInputItem[]))
 			continue
 		}
 		if (message.content) {
@@ -601,6 +614,7 @@ function buildRequest(
 	apiKey = false,
 	askSummary = false,
 	verbosity?: Verbosity,
+	searchSources = false,
 ): ResponseCreateParamsStreaming {
 	if (apiKey && params.stop?.length) {
 		throw new ProviderRequestError({
@@ -689,7 +703,11 @@ function buildRequest(
 		tools: toCodexTools(params, apiKey) ?? [],
 		tool_choice: toolChoice,
 		parallel_tool_calls: params.parallelToolCalls ?? true,
-		include: ['reasoning.encrypted_content'],
+		// A hosted search names its sources only when asked to. Asked only on a request that
+		// can search, so any other goes as before.
+		include: searchSources
+			? ['reasoning.encrypted_content', 'web_search_call.action.sources']
+			: ['reasoning.encrypted_content'],
 		// One `text` member carries both the answer length and the answer's format.
 		...(verbosity || format
 			? { text: { ...(verbosity ? { verbosity } : {}), ...(format ? { format } : {}) } }
@@ -735,10 +753,14 @@ const subscriptionDowngrade: SubscriptionDowngrade = { ...NO_DOWNGRADE }
  */
 const verbosityRefused = new Set<string>()
 
+/** The endpoint, account and model that refused to name a search's sources, for the life of the process. */
+const searchSourcesRefused = new Set<string>()
+
 /** Test seam: forget a downgrade recorded earlier in this process. */
 export function resetSubscriptionDowngrade(): void {
 	Object.assign(subscriptionDowngrade, NO_DOWNGRADE)
 	verbosityRefused.clear()
+	searchSourcesRefused.clear()
 }
 
 function isBadRequest(error: unknown): error is object {
@@ -787,6 +809,20 @@ function refusedVerbosity(error: unknown): boolean {
 			typeof words === 'string' &&
 			(words.includes('text.verbosity') ||
 				(/\bverbosity\b/i.test(words) && !/\bschema\b/i.test(words))),
+	)
+}
+
+/** A bad-request answer that refuses being asked for a search's sources. */
+function refusedSearchSources(error: unknown): boolean {
+	if (!isBadRequest(error)) return false
+	const { message, param, backendDetail } = error as {
+		message?: unknown
+		param?: unknown
+		backendDetail?: unknown
+	}
+	if (typeof param === 'string' && param.startsWith('include')) return true
+	return [message, backendDetail].some(
+		(words) => typeof words === 'string' && /web_search_call|action\.sources/.test(words),
 	)
 }
 
@@ -1055,6 +1091,7 @@ export class CodexProvider implements LLMProvider {
 		const downgradeState = apiKey ? NO_DOWNGRADE : subscriptionDowngrade
 		const askSummary = this.summaryByDefault && this.summaryModels.has(model.toLowerCase())
 		const refusalKey = `${this.listingKey}\u0000${model.toLowerCase()}`
+		const sourcesKey = `${this.client.baseURL}\u0000${refusalKey}`
 		const build = () =>
 			buildRequest(
 				params,
@@ -1067,6 +1104,7 @@ export class CodexProvider implements LLMProvider {
 				apiKey || verbosityRefused.has(refusalKey)
 					? undefined
 					: this.verbosities.get(model.toLowerCase()),
+				params.webSearch !== undefined && !searchSourcesRefused.has(sourcesKey),
 			)
 		let built = build()
 		// A tier the account's listing does not offer is refused here, before
@@ -1152,6 +1190,15 @@ export class CodexProvider implements LLMProvider {
 		 */
 		const dropRefused = (error: unknown): boolean => {
 			let dropped = false
+			if (
+				built.include?.includes('web_search_call.action.sources') &&
+				refusedSearchSources(error)
+			) {
+				searchSourcesRefused.add(sourcesKey)
+				dropped = true
+			}
+			// An API key reaches the public endpoint, which has no older shape to fall back to.
+			if (apiKey) return dropped
 			if (built.text?.verbosity && refusedVerbosity(error)) {
 				verbosityRefused.add(refusalKey)
 				dropped = true
@@ -1185,7 +1232,7 @@ export class CodexProvider implements LLMProvider {
 					stream = await send(built, !apiKey && !subscriptionDowngrade.noSessionHeader)
 					break
 				} catch (error) {
-					if (apiKey || params.signal?.aborted || !dropRefused(error)) throw error
+					if (params.signal?.aborted || !dropRefused(error)) throw error
 					built = build()
 				}
 			}

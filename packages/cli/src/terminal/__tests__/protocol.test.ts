@@ -42,6 +42,12 @@ describe('create', () => {
 		expect({ ...read.env }).toEqual({ A: 'b', GONE: null })
 	})
 
+	it('reads the request for output in the order it was written', () => {
+		expect(readCreate({ cols: 80, rows: 24, orderedOutput: true }).orderedOutput).toBe(true)
+		expect(readCreate({ cols: 80, rows: 24, orderedOutput: false }).orderedOutput).toBeUndefined()
+		expect(() => readCreate({ cols: 80, rows: 24, orderedOutput: 'yes' })).toThrow(/orderedOutput/)
+	})
+
 	it('needs only a size', () => {
 		expect(readCreate({ cols: 80, rows: 24 })).toMatchObject({ args: [], cols: 80, rows: 24 })
 	})

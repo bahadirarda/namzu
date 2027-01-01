@@ -126,6 +126,11 @@ export class HeadlessScreen {
 		return this.term.buffer.active.cursorY
 	}
 
+	/** The column the cursor is on, from 0; a cursor waiting to wrap counts as on the last one. */
+	cursorColumn(): number {
+		return Math.min(this.term.buffer.active.cursorX, this.term.cols - 1)
+	}
+
 	resize(cols: number, rows: number): void {
 		this.term.resize(cols, rows)
 	}

@@ -191,9 +191,10 @@ function detailOf(request: AutoReviewRequest): string {
 }
 
 /**
- * The longest one check may take in all, both passes and every retry. A check
- * that stops answering is given up after this, and the call is then refused or
- * put to the person as any check with no verdict is.
+ * The longest one check may take in all: getting hold of the model that checks,
+ * both passes and every retry. A check that stops answering is given up after
+ * this, and the call is then refused or put to the person as any check with no
+ * verdict is.
  */
 const CHECK_DEADLINE_MS = 90_000
 
@@ -216,6 +217,20 @@ function summaryOf(input: unknown): string {
 	} catch {
 		return ''
 	}
+}
+
+/**
+ * `work`, or the abort of `signal` (a stop, or the check's limit), whichever comes first. Getting
+ * hold of a model can take as long as a sign-in renewal and is not told to stop: what is given up
+ * goes on by itself, and its outcome is dropped.
+ */
+function untilStopped<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+	return new Promise((resolve, reject) => {
+		const stop = () => reject(signal.reason)
+		signal.addEventListener('abort', stop, { once: true })
+		work.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop))
+		if (signal.aborted) stop()
+	})
 }
 
 /** The session and turn whose handler is running; the classifier has no other way to know. */
@@ -268,6 +283,17 @@ function unavailable(why: string): Extract<AutoReviewDecision, { verdict: 'block
 		cause: 'unavailable',
 		stage: 0,
 		reason: `the safety check could not be completed (${why}), so the action was not run`,
+		latencyMs: 0,
+	}
+}
+
+/** The block for a check given up on a stop before the model was in hand, in the kernel's words. */
+function stopped(): AutoReviewDecision {
+	return {
+		verdict: 'block',
+		cause: 'aborted',
+		stage: 0,
+		reason: 'the review was cancelled before it finished',
 		latencyMs: 0,
 	}
 }
@@ -343,6 +369,7 @@ export function createSessionClassifier(deps: SessionClassifierDeps): AutoReview
 			}
 		: undefined
 	let current: { readonly key: string; readonly classifier: AutoReviewClassifier } | undefined
+	const now = deps.classifierOptions?.now ?? Date.now
 
 	const resolveTarget = async (
 		sessionId: SessionId,
@@ -372,12 +399,17 @@ export function createSessionClassifier(deps: SessionClassifierDeps): AutoReview
 	const classifierFor = async (
 		sessionId: SessionId,
 		signal: AbortSignal | undefined,
+		/** Told which model is to be asked, before it is reached. */
+		settled: (model: string) => void,
 	): Promise<AutoReviewClassifier | undefined> => {
 		const target = await resolveTarget(sessionId, signal)
 		if (target === undefined) return undefined
+		settled(target.model)
 		const key = `${sessionId}\n${target.providerId}\n${target.model}`
 		if (current?.key === key) return current.classifier
 		const provider = await deps.providerFor(sessionId, target)
+		// A check that was given up does not replace the classifier of a later one.
+		signal?.throwIfAborted()
 		// The run of answers with no verdict is counted above, over the session,
 		// not again inside each model's classifier.
 		const { noVerdict: _countedHere, ...innerLimits } = deps.classifierOptions?.limits ?? {}
@@ -398,10 +430,37 @@ export function createSessionClassifier(deps: SessionClassifierDeps): AutoReview
 		return classifier
 	}
 
+	/**
+	 * One line when a check ends, however it ends: how long it took from the moment it was asked
+	 * for, getting hold of the model included, and what came of it. A slow answer that did not
+	 * fail leaves a line too, so a wait can be explained afterwards. Nothing of the call or of the
+	 * conversation is in it.
+	 */
+	const ended = (
+		decision: AutoReviewDecision,
+		startedAt: number,
+		reached: {
+			/** The model settled on for the check; absent when there was none. */
+			readonly model?: string
+			/** How long getting hold of it took; absent when it was never in hand. */
+			readonly readyMs?: number
+		} = {},
+	): AutoReviewDecision => {
+		deps.log?.info('auto review check ended', {
+			'namzu.auto_review.duration_ms': now() - startedAt,
+			'namzu.auto_review.verdict': decision.verdict,
+			...(decision.verdict === 'block' ? { 'namzu.auto_review.cause': decision.cause } : {}),
+			...(reached.model !== undefined ? { 'namzu.auto_review.model': reached.model } : {}),
+			...(reached.readyMs !== undefined ? { 'namzu.auto_review.ready_ms': reached.readyMs } : {}),
+		})
+		return counted(decision)
+	}
+
 	const review = async (
 		request: AutoReviewRequest,
 		conversation: string | undefined,
 	): Promise<AutoReviewDecision> => {
+		const startedAt = now()
 		const turn = scope.getStore()
 		const identity = identityOf(request, conversation)
 		// One retry: used by the call that matches it, whatever the check then makes of it. A check
@@ -409,24 +468,57 @@ export function createSessionClassifier(deps: SessionClassifierDeps): AutoReview
 		const approval = approvals.find((held) => sameCall(held, identity))
 		if (approval) approvals = approvals.filter((held) => held !== approval)
 		let decision: AutoReviewDecision
+		const reached: { model?: string; readyMs?: number } = {}
+		// Getting hold of the model runs under the check's own limit: a lookup that never
+		// answers would otherwise leave the call with no decision.
+		const limitMs = deps.classifierOptions?.deadlineMs ?? CHECK_DEADLINE_MS
+		const late = new AbortController()
+		const timer = setTimeout(() => {
+			const ranOut = new Error('the safety check took too long')
+			ranOut.name = 'DeadlineError'
+			late.abort(ranOut)
+		}, limitMs)
 		try {
-			const classifier = turn ? await classifierFor(turn.sessionId, request.signal) : undefined
+			const signal = request.signal ? AbortSignal.any([request.signal, late.signal]) : late.signal
+			const classifier = turn
+				? await untilStopped(
+						classifierFor(turn.sessionId, signal, (model) => {
+							reached.model = model
+						}),
+						signal,
+					)
+				: undefined
+			// From here the classifier keeps the time, counted from when the check was asked for.
+			clearTimeout(timer)
 			if (!classifier) {
 				deps.log?.warn('auto review has no model to ask', {
 					'namzu.auto_review.failure': 'no check model',
 				})
-				return counted(unavailable('no check model is available'))
+				return ended(unavailable('no check model is available'), startedAt)
 			}
-			decision = await classifier.review(approval ? { ...request, personApproved: true } : request)
+			reached.readyMs = now() - startedAt
+			decision = await classifier.review({
+				...request,
+				askedAt: startedAt,
+				...(approval ? { personApproved: true } : {}),
+			})
 		} catch (error) {
+			// A stop says nothing about whether the model can be reached.
+			if (request.signal?.aborted) {
+				return ended(stopped(), startedAt, reached)
+			}
 			const model = judgeNamed(deps.settings) ?? deps.active().model
-			const why = whyUnreachable(error, model)
+			const why = late.signal.aborted
+				? describeCheckFailure(late.signal.reason, limitMs)
+				: whyUnreachable(error, model)
 			deps.log?.warn('auto review could not reach the check model', {
 				'namzu.auto_review.failure': why,
 				'namzu.auto_review.model': model,
 				'namzu.auto_review.error': error instanceof Error ? error.message : String(error),
 			})
-			return counted(unavailable(why))
+			return ended(unavailable(why), startedAt, reached)
+		} finally {
+			clearTimeout(timer)
 		}
 		// A block that reaches the limit goes to the person, so it is not one auto mode refused.
 		if (
@@ -444,7 +536,7 @@ export function createSessionClassifier(deps: SessionClassifierDeps): AutoReview
 			blocks.unshift(block)
 			blocks.length = Math.min(blocks.length, RECENT_BLOCKS_KEPT)
 		}
-		return counted(decision)
+		return ended(decision, startedAt, reached)
 	}
 
 	return {

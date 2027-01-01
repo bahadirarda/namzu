@@ -1,7 +1,7 @@
 import { CONTEXT_REQUEST, SET_AUTO_COMPACT_REQUEST } from '../shared/context-protocol.js'
 import { GOAL_METHODS } from '../shared/goal-protocol.js'
 import { SCHEDULE_ACTION_METHODS, SCHEDULE_METHODS } from '../shared/schedule-protocol.js'
-import { TERMINAL_METHODS } from '../shared/terminal-protocol.js'
+import { TERMINAL_METHODS, TERMINAL_ORDERED_OUTPUT_METHOD } from '../shared/terminal-protocol.js'
 import { PAL_COMMUNICATION_METHODS } from './pal-communication.js'
 
 /**
@@ -37,6 +37,7 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 	/** A removal the engine refuses once the conversation was restored. */
 	archivedOnlyDelete: ['namzu/conversations/delete_archived'],
 	terminals: Object.values(TERMINAL_METHODS),
+	terminalOrderedOutput: [TERMINAL_ORDERED_OUTPUT_METHOD],
 	providerSetup: [
 		'namzu/providers/connections',
 		'namzu/providers/save_key',

@@ -1404,9 +1404,54 @@ function rememberRefusedSearch(conversation: string): void {
 	}
 }
 
+/**
+ * Models with preserved thinking tie each thinking block to the system prompt, tools and
+ * messages before it, and refuse the request once those have changed. These are the words the
+ * service says to recognise that by; the rest of its message varies. Its own setting, behind
+ * this beta, drops only the blocks that no longer fit, and holds for the one request that
+ * carries it.
+ * https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/fix-bound-to-a-different-conversation
+ */
+const BOUND_THINKING = 'block is bound to a different conversation'
+const THINKING_BINDING_BETA = 'thinking-binding-controls-2026-08-01'
+
+/** By model and conversation, those whose requests carry the setting. Kept for the process, the oldest dropped. */
+const droppingBoundThinking = new Set<string>()
+
+function rememberBoundThinking(key: string): void {
+	droppingBoundThinking.add(key)
+	if (droppingBoundThinking.size > 256) {
+		const oldest = droppingBoundThinking.values().next().value
+		if (oldest !== undefined) droppingBoundThinking.delete(oldest)
+	}
+}
+
+/** The setting goes only with adaptive thinking, which these models also use when none is asked. */
+function takesBindingSetting(thinking: unknown): boolean {
+	return thinking === undefined || (thinking as { type?: unknown }).type === 'adaptive'
+}
+
 /** The service would not take the request as it was written; too long a prompt is another kind. */
 function refusedAsInvalid(err: unknown): boolean {
 	return isProviderRequestError(err) && err.status === 400 && err.kind === 'bad_request'
+}
+
+/** The service would not take thinking back because what came before it has changed. */
+function refusesBoundThinking(err: unknown): boolean {
+	return (
+		refusedAsInvalid(err) &&
+		isProviderRequestError(err) &&
+		(err.detail ?? err.message).includes(BOUND_THINKING)
+	)
+}
+
+/** The refusal is about bound thinking, or about the setting and beta that answer it. */
+function refusesThinkingBinding(err: unknown): boolean {
+	if (!refusedAsInvalid(err) || !isProviderRequestError(err)) return false
+	const said = err.detail ?? err.message
+	return [BOUND_THINKING, 'block_binding', THINKING_BINDING_BETA].some((words) =>
+		said.includes(words),
+	)
 }
 
 /** The same request without the field, or `undefined` when no tool carried it. */
@@ -1438,6 +1483,8 @@ export class AnthropicProvider implements LLMProvider {
 	private lastLimits: ProviderLimits | undefined
 	/** The service answered 400 naming tool loading: not asked for again. */
 	private deferredLoadingRefused = false
+	/** The service answered 400 to the thinking setting itself: not asked for again. */
+	private bindingSettingRefused = false
 	/** The windows the service's own model list states, once it has been read. */
 	private listedWindows: ReadonlyMap<string, number> | undefined
 	/** The effort levels the same list states, by lower-cased id. */
@@ -1567,6 +1614,19 @@ export class AnthropicProvider implements LLMProvider {
 		}
 	}
 
+	/** What is remembered is kept for the process, and another address in it does not know the setting. */
+	private takesBoundThinkingSetting(): boolean {
+		return this.config.compatibleEndpoint !== true && isVendorEndpoint(this.config.baseURL)
+	}
+
+	private boundThinkingKey(
+		model: string,
+		params: ChatCompletionParams,
+		messages: readonly unknown[],
+	): string {
+		return `${model}\0${params.cacheKey ?? this.conversationKey(messages)}`
+	}
+
 	private loadsOnRequest(model: string): boolean {
 		return (
 			this.config.deferredToolLoading === true &&
@@ -1676,6 +1736,17 @@ export class AnthropicProvider implements LLMProvider {
 		const capability = this.capabilityFor(model)
 		const thinkingBody = resolveThinkingBody(params.thinking, capability)
 		if (thinkingBody) body.thinking = thinkingBody
+		// A conversation the service has refused once keeps asking it to drop what no longer
+		// fits: the change stays in its history.
+		if (
+			this.takesBoundThinkingSetting() &&
+			droppingBoundThinking.has(this.boundThinkingKey(model, params, messages)) &&
+			takesBindingSetting(thinkingBody)
+		)
+			body.thinking = {
+				...(thinkingBody ?? { type: 'adaptive' }),
+				block_binding: { prefix_mismatch_behavior: 'drop_block' },
+			}
 		// Checked against the thinking body actually going out, and only when
 		// a tool_choice does: some models refuse a forced choice outright, and
 		// manual thinking refuses it on every model that has it.
@@ -1806,9 +1877,12 @@ export class AnthropicProvider implements LLMProvider {
 	 * carried into it.
 	 */
 	private betaHeaderFor(body: Record<string, unknown>): string | undefined {
-		if (body.speed !== 'fast') return undefined
-		const extra = fastModeBeta(String(body.model))
-		if (extra === undefined) return undefined
+		const binding = (body.thinking as { block_binding?: unknown } | undefined)?.block_binding
+		const extra = [
+			body.speed === 'fast' ? fastModeBeta(String(body.model)) : undefined,
+			binding ? THINKING_BINDING_BETA : undefined,
+		].filter((name) => name !== undefined)
+		if (extra.length === 0) return undefined
 		const configured = Object.entries(this.config.defaultHeaders ?? {}).find(
 			([name]) => name.toLowerCase() === 'anthropic-beta',
 		)?.[1]
@@ -1816,7 +1890,7 @@ export class AnthropicProvider implements LLMProvider {
 			this.config.authToken && this.config.compatibleEndpoint !== true
 				? (configured ?? OAUTH_BETAS)
 				: configured
-		return [base, extra].filter(Boolean).join(',')
+		return [base, ...extra].filter(Boolean).join(',')
 	}
 
 	async *chatStream(params: ChatCompletionParams): AsyncIterable<StreamChunk> {
@@ -1872,13 +1946,18 @@ export class AnthropicProvider implements LLMProvider {
 		 * The first request. A service that refuses a search call still waiting for its result
 		 * is asked once more without it, so the turn goes on and the model may search again.
 		 * Refused before any output, so nothing is shown or run twice. A later request of this
-		 * response, after a pause, is not asked again: its reply has already begun.
+		 * response, after a pause, is not asked again: its reply has already begun. A refusal over
+		 * the thinking is not about the search, which stays in the request.
 		 */
 		const openFirst = async (): Promise<MessageStream> => {
 			try {
 				return await open(createParams)
 			} catch (err) {
-				if (!refusedAsInvalid(err) || !carriesWaitingSearch(createParams.messages as unknown[]))
+				if (
+					refusesThinkingBinding(err) ||
+					!refusedAsInvalid(err) ||
+					!carriesWaitingSearch(createParams.messages as unknown[])
+				)
 					throw err
 				signal?.throwIfAborted()
 				this.logger.warn(
@@ -1898,7 +1977,57 @@ export class AnthropicProvider implements LLMProvider {
 				}
 			}
 		}
-		let stream = await openFirst()
+		/**
+		 * Thinking the conversation has moved out from under is asked for once more, with the
+		 * service left to drop the blocks that no longer fit: it keeps the rest, and nothing is
+		 * shown or run twice. Only on the vendor's own endpoint, which knows the setting. Where
+		 * the setting is refused too, the first refusal stands and the caller repairs its request.
+		 * Another fault in the second request is the caller's to repair, with the setting kept.
+		 */
+		const openDroppingBound = async (): Promise<MessageStream> => {
+			try {
+				return await openFirst()
+			} catch (err) {
+				const sent = createParams.thinking as { block_binding?: unknown } | undefined
+				const key = this.boundThinkingKey(
+					String(createParams.model),
+					params,
+					createParams.messages as unknown[],
+				)
+				const giveUpTheSetting = () => {
+					droppingBoundThinking.delete(key)
+					this.bindingSettingRefused = true
+				}
+				if (sent?.block_binding !== undefined) {
+					// Remembered and no longer taken, it would stop every later request.
+					if (refusesThinkingBinding(err)) giveUpTheSetting()
+					throw err
+				}
+				if (
+					!refusesBoundThinking(err) ||
+					!this.takesBoundThinkingSetting() ||
+					this.bindingSettingRefused ||
+					!takesBindingSetting(sent)
+				)
+					throw err
+				signal?.throwIfAborted()
+				rememberBoundThinking(key)
+				createParams = this.buildCreateParams(params, true, leaveWaiting)
+				try {
+					return await openFirst()
+				} catch (again) {
+					// A stop or a failure of another kind proves nothing about the setting.
+					if (signal?.aborted || !refusedAsInvalid(again)) {
+						droppingBoundThinking.delete(key)
+						throw again
+					}
+					if (!refusesThinkingBinding(again)) throw again
+					giveUpTheSetting()
+					throw err
+				}
+			}
+		}
+		let stream = await openDroppingBound()
 
 		// A server tool (hosted search) can stop a response with `pause_turn`
 		// before the answer exists. The documented way on is to send what came

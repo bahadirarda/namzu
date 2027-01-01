@@ -123,6 +123,7 @@
       "namzu/terminal/kill",
       "namzu/terminal/close"
     ],
+    "terminalOrderedOutput": ["namzu/terminal/ordered-output"],
     "providerSetup": [
       "namzu/providers/connections",
       "namzu/providers/save_key",
@@ -847,7 +848,7 @@
           "TerminalAttachResult": "d7bbd04544f8b987",
           "TerminalDataNotification": "2712f0b4b7e48682",
           "TerminalExitNotification": "d8f19db5a8d1095e",
-          "CreateRequest": "7c8602fa2f739f1e"
+          "CreateRequest": "d0bf71483e92759a"
         },
         "names": [
           "TERMINAL_METHODS",

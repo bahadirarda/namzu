@@ -1998,6 +1998,47 @@ pre {
 	white-space: nowrap;
 	user-select: none;
 }
+/* While its line runs the button shows it; the pointer or the keyboard turns it into a stop. */
+.command-run .command-run-stop,
+.command-run[data-running]:is(:hover, :focus-visible) .command-run-busy {
+	display: none;
+}
+.command-run[data-running]:is(:hover, :focus-visible) .command-run-stop {
+	display: block;
+}
+/* What a run line has printed, under its box. */
+.chat-markdown .command-output {
+	position: relative;
+	margin: -0.35rem 0 0.65rem;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-control);
+}
+.chat-markdown .command-output pre.command-output-text {
+	max-height: 160px;
+	margin: 0;
+	overflow: auto;
+	border: none;
+	background: transparent;
+	padding: 8px 36px 8px calc(10px + 1ch);
+	font-size: var(--font-size-code);
+	line-height: var(--leading-code);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.chat-markdown .command-output :is(.command-output-empty, .command-output-lost) {
+	margin: 0;
+	padding: 8px 36px 8px calc(10px + 1ch);
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+}
+.chat-markdown .command-output .command-output-lost {
+	color: var(--destructive);
+}
+.command-output-show {
+	position: absolute;
+	inset-block-start: 4px;
+	inset-inline-end: 7px;
+}
 .chat-markdown-codeblock-actions {
 	position: sticky;
 	top: 5px;

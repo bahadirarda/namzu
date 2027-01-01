@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { fileURLToPath } from 'node:url'
+import { createLogger, jsonLinesSink, prettySink } from '@namzu/sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ENGINE_CODE_SENTENCES, engineFailureText } from '../shared/plain-error.js'
 import { type DesktopDiagnosticSink, DesktopDiagnostics, observeDesktopIpc } from './diagnostics.js'
@@ -373,6 +374,74 @@ it('decodes split structured stderr lines, preserves INFO startup and flushes a 
 	expect(text).not.toContain('protocol-invalid')
 })
 
+it('keeps how long an automatic permission check took, in either log format, and no other text', async () => {
+	const root = mkdtempSync(join(tmpdir(), 'namzu-desktop-rpc-check-'))
+	diagnosticRoots.push(root)
+	const sink = new DesktopDiagnostics(root)
+	const { child, runtime } = windowsFixture(sink)
+	await runtime.start()
+	// The engine's own sinks write the lines, so a changed format is caught here.
+	for (const format of [prettySink, jsonLinesSink]) {
+		const output = new PassThrough()
+		const log = createLogger({
+			sink: format(output),
+			level: { current: 'info' },
+			resource: { 'service.name': 'namzu-cli' },
+			scope: 'cli',
+		})
+		log.info('auto review check ended', {
+			'namzu.auto_review.duration_ms': 38_012,
+			'namzu.auto_review.verdict': 'block',
+			'namzu.auto_review.cause': 'aborted',
+			'namzu.auto_review.model': 'provider/small-model',
+			'namzu.auto_review.ready_ms': 5_000,
+			'namzu.auto_review.unread': 'PRIVATE_COMMAND',
+		})
+		child.stderr.emit('data', output.read() as Buffer)
+	}
+	child.emit('close', 0)
+	await runtime.close()
+	const text = readFileSync(sink.path, 'utf8')
+	const entries = text
+		.trim()
+		.split('\n')
+		.map((line) => JSON.parse(line))
+	const checks = entries.filter((entry) => entry.eventName === 'namzu.desktop.permission_check')
+	expect(checks).toHaveLength(2)
+	for (const check of checks) {
+		expect(check.severityText).toBe('info')
+		expect(check.attributes).toMatchObject({
+			'namzu.desktop.durationMs': 38_012,
+			'namzu.desktop.check.readyMs': 5_000,
+			'namzu.desktop.check.verdict': 'block',
+			'namzu.desktop.check.cause': 'aborted',
+			'namzu.desktop.check.model': 'provider/small-model',
+		})
+	}
+	expect(entries.some((entry) => entry.eventName === 'namzu.desktop.cli_stderr')).toBe(false)
+	expect(text).not.toContain('PRIVATE_')
+})
+
+it('keeps no model id of a permission check that names a folder or an account', () => {
+	const root = mkdtempSync(join(tmpdir(), 'namzu-desktop-rpc-check-'))
+	diagnosticRoots.push(root)
+	const sink = new DesktopDiagnostics(root)
+	const kept = ['vendor/model:free', 'accounts/vendor/models/small', 'us.vendor.model-v1:0']
+	for (const checkModel of [
+		'C:/Users/jane.doe/models/q.gguf',
+		'file:///Users/jane.doe/models/q.gguf',
+		'arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.vendor.model',
+		'projects/123456789012/locations/global/endpoints/1',
+		...kept,
+	])
+		sink.record('permission_check', { durationMs: 1, checkModel })
+	const models = readFileSync(sink.path, 'utf8')
+		.trim()
+		.split('\n')
+		.map((line) => JSON.parse(line).attributes['namzu.desktop.check.model'])
+	expect(models).toEqual([undefined, undefined, undefined, undefined, ...kept])
+})
+
 it('rejects pending and later polling during explicit owned shutdown without diagnostic failure records', async () => {
 	const calls: string[] = []
 	const sink: DesktopDiagnosticSink = {
@@ -418,6 +487,14 @@ it('offers host terminals only when the host answers every terminal method', asy
 	const withTerminals = client({ ...process.env, FIXTURE_TERMINALS: '1' })
 	await withTerminals.start()
 	expect(withTerminals.supportsTerminals()).toBe(true)
+	expect(withTerminals.supportsOrderedTerminalOutput()).toBe(false)
+	const ordered = client({
+		...process.env,
+		FIXTURE_TERMINALS: '1',
+		FIXTURE_ORDERED_OUTPUT: '1',
+	})
+	await ordered.start()
+	expect(ordered.supportsOrderedTerminalOutput()).toBe(true)
 })
 
 describe('what the host is told about the app', () => {

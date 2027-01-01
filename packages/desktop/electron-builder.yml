@@ -112,6 +112,10 @@ mac:
   gatekeeperAssess: false
   # Signs inside out with the entitlements each part uses (build/entitlements.mac*.plist).
   sign: mac-sign.cjs
+  # The library that reads the notification setting, built by scripts/stage-mac-notification-state.mjs.
+  extraResources:
+    - from: extra/mac-native
+      to: native
   # The screen control helper, built by scripts/stage-mac-helper.mjs.
   extraFiles:
     - from: extra/mac-helper

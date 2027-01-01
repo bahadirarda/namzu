@@ -17,6 +17,7 @@ import {
 } from '../shared/background-work-protocol.js'
 import { MAX_BROWSER_TABS } from '../shared/browser-pane.js'
 import type { ChangeRequestView, ChangeScope } from '../shared/change-protocol.js'
+import type { CommandShell } from '../shared/command-marks.js'
 import {
 	COMMANDS,
 	type CommandId,
@@ -193,8 +194,10 @@ import { orderedChapters, pinnable, repliesOf, useChapters, withoutLeftOut } fro
 import { ChatErrorBanner } from './chat-error-banner.js'
 import { shownReplyText } from './citation-model.js'
 import { applyClosedTabEvent } from './closed-tab.js'
+import { type CommandRunner, RunCommandContext } from './command-box.js'
 import { type DraftEdit, REPLACED, keepsCommand } from './command-intent.js'
 import { CommandPalette, type CommandPaletteItem } from './command-palette.js'
+import { commandRuns } from './command-runs.js'
 import { CommandShortcutsContext } from './command-shortcuts-context.js'
 import { CommitDialog } from './commit-dialog.js'
 import { changedPaths, commitButtonState } from './commit-model.js'
@@ -410,7 +413,6 @@ import {
 	RewindMessageAction,
 	StoppedEditLink,
 } from './message-actions.js'
-import { RunCommandContext } from './message.js'
 import {
 	invalidateModelCatalogueDisplayCache,
 	modelCatalogueDisplayCacheForApi,
@@ -4827,7 +4829,8 @@ export function App({
 	const terminalStarting = useRef(false)
 	// A line run from a reply's code box gets a terminal of its own: whether a shell already open is
 	// at its prompt cannot be told, and what is typed into a running program goes to that program.
-	const runInNewTerminal = async (command: string) => {
+	const runInNewTerminal = async (key: string, command: string) => {
+		const conversation = sessionId
 		if (context.current.frozen || !project || !terminalReady || !window.namzu.openTerminal) return
 		if (!terminalSessionsHere) return
 		if (makingHere) return notify(WORKTREE_STILL_MAKING)
@@ -4842,14 +4845,34 @@ export function App({
 			setAgentPane(undefined)
 		// This shell is the pane's: shown empty until it arrives, the pane must not start another.
 		autoStartedFor.current = workAt.id
+		const mark = crypto.randomUUID()
 		const opened = await window.namzu.openTerminal(
-			shellTerminalRequest(workAt.id ?? project.id, group.id, { background: true }),
+			shellTerminalRequest(workAt.id ?? project.id, group.id, {
+				background: true,
+				run: { line: command, mark },
+			}),
 		)
-		terminalSessionsHere.get(opened.terminal.id).run(command)
-		setTerminalShown(opened.terminal.id)
+		const tabId = opened.terminal.id
+		terminalSessionsHere.get(tabId).follow(mark, commandRuns.start(key, { conversation, tabId }))
+		setTerminalShown(tabId)
 	}
-	const runCommandRef = useRef<(command: string) => void>(() => {})
-	runCommandRef.current = (command) => void act(() => runInNewTerminal(command))
+	const commandStarting = useRef(false)
+	const commandRef = useRef<Omit<CommandRunner, 'conversation' | 'shell'> | undefined>(undefined)
+	commandRef.current = {
+		run: (key, command) => {
+			// One command of a conversation at a time, counted from the press.
+			if (commandStarting.current || commandRuns.busy(sessionId)) return
+			commandStarting.current = true
+			void act(() => runInNewTerminal(key, command)).finally(() => {
+				commandStarting.current = false
+			})
+		},
+		stop: (tabId) => terminalSessionsHere?.peek(tabId)?.interrupt(),
+		show: (tabId) => {
+			showAskedRef.current('terminal')
+			setTerminalShown(tabId)
+		},
+	}
 	// The place a command from a reply would run: only once the conversation on screen is the one its
 	// host has open, and its folder is there.
 	const terminalPlace =
@@ -4861,29 +4884,41 @@ export function App({
 			? (workAt.id ?? project?.id)
 			: undefined
 	// Asked again each time that place comes back, and offered only once its host has said it can.
-	const [terminalsAt, setTerminalsAt] = useState<string>()
+	const [commandsAt, setCommandsAt] = useState<{ place: string; shell: CommandShell }>()
+	const terminalShell = desktopSettings.settings?.terminalShell
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the shell chosen in Settings decides the answer.
 	useEffect(() => {
-		setTerminalsAt(undefined)
+		setCommandsAt(undefined)
 		if (!terminalPlace) return
 		let current = true
 		void window.namzu.terminalAvailability?.(terminalPlace).then(
-			(answer) => current && answer.available && setTerminalsAt(terminalPlace),
+			(answer) =>
+				current &&
+				answer.available &&
+				answer.commands &&
+				setCommandsAt({ place: terminalPlace, shell: answer.commands }),
 			() => undefined,
 		)
 		return () => {
 			current = false
 		}
-	}, [terminalPlace])
-	// Windows shells differ in what a line of shell means, so it is offered elsewhere only.
-	const canRunCommands = Boolean(
-		terminalPlace &&
-			terminalsAt === terminalPlace &&
-			terminalSessionsHere &&
-			!/Win/.test(navigator.platform),
-	)
-	const runCommand = useMemo(
-		() => (canRunCommands ? (command: string) => runCommandRef.current(command) : null),
-		[canRunCommands],
+	}, [terminalPlace, terminalShell])
+	const commandsIn =
+		terminalPlace && commandsAt?.place === terminalPlace && terminalSessionsHere
+			? commandsAt.shell
+			: undefined
+	const commandRunner = useMemo(
+		(): CommandRunner | null =>
+			commandsIn
+				? {
+						conversation: sessionId,
+						shell: commandsIn,
+						run: (key, command) => commandRef.current?.run(key, command),
+						stop: (tabId) => commandRef.current?.stop(tabId),
+						show: (tabId) => commandRef.current?.show(tabId),
+					}
+				: null,
+		[commandsIn, sessionId],
 	)
 	// What the panes' own buttons do: a pane closed that way stays closed for the turn.
 	const updatePanesByHand = (change: (layout: PaneLayout) => PaneLayout) =>
@@ -18584,7 +18619,7 @@ export function App({
 												>
 													<ReviewLinksContext.Provider value={reviewLinks}>
 														<ProjectFilesContext.Provider value={projectFiles}>
-															<RunCommandContext.Provider value={runCommand}>
+															<RunCommandContext.Provider value={commandRunner}>
 																<ThreadCardsContext.Provider value={threadCards}>
 																	<OpenMemoryContext.Provider
 																		value={

@@ -4,7 +4,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import test from 'node:test'
-import { checkMacHelper } from '../check-packed.mjs'
+import { checkMacHelper, checkMacNotificationState } from '../check-packed.mjs'
 import {
 	CREDENTIALS,
 	builderArguments,
@@ -14,6 +14,7 @@ import {
 } from '../package-mac.mjs'
 import { smokeEnv } from '../packed-smoke.mjs'
 import { stageMacHelper } from '../stage-mac-helper.mjs'
+import { clangArguments, stageMacNotificationState } from '../stage-mac-notification-state.mjs'
 
 const require = createRequire(import.meta.url)
 const { codesignArguments, entitlementsFor, isMachO, signTargets, default: macSign } = require('../mac-sign.cjs')
@@ -245,4 +246,27 @@ test('the settings keep the Windows programs out of the Mac app', () => {
 	const mac = config.slice(config.indexOf('\nmac:'), config.indexOf('\npublish:'))
 	assert.match(mac, /sign: mac-sign\.cjs/)
 	assert.match(mac, /- from: extra\/mac-helper\n\s+to: Helpers\n/)
+})
+
+test('the notification read is built for the target processor and packed where the app looks', () => {
+	const out = fresh()
+	const ran = []
+	const run = (program, args) => {
+		ran.push([program, args])
+		writeFileSync(args[args.indexOf('-o') + 1], MACHO)
+	}
+	const library = stageMacNotificationState(out, { platform: 'darwin', arch: 'x64' }, { run })
+	assert.equal(library, join(out, 'extra/mac-native/mac-notification-state.node'))
+	assert.equal(ran[0][0], 'clang')
+	assert.equal(ran[0][1][ran[0][1].indexOf('-arch') + 1], 'x86_64')
+	assert.equal(clangArguments({ arch: 'arm64' }, 'x').includes('arm64'), true)
+	// The source it is built from is in the repository.
+	assert.ok(readFileSync(ran[0][1].at(-1), 'utf8').includes('getNotificationSettings'))
+	const config = readFileSync(new URL('../../electron-builder.yml', import.meta.url), 'utf8')
+	const mac = config.slice(config.indexOf('\nmac:'), config.indexOf('\npublish:'))
+	assert.match(mac, /- from: extra\/mac-native\n\s+to: native\n/)
+	assert.deepEqual(checkMacNotificationState(join(out, 'none'), 'win32'), [])
+	assert.equal(checkMacNotificationState(join(out, 'none'), 'darwin').length, 1)
+	put(out, 'Resources/native/mac-notification-state.node')
+	assert.deepEqual(checkMacNotificationState(join(out, 'Resources'), 'darwin'), [])
 })
