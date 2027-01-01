@@ -34,7 +34,8 @@ test('the app starts from a few files, and none of them needs a package', option
 
 test('the app is loaded only after the entry has turned on what it keeps of compiled code', options, () => {
 	const text = read(basename(entry))
-	assert.ok(text.indexOf('await import("./index.js")') > text.indexOf('keepCompiledCode({'))
+	const turnedOn = text.indexOf('keepCompiledCode({')
+	assert.ok(turnedOn !== -1 && text.indexOf('import("./index.js")') > turnedOn)
 	assert.deepEqual(staticImports(basename(entry)).filter((spec) => spec === './index.js'), [])
 	// A file that waited for the entry, which waits for the app, would never be done.
 	for (const name of names()) assert.ok(!staticImports(name).includes(`./${basename(entry)}`), `${name} imports the entry`)
